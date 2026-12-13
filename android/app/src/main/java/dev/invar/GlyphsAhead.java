@@ -10,9 +10,9 @@ import java.util.function.ToIntFunction;
  * Pure Java state machine for background glyph rasterization ahead of paint ({@link MBText}):
  * first phases are prioritized in {@link #askedFirst}, extra phases spread breadth-first in {@link #askedRest},
  * completed bitmaps sit in {@link #drawnAhead} (FIFO eviction past {@link #aheadMost}), and scale/face changes
- * hand off to pending work once an in-flight draw finishes. Both queues pause during foreground paint misses
- * and uncached shaping, without waiting for a draw already in progress. Zero Android dependencies so it runs under
- * {@code javac -Xlint:all -Werror} in {@code scripts/check-android-host.sh}.
+ * hand off to pending work once an in-flight draw finishes. Both queues pause during foreground frames,
+ * paint misses, and uncached shaping, without waiting for a draw already in progress. Zero Android dependencies
+ * so it runs under {@code javac -Xlint:all -Werror} in {@code scripts/check-android-host.sh}.
  */
 final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     static final int SUB_COUNT = 4;
@@ -76,6 +76,8 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
     final LinkedHashSet<S> drawnAhead = new LinkedHashSet<>();
     final int aheadMost;
     int aheadCount;
+    /** Active foreground frame depth (guarded by {@link #lock}). */
+    int frameDepth;
     /** A foreground miss pauses claims until the frame flush (guarded by {@link #lock}). */
     boolean inPaint;
     /** Uncached shaping pauses claims only for the measurement (guarded by {@link #lock}). */
@@ -108,6 +110,14 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
         return (e.want | e.drawing | e.have) != 0;
     }
 
+    private boolean pausedLocked() {
+        return frameDepth > 0 || inPaint || inShape;
+    }
+
+    private boolean hasQueuedLocked() {
+        return !askedFirst.isEmpty() || !askedRest.isEmpty();
+    }
+
     /** Queues or updates a batch of glyph keys for background rasterization (app thread). */
     boolean ahead(List<S> entries, int[] ks, int n, float sc, int faces, int generation) {
         boolean any = false;
@@ -129,7 +139,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                 int want = moved ? (SUB_ALL & ~e.subsQueued) : bit;
                 if (enqueueLocked(e, want, bit, sc, faces, sg)) any = true;
             }
-            if (any && !inPaint && !inShape) lock.notifyAll();
+            if (any && !pausedLocked()) lock.notifyAll();
         }
         return any;
     }
@@ -333,11 +343,33 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                     if (rest != 0 && enqueueLocked(e, rest, 0, sc, faces, sg)) wake = true;
                 }
             }
-            if (wasInPaint && (!askedFirst.isEmpty() || !askedRest.isEmpty())) wake = true;
-            if (inShape) wake = false;
+            if (wasInPaint && hasQueuedLocked()) wake = true;
+            if (pausedLocked()) wake = false;
             if (wake) lock.notifyAll();
         }
         return wake;
+    }
+
+    void beginFrame() {
+        synchronized (lock) {
+            frameDepth++;
+        }
+    }
+
+    /**
+     * Exits one foreground frame scope and wakes the worker once the outermost frame finishes
+     * with queued work and no remaining paint or shape pause (app thread).
+     */
+    boolean endFrame() {
+        synchronized (lock) {
+            if (frameDepth <= 0) return false;
+            frameDepth--;
+            if (!pausedLocked() && hasQueuedLocked()) {
+                lock.notifyAll();
+                return true;
+            }
+            return false;
+        }
     }
 
     void beginShape() {
@@ -351,7 +383,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
         synchronized (lock) {
             if (!inShape) return false;
             inShape = false;
-            if (!inPaint && (!askedFirst.isEmpty() || !askedRest.isEmpty())) {
+            if (!pausedLocked() && hasQueuedLocked()) {
                 lock.notifyAll();
                 return true;
             }
@@ -361,7 +393,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
 
     /** Non-blocking single-step claim for a worker or test (caller holds {@link #lock}). */
     Claim<S> claimNext() {
-        if (inPaint || inShape) return null;
+        if (pausedLocked()) return null;
         while (true) {
             S e = askedFirst.poll();
             int bit;
@@ -438,7 +470,7 @@ final class GlyphsAhead<S extends GlyphsAhead.Slot<D>, D> {
                     e.inRest = true;
                     askedRest.add(e);
                 }
-                if (!inPaint && !inShape) lock.notifyAll();
+                if (!pausedLocked()) lock.notifyAll();
                 return true;
             }
             if (!asked(e)) aheadCount--;
