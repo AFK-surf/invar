@@ -241,11 +241,14 @@ struct TextCache {
 /// A frame begins: what it shapes and draws from the atlas is kept through it.
 fn text_frame_step() -> Unit {
   text_cache.frame = text_cache.frame + 1
-  for a in [text_cache.atlas, text_cache.colour_atlas] {
-    match a {
-      Some(a) => a.next_frame()
-      Option::None => ()
-    }
+  // (each of the two atlases on its own: no array of them made a frame)
+  match text_cache.atlas {
+    Some(a) => a.next_frame()
+    Option::None => ()
+  }
+  match text_cache.colour_atlas {
+    Some(a) => a.next_frame()
+    Option::None => ()
   }
 }
 
@@ -773,11 +776,10 @@ pub fn set_web_lines(on : Bool) -> Unit {
 /// falls back to (or the active CJK companion font) with Chinese in it, as Android measures a line by the fonts it
 /// draws in; as a browser sets it (web_lines), the first font's alone on a whole point, except when an active CJK
 /// companion scales or shifts weight (to prevent clipping enlarged CJK glyphs).
-fn line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, cjk_override? : Option[view::CjkOverride]) -> (Double, Double) {
-  let style = style.unwrap_or(0)
-  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
-
-  let (a, d, _) = font_metrics(size, weight, style=style)
+fn line_metrics(size : Double, weight : Int, cjk : Bool, style~ : Int = 0, cjk_override~ : Option[view::CjkOverride] = Option::None) -> (Double, Double) {
+  let m = all_metrics(size, weight, style)
+  let a = m.asc
+  let d = m.desc
   if cjk {
     match effective_cjk(style, cjk_override) {
       Some((cjk_slot, cjk_scale, cjk_weight_off)) => {
@@ -787,7 +789,9 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, cjk_overr
         let cjk_size = size * cjk_scale
         let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
         let cjk_style = (style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
-        let (ca, cd, _) = font_metrics(cjk_size, cjk_weight, style=cjk_style)
+        let cm = all_metrics(cjk_size, cjk_weight, cjk_style)
+        let ca = cm.asc
+        let cd = cm.desc
         return if web_lines.v {
           (dmax(a, ca).round(), dmax(d, cd).round())
         } else {
@@ -800,8 +804,7 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, cjk_overr
   if web_lines.v {
     (a.round(), d.round())
   } else if cjk {
-    let (ha, hd) = han_metrics(size, weight, style=style)
-    (dmax(a, ha), dmax(d, hd))
+    (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
   } else {
     (a, d)
   }
@@ -1751,7 +1754,21 @@ fn may_be_joining_cu(c : Int) -> Bool {
 /// Single-pass UTF-16 scan fusing `unit_clusters`, `is_cjk` (including supplementary high surrogates 0xD840..0xD8BF),
 /// `is_ambiguous_cjk_punct` (superset of `text::width_mark`), `may_be_bidi_cu`, and `may_be_joining_cu`.
 fn scan_shape_flags(text : String) -> Int {
+  (scan_shape_info(text) & 0x1FL).to_int()
+}
+
+///|
+/// scan_shape_info's: every byte of the words ASCII (each one UTF-16 unit, at the same offset).
+let shape_flag_ascii : Int = 32
+
+///|
+/// What shape() learns of `text` in one pass over its UTF-8: scan_shape_flags' five flags, shape_flag_ascii where
+/// every byte is ASCII, and above them (from bit 8) its length in UTF-16 units (utf16::len: one a scalar, two one past
+/// U+FFFF).
+fn scan_shape_info(text : String) -> Int64 {
   let n = text.length()
+  let mut u16_len = 0
+  let mut all_ascii = true
   let mut simple = true
   let mut has_cjk = false
   let mut has_ambig = false
@@ -1765,14 +1782,18 @@ fn scan_shape_flags(text : String) -> Int {
     let mut u1 = -1
     if b < 0x80 {
       p = p + 1
+      u16_len = u16_len + 1
     } else {
+      all_ascii = false
       let (ch, next) = utf16::cursor_step(text, p)
       let v = ch.to_int()
       if v >= 0x10000 {
         u0 = 0xD800 + ((v - 0x10000) >> 10)
         u1 = 0xDC00 + ((v - 0x10000) & 0x3FF)
+        u16_len = u16_len + 2
       } else {
         u0 = v
+        u16_len = u16_len + 1
       }
       p = next
     }
@@ -1865,11 +1886,13 @@ fn scan_shape_flags(text : String) -> Int {
       }
     }
   }
-  (if simple { shape_flag_simple } else { 0 }) |
+  let flags = (if simple { shape_flag_simple } else { 0 }) |
   (if has_cjk { shape_flag_cjk } else { 0 }) |
   (if has_ambig { shape_flag_ambig } else { 0 }) |
   (if has_bidi { shape_flag_bidi } else { 0 }) |
-  (if has_joining { shape_flag_joining } else { 0 })
+  (if has_joining { shape_flag_joining } else { 0 }) |
+  (if all_ascii { shape_flag_ascii } else { 0 })
+  (u16_len.to_int64() << 8) | flags.to_int64()
 }
 
 ///|
@@ -2172,7 +2195,11 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       } else {
         style
       }
-      let flags = if utf16::len(text) == 0 { shape_flag_simple } else { scan_shape_flags(text) }
+      // (the words' flags, whether they are all ASCII, and their length in UTF-16 units, in one pass over them)
+      let info = if text.length() == 0 { shape_flag_simple.to_int64() } else { scan_shape_info(text) }
+      let flags = (info & 0x1FL).to_int()
+      let all_ascii = text.length() == 0 || (info & shape_flag_ascii.to_int64()) != 0L
+      let u16_len = (info >> 8).to_int()
       let simple = (flags & shape_flag_simple) != 0
       let has_cjk = (flags & shape_flag_cjk) != 0
       let has_ambig = (flags & shape_flag_ambig) != 0
@@ -2186,7 +2213,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       let mut all_cjk = false
       let mut seg_count = 1
       let mut seg_ends : Array[Int] = empty_shape_ints
-      let m = if utf16::len(text) == 0 {
+      let m = if text.length() == 0 {
         0
       } else if cjk_slot == 0 {
         shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
@@ -2197,22 +2224,11 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
         // Composite font stack segmentation: 4-tier fast paths avoiding unnecessary width_runs/graphemes
         let segs : Array[(Int, Int, Bool)] = []
         if simple && !has_ambig {
-          let n_u = utf16::len(text)
-          let mut seg_start = 0
-          let mut cur_cjk = is_cjk(utf16::code_unit_at(text, 0).to_int())
-          for i in 1..<n_u {
-            let is_c = is_cjk(utf16::code_unit_at(text, i).to_int())
-            if is_c != cur_cjk {
-              segs.push((seg_start, i, cur_cjk))
-              seg_start = i
-              cur_cjk = is_c
-            }
-          }
-          segs.push((seg_start, n_u, cur_cjk))
+          unit_cjk_segs(text, segs)
         } else if simple {
           let wruns = text::width_runs(text)
           let mut r = 0
-          for i in 0..<utf16::len(text) {
+          for i in 0..<u16_len {
             while r < wruns.length() - 1 && i >= wruns[r].1 {
               r = r + 1
             }
@@ -2277,7 +2293,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
             }
           }
           let mut k = 0
-          let text_u16_len = utf16::len(text)
+          let text_u16_len = u16_len
           for seg in segs {
             let (sa, sb, is_c) = seg
             // Give the CJK face context across a font boundary; the segment ends at sb.
@@ -2402,7 +2418,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
             if idx > 0 && idx < m {
               let a = out[(idx - 1) * 4].to_int()
               let b = out[idx * 4].to_int()
-              if a < utf16::len(text) && b < utf16::len(text) {
+              if a < u16_len && b < u16_len {
                 if spaced_pair(utf16::code_unit_at(text, a).to_int(), utf16::code_unit_at(text, b).to_int()) {
                   out[(idx - 1) * 4 + 2] = out[(idx - 1) * 4 + 2] + gap
                   sparse_put(s_trail, idx - 1, gap)
@@ -2427,13 +2443,20 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       let cu : Array[Int] = Array::with_capacity(m)
       let cjk_flags : Array[Bool] = if has_cjk_flags { Array::with_capacity(m) } else { empty_shape_bools }
       if simple {
+        // (each cluster's first unit: a byte of ASCII words; else read on from the last, one pass over the words)
+        let mut p8 = 0
+        let mut p16 = 0
         for i in 0..<m {
           let st = out[i * 4].to_int()
           starts.push(st)
           lens.push(out[i * 4 + 1].to_int())
           adv.push(out[i * 4 + 2])
           keys.push(out[i * 4 + 3].to_int())
-          cu.push(if st < utf16::len(text) { utf16::code_unit_at(text, st).to_int() } else { 0 })
+          cu.push(if all_ascii {
+            if st < u16_len { text.code_unit_at(st) } else { 0 }
+          } else {
+            u16_unit_at(text, st, u16_len, mut p8, mut p16)
+          })
           if has_cjk_flags {
             cjk_flags.push(out_cjk[i])
           }
@@ -2459,7 +2482,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
           }
         }
         let gb = if m > 1 { Some(text::graphemes(text)) } else { None }
-        let boundary = FixedArray::make(utf16::len(text) + 1, m <= 1)
+        let boundary = FixedArray::make(u16_len + 1, m <= 1)
         match gb {
           Some(g) =>
           { for b in g {
@@ -2594,7 +2617,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
         keys: keys,
         cu: cu,
         brk: brk,
-        len: utf16::len(text),
+        len: u16_len,
         bidi: bd,
         simple: simple,
         pad: spacing / 2.0,
@@ -2609,7 +2632,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       text_cache.shaped = text_cache.shaped + 1
       // (what this shaping did, for the tree whose segment asked for it: view's WorkMeter)
       view::meter_add(view::WorkCount::ShapeRuns, 1)
-      view::meter_add(view::WorkCount::ShapeChars, utf16::len(text))
+      view::meter_add(view::WorkCount::ShapeChars, u16_len)
       view::meter_add(view::WorkCount::ShapeClusters, n)
       // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
       if hostapi::glyphs_ahead_able() {
@@ -2621,6 +2644,97 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       }
       s
     }
+  }
+}
+
+///|
+/// The runs of `text`'s UTF-16 units set in a CJK face and not (is_cjk of each unit, a scalar past U+FFFF's two
+/// surrogates in turn), as (from, to, cjk), pushed to `segs` in one pass over its UTF-8; none for no words.
+fn unit_cjk_segs(text : String, segs : Array[(Int, Int, Bool)]) -> Unit {
+  let n = text.length()
+  let mut p = 0
+  let mut i = 0
+  let mut seg_start = 0
+  let mut cur_cjk = false
+  while p < n {
+    let b = text.code_unit_at(p)
+    let mut u0 = b
+    let mut u1 = -1
+    if b < 0x80 {
+      p = p + 1
+    } else {
+      let (ch, next) = utf16::cursor_step(text, p)
+      let v = ch.to_int()
+      if v >= 0x10000 {
+        u0 = 0xD800 + ((v - 0x10000) >> 10)
+        u1 = 0xDC00 + ((v - 0x10000) & 0x3FF)
+      } else {
+        u0 = v
+      }
+      p = next
+    }
+    let mut k = 0
+    while k < 2 {
+      let c = if k == 0 { u0 } else { u1 }
+      k = k + 1
+      if c < 0 {
+        break
+      }
+      let is_c = is_cjk(c)
+      if i == 0 {
+        cur_cjk = is_c
+      } else if is_c != cur_cjk {
+        segs.push((seg_start, i, cur_cjk))
+        seg_start = i
+        cur_cjk = is_c
+      }
+      i = i + 1
+    }
+  }
+  if i > 0 {
+    segs.push((seg_start, i, cur_cjk))
+  }
+}
+
+///|
+/// The UTF-16 unit at offset `st` of `text`, `len` units long, as utf16::code_unit_at reads it (0 at or past `len`),
+/// read on from where a walk over its UTF-8 was (byte `p8`, the start of a scalar, at unit `p16`; both moved on):
+/// offsets asked in order cost one pass over the words in all; one behind the walk is read afresh
+/// (utf16::code_unit_at), the walk left where it is.
+fn u16_unit_at(text : String, st : Int, len : Int, mut p8 : Int, mut p16 : Int) -> Int {
+  if st >= len {
+    return 0
+  }
+  if st < p16 {
+    return utf16::code_unit_at(text, st).to_int()
+  }
+  while p16 < st {
+    let b = text.code_unit_at(p8)
+    if b < 0x80 {
+      p8 = p8 + 1
+      p16 = p16 + 1
+      continue
+    }
+    let (ch, next) = utf16::cursor_step(text, p8)
+    let w = if ch.to_int() >= 0x10000 { 2 } else { 1 }
+    // (`st` the low surrogate of this scalar: the walk stays at its start)
+    if p16 + w > st {
+      break
+    }
+    p8 = next
+    p16 = p16 + w
+  }
+  let b = text.code_unit_at(p8)
+  if b < 0x80 {
+    return b
+  }
+  let v = utf16::cursor_step(text, p8).0.to_int()
+  if v < 0x10000 {
+    v
+  } else if st == p16 {
+    0xD800 + ((v - 0x10000) >> 10)
+  } else {
+    0xDC00 + ((v - 0x10000) & 0x3FF)
   }
 }
 
@@ -3408,7 +3522,26 @@ fn is_nl(c : Int) -> Bool {
 ///|
 /// Whether there is a line break in `s`.
 fn has_nl(s : String) -> Bool {
-  collections::str_iter(s).any(fn(ch) { is_nl(ch.to_int()) })
+  // over its UTF-8: an ASCII byte read as it is; else the whole scalar decoded (a continuation byte 0x85 of 丅, U+4E05,
+  // is not NEL, U+0085)
+  let n = s.length()
+  let mut p = 0
+  while p < n {
+    let b = s.code_unit_at(p)
+    if b < 0x80 {
+      if b == 10 || b == 13 || b == 11 || b == 12 {
+        return true
+      }
+      p = p + 1
+      continue
+    }
+    let (ch, next) = utf16::cursor_step(s, p)
+    if is_nl(ch.to_int()) {
+      return true
+    }
+    p = next
+  }
+  false
 }
 
 ///|
@@ -3416,7 +3549,14 @@ fn has_nl(s : String) -> Bool {
 /// spaces round it, one space; none before the first words or after the last. `texts` are a paragraph's runs in order
 /// (a break may run from one into the next), each its own again; None where there is no line break in them.
 fn one_line(texts : Array[String]) -> Option[Array[String]] {
-  if collections::arr_iter(texts).any(has_nl) {
+  let mut any_nl = false
+  for s in texts {
+    if has_nl(s) {
+      any_nl = true
+      break
+    }
+  }
+  if any_nl {
 
     let chars : Array[(Char, Int)] = []
     for k, s in texts {
@@ -3831,24 +3971,90 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
     }
   }
   let leads = if leads.is_empty() { empty_shape_doubles } else { leads }
-  let (_, _, own_h) = font_metrics(size, weight)
+  // (the font's metrics looked up once: its own line, whether it sets lines on whole pixels, and its reach unless a
+  // CJK companion's or another style's is asked: as font_metrics, line_metrics, whole_pixel_lines and set_line)
+  let m0 = all_metrics(size, weight, 0)
+  let own_h = m0.line
   let eff_cjk = effective_cjk(style, cjk_override)
   let has_cjk_comp = eff_cjk is Some(_)
   let cjk = s.has_cjk
-  let (asc, desc) = if has_cjk_comp {
-    line_metrics(size, weight, cjk, style=style, cjk_override=cjk_override)
+  // line_metrics(size, weight, cjk, style=style, cjk_override=cjk_override) with a companion of these words' own,
+  // else line_metrics(size, weight, cjk): the default style's, and its companion where Chinese is in the words
+  let base_style = if has_cjk_comp { style } else { 0 }
+  let comp = if !cjk {
+    Option::None
+  } else if has_cjk_comp {
+    eff_cjk
+  } else if style == 0 && cjk_override is Option::None {
+    // (effective_cjk(0, None), as asked just now)
+    Option::None
   } else {
-    line_metrics(size, weight, cjk)
+    effective_cjk(0, Option::None)
+  }
+  let mb = if (base_style & hostapi::style_tabular.lnot()) == 0 { m0 } else { all_metrics(size, weight, base_style) }
+  let mut asc = mb.asc
+  let mut desc = mb.desc
+  match comp {
+    Some((cjk_slot, cjk_scale, cjk_weight_off)) =>
+    if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
+      asc = asc.round()
+      desc = desc.round()
+    } else {
+      let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
+      let cjk_style = (base_style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
+      let cm = all_metrics(size * cjk_scale, cjk_weight, cjk_style)
+      asc = dmax(asc, cm.asc)
+      desc = dmax(desc, cm.desc)
+      if web_lines.v {
+        asc = asc.round()
+        desc = desc.round()
+      }
+    }
+    Option::None =>
+    if web_lines.v {
+      asc = asc.round()
+      desc = desc.round()
+    } else if cjk {
+      asc = dmax(asc, mb.cjk_asc)
+      desc = dmax(desc, mb.cjk_desc)
+    }
   }
   let cjk_enlarged = match eff_cjk {
     Some((_, sc, _)) => sc > 1.0
     Option::None => false
   }
-  let (line_h, ascent, extra) = set_line(if line > 0.0 {
-    line
+  // set_line(line or own_h, asc, desc, g().scale, whole_pixel_lines(size, weight), trim=trim, cjk_fit=cjk &&
+  // cjk_enlarged), as it is, its three numbers kept where they are
+  let set_h = if line > 0.0 { line } else { own_h }
+  let mut line_h = set_h
+  let mut ascent = asc
+  let mut extra = 0.0
+  if web_lines.v {
+    if cjk && cjk_enlarged && asc + desc > set_h {
+      extra = asc + desc - set_h
+    } else {
+      ascent = asc + ((set_h - asc - desc) / 2.0).floor()
+    }
   } else {
-    own_h
-  }, asc, desc, g().scale, whole_pixel_lines(size, weight), trim=trim, cjk_fit=cjk && cjk_enlarged)
+    let px = m0.whole_px
+    let sc = g().scale
+    let sc = if sc > 0.0 { sc } else { 1.0 }
+    let pitch = if px { (set_h * sc - 1.0e-6).ceil() / sc } else { set_h }
+    let room = pitch - asc - desc
+    line_h = pitch
+    if room >= 0.0 {
+      let below = if px { (room * sc / 2.0 - 1.0e-6).ceil() / sc } else { room / 2.0 }
+      ascent = pitch - desc - below
+    } else if px && !trim {
+      let missing = (-room * sc).round()
+      let lost = (missing / 2.0).floor()
+      let over = missing - lost
+      let under = if lost > 0.0 { dmax(over, lost) } else { 0.0 }
+      extra = (over + under) / sc
+    } else {
+      extra = -room
+    }
+  }
   // right to left: each line's clusters in their visual order
   let lv = match s.bidi {
     Some(b) => {

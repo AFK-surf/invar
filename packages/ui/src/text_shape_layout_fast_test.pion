@@ -1,0 +1,615 @@
+// White-box equivalence tests for shape()'s one-pass UTF-8 scans (scan_shape_info, unit_cjk_segs, u16_unit_at),
+// layout_text's single metrics lookup and inlined set_line, the allocation-free has_nl / one_line, and
+// text_frame_step stepping both atlases. Each is held to the code it replaced (kept below as a reference).
+
+import "collections"
+import "signals"
+import "utf16"
+
+fn tslf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("text_shape_layout_fast_test: " + msg)
+  }
+}
+
+///|
+/// scan_shape_flags as it was before scan_shape_info (the reference).
+fn tslf_ref_flags(text : String) -> Int {
+  let n = text.length()
+  let mut simple = true
+  let mut has_cjk = false
+  let mut has_ambig = false
+  let mut has_bidi = false
+  let mut has_joining = false
+  // over the UTF-8 a scalar at a time, each scalar's UTF-16 units (one, or a surrogate pair) looked at in turn
+  let mut p = 0
+  while p < n {
+    let b = text.code_unit_at(p)
+    let mut u0 = b
+    let mut u1 = -1
+    if b < 0x80 {
+      p = p + 1
+    } else {
+      let (ch, next) = utf16::cursor_step(text, p)
+      let v = ch.to_int()
+      if v >= 0x10000 {
+        u0 = 0xD800 + ((v - 0x10000) >> 10)
+        u1 = 0xDC00 + ((v - 0x10000) & 0x3FF)
+      } else {
+        u0 = v
+      }
+      p = next
+    }
+    let mut k = 0
+    while k < 2 {
+      let c = if k == 0 { u0 } else { u1 }
+      k = k + 1
+      if c < 0 {
+        break
+      }
+      if c >= 0x20 && c <= 0x7E {
+        continue
+      }
+      if c < 0x3000 {
+        if c == 10 || c == 9 {
+          continue
+        }
+        if c == 0x00B7 ||
+        c == 0x2014 ||
+        c == 0x2018 ||
+        c == 0x2019 ||
+        c == 0x201C ||
+        c == 0x201D ||
+        c == 0x2022 ||
+        c == 0x2026 {
+          has_ambig = true
+          continue
+        }
+        if c == 0x2027 {
+          has_ambig = true
+          simple = false
+          continue
+        }
+        if c == 0x00A5 ||
+        c == 0x00A7 ||
+        c == 0x00AB ||
+        (c >= 0x00B0 && c <= 0x00B3) ||
+        c == 0x00B9 ||
+        (c >= 0x00BB && c <= 0x00FF) ||
+        c == 0x2013 ||
+        c == 0x201A ||
+        c == 0x201B ||
+        c == 0x2030 ||
+        c == 0x2032 ||
+        c == 0x2033 ||
+        c == 0x20AC ||
+        c == 0x2103 ||
+        (c >= 0x2190 && c <= 0x2193) ||
+        c == 0x2212 ||
+        c == 0x221E ||
+        c == 0x2248 ||
+        c == 0x2260 ||
+        c == 0x2264 ||
+        c == 0x2265 ||
+        (c >= 0x2500 && c <= 0x257F) ||
+        c == 0x2713 ||
+        c == 0x2717 {
+          continue
+        }
+        simple = false
+        if (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x2FFF) {
+          has_cjk = true
+        }
+        if !has_bidi && may_be_bidi_cu(c) {
+          has_bidi = true
+        }
+        if !has_joining && may_be_joining_cu(c) {
+          has_joining = true
+        }
+        continue
+      }
+      if c <= 0x3029 ||
+      (c >= 0x3041 && c <= 0x3096) ||
+      (c >= 0x30A1 && c <= 0x30FF) ||
+      (c >= 0x3400 && c <= 0x9FFF) ||
+      (c >= 0xAC00 && c <= 0xD7A3) ||
+      (c >= 0xFF01 && c <= 0xFF60) {
+        has_cjk = true
+        continue
+      }
+      simple = false
+      if is_cjk(c) {
+        has_cjk = true
+      }
+      if !has_bidi && may_be_bidi_cu(c) {
+        has_bidi = true
+      }
+      if !has_joining && may_be_joining_cu(c) {
+        has_joining = true
+      }
+    }
+  }
+  (if simple { shape_flag_simple } else { 0 }) |
+  (if has_cjk { shape_flag_cjk } else { 0 }) |
+  (if has_ambig { shape_flag_ambig } else { 0 }) |
+  (if has_bidi { shape_flag_bidi } else { 0 }) |
+  (if has_joining { shape_flag_joining } else { 0 })
+}
+
+///|
+/// The CJK runs of shape() as they were made before unit_cjk_segs (the reference): utf16::code_unit_at unit by unit.
+fn tslf_ref_segs(text : String) -> Array[(Int, Int, Bool)] {
+  let segs : Array[(Int, Int, Bool)] = []
+  let n_u = utf16::len(text)
+  let mut seg_start = 0
+  let mut cur_cjk = is_cjk(utf16::code_unit_at(text, 0).to_int())
+  for i in 1..<n_u {
+    let is_c = is_cjk(utf16::code_unit_at(text, i).to_int())
+    if is_c != cur_cjk {
+      segs.push((seg_start, i, cur_cjk))
+      seg_start = i
+      cur_cjk = is_c
+    }
+  }
+  segs.push((seg_start, n_u, cur_cjk))
+  segs
+}
+
+///|
+fn tslf_segs_eq(a : Array[(Int, Int, Bool)], b : Array[(Int, Int, Bool)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 || a[i].2 != b[i].2 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// A cluster's first unit as shape() read it before u16_unit_at (the reference).
+fn tslf_ref_cu(text : String, st : Int) -> Int {
+  if st < utf16::len(text) { utf16::code_unit_at(text, st).to_int() } else { 0 }
+}
+
+///|
+/// has_nl as it was before its byte loop (the reference).
+fn tslf_ref_has_nl(s : String) -> Bool {
+  collections::str_iter(s).any(fn(ch) { is_nl(ch.to_int()) })
+}
+
+///|
+fn tslf_samples() -> Array[String] {
+  let long_ascii = StringBuilder()
+  let long_mixed = StringBuilder()
+  for i in 0..<64 {
+    long_ascii.write_string("word\{i} ")
+    long_mixed.write_string("\u{4E2D}a\u{1F600}\u{20000}\u{3002}b\u{00E9}")
+  }
+  [
+    "", "a", "Hello, world!", "tab\tand\nline", "\u{4E2D}\u{6587}", "\u{4E2D}\u{6587}abc\u{3002}",
+    "\u{1F600}", "\u{20000}", "\u{20000}\u{4E2D}x\u{1F600}y", "x\u{2E80}\u{9FFF}\u{AC00}\u{D7A3}\u{FF01}",
+    "\u{201C}quoted\u{201D} \u{2026} \u{00B7} \u{2027}", "\u{05D0}\u{05D1} abc", "\u{0627}\u{0644}\u{0639}",
+    "e\u{0301}", "\u{1F468}\u{200D}\u{1F469}", "\u{00E9}\u{20AC}\u{2190}\u{2500}", "\u{FE0F}\u{0085}\u{2028}",
+    "\u{10D00}\u{11000}\u{1E800}", "\u{3000}\u{3029}\u{3041}\u{30FF}\u{3400}", "\u{FFFD}\u{FFFF}\u{E000}",
+    long_ascii.to_string(), long_mixed.to_string(),
+  ]
+}
+
+test "scan_shape_info: the five flags, all-ASCII and the UTF-16 length match scan_shape_flags and utf16::len" {
+  let check = fn(s : String) {
+    let info = scan_shape_info(s)
+    let flags = (info & 0x1FL).to_int()
+    tslf_check(flags == tslf_ref_flags(s), "flags of \{utf16::debug_quote(s)}: \{flags} != \{tslf_ref_flags(s)}")
+    tslf_check(scan_shape_flags(s) == tslf_ref_flags(s), "scan_shape_flags of \{utf16::debug_quote(s)}")
+    tslf_check((info >> 8).to_int() == utf16::len(s), "u16_len of \{utf16::debug_quote(s)}")
+    let ascii = (info & shape_flag_ascii.to_int64()) != 0L
+    let mut want_ascii = true
+    for p in 0..<s.length() {
+      if s.code_unit_at(p) >= 0x80 {
+        want_ascii = false
+      }
+    }
+    tslf_check(ascii == want_ascii, "all_ascii of \{utf16::debug_quote(s)}")
+    tslf_check((info & 0xC0L) == 0L, "bits 6..7 unused")
+  }
+  for s in tslf_samples() {
+    check(s)
+    check(s + "\u{4E2D}")
+    check("\u{1F600}" + s)
+  }
+  for cp in 0..<0xD800 {
+    check(cp.unsafe_to_char().to_string())
+  }
+  for cp in 0xE000..=0xFFFF {
+    check(cp.unsafe_to_char().to_string())
+  }
+  let mut cp = 0x10000
+  while cp <= 0x10FFFF {
+    check(cp.unsafe_to_char().to_string() + "a")
+    cp = cp + 0x3FF
+  }
+  // a length past 16 bits is kept whole above the flags
+  let big = StringBuilder()
+  for _ in 0..<40000 {
+    big.write_string("\u{1F600}")
+  }
+  let info = scan_shape_info(big.to_string())
+  tslf_check((info >> 8).to_int() == 80000, "u16_len 80000 kept, got \{(info >> 8)}")
+}
+
+test "unit_cjk_segs: CJK runs over every UTF-16 unit match the code_unit_at loop, supplementary pairs included" {
+  for s in tslf_samples() {
+    if s.length() == 0 {
+      let segs : Array[(Int, Int, Bool)] = []
+      unit_cjk_segs(s, segs)
+      tslf_check(segs.is_empty(), "no words: no runs")
+      continue
+    }
+    for t in [s, "\u{20000}" + s, s + "\u{20001}x", "a" + s + "\u{4E2D}"] {
+      let segs : Array[(Int, Int, Bool)] = []
+      unit_cjk_segs(t, segs)
+      tslf_check(tslf_segs_eq(segs, tslf_ref_segs(t)), "segs of \{utf16::debug_quote(t)}")
+    }
+  }
+  // the boundaries: ASCII to Han to Ext-B (a high surrogate 0xD840 is CJK, its low surrogate not) to emoji (neither)
+  let t = "ab\u{4E2D}\u{6587}\u{20000}\u{1F600}c"
+  let segs : Array[(Int, Int, Bool)] = []
+  unit_cjk_segs(t, segs)
+  tslf_check(tslf_segs_eq(segs, [(0, 2, false), (2, 5, true), (5, 9, false)]), "Ext-B boundary segs")
+  tslf_check(tslf_segs_eq(segs, tslf_ref_segs(t)), "Ext-B boundary segs match reference")
+}
+
+test "u16_unit_at: each unit read in order, out of order, inside a surrogate pair and past the end as code_unit_at" {
+  for s in tslf_samples() {
+    let n = utf16::len(s)
+    // in order, every offset and past the end
+    let mut p8 = 0
+    let mut p16 = 0
+    for st in 0..(n + 2) {
+      tslf_check(u16_unit_at(s, st, n, mut p8, mut p16) == tslf_ref_cu(s, st), "in order \{st} of \{utf16::debug_quote(s)}")
+    }
+    // skipping (every third), then going back, then on again
+    p8 = 0
+    p16 = 0
+    let order : Array[Int] = []
+    let mut st = 0
+    while st < n {
+      order.push(st)
+      st = st + 3
+    }
+    for st in [n / 2, 0, n - 1, n / 3, n, n + 5] {
+      order.push(st)
+    }
+    for st in 0..n {
+      order.push(st)
+    }
+    for st in order {
+      if st >= 0 {
+        tslf_check(u16_unit_at(s, st, n, mut p8, mut p16) == tslf_ref_cu(s, st), "out of order \{st} of \{utf16::debug_quote(s)}")
+      }
+    }
+    // straight to each low surrogate, a fresh walk each time
+    for st in 0..<n {
+      p8 = 0
+      p16 = 0
+      tslf_check(u16_unit_at(s, st, n, mut p8, mut p16) == tslf_ref_cu(s, st), "fresh \{st} of \{utf16::debug_quote(s)}")
+      if st + 1 < n {
+        tslf_check(u16_unit_at(s, st + 1, n, mut p8, mut p16) == tslf_ref_cu(s, st + 1), "fresh next \{st + 1}")
+      }
+    }
+  }
+}
+
+test "shape: each cluster's first unit, starts and length as before, in order and as a host returns them out of order" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  let check = fn(s : String, tag : String) {
+    let sh = shape(s, 15.0, 400)
+    tslf_check(sh.len == utf16::len(s), tag + ": len")
+    tslf_check(sh.cu.length() == sh.starts.length(), tag + ": cu per cluster")
+    for i in 0..<sh.starts.length() {
+      tslf_check(sh.cu[i] == tslf_ref_cu(s, sh.starts[i]), tag + ": cu[\{i}] of \{utf16::debug_quote(s)}")
+    }
+  }
+  let long_cjk = StringBuilder()
+  for i in 0..<256 {
+    long_cjk.write_char((0x4E00 + i * 7).unsafe_to_char())
+    if i % 9 == 0 {
+      long_cjk.write_string("ab \u{00E9}")
+    }
+  }
+  for s in tslf_samples() {
+    check(s, "plain")
+  }
+  check(long_cjk.to_string(), "long CJK")
+  // with a CJK companion (the composite path's runs), and enlarged
+  tslf_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.25, weight_off=100)
+  for s in tslf_samples() {
+    check(s, "companion")
+  }
+  check(long_cjk.to_string(), "companion long CJK")
+  let mixed = shape("ab\u{4E2D}\u{6587}cd\u{20000}e", 15.0, 400)
+  tslf_check(mixed.len == 9 && mixed.starts[0] == 0 && mixed.starts[2] == 2, "companion mixed: Latin, Han, Ext-B runs")
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  // a host that returns the clusters of simple non-ASCII words out of order, and one past the end
+  let host = hostapi::host()
+  let shape_clusters = host.shape
+  host.shape = fn(text, size, weight, style, out) {
+    let n = shape_clusters(text, size, weight, style, out)
+    if n >= 4 && text.starts_with("x\u{00E9}") {
+      // (clusters 0..3 at 2, 0, 3, 1; the last said to start at the words' end)
+      let order = [2, 0, 3, 1]
+      for k in 0..<4 {
+        out[k * 4] = order[k].to_double()
+      }
+      out[(n - 1) * 4] = utf16::len(text).to_double()
+    }
+    n
+  }
+  for s in ["x\u{00E9}y\u{20AC}z\u{2190}", "x\u{00E9}\u{00E8}\u{00FF}abc\u{2500}\u{2264}"] {
+    tslf_check((scan_shape_flags(s) & shape_flag_simple) != 0, "simple words")
+    let sh = shape(s, 15.0, 400)
+    tslf_check(sh.starts[0] == 2 && sh.starts[1] == 0, "the host's order kept")
+    for i in 0..<sh.starts.length() {
+      tslf_check(sh.cu[i] == tslf_ref_cu(s, sh.starts[i]), "out of order cu[\{i}] of \{utf16::debug_quote(s)}")
+    }
+    tslf_check(sh.cu[sh.cu.length() - 1] == 0, "past the end: 0")
+  }
+  host.shape = shape_clusters
+  t.dispose()
+}
+
+///|
+/// line_metrics as it was before (the reference): font_metrics and han_metrics, its arguments optional.
+fn tslf_ref_line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, cjk_override? : Option[view::CjkOverride]) -> (Double, Double) {
+  let style = style.unwrap_or(0)
+  let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
+
+  let (a, d, _) = font_metrics(size, weight, style=style)
+  if cjk {
+    match effective_cjk(style, cjk_override) {
+      Some((cjk_slot, cjk_scale, cjk_weight_off)) => {
+        if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
+          return (a.round(), d.round())
+        }
+        let cjk_size = size * cjk_scale
+        let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
+        let cjk_style = (style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
+        let (ca, cd, _) = font_metrics(cjk_size, cjk_weight, style=cjk_style)
+        return if web_lines.v {
+          (dmax(a, ca).round(), dmax(d, cd).round())
+        } else {
+          (dmax(a, ca), dmax(d, cd))
+        }
+      }
+      Option::None => ()
+    }
+  }
+  if web_lines.v {
+    (a.round(), d.round())
+  } else if cjk {
+    let (ha, hd) = han_metrics(size, weight, style=style)
+    (dmax(a, ha), dmax(d, hd))
+  } else {
+    (a, d)
+  }
+}
+
+///|
+/// layout_text's line height, ascent and extra height as they were set before (the reference).
+fn tslf_ref_set(s : Shaped, size : Double, weight : Int, line : Double, trim : Bool, style : Int, ov : Option[view::CjkOverride]) -> (Double, Double, Double) {
+  let (_, _, own_h) = font_metrics(size, weight)
+  let eff_cjk = effective_cjk(style, ov)
+  let cjk = s.has_cjk
+  let (asc, desc) = if eff_cjk is Some(_) {
+    tslf_ref_line_metrics(size, weight, cjk, style=style, cjk_override=ov)
+  } else {
+    tslf_ref_line_metrics(size, weight, cjk)
+  }
+  let cjk_enlarged = match eff_cjk {
+    Some((_, sc, _)) => sc > 1.0
+    Option::None => false
+  }
+  set_line(if line > 0.0 { line } else { own_h }, asc, desc, g().scale, whole_pixel_lines(size, weight), trim=trim, cjk_fit=cjk && cjk_enlarged)
+}
+
+///|
+/// A host's metrics where every number differs (fractional, by size, weight and style), its CJK fallback taller, its
+/// lines on whole pixels as `px` says.
+fn tslf_metrics(px : signals::Ref[Bool], tall : signals::Ref[Double]) -> (Double, Int, Int, FixedArray[Double]) -> Unit {
+  fn(size, weight, style, out) {
+    let st = (style % 13).to_double() * 0.037 + (weight / 100).to_double() * 0.011
+    out[0] = size * (0.913 + st) * tall.v
+    out[1] = size * (0.237 + st / 2.0)
+    out[2] = size * 1.173 + st
+    out[3] = size * (1.019 + st) * tall.v
+    out[4] = size * (0.281 + st)
+    out[5] = if px.v { 1.0 } else { 0.0 }
+  }
+}
+
+test "layout_text: line height, ascent and height bit for bit as font_metrics + line_metrics + set_line, and followed" {
+  let px = signals::ref_new(false)
+  let tall = signals::ref_new(1.0)
+  let run = fn(scale : Double) {
+    let t = Tester::new(fn(_) { () }, w=300.0, h=300.0, scale=scale)
+    let host = hostapi::host()
+    let metrics_was = host.font_metrics
+    host.font_metrics = tslf_metrics(px, tall)
+    words_forgotten()
+    tslf_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+    tslf_check(face_add(hostapi::face_code_cjk, "/fonts/cjk.ttf"), "face_add code CJK font")
+    let texts = ["abc def", "\u{4E2D}\u{6587}", "ab\u{4E2D}\u{6587}cd", "\u{20000}x", "one\ntwo \u{4E2D}"]
+    let ov_plain = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 })
+    let ov_big = Some(view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 1.5, weight_off: 200 })
+    let styles = [0, hostapi::style_mono, hostapi::style_italic, hostapi::style_serif, hostapi::style_tabular, hostapi::style_mono | hostapi::style_tabular]
+    let companions = [(0, 1.0, 0), (hostapi::face_ui_cjk, 1.0, 0), (hostapi::face_ui_cjk, 1.25, 0), (hostapi::face_ui_cjk, 1.0, 100), (hostapi::face_ui_cjk, 0.9, -100)]
+    let mut cases = 0
+    for comp in companions {
+      let (cf, cs, cw) = comp
+      face_set_cjk(hostapi::face_ui, cf, scale=cs, weight_off=cw)
+      if cf > 0 {
+        face_set_cjk(hostapi::face_code, hostapi::face_code_cjk, scale=cs + 0.25, weight_off=cw)
+      } else {
+        face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
+      }
+      for web in [false, true] {
+        set_web_lines(web)
+        for whole in [false, true] {
+          px.v = whole
+          words_forgotten()
+          for style in styles {
+            for ov in [Option::None, ov_plain, ov_big] {
+              for text in texts {
+                for size in [13.0, 17.5] {
+                  for line in [0.0, 12.0, 22.0, 31.7] {
+                    for trim in [false, true] {
+                      let tl = layout_text(text, size, 400, 1000.0, true, line=line, trim=trim, style=style, cjk_override=ov)
+                      let (lh, asc, extra) = tslf_ref_set(tl.shaped, size, 400, line, trim, style, ov)
+                      let tag = "comp=\{cf}/\{cs}/\{cw} web=\{web} px=\{whole} style=\{style} text=\{utf16::debug_quote(text)} size=\{size} line=\{line} trim=\{trim} scale=\{scale}"
+                      tslf_check(tl.line_h.to_bits() == lh.to_bits(), tag + ": line_h \{tl.line_h} != \{lh}")
+                      tslf_check(tl.ascent.to_bits() == asc.to_bits(), tag + ": ascent \{tl.ascent} != \{asc}")
+                      let h = tl.line_start.length().to_double() * lh + extra
+                      tslf_check(tl.h.to_bits() == h.to_bits(), tag + ": h \{tl.h} != \{h}")
+                      cases = cases + 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    tslf_check(cases == 5 * 2 * 2 * 6 * 3 * 5 * 2 * 4 * 2, "every case run: \{cases}")
+    // followed: a computed of a layout is made again as the host's metrics change (words_shaped_in), and the new
+    // numbers are the reference's
+    set_web_lines(false)
+    px.v = false
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.25, weight_off=100)
+    words_forgotten()
+    let runs = signals::ref_new(0)
+    let lay = signals::computed(fn(_) {
+      runs.v = runs.v + 1
+      let tl = layout_text("ab\u{4E2D}\u{6587}", 15.0, 400, 1000.0, false)
+      tl.line_h * 1000.0 + tl.ascent
+    })
+    let ref_now = fn() {
+      let sh = shape("ab\u{4E2D}\u{6587}", 15.0, 400)
+      let (lh, asc, _) = tslf_ref_set(sh, 15.0, 400, 0.0, false, 0, Option::None)
+      lh * 1000.0 + asc
+    }
+    let first = lay.get()
+    tslf_check(first == ref_now(), "followed: first")
+    tall.v = 1.5
+    words_forgotten()
+    let second = lay.get()
+    tslf_check(runs.v == 2, "followed: made again once, runs=\{runs.v}")
+    tslf_check(second != first && second == ref_now(), "followed: new metrics \{second} vs \{first}")
+    tall.v = 1.0
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=2.0, weight_off=0)
+    let third = lay.get()
+    tslf_check(runs.v == 3 && third == ref_now(), "followed: a new companion scale")
+    face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+    face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
+    host.font_metrics = metrics_was
+    words_forgotten()
+    t.dispose()
+  }
+  run(1.0)
+  run(3.0)
+  run(2.625)
+}
+
+test "has_nl and one_line: every line terminator found, a UTF-8 continuation byte 0x85 never taken for NEL" {
+  for nl in ["\n", "\u{000B}", "\u{000C}", "\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+    for s in [nl, "a" + nl, nl + "b", "\u{4E05}" + nl + "\u{1F605}", "\u{4E2D}\u{6587}" + nl] {
+      tslf_check(has_nl(s), "has_nl of \{utf16::debug_quote(s)}")
+      tslf_check(tslf_ref_has_nl(s), "reference has_nl of \{utf16::debug_quote(s)}")
+      tslf_check(one_line([s]) is Some(_), "one_line of \{utf16::debug_quote(s)}")
+    }
+  }
+  // U+4E05 is E4 B8 85, U+4E45 E4 B9 85, U+1F605 F0 9F 98 85, U+0145 C5 85: each ends in the byte 0x85
+  let tricky = ["\u{4E05}", "\u{4E45}", "\u{1F605}", "\u{0145}", "\u{4E05}\u{4E45}\u{1F605}\u{0145}abc", "x\u{2027}\u{2030}"]
+  for s in tricky {
+    let mut has_85 = false
+    for p in 0..<s.length() {
+      if s.code_unit_at(p) == 0x85 {
+        has_85 = true
+      }
+    }
+    tslf_check(has_85 || s.starts_with("x"), "\{utf16::debug_quote(s)} has a byte 0x85")
+    tslf_check(!has_nl(s), "no line break in \{utf16::debug_quote(s)}")
+    tslf_check(!tslf_ref_has_nl(s), "reference: no line break in \{utf16::debug_quote(s)}")
+  }
+  tslf_check(one_line(tricky) is Option::None, "one_line of words with no break: None")
+  tslf_check(one_line([]) is Option::None, "one_line of nothing: None")
+  // every scalar a string of its own: as the reference
+  for cp in 0..<0xD800 {
+    let s = "a" + cp.unsafe_to_char().to_string() + "\u{4E05}"
+    tslf_check(has_nl(s) == tslf_ref_has_nl(s), "has_nl U+\{cp}")
+  }
+  for cp in [0xE000, 0xFFFD, 0x10000, 0x1F605, 0x10FFFF] {
+    let s = cp.unsafe_to_char().to_string()
+    tslf_check(has_nl(s) == tslf_ref_has_nl(s), "has_nl U+\{cp}")
+  }
+  // a break in a later run: the runs set on one line as before
+  match one_line(["\u{4E05} a", " \n  b\u{1F605}", "c"]) {
+    Some(out) => {
+      tslf_check(out.length() == 3, "three runs")
+      tslf_check(out[0] == "\u{4E05} a" && out[1] == " b\u{1F605}" && out[2] == "c", "one line: \{out[0]}|\{out[1]}|\{out[2]}")
+    }
+    Option::None => tslf_check(false, "a break in the second run")
+  }
+}
+
+test "text_frame_step: the frame and both atlases step on, with either or both atlases missing" {
+  let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  let atlas_was = text_cache.atlas
+  let colour_was = text_cache.colour_atlas
+  // a glyph as big as an atlas of 64: a second one has room only once the frame the first was drawn in is over
+  let step_frees = fn(colour : Bool) -> Bool {
+    let a = hostapi::PagedAtlas::new(colour, 64, fn() { () })
+    if colour {
+      text_cache.colour_atlas = Some(a)
+    } else {
+      text_cache.atlas = Some(a)
+    }
+    let gone : Array[Int] = []
+    let first = a.place(1, 64, 64, fn(k) { gone.push(k) })
+    tslf_check(first is Some(_), "the first glyph placed")
+    let same_frame = a.place(2, 64, 64, fn(k) { gone.push(k) })
+    tslf_check(gone.is_empty(), "nothing drawn this frame let go")
+    let f0 = text_cache.frame
+    text_frame_step()
+    tslf_check(text_cache.frame == f0 + 1, "the frame stepped once")
+    let next_frame = a.place(3, 64, 64, fn(k) { gone.push(k) })
+    same_frame is Option::None && next_frame is Some(_) && gone.length() == 1 && gone[0] == 1
+  }
+  text_cache.atlas = None
+  text_cache.colour_atlas = None
+  let f0 = text_cache.frame
+  text_frame_step()
+  text_frame_step()
+  tslf_check(text_cache.frame == f0 + 2, "no atlas: the frame steps")
+  tslf_check(step_frees(false), "the words' atlas stepped")
+  tslf_check(step_frees(true), "the colour atlas stepped")
+  // both at once
+  let a = hostapi::PagedAtlas::new(false, 64, fn() { () })
+  let c = hostapi::PagedAtlas::new(true, 64, fn() { () })
+  text_cache.atlas = Some(a)
+  text_cache.colour_atlas = Some(c)
+  let gone : Array[Int] = []
+  a.place(1, 64, 64, fn(k) { gone.push(k) }) |> ignore
+  c.place(2, 64, 64, fn(k) { gone.push(k) }) |> ignore
+  text_frame_step()
+  tslf_check(a.place(3, 64, 64, fn(k) { gone.push(k) }) is Some(_), "words' atlas freed")
+  tslf_check(c.place(4, 64, 64, fn(k) { gone.push(k) }) is Some(_), "colour atlas freed")
+  tslf_check(gone.length() == 2 && gone[0] == 1 && gone[1] == 2, "both atlases let the last frame's glyphs go")
+  text_cache.atlas = atlas_was
+  text_cache.colour_atlas = colour_was
+  t.dispose()
+}
