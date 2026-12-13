@@ -547,6 +547,14 @@ print(f"  OK   packages/film/pion.toml [link.android] + all {len(want_mbf)} mbf_
 PY
 
 if [ "$STATIC_ONLY" -eq 0 ]; then
+HOST_CC="$(command -v cc || command -v clang || true)"
+if [ -n "$HOST_CC" ]; then
+  EGL_AGE_TMP="$(mktemp -d /tmp/invar-egl-age-test.XXXXXX)"
+  TMP_DIRS+=("$EGL_AGE_TMP")
+  "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
+    packages/host/tests/egl_age_test.c -o "$EGL_AGE_TMP/egl_age_test"
+  "$EGL_AGE_TMP/egl_age_test"
+fi
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
 ANDROID_JAR=""
 for cand in \
@@ -839,6 +847,8 @@ if grep -rnEi "$BAD_PATTERN" \
   android/ \
   packages/host/native/android_host.c \
   packages/host/native/android_device.h \
+  packages/host/native/egl_age.h \
+  packages/host/tests/egl_age_test.c \
   packages/host_web/ \
   web/pion_host_bridge.mjs; then
   echo "ERROR: Found forbidden brand/internal identifiers!" >&2
