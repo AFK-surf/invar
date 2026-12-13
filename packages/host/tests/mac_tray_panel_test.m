@@ -488,7 +488,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
   s5.view = v5;
   s5.a11yNodes = [NSMutableDictionary new];
   s5.a11yElements = [NSMutableDictionary new];
-  win_slots[@5] = s5;
+  win_slot_set(5, s5);
   CHECK(v5.wakeFor == -1);
 
   // 8a. The first's frame asks a wake (its tree's at_moment); the window beside it draws a frame asking none: the
@@ -977,10 +977,10 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     trim_hidden();
     CHECK(trims_by_window[5] == warm + 2);
     screens_asleep = 0;
-    [win_slots removeObjectForKey:@0];
+    win_slot_remove(0);
     trim_hidden();
     CHECK(trims_by_window[5] == warm + 2);
-    win_slots[@0] = s0;
+    win_slot_set(0, s0);
     m0.mockVisible = m5.mockVisible = YES;
     printf("mac_tray_panel: last visible and single kept-warm panel retained, forced and sleep trims checked\n");
     render_adaptive_settling_result = 0;
@@ -996,7 +996,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
   asleep_at = saved_asleep;
   screens_asleep = saved_screens;
   s0.win = saved_w0;
-  [win_slots removeObjectForKey:@5];
+  win_slot_remove(5);
   told_state = -1;
   told_windows = UINT64_MAX;
 }
@@ -3237,11 +3237,11 @@ static void test_mac_late_events_of_closed_window(void) {
   s1.view = v1;
   s1.a11yNodes = [NSMutableDictionary new];
   s1.a11yElements = [NSMutableDictionary new];
-  win_slots[@7] = s1;
+  win_slot_set(7, s1);
   MBWinSlot *s2 = [MBWinSlot new];
   s2.wid = 8;
   s2.win = [[MBWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
-  win_slots[@8] = s2;
+  win_slot_set(8, s2);
   mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
 
   // (open: a key and a press handed to the app as window 7, the key counted held)
@@ -3271,7 +3271,7 @@ static void test_mac_late_events_of_closed_window(void) {
   CHECK(mb_host_non_mod_keys_held() == 0);  // what it held went with it
   CHECK(win_active == 0);
 
-  [win_slots removeObjectForKey:@8];
+  win_slot_remove(8);
   mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
   mb_cb = saved_mb;
   app_cb = saved_app;
@@ -3312,7 +3312,7 @@ static MBView *late_window(int wid, NSRect r, NSWindow **out_w, MBWinSlot **out_
   s.view = v;
   s.a11yNodes = [NSMutableDictionary new];
   s.a11yElements = [NSMutableDictionary new];
-  win_slots[@(wid)] = s;
+  win_slot_set(wid, s);
   *out_w = w;
   *out_s = s;
   return v;
@@ -3366,8 +3366,8 @@ static void test_mac_late_events_number_reused(void) {
   CHECK(late_calls > 0 && late_calls_first == 0);
   [vb keyUp:late_key_event(NSEventTypeKeyUp, wb, @"a", 0, 0, 30.06)];
 
-  [win_slots removeObjectForKey:@7];
-  [win_slots removeObjectForKey:@9];
+  win_slot_remove(7);
+  win_slot_remove(9);
   mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
   mb_cb = saved_mb;
   app_cb = saved_app;
@@ -3460,7 +3460,7 @@ static MBView *rc_window(int wid, MockStateWindow **out_w, MBWinSlot **out_s) {
   s.embedded = YES;
   s.zoom = 1.0;
   s.observers = [NSMutableArray new];
-  win_slots[@(wid)] = s;
+  win_slot_set(wid, s);
   *out_w = w;
   *out_s = s;
   return v;
@@ -3668,9 +3668,9 @@ static void test_mac_deferred_detach(void) {
   CHECK(wait_until(^BOOL { return drained; }, MB_TEST_WAIT_MOST, "the main queue drained", nil));
   CHECK(win_slots[@7] == sc);
   embed_mode = saved_embed;
-  [win_slots removeObjectForKey:@7];
+  win_slot_remove(7);
 
-  [win_slots removeObjectForKey:@9];
+  win_slot_remove(9);
   mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
   mb_cb = saved_mb;
   app_cb = saved_app;
@@ -4046,7 +4046,7 @@ static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
   s.view = v;
   s.a11yNodes = [NSMutableDictionary new];
   s.a11yElements = [NSMutableDictionary new];
-  win_slots[@9] = s;
+  win_slot_set(9, s);
   win_use(9);
   // (each window its own: the first's none, this one's its own)
   tip_say(@"Ninth", NSMakeRect(0, 0, 10, 10));
@@ -4159,7 +4159,7 @@ static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
   }
   mb_host_system_tip("", 0, 0, 0, 0, 0);
   [w orderOut:nil];
-  [win_slots removeObjectForKey:@9];
+  win_slot_remove(9);
   win_use(back);
   mb_cb = saved_cb;
 }
@@ -4245,11 +4245,11 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
                                                                          defer:YES];
   ps.win = pw;
   ps.view = v0;
-  win_slots[@7] = ps;
+  win_slot_set(7, ps);
   bring_slot_front(ps);
   CHECK(pw.mockVisible == YES);
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
-  [win_slots removeObjectForKey:@7];
+  win_slot_remove(7);
 
   // e. Brought back (tray, notification, link): Regular before ordered front, window_hidden cleared, and the
   // activation asked again on the next turn of the run loop.
@@ -4270,11 +4270,11 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   rw.mockVisible = YES;
   rs.win = rw;
   rs.view = v0;
-  win_slots[@8] = rs;
+  win_slot_set(8, rs);
   CHECK([app_delegate windowShouldClose:mw] == NO);
   CHECK(mw.orderOutCalls == 1 && put_away_at != 0);
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
-  [win_slots removeObjectForKey:@8];
+  win_slot_remove(8);
   bring_back();
   reset();
   CHECK([app_delegate windowShouldClose:mw] == NO);
@@ -4293,12 +4293,12 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
                                                                            defer:YES];
     fs.win = fw;
     fs.view = v0;
-    win_slots[@7] = fs;
+    win_slot_set(7, fs);
     window_seen = 0;
     bring_slot_front(fs);
     CHECK(fw.mockVisible == YES && put_away_at == 0);
     CHECK((mb_host_windows(8, 0, mb_string_from_ns(@"")) & 4) != 0);
-    [win_slots removeObjectForKey:@7];
+    win_slot_remove(7);
   }
   // f3. Its going told first, the window still visible (a resign-key notification inside orderOut:): put away all the
   // same, and told with | 4 once.
@@ -4400,7 +4400,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
                                                                              defer:YES];
     ms.win = mwin;
     ms.view = v0;
-    win_slots[@9] = ms;
+    win_slot_set(9, ms);
     MBWinSlot *pp = [MBWinSlot new];
     pp.wid = 10;
     pp.panel = YES;
@@ -4410,7 +4410,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
                                                                              defer:YES];
     pp.win = pwin;
     pp.view = v0;
-    win_slots[@10] = pp;
+    win_slot_set(10, pp);
     BOOL held = v0.held;
     v0.held = NO;
     mb_host_window_set_visible(10, 1);
@@ -4429,7 +4429,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
     win_closed(9);
     CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
     mb_host_window_set_visible(10, 0);
-    [win_slots removeObjectForKey:@10];
+    win_slot_remove(10);
 
     // n. Brought back from the tray: the second activation a turn later fronts the first again, unless another window
     // was brought front after it (front_gen).
@@ -4447,7 +4447,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
     CHECK(mw.makeKeyCalls == 2);
     mb_host_window_hide();
     CHECK(tray_demoted == YES);
-    win_slots[@9] = ms;
+    win_slot_set(9, ms);
     mwin.mockVisible = NO;
     mw.makeKeyCalls = 0;
     bring_back();
@@ -4455,7 +4455,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
     drain_main();
     CHECK(mw.makeKeyCalls == 1);
     mwin.mockVisible = NO;
-    [win_slots removeObjectForKey:@9];
+    win_slot_remove(9);
     v0.held = held;
   }
 
@@ -4577,7 +4577,7 @@ static void reentry_space_outside_cb(int32_t kind, int32_t id, int32_t state) {
   if (kind == MB_OUTSIDE_SPACE && state == 0) {
     g_reentry_space_up_wid = win_active;
     reentry_win_closed(g_reentry_space_up_wid);
-    win_slots[@(g_reentry_space_up_wid)] = make_reentry_slot(g_reentry_space_up_wid, g_reentry_slot_rect, NULL);
+    win_slot_set(g_reentry_space_up_wid, make_reentry_slot(g_reentry_space_up_wid, g_reentry_slot_rect, NULL));
   }
   if (kind == MB_OUTSIDE_KEY_UP && id == 1032) {
     g_reentry_space_keyup_wid = win_active;
@@ -4595,7 +4595,7 @@ static void reentry_sibling_close_frame(int32_t wid, double w, double h, double 
     g_reentry_sibling_victim_wid = -1;
     reentry_win_closed(victim);
     if (g_reentry_sibling_replace_victim) {
-      win_slots[@(victim)] = make_reentry_slot(victim, g_reentry_slot_rect, NULL);
+      win_slot_set(victim, make_reentry_slot(victim, g_reentry_slot_rect, NULL));
     }
   }
 }
@@ -4640,8 +4640,8 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
   {
     MockReentryView *rv1 = nil;
     MockReentryView *rv2 = nil;
-    win_slots[@61] = make_reentry_slot(61, r, &rv1);
-    win_slots[@62] = make_reentry_slot(62, r, &rv2);
+    win_slot_set(61, make_reentry_slot(61, r, &rv1));
+    win_slot_set(62, make_reentry_slot(62, r, &rv2));
 
     test_media_held = 100.0;
     rebind_all_links();
@@ -4696,8 +4696,8 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
   {
     MockReentryView *rv1 = nil;
     MockReentryView *rv2 = nil;
-    win_slots[@63] = make_reentry_slot(63, r, &rv1);
-    win_slots[@64] = make_reentry_slot(64, r, &rv2);
+    win_slot_set(63, make_reentry_slot(63, r, &rv1));
+    win_slot_set(64, make_reentry_slot(64, r, &rv2));
 
     test_media_held = 200.0;
     rebind_all_links();
@@ -4749,7 +4749,7 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
     MBWinSlot *s = win_slots[@(wid)];
     CHECK(s && s.inset && wid > 0);
     int victim = (wid == 65) ? 66 : 65;
-    win_slots[@(victim)] = make_reentry_slot(victim, r, NULL);
+    win_slot_set(victim, make_reentry_slot(victim, r, NULL));
     NSButton *btn = [s.win standardWindowButton:NSWindowCloseButton];
     BOOL saved_posts = btn.postsFrameChangedNotifications;
     btn.postsFrameChangedNotifications = YES;
@@ -4796,7 +4796,7 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
 
     MockReentryView *origin = nil;
     MBWinSlot *slot = make_reentry_slot(67, r, &origin);
-    win_slots[@67] = slot;
+    win_slot_set(67, slot);
     [origin keyDown:late_key_event(NSEventTypeKeyDown, slot.win, @" ", 49, 0, 40.0)];
     CHECK(g_reentry_space_down_wid == 67 && slot.spaceHeld == YES);
     [origin keyUp:late_key_event(NSEventTypeKeyUp, slot.win, @" ", 49, 0, 40.1)];
@@ -4826,8 +4826,8 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
     MockReentryView *origin = nil;
     MockReentryView *trigger = nil;
     MBWinSlot *old = make_reentry_slot(68, r, &origin);
-    win_slots[@68] = old;
-    win_slots[@69] = make_reentry_slot(69, r, &trigger);
+    win_slot_set(68, old);
+    win_slot_set(69, make_reentry_slot(69, r, &trigger));
     test_media_held = 300.0;
     rebind_all_links();
     trigger.linkAskedAt = test_media_held - 0.5;
@@ -4859,8 +4859,8 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
     MockReentryView *origin = nil;
     MockReentryView *trigger = nil;
     MBWinSlot *old = make_reentry_slot(70, r, &origin);
-    win_slots[@70] = old;
-    win_slots[@71] = make_reentry_slot(71, r, &trigger);
+    win_slot_set(70, old);
+    win_slot_set(71, make_reentry_slot(71, r, &trigger));
     test_media_held = 400.0;
     rebind_all_links();
     trigger.linkAskedAt = test_media_held - 0.5;
@@ -4897,13 +4897,13 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
     char *saved_env = orig_env ? strdup(orig_env) : NULL;
 
     setenv("MBUI_WINDOW", "reentry-sentinel", 1);
-    win_slots[@72] = make_reentry_slot(72, r, NULL);
+    win_slot_set(72, make_reentry_slot(72, r, NULL));
     reentry_win_closed(72);
     const char *after_set = getenv("MBUI_WINDOW");
     CHECK(after_set && strcmp(after_set, "reentry-sentinel") == 0);
 
     unsetenv("MBUI_WINDOW");
-    win_slots[@73] = make_reentry_slot(73, r, NULL);
+    win_slot_set(73, make_reentry_slot(73, r, NULL));
     reentry_win_closed(73);
     CHECK(getenv("MBUI_WINDOW") == NULL);
 
@@ -5437,7 +5437,7 @@ static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot
   s1.view = v1;
   s1.a11yNodes = [NSMutableDictionary new];
   s1.a11yElements = [NSMutableDictionary new];
-  win_slots[@11] = s1;
+  win_slot_set(11, s1);
 
   NSMenuItem *copyItem = [[NSMenuItem alloc] initWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
   NSMenuItem *pasteItem = [[NSMenuItem alloc] initWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
@@ -5465,7 +5465,7 @@ static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot
   full_screen_did_exit(w1);
   CHECK(w1.level == NSFloatingWindowLevel);
 
-  [win_slots removeObjectForKey:@11];
+  win_slot_remove(11);
   s0.editCan = saved_can0;
   win_use(saved_active);
 }
@@ -5498,7 +5498,7 @@ static void test_mac_host_settings_and_corner_caches(MBView *v0, MBWinSlot *s0) 
   sc.view = v0;
   sc.a11yNodes = [NSMutableDictionary new];
   sc.a11yElements = [NSMutableDictionary new];
-  win_slots[@12] = sc;
+  win_slot_set(12, sc);
   win_use(12);
 
   CHECK(sc.cachedWindowCornerValid == NO);
@@ -5547,7 +5547,7 @@ static void test_mac_host_settings_and_corner_caches(MBView *v0, MBWinSlot *s0) 
   CHECK(wc2.cornerRadiusCalls == 1);
   CHECK(sc.cachedWindowCornerValid == YES);
 
-  [win_slots removeObjectForKey:@12];
+  win_slot_remove(12);
   win_use(saved_active);
 
   // 2. mb_host_system_dark() cache + KVO on NSApp.effectiveAppearance + viewDidChangeEffectiveAppearance + active notification.
@@ -5733,7 +5733,7 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   ms.a11yNodes = [NSMutableDictionary new];
   ms.a11yElements = [NSMutableDictionary new];
   ms.observers = [NSMutableArray new];
-  win_slots[@14] = ms;
+  win_slot_set(14, ms);
   win_use(14);
 
   // 1. mac_window_occ_visible + view_window_shown / active_window_hidden:
@@ -5837,7 +5837,7 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   [mv.link invalidate];
   mv.link = nil;
   [mv removeFromSuperview];
-  [win_slots removeObjectForKey:@14];
+  win_slot_remove(14);
   win_use(saved_active);
   asleep_at = saved_asleep;
   screens_asleep = saved_screens;
@@ -5970,7 +5970,7 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
   ms.a11yNodes = [NSMutableDictionary new];
   ms.a11yElements = [NSMutableDictionary new];
   ms.observers = [NSMutableArray new];
-  win_slots[@15] = ms;
+  win_slot_set(15, ms);
   win_use(15);
   MockQuietLink *ql = [MockQuietLink new];
   [mv.link invalidate];
@@ -6107,7 +6107,7 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
   [mv.link invalidate];
   mv.link = nil;
   [mv removeFromSuperview];
-  [win_slots removeObjectForKey:@15];
+  win_slot_remove(15);
   wake_met();
   win_use(saved_active);
   the_view = saved_view;
@@ -6116,6 +6116,259 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
   screens_asleep = saved_screens;
   window_seen = saved_seen;
   paced_hz = saved_paced;
+  embed_mode = saved_embed;
+  v0.wantFrame = saved_v0_want;
+  if (saved_v0_want) [v0 requestFrame];
+}
+
+// Wave 10: the windows of the run mirrored by number (win_slot_of) as win_slots holds them, every change through
+// win_slot_set / win_slot_remove; notice_system asked once; a frame of a window that asked for no wake leaves the run's.
+static BOOL win_slot_mirror_matches(void) {
+  if (!win_slots || win_slots != win_slots_mirror_owner) return NO;
+  int max = -1, overflow = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (win_slot_by_wid[k] != win_slots[@(k)]) return NO;
+    if (win_slot_by_wid[k]) max = k;
+  }
+  for (NSNumber *k in win_slots)
+    if (k.intValue < 0 || k.intValue >= MB_WINS) overflow++;
+  return max == win_slot_max_wid && overflow == win_slot_overflow_count;
+}
+static MBWinSlot *wave10_slot(int wid, NSWindow *w, MBView *v) {
+  MBWinSlot *s = [MBWinSlot new];
+  s.wid = wid;
+  s.win = w;
+  s.view = v;
+  s.a11yNodes = [NSMutableDictionary new];
+  s.a11yElements = [NSMutableDictionary new];
+  s.observers = [NSMutableArray new];
+  return s;
+}
+static void test_mac_wave10_slot_mirror_and_notice_cache(MBView *v0, MBWinSlot *s0) {
+  int saved_active = win_active;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  int saved_seen = window_seen;
+  BOOL saved_embed = embed_mode;
+  MBView *saved_view = the_view;
+  mb_frame_fn saved_frame = mb_cb.frame;
+  BOOL saved_v0_want = v0.wantFrame;
+  asleep_at = 0;
+  screens_asleep = 0;
+  window_seen = 1;
+  embed_mode = NO;
+  mb_cb.frame = dummy_frame;
+  wake_met();
+  win_use(0);
+
+  // 1. The mirror as win_slots: set, replaced, a number past MB_WINS (win_slots' alone), removed, made again.
+  CHECK(win_slot_mirror_matches());
+  CHECK(win_slot_of(0) == s0 && win_slot_by_wid[0] == s0);
+  CHECK(win_slot_of(15) == nil && win_slot_of(16) == nil && win_slot_of(65) == nil && win_slot_of(-1) == nil);
+  int max0 = win_slot_max_wid, overflow0 = win_slot_overflow_count;
+  NSUInteger count0 = win_slots.count;
+  {
+    MBWinSlot *a = wave10_slot(15, nil, nil), *b = wave10_slot(15, nil, nil);
+    win_slot_set(15, a);
+    CHECK(win_slot_of(15) == a && win_slots[@15] == a && win_slot_max_wid == MAX(max0, 15));
+    CHECK(win_slot_mirror_matches() && win_slots.count == count0 + 1);
+    win_slot_set(15, b);
+    CHECK(win_slot_of(15) == b && win_slots[@15] == b && win_slots.count == count0 + 1);
+    CHECK(win_slot_mirror_matches());
+    // (the one it replaced let go of by win_slots, the mirror never holding it)
+    __weak MBWinSlot *gone = nil;
+    @autoreleasepool {
+      MBWinSlot *t = wave10_slot(16, nil, nil);
+      gone = t;
+      win_slot_set(16, t);
+      CHECK(win_slot_of(16) == t && win_slot_max_wid == MAX(max0, 16));
+      t = nil;
+      win_slot_remove(16);
+    }
+    CHECK(gone == nil && win_slot_by_wid[16] == nil && win_slot_of(16) == nil);
+    CHECK(win_slot_max_wid == MAX(max0, 15) && win_slot_mirror_matches());
+
+    // (wid 0 replaced and put back)
+    MBWinSlot *z = wave10_slot(0, nil, nil);
+    win_slot_set(0, z);
+    CHECK(win_slot_of(0) == z && win_slots[@0] == z);
+    win_slot_set(0, s0);
+    CHECK(win_slot_of(0) == s0 && win_slot_mirror_matches());
+
+    // (a number past MB_WINS: win_slots' alone, read through it, the enumerations walking win_slots)
+    CHECK(win_slot_mirror_complete() == (overflow0 == 0));
+    MBWinSlot *c = wave10_slot(65, nil, nil), *d = wave10_slot(65, nil, nil);
+    win_slot_set(65, c);
+    CHECK(win_slot_of(65) == c && win_slot_overflow_count == overflow0 + 1 && !win_slot_mirror_complete());
+    win_slot_set(65, d);
+    CHECK(win_slot_of(65) == d && win_slot_overflow_count == overflow0 + 1 && win_slot_mirror_matches());
+    win_slot_remove(65);
+    CHECK(win_slot_of(65) == nil && win_slot_overflow_count == overflow0);
+    win_slot_remove(65);
+    CHECK(win_slot_overflow_count == overflow0 && win_slot_mirror_complete() == (overflow0 == 0));
+
+    // (a slot set as nil: removed)
+    win_slot_set(15, nil);
+    CHECK(win_slot_of(15) == nil && win_slots[@15] == nil && win_slot_max_wid == max0);
+    CHECK(win_slots.count == count0 && win_slot_mirror_matches());
+
+    // (win_slots made again elsewhere: read through it until the mirror is made again of it, by the next change)
+    NSMutableDictionary<NSNumber *, MBWinSlot *> *kept = win_slots;
+    NSMutableDictionary<NSNumber *, MBWinSlot *> *other = [kept mutableCopy];
+    other[@15] = a;
+    win_slots = other;
+    CHECK(!win_slot_mirror_complete() && win_slot_of(15) == a && win_slot_of(0) == s0);
+    MBWinSlot *e = wave10_slot(16, nil, nil);
+    win_slot_set(16, e);
+    CHECK(win_slots_mirror_owner == win_slots && win_slot_of(15) == a && win_slot_of(16) == e);
+    CHECK(win_slot_mirror_matches());
+    win_slots = kept;
+    win_slots_reset_mirror();
+    CHECK(win_slot_of(15) == nil && win_slot_of(16) == nil && win_slot_of(0) == s0 && win_slot_mirror_matches());
+    CHECK(win_slot_max_wid == max0 && win_slots.count == count0);
+  }
+
+  // 2. view_window_shown / active_window_hidden through the mirror: as through win_slots.
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+  MockStateWindow *mw = [[MockStateWindow alloc] initWithContentRect:r
+                                                            styleMask:NSWindowStyleMaskTitled
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:YES];
+  mw.mockVisible = YES;
+  mw.contentView = [[NSView alloc] initWithFrame:r];
+  MBView *mv = [[MBView alloc] initWithFrame:r];
+  mv.wid = 15;
+  [mw.contentView addSubview:mv];
+  [mv.link invalidate];
+  mv.link = [MockQuietLink new];
+  MBWinSlot *ms = wave10_slot(15, mw, mv);
+  win_slot_set(15, ms);
+  MockStateWindow *ow = [[MockStateWindow alloc] initWithContentRect:r
+                                                            styleMask:NSWindowStyleMaskTitled
+                                                              backing:NSBackingStoreBuffered
+                                                                defer:YES];
+  ow.mockVisible = YES;
+  ow.contentView = [[NSView alloc] initWithFrame:r];
+  MBView *ov = [[MBView alloc] initWithFrame:r];
+  ov.wid = 66;
+  [ow.contentView addSubview:ov];
+  [ov.link invalidate];
+  ov.link = [MockQuietLink new];
+  MBWinSlot *os = wave10_slot(66, ow, ov);
+  {
+    BOOL looked = looked_at_run() != 0;
+    for (int i = 0; i < 4; i++) {
+      mw.mockVisible = (i & 1) == 0;
+      mw.mockCovered = (i & 2) != 0;
+      BOOL shown = view_window_shown(mv);
+      CHECK(shown == view_window_shown_slot(mv, win_slots[@15]));
+      if (!looked) CHECK(shown == (mw.mockVisible && !mw.mockCovered));
+      win_use(15);
+      int hidden = active_window_hidden();
+      win_use(0);
+      if (!looked) CHECK(hidden == ((mw.mockVisible && !mw.mockCovered) ? 0 : 1));
+    }
+    mw.mockVisible = YES;
+    mw.mockCovered = NO;
+    // (a window past MB_WINS: through win_slots, the same answers)
+    win_slot_set(66, os);
+    for (int i = 0; i < 2; i++) {
+      ow.mockVisible = i == 0;
+      CHECK(view_window_shown(ov) == view_window_shown_slot(ov, win_slots[@66]));
+      if (!looked) CHECK(view_window_shown(ov) == ow.mockVisible);
+      CHECK(view_window_shown(mv) == view_window_shown_slot(mv, win_slots[@15]));
+    }
+    ow.mockVisible = YES;
+    win_slot_remove(66);
+    CHECK(win_slot_mirror_matches());
+  }
+
+  // 3. notice_system asked once, the same answer each time; the notice opened looked at once, then none (nil).
+  {
+    BOOL sys = NSBundle.mainBundle.bundleIdentifier != nil;
+    for (int i = 0; i < 3; i++) CHECK(notice_system() == sys);
+    NSString *saved_notice = notice_opened;
+    notice_opened = @"room:wave10";
+    moonbit_string_t got = mb_host_notice_text(0);
+    CHECK([mb_ns_from_string(got) isEqualToString:@"room:wave10"]);
+    CHECK(notice_opened == nil);
+    for (int i = 0; i < 3; i++) {
+      moonbit_string_t again = mb_host_notice_text(0);
+      CHECK(again != NULL && Moonbit_array_length(again) == 0 && notice_opened == nil);
+    }
+    notice_opened = saved_notice;
+  }
+
+  // 4. wake_recount: the earliest of the windows' wakes, through the mirror and through win_slots alike; a frame of a
+  // window that asked for none leaves the run's as it is, one that asked takes its own back.
+  {
+    double base = mb_now_ms() + 600000.0;
+    MBView *xv = [[MBView alloc] initWithFrame:r];
+    xv.wid = 16;
+    MBWinSlot *xs = wave10_slot(16, nil, xv);
+    win_slot_set(16, xs);
+    v0.wakeFor = -1;
+    mv.wakeFor = base + 300;
+    xv.wakeFor = base + 200;
+    CHECK(win_slot_mirror_complete() == (overflow0 == 0));
+    wake_recount();
+    CHECK(wake_for == base + 200);
+    // (one past MB_WINS asking the earliest: walked through win_slots)
+    ov.wakeFor = base + 100;
+    win_slot_set(66, os);
+    CHECK(!win_slot_mirror_complete());
+    wake_recount();
+    CHECK(wake_for == base + 100);
+    win_slot_remove(66);
+    ov.wakeFor = -1;
+    wake_recount();
+    CHECK(wake_for == base + 200);
+    xv.wakeFor = -1;
+    wake_recount();
+    CHECK(wake_for == base + 300);
+    // (wake_met lets go of every window's, through the mirror)
+    xv.wakeFor = base + 50;
+    wake_met();
+    CHECK(wake_for == -1 && mv.wakeFor == -1 && xv.wakeFor == -1 && v0.wakeFor == -1);
+
+    // (a frame of mv, which asked for no wake: xv's, the run's, kept and armed)
+    the_view = mv;
+    xv.wakeFor = base + 200;
+    wake_recount();
+    CHECK(wake_for == base + 200);
+    win_use(15);
+    [mv drawFrameHere];
+    CHECK(mv.wakeFor == -1 && wake_for == base + 200 && wake_armed_for == base + 200);
+    // (mv's own asked: let go of by its next frame, xv's the run's again)
+    mb_host_wake_after(1000);
+    CHECK(mv.wakeFor >= 0 && mv.wakeFor < base && wake_for == mv.wakeFor);
+    [mv drawFrameHere];
+    CHECK(mv.wakeFor == -1 && wake_for == base + 200 && wake_armed_for == base + 200);
+    win_use(0);
+    the_view = saved_view;
+    // (its window closed: its wake gone with it)
+    win_slot_remove(16);
+    wake_recount();
+    CHECK(wake_for == -1);
+    wake_met();
+    CHECK(wake_armed_for == -1);
+  }
+
+  [mv.link invalidate];
+  mv.link = nil;
+  [ov.link invalidate];
+  ov.link = nil;
+  [mv removeFromSuperview];
+  [ov removeFromSuperview];
+  win_slot_remove(15);
+  CHECK(win_slot_mirror_matches() && win_slot_max_wid == max0 && win_slots.count == count0);
+  wake_met();
+  win_use(saved_active);
+  the_view = saved_view;
+  mb_cb.frame = saved_frame;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  window_seen = saved_seen;
   embed_mode = saved_embed;
   v0.wantFrame = saved_v0_want;
   if (saved_v0_want) [v0 requestFrame];
@@ -6142,6 +6395,7 @@ int main(int argc, char **argv) {
     app_cb.key = dummy_key;
     // Set up primary slot 0 so win_open / win_use / win_slots operate identically to a live run.
     win_slots = [NSMutableDictionary new];
+    win_slots_reset_mirror();
     NSRect r0 = NSMakeRect(0, 0, 800, 600);
     NSWindow *w0 = [[MBWindow alloc] initWithContentRect:r0
                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
@@ -6161,7 +6415,7 @@ int main(int argc, char **argv) {
     s0.view = v0;
     s0.a11yNodes = [NSMutableDictionary new];
     s0.a11yElements = [NSMutableDictionary new];
-    win_slots[@0] = s0;
+    win_slot_set(0, s0);
 
     if (argc == 3 && !strncmp(argv[1], "--role-", 7))
       return role_child(@(argv[1]), @(argv[2]));
@@ -6648,7 +6902,7 @@ int main(int argc, char **argv) {
       fw2.delegate = app_delegate;
       s2.win = fw2;
       s2.view = v0;
-      win_slots[@2] = s2;
+      win_slot_set(2, s2);
 
       reset_mock(YES);
       CHECK([app_delegate windowShouldClose:fw] == NO);
@@ -6662,7 +6916,7 @@ int main(int argc, char **argv) {
       reset_mock(YES);
       CHECK([app_delegate windowShouldClose:fw] == NO);
       CHECK(fw.toggleFullScreenCalls == 1);
-      [win_slots removeObjectForKey:@2];
+      win_slot_remove(2);
       fw.mockFullScreen = NO;
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
       CHECK(fw.closeCalls == 1);
@@ -6670,7 +6924,7 @@ int main(int argc, char **argv) {
 
       // 6j. Secondary window (wid > 0): window_set_visible(wid, 0) in fullscreen defers orderOut: until DidExit;
       // window_set_visible(wid, 1) mid-exit cancels pending hide; DidFailToExit restores hiddenByApp=NO & view visibility.
-      win_slots[@2] = s2;
+      win_slot_set(2, s2);
       fw2.mockFullScreen = YES;
       s2.fullScreenOn = YES;
       s2.fullScreenEntering = NO;
@@ -6721,7 +6975,7 @@ int main(int argc, char **argv) {
       CHECK(views_visible_last_wid == 2 && views_visible_last_on == 1);
 
       fw2.delegate = nil;
-      [win_slots removeObjectForKey:@2];
+      win_slot_remove(2);
       fw.delegate = nil;
       s0.win = w0;
       fake_in_bundle = NO;
@@ -7045,6 +7299,7 @@ int main(int argc, char **argv) {
       test_mac_host_settings_and_corner_caches(v0, s0);
       test_mac_wave5_caches_and_fast_paths(v0, s0);
       test_mac_wave8_wake_timer_and_request_fast_path(v0, s0);
+      test_mac_wave10_slot_mirror_and_notice_cache(v0, s0);
     }
   }
   crash_stage = 7;
