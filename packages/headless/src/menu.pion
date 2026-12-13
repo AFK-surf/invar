@@ -120,6 +120,17 @@ fn Menu::any_other_submenu_in_corridor(self : Menu, item : view::View) -> Bool {
 }
 
 ///|
+/// Whether `id` is the node id of an entry in this menu.
+fn Menu::has_entry_id(self : Menu, id : view::NodeId) -> Bool {
+  for let mut i = 0; i < self.entries.length(); i = i + 1 {
+    if self.entries[i].node.id() == id {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Whether any enabled entry in this menu is currently pointed at.
 fn Menu::any_enabled_entry_pointed(self : Menu) -> Bool {
   for let mut i = 0; i < self.entries.length(); i = i + 1 {
@@ -193,21 +204,34 @@ fn Menu::ensure_corridor_watch(self : Menu) -> Unit {
   self.corridor_watching = true
   let v = self.node
   let last_xy : signals::Ref[(Double, Double)] = signals::ref_new((-1.0, -1.0))
+  let moved : signals::Ref[Bool] = signals::ref_new(false)
   let seq : signals::Ref[Int] = signals::ref_new(0)
   let corridor_piece = fn(_lx : Double, _ly : Double) -> Int {
+    let xy = v.tree.pointer_said()
     if !self.has_active_corridor_submenu() {
-      last_xy.v = (-1.0, -1.0)
+      if xy.0 >= 0.0 && xy.1 >= 0.0 {
+        last_xy.v = xy
+      }
+      moved.v = false
       return 0
     }
-    let xy = v.tree.pointer_said()
     if xy.0 < 0.0 || xy.1 < 0.0 {
+      return 0
+    }
+    if last_xy.v.0 < 0.0 || last_xy.v.1 < 0.0 {
+      last_xy.v = xy
       return 0
     }
     if xy != last_xy.v {
       last_xy.v = xy
+      moved.v = true
       seq.v = seq.v + 1
     }
-    seq.v
+    if moved.v {
+      seq.v
+    } else {
+      0
+    }
   }
   v.reacts(fn() { v.pointer_piece(corridor_piece) }, at_start=false, fn(tick) {
     if tick > 0 {
@@ -532,6 +556,12 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
     })
     |> ignore
     if self.pointer_focus {
+      let is_expanded = fn() {
+        match expanded {
+          Some(e) => signals::untracked(e)
+          Option::None => false
+        }
+      }
       v.reacts(fn() { v.pointed() }, at_start=false, fn(over) {
         if (self.off)() {
           return
@@ -544,13 +574,25 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
           } else if self.takes_focus && !self.in_submenu_corridor() {
             self.node.ask_focus(visible=false) |> ignore
           }
-        } else if self.takes_focus && !self.in_submenu_corridor() {
+        } else if self.takes_focus && !self.in_submenu_corridor() && !is_expanded() {
           let (cur_focus, shown) = v.tree.focused_now()
           if cur_focus == Some(v.id()) && !shown && !self.any_enabled_entry_pointed() {
             self.node.ask_focus(visible=false) |> ignore
           }
         }
       })
+      match expanded {
+        Some(e) =>
+        v.reacts(e, at_start=false, fn(open) {
+          if !open && !(self.off)() && self.takes_focus && !self.in_submenu_corridor() {
+            let (cur_focus, shown) = v.tree.focused_now()
+            if cur_focus == Some(v.id()) && !shown && !signals::untracked(fn() { v.pointed() }) && !self.any_enabled_entry_pointed() {
+              self.node.ask_focus(visible=false) |> ignore
+            }
+          }
+        })
+        Option::None => ()
+      }
     }
     // (roving: Tab's one stop among the items, the last with the focus; said after `focusable`, which lets a stop go)
     self.rove.add(v, disabled=off)
