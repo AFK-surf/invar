@@ -189,7 +189,7 @@ test "submenu_corridor: pointer_focus=true crosses 4px gap, sustains >300ms diag
   let sub_item = match sub_item_ref.v { Some(x) => x; None => panic("missing sub_item") }
   assert(sub_item.focused() && !sub_item.focus_shown(), "submenu inherits pointer_focus=true")
 
-  // 4. Exit corridor onto Settings -> shortens 300ms corridor timer to 150ms close_delay_ms and focuses Settings
+  // 4. Exit corridor onto Settings (sibling outside corridor) -> closes immediately at 0ms and focuses Settings
   tree.at(800.0)
   tree.point_at(120.0, 58.0)
   let _ = tree.frame(420.0, 300.0, now=800.0)
@@ -199,14 +199,11 @@ test "submenu_corridor: pointer_focus=true crosses 4px gap, sustains >300ms diag
   assert(sub.in_corridor() && sub.open(), "inside corridor before exit")
 
   tree.at(840.0)
-  tree.point_at(110.0, 140.0) // vertically down onto Settings, outside corridor -> deadline converges to 840+150=990ms
+  tree.point_at(110.0, 140.0) // vertically down onto Settings, outside corridor -> immediate 0ms close
   let _ = tree.frame(420.0, 300.0, now=840.0)
   assert(!sub.in_corridor(), "Settings at (110, 140) is outside corridor")
   assert(sib_set.focused() && !sib_set.focus_shown(), "Settings takes implicit focus once outside corridor")
-  assert(sub.open(), "submenu still open before close_delay_ms expires")
-
-  let _ = tree.frame(420.0, 300.0, now=1010.0)
-  assert(!sub.open(), "submenu closes after shortened close_delay_ms (well before 1120ms)")
+  assert(!sub.open(), "moving to sibling outside corridor closes submenu immediately at 0ms")
 
   // 5. Moving from enabled item onto disabled item returns implicit focus to menu root (takes_focus=true)
   tree.at(1050.0)
@@ -432,6 +429,197 @@ test "submenu_corridor: RTL left-side corridor, pointer_focus=false default, and
   tree.at(560.0)
   tree.point_at(190.0, 80.0)
   let _ = tree.frame(420.0, 300.0, now=560.0)
+
+  tree.dispose()
+}
+
+test "submenu_corridor: sibling outside corridor closes at 0ms, diagonal deviation closes at 0ms, and expanded trigger keeps focus until close" {
+  let sub_open = signals::signal(false)
+  let menu_node_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let first_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let trig_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let next_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sub_item_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+  let sub = Submenu::new(
+    fn() { sub_open.get() },
+    fn(v : Bool) { sub_open.set(v) },
+    open_delay_ms=100.0,
+    close_delay_ms=150.0,
+    corridor_ms=300.0,
+  )
+
+  let tree = make_tree(fn(root : view::View) {
+    root.width(1200.0).height(800.0)
+    // Parent menu at (10, 40, 160, 110):
+    //   First Item   y=[44, 72]
+    //   More Tools   y=[72, 100]  (submenu trigger)
+    //   Next Action  y=[100, 128]
+    menu(
+      root,
+      fn(mv : view::View, m : Menu) {
+        menu_node_ref.v = Some(mv)
+        mv.over_at((Some(10.0), Some(40.0), None, None)).width(160.0).height(110.0)
+        first_ref.v = Some(
+          m.item(mv, fn() { "First Item" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(4.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+        trig_ref.v = Some(
+          m.sub_trigger(mv, sub, fn() { "More Tools" }, fn(tv : view::View, _it : MenuItem) {
+            tv.over_at((Some(4.0), Some(32.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+        next_ref.v = Some(
+          m.item(mv, fn() { "Next Action" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(60.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+      },
+      takes_focus=true,
+      pointer_focus=true,
+    )
+    |> ignore
+    root.show(fn() { sub_open.get() }, fn(s : view::View) {
+      sub.menu(s, fn(sv : view::View, sm : Menu) {
+        sv.over_at((Some(172.0), Some(72.0), None, None)).width(140.0).height(120.0)
+        sub_item_ref.v = Some(
+          sm.item(sv, fn() { "Sub Action" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(4.0), None, None)).width(132.0).height(28.0)
+          }),
+        )
+      })
+      |> ignore
+    }, at_once=true)
+  })
+  let _ = tree.frame(1200.0, 800.0, now=0.0)
+
+  let menu_node = match menu_node_ref.v { Some(x) => x; None => panic("missing menu_node") }
+  let first = match first_ref.v { Some(x) => x; None => panic("missing first") }
+  let trig = match trig_ref.v { Some(x) => x; None => panic("missing trig") }
+  let next = match next_ref.v { Some(x) => x; None => panic("missing next") }
+
+  // 1. Hover trigger to open submenu, then move vertically straight down outside corridor onto Next Action -> 0ms close
+  tree.at(10.0)
+  tree.point_at(80.0, 86.0)
+  let _ = tree.frame(1200.0, 800.0, now=10.0)
+  let _ = tree.frame(1200.0, 800.0, now=120.0)
+  assert(sub.open() && trig.focused() && !trig.focus_shown(), "submenu opened by hover")
+
+  tree.at(130.0)
+  tree.point_at(60.0, 114.0) // left of lx=80 on Next Action -> outside corridor
+  let _ = tree.frame(1200.0, 800.0, now=130.0)
+  assert(!sub.in_corridor(), "vertical drop onto sibling is outside corridor")
+  assert(!sub.open(), "moving vertically to sibling outside corridor closes submenu at 0ms")
+  assert(next.focused() && !next.focus_shown(), "sibling receives implicit focus")
+
+  // 2. Reopen by hover, move diagonally onto Next Action inside corridor (stays open, trigger keeps focus),
+  //    then deviate left on the same sibling outside corridor -> sibling takes focus and submenu closes at 0ms
+  tree.at(200.0)
+  tree.point_at(100.0, 86.0)
+  let _ = tree.frame(1200.0, 800.0, now=200.0)
+  let _ = tree.frame(1200.0, 800.0, now=310.0)
+  assert(sub.open() && trig.focused(), "submenu reopened")
+
+  tree.at(320.0)
+  tree.point_at(140.0, 114.0) // diagonally right-down onto Next Action inside corridor
+  let _ = tree.frame(1200.0, 800.0, now=320.0)
+  assert(sub.in_corridor() && sub.open(), "diagonal move over sibling inside corridor keeps submenu open")
+  assert(trig.focused() && !next.focused(), "trigger keeps focus while pointer is inside corridor")
+
+  tree.at(340.0)
+  tree.point_at(70.0, 114.0) // deviate left on Next Action -> outside corridor
+  let _ = tree.frame(1200.0, 800.0, now=340.0)
+  assert(!sub.in_corridor(), "deviated pointer on sibling is outside corridor")
+  assert(next.focused() && !next.focus_shown(), "sibling takes implicit focus upon leaving corridor")
+  assert(!sub.open(), "deviating outside corridor on sibling closes submenu at 0ms")
+
+  // 3. Reopen by hover, move pointer far outside menu to (1000, 700):
+  //    during close_delay_ms grace period trigger keeps implicit focus, so Down goes to Next Action (not First Item)
+  //    and closes submenu immediately at 0ms
+  tree.at(400.0)
+  tree.point_at(100.0, 86.0)
+  let _ = tree.frame(1200.0, 800.0, now=400.0)
+  let _ = tree.frame(1200.0, 800.0, now=510.0)
+  assert(sub.open() && trig.focused() && !trig.focus_shown(), "submenu open on trigger")
+
+  tree.at(520.0)
+  tree.point_at(1000.0, 700.0)
+  let _ = tree.frame(1200.0, 800.0, now=520.0)
+  assert(sub.open(), "submenu stays open during close_delay_ms grace period")
+  assert(trig.focused() && !trig.focus_shown(), "expanded trigger retains implicit focus while pointer is outside menu")
+  assert(!menu_node.focused(), "menu root must not steal focus while trigger submenu is expanded")
+
+  assert(tree.key_at(6, 0, 560.0), "Down arrow handled during grace period")
+  let _ = tree.frame(1200.0, 800.0, now=560.0)
+  assert(next.focused() && next.focus_shown(), "Down advances to trigger's next sibling")
+  assert(!first.focused(), "Down must not jump back to menu's first item")
+  assert(!sub.open(), "keyboard Down closes submenu immediately at 0ms")
+
+  // 4. Reopen by hover, move pointer to (1000, 700), do not press any key:
+  //    after close_delay_ms expires and submenu closes, implicit focus returns to menu root
+  tree.at(700.0)
+  tree.point_at(100.0, 86.0)
+  let _ = tree.frame(1200.0, 800.0, now=700.0)
+  let _ = tree.frame(1200.0, 800.0, now=810.0)
+  assert(sub.open() && trig.focused() && !trig.focus_shown(), "submenu open before outside move")
+
+  tree.at(820.0)
+  tree.point_at(1000.0, 700.0)
+  let _ = tree.frame(1200.0, 800.0, now=820.0)
+  assert(sub.open() && trig.focused(), "trigger keeps focus while submenu is still open")
+
+  let _ = tree.frame(1200.0, 800.0, now=990.0)
+  assert(!sub.open(), "submenu closes after close_delay_ms")
+  assert(menu_node.focused() && !menu_node.focus_shown() && !trig.focused(), "focus returns to menu root after submenu closes")
+
+  // 5. Keyboard open (Right) then close via Escape and Left: visible focus stays on trigger (not stolen to menu root)
+  trig.ask_focus(visible=true) |> ignore
+  let _ = tree.frame(1200.0, 800.0, now=1020.0)
+  assert(tree.key_at(4, 0, 1030.0), "Right arrow opens submenu")
+  let _ = tree.frame(1200.0, 800.0, now=1030.0)
+  assert(sub.open(), "submenu opened by Right arrow")
+  let sub_item = match sub_item_ref.v { Some(x) => x; None => panic("missing sub_item") }
+  assert(sub_item.focused() && sub_item.focus_shown(), "submenu first item took visible focus")
+
+  assert(tree.key_at(17, 0, 1050.0), "Escape closes submenu")
+  let _ = tree.frame(1200.0, 800.0, now=1050.0)
+  assert(!sub.open(), "submenu closed by Escape")
+  assert(trig.focused() && trig.focus_shown() && !menu_node.focused(), "Escape returns visible focus to trigger without menu root stealing it")
+
+  assert(tree.key_at(4, 0, 1070.0), "Right arrow reopens submenu")
+  let _ = tree.frame(1200.0, 800.0, now=1070.0)
+  assert(sub.open(), "submenu reopened by Right arrow")
+  assert(tree.key_at(3, 0, 1090.0), "Left arrow closes submenu")
+  let _ = tree.frame(1200.0, 800.0, now=1090.0)
+  assert(!sub.open(), "submenu closed by Left arrow")
+  assert(trig.focused() && trig.focus_shown() && !menu_node.focused(), "Left returns visible focus to trigger without menu root stealing it")
+
+  // 6. Keyboard open (Right) with pointer stationary outside menu: stays open past close_delay_ms (220ms > 150ms)
+  //    and stays open even if the outside pointer later moves while focus is inside the submenu
+  tree.at(1200.0)
+  tree.point_at(40.0, 16.0) // stationary pointer on an outside button above the menu
+  let _ = tree.frame(1200.0, 800.0, now=1200.0)
+  trig.ask_focus(visible=true) |> ignore
+  let _ = tree.frame(1200.0, 800.0, now=1210.0)
+  assert(tree.key_at(4, 0, 1220.0), "Right arrow opens submenu with stationary outside pointer")
+  let _ = tree.frame(1200.0, 800.0, now=1220.0)
+  assert(sub.open(), "submenu opened by keyboard")
+  let sub_item2 = match sub_item_ref.v { Some(x) => x; None => panic("missing sub_item") }
+  assert(sub_item2.focused() && sub_item2.focus_shown(), "submenu item focused after keyboard open")
+
+  // Advance 220ms (> close_delay_ms=150ms) with stationary pointer -> MUST stay open
+  let _ = tree.frame(1200.0, 800.0, now=1440.0)
+  assert(sub.open(), "stationary outside pointer must not close keyboard-opened submenu after close_delay_ms")
+  assert(sub_item2.focused() && sub_item2.focus_shown(), "focus remains inside keyboard-opened submenu")
+
+  // Now actually move the outside pointer and advance another 220ms -> MUST still stay open while focus is inside
+  tree.at(1460.0)
+  tree.point_at(60.0, 18.0)
+  let _ = tree.frame(1200.0, 800.0, now=1460.0)
+  let _ = tree.frame(1200.0, 800.0, now=1680.0)
+  assert(sub.open(), "moving outside pointer must not close submenu while focus is inside it")
+  assert(sub_item2.focused() && sub_item2.focus_shown(), "focus still inside submenu after outside pointer movement")
 
   tree.dispose()
 }

@@ -201,6 +201,9 @@ fn Submenu::later_to(self : Submenu, node : view::View, on : Bool, ms : Double) 
   self.waiting.v = node.at_moment(when, fn() {
     self.waiting.v = fn() { }
     self.close_at.v = Option::None
+    if !on && (self.by_hand.v || self.enter.v || self.focus_inside() || signals::untracked(fn() { self.hovered() })) {
+      return
+    }
     if signals::untracked(self.now) != on {
       (self.set)(on)
     }
@@ -212,6 +215,7 @@ fn Submenu::later_to(self : Submenu, node : view::View, on : Bool, ms : Double) 
 fn Submenu::watching_corridor(self : Submenu) -> Bool {
   signals::untracked(self.now) &&
   !self.by_hand.v &&
+  !self.enter.v &&
   !self.focus_inside() &&
   !signals::untracked(fn() { self.hovered() })
 }
@@ -337,19 +341,31 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
       sub.last_on_opener.v = Some(node.tree.pointer_said())
     }
   })
-  // (the pointer come over the trigger or the submenu, or gone from both: opened or closed after its wait)
+  let focus_on_sibling = fn() {
+    match node.tree.focused_now().0 {
+      Some(fid) => fid != node.id() && fid != self.node.id() && self.has_entry_id(fid)
+      Option::None => false
+    }
+  }
+  // (the pointer come over the trigger or the submenu, or gone from both: opened or closed after its wait;
+  // when focus already moved to a sibling outside the aiming corridor, close at once)
   node.reacts(fn() { sub.hovered() }, at_start=false, fn(over) {
     if over {
       if !off() {
         sub.later_to(node, true, sub.open_delay_ms)
       }
     } else if !sub.by_hand.v && !sub.focus_inside() {
-      let delay = if sub.in_corridor() { sub.corridor_ms } else { sub.close_delay_ms }
-      sub.later_to(node, false, delay)
+      if !sub.in_corridor() && focus_on_sibling() {
+        sub.now_to(false)
+      } else {
+        let delay = if sub.in_corridor() { sub.corridor_ms } else { sub.close_delay_ms }
+        sub.later_to(node, false, delay)
+      }
     }
   })
   // (the keys gone from the trigger, not into the submenu, the pointer on neither:
-  // visible keyboard navigation closes at once; implicit pointer focus changes respect the aiming corridor / close delay)
+  // visible keyboard navigation or moving to a sibling item outside the aiming corridor closes at once;
+  // other implicit pointer focus changes respect the aiming corridor / close delay)
   node.reacts(fn() { node.focused() }, at_start=false, fn(on) {
     if !on &&
     !sub.by_hand.v &&
@@ -357,7 +373,7 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
     !signals::untracked(fn() { sub.hovered() }) &&
     signals::untracked(sub.now) {
       let (_, shown) = node.tree.focused_now()
-      if shown {
+      if shown || (!sub.in_corridor() && focus_on_sibling()) {
         sub.now_to(false)
       } else if !sub.in_corridor() {
         let target = node.cause_at() + sub.close_delay_ms
@@ -447,6 +463,7 @@ pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Me
       v.at_moment(v.cause_at(), fn() {
         if self.enter.v {
           self.enter.v = false
+          self.call_off()
           match self.inner.v {
             Some(m) => m.focus_first() |> ignore
             Option::None => ()
