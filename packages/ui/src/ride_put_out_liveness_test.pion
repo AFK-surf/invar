@@ -1,0 +1,198 @@
+// A list drawn whole as one holds each of its rows by a header (kind 13) naming the row's own group (Ctx::ride_end,
+// Ctx::ride_copy): what holds such a header holds that group, as a group of the host's holds what it names. A row
+// painted outside its list's group (a snapshot of it, a layer moving it apart, a fade) is kept anew there and lets its
+// old group go: the list kept with a header naming that group is let go with it, never drawn again by its header nor
+// drawn out (ride_put_out's "group let go", a host drawing nothing where the row was).
+
+fn rpl_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="ride_put_out_liveness_test.pion")
+  }
+}
+
+// (a long list of 52pt rows, each a ground and its words, in a body held for a snapshot)
+fn rpl_tester(s : view::Scroll, body_ref : Array[view::View]) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(400.0).height(1040.0).ground(0xFFFFFFFFL)
+      root.box(fn(body : view::View) {
+        body.fill()
+        body_ref.push(body)
+        body.list_uniform(fn() { 100_000 }, 52.0, fn(row : view::View, i : () -> Int) {
+          row.width(400.0).height(52.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+          row.as_row()
+          row.box(fn(w : view::View) { w.words(view::Live::By(fn() { "row\{i()}" }), look=view::words_plain) |> ignore }) |> ignore
+        }, scroll=s)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=1040.0,
+    scale=2.0,
+  )
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+  t
+}
+
+// (the list kept whole as one: what a column scrolls by its offset alone, kept with a group of the host's)
+fn rpl_list() -> Option[RideKept] {
+  guard view_app.v is Some(tree) else { return None }
+  let mut out : Option[RideKept] = None
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.group >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      _ => ()
+    }
+  }
+  out
+}
+
+// (every header held by what is kept, and every header among the frame's, naming a group still kept, none let go
+// toward the host: as the host draws it, never a group it dropped)
+fn rpl_heads_sound(what : String) -> Unit {
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.heads => {
+        let m = k.inst.length() / inst_size
+        for i in 0..<m {
+          let b = i * inst_size
+          if k.inst[b + 5] == 13.0f {
+            let g = k.inst[b + 12].to_double().to_int()
+            rpl_check(ride_groups.contains(g), "\{what}: kept list's header names group \{g}, let go")
+            rpl_check(!ride_groups_gone.contains(g), "\{what}: kept list's header names group \{g}, told gone")
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+// (the rows shown, by their words, within the window)
+fn rpl_shown(t : Tester) -> Array[String] {
+  let out : Array[String] = []
+  for d in t.drawn() {
+    if d.words.length() > 3 && d.words.code_unit_at(0) == 'r'.to_int() && d.words.code_unit_at(1) == 'o'.to_int() && d.y + d.h > 0.0 && d.y < 1040.0 {
+      out.push(d.words)
+    }
+  }
+  out
+}
+
+test "ride put out: a list's rows snapshot between frames let the list's group go with theirs" {
+  let s = view::Scroll::list()
+  let body_ref : Array[view::View] = []
+  let t = rpl_tester(s, body_ref)
+  t.draw()
+  s.put(52.0)
+  t.frame_at(16.0)
+  s.put(104.0)
+  t.frame_at(32.0)
+  rpl_check(rpl_list() is Some(k) && k.heads, "the list kept whole as one, its rows by their headers")
+  rpl_heads_sound("before the snapshot")
+  // (a snapshot of the list's body: painted apart from the window's frame (shooting), each row kept anew there)
+  match capture_node_snapshot(body_ref[0]) {
+    Some(snap) => snap.release()
+    None => rpl_check(false, "the snapshot taken")
+  }
+  rpl_heads_sound("after the snapshot")
+  // (nothing changed: the window's frame drawn again as it was, every row shown, none drawn out of a group let go)
+  t.frame_at(48.0)
+  rpl_heads_sound("the frame after the snapshot")
+  let shown = rpl_shown(t)
+  rpl_check(shown.contains("row2") && shown.contains("row10"), "the frame after the snapshot: rows shown (\{shown.length()})")
+  s.put(156.0)
+  t.frame_at(64.0)
+  rpl_heads_sound("scrolled after the snapshot")
+  let shown2 = rpl_shown(t)
+  rpl_check(shown2.contains("row3") && !shown2.contains("row2"), "scrolled after the snapshot: row 3 at the top")
+  t.dispose()
+}
+
+test "ride put out: a list's row let go alone lets the list kept with its header go" {
+  let s = view::Scroll::list()
+  let body_ref : Array[view::View] = []
+  let t = rpl_tester(s, body_ref)
+  t.draw()
+  s.put(52.0)
+  t.frame_at(16.0)
+  let k = match rpl_list() {
+    Some(k) => k
+    None => abort("the list kept whole as one")
+  }
+  rpl_check(k.heads, "the list holds its rows by their headers")
+  // (a row whose group the list's names, let go by whatever lets it go (a look baked into it woke, its glyphs made
+  // again, a snapshot or a frame painting it outside the list's group): the list let go with it)
+  let mut row : Option[view::NodeId] = None
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(r) if !r.heads && r.group >= 0 && row is None => row = Some(id)
+      _ => ()
+    }
+  }
+  match row {
+    Some(id) => {
+      ride_let_go(id)
+      // (and the window painted anew, as what lets a row go asks: folded_node_looks_woke, a node's change)
+      view_due.v.set(view_due.v.untracked() + 1)
+    }
+    None => rpl_check(false, "a row kept by a group")
+  }
+  // (nothing changed in the tree: the frame drawn, the list drawn whole as one again, never by a header naming the
+  // group let go)
+  t.frame_at(32.0)
+  rpl_heads_sound("the frame after a row let go")
+  rpl_check(!ride_groups.contains(k.group), "the list's group let go with its row's")
+  rpl_check(rpl_list() is Some(k2) && k2.heads && k2.group != k.group, "the list kept anew, by a group of its own")
+  let shown = rpl_shown(t)
+  rpl_check(shown.contains("row1") && shown.contains("row10"), "the frame after a row let go: rows shown (\{shown.length()})")
+  t.dispose()
+}
+
+test "ride put out: a list holding a header whose group went untold is drawn anew, never by its header" {
+  // (the list's row let go with nothing telling the list (what held it said otherwise since, as where it was drawn in
+  // another list): the list's header naming it found let go as it would be drawn again (ride_heads_live), the list
+  // drawn whole as one anew)
+  let s = view::Scroll::list()
+  let body_ref : Array[view::View] = []
+  let t = rpl_tester(s, body_ref)
+  t.draw()
+  s.put(52.0)
+  t.frame_at(16.0)
+  let k = match rpl_list() {
+    Some(k) => k
+    None => abort("the list kept whole as one")
+  }
+  let mut row : Option[view::NodeId] = None
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(r) if !r.heads && r.group >= 0 && row is None => row = Some(id)
+      _ => ()
+    }
+  }
+  match row {
+    Some(id) => {
+      match ride_kept.get(id) {
+        Some(r) => r.held_by = None
+        None => ()
+      }
+      ride_let_go(id)
+      view_due.v.set(view_due.v.untracked() + 1)
+    }
+    None => rpl_check(false, "a row kept by a group")
+  }
+  rpl_check(ride_groups.contains(k.group) && !ride_heads_live(k), "the list's header names a group let go, the list untold")
+  t.frame_at(32.0)
+  rpl_heads_sound("the frame after a row let go untold")
+  rpl_check(rpl_list() is Some(k2) && k2.heads && k2.group != k.group, "the list kept anew, by a group of its own")
+  let shown = rpl_shown(t)
+  rpl_check(shown.contains("row1") && shown.contains("row10"), "the frame after a row let go untold: rows shown (\{shown.length()})")
+  t.dispose()
+}

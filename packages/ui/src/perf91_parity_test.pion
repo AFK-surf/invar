@@ -202,6 +202,7 @@ fn perf91_make_kept(
     moves_union: union,
     clips_match_e: clips_match_e,
     round_clip: -1,
+    held_by: None,
   }
 }
 
