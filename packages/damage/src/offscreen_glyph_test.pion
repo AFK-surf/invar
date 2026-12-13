@@ -235,3 +235,97 @@ test "offscreen glyphs: after glass, a group or a lens holding it, kept (the hos
   og_assert(og_shown_xs(Damage::new(), mk_l(1)).length() == 3, "after a lens without glass: out")
   og_assert(og_shown_xs(Damage::new(), mk_l(5)).length() == 4, "after a lens holding glass: kept")
 }
+
+test "offscreen glyphs: large frame below copy threshold skips copy when last <= 0" {
+  let rects : Array[(Double, Double, Double, Double, Int)] = [
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (0.0, 20.0, 0.0, 0.0, 13),
+  ]
+  for i in 0..<300 {
+    rects.push((10.0 + (i % 20).to_double() * 15.0, 20.0, 10.0, 12.0, 1))
+  }
+  for i in 0..<10 {
+    rects.push((5.0 + i.to_double(), 600.0, 10.0, 12.0, 1))
+  }
+  let a = mk_frame(rects)
+  a[60 + 12] = 7.0
+  a[60 + 14] = 1.0
+  for j in 16..<20 {
+    a[60 + j] = 0.0
+  }
+  let count = rects.length()
+  let d = Damage::new()
+  d.group_set(7, mk_frame([(0.0, 0.0, 100.0, 40.0, 0)]), 1)
+  let (out, out_n) = d.occlude(a, count, 400.0, 300.0)
+  og_assert(physical_equal(out, a), "expected zero-copy return when last <= 0 and off * 16 < count")
+  og_assert(out_n == count, "expected full count \{count}, got \{out_n}")
+  og_assert(d.occ_hid == 0, "expected occ_hid == 0, got \{d.occ_hid}")
+  og_assert(d.occ_last == -1, "expected occ_last == -1, got \{d.occ_last}")
+  a[60 + 1] = 80.0
+  match d.occlude_moved(a, count, 400.0, 300.0, [1]) {
+    Some((out2, out_n2)) => {
+      og_assert(physical_equal(out2, a), "expected occlude_moved zero-copy return")
+      og_assert(out_n2 == count, "expected occlude_moved full count \{count}, got \{out_n2}")
+      og_assert(d.occ_hid == 0, "expected occlude_moved occ_hid == 0, got \{d.occ_hid}")
+    }
+    None => og_assert(false, "expected occlude_moved fast path")
+  }
+}
+
+test "offscreen glyphs: large frame below copy threshold clears hidden when last > 0" {
+  let rects : Array[(Double, Double, Double, Double, Int)] = [
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (0.0, 20.0, 0.0, 0.0, 13),
+  ]
+  for i in 0..<299 {
+    rects.push((10.0 + (i % 20).to_double() * 15.0, 20.0, 10.0, 12.0, 1))
+  }
+  // Opaque card covering y=[100, 300]: area 80000 >= 400*300*0.125, sets last > 0 without hiding anything initially
+  rects.push((0.0, 100.0, 400.0, 200.0, 0))
+  for i in 0..<10 {
+    rects.push((5.0 + i.to_double(), 600.0, 10.0, 12.0, 1))
+  }
+  let a = mk_frame(rects)
+  a[60 + 12] = 7.0
+  a[60 + 14] = 1.0
+  for j in 16..<20 {
+    a[60 + j] = 0.0
+  }
+  let count = rects.length()
+  let d = Damage::new()
+  d.group_set(7, mk_frame([(0.0, 0.0, 100.0, 40.0, 0)]), 1)
+  let (out, out_n) = d.occlude(a, count, 400.0, 300.0)
+  og_assert(physical_equal(out, a), "expected zero-copy return when last > 0 and hid == off below threshold")
+  og_assert(out_n == count, "expected full count \{count}, got \{out_n}")
+  og_assert(d.occ_hid == 0, "expected occ_hid == 0, got \{d.occ_hid}")
+  og_assert(d.occ_last > 0, "expected occ_last > 0, got \{d.occ_last}")
+  // Move the kind=13 group behind the opaque card (y=[150, 190] inside [100, 300]): only this 1 unit should be hidden
+  a[60 + 1] = 150.0
+  match d.occlude_moved(a, count, 400.0, 300.0, [1]) {
+    Some((out2, out_n2)) => {
+      og_assert(!physical_equal(out2, a), "expected compacted buffer once moved group is covered")
+      og_assert(d.occ_hid == 1, "expected occ_hid == 1, got \{d.occ_hid}")
+      og_assert(out_n2 == count - 1, "expected out_n == \{count - 1}, got \{out_n2}")
+    }
+    None => og_assert(false, "expected occlude_moved fast path")
+  }
+}
+
+test "offscreen glyphs: large frame at or above copy threshold still culls all offscreen glyphs" {
+  let rects : Array[(Double, Double, Double, Double, Int)] = [
+    (0.0, 0.0, 400.0, 300.0, 0),
+  ]
+  for i in 0..<256 {
+    rects.push((10.0 + (i % 20).to_double() * 15.0, 20.0, 10.0, 12.0, 1))
+  }
+  for i in 0..<32 {
+    rects.push((5.0 + i.to_double(), 600.0, 10.0, 12.0, 1))
+  }
+  let a = mk_frame(rects)
+  let count = rects.length()
+  let d = Damage::new()
+  let (out, out_n) = d.occlude(a, count, 400.0, 300.0)
+  og_assert(!physical_equal(out, a), "expected compacted copy when off * 16 >= count")
+  og_assert(d.occ_hid == 32, "expected occ_hid == 32, got \{d.occ_hid}")
+  og_assert(out_n == count - 32, "expected out_n == \{count - 32}, got \{out_n}")
+}
