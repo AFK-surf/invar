@@ -431,7 +431,9 @@ fn touch(node : Node) -> Unit {
   if node.cache_gen != generation.v {
     node.cache_gen = generation.v
     if !reusing.v || node.dirty {
-      node.cache_used = 0
+      if node.m_out_gen != generation.v {
+        node.cache_used = 0
+      }
       node.p_ok = false
       node.p_content_sized = false
       node.dirty = false
@@ -1797,7 +1799,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       } else if c.cache_gen != gen_now {
         c.cache_gen = gen_now
         if !reusing_now || c.dirty {
-          c.cache_used = 0
+          if c.m_out_gen != gen_now {
+            c.cache_used = 0
+          }
           c.p_ok = false
           c.p_content_sized = false
           c.dirty = false
