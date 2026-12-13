@@ -77,6 +77,244 @@ test "touch-move over scrolls_window defers row mount and layout to budgeted fra
   t.dispose()
 }
 
+test "touch-move with eager_settle active defers outer settle, sights, withins and glyphs_ahead to budgeted frame" {
+  let ks = collections::arr_makei(40, fn(i) { i })
+  let sc = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let built : Array[(Int, Bool)] = []
+  let sights_seen : Array[Int] = []
+  let within_seen = signals::ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.laid_before_causes()
+      root.laid_before_moves()
+      let _ = root.box(fn(p : view::View) {
+        let _ = p.width(Some(300.0)).height(Some(200.0))
+        p.reacts(fn() { p.pointer_within() }, fn(w) { within_seen.v = w })
+        let _ = p.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(slot : view::View, k : Int) {
+            let in_budget = match view_tree() {
+              Some(tr) => tr.frame_budget_active()
+              None => false
+            }
+            built.push((k, in_budget))
+            let _ = slot.box(fn(b : view::View) {
+              let _ = b.height(Some(40.0))
+              let _ = b.words("erow\{k}")
+            })
+          },
+          est=40.0,
+          bar=tree_scroll_bar(),
+          slop=touch_slop(),
+          at_once=true,
+          place=place,
+        )
+      })
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.check_looks(false)
+  let _ = place.on_sight(fn(s) {
+    sights_seen.push(s.first)
+  })
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+  let built_initial = built.length()
+  debug_assert(built_initial == 5, "initial frame mounts rows 0..4, got \{built_initial}")
+  let sights_initial = sights_seen.length()
+  let computes_before = tree.work().computes
+
+  let h = hostapi::host()
+  let orig_able = h.glyphs_ahead_able
+  let orig_ahead = h.glyphs_ahead
+  let ahead_calls = signals::ref_new(0)
+  h.glyphs_ahead_able = fn() -> Bool { true }
+  h.glyphs_ahead = fn(_keys : FixedArray[Int], n : Int) -> Unit {
+    if n > 0 {
+      ahead_calls.v += 1
+    }
+  }
+
+  // 1. touch-down: establishes candidate scroll claimer without dragging yet.
+  t.touch_raw(0, 1, 150.0, 180.0, 20.0)
+  let computes_after_down = tree.work().computes
+  let ahead_after_down = ahead_calls.v
+  // Seed pending glyphs_laid so an un-deferred view_event_said would immediately call h.glyphs_ahead.
+  glyphs_laid.push(12345)
+
+  // 2. First touch-move crossing touch slop: claims Dragging(id) inside view_pointer and must defer outer settle.
+  t.touch_raw(1, 1, 150.0, 110.0, 24.0)
+  debug_assert(
+    tree.event_settle_deferred(),
+    "slop-crossing touch-move must mark outer event_settle_deferred",
+  )
+  debug_assert(
+    built.length() == built_initial,
+    "slop-crossing touch-move must not synchronously mount rows: \{built_initial} -> \{built.length()}",
+  )
+  debug_assert(
+    tree.work().computes == computes_after_down,
+    "slop-crossing touch-move must not run unbudgeted tree.layout(): \{computes_after_down} -> \{tree.work().computes}",
+  )
+  debug_assert(
+    ahead_calls.v == ahead_after_down,
+    "slop-crossing touch-move must not call glyphs_ahead() before frame_body",
+  )
+  debug_assert(
+    sights_seen.length() == sights_initial,
+    "slop-crossing touch-move must defer sights_now() until frame_body",
+  )
+
+  // 3. Subsequent continuous touch-move while Dragging(id) is active: must also defer outer settle & glyphs_ahead.
+  t.touch_raw(1, 1, 150.0, 40.0, 28.0)
+  debug_assert(
+    tree.event_settle_deferred(),
+    "continuous touch-move must mark outer event_settle_deferred",
+  )
+  debug_assert(
+    built.length() == built_initial,
+    "continuous touch-move must not synchronously mount rows: \{built_initial} -> \{built.length()}",
+  )
+  debug_assert(
+    tree.work().computes == computes_after_down,
+    "continuous touch-move must not run unbudgeted tree.layout(): \{computes_after_down} -> \{tree.work().computes}",
+  )
+  debug_assert(
+    ahead_calls.v == ahead_after_down,
+    "continuous touch-move must not call glyphs_ahead() before frame_body",
+  )
+
+  // 4. Following frame_body drains layout, mounts newly visible rows under frame budget, and updates sights.
+  t.frame(ms=16.0)
+  debug_assert(
+    built.length() > built_initial,
+    "budgeted frame_body must mount newly visible scrolled rows: \{built_initial} -> \{built.length()}",
+  )
+  for i in built_initial..<built.length() {
+    let (k, in_budget) = built[i]
+    debug_assert(in_budget, "row \{k} must be mounted inside budgeted frame_body (frame_budget_active() == true)")
+  }
+  debug_assert(sc.at(tree) > 0.0, "scroll offset must advance after touch drag: \{sc.at(tree)}")
+  debug_assert(
+    sights_seen.length() > sights_initial && sights_seen[sights_seen.length() - 1] > 0,
+    "frame_body must drain owed sights after deferred touch-move",
+  )
+  let drawn_row6 = collections::arr_iter(t.drawn()).any(fn(d) { d.words == "erow6" })
+  debug_assert(drawn_row6, "row 6 must be drawn after budgeted frame_body")
+
+  // 5. touch-up settles normally with no leftover deferred flag and flushes glyphs_ahead.
+  let ahead_before_up = ahead_calls.v
+  glyphs_laid.push(23456)
+  t.touch_raw(2, 1, 150.0, 40.0, 40.0)
+  debug_assert(
+    !tree.event_settle_deferred(),
+    "touch-up must not defer end-of-event settlement",
+  )
+  debug_assert(
+    ahead_calls.v > ahead_before_up,
+    "touch-up must flush glyphs_ahead normally",
+  )
+  h.glyphs_ahead_able = orig_able
+  h.glyphs_ahead = orig_ahead
+  let _ = computes_before
+  let _ = within_seen.v
+  t.dispose()
+}
+
+test "consecutive 240Hz touch-moves with scrollbar and inter-event signal write avoid unbudgeted withins layout" {
+  let ks = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let sc = view::Scroll::list()
+  let built : Array[(Int, Bool)] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.transitions_only()
+      root.laid_before_moves()
+      let _ = root.box(fn(p : view::View) {
+        let _ = p.width(Some(300.0)).height(Some(200.0))
+        let _ = p.scrolls_window(
+          sc,
+          fn() { ks.get() },
+          fn(slot : view::View, k : Int) {
+            let in_budget = match view_tree() {
+              Some(tr) => tr.frame_budget_active()
+              None => false
+            }
+            built.push((k, in_budget))
+            let _ = slot.box(fn(b : view::View) {
+              let _ = b.height(Some(40.0))
+              let _ = b.words("srow\{k}")
+            })
+          },
+          est=40.0,
+          bar=tree_scroll_bar(),
+          slop=touch_slop(),
+          at_once=true,
+        )
+      })
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+  let built_initial = built.length()
+  debug_assert(built_initial == 5, "initial frame mounts rows 0..4, got \{built_initial}")
+
+  // touch-down establishes scroll claimer; pointer is not on viewport (!pointer_on()).
+  t.touch_raw(0, 1, 150.0, 180.0, 20.0)
+  let computes_after_down = tree.work().computes
+
+  // 1st touch-move at t=24ms (crosses touch slop) -> must defer outer settle.
+  t.touch_raw(1, 1, 150.0, 110.0, 24.0)
+  debug_assert(
+    built.length() == built_initial,
+    "1st touch-move must not synchronously mount rows: \{built_initial} -> \{built.length()}",
+  )
+  debug_assert(
+    tree.work().computes == computes_after_down,
+    "1st touch-move must not trigger unbudgeted layout: \{computes_after_down} -> \{tree.work().computes}",
+  )
+
+  // Inter-event external signal write (e.g. incoming message updating list) while !pointer_on():
+  // must not arm withins_owed to trigger unbudgeted withins_laid() on the 2nd touch-move.
+  let next_ks = collections::arr_makei(41, fn(i) { i })
+  ks.set(next_ks)
+
+  // 2nd touch-move at t=28ms before frame_body (240Hz cadence): must still do 0 unbudgeted layout/mounts.
+  t.touch_raw(1, 1, 150.0, 40.0, 28.0)
+  debug_assert(
+    built.length() == built_initial,
+    "2nd touch-move after signal write must not synchronously mount rows: \{built_initial} -> \{built.length()}",
+  )
+  debug_assert(
+    tree.work().computes == computes_after_down,
+    "2nd touch-move after signal write must not trigger unbudgeted withins_laid() layout: \{computes_after_down} -> \{tree.work().computes}",
+  )
+
+  // Next frame_body hydrates newly visible rows under frame budget.
+  t.frame(ms=16.0)
+  debug_assert(
+    built.length() > built_initial,
+    "budgeted frame_body must mount newly visible rows: \{built_initial} -> \{built.length()}",
+  )
+  for i in built_initial..<built.length() {
+    let (k, in_budget) = built[i]
+    debug_assert(in_budget, "row \{k} must be mounted inside budgeted frame_body (frame_budget_active() == true)")
+  }
+  debug_assert(sc.at(tree) > 0.0, "scroll offset must advance after 240Hz touch drag: \{sc.at(tree)}")
+
+  t.touch_raw(2, 1, 150.0, 40.0, 40.0)
+  t.dispose()
+}
+
 test "desktop mouse hover move still updates pointed row immediately" {
   let pointed = [false, false, false, false]
   let t = Tester::tree(fn(root : view::View) {
