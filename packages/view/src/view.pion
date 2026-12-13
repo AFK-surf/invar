@@ -457,6 +457,10 @@ pub struct Tree {
   mut withins_restore_due : Bool
   moment_passes : Array[(Double, Int)]
   mut draining : Int
+  // (how deep those marked are being pulled, Tree::pull; and the clock set to the logic's moment and back, under way:
+  // Tree::clock_free)
+  mut pulling : Int
+  mut measuring_bound : Bool
   mut bindings : Int
   pulls_marked : Array[Bound]
   mut layout_due : Bool
@@ -953,6 +957,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     withins_restore_due: false,
     moment_passes: [],
     draining: 0,
+    pulling: 0,
+    measuring_bound: false,
     bindings: 0,
     pulls_marked: [],
     timeline: [],
@@ -3813,6 +3819,7 @@ fn Tree::pull(self : Tree) -> Unit {
   }
   let t0 = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
   self.bindings_timing += 1
+  self.pulling += 1
   while self.pulls_marked.length() > 0 {
     let marked = self.pulls_marked.copy()
     self.pulls_marked.clear()
@@ -3832,6 +3839,7 @@ fn Tree::pull(self : Tree) -> Unit {
       }
     }
   }
+  self.pulling -= 1
   self.bindings_timing -= 1
   self.part_ended("tree bindings", t0)
 }
@@ -8097,6 +8105,16 @@ pub fn Tree::placed_against_laid(self : Tree, id : NodeId) -> Option[(Bool, Doub
 fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
   self.clock_to(ms, beat=true)
   self.pull()
+  self.bindings_due_run()
+  self.after_bindings_run()
+}
+
+///|
+/// The bindings due run, in the order they were told, those told again as they run run in turn (one run already, pulled
+/// as something asked at once, not again). Inside another run of them (a binding laying out or measuring), the queue is
+/// that one's: gone through from its start, never emptied under it, for it to go on from where it was.
+fn Tree::bindings_due_run(self : Tree) -> Unit {
+  let outer = self.draining == 0
   self.draining += 1
   let mut i = 0
   while i < self.bindings_due.length() {
@@ -8107,9 +8125,28 @@ fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
     i = i + 1
   }
   self.draining -= 1
-  self.bindings_due.clear()
-  ()
-  self.after_bindings_run()
+  if outer {
+    self.bindings_due.clear()
+  }
+}
+
+///|
+/// Whether a binding due is still to run (inside a run of them, the queue holds those that ran too).
+fn Tree::bindings_left(self : Tree) -> Bool {
+  for b in self.bindings_due {
+    if b.queued && b.live {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether the clock may be set to the logic's moment and back (Tree::measured_now, Tree::laid_now,
+/// Tree::settle_layout_at): not as the bindings due run, those marked are pulled, or another has it set so. That tells
+/// every binding that follows the clock again, each run of one telling the others again without end.
+fn Tree::clock_free(self : Tree) -> Bool {
+  self.draining == 0 && self.pulling == 0 && !self.measuring_bound
 }
 
 ///|
@@ -8146,14 +8183,25 @@ fn Tree::measured_now(self : Tree) -> Unit {
   }
   // (asked in a change holding its boxes: those put first)
   self.boxes_flushed()
+  let free = self.clock_free()
   let at = self.logic_said()
   let shown = self.clock.untracked()
   // (its clock set to the moment and back: what that tells is no change of its own to settle after)
   let was_standing = self.standing
   self.standing = true
+  let bound_was = self.measuring_bound
+  self.measuring_bound = true
   signals::untracked(fn() {
-    self.bound_at(at)
+    if free {
+      self.bound_at(at)
+    } else {
+      // (asked as bindings run or are pulled: what was told worked out where the clock stands, Tree::clock_free)
+      self.pull()
+      self.bindings_due_run()
+      self.after_bindings_run()
+    }
     if self.layout_due && self.measured_gen < 0 {
+      self.measuring = true
       if self.laid_depth == 0 {
         self.alone_pass = self.alone_pass + 1
       }
@@ -8163,17 +8211,16 @@ fn Tree::measured_now(self : Tree) -> Unit {
       self.alone_laid_out()
       if !self.nodes[0].live {
         current_tree_room_ref.v = prev_room
+        self.measuring = false
         return
       }
       let root = self.nodes[0].flex
       if root.dirty || !root.p_ok || root.p_kw != self.last_w || root.p_kh != self.last_h {
         self.work.computes = self.work.computes + 1
-        self.measuring = true
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
         flex::compute(root, width=self.last_w, height=self.last_h, round=false, reuse=true)
         self.layout_marks_invalidate()
-        self.measuring = false
       }
       // (what goes beside another as wide as it, as wide as that is laid out now, laid out so: Tree::besides_widened_now)
       self.besides_widened_now()
@@ -8184,13 +8231,15 @@ fn Tree::measured_now(self : Tree) -> Unit {
       if self.walk_from < 0 || g < self.walk_from {
         self.walk_from = g
       }
+      self.measuring = false
     }
   })
-  if shown != at {
+  if free && shown != at {
     signals::untracked(fn() {
       self.clock_to(shown, beat=true)
     })
   }
+  self.measuring_bound = bound_was
   self.standing = was_standing
 }
 
@@ -10390,17 +10439,23 @@ fn Tree::laid_now(self : Tree, via? : Int) -> Bool {
   // (its clock set to the moment and back: what that tells is no change of its own to settle after)
   let was_standing = self.standing
   self.standing = true
+  let free = self.clock_free()
+  let bound_was = self.measuring_bound
+  self.measuring_bound = true
   signals::untracked(fn() {
-    self.clock_to(at, beat=true)
+    if free {
+      self.clock_to(at, beat=true)
+    }
     self.pull()
     self.pass_via = via
     self.laid_out(at)
   })
-  if shown != at {
+  if free && shown != at {
     signals::untracked(fn() {
       self.clock_to(shown, beat=true)
     })
   }
+  self.measuring_bound = bound_was
   self.standing = was_standing
   self.work.passes > passes_was
 }
@@ -15896,17 +15951,7 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
       let t_bound = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
       self.bindings_timing += 1
       self.pull()
-      self.draining += 1
-      let mut i = 0
-      while i < self.bindings_due.length() {
-        let b = self.bindings_due[i]
-        if b.queued {
-          (b.run)()
-        }
-        i = i + 1
-      }
-      self.draining -= 1
-      self.bindings_due.clear()
+      self.bindings_due_run()
       compact_live_marked_bounds(self.pulls_marked)
       self.after_bindings_run()
       self.bindings_timing -= 1
@@ -15951,18 +15996,24 @@ fn Tree::settle_layout_at(self : Tree, at : Double) -> Unit {
   self.work.settles = self.work.settles + 1
   let passes_was = self.work.passes
   let shown = self.clock.untracked()
+  let free = self.clock_free()
+  let bound_was = self.measuring_bound
+  self.measuring_bound = true
   signals::untracked(fn() {
-    self.clock_to(at, beat=true)
+    if free {
+      self.clock_to(at, beat=true)
+    }
     self.pull()
     self.due = true
     self.pass_via = 3
     self.laid_out(at)
   })
-  if shown != at {
+  if free && shown != at {
     signals::untracked(fn() {
       self.clock_to(shown, beat=true)
     })
   }
+  self.measuring_bound = bound_was
   self.standing = false
   self.clear_unsettled()
   if self.work.passes > passes_was {
@@ -16798,7 +16849,7 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   // (a binding told and left for a frame nobody was asked for (told again by every layout of the passes it is given, or
   // told where no pass is made): a fault, never drawn a frame late or not at all, nor laid out again without end; a
   // frame asked for it where faults do not stop)
-  if !self.due && !self.bindings_due.is_empty() {
+  if !self.due && !self.bindings_due.is_empty() && self.bindings_left() {
     fault("a binding told as the window's tree was laid out, left with no frame asked for it: told again by each of the \{told_passes_most} passes given to what a layout tells, or where none is made")
     self.marked()
   }
@@ -16887,18 +16938,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // what they set again marks what it marks)
   let t_bound = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
   self.bindings_timing += 1
-  self.draining += 1
-  let mut i = 0
-  while i < self.bindings_due.length() {
-    // (one run already, pulled as something asked at once: not again)
-    let b = self.bindings_due[i]
-    if b.queued {
-      (b.run)()
-    }
-    i = i + 1
-  }
-  self.draining -= 1
-  self.bindings_due.clear()
+  self.bindings_due_run()
   // (those marked that ran so, no longer to be pulled; one marked in a change not ended yet still is)
   compact_live_marked_bounds(self.pulls_marked)
   self.after_bindings_run()
@@ -17020,7 +17060,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // it), told as this pass was due already, so marked for no frame: worked out, and laid out by what they set, in this
   // same pass, as were they told before it; past `told_passes_most` of them one inside another, left queued, due no more,
   // for Tree::brought to tell)
-  if !self.bindings_due.is_empty() && self.told_passes < told_passes_most {
+  if !self.bindings_due.is_empty() && self.told_passes < told_passes_most && self.bindings_left() {
     self.told_passes = self.told_passes + 1
     self.due = true
     self.again_said(0)
