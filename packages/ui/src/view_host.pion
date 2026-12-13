@@ -687,6 +687,8 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   // (its work by part, for the hangs found in it: journal.pion, @hostapi.work_part's clock and note)
   t.timed_by(Some((fn() { hostapi::work_began() }, fn(what, ms) { hostapi::work_took(what, ms) })))
   view_app.v = Some(t)
+  view_hits_seen.v = t.covers_said()
+  view_scroll_hits_seen.v = t.scroll_covers_said()
   view_due.v.set(view_due.v.untracked() + 1)
   // (the tree in place of the one before, whole: whether the app takes back, as it has it, told the host now, as a change
   // to it is: what it takes it by said as it was made, before what tells of its changes was set)
@@ -726,6 +728,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   view_skip_forget()
   let old_tree = window_zero_tree.v
   window_zero_tree.v = None
+  view_hits_seen.v = 0
+  view_scroll_hits_seen.v = 0
   if window_now.now == 0 {
     view_app.v = None
   }
@@ -1419,15 +1423,23 @@ fn view_arrived() -> Unit {
 }
 
 ///|
+/// Whether the current window owns at least one open (non-closed) `NativeView`.
+fn window_has_open_native_views() -> Bool {
+  !open_views.is_empty() && arr_any(open_views, fn(v) { !v.closed && v.wid == window_now.now })
+}
+
+///|
 /// The tree brought as the frame goes (its logic to the host's now, drawn at the frame's moment), what it marked done:
 /// the instances it changed to be made again, where each old view is placed now. As the frame begins, and again where
 /// something told it as the frame went (a message the frame took), before the old views are built and before it is
 /// painted: what a frame takes it draws.
 ///
-/// Brought outside a paint (`told`), what it changed of what is drawn or of structural/cover hit-testing
-/// (`Tree::covers_said`, which drives `NativeView::tell_covers`) is told to the paint (`view_due`): nothing of it,
-/// nothing told, what set it going said no more. Ephemeral pointer-hold / hover-cell bumps stay on
-/// `Tree::hits_said()` (`view_hand_at` / `view_point_seen`). In a paint, what it brings is the paint's already.
+/// Brought outside a paint (`told`), what it changed of what is drawn, of structural/cover hit-testing
+/// (`Tree::covers_said`), or of scroll-offset cover hit-testing (`Tree::scroll_covers_said`, gated on whether the
+/// current window has an open `NativeView` for `NativeView::tell_covers`) is told to the paint (`view_due`): nothing
+/// of it, nothing told, what set it going said no more. `view_scroll_hits_seen` is always kept in sync so a newly
+/// opened `NativeView` never triggers a stale mismatch on its first frame. Ephemeral pointer-hold / hover-cell bumps
+/// stay on `Tree::hits_said()` (`view_hand_at` / `view_point_seen`). In a paint, what it brings is the paint's already.
 fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   let told = told.unwrap_or(true)
 
@@ -1441,8 +1453,11 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   let taken = view_changes_taken(tree)
   old_place(tree)
   let hits = tree.covers_said()
-  let changed = drawn || taken || hits != view_hits_seen.v
+  let scroll_hits = tree.scroll_covers_said()
+  let scroll_covers_changed = scroll_hits != view_scroll_hits_seen.v && window_has_open_native_views()
+  let changed = drawn || taken || hits != view_hits_seen.v || scroll_covers_changed
   view_hits_seen.v = hits
+  view_scroll_hits_seen.v = scroll_hits
   if !told {
     return
   }

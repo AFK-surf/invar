@@ -2880,6 +2880,7 @@ let view_fingers_extra : collections::OrderedMap[Int, Int] = collections::ordere
 let view_due : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 let view_hits_seen : signals::Ref[Int] = signals::ref_new(0)
+let view_scroll_hits_seen : signals::Ref[Int] = signals::ref_new(0)
 
 let view_due_at : signals::Ref[String] = signals::ref_new("")
 
