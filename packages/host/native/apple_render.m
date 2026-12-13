@@ -182,6 +182,8 @@ typedef struct {
   uint32_t ad_track_mask;
   int last_through_n;
   float last_through_tid[MB_THROUGH];
+  // whether its last frame with a hole told the views frosts (glass_through): a frame with no hole lets them go only then
+  int had_frost;
   // How the window's frames are made, for what the screen does with them (present_settle.h; the main thread's): its
   // continuity, whether frames were let go as showing nothing new since the last handed over, the size it was drawn
   // at, how the next frame is made as its tick said it (mb_render_frame_motion: taken by that frame, or put back by a
@@ -3507,8 +3509,6 @@ static float glass_reach_of(const float *b) {
 // among them. Told to the views (which say whether they can frost: else none is through, the glass as before).
 // Returns whether any hole shows in this frame.
 static int glass_through(const float *f, int32_t count) {
-  // Instances are in content points; the system views underneath are placed in window points.
-  double zoom = mlayer && mlayer.contentsScale > 0 ? vscale / mlayer.contentsScale : 1.0;
   float holes[MB_HOLES][4];
   int nh = 0, has_hole = 0;
   through_n = 0;
@@ -3539,6 +3539,10 @@ static int glass_through(const float *f, int32_t count) {
   int n = 0;
   int32_t under = 0;
   int overflowed = 0;
+  // Instances are in content points; the system views underneath are placed in window points (the layer's scale read
+  // only where glass is through: none, no Core Animation asked).
+  double zoom = 1.0;
+  if (through_n && mlayer && mlayer.contentsScale > 0) zoom = vscale / mlayer.contentsScale;
   for (int32_t i = 0; i < count && through_n; i++) {
     const float *b = f + i * MB_INST;
     int kind = (int)(b[5] + 0.5f);
@@ -3586,6 +3590,7 @@ static int glass_through(const float *f, int32_t count) {
     n = kept;
   }
   if (!mb_views_frost(n, frosts)) through_n = 0;
+  if (rw) rw->had_frost = n > 0;
   return has_hole;
 }
 
@@ -5806,10 +5811,11 @@ static NSMutableDictionary<NSNumber *, id> *frame_texs(const float *f, int32_t c
   return d;
 }
 
-// Single-pass scan over frame instances for glass, adaptive glass, live video streams, external textures, and veil words.
-static void mb_scan_frame_insts(const float *f, int32_t count, int *out_glass, int *out_has_ad, int *out_streams,
-                                int *out_has_ext_tex, int *out_has_veil) {
-  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0;
+// Single-pass scan over frame instances for glass, adaptive glass, live video streams, external textures, veil words
+// and (where `out_has_hole` is given) a native view's hole (kind 9): it stops early only once every flag asked is found.
+static void mb_scan_frame_insts_full(const float *f, int32_t count, int *out_glass, int *out_has_ad, int *out_streams,
+                                     int *out_has_ext_tex, int *out_has_veil, int *out_has_hole) {
+  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0, has_hole = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     int kind = (int)(b[5] + 0.5f);
@@ -5821,13 +5827,22 @@ static void mb_scan_frame_insts(const float *f, int32_t count, int *out_glass, i
     }
     if (!has_ad && kind == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) has_ad = 1;
     if (!has_veil && (kind == 2 || kind == 7) && b[23] < 0.0f && b[6] != 0.0f) has_veil = 1;
-    if (glass && has_ad && streams && has_ext_tex && has_veil) break;
+    if (!has_hole && kind == 9) has_hole = 1;
+    if (glass && has_ad && streams && has_ext_tex && has_veil && (!out_has_hole || has_hole)) break;
   }
   if (out_glass) *out_glass = glass;
   if (out_has_ad) *out_has_ad = has_ad;
   if (out_streams) *out_streams = streams;
   if (out_has_ext_tex) *out_has_ext_tex = has_ext_tex;
   if (out_has_veil) *out_has_veil = has_veil;
+  if (out_has_hole) *out_has_hole = has_hole;
+}
+
+// (the five alone, as the tests ask them: the frame's own present asks the full scan)
+__attribute__((unused)) static void mb_scan_frame_insts(const float *f, int32_t count, int *out_glass,
+                                                        int *out_has_ad, int *out_streams, int *out_has_ext_tex,
+                                                        int *out_has_veil) {
+  mb_scan_frame_insts_full(f, count, out_glass, out_has_ad, out_streams, out_has_ext_tex, out_has_veil, NULL);
 }
 
 // Whether a grab's rectangle meets any of `parts[0..n_parts)` (all of it where drawn whole).
@@ -7068,10 +7083,16 @@ static float *next_room(int32_t count) {
   if (n > SIZE_MAX / (MB_INST * sizeof(float))) return NULL;
   size_t need = n * MB_INST * sizeof(float);
   if (next_cap < need) {
-    float *grown = MB_RENDER_NEXT_REALLOC(next_inst, need);
+    // (grown to twice what it held, 256 instances at least, a quarter more than asked where that is still short: a
+    // frame a few instances longer than the last, frame after frame, reallocs now and then, not each time; one realloc
+    // asked, failing as it did)
+    size_t grow = 256 * MB_INST * sizeof(float);
+    if (next_cap > 0) grow = next_cap <= SIZE_MAX / 2 ? next_cap * 2 : SIZE_MAX;
+    if (grow < need) grow = (need / 4 <= SIZE_MAX - need) ? need + need / 4 : need;
+    float *grown = MB_RENDER_NEXT_REALLOC(next_inst, grow);
     if (!grown) return NULL;
     next_inst = grown;
-    next_cap = need;
+    next_cap = grow;
   }
   return next_inst;
 }
@@ -8086,7 +8107,21 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
     return 0;
   }
   count = frame_instances(f, inst, count, 1);
-  int has_hole = glass_through(f, count);
+  // Single-pass scan for glass (slot 20 negative), adaptive glass, video streams, external textures, veil words and
+  // holes: the views' frost worked out only for a frame with a hole, one without letting go of the frosts the last
+  // had (nothing asked of the views or Core Animation otherwise)
+  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0, has_hole_inst = 0;
+  mb_scan_frame_insts_full(f, count, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole_inst);
+  int has_hole = 0;
+  if (has_hole_inst) {
+    has_hole = glass_through(f, count);
+  } else {
+    through_n = 0;
+    if (rw->had_frost) {
+      mb_views_frost(0, NULL);
+      rw->had_frost = 0;
+    }
+  }
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
   int with_views = (mb_views_take_moved() || opaque_changed) && !mlayer.presentsWithTransaction;
@@ -8137,9 +8172,6 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   fr->ps_gen = rw->ps_gen;
   rw->ps_quiet = 0;
   ps_next_clear(rw);
-  // Single-pass scan for glass (slot 20 negative), adaptive glass, video streams, external textures, and veil words.
-  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0;
-  mb_scan_frame_insts(f, count, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
   fr->glass = glass;
   fr->has_veil = has_veil;
   if (has_ad) atomic_store(&rw->ad_has_adaptive, 1);

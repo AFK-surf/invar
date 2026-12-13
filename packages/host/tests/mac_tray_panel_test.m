@@ -105,6 +105,10 @@ static int fake_app_active = -1;
 // runner) would otherwise let the watchdog draw the frame the test expects still asked for. -1: the real clock.
 static CFTimeInterval test_media_held = -1;
 #define MB_HOST_MEDIA_TIME() (test_media_held >= 0 ? test_media_held : CACurrentMediaTime())
+// (the run's wake timer's fires, and the wake the last was for: wave 8's one timer)
+static int test_wake_fires;
+static double test_wake_last_due = -1;
+#define MB_HOST_WAKE_FIRED(due) ((void)(test_wake_fires++), (void)(test_wake_last_due = (due)))
 #import "../native/mac_app.m"
 
 @interface MockFullScreenWindow : NSWindow
@@ -407,6 +411,9 @@ const char *mb_views_touch_at(double x, double y, double *slop) {
 }
 void mb_views_snap_all(void) {}
 int mb_views_snapping(void) { return 0; }
+// (how many native views the run has, as apple_views.m counts them: none unless a test says)
+static int test_views_count;
+int mb_views_count(void) { return test_views_count; }
 
 static int frame_calls;
 static int close_cb_calls;
@@ -5893,6 +5900,227 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   }
 }
 
+// A display link that never ticks, its rate's settings counted: what requestFrame leaves of it, nothing drawn behind
+// the test's back.
+@interface MockQuietLink : NSObject <MBDisplayLink>
+- (int)rangeSets;
+@end
+@implementation MockQuietLink {
+  BOOL _paused;
+  CAFrameRateRange _range;
+  int _rangeSets;
+}
+- (BOOL)isPaused { return _paused; }
+- (void)setPaused:(BOOL)paused { _paused = paused; }
+- (CFTimeInterval)timestamp { return 0; }
+- (CFTimeInterval)targetTimestamp { return 0; }
+- (CAFrameRateRange)preferredFrameRateRange { return _range; }
+- (void)setPreferredFrameRateRange:(CAFrameRateRange)range {
+  _range = range;
+  _rangeSets++;
+}
+- (void)addToRunLoop:(NSRunLoop *)runloop forMode:(NSRunLoopMode)mode { (void)runloop, (void)mode; }
+- (void)invalidate {}
+- (int)rangeSets { return _rangeSets; }
+@end
+
+// Wave 8: the run's one wake timer, moved as a wake is put off frame after frame and come once, for the last; stopped
+// by a frame that asks no wake. A frame asked again while the link already runs for it (a wheel's events, 240 a
+// second) taken at once, nothing of the window asked; the long way still where anything would change (the screen's
+// rate forgotten, a paced rate, the link stopped, the displays asleep, the 0.25 s watchdog). And whether a view's link
+// is the macOS 13 timer, kept as the link is set.
+static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlot *s0) {
+  (void)s0;
+  int saved_active = win_active;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  int saved_seen = window_seen;
+  double saved_paced = paced_hz;
+  BOOL saved_embed = embed_mode;
+  MBView *saved_view = the_view;
+  mb_frame_fn saved_frame = mb_cb.frame;
+  BOOL saved_v0_want = v0.wantFrame;
+  asleep_at = 0;
+  screens_asleep = 0;
+  window_seen = 1;
+  embed_mode = NO;
+  mb_cb.frame = dummy_frame;
+  wake_met();
+
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+  MockHzScreen *scr = [MockHzScreen new];
+  scr.mockHz = 120;
+  MockCountingOccAndScreenWindow *mw =
+      [[MockCountingOccAndScreenWindow alloc] initWithContentRect:r
+                                                        styleMask:NSWindowStyleMaskTitled
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:YES];
+  mw.mockVisible = YES;
+  mw.mockMini = NO;
+  mw.mockCovered = NO;
+  mw.mockScreen = scr;
+  mw.contentView = [[NSView alloc] initWithFrame:r];
+  MBView *mv = [[MBView alloc] initWithFrame:r];
+  mv.wid = 15;
+  [mw.contentView addSubview:mv];
+  MBWinSlot *ms = [MBWinSlot new];
+  ms.wid = 15;
+  ms.win = mw;
+  ms.view = mv;
+  ms.a11yNodes = [NSMutableDictionary new];
+  ms.a11yElements = [NSMutableDictionary new];
+  ms.observers = [NSMutableArray new];
+  win_slots[@15] = ms;
+  win_use(15);
+  MockQuietLink *ql = [MockQuietLink new];
+  [mv.link invalidate];
+
+  // 1. setLink: keeps linkIsFallback as the link is (MBFallbackDisplayLink or not, none).
+  MBFallbackDisplayLink *fb = [[MBFallbackDisplayLink alloc] initWithView:mv target:mv selector:@selector(tick:)];
+  mv.link = fb;
+  CHECK(mv.link == fb && mv.linkIsFallback == YES);
+  mv.link = ql;
+  CHECK(mv.link == ql && mv.linkIsFallback == NO);
+  mv.link = nil;
+  CHECK(mv.linkIsFallback == NO);
+  mv.link = fb;
+  CHECK(mv.linkIsFallback == YES);
+  [fb invalidate];
+  mv.link = ql;
+  CHECK(mv.linkIsFallback == NO);
+  ql.paused = YES;
+
+  // 2. A wake put off 20 times (as a frame asks it later each time): the one timer moved, never one made for each;
+  // it comes once, for the last.
+  {
+    mv.linkAskedAt = 0;
+    v0.wantFrame = NO;
+    int fires0 = test_wake_fires;
+    double base = mb_now_ms() + 80.0, last = base;
+    dispatch_source_t timer = NULL;
+    for (int i = 0; i < 20; i++) {
+      last = base + i * 4.0;
+      // (as drawFrameHere does it: the window's own wake, the run's the earliest, armed)
+      mv.wakeFor = last;
+      wake_for = last;
+      wake_arm(last);
+      if (i == 0) timer = wake_timer;
+      CHECK(timer != NULL && wake_timer == timer && wake_armed_for == last);
+    }
+    // (the same time again: nothing)
+    wake_arm(last);
+    CHECK(wake_timer == timer && wake_armed_for == last);
+    CHECK(test_wake_fires == fires0);
+    CHECK(wait_until(^BOOL { return test_wake_fires > fires0; }, MB_TEST_WAIT_MOST, "the put-off wake's one fire",
+                     ^NSString * { return [NSString stringWithFormat:@"wake armed for %.1f", wake_armed_for]; }));
+    CHECK(test_wake_fires == fires0 + 1);
+    CHECK(test_wake_last_due == last);
+    // (not before its time: two display frames ahead of it, as the dispatch was)
+    CHECK(mb_now_ms() >= last - 2.0 * link_period - 2.0);
+    CHECK(wake_armed_for == -1 && wake_timer == timer);
+    wake_met();
+    CHECK(wake_for == -1 && wake_armed_for == -1 && mv.wakeFor == -1);
+  }
+
+  // 3. A frame that asks no wake: the timer stopped as it ends, no wake left armed.
+  {
+    the_view = mv;
+    mb_host_wake_after(5000);
+    double at = mv.wakeFor;
+    CHECK(at > 0 && wake_for == at && wake_armed_for == at);
+    [mv drawFrameHere];
+    CHECK(mv.wakeFor == -1 && wake_for == -1 && wake_armed_for == -1);
+    // (asked again and let go of by the frame after, as often as that goes: the same timer)
+    dispatch_source_t timer = wake_timer;
+    for (int i = 0; i < 5; i++) {
+      mb_host_wake_after(5000 + i);
+      CHECK(wake_armed_for == mv.wakeFor && wake_armed_for > 0);
+      [mv drawFrameHere];
+      CHECK(wake_armed_for == -1 && wake_timer == timer);
+    }
+    the_view = saved_view;
+    win_use(15);
+  }
+
+  // 4. requestFrame asked again while the link already runs for it: taken at once.
+  {
+    paced_hz = 0.0;
+    mv.wantFrame = NO;
+    mv.linkAskedAt = 0;
+    mv.linkAppliedPacedHz = -1.0;
+    mv.linkAppliedMaxHz = -1;
+    mv.cachedScreenMaxHz = -1;
+    test_media_held = 1000.0;
+    int rs0 = ql.rangeSets;
+    [mv requestFrame];
+    // (the long way the first time: asked now, the rate applied, the link woken)
+    CHECK(mv.wantFrame == YES && ql.isPaused == NO && mv.linkAskedAt == 1000.0);
+    CHECK(mv.linkAppliedPacedHz == 0.0 && mv.cachedScreenMaxHz == 120 && mv.linkAppliedMaxHz == 120);
+    CHECK(ql.rangeSets == rs0 + 1);
+    int occ0 = mw.occStateCalls;
+    int hz0 = scr.hzCalls;
+    int fc0 = frame_calls;
+    test_media_held = 1000.2;
+    for (int i = 0; i < 240; i++) [mv requestFrame];
+    // (nothing of the window or its screen asked, nothing changed, nothing drawn)
+    CHECK(mw.occStateCalls == occ0 && scr.hzCalls == hz0);
+    CHECK(mv.wantFrame == YES && ql.isPaused == NO && mv.linkAskedAt == 1000.0 && ql.rangeSets == rs0 + 1);
+    CHECK(frame_calls == fc0);
+
+    // (the screen's rate forgotten, a screen changed: the long way, the rate applied anew)
+    scr.mockHz = 60;
+    mv.cachedScreenMaxHz = -1;
+    [mv requestFrame];
+    CHECK(mv.cachedScreenMaxHz == 60 && mv.linkAppliedMaxHz == 60 && ql.rangeSets == rs0 + 2);
+    CHECK(mv.linkAskedAt == 1000.0 && frame_calls == fc0);
+    // (a paced frame's rate: the long way, back to the display's every frame)
+    paced_hz = 30.0;
+    [mv requestFrame];
+    CHECK(paced_hz == 0.0);
+    mv.linkAppliedPacedHz = 30.0;
+    [mv requestFrame];
+    CHECK(mv.linkAppliedPacedHz == 0.0 && ql.rangeSets == rs0 + 3);
+    // (the link stopped since, a tick that drew nothing: woken again)
+    ql.paused = YES;
+    [mv requestFrame];
+    CHECK(ql.isPaused == NO && mv.linkAskedAt == 1000.0);
+    // (the displays asleep: the link held, the frame kept asked for)
+    asleep_at = 1;
+    if (sleep_holds_links()) {
+      [mv requestFrame];
+      CHECK(ql.isPaused == YES && mv.linkAskedAt == 0 && mv.wantFrame == YES);
+      asleep_at = 0;
+      [mv requestFrame];
+      CHECK(ql.isPaused == NO && mv.linkAskedAt == 1000.2);
+    }
+    asleep_at = 0;
+    // (past the wedged-link watchdog's 0.25 s since it was asked: the links made again, the frame drawn now)
+    CFTimeInterval asked = mv.linkAskedAt;
+    test_media_held = asked + 0.3;
+    [mv requestFrame];
+    CHECK(frame_calls > fc0);
+    CHECK(mv.link != ql && mv.wantFrame == NO && mv.linkAskedAt == 0);
+    CHECK(mv.linkIsFallback == [(id)mv.link isKindOfClass:MBFallbackDisplayLink.class]);
+    test_media_held = -1;
+  }
+
+  [mv.link invalidate];
+  mv.link = nil;
+  [mv removeFromSuperview];
+  [win_slots removeObjectForKey:@15];
+  wake_met();
+  win_use(saved_active);
+  the_view = saved_view;
+  mb_cb.frame = saved_frame;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  window_seen = saved_seen;
+  paced_hz = saved_paced;
+  embed_mode = saved_embed;
+  v0.wantFrame = saved_v0_want;
+  if (saved_v0_want) [v0 requestFrame];
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -6816,6 +7044,7 @@ int main(int argc, char **argv) {
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
       test_mac_host_settings_and_corner_caches(v0, s0);
       test_mac_wave5_caches_and_fast_paths(v0, s0);
+      test_mac_wave8_wake_timer_and_request_fast_path(v0, s0);
     }
   }
   crash_stage = 7;
