@@ -2594,21 +2594,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if grouping.v is Some(gid) && gid == cid {
       grouping.v = None
       let (ox, oy) = tree.scroll_off_of(c.id, self.clock).unwrap_or((0.0, 0.0))
+      let sdx = s * ox
+      let sdy = s * oy
       let in_unsnapped_scope = (rare_open.v & (rm_perspectiving | rm_lifting)) != 0
-      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for(tree, c, x, y, a, ux, uy, s) }) {
+      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for(tree, c, x, y, a, ux, uy, s, sdx, sdy) }) {
         Some(k) => {
           let at = clip_top()
           let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
-          self.list_again(k, c.id, x - k.x, y - k.y, s, s * ox, s * oy, hc)
+          self.list_again(k, c.id, (x - k.x) - k.ax, (y - k.y) - k.ay, s, sdx, sdy, hc)
           view_paint_work.copied = view_paint_work.copied + k.nodes
           // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
           view_skip_spoil()
           return true
         }
         Option::None => {
+          let ax = if in_unsnapped_scope { 0.0 } else { list_anchor(sdx) }
+          let ay = if in_unsnapped_scope { 0.0 } else { list_anchor(sdy) }
           let c0 = clipping.length()
           let r0 = rings.length()
-          self.list_ride_begin(c, tree.scroll_off_by(c.id), paint_rev, x, y, a, ux, uy, s, s * ox, s * oy, c0, r0)
+          self.list_ride_begin(c, tree.scroll_off_by(c.id), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0)
           if in_unsnapped_scope {
             match list_riding.v {
               Some(l) => l.spoiled = true
@@ -2642,6 +2646,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     } else {
       None
+    }
+    let (x, y) = match list_riding.v {
+      Some(l) => (x + l.ax, y + l.ay)
+      Option::None => (x, y)
     }
     if (pflags & view::PAINT_SECTION_SLOT) != 0 {
       match tree.section_clip_of(c.id) {

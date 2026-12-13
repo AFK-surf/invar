@@ -123,11 +123,33 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if kind == 17 {
     return
   }
-  if (a[o + 53] != f0 && (m & 512) != 0) ||
-  (a[o + 55] != f0 && (m & 1024) != 0) ||
-  (a[o + 57] != f0 && (m & 2048) != 0) ||
-  (a[o + 59] != f0 && (m & 4096) != 0) {
-    self.live = true
+  if a[o + 53] != f0 && (m & 512) != 0 {
+    if a[o + 53].to_double().abs() < 1.0 {
+      self.my.push(a[o + 52])
+    } else {
+      self.py.push(a[o + 52])
+    }
+  }
+  if a[o + 55] != f0 && (m & 1024) != 0 {
+    if a[o + 55].to_double().abs() < 1.0 {
+      self.my.push(a[o + 54])
+    } else {
+      self.py.push(a[o + 54])
+    }
+  }
+  if a[o + 57] != f0 && (m & 2048) != 0 {
+    if a[o + 57].to_double().abs() < 1.0 {
+      self.mx.push(a[o + 56])
+    } else {
+      self.px.push(a[o + 56])
+    }
+  }
+  if a[o + 59] != f0 && (m & 4096) != 0 {
+    if a[o + 59].to_double().abs() < 1.0 {
+      self.mx.push(a[o + 58])
+    } else {
+      self.px.push(a[o + 58])
+    }
   }
   if a[o + 53] != f0 && (m & 512) == 0 {
     self.cy0 = dmax(self.cy0, a[o + 52].to_double() + a[o + 53].to_double().abs())

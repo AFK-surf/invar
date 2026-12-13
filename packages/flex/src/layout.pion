@@ -379,6 +379,19 @@ fn box_uses_cb_height(kinds : Int64) -> Bool {
 /// forgotten unless the compute reuses it and the node is not dirty.
 /// (Written out where every item of a container is set up: layout_flex.)
 fn touch(node : Node) -> Unit {
+  if measuring_outside.v {
+    if node.m_out_gen != generation.v {
+      node.m_out_gen = generation.v
+      if node.dirty {
+        node.cache_used = 0
+        node.p_ok = false
+        node.pre_gen = -1
+      } else if !reusing.v && node.cache_gen != generation.v {
+        node.cache_used = 0
+      }
+    }
+    return
+  }
   if node.cache_gen != generation.v {
     node.cache_gen = generation.v
     if !reusing.v || node.dirty {
@@ -687,12 +700,15 @@ pub fn relayout(node : Node) -> Unit {
 /// measured only, its measures kept among those of that compute: what that compute laid out stands as it was (items
 /// aligned by their first lines too: lined up by measuring them, first_line_at). What is laid out in less than it asks,
 /// giving way, asks this.
-pub fn measured_height(node : Node, width : Double) -> Double {
+pub fn measured_height(node : Node, width : Double, outside? : Bool) -> Double {
   let b = box_of(node.style, width, undef)
   let w = or_else(b.w, width)
-  // (measured from outside, not by what holds it: nothing of how what holds it lays it out, Node::laid_given)
+  // (measured from outside by default, not by what holds it: nothing of how what holds it lays it out, Node::laid_given;
+  // a hugging scroller measuring its own content passes outside=false so inner nodes record p_content_sized)
   let was = measuring_outside.v
-  measuring_outside.v = true
+  if match outside { Some(x) => x, Option::None => true } && !was {
+    measuring_outside.v = true
+  }
   size_node(node, w, undef, w, undef, w, undef, false) |> ignore
   measuring_outside.v = was
   out_h.v
@@ -701,11 +717,13 @@ pub fn measured_height(node : Node, width : Double) -> Double {
 ///|
 /// How wide `node` comes to with no bound on its width, `height` tall where that is known (undef: as tall as it comes
 /// to), as its subtree stands since the last compute(): measured only, as measured_height is.
-pub fn measured_width(node : Node, height : Double) -> Double {
+pub fn measured_width(node : Node, height : Double, outside? : Bool) -> Double {
   let b = box_of(node.style, undef, height)
   let h = or_else(b.h, height)
   let was = measuring_outside.v
-  measuring_outside.v = true
+  if match outside { Some(x) => x, Option::None => true } && !was {
+    measuring_outside.v = true
+  }
   let w = size_node(node, undef, h, undef, h, undef, h, false)
   measuring_outside.v = was
   w
@@ -1621,7 +1639,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         continue
       }
       // Touch each item up front, including ones that can skip size_node.
-      if c.cache_gen != gen_now {
+      if measuring_outside.v {
+        if c.m_out_gen != gen_now {
+          c.m_out_gen = gen_now
+          if c.dirty {
+            c.cache_used = 0
+            c.p_ok = false
+            c.pre_gen = -1
+          } else if !reusing_now && c.cache_gen != gen_now {
+            c.cache_used = 0
+          }
+        }
+      } else if c.cache_gen != gen_now {
         c.cache_gen = gen_now
         if !reusing_now || c.dirty {
           c.cache_used = 0
@@ -2386,6 +2415,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
     let can_pre = pre_enabled.v &&
     !perform &&
+    !measuring_outside.v &&
     flow.length() == init_flow_len &&
     spill_gen.v == init_spill_gen &&
     s.wrap == FlexWrap::NoWrap &&

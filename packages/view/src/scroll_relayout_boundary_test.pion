@@ -513,3 +513,187 @@ test "scroll boundary: gone_empty scroller is not laid_given and collapses with 
   srb_as_cold(t, 320.0, 300.0, 32.0, "gone_empty scroller")
   t.dispose()
 }
+
+///|
+test "scroll boundary: across scroller inside flips/from_end scrolls_window row pushes anchor up when taller" {
+  let tall = signals::signal(false)
+  let anchor_at = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.scrolls_window(Scroll::list(), fn() { [0, 1] }, flips=true, from_end=true, fn(v : View, i : Int) {
+      if i == 0 {
+        anchor_at.v = v.at
+        v.height(40.0) |> ignore
+        return
+      }
+      v.by_room(fn(b : View, _r : Room) {
+        b.scrolls(Scroll::across(), fn(held : View) {
+          held.height(.By(fn() { Some(if tall.get() { 140.0 } else { 60.0 }) })).width(400.0) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(320.0, 500.0, now=0.0)
+  let y_before = t.placed(anchor_at.v).1
+  tall.set(true)
+  t.frame(320.0, 500.0, now=16.0)
+  let y_after = t.placed(anchor_at.v).1
+  srb_check(y_after < y_before - 50.0, "anchor must move up when row 1 across-scroller grows: \{y_before} -> \{y_after}")
+  srb_as_cold(t, 320.0, 500.0, 32.0, "across scroller in flips from_end row")
+  t.dispose()
+}
+
+///|
+test "scroll boundary: hugging outer scrolls with grow/basis=0 scrolls_window expands when rows arrive" {
+  let keys : signals::Signal[Array[Int]] = signals::signal([])
+  let outer_at = ref_new(-1)
+  let inner_at = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(outer : View) {
+      outer_at.v = outer.at
+      outer.max_height(300.0).shrink(1.0).min_height(0.0).scrolls(Scroll::new(), fn(held : View) {
+        held.box(fn(head : View) { head.height(40.0) |> ignore }) |> ignore
+        held.box(fn(room : View) {
+          inner_at.v = room.at
+          room.grow(1.0).basis(0.0).scrolls_window(Scroll::list(), fn() { keys.get() }, est=44.0, fn(row : View, _k : Int) {
+            row.height(44.0) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(240.0, 400.0, now=0.0)
+  srb_check(!t.nodes[inner_at.v].flex.laid_given(), "inner scrolls_window under hugging outer scroller must not be laid_given")
+  keys.set([1, 2, 3])
+  t.frame(240.0, 400.0, now=16.0)
+  let inner_h = t.nodes[inner_at.v].flex.height
+  let outer_h = t.nodes[outer_at.v].flex.height
+  srb_check(inner_h >= 120.0, "inner scrolls_window must expand for 3 rows, got \{inner_h}")
+  srb_check(outer_h >= 160.0, "outer hugging scrolls must expand with inner list, got \{outer_h}")
+  srb_as_cold(t, 240.0, 400.0, 32.0, "hugging outer scrolls + grow/basis=0 scrolls_window")
+  t.dispose()
+}
+
+///|
+test "scroll boundary: DisplayNone hidden page lays out new subtree on show and outside measure preserves alone_due dirty" {
+  let hidden = signals::signal(false)
+  let show_item = signals::signal(false)
+  let item_at = ref_new(-1)
+  let sc_at = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(page : View) {
+      page.fill().laid_nowhere(.By(fn() { hidden.get() })) |> ignore
+      page.box(fn(mid : View) {
+        mid.fill() |> ignore
+        mid.box(fn(sc : View) {
+          sc_at.v = sc.at
+          sc.fill().scrolls(Scroll::new(), fn(held : View) {
+            held.show(at_once=true, fn() { show_item.get() }, fn(v : View) {
+              item_at.v = v.at
+              v.height(40.0) |> ignore
+            })
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(320.0, 400.0, now=0.0)
+  srb_check(t.nodes[sc_at.v].flex.laid_given(), "sc must be laid_given on initial frame")
+  // Mount under sc (queued in alone_due while sc is laid_given), then hide page in same frame:
+  show_item.set(true)
+  hidden.set(true)
+  t.frame(320.0, 400.0, now=16.0)
+  // Reveal page again: newly mounted child must be laid out and placed (not 0x0 never placed):
+  hidden.set(false)
+  t.frame(320.0, 400.0, now=32.0)
+  srb_check(item_at.v >= 0 && t.nodes[item_at.v].placed, "newly mounted child must be placed after DisplayNone -> Flex")
+  srb_check(t.nodes[item_at.v].flex.height == 40.0, "newly mounted child height must be 40.0, got \{t.nodes[item_at.v].flex.height}")
+  // Also verify an outside measured_height_of on an alone_due scroller does not clear dirty or skip relayout:
+  let show_item2 = signals::signal(false)
+  let item2_at = ref_new(-1)
+  let sc2_at = ref_new(-1)
+  let t2 = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(sc : View) {
+      sc2_at.v = sc.at
+      sc.fill().scrolls(Scroll::new(), fn(held : View) {
+        held.show(at_once=true, fn() { show_item2.get() }, fn(v : View) {
+          item2_at.v = v.at
+          v.height(48.0) |> ignore
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t2.frame(320.0, 400.0, now=0.0)
+  srb_check(t2.nodes[sc2_at.v].flex.laid_given(), "sc2 must be laid_given")
+  show_item2.set(true)
+  t2.measured_height_of(t2.nodes[sc2_at.v].flex, 320.0) |> ignore
+  t2.frame(320.0, 400.0, now=16.0)
+  srb_check(item2_at.v >= 0 && t2.nodes[item2_at.v].placed, "child must be placed after outside measured_height_of on alone_due scroller")
+  srb_check(t2.nodes[item2_at.v].flex.height == 48.0, "child height must be 48.0, got \{t2.nodes[item2_at.v].flex.height}")
+  srb_as_cold(t, 320.0, 400.0, 48.0, "DisplayNone hidden page show")
+  srb_as_cold(t2, 320.0, 400.0, 32.0, "outside measured_height_of on alone_due scroller")
+  t.dispose()
+  t2.dispose()
+}
+
+///|
+test "scroll boundary: same-generation outside measure invalidates cache on layout_marked_at and room_marked_at" {
+  // Path 1: layout_marked_at between two measured_height_of calls in the same generation.v
+  let box_at = ref_new(-1)
+  let child_views : Array[View] = []
+  let t1 = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(b : View) {
+      box_at.v = b.at
+      b.box(fn(c : View) {
+        child_views.push(c)
+        c.height(30.0) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t1.frame(320.0, 200.0, now=0.0)
+  let h1 = t1.measured_height_of(t1.nodes[box_at.v].flex, 320.0)
+  srb_check(h1 == 30.0, "initial measured_height_of must be 30.0, got \{h1}")
+  child_views[0].height(70.0) |> ignore
+  let h2 = t1.measured_height_of(t1.nodes[box_at.v].flex, 320.0)
+  srb_check(h2 == 70.0, "same-gen measured_height_of after layout_marked_at must be 70.0, got \{h2}")
+  t1.dispose()
+
+  // Path 2: room_marked_at inside View::scrolls while measure_reach loop in the same generation.v
+  let sc = Scroll::new()
+  let t2 = Tree::new(fn(root : View) {
+    root.fill() |> ignore
+    root.box(fn(v : View) {
+      v.width(200.0).height(100.0).scrolls(sc, fn(held : View) {
+        held.box(fn(c : View) {
+          c.height(.By(fn() { Some(if sc.reach() > 0.0 { 260.0 } else { 150.0 }) }))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t2.frame(320.0, 200.0, now=0.0)
+  srb_check(sc.reach() == 160.0, "scroll reach after room_marked_at second pass must be 160.0, got \{sc.reach()}")
+  t2.dispose()
+}

@@ -695,8 +695,8 @@ fn list_looks(c : Ctx) -> Unit {
     let b = h.at * inst_size
     match h.loose {
       Some((moves, clip)) => {
-        let dx = h.s * ox
-        let dy = h.s * oy
+        let dx = h.s * ox - h.ax
+        let dy = h.s * oy - h.ay
         // looks_frame restored the final paint, including later material and
         // texture assignments. Replace only the geometry affected by list_put.
         if dx != h.bx || dy != h.by {

@@ -1277,6 +1277,7 @@ pub struct Node {
   // Whether what holds it, in the compute it was last touched in, measured it with a size of it unknown (sized it by
   // what it holds, or lined it up by its first line): then its size is not only what it was asked (Node::laid_given).
   priv mut p_content_sized : Bool
+  pub mut m_out_gen : Int
   pub mut pre : Array[Double]
   pub mut holds_gone : Bool
   pub mut first_baseline : Double
@@ -1318,6 +1319,7 @@ pub fn Node::new() -> Node {
     p_w: 0.0,
     p_h: 0.0,
     p_content_sized: false,
+    m_out_gen: -1,
     pre_gen: -1,
     pre: no_pre,
     first_baseline: undef,

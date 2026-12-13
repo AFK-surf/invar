@@ -324,3 +324,52 @@ test "laid_given: outer measured_width does not pollute inner fixed-size laid_gi
   lg_check(outer.laid_given(), "outer still laid_given after measured_width")
   lg_check(inner.laid_given(), "inner still laid_given after outer measured_width")
 }
+
+///|
+test "laid_given: outside measured_height preserves dirty and p_content_sized, skips can_pre, and reuses cache in deep trees" {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(300.0))
+  root.style.set_height(Dim::Pt(200.0))
+  let fixed_box = Node::new()
+  fixed_box.style.set_width(Dim::Pt(200.0))
+  fixed_box.style.set_height(Dim::Pt(60.0))
+  let fixed_leaf = lg_leaf([20.0])
+  fixed_box.add(fixed_leaf)
+  let hugs_box = Node::new()
+  hugs_box.style.set_width(Dim::Pt(200.0))
+  let hugs_leaf = lg_leaf([30.0])
+  hugs_box.add(hugs_leaf)
+  root.add(fixed_box)
+  root.add(hugs_box)
+  compute(root, width=300.0, height=200.0)
+  lg_check(fixed_box.laid_given(), "fixed_box laid_given initially")
+  lg_check(!hugs_box.laid_given(), "hugs_box content-sized initially")
+  // Mark both dirty, then run an outside measured_height before the next compute:
+  fixed_box.dirty = true
+  fixed_leaf.dirty = true
+  hugs_box.dirty = true
+  hugs_leaf.dirty = true
+  measured_height(root, 300.0) |> ignore
+  lg_check(fixed_box.dirty, "outside measured_height must preserve dirty on fixed_box")
+  lg_check(hugs_box.dirty, "outside measured_height must preserve dirty on hugs_box")
+  lg_check(!hugs_box.laid_given(), "outside measured_height must not clear p_content_sized on hugs_box")
+  // Subsequent compute in a fresh pass must still mark hugs_box content-sized (can_pre did not leak from outside measure):
+  compute(root, width=300.0, height=200.0, reuse=true)
+  lg_check(fixed_box.laid_given(), "fixed_box laid_given after compute")
+  lg_check(!hugs_box.laid_given(), "hugs_box still content-sized after compute")
+
+  // Deep binary tree under outside measured_height must stay O(N) via outside_gen cache reuse:
+  let mut cur = Node::new()
+  cur.style.set_width(Dim::Pt(100.0))
+  cur.style.set_height(Dim::Pt(10.0))
+  for _ in 0..<12 {
+    let p = Node::new()
+    let a = Node::new()
+    a.style.set_height(Dim::Pt(10.0))
+    p.add(a)
+    p.add(cur)
+    cur = p
+  }
+  let deep_h = measured_height(cur, 200.0)
+  lg_check(deep_h > 0.0, "deep tree measured_height > 0: \{deep_h}")
+}

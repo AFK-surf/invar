@@ -1267,12 +1267,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how big what it holds comes to, its natural height without tucked header/padding, and how big it shows it, given
   // `w` by `h` so)
   let sizes = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> (Double, Double, Double) {
+    let outside = flex::performing() || (if across { wm is .Exactly } else { hm is .Exactly })
     let hs = tree.nodes[held.at].flex.style
     let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
     if across {
       let along = pt(hs.margin_left_kind(), hs.margin_left_value()) +
       pt(hs.margin_right_kind(), hs.margin_right_value())
-      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0) + along
+      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0, outside=outside) + along
       (size, size, if wm is .Undefined { size } else if wm is .AtMost { dmin(size, w) } else { w })
     } else {
       let side = pt(hs.margin_left_kind(), hs.margin_left_value()) +
@@ -1281,7 +1282,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       pt(hs.margin_bottom_kind(), hs.margin_bottom_value())
       let held_h = match s.whole {
         Some(f) => f()
-        Option::None => tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side))
+        Option::None => tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side), outside=outside)
       }
       let tuck = signals::untracked(tucked_h)
       // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
