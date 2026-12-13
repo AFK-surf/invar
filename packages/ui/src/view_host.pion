@@ -7426,7 +7426,20 @@ fn Ctx::typing_allowed(self : Ctx) -> Int {
 /// (Tree::wheel_at), at that moment, `old` asked of the node where an old view is hosted (one with nothing of its own
 /// there passed: old_wheel_there). True where it was the tree's
 /// so (taken or not: none of what is under it, of other old views', asked).
-fn view_wheel(x : Double, y : Double, dx : Double, dy : Double, mods : Int, old? : (view::NodeId) -> Bool) -> Bool {
+///
+/// `brought`: the tree brought to the wheel's moment already, as its event began (on_wheel's input). `unlaid`: a sample
+/// going on with a wheel burst (Tree::wheel_burst_ready): the tree taken where the last frame laid it, as a scrolling
+/// finger's move is (Tree::moves_unlaid), its timers settled to the moment as the event began (Tree::event_said).
+fn view_wheel(
+  x : Double,
+  y : Double,
+  dx : Double,
+  dy : Double,
+  mods : Int,
+  old? : (view::NodeId) -> Bool,
+  unlaid~ : Bool = false,
+  brought~ : Bool = false,
+) -> Bool {
   let old = match old { Some(v) => v, None => fn(_) { false } }
 
   let tree = match view_app.v {
@@ -7434,12 +7447,18 @@ fn view_wheel(x : Double, y : Double, dx : Double, dy : Double, mods : Int, old?
     Option::None => return false
   }
   let at = view_moment()
-  tree.bring_to(at)
+  if !unlaid && !brought {
+    tree.bring_to(at)
+  }
   old_hits_place(g(), Some(tree))
   if old_root_hit(g(), x, y, pressed=false) {
     return false
   }
-  tree.wheel_at(x, y, dx, dy, mods, at, old~, there=fn(id) { old_wheel_there(id, x, y) })
+  let there = fn(id : view::NodeId) { old_wheel_there(id, x, y) }
+  guard unlaid else { return tree.wheel_at(x, y, dx, dy, mods, at, old~, there~) }
+  let took = signals::ref_new(false)
+  tree.moves_unlaid(fn() { took.v = tree.wheel_at(x, y, dx, dy, mods, at, old~, there~) })
+  took.v
 }
 
 ///|

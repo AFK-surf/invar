@@ -712,6 +712,37 @@ pub struct Tree {
   mut unsettled_at : Double
   mut batch_owed_at : Double
   priv mut defer_event_settle : Bool
+  // (a burst of continuous wheel samples at one point whose settlement waits for the next frame: Tree::wheel_burst_mark)
+  priv mut wheel_burst_on : Bool
+  priv mut wheel_burst_x : Double
+  priv mut wheel_burst_y : Double
+  // (the last full wheel walk's target at one point, reused by later samples of a burst: Tree::wheel_hit_fast)
+  priv mut wheel_hit_valid : Bool
+  priv mut wheel_hit_x : Double
+  priv mut wheel_hit_y : Double
+  priv mut wheel_hit_found : NodeId
+  priv mut wheel_hit_took : NodeId
+  priv mut wheel_hit_took_said : Int
+  priv mut wheel_hit_took_x : Double
+  priv mut wheel_hit_took_y : Double
+  priv mut wheel_hit_took_s : Double
+  priv mut wheel_hit_passes : Int
+  priv mut wheel_hit_places_rev : Int
+  priv mut wheel_hit_draws_rev : Int
+  priv mut wheel_hit_inputs_rev : Int
+  priv mut wheel_hit_made : Int
+  priv mut wheel_hit_let_go : Int
+  priv mut wheel_hit_modals : Int
+  // (whether what holds nothing that takes a wheel but `wheel_plain_took` itself was so as of these counts:
+  // Tree::wheel_plain_under, asked once for as long as nothing under it was made, let go or said to take input anew)
+  priv mut wheel_plain : Bool
+  priv mut wheel_plain_took : NodeId
+  priv mut wheel_plain_made : Int
+  priv mut wheel_plain_let_go : Int
+  priv mut wheel_plain_inputs_rev : Int
+  priv mut wheel_plain_wheels : Int
+  // (how many wheels walked the tree for what is under them: Tree::wheel_at, what its tests count)
+  priv mut wheel_walks : Int
   mut unsettled_clean : Bool
   mut settling_unsettled : Bool
   mut answer_unsettled : Bool
@@ -1191,6 +1222,32 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     unsettled_at: -1.0,
     batch_owed_at: -1.0,
     defer_event_settle: false,
+    wheel_burst_on: false,
+    wheel_burst_x: 0.0,
+    wheel_burst_y: 0.0,
+    wheel_hit_valid: false,
+    wheel_hit_x: 0.0,
+    wheel_hit_y: 0.0,
+    wheel_hit_found: NodeId::{ at: -1, gen: 0 },
+    wheel_hit_took: NodeId::{ at: -1, gen: 0 },
+    wheel_hit_took_said: 0,
+    wheel_hit_took_x: 0.0,
+    wheel_hit_took_y: 0.0,
+    wheel_hit_took_s: 0.0,
+    wheel_hit_passes: 0,
+    wheel_hit_places_rev: 0,
+    wheel_hit_draws_rev: 0,
+    wheel_hit_inputs_rev: 0,
+    wheel_hit_made: 0,
+    wheel_hit_let_go: 0,
+    wheel_hit_modals: 0,
+    wheel_plain: false,
+    wheel_plain_took: NodeId::{ at: -1, gen: 0 },
+    wheel_plain_made: -1,
+    wheel_plain_let_go: -1,
+    wheel_plain_inputs_rev: -1,
+    wheel_plain_wheels: -1,
+    wheel_walks: 0,
     unsettled_clean: false,
     settling_unsettled: false,
     answer_unsettled: false,
@@ -2351,8 +2408,10 @@ fn Tree::pointer_on(self : Tree) -> Bool {
 ///|
 /// The clock set to `ms` (a frame's time).
 pub fn Tree::at(self : Tree, ms : Double) -> Unit {
-  // (what the changes of the moment it was at owe, settled as of it before the clock goes on: Tree::withins_owed_now)
-  if ms > self.clock.untracked() && !self.advancing && self.committing == 0 {
+  // (what the changes of the moment it was at owe, settled as of it before the clock goes on: Tree::withins_owed_now;
+  // not while the next event after a deferred one settles to its moment (Tree::defer_event_settle): the next frame's
+  // pass, or that event as it ends, settles it)
+  if ms > self.clock.untracked() && !self.advancing && self.committing == 0 && !(self.defer_event_settle && self.in_events > 0) {
     if self.pointer_on() {
       self.withins_owed_now()
     } else {
@@ -2363,8 +2422,9 @@ pub fn Tree::at(self : Tree, ms : Double) -> Unit {
   self.frame_ms = ms
   self.clock_to(ms)
   self.beat_set(ms)
-  // (and what the clock set so told left owed, settled as the host's setting it ends, as an event's is)
-  if !self.advancing && self.committing == 0 {
+  // (and what the clock set so told left owed, settled as the host's setting it ends, as an event's is; left owed while
+  // the next event after a deferred one settles to its moment: Tree::defer_event_settle)
+  if !self.advancing && self.committing == 0 && !(self.defer_event_settle && self.in_events > 0) {
     if self.pointer_on() {
       self.withins_owed_now()
     } else {
@@ -2568,6 +2628,10 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.unsettled_at = -1.0
   self.batch_owed_at = -1.0
   self.defer_event_settle = false
+  self.wheel_burst_on = false
+  self.wheel_hit_valid = false
+  self.wheel_plain = false
+  self.wheel_plain_took = NodeId::{ at: -1, gen: 0 }
   self.unsettled_clean = false
   self.answer_unsettled = false
   self.rest_book_clear()
@@ -8850,6 +8914,10 @@ fn Tree::withins_settled(self : Tree) -> Unit {
   self.has_withins_work() {
     if self.in_events == 0 && !self.advancing {
       self.withins_owed = true
+    } else if self.defer_event_settle && self.in_events > 0 {
+      // (the next event after a deferred one settling to its moment: laid out by the next frame, or as that event ends
+      // where it does not defer again)
+      ()
     } else {
       self.withins_laid()
     }
@@ -9734,7 +9802,8 @@ pub fn View::wheel_passes(self : View) -> View {
 /// The last wheel a tree was asked of (Tree::wheel_at): the node found under it and the one that took it (its
 /// `on_wheel`, or the old view it hosts), each by its place and generation (-1: none). What a scripted run says of its
 /// `wheel` (ui's drive.pion); nothing reads it to decide anything. Numbers written in place: a wheel turned on a
-/// device makes nothing for it.
+/// device makes nothing for it. A sample of a wheel burst asked of what took the walk before it (Tree::wheel_hit_fast)
+/// says the node that walk found.
 pub struct WheelLast {
   pub mut found_at : Int
   pub mut found_gen : Int
@@ -9759,11 +9828,27 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
   wheel_last.found_at = -1
   wheel_last.took_at = -1
   self.event(t, fn() {
-    // (where things are as of then, what the change under way set before it counted: Tree::asked_at's)
-    self.laid_now(via=7)
+    // (where things are as of then, what the change under way set before it counted: Tree::asked_at's; a sample of a
+    // wheel burst taken unlaid finds things where the last frame laid them, as a scrolling hold's move does)
+    if !self.moves_unlaid {
+      self.laid_now(via=7)
+    }
+    // (a sample of a burst at the point the last walk found: what took that one asked again first, no walk made)
+    let declined = match self.wheel_hit_fast(x, y, dx, dy, mods, t) {
+      WheelFast::Took => {
+        theirs.v = true
+        return
+      }
+      WheelFast::Declined(id) => {
+        theirs.v = true
+        id
+      }
+      WheelFast::Walk => NodeId::{ at: -1, gen: 0 }
+    }
     // (all that takes it there, in the order drawn: the last the topmost)
     let hits : Array[NodeId] = []
     let now = self.logic_said()
+    self.wheel_walks += 1
     // only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
     // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
     self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, _, s, _, _) {
@@ -9783,13 +9868,15 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
       }
       false
     }, x, y, wheels=true)
-    match collections::arr_last(hits) {
+    let found_top = match collections::arr_last(hits) {
       Some(f) => {
         wheel_last.found_at = f.at
         wheel_last.found_gen = f.gen
+        f
       }
-      Option::None => ()
+      Option::None => NodeId::{ at: -1, gen: 0 }
     }
+    self.wheel_hit_valid = false
     guard self.nodes[0].live else { return }
     // (what let it through, none of what it holds asked again)
     let passed : Array[NodeId] = []
@@ -9834,6 +9921,10 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
         }
         guard n.input.wheel_said == said && n.input.on_wheel is Some(f) else { continue }
         theirs.v = true
+        // (what declined this wheel already, asked first: Tree::wheel_hit_fast)
+        if id == declined {
+          continue
+        }
         let (nx, ny, ns) = self.placed(id.at)
         if signals::untracked(fn() {
           f(Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height })
@@ -9841,6 +9932,9 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
           wheel_last.took_at = id.at
           wheel_last.took_gen = id.gen
           took = true
+          if self.nodes[0].live && hit == found_top {
+            self.wheel_hit_keep(x, y, hits, hit, id)
+          }
           break
         }
       }
@@ -9849,6 +9943,151 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
     }
   })
   theirs.v
+}
+
+///|
+/// What a sample of a wheel burst found asking first what took the last one at its point (Tree::wheel_hit_fast): it
+/// took this one too, it declined it (the walk asks the rest, not it again), or nothing kept fits (walked whole).
+enum WheelFast {
+  Took
+  Declined(NodeId)
+  Walk
+}
+
+///|
+/// Whether the tree is as it was when the last wheel's walk was kept (Tree::wheel_hit_keep): nothing laid out or placed
+/// anew, nothing drawn in another order, made, let go of, said to take input anew, no modal layer opened or closed.
+fn Tree::wheel_hit_same(self : Tree) -> Bool {
+  self.wheel_hit_passes == self.work.passes &&
+  self.wheel_hit_places_rev == self.places_rev &&
+  self.wheel_hit_draws_rev == self.draws_rev &&
+  self.wheel_hit_inputs_rev == self.perf.inputs_rev &&
+  self.wheel_hit_made == self.work.made &&
+  self.wheel_hit_let_go == self.work.let_go &&
+  self.wheel_hit_modals == self.modals.length() &&
+  !self.modals_due
+}
+
+///|
+/// A sample of a wheel burst taken unlaid (Tree::moves_unlaid) at the point the last walk was kept for, the tree as it
+/// was then (Tree::wheel_hit_same): what took that one asked first, no walk made. What took it holds nothing else a
+/// wheel stops at (Tree::wheel_hit_keep), so whatever it holds has moved under (x, y) the walk would end at it again.
+/// Declined (at an end of what it scrolls), the walk asks what holds it, as it would have.
+fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, t : Double) -> WheelFast {
+  guard self.wheel_hit_valid else { return WheelFast::Walk }
+  guard self.moves_unlaid &&
+  !hit_walk_whole.v &&
+  !self.flies_now() &&
+  self.wheel_hit_x == x &&
+  self.wheel_hit_y == y &&
+  self.wheel_hit_same() else {
+    self.wheel_hit_valid = false
+    return WheelFast::Walk
+  }
+  let took = self.wheel_hit_took
+  guard self.nodes[0].live && self.alive_id(took) && !self.wheelless_at(took.at) else {
+    self.wheel_hit_valid = false
+    return WheelFast::Walk
+  }
+  let n = self.nodes[took.at]
+  guard !n.hosted && n.input.wheel_said == self.wheel_hit_took_said && n.input.on_wheel is Some(f) else {
+    self.wheel_hit_valid = false
+    return WheelFast::Walk
+  }
+  // (where it is drawn now as when kept: what holds it scrolled by its offset alone, a fling going on in what holds it,
+  // moves it with no pass made, Tree::projected)
+  let (nx, ny, ns) = self.placed(took.at)
+  guard nx == self.wheel_hit_took_x && ny == self.wheel_hit_took_y && ns == self.wheel_hit_took_s else {
+    self.wheel_hit_valid = false
+    return WheelFast::Walk
+  }
+  if signals::untracked(fn() {
+    f(Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height })
+  }) {
+    let found = if self.alive_id(self.wheel_hit_found) { self.wheel_hit_found } else { took }
+    wheel_last.found_at = found.at
+    wheel_last.found_gen = found.gen
+    wheel_last.took_at = took.at
+    wheel_last.took_gen = took.gen
+    WheelFast::Took
+  } else {
+    self.wheel_hit_valid = false
+    WheelFast::Declined(took)
+  }
+}
+
+///|
+/// The walk of a wheel at (x, y) ended at `took`'s on_wheel from `found`, the topmost there (Tree::wheel_at): kept for the
+/// samples of a burst after it (Tree::wheel_hit_fast) where that holds whatever moves inside `took`. So only where `took`
+/// is under (x, y) itself (among `hits`), holds `found`, and holds nothing else a wheel stops at or passes through
+/// (Tree::wheel_plain_under); nothing kept while anything flies or a test walks whole.
+fn Tree::wheel_hit_keep(self : Tree, x : Double, y : Double, hits : Array[NodeId], found : NodeId, took : NodeId) -> Unit {
+  guard !hit_walk_whole.v && !self.flies_now() && self.alive_id(took) && self.alive_id(found) else { return }
+  let n = self.nodes[took.at]
+  guard !n.hosted && n.input.on_wheel is Some(_) else { return }
+  guard found == took || self.holds_at(took.at, found.at) else { return }
+  guard collections::arr_iter(hits).any(fn(h) { h == took }) else { return }
+  guard self.wheel_plain_under(took) else { return }
+  self.wheel_hit_valid = true
+  self.wheel_hit_x = x
+  self.wheel_hit_y = y
+  self.wheel_hit_found = found
+  self.wheel_hit_took = took
+  self.wheel_hit_took_said = n.input.wheel_said
+  let (tx, ty, ts) = self.placed(took.at)
+  self.wheel_hit_took_x = tx
+  self.wheel_hit_took_y = ty
+  self.wheel_hit_took_s = ts
+  self.wheel_hit_passes = self.work.passes
+  self.wheel_hit_places_rev = self.places_rev
+  self.wheel_hit_draws_rev = self.draws_rev
+  self.wheel_hit_inputs_rev = self.perf.inputs_rev
+  self.wheel_hit_made = self.work.made
+  self.wheel_hit_let_go = self.work.let_go
+  self.wheel_hit_modals = self.modals.length()
+}
+
+///|
+/// Whether nothing `took` holds (itself apart) takes a wheel, hosts an old view, lets a wheel through or is a top row:
+/// what a wheel's walk from anything it holds stops at before `took` (Tree::wheel_at's chain). Walked once for as long
+/// as nothing was made, let go of or said to take input or a wheel anew.
+fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
+  let wheels = self.perf.wheel_nodes.length()
+  if self.wheel_plain_took == took &&
+  self.wheel_plain_made == self.work.made &&
+  self.wheel_plain_let_go == self.work.let_go &&
+  self.wheel_plain_inputs_rev == self.perf.inputs_rev &&
+  self.wheel_plain_wheels == wheels {
+    return self.wheel_plain
+  }
+  let mut plain = true
+  let stack : Array[Int] = []
+  for k in self.nodes[took.at].kids() {
+    stack.push(k)
+  }
+  while plain && stack.length() > 0 {
+    let at = stack[stack.length() - 1]
+    stack.truncate(stack.length() - 1)
+    let m = self.nodes[at]
+    guard m.live else { continue }
+    if m.hosted ||
+    m.input.on_wheel is Some(_) ||
+    m.input.bit(input_wheel_passes) ||
+    m.input.bit(input_top_row) {
+      plain = false
+      break
+    }
+    for k in m.kids() {
+      stack.push(k)
+    }
+  }
+  self.wheel_plain = plain
+  self.wheel_plain_took = took
+  self.wheel_plain_made = self.work.made
+  self.wheel_plain_let_go = self.work.let_go
+  self.wheel_plain_inputs_rev = self.perf.inputs_rev
+  self.wheel_plain_wheels = wheels
+  plain
 }
 
 ///|
@@ -15808,6 +16047,30 @@ pub fn Tree::event_settle_deferred(self : Tree) -> Bool {
 }
 
 ///|
+/// Whether a continuous wheel sample at (x, y) goes on with the burst the last outer event left deferred there
+/// (Tree::wheel_burst_mark): no frame, no other event since, the same point. ui's on_wheel then takes it unlaid
+/// (Tree::moves_unlaid), nothing brought to its moment, what the burst left owed still left for the frame.
+pub fn Tree::wheel_burst_ready(self : Tree, x : Double, y : Double) -> Bool {
+  self.defer_event_settle && self.wheel_burst_on && self.wheel_burst_x == x && self.wheel_burst_y == y
+}
+
+///|
+/// The continuous wheel sample being taken at (x, y) scrolled what claims scrolling: its settlement deferred to the next
+/// frame (Tree::defer_event_settle) and the burst marked so the next sample at the same point goes on with it.
+pub fn Tree::wheel_burst_mark(self : Tree, x : Double, y : Double) -> Unit {
+  self.wheel_burst_on = true
+  self.wheel_burst_x = x
+  self.wheel_burst_y = y
+  self.defer_event_settle()
+}
+
+///|
+/// No wheel burst goes on (Tree::wheel_burst_mark): the next sample is taken as an input of its own.
+pub fn Tree::wheel_burst_clear(self : Tree) -> Unit {
+  self.wheel_burst_on = false
+}
+
+///|
 fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> Unit, brings? : Bool, more? : Bool) -> Unit {
   let brings = brings.unwrap_or(false)
   let more = more.unwrap_or(false)
@@ -15901,6 +16164,10 @@ fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> 
   // (and what a change told in it as it was laid out left owed, as it ends: what follows finds it settled)
   if !defer {
     self.withins_owed_now()
+  }
+  // (settled whole: no wheel burst goes on past it, Tree::wheel_burst_ready)
+  if was < 0.0 && !self.defer_event_settle {
+    self.wheel_burst_on = false
   }
   self.in_events -= 1
   if active_touched {
@@ -16973,6 +17240,7 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   // (what the changes of this moment owed of what is under the pointer: this pass lays it out and tells it)
   self.withins_owed = false
   self.defer_event_settle = false
+  self.wheel_burst_on = false
   let settling_was = self.settling_unsettled
   self.settling_unsettled = had_unsettled || self.unsettled_at >= 0.0
   self.laid_out(upto)
@@ -23585,6 +23853,11 @@ pub fn Tree::ways_end(self : Tree) -> Double {
 fn Tree::hand_now(self : Tree) -> Unit {
   // (not in the middle of what is due being done: as that ends, its change or the frame it is of tells it)
   if !self.hand_owed || self.handing || self.advancing || self.committing > 0 || self.cause_at >= 0.0 {
+    return
+  }
+  // (nor while the next event after a deferred one settles to its moment (Tree::defer_event_settle): owed on, told by
+  // the next frame or as that event ends)
+  if self.defer_event_settle && self.in_events > 0 {
     return
   }
   self.hand_owed = false

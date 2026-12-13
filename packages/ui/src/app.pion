@@ -148,7 +148,9 @@ fn start_host_window(title : String) -> Unit {
   hostapi::set_back(fn(wid, k, x, p, e) { in_host_window_id(wid, fn() { on_back(k, x, p, e) }) })
   hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
-    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    in_host_window_id(wid, fn() {
+      view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key", input=view_settle_deferred())
+    })
     if taken.v { 1 } else { 0 }
   })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
@@ -2734,7 +2736,30 @@ fn on_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Un
   rows_steady_hand()
   // (one event, at its own moment: view_host.pion)
   zoom_wheel_kept.v = false
-  view_event(fn() { on_wheel_now(x, y, dx, dy, phase) }, what="wheel", input=true)
+  // (a trackpad's or a smooth wheel's sample, neither a notch nor a pinch: what scrolled by the one before it at this
+  // point, no frame between, goes on with it, taken unlaid where the last frame laid things and its settling left to
+  // the next frame, as a scrolling finger's move is: Tree::wheel_burst_ready)
+  let continuous = phase % 16 != 4 && ((phase / 16) & wheel_mod_pinch) == 0
+  let continuing = continuous &&
+  (match view_app.v {
+    Some(tree) => tree.wheel_burst_ready(x, y)
+    Option::None => false
+  })
+  view_event_said(fn() { }, fn() {
+    let tree_took = on_wheel_now(x, y, dx, dy, phase, unlaid=continuing)
+    match view_app.v {
+      Some(tree) =>
+      if continuous &&
+      tree_took &&
+      !zoom_wheel_kept.v &&
+      tree.claims_scroll(view::NodeId::{ at: view::wheel_last.took_at, gen: view::wheel_last.took_gen }) {
+        tree.wheel_burst_mark(x, y)
+      } else {
+        tree.wheel_burst_clear()
+      }
+      Option::None => ()
+    }
+  }, what="wheel", input=!continuing)
   h_wheel_kept(zoom_wheel_kept.v)
 }
 
@@ -2751,19 +2776,32 @@ fn on_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Un
 // moved to 00_init_order.pion: wheel_old_target
 
 ///|
-fn on_wheel_now(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Unit {
+/// Whether a node of the window's tree's took it (an old view's or a back gesture's: no). `unlaid`: a sample going on
+/// with a wheel burst (on_wheel's), the tree taken where the last frame laid it (view_wheel).
+fn on_wheel_now(x : Double, y : Double, dx : Double, dy : Double, phase : Int, unlaid~ : Bool = false) -> Bool {
   // (a trackpad's two fingers swept right where nothing scrolls that way: back, wheel_back.pion; a wheel handler under
   // it has first refusal and receives both deltas, just as with any other wheel)
-  if wheel_back_take(x, y, dx, dy, phase, fn() { wheel_routed(x, y, dx, dy, phase, for_back=true) }) {
-    return
+  if wheel_back_take(x, y, dx, dy, phase, fn() { wheel_routed(x, y, dx, dy, phase, for_back=true, unlaid~) }) {
+    return false
   }
-  wheel_routed(x, y, dx, dy, phase) |> ignore
+  let tree_took = signals::ref_new(false)
+  wheel_routed(x, y, dx, dy, phase, unlaid~, tree_took~) |> ignore
+  tree_took.v
 }
 
 ///|
 /// A wheel turned at (x, y) as the window takes it (on_wheel_now's): the window's tree's, or an old view's in it, else
 /// the old frame's. Whether something took it (moved by it, or takes the pointer and so the wheel).
-fn wheel_routed(x : Double, y : Double, dx : Double, dy : Double, phase : Int, for_back? : Bool) -> Bool {
+fn wheel_routed(
+  x : Double,
+  y : Double,
+  dx : Double,
+  dy : Double,
+  phase : Int,
+  for_back? : Bool,
+  unlaid~ : Bool = false,
+  tree_took? : signals::Ref[Bool],
+) -> Bool {
   let for_back = for_back.unwrap_or(false)
 
   // what was held with it, above its phase (wheel_mod_*: ⇧ ⌃ ⌥ ⌘, and a trackpad's pinch as a wheel with ⌃ held)
@@ -2785,10 +2823,15 @@ fn wheel_routed(x : Double, y : Double, dx : Double, dy : Double, phase : Int, f
   let notch = if phase % 16 == 4 { view::wheel_notch } else { 0 }
   let momentum = if phase % 16 == 3 { view::wheel_momentum } else { 0 }
   wheel_old_target.v = 0
-  if view_wheel(x, y, dx, dy, mods | notch | momentum, old=old) {
+  // (the tree brought to the wheel's moment as its event began: on_wheel's)
+  if view_wheel(x, y, dx, dy, mods | notch | momentum, old=old, unlaid~, brought=true) {
     if !old_took.v {
       wheel_went.v = 1
       input_taped("wheel", h_event_time(), [x, y, dx, dy, phase.to_double()])
+      match tree_took {
+        Some(r) => r.v = view::wheel_last.took_at >= 0
+        Option::None => ()
+      }
     } else {
       wheel_went.v = 2
     }
@@ -2980,7 +3023,18 @@ fn on_key(code : Int, mods : Int) -> Unit {
     }
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
     tree_field_said()
-  }, what="key")
+  }, what="key", input=view_settle_deferred())
+}
+
+///|
+/// Whether what the window's tree's last event left was left for the frame (Tree::event_settle_deferred: a scrolling
+/// finger's move, a wheel burst's sample): a key coming before that frame brings the tree to its moment before it is
+/// taken, as an input does, so what it does finds the rows the scroll brought; else a key brings nothing of its own.
+fn view_settle_deferred() -> Bool {
+  match view_app.v {
+    Some(t) => t.event_settle_deferred()
+    Option::None => false
+  }
 }
 
 ///|
