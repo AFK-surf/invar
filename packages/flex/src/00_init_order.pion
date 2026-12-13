@@ -247,3 +247,13 @@ let no_fit_main : Array[Double] = []
 let no_fit_keep : Array[Bool] = []
 
 let children_gone : Node = Node::new()
+
+let probe_active : collections::Cell[Bool] = collections::cell(false)
+let probe_cur : collections::Cell[Option[Node]] = collections::cell(Option::None)
+let probe_want : collections::Cell[Option[Node]] = collections::cell(Option::None)
+let probe_found : collections::Cell[Bool] = collections::cell(false)
+let probe_dy : collections::Cell[Double] = collections::cell(0.0)
+let probe_next_kw : collections::Cell[Double] = collections::cell(undef)
+let probe_next_kh : collections::Cell[Double] = collections::cell(undef)
+let probe_next_cbw : collections::Cell[Double] = collections::cell(undef)
+let probe_next_cbh : collections::Cell[Double] = collections::cell(undef)

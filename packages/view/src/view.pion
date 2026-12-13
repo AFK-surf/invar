@@ -14648,6 +14648,52 @@ fn Tree::column_tall(self : Tree, at : Int) -> Double {
 }
 
 ///|
+/// Constrained vertical offset of `target_at` relative to `held_at`'s border-box top when `held_at` is measured at
+/// `width` wide with unbounded height, skipping slot (boxless) nodes along the parent chain. Returns `None` if either
+/// endpoint is dead or a slot, or if `target_at` is not a descendant of `held_at` in normal layout flow.
+fn Tree::y_in_held(self : Tree, held_at : Int, target_at : Int, width : Double) -> Option[Double] {
+  let n_len = self.nodes.length()
+  if held_at < 0 || held_at >= n_len || target_at < 0 || target_at >= n_len {
+    return Option::None
+  }
+  let held = self.nodes[held_at]
+  let target = self.nodes[target_at]
+  if !held.live || !target.live || held.slot || target.slot {
+    return Option::None
+  }
+  if held_at == target_at {
+    return Some(0.0)
+  }
+  let rev : Array[flex::Node] = []
+  let mut i = target_at
+  while i >= 0 {
+    let n = self.nodes[i]
+    if !n.live {
+      return Option::None
+    }
+    if !n.slot {
+      rev.push(n.flex)
+    }
+    if i == held_at {
+      break
+    }
+    i = n.parent
+  }
+  if i != held_at || rev.length() < 2 {
+    return Option::None
+  }
+  let path : Array[flex::Node] = []
+  let mut k = rev.length() - 1
+  while k >= 0 {
+    path.push(rev[k])
+    k = k - 1
+  }
+  let res = flex::measured_y_path(path, width)
+  self.layout_marks_invalidate()
+  res
+}
+
+///|
 /// (Tree::column_items' walk, a function of its own: a closure in a cell calling itself is a ring native's counting
 /// never frees, kept with the tree on every call)
 fn Tree::column_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {
