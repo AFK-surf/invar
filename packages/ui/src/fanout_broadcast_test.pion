@@ -1,0 +1,38 @@
+// The `[FAN_OUT]` fault says how to mark an intended broadcast, and a source made with `signals::broadcast_signal`
+// read by many raises none.
+
+fn fob_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "fan-out: a plain signal read by 70 is a [FAN_OUT] naming the broadcast marks; a broadcast_signal read by 70 is not" {
+  let theme = signals::broadcast_signal(0)
+  let plain = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    for _ in 0..<70 {
+      root.box(fn(o : view::View) { o.width(Some(1.0)).height(fn() { Some(1.0 + (theme.get() % 2).to_double()) }) |> ignore }) |> ignore
+      root.box(fn(o : view::View) { o.width(Some(1.0)).height(fn() { Some(1.0 + (plain.get() % 2).to_double()) }) |> ignore }) |> ignore
+    }
+  }, w=300.0, h=400.0)
+  let before = t.fanout_faults().length()
+  theme.set(1)
+  t.frame()
+  fob_check(t.fanout_faults().length() == before, "a broadcast signal read by 70: no FAN_OUT: \{t.fanout_faults().join(" | ")}")
+  // (said as it is written; the frame would stop on it, so the limit let go before it)
+  plain.set(1)
+  let faults = t.fanout_faults()
+  fob_check(faults.length() == before + 1, "a plain signal read by 70: one FAN_OUT")
+  let said = faults[faults.length() - 1]
+  fob_check(said.starts_with("[FAN_OUT]"), "the fault keeps its [FAN_OUT] prefix: \{said}")
+  fob_check(said.contains("View::keyed_by"), "it still names the per-row fix: \{said}")
+  fob_check(
+    said.contains("Signal::set_broadcast(true)") && said.contains("Computed::set_broadcast(true)") &&
+    said.contains("@signals.broadcast_signal") && said.contains("ui::Context::new(..., broadcast=true)"),
+    "it names the broadcast marks: \{said}",
+  )
+  t.set_fanout_limit(0)
+  t.frame()
+  t.dispose()
+}

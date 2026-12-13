@@ -17,15 +17,18 @@ pub fn View::memo[T : Eq](self : View, f : () -> T, same? : (T, T) -> Bool, loc~
     Some(s) => s
     Option::None => fn(a, b) { a == b }
   }
-  let c = signals::computed(loc=loc, same=fn(a : T, b : T) { prev_read_clock.v == read_clock.v && eq(a, b) }, fn(_) {
-    let prev = tree.clock_read_now
-    tree.clock_read_now = false
-    let v = f()
-    let read = tree.clock_read_now
-    prev_read_clock.v = read_clock.v
-    read_clock.v = read
-    tree.clock_read_now = prev || read
-    v
+  // (let go with the node by hand, View::owns below: no owner of its own, none made for it)
+  let c = signals::detached(fn() {
+    signals::computed(loc=loc, same=fn(a : T, b : T) { prev_read_clock.v == read_clock.v && eq(a, b) }, fn(_) {
+      let prev = tree.clock_read_now
+      tree.clock_read_now = false
+      let v = f()
+      let read = tree.clock_read_now
+      prev_read_clock.v = read_clock.v
+      read_clock.v = read
+      tree.clock_read_now = prev || read
+      v
+    })
   })
   self.owns(fn() { c.dispose() })
   fn() {

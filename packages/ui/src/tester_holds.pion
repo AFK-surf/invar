@@ -56,7 +56,10 @@ pub fn Tester::set_fanout_limit(self : Tester, limit : Int) -> Unit {
     let place = collections::opt_map(loc, view::source_place).unwrap_or("<unknown>")
     tester_fanout_faults.push("[FAN_OUT] Signal write at \{place} notified \{count} subscribers (>= \{limit}). " +
       "Fix: isolate per-row reads with View::keyed_by / @signals.keyed_list or selection membership with " +
-      "View::selected / @signals.keyed instead of reading a whole list in every item.",)
+      "View::selected / @signals.keyed instead of reading a whole list in every item. A low-frequency global or " +
+      "subtree broadcast (theme, language, settings) read by many is no fault: mark its source as one with " +
+      "Signal::set_broadcast(true) / @signals.broadcast_signal, Computed::set_broadcast(true) / " +
+      "@signals.broadcast_computed, or ui::Context::new(..., broadcast=true).",)
   })
 }
 

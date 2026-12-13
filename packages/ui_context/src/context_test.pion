@@ -51,3 +51,27 @@ test "ui_context: default fallback, nested override, reactive provide_by, portal
   let c2 = theme.debug_counts()
   uc_assert(c2.0 == 0 && c2.1 == 0, "post-dispose zero leaks")
 }
+
+fn uc_live_after(provide : Bool) -> Int {
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let base = signals::live_node_count()
+  let t = view::Tree::new(fn(root : view::View) {
+    for _ in 0..<8 {
+      let _ = root.box(fn(b : view::View) {
+        if provide {
+          ctx.provide_is(b, 1)
+        }
+      })
+    }
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let n = signals::live_node_count() - base
+  t.dispose()
+  n
+}
+
+test "ui_context: provide makes no owner for the node it provides on" {
+  let without = uc_live_after(false)
+  let with = uc_live_after(true)
+  uc_assert(with == without, "provide_is on 8 boxes made no owners: \{with} nodes, \{without} without")
+}
