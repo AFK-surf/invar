@@ -4,8 +4,15 @@ set -euo pipefail
 SECONDS=0
 root=$(mktemp -d)
 wm=
+cm=
 cleanup() {
   local status=$?
+  if [[ $cm =~ ^[1-9][0-9]*$ ]]; then
+    if grep -qx "PPid:[[:space:]]*$BASHPID" "/proc/$cm/status" 2>/dev/null; then
+      kill -TERM -- "$cm" 2>/dev/null || :
+    fi
+    wait "$cm" 2>/dev/null || :
+  fi
   if [[ $wm =~ ^[1-9][0-9]*$ ]]; then
     if grep -qx "PPid:[[:space:]]*$BASHPID" "/proc/$wm/status" 2>/dev/null; then
       kill -TERM -- "$wm" 2>/dev/null || :
@@ -28,6 +35,30 @@ GDK_SCALE=2 MBUI_APP_ID=dev.invar.Scale "$1" fast
 MBUI_APP_ID=dev.invar.Scale "$1" reopen
 "$1" large
 GDK_SCALE=2 "$1" small
+# MBUI_WIN (else window_setup's size) is the drawing area's, with GTK's decorations, its title bar or none
+MBUI_WIN=390x844 "$1" area-inset
+MBUI_WIN=390x844 "$1" area-framed
+GTK_CSD=1 MBUI_WIN=390x844 "$1" area-framed
+MBUI_WIN=390x844 MBUI_FRAME=none "$1" area-inset
+MBUI_WIN=390x844 "$1" area-held
+MBUI_WIN=390x844 "$1" area-min
+GDK_SCALE=2 MBUI_WIN=390x460 "$1" area-inset
+GDK_SCALE=2 MBUI_WIN=390x460 "$1" area-min
+"$1" area-inset
+# Composited, GTK draws its decorations' shadow outside the window, and its own title bar where asked (GTK_CSD=1)
+if command -v xcompmgr >/dev/null; then
+  xcompmgr >/dev/null 2>&1 &
+  cm=$!
+  sleep 0.5
+  MBUI_WIN=390x844 "$1" area-inset
+  GTK_CSD=1 MBUI_WIN=390x844 "$1" area-framed
+  GTK_CSD=1 MBUI_WIN=390x844 "$1" area-min
+  kill -TERM -- "$cm" 2>/dev/null || :
+  wait "$cm" 2>/dev/null || :
+  cm=
+else
+  echo 'linux_role_size_test: SKIP composited area sizes (no xcompmgr)'
+fi
 if command -v openbox >/dev/null; then
   openbox --sm-disable >/dev/null 2>&1 &
   wm=$!
@@ -45,6 +76,9 @@ if [[ -n $wm ]]; then
   "$1" fullscreen
   "$1" minimize
   "$1" levels
+  MBUI_WIN=390x844 "$1" area-inset
+  MBUI_WIN=390x844 "$1" area-framed
+  GTK_CSD=1 MBUI_WIN=390x844 "$1" area-min
 else
   echo 'linux_role_size_test: SKIP WM transitions (no openbox)'
 fi
