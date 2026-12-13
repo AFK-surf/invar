@@ -188,6 +188,8 @@ typedef struct WinSlot {
   // any top-level window (the first too) brought back from hidden with its swap chain trimmed, till its first frame
   // back is (win_reshow_hold)
   int held;
+  // deferred front request received while this window is cloaked (`held != 0`); consumed on uncloak (held_shown_now)
+  int front_on_uncloak;
   // its swap chain taken to 16x16 by a trim (win_note_trimmed), till a frame of it is presented again; the buffer's
   // generation (buf_gen) and the one the frame under way began on (frame_buf_gen, draw_frame): a frame whose buffer a
   // trim took meanwhile is not presented (win_reveal.h mb_win_buffer_lost, mb_win_frame_lost)
@@ -1015,6 +1017,16 @@ typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
 static void tell_state(void);
 static void bring_back(void);
+static int win_take_foreground(HWND h);
+
+static void win_front_top_level(HWND h) {
+  if (!h) return;
+  if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+  int took = win_take_foreground(h);
+  if (mb_win_front_needs_z_fallback(1, took)) {
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+}
 
 static int cloak(HWND h, BOOL on) { return SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on)); }
 static int cloak_v(void *h, int on) { return cloak((HWND)h, on ? TRUE : FALSE); }
@@ -1043,6 +1055,7 @@ static void win_reshow_hold(WinSlot *s) {
 
 // After a window's hide: a hold still waiting for its frame let go of (and uncloaked unless the app keeps it so).
 static void win_rehide_release(WinSlot *s) {
+  mb_win_front_clear(&s->front_on_uncloak);
   if (!s->h || s->closing || !s->held) return;
   s->uncloak_retry_at = -1.0;
   mb_win_rehide_release(s->h, s->closing, s->keep_cloaked, &s->held, &s->present_retries, cloak_v);
@@ -1087,6 +1100,7 @@ void mb_host_window_center(void) {
 
 void mb_host_window_hide(void) {
   window_hidden = 1;
+  mb_win_front_clear(&win_slots[0].front_on_uncloak);
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (hwnd) {
     // (hiding to the tray with no icon there to come back by: minimized instead, never out of reach)
@@ -1133,15 +1147,24 @@ static void held_shown_now(void) {
     WinSlot *w = &win_slots[k];
     if (!w->h || w->held != 2 || w->closing) continue;
     if (w->hidden_by_app) ShowWindow(w->h, SW_HIDE);
-    mb_win_held_shown_step(w->h, &w->held, w->keep_cloaked, now, &w->uncloak_retry_at, &w->paced_at,
-                           &w->paced_margin, cloak_v);
+    int uncloaked = mb_win_held_shown_step(w->h, &w->held, w->keep_cloaked, now, &w->uncloak_retry_at, &w->paced_at,
+                                           &w->paced_margin, cloak_v);
+    if (mb_win_front_take_on_uncloak(uncloaked, w->closing, w->hidden_by_app, &w->front_on_uncloak)) {
+      win_front_top_level(w->h);
+      tell_state();
+    }
   }
   // (the first: one decision, whatever holds it, win_reveal.h mb_win0_reveal_step)
   if (!hwnd) return;
   WinSlot *w0 = &win_slots[0];
   int first_ready = mb_win_try_reveal_win0(&window_to_show, &window_shown, 1, w0->submitted_this);
-  mb_win0_reveal_step(hwnd, &w0->held, &win0_reveal, first_ready, window_to_show && !window_shown, w0->closing,
-                      w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at, &w0->paced_margin, cloak_v);
+  int w0_uncloaked = mb_win0_reveal_step(hwnd, &w0->held, &win0_reveal, first_ready, window_to_show && !window_shown,
+                                         w0->closing, w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at,
+                                         &w0->paced_margin, cloak_v);
+  if (mb_win_front_take_on_uncloak(w0_uncloaked, w0->closing, window_hidden || tray_hidden, &w0->front_on_uncloak)) {
+    win_front_top_level(hwnd);
+    tell_state();
+  }
 }
 
 // What the frames presented since the last round owe the compositor waited for, and what was held shown then.
@@ -1430,8 +1453,9 @@ static void secret_off(int quitting);
 
 // mb_now_ms as the user last asked for a window of ours in a way that may not count as our input (win_fg_take.h), -1
 // once used. Noted by: a global hotkey of either kind (hotkey_fired: WM_HOTKEY, the double-tap hook's WM_MB_DT_FIRE),
-// a click or Space / Enter on the notification area icon (tray_said: NIN_SELECT, NIN_KEYSELECT). Not by a toast
-// tapped (WM_MB_TAPPED) nor the app started again (life_handed, which the second instance hands the right with
+// a click or Space / Enter on the notification area icon (tray_said: NIN_SELECT, NIN_KEYSELECT), and a toast
+// notification tapped (WM_MB_TAPPED, where CreateToastNotifierWithId + add_Activated + PostMessageW may not carry a
+// foreground grant). Not by the app started again (life_handed, which the second instance hands the right with
 // AllowSetForegroundWindow): another entry the user asks a window by is added here.
 static double win_intent_at = -1.0;
 static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
@@ -4681,26 +4705,31 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 0: return !window_run();
     case 1: return first_refused("window_open_here") ? 0 : win_open(what);
     case 2:
-      // (1: in front with the keys; 0: closed, or the system kept the window in front where it was, win_take_foreground)
+      // (1: window is live and brought to front or deferred until uncloak; 0: window does not exist or is closing)
       if (wid == 0) {
         // (not made yet: shown in front as the run shows it, or as the app shows it where it is held back)
         if (first_held()) {
           mb_host_window_show();
           return 1;
         }
-        if (!hwnd) return 0;
+        if (!mb_win_front_op_result(hwnd != NULL, win_slots[0].closing)) return 0;
         notice_front_seq++;
         bring_back();
-        return win_brought_took || embed_mode;
+        return 1;
       }
-      if (!h) return 0;
+      if (!mb_win_front_op_result(h != NULL, open_slot ? open_slot->closing : 1)) return 0;
       notice_front_seq++;
-      if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
       if ((GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) {
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
         SetForegroundWindow(h);
         return 1;
       }
-      return win_take_foreground(h);
+      if (mb_win_front_defer_if_held(open_slot->held, &open_slot->front_on_uncloak)) {
+        open_slot->want_frame = 1;
+        return 1;
+      }
+      win_front_top_level(h);
+      return 1;
     // (closed after the frame the app asked it in: never in the middle of drawing it. Its tree is let go of already
     // (ui's window_close_inner): it goes out of sight now (cloaked) and is drawn, presented and waited for no more, so
     // nothing that holds up the frames after (a present, the compositor) keeps it on the screen till WM_CLOSE is taken)
@@ -4711,6 +4740,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         // (where it was, kept for the next of its role now: one opened as it closes goes there, not beside it)
         role_keep(s, 0);
         s->closing = 1;
+        mb_win_front_clear(&s->front_on_uncloak);
         s->want_frame = 0;
         s->paced_at = -1.0;
         mb_non_mod_keys_clear(&s->phys_non_mod_keys);

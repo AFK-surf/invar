@@ -797,9 +797,7 @@ static ULONGLONG put_away_at;  // GetTickCount64's as the window was closed (0: 
 static ULONGLONG asleep_at;    // as the PC went to sleep (0: awake)
 
 static int first_hidden_bare;  // a bare run's first hidden as it closed while another was open (put_away)
-static int win_brought_took;   // whether the last bring_back left the first window in front with the keys
 static void bring_back(void) {
-  win_brought_took = 0;
   if (!hwnd) return;
   if (put_away_at || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
     fprintf(stdout, "win: brought back\n");
@@ -813,7 +811,9 @@ static void bring_back(void) {
   // first showing, nor while the app's hold of it before that is still to end: mb_host_window_show)
   if (!first && !(window_held && !window_shown)) win_reshow_hold(&win_slots[0]);
   ShowWindow(hwnd, first ? first : IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
-  win_brought_took = win_take_foreground(hwnd);
+  if (!mb_win_front_defer_if_held(win_slots[0].held, &win_slots[0].front_on_uncloak)) {
+    win_front_top_level(hwnd);
+  }
   // (hidden by the app before, mb_host_window_hide, or to the tray: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   tray_hidden = 0;
@@ -2432,8 +2432,10 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_MB_QUIT:
       quit();
       return 1;
-    // a notification tapped (win_notify.cpp): deliver between frames first, bring back window 0 unless the app fronted a window or claimed the tap
+    // a notification tapped (win_notify.cpp): record user foreground intent, deliver between frames first,
+    // bring back window 0 unless the app fronted a window or claimed the tap
     case WM_MB_TAPPED: {
+      win_intent_at = mb_win_fg_note_intent(mb_now_ms());
       mb_notice_scope tap = mb_notice_begin();
       told_between(MB_OUTSIDE_NOTICE, 0);
       if (mb_notice_end(tap)) bring_back();

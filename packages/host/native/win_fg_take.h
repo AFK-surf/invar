@@ -28,6 +28,11 @@ static inline int mb_win_fg_intent_recent(double now_ms, double intent_ms) {
   return intent_ms >= 0.0 && now_ms >= intent_ms && now_ms - intent_ms <= MB_WIN_FG_INTENT_GRACE_MS;
 }
 
+// Records a fresh user foreground-intent timestamp (e.g. global hotkey, tray icon click, or toast notification tap).
+static inline double mb_win_fg_note_intent(double now_ms) {
+  return now_ms;
+}
+
 // Whether to send the input and try again: the plain try failed, the user's act is recent, and no earlier send is
 // stuck.
 static inline int mb_win_fg_should_nudge(int plain_took, int intent_recent, int nudge_busy) {
