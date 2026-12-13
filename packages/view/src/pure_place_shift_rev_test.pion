@@ -1,0 +1,215 @@
+import "signals"
+import "collections"
+
+// Tree::place: a node moved alone within what holds it (placed before, as big, as opaque, scaled about the same pivot,
+// neither come nor gone, its morph_overlay offset where it was) draws what it drew, moved: its own Tree::drawn_rev left
+// as it was, what holds it (and each above) told it draws otherwise. Anything else about it changed tells both.
+
+fn pps_id(t : Tree, at : Int) -> NodeId {
+  NodeId::{ at, gen: t.nodes[at].gen }
+}
+
+// (the list's rows' nodes, each with the number it shows, in the order their holder has them; and that holder)
+fn pps_rows(t : Tree, list : NodeId) -> (Int, Array[(Int, Int)]) {
+  let by_at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let mut holder = -1
+  t.rows_named.each(fn(at, r) {
+    guard r.0 == list && t.nodes[at].live && t.nodes[at].parent >= 0 else { return }
+    by_at.set(at, (r.2)())
+    holder = t.nodes[at].parent
+  })
+  let out : Array[(Int, Int)] = []
+  guard holder >= 0 else { return (holder, out) }
+  for k in t.nodes[holder].kids() {
+    match collections::ordered_map_get_mapkey(by_at, k) {
+      Some(i) => out.push((k, i))
+      Option::None => ()
+    }
+  }
+  (holder, out)
+}
+
+test "pure place shift: a list_uniform row recycled leaves each row only moved as drawn, its holder told" {
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(1040.0)))
+      p.list_uniform(fn() { 1_000_000 }, 52.0, fn(v : View, i : () -> Int) {
+        v.box(fn(w : View) {
+          w.words(Live::By(fn() { "row\{i()}" })).ground(Is(0x223344FF.to_int64())) |> ignore
+        })
+        |> ignore
+      }, scroll=sc) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 1040.0, now=0.0)
+  let seen = t.lists_seen()
+  debug_assert(seen.length() == 1, "one list seen")
+  let list = seen[0].list
+  let mut now = 16.0
+  // (a few rows down first: rows put over what shows as well as under it, so one goes from top to foot each step)
+  for k in 1..=4 {
+    sc.put(k.to_double() * 52.0)
+    t.frame(300.0, 1040.0, now~)
+    now = now + 16.0
+  }
+  for step in 5..=10 {
+    let (holder, before) = pps_rows(t, list)
+    debug_assert(holder >= 0 && before.length() >= 20, "step \{step}: rows held \{before.length()}")
+    let holder_id = pps_id(t, holder)
+    let taken = t.drawn_rev_taken()
+    sc.put(step.to_double() * 52.0)
+    t.frame(300.0, 1040.0, now~)
+    now = now + 16.0
+    let (holder2, after) = pps_rows(t, list)
+    debug_assert(holder2 == holder, "step \{step}: the rows' holder the same")
+    let mut kept = 0
+    let mut taken_again = 0
+    for r in after {
+      let (at, i) = r
+      let mut was = -1
+      for b in before {
+        if b.0 == at {
+          was = b.1
+        }
+      }
+      match was {
+        w if w == i => {
+          kept = kept + 1
+          let rev = t.drawn_rev(pps_id(t, at))
+          debug_assert(rev <= taken, "step \{step}: row \{i} only moved, its drawn_rev \{rev} not past \{taken}")
+        }
+        _ => {
+          taken_again = taken_again + 1
+          let rev = t.drawn_rev(pps_id(t, at))
+          debug_assert(rev > taken, "step \{step}: row \{i} taken again, its drawn_rev \{rev} past \{taken}")
+        }
+      }
+    }
+    debug_assert(kept >= after.length() - 2 && kept > 15, "step \{step}: rows kept \{kept} of \{after.length()}")
+    debug_assert(taken_again >= 1, "step \{step}: a row taken again: \{taken_again}")
+    debug_assert(t.drawn_rev(holder_id) > taken, "step \{step}: the rows' holder drawn otherwise")
+    debug_assert(t.drawn_rev(list) > taken, "step \{step}: the list drawn otherwise")
+  }
+  t.dispose()
+}
+
+test "pure place shift: a sibling grown moves what is under it as drawn, what holds them told" {
+  let top_h = signals::signal(40.0)
+  let holder : signals::Ref[Option[View]] = ref_new(None)
+  let under : signals::Ref[Option[View]] = ref_new(None)
+  let under_kid : signals::Ref[Option[View]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    holder.v = Some(root.box(fn(p : View) {
+      p.box(fn(a : View) {
+        a.width(Is(Some(80.0))).height(Live::By(fn() { Some(top_h.get()) })).ground(Is(0x445566FF.to_int64())) |> ignore
+      })
+      |> ignore
+      under.v = Some(p.box(fn(b : View) {
+        b.width(Is(Some(80.0))).height(Is(Some(40.0))).ground(Is(0x112233FF.to_int64())) |> ignore
+        under_kid.v = Some(b.box(fn(c : View) { c.words(Is("under")) |> ignore }))
+      }))
+    }))
+  })
+  t.frame(200.0, 400.0)
+  match (holder.v, under.v, under_kid.v) {
+    (Some(p), Some(b), Some(c)) => {
+      for step in 1..=3 {
+        let y0 = t.nodes[b.at].ly
+        let taken = t.drawn_rev_taken()
+        top_h.set(40.0 + step.to_double() * 13.0)
+        t.frame(200.0, 400.0)
+        debug_assert(t.nodes[b.at].ly != y0, "step \{step}: it moved")
+        debug_assert(t.drawn_rev(b.id()) <= taken, "step \{step}: what is under only moved: \{t.drawn_rev(b.id())} > \{taken}")
+        debug_assert(t.drawn_rev(c.id()) <= taken, "step \{step}: what it holds as drawn")
+        debug_assert(t.drawn_rev(p.id()) > taken, "step \{step}: what holds them drawn otherwise")
+        debug_assert(t.drawn_rev(t.root().id()) > taken, "step \{step}: the root drawn otherwise")
+      }
+    }
+    _ => debug_assert(false, "made")
+  }
+  t.dispose()
+}
+
+fn pps_told(t : Tree, held : NodeId, by : NodeId, what : String, f : () -> Unit) -> Unit {
+  let taken = t.drawn_rev_taken()
+  f()
+  t.frame(200.0, 400.0)
+  debug_assert(t.drawn_rev(by) > taken, "\{what}: drawn_rev of the node \{t.drawn_rev(by)} past \{taken}")
+  debug_assert(t.drawn_rev(held) > taken, "\{what}: drawn_rev of what holds it \{t.drawn_rev(held)} past \{taken}")
+}
+
+test "pure place shift: overlay offset, size, alpha, scale and coming or going still tell the node itself" {
+  let dx = signals::signal(0.0)
+  let w = signals::signal(80.0)
+  let alpha = signals::signal(1.0)
+  let shown = signals::signal(false)
+  let top_h = signals::signal(40.0)
+  let holder : signals::Ref[Option[View]] = ref_new(None)
+  let at : signals::Ref[Option[View]] = ref_new(None)
+  let came : signals::Ref[Option[View]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    holder.v = Some(root.box(fn(p : View) {
+      p.box(fn(a : View) {
+        a.width(Is(Some(80.0))).height(Live::By(fn() { Some(top_h.get()) })) |> ignore
+      })
+      |> ignore
+      at.v = Some(p.box(fn(b : View) {
+        b.width(Live::By(fn() { Some(w.get()) })).height(Is(Some(40.0))).alpha(Live::By(fn() { alpha.get() })).ground(Is(0x112233FF.to_int64())) |> ignore
+      }))
+      p.show(fn() { shown.get() }, fn(s : View) {
+        came.v = Some(s.box(fn(q : View) { q.width(Is(Some(30.0))).height(Is(Some(30.0))).ground(Is(0x667788FF.to_int64())) |> ignore }))
+      }, at_once=true)
+    }))
+  })
+  t.frame(200.0, 400.0)
+  match (holder.v, at.v) {
+    (Some(p), Some(b)) => {
+      let pid = p.id()
+      let id = b.id()
+      let end : signals::Ref[() -> Unit] = ref_new(fn() { })
+      pps_told(t, pid, id, "overlay attached", fn() { end.v = b.morph_overlay(offset=By(fn() { (dx.get(), 0.0) })) })
+      pps_told(t, pid, id, "overlay offset", fn() { dx.set(6.0) })
+      pps_told(t, pid, id, "overlay offset with its sibling grown", fn() {
+        dx.set(12.0)
+        top_h.set(53.0)
+      })
+      pps_told(t, pid, id, "overlay ended", end.v)
+      pps_told(t, pid, id, "width", fn() { w.set(96.0) })
+      pps_told(t, pid, id, "width with its sibling grown", fn() {
+        w.set(70.0)
+        top_h.set(66.0)
+      })
+      pps_told(t, pid, id, "alpha", fn() { alpha.set(0.5) })
+      pps_told(t, pid, id, "alpha with its sibling grown", fn() {
+        alpha.set(0.75)
+        top_h.set(79.0)
+      })
+      let send : signals::Ref[() -> Unit] = ref_new(fn() { })
+      pps_told(t, pid, id, "scale", fn() { send.v = b.morph_overlay(scale=Is(0.9)) })
+      pps_told(t, pid, id, "scale ended", send.v)
+      // (one come: told as itself and what holds it)
+      let taken = t.drawn_rev_taken()
+      shown.set(true)
+      t.frame(200.0, 400.0)
+      match came.v {
+        Some(q) => {
+          debug_assert(t.drawn_rev(q.id()) > taken, "come: drawn_rev of the node itself")
+          debug_assert(t.drawn_rev(pid) > taken, "come: drawn_rev of what holds it")
+        }
+        Option::None => debug_assert(false, "shown")
+      }
+      // (gone: what holds it told)
+      let taken = t.drawn_rev_taken()
+      shown.set(false)
+      t.frame(200.0, 400.0)
+      debug_assert(t.drawn_rev(pid) > taken, "gone: drawn_rev of what holds it")
+      // (and, as it all stands, nothing told)
+      let taken = t.drawn_rev_taken()
+      t.frame(200.0, 400.0)
+      debug_assert(t.drawn_rev(id) <= taken && t.drawn_rev(pid) <= taken, "at rest, as drawn")
+    }
+    _ => debug_assert(false, "made")
+  }
+  t.dispose()
+}

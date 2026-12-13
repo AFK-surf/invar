@@ -1112,6 +1112,19 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     ride_groups.set(group, kept)
     presented.group_set(group, inst, n, moves=moves)
     hostapi::group_set(group, inst, collections::fixed_array_makei(n, fn(i) { moves[i].to_double() }), n)
+    // (a row of a list drawn whole as one, drawn anew: its header in its place now, as Ctx::ride_copy writes it where it
+    // is drawn again, its room after it passed over; so the list's group holds each of its rows by a header whether
+    // drawn anew or again, frame by frame the same, what compares frames finding them moved, Damage::list_diff_try)
+    if dr.mode == 0 &&
+    !shooting.v &&
+    ridings.is_empty() &&
+    r.spots.is_empty() &&
+    (match list_riding.v {
+      Some(l) => !l.spoiled
+      Option::None => false
+    }) {
+      self.ride_head(group, 0, n, r.k0, 0.0, 0.0, 0.0)
+    }
   }
 }
 

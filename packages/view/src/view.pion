@@ -18376,6 +18376,20 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     }
   }
   let sized = !n.placed || w != n.lw || h != n.lh
+  // (moved alone within what holds it: placed before, as big, opaque, scaled about the same pivot, neither come nor
+  // gone, its overlay offset (morph_overlay) where it was: what it draws is what it drew, moved with it; what holds it
+  // drawn otherwise, it itself not (Tree::drawn_rev), what keeps it as drawn moving it whole: ui's ride_kept_for_at)
+  let overlay_moved = n.motion.overlay_dx != n.motion.placed_overlay_dx ||
+  n.motion.overlay_dy != n.motion.placed_overlay_dy
+  let pure_place_shift = n.placed &&
+  !sized &&
+  !came &&
+  !overlay_moved &&
+  a == n.la &&
+  s == n.ls &&
+  px == n.lpx &&
+  py == n.lpy &&
+  n.parent >= 0
   n.placed = true
   n.lx = x
   n.ly = y
@@ -18388,7 +18402,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.lpy = py
   if went || sized {
     self.places_rev = self.places_rev + 1
-    self.marked_up(at, true, came, came, came, false)
+    self.marked_up(at, true, came, came, came, false, drawn_self=!pure_place_shift)
   }
   if went {
     self.work.composed = self.work.composed + 1
@@ -18768,13 +18782,16 @@ fn Tree::said_marked(self : Tree, at : Int, words~ : Bool = true, state~ : Bool 
 ///|
 /// Node `at` and each that holds it marked as Tree::touched (`drawn`) and Tree::said_marked say, in one way up: no
 /// further than one marked so already with these counts (each that holds one marked is: what marks one marks all
-/// above it, and a node never moves to another holder).
-fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bool, kids : Bool, holds : Bool) -> Unit {
+/// above it, and a node never moves to another holder). `drawn_self` false: `at` itself not marked drawn otherwise (moved
+/// alone, Tree::place), each that holds it is.
+fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bool, kids : Bool, holds : Bool, drawn_self~ : Bool = true) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
   let r = self.drawn_revs
   let sr = self.said_revs
   let me = self.nodes[at]
   me.own_rev = sr
+  // (`at` itself left as drawn where `drawn_self` is false: the way up never stops at it, each that holds it marked)
+  let skip_me = drawn && !drawn_self
   if state {
     me.state_rev = sr
   }
@@ -18787,7 +18804,7 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
     if words {
       me.words_rev = sr
     }
-    if drawn {
+    if drawn && drawn_self {
       me.drawn_rev = r
     }
   } else {
@@ -18812,7 +18829,9 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
           { ks_seen[i] = ks_ep }
         }
       }
+      let mine = skip_me && i == at
       if !seek &&
+      !mine &&
       n.said_rev == sr &&
       (!words || n.words_rev == sr) &&
       (!drawn || n.drawn_rev == r) {
@@ -18822,7 +18841,7 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
       if words {
         n.words_rev = sr
       }
-      if drawn {
+      if drawn && !mine {
         n.drawn_rev = r
       }
       i = n.parent
@@ -18831,7 +18850,9 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
   }
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
-    if n.said_rev == sr &&
+    let mine = skip_me && i == at
+    if !mine &&
+    n.said_rev == sr &&
     (!words || n.words_rev == sr) &&
     (!drawn || n.drawn_rev == r) {
       break
@@ -18840,7 +18861,7 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
     if words {
       n.words_rev = sr
     }
-    if drawn {
+    if drawn && !mine {
       n.drawn_rev = r
     }
     i = n.parent
