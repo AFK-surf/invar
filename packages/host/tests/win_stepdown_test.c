@@ -298,6 +298,57 @@ static void test_win32_live_stepdown(void) {
   CHECK((GetWindowLongW(panel_h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
         "refused foreground strip clears WS_EX_TOPMOST");
 
+  // Fullscreen exit z-order & WS_EX_TOPMOST restoration:
+  // 1. Elevated window (`desired_level == 3`) retains WS_EX_TOPMOST after exiting fullscreen.
+  {
+    uintptr_t keep_ex = (uintptr_t)(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST);
+    LONG_PTR saved_ex = GetWindowLongPtrW(main_h, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_TOPMOST;
+    // Simulate level raised while in fullscreen.
+    (void)mb_win_stepdown_apply_z(main_h, 3, 0, 1, NULL);
+    CHECK((GetWindowLongW(main_h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0,
+          "fullscreen elevated window has WS_EX_TOPMOST before exit");
+    LONG_PTR live_ex = GetWindowLongPtrW(main_h, GWL_EXSTYLE);
+    LONG_PTR restored_ex = (LONG_PTR)mb_win_fullscreen_restore_ex_style(
+        (uintptr_t)saved_ex, (uintptr_t)live_ex, keep_ex);
+    SetWindowLongPtrW(main_h, GWL_EXSTYLE, restored_ex);
+    SetWindowPos(main_h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    if (mb_win_fullscreen_exit_should_apply_level(3, 0, 0, (live_ex & (LONG_PTR)WS_EX_TOPMOST) != 0)) {
+      (void)mb_win_stepdown_apply_z(main_h, 3, 0, 1, NULL);
+    }
+    CHECK((GetWindowLongW(main_h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0,
+          "exiting fullscreen keeps WS_EX_TOPMOST for elevated window");
+
+    // 2. Level lowered to 0 during fullscreen: exiting must not restore stale WS_EX_TOPMOST.
+    LONG_PTR saved_topmost_ex = GetWindowLongPtrW(main_h, GWL_EXSTYLE);
+    (void)mb_win_stepdown_apply_z(main_h, 0, 0, 1, NULL);
+    live_ex = GetWindowLongPtrW(main_h, GWL_EXSTYLE);
+    restored_ex = (LONG_PTR)mb_win_fullscreen_restore_ex_style(
+        (uintptr_t)saved_topmost_ex, (uintptr_t)live_ex, keep_ex);
+    SetWindowLongPtrW(main_h, GWL_EXSTYLE, restored_ex);
+    SetWindowPos(main_h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    if (mb_win_fullscreen_exit_should_apply_level(0, 0, 0, (live_ex & (LONG_PTR)WS_EX_TOPMOST) != 0)) {
+      (void)mb_win_stepdown_apply_z(main_h, 0, 0, 1, NULL);
+    }
+    CHECK((GetWindowLongW(main_h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
+          "exiting fullscreen after lowering level to 0 leaves no residual WS_EX_TOPMOST");
+
+    // 3. step_down_on_resign window exiting fullscreen while inactive must not grab WS_EX_TOPMOST.
+    (void)mb_win_stepdown_apply_z(main_h, 3, 1, 1, NULL);
+    live_ex = GetWindowLongPtrW(main_h, GWL_EXSTYLE);
+    restored_ex = (LONG_PTR)mb_win_fullscreen_restore_ex_style(
+        (uintptr_t)saved_topmost_ex, (uintptr_t)live_ex, keep_ex);
+    SetWindowLongPtrW(main_h, GWL_EXSTYLE, restored_ex);
+    SetWindowPos(main_h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    if (mb_win_fullscreen_exit_should_apply_level(3, 1, 0, (live_ex & (LONG_PTR)WS_EX_TOPMOST) != 0)) {
+      (void)mb_win_stepdown_apply_z(main_h, 3, 1, 0, NULL);
+    }
+    CHECK((GetWindowLongW(main_h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0,
+          "stepDownOnResign window exiting fullscreen while inactive stays non-topmost");
+  }
+
   if (hook) UnhookWinEvent(hook);
   g_panel_hwnd = NULL;
   if (ready_evt) CloseHandle(ready_evt);
@@ -402,6 +453,56 @@ static void test_stepdown_state_machine(void) {
   CHECK(mb_win_stepdown_should_strip_on_refused(0, 1, 0) == 0, "normal level does not strip topmost");
 }
 
+static void test_fullscreen_exit_level_restore(void) {
+  const uintptr_t k_topmost = 0x00000008u;
+  const uintptr_t k_transparent = 0x00000020u;
+  const uintptr_t k_layered = 0x00080000u;
+  const uintptr_t k_edge = 0x00000100u;
+  const uintptr_t k_preserve = k_layered | k_transparent | k_topmost;
+
+  // 1. Elevated window (`desired_level > 0`): exiting fullscreen preserves live WS_EX_TOPMOST
+  //    and re-applies level (restoring HWND_TOPMOST when active).
+  uintptr_t saved_plain = k_edge;
+  uintptr_t live_elevated = k_topmost | k_layered;
+  uintptr_t restored = mb_win_fullscreen_restore_ex_style(saved_plain, live_elevated, k_preserve);
+  CHECK((restored & k_edge) != 0, "fullscreen exit restores non-preserved saved ex style");
+  CHECK((restored & k_topmost) != 0, "fullscreen exit preserves WS_EX_TOPMOST gained while fullscreen");
+  CHECK((restored & k_layered) != 0, "fullscreen exit preserves WS_EX_LAYERED gained while fullscreen");
+  CHECK(mb_win_fullscreen_exit_should_apply_level(3, 0, 0, 1) == 1,
+        "elevated window re-applies level on fullscreen exit");
+  CHECK(mb_win_fullscreen_exit_should_apply_level(3, 0, 0, 0) == 1,
+        "elevated window re-applies level even if live topmost bit was dropped");
+  CHECK(mb_win_stepdown_effective_level(3, 0, 1) == 3,
+        "elevated window restores topmost level on fullscreen exit");
+
+  // 2. Window entered fullscreen topmost, lowered `desired_level` to 0 during fullscreen:
+  //    exiting fullscreen must not re-inject stale WS_EX_TOPMOST from saved_ex_style.
+  uintptr_t saved_topmost = k_edge | k_topmost;
+  uintptr_t live_normal = 0;
+  restored = mb_win_fullscreen_restore_ex_style(saved_topmost, live_normal, k_preserve);
+  CHECK((restored & k_edge) != 0, "lowering level in fullscreen still restores frame ex style");
+  CHECK((restored & k_topmost) == 0, "lowering level to 0 in fullscreen leaves no stale WS_EX_TOPMOST");
+  CHECK(mb_win_fullscreen_exit_should_apply_level(0, 0, 0, 0) == 0,
+        "plain normal window without live topmost skips unnecessary z-order touch");
+  CHECK(mb_win_fullscreen_exit_should_apply_level(0, 0, 0, 1) == 1,
+        "normal window with stale live topmost still re-applies level to strip topmost");
+  CHECK(mb_win_stepdown_effective_level(0, 0, 1) == 0,
+        "lowered window effective level is 0 (HWND_NOTOPMOST)");
+
+  // 3. `step_down_on_resign` window exiting fullscreen while inactive must not grab topmost;
+  //    while active it restores topmost.
+  CHECK(mb_win_fullscreen_exit_should_apply_level(3, 1, 0, 0) == 1,
+        "stepDownOnResign window re-applies level on fullscreen exit");
+  CHECK(mb_win_fullscreen_exit_should_apply_level(3, 1, 1, 0) == 1,
+        "stepDownOnResign panel re-applies level on fullscreen exit");
+  CHECK(mb_win_stepdown_effective_level(3, 1, 0) == 0,
+        "inactive stepDownOnResign window stays non-topmost on fullscreen exit");
+  CHECK(mb_win_stepdown_is_stepped_down(3, 1, 0) == 1,
+        "inactive stepDownOnResign window yields behind external foreground on fullscreen exit");
+  CHECK(mb_win_stepdown_effective_level(3, 1, 1) == 3,
+        "active stepDownOnResign window restores topmost on fullscreen exit");
+}
+
 int main(void) {
 #ifdef _WIN32
   WCHAR child_flag[8];
@@ -410,6 +511,7 @@ int main(void) {
   }
 #endif
   test_stepdown_state_machine();
+  test_fullscreen_exit_level_restore();
   test_reentrant_two_panel_sync();
 #ifdef _WIN32
   test_win32_live_stepdown();

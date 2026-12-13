@@ -644,6 +644,22 @@ static void ps_toctou_pause_before_poll(void) {
   dispatch_semaphore_wait(ps_toctou_release, DISPATCH_TIME_FOREVER);
 }
 
+// Prevent ps_settle_timer (150 ms) and MB_PS_RETIRE_NS (500 ms) in ps_poll() from retiring
+// synthetic in-flight frames while a 3-frame test setup runs under heavy CI load, without
+// disarming ps_settle_timer (ps_timer_armed stays 1).
+static void ps_test_hold_settle(int wid) {
+  dispatch_sync(present_q, ^{
+    double future = CACurrentMediaTime() + 60.0;
+    ps_last_drawn = future;
+    int64_t future_ns = ps_ns(future);
+    MBPresentTracker *t = &win_ps[wid];
+    for (int i = 0; i < t->count; i++) {
+      int slot = (t->head + i) % MB_PS_SLOTS;
+      t->submitted[slot] = future_ns;
+    }
+  });
+}
+
 // The app gone to the background with frames in flight (P1-2): what the display said before counted, the frames it let
 // go of as it hid the app (told never shown) no jank, nothing left kept; the last frames of a burst settled 150 ms after
 // it without a frame after (ps_settle_timer); two windows on displays of their own rates (P1-3): a frame of the 60 Hz
@@ -666,11 +682,9 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
+    ps_test_hold_settle(0);
   }
   CHECK(win_ps[0].count == 3);
-  // Keep ps_settle_timer armed (verified below) while preventing a 150 ms timer expiry between writing MB_PS_INVALID
-  // and calling mb_render_background() under heavy CI load.
-  dispatch_sync(present_q, ^{ ps_last_drawn = CACurrentMediaTime(); });
   int64_t at = ps_ns(t0) + 20 * 1000000LL;
   ps_test_say(0, 2, at);
   ps_test_say(0, 1, at + 8333333);
@@ -696,9 +710,9 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
+    ps_test_hold_settle(0);
   }
   CHECK(win_ps[0].count == 3);
-  dispatch_sync(present_q, ^{ ps_last_drawn = CACurrentMediaTime(); });
   int64_t at2 = ps_ns(t1) + 20 * 1000000LL;
   ps_test_say(0, 2, at2);
   ps_test_say(0, 1, at2 + 8333333);
@@ -737,6 +751,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
+    ps_test_hold_settle(0);
   }
   CHECK(win_ps[0].count == 3);
   dispatch_sync(present_q, ^{ ps_timer_set(-1); });
@@ -784,6 +799,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_host_render_dirty(0, 0, 400, 300);
     mb_render_present(s.d, s.n, 1, 1, 1);
     present_drain();
+    ps_test_hold_settle(0);
   }
   CHECK(win_ps[0].count == 3);
   dispatch_sync(present_q, ^{ ps_timer_set(-1); });

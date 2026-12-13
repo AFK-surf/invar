@@ -6170,13 +6170,18 @@ void mb_host_set_full_screen(int32_t on) {
   } else {
     ws->full_screen = 0;
     LONG_PTR live_ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-    LONG_PTR restored_ex = (ws->saved_ex_style & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)) |
-                           (live_ex & (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT));
+    uintptr_t preserve_ex = (uintptr_t)(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST);
+    LONG_PTR restored_ex = (LONG_PTR)mb_win_fullscreen_restore_ex_style(
+        (uintptr_t)ws->saved_ex_style, (uintptr_t)live_ex, preserve_ex);
     SetWindowLongPtrW(h, GWL_STYLE, ws->saved_style);
     SetWindowLongPtrW(h, GWL_EXSTYLE, restored_ex);
     SetWindowPlacement(h, &ws->saved_place);
     SetWindowPos(h, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    if (mb_win_fullscreen_exit_should_apply_level(
+            ws->desired_level, ws->step_down_on_resign, ws->panel, (live_ex & (LONG_PTR)WS_EX_TOPMOST) != 0)) {
+      win_apply_slot_level(ws);
+    }
   }
   ws->want_frame = 1;
 }
