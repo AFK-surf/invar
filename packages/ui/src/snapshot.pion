@@ -394,6 +394,12 @@ pub fn capture_subtree_snapshot(
       Option::None => None
     }
   }
+  let measuring_face = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_face()
+      Option::None => 0
+    }
+  }
   let measuring_ox = fn() {
     match made.v {
       Some(tree) => tree.measuring_origin_x()
@@ -425,32 +431,32 @@ pub fn capture_subtree_snapshot(
       },
       measure=fn(words, look, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-          view_words_measure(words, look, width, s, tabular=measuring_tab())
+          view_words_measure(words, look, width, s, tabular=measuring_tab(), face=measuring_face())
         })
       },
       measure_runs=fn(runs, look, set, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-          view_runs_measure(runs, look, set, width, s, tabular=measuring_tab())
+          view_runs_measure(runs, look, set, width, s, tabular=measuring_tab(), face=measuring_face())
         })
       },
       measure_kept=fn(words, look, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-          view_words_measure_kept(words, look, width, s, tabular=measuring_tab())
+          view_words_measure_kept(words, look, width, s, tabular=measuring_tab(), face=measuring_face())
         })
       },
       measure_runs_kept=fn(runs, look, set, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-          view_runs_measure_kept(runs, look, set, width, s, tabular=measuring_tab())
+          view_runs_measure_kept(runs, look, set, width, s, tabular=measuring_tab(), face=measuring_face())
         })
       },
       measure_runs_least=fn(runs, look, set, s) {
         with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-          view_runs_least(runs, look, set, s, tabular=measuring_tab())
+          view_runs_least(runs, look, set, s, tabular=measuring_tab(), face=measuring_face())
         })
       },
       measure_shorter=fn(words, shorter, look, width, s) {
         with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-          view_shorter_measure(words, shorter, look, width, s, tabular=measuring_tab())
+          view_shorter_measure(words, shorter, look, width, s, tabular=measuring_tab(), face=measuring_face())
         })
       },
       time=fn() { h_event_time() },

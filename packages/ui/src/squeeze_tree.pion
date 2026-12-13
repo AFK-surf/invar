@@ -217,7 +217,7 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
   guard tree_content_at(contents, d.id.at) is Some((c, _)) else { return }
   let k = c.words_look
   let scale = tree.words_scale_of(d.id)
-  let (size, line, style, spacing) = (view_sp(scale, k.size), view_line(scale, k), view_words_style(tabular=c.words_tabular), view_spacing(scale, k))
+  let (size, line, style, spacing) = (view_sp(scale, k.size), view_line(scale, k), view_words_style(tabular=c.words_tabular, face=c.words_face), view_spacing(scale, k))
   w.wrap = k.wrap
   w.balance = k.balance
   w.max_lines = k.max_lines
@@ -262,7 +262,7 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
   } else {
     w.kind = kind_rich
     w.text = c.words
-    let rich = view_rich(c.runs, k, c.runs_look, scale, c.words_breaks, tabular=c.words_tabular)
+    let rich = view_rich(c.runs, k, c.runs_look, scale, c.words_breaks, tabular=c.words_tabular, face=c.words_face)
     let whole = layout_rich(rich, 1.0e9)
     w.rich = Some(rich)
     w.rl_whole = if k.wrap { Double::from_bits(0x7ff8000000000000L) } else { whole.w }

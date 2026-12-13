@@ -39,6 +39,8 @@ struct FieldPaintCache {
   trim : Bool
   centered : Bool
   rtl : Bool
+  // (the face its words were set in, EditorState's `words_face`: another as wide still drawn again)
+  words_face : Int
   color : Int64
   ph_shown : Int64
   alpha : Double
@@ -402,6 +404,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         s
       }
     }
+    let last_face_rev = signals::ref_new(-1)
     f
     // (laid out as what it shows, a secret's dots, what its look makes of its words, worked out here anew as they or what
     // the look reads change: the one working out its layout and its drawing take (EditorState::look_of's, kept);
@@ -409,6 +412,19 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     .measured(
       view::Live::By(fn() {
         sets_sig.get() |> ignore
+        // (in the face the nearest of what holds it says for words, followed: View::words_face; a `mono` one its own;
+        // read here either way, set only while the field is this node's: one leaving after handing it to another never
+        // sets the new one's face)
+        let face = f.words_face_now().unwrap_or(0)
+        let face_rev = if face >= hostapi::face_try { f.tree.words_face_redone(face) } else { 0 }
+        let face_changed = st.words_face != face || (last_face_rev.v >= 0 && last_face_rev.v != face_rev)
+        last_face_rev.v = face_rev
+        if st.tree_node == Some(id) {
+          st.words_face = face
+          if face_changed {
+            signals::untracked(fn() { entry.redraw() })
+          }
+        }
         entry.measured_rev = entry.measured_rev + 1
         let laid = field.laid(font_size=size(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
@@ -430,6 +446,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           spans,
           st.sets_shown(),
           st.face_style(),
+          face_rev,
         )
       }),
       fn(k, w) { k.0.size_set(w, k.2, style=k.3) },
@@ -1954,6 +1971,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
       c.trim == tf.trim &&
       c.centered == centered &&
       c.rtl == st.rtl &&
+      c.words_face == st.words_face &&
       c.color == st.color &&
       c.alpha == alpha &&
       c.scale == self.scale &&
@@ -2159,6 +2177,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
       trim: fb.trim,
       centered: centered,
       rtl: fb.rtl,
+      words_face: st.words_face,
       color: st.color,
       ph_shown: ph_shown,
       alpha: alpha,

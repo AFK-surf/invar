@@ -162,6 +162,8 @@ pub struct EditorState {
   priv mut sel_color : Int64
   priv mut secret : Bool
   priv mut words : Bool
+  // (the face its words are set in as the nearest of what holds its field says, View::words_face: 0 none)
+  priv mut words_face : Int
   priv mut mono : Bool
   priv mut look : Option[(String) -> (String, Array[(Int, Int, Int64)])]
   priv mut looked : Option[(String, String, Array[(Int, Int, Int64)])]

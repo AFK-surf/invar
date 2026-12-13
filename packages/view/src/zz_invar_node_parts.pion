@@ -179,6 +179,7 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     words_breaks: n.look.words_breaks(),
     words_optical: n.look.words_optical(),
     words_tabular: n.look.words_tabular,
+    words_face: n.look.words_face,
     glyphs_said: n.look.extra_part.glyphs_said,
     ellipsis_past: n.look.extra_part.ellipsis_past,
     picture: n.look.extra_part.picture,
@@ -571,6 +572,7 @@ fn Look::fresh() -> Look {
     scale: 1.0,
     pivot: Pivot::At(0.5, 0.5),
     words_tabular: Option::None,
+    words_face: 0,
     extra_part: default_look_extra,
   }
 }
@@ -2726,6 +2728,17 @@ fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_look_words_face(self : Node, v : Int) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.words_face = v
+  } else if v != 0 {
+    self.preserve_content()
+    self.look_mut().words_face = v
+  }
+}
+
+///|
 fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
   if self.look.owned() {
     self.preserve_content()
@@ -2974,6 +2987,7 @@ fn Look::mend_from(self : Look, d : Look) -> Unit {
   self.scale = d.scale
   self.pivot = d.pivot
   self.words_tabular = d.words_tabular
+  self.words_face = d.words_face
   self.extra_part = d.extra_part
 }
 

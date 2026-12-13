@@ -497,6 +497,12 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
       Option::None => None
     }
   }
+  let measuring_face = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_face()
+      Option::None => 0
+    }
+  }
   let measuring_ox = fn() {
     match made.v {
       Some(tree) => tree.measuring_origin_x()
@@ -532,27 +538,27 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     })
   }, measure=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure(words, look, width, scale, tabular=measuring_tab())
+      view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_runs=fn(runs, look, set, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_measure(runs, look, set, width, scale, tabular=measuring_tab())
+      view_runs_measure(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_kept=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab())
+      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_runs_kept=fn(runs, look, set, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_measure_kept(runs, look, set, width, scale, tabular=measuring_tab())
+      view_runs_measure_kept(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_runs_least=fn(runs, look, set, scale) {
     with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_least(runs, look, set, scale, tabular=measuring_tab())
+      view_runs_least(runs, look, set, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_shorter=fn(words, shorter, look, width, scale) {
     with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-      view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab())
+      view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
   made.v = Some(t)
@@ -915,21 +921,21 @@ fn view_forget() -> Unit {
 /// Words of a node made once measured as they are drawn (text.pion), in `width` (< 0: as wide as they are): at the
 /// size of words `scale` its node's are at (View::words_scale's: the system's, as an old view's are, Ctx::sp, but where
 /// it says its words are as said), the look's size and line said at 1.
-fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
-  view_words_measure_set(words, look, false, width, scale, tabular=tabular)
+fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
+  view_words_measure_set(words, look, false, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// Words of a node made once that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_kept`.
-fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
-  view_words_measure_set(words, look, true, width, scale, tabular=tabular)
+fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
+  view_words_measure_set(words, look, true, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// Words of a node made once measured as they are drawn (view_words_measure), their line breaks kept where `kept`.
-fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
-  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style_for(tabular, look), max_lines=look.max_lines)
+fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
+  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style_for(tabular, look, face=face), max_lines=look.max_lines)
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_words_first_told(tl)
   // (broken onto more lines than their own where the width ran out: as wide as it, as an old view's words are, leaf_size;
@@ -993,7 +999,7 @@ pub fn words_ahead_able() -> Bool {
 /// Prewarm shaping, layout, and quarter-pixel-aligned background glyph rasterization for `words` at horizontal
 /// window origin `origin_x` without creating View nodes or touching the tree's first-measure baseline.
 /// Returns the laid-out width (or 0.0 when empty or disabled).
-pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, scale : Double, width? : Double, kept? : Bool, tabular? : Option[Bool]) -> Double {
+pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, scale : Double, width? : Double, kept? : Bool, tabular? : Option[Bool], face~ : Int = 0) -> Double {
   let width = width.unwrap_or(-1.0)
   let kept = kept.unwrap_or(false)
   let tabular = match tabular { Some(v) => v, None => Option::None }
@@ -1006,7 +1012,7 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     let (size, line, style, spacing) = (
       view_sp(scale, look.size),
       view_line(scale, look),
-      view_words_style(tabular=tabular, look=look),
+      view_words_style(tabular=tabular, look=look, face=face),
       view_spacing(scale, look),
     )
     let max_w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
@@ -1029,10 +1035,10 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
 /// The lines a node's own plain words `shown` (looked `look`, at the host's size of words `scale`) are drawn as in the
 /// box of its words `tw` wide (Tree::words_frame): wrapped in it, or on one line cut to it ending in an ellipsis, as an
 /// old view's words on one line are. Ctx::view_made draws them so; Tester::lines_of and text_runs read them so.
-fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool], rtl~ : Bool = false) -> TextLayout {
+fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool], rtl~ : Bool = false, face~ : Int = 0) -> TextLayout {
   let size = view_sp(scale, look.size)
   let line = view_line(scale, look)
-  let style = view_words_style_for(tabular, look)
+  let style = view_words_style_for(tabular, look, face=face)
   let spacing = view_spacing(scale, look)
   let words = view_words_set(shown, look, breaks)
   let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
@@ -1056,11 +1062,11 @@ pub fn words_ahead_flush() -> Unit {
 /// How wide a node's words too wide for `width` on one line are drawn where they say `shorter` ways (View::shorter), as
 /// an old view's are laid out (said_in: the first that fits whole, else the last cut with an ellipsis), at `scale`
 /// (view_words_measure's).
-fn view_shorter_measure(words : String, shorter : Array[String], look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> Double {
+fn view_shorter_measure(words : String, shorter : Array[String], look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> Double {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let lay = fn(s : String, keep_tabular : Bool) {
-    layout_text(s, view_sp(scale, look.size), look.weight, 1.0e9, false, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular), keep_tabular=keep_tabular)
+    layout_text(s, view_sp(scale, look.size), look.weight, 1.0e9, false, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular, face=face), keep_tabular=keep_tabular)
   }
   // (set on one line as they are drawn, its own and the shorter ones alike: view_words_set)
   let words = view_words_set(words, look, false)
@@ -1071,7 +1077,7 @@ fn view_shorter_measure(words : String, shorter : Array[String], look : view::Wo
 /// How a node's words are shaped besides their size and weight: their digits all one width where the node or the tree's
 /// theme says so (View::words_tabular, Theme::tabular), as an old view's words are where they say nothing of it
 /// (Ctx::text).
-fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook) -> Int {
+fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook, face~ : Int = 0) -> Int {
   let tab_eff = match tabular {
     Some(_) => tabular
     Option::None => look.tabular
@@ -1085,18 +1091,18 @@ fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook) -> Int {
   if use_tab {
     bits = bits | hostapi::style_tabular
   }
-  bits
+  bits | words_face_style(face)
 }
 
-fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsLook) -> Int {
+fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsLook, face~ : Int = 0) -> Int {
   match look {
-    Some(k) => view_words_style_for(tabular, k)
+    Some(k) => view_words_style_for(tabular, k, face=face)
     Option::None => {
       let use_tab = match tabular {
         Some(b) => b
         Option::None => tree_theme().tabular
       }
-      if use_tab { hostapi::style_tabular } else { 0 }
+      (if use_tab { hostapi::style_tabular } else { 0 }) | words_face_style(face)
     }
   }
 }
@@ -1108,9 +1114,12 @@ fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsL
 /// node's are at (view_words_measure's), in the theme's digits where they are the app's own words (view_words_style),
 /// in the face chosen for a person's words where they are those (faces_style, as Ctx::rich's `words`); their line
 /// breaks kept where `kept` (View::words_breaks).
-fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool], rtl~ : Bool = false) -> Rich {
+fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool], rtl~ : Bool = false, face~ : Int = 0) -> Rich {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
+  // (in the face the nearest of what holds it says for words (View::words_face), each piece that says nothing of its
+  // face, nor is code or `mono`: those kept as they say)
+  let runs = words_face_runs(runs, face)
   // (on one line where they do not wrap: what breaks them run on with a space across all of them at once, a break and
   // what blanks follow it perhaps in two of them, as Ctx::rich's; each as weighty and inked as it was; on their lines
   // as written where they keep their breaks, as Ctx::rich's `breaks`)
@@ -1170,11 +1179,11 @@ fn runs_past(r : Rich, lay : RichLayout) -> Bool {
 /// paragraph is where it is placed (Node::rich_layout's), cut after the last of the lines it says it is drawn on (and
 /// whether they were); on one line wider than it, cut to it, ending in an ellipsis, as its plain words are (and whether
 /// they were), at `scale` (view_rich's), its breaks kept where `kept`.
-fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool], rtl? : Bool) -> (Rich, RichLayout, Bool) {
+fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool], rtl? : Bool, face~ : Int = 0) -> (Rich, RichLayout, Bool) {
   let kept = kept.unwrap_or(false)
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  let r = view_rich(runs, look, set, scale, kept, tabular=tabular, rtl=rtl.unwrap_or(false))
+  let r = view_rich(runs, look, set, scale, kept, tabular=tabular, rtl=rtl.unwrap_or(false), face=face)
   let lay = layout_rich(r, if r.wrap { w } else { 1.0e9 })
   if runs_over(r, lay, w) {
     let cut_r = cut_rich(Rich::{ ..r, max_lines: 1 }, lay, w)
@@ -1191,27 +1200,27 @@ fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::R
 
 ///|
 /// A node's words in pieces measured as they are drawn (view_rich), in `width` (< 0: as wide as they are), at `scale`.
-fn view_runs_measure(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
+fn view_runs_measure(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> (Double, Double) {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  view_runs_measure_set(runs, look, set, false, width, scale, tabular=tabular)
+  view_runs_measure_set(runs, look, set, false, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// A node's words in pieces that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_runs_kept`.
-fn view_runs_measure_kept(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
+fn view_runs_measure_kept(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> (Double, Double) {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  view_runs_measure_set(runs, look, set, true, width, scale, tabular=tabular)
+  view_runs_measure_set(runs, look, set, true, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// A node's words in pieces measured as they are drawn (view_runs_measure), their line breaks kept where `kept`.
-fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
+fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> (Double, Double) {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  let r = view_rich(runs, look, set, scale, kept, tabular=tabular)
+  let r = view_rich(runs, look, set, scale, kept, tabular=tabular, face=face)
   let w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
   let lay = layout_rich(r, w)
   // (on more lines than it says it is drawn on: cut after the last, as it is drawn, view_runs_laid)
@@ -1225,14 +1234,14 @@ fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : 
 ///|
 /// How narrow a node's words in pieces may wrap, measured as they are drawn (view_runs_measure): the tree's
 /// `measure_runs_least`.
-fn view_runs_least(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, tabular? : Option[Bool]) -> Double {
+fn view_runs_least(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> Double {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
   // (on one line where they do not wrap: as wide as that line)
   if !look.wrap {
-    return view_runs_measure(runs, look, set, -1.0, scale, tabular=tabular).0
+    return view_runs_measure(runs, look, set, -1.0, scale, tabular=tabular, face=face).0
   }
-  rich_least_w(view_rich(runs, look, set, scale, false, tabular=tabular))
+  rich_least_w(view_rich(runs, look, set, scale, false, tabular=tabular, face=face))
 }
 
 ///|
@@ -1260,7 +1269,12 @@ fn view_words_rescaled() -> Unit {
 fn view_words_rescaled_for_face(face : Int) -> Unit {
   for id in tree_fields.keys() {
     match tree_fields.get(id) {
-      Some(tf) => tf.paint_cache = Option::None
+      Some(tf) => {
+        tf.paint_cache = Option::None
+        if tf.st.words_face == face {
+          tf.redraw()
+        }
+      }
       Option::None => ()
     }
   }
@@ -3335,8 +3349,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let c = tree.paint_content_at(node_at)
         let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
         for r in c.runs {
-          if r.text != "" {
-            words_ahead(r.text, c.words_look, x + tx * s, s, width=tw * s) |> ignore
+          if r.text != "" && r.face is Option::None && !r.code && !r.mono {
+            words_ahead(r.text, c.words_look, x + tx * s, s, width=tw * s, face=c.words_face) |> ignore
           }
         }
       }
@@ -5092,6 +5106,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut pw_breaks = false
   let mut pw_optical = false
   let mut pw_tabular : Option[Bool] = Option::None
+  let mut pw_face = 0
   let mut pw_ellipsis_past = false
   match content {
     Some(c) => {
@@ -5104,6 +5119,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       pw_breaks = c.words_breaks
       pw_optical = c.words_optical
       pw_tabular = c.words_tabular
+      pw_face = c.words_face
       pw_ellipsis_past = c.ellipsis_past
     }
     Option::None =>
@@ -5118,6 +5134,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         pw_breaks = view_paint_words_cur.words_breaks
         pw_optical = view_paint_words_cur.words_optical
         pw_tabular = view_paint_words_cur.words_tabular
+        pw_face = view_paint_words_cur.words_face
         pw_ellipsis_past = view_paint_words_cur.ellipsis_past
       }
   }
@@ -5373,7 +5390,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         // (as their words are laid out to be drawn, below: one line given less than it is wide cut to it, its ellipsis's
         // bar with it)
         if c.words != "" && !c.runs.is_empty() {
-          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
+          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
           let lay = layout_rich(r, if r.wrap { tw } else { 1.0e9 })
           let lay = if runs_over(r, lay, tw) {
             layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, tw), 1.0e9)
@@ -5387,7 +5404,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
           let shown = pw_shown
           let k = pw_look
-          let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k), view_spacing(words_scale, k))
+          let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k, face=pw_face), view_spacing(words_scale, k))
           let words = view_words_set(shown, k, pw_breaks)
           let tl = layout_words(words, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
           let tl = if !k.wrap && tl.w > tw + 0.5 {
@@ -5441,7 +5458,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(c) => {
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
           // ending in an ellipsis, as its plain words are)
-          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl)
+          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
           let (rx, ry) = (tx, ty + words_mid(th, lay.h, tmid))
           // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
           let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
@@ -5569,10 +5586,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       // (at the system's size of words, in the theme's digits, as measured: view_words_measure)
       let size = view_sp(words_scale, k.size)
       let line = view_line(words_scale, k)
-      let style = view_words_style_for(pw_tabular, k)
+      let style = view_words_style_for(pw_tabular, k, face=pw_face)
       let spacing = view_spacing(words_scale, k)
       // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
-      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular, rtl=pw_rtl)
+      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular, rtl=pw_rtl, face=pw_face)
       // (the halo they are drawn on, under them, not cut with them where they are cut short: View::words_halo,
       // halo.pion)
       let mut halo_blur = 0.0
@@ -6097,6 +6114,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         kept=c.words_breaks,
         tabular=c.words_tabular,
         rtl=c.words_rtl,
+        face=c.words_face,
       )
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
       let colors = r.run_colors(ink)
@@ -6140,7 +6158,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       let (size, line, style, spacing) = (
         view_sp(words_scale, k.size),
         view_line(words_scale, k),
-        view_words_style(tabular=c.words_tabular, look=k),
+        view_words_style(tabular=c.words_tabular, look=k, face=c.words_face),
         view_spacing(words_scale, k),
       )
       let words = view_words_set(shown, k, c.words_breaks)
