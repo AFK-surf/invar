@@ -471,10 +471,10 @@ jobs:
           }
           progress "start pipelined checks (macos-arm64)"
 
-          # Platform-independent Web/Node/Android and wasm32 checks run in linux-web-android and the other Pion/CLI/audit
-          # checks run once on linux-x86_64; macos-arm64 keeps all Apple/Metal-specific gates (ANGLE Metal WebGL
-          # shaders, Metal invar shot, scaffolded jsx-app [link.macos] test, Apple/iOS native,
-          # workspace tests, MT stress, examples/jsx_app).
+          # Platform-independent Web/Node/Android checks run in linux-static-js-java, wasm32/reactive checks run in
+          # linux-web-android, and the other Pion/CLI/audit checks run once on linux-x86_64; macos-arm64 keeps all
+          # Apple/Metal-specific gates (ANGLE Metal WebGL shaders, Metal invar shot, scaffolded jsx-app [link.macos]
+          # test, Apple/iOS native, workspace tests, MT stress, examples/jsx_app).
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "doctor ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done doctor (${SECONDS}s, rc=$rc)"' EXIT
@@ -1816,13 +1816,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore Android compile jars cache (AndroidX Window + Media3)
-        id: android-jars-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/android-compile-jars
-          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
-
       - name: Check that every check moved between jobs runs in exactly one
         run: python3 scripts/ci-check-placement.py --self-test
 
@@ -1832,9 +1825,10 @@ jobs:
       - name: Check that every Windows host entry touching the first window is classed before it is made
         run: python3 scripts/check-first-window-entries.py --self-test && python3 scripts/check-first-window-entries.py
 
-      # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) run here, beside the Node/Java/Android
-      # ones, and not in linux-x86_64. The toolchain comes from the cache linux-x86_64 saves under the same key;
-      # on a miss (a PION_SHA bump) this job bootstraps it too (about 16 s on a runner), without saving.
+      # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) and reactive audit run here, and not in
+      # linux-x86_64; the zero-Pion Node/WebGL2/JDK/Android static checks run in parallel in linux-static-js-java.
+      # The toolchain comes from the cache linux-x86_64 saves under the same key; on a miss (a PION_SHA bump)
+      # this job bootstraps it too (about 16 s on a runner), without saving.
       - name: Download prebuilt pion toolchain (optional)
         if: env.PION_RELEASE_URL != ''
         run: |
@@ -1988,7 +1982,7 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
-      - name: Run wasm32 web check, website E2E, CLI web steps, WebGL2 shader, JS bridge, pure-JDK & Android static checks (parallel)
+      - name: Run wasm32 web check, website E2E, CLI web steps & reactive audit (parallel)
         run: |
           set -euo pipefail
           exec 3>&1
@@ -2008,7 +2002,7 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!
 
-          # (here, not in linux-x86_64: it reads no build output and the native job has no core to spare)
+          # (here, not in linux-x86_64: it needs PIONC for `pionc query analyze`, reads no build output, and the native job has no core to spare)
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
@@ -2038,6 +2032,162 @@ jobs:
 
           (
             set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "web-fail-stop ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-fail-stop (${SECONDS}s, rc=$rc)"' EXIT
+            nice -n 2 node scripts/test-web-fail-stop.mjs
+          ) > "${{ runner.temp }}/ci-logs/web-fail-stop.log" 2>&1 &
+          PID_WEB_FAIL_STOP=$!
+
+          FAIL=0
+          wait "$PID_WEB_CHECK" || {
+            echo "::error::Web check (lg_web) failed"
+            if [ -s "$CI_JSON_DIR/web_check.json.tmp" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json.tmp"
+            elif [ -s "$CI_JSON_DIR/web_check.json" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json"
+            fi
+            FAIL=1
+          }
+          echo "=== Web check (lg_web) ==="
+          cat "${{ runner.temp }}/ci-logs/web-check.log"
+          wait "$PID_SITE_E2E" || { echo "::error::Official website E2E failed"; FAIL=1; }
+          echo "=== Official website E2E ==="
+          cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true
+          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
+          echo "=== Reactive audit tests ==="
+          cat "${{ runner.temp }}/ci-logs/reactive-audit.log" || true
+          wait "$PID_CLI_WEB" || { echo "::error::invar CLI E2E web steps failed"; FAIL=1; }
+          echo "=== invar CLI E2E (web steps 7, 8, 8b, 8c) ==="
+          cat "${{ runner.temp }}/ci-logs/cli-web.log" || true
+          wait "$PID_WEB_FAIL_STOP" || { echo "::error::Web fail-stop wasm32 test failed"; FAIL=1; }
+          echo "=== Web fail-stop wasm32 test ==="
+          cat "${{ runner.temp }}/ci-logs/web-fail-stop.log" || true
+          exec 3>&-
+          exit "$FAIL"
+
+      - name: Trim pion CAS (pionc LRU)
+        # One run's wasm32 SSA, wasm binaries and the website's native test binaries come to about 180-250 MB.
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_MAX_MB: 400
+        run: python3 scripts/ci-trim-cas.py
+
+      - name: Check pion CAS cache save budget
+        id: cas-save-budget
+        # As in linux-x86_64: only main saves, never past 160 s, and not when this run restored its own key.
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$ELAPSED" -le 160 ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allow=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 160s best-effort budget inside 180s cap)"
+          fi
+
+      - name: Save pion CAS cache
+        id: cas-save
+        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        # Pull requests only list (dry run). Best effort, about a second, stopping 6s before the 180s cap.
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success')) }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 pion-cas-v6-linux-web-
+
+      - name: Timing report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/cpu-sampler.pid" ]; then
+            PID="$(cat "$RUNNER_TEMP/cpu-sampler.pid" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+            rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          fi
+          python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-web-android duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-web-android took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+          fi
+          if [ "$ELAPSED" -ge 165 ]; then
+            echo "::warning title=CI near 180s hard timeout::linux-web-android script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  linux-static-js-java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Sample CPU use for the timing report
+        run: |
+          rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          nohup bash -c '
+            spid=""
+            trap '\''[ -n "$spid" ] && kill "$spid" 2>/dev/null || true; exit 0'\'' TERM INT
+            while :; do
+              echo "$(date +%s) $(head -n 1 /proc/stat)"
+              sleep 2 &
+              spid=$!
+              wait "$spid" 2>/dev/null || true
+              spid=""
+            done
+          ' > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler.pid"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Restore Android compile jars cache (AndroidX Window + Media3)
+        id: android-jars-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/android-compile-jars
+          key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
+
+      - name: Run WebGL2 shader, JS bridge, pure-JDK & Android static checks (parallel)
+        run: |
+          set -euo pipefail
+          exec 3>&1
+          STEP_START=$(date +%s)
+          progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
+          mkdir -p "${{ runner.temp }}/ci-logs" target
+          progress "start parallel checks (linux-static-js-java)"
+
+          (
+            set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "web-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-java (${SECONDS}s, rc=$rc)"' EXIT
             mkdir -p target/android_java
             PIDS=()
@@ -2058,7 +2208,6 @@ jobs:
             node scripts/test-host-pdf.mjs & PIDS+=($!)
             node scripts/test-http-bridge.mjs & PIDS+=($!)
             node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
-            node scripts/test-web-fail-stop.mjs & PIDS+=($!)
             node scripts/test-share-bridge.mjs & PIDS+=($!)
             node scripts/test-host-open-url.mjs & PIDS+=($!)
             node scripts/test-pick-web.mjs & PIDS+=($!)
@@ -2155,29 +2304,6 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/android-static.log"
           echo "=== Web & Java checks ==="
           cat "${{ runner.temp }}/ci-logs/web-java.log"
-
-          wait "$PID_WEB_CHECK" || {
-            echo "::error::Web check (lg_web) failed"
-            if [ -s "$CI_JSON_DIR/web_check.json.tmp" ]; then
-              echo "=== web_check.json ==="
-              cat "$CI_JSON_DIR/web_check.json.tmp"
-            elif [ -s "$CI_JSON_DIR/web_check.json" ]; then
-              echo "=== web_check.json ==="
-              cat "$CI_JSON_DIR/web_check.json"
-            fi
-            FAIL=1
-          }
-          echo "=== Web check (lg_web) ==="
-          cat "${{ runner.temp }}/ci-logs/web-check.log"
-          wait "$PID_SITE_E2E" || { echo "::error::Official website E2E failed"; FAIL=1; }
-          echo "=== Official website E2E ==="
-          cat "${{ runner.temp }}/ci-logs/site-e2e.log" || true
-          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
-          echo "=== Reactive audit tests ==="
-          cat "${{ runner.temp }}/ci-logs/reactive-audit.log" || true
-          wait "$PID_CLI_WEB" || { echo "::error::invar CLI E2E web steps failed"; FAIL=1; }
-          echo "=== invar CLI E2E (web steps 7, 8, 8b, 8c) ==="
-          cat "${{ runner.temp }}/ci-logs/cli-web.log" || true
           exec 3>&-
           exit "$FAIL"
 
@@ -2187,47 +2313,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/android-compile-jars
           key: android-compile-jars-v1-${{ hashFiles('scripts/fetch-android-compile-jars.py') }}
-
-      - name: Trim pion CAS (pionc LRU)
-        # One run's wasm32 SSA, wasm binaries and the website's native test binaries come to about 180-250 MB.
-        timeout-minutes: 1
-        continue-on-error: true
-        env:
-          PION_CAS_TRIM_MAX_MB: 400
-        run: python3 scripts/ci-trim-cas.py
-
-      - name: Check pion CAS cache save budget
-        id: cas-save-budget
-        # As in linux-x86_64: only main saves, never past 160 s, and not when this run restored its own key.
-        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
-        run: |
-          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          if [ "$ELAPSED" -le 160 ]; then
-            echo "allow=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 160s best-effort budget inside 180s cap)"
-          fi
-
-      - name: Save pion CAS cache
-        id: cas-save
-        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' }}
-        timeout-minutes: 1
-        continue-on-error: true
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Prune older main caches (keep newest 2 per prefix)
-        # Pull requests only list (dry run). Best effort, about a second, stopping 6s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success')) }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
-        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 pion-cas-v6-linux-web-
 
       - name: Timing report
         if: always()
@@ -2254,10 +2339,10 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          echo "Job linux-web-android duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          echo "Job linux-static-js-java duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::linux-web-android took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+            echo "::warning title=CI duration > 60s::linux-static-js-java took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
           if [ "$ELAPSED" -ge 165 ]; then
-            echo "::warning title=CI near 180s hard timeout::linux-web-android script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+            echo "::warning title=CI near 180s hard timeout::linux-static-js-java script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
           fi
