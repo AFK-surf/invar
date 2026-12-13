@@ -1,0 +1,474 @@
+// Damage::list_diff_try's rows of groups holding no headers asked of directly, nothing allocated: the same as asking
+// each group of them by Damage::each_group, for rows of such groups, of groups holding headers, of a group not known
+// or coming round to the list; rows of one group more than once paired as before; trim_rect_outside's four bands.
+
+/// Whether nothing row `r` of the kept frame draws was set or let go since, asked of each group of it (as before).
+fn ld_ref_kept(d : Damage, r : GroupAt, list : Int) -> Bool {
+  let kept : Array[Bool] = [true]
+  d.each_group(r, true, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+    if g is None || d.stale.contains(at.id) {
+      kept[0] = false
+    }
+  })
+  kept[0]
+}
+
+fn ld_ref_same_pieces(
+  d : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+  r : GroupAt,
+  list : Int,
+  still : Bool,
+) -> Bool {
+  let same : Array[Bool] = [true]
+  d.each_group(r, false, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+    match g {
+      None => same[0] = false
+      Some(g) => {
+        if still && g.fixed.live {
+          same[0] = false
+        }
+        if same[0] && g.bands.length() > 0 {
+          let (from, to) = g.drawn(at)
+          for b in g.bands {
+            if b.at < from || b.at >= to {
+              continue
+            }
+            let first = b.first + at.seg_by.to_int()
+            if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
+              same[0] = false
+              break
+            }
+          }
+        }
+      }
+    }
+  })
+  same[0]
+}
+
+fn ld_ref_known(d : Damage, r : GroupAt, list : Int, old : Bool) -> Bool {
+  let known : Array[Bool] = [true]
+  d.each_group(r, old, [list], fn(g : Option[GroupInfo], _at : GroupAt) {
+    if g is None {
+      known[0] = false
+    }
+  })
+  known[0]
+}
+
+fn ld_ref_untold(d : Damage, r : GroupAt, list : Int, old : Bool) -> Bool {
+  let bad : Array[Bool] = [false]
+  d.each_group(r, old, [list], fn(g : Option[GroupInfo], _at : GroupAt) {
+    match g {
+      None => bad[0] = true
+      Some(g) => if g.fixed.unsafe_reach || g.layers.length() > 0 { bad[0] = true }
+    }
+  })
+  bad[0]
+}
+
+/// A row's shift asked of each group of it, a header copied with where it was (as before): 0 carried, 1 not, 2 none.
+fn ld_ref_shift(
+  d : Damage,
+  b : GroupAt,
+  ax : Float,
+  ay : Float,
+  list : Int,
+  clean : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact : Bool,
+  keep : ShiftKeep,
+) -> Int {
+  let verdict : Array[Int] = [0]
+  d.each_group(GroupAt::{ ..b, shift_from: Some((ax, ay)) }, false, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+    match g {
+      None => verdict[0] = 2
+      Some(g) =>
+      if g.fixed.unsafe_reach || g.layers.length() > 0 {
+        verdict[0] = 2
+      } else if verdict[0] == 0 && !shift_fits(g, at, clean, dx, dy, dx_px, dy_px, scale, exact, keep) {
+        verdict[0] = 1
+      }
+    }
+  })
+  verdict[0]
+}
+
+fn ld_same_keep(a : ShiftKeep, b : ShiftKeep) -> Bool {
+  a.round == b.round &&
+  a.clean.x0 == b.clean.x0 &&
+  a.clean.y0 == b.clean.y0 &&
+  a.clean.x1 == b.clean.x1 &&
+  a.clean.y1 == b.clean.y1
+}
+
+/// Group `id` holding a header of each of `heads` (its group, its place down), as lr_list.
+fn ld_holder(d : Damage, id : Int, heads : Array[(Int, Double)]) -> Unit {
+  let _ = lr_list(d, id, heads)
+}
+
+/// A row's group as a band: its box, then a band of two pieces from 0 (as list_row_shift_test's).
+fn ld_banded() -> FixedArray[Float] {
+  let g = FixedArray::make(120, 0.0f)
+  blit_floats(lr_row(60.0, 0.3), 0, g, 0, 60)
+  g[60] = 20.0
+  g[61] = 4.0
+  g[62] = 100.0
+  g[63] = 20.0
+  g[65] = 11.0
+  g[71] = 1.0
+  g[72] = 0.0
+  g[73] = 2.0
+  g[78] = 400.0
+  g[79] = 600.0
+  g
+}
+
+/// A frame of `n` empty units, then two pieces `v`, `w` (kind 12): the frame, where its pieces start.
+fn ld_pieces(n : Int, v : Float, w : Float) -> (FixedArray[Float], Int) {
+  let a = FixedArray::make((n + 1) * 60, 0.0f)
+  let o = n * 60
+  a[o + 5] = 12.0
+  a[o] = v
+  a[o + 1] = w
+  (a, n)
+}
+
+/// The groups the rows are of: plain (10, 11), drawn from a stream (12), of a projected quad (13), of a blur layer
+/// (14), rounded with a hard clip edge (15), banded (16); holding a header of a plain one (50), of one from a stream and
+/// a plain one (51), of one not known (52), of itself (53), of a holder (54), of the list (55), of one of a layer (56).
+fn ld_groups() -> Damage {
+  let d = Damage::new()
+  lr_rows(d, [10, 11])
+  let stream = lr_row(60.0, 0.4)
+  stream[20] = 4194305.0
+  d.group_set(12, stream, 1, moves=lr_moves(1))
+  let quad = lr_row(60.0, 0.5)
+  quad[5] = 17.0
+  d.group_set(13, quad, 1, moves=lr_moves(1))
+  let layer = lr_row(60.0, 0.6)
+  layer[5] = 14.0
+  d.group_set(14, layer, 1, moves=lr_moves(1))
+  let round = lr_row(60.0, 0.7)
+  round[24] = 12.0
+  round[25] = 12.0
+  round[28] = -1.0
+  round[29] = -1.0
+  round[17] = 0.5
+  round[19] = 60.5
+  d.group_set(15, round, 1, moves=lr_moves(1))
+  d.group_set(16, ld_banded(), 2, moves=lr_moves(2))
+  ld_holder(d, 50, [(10, 0.0)])
+  ld_holder(d, 51, [(12, 0.0), (11, 30.0)])
+  ld_holder(d, 52, [(999, 0.0)])
+  ld_holder(d, 53, [(10, 0.0), (53, 30.0)])
+  ld_holder(d, 54, [(50, 0.0), (16, 30.0)])
+  ld_holder(d, 55, [(100, 0.0)])
+  ld_holder(d, 56, [(14, 0.0), (10, 30.0)])
+  d
+}
+
+/// Row `id` at (`x`, `y`) where it is now and `ax`, `ay` where it was, its header as many as its group holds.
+fn ld_row(d : Damage, id : Int, x : Double, y : Double) -> GroupAt {
+  let n = match d.groups.get(id) {
+    Some(g) => g.n
+    None => 1
+  }
+  GroupAt::{
+    id,
+    first: 0,
+    n: if n < 1 { 1 } else { n },
+    dx: x,
+    dy: y,
+    seg_by: 0.0,
+    shift_from: Some((x.to_float(), y.to_float())),
+    cut: true,
+    clip: Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 },
+  }
+}
+
+let ld_ids : Array[Int] = [10, 11, 12, 13, 14, 15, 16, 50, 51, 52, 53, 54, 55, 56, 100, 999]
+
+test "list diff fast: rows of groups holding no headers, holding some, not known or of the list itself, as each_group has them" {
+  let d = ld_groups()
+  ld_holder(d, 100, [(10, 0.0), (50, 70.0)])
+  // (all kept as frame one, then some set again: those stale, as the kept frame has them)
+  let _ = lr_next(d, lr_frame([(100, 2, 0.0, 0.0, 0.0, 400.0)]))
+  d.group_set(11, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
+  d.group_set(16, ld_banded(), 2, moves=lr_moves(2))
+  let (prev, seg_old) = ld_pieces(4, 1.0, 1.0)
+  let (inst, seg) = ld_pieces(4, 1.0, 1.0)
+  let (inst2, seg2) = ld_pieces(4, 2.0, 1.0)
+  let seen : Array[Bool] = [false, false, false, false, false, false, false, false]
+  for id in ld_ids {
+    for list in [100, id, 77] {
+      for y in [0.0, 70.25] {
+        let r = ld_row(d, id, 0.0, y)
+        let kept = d.row_kept(r, list)
+        debug_assert(kept == ld_ref_kept(d, r, list), "row_kept " + id.to_string() + " of " + list.to_string())
+        seen[if kept { 0 } else { 1 }] = true
+        for old in [false, true] {
+          let known = d.row_known(r, list, old)
+          debug_assert(known == ld_ref_known(d, r, list, old), "row_known " + id.to_string() + " of " + list.to_string())
+          let untold = d.row_untold(r, list, old)
+          debug_assert(untold == ld_ref_untold(d, r, list, old), "row_untold " + id.to_string() + " of " + list.to_string())
+          seen[if untold { 2 } else { 3 }] = true
+        }
+        for still in [false, true] {
+          for p in [(inst, seg), (inst2, seg2)] {
+            let (now, s) = p
+            let count = now.length() / 60
+            let same = d.row_same_pieces(prev, seg_old, prev.length() / 60, now, s, count, r, list, still)
+            debug_assert(
+              same == ld_ref_same_pieces(d, prev, seg_old, prev.length() / 60, now, s, count, r, list, still),
+              "row_same_pieces " + id.to_string() + " of " + list.to_string(),
+            )
+            seen[if same { 4 } else { 5 }] = true
+          }
+        }
+      }
+    }
+    // (a row of the list itself: none kept, known or told, as each_group's come round)
+    let me = ld_row(d, id, 0.0, 0.0)
+    debug_assert(!d.row_kept(me, id) && !d.row_known(me, id, false) && d.row_untold(me, id, true), "of itself " + id.to_string())
+  }
+  // (the band's pieces changed: a banded row of the same pieces no more)
+  let banded = ld_row(d, 16, 0.0, 0.0)
+  debug_assert(d.row_same_pieces(prev, seg_old, prev.length() / 60, inst, seg, inst.length() / 60, banded, 100, false), "same")
+  debug_assert(!d.row_same_pieces(prev, seg_old, prev.length() / 60, inst2, seg2, inst2.length() / 60, banded, 100, false), "changed")
+  debug_assert(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[5], "both answers asked of each")
+}
+
+test "list diff fast: a row's shift verdict and its corners and fades, as each_group with a copied header has them" {
+  let d = ld_groups()
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let verdicts : Array[Bool] = [false, false, false]
+  for scale in [1.0, 2.0, 3.0] {
+    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+    for mv in [(0.0, -30.0), (0.0, -30.25), (0.0, 1.0 / 3.0), (12.5, 0.0)] {
+      let (dx, dy) = mv
+      let dx_px = (dx * scale).round()
+      let dy_px = (dy * scale).round()
+      for id in ld_ids {
+        for list in [100, id] {
+          let b = ld_row(d, id, dx, 140.0 + dy)
+          let keep = ShiftKeep::new()
+          // (set back first: what an earlier row noted not carried over)
+          keep.round = 99.0
+          keep.clean.y0 = 333.0
+          let v = d.row_shift_verdict(b, 0.0f, 140.0f, list, clean, dx, dy, dx_px, dy_px, scale, exact, keep)
+          let ref_keep = ShiftKeep::new()
+          let rv = ld_ref_shift(d, b, 0.0f, 140.0f, list, clean, dx, dy, dx_px, dy_px, scale, exact, ref_keep)
+          let label = id.to_string() + " of " + list.to_string() + " by " + dy.to_string() + " at " + scale.to_string()
+          debug_assert(v == rv, "verdict " + label + ": " + v.to_string() + " vs " + rv.to_string())
+          debug_assert(ld_same_keep(keep, ref_keep), "corners and fades " + label)
+          verdicts[v] = true
+        }
+      }
+    }
+  }
+  debug_assert(verdicts[0] && verdicts[1] && verdicts[2], "carried, not carried and none said each met")
+}
+
+test "list diff fast: shift_fits_from is shift_fits of a header copied with where it was" {
+  let d = ld_groups()
+  let clip = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  for id in [10, 12, 15] {
+    let g = match d.groups.get(id) {
+      Some(g) => g
+      None => abort("group " + id.to_string())
+    }
+    for dy in [-30.0, -30.25, 0.5] {
+      let b = ld_row(d, id, 0.0, 100.0 + dy)
+      let k1 = ShiftKeep::new()
+      let k2 = ShiftKeep::new()
+      let one = shift_fits_from(g, b, 0.0f, 100.0f, clip, 0.0, dy, 0.0, (dy * 2.0).round(), 2.0, true, k1)
+      let two = shift_fits(g, GroupAt::{ ..b, shift_from: Some((0.0f, 100.0f)) }, clip, 0.0, dy, 0.0, (dy * 2.0).round(), 2.0, true, k2)
+      debug_assert(one == two && ld_same_keep(k1, k2), "group " + id.to_string() + " by " + dy.to_string())
+    }
+    // (a header not told where it was: none, nothing noted)
+    let k = ShiftKeep::new()
+    debug_assert(!shift_fits(g, GroupAt::{ ..ld_row(d, id, 0.0, 0.0), shift_from: None }, clip, 0.0, -30.0, 0.0, -60.0, 2.0, true, k), "untold")
+    debug_assert(ld_same_keep(k, ShiftKeep::new()), "nothing noted")
+  }
+}
+
+test "list diff fast: a list scrolled with a row it cannot carry draws that row, the rest shifted, its corners not taken" {
+  // (row 13 of a stream, rounded or not: drawn again where it was moved to and where it is, the shift the same)
+  let shifts : Array[ScrollShift] = []
+  for rounded in [false, true] {
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 8))
+    let stream = lr_row(60.0, 0.4)
+    stream[20] = 4194305.0
+    if rounded {
+      stream[24] = 30.0
+      stream[25] = 30.0
+      stream[26] = 30.0
+      stream[27] = 30.0
+      stream[28] = -1.0
+      stream[29] = -1.0
+      stream[30] = -1.0
+      stream[31] = -1.0
+    }
+    d.group_set(13, stream, 1, moves=lr_moves(1))
+    let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+    let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+    lr_rows(d, [9])
+    let m = lr_list(d, 101, lr_at(lr_ids(9, 9)))
+    let parts = lr_next(d, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]))
+    match d.shift() {
+      Some(s) => {
+        debug_assert(s.dy_px == 140, "the rest down 70pt at 2x")
+        shifts.push(s)
+      }
+      None => debug_assert(false, "a shift")
+    }
+    debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 60.0), "the new row")
+    debug_assert(lr_holds(parts, 16.0, 280.0, 384.0, 340.0), "the stream's row where it is and where the shift put it")
+    debug_assert(lr_clear(parts, 0.0, 350.0, 400.0, 600.0), "the rows after it moved, not drawn")
+  }
+  let a = shifts[0]
+  let b = shifts[1]
+  debug_assert(
+    a.clip_x == b.clip_x && a.clip_y == b.clip_y && a.clip_w == b.clip_w && a.clip_h == b.clip_h,
+    "the row not carried leaves the shift's clip as it was",
+  )
+}
+
+test "list diff fast: rows of groups holding headers kept, drawn again or shifted as before" {
+  // (rows of holders 50 (of 10) and 54 (of 50 and 16), and plain rows; a holder's own row changed or moved)
+  for shift_ok in [false, true] {
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 8))
+    ld_holder(d, 50, [(10, 0.0)])
+    d.group_set(16, ld_banded(), 2, moves=lr_moves(2))
+    ld_holder(d, 54, [(50, 0.0), (16, 30.0)])
+    let ids = [11, 50, 12, 54, 13, 14, 15, 17]
+    let n = lr_list(d, 100, lr_at(ids))
+    let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+    // (the group inside both holders set again: their rows drawn again, the rest left)
+    d.group_set(10, lr_row(60.0, 0.95), 1, moves=lr_moves(1))
+    let parts = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok~)
+    debug_assert(!lr_whole(parts), "not the whole")
+    debug_assert(lr_holds(parts, 16.0, 70.0, 384.0, 130.0), "holder 50's row")
+    debug_assert(lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "holder 54's row")
+    debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 65.0) && lr_clear(parts, 0.0, 305.0, 400.0, 600.0), "the rest left")
+    // (a row put in at the top: the holders' rows shifted with the rest)
+    lr_rows(d, [9])
+    let m = lr_list(d, 101, lr_at([9, 11, 50, 12, 54, 13, 14, 15, 17]))
+    let parts = lr_next(d, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]), shift_ok~)
+    if shift_ok {
+      match d.shift() {
+        Some(s) => debug_assert(s.dy_px == 140, "down 70pt at 2x")
+        None => debug_assert(false, "a shift")
+      }
+      debug_assert(lr_clear(parts, 0.0, 75.0, 400.0, 600.0), "the rows moved, not drawn")
+      debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 60.0), "the new row")
+    } else {
+      debug_assert(d.shift() is None, "no shift where none may be said")
+    }
+  }
+}
+
+test "list diff fast: a holder whose rows hold a layer, a group not known or the list refuses the shift" {
+  for what in 0..<3 {
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 8))
+    let layer = lr_row(60.0, 0.6)
+    layer[5] = 14.0
+    d.group_set(60, layer, 1, moves=lr_moves(1))
+    let inner = if what == 0 { 60 } else if what == 1 { 999 } else { 101 }
+    ld_holder(d, 50, [(inner, 0.0)])
+    let ids = [10, 11, 50, 13, 14, 15, 16, 17]
+    let n = lr_list(d, 100, lr_at(ids))
+    let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+    lr_rows(d, [9])
+    let m = lr_list(d, 101, lr_at([9, 10, 11, 50, 13, 14, 15, 16, 17]))
+    let _ = lr_next(d, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]))
+    debug_assert(d.shift() is None, "no shift " + what.to_string())
+  }
+}
+
+test "list diff fast: rows of one group two or three times paired as the longest run in order" {
+  for times in [2, 3] {
+    // (group 10's row at the top and, as many times as said, further down)
+    let ids = [10, 11, 12, 10, 13, 14, 15, 16]
+    if times == 3 {
+      ids[6] = 10
+    }
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 8))
+    let n = lr_list(d, 100, lr_at(ids))
+    let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+    // (another row edited: only it drawn, each of group 10's rows kept where it is)
+    d.group_set(13, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
+    let parts = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok=false)
+    debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 280.0, 384.0, 340.0), "the edited row " + times.to_string())
+    debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 275.0) && lr_clear(parts, 0.0, 345.0, 400.0, 600.0), "the rest left")
+    // (a row put in at the top: all shifted down, group 10's rows each paired with itself)
+    lr_rows(d, [9])
+    let more = [9]
+    for id in ids {
+      more.push(id)
+    }
+    let m = lr_list(d, 101, lr_at(more))
+    let parts = lr_next(d, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]))
+    match d.shift() {
+      Some(s) => debug_assert(s.dy_px == 140, "down 70pt at 2x " + times.to_string())
+      None => debug_assert(false, "a shift " + times.to_string())
+    }
+    debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 60.0), "the new row")
+    debug_assert(lr_clear(parts, 0.0, 75.0, 400.0, 600.0), "the rows moved, not drawn " + times.to_string())
+    // (group 10's second row moved to the top: the run of the rest kept, the rows it crossed drawn where they were and
+    // are)
+    if times == 2 {
+      let e = Damage::new()
+      lr_rows(e, lr_ids(10, 8))
+      let n = lr_list(e, 100, lr_at(ids))
+      let _ = lr_next(e, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+      let m = lr_list(e, 101, lr_at([10, 10, 11, 12, 13, 14, 15, 16]))
+      let parts = lr_next(e, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]), shift_ok=false)
+      debug_assert(!lr_whole(parts), "not the whole")
+      debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 65.0), "the first row of group 10 kept")
+      debug_assert(lr_holds(parts, 16.0, 70.0, 384.0, 270.0), "the rows it crossed")
+      debug_assert(lr_clear(parts, 0.0, 285.0, 400.0, 600.0), "the rows after it kept")
+    }
+  }
+}
+
+test "list diff fast: trim_rect_outside takes the largest band, the first of as large, none where none is left" {
+  let clip = Rect::{ x0: 0.0, y0: 0.0, x1: 100.0, y1: 100.0 }
+  let at = fn(r : Rect, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+    r.x0 == x0 && r.y0 == y0 && r.x1 == x1 && r.y1 == y1
+  }
+  // (each way the largest)
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 0.0, y0: 80.0, x1: 100.0, y1: 100.0 }), 0.0, 0.0, 100.0, 80.0), "above")
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 0.0, y0: 0.0, x1: 100.0, y1: 20.0 }), 0.0, 20.0, 100.0, 100.0), "below")
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 70.0, y0: 10.0, x1: 100.0, y1: 90.0 }), 0.0, 0.0, 70.0, 100.0), "left")
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 0.0, y0: 10.0, x1: 30.0, y1: 90.0 }), 30.0, 0.0, 100.0, 100.0), "right")
+  // (as large: above before below before left before right)
+  let mid = Rect::{ x0: 40.0, y0: 40.0, x1: 60.0, y1: 60.0 }
+  debug_assert(at(trim_rect_outside(clip, mid), 0.0, 0.0, 100.0, 40.0), "above first")
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 40.0, y0: -10.0, x1: 60.0, y1: 60.0 }), 0.0, 60.0, 100.0, 100.0), "then below")
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 40.0, y0: -10.0, x1: 60.0, y1: 110.0 }), 0.0, 0.0, 40.0, 100.0), "then left")
+  debug_assert(at(trim_rect_outside(clip, Rect::{ x0: 30.0, y0: -10.0, x1: 60.0, y1: 110.0 }), 60.0, 0.0, 100.0, 100.0), "then right")
+  // (all of it covered, or a clip of nothing: none)
+  debug_assert(trim_rect_outside(clip, Rect::{ x0: -1.0, y0: -1.0, x1: 101.0, y1: 101.0 }).empty(), "covered")
+  debug_assert(trim_rect_outside(Rect::none(), mid).empty(), "nothing")
+  // (each call its own rect)
+  let a = trim_rect_outside(clip, mid)
+  let b = trim_rect_outside(clip, mid)
+  a.x0 = 5.0
+  debug_assert(b.x0 == 0.0, "not shared")
+}

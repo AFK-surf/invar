@@ -497,6 +497,28 @@ fn shift_fits(
   exact_scale : Bool,
   keep : ShiftKeep,
 ) -> Bool {
+  match at.shift_from {
+    Some((old_x, old_y)) => shift_fits_from(g, at, old_x, old_y, clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
+    None => false
+  }
+}
+
+/// As shift_fits, where `at` had it at `old_x`, `old_y` (its `shift_from`, given apart so that a row needs no copy of
+/// its header to say so).
+fn shift_fits_from(
+  g : GroupInfo,
+  at : GroupAt,
+  old_x : Float,
+  old_y : Float,
+  clip : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact_scale : Bool,
+  keep : ShiftKeep,
+) -> Bool {
   let mut fit = true
   if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live || g.fixed.has_rot || g.fixed.unsafe_reach {
     fit = false
@@ -513,10 +535,6 @@ fn shift_fits(
     fit = false
   }
   // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
-  let (old_x, old_y) = match at.shift_from {
-    Some(pair) => pair
-    None => return false
-  }
   if dx != 0.0 && fit {
     let new_x = at.dx.to_float()
     for c in f.px {
@@ -584,22 +602,48 @@ fn layer_or_lens_open_at(a : FixedArray[Float], target : Int) -> Bool {
 /// The largest of the four rectangles of `clip` left clear of `intrude` (above, below, left or right of it), the first
 /// of as large; none where none is left.
 fn trim_rect_outside(clip : Rect, intrude : Rect) -> Rect {
-  let cands = [
-    Rect::{ x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: dmin(clip.y1, intrude.y0) },
-    Rect::{ x0: clip.x0, y0: dmax(clip.y0, intrude.y1), x1: clip.x1, y1: clip.y1 },
-    Rect::{ x0: clip.x0, y0: clip.y0, x1: dmin(clip.x1, intrude.x0), y1: clip.y1 },
-    Rect::{ x0: dmax(clip.x0, intrude.x1), y0: clip.y0, x1: clip.x1, y1: clip.y1 },
-  ]
-  let mut best = Rect::none()
+  // (each band's area as Rect::area has it, compared in this order; only the one taken made)
+  let top_y1 = dmin(clip.y1, intrude.y0)
+  let bottom_y0 = dmax(clip.y0, intrude.y1)
+  let left_x1 = dmin(clip.x1, intrude.x0)
+  let right_x0 = dmax(clip.x0, intrude.x1)
+  let mut best = -1
   let mut best_area = 0.0
-  for c in cands {
-    let area = c.area()
-    if area > best_area {
-      best = c
-      best_area = area
-    }
+  let top = band_area(clip.x0, clip.y0, clip.x1, top_y1)
+  if top > best_area {
+    best = 0
+    best_area = top
   }
-  best
+  let bottom = band_area(clip.x0, bottom_y0, clip.x1, clip.y1)
+  if bottom > best_area {
+    best = 1
+    best_area = bottom
+  }
+  let left = band_area(clip.x0, clip.y0, left_x1, clip.y1)
+  if left > best_area {
+    best = 2
+    best_area = left
+  }
+  let right = band_area(right_x0, clip.y0, clip.x1, clip.y1)
+  if right > best_area {
+    best = 3
+  }
+  match best {
+    0 => Rect::{ x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: top_y1 }
+    1 => Rect::{ x0: clip.x0, y0: bottom_y0, x1: clip.x1, y1: clip.y1 }
+    2 => Rect::{ x0: clip.x0, y0: clip.y0, x1: left_x1, y1: clip.y1 }
+    3 => Rect::{ x0: right_x0, y0: clip.y0, x1: clip.x1, y1: clip.y1 }
+    _ => Rect::none()
+  }
+}
+
+/// The area of the rect from `x0`, `y0` to `x1`, `y1`, as Rect::area has it (none where it is empty).
+fn band_area(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Double {
+  if x1 <= x0 || y1 <= y0 {
+    0.0
+  } else {
+    (x1 - x0) * (y1 - y0)
+  }
 }
 
 /// Whether unit `j` of `a` (`old`: of the kept frame) drawn under a list can be kept out of its shift by trimming the
