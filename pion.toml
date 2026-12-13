@@ -60,6 +60,8 @@ members = [
   "packages/figure",
   "packages/webpage",
   "packages/updater",
+  "packages/updater_sys",
+  "packages/updater_cli",
   "packages/player",
   "packages/textdiff",
   "packages/runfs",
@@ -132,6 +134,8 @@ media = { path = "packages/media" }
 figure = { path = "packages/figure" }
 webpage = { path = "packages/webpage" }
 updater = { path = "packages/updater" }
+updater_sys = { path = "packages/updater_sys" }
+updater_cli = { path = "packages/updater_cli" }
 player = { path = "packages/player" }
 textdiff = { path = "packages/textdiff" }
 runfs = { path = "packages/runfs" }

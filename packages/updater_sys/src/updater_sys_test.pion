@@ -1,0 +1,44 @@
+// Native Pion unit tests for `updater_sys` OS primitives.
+
+test "updater_sys basic filesystem, atomic write, sha256, lock, and env roundtrip" {
+  let tmp = "/tmp/invar-updater-sys-pion-test-" + pid().to_string() + "-" + random_hex(4)
+  let _ = rm_rf(tmp)
+  debug_assert(mkdir_p(tmp), "mkdir_p succeeds")
+  debug_assert(is_dir(tmp), "is_dir true")
+  debug_assert(is_writable_dir(tmp), "is_writable_dir true")
+
+  let f = tmp + "/hello.txt"
+  debug_assert(write_text_atomic(f, "hello invar"), "write_text_atomic succeeds")
+  debug_assert(exists(f), "file exists")
+  debug_assert(file_size(f) == 11L, "file_size matches")
+  debug_assert(read_file_text(f).unwrap_or("") == "hello invar", "read_file_text matches")
+
+  // SHA-256("hello invar")
+  let sha = file_sha256(f).unwrap_or("")
+  debug_assert(sha.length() == 64, "file_sha256 returns 64-char hex")
+
+  // Lock acquire and release
+  let lp = tmp + "/updater.lock"
+  match lock_try(lp) {
+    LockResult::Acquired(h) => {
+      debug_assert(lock_release(h), "lock_release succeeds")
+    }
+    _ => debug_assert(false, "lock_try should acquire fresh lock")
+  }
+
+  // set_exec and is_exec
+  debug_assert(set_exec(f), "set_exec succeeds")
+  debug_assert(is_exec(f), "is_exec true after set_exec")
+
+  // setenv / getenv
+  debug_assert(setenv("INVAR_UPDATER_SYS_TEST_KEY", "val-123"), "setenv succeeds")
+  debug_assert(getenv("INVAR_UPDATER_SYS_TEST_KEY").unwrap_or("") == "val-123", "getenv reads value")
+  debug_assert(setenv("INVAR_UPDATER_SYS_TEST_KEY", ""), "setenv clear succeeds")
+
+  // encode_nul_list / split_nul_bytes
+  let encoded = encode_nul_list(["a", "bc", "def"])
+  let decoded = split_nul_bytes(encoded)
+  debug_assert(decoded.length() == 3 && decoded[0] == "a" && decoded[1] == "bc" && decoded[2] == "def", "nul codec roundtrip")
+
+  debug_assert(rm_rf(tmp), "cleanup tmp dir")
+}

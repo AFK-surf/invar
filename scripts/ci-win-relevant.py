@@ -17,6 +17,7 @@ BOTH = (
     "packages/host/compat/**",
     "packages/host/native/**",
     "packages/host/tools/fetch-webview2.sh",
+    "packages/updater_sys/native/**",
     "examples/embed_host/host_win.c",
 )
 INPUTS = {
@@ -47,6 +48,8 @@ OTHER_PLATFORM = (
     "packages/host/native/android/**",
     "packages/host_web/**",
     "packages/lg_web/**",
+    "packages/updater_sys/native/updater_sys_mac.m",
+    "packages/updater_sys/native/updater_sys_posix.c",
     "examples/embed_host/host.m",
     "examples/embed_host/host_linux.c",
     "examples/embed_host/run_smoke.sh",
@@ -74,6 +77,10 @@ CASES = {
         "packages/host/native/web_audio_hook.h", "packages/host/native/webview2/sdk/WebView2.h",
         "packages/host/tools/fetch-webview2.sh", "packages/host/compat/moonbit.h",
         "packages/host/compat/pion_mb_compat.c", "examples/embed_host/host_win.c",
+        "packages/updater_sys/native/updater_sys.h",
+        "packages/updater_sys/native/updater_sys.c",
+        "packages/updater_sys/native/updater_sys_win.c",
+        "packages/updater_sys/native/updater_sys_test.c",
     ),
     ("shaders",): (
         "packages/host/tools/bake_win_shaders.c", "packages/host/tests/win_render_test.cpp",
@@ -96,6 +103,8 @@ CASES = {
         "packages/host/native/gles_render.h", "packages/host/tests/gles_render_test.c",
         "packages/host/tests/apple_idle_test.m", "packages/host/tests/linux_idle_test.c",
         "packages/host_web/src/host.pion", "packages/lg_web/pion.toml", "web/host.js",
+        "packages/updater_sys/native/updater_sys_mac.m",
+        "packages/updater_sys/native/updater_sys_posix.c",
         "examples/embed_host/host.m", "examples/embed_host/host_linux.c",
         "examples/embed_host/run_smoke.sh", "examples/jsx_app/src/main.pion",
         "scripts/check-ios-host.sh", ".github/workflows/ci.yml",
