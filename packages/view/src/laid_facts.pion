@@ -54,10 +54,14 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     0
   } else if n.input.beside is Some(_) {
     2
-  } else if st.get_inset_left() == flex::Dim::Pt(0.0) &&
-  st.get_inset_top() == flex::Dim::Pt(0.0) &&
-  st.get_inset_right() == flex::Dim::Pt(0.0) &&
-  st.get_inset_bottom() == flex::Dim::Pt(0.0) {
+  } else if st.inset_left_kind() == flex::LEN_PT &&
+  st.inset_left_value() == 0.0 &&
+  st.inset_top_kind() == flex::LEN_PT &&
+  st.inset_top_value() == 0.0 &&
+  st.inset_right_kind() == flex::LEN_PT &&
+  st.inset_right_value() == 0.0 &&
+  st.inset_bottom_kind() == flex::LEN_PT &&
+  st.inset_bottom_value() == 0.0 {
     1
   } else {
     3

@@ -1,0 +1,753 @@
+import "collections"
+import "flex"
+import "signals"
+
+// ---------------------------------------------------------------------------------------------------------------
+// Hot paths with nothing made for them, each checked against the way it was before: transition_marked's one shared
+// empty answer; a scroll's peers (Scroll::peers_scrolled) kept in order in an array and told as an OrderedMap's lazy
+// walk told them, whatever each does to them as it runs; Tree::bars_near_told passing over a pointer's move that
+// changes nothing; flex::Style's lengths compared and set by kind and number (same_dims, set_min_width_raw,
+// set_max_width_raw, set_gap_row_raw) as Dim's `==` and set_<name> say, for every kind, hot and cold, NaN and -0.0.
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+// Text of what a test compares, for its messages.
+fn vhz_ints(xs : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in xs {
+    parts.push(x.to_string())
+  }
+  "[" + parts.join(",") + "]"
+}
+
+///|
+fn vhz_strs(xs : Array[String]) -> String {
+  "[" + xs.join(",") + "]"
+}
+
+///|
+fn vhz_pairs(xs : Array[(Int, Int)]) -> String {
+  let parts : Array[String] = []
+  for x in xs {
+    parts.push("\{x.0}/\{x.1}")
+  }
+  "[" + parts.join(",") + "]"
+}
+
+///|
+fn vhz_dim_s(d : flex::Dim) -> String {
+  match d {
+    flex::Dim::Auto => "Auto"
+    flex::Dim::Pt(v) => "Pt(\{v})"
+    flex::Dim::Pct(v) => "Pct(\{v})"
+    flex::Dim::Within(v) => "Within(\{v})"
+  }
+}
+
+///|
+test "transition_marked: none told, the one shared empty answer, never added to; told, its scopes" {
+  let a = transition_marked()
+  let b = transition_marked()
+  debug_assert(a.is_empty() && b.is_empty(), "none told: empty")
+  debug_assert(physical_equal(a, empty_transition_scopes) && physical_equal(a, b), "the one shared empty answer")
+  // (within a transition told now: its scope and what is held, made anew each time)
+  let seen : Array[Array[Int]] = []
+  let t = Tree::new(fn(root : View) { root.width(Is(Some(100.0))).height(Is(Some(100.0))) }, time=fn() { 0.0 })
+  t.frame(100.0, 100.0, now=0.0)
+  let root = t.root()
+  transition(fn() { seen.push(transition_marked()) }, within=root)
+  debug_assert(seen.length() == 1 && !seen[0].is_empty(), "within a transition: told (\{seen.length()})")
+  for sc in seen[0] {
+    debug_assert(sc == root.at, "within a transition: its scope alone (\{seen.length()})")
+  }
+  debug_assert(!physical_equal(seen[0], empty_transition_scopes), "made anew, not the shared one")
+  // (held past it: a copy of what is held, never the held array itself)
+  let was = transition_held.v
+  transition_held.v = [5, 7]
+  let held = transition_marked()
+  debug_assert(held == [5, 7] && !physical_equal(held, transition_held.v), "held: a copy (\{vhz_ints(held)})")
+  held.push(9)
+  debug_assert(transition_held.v == [5, 7], "what it gave changed, what is held not")
+  transition_held.v = was
+  // (what reads it joins it to what it keeps: the shared one left empty)
+  let kept = collections::arr_concat([1, 2], transition_marked())
+  debug_assert(kept == [1, 2], "joined to nothing: as it was")
+  debug_assert(empty_transition_scopes.is_empty() && transition_marked().is_empty(), "the shared one still empty")
+  t.dispose()
+}
+
+///|
+// A scroll's peers told at t, each it tells put in `log` by its name.
+fn vhz_peer(log : Array[String], name : String) -> (Double, Bool) -> Unit {
+  fn(t : Double, by_user : Bool) { log.push("\{name}@\{t}:\{by_user}") }
+}
+
+///|
+// The peers as an OrderedMap told them (Scroll::scrolled_at before): its lazy walk, over the keys as they were.
+fn vhz_ref_told(m : collections::OrderedMap[Int, (Double, Bool) -> Unit], t : Double, by_user : Bool) -> Unit {
+  let iter = collections::ordered_map_iter_lazy(m)
+  while true {
+    match (iter.next)() {
+      Some((_, f)) => f(t, by_user)
+      None => break
+    }
+  }
+}
+
+///|
+// The keys a scroll's peers keep, in order.
+fn vhz_keys(peers : Array[(Int, (Double, Bool) -> Unit)]) -> Array[Int] {
+  let out : Array[Int] = []
+  for e in peers {
+    out.push(e.0)
+  }
+  out
+}
+
+///|
+// The keys an OrderedMap keeps, in order.
+fn vhz_map_keys(m : collections::OrderedMap[Int, (Double, Bool) -> Unit]) -> Array[Int] {
+  let out : Array[Int] = []
+  for k in m.keys() {
+    out.push(k)
+  }
+  out
+}
+
+///|
+test "peers_scrolled: none, one and many told in order; said again in its place; let go of, the rest in order" {
+  let s = Scroll::new()
+  let log : Array[String] = []
+  s.scrolled_at(1.0)
+  debug_assert(log.is_empty(), "none: none told")
+  peers_scrolled_set(s.peers_scrolled, 4, vhz_peer(log, "a"))
+  s.scrolled_at(2.0, by_user=false)
+  debug_assert(log == ["a@2:false"], "one: told (\{vhz_strs(log)})")
+  log.clear()
+  peers_scrolled_set(s.peers_scrolled, 9, vhz_peer(log, "b"))
+  peers_scrolled_set(s.peers_scrolled, 2, vhz_peer(log, "c"))
+  s.scrolled_at(3.0)
+  debug_assert(log == ["a@3:true", "b@3:true", "c@3:true"], "many: in the order first said (\{vhz_strs(log)})")
+  log.clear()
+  // (said again: in its place, as it is now)
+  peers_scrolled_set(s.peers_scrolled, 9, vhz_peer(log, "B"))
+  debug_assert(vhz_keys(s.peers_scrolled) == [4, 9, 2], "said again in its place")
+  s.scrolled_at(4.0)
+  debug_assert(log == ["a@4:true", "B@4:true", "c@4:true"], "said again: the new one (\{vhz_strs(log)})")
+  log.clear()
+  // (let go of: the rest in order; none kept for one never said)
+  peers_scrolled_remove(s.peers_scrolled, 4)
+  peers_scrolled_remove(s.peers_scrolled, 77)
+  debug_assert(vhz_keys(s.peers_scrolled) == [9, 2] && s.peers_scrolled.length() == 2, "let go of, the rest in order")
+  s.scrolled_at(5.0)
+  debug_assert(log == ["B@5:true", "c@5:true"], "the rest told (\{vhz_strs(log)})")
+  // (said anew after one let go: at the end, as an OrderedMap puts it)
+  peers_scrolled_set(s.peers_scrolled, 4, vhz_peer(log, "a"))
+  debug_assert(vhz_keys(s.peers_scrolled) == [9, 2, 4], "said anew: at the end")
+  peers_scrolled_remove(s.peers_scrolled, 9)
+  peers_scrolled_remove(s.peers_scrolled, 2)
+  peers_scrolled_remove(s.peers_scrolled, 4)
+  debug_assert(s.peers_scrolled.is_empty(), "all let go of")
+}
+
+///|
+// One case of a peer doing something to the peers as it is told, run on the array and on an OrderedMap twin: what is
+// told, in what order, and what is kept after, the same. `act(k, set, remove)` is what peer `k` does as it runs.
+fn vhz_reentry_case(
+  keys : Array[Int],
+  act : (Int, (Int, (Double, Bool) -> Unit) -> Unit, (Int) -> Unit, Array[String]) -> Unit,
+  label : String,
+) -> Unit {
+  // (the array's way)
+  let s = Scroll::new()
+  let log_a : Array[String] = []
+  let set_a = fn(k : Int, f : (Double, Bool) -> Unit) { peers_scrolled_set(s.peers_scrolled, k, f) }
+  let remove_a = fn(k : Int) { peers_scrolled_remove(s.peers_scrolled, k) }
+  for k in keys {
+    let kk = k
+    set_a(kk, fn(_t, _u) {
+      log_a.push("p\{kk}")
+      act(kk, set_a, remove_a, log_a)
+    })
+  }
+  s.scrolled_at(1.0)
+  // (the OrderedMap's, as it was)
+  let m : collections::OrderedMap[Int, (Double, Bool) -> Unit] = collections::ordered_map_new()
+  let log_b : Array[String] = []
+  let set_b = fn(k : Int, f : (Double, Bool) -> Unit) { m.set(k, f) }
+  let remove_b = fn(k : Int) { collections::ordered_map_let_go(m, k) }
+  for k in keys {
+    let kk = k
+    set_b(kk, fn(_t, _u) {
+      log_b.push("p\{kk}")
+      act(kk, set_b, remove_b, log_b)
+    })
+  }
+  vhz_ref_told(m, 1.0, true)
+  debug_assert(log_a == log_b, "\{label}: told as before\n new: \{vhz_strs(log_a)}\n old: \{vhz_strs(log_b)}")
+  debug_assert(vhz_keys(s.peers_scrolled) == vhz_map_keys(m), "\{label}: kept as before \{vhz_ints(vhz_keys(s.peers_scrolled))} vs \{vhz_ints(vhz_map_keys(m))}")
+}
+
+///|
+test "peers_scrolled: a peer letting go of itself, of another, or saying one anew as it is told, as before" {
+  let noop = fn(_k : Int, _s : (Int, (Double, Bool) -> Unit) -> Unit, _r : (Int) -> Unit, _l : Array[String]) { () }
+  vhz_reentry_case([1], noop, "one, nothing done")
+  vhz_reentry_case([1, 2, 3], noop, "many, nothing done")
+  // (one alone letting go of itself: told once, none left)
+  vhz_reentry_case([1], fn(k, _s, r, _l) { r(k) }, "one lets go of itself")
+  // (one alone saying another: that one not told till next)
+  vhz_reentry_case([1], fn(k, s, _r, l) { if k == 1 { s(5, fn(_t, _u) { l.push("new5") }) } }, "one says another")
+  // (each letting go of itself)
+  vhz_reentry_case([1, 2, 3], fn(k, _s, r, _l) { r(k) }, "each lets go of itself")
+  // (the first letting go of one after it: that one not told)
+  vhz_reentry_case([1, 2, 3], fn(k, _s, r, _l) { if k == 1 { r(3) } }, "the first lets go of the last")
+  // (the last letting go of one before it: all told already)
+  vhz_reentry_case([1, 2, 3], fn(k, _s, r, _l) { if k == 3 { r(1) } }, "the last lets go of the first")
+  // (one saying a new one: told next time, not now)
+  vhz_reentry_case([1, 2], fn(k, s, _r, l) { if k == 1 { s(7, fn(_t, _u) { l.push("new7") }) } }, "says a new one")
+  // (one saying a later one again: the later told as it is now)
+  vhz_reentry_case([1, 2, 3], fn(k, s, _r, l) { if k == 1 { s(3, fn(_t, _u) { l.push("again3") }) } }, "says a later one again")
+  // (one letting go of a later one and saying it anew: told in its old place, as the map's lazy walk finds it)
+  vhz_reentry_case(
+    [1, 2, 3],
+    fn(k, s, r, l) {
+      if k == 1 {
+        r(2)
+        s(2, fn(_t, _u) { l.push("anew2") })
+      }
+    },
+    "lets go of a later one and says it anew",
+  )
+  // (the only one letting go of itself and saying another)
+  vhz_reentry_case(
+    [1],
+    fn(k, s, r, l) {
+      r(k)
+      s(8, fn(_t, _u) { l.push("new8") })
+    },
+    "the only one lets go of itself and says another",
+  )
+}
+
+///|
+// A column of `w` by 200 whose bar comes out `near` in from its end, its near state in `near_at`, reads of it in
+// `reads`; another beside it (`show_b`) mounted as it is said.
+fn vhz_bar_tree(
+  rtl : signals::Signal[Bool],
+  show_b : signals::Signal[Bool],
+  near_a : signals::Ref[Bool],
+  near_b : signals::Ref[Bool],
+  reads : signals::Ref[Int],
+  on_near : (Bool) -> Unit,
+) -> Tree {
+  Tree::new(
+    fn(root : View) {
+      root.width(Is(Some(400.0))).height(Is(Some(200.0)))
+      root.dir(Live::By(fn() { Some(if rtl.get() { Direction::Rtl } else { Direction::Ltr }) })) |> ignore
+      root.row(Is(true))
+      root.box(fn(a : View) {
+        a.width(Is(Some(200.0))).height(Is(Some(200.0)))
+        a.reacts(fn() { a.bar_near(16.0) }, fn(v : Bool) {
+          reads.v = reads.v + 1
+          near_a.v = v
+          on_near(v)
+        })
+      })
+      root.show(
+        fn() { show_b.get() },
+        fn(b : View) {
+          b.width(Is(Some(150.0))).height(Is(Some(200.0)))
+          b.reacts(fn() { b.bar_near(16.0) }, fn(v : Bool) { near_b.v = v })
+        },
+        at_once=true,
+      )
+    },
+    time=fn() { 0.0 },
+  )
+}
+
+///|
+test "bars_near_told: pointer moves that change nothing keep the columns as they are, told nothing" {
+  let rtl = signals::signal(false)
+  let show_b = signals::signal(true)
+  let near_a = ref_new(false)
+  let near_b = ref_new(false)
+  let reads = ref_new(0)
+  let t = vhz_bar_tree(rtl, show_b, near_a, near_b, reads, fn(_v) { () })
+  t.frame(400.0, 200.0, now=0.0)
+  t.point_at(50.0, 50.0)
+  t.frame(400.0, 200.0, now=16.0)
+  let cols = t.bar_cols.copy()
+  let reads0 = reads.v
+  debug_assert(cols.length() == 2 && !near_a.v && !near_b.v, "two columns, neither near (\{vhz_pairs(cols)})")
+  // (moves inside it, off its edge: nothing told, the columns kept as they were, in order)
+  for i in 0..<40 {
+    t.point_at(20.0 + i.to_double() * 3.0, 40.0 + i.to_double())
+    debug_assert(!t.bars_near_told(), "nothing told at move \{i}")
+    debug_assert(t.bar_cols == cols, "kept as they were at move \{i}")
+  }
+  t.frame(400.0, 200.0, now=32.0)
+  debug_assert(reads.v == reads0 && !near_a.v && !near_b.v, "read by nothing new")
+  // (into its right edge: told at once, as the pointer moves)
+  t.point_at(192.0, 50.0)
+  t.frame(400.0, 200.0, now=48.0)
+  debug_assert(near_a.v && !near_b.v, "along a's edge")
+  debug_assert(t.bar_cols == cols, "kept in order as it is told")
+  // (along it still: nothing told)
+  t.point_at(195.0, 80.0)
+  debug_assert(!t.bars_near_told() && t.bar_cols == cols, "along it still: nothing told")
+  // (out of it: told at once)
+  t.point_at(100.0, 80.0)
+  t.frame(400.0, 200.0, now=64.0)
+  debug_assert(!near_a.v, "off its edge again")
+  // (right to left: its bar at its left)
+  rtl.set(true)
+  t.frame(400.0, 200.0, now=80.0)
+  t.point_at(205.0, 50.0)
+  t.frame(400.0, 200.0, now=96.0)
+  let (ax, _, _) = t.placed(cols[0].0)
+  debug_assert(ax == 200.0 && near_a.v, "right to left: along its left edge (a at \{ax})")
+  t.point_at(300.0, 50.0)
+  t.frame(400.0, 200.0, now=112.0)
+  debug_assert(!near_a.v, "right to left: off its left edge")
+  t.dispose()
+}
+
+///|
+test "bars_near_told: a column let go of dropped; one mounted as another is told kept; none lost" {
+  let rtl = signals::signal(false)
+  let show_b = signals::signal(true)
+  let near_a = ref_new(false)
+  let near_b = ref_new(false)
+  let reads = ref_new(0)
+  // (as a is told it is near: b let go of; as it is told it is not: b mounted again, inside the pass)
+  let t = vhz_bar_tree(rtl, show_b, near_a, near_b, reads, fn(v) { show_b.set(!v) })
+  t.frame(400.0, 200.0, now=0.0)
+  t.point_at(50.0, 50.0)
+  t.frame(400.0, 200.0, now=16.0)
+  debug_assert(t.bar_cols.length() == 2, "two columns")
+  t.point_at(192.0, 50.0)
+  t.frame(400.0, 200.0, now=32.0)
+  debug_assert(near_a.v, "along a's edge")
+  // (b let go of as a was told: dropped as the pointer next moves)
+  t.point_at(193.0, 60.0)
+  t.frame(400.0, 200.0, now=48.0)
+  for e in t.bar_cols {
+    let n = t.nodes[e.0]
+    debug_assert(n.live && n.gen == e.1, "only live columns kept (\{vhz_pairs(t.bar_cols)})")
+  }
+  debug_assert(t.bar_cols.length() == 1, "b dropped (\{vhz_pairs(t.bar_cols)})")
+  // (back off a's edge: b mounted again as a is told, kept)
+  t.point_at(50.0, 60.0)
+  t.frame(400.0, 200.0, now=64.0)
+  t.point_at(51.0, 61.0)
+  t.frame(400.0, 200.0, now=80.0)
+  debug_assert(!near_a.v && t.bar_cols.length() == 2, "b mounted again and kept (\{vhz_pairs(t.bar_cols)})")
+  // (b's edge: b near)
+  t.point_at(342.0, 60.0)
+  t.frame(400.0, 200.0, now=96.0)
+  debug_assert(near_b.v && !near_a.v, "along b's edge")
+  t.dispose()
+}
+
+///|
+// The Dim a kind and a number say (flex's own dim_of, as a Style's get_<name> makes it).
+fn vhz_dim(k : Int, n : Double) -> flex::Dim {
+  if k == flex::LEN_PT {
+    flex::Dim::Pt(n)
+  } else if k == flex::LEN_PCT {
+    flex::Dim::Pct(n)
+  } else if k == flex::LEN_WITHIN {
+    flex::Dim::Within(n)
+  } else {
+    flex::Dim::Auto
+  }
+}
+
+///|
+// The lengths to try: every kind, with 0.0, -0.0, NaN and others.
+fn vhz_dims() -> Array[flex::Dim] {
+  let nan = 0.0 / 0.0
+  let nz = -0.0
+  [
+    flex::Dim::Auto,
+    flex::Dim::Pt(0.0),
+    flex::Dim::Pt(nz),
+    flex::Dim::Pt(5.0),
+    flex::Dim::Pt(nan),
+    flex::Dim::Pct(0.0),
+    flex::Dim::Pct(50.0),
+    flex::Dim::Pct(nan),
+    flex::Dim::Within(nz),
+    flex::Dim::Within(3.0),
+    flex::Dim::Within(nan),
+  ]
+}
+
+///|
+// Style::same_dims as it was: 25 get_<name>() compared, as Dim's == says.
+fn vhz_ref_same_dims(a : flex::Style, b : flex::Style) -> Bool {
+  a.get_basis() == b.get_basis() &&
+  a.get_width() == b.get_width() &&
+  a.get_height() == b.get_height() &&
+  a.get_min_width() == b.get_min_width() &&
+  a.get_min_height() == b.get_min_height() &&
+  a.get_max_width() == b.get_max_width() &&
+  a.get_max_height() == b.get_max_height() &&
+  a.get_margin_left() == b.get_margin_left() &&
+  a.get_margin_top() == b.get_margin_top() &&
+  a.get_margin_right() == b.get_margin_right() &&
+  a.get_margin_bottom() == b.get_margin_bottom() &&
+  a.get_padding_left() == b.get_padding_left() &&
+  a.get_padding_top() == b.get_padding_top() &&
+  a.get_padding_right() == b.get_padding_right() &&
+  a.get_padding_bottom() == b.get_padding_bottom() &&
+  a.get_border_left() == b.get_border_left() &&
+  a.get_border_top() == b.get_border_top() &&
+  a.get_border_right() == b.get_border_right() &&
+  a.get_border_bottom() == b.get_border_bottom() &&
+  a.get_inset_left() == b.get_inset_left() &&
+  a.get_inset_top() == b.get_inset_top() &&
+  a.get_inset_right() == b.get_inset_right() &&
+  a.get_inset_bottom() == b.get_inset_bottom() &&
+  a.get_gap_row() == b.get_gap_row() &&
+  a.get_gap_col() == b.get_gap_col()
+}
+
+///|
+// Length `slot` (0..24, as flex keeps them) of `st` set to `d`.
+fn vhz_set(st : flex::Style, slot : Int, d : flex::Dim) -> Unit {
+  match slot {
+    0 => st.set_basis(d)
+    1 => st.set_width(d)
+    2 => st.set_height(d)
+    3 => st.set_min_width(d)
+    4 => st.set_min_height(d)
+    5 => st.set_max_width(d)
+    6 => st.set_max_height(d)
+    7 => st.set_margin_left(d)
+    8 => st.set_margin_top(d)
+    9 => st.set_margin_right(d)
+    10 => st.set_margin_bottom(d)
+    11 => st.set_padding_left(d)
+    12 => st.set_padding_top(d)
+    13 => st.set_padding_right(d)
+    14 => st.set_padding_bottom(d)
+    15 => st.set_border_left(d)
+    16 => st.set_border_top(d)
+    17 => st.set_border_right(d)
+    18 => st.set_border_bottom(d)
+    19 => st.set_inset_left(d)
+    20 => st.set_inset_top(d)
+    21 => st.set_inset_right(d)
+    22 => st.set_inset_bottom(d)
+    23 => st.set_gap_row(d)
+    _ => st.set_gap_col(d)
+  }
+}
+
+///|
+// A step of a fixed sequence (an LCG): the same numbers each run.
+fn vhz_next(seed : signals::Ref[Int]) -> Int {
+  seed.v = (seed.v * 1103515245 + 12345) & 0x7fffffff
+  seed.v
+}
+
+///|
+test "Style::same_dims says what 25 get_<name>() == says: every kind, hot and cold, shared and own, NaN, -0.0, flags" {
+  let dims = vhz_dims()
+  // (fresh: the same; each against itself and a twin)
+  let f1 = flex::Style::new()
+  let f2 = flex::Style::new()
+  debug_assert(f1.same_dims(f2) && vhz_ref_same_dims(f1, f2), "fresh: the same")
+  // (one length at a time: each slot, each Dim, against each Dim, on a style with and without its own ExtraDims)
+  let mut cases = 0
+  for slot in 0..<25 {
+    for da in dims {
+      for db in dims {
+        for own in [false, true] {
+          let a = flex::Style::new()
+          let b = flex::Style::new()
+          if own {
+            // (its own ExtraDims, all zero again: no longer the shared one)
+            a.set_basis(flex::Dim::Pt(1.0))
+            a.set_basis(flex::Dim::Auto)
+          }
+          vhz_set(a, slot, da)
+          vhz_set(b, slot, db)
+          let want = vhz_ref_same_dims(a, b)
+          debug_assert(a.same_dims(b) == want, "slot \{slot} own=\{own}: \{vhz_dim_s(da)} vs \{vhz_dim_s(db)} want \{want}")
+          debug_assert(b.same_dims(a) == want, "slot \{slot} own=\{own}: \{vhz_dim_s(db)} vs \{vhz_dim_s(da)} (turned) want \{want}")
+          // (against itself: NaN never the same)
+          debug_assert(a.same_dims(a) == vhz_ref_same_dims(a, a), "slot \{slot}: \{vhz_dim_s(da)} against itself")
+          cases = cases + 1
+        }
+      }
+    }
+  }
+  debug_assert(cases == 25 * 11 * 11 * 2, "every case tried (\{cases})")
+  // (the flags beside the kinds: not lengths, not looked at)
+  let a = flex::Style::new()
+  let b = flex::Style::new()
+  a.set_fit_whole(true)
+  a.set_box_sizing(flex::BoxSizing::ContentBox)
+  a.set_min_held(true)
+  a.set_gone_empty(true)
+  debug_assert(a.same_dims(b) && vhz_ref_same_dims(a, b), "flags differ, lengths the same")
+  // (many lengths at once, in a fixed random order)
+  let seed = ref_new(7)
+  for round in 0..<400 {
+    let a = flex::Style::new()
+    let b = flex::Style::new()
+    let k = vhz_next(seed) % 6
+    for _ in 0..<k {
+      let slot = vhz_next(seed) % 25
+      let d = dims[vhz_next(seed) % dims.length()]
+      vhz_set(a, slot, d)
+      // (b the same mostly, now and then another)
+      if vhz_next(seed) % 4 == 0 {
+        vhz_set(b, slot, dims[vhz_next(seed) % dims.length()])
+      } else {
+        vhz_set(b, slot, d)
+      }
+    }
+    if vhz_next(seed) % 3 == 0 {
+      b.set_fit_whole(true)
+    }
+    debug_assert(a.same_dims(b) == vhz_ref_same_dims(a, b), "round \{round}")
+  }
+}
+
+///|
+test "set_min_width_raw, set_max_width_raw and set_gap_row_raw do what get != dim_of and set_<name> did, to the bit" {
+  let dims = vhz_dims()
+  let nan = 0.0 / 0.0
+  let tries : Array[(Int, Double)] = [
+    (flex::LEN_AUTO, 0.0),
+    (flex::LEN_AUTO, 7.0),
+    (flex::LEN_AUTO, nan),
+    (flex::LEN_PT, 0.0),
+    (flex::LEN_PT, -0.0),
+    (flex::LEN_PT, 5.0),
+    (flex::LEN_PT, nan),
+    (flex::LEN_PCT, 50.0),
+    (flex::LEN_PCT, 100.0),
+    (flex::LEN_PCT, nan),
+    (flex::LEN_WITHIN, 3.0),
+    (flex::LEN_WITHIN, -0.0),
+    (flex::LEN_WITHIN, nan),
+  ]
+  let mut cases = 0
+  for d0 in dims {
+    for tr in tries {
+      let (k, n) = tr
+      for own in [false, true] {
+        // (`a` as before, `b` the new way)
+        let a = flex::Style::new()
+        let b = flex::Style::new()
+        if own {
+          a.set_basis(flex::Dim::Pt(1.0))
+          b.set_basis(flex::Dim::Pt(1.0))
+        }
+        a.set_min_width(d0)
+        b.set_min_width(d0)
+        a.set_max_width(d0)
+        b.set_max_width(d0)
+        a.set_gap_col(d0)
+        b.set_gap_col(d0)
+        // (least width)
+        let want_min = a.get_min_width() != vhz_dim(k, n)
+        if want_min {
+          a.set_min_width(vhz_dim(k, n))
+        }
+        let got_min = b.set_min_width_raw(k, n)
+        debug_assert(got_min == want_min, "min \{vhz_dim_s(d0)} -> (\{k}, \{n}) own=\{own}: \{got_min} want \{want_min}")
+        debug_assert(
+          a.min_width_kind() == b.min_width_kind() && a.min_width_value().to_bits() == b.min_width_value().to_bits(),
+          "min \{vhz_dim_s(d0)} -> (\{k}, \{n}) own=\{own}: kept the same",
+        )
+        // (most width)
+        let want_max = a.get_max_width() != vhz_dim(k, n)
+        if want_max {
+          a.set_max_width(vhz_dim(k, n))
+        }
+        let got_max = b.set_max_width_raw(k, n)
+        debug_assert(got_max == want_max, "max \{vhz_dim_s(d0)} -> (\{k}, \{n}) own=\{own}: \{got_max} want \{want_max}")
+        debug_assert(
+          a.max_width_kind() == b.max_width_kind() && a.max_width_value().to_bits() == b.max_width_value().to_bits(),
+          "max \{vhz_dim_s(d0)} -> (\{k}, \{n}) own=\{own}: kept the same",
+        )
+        // (row gap from the column gap: words.pion's one line)
+        a.set_gap_row(a.get_gap_col())
+        b.set_gap_row_raw(b.gap_col_kind(), b.gap_col_value())
+        debug_assert(
+          a.gap_row_kind() == b.gap_row_kind() && a.gap_row_value().to_bits() == b.gap_row_value().to_bits(),
+          "gap row from \{vhz_dim_s(d0)} own=\{own}: kept the same",
+        )
+        // (and as given: (k, n) said straight)
+        a.set_gap_row(vhz_dim(k, n))
+        b.set_gap_row_raw(k, n)
+        debug_assert(
+          a.gap_row_kind() == b.gap_row_kind() && a.gap_row_value().to_bits() == b.gap_row_value().to_bits(),
+          "gap row (\{k}, \{n}) own=\{own}: kept the same",
+        )
+        // (every length and flag of the two alike, NaN aside)
+        debug_assert(a.get_min_width() == b.get_min_width() || a.min_width_value() != a.min_width_value(), "min alike")
+        cases = cases + 1
+      }
+    }
+  }
+  debug_assert(cases == 11 * 13 * 2, "every case tried (\{cases})")
+  // (an Auto said with a number on a style with no ExtraDims of its own: none made, as set_min_width(Auto) makes none)
+  let s = flex::Style::new()
+  let t = flex::Style::new()
+  debug_assert(!s.set_min_width_raw(flex::LEN_AUTO, 9.0), "Auto over Auto: not otherwise")
+  s.set_min_width_raw(flex::LEN_PT, 0.0) |> ignore
+  t.set_min_width(flex::Dim::Pt(0.0))
+  debug_assert(s.same_dims(t) && t.same_dims(s), "Pt(0) said either way: alike, both on the shared cold lengths")
+}
+
+///|
+test "inset_across_raw says what inset_across said of the Dim, every kind, NaN outer too" {
+  let outers = [0.0, 120.0, -0.0, 0.0 / 0.0, 30.0]
+  for d in vhz_dims() {
+    let (k, n) = match d {
+      flex::Dim::Auto => (flex::LEN_AUTO, 0.0)
+      flex::Dim::Pt(v) => (flex::LEN_PT, v)
+      flex::Dim::Pct(v) => (flex::LEN_PCT, v)
+      flex::Dim::Within(v) => (flex::LEN_WITHIN, v)
+    }
+    for o in outers {
+      let want = match d {
+        .Pt(v) => v
+        .Pct(p) => if o == o { o * p / 100.0 } else { 0.0 }
+        .Within(v) => if o == o { dmin(v, o) } else { v }
+        flex::Dim::Auto => 0.0
+      }
+      let got = inset_across_raw(k, n, o)
+      debug_assert(got.to_bits() == want.to_bits(), "\{vhz_dim_s(d)} of \{o}: \{got} want \{want}")
+    }
+  }
+}
+
+///|
+// Tree::capped_applied's most width as it was said with Dims (before), of node `at` as it stands.
+fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
+  let n = t.nodes[at]
+  let mut p = n.parent
+  while p >= 0 && t.nodes[p].slot {
+    p = t.nodes[p].parent
+  }
+  let in_column = p >= 0 && !((match t.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
+  let st = n.flex.style
+  let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
+  let said = match n.motion.max_w_said {
+    Some(Some(w)) => Some(w)
+    _ => None
+  }
+  if ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within {
+    match said {
+      Some(w) => .Within(w)
+      None => .Pct(100.0)
+    }
+  } else {
+    match said {
+      Some(w) => .Pt(w)
+      None => .Auto
+    }
+  }
+}
+
+///|
+// Tree::give_way_applied's least width as it was said with Dims (before), of node `at` as it stands (no shorter
+// words: what is said, else none).
+fn vhz_ref_give_way(t : Tree, at : Int) -> flex::Dim {
+  let n = t.nodes[at]
+  match n.motion.min_w_said {
+    Some(Some(w)) => if n.motion.min_w_within { .Within(w) } else { .Pt(w) }
+    _ => .Auto
+  }
+}
+
+///|
+test "capped_applied and give_way_applied set by kind and number what their Dims said: every case said" {
+  let mut cases = 0
+  for in_row in [false, true] {
+    for words in ["", "one line"] {
+      for said in 0..<3 {
+        for within in [false, true] {
+          for cut in [false, true] {
+            let at = ref_new(-1)
+            let w_said : Option[Double] = if said == 2 { Some(120.0) } else { None }
+            let t = Tree::new(
+              fn(root : View) {
+                root.width(Is(Some(400.0))).height(Is(Some(200.0)))
+                root.box(fn(holder : View) {
+                  holder.row(Is(in_row))
+                  holder.box(fn(v : View) {
+                    at.v = v.at
+                    if words != "" {
+                      v.words(Is(words)) |> ignore
+                    }
+                    if cut {
+                      v.cuts(Is(true)) |> ignore
+                    }
+                    if said > 0 {
+                      v.max_width(Is(w_said), within=within) |> ignore
+                      v.min_width(Is(w_said), within=within) |> ignore
+                    }
+                  })
+                })
+              },
+              time=fn() { 0.0 },
+            )
+            t.frame(400.0, 200.0, now=0.0)
+            // (told again as it stands: each as its Dims said)
+            t.capped_applied(at.v)
+            t.give_way_applied(at.v)
+            let st = t.nodes[at.v].flex.style
+            let want_max = vhz_ref_capped(t, at.v)
+            let want_min = vhz_ref_give_way(t, at.v)
+            let label = "row=\{in_row} words='\{words}' said=\{said} within=\{within} cut=\{cut}"
+            debug_assert(st.get_max_width() == want_max, "\{label}: max \{vhz_dim_s(st.get_max_width())} want \{vhz_dim_s(want_max)}")
+            if !cut {
+              debug_assert(st.get_min_width() == want_min, "\{label}: min \{vhz_dim_s(st.get_min_width())} want \{vhz_dim_s(want_min)}")
+            }
+            // (told again, nothing otherwise: nothing marked)
+            debug_assert(!st.set_max_width_raw(st.max_width_kind(), st.max_width_value()), "\{label}: the same again")
+            cases = cases + 1
+            t.dispose()
+          }
+        }
+      }
+    }
+  }
+  debug_assert(cases == 2 * 2 * 3 * 2 * 2, "every case tried (\{cases})")
+}
+
+///|
+test "dead_flex_untouched and LookImage::holds_defaults say what their tuples' == said: -0.0 alike, NaN not" {
+  debug_assert(dead_flex_untouched() && no_look_image.holds_defaults(), "untouched to begin with")
+  let box = dead_flex_cell.v
+  // (-0.0: == 0.0, as the tuple's == said)
+  box.left = -0.0
+  box.p_cbh = -0.0
+  box.p_h = -0.0
+  debug_assert(dead_flex_untouched(), "-0.0 alike")
+  box.top = 0.0 / 0.0
+  debug_assert(!dead_flex_untouched(), "NaN not")
+  box.top = 0.0
+  box.p_w = 1.0
+  debug_assert(!dead_flex_untouched(), "a number written")
+  box.p_w = 0.0
+  box.left = 0.0
+  box.p_cbh = 0.0
+  box.p_h = 0.0
+  debug_assert(dead_flex_untouched(), "put back")
+  no_look_image.image_for = (-0.0, 0.0)
+  debug_assert(no_look_image.holds_defaults(), "image_for -0.0 alike")
+  no_look_image.image_for = (0.0, 0.0 / 0.0)
+  debug_assert(!no_look_image.holds_defaults(), "image_for NaN not")
+  no_look_image.image_for = (0.0, 0.0)
+  debug_assert(dead_flex_untouched() && no_look_image.holds_defaults() && shared_defaults_intact(), "all put back")
+}

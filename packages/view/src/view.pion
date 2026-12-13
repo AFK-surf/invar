@@ -2183,7 +2183,7 @@ pub fn View::cycle_visible(self : View) -> Bool {
 fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // (those let go, or no longer reading it (the step they last read not this one: a mark that stopped), dropped)
   let gone = []
-  { let iter_1 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_1.next)() { Some((at, r)) => {
+  if !self.resident_readers.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_1.next)() { Some((at, r)) => {
     let (gen, read) = r
     if !self.alive_id(({ let lit_1 : NodeId = NodeId::{ at: at, gen: gen }; lit_1 })) || read != now {
       gone.push(at)
@@ -2208,14 +2208,14 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // is in the order, nothing else of the tree gone through. A reader not in the order itself (a slot's) found the long
   // way, as each drawn is found)
   let mut plain = true
-  { let iter_2 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_2.next)() { Some((at, _)) => {
+  if !self.resident_readers.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_2.next)() { Some((at, _)) => {
     if at >= self.order_of.length() || self.order_of[at] < 0 {
       plain = false
     }
   }, None => break } } }
   if plain {
     let len = self.order.length()
-    { let iter_3 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_3.next)() { Some((at, _)) => {
+    if !self.resident_readers.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_3.next)() { Some((at, _)) => {
       let p = self.order_of[at]
       if p >= len || self.order[p] != at {
         plain = false
@@ -2302,7 +2302,7 @@ fn Tree::resident_slow_next(self : Tree) -> Double {
   let cur = self.resident.untracked()
   let mut best = 0.0
   let mut has_best = false
-  { let iter_4 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_4.next)() { Some((at, r)) => {
+  if !self.resident_readers.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.resident_readers); while true { match (iter_4.next)() { Some((at, r)) => {
     let (gen, read) = r
     if !self.alive_id(NodeId::{ at: at, gen: gen }) || read != cur || !self.resident_visible(at) {
       continue
@@ -2355,7 +2355,7 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
   let mut gone : Option[Array[Int]] = Option::None
   let mut visible = false
-  { let iter_5 = collections::ordered_map_iter_lazy(readers); while true { match (iter_5.next)() { Some((at, r)) => {
+  if !readers.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(readers); while true { match (iter_5.next)() { Some((at, r)) => {
     let (gen, read) = r
     if !self.alive_id(({ let lit_2 : NodeId = NodeId::{ at: at, gen: gen }; lit_2 })) || (settled && read != now) {
       match gone {
@@ -3753,7 +3753,7 @@ fn Tree::bound_init(self : Tree, b : Bound) -> signals::Watch {
   })
   current_tree_room_ref.v = room_at_make
   w.on_marked(fn() {
-    let told = if b.live { transition_marked() } else { [] }
+    let told = if b.live { transition_marked() } else { empty_transition_scopes }
     if !told.is_empty() {
       b.moved = collections::arr_concat(b.moved, told)
     } else if !self.standing && !self.laying {
@@ -7438,8 +7438,8 @@ fn Tree::pivot_held_side(self : Tree, at : Int, x0 : Double, x1 : Double) -> Dou
     let (inset_l, inset_r) = self.insets_across(hi)
     let in_w = h.flex.width - inset_l - inset_r
     let cs = c.flex.style
-    let ml = inset_across(cs.get_margin_left(), in_w)
-    let mr = inset_across(cs.get_margin_right(), in_w)
+    let ml = inset_across_raw(cs.margin_left_kind(), cs.margin_left_value(), in_w)
+    let mr = inset_across_raw(cs.margin_right_kind(), cs.margin_right_value(), in_w)
     let cw = c.flex.width
     // (room to spare across past it and its margin: it is laid at a side of it, or its middle)
     if in_w - (cw + ml + mr) > 1.0 {
@@ -7465,13 +7465,17 @@ fn Tree::pivot_held_side(self : Tree, at : Int, x0 : Double, x1 : Double) -> Dou
 }
 
 ///|
-/// How wide a padding or border across said `d` is, of a box whose holder is `outer` wide (a share of that, as CSS's).
-fn inset_across(d : flex::Dim, outer : Double) -> Double {
-  match d {
-    .Pt(v) => v
-    .Pct(p) => if outer == outer { outer * p / 100.0 } else { 0.0 }
-    .Within(v) => if outer == outer { dmin(v, outer) } else { v }
-    flex::Dim::Auto => 0.0
+/// How wide a padding or border across said of kind `kind` (flex::LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN) and number
+/// `num` is, of a box whose holder is `outer` wide (a share of that, as CSS's): as a Style keeps it, nothing boxed.
+fn inset_across_raw(kind : Int, num : Double, outer : Double) -> Double {
+  if kind == flex::LEN_PT {
+    num
+  } else if kind == flex::LEN_PCT {
+    if outer == outer { outer * num / 100.0 } else { 0.0 }
+  } else if kind == flex::LEN_WITHIN {
+    if outer == outer { dmin(num, outer) } else { num }
+  } else {
+    0.0
   }
 }
 
@@ -7483,7 +7487,7 @@ fn Tree::insets_across(self : Tree, at : Int) -> (Double, Double) {
   let st = n.flex.style
   let hh = self.box_holder(at)
   let outer = if hh >= 0 { self.nodes[hh].flex.width } else { n.flex.width }
-  (inset_across(st.get_padding_left(), outer) + inset_across(st.get_border_left(), outer), inset_across(st.get_padding_right(), outer) + inset_across(st.get_border_right(), outer))
+  (inset_across_raw(st.padding_left_kind(), st.padding_left_value(), outer) + inset_across_raw(st.border_left_kind(), st.border_left_value(), outer), inset_across_raw(st.padding_right_kind(), st.padding_right_value(), outer) + inset_across_raw(st.border_right_kind(), st.border_right_value(), outer))
 }
 
 ///|
@@ -7522,8 +7526,8 @@ fn Tree::drawn_room_of(self : Tree, at : Int) -> (Double, Double) {
     guard k >= 0 else { return (l, r) }
     let c = self.nodes[k]
     let cs = c.flex.style
-    let ml = inset_across(cs.get_margin_left(), r - l)
-    let mr = inset_across(cs.get_margin_right(), r - l)
+    let ml = inset_across_raw(cs.margin_left_kind(), cs.margin_left_value(), r - l)
+    let mr = inset_across_raw(cs.margin_right_kind(), cs.margin_right_value(), r - l)
     guard c.flex.width + ml + mr >= r - l - 1.0 else { return (l, r) }
     x = x + c.flex.left + off_x(c)
     cw = c.flex.width
@@ -7547,8 +7551,8 @@ fn Tree::laid_side(self : Tree, p : Int, c : Int) -> Int {
   let cs = cn.flex.style
   let (il, ir) = self.insets_across(p)
   let (l, r) = (il, pn.flex.width - ir)
-  let ml = inset_across(cs.get_margin_left(), r - l)
-  let mr = inset_across(cs.get_margin_right(), r - l)
+  let ml = inset_across_raw(cs.margin_left_kind(), cs.margin_left_value(), r - l)
+  let mr = inset_across_raw(cs.margin_right_kind(), cs.margin_right_value(), r - l)
   let before = cn.flex.left - l - ml
   let after = r - mr - (cn.flex.left + cn.flex.width)
   let by_room = fn() {
@@ -7562,11 +7566,11 @@ fn Tree::laid_side(self : Tree, p : Int, c : Int) -> Int {
       2
     }
   }
-  let auto_l = cs.get_margin_left() is flex::Dim::Auto
-  let auto_r = cs.get_margin_right() is flex::Dim::Auto
+  let auto_l = cs.margin_left_kind() == flex::LEN_AUTO
+  let auto_r = cs.margin_right_kind() == flex::LEN_AUTO
   if cs.position is .Absolute {
-    let held_l = !(cs.get_inset_left() is flex::Dim::Auto)
-    let held_r = !(cs.get_inset_right() is flex::Dim::Auto)
+    let held_l = cs.inset_left_kind() != flex::LEN_AUTO
+    let held_r = cs.inset_right_kind() != flex::LEN_AUTO
     if held_r && !held_l {
       3
     } else if held_l && !held_r {
@@ -17759,7 +17763,7 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
   // counted, before it takes them): none of that drawn, where it stood as the change came kept)
   guard !self.in_change() else { return }
   let mut under_pointer = false
-  { let iter_6 = collections::ordered_map_iter_lazy(self.lists_scrolled); while true { match (iter_6.next)() { Some((at, _)) => {
+  if !self.lists_scrolled.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(self.lists_scrolled); while true { match (iter_6.next)() { Some((at, _)) => {
     let n = self.nodes[at]
     guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { continue }
     let h = self.nodes[n.scroll_held]
@@ -18105,23 +18109,22 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
   let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
-  let said = match n.motion.max_w_said {
-    Some(Some(w)) => Some(w)
-    _ => None
-  }
-  let max : flex::Dim = if ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within {
-    match said {
-      Some(w) => .Within(w)
-      None => .Pct(100.0)
+  // (its kind and number, as a Style keeps them: nothing boxed; what is said of it, else none)
+  let within = ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within
+  let mut max_k = flex::LEN_AUTO
+  let mut max_v = 0.0
+  match n.motion.max_w_said {
+    Some(Some(w)) => {
+      max_k = if within { flex::LEN_WITHIN } else { flex::LEN_PT }
+      max_v = w
     }
-  } else {
-    match said {
-      Some(w) => .Pt(w)
-      None => .Auto
+    _ =>
+    if within {
+      max_k = flex::LEN_PCT
+      max_v = 100.0
     }
   }
-  if st.get_max_width() != max {
-    st.set_max_width(max)
+  if st.set_max_width_raw(max_k, max_v) {
     self.layout_marked_at(at)
   }
   self.soft_min_applied(at)
@@ -18168,22 +18171,25 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
       self.layout_marked_at(at)
     }
   }
-  let min : flex::Dim = match n.motion.min_w_said {
-    Some(Some(w)) => if n.motion.min_w_within { .Within(w) } else { .Pt(w) }
-    Some(Option::None) => .Auto
-    // (along a row alone, as an old view's least of one-line words is: in a column, cut to the column's width)
+  // (its kind and number, as a Style keeps them: nothing boxed)
+  let mut min_k = flex::LEN_AUTO
+  let mut min_v = 0.0
+  match n.motion.min_w_said {
+    Some(Some(w)) => {
+      min_k = if n.motion.min_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
+      min_v = w
+    }
+    Some(Option::None) => ()
     // (along a row alone, as an old view's least of one-line words is: in a column, cut to the column's width)
     Option::None =>
     if shorter && along {
-      .Pt(self.with_measuring_words(at, fn() {
+      min_k = flex::LEN_PT
+      min_v = self.with_measuring_words(at, fn() {
         (self.by_host.measure)(n.motion.shorter[n.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0
-      }))
-    } else {
-      .Auto
+      })
     }
   }
-  if st.get_min_width() != min {
-    st.set_min_width(min)
+  if st.set_min_width_raw(min_k, min_v) {
     self.layout_marked_at(at)
   }
   self.soft_min_applied(at)
@@ -18338,33 +18344,51 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
     if c.input.bit(input_cut) || is_shorter || c_synced {
       synced = true
       let shrink = if c_synced { cs.shrink } else { 1.0 }
-      let min_w : flex::Dim = if c_synced {
-        cs.get_min_width()
+      // (each a kind and a number, as a Style keeps them: nothing boxed)
+      let mut min_k = flex::LEN_AUTO
+      let mut min_v = 0.0
+      if c_synced {
+        min_k = cs.min_width_kind()
+        min_v = cs.min_width_value()
       } else if c.input.bit(input_cut) {
         match c.motion.min_w_said {
-          Some(Some(w)) => if c.motion.min_w_within { .Within(w) } else { .Pt(w) }
-          _ => .Auto
+          Some(Some(w)) => {
+            min_k = if c.motion.min_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
+            min_v = w
+          }
+          _ => ()
         }
       } else {
         match c.motion.min_w_said {
-          Some(Some(w)) => if c.motion.min_w_within { .Within(w) } else { .Pt(w) }
-          _ =>
-          .Pt(self.with_measuring_words(ci, fn() {
-            (self.by_host.measure)(
-              c.motion.shorter[c.motion.shorter.length() - 1],
-              c.look.words_look,
-              -1.0,
-              signals::untracked(fn() { self.words_scale_at(ci) }),
-            ).0
-          }))
+          Some(Some(w)) => {
+            min_k = if c.motion.min_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
+            min_v = w
+          }
+          _ => {
+            min_k = flex::LEN_PT
+            min_v = self.with_measuring_words(ci, fn() {
+              (self.by_host.measure)(
+                c.motion.shorter[c.motion.shorter.length() - 1],
+                c.look.words_look,
+                -1.0,
+                signals::untracked(fn() { self.words_scale_at(ci) }),
+              ).0
+            })
+          }
         }
       }
-      let max_w : flex::Dim = if c_synced {
-        cs.get_max_width()
+      let mut max_k = flex::LEN_AUTO
+      let mut max_v = 0.0
+      if c_synced {
+        max_k = cs.max_width_kind()
+        max_v = cs.max_width_value()
       } else {
         match c.motion.max_w_said {
-          Some(Some(w)) => if c.motion.max_w_within { .Within(w) } else { .Pt(w) }
-          _ => .Auto
+          Some(Some(w)) => {
+            max_k = if c.motion.max_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
+            max_v = w
+          }
+          _ => ()
         }
       }
       let cut_least = if c_synced {
@@ -18379,12 +18403,10 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         xs.shrink = shrink
         changed = true
       }
-      if xs.get_min_width() != min_w {
-        xs.set_min_width(min_w)
+      if xs.set_min_width_raw(min_k, min_v) {
         changed = true
       }
-      if xs.get_max_width() != max_w {
-        xs.set_max_width(max_w)
+      if xs.set_max_width_raw(max_k, max_v) {
         changed = true
       }
       let was_cl = xs.cut_least()
@@ -23181,12 +23203,15 @@ fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Unit {
   if p.0 < 0.0 {
     self.withins_owed = false
   }
-  let bs = self.besides_at.copy()
-  for at in bs {
-    if at >= 0 && at < self.nodes.length() {
-      match self.nodes[at].input.beside {
-        Some(b) if b.at_pointer && self.nodes[at].live => self.place_marked_at(at)
-        _ => ()
+  // (none beside a point: nothing copied)
+  if !self.besides_at.is_empty() {
+    let bs = self.besides_at.copy()
+    for at in bs {
+      if at >= 0 && at < self.nodes.length() {
+        match self.nodes[at].input.beside {
+          Some(b) if b.at_pointer && self.nodes[at].live => self.place_marked_at(at)
+          _ => ()
+        }
       }
     }
   }
@@ -23498,7 +23523,15 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
     let n = self.nodes[top_v]
     let (x, _, sc) = self.placed(top_v)
     // (along its end: its right, its left where it runs right to left, as its bar is drawn there)
-    let rtl = signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl() })
+    let rtl = if signals::untracked_depth() > 0 {
+      // (untracked by the raw subscriber where tracking is off already, as every pointer move is: nothing made for it)
+      let was_sub = signals::push_untracked()
+      let r = View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl()
+      signals::pop_untracked(was_sub)
+      r
+    } else {
+      signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl() })
+    }
     if rtl {
       px >= x && px < x + n.input.bar_near
     } else {
@@ -23508,25 +23541,28 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
   } else {
     false
   }
-  let is_descendant = fn(child : Int, ancestor : Int) -> Bool {
-    let mut p = self.nodes[child].parent
-    while p >= 0 {
-      if p == ancestor {
-        return true
-      }
-      p = self.nodes[p].parent
-    }
-    false
-  }
   if near_h && near_v {
     Some(if top_h_ord > top_v_ord { top_h } else { top_v })
   } else if near_h && top_h_ord > top_v_ord {
     Some(top_h)
-  } else if near_v && (top_h < 0 || top_v_ord > top_h_ord || is_descendant(top_h, top_v)) {
+  } else if near_v && (top_h < 0 || top_v_ord > top_h_ord || self.is_descendant_of(top_h, top_v)) {
     Some(top_v)
   } else {
     Option::None
   }
+}
+
+///|
+/// Whether node `ancestor` holds node `child`, anywhere up from it.
+fn Tree::is_descendant_of(self : Tree, child : Int, ancestor : Int) -> Bool {
+  let mut p = self.nodes[child].parent
+  while p >= 0 {
+    if p == ancestor {
+      return true
+    }
+    p = self.nodes[p].parent
+  }
+  false
 }
 
 ///|
@@ -23537,6 +23573,9 @@ fn Tree::bars_near_told(self : Tree) -> Bool {
   self.bars_due = false
   guard self.bar_cols.length() > 0 else { return false }
   let at = self.bar_near_at()
+  // (first only looked at, nothing changed: each live and reading as it is now, as the pointer's moves mostly leave
+  // them, the pass would keep them all as they are and tell none, so none is made)
+  guard self.bars_near_any_told(at) else { return false }
   let was = self.bar_cols.copy()
   self.bar_cols.clear()
   let keep : Array[(Int, Int)] = []
@@ -23580,6 +23619,31 @@ fn Tree::bars_near_told(self : Tree) -> Bool {
   }
   self.bar_cols.extend(keep)
   changed
+}
+
+///|
+/// Whether Tree::bars_near_told would tell or drop any of the columns that follow the bar the pointer is along (`at`
+/// now): one let go, or reading otherwise. Nothing told nor changed in finding out.
+fn Tree::bars_near_any_told(self : Tree, at : Option[Int]) -> Bool {
+  for e in self.bar_cols {
+    let (i, gen) = e
+    if i < 0 || i >= self.nodes.length() {
+      return true
+    }
+    let n = self.nodes[i]
+    match n.input.bar_near_cell {
+      Some(cell) if n.live && n.gen == gen => {
+        if self.pointer_bar_still(i, gen) {
+          continue
+        }
+        if cell.untracked() != (at == Some(i)) {
+          return true
+        }
+      }
+      _ => return true
+    }
+  }
+  false
 }
 
 ///|
@@ -24054,7 +24118,7 @@ fn Tree::sights_now(self : Tree) -> Unit {
   self.sight_owed_at = -1.0
   self.sights_telling = true
   self.event(at, fn() {
-    { let iter_7 = collections::ordered_map_iter_lazy(self.sight_tellers); while true { match (iter_7.next)() { Some((_, t)) => {
+    if !self.sight_tellers.is_empty() { let iter_7 = collections::ordered_map_iter_lazy(self.sight_tellers); while true { match (iter_7.next)() { Some((_, t)) => {
       t()
     }, None => break } } }
   })

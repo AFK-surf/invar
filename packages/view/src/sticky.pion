@@ -87,7 +87,7 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
     if o >= 0 {
       let end = self.order_end[o]
       let n = self.order_of.length()
-      { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
+      if !self.stickies.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
         if at < n {
           let i = self.order_of[at]
           if i >= o && i < end && self.nodes[at].live && self.nodes[at].gen == e.0 {
@@ -95,7 +95,7 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
           }
         }
       }, None => break } } }
-      { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
+      if !self.section_stickies.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
         if at < n {
           let i = self.order_of[at]
           if i >= o && i < end && self.nodes[at].live && self.nodes[at].gen == g && self.section_sticky_dy(at) != 0.0 {
@@ -106,13 +106,13 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
       return false
     }
   }
-  { let iter_3 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_3.next)() { Some((at, e)) => {
+  if !self.stickies.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_3.next)() { Some((at, e)) => {
     let sid : NodeId = NodeId::{ at: at, gen: e.0 }
     if sid == id || self.holds_in_order(id, sid) {
       return true
     }
   }, None => break } } }
-  { let iter_4 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_4.next)() { Some((at, g)) => {
+  if !self.section_stickies.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_4.next)() { Some((at, g)) => {
     let sid : NodeId = NodeId::{ at: at, gen: g }
     if (sid == id || self.holds_in_order(id, sid)) && self.section_sticky_dy(at) != 0.0 {
       return true
@@ -161,12 +161,12 @@ pub fn Tree::sticks_drawn(self : Tree) -> Bool {
     return !self.stickies.is_empty() || !self.section_lists.is_empty()
   }
   let n = self.order_of.length()
-  { let iter_5 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_5.next)() { Some((at, e)) => {
+  if !self.stickies.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_5.next)() { Some((at, e)) => {
     if at < n && self.order_of[at] >= 0 && self.nodes[at].live && self.nodes[at].gen == e.0 {
       return true
     }
   }, None => break } } }
-  { let iter_6 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_6.next)() { Some((at, g)) => {
+  if !self.section_stickies.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_6.next)() { Some((at, g)) => {
     if at < n && self.order_of[at] >= 0 && self.nodes[at].live && self.nodes[at].gen == g && self.section_sticky_dy(at) != 0.0 {
       return true
     }

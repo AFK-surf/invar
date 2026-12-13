@@ -673,7 +673,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   let sticks_any = !self.stickies.is_empty() || !self.section_stickies.is_empty()
   if sticks_any || !self.said_sticky_dy.is_empty() {
     let cur_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
-    { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
+    if !self.stickies.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
       if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == e.0 {
         let (_, py, _, _) = self.projected(at)
         let mut sh = self.nodes[at].parent
@@ -687,7 +687,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
         cur_dy.set(at, py - hy)
       }
     }, None => break } } }
-    { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
+    if !self.section_stickies.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
       if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == g {
         let dy = self.section_sticky_dy(at)
         if dy != 0.0 || collections::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
@@ -696,20 +696,20 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       }
     }, None => break } } }
     if !whole {
-      { let iter_3 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_3.next)() { Some((at, dy)) => {
+      if !cur_dy.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_3.next)() { Some((at, dy)) => {
         let prev = collections::ordered_map_get_mapkey(self.said_sticky_dy, at)
         if prev != Some(dy) {
           self.said_marked(at, words=false)
         }
       }, None => break } } }
-      { let iter_4 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (iter_4.next)() { Some((at, _)) => {
+      if !self.said_sticky_dy.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (iter_4.next)() { Some((at, _)) => {
         if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].live {
           self.said_marked(at, words=false)
         }
       }, None => break } } }
     }
     self.said_sticky_dy.clear()
-    { let iter_5 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_5.next)() { Some((at, dy)) => {
+    if !cur_dy.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_5.next)() { Some((at, dy)) => {
       self.said_sticky_dy.set(at, dy)
     }, None => break } } }
   }
@@ -820,7 +820,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     Option::None
   }
   let again_now = self.said_again.to_array() |> collections::ordered_map_from_array
-  { let iter_6 = collections::ordered_map_iter_lazy(again_now); while true { match (iter_6.next)() { Some((at, gen)) => {
+  if !again_now.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(again_now); while true { match (iter_6.next)() { Some((at, gen)) => {
     if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
@@ -832,7 +832,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     entry(at, parent_of(at), x, y, s, true, true)
   }, None => break } } }
   let helds_now = self.said_helds.to_array() |> collections::ordered_map_from_array
-  { let iter_7 = collections::ordered_map_iter_lazy(helds_now); while true { match (iter_7.next)() { Some((at, gen)) => {
+  if !helds_now.is_empty() { let iter_7 = collections::ordered_map_iter_lazy(helds_now); while true { match (iter_7.next)() { Some((at, gen)) => {
     if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
