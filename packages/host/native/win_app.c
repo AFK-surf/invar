@@ -299,6 +299,8 @@ typedef struct WinSlot {
   int receipt_occluded;
   // the system's own hover tip over it (@hostapi.system_tip: win_system_tip.h)
   MBWinTip tip;
+  // what its frames asked for glyphs the atlas refused (mb_text_window)
+  mb_text_refusals refusals;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 typedef char mb_win_key_fits_wid[(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS)) ? 1 : -1];
@@ -917,6 +919,7 @@ static void draw_frame(void) {
   if (ws->scale <= 0.0) ws->scale = 1.0;
   ws->frame_w = pw / ws->scale;
   ws->frame_h = ph / ws->scale;
+  mb_text_window(&ws->refusals);
   mb_text_set_scale(ws->scale * ws->window_content_zoom);
   double t_set_begin = (sizing && win_active == sizing_win && ws->resized_in_loop) ? mb_now_ms() : 0.0;
   mb_render_set_size(pw, ph, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
@@ -934,6 +937,8 @@ static void draw_frame(void) {
   frame_depth++;
   mb_cb.frame(win_active, ws->frame_w, ws->frame_h, ws->scale, begins);
   if (--frame_depth == 0 && presented_deferred) presented_post();
+  // (its frame over: what begins a frame outside a window (offscreen, a film) keeps the text's own)
+  mb_text_window(NULL);
   building_for = prev_building;
   after_first_frame();
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&

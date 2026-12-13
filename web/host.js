@@ -57,6 +57,8 @@
   let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
+  // the contexts a glyph was put in since their errors were last read (H.glyphPut: read as the frame ends, glyphsOwed)
+  const glyphOwed = new Set();
   let extParallel = null, pvs = null, progsAll = false;
   let pendingFlat = null, pendingRect = null, pendingPostProgs = new Array(POST_MODES + 1).fill(null), pendingAd = null, pendingAdPeak = null;
   // (the programs linking in the background, pendingProgs/pendingPostProgs, adopted as a frame first asks for one;
@@ -123,6 +125,7 @@
     }
     resize();
     inFrame = true;
+    frameBegins();
     const t = shotAt >= 0 ? clock : performance.now();
     // (what it waits for said again by the frame, if it still does: H.wakeAfter, from its time)
     wakes0.at = -1;
@@ -132,6 +135,7 @@
     cb.frame(cssW, Math.max(1, cssH - keyboardOver()), dpr, t);
     buildingFor = -1;
     inFrame = false;
+    glyphsOwed();
     if (stopped) return;
     frames++;
     if (shotAt === -2) {
@@ -7179,7 +7183,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     const prevAlign = gl.getParameter(gl.PACK_ALIGNMENT);
     try {
-      while (gl.getError() !== gl.NO_ERROR) {}
+      glDrainError(gl);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
       if (gl.getError() !== gl.NO_ERROR) return 0;
       gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
@@ -7334,7 +7338,7 @@ void main() {
       let hitF16Oom = false;
       let tex = null, fb = null;
       if (useF16) {
-        while (gl.getError() !== gl.NO_ERROR) {}
+        glDrainError(gl);
         tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, physW, physH);
@@ -10213,6 +10217,8 @@ void main() {
   }
   function glDrainError(g) {
     if (!g || typeof g.getError !== 'function') return;
+    // (what a glyph's put owes read first: its out of memory not drained away unseen, glyphsOwed)
+    if (glyphOwed.has(g)) glyphOwedRead(g);
     const noErr = typeof g.NO_ERROR === 'number' ? g.NO_ERROR : 0;
     for (let i = 0; i < 8; i++) {
       const e = g.getError();
@@ -12080,38 +12086,108 @@ void main() {
   // the glyph drawn last put in the atlas, its top left at x, y (y: its page, ATLAS down for each, and where on it)
   // (the atlas is the run's, one for every window: put in each open window's texture of it, and how far each page is
   // filled kept, for a window opened later to copy that much of the page's: slotAtlas)
+  // (false where it did not reach `tex`: its context lost, no texture, or the upload threw; GL's out of memory is read
+  // after, glyphsOwed)
   const putGlyph = (g, tex, x, y, src) => {
+    if (!tex || g.isContextLost() === true) return false;
     const page = Math.floor(y / ATLAS);
     g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, held.pw, held.ph, 1, g.RGBA, g.UNSIGNED_BYTE,
-      src);
+    let ok = true;
+    try {
+      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, held.pw, held.ph, 1, g.RGBA, g.UNSIGNED_BYTE,
+        src);
+    } catch (e) {
+      ok = false;
+    }
     // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
     // each times its four's last, and every icon after the first glyph drawn came out torn)
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    if (ok) glyphOwed.add(g);
+    return ok;
   };
+  // Whether GL said it ran out of memory (or lost the context) since `g`'s errors were last read: each flag it holds
+  // read off (getError waits on the GPU: asked once a frame for a glyph's put, glyphsOwed, at once for a cover's).
+  // Another error (an operation of something else refused) says nothing of the atlas.
+  const glOom = (g) => {
+    if (g.isContextLost() === true) return true;
+    let oom = false;
+    for (let i = 0; i < 8; i++) {
+      const e = g.getError();
+      if (typeof e !== 'number' || e === g.NO_ERROR) break;
+      if (e === g.OUT_OF_MEMORY || e === g.CONTEXT_LOST_WEBGL) oom = true;
+    }
+    return oom;
+  };
+  // A glyph's put that did not reach every window's texture of the atlas (a context lost, no texture, it threw, or GL
+  // ran out of memory): what the app placed there holds nothing in one at least. The generation moves on, so every
+  // glyph is drawn and put again in every window, this one with them, and a frame is asked for to do it. Asked once
+  // however many are refused in a frame, and not again while no frame of that window has gone by with none refused:
+  // where the frame drawn to put them back is refused too, it asks nothing more (apple_text.m, linux_text.c
+  // put_refused). Kept for each window (frameBegins: the one whose frame is drawn).
+  const refusals = [];
+  const putRefused = () => {
+    generation++;
+    generationRead = false;
+    const r = refusals[winActive] || (refusals[winActive] = { inFrame: 0, asked: false });
+    r.inFrame++;
+    if (r.asked) return;
+    r.asked = true;
+    H.requestFrame();
+  };
+  // A frame of the window in place begins (tick, tickSlot): one of its before it with none refused ends what was asked.
+  const frameBegins = () => {
+    const r = refusals[winActive];
+    if (!r) return;
+    if (!r.inFrame) r.asked = false;
+    r.inFrame = 0;
+  };
+  // What a glyph's put in `g` owes read: refused where GL ran out of memory since.
+  function glyphOwedRead(g) {
+    glyphOwed.delete(g);
+    if (glOom(g)) putRefused();
+  }
+  // As a frame ends (tick, tickSlot), or at once for a put outside one: every context a glyph was put in since asked
+  // once whether GL ran out of memory, not once a glyph (a page of Han puts hundreds in its first frame).
+  const glyphsOwed = () => {
+    for (const g of [...glyphOwed]) glyphOwedRead(g);
+  };
+  // (false where it is known now not to be in every window's texture: refused, putRefused; GL's out of memory in a
+  // frame is known as it ends, refused then)
   H.glyphPut = (key, x, y) => {
-    if (!held || held.key !== key) return;
+    if (!held || held.key !== key) return false;
     const page = Math.floor(y / ATLAS);
     if (page < 0 || page >= atlasPagesN || x + held.pw > ATLAS || y - page * ATLAS + held.ph > ATLAS) {
       held = null;
-      return;
+      return false;
     }
     let popSrc = held.img;
     const getPopSrc = () => (popSrc || (popSrc = rctx.getImageData(0, 0, held.pw, held.ph)));
-    putGlyph(gl, atlasTex, x, y, winActive === 0 ? (held.img || rc) : getPopSrc());
+    // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
+    let ok = putGlyph(gl, atlasTex, x, y, winActive === 0 ? (held.img || rc) : getPopSrc());
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
         if (i !== winActive && s && !s.closed && s.gl) {
-          putGlyph(s.gl, s.atlasTex, x, y, i === 0 ? (held.img || rc) : getPopSrc());
+          if (!putGlyph(s.gl, s.atlasTex, x, y, i === 0 ? (held.img || rc) : getPopSrc())) ok = false;
         }
       }
     }
-    const used = atlasUsed[page];
-    used[0] = Math.min(ATLAS, Math.max(used[0], x + held.pw));
-    used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + held.ph));
+    const pw = held.pw, ph = held.ph;
     held = null;
+    if (!ok) {
+      putRefused();
+      return false;
+    }
+    const used = atlasUsed[page];
+    used[0] = Math.min(ATLAS, Math.max(used[0], x + pw));
+    used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + ph));
+    if (!inFrame) {
+      const gen = generation;
+      glyphsOwed();
+      return generation === gen;
+    }
+    return true;
   };
 
   // The picture of the glyph drawn last (H.glyph), as H.glyphPut would put it, into `out` as RGBA premultiplied (a
@@ -12140,7 +12216,10 @@ void main() {
 
   // Cover made by MoonBit (a halo: `w` by `h`, a byte a pixel) put in the atlas at x, y (y: its page, ATLAS down for
   // each, and where on it), as a glyph's mask is (each pixel's colour its cover), in every open window's texture of it.
-  // False, nothing put, where it is outside the pages the atlas has or `px` is short.
+  // False, nothing put, where it is outside the pages the atlas has or `px` is short; false too where it did not reach
+  // every window's texture (a context lost, no texture, the upload threw, GL ran out of memory: asked of each at once,
+  // the answer wanted now), the app asking again as where there was no room (halo.pion), as apple_text.m and
+  // linux_text.c refuse one their queue had no memory for.
   let atlasPutBuf = null;
   let atlasPutU8 = null;
   let atlasPutU32 = null;
@@ -12165,16 +12244,26 @@ void main() {
     }
     const rgba = atlasPutU8.subarray(0, n * 4);
     const put = (g, tex) => {
+      if (!tex || g.isContextLost() === true) return false;
       g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
-      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, rgba);
+      try {
+        g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, rgba);
+      } catch (e) {
+        return false;
+      }
+      // (what a glyph's put in it owed is read with it: an out of memory refuses both, glyphOwedRead)
+      const oom = glOom(g);
+      if (glyphOwed.delete(g) && oom) putRefused();
+      return !oom;
     };
-    put(gl, atlasTex);
+    let ok = put(gl, atlasTex);
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
-        if (i !== winActive && s && !s.closed && s.gl) put(s.gl, s.atlasTex);
+        if (i !== winActive && s && !s.closed && s.gl && !put(s.gl, s.atlasTex)) ok = false;
       }
     }
+    if (!ok) return false;
     const used = atlasUsed[page];
     used[0] = Math.min(ATLAS, Math.max(used[0], x + w));
     used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + h));
@@ -12211,7 +12300,7 @@ void main() {
     for (const [g, s] of atlasContexts()) {
       if (!g || g.isContextLost()) continue;
       const old = s ? s.atlasTex : atlasTex;
-      while (g.getError() !== g.NO_ERROR) { /* what was owed before */ }
+      glDrainError(g);  // (what was owed before)
       const t = atlasMake(g, n);
       if (!t || g.getError() !== g.NO_ERROR) {
         if (t) g.deleteTexture(t);
@@ -14245,6 +14334,7 @@ void main() {
     inWin(s.wid, () => {
       resize();
       inFrame = true;
+      frameBegins();
       const t = performance.now();
       s.wake.at = -1;
       buildingFor = t;
@@ -14254,6 +14344,7 @@ void main() {
         buildingFor = -1;
         inFrame = false;
       }
+      glyphsOwed();
     });
   }
 

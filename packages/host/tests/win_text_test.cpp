@@ -20,6 +20,8 @@
 //    every scale and size on the 4x fine gray path, no step at 15 px/em, small CJK aligned; each change moves the atlas
 //    generation on, tells the renderer and draws the glyph the new way at once. The grow path timed against the old
 //    float-buffer one.
+// 10. A put the atlas refuses (no atlas or device) says so: mb_host_atlas_put 0; mb_host_glyph_put moves the generation
+//    on and asks one frame, none more while each frame refuses, each window its own (mb_text_window).
 // The threads ahead are not started (MB_WIN_AHEAD_NO_THREADS): the queues are read and drained here.
 #define MB_WIN_AHEAD_NO_THREADS 1
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -45,17 +47,21 @@ moonbit_string_t moonbit_make_string_raw(int32_t len) {
   return (moonbit_string_t)(p + 2);
 }
 int mb_atlas_size = 4096;
-// (what was uploaded last, as win_render.cpp's queue would take it: RGBA)
-static int up_n, up_x, up_y, up_w, up_h;
+// (what was uploaded last, as win_render.cpp's queue would take it: RGBA; refused while up_refuse is set, as it is
+// with no atlas or device)
+static int up_n, up_x, up_y, up_w, up_h, up_refuse;
 static uint8_t up_px[4 * 64];
-void mb_atlas_upload(int x, int y, int w, int h, const void *px) {
+int mb_atlas_upload(int x, int y, int w, int h, const void *px) {
+  if (up_refuse) return 0;
   up_n++;
   up_x = x, up_y = y, up_w = w, up_h = h;
   if ((size_t)w * h * 4 <= sizeof up_px) memcpy(up_px, px, (size_t)w * h * 4);
+  return 1;
 }
 int mb_atlas_fits(int x, int y, int w, int h) { return w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= 4096 && y + h <= 4096; }
 int mb_render_snapshot(const wchar_t *) { return 0; }
-void mb_host_request_frame(void) {}
+static int request_frame_n;
+void mb_host_request_frame(void) { request_frame_n++; }
 int mb_app_call(void (*fn)(void *), void *arg) { if (fn) fn(arg); return 1; }
 static int render_tuning_calls, render_tuning_last = -1;
 void mb_render_set_win_text_tuning(int on) {
@@ -2469,7 +2475,63 @@ static void test_atlas_put_a8(void) {
   CHECK(mb_host_atlas_put(4093, 0, 6, 4, px) == 0);
   CHECK(mb_host_atlas_put(0, 0, 6, 5, px) == 0);
   CHECK(up_n == 0);
+  // (the atlas refusing it, no atlas or device: none said put, #990)
+  up_refuse = 1;
+  CHECK(mb_host_atlas_put(5, 7, 6, 4, px) == 0);
+  up_refuse = 0;
+  CHECK(up_n == 0);
   free(mem);
+}
+
+// A glyph the atlas refused (no atlas or device): the generation moves on, so every glyph is put again, and a frame is
+// asked for: once however many in a frame, none more while each frame refuses, again after one with none refused; each
+// window its own (mb_text_window). As apple_text.m and linux_text.c (#990).
+static void put_glyph(int refuse, int x) {
+  // (a glyph held as mb_host_glyph holds one, 2 × 2 RGBA)
+  free(held_px);
+  held_key = 7;
+  held_w = held_h = 2;
+  held_px = (uint8_t *)calloc(16, 1);
+  up_refuse = refuse;
+  mb_host_glyph_put(7, x, 0);
+  up_refuse = 0;
+  CHECK(held_px == NULL && held_key == -1);
+}
+static void test_glyph_put_refused(void) {
+  mb_text_refusals one = {0, 0}, two = {0, 0};
+  mb_text_window(&one);
+  mb_text_set_scale(1.0);
+  int gen = mb_atlas_gen_now();
+  int asked = request_frame_n;
+  put_glyph(0, 0);
+  CHECK(mb_atlas_gen_now() == gen);
+  CHECK(request_frame_n == asked);
+  // refused: the generation moved on, one frame asked for however many are refused in the frame
+  put_glyph(1, 20);
+  CHECK(mb_atlas_gen_now() > gen);
+  CHECK(request_frame_n == asked + 1);
+  put_glyph(1, 40);
+  CHECK(request_frame_n == asked + 1);
+  // the frame drawn for them refused too: nothing more asked
+  mb_text_set_scale(1.0);
+  gen = mb_atlas_gen_now();
+  put_glyph(1, 0);
+  CHECK(mb_atlas_gen_now() > gen);
+  CHECK(request_frame_n == asked + 1);
+  // another window's first refusal is asked for, though this one's waits
+  mb_text_window(&two);
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
+  CHECK(request_frame_n == asked + 2);
+  // a frame of the first with none refused, then one refused: asked again
+  mb_text_window(&one);
+  mb_text_set_scale(1.0);
+  put_glyph(0, 0);
+  mb_text_set_scale(1.0);
+  put_glyph(1, 0);
+  CHECK(request_frame_n == asked + 3);
+  mb_text_window(NULL);
+  printf("win_text: glyph put refused ok\n");
 }
 
 int main(void) {
@@ -2493,6 +2555,7 @@ int main(void) {
   test_100pct_unhinted_grayscale_and_baseline_alignment();
   test_win_text_tuning();
   test_atlas_put_a8();
+  test_glyph_put_refused();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;

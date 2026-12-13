@@ -175,7 +175,9 @@ void mb_host_wake_window_after(int wid, double ms);
 // Renderer core bridge shared with win_views/win_image/win_stream/win_text (renderer-only API lives in win_render.h).
 // renders the last presented frame again into a texture and writes a PNG
 int mb_render_snapshot(const wchar_t *path);
-void mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
+// x, y, w × h (RGBA) put in the atlas (queued for the next draw, or put in at once where the queue has no memory): 1;
+// 0, nothing put, where there is no atlas or device (made anew, or not yet), no pixels, or it lies outside the pages
+int mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
 // text tuning on (1) or off (0): polarity-aware text gamma at every scale, kind 7 too (win_text.cpp
 // mb_host_set_win_text_tuning); the next frame drawn whole
 void mb_render_set_win_text_tuning(int on);
@@ -380,8 +382,17 @@ void mb_stream_route_acks(int (*ack)(double route, double ts));
 void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
 
 // text (win_text.cpp)
-// rasterize at this many pixels per point; a change starts a new atlas
+// rasterize at this many pixels per point; a change starts a new atlas; a frame of the window named begins
 void mb_text_set_scale(double scale);
+// A window's frames as glyphs the atlas refused ask a frame for them (put_refused): each window keeps its own, so one
+// refused on frame after frame asks once, while another's frames go by with none refused, and one's first refusal is
+// asked for though another's is waiting. Named by the host as a window's frame begins, before mb_text_set_scale (and
+// NULL after it, where the window may go); what names none (offscreen, a film) has the text's own (as linux.h's).
+typedef struct {
+  int in_frame;  // glyphs refused in the frame being drawn
+  int asked;     // a frame asked for them, and none drawn since with nothing refused
+} mb_text_refusals;
+void mb_text_window(mb_text_refusals *r);
 // flush deferred foreground subpixel prewarm and exit active-paint mode at frame end
 void mb_text_flush_ahead(void);
 // side-effect-free read of the current atlas generation (does not sweep glyph keys)

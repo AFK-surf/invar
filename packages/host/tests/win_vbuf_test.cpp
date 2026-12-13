@@ -2841,11 +2841,26 @@ static void test_atlas_flush_and_gpu_time(void) {
   CHECK(atlas_texel(0, 41, Y + 1, t) && t[0] == 0x44);
   CHECK(atlas_texel(0, 0, Y, t) && t[0] == 0x11);
   CHECK(mb_host_atlas_pages(0, was_pages) == 1);
-  // (a put for a page the atlas does not have: not queued, every window's next frame drawn again)
+  // (a put for a page the atlas does not have: not queued, every window's next frame drawn again, refused)
   uint64_t seq0 = g_atlas_overwrite_seq;
-  mb_atlas_upload(0, mb_atlas_size * was_pages + 1, 2, 2, gd);
+  CHECK(mb_atlas_upload(0, mb_atlas_size * was_pages + 1, 2, 2, gd) == 0);
   CHECK(atlas_puts_n == 0);
   CHECK(g_atlas_overwrite_seq == seq0 + 1);
+  // (no atlas, its device made anew or not yet, or no pixels: refused, nothing queued, the next frames drawn again;
+  // win_text.cpp's put then says 0, #990)
+  ID3D11Texture2D *had = atlas;
+  atlas = NULL;
+  seq0 = g_atlas_overwrite_seq;
+  CHECK(mb_atlas_upload(40, Y, 2, 2, gd) == 0);
+  CHECK(atlas_puts_n == 0);
+  CHECK(g_atlas_overwrite_seq == seq0 + 1);
+  atlas = had;
+  CHECK(mb_atlas_upload(40, Y, 2, 2, NULL) == 0);
+  CHECK(atlas_puts_n == 0);
+  // (one queued: 1)
+  CHECK(mb_atlas_upload(40, Y, 2, 2, gd) == 1);
+  CHECK(atlas_puts_n == 1);
+  atlas_flush();
 
   // Pure D3D11 timestamp query sanitization: rejects zero begin timestamp (system uptime glitch),
   // disjoint/zero-frequency intervals, reversed timestamps, and >60s implausible spans.
