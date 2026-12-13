@@ -747,6 +747,7 @@ static void check_seek_samples() {
     bool IsSeeking() { return seeking; }
     bool HasVideo() { return video; }
     bool IsEnded() { return ended; }
+    USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA; }
     double rate = 1, def = 1;
     int plays = 0;
     HRESULT Play() { ++plays; return S_OK; }
@@ -1022,6 +1023,133 @@ static void check_seek_samples() {
     CHECK(w.frame_current == ack && v.pos == (ack ? 200 : 0));
   }
   v.player = &p;
+}
+
+// The order of a paused seek, as calls on the engine. A paused video is driven
+// (muted, zero rate, playing) before its new time; an ended one is only played after.
+static void check_seek_order() {
+  struct Engine {
+    std::string calls;
+    bool ended = false, stays_ended = false, paused = true, refuses_zero = false;
+    BOOL muted = FALSE;
+    double rate = 1, def = 1;
+    HRESULT mute_hr = S_OK, play_hr = S_OK, seek_hr = S_OK;
+    int restarts = 0;
+    HRESULT SetMuted(BOOL m) {
+      calls += m ? "mute " : "unmute ";
+      if (m && FAILED(mute_hr)) return mute_hr;
+      muted = m;
+      return S_OK;
+    }
+    HRESULT SetDefaultPlaybackRate(double r) {
+      if (r == 0 && refuses_zero) return E_INVALIDARG;
+      def = r;
+      return S_OK;
+    }
+    HRESULT SetPlaybackRate(double r) {
+      calls += r == 0 ? "zero " : "rate ";
+      if (r == 0 && refuses_zero) return E_INVALIDARG;
+      rate = r;
+      return S_OK;
+    }
+    double GetPlaybackRate() { return rate; }
+    double GetDefaultPlaybackRate() { return def; }
+    HRESULT Play() {
+      calls += "play ";
+      if (FAILED(play_hr)) return play_hr;
+      if (ended) ++restarts;  // playing at the end starts over from zero
+      paused = false;
+      return S_OK;
+    }
+    HRESULT Pause() {
+      calls += "pause ";
+      paused = true;
+      return S_OK;
+    }
+    BOOL IsPaused() { return paused; }
+    BOOL IsSeeking() { return FALSE; }
+    BOOL IsEnded() { return ended; }
+    HRESULT Seek() {
+      calls += "seek ";
+      if (SUCCEEDED(seek_hr) && !stays_ended) ended = false;
+      return seek_hr;
+    }
+  };
+  struct Run {
+    WinPlayer p;
+    Engine e;
+    WinSeekOrder out;
+    void seek(bool drive) {
+      out = win_player_ordered_seek(&p, &e, drive, [&] { return e.Seek(); });
+    }
+  };
+
+  // (a) Drive a paused video before its new time.
+  {
+    Run r;
+    r.seek(true);
+    CHECK(r.e.calls == "mute zero play seek ");
+    CHECK(SUCCEEDED(r.out.drive) && SUCCEEDED(r.out.seek) && r.out.seeked);
+    CHECK(r.p.seek_drive && r.p.seek_deadline > 0 && r.e.muted && r.e.rate == 0 && r.e.def == 0 && !r.e.paused);
+  }
+  // A source without zero rate stays paused through its seek, as before.
+  {
+    Run r;
+    r.e.refuses_zero = true;
+    r.seek(true);
+    CHECK(r.e.calls == "mute zero pause seek " && SUCCEEDED(r.out.drive) && r.out.seeked && r.e.paused);
+  }
+  // (b) Never play an ended engine before its new time.
+  for (bool refuses_zero : {false, true}) {
+    Run r;
+    r.e.ended = true;
+    r.e.refuses_zero = refuses_zero;
+    r.seek(true);
+    CHECK(r.e.calls == (refuses_zero ? "mute zero seek zero pause " : "mute zero seek zero play "));
+    CHECK(SUCCEEDED(r.out.drive) && r.out.seeked && r.p.seek_drive && r.e.muted && r.e.restarts == 0);
+    CHECK(r.e.paused == refuses_zero);
+  }
+  {
+    Run r;
+    r.e.ended = r.e.stays_ended = true;
+    r.seek(true);
+    CHECK(r.e.calls == "mute zero seek " && r.out.seeked && r.p.seek_drive && r.e.paused && r.e.restarts == 0);
+  }
+  // (c) A drive that does not start leaves the time alone.
+  for (int fault = 0; fault < 3; ++fault) {
+    Run r;
+    r.e.ended = fault == 2;
+    if (fault == 1) r.e.play_hr = E_FAIL;
+    else r.e.mute_hr = E_FAIL;
+    r.p.rate = 0.5;
+    r.seek(true);
+    CHECK(r.e.calls == (fault == 1 ? "mute zero play " : "mute "));
+    CHECK(FAILED(r.out.drive) && !r.out.seeked && r.p.seek_drive);
+    // The failure is the caller's: win_player_fail restores the engine.
+    r.e.calls.clear();
+    CHECK(SUCCEEDED(win_player_restore_on(&r.p, &r.e)));
+    CHECK(r.e.calls == "pause rate unmute " && !r.p.seek_drive && !r.e.muted && r.e.rate == 0.5 && r.e.def == 0.5);
+  }
+  // (d) A refused time puts back the mute and rate at once.
+  for (bool ended : {false, true}) {
+    Run r;
+    r.e.ended = ended;
+    r.e.seek_hr = E_FAIL;
+    r.p.rate = 0.5;
+    r.seek(true);
+    CHECK(r.e.calls == (ended ? "mute zero seek pause rate unmute " : "mute zero play seek pause rate unmute "));
+    CHECK(SUCCEEDED(r.out.drive) && FAILED(r.out.seek) && !r.out.seeked);
+    CHECK(!r.p.seek_drive && !r.p.seek_deadline && !r.e.muted && r.e.paused);
+    CHECK(r.e.rate == 0.5 && r.e.def == 0.5 && r.e.restarts == 0);
+  }
+  // (e) Paused audio, a playing engine and a running drive go straight to the time.
+  for (int c = 0; c < 3; ++c) {
+    Run r;
+    r.p.want_play = c == 1;
+    r.p.seek_drive = c == 2;
+    r.seek(c != 0);
+    CHECK(r.e.calls == "seek " && r.out.seeked && r.p.seek_drive == (c == 2) && !r.e.muted && r.e.rate == 1);
+  }
 }
 
 static void check_delivery_timing() {
@@ -1309,6 +1437,30 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
   REQUIRE(g_commits == commits);
   win_player_set_visible(v, true);
   REQUIRE(red_at(v, 60, 12) > 185 && g_commits > commits && !win_player_pacer_thread);
+
+  // Back and forth while paused, shown or not, at either rate: every seek must decode its own frame.
+  for (int i = 0; i < 20; ++i) {
+    int target = i % 2 ? 200 : 1500;
+    double rate = i % 3 == 1 ? 0.5 : 1.0;
+    bool shown = i % 4 < 2;
+    win_player_control(v, 4, rate);
+    win_player_set_visible(v, shown);
+    win_player_control(v, 3, target);
+    char stage[48];
+    snprintf(stage, sizeof stage, "paused round trip %d to %d ms", i, target);
+    if (!await_player(v, bytes, stage, [&] {
+          return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
+        })) return;
+    REQUIRE(fabs(p->engine->GetCurrentTime() - target / 1000.0) < 0.1);
+    REQUIRE(!p->seek_drive && p->engine->IsPaused() && !v->playing && !v->buffering);
+    REQUIRE(p->engine->GetPlaybackRate() == rate && p->engine->GetDefaultPlaybackRate() == rate);
+    REQUIRE(!!p->engine->GetMuted() == p->muted_headless);
+    if (!shown) win_player_set_visible(v, true);
+    red = red_at(v, 60, 12);
+    REQUIRE(target == 1500 ? red >= 0 && red < 150 : red > 185);
+    REQUIRE(!win_player_pacer_thread);
+  }
+  win_player_control(v, 4, 1);
 
   win_player_control(v, 1, 0);
   REQUIRE(win_player_pacer_thread != NULL);
@@ -1814,6 +1966,7 @@ int main(void) {
   }
 
   check_seek_samples();
+  check_seek_order();
   check_delivery_timing();
   pump_ui(NULL, NULL, 0, 0);
   g_dc.Reset();

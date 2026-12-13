@@ -1605,7 +1605,7 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
   HRESULT tick = engine->OnVideoStreamTick(&pts);
   if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
       !p->layer_waiting && !win_player_device_removed(p) && !engine->IsSeeking() && !engine->IsEnded() &&
-      p->engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA)
+      engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA)
     win_player_video_error(v, "the player cannot decode a video frame", tick);
   if (tick == S_OK) {
     p->frame_ready = true;  // even preroll proves that this engine can decode
@@ -1981,13 +1981,17 @@ static void win_player_update_timer(void) {
 
 // A paused engine can acknowledge the new time without ever decoding it. Play at zero until
 // completion. Set both rates because Play can pick up the default while loading the topology.
-static HRESULT win_player_set_rate(WinPlayer *p, double rate) {
-  HRESULT def = p->engine->SetDefaultPlaybackRate(rate);
-  HRESULT hr = p->engine->SetPlaybackRate(rate);
+template <class Engine>
+static HRESULT win_player_rate(Engine *engine, double rate) {
+  HRESULT def = engine->SetDefaultPlaybackRate(rate);
+  HRESULT hr = engine->SetPlaybackRate(rate);
   return FAILED(def) ? def : hr;
 }
 
-static HRESULT win_player_restore_seek(WinPlayer *p) {
+static HRESULT win_player_set_rate(WinPlayer *p, double rate) { return win_player_rate(p->engine.Get(), rate); }
+
+template <class Engine>
+static HRESULT win_player_restore_on(WinPlayer *p, Engine *engine) {
   if (!p->seek_drive) return S_OK;
   if (p->picture == WinPlayer::Picture::Landed) {
     p->picture = WinPlayer::Picture::Normal;
@@ -1995,18 +1999,20 @@ static HRESULT win_player_restore_seek(WinPlayer *p) {
   }
   if (!p->want_play || !p->seeking) p->seek_deadline = 0;
   // Stop before restoring a positive rate unless the user has explicitly resumed.
-  HRESULT hr = p->want_play ? S_OK : p->engine->Pause();
+  HRESULT hr = p->want_play ? S_OK : engine->Pause();
   if (SUCCEEDED(hr)) {
-    hr = win_player_set_rate(p, p->rate);
-    if (FAILED(hr) && p->rate != 1.0) hr = win_player_set_rate(p, 1.0);
+    hr = win_player_rate(engine, p->rate);
+    if (FAILED(hr) && p->rate != 1.0) hr = win_player_rate(engine, 1.0);
   }
-  if (SUCCEEDED(hr)) hr = p->engine->SetMuted(p->scrubbing || p->muted_headless);
+  if (SUCCEEDED(hr)) hr = engine->SetMuted(p->scrubbing || p->muted_headless);
   p->seek_drive = false;
 #ifdef MB_WIN_PLAYER_TEST
   vlog("gen %d seek restore resume=%d hr=0x%08lx", p->gen, (int)p->want_play, (unsigned long)hr);
 #endif
   return hr;
 }
+
+static HRESULT win_player_restore_seek(WinPlayer *p) { return win_player_restore_on(p, p->engine.Get()); }
 
 static void win_player_hold_position(View *v) {
   WinPlayer *p = v->player;
@@ -2062,14 +2068,84 @@ static HRESULT win_player_begin_drive(Engine *source, HRESULT zero) {
   return source->Play();
 }
 
+template <class Engine>
+static void win_player_log_drive(WinPlayer *p, Engine *engine, const char *stage, HRESULT zero, HRESULT drive) {
+#ifdef MB_WIN_PLAYER_TEST
+  vlog("gen %d seek %s zero_hr=0x%08lx drive_hr=0x%08lx rate=%.3f default=%.3f paused=%d seeking=%d ended=%d",
+       p->gen, stage, (unsigned long)zero, (unsigned long)drive, engine->GetPlaybackRate(),
+       engine->GetDefaultPlaybackRate(), (int)!!engine->IsPaused(), (int)!!engine->IsSeeking(),
+       (int)!!engine->IsEnded());
+#else
+  (void)p;
+  (void)engine;
+  (void)stage;
+  (void)zero;
+  (void)drive;
+#endif
+}
+
+// Mute for the drive and start its budget. Never restore here: a failure is the caller's.
+template <class Engine>
+static HRESULT win_player_quiet_on(WinPlayer *p, Engine *engine) {
+  p->seek_drive = true;
+  if (!p->seek_deadline) p->seek_deadline = GetTickCount64() + 2000;
+  return engine->SetMuted(TRUE);
+}
+
+template <class Engine>
+static HRESULT win_player_drive_on(WinPlayer *p, Engine *engine) {
+  HRESULT hr = win_player_quiet_on(p, engine);
+  if (FAILED(hr)) return hr;
+  HRESULT zero = win_player_rate(engine, 0.0);
+  hr = win_player_begin_drive(engine, zero);
+  win_player_log_drive(p, engine, "drive", zero, hr);
+  return hr;
+}
+
 static void win_player_drive_seek(View *v) {
   WinPlayer *p = v->player;
   if (p->want_play || p->seek_drive) return;
-  p->seek_drive = true;
-  if (!p->seek_deadline) p->seek_deadline = GetTickCount64() + 2000;
-  HRESULT hr = p->engine->SetMuted(TRUE);
-  if (SUCCEEDED(hr)) hr = win_player_begin_drive(p->engine.Get(), win_player_set_rate(p, 0.0));
+  HRESULT hr = win_player_drive_on(p, p->engine.Get());
   if (FAILED(hr)) win_player_fail(v, "the player cannot seek while paused", hr);
+}
+
+struct WinSeekOrder {
+  HRESULT drive = S_OK;  // the drive failed, before or after the new time
+  HRESULT seek = E_ABORT;
+  bool seeked = false;
+};
+
+// Scrub a paused video as Media Foundation expects: zero rate and a running drive first,
+// then the new time. A paused engine told the time first can land with its video queue
+// emptied and then return S_FALSE for every tick. An ended engine is not played first,
+// since Play at the end starts over from zero: it is muted at zero rate, and played
+// once the new time has taken it off the end. A drive that does not start leaves the
+// time alone; a time that is refused puts back the mute and rate at once.
+template <class Engine, class Seek>
+static WinSeekOrder win_player_ordered_seek(WinPlayer *p, Engine *engine, bool drive, Seek seek) {
+  WinSeekOrder out;
+  drive = drive && !p->want_play && !p->seek_drive;
+  bool was_ended = drive && engine->IsEnded() != FALSE;
+  if (drive && !was_ended) {
+    out.drive = win_player_drive_on(p, engine);
+    if (FAILED(out.drive)) return out;
+  } else if (was_ended) {
+    out.drive = win_player_quiet_on(p, engine);
+    if (FAILED(out.drive)) return out;
+    win_player_rate(engine, 0.0);  // the drive below pauses a source without zero rate
+  }
+  out.seek = seek();
+  if (FAILED(out.seek)) {
+    win_player_restore_on(p, engine);
+    return out;
+  }
+  out.seeked = true;
+  if (was_ended && !engine->IsEnded()) {
+    HRESULT zero = win_player_rate(engine, 0.0);
+    out.drive = win_player_begin_drive(engine, zero);
+    win_player_log_drive(p, engine, "drive after end", zero, out.drive);
+  }
+  return out;
 }
 
 // Keep one accepted request and coalesce all later targets, including the release of a scrub.
@@ -2115,12 +2191,23 @@ static void win_player_do_seek(View *v, bool successor) {
   }
   if (p->awaiting_ack()) p->picture = WinPlayer::Picture::Held;
   if (p->notify) InterlockedIncrement(&p->notify->seek_id);
-  HRESULT hr = p->pending_seek_near && p->engine_ex
-      ? p->engine_ex->SetCurrentTimeEx(sec, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE)
-      : p->engine->SetCurrentTime(sec);
+  bool drive = !p->want_play && (win_player_known_video(v) || p->engine->HasVideo());
+  WinSeekOrder order = win_player_ordered_seek(p, p->engine.Get(), drive, [&]() -> HRESULT {
+    return p->pending_seek_near && p->engine_ex
+        ? p->engine_ex->SetCurrentTimeEx(sec, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE)
+        : p->engine->SetCurrentTime(sec);
+  });
+  HRESULT hr = order.seek;
 #ifdef MB_WIN_PLAYER_TEST
-  vlog("view %d gen %d seek %.3f sec hr=0x%08lx before=%.3f", v->vid, p->gen, sec, (unsigned long)hr, before);
+  vlog("view %d gen %d seek %.3f sec hr=0x%08lx drive_hr=0x%08lx seeked=%d before=%.3f", v->vid, p->gen, sec,
+       (unsigned long)hr, (unsigned long)order.drive, (int)order.seeked, before);
 #endif
+  if (FAILED(order.drive)) {
+    win_player_fail(v, "the player cannot seek while paused", order.drive);
+    stood(v);
+    win_player_arm_seek(v);
+    return;
+  }
   if (SUCCEEDED(hr)) {
     p->accept_seek(sec, p->engine->IsSeeking() != FALSE);
     if (p->seeking) {
