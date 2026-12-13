@@ -5652,6 +5652,247 @@ static void test_mac_host_settings_and_corner_caches(MBView *v0, MBWinSlot *s0) 
   mac_invalidate_system_settings_caches();
 }
 
+@interface MockHzScreen : NSObject
+@property(nonatomic) NSInteger mockHz;
+@property(nonatomic) int hzCalls;
+- (NSInteger)maximumFramesPerSecond;
+@end
+@implementation MockHzScreen
+- (NSInteger)maximumFramesPerSecond {
+  self.hzCalls++;
+  return self.mockHz;
+}
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+  (void)aSelector;
+  return NSScreen.mainScreen;
+}
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  return [super respondsToSelector:aSelector] || [NSScreen.mainScreen respondsToSelector:aSelector];
+}
+@end
+
+@interface MockCountingOccAndScreenWindow : MockStateWindow
+@property(nonatomic) int occStateCalls;
+@property(nonatomic, strong) MockHzScreen *mockScreen;
+@end
+@implementation MockCountingOccAndScreenWindow
+- (NSWindowOcclusionState)occlusionState {
+  self.occStateCalls++;
+  return [super occlusionState];
+}
+- (NSScreen *)screen {
+  return self.mockScreen ? (NSScreen *)self.mockScreen : [super screen];
+}
+@end
+
+static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
+  (void)v0;
+  (void)s0;
+  int saved_active = win_active;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  int saved_seen = window_seen;
+  double saved_paced = paced_hz;
+  asleep_at = 0;
+  screens_asleep = 0;
+  window_seen = 1;
+
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+  MockHzScreen *scr = [MockHzScreen new];
+  scr.mockHz = 120;
+  MockCountingOccAndScreenWindow *mw =
+      [[MockCountingOccAndScreenWindow alloc] initWithContentRect:r
+                                                        styleMask:NSWindowStyleMaskTitled
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:YES];
+  mw.mockVisible = YES;
+  mw.mockMini = NO;
+  mw.mockCovered = NO;
+  mw.mockScreen = scr;
+  mw.contentView = [[NSView alloc] initWithFrame:r];
+
+  MBView *mv = [[MBView alloc] initWithFrame:r];
+  mv.wid = 14;
+  CHECK(mv.cachedScreenMaxHz == -1);
+  // Detached view (window == nil) must NOT lock fallback screen max Hz in cachedScreenMaxHz.
+  (void)view_screen_max_hz(mv);
+  CHECK(mv.cachedScreenMaxHz == -1);
+
+  [mw.contentView addSubview:mv];
+  MBWinSlot *ms = [MBWinSlot new];
+  ms.wid = 14;
+  ms.win = mw;
+  ms.view = mv;
+  ms.a11yNodes = [NSMutableDictionary new];
+  ms.a11yElements = [NSMutableDictionary new];
+  ms.observers = [NSMutableArray new];
+  win_slots[@14] = ms;
+  win_use(14);
+
+  // 1. mac_window_occ_visible + view_window_shown / active_window_hidden:
+  //    (a) hasOccObserver == NO -> reads w.occlusionState directly every time (preserving mock tests).
+  CHECK(ms.hasOccObserver == NO);
+  CHECK(ms.cachedOccVisible == -1);
+  mw.occStateCalls = 0;
+  CHECK(mac_window_occ_visible(mw, ms) == YES);
+  CHECK(view_window_shown(mv) == YES);
+  CHECK(active_window_hidden() == 0);
+  CHECK(mw.occStateCalls == 3);
+  CHECK(ms.cachedOccVisible == -1);
+
+  //    (b) hasOccObserver == YES -> caches after 1 read, serves subsequent calls from cache,
+  //        and refreshes immediately on NSWindowDidChangeOcclusionStateNotification or cachedOccVisible = -1.
+  id occObs = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSWindowDidChangeOcclusionStateNotification
+                  object:mw
+                   queue:nil
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                BOOL vis = (mw.occlusionState & NSWindowOcclusionStateVisible) != 0;
+                ms.cachedOccVisible = vis ? 1 : 0;
+              }];
+  ms.hasOccObserver = YES;
+  ms.cachedOccVisible = -1;
+  mw.occStateCalls = 0;
+  CHECK(view_window_shown(mv) == YES);
+  CHECK(mw.occStateCalls == 1);
+  CHECK(ms.cachedOccVisible == 1);
+  for (int i = 0; i < 5; i++) {
+    CHECK(view_window_shown(mv) == YES);
+    CHECK(active_window_hidden() == 0);
+  }
+  CHECK(mw.occStateCalls == 1);
+
+  // Notification updates cachedOccVisible to occluded without polling.
+  mw.mockCovered = YES;
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification object:mw];
+  CHECK(ms.cachedOccVisible == 0);
+  CHECK(mw.occStateCalls == 2);
+  CHECK(view_window_shown(mv) == NO);
+  CHECK(active_window_hidden() == 1);
+  CHECK(mw.occStateCalls == 2);
+
+  // slot_revealed / cachedOccVisible = -1 invalidates cache and refreshes on next query.
+  mw.mockCovered = NO;
+  slot_revealed(ms);
+  CHECK(ms.cachedOccVisible == -1);
+  CHECK(view_window_shown(mv) == YES);
+  CHECK(ms.cachedOccVisible == 1);
+  CHECK(mw.occStateCalls == 3);
+  [[NSNotificationCenter defaultCenter] removeObserver:occObs];
+  ms.hasOccObserver = NO;
+  ms.cachedOccVisible = -1;
+
+  // 2. view_screen_max_hz / apply_link_rate caching & invalidation across screen_changed,
+  //    rebind_all_links, and viewDidChangeBackingProperties.
+  mv.cachedScreenMaxHz = -1;
+  scr.hzCalls = 0;
+  scr.mockHz = 120;
+  MBFallbackLinkProbe *probe = [MBFallbackLinkProbe new];
+  id<MBDisplayLink> link = [[MBFallbackDisplayLink alloc] initWithView:mv target:probe selector:@selector(onTick:)];
+  mv.link = link;
+  mv.linkAppliedPacedHz = -1.0;
+  mv.linkAppliedMaxHz = -1;
+  paced_hz = 0.0;
+
+  CHECK(view_screen_max_hz(mv) == 120);
+  CHECK(mv.cachedScreenMaxHz == 120);
+  CHECK(scr.hzCalls == 1);
+  apply_link_rate(mv);
+  apply_link_rate(mv);
+  CHECK(view_screen_max_hz(mv) == 120);
+  CHECK(scr.hzCalls == 1);
+  CHECK(mv.linkAppliedMaxHz == 120);
+
+  // screen_changed invalidates cachedScreenMaxHz and rebind_all_links picks up new Hz.
+  scr.mockHz = 60;
+  screen_changed(mw);
+  CHECK(mv.cachedScreenMaxHz == 60);
+  CHECK(scr.hzCalls >= 2);
+  int callsAfterScreenChanged = scr.hzCalls;
+  CHECK(view_screen_max_hz(mv) == 60);
+  CHECK(scr.hzCalls == callsAfterScreenChanged);
+
+  // rebind_all_links invalidates and refreshes cachedScreenMaxHz.
+  scr.mockHz = 144;
+  rebind_all_links();
+  CHECK(mv.cachedScreenMaxHz == 144);
+  CHECK(scr.hzCalls > callsAfterScreenChanged);
+
+  // viewDidChangeBackingProperties invalidates cachedScreenMaxHz = -1.
+  scr.mockHz = 120;
+  int callsBeforeBacking = scr.hzCalls;
+  [mv viewDidChangeBackingProperties];
+  CHECK(view_screen_max_hz(mv) == 120);
+  CHECK(mv.cachedScreenMaxHz == 120);
+  CHECK(scr.hzCalls > callsBeforeBacking);
+
+  [mv.link invalidate];
+  mv.link = nil;
+  [mv removeFromSuperview];
+  [win_slots removeObjectForKey:@14];
+  win_use(saved_active);
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  window_seen = saved_seen;
+  paced_hz = saved_paced;
+
+  // 3. mb_host_notice_text(0): fast empty return and single-consumption of non-empty notice_opened.
+  {
+    NSString *saved_notice = notice_opened;
+    notice_opened = @"";
+    moonbit_string_t e0 = mb_host_notice_text(0);
+    CHECK(e0 != NULL && Moonbit_array_length(e0) == 0);
+    moonbit_string_t e1 = mb_host_notice_text(1);
+    CHECK(e1 != NULL && Moonbit_array_length(e1) == 0);
+
+    notice_opened = nil;
+    moonbit_string_t e2 = mb_host_notice_text(0);
+    CHECK(e2 != NULL && Moonbit_array_length(e2) == 0);
+
+    notice_opened = @"room:wave5";
+    moonbit_string_t got = mb_host_notice_text(0);
+    CHECK([mb_ns_from_string(got) isEqualToString:@"room:wave5"]);
+    moonbit_string_t after = mb_host_notice_text(0);
+    CHECK(after != NULL && Moonbit_array_length(after) == 0);
+    notice_opened = saved_notice;
+  }
+
+  // 4. mb_host_env: ASCII fast path (unset, set, empty) + long (>255) & non-ASCII fallback.
+  {
+    unsetenv("INVAR_WAVE5_TEST_UNSET");
+    moonbit_string_t k_unset = mb_string_from_ns(@"INVAR_WAVE5_TEST_UNSET");
+    moonbit_string_t v_unset = mb_host_env(k_unset);
+    CHECK(v_unset != NULL && Moonbit_array_length(v_unset) == 0);
+
+    setenv("INVAR_WAVE5_TEST_ASCII", "fast_path_ok", 1);
+    moonbit_string_t k_set = mb_string_from_ns(@"INVAR_WAVE5_TEST_ASCII");
+    moonbit_string_t v_set = mb_host_env(k_set);
+    CHECK([mb_ns_from_string(v_set) isEqualToString:@"fast_path_ok"]);
+    unsetenv("INVAR_WAVE5_TEST_ASCII");
+
+    setenv("INVAR_WAVE5_TEST_EMPTY", "", 1);
+    moonbit_string_t k_empty = mb_string_from_ns(@"INVAR_WAVE5_TEST_EMPTY");
+    moonbit_string_t v_empty = mb_host_env(k_empty);
+    CHECK(v_empty != NULL && Moonbit_array_length(v_empty) == 0);
+    unsetenv("INVAR_WAVE5_TEST_EMPTY");
+
+    // Empty key -> empty result.
+    moonbit_string_t v_zero = mb_host_env(moonbit_make_string_raw(0));
+    CHECK(v_zero != NULL && Moonbit_array_length(v_zero) == 0);
+
+    // Long (>255) ASCII key fallback.
+    NSMutableString *longKey = [NSMutableString stringWithCapacity:300];
+    for (int i = 0; i < 300; i++) [longKey appendString:@"A"];
+    moonbit_string_t v_long = mb_host_env(mb_string_from_ns(longKey));
+    CHECK(v_long != NULL && Moonbit_array_length(v_long) == 0);
+
+    // Non-ASCII key fallback.
+    moonbit_string_t v_nonascii = mb_host_env(mb_string_from_ns(@"INVAR_WAVE5_测试"));
+    CHECK(v_nonascii != NULL && Moonbit_array_length(v_nonascii) == 0);
+  }
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -6574,6 +6815,7 @@ int main(int argc, char **argv) {
       test_role_sizes();
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
       test_mac_host_settings_and_corner_caches(v0, s0);
+      test_mac_wave5_caches_and_fast_paths(v0, s0);
     }
   }
   crash_stage = 7;

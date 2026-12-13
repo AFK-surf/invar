@@ -1,0 +1,118 @@
+import "view"
+
+let sbp_ink : Int64 = 0x2468ACEFL
+
+fn sbp_bar() -> view::ScrollBar {
+  let b = tree_scroll_bar()
+  view::ScrollBar::{ ..b, ink: fn() { sbp_ink }, ink_held: fn() { sbp_ink } }
+}
+
+fn sbp_level() -> Double {
+  guard view_tree() is Some(tree) else { return 0.0 }
+  let mut most = 0.0
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if d.ground == sbp_ink && d.alpha > most {
+      most = d.alpha
+    }
+  }
+  most
+}
+
+fn sbp_thumb_presses() -> Bool {
+  guard view_tree() is Some(tree) else { return false }
+  for th in tree.thumbs_now() {
+    if tree.takes_presses(th) {
+      return true
+    }
+  }
+  false
+}
+
+test "scrollbar_phase: 1->2 and 2->3 transitions skip view_paint while preserving alpha and presses" {
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(320.0).height(240.0)
+      root.scroll_box(fn(inner : view::View) {
+        for i in 0..<40 {
+          inner.box(fn(row : view::View) {
+            row.width(300.0).height(40.0).words("Row \{i}", look=view::words_plain)
+          })
+        }
+      }, scroll=s, bar=sbp_bar())
+    },
+    w=320.0,
+    h=240.0,
+    platform=0,
+    time=0.0,
+  )
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  debug_assert(sbp_level() == 0.0, "scrollbar starts hidden, got \{sbp_level()}")
+  debug_assert(!sbp_thumb_presses(), "scrollbar thumb starts non-pressable")
+
+  // Wheel scroll wakes scrollbar (phase 0 -> 1, fading in over scrollbar_fade_ms = 200ms).
+  t.wheel(160.0, 120.0, 48.0)
+  // Advance halfway into fade-in (t = 32 + 100 = 132ms).
+  t.frame_at(132.0)
+  let mid_in = sbp_level()
+  debug_assert(mid_in > 0.0 && mid_in < 1.0, "scrollbar fading in during phase 1, got \{mid_in}")
+  debug_assert(sbp_thumb_presses(), "scrollbar thumb must accept presses during phase 1")
+
+  // Cross fade_ms (phase 1 -> 2, steady visible): must NOT trigger bindings or view_paint (only looks_alone).
+  view_paint_work_reset()
+  t.tree_frames_from_now()
+  let looks_before_12 = t.looks_alone()
+  t.frame_at(32.0 + scrollbar_fade_ms + 20.0)
+  let w12 = view_paint_work_now()
+  let tf12 = t.tree_frames()
+  let looks_after_12 = t.looks_alone()
+  let steady = sbp_level()
+  debug_assert(
+    tf12.length() == 1 && tf12[0].bindings == 0,
+    "scrollbar 1->2 transition must run 0 bindings (got \{tf12.length()} frames, bindings=\{if tf12.length() > 0 { tf12[0].bindings } else { -1 }})",
+  )
+  debug_assert(
+    w12.made == 0 && w12.copied == 0 && w12.handed == 0,
+    "scrollbar 1->2 transition must not run view_paint (made=\{w12.made}, copied=\{w12.copied}, handed=\{w12.handed}, why=\{t.painted_why()})",
+  )
+  debug_assert(
+    looks_after_12 - looks_before_12 >= 1,
+    "scrollbar 1->2 transition must take looks_alone (delta=\{looks_after_12 - looks_before_12})",
+  )
+  debug_assert(steady > 0.99, "scrollbar fully visible in phase 2, got \{steady}")
+  debug_assert(sbp_thumb_presses(), "scrollbar thumb must accept presses in phase 2")
+
+  // Cross hold_ms (phase 2 -> 3, fading out): must NOT trigger bindings or view_paint (only looks_alone).
+  view_paint_work_reset()
+  t.tree_frames_from_now()
+  let looks_before_23 = t.looks_alone()
+  t.frame_at(32.0 + scrollbar_hold_ms + 80.0)
+  let w23 = view_paint_work_now()
+  let tf23 = t.tree_frames()
+  let looks_after_23 = t.looks_alone()
+  let mid_out = sbp_level()
+  debug_assert(
+    tf23.length() == 1 && tf23[0].bindings == 0,
+    "scrollbar 2->3 transition must run 0 bindings (got \{tf23.length()} frames, bindings=\{if tf23.length() > 0 { tf23[0].bindings } else { -1 }})",
+  )
+  debug_assert(
+    w23.made == 0 && w23.copied == 0 && w23.handed == 0,
+    "scrollbar 2->3 transition must not run view_paint (made=\{w23.made}, copied=\{w23.copied}, handed=\{w23.handed}, why=\{t.painted_why()})",
+  )
+  debug_assert(
+    looks_after_23 - looks_before_23 >= 1,
+    "scrollbar 2->3 transition must take looks_alone (delta=\{looks_after_23 - looks_before_23})",
+  )
+  debug_assert(mid_out > 0.0 && mid_out < 1.0, "scrollbar fading out in phase 3, got \{mid_out}")
+  debug_assert(sbp_thumb_presses(), "scrollbar thumb must still accept presses during phase 3 fade-out")
+
+  // Cross hold_ms + fade_ms (phase 3 -> 0, hidden): presses returns to false and alpha to 0.
+  t.frame_at(32.0 + scrollbar_hold_ms + scrollbar_fade_ms + 32.0)
+  debug_assert(sbp_level() == 0.0, "scrollbar must be hidden after phase 3->0, got \{sbp_level()}")
+  debug_assert(!sbp_thumb_presses(), "scrollbar thumb must not accept presses after phase 3->0")
+  t.dispose()
+}

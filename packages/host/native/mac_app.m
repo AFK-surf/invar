@@ -89,6 +89,7 @@ static int go_back(int wid);
 @property(nonatomic, strong) id<MBDisplayLink> link;
 @property(nonatomic) double linkAppliedPacedHz;
 @property(nonatomic) NSInteger linkAppliedMaxHz;
+@property(nonatomic) NSInteger cachedScreenMaxHz;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
@@ -232,6 +233,8 @@ static NSView *the_box;
 @property(nonatomic) int32_t editCan;
 @property(nonatomic) BOOL cachedWindowCornerValid;
 @property(nonatomic) double cachedWindowCorner;
+@property(nonatomic) BOOL hasOccObserver;
+@property(nonatomic) int8_t cachedOccVisible;
 @end
 static uint64_t a11y_next_gen = 1;
 @implementation MBWinSlot
@@ -239,6 +242,7 @@ static uint64_t a11y_next_gen = 1;
   if ((self = [super init])) {
     _a11yGen = ++a11y_next_gen;
     _editCan = -1;
+    _cachedOccVisible = -1;
   }
   return self;
 }
@@ -246,6 +250,7 @@ static uint64_t a11y_next_gen = 1;
   if (_win != win) {
     _win = win;
     _cachedWindowCornerValid = NO;
+    _cachedOccVisible = -1;
   }
 }
 - (void)dealloc {
@@ -959,10 +964,50 @@ static CAFrameRateRange mb_mac_desired_frame_rate_range(double paced, NSInteger 
   return CAFrameRateRangeDefault;
 }
 
+static NSInteger view_screen_max_hz(MBView *v) {
+  if (!v) return 0;
+  if (v.cachedScreenMaxHz >= 0) return v.cachedScreenMaxHz;
+  NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
+  NSInteger hz = s ? s.maximumFramesPerSecond : 0;
+  if (v.window) v.cachedScreenMaxHz = hz;
+  return hz;
+}
+
+static void invalidate_screen_max_hz_for_window(NSWindow *w) {
+  if (w) {
+    MBWinSlot *slot = slot_of_window(w);
+    if (slot && slot.view) slot.view.cachedScreenMaxHz = -1;
+    if (the_view && the_view.window == w) the_view.cachedScreenMaxHz = -1;
+    return;
+  }
+  for (NSNumber *k in win_slots) {
+    MBView *v = win_slots[k].view;
+    if (v) v.cachedScreenMaxHz = -1;
+  }
+  if (the_view) the_view.cachedScreenMaxHz = -1;
+}
+
+static BOOL mac_window_occ_visible(NSWindow *w, MBWinSlot *slot) {
+  if (!w) return NO;
+  if (slot && slot.hasOccObserver && slot.win == w && slot.cachedOccVisible >= 0) {
+    return slot.cachedOccVisible != 0;
+  }
+  BOOL vis = (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
+  if (slot && slot.hasOccObserver && slot.win == w) {
+    slot.cachedOccVisible = vis ? 1 : 0;
+  }
+  return vis;
+}
+
+static void mac_invalidate_all_occ_caches(void) {
+  for (NSNumber *k in win_slots) {
+    win_slots[k].cachedOccVisible = -1;
+  }
+}
+
 static void apply_link_rate(MBView *v) {
   if (!v || !v.link) return;
-  NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
-  NSInteger maxHz = s ? s.maximumFramesPerSecond : 0;
+  NSInteger maxHz = view_screen_max_hz(v);
   if (v.linkAppliedPacedHz == paced_hz && v.linkAppliedMaxHz == maxHz) return;
   v.linkAppliedPacedHz = paced_hz;
   v.linkAppliedMaxHz = maxHz;
@@ -976,6 +1021,7 @@ static void apply_link_rate(MBView *v) {
   self.wid = win_making;
   self.linkAppliedPacedHz = -1.0;
   self.linkAppliedMaxHz = -1;
+  self.cachedScreenMaxHz = -1;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
   self.wakeFor = -1;
@@ -1143,6 +1189,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   self.link = nil;
   self.linkAppliedPacedHz = -1.0;
   self.linkAppliedMaxHz = -1;
+  self.cachedScreenMaxHz = -1;
   self.linkAskedAt = 0;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
@@ -1252,6 +1299,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)viewDidChangeBackingProperties {
   [super viewDidChangeBackingProperties];
+  self.cachedScreenMaxHz = -1;
   [self requestFrame];
 }
 
@@ -3996,6 +4044,8 @@ static void win_closed(int wid) {
   slot.buttonsLink = nil;
   for (id obs in slot.observers) [[NSNotificationCenter defaultCenter] removeObserver:obs];
   [slot.observers removeAllObjects];
+  slot.hasOccObserver = NO;
+  slot.cachedOccVisible = -1;
   if (!mac_quitting) role_keep(slot, NO);
   mb_render_set_clear(wid, 0);
   mb_hit_rects_free(&slot->hitRects);
@@ -4233,11 +4283,14 @@ static int win_open(NSString *what) {
                                                                               if (ww) mb_views_set_window_visible(wid, ww.isVisible && !ww.isMiniaturized ? 1 : 0);
                                                                               BOOL isOcc = [n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification];
                                                                               BOOL occVisible = isOcc && (ww.occlusionState & NSWindowOcclusionStateVisible) != 0;
-                                                                              if (isOcc) {
-                                                                                MBWinSlot *oslot = win_slots[@(wid)];
-                                                                                if (oslot) {
+                                                                              MBWinSlot *oslot = win_slots[@(wid)];
+                                                                              if (oslot) {
+                                                                                if (isOcc) {
+                                                                                  oslot.cachedOccVisible = occVisible ? 1 : 0;
                                                                                   oslot.revealing = NO;
                                                                                   oslot.revealUntil = 0;
+                                                                                } else {
+                                                                                  oslot.cachedOccVisible = -1;
                                                                                 }
                                                                               }
                                                                               if (occVisible) clear_stale_sleep_if_active(ww);
@@ -4245,10 +4298,18 @@ static int win_open(NSString *what) {
                                                                                 [seen requestFrame];
                                                                               tell_state();
                                                                             }]];
+  slot.hasOccObserver = YES;
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification
                                                                               object:w queue:nil
                                                                           usingBlock:^(NSNotification *n) {
                                                                             screen_changed(weak_win);
+                                                                          }]];
+  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenProfileNotification
+                                                                              object:w queue:nil
+                                                                          usingBlock:^(NSNotification *n) {
+                                                                            (void)n;
+                                                                            if (seen) seen.cachedScreenMaxHz = -1;
+                                                                            invalidate_screen_max_hz_for_window(weak_win);
                                                                           }]];
   // (out of sight till its first frame is drawn, on the screen so that it is drawn at its size and scale there: a
   // frame of the window on its own, as soon as the app has said what it shows, the run's frames not waited for; never
@@ -4278,6 +4339,7 @@ static void held_shown(MBView *v) {
   MBWinSlot *slot = slot_of_window(w);
   v.held = NO;
   if (slot && slot.hiddenByApp) {
+    slot.cachedOccVisible = -1;
     [w orderOut:nil];
     mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
     w.alphaValue = 1;
@@ -4329,7 +4391,7 @@ static BOOL view_window_shown(MBView *v) {
   if (!w || !w.isVisible || w.isMiniaturized) return NO;
   if (slot && (slot.revealing || slot.embedded)) return YES;
   if (v.wid == 0 && !window_seen) return NO;
-  return (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
+  return mac_window_occ_visible(w, slot);
 }
 
 // Whether the active window's current frame is hidden for journal/telemetry accounting (window op 7: frame_hidden).
@@ -4341,7 +4403,7 @@ static int active_window_hidden(void) {
   MBWinSlot *slot = win_slots[@(win_active)];
   NSWindow *w = slot ? slot.win : the_view.window;
   if (!w) return 0;
-  return (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) ? 1 : 0;
+  return (!w.isVisible || w.isMiniaturized || !mac_window_occ_visible(w, slot)) ? 1 : 0;
 }
 
 // What the app is told of window `w` (op 8, tell_state): 1 while it is shown (not hidden, minimized or covered, the
@@ -4585,6 +4647,7 @@ static void rebind_all_links(void) {
     the_view.link = nil;
     the_view.linkAppliedPacedHz = -1.0;
     the_view.linkAppliedMaxHz = -1;
+    the_view.cachedScreenMaxHz = -1;
     the_view.linkAskedAt = 0;
     the_view.lastTick = -1.0;
   } else {
@@ -4594,6 +4657,7 @@ static void rebind_all_links(void) {
       v.link = nil;
       v.linkAppliedPacedHz = -1.0;
       v.linkAppliedMaxHz = -1;
+      v.cachedScreenMaxHz = -1;
       v.linkAskedAt = 0;
       v.lastTick = -1.0;
     }
@@ -4636,6 +4700,7 @@ static void clear_stale_sleep_if_active(NSWindow *w) {
   uint64_t since = asleep_at;
   asleep_at = 0;
   screens_asleep = 0;
+  mac_invalidate_all_occ_caches();
   trim_all_renders(YES);
   if (since) {
     say_shown(since);
@@ -4648,6 +4713,7 @@ static void clear_stale_sleep_if_active(NSWindow *w) {
 
 static void screen_changed(NSWindow *w) {
   screens_known = -1;
+  invalidate_screen_max_hz_for_window(w);
   if (displays_off()) {
     clear_stale_sleep_if_active(w);
     return;
@@ -4683,7 +4749,10 @@ static BOOL window_is_full_screen(NSWindow *w) {
 // (the window brought out now: not taken for hidden for half a second, as the window server says it is seen)
 #define MB_REVEAL_GRACE 0.5
 static void slot_revealed(MBWinSlot *slot) {
-  if (slot) slot.revealUntil = MB_HOST_MEDIA_TIME() + MB_REVEAL_GRACE;
+  if (slot) {
+    slot.revealUntil = MB_HOST_MEDIA_TIME() + MB_REVEAL_GRACE;
+    slot.cachedOccVisible = -1;
+  }
 }
 
 static void cancel_pending_hide(MBWinSlot *slot) {
@@ -4699,6 +4768,7 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   if (slot) {
     slot.revealing = NO;
     slot.revealUntil = 0;
+    slot.cachedOccVisible = -1;
   }
   if (wid == 0 && !in_bundle() && !window_run() && win_slots.count <= 1 && !window_hidden) {
     [w close];
@@ -6287,33 +6357,48 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       if ([n.name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           [n.name isEqualToString:NSWindowDidResignKeyNotification])
                                                         window_modifiers(0, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
-                                                      if ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] && win_slots[@0]) {
-                                                        win_slots[@0].revealing = NO;
-                                                        win_slots[@0].revealUntil = 0;
+                                                      MBWinSlot *slot0 = win_slots[@0];
+                                                      BOOL isOcc = [name isEqualToString:NSWindowDidChangeOcclusionStateNotification];
+                                                      BOOL occVisible = isOcc && (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
+                                                      if (slot0) {
+                                                        if (isOcc) {
+                                                          slot0.cachedOccVisible = occVisible ? 1 : 0;
+                                                          slot0.revealing = NO;
+                                                          slot0.revealUntil = 0;
+                                                        } else if ([name isEqualToString:NSWindowDidMiniaturizeNotification] ||
+                                                                   [name isEqualToString:NSWindowDidDeminiaturizeNotification]) {
+                                                          slot0.cachedOccVisible = -1;
+                                                        }
                                                       }
-                                                      if ([name isEqualToString:NSWindowDidBecomeKeyNotification] ||
-                                                          ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
-                                                           (w.occlusionState & NSWindowOcclusionStateVisible) != 0))
+                                                      if ([name isEqualToString:NSWindowDidBecomeKeyNotification] || occVisible)
                                                         clear_stale_sleep_if_active(w);
-                                                      if ([name isEqualToString:NSWindowDidDeminiaturizeNotification] ||
-                                                          ([name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
-                                                           (w.occlusionState & NSWindowOcclusionStateVisible) != 0))
-                                                        [(win_slots[@0].view ?: the_view) requestFrame];
+                                                      if ([name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
+                                                        [(slot0.view ?: the_view) requestFrame];
                                                       tell_state();
                                                     }];
     }
+    if (win_slots[@0]) win_slots[@0].hasOccObserver = YES;
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification object:w queue:nil
                                                   usingBlock:^(NSNotification *n) { screen_changed(w); }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenProfileNotification object:w queue:nil
+                                                  usingBlock:^(NSNotification *n) {
+                                                    (void)n;
+                                                    invalidate_screen_max_hz_for_window(w);
+                                                  }];
     mac_install_screen_parameters_observer();
     for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
                                        NSApplicationDidHideNotification, NSApplicationDidUnhideNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
                                                     usingBlock:^(NSNotification *n) {
-                                                      if ([name isEqualToString:NSApplicationDidHideNotification])
+                                                      if ([name isEqualToString:NSApplicationDidHideNotification]) {
+                                                        mac_invalidate_all_occ_caches();
                                                         mb_views_set_app_hidden(1);
-                                                      else if ([name isEqualToString:NSApplicationDidUnhideNotification] ||
-                                                               [name isEqualToString:NSApplicationDidBecomeActiveNotification])
+                                                      } else if ([name isEqualToString:NSApplicationDidUnhideNotification] ||
+                                                                 [name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
+                                                        if ([name isEqualToString:NSApplicationDidUnhideNotification])
+                                                          mac_invalidate_all_occ_caches();
                                                         mb_views_set_app_hidden(0);
+                                                      }
                                                       if ([name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
                                                         mac_invalidate_system_settings_caches();
                                                         if (mac_auto_perm_ts) [mac_auto_perm_ts removeAllObjects];
@@ -6620,8 +6705,7 @@ static int looked_at_run(void) {
 // a run someone stands for (its frames are its steps', its recording's or its bench's) and where the frame asks for
 // it besides.
 void mb_host_frames_paced(double hz) {
-  NSScreen *screen = the_view.window.screen ?: NSScreen.mainScreen;
-  double top = screen ? (double)screen.maximumFramesPerSecond : 0;
+  double top = (double)view_screen_max_hz(the_view);
   double every = top > 0 && hz > 0 ? round(top / hz) : 1;
   if (looked_at_run() || building_for < 0 || the_view.wantFrame || every <= 1) {
     mb_host_request_frame();
@@ -7299,6 +7383,27 @@ void mb_host_back_enabled_for(int32_t wid, int32_t on) {
 }
 
 moonbit_string_t mb_host_env(moonbit_string_t name) {
+  if (!name) return moonbit_make_string_raw(0);
+  int32_t len = Moonbit_array_length(name);
+  if (len <= 0) return moonbit_make_string_raw(0);
+  if (len < 256) {
+    char key[256];
+    BOOL ascii = YES;
+    for (int32_t i = 0; i < len; i++) {
+      uint16_t c = name[i];
+      if (c == 0 || c >= 0x80) {
+        ascii = NO;
+        break;
+      }
+      key[i] = (char)c;
+    }
+    if (ascii) {
+      key[len] = '\0';
+      const char *v = getenv(key);
+      if (!v || !v[0]) return moonbit_make_string_raw(0);
+      return mb_string_from_ns([NSString stringWithUTF8String:v] ?: @"");
+    }
+  }
   const char *v = getenv(mb_ns_from_string(name).UTF8String);
   return mb_string_from_ns(v ? [NSString stringWithUTF8String:v] ?: @"" : @"");
 }
@@ -9711,7 +9816,7 @@ int32_t mb_host_notice_state(int32_t what) {
 
 // A notification tapped, once; no push token or push here.
 moonbit_string_t mb_host_notice_text(int32_t what) {
-  if (what != 0) return mb_string_from_ns(@"");
+  if (what != 0 || !notice_opened || notice_opened.length == 0) return moonbit_make_string_raw(0);
   NSString *o = notice_opened;
   notice_opened = @"";
   return mb_string_from_ns(o);
