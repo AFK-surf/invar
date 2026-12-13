@@ -282,3 +282,220 @@ test "a burst's kept column moved by what holds it scrolling, no pass made, is w
   debug_assert(inner.at(t) == inner_at, "the inner moved away is not asked")
   t.dispose()
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Tree::wheel_plain_under without a walk down: PerfAux's `wheel_block_marks` counts the live nodes hosting an old
+// view, letting a wheel through or a top row (zz_invar_hit_hot.pion); where it is 0, only another node taking a wheel
+// can block, found among those said to (`wheel_nodes`) by walking up from each. Checked against the counts recounted
+// from the nodes and against the walk down as it was.
+// ---------------------------------------------------------------------------------------------------------------
+
+// (the marks counted again from the live nodes)
+fn wpm_recount(t : Tree) -> Int {
+  let mut n = 0
+  for i in 0..<t.nodes.length() {
+    let m = t.nodes[i]
+    if m.live {
+      n = n + m.wheel_block_marks()
+    }
+  }
+  n
+}
+
+// (what the walk down from `took` found, as Tree::wheel_plain_under walked before)
+fn wpm_plain_walked(t : Tree, took : NodeId) -> Bool {
+  let stack : Array[Int] = []
+  for k in t.nodes[took.at].kids() {
+    stack.push(k)
+  }
+  while stack.length() > 0 {
+    let at = stack[stack.length() - 1]
+    stack.truncate(stack.length() - 1)
+    let m = t.nodes[at]
+    guard m.live else { continue }
+    if m.hosted || m.input.on_wheel is Some(_) || m.input.bit(input_wheel_passes) || m.input.bit(input_top_row) {
+      return false
+    }
+    for k in m.kids() {
+      stack.push(k)
+    }
+  }
+  true
+}
+
+// (a column of `rows` keyed rows, the keys a window over a long list moved by the test so rows are made and let go
+// each frame; `extra` 0 none, 1 a row taking a wheel, 2 an old view hosted, 3 letting a wheel through, 4 a top row,
+// shown where `shown` holds)
+fn wpm_tree(col_id : signals::Ref[NodeId], first : signals::Signal[Int], extra : Int, shown : signals::Signal[Bool]) -> Tree {
+  Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+    root.box(fn(col : View) {
+      col_id.v = col.id()
+      let _ = col.width(Is(Some(300.0))).height(Is(Some(300.0)))
+      .scrolls(Scroll::new(), fn(held : View) {
+        held.each(
+          fn() {
+            let f = first.get()
+            let ks : Array[Int] = []
+            for i in 0..<20 {
+              ks.push(f + i)
+            }
+            ks
+          },
+          fn(k) { k },
+          fn(r : View, _k) {
+            r.height(Is(Some(30.0))).row(Is(true)).on_press(fn() { () })
+            r.box(fn(c : View) { let _ = c.width(Is(Some(200.0))).height(Is(Some(20.0))) })
+          },
+        )
+        held.show(fn() { shown.get() }, fn(s : View) {
+          let _ = s.box(fn(b : View) {
+            let _ = b.width(Is(Some(60.0))).height(Is(Some(30.0)))
+            if extra == 1 {
+              let _ = b.on_wheel_moves(fn(_) { false })
+            } else if extra == 2 {
+              let _ = b.hosted()
+            } else if extra == 3 {
+              let _ = b.wheel_passes()
+            } else if extra == 4 {
+              let _ = b.moves_window(true)
+            }
+          })
+        }, at_once=true)
+      })
+    })
+  })
+}
+
+test "wheel_plain_under: rows made and let go under a column, no mark anywhere: plain, nothing walked down" {
+  let col_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let first = signals::signal(0)
+  let shown = signals::signal(false)
+  let t = wpm_tree(col_id, first, 0, shown)
+  t.frame(400.0, 400.0, now=0.0)
+  let took = col_id.v
+  debug_assert(t.alive_id(took), "the column is live")
+  let walks = t.wheel_plain_dfs_walks()
+  for k in 1..=60 {
+    let made = t.work.made
+    first.set(k * 3)
+    t.frame(400.0, 400.0, now=16.0 * k.to_double())
+    debug_assert(t.work.made > made, "frame \{k} made rows")
+    debug_assert(t.wheel_block_marks_counted() == 0 && wpm_recount(t) == 0, "frame \{k}: no mark")
+    debug_assert(t.wheel_plain_under(took), "frame \{k}: plain")
+    debug_assert(wpm_plain_walked(t, took), "frame \{k}: the walk down finds it plain too")
+  }
+  debug_assert(t.wheel_plain_dfs_walks() == walks, "no walk down: \{walks} -> \{t.wheel_plain_dfs_walks()}")
+  // (a wheel's walk there, then a burst's samples: kept, as before)
+  t.wheel_at(100.0, 100.0, 0.0, 10.0, 0, 2000.0) |> ignore
+  let ww = t.wheel_walks
+  whc_burst(t, 100.0, 100.0, 10.0, 2004.0)
+  debug_assert(t.wheel_walks == ww, "the burst's sample made no walk")
+  debug_assert(t.wheel_plain_dfs_walks() == walks, "nor a walk down")
+  t.dispose()
+}
+
+test "wheel_plain_under: a row taking a wheel under the column, no other mark: not plain, nothing walked down" {
+  let col_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let first = signals::signal(0)
+  let shown = signals::signal(true)
+  let t = wpm_tree(col_id, first, 1, shown)
+  t.frame(400.0, 400.0, now=0.0)
+  let took = col_id.v
+  let walks = t.wheel_plain_dfs_walks()
+  for k in 1..=10 {
+    first.set(k)
+    t.frame(400.0, 400.0, now=16.0 * k.to_double())
+    debug_assert(t.wheel_block_marks_counted() == 0 && wpm_recount(t) == 0, "frame \{k}: no mark")
+    debug_assert(!t.wheel_plain_under(took), "frame \{k}: the row taking a wheel blocks")
+    debug_assert(!wpm_plain_walked(t, took), "frame \{k}: as the walk down finds")
+  }
+  shown.set(false)
+  t.frame(400.0, 400.0, now=1000.0)
+  debug_assert(t.wheel_plain_under(took), "the row gone: plain")
+  debug_assert(t.wheel_plain_dfs_walks() == walks, "no walk down")
+  t.dispose()
+}
+
+test "wheel_plain_under: hosted, wheel_passes and top rows counted as they come and go, slots made again clean" {
+  for extra in 2..=4 {
+    let col_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+    let first = signals::signal(0)
+    let shown = signals::signal(false)
+    let t = wpm_tree(col_id, first, extra, shown)
+    t.frame(400.0, 400.0, now=0.0)
+    let took = col_id.v
+    debug_assert(t.wheel_block_marks_counted() == 0, "\{extra}: none at first")
+    debug_assert(t.wheel_plain_under(took), "\{extra}: plain at first")
+    for round in 0..<3 {
+      let now = 100.0 * (round * 4).to_double()
+      shown.set(true)
+      t.frame(400.0, 400.0, now=now + 16.0)
+      debug_assert(t.wheel_block_marks_counted() == 1 && wpm_recount(t) == 1, "\{extra}/\{round}: one mark shown")
+      let walks = t.wheel_plain_dfs_walks()
+      debug_assert(!t.wheel_plain_under(took), "\{extra}/\{round}: blocked")
+      debug_assert(t.wheel_plain_dfs_walks() == walks + 1, "\{extra}/\{round}: walked down where a mark is")
+      shown.set(false)
+      // (its slot let go of, then made again by the rows moved: nothing of the mark left on it)
+      t.frame(400.0, 400.0, now=now + 32.0)
+      first.set(first.get() + 7)
+      t.frame(400.0, 400.0, now=now + 48.0)
+      debug_assert(t.wheel_block_marks_counted() == 0 && wpm_recount(t) == 0, "\{extra}/\{round}: gone, none")
+      let walks2 = t.wheel_plain_dfs_walks()
+      debug_assert(t.wheel_plain_under(took), "\{extra}/\{round}: plain again")
+      debug_assert(t.wheel_plain_dfs_walks() == walks2, "\{extra}/\{round}: no walk down")
+    }
+    t.dispose()
+  }
+}
+
+test "wheel_plain_under: marks of parked rows counted till they are retired" {
+  let keys = signals::signal([0, 1, 2])
+  let kept = signals::signal([0, 1, 2])
+  let col_id = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root : View) {
+    let _ = root.box(fn(col : View) {
+      col_id.v = col.id()
+      let _ = col.width(Is(Some(200.0))).height(Is(Some(200.0))).on_wheel(fn(_) { () })
+      col.each(
+        fn() { keys.get() },
+        fn(k) { k },
+        fn(row : View, item) {
+          let _ = row.width(Is(Some(80.0))).height(Is(Some(40.0)))
+          let k = signals::untracked(fn() { item.get() })
+          if k == 0 {
+            let _ = row.wheel_passes()
+          } else if k == 1 {
+            let _ = row.moves_window(true)
+          } else {
+            let _ = row.hosted()
+          }
+        },
+        keeps=fn() { kept.get() },
+      )
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let took = col_id.v
+  debug_assert(t.wheel_block_marks_counted() == 3 && wpm_recount(t) == 3, "three marks: \{t.wheel_block_marks_counted()}")
+  debug_assert(!t.wheel_plain_under(took), "blocked")
+  // (parked: out of the column, still live and counted)
+  keys.set([])
+  t.frame(200.0, 200.0, now=16.0)
+  debug_assert(t.wheel_block_marks_counted() == wpm_recount(t), "parked: as recounted \{wpm_recount(t)}")
+  debug_assert(t.wheel_plain_under(took) == wpm_plain_walked(t, took), "parked: as the walk down finds")
+  kept.set([0])
+  t.frame(200.0, 200.0, now=32.0)
+  debug_assert(t.wheel_block_marks_counted() == wpm_recount(t), "two retired: as recounted \{wpm_recount(t)}")
+  kept.set([])
+  t.frame(200.0, 200.0, now=48.0)
+  debug_assert(t.wheel_block_marks_counted() == 0 && wpm_recount(t) == 0, "all retired: none")
+  let walks = t.wheel_plain_dfs_walks()
+  debug_assert(t.wheel_plain_under(took), "plain")
+  debug_assert(t.wheel_plain_dfs_walks() == walks, "no walk down")
+  // (back: made again in what slots were let go of, counted anew)
+  keys.set([0, 1, 2])
+  t.frame(200.0, 200.0, now=64.0)
+  debug_assert(t.wheel_block_marks_counted() == 3 && wpm_recount(t) == 3, "made again: three")
+  t.dispose()
+}

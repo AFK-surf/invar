@@ -120,6 +120,11 @@ struct PerfAux {
   wheel_marks : Array[Int]
   mut wheel_epoch : Int
   mut wheel_walking : Int
+  // live nodes hosting an old view, letting a wheel through or a top row (one each): where none is, what holds no
+  // other node taking a wheel is plain to a wheel's walk without walking it (Tree::wheel_plain_under,
+  // zz_invar_hit_hot.pion); and how often that walk was made all the same (for tests)
+  mut wheel_block_marks : Int
+  mut wheel_plain_dfs_walks : Int
   // where each holder is placed (x, y, alpha, scale: 4 a node), kept through a pass that asks it of many it
   // holds (Tree::withins_told: Tree::projected, nothing sticking or flying), stamped by the pass's epoch; on only for it
   mut proj_memo_on : Bool
@@ -201,6 +206,8 @@ fn perf_aux_new() -> PerfAux {
     wheel_marks: [],
     wheel_epoch: 0,
     wheel_walking: 0,
+    wheel_block_marks: 0,
+    wheel_plain_dfs_walks: 0,
     proj_memo_on: false,
     proj_memo_epoch: 1,
     proj_memo_seen: [],
@@ -276,6 +283,8 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.wheel_marks.clear()
   self.wheel_epoch = 0
   self.wheel_walking = 0
+  self.wheel_block_marks = 0
+  self.wheel_plain_dfs_walks = 0
   self.proj_memo_on = false
   self.proj_memo_epoch = 1
   self.proj_memo_seen.clear()

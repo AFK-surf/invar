@@ -857,8 +857,9 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
   let c0 = c0.unwrap_or(-1.0)
 
   let end = work_now()
-  let c1 = work_thread_cpu()
-  if hostapi::frame_hidden() && !journal_away.v && !journal_hidden.v {
+  // (the thread's CPU read only where it is said: journal_work and journal_report_offscreen_piece note it from 4 ms)
+  let c1 = if c0 >= 0.0 && end - start >= 4.0 { work_thread_cpu() } else { -1.0 }
+  if !journal_away.v && !journal_hidden.v && hostapi::frame_hidden() {
     journal_report_offscreen_piece(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1))
     return
   }
@@ -1043,8 +1044,9 @@ fn journal_frame_ended(t4 : Double, c4? : Double) -> Unit {
   let c4 = c4.unwrap_or(-1.0)
 
   let end = work_now()
-  let cend = work_thread_cpu()
-  if hostapi::frame_hidden() && !journal_away.v && !journal_hidden.v {
+  // (read only where it is said, as journal_event's)
+  let cend = if c4 >= 0.0 && end - t4 >= 4.0 { work_thread_cpu() } else { -1.0 }
+  if !journal_away.v && !journal_hidden.v && hostapi::frame_hidden() {
     journal_report_offscreen_piece(Done::FrameEnd, t4, end, cpu_ms=journal_cpu_delta(c4, cend))
     return
   }

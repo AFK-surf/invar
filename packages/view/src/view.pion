@@ -1464,7 +1464,6 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.parent = parent
       n.slot = false
       n.boxes_due = false
-      n.hosted = false
       self.drawn_clear_set(n, Option::None)
       n.inputs_in = 0
       self.perf.inputs_rev = self.perf.inputs_rev + 1
@@ -9783,7 +9782,7 @@ pub fn View::wheel_passes(self : View) -> View {
   if n.draw_flag(node_no_box) && self.no_box_refused("View::wheel_passes") {
     return self
   }
-  n.input_mut().set_bit(input_wheel_passes, true)
+  self.tree.wheel_block_bit_set(n, input_wheel_passes, true)
   self
 }
 
@@ -10060,7 +10059,23 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
   self.wheel_plain_wheels == wheels {
     return self.wheel_plain
   }
+  let aux = self.perf_aux()
   let mut plain = true
+  if aux.wheel_block_marks == 0 {
+    // (no live node hosts an old view, lets a wheel through or is a top row: what blocks is only another node taking a
+    // wheel, all of which are among those said to, zz_invar_hit_hot.pion; walked up from each, not down from `took`)
+    let ws = aux.wheel_nodes
+    for k in 0..<ws.length() {
+      let w = ws[k]
+      if w != took && self.alive_id(w) && self.nodes[w.at].input.on_wheel is Some(_) && self.holds_at(took.at, w.at) {
+        plain = false
+        break
+      }
+    }
+    self.wheel_plain_keep(took, plain, wheels)
+    return plain
+  }
+  aux.wheel_plain_dfs_walks = aux.wheel_plain_dfs_walks + 1
   let stack : Array[Int] = []
   for k in self.nodes[took.at].kids() {
     stack.push(k)
@@ -10081,13 +10096,19 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
       stack.push(k)
     }
   }
+  self.wheel_plain_keep(took, plain, wheels)
+  plain
+}
+
+///|
+/// What Tree::wheel_plain_under found of `took`, kept for as long as the counts it was found at hold.
+fn Tree::wheel_plain_keep(self : Tree, took : NodeId, plain : Bool, wheels : Int) -> Unit {
   self.wheel_plain = plain
   self.wheel_plain_took = took
   self.wheel_plain_made = self.work.made
   self.wheel_plain_let_go = self.work.let_go
   self.wheel_plain_inputs_rev = self.perf.inputs_rev
   self.wheel_plain_wheels = wheels
-  plain
 }
 
 ///|
@@ -10352,7 +10373,7 @@ pub fn View::moves_window(self : View, into on : Live[Bool]) -> View {
   if n.draw_flag(node_no_box) && self.no_box_refused("View::moves_window") {
     return self
   }
-  n.input_mut().set_bit(input_top_row, true)
+  self.tree.wheel_block_bit_set(n, input_top_row, true)
   self.tree.inputs_own_said(self.at)
   self.tree.hits_bump()
   n.prop_stop(Prop::MovesWindow.ord())
@@ -21363,7 +21384,7 @@ pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
   // Pion has no `#callsite(autofill(loc))`: pass this call's place explicitly so Tree::source_of /
   // Ctx::old_source_said report "in an old view made at ..." for hosted views.
   self.box(fn(v) {
-    tree.nodes[v.at].hosted = true
+    tree.hosted_set(tree.nodes[v.at], true)
     tree.kids_seek_invalidate()
     tree.soft_min_applied(v.at)
     tree.inputs_own_said(v.at)

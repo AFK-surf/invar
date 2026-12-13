@@ -1,0 +1,136 @@
+import "signals"
+import "view"
+
+// journal.pion: the thread's CPU time is read as an event or what follows a frame ends only where it is said (from
+// 4 ms of wall time, and where the start was read): the reads a short one made said nothing. frame_meter.pion: off, an
+// input or a frame opens no segment of the window tree's meter.
+
+fn jcl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("journal cpu lazy: " + msg)
+  }
+}
+
+///|
+/// The cpu note of the last piece kept for `what` (an event's name, or "frame-end"), None where it has none or none is.
+fn jcl_cpu_of(what : String) -> Option[Double] {
+  let mut out : Option[Double] = None
+  for e in journal() {
+    match e {
+      Entry::Work(w) => {
+        let hit = match w.what {
+          Done::Event(n) => n == what
+          Done::FrameEnd => what == "frame-end"
+          _ => false
+        }
+        if hit {
+          out = None
+          for n in w.notes {
+            if n.0 == "cpu" {
+              out = Some(n.1)
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+test "journal: the thread's CPU read only for an event or a frame's end of 4 ms or more, said as before" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  journal_reset()
+  let now = signals::ref_new(100.0)
+  let cpu = signals::ref_new(50.0)
+  let reads = signals::ref_new(0)
+  set_work_clock(Some(fn() { now.v }))
+  thread_cpu_clock.v = Some(fn() {
+    reads.v = reads.v + 1
+    cpu.v
+  })
+  // (short events and frames' ends: no read, nothing said, as nothing was said before)
+  for i in 0..<20 {
+    let start = now.v
+    now.v = start + 2.0
+    cpu.v = cpu.v + 1.5
+    journal_event("short", start, c0=cpu.v - 1.5)
+    let t4 = now.v
+    now.v = t4 + 3.9
+    journal_frame_ended(t4, c4=cpu.v)
+    let _ = i
+  }
+  jcl_check(reads.v == 0, "no read for short pieces: \{reads.v}")
+  // (a slow event: read once, its cpu said)
+  let start = now.v
+  let c0 = cpu.v
+  now.v = start + 12.0
+  cpu.v = c0 + 3.5
+  journal_event("slow", start, c0=c0)
+  jcl_check(reads.v == 1, "one read for the slow event: \{reads.v}")
+  jcl_check(jcl_cpu_of("slow") == Some(3.5), "its cpu said: \{jcl_cpu_of("slow").unwrap_or(-1.0)}")
+  // (one of exactly 4 ms: read and said, as journal_work says it from 4 ms)
+  let start = now.v
+  let c0 = cpu.v
+  now.v = start + 4.0
+  cpu.v = c0 + 2.0
+  journal_event("edge", start, c0=c0)
+  jcl_check(reads.v == 2 && jcl_cpu_of("edge") == Some(2.0), "4 ms: read and said")
+  // (a slow event whose start was not read: no read, nothing said, as before)
+  let start = now.v
+  now.v = start + 9.0
+  journal_event("unread", start)
+  jcl_check(reads.v == 2 && jcl_cpu_of("unread") is None, "start unread: no read, nothing said")
+  // (a slow frame's end: read once, its cpu said)
+  let t4 = now.v
+  let c4 = cpu.v
+  now.v = t4 + 7.0
+  cpu.v = c4 + 6.0
+  journal_frame_ended(t4, c4=c4)
+  jcl_check(reads.v == 3, "one read for the slow frame's end: \{reads.v}")
+  jcl_check(jcl_cpu_of("frame-end") == Some(6.0), "its cpu said: \{jcl_cpu_of("frame-end").unwrap_or(-1.0)}")
+  thread_cpu_clock.v = None
+  set_work_clock(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "frame_meter: off, an input or a frame opens no segment of the tree's meter; on again, counted as before" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.width(200.0).height(40.0).words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore }) |> ignore
+  })
+  t.draw()
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic()
+  }
+  let m = tree.meter()
+  frame_work_on(false)
+  let segs = m.count(view::WorkCount::Segs)
+  jcl_check(frame_meter_open() is None, "off: none opened")
+  jcl_check(!m.open() && !m.is_on(), "off: the meter shut and off")
+  tick.set(1)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  jcl_check(!m.open() && m.count(view::WorkCount::Segs) == segs, "off: a frame counted nothing")
+  frame_work_on(true)
+  let opened = frame_meter_open()
+  jcl_check(opened is Some(_) && m.open() && m.is_on(), "on: opened")
+  frame_meter_close(opened)
+  jcl_check(!m.open(), "on: closed with it")
+  let segs = m.count(view::WorkCount::Segs)
+  tick.set(2)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  jcl_check(m.count(view::WorkCount::Segs) > segs, "on again: the frame counted")
+  // (the next frame alone, the segment opened by hand above counted with the one before)
+  tick.set(3)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  jcl_check(frame_work_last(view::WorkCount::Segs) == 1, "a frame is one segment: \{frame_work_last(view::WorkCount::Segs)}")
+  t.dispose()
+}
