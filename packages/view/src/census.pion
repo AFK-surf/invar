@@ -27,19 +27,19 @@ pub struct Styled {
 /// The live nodes the root holds, each one's values as set (Styled), what holds each before it.
 pub fn Tree::styled(self : Tree) -> Array[Styled] {
   let out : Array[Styled] = []
-  let pt = fn(d : flex::Dim) {
-    match d {
-      .Pt(v) => v
-      _ => 0.0
-    }
-  }
-  let out_cap = out; let pt_cap = pt; let self_cap = self; ()
+  let out_cap = out; let self_cap = self; ()
   if self.nodes.length() > 0 {
-    tree_styled_walk(out_cap, pt_cap, self_cap, 0)
+    tree_styled_walk(out_cap, self_cap, 0)
   }
   out
 }
-fn tree_styled_walk(out_cap : Array[Styled], pt_cap : (flex::Dim) -> Double, self_cap : Tree, at : Int) -> Unit {
+///|
+/// A length of kind `kind` and number `num` in points where it says points, else none (a Style's, nothing boxed).
+fn styled_pt(kind : Int, num : Double) -> Double {
+  if kind == flex::LEN_PT { num } else { 0.0 }
+}
+
+fn tree_styled_walk(out_cap : Array[Styled], self_cap : Tree, at : Int) -> Unit {
   let n = self_cap.nodes[at]
   if !n.live {
     return
@@ -78,13 +78,19 @@ fn tree_styled_walk(out_cap : Array[Styled], pt_cap : (flex::Dim) -> Double, sel
     spaces: if n.slot {
       []
     } else {
-      [pt_cap(st.get_padding_left()), pt_cap(st.get_padding_top()), pt_cap(st.get_padding_right()), pt_cap(st.get_padding_bottom()), pt_cap(st.get_gap_row())]
+      [
+        styled_pt(st.padding_left_kind(), st.padding_left_value()),
+        styled_pt(st.padding_top_kind(), st.padding_top_value()),
+        styled_pt(st.padding_right_kind(), st.padding_right_value()),
+        styled_pt(st.padding_bottom_kind(), st.padding_bottom_value()),
+        styled_pt(st.gap_row_kind(), st.gap_row_value()),
+      ]
     },
     radius: l.radius,
     ground: l.ground,
     edge: if l.edge.0 > 0.0 { l.edge.1 } else { 0L },
   })
   for kid in n.kids() {
-    tree_styled_walk(out_cap, pt_cap, self_cap, kid)
+    tree_styled_walk(out_cap, self_cap, kid)
   }
 }

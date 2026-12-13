@@ -1311,6 +1311,108 @@ pub fn Style::get_gap_col(self : Style) -> Dim {
 }
 
 ///|
+/// Whether a length of kind `ka` and number `va` is the one of kind `kb` and number `vb`, as Dim's `==` says of the
+/// Dims they make (dim_of): the same kind, and for any but LEN_AUTO the same number (NaN never, -0.0 as 0.0).
+fn same_len(ka : Int, va : Double, kb : Int, vb : Double) -> Bool {
+  ka == kb && (ka == LEN_AUTO || va == vb)
+}
+
+///|
+/// The number a length of kind `k` keeps as set with `n` (Style::set_<name>(dim_of(k, n))): none (0.0) where Auto.
+fn raw_v(k : Int, n : Double) -> Double {
+  if k == LEN_AUTO { 0.0 } else { n }
+}
+
+///|
+/// Its least width set to what kind `kind` (LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN) and number `num` say, nothing
+/// boxed: what `get_min_width() != dim_of(kind, num)` and `set_min_width(dim_of(kind, num))` do, bit for bit. Whether it
+/// was otherwise (and so set).
+pub fn Style::set_min_width_raw(self : Style, kind : Int, num : Double) -> Bool {
+  if same_len(self.min_width_kind(), self.min_width_value(), kind, num) {
+    return false
+  }
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_MIN_WIDTH, kind)
+  let v = raw_v(kind, num)
+  if !physical_equal(self.extra_dims, no_extra_dims) {
+    self.extra_dims.min_width_v = v
+  } else if !zero_bits(v) {
+    self.extra().min_width_v = v
+  }
+  true
+}
+
+///|
+/// Its most width set to what kind `kind` and number `num` say, nothing boxed (Style::set_min_width_raw's way): whether
+/// it was otherwise (and so set).
+pub fn Style::set_max_width_raw(self : Style, kind : Int, num : Double) -> Bool {
+  if same_len(self.max_width_kind(), self.max_width_value(), kind, num) {
+    return false
+  }
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_MAX_WIDTH, kind)
+  let v = raw_v(kind, num)
+  if !physical_equal(self.extra_dims, no_extra_dims) {
+    self.extra_dims.max_width_v = v
+  } else if !zero_bits(v) {
+    self.extra().max_width_v = v
+  }
+  true
+}
+
+///|
+/// Its row gap set to what kind `kind` and number `num` say, nothing boxed: `set_gap_row(dim_of(kind, num))`.
+pub fn Style::set_gap_row_raw(self : Style, kind : Int, num : Double) -> Unit {
+  self.dim_kinds = kinds_with(self.dim_kinds, DIM_GAP_ROW, kind)
+  self.gap_row_v = raw_v(kind, num)
+}
+
+///|
+/// Whether its 25 lengths are those of `other`, each as `get_<name>() == other.get_<name>()` says (Dim's `==`: the
+/// same kind, and but for Auto the same number), nothing boxed. Its flags beside the kinds (box sizing and the rest)
+/// are not lengths and not looked at. The cold numbers are looked at only where either has its own ExtraDims: both on
+/// the shared no_extra_dims, each is +0.0 (never written), the same.
+pub fn Style::same_dims(self : Style, other : Style) -> Bool {
+  let ka = self.dim_kinds
+  let kb = other.dim_kinds
+  // (the 25 kinds, bits 0–49; the flags above them not lengths)
+  if ((ka ^ kb) & 0x3FFFFFFFFFFFFL) != 0L {
+    return false
+  }
+  // (the hot numbers, held in the style itself)
+  if !same_len(kind_at(ka, DIM_WIDTH), self.width_v, kind_at(kb, DIM_WIDTH), other.width_v) ||
+  !same_len(kind_at(ka, DIM_HEIGHT), self.height_v, kind_at(kb, DIM_HEIGHT), other.height_v) ||
+  !same_len(kind_at(ka, DIM_PADDING_LEFT), self.padding_left_v, kind_at(kb, DIM_PADDING_LEFT), other.padding_left_v) ||
+  !same_len(kind_at(ka, DIM_PADDING_TOP), self.padding_top_v, kind_at(kb, DIM_PADDING_TOP), other.padding_top_v) ||
+  !same_len(kind_at(ka, DIM_PADDING_RIGHT), self.padding_right_v, kind_at(kb, DIM_PADDING_RIGHT), other.padding_right_v) ||
+  !same_len(kind_at(ka, DIM_PADDING_BOTTOM), self.padding_bottom_v, kind_at(kb, DIM_PADDING_BOTTOM), other.padding_bottom_v) ||
+  !same_len(kind_at(ka, DIM_GAP_ROW), self.gap_row_v, kind_at(kb, DIM_GAP_ROW), other.gap_row_v) ||
+  !same_len(kind_at(ka, DIM_GAP_COL), self.gap_col_v, kind_at(kb, DIM_GAP_COL), other.gap_col_v) {
+    return false
+  }
+  let ea = self.extra_dims
+  let eb = other.extra_dims
+  if physical_equal(ea, no_extra_dims) && physical_equal(eb, no_extra_dims) {
+    return true
+  }
+  same_len(kind_at(ka, DIM_BASIS), ea.basis_v, kind_at(kb, DIM_BASIS), eb.basis_v) &&
+  same_len(kind_at(ka, DIM_MIN_WIDTH), ea.min_width_v, kind_at(kb, DIM_MIN_WIDTH), eb.min_width_v) &&
+  same_len(kind_at(ka, DIM_MIN_HEIGHT), ea.min_height_v, kind_at(kb, DIM_MIN_HEIGHT), eb.min_height_v) &&
+  same_len(kind_at(ka, DIM_MAX_WIDTH), ea.max_width_v, kind_at(kb, DIM_MAX_WIDTH), eb.max_width_v) &&
+  same_len(kind_at(ka, DIM_MAX_HEIGHT), ea.max_height_v, kind_at(kb, DIM_MAX_HEIGHT), eb.max_height_v) &&
+  same_len(kind_at(ka, DIM_MARGIN_LEFT), ea.margin_left_v, kind_at(kb, DIM_MARGIN_LEFT), eb.margin_left_v) &&
+  same_len(kind_at(ka, DIM_MARGIN_TOP), ea.margin_top_v, kind_at(kb, DIM_MARGIN_TOP), eb.margin_top_v) &&
+  same_len(kind_at(ka, DIM_MARGIN_RIGHT), ea.margin_right_v, kind_at(kb, DIM_MARGIN_RIGHT), eb.margin_right_v) &&
+  same_len(kind_at(ka, DIM_MARGIN_BOTTOM), ea.margin_bottom_v, kind_at(kb, DIM_MARGIN_BOTTOM), eb.margin_bottom_v) &&
+  same_len(kind_at(ka, DIM_BORDER_LEFT), ea.border_left_v, kind_at(kb, DIM_BORDER_LEFT), eb.border_left_v) &&
+  same_len(kind_at(ka, DIM_BORDER_TOP), ea.border_top_v, kind_at(kb, DIM_BORDER_TOP), eb.border_top_v) &&
+  same_len(kind_at(ka, DIM_BORDER_RIGHT), ea.border_right_v, kind_at(kb, DIM_BORDER_RIGHT), eb.border_right_v) &&
+  same_len(kind_at(ka, DIM_BORDER_BOTTOM), ea.border_bottom_v, kind_at(kb, DIM_BORDER_BOTTOM), eb.border_bottom_v) &&
+  same_len(kind_at(ka, DIM_INSET_LEFT), ea.inset_left_v, kind_at(kb, DIM_INSET_LEFT), eb.inset_left_v) &&
+  same_len(kind_at(ka, DIM_INSET_TOP), ea.inset_top_v, kind_at(kb, DIM_INSET_TOP), eb.inset_top_v) &&
+  same_len(kind_at(ka, DIM_INSET_RIGHT), ea.inset_right_v, kind_at(kb, DIM_INSET_RIGHT), eb.inset_right_v) &&
+  same_len(kind_at(ka, DIM_INSET_BOTTOM), ea.inset_bottom_v, kind_at(kb, DIM_INSET_BOTTOM), eb.inset_bottom_v)
+}
+
+///|
 /// Whether it takes no room holding nothing (its `gone_empty`).
 pub fn Style::set_gone_empty(self : Style, on : Bool) -> Unit {
   self.set_flag(STYLE_GONE_EMPTY, on)

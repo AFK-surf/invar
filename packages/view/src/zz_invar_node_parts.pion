@@ -1183,7 +1183,8 @@ fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn LookImage::holds_defaults(self : LookImage) -> Bool {
   self.image is Option::None &&
-  self.image_for == (0.0, 0.0) &&
+  self.image_for.0 == 0.0 &&
+  self.image_for.1 == 0.0 &&
   self.image_cover == false &&
   self.image_contain == false &&
   self.image_cover_at is Option::None &&
@@ -1206,9 +1207,17 @@ fn dead_flex_untouched() -> Bool {
   box.pre.is_empty() &&
   box.children.is_empty() &&
   !box.has_measure() &&
-  (box.left, box.top, box.width, box.height) == zero4 &&
-  (box.p_kw, box.p_kh, box.p_cbw, box.p_cbh) == zero4 &&
-  (box.p_w, box.p_h) == zero2 &&
+  // (each as a tuple's == says of it, none made: checked as each layout begins)
+  box.left == 0.0 &&
+  box.top == 0.0 &&
+  box.width == 0.0 &&
+  box.height == 0.0 &&
+  box.p_kw == 0.0 &&
+  box.p_kh == 0.0 &&
+  box.p_cbw == 0.0 &&
+  box.p_cbh == 0.0 &&
+  box.p_w == 0.0 &&
+  box.p_h == 0.0 &&
   box.first_baseline.is_nan() &&
   box.first_line_mid.is_nan() &&
   flex_style_has_defaults(box.style)
@@ -1236,31 +1245,8 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
   style.stretch_past_max == fresh.stretch_past_max &&
   style.fit_need.to_bits() == fresh.fit_need.to_bits() &&
   style.soft_min.to_bits() == fresh.soft_min.to_bits() &&
-  style.get_basis() == fresh.get_basis() &&
-  style.get_width() == fresh.get_width() &&
-  style.get_height() == fresh.get_height() &&
-  style.get_min_width() == fresh.get_min_width() &&
-  style.get_min_height() == fresh.get_min_height() &&
-  style.get_max_width() == fresh.get_max_width() &&
-  style.get_max_height() == fresh.get_max_height() &&
-  style.get_margin_left() == fresh.get_margin_left() &&
-  style.get_margin_top() == fresh.get_margin_top() &&
-  style.get_margin_right() == fresh.get_margin_right() &&
-  style.get_margin_bottom() == fresh.get_margin_bottom() &&
-  style.get_padding_left() == fresh.get_padding_left() &&
-  style.get_padding_top() == fresh.get_padding_top() &&
-  style.get_padding_right() == fresh.get_padding_right() &&
-  style.get_padding_bottom() == fresh.get_padding_bottom() &&
-  style.get_border_left() == fresh.get_border_left() &&
-  style.get_border_top() == fresh.get_border_top() &&
-  style.get_border_right() == fresh.get_border_right() &&
-  style.get_border_bottom() == fresh.get_border_bottom() &&
-  style.get_inset_left() == fresh.get_inset_left() &&
-  style.get_inset_top() == fresh.get_inset_top() &&
-  style.get_inset_right() == fresh.get_inset_right() &&
-  style.get_inset_bottom() == fresh.get_inset_bottom() &&
-  style.get_gap_row() == fresh.get_gap_row() &&
-  style.get_gap_col() == fresh.get_gap_col() &&
+  // (its 25 lengths, each as Dim's == says, nothing boxed)
+  style.same_dims(fresh) &&
   style.get_box_sizing() == fresh.get_box_sizing() &&
   style.fit_whole() == fresh.fit_whole() &&
   style.min_held() == fresh.min_held() &&

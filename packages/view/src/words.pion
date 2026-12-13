@@ -1221,7 +1221,7 @@ pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bo
       Option::None => {
         st.wrap = .NoWrap
         // (one line: its gap's, the same both ways)
-        st.set_gap_row(st.get_gap_col())
+        st.set_gap_row_raw(st.gap_col_kind(), st.gap_col_value())
       }
     }
   })
