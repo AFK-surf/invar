@@ -43,7 +43,8 @@ struct BarState {
   near_left : signals::Signal[Double]
   held : signals::Signal[Bool]
   let_go : signals::Signal[Double]
-  phase : signals::Signal[Int]
+  mut phase : Int
+  shown_on : signals::Signal[Bool]
   mut rest_off : () -> Unit
   fling_end : () -> Double
 }
@@ -59,7 +60,8 @@ fn BarState::new(fling_end : () -> Double) -> BarState {
     near_left: signals::signal(-1.0e9, same=fn(a, b) { a == b }),
     held: signals::signal(false, same=fn(a, b) { a == b }),
     let_go: signals::signal(-1.0e9, same=fn(a, b) { a == b }),
-    phase: signals::signal(0, same=fn(a, b) { a == b }),
+    phase: 0,
+    shown_on: signals::signal(false, same=fn(a, b) { a == b }),
     rest_off: fn() { },
   }
 }
@@ -104,7 +106,7 @@ fn BarState::woke(self : BarState, b : ScrollBar, v : View, now : Double, scroll
     // going said for when it was and read anew as that comes, BarState::rested_at, so what scrolls it each moment the
     // hand moves it sets nothing that shows it; scrolled by what it is on by itself (a fling set going, come to its
     // end), its going said anew, once each)
-    let phase = self.phase.get()
+    let phase = self.phase
     let out = scrolled && by_hand && (phase == 1 || phase == 2) && now < self.hides_at(b)
     if now >= self.hides_at(b) {
       self.in_from.set(self.shown(b, now), loc="ui/src/view/scroll_bar.pion:106:7")
@@ -142,8 +144,9 @@ fn BarState::rested_at(self : BarState, b : ScrollBar, v : View) -> Unit {
     }
     // (gone from the first: never come in)
     let phase = if phase == 1 && self.in_at.get() < -1.0e8 { 0 } else { phase }
-    let prev = self.phase.get()
-    self.phase.set(phase, loc="ui/src/view/scroll_bar.pion:141:5")
+    let prev = self.phase
+    self.phase = phase
+    self.shown_on.set(phase != 0, loc="ui/src/view/scroll_bar.pion:141:5")
     if prev != 0 && phase != 0 {
       v.look_woke()
     }
@@ -502,7 +505,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       // (a target while it shows: coming, out or going, or out at rest along its edge or held; said by its state,
       // never by the time, as a structure's change is said)
       .presses(Live::By(fn() {
-        (b.drawn)() && has_bar() && bar.phase.get() != 0
+        (b.drawn)() && has_bar() && bar.shown_on.get()
       }))
       .on_drag(fn(d) {
         match d.kind {
@@ -594,7 +597,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         .offset(Live::Is((b.grab, b.grab)))
         .radius(Live::Is(b.size / 2.0))
         .ground(Live::By(fn() { if bar.held.get() || thumb.pointed() { (b.ink_held)() } else { (b.ink)() } }))
-        .alpha(Live::By(fn() { if (b.drawn)() && has_bar() && bar.phase.get() != 0 { 1.0 } else { 0.0 } }))
+        .alpha(Live::By(fn() { if (b.drawn)() && has_bar() && bar.shown_on.get() { 1.0 } else { 0.0 } }))
         .visual_look(alpha_only=true, pace_hz=30.0, fn(t) {
           if !(b.drawn)() || !has_bar() {
             return (0.0, 0.0, 0.0, bar_inf)
