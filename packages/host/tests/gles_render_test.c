@@ -2282,6 +2282,130 @@ static void age_sequence(const GLuint *fb, const char *order, const char *events
   }
 }
 
+// Verify the three surface_part() gate fixes (offscreen invisible glass, slightly out-of-bounds dirty
+// rects, and kind == 8 ContentLens) against cold whole-frame renders byte-for-byte, and confirm that
+// kind == 14/15 BlurLayer still falls back to whole-frame with MB_SP_INST_KIND diagnostics.
+static void surface_part_gate_fixes_test(const GLuint *fb) {
+  const double W = 150.0, H = 300.0, scale = 2.0;
+  for (int sc_case = 0; sc_case < 5; sc_case++) {
+    // 0: offscreen invisible glass, 1: out-of-bounds dirty clamp, 2: ContentLens disjoint,
+    // 3: ContentLens intersecting dirty rect, 4: BlurLayer (kind 14/15) fallback + diag
+    int frames = sc_case == 4 ? 4 : 6;
+    unsigned char *cold[6] = {0};
+    for (int pass = 0; pass < 2; pass++) {
+      int last[2] = {-1, -1};
+      int view_gen = 10 + sc_case;
+      glass_forget();
+      canvas_invalidate();
+      surface_forget();
+      pictures_missing = 0;
+      fm_shown(0);
+      age_queries = 0;
+      for (int i = 0; i < frames; i++) {
+        int slot = i & 1;
+        target_fb = fb[slot];
+        test_age = last[slot] < 0 ? 0 : i - last[slot];
+        last[slot] = i;
+        float sc[160 * MB_INST];
+        int n = 0;
+        if (sc_case == 0) {
+          n = plain_chain_scene(sc, 0, 0, 0);
+          // Offscreen invisible glass (x1 < 0 -> grab_of_with_donors returns 0).
+          liquid_at(sc + n++ * MB_INST, -120, 40, 60, 30, 12, -31, W, H, 0);
+          rect_at(sc + n++ * MB_INST, 80, 200, 10, 10, 0, (i % 5) * 0.2, 0.4, 0.8, 0, W, H);
+          if (pass) fm_said(78, 198, 14, 14);
+        } else if (sc_case == 1) {
+          n = plain_chain_scene(sc, 0, 0, 0);
+          double r0 = (i % 2 == 0) ? 0.1 + 0.15 * (i % 5) : 0.2;
+          double r1 = (i % 2 == 1) ? 0.1 + 0.15 * (i % 5) : 0.7;
+          rect_at(sc + n++ * MB_INST, 0, 180, 10, 10, 0, r0, 0.35, 0.75, 0, W, H);
+          rect_at(sc + n++ * MB_INST, 120, 290, 10, 10, 0, r1, 0.55, 0.25, 0, W, H);
+          if (pass) {
+            if (i % 2 == 0) fm_said(-2.0, 178.0, 14.0, 14.0);
+            else fm_said(118.0, 288.0, 14.0, 15.0);  // y + h = 303.0 = cur_h + 3.0
+          }
+        } else if (sc_case == 2) {
+          // plain_chain_scene variant 4 includes a kind == 8 ContentLens at (40, 50, 24, 16).
+          n = plain_chain_scene(sc, 0, 0, 4);
+          rect_at(sc + n++ * MB_INST, 80, 200, 10, 10, 0, (i % 5) * 0.2, 0.4, 0.8, 0, W, H);
+          if (pass) fm_said(78, 198, 14, 14);
+        } else if (sc_case == 3) {
+          rect_at(sc + n++ * MB_INST, 0, 0, W, H, 0, 0.94, 0.95, 0.97, 0, W, H);
+          float *ln = sc + n++ * MB_INST;
+          rect_at(ln, 40, 120, 32, 20, 8, 1, 1, 1, 0, W, H);
+          ln[4] = 8.0f;
+          ln[7] = 2.0f;
+          ln[11] = 1.0f;
+          ln[12] = 1.0f;
+          rect_at(sc + n++ * MB_INST, 46, 124, 20, 12, 0, 0.15 + 0.18 * (i % 5), 0.45, 0.85, 0, W, H);
+          if (pass) fm_said(34, 114, 44, 32);
+        } else {
+          rect_at(sc + n++ * MB_INST, 0, 0, W, H, 0, 0.94, 0.95, 0.97, 0, W, H);
+          float *bl = sc + n++ * MB_INST;
+          rect_at(bl, 20, 40, 24, 16, 14, 0, 0, 0, 0, W, H);
+          bl[7] = 2.0f;
+          rect_at(sc + n++ * MB_INST, 22, 42, 20, 12, 0, 0.8, 0.3, 0.2, 0, W, H);
+          rect_at(sc + n++ * MB_INST, 20, 40, 24, 16, 15, 0, 0, 0, 0, W, H);
+          rect_at(sc + n++ * MB_INST, 80, 200, 10, 10, 0, (i % 5) * 0.2, 0.4, 0.8, 0, W, H);
+          if (pass) fm_said(78, 198, 14, 14);
+        }
+        if (!pass) {
+          glass_forget();
+          cur_w = W; cur_h = H; cur_scale = scale;
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(sc, n, 0.97, 0.97, 0.98);
+          cold[i] = pixels_of_fb(target_fb);
+          continue;
+        }
+        handed_frame got;
+        float *f = fm_present(gl_frame_floats(n), n, 0.97, 0.97, 0.98, W, H, scale);
+        fm_made.count = mb_groups_floats(f, sc, n);
+        CHECK(fm_publish());
+        CHECK(fm_take(&got));
+        fm_keep(&got, 1);
+
+        chat_stats_begin(target_fb);
+        current_draw_fb = (GLuint)-1;
+        age_target = target_fb;
+        age_ground = 0;
+        age_target_ops = 0;
+        age_grounds_n = 0;
+        dmg_calls = dmg_bad = dmg_n = 0;
+        dmg_q0 = age_queries;
+        int before = blurs_made;
+        gl_present_window_damage(view_gen, query_age, spy_set_damage);
+        fm_shown(!encode_missing);
+        surface_swapped();
+        chat_stats st;
+        chat_stats_end(&st, 1, before, 0);
+        age_target = 0;
+
+        MBGlSurfacePartDiag diag;
+        gl_surface_part_diag_take(&diag);
+        int hit = age_ground > 0 && !st.ops[PC_TARGET][PO_CLEAR_FULL];
+        if (sc_case < 4) {
+          int want = i >= 2;
+          if (hit != want)
+            fprintf(stderr, "surface_part_gate_fixes case=%d frame=%d hit=%d want=%d reason=%d sub=0x%x\n",
+                    sc_case, i, hit, want, diag.last_reason, diag.last_sub);
+          CHECK(hit == want);
+          CHECK(dmg_calls == want && !dmg_bad);
+          if (want) CHECK(diag.last_reason == MB_SP_HIT && dmg_n >= 1);
+        } else {
+          CHECK(hit == 0 && dmg_calls == 0);
+          if (i >= 2) CHECK(diag.last_reason == MB_SP_INST_KIND && (diag.last_sub & 0xffu) == 14u);
+        }
+        unsigned char *pix = pixels_of_fb(target_fb);
+        CHECK(memcmp(pix, cold[i], (size_t)fb_w * fb_h * 4) == 0);
+        free(pix);
+        CHECK(glGetError() == GL_NO_ERROR);
+      }
+    }
+    for (int i = 0; i < frames; i++) free(cold[i]);
+  }
+  printf("gles_render_test: surface_part_gate_fixes ok\n");
+}
+
 static void surface_age_test(void) {
   GLuint fb[4], tex[4], saved = target_fb;
   int saved_off = offscreen;
@@ -2337,6 +2461,7 @@ static void surface_age_test(void) {
   age_sequence(fb, "000000000000", "..C..G..C...", ".+.++.++.+++", 1, 'c');
   // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
   age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++...", 0, 'c');
+  surface_part_gate_fixes_test(fb);
   surface_forget();
   glass_forget();
   canvas_invalidate();

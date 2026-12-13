@@ -596,10 +596,52 @@ static void *gs_proc(const char *name) {
   return proc ? proc(name) : NULL;
 }
 
+// Asynchronous offscreen layer destruction queue for two-thread mode: logic thread enqueues layer ids
+// without blocking on gl_sync(), and the GL thread drains them in FIFO order before any subsequent
+// gl_sync() operation or trim, after presenting the current frame in Native_draw, and after context recreation.
+static pthread_mutex_t layer_destroy_mu = PTHREAD_MUTEX_INITIALIZER;
+static int32_t *layer_destroy_ids;
+static int layer_destroy_len;
+static int layer_destroy_cap;
+
+static void enqueue_layer_destroy(int32_t id) {
+  pthread_mutex_lock(&layer_destroy_mu);
+  int cur = layer_destroy_len;
+  if (cur == layer_destroy_cap) {
+    int ncap = layer_destroy_cap ? layer_destroy_cap * 2 : 16;
+    int32_t *grown = (int32_t *)realloc(layer_destroy_ids, (size_t)ncap * sizeof(int32_t));
+    if (!grown) {
+      pthread_mutex_unlock(&layer_destroy_mu);
+      return;
+    }
+    layer_destroy_ids = grown;
+    layer_destroy_cap = ncap;
+  }
+  layer_destroy_ids[cur] = id;
+  __atomic_store_n(&layer_destroy_len, cur + 1, __ATOMIC_RELEASE);
+  pthread_mutex_unlock(&layer_destroy_mu);
+}
+
+static void drain_pending_layer_destroys(void) {
+  if (__atomic_load_n(&layer_destroy_len, __ATOMIC_ACQUIRE) == 0) return;
+  pthread_mutex_lock(&layer_destroy_mu);
+  int32_t *ids = layer_destroy_ids;
+  int n = layer_destroy_len;
+  layer_destroy_ids = NULL;
+  layer_destroy_cap = 0;
+  __atomic_store_n(&layer_destroy_len, 0, __ATOMIC_RELEASE);
+  pthread_mutex_unlock(&layer_destroy_mu);
+  for (int i = 0; i < n; i++) {
+    gl_layer_destroy(ids[i]);
+  }
+  free(ids);
+}
+
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
   __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
   gl_setup();
+  drain_pending_layer_destroys();
   // (a frame drawn in sixteen timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages; one
   // in sixteen as what a timer query costs a tiler's driver is not known: a few a second are enough to read)
   gl_gpu_stages_enable(16, gs_proc);
@@ -659,9 +701,15 @@ static void window_age_setup(void) {
   // (a damage region — and EGL_BUFFER_AGE_KHR when only EGL_KHR_partial_update is advertised — requires a surface
   // whose buffers are not preserved across swaps, EGL_BUFFER_DESTROYED; EGL_EXT_buffer_age alone works on preserved)
   EGLint swap = 0;
+  int has_ext_age = mb_egl_has_ext(ext, "EGL_EXT_buffer_age");
+  int has_khr_partial = mb_egl_has_ext(ext, "EGL_KHR_partial_update");
+  int has_set_damage = window_api.set_damage != NULL;
   int is_destroyed = window_api.query(window_egl.dpy, draw, EGL_SWAP_BEHAVIOR, &swap) && swap == EGL_BUFFER_DESTROYED;
   int can_query_age = 0, can_partial_update = 0;
-  mb_android_egl_age_caps(ext, window_api.set_damage != NULL, is_destroyed, &can_query_age, &can_partial_update);
+  mb_android_egl_age_caps(ext, has_set_damage, is_destroyed, &can_query_age, &can_partial_update);
+  LOG("window_age_setup: ext_age=%d khr_partial=%d swap=0x%x destroyed=%d set_damage=%d can_age=%d can_partial=%d fb=%dx%d",
+      has_ext_age, has_khr_partial, (unsigned)swap, is_destroyed, has_set_damage, can_query_age, can_partial_update,
+      fb_w, fb_h);
   if (!can_query_age) return;
   window_egl.draw = draw;
   window_egl.has_partial_update = can_partial_update;
@@ -826,6 +874,11 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
+static int64_t sp_log_last_ns;
+static uint32_t sp_log_prev_hits;
+static uint32_t sp_log_prev_misses;
+static int sp_log_first_hit;
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
   // (another surface current, or this one at another size: drawn whole, nothing of the run kept)
@@ -833,6 +886,26 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
                 window_surface_ok();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
+  drain_pending_layer_destroys();
+  {
+    MBGlSurfacePartDiag sp;
+    gl_surface_part_diag_take(&sp);
+    uint32_t dh = sp.hits - sp_log_prev_hits;
+    uint32_t dm = sp.misses - sp_log_prev_misses;
+    if (dh || dm) {
+      int64_t now_ns = android_monotonic_ns();
+      int first_hit = !sp_log_first_hit && dh > 0;
+      if (first_hit || !sp_log_last_ns || now_ns - sp_log_last_ns >= 5000000000LL) {
+        if (first_hit) sp_log_first_hit = 1;
+        sp_log_last_ns = now_ns;
+        sp_log_prev_hits = sp.hits;
+        sp_log_prev_misses = sp.misses;
+        LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
+            dh, dm, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown, can_age,
+            window_egl.has_partial_update);
+      }
+    }
+  }
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
 }
@@ -853,6 +926,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *en
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
+  drain_pending_layer_destroys();
   mb_render_trim();
   fm_shown(0);
 }
@@ -958,6 +1032,7 @@ static int32_t gl_sync_run(void) {
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) {
   surface_forget();
+  drain_pending_layer_destroys();
   sync_ask.result = gl_sync_run();
 }
 
@@ -977,17 +1052,27 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
   sync_ask.h = h;
   sync_ask.out = out;
   sync_ask.result = 0;
-  if (one_thread) return gl_sync_run();
-  JNIEnv *env = env_();
-  if (!mbview_cls) {
-    jclass v = (*env)->FindClass(env, "dev/invar/MBView");
-    mbview_cls = (*env)->NewGlobalRef(env, v);
-    (*env)->DeleteLocalRef(env, v);
-    m_gl_sync = (*env)->GetStaticMethodID(env, mbview_cls, "glSync", "()Z");
+  int64_t t0 = android_monotonic_ns();
+  int32_t res = 0;
+  if (one_thread) {
+    res = gl_sync_run();
+  } else {
+    JNIEnv *env = env_();
+    if (!mbview_cls) {
+      jclass v = (*env)->FindClass(env, "dev/invar/MBView");
+      mbview_cls = (*env)->NewGlobalRef(env, v);
+      (*env)->DeleteLocalRef(env, v);
+      m_gl_sync = (*env)->GetStaticMethodID(env, mbview_cls, "glSync", "()Z");
+    }
+    jboolean ran = (*env)->CallStaticBooleanMethod(env, mbview_cls, m_gl_sync);
+    // (no GL thread to do it: the surface gone, its view paused)
+    res = ran ? sync_ask.result : 0;
   }
-  jboolean ran = (*env)->CallStaticBooleanMethod(env, mbview_cls, m_gl_sync);
-  // (no GL thread to do it: the surface gone, its view paused)
-  return ran ? sync_ask.result : 0;
+  int64_t elapsed_ns = android_monotonic_ns() - t0;
+  if (elapsed_ns > 4000000LL) {
+    LOG("gl_sync slow: kind=%d id=%d ms=%.2f", kind, id, (double)elapsed_ns / 1000000.0);
+  }
+  return res;
 }
 
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
@@ -3416,7 +3501,11 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 }
 
 void mb_host_layer_destroy(int32_t id) {
-  (void)gl_sync(5, id, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  if (one_thread) {
+    gl_layer_destroy(id);
+    return;
+  }
+  enqueue_layer_destroy(id);
 }
 
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {

@@ -1,0 +1,538 @@
+import "collections"
+import "signals"
+
+// Deterministic contract tests for directional offscreen prefetch (GapWorker prewarm) in `list_window.pion`:
+// 1. Initial/static layout mounts strictly the visible rows (0 offscreen prefetch).
+// 2. Downward idle scroll prefetches ahead (1 row/frame, <= 2 frontier) and promotes on viewport entry with 0 rebuilds
+//    and 0 layout/structure work on subsequent warm idle scroll frames.
+// 3. Upward scroll prefetching an unmeasured row whose actual height (180pt) differs drastically from `est` (40pt)
+//    compensates anchor & scroll atomically in the same layout pass with 0.0pt visible row drift.
+// 4. Strict visibility isolation: prefetched offscreen rows never leak into `sight_now`, `seen_before`, or `keep_first`.
+// 5. Frontier cap <= 2, immediate release/recycle on direction reversal and key removal (both plain and `reused` lists).
+
+fn lwp_row_key(words : String) -> Int {
+  guard words.length() > 4 &&
+  words.code_unit_at(0) == 'p'.to_int() &&
+  words.code_unit_at(1) == 'r'.to_int() &&
+  words.code_unit_at(2) == 'o'.to_int() &&
+  words.code_unit_at(3) == 'w'.to_int() else {
+    return -1
+  }
+  let mut k = 0
+  for i in 4..<words.length() {
+    let c = words.code_unit_at(i)
+    guard c >= '0'.to_int() && c <= '9'.to_int() else { return -1 }
+    k = k * 10 + (c - '0'.to_int())
+  }
+  k
+}
+
+fn lwp_drawn_rows(tree : Tree) -> Array[(Int, Double, Double)] {
+  let out : Array[(Int, Double, Double)] = []
+  for d in tree.drawn() {
+    let k = lwp_row_key(d.words)
+    if k >= 0 && d.h > 0.001 {
+      out.push((k, d.y, d.h))
+    }
+  }
+  for i in 1..<out.length() {
+    let mut j = i
+    while j > 0 && out[j - 1].1 > out[j].1 {
+      let tmp = out[j - 1]
+      out[j - 1] = out[j]
+      out[j] = tmp
+      j = j - 1
+    }
+  }
+  out
+}
+
+fn lwp_find_row(rows : Array[(Int, Double, Double)], key : Int) -> Option[(Int, Double, Double)] {
+  for r in rows {
+    if r.0 == key {
+      return Some(r)
+    }
+  }
+  Option::None
+}
+
+test "list_window prefetch: initial static frame mounts strictly visible rows (zero offscreen prefetch)" {
+  let ks = collections::arr_makei(30, fn(i) { i })
+  let sc = Scroll::list()
+  let built : Array[Int] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          built.push(k)
+          slot.box(fn(b : View) {
+            b.height(Is(Some(40.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  // Viewport 200pt / 40pt = exactly rows 0..4 (5 rows).
+  debug_assert(built.length() == 5, "first frame must build strictly 5 visible rows, got \{built.length()}")
+  for i in 0..<5 {
+    debug_assert(built.contains(i), "expected visible row \{i} built")
+  }
+  // Subsequent stationary frames (scroll delta == 0) must still build 0 offscreen rows.
+  t.frame(300.0, 200.0, now=16.0) |> ignore
+  t.frame(300.0, 200.0, now=32.0) |> ignore
+  debug_assert(built.length() == 5, "stationary frames must not prefetch offscreen rows, got \{built.length()}")
+  t.dispose()
+}
+
+test "list_window prefetch: downward idle scroll pre-mounts 1/frame up to 2, stays idle once warm, and promotes with zero rebuild" {
+  let ks = collections::arr_makei(40, fn(i) { i })
+  let sc = Scroll::list()
+  let build_counts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let live_rows : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          let prev = collections::ordered_map_get_mapkey(build_counts, k).unwrap_or(0)
+          build_counts.set(k, prev + 1)
+          live_rows.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_rows.remove(k) })
+            b.height(Is(Some(40.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  // Frame 0: initial static frame -> rows 0..4 mounted.
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 5), "row 5 must not be mounted initially")
+
+  // Frame 1: scroll down by +5pt -> row 5 enters viewport [5, 205] (past_made is Some -> visible mount of row 5).
+  sc.put(5.0)
+  t.frame(300.0, 200.0, now=16.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 5), "row 5 visible at x=5")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 6), "row 6 must not prefetch on visible-mount frame")
+
+  // Frames 2..3: first 2 idle scroll frames (16.7ms hysteresis at 120Hz) keep ScrollShift / looks_alone clean.
+  sc.put(8.0)
+  t.frame(300.0, 200.0, now=32.0) |> ignore
+  sc.put(11.0)
+  t.frame(300.0, 200.0, now=48.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 6), "first 2 idle frames must preserve ScrollShift hysteresis")
+
+  // Frame 4: 3rd consecutive idle scroll frame arms prefetch -> prefetches row 6 ONLY (1 row/frame).
+  sc.put(14.0)
+  t.frame(300.0, 200.0, now=64.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 6), "row 6 must be prefetched once sustained scroll arms")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 7), "must prefetch at most 1 row per frame")
+  debug_assert(collections::ordered_map_get_mapkey(build_counts, 6) == Some(1), "row 6 built once during prefetch")
+
+  // Frame 5: next idle scroll down -> prefetches row 7 ONLY (frontier cap = 2: rows 6 & 7).
+  sc.put(17.0)
+  t.frame(300.0, 200.0, now=80.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 7), "row 7 must be prefetched on next idle scroll frame")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 8), "frontier cap must not exceed 2 rows")
+
+  // Frames 6..8: idle scroll down while frontier [6, 7] is warm -> ZERO structure & ZERO layout work!
+  let struct_before = t.work.structure
+  let layout_before = t.work.computes
+  for step in 0..<3 {
+    sc.put(20.0 + (step * 5).to_double())
+    t.frame(300.0, 200.0, now=96.0 + (step * 16).to_double()) |> ignore
+  }
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 8), "row 8 must stay unmounted while frontier [6,7] is full")
+  debug_assert(t.work.structure == struct_before, "warm frontier idle scroll must do 0 structure work")
+  debug_assert(t.work.computes == layout_before, "warm frontier idle scroll must do 0 layout work")
+
+  // Frame 9: scroll down to x=45 -> row 6 enters viewport [45, 245]!
+  // Row 6 must promote seamlessly with ZERO rebuild and ZERO full column layout (`computes` unchanged)!
+  let row6_builds_before = collections::ordered_map_get_mapkey(build_counts, 6).unwrap_or(0)
+  let computes_before_promote = t.work.computes
+  sc.put(45.0)
+  t.frame(300.0, 200.0, now=144.0) |> ignore
+  let row6_builds_after = collections::ordered_map_get_mapkey(build_counts, 6).unwrap_or(0)
+  debug_assert(row6_builds_after == row6_builds_before, "row 6 must promote into viewport with 0 rebuilds: \{row6_builds_before} -> \{row6_builds_after}")
+  debug_assert(t.work.computes == computes_before_promote, "promoting an already-measured prefetched row must not trigger column relayout")
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 6), "row 6 remains live after promotion")
+
+  // Frame 10: still armed in same direction -> immediately prefetches row 8 on next idle scroll frame without re-arming!
+  sc.put(50.0)
+  t.frame(300.0, 200.0, now=160.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 8), "row 8 prefetched immediately while staying armed")
+
+  // Frame 11: frontier [7, 8] is now warm -> scrolling 1 more frame does 0 structure & 0 layout work and stays anchored!
+  let struct_warm2 = t.work.structure
+  let layout_warm2 = t.work.computes
+  sc.put(55.0)
+  t.frame(300.0, 200.0, now=176.0) |> ignore
+  debug_assert(t.work.structure == struct_warm2, "post-promotion warm scroll must do 0 structure work")
+  debug_assert(t.work.computes == layout_warm2, "post-promotion warm scroll must do 0 layout work")
+  let r6_after_warm = match lwp_find_row(lwp_drawn_rows(t), 6) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  debug_assert((r6_after_warm - (240.0 - 55.0)).abs() <= 0.01, "promoted row 6 must stay anchored at 185pt, got \{r6_after_warm}")
+  t.dispose()
+}
+
+test "list_window prefetch: upward scroll prefetching unmeasured 180pt row (est=40pt) causes 0.0pt visible row drift" {
+  let ks = collections::arr_makei(30, fn(i) { i })
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let live_rows : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let build_counts : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let row_h = fn(k : Int) -> Double { if k == 23 || k == 24 { 180.0 } else { 40.0 } }
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          let prev = collections::ordered_map_get_mapkey(build_counts, k).unwrap_or(0)
+          build_counts.set(k, prev + 1)
+          live_rows.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_rows.remove(k) })
+            b.height(Is(Some(row_h(k))))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        place=place,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  // Start scrolled to bottom (rows 25..29 visible, all 40pt; rows 23 & 24 above viewport NEVER measured, est=40pt, actual=180pt).
+  place.to_end()
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  t.frame(300.0, 200.0, now=16.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 24), "row 24 must be unmounted before scrolling up")
+
+  // First scroll up by -25pt so row 25 is partially above top (-15pt) and row 24 is still NOT visible?
+  // Wait: at bottom (x=1000), row 25 is at 0..40, row 29 is at 160..200.
+  // Jump to x=1020 (or bring row 25 with offset=+20) — wait: most=1000 so x=1000 is max.
+  // Instead, jump to row 25 at offset=20 via bring(25, offset=20) on a 40-row list so we have room below AND above!
+  t.dispose()
+
+  let ks2 = collections::arr_makei(40, fn(i) { i })
+  let sc2 = Scroll::list()
+  let place2 : ListPlace[Int] = ListPlace::new()
+  let live2 : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let builds2 : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let t2 = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc2,
+        fn() { ks2 },
+        fn(slot : View, k : Int) {
+          let prev = collections::ordered_map_get_mapkey(builds2, k).unwrap_or(0)
+          builds2.set(k, prev + 1)
+          live2.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live2.remove(k) })
+            b.height(Is(Some(row_h(k))))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        place=place2,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  // Bring row 25 to offset=+20 (so row 25 top is at -20pt, rows 25..30 are visible, and row 24 is 20pt above viewport, unmeasured!).
+  place2.bring(25, offset=20.0)
+  t2.frame(300.0, 200.0, now=0.0) |> ignore
+  t2.frame(300.0, 200.0, now=16.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live2, 24), "row 24 must be unmeasured/unmounted after bring")
+  let before = lwp_drawn_rows(t2)
+  let r25_before = match lwp_find_row(before, 25) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  let r26_before = match lwp_find_row(before, 26) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  debug_assert((r25_before - (-20.0)).abs() <= 0.05, "row 25 starts at -20pt, got \{r25_before}")
+  debug_assert((r26_before - 20.0).abs() <= 0.05, "row 26 starts at 20pt, got \{r26_before}")
+
+  // 3 idle upward scroll steps (-3pt, -3pt, -2pt = -8pt total): row 25 moves from -20 -> -12 (row 24 still 12pt above viewport!).
+  // On step 3, prefetch arms and mounts row 24 (est=40 -> actual=180, +140pt delta!) and MUST compensate anchor & scroll atomically!
+  let x_before = sc2.at(t2)
+  sc2.put(x_before - 3.0)
+  t2.frame(300.0, 200.0, now=32.0) |> ignore
+  sc2.put(x_before - 6.0)
+  t2.frame(300.0, 200.0, now=48.0) |> ignore
+  sc2.put(x_before - 8.0)
+  t2.frame(300.0, 200.0, now=64.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live2, 24), "row 24 must be prefetched on sustained upward idle scroll")
+  let after = lwp_drawn_rows(t2)
+  for k in 25..<30 {
+    let wb = match lwp_find_row(before, k) {
+      Some(r) => r.1
+      None => -999.0
+    }
+    let wa = match lwp_find_row(after, k) {
+      Some(r) => r.1
+      None => -999.0
+    }
+    let want = wb + 8.0
+    debug_assert((wa - want).abs() <= 0.01, "row \{k} screen Y drifted during upward prefetch of 180pt row: got=\{wa}, want=\{want}")
+  }
+  // Verify row 24 was measured at 180pt (scroll.most grew by +140pt from 1400 -> 1540) and sits flush above row 25!
+  debug_assert((sc2.most() - 1540.0).abs() <= 0.05, "scroll.most must reflect measured 180pt row 24 (1540), got \{sc2.most()}")
+  let r24_after = match lwp_find_row(after, 24) {
+    Some(r) => r
+    None => (-1, -999.0, 0.0)
+  }
+  debug_assert((r24_after.2 - 180.0).abs() <= 0.01, "row 24 drawn height must be 180pt, got \{r24_after.2}")
+  debug_assert(((r24_after.1 + r24_after.2) - (-12.0)).abs() <= 0.01, "row 24 bottom must sit flush at row 25 top (-12pt)")
+
+  // Next upward scroll step (-16pt) brings row 24 into the viewport -> 0 rebuilds AND 0 drift!
+  let builds24_before = collections::ordered_map_get_mapkey(builds2, 24).unwrap_or(0)
+  let x_mid = sc2.at(t2)
+  sc2.put(x_mid - 16.0)
+  t2.frame(300.0, 200.0, now=80.0) |> ignore
+  let builds24_after = collections::ordered_map_get_mapkey(builds2, 24).unwrap_or(0)
+  debug_assert(builds24_after == builds24_before, "row 24 must promote on upward entry with 0 rebuilds")
+  let after2 = lwp_drawn_rows(t2)
+  let r25_after2 = match lwp_find_row(after2, 25) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  debug_assert((r25_after2 - 4.0).abs() <= 0.01, "row 25 must move cleanly from -12pt to +4pt, got \{r25_after2}")
+
+  // Now scroll up 1 more frame (-10pt): promoted row 24 is now in `seen_rows` (anchors cleanly!) while unmeasured
+  // 180pt row 23 above it prefetches and expands (+140pt) with 0.0pt drift on promoted row 24 and row 25!
+  let r24_before3 = match lwp_find_row(after2, 24) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  let x_mid2 = sc2.at(t2)
+  sc2.put(x_mid2 - 10.0)
+  t2.frame(300.0, 200.0, now=96.0) |> ignore
+  let after3 = lwp_drawn_rows(t2)
+  let r24_after3 = match lwp_find_row(after3, 24) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  let r25_after3 = match lwp_find_row(after3, 25) {
+    Some(r) => r.1
+    None => -999.0
+  }
+  debug_assert((r24_after3 - (r24_before3 + 10.0)).abs() <= 0.01, "promoted row 24 must stay anchored when row 23 prefetches: got=\{r24_after3}, want=\{r24_before3 + 10.0}")
+  debug_assert((r25_after3 - 14.0).abs() <= 0.01, "row 25 must move cleanly from +4pt to +14pt, got \{r25_after3}")
+  debug_assert(collections::ordered_map_get_mapkey(builds2, 24) == Some(builds24_after), "row 24 must not rebuild on post-promotion scroll")
+  t2.dispose()
+}
+
+test "list_window prefetch: strict visibility isolation from sight_now and keep_first" {
+  let ks = collections::arr_makei(30, fn(i) { i })
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let live_rows : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          live_rows.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_rows.remove(k) })
+            b.height(Is(Some(40.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        place=place,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  // Scroll down to x=5 (visible: 0..5), then 4 idle scroll frames to arm and prefetch 6 and 7.
+  sc.put(5.0)
+  t.frame(300.0, 200.0, now=16.0) |> ignore
+  for step in 0..<4 {
+    sc.put(8.0 + (step * 3).to_double())
+    t.frame(300.0, 200.0, now=32.0 + (step * 16).to_double()) |> ignore
+  }
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 6), "row 6 prefetched")
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 7), "row 7 prefetched")
+
+  // `sight_now` must report strictly visible rows [0..5] (never prefetched offscreen rows 6 or 7!).
+  match place.sight_now() {
+    Some(sg) => {
+      debug_assert(sg.first == 0, "sight.first must be 0, got \{sg.first}")
+      debug_assert(sg.last == 5, "sight.last must be 5 (not prefetched 6 or 7), got \{sg.last}")
+    }
+    None => debug_assert(false, "sight_now must be Some")
+  }
+  t.dispose()
+
+  // Also verify `keep_first_slice`: scrolling up to prefetch the trailing slice `s6_2` of a multi-slice offscreen key
+  // must NOT pin/mount `s6_0` via `keep_first` (`pinned_key`) while `s6_2` is only prefetched!
+  let ks_kf = collections::arr_makei(20, fn(i) { i })
+  let sc_kf = Scroll::list()
+  let live_slices : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let t_kf = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc_kf,
+        fn() { ks_kf },
+        fn(_slot : View, _k : Int) { () },
+        est=40.0,
+        slices=fn(k) { if k == 6 { 3 } else { 1 } },
+        make_slice=fn(slot : View, k : Int, sl : Int) {
+          let tag = "s\{k}_\{sl}"
+          live_slices.set(tag, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_slices.remove(tag) })
+            b.height(Is(Some(40.0)))
+            b.words(Is(tag)) |> ignore
+          }) |> ignore
+        },
+        keep_first_slice=fn(k) { k == 6 },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t_kf.frame(300.0, 200.0, now=0.0) |> ignore
+  // Keys 0..5 = 240pt, key 6 slices (0,1,2) = 240..360pt, key 7 = 360..400pt.
+  // Scroll to x=380 (key 7 is top visible at -20..20, key 6 slices are all above viewport).
+  sc_kf.put(380.0)
+  t_kf.frame(300.0, 200.0, now=16.0) |> ignore
+  t_kf.frame(300.0, 200.0, now=32.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_slices, "s6_0"), "s6_0 unmounted below key 6")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_slices, "s6_2"), "s6_2 unmounted below key 6")
+  // 3 idle upward scroll steps (-2pt each, x=380 -> 374): arms prefetch and mounts `s6_2` (still 14pt above viewport).
+  // `s6_0` must NOT be pinned/mounted by `keep_first` while `s6_2` is only prefetched!
+  sc_kf.put(378.0)
+  t_kf.frame(300.0, 200.0, now=48.0) |> ignore
+  sc_kf.put(376.0)
+  t_kf.frame(300.0, 200.0, now=64.0) |> ignore
+  sc_kf.put(374.0)
+  t_kf.frame(300.0, 200.0, now=80.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_slices, "s6_2"), "s6_2 prefetched on upward idle scroll")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_slices, "s6_0"), "prefetched offscreen s6_2 must NOT pin/mount s6_0 via keep_first")
+  t_kf.dispose()
+}
+
+test "list_window prefetch: frontier cap <= 2, direction reversal cleanup, key removal cleanup, and reused recycling" {
+  let ks = signals::signal(collections::arr_makei(40, fn(i) { i }))
+  let sc = Scroll::list()
+  let live_rows : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks.get() },
+        fn(slot : View, k : Int) {
+          live_rows.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_rows.remove(k) })
+            b.height(Is(Some(40.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=0.0) |> ignore
+  // Jump to middle (x=420 -> visible rows 10..15).
+  sc.put(420.0)
+  t.frame(300.0, 200.0, now=16.0) |> ignore
+  t.frame(300.0, 200.0, now=32.0) |> ignore
+
+  // Scroll down 6 idle frames (+2pt each): arms on frame 3, prefetches 16 & 17, never exceeds frontier cap 2.
+  for step in 0..<6 {
+    sc.put(422.0 + (step * 2).to_double())
+    t.frame(300.0, 200.0, now=48.0 + (step * 16).to_double()) |> ignore
+  }
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 16), "downward prefetch row 16")
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 17), "downward prefetch row 17")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 18), "frontier cap <= 2 (row 18 not prefetched)")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 9), "upward row 9 not prefetched while scrolling down")
+
+  // Reverse direction (scroll up by -2pt): old downward prefetches 16 & 17 must be IMMEDIATELY released!
+  sc.put(430.0)
+  t.frame(300.0, 200.0, now=144.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 16), "row 16 must be released on upward reversal")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 17), "row 17 must be released on upward reversal")
+  // 2 more upward idle frames arm the new upward direction and prefetch row 9 (1 row/frame).
+  sc.put(428.0)
+  t.frame(300.0, 200.0, now=160.0) |> ignore
+  sc.put(426.0)
+  t.frame(300.0, 200.0, now=176.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_rows, 9), "row 9 prefetched in new upward direction")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 8), "at most 1 row prefetched per frame in new direction")
+
+  // Data change removing prefetched key 9: must cleanly release without leaking.
+  ks.set(collections::arr_filter(ks.untracked(), fn(k) { k != 9 }))
+  t.frame(300.0, 200.0, now=192.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_rows, 9), "removed prefetched row 9 must be released")
+  t.dispose()
+
+  // Also verify `scrolls_reused`: prefetched row is recycled cleanly on direction reversal and reused with 0 new allocations!
+  let sc_r = Scroll::list()
+  let ks_r = collections::arr_makei(40, fn(i) { i })
+  let reused_allocs = signals::ref_new(0)
+  let t_r = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_reused(
+        sc_r,
+        fn() { ks_r },
+        fn(row : View, key : () -> Int) {
+          reused_allocs.v = reused_allocs.v + 1
+          row.height(Is(Some(40.0)))
+          row.words(By(fn() { "prow\{key()}" })) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t_r.frame(300.0, 200.0, now=0.0) |> ignore
+  sc_r.put(420.0)
+  t_r.frame(300.0, 200.0, now=16.0) |> ignore
+  t_r.frame(300.0, 200.0, now=32.0) |> ignore
+  let allocs_mid = reused_allocs.v
+  // Idle scroll down 4 frames (arms + prefetches 16 & 17), then reverse up 4 frames (releases 16 & 17 back to spare, reuses them for 9 & 8!).
+  for step in 0..<4 {
+    sc_r.put(422.0 + (step * 2).to_double())
+    t_r.frame(300.0, 200.0, now=48.0 + (step * 16).to_double()) |> ignore
+  }
+  let allocs_after_down = reused_allocs.v
+  for step in 0..<4 {
+    sc_r.put(426.0 - (step * 2).to_double())
+    t_r.frame(300.0, 200.0, now=112.0 + (step * 16).to_double()) |> ignore
+  }
+  // Reversal released 16 & 17 to spare BEFORE mounting 9 & 8, so 9 & 8 MUST reuse those exact spares (0 extra allocations!).
+  debug_assert(reused_allocs.v == allocs_after_down, "reversal must recycle prefetched spares into new direction with 0 new allocations: mid=\{allocs_mid}, down=\{allocs_after_down}, after_rev=\{reused_allocs.v}")
+  t_r.dispose()
+}

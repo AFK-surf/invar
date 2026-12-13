@@ -261,8 +261,9 @@ static void mb_damage_trim_strips(double rects[][4], int n) {
 // Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
 // dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
 // contain grab_of's captures, with padding for host rounding.
-// With fixed scratch, require an exact cached capture for every group, even outside the damage.
-// A direct surface pass cannot grow its repair rectangle or rebuild a capture from an old buffer.
+// With fixed scratch, require an exact cached capture for every visible group, even outside the damage.
+// Invisible groups (where probe(..., box) returns 0, e.g. offscreen or empty-area glass that neither captures
+// nor draws) are skipped. A direct surface pass cannot grow its repair rectangle or rebuild a capture from an old buffer.
 static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[][4], int *pn,
                                 double width, double height, double scale, const int *donor_of,
                                 MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int),
@@ -288,7 +289,7 @@ static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[]
   int total = 0;
   for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
   if (!total) return 1;
-  if (scratch && (total > capacity || !probe)) return 0;
+  if (scratch && (!probe || capacity <= 0)) return 0;
   MBGlassDamage *groups = scratch ? scratch : (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
   if (!groups) return 0;
   int ng = 0;
@@ -325,6 +326,7 @@ static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[]
       if (tid != bound) {
         double box[4];
         if (probe(f, start, end, count, pieces, key, box)) {
+          if (scratch && ng >= capacity) return 0;
           MBGlassDamage *g = &groups[ng++];
           // take_parts rounds the incoming damage out and adds a pixel.
           double pad = 2.0 / scale;
@@ -336,7 +338,7 @@ static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[]
             if (!g->can_probe || !probe(f, start, end, count, pieces, key, NULL)) return 0;
             g->cached = 1;
           }
-        } else if (scratch) return 0;
+        }
         bound = tid;
       }
       start = end;

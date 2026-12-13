@@ -829,7 +829,6 @@ fn sig_num(h : Int64, x : Double) -> Int64 {
 fn looks_keep(c : Ctx) -> Unit {
   // (what it drew said as one number, read once: not kept whole and compared with the paint before, two more passes
   // over every instance; kept whole only where a frame of the looks alone draws it again)
-  let len = c.ninst * inst_size
   if scroll_paint_uncompared.v {
     // The old fingerprint says nothing about this drawing. Be conservative even when the movement happens not to
     // change a visible pixel: a later still paint establishes a new fingerprint before using the looks-only path.
@@ -843,9 +842,10 @@ fn looks_keep(c : Ctx) -> Unit {
   }
   looks_base.n = c.ninst
   looks_base.looks = !cycle_frame.is_empty()
-  if looks_base.looks {
+  if looks_base.looks && looks_base.settled {
     // (its headers kept as they are, where they are among them: what the looks are applied to passes over their rooms,
     // inst_after; a list's moved again as it is drawn again, list_looks)
+    let len = c.ninst * inst_size
     if looks_base.inst.length() < len {
       looks_base.inst = FixedArray::make(len, 0.0f)
     }

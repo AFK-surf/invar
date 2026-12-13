@@ -56,6 +56,74 @@ static int hosted_backdrop(int kind, int tid) {
   return kind == 4 && tid == 2;
 }
 
+static int scratch_cache_hit;
+static int probe_scratch_vis(const float *f, int32_t start, int32_t end, int32_t count, int32_t pieces,
+                             const double *key, double *box) {
+  (void)end; (void)count; (void)pieces; (void)key;
+  const float *a = f + (size_t)start * MB_INST;
+  // Simulate grab_of_with_donors() returning 0 for offscreen / empty-area glass.
+  if (a[0] + a[2] <= 0.0f || a[1] + a[3] <= 0.0f) return 0;
+  if (box) {
+    box[0] = a[0]; box[1] = a[1]; box[2] = a[0] + a[2]; box[3] = a[1] + a[3];
+    return 1;
+  }
+  return scratch_cache_hit && mb_damage_pin(&pins, start, 4, 4);
+}
+
+static void test_scratch_invisible_glass(void) {
+  float f[2 * MB_INST];
+  inst(f, -200, 0, 50, 40, 5, -1);          // offscreen invisible glass group
+  inst(f + MB_INST, 10, 10, 100, 40, 5, -2); // visible glass group
+  MBGlassDamage scratch[8];
+
+  // Offscreen invisible group + visible cached group: scratch mode skips the invisible group and pins the visible one.
+  {
+    double dirty[1][4] = {{10, 200, 10, 10}};
+    int n = 1;
+    pins.mask = 0;
+    scratch_cache_hit = 1;
+    CHECK(mb_glass_damage_plan_in(f, 2, dirty, &n, 300, 600, 2.0, NULL, probe_scratch_vis, NULL, NULL, scratch, 8) == 1);
+    CHECK(n == 1 && dirty[0][0] == 10.0 && dirty[0][1] == 200.0 && dirty[0][2] == 10.0 && dirty[0][3] == 10.0);
+    CHECK(mb_damage_slot(&pins, 0) == -1 && mb_damage_slot(&pins, 1) == 4);
+  }
+  // Visible uncached group: scratch mode MUST still fail and return 0.
+  {
+    double dirty[1][4] = {{10, 200, 10, 10}};
+    int n = 1;
+    pins.mask = 0;
+    scratch_cache_hit = 0;
+    CHECK(mb_glass_damage_plan_in(f, 2, dirty, &n, 300, 600, 2.0, NULL, probe_scratch_vis, NULL, NULL, scratch, 8) == 0);
+  }
+  // Only an invisible glass group in the frame: scratch mode returns 1 without pinning anything.
+  {
+    double dirty[1][4] = {{10, 200, 10, 10}};
+    int n = 1;
+    pins.mask = 0;
+    scratch_cache_hit = 0;
+    CHECK(mb_glass_damage_plan_in(f, 1, dirty, &n, 300, 600, 2.0, NULL, probe_scratch_vis, NULL, NULL, scratch, 8) == 1);
+    CHECK(n == 1 && pins.mask == 0);
+  }
+  // More than `capacity` glass instances sharing 1 tid (1 visible group) must still succeed in scratch mode,
+  // while more than `capacity` distinct visible groups must return 0.
+  {
+    float shared[4 * MB_INST];
+    for (int i = 0; i < 4; i++) inst(shared + i * MB_INST, 10.0f + i * 20.0f, 10.0f, 18.0f, 40.0f, 5, -1);
+    MBGlassDamage cap2[2];
+    double dirty[1][4] = {{10, 200, 10, 10}};
+    int n = 1;
+    pins.mask = 0;
+    scratch_cache_hit = 1;
+    CHECK(mb_glass_damage_plan_in(shared, 4, dirty, &n, 300, 600, 2.0, NULL, probe_scratch_vis, NULL, NULL, cap2, 2) == 1);
+    CHECK(n == 1 && mb_damage_slot(&pins, 0) == 4);
+
+    float distinct[3 * MB_INST];
+    for (int i = 0; i < 3; i++) inst(distinct + i * MB_INST, 10.0f + i * 30.0f, 10.0f, 20.0f, 40.0f, 5, -(float)(i + 1));
+    n = 1;
+    pins.mask = 0;
+    CHECK(mb_glass_damage_plan_in(distinct, 3, dirty, &n, 300, 600, 2.0, NULL, probe_scratch_vis, NULL, NULL, cap2, 2) == 0);
+  }
+}
+
 static void test_shared_capture(int kind, int tid, int reset) {
   float f[3 * MB_INST];
   inst(f, 55, 145, 190, 40, 5, -1);
@@ -328,6 +396,7 @@ int main(void) {
   test_shared_capture(8, 0, 1);
   test_shared_capture(14, 0, 1);
   test_shared_capture(15, 0, 1);
+  test_scratch_invisible_glass();
   if (!failed) printf("glass_damage_test: OK\n");
   return failed;
 }
