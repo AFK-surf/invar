@@ -1128,7 +1128,7 @@ let paint_base : PaintBase = PaintBase::{ sig: 0L, had: false, laid_same: false,
 
 let in_looks : signals::Ref[Bool] = signals::ref_new(false)
 
-let looks_own : LooksOwn = LooksOwn::{ wake: -1.0, cycling: false }
+let looks_own : LooksOwn = LooksOwn::{ wake: -1.0, cycling: false, node_pace_hz: 0.0, node_full: false, cycle_paced: false }
 
 let looks_drawn : signals::Ref[Bool] = signals::ref_new(false)
 

@@ -324,6 +324,7 @@ pub struct Work {
 pub struct NodeLook {
   pub at : (Double) -> (Double, Double, Double, Double)
   pub alpha_only : Bool
+  pub pace_hz : Double
 }
 
 ///|
@@ -21642,9 +21643,21 @@ pub fn Tree::on_look_set(self : Tree, f : Option[() -> Unit]) -> Unit {
 ///|
 /// Attach a per-frame visual-only decoration (`NodeLook`) to this node, evaluated during
 /// `looks_apply` at the frame clock without re-running `view_paint`.
-pub fn View::visual_look(self : View, alpha_only~ : Bool = false, at : (Double) -> (Double, Double, Double, Double)) -> View {
+/// - `pace_hz > 0.0` allows pacing via `hostapi::frames_paced` at that target frequency
+///   when no other unpaced animation or glide is active (`0.0` requests the full display
+///   refresh rate).
+/// - When `alpha_only=false`, `(dx, dy)` translates only this node's own drawn instances
+///   (and rotation pivot), not child nodes or child `clip` (use `ScrollOff` for subtree
+///   scroll offsets).
+pub fn View::visual_look(
+  self : View,
+  alpha_only~ : Bool = false,
+  pace_hz~ : Double = 0.0,
+  at : (Double) -> (Double, Double, Double, Double),
+) -> View {
   if self.live() is Some(_) {
-    self.tree.node_looks.set(self.at, (self.gen, NodeLook::{ at, alpha_only }))
+    let pace = if pace_hz > 0.0 { pace_hz } else { 0.0 }
+    self.tree.node_looks.set(self.at, (self.gen, NodeLook::{ at, alpha_only, pace_hz: pace }))
     self.tree.node_looks_n = self.tree.node_looks.length()
   }
   self
@@ -21708,6 +21721,18 @@ pub fn Tree::node_look_alpha_only(self : Tree, at : Int) -> Bool {
   match collections::ordered_map_get_mapkey(self.node_looks, at) {
     Some((gen, nl)) if gen == n.gen => nl.alpha_only
     _ => false
+  }
+}
+
+///|
+/// Target pacing rate (`pace_hz`) of live node `id`'s `NodeLook` (`0.0` if unset, dead, or full rate).
+pub fn Tree::node_look_pace(self : Tree, id : NodeId) -> Double {
+  if self.node_looks_n == 0 || !self.alive_id(id) {
+    return 0.0
+  }
+  match collections::ordered_map_get_mapkey(self.node_looks, id.at) {
+    Some((gen, nl)) if gen == id.gen => nl.pace_hz
+    _ => 0.0
   }
 }
 

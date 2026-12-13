@@ -520,6 +520,9 @@ struct PaintBase {
 struct LooksOwn {
   mut wake : Double
   mut cycling : Bool
+  mut node_pace_hz : Double
+  mut node_full : Bool
+  mut cycle_paced : Bool
 }
 
 ///|
@@ -588,6 +591,11 @@ fn looks_reset() -> Unit {
   paint_base.wake = -1.0
   looks_tells.now = []
   looks_tells.before = []
+  looks_own.wake = -1.0
+  looks_own.cycling = false
+  looks_own.node_pace_hz = 0.0
+  looks_own.node_full = false
+  looks_own.cycle_paced = false
   looks_drawn.v = false
   painted_alone.v = false
   clock_read_at.v = ""
@@ -635,6 +643,9 @@ fn looks_wake(t : Double, loc : String) -> Unit {
 fn looks_apply(c : Ctx) -> Bool {
   looks_own.wake = -1.0
   looks_own.cycling = false
+  looks_own.node_pace_hz = 0.0
+  looks_own.node_full = false
+  looks_own.cycle_paced = false
   in_looks.v = true
   // (what columns scroll by their offsets alone moved by their headers to where they have them now: list_looks)
   list_looks(c)
@@ -655,7 +666,7 @@ fn looks_apply(c : Ctx) -> Bool {
 ///|
 /// Apply visual-only per-node `view::NodeLook` decorations to their recorded instances at `c.clock`.
 /// Returns `true` if any instance was modified on this frame.
-fn node_looks_apply(c : Ctx, tree_override? : view::Tree) -> Bool {
+fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = true) -> Bool {
   if node_looks.is_empty() {
     return false
   }
@@ -677,15 +688,22 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree) -> Bool {
     if last != h.id {
       last = h.id
       cur = tree.node_look_at(h.id, c.clock)
-      match cur {
-        Some((_, _, _, next_at)) =>
+      if apply_wakes {
+        match cur {
+          Some((_, _, _, next_at)) =>
           if next_at < 0.0 {
             c.cycling = true
             looks_own.cycling = true
+            if h.pace_hz > 0.0 {
+              looks_own.node_pace_hz = dmax(looks_own.node_pace_hz, h.pace_hz)
+            } else {
+              looks_own.node_full = true
+            }
           } else if next_at < 1.0e299 && app_visible() {
             c.wake_at_time(next_at, later=true)
           }
-        Option::None => ()
+          Option::None => ()
+        }
       }
     }
     guard cur is Some((alpha, dx, dy, _)) else { continue }
@@ -760,6 +778,7 @@ fn list_looks(c : Ctx) -> Unit {
         Some(end) if c.clock < end => {
           c.cycling = true
           looks_own.cycling = true
+          looks_own.node_full = true
           c.wake_at_time(end, later=true)
         }
         _ => ()
@@ -1005,6 +1024,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   c.clock = t
   c.wants_frame = false
   c.cycling = false
+  c.cycling_by_clock = false
   c.wake_at = looks_base.wake
   wake_at_loc.v = (if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" })
   if paint_base.wake >= 0.0 && (c.wake_at < 0.0 || paint_base.wake < c.wake_at) {
@@ -1090,6 +1110,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   c.clock = t
   c.wants_frame = false
   c.cycling = false
+  c.cycling_by_clock = false
   c.read_back_moved = false
   c.frame_by = Option::None
   c.wake_by = Option::None

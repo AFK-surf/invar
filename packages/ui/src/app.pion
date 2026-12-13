@@ -441,6 +441,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
           let prev_wants = c.wants_frame
           let prev_motion_read = c.motion_read
           let prev_cycling = c.cycling
+          let prev_cycling_by_clock = c.cycling_by_clock
           let prev_read_back_moved = c.read_back_moved
           let prev_repaint = image_settle_repaint.v
           image_settle_repaint.v = true
@@ -454,6 +455,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
           }
           if prev_cycling {
             c.cycling = true
+          }
+          if prev_cycling_by_clock {
+            c.cycling_by_clock = true
           }
           if prev_read_back_moved {
             c.read_back_moved = true
@@ -619,9 +623,19 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       "cycling"
     })
     c.wants_frame = true
-    let pace = if c.fiber_frame || c.motion_left {
+    let pace = if c.fiber_frame || c.motion_left || looks_own.node_full || tree_gliding(t) {
       pace_none()
       0.0
+    } else if looks_own.cycle_paced || c.cycling_by_clock {
+      let p = pace_by_clock(t)
+      if looks_own.node_pace_hz > 0.0 {
+        if p <= 0.0 { 0.0 } else { dmax(p, looks_own.node_pace_hz) }
+      } else {
+        p
+      }
+    } else if looks_own.node_pace_hz > 0.0 {
+      pace_none()
+      looks_own.node_pace_hz
     } else {
       pace_by_clock(t)
     }
@@ -796,6 +810,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   }
   c.page_in_hand = false
   c.cycling = false
+  c.cycling_by_clock = false
   c.cycles.clear()
   c.periodic.clear()
   c.nav_rest = -1.0

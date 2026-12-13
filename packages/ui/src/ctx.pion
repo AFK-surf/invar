@@ -334,6 +334,7 @@ pub struct Ctx {
   springs : collections::OrderedMap[Int, SpringPath]
   mut movers : Array[MoverEntry]
   mut cycling : Bool
+  mut cycling_by_clock : Bool
   mut cycles : Array[(Double, String)]
   mut periodic : Array[(Double, String)]
   mut motion_left : Bool
@@ -593,6 +594,7 @@ fn Ctx::new() -> Ctx {
     springs: collections::ordered_map_new(),
     movers: [],
     cycling: false,
+    cycling_by_clock: false,
     cycles: [],
     periodic: [],
     motion_left: false,

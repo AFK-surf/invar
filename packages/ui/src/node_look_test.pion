@@ -1,6 +1,7 @@
 // Tests for NodeLook zero-view_paint visual transitions
 // (scrollbar fade-in/hold/fade-out, mid-fade-out re-scroll, concurrent scroll+fade, and raise_ranges).
 
+import "hostapi"
 import "view"
 import "signals"
 
@@ -188,6 +189,7 @@ test "node_look_raise_ranges_remaps_indices_without_drift" {
       id: view::NodeId::{ at: idx, gen: 0 },
       s: 1.0,
       alpha_only: true,
+      pace_hz: 0.0,
       anchor_valid: false,
       anchor_x: 0.0,
       anchor_y: 0.0,
@@ -211,4 +213,295 @@ test "node_look_raise_ranges_remaps_indices_without_drift" {
   for h in saved_nl {
     node_looks.push(h)
   }
+}
+
+test "node_look_scrollbar_standalone_fade_out_paced_30hz" {
+  set_reduced_motion(Some(false))
+  for check_on in [true, false] {
+    let s = view::Scroll::list()
+    let t = nl_make_scroller(s)
+    t.check_looks(check_on)
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+
+    t.wheel(200.0, 160.0, 60.0)
+    let mut reached_hold = false
+    let mut fade_out_frames = 0
+    for _ in 0..<240 {
+      let before_looks = t.looks_alone()
+      view_paint_work_reset()
+      let drew = t.frame_as_host()
+      if !drew {
+        continue
+      }
+      let a = nl_bar_alpha(t)
+      if a >= 0.99 {
+        reached_hold = true
+      } else if reached_hold && a > 0.01 && a < 0.99 {
+        let w = view_paint_work_now()
+        nl_check(t.looks_alone() > before_looks, "check_looks=\{check_on}: standalone fade-out frame must hit looks_alone")
+        nl_check(w.made == 0 && w.copied == 0, "check_looks=\{check_on}: standalone fade-out frame must do 0 view_paint")
+        nl_check(t.frames_paced() == 30.0, "check_looks=\{check_on}: standalone fade-out must pace at 30.0 Hz, got \{t.frames_paced()} (alpha=\{a})")
+        fade_out_frames = fade_out_frames + 1
+      } else if reached_hold && a == 0.0 {
+        break
+      }
+    }
+    nl_check(reached_hold, "check_looks=\{check_on}: scrollbar must reach hold")
+    nl_check(fade_out_frames >= 3, "check_looks=\{check_on}: expected >= 3 standalone fade-out frames, got \{fade_out_frames}")
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}
+
+test "node_look_scrollbar_gliding_holds_full_rate" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = nl_make_scroller(s)
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Fast finger fling starts both scroll glide and scrollbar fade-in/hold: must stay full rate (0.0).
+  t.drag(200.0, 260.0, 200.0, 80.0, steps=4)
+  let mut glide_checked = 0
+  for _ in 0..<8 {
+    let drew = t.frame_as_host()
+    if !drew {
+      break
+    }
+    if tree_gliding(t.time()) {
+      nl_check(t.frames_paced() == 0.0, "gliding + scrollbar must hold full rate (0.0), got \{t.frames_paced()}")
+      glide_checked = glide_checked + 1
+    }
+  }
+  nl_check(glide_checked >= 2, "expected >= 2 gliding frames during fling, got \{glide_checked}")
+
+  // Advance until scrollbar reaches hold and enters fade-out, then fling again mid-fade-out.
+  let mut reached_hold = false
+  let mut mid_fade_out = false
+  for _ in 0..<240 {
+    if !t.frame_as_host() {
+      continue
+    }
+    let a = nl_bar_alpha(t)
+    if a >= 0.99 {
+      reached_hold = true
+    } else if reached_hold && a > 0.05 && a < 0.95 {
+      mid_fade_out = true
+      break
+    }
+  }
+  nl_check(mid_fade_out, "scrollbar must enter fade-out before re-fling")
+  t.drag(200.0, 100.0, 200.0, 260.0, steps=4)
+  let mut rescroll_glide_checked = 0
+  for _ in 0..<8 {
+    if !t.frame_as_host() {
+      break
+    }
+    if tree_gliding(t.time()) {
+      nl_check(t.frames_paced() == 0.0, "gliding after mid-fade-out re-fling must hold full rate (0.0), got \{t.frames_paced()}")
+      rescroll_glide_checked = rescroll_glide_checked + 1
+    }
+  }
+  nl_check(rescroll_glide_checked >= 2, "expected >= 2 gliding frames after mid-fade-out re-fling, got \{rescroll_glide_checked}")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "node_look_scrollbar_with_slow_cycle_takes_max_and_restores_15hz" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(320.0)
+      root.box(fn(col : view::View) {
+        col.width(400.0).height(320.0).scrolls(s, fn(body : view::View) {
+          for i in 0..<40 {
+            body.box(fn(row : view::View) {
+              row.width(380.0).height(40.0).ground(if i % 2 == 0 { 0x3366CCFFL } else { 0x4488EEFFL }) |> ignore
+            })
+          }
+        }, bar=nl_bar())
+      })
+      |> ignore
+      root.box(fn(ambient : view::View) {
+        ambient
+        .width(14.0)
+        .height(14.0)
+        .ground(0x3366CCFFL)
+        .alpha(view::Live::By(fn() { ambient.cycle(6000.0) }))
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+    transitions_only=false,
+  )
+  t.check_looks(false)
+  t.draw()
+  let mut now = t.time()
+  let dt = 1000.0 / 120.0
+  // Step slow 6000ms ambient cycle until it paces down to 15.0 Hz.
+  let mut settled_15 = false
+  for _ in 0..<12 {
+    now = now + dt
+    t.frame_at(now)
+    if t.frames_paced() == 15.0 {
+      settled_15 = true
+      break
+    }
+  }
+  nl_check(settled_15, "slow ambient cycle must settle to 15.0 Hz before scrolling, got \{t.frames_paced()}")
+
+  // Trigger wheel scroll to wake scrollbar; advance through hold into stationary fade-out.
+  t.wheel(200.0, 160.0, 60.0)
+  now = t.time()
+  let mut reached_hold = false
+  let mut saw_30hz_fade_out = 0
+  let mut fade_out_done = false
+  for _ in 0..<320 {
+    now = now + dt
+    t.frame_at(now)
+    let a = nl_bar_alpha(t)
+    if a >= 0.99 {
+      reached_hold = true
+    } else if reached_hold && a > 0.05 && a < 0.95 && !tree_gliding(now) {
+      let hz = t.frames_paced()
+      let step_s = match presented.step() {
+        Some((f, k)) => "(\{f},\{k})"
+        None => "None"
+      }
+      nl_check(
+        hz == 30.0,
+        "slow 15 Hz cycle + 30 Hz scrollbar fade-out must take max (30.0 Hz), got \{hz} (alpha=\{a} step=\{step_s} node_pace=\{looks_own.node_pace_hz} node_full=\{looks_own.node_full} cycle_paced=\{looks_own.cycle_paced} by_clock=\{g().cycling_by_clock} motion_left=\{g().motion_left} pace_at=\{pace.at} pace_rung=\{pace.rung} nl_len=\{node_looks.length()})",
+      )
+      saw_30hz_fade_out = saw_30hz_fade_out + 1
+    } else if reached_hold && a == 0.0 {
+      fade_out_done = true
+      break
+    }
+  }
+  nl_check(reached_hold, "scrollbar must reach hold with ambient cycle")
+  nl_check(saw_30hz_fade_out >= 3, "expected >= 3 fade-out frames at 30.0 Hz, got \{saw_30hz_fade_out}")
+  nl_check(fade_out_done, "scrollbar fade-out must complete")
+
+  // After scrollbar fade-out ends, ambient cycle must restore back to 15.0 Hz.
+  let mut restored_15 = false
+  for _ in 0..<12 {
+    now = now + dt
+    t.frame_at(now)
+    if t.frames_paced() == 15.0 {
+      restored_15 = true
+      break
+    }
+  }
+  nl_check(restored_15, "slow ambient cycle must restore to 15.0 Hz after scrollbar fade-out, got \{t.frames_paced()}")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "node_look_offscreen_shot_and_snapshot_do_not_pollute_main_window" {
+  set_reduced_motion(Some(false))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(240.0).height(160.0)
+      root.box(fn(b : view::View) {
+        b.width(100.0).height(60.0).ground(0x224466FFL) |> ignore
+      })
+      |> ignore
+    },
+    w=240.0,
+    h=160.0,
+    transitions_only=false,
+  )
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  let c = g()
+  nl_check(!looks_own.cycling && !c.cycling && c.wake_at < 0.0, "main window must start idle")
+
+  // 1) Offscreen capture_subtree_snapshot with active cycling + timed-wake NodeLooks.
+  let ext = hostapi::host_ext()
+  let mut snap_rendered_alpha = -1.0
+  ext.layer_render = fn(_id : Int, _pw : Int, _ph : Int, _sc : Double, inst : FixedArray[Float], count : Int) -> Bool {
+    for q in 0..<count {
+      let b = q * inst_size
+      if (inst[b + 8] - (0xAA.to_double() / 255.0).to_float()).abs() < 0.02f {
+        snap_rendered_alpha = inst[b + 11].to_double()
+      }
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+
+  let snap = capture_subtree_snapshot(120.0, 80.0, fn(r : view::View) {
+    r.width(120.0).height(80.0)
+    r.box(fn(child : view::View) {
+      child
+      .width(40.0)
+      .height(40.0)
+      .ground(0xAA3344FFL)
+      .visual_look(alpha_only=true, pace_hz=30.0, fn(_) { (0.5, 0.0, 0.0, -1.0) })
+      |> ignore
+    })
+    |> ignore
+    r.box(fn(child2 : view::View) {
+      child2
+      .width(40.0)
+      .height(40.0)
+      .ground(0x33AA44FFL)
+      .visual_look(alpha_only=true, pace_hz=0.0, fn(now) { (0.75, 0.0, 0.0, now + 100.0) })
+      |> ignore
+    })
+    |> ignore
+  })
+  nl_check(snap is Some(_), "capture_subtree_snapshot must succeed")
+  nl_check((snap_rendered_alpha - 0.5).abs() < 0.02, "offscreen snapshot must still apply NodeLook alpha (got \{snap_rendered_alpha})")
+  nl_check(!looks_own.cycling, "capture_subtree_snapshot must not pollute looks_own.cycling")
+  nl_check(looks_own.node_pace_hz == 0.0 && !looks_own.node_full, "capture_subtree_snapshot must not pollute looks_own pace flags")
+  nl_check(!c.cycling, "capture_subtree_snapshot must not pollute c.cycling")
+  nl_check(c.wake_at < 0.0, "capture_subtree_snapshot must not pollute c.wake_at (got \{c.wake_at})")
+  match snap {
+    Some(s) => s.release()
+    Option::None => ()
+  }
+
+  // 2) Offscreen take_picture (shot.pion) with active cycling + timed-wake NodeLooks.
+  let shot_done = signals::ref_new(false)
+  take_picture("nl-shot", 120.0, fn(r : view::View) {
+    r.width(120.0).height(80.0)
+    r.box(fn(child : view::View) {
+      child
+      .width(40.0)
+      .height(40.0)
+      .ground(0xAA3344FFL)
+      .visual_look(alpha_only=true, pace_hz=30.0, fn(_) { (0.5, 0.0, 0.0, -1.0) })
+      |> ignore
+    })
+    |> ignore
+    r.box(fn(child2 : view::View) {
+      child2
+      .width(40.0)
+      .height(40.0)
+      .ground(0x33AA44FFL)
+      .visual_look(alpha_only=true, pace_hz=0.0, fn(now) { (0.75, 0.0, 0.0, now + 100.0) })
+      |> ignore
+    })
+    |> ignore
+  }, fn(_) { shot_done.v = true })
+  t.frame_at(48.0)
+  nl_check(shot_done.v, "take_picture must complete on frame")
+  nl_check(!looks_own.cycling, "take_picture must not pollute looks_own.cycling")
+  nl_check(looks_own.node_pace_hz == 0.0 && !looks_own.node_full, "take_picture must not pollute looks_own pace flags")
+  nl_check(!c.cycling, "take_picture must not pollute c.cycling")
+  nl_check(c.wake_at < 0.0, "take_picture must not pollute c.wake_at (got \{c.wake_at})")
+  // One settling frame after the shot's own completion frame must leave the main window asleep.
+  t.frame_at(64.0)
+  nl_check(!looks_own.cycling && !c.cycling && c.wake_at < 0.0, "main window must stay idle after shot settles")
+  nl_check(t.wanted_after() >= 1.0e299, "main window must stay asleep after offscreen shot (wanted_after=\{t.wanted_after()})")
+  set_reduced_motion(None)
+  t.dispose()
 }

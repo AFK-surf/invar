@@ -159,6 +159,7 @@ struct NodeLookHead {
   id : view::NodeId
   s : Double
   alpha_only : Bool
+  pace_hz : Double
   mut anchor_valid : Bool
   mut anchor_x : Double
   mut anchor_y : Double
@@ -2124,11 +2125,12 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
   glyphs_kept.v = Some(kept)
   // (what it asks of the frames as it is painted: a frame, a moment, a cycle, apart from what the rest of the frame asks;
   // a look by the clock it draws, cycle_look.pion's tag, worked out as the frame's paint ends)
-  let (wants, wake, cycling) = (self.wants_frame, self.wake_at, self.cycling)
+  let (wants, wake, cycling, cycling_by_clock) = (self.wants_frame, self.wake_at, self.cycling, self.cycling_by_clock)
   let tagged = cycle_pass.v.last
   self.wants_frame = false
   self.wake_at = -1.0
   self.cycling = false
+  self.cycling_by_clock = false
   w.watch.read(paint)
   let asked = self.wants_frame ||
   self.wake_at >= 0.0 ||
@@ -2140,6 +2142,7 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
     self.wake_at = wake
   }
   self.cycling = self.cycling || cycling
+  self.cycling_by_clock = self.cycling_by_clock || cycling_by_clock
   glyphs_kept.v = was
   // (what goes on by the clock as it is painted (a motion, a fling, a caret's blink, a waiting band's breath), and what
   // is said to move while it is painted, drawn anew in the frames after, never as kept)
