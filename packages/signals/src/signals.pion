@@ -641,6 +641,58 @@ pub fn batch[T](f : () -> T) -> T {
   v
 }
 
+/// Run `f` with a queue of its own: what `f` tells runs as it is told (before `f` returns, unless a batch holds it),
+/// never what the flush `f` runs in still had queued, which runs in its turn once `f` returns, in its order and with
+/// the causes it was told with. A write in `f` reaching one of those (already pending) does not queue it again: it
+/// runs once, in its turn, under the cause written last (as in a batch). Free when nothing waits in the queue.
+pub fn isolate_flush[T](f : () -> T) -> T {
+  if g.notify_index >= g.queued_length {
+    return f()
+  }
+  let saved : Array[(Int, Int)] = []
+  let mut i = g.notify_index
+  while i < g.queued_length {
+    saved.push(g.queued[i])
+    g.queued[i] = (-1, 0)
+    i += 1
+  }
+  g.notify_index = 0
+  g.queued_length = 0
+  // (queued_causes stays shared, keyed by node: a flush inside leaves it to the outermost one to clear, so what waits
+  // keeps its cause, and a caused write in `f` reaching it still wins as the last)
+  g.isolating += 1
+  let out = f()
+  g.isolating -= 1
+  // (left by `f` in a batch: after what waited, as it was told after it)
+  let left : Array[(Int, Int)] = []
+  let mut j = g.notify_index
+  while j < g.queued_length {
+    left.push(g.queued[j])
+    g.queued[j] = (-1, 0)
+    j += 1
+  }
+  let mut k = 0
+  for e in saved {
+    queue_at(k, e)
+    k += 1
+  }
+  for e in left {
+    queue_at(k, e)
+    k += 1
+  }
+  g.notify_index = 0
+  g.queued_length = k
+  out
+}
+
+fn queue_at(i : Int, e : (Int, Int)) -> Unit {
+  if i < g.queued.length() {
+    g.queued[i] = e
+  } else {
+    g.queued.push(e)
+  }
+}
+
 pub fn signal[T : Eq](initial : T, same? : (T, T) -> Bool) -> Signal[T] {
   let cmp = match same {
     Some(f) => f
@@ -1324,7 +1376,7 @@ fn flush() -> Unit {
   }
   g.notify_index = 0
   g.queued_length = 0
-  if g.has_queued_causes {
+  if g.has_queued_causes && g.isolating == 0 {
     g.queued_causes.clear()
     g.has_queued_causes = false
   }

@@ -1,0 +1,226 @@
+// Unit tests for `isolate_flush`: what `f` tells runs before it returns, in a queue of its own, while what the flush
+// around it still had to run waits for its turn, in order, with its causes.
+
+fn iso_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("signals isolate_flush: " + msg)
+  }
+}
+
+fn iso_assert_log(actual : Array[String], expected : Array[String], msg : String) -> Unit {
+  if actual != expected {
+    let mut got = ""
+    for s in actual {
+      got = got + s + ","
+    }
+    panic("signals isolate_flush: " + msg + " (got " + got + ")")
+  }
+}
+
+test "signals isolate_flush: inner effect runs before f returns, outer sibling waits for its turn" {
+  let a = signal(0)
+  let b = signal(0)
+  let log : Array[String] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        log.push("e1<")
+        isolate_flush(fn() { b.set(v) })
+        log.push("e1>")
+      }
+    })
+    let _ = effect(fn() {
+      if a.get() > 0 {
+        log.push("e2")
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        log.push("inner")
+      }
+    })
+  })
+  iso_assert_log(log, [], "initial")
+  a.set(1)
+  iso_assert_log(log, ["e1<", "inner", "e1>", "e2"], "inner ran inside f, e2 after e1")
+  stop()
+}
+
+test "signals isolate_flush: outer sibling keeps its cause, a later caused write to it wins" {
+  let a = signal(0)
+  let b = signal(0)
+  let c = signal(0)
+  let seen_inner : Array[Int] = []
+  let seen_e2 : Array[Int] = []
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        isolate_flush(fn() { b.set(v) })
+        seen_e2.push(-1)
+      }
+    })
+    let _ = effect(fn() {
+      if a.get() > 0 {
+        seen_e2.push(current_cause())
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        seen_inner.push(current_cause())
+      }
+    })
+  })
+  with_cause(c1, fn() { a.set(1) })
+  cause_assert_ints(seen_inner, [c1], "inner inherits the running effect's cause")
+  cause_assert_ints(seen_e2, [-1, c1], "outer sibling runs after e1 and keeps c1 across the inner flush")
+  stop()
+  // The inner write also reaches the pending sibling under another cause: last write wins, as in a batch.
+  let seen_e3 : Array[Int] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 1 {
+        isolate_flush(fn() { with_cause(c2, fn() { c.set(v) }) })
+      }
+    })
+    let _ = effect(fn() {
+      let v = a.get() + c.get()
+      if v > 2 {
+        seen_e3.push(current_cause())
+      }
+    })
+  })
+  with_cause(c1, fn() { a.set(2) })
+  cause_assert_ints(seen_e3, [c2], "sibling reached again under c2 runs once, with c2")
+  stop2()
+}
+
+test "signals isolate_flush: nested isolations and batches keep every entry in FIFO order" {
+  let a = signal(0)
+  let b = signal(0)
+  let c = signal(0)
+  let log : Array[String] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        isolate_flush(fn() {
+          batch(fn() {
+            b.set(v)
+            isolate_flush(fn() { c.set(v) })
+            log.push("batch-end")
+          })
+        })
+        log.push("e1>")
+      }
+    })
+    let _ = effect(fn() {
+      if a.get() > 0 {
+        log.push("e2")
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        log.push("ib")
+      }
+    })
+    let _ = effect(fn() {
+      if c.get() > 0 {
+        log.push("ic")
+      }
+    })
+  })
+  a.set(1)
+  iso_assert_log(log, ["batch-end", "ib", "ic", "e1>", "e2"], "nested isolation inside a batch")
+  // Outside any flush, inside a batch: nothing runs early and the queue keeps its order.
+  log.clear()
+  let x = signal(0)
+  let y = signal(0)
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() {
+      if x.get() > 0 {
+        log.push("x")
+      }
+    })
+    let _ = effect(fn() {
+      if y.get() > 0 {
+        log.push("y")
+      }
+    })
+  })
+  batch(fn() {
+    x.set(1)
+    isolate_flush(fn() { y.set(1) })
+    log.push("in-batch")
+  })
+  iso_assert_log(log, ["in-batch", "x", "y"], "batch queue kept whole and in order")
+  stop2()
+  stop()
+}
+
+test "signals isolate_flush: an outer sibling stopped inside f is skipped safely" {
+  let a = signal(0)
+  let b = signal(0)
+  let log : Array[String] = []
+  let stop_e2 : Ref[() -> Unit] = ref_new(fn() { })
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        isolate_flush(fn() {
+          b.set(v)
+          (stop_e2.v)()
+        })
+        log.push("e1>")
+      }
+    })
+    stop_e2.v = effect(fn() {
+      if a.get() > 0 {
+        log.push("e2")
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        log.push("inner")
+      }
+    })
+  })
+  a.set(1)
+  iso_assert_log(log, ["inner", "e1>"], "stopped sibling never runs")
+  a.set(2)
+  iso_assert_log(log, ["inner", "e1>", "inner", "e1>"], "graph still sound after")
+  stop()
+}
+
+test "signals isolate_flush: an inner write reaching a pending outer sibling does not run it early" {
+  let a = signal(0)
+  let b = signal(0)
+  let log : Array[String] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        isolate_flush(fn() { b.set(v) })
+        log.push("e1>")
+      }
+    })
+    let _ = effect(fn() {
+      let v = a.get() + b.get()
+      if v > 0 {
+        log.push("e2:" + v.to_string())
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        log.push("inner")
+      }
+    })
+  })
+  a.set(1)
+  iso_assert_log(log, ["inner", "e1>", "e2:2"], "e2 runs once, after e1, seeing both writes")
+  stop()
+}

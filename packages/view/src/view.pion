@@ -4169,16 +4169,21 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
       Option::None => self.logic
     }
   }
-  signals::start_batch()
+  // (what was due by `at` done before the change and told as it is done, so the structures it lays out are whole for
+  // the change to read; but in a queue of its own, so a sibling of this change still queued by the flush it runs in
+  // cannot run inside it: frame_field_test)
   if !already_in_cause && !already_in_flush {
-    self.advance_logic(at)
-    self.flush_cause_at = at
-    signals::after_flush(fn() { self.flush_cause_at = -1.0 })
+    signals::isolate_flush(fn() { self.advance_logic(at) })
   }
   // What was due has finished. Advancing the drawing clock can notify bindings too: tell it with the structure's
   // change, so a child already queued by the new data cannot run before its parent has had the chance to let it go.
   let held_was = answer_held.v
   cause_open.v += 1
+  signals::start_batch()
+  if !already_in_cause && !already_in_flush {
+    self.flush_cause_at = at
+    signals::after_flush(fn() { self.flush_cause_at = -1.0 })
+  }
   self.advance_clock(at)
   let was = self.cause_at
   self.cause_at = at

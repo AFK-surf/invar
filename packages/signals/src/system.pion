@@ -130,6 +130,8 @@ struct GraphState {
   mut active_cause : Int
   mut next_cause : Int
   mut has_queued_causes : Bool
+  // (how many isolate_flush are under way: their flushes leave queued_causes to the flush they are isolated from)
+  mut isolating : Int
   queued_causes : collections::OrderedMap[Int, (Int, Int)]
   mut has_batch_read_dirty : Bool
   batch_read_dirty : collections::OrderedMap[Int, Int]
@@ -189,6 +191,7 @@ let g : GraphState = GraphState::{
   active_cause: 0,
   next_cause: 0,
   has_queued_causes: false,
+  isolating: 0,
   queued_causes: collections::ordered_map_new(),
   has_batch_read_dirty: false,
   batch_read_dirty: collections::ordered_map_new(),
