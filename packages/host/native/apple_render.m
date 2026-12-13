@@ -5661,9 +5661,52 @@ static MTLRenderPassDescriptor *mb_reuse_rp(void) {
   return rp_present;
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+// (encode_rects' pipelines and fragment textures 1 set, its runs looked over for strips and draw_parts' plans of
+// glass damage, counted for the tests)
+static atomic_long mb_test_enc_pipe_sets, mb_test_enc_tex1_sets, mb_test_draw_banded_calls, mb_test_glass_damage_scans;
+__attribute__((unused)) static void mb_test_enc_counts_reset(void) {
+  atomic_store(&mb_test_enc_pipe_sets, 0);
+  atomic_store(&mb_test_enc_tex1_sets, 0);
+  atomic_store(&mb_test_draw_banded_calls, 0);
+  atomic_store(&mb_test_glass_damage_scans, 0);
+}
+#define MB_TEST_COUNT(c) atomic_fetch_add_explicit(&(c), 1, memory_order_relaxed)
+// (set: every pipeline and image slot set as each run comes, every run looked over for strips, every part bound again
+// and every damage planned over the frame, as before they were left out: the reference the tests compare against)
+static int mb_test_enc_plain;
+#define MB_ENC_PLAIN mb_test_enc_plain
+#else
+#define MB_TEST_COUNT(c) ((void)0)
+#define MB_ENC_PLAIN 0
+#endif
+
+// A render pass's encoder and what it was last given: its pipeline and fragment texture 1 (the image a run shows),
+// each set again only when it changes. Only begin_pass_ex makes one, and it fills this in as it binds them.
+typedef struct {
+  id<MTLRenderCommandEncoder> enc;
+  id<MTLRenderPipelineState> pipe;
+  id<MTLTexture> tex1;
+} MBEncState;
+
+static inline void enc_pipe(MBEncState *s, id<MTLRenderPipelineState> want) {
+  if (want == s->pipe && !MB_ENC_PLAIN) return;
+  [s->enc setRenderPipelineState:want];
+  s->pipe = want;
+  MB_TEST_COUNT(mb_test_enc_pipe_sets);
+}
+
+static inline void enc_tex1(MBEncState *s, id<MTLTexture> want) {
+  if (want == s->tex1 && !MB_ENC_PLAIN) return;
+  [s->enc setFragmentTexture:want atIndex:1];
+  s->tex1 = want;
+  MB_TEST_COUNT(mb_test_enc_tex1_sets);
+}
+
 static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderPipelineState> p,
                                                  id<MTLBuffer> buf, int clear, double r, double g, double b, double alpha,
-                                                 float ox, float oy, float vp_w, float vp_h, int use_sc, int vpw, int vph) {
+                                                 float ox, float oy, float vp_w, float vp_h, int use_sc, int vpw, int vph,
+                                                 MBEncState *st) {
   MTLRenderPassDescriptor *rp = mb_reuse_rp();
   rp.colorAttachments[0].texture = target;
   rp.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -5686,6 +5729,8 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   [enc setFragmentBytes:&gu length:sizeof(gu) atIndex:2];
   atlas_ensure();
   [enc setFragmentTexture:atlas atIndex:0];
+  // (the image slot given the clear stand-in once a pass: a run of no image of its own, most, sets nothing)
+  [enc setFragmentTexture:stand_tex atIndex:1];
   [enc setFragmentTexture:catlas atIndex:3];
   [enc setVertexTexture:(gtex ?: stand_tex) atIndex:2];
   [enc setFragmentTexture:(gtex ?: stand_tex) atIndex:2];
@@ -5694,17 +5739,24 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   [enc setFragmentTexture:adt atIndex:4];
   bind_veil(enc);
   if (use_sc && sc_on) [enc setScissorRect:sc];
+  st->enc = enc;
+  st->pipe = p;
+  st->tex1 = stand_tex;
   return enc;
 }
 
 static id<MTLRenderCommandEncoder> begin_pass(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderPipelineState> p,
-                                              id<MTLBuffer> buf, int clear, double r, double g, double b, double alpha) {
-  return begin_pass_ex(cb, target, p, buf, clear, r, g, b, alpha, 0.0f, 0.0f, (float)at_w, (float)at_h, 1, 0, 0);
+                                              id<MTLBuffer> buf, int clear, double r, double g, double b, double alpha,
+                                              MBEncState *st) {
+  return begin_pass_ex(cb, target, p, buf, clear, r, g, b, alpha, 0.0f, 0.0f, (float)at_w, (float)at_h, 1, 0, 0, st);
 }
 
-// Instances start to end drawn, each that pays for it in strips (bands.h), the rest as they come.
-static void draw_banded(id<MTLRenderCommandEncoder> enc, id<MTLRenderPipelineState> p, const float *f, int32_t start,
+// Instances start to end drawn, each that pays for it in strips (bands.h), the rest as they come. The pass's pipeline
+// is p when called, and p again when done.
+static void draw_banded(MBEncState *es, id<MTLRenderPipelineState> p, const float *f, int32_t start,
                         int32_t end, int32_t count, int tw, int th) {
+  MB_TEST_COUNT(mb_test_draw_banded_calls);
+  id<MTLRenderCommandEncoder> enc = es->enc;
   MBStrip to = sc_on ? mb_strip((int)sc.x, (int)sc.y, (int)(sc.x + sc.width), (int)(sc.y + sc.height))
                      : mb_strip(0, 0, tw, th);
   MBStrip st[MB_STRIPS];
@@ -5715,12 +5767,12 @@ static void draw_banded(id<MTLRenderCommandEncoder> enc, id<MTLRenderPipelineSta
     if (n < 0) continue;
     if (i > s) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:i - s baseInstance:s];
     for (int k = 0; k < n; k++) {
-      if (k == 0 || st[k].flat != st[k - 1].flat) [enc setRenderPipelineState:st[k].flat ? fpipe : p];
+      enc_pipe(es, st[k].flat ? fpipe : p);
       [enc setScissorRect:(MTLScissorRect){(NSUInteger)st[k].x0, (NSUInteger)st[k].y0, (NSUInteger)(st[k].x1 - st[k].x0),
                                            (NSUInteger)(st[k].y1 - st[k].y0)}];
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:i];
     }
-    if (n > 0 && st[n - 1].flat) [enc setRenderPipelineState:p];
+    enc_pipe(es, p);
     [enc setScissorRect:sc_on ? sc : (MTLScissorRect){0, 0, (NSUInteger)tw, (NSUInteger)th}];
     s = i + 1;
   }
@@ -5761,8 +5813,8 @@ static int mb_rect_avoids_clip_corners(float x0, float y0, float x1, float y1,
   return 1;
 }
 
+// (whether MBUI_FAST_RECT allows the fast pipeline at all, fast_rect_on, encode_rects asks once a frame)
 static int is_simple_rect(const float *f, int32_t i) {
-  if (!fast_rect_on()) return 0;
   const float *b = f + (size_t)i * MB_INST;
   if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
@@ -6396,7 +6448,15 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
   }
   sc_on = is_partial;
   if (is_partial) sc = parts[0];
-  id<MTLRenderCommandEncoder> enc = begin_pass(cb, cur_target, p, buf, is_partial ? 0 : 1, r, g, b, alpha);
+  // (the pass's encoder and its pipeline and image slot as last set: every new encoder is made by begin_pass, which
+  // fills it in)
+  MBEncState es;
+  id<MTLRenderCommandEncoder> enc = begin_pass(cb, cur_target, p, buf, is_partial ? 0 : 1, r, g, b, alpha, &es);
+  // (the fast rect pipeline, if on at all: the same for the whole frame)
+  id<MTLRenderPipelineState> rect_pipe = fast_rect_on() ? ((p == rpipe_off) ? rpipe_rect_off : rpipe_rect) : nil;
+  // (whether the glass slot (2), its uniforms (gu), the adaptive (4) or the veil's (5) textures were given anything
+  // since the pass was begun or last bound them as a part begins: a lens, glass or a donor's words)
+  int aux_touched = 0;
   int32_t first_start = 0;
   if (alpha >= 1.0) {
     float cw = (float)at_w, ch = (float)at_h;
@@ -6421,7 +6481,10 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       if (cur_target != target) {
         [enc endEncoding];
         cur_target = target;
-        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+      } else if (at_frame_no_glass && at_frame_no_veil && !aux_touched && !MB_ENC_PLAIN) {
+        // (nothing but the scissor to change: gu, slots 2, 4 and 5 hold what they would be bound again to)
+        if (orig_part) [enc setScissorRect:sc];
       } else {
         if (orig_part) [enc setScissorRect:sc];
         [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
@@ -6433,9 +6496,10 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         [enc setFragmentTexture:adt atIndex:4];
         bind_veil(enc);
       }
+      aux_touched = 0;
     }
     if (orig_part) {
-      [enc setRenderPipelineState:hpipe];
+      enc_pipe(&es, hpipe);
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:count];
     }
     int n_donors = 0;
@@ -6488,7 +6552,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       if (!bl_tex[bdepth]) {
         encode_degraded = 1;
         bstack[bdepth++] = (BlurFrame){px0, py0, bw, bh, 0, passthrough ? -1.0f : sigma};
-        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
         start++;
         continue;
       }
@@ -6497,7 +6561,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       bdepth++;
       sc_on = 1;
       sc = (MTLScissorRect){(NSUInteger)px0, (NSUInteger)py0, (NSUInteger)bw, (NSUInteger)bh};
-      enc = begin_pass(cb, cur_target, p, buf, 1, 0, 0, 0, 0);
+      enc = begin_pass(cb, cur_target, p, buf, 1, 0, 0, 0, 0, &es);
       start++;
       continue;
     }
@@ -6561,7 +6625,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         sc_on = orig_part != NULL;
         if (orig_part) sc = *orig_part;
       }
-      enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+      enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
       float comp[MB_INST];
       memcpy(comp, f + (size_t)start * MB_INST, sizeof comp);
       comp[0] = (float)L.px0 / sc_f;
@@ -6591,8 +6655,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       }
       comp[20] = comp[21] = comp[22] = comp[23] = 0.0f;
       memset(comp + 32, 0, 8 * sizeof(float));
-      [enc setRenderPipelineState:kind_pipe(p, 4)];
-      [enc setFragmentTexture:comp_tex atIndex:1];
+      enc_pipe(&es, kind_pipe(p, 4));
+      enc_tex1(&es, comp_tex);
       [enc setVertexBytes:comp length:sizeof comp atIndex:0];
       [enc setFragmentBytes:comp length:sizeof comp atIndex:0];
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:0];
@@ -6705,13 +6769,14 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       ensure_levels(pw, ph, max_dim_w, max_dim_h);
       if (!lv[0]) {
         encode_degraded = 1;
-        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+        enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
         start++;
         continue;
       }
       // Pass 1: render child subtree into lv[0] cleared to transparent
+      MBEncState ls;
       id<MTLRenderCommandEncoder> lenc = begin_pass_ex(cb, lv[0], p, buf, 1, 0, 0, 0, 0,
-                                                       ox, oy, (float)pw / sc_f, (float)ph / sc_f, 0, pw, ph);
+                                                       ox, oy, (float)pw / sc_f, (float)ph / sc_f, 0, pw, ph, &ls);
       int32_t cs = start + 1, cend_all = start + 1 + child_n;
       while (cs < cend_all) {
         int ctid = (int)f[cs * MB_INST + 20];
@@ -6731,8 +6796,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         id<MTLTexture> ct = tex_of(ctid);
         if (ctid > MB_STREAM_TEX && !ct) { cs = ce; continue; }
         if (ctid > 0 && ctid <= MB_STREAM_TEX && !ct) encode_missing = 1;
-        [lenc setRenderPipelineState:(cown ? kind_pipe(p, ck) : p)];
-        [lenc setFragmentTexture:(ct ?: stand_tex) atIndex:1];
+        enc_pipe(&ls, cown ? kind_pipe(p, ck) : p);
+        enc_tex1(&ls, ct ?: stand_tex);
         [lenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:ce - cs baseInstance:cs];
         cs = ce;
       }
@@ -6767,21 +6832,21 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       // Pass 3: composite refracted & SDF-clipped foreground lens onto cur_target
       id<MTLTexture> ltex = lv[lk];
       gtex = ltex;
+      aux_touched = 1;
       memset(&gu, 0, sizeof gu);
       float W = (float)ltex.width, H = (float)ltex.height, d_lv = (float)(1 << lk);
       gu.map[0] = sc_f / d_lv / W; gu.map[1] = sc_f / d_lv / H;
       gu.map[2] = -(ox * sc_f) / d_lv / W; gu.map[3] = -(oy * sc_f) / d_lv / H;
       gu.uvc[0] = 0.5f / W; gu.uvc[1] = 0.5f / H;
       gu.uvc[2] = ((float)lw[lk] - 0.5f) / W; gu.uvc[3] = ((float)lh[lk] - 0.5f) / H;
-      enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
-      [enc setRenderPipelineState:kind_pipe(p, 8)];
+      enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
+      enc_pipe(&es, kind_pipe(p, 8));
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:start];
       start += 1 + child_n;
       continue;
     }
     // (kinds without their own pipeline one run, as before)
     int own = tid >= 0 && has_own_pipe(kind);
-    id<MTLRenderPipelineState> rect_pipe = (p == rpipe_off) ? rpipe_rect_off : rpipe_rect;
     int simple = (tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
     // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
     int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
@@ -6796,6 +6861,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     }
     if (tid < 0) {
       int new_capture = (tid != bound);
+      aux_touched = 1;
       if (!levels_sized) {
         levels_sized = 1;
         size_levels_once(f, start, count, tw, th, parts, n_parts);
@@ -6867,7 +6933,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             if (ad_n_upd > 0) ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
             if (veil_n > 0) veil_run_updates(cb, at_win, f, end, count, (float)tid, 0, eff_ad_dt, ad_serial, donor_of);
             ad_fill_gu(at_win);
-            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
           } else {
             ad_fill_gu(at_win);
             [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
@@ -6888,7 +6954,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             kept_ok = 0;
             gtex = stand_tex;
             ad_fill_gu(at_win);
-            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
           } else {
             // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not
             // kept to be shown again as theirs)
@@ -6911,7 +6977,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
                                 ad_n_upd);
             }
             ad_fill_gu(at_win);
-            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
+            enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha, &es);
           }
         }
         bound = tid;
@@ -6937,7 +7003,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         }
         int merged_liquid = kind == 6 && f[start * MB_INST + 23] > 0.0f;
         int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : MB_KIND_LIQUID_SINGLE) : -1);
-        [enc setRenderPipelineState:kind_pipe(p, gkind)];
+        enc_pipe(&es, kind_pipe(p, gkind));
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                 instanceCount:merged_liquid ? 1 : end - start baseInstance:start];
       }
@@ -6963,7 +7029,10 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       }
     }
     id<MTLRenderPipelineState> kp = simple ? rect_pipe : (own ? kind_pipe(p, kind) : p);
-    [enc setRenderPipelineState:(hole ? hpipe : kp)];
+    enc_pipe(&es, hole ? hpipe : kp);
+    // (a run of one kind of its own other than rects (0) and shadows (2) has nothing drawn in strips: bands.h
+    // mb_band_kind; a hole neither)
+    int no_band = hole || (own && kind != 0 && kind != 2 && !MB_ENC_PLAIN);
     // (bare words a donor serves: drawn over its capture, the one shown put back after)
     int swapped_donor = 0;
     float prev_map_d[4], prev_uvc_d[4];
@@ -6979,14 +7048,15 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         [enc setVertexTexture:donors[di].tex atIndex:2];
         [enc setFragmentTexture:donors[di].tex atIndex:2];
         swapped_donor = 1;
+        aux_touched = 1;
         break;
       }
     }
-    [enc setFragmentTexture:(t ?: stand_tex) atIndex:1];
+    enc_tex1(&es, t ?: stand_tex);
     if (!cull_run) {
-      if (hole) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
-                        instanceCount:end - start baseInstance:start];
-      else draw_banded(enc, kp, f, start, end, count, tw, th);
+      if (no_band) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
+                           instanceCount:end - start baseInstance:start];
+      else draw_banded(&es, kp, f, start, end, count, tw, th);
     } else {
       // only the stretches of the run that can reach the scissor, a gap of fewer than MB_CULL_SPLIT_GAP left out
       int32_t cur = first_hit;
@@ -6999,9 +7069,9 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             break;
           }
         }
-        if (hole) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
-                          instanceCount:hi - lo baseInstance:lo];
-        else draw_banded(enc, kp, f, lo, hi, count, tw, th);
+        if (no_band) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
+                             instanceCount:hi - lo baseInstance:lo];
+        else draw_banded(&es, kp, f, lo, hi, count, tw, th);
         cur = hi;
         while (cur < end && !inst_in_px_rect(f + (size_t)cur * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) cur++;
       }
@@ -7047,6 +7117,27 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   return slot >= 0 && slot_bt[slot] && mb_damage_pin(&damage_pins, start, slot, MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 
+// Rectangles (x, y, width, height in points) cut to [0, width] x [0, height], those left empty taken out: as
+// glass_damage.h mb_glass_damage_plan_in does before it looks for glass.
+static void mb_parts_cut_to(double rects[][4], int *pn, double width, double height) {
+  int n = *pn;
+  if (n <= 0) {
+    *pn = 0;
+    return;
+  }
+  int kept = 0;
+  for (int i = 0; i < n; i++) {
+    double x0 = fmax(0.0, rects[i][0]), y0 = fmax(0.0, rects[i][1]);
+    double x1 = fmin(width, rects[i][0] + rects[i][2]);
+    double y1 = fmin(height, rects[i][1] + rects[i][3]);
+    if (x1 <= x0 || y1 <= y0) continue;
+    rects[kept][0] = x0; rects[kept][1] = y0;
+    rects[kept][2] = x1 - x0; rects[kept][3] = y1 - y0;
+    kept++;
+  }
+  *pn = kept;
+}
+
 // The frame in `buf` drawn into `target`, only its parts said to differ (`d`, take_parts) where it holds the frame
 // before (`kept`), all in one pass (encode_rects), else whole: how many parts (-1 whole, 0 none).
 static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuffer> buf, int32_t count, double r,
@@ -7068,10 +7159,17 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
   donor_plan_ready = 1;
   double key[7] = {target.width, target.height, at_scale, r, g, b, alpha};
   damage_pins.mask = 0;
-  if (expanded.told && !expanded.whole && kept && !pictures_missing &&
-      !mb_glass_damage_plan(fb, count, expanded.r, &expanded.n, target.width / at_scale, target.height / at_scale,
-                              at_scale, active_donor_of(), expanded.glass_closure ? NULL : damage_capture, key, NULL)) {
-    expanded.whole = 1;
+  if (expanded.told && !expanded.whole && kept && !pictures_missing) {
+    if (at_frame_no_glass && !MB_ENC_PLAIN) {
+      // (no glass in the frame, slot 20 below 0 nowhere: what mb_glass_damage_plan comes to then, the parts cut to
+      // the target and the empty left out, without its pass over every instance)
+      mb_parts_cut_to(expanded.r, &expanded.n, target.width / at_scale, target.height / at_scale);
+    } else {
+      MB_TEST_COUNT(mb_test_glass_damage_scans);
+      if (!mb_glass_damage_plan(fb, count, expanded.r, &expanded.n, target.width / at_scale, target.height / at_scale,
+                                at_scale, active_donor_of(), expanded.glass_closure ? NULL : damage_capture, key, NULL))
+        expanded.whole = 1;
+    }
   }
   MTLScissorRect parts[MB_PARTS];
   int n = take_parts(&expanded, (int)target.width, (int)target.height, kept, parts);
