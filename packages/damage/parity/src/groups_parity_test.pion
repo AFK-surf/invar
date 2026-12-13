@@ -56,6 +56,12 @@ fn inst_put(r : Rnd, a : FixedArray[Float], k : Int) -> Unit {
       a[o + j] = 0.0f
     }
   }
+  // (a round clip with no outer at all, which a cut through its corner gives its own shape as its outer)
+  if r.below(4) == 0 {
+    for j in 40..<52 {
+      a[o + j] = 0.0f
+    }
+  }
   if r.below(3) == 0 {
     a[o + 16] = 0.0f
     a[o + 17] = 0.0f
@@ -188,9 +194,71 @@ fn cut_foot_corner(id : Int, foot : Double) -> Double {
   if out[26] == out[27] && out[26] == out[30] && out[26] == out[31] { out[26].to_double() } else { -1.0 }
 }
 
-test "groups: a cut by a hair keeps a rounded clip's corners, one by more squares them, in groups.h and damage::Groups the same" {
-  assert_parity(cut_foot_corner(901, 99.7) == 26.0, "a cut of 0.3 keeps them")
-  assert_parity(cut_foot_corner(902, 99.5) == 26.0, "a cut of 0.5 keeps them")
+test "groups: a cut no pixel shows keeps a rounded clip's corners, one by more squares them, in groups.h and damage::Groups the same" {
+  assert_parity(cut_foot_corner(900, 99.995) == 26.0, "a cut of 0.005 keeps them")
+  // (with no outer, what is left of their curves its outer: the same curve cut, by a hair or more)
+  assert_parity(cut_foot_corner(901, 99.7) == 0.0, "a cut of 0.3 squares them")
+  assert_parity(cut_foot_corner(902, 99.5) == 0.0, "a cut of 0.5 squares them")
   assert_parity(cut_foot_corner(903, 99.4) == 0.0, "a cut of 0.6 squares them")
   assert_parity(cut_foot_corner(904, 98.0) == 0.0, "a cut of 2 squares them")
+}
+
+/// A rounded clip (0, 0)-(100, 100), its corners 26 as smooth as `sm`, cut by a header to (-50, `top`)-(150, 150), drawn
+/// out by both, every float the same to the bit: its outer's 12 (40-51).
+fn cut_top_outer(id : Int, top : Double, sm : Double) -> FixedArray[Float] {
+  let g = zeros_f(60)
+  g[18] = 100.0f
+  g[19] = 100.0f
+  for j in 24..<28 {
+    g[j] = 26.0f
+    g[j + 4] = sm.to_float()
+  }
+  let moves = zeros(1)
+  let gs = damage::Groups::new()
+  gs.set(id, g, moves, 1)
+  c_group_set(id, array_data_ptr(g), array_data_ptr(moves), 1)
+  let a = zeros_f(60)
+  a[5] = 13.0f
+  a[12] = id.to_float()
+  a[14] = 1.0f
+  a[16] = -50.0f
+  a[17] = top.to_float()
+  a[18] = 150.0f
+  a[19] = 150.0f
+  let bits = zeros(60)
+  assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), 1) == 1, "drawn out")
+  let fs = gs.draw_out_floats(a, 1)
+  for j in 0..<60 {
+    if fs[j].to_bits().to_double() != bits[j] {
+      panic("float " + j.to_string() + " cut to " + top.to_string())
+    }
+  }
+  c_group_drop(id)
+  let out = gs.draw_out(a, 1)
+  let o = zeros_f(12)
+  for j in 0..<12 {
+    o[j] = out[40 + j]
+  }
+  o
+}
+
+test "groups: a cut into a rounded clip's curve keeps its own shape as its outer, past the curve none, in groups.h and damage::Groups the same" {
+  // (into its curve: its own shape, uncut)
+  for top in [0.25, 0.5, 0.75, 1.75, 3.75, 9.0, 25.5] {
+    let o = cut_top_outer(910 + (top * 4.0).to_int(), top, -1.0)
+    assert_parity(o[0] == 0.0f && o[1] == 0.0f && o[2] == 100.0f && o[3] == 100.0f, "its own rect at " + top.to_string())
+    assert_parity(o[4] == 26.0f && o[7] == 26.0f && o[8] == -1.0f, "its own corners at " + top.to_string())
+  }
+  // (by what no pixel shows, or past a circle's curve: none)
+  for top in [0.005, 26.0, 40.0] {
+    let o = cut_top_outer(1040 + top.to_int(), top, -1.0)
+    for j in 0..<12 {
+      assert_parity(o[j] == 0.0f, "no outer at " + top.to_string())
+    }
+  }
+  // (a smooth corner reaches further: 1.25 its radius wholly smooth)
+  let o = cut_top_outer(1090, 30.0, 1.0)
+  assert_parity(o[3] == 100.0f && o[4] == 26.0f && o[8] == 1.0f, "a smooth curve kept")
+  let o = cut_top_outer(1091, 33.0, 1.0)
+  assert_parity(o[3] == 0.0f && o[4] == 0.0f, "past a smooth curve none")
 }

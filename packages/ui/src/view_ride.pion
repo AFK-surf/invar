@@ -612,11 +612,14 @@ fn inst_cut_to(s : FixedArray[Float], b : Int, h0 : Double, h1 : Double, h2 : Do
     s[b + 17] = n1.to_float()
     s[b + 18] = n2.to_float()
     s[b + 19] = n3.to_float()
-    // (a corner the cut moves by more than a hair square: clip_hair)
-    let l = !clip_edge_near(n0, m0)
-    let t = !clip_edge_near(n1, m1)
-    let r = !clip_edge_near(n2, m2)
-    let f = !clip_edge_near(n3, m3)
+    // (a round clip with no outer whose corner the cut moves more than no pixel shows while its curve still reaches
+    // into what is left: its own shape, uncut, kept as its outer and the corners so moved square, push_box_clip's rule,
+    // as groups.h keeps it (inst_keep_own_curve); else a corner the cut moves by more than a hair square: clip_hair)
+    let near = if inst_keep_own_curve(s, b, m0, m1, m2, m3) { clip_cut_least } else { clip_hair }
+    let l = !clip_edge_within(n0, m0, near)
+    let t = !clip_edge_within(n1, m1, near)
+    let r = !clip_edge_within(n2, m2, near)
+    let f = !clip_edge_within(n3, m3, near)
     if l || t {
       s[b + 24] = 0.0f
       s[b + 28] = 0.0f
@@ -643,6 +646,50 @@ fn inst_cut_to(s : FixedArray[Float], b : Int, h0 : Double, h1 : Double, h2 : Do
     s[b + 42] = (if o2 < h2 { o2 } else { h2 }).to_float()
     s[b + 43] = (if o3 < h3 { o3 } else { h3 }).to_float()
   }
+}
+
+///|
+/// Instance `b` of `s`, its clip (m0 m1 m2 m3) as it was before a square cut moved its edges to its 16-19, its corners
+/// not yet squared: where it has no outer and a corner the cut moves more than no pixel shows (clip_cut_least) has a
+/// curve that may still reach into what is left (damage::corner_reaches), its own shape, uncut, kept as its outer, so
+/// the rest of that curve stays (#995), and true: the corners so moved are then squared. As groups.h's
+/// mb_group_inst_moved and damage's inst_out keep it, to the bit.
+fn inst_keep_own_curve(s : FixedArray[Float], b : Int, m0 : Double, m1 : Double, m2 : Double, m3 : Double) -> Bool {
+  if !(s[b + 18] > s[b + 16] && s[b + 19] > s[b + 17]) {
+    return false
+  }
+  for j in 40..<48 {
+    if s[b + j] != 0.0f {
+      return false
+    }
+  }
+  let (n0, n1, n2, n3) = (s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double())
+  let l = !clip_edge_within(n0, m0, clip_cut_least)
+  let t = !clip_edge_within(n1, m1, clip_cut_least)
+  let r = !clip_edge_within(n2, m2, clip_cut_least)
+  let f = !clip_edge_within(n3, m3, clip_cut_least)
+  for j in 0..<4 {
+    let cut = if j == 0 {
+      l || t
+    } else if j == 1 {
+      r || t
+    } else if j == 2 {
+      r || f
+    } else {
+      l || f
+    }
+    if cut && s[b + 24 + j] > 0.0f && damage::corner_reaches(j, s[b + 24 + j].to_double(), s[b + 28 + j].to_double(), m0, m1, m2, m3, n0, n1, n2, n3) {
+      s[b + 40] = m0.to_float()
+      s[b + 41] = m1.to_float()
+      s[b + 42] = m2.to_float()
+      s[b + 43] = m3.to_float()
+      for q in 0..<8 {
+        s[b + 44 + q] = s[b + 24 + q]
+      }
+      return true
+    }
+  }
+  false
 }
 
 ///|

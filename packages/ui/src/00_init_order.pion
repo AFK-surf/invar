@@ -1762,6 +1762,9 @@ let outside_events : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide host bridge/service registry
 let clip_scratch : FixedArray[Double] = FixedArray::make(24, 0.0)
 
+// invar-process-global: scratch, written before it is read (clip_into: a clip as it was before a cut tried)
+let clip_into_was : FixedArray[Double] = FixedArray::make(24, 0.0)
+
 let cut_kept_ems : Double = flex::cut_kept_ems
 
 let balance_steps : Int = 12

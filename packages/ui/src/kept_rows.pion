@@ -62,20 +62,49 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
     }
     return
   }
+  // (its corners square where the cut moves them more than no pixel shows, what is left of their curves its outer:
+  // push_box_clip's rule; where that outer cannot be its own, by more than a hair: clip_hair)
+  let was = clip_into_was
+  for m in 0..<24 {
+    was[m] = c[m]
+  }
+  if !clip_into_near(k, c, clip_cut_least, true) {
+    for m in 0..<24 {
+      c[m] = was[m]
+    }
+    clip_into_near(k, c, clip_hair, false) |> ignore
+  }
+}
+
+///|
+/// `clip_into`'s cut, a corner its own where the cut moves it by `near` or less; where `own_curve`, its own shape, uncut,
+/// its outer where a corner it squares still reaches into it and that cuts deeper than the outer taken
+/// (clip_keep_own_curve). False where a corner is squared and its curve not so kept.
+fn clip_into_near(k : Int, c : FixedArray[Double], near : Double, own_curve : Bool) -> Bool {
+  let s = clip_stack
+  let (ox0, oy0, ox1, oy1) = (c[0], c[1], c[2], c[3])
   let x0 = dmax(ox0, s[k])
   let y0 = dmax(oy0, s[k + 1])
   let x1 = dmin(ox1, s[k + 2])
   let y1 = dmin(oy1, s[k + 3])
+  // (its own corners and how smooth, before the cut: its own shape, uncut, kept as its outer where a corner it cuts
+  // by more than `near` still reaches into it, push_box_clip's rule, clip_keep_own_curve)
+  let (or0, or1, or2, or3) = (c[4], c[5], c[6], c[7])
+  let (os0, os1, os2, os3) = (c[8], c[9], c[10], c[11])
+  let mut lost = false
   for j in 0..<4 {
     let left = j == 0 || j == 3
     let top = j < 2
     let px = if left { x0 } else { x1 }
     let py = if top { y0 } else { y1 }
-    // (its own where the cut leaves it, or moves it by a hair: push_box_clip's rule, clip_hair)
-    let own = clip_edge_near(px, if left { ox0 } else { ox1 }) && clip_edge_near(py, if top { oy0 } else { oy1 })
+    // (its own where the cut leaves it, or moves it by `near`: push_box_clip's rule)
+    let own = clip_edge_within(px, if left { ox0 } else { ox1 }, near) && clip_edge_within(py, if top { oy0 } else { oy1 }, near)
     let corner_hit = clip_corner_is(k, j, px, py)
     let lr = if corner_hit { s[k + 4 + j] } else { 0.0 }
     let ls = if corner_hit { s[k + 8 + j] } else { 0.0 }
+    if c[4 + j] > 0.0 && !own {
+      lost = true
+    }
     if !(own && c[4 + j] > 0.0 && c[4 + j] >= lr) {
       c[4 + j] = lr
       c[8 + j] = ls
@@ -87,14 +116,14 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
   c[3] = y1
   // its outer: preserve exclusion cutout (`< 0.0`); else apply active clip_out if intersecting, or pick deepest intersection outer
   if c[16] < 0.0 || c[17] < 0.0 || c[18] < 0.0 || c[19] < 0.0 {
-    return
+    return !lost
   }
   let co = clip_out_top()
   if co >= 0 && clip_out_hits_rect(co, x0, y0, x1, y1) {
     for m in 0..<12 {
       c[12 + m] = clip_out_stack[co + m]
     }
-    return
+    return !lost
   }
   let r0 = c[4]
   let r1 = c[5]
@@ -137,4 +166,38 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
       c[m] = 0.0
     }
   }
+  // (its own shape as its outer where it cuts deeper than the one taken; not over an outer apart from it)
+  if !lost || !own_curve {
+    return true
+  }
+  if !(from == -1 && apart) && x1 > x0 && y1 > y0 {
+    let mine = clip_cut_depth_raw(ox0, oy0, ox1, oy1, or0, or1, or2, or3, os0, os1, os2, os3, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+    let taken = if c[16] > 0.0 || c[17] > 0.0 || c[18] > 0.0 || c[19] > 0.0 {
+      clip_cut_depth_fixed_raw(c, 12, x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3)
+    } else {
+      clip_cut_least
+    }
+    // (the outer taken as deep: kept where that cuts all its own curves do, a rounded clip of the same shape it is in)
+    if mine > clip_cut_least &&
+    taken >= mine &&
+    clip_curves_held(ox0, oy0, ox1, oy1, or0, or1, or2, or3, os0, os1, os2, os3, c[12], c[13], c[14], c[15], c[16], c[17], c[18], c[19], c[20], c[21], c[22], c[23]) {
+      return true
+    }
+    if mine > clip_cut_least && mine > taken {
+      c[12] = ox0
+      c[13] = oy0
+      c[14] = ox1
+      c[15] = oy1
+      c[16] = or0
+      c[17] = or1
+      c[18] = or2
+      c[19] = or3
+      c[20] = os0
+      c[21] = os1
+      c[22] = os2
+      c[23] = os3
+      return true
+    }
+  }
+  false
 }

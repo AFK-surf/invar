@@ -1,0 +1,172 @@
+import "hostapi"
+import "ui"
+import "view"
+
+// A list's rows each holding a rounded clip at either side, cut through its corners by the list's square viewport as
+// they scroll past its top (#995), drawn with the host keeping groups (a retained column, its rows' headers cut to the
+// viewport) and keeping none (drawn flat), each against a ground: the same rows laid where nothing cuts them.
+
+/// What each row's rounded clip (36 x 36, rounded by 15) holds: a fill (0), a rounded clip holding a fill (1), a square
+/// clip holding a fill (2), a box wider than it, cut across by it (3), a scroller sideways wider than it (4).
+fn clip_row_avatar(avatar : view::View, holds : Int, tint : Int64) -> Unit {
+  avatar.width(36.0).height(36.0).radius(15.0).clips(true)
+  match holds {
+    0 => avatar.box(fn(fill : view::View) { fill.fill().ground(tint) |> ignore }) |> ignore
+    1 =>
+    avatar.box(fn(inner : view::View) {
+      inner.width(36.0).height(36.0).radius(15.0).clips(true)
+      inner.box(fn(fill : view::View) { fill.fill().ground(tint) |> ignore }) |> ignore
+    })
+    |> ignore
+    2 =>
+    avatar.box(fn(inner : view::View) {
+      inner.width(36.0).height(36.0).clips(true)
+      inner.box(fn(fill : view::View) { fill.fill().ground(tint) |> ignore }) |> ignore
+    })
+    |> ignore
+    3 => avatar.box(fn(band : view::View) { band.over_xy(-6.0, 0.0).width(48.0).height(36.0).ground(tint) |> ignore }) |> ignore
+    _ =>
+    avatar.box(fn(pane : view::View) {
+      pane.width(36.0).height(36.0)
+      pane.scrolls(view::Scroll::across(), fn(held : view::View) {
+        held.box(fn(wide : view::View) { wide.width(80.0).height(36.0).shrink(0.0).ground(tint) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+}
+
+///|
+fn clip_row(row : view::View, i : Int, holds : Int) -> Unit {
+  row.width(200.0).height(40.0).shrink(0.0).ground(if i % 2 == 0 { 0x2288AAFFL } else { 0x335577FFL })
+  row.box(fn(a : view::View) {
+    a.over_xy(3.0, 2.0)
+    clip_row_avatar(a, holds, 0xEEEEDDFFL)
+  })
+  |> ignore
+  row.box(fn(a : view::View) {
+    a.over_xy(161.0, 2.0)
+    clip_row_avatar(a, holds, 0xDD8844FFL)
+  })
+  |> ignore
+}
+
+/// The 200 x 240 window at 2 pixels a point: ten rows of 40 under a 160-high viewport 40 down, scrolled `off` (where
+/// `ground`, the same rows laid `off` up from there in a box that cuts nothing), with the host keeping groups or not;
+/// and how many group headers the frame drawn had.
+fn clip_rows_picture(holds : Int, off : Double, groups : Bool, ground : Bool) -> (FixedArray[Byte], Int) {
+  film_check(init_offscreen(200.0, 240.0, 2.0), "offscreen renderer")
+  let last = ui::ref_new(FixedArray::make(0, 0.0f))
+  let scroll = view::Scroll::list()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.ground(0x101820FFL)
+    if ground {
+      root.box(fn(col : view::View) {
+        col.over_xy(0.0, 40.0 - off).width(200.0)
+        for i in 0..<10 {
+          col.box(fn(row : view::View) { clip_row(row, i, holds) }) |> ignore
+        }
+      })
+      |> ignore
+    } else {
+      root.box(fn(panel : view::View) {
+        panel.over_xy(0.0, 40.0).width(200.0).height(160.0).clips(true)
+        panel.scrolls(scroll, fn(held : view::View) {
+          for i in 0..<10 {
+            held.box(fn(row : view::View) { clip_row(row, i, holds) }) |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=240.0, scale=2.0, platform=2, corners_held=false, begun=fn() {
+    patch_native_text_and_images(hostapi::host())
+    let h = hostapi::host()
+    // (a host keeping no groups, as the web's: what a list draws drawn out flat in each frame)
+    if !groups {
+      h.groups_here = fn() { false }
+    }
+    let present = h.present
+    h.present = fn(buf, n, r, g, b) {
+      let copy = FixedArray::make(n * 60, 0.0f)
+      buf.blit_to(copy, len=n * 60)
+      last.v = copy
+      present(buf, n, r, g, b)
+    }
+  })
+  t.check_looks(false)
+  // (the list's rows where they fall, as its ground's are: not set on the device's pixels)
+  t.set_rows_on_pixels(false)
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  if !ground {
+    scroll.put(off)
+  }
+  t.frame_at(t.time() + 16.0)
+  t.frame_at(t.time() + 16.0)
+  let buf = last.v
+  let n = buf.length() / 60
+  let mut heads = 0
+  for q in 0..<n {
+    if buf[q * 60 + 5] == 13.0f {
+      heads += 1
+    }
+  }
+  let path = "/tmp/invar_clip_rows_\{process_id()}_\{holds}_\{groups}_\{ground}.png"
+  film_check(save_snapshot_inst(buf, n, 0.0, 0.0, 0.0, path), "draw the frame")
+  dispose_keeping_atlas(t, 2.0)
+  let picture = decode_png_rgba(path, 400, 480)
+  remove_file(path) |> ignore
+  (picture, heads)
+}
+
+/// Of the viewport's pixels (40 to 200 points down), how many are plainly another colour in `a` than in `b` (more than
+/// 128 levels in a channel), and the most levels any differs by.
+fn clip_rows_differ(a : FixedArray[Byte], b : FixedArray[Byte]) -> (Int, Int) {
+  let mut pixels = 0
+  let mut most = 0
+  for y in 80..<400 {
+    for x in 0..<400 {
+      let p = y * 400 + x
+      let mut d = 0
+      for c in 0..<4 {
+        let e = a[p * 4 + c].to_int() - b[p * 4 + c].to_int()
+        let e = if e < 0 { -e } else { e }
+        if e > d { d = e }
+      }
+      if d > 128 { pixels += 1 }
+      if d > most { most = d }
+    }
+  }
+  (pixels, most)
+}
+
+test "rows' rounded clips cut through their corners by a list's square viewport keep their curves, retained and flat alike" {
+  if !is_supported() { return }
+  let what = ["a fill", "a rounded clip", "a square clip", "a box cut across", "a scroller across"]
+  let mut report = ""
+  let mut retained = 0
+  for holds in 0..<5 {
+    // (the first row's clips 2 points down it: cut not at all, by a hair, then into their corners and past; on the
+    // device's pixels, as a list's offset is)
+    for off in [0.0, 2.5, 3.0, 3.5, 5.5, 11.0, 18.0, 22.0] {
+      let (want, _) = clip_rows_picture(holds, off, false, true)
+      let (kept, heads) = clip_rows_picture(holds, off, true, false)
+      let (flat, flat_heads) = clip_rows_picture(holds, off, false, false)
+      if heads > 0 { retained += 1 }
+      film_check(flat_heads == 0, "drawn flat with no group headers")
+      let (kp, km) = clip_rows_differ(kept, want)
+      let (fp, fm) = clip_rows_differ(flat, want)
+      let (bp, bm) = clip_rows_differ(kept, flat)
+      if kp > 0 || fp > 0 || bp > 0 {
+        report = report +
+        "\n  \{what[holds]}, \{off} pt: retained \{kp} pixels (most \{km}), flat \{fp} (most \{fm}), retained against flat \{bp} (most \{bm})"
+      }
+    }
+  }
+  if report != "" { film_check(false, "rows' rounded clips drawn another shape than their ground:" + report) }
+  // (the host kept the column's rows as groups: what a list draws retained, its headers cut to the viewport)
+  film_check(retained == 40, "retained frames: \{retained} of 40")
+}

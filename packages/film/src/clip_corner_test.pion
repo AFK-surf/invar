@@ -1,0 +1,71 @@
+import "hostapi"
+import "ui"
+import "view"
+
+/// The picture of a 36 x 36 box rounded by 15, `up` points above the top of the 200 x 160 box that holds and clips
+/// it: where `as_clip`, a clip that holds a fill; else a ground of that shape, which no clip is merged for.
+fn clip_corner_picture(up : Double, as_clip : Bool) -> FixedArray[Byte] {
+  film_check(init_offscreen(200.0, 160.0, 2.0), "offscreen renderer")
+  let last = ui::ref_new(FixedArray::make(0, 0.0f))
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(200.0).height(160.0).clips(true).ground(0x2288AAFFL)
+      p.box(fn(avatar : view::View) {
+        avatar.over_xy(3.0, 0.0 - up).width(36.0).height(36.0).radius(15.0)
+        if as_clip {
+          avatar.clips(true)
+          avatar.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+        } else {
+          avatar.ground(0xEEEEDDFFL) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=160.0, scale=2.0, platform=2, corners_held=false, begun=fn() {
+    patch_native_text_and_images(hostapi::host())
+    let h = hostapi::host()
+    let present = h.present
+    h.present = fn(buf, n, r, g, b) {
+      let copy = FixedArray::make(n * 60, 0.0f)
+      buf.blit_to(copy, len=n * 60)
+      last.v = copy
+      present(buf, n, r, g, b)
+    }
+  })
+  t.check_looks(false)
+  t.frame_at(t.time() + 16.0)
+  let buf = last.v
+  let path = "/tmp/invar_clip_corner_\{process_id()}_\{as_clip}.png"
+  film_check(save_snapshot_inst(buf, buf.length() / 60, 0.0, 0.0, 0.0, path), "draw the frame")
+  dispose_keeping_atlas(t, 2.0)
+  let picture = decode_png_rgba(path, 400, 320)
+  remove_file(path) |> ignore
+  picture
+}
+
+test "a rounded clip cut through its corner by the square clip that holds it keeps its curve" {
+  if !is_supported() { return }
+  let mut report = ""
+  // (not cut, cut by less than a hair, then deeper and deeper into its corners, then past them)
+  for up in [0.0, 0.25, 0.75, 1.75, 3.75, 9.0, 16.0] {
+    let free = clip_corner_picture(up, false)
+    let cut = clip_corner_picture(up, true)
+    let mut pixels = 0
+    let mut worst = 0
+    for p in 0..<(400 * 320) {
+      let mut d = 0
+      for c in 0..<4 {
+        let e = free[p * 4 + c].to_int() - cut[p * 4 + c].to_int()
+        let e = if e < 0 { -e } else { e }
+        if e > d { d = e }
+      }
+      // (the two shapes' edges are smoothed each its own way: a pixel plainly one colour in one and the other in the
+      // other is what counts)
+      if d > 128 {
+        pixels += 1
+        if d > worst { worst = d }
+      }
+    }
+    if pixels > 0 { report = report + "\n  \{up} pt above the edge: \{pixels} pixels differ, most \{worst} levels" }
+  }
+  if report != "" { film_check(false, "a rounded clip drawn another shape than a ground as round:" + report) }
+}

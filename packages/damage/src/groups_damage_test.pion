@@ -819,29 +819,56 @@ test "groups: a header that says more than the frame has left is of what is left
   debug_assert(gd_moved(d, make(2, 1.0), [0], light=0.5) is Some(_), "what it has: by itself")
 }
 
-test "draw_out: a cut by a hair keeps a rounded clip's corners, one by more squares them" {
-  let feet = [99.7, 99.5, 99.4, 98.0]
-  let round = [26.0, 26.0, 0.0, 0.0]
-  for k in 0..<4 {
-    let gs = Groups::new()
-    let g = make_floats(60, f0)
-    g[18] = 100.0
-    g[19] = 100.0
-    for j in 24..<32 {
-      g[j] = 26.0
-    }
-    gs.set(7, g, gd_moves(1, 0), 1)
-    let a = make_floats(60, f0)
-    gd_head(a, 0, 7, 1, 0.0, 0.0)
-    a[16] = -50.0
-    a[17] = -50.0
-    a[18] = 150.0
-    a[19] = feet[k].to_float()
-    let out = gs.draw_out(a, 1)
-    debug_assert(out[19] == feet[k].to_float(), "cut to its foot")
-    debug_assert(out[24] == 26.0 && out[25] == 26.0 && out[28] == 26.0 && out[29] == 26.0, "the top's corners as they were")
-    for j in [26, 27, 30, 31] {
-      debug_assert(out[j].to_double() == round[k], "the foot's corner " + j.to_string() + " cut to " + feet[k].to_string())
+test "draw_out: a cut no pixel shows keeps a rounded clip's corners; one by more squares them, its curve kept as its outer, or square past a hair where its outer is taken" {
+  let feet = [99.995, 99.7, 99.5, 99.4, 98.0]
+  // (with no outer: square once moved more than no pixel shows, what is left of their curves its outer (#995); with
+  // an exclusion's outer, which it keeps: square once moved more than a hair)
+  let round = [26.0, 0.0, 0.0, 0.0, 0.0]
+  let round_out = [26.0, 26.0, 26.0, 0.0, 0.0]
+  for out_taken in [false, true] {
+    for k in 0..<5 {
+      let gs = Groups::new()
+      let g = make_floats(60, f0)
+      g[18] = 100.0
+      g[19] = 100.0
+      for j in 24..<32 {
+        g[j] = 26.0
+      }
+      if out_taken {
+        g[40] = 200.0
+        g[41] = 200.0
+        g[42] = 220.0
+        g[43] = 220.0
+        for j in 44..<48 {
+          g[j] = -4.0
+        }
+      }
+      gs.set(7, g, gd_moves(1, 0), 1)
+      let a = make_floats(60, f0)
+      gd_head(a, 0, 7, 1, 0.0, 0.0)
+      a[16] = -50.0
+      a[17] = -50.0
+      a[18] = 150.0
+      a[19] = feet[k].to_float()
+      let out = gs.draw_out(a, 1)
+      debug_assert(out[19] == feet[k].to_float(), "cut to its foot")
+      debug_assert(out[24] == 26.0 && out[25] == 26.0 && out[28] == 26.0 && out[29] == 26.0, "the top's corners as they were")
+      let want = if out_taken { round_out[k] } else { round[k] }
+      for j in [26, 27, 30, 31] {
+        debug_assert(out[j].to_double() == want, "the foot's corner " + j.to_string() + " cut to " + feet[k].to_string())
+      }
+      if out_taken {
+        debug_assert(out[40] == 200.0 && out[44] == -4.0, "its exclusion kept")
+      } else if want == 0.0 {
+        debug_assert(out[40] == 0.0 && out[41] == 0.0 && out[42] == 100.0 && out[43] == 100.0, "its own rect its outer")
+        for j in 44..<52 {
+          debug_assert(out[j] == 26.0, "its own corners its outer's")
+        }
+      } else {
+        for j in 40..<52 {
+          debug_assert(out[j] == 0.0, "no outer")
+        }
+      }
     }
   }
 }

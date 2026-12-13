@@ -515,6 +515,52 @@ fn clip_curves_of(at : Array[Double], a : Int, b : Int) -> Bool {
 }
 
 ///|
+/// Whether an outer (ox0 oy0 ox1 oy1, corners `or0..or3` as smooth as `os0..os3`) cuts away all a box's own shape (x0
+/// y0 x1 y1, corners `r0..r3` as smooth as `s0..s3`) would (clip_curves_of's rule): the box's rect within it, each of
+/// its rounded corners that outer's own there.
+fn clip_curves_held(
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+  ox0 : Double,
+  oy0 : Double,
+  ox1 : Double,
+  oy1 : Double,
+  or0 : Double,
+  or1 : Double,
+  or2 : Double,
+  or3 : Double,
+  os0 : Double,
+  os1 : Double,
+  os2 : Double,
+  os3 : Double,
+) -> Bool {
+  if x0 < ox0 - clip_cut_tie || y0 < oy0 - clip_cut_tie || x1 > ox1 + clip_cut_tie || y1 > oy1 + clip_cut_tie {
+    return false
+  }
+  clip_corner_held(r0, s0, x0, y0, ox0, oy0, or0, os0) &&
+  clip_corner_held(r1, s1, x1, y0, ox1, oy0, or1, os1) &&
+  clip_corner_held(r2, s2, x1, y1, ox1, oy1, or2, os2) &&
+  clip_corner_held(r3, s3, x0, y1, ox0, oy1, or3, os3)
+}
+
+///|
+/// Whether a corner (at `cx` `cy`, radius `r` as smooth as `sm`) is square or an outer's own (clip_curves_held). A
+/// function of its own, not a closure: one made for each clip cut.
+fn clip_corner_held(r : Double, sm : Double, cx : Double, cy : Double, ocx : Double, ocy : Double, ocr : Double, ocs : Double) -> Bool {
+  r <= 0.0 || ((cx - ocx).abs() < clip_cut_tie && (cy - ocy).abs() < clip_cut_tie && r == ocr && sm == ocs)
+}
+
+///|
 /// Whether the level at `k` has an outer clip (its radii not all 0).
 fn clip_has_outer(k : Int) -> Bool {
   let s = clip_stack
@@ -983,26 +1029,173 @@ fn push_box_clip(x : Double, y : Double, w : Double, h : Double, r0 : Double, r1
   let r1 = box_corner_r(r1, room)
   let r2 = box_corner_r(r2, room)
   let r3 = box_corner_r(r3, room)
-  // (a corner its own where the clip it is in leaves it there, or cuts it by a hair (clip_hair): an edge of both worked
-  // out two ways differs by a millionth, a list's row set on the pixels stands past its foot by up to half a pixel,
-  // and the corner was square for that frame)
-  let own0 = r0 > 0.0 && clip_edge_near(x0, x) && clip_edge_near(y0, y)
-  let own1 = r1 > 0.0 && clip_edge_near(x1, x + w) && clip_edge_near(y0, y)
-  let own2 = r2 > 0.0 && clip_edge_near(x1, x + w) && clip_edge_near(y1, y + h)
-  let own3 = r3 > 0.0 && clip_edge_near(x0, x) && clip_edge_near(y1, y + h)
+  let s0 = if circular { -1.0 } else { paint::smoothness(r0, room) }
+  let s1 = if circular { -1.0 } else { paint::smoothness(r1, room) }
+  let s2 = if circular { -1.0 } else { paint::smoothness(r2, room) }
+  let s3 = if circular { -1.0 } else { paint::smoothness(r3, room) }
+  // its corners its own where the clip it is in leaves them there (but for what no pixel shows: clip_cut_least),
+  // square where it cuts them, and what is left of their curves kept as the level's outer: its own shape, uncut
+  // (clip_keep_own_curve: a square holder cuts across a rounded clip's corner, #995)
+  push_box_clip_corners(k, x0, y0, x1, y1, x, y, w, h, r0, r1, r2, r3, s0, s1, s2, s3, clip_cut_least)
+  if !box_corners_near(x0, y0, x1, y1, x, y, x + w, y + h, r0, r1, r2, r3, clip_cut_least) {
+    if clip_keep_own_curve(x, y, x + w, y + h, r0, r1, r2, r3, s0, s1, s2, s3) {
+      return
+    }
+    // (that outer not its own: the level's outer cuts deeper, or is apart from it. A corner its own where the clip
+    // cuts it by a hair (clip_hair): a list's row set on the pixels stands past its foot by up to half a pixel, and
+    // its corner was square for that frame)
+    pop_clip()
+    push_box_clip_corners(k, x0, y0, x1, y1, x, y, w, h, r0, r1, r2, r3, s0, s1, s2, s3, clip_hair)
+  }
+}
+
+///|
+/// Whether (`a`, `b`) are the same edge but for `near` (clip_cut_least: what no pixel shows; clip_hair).
+fn clip_edge_within(a : Double, b : Double, near : Double) -> Bool {
+  (a - b).abs() <= near + 1.0e-6
+}
+
+///|
+/// Whether a box's (bx0 by0 bx1 by1) rounded corners (`r0..r3`) are each where it is cut to (x0 y0 x1 y1), but for
+/// `near`.
+fn box_corners_near(x0 : Double, y0 : Double, x1 : Double, y1 : Double, bx0 : Double, by0 : Double, bx1 : Double, by1 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, near : Double) -> Bool {
+  let l = clip_edge_within(x0, bx0, near)
+  let t = clip_edge_within(y0, by0, near)
+  let r = clip_edge_within(x1, bx1, near)
+  let f = clip_edge_within(y1, by1, near)
+  (r0 <= 0.0 || (l && t)) && (r1 <= 0.0 || (r && t)) && (r2 <= 0.0 || (r && f)) && (r3 <= 0.0 || (l && f))
+}
+
+///|
+/// A box's (x y w h) clip pushed, its rect cut to (x0 y0 x1 y1) by the clip `k` it is in: each corner its own (`r`, as
+/// smooth as `sm`) where that leaves it there but for `near`, else the clip it is in's corner there or square; where a
+/// corner is both's, the rounder.
+fn push_box_clip_corners(
+  k : Int,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  sm0 : Double,
+  sm1 : Double,
+  sm2 : Double,
+  sm3 : Double,
+  near : Double,
+) -> Unit {
+  let l = clip_edge_within(x0, x, near)
+  let t = clip_edge_within(y0, y, near)
+  let r = clip_edge_within(x1, x + w, near)
+  let f = clip_edge_within(y1, y + h, near)
   let p0 = clip_corner_radius(k, 0, x0, y0)
   let p1 = clip_corner_radius(k, 1, x1, y0)
   let p2 = clip_corner_radius(k, 2, x1, y1)
   let p3 = clip_corner_radius(k, 3, x0, y1)
-  let tl = if own0 && r0 >= p0 { r0 } else { p0 }
-  let tr = if own1 && r1 >= p1 { r1 } else { p1 }
-  let br = if own2 && r2 >= p2 { r2 } else { p2 }
-  let bl = if own3 && r3 >= p3 { r3 } else { p3 }
-  let stl = if own0 && r0 >= p0 { if circular { -1.0 } else { paint::smoothness(r0, room) } } else { clip_corner_smooth(k, 0, x0, y0) }
-  let s_tr = if own1 && r1 >= p1 { if circular { -1.0 } else { paint::smoothness(r1, room) } } else { clip_corner_smooth(k, 1, x1, y0) }
-  let sbr = if own2 && r2 >= p2 { if circular { -1.0 } else { paint::smoothness(r2, room) } } else { clip_corner_smooth(k, 2, x1, y1) }
-  let sbl = if own3 && r3 >= p3 { if circular { -1.0 } else { paint::smoothness(r3, room) } } else { clip_corner_smooth(k, 3, x0, y1) }
-  push_clip_raw(x0, y0, x1, y1, tl, tr, br, bl, stl, s_tr, sbr, sbl)
+  let own0 = r0 > 0.0 && l && t && r0 >= p0
+  let own1 = r1 > 0.0 && r && t && r1 >= p1
+  let own2 = r2 > 0.0 && r && f && r2 >= p2
+  let own3 = r3 > 0.0 && l && f && r3 >= p3
+  push_clip_raw(
+    x0,
+    y0,
+    x1,
+    y1,
+    if own0 { r0 } else { p0 },
+    if own1 { r1 } else { p1 },
+    if own2 { r2 } else { p2 },
+    if own3 { r3 } else { p3 },
+    if own0 { sm0 } else { clip_corner_smooth(k, 0, x0, y0) },
+    if own1 { sm1 } else { clip_corner_smooth(k, 1, x1, y0) },
+    if own2 { sm2 } else { clip_corner_smooth(k, 2, x1, y1) },
+    if own3 { sm3 } else { clip_corner_smooth(k, 3, x0, y1) },
+  )
+}
+
+///|
+/// The level just pushed (its rect cut from a box's own (x0 y0 x1 y1), corners `r0..r3` as smooth as `s0..s3`, by the
+/// clip it is in) given that box's own shape, uncut, as its outer, where the box's curves cut into the level's rect deeper
+/// than the outer it took does (`clip_cut_depth_raw`): a square holder cuts across a rounded clip's corner and the rest
+/// of its curve stays (#995: an avatar's corner square for the few points it takes it to cross a list's edge). One
+/// outer a level: the deeper of the two. Not where its outer is apart from it (a look's), nor once the cut is past its
+/// curves (nothing of them left to keep: no outer, nothing more for the renderers to work out).
+fn clip_keep_own_curve(
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+) -> Bool {
+  let k = clip_top()
+  let s = clip_stack
+  if s[k + 2] <= s[k] || s[k + 3] <= s[k + 1] || clip_is_apart(k) {
+    return false
+  }
+  let mine = clip_cut_depth_raw(
+    x0,
+    y0,
+    x1,
+    y1,
+    r0,
+    r1,
+    r2,
+    r3,
+    s0,
+    s1,
+    s2,
+    s3,
+    s[k],
+    s[k + 1],
+    s[k + 2],
+    s[k + 3],
+    s[k + 4],
+    s[k + 5],
+    s[k + 6],
+    s[k + 7],
+    s[k + 8],
+    s[k + 9],
+    s[k + 10],
+    s[k + 11],
+  )
+  if mine <= clip_cut_least {
+    return false
+  }
+  if clip_has_outer(k) &&
+  clip_cut_depth_arr(s, k + 12, s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5], s[k + 6], s[k + 7], s[k + 8], s[k + 9], s[k + 10], s[k + 11]) >=
+  mine {
+    // (the outer it took cuts as deep: kept where that cuts all its own curves do, a rounded clip of the same shape
+    // it is in)
+    return clip_curves_held(x0, y0, x1, y1, r0, r1, r2, r3, s0, s1, s2, s3, s[k + 12], s[k + 13], s[k + 14], s[k + 15], s[k + 16], s[k + 17], s[k + 18], s[k + 19], s[k + 20], s[k + 21], s[k + 22], s[k + 23])
+  }
+  s[k + 12] = x0
+  s[k + 13] = y0
+  s[k + 14] = x1
+  s[k + 15] = y1
+  s[k + 16] = r0
+  s[k + 17] = r1
+  s[k + 18] = r2
+  s[k + 19] = r3
+  s[k + 20] = s0
+  s[k + 21] = s1
+  s[k + 22] = s2
+  s[k + 23] = s3
+  // (an outer of its own: not the window's edges, nor apart from it)
+  clip_say_window(false)
+  clip_say_apart(false)
+  true
 }
 
 ///|
@@ -1034,13 +1227,13 @@ fn clip_at(k : Int) -> ((Double, Double, Double, Double), (Double, Double, Doubl
 }
 
 ///|
-fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, ax : Double, ay : Double, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double) -> Unit {
+fn clamp_inst_clip_corner(a : FixedArray[Float], b : Int, j : Int, ax : Double, ay : Double, mx : Double, my : Double, cx : Double, cy : Double, cr : Double, cs : Double, near : Double) -> Unit {
   // (an edge moved by less than a hair is where it was, as push_box_clip has it (clip_edge_near): the same edge
   // worked out two ways, its own moved by a slide and the clip it is cut to, parts by that, and its corner squared
   // there was round where the frame was built whole: a ripple's disc in a card on a page sliding off, its corner 26
   // built whole and 0 painted alone, sfreplay's station-rename at 120 a second, 2026-11-16)
   let theirs = clip_edge_is(ax, cx) && clip_edge_is(ay, cy)
-  if !clip_edge_near(ax, mx) || !clip_edge_near(ay, my) {
+  if !clip_edge_within(ax, mx, near) || !clip_edge_within(ay, my, near) {
     a[b + 24 + j] = (if theirs { cr } else { 0.0 }).to_float()
     a[b + 28 + j] = (if theirs { cs } else { 0.0 }).to_float()
   } else if (!clip_edge_is(ax, mx) || !clip_edge_is(ay, my)) && theirs && cr > a[b + 24 + j].to_double() {
@@ -1063,10 +1256,103 @@ fn clamp_inst_clip_raw(a : FixedArray[Float], b : Int, m0 : Double, m1 : Double,
   a[b + 17] = n1.to_float()
   a[b + 18] = n2.to_float()
   a[b + 19] = n3.to_float()
-  clamp_inst_clip_corner(a, b, 0, n0, n1, m0, m1, c0, c1, r0, s0)
-  clamp_inst_clip_corner(a, b, 1, n2, n1, m2, m1, c2, c1, r1, s1)
-  clamp_inst_clip_corner(a, b, 2, n2, n3, m2, m3, c2, c3, r2, s2)
-  clamp_inst_clip_corner(a, b, 3, n0, n3, m0, m3, c0, c3, r3, s3)
+  // (with no outer: its corners square where the cut moves them more than no pixel shows, its own shape, uncut, its
+  // outer where their curves still reach into what is left: push_box_clip's rule, clip_keep_own_curve)
+  if !inst_has_outer(a, b) && a[b + 40] == 0.0f && a[b + 41] == 0.0f && a[b + 42] == 0.0f && a[b + 43] == 0.0f {
+    let (q0, q1, q2, q3) = (a[b + 24].to_double(), a[b + 25].to_double(), a[b + 26].to_double(), a[b + 27].to_double())
+    let (w0, w1, w2, w3) = (a[b + 28].to_double(), a[b + 29].to_double(), a[b + 30].to_double(), a[b + 31].to_double())
+    clamp_inst_clip_corners(a, b, n0, n1, n2, n3, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3, clip_cut_least)
+    if box_corners_near(n0, n1, n2, n3, m0, m1, m2, m3, q0, q1, q2, q3, clip_cut_least) {
+      return
+    }
+    if n2 > n0 && n3 > n1 {
+      let mine = clip_cut_depth_raw(
+        m0,
+        m1,
+        m2,
+        m3,
+        q0,
+        q1,
+        q2,
+        q3,
+        w0,
+        w1,
+        w2,
+        w3,
+        n0,
+        n1,
+        n2,
+        n3,
+        a[b + 24].to_double(),
+        a[b + 25].to_double(),
+        a[b + 26].to_double(),
+        a[b + 27].to_double(),
+        a[b + 28].to_double(),
+        a[b + 29].to_double(),
+        a[b + 30].to_double(),
+        a[b + 31].to_double(),
+      )
+      if mine > clip_cut_least {
+        a[b + 40] = m0.to_float()
+        a[b + 41] = m1.to_float()
+        a[b + 42] = m2.to_float()
+        a[b + 43] = m3.to_float()
+        a[b + 44] = q0.to_float()
+        a[b + 45] = q1.to_float()
+        a[b + 46] = q2.to_float()
+        a[b + 47] = q3.to_float()
+        a[b + 48] = w0.to_float()
+        a[b + 49] = w1.to_float()
+        a[b + 50] = w2.to_float()
+        a[b + 51] = w3.to_float()
+        return
+      }
+    }
+    // (its curve not kept: its corners as they were, then square where moved by more than a hair)
+    a[b + 24] = q0.to_float()
+    a[b + 25] = q1.to_float()
+    a[b + 26] = q2.to_float()
+    a[b + 27] = q3.to_float()
+    a[b + 28] = w0.to_float()
+    a[b + 29] = w1.to_float()
+    a[b + 30] = w2.to_float()
+    a[b + 31] = w3.to_float()
+  }
+  clamp_inst_clip_corners(a, b, n0, n1, n2, n3, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3, clip_hair)
+}
+
+///|
+/// Instance `b`'s four corners, its clip moved to (m0 m1 m2 m3) and cut to (n0 n1 n2 n3) by the clip (`c0..c3`,
+/// rounded by `r0..r3`, as smooth as `s0..s3`), each where moved by more than `near` (clamp_inst_clip_corner).
+fn clamp_inst_clip_corners(
+  a : FixedArray[Float],
+  b : Int,
+  n0 : Double,
+  n1 : Double,
+  n2 : Double,
+  n3 : Double,
+  m0 : Double,
+  m1 : Double,
+  m2 : Double,
+  m3 : Double,
+  c0 : Double,
+  c1 : Double,
+  c2 : Double,
+  c3 : Double,
+  r0 : Double,
+  r1 : Double,
+  r2 : Double,
+  r3 : Double,
+  s0 : Double,
+  s1 : Double,
+  s2 : Double,
+  s3 : Double,
+  near : Double,
+) -> Unit {
+  clamp_inst_clip_corner(a, b, 0, n0, n1, m0, m1, c0, c1, r0, s0, near)
+  clamp_inst_clip_corner(a, b, 1, n2, n1, m2, m1, c2, c1, r1, s1, near)
+  clamp_inst_clip_corner(a, b, 2, n2, n3, m2, m3, c2, c3, r2, s2, near)
+  clamp_inst_clip_corner(a, b, 3, n0, n3, m0, m3, c0, c3, r3, s3, near)
 }
 
 ///|

@@ -1,0 +1,185 @@
+import "hostapi"
+import "ui"
+import "view"
+
+// A rounded clip cut through its corners by a square clip that holds it (#995), where it meets the rest of what clips:
+// a cut either side of a hair, an exclusion (View::clip_out) in it, and an outer the clip it is in has already.
+
+/// The 200 x 240 window at 2 pixels a point: `scene` (200 wide) under the top of a 200 x 160 square clip 40 down,
+/// `up` points above that top; where `ground`, the same laid `up` above the clip's top in a box that cuts nothing.
+/// The frame's picture, and its instances.
+fn cut_scene_picture(scene : (view::View) -> Unit, up : Double, ground : Bool) -> (FixedArray[Byte], FixedArray[Float]) {
+  film_check(init_offscreen(200.0, 240.0, 2.0), "offscreen renderer")
+  let last = ui::ref_new(FixedArray::make(0, 0.0f))
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.ground(0x2288AAFFL)
+    if ground {
+      root.box(fn(at : view::View) {
+        at.over_xy(0.0, 40.0 - up).width(200.0)
+        scene(at)
+      })
+      |> ignore
+    } else {
+      root.box(fn(holder : view::View) {
+        holder.over_xy(0.0, 40.0).width(200.0).height(160.0).clips(true)
+        holder.box(fn(at : view::View) {
+          at.over_xy(0.0, 0.0 - up).width(200.0)
+          scene(at)
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=240.0, scale=2.0, platform=2, corners_held=false, begun=fn() {
+    patch_native_text_and_images(hostapi::host())
+    let h = hostapi::host()
+    let present = h.present
+    h.present = fn(buf, n, r, g, b) {
+      let copy = FixedArray::make(n * 60, 0.0f)
+      buf.blit_to(copy, len=n * 60)
+      last.v = copy
+      present(buf, n, r, g, b)
+    }
+  })
+  t.check_looks(false)
+  t.frame_at(t.time() + 16.0)
+  let buf = last.v
+  let path = "/tmp/invar_cut_scene_\{process_id()}_\{ground}.png"
+  film_check(save_snapshot_inst(buf, buf.length() / 60, 0.0, 0.0, 0.0, path), "draw the frame")
+  dispose_keeping_atlas(t, 2.0)
+  let picture = decode_png_rgba(path, 400, 480)
+  remove_file(path) |> ignore
+  (picture, buf)
+}
+
+/// Of the square clip's pixels (40 to 200 points down), how many are plainly another colour in `a` than in `b` (more
+/// than 128 levels in a channel), and the most levels any differs by.
+fn cut_scene_differ(a : FixedArray[Byte], b : FixedArray[Byte]) -> (Int, Int) {
+  let mut pixels = 0
+  let mut most = 0
+  for y in 80..<400 {
+    for x in 0..<400 {
+      let p = y * 400 + x
+      let mut d = 0
+      for c in 0..<4 {
+        let e = a[p * 4 + c].to_int() - b[p * 4 + c].to_int()
+        let e = if e < 0 { -e } else { e }
+        if e > d { d = e }
+      }
+      if d > 128 { pixels += 1 }
+      if d > most { most = d }
+    }
+  }
+  (pixels, most)
+}
+
+test "a rounded clip cut either side of the hair draws the same curve cut, no jump at the hair" {
+  if !is_supported() { return }
+  // (the issue's: drawn flat the walk found 0.500002 past the hair and squared the corners, a group's Float found it
+  // 0.5 within and kept them round; both now the one curve, cut)
+  let below = clip_corner_picture(0.5, true)
+  let above = clip_corner_picture(0.500002, true)
+  let mut most = 0
+  for p in 0..<(400 * 320 * 4) {
+    let e = below[p].to_int() - above[p].to_int()
+    let e = if e < 0 { -e } else { e }
+    if e > most { most = e }
+  }
+  film_check(most <= 2, "a cut of 0.5 and of 0.500002 differ by \{most} levels")
+  let mut report = ""
+  for up in [0.005, 0.25, 0.5, 0.500002, 0.6] {
+    let free = clip_corner_picture(up, false)
+    let cut = clip_corner_picture(up, true)
+    let mut pixels = 0
+    let mut worst = 0
+    for p in 0..<(400 * 320) {
+      let mut d = 0
+      for c in 0..<4 {
+        let e = free[p * 4 + c].to_int() - cut[p * 4 + c].to_int()
+        let e = if e < 0 { -e } else { e }
+        if e > d { d = e }
+      }
+      if d > worst { worst = d }
+      if d > 128 { pixels += 1 }
+    }
+    if pixels > 0 { report = report + "\n  \{up} pt: \{pixels} pixels differ, most \{worst} levels" }
+  }
+  if report != "" { film_check(false, "a rounded clip cut by a hair drawn another shape than its ground:" + report) }
+}
+
+test "a rounded clip cut through its corner keeps its curve beside an exclusion in it, the exclusion kept" {
+  if !is_supported() { return }
+  let mut report = ""
+  for up in [1.0, 3.0, 9.0] {
+    let scene = fn(at : view::View) {
+      at.box(fn(avatar : view::View) {
+        avatar.over_xy(20.0, 0.0).width(36.0).height(36.0).radius(15.0).clips(true)
+        // (a hole in what it holds, 8 x 8 rounded by 4, 20 down: in its body, not its band)
+        avatar.clip_out(Some((14.0, 20.0, 8.0, 8.0, 4.0)))
+        avatar.box(fn(band : view::View) { band.over_xy(0.0, 0.0).width(36.0).height(16.0).ground(0xEEEEDDFFL) |> ignore })
+        |> ignore
+        avatar.box(fn(body : view::View) { body.over_xy(0.0, 16.0).width(36.0).height(20.0).ground(0xEEEEDDFFL) |> ignore })
+        |> ignore
+      })
+      |> ignore
+    }
+    let ground = fn(at : view::View) {
+      at.box(fn(avatar : view::View) {
+        avatar.over_xy(20.0, 0.0).width(36.0).height(36.0).radius(15.0).ground(0xEEEEDDFFL)
+        avatar.box(fn(hole : view::View) { hole.over_xy(14.0, 20.0).width(8.0).height(8.0).radius(4.0).ground(0x2288AAFFL) |> ignore })
+        |> ignore
+      })
+      |> ignore
+    }
+    let (want, _) = cut_scene_picture(ground, up, true)
+    let (got, inst) = cut_scene_picture(scene, up, false)
+    let (px, most) = cut_scene_differ(got, want)
+    if px > 0 { report = report + "\n  \{up} pt: \{px} pixels differ, most \{most} levels" }
+    // (the body's outer the exclusion's, as it was; the band's its own clip's shape, uncut)
+    let mut out = 0
+    let mut own = 0
+    for q in 0..<(inst.length() / 60) {
+      let b = q * 60
+      if inst[b + 5] == 0.0f && inst[b + 44] < 0.0f { out += 1 }
+      if inst[b + 5] == 0.0f && inst[b + 44] == 15.0f && inst[b + 41] == (40.0 - up).to_float() { own += 1 }
+    }
+    film_check(out >= 1, "\{up} pt: the exclusion kept as the body's outer")
+    film_check(own >= 1, "\{up} pt: the band's outer its clip's own shape")
+  }
+  if report != "" { film_check(false, "a rounded clip beside an exclusion drawn another shape than its ground:" + report) }
+}
+
+test "a rounded clip cut through its corner in a rounded clip cut too: the deeper of the two curves its outer" {
+  if !is_supported() { return }
+  // (a card 160 x 80 at 20 across, rounded by `card_r`, holding a clip `w` x `h` rounded by `r` `at` across it, both
+  // cut by the square clip at their tops: the card's own shape (the card's outer as deep, cutting all its own would:
+  // kept), in the card's corner rounder than the card's (its own the deeper), away from the card's curves)
+  let cases = [
+    (24.0, 24.0, 0.0, 160.0, 80.0, "the card's own shape"),
+    (8.0, 15.0, 0.0, 36.0, 36.0, "its own the deeper"),
+    (24.0, 15.0, 60.0, 36.0, 36.0, "the card's curve not reaching it"),
+  ]
+  let mut report = ""
+  for case in cases {
+    let (card_r, r, at_x, w, h, what) = case
+    for up in [1.0, 3.0, 6.0] {
+      let scene = fn(at : view::View) {
+        at.box(fn(card : view::View) {
+          card.over_xy(20.0, 0.0).width(160.0).height(80.0).radius(card_r).clips(true)
+          card.box(fn(fill : view::View) { fill.fill().ground(0x335577FFL) |> ignore }) |> ignore
+          card.box(fn(avatar : view::View) {
+            avatar.over_xy(at_x, 0.0).width(w).height(h).radius(r).clips(true)
+            avatar.box(fn(fill : view::View) { fill.fill().ground(0xEEEEDDFFL) |> ignore }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      }
+      let (want, _) = cut_scene_picture(scene, up, true)
+      let (got, _) = cut_scene_picture(scene, up, false)
+      let (px, most) = cut_scene_differ(got, want)
+      if px > 0 { report = report + "\n  \{what}, \{up} pt: \{px} pixels differ, most \{most} levels" }
+    }
+  }
+  if report != "" { film_check(false, "nested rounded clips cut drawn another shape than uncut:" + report) }
+}

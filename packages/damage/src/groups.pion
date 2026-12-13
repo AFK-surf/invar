@@ -157,11 +157,33 @@ fn clip_to(a : FixedArray[Float], at : Int, h : FixedArray[Float]) -> Unit {
 /// set on the device's pixels stands past its foot (groups.h `MB_CLIP_HAIR`, the same).
 let clip_hair : Double = 0.5
 
+/// How far a cut may move a rounded clip's edge where what is left of its corners' curves is kept as its outer: what no
+/// pixel shows (groups.h `MB_CLIP_LEAST`, ui's clip_cut_least, the same).
+let clip_least : Double = 0.01
+
+/// Whether a cut moved an edge from `b` to `a` by more than no pixel shows (groups.h `mb_clip_shaved`).
+fn clip_shaved(a : Float, b : Float) -> Bool {
+  let ad = a.to_double()
+  let bd = b.to_double()
+  ad - bd > clip_least + 1.0e-6 || bd - ad > clip_least + 1.0e-6
+}
+
 /// Whether a cut moved an edge from `b` to `a` by more than a hair (groups.h `mb_clip_moved`).
 fn clip_moved(a : Float, b : Float) -> Bool {
   let ad = a.to_double()
   let bd = b.to_double()
   ad - bd > clip_hair + 1.0e-6 || bd - ad > clip_hair + 1.0e-6
+}
+
+/// Whether the curve of corner `j` (radius `r`, as smooth as `s`) of a clip (m0 m1 m2 m3) may still reach into that clip
+/// cut to (n0 n1 n2 n3): the square its curve may lie in meets what the cut leaves. Its reach as the renderers' sd_clip
+/// draws it (scroll_shift.pion's, the same): a circle's (`s` < 0) its radius, a wholly smooth one's 1.25 of it, one
+/// easing into a capsule's edges 1.75 (groups.h `mb_corner_reaches`, the same).
+pub fn corner_reaches(j : Int, r : Double, s : Double, m0 : Double, m1 : Double, m2 : Double, m3 : Double, n0 : Double, n1 : Double, n2 : Double, n3 : Double) -> Bool {
+  let reach = r * (if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 })
+  let across = if j == 0 || j == 3 { n0 < m0 + reach } else { n2 > m2 - reach }
+  let down = if j < 2 { n1 < m1 + reach } else { n3 > m3 - reach }
+  across && down
 }
 
 /// Instance `i` of `g` as instance `at` of `out`, moved and cut as header `h` says (groups.h `mb_group_inst_moved`).
@@ -218,10 +240,68 @@ fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : Fixed
     let m3 = out[b + 19]
     clip_to(out, b + 16, h)
     // (by more than a hair: clip_hair)
-    let left = clip_moved(out[b + 16], m0)
-    let top = clip_moved(out[b + 17], m1)
-    let right = clip_moved(out[b + 18], m2)
-    let foot = clip_moved(out[b + 19], m3)
+    let mut left = clip_moved(out[b + 16], m0)
+    let mut top = clip_moved(out[b + 17], m1)
+    let mut right = clip_moved(out[b + 18], m2)
+    let mut foot = clip_moved(out[b + 19], m3)
+    // (a round clip with no outer, a corner of which the cut moves more than no pixel shows while its curve still
+    // reaches into what is left: its own shape, uncut, kept as its outer, and its corners square where so moved, as
+    // ui's push_box_clip keeps it (#995); else square where moved by more than a hair)
+    let mut none = out[b + 18] > out[b + 16] && out[b + 19] > out[b + 17]
+    for j in 40..<48 {
+      if out[b + j] != f0 {
+        none = false
+      }
+    }
+    if none {
+      let ls = clip_shaved(out[b + 16], m0)
+      let ts = clip_shaved(out[b + 17], m1)
+      let rs = clip_shaved(out[b + 18], m2)
+      let fs = clip_shaved(out[b + 19], m3)
+      let mut keep = false
+      for j in 0..<4 {
+        let cut_j = if j == 0 {
+          ls || ts
+        } else if j == 1 {
+          rs || ts
+        } else if j == 2 {
+          rs || fs
+        } else {
+          ls || fs
+        }
+        if !keep &&
+        cut_j &&
+        out[b + 24 + j] > f0 &&
+        corner_reaches(
+          j,
+          out[b + 24 + j].to_double(),
+          out[b + 28 + j].to_double(),
+          m0.to_double(),
+          m1.to_double(),
+          m2.to_double(),
+          m3.to_double(),
+          out[b + 16].to_double(),
+          out[b + 17].to_double(),
+          out[b + 18].to_double(),
+          out[b + 19].to_double(),
+        ) {
+          keep = true
+        }
+      }
+      if keep {
+        out[b + 40] = m0
+        out[b + 41] = m1
+        out[b + 42] = m2
+        out[b + 43] = m3
+        for j in 0..<8 {
+          out[b + 44 + j] = out[b + 24 + j]
+        }
+        left = ls
+        top = ts
+        right = rs
+        foot = fs
+      }
+    }
     if left || top {
       out[b + 24] = f0
       out[b + 28] = f0

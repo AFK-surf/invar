@@ -273,25 +273,41 @@ static void test_clip(void) {
   forget();
 }
 
-// A rounded clip (0, 0)-(100, 100), its corners 26, cut to (-50, -50)-(150, `foot`): the corners at its foot, -1 where
-// the two differ.
-static float cut_foot_corner(float foot) {
+// A rounded clip (0, 0)-(100, 100), its corners 26, cut to (-50, -50)-(150, `foot`), its outer an exclusion's (`out`,
+// which it keeps) or none: the corners at its foot, -1 where the two differ; whether it took its own shape as its outer.
+static float cut_foot_corner(float foot, int out, int *own) {
   float e[N] = {0};
   e[18] = 100.0f;
   e[19] = 100.0f;
   for (int j = 24; j < 32; j++) e[j] = 26.0f;
+  if (out) {
+    e[40] = 200.0f, e[41] = 200.0f, e[42] = 220.0f, e[43] = 220.0f;
+    for (int j = 44; j < 48; j++) e[j] = -4.0f;
+  }
   mb_group_inst_moved(e, 0, 0.0f, 0.0f, 0.0f, 1, -50.0f, -50.0f, 150.0f, foot);
   CHECK(e[24] == 26.0f && e[25] == 26.0f && e[28] == 26.0f && e[29] == 26.0f);
+  *own = e[40] == 0.0f && e[41] == 0.0f && e[42] == 100.0f && e[43] == 100.0f && e[44] == 26.0f && e[47] == 26.0f &&
+         e[48] == 26.0f && e[51] == 26.0f;
+  if (out) CHECK(e[40] == 200.0f && e[44] == -4.0f);
   return e[26] == e[27] && e[26] == e[30] && e[26] == e[31] ? e[26] : -1.0f;
 }
 
 static void test_clip_hair(void) {
-  // a cut by a hair (MB_CLIP_HAIR) or less keeps the corners round, one by more squares them
-  CHECK(cut_foot_corner(99.7f) == 26.0f);
-  CHECK(cut_foot_corner(99.5f) == 26.0f);
-  CHECK(cut_foot_corner(99.4f) == 0.0f);
-  CHECK(cut_foot_corner(98.0f) == 0.0f);
-  // the same through a header: a top cut by 0.3 keeps the top's corners, a left cut by 2 squares the left's
+  int own = 0;
+  // with no outer, a cut moving its foot more than no pixel shows (MB_CLIP_LEAST) squares those corners and keeps
+  // what is left of their curves as its outer, its own shape uncut (#995): the same curve cut, however little
+  CHECK(cut_foot_corner(99.995f, 0, &own) == 26.0f && !own);
+  CHECK(cut_foot_corner(99.7f, 0, &own) == 0.0f && own);
+  CHECK(cut_foot_corner(99.5f, 0, &own) == 0.0f && own);
+  CHECK(cut_foot_corner(99.4f, 0, &own) == 0.0f && own);
+  CHECK(cut_foot_corner(98.0f, 0, &own) == 0.0f && own);
+  // where its outer slot is taken (an exclusion's): a cut by a hair (MB_CLIP_HAIR) or less keeps the corners round, one
+  // by more squares them
+  CHECK(cut_foot_corner(99.7f, 1, &own) == 26.0f && !own);
+  CHECK(cut_foot_corner(99.5f, 1, &own) == 26.0f && !own);
+  CHECK(cut_foot_corner(99.4f, 1, &own) == 0.0f && !own);
+  CHECK(cut_foot_corner(98.0f, 1, &own) == 0.0f && !own);
+  // the same through a header: a top cut by 0.3 and a left by 2 square the corners they move, its own shape its outer
   float g[N], f[N];
   double m[1] = {0};
   inst_at(g, 0, 0, 0);
@@ -303,9 +319,36 @@ static void test_clip_hair(void) {
   float o[N];
   mb_groups_floats(o, f, 1);
   CHECK(o[16] == 2 && o[17] == 0.3f && o[18] == 100 && o[19] == 100);
-  CHECK(o[24] == 0 && o[25] == 26 && o[26] == 26 && o[27] == 0);
-  CHECK(o[28] == 0 && o[29] == 26 && o[30] == 26 && o[31] == 0);
+  CHECK(o[24] == 0 && o[25] == 0 && o[26] == 26 && o[27] == 0);
+  CHECK(o[28] == 0 && o[29] == 0 && o[30] == 26 && o[31] == 0);
+  CHECK(o[40] == 0 && o[41] == 0 && o[42] == 100 && o[43] == 100);
+  for (int j = 44; j < 52; j++) CHECK(o[j] == 26);
   forget();
+  // a cut past its corners' curves (a circle's, s < 0: its radius) squares them and gives it no outer; one into them,
+  // that curve kept as its outer
+  float e[N] = {0};
+  e[18] = 100.0f;
+  e[19] = 100.0f;
+  for (int j = 24; j < 28; j++) e[j] = 26.0f, e[j + 4] = -1.0f;
+  mb_group_inst_moved(e, 0, 0.0f, 0.0f, 0.0f, 1, -50.0f, 26.0f, 150.0f, 150.0f);
+  CHECK(e[17] == 26.0f && e[24] == 0.0f && e[25] == 0.0f && e[26] == 26.0f && e[27] == 26.0f);
+  for (int j = 40; j < 52; j++) CHECK(e[j] == 0.0f);
+  memset(e, 0, sizeof e);
+  e[18] = 100.0f;
+  e[19] = 100.0f;
+  for (int j = 24; j < 28; j++) e[j] = 26.0f, e[j + 4] = -1.0f;
+  mb_group_inst_moved(e, 0, 0.0f, 0.0f, 0.0f, 1, -50.0f, 25.5f, 150.0f, 150.0f);
+  CHECK(e[17] == 25.5f && e[24] == 0.0f && e[25] == 0.0f);
+  CHECK(e[40] == 0.0f && e[41] == 0.0f && e[42] == 100.0f && e[43] == 100.0f && e[44] == 26.0f && e[48] == -1.0f);
+  // an exclusion's outer (< 0) already: left as it is, not taken over
+  memset(e, 0, sizeof e);
+  e[18] = 100.0f;
+  e[19] = 100.0f;
+  for (int j = 24; j < 28; j++) e[j] = 26.0f;
+  e[40] = -10.0f, e[41] = -10.0f, e[42] = 20.0f, e[43] = 20.0f;
+  for (int j = 44; j < 48; j++) e[j] = -4.0f;
+  mb_group_inst_moved(e, 0, 0.0f, 0.0f, 0.0f, 1, -50.0f, 3.0f, 150.0f, 150.0f);
+  CHECK(e[17] == 3.0f && e[24] == 0.0f && e[40] == -10.0f && e[42] == 20.0f && e[44] == -4.0f);
 }
 
 static void test_nested(void) {

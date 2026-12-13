@@ -305,6 +305,22 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
 // list's row set on the device's pixels stands past its foot (damage/src/groups.pion clip_hair, the same).
 #define MB_CLIP_HAIR 0.5
 static inline int mb_clip_moved(double a, double b) { return a - b > MB_CLIP_HAIR + 1e-6 || b - a > MB_CLIP_HAIR + 1e-6; }
+// How far a cut may move a rounded clip's edge where what is left of its corners' curves is kept as its outer: what no
+// pixel shows (ui/src/scene.pion clip_cut_least, damage/src/groups.pion clip_least, the same).
+#define MB_CLIP_LEAST 0.01
+static inline int mb_clip_shaved(double a, double b) { return a - b > MB_CLIP_LEAST + 1e-6 || b - a > MB_CLIP_LEAST + 1e-6; }
+
+// Whether the curve of corner `j` (radius `r`, as smooth as `s`) of a clip (m0 m1 m2 m3) may still reach into that clip
+// cut to (n0 n1 n2 n3): the square its curve may lie in meets what the cut leaves. Its reach as mb_sd_clip draws it: a
+// circle's (s < 0) its radius, a wholly smooth one's 1.25 of it, one easing into a capsule's edges 1.75
+// (damage/src/groups.pion corner_reaches and scroll_shift.pion, the same).
+static inline int mb_corner_reaches(int j, double r, double s, double m0, double m1, double m2, double m3, double n0,
+                                    double n1, double n2, double n3) {
+  double reach = r * (s < 0.0 ? 1.0 : s >= 1.0 ? 1.25 : 1.75);
+  int across = (j == 0 || j == 3) ? n0 < m0 + reach : n2 > m2 - reach;
+  int down = j < 2 ? n1 < m1 + reach : n3 > m3 - reach;
+  return across && down;
+}
 
 // Instance `e` of a group moved by (dx, dy) as its `moves` bits `m` say, its shapes' pieces `seg_by` on, cut to
 // (h0, h1, h2, h3) where `cut`.
@@ -350,6 +366,28 @@ static void mb_group_inst_moved(float *e, int32_t m, float dx, float dy, float s
     // (by more than a hair: MB_CLIP_HAIR)
     int l = mb_clip_moved((double)e[16], (double)m0), t = mb_clip_moved((double)e[17], (double)m1);
     int r = mb_clip_moved((double)e[18], (double)m2), f = mb_clip_moved((double)e[19], (double)m3);
+    // (a round clip with no outer, a corner of which the cut moves more than no pixel shows while its curve still
+    // reaches into what is left: its own shape, uncut, kept as its outer, so the rest of that curve stays, and its
+    // corners square where so moved, as ui/scene.pion's push_box_clip keeps it (#995); else square where moved by
+    // more than a hair)
+    if (e[40] == 0.0f && e[41] == 0.0f && e[42] == 0.0f && e[43] == 0.0f && e[44] == 0.0f && e[45] == 0.0f &&
+        e[46] == 0.0f && e[47] == 0.0f && e[18] > e[16] && e[19] > e[17]) {
+      int ls = mb_clip_shaved((double)e[16], (double)m0), ts = mb_clip_shaved((double)e[17], (double)m1);
+      int rs = mb_clip_shaved((double)e[18], (double)m2), fs = mb_clip_shaved((double)e[19], (double)m3);
+      int keep = 0;
+      for (int j = 0; j < 4 && !keep; j++) {
+        int cut_j = j == 0 ? (ls || ts) : j == 1 ? (rs || ts) : j == 2 ? (rs || fs) : (ls || fs);
+        if (cut_j && e[24 + j] > 0.0f &&
+            mb_corner_reaches(j, (double)e[24 + j], (double)e[28 + j], (double)m0, (double)m1, (double)m2,
+                              (double)m3, (double)e[16], (double)e[17], (double)e[18], (double)e[19]))
+          keep = 1;
+      }
+      if (keep) {
+        e[40] = m0; e[41] = m1; e[42] = m2; e[43] = m3;
+        for (int j = 0; j < 8; j++) e[44 + j] = e[24 + j];
+        l = ls, t = ts, r = rs, f = fs;
+      }
+    }
     if (l || t) e[24] = e[28] = 0.0f;
     if (r || t) e[25] = e[29] = 0.0f;
     if (r || f) e[26] = e[30] = 0.0f;
