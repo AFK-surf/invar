@@ -84,11 +84,11 @@ fn derived_value[T](base : (Int64, T), written : Option[(Int64, T)]) -> T {
 }
 
 pub fn DerivedSignal::get[T](self : DerivedSignal[T]) -> T {
-  self.value.get_releasing()
+  self.value.get()
 }
 
 pub fn DerivedSignal::untracked[T](self : DerivedSignal[T]) -> T {
-  self.value.untracked_releasing()
+  self.value.untracked()
 }
 
 pub fn DerivedSignal::peek[T](self : DerivedSignal[T]) -> Option[T] {
@@ -103,7 +103,7 @@ pub fn DerivedSignal::made_at[T](self : DerivedSignal[T]) -> String {
 }
 
 pub fn DerivedSignal::set[T](self : DerivedSignal[T], value : T, loc~ : String = "") -> Unit {
-  let base = self.upstream.untracked_releasing()
+  let base = self.upstream.untracked()
   let node_id = self.value.state.node_id
   if node_id >= 0 {
     release_unwatched_resource(node_id)
@@ -205,11 +205,11 @@ pub fn optimistic_by[T](authority : () -> T, same~ : (T, T) -> Bool, loc~ : Stri
 }
 
 pub fn Optimistic::get[T](self : Optimistic[T]) -> T {
-  self.value.get_releasing()
+  self.value.get()
 }
 
 pub fn Optimistic::untracked[T](self : Optimistic[T]) -> T {
-  self.value.untracked_releasing()
+  self.value.untracked()
 }
 
 pub fn Optimistic::is_pending[T](self : Optimistic[T]) -> Bool {
