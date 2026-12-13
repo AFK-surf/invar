@@ -255,3 +255,284 @@ test "to_stays cross-layer with leaving stacked layer draws above it and survive
   debug_assert(!tree.lifted_at(tid.at), "thumbnail lands cleanly after flight ends")
   tree.dispose()
 }
+
+test "paired cross-layer from stacked(1) to main layer draws node and ghost above fading backdrop and survives early leave" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let layer_alive = signals::signal(true)
+  let preview_open = signals::signal(false)
+  let backdrop_alpha = signals::signal(0.0)
+  let thumb_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let backdrop_id : signals::Ref[Option[NodeId]] = ref_new(None)
+
+  let tree = Tree::new(fn(root : View) {
+    // Main content layer (default stack = -1): the thumbnail is the paired end shown while the preview is closed
+    root.box(fn(main_layer : View) {
+      main_layer.width(400.0).height(300.0)
+      main_layer.show(fn() { !preview_open.get() }, fn(thumb : View) {
+        thumb_id.v = Some(thumb.id())
+        thumb
+        .over(true)
+        .offset((20.0, 20.0))
+        .width(60.0)
+        .height(60.0)
+        .ground(0x3366CCFFL)
+        .shared("pair-a", linear)
+      })
+    })
+    // Higher stacked(1) preview layer with a fading backdrop, leaving (60ms) sooner than the flight (200ms) lasts
+    root.show(fn() { layer_alive.get() }, fn(layer : View) {
+      backdrop_id.v = Some(layer.id())
+      layer
+      .over(true)
+      .stacked(1)
+      .width(400.0)
+      .height(300.0)
+      .clips(true)
+      .alpha(fn() { backdrop_alpha.get() })
+      .ground(0x000000FFL)
+      layer.show(fn() { preview_open.get() }, fn(pic : View) {
+        pic_id.v = Some(pic.id())
+        pic
+        .over(true)
+        .offset((80.0, 40.0))
+        .width(240.0)
+        .height(200.0)
+        .ground(0x3366CCFFL)
+        .shared("pair-a", linear)
+      })
+    }, leave=60.0)
+  })
+
+  tree.frame(400.0, 300.0, now=0.0)
+  backdrop_alpha.set(1.0)
+  preview_open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=250.0)
+
+  // Close the preview while its layer stays mounted with a fading backdrop at alpha 0.5
+  let gid = collections::opt_unwrap(pic_id.v)
+  // (the flight sets out at the clock of the frame before the change: 300ms, so 400ms is its midpoint)
+  tree.frame(400.0, 300.0, now=300.0)
+  backdrop_alpha.set(0.5)
+  preview_open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  // Mid flight (100ms into 200ms): the new end fades in to 1.0 and the old copy is still at 1.0
+  tree.frame(400.0, 300.0, now=400.0)
+
+  let tid = collections::opt_unwrap(thumb_id.v)
+  let bid = collections::opt_unwrap(backdrop_id.v)
+  let (t_rank, t_alpha) = draw_rank_and_alpha(tree, tid)
+  let (g_rank, g_alpha) = draw_rank_and_alpha(tree, gid)
+  let (b_rank, b_alpha) = draw_rank_and_alpha(tree, bid)
+  debug_assert(t_rank >= 0 && g_rank >= 0 && b_rank >= 0, "flying node, its old copy and the fading backdrop must all draw")
+  debug_assert(t_rank > b_rank, "paired node must draw strictly after the stacked(1) fading backdrop")
+  debug_assert(g_rank > b_rank, "paired old copy must draw strictly after the stacked(1) fading backdrop")
+  debug_assert(t_alpha >= 0.99, "paired node must not inherit the stacked(1) layer's 0.5 alpha")
+  debug_assert(g_alpha >= 0.99, "paired old copy must not inherit the stacked(1) layer's 0.5 alpha")
+  debug_assert((b_alpha - 0.5).abs() < 0.01, "backdrop draws at fading alpha 0.5")
+
+  // The departing layer leaves (60ms from 400ms) and is gone before the flight ends (500ms)
+  layer_alive.set(false)
+  tree.frame(400.0, 300.0, now=410.0)
+  let (t_rank_leaving, _) = draw_rank_and_alpha(tree, tid)
+  let (b_rank_leaving, _) = draw_rank_and_alpha(tree, bid)
+  debug_assert(b_rank_leaving >= 0 && t_rank_leaving > b_rank_leaving, "paired node stays above the leaving stacked(1) layer")
+  tree.frame(400.0, 300.0, now=480.0)
+  let (b_rank_gone, _) = draw_rank_and_alpha(tree, bid)
+  let (t_rank_late, t_alpha_late) = draw_rank_and_alpha(tree, tid)
+  debug_assert(b_rank_gone < 0, "departing layer is gone before the flight ends")
+  debug_assert(tree.lifted_at(tid.at), "paired node is still in flight after the departing layer is gone")
+  debug_assert(t_rank_late >= 0 && t_alpha_late >= 0.99, "paired node keeps drawing once the departing layer is gone")
+
+  tree.frame(400.0, 300.0, now=600.0)
+  debug_assert(!tree.lifted_at(tid.at), "paired node lands after the flight ends")
+  tree.dispose()
+}
+
+test "paired cross-layer from stacked(2) to stacked(1) draws node and ghost above preview and below stacked(3) modal" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let preview_open = signals::signal(false)
+  let backdrop_alpha = signals::signal(0.0)
+  let thumb_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let backdrop_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let modal_id : signals::Ref[Option[NodeId]] = ref_new(None)
+
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(drawer : View) {
+      drawer.over(true).stacked(1).width(400.0).height(300.0)
+      drawer.show(fn() { !preview_open.get() }, fn(thumb : View) {
+        thumb_id.v = Some(thumb.id())
+        thumb
+        .over(true)
+        .offset((24.0, 180.0))
+        .width(64.0)
+        .height(64.0)
+        .ground(0x22AA88FFL)
+        .shared("pair-b", linear)
+      })
+    })
+    root.box(fn(preview : View) {
+      backdrop_id.v = Some(preview.id())
+      preview
+      .over(true)
+      .stacked(2)
+      .width(400.0)
+      .height(300.0)
+      .clips(true)
+      .alpha(fn() { backdrop_alpha.get() })
+      .ground(0x000000FFL)
+      preview.show(fn() { preview_open.get() }, fn(pic : View) {
+        pic_id.v = Some(pic.id())
+        pic
+        .over(true)
+        .offset((60.0, 30.0))
+        .width(280.0)
+        .height(220.0)
+        .ground(0x22AA88FFL)
+        .shared("pair-b", linear)
+      })
+    })
+    root.box(fn(modal : View) {
+      modal_id.v = Some(modal.id())
+      modal
+      .over(true)
+      .stacked(3)
+      .offset((120.0, 100.0))
+      .width(160.0)
+      .height(100.0)
+      .ground(0xFFFFFFFFL)
+    })
+  })
+
+  tree.frame(400.0, 300.0, now=0.0)
+  backdrop_alpha.set(1.0)
+  preview_open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=250.0)
+
+  let gid = collections::opt_unwrap(pic_id.v)
+  // (the flight sets out at the clock of the frame before the change: 300ms, so 400ms is its midpoint)
+  tree.frame(400.0, 300.0, now=300.0)
+  backdrop_alpha.set(0.5)
+  preview_open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  tree.frame(400.0, 300.0, now=400.0)
+
+  let tid = collections::opt_unwrap(thumb_id.v)
+  let bid = collections::opt_unwrap(backdrop_id.v)
+  let mid = collections::opt_unwrap(modal_id.v)
+  let (t_rank, t_alpha) = draw_rank_and_alpha(tree, tid)
+  let (g_rank, g_alpha) = draw_rank_and_alpha(tree, gid)
+  let (b_rank, _) = draw_rank_and_alpha(tree, bid)
+  let (m_rank, _) = draw_rank_and_alpha(tree, mid)
+  debug_assert(b_rank >= 0 && t_rank >= 0 && g_rank >= 0 && m_rank >= 0, "backdrop, flying pair and upper modal must all draw")
+  debug_assert(b_rank < t_rank && b_rank < g_rank, "flying pair must draw strictly after the stacked(2) preview backdrop")
+  debug_assert(t_rank < m_rank && g_rank < m_rank, "flying pair must draw strictly before the stacked(3) upper modal")
+  debug_assert(t_alpha >= 0.99 && g_alpha >= 0.99, "flying pair must stay opaque above the fading stacked(2) backdrop")
+  tree.dispose()
+}
+
+test "paired container cross-layer from stacked(1) to main layer draws above departing layer and below upper modal" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let preview_open = signals::signal(false)
+  let backdrop_alpha = signals::signal(0.0)
+  let thumb_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let pic_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let backdrop_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let modal_id : signals::Ref[Option[NodeId]] = ref_new(None)
+
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(main_layer : View) {
+      main_layer.width(400.0).height(300.0)
+      main_layer.show(fn() { !preview_open.get() }, fn(card : View) {
+        thumb_id.v = Some(card.id())
+        card
+        .over(true)
+        .offset((20.0, 20.0))
+        .width(120.0)
+        .height(80.0)
+        .ground(0xCC5533FFL)
+        .shared("pair-c", linear, container=true)
+        card.box(fn(label : View) { label.width(40.0).height(16.0).ground(0xFFFFFFFFL) })
+      })
+    })
+    root.box(fn(preview : View) {
+      backdrop_id.v = Some(preview.id())
+      preview
+      .over(true)
+      .stacked(1)
+      .width(400.0)
+      .height(300.0)
+      .clips(true)
+      .alpha(fn() { backdrop_alpha.get() })
+      .ground(0x000000FFL)
+      preview.show(fn() { preview_open.get() }, fn(card : View) {
+        pic_id.v = Some(card.id())
+        card
+        .over(true)
+        .offset((60.0, 30.0))
+        .width(280.0)
+        .height(220.0)
+        .ground(0xCC5533FFL)
+        .shared("pair-c", linear, container=true)
+        card.box(fn(label : View) { label.width(80.0).height(24.0).ground(0xFFFFFFFFL) })
+      })
+    })
+    root.box(fn(modal : View) {
+      modal_id.v = Some(modal.id())
+      modal
+      .over(true)
+      .stacked(2)
+      .offset((300.0, 240.0))
+      .width(80.0)
+      .height(40.0)
+      .ground(0xFFFFFFFFL)
+    })
+  })
+
+  tree.frame(400.0, 300.0, now=0.0)
+  backdrop_alpha.set(1.0)
+  preview_open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  tree.frame(400.0, 300.0, now=250.0)
+
+  let gid = collections::opt_unwrap(pic_id.v)
+  // (the flight sets out at the clock of the frame before the change: 300ms, so 400ms is its midpoint)
+  tree.frame(400.0, 300.0, now=300.0)
+  backdrop_alpha.set(0.5)
+  preview_open.set(false)
+  tree.frame(400.0, 300.0, now=300.0)
+  let tid = collections::opt_unwrap(thumb_id.v)
+  let bid = collections::opt_unwrap(backdrop_id.v)
+  let mid = collections::opt_unwrap(modal_id.v)
+
+  // First half: the old container copy is the one seen (whole, alpha 1)
+  tree.frame(400.0, 300.0, now=350.0)
+  let (g_rank, g_alpha) = draw_rank_and_alpha(tree, gid)
+  let (b_rank, _) = draw_rank_and_alpha(tree, bid)
+  let (m_rank, _) = draw_rank_and_alpha(tree, mid)
+  debug_assert(g_rank >= 0 && b_rank >= 0 && m_rank >= 0, "old container copy, backdrop and modal must draw")
+  debug_assert(b_rank < g_rank && g_rank < m_rank, "old container copy draws after stacked(1) backdrop and before stacked(2) modal")
+  debug_assert(g_alpha >= 0.99, "old container copy must not inherit the stacked(1) layer's 0.5 alpha")
+
+  // Second half: the new container end is the one seen
+  tree.frame(400.0, 300.0, now=450.0)
+  let (t_rank, t_alpha) = draw_rank_and_alpha(tree, tid)
+  let (b_rank2, _) = draw_rank_and_alpha(tree, bid)
+  let (m_rank2, _) = draw_rank_and_alpha(tree, mid)
+  debug_assert(t_rank >= 0 && b_rank2 >= 0 && m_rank2 >= 0, "new container end, backdrop and modal must draw")
+  debug_assert(b_rank2 < t_rank && t_rank < m_rank2, "new container end draws after stacked(1) backdrop and before stacked(2) modal")
+  debug_assert(t_alpha >= 0.99, "new container end must not inherit the stacked(1) layer's 0.5 alpha")
+
+  tree.frame(400.0, 300.0, now=600.0)
+  debug_assert(!tree.lifted_at(tid.at), "container lands after the flight ends")
+  tree.dispose()
+}
