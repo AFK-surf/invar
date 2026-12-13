@@ -4020,7 +4020,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       clear_prefetch()
       return
     }
-    let frontier = prefetch_frontier(all, vis, dir, prefetch_max_fast)
+    let limit = if s.hand_on.untracked() || s.fling.untracked() is Some(_) {
+      prefetch_max_fast
+    } else {
+      prefetch_max
+    }
+    let frontier = prefetch_frontier(all, vis, dir, limit)
     let cur_slots = slot_keys.untracked()
     let keep : Array[Int] = []
     let drop : Array[Int] = []
@@ -5262,7 +5267,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let dir = if delta > 0.0 { 1 } else { -1 }
       let fast = abs_delta >= prefetch_fast_delta
-      let warm_cap = if fast { prefetch_max_fast } else { prefetch_max }
+      let interactive = s.hand_on.untracked() || s.fling.untracked() is Some(_)
+      let fast_interactive = fast && interactive
+      let warm_cap = if fast_interactive { prefetch_max_fast } else { prefetch_max }
       let reversed = prefetch_dir.v != 0 && prefetch_dir.v != dir
       if !reversed &&
       prefetch_armed.v &&
@@ -5285,19 +5292,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         prefetch_dir.v = dir
         return (0, -1, 0, 0)
       }
-      let interactive = s.hand_on.untracked() || s.fling.untracked() is Some(_)
-      let fast_arm = fast && interactive
       let next_streak = if prefetch_dir.v == dir { prefetch_streak.v + 1 } else { 1 }
       prefetch_streak.v = next_streak
       if !prefetch_armed.v {
-        if !fast_arm && next_streak < prefetch_arm_frames {
+        if !fast_interactive && next_streak < prefetch_arm_frames {
           prefetch_last_x.v = Some(logical_x)
           prefetch_dir.v = dir
           return (0, -1, 0, 0)
         }
         prefetch_armed.v = true
       }
-      let cap = if fast && (interactive || prefetch_armed.v) { prefetch_max_fast } else { prefetch_max }
+      let cap = if fast_interactive { prefetch_max_fast } else { prefetch_max }
       let all = places(all_col)
       let cand = pick_prefetch_cand(all, dir, false, cap)
       if cand is Some(_) {
