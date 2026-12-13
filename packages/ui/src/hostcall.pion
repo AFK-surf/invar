@@ -666,9 +666,26 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   } else {
     Option::None
   }
-  // (a frame of its looks alone with only lists moved by their headers (looks_frame): those headers compared alone)
+  // (a frame of its looks alone with only list headers and/or single-rect NodeLooks written anew among the last
+  // frame's instances (looks_frame): those units compared alone)
+  let moved_at : Array[Int] = if looks_heads_only.v {
+    let arr : Array[Int] = []
+    for h in list_heads {
+      if !arr.contains(h.at) {
+        arr.push(h.at)
+      }
+    }
+    for h in node_looks {
+      if h.at >= 0 && h.at < count && buf[h.at * inst_size + 5] == 0.0f && buf[h.at * inst_size + 20] == 0.0f && !arr.contains(h.at) {
+        arr.push(h.at)
+      }
+    }
+    arr
+  } else {
+    []
+  }
   let moved = if looks_heads_only.v {
-    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, collections::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
+    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, moved_at, known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
   } else {
     None
   }
@@ -708,7 +725,7 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   // (what of it cannot be seen left out: drawn the same, to the byte, with less to draw; where only its lists' headers
   // moved, those alone asked again)
   let occluded = if heads_moved {
-    presented.occlude_moved(buf, count, c.window_w, c.window_h, collections::arr_map(list_heads, fn(h) { h.at }))
+    presented.occlude_moved(buf, count, c.window_w, c.window_h, moved_at)
   } else {
     None
   }

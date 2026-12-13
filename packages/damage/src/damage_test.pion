@@ -248,7 +248,10 @@ test "damage: headers and moved fast path" {
   }
   debug_assert(alone.moved(headed(7, 3, 0.0, 3.0), 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1]) is None, "count mismatch")
   debug_assert(alone.moved(headed(7, 2, 0.0, 3.0), 3, 500.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1]) is None, "width mismatch")
-  debug_assert(alone.moved(headed(7, 2, 0.0, 3.0), 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0]) is None, "non-header")
+  debug_assert(alone.moved(headed(7, 2, 0.0, 3.0), 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [2]) is None, "inside collapsed header span")
+  let glyph_frame = headed(7, 2, 0.0, 3.0)
+  glyph_frame[5] = 1.0
+  debug_assert(alone.moved(glyph_frame, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0]) is None, "non-header kind 1")
 }
 
 fn kept_count(d : Damage, a : FixedArray[Float]) -> Int {
@@ -1027,4 +1030,74 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   let want_band_fix = flat_damage(gs_band_fix, s_bf0, s_bf1)
   debug_assert(rects_eq(got_band_fix, want_band_fix), "fixed-pivot band piece change must match draw_out reach")
   debug_assert(got_band_fix[0].0 <= 20.80 && got_band_fix[0].0 + got_band_fix[0].2 >= 239.20, "fixed-pivot band must cover full rotated extent around fixed pivot")
+}
+
+test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0 around collapsed headers" {
+  // Layout:
+  // raw 0: kind 0 rect BEFORE header (translucent knob)
+  // raw 1: kind 13 header (group 20, span 3 -> covers raw 1, 2, 3)
+  // raw 4: kind 0 rect AFTER collapsed header (translucent scrollbar)
+  let mk_scene = fn(pre_x : Double, pre_a : Double, post_a : Double, post_y : Double) -> FixedArray[Float] {
+    let f = make_floats(5 * 60, f0)
+    // raw 0: kind 0 before header
+    let r0 = mk_frame([(pre_x, 20.0, 24.0, 16.0, 0)])
+    r0[11] = pre_a.to_float()
+    blit_floats(r0, 0, f, 0, 60)
+    // raw 1: kind 13 header with span 3
+    f[60 + 5] = 13.0
+    f[60 + 12] = 20.0
+    f[60 + 13] = 0.0
+    f[60 + 14] = 3.0
+    // raw 4: kind 0 after collapsed header
+    let r4 = mk_frame([(388.0, post_y, 6.0, 60.0, 0)])
+    r4[11] = post_a.to_float()
+    blit_floats(r4, 0, f, 4 * 60, 60)
+    f
+  }
+  let g20 = mk_frame([(10.0, 60.0, 120.0, 40.0, 0), (10.0, 110.0, 120.0, 40.0, 0), (10.0, 160.0, 120.0, 40.0, 0)])
+  let whole = Damage::new()
+  let fast = Damage::new()
+  whole.group_set(20, g20, 3)
+  fast.group_set(20, g20, 3)
+
+  let f0_scene = mk_scene(10.0, 0.5, 0.6, 50.0)
+  let _ = whole.next(f0_scene, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = fast.next(f0_scene, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = whole.occlude(f0_scene, 5, 400.0, 300.0)
+  let _ = fast.occlude(f0_scene, 5, 400.0, 300.0)
+
+  // 1) Mutate both pre-header (raw 0) and post-collapsed-header (raw 4) translucent kind 0 rects, plus duplicate index.
+  let f1_scene = mk_scene(30.0, 0.4, 0.25, 70.0)
+  let want_parts = whole.next(f1_scene, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  match fast.moved(f1_scene, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0, 4, 4]) {
+    Some(got_parts) => debug_assert(rects_eq(got_parts, want_parts), "kind 0 moved fast path must match Damage::next")
+    None => debug_assert(false, "expected Some from Damage::moved for single-rect kind 0")
+  }
+  let (want_occ, want_n) = whole.occlude(f1_scene, 5, 400.0, 300.0)
+  match fast.occlude_moved(f1_scene, 5, 400.0, 300.0, [0, 4]) {
+    Some((got_occ, got_n)) => {
+      debug_assert(got_n == want_n, "occlude_moved count must match occlude")
+      for i in 0..<(got_n * 60) {
+        debug_assert(got_occ[i] == want_occ[i], "occlude_moved instance data must match occlude")
+      }
+    }
+    None => debug_assert(false, "expected Some from occlude_moved for translucent kind 0 with occ_hid == 0")
+  }
+
+  // 2) Opaque kind 0 (alpha == 1.0) must safely return None from occlude_moved.
+  let f2_opaque = mk_scene(30.0, 0.4, 1.0, 70.0)
+  debug_assert(fast.occlude_moved(f2_opaque, 5, 400.0, 300.0, [4]) is None, "opaque kind 0 must fall back to full occlude")
+
+  // 3) When occ_hid > 0, kind 0 must safely return None from occlude_moved.
+  let f_occ = mk_frame([
+    (10.0, 10.0, 100.0, 100.0, 0),
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (380.0, 20.0, 6.0, 60.0, 0),
+  ])
+  f_occ[2 * 60 + 11] = 0.5
+  let d_hid = Damage::new()
+  let (_, hid_n) = d_hid.occlude(f_occ, 3, 400.0, 300.0)
+  debug_assert(hid_n == 2, "expected 1 hidden unit so occ_hid > 0")
+  f_occ[2 * 60 + 11] = 0.25
+  debug_assert(d_hid.occlude_moved(f_occ, 3, 400.0, 300.0, [2]) is None, "occ_hid > 0 must fall back to full occlude for kind 0")
 }

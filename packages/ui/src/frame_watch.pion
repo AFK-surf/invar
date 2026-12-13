@@ -1056,6 +1056,17 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     let node_mutated = looks_apply(c)
     if !list_heads.is_empty() && !node_mutated {
       looks_heads_only.v = true
+    } else if !node_looks.is_empty() {
+      let mut all_simple = true
+      for h in node_looks {
+        if h.at < 0 || h.at >= c.ninst || c.inst[h.at * inst_size + 5] != 0.0f || c.inst[h.at * inst_size + 20] != 0.0f {
+          all_simple = false
+          break
+        }
+      }
+      if all_simple {
+        looks_heads_only.v = true
+      }
     }
   } else if looks_own.wake >= 0.0 || view_resident_read() {
     // A paused or hidden last reader also needs to clear its previous deadline.

@@ -238,11 +238,12 @@ fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
   box.holds(clip)
 }
 
-/// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): a square box or glyph of no shadow as
-/// far as it is cut to and a pixel round it (`px` points), anything else as `Damage::reach_of` has it.
+/// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): an unshadowed, unrotated square box
+/// snapped to the physical pixels it actually covers at `scale`, a glyph of no shadow padded by one pixel (`1 / scale`),
+/// anything else as `Damage::reach_of` has it.
 /// Return false for projected corners (slots 32..39) or rotated glass:
 /// reach and glass_box respectively use only their untransformed boxes.
-fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rect, px : Double, old~ : Bool = false) -> Bool {
+fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rect, scale : Double, old~ : Bool = false) -> Bool {
   into.clear()
   let o = j * inst_size
   let kind = kind_at(a, j)
@@ -259,7 +260,24 @@ fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rec
     })
     if !safe[0] { return false }
   }
-  if (kind == 0 || kind == 1) && a[o + 7] == f0 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23] == f0 && a[o + 32] == f0 {
+  if kind == 0 && a[o + 7] == f0 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23] == f0 && a[o + 32] == f0 {
+    let raw_x0 = dmax(a[o].to_double(), a[o + 16].to_double())
+    let raw_y0 = dmax(a[o + 1].to_double(), a[o + 17].to_double())
+    let raw_x1 = dmin(a[o].to_double() + a[o + 2].to_double(), a[o + 18].to_double())
+    let raw_y1 = dmin(a[o + 1].to_double() + a[o + 3].to_double(), a[o + 19].to_double())
+    if raw_x1 > raw_x0 && raw_y1 > raw_y0 {
+      let x0 = (raw_x0 * scale + 1.0e-6).floor() / scale
+      let y0 = (raw_y0 * scale + 1.0e-6).floor() / scale
+      let x1 = (raw_x1 * scale - 1.0e-6).ceil() / scale
+      let y1 = (raw_y1 * scale - 1.0e-6).ceil() / scale
+      if x1 > x0 && y1 > y0 {
+        into.add(x0, y0, x1, y1)
+      }
+    }
+    return true
+  }
+  if kind == 1 && a[o + 7] == f0 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23] == f0 && a[o + 32] == f0 {
+    let px = 1.0 / scale
     let x0 = dmax(a[o].to_double(), a[o + 16].to_double()) - px
     let y0 = dmax(a[o + 1].to_double(), a[o + 17].to_double()) - px
     let x1 = dmin(a[o].to_double() + a[o + 2].to_double(), a[o + 18].to_double()) + px
@@ -399,17 +417,17 @@ fn shift_fits(
 }
 
 /// Whether what is under header unit `k` in `clip` is one colour, in both the kept frame `prev` and this one `inst`.
-fn Damage::shift_ground(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, px : Double) -> Bool {
+fn Damage::shift_ground(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double) -> Bool {
   let r = Rect::none()
   for j in 0..<k {
     if kind_at(inst, j) != 12 {
-      if !self.shift_reach(inst, j, r, px) { return false }
+      if !self.shift_reach(inst, j, r, scale) { return false }
       if r.meets(clip) && !paints_one_colour(inst, j, clip) {
         return false
       }
     }
     if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, r, px, old=true) { return false }
+      if !self.shift_reach(prev, j, r, scale, old=true) { return false }
       if r.meets(clip) && !paints_one_colour(prev, j, clip) {
         return false
       }
@@ -493,7 +511,7 @@ fn Damage::shift_parts(
   let was = Rect::none()
   for j in (k + 1)..<seg {
     if kind_at(inst, j) != 12 {
-      if !self.shift_reach(inst, j, r, px) { return false }
+      if !self.shift_reach(inst, j, r, scale) { return false }
       if r.meets(clip) {
         put(r.x0, r.y0, r.x1, r.y1, j)
       }
@@ -501,7 +519,7 @@ fn Damage::shift_parts(
   }
   for j in (k + 1)..<seg_old {
     if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, was, px, old=true) { return false }
+      if !self.shift_reach(prev, j, was, scale, old=true) { return false }
       if was.meets(clip) {
         // Old indices need not correspond to the current glass draw order.
         put(was.x0 + dx, was.y0 + dy, was.x1 + dx, was.y1 + dy, if seg == seg_old { j } else { k })
@@ -568,7 +586,7 @@ fn Damage::shift_try(
     return false
   }
   // (under it in its clip: one colour in both the kept frame and this one)
-  if !self.shift_ground(prev, inst, k, clip, 1.0 / scale) {
+  if !self.shift_ground(prev, inst, k, clip, scale) {
     return false
   }
   let more : Array[Rect] = []

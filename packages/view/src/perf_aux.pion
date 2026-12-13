@@ -651,6 +651,7 @@ let paint_map_edge_dashed : Int = 2048
 let paint_map_clip_out : Int = 4096
 let paint_map_gradient : Int = 8192
 let paint_map_inset_shadows : Int = 16384
+let paint_map_scroll_rows : Int = 32768
 let empty_paint_bits : Array[Int] = []
 
 ///|
@@ -1002,16 +1003,22 @@ fn Tree::node_paint_flags_fast(
     }
   }
   // Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
+  let is_scroll_rows_box = (map_bits & paint_map_scroll_rows) != 0
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
       if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
-    } else if holder_at < paint_bits_len && (paint_bits[holder_at] & paint_map_scroll_held) != 0 {
-      let nodes = self.nodes
-      let s = nodes[holder_at].parent
-      if s >= 0 && nodes[s].scroll_held == holder_at {
+    } else if !is_scroll_rows_box && holder_at < paint_bits_len {
+      let hb = paint_bits[holder_at]
+      if (hb & paint_map_scroll_rows) != 0 {
         flags = flags | PAINT_RIDES_SCROLL
+      } else if (hb & paint_map_scroll_held) != 0 {
+        let nodes = self.nodes
+        let s = nodes[holder_at].parent
+        if s >= 0 && nodes[s].scroll_held == holder_at {
+          flags = flags | PAINT_RIDES_SCROLL
+        }
       }
     }
     return flags
@@ -1036,16 +1043,26 @@ fn Tree::node_paint_flags_fast(
         if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
-      } else if p > 0 && p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {
+      } else if !is_scroll_rows_box && p > 0 && p < paint_bits_len {
+        let hpb = paint_bits[p]
+        if (hpb & paint_map_scroll_rows) != 0 {
+          flags = flags | PAINT_RIDES_SCROLL
+        } else if (hpb & paint_map_scroll_held) != 0 {
+          let s = pn.parent
+          if s >= 0 && nodes[s].scroll_held == p {
+            flags = flags | PAINT_RIDES_SCROLL
+          }
+        }
+      }
+    } else if !is_scroll_rows_box && p < paint_bits_len {
+      let hpb = paint_bits[p]
+      if (hpb & paint_map_scroll_rows) != 0 {
+        flags = flags | PAINT_RIDES_SCROLL
+      } else if (hpb & paint_map_scroll_held) != 0 {
         let s = pn.parent
         if s >= 0 && nodes[s].scroll_held == p {
           flags = flags | PAINT_RIDES_SCROLL
         }
-      }
-    } else if p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {
-      let s = pn.parent
-      if s >= 0 && nodes[s].scroll_held == p {
-        flags = flags | PAINT_RIDES_SCROLL
       }
     }
   }

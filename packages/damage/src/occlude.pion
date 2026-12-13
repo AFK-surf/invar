@@ -280,37 +280,73 @@ pub fn Damage::occlude_moved(
   let r = occ_r
   r.clear()
   for k in moved {
-    guard k >= 0 && k < count && kind_at(inst, k) == 13 else { return None }
-    let u = match self.unit_at_k(k) {
-      Some(v) => v
-      None => return None
-    }
-    // (another group, part of it or room than was asked: all of it asked again)
-    for j in 0..<3 {
-      guard head_said[u * 3 + j] == inst[k * inst_size + 12 + j] else { return None }
-    }
-    let mut hide = false
-    if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, 13) {
-      let n = self.covers_at(u)
-      if n > 0 {
-        r.clear()
-        self.reach_of(inst, k, r)
-        r.x0 = dmax(r.x0, 0.0)
-        r.y0 = dmax(r.y0, 0.0)
-        r.x1 = dmin(r.x1, w)
-        r.y1 = dmin(r.y1, h)
-        if !r.empty() && covered_in(self.replay, n, r) {
-          hide = true
+    guard k >= 0 && k < count else { return None }
+    let kind = kind_at(inst, k)
+    if kind == 13 {
+      let u = match self.unit_at_k(k) {
+        Some(v) => v
+        None => return None
+      }
+      // (another group, part of it or room than was asked: all of it asked again)
+      for j in 0..<3 {
+        guard head_said[u * 3 + j] == inst[k * inst_size + 12 + j] else { return None }
+      }
+      let mut hide = false
+      if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, 13) {
+        let n = self.covers_at(u)
+        if n > 0 {
+          r.clear()
+          self.reach_of(inst, k, r)
+          r.x0 = dmax(r.x0, 0.0)
+          r.y0 = dmax(r.y0, 0.0)
+          r.x1 = dmin(r.x1, w)
+          r.y1 = dmin(r.y1, h)
+          if !r.empty() && covered_in(self.replay, n, r) {
+            hide = true
+          }
         }
       }
-    }
-    if hide != hidden[u] {
-      if self.reads_under(inst[k * inst_size + 12].to_int(), 0) {
+      if hide != hidden[u] {
+        if self.reads_under(inst[k * inst_size + 12].to_int(), 0) {
+          return None
+        }
+        hidden[u] = hide
+        self.occ_hid += if hide { 1 } else { -1 }
+        flipped = true
+      }
+    } else if kind == 0 && self.occ_hid == 0 && inst[k * inst_size + 11] < 1.0f {
+      let u = match self.unit_at_k(k) {
+        Some(v) => v
+        None => return None
+      }
+      let log = self.cover_log
+      let mut e = 0
+      while e + 5 < log.length() {
+        if log[e].to_int() == u && log[e + 1].to_int() >= 0 {
+          return None
+        }
+        e += 6
+      }
+      let mut hide = false
+      if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, 0) {
+        let n = self.covers_at(u)
+        if n > 0 {
+          r.clear()
+          self.reach_of(inst, k, r)
+          r.x0 = dmax(r.x0, 0.0)
+          r.y0 = dmax(r.y0, 0.0)
+          r.x1 = dmin(r.x1, w)
+          r.y1 = dmin(r.y1, h)
+          if !r.empty() && covered_in(self.replay, n, r) {
+            hide = true
+          }
+        }
+      }
+      if hide != hidden[u] {
         return None
       }
-      hidden[u] = hide
-      self.occ_hid += if hide { 1 } else { -1 }
-      flipped = true
+    } else {
+      return None
     }
   }
   if self.occ_hid == 0 {
