@@ -610,21 +610,21 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
     debug_assert(d.shift() is None, "3x moving hard clip on pixel center must reject ScrollShift")
   }
 
-  // 2) Moving fade (moves=512, top fade len=1) rejects ScrollShift
+  // 2) Sub-1pt moving fade (moves=512, top fade len=0.5) on pixel center rejects ScrollShift
   let d_fade = Damage::new()
   let row_fade = FixedArray::make(60, Float::from_int(0))
   ss_rect(row_fade, 0, 10.0, 100.0, 65.0, 60.0)
   row_fade[18] = 100.0
   row_fade[19] = 200.0
-  row_fade[52] = 120.0
-  row_fade[53] = 1.0
+  row_fade[52] = 130.16666666666667
+  row_fade[53] = 0.5
   d_fade.group_set(125, row_fade, 1, moves=FixedArray::make(1, 512))
   let ff = FixedArray::make(60, Float::from_int(0))
   ss_head(ff, 0, 125, 1, 0.0, 0.0, 0.0, 0.0, 100.0, 200.0)
   let _ = d_fade.next(ff, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   ff[1] = -12.0
   let _ = d_fade.next(ff, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d_fade.shift() is None, "moving fade must reject ScrollShift")
+  debug_assert(d_fade.shift() is None, "sub-1pt moving fade on pixel center must reject ScrollShift")
 
   // 3) Leaf y=130.5 at 3x (without moving hard clip on center) still allows ScrollShift
   let d_ok = Damage::new()
@@ -641,19 +641,32 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
   debug_assert(d_ok.shift() is Some(_), "half-point leaf y without moving clip on center must allow ScrollShift")
 }
 
-test "smooth fades exclude the entire fixed band from a shift and reject moving ramps" {
+test "smooth fades exclude the entire fixed band from a shift and track moving ramps per axis" {
   let a = FixedArray::make(60, 0.0f)
+  a[52] = 12.0f
   a[53] = -20.0f
   a[54] = 200.0f
   a[55] = -10.0f
+  a[56] = 4.0f
   a[57] = -8.0f
   a[58] = 100.0f
   a[59] = -6.0f
   let n = ShiftNote::new()
   n.note(a, 0, 0, 0)
-  debug_assert(!n.live && n.cy0 == 20.0 && n.cy1 == 190.0 && n.cx0 == 8.0 && n.cx1 == 94.0, "fixed fades")
-  n.note(a, 0, 0, 512)
-  debug_assert(n.live, "moving fade cannot ride a shift")
+  debug_assert(!n.live && n.cy0 == 32.0 && n.cy1 == 190.0 && n.cx0 == 12.0 && n.cx1 == 94.0, "fixed fades")
+  let n2 = ShiftNote::new()
+  n2.note(a, 0, 0, 512 | 4096)
+  debug_assert(!n2.live, "moving fade must not mark group live")
+  debug_assert(n2.py.length() == 2 && n2.py[1] == 12.0f, "top moving fade (>=1pt) goes to py")
+  debug_assert(n2.px.length() == 2 && n2.px[1] == 100.0f, "right moving fade (>=1pt) goes to px")
+  debug_assert(n2.my.is_empty() && n2.mx.is_empty(), ">=1pt moving fade does not use hard my/mx")
+  a[53] = 0.5f
+  a[59] = -0.5f
+  let n3 = ShiftNote::new()
+  n3.note(a, 0, 0, 512 | 4096)
+  debug_assert(!n3.live, "sub-1pt moving fade must not mark group live")
+  debug_assert(n3.my.length() == 1 && n3.my[0] == 12.0f, "sub-1pt top moving fade goes to my")
+  debug_assert(n3.mx.length() == 1 && n3.mx[0] == 100.0f, "sub-1pt right moving fade goes to mx")
 }
 
 test "scroll_shift: a capture touching only an edge strip gets its own part" {
@@ -738,4 +751,102 @@ test "scroll_shift: a moved header still compares its band pieces after an overl
   debug_assert(d.shift() is None, "piece changed with the overlay count")
   let _ = ss_next(d, frame(-30.0, 2, 0.75))
   debug_assert(d.shift() is None, "piece changed at the same index")
+}
+
+test "scroll_shift: horizontal moving fade passes vertical scroll and list_shift stationary row" {
+  // 1) Row with horizontal right-edge moving fade (m & 4096) hits ScrollShift on vertical scroll (dx == 0).
+  let d = Damage::new()
+  let row = FixedArray::make(60, Float::from_int(0))
+  ss_rect(row, 0, 10.0, 80.0, 280.0, 40.0)
+  row[18] = 350.0
+  row[19] = 600.0
+  row[58] = 290.0
+  row[59] = 18.0
+  d.group_set(201, row, 1, moves=FixedArray::make(1, 15 | 4096))
+  let f = FixedArray::make(60, Float::from_int(0))
+  ss_head(f, 0, 201, 1, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
+  let _ = d.next(f, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[1] = (-23.0 / 3.0).to_float()
+  let _ = d.next(f, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => debug_assert(s.dx_px == 0 && s.dy_px == -23, "horizontal moving fade must allow vertical ScrollShift")
+    None => debug_assert(false, "horizontal moving fade must not block vertical ScrollShift")
+  }
+
+  // 2) list_shift stationary rows with horizontal moving fade must not trigger full-frame redraw.
+  let dl = Damage::new()
+  for i in 0..<4 {
+    let r = FixedArray::make(60, Float::from_int(0))
+    ss_rect(r, 0, 10.0, (i * 120).to_double(), 300.0, 100.0)
+    r[18] = 350.0
+    r[19] = 600.0
+    r[58] = 310.0
+    r[59] = 16.0
+    dl.group_set(300 + i, r, 1, moves=FixedArray::make(1, 15 | 4096))
+  }
+  let list_a = FixedArray::make(4 * 60, Float::from_int(0))
+  for i in 0..<4 {
+    ss_head(list_a, i, 300 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(400, list_a, 4)
+  let top = FixedArray::make(4 * 60, Float::from_int(0))
+  ss_head(top, 0, 400, 4, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
+  let _ = dl.next(top, 4, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  // Replace only row 3 while rows 0..2 stay stationary with m & 4096.
+  let r3_new = FixedArray::make(60, Float::from_int(0))
+  ss_rect(r3_new, 0, 10.0, 360.0, 300.0, 100.0)
+  r3_new[8] = 0.5
+  r3_new[18] = 350.0
+  r3_new[19] = 600.0
+  dl.group_set(304, r3_new, 1, moves=FixedArray::make(1, 15))
+  let list_b = FixedArray::make(4 * 60, Float::from_int(0))
+  for i in 0..<3 {
+    ss_head(list_b, i, 300 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  ss_head(list_b, 3, 304, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  dl.group_set(401, list_b, 4)
+  ss_head(top, 0, 401, 4, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
+  let parts = dl.next(top, 4, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  let mut area = 0.0
+  for p in parts {
+    area += (p.2 - p.0) * (p.3 - p.1)
+  }
+  debug_assert(parts.length() > 0 && area < 0.35 * 350.0 * 600.0, "stationary rows with horizontal moving fade must not be killed as live")
+}
+
+test "scroll_shift: same-axis moving fade passes whole-pixel shift and rejects Float32 drift" {
+  // 1) Whole-pixel vertical shift with >=1pt top moving fade (m & 512) passes.
+  let d_ok = Damage::new()
+  let row_ok = FixedArray::make(60, Float::from_int(0))
+  ss_rect(row_ok, 0, 10.0, 80.0, 280.0, 80.0)
+  row_ok[18] = 350.0
+  row_ok[19] = 600.0
+  row_ok[52] = 90.0
+  row_ok[53] = 12.0
+  d_ok.group_set(210, row_ok, 1, moves=FixedArray::make(1, 15 | 512))
+  let f_ok = FixedArray::make(60, Float::from_int(0))
+  ss_head(f_ok, 0, 210, 1, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
+  let _ = d_ok.next(f_ok, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f_ok[1] = -12.0
+  let _ = d_ok.next(f_ok, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d_ok.shift() {
+    Some(s) => debug_assert(s.dy_px == -36, "same-axis moving fade (>=1pt) with exact step must pass")
+    None => debug_assert(false, "same-axis moving fade (>=1pt) without drift should pass")
+  }
+
+  // 2) Same-axis moving fade at huge Float32 coordinate where +dy drifts rejects.
+  let d_drift = Damage::new()
+  let row_drift = FixedArray::make(60, Float::from_int(0))
+  ss_rect(row_drift, 0, 10.0, 80.0, 280.0, 80.0)
+  row_drift[18] = 350.0
+  row_drift[19] = 600.0
+  row_drift[52] = 20000000.0
+  row_drift[53] = 12.0
+  d_drift.group_set(211, row_drift, 1, moves=FixedArray::make(1, 512))
+  let f_drift = FixedArray::make(60, Float::from_int(0))
+  ss_head(f_drift, 0, 211, 1, 0.0, 0.0, 0.0, 0.0, 350.0, 600.0)
+  let _ = d_drift.next(f_drift, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f_drift[1] = (-1.0 / 3.0).to_float()
+  let _ = d_drift.next(f_drift, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d_drift.shift() is None, "same-axis moving fade with Float32 drift must be rejected")
 }

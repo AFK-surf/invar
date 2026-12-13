@@ -1,0 +1,200 @@
+import "collections"
+import "signals"
+import "view"
+
+test "list_anchor quantizes large scroll offsets onto a 1024pt grid and keeps short lists at zero" {
+  debug_assert(list_anchor(0.0) == 0.0, "zero stays zero")
+  debug_assert(list_anchor(511.9) == 0.0, "below +512 stays zero")
+  debug_assert(list_anchor(-511.9) == 0.0, "above -512 stays zero")
+  debug_assert(list_anchor(512.0) == 1024.0, "+512 rounds to +1024")
+  debug_assert(list_anchor(-512.0) == -1024.0, "-512 rounds to -1024")
+  debug_assert(list_anchor(-269976.0) == -270336.0, "-269976 snaps to -270336")
+  debug_assert(list_anchor(-100000.0) == -100352.0, "-100000 snaps to -100352")
+}
+
+test "deep vertical scroll at -270000pt @3x hits ScrollShift for 8px and 23px steps and crosses 1024pt anchor cleanly" {
+  let scroll = view::Scroll::list()
+  let keys = collections::arr_makei(4000, fn(i) { i })
+  let t = Tester::new(fn(_) { () }, platform=2, w=351.0, h=805.0, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(351.0).height(805.0).shrink(0.0).clips(true)
+      panel.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : view::View, key : () -> Int) {
+          row.width(351.0).height(80.0).shrink(0.0).ground(0xF5F5F7FFL)
+          row.box(fn(card : view::View) {
+            card.width(320.0).height(64.0).ground(0xFFFFFFFFL).radius(12.0)
+            card.words(fn() { "Row " + key().to_string() })
+          })
+        },
+        est=80.0,
+        at_once=true,
+      )
+    })
+  })
+  // Scroll deep to y = -270000pt (scroll.put takes positive scroll distance down).
+  scroll.put(270000.0)
+  t.frame_at(16.0)
+  debug_assert(list_heads.length() == 1 && list_heads[0].loose.is_none(), "deep list must stay grouped")
+  let c0 = g()
+  let h0_y = c0.inst[list_heads[0].at * inst_size + 1].to_double()
+  debug_assert(h0_y.abs() <= 512.5, "initial anchored ListHead dy must be within [-512, 512], got \{h0_y}")
+  let group0 = list_heads[0].head[12]
+
+  // Step 1: drag 8px (8/3 pt) at 3x -> ScrollShift must hit with dy_px == -8.
+  scroll.put(270000.0 + 8.0 / 3.0)
+  t.frame_at(32.0)
+  match presented.shift() {
+    Some(sh) => debug_assert(sh.dx_px == 0 && sh.dy_px == -8, "8px deep vertical drag must hit ScrollShift dy_px=-8, got \{sh.dy_px}")
+    None => debug_assert(false, "8px deep vertical drag at -270000pt @3x must hit ScrollShift")
+  }
+  debug_assert(list_heads.length() == 1 && list_heads[0].head[12] == group0, "8px step must reuse anchored group")
+
+  // Step 2: drag 23px (23/3 pt) at 3x -> ScrollShift must hit with dy_px == -23.
+  scroll.put(270000.0 + 31.0 / 3.0)
+  t.frame_at(48.0)
+  match presented.shift() {
+    Some(sh) => debug_assert(sh.dx_px == 0 && sh.dy_px == -23, "23px deep vertical drag must hit ScrollShift dy_px=-23, got \{sh.dy_px}")
+    None => debug_assert(false, "23px deep vertical drag at -270000pt @3x must hit ScrollShift")
+  }
+
+  // Step 3: scroll past the 1024pt hysteresis window from anchor (-270336) -> re-anchors cleanly.
+  scroll.put(271500.0)
+  t.frame_at(64.0)
+  debug_assert(list_heads.length() == 1 && list_heads[0].loose.is_none(), "list stays grouped after anchor crossing")
+  let h1_y = g().inst[list_heads[0].at * inst_size + 1].to_double()
+  debug_assert(h1_y.abs() <= 512.5, "re-anchored ListHead dy must be within [-512, 512], got \{h1_y}")
+
+  // Verify ScrollShift hits again right after crossing anchor.
+  scroll.put(271500.0 + 8.0 / 3.0)
+  t.frame_at(80.0)
+  match presented.shift() {
+    Some(sh) => debug_assert(sh.dx_px == 0 && sh.dy_px == -8, "post-reanchor 8px drag must hit ScrollShift")
+    None => debug_assert(false, "post-reanchor 8px drag must hit ScrollShift")
+  }
+  t.dispose()
+}
+
+test "deep horizontal ListRiding anchor at -100000pt @3x bounds ListHead dx, hits ScrollShift, and preserves inst_owners and tap" {
+  // 1) Direct ListRiding horizontal anchor round-trip at sdx = -100000.0 (ax = -100352.0).
+  let sdx0 = -100000.0
+  let ax0 = list_anchor(sdx0)
+  debug_assert(ax0 == -100352.0, "expected horizontal anchor -100352.0, got \{ax0}")
+  let residual0 = sdx0 - ax0
+  debug_assert(residual0 == 352.0 && residual0.abs() <= 512.0, "horizontal residual must stay <= 512pt")
+  // Verify ScrollShift at 3x with anchored horizontal residual vs 8px step (-8/3 pt).
+  let d = damage::Damage::new()
+  let row = FixedArray::make(inst_size, 0.0f)
+  row[0] = (100000.0 + ax0).to_float()
+  row[1] = 20.0f
+  row[2] = 100.0f
+  row[3] = 80.0f
+  row[11] = 1.0f
+  row[18] = 360.0f
+  row[19] = 120.0f
+  d.group_set(910, row, 1, moves=FixedArray::make(1, 15))
+  let f = FixedArray::make(inst_size, 0.0f)
+  f[0] = (-ax0 + sdx0).to_float()
+  f[5] = 13.0f
+  f[12] = 910.0f
+  f[14] = 1.0f
+  f[18] = 360.0f
+  f[19] = 120.0f
+  let _ = d.next(f, 1, 360.0, 120.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[0] = (-ax0 + (sdx0 - 8.0 / 3.0)).to_float()
+  let _ = d.next(f, 1, 360.0, 120.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(sh) => debug_assert(sh.dx_px == -8 && sh.dy_px == 0, "8px anchored horizontal drag must hit ScrollShift dx_px=-8, got \{sh.dx_px}")
+    None => debug_assert(false, "8px anchored horizontal drag at -100000pt @3x must hit ScrollShift")
+  }
+
+  // 2) Deep horizontal scroll hit testing & inst_owners cell invariance at x = -100000pt @3x.
+  let scroll = view::Scroll::across()
+  let tapped = signals::signal(-1)
+  let t = Tester::new(fn(_) { () }, platform=2, w=360.0, h=120.0, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(360.0).height(120.0).shrink(0.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.as_row()
+        held.box(fn(spacer : view::View) {
+          spacer.width(99800.0).height(100.0).shrink(0.0)
+        })
+        for i in 0..<8 {
+          let idx = 998 + i
+          held.box(fn(item : view::View) {
+            item.width(100.0).height(100.0).shrink(0.0).ground(0xEAEAEFFFL)
+            .on_press(fn() { tapped.set(idx) })
+            .words("Col " + idx.to_string())
+          })
+        }
+      })
+    })
+  })
+  scroll.put(100000.0 + 8.0 / 3.0)
+  t.frame_at(16.0)
+  t.tap(147.0, 50.0)
+  t.frame_at(32.0)
+  debug_assert(tapped.get() == 1001, "hit test at deep horizontal scroll must hit item 1001, got \{tapped.get()}")
+  t.dispose()
+}
+
+test "deep vertical scroll with cycle_marks keeps loose and kind-13 list_looks aligned" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=300.0, h=200.0, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(false)
+  let keys = collections::arr_makei(3600, fn(i) { i })
+  set_view_app(fn(root : view::View) {
+    root.box(fn(panel : view::View) {
+      panel.width(300.0).height(200.0).shrink(0.0).clips(true)
+      panel.scrolls_reused(
+        scroll,
+        fn() { keys },
+        fn(row : view::View, key : () -> Int) {
+          row.width(300.0).height(80.0).shrink(0.0).ground(0xF0F0F5FFL)
+          if row.reused_kind() == Some(1) {
+            row.box(fn(spin : view::View) {
+              spin.width(24.0).height(24.0).ground(0x2266EEFFL)
+              cycle_look(spin, 800.0, fn(p) { look(rot=p * 6.0) }, resident=true)
+            })
+          } else {
+            row.words(fn() { "Item " + key().to_string() })
+          }
+        },
+        shape=fn(k) { if k == 3375 { 1 } else { 0 } },
+        est=80.0,
+        at_once=true,
+      )
+    })
+  })
+  // Row 3375 starts at y = 3375 * 80 = 270000pt.
+  scroll.put(270000.0)
+  t.frame_at(16.0)
+  debug_assert(arr_any(list_heads, fn(h) { h.loose is Some(_) }), "cycle_marks row must emit loose ListHead")
+  // Advance scroll by 20pt in list_looks; verify loose instance moves from y=0 to y=-20.
+  scroll.put(270020.0)
+  t.frame_at(32.0)
+  let mut found_spin = false
+  let c = g()
+  for h in list_heads {
+    if h.loose is Some(_) {
+      let b = h.at * inst_size
+      let w = c.inst[b + 2].to_double()
+      let ht = c.inst[b + 3].to_double()
+      if (w - 24.0).abs() < 0.5 && (ht - 24.0).abs() < 0.5 {
+        let y = c.inst[b + 1].to_double()
+        debug_assert((y + 20.0).abs() < 0.5, "loose cycle_marks instance must land at y=-20, got \{y}")
+        found_spin = true
+      }
+    }
+  }
+  debug_assert(found_spin, "expected to find loose cycle_marks spinner instance at deep scroll")
+  t.dispose()
+}
