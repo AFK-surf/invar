@@ -8846,7 +8846,6 @@ fn Tree::withins_settled(self : Tree) -> Unit {
   if self.committing == 0 &&
   !self.standing &&
   !self.withins_passing &&
-  self.pointer_on() &&
   (!self.withins_at.is_empty() || !self.bar_cols.is_empty()) &&
   self.has_withins_work() {
     if self.in_events == 0 && !self.advancing {
@@ -8892,7 +8891,6 @@ fn Tree::withins_owed_now(self : Tree) -> Unit {
   if self.committing == 0 &&
   !self.standing &&
   !self.withins_passing &&
-  self.pointer_on() &&
   (!self.withins_at.is_empty() || !self.bar_cols.is_empty()) &&
   self.has_withins_work() {
     self.withins_laid()
@@ -15838,7 +15836,9 @@ fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> 
   let passes_was = self.work.passes
   self.in_events += 1
   // (what the changes before it at its moment owe, settled before it finds anything)
-  self.withins_owed_now()
+  if !self.defer_event_settle {
+    self.withins_owed_now()
+  }
   self.settle(at)
   let was = self.cause_at
   if was < 0.0 {
@@ -16351,7 +16351,7 @@ pub fn Tree::advance(self : Tree, upto : Double) -> Unit {
 /// told separately so a structure can tell it together with its own change (Tree::at_cause).
 fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
   // (what the changes of the moment it was at owe, settled as of it before anything of a later one)
-  if upto > self.logic && !self.advancing {
+  if upto > self.logic && !self.advancing && !self.defer_event_settle {
     self.withins_owed_now()
   }
   // (one thing due at a time, all it does committed before the next is chosen: asked again while one is being done (a
@@ -16972,6 +16972,7 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   self.pass_via = via
   // (what the changes of this moment owed of what is under the pointer: this pass lays it out and tells it)
   self.withins_owed = false
+  self.defer_event_settle = false
   let settling_was = self.settling_unsettled
   self.settling_unsettled = had_unsettled || self.unsettled_at >= 0.0
   self.laid_out(upto)
