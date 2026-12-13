@@ -3006,6 +3006,10 @@ fn on_key_now(code : Int, mods : Int) -> Unit {
     input_taped("key", h_now(), [code.to_double(), mods.to_double()])
     return
   }
+  if code == key_escape && mods == 0 && focus_is_composing(g(), g().focus_allowed()) {
+    input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+    return
+  }
   let typed = typed_key_part(code, mods)
   took_input("key", h_now(), [code.to_double(), mods.to_double()], typed=typed)
   typed_event(typed)

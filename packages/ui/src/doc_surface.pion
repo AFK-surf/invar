@@ -3608,7 +3608,7 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
   // guard) so host-forwarded arrows/Backspace/Delete/Enter never corrupt committed text or move the caret
   // out from under active preedit.
   if utf16::len(ds.marked) > 0 {
-    return field_key(code) || code == key_tab
+    return field_key(code) || code == key_tab || (code == key_escape && mods == 0)
   }
   // 1. Pre-hook (Shift+Enter, code-block Enter, Cmd+Enter, Cmd+B, Cmd+Z, Tab, etc.) unless mid-IME-composition.
   match ds.model.on_key {
