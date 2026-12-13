@@ -26,8 +26,14 @@ struct InvarUiCtxSnap {
   detached : Bool
 }
 
+fn make_window_size_sig(init : (Double, Double)) -> signals::Signal[(Double, Double)] {
+  let s = signals::signal(init, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+  s.set_broadcast(true)
+  s
+}
+
 let tree_window_size_sig : signals::Ref[signals::Signal[(Double, Double)]] = signals::ref_new(
-  signals::signal((0.0, 0.0), same=fn(a, b) { a.0 == b.0 && a.1 == b.1 }),
+  make_window_size_sig((0.0, 0.0)),
 )
 let tree_narrow_below_sig : signals::Ref[signals::Signal[Double]] = signals::ref_new(
   signals::signal(700.0, same=fn(a, b) { a == b }),
@@ -302,10 +308,7 @@ fn fresh_all_window_slots() -> Unit {
 fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   ensure_windows_kept_init()
   let base = collections::arr_map(windows_kept, fn(k) { (k.take)() })
-  let saved_win_size = signals::signal_by(
-    tree_window_size_sig.v.untracked(),
-    same=fn(a, b) { a.0 == b.0 && a.1 == b.1 },
-  )
+  let saved_win_size = make_window_size_sig(tree_window_size_sig.v.untracked())
   let saved_narrow_below = signals::signal(tree_narrow_below_sig.v.untracked(), same=fn(a, b) { a == b })
   let saved_narrow_enabled = signals::signal(tree_narrow_enabled_sig.v.untracked(), same=fn(a, b) { a == b })
   let saved_corner = signals::signal(tree_window_corner.v.untracked(), same=fn(a, b) { a == b })
@@ -351,7 +354,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
   }
   invar_window_ctx_registered.v = true
   window_kept_ref(tree_window_size_sig, fn() {
-    signals::signal((0.0, 0.0), same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+    make_window_size_sig((0.0, 0.0))
   })
   window_kept_ref(tree_narrow_below_sig, fn() {
     signals::signal(700.0, same=fn(a, b) { a == b })
