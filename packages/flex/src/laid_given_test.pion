@@ -372,3 +372,88 @@ test "laid_given: outside measured_height preserves dirty and p_content_sized, s
   let deep_h = measured_height(cur, 200.0)
   lg_check(deep_h > 0.0, "deep tree measured_height > 0: \{deep_h}")
 }
+
+///|
+test "laid_given: same-gen outside measured_height reuses cache in subsequent layout_flex unless m_out_gen is reset" {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(300.0))
+  root.style.set_height(Dim::Pt(200.0))
+
+  let box = Node::new()
+  box.style.set_width(Dim::Pt(300.0))
+  box.style.set_height(Dim::Pt(200.0))
+  box.room = true
+
+  let held = Node::new()
+  held.style.set_width(Dim::Pt(300.0))
+
+  let measure_calls = [0]
+  let leaf_h = [24.0]
+  let leaf = Node::new()
+  leaf.measure = Some(fn(w, wm, _h, _hm) {
+    measure_calls[0] = measure_calls[0] + 1
+    let rw = match wm {
+      MeasureMode::Undefined => 100.0
+      _ => w
+    }
+    (rw, leaf_h[0])
+  })
+  held.add(leaf)
+  box.add(held)
+  root.add(box)
+
+  let invalidate_after_measure = [false]
+  box.measure = Some(fn(w, wm, _h, _hm) {
+    match wm {
+      MeasureMode::Undefined => (0.0, 0.0)
+      _ => {
+        measured_height(held, w) |> ignore
+        if invalidate_after_measure[0] {
+          leaf_h[0] = 48.0
+          leaf.m_out_gen = -1
+          leaf.dirty = true
+          held.m_out_gen = -1
+          held.dirty = true
+          (1.0, 0.0)
+        } else {
+          (0.0, 0.0)
+        }
+      }
+    }
+  })
+
+  // 1a. Cold compute (reuse=false): leaf.measure is called once (reused from same-gen measured_height).
+  measure_calls[0] = 0
+  compute(root, width=300.0, height=200.0, reuse=false)
+  lg_check(measure_calls[0] == 1, "reuse=false: leaf measured once, got \{measure_calls[0]}")
+  lg_check(!held.dirty && held.p_ok, "reuse=false: held laid out cleanly")
+  lg_check(!leaf.dirty && leaf.p_ok, "reuse=false: leaf laid out cleanly")
+  lg_check(leaf.height == 24.0, "reuse=false: leaf height 24, got \{leaf.height}")
+
+  // 1b. Incremental compute (reuse=true) with dirty leaf/held/box: still measured once.
+  measure_calls[0] = 0
+  leaf_h[0] = 32.0
+  leaf.dirty = true
+  held.dirty = true
+  box.dirty = true
+  root.dirty = true
+  compute(root, width=300.0, height=200.0, reuse=true)
+  lg_check(measure_calls[0] == 1, "reuse=true: dirty leaf measured once, got \{measure_calls[0]}")
+  lg_check(!held.dirty && held.p_ok, "reuse=true: held laid out cleanly")
+  lg_check(!leaf.dirty && leaf.p_ok, "reuse=true: leaf laid out cleanly")
+  lg_check(leaf.height == 32.0, "reuse=true: leaf height 32, got \{leaf.height}")
+
+  // 2. Simulating mid-pass invalidation (room_marked_at resets m_out_gen = -1 and marks dirty):
+  // layout_flex must discard the outside-measured cache and re-measure leaf with the new height.
+  invalidate_after_measure[0] = true
+  measure_calls[0] = 0
+  leaf.dirty = true
+  held.dirty = true
+  box.dirty = true
+  root.dirty = true
+  compute(root, width=300.0, height=200.0, reuse=true)
+  lg_check(measure_calls[0] == 2, "invalidated m_out_gen: leaf re-measured (2 calls), got \{measure_calls[0]}")
+  lg_check(!held.dirty && held.p_ok, "invalidated: held laid out cleanly")
+  lg_check(!leaf.dirty && leaf.p_ok, "invalidated: leaf laid out cleanly")
+  lg_check(leaf.height == 48.0, "invalidated: leaf height updated to 48, got \{leaf.height}")
+}
