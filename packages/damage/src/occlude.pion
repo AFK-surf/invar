@@ -157,7 +157,7 @@ pub fn Damage::occlude(
   self.occ_pieces = pieces
   if last <= 0 {
     self.occ_ok = true
-    if off == 0 {
+    if off == 0 || (count >= 256 && off * 16 < count) {
       return (inst, count)
     }
     self.occ_hid = off
@@ -244,11 +244,21 @@ pub fn Damage::occlude(
     }
     u -= 1
   }
-  self.occ_hid = hid
-  self.occ_ok = true
   if hid == 0 {
+    self.occ_hid = 0
+    self.occ_ok = true
     return (inst, count)
   }
+  if hid == off && count >= 256 && off * 16 < count {
+    for j in 0..<units {
+      hidden[j] = false
+    }
+    self.occ_hid = 0
+    self.occ_ok = true
+    return (inst, count)
+  }
+  self.occ_hid = hid
+  self.occ_ok = true
   self.shown_put(inst)
 }
 
