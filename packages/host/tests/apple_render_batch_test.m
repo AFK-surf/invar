@@ -1588,7 +1588,7 @@ static void test_next_room_oom(void) {
   int w = 0, h = 0;
   uint8_t *before = mb_render_read(s.d, s.n, 1, 1, 1, &w, &h);
   CHECK(before != NULL && w == 400 && h == 300);
-  float *was_last = last_inst;
+  const float *was_last = last_inst;
   int32_t was_count = last_count;
   // (room asked past what next_inst holds: grown, and that fails)
   float *was = next_inst;
@@ -2718,8 +2718,11 @@ static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
   rw->layer = nil_layer;
   rw->cv_ok = 1;
   MBFrame *fr = [MBFrame new];
-  fr->inst = pool_take((size_t)s.n * MB_INST * sizeof(float), &fr->cap);
-  memcpy(fr->inst, s.d, (size_t)s.n * MB_INST * sizeof(float));
+  fr->buf = [MBInstBuf new];
+  fr->buf->cap = (size_t)s.n * MB_INST * sizeof(float);
+  fr->buf->inst = malloc(fr->buf->cap);
+  memcpy(fr->buf->inst, s.d, fr->buf->cap);
+  fr->inst = fr->buf->inst;
   fr->count = s.n;
   fr->bg[0] = 1; fr->bg[1] = 1; fr->bg[2] = 1;
   fr->w = 320; fr->h = 240; fr->scale = 2;
@@ -2736,6 +2739,261 @@ static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
   atomic_store(&rw->drop_streak, 0);
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: single_cb_partial_and_rp_reuse ok\n");
+}
+
+// Wave 16: the present's flags found as its groups are drawn out (frame_instances_scan) the same as drawing out and the
+// full scan after: each of glass, adaptive, streams, external textures, veil and holes, in groups and out.
+static uint32_t fused_same(const float *inst, int32_t count) {
+  size_t sz = (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float);
+  float *a = malloc(sz), *b = malloc(sz);
+  int32_t na = frame_instances(a, inst, count, 0);
+  uint32_t sf = 0;
+  int32_t nb = frame_instances_scan(b, inst, count, 0, &sf);
+  CHECK(na == nb && memcmp(a, b, (size_t)na * MB_INST * sizeof(float)) == 0);
+  int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1, has_veil = -1, has_hole = -1;
+  mb_scan_frame_insts_full(a, na, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole);
+  int streams2 = 0, ext2 = 0;
+  if (sf & MB_SCAN_POS_TEX) mb_scan_frame_tex(b, nb, &streams2, &ext2);
+  CHECK(glass == ((sf & MB_SCAN_GLASS) != 0) && has_ad == ((sf & MB_SCAN_AD) != 0));
+  CHECK(has_veil == ((sf & MB_SCAN_VEIL) != 0) && has_hole == ((sf & MB_SCAN_HOLE) != 0));
+  CHECK(streams == streams2 && has_ext_tex == ext2);
+  CHECK(mb_scan_frame_flags(a, na) == sf);
+  free(a);
+  free(b);
+  return sf;
+}
+
+static void test_fused_scan(void) {
+  int f0 = failed;
+  Scene s = {.W = 400, .H = 300};
+  // a list's rows kept as groups: plain, then each flag on a row of its own
+  Scene row = {.W = 400, .H = 300};
+  double moves[8] = {0};
+  for (int kind = 0; kind < 7; kind++) {
+    row.n = 0;
+    add(&row, 0, 0, 400, 30, 0, 1, 1, 1, 0);
+    add(&row, 8, 6, 100, 18, 1, 0, 0, 0, 0);
+    if (kind == 1) add(&row, 300, 4, 20, 20, 3, 1, 1, 1, 7);
+    if (kind == 2) add(&row, 300, 4, 20, 20, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+    if (kind == 3) liquid(&row, 200, 2, 80, 26, 2.0, 0.4, -1);
+    if (kind == 4) {
+      float *v = add(&row, 120, 6, 60, 18, 7, 1, 1, 1, 0);
+      v[6] = 1.0f;
+      v[23] = -1.0f;
+    }
+    if (kind == 5) add(&row, 300, 4, 60, 20, 9, 0, 0, 0, MB_VIEW_TEX + 3);
+    if (kind == 6) frosted(&row, 200, 2, 80, 26, 8, -1);
+    mb_host_group_set(100 + kind, row.d, moves, row.n);
+  }
+  static const uint32_t want[7] = {0, MB_SCAN_POS_TEX, MB_SCAN_POS_TEX, MB_SCAN_GLASS | MB_SCAN_AD, MB_SCAN_VEIL,
+                                   MB_SCAN_POS_TEX | MB_SCAN_HOLE, MB_SCAN_GLASS};
+  for (int kind = 0; kind < 7; kind++) {
+    s.n = 0;
+    add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+    int at7 = -1;
+    for (int r = 0; r < 12; r++) {
+      if (r == 7) at7 = s.n;
+      float *h = add(&s, 0, 0, 0, 0, 13, 0, 0, 0, 0);
+      memset(h, 0, MB_INST * sizeof(float));
+      h[0] = 0; h[1] = 30.0f * r - 60.0f; h[5] = 13.0f;
+      h[12] = (float)(100 + (r == 7 ? kind : 0));
+      h[13] = 0; h[14] = (float)mb_group_find(100 + (r == 7 ? kind : 0))->n;
+      h[16] = 0; h[17] = 0; h[18] = 400; h[19] = 300;
+      for (int k = 1; k < (int)h[14]; k++) add(&s, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    CHECK(fused_same(s.d, s.n) == want[kind]);
+    // (the flagged row scrolled out past the clip: its cullable instances culled, its flagged ones kept, the flags
+    // the same)
+    float *h7 = s.d + (size_t)at7 * MB_INST;
+    CHECK(h7[5] == 13.0f);
+    h7[1] = 5000.0f;
+    CHECK(fused_same(s.d, s.n) == want[kind]);
+    // (sliced to its first two: its plain instances alone)
+    h7[14] = 2.0f;
+    CHECK(fused_same(s.d, s.n) == 0);
+  }
+  // instances of the frame's own with each flag
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, 7);
+  add(&s, 100, 10, 80, 80, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+  liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
+  float *v = add(&s, 20, 200, 80, 20, 7, 1, 1, 1, 0);
+  v[6] = 1.0f;
+  v[23] = -1.0f;
+  add(&s, 290, 10, 80, 80, 9, 0, 0, 0, MB_VIEW_TEX + 3);
+  for (int n = 0; n <= s.n; n++) fused_same(s.d, n);
+  CHECK(fused_same(s.d, s.n) == (MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_AD | MB_SCAN_VEIL | MB_SCAN_HOLE));
+  for (int kind = 0; kind < 7; kind++) mb_host_group_drop(100 + kind);
+  free(row.d);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: fused_scan ok\n");
+}
+
+// Wave 16: a frame handed to be shown holds the window's last frame's buffer (MBInstBuf), never a copy; the buffers go
+// round between next_inst and the pool (none made once there are enough, no realloc), a frame shown again is let go
+// of with nothing kept, a settle step's frame holds the same buffer and never writes it, memory out leaves the last
+// frame as it was, and every buffer goes back to the pool (then freed by trim) once nothing holds it.
+static void test_inst_buf_zero_copy(CAMetalLayer *layer) {
+  int f0 = failed;
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  int wid = (int)(rw - render_wins);
+  Scene s = {.W = 400, .H = 300};
+  atomic_store(&rw->ad_settling, 0);
+  atomic_store(&rw->missed, 0);
+
+  // 1. handed over while the queue is held: the pending frame's floats are the last frame's, the same buffer
+  dispatch_semaphore_t entered = dispatch_semaphore_create(0), gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_signal(entered);
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  dispatch_semaphore_wait(entered, DISPATCH_TIME_FOREVER);
+  plain_frame(&s, 10);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  os_unfair_lock_lock(&present_mu);
+  MBFrame *p1 = rw->pending;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(p1 && rw->last_buf && p1->buf == rw->last_buf && p1->inst == last_inst && last_inst == rw->last_buf->inst);
+  CHECK(rw->cap == rw->last_buf->cap && last_count == s.n);
+  CHECK(memcmp(last_inst, s.d, (size_t)s.n * MB_INST * sizeof(float)) == 0);
+  CHECK(next_inst != last_inst);
+  __weak MBInstBuf *first = rw->last_buf;
+  const float *first_inst = last_inst;
+  p1 = nil;
+  // another frame takes its place before it is drawn: the one it replaced and its buffer let go of, back to the pool
+  plain_frame(&s, 40);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  CHECK(rw->last_buf != first && first == nil);
+  int in_pool = 0;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) in_pool |= pool_bufs[i] == first_inst;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(in_pool || next_inst == first_inst);
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+  // 2. frames on: two or three buffers going round, none made, no realloc
+  long r0 = 0;
+  const float *seen[64];
+  int nseen = 0;
+  for (int i = 0; i < 40; i++) {
+    plain_frame(&s, 60 + i * 3);
+    mb_host_render_dirty(0, 0, 400, 300);
+    CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+    present_drain();
+    if (i == 3) r0 = test_next_room_reallocs;
+    int k = 0;
+    while (k < nseen && seen[k] != last_inst) k++;
+    if (k == nseen && nseen < 64) seen[nseen++] = last_inst;
+  }
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  CHECK(test_next_room_reallocs == r0);
+  CHECK(nseen >= 2 && nseen <= 3);
+
+  // 3. the same frame again: nothing handed over, the last frame and next_inst as they were
+  atomic_store(&rw->missed, 0);
+  __weak MBInstBuf *held = rw->last_buf;
+  const float *was_next = next_inst;
+  int drawn = present_drawn;
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 0);
+  present_drain();
+  CHECK(present_drawn == drawn && rw->last_buf == held && next_inst == was_next);
+  // (and one that differs after it: shown, a buffer of its own)
+  plain_frame(&s, 300);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  present_drain();
+  CHECK(present_drawn == drawn + 1 && rw->last_buf != held && held == nil);
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+  // 4. a settle step's frame: the last frame's buffer held as it is, never written
+  size_t bytes = (size_t)last_count * MB_INST * sizeof(float);
+  float *copy = malloc(bytes);
+  memcpy(copy, last_inst, bytes);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_signal(entered);
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  dispatch_semaphore_wait(entered, DISPATCH_TIME_FOREVER);
+  atomic_store(&rw->ad_settling, 1);
+  os_unfair_lock_lock(&present_mu);
+  MBDirty was_sd = rw->ad_settle_dirty;
+  rw->ad_settle_dirty = (MBDirty){.told = 1, .whole = 1};
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(mb_render_adaptive_step(wid) == 1);
+  os_unfair_lock_lock(&present_mu);
+  MBFrame *st = rw->pending;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(st && st->is_settle && st->buf == rw->last_buf && st->inst == last_inst);
+  st = nil;
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  atomic_store(&rw->ad_settling, 0);
+  os_unfair_lock_lock(&present_mu);
+  rw->ad_settle_dirty = was_sd;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(memcmp(copy, last_inst, bytes) == 0);
+  free(copy);
+
+  // 5. memory out with no buffer to hand: nothing drawn, the last frame as it was; then drawn again
+  free(next_inst);
+  next_inst = NULL;
+  next_cap = 0;
+  pool_drop();
+  __weak MBInstBuf *before_oom = rw->last_buf;
+  const float *before_inst = last_inst;
+  int32_t before_count = last_count;
+  test_fail_next_room = 1;
+  plain_frame(&s, 120);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 0);
+  CHECK(rw->last_buf == before_oom && last_inst == before_inst && last_count == before_count && next_inst == NULL);
+  test_fail_next_room = 0;
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  CHECK(rw->last_buf != before_oom && before_oom == nil);
+  CHECK(memcmp(last_inst, s.d, (size_t)s.n * MB_INST * sizeof(float)) == 0);
+
+  // 6. nothing holds the last frame once drawn: let go of, its buffer back to the pool; trimmed, all given back
+  __weak MBInstBuf *last = rw->last_buf;
+  const float *last_ptr = last_inst;
+  last_set(rw, nil);
+  CHECK(last == nil && last_inst == NULL && rw->cap == 0);
+  in_pool = 0;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) in_pool |= pool_bufs[i] == last_ptr;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(in_pool);
+  plain_frame(&s, 150);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  mb_render_trim();
+  CHECK(last_inst == NULL && rw->last_buf == nil && next_inst == NULL && next_cap == 0);
+  CHECK(shared_trimmed());
+  // (trimmed again: nothing more to give back)
+  mb_render_trim();
+  CHECK(shared_trimmed());
+  mb_render_set_size(400, 300, 2);
+  plain_frame(&s, 160);
+  mb_host_render_dirty(0, 0, 400, 300);
+  CHECK(mb_render_present_receipt(s.d, s.n, 1, 1, 1, 0) == 1);
+  present_drain();
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
+  CHECK(last_inst != NULL && memcmp(last_inst, s.d, (size_t)s.n * MB_INST * sizeof(float)) == 0);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: inst_buf_zero_copy ok (%d buffers going round)\n", nseen);
 }
 
 int main(void) {
@@ -2784,6 +3042,8 @@ int main(void) {
     test_next_room_geometric();
     test_scan_holes_and_frost(layer);
     test_single_cb_partial_and_rp_reuse(layer);
+    test_fused_scan();
+    test_inst_buf_zero_copy(layer);
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);

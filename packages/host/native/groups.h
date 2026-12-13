@@ -58,7 +58,32 @@ typedef struct {
   // (so when [min_x+dx..max_y+dy] lies completely inside the header's clip, the group skips per-instance cull checks)
   int32_t all_unclipped;
   double min_x, min_y, max_x, max_y;
+  // the MB_SCAN_* flags of its own instances, headers of others left out (a group a header in it says may be set again
+  // after this one: its flags are found as it is drawn out, never kept here)
+  uint32_t scan_flags;
 } mb_group;
+
+// What a renderer asks of a frame's instances once they are drawn out (apple_render.m's present): glass (20 below 0),
+// a picture, stream or layer's texture (20 above 0), adaptive glass (kind 6 that adapts and is not clear), a word's
+// veil (kind 2 or 7, 23 below 0, 6 not 0) and a native view's hole (kind 9). None of the numbers they read is one a
+// group's move or cut changes (mb_group_inst_moved), so an instance's flags are its kept instance's.
+#define MB_SCAN_GLASS (1u << 0)
+#define MB_SCAN_POS_TEX (1u << 1)
+#define MB_SCAN_AD (1u << 2)
+#define MB_SCAN_VEIL (1u << 3)
+#define MB_SCAN_HOLE (1u << 4)
+
+static inline uint32_t mb_inst_scan_flags(const float *b) {
+  int kind = (int)(b[5] + 0.5f);
+  float t = b[20];
+  uint32_t s = 0;
+  if (t < 0.0f) s |= MB_SCAN_GLASS;
+  else if (t > 0.0f) s |= MB_SCAN_POS_TEX;
+  if (kind == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) s |= MB_SCAN_AD;
+  if ((kind == 2 || kind == 7) && b[23] < 0.0f && b[6] != 0.0f) s |= MB_SCAN_VEIL;
+  if (kind == 9) s |= MB_SCAN_HOLE;
+  return s;
+}
 
 static mb_group *mb_groups;
 static size_t mb_groups_cap;
@@ -194,7 +219,7 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
   if (id <= 0 || n < 0) return;
   mb_group g = {id, n, (float *)malloc(sizeof(float) * MB_GROUP_INST * (size_t)(n > 0 ? n : 1)),
                 (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > 0 ? n : 1)), 0, 1, 0, -1e30, -1e30, -1e30, -1e30, 1,
-                0.0, 0.0, 0.0, 0.0};
+                0.0, 0.0, 0.0, 0.0, 0u};
   mb_groups_room();
   // (no room for it: not kept; one place is always left free, where a look ends)
   if (!g.inst || !g.moves || mb_groups_taken + 1 >= mb_groups_cap) {
@@ -208,6 +233,7 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
     const float *e = inst + (size_t)i * MB_GROUP_INST;
     int32_t m = (int32_t)moves[i];
     g.moves[i] = m;
+    if (e[5] != MB_GROUP_HEAD) g.scan_flags |= mb_inst_scan_flags(e);
     if (e[5] == MB_GROUP_HEAD) {
       g.heads = 1;
       g.all_cullable = 0;
@@ -388,8 +414,11 @@ static int32_t mb_group_inst_emit(float *o, const float *e, int32_t m, float dx,
 // room after it): each of its instances moved and cut as the header says, with cullable off-clip instances compacted
 // out where `cull` (else each in its place, what it says past what it holds zeros). Writes the logical slots consumed
 // from `room` into `*in_used` and returns the instances written.
+//
+// Where `sf`, the MB_SCAN_* flags of each instance written are added to it (the zeros written for what is not kept add
+// none); NULL, nothing more done.
 static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *lens_rem, int32_t *in_used, int depth,
-                            int cull) {
+                            int cull, uint32_t *sf) {
   int32_t first = (int32_t)h[13], n = (int32_t)h[14];
   float dx = h[0], dy = h[1], seg_by = h[15];
   // (its clip, 16-19, where it says one: each of its instances cut to it as well, ui/view_ride.pion's inst_cut_to)
@@ -399,6 +428,8 @@ static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *len
   if (n > room) n = room;
   // (headers no deeper than MB_GROUP_DEPTH: a group that comes round to itself ends there)
   mb_group *g = depth < MB_GROUP_DEPTH ? mb_group_find((int32_t)h[12]) : NULL;
+  // (flags asked only where its own instances have any: else none of them adds any, whichever are written)
+  uint32_t *own_sf = sf && g && g->scan_flags ? sf : NULL;
   if (g && g->heads) {
     int32_t logical_w = 0, out_w = 0;
     for (int32_t i = 0; i < g->n && logical_w < n; i++) {
@@ -425,12 +456,16 @@ static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *len
           }
         }
         int32_t sub_in = 0;
-        out_w += mb_group_out(d + (size_t)out_w * MB_GROUP_INST, n - logical_w, hv, lens_rem, &sub_in, depth + 1, cull);
+        // (its flags found as it is drawn out: it may have been set again since this group was)
+        out_w += mb_group_out(d + (size_t)out_w * MB_GROUP_INST, n - logical_w, hv, lens_rem, &sub_in, depth + 1, cull,
+                              sf);
         logical_w += sub_in;
         continue;
       }
-      out_w += mb_group_inst_emit(d + (size_t)out_w * MB_GROUP_INST, e, g->moves[i], dx, dy, seg_by, cut, h0, h1, h2,
-                                  h3, lens_rem, cull);
+      int32_t wrote = mb_group_inst_emit(d + (size_t)out_w * MB_GROUP_INST, e, g->moves[i], dx, dy, seg_by, cut, h0,
+                                         h1, h2, h3, lens_rem, cull);
+      if (own_sf && wrote) *own_sf |= mb_inst_scan_flags(e);
+      out_w += wrote;
       logical_w++;
     }
     // (what it said it drew past what it holds: empty zero rects, culled only where no lens counts them as children)
@@ -477,21 +512,34 @@ static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *len
         memcpy(o, g->inst + (size_t)(first + i) * MB_GROUP_INST, sizeof(float) * MB_GROUP_INST);
         mb_group_inst_moved(o, g->moves[first + i], dx, dy, seg_by, cut, h0, h1, h2, h3);
       }
+      // (all of it written: its flags as kept; a part of it, each of that part's)
+      if (own_sf) {
+        if (first == 0 && n == g->n) {
+          *own_sf |= g->scan_flags;
+        } else {
+          for (int32_t i = 0; i < n; i++) *own_sf |= mb_inst_scan_flags(g->inst + (size_t)(first + i) * MB_GROUP_INST);
+        }
+      }
       *in_used = n;
       return n;
     }
   }
   int32_t out_w = 0;
-  for (int32_t i = 0; i < n; i++)
-    out_w += mb_group_inst_emit(d + (size_t)out_w * MB_GROUP_INST, g->inst + (size_t)(first + i) * MB_GROUP_INST,
-                                g->moves[first + i], dx, dy, seg_by, cut, h0, h1, h2, h3, lens_rem, cull);
+  for (int32_t i = 0; i < n; i++) {
+    const float *e = g->inst + (size_t)(first + i) * MB_GROUP_INST;
+    int32_t wrote = mb_group_inst_emit(d + (size_t)out_w * MB_GROUP_INST, e, g->moves[first + i], dx, dy, seg_by, cut,
+                                       h0, h1, h2, h3, lens_rem, cull);
+    if (own_sf && wrote) *own_sf |= mb_inst_scan_flags(e);
+    out_w += wrote;
+  }
   *in_used = n;
   return out_w;
 }
 
 // The frame `buf` (`count` float32 instances) into `f` as floats (at most count * MB_GROUP_INST of them), each header
 // drawn out in place; where `cull`, cullable off-clip instances compacted out. The instances written (always <= count).
-static int32_t mb_groups_floats_as(float *f, const float *buf, int32_t count, int cull) {
+// Where `sf`, the MB_SCAN_* flags of the instances written added to it (mb_group_out).
+static inline int32_t mb_groups_floats_as(float *f, const float *buf, int32_t count, int cull, uint32_t *sf) {
   int32_t k = 0, out = 0, lens_rem = 0;
   while (k < count) {
     const float *h = buf + (size_t)k * MB_GROUP_INST;
@@ -503,6 +551,7 @@ static int32_t mb_groups_floats_as(float *f, const float *buf, int32_t count, in
       }
       float *o = f + (size_t)out * MB_GROUP_INST;
       memcpy(o, h, sizeof(float) * MB_GROUP_INST);
+      if (sf) *sf |= mb_inst_scan_flags(h);
       out++;
       if (lens_rem > 0) {
         lens_rem--;
@@ -514,7 +563,7 @@ static int32_t mb_groups_floats_as(float *f, const float *buf, int32_t count, in
       continue;
     }
     int32_t used = 0;
-    out += mb_group_out(f + (size_t)out * MB_GROUP_INST, count - k, h, &lens_rem, &used, 0, cull);
+    out += mb_group_out(f + (size_t)out * MB_GROUP_INST, count - k, h, &lens_rem, &used, 0, cull, sf);
     k += used;
   }
   return out;
@@ -522,12 +571,23 @@ static int32_t mb_groups_floats_as(float *f, const float *buf, int32_t count, in
 
 // The frame as the renderers draw it: off-clip geometry compacted out, the count returned the one every pass after it
 // (drawing, comparing with the last frame, drawing it again) takes.
-static int32_t mb_groups_floats(float *f, const float *buf, int32_t count) { return mb_groups_floats_as(f, buf, count, 1); }
+static int32_t mb_groups_floats(float *f, const float *buf, int32_t count) {
+  return mb_groups_floats_as(f, buf, count, 1, NULL);
+}
+
+// mb_groups_floats_as (`cull` as it says) with the MB_SCAN_* flags of the instances written in `*out_flags`: what a
+// renderer asks of a frame found as it is drawn out, not in a pass over it after.
+static inline int32_t mb_groups_floats_scan(float *f, const float *buf, int32_t count, int cull, uint32_t *out_flags) {
+  uint32_t sf = 0;
+  int32_t n = mb_groups_floats_as(f, buf, count, cull, &sf);
+  if (out_flags) *out_flags = sf;
+  return n;
+}
 
 // The frame with every instance in its place (`count` of them: what is said past a group's end zeros), as the app's own
 // damage::Groups draws it out (packages/damage/parity: the two the same to the bit).
 static inline int32_t mb_groups_floats_all(float *f, const float *buf, int32_t count) {
-  return mb_groups_floats_as(f, buf, count, 0);
+  return mb_groups_floats_as(f, buf, count, 0, NULL);
 }
 
 #endif
