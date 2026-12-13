@@ -1,0 +1,1398 @@
+// text_shimmer: a band of light swept across a node's words, each glyph drawn by the band where it is now (its left and
+// right colours in the instances: the renderers' per-glyph gradient), left to right from the left, right to left from
+// the right (view::View::dir, followed); off, or with motion reduced, nothing read of the clock and the words as ever.
+
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+fn tsh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("text_shimmer_test: " + msg)
+  }
+}
+
+let tsh_base : Int64 = 0x000000FFL
+
+let tsh_light : Int64 = 0xFFFFFFFFL
+
+///|
+/// The glyphs drawn last frame: where each starts, whether it is drawn with a gradient, and how bright it is at its
+/// left and right (0 … 1, the red of each end).
+fn tsh_glyphs() -> Array[(Double, Bool, Double, Double)] {
+  let c = g()
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 1.0f || c.inst[b + 5] == 7.0f {
+      let grad = c.inst[b + 4] == 1.0f
+      let l = c.inst[b + 8].to_double()
+      let r = if grad { c.inst[b + 36].to_double() } else { l }
+      out.push((c.inst[b].to_double(), grad, l, r))
+    }
+  }
+  out
+}
+
+///|
+/// Where the brightest glyph drawn last frame is (its left), and how many glyphs a gradient draws.
+fn tsh_peak() -> (Double, Int) {
+  let gs = tsh_glyphs()
+  let mut best = -1.0
+  let mut at = -1.0
+  let mut grads = 0
+  for gl in gs {
+    if gl.1 {
+      grads += 1
+    }
+    let lit = dmax(gl.2, gl.3)
+    if lit > best {
+      best = lit
+      at = gl.0
+    }
+  }
+  (at, grads)
+}
+
+///|
+/// A tree with words shimmering (a band 60 wide, every 1000 ms, across them as wide as they are laid out), under a root
+/// saying `d`; `active` and `base` followed.
+fn tsh_tree(d : signals::Signal[Option[view::Direction]], active : signals::Signal[Bool], base : signals::Signal[Int64]) -> (Tester, signals::Ref[Option[view::View]]) {
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    root.box(fn(w : view::View) {
+      w.words("MMMMMMMMMMMMMMMMMMMM", look=view::words_plain, one_line=true)
+      text_shimmer(w, fn() { base.get() }, tsh_light, active=fn() { active.get() }, period=1000.0, band_width=60.0)
+      |> ignore
+      node.v = Some(w)
+    })
+    |> ignore
+  }, w=400.0, h=200.0)
+  (t, node)
+}
+
+test "text_shimmer: a band of light runs across the words from their left, each glyph lit by its ends" {
+  let (t, _) = tsh_tree(signals::signal(Some(view::Direction::Ltr)), signals::signal(true), signals::signal(tsh_base))
+  t.frame(ms=300.0)
+  let (a, grads) = tsh_peak()
+  tsh_check(grads > 0, "glyphs drawn with a gradient: \{grads}")
+  t.frame(ms=200.0)
+  let (b, _) = tsh_peak()
+  tsh_check(b > a, "left to right: the band moved right, \{a} to \{b}")
+  // (one glyph lit only at one end: its left and right colours differ)
+  tsh_check(collections::arr_iter(tsh_glyphs()).any(fn(gl : (Double, Bool, Double, Double)) { gl.1 && gl.2 != gl.3 }), "a glyph half in the band: its ends differ")
+  tsh_check(collections::opt_unwrap(view_tree()).cycle_read(), "the clock read while it runs")
+  t.dispose()
+}
+
+test "text_shimmer: right to left the band runs from their right, and turns as the direction is said otherwise" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  let (t, _) = tsh_tree(d, signals::signal(true), signals::signal(tsh_base))
+  t.frame(ms=300.0)
+  let (a, _) = tsh_peak()
+  t.frame(ms=200.0)
+  let (b, _) = tsh_peak()
+  tsh_check(b < a, "right to left: the band moved left, \{a} to \{b}")
+  d.set(Some(view::Direction::Ltr))
+  t.frame(ms=16.0)
+  let (c, _) = tsh_peak()
+  t.frame(ms=200.0)
+  let (e, _) = tsh_peak()
+  tsh_check(e > c, "said left to right: the band moves right at once, \{c} to \{e}")
+  t.dispose()
+}
+
+test "text_shimmer: off, the words are drawn as ever and nothing reads the clock; on again, it runs again" {
+  let active = signals::signal(true)
+  let (t, node) = tsh_tree(signals::signal(Some(view::Direction::Ltr)), active, signals::signal(tsh_base))
+  t.frame(ms=300.0)
+  let tree = collections::opt_unwrap(view_tree())
+  let v = collections::opt_unwrap(node.v)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_), "on: each glyph drawn by the band")
+  active.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tsh_check(tree.glyphs_of(v.id()) is None, "off: nothing said of its glyphs")
+  tsh_check(!tree.cycle_read(), "off: the clock not read")
+  tsh_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "off: no frame asked for")
+  let (_, grads) = tsh_peak()
+  tsh_check(grads == 0, "off: no gradient drawn: \{grads}")
+  active.set(true)
+  let mut lit = 0
+  for _ in 0..<10 {
+    t.frame(ms=100.0)
+    lit = lit + tsh_peak().1
+  }
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && lit > 0 && tree.cycle_read(), "on again: runs again")
+  t.dispose()
+}
+
+test "text_shimmer: with motion reduced it stands still, reading no clock and asking no frame" {
+  let (t, node) = tsh_tree(signals::signal(Some(view::Direction::Ltr)), signals::signal(true), signals::signal(tsh_base))
+  t.frame(ms=300.0)
+  let tree = collections::opt_unwrap(view_tree())
+  let v = collections::opt_unwrap(node.v)
+  set_reduced_motion(Some(true))
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tsh_check(tree.glyphs_of(v.id()) is None && !tree.cycle_read(), "reduced (the app's choice): still, no clock")
+  tsh_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "reduced: no frame asked for")
+  set_reduced_motion(None)
+  t.frame(ms=300.0)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_), "not reduced: runs again")
+  t.set_reduce_motion(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tsh_check(tree.glyphs_of(v.id()) is None && !tree.cycle_read(), "reduced (the system's): still, no clock")
+  t.set_reduce_motion(false)
+  t.dispose()
+}
+
+test "text_shimmer: its colours follow what they are said by" {
+  let base = signals::signal(tsh_base)
+  let (t, _) = tsh_tree(signals::signal(Some(view::Direction::Ltr)), signals::signal(true), base)
+  t.frame(ms=300.0)
+  // (the glyphs the band is past: its base colour, black)
+  let dark = collections::arr_iter(tsh_glyphs()).any(fn(gl : (Double, Bool, Double, Double)) { !gl.1 && gl.2 == 0.0 })
+  tsh_check(dark, "unlit glyphs in the base colour")
+  base.set(0x808080FFL)
+  t.frame(ms=16.0)
+  let grey = collections::arr_iter(tsh_glyphs()).any(fn(gl : (Double, Bool, Double, Double)) { !gl.1 && gl.2 > 0.49 && gl.2 < 0.51 })
+  tsh_check(grey, "unlit glyphs in the new base colour")
+  t.dispose()
+}
+
+test "text_shimmer: the band's light, a cosine bell, and colours mixed by channel" {
+  tsh_check(shimmer_weight(0.0, 10.0) == 1.0 && shimmer_weight(10.0, 10.0) == 0.0 && shimmer_weight(-12.0, 10.0) == 0.0, "bell ends")
+  tsh_check((shimmer_weight(5.0, 10.0) - 0.5).abs() < 1.0e-9, "half way: half")
+  tsh_check(shimmer_mix(0x000000FFL, 0xFFFFFFFFL, 0.5) == 0x808080FFL, "mixed by channel")
+  let s = ShimmerAt::{ horizontal: false, phase: 110.0 / 220.0, rtl: false, half: 10.0, span: 200.0, across_box: false, box_w: 0.0, cs: 1.0, sn: 0.0, tall: 0.0, linear: false, base: tsh_base, highlight: tsh_light, mid: None }
+  let far = shimmer_glyph(s, view::GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 10.0, top: 0.0, foot: 10.0, line: 0, cx: 20.0, w: 10.0, line_w: 200.0, line_x: 0.0 })
+  tsh_check(far.color == Some(tsh_base) && far.color_right is None, "outside the band: its base colour, no gradient")
+  let edge = shimmer_glyph(s, view::GlyphAt::{ index: 0, x: 0.0, y: 0.0, h: 10.0, top: 0.0, foot: 10.0, line: 0, cx: 90.0, w: 10.0, line_w: 200.0, line_x: 0.0 })
+  tsh_check(edge.color == Some(tsh_base) && edge.color_right == Some(0x808080FFL), "at its edge: dark to half lit")
+}
+
+///|
+/// A tree with words shimmering as `tsh_tree`'s, said `reverse`, `once`, `angle` and `span`, wrapped in `width` where > 0.
+fn tsh_tree_with(d : Option[view::Direction], active : signals::Signal[Bool], reverse~ : Bool = false, once~ : Bool = false, angle~ : Double = 0.0, span~ : Double = 0.0, width~ : Double = 0.0, words~ : String = "MMMMMMMMMMMMMMMMMMMM") -> (Tester, view::View) {
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(d) |> ignore
+    root.box(fn(w : view::View) {
+      if width > 0.0 {
+        w.width(Some(width)).words(words, look=view::words_plain) |> ignore
+      } else {
+        w.words(words, look=view::words_plain, one_line=true) |> ignore
+      }
+      text_shimmer(w, tsh_base, tsh_light, active=fn() { active.get() }, period=1000.0, band_width=60.0, reverse~, once~, angle~, span~)
+      |> ignore
+      node.v = Some(w)
+    })
+    |> ignore
+  }, w=400.0, h=200.0)
+  (t, collections::opt_unwrap(node.v))
+}
+
+///|
+/// The left of the brightest glyph drawn last frame on each line, top first (its top as the line's): -1 where none lit.
+fn tsh_line_peaks() -> Array[(Double, Double)] {
+  let c = g()
+  let tops : Array[Double] = []
+  let best : Array[Double] = []
+  let at : Array[Double] = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 1.0f || c.inst[b + 5] == 7.0f {
+      let y = c.inst[b + 1].to_double()
+      let grad = c.inst[b + 4] == 1.0f
+      let lit = dmax(c.inst[b + 8].to_double(), if grad { c.inst[b + 36].to_double() } else { 0.0 })
+      let mut i = -1
+      for j in 0..<tops.length() {
+        if (tops[j] - y).abs() < 4.0 {
+          i = j
+        }
+      }
+      if i < 0 {
+        tops.push(y)
+        best.push(-1.0)
+        at.push(-1.0)
+        i = tops.length() - 1
+      }
+      if lit > best[i] && lit > 0.0 {
+        best[i] = lit
+        at[i] = c.inst[b].to_double()
+      }
+    }
+  }
+  collections::arr_makei(tops.length(), fn(i) { (tops[i], at[i]) })
+}
+
+test "text_shimmer: reverse turns the band's way, with the direction or against it" {
+  let cases : Array[(view::Direction, Bool, Bool)] = [(view::Direction::Ltr, true, false), (view::Direction::Rtl, true, true), (view::Direction::Ltr, false, true)]
+  for case in cases {
+    let (d, reverse, right) = case
+    let (t, _) = tsh_tree_with(Some(d), signals::signal(true), reverse~)
+    t.frame(ms=300.0)
+    let (a, _) = tsh_peak()
+    t.frame(ms=200.0)
+    let (b, _) = tsh_peak()
+    tsh_check(if right { b > a } else { b < a }, "\{d.to_string()} reverse \{reverse}: \{a} to \{b}")
+    t.dispose()
+  }
+}
+
+test "text_shimmer: once sweeps one time as it comes on, then stops reading the clock, and again as it comes on again" {
+  let active = signals::signal(true)
+  let (t, v) = tsh_tree_with(Some(view::Direction::Ltr), active, once=true)
+  let tree = collections::opt_unwrap(view_tree())
+  t.frame(ms=200.0)
+  let (a, grads) = tsh_peak()
+  t.frame(ms=200.0)
+  let (b, _) = tsh_peak()
+  tsh_check(grads > 0 && b > a, "sweeping: \{a} to \{b}")
+  for _ in 0..<8 {
+    t.frame(ms=100.0)
+  }
+  t.frame(ms=16.0)
+  tsh_check(tree.glyphs_of(v.id()) is None, "swept once: its look let go")
+  tsh_check(!tree.cycle_read() && t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "swept once: the clock not read, no frame asked for")
+  tsh_check(tsh_peak().1 == 0, "swept once: no gradient")
+  active.set(false)
+  t.frame(ms=16.0)
+  active.set(true)
+  t.frame(ms=200.0)
+  let (c, grads) = tsh_peak()
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && grads > 0, "on again: sweeping again from its left: \{c}")
+  for _ in 0..<12 {
+    t.frame(ms=100.0)
+  }
+  tsh_check(tree.glyphs_of(v.id()) is None && t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "and stopped again")
+  t.dispose()
+}
+
+test "text_shimmer: an angle tilts the band, lines lit at different places; none, as before" {
+  let words = "MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM"
+  let lit_apart = fn(angle : Double) {
+    let (t, _) = tsh_tree_with(Some(view::Direction::Ltr), signals::signal(true), angle~, span=120.0, width=120.0, words~)
+    t.frame(ms=450.0)
+    let peaks = tsh_line_peaks()
+    t.dispose()
+    tsh_check(peaks.length() >= 3, "on several lines: \{peaks.length()}")
+    (peaks[0].1, peaks[peaks.length() - 1].1)
+  }
+  let (a0, z0) = lit_apart(0.0)
+  tsh_check(a0 >= 0.0 && a0 == z0, "no angle: lit at the same place on each line: \{a0} \{z0}")
+  let (a20, z20) = lit_apart(20.0)
+  tsh_check(a20 >= 0.0 && z20 >= 0.0 && a20 != z20, "20°: lit at different places: \{a20} \{z20}")
+  let (a45, z45) = lit_apart(45.0)
+  tsh_check(a45 >= 0.0 && z45 >= 0.0 && (a45 - z45).abs() > (a20 - z20).abs(), "45°: further apart than 20°: \{a45} \{z45}")
+  // (no angle: each glyph as without it)
+  let s = ShimmerAt::{ horizontal: false, phase: 0.5, rtl: false, half: 10.0, span: 200.0, across_box: false, box_w: 0.0, cs: 1.0, sn: 0.0, tall: 0.0, linear: false, base: tsh_base, highlight: tsh_light, mid: None }
+  let at = view::GlyphAt::{ index: 0, x: 0.0, y: 30.0, h: 10.0, top: 0.0, foot: 50.0, line: 1, cx: 95.0, w: 10.0, line_w: 200.0, line_x: 0.0 }
+  let flat = ShimmerAt::{ ..s, tall: 50.0 }
+  tsh_check(shimmer_glyph(s, at) == shimmer_glyph(flat, at), "no angle: its height changes nothing")
+}
+
+///|
+/// The look a glyph gets in a ShimmerAt `s` at `cx` (`w` 10) on a line `line_w` wide moved `line_x` across, its line's
+/// top `y` (10 tall).
+fn tsh_at(s : ShimmerAt, cx : Double, line_x : Double, y~ : Double = 0.0) -> view::GlyphLook {
+  shimmer_glyph(s, view::GlyphAt::{ index: 0, x: 0.0, y, h: 10.0, top: 0.0, foot: 100.0, line: 0, cx, w: 10.0, line_w: 60.0, line_x })
+}
+
+test "text_shimmer: a line in the middle or at the end tells its glyphs how far it is moved" {
+  let seen : signals::Ref[Array[Double]] = signals::ref_new([])
+  let make = fn(width : Double, center : Bool, d : view::Direction) {
+    seen.v = []
+    let t = Tester::tree(fn(root : view::View) {
+      root.dir(Some(d)) |> ignore
+      root.box(fn(w : view::View) {
+        w.width(Some(width)).words("Hi there", look=view::words_plain, one_line=true)
+        if center {
+          w.words_centered(true) |> ignore
+        }
+        w.glyphs_by(0, fn(_, at) {
+          if at.w > 0.0 {
+            seen.v.push(at.line_x)
+          }
+          view::GlyphLook::still()
+        })
+        |> ignore
+      })
+      |> ignore
+    }, w=400.0, h=100.0)
+    t.dispose()
+    seen.v.copy()
+  }
+  let mid = make(244.0, true, view::Direction::Ltr)
+  tsh_check(mid.length() > 0 && mid[0] > 0.0 && mid[0] < 122.0, "centred in 244: moved in by half what it leaves: \{mid[0]}")
+  let mid_rtl = make(244.0, true, view::Direction::Rtl)
+  tsh_check(mid_rtl.length() > 0 && mid_rtl[0] == mid[0], "centred right to left: the same: \{mid_rtl[0]}")
+  let end = make(286.0, false, view::Direction::Rtl)
+  tsh_check(end.length() > 0 && end[0] > mid[0], "right to left at the end of 286: moved by all it leaves: \{end[0]}")
+  let start = make(286.0, false, view::Direction::Ltr)
+  tsh_check(start.length() > 0 && start[0] == 0.0, "at its start: not moved")
+}
+
+test "text_shimmer: across its box, each glyph is lit where it stands in the box, not along its line" {
+  // (a band 20 wide, its middle at 150 of a box 244 wide: phase (150 + 10) / 264)
+  let s = ShimmerAt::{ horizontal: false,
+    phase: 160.0 / 264.0,
+    rtl: false,
+    half: 10.0,
+    span: 0.0,
+    across_box: true,
+    box_w: 244.0,
+    cs: 1.0,
+    sn: 0.0,
+    tall: 0.0,
+    linear: false,
+    base: tsh_base,
+    highlight: tsh_light,
+    mid: None,
+  }
+  tsh_check(tsh_at(s, 50.0, 100.0).color == Some(0x808080FFL), "at 150 in the box: its ends 5 either side of the band's middle")
+  tsh_check(tsh_at(s, 50.0, 0.0).color == Some(tsh_base), "its line at the start: 50 in, unlit")
+  // (right to left, the same moment mirrored: its middle at 244 - 150)
+  let r = ShimmerAt::{ ..s, rtl: true }
+  tsh_check(tsh_at(r, 94.0, 0.0).color == Some(0x808080FFL), "right to left: its middle at 94")
+  // (the box wider: the same phase further on)
+  let wide = ShimmerAt::{ ..s, box_w: 400.0 }
+  tsh_check(tsh_at(wide, 50.0, 100.0).color != Some(0x808080FFL), "a wider box: the band elsewhere at that moment")
+}
+
+test "text_shimmer: a leaning band is measured square to it, as a CSS gradient at 90° and its angle" {
+  let a = 20.0 * 3.141592653589793 / 180.0
+  let (cs, sn) = (dmath::cos(a), dmath::sin(a))
+  let s = ShimmerAt::{ horizontal: false,
+    phase: 0.5,
+    rtl: false,
+    half: 30.0,
+    span: 100.0,
+    across_box: false,
+    box_w: 0.0,
+    cs,
+    sn,
+    tall: 40.0,
+    linear: true,
+    base: tsh_base,
+    highlight: tsh_light,
+    mid: None,
+  }
+  // (the band's middle at the middle of its way: lo -20 sin, hi 100 cos + 20 sin)
+  let lean = 20.0 * sn
+  let center = -lean - 30.0 + 0.5 * (100.0 * cs + 2.0 * lean + 60.0)
+  let expect = fn(x : Double, y_mid : Double) { shimmer_linear(x * cs + (y_mid - 20.0) * sn - center, 30.0) }
+  for y in [0.0, 30.0] {
+    let g = tsh_at(s, 50.0, 0.0, y~)
+    let want_l = shimmer_mix(tsh_base, tsh_light, expect(45.0, y + 5.0))
+    let want_r = shimmer_mix(tsh_base, tsh_light, expect(55.0, y + 5.0))
+    tsh_check(g.color == Some(want_l) && (g.color_right == Some(want_r) || (want_l == want_r && g.color_right is None)), "square to the band at y \{y}")
+  }
+  // (lower down, further along it: a glyph lit less, or more, than the same glyph above, as the band leans)
+  tsh_check(tsh_at(s, 50.0, 0.0, y=0.0) != tsh_at(s, 50.0, 0.0, y=30.0), "leaning: lit otherwise lower down")
+}
+
+test "text_shimmer: linear light is half way at half the band's half width" {
+  tsh_check(shimmer_linear(5.0, 10.0) == 0.5 && shimmer_linear(-5.0, 10.0) == 0.5, "half")
+  tsh_check(shimmer_linear(0.0, 10.0) == 1.0 && shimmer_linear(10.0, 10.0) == 0.0 && shimmer_linear(12.0, 10.0) == 0.0, "ends")
+  let s = ShimmerAt::{ horizontal: false,
+    phase: 0.5,
+    rtl: false,
+    half: 10.0,
+    span: 80.0,
+    across_box: false,
+    box_w: 0.0,
+    cs: 1.0,
+    sn: 0.0,
+    tall: 0.0,
+    linear: true,
+    base: tsh_base,
+    highlight: tsh_light,
+    mid: None,
+  }
+  // (its middle at 40: a glyph whose left edge is 5 from it, 0.5 there)
+  tsh_check(tsh_at(s, 50.0, 0.0).color == Some(0x808080FFL), "half lit at 5 from the middle")
+}
+
+test "text_shimmer: across its box and linear, the band runs and stops with motion reduced as ever" {
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Ltr))
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    root.box(fn(w : view::View) {
+      w.width(Some(244.0)).words("MMMMMMMMMM", look=view::words_plain, one_line=true).words_centered(true)
+      text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=60.0, across_box=true, linear=true) |> ignore
+      node.v = Some(w)
+    })
+    |> ignore
+  }, w=400.0, h=100.0)
+  let tree = collections::opt_unwrap(view_tree())
+  t.frame(ms=300.0)
+  let (a, _) = tsh_peak()
+  t.frame(ms=150.0)
+  let (b, _) = tsh_peak()
+  tsh_check(b > a, "left to right across the box: \{a} to \{b}")
+  d.set(Some(view::Direction::Rtl))
+  t.frame(ms=16.0)
+  let (c, _) = tsh_peak()
+  t.frame(ms=150.0)
+  let (e, _) = tsh_peak()
+  tsh_check(e < c, "right to left at once: \{c} to \{e}")
+  set_reduced_motion(Some(true))
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tsh_check(tree.glyphs_of(collections::opt_unwrap(node.v).id()) is None && !tree.cycle_read(), "reduced: still")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "text_shimmer: live reverse is relative to direction and preserves the one-shot clock" {
+  let rtl = signals::signal(false)
+  let reverse = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { if rtl.get() { Some(view::Direction::Rtl) } else { Some(view::Direction::Ltr) } })
+    root.box(fn(w : view::View) {
+      w.width(Some(240.0)).words("MMMMMMMMMMMMMMMMMMMM", look=view::words_plain, one_line=true).words_centered(true)
+      text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=60.0, reverse=reverse, once=true, across_box=true)
+    })
+  }, time=0.0, w=240.0, h=64.0)
+  t.frame(ms=250.0)
+  for pair in [(false, false), (false, true), (true, true), (true, false), (false, false)] {
+    rtl.set(pair.0)
+    reverse.set(pair.1)
+    t.frame(ms=16.0)
+    let (x, n) = tsh_peak()
+    tsh_check(n > 0 && (x > 120.0) == (pair.0 != pair.1), "live reverse relative to direction before halfway")
+  }
+  t.frame(ms=700.0)
+  reverse.set(true)
+  t.frame(ms=16.0)
+  rtl.set(true)
+  t.frame(ms=16.0)
+  let tree = collections::opt_unwrap(view_tree())
+  tsh_check(tsh_peak().1 == 0 && !tree.cycle_read(), "turning a finished sweep leaves it still")
+  tsh_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "no more frames requested")
+  t.dispose()
+}
+
+test "text_shimmer: optional middle stop uses premultiplied alpha on both intervals" {
+  let s = ShimmerAt::{ horizontal: false,
+    phase: 0.5,
+    rtl: false,
+    half: 40.0,
+    span: 0.0,
+    across_box: true,
+    box_w: 240.0,
+    cs: 1.0,
+    sn: 0.0,
+    tall: 0.0,
+    linear: true,
+    base: 0xFF000000L,
+    highlight: 0x0000FFFFL,
+    mid: Some(0x00FF0055L),
+  }
+  tsh_check(shimmer_color(s, 0.0) == s.base && shimmer_color(s, 1.0) == s.highlight, "exact endpoints")
+  tsh_check(shimmer_color(s, 0.5) == 0x00FF0055L, "exact middle stop")
+  tsh_check(shimmer_color(s, 0.25) == 0x00FF002BL, "transparent red adds no red")
+  tsh_check(shimmer_color(s, 0.75) == 0x0040BFAAL, "one part green to three parts blue")
+  let clear = ShimmerAt::{ ..s, mid: Some(0x00FF0000L) }
+  tsh_check(shimmer_color(clear, 0.25) == 0L, "two transparent colours")
+  tsh_check(shimmer_color(clear, 0.5) == 0x00FF0000L && shimmer_color(clear, 0.75) == 0x0000FF80L, "transparent midpoint")
+  let plain = ShimmerAt::{ ..s, mid: None }
+  tsh_check(shimmer_color(plain, 0.5) == 0x80008080L, "without a middle stop each channel is independent")
+}
+
+test "text_shimmer: leaning steeply, the band starts and ends wholly off the words, each way" {
+  for degrees in [-85.0, -60.0, -45.0, 45.0, 60.0, 85.0] {
+    let radians = degrees * 3.141592653589793 / 180.0
+    let (cs, sn) = (dmath::cos(radians), dmath::sin(radians))
+    for rtl in [false, true] {
+      for phase in [0.0, 1.0] {
+        let s = ShimmerAt::{ horizontal: false,
+          phase,
+          rtl,
+          half: 40.0,
+          span: 0.0,
+          across_box: true,
+          box_w: 240.0,
+          cs,
+          sn,
+          tall: 40.0,
+          linear: true,
+          base: tsh_base,
+          highlight: tsh_light,
+          mid: None,
+        }
+        // (every glyph of the box, its first and last included, at its top, middle and foot: no light, so a loop or the
+        // end of one sweep goes from no light to no light)
+        for cx in [3.0, 60.0, 120.0, 180.0, 237.0] {
+          for y in [0.0, 15.0, 30.0] {
+            let g = tsh_at(s, cx, 0.0, y~)
+            tsh_check(g.color == Some(tsh_base) && g.color_right is None, "\{degrees}° rtl=\{rtl} phase=\{phase} lit at \{cx},\{y}")
+          }
+        }
+      }
+    }
+  }
+}
+
+test "text_shimmer: horizontal moves the band straight across, only its middle taken square to it" {
+  for degrees in [-85.0, -45.0, 45.0, 85.0] {
+    let radians = degrees * 3.141592653589793 / 180.0
+    let (cs, sn) = (dmath::cos(radians), dmath::sin(radians))
+    for rtl in [false, true] {
+      let s = ShimmerAt::{ horizontal: true,
+        phase: if rtl { 0.9375 } else { 0.0625 },
+        rtl,
+        half: 40.0,
+        span: 0.0,
+        across_box: true,
+        box_w: 240.0,
+        cs,
+        sn,
+        tall: 40.0,
+        linear: true,
+        base: tsh_base,
+        highlight: tsh_light,
+        mid: None,
+      }
+      // (its middle 20 points left of the box: -40 + 0.0625 × (240 + 80); a glyph 5 points in, 25 points right of it)
+      for y in [0.0, 15.0, 30.0] {
+        let g = tsh_at(s, 5.0, 5.0, y~)
+        let weight = shimmer_linear(25.0 * cs + (y - 15.0) * sn, 40.0)
+        tsh_check(g.color == Some(shimmer_mix(tsh_base, tsh_light, weight)), "horizontal at \{degrees} degrees")
+      }
+      // (a span says how far it runs either way, before the box)
+      let spanned = ShimmerAt::{ ..s, across_box: false, span: 240.0 }
+      tsh_check(tsh_at(spanned, 5.0, 0.0, y=15.0).color == tsh_at(s, 5.0, 0.0, y=15.0).color, "a span of the box's width: the same")
+      // (not horizontal: the general sweep, from wholly before the words)
+      let general = ShimmerAt::{ ..s, horizontal: false }
+      tsh_check(tsh_at(general, 5.0, 0.0, y=15.0).color != tsh_at(s, 5.0, 0.0, y=15.0).color, "the general sweep is apart from it")
+    }
+  }
+  // (upright, horizontal and the general sweep are one and the same)
+  for phase in [0.0, 0.25, 0.5, 0.75, 1.0] {
+    for rtl in [false, true] {
+      let up = ShimmerAt::{ horizontal: true, phase, rtl, half: 40.0, span: 0.0, across_box: true, box_w: 240.0, cs: 1.0, sn: 0.0, tall: 0.0, linear: true, base: tsh_base, highlight: tsh_light, mid: None }
+      for cx in [3.0, 60.0, 120.0, 237.0] {
+        let (a, b) = (tsh_at(up, cx, 0.0), tsh_at(ShimmerAt::{ ..up, horizontal: false }, cx, 0.0))
+        tsh_check(a.color == b.color && a.color_right == b.color_right, "upright at \{phase} \{rtl} \{cx}")
+      }
+    }
+  }
+}
+
+test "text_shimmer: live middle colour tracks the phase and detaches when finished" {
+  let mid : signals::Signal[Option[Int64]] = signals::signal(None)
+  let reads = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(w : view::View) {
+      w.width(Some(240.0)).words("MMMMMMMMMMMMMMMM", look=view::words_plain, one_line=true)
+      text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=80.0, across_box=true, linear=true, once=true, mid=fn() {
+        reads.v += 1
+        mid.get()
+      })
+    })
+  }, time=0.0, w=240.0, h=64.0)
+  t.frame(ms=62.5)
+  let glyphs = tsh_glyphs()
+  tsh_check(glyphs.length() > 1 && (glyphs[0].2 - 0.5).abs() < 0.005, "halfway without a middle stop")
+  mid.set(Some(0x0000FFFFL))
+  t.frame(ms=1.0)
+  tsh_check(tsh_glyphs()[0].2 < 0.03, "the new middle stop has no red")
+  t.frame(ms=1000.0)
+  t.frame(ms=16.0)
+  let at_rest = reads.v
+  mid.set(Some(0xFF0000FFL))
+  t.frame(ms=16.0)
+  tsh_check(reads.v == at_rest && tsh_peak().1 == 0, "a finished sweep no longer reads the midpoint")
+  tsh_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "colour changes do not restart the clock")
+  t.dispose()
+}
+
+test "text_shimmer: transparent ends of a middle stop add none of their colour" {
+  let s = ShimmerAt::{ horizontal: false,
+    phase: 0.5,
+    rtl: false,
+    half: 40.0,
+    span: 0.0,
+    across_box: true,
+    box_w: 240.0,
+    cs: 1.0,
+    sn: 0.0,
+    tall: 0.0,
+    linear: true,
+    base: 0xFF000000L,
+    highlight: 0x0000FF00L,
+    mid: Some(0x00FF00FFL),
+  }
+  tsh_check(shimmer_color(s, 0.0) == 0xFF000000L && shimmer_color(s, 1.0) == 0x0000FF00L, "transparent ends kept exactly")
+  tsh_check(shimmer_color(s, 0.25) == 0x00FF0080L, "from a transparent base: the middle stop's colour alone, half as opaque")
+  tsh_check(shimmer_color(s, 0.75) == 0x00FF0080L, "towards a transparent highlight: the middle stop's colour alone, half as opaque")
+  tsh_check(shimmer_color(s, 0.5) == 0x00FF00FFL, "the middle stop itself")
+  // (with no middle stop, as before: each channel on its own, the transparent ends' colours mixed in)
+  let plain = ShimmerAt::{ ..s, mid: None }
+  tsh_check(shimmer_color(plain, 0.5) == shimmer_mix(0xFF000000L, 0x0000FF00L, 0.5) && shimmer_color(plain, 0.5) == 0x80008000L, "no middle stop: as before")
+}
+
+test "text_shimmer: direction and reverse turned in the same frame leave the band where it is, and turning at the end of a sweep starts no clock" {
+  let rtl = signals::signal(false)
+  let reverse = signals::signal(false)
+  let tree_of = fn(turn : Bool) {
+    Tester::tree(fn(root : view::View) {
+      root.dir(fn() { if turn && rtl.get() { Some(view::Direction::Rtl) } else { Some(view::Direction::Ltr) } })
+      root.box(fn(w : view::View) {
+        // (centred: its line where it is either way, so each glyph stands where it stood)
+        w.width(Some(240.0)).words("MMMMMMMM", look=view::words_plain, one_line=true).words_centered(true)
+        text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=60.0, reverse=fn() { turn && reverse.get() }, once=true, across_box=true)
+      })
+    }, time=0.0, w=240.0, h=64.0)
+  }
+  // (a tree turned both ways at once and one never turned, at the same moments: drawn the same)
+  let still = tree_of(false)
+  // (on from its first frame, 16 ms in; 384 ms later, over the first glyphs of the words)
+  still.frame(ms=16.0)
+  still.frame(ms=384.0)
+  let want = tsh_glyphs()
+  let lit_n = fn(gs : Array[(Double, Bool, Double, Double)]) {
+    let mut n = 0
+    for gl in gs {
+      if dmax(gl.2, gl.3) > 0.0 {
+        n += 1
+      }
+    }
+    n
+  }
+  let want_lit = lit_n(want)
+  still.dispose()
+  rtl.set(false)
+  reverse.set(false)
+  let t = tree_of(true)
+  t.frame(ms=16.0)
+  t.frame(ms=368.0)
+  signals::batch(fn() {
+    rtl.set(true)
+    reverse.set(true)
+  })
+  t.frame(ms=16.0)
+  let got = tsh_glyphs()
+  tsh_check(got.length() == want.length() && got.length() > 0, "as many glyphs: \{got.length()} \{want.length()}")
+  let mut same = false
+  for k in 0..<got.length() {
+    if k == 0 {
+      same = true
+    }
+    // (the same light on the glyph standing at the same place, in whatever order they are drawn)
+    let mut found = false
+    for w in want {
+      if (w.0 - got[k].0).abs() < 0.01 && (w.2 - got[k].2).abs() < 1.0e-6 && (w.3 - got[k].3).abs() < 1.0e-6 {
+        found = true
+      }
+    }
+    same = same && found
+  }
+  tsh_check(want_lit > 0 && lit_n(got) == want_lit, "lit while it sweeps: \{want_lit} \{lit_n(got)}")
+  tsh_check(same, "both turned in one frame: the band where it was")
+  // (to the frame the sweep ends in, then turned in that same frame: still, no clock read, no frame asked for)
+  t.frame(ms=616.0)
+  reverse.set(false)
+  t.frame(ms=0.0)
+  let tree = collections::opt_unwrap(view_tree())
+  tsh_check(tsh_peak().1 == 0 && !tree.cycle_read(), "turned as it ends: still")
+  tsh_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "turned as it ends: no frame asked for")
+  rtl.set(false)
+  t.frame(ms=16.0)
+  tsh_check(tsh_peak().1 == 0 && !tree.cycle_read() && t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "and turned again after: still")
+  t.dispose()
+}
+
+test "text_shimmer: an explicit span comes before across_box" {
+  let draw = fn(across : Bool, span : Double, horizontal : Bool) {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(w : view::View) {
+        w.width(Some(300.0)).words("MMMMMMMM", look=view::words_plain, one_line=true).words_centered(true)
+        text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=60.0, span~, across_box=across, linear=true, angle=30.0, horizontal=horizontal)
+      })
+    }, time=0.0, w=300.0, h=64.0)
+    t.frame(ms=400.0)
+    let gs = tsh_glyphs()
+    t.dispose()
+    gs
+  }
+  let spanned = draw(false, 200.0, false)
+  let both = draw(true, 200.0, false)
+  let boxed = draw(true, 0.0, false)
+  let same = fn(a : Array[(Double, Bool, Double, Double)], b : Array[(Double, Bool, Double, Double)]) {
+    let mut s = a.length() == b.length() && a.length() > 0
+    for k in 0..<a.length() {
+      s = s && a[k].2 == b[k].2 && a[k].3 == b[k].3
+    }
+    s
+  }
+  tsh_check(same(spanned, both), "a span with across_box: lit as by the span alone")
+  tsh_check(!same(boxed, both), "across_box with no span: lit across the box instead")
+  // (moved straight across, the same: a span first)
+  tsh_check(same(draw(false, 200.0, true), draw(true, 200.0, true)), "horizontal: a span with across_box as by the span alone")
+  tsh_check(!same(draw(true, 0.0, true), draw(true, 200.0, true)), "horizontal: across_box with no span across the box")
+}
+
+///|
+/// The glyphs drawn at 500 ms of a 200 by 24 box padded `pad` either side, eight M's in its middle (`rich`: as runs),
+/// swept across its box (a linear band 32 wide every 1000 ms), under `rtl` or not.
+fn tsh_padded(rich : Bool, rtl : Bool, pad : Double) -> Array[(Double, Bool, Double, Double)] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr })) |> ignore
+    root.box(fn(w : view::View) {
+      let look = view::WordsLook::of(16.0, line=24.0)
+      w.width(200.0).height(24.0).padding((pad, 0.0, pad, 0.0)).words_centered(true) |> ignore
+      if rich {
+        w.words_runs([text::plain("MMMM"), text::plain("MMMM")], look=look) |> ignore
+      } else {
+        w.words("MMMMMMMM", look=look, one_line=true) |> ignore
+      }
+      text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=32.0, linear=true, across_box=true) |> ignore
+    })
+    |> ignore
+  }, w=240.0, h=100.0, time=0.0)
+  t.frame(ms=500.0)
+  let gs = tsh_glyphs()
+  t.dispose()
+  gs
+}
+
+test "text_shimmer: across a padded box, each glyph is lit where it stands in the whole box, plain or in runs, either way" {
+  for rich in [false, true] {
+    for rtl in [false, true] {
+      let bare = tsh_padded(rich, rtl, 0.0)
+      let padded = tsh_padded(rich, rtl, 48.0)
+      tsh_check(bare.length() == 8 && padded.length() == 8, "rich=\{rich} rtl=\{rtl}: eight glyphs drawn")
+      let mut grads = 0
+      let mut peak = 0.0
+      for i in 0..<8 {
+        let (x, grad, l, r) = padded[i]
+        tsh_check(x == bare[i].0, "rich=\{rich} rtl=\{rtl}: glyph \{i} drawn where it was unpadded: \{x} vs \{bare[i].0}")
+        tsh_check(grad == bare[i].1 && l == bare[i].2 && r == bare[i].3, "rich=\{rich} rtl=\{rtl}: glyph \{i} lit as unpadded")
+        if grad {
+          grads += 1
+        }
+        peak = dmax(peak, dmax(l, r))
+      }
+      // (half way through, the band's middle at the middle of the box: on the middle of the words)
+      tsh_check(grads >= 2 && peak > 0.99, "rich=\{rich} rtl=\{rtl}: the band on the words: \{grads} gradients, peak \{peak}")
+    }
+  }
+}
+
+///|
+/// A box of eight M's shimmering once every 500 ms (`active` followed), then said otherwise by `after` at once.
+fn tsh_replaced(active : signals::Signal[Bool], once : Bool, after : (view::View) -> Unit) -> (Tester, view::View) {
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.width(200.0).height(32.0).words("MMMMMMMM", look=view::words_plain) |> ignore
+      text_shimmer(v, tsh_base, tsh_light, period=500.0, active=fn() { active.get() }, once~) |> ignore
+      after(v)
+      node.v = Some(v)
+    })
+    |> ignore
+  }, time=0.0, w=240.0, h=100.0)
+  (t, collections::opt_unwrap(node.v))
+}
+
+///|
+/// Whether every glyph drawn last frame is red, with no gradient (what replaced the shimmer: a still red look).
+fn tsh_all_red() -> Bool {
+  let gs = tsh_glyphs()
+  gs.length() == 8 && collections::arr_iter(gs).all(fn(gl) { !gl.1 && gl.2 == 1.0 && gl.3 == 1.0 })
+}
+
+test "text_shimmer: said again in its place, its end neither clears nor takes back what replaced it" {
+  let red = fn(v : view::View) { v.glyphs_by(1, fn(_, _) { view::GlyphLook::of(color=0xFF0000FFL) }) |> ignore }
+  // (once, then a sweep of its own every 950 ms: the first's end at 500 lets go of nothing)
+  let (t, v) = tsh_replaced(signals::signal(true), true, fn(v) {
+    text_shimmer(v, tsh_base, tsh_light, period=950.0) |> ignore
+  })
+  let tree = collections::opt_unwrap(view_tree())
+  tsh_check(tree.wake() is None, "once, replaced: its end no longer on the timeline")
+  t.frame(ms=200.0)
+  t.frame(ms=400.0)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && tree.cycle_read() && tsh_peak().1 > 0, "once, replaced by a sweep: still sweeping past 500")
+  t.frame(ms=100.0)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && tsh_peak().1 > 0, "and after")
+  t.dispose()
+  // (once, then a still look: kept past the first's end)
+  let (t, v) = tsh_replaced(signals::signal(true), true, red)
+  let tree = collections::opt_unwrap(view_tree())
+  tsh_check(tree.wake() is None, "once, replaced by a look: its end no longer on the timeline")
+  t.frame(ms=200.0)
+  tsh_check(tsh_all_red(), "replaced by a look: red")
+  t.frame(ms=400.0)
+  t.frame(ms=100.0)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && tsh_all_red(), "past its end: still red")
+  t.dispose()
+  // (endless, then a still look: turned off and on again, the first takes nothing back)
+  let active = signals::signal(true)
+  let (t, v) = tsh_replaced(active, false, red)
+  let tree = collections::opt_unwrap(view_tree())
+  t.frame(ms=200.0)
+  tsh_check(tsh_all_red() && !tree.cycle_read(), "endless, replaced by a look: red, no clock read")
+  active.set(false)
+  t.frame(ms=100.0)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && tsh_all_red(), "its active off: still red")
+  active.set(true)
+  t.frame(ms=100.0)
+  tsh_check(tree.glyphs_of(v.id()) is Some(_) && tsh_all_red() && !tree.cycle_read(), "its active on again: still red, no clock read")
+  t.dispose()
+  // (cleared: what kept it going let go with it)
+  let active = signals::signal(true)
+  let (t, v) = tsh_replaced(active, true, fn(v) { v.glyphs_clear() |> ignore })
+  let tree = collections::opt_unwrap(view_tree())
+  tsh_check(tree.wake() is None, "cleared: its end no longer on the timeline")
+  t.frame(ms=200.0)
+  active.set(false)
+  t.frame(ms=16.0)
+  active.set(true)
+  t.frame(ms=100.0)
+  tsh_check(tree.glyphs_of(v.id()) is None && tsh_peak().1 == 0 && tree.wake() is None, "cleared: on again, nothing comes back")
+  t.dispose()
+}
+
+test "text_shimmer: many sweeping once on one switch each watch it once, under the fan-out gate" {
+  let active = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    for _ in 0..<48 {
+      root.box(fn(v : view::View) {
+        v.words("MM", look=view::words_plain) |> ignore
+        text_shimmer(v, tsh_base, tsh_light, period=500.0, active=fn() { active.get() }, once=true) |> ignore
+      })
+      |> ignore
+    }
+  }, time=0.0, w=240.0, h=2000.0)
+  t.frame(ms=100.0)
+  let before = t.fanout_faults().length()
+  active.set(false)
+  t.frame(ms=16.0)
+  active.set(true)
+  t.frame(ms=100.0)
+  tsh_check(t.fanout_faults().length() == before, "48 on one switch: no FAN_OUT: \{t.fanout_faults().length() - before}")
+  tsh_check(tsh_peak().1 > 0, "and sweeping again")
+  t.dispose()
+}
+
+test "text_shimmer: an endless band rests where its subtree is quiet or unseen, not where it is only covered; once reads the clock to its end" {
+  for once in [false, true] {
+    let q = signals::signal(false)
+    let fade = signals::signal(1.0)
+    let covered = signals::signal(false)
+    let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.quiet_cycles(fn() { q.get() }) |> ignore
+      root.covered_box(fn() { covered.get() }, fn(c : view::View) {
+        c.alpha(fn() { fade.get() }) |> ignore
+        c.box(fn(v : view::View) {
+          v.width(200.0).height(32.0).words("MMMMMMMM", look=view::words_plain) |> ignore
+          text_shimmer(v, tsh_base, tsh_light, period=1000.0, once~) |> ignore
+          node.v = Some(v)
+        })
+        |> ignore
+      })
+      |> ignore
+    }, time=0.0, w=240.0, h=100.0)
+    let tree = collections::opt_unwrap(view_tree())
+    let reads = fn() { if once { tree.clock_read() } else { tree.cycle_read() } }
+    t.frame(ms=100.0)
+    tsh_check(reads(), "once=\{once}: on, the clock read")
+    covered.set(true)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    tsh_check(reads(), "once=\{once}: covered and still drawn, the clock still read")
+    covered.set(false)
+    q.set(true)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    tsh_check(reads() == once, "once=\{once}: quiet cycles: an endless band rests, once runs on")
+    q.set(false)
+    fade.set(0.0)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    tsh_check(once || !reads(), "once=\{once}: under a box at alpha 0 an endless band rests")
+    fade.set(1.0)
+    q.set(true)
+    for _ in 0..<12 {
+      t.frame(ms=100.0)
+    }
+    if once {
+      tsh_check(!tree.clock_read() && tree.glyphs_of(collections::opt_unwrap(node.v).id()) is None, "once: past its end, even quiet, the clock no longer read")
+    }
+    t.dispose()
+  }
+}
+
+///|
+/// A tree whose one box of words says what `make` does of its glyphs, shown while `show`; its box and tree.
+fn tsh_holder(show : signals::Signal[Bool], make : (view::View) -> Unit) -> (Tester, signals::Ref[Option[view::View]]) {
+  let node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(p : view::View) {
+      p.box(fn(v : view::View) {
+        v.width(200.0).height(32.0).words("MMMMMMMM", look=view::words_plain) |> ignore
+        make(v)
+        node.v = Some(v)
+      })
+      |> ignore
+    })
+    |> ignore
+  }, time=0.0, w=240.0, h=100.0)
+  (t, node)
+}
+
+test "glyphs_hold: what a look set once holds is done once, as it is cleared, said again or let go" {
+  for mode in 0..<4 {
+    for ending in 0..<3 {
+      let calls = signals::ref_new(0)
+      let show = signals::signal(true)
+      let (t, node) = tsh_holder(show, fn(v) {
+        let still = fn(_ : Int, _ : view::GlyphAt) { view::GlyphLook::still() }
+        if mode == 0 {
+          v.glyphs_by(1, still) |> ignore
+        } else if mode == 1 {
+          v.glyphs_by_some(Some(1), still) |> ignore
+        } else if mode == 2 {
+          v.glyphs_by(fn() { 1 }, still) |> ignore
+        } else {
+          v.glyphs_by_some(fn() { Some(1) }, still) |> ignore
+        }
+        v.glyphs_hold(fn() { calls.v += 1 }) |> ignore
+      })
+      let v = collections::opt_unwrap(node.v)
+      t.frame(ms=16.0)
+      tsh_check(calls.v == 0, "mode=\{mode}: held, not done: \{calls.v}")
+      if ending == 0 {
+        v.glyphs_clear() |> ignore
+      } else if ending == 1 {
+        v.glyphs_by(2, fn(_, _) { view::GlyphLook::still() }) |> ignore
+      } else {
+        show.set(false)
+      }
+      t.frame(ms=16.0)
+      tsh_check(calls.v == 1, "mode=\{mode} ending=\{ending}: done once: \{calls.v}")
+      t.dispose()
+      tsh_check(calls.v == 1, "mode=\{mode} ending=\{ending}: and not again as the tree goes: \{calls.v}")
+    }
+  }
+  // (set once and the tree let go with it: done once; None set once, nothing to hold: done at once)
+  let calls = signals::ref_new(0)
+  let (t, _) = tsh_holder(signals::signal(true), fn(v) {
+    v.glyphs_by(1, fn(_, _) { view::GlyphLook::still() }).glyphs_hold(fn() { calls.v += 1 }) |> ignore
+  })
+  t.dispose()
+  tsh_check(calls.v == 1, "set once, the tree let go: done once: \{calls.v}")
+  let calls = signals::ref_new(0)
+  let (t, _) = tsh_holder(signals::signal(true), fn(v) {
+    let none : Option[Int] = None
+    v.glyphs_by_some(none, fn(_ : Int, _ : view::GlyphAt) { view::GlyphLook::still() }).glyphs_hold(fn() { calls.v += 1 }) |> ignore
+  })
+  tsh_check(calls.v == 1, "None set once: done at once: \{calls.v}")
+  t.dispose()
+}
+
+test "glyphs_by: what is said again as the one before it stops stands, and nothing of either is left running" {
+  // (what stops the old one says a binding of its own in its place: held by glyphs_hold, or as what the old one
+  // watched is watched no more; then cleared, said again as it reads, or said once)
+  for by_unwatched in [false, true] {
+    for ending in 0..<3 {
+      let active = signals::signal(true)
+      let dep = signals::signal(1)
+      let (t, v) = tsh_replaced(active, true, fn(_) { () })
+      let tree = collections::opt_unwrap(view_tree())
+      let calls = signals::ref_new(0)
+      let replace = fn() {
+        calls.v += 1
+        v.glyphs_by(fn() { dep.get() }, fn(k, _) {
+          view::GlyphLook::of(color=if k == 1 { 0x0000FFFFL } else { 0xFF0000FFL })
+        })
+        |> ignore
+      }
+      if by_unwatched {
+        active.on_unwatched(replace)
+      } else {
+        v.glyphs_hold(replace) |> ignore
+      }
+      if ending == 0 {
+        v.glyphs_clear() |> ignore
+      } else if ending == 1 {
+        v.glyphs_by(fn() { 1 }, fn(_, _) { view::GlyphLook::of(color=0x00FF00FFL) }) |> ignore
+      } else {
+        v.glyphs_by(1, fn(_, _) { view::GlyphLook::of(color=0x00FF00FFL) }) |> ignore
+      }
+      t.frame(ms=16.0)
+      let label = "unwatched=\{by_unwatched} ending=\{ending}"
+      tsh_check(calls.v == 1 && !active.watched(), "\{label}: the shimmer stopped, its cleanup run once")
+      if ending == 0 {
+        // (cleared: what its cleanup said in its place stands, watched and held)
+        tsh_check(tree.glyphs_of(v.id()) is Some(_) && dep.watched() && tree.bindings_held() == 1, "\{label}: what the cleanup said stands")
+      } else {
+        // (said again: that stands, what the cleanup said in between stopped with nothing left of it)
+        tsh_check(tree.glyphs_of(v.id()) is Some(_) && !dep.watched() && tree.bindings_held() == 0, "\{label}: what was said last stands alone")
+      }
+      v.glyphs_clear() |> ignore
+      t.frame(ms=16.0)
+      tsh_check(tree.glyphs_of(v.id()) is None && !dep.watched() && tree.bindings_held() == 0, "\{label}: cleared, nothing left")
+      dep.set(2)
+      t.frame(ms=16.0)
+      tsh_check(tree.glyphs_of(v.id()) is None && !tsh_all_red(), "\{label}: what it read changing brings nothing back")
+      t.dispose()
+      tsh_check(!dep.watched() && tree.bindings_held() == 0, "\{label}: let go, nothing left")
+    }
+  }
+}
+
+test "text_shimmer: a cleanup that shimmers again in its place is stopped with what replaced it" {
+  let active = signals::signal(true)
+  let child = signals::signal(true)
+  let (t, v) = tsh_replaced(active, true, fn(_) { () })
+  let tree = collections::opt_unwrap(view_tree())
+  v.glyphs_hold(fn() { text_shimmer(v, tsh_base, tsh_light, period=1000.0, active=fn() { child.get() }) |> ignore }) |> ignore
+  text_shimmer(v, tsh_base, tsh_light, period=2000.0, once=true) |> ignore
+  t.frame(ms=120.0)
+  v.glyphs_clear() |> ignore
+  t.frame(ms=300.0)
+  t.frame(ms=32.0)
+  t.frame(ms=16.0)
+  tsh_check(tree.glyphs_of(v.id()) is None && !tree.clock_read() && !tree.cycle_read(), "cleared: no look, no clock")
+  tsh_check(t.wanted_after() == Double::from_bits(0x7ff0000000000000L) && tsh_peak().1 == 0, "cleared: no frame asked for, no gradient")
+  tsh_check(!active.watched() && !child.watched() && tree.bindings_held() == 0 && v.owned_count() == 0, "cleared: nothing watched, held or kept: \{tree.bindings_held()} \{v.owned_count()}")
+  t.dispose()
+}
+
+test "glyphs_hold: a cleanup run as its node is let go may say its glyphs again, and nothing is left of it" {
+  for by_unwatched in [false, true] {
+    let show = signals::signal(true)
+    let active = signals::signal(true)
+    let dep = signals::signal(1)
+    let (t, node) = tsh_holder(show, fn(v) {
+      text_shimmer(v, tsh_base, tsh_light, period=500.0, active=fn() { active.get() }) |> ignore
+      let again = fn() {
+        v.glyphs_by(fn() { dep.get() }, fn(_, _) { view::GlyphLook::still() }) |> ignore
+        text_shimmer(v, tsh_base, tsh_light, period=500.0, active=fn() { active.get() }) |> ignore
+      }
+      if by_unwatched {
+        active.on_unwatched(again)
+      } else {
+        v.glyphs_hold(again) |> ignore
+      }
+    })
+    let tree = collections::opt_unwrap(view_tree())
+    t.frame(ms=100.0)
+    show.set(false)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    tsh_check(!dep.watched() && tree.bindings_held() == 0 && tree.wake() is None, "unwatched=\{by_unwatched}: let go, nothing left: \{tree.bindings_held()}")
+    show.set(true)
+    t.frame(ms=100.0)
+    let v = collections::opt_unwrap(node.v)
+    tsh_check(tree.glyphs_of(v.id()) is Some(_) && tsh_peak().1 > 0, "unwatched=\{by_unwatched}: made again, shimmering")
+    t.dispose()
+    tsh_check(!dep.watched() && !active.watched(), "unwatched=\{by_unwatched}: the tree let go, nothing watched")
+  }
+}
+
+test "glyphs_by: what its first read says in its place stands, the first not written over it" {
+  let (t, v) = tsh_replaced(signals::signal(false), false, fn(_) { () })
+  let tree = collections::opt_unwrap(view_tree())
+  v.glyphs_by(fn() {
+    v.glyphs_by(1, fn(_, _) { view::GlyphLook::of(color=0xFF0000FFL) }) |> ignore
+    2
+  }, fn(_, _) { view::GlyphLook::of(color=0x0000FFFFL) })
+  |> ignore
+  t.frame(ms=16.0)
+  tsh_check(tsh_all_red() && tree.bindings_held() == 0, "what it read said stands: red=\{tsh_all_red()} bindings=\{tree.bindings_held()}")
+  t.dispose()
+}
+
+test "text_shimmer: said again as its switch is let go of, by what that does, once and no more" {
+  let a = signals::signal(true)
+  let (t, v) = tsh_replaced(a, true, fn(_) { () })
+  let tree = collections::opt_unwrap(view_tree())
+  let calls = signals::ref_new(0)
+  a.on_unwatched(fn() {
+    calls.v += 1
+    if calls.v < 128 {
+      text_shimmer(v, tsh_base, tsh_light, active=a, once=true) |> ignore
+    }
+  })
+  v.glyphs_by(1, fn(_, _) { view::GlyphLook::of(color=0xFF0000FFL) }) |> ignore
+  t.frame(ms=16.0)
+  tsh_check(calls.v == 1 && !a.watched() && tree.bindings_held() == 0 && tsh_all_red(), "said once: calls=\{calls.v} watched=\{a.watched()}")
+  t.dispose()
+}
+
+test "glyphs_hold: None read of nothing that changes holds nothing, done at once" {
+  let (t, v) = tsh_replaced(signals::signal(true), true, fn(_) { () })
+  let tree = collections::opt_unwrap(view_tree())
+  let calls = signals::ref_new(0)
+  let none : Option[Int] = None
+  v.glyphs_by_some(fn() { none }, fn(_ : Int, _ : view::GlyphAt) { view::GlyphLook::still() }).glyphs_hold(fn() { calls.v += 1 })
+  |> ignore
+  tsh_check(calls.v == 1 && tree.bindings_held() == 0 && tree.glyphs_of(v.id()) is None, "done at once: calls=\{calls.v} bound=\{tree.bindings_held()}")
+  v.glyphs_clear() |> ignore
+  t.dispose()
+  tsh_check(calls.v == 1, "and not again: calls=\{calls.v}")
+}
+
+test "text_shimmer: what is said in its place as it turns off, as what it read is let go of, stands" {
+  let active = signals::signal(true)
+  let base = signals::signal(tsh_base)
+  let (t, node) = tsh_tree(signals::signal(Some(view::Direction::Ltr)), active, base)
+  let v = collections::opt_unwrap(node.v)
+  let tree = collections::opt_unwrap(view_tree())
+  t.frame(ms=200.0)
+  let calls = signals::ref_new(0)
+  base.on_unwatched(fn() {
+    calls.v += 1
+    v.glyphs_by(1, fn(_, _) { view::GlyphLook::of(color=0xFF0000FFL) }) |> ignore
+  })
+  active.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tsh_check(calls.v == 1 && !active.watched() && tree.glyphs_of(v.id()) is Some(_), "stands: calls=\{calls.v} active=\{active.watched()}")
+  let gs = tsh_glyphs()
+  tsh_check(gs.length() == 20 && collections::arr_iter(gs).all(fn(gl) { !gl.1 && gl.2 == 1.0 }), "drawn red")
+  t.dispose()
+}
+
+test "glyphs_hold: held as a binding reading nothing first runs, done once as it is let go" {
+  let (t, v) = tsh_replaced(signals::signal(true), true, fn(_) { () })
+  let calls = signals::ref_new(0)
+  v.glyphs_by(fn() {
+    v.glyphs_hold(fn() { calls.v += 1 }) |> ignore
+    1
+  }, fn(_, _) { view::GlyphLook::still() })
+  |> ignore
+  tsh_check(calls.v == 0, "held: calls=\{calls.v}")
+  v.glyphs_clear() |> ignore
+  tsh_check(calls.v == 1, "cleared: done once: calls=\{calls.v}")
+  t.dispose()
+  tsh_check(calls.v == 1, "and not again: calls=\{calls.v}")
+}
+
+test "GlyphAt: a drawing's own words in runs tell where they stand in the box, as the words around them do" {
+  for pad in [0.0, 30.0] {
+    let seen : Array[view::GlyphAt] = []
+    let d = text::InlineDrawing::{ width: 1.5, height: 1.0, baseline: 0.8, paths: [], words: [("x", 0.1, 0.8, 0.9)] }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(240.0).height(40.0).padding((pad, 0.0, pad, 0.0)).words_centered(true).words_runs([text::plain("MMMM"), text::span("", drawing=Some(d))], look=view::WordsLook::of(16.0, line=24.0))
+        |> ignore
+        v.glyphs_by(1, fn(_, at) {
+          if at.w > 0.0 {
+            seen.push(at)
+          }
+          view::GlyphLook::still()
+        })
+        |> ignore
+      })
+      |> ignore
+    }, w=280.0, h=100.0)
+    t.frame(ms=16.0)
+    tsh_check(seen.length() >= 5, "pad=\{pad}: the drawing's word told: \{seen.length()}")
+    for a in seen {
+      // (its middle in the box's terms where it is drawn: the box at 0, its glyph from x)
+      tsh_check((a.line_x + a.cx - (a.x + a.w * 0.5)).abs() < 0.01, "pad=\{pad}: line_x + cx = \{a.line_x + a.cx}, drawn at \{a.x + a.w * 0.5}")
+    }
+    let last = seen[seen.length() - 1]
+    tsh_check(last.line_x > 100.0, "pad=\{pad}: the drawing's word far in: \{last.line_x}")
+    t.dispose()
+  }
+}
+
+test "text_shimmer: across a padded box, a drawing's own words in runs are lit where they stand" {
+  // (the same words padded and not, in its middle: each glyph, the drawing's word too, lit alike)
+  let run = fn(pad : Double) -> Array[(Double, Bool, Double, Double)] {
+    let d = text::InlineDrawing::{ width: 1.5, height: 1.0, baseline: 0.8, paths: [], words: [("MM", 0.1, 0.8, 0.9)] }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(w : view::View) {
+        w.width(200.0).height(24.0).padding((pad, 0.0, pad, 0.0)).words_centered(true).words_runs([text::plain("MMMM"), text::span("", drawing=Some(d))], look=view::WordsLook::of(16.0, line=24.0))
+        |> ignore
+        text_shimmer(w, tsh_base, tsh_light, period=1000.0, band_width=48.0, linear=true, across_box=true) |> ignore
+      })
+      |> ignore
+    }, w=240.0, h=100.0, time=0.0)
+    t.frame(ms=560.0)
+    let gs = tsh_glyphs()
+    t.dispose()
+    gs
+  }
+  let bare = run(0.0)
+  let padded = run(40.0)
+  tsh_check(bare.length() >= 6 && bare.length() == padded.length(), "glyphs drawn: \{bare.length()} \{padded.length()}")
+  for i in 0..<bare.length() {
+    tsh_check(padded[i].0 == bare[i].0 && padded[i].2 == bare[i].2 && padded[i].3 == bare[i].3, "glyph \{i}: lit as unpadded")
+  }
+  // (the band over the drawing's word at that moment: its last glyph lit, padded or not)
+  let last = padded[padded.length() - 1]
+  tsh_check(last.1 && dmax(last.2, last.3) > 0.5, "the drawing's word lit where it stands: \{last.2} \{last.3}")
+}
+
+test "glyphs_clear: in a frame drawn at once as it is marked, nothing of the band is left frozen" {
+  let tree = view::Tree::new(fn(_ : view::View) { () })
+  let v = tree.root()
+  v.words("MM", look=view::words_plain) |> ignore
+  text_shimmer(v, tsh_base, tsh_light) |> ignore
+  tree.at(100.0)
+  tree.frame(100.0, 100.0) |> ignore
+  let calls = signals::ref_new(0)
+  tree.on_due(fn() {
+    calls.v += 1
+    tree.at(116.0)
+    tree.frame(100.0, 100.0) |> ignore
+  })
+  v.glyphs_clear() |> ignore
+  tree.at(500.0)
+  tree.frame(100.0, 100.0) |> ignore
+  tsh_check(calls.v > 0 && tree.glyphs_of(v.id()) is None && tree.bindings_held() == 0 && v.owned_count() == 0, "calls=\{calls.v} present=\{tree.glyphs_of(v.id()) is Some(_)} bindings=\{tree.bindings_held()} owned=\{v.owned_count()}")
+  tree.dispose()
+}
+
+test "glyphs_clear: what a frame drawn at once says in its place stands" {
+  let tree = view::Tree::new(fn(_ : view::View) { () })
+  let v = tree.root()
+  let dep = signals::signal(1)
+  let calls = signals::ref_new(0)
+  v.glyphs_by(1, fn(_, _) { view::GlyphLook::still() }) |> ignore
+  tree.frame(100.0, 100.0) |> ignore
+  tree.on_due(fn() {
+    calls.v += 1
+    if calls.v == 1 {
+      v.glyphs_by(fn() { dep.get() }, fn(_, _) { view::GlyphLook::still() }) |> ignore
+    }
+  })
+  v.glyphs_clear() |> ignore
+  tsh_check(calls.v == 1 && tree.glyphs_of(v.id()) is Some(_) && dep.watched() && tree.bindings_held() == 1, "calls=\{calls.v} watched=\{dep.watched()} bindings=\{tree.bindings_held()}")
+  v.glyphs_clear() |> ignore
+  tsh_check(!dep.watched() && tree.bindings_held() == 0, "cleared again: nothing left")
+  tree.dispose()
+}
+
+test "text_shimmer: said again by a frame drawn at once as it is set, nothing of it is left" {
+  let tree = view::Tree::new(fn(_ : view::View) { () })
+  let v = tree.root()
+  let a = signals::signal(true)
+  let calls = signals::ref_new(0)
+  tree.frame(100.0, 100.0) |> ignore
+  tree.on_due(fn() {
+    calls.v += 1
+    if calls.v == 1 {
+      v.glyphs_by(1, fn(_, _) { view::GlyphLook::still() }) |> ignore
+    }
+  })
+  text_shimmer(v, tsh_base, tsh_light, active=a, once=true) |> ignore
+  tsh_check(calls.v == 1 && tree.glyphs_of(v.id()) is Some(_) && tree.bindings_held() == 0 && !a.watched() && tree.wake() is None && v.owned_count() == 0, "calls=\{calls.v} watched=\{a.watched()} owned=\{v.owned_count()}")
+  tree.dispose()
+}
+
+test "glyphs: a moment's replacement run in a frame drawn at once stands, and what it replaced is let go" {
+  for clear in [true, false] {
+    let tree = view::Tree::new(fn(_ : view::View) { () })
+    let v = tree.root()
+    let dep = signals::signal(1)
+    let old = signals::signal(true)
+    let calls = signals::ref_new(0)
+    if clear {
+      v.glyphs_by(1, fn(_, _) { view::GlyphLook::still() }) |> ignore
+    }
+    v.at_moment(50.0, fn() {
+      calls.v += 1
+      v.glyphs_by(fn() { dep.get() }, fn(_, _) { view::GlyphLook::still() }) |> ignore
+    })
+    |> ignore
+    tree.frame(100.0, 100.0, now=0.0) |> ignore
+    tree.on_due(fn() { tree.frame(100.0, 100.0, now=100.0) |> ignore })
+    if clear {
+      v.glyphs_clear() |> ignore
+    } else {
+      text_shimmer(v, tsh_base, tsh_light, active=old, once=true) |> ignore
+    }
+    tsh_check(calls.v == 1 && tree.glyphs_of(v.id()) is Some(_), "clear=\{clear}: ran \{calls.v}")
+    tsh_check(dep.watched() && tree.bindings_held() == 1, "clear=\{clear}: the replacement stands: \{dep.watched()} \{tree.bindings_held()}")
+    tsh_check(!old.watched() && tree.wake() is None && v.owned_count() == 0, "clear=\{clear}: nothing of what it replaced left: \{old.watched()} owned=\{v.owned_count()}")
+    tree.dispose()
+  }
+}
+
+test "text_shimmer: cleared by a frame drawn at once as its sweep's end is set, the end goes with it" {
+  let tree = view::Tree::new(fn(_ : view::View) { () })
+  let v = tree.root()
+  let a = signals::signal(false)
+  let calls = signals::ref_new(0)
+  text_shimmer(v, tsh_base, tsh_light, active=a, once=true) |> ignore
+  tree.frame(100.0, 100.0) |> ignore
+  tree.on_due(fn() {
+    calls.v += 1
+    if calls.v == 1 {
+      v.glyphs_clear() |> ignore
+    }
+  })
+  a.set(true)
+  tsh_check(calls.v >= 1 && !a.watched() && tree.bindings_held() == 0 && tree.wake() is None && v.owned_count() == 0, "calls=\{calls.v} active=\{a.watched()} owned=\{v.owned_count()}")
+  tree.dispose()
+}
+
+test "text_shimmer: once, its end passed by a frame run at once as it is set, it stops there" {
+  let tree = view::Tree::new(fn(_ : view::View) { () })
+  let v = tree.root()
+  let active = signals::signal(false)
+  let color = signals::signal(tsh_base)
+  v.words("MM", look=view::words_plain) |> ignore
+  text_shimmer(v, fn() { color.get() }, tsh_light, active=active, period=8.0, once=true) |> ignore
+  tree.frame(100.0, 100.0, now=0.0) |> ignore
+  let calls = signals::ref_new(0)
+  tree.on_due(fn() {
+    calls.v += 1
+    if calls.v == 1 {
+      tree.frame(100.0, 100.0, now=16.0) |> ignore
+    }
+  })
+  active.set(true)
+  tree.at(32.0)
+  tree.frame(100.0, 100.0) |> ignore
+  tree.at(100.0)
+  tree.frame(100.0, 100.0) |> ignore
+  tsh_check(calls.v > 0 && tree.wake() is None && tree.glyphs_of(v.id()) is None && !color.watched(), "calls=\{calls.v} present=\{tree.glyphs_of(v.id()) is Some(_)} watched=\{color.watched()} owned=\{v.owned_count()}")
+  tree.dispose()
+}
+
+test "text_shimmer: once, its end passed by a frame at once or after, it stops either way" {
+  for duration in [8.0, 1800.0] {
+    for sync in [true, false] {
+      let tree = view::Tree::new(fn(_ : view::View) { () })
+      let v = tree.root()
+      let active = signals::signal(false)
+      let color = signals::signal(tsh_base)
+      v.words("MM", look=view::words_plain) |> ignore
+      text_shimmer(v, fn() { color.get() }, tsh_light, active=active, period=duration, once=true) |> ignore
+      tree.frame(100.0, 100.0, now=0.0) |> ignore
+      let calls = signals::ref_new(0)
+      let next = duration + 8.0
+      tree.on_due(fn() {
+        calls.v += 1
+        if sync {
+          tree.frame(100.0, 100.0, now=next) |> ignore
+        }
+      })
+      active.set(true)
+      if !sync {
+        tree.frame(100.0, 100.0, now=next) |> ignore
+      }
+      tree.at(next + 100.0)
+      tree.frame(100.0, 100.0) |> ignore
+      let present = tree.glyphs_of(v.id()) is Some(_)
+      tsh_check(calls.v > 0 && tree.wake() is None && !present && !color.watched(), "period=\{duration} sync=\{sync} calls=\{calls.v} present=\{present} watched=\{color.watched()} owned=\{v.owned_count()}")
+      tree.dispose()
+    }
+  }
+}

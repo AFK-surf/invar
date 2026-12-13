@@ -373,3 +373,9 @@ pub let runs_plain : RunsLook = RunsLook::{
 pub let runs_picker : Lent[(View) -> Live[(Int, Int)]] = Lent::new()
 
 pub let ink_theme : Int64 = -1L
+
+// What properties are being said again now (View::prop_replace): (tree, node, its generation, property).
+let prop_replacing_now : signals::Ref[Array[(Int, Int, Int, Int)]] = signals::ref_new([])
+
+// How many times View::glyphs_hold has held something with a binding (View::bind: what its first run held kept).
+let glyphs_hold_seq : signals::Ref[Int] = signals::ref_new(0)
