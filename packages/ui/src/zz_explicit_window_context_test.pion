@@ -288,3 +288,80 @@ test "explicit-window-context: ime_said, window_key_handler, scroll_zooms, last_
 
   t.dispose()
 }
+
+test "explicit-window-context: after_frame inside input event drains on event end for wid=0 and wid>0 and drops after close" {
+  ewc_ensure_kept()
+  let w0_after_wids : Array[Int] = []
+  let w1_after_wids : Array[Int] = []
+  let closed_after_ran = signals::ref_new(0)
+  let saw_event_depth_w0 = signals::ref_new(false)
+  let saw_event_depth_w1 = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+
+  ewc_kept_val.v = 10
+  let sec = window_open_here("sec-event-after")
+  debug_assert(sec > 0, "secondary window must open")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+
+  // 1. Main window (wid=0): key input callback runs with event_depth > 0 and queues after_frame into event_afters.
+  set_window_key_handler(fn(_c, _m) {
+    if event_depth.v > 0 && !frame_running.v {
+      saw_event_depth_w0.v = true
+    }
+    after_frame(fn() { w0_after_wids.push(current_window_id()) })
+    true
+  })
+  on_key(key_escape, 0)
+  debug_assert(saw_event_depth_w0.v, "Window 0 key handler must execute with event_depth > 0")
+  debug_assert(
+    w0_after_wids.length() == 1 && w0_after_wids[0] == 0,
+    "Window 0 event after_frame must drain before next frame in wid=0, len=\{w0_after_wids.length()}",
+  )
+  debug_assert(event_afters.length() == 0, "event_afters must be empty after Window 0 event")
+
+  // 2. Secondary window (wid>0): key input callback queues after_frame and drains in secondary window context.
+  as_window(sec, fn() {
+    set_window_key_handler(fn(_c, _m) {
+      if event_depth.v > 0 && !frame_running.v {
+        saw_event_depth_w1.v = true
+      }
+      after_frame(fn() {
+        w1_after_wids.push(current_window_id())
+        ewc_kept_val.v = 77
+      })
+      true
+    })
+    on_key(key_escape, 0)
+  })
+  debug_assert(saw_event_depth_w1.v, "Window 1 key handler must execute with event_depth > 0")
+  debug_assert(
+    w1_after_wids.length() == 1 && w1_after_wids[0] == sec,
+    "Window 1 event after_frame must drain before next frame in wid=\{sec}, len=\{w1_after_wids.length()}",
+  )
+  debug_assert(ewc_kept_val.v == 10, "Window 0 window_kept_ref must stay 10, got \{ewc_kept_val.v}")
+  let sec_kept = signals::ref_new(-1)
+  as_window(sec, fn() { sec_kept.v = ewc_kept_val.v })
+  debug_assert(sec_kept.v == 77, "Window 1 window_kept_ref must be 77, got \{sec_kept.v}")
+  debug_assert(event_afters.length() == 0, "event_afters must be empty after Window 1 event")
+
+  // 3. Secondary window closes before event_afters drains: queued callback must be silently dropped, never fall back to wid=0.
+  set_window_key_handler(fn(_c, _m) {
+    as_window(sec, fn() {
+      after_frame(fn() { closed_after_ran.v = closed_after_ran.v + 1 })
+    })
+    window_close_here(sec)
+    true
+  })
+  on_key(key_escape, 0)
+  debug_assert(
+    closed_after_ran.v == 0,
+    "event after_frame for closed secondary window must be silently dropped, got \{closed_after_ran.v}",
+  )
+  debug_assert(event_afters.length() == 0, "event_afters must be empty after closed secondary window drain")
+  t.frame()
+  debug_assert(closed_after_ran.v == 0, "dropped event after_frame must not run on subsequent frame")
+  t.dispose()
+}

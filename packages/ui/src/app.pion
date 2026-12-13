@@ -261,6 +261,7 @@ fn frame_afters_run_passes(passes_used : Int) -> Int {
 ///|
 fn frame_afters_run() -> Unit {
   frame_afters_run_passes(0) |> ignore
+  event_afters_run_passes(0) |> ignore
 }
 
 ///|
@@ -520,6 +521,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle)
   frame_budget_end()
   let mut afters_passes = frame_afters_run_passes(0)
+  // (what an event in this frame told after_frame as another window: by this frame's end)
+  let mut event_passes = event_afters_run_passes(0)
   drawn_frame_afters_run()
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
   // what a page in the hand moved is: a11y.pion): as its paint left them, none for a frame not painted
@@ -634,11 +637,16 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     hostapi::frame_awaiting(rt.awaiting(), what)
   }
   afters_passes = frame_afters_run_passes(afters_passes)
+  event_passes = event_afters_run_passes(event_passes)
   drawn_frame_afters_run()
   if !frame_afters.v.is_empty() {
     afters_passes = frame_afters_run_passes(afters_passes)
   }
+  if event_afters.length() > 0 {
+    event_passes = event_afters_run_passes(event_passes)
+  }
   ignore(afters_passes)
+  ignore(event_passes)
   journal_frame_ended(t4, c4=c4)
   // (as many as were set by its end: what is set after, a cause of the next: frame_quiet)
   frame_end_sets.v = signals::sets_said()
