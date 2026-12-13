@@ -7499,8 +7499,6 @@ fn view_wheel(
   unlaid~ : Bool = false,
   brought~ : Bool = false,
 ) -> Bool {
-  let old = match old { Some(v) => v, None => fn(_) { false } }
-
   let tree = match view_app.v {
     Some(t) => t
     Option::None => return false
@@ -7509,15 +7507,37 @@ fn view_wheel(
   if !unlaid && !brought {
     tree.bring_to(at)
   }
-  old_hits_place(g(), Some(tree))
-  if old_root_hit(g(), x, y, pressed=false) {
+  let c = g()
+  if !old_hits.is_empty() {
+    old_hits_place(c, Some(tree))
+  }
+  // (what the old frame put at its root is its targets', whatever old views there are: old_root_hit)
+  if old_root_hit(c, x, y, pressed=false) {
     return false
   }
-  let there = fn(id : view::NodeId) { old_wheel_there(id, x, y) }
+  // (no old view's targets, nor bars, in the window: nothing of one is there for the wheel, old_wheel_there; nothing
+  // made to ask it)
+  let there = if old_hits.is_empty() && c.bars.is_empty() {
+    old_wheel_none_there
+  } else {
+    fn(id : view::NodeId) { old_wheel_there(id, x, y) }
+  }
+  let old = match old {
+    Some(f) => f
+    Option::None => old_wheel_none_there
+  }
   guard unlaid else { return tree.wheel_at(x, y, dx, dy, mods, at, old~, there~) }
   let took = signals::ref_new(false)
   tree.moves_unlaid(fn() { took.v = tree.wheel_at(x, y, dx, dy, mods, at, old~, there~) })
   took.v
+}
+
+///|
+/// Nothing of an old view's at the point for a wheel (view_wheel's, where no old view has targets or bars there: what
+/// old_wheel_there and old_wheel_takes find then).
+fn old_wheel_none_there(id : view::NodeId) -> Bool {
+  ignore(id)
+  false
 }
 
 ///|
@@ -8868,6 +8888,10 @@ fn view_input_taken() -> Int {
 /// view's (what it put over all of it at its root: its overlays, a modal's ground among them), as a press finds one, and
 /// nothing of the window's tree over that layer in the window's stack of layers takes it there first (old_layer_takes).
 fn old_root_hit(c : Ctx, x : Double, y : Double, pressed~ : Bool = true) -> Bool {
+  // (no target of the old frame's at all: none at its root)
+  if c.hit_ids.is_empty() {
+    return false
+  }
   let k = if pressed {
     // (on the window's tree's top row, the old views' targets under it passed over: what of its root reaches from
     // round it there (the window's buttons from 2 off) as it did over an old view's top row, which held them)
@@ -9103,8 +9127,14 @@ fn view_event_said(
   } else {
     None
   }
-  let before = collections::opt_map(tree, fn(t) { t.work() })
-  let alive = collections::opt_map(tree, fn(t) { t.alive() }).unwrap_or(0)
+  let before = match tree {
+    Some(t) => Some(t.work())
+    Option::None => None
+  }
+  let alive = match tree {
+    Some(t) => t.alive()
+    Option::None => 0
+  }
   let memory = if recording { h_mem_mb() } else { -1.0 }
   let in_frame = frame_running.v
   // (an input between frames, the outermost, is a segment of the window tree's meter; one in a frame is the frame's)

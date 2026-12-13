@@ -82,13 +82,13 @@ fn wheel_back_fresh() -> WheelBack {
 
 ///|
 /// A wheel turned at (x, y) (`dx`, `dy`, `phase` as on_wheel says them) as a horizontal navigation swipe takes it: true
-/// where it was the swipe's or already routed; false where the wheel goes on as ever. `wheel_taken` dispatches the
-/// original wheel to what is under (x, y) and reports whether a handler there took it, only while the swipe is being
-/// decided.
-fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int, wheel_taken : () -> Bool) -> Bool {
+/// where it was the swipe's or already routed; false where the wheel goes on as ever. Only while the swipe is being
+/// decided is the original wheel dispatched to what is under (x, y) (wheel_routed, `unlaid` as on_wheel_now has it),
+/// whether a handler there took it deciding it. `t`: the wheel's own moment, taken once as its event began (view_moment).
+fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int, unlaid~ : Bool = false) -> Bool {
   let c = g()
   let s = wheel_back.v
-  let t = h_event_time()
+  let t = view_moment()
   let kind = phase % 16
   let mods = phase / 16
   let prev_last = s.last
@@ -160,7 +160,7 @@ fn wheel_back_take(x : Double, y : Double, dx : Double, dy : Double, phase : Int
         return false
       }
       // (a handler under it took the wheel: theirs, all of the burst)
-      if wheel_taken() {
+      if wheel_routed(x, y, dx, dy, phase, for_back=true, unlaid~) != 0 {
         s.sweep = .Theirs
         return true
       }
@@ -262,10 +262,14 @@ fn wheel_back_wait(t : Double) -> Unit {
 /// A wheel the swipe took, told as the input it is (what a replay gives again): an old view's where an old view
 /// holds the gesture (on_back_now's way), else taped alone.
 fn wheel_back_said(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Unit {
-  let args = [x, y, dx, dy, phase.to_double()]
-  match (g().back_held, g().forward_held) {
-    (Some(h), _) if h.tree => input_taped("wheel", h_event_time(), args)
-    (_, Some(h)) if h.tree => input_taped("wheel", h_event_time(), args)
-    _ => took_input("wheel", h_event_time(), args)
+  let tree_held = match (g().back_held, g().forward_held) {
+    (Some(h), _) if h.tree => true
+    (_, Some(h)) if h.tree => true
+    _ => false
+  }
+  if !tree_held {
+    took_input("wheel", h_event_time(), [x, y, dx, dy, phase.to_double()])
+  } else if taping() {
+    input_taped("wheel", h_event_time(), [x, y, dx, dy, phase.to_double()])
   }
 }

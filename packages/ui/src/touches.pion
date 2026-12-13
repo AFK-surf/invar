@@ -238,7 +238,9 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
       moves_batched.v = false
       flush_deferred_sel_moves()
       view_pointed(bring=true)
-      input_taped("pointer-flush", h_event_time(), [])
+      if taping() {
+        input_taped("pointer-flush", h_event_time(), [])
+      }
     }
   }, what=what, more=more)
 }

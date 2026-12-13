@@ -1671,13 +1671,30 @@ fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, 
 /// person told already, as it was made (words let go on it), and what the app put in it as it answered (a chat picked
 /// from a menu put in: Field::set, its caret with it) no one's edit.
 fn pointed_edits(f : () -> Unit) -> Unit {
+  let editors = g().editors
+  // (no field anywhere: nothing to tell, nothing kept to tell it by)
+  if editors.is_empty() {
+    f()
+    return
+  }
   let had : Array[(EditorState, String, Int, Int, Array[AtomicSpan])] = []
-  { let iter_1 = collections::ordered_map_iter_lazy(g().editors); while true { match (iter_1.next)() { Some((_, st)) => {
+  for i in 0..<editors.slot_len() {
+    if !editors.slot_live(i) {
+      continue
+    }
+    let st = editors.slot_val(i)
     // (one Field's held by two ids, its old editor's and its node's: once)
-    if !collections::arr_iter(had).any(fn(e) { physical_equal(e.0, st) }) {
+    let mut seen = false
+    for e in had {
+      if physical_equal(e.0, st) {
+        seen = true
+        break
+      }
+    }
+    if !seen {
       had.push((st, st.text, st.anchor, st.caret, clone_spans(st.spans)))
     }
-  }, None => break } } }
+  }
   f()
   for e in had {
     let (st, words, anchor, caret, before_spans) = e
@@ -1688,11 +1705,9 @@ fn pointed_edits(f : () -> Unit) -> Unit {
 }
 
 ///|
-fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool) -> Unit {
-  let by = by.unwrap_or(-1)
-  let more = more.unwrap_or(false)
-  let batched = batched.unwrap_or(false)
-
+/// A pointer event as the tape says it (pointer_event_now's): its kind, where, its button and keys held; who made it
+/// (`by`) where said or where `more` follows; 1 for a move with more of its batch after it (inputrec.pion).
+fn pointer_args(kind : Int, x : Double, y : Double, button : Int, mods : Int, by : Int, more : Bool) -> Array[Double] {
   let args = [kind.to_double(), x, y, button.to_double(), mods.to_double()]
   if by >= 0 || more {
     args.push(by.to_double())
@@ -1701,23 +1716,37 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
   if more {
     args.push(1.0)
   }
+  args
+}
+
+///|
+fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool) -> Unit {
+  let by = by.unwrap_or(-1)
+  let more = more.unwrap_or(false)
+  let batched = batched.unwrap_or(false)
+
   // (the secondary or middle button on what takes them whole, down to up (View::on_buttons): its alone, no menu's nor
   // a press's; a middle button nothing takes, nothing; a move told it too, while one is held on it, and on as ever)
   if view_buttons_took(kind, x, y, button) {
-    input_taped("pointer", h_event_time(), args)
+    if taping() {
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+    }
     return
   }
   // (what the pointer is over, the tree brought to the event's moment for it: once a batch of moves, at its last, what
   // the samples before it did laid out with it, touches.pion)
   let moved = kind == 1 || kind == 5 || kind == 16
-  let pointed = fn() { if !more { view_pointed(bring=moved) } }
   // (where a mouse points, said before the event is taken; what it is over told once it is: view_host.pion)
   view_point_said(kind, x, y)
   // (what the tree made once routes elsewhere than to the old view (a press on a node of its own, one outside the old
   // view's island) is no input of the old view's: taped alone, view_host.pion)
   if (kind <= 3 || view_holds()) && view_pointer(kind, x, y, button, mods=mods, brings=!batched, more=more) {
-    pointed()
-    input_taped("pointer", h_event_time(), args)
+    if !more {
+      view_pointed(bring=moved)
+    }
+    if taping() {
+      input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+    }
     // (a press the window's tree took is outside every layer of the old frame's: what it dismisses so, at its moment,
     // as one the old frame takes is: overlay.pion)
     if kind == 0 {
@@ -1727,15 +1756,19 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
       c.layer_keys_now()
     }
   } else {
-    took_input("pointer", h_event_time(), args)
-    pointed()
+    took_input("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
+    if !more {
+      view_pointed(bring=moved)
+    }
     old_pointer_now(kind, x, y, button, mods, h_event_time(), more=more)
     // (a hold of the old view's it has not made its own, moved: what of the tree's holds it may take it over)
     if kind == 1 {
       view_old_moved(x, y)
       // (what the old view found under the pointer as it moved, by its own targets, told it again as the tree finds it
       // there: nothing of its where something of the tree's is pointed at over it, View::points)
-      pointed()
+      if !more {
+        view_pointed(bring=moved)
+      }
     }
   }
   // (a finger or button down, wherever it went (a node of the tree's, the old view): a press of its own from here, a
@@ -2673,7 +2706,9 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
   // (words a finger picked: back lets go of them first, and nothing else, as Android's back puts away a text's pick and
   // its menu, the field being written in keeping the keyboard; a gesture begun so, all of it theirs)
   if (kind == 0 || (kind == 2 && c.back_held is Option::None && !c.back_off)) && picked.finger && selected_words() != "" {
-    input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
+    if taping() {
+      input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
+    }
     select_none()
     c.back_held = Option::None
     c.back_off = kind == 0
@@ -2694,14 +2729,13 @@ fn on_back_now(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
     }
     (_, Some(h)) => !h.tree
   }
-  let args = [kind.to_double(), x, progress, edge.to_double()]
   if theirs {
-    took_input("back", h_now(), args)
+    took_input("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
     if kind != 1 {
       hand_event()
     }
-  } else {
-    input_taped("back", h_now(), args)
+  } else if taping() {
+    input_taped("back", h_now(), [kind.to_double(), x, progress, edge.to_double()])
   }
   // (the event's own moment, taken once as it began: view_host.pion)
   let t = view_moment()
@@ -2781,17 +2815,16 @@ fn on_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Un
 fn on_wheel_now(x : Double, y : Double, dx : Double, dy : Double, phase : Int, unlaid~ : Bool = false) -> Bool {
   // (a trackpad's two fingers swept right where nothing scrolls that way: back, wheel_back.pion; a wheel handler under
   // it has first refusal and receives both deltas, just as with any other wheel)
-  if wheel_back_take(x, y, dx, dy, phase, fn() { wheel_routed(x, y, dx, dy, phase, for_back=true, unlaid~) }) {
+  if wheel_back_take(x, y, dx, dy, phase, unlaid~) {
     return false
   }
-  let tree_took = signals::ref_new(false)
-  wheel_routed(x, y, dx, dy, phase, unlaid~, tree_took~) |> ignore
-  tree_took.v
+  wheel_routed(x, y, dx, dy, phase, unlaid~) == 1
 }
 
 ///|
 /// A wheel turned at (x, y) as the window takes it (on_wheel_now's): the window's tree's, or an old view's in it, else
-/// the old frame's. Whether something took it (moved by it, or takes the pointer and so the wheel).
+/// the old frame's. What took it (moved by it, or takes the pointer and so the wheel): 0 nothing, 1 a node of the window's
+/// tree's, 2 something else (an old view's, in the tree or the old frame).
 fn wheel_routed(
   x : Double,
   y : Double,
@@ -2800,47 +2833,50 @@ fn wheel_routed(
   phase : Int,
   for_back? : Bool,
   unlaid~ : Bool = false,
-  tree_took? : signals::Ref[Bool],
-) -> Bool {
+) -> Int {
   let for_back = for_back.unwrap_or(false)
 
   // what was held with it, above its phase (wheel_mod_*: ⇧ ⌃ ⌥ ⌘, and a trackpad's pinch as a wheel with ⌃ held)
   let mods = phase / 16
-  // (over a node of the window's tree's that takes the wheel, or what holds it: its, at the wheel's own moment, where it
-  // is then; no input of the old view's: taped alone. Over an old view hosted in it, what of that old view's is there
-  // first, where it takes it (old_wheel_takes): the old frame's input then, as ever; what of other old views' is there
-  // too, none of it, the tree's as it is. Where the tree asks nothing (over what takes presses only, a drag's edge),
-  // the old frame's, as ever)
-  let old_took = signals::ref_new(false)
-  let old = fn(island : view::NodeId) {
-    guard old_wheel_takes(x, y, dx, dy, phase, for_back=for_back, island=Some(island)) else { return false }
-    old_took.v = true
-    old_wheel(x, y, dx, dy, phase, for_back=for_back, island=Some(island))
-    true
-  }
   // (a wheel's notch said so to the tree's: a page's list of it eases it in, as an old view's list does; momentum
   // coasting after fingers lift said so as well)
   let notch = if phase % 16 == 4 { view::wheel_notch } else { 0 }
   let momentum = if phase % 16 == 3 { view::wheel_momentum } else { 0 }
   wheel_old_target.v = 0
+  // (over a node of the window's tree's that takes the wheel, or what holds it: its, at the wheel's own moment, where it
+  // is then; no input of the old view's: taped alone. Over an old view hosted in it, what of that old view's is there
+  // first, where it takes it (old_wheel_takes): the old frame's input then, as ever; what of other old views' is there
+  // too, none of it, the tree's as it is. Where the tree asks nothing (over what takes presses only, a drag's edge),
+  // the old frame's, as ever. No old view hosted in the tree: none of theirs to ask)
   // (the tree brought to the wheel's moment as its event began: on_wheel's)
-  if view_wheel(x, y, dx, dy, mods | notch | momentum, old=old, unlaid~, brought=true) {
-    if !old_took.v {
-      wheel_went.v = 1
-      input_taped("wheel", h_event_time(), [x, y, dx, dy, phase.to_double()])
-      match tree_took {
-        Some(r) => r.v = view::wheel_last.took_at >= 0
-        Option::None => ()
-      }
-    } else {
-      wheel_went.v = 2
+  let (routed, old_took) = if old_hits.is_empty() {
+    (view_wheel(x, y, dx, dy, mods | notch | momentum, unlaid~, brought=true), false)
+  } else {
+    let old_took = signals::ref_new(false)
+    let old = fn(island : view::NodeId) {
+      guard old_wheel_takes(x, y, dx, dy, phase, for_back=for_back, island=Some(island)) else { return false }
+      old_took.v = true
+      old_wheel(x, y, dx, dy, phase, for_back=for_back, island=Some(island))
+      true
     }
-    return old_took.v || view::wheel_last.took_at >= 0
+    let routed = view_wheel(x, y, dx, dy, mods | notch | momentum, old=old, unlaid~, brought=true)
+    (routed, old_took.v)
+  }
+  if routed {
+    if old_took {
+      wheel_went.v = 2
+      return 2
+    }
+    wheel_went.v = 1
+    if taping() {
+      input_taped("wheel", h_event_time(), [x, y, dx, dy, phase.to_double()])
+    }
+    return if view::wheel_last.took_at >= 0 { 1 } else { 0 }
   }
   wheel_went.v = 3
   let took = for_back && old_wheel_takes(x, y, dx, dy, phase, for_back=for_back)
   old_wheel(x, y, dx, dy, phase, for_back=for_back)
-  took
+  if took { 2 } else { 0 }
 }
 
 ///|
@@ -3059,7 +3095,9 @@ fn cancel_key(code : Int, mods : Int) -> (Int, Int) {
 fn window_key_taken(code : Int, mods : Int) -> Bool {
   match window_key_handler.v {
     Some(handle) if handle(code, mods) => {
-      input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+      if taping() {
+        input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+      }
       true
     }
     _ => false
@@ -3081,11 +3119,15 @@ fn on_key_now(code : Int, mods : Int) -> Unit {
   let vk = view_key(code, mods)
   in_on_key.v = false
   if vk {
-    input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+    if taping() {
+      input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+    }
     return
   }
   if code == key_escape && mods == 0 && focus_is_composing(g(), g().focus_allowed()) {
-    input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+    if taping() {
+      input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+    }
     return
   }
   let typed = typed_key_part(code, mods)
