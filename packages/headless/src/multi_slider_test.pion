@@ -1,0 +1,675 @@
+import "headless_core"
+import "signals"
+import "view"
+
+fn test_thumb_label(i : Int, count : Int) -> String {
+  "Level Value \{i + 1} of \{count}"
+}
+
+test "multi slider keeps capture across sorted positions" {
+  let values = signals::signal([10.0, 20.0, 70.0])
+  let slots : Array[view::View] = []
+  let tracks : Array[view::View] = []
+  let states : Array[MultiThumb] = []
+  let tree = make_tree(fn(root) {
+    tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { values.get() }, min=0.0, max=100.0, step=10.0,
+      fn(xs) { values.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, state) {
+        slots.push(v)
+        states.push(state)
+        v.over(true).width(12.0).height(12.0).over_at(fn() { (Some(state.part() * 188.0), Some(6.0), None, None) })
+    }))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  assert(slots.length() == 3, "three slots")
+  let id = tracks[0].id()
+  assert(tree.drag_at(id, .Down, 30.5, 10.0, 10.0), "thumb down")
+  assert(values.get()[0] == 10.0 && slots[0].focused(), "focus without jumping")
+  assert(tree.drag_at(id, .Moved, 180.0, 6.0, 20.0), "captured")
+  tree.frame(240.0, 100.0, now=21.0)
+  assert(values.get() == [20.0, 70.0, 90.0] && slots[2].focused() && states[2].pressed(), "cross both")
+  assert(tree.drag_at(id, .Moved, 140.0, 6.0, 30.0), "return through equality")
+  assert(values.get() == [20.0, 70.0, 70.0] && slots[1].focused(), "first equal value")
+  assert(tree.drag_at(id, .Moved, 80.0, 6.0, 40.0), "move the first equal value")
+  assert(values.get() == [20.0, 40.0, 70.0] && states[1].pressed(), "active at the new slot")
+  assert(tree.drag_at(id, .Up, 80.0, 6.0, 50.0) && !states[1].pressed(), "released")
+  assert(slots.length() == 3 && slots[0].alive(), "stable slots")
+  assert(tree.drag_at(tracks[0].id(), .Down, 60.0, 12.0, 60.0), "track down")
+  assert(values.get() == [30.0, 40.0, 70.0] && slots[0].focused(), "nearest tie takes first")
+  tree.drag_at(tracks[0].id(), .Off, 60.0, 12.0, 61.0)
+  assert(!states[0].pressed() && !tree.drag_at(tracks[0].id(), .Moved, 10.0, 12.0, 62.0), "cancelled")
+  tree.dispose()
+}
+
+test "multi slider keyboard and screen reader follow the focused slot" {
+  for vertical in [false, true] {
+    let rtl = signals::signal(true)
+    let a = signals::signal([10.0, 40.0, 70.0])
+    let nodes : Array[view::View] = []
+    let groups : Array[view::View] = []
+    let tree = make_tree(fn(root) {
+      root.dir(.By(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }))
+      groups.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=0.0, max=100.0, step=1.0,
+        fn(xs) { a.set(xs) },
+        fn(v, _) { v.width(200.0).height(200.0) },
+        fn(v, _) { nodes.push(v) }, vertical=vertical))
+    })
+    tree.frame(240.0, 240.0, now=0.0)
+    assert(nodes.length() == 3 && tree.has_on_key(groups[0].id()), "one group handler")
+    for i in 0..<3 {
+      let n = nodes[i]
+      assert(!tree.has_on_key(n.id()), "no key listener per thumb")
+      guard tree.said_of(n.id()) is Some(s) else { panic("missing slider") }
+      assert(s.role == .Slider && s.label == "Level Value \{i + 1} of 3" && s.range == Some((0.0, a.get()[i], 100.0)), "named full range")
+      assert(s.actions == [.Increment, .Decrement], "independent actions")
+      assert(tree.step_at(n.id(), 1, 1.0) && a.get()[i] == (if i == 0 { 11.0 } else if i == 1 { 41.0 } else { 71.0 }), "increment the chosen slot")
+      assert(tree.step_at(n.id(), -1, 2.0) && a.get() == [10.0, 40.0, 70.0], "decrement")
+    }
+    let middle = nodes[1]
+    assert(middle.ask_focus(visible=true), "focus second")
+    let inc = if vertical { headless_core::key_right } else { headless_core::key_left }
+    assert(tree.key_at(inc, 0, 10.0) && a.get()[1] == 41.0, "horizontal RTL and vertical arrows")
+    assert(tree.key_at(headless_core::key_down, headless_core::mod_shift, 20.0) && a.get()[1] == 31.0, "shift arrow")
+    assert(tree.key_at(headless_core::key_page_up, 0, 30.0) && a.get()[1] == 41.0, "page up")
+    assert(tree.key_at(headless_core::key_page_down, 0, 40.0) && a.get()[1] == 31.0, "page down")
+    assert(tree.key_at(headless_core::key_home, 0, 50.0) && a.get() == [0.0, 31.0, 70.0] && nodes[0].focused(), "Home moves the first")
+    assert(tree.key_at(headless_core::key_end, 0, 60.0) && a.get() == [0.0, 31.0, 100.0] && nodes[2].focused(), "End moves the last")
+    rtl.set(false)
+    tree.frame(240.0, 240.0, now=70.0)
+    assert(middle.ask_focus(visible=true) && tree.key_at(headless_core::key_right, 0, 80.0) && a.get()[1] == 32.0, "live direction")
+    assert(tree.drag_at(groups[0].id(), .Down, 60.0, 80.0, 90.0), "track")
+    assert(a.get()[1] == (if vertical { 60.0 } else { 30.0 }), "vertical reads from bottom")
+    tree.drag_at(groups[0].id(), .Up, 60.0, 80.0, 91.0)
+    tree.dispose()
+  }
+}
+
+test "multi slider controlled values, disabling and disposal" {
+  let a = signals::signal([10.0, 30.0, 60.0])
+  let off = signals::signal(false)
+  let shown = signals::signal(true)
+  let calls : Array[Array[Double]] = []
+  let nodes : Array[view::View] = []
+  let states : Array[MultiThumb] = []
+  let group : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    root.show(fn() { shown.get() }, fn(host) {
+      multi_slider(host, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=100.0, step=5.0,
+        fn(xs) { calls.push(xs) },
+        fn(v, _) { group.push(v); v.width(200.0).height(24.0) },
+        fn(v, st) {
+          nodes.push(v)
+          states.push(st)
+          v.over(true).width(12.0).height(12.0).over_at(fn() { (Some(st.part() * 188.0), Some(6.0), None, None) })
+        }, disabled=fn() { off.get() })
+      ()
+    }, at_once=true)
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let first = nodes[0].id()
+  let track = group[0].id()
+  assert(nodes[0].ask_focus() && tree.key_at(headless_core::key_right, 0, 1.0), "request change")
+  assert(calls == [[15.0, 30.0, 60.0]] && states[0].value() == 10.0, "controlled owner declines")
+  a.set([20.0, 40.0, 80.0, 90.0])
+  tree.frame(240.0, 100.0, now=10.0)
+  assert(nodes.length() == 4 && nodes[0].alive() && states[0].value() == 20.0, "only mount new indices")
+  let fourth = nodes[3].id()
+  assert(tree.drag_at(track, .Down, 180.0, 8.0, 20.0) && states[3].pressed(), "fourth held")
+  a.set([10.0, 20.0, 70.0])
+  tree.frame(240.0, 100.0, now=30.0)
+  tree.drag_at(track, .Moved, 40.0, 8.0, 31.0)
+  tree.drag_at(track, .Up, 40.0, 8.0, 32.0)
+  assert(!tree.lives(fourth) && calls.length() == 1, "removed active thumb")
+  assert(tree.drag_at(track, .Down, 20.0, 8.0, 40.0), "press before disabling")
+  off.set(true)
+  tree.frame(240.0, 100.0, now=50.0)
+  guard tree.said_of(first) is Some(s) else { panic("disabled slider missing") }
+  assert(!states[0].pressed() && s.actions.length() == 0 && !tree.can_focus(first), "disabled releases and takes no focus")
+  tree.step_at(first, 1, 51.0)
+  tree.key_at(headless_core::key_right, 0, 52.0)
+  off.set(false)
+  tree.frame(240.0, 100.0, now=60.0)
+  tree.drag_at(track, .Moved, 160.0, 8.0, 61.0)
+  assert(calls.length() == 1, "disabled capture cannot resume")
+  tree.drag_at(track, .Up, 160.0, 8.0, 62.0)
+  assert(tree.drag_at(track, .Down, 20.0, 8.0, 70.0) && states[0].pressed(), "pressed again")
+  shown.set(false)
+  tree.frame(240.0, 100.0, now=80.0)
+  assert(!tree.lives(first) && !tree.lives(track) && !tree.drag_at(track, .Moved, 100.0, 8.0, 81.0) && calls.length() == 1, "unmounted")
+  tree.dispose()
+}
+
+test "multi slider fractional steps keep the first equal slot" {
+  let a = signals::signal([0.2, 0.3, 0.7])
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=1.0, step=0.1,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) })
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  assert(nodes[0].ask_focus() && tree.key_at(headless_core::key_right, 0, 1.0), "step to adjacent value")
+  assert(a.get() == [0.3, 0.3, 0.7] && nodes[0].focused(), "first exact decimal match")
+  tree.dispose()
+}
+
+test "multi slider declined crossing preserves the driven slot" {
+  let nodes : Array[view::View] = []
+  let tracks : Array[view::View] = []
+  let a = signals::signal([10.0, 20.0, 70.0])
+  let calls : Array[Array[Double]] = []
+  let tree = make_tree(fn(root) {
+    tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=100.0, step=1.0,
+      fn(xs) { calls.push(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, st) {
+        nodes.push(v)
+        v.over(true).width(12.0).height(12.0).over_at(fn() { (Some(st.part() * 188.0), Some(6.0), None, None) })
+    }))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let track = tracks[0].id()
+  tree.drag_at(track, .Down, 25.0, 7.0, 1.0)
+  tree.drag_at(track, .Moved, 180.0, 12.0, 2.0)
+  tree.drag_at(track, .Moved, 80.0, 12.0, 3.0)
+  tree.drag_at(track, .Up, 80.0, 12.0, 4.0)
+  assert(calls == [[20.0, 70.0, 90.0], [20.0, 40.0, 70.0]], "declined crossing still drives first")
+  assert(nodes[0].focused() && a.get() == [10.0, 20.0, 70.0], "no speculative focus or value")
+  tree.dispose()
+}
+
+test "multi slider reversed bounds and continuous steps" {
+  for step in [0.0, -1.0] {
+    let nodes : Array[view::View] = []
+    let tracks : Array[view::View] = []
+    let a = signals::signal([20.0, 50.0, 100.0])
+    let tree = make_tree(fn(root) {
+      tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=160.0, max=10.0, step=step,
+        fn(xs) { a.set(xs) },
+        fn(v, _) { v.width(200.0).height(24.0) },
+        fn(v, _) { nodes.push(v) }))
+    })
+    tree.frame(240.0, 100.0, now=0.0)
+    let middle = nodes[1]
+    guard tree.said_of(middle.id()) is Some(s) else { panic("no middle thumb") }
+    assert(s.range == Some((10.0, 50.0, 160.0)), "normalized bounds")
+    assert(middle.ask_focus() && tree.key_at(headless_core::key_right, 0, 1.0) && a.get()[1] == 51.5, "key advances a hundredth")
+    assert(tree.step_at(middle.id(), -1, 2.0) && a.get()[1] == 50.0, "reader decrements a hundredth")
+    tree.drag_at(tracks[0].id(), .Down, 51.0, 12.0, 3.0)
+    assert(a.get()[1] == 48.25, "pointer stays continuous")
+    tree.drag_at(tracks[0].id(), .Up, 51.0, 12.0, 4.0)
+    tree.dispose()
+  }
+}
+
+test "multi slider steps from fractional lower bounds" {
+  for base in [0.25, -3.75, 0.123456789, 0.12345678912] {
+    let nodes : Array[view::View] = []
+    let tracks : Array[view::View] = []
+    let a = signals::signal([base, base + 1.0, base + 3.0])
+    let top = base + 4.0
+    let reverse = base < 0.0
+    let tree = make_tree(fn(root) {
+      tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() },
+        min=if reverse { top } else { base }, max=if reverse { base } else { top }, step=1.0,
+        fn(xs) { a.set(xs) },
+        fn(v, _) { v.width(200.0).height(24.0) },
+        fn(v, _) { nodes.push(v) }))
+    })
+    tree.frame(240.0, 100.0, now=0.0)
+    let first = nodes[0]
+    let track = tracks[0].id()
+    assert(first.ask_focus() && tree.key_at(headless_core::key_right, 0, 1.0), "move one")
+    assert(a.get()[0] == base + 1.0 && first.focused(), "fractional origin with equal neighbour")
+    assert(tree.key_at(headless_core::key_right, 0, 2.0) && nodes[1].focused() && a.get()[1] == base + 2.0, "cross the duplicate")
+    assert(tree.step_at(nodes[1].id(), 1, 3.0) && a.get()[1] == base + 3.0 && nodes[1].focused(), "same grid for reader")
+    tree.drag_at(track, .Down, 100.0, 12.0, 4.0)
+    tree.drag_at(track, .Moved, 150.0, 12.0, 5.0)
+    assert(a.get()[0] == base + 3.0 && nodes[0].focused(), "same grid for drag")
+    tree.drag_at(track, .Up, 150.0, 12.0, 6.0)
+    tree.dispose()
+  }
+}
+
+test "multi slider preserves a maximum between step marks" {
+  let nodes : Array[view::View] = []
+  let a = signals::signal([0.0, 1.0, 2.0])
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=0.0, max=37.25, step=10.0,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) })
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  assert(nodes[1].ask_focus() && tree.key_at(headless_core::key_end, 0, 1.0), "reach end")
+  assert(a.get()[2] == 37.25, "clamped maximum")
+  tree.frame(240.0, 100.0, now=2.0)
+  guard tree.said_of(nodes[2].id()) is Some(s) else { panic("missing end") }
+  assert(s.value == "37.25" && s.range == Some((0.0, 37.25, 37.25)), "maximum text and range")
+  tree.dispose()
+}
+
+test "multi slider caller supplies live names and spoken values" {
+  let lang = signals::signal(false)
+  let off = signals::signal(false)
+  let a = signals::signal([10.0, 20.0, 70.0])
+  let group : Array[view::View] = []
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    group.push(multi_slider(root, fn() { if lang.get() { "Niveau" } else { "Level" } }, fn() { a.get() },
+      thumb_label=fn(i, n) {
+        if lang.get() { "Valeur \{i + 1} sur \{n}" } else { "Point \{i + 1} of \{n}" }
+      },
+      value_text=fn(x) { if lang.get() { "\{x.to_int()} pour cent" } else { "\{x.to_int()} percent" } },
+      min=0.0, max=100.0, step=1.0, disabled=fn() { off.get() },
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) }))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let id = nodes[1].id()
+  guard tree.said_of(id) is Some(en) else { panic("missing English thumb") }
+  assert(en.label == "Point 2 of 3" && en.value == "20 percent", "caller controls thumb speech")
+  lang.set(true)
+  tree.frame(240.0, 100.0, now=1.0)
+  guard tree.said_of(group[0].id()) is Some(g) else { panic("missing group") }
+  guard tree.said_of(id) is Some(fr) else { panic("missing French thumb") }
+  assert(g.label == "Niveau" && fr.label == "Valeur 2 sur 3" && fr.value == "20 pour cent", "live locale")
+  off.set(true)
+  a.set([10.0, 25.0, 70.0, 80.0])
+  tree.frame(240.0, 100.0, now=2.0)
+  guard tree.said_of(id) is Some(more) else { panic("lost second thumb") }
+  assert(more.label == "Valeur 2 sur 4" && more.value == "25 pour cent" && more.actions.length() == 0, "disabled count and value")
+  assert(nodes.length() == 4 && !tree.step_at(id, 1, 3.0), "disabled and retained")
+  tree.dispose()
+}
+
+test "multi slider endpoints are adjacent to the last interior mark" {
+  // Each row gives the bounds, step, predecessor of the top and the tenth mark back.
+  for row in [
+    (0.0, 32.25, 10.0, 30.0, 0.0),
+    (0.0, 35.0, 10.0, 30.0, 0.0),
+    (0.0, 37.25, 10.0, 30.0, 0.0),
+    (0.0, 40.0, 10.0, 30.0, 0.0),
+    (0.0, 2.25, 10.0, 0.0, 0.0),
+    (-110.25, 22.0, 10.0, 19.75, -70.25),
+    (-110.25, 24.75, 10.0, 19.75, -70.25),
+    (-110.25, 27.0, 10.0, 19.75, -70.25),
+    (-110.25, 29.75, 10.0, 19.75, -70.25),
+    (0.0, 0.3, 0.1, 0.2, 0.0),
+    (-0.1, 0.2, 0.1, 0.1, -0.1),
+    (-0.7, 0.12, 0.2, 0.1, -0.7),
+  ] {
+    let (low, high, step, prev, page) = row
+    let nodes : Array[view::View] = []
+    let tracks : Array[view::View] = []
+    let a = signals::signal([low, low, prev])
+    let tree = make_tree(fn(root) {
+      tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=low, max=high, step=step,
+        fn(xs) { a.set(xs) },
+        fn(v, _) { v.width(200.0).height(24.0) },
+        fn(v, _) { nodes.push(v) }))
+    })
+    tree.frame(240.0, 100.0, now=0.0)
+    let last = nodes[2]
+    let check = fn(x : Double, reason : String) {
+      assert(a.get() == [low, low, x], reason)
+      tree.frame(240.0, 100.0, now=20.0)
+      guard tree.said_of(last.id()) is Some(s) else { panic("missing last thumb") }
+      assert(s.range == Some((low, x, high)) && s.value == x.to_string(), "spoken endpoint and range")
+    }
+    let key = fn(code : Int, mods : Int) {
+      last.ask_focus()
+      assert(tree.key_at(code, mods, 20.0), "key handled")
+    }
+    key(headless_core::key_end, 0)
+    check(high, "End reaches the declared maximum")
+    key(headless_core::key_right, 0)
+    check(high, "right cannot retreat")
+    key(headless_core::key_left, 0)
+    check(prev, "left visits the last grid mark")
+    key(headless_core::key_right, 0)
+    check(high, "right returns to the endpoint")
+    tree.step_at(last.id(), 1, 20.0)
+    check(high, "reader cannot retreat")
+    tree.step_at(last.id(), -1, 20.0)
+    check(prev, "reader visits the last grid mark")
+    tree.step_at(last.id(), 1, 20.0)
+    check(high, "reader returns to the endpoint")
+    key(headless_core::key_page_down, 0)
+    check(page, "page counts ten neighbours")
+    key(headless_core::key_up, headless_core::mod_shift)
+    check(high, "shift returns to maximum")
+    key(headless_core::key_left, headless_core::mod_shift)
+    check(page, "shift counts ten neighbours")
+    key(headless_core::key_page_up, 0)
+    check(high, "page returns to maximum")
+    let id = tracks[0].id()
+    tree.drag_at(id, .Down, 200.0, 12.0, 21.0)
+    for x in [0.0, 200.0, -20.0, 220.0] {
+      tree.drag_at(id, .Moved, x, 12.0, 22.0)
+      check(if x <= 0.0 { low } else { high }, "drag to and beyond both ends")
+    }
+    tree.drag_at(id, .Up, 220.0, 12.0, 23.0)
+    tree.dispose()
+  }
+}
+
+test "multi slider counts from exact and intermediate controlled values" {
+  let nodes : Array[view::View] = []
+  let a = signals::signal([0.0, 0.3, 2.0])
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=0.0, max=2.0, step=0.1,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) })
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let id = nodes[1].id()
+  for row in [(0.3, 0.2, 0.4), (0.31, 0.3, 0.4), (0.39, 0.3, 0.4)] {
+    a.set([0.0, row.0, 2.0])
+    tree.step_at(id, 1, 1.0)
+    assert(a.get()[1] == row.2, "strict successor of a controlled value")
+    a.set([0.0, row.0, 2.0])
+    tree.step_at(id, -1, 2.0)
+    assert(a.get()[1] == row.1, "strict predecessor of a controlled value")
+  }
+  tree.dispose()
+}
+
+test "multi slider distinguishes arithmetic noise from intermediate values" {
+  let nodes : Array[view::View] = []
+  let calls : Array[Array[Double]] = []
+  let a = signals::signal([-1.0, 0.3, 2.0])
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=-1.0, max=2.0, step=0.1,
+      fn(xs) { calls.push(xs); a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) })
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let middle = nodes[1]
+  middle.ask_focus()
+  for row in [
+    (0.1 + 0.2, 0.2, 0.4),
+    (0.7 - 0.4, 0.2, 0.4),
+    (-0.1 - 0.2, -0.4, -0.2),
+    (-0.7 + 0.4, -0.4, -0.2),
+    (0.3 + 1.0e-12, 0.3, 0.4),
+    (0.3 - 1.0e-12, 0.2, 0.3),
+    (0.3000000000000001, 0.3, 0.4),
+    (0.2999999999999999, 0.2, 0.3),
+  ] {
+    for by in [-1, 1] {
+      let x = if by < 0 { row.1 } else { row.2 }
+      for reader in [false, true] {
+        let before = calls.length()
+        let time = before.to_double() * 2.0 + 1.0
+        a.set([-1.0, row.0, 2.0])
+        if reader {
+          assert(tree.step_at(middle.id(), by, time), "reader step")
+        } else {
+          assert(tree.key_at(if by < 0 { headless_core::key_left } else { headless_core::key_right }, 0, time), "arrow")
+        }
+        tree.frame(240.0, 100.0, now=time + 1.0)
+        assert(calls.length() == before + 1 && calls[before] == [-1.0, x, 2.0], "one step from a noisy or intermediate value")
+        guard tree.said_of(middle.id()) is Some(s) else { panic("missing thumb") }
+        assert(a.get() == calls[before] && middle.focused() && s.value == x.to_string() && s.range == Some((-1.0, x, 2.0)), "next frame follows the step")
+      }
+    }
+  }
+  tree.dispose()
+}
+
+test "multi slider keeps adjacent endpoints and tiny steps distinct" {
+  let ulp = 2.220446049250313e-16
+  for row in [
+    (0.0, 0.1 + 0.2, 0.1, 0.3),
+    (-1.0, -0.7 + 0.4, 0.1, -0.3),
+    (1.0, 1.0 + 3.0 * ulp, ulp, 1.0 + 2.0 * ulp),
+    (0.0, 5.0000000003, 0.0000000001, 5.0000000002),
+  ] {
+    let (low, high, step, prev) = row
+    let a = signals::signal([low, low, high])
+    let nodes : Array[view::View] = []
+    let calls : Array[Double] = []
+    let tree = make_tree(fn(root) {
+      multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=low, max=high, step=step,
+        fn(xs) { calls.push(xs[2]); a.set(xs) },
+        fn(v, _) { v.width(200.0).height(24.0) },
+        fn(v, _) { nodes.push(v) })
+      ()
+    })
+    tree.frame(240.0, 100.0, now=0.0)
+    let last = nodes[2]
+    last.ask_focus()
+    tree.key_at(headless_core::key_left, 0, 1.0)
+    tree.step_at(last.id(), 1, 2.0)
+    tree.step_at(last.id(), -1, 3.0)
+    tree.key_at(headless_core::key_right, 0, 4.0)
+    tree.frame(240.0, 100.0, now=5.0)
+    assert(calls == [prev, high, prev, high], "the endpoint and its predecessor are distinct")
+    guard tree.said_of(last.id()) is Some(s) else { panic("missing endpoint") }
+    assert(s.value == high.to_string() && s.range == Some((low, high, high)), "exact upper bound")
+    tree.dispose()
+  }
+}
+
+test "multi slider stays on the pressed slot until a changed value is accepted" {
+  let nodes : Array[view::View] = []
+  let states : Array[MultiThumb] = []
+  let tracks : Array[view::View] = []
+  let calls : Array[Array[Double]] = []
+  let accept = signals::signal(false)
+  let a = signals::signal([50.0, 50.0, 50.0])
+  let tree = make_tree(fn(root) {
+    tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=0.0, max=100.0, step=1.0,
+      fn(xs) { calls.push(xs); if accept.get() { a.set(xs) } },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, st) {
+        nodes.push(v)
+        states.push(st)
+        v.over(true).width(12.0).height(12.0).over_at(fn() { (Some(st.part() * 188.0), Some(6.0), None, None) })
+    }))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let id = tracks[0].id()
+  let top = fn() { states[2].pressed() && nodes[2].focused() && !states[0].pressed() && !states[1].pressed() }
+  tree.drag_at(id, .Down, 100.0, 12.0, 1.0)
+  assert(top(), "top thumb takes the press")
+  tree.drag_at(id, .Moved, 100.0, 12.0, 2.0)
+  assert(top() && calls.length() == 0, "same position keeps the pressed slot")
+  tree.drag_at(id, .Moved, 100.5, 12.0, 3.0)
+  assert(top() && calls.length() == 0, "same mark keeps the pressed slot")
+  tree.drag_at(id, .Moved, 60.0, 12.0, 4.0)
+  assert(top() && calls == [[30.0, 50.0, 50.0]], "declined crossing keeps the pressed slot")
+  accept.set(true)
+  tree.drag_at(id, .Moved, 58.0, 12.0, 5.0)
+  tree.frame(240.0, 100.0, now=6.0)
+  assert(calls.length() == 2 && a.get() == [29.0, 50.0, 50.0] && states[0].pressed() && nodes[0].focused(), "accepted crossing follows the sorted slot")
+  tree.drag_at(id, .Up, 58.0, 12.0, 7.0)
+  assert(!states[0].pressed() && !states[2].pressed(), "release")
+  // Outside the thumb boxes the track still picks the first nearest slot.
+  tree.drag_at(id, .Down, 100.0, 2.0, 8.0)
+  assert(states[1].pressed() && nodes[0].focused() && calls.length() == 2, "track tie keeps the first without changing focus")
+  tree.drag_at(id, .Moved, 140.0, 2.0, 9.0)
+  assert(states[2].pressed() && nodes[2].focused() && a.get() == [29.0, 50.0, 70.0], "track capture follows an accepted change")
+  tree.drag_at(id, .Up, 140.0, 2.0, 10.0)
+  tree.dispose()
+}
+
+test "multi slider walks tiny marks in both directions" {
+  let nodes : Array[view::View] = []
+  let calls : Array[Double] = []
+  let a = signals::signal([0.0, 5.0, 10.0])
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "Level" }, fn() { a.get() }, min=0.0, max=10.0, step=0.0000000001,
+      fn(xs) { calls.push(xs[1]); a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) })
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let id = nodes[1].id()
+  let path = [5.0000000001, 5.0000000002, 5.0000000003, 5.0000000002, 5.0000000001, 5.0]
+  for i in 0..<path.length() {
+    let time = 2.0 * i.to_double() + 1.0
+    tree.step_at(id, if i < 3 { 1 } else { -1 }, time)
+    tree.frame(240.0, 100.0, now=time + 1.0)
+    guard tree.said_of(id) is Some(s) else { panic("missing tiny step") }
+    assert(s.range == Some((0.0, path[i], 10.0)) && s.value == path[i].to_string(), "tiny step in the next frame")
+  }
+  assert(calls == path, "six distinct changes")
+  tree.dispose()
+}
+
+test "multi slider minimum gap stops thumbs short of their neighbours" {
+  let a = signals::signal([10.0, 40.0, 70.0])
+  let nodes : Array[view::View] = []
+  let tracks : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=100.0, step=10.0,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) }, min_steps_between_thumbs=2))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let track = tracks[0].id()
+  assert(nodes[1].ask_focus() && tree.key_at(headless_core::key_left, 0, 1.0) && a.get() == [10.0, 30.0, 70.0], "one step")
+  assert(tree.key_at(headless_core::key_left, 0, 2.0) && a.get() == [10.0, 30.0, 70.0] && nodes[1].focused(), "held at the gap")
+  assert(tree.step_at(nodes[1].id(), -1, 3.0) && a.get() == [10.0, 30.0, 70.0], "reader held at the gap")
+  assert(tree.key_at(headless_core::key_page_up, 0, 4.0) && a.get() == [10.0, 50.0, 70.0] && nodes[1].focused(), "page stops short")
+  tree.drag_at(track, .Down, 190.0, 12.0, 5.0)
+  tree.drag_at(track, .Moved, 0.0, 12.0, 6.0)
+  assert(a.get() == [10.0, 50.0, 70.0] && nodes[2].focused(), "drag cannot cross")
+  tree.drag_at(track, .Moved, 200.0, 12.0, 7.0)
+  tree.drag_at(track, .Up, 200.0, 12.0, 8.0)
+  assert(a.get() == [10.0, 50.0, 100.0], "drag away")
+  assert(tree.key_at(headless_core::key_end, 0, 9.0) && a.get() == [10.0, 50.0, 100.0], "End keeps the last")
+  assert(nodes[0].ask_focus() && tree.key_at(headless_core::key_home, 0, 10.0) && a.get() == [0.0, 50.0, 100.0], "Home")
+  // A controlled value already inside the gap moves only away from its neighbour.
+  a.set([20.0, 25.0, 100.0])
+  tree.frame(240.0, 100.0, now=20.0)
+  assert(nodes[0].ask_focus() && tree.key_at(headless_core::key_right, 0, 21.0) && a.get() == [20.0, 25.0, 100.0], "no jump back")
+  assert(tree.key_at(headless_core::key_left, 0, 22.0) && a.get() == [10.0, 25.0, 100.0], "moves apart on the grid")
+  tree.dispose()
+}
+
+test "multi slider minimum gap holds on decimal steps" {
+  let a = signals::signal([0.1, 0.4])
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=1.0, step=0.1,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) }, min_steps_between_thumbs=3)
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  assert(nodes[0].ask_focus() && tree.key_at(headless_core::key_right, 0, 1.0) && a.get() == [0.1, 0.4], "lower held")
+  assert(nodes[1].ask_focus() && tree.key_at(headless_core::key_left, 0, 2.0) && a.get() == [0.1, 0.4], "upper held")
+  assert(tree.key_at(headless_core::key_right, 0, 3.0) && a.get() == [0.1, 0.5], "away")
+  assert(tree.key_at(headless_core::key_left, 0, 4.0) && a.get() == [0.1, 0.4], "back to the exact gap")
+  // 0.5 - 3 * 0.1 is 0.19999999999999996: the gap lands on the decimal mark itself.
+  assert(tree.key_at(headless_core::key_right, 0, 5.0) && a.get() == [0.1, 0.5], "away again")
+  assert(nodes[0].ask_focus() && tree.key_at(headless_core::key_right, 0, 6.0) && a.get() == [0.2, 0.5], "up to the gap")
+  tree.dispose()
+}
+
+// One key on one thumb of a slider whose thumbs keep `gap` steps apart.
+fn gap_key(start : Array[Double], min : Double, max : Double, step : Double, gap : Int, index : Int, code : Int) -> Array[Double] {
+  let a = signals::signal(start)
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min~, max~, step~,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) }, min_steps_between_thumbs=gap)
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  assert(nodes[index].ask_focus() && tree.key_at(code, 0, 1.0), "key handled")
+  let out = a.get()
+  tree.dispose()
+  out
+}
+
+test "multi slider minimum gap keeps bounds, grid and order" {
+  let left = headless_core::key_left
+  let right = headless_core::key_right
+  assert(gap_key([10.0, 15.0], 0.0, 100.0, 10.0, 2, 0, left) == [0.0, 15.0], "never below min")
+  assert(gap_key([85.0, 95.0], 0.0, 100.0, 10.0, 2, 1, right) == [85.0, 100.0], "never above max")
+  assert(gap_key([10.0, 15.0], 0.0, 100.0, 10.0, 20, 0, left) == [0.0, 15.0], "gap wider than the track")
+  assert(gap_key([10.0, 15.0], 0.0, 100.0, 10.0, 20, 0, right) == [10.0, 15.0], "wide gap holds")
+  assert(gap_key([-0.4, -0.35], -0.5, 0.5, 0.1, 2, 0, left) == [-0.5, -0.35], "negative decimals")
+  assert(gap_key([40.0, 50.0, 55.0], 0.0, 100.0, 10.0, 2, 1, left) == [40.0, 50.0, 55.0], "squeezed middle holds left")
+  assert(gap_key([40.0, 50.0, 55.0], 0.0, 100.0, 10.0, 2, 1, right) == [40.0, 50.0, 55.0], "squeezed middle holds right")
+  assert(gap_key([30.0, 50.0, 60.0], 0.0, 100.0, 10.0, 2, 1, left) == [30.0, 50.0, 60.0], "kept gap is not broken")
+  assert(gap_key([30.0, 50.0, 60.0], 0.0, 100.0, 10.0, 2, 2, right) == [30.0, 50.0, 70.0], "moves apart")
+  assert(gap_key([20.0, 25.0, 100.0], 0.0, 100.0, 10.0, 2, 0, left) == [10.0, 25.0, 100.0], "on the grid")
+}
+
+test "multi slider minimum gap drags clamp to bounds and neighbours" {
+  let a = signals::signal([20.0, 25.0, 100.0])
+  let tracks : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=100.0, step=0.0,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(_, _) { () }, min_steps_between_thumbs=10))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let track = tracks[0].id()
+  tree.drag_at(track, .Down, 36.0, 12.0, 1.0)
+  assert(a.get() == [18.0, 25.0, 100.0], "pressed thumb moves away")
+  tree.drag_at(track, .Moved, 120.0, 12.0, 2.0)
+  assert(a.get() == [18.0, 25.0, 100.0], "cannot come back into the gap")
+  tree.drag_at(track, .Moved, -50.0, 12.0, 3.0)
+  assert(a.get() == [0.0, 25.0, 100.0], "pinned to min")
+  tree.drag_at(track, .Up, -50.0, 12.0, 4.0)
+  tree.drag_at(track, .Down, 120.0, 12.0, 5.0)
+  tree.drag_at(track, .Moved, 220.0, 12.0, 6.0)
+  assert(a.get() == [0.0, 90.0, 100.0], "stops short of the last")
+  tree.drag_at(track, .Up, 220.0, 12.0, 7.0)
+  tree.dispose()
+}
+
+test "multi slider minimum gap presses take the stacked thumb that can move" {
+  let a = signals::signal([0.0, 0.0])
+  let nodes : Array[view::View] = []
+  let tracks : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    tracks.push(multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=0.0, max=100.0, step=10.0,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) }, min_steps_between_thumbs=1))
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  let track = tracks[0].id()
+  tree.drag_at(track, .Down, 100.0, 12.0, 1.0)
+  assert(a.get() == [0.0, 50.0] && nodes[1].focused(), "upper stacked slot")
+  tree.drag_at(track, .Up, 100.0, 12.0, 2.0)
+  tree.dispose()
+}
+
+test "multi slider default value text keeps large whole numbers" {
+  let a = signals::signal([-3000000000.0, 3000000000.0])
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    multi_slider(root, thumb_label=test_thumb_label, fn() { "" }, fn() { a.get() }, min=-4000000000.0, max=4000000000.0, step=1.0,
+      fn(xs) { a.set(xs) },
+      fn(v, _) { v.width(200.0).height(24.0) },
+      fn(v, _) { nodes.push(v) }, made_for="levels")
+    ()
+  })
+  tree.frame(240.0, 100.0, now=0.0)
+  guard tree.said_of(nodes[0].id()) is Some(lo) && tree.said_of(nodes[1].id()) is Some(hi) else { panic("no thumbs") }
+  assert(lo.value == "-3000000000" && hi.value == "3000000000", "Int64 text: " + lo.value + " " + hi.value)
+  tree.dispose()
+}
