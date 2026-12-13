@@ -4,6 +4,8 @@
 #define MB_ROLE_STORE_H
 #include "role_size.h"
 
+#define MB_ROLE_QUIT_WAIT_MS 1500
+
 static MbRoleSizes roles_kept, role_pending;
 static int role_writing, role_dirty, roles_changed;
 
@@ -76,13 +78,13 @@ static void role_save(int quitting) {
   // A stalled filesystem must not hold up quit. The previous file stays intact.
   if (quitting && role_writing) {
 #ifdef _WIN32
-    ULONGLONG until = GetTickCount64() + 250;
+    ULONGLONG until = GetTickCount64() + MB_ROLE_QUIT_WAIT_MS;
     while (role_writing) {
       ULONGLONG now = GetTickCount64();
       if (now >= until || !SleepConditionVariableSRW(&role_done, &role_lock, (DWORD)(until - now), 0)) break;
     }
 #else
-    gint64 until = g_get_monotonic_time() + 250 * G_TIME_SPAN_MILLISECOND;
+    gint64 until = g_get_monotonic_time() + MB_ROLE_QUIT_WAIT_MS * G_TIME_SPAN_MILLISECOND;
     while (role_writing && g_cond_wait_until(&role_done, &role_lock, until)) {}
 #endif
   }

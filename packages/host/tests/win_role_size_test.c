@@ -102,6 +102,10 @@ static void save_windows(void) {
   role_keep(b, 0);
   b->closing = 1;
   assert(!role_same(&next));
+  for (int i = 0; i < 3; i++) {
+    roles_changed = 1;
+    role_save(0);
+  }
   roles_on_quit(); // "two" is still open
 }
 

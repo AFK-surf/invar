@@ -13,14 +13,28 @@ static void window_for_client(RECT *r, UINT dpi, int inset) {
 }
 
 static WCHAR role_path[MAX_PATH], role_dir[MAX_PATH];
+static LONG role_stage_seq = 0;
 static void role_write(const MbRoleSizes *sizes) {
   WCHAR part[MAX_PATH];
   CreateDirectoryW(role_dir, NULL);
-  HANDLE f = mb_keep_stage_open_w(role_dir, GetCurrentProcessId(), 0, part, MAX_PATH);
+  HANDLE f = mb_keep_stage_open_w(role_dir, GetCurrentProcessId(),
+                                  (int)(unsigned)InterlockedIncrement(&role_stage_seq), part, MAX_PATH);
   if (f == INVALID_HANDLE_VALUE) return;
   DWORD n = 0;
   int ok = WriteFile(f, sizes, (DWORD)sizeof *sizes, &n, NULL) && n == sizeof *sizes;
-  if (!CloseHandle(f) || !ok || !MoveFileExW(part, role_path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(part);
+  int moved = 0;
+  if (CloseHandle(f) && ok) {
+    for (int attempt = 0; attempt < 6; attempt++) {
+      if (MoveFileExW(part, role_path, MOVEFILE_REPLACE_EXISTING)) {
+        moved = 1;
+        break;
+      }
+      DWORD err = GetLastError();
+      if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) || attempt == 5) break;
+      Sleep(10);
+    }
+  }
+  if (!moved) DeleteFileW(part);
 }
 #include "role_store.h"
 
