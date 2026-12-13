@@ -1470,6 +1470,9 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
     return
   }
   if changed {
+    if view_due_at.v == "" {
+      view_due_at.v = signals::last_set_at()
+    }
     view_due.v.set(view_due.v.untracked() + 1)
   } else if !tree.told_since() {
     view_due_at.v = ""
@@ -7705,12 +7708,21 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
     return false
   }
   let res = match view_app.v {
-    Some(tree) if !brings => {
-      let took = signals::ref_new(false)
-      tree.moves_unlaid(fn() { took.v = view_pointer_now(tree, kind, x, y, button, mods, false, more) })
-      took.v
+    Some(tree) => {
+      let defer_scroll_drag = pointing() is Pointing::Finger &&
+      (kind == 1 || kind == 5 || kind == 16) &&
+      (match view_held.v {
+        Some(.Dragging(id)) => tree.claims_scroll(id)
+        _ => false
+      })
+      if !brings || defer_scroll_drag {
+        let took = signals::ref_new(false)
+        tree.moves_unlaid(fn() { took.v = view_pointer_now(tree, kind, x, y, button, mods, false, more) })
+        took.v
+      } else {
+        view_pointer_now(tree, kind, x, y, button, mods, true, more)
+      }
     }
-    Some(tree) => view_pointer_now(tree, kind, x, y, button, mods, true, more)
     Option::None => false
   }
   if (kind == 1 || (kind == 0 && !res)) && view_held.v is Option::None && !(pointing() is Pointing::Finger) {
@@ -10468,10 +10480,11 @@ fn view_pointed(bring? : Bool) -> Unit {
 
   match view_app.v {
     Some(tree) => {
-      if bring {
+      let need_bring = bring && view_point.v is Some(_)
+      if need_bring {
         tree.bring_to(view_moment())
       }
-      view_pointed_laid(tree, laid=bring)
+      view_pointed_laid(tree, laid=need_bring)
     }
     Option::None => ()
   }

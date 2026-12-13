@@ -1,0 +1,100 @@
+// Regression test: finger `touch-move` over a `scrolls_window` list must not trigger unbudgeted
+// synchronous row mounting or full `tree.layout()` before `frame_body` runs (where `frame_budget` is active),
+// while desktop mouse hover moves (`view_point.v is Some(_)`) continue updating pointed state immediately.
+
+import "collections"
+import "signals"
+import "view"
+
+test "touch-move over scrolls_window defers row mount and layout to budgeted frame_body" {
+  let ks = collections::arr_makei(40, fn(i) { i })
+  let sc = view::Scroll::list()
+  let built : Array[(Int, Bool)] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(p : view::View) {
+        let _ = p.width(Some(300.0)).height(Some(200.0))
+        let _ = p.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(slot : view::View, k : Int) {
+            let in_budget = match view_tree() {
+              Some(tr) => tr.frame_budget_active()
+              None => false
+            }
+            built.push((k, in_budget))
+            let _ = slot.box(fn(b : view::View) {
+              let _ = b.height(Some(40.0))
+              let _ = b.words("trow\{k}")
+            })
+          },
+          est=40.0,
+          slop=touch_slop(),
+          at_once=true,
+        )
+      })
+    },
+    begun=fn() { set_frame_work_budget(4.0) },
+  )
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+  let built_initial = built.length()
+  debug_assert(built_initial == 5, "initial frame mounts rows 0..4, got \{built_initial}")
+  let computes_before = tree.work().computes
+
+  // Finger touch-down + two consecutive touch-moves crossing slop and multiple new row boundaries before frame_body.
+  t.touch_raw(0, 1, 150.0, 180.0, 20.0)
+  t.touch_raw(1, 1, 150.0, 110.0, 24.0)
+  t.touch_raw(1, 1, 150.0, 40.0, 28.0)
+
+  debug_assert(
+    built.length() == built_initial,
+    "touch-move must not synchronously mount list_window rows before frame_body: \{built_initial} -> \{built.length()}",
+  )
+  debug_assert(
+    tree.work().computes == computes_before,
+    "touch-move must not trigger full tree.layout() before frame_body: \{computes_before} -> \{tree.work().computes}",
+  )
+
+  // Next frame_body runs with frame_budget_active() == true and mounts the newly visible rows under budget.
+  t.frame(ms=16.0)
+  debug_assert(
+    built.length() > built_initial,
+    "frame_body must mount newly visible scrolled rows: \{built_initial} -> \{built.length()}",
+  )
+  for i in built_initial..<built.length() {
+    let (k, in_budget) = built[i]
+    debug_assert(in_budget, "row \{k} must be mounted inside budgeted frame_body (frame_budget_active() == true)")
+  }
+  let drawn_row6 = collections::arr_iter(t.drawn()).any(fn(d) { d.words == "trow6" })
+  debug_assert(drawn_row6, "row 6 must be drawn after budgeted frame_body")
+
+  t.touch_raw(2, 1, 150.0, 40.0, 40.0)
+  t.dispose()
+}
+
+test "desktop mouse hover move still updates pointed row immediately" {
+  let pointed = [false, false, false, false]
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(Some(300.0)).height(Some(200.0))
+      for i in 0..<4 {
+        let k = i
+        let _ = col.box(fn(r : view::View) {
+          let _ = r.points(true).width(Some(300.0)).height(Some(40.0))
+          r.reacts(fn() { r.pointed() }, fn(p) { pointed[k] = p })
+        })
+      }
+    })
+  })
+  t.frame(ms=16.0)
+  t.move_to(150.0, 60.0)
+  debug_assert(!pointed[0] && pointed[1] && !pointed[2], "mouse move must point at row 1 immediately")
+  t.move_to(150.0, 100.0)
+  debug_assert(!pointed[1] && pointed[2] && !pointed[3], "mouse move must point at row 2 immediately")
+  t.dispose()
+}

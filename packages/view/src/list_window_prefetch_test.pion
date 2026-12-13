@@ -536,3 +536,113 @@ test "list_window prefetch: frontier cap <= 2, direction reversal cleanup, key r
   debug_assert(reused_allocs.v == allocs_after_down, "reversal must recycle prefetched spares into new direction with 0 new allocations: mid=\{allocs_mid}, down=\{allocs_after_down}, after_rev=\{reused_allocs.v}")
   t_r.dispose()
 }
+
+test "list_window prefetch: fast fling (delta >= 12pt) arms on 1st frame up to 3 frontier rows while slow (+2pt) keeps 2-frame hysteresis and cap 2" {
+  // Part A: fast scroll (delta = +20pt >= 12pt) on 100pt rows in a 410pt viewport (rows 0..4 visible throughout x=0..80).
+  let ks_fast = collections::arr_makei(20, fn(i) { i })
+  let sc_fast = Scroll::list()
+  let live_fast : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let t_fast = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(410.0)))
+      p.scrolls_window(
+        sc_fast,
+        fn() { ks_fast },
+        fn(slot : View, k : Int) {
+          live_fast.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_fast.remove(k) })
+            b.height(Is(Some(100.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=100.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  // Frame 0: static frame -> strictly rows 0..4 mounted.
+  t_fast.frame(300.0, 410.0, now=0.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_fast, 4), "fast: row 4 visible")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 5), "fast: row 5 not mounted on static frame")
+
+  // Frame 1: delta = +20pt (>= 12pt) -> arms immediately on 1st frame and prefetches row 5 (1 row/frame).
+  sc_fast.put(20.0)
+  t_fast.frame(300.0, 410.0, now=16.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_fast, 5), "fast: row 5 must prefetch on 1st fast scroll frame")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 6), "fast: at most 1 row prefetched per frame")
+
+  // Frame 2: delta = +20pt -> prefetches row 6 (2nd frontier row).
+  sc_fast.put(40.0)
+  t_fast.frame(300.0, 410.0, now=32.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_fast, 6), "fast: row 6 prefetched on 2nd fast scroll frame")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 7), "fast: row 7 not yet prefetched")
+
+  // Frame 3: delta = +20pt -> prefetches row 7 (3rd frontier row, prefetch_max_fast = 3).
+  sc_fast.put(60.0)
+  t_fast.frame(300.0, 410.0, now=48.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_fast, 7), "fast: row 7 prefetched on 3rd fast scroll frame")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 8), "fast: row 8 must not be prefetched yet")
+
+  // Frame 4: delta = +20pt -> frontier [5, 6, 7] is warm (cap = 3); row 8 MUST NOT prefetch, 0 structure/layout work.
+  let struct_warm = t_fast.work.structure
+  let layout_warm = t_fast.work.computes
+  sc_fast.put(80.0)
+  t_fast.frame(300.0, 410.0, now=64.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 8), "fast: frontier cap must not exceed 3 rows")
+  debug_assert(t_fast.work.structure == struct_warm, "fast: warm 3-row frontier must do 0 structure work")
+  debug_assert(t_fast.work.computes == layout_warm, "fast: warm 3-row frontier must do 0 layout work")
+
+  // Frame 5: direction reversal (-20pt) -> immediately releases all 3 prefetched rows [5, 6, 7].
+  sc_fast.put(60.0)
+  t_fast.frame(300.0, 410.0, now=80.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 5), "fast: row 5 released on reversal")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 6), "fast: row 6 released on reversal")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_fast, 7), "fast: row 7 released on reversal")
+  t_fast.dispose()
+
+  // Part B: slow scroll (delta = +2pt < 12pt) preserves 2-frame hysteresis and frontier cap = 2.
+  let ks_slow = collections::arr_makei(20, fn(i) { i })
+  let sc_slow = Scroll::list()
+  let live_slow : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let t_slow = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(410.0)))
+      p.scrolls_window(
+        sc_slow,
+        fn() { ks_slow },
+        fn(slot : View, k : Int) {
+          live_slow.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_slow.remove(k) })
+            b.height(Is(Some(100.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=100.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t_slow.frame(300.0, 410.0, now=0.0) |> ignore
+  // Frames 1..2 (+2pt each): hysteresis holds, 0 prefetch.
+  sc_slow.put(2.0)
+  t_slow.frame(300.0, 410.0, now=16.0) |> ignore
+  sc_slow.put(4.0)
+  t_slow.frame(300.0, 410.0, now=32.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_slow, 5), "slow: first 2 idle frames must preserve hysteresis")
+  // Frame 3 (+2pt): arms and prefetches row 5.
+  sc_slow.put(6.0)
+  t_slow.frame(300.0, 410.0, now=48.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_slow, 5), "slow: 3rd idle frame arms and prefetches row 5")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_slow, 6), "slow: 1 row per frame")
+  // Frame 4 (+2pt): prefetches row 6 (cap = 2).
+  sc_slow.put(8.0)
+  t_slow.frame(300.0, 410.0, now=64.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_slow, 6), "slow: 4th idle frame prefetches row 6")
+  // Frame 5 (+2pt): cap = 2 reached, row 7 must NOT prefetch.
+  sc_slow.put(10.0)
+  t_slow.frame(300.0, 410.0, now=80.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_slow, 7), "slow: frontier cap must remain 2")
+  t_slow.dispose()
+}
