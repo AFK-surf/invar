@@ -1,0 +1,123 @@
+import "signals"
+
+test "Persian month grid starts on Saturday" {
+  let c = CalendarCore::new(rdp_d(2025, 6, 12), calendar=.Persian, fixed_weeks=false)
+  let cells = c.month_grid()
+  rdp_assert(cells[0].date == rdp_d(2025, 5, 17), "expected May 17, got " + cells[0].date.format_iso())
+}
+test "Persian month page from Khordad" {
+  let c = CalendarCore::new(rdp_d(2025, 6, 12), calendar=.Persian)
+  rdp_assert(c.on_key(key_page_down), "page handled")
+  rdp_assert(c.focused() == rdp_d(2025, 7, 13), "expected July 13, got " + c.focused().format_iso())
+}
+test "Persian month page over Nowruz" {
+  let c = CalendarCore::new(rdp_d(2024, 3, 20), calendar=.Persian)
+  rdp_assert(c.on_key(key_page_down, shift=true), "page handled")
+  rdp_assert(c.focused() == rdp_d(2025, 3, 21), "expected March 21, got " + c.focused().format_iso())
+}
+
+test "calendar: Persian months keep absolute bounds, selection and callbacks" {
+  let shown = signals::signal(rdp_d(2025, 6, 12))
+  let choice : signals::Signal[Option[CalDate]] = signals::signal(None)
+  let c = CalendarCore::new(
+    rdp_d(2025, 6, 12),
+    calendar=.Persian,
+    min_date=rdp_d(2025, 5, 25),
+    max_date=rdp_d(2025, 7, 19),
+    month=fn() { shown.get() },
+    on_month=fn(d) { shown.set(d) },
+    selected=fn() { choice.get() },
+    on_selected=fn(d) { choice.set(d) },
+    is_disabled=fn(d) { d == rdp_d(2025, 7, 13) },
+    required=false,
+  )
+  rdp_assert(c.view_month() == (1404, 3) && c.week_start() == 6 && !c.can_prev_month(), "start bound")
+  rdp_assert(c.is_hidden(rdp_d(2025, 5, 21)) && !c.is_hidden(rdp_d(2025, 5, 22)), "civil boundary")
+  rdp_assert(!c.select(rdp_d(2025, 5, 24)), "before minimum")
+  c.next_month()
+  rdp_assert(shown.get() == rdp_d(2025, 6, 22) && !c.can_next_month(), "absolute month callback")
+  rdp_assert(c.focused() == rdp_d(2025, 7, 14), "disabled day")
+  let at = c.focused()
+  rdp_assert(c.select(at) && choice.get() == Some(at), "absolute selection")
+  rdp_assert(c.select(at) && choice.get() is None, "toggle")
+  c.go_to_month(1405, 1)
+  rdp_assert(c.view_month() == (1404, 4) && !c.select(rdp_d(2025, 7, 20)), "end bound")
+  shown.set(rdp_d(2025, 6, 2))
+  rdp_assert(c.view_month() == (1404, 3), "controlled view")
+}
+
+test "calendar: Persian pages clamp Esfand, reverse and span Nowruz" {
+  let c = CalendarCore::new(rdp_d(2025, 3, 20), calendar=.Persian, months=2, week_start=1)
+  rdp_assert(c.view_month() == (1403, 12) && c.shown_month(1) == (1404, 1), "two civil months")
+  rdp_assert(c.week_start() == 1 && c.grid_dates(1403, 12)[0].weekday() == 1, "explicit Monday")
+  rdp_assert(c.on_key(key_page_down, shift=true) && c.focused() == rdp_d(2026, 3, 20), "Esfand 30 to 29")
+  rdp_assert(c.on_key(key_page_up, shift=true) && c.focused() == rdp_d(2025, 3, 19), "keep 29")
+  rdp_assert(c.on_key(key_left, rtl=true) && c.focused() == rdp_d(2025, 3, 20), "left advances in RTL")
+  let grid = CalendarCore::new(rdp_d(2025, 3, 21), calendar=.Persian)
+  let eve = rdp_d(2025, 3, 20)
+  rdp_assert(grid.week_number(eve) == 1 && grid.week_number(eve, iso=true) == eve.iso_week(), "civil and ISO weeks")
+  rdp_assert(!grid.cell(eve, 1404, 1).in_month && grid.cell(eve, 1403, 12).in_month, "outside")
+  rdp_assert(grid.on_key(key_page_up) && grid.focused() == rdp_d(2025, 2, 19), "Esfand 1")
+}
+
+test "calendar: full Persian cycle round trips and Gregorian defaults stay equivalent" {
+  let system = CalendarSystem::Persian
+  let start = system.month_start(1386, 1)
+  for i in 0..<12053 {
+    let date = start.add_days(i)
+    let (y, m, d) = system.parts(date)
+    rdp_assert(d >= 1 && d <= system.month_length(y, m) && system.month_start(y, m).add_days(d - 1) == date, "round trip")
+  }
+  let day = rdp_d(2024, 2, 29)
+  let a = CalendarCore::new(day)
+  let b = CalendarCore::new(day, calendar=.Gregorian)
+  for key in [key_page_up, key_page_down, key_left, key_right, key_home, key_end] {
+    rdp_assert(a.on_key(key) && b.on_key(key), "handled")
+    let (y, m) = a.view_month()
+    rdp_assert(b.view_month() == (y, m) && a.focused() == b.focused() && a.week_start() == 0, "Gregorian")
+    rdp_assert(a.grid_dates(y, m)[0] == b.grid_dates(y, m)[0], "grid")
+  }
+}
+
+test "calendar: Persian year starts and leap years follow the 33-year arithmetic" {
+  let system = CalendarSystem::Persian
+  // (year, Gregorian Nowruz, days in Esfand)
+  let known = [
+    (1300, rdp_d(1921, 3, 21), 30), (1354, rdp_d(1975, 3, 21), 30), (1370, rdp_d(1991, 3, 21), 30),
+    (1395, rdp_d(2016, 3, 20), 30), (1396, rdp_d(2017, 3, 21), 29), (1399, rdp_d(2020, 3, 20), 30),
+    (1400, rdp_d(2021, 3, 21), 29), (1403, rdp_d(2024, 3, 20), 30), (1404, rdp_d(2025, 3, 21), 29),
+    (1405, rdp_d(2026, 3, 21), 29), (1407, rdp_d(2028, 3, 20), 29), (1408, rdp_d(2029, 3, 20), 30),
+    (1409, rdp_d(2030, 3, 21), 29), (1420, rdp_d(2041, 3, 20), 30), (1500, rdp_d(2121, 3, 21), 29),
+  ]
+  for k in known {
+    let (year, nowruz, esfand) = k
+    rdp_assert(system.month_start(year, 1) == nowruz, "Nowruz \{year}: " + system.month_start(year, 1).format_iso())
+    rdp_assert(system.month_length(year, 12) == esfand, "Esfand \{year}")
+    rdp_assert(system.parts(nowruz.add_days(-1)) == (year - 1, 12, system.month_length(year - 1, 12)), "eve \{year}")
+  }
+  rdp_assert(system.month_length(1404, 0) == 0 && system.month_length(1404, 13) == 0, "out of range months")
+  // Two centuries, every day: civil fields stay in range, consecutive and invertible.
+  let start = system.month_start(1300, 1)
+  let end = system.month_start(1500, 1).to_epoch_days()
+  let mut prev = (1299, 12, 29)
+  let mut e = start.to_epoch_days()
+  while e < end {
+    let date = CalDate::from_epoch_days(e)
+    let (y, m, d) = system.parts(date)
+    let (py, pm, pd) = prev
+    let next = if d > 1 { y == py && m == pm && d == pd + 1 } else if m > 1 { y == py && m == pm + 1 && pd == system.month_length(py, pm) } else { y == py + 1 && pm == 12 }
+    rdp_assert(next && system.month_start(y, m).add_days(d - 1) == date, "day \{e}")
+    prev = (y, m, d)
+    e += 1
+  }
+}
+
+test "calendar: Persian month moves clamp to the shorter month" {
+  let system = CalendarSystem::Persian
+  let mehr = system.month_start(1403, 6).add_days(30)
+  rdp_assert(system.parts(mehr) == (1403, 6, 31), "Shahrivar 31")
+  rdp_assert(system.parts(system.add_months(mehr, 1)) == (1403, 7, 30), "to Mehr 30")
+  rdp_assert(system.parts(system.add_months(mehr, -7)) == (1402, 11, 30), "back over the year")
+  rdp_assert(system.parts(system.add_months(system.month_start(1403, 12).add_days(29), 12)) == (1404, 12, 29), "leap Esfand 30 to 29")
+  rdp_assert(system.parts(system.add_months(system.month_start(1407, 12).add_days(28), 12)) == (1408, 12, 29), "common to leap")
+}
