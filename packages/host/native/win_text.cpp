@@ -1842,7 +1842,32 @@ static void face_changed(int32_t f) {
   keys_stale = 1;
 }
 
+// A glyph the atlas refused (mb_host_glyph_put: no atlas or device, made anew or not yet, or a place outside its
+// pages): what the app placed there holds nothing. The generation moves on, so every glyph is drawn and put again, this
+// one with them, and a frame is asked for to do it, so words that stand still are drawn whole again too. Asked once
+// however many are refused in a frame, and not again while no frame has gone by with none refused: where the frame
+// drawn to put them back is refused too, it asks nothing more (text.pion's none_short), their glyphs put back by the
+// next frame something else asks for (apple_text.m, linux_text.c put_refused).
+// Kept for each window (mb_text_window): the one whose frame is drawn.
+static mb_text_refusals own_refusals;
+static mb_text_refusals *refusals = &own_refusals;
+extern "C" void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
+static void put_refused(void) {
+  generation++;
+  refusals->in_frame++;
+  if (refusals->asked) return;
+  refusals->asked = 1;
+  mb_host_request_frame();
+}
+// A frame of a window begins (mb_text_set_scale, as the host draws each): one of its before it with none refused ends
+// what was asked for them.
+static void frame_begins(void) {
+  if (!refusals->in_frame) refusals->asked = 0;
+  refusals->in_frame = 0;
+}
+
 extern "C" void mb_text_set_scale(double scale) {
+  frame_begins();
   if (scale == text_scale) return;
   text_scale = scale;
   ahead_forget();
@@ -3031,7 +3056,9 @@ extern "C" void mb_host_glyph(int32_t key, double *out) {
 // The glyph drawn last put in the atlas, its top left at x, y.
 extern "C" void mb_host_glyph_put(int32_t key, int32_t x, int32_t y) {
   if (key != held_key || !held_px) return;
-  mb_atlas_upload(x, y, held_w, held_h, held_px);
+  // (refused: what the app placed there holds nothing; the generation moved on, so every glyph is drawn and put again
+  // as the next frame begins, this one with them, not left drawn from an empty place)
+  if (!mb_atlas_upload(x, y, held_w, held_h, held_px)) put_refused();
   free(held_px);
   held_px = NULL;
   held_key = -1;
@@ -3048,7 +3075,9 @@ extern "C" int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
 }
 
 // Cover made by MoonBit (a halo: a byte a pixel, A8) put in the atlas, its top left at x, y (y down the pages, as a
-// glyph's), as a glyph's mask is: each pixel's colour its cover (the atlas is RGBA here). 1 when put.
+// glyph's), as a glyph's mask is: each pixel's colour its cover (the atlas is RGBA here). 1 when put; 0, nothing put,
+// where it is outside the pages the atlas has, its bytes are short, there is no memory to expand it or the atlas
+// refused it (no atlas or device: made anew, or not yet), the app asking again (halo.pion).
 extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
   // multi-page atlas bounds check
   if (!mb_atlas_fits(x, y, w, h)) return 0;
@@ -3057,9 +3086,9 @@ extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h,
   uint8_t *rgba = (uint8_t *)malloc(n * 4);
   if (!rgba) return 0;
   for (size_t i = 0; i < n; i++) rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = rgba[i * 4 + 3] = px[i];
-  mb_atlas_upload(x, y, w, h, rgba);
+  int put = mb_atlas_upload(x, y, w, h, rgba);
   free(rgba);
-  return 1;
+  return put ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------

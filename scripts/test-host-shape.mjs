@@ -644,3 +644,273 @@ test('H.atlasPut expands A8 via reusable u32 scratch buffer across boundary valu
   assertExpanded(up5, tiny, 'post-growth shrink reuse');
   assert.equal(up5.buffer, buf4, 'grown scratch buffer reused for smaller upload');
 });
+
+// A WebGL2 context for the atlas's refusals (#990): its errors queued as GL keeps them (getError reads one off), lost
+// or not, an upload that throws or leaves an out of memory behind it.
+const GL_NO_ERROR = 0, GL_INVALID_OPERATION = 0x0502, GL_OUT_OF_MEMORY = 0x0505;
+function faultyGl() {
+  const st = { errors: [], lost: false, oomNext: 0, throwNext: 0, uploads: 0, errorReads: 0 };
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'st') return st;
+    if (name === 'NO_ERROR') return GL_NO_ERROR;
+    if (name === 'OUT_OF_MEMORY') return GL_OUT_OF_MEMORY;
+    if (name === 'INVALID_OPERATION') return GL_INVALID_OPERATION;
+    if (name === 'CONTEXT_LOST_WEBGL') return 0x9242;
+    if (name === 'getError') return () => (st.errorReads++, st.errors.length ? st.errors.shift() : GL_NO_ERROR);
+    if (name === 'isContextLost') return () => st.lost;
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'checkFramebufferStatus') return () => 1;
+    if (name === 'texSubImage3D') return () => {
+      if (st.throwNext > 0) { st.throwNext--; throw new TypeError('texSubImage3D: overload resolution failed'); }
+      st.uploads++;
+      if (st.oomNext > 0) { st.oomNext--; st.errors.push(GL_OUT_OF_MEMORY); }
+    };
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => ({});
+  } });
+  return gl;
+}
+
+// The page (and a popup beside it where `popup`), its frames drawn by the test (frame()), the app's frame `onFrame`.
+async function atlasHost({ popup = false, onFrame = () => {} } = {}) {
+  const element = () => ({
+    style: {}, attributes: [],
+    addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {},
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }),
+  });
+  const mainGl = faultyGl(), popupGl = faultyGl();
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText: () => ({ width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }),
+    clearRect() {}, fillText() {},
+    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+  };
+  const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => mainGl };
+  const document = {
+    ...element(), fonts: new Set(), body: element(), head: element(), documentElement: element(), title: '',
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
+    getElementById: (id) => id === 'c' ? mainCanvas : element(),
+  };
+  let popupRaf = null;
+  const popupWin = {
+    ...element(), devicePixelRatio: 1, closed: false, screenX: 0, screenY: 0,
+    document: { ...element(), body: element(), head: element(), documentElement: element(), title: '',
+      createElement: () => ({ ...element(), width: 0, height: 0, getContext: (kind) => kind === 'webgl2' ? popupGl : ctx2d }) },
+    requestAnimationFrame(fn) { popupRaf = fn; return 1; },
+    cancelAnimationFrame() {},
+    close() { this.closed = true; },
+  };
+  const rafs = [];
+  const win = {
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 },
+    requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+    getComputedStyle: () => ({ backgroundColor: '#fff' }),
+    open: () => popupWin,
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  const out = new Float64Array(8);
+  // a glyph drawn and put at x, y (H.glyph then H.glyphPut, as text.pion asks)
+  const put = (ch, x, y) => {
+    const k = H.textKey(ch, 16, 400, 0);
+    H.glyph(k, out);
+    return H.glyphPut(k, x, y);
+  };
+  H.run('test', () => onFrame(put), () => {}, () => {}, () => {}, () => {});
+  await new Promise((r) => setTimeout(r, 0));
+  if (popup) assert.equal(H.windows(1, '{}'), 1, 'popup window opened');
+  // the page's frame asked for drawn (false where none is asked)
+  const frame = () => {
+    const f = rafs.pop();
+    rafs.length = 0;
+    if (!f) return false;
+    f(16);
+    return true;
+  };
+  frame();
+  return { H, mainGl, popupGl, put, frame, rafs, popupFrame: () => { const f = popupRaf; popupRaf = null; if (f) f(16); return !!f; } };
+}
+
+test('H.glyphPut refused as WebGL runs out of memory, loses the context or throws: the generation moves on and a frame is asked for (#990)', async () => {
+  const { H, mainGl, put, rafs } = await atlasHost();
+  rafs.length = 0;
+  let gen = H.atlasGeneration();
+  // (as it went: a glyph put cleanly, nothing asked)
+  assert.notEqual(put('A', 0, 0), false);
+  assert.equal(H.atlasGeneration(), gen);
+  assert.equal(rafs.length, 0);
+  // an error of something else left in the context says nothing of the atlas
+  mainGl.st.errors.push(GL_INVALID_OPERATION);
+  assert.notEqual(put('B', 20, 0), false, 'another\'s INVALID_OPERATION is not the atlas\'s');
+  assert.equal(H.atlasGeneration(), gen);
+
+  // out of memory as the glyph was uploaded (outside a frame: read at once)
+  mainGl.st.oomNext = 1;
+  const oom = put('C', 40, 0);
+  assert.ok(H.atlasGeneration() > gen, 'GL_OUT_OF_MEMORY: the generation moved on, so every glyph is put again');
+  assert.equal(oom, false, 'GL_OUT_OF_MEMORY refuses the put');
+  assert.equal(rafs.length, 1, 'a frame asked for to put them again');
+  assert.equal(mainGl.st.errors.length, 0, 'the error read off');
+  // the context lost: nothing uploaded, refused
+  gen = H.atlasGeneration();
+  mainGl.st.lost = true;
+  const ups = mainGl.st.uploads;
+  const lost = put('D', 60, 0);
+  assert.ok(H.atlasGeneration() > gen, 'a lost context: the generation moved on');
+  assert.equal(lost, false, 'a lost context refuses the put');
+  assert.equal(mainGl.st.uploads, ups, 'nothing uploaded to a lost context');
+  mainGl.st.lost = false;
+  // the upload threw
+  gen = H.atlasGeneration();
+  mainGl.st.throwNext = 1;
+  const threw = put('E', 80, 0);
+  assert.ok(H.atlasGeneration() > gen, 'an upload that throws: the generation moved on');
+  assert.equal(threw, false, 'an upload that throws refuses the put');
+  // and then a clean put again
+  gen = H.atlasGeneration();
+  assert.notEqual(put('F', 100, 0), false);
+  assert.equal(H.atlasGeneration(), gen);
+});
+
+test('H.glyphPut in a frame reads GL\'s error once as the frame ends, asks one frame however many are refused, none more while each refuses (#990)', async () => {
+  let plan = { puts: 0, oom: false };
+  let mainGl = null;
+  const host = await atlasHost({ onFrame: (put) => {
+    if (plan.oom) mainGl.st.oomNext = 1;
+    for (let i = 0; i < plan.puts; i++) assert.notEqual(put(String.fromCharCode(65 + i), i * 20, 0), false, 'in a frame: known as it ends');
+  } });
+  mainGl = host.mainGl;
+  const { H, frame, rafs } = host;
+  rafs.length = 0;
+
+  // a frame of 5 glyphs put cleanly: GL asked once as it ends, not once a glyph
+  plan = { puts: 5, oom: false };
+  let reads = mainGl.st.errorReads;
+  H.requestFrame();
+  let gen = H.atlasGeneration();
+  assert.equal(frame(), true);
+  assert.equal(mainGl.st.errorReads - reads, 1, 'one getError for the frame\'s 5 puts');
+  assert.equal(H.atlasGeneration(), gen);
+  assert.equal(rafs.length, 0, 'nothing more asked');
+
+  // a frame whose puts ran GL out of memory: refused as it ends, the generation moved on, one frame asked
+  plan = { puts: 5, oom: true };
+  H.requestFrame();
+  gen = H.atlasGeneration();
+  assert.equal(frame(), true);
+  assert.ok(H.atlasGeneration() > gen, 'refused as the frame ended');
+  assert.equal(rafs.length, 1, 'a frame asked for to put them again');
+  // that frame refused too: nothing more asked (no frame drawn without end while GL stays short)
+  gen = H.atlasGeneration();
+  assert.equal(frame(), true);
+  assert.ok(H.atlasGeneration() > gen);
+  assert.equal(rafs.length, 0, 'not asked again while each frame refuses');
+  // a frame with none refused, then one refused: asked again
+  plan = { puts: 2, oom: false };
+  H.requestFrame();
+  assert.equal(frame(), true);
+  plan = { puts: 2, oom: true };
+  H.requestFrame();
+  assert.equal(frame(), true);
+  assert.equal(rafs.length, 1, 'a refusal after a clean frame asks again');
+});
+
+test('H.atlasPut in a frame reads what the frame\'s glyph puts owed with its own: refused there, not drained away (#990)', async () => {
+  let mainGl = null, H = null, said = null, genAtCover = -1, genBefore = -1;
+  const px = new Uint8Array(24).fill(9);
+  const host = await atlasHost({ onFrame: (put) => {
+    if (!said) return;
+    genBefore = H.atlasGeneration();
+    mainGl.st.oomNext = 1;
+    assert.notEqual(put('A', 0, 0), false);
+    said.cover = H.atlasPut(0, 64, 6, 4, px);
+    genAtCover = H.atlasGeneration();
+  } });
+  ({ mainGl, H } = host);
+  said = {};
+  H.requestFrame();
+  host.frame();
+  assert.equal(said.cover, false, 'the cover read the out of memory');
+  assert.ok(genAtCover > genBefore, 'the glyph\'s put refused with it, there');
+  assert.equal(host.rafs.length, 1, 'a frame asked for');
+});
+
+test('the atlas grown in a frame after its glyphs drains GL\'s errors only once what their puts owed is read (#990)', async () => {
+  let mainGl = null, H = null, go = false, genBefore = -1, genAtGrow = -1, grew = null;
+  const host = await atlasHost({ onFrame: (put) => {
+    if (!go) return;
+    genBefore = H.atlasGeneration();
+    mainGl.st.oomNext = 1;
+    assert.notEqual(put('A', 0, 0), false);
+    // (H.atlasPages drains what was owed before it makes the pages: the glyph's out of memory not lost there)
+    grew = H.atlasPages(false, 2);
+    genAtGrow = H.atlasGeneration();
+  } });
+  ({ mainGl, H } = host);
+  go = true;
+  H.requestFrame();
+  host.frame();
+  assert.equal(grew, true);
+  assert.ok(genAtGrow > genBefore, 'the glyph\'s put refused as the drain read its out of memory');
+  assert.equal(host.rafs.length, 1, 'a frame asked for');
+});
+
+test('H.glyphPut and H.atlasPut with a popup beside the page: one window refusing refuses the put, every window put again (#990)', async () => {
+  const { H, mainGl, popupGl, put, rafs } = await atlasHost({ popup: true });
+  rafs.length = 0;
+  let gen = H.atlasGeneration();
+  // both take it
+  let m = mainGl.st.uploads, p = popupGl.st.uploads;
+  assert.notEqual(put('A', 0, 0), false);
+  assert.equal(mainGl.st.uploads - m, 1);
+  assert.equal(popupGl.st.uploads - p, 1);
+  assert.equal(H.atlasGeneration(), gen);
+  // the page's takes it, the popup's runs out of memory: refused, the generation moved on for both
+  popupGl.st.oomNext = 1;
+  const oom = put('B', 20, 0);
+  assert.ok(H.atlasGeneration() > gen, 'the popup\'s GL_OUT_OF_MEMORY: the generation moved on for every window');
+  assert.equal(oom, false, 'the popup\'s GL_OUT_OF_MEMORY refuses the put');
+  assert.equal(rafs.length, 1, 'a frame asked for to put them again');
+  assert.equal(popupGl.st.errors.length, 0);
+  // the popup's context lost: refused, the page's still put
+  gen = H.atlasGeneration();
+  popupGl.st.lost = true;
+  m = mainGl.st.uploads;
+  const lost = put('C', 40, 0);
+  assert.ok(H.atlasGeneration() > gen, 'the popup\'s lost context: the generation moved on for every window');
+  assert.equal(lost, false, 'the popup\'s lost context refuses the put');
+  assert.equal(mainGl.st.uploads - m, 1, 'the page\'s put all the same');
+  popupGl.st.lost = false;
+
+  // a cover: the popup's out of memory says false, nothing marked put
+  const px = new Uint8Array(24).fill(200);
+  assert.equal(H.atlasPut(0, 64, 6, 4, px), true);
+  popupGl.st.oomNext = 1;
+  assert.equal(H.atlasPut(10, 64, 6, 4, px), false, 'a cover the popup ran out of memory for');
+  popupGl.st.lost = true;
+  assert.equal(H.atlasPut(20, 64, 6, 4, px), false, 'a cover the popup\'s lost context did not take');
+  popupGl.st.lost = false;
+  assert.equal(H.atlasPut(30, 64, 6, 4, px), true);
+});
+
+test('H.atlasPut says false where WebGL ran out of memory, lost the context or threw, and asks no frame (#990)', async () => {
+  const { H, mainGl, put, rafs } = await atlasHost();
+  rafs.length = 0;
+  const px = new Uint8Array(24).fill(100);
+  assert.equal(H.atlasPut(5, 7, 6, 4, px), true);
+  mainGl.st.errors.push(GL_INVALID_OPERATION);
+  assert.equal(H.atlasPut(15, 7, 6, 4, px), true, 'another\'s INVALID_OPERATION is not the atlas\'s');
+  mainGl.st.oomNext = 1;
+  assert.equal(H.atlasPut(25, 7, 6, 4, px), false, 'GL_OUT_OF_MEMORY refuses the cover');
+  assert.equal(mainGl.st.errors.length, 0);
+  mainGl.st.lost = true;
+  assert.equal(H.atlasPut(35, 7, 6, 4, px), false, 'a lost context refuses the cover');
+  mainGl.st.lost = false;
+  mainGl.st.throwNext = 1;
+  assert.equal(H.atlasPut(45, 7, 6, 4, px), false, 'an upload that throws refuses the cover');
+  assert.equal(H.atlasPut(55, 7, 6, 4, px), true);
+  assert.equal(rafs.length, 0, 'a cover refused asks no frame: the app asks for it again (halo.pion)');
+});

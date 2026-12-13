@@ -5462,12 +5462,14 @@ extern "C" int mb_atlas_fits(int x, int y, int w, int h) {
 // atlas.pion places them so) put in with one UpdateSubresource of the strip they make, not one each.
 static int atlas_updates;  // UpdateSubresource calls made for the atlas (read by the tests)
 
-static void atlas_put_now(int page, int x, int y, int w, int h, const void *rgba) {
+// (1 put in; 0 where there is no atlas to put it in)
+static int atlas_put_now(int page, int x, int y, int w, int h, const void *rgba) {
   // (a page the atlas no longer has, its device made anew since it was queued: nothing)
-  if (!ctx || !atlas || page < 0 || page >= atlas_pages_n) return;
+  if (!ctx || !atlas || page < 0 || page >= atlas_pages_n) return 0;
   atlas_updates++;
   D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
   ctx->UpdateSubresource(atlas, D3D11CalcSubresource(0, (UINT)page, 1), &box, rgba, (UINT)w * 4, 0);
+  return 1;
 }
 
 // What is queued for the atlas put in it (before anything draws from it, or its texture is made anew).
@@ -5535,11 +5537,12 @@ static void atlas_flush(void) {
   atlas_px_len = 0;
 }
 
-void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
-  // (a region outside the atlas or empty: its occupancy unknown, so every window's next frame drawn again)
-  if (!atlas || !rgba || !mb_atlas_fits(x, y, w, h)) {
+int mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
+  // (a region outside the atlas or empty, or no atlas or device to put it in (made anew, or not yet): its occupancy
+  // unknown, so every window's next frame drawn again, and refused: the caller asks again, win_text.cpp put_refused)
+  if (!atlas || !ctx || !rgba || !mb_atlas_fits(x, y, w, h)) {
     g_atlas_overwrite_seq++;
-    return;
+    return 0;
   }
   int page = y / mb_atlas_size, ly = y - page * mb_atlas_size;
   if (atlas_occ_mark(page, x, ly, w, h)) g_atlas_overwrite_seq++;
@@ -5551,8 +5554,7 @@ void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
     AtlasPut *grown = (AtlasPut *)realloc(atlas_puts, (size_t)cap * sizeof *atlas_puts);
     if (!grown) {
       atlas_flush();
-      atlas_put_now(page, x, ly, w, h, rgba);
-      return;
+      return atlas_put_now(page, x, ly, w, h, rgba);
     }
     atlas_puts = grown;
     atlas_puts_cap = cap;
@@ -5564,8 +5566,7 @@ void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
     uint8_t *grown = (uint8_t *)realloc(atlas_px_buf, cap);
     if (!grown) {
       atlas_flush();
-      atlas_put_now(page, x, ly, w, h, rgba);
-      return;
+      return atlas_put_now(page, x, ly, w, h, rgba);
     }
     atlas_px_buf = grown;
     atlas_px_cap = cap;
@@ -5573,6 +5574,7 @@ void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
   memcpy(atlas_px_buf + atlas_px_len, rgba, bytes);
   atlas_puts[atlas_puts_n++] = {page, x, ly, w, h, atlas_px_len};
   atlas_px_len += bytes;
+  return 1;
 }
 
 // ---------------------------------------------------------------------------
