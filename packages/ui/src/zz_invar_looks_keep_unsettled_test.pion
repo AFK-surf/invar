@@ -1,0 +1,40 @@
+import "view"
+
+///|
+test "looks_keep skips copying instances while scroll_paint_uncompared is set and recovers on settled frame" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(16.0)
+    root.box(fn(mark : view::View) {
+      mark.width(24.0).height(16.0).ground(0xff3366ffL)
+      cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p, rot=p * 6.0) }, resident=true)
+    })
+  }, w=300.0, h=200.0, time=0.0)
+  t.check_looks(false)
+  t.frame_at(100.0)
+  let c = g()
+  debug_assert(looks_base.looks, "expected active cycle_look to set looks_base.looks")
+  debug_assert(looks_base.settled, "expected initial still frame to settle looks_base")
+  debug_assert(c.ninst > 0 && looks_base.inst.length() >= c.ninst * inst_size, "expected non-empty looks_base.inst")
+  // Plant a sentinel in looks_base.inst and simulate an active scroll paint (scroll_paint_uncompared = true).
+  let sentinel : Float = -987654.25f
+  debug_assert(c.inst[0] != sentinel, "c.inst[0] unexpectedly collided with sentinel")
+  looks_base.inst[0] = sentinel
+  scroll_paint_uncompared.v = true
+  looks_keep(c)
+  debug_assert(!looks_base.settled && !looks_base.built, "uncompared scroll paint must mark looks_base unsettled")
+  debug_assert(looks_base.looks, "looks_base.looks must remain true while cycle_frame is non-empty")
+  debug_assert(looks_base.inst[0] == sentinel, "looks_keep must skip copying c.inst while looks_base.settled is false")
+  // Next settled frame: !looks_base.settled forces paint_frame, which resets scroll_paint_uncompared,
+  // marks looks_base.settled = true, and refreshes looks_base.inst with real instances.
+  let paints0 = paints_alone.v
+  let looks0 = t.looks_alone()
+  t.frame_at(200.0)
+  debug_assert(paints_alone.v == paints0 + 1, "expected unsettled frame to repaint via paint_frame")
+  debug_assert(t.looks_alone() == looks0, "unsettled frame must not take looks_frame")
+  debug_assert(looks_base.settled && looks_base.built, "settled frame must restore looks_base.settled")
+  debug_assert(looks_base.inst[0] != sentinel, "settled looks_keep must copy fresh instances into looks_base.inst")
+  // Following frame with no scroll changes must hit looks_alone normally.
+  t.frame_at(300.0)
+  debug_assert(t.looks_alone() == looks0 + 1 && t.painted_why() == "", "subsequent frame must hit looks_alone")
+  t.dispose()
+}
