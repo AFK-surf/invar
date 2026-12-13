@@ -1,0 +1,127 @@
+import "signals"
+
+// What a node draws kept (Ctx::keep_drawing) and drawn again (Ctx::draw_drawing), relative to the same node at the
+// same place: every instance where it was, one that is turned turning about the point it turned about, a perspective
+// quad's corners (kind 17, slots 32-39) where they were.
+
+///|
+/// A 40×20 row in a list at (100, 50), turned by `rot` (none at 0), kept relative to the list: the Tester, the list's
+/// node and the drawing kept.
+fn ddt_kept_row(rot : Double) -> (Tester, Int, Drawing) {
+  let drawing = Drawing::new()
+  let at : signals::Ref[(Int, Int)] = signals::ref_new((-1, -1))
+  let t = Tester::new(fn(c : Ctx) {
+    let _ = c.box(pl=100.0, pt=50.0, fn() {
+      let list = c.box(fn() {
+        at.v = (-1, c.box(w=Size::Px(40.0), h=Size::Px(20.0), bg=0xff8800ffL, fn() { () }))
+      })
+      if rot != 0.0 {
+        c.look(at.v.1, look(rot=rot))
+      }
+      c.keep_drawing(at.v.1, list, drawing)
+      at.v = (list, at.v.1)
+    })
+  }, w=400.0, h=300.0)
+  t.draw()
+  debug_assert(drawing.insts.length() == inst_size, "the row is kept: \{drawing.insts.length() / inst_size} instances kept")
+  (t, at.v.0, drawing)
+}
+
+///|
+/// Where `d` is drawn again relative to `list` with `l`: its first instance's offset in the frame.
+fn ddt_replay(list : Int, d : Drawing, l : Look) -> Int {
+  let c = g()
+  let b = c.ninst * inst_size
+  push_clip(0.0, 0.0, 400.0, 300.0)
+  c.draw_drawing(d, list, l)
+  pop_clip()
+  b
+}
+
+test "a kept drawing of a turned node drawn again where it was turns about the point it turned about" {
+  let (t, list, drawing) = ddt_kept_row(0.5)
+  let c = g()
+  // the row as the frame drew it
+  let mut live = -1
+  for q in 0..<c.ninst {
+    if c.inst[q * inst_size + 32] == 0.5f {
+      live = q * inst_size
+    }
+  }
+  debug_assert(live >= 0, "the row is drawn turned")
+  let (lx, ly, px, py) = (c.inst[live], c.inst[live + 1], c.inst[live + 33], c.inst[live + 34])
+  debug_assert(lx == 100.0f && ly == 50.0f && px == 120.0f && py == 60.0f, "drawn at (\{lx.to_double()}, \{ly.to_double()}) about (\{px.to_double()}, \{py.to_double()})")
+  debug_assert(drawing.insts[0] == 0.0f && drawing.insts[1] == 0.0f && drawing.insts[33] == 20.0f && drawing.insts[34] == 10.0f, "kept from the list's corner: at (\{drawing.insts[0].to_double()}, \{drawing.insts[1].to_double()}) about (\{drawing.insts[33].to_double()}, \{drawing.insts[34].to_double()})")
+  let b = ddt_replay(list, drawing, look())
+  debug_assert(c.inst[b] == lx && c.inst[b + 1] == ly && c.inst[b + 32] == 0.5f, "its rect where it was, turned as it was: (\{c.inst[b].to_double()}, \{c.inst[b + 1].to_double()})")
+  debug_assert(c.inst[b + 33] == px && c.inst[b + 34] == py, "it turns about (\{c.inst[b + 33].to_double()}, \{c.inst[b + 34].to_double()}); it turned about (\{px.to_double()}, \{py.to_double()})")
+  t.dispose()
+}
+
+test "a kept turned drawing drawn again moved and scaled turns about its point moved and scaled as its rect is" {
+  let (t, list, drawing) = ddt_kept_row(0.5)
+  let c = g()
+  let l = look(dx=15.0, dy=-10.0, sx=2.0, sy=2.0)
+  let b = ddt_replay(list, drawing, l)
+  // about the drawing's rect (as draw_drawing's look is), as transform_insts_raw moves a point
+  let n = c.nodes[list]
+  let oxf = (n.x + drawing.x + l.ox * drawing.w).to_float()
+  let oyf = (n.y + drawing.y + l.oy * drawing.h).to_float()
+  let (sxf, syf, dxf, dyf) = (l.sx.to_float(), l.sy.to_float(), l.dx.to_float(), l.dy.to_float())
+  let at = fn(v : Float, o : Float, s : Float, d : Float) -> Float { o + (v - o) * s + d }
+  let (ex, ey) = (at(100.0f, oxf, sxf, dxf), at(50.0f, oyf, syf, dyf))
+  let (epx, epy) = (at(120.0f, oxf, sxf, dxf), at(60.0f, oyf, syf, dyf))
+  debug_assert(c.inst[b] == ex && c.inst[b + 1] == ey && c.inst[b + 32] == 0.5f, "its rect at (\{c.inst[b].to_double()}, \{c.inst[b + 1].to_double()}), not (\{ex.to_double()}, \{ey.to_double()})")
+  debug_assert(c.inst[b + 33] == epx && c.inst[b + 34] == epy, "it turns about (\{c.inst[b + 33].to_double()}, \{c.inst[b + 34].to_double()}), not (\{epx.to_double()}, \{epy.to_double()})")
+  // (its middle stays its middle: the row's middle moved and scaled as its rect is)
+  debug_assert(c.inst[b + 33] == c.inst[b] + c.inst[b + 2] / 2.0f && c.inst[b + 34] == c.inst[b + 1] + c.inst[b + 3] / 2.0f, "it turns about its own middle")
+  t.dispose()
+}
+
+test "a kept drawing of a node not turned drawn again leaves what slots 33 and 34 hold" {
+  let (t, list, drawing) = ddt_kept_row(0.0)
+  let c = g()
+  debug_assert(drawing.insts[32] == 0.0f, "not turned")
+  let (k33, k34) = (drawing.insts[33], drawing.insts[34])
+  let b = ddt_replay(list, drawing, look())
+  debug_assert(c.inst[b] == 100.0f && c.inst[b + 1] == 50.0f && c.inst[b + 32] == 0.0f, "its rect where it was, not turned")
+  debug_assert(c.inst[b + 33] == k33 && c.inst[b + 34] == k34, "slots 33, 34 (\{c.inst[b + 33].to_double()}, \{c.inst[b + 34].to_double()}) as kept (\{k33.to_double()}, \{k34.to_double()})")
+  t.dispose()
+}
+
+test "a kept perspective quad drawn again has its corners where they were, moved and scaled as points" {
+  let (t, list, drawing) = ddt_kept_row(0.0)
+  let c = g()
+  // a perspective quad kept from the list's corner (kind 17: corners x0, y0 .. x3, y3 in 32-39), in place of the row
+  let quad = PerspectiveQuad::from_corners(4.0, 2.0, 0.9, 36.0, 3.0, 1.1, 5.0, 18.0, 0.9, 35.0, 17.0, 1.1, 40.0, 20.0)
+  let kept = FixedArray::make(inst_size, 0.0f)
+  write_perspective_inst(kept, 0, quad, 7, (0.0, 0.0, 1.0, 1.0), 6.0, Some((2.0, 3.0, 4.0, 5.0)), 0.0, 0xffffffffL, 1.0, (-1.0e9, -1.0e9, 1.0e9, 1.0e9))
+  for j in 0..<inst_size {
+    drawing.insts[j] = kept[j]
+  }
+  let corners = [4.0f, 2.0f, 36.0f, 3.0f, 5.0f, 18.0f, 35.0f, 17.0f]
+  let b = ddt_replay(list, drawing, look())
+  for j in 0..<8 {
+    let want = corners[j] + (if j % 2 == 0 { 100.0f } else { 50.0f })
+    debug_assert(c.inst[b + 32 + j] == want, "corner slot \{32 + j} at \{c.inst[b + 32 + j].to_double()}, not \{want.to_double()}")
+  }
+  let l = look(dx=15.0, dy=-10.0, sx=2.0, sy=3.0)
+  let b2 = ddt_replay(list, drawing, l)
+  let n = c.nodes[list]
+  let oxf = (n.x + drawing.x + l.ox * drawing.w).to_float()
+  let oyf = (n.y + drawing.y + l.oy * drawing.h).to_float()
+  for j in 0..<8 {
+    let v = c.inst[b + 32 + j]
+    let want = if j % 2 == 0 {
+      oxf + (v - oxf) * l.sx.to_float() + l.dx.to_float()
+    } else {
+      oyf + (v - oyf) * l.sy.to_float() + l.dy.to_float()
+    }
+    debug_assert(c.inst[b2 + 32 + j] == want, "moved and scaled, corner slot \{32 + j} at \{c.inst[b2 + 32 + j].to_double()}, not \{want.to_double()}")
+  }
+  // its card's own radius, size and corners' radii (as its texture is) not scaled with it
+  for s in [4, 6, 7, 56, 57, 58, 59] {
+    debug_assert(c.inst[b2 + s] == kept[s], "slot \{s} of its card at \{c.inst[b2 + s].to_double()}, not \{kept[s].to_double()}")
+  }
+  t.dispose()
+}
