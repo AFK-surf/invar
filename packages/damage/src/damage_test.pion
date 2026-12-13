@@ -1084,9 +1084,20 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
     None => debug_assert(false, "expected Some from occlude_moved for translucent kind 0 with occ_hid == 0")
   }
 
-  // 2) Opaque kind 0 (alpha == 1.0) must safely return None from occlude_moved.
-  let f2_opaque = mk_scene(30.0, 0.4, 1.0, 70.0)
-  debug_assert(fast.occlude_moved(f2_opaque, 5, 400.0, 300.0, [4]) is None, "opaque kind 0 must fall back to full occlude")
+  // 2) Small opaque kind 0 (area < w * h * cover_least) succeeds in occlude_moved.
+  let f2_small_opaque = mk_scene(30.0, 0.4, 1.0, 70.0)
+  let _ = whole.next(f2_small_opaque, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  let _ = fast.moved(f2_small_opaque, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [4])
+  let (want_s_occ, want_s_n) = whole.occlude(f2_small_opaque, 5, 400.0, 300.0)
+  match fast.occlude_moved(f2_small_opaque, 5, 400.0, 300.0, [4]) {
+    Some((got_occ, got_n)) => {
+      debug_assert(got_n == want_s_n, "small opaque kind 0 occlude_moved count must match occlude")
+      for i in 0..<(got_n * 60) {
+        debug_assert(got_occ[i] == want_s_occ[i], "small opaque kind 0 occlude_moved must match occlude")
+      }
+    }
+    None => debug_assert(false, "expected Some from occlude_moved for small opaque kind 0")
+  }
 
   // 3) When occ_hid > 0, kind 0 must safely return None from occlude_moved.
   let f_occ = mk_frame([
@@ -1100,4 +1111,61 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
   debug_assert(hid_n == 2, "expected 1 hidden unit so occ_hid > 0")
   f_occ[2 * 60 + 11] = 0.25
   debug_assert(d_hid.occlude_moved(f_occ, 3, 400.0, 300.0, [2]) is None, "occ_hid > 0 must fall back to full occlude for kind 0")
+}
+
+test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kind 0, small opaque kind 0, and reject large opaque kind 0" {
+  // Scene:
+  // 0: kind 2 shadow (switch knob drop shadow)
+  // 1: kind 0 small opaque knob (24x24 = 576 < 400*300*0.125 = 15000)
+  // 2: kind 0 rotated opaque rect (even if large 200x100 >= 15000, rot != 0 cannot be a cover)
+  // 3: kind 0 large unrotated opaque rect (200x100 = 20000 >= 15000) -> must fall back to full occlude
+  let mk = fn(sx : Double, kx : Double, rot : Double, lx : Double) -> FixedArray[Float] {
+    let f = mk_frame([
+      (sx, 40.0, 24.0, 24.0, 2),
+      (kx, 38.0, 24.0, 24.0, 0),
+      (100.0, 80.0, 200.0, 100.0, 0),
+      (lx, 180.0, 200.0, 100.0, 0),
+    ])
+    // shadow blur
+    f[7] = 4.0f
+    // rotated rect (index 2)
+    f[2 * 60 + 32] = rot.to_float()
+    f[2 * 60 + 33] = 200.0f
+    f[2 * 60 + 34] = 130.0f
+    // make index 3 translucent on frame 0 so it's not initially in cover_log when we test it,
+    // wait: test large opaque on a fresh Damage too!
+    f[3 * 60 + 11] = 0.5f
+    f
+  }
+  let whole = Damage::new()
+  let fast = Damage::new()
+  let s0 = mk(10.0, 10.0, 0.5, 20.0)
+  let _ = whole.next(s0, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  let _ = fast.next(s0, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  let _ = whole.occlude(s0, 4, 400.0, 300.0)
+  let _ = fast.occlude(s0, 4, 400.0, 300.0)
+
+  // Move shadow (0), small opaque knob (1), and rotate large rect (2).
+  let s1 = mk(22.0, 22.0, 1.25, 20.0)
+  let want_parts = whole.next(s1, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
+  match fast.moved(s1, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0, 1, 2]) {
+    Some(got_parts) => debug_assert(rects_eq(got_parts, want_parts), "kind 2 + small/rotated kind 0 moved must match Damage::next")
+    None => debug_assert(false, "expected Some from Damage::moved for kind 2 + kind 0")
+  }
+  let (want_occ, want_n) = whole.occlude(s1, 4, 400.0, 300.0)
+  match fast.occlude_moved(s1, 4, 400.0, 300.0, [0, 1, 2]) {
+    Some((got_occ, got_n)) => {
+      debug_assert(got_n == want_n, "occlude_moved count must match occlude")
+      for i in 0..<(got_n * 60) {
+        debug_assert(got_occ[i] == want_occ[i], "occlude_moved data must match occlude")
+      }
+    }
+    None => debug_assert(false, "expected Some from occlude_moved for kind 2 + small opaque + rotated kind 0")
+  }
+
+  // Large unrotated opaque kind 0 (>= 12.5% window area) must return None from occlude_moved.
+  let s2 = copy_frame(s1)
+  s2[3 * 60 + 11] = 1.0f
+  s2[3 * 60] = 30.0f
+  debug_assert(fast.occlude_moved(s2, 4, 400.0, 300.0, [3]) is None, "large unrotated opaque kind 0 must fall back to full occlude")
 }

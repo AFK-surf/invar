@@ -676,8 +676,21 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
       }
     }
     for h in node_looks {
-      if h.at >= 0 && h.at < count && buf[h.at * inst_size + 5] == 0.0f && buf[h.at * inst_size + 20] == 0.0f && !arr.contains(h.at) {
-        arr.push(h.at)
+      if h.at >= 0 && h.at < count {
+        let b = h.at * inst_size
+        let k = buf[b + 5]
+        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !arr.contains(h.at) {
+          arr.push(h.at)
+        }
+      }
+    }
+    for h in node_turns {
+      if h.at >= 0 && h.at < count {
+        let b = h.at * inst_size
+        let k = buf[b + 5]
+        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !arr.contains(h.at) {
+          arr.push(h.at)
+        }
       }
     }
     arr

@@ -1920,6 +1920,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what changes how the tree is drawn from here on counted past what its rows are kept as now: Ctx::ride_kept_for)
   let paint_rev = tree.drawn_rev_taken()
   let n0 = self.ninst
+  if !shooting.v && !dry_run_glyphs.v {
+    node_turns.clear()
+    tree.turn_fast_clear()
+  }
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
   if paint_phase.v == 1 && !shooting.v && !rec_whole.v && dr.mode == 0 && paint_ahead_able() {
@@ -3465,7 +3469,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         self.emit_flush_outer_ring_seal(tree, tree.paint_content_at(node_at), x, y, a_eff, s, ground_drawn, turn)
       }
       let k_block = self.ninst
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform)
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0)
       self.corners_round = prev_round
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
@@ -4131,7 +4135,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
 /// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
 /// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false) -> Int64 {
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, has_turn~ : Bool = false) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -4176,6 +4180,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   let mut drawn_mid_y = 0.0
   let mut ring_at = -1
   let mut ring_count = 0
+  let mut has_shapes = false
   let mut content_cache : Option[view::Content] = pre_content
   if draws_any {
     let has_picture = p.has_picture
@@ -4244,6 +4249,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     drawn_mid_y = block.drawn_mid_y
     ring_at = block.ring_at
     ring_count = block.ring_count
+    has_shapes = !block.shapes.is_empty()
   } else {
     self.scale = prev_scale
     words_zoom.v = prev_zoom
@@ -4407,24 +4413,132 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   // (what it draws itself turned where it is drawn, as a look's turn is: about its middle, or the middle of what it
   // draws, as its block was made, its picture all of it: View::turn)
   let r = turn
-  if r != 0.0 {
+  if (has_turn || r != 0.0) && self.ninst > i0 {
     let about_drawn = tree.turns_about_drawn(cid)
-    // (where it turns about, in the window: its middle, the middle of what its block draws, or, with a picture, of
-    // what it drew this frame, its picture as far as it drew one)
-    let mut px = 0.0
-    let mut py = 0.0
-    if !about_drawn {
-      px = x + cw / 2.0 * s
-      py = y + ch / 2.0 * s
-    } else if has_image {
-      let mid = inst_range_middle(self.inst, i0, self.ninst)
-      px = mid.0
-      py = mid.1
-    } else {
-      px = x + drawn_mid_x * s
-      py = y + drawn_mid_y * s
+    let eligible = !shooting.v &&
+    !dry_run_glyphs.v &&
+    list_riding.v is Option::None &&
+    !no_split_shapes &&
+    !(ring_at >= 0 && ring_count > 0) &&
+    p.ring_w == 0.0 &&
+    !(about_drawn && has_image) &&
+    !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
+    !(
+      !view_cycle_looks.is_empty() &&
+      view_cycle_looks.get(tree.phys_id()) is Some(nodes) &&
+      nodes.get(cid) is Some(Some(_))
+    )
+    if r != 0.0 || eligible {
+      // (where it turns about, in the window: its middle, the middle of what its block draws, or, with a picture, of
+      // what it drew this frame, its picture as far as it drew one)
+      let mut px = 0.0
+      let mut py = 0.0
+      if !about_drawn {
+        px = x + cw / 2.0 * s
+        py = y + ch / 2.0 * s
+      } else if has_image {
+        let mid = inst_range_middle(self.inst, i0, self.ninst)
+        px = mid.0
+        py = mid.1
+      } else {
+        px = x + drawn_mid_x * s
+        py = y + drawn_mid_y * s
+      }
+      let ck = clip_top()
+      if eligible {
+        let mut can_fast = true
+        if has_shapes {
+          let c0 = clip_stack[ck]
+          let c1 = clip_stack[ck + 1]
+          let c2 = clip_stack[ck + 2]
+          let c3 = clip_stack[ck + 3]
+          let dx = dmax((x - px).abs(), (x + cw * s - px).abs())
+          let dy = dmax((y - py).abs(), (y + ch * s - py).abs())
+          let rad = (dx * dx + dy * dy).sqrt() + 2.0
+          let vx0 = if self.width > 0.0 { dmax(0.0, c0) } else { c0 }
+          let vy0 = if self.height > 0.0 { dmax(0.0, c1) } else { c1 }
+          let vx1 = if self.width > 0.0 { dmin(self.width, c2) } else { c2 }
+          let vy1 = if self.height > 0.0 { dmin(self.height, c3) } else { c3 }
+          if cw * s > 256.0 || ch * s > 256.0 || px - rad < vx0 || px + rad > vx1 || py - rad < vy0 || py + rad > vy1 {
+            can_fast = false
+          }
+        }
+        if can_fast {
+          for q in i0..<self.ninst {
+            if self.inst[q * inst_size + 32] != 0.0f {
+              can_fast = false
+              break
+            }
+          }
+        }
+        if can_fast {
+          for r_cur in ridings {
+            r_cur.spoiled = true
+          }
+          let c0 = clip_stack[ck]
+          let c1 = clip_stack[ck + 1]
+          let c2 = clip_stack[ck + 2]
+          let c3 = clip_stack[ck + 3]
+          let t0 = 1.0e-5 * dmax(1.0, c0.abs())
+          let t1 = 1.0e-5 * dmax(1.0, c1.abs())
+          let t2 = 1.0e-5 * dmax(1.0, c2.abs())
+          let t3 = 1.0e-5 * dmax(1.0, c3.abs())
+          let co = clip_out_top()
+          let pxf = px.to_float()
+          let pyf = py.to_float()
+          for q in i0..<self.ninst {
+            let b = q * inst_size
+            let a16 = self.inst[b + 16].to_double()
+            let a17 = self.inst[b + 17].to_double()
+            let a18 = self.inst[b + 18].to_double()
+            let a19 = self.inst[b + 19].to_double()
+            let screen = if (a16 - c0).abs() <= t0 &&
+            (a17 - c1).abs() <= t1 &&
+            (a18 - c2).abs() <= t2 &&
+            (a19 - c3).abs() <= t3 {
+              1.0f
+            } else {
+              0.0f
+            }
+            let has_outer = co >= 0 && !inst_has_outer_out(self.inst, b) && clip_out_hits_rect(co, a16, a17, a18, a19)
+            let outer = if has_outer {
+              let arr = FixedArray::make(12, 0.0f)
+              for j in 0..<12 {
+                arr[j] = clip_out_stack[co + j].to_float()
+              }
+              arr
+            } else {
+              empty_turn_outer
+            }
+            let orig_outer = if has_outer {
+              let arr = FixedArray::make(12, 0.0f)
+              for j in 0..<12 {
+                arr[j] = self.inst[b + 40 + j]
+              }
+              arr
+            } else {
+              empty_turn_outer
+            }
+            node_turns.push(NodeTurnHead::{
+              at: q,
+              id: cid,
+              px: pxf,
+              py: pyf,
+              screen: screen,
+              has_outer: has_outer,
+              outer: outer,
+              orig_outer: orig_outer,
+              base_r: r,
+              applied_r: r,
+            })
+          }
+          tree.turn_fast_set(cid, true)
+        }
+      }
+      if r != 0.0 {
+        turn_insts_clip(self.inst, i0, self.ninst, r, px, py, ck)
+      }
     }
-    turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
   if self.ninst > i0 && !view_cycle_looks.is_empty() && view_cycle_looks.get(tree.phys_id()) is Some(nodes) &&
   nodes.get(cid) is Some(Some(cy)) && cycle_tag(self.inst, i0, self.ninst, cy) {
@@ -4959,6 +5073,27 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
       nl_w += 1
     }
     node_looks.truncate(nl_w)
+  }
+  if !node_turns.is_empty() {
+    let mut nt_w = 0
+    for i in 0..<node_turns.length() {
+      let h = node_turns[i]
+      if h.at == k {
+        match view_app.v {
+          Some(tree) => tree.turn_fast_set(h.id, false)
+          Option::None => ()
+        }
+        continue
+      }
+      if h.at > k {
+        h.at = h.at - 1
+      }
+      if nt_w != i {
+        node_turns[nt_w] = h
+      }
+      nt_w += 1
+    }
+    node_turns.truncate(nt_w)
   }
   // (what is drawn anew each time after it, of what is being drawn to be kept, one back with it)
   for r in ridings {

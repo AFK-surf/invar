@@ -504,3 +504,19 @@ pub fn Tester::looks_alone(self : Tester) -> Int {
   ignore(self)
   looks_frames.v
 }
+
+///|
+/// Number of frames that succeeded on the `Damage::moved` fast path so far on this window.
+pub fn Tester::damage_moved_hits(self : Tester) -> Int {
+  self.reads_own()
+  ignore(self)
+  presented.moved_hits()
+}
+
+///|
+/// Number of frames that succeeded on the `Damage::occlude_moved` fast path so far on this window.
+pub fn Tester::damage_occlude_moved_hits(self : Tester) -> Int {
+  self.reads_own()
+  ignore(self)
+  presented.occlude_moved_hits()
+}

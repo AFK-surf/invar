@@ -171,6 +171,22 @@ struct NodeLookHead {
 }
 
 ///|
+/// Per-instance record for a node carrying a dynamic `View::turn(Live::By(...))`,
+/// updated in place during `looks_apply` without copying the full scene or re-running `view_paint`.
+struct NodeTurnHead {
+  mut at : Int
+  id : view::NodeId
+  px : Float
+  py : Float
+  screen : Float
+  has_outer : Bool
+  outer : FixedArray[Float]
+  orig_outer : FixedArray[Float]
+  base_r : Double
+  mut applied_r : Double
+}
+
+///|
 /// Quantizes a large list scroll offset onto a 1024pt integer grid so the
 /// cached group's Float32 coordinates stay near the origin while short lists
 /// (<512pt) keep a zero anchor with no behavior change.
@@ -581,6 +597,23 @@ fn Ctx::spans_cut(self : Ctx) -> Unit {
       }
     }
     node_looks.truncate(nl_w)
+  }
+  if !node_turns.is_empty() {
+    let mut nt_w = 0
+    for i in 0..<node_turns.length() {
+      if node_turns[i].at < self.ninst {
+        if nt_w != i {
+          node_turns[nt_w] = node_turns[i]
+        }
+        nt_w += 1
+      } else {
+        match view_app.v {
+          Some(tree) => tree.turn_fast_set(node_turns[i].id, false)
+          Option::None => ()
+        }
+      }
+    }
+    node_turns.truncate(nt_w)
   }
 }
 

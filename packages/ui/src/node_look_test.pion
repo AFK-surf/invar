@@ -613,3 +613,299 @@ test "pointer_up: no-op press on node does not schedule redundant frame" {
   nl_check(!t.frame_as_host(), "no-op pointer-up must not schedule a redundant frame")
   t.dispose()
 }
+
+test "turn_looks: View::turn(v.cycle) uses looks_frame with zero view_paint and check_looks(true)" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(200.0).ground(0xFFFFFFFFL)
+      root.box(fn(sp : view::View) {
+        sp.width(24.0).height(24.0).ground(0x3366CCFFL).turn(fn() { sp.cycle(1000.0) * 6.283185307179586 }) |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    transitions_only=false,
+  )
+  t.check_looks(true)
+  // Warm up initial build + paint.
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  let paints0 = paints_alone.v
+  let looks0 = looks_frames.v
+  let moved0 = presented.moved_hits()
+  let occ_moved0 = presented.occlude_moved_hits()
+  let mut repaints = 0
+  for step in 0..<5 {
+    view_paint_work_reset()
+    let drew = t.frame_as_host()
+    let w = view_paint_work_now()
+    nl_check(drew, "turn cycle frame \{step} must be requested")
+    if w.made > 0 || w.copied > 0 {
+      repaints = repaints + 1
+    }
+  }
+  nl_check(paints_alone.v == paints0, "turn cycle must not increase paints_alone (delta=\{paints_alone.v - paints0}, painted_why='\{painted_why.v}')")
+  nl_check(looks_frames.v == looks0 + 5, "turn cycle must hit looks_frame 5 times (got \{looks_frames.v - looks0})")
+  nl_check(presented.moved_hits() >= moved0 + 5, "turn cycle must hit Damage::moved fast path 5 times (got \{presented.moved_hits() - moved0})")
+  nl_check(presented.occlude_moved_hits() >= occ_moved0 + 5, "turn cycle must hit Damage::occlude_moved fast path 5 times (got \{presented.occlude_moved_hits() - occ_moved0})")
+  nl_check(repaints == 0, "turn cycle must do 0 view_paint (got \{repaints})")
+  t.dispose()
+}
+
+test "turn_looks: external Signal[Double] 0 -> 1 -> 0 round-trip with clip_out wakes host and check_looks(true)" {
+  let angle = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(200.0).ground(0xFFFFFFFFL)
+      root.box(fn(clipper : view::View) {
+        clipper.width(80.0).height(80.0).corners((12.0, 12.0, 12.0, 12.0)).clips(true)
+        clipper.box(fn(box : view::View) {
+          box.width(24.0).height(24.0).ground(0xCC4433FFL).turn(fn() { angle.get() }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    transitions_only=false,
+  )
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  let paints0 = paints_alone.v
+  let looks0 = looks_frames.v
+  let moved0 = presented.moved_hits()
+  let occ_moved0 = presented.occlude_moved_hits()
+  // 0.0 -> 1.0
+  angle.set(1.0)
+  view_paint_work_reset()
+  nl_check(t.frame_as_host(), "angle 0 -> 1 must wake host")
+  let w1 = view_paint_work_now()
+  nl_check(w1.made == 0 && w1.copied == 0, "angle 0 -> 1 must do 0 view_paint (made=\{w1.made} copied=\{w1.copied} built_why='\{built_why.v}' painted_why='\{painted_why.v}')")
+  // 1.0 -> 0.0
+  angle.set(0.0)
+  view_paint_work_reset()
+  nl_check(t.frame_as_host(), "angle 1 -> 0 must wake host")
+  let w2 = view_paint_work_now()
+  nl_check(w2.made == 0 && w2.copied == 0, "angle 1 -> 0 must do 0 view_paint")
+
+  nl_check(paints_alone.v == paints0, "Signal turn round-trip must not increase paints_alone (delta=\{paints_alone.v - paints0}, painted_why='\{painted_why.v}')")
+  nl_check(looks_frames.v == looks0 + 2, "Signal turn round-trip must hit looks_frame twice (got \{looks_frames.v - looks0})")
+  nl_check(presented.moved_hits() >= moved0 + 2, "Signal turn round-trip must hit Damage::moved twice (got \{presented.moved_hits() - moved0})")
+  nl_check(presented.occlude_moved_hits() >= occ_moved0 + 2, "Signal turn round-trip must hit Damage::occlude_moved twice (got \{presented.occlude_moved_hits() - occ_moved0})")
+  t.dispose()
+}
+
+test "turn_looks: offscreen shot and snapshot do not pollute main window node_turns or tree.turn_fast" {
+  let main_angle = signals::signal(0.25)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(200.0).ground(0xFFFFFFFFL)
+      root.box(fn(box : view::View) {
+        box.width(24.0).height(24.0).ground(0x3366CCFFL).turn(fn() { main_angle.get() }) |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    transitions_only=false,
+  )
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  let turns_before = node_turns.length()
+  nl_check(turns_before > 0, "main window must register node_turns")
+
+  // 1) Offscreen capture_subtree_snapshot with its own rotated node.
+  let snap_angle = signals::signal(0.75)
+  let snap = capture_subtree_snapshot(100.0, 80.0, fn(r : view::View) {
+    r.width(100.0).height(80.0)
+    r.box(fn(child : view::View) {
+      child.width(24.0).height(24.0).ground(0xAA3344FFL).turn(fn() { snap_angle.get() }) |> ignore
+    })
+    |> ignore
+  })
+  nl_check(snap is Some(_), "capture_subtree_snapshot must succeed")
+  nl_check(node_turns.length() == turns_before, "capture_subtree_snapshot must not pollute node_turns (got \{node_turns.length()} vs \{turns_before})")
+  match snap {
+    Some(s) => s.release()
+    Option::None => ()
+  }
+
+  // 2) Offscreen take_picture with its own rotated node.
+  let shot_done = signals::ref_new(false)
+  let shot_angle = signals::signal(1.1)
+  take_picture("turn-shot", 100.0, fn(r : view::View) {
+    r.width(100.0).height(80.0)
+    r.box(fn(child : view::View) {
+      child.width(24.0).height(24.0).ground(0x33AA44FFL).turn(fn() { shot_angle.get() }) |> ignore
+    })
+    |> ignore
+  }, fn(_) { shot_done.v = true })
+  t.frame_at(48.0)
+  nl_check(shot_done.v, "take_picture must complete")
+  nl_check(node_turns.length() == turns_before, "take_picture must not pollute node_turns (got \{node_turns.length()} vs \{turns_before})")
+  // One settling frame after take_picture's completion frame.
+  t.frame_at(64.0)
+  nl_check(node_turns.length() == turns_before, "settling frame keeps node_turns")
+
+  // Main window turn_fast must still work on looks_frame with 0 view_paint.
+  let looks0 = looks_frames.v
+  let paints0 = paints_alone.v
+  main_angle.set(0.9)
+  view_paint_work_reset()
+  nl_check(t.frame_as_host(), "main_angle update after offscreen shots must wake host")
+  let w = view_paint_work_now()
+  nl_check(w.made == 0 && w.copied == 0, "main_angle update after offscreen shots must do 0 view_paint (made=\{w.made} copied=\{w.copied} built_why='\{built_why.v}' painted_why='\{painted_why.v}' nt=\{node_turns.length()})")
+  nl_check(paints_alone.v == paints0 && looks_frames.v == looks0 + 1, "main_angle update must stay on looks_frame")
+  t.dispose()
+}
+
+test "node_look: opaque knob with kind 2 shadow takes moved + occlude_moved fast path with check_looks(true)" {
+  let active = signals::signal(false)
+  let knob_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(120.0).ground(0xFFFFFFFFL)
+      root.box(fn(knob : view::View) {
+        knob_ref.v = Some(knob)
+        knob
+        .width(24.0)
+        .height(24.0)
+        .corners((12.0, 12.0, 12.0, 12.0))
+        .ground(0xFFFFFFFFL)
+        .shadow((0.0, 4.0, 0x00000044L))
+        .visual_look(alpha_only=false, fn(now : Double) -> (Double, Double, Double, Double) {
+          if active.untracked() {
+            let p = dmin(1.0, dmax(0.0, (now - 32.0) / 160.0))
+            (1.0, 20.0 * p, 0.0, if p < 1.0 { -1.0 } else { Double::from_bits(0x7ff0000000000000L) })
+          } else {
+            (1.0, 0.0, 0.0, Double::from_bits(0x7ff0000000000000L))
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=120.0,
+    transitions_only=false,
+  )
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  active.set(true)
+  match knob_ref.v {
+    Some(k) => k.look_woke()
+    Option::None => ()
+  }
+  let looks0 = looks_frames.v
+  let moved0 = presented.moved_hits()
+  let occ_moved0 = presented.occlude_moved_hits()
+  let mut steps = 0
+  for step in 1..<5 {
+    view_paint_work_reset()
+    nl_check(t.frame_as_host(), "shadowed knob frame \{step} must be requested")
+    let w = view_paint_work_now()
+    nl_check(w.made == 0 && w.copied == 0, "shadowed knob frame \{step} must do 0 view_paint")
+    steps += 1
+  }
+  nl_check(looks_frames.v == looks0 + steps, "shadowed knob must use looks_frame (got \{looks_frames.v - looks0})")
+  nl_check(presented.moved_hits() >= moved0 + steps, "shadowed knob (kind 2 + opaque kind 0) must hit Damage::moved (got \{presented.moved_hits() - moved0})")
+  nl_check(presented.occlude_moved_hits() >= occ_moved0 + steps, "shadowed knob (kind 2 + opaque kind 0) must hit Damage::occlude_moved (got \{presented.occlude_moved_hits() - occ_moved0})")
+  t.dispose()
+}
+
+test "turn_looks: sibling signal repaint hits view_blocks and recovers to looks_frame with check_looks(true)" {
+  let count = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(240.0).height(120.0).ground(0xFFFFFFFFL)
+      root.box(fn(sp : view::View) {
+        sp.width(24.0).height(24.0).ground(0x3366CCFFL).turn(fn() { sp.cycle(1000.0) * 6.283185307179586 }) |> ignore
+      })
+      |> ignore
+      root.box(fn(lbl : view::View) {
+        lbl.width(200.0).height(24.0).words(fn() { "Tick \{count.get()}" }, look=view::words_plain) |> ignore
+      })
+      |> ignore
+    },
+    w=240.0,
+    h=120.0,
+    transitions_only=false,
+  )
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Phase 1: spinner takes looks_alone with 0 view_paint.
+  let l0 = looks_frames.v
+  view_paint_work_reset()
+  nl_check(t.frame_as_host(), "pre-sibling spinner frame must run")
+  let w0 = view_paint_work_now()
+  nl_check(looks_frames.v == l0 + 1 && w0.made == 0 && w0.copied == 0, "pre-sibling spinner must use looks_alone (delta=\{looks_frames.v - l0})")
+
+  // Phase 2: mutate sibling signal -> triggers one full view_paint (spinner hits view_blocks).
+  count.set(1)
+  view_paint_work_reset()
+  nl_check(t.frame_as_host(), "sibling signal update must paint")
+  let w1 = view_paint_work_now()
+  nl_check(w1.copied > 0, "sibling repaint must reuse cached spinner block (copied=\{w1.copied})")
+
+  // Phase 3: subsequent clock frames recover to looks_alone with 0 view_paint and check_looks(true) parity.
+  let p2 = paints_alone.v
+  let l2 = looks_frames.v
+  let mut repaints = 0
+  for step in 0..<4 {
+    view_paint_work_reset()
+    nl_check(t.frame_as_host(), "post-sibling spinner frame \{step} must run")
+    let w = view_paint_work_now()
+    if w.made > 0 || w.copied > 0 {
+      repaints = repaints + 1
+    }
+  }
+  nl_check(paints_alone.v == p2, "post-sibling spinner must not increase paints_alone (delta=\{paints_alone.v - p2}, painted_why='\{painted_why.v}')")
+  nl_check(looks_frames.v == l2 + 4, "post-sibling spinner must recover to looks_frame 4 times (got \{looks_frames.v - l2})")
+  nl_check(repaints == 0, "post-sibling spinner must do 0 view_paint (got \{repaints})")
+  t.dispose()
+}
+
+test "turn_looks: dynamic View::turn with outer edge_after ring falls back cleanly with check_looks(true)" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(200.0).ground(0xFFFFFFFFL)
+      root.box(fn(box : view::View) {
+        box
+        .width(40.0)
+        .height(40.0)
+        .ground(0x3366CCFFL)
+        .edge((2.0, 0x112233FFL))
+        .turn(fn() { box.cycle(1000.0) * 6.283185307179586 })
+        box.box(fn(inner : view::View) {
+          inner.width(12.0).height(12.0).ground(0xFFCC33FFL) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    transitions_only=false,
+  )
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Advance several frames: edge_after outer ring must fall back to full view_paint so ring rotates with node (0 diff under check_looks(true)).
+  for step in 0..<4 {
+    nl_check(t.frame_as_host(), "edged turn frame \{step} must run")
+  }
+  nl_check(node_turns.is_empty(), "edge_after node must not register in node_turns (got \{node_turns.length()})")
+  t.dispose()
+}

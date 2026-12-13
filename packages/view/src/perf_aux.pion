@@ -939,7 +939,7 @@ fn Tree::node_paint_flags_fast(
   flying : Bool,
 ) -> Int {
   let mut flags = 0
-  if look.extra_part.turn != 0.0 {
+  if look.extra_part.turn != 0.0 || n.prop_has(Prop::Turn.ord()) {
     flags = flags | PAINT_TURN
   }
   let fi1 = n.motion.flip_in.1
