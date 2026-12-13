@@ -18,6 +18,7 @@ pub struct HostExt {
   pub mut atlas_pages_most : (Bool) -> Int
   pub mut atlas_pages_now : (Bool) -> Int
   pub mut atlas_pages : (Bool, Int) -> Bool
+  pub mut atlas_initial_size : (Bool) -> Int
   pub mut ime_field_session : (Int) -> Unit
   pub mut update_mark_ready : () -> Unit
   pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
@@ -47,6 +48,7 @@ pub fn HostExt::noop() -> HostExt {
     atlas_pages_most: fn(_colour : Bool) -> Int { 1 },
     atlas_pages_now: fn(_colour : Bool) -> Int { 1 },
     atlas_pages: fn(_colour : Bool, n : Int) -> Bool { n == 1 },
+    atlas_initial_size: fn(_colour : Bool) -> Int { 0 },
     ime_field_session: fn(_session : Int) -> Unit { () },
     update_mark_ready: fn() -> Unit { () },
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
@@ -2605,6 +2607,14 @@ pub fn atlas_pages_now(colour : Bool) -> Int {
 /// as it had, keep their pixels, a page more starts empty. Whether it has them.
 pub fn atlas_pages(colour : Bool, n : Int) -> Bool {
   (current_host_ext.ext.atlas_pages)(colour, n)
+}
+
+///|
+/// The initial physical side of page 0 of the host's glyph atlas (falling back to `atlas_size(colour)` when the host
+/// returns 0 or allocates the full page upfront).
+pub fn atlas_initial_size(colour : Bool) -> Int {
+  let init = (current_host_ext.ext.atlas_initial_size)(colour)
+  if init > 0 { init } else { atlas_size(colour) }
 }
 
 /// Reports the active IME causal edit epoch to the host (0: unfocused, >0: editor epoch, <0: key catcher epoch).

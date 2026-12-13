@@ -1251,6 +1251,12 @@ fn FakeHost::atlas_pages_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
     self.atlas_pages_now = n
     true
   }
+  ext.atlas_initial_size = fn(colour) {
+    match outside() {
+      Some(o) => (o.atlas_initial_size)(colour)
+      Option::None => 0
+    }
+  }
 }
 
 ///|

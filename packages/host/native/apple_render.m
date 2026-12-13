@@ -9588,6 +9588,10 @@ int32_t mb_render_atlas_lost_bumps(void) {
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return atlas_pages_n[colour ? 1 : 0]; }
 
+int32_t mb_host_atlas_initial_size(int32_t colour) {
+  return atlas_initial_side(colour ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE, 1);
+}
+
 // How many pages each atlas's texture has, once the queue has done what it holds (for tests).
 int32_t mb_render_atlas_pages_held(int32_t colour) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);

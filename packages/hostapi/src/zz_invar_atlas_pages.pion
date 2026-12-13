@@ -40,6 +40,7 @@ pub struct PagedAtlas {
   priv mut atlas : Atlas
   priv mut side : Int
   priv mut square : Int
+  priv mut initial_side : Int
   priv mut per_page : Int
   priv mut pages : Int
   priv mut painted : Int
@@ -58,26 +59,32 @@ fn page_square(side : Int) -> Int {
 }
 
 ///|
-fn atlas_of_side(side : Int, before : () -> Unit) -> (Atlas, Int) {
+fn atlas_of_side(colour : Bool, side : Int, before : () -> Unit) -> (Atlas, Int, Int) {
   let square = page_square(side)
   let a = Atlas::new(square)
-  // Fill the small first Metal texture on macOS before growing it. Swap whole plots so
-  // their coordinates stay put and the rest of the logical page is still available.
-  let n = if a.plot > 0 { square / a.plot } else { 0 }
-  if square == side && n >= 4 && n % 2 == 0 && platform() == 0 {
-    let half = n / 2
-    for j in 1..<half {
-      for i in 0..<half {
-        let from = j * n + i
-        let to = j * half + i
-        let other = a.plots[to]
-        a.plots[to] = a.plots[from]
-        a.plots[from] = other
+  // Fill the host's initial physical page-0 sub-square before spilling outside it, keeping
+  // plot coordinates fixed and preserving row-major order within both partitions.
+  let init_side = atlas_initial_size(colour)
+  if square == side && a.plot > 0 && init_side >= a.plot && init_side < side {
+    let inside : Array[Plot] = []
+    let outside : Array[Plot] = []
+    for p in a.plots {
+      if p.x + a.plot <= init_side && p.y + a.plot <= init_side {
+        inside.push(p)
+      } else {
+        outside.push(p)
       }
+    }
+    a.plots.clear()
+    for p in inside {
+      a.plots.push(p)
+    }
+    for p in outside {
+      a.plots.push(p)
     }
   }
   a.before_full(before)
-  (a, a.plots.length())
+  (a, a.plots.length(), init_side)
 }
 
 ///|
@@ -85,7 +92,7 @@ fn atlas_of_side(side : Int, before : () -> Unit) -> (Atlas, Int) {
 /// of it placed into; `before` asked once a frame before a shelf is emptied (Atlas::before_full). A host left with more
 /// pages by an atlas before this one is told it has one.
 pub fn PagedAtlas::new(colour : Bool, side : Int, before : () -> Unit) -> PagedAtlas {
-  let (a, per_page) = atlas_of_side(side, before)
+  let (a, per_page, initial_side) = atlas_of_side(colour, side, before)
   if side > 0 && atlas_pages_now(colour) > 1 {
     atlas_pages(colour, 1) |> ignore
   }
@@ -94,6 +101,7 @@ pub fn PagedAtlas::new(colour : Bool, side : Int, before : () -> Unit) -> PagedA
     atlas: a,
     side,
     square: page_square(side),
+    initial_side,
     per_page,
     pages: 1,
     painted: 0,
@@ -209,11 +217,13 @@ fn PagedAtlas::drop_page(self : PagedAtlas, gone : (Int) -> Unit) -> Unit {
 pub fn PagedAtlas::clear(self : PagedAtlas) -> Unit {
   // (a host that says no side, none here or between runs, leaves the side as it was)
   let side = atlas_size(self.colour)
-  if side > 0 && (side != self.side || page_square(side) != self.square || !self.atlas.sized()) {
-    let (a, per_page) = atlas_of_side(side, self.before)
+  let init_side = atlas_initial_size(self.colour)
+  if side > 0 && (side != self.side || page_square(side) != self.square || init_side != self.initial_side || !self.atlas.sized()) {
+    let (a, per_page, initial_side) = atlas_of_side(self.colour, side, self.before)
     self.atlas = a
     self.side = side
     self.square = page_square(side)
+    self.initial_side = initial_side
     self.per_page = per_page
     self.pages = 1
     self.live_at.clear()

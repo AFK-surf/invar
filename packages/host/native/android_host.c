@@ -3963,6 +3963,8 @@ int32_t mb_host_atlas_pages_now(int32_t colour) {
   return atlas_told[colour ? 1 : 0];
 }
 
+int32_t mb_host_atlas_initial_size(int32_t colour) { return gl_atlas_side_for(colour); }
+
 // The atlas `colour` made `n` pages for what is put after this: an op among the glyphs MBText keeps for the GL thread,
 // in order with them (MBText.atlasPages: given back, handed over at once though no frame is drawn).
 int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {

@@ -4345,6 +4345,7 @@ int main(void) {
     const int side = mb_atlas_size;
     CHECK(atlas_pages_n == 1 && mb_host_atlas_pages_now(0) == 1);
     CHECK(mb_host_atlas_pages_most(0) >= 2 && mb_host_atlas_pages_most(1) == 1);
+    CHECK(mb_host_atlas_initial_size(0) == mb_atlas_size && mb_host_atlas_initial_size(1) == 0);
     CHECK(!mb_atlas_fits(0, side, 16, 16) && mb_atlas_fits(0, 0, 16, 16));
     static float pages_scene[2 * MB_INST];
     memset(pages_scene, 0, sizeof pages_scene);

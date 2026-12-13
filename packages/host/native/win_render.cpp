@@ -12354,6 +12354,8 @@ int32_t mb_host_atlas_pages_most(int32_t colour) {
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : atlas_pages_n; }
 
+int32_t mb_host_atlas_initial_size(int32_t colour) { return colour ? 0 : mb_atlas_size; }
+
 // How many pages the atlas's texture has (for tests).
 int32_t mb_render_atlas_pages_held(int32_t colour) {
   if (colour || !atlas) return colour ? 1 : 0;
