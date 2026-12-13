@@ -20,6 +20,14 @@ let occ_clip : FixedArray[Double] = FixedArray::make(8, 0.0)
 let occ_out : FixedArray[Double] = FixedArray::make(8, 0.0)
 let occ_res : FixedArray[Double] = FixedArray::make(8, 0.0)
 let occ_cand : FixedArray[Double] = FixedArray::make(16, 0.0)
+// kept across runs: non-reentrant scratch buffers for cover subtraction (at most cover_most * 4 pieces)
+let occ_sub : FixedArray[Double] = FixedArray::make(cover_most * 4 * 4, 0.0)
+let occ_sub_area : FixedArray[Double] = FixedArray::make(cover_most * 4, 0.0)
+let occ_glass : Rect = Rect::none()
+
+/// Minimum visible side (points) and area (sq points) for a cover fragment kept after glass subtraction.
+let cover_frag_min_side : Double = 4.0
+let cover_frag_min_area : Double = 64.0
 
 /// The frame `inst` (`count` instances, a window `w` x `h` points) without what of it cannot be seen.
 pub fn Damage::occlude(
@@ -166,6 +174,7 @@ pub fn Damage::occlude(
   self.occ_last = last
   let mut covers = 0
   let mut hid = off
+  let mut inked_above = false
   let mut all_x0 = 1.0e18
   let mut all_y0 = 1.0e18
   let mut all_x1 = -1.0e18
@@ -197,9 +206,13 @@ pub fn Damage::occlude(
         let iy = inst[o + 1].to_double()
         ix >= all_x0 && iy >= all_y0 && ix + inst[o + 2].to_double() <= all_x1 && iy + inst[o + 3].to_double() <= all_y1
       }
-      if in_bounds && (kind == 0 || kind == 1 || self.hideable(inst, k, kind)) {
+      if in_bounds && (kind == 0 || kind == 1 || (self.hideable(inst, k, kind) && !(is_glass(kind) && inked_above))) {
         r.clear()
-        self.reach_of(inst, k, r)
+        if is_glass(kind) {
+          glass_write_reach(inst, k, r)
+        } else {
+          self.reach_of(inst, k, r)
+        }
         r.x0 = dmax(r.x0, 0.0)
         r.y0 = dmax(r.y0, 0.0)
         r.x1 = dmin(r.x1, w)
@@ -211,6 +224,14 @@ pub fn Damage::occlude(
           continue
         }
       }
+    }
+    if (kind == 5 || kind == 6) && inst[o + 20] < f0 {
+      inked_above = false
+    } else if inst_inked(inst, o, kind) {
+      inked_above = true
+    } else if (kind == 13 && self.group_has_inked(inst[o + 12].to_int(), 0)) ||
+    (kind == 8 && self.lens_has_inked(inst, k, pieces)) {
+      inked_above = true
     }
     if kind == 0 {
       if !layered && inst[o + 11] == f1 && !(inst[o + 2].to_double() * inst[o + 3].to_double() < least) {
@@ -229,10 +250,46 @@ pub fn Damage::occlude(
           all_y1 = all.y1
         }
       }
-    } else if kind >= 5 &&
-    (is_glass(kind) ||
-      (kind == 13 && self.reads_under(inst[o + 12].to_int(), 0)) ||
-      (kind == 8 && self.lens_reads_under(inst, k, pieces))) {
+    } else if is_glass(kind) || ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0) {
+      if covers > 0 {
+        let g = occ_glass
+        g.clear()
+        if glass_capture_box(inst, k, g) {
+          if !g.empty() && g.x0 < all_x1 && all_x0 < g.x1 && g.y0 < all_y1 && all_y0 < g.y1 {
+            let was = self.cover_log.length()
+            covers = self.cover_sub(covers, g, w, h)
+            if self.cover_log.length() != was {
+              if covers == 0 {
+                all_x0 = 1.0e18
+                all_y0 = 1.0e18
+                all_x1 = -1.0e18
+                all_y1 = -1.0e18
+              } else {
+                let all = occ_all
+                all.clear()
+                for j in 0..<covers {
+                  let c = j * 4
+                  all.add(self.covers[c], self.covers[c + 1], self.covers[c + 2], self.covers[c + 3])
+                }
+                all_x0 = all.x0
+                all_y0 = all.y0
+                all_x1 = all.x1
+                all_y1 = all.y1
+              }
+            }
+          }
+        } else {
+          covers = 0
+          all_x0 = 1.0e18
+          all_y0 = 1.0e18
+          all_x1 = -1.0e18
+          all_y1 = -1.0e18
+          self.cover_logged_clear()
+        }
+      }
+    } else if (kind == 13 && self.reads_under(inst[o + 12].to_int(), 0)) ||
+    (kind == 8 && self.lens_reads_under(inst, k, pieces)) {
+      inked_above = true
       if covers > 0 {
         covers = 0
         all_x0 = 1.0e18
@@ -307,7 +364,8 @@ pub fn Damage::occlude_moved(
         }
       }
       if hide != hidden[u] {
-        if self.reads_under(inst[k * inst_size + 12].to_int(), 0) {
+        let gid = inst[k * inst_size + 12].to_int()
+        if self.reads_under(gid, 0) || self.group_has_inked(gid, 0) {
           return None
         }
         hidden[u] = hide
@@ -315,7 +373,7 @@ pub fn Damage::occlude_moved(
         flipped = true
       }
     } else if self.occ_hid == 0 && (
-      kind == 2 ||
+      (kind == 2 && inst[k * inst_size + 23] >= f0) ||
       (kind == 0 && (
         inst[k * inst_size + 11] < 1.0f ||
         inst[k * inst_size + 32] != f0 ||
@@ -482,7 +540,14 @@ fn Damage::shown_put(self : Damage, inst : FixedArray[Float]) -> (FixedArray[Flo
 }
 
 fn Damage::hideable(self : Damage, a : FixedArray[Float], k : Int, kind : Int) -> Bool {
-  if is_glass(kind) || kind == 8 || kind == 9 || kind == 12 || kind == 14 || kind == 15 {
+  if kind == 5 {
+    return a[k * inst_size + 32] == f0
+  }
+  if kind == 6 {
+    let o = k * inst_size
+    return a[o + 32] == f0 && a[o + 23] <= f0 && a[o + 23].to_double() > -2.5
+  }
+  if kind == 7 || kind == 8 || kind == 9 || kind == 12 || kind == 14 || kind == 15 {
     return false
   }
   if kind == 13 {
@@ -491,10 +556,270 @@ fn Damage::hideable(self : Damage, a : FixedArray[Float], k : Int, kind : Int) -
   !((kind == 4 || kind == 17) && a[k * inst_size + 20].to_double() >= stream_tex_base)
 }
 
+/// Whether instance `o` (`kind`) is inked by the bound glass backdrop or adaptive state (matches `inst_inked` in hosts).
+fn inst_inked(a : FixedArray[Float], o : Int, kind : Int) -> Bool {
+  if kind == 7 {
+    return true
+  }
+  let s23 = a[o + 23]
+  if s23 == f0 {
+    return false
+  }
+  if kind == 0 {
+    let s23d = s23.to_double()
+    let tail_05 = a[o + 21] == f0 && a[o + 22] == f0 && s23d < -0.5 && s23d > -2.5
+    return s23 < f0 && !tail_05
+  }
+  kind == 1 || kind == 2 || kind == 3 || kind == 10 || kind == 11 || kind == 18
+}
+
+/// Conservative screen-space write bounds of a non-rotated `kind == 5` or non-merged `kind == 6` glass instance
+/// (matching vertex-shader `grow` across all 4 renderers + `reach_pad`).
+fn glass_write_reach(a : FixedArray[Float], k : Int, into : Rect) -> Unit {
+  let o = k * inst_size
+  let kind = kind_at(a, k)
+  let x = a[o].to_double()
+  let y = a[o + 1].to_double()
+  let gw = a[o + 2].to_double()
+  let gh = a[o + 3].to_double()
+  if gw <= 0.0 || gh <= 0.0 {
+    return
+  }
+  let s23 = a[o + 23].to_double()
+  if kind == 6 {
+    let grow = (if s23 < -0.5 { 9.0 } else { 2.0 }) + reach_pad
+    into.add(x - grow, y - grow, x + gw + grow, y + gh + grow)
+  } else {
+    let tail_05 = a[o + 21] == f0 && a[o + 22] == f0 && s23 < -0.5 && s23 > -2.5
+    let grow = (if tail_05 { 9.0 } else { 1.0 }) + reach_pad
+    let x0 = dmax(x - grow, a[o + 16].to_double() - reach_pad)
+    let y0 = dmax(y - grow, a[o + 17].to_double() - reach_pad)
+    let x1 = dmin(x + gw + grow, a[o + 18].to_double() + reach_pad)
+    let y1 = dmin(y + gh + grow, a[o + 19].to_double() + reach_pad)
+    into.add(x0, y0, x1, y1)
+  }
+}
+
+/// Conservative backdrop sampling box `G` for a visible glass (`kind == 5/6/7`) or bare-adaptive (`kind == 2/10/11/18`,
+/// `a[23] < 0`) instance. Returns `false` when rotated (`a[32] != 0`) so the caller falls back to clearing all covers.
+fn glass_capture_box(a : FixedArray[Float], k : Int, into : Rect) -> Bool {
+  let o = k * inst_size
+  if a[o + 32] != f0 {
+    return false
+  }
+  let kind = kind_at(a, k)
+  let x = a[o].to_double()
+  let y = a[o + 1].to_double()
+  let gw = a[o + 2].to_double()
+  let gh = a[o + 3].to_double()
+  if kind == 5 {
+    let a7 = a[o + 7].to_double()
+    let is_contained = a7 < 0.0
+    let is_progressive = a[o + 22].to_double() < -0.5
+    let margin = if is_contained || is_progressive {
+      2.0 + reach_pad
+    } else {
+      3.0 * a7.abs() + 4.0 + reach_pad
+    }
+    let s23 = a[o + 23].to_double()
+    let e = if a[o + 21] == f0 && a[o + 22] == f0 && s23 < -0.5 && s23 > -2.5 { 8.0 } else { 0.0 }
+    let bx0 = dmax(x - e, a[o + 16].to_double())
+    let by0 = dmax(y - e, a[o + 17].to_double())
+    let bx1 = dmin(x + gw + e, a[o + 18].to_double())
+    let by1 = dmin(y + gh + e, a[o + 19].to_double())
+    if bx1 > bx0 && by1 > by0 {
+      into.add(bx0 - margin, by0 - margin, bx1 + margin, by1 + margin)
+    }
+    return true
+  }
+  if kind == 6 {
+    let a7 = a[o + 7].to_double()
+    let a11 = a[o + 11].to_double()
+    let raw_blur = if a7 < 0.0 { 0.0 } else { a7.abs() }
+    let is_clear_liq = a7 >= -0.001 && a7 <= 0.1 && a11 < 0.12
+    let mut blur = if is_clear_liq && a11 > 0.01 && raw_blur < 0.1 { 1.2 } else { raw_blur }
+    if !is_clear_liq && blur > 0.2 && blur < 4.5 && a11 > 0.02 && dmin(gw, gh) > 16.0 {
+      blur = dmax(blur, 14.0)
+    }
+    let clear_rs = if a7.abs() < 0.01 && a11 > 0.005 && a11 < 0.31 { 2.2 } else { 1.0 }
+    let s23 = a[o + 23].to_double()
+    let refract = a[o + 21].to_double().abs() * clear_rs * (1.0 + a[o + 22].to_double().abs())
+    let rim = if s23 < -0.5 { 8.0 } else { dmax(s23, 0.0) }
+    let margin = 3.0 * blur + refract + dmax(s23, 0.0) + 4.0 + reach_pad
+    if gw > 0.0 && gh > 0.0 {
+      into.add(x - rim - margin, y - rim - margin, x + gw + rim + margin, y + gh + rim + margin)
+    }
+    return true
+  }
+  let s23 = a[o + 23].to_double()
+  let pad = 2.0 + reach_pad
+  if kind == 7 {
+    if gw > 0.0 && gh > 0.0 {
+      into.add(x - pad, y - pad, x + gw + pad, y + gh + pad)
+    }
+    if s23 < 0.0 {
+      let v = -s23
+      let hx = dmax((v / 4096.0).floor(), 1.0)
+      let hy = dmax(v - (v / 4096.0).floor() * 4096.0, 1.0)
+      let cx = a[o + 21].to_double()
+      let cy = a[o + 22].to_double()
+      into.add(cx - hx - pad, cy - hy - pad, cx + hx + pad, cy + hy + pad)
+    } else if s23 > 0.0 {
+      let cx = a[o + 21].to_double()
+      let cy = a[o + 22].to_double()
+      let rad = s23 * 0.5 + pad
+      into.add(cx - rad, cy - rad, cx + rad, cy + rad)
+    }
+    return true
+  }
+  if s23 < 0.0 {
+    if kind == 2 {
+      let v = -s23
+      let hx = dmax((v / 4096.0).floor(), 1.0)
+      let hy = dmax(v - (v / 4096.0).floor() * 4096.0, 1.0)
+      let cx = a[o + 21].to_double()
+      let cy = a[o + 22].to_double()
+      into.add(cx - hx - pad, cy - hy - pad, cx + hx + pad, cy + hy + pad)
+      return true
+    }
+    if kind == 10 {
+      let cx = x + gw * 0.5
+      let cy = y + gh * 0.5
+      let rad = dmax(-s23 * 0.5, 1.0) + pad
+      into.add(cx - rad, cy - rad, cx + rad, cy + rad)
+      return true
+    }
+    if kind == 11 || kind == 18 {
+      let cx = x + gw * 0.5 + a[o + 6].to_double()
+      let cy = y + gh * 0.5 + a[o + 7].to_double()
+      let rad = dmax(-s23 * 0.5, 1.0) + pad
+      into.add(cx - rad, cy - rad, cx + rad, cy + rad)
+      return true
+    }
+  }
+  false
+}
+
+fn push_cover_frag(
+  sub : FixedArray[Double],
+  areas : FixedArray[Double],
+  m : Int,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  w : Double,
+  h : Double,
+) -> Int {
+  let vx0 = dmax(x0, 0.0)
+  let vy0 = dmax(y0, 0.0)
+  let vx1 = dmin(x1, w)
+  let vy1 = dmin(y1, h)
+  let vw = vx1 - vx0
+  let vh = vy1 - vy0
+  if vw < cover_frag_min_side || vh < cover_frag_min_side {
+    return m
+  }
+  let area = vw * vh
+  if area < cover_frag_min_area {
+    return m
+  }
+  let o = m * 4
+  sub[o] = x0
+  sub[o + 1] = y0
+  sub[o + 2] = x1
+  sub[o + 3] = y1
+  areas[m] = area
+  m + 1
+}
+
+/// Subtract glass capture rect `g` from `self.covers[0..<n]`, logging the updated cover set to `self.cover_log`.
+fn Damage::cover_sub(self : Damage, n : Int, g : Rect, w : Double, h : Double) -> Int {
+  if n <= 0 || g.empty() {
+    return n
+  }
+  let gx0 = g.x0
+  let gy0 = g.y0
+  let gx1 = g.x1
+  let gy1 = g.y1
+  let c = self.covers
+  let mut hit = false
+  for j in 0..<n {
+    let o = j * 4
+    if c[o] < gx1 && gx0 < c[o + 2] && c[o + 1] < gy1 && gy0 < c[o + 3] {
+      hit = true
+      break
+    }
+  }
+  if !hit {
+    return n
+  }
+  let sub = occ_sub
+  let areas = occ_sub_area
+  let mut m = 0
+  for j in 0..<n {
+    let o = j * 4
+    let cx0 = c[o]
+    let cy0 = c[o + 1]
+    let cx1 = c[o + 2]
+    let cy1 = c[o + 3]
+    if !(cx0 < gx1 && gx0 < cx1 && cy0 < gy1 && gy0 < cy1) {
+      m = push_cover_frag(sub, areas, m, cx0, cy0, cx1, cy1, w, h)
+      continue
+    }
+    let ix0 = dmax(cx0, gx0)
+    let iy0 = dmax(cy0, gy0)
+    let ix1 = dmin(cx1, gx1)
+    let iy1 = dmin(cy1, gy1)
+    if iy0 > cy0 {
+      m = push_cover_frag(sub, areas, m, cx0, cy0, cx1, iy0, w, h)
+    }
+    if cy1 > iy1 {
+      m = push_cover_frag(sub, areas, m, cx0, iy1, cx1, cy1, w, h)
+    }
+    if ix0 > cx0 {
+      m = push_cover_frag(sub, areas, m, cx0, iy0, ix0, iy1, w, h)
+    }
+    if cx1 > ix1 {
+      m = push_cover_frag(sub, areas, m, ix1, iy0, cx1, iy1, w, h)
+    }
+  }
+  let keep = if m > cover_most { cover_most } else { m }
+  if m > cover_most {
+    for i in 0..<cover_most {
+      let mut best = i
+      let mut best_a = areas[i]
+      for j in (i + 1)..<m {
+        if areas[j] > best_a {
+          best_a = areas[j]
+          best = j
+        }
+      }
+      if best != i {
+        areas[best] = areas[i]
+        areas[i] = best_a
+        let io = i * 4
+        let bo = best * 4
+        for q in 0..<4 {
+          let tmp = sub[io + q]
+          sub[io + q] = sub[bo + q]
+          sub[bo + q] = tmp
+        }
+      }
+    }
+  }
+  self.cover_logged_clear()
+  for j in 0..<keep {
+    let o = j * 4
+    self.cover_put_raw(j, sub[o], sub[o + 1], sub[o + 2], sub[o + 3])
+  }
+  keep
+}
+
 fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {
   match self.groups.get(id) {
     Some(g) => {
-      if g.is_glass || depth > group_depth {
+      if g.is_glass || g.has_bare_adaptive || depth > group_depth {
         return true
       }
       for h in g.heads {
@@ -508,16 +833,51 @@ fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {
   }
 }
 
-/// Whether anything content lens `k` draws through it reads what is under it: glass, or a header of a group that does.
+fn Damage::group_has_inked(self : Damage, id : Int, depth : Int) -> Bool {
+  match self.groups.get(id) {
+    Some(g) => {
+      if g.has_inked || g.is_glass || depth > group_depth {
+        return true
+      }
+      for h in g.heads {
+        if self.group_has_inked(h.id, depth + 1) {
+          return true
+        }
+      }
+      false
+    }
+    None => true
+  }
+}
+
+/// Whether anything content lens `k` draws through it reads what is under it: glass, bare-adaptive, or a header of a group that does.
 fn Damage::lens_reads_under(self : Damage, a : FixedArray[Float], k : Int, pieces : Int) -> Bool {
   let mut c = k + 1
   let end = c + dmax(a[k * inst_size + 12].to_double(), 0.0).to_int()
   while c < end && c < pieces {
-    let kind = kind_at(a, c)
-    if is_glass(kind) || (kind == 13 && self.reads_under(a[c * inst_size + 12].to_int(), 0)) {
+    let co = c * inst_size
+    let kind = (a[co + 5] + f_half).to_int()
+    if is_glass(kind) ||
+    ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && a[co + 23] < f0) ||
+    (kind == 13 && self.reads_under(a[co + 12].to_int(), 0)) {
       return true
     }
-    c += if kind == 13 { dmax(a[c * inst_size + 14].to_double(), 1.0).to_int() } else { 1 }
+    c += if kind == 13 { dmax(a[co + 14].to_double(), 1.0).to_int() } else { 1 }
+  }
+  false
+}
+
+/// Whether anything content lens `k` draws through it is inked by a preceding glass backdrop (`inst_inked` or a group holding one).
+fn Damage::lens_has_inked(self : Damage, a : FixedArray[Float], k : Int, pieces : Int) -> Bool {
+  let mut c = k + 1
+  let end = c + dmax(a[k * inst_size + 12].to_double(), 0.0).to_int()
+  while c < end && c < pieces {
+    let co = c * inst_size
+    let kind = (a[co + 5] + f_half).to_int()
+    if inst_inked(a, co, kind) || (kind == 13 && self.group_has_inked(a[co + 12].to_int(), 0)) {
+      return true
+    }
+    c += if kind == 13 { dmax(a[co + 14].to_double(), 1.0).to_int() } else { 1 }
   }
   false
 }
