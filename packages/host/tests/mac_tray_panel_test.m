@@ -5463,6 +5463,159 @@ static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot
   win_use(saved_active);
 }
 
+@interface MockCornerWindow : NSWindow
+@property(nonatomic) CGFloat mockCornerRadius;
+@property(nonatomic) int cornerRadiusCalls;
+@end
+@implementation MockCornerWindow
+- (CGFloat)_cornerRadius {
+  self.cornerRadiusCalls++;
+  return self.mockCornerRadius;
+}
+@end
+
+static void test_mac_host_settings_and_corner_caches(MBView *v0, MBWinSlot *s0) {
+  (void)s0;
+  int saved_active = win_active;
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+
+  // 1. mb_host_window_corner() per-slot cache and invalidation on fullscreen / round / window swap.
+  MockCornerWindow *wc1 = [[MockCornerWindow alloc] initWithContentRect:r
+                                                              styleMask:NSWindowStyleMaskTitled
+                                                                backing:NSBackingStoreBuffered
+                                                                  defer:YES];
+  wc1.mockCornerRadius = 16.0;
+  MBWinSlot *sc = [MBWinSlot new];
+  sc.wid = 12;
+  sc.win = wc1;
+  sc.view = v0;
+  sc.a11yNodes = [NSMutableDictionary new];
+  sc.a11yElements = [NSMutableDictionary new];
+  win_slots[@12] = sc;
+  win_use(12);
+
+  CHECK(sc.cachedWindowCornerValid == NO);
+  CHECK(mb_host_window_corner() == 16.0);
+  CHECK(sc.cachedWindowCornerValid == YES);
+  CHECK(sc.cachedWindowCorner == 16.0);
+  CHECK(wc1.cornerRadiusCalls == 1);
+  // Repeated per-frame calls hit the cache without re-invoking _cornerRadius.
+  for (int i = 0; i < 5; i++) CHECK(mb_host_window_corner() == 16.0);
+  CHECK(wc1.cornerRadiusCalls == 1);
+
+  // Fullscreen enter invalidates the cache and returns 0 without querying _cornerRadius.
+  wc1.mockCornerRadius = 12.0;
+  full_screen_going(wc1, true);
+  CHECK(sc.cachedWindowCornerValid == NO);
+  CHECK(mb_host_window_corner() == 0.0);
+  CHECK(wc1.cornerRadiusCalls == 1);
+  full_screen_did_enter(wc1);
+  CHECK(sc.cachedWindowCornerValid == NO);
+
+  // Fullscreen exit invalidates the cache and re-reads the updated corner radius once.
+  full_screen_going(wc1, false);
+  CHECK(sc.cachedWindowCornerValid == NO);
+  CHECK(mb_host_window_corner() == 12.0);
+  CHECK(sc.cachedWindowCornerValid == YES);
+  CHECK(wc1.cornerRadiusCalls == 2);
+  full_screen_did_exit(wc1);
+  CHECK(sc.cachedWindowCornerValid == NO);
+  CHECK(mb_host_window_corner() == 12.0);
+  CHECK(wc1.cornerRadiusCalls == 3);
+
+  // mac_apply_slot_round and replacing slot.win both invalidate the cache.
+  mac_apply_slot_round(sc);
+  CHECK(sc.cachedWindowCornerValid == NO);
+  CHECK(mb_host_window_corner() == 12.0);
+  CHECK(wc1.cornerRadiusCalls == 4);
+
+  MockCornerWindow *wc2 = [[MockCornerWindow alloc] initWithContentRect:r
+                                                              styleMask:NSWindowStyleMaskTitled
+                                                                backing:NSBackingStoreBuffered
+                                                                  defer:YES];
+  wc2.mockCornerRadius = 20.0;
+  sc.win = wc2;
+  CHECK(sc.cachedWindowCornerValid == NO);
+  CHECK(mb_host_window_corner() == 20.0);
+  CHECK(wc2.cornerRadiusCalls == 1);
+  CHECK(sc.cachedWindowCornerValid == YES);
+
+  [win_slots removeObjectForKey:@12];
+  win_use(saved_active);
+
+  // 2. mb_host_system_dark() cache + KVO on NSApp.effectiveAppearance + viewDidChangeEffectiveAppearance + active notification.
+  NSAppearance *saved_appearance = NSApp.appearance;
+  NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+  atomic_store(&cached_system_dark, -1);
+  CHECK(mb_host_system_dark() == 1);
+  CHECK(atomic_load(&cached_system_dark) == 1);
+  CHECK(appearance_observer != nil);
+  CHECK(mb_host_system_dark() == 1);
+
+  // Switching NSApp.appearance must invalidate immediately via KVO (never stale).
+  NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+  CHECK(atomic_load(&cached_system_dark) == -1);
+  CHECK(mb_host_system_dark() == 0);
+  CHECK(atomic_load(&cached_system_dark) == 0);
+
+  NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+  CHECK(atomic_load(&cached_system_dark) == -1);
+  CHECK(mb_host_system_dark() == 1);
+  CHECK(atomic_load(&cached_system_dark) == 1);
+
+  // MBView -viewDidChangeEffectiveAppearance also invalidates cached_system_dark.
+  [v0 viewDidChangeEffectiveAppearance];
+  CHECK(atomic_load(&cached_system_dark) == -1);
+  CHECK(mb_host_system_dark() == 1);
+  CHECK(atomic_load(&cached_system_dark) == 1);
+
+  // NSApplicationDidBecomeActiveNotification invalidates all settings caches as a fallback.
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+  CHECK(atomic_load(&cached_system_dark) == -1);
+  NSApp.appearance = saved_appearance;
+  atomic_store(&cached_system_dark, -1);
+
+  // 3. reduce_motion / reduce_transparency / increase_contrast shared cache + notification invalidation.
+  atomic_store(&cached_a11y_display_valid, 0);
+  NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+  int32_t want_rm = ws.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+  int32_t want_rt = ws.accessibilityDisplayShouldReduceTransparency ? 1 : 0;
+  int32_t want_ic = ws.accessibilityDisplayShouldIncreaseContrast ? 1 : 0;
+  CHECK(mb_host_reduce_motion() == want_rm);
+  CHECK(atomic_load(&cached_a11y_display_valid) == 1);
+  CHECK(mb_host_reduce_transparency() == want_rt);
+  CHECK(mb_host_increase_contrast() == want_ic);
+  // Sentinel proves hot path serves from cache without re-querying NSWorkspace.
+  cached_reduce_motion = 7;
+  cached_reduce_transparency = 8;
+  cached_increase_contrast = 9;
+  CHECK(mb_host_reduce_motion() == 7);
+  CHECK(mb_host_reduce_transparency() == 8);
+  CHECK(mb_host_increase_contrast() == 9);
+  // Workspace notification invalidates the cache immediately and forces a refresh.
+  [[ws notificationCenter] postNotificationName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:ws];
+  CHECK(atomic_load(&cached_a11y_display_valid) == 0);
+  CHECK(mb_host_reduce_motion() == want_rm);
+  CHECK(mb_host_reduce_transparency() == want_rt);
+  CHECK(mb_host_increase_contrast() == want_ic);
+  CHECK(atomic_load(&cached_a11y_display_valid) == 1);
+
+  // 4. mb_host_screen_reader_on() cache + MBVoiceOverObserver KVO invalidation.
+  atomic_store(&cached_voiceover, -1);
+  int32_t want_vo = [ws isVoiceOverEnabled] ? 1 : 0;
+  CHECK(mb_host_screen_reader_on() == want_vo);
+  CHECK(voiceover_observer != nil);
+  CHECK(atomic_load(&cached_voiceover) == want_vo);
+  atomic_store(&cached_voiceover, 42);
+  CHECK(mb_host_screen_reader_on() == 42);
+  [voiceover_observer observeValueForKeyPath:@"voiceOverEnabled" ofObject:ws change:nil context:NULL];
+  CHECK(atomic_load(&cached_voiceover) == -1);
+  CHECK(mb_host_screen_reader_on() == want_vo);
+  CHECK(atomic_load(&cached_voiceover) == want_vo);
+
+  mac_invalidate_system_settings_caches();
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -6384,6 +6537,7 @@ int main(int argc, char **argv) {
       test_rounded_keep_warm_panel();
       test_role_sizes();
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
+      test_mac_host_settings_and_corner_caches(v0, s0);
     }
   }
   crash_stage = 7;

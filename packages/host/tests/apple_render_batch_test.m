@@ -2359,6 +2359,65 @@ static void test_presented_receipt(CAMetalLayer *layer, CAMetalLayer *layer2) {
   if (failed == f0) printf("apple_render_batch_test: presented_receipt ok\n");
 }
 
+static void test_frame_texs_and_scan_fast_paths(void) {
+  int f0 = failed;
+  // 1. Plain rect/text frame (all b[20] <= 0): frame_texs returns nil (zero allocation) and tex_of(0/-1) returns nil.
+  Scene s = {.W = 400, .H = 300};
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 20, 20, 120, 24, 1, 0.1, 0.1, 0.1, 0);
+  CHECK(frame_texs(s.d, s.n) == nil);
+  NSDictionary<NSNumber *, id> *saved_texs = at_texs;
+  at_texs = nil;
+  CHECK(tex_of(0) == nil);
+  CHECK(tex_of(-1) == nil);
+  int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
+  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0);
+
+  // 2. Hole-only positive tid (kind == 9): skipped by frame_texs and has_ext_tex == 0.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 10, 10, 100, 80, 9, 0, 0, 0, 99);
+  CHECK(frame_texs(s.d, s.n) == nil);
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
+  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0);
+
+  // 3. Mixed frame: image, video stream, offscreen layer, hole (ignored), and adaptive liquid glass.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, 7);
+  add(&s, 100, 10, 80, 80, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+  add(&s, 200, 10, 80, 80, 3, 1, 1, 1, MB_LAYER_TEX + 2);
+  add(&s, 290, 10, 80, 80, 9, 0, 0, 0, 99);
+  liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
+  CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1);
+  NSMutableDictionary<NSNumber *, id> *d = frame_texs(s.d, s.n);
+  CHECK(d != nil);
+  CHECK(d.count == 3);
+  CHECK(d[@(7)] != nil);
+  CHECK(d[@(MB_STREAM_TEX + 3)] != nil);
+  CHECK(d[@(MB_LAYER_TEX + 2)] != nil);
+  CHECK(d[@(99)] == nil);
+  CHECK(d[@(-1)] == nil);
+  CHECK(d[@(0)] == nil);
+  // With non-nil at_texs, tex_of(0) and tex_of(-1) still short-circuit to nil.
+  at_texs = d;
+  CHECK(tex_of(0) == nil);
+  CHECK(tex_of(-1) == nil);
+  at_texs = saved_texs;
+
+  // 4. Offscreen layer without video stream + non-adaptive frosted glass: streams == 0, has_ad == 0, glass == 1, has_ext_tex == 1.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, MB_LAYER_TEX + 5);
+  frosted(&s, 100, 10, 100, 60, 4.0, -2);
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
+  CHECK(glass == 1 && has_ad == 0 && streams == 0 && has_ext_tex == 1);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: frame_texs_and_scan_fast_paths ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -2401,6 +2460,7 @@ int main(void) {
     test_glass_overlay_damage();
     test_partial_encode_rects_cull_and_parity();
     test_copy_rect_render_discard_load_action();
+    test_frame_texs_and_scan_fast_paths();
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);
