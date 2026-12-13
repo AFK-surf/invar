@@ -773,6 +773,13 @@ static void check_seek_samples() {
     double GetPlaybackRate() { return rate; }
     double target = 0;
     double GetCurrentTime() { return target; }
+    int seeks = 0;
+    HRESULT SetCurrentTime(double seconds) {
+      ++seeks;
+      target = seconds;
+      seeking = true;
+      return S_OK;
+    }
     int ticks = 0, samples_until_idle = 0;
     LONGLONG sample = 0;
     HRESULT OnVideoStreamTick(LONGLONG *pts) {
@@ -1013,6 +1020,39 @@ static void check_seek_samples() {
   for (int i = 0; i < 600; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2099, false));
   CHECK(win_player_seek_frame(&v, &engine, 2100, false) && v.pos == 1500);
   CHECK(!p.seeking && !p.seek_deadline && !p.frame_current && !sample(true));
+
+  // MF can also acknowledge a seek it ran with the video queue emptied: every tick
+  // is then S_FALSE (CI: hidden 1.5 s -> 0.2 s, its SEEKED before any tick). Once the
+  // drive runs, ask once more for the same time after kSeekRetryMs, never before or twice.
+  const ULONGLONG retry = WinPlayer::kSeekRetryMs;
+  for (bool answers : {true, false}) {
+    hidden_seek();
+    p.seek_drive_running = true;
+    int seeks = engine.seeks;
+    CHECK(engine.sample < 0 && !engine.seeking);
+    CHECK(!win_player_seek_frame(&v, &engine, 101, false) && p.seeking && !p.frame_current);
+    CHECK(!win_player_seek_frame(&v, &engine, 101 + retry - 1, false) && engine.seeks == seeks);
+    CHECK(!win_player_seek_frame(&v, &engine, 101 + retry, false) && engine.seeks == seeks + 1);
+    CHECK(engine.seeking && engine.target == 0.2 && p.seeking && p.seek_deadline == 2100);
+    CHECK(p.picture == WinPlayer::Picture::Normal && !p.frame_current);
+    if (answers) {
+      engine.sample = 2000000;  // decoded while the repeated seek is still busy
+      engine.samples_until_idle = 1;
+      CHECK(!win_player_seek_frame(&v, &engine, 400, false) && !engine.seeking && p.has_seek_sample());
+      p.land_seek(engine.target);  // its SEEKED
+      CHECK(win_player_seek_frame(&v, &engine, 401, true) && p.frame_current && v.pos == 200);
+      CHECK(!p.seeking && !p.seek_deadline && engine.seeks == seeks + 1);
+      p.visible = true;
+      CHECK(sample(true) && v.sample_pts == 2000000);
+    } else {
+      engine.seeking = false;
+      p.land_seek(engine.target);
+      for (int i = 0; i < 60; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2099, false));
+      CHECK(engine.seeks == seeks + 1);
+      CHECK(win_player_seek_frame(&v, &engine, 2100, false) && v.pos == 1500 && !p.frame_current);
+    }
+    p.seek_drive_running = false;
+  }
 
   // The decoder worked even if all six samples were preroll. Neither
   // the seventh zero nor a burst of empty callbacks is a new picture.
@@ -1926,6 +1966,7 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
         BOOL IsEnded() { return FALSE; }
         USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA; }
         double GetCurrentTime() { return seconds; }
+        HRESULT SetCurrentTime(double) { return E_NOTIMPL; }
         HRESULT OnVideoStreamTick(LONGLONG *) { return S_FALSE; }
       } video;
       d.anchor = p->presented_pts;
@@ -2375,6 +2416,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
       BOOL IsEnded() { return FALSE; }
       USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA; }
       double GetCurrentTime() { return 0.0; }
+      HRESULT SetCurrentTime(double) { return E_NOTIMPL; }
       HRESULT OnVideoStreamTick(LONGLONG *) { return S_FALSE; }
     } engine;
     View v;

@@ -1572,6 +1572,10 @@ struct WinPlayer {
   ULONGLONG seek_deadline = 0;  // one monotonic budget, including the wait for SEEKED
   bool seek_near = false;
   double seek_seconds = 0.0;  // accepted target; pending_seek_ms may already be the next one
+  // A paused seek acknowledged with no picture is asked for once more after this long.
+  static constexpr ULONGLONG kSeekRetryMs = 250;
+  ULONGLONG seek_landed_ms = 0;  // when the first tick saw this request landed
+  bool seek_retried = false;
   static constexpr ULONGLONG kIoPauseDelayMs = 150;
   static constexpr ULONGLONG kIoFrameStarveMs = 350;
   static constexpr uint64_t kIoResumeBytes = 256 * 1024;
@@ -1665,6 +1669,8 @@ struct WinPlayer {
     seek_seconds = seconds;
     seek_near = pending_seek_near;
     seeking = asynchronous;
+    seek_landed_ms = 0;
+    seek_retried = false;
   }
 
   double seek_position(double landed) const { return seek_near ? landed : seek_seconds; }
@@ -2078,6 +2084,31 @@ static void win_player_discard_seek_sample(View *v, Engine *engine) {
     win_player_sample(v, engine, false, true);
 }
 
+// MF can acknowledge a paused seek whose video queue it emptied, then return S_FALSE
+// for every tick: the time reached a pipeline the zero-rate drive was not yet running
+// (Play right after the previous seek's Pause, or the drive of an ended engine, which
+// starts only after its new time). Waiting cannot bring that picture. Ask once more for
+// the same time while the drive runs; its SEEKED lands the request again.
+template <class Engine>
+static bool win_player_retry_seek(View *v, Engine *engine, ULONGLONG now) {
+  WinPlayer *p = v->player;
+  if (!p->seek_landed_ms) p->seek_landed_ms = now;
+  if (p->seek_retried || p->want_play || p->has_pending_seek || !p->seek_drive || !p->seek_drive_running ||
+      p->frame_current || engine->IsSeeking() || engine->IsEnded() ||
+      now - p->seek_landed_ms < WinPlayer::kSeekRetryMs)
+    return false;
+  p->seek_retried = true;
+  double seconds = p->seek_position(engine->GetCurrentTime());
+  HRESULT hr = engine->SetCurrentTime(seconds);
+#ifdef MB_WIN_PLAYER_TEST
+  vlog("view %d gen %d seek retry %.3f sec hr=0x%08lx", v->vid, p->gen, seconds, (unsigned long)hr);
+#endif
+  if (FAILED(hr)) return false;  // the deadline still ends this request
+  p->picture = WinPlayer::Picture::Normal;
+  p->seek_landed_ms = 0;
+  return true;
+}
+
 // Never turn a missing ACK, an empty tick or a repeated preroll into a
 // successful seek. On timeout leave the screen alone and allow a new request.
 template <class Engine>
@@ -2089,6 +2120,7 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
   if (!ended && !p->frame_current && p->picture != WinPlayer::Picture::Latched && engine->HasVideo())
     win_player_sample(v, engine, force || landed);
   if (v->failed || p->recovering) return false;
+  if (!ended && !last && landed && !p->frame_current && win_player_retry_seek(v, engine, now)) return false;
   if (!ended && !last && (!landed || !p->frame_current)) {
     if (io_blocked && !p->has_pending_seek) {
       p->seek_deadline = now + 2000;
