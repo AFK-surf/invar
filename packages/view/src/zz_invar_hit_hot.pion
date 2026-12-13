@@ -5,12 +5,14 @@ import "signals"
 //
 // Invariant (each tree, at every moment): PerfAux's `pressless_marks` is the number of live nodes leaving
 // (`left_at >= 0`), plus those said to take no press (`inert`), plus those left out of their row (`out`); its
-// `drawn_clears` the number of live nodes drawn clear of a holder (`drawn_clear is Some`). Each is written only by
-// the setters below, which count a change on a live node; a node's own marks leave the counts as it dies
-// (Tree::hot_marks_dead, just before `live` goes false: View::let_go, View::retire_parked) and a dead slot's stale ones
-// are wiped before it lives again (Node::hot_marks_reborn, Tree::made). So where a count is 0 no live node has the
-// mark, and a walk up from a live node, whose holders are live, finds none (Tree::pressless_own_at, with
-// Tree::bones_set for `bones`; Tree::drawn_clear_of). Hit tests and paint only walk what the order holds: live nodes.
+// `drawn_clears` the number of live nodes drawn clear of a holder (`drawn_clear is Some`); its `wheel_block_marks` the
+// number of live nodes hosting an old view (`hosted`), plus those letting a wheel through (`input_wheel_passes`), plus
+// top rows (`input_top_row`). Each is written only by the setters below, which count a change on a live node; a node's
+// own marks leave the counts as it dies (Tree::hot_marks_dead, just before `live` goes false: View::let_go,
+// View::retire_parked) and a dead slot's stale ones are wiped before it lives again (Node::hot_marks_reborn,
+// Tree::made). So where a count is 0 no live node has the mark, and a walk up from a live node, whose holders are live,
+// finds none (Tree::pressless_own_at, with Tree::bones_set for `bones`; Tree::drawn_clear_of; Tree::wheel_plain_under
+// walks none down). Hit tests and paint only walk what the order holds: live nodes.
 
 ///|
 /// How many of the marks Tree::pressless_own_at looks for besides `bones` node `n` carries of its own (0 to 3).
@@ -93,10 +95,64 @@ fn Tree::drawn_clear_none_of(self : Tree, by : NodeId) -> Bool {
 }
 
 ///|
+/// How many of the marks that stop a wheel's walk short of what holds them, other than taking a wheel, node `n` carries
+/// (0 to 3): it hosts an old view, lets a wheel through (View::wheel_passes), is a top row (View::moves_window).
+fn Node::wheel_block_marks(self : Node) -> Int {
+  (if self.hosted { 1 } else { 0 }) +
+  (if self.input.bit(input_wheel_passes) { 1 } else { 0 }) +
+  (if self.input.bit(input_top_row) { 1 } else { 0 })
+}
+
+///|
+fn Tree::wheel_block_marks_add(self : Tree, d : Int) -> Unit {
+  if d != 0 {
+    let aux = self.perf_aux()
+    aux.wheel_block_marks = aux.wheel_block_marks + d
+  }
+}
+
+///|
+/// Node `n`'s `hosted` (it hosts an old view, View::hosted), counted.
+fn Tree::hosted_set(self : Tree, n : Node, v : Bool) -> Unit {
+  let was = n.hosted
+  n.hosted = v
+  if n.live && was != v {
+    self.wheel_block_marks_add(if was { -1 } else { 1 })
+  }
+}
+
+///|
+/// Node `n`'s input bit `b` (input_wheel_passes or input_top_row), counted.
+fn Tree::wheel_block_bit_set(self : Tree, n : Node, b : Int64, v : Bool) -> Unit {
+  let was = n.input.bit(b)
+  if was == v {
+    return
+  }
+  n.input_mut().set_bit(b, v)
+  if n.live {
+    self.wheel_block_marks_add(if was { -1 } else { 1 })
+  }
+}
+
+///|
+/// The count of those marks as kept, for tests checking it against the nodes.
+fn Tree::wheel_block_marks_counted(self : Tree) -> Int {
+  self.perf_aux().wheel_block_marks
+}
+
+///|
+/// How often Tree::wheel_plain_under walked down what a node holds (where some node carries a mark it looks for besides
+/// taking a wheel), for tests.
+fn Tree::wheel_plain_dfs_walks(self : Tree) -> Int {
+  self.perf_aux().wheel_plain_dfs_walks
+}
+
+///|
 /// Live node `n` about to die: its marks counted no more (they stay on it, read of a dead node as ever).
 fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
   guard n.live else { return }
   self.pressless_marks_add(-n.pressless_marks())
+  self.wheel_block_marks_add(-n.wheel_block_marks())
   if n.input.drawn_clear is Some(_) {
     drawn_clear_count(self.perf_aux(), n.input.drawn_clear, -1)
   }
@@ -112,7 +168,12 @@ fn Node::hot_marks_reborn(self : Node) -> Unit {
   self.left_at = -1.0
   self.inert = false
   self.out = false
-  if self.input.owned { self.input.drawn_clear = Option::None }
+  self.hosted = false
+  if self.input.owned {
+    self.input.drawn_clear = Option::None
+    self.input.set_bit(input_wheel_passes, false)
+    self.input.set_bit(input_top_row, false)
+  }
 }
 
 ///|

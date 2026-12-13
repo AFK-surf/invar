@@ -223,11 +223,18 @@ fn frame_meter_open() -> Option[view::Tree] {
   match view_app.v {
     Some(tree) => {
       let m = tree.meter()
-      if m.is_on() != fw_on.v {
-        m.set_on(fw_on.v)
+      // (off, none opened: an off meter's segment counts and times nothing, and nothing asks whether one is open)
+      if !fw_on.v {
+        if m.is_on() {
+          m.set_on(false)
+        }
+        return None
+      }
+      if !m.is_on() {
+        m.set_on(true)
       }
       // (timed by the work clock, which reads whichever clock is set (perf.pion's set_work_clock) as it is read: given once)
-      if fw_on.v && !m.is_timed() {
+      if !m.is_timed() {
         m.timed_by(Some(work_now))
       }
       m.enter()
