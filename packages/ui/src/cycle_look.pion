@@ -313,7 +313,8 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
     else if kind == 16.0f { 1.0 }
     else { 0.0 } // Line and shape instances already include the stroke.
-    let angle = a[b + 32].to_double()
+    // (a perspective quad's 32 is its first corner's x, not a turn: its corners are where it is drawn already)
+    let angle = if kind == 17.0f { 0.0 } else { a[b + 32].to_double() }
     if angle != 0.0 {
       let px = a[b + 33].to_double()
       let py = a[b + 34].to_double()
@@ -403,12 +404,22 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
   if scales || l.dx != 0.0 || l.dy != 0.0 {
     a[b] = (px + (a[b].to_double() - px) * l.sx + l.dx).to_float()
     a[b + 1] = (py + (a[b + 1].to_double() - py) * l.sy + l.dy).to_float()
-    if a[b + 32] != 0.0f {
+    // a perspective quad's corners (kind 17: x0, y0 .. x3, y3 in 32-39) move as points
+    if kind == 17.0 {
+      for j in 0..<4 {
+        a[b + 32 + 2 * j] = (px + (a[b + 32 + 2 * j].to_double() - px) * l.sx + l.dx).to_float()
+        a[b + 33 + 2 * j] = (py + (a[b + 33 + 2 * j].to_double() - py) * l.sy + l.dy).to_float()
+      }
+    } else if a[b + 32] != 0.0f {
       a[b + 33] = (px + (a[b + 33].to_double() - px) * l.sx + l.dx).to_float()
       a[b + 34] = (py + (a[b + 34].to_double() - py) * l.sy + l.dy).to_float()
     }
   }
-  if scales {
+  if scales && kind == 17.0 {
+    // (a perspective quad's radius, size and corners' radii (4, 6, 7, 56-59) are its card's own, as its texture is:
+    // only its corners, moved above, are scaled; its rect is what holds them, a mirrored one's too)
+    quad_bounds(a, b)
+  } else if scales {
     let sm = dmin(l.sx, l.sy)
     a[b + 2] = (a[b + 2].to_double() * l.sx).to_float()
     a[b + 3] = (a[b + 3].to_double() * l.sy).to_float()

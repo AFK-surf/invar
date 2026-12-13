@@ -454,14 +454,23 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
         }
       }
     }
-    if a[b + 32] != 0.0f {
-      a[b + 33] += dxf
-      a[b + 34] += dyf
+    // a perspective quad's corners (kind 17: x0, y0 .. x3, y3 in 32-39) move with it; its 52-59 are its corners'
+    // weights and radii, not what it fades towards
+    if a[b + 5] == 17.0f {
+      for c in 0..<4 {
+        a[b + 32 + 2 * c] += dxf
+        a[b + 33 + 2 * c] += dyf
+      }
+    } else {
+      if a[b + 32] != 0.0f {
+        a[b + 33] += dxf
+        a[b + 34] += dyf
+      }
+      if a[b + 53] != 0.0f { a[b + 52] += dyf }
+      if a[b + 55] != 0.0f { a[b + 54] += dyf }
+      if a[b + 57] != 0.0f { a[b + 56] += dxf }
+      if a[b + 59] != 0.0f { a[b + 58] += dxf }
     }
-    if a[b + 53] != 0.0f { a[b + 52] += dyf }
-    if a[b + 55] != 0.0f { a[b + 54] += dyf }
-    if a[b + 57] != 0.0f { a[b + 56] += dxf }
-    if a[b + 59] != 0.0f { a[b + 58] += dxf }
     if d.tracks_owners {
       let owner = d.owners_o[q]
       inst_owners.set_entry(

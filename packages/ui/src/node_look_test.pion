@@ -195,6 +195,7 @@ test "node_look_raise_ranges_remaps_indices_without_drift" {
       anchor_y: 0.0,
       anchor_px: 0.0,
       anchor_py: 0.0,
+      anchor_quad: None,
       applied_a: 1.0,
       applied_x: 0.0,
       applied_y: 0.0,

@@ -773,6 +773,15 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
         h.anchor_y = a[b + 1].to_double()
         h.anchor_px = a[b + 33].to_double()
         h.anchor_py = a[b + 34].to_double()
+        h.anchor_quad = if a[b + 5] == 17.0f {
+          let quad = FixedArray::make(8, 0.0)
+          for j in 0..<8 {
+            quad[j] = a[b + 32 + j].to_double()
+          }
+          Some(quad)
+        } else {
+          None
+        }
         h.anchor_valid = true
         h.applied_x = 0.0
         h.applied_y = 0.0
@@ -782,9 +791,20 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
         let dy_px = dy * h.s
         a[b] = (h.anchor_x + dx_px).to_float()
         a[b + 1] = (h.anchor_y + dy_px).to_float()
-        if a[b + 32] != 0.0f {
-          a[b + 33] = (h.anchor_px + dx_px).to_float()
-          a[b + 34] = (h.anchor_py + dy_px).to_float()
+        // (a perspective quad's corners, kind 17: x0, y0 .. x3, y3 in 32-39, move with it as node_look_fold moves them)
+        match h.anchor_quad {
+          Some(quad) => {
+            for c in 0..<4 {
+              a[b + 32 + 2 * c] = (quad[2 * c] + dx_px).to_float()
+              a[b + 33 + 2 * c] = (quad[2 * c + 1] + dy_px).to_float()
+            }
+          }
+          None => {
+            if a[b + 32] != 0.0f {
+              a[b + 33] = (h.anchor_px + dx_px).to_float()
+              a[b + 34] = (h.anchor_py + dy_px).to_float()
+            }
+          }
         }
         h.applied_x = dx
         h.applied_y = dy

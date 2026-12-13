@@ -4472,7 +4472,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         }
         if can_fast {
           for q in i0..<self.ninst {
-            if self.inst[q * inst_size + 32] != 0.0f {
+            if self.inst[q * inst_size + 5] == 17.0f || self.inst[q * inst_size + 32] != 0.0f {
               can_fast = false
               break
             }
@@ -4595,6 +4595,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         anchor_y: 0.0,
         anchor_px: 0.0,
         anchor_py: 0.0,
+        anchor_quad: None,
         applied_a: 1.0,
         applied_x: 0.0,
         applied_y: 0.0,
