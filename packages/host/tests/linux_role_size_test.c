@@ -14,13 +14,23 @@ extern void mb_host_window_set_visible(int32_t, int32_t);
 extern int32_t mb_host_set_outside(mb_outside_fn);
 extern void mb_host_exit(int32_t);
 extern void mb_host_present(float *, int32_t, double, double, double);
+extern void mb_host_window_setup(double, double, double, double, int32_t);
+extern void mb_host_window_hold(void);
+extern void mb_host_window_show(void);
+extern void mb_host_request_frame(void);
 
 static void pointer(int32_t wid, int32_t kind, double x, double y, int32_t id) { (void)wid, (void)kind, (void)x, (void)y, (void)id; }
 static void wheel(int32_t wid, double x, double y, double a, double b, int32_t phase) { (void)wid, (void)x, (void)y, (void)a, (void)b, (void)phase; }
 static void key(int32_t wid, int32_t k, int32_t mods) { (void)wid, (void)k, (void)mods; }
 static void text(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) { (void)wid, (void)kind, (void)s, (void)a, (void)b; }
+// The first window's frames: the size each was drawn at (its drawing area's, points).
+static int frames, frame_w, frame_h;
 static void frame(int32_t wid, double w, double h, double scale, double time) {
-  (void)wid;
+  if (wid == 0) {
+    frames++;
+    frame_w = (int)w, frame_h = (int)h;
+    fprintf(stderr, "frame %d: %dx%d at %.0fx\n", frames, frame_w, frame_h, scale);
+  }
   float inst[60] = {0};
   mb_host_present(inst, 1, 0, 0, 0);
 }
@@ -384,7 +394,79 @@ static void mapped(GdkFrameClock *clock, gpointer data) {
   mb_host_exit(0);
 }
 
+// MBUI_WIN (and window_setup's size) is the first window's drawing area, whatever its frame: with an inset
+// window's empty title bar and GTK's decorations, or GTK's own title bar, or none. The person can still make it as
+// small as its minimum.
+static int area_w, area_h, area_min_w, area_min_h, area_shrunk;
+
+static GtkWindow *primary(void) {
+  GListModel *list = gtk_window_get_toplevels();
+  for (guint i = 0; i < g_list_model_get_n_items(list); i++) {
+    GtkWindow *win = g_list_model_get_item(list, i);
+    g_object_unref(win);
+    if (!g_strcmp0(gtk_window_get_title(win), "Primary")) return win;
+  }
+  abort();
+}
+
+static gboolean area_check(gpointer data) {
+  GtkWindow *win = primary();
+  GtkWidget *canvas = gtk_widget_get_last_child(gtk_window_get_child(win));
+  int w = gtk_widget_get_width(canvas), h = gtk_widget_get_height(canvas), dw, dh, cw, ch;
+  gtk_window_get_default_size(win, &dw, &dh);
+  gtk_widget_get_size_request(canvas, &cw, &ch);
+  fprintf(stderr, "%s: window %dx%d (default %dx%d), area %dx%d (request %dx%d), last frame %dx%d of %d\n", phase,
+          gtk_widget_get_width(GTK_WIDGET(win)), gtk_widget_get_height(GTK_WIDGET(win)), dw, dh, w, h, cw, ch,
+          frame_w, frame_h, frames);
+  // (its minimum the app's, never the size it was opened at)
+  assert(cw == (area_min_w ? area_min_w : -1) && ch == (area_min_h ? area_min_h : -1));
+  if (!area_shrunk) {
+    assert(w == area_w && h == area_h);
+    assert(frame_w == area_w && frame_h == area_h);
+    if (!area_min_w) {
+      mb_host_exit(0);
+      return G_SOURCE_REMOVE;
+    }
+    // down to its minimum: the window's own, measured
+    int mw, mh;
+    gtk_widget_measure(GTK_WIDGET(win), GTK_ORIENTATION_HORIZONTAL, -1, &mw, NULL, NULL, NULL);
+    gtk_widget_measure(GTK_WIDGET(win), GTK_ORIENTATION_VERTICAL, -1, &mh, NULL, NULL, NULL);
+    gtk_window_set_default_size(win, mw, mh);
+    area_shrunk = 1;
+    return G_SOURCE_CONTINUE;
+  }
+  assert(w == area_min_w && h == area_min_h);
+  assert(frame_w == area_min_w && frame_h == area_min_h);
+  mb_host_exit(0);
+  return G_SOURCE_REMOVE;
+}
+
+static void area_mapped(GtkWidget *win, gpointer data) {
+  fprintf(stderr, "%s: mapped after %d frames (last %dx%d)\n", phase, frames, frame_w, frame_h);
+  g_timeout_add(500, area_check, NULL);
+}
+
+static gboolean area_show(gpointer data) {
+  // held: drawn meanwhile at the size it is to have
+  fprintf(stderr, "%s: held, %d frames (last %dx%d)\n", phase, frames, frame_w, frame_h);
+  assert(frames > 0 && frame_w == area_w && frame_h == area_h);
+  mb_host_window_show();
+  mb_host_request_frame();  // (shown as the next frame ends)
+  return G_SOURCE_REMOVE;
+}
+
+static void area_begin(void) {
+  GtkWindow *win = primary();
+  if (gtk_widget_get_mapped(GTK_WIDGET(win))) area_mapped(GTK_WIDGET(win), NULL);
+  else g_signal_connect(win, "map", G_CALLBACK(area_mapped), NULL);
+  if (!strcmp(phase, "area-held")) g_timeout_add(300, area_show, NULL);
+}
+
 static gboolean exercise(gpointer unused) {
+  if (!strncmp(phase, "area-", 5)) {
+    area_begin();
+    return G_SOURCE_REMOVE;
+  }
   if (!strcmp(phase, "reuse-close")) {
     g_set_weak_pointer(&window, open_role("", "", 340, 260));
     old_id = wid;
@@ -473,6 +555,16 @@ int main(int argc, char **argv) {
   assert(argc == 2 && getenv("XDG_STATE_HOME"));
   phase = argv[1];
   g_timeout_add_seconds(8, timed_out, NULL);
+  if (!strncmp(phase, "area-", 5)) {
+    // MBUI_WIN=<w>x<h> the area's size; the app's own (window_setup) where it is not set
+    const char *size = getenv("MBUI_WIN");
+    area_w = 640, area_h = 480;
+    if (size) assert(sscanf(size, "%dx%d", &area_w, &area_h) == 2);
+    int inset = strcmp(phase, "area-framed") != 0;
+    if (!strcmp(phase, "area-min")) area_min_w = 300, area_min_h = 400;
+    mb_host_window_setup(area_min_w, area_min_h, 640, 480, inset);
+    if (!strcmp(phase, "area-held")) mb_host_window_hold();
+  }
   g_idle_add(exercise, NULL);
   mb_host_run(pion_mb_str_from_utf8("Primary", 7), frame, pointer, wheel, key, text);
   return 1;

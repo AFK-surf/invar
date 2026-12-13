@@ -2209,6 +2209,24 @@ static void win_parts(void) {
   gtk_window_set_child(GTK_WINDOW(ws->win), overlay);
 }
 
+// The window in place sized for its area (the canvas) to be w × h points, as macOS's content and Windows' client
+// area are: GTK's default size is the window's, its title bar (GTK's own, or an inset window's of nothing) and the
+// border and padding of its decorations in it (their shadow not), so it is measured with the area asked that size for
+// the moment, the area's own minimum (the app's, ws->min_w × ws->min_h) given back after: the person can still make
+// it smaller. Realized first: GTK makes its own title bar as the window is realized.
+static void win_size_area(int w, int h) {
+  GtkWidget *win = ws->win, *area = ws->area;
+  if (!win || !area || w <= 0 || h <= 0) return;
+  if (!gtk_widget_get_realized(win)) gtk_widget_realize(win);
+  int rw, rh, ww, wh;
+  gtk_widget_get_size_request(area, &rw, &rh);
+  gtk_widget_set_size_request(area, w, h);
+  gtk_widget_measure(win, GTK_ORIENTATION_HORIZONTAL, -1, &ww, NULL, NULL, NULL);
+  gtk_widget_measure(win, GTK_ORIENTATION_VERTICAL, ww, &wh, NULL, NULL, NULL);
+  gtk_widget_set_size_request(area, rw, rh);
+  gtk_window_set_default_size(GTK_WINDOW(win), ww, wh);
+}
+
 static MbLinuxDisplayWatch linux_display_watch;
 
 static void linux_emit_display_changed(void *ctx) {
@@ -2263,12 +2281,11 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   const char *frame_kind = getenv("MBUI_FRAME");
   if (frame_kind && strcmp(frame_kind, "none") == 0) gtk_window_set_decorated(GTK_WINDOW(ws->win), FALSE);
   // MBUI_WIN=<w>x<h>: the area's size in points (a phone's, for the narrow layouts); else the app's own
-  // (@hostapi.window_setup); 900 x 720 by default
+  // (@hostapi.window_setup); 900 x 720 by default. The window's size for it is set once its parts are made (below).
   double ww = setup_w > 0 ? setup_w : 900, wh = setup_h > 0 ? setup_h : 720;
   const char *size = getenv("MBUI_WIN");
   if (size) sscanf(size, "%lfx%lf", &ww, &wh);
   held_w = (int)lround(ww), held_h = (int)lround(wh);
-  gtk_window_set_default_size(GTK_WINDOW(ws->win), held_w, held_h);
   g_signal_connect(ws->win, "notify::is-active", G_CALLBACK(on_active), NULL);
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
   g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
@@ -2278,6 +2295,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_free(t);
   win_parts();
   g_signal_connect(ws->area, "realize", G_CALLBACK(on_realize), NULL);
+  win_size_area(held_w, held_h);
   mb_start_mark("window made");
   drop_start();
   // (held: out of sight till the app shows it, its frames drawn meanwhile: held_frame)
@@ -3551,7 +3569,7 @@ int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
   } else if (kind == 8) {
     double cw = 0, ch = 0;
     if (sscanf(u, "%lfx%lf", &cw, &ch) == 2 && cw > 0 && ch > 0) {
-      gtk_window_set_default_size(GTK_WINDOW(ws->win), (int)lround(cw), (int)lround(ch));
+      win_size_area((int)lround(cw), (int)lround(ch));
       fprintf(stdout, "RESIZED %.0fx%.0f\n", cw, ch);
       fflush(stdout);
       schedule();
