@@ -5,7 +5,8 @@
 // pending; and frames racing the queues neither stall nor crash. And shape_line's fast paths (single-unit clusters,
 // carets taken from the shaped glyphs, the nominal ASCII advances) held to the line Core Text shapes: every cluster,
 // advance (< 1e-6) and key the same as its unoptimized reference's (shape_parity), the nominal advances forgotten
-// as a face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions).
+// as a face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions); right-to-left
+// words whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks).
 //   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
 //     -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
 //     -o target/apple_text_test && target/apple_text_test
@@ -324,18 +325,17 @@ static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int
     CGPoint *pos = malloc(sizeof(CGPoint) * (size_t)(gc > 0 ? gc : 1));
     CTRunGetStringIndices(run, CFRangeMake(0, 0), idx);
     CTRunGetPositions(run, CFRangeMake(0, 0), pos);
-    double w = CTRunGetTypographicBounds(run, CFRangeMake(0, 0), NULL, NULL, NULL);
     if (CTRunGetStatus(run) & kCTRunStatusRightToLeft) any_rtl = 1;
     for (CFIndex g = 0; g < gc; g++) {
       if (idx[g] < 0 || idx[g] >= len) continue;
       from[idx[g]] = 1;
       if (isnan(glyph_x[idx[g]]) || pos[g].x < glyph_x[idx[g]]) glyph_x[idx[g]] = pos[g].x;
-      double next = g + 1 < gc ? pos[g + 1].x : pos[0].x + w;
-      glyph_adv[idx[g]] += next - pos[g].x;
     }
     free(idx);
     free(pos);
   }
+  // (a right-to-left line's characters' room as they are seen: line_char_advances, held to the carets by rtl_marks)
+  if (any_rtl) line_char_advances(line, len, glyph_adv);
   int32_t k = 0;
   NSUInteger i = 0;
   double x0 = ref_offset_at(line, s, (NSUInteger)len, 0);
@@ -1093,6 +1093,104 @@ static void atlas_put_and_picture(void) {
   mb_text_set_scale(text_scale);
 }
 
+// Right-to-left words whose shaper sets marks apart from their letters (an Arabic letter's dots and vowel signs, Hebrew
+// points: each set off its letter and listed before it as the line is seen): each character's advance the room its
+// glyphs take as the pen walks them (each glyph's place less its offset, CTRunGetBaseAdvancesAndOrigins' origin), not
+// the step from one glyph's place to the next. Every word's advances add up to the word set on its own, every space to
+// a space (Noto Sans Arabic's فتح الدرج lost its space to a mark's offset, اكتب its first letter past its end; the
+// system's face a letter's room to its neighbour); in the system's Arabic and Hebrew faces, and in Noto Sans Arabic
+// where MB_TEST_NOTO_ARABIC names its file.
+// (`s` set on a line of its own in the face of `style`: how wide)
+static double alone_w(NSString *s, int style) {
+  CTLineRef line = make_line(s, font_for(15.0, 400, style), style);
+  double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+  CFRelease(line);
+  return w;
+}
+
+static void rtl_marks_in(int style, const char *face) {
+  int f0 = failed;
+  NSArray *lines = @[
+    @"فتح الدرج", @"اكتب تعليقًا...", @"0 من 5 صف(وف) محدد.", @"أضف أي تعليقات إضافية", @"عرض المقاييس الرئيسية",
+    @"שָׁלוֹם עוֹלָם"
+  ];
+  double space = alone_w(@" ", style);
+  for (NSString *s in lines) {
+    unichar buf[128];
+    NSUInteger n = s.length;
+    [s getCharacters:buf range:NSMakeRange(0, n)];
+    double out[4 * 64];
+    int k = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, style, out, 64);
+    CTLineRef line = make_line(s, font_for(15.0, 400, style), style);
+    // (each character's room as the pen walks its glyphs: from one glyph's place less its offset to the next one's)
+    double pen[128] = {0};
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    for (CFIndex r = 0; r < CFArrayGetCount(runs); r++) {
+      CTRunRef run = CFArrayGetValueAtIndex(runs, r);
+      CFIndex gc = CTRunGetGlyphCount(run);
+      if (gc <= 0 || gc > 128) continue;
+      CFIndex idx[128];
+      CGPoint pos[128], org[128];
+      CTRunGetStringIndices(run, CFRangeMake(0, 0), idx);
+      CTRunGetPositions(run, CFRangeMake(0, 0), pos);
+      CTRunGetBaseAdvancesAndOrigins(run, CFRangeMake(0, 0), NULL, org);
+      double end = pos[0].x - org[0].x + CTRunGetTypographicBounds(run, CFRangeMake(0, 0), NULL, NULL, NULL);
+      for (CFIndex g = 0; g < gc; g++) {
+        double next = g + 1 < gc ? pos[g + 1].x - org[g + 1].x : end;
+        if (idx[g] >= 0 && idx[g] < (CFIndex)n) pen[idx[g]] += next - (pos[g].x - org[g].x);
+      }
+    }
+    double sum = 0, word = 0;
+    int word_from = 0;
+    for (int c = 0; c <= k; c++) {
+      NSUInteger a = c < k ? (NSUInteger)out[c * 4] : n;
+      unichar ca = c < k ? [s characterAtIndex:a] : ' ';
+      if (ca == ' ') {
+        // (a word: its clusters' advances, the word set on its own)
+        if (c > word_from) {
+          NSUInteger w0 = (NSUInteger)out[word_from * 4];
+          NSString *w = [s substringWithRange:NSMakeRange(w0, a - w0)];
+          double alone = alone_w(w, style);
+          CHECK(fabs(word - alone) < 0.05, "%s '%s' word '%s': advances %.3f, set alone %.3f", face, s.UTF8String,
+                w.UTF8String, word, alone);
+        }
+        if (c < k)
+          CHECK(fabs(out[c * 4 + 2] - space) < 1e-3, "%s '%s' space at %lu: %.3f, a space %.3f", face, s.UTF8String,
+                (unsigned long)a, out[c * 4 + 2], space);
+        word = 0;
+        word_from = c + 1;
+      } else {
+        word += out[c * 4 + 2];
+      }
+      if (c == k) break;
+      sum += out[c * 4 + 2];
+      CHECK(out[c * 4 + 2] > 0, "%s '%s' cluster %d has no room", face, s.UTF8String, c);
+      double want = 0;
+      for (NSUInteger j = a; j < a + (NSUInteger)out[c * 4 + 1]; j++) want += pen[j];
+      CHECK(fabs(out[c * 4 + 2] - want) < 1e-3, "%s '%s' cluster %d (U+%04X): advance %.3f, the pen walks %.3f", face,
+            s.UTF8String, c, ca, out[c * 4 + 2], want);
+    }
+    double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    CHECK(fabs(sum - w) < 1e-3, "%s '%s': advances %.3f, the line %.3f", face, s.UTF8String, sum, w);
+    CFRelease(line);
+  }
+  if (failed == f0) printf("rtl_marks (%s): ok\n", face);
+}
+
+static void rtl_marks(void) {
+  rtl_marks_in(0, "system");
+  const char *noto = getenv("MB_TEST_NOTO_ARABIC");
+  if (!noto || !*noto) return;
+  NSString *path = [NSString stringWithUTF8String:noto];
+  uint32_t mem[2 + 1024] = {0};
+  NSUInteger n = path.length < 2048 ? path.length : 2048;
+  mem[0] = (uint32_t)n;
+  [path getCharacters:(unichar *)(mem + 2) range:NSMakeRange(0, n)];
+  CHECK(mb_host_face_add(7, (moonbit_string_t)(mem + 2), 400), "Noto Sans Arabic at %s", noto);
+  rtl_marks_in(7 << 8, "Noto Sans Arabic");
+  mb_host_face_clear(7);
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1111,6 +1209,7 @@ int main(void) {
     ascii_nominal();
     atlas_reset_on_generation_change();
     word_at_parity();
+    rtl_marks();
     atlas_put_and_picture();
   }
   if (failed) return 1;
