@@ -1,0 +1,453 @@
+// Ctx::emit_text's one-line run (Ctx::emit_text_line) makes, slot for slot, what its glyph-at-a-time loop makes, and
+// leaves to that loop everything it does not do; Ctx::view_made makes a node's glyphs as many as its words place, tells
+// its words to who drew what only where that is kept, and a block made while nothing was kept is made again for a frame
+// that keeps it (ViewBlock::owned): a frame checked for contrast after frames that kept nothing finds what one that
+// kept it from the start finds.
+
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+fn etf_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="emit_text_view_made_fast_test.pion")
+  }
+}
+
+// (what one emit_text made: its instances' slots as bits, the glyphs it placed before setting them, the glyphs it kept,
+// who drew each instance, and how many it left out)
+struct EtfRun {
+  slots : Array[Int]
+  unplaced_meta : Array[Int]
+  unplaced_vals : Array[Double]
+  kept_key : Array[Int]
+  kept_uv : Array[Double]
+  owners : Array[String]
+  culled : Int
+  n : Int
+}
+
+// (`general`: through emit_text's glyph-at-a-time loop, by spans that colour nothing)
+fn etf_emit(tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, general~ : Bool = false) -> EtfRun {
+  let c = g()
+  let n0 = c.ninst
+  let un = UnplacedGlyphs::new()
+  let kept = KeptGlyphs::new()
+  let was_kept = glyphs_kept.v
+  glyphs_kept.v = Some(kept)
+  inst_owners.truncate(n0)
+  let culled0 = paint_culled.v
+  if general {
+    c.emit_text(tl, ox, oy, color, alpha, center_in=center_in, spans=[(-1, -1, 0L)], unplaced=un)
+  } else {
+    c.emit_text(tl, ox, oy, color, alpha, center_in=center_in, unplaced=un)
+  }
+  glyphs_kept.v = was_kept
+  let slots : Array[Int] = []
+  for i in (n0 * inst_size)..<(c.ninst * inst_size) {
+    slots.push(c.inst[i].reinterpret_as_int())
+  }
+  let owners : Array[String] = []
+  for k in n0..<c.ninst {
+    if k < inst_owners.owner.length() {
+      owners.push(
+        "\{inst_owners.owner[k]} \{inst_owners.cell_x0[k]} \{inst_owners.cell_x1[k]} \{inst_owners.tree_at[k]} \{inst_owners.tree_gen[k]} \{inst_owners.mark[k]}",
+      )
+    } else {
+      owners.push("none")
+    }
+  }
+  let n = c.ninst - n0
+  c.ninst = n0
+  inst_owners.truncate(n0)
+  EtfRun::{
+    slots,
+    unplaced_meta: un.meta.copy(),
+    unplaced_vals: un.vals.copy(),
+    kept_key: kept.key.copy(),
+    kept_uv: kept.uv.copy(),
+    owners,
+    culled: paint_culled.v - culled0,
+    n,
+  }
+}
+
+fn etf_same_doubles(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].reinterpret_as_int64() != b[i].reinterpret_as_int64() {
+      return false
+    }
+  }
+  true
+}
+
+fn etf_same_ints(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn etf_first_diff(a : EtfRun, b : EtfRun) -> String {
+  let m = if a.slots.length() < b.slots.length() { a.slots.length() } else { b.slots.length() }
+  for i in 0..<m {
+    if a.slots[i] != b.slots[i] {
+      return "instance \{i / inst_size} slot \{i % inst_size}: \{a.slots[i]} vs \{b.slots[i]}"
+    }
+  }
+  "lengths \{a.slots.length()} vs \{b.slots.length()}"
+}
+
+// (the one-line run and the glyph-at-a-time loop alike in every slot, every glyph placed and kept, every owner)
+fn etf_parity(what : String, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0) -> Int {
+  // (each glyph in the atlas first: both runs draw from it as it then is)
+  etf_emit(tl, ox, oy, color, alpha, center_in~) |> ignore
+  let fast = etf_emit(tl, ox, oy, color, alpha, center_in~)
+  let slow = etf_emit(tl, ox, oy, color, alpha, center_in~, general=true)
+  etf_check(fast.n == slow.n, what + ": instances \{fast.n} vs \{slow.n}")
+  etf_check(etf_same_ints(fast.slots, slow.slots), what + ": " + etf_first_diff(fast, slow))
+  etf_check(etf_same_ints(fast.unplaced_meta, slow.unplaced_meta), what + ": unplaced meta")
+  etf_check(etf_same_doubles(fast.unplaced_vals, slow.unplaced_vals), what + ": unplaced vals")
+  etf_check(etf_same_ints(fast.kept_key, slow.kept_key), what + ": kept keys")
+  etf_check(etf_same_doubles(fast.kept_uv, slow.kept_uv), what + ": kept uv")
+  etf_check(fast.owners.length() == slow.owners.length(), what + ": owners")
+  for i in 0..<fast.owners.length() {
+    etf_check(fast.owners[i] == slow.owners[i], what + ": owner \{i}: " + fast.owners[i] + " vs " + slow.owners[i])
+  }
+  etf_check(fast.culled == slow.culled, what + ": left out \{fast.culled} vs \{slow.culled}")
+  fast.n
+}
+
+fn etf_tester() -> Tester {
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=200.0, scale=2.0)
+  push_clip(0.0, 0.0, 400.0, 200.0)
+  t
+}
+
+fn etf_done(t : Tester) -> Unit {
+  pop_clip()
+  t.dispose()
+}
+
+test "emit_text_line: one line of glyphs matches the glyph-at-a-time loop in all 60 slots, unplaced, kept and owners" {
+  let t = etf_tester()
+  let ascii = layout_text("Eng $95,000 Ada Lovelace", 15.0, 400, 1.0e9, false)
+  let cjk = layout_text("中文排版测试", 15.0, 400, 1.0e9, false)
+  let emoji = layout_text("ok 😀 go", 15.0, 400, 1.0e9, false)
+  // (the fake host has no colour atlas: its colour glyph put in the cache as a host's colour atlas holds one, at every
+  // phase across)
+  for key in emoji.shaped.keys {
+    if key >= 0x80 {
+      for p in 0..<4 {
+        text_cache.glyphs.set(
+          (key & 0x03FFFFFF) | (p << 26),
+          Glyph::{ u: 5.0, v: 7.0, gw: 11.0, gh: 12.0, ox: 0.5, oy: -10.0, color: true, plot: -1, in_colour: true, sc: 2.0 },
+        )
+      }
+    }
+  }
+  etf_check(ascii.line_start.length() == 1 && cjk.line_start.length() == 1, "one line each")
+  // who drew what kept, as a Tester checking contrast keeps it
+  inst_owners.track = true
+  inst_owners.tree_painting_at = 7
+  inst_owners.tree_painting_gen = 3
+  etf_check(etf_parity("ascii", ascii, 10.3, 20.0, 0x223344FFL, 1.0) > 20, "ascii glyphs drawn")
+  etf_check(etf_parity("cjk", cjk, 0.125, 40.0, 0x101010FFL, 1.0) == 6, "cjk glyphs drawn")
+  etf_parity("centred", ascii, 0.0, 60.0, 0x223344FFL, 1.0, center_in=380.0) |> ignore
+  etf_parity("at the end", ascii, 0.0, 60.0, 0x223344FFL, 1.0, center_in=-2.0 - 380.0) |> ignore
+  etf_parity("faint", ascii, 3.0, 80.0, 0x223344C0L, 0.6) |> ignore
+  words_alpha.v = 0.45
+  etf_parity("words_alpha", ascii, 3.0, 80.0, 0x223344FFL, 1.0) |> ignore
+  words_alpha.v = 1.0
+  ink_now.v = Some(0x00AA55FFL)
+  etf_parity("ink_now", ascii, 3.0, 80.0, 0x223344FFL, 1.0) |> ignore
+  etf_parity("ink_now emoji", emoji, 3.0, 80.0, 0x223344FFL, 0.8) |> ignore
+  ink_now.v = None
+  let n_emoji = etf_parity("emoji", emoji, 3.0, 100.0, 0x223344FFL, 1.0)
+  let e = etf_emit(emoji, 3.0, 100.0, 0x223344FFL, 1.0)
+  let mut colour = 0
+  for i in 0..<e.n {
+    if Float::from_bits(e.slots[i * inst_size + 5]) == 3.0f {
+      colour = colour + 1
+    }
+  }
+  etf_check(n_emoji > 0 && colour == 1, "one colour glyph drawn white, kind 3: \{colour}")
+  // nothing kept of who drew what
+  inst_owners.track = false
+  etf_parity("unowned", ascii, 10.3, 20.0, 0x223344FFL, 1.0) |> ignore
+  let unowned = etf_emit(ascii, 10.3, 20.0, 0x223344FFL, 1.0)
+  etf_check(unowned.owners.length() == unowned.n, "owners read")
+  etf_check(empty_unplaced_glyphs.is_empty() && empty_kept_glyphs.is_empty(), "shared empty glyphs untouched")
+  inst_owners.tree_painting_at = -1
+  inst_owners.tree_painting_gen = 0
+  etf_done(t)
+}
+
+test "emit_text_line: a line wholly outside the clip leaves out what the loop leaves out, counted where a row is kept" {
+  let t = etf_tester()
+  let tl = layout_text("Leave me out", 15.0, 400, 1.0e9, false)
+  // (in a list's row kept as drawn whose band the clip reaches past: each glyph counted)
+  row_band.v = Some([-1.0e9, -1.0e9, 1.0e9, 1.0e9])
+  let below = etf_emit(tl, 0.0, 500.0, 0x223344FFL, 1.0)
+  let below_slow = etf_emit(tl, 0.0, 500.0, 0x223344FFL, 1.0, general=true)
+  etf_check(below.n == 0 && below_slow.n == 0, "nothing drawn below the clip")
+  etf_check(below.culled == below_slow.culled, "left out \{below.culled} vs \{below_slow.culled}")
+  let above = etf_emit(tl, 0.0, -100.0, 0x223344FFL, 1.0)
+  let above_slow = etf_emit(tl, 0.0, -100.0, 0x223344FFL, 1.0, general=true)
+  etf_check(above.culled == above_slow.culled, "left out above \{above.culled} vs \{above_slow.culled}")
+  // (a band wholly inside the clip: none counted)
+  row_band.v = Some([10.0, 10.0, 20.0, 20.0])
+  let inside = etf_emit(tl, 0.0, 500.0, 0x223344FFL, 1.0)
+  let inside_slow = etf_emit(tl, 0.0, 500.0, 0x223344FFL, 1.0, general=true)
+  etf_check(inside.culled == inside_slow.culled, "left out in band \{inside.culled} vs \{inside_slow.culled}")
+  row_band.v = None
+  let none = etf_emit(tl, 0.0, 500.0, 0x223344FFL, 1.0)
+  etf_check(none.culled == 0, "none counted with no row kept")
+  // (a line half in the clip: drawn)
+  etf_check(etf_parity("half in", tl, 0.0, 195.0, 0x223344FFL, 1.0) > 0, "a line reaching into the clip is drawn")
+  etf_done(t)
+}
+
+test "emit_text_line: glyph looks, spans, glass ink, halos, zoom, cut-outs and wrapped lines stay on the glyph-at-a-time loop" {
+  let t = etf_tester()
+  let tl = layout_text("Hello world", 15.0, 400, 1.0e9, false)
+  let plain = etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0)
+  etf_check(plain.n > 0, "plain drawn")
+  // (a glyph's own look: moved down)
+  glyph_look.v = Some(fn(_at) { view::GlyphLook::{ ..view::GlyphLook::still(), dy: 3.0 } })
+  glyph_n.v = 0
+  let looked = etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0)
+  glyph_look.v = None
+  etf_check(Float::from_bits(looked.slots[1]) == Float::from_bits(plain.slots[1]) + 3.0f, "glyph look applied")
+  // (spans colouring a glyph)
+  let spanned = {
+    let c = g()
+    let n0 = c.ninst
+    c.emit_text(tl, 5.0, 20.0, 0x223344FFL, 1.0, spans=[(0, 1, 0xFF0000FFL)])
+    let r = c.inst[n0 * inst_size + 8]
+    c.ninst = n0
+    r
+  }
+  etf_check(spanned == 1.0f, "span colour applied")
+  // (an ink worked out under glass: kind 7)
+  glass_paint.ink_r = 6.0
+  let glassy = etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0)
+  glass_paint.ink_r = 0.0
+  etf_check(Float::from_bits(glassy.slots[5]) == 7.0f, "glass ink kind")
+  // (a halo gathering its glyphs)
+  let gathered : Array[Int] = []
+  halos.gather = Some(gathered)
+  let haloed = etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0)
+  halos.gather = None
+  etf_check(gathered.length() == haloed.n * 2, "halo gathered each glyph: \{gathered.length()} for \{haloed.n}")
+  // (recorded whole)
+  rec_whole.v = true
+  etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0) |> ignore
+  rec_whole.v = false
+  // (a cut-out over it: what it cuts written into the glyphs)
+  push_clip_out(0.0, 0.0, 40.0, 200.0, 0.0, 0.0)
+  let cut = etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0)
+  let cut_slow = etf_emit(tl, 5.0, 20.0, 0x223344FFL, 1.0, general=true)
+  pop_clip_out()
+  etf_check(etf_same_ints(cut.slots, cut_slow.slots), "cut-out drawn by the loop")
+  etf_check(!etf_same_ints(cut.slots, plain.slots), "cut-out written into its glyphs")
+  // (wrapped: its second line below its first)
+  let wrapped = layout_text("Hello world again and again", 15.0, 400, 60.0, true)
+  etf_check(wrapped.line_start.length() > 1, "wrapped onto lines")
+  let w_fast = etf_emit(wrapped, 5.0, 20.0, 0x223344FFL, 1.0)
+  let w_slow = etf_emit(wrapped, 5.0, 20.0, 0x223344FFL, 1.0, general=true)
+  etf_check(etf_same_ints(w_fast.slots, w_slow.slots), "wrapped drawn by the loop")
+  let last = w_fast.n - 1
+  etf_check(Float::from_bits(w_fast.slots[last * inst_size + 1]) > Float::from_bits(w_fast.slots[1]), "second line lower")
+  etf_check(empty_unplaced_glyphs.is_empty() && empty_kept_glyphs.is_empty(), "shared empty glyphs untouched")
+  etf_done(t)
+}
+
+// (the faults a frame checked for contrast finds, after two frames drawn keeping who drew what or not)
+fn etf_contrast(kept_from_start : Bool) -> (Array[String], Bool, Bool) {
+  // (what changes for the frame checked to be painted, its words' blocks and rows as they were kept)
+  let tick : signals::Signal[Int64] = signals::signal(0x3366CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(320.0).height(480.0).ground(0xFFFFFFFFL)
+      root.box(fn(dot : view::View) { dot.width(8.0).height(8.0).ground(fn() { tick.get() }) |> ignore }) |> ignore
+      root.box(fn(card : view::View) {
+        card.width(300.0).height(40.0).ground(0xFFFFFFFFL)
+        card.words("Faint label", ink=0xD0D0D0FFL, look=view::WordsLook::of(14.0, wrap=false)) |> ignore
+      })
+      |> ignore
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 200 }, 40.0, fn(row : view::View, i : () -> Int) {
+          row.width(320.0).height(40.0).ground(0xFFFFFFFFL)
+          row.box(fn(w : view::View) {
+            w.words(view::Live::By(fn() { "Faint row \{i()}" }), ink=0xD8D8D8FFL, look=view::WordsLook::of(14.0, wrap=false))
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=480.0,
+    scale=2.0,
+    // (who drew what kept from the first frame or not at all)
+    begun=fn() {
+      inst_owners.on = false
+      inst_owners.track = kept_from_start
+    },
+  )
+  t.check_looks(false)
+  etf_check(inst_owners.track == kept_from_start, "who drew what kept as said")
+  t.frame()
+  t.frame()
+  let words_told = !inst_owners.tree_words.is_empty()
+  let mut unowned_rows = false
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if !k.owned => unowned_rows = true
+      _ => ()
+    }
+  }
+  tick.set(0x3366CDFFL)
+  let faults = t.contrast_faults()
+  t.dispose()
+  (faults, words_told, unowned_rows)
+}
+
+test "view_made: a frame checked for contrast after frames keeping nothing finds what one kept from the start finds" {
+  let (control, control_told, _) = etf_contrast(true)
+  etf_check(control_told, "words told while who drew what is kept")
+  etf_check(control.length() >= 2, "faint words found: \{control.length()}")
+  let (late, late_told, unowned_rows) = etf_contrast(false)
+  etf_check(!late_told, "no words told while nothing is kept")
+  etf_check(unowned_rows, "rows kept as drawn while nothing is kept")
+  etf_check(late.length() == control.length(), "faults \{late.length()} vs \{control.length()}")
+  for i in 0..<late.length() {
+    etf_check(late[i] == control[i], "fault \{i}: " + late[i] + " vs " + control[i])
+  }
+  let mut label = false
+  let mut row = false
+  for f in late {
+    etf_check(!f.contains("words \"\""), "fault names its words: " + f)
+    if f.contains("Faint label") {
+      label = true
+    }
+    if f.contains("Faint row") {
+      row = true
+    }
+  }
+  etf_check(label && row, "faint label and faint rows found")
+}
+
+// (the block a node's words made, with who drew what kept or not)
+fn etf_block(words : String, edge? : Bool, rich? : Bool, track? : Bool) -> ViewBlock {
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let edge = edge.unwrap_or(false)
+  let rich = rich.unwrap_or(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(2000.0).height(80.0)
+      root.box(fn(v : view::View) {
+        id.v = Some(v.id())
+        v.width(1900.0).height(40.0)
+        if rich {
+          v.words_runs([text::plain(words), text::bold(" bold")], look=view::WordsLook::of(14.0, wrap=false)) |> ignore
+        } else {
+          v.words(words, look=view::WordsLook::of(14.0, wrap=false)) |> ignore
+        }
+        if edge {
+          v.words_edge((1.5, 0xFF0000FFL)) |> ignore
+        }
+      })
+      |> ignore
+    },
+    w=2000.0,
+    h=80.0,
+    begun=fn() { inst_owners.track = track.unwrap_or(false) },
+  )
+  let nid = collections::opt_unwrap(id.v)
+  let b = match view_blocks.get_at(nid.at, nid.gen) {
+    Some(b) => b
+    None => {
+      etf_check(false, "a block for \"\{words}\"")
+      panic("no block")
+    }
+  }
+  t.dispose()
+  b
+}
+
+test "view_made: glyphs made as many as the words place, none for none, the shared empty ones left empty" {
+  let blank = etf_block("   ")
+  etf_check(physical_equal(blank.glyphs, empty_unplaced_glyphs), "no glyphs made for blank words")
+  etf_check(physical_equal(blank.kept, empty_kept_glyphs), "no glyphs kept for blank words")
+  let short = etf_block("Eng")
+  etf_check(short.glyphs.length() == 3 && short.kept.length() == 3, "3 glyphs: \{short.glyphs.length()} \{short.kept.length()}")
+  let long = etf_block("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn")
+  etf_check(long.glyphs.length() == 40 && long.kept.length() == 40, "40 glyphs: \{long.glyphs.length()} \{long.kept.length()}")
+  let edged = etf_block("Eng", edge=true)
+  etf_check(edged.glyphs.length() == 27, "edge: 9 each: \{edged.glyphs.length()}")
+  let rich = etf_block("Rich", rich=true)
+  let rich_n = rich.inst.length() / inst_size
+  etf_check(rich_n >= 8 && rich.glyphs.length() == rich_n && rich.kept.length() == rich_n, "rich: \{rich_n} \{rich.glyphs.length()} \{rich.kept.length()}")
+  etf_check(empty_unplaced_glyphs.is_empty() && empty_kept_glyphs.is_empty(), "shared empty glyphs untouched")
+  // (who drew what: cells of its own wherever it is kept, none placed or not; the shared none else)
+  etf_check(!short.owned() && !blank.owned(), "made while nothing is kept")
+  let owned_blank = etf_block("   ", track=true)
+  let owned_short = etf_block("Eng", track=true)
+  etf_check(owned_blank.owned() && owned_short.owned(), "made while who drew what is kept")
+  etf_check(owned_short.cell_x0.length() == owned_short.inst.length() / inst_size, "a cell for each instance")
+  etf_check(empty_cell_xs.is_empty(), "shared empty cells untouched")
+}
+
+test "view_arrived: a node let go lets go of its words told and what it was said by, whether any are kept or not" {
+  let shown : signals::Signal[Bool] = signals::signal(true)
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(300.0).height(80.0)
+      root.show(fn() { shown.get() }, fn(b : view::View) {
+        b.box(fn(v : view::View) {
+          id.v = Some(v.id())
+          v.width(200.0).height(30.0).words("Going soon", look=view::WordsLook::of(14.0, wrap=false)) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=80.0,
+  )
+  t.check_looks(false)
+  inst_owners.track = true
+  t.frame()
+  let nid = collections::opt_unwrap(id.v)
+  etf_check(inst_owners.tree_words.get(nid).unwrap_or("") == "Going soon", "words told while kept")
+  shown.set(false)
+  t.frame()
+  etf_check(inst_owners.tree_words.get(nid) is None, "words let go with the node")
+  etf_check(tree_said_of.get(nid) is None, "what it was said by let go with the node")
+  // (nothing kept: nothing told, the node let go all the same)
+  inst_owners.track = false
+  shown.set(true)
+  t.frame()
+  let nid2 = collections::opt_unwrap(id.v)
+  etf_check(inst_owners.tree_words.get(nid2) is None, "no words told while nothing is kept")
+  shown.set(false)
+  t.frame()
+  etf_check(inst_owners.tree_words.is_empty(), "nothing told: \{inst_owners.tree_words.length()}")
+  etf_check(view_blocks.get_at(nid2.at, nid2.gen) is None, "its block let go")
+  t.dispose()
+}
