@@ -47,6 +47,8 @@ struct GroupInfo {
   local_rot : Rect
   fixed_rot : Array[FixedPivotRot]
   is_glass : Bool
+  has_inked : Bool
+  has_bare_adaptive : Bool
   glass : Array[GroupGlass]
   layers : Array[Rect]
   bands : Array[GroupBand]
@@ -197,6 +199,8 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
   let mut rx1 = -1.0e18
   let mut ry1 = -1.0e18
   let mut glass_here = false
+  let mut inked_here = false
+  let mut bare_here = false
   let glass : Array[GroupGlass] = []
   let layers : Array[Rect] = []
   let bands : Array[GroupBand] = []
@@ -211,6 +215,12 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
       None => 0
     }
     fixed.note(inst, o, kind, m)
+    if !inked_here && inst_inked(inst, o, kind) {
+      inked_here = true
+    }
+    if !bare_here && (kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0 {
+      bare_here = true
+    }
     if kind == 1 {
       let ax = inst[o].to_double()
       let ay = inst[o + 1].to_double()
@@ -362,7 +372,22 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
   }
-  GroupInfo::{ n, own, local_rot, fixed_rot, is_glass: glass_here, glass, layers, bands, items, heads, band_nums, fixed }
+  GroupInfo::{
+    n,
+    own,
+    local_rot,
+    fixed_rot,
+    is_glass: glass_here,
+    has_inked: inked_here,
+    has_bare_adaptive: bare_here,
+    glass,
+    layers,
+    bands,
+    items,
+    heads,
+    band_nums,
+    fixed,
+  }
 }
 
 /// What is known of group `id`; `old`: as the kept frame was drawn.
