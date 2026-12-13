@@ -217,6 +217,9 @@ static NSView *the_box;
 @property(nonatomic) CFTimeInterval revealUntil;
 @property(nonatomic) BOOL clearWindow;
 @property(nonatomic) BOOL embedded;
+// Synchronous single-surface present requested by mb_embed_present_now(); isolated from DisplayLink frames.
+@property(nonatomic) BOOL presentNow;
+@property(nonatomic) BOOL presentNowOk;
 @property(nonatomic) int backdrop;
 @property(nonatomic, strong) NSVisualEffectView *backdropView;
 @property(nonatomic, strong) NSColor *savedBgColor;
@@ -1231,17 +1234,17 @@ static double record_t0 = -1;
   MB_VIEW_IN();
   int back = win_active;
   BOOL first = self.held;
+  MBWinSlot *slot = win_slots[@(self.wid)];
+  BOOL sync_present = first || (slot && slot.presentNow);
   CAMetalLayer *l = (CAMetalLayer *)self.layer;
   BOOL was = l.presentsWithTransaction;
-  if (first) l.presentsWithTransaction = YES;
+  if (sync_present) l.presentsWithTransaction = YES;
   win_use(self.wid);
   [self drawFrameHere];
   mb_text_window(NULL);
   win_use(back);
-  if (first) {
-    l.presentsWithTransaction = was;
-    held_shown(self);
-  }
+  if (sync_present) l.presentsWithTransaction = was;
+  if (first) held_shown(self);
 }
 
 - (void)drawFrameHere {
@@ -4271,8 +4274,9 @@ static BOOL view_window_shown(MBView *v) {
   if (v.wid == 0 && window_to_show && !window_shown) return YES;
   if (displays_off()) return NO;
   NSWindow *w = v.window;
-  if (!w || !w.isVisible || w.isMiniaturized) return NO;
   MBWinSlot *slot = win_slots[@(v.wid)];
+  if (w && !w.isMiniaturized && slot && slot.presentNow) return YES;
+  if (!w || !w.isVisible || w.isMiniaturized) return NO;
   if (slot && (slot.revealing || slot.embedded)) return YES;
   if (v.wid == 0 && !window_seen) return NO;
   return (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
@@ -5815,6 +5819,33 @@ MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket
   if (slot) mb_receipt_cancel(&slot->receipt, ticket);
 }
 
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || in_app_frame || settle || record_dir ||
+      displays_off()) {
+    return 0;
+  }
+  MBWinSlot *slot = win_slots[@(wid)];
+  MBView *v = slot ? slot.view : nil;
+  if (!slot || !slot.embedded || !v || !v.window || v.window.isMiniaturized ||
+      v.bounds.size.width <= 0 || v.bounds.size.height <= 0) {
+    return 0;
+  }
+  slot.presentNow = YES;
+  slot.presentNowOk = NO;
+  [v drawFrame];
+  BOOL ok = NO;
+  if (win_slots[@(wid)] == slot) {
+    ok = slot.presentNowOk;
+    slot.presentNow = NO;
+    slot.presentNowOk = NO;
+  } else {
+    slot.presentNow = NO;
+    slot.presentNowOk = NO;
+  }
+  if (ok) [CATransaction flush];
+  return ok ? 1 : 0;
+}
+
 static void presented_tell(void) {
   if (in_app_frame) {
     presented_deferred = YES;
@@ -6551,7 +6582,8 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   uint64_t receipt = embed_mode && win_active > 0 && slot && in_app_frame && !v.hiddenOrHasHiddenAncestor
                          ? mb_receipt_frame_ticket(&slot->receipt)
                          : 0;
-  mb_render_present_receipt(buf, count, r, g, b, receipt);
+  int presented = mb_render_present_receipt(buf, count, r, g, b, receipt);
+  if (slot && slot.presentNow) slot.presentNowOk = (presented != 0);
 }
 
 // What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the

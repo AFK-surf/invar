@@ -7962,13 +7962,13 @@ void mb_render_skip_hidden(void) {
 }
 
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
-  mb_render_present_receipt(inst, count, r, g, b, 0);
+  (void)mb_render_present_receipt(inst, count, r, g, b, 0);
 }
 
-void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
   if (atomic_load(&render_bg)) {
     mb_render_skip_hidden();
-    return;
+    return 0;
   }
   // a frame that put a native view elsewhere (apple_views.m: a page in a message, as the list scrolls) presented in
   // the transaction that puts it there (the frame's: mac_app.m drawFrame, ios_app.m tick), so the view and the hole it
@@ -7989,7 +7989,7 @@ void mb_render_present_receipt(const float *inst, int32_t count, double r, doubl
     // (a receipt's frame: nothing else may ask one of a static surface, so its frame asked again after the back-off a
     // failed frame has, gpu_schedule_retry, bounded as drops grow)
     if (receipt) gpu_schedule_retry(rw, gpu_backoff_delay_ms(atomic_fetch_add(&rw->drop_streak, 1) + 1));
-    return;
+    return 0;
   }
   count = frame_instances(f, inst, count, 1);
   int has_hole = glass_through(f, count);
@@ -8011,7 +8011,7 @@ void mb_render_present_receipt(const float *inst, int32_t count, double r, doubl
     // (the screen stood still on purpose: the next frame shown is not chained to the one before it, present_settle.h)
     rw->ps_quiet = 1;
     ps_next_clear(rw);
-    return;
+    return 0;
   }
   if (rw->shown_atlas_overwrite_seq != ow) {
     rw->said.told = 1;
@@ -8072,6 +8072,7 @@ void mb_render_present_receipt(const float *inst, int32_t count, double r, doubl
     float t = f[i * MB_INST + 20];
     streams = t > (float)MB_STREAM_TEX && t <= (float)MB_LAYER_TEX;
   }
+  int result = 0;
   if (mlayer.presentsWithTransaction || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
     @autoreleasepool {
@@ -8084,8 +8085,10 @@ void mb_render_present_receipt(const float *inst, int32_t count, double r, doubl
       if (with_views) mlayer.presentsWithTransaction = NO;
       keep_last(count, r, g, b);
       shown_ok = had;
+      result = had;
     }
   } else {
+    result = 1;
     size_t n = (size_t)(count > 0 ? count : 0) * MB_INST * sizeof(float);
     fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
     if (n > 0) memcpy(fr->inst, f, n);
@@ -8130,6 +8133,7 @@ void mb_render_present_receipt(const float *inst, int32_t count, double r, doubl
   shown_streams = streams;
   if (shown_ok) rw->shown_atlas_overwrite_seq = ow;
   mb_text_flush_ahead();
+  return result;
 }
 
 void mb_render_set_fixed_dt(double dt) {

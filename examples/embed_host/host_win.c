@@ -30,6 +30,7 @@ typedef void (*presented_fn)(int32_t wid, uint64_t ticket);
 typedef void (*set_presented_fn)(presented_fn fn);
 typedef uint64_t (*request_presented_fn)(int32_t wid);
 typedef void (*cancel_presented_fn)(int32_t wid, uint64_t ticket);
+typedef int32_t (*present_now_fn)(int32_t wid);
 
 // What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
 // (none of the calls the gate makes runs a loop, so none may: the receipt comes from the embed message window's own
@@ -160,8 +161,9 @@ int main(int argc, const char **argv) {
   set_presented_fn set_presented = (set_presented_fn)GetProcAddress(lib, "mb_embed_set_presented_callback");
   request_presented_fn request_presented = (request_presented_fn)GetProcAddress(lib, "mb_embed_request_presented");
   cancel_presented_fn cancel_presented = (cancel_presented_fn)GetProcAddress(lib, "mb_embed_cancel_presented");
-  if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented) {
-    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented exports\n");
+  present_now_fn present_now = (present_now_fn)GetProcAddress(lib, "mb_embed_present_now");
+  if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented/present_now exports\n");
     return 1;
   }
   if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible) {
@@ -929,6 +931,56 @@ int main(int argc, const char **argv) {
     DestroyWindow(winV2);
     pump_ms(60);
     printf("Gate 10 embed app_visible recovery ok (child ShowWindow, parent ShowWindow, SetWindowPos)\n");
+  }
+
+  // Gate 11: mb_embed_present_now synchronously renders & commits a fresh frame for a hidden child HWND
+  // (before SWP_SHOWWINDOW) and after same-size SWP_SHOWWINDOW (which sends no WM_SIZE/WM_SHOWWINDOW),
+  // refreshing app_visible() to 1 and rejecting invalid wids with 0.
+  {
+    if (present_now(0) != 0 || present_now(-1) != 0 || present_now(999) != 0) {
+      fprintf(stderr, "FAIL: Gate 11 — invalid wids must return 0 (0=%d -1=%d 999=%d)\n",
+              present_now(0), present_now(-1), present_now(999));
+      return 1;
+    }
+    HWND winP = CreateWindowExW(0, wc.lpszClassName, L"Host P", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                120, 120, 300, 360, NULL, NULL, wc.hInstance, NULL);
+    int widP = winP ? guest_attach((void *)winP, "PresentNow", 0) : -1;
+    HWND childP = widP > 0 ? (HWND)guest_view(widP) : NULL;
+    if (widP <= 0 || !childP || pump_until_frame(guest_frames, widP, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 11 attach/initial frame failed (widP=%d)\n", widP);
+      return 1;
+    }
+    ShowWindow(childP, SW_HIDE);
+    pump_ms(60);
+    if (IsWindowVisible(childP)) {
+      fprintf(stderr, "FAIL: Gate 11 childP should be hidden after SW_HIDE\n");
+      return 1;
+    }
+    guest_poke(widP);
+    int fP0 = guest_frames(widP);
+    int32_t pn0 = present_now(widP);
+    int fP1 = guest_frames(widP);
+    if (pn0 != 1 || fP1 <= fP0) {
+      fprintf(stderr, "FAIL: Gate 11 mb_embed_present_now while hidden failed (ret=%d frames %d -> %d)\n",
+              pn0, fP0, fP1);
+      return 1;
+    }
+    SetWindowPos(childP, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    guest_poke(widP);
+    int fP2 = guest_frames(widP);
+    int32_t pn1 = present_now(widP);
+    int fP3 = guest_frames(widP);
+    int vis_after = guest_app_visible();
+    if (pn1 != 1 || fP3 <= fP2 || vis_after != 1) {
+      fprintf(stderr, "FAIL: Gate 11 mb_embed_present_now after SWP_SHOWWINDOW failed (ret=%d frames %d -> %d vis=%d)\n",
+              pn1, fP2, fP3, vis_after);
+      return 1;
+    }
+    guest_detach(widP);
+    DestroyWindow(winP);
+    pump_ms(60);
+    printf("Gate 11 present_now ok (invalid wids -> 0, hidden -> 1 [%d->%d], SWP_SHOWWINDOW -> 1 [%d->%d], app_visible=%d)\n",
+           fP0, fP1, fP2, fP3, vis_after);
   }
   DestroyWindow(winA);
   DestroyWindow(winB);

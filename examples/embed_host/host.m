@@ -26,6 +26,7 @@ typedef void (*presented_fn)(int32_t wid, uint64_t ticket);
 typedef void (*set_presented_fn)(presented_fn fn);
 typedef uint64_t (*request_presented_fn)(int32_t wid);
 typedef void (*cancel_presented_fn)(int32_t wid, uint64_t ticket);
+typedef int32_t (*present_now_fn)(int32_t wid);
 
 // What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
 // (none of the calls the gate makes runs the run loop, so none may: the receipt comes from a main-queue block of its
@@ -151,8 +152,9 @@ int main(int argc, const char **argv) {
     set_presented_fn set_presented = (set_presented_fn)dlsym(lib, "mb_embed_set_presented_callback");
     request_presented_fn request_presented = (request_presented_fn)dlsym(lib, "mb_embed_request_presented");
     cancel_presented_fn cancel_presented = (cancel_presented_fn)dlsym(lib, "mb_embed_cancel_presented");
-    if (!set_presented || !request_presented || !cancel_presented) {
-      fprintf(stderr, "FAIL: missing mb_embed_*_presented symbols\n");
+    present_now_fn present_now = (present_now_fn)dlsym(lib, "mb_embed_present_now");
+    if (!set_presented || !request_presented || !cancel_presented || !present_now) {
+      fprintf(stderr, "FAIL: missing mb_embed_*_presented or mb_embed_present_now symbols\n");
       return 1;
     }
     if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames ||
@@ -744,6 +746,35 @@ int main(int argc, const char **argv) {
 #undef RC_STEP
       printf("Gate 4e receipts ok (at rest, withdrawn, asked again, put away, continuous, two surfaces + detach in "
              "receipt, slot reused)\n");
+    }
+
+    // Gate 4f: mb_embed_present_now synchronously renders & commits a fresh frame on a warm-hidden
+    // NSWindow (!winB.isVisible) before orderFront, and rejects invalid wids with 0.
+    {
+      if (present_now(0) != 0 || present_now(-1) != 0 || present_now(999) != 0) {
+        fprintf(stderr, "FAIL: Gate 4f — invalid wids must return 0 (0=%d -1=%d 999=%d)\n",
+                present_now(0), present_now(-1), present_now(999));
+        return 1;
+      }
+      [winB orderOut:nil];
+      pump_runloop_ms(50);
+      if (winB.isVisible) {
+        fprintf(stderr, "FAIL: Gate 4f — winB should be hidden after orderOut\n");
+        return 1;
+      }
+      guest_poke(widB);
+      int fB_pre = guest_frames(widB);
+      int32_t pn_ok = present_now(widB);
+      int fB_post = guest_frames(widB);
+      if (pn_ok != 1 || fB_post <= fB_pre) {
+        fprintf(stderr, "FAIL: Gate 4f — mb_embed_present_now on warm-hidden window failed (ret=%d frames %d -> %d)\n",
+                pn_ok, fB_pre, fB_post);
+        return 1;
+      }
+      [winB orderFront:nil];
+      pump_runloop_ms(50);
+      printf("Gate 4f present_now ok (invalid wids -> 0, warm-hidden orderOut -> 1, frames %d -> %d)\n",
+             fB_pre, fB_post);
     }
 
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).

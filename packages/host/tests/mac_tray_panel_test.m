@@ -294,9 +294,10 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
 void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
 // (the receipt the frame last presented carried: mac_app.m's mb_host_present)
 static uint64_t render_last_receipt;
-void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
   render_last_receipt = receipt;
   mb_render_present(inst, count, r, g, b);
+  return 1;
 }
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
 void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }

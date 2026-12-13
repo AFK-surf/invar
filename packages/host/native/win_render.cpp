@@ -9940,7 +9940,9 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     pp.DirtyRectsCount = (UINT)n;
     pp.pDirtyRects = dr;
   }
-  UINT pflags = ((!must_present || embed_mode_render) && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
+  UINT pflags = (((must_present < 2) && (!must_present || embed_mode_render)) && (flip_chain || dcomp))
+                    ? DXGI_PRESENT_DO_NOT_WAIT
+                    : 0;
   int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
   // (the frame's fence, its last work: submitted by the Present, or flushed below where the Present is refused)
   win_fence_mark(rw, 0);

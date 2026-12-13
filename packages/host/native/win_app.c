@@ -278,6 +278,9 @@ typedef struct WinSlot {
   int is_embedded_child;
   int ready_for_sync_resize;
   double embed_resize_reconcile_at;
+  // Synchronous single-surface present requested by mb_embed_present_now().
+  int present_now;
+  int present_now_ok;
   // Headless DXGI shared-texture embedded surface (no child HWND; rendered offscreen into KeyedMutex textures).
   int is_embedded_texture;
   int ext_pw;
@@ -857,6 +860,7 @@ static void draw_frame(void) {
               (!looked_at_run() && !ws->is_embedded_texture && !ws->is_embedded_child && ws->occluded))
                  ? 1
                  : 0;
+  if (ws->present_now && pw > 0 && ph > 0 && !iconic && !win_render_suspended()) away = 0;
   if (away) {
     if (window_hidden) update_commit_health_once();
     // (none drawn yet: nothing to build at)
@@ -891,7 +895,7 @@ static void draw_frame(void) {
   }
   // (as many of its frames in flight as it may have, win_flight.h: this one not built, the app's frame not run for a
   // frame that would not be drawn; asked again a beat on, what changed meanwhile drawn then)
-  if (frame_waits_for_flight()) {
+  if (!ws->present_now && frame_waits_for_flight()) {
     flight_held++, flight_held_w[win_active]++;
     double at = mb_now_ms() + display_period();
     if (ws->paced_at < 0.0 || at < ws->paced_at) {
@@ -3566,6 +3570,44 @@ MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket
   }
 }
 
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || frame_depth > 0 || embed_sched.in_tick ||
+      win_render_suspended()) {
+    return 0;
+  }
+  WinSlot *w = &win_slots[wid];
+  if (!win_slot_live(w) || w->closing || !w->is_embedded_child || !w->h || IsIconic(w->h)) return 0;
+  RECT rc;
+  if (!GetClientRect(w->h, &rc) || rc.right <= 0 || rc.bottom <= 0) return 0;
+  uint64_t orig_gen = w->live_gen;
+  tell_state();
+  if (win_slots[wid].live_gen != orig_gen || !win_slot_live(&win_slots[wid]) || win_slots[wid].closing ||
+      !win_slots[wid].h || IsIconic(win_slots[wid].h)) {
+    return 0;
+  }
+  w = &win_slots[wid];
+  w->want_frame = 1;
+  w->deferred_frame = 0;
+  w->present_now = 1;
+  w->present_now_ok = 0;
+  int prev_wid = win_active;
+  win_use(wid);
+  draw_frame();
+  win_put_back(prev_wid);
+  int ok = 0;
+  if (win_slots[wid].live_gen == orig_gen) {
+    ok = win_slots[wid].present_now_ok;
+    win_slots[wid].present_now = 0;
+    win_slots[wid].present_now_ok = 0;
+  }
+  if (ok) {
+    mb_render_finish();
+    (void)DwmFlush();
+  }
+  if (presented_deferred) presented_post();
+  return ok ? 1 : 0;
+}
+
 static int presented_post_message(void *ctx) {
   (void)ctx;
   return PostMessageW(embed_msg_hwnd, WM_MB_PRESENTED, 0, 0) != 0;
@@ -5241,11 +5283,13 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   if (win_frame_lost(ws, frame_bg)) return;
   win_bg_set(ws, r, g, b);
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
-  int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
+  int must_present = ws->present_now
+                         ? 2
+                         : mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
   // (the host's receipt this frame was begun with, still asked: the frame presented even if it is the one shown)
   int receipt_surface = mb_receipt_win_surface(ws->is_embedded_child, ws->is_embedded_texture);
   uint64_t receipt = receipt_surface ? mb_receipt_frame_ticket(&ws->receipt) : 0;
-  if (receipt) mb_render_present_unskipped_next();
+  if (receipt || ws->present_now) mb_render_present_unskipped_next();
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
   static int presented_first;
   if (presented && !presented_first && orig_wid == 0) {
@@ -5262,6 +5306,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   WinSlot *orig_ws = &win_slots[orig_wid];
   // (trimmed while it was presented: the texture-ready callback hiding it; nothing of it counted)
   if (win_frame_lost(orig_ws, frame_bg)) return;
+  if (orig_ws->present_now && presented) orig_ws->present_now_ok = 1;
   mb_win_on_present_result(must_present, presented, mb_render_last_presented(orig_wid), orig_wid == 0,
                            mb_render_pictures_missing(), orig_ws->frame_w, orig_ws->frame_h, mb_now_ms(),
                            &orig_ws->held, &win0_reveal, &orig_ws->submitted_this, &orig_ws->presented_this,
