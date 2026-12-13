@@ -5613,6 +5613,42 @@ static void test_mac_host_settings_and_corner_caches(MBView *v0, MBWinSlot *s0) 
   CHECK(mb_host_screen_reader_on() == want_vo);
   CHECK(atomic_load(&cached_voiceover) == want_vo);
 
+  // 5. looked_at_run() env cache: dynamic before mb_host_run (looked_at_env_ready == NO), cached once latched.
+  {
+    BOOL saved_ready = looked_at_env_ready;
+    int saved_cached = looked_at_env_cached;
+    const char *orig_bench = getenv("MBUI_BENCH");
+    char *saved_bench = orig_bench ? strdup(orig_bench) : NULL;
+
+    looked_at_env_ready = NO;
+    looked_at_env_cached = 0;
+    unsetenv("MBUI_BENCH");
+    CHECK(looked_at_run() == 0);
+    setenv("MBUI_BENCH", "1", 1);
+    CHECK(looked_at_run() != 0);
+    unsetenv("MBUI_BENCH");
+    CHECK(looked_at_run() == 0);
+
+    // Once latched (as in mb_host_run), looked_at_run() serves looked_at_env_cached without re-scanning getenv().
+    looked_at_env_cached = 0;
+    looked_at_env_ready = YES;
+    setenv("MBUI_BENCH", "1", 1);
+    CHECK(looked_at_run() == 0);
+    looked_at_env_cached = 1;
+    unsetenv("MBUI_BENCH");
+    CHECK(looked_at_run() != 0);
+
+    // Restore original state so subsequent tests are unaffected.
+    looked_at_env_ready = saved_ready;
+    looked_at_env_cached = saved_cached;
+    if (saved_bench) {
+      setenv("MBUI_BENCH", saved_bench, 1);
+      free(saved_bench);
+    } else {
+      unsetenv("MBUI_BENCH");
+    }
+  }
+
   mac_invalidate_system_settings_caches();
 }
 
