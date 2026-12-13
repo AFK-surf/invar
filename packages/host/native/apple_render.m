@@ -58,15 +58,26 @@ typedef struct {
   double r[MB_PARTS][4];
 } MBDirty;
 
-// A frame handed from the main thread to the presenting queue (present_q, below): its instances as floats (a buffer of
-// pool_take's), its ground, the size it was made at and the drawable's then, what of it differs from the frame before,
+// A frame's instances as floats, once made read only (keep_last): the window's last frame and each frame handed to be
+// shown with them hold the one buffer, never a copy of it, and it goes back to the pool (pool_give) as the last of them
+// lets go of it. Nothing writes into `inst` once it is here: the presenting queue reads it as the main thread compares
+// the next frame with it.
+@interface MBInstBuf : NSObject {
+ @public
+  float *inst;
+  size_t cap;
+}
+@end
+
+// A frame handed from the main thread to the presenting queue (present_q, below): its instances as floats (`buf`'s,
+// the window's last frame's: `inst` reads them; a frame drawn on the main thread reads next_inst with no `buf`), its ground, the size it was made at and the drawable's then, what of it differs from the frame before,
 // whether it has glass and which of its captures frost a native view (glass_through), the atlas's puts it needs
 // (atlas_seq), the textures of its pictures and streams as they were when it was made (mb_image_texture and
 // mb_stream_texture are the main thread's alone), and its frame of a latency run (mac_latency.h).
 @interface MBFrame : NSObject {
  @public
-  float *inst;
-  size_t cap;
+  MBInstBuf *buf;
+  const float *inst;
   int32_t count;
   double bg[3], w, h, scale;
   int tw, th, glass, has_veil, lat, clear;
@@ -145,7 +156,10 @@ typedef struct {
 typedef struct {
   CAMetalLayer *layer;
   double w, h, scale;
-  float *inst;
+  // (the last frame: last_buf holds it, `inst` and `cap` its buffer's as it is set (last_set), read only; a frame handed
+  // to be shown with it holds the same)
+  MBInstBuf *last_buf;
+  const float *inst;
   int32_t count;
   size_t cap;
   double bg[3];
@@ -268,26 +282,19 @@ static void present_drain(void) {
 static float *pool_bufs[MB_POOL];
 static size_t pool_caps[MB_POOL];
 
-static float *pool_take(size_t need, size_t *cap) {
-  float *got = NULL;
-  size_t got_cap = 0;
+// The largest buffer the pool keeps, taken out of it (its size in `*cap`); NULL (and 0) where it keeps none.
+static float *pool_take_existing(size_t *cap) {
+  int at = -1;
   os_unfair_lock_lock(&present_mu);
   for (int i = 0; i < MB_POOL; i++)
-    if (pool_bufs[i] && (!got || pool_caps[i] >= need)) {
-      float *b = pool_bufs[i];
-      size_t c = pool_caps[i];
-      pool_bufs[i] = got;
-      pool_caps[i] = got_cap;
-      got = b;
-      got_cap = c;
-      if (got_cap >= need) break;
-    }
-  os_unfair_lock_unlock(&present_mu);
-  if (got_cap < need) {
-    free(got);
-    got_cap = need + need / 4;
-    got = malloc(got_cap);
+    if (pool_bufs[i] && (at < 0 || pool_caps[i] > pool_caps[at])) at = i;
+  float *got = at >= 0 ? pool_bufs[at] : NULL;
+  size_t got_cap = at >= 0 ? pool_caps[at] : 0;
+  if (at >= 0) {
+    pool_bufs[at] = NULL;
+    pool_caps[at] = 0;
   }
+  os_unfair_lock_unlock(&present_mu);
   *cap = got_cap;
   return got;
 }
@@ -306,11 +313,23 @@ static void pool_give(float *b, size_t cap) {
   free(b);
 }
 
-@implementation MBFrame
+// (let go of outside present_mu: pool_give takes it)
+@implementation MBInstBuf
 - (void)dealloc {
   pool_give(inst, cap);
 }
 @end
+
+@implementation MBFrame
+@end
+
+// Window `w`'s last frame `ib` (nil: none), the one it held let go of (given back to the pool if no frame holds it).
+// Main thread, outside present_mu.
+static void last_set(MBRenderWin *w, MBInstBuf *ib) {
+  w->inst = ib ? ib->inst : NULL;
+  w->cap = ib ? ib->cap : 0;
+  w->last_buf = ib;
+}
 
 // Retry coalescing state kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
 // touching an `os_unfair_lock` or racing against an in-flight Metal completion handler.
@@ -5815,7 +5834,7 @@ static NSMutableDictionary<NSNumber *, id> *frame_texs(const float *f, int32_t c
 
 // Single-pass scan over frame instances for glass, adaptive glass, live video streams, external textures, veil words
 // and (where `out_has_hole` is given) a native view's hole (kind 9): it stops early only once every flag asked is found.
-static void mb_scan_frame_insts_full(const float *f, int32_t count, int *out_glass, int *out_has_ad, int *out_streams,
+__attribute__((unused)) static void mb_scan_frame_insts_full(const float *f, int32_t count, int *out_glass, int *out_has_ad, int *out_streams,
                                      int *out_has_ext_tex, int *out_has_veil, int *out_has_hole) {
   int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0, has_hole = 0;
   for (int32_t i = 0; i < count; i++) {
@@ -5840,7 +5859,32 @@ static void mb_scan_frame_insts_full(const float *f, int32_t count, int *out_gla
   if (out_has_hole) *out_has_hole = has_hole;
 }
 
-// (the five alone, as the tests ask them: the frame's own present asks the full scan)
+// What of the frame's pictures, streams and layers' textures (slot 20 above 0) the frame shows: only once its drawing
+// out (mb_groups_floats_scan) said it has any (MB_SCAN_POS_TEX), so a list scrolled (none) never goes over it again.
+static void mb_scan_frame_tex(const float *f, int32_t count, int *out_streams, int *out_has_ext_tex) {
+  int streams = 0, has_ext_tex = 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    float t = b[20];
+    if (!(t > 0.0f)) continue;
+    if (!streams && t > (float)MB_STREAM_TEX && t <= (float)MB_LAYER_TEX) streams = 1;
+    if (!has_ext_tex && (int)t > 0 && (int)(b[5] + 0.5f) != 9) has_ext_tex = 1;
+    if (streams && has_ext_tex) break;
+  }
+  *out_streams = streams;
+  *out_has_ext_tex = has_ext_tex;
+}
+
+// The MB_SCAN_* flags of the frame's instances (groups.h mb_inst_scan_flags), all of them gone over: a frame whose
+// floats changed after it was drawn out (omit_refused).
+static uint32_t mb_scan_frame_flags(const float *f, int32_t count) {
+  const uint32_t all = MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_AD | MB_SCAN_VEIL | MB_SCAN_HOLE;
+  uint32_t sf = 0;
+  for (int32_t i = 0; i < count && sf != all; i++) sf |= mb_inst_scan_flags(f + (size_t)i * MB_INST);
+  return sf;
+}
+
+// (the five alone, as the tests ask them: the frame's own present takes its flags as it is drawn out)
 __attribute__((unused)) static void mb_scan_frame_insts(const float *f, int32_t count, int *out_glass,
                                                         int *out_has_ad, int *out_streams, int *out_has_ext_tex,
                                                         int *out_has_veil) {
@@ -7045,9 +7089,11 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
 // A refused glyph is asked for again (apple_text.m). Until then its instance may still reach us.
 // Empty the whole instance in the renderer's copy: alpha alone would still sample the wrong slice.
 // Leave the instance count intact for lens children and shape continuations.
-static void omit_refused(float *f, int32_t count, int submit) {
+// Whether it emptied any.
+static int omit_refused(float *f, int32_t count, int submit) {
+  int emptied = 0;
 #if TARGET_OS_OSX
-  if (!atlas_refused) return;
+  if (!atlas_refused) return 0;
   if (submit) atlas_blocked = 0;
   for (int32_t i = 0; i < count; i++) {
     float *d = f + (size_t)i * MB_INST;
@@ -7057,14 +7103,30 @@ static void omit_refused(float *f, int32_t count, int submit) {
     if (!(atlas_refused & (1u << c))) continue;
     int side = atlas_initial_side(atlas_occ_side(c), 1);
     float x = d[12] - (c ? MB_ATLAS_COLOR_U : 0);
-    if (x + d[14] > side || d[13] + d[15] > side) memset(d, 0, MB_INST * sizeof(float));
+    if (x + d[14] > side || d[13] + d[15] > side) {
+      memset(d, 0, MB_INST * sizeof(float));
+      emptied = 1;
+    }
   }
+#else
+  (void)f;
+  (void)count;
+  (void)submit;
 #endif
+  return emptied;
 }
 
 static int32_t frame_instances(float *f, const float *inst, int32_t count, int submit) {
   count = mb_groups_floats(f, inst, count);
   omit_refused(f, count, submit);
+  return count;
+}
+
+// frame_instances with the MB_SCAN_* flags of what it made in `*sf`, found as its groups are drawn out (groups.h
+// mb_groups_floats_scan); gone over again only where glyphs refused were emptied after.
+static int32_t frame_instances_scan(float *f, const float *inst, int32_t count, int submit, uint32_t *sf) {
+  count = mb_groups_floats_scan(f, inst, count, 1, sf);
+  if (omit_refused(f, count, submit)) *sf = mb_scan_frame_flags(f, count);
   return count;
 }
 
@@ -7100,16 +7162,21 @@ static float *next_room(int32_t count) {
 }
 
 // The frame in next_inst (`count` instances) kept as the window's last (for snapshots, and what the next is compared
-// with): next_inst and the last swapped, nothing copied.
-static void keep_last(int32_t count, double r, double g, double b) {
-  float *was = last_inst;
-  size_t was_cap = last_cap;
-  last_inst = next_inst;
-  last_cap = next_cap;
-  next_inst = was;
-  next_cap = was ? was_cap : 0;
+// with), read only from here (MBInstBuf): next_inst handed over whole, nothing copied, and the largest buffer the pool
+// keeps taken as the next (the last frame's before, once no frame waiting to be drawn holds it: two or three buffers
+// going round, none made). Returns the last frame's buffer, for the frame handed to be shown to hold.
+static MBInstBuf *keep_last(int32_t count, double r, double g, double b) {
+  MBInstBuf *ib = nil;
+  if (next_inst) {
+    ib = [MBInstBuf new];
+    ib->inst = next_inst;
+    ib->cap = next_cap;
+  }
+  last_set(rw, ib);
+  next_inst = pool_take_existing(&next_cap);
   last_count = count;
   last_bg[0] = r; last_bg[1] = g; last_bg[2] = b;
+  return ib;
 }
 
 // Instances `f` (`count` of them) into the next buffer of the ring, and the frame's ground after them: a rect over all
@@ -7140,13 +7207,18 @@ static id<MTLBuffer> ring_put(const float *f, int32_t count, double r, double g,
 // Whether a frame is the one last handed to be shown to the last number: then it draws nothing and takes no drawable
 // (the app builds a frame for what it waits on, as a clock's next second, that may show nothing new). Not one a layer
 // presents with its transaction (a resize's: mac_app.m drawWithWindow), which the window's change waits for.
-static int same_as_shown(const float *f, int32_t count, double r, double g, double b) {
+// `tx`: the layer's presentsWithTransaction, as the caller read it.
+static int same_as_shown_tx(const float *f, int32_t count, double r, double g, double b, BOOL tx) {
   if (atomic_load(&rw->ad_settling) || atomic_load(&rw->missed)) return 0;
-  if (!shown_ok || shown_streams || mlayer.presentsWithTransaction || count != last_count) return 0;
+  if (!shown_ok || shown_streams || tx || count != last_count) return 0;
   if (rw->shown_atlas_overwrite_seq != atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed)) return 0;
   if (vw != shown_w || vh != shown_h || vscale != shown_scale || r != last_bg[0] || g != last_bg[1] || b != last_bg[2]) return 0;
   size_t n = (size_t)(count > 0 ? count : 0) * MB_INST;
   return n == 0 || (last_inst && memcmp(f, last_inst, n * sizeof(float)) == 0);
+}
+
+__attribute__((unused)) static int same_as_shown(const float *f, int32_t count, double r, double g, double b) {
+  return same_as_shown_tx(f, count, r, g, b, mlayer.presentsWithTransaction);
 }
 
 // The canvas window `w`'s frames are drawn into (partial redraw, above), tw × th pixels: made again at another size,
@@ -7319,6 +7391,17 @@ static void present_probe(double ring, double upload_s, double drawable, double 
 // the texture the last frame is drawn again into for the CPU to read (read_last), kept while its size is
 static id<MTLTexture> read_tex;
 
+// The frame pools' buffers freed.
+static void pool_drop(void) {
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) {
+    free(pool_bufs[i]);
+    pool_bufs[i] = NULL;
+    pool_caps[i] = 0;
+  }
+  os_unfair_lock_unlock(&present_mu);
+}
+
 // Releases transient GPU instance ring buffers, adaptive readback MTLBuffers, and CPU frame staging pools once
 // present_drain() + inflight_drain_bounded() + glass_free() have run; all are lazily reallocated on the next frame.
 static void trim_gpu_buffers(void) {
@@ -7332,13 +7415,7 @@ static void trim_gpu_buffers(void) {
       render_wins[i].ad_rb_tex[j] = nil;
     }
   }
-  os_unfair_lock_lock(&present_mu);
-  for (int i = 0; i < MB_POOL; i++) {
-    free(pool_bufs[i]);
-    pool_bufs[i] = NULL;
-    pool_caps[i] = 0;
-  }
-  os_unfair_lock_unlock(&present_mu);
+  pool_drop();
 }
 
 // What window `wid` kept let go of, as it closes: drains `present_q` first so no queued frame can encode with the new
@@ -7361,7 +7438,8 @@ void mb_render_forget(int wid) {
     mb_ps_said_clear(&win_ps_said[wid]);
   });
   MBRenderWin *w = &render_wins[wid];
-  free(w->inst);
+  // (its last frame let go of first, given back to the pool once no frame holds it; the reset after releases the rest)
+  last_set(w, nil);
   *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
 }
 
@@ -7423,14 +7501,16 @@ void mb_render_trim(void) {
   if (!mlayer) return;
   // (the window's last frame, kept for snapshots and to compare the next with: the main thread's alone, each frame on
   // the queue drawn from a copy of its own; the next frame after is drawn whole, as the canvas is gone)
-  free(last_inst);
-  last_inst = NULL;
-  last_cap = 0;
+  // (its buffer given back to the pool where no frame holds it, emptied below with the rest)
+  last_set(rw, nil);
   last_count = 0;
   // (the window itself may be trimmed already, by mb_render_trim_window as it was hidden last of all: what windows
-  // share still given back then)
+  // share still given back then; the pool emptied first of the buffer the last frame just gave it)
   int layer_trimmed = CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1));
-  if (layer_trimmed && shared_trimmed()) return;
+  if (layer_trimmed) {
+    pool_drop();
+    if (shared_trimmed()) return;
+  }
   // (what the queue holds drawn first; wait bounded for in-flight GPU work so a wedged GPU never hangs the main thread,
   // while ARC/Metal command buffers retain any still-referenced textures until completion)
   present_drain();
@@ -8111,12 +8191,19 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
     if (receipt) gpu_schedule_retry(rw, gpu_backoff_delay_ms(atomic_fetch_add(&rw->drop_streak, 1) + 1));
     return 0;
   }
-  count = frame_instances(f, inst, count, 1);
-  // Single-pass scan for glass (slot 20 negative), adaptive glass, video streams, external textures, veil words and
-  // holes: the views' frost worked out only for a frame with a hole, one without letting go of the frosts the last
-  // had (nothing asked of the views or Core Animation otherwise)
-  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0, has_hole_inst = 0;
-  mb_scan_frame_insts_full(f, count, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole_inst);
+  // Glass (slot 20 negative), adaptive glass, veil words, holes and whether any texture is shown found as the groups
+  // are drawn out (mb_groups_floats_scan), no pass over the frame after; its streams and pictures sorted out only where
+  // it shows a texture at all. The views' frost worked out only for a frame with a hole, one without letting go of the
+  // frosts the last had (nothing asked of the views or Core Animation otherwise)
+  uint32_t sf = 0;
+  count = frame_instances_scan(f, inst, count, 1, &sf);
+  int glass = (sf & MB_SCAN_GLASS) != 0, has_ad = (sf & MB_SCAN_AD) != 0, has_veil = (sf & MB_SCAN_VEIL) != 0;
+  int has_hole_inst = (sf & MB_SCAN_HOLE) != 0, streams = 0, has_ext_tex = 0;
+  if (sf & MB_SCAN_POS_TEX) mb_scan_frame_tex(f, count, &streams, &has_ext_tex);
+  // (the layer's state read once for this frame; with_views below flips presentsWithTransaction for its own drawing,
+  // and what is drawn there reads it again)
+  BOOL tx_now = mlayer.presentsWithTransaction;
+  CGSize dsz = mlayer.drawableSize;
   int has_hole = 0;
   if (has_hole_inst) {
     has_hole = glass_through(f, count);
@@ -8129,13 +8216,13 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   }
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
-  int with_views = (mb_views_take_moved() || opaque_changed) && !mlayer.presentsWithTransaction;
+  int with_views = (mb_views_take_moved() || opaque_changed) && !tx_now;
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
   uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
   // (a receipt's frame is presented even if it is the one shown: what it tells is a present of its own)
-  if (!opaque_changed && !receipt && same_as_shown(f, count, r, g, b)) {
+  if (!opaque_changed && !receipt && same_as_shown_tx(f, count, r, g, b, tx_now)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
     through_n = 0;
@@ -8158,8 +8245,8 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   fr->receipt = receipt;
   if (receipt) fr->receipt_fep = atomic_load(&win_forget_epoch[rw - render_wins]);
   fr->clear = rw->clear;
-  fr->tw = (int)mlayer.drawableSize.width;
-  fr->th = (int)mlayer.drawableSize.height;
+  fr->tw = (int)dsz.width;
+  fr->th = (int)dsz.height;
   // (how it was made, for what the screen does with it: the host's tick said it, mb_render_frame_motion; a new size
   // begins a continuity of its own)
   if (fr->tw != rw->ps_tw || fr->th != rw->ps_th) {
@@ -8197,7 +8284,7 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   fr->lat = mb_latency_built();
   through_n = 0;
   int result = 0;
-  if (mlayer.presentsWithTransaction || with_views || partial_checking()) {
+  if (tx_now || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
     @autoreleasepool {
       present_drain();
@@ -8213,11 +8300,10 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
     }
   } else {
     result = 1;
-    size_t n = (size_t)(count > 0 ? count : 0) * MB_INST * sizeof(float);
-    fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
-    if (n > 0) memcpy(fr->inst, f, n);
     fr->texs = has_ext_tex ? frame_texs(f, count) : nil;
-    keep_last(count, r, g, b);
+    // (the frame's floats handed over as they are, the window's last frame's buffer, read only: nothing copied)
+    fr->buf = keep_last(count, r, g, b);
+    fr->inst = fr->buf ? fr->buf->inst : NULL;
     shown_ok = 1;
     MBRenderWin *w = rw;
     __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
@@ -8336,9 +8422,9 @@ int mb_render_adaptive_step(int wid) {
     memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
     fr->atlas_seq = w->last_atlas_seq;
     fr->lat = -1;
-    size_t n = (size_t)(w->count > 0 ? w->count : 0) * MB_INST * sizeof(float);
-    fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
-    if (n > 0) memcpy(fr->inst, w->inst, n);
+    // (the last frame's buffer held, read only: nothing copied)
+    fr->buf = w->last_buf;
+    fr->inst = w->last_buf ? w->last_buf->inst : NULL;
     fr->texs = frame_texs(w->inst, w->count);
     __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
     os_unfair_lock_lock(&present_mu);

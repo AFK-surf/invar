@@ -508,6 +508,322 @@ static void test_cull(void) {
   forget();
 }
 
+// mb_groups_floats_scan against drawing out and then going over every instance written (the pass it saves): the same
+// instances to the bit, the count the same, and the flags each instance written says, whatever is cut, culled, sliced,
+// not kept, nested or set again after the group holding its header was.
+static uint32_t scan_ref(const float *o, int32_t n) {
+  uint32_t sf = 0;
+  for (int32_t i = 0; i < n; i++) sf |= mb_inst_scan_flags(o + (size_t)i * N);
+  return sf;
+}
+
+static uint32_t scan_same(const float *f, int32_t count) {
+  float *a = malloc(sizeof(float) * N * (size_t)(count > 0 ? count : 1));
+  float *b = malloc(sizeof(float) * N * (size_t)(count > 0 ? count : 1));
+  uint32_t got = 0;
+  for (int cull = 0; cull < 2; cull++) {
+    memset(a, 0, sizeof(float) * N * (size_t)count);
+    memset(b, 0xA5, sizeof(float) * N * (size_t)count);
+    int32_t na = cull ? mb_groups_floats(a, f, count) : mb_groups_floats_all(a, f, count);
+    uint32_t sf = 0xDEADBEEF;
+    int32_t nb = mb_groups_floats_scan(b, f, count, cull, &sf);
+    CHECK(na == nb);
+    CHECK(memcmp(a, b, sizeof(float) * N * (size_t)na) == 0);
+    CHECK(sf == scan_ref(a, na));
+    if (cull) got = sf;
+  }
+  // (no flags asked: the instances the same)
+  CHECK(mb_groups_floats_scan(a, f, count, 1, NULL) == mb_groups_floats(b, f, count));
+  free(a);
+  free(b);
+  return got;
+}
+
+static void flag_glass(float *e) { e[20] = -1.0f; }
+static void flag_tex(float *e) { e[20] = 3.0f; }
+static void flag_ad(float *e) {
+  e[5] = 6.0f;
+  e[14] = -1.0f;
+  e[7] = 1.0f;
+}
+static void flag_veil(float *e) {
+  e[5] = 2.0f;
+  e[23] = -1.0f;
+  e[6] = 1.0f;
+}
+
+static void test_scan(void) {
+  const uint32_t all = MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_AD | MB_SCAN_VEIL | MB_SCAN_HOLE;
+  // each flag on an instance alone, as apple_render.m's scan said it
+  float e[N];
+  inst_at(e, 0, 0, 0);
+  CHECK(mb_inst_scan_flags(e) == 0);
+  flag_glass(e);
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_GLASS);
+  inst_at(e, 0, 0, 4);
+  flag_tex(e);
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_POS_TEX);
+  inst_at(e, 0, 0, 0);
+  flag_ad(e);
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_AD);
+  // (adaptive glass that is clear: none)
+  e[7] = 0.05f, e[11] = 0.1f;
+  CHECK(mb_inst_scan_flags(e) == 0);
+  inst_at(e, 0, 0, 0);
+  flag_veil(e);
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_VEIL);
+  e[5] = 7.0f;
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_VEIL);
+  e[6] = 0.0f;
+  CHECK(mb_inst_scan_flags(e) == 0);
+  inst_at(e, 0, 0, 9);
+  CHECK(mb_inst_scan_flags(e) == MB_SCAN_HOLE);
+  memset(e, 0, sizeof e);
+  e[20] = NAN;
+  CHECK(mb_inst_scan_flags(e) == 0);
+
+  // a leaf group of rows all cullable: no flags kept, none found, culled or in
+  float g[6 * N];
+  double m[6] = {0};
+  for (int i = 0; i < 4; i++) {
+    inst_at(g + i * N, 0, 30.0f * i, i % 2 ? 1 : 0);
+    g[i * N + 16] = g[i * N + 17] = -1e6, g[i * N + 18] = g[i * N + 19] = 1e6;
+  }
+  mb_host_group_set(3, g, m, 4);
+  CHECK(mb_group_find(3)->scan_flags == 0 && mb_group_find(3)->all_unclipped);
+  float f[12 * N];
+  head_at(f, 10, 20, 3, 0, 4);
+  f[16] = 0, f[17] = 0, f[18] = 1000, f[19] = 1000;
+  CHECK(scan_same(f, 4) == 0);
+  head_at(f, 10, 5000, 3, 0, 4);
+  f[16] = 0, f[17] = 0, f[18] = 1000, f[19] = 1000;
+  CHECK(scan_same(f, 4) == 0);
+  // (half in: rows cut on their own)
+  head_at(f, 10, 950, 3, 0, 4);
+  f[16] = 0, f[17] = 0, f[18] = 1000, f[19] = 1000;
+  CHECK(scan_same(f, 4) == 0);
+
+  // a leaf group with each flag on a row of its own, among cullable rows
+  for (int i = 0; i < 6; i++) {
+    inst_at(g + i * N, 0, 30.0f * i, 0);
+    g[i * N + 16] = g[i * N + 17] = -1e6, g[i * N + 18] = g[i * N + 19] = 1e6;
+  }
+  flag_glass(g + 1 * N);
+  flag_tex(g + 2 * N);
+  g[2 * N + 5] = 4;
+  flag_ad(g + 3 * N);
+  flag_veil(g + 4 * N);
+  g[5 * N + 5] = 9;
+  mb_host_group_set(4, g, m, 6);
+  CHECK(mb_group_find(4)->scan_flags == all);
+  head_at(f, 0, 0, 4, 0, 6);
+  CHECK(scan_same(f, 6) == all);
+  // (sliced: only what the slice holds)
+  static const struct { int first, n; uint32_t want; } slices[] = {
+      {0, 1, 0},
+      {1, 1, MB_SCAN_GLASS},
+      {2, 2, MB_SCAN_POS_TEX | MB_SCAN_AD},
+      {4, 2, MB_SCAN_VEIL | MB_SCAN_HOLE},
+      {3, 1, MB_SCAN_AD},
+      {5, 1, MB_SCAN_HOLE},
+      {5, 2, 0},  // past its end: not kept, zeros
+      {-1, 1, 0},
+  };
+  for (size_t i = 0; i < sizeof slices / sizeof slices[0]; i++) {
+    head_at(f, 0, 0, 4, slices[i].first, slices[i].n);
+    poison(f + N, 1);
+    CHECK(scan_same(f, 2) == slices[i].want);
+  }
+  // (its cullable rows culled, its flagged ones kept: never culled, mb_inst_cull_grow)
+  head_at(f, 0, 0, 4, 0, 6);
+  f[16] = 0, f[17] = 2000, f[18] = 100, f[19] = 3000;
+  CHECK(scan_same(f, 6) == all);
+  // (top-level instances among them: their own flags; culled ones none)
+  head_at(f, 0, 0, 3, 0, 4);
+  inst_at(f + 4 * N, 9000, 9000, 0);
+  f[4 * N + 18] = 10, f[4 * N + 19] = 10;
+  inst_at(f + 5 * N, 1, 1, 9);
+  CHECK(scan_same(f, 6) == MB_SCAN_HOLE);
+
+  // nested: a list's group holding a row's header and one flagged instance of its own; the row set again after
+  inst_at(g, 1, 2, 0);
+  inst_at(g + N, 3, 4, 1);
+  mb_host_group_set(7, g, m, 2);
+  float list[3 * N];
+  head_at(list, 10, 20, 7, 0, 2);
+  inst_at(list + N, 30, 40, 1);
+  head_at(list + 2 * N, 50, 60, 7, 1, 1);
+  mb_host_group_set(8, list, m, 3);
+  CHECK(mb_group_find(8)->heads && mb_group_find(8)->scan_flags == 0);
+  head_at(f, 0, 0, 8, 0, 5);
+  poison(f + N, 4);
+  CHECK(scan_same(f, 5) == 0);
+  // (the row given glass and a hole after the list was set: found, the list's own flags none)
+  flag_glass(g);
+  g[N + 5] = 9;
+  mb_host_group_set(7, g, m, 2);
+  CHECK(scan_same(f, 5) == (MB_SCAN_GLASS | MB_SCAN_HOLE));
+  // (the list's slice of the row past its hole: glass alone)
+  head_at(list + 2 * N, 50, 60, 7, 0, 1);
+  mb_host_group_set(8, list, m, 3);
+  CHECK(scan_same(f, 5) == (MB_SCAN_GLASS | MB_SCAN_HOLE));
+  // (the row set again with neither, a veil instead)
+  inst_at(g, 1, 2, 0);
+  inst_at(g + N, 3, 4, 0);
+  flag_veil(g + N);
+  mb_host_group_set(7, g, m, 2);
+  CHECK(scan_same(f, 5) == MB_SCAN_VEIL);
+  // (and with nothing: none, though the list was set with it)
+  inst_at(g + N, 3, 4, 1);
+  mb_host_group_set(7, g, m, 2);
+  CHECK(scan_same(f, 5) == 0);
+  // (the list's own instance flagged: its own, kept)
+  flag_ad(list + N);
+  mb_host_group_set(8, list, m, 3);
+  CHECK(mb_group_find(8)->scan_flags == MB_SCAN_AD);
+  CHECK(scan_same(f, 5) == MB_SCAN_AD);
+  // (the row let go of: zeros where it was, the list's own as before)
+  mb_host_group_drop(7);
+  CHECK(scan_same(f, 5) == MB_SCAN_AD);
+  // (an outer group of the list, the list's own clip, nested twice)
+  float outer[N];
+  head_at(outer, 1000, 2000, 8, 0, 4);
+  mb_host_group_set(9, outer, m, 1);
+  flag_tex(g);
+  g[5] = 4;
+  mb_host_group_set(7, g, m, 2);
+  head_at(f, 0, 0, 9, 0, 6);
+  f[16] = 1, f[17] = 10, f[18] = 60, f[19] = 1000;
+  poison(f + N, 5);
+  CHECK(scan_same(f, 6) == (MB_SCAN_AD | MB_SCAN_POS_TEX));
+
+  // a group that comes round to itself (deeper than MB_GROUP_DEPTH): its flagged instance as often as it is written
+  float r[2 * N];
+  inst_at(r, 5, 5, 0);
+  flag_glass(r);
+  head_at(r + N, 1, 1, 10, 0, 40);
+  mb_host_group_set(10, r, m, 2);
+  static float big[40 * N];
+  head_at(big, 0, 0, 10, 0, 40);
+  poison(big + N, 39);
+  CHECK(scan_same(big, 40) == MB_SCAN_GLASS);
+  // (its header first: what it holds after the header never reached, the header taking all it says)
+  head_at(r, 1, 1, 10, 0, 40);
+  inst_at(r + N, 5, 5, 0);
+  flag_glass(r + N);
+  mb_host_group_set(10, r, m, 2);
+  CHECK(scan_same(big, 40) == 0);
+  // (one empty, none kept: nothing)
+  mb_host_group_set(11, r, m, 0);
+  head_at(f, 0, 0, 11, 0, 3);
+  poison(f + N, 2);
+  CHECK(scan_same(f, 3) == 0);
+
+  // a lens's children: kept all, zeros it counts included, their flags as written
+  inst_at(f, 0, 0, 8);
+  f[12] = 3;
+  head_at(f + N, 9000, 9000, 4, 1, 2);
+  poison(f + 2 * N, 1);
+  inst_at(f + 3 * N, 9000, 9000, 0);
+  f[3 * N + 18] = 10, f[3 * N + 19] = 10;
+  inst_at(f + 4 * N, 9000, 9000, 0);
+  f[4 * N + 18] = 10, f[4 * N + 19] = 10;
+  CHECK(scan_same(f, 5) == (MB_SCAN_GLASS | MB_SCAN_POS_TEX));
+  forget();
+}
+
+// Random frames of random groups (leaves, nested headers, slices, clips, culls, lenses, each flag), groups set again
+// between frames: mb_groups_floats_scan the same as drawing out and going over it, each time.
+static uint32_t rng_state = 0x9E3779B9u;
+static uint32_t rnd(uint32_t n) {
+  rng_state ^= rng_state << 13;
+  rng_state ^= rng_state >> 17;
+  rng_state ^= rng_state << 5;
+  return n ? rng_state % n : 0;
+}
+static float rndf(float lo, float hi) { return lo + (hi - lo) * (float)rnd(10001) / 10000.0f; }
+
+static void rnd_clip(float *c) {
+  if (rnd(3) == 0) {
+    c[0] = c[1] = c[2] = c[3] = 0;
+  } else if (rnd(3) == 0) {
+    c[0] = c[1] = -1e6f, c[2] = c[3] = 1e6f;
+  } else {
+    c[0] = rndf(-200, 200), c[1] = rndf(-200, 200);
+    c[2] = c[0] + rndf(-20, 400), c[3] = c[1] + rndf(-20, 400);
+  }
+}
+
+static void rnd_inst(float *e, int max_id) {
+  static const float kinds[] = {0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 13, 13};
+  float kind = kinds[rnd(sizeof kinds / sizeof kinds[0])];
+  if (kind == 13) {
+    head_at(e, rndf(-100, 100), rndf(-300, 300), 1 + (int)rnd((uint32_t)max_id + 1), (int)rnd(4) - (rnd(8) == 0),
+            (int)rnd(6));
+    if (rnd(2)) rnd_clip(e + 16);
+    e[15] = rnd(3);
+    return;
+  }
+  inst_at(e, rndf(-300, 300), rndf(-300, 300), kind);
+  e[2] = rndf(-20, 60), e[3] = rndf(-20, 60);
+  rnd_clip(e + 16);
+  if (e[16] == 0 && e[18] == 0) e[18] = e[19] = 1e9f;
+  if (rnd(4) == 0)
+    for (int j = 24; j < 28; j++) e[j] = rnd(2) ? rndf(0, 8) : 0;
+  if (rnd(5) == 0) rnd_clip(e + 40), e[44] = rnd(2) ? 4 : 0;
+  if (rnd(6) == 0) e[20] = rnd(2) ? -1.0f : (float)(1 + rnd(5));
+  if (rnd(6) == 0) e[23] = -1.0f, e[6] = rnd(3) ? 1.0f : 0.0f;
+  if (rnd(6) == 0) e[14] = -1.0f, e[7] = rndf(0, 1), e[11] = rndf(0, 0.3f);
+  if (rnd(8) == 0) e[7] = rndf(0, 4);
+  if (kind == 8) e[12] = (float)rnd(4);
+}
+
+static void test_scan_random(void) {
+  const int ids = 6;
+  float g[8 * N], f[16 * N];
+  double m[8];
+  uint32_t seen = 0;
+  int flagged = 0, plain = 0;
+  for (int round = 0; round < 4000; round++) {
+    // (each group set again now and then, after those whose headers it holds or those holding it)
+    for (int id = 1; id <= ids; id++) {
+      if (round > 0 && rnd(3)) continue;
+      int n = (int)rnd(8);
+      if (rnd(10) == 0) {
+        mb_host_group_drop(id);
+        continue;
+      }
+      for (int i = 0; i < n; i++) {
+        rnd_inst(g + i * N, ids);
+        m[i] = rnd(2) ? 0 : (double)rnd(1 << 13);
+      }
+      mb_host_group_set(id, g, m, n);
+    }
+    int count = 1 + (int)rnd(16);
+    for (int i = 0; i < count; i++) {
+      if (rnd(3) == 0) {
+        head_at(f + i * N, rndf(-200, 200), rndf(-400, 400), 1 + (int)rnd(ids + 1), (int)rnd(3), (int)rnd(10));
+        if (rnd(3)) rnd_clip(f + i * N + 16);
+        int pad = (int)f[i * N + 14] - 1;
+        for (int j = 1; j <= pad && i + j < count; j++) poison(f + (i + j) * N, 1);
+        i += pad > 0 ? pad : 0;
+      } else {
+        rnd_inst(f + i * N, 0);
+        if (f[i * N + 5] == MB_GROUP_HEAD) f[i * N + 5] = 0;
+      }
+    }
+    uint32_t sf = scan_same(f, count);
+    seen |= sf;
+    flagged += sf != 0;
+    plain += sf == 0;
+  }
+  // (each flag found, frames with none and with some)
+  CHECK(seen == (MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_AD | MB_SCAN_VEIL | MB_SCAN_HOLE));
+  CHECK(flagged > 100 && plain > 100);
+  printf("scan random: %d frames flagged, %d none\n", flagged, plain);
+  forget();
+}
+
 int main(void) {
   test_cull();
   test_round();
@@ -520,6 +836,8 @@ int main(void) {
   test_clip();
   test_clip_hair();
   test_nested();
+  test_scan();
+  test_scan_random();
   printf("groups_test: ok, %d checks\n", checks);
   return 0;
 }
