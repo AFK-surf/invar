@@ -279,6 +279,7 @@ fn frame_note_name(what : String) -> String {
   }
   match what {
     "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
+    "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
     "present/host" | "present/shots" | "present/trim_images" | "msgs effects" => what
     _ =>
     if what.starts_with("part ") {

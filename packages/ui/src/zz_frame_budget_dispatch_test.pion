@@ -2805,3 +2805,38 @@ test "p4 messages: legacy on_messages_ahead preview omits supersede-skipped item
   let want = "A.whole,NONE,B.delta,B.whole|A.whole,B.delta,B.whole"
   p4_assert(off == want && on == want, "legacy ahead preview must match delivered sequence with None barriers: off=\{off} on=\{on}")
 }
+
+///|
+test "p4 journal: frame_paint emits all paint/* work_parts when noting is enabled and is a no-op when disabled" {
+  let label = signals::signal("paint-0")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).words(view::Live::By(fn() { label.get() })) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let tick = signals::ref_new(0.0)
+  let seen : Array[String] = []
+  hostapi::work_noted_by(Some((
+    fn() {
+      tick.v = tick.v + 1.0
+      tick.v
+    },
+    fn(what, _ms) { seen.push(what) },
+  )))
+  label.set("paint-1")
+  t.frame(ms=16.0)
+  let expected = ["paint/ahead", "paint/view", "paint/looks", "paint/shots", "paint/sync", "paint/fx"]
+  for name in expected {
+    p4_assert(seen.contains(name), "missing work_part: \{name}")
+    p4_assert(frame_note_name(name) == name, "frame_note_name must preserve \{name}")
+  }
+  let count_on = seen.length()
+  hostapi::work_noted_by(None)
+  label.set("paint-2")
+  t.frame(ms=16.0)
+  p4_assert(seen.length() == count_on, "disabled work_part must not emit notes")
+  p4_assert(t.find("paint-2") is Some(_), "disabled work_part must preserve frame paint behavior")
+  t.dispose()
+}
