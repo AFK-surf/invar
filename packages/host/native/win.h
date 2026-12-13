@@ -89,6 +89,12 @@ typedef void (*mb_embed_presented_fn)(int32_t wid, uint64_t ticket);
 void mb_embed_set_presented_callback(mb_embed_presented_fn fn);
 uint64_t mb_embed_request_presented(int32_t wid);
 void mb_embed_cancel_presented(int32_t wid, uint64_t ticket);
+// Synchronously renders and commits one fresh frame for embedded child surface `wid`
+// (including hidden or DWM-cloaked surfaces), flushes GPU work and DWM composition, and
+// refreshes host visibility state. Returns 1 when a new frame was synchronously presented,
+// 0 otherwise (not in embed mode, renderer not ready, invalid/non-embedded wid, re-entrant
+// inside a frame or tick, iconic/zero-sized window, render suspended, or present failed).
+int32_t mb_embed_present_now(int32_t wid);
 // Headless DXGI shared-texture embed mode (zero child HWND, zero-copy into host compositor):
 // Called on the UI thread after Invar finishes copying a frame into a KeyedMutex-synchronized
 // DXGI_FORMAT_B8G8R8A8_UNORM shared NT handle (`AcquireSync(0)` / `ReleaseSync(0)`).

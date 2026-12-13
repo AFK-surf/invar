@@ -50,7 +50,7 @@ void mb_render_set_presented_hook(mb_render_presented_fn fn);
 // A window's frame asked again after a failed one (gpu_schedule_retry's, as it comes due): told `wid` too, on the main
 // thread, beside mb_host_gpu_failed
 void mb_render_set_retry_hook(void (*fn)(int wid));
-void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt);
+int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt);
 // Marks the active window's retained canvas/damage dirty without submitting to `present_q` (used when a hidden,
 // miniaturized, or occluded window skips presenting so the next visible frame redraws whole without blocking `present_q`).
 void mb_render_skip_hidden(void);
@@ -252,6 +252,12 @@ typedef void (*mb_embed_presented_fn)(int32_t wid, uint64_t ticket);
 void mb_embed_set_presented_callback(mb_embed_presented_fn fn);
 uint64_t mb_embed_request_presented(int32_t wid);
 void mb_embed_cancel_presented(int32_t wid, uint64_t ticket);
+// Synchronously renders and commits one fresh frame for embedded surface `wid`
+// (including warm-hidden surfaces) before or right after the host reveals it.
+// Returns 1 when a new frame was synchronously presented, 0 otherwise (not in embed mode,
+// invalid/non-embedded wid, re-entrant inside a frame, miniaturized/zero-sized view,
+// displays off, or present failed).
+int32_t mb_embed_present_now(int32_t wid);
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it
 int mb_views_snapping(void);
 // every loaded page's picture taken anew, before a snapshot (apple_views.m)
