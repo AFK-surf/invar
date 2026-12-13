@@ -436,6 +436,44 @@ static void test_views_said_new(void) {
   printf("views_said_new: ok\n");
 }
 
+static void test_embed_paced_skip_policy(void) {
+  // With a high-resolution waitable timer, paced scheduling stays enabled across all modes and rates.
+  const double rates[] = {10.0, 20.0, 30.0, 30.1, 60.0, 120.0};
+  const int nrates = (int)(sizeof(rates) / sizeof(rates[0]));
+  for (int em = 0; em < 2; em++) {
+    for (int hp = 0; hp < 2; hp++) {
+      for (int i = 0; i < nrates; i++) {
+        assert(mb_win_embed_should_skip_paced(em, hp, /*has_wake_timer=*/1, rates[i]) == 0);
+      }
+    }
+  }
+
+  // Without a high-resolution waitable timer, standalone mode keeps <= 30 Hz paced and skips > 30 Hz.
+  for (int hp = 0; hp < 2; hp++) {
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/0, hp, /*has_wake_timer=*/0, 10.0) == 0);
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/0, hp, /*has_wake_timer=*/0, 20.0) == 0);
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/0, hp, /*has_wake_timer=*/0, 30.0) == 0);
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/0, hp, /*has_wake_timer=*/0, 30.1) == 1);
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/0, hp, /*has_wake_timer=*/0, 60.0) == 1);
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/0, hp, /*has_wake_timer=*/0, 120.0) == 1);
+  }
+
+  // Embed mode without external VSync host pump and without wake_timer must skip paced_at even for <= 30 Hz
+  // so 20 Hz animations are not quantized down to ~16 Hz by coarse Win32 SetTimer ticks.
+  for (int i = 0; i < nrates; i++) {
+    assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/0, /*has_wake_timer=*/0, rates[i]) ==
+           1);
+  }
+
+  // Embed mode WITH external VSync host pump polls paced_at on VSync ticks accurately: keep <= 30 Hz paced, skip > 30 Hz.
+  assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 10.0) == 0);
+  assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 20.0) == 0);
+  assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 30.0) == 0);
+  assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 30.1) == 1);
+  assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 60.0) == 1);
+  assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 120.0) == 1);
+}
+
 int main(void) {
   test_views_said_new();
   test_burst_coalescing();
@@ -446,6 +484,7 @@ int main(void) {
   test_refresh_cadence_and_trim_policy();
   test_host_vsync_single_clock_and_detach_kill();
   test_embed_bucketed_swapchain_resize();
-  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile)\n");
+  test_embed_paced_skip_policy();
+  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile, paced skip policy)\n");
   return 0;
 }

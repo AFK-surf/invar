@@ -154,6 +154,7 @@ int main(int argc, const char **argv) {
   frames_fn guest_composed = (frames_fn)GetProcAddress(lib, "guest_embed_composed");
   typedef int (*env_match_fn)(const char *name, const char *expected);
   env_match_fn guest_env_matches = (env_match_fn)GetProcAddress(lib, "guest_embed_env_matches");
+  init_fn guest_app_visible = (init_fn)GetProcAddress(lib, "guest_embed_app_visible");
   tick_fn guest_tick = (tick_fn)GetProcAddress(lib, "guest_embed_tick");
   pump_fn guest_set_host_pump = (pump_fn)GetProcAddress(lib, "guest_embed_set_host_pump");
   set_presented_fn set_presented = (set_presented_fn)GetProcAddress(lib, "mb_embed_set_presented_callback");
@@ -163,7 +164,7 @@ int main(int argc, const char **argv) {
     fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented exports\n");
     return 1;
   }
-  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches) {
+  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
   }
@@ -820,6 +821,115 @@ int main(int argc, const char **argv) {
   }
 
   guest_detach(widB);
+
+  // Gate 10: Windows embed app_visible() recovery after all remaining surfaces are
+  // hidden and another surface detaches (win_closed -> tell_state -> app_visible=false).
+  // Verify re-showing surface 1 via child ShowWindow, parent ShowWindow (no child
+  // WM_SHOWWINDOW), and SetWindowPos(SWP_SHOWWINDOW) all restore app_visible=true
+  // and resume rendering fresh frames.
+  {
+    HWND winV1 = CreateWindowExW(0, wc.lpszClassName, L"Host V1", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                 100, 100, 300, 360, NULL, NULL, wc.hInstance, NULL);
+    HWND winV2 = CreateWindowExW(0, wc.lpszClassName, L"Host V2", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                 440, 100, 300, 360, NULL, NULL, wc.hInstance, NULL);
+    int widV1 = winV1 ? guest_attach((void *)winV1, "Vis-1", 0) : -1;
+    int widV2 = winV2 ? guest_attach((void *)winV2, "Vis-2", 0) : -1;
+    HWND childV1 = widV1 > 0 ? (HWND)guest_view(widV1) : NULL;
+    if (widV1 <= 0 || widV2 <= 0 || !childV1) {
+      fprintf(stderr, "FAIL: Gate 10 attach failed (widV1=%d widV2=%d)\n", widV1, widV2);
+      return 1;
+    }
+    if (pump_until_frame(guest_frames, widV1, 0, 2000) <= 0 || pump_until_frame(guest_frames, widV2, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 10 initial frames not rendered\n");
+      return 1;
+    }
+    if (guest_app_visible() != 1) {
+      fprintf(stderr, "FAIL: Gate 10 expected app_visible=1 with two visible surfaces\n");
+      return 1;
+    }
+
+    // 10a: Hide childV1, detach widV2 -> app_visible drops to 0; ShowWindow(childV1, SW_SHOW) recovers it.
+    ShowWindow(childV1, SW_HIDE);
+    pump_ms(60);
+    guest_detach(widV2);
+    pump_ms(60);
+    if (guest_app_visible() != 0) {
+      fprintf(stderr, "FAIL: Gate 10a expected app_visible=0 after hiding childV1 and detaching widV2\n");
+      return 1;
+    }
+    int fV1_a0 = guest_frames(widV1);
+    ShowWindow(childV1, SW_SHOW);
+    DWORD v_until = GetTickCount() + 2000;
+    while ((LONG)(v_until - GetTickCount()) > 0 && !g_quit_seen) {
+      pump_ms(16);
+      if (guest_app_visible() == 1 && guest_frames(widV1) > fV1_a0) break;
+    }
+    if (guest_app_visible() != 1 || guest_frames(widV1) <= fV1_a0) {
+      fprintf(stderr, "FAIL: Gate 10a child ShowWindow did not recover app_visible/frames (vis=%d frames %d -> %d)\n",
+              guest_app_visible(), fV1_a0, guest_frames(widV1));
+      return 1;
+    }
+
+    // 10b: Hide parent winV1, detach widV3 -> app_visible drops to 0; ShowWindow(winV1, SW_SHOW) recovers it.
+    int widV3 = guest_attach((void *)winV2, "Vis-3", 0);
+    if (widV3 <= 0 || pump_until_frame(guest_frames, widV3, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 10b attach widV3 failed\n");
+      return 1;
+    }
+    ShowWindow(winV1, SW_HIDE);
+    pump_ms(60);
+    guest_detach(widV3);
+    pump_ms(60);
+    if (guest_app_visible() != 0) {
+      fprintf(stderr, "FAIL: Gate 10b expected app_visible=0 after hiding parent winV1 and detaching widV3\n");
+      return 1;
+    }
+    int fV1_b0 = guest_frames(widV1);
+    ShowWindow(winV1, SW_SHOW);
+    v_until = GetTickCount() + 2000;
+    while ((LONG)(v_until - GetTickCount()) > 0 && !g_quit_seen) {
+      pump_ms(16);
+      if (guest_app_visible() == 1 && guest_frames(widV1) > fV1_b0) break;
+    }
+    if (guest_app_visible() != 1 || guest_frames(widV1) <= fV1_b0) {
+      fprintf(stderr, "FAIL: Gate 10b parent ShowWindow did not recover app_visible/frames (vis=%d frames %d -> %d)\n",
+              guest_app_visible(), fV1_b0, guest_frames(widV1));
+      return 1;
+    }
+
+    // 10c: Hide childV1 via SetWindowPos(SWP_HIDEWINDOW), detach widV4 -> app_visible=0; SWP_SHOWWINDOW recovers it.
+    int widV4 = guest_attach((void *)winV2, "Vis-4", 0);
+    if (widV4 <= 0 || pump_until_frame(guest_frames, widV4, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 10c attach widV4 failed\n");
+      return 1;
+    }
+    SetWindowPos(childV1, NULL, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump_ms(60);
+    guest_detach(widV4);
+    pump_ms(60);
+    if (guest_app_visible() != 0) {
+      fprintf(stderr, "FAIL: Gate 10c expected app_visible=0 after SWP_HIDEWINDOW and detaching widV4\n");
+      return 1;
+    }
+    int fV1_c0 = guest_frames(widV1);
+    SetWindowPos(childV1, NULL, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    v_until = GetTickCount() + 2000;
+    while ((LONG)(v_until - GetTickCount()) > 0 && !g_quit_seen) {
+      pump_ms(16);
+      if (guest_app_visible() == 1 && guest_frames(widV1) > fV1_c0) break;
+    }
+    if (guest_app_visible() != 1 || guest_frames(widV1) <= fV1_c0) {
+      fprintf(stderr, "FAIL: Gate 10c SetWindowPos(SWP_SHOWWINDOW) did not recover app_visible/frames (vis=%d frames %d -> %d)\n",
+              guest_app_visible(), fV1_c0, guest_frames(widV1));
+      return 1;
+    }
+
+    guest_detach(widV1);
+    DestroyWindow(winV1);
+    DestroyWindow(winV2);
+    pump_ms(60);
+    printf("Gate 10 embed app_visible recovery ok (child ShowWindow, parent ShowWindow, SetWindowPos)\n");
+  }
   DestroyWindow(winA);
   DestroyWindow(winB);
   pump_ms(60);

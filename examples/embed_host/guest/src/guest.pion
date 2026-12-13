@@ -292,3 +292,7 @@ pub extern "C" fn guest_embed_btn_center_x(wid : Int) -> Int {
 pub extern "C" fn guest_embed_btn_center_y(wid : Int) -> Int {
   match btn_rect_by_wid.get(wid) { Some((_, y, _, h)) if h > 0 => y + h / 2; _ => -1 }
 }
+
+pub extern "C" fn guest_embed_app_visible() -> Int {
+  if ui::app_visible() { 1 } else { 0 }
+}
