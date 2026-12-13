@@ -631,12 +631,14 @@ fn looks_wake(t : Double, loc : String) -> Unit {
 
 ///|
 /// The looks by the clock applied to what the frame drew (Ctx::cycle_looks), what they ask for said as theirs.
-fn looks_apply(c : Ctx) -> Unit {
+/// Returns `true` if any `NodeLookHead` mutated an instance on this frame.
+fn looks_apply(c : Ctx) -> Bool {
   looks_own.wake = -1.0
   looks_own.cycling = false
   in_looks.v = true
   // (what columns scroll by their offsets alone moved by their headers to where they have them now: list_looks)
   list_looks(c)
+  let node_mutated = node_looks_apply(c)
   c.cycle_looks()
   // (the window's tree's endless decorations on the resident clock (View::cycle_resident): its next step woken for,
   // said later, as a look's here is: nothing built for it; a step nobody can see waits)
@@ -647,6 +649,78 @@ fn looks_apply(c : Ctx) -> Unit {
     }
   }
   in_looks.v = false
+  node_mutated
+}
+
+///|
+/// Apply visual-only per-node `view::NodeLook` decorations to their recorded instances at `c.clock`.
+/// Returns `true` if any instance was modified on this frame.
+fn node_looks_apply(c : Ctx, tree_override? : view::Tree) -> Bool {
+  if node_looks.is_empty() {
+    return false
+  }
+  let tree = match tree_override {
+    Some(t) => t
+    Option::None => match view_app.v {
+      Some(t) => t
+      Option::None => return false
+    }
+  }
+  let a = c.inst
+  let mut mutated = false
+  let mut last = view::NodeId::{ at: -1, gen: -1 }
+  let mut cur : Option[(Double, Double, Double, Double)] = None
+  for h in node_looks {
+    if h.at >= c.ninst {
+      continue
+    }
+    if last != h.id {
+      last = h.id
+      cur = tree.node_look_at(h.id, c.clock)
+      match cur {
+        Some((_, _, _, next_at)) =>
+          if next_at < 0.0 {
+            c.cycling = true
+            looks_own.cycling = true
+          } else if next_at < 1.0e299 && app_visible() {
+            c.wake_at_time(next_at, later=true)
+          }
+        Option::None => ()
+      }
+    }
+    guard cur is Some((alpha, dx, dy, _)) else { continue }
+    let b = h.at * inst_size
+    if alpha != h.applied_a {
+      a[b + 11] = (h.base_a.to_double() * alpha).to_float()
+      h.applied_a = alpha
+      mutated = true
+    }
+    if !h.alpha_only {
+      if !h.anchor_valid {
+        h.anchor_x = a[b].to_double()
+        h.anchor_y = a[b + 1].to_double()
+        h.anchor_px = a[b + 33].to_double()
+        h.anchor_py = a[b + 34].to_double()
+        h.anchor_valid = true
+        h.applied_x = 0.0
+        h.applied_y = 0.0
+      }
+      if dx != h.applied_x || dy != h.applied_y {
+        let dx_px = dx * h.s
+        let dy_px = dy * h.s
+        a[b] = (h.anchor_x + dx_px).to_float()
+        a[b + 1] = (h.anchor_y + dy_px).to_float()
+        if a[b + 32] != 0.0f {
+          a[b + 33] = (h.anchor_px + dx_px).to_float()
+          a[b + 34] = (h.anchor_py + dy_px).to_float()
+        }
+        h.applied_x = dx
+        h.applied_y = dy
+        mutated = true
+      }
+    }
+  }
+  mutated
 }
 
 ///|
@@ -706,6 +780,13 @@ fn list_looks(c : Ctx) -> Unit {
           list_put(a, b, moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
           h.applied_x = dx
           h.applied_y = dy
+          if !node_looks.is_empty() {
+            for nl in node_looks {
+              if nl.at == h.at && !nl.alpha_only {
+                nl.anchor_valid = false
+              }
+            }
+          }
         }
       }
       None => {
@@ -944,18 +1025,24 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
         h.applied_y = h.by
       }
     }
-    looks_apply(c)
-  } else if !list_heads.is_empty() {
+    for h in node_looks {
+      h.applied_a = -1.0
+      h.anchor_valid = false
+    }
+    looks_apply(c) |> ignore
+  } else if !list_heads.is_empty() || !node_looks.is_empty() {
     // (what columns scroll by their offsets alone moved by their headers, the rest as it was painted: list_looks; what
     // the host draws again of it found from those headers alone, h_present)
-    looks_apply(c)
-    looks_heads_only.v = true
+    let node_mutated = looks_apply(c)
+    if !list_heads.is_empty() && !node_mutated {
+      looks_heads_only.v = true
+    }
   } else if looks_own.wake >= 0.0 || view_resident_read() {
     // A paused or hidden last reader also needs to clear its previous deadline.
     // (the window's tree's endless decorations alone (View::cycle_resident): nothing of the old view by the clock, the
     // tree's resident step woken for as a frame built whole asks it, else the step asked for last, now come, is asked
     // again and the next never)
-    looks_apply(c)
+    looks_apply(c) |> ignore
   }
   // Reconcile host IME state on looks-only frames when focus/IME diverged (e.g. after view_focus_lost), without
   // re-emitting h_set_ime on steady-state idle frames or repeatedly poking unlaid editors (`st.tl == None`).

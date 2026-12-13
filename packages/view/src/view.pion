@@ -316,6 +316,17 @@ pub struct Work {
 // moved to 00_init_order.pion: again_names
 
 ///|
+/// Per-frame visual-only decoration evaluated at frame clock `t` during `looks_apply`
+/// without re-running `view_paint`. Returns `(alpha_mul, dx_pt, dy_pt, next_at)`:
+/// - `next_at < 0.0`: request every frame (active transition)
+/// - `0.0 <= next_at < 1.0e299`: wake at timestamp `next_at` (e.g. hold -> fade-out boundary)
+/// - `next_at >= 1.0e299`: at rest (no wake requested)
+pub struct NodeLook {
+  pub at : (Double) -> (Double, Double, Double, Double)
+  pub alpha_only : Bool
+}
+
+///|
 /// A node of the pool.
 // state_rev is never read: Tree::said_pass does not go through a node again for its state
 
@@ -430,6 +441,9 @@ pub struct Tree {
   priv shown_bys : collections::OrderedMap[Int, (NodeId, (Double) -> GroundShape)]
   priv shown_followers : collections::OrderedMap[Int, Array[Int]]
   priv placed_followers : collections::OrderedMap[Int, Array[Int]]
+  priv node_looks : collections::OrderedMap[Int, (Int, NodeLook)]
+  pub mut node_looks_n : Int
+  priv mut on_look : Option[() -> Unit]
   mut advancing : Bool
   // (the moment of the `Once` being done now (-1: none), the moment it was asked for, and the moment the advance doing it
   // goes to: Tree::once_at_late)
@@ -982,6 +996,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     shown_bys: collections::ordered_map_new(),
     shown_followers: collections::ordered_map_new(),
     placed_followers: collections::ordered_map_new(),
+    node_looks: collections::ordered_map_new(),
+    node_looks_n: 0,
+    on_look: Option::None,
     told: 0,
     clock_came_at: -1.0e9,
     advancing: false,
@@ -1390,6 +1407,10 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.own_rev = 0
       n.state_rev = 0
       n.scroll_off = Option::None
+      if self.node_looks_n > 0 {
+        self.node_looks.remove(i)
+        self.node_looks_n = self.node_looks.length()
+      }
       n.look_due = false
       n.place_due = false
       n.placed = false
@@ -2544,6 +2565,9 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.room_opt = Option::None
   self.owner_maker_opt = Option::None
   self.words_measure_opt = Option::None
+  self.node_looks.clear()
+  self.node_looks_n = 0
+  self.on_look = Option::None
   self.owning_depth = 0
   self.owning_at.clear()
   self.owning_gen.clear()
@@ -11933,6 +11957,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // above)
   self.key_delegates.remove(at)
   self.combobox_scope_revs.remove(at)
+  if self.node_looks_n > 0 {
+    self.node_looks.remove(at)
+    self.node_looks_n = self.node_looks.length()
+  }
   n.let_go_held()
   if !self.flow_held_whole {
     self.flow_held_changed(at)
@@ -15878,6 +15906,10 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     n.drag_said = n.drag_said + 1
     self.key_delegates.remove(at)
     self.combobox_scope_revs.remove(at)
+    if self.node_looks_n > 0 {
+      self.node_looks.remove(at)
+      self.node_looks_n = self.node_looks.length()
+    }
     n.let_go_held()
     if !self.flow_held_whole {
       self.flow_held_changed(at)
@@ -19986,6 +20018,21 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
   // Tree::grown_cut_of)
   self.each_drawn_nodes_in_order(fn(_, _, node_at, x, y, a, s, _, _) {
     let n = nodes[node_at]
+    let (x, y, a) = if self.node_looks_n > 0 {
+      match collections::ordered_map_get_mapkey(self.node_looks, node_at) {
+        Some((gen, nl)) if gen == n.gen => {
+          let (ma, mdx, mdy, _) = signals::untracked(fn() { (nl.at)(self.clock.untracked()) })
+          if nl.alpha_only {
+            (x, y, a * ma)
+          } else {
+            (x + mdx * s, y + mdy * s, a * ma)
+          }
+        }
+        _ => (x, y, a)
+      }
+    } else {
+      (x, y, a)
+    }
     match n.content {
       Some(c) => {
         let alive = n.live && n.gen == c.id.gen
@@ -20048,6 +20095,21 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
       h = order_holder[h]
     }
     let n = nodes[node_at]
+    let (x, y, a) = if self.node_looks_n > 0 {
+      match collections::ordered_map_get_mapkey(self.node_looks, node_at) {
+        Some((gen, nl)) if gen == n.gen => {
+          let (ma, mdx, mdy, _) = signals::untracked(fn() { (nl.at)(self.clock.untracked()) })
+          if nl.alpha_only {
+            (x, y, a * ma)
+          } else {
+            (x + mdx * s, y + mdy * s, a * ma)
+          }
+        }
+        _ => (x, y, a)
+      }
+    } else {
+      (x, y, a)
+    }
     match n.content {
       Some(c) => {
         let id = c.id
@@ -20264,6 +20326,21 @@ pub fn Tree::each_drawn_audit_box(
   let nodes = self.nodes
   self.each_drawn_nodes_in_order(fn(_, _, node_at, x, y, a, s, _, _) {
     let n = nodes[node_at]
+    let (x, y, a) = if self.node_looks_n > 0 {
+      match collections::ordered_map_get_mapkey(self.node_looks, node_at) {
+        Some((gen, nl)) if gen == n.gen => {
+          let (ma, mdx, mdy, _) = signals::untracked(fn() { (nl.at)(self.clock.untracked()) })
+          if nl.alpha_only {
+            (x, y, a * ma)
+          } else {
+            (x + mdx * s, y + mdy * s, a * ma)
+          }
+        }
+        _ => (x, y, a)
+      }
+    } else {
+      (x, y, a)
+    }
     // Short-circuit `words != ""` / `!runs.is_empty()` inline before calling helpers so
     // non-text container nodes avoid per-node function call overhead on hot audit walks.
     match n.content {
@@ -20292,6 +20369,21 @@ pub fn Tree::each_drawn_words_scaled(
   let nodes = self.nodes
   self.each_drawn_nodes_in_order(fn(_, _, node_at, x, y, a, s, _, _) {
     let n = nodes[node_at]
+    let (x, y, a) = if self.node_looks_n > 0 {
+      match collections::ordered_map_get_mapkey(self.node_looks, node_at) {
+        Some((gen, nl)) if gen == n.gen => {
+          let (ma, mdx, mdy, _) = signals::untracked(fn() { (nl.at)(self.clock.untracked()) })
+          if nl.alpha_only {
+            (x, y, a * ma)
+          } else {
+            (x + mdx * s, y + mdy * s, a * ma)
+          }
+        }
+        _ => (x, y, a)
+      }
+    } else {
+      (x, y, a)
+    }
     match n.content {
       Some(c) => {
         if c.bones == 0L && (c.words != "" || extra_id(c.id)) {
@@ -21538,6 +21630,97 @@ pub fn Tree::scroll_off_by(self : Tree, id : NodeId) -> Int {
     self.nodes[id.at].motion.scroll_by
   } else {
     -1
+  }
+}
+
+///|
+/// Register or clear the host callback invoked when a node's visual-only `NodeLook` requests
+/// a new frame (`View::look_woke`) without marking `view_due`.
+pub fn Tree::on_look_set(self : Tree, f : Option[() -> Unit]) -> Unit {
+  self.on_look = f
+}
+
+///|
+/// Attach a per-frame visual-only decoration (`NodeLook`) to this node, evaluated during
+/// `looks_apply` at the frame clock without re-running `view_paint`.
+pub fn View::visual_look(self : View, alpha_only~ : Bool = false, at : (Double) -> (Double, Double, Double, Double)) -> View {
+  if self.live() is Some(_) {
+    self.tree.node_looks.set(self.at, (self.gen, NodeLook::{ at, alpha_only }))
+    self.tree.node_looks_n = self.tree.node_looks.length()
+  }
+  self
+}
+
+///|
+/// Clear any visual-only `NodeLook` attached to this node.
+pub fn View::visual_look_clear(self : View) -> Unit {
+  if self.tree.node_looks_n > 0 {
+    match collections::ordered_map_get_mapkey(self.tree.node_looks, self.at) {
+      Some((gen, _)) if gen == self.gen => {
+        self.tree.node_looks.remove(self.at)
+        self.tree.node_looks_n = self.tree.node_looks.length()
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Wake the host to schedule a frame for a `NodeLook` state transition without bumping `view_due`.
+pub fn View::look_woke(self : View) -> Unit {
+  match self.tree.on_look {
+    Some(f) => f()
+    Option::None => ()
+  }
+}
+
+///|
+/// Whether any live node in this tree currently carries a `NodeLook`.
+pub fn Tree::has_any_node_look(self : Tree) -> Bool {
+  self.node_looks_n > 0
+}
+
+///|
+/// Whether live node `at` has a visual-only `NodeLook` attached.
+pub fn Tree::has_node_look(self : Tree, at : Int) -> Bool {
+  if self.node_looks_n == 0 || at < 0 || at >= self.nodes.length() {
+    return false
+  }
+  let n = self.nodes[at]
+  if !n.live {
+    return false
+  }
+  match collections::ordered_map_get_mapkey(self.node_looks, at) {
+    Some((gen, _)) => gen == n.gen
+    Option::None => false
+  }
+}
+
+///|
+/// Whether live node `at`'s `NodeLook` modulates alpha only (safe to compose with `list_looks`).
+pub fn Tree::node_look_alpha_only(self : Tree, at : Int) -> Bool {
+  if self.node_looks_n == 0 || at < 0 || at >= self.nodes.length() {
+    return false
+  }
+  let n = self.nodes[at]
+  if !n.live {
+    return false
+  }
+  match collections::ordered_map_get_mapkey(self.node_looks, at) {
+    Some((gen, nl)) if gen == n.gen => nl.alpha_only
+    _ => false
+  }
+}
+
+///|
+/// Evaluate node `id`'s `NodeLook` at timestamp `t` (untracked); returns `None` if dead or unset.
+pub fn Tree::node_look_at(self : Tree, id : NodeId, t : Double) -> Option[(Double, Double, Double, Double)] {
+  if self.node_looks_n == 0 || !self.alive_id(id) {
+    return Option::None
+  }
+  match collections::ordered_map_get_mapkey(self.node_looks, id.at) {
+    Some((gen, nl)) if gen == id.gen => Some(signals::untracked(fn() { (nl.at)(t) }))
+    _ => Option::None
   }
 }
 

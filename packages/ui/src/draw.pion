@@ -1814,6 +1814,35 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
     }
     list_heads.truncate(write)
   }
+  if !node_looks.is_empty() {
+    let mut total_raised = 0
+    for r in ranges {
+      total_raised += r.1 - r.0
+    }
+    let base_raised = self.ninst - total_raised
+    for i in 0..<node_looks.length() {
+      let idx = node_looks[i].at
+      if idx >= from {
+        let mut raised_off = 0
+        let mut shift = 0
+        let mut in_raised = false
+        for r in ranges {
+          if idx >= r.0 && idx < r.1 {
+            node_looks[i].at = base_raised + raised_off + (idx - r.0)
+            in_raised = true
+            break
+          }
+          raised_off += r.1 - r.0
+          if r.1 <= idx {
+            shift += r.1 - r.0
+          }
+        }
+        if !in_raised {
+          node_looks[i].at = idx - shift
+        }
+      }
+    }
+  }
   let a = self.inst
   let raised : Array[Float] = []
   for r in ranges {
