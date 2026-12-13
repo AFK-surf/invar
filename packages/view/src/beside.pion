@@ -894,10 +894,12 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
       continue
     }
     let rl = n.look.extra_part.runs_look
-    let mut hit = false
-    match rl.cjk {
-      Some(ov) if ov.face == face => hit = true
-      _ => ()
+    let mut hit = n.look.words_face == face
+    if !hit {
+      match rl.cjk {
+        Some(ov) if ov.face == face => hit = true
+        _ => ()
+      }
     }
     if !hit {
       match rl.code_cjk {
@@ -917,11 +919,24 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
       self.layout_marked_at(at)
       self.look_marked_at(at)
       self.cut_applied(at)
+      if n.motion.shorter.length() > 0 {
+        self.give_way_applied(at)
+      }
     }
   }
   if face >= 0 && face < self.face_redone.length() {
     let sig = self.face_redone[face]
     sig.set(sig.untracked() + 1)
+  }
+}
+
+///|
+/// How many times preview/try `face` was reloaded or cleared (`Tree::words_again_for_face`), followed.
+pub fn Tree::words_face_redone(self : Tree, face : Int) -> Int {
+  if face >= 0 && face < self.face_redone.length() {
+    self.face_redone[face].get()
+  } else {
+    0
   }
 }
 

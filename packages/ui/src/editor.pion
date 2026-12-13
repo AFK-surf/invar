@@ -1951,11 +1951,14 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
 }
 
 ///|
-/// The host face style for this editor's words: `style_mono` when `mono` is set (taking precedence over `words`),
-/// otherwise `faces_style(self.words, 0)`.
+/// The host face style for this editor's words: `style_mono` when `mono` is set (taking precedence over the rest), else
+/// the face the nearest of what holds its field says for words where it is given (View::words_face), otherwise
+/// `faces_style(self.words, 0)`.
 fn EditorState::face_style(self : EditorState) -> Int {
   if self.mono {
     hostapi::style_mono
+  } else if words_face_on(self.words_face) {
+    hostapi::style_face(self.words_face)
   } else {
     faces_style(self.words, 0)
   }
@@ -2257,10 +2260,24 @@ fn FieldBox::hint_shown(self : FieldBox) -> TextLayout {
 }
 
 ///|
+/// The style the field placed as `b` sets its placeholder in: a `mono` one in code's face; else in the face the nearest
+/// of what holds its field says for words, as its words are (View::words_face).
+fn FieldBox::hint_style(self : FieldBox) -> Int {
+  if self.mono {
+    hostapi::style_mono
+  } else {
+    match g().editors.get(self.id) {
+      Some(st) => words_face_style(st.words_face)
+      Option::None => 0
+    }
+  }
+}
+
+///|
 /// How the field placed as `b` lays its placeholder out without soft wrapping: on the line its words are laid out on (line_h, as
 /// the system's size of words makes it), so that it stands where they would, not on the line as it was asked for.
 fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
-  let style = if self.mono { hostapi::style_mono } else { 0 }
+  let style = self.hint_style()
   fn(s) { layout_text(s, self.font_size, weight_regular, 1.0e9, false, line=self.line_h, trim=self.trim, style=style, rtl=self.rtl) }
 }
 
@@ -3038,6 +3055,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     sel_color: 0L,
     secret: false,
     words: false,
+    words_face: 0,
     mono: false,
     look: Option::None,
     looked: Option::None,

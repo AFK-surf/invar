@@ -98,6 +98,8 @@ pub struct Look {
   pub mut scale : Double
   pub mut pivot : Pivot
   pub mut words_tabular : Option[Bool]
+  // (the face of its words from the nearest of what holds it that said one, View::words_face: 0 none)
+  pub mut words_face : Int
   priv mut extra_part : LookExtra
 }
 ///|
@@ -154,6 +156,7 @@ pub struct Content {
   pub words_breaks : Bool
   pub words_optical : Bool
   pub words_tabular : Option[Bool]
+  pub words_face : Int
   pub glyphs_said : Int
   pub ellipsis_past : Bool
   pub picture : Option[pixels::Vector]
@@ -261,6 +264,7 @@ pub struct Drawn {
   pub words_breaks : Bool
   pub words_optical : Bool
   pub words_tabular : Option[Bool]
+  pub words_face : Int
   pub glyphs_said : Int
   pub ellipsis_past : Bool
   pub picture : Option[pixels::Vector]
@@ -389,6 +393,7 @@ pub struct Tree {
   // keep sibling reactive effects within the same flush sharing one cause_at
   mut flush_cause_at : Double
   mut measuring_tabular : Option[Bool]
+  mut measuring_face : Int
   mut measuring_origin_x : Double
   mut measuring_origin_known : Bool
   sources : Bool
@@ -644,6 +649,10 @@ pub struct Tree {
   priv mut holders_said : Int
   priv parked_slots : collections::OrderedMap[Int, Int]
   priv context_origins : collections::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], signals::Ref[() -> Unit])]
+  // (the faces its nodes said for the words of what they hold, by node: View::words_face; empty, none looked for)
+  priv words_faces : collections::OrderedMap[Int, (Int, WordsFaceSlot)]
+  priv words_face_memos : collections::OrderedMap[Int, (Int, signals::Computed[Option[Int]])]
+  priv mut root_words_face_rev : Option[signals::Signal[Int]]
   priv parent_revs : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
   // (the direction each node said one for says, by its place: its generation and what it says now, None as what holds
   // it says; empty, every node's is left to right and nothing is looked up: View::dir)
@@ -913,6 +922,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
       measure_runs_least,
     },
     measuring_tabular: Option::None,
+    measuring_face: 0,
     measuring_origin_x: 0.0,
     measuring_origin_known: false,
     sources: sources,
@@ -1120,6 +1130,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     holders_said: 0,
     parked_slots: collections::ordered_map_new(),
     context_origins: collections::ordered_map_new(),
+    words_faces: collections::ordered_map_new(),
+    words_face_memos: collections::ordered_map_new(),
+    root_words_face_rev: Option::None,
     parent_revs: collections::ordered_map_new(),
     dirs: collections::ordered_map_new(),
     dir_explicit: collections::ordered_map_new(),
@@ -2537,6 +2550,11 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.holders_due.clear()
   self.parked_slots.clear()
   self.context_origins.clear()
+  self.words_faces.each(fn(_, e) { e.1.memo.dispose() })
+  self.words_faces.clear()
+  self.words_face_memos.each(fn(_, e) { e.1.dispose() })
+  self.words_face_memos.clear()
+  self.root_words_face_rev = Option::None
   self.parent_revs.clear()
   self.dirs.clear()
   self.dir_explicit.clear()
@@ -4209,6 +4227,7 @@ enum Prop {
   WordsDir // the way its words run, as its direction says (View::dir)
   BoxDir // its row, its lining up and its logical sides, as its direction says (View::dir)
   WordsTabular
+  WordsFace
   ContentLens
   CutMiddle
   QuietCycles
@@ -4349,6 +4368,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .WordsOptical => "WordsOptical"
       .WordsMiddle => "WordsMiddle"
       .WordsTabular => "WordsTabular"
+      .WordsFace => "WordsFace"
       .ContentLens => "ContentLens"
       .CutMiddle => "CutMiddle"
       .QuietCycles => "QuietCycles"
@@ -4423,6 +4443,7 @@ fn Prop::affects_sel(self : Prop) -> Bool {
     | .WordsDir
     | .WordsBreaks
     | .WordsTabular
+    | .WordsFace
     | .WordsOptical
     | .Modal
     | .OverAll
@@ -4572,6 +4593,7 @@ fn Prop::ord(self : Prop) -> Int {
     .Dir => 129 // View::dir
     .WordsDir => 130 // its words' direction (View::dir)
     .BoxDir => 131 // its box's direction (View::dir)
+    .WordsFace => 132 // View::words_face's, on what has words (past the masks too)
   }
 }
 
@@ -9010,46 +9032,46 @@ fn Tree::words_measure_of(self : Tree) -> Option[(Int, Double, flex::MeasureMode
         let t0 = tree.part_began()
         // (at its own size of words: View::words_scale's)
         let scale = if nd.draw_flag(node_words_as_said) { 1.0 } else { (tree.env.words_scale)() }
-        let prev_tabular = tree.measuring_tabular
         let prev_origin_x = tree.measuring_origin_x
         let prev_origin_known = tree.measuring_origin_known
         let aux = tree.perf_aux()
         let prev_measuring_at = aux.measuring_at
         let prev_measuring_ready = aux.measuring_ox_ready
-        tree.measuring_tabular = look.words_tabular
         aux.measuring_at = at
         aux.measuring_ox_ready = false
         tree.measuring_origin_known = true
-        // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
-        let (mw, mh) = if look.extra_part.runs.is_empty() {
-          (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(look.words, look.words_look, offered, scale)
-        } else {
-          (if look.words_breaks() { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
-            look.extra_part.runs,
-            look.words_look,
-            look.extra_part.runs_look,
-            offered,
-            scale,
-          )
-        }
-        if t0 >= 0.0 {
-          let t1 = tree.part_began()
-          if t1 > t0 {
-            tree.measured_ms += t1 - t0
+        let (mw, mh) = tree.with_measuring_words(at, fn() {
+          // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
+          let (mw, mh) = if look.extra_part.runs.is_empty() {
+            (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(look.words, look.words_look, offered, scale)
+          } else {
+            (if look.words_breaks() { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
+              look.extra_part.runs,
+              look.words_look,
+              look.extra_part.runs_look,
+              offered,
+              scale,
+            )
           }
-        }
-        // (on one line wider than it may be, saying shorter ones: as wide as what of them would be drawn there, as an old
-        // view's leaf_size has it; what is drawn chosen once it is laid out, Tree::shorter_in, not by this)
-        let mw = if look.extra_part.runs.is_empty() &&
-        !look.words_look.wrap &&
-        nd.motion.shorter.length() > 0 &&
-        wm == .AtMost &&
-        mw > offered + 0.5 {
-          (tree.by_host.measure_shorter)(look.words, nd.motion.shorter, look.words_look, offered, scale)
-        } else {
-          mw
-        }
-        tree.measuring_tabular = prev_tabular
+          if t0 >= 0.0 {
+            let t1 = tree.part_began()
+            if t1 > t0 {
+              tree.measured_ms += t1 - t0
+            }
+          }
+          // (on one line wider than it may be, saying shorter ones: as wide as what of them would be drawn there, as an old
+          // view's leaf_size has it; what is drawn chosen once it is laid out, Tree::shorter_in, not by this)
+          let mw = if look.extra_part.runs.is_empty() &&
+          !look.words_look.wrap &&
+          nd.motion.shorter.length() > 0 &&
+          wm == .AtMost &&
+          mw > offered + 0.5 {
+            (tree.by_host.measure_shorter)(look.words, nd.motion.shorter, look.words_look, offered, scale)
+          } else {
+            mw
+          }
+          (mw, mh)
+        })
         tree.measuring_origin_x = prev_origin_x
         tree.measuring_origin_known = prev_origin_known
         aux.measuring_at = prev_measuring_at
@@ -9150,6 +9172,11 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
     self.bind(loc=loc, .Words, words, .Both, fn(s) {
       self.apply_words(s)
     })
+  }
+  // (in the face for words the nearest of what holds it says, where one does: View::words_face; nothing called where
+  // nothing in its tree says one)
+  if !self.tree.words_faces.is_empty() {
+    self.words_face_followed(loc)
   }
   self
 }
@@ -11712,6 +11739,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.parked_slots.remove(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
+  self.drop_words_face_at(at)
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
@@ -11987,6 +12015,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
+  self.drop_words_face_at(at)
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
@@ -17506,6 +17535,20 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
 }
 
 ///|
+/// Run a host words measurement with node `at`'s tabular-figures and words-face context saved and restored.
+fn Tree::with_measuring_words[T](self : Tree, at : Int, f : () -> T) -> T {
+  let look = self.nodes[at].look
+  let prev_tabular = self.measuring_tabular
+  let prev_face = self.measuring_face
+  self.measuring_tabular = look.words_tabular
+  self.measuring_face = look.words_face
+  let r = f()
+  self.measuring_tabular = prev_tabular
+  self.measuring_face = prev_face
+  r
+}
+
+///|
 /// How node `at` gives way and how narrow it may be, of what is said of it (View::shrink, View::min_width) and what
 /// its words say (View::shorter): what is said its own; else, saying shorter words on one line, giving way along a row
 /// down to the last of them as its words look now (an old view's one-line words said shorter ways, their least
@@ -17538,7 +17581,9 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
     // (along a row alone, as an old view's least of one-line words is: in a column, cut to the column's width)
     Option::None =>
     if shorter && along {
-      .Pt((self.by_host.measure)(n.motion.shorter[n.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0)
+      .Pt(self.with_measuring_words(at, fn() {
+        (self.by_host.measure)(n.motion.shorter[n.motion.shorter.length() - 1], n.look.words_look, -1.0, self.words_scale_at(at)).0
+      }))
     } else {
       .Auto
     }
@@ -17710,12 +17755,14 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         match c.motion.min_w_said {
           Some(Some(w)) => if c.motion.min_w_within { .Within(w) } else { .Pt(w) }
           _ =>
-          .Pt((self.by_host.measure)(
-            c.motion.shorter[c.motion.shorter.length() - 1],
-            c.look.words_look,
-            -1.0,
-            signals::untracked(fn() { self.words_scale_at(ci) }),
-          ).0)
+          .Pt(self.with_measuring_words(ci, fn() {
+            (self.by_host.measure)(
+              c.motion.shorter[c.motion.shorter.length() - 1],
+              c.look.words_look,
+              -1.0,
+              signals::untracked(fn() { self.words_scale_at(ci) }),
+            ).0
+          }))
         }
       }
       let max_w : flex::Dim = if c_synced {
@@ -17946,7 +17993,11 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   } else {
     n.flex.width
   }
-  let fits = fn(s : String) { (self.by_host.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
+  let fits = fn(s : String) {
+    self.with_measuring_words(at, fn() {
+      (self.by_host.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0
+    }) <= w + 0.5
+  }
   let mut shown : Option[String] = Option::None
   // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
   if n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
@@ -17973,7 +18024,9 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
     let rlook = n.look.extra_part.runs_look
     let scale = self.words_scale_at(at)
     let fits_runs = fn(rs : Array[text::Run]) -> Bool {
-      (self.by_host.measure_runs)(rs, look, rlook, -1.0, scale).0 <= w + 0.5
+      self.with_measuring_words(at, fn() {
+        (self.by_host.measure_runs)(rs, look, rlook, -1.0, scale).0
+      }) <= w + 0.5
     }
     if !fits_runs(runs) {
       // Truncate the longest non-empty text run without an inline drawing (tie-breaking toward later runs).
@@ -19745,6 +19798,7 @@ fn unfolded_with_turn(
     words_breaks: c.words_breaks,
     words_optical: c.words_optical,
     words_tabular: c.words_tabular,
+    words_face: c.words_face,
     glyphs_said: c.glyphs_said,
     ellipsis_past: c.ellipsis_past,
     picture: c.picture,
@@ -19858,6 +19912,7 @@ fn node_unfolded_with_turn(
         words_breaks: look.words_breaks(),
         words_optical: look.words_optical(),
         words_tabular: look.words_tabular,
+        words_face: look.words_face,
         glyphs_said: ext.glyphs_said,
         ellipsis_past: ext.ellipsis_past,
         picture: ext.picture,

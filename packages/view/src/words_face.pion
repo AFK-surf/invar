@@ -1,0 +1,203 @@
+import "signals"
+
+// The face a subtree's words are set in (View::words_face): one of the faces the app gives for words that name it
+// (@ui.face_add's 4 to 15), said on what holds them and followed by every words node made in it after (its plain words,
+// its words in pieces, a field's), each looking for it up through what holds it (across what is shown in another's
+// place: View::inherit_context_from). A tree where nothing says one looks for nothing: no binding, nothing read.
+
+///|
+/// The least and the most face a subtree's words may be set in (View::words_face): the app's faces for words that name
+/// them. Any other said is no face: the words in their own.
+pub let words_face_least : Int = 4
+
+///|
+pub let words_face_most : Int = 15
+
+///|
+/// A face said by one node for the words of what it holds: as said (a value, or followed), and as it is now (worked out
+/// once a change for all that read it, broadcast: as many words as it holds told at once is no fan-out to fault).
+struct WordsFaceSlot {
+  source : signals::Signal[Live[Option[Int]]]
+  memo : signals::Computed[Option[Int]]
+}
+
+///|
+/// `face` as a face words may be set in (words_face_least to words_face_most), else none.
+pub fn words_face_valid(face : Option[Int]) -> Option[Int] {
+  match face {
+    Some(f) if f >= words_face_least && f <= words_face_most => Some(f)
+    _ => Option::None
+  }
+}
+
+///|
+/// The face the words of what it holds are set in (`Some(f)`, f one of words_face_least to words_face_most), as it
+/// changes; `None`, or any other, says nothing: they are in the face the nearest of what holds it says, else their own.
+/// Said on what holds them before they are made (as ui's Context is provided): words made in it before take nothing
+/// of it. What says it in its words in pieces (a piece's own `face`, its code, `mono`) is kept as it says; a field said
+/// `mono` stays in it. Said again on the same node, followed in place.
+pub fn View::words_face(self : View, into face : Live[Option[Int]], loc~ : String = "") -> View {
+  let _ = loc
+  guard self.alive() else { return self }
+  let tree = self.tree
+  let at = self.at
+  let gen = self.gen
+  match tree.words_faces.get(at) {
+    Some((g, slot)) if g == gen => {
+      slot.source.set(face)
+      return self
+    }
+    _ => ()
+  }
+  let source = signals::signal_by(face, same=fn(_, _) { false })
+  let memo = signals::computed_by(
+    // (as words may take it: one they may not take is none, so another such told after is no change)
+    fn(_prev : Option[Option[Int]]) -> Option[Int] {
+      words_face_valid(
+        match source.get() {
+          Live::Is(v) => v
+          Live::By(f) => f()
+        },
+      )
+    },
+    same=fn(a, b) { a == b },
+  )
+  memo.set_broadcast(true)
+  tree.words_faces.set(at, (gen, WordsFaceSlot::{ source, memo }))
+  match tree.words_face_memos.get(at) {
+    Some((g, _)) if g == gen =>
+    if at == 0 {
+      match tree.root_words_face_rev {
+        Some(sig) => sig.set(sig.untracked() + 1)
+        Option::None => ()
+      }
+    } else {
+      tree.bump_parent_rev(at, gen)
+    }
+    _ => ()
+  }
+  let _ = self.owns(fn() {
+    memo.dispose()
+    match tree.words_faces.get(at) {
+      Some((g, _)) if g == gen => tree.words_faces.remove(at)
+      _ => ()
+    }
+  })
+  self
+}
+
+///|
+/// What node `at` kept of its resolved words face let go with it.
+fn Tree::drop_words_face_at(self : Tree, at : Int) -> Unit {
+  if !self.words_face_memos.is_empty() {
+    match self.words_face_memos.get(at) {
+      Some((_, m)) => {
+        m.dispose()
+        self.words_face_memos.remove(at)
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// The face at node `self` worked out once and kept (made the first time it is read): what it says, else what
+/// what holds it (through what an overlay is linked to, View::context_parent_step) comes to, followed. What reads it
+/// reads it alone (one reader of what holds it, and of where it is held, View::take_in, View::inherit_context_from, for
+/// all that read through it), and it tells them only as it comes out otherwise, all at once (a broadcast).
+fn View::words_face_memo(self : View) -> signals::Computed[Option[Int]] {
+  match self.tree.words_face_memos.get(self.at) {
+    Some((g, m)) if g == self.gen => m
+    _ => {
+      let m = signals::computed_by(
+        fn(_prev : Option[Option[Int]]) -> Option[Int] {
+          guard self.alive() else { return Option::None }
+          match self.tree.words_faces.get(self.at) {
+            Some((g, slot)) if g == self.gen =>
+            match slot.memo.get() {
+              Some(f) => return Some(f)
+              Option::None => ()
+            }
+            _ => ()
+          }
+          if self.at == 0 {
+            let sig = match self.tree.root_words_face_rev {
+              Some(s) => s
+              Option::None => {
+                let s = signals::signal(0, same=fn(a, b) { a == b })
+                self.tree.root_words_face_rev = Some(s)
+                s
+              }
+            }
+            sig.get() |> ignore
+          } else {
+            self.tree.track_parent_of(self.at, self.gen)
+          }
+          let next = if self.tree.context_origins.is_empty() {
+            self.parent()
+          } else {
+            self.context_parent_step(track_physical=false).0
+          }
+          match next {
+            Some(p) => p.words_face_memo().get()
+            Option::None => Option::None
+          }
+        },
+        same=fn(a, b) { a == b },
+      )
+      m.set_broadcast(true)
+      self.tree.words_face_memos.set(self.at, (self.gen, m))
+      m
+    }
+  }
+}
+
+///|
+/// The face its words are set in as the nearest of what holds it (itself first) says it (View::words_face), as it
+/// changes: `None` where none says one, or says one no words may be set in. Looks for nothing where nothing in its tree
+/// says one.
+pub fn View::words_face_now(self : View) -> Option[Int] {
+  guard self.alive() else { return Option::None }
+  if self.tree.words_faces.is_empty() {
+    return Option::None
+  }
+  self.words_face_memo().get()
+}
+
+///|
+/// The face its words are set in as it is now (View::words_face_now, as its words follow it): 0 none.
+pub fn View::words_face_said(self : View) -> Int {
+  guard self.live() is Some(n) else { return 0 }
+  n.look.words_face
+}
+
+///|
+/// The face of the words of the node being measured by Tree's measure (View::words_face_said's): 0 none, or outside a
+/// measure.
+pub fn Tree::measuring_face(self : Tree) -> Int {
+  self.measuring_face
+}
+
+///|
+/// Its words in the face the nearest of what holds it says (View::words_face), followed as that changes: laid out and
+/// drawn again in it. Nothing where nothing in its tree says one (as it is made).
+fn View::words_face_followed(self : View, loc : String) -> Unit {
+  if self.tree.words_faces.is_empty() {
+    return
+  }
+  self.bind(loc=loc, .WordsFace, Live::By(fn() { self.words_face_now().unwrap_or(0) }), .Both, fn(f) {
+    if self.tree.nodes[self.at].look.words_face != f {
+      self.tree.nodes[self.at].set_look_words_face(f)
+      self.words_told()
+      if self.tree.nodes[self.at].motion.shorter.length() > 0 {
+        self.tree.give_way_applied(self.at)
+      }
+    }
+  })
+}
+
+///|
+/// How many nodes of its tree say a face for their words (View::words_face): for a test to see what is let go.
+pub fn Tree::words_faces_said(self : Tree) -> Int {
+  self.words_faces.length()
+}

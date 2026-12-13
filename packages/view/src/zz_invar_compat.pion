@@ -1048,7 +1048,7 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
   // (what goes beside another placed again: its direction may come from elsewhere now, Tree::beside_rtl; its own worked
   // out again, and what it holds made to follow one: Tree::dir_moved)
   self.tree.besides_dir_moved()
-  if fresh && self.tree.dirs_touched {
+  if fresh && (self.tree.dirs_touched || !self.tree.words_faces.is_empty()) {
     self.tree.bump_parent_rev(self.at, self.gen)
   }
   self.tree.dir_moved(self.at, self.gen)
@@ -2228,6 +2228,7 @@ pub struct PaintWords {
   pub mut words_breaks : Bool
   pub mut words_optical : Bool
   pub mut words_tabular : Option[Bool]
+  pub mut words_face : Int
   pub mut ellipsis_past : Bool
 }
 
@@ -2244,6 +2245,7 @@ pub fn PaintWords::new() -> PaintWords {
     words_breaks: false,
     words_optical: false,
     words_tabular: Option::None,
+    words_face: 0,
     ellipsis_past: false,
   }
 }
@@ -2264,6 +2266,7 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.words_breaks = c.words_breaks
       pw.words_optical = c.words_optical
       pw.words_tabular = c.words_tabular
+      pw.words_face = c.words_face
       pw.ellipsis_past = c.ellipsis_past
     }
     Option::None => {
@@ -2277,6 +2280,7 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.words_breaks = l.words_breaks()
       pw.words_optical = l.words_optical()
       pw.words_tabular = l.words_tabular
+      pw.words_face = l.words_face
       let ext = l.extra_part
       pw.ellipsis_past = if physical_equal(ext, default_look_extra) { false } else { ext.ellipsis_past }
     }
