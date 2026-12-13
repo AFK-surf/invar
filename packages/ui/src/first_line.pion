@@ -238,6 +238,12 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
       if big || mark < 0 || y1 - y0 > first_line_mark_most + height_slack {
         continue
       }
+      // Thin vertical splitter / drag handle (e.g. 4x24): not a leading icon mark.
+      let mw = x1 - x0
+      let mh = y1 - y0
+      if mw <= 6.0 && mh >= mw * 3.0 {
+        continue
+      }
       let mid = (y0 + y1) / 2.0
       for blk in blocks {
         let (b, lines) = blk
@@ -246,6 +252,17 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         let apart = x1 <= bn.x + height_slack || x0 >= bn.x + bn.fw - height_slack
         let last = lines[lines.length() - 1]
         if !apart || mid < lines[0].0 || mid > last.1 {
+          continue
+        }
+        // Bottom-aligned mark beside a multi-line block (e.g. chat bubble avatar in Align::AEnd / Along::End):
+        // exempt when the row is explicitly end-aligned or the mark sits flush with the block's bottom
+        // while clearly offset from its top (ruling out centered or full-height icons).
+        let explicit_end = self.nodes[p].align is Align::AEnd
+        let bn_bot = bn.y + bn.fh
+        let bot_gap = dmin((y1 - bn_bot).abs(), (y1 - last.1).abs())
+        let top_gap = y0 - bn.y
+        let geom_end = bot_gap <= 2.0 && top_gap > 2.0 && top_gap > bot_gap + 2.0
+        if explicit_end || geom_end {
           continue
         }
         // (words seen between them in the same row, on the same line of it: the mark beside those words, not beside
