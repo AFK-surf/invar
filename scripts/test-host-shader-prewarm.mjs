@@ -1895,6 +1895,170 @@ test('synchronous layers and child windows leave the main first-use wait alone',
   assert.deepEqual(b.gl.createdSyncs, b.gl.deletedSyncs);
 });
 
+test('software renderers are recognised by name and hardware strings are not', () => {
+  const software = ['ANGLE (Google, Vulkan SwiftShader Device (Subzero))', 'llvmpipe, or similar', 'softpipe', 'swrast',
+    'Microsoft Basic Render Driver', 'Apple Software Renderer', 'Software Rasterizer', 'WARP'];
+  const hardware = ['ANGLE (Apple, ANGLE Metal Renderer: Apple M1), or similar', 'Apple GPU', 'ANGLE (NVIDIA GeForce RTX 4090)',
+    'Mesa Intel(R) Iris(R) Xe Graphics'];
+  for (const name of [...software, ...hardware]) {
+    const b = softwareBrowser();
+    b.H.renderInfo = () => name;
+    b.H.present(makeInst(10), 1, 1, 1, 1);
+    assert.deepEqual(compactKinds(b.gl), software.includes(name) ? [10] : [], name);
+  }
+  const b = lockPage();
+  b.H.renderInfo = () => 'llvmpipe (LLVM 17.0.6, 256 bits)';
+  b.H.present(makeInst(10), 1, 1, 1, 1);
+  assert.ok(b.runNextRaf());
+  assert.deepEqual(b.requests.map(r => r.name), ['invar-cold-first-draw']);
+});
+
+// A renderer whose name says nothing (a privacy-reduced string or none), timed by a fake clock. The first frame links
+// kind 10 behind one fence that signals after `ms`.
+function unnamedPage(renderer = 'Mozilla') {
+  const nowRef = { now: 100 }, link = { ready: false };
+  const b = makeBrowser({ parallel: false, fenceSync: true, syncStatus: () => link.ready, nowRef });
+  b.H.renderInfo = () => renderer;
+  const requests = [];
+  let lockReads = 0;
+  const locks = { request(name, options) { requests.push({ name, options }); return new Promise(() => {}); } };
+  b.win.AbortController = AbortController;
+  Object.defineProperty(b.win.navigator, 'locks', { get() { lockReads++; return locks; } });
+  const doc = b.win.document;
+  return {
+    ...b, nowRef, link, requests, doc,
+    lockReads: () => lockReads,
+    first() {
+      b.H.present(makeInst(10), 1, 1, 1, 1);
+      assert.equal(b.H.isShaderWaiting(), true);
+    },
+    signalAfter(ms) {
+      nowRef.now += ms;
+      link.ready = true;
+      assert.ok(b.runNextRaf());
+      assert.equal(b.H.isShaderWaiting(), false);
+    },
+    // A later frame with two new kinds: cold draws link one compact program and take the origin-wide lock first.
+    next(cold) {
+      b.H.present(frameOf(makeInst(7, 8), makeInst(3)), 2, 1, 1, 1);
+      if (cold) {
+        assert.deepEqual(b.gl.oneKinds(), [10, 7]);
+        assert.deepEqual(compactKinds(b.gl), [7]);
+        assert.equal(b.H.isShaderWaiting(), true);
+        assert.deepEqual(requests.map(r => r.name), ['invar-cold-first-draw']);
+      } else {
+        assert.deepEqual(b.gl.oneKinds(), [10, 7, 3]);
+        assert.deepEqual(compactKinds(b.gl), []);
+        assert.equal(b.H.isShaderWaiting(), false);
+        assert.equal(lockReads, 0);
+      }
+    },
+  };
+}
+
+test('an unnamed renderer that links slowly while visible is promoted to cold draws, a fast one is not', () => {
+  for (const renderer of ['Mozilla', null]) {
+    for (const [ms, cold] of [[0, false], [399, false], [400, true], [2500, true]]) {
+      const p = unnamedPage(renderer);
+      p.first();
+      p.signalAfter(ms);
+      assert.deepEqual(compactKinds(p.gl), [], 'the frame that proved the wait draws as linked');
+      assert.equal(p.gl.count('drawArraysInstanced'), 1);
+      p.next(cold);
+    }
+  }
+});
+
+test('a slow wait that spans a hidden, away or frozen page never promotes cold draws', () => {
+  const away = {
+    hidden(p) {
+      p.doc.hidden = true;
+      p.doc.dispatch('visibilitychange');
+      p.doc.hidden = false;
+      p.doc.dispatch('visibilitychange');
+    },
+    pagehide(p) { p.win.dispatch('pagehide', { persisted: true }); p.win.dispatch('pageshow', { persisted: true }); },
+    freeze(p) { p.doc.dispatch('freeze'); p.doc.dispatch('resume'); },
+  };
+  for (const [name, leave] of Object.entries(away)) {
+    for (const again of [false, true]) {
+      const p = unnamedPage();
+      p.first();
+      leave(p);
+      if (again) {
+        // The app sends its frame again as the page returns, before the waiting callback runs.
+        p.nowRef.now += 1000;
+        p.link.ready = true;
+        p.H.present(makeInst(10), 1, 1, 1, 1);
+        assert.equal(p.H.isShaderWaiting(), false, name);
+        assert.equal(p.gl.count('drawArraysInstanced'), 1, name);
+      } else p.signalAfter(1000);
+      p.next(false);
+    }
+  }
+  // A wait that began on a hidden page.
+  const p = unnamedPage();
+  p.doc.hidden = true;
+  p.first();
+  p.doc.hidden = false;
+  p.doc.dispatch('visibilitychange');
+  p.signalAfter(1000);
+  p.next(false);
+  // A later visible wait still counts once the hidden one has ended.
+  const q = unnamedPage();
+  q.first();
+  away.freeze(q);
+  q.signalAfter(1000);
+  assert.equal(q.gl.count('drawArraysInstanced'), 1);
+  q.link.ready = false;
+  q.H.present(makeInst(2), 1, 1, 1, 1);
+  assert.equal(q.H.isShaderWaiting(), true);
+  q.signalAfter(500);
+  assert.deepEqual(compactKinds(q.gl), []);
+  q.H.present(frameOf(makeInst(7, 8), makeInst(3)), 2, 1, 1, 1);
+  assert.deepEqual(compactKinds(q.gl), [7]);
+  assert.deepEqual(q.requests.map(r => r.name), ['invar-cold-first-draw']);
+});
+
+test('a failed link fence never promotes, and a lost context forgets both promotion and a hidden wait', () => {
+  const p = unnamedPage();
+  p.first();
+  p.nowRef.now += 1000;
+  p.gl.gl.getSyncParameter = () => { throw new Error('invalid sync'); };
+  assert.ok(p.runNextRaf());
+  assert.equal(p.H.isShaderWaiting(), false);
+  delete p.gl.gl.getSyncParameter;
+  p.link.ready = true;
+  p.next(false);
+
+  const q = unnamedPage();
+  q.first();
+  q.signalAfter(1000);
+  q.next(true);
+  q.gl.setLost(true);
+  q.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  q.gl.setLost(false);
+  q.canvas.dispatch('webglcontextrestored');
+  // Detection runs again for the new context, and only a new slow wait promotes again.
+  q.link.ready = false;
+  q.H.present(makeInst(10), 1, 1, 1, 1);
+  assert.deepEqual(compactKinds(q.gl), [7], 'no compact program before a new slow wait');
+  q.doc.hidden = true;
+  q.doc.dispatch('visibilitychange');
+  q.doc.hidden = false;
+  q.doc.dispatch('visibilitychange');
+  q.gl.setLost(true);
+  q.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  q.gl.setLost(false);
+  q.canvas.dispatch('webglcontextrestored');
+  q.H.present(makeInst(10), 1, 1, 1, 1);
+  assert.equal(q.H.isShaderWaiting(), true);
+  q.signalAfter(400);
+  q.H.present(makeInst(3), 1, 1, 1, 1);
+  assert.deepEqual(compactKinds(q.gl), [7, 3], 'the hidden wait before the loss does not block a visible one after it');
+  assert.equal(q.H.isShaderWaiting(), true);
+});
+
 test('WebGL2 fenceSync fallback defers Frame 1 without blocking LINK_STATUS and keeps idle prewarm off without KHR_parallel_shader_compile', async () => {
   let signaled = false;
   const nowRef = { now: 100 };

@@ -62,10 +62,12 @@
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm or async frame wait scheduled
   // for one never runs in the next)
   let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0, prewarmNeedIdle = false;
-  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderWaitHidden = false, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
   let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
   let pendingFences = [];
-  // Page context only. Undefined until the first interactive frame, null on other renderers.
+  // Page context only. Undefined until the first interactive frame, null on other renderers (until a slow link wait
+  // promotes it).
+  // shaderWaitHidden: the page was hidden, sent away or frozen during the current wait, so its length proves nothing.
   let coldDraws, pageAway = false, pageFrozen = false;
   let pendingProgs = new Array(PROGRAM_COUNT).fill(null);
   let curW = 0, curH = 0, curScale = 1;
@@ -1318,7 +1320,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 0 || kind === 7 || kind === 11;
   }
 
-  // SwiftShader pays for each inlined distance call at first draw. Keep the unrolled paths on hardware.
+  // Software renderers pay for each inlined distance call at first draw. Keep the unrolled paths on hardware.
   function fragmentSource(kind, short, compact = false) {
     const header = '#version 300 es\n';
     const clip = !short ? '' : roundClipKind(kind) ? '#define MB_ROUND_CLIP 1\n' : '#define MB_PLAIN_CLIP 1\n';
@@ -3626,11 +3628,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // ---- programs: non-blocking parallel compile + paced idle prewarm ----
   // setupGL starts only the two tiny fast-path programs (rect and flat, ~20 lines of GLSL) so context setup and resize
   // never stall behind heavy compiles. Each frame's startNeeded() starts only the kinds, post-blur modes, and adaptive
-  // programs that frame draws with, pacing heavy links on interactive SwiftShader. With KHR_parallel_shader_compile
-  // outside captures and tests, presentCached() checks non-blocking COMPLETION_STATUS_KHR and defers drawing via
-  // rAF while shaders compile off-thread, preventing multi-second main-thread freezes on cold load. Once the first frame
-  // paints, remaining common programs are warmed strictly one at a time in idle with cooldown gaps so the browser's
-  // shared GPU compiler process never saturates or hangs the browser.
+  // programs that frame draws with, pacing heavy links on interactive software or slow non-KHR renderers. With
+  // KHR_parallel_shader_compile outside captures and tests, presentCached() checks non-blocking COMPLETION_STATUS_KHR
+  // and defers drawing via rAF while shaders compile off-thread, preventing multi-second main-thread freezes on cold
+  // load. Once the first frame paints, remaining common programs are warmed strictly one at a time in idle with
+  // cooldown gaps so the browser's shared GPU compiler process never saturates or hangs the browser.
   function compileRaw(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -3746,6 +3748,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     dropPendingFences(pendingFences, gl);
     shaderWaitStart = 0;
     shaderWaitReadyCount = 0;
+    shaderWaitHidden = false;
     shaderDeferred = false;
     startNeededGen = -1;
     startNeededScale = 0;
@@ -3804,6 +3807,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_MAX_POLLS = 100;
   const SHADER_WAIT_MAX_MS = 20000;
   const SHADER_WAIT_FENCE_MAX_MS = 5000;
+  // Renderers that compile pipelines on first draw, paced as cold draws from the first frame.
+  const SOFTWARE_RENDERER_RE = /\b(?:SwiftShader|llvmpipe|softpipe|swrast|Microsoft Basic Render|Apple Software Renderer|Software Rasterizer|WARP)\b/i;
+  // A visible non-KHR link wait at least this long promotes an unlisted renderer to cold draws.
+  const COLD_DRAW_SLOW_FENCE_MS = 400;
+  // One private first draw at a time across this origin's pages.
+  const COLD_DRAW_LOCK = 'invar-cold-first-draw';
   const FULL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
     MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS];
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
@@ -4306,7 +4315,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return true;
   }
   // Attach one shared WebGL2 fenceSync to any unfenced pending programs when KHR_parallel_shader_compile is absent
-  // (e.g. Safari/WebKit, Firefox, software SwiftShader), so link completion is polled non-blockingly across rAF/timers.
+  // (e.g. Safari/WebKit, Firefox, software renderers), so link completion is polled non-blockingly across rAF/timers.
   function attachFence(pends) {
     if (hasParallelExt() || !hasFenceSync() || !pends || !pends.length) return;
     let unfenced = null;
@@ -4347,7 +4356,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // Speculative idle prewarm requires genuine driver parallel compilation (KHR_parallel_shader_compile) so browsers
-  // without it (Safari/WebKit, Firefox, software SwiftShader) never queue unused shaders ahead of interactive frames.
+  // without it (Safari/WebKit, Firefox, software renderers) never queue unused shaders ahead of interactive frames.
   // Frame-needed async deferral (canAsyncShaders) also uses core WebGL2 fenceSync when KHR_parallel_shader_compile
   // is absent, avoiding synchronous main-thread stalls for shaders the frame must already compile.
   function canPrewarm() {
@@ -4360,16 +4369,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       !rendering && refFrameName === null);
   }
 
-  // SwiftShader can compile a pipeline on its first draw even after the link fence signals.
-  // Only the interactive page participates. No queue of frames or programs survives a yield.
+  // Software renderers (and slow non-KHR ones, promoted in presentCached) can compile a pipeline on its first draw
+  // even after the link fence signals. Only the interactive page participates. No queue of frames or programs
+  // survives a yield.
+  function canColdDraws() {
+    return !hasParallelExt() && hasFenceSync() && canAsyncShaders() && typeof gl.flush === 'function' &&
+      typeof gl.deleteSync === 'function' && typeof requestAnimationFrame === 'function' && !gl.isContextLost();
+  }
+  function makeColdDraws() {
+    return { fence: null, started: 0, overdue: false, baseline: false, used: false, failedCanvas: null };
+  }
   function detectColdDraws() {
-    if (hasParallelExt() || !hasFenceSync() || !canAsyncShaders() || typeof gl.flush !== 'function' ||
-        typeof gl.deleteSync !== 'function' || typeof requestAnimationFrame !== 'function' || gl.isContextLost()) return null;
+    if (!canColdDraws()) return null;
     try {
       const renderer = H.renderInfo();
-      if (typeof renderer === 'string' && /\bSwiftShader\b/i.test(renderer)) {
-        return { fence: null, started: 0, overdue: false, baseline: false, used: false, failedCanvas: null };
-      }
+      if (typeof renderer === 'string' && SOFTWARE_RENDERER_RE.test(renderer)) return makeColdDraws();
     } catch (e) { /* unknown renderer */ }
     return null;
   }
@@ -4413,7 +4427,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       turn.timer = setTimeout(() => {
         if (!turn.release) giveUp();
       }, SHADER_WAIT_FENCE_MAX_MS);
-      locks.request('invar-swiftshader-first-draw', turn.controller ? { signal: turn.controller.signal } : {}, lock => {
+      locks.request(COLD_DRAW_LOCK, turn.controller ? { signal: turn.controller.signal } : {}, lock => {
         if (cold.turn !== turn) return;
         if (!lock) return giveUp();
         if (coldPaused() || pend.done || mainGl()?.isContextLost()) {
@@ -4548,6 +4562,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (wid === 0) endColdTurn(coldDraws);
           shaderWaitStart = 0;
           shaderWaitReadyCount = 0;
+          shaderWaitHidden = false;
           return;
         }
         if (presentCached(true)) schedulePrewarm();
@@ -5464,6 +5479,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     inWin(0, () => {
       cancelShaderWait();
       shaderWaitStart = 0;
+      shaderWaitHidden = false;
+    });
+  }
+  // A main-page wait that spans a hidden, away or frozen page cannot prove a slow renderer.
+  function markShaderWaitHidden() {
+    inWin(0, () => {
+      if (shaderWaitStart > 0) shaderWaitHidden = true;
     });
   }
   function resumeColdDraws() {
@@ -5478,12 +5500,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      markShaderWaitHidden();
       pauseColdDraws();
       trimRender();
     } else resumeColdDraws();
   });
   document.addEventListener('freeze', () => {
     pageFrozen = true;
+    markShaderWaitHidden();
     pauseColdDraws();
   });
   document.addEventListener('resume', () => {
@@ -5492,6 +5516,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   });
   window.addEventListener('pagehide', (e) => {
     pageAway = true;
+    markShaderWaitHidden();
     pauseColdDraws();
     if (coldDraws && !e.persisted) inWin(0, () => dropPendingFences(pendingFences));
   });
@@ -8716,17 +8741,27 @@ void main() {
             shaderWaitStart = now || Number.MIN_VALUE; // zero is also a valid first timestamp
             shaderWaitReadyCount = readyCount;
           }
+          if (winActive === 0 && coldPaused()) shaderWaitHidden = true;
           const waitLimit = hasParallelExt() ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS;
           const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= waitLimit);
           if (!timedOut) return deferShaderFrame();
         } else if (reportMainBoot && hasParallelExt()) {
           reportBootStage('shaders', readyCount, pendingProgsForFrame.length);
         }
+        // A renderer that hides its name (or one not listed) but took a full visible wait to link this frame's
+        // programs pays like a software one: draw this frame as linked, then pace and isolate later first uses.
+        if (!cold && winActive === 0 && coldDraws === null && !fenceFailed && shaderWaitStart > 0 &&
+            !shaderWaitHidden && !coldPaused() && readyCount === pendingProgsForFrame.length && canColdDraws() &&
+            !pendingProgsForFrame.some(p => p.fence?.failed) &&
+            now > shaderWaitStart && now - shaderWaitStart >= COLD_DRAW_SLOW_FENCE_MS) {
+          coldDraws = makeColdDraws();
+        }
       }
     }
     cancelShaderWait();
     shaderWaitStart = 0;
     shaderWaitReadyCount = 0;
+    shaderWaitHidden = false;
     // A failed fence must fall back with the entire frame, including links
     // that had not yet been submitted.
     if (pendingProgsForFrame.links) startFrameBatch(pendingProgsForFrame, false);
@@ -13869,7 +13904,7 @@ void main() {
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -13880,7 +13915,7 @@ void main() {
   function winLoad(s) {
     ({
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -14137,7 +14172,7 @@ void main() {
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
@@ -14260,7 +14295,7 @@ void main() {
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
