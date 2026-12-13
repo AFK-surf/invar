@@ -87,6 +87,8 @@ static int go_back(int wid);
 @property(nonatomic) NSRange markedSel;  // selection relative to markedText
 @property(nonatomic) BOOL imeHandled;
 @property(nonatomic, strong) id<MBDisplayLink> link;
+// whether `link` is the macOS 13 timer standing in for the display's (MBFallbackDisplayLink), kept as it is set
+@property(nonatomic, readonly) BOOL linkIsFallback;
 @property(nonatomic) double linkAppliedPacedHz;
 @property(nonatomic) NSInteger linkAppliedMaxHz;
 @property(nonatomic) NSInteger cachedScreenMaxHz;
@@ -662,6 +664,10 @@ static const char *script;
 #ifndef MB_HOST_MONO_NS
 #define MB_HOST_MONO_NS() clock_gettime_nsec_np(CLOCK_MONOTONIC)
 #endif
+// (the run's wake timer come for the wake it is armed for, `due`: counted by the tests)
+#ifndef MB_HOST_WAKE_FIRED
+#define MB_HOST_WAKE_FIRED(due) ((void)(due))
+#endif
 
 // macOS 13 fallback display link backed by a strict main-queue dispatch timer: zero wakeups while paused,
 // avoids NSTimer coalescing in background/headless runs, matches screen maximumFramesPerSecond or
@@ -945,6 +951,11 @@ static double wake_for = -1, building_for = -1, link_period = 1000.0 / 60.0;
 static void wake_recount(void);
 static void wake_met(void);
 static void wake_arm(double at);
+static void wake_disarm(void);
+// The time the wake's timer is armed for (wake_arm: the latest armed; -1 none): what the run's wake is armed at already.
+static double wake_armed_for = -1;
+// the frames the links (and a settled run) have drawn
+static int frames_drawn;
 // How many frames a second what moves on by the clock needs, as the last frame said it (mb_host_frames_paced; 0: the
 // display's every frame, as anything that asks for a frame has).
 static double paced_hz;
@@ -1223,8 +1234,23 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   [self requestFrame];
 }
 
+- (void)setLink:(id<MBDisplayLink>)link {
+  _link = link;
+  _linkIsFallback = [(id)link isKindOfClass:MBFallbackDisplayLink.class];
+}
+
 - (void)requestFrame {
   MB_VIEW_IN();  // (a view whose window has closed: no frame of it)
+  // (asked again while its link already runs for it, shown, at the rate it has: a wheel's or a move's events, 240 a
+  // second, each asking. What follows would change nothing: the same frame asked, the link left running, no
+  // watchdog due (0.25 s), so none of what finding the window shown costs. A window hidden since has its linkAskedAt
+  // cleared as it is (tell_state, finish_window_hide); an embedded one's window is hidden with no word, so it is
+  // always asked the long way)
+  if (!settle && !embed_mode && self.wantFrame && self.link && !self.link.paused && self.linkAskedAt > 0 &&
+      paced_hz == 0 && self.linkAppliedPacedHz == 0 && self.cachedScreenMaxHz >= 0 &&
+      self.linkAppliedMaxHz == self.cachedScreenMaxHz && MB_HOST_MEDIA_TIME() - self.linkAskedAt <= 0.25 &&
+      !sleep_holds_links())
+    return;
   self.wantFrame = YES;
   if (settle) {
     paced_hz = 0;
@@ -1377,8 +1403,11 @@ static double record_t0 = -1;
   BOOL outer_in_app_frame = in_app_frame;
   in_app_frame = YES;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
-  // presented in it where a view moved (apple_render.m), committed together as the frame ends
-  [CATransaction begin];
+  // presented in it where a view moved (apple_render.m), committed together as the frame ends. Only where something
+  // goes in it: native views, a drawable presented with the transaction (a held window's first frame, presentNow), or
+  // the run's first frame; else the drawable is presented by itself and the implicit transaction is the frame's.
+  BOOL wrap_tx = (mb_views_count() > 0 || ml.presentsWithTransaction || frames_drawn == 0);
+  if (wrap_tx) [CATransaction begin];
   // (what it waits for said again by the frame, if it still does: this window's own wake, the others' kept, so a
   // window beside the first drawing never takes back a wake the first asked for, an at_moment of its tree's)
   self.wakeFor = -1;
@@ -1386,9 +1415,13 @@ static double record_t0 = -1;
   building_for = settle ? -1 : mb_now_ms();
   mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
   building_for = -1;
-  // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet)
-  if (!settle && wake_for >= 0) wake_arm(wake_for);
-  [CATransaction commit];
+  // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet; none left,
+  // the timer stopped now rather than coming for nothing)
+  if (!settle) {
+    if (wake_for >= 0) wake_arm(wake_for);
+    else if (wake_armed_for >= 0) wake_disarm();
+  }
+  if (wrap_tx) [CATransaction commit];
   in_app_frame = outer_in_app_frame;
   if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
   // (a receipt presented while the frame was built, in a loop run inside it: told once the outermost frame ends)
@@ -1430,8 +1463,6 @@ static double record_t0 = -1;
   self.drawnWithWindowAt = MB_HOST_MEDIA_TIME();
   self.lastTick = -1.0;
 }
-
-static int frames_drawn;
 
 // ---- a settled run's frames (settle, above) ----
 
@@ -1588,9 +1619,9 @@ static void pump(void) {
   // how this frame is made, for what the screen does with it (apple_render.m, present_settle.h): the link's frame, the
   // display's top rate, whether the frame before asked for this one (lastTick kept), paced on purpose, and whether the
   // tick is a timer standing in for the display's link (macOS 13)
-  NSScreen *on = self.window.screen ?: NSScreen.mainScreen;
-  mb_render_frame_motion(self.wid, l.targetTimestamp - l.timestamp, on ? (double)on.maximumFramesPerSecond : 0,
-                         self.lastTick >= 0, paced_hz > 0, [(id)l isKindOfClass:MBFallbackDisplayLink.class]);
+  // (the screen's top rate as apply_link_rate just read it, kept per view till the screen changes)
+  mb_render_frame_motion(self.wid, l.targetTimestamp - l.timestamp, (double)view_screen_max_hz(self),
+                         self.lastTick >= 0, paced_hz > 0, self.linkIsFallback);
   said_windows();
   [self drawFrame];
   self.lastTick = mb_frame_late_next(self.wantFrame, begins);
@@ -1936,9 +1967,10 @@ static NSCursor *cursor_of(int kind) {
   if (wid < 0) return;
   clear_stale_sleep_if_active(self.window);
   NSPoint p = [self pt:e];
-  double dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
-  double dx = e.hasPreciseScrollingDeltas ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
-  int phase = !e.hasPreciseScrollingDeltas ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
+  BOOL precise = e.hasPreciseScrollingDeltas;
+  double dy = precise ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
+  double dx = precise ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
+  int phase = !precise ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -2701,8 +2733,9 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   NSEventType t = e.type;
   // (a person's own press on a page, noted there before anything has it: what a page says after it may be trusted
   // as following a person's gesture, `input_age_ms`)
-  if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown ||
-      t == NSEventTypeKeyDown)
+  if ((t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown || t == NSEventTypeOtherMouseDown ||
+       t == NSEventTypeKeyDown) &&
+      mb_views_count() > 0)
     mb_views_note_input(win_of(self), e);
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
       t == NSEventTypeCursorUpdate || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
@@ -4057,6 +4090,7 @@ static void win_closed(int wid) {
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
   wake_recount();
   if (wake_for >= 0) wake_arm(wake_for);
+  else if (wake_armed_for >= 0) wake_disarm();
   mb_views_forget(wid);
   mb_render_forget(wid);
   if (!embed_mode && !in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);
@@ -6285,6 +6319,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     if (!wheel_monitor)
       wheel_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
                                                             handler:^NSEvent *(NSEvent *e) {
+                                                              // (no page in any window: the wheel the canvas's own)
+                                                              if (!mb_views_count()) return e;
                                                               int wid = win_of(e.window);
                                                               MBView *v = wid >= 0 ? win_slots[@(wid)].view : nil;
                                                               if (!v) return e;
@@ -6305,6 +6341,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     if (!magnify_monitor)
       magnify_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify
                                                               handler:^NSEvent *(NSEvent *e) {
+                                                                if (!mb_views_count()) return e;
                                                                 int wid = win_of(e.window);
                                                                 MBView *v = wid >= 0 ? win_slots[@(wid)].view : nil;
                                                                 if (!v) return e;
@@ -6614,20 +6651,27 @@ static void wake_recount(void) {
   wake_for = at;
 }
 
-// The time a dispatch is armed for (wake_arm: the latest armed; -1 none): what the run's wake is armed at already.
-static double wake_armed_for = -1;
+// The run's one wake timer (wake_arm), made as the first wake is armed and kept: each wake armed moves it, one let go
+// of stops it (DISPATCH_TIME_FOREVER, never suspended), so a wake asked again a frame later replaces the one before
+// rather than leaving a dispatch of its own behind to come for nothing.
+static dispatch_source_t wake_timer = NULL;
+
+static void wake_disarm(void) {
+  wake_armed_for = -1;
+  if (wake_timer) dispatch_source_set_timer(wake_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+}
 
 // The run's wake met (or let go of, the display asleep): every window's let go of with it, each window's frame, which
 // it asks for, saying its own again.
 static void wake_met(void) {
   wake_for = -1;
-  wake_armed_for = -1;
+  wake_disarm();
   if (the_view) the_view.wakeFor = -1;
   for (NSNumber *k in win_slots) win_slots[k].view.wakeFor = -1;
 }
 
 static void wake_after_due(double at) {
-  if (wake_armed_for == at) wake_armed_for = -1;
+  if (wake_armed_for == at) wake_disarm();
   // (a wake asked later since, or met already: not this one's)
   if (wake_for != at) return;
   if (sleep_holds_links()) {
@@ -6673,16 +6717,32 @@ void mb_host_wake_after(double ms) {
   wake_arm(at);
 }
 
-// The run's wake at `at` armed: the link woken a little before it (two display frames), unless a dispatch is armed
+// The run's wake at `at` armed: the link woken a little before it (two display frames), unless the timer is armed
 // for that time already. A wake of one window's that was not the earliest is armed as it becomes the run's
 // (wake_recount, as the window whose wake was earlier draws without it: drawFrameHere), never lost for want of one.
 static void wake_arm(double at) {
   if (at < 0 || at == wake_armed_for) return;
+  if (!wake_timer) {
+    wake_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(wake_timer, ^{
+      double due = wake_armed_for;
+      if (due < 0) return;
+      // (a fire of a time since moved later, already on its way as it was: armed again for the wake's own)
+      double left = due - mb_now_ms() - 2.0 * link_period;
+      if (left > 1.0) {
+        dispatch_source_set_timer(wake_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * 1e6)),
+                                  DISPATCH_TIME_FOREVER, 0);
+        return;
+      }
+      MB_HOST_WAKE_FIRED(due);
+      wake_after_due(due);
+    });
+    dispatch_resume(wake_timer);
+  }
   wake_armed_for = at;
   double lead = at - mb_now_ms() - 2.0 * link_period;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0) * 1e6)), dispatch_get_main_queue(), ^{
-    wake_after_due(at);
-  });
+  dispatch_source_set_timer(wake_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0.0) * 1e6)),
+                            DISPATCH_TIME_FOREVER, 0);
 }
 
 // Whether this run stands for someone looking at it, wherever its window is (a CI runner's is never shown): a scripted,

@@ -4452,6 +4452,7 @@ static MBNative *page_at(double x, double y) {
 // Who takes a finger (or the mouse) at a point over a page: its mode ("all", "through", "pinch", "vertical") and its
 // slop, or NULL where no page is.
 const char *mb_views_touch_at(double x, double y, double *slop) {
+  if (!views || !views.count) return NULL;
   MBNative *v = page_at(x, y);
   if (!v) return NULL;
   if (slop) *slop = v.slop;
@@ -4459,6 +4460,7 @@ const char *mb_views_touch_at(double x, double y, double *slop) {
 }
 
 int mb_views_pass_through(double x, double y) {
+  if (!views || !views.count) return 0;
   for (MBNative *v in views.allValues) {
     if (!is_page(v) || !v.shown || !v.placed || v.box.superview != views_root) continue;
     // (a page that takes no finger: the canvas's)
@@ -4472,6 +4474,7 @@ int mb_views_pass_through(double x, double y) {
 
 #if TARGET_OS_OSX
 int mb_views_point_in_page(double x, double y) {
+  if (!views || !views.count) return 0;
   for (MBNative *v in views.allValues) {
     if (!is_page(v) || !v.shown || !v.placed || v.box.superview != views_root) continue;
     double x0 = fmax(v.cx0, v.x), y0 = fmax(v.cy0, v.y);
@@ -4482,6 +4485,7 @@ int mb_views_point_in_page(double x, double y) {
 }
 
 int mb_views_page_tracking(id ta) {
+  if (!views || !views.count) return 0;
   if (!ta) return 0;
   for (MBNative *v in views.allValues) {
     if (!is_page(v) || v.closed || !v.web || v.box.superview != views_root) continue;
@@ -4491,6 +4495,7 @@ int mb_views_page_tracking(id ta) {
 }
 
 int mb_views_owns_view(id view) {
+  if (!views || !views.count) return 0;
   if (![view isKindOfClass:NSView.class]) return 0;
   NSView *nv = (NSView *)view;
   for (MBNative *v in views.allValues) {
@@ -4506,6 +4511,7 @@ int mb_views_owns_view(id view) {
 // in a page, noted on that page (lastInputMs) and told with what it says next (`input_age_ms`). Nothing a page's
 // script does comes here: AppKit's events alone.
 void mb_views_note_input(int wid, id event) {
+  if (!views || !views.count) return;
   NSEvent *e = [event isKindOfClass:NSEvent.class] ? (NSEvent *)event : nil;
   if (wid < 0 || wid >= MB_WINS || !e) return;
   PView *root = views_roots[wid];
@@ -4536,6 +4542,7 @@ void mb_views_note_input(int wid, id event) {
 }
 
 void mb_views_sync_hover(double x, double y, id event) {
+  if (!views || !views.count) return;
   MBNative *active = page_at(x, y);
   if (active && [active.touchMode isEqualToString:@"through"]) active = nil;
   NSEvent *ev = [event isKindOfClass:NSEvent.class] ? (NSEvent *)event : nil;
@@ -4552,6 +4559,7 @@ void mb_views_sync_hover(double x, double y, id event) {
 }
 
 void mb_views_clear_hover(id event) {
+  if (!views || !views.count) return;
   NSEvent *ev = [event isKindOfClass:NSEvent.class] ? (NSEvent *)event : nil;
   for (MBNative *v in views.allValues) {
     if (!is_page(v) || v.closed || v.box.superview != views_root) continue;
@@ -4620,7 +4628,7 @@ void mb_views_set_app_hidden(int hidden) {
 }
 #endif
 
-int mb_views_count(void) { return (int)views.count; }
+int mb_views_count(void) { return views ? (int)views.count : 0; }
 
 // (the window's in place: its frame the one presented now)
 int mb_views_take_moved(void) {
@@ -4805,12 +4813,14 @@ int mb_views_snapping(void) {
 
 // A snapshot is about to be taken: every page loaded and placed has its picture taken anew (apple.h).
 void mb_views_snap_all(void) {
+  if (!views || !views.count) return;
   for (MBNative *v in views.allValues)
     if (v.webVideo && !v.closed) [v.webVideo refreshSnap];
     else if (is_page(v) && !v.closed && v.loaded && v.shown) [v refreshSnap];
 }
 
 void mb_views_draw_under(CGContextRef ctx, double scale) {
+  if (!views || !views.count) return;
   size_t H = CGBitmapContextGetHeight(ctx);
   // as they are stacked: the one over the others drawn last
   NSArray<MBNative *> *order = [views.allValues sortedArrayUsingComparator:^NSComparisonResult(MBNative *a, MBNative *b) {

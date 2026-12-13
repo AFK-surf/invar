@@ -40,7 +40,14 @@ static void ad_rb_test_release(MBRenderWin *w) {
 id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
-int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
+// (what the frames tell the views of their frosts: counted, the last count of frosts told)
+static int test_views_frost_calls, test_views_frost_last_n = -1;
+int mb_views_frost(int n, const double *frosts) {
+  (void)frosts;
+  test_views_frost_calls++;
+  test_views_frost_last_n = n;
+  return 0;
+}
 int mb_views_count(void) { return 0; }
 void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
 void mb_text_set_scale(double scale) { (void)scale; }
@@ -2442,6 +2449,122 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   if (failed == f0) printf("apple_render_batch_test: frame_texs_and_scan_fast_paths ok\n");
 }
 
+// Wave 8: next_room grows geometrically (a frame a few instances longer than the last, frame after frame: one realloc,
+// not one each), still asking one realloc only and leaving next_inst as it was where that fails.
+static void test_next_room_geometric(void) {
+  int f0 = failed;
+  const size_t isz = MB_INST * sizeof(float);
+  float *saved = next_inst;
+  size_t saved_cap = next_cap;
+  next_inst = NULL;
+  next_cap = 0;
+  // 100 → 250 instances, one more each frame: one realloc (256 instances at least)
+  long r0 = test_next_room_reallocs;
+  for (int32_t c = 100; c <= 250; c++) CHECK(next_room(c) != NULL);
+  CHECK(test_next_room_reallocs - r0 <= 1);
+  CHECK(test_next_room_reallocs - r0 == 1);
+  CHECK(next_cap == 256 * isz);
+  // past it: twice what it held, and the counts up to that none more
+  size_t cap1 = next_cap;
+  long r1 = test_next_room_reallocs;
+  CHECK(next_room((int32_t)(cap1 / isz) + 1) != NULL);
+  CHECK(test_next_room_reallocs == r1 + 1 && next_cap == cap1 * 2);
+  for (int32_t c = (int32_t)(cap1 / isz) + 1; c <= (int32_t)(next_cap / isz); c++) CHECK(next_room(c) != NULL);
+  CHECK(test_next_room_reallocs == r1 + 1);
+  // a jump past twice as much: a quarter more than asked
+  int32_t big = (int32_t)(next_cap / isz) * 3;
+  size_t need = (size_t)big * isz;
+  CHECK(next_room(big) != NULL);
+  CHECK(test_next_room_reallocs == r1 + 2 && next_cap == need + need / 4);
+  // memory out: one realloc asked, NULL, next_inst and next_cap as they were
+  float *was = next_inst;
+  size_t was_cap = next_cap;
+  test_fail_next_room = 1;
+  long r2 = test_next_room_reallocs;
+  CHECK(next_room((int32_t)(was_cap / isz) + 1) == NULL);
+  CHECK(test_next_room_reallocs == r2 + 1);
+  CHECK(next_inst == was && next_cap == was_cap);
+  test_fail_next_room = 0;
+  // (what fits still given, nothing asked)
+  CHECK(next_room((int32_t)(was_cap / isz)) == was && test_next_room_reallocs == r2 + 1);
+  free(next_inst);
+  next_inst = saved;
+  next_cap = saved_cap;
+  if (failed == f0) printf("apple_render_batch_test: next_room_geometric ok\n");
+}
+
+// Wave 8: the frame's one scan finds holes (kind 9) with the other flags, never stopping early on the five before a
+// hole further on; the views' frosts worked out (glass_through) only for a frame with a hole, let go of once by the
+// first frame without one, nothing asked of the views by frames without one after.
+static void test_scan_holes_and_frost(CAMetalLayer *layer) {
+  int f0 = failed;
+  Scene s = {.W = 400, .H = 300};
+  int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1, has_veil = -1, has_hole = -1;
+  // 1. all five flags met by the instances before a hole, the hole last
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 10, 10, 80, 80, 3, 1, 1, 1, 7);
+  add(&s, 100, 10, 80, 80, 3, 1, 1, 1, MB_STREAM_TEX + 3);
+  liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
+  float *v = add(&s, 20, 200, 80, 20, 7, 1, 1, 1, 0);
+  v[6] = 1.0f;
+  v[23] = -1.0f;
+  add(&s, 290, 10, 80, 80, 9, 0, 0, 0, MB_VIEW_TEX + 3);
+  mb_scan_frame_insts_full(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole);
+  CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1 && has_veil == 1 && has_hole == 1);
+  // (the seven-argument scan the same five, stopping where it may)
+  glass = has_ad = streams = has_ext_tex = has_veil = -1;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1 && has_veil == 1);
+  // 2. the same without its hole: none
+  has_hole = -1;
+  mb_scan_frame_insts_full(s.d, s.n - 1, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole);
+  CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1 && has_veil == 1 && has_hole == 0);
+  // 3. a hole alone: a hole, no texture of its own, nothing else
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 10, 10, 100, 80, 9, 0, 0, 0, 99);
+  mb_scan_frame_insts_full(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole);
+  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0 && has_veil == 0 && has_hole == 1);
+  // (no out_has_hole: the others as they are)
+  mb_scan_frame_insts_full(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, NULL);
+  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0 && has_veil == 0);
+
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  present_drain();
+  // 4. frosted glass over a hole: the views told its frost, the window's frosts noted
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  add(&s, 40, 60, 200, 120, 9, 0, 0, 0, MB_VIEW_TEX + 3);
+  frosted(&s, 60, 80, 120, 40, 8, -1);
+  rw->had_frost = 0;
+  int c0 = test_views_frost_calls;
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_calls == c0 + 1 && test_views_frost_last_n == 1 && rw->had_frost == 1);
+  // (no glass over it: the views told none, none noted)
+  s.n = 2;
+  CHECK(glass_through(s.d, s.n) == 1);
+  CHECK(test_views_frost_calls == c0 + 2 && test_views_frost_last_n == 0 && rw->had_frost == 0);
+  through_n = 0;
+  // 5. frames with no hole: the frosts the last frame told let go of once, nothing asked after
+  rw->had_frost = 1;
+  int c1 = test_views_frost_calls;
+  plain_frame(&s, 20);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(test_views_frost_calls == c1 + 1 && test_views_frost_last_n == 0 && rw->had_frost == 0);
+  CHECK(through_n == 0);
+  for (int i = 0; i < 3; i++) {
+    plain_frame(&s, 40 + i * 20);
+    mb_host_render_dirty(0, 190, 400, 40);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+  }
+  CHECK(test_views_frost_calls == c1 + 1 && rw->had_frost == 0 && through_n == 0);
+  present_drain();
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: scan_holes_and_frost ok\n");
+}
+
 @interface MockNilDrawableLayer : CAMetalLayer
 @end
 @implementation MockNilDrawableLayer
@@ -2635,6 +2758,8 @@ int main(void) {
     test_partial_encode_rects_cull_and_parity();
     test_copy_rect_render_discard_load_action();
     test_frame_texs_and_scan_fast_paths();
+    test_next_room_geometric();
+    test_scan_holes_and_frost(layer);
     test_single_cb_partial_and_rp_reuse(layer);
   }
   if (failed) {
