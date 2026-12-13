@@ -580,6 +580,9 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   t.on_modals(fn() {
     in_window(tree_wid, fn() { view_modals_told() })
   })
+  t.on_look_set(Some(fn() {
+    in_window(tree_wid, fn() { h_frame_owed() })
+  }))
   // (what of an old view takes a press there, who it is: a hold going through to it handed so, its from then; where
   // none, what of the tree is drawn small over it reached from round it, Tree::reached)
   t.hosts_at(fn(island, x, y) { old_taker_at(t, island, x, y) })
@@ -735,6 +738,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   }
   match old_tree {
     Some(t) => {
+      t.on_look_set(None)
       dispose_primary_tree(t)
       // the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
       // node is, View::owns: this whatever of them were not), and what was counted of walks (zz_invar_words_scopes.pion)
@@ -4420,6 +4424,31 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       None => ()
     }
   }
+  if self.ninst > i0 && tree.node_looks_n > 0 && tree.has_node_look(cat) {
+    ride_spoil()
+    match list_riding.v {
+      Some(l) => l.cycle_marks = true
+      None => ()
+    }
+    let alpha_only = tree.node_look_alpha_only(cat)
+    for q in i0..<self.ninst {
+      node_looks.push(NodeLookHead::{
+        at: q,
+        base_a: self.inst[q * inst_size + 11],
+        id: cid,
+        s: s,
+        alpha_only: alpha_only,
+        anchor_valid: false,
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+        anchor_px: 0.0,
+        anchor_py: 0.0,
+        applied_a: 1.0,
+        applied_x: 0.0,
+        applied_y: 0.0,
+      })
+    }
+  }
   ride_note_cycling(tree, cid)
   if block_hit {
     view_paint_work.copied = view_paint_work.copied + 1
@@ -4901,6 +4930,23 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
     if h.at > k {
       h.at = h.at - 1
     }
+  }
+  if !node_looks.is_empty() {
+    let mut nl_w = 0
+    for i in 0..<node_looks.length() {
+      let h = node_looks[i]
+      if h.at == k {
+        continue
+      }
+      if h.at > k {
+        h.at = h.at - 1
+      }
+      if nl_w != i {
+        node_looks[nl_w] = h
+      }
+      nl_w += 1
+    }
+    node_looks.truncate(nl_w)
   }
   // (what is drawn anew each time after it, of what is being drawn to be kept, one back with it)
   for r in ridings {

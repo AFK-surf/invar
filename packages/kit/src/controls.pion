@@ -104,6 +104,7 @@ pub fn switch(
   let knob_way = motion::NodeWay::new(if signals::untracked(checked) { 1.0 } else { 0.0 })
   let pad = (lk.track_h - lk.knob_size) * 0.5
   let travel = lk.track_w - lk.knob_size - pad * 2.0
+  let inf = Double::from_bits(0x7ff0000000000000L)
   headless::toggle(
     parent,
     headless::ToggleKind::Switch,
@@ -111,9 +112,6 @@ pub fn switch(
     checked,
     on_change,
     fn(v : view::View, _t : headless::Toggle) -> Unit {
-      v.reacts(checked, fn(on : Bool) -> Unit {
-        knob_way.go(v, if on { 1.0 } else { 0.0 }, motion::knob_spring)
-      }, at_start=false)
       let tr = lk.track_h * 0.5
       v
       .width(view::Live::Is(Some(lk.track_w)))
@@ -123,17 +121,29 @@ pub fn switch(
         if checked() { lk.on_bg } else { lk.off_bg }
       }))
       .alpha(view::Live::By(fn() -> Double { if disabled() { 0.45 } else { 1.0 } }))
+      let knob_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
       let _ = v.box(fn(knob : view::View) -> Unit {
+        knob_ref.v = Some(knob)
         let r = lk.knob_size * 0.5
         let _ = knob
         .width(view::Live::Is(Some(lk.knob_size)))
         .height(view::Live::Is(Some(lk.knob_size)))
         .corners(view::Live::Is(Some((r, r, r, r))))
         .ground(view::Live::Is(lk.knob_bg))
-        .offset(view::Live::By(fn() -> (Double, Double) {
-          (pad + travel * clamp_d(knob_way.shown(knob), 0.0, 1.0), pad)
-        }))
+        .offset(view::Live::Is((pad, pad)))
+        .visual_look(alpha_only=false, fn(t : Double) -> (Double, Double, Double, Double) {
+          let p = clamp_d(knob_way.value_at(t), 0.0, 1.0)
+          let next = if knob_way.goes_at(t) { -1.0 } else { inf }
+          (1.0, travel * p, 0.0, next)
+        })
       })
+      v.reacts(checked, fn(on : Bool) -> Unit {
+        knob_way.go(v, if on { 1.0 } else { 0.0 }, motion::knob_spring)
+        match knob_ref.v {
+          Some(k) => k.look_woke()
+          None => ()
+        }
+      }, at_start=false)
     },
     disabled=disabled,
   )

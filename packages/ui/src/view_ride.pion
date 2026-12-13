@@ -147,6 +147,25 @@ struct ListHead {
 }
 
 ///|
+/// Per-instance record for a node carrying a visual-only `view::NodeLook`, updated in place
+/// during `looks_apply` without copying the full scene or re-running `view_paint`.
+struct NodeLookHead {
+  mut at : Int
+  base_a : Float
+  id : view::NodeId
+  s : Double
+  alpha_only : Bool
+  mut anchor_valid : Bool
+  mut anchor_x : Double
+  mut anchor_y : Double
+  mut anchor_px : Double
+  mut anchor_py : Double
+  mut applied_a : Double
+  mut applied_x : Double
+  mut applied_y : Double
+}
+
+///|
 /// Quantizes a large list scroll offset onto a 1024pt integer grid so the
 /// cached group's Float32 coordinates stay near the origin while short lists
 /// (<512pt) keep a zero anchor with no behavior change.
@@ -545,6 +564,18 @@ fn Ctx::spans_cut(self : Ctx) -> Unit {
   }
   while list_heads.length() > 0 && list_heads[list_heads.length() - 1].at >= self.ninst {
     list_heads.pop()
+  }
+  if !node_looks.is_empty() {
+    let mut nl_w = 0
+    for i in 0..<node_looks.length() {
+      if node_looks[i].at < self.ninst {
+        if nl_w != i {
+          node_looks[nl_w] = node_looks[i]
+        }
+        nl_w += 1
+      }
+    }
+    node_looks.truncate(nl_w)
   }
 }
 

@@ -358,6 +358,12 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
       list_heads[j].at = inv_perm[idx - lo]
     }
   }
+  for j in 0..<node_looks.length() {
+    let idx = node_looks[j].at
+    if idx >= lo && idx < hi {
+      node_looks[j].at = inv_perm[idx - lo]
+    }
+  }
   // 5. Assign one fresh negative capture id & effective merge radius to each merged glass run.
   for run in merged_runs {
     let (from, to, m_eff) = run

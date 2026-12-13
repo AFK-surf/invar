@@ -1,0 +1,127 @@
+// Tests for kit::switch knob spring transition via NodeLook (zero view_paint).
+
+import "signals"
+import "ui"
+import "view"
+
+test "kit_switch_spring_uses_looks_alone_zero_view_paint" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = switch(root, "WiFi", fn() -> Bool { on.get() }, fn(v : Bool) -> Unit { on.set(v) })
+  }, transitions_only=false)
+  // check_looks(true) verifies field-by-field instance parity with full redraw on every looks_alone frame!
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Toggle switch on: tap frame repaints track color, subsequent spring frames must be looks_alone.
+  t.tap_by_name("WiFi")
+  debug_assert(on.get(), "pressing switch must turn it on")
+
+  let mut spring_looks = 0
+  let mut spring_repaints = 0
+  let mut frames = 0
+  let mut first_why = ""
+  while t.wanted_after() < 1.0e299 && frames < 60 {
+    let before = t.looks_alone()
+    ui::view_paint_work_reset()
+    let drew = t.frame_as_host()
+    if !drew {
+      break
+    }
+    let w = ui::view_paint_work_now()
+    if t.looks_alone() > before {
+      spring_looks = spring_looks + 1
+    } else if first_why == "" {
+      first_why = "frame=\{frames} made=\{w.made} copied=\{w.copied} wanted=\{t.wanted_after()}"
+    }
+    if w.made > 0 || w.copied > 0 {
+      spring_repaints = spring_repaints + 1
+    }
+    frames = frames + 1
+  }
+  debug_assert(spring_looks >= 5, "switch spring transition must run >= 5 looks_alone frames, got \{spring_looks} (frames=\{frames} repaints=\{spring_repaints} wanted=\{t.wanted_after()} first_why=\{first_why})")
+  debug_assert(spring_repaints == 0, "switch spring transition must do 0 view_paint, got \{spring_repaints} (first_why=\{first_why})")
+  debug_assert(t.wanted_after() >= 1.0e299, "switch must sleep completely after spring ends (wanted_after=\{t.wanted_after()})")
+  ui::set_reduced_motion(None)
+  t.dispose()
+}
+
+test "kit_switch_reduced_motion_jumps_with_zero_extra_frames" {
+  ui::set_reduced_motion(Some(true))
+  let on = signals::signal(false)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = switch(root, "WiFi", fn() -> Bool { on.get() }, fn(v : Bool) -> Unit { on.set(v) })
+  }, transitions_only=false)
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  t.tap_by_name("WiFi")
+  debug_assert(on.get(), "pressing switch must turn it on under reduced motion")
+  debug_assert(t.wanted_after() >= 1.0e299, "reduced motion switch must sleep immediately without extra frames (wanted_after=\{t.wanted_after()})")
+  let drew_next = t.frame_as_host()
+  debug_assert(!drew_next, "reduced motion switch must not request any extra frame")
+  ui::set_reduced_motion(None)
+  t.dispose()
+}
+
+test "kit_switch_in_scroll_list_preserves_scroll_offset_and_clip" {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let s = view::Scroll::list()
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.width(320.0).height(240.0)
+    root.box(fn(col : view::View) -> Unit {
+      col.width(320.0).height(240.0).scrolls(s, fn(inner : view::View) -> Unit {
+        for i in 0..<20 {
+          inner.box(fn(row : view::View) -> Unit {
+            row.width(300.0).height(48.0).ground(if i % 2 == 0 { 0x223344FFL } else { 0x334455FFL }) |> ignore
+            if i == 3 {
+              let _ = switch(row, "Bluetooth", fn() -> Bool { on.get() }, fn(v : Bool) -> Unit { on.set(v) })
+            }
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=240.0, transitions_only=false)
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Scroll down first so the switch sits at a non-zero scroll offset inside the list.
+  t.wheel(160.0, 120.0, 60.0)
+  let _ = t.frame_as_host()
+  let _ = t.frame_as_host()
+
+  // Toggle the scrolled switch on.
+  t.tap_by_name("Bluetooth")
+  debug_assert(on.get(), "pressing scrolled switch must turn it on")
+
+  // During the spring animation, continue scrolling with the wheel while stepping host frames.
+  // Tester::check_looks(true) compares every looks_alone frame field-by-field against full repaint
+  // (verifying scroll offset, viewport clip, and knob displacement simultaneously).
+  let mut looks_hits = 0
+  let mut repaints = 0
+  for step in 0..<6 {
+    let before = t.looks_alone()
+    ui::view_paint_work_reset()
+    if step == 1 || step == 3 {
+      t.wheel(160.0, 120.0, 24.0)
+    } else {
+      let _ = t.frame_as_host()
+    }
+    let w = ui::view_paint_work_now()
+    if t.looks_alone() > before {
+      looks_hits = looks_hits + 1
+    }
+    if w.made > 0 || w.copied > 0 {
+      repaints = repaints + 1
+    }
+  }
+  debug_assert(looks_hits >= 5, "scrolled switch spring + concurrent scroll must use looks_alone (got \{looks_hits}/6)")
+  debug_assert(repaints == 0, "scrolled switch spring + concurrent scroll must do 0 view_paint (got \{repaints})")
+  ui::set_reduced_motion(None)
+  t.dispose()
+}
