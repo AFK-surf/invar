@@ -599,6 +599,7 @@ static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goe
 static void update_commit_health_once(void);
 static void update_mark_powering_off(void);
 static void update_on_quit(void);
+static int update_startup_check(void);
 static int window_hidden = 0;
 // Hide to tray (@hostapi.set_hide_to_tray): the first window minimized goes to the icon in the notification area,
 // off the taskbar (win_life.h win_minimize_to_tray); only while that icon is there (win_can_hide_to_tray).
@@ -2982,6 +2983,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
   // default, or here when MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
   life_ensure_started();
+  if (update_startup_check()) return;
   roles_begin();
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
