@@ -6469,6 +6469,97 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   return 1;
 }
 
+static int bits_eq(float u, float v) { return memcmp(&u, &v, sizeof u) == 0; }
+
+// Whether u (an instance under a capture, its first) paints the whole of the box (points) one colour whatever was drawn
+// before it: a plain rect (is_simple_rect: no image, border, notch, turn, fade or rounded corner or clip corner within
+// its reach) of whole alpha whose rect and clip (and outer clip) hold all of it, as under_floor_of takes a floor.
+static int under_fills_box(const float *u, const float box[4]) {
+  float e = 0.002f / (float)cur_scale;
+  float x0 = box[0] + e, y0 = box[1] + e, x1 = box[2] - e, y1 = box[3] - e;
+  if (!(u[11] >= 1.0f) || !is_simple_rect(u, 0)) return 0;
+  if (u[0] > x0 || u[1] > y0 || u[0] + u[2] < x1 || u[1] + u[3] < y1) return 0;
+  if (u[16] > x0 || u[17] > y0 || u[18] < x1 || u[19] < y1) return 0;
+  if ((u[44] > 0.0f || u[45] > 0.0f || u[46] > 0.0f || u[47] > 0.0f) &&
+      (u[40] > x0 || u[41] > y0 || u[42] < x1 || u[43] < y1)) return 0;
+  return 1;
+}
+
+// Top-down equivalence of two Grabs: grab_map_uvc, m->contained and m->vis_y depend only on (top - pb0), so a surface
+// height change (fb_h) that leaves top - pb0 and w x h unchanged reuses the cached blur without recapture.
+static int grab_same_topdown(const Grab *a, const Grab *b) {
+  return a->px0 == b->px0 && a->w == b->w && a->h == b->h && (a->top - a->pb0) == (b->top - b->pb0) &&
+         a->k == b->k && a->contained == b->contained && a->progressive == b->progressive &&
+         a->dual_scale == b->dual_scale && a->n == b->n && a->through == b->through &&
+         a->vis_x == b->vis_x && a->vis_y == b->vis_y && a->vis_w == b->vis_w && a->vis_h == b->vis_h &&
+         bits_eq(a->sg, b->sg) && bits_eq(a->sp, b->sp) && bits_eq(a->dual_w, b->dual_w) &&
+         bits_eq(a->dual_wsp, b->dual_wsp) && memcmp(a->fade, b->fade, sizeof a->fade) == 0 &&
+         memcmp(a->fadex, b->fadex, sizeof a->fadex) == 0 && memcmp(a->gb, b->gb, sizeof a->gb) == 0 &&
+         memcmp(a->shape, b->shape, sizeof a->shape) == 0 && memcmp(a->rad, b->rad, sizeof a->rad) == 0 &&
+         memcmp(&a->edge, &b->edge, sizeof a->edge) == 0 && a->src_on == b->src_on && a->src_px0 == b->src_px0 &&
+         a->src_pb0 == b->src_pb0 && a->src_w == b->src_w && a->src_h == b->src_h &&
+         a->src_vis_x == b->src_vis_x && a->src_vis_y == b->src_vis_y && a->src_vis_w == b->src_vis_w &&
+         a->src_vis_h == b->src_vis_h && bits_eq(a->src_dx, b->src_dx) && bits_eq(a->src_db, b->src_db);
+}
+
+// key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h}.
+// Only key[1] (fb_h) may differ, and only when stretch_h == 0 (key[8] == 0.0, unstretched vertically).
+static int glass_key_same(const double a[9], const double b[9]) {
+  if (memcmp(a, b, sizeof(double)) != 0) return 0;
+  if (memcmp(a + 2, b + 2, 7 * sizeof(double)) != 0) return 0;
+  if (a[8] != 0.0 && memcmp(a + 1, b + 1, sizeof(double)) != 0) return 0;
+  return 1;
+}
+
+// Whether two clip rects (inner 16..19 or active outer 40..43) produce identical pixels inside `dep` (with matching
+// corner radii `r[0..3]`): every edge is bit-identical, or (when not strict) both edges lie past `dep` beyond corner
+// reach plus 1 px AA margin so neither clips anything in `dep`.
+static int under_clip_eq(const float *u, const float *sv, const float *r, const float dep[4], int strict) {
+  float max_r = 0.0f;
+  for (int i = 0; i < 4; i++) {
+    if (r[i] < 0.0f) strict = 1;
+    if (r[i] > max_r) max_r = r[i];
+  }
+  if (strict) return memcmp(u, sv, 4 * sizeof(float)) == 0;
+  float pad = (max_r > 0.0f ? 1.75f * max_r + 1.0f : 0.0f) + 1.0f / (float)cur_scale;
+  for (int q = 0; q < 4; q++) {
+    if (bits_eq(u[q], sv[q])) continue;
+    if (q < 2) {
+      if (!(u[q] <= dep[q] - pad && sv[q] <= dep[q] - pad)) return 0;
+    } else {
+      if (!(u[q] >= dep[q] + pad && sv[q] >= dep[q] + pad)) return 0;
+    }
+  }
+  return 1;
+}
+
+// Fast-path bit-identical check with semantic fallback for stationary glass under viewport/IME height changes:
+// (1) matched == 0 opaque solid-color floor rect covering `dep` with identical RGBA, or
+// (2) ordinary instance identical outside clip edges (16..19, active outer 40..43) that lie strictly past `dep`.
+static int under_inst_same(const float *u, const float *sv, const float dep[4], int is_floor_slot) {
+  if (memcmp(u, sv, MB_INST * sizeof(float)) == 0) return 1;
+  if (is_floor_slot && under_fills_box(u, dep) && under_fills_box(sv, dep) &&
+      memcmp(u + 8, sv + 8, 4 * sizeof(float)) == 0) {
+    return 1;
+  }
+  if (!bits_eq(u[5], sv[5])) return 0;
+  int kind = (int)(u[5] + 0.5f);
+  if (kind == 14 || kind == 15 || kind == 17) return 0;
+  if (memcmp(u, sv, 16 * sizeof(float)) != 0) return 0;
+  if (memcmp(u + 20, sv + 20, 20 * sizeof(float)) != 0) return 0;
+  if (memcmp(u + 44, sv + 44, 16 * sizeof(float)) != 0) return 0;
+  int local_clip = u[32] != 0.0f && u[35] <= 0.5f;
+  if (memcmp(u + 16, sv + 16, 4 * sizeof(float)) != 0 &&
+      !under_clip_eq(u + 16, sv + 16, u + 24, dep, local_clip)) {
+    return 0;
+  }
+  if (memcmp(u + 40, sv + 40, 4 * sizeof(float)) != 0) {
+    int outer_on = u[44] != 0.0f || u[45] != 0.0f || u[46] != 0.0f || u[47] != 0.0f;
+    if (!outer_on || !under_clip_eq(u + 40, sv + 40, u + 44, dep, local_clip)) return 0;
+  }
+  return 1;
+}
+
 // Zero-copy fast-reject match of what is under [0, start) against existing valid slots with matching grab and key
 // (and slot->gen > min_gen). Exits on the first differing reaching instance on scroll misses without copying into under_now.
 static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m,
@@ -6479,7 +6570,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (s->valid && s->bt && s->whole == 0 && (min_gen == 0 || s->gen > min_gen) &&
-        memcmp(&s->grab, m, sizeof *m) == 0 && memcmp(s->key, key, sizeof s->key) == 0) {
+        grab_same_topdown(&s->grab, m) && glass_key_same(s->key, key)) {
       cands[cand_n++] = s;
     }
   }
@@ -6510,7 +6601,7 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
             if (!(alive & (1u << c))) continue;
             glass_slot *s = cands[c];
             if (matched >= s->picked ||
-                memcmp(s->under + (size_t)matched * MB_INST, bj, MB_INST * sizeof(float)) != 0) {
+                !under_inst_same(bj, s->under + (size_t)matched * MB_INST, dep, 0)) {
               alive &= ~(1u << c);
             }
           }
@@ -6542,11 +6633,12 @@ static glass_slot *slot_match_under(const float *f, int32_t start, int32_t count
       if (!mb_layer_gl_tex(itid - MB_LAYER_TEX)) return NULL;
     } else if (itid > MB_STREAM_TEX) return NULL;
     const float *bi = f + (size_t)i * MB_INST;
+    int is_floor_slot = (matched == 0 && !in_blur);
     for (int c = 0; c < cand_n; c++) {
       if (!(alive & (1u << c))) continue;
       glass_slot *s = cands[c];
       if (matched >= s->picked ||
-          memcmp(s->under + (size_t)matched * MB_INST, bi, MB_INST * sizeof(float)) != 0) {
+          !under_inst_same(bi, s->under + (size_t)matched * MB_INST, dep, is_floor_slot)) {
         alive &= ~(1u << c);
       }
     }
@@ -6586,8 +6678,6 @@ static int glass_shift_mode = MB_GLASS_SHIFT_DEFAULT;
 #define MB_SHIFT_TOL 0.002f
 
 static int shift_near(float u, float v) { return fabsf(u - v) <= MB_SHIFT_TOL; }
-
-static int bits_eq(float u, float v) { return memcmp(&u, &v, sizeof u) == 0; }
 
 // One edge of a clip (or an outer clip) where both have moved by d: moved with it, or both past the region `dep` (shrunk
 // by `slack` points: the pixel the capture's edge only partly takes) by more than its corners' radii, cutting nothing
@@ -6713,20 +6803,6 @@ static int inst_shift_eq(const float *u, const float *s, float dx, float dy, con
   return 1;
 }
 
-// Whether u (an instance under a capture, its first) paints the whole of the box (points) one colour whatever was drawn
-// before it: a plain rect (is_simple_rect: no image, border, notch, turn, fade or rounded corner or clip corner within
-// its reach) of whole alpha whose rect and clip (and outer clip) hold all of it, as under_floor_of takes a floor.
-static int under_fills_box(const float *u, const float box[4]) {
-  float e = 0.002f / (float)cur_scale;
-  float x0 = box[0] + e, y0 = box[1] + e, x1 = box[2] - e, y1 = box[3] - e;
-  if (!(u[11] >= 1.0f) || !is_simple_rect(u, 0)) return 0;
-  if (u[0] > x0 || u[1] > y0 || u[0] + u[2] < x1 || u[1] + u[3] < y1) return 0;
-  if (u[16] > x0 || u[17] > y0 || u[18] < x1 || u[19] < y1) return 0;
-  if ((u[44] > 0.0f || u[45] > 0.0f || u[46] > 0.0f || u[47] > 0.0f) &&
-      (u[40] > x0 || u[41] > y0 || u[42] < x1 || u[43] < y1)) return 0;
-  return 1;
-}
-
 static float *shift_t;
 static size_t shift_t_cap;
 static int32_t *shift_pick;
@@ -6765,12 +6841,13 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     glass_slot *s = &slots[i];
     if (!s->valid || !s->bt || s->whole != 0 || (min_gen != 0 && s->gen <= min_gen)) continue;
-    if (memcmp(s->key, key, sizeof s->key) != 0) continue;
+    if (!glass_key_same(s->key, key)) continue;
     const Grab *g = &s->grab;
     if (g->contained || g->src_on || g->k != m->k || g->progressive != m->progressive ||
-        g->dual_scale != m->dual_scale || g->through != m->through || g->top != m->top || !bits_eq(g->sg, m->sg) ||
+        g->dual_scale != m->dual_scale || g->through != m->through || !bits_eq(g->sg, m->sg) ||
         !bits_eq(g->sp, m->sp) || !bits_eq(g->dual_w, m->dual_w) || !bits_eq(g->dual_wsp, m->dual_wsp))
       continue;
+    int g_pb0 = m->top - (g->top - g->pb0);
     const float *gi = s->ginst;
     if (!bits_eq(gi[5], a[5]) || !bits_eq(gi[2], a[2]) || !bits_eq(gi[3], a[3])) continue;
     float dx = a[0] - gi[0], dy = a[1] - gi[1];
@@ -6782,7 +6859,7 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
     if (glass_shift_mode == MB_SHIFT_TEXELS) {
       float rx = roundf(dpx), rb = roundf(dpb);
       if (fabsf(dpx - rx) > 1.0f / 256.0f || fabsf(dpb - rb) > 1.0f / 256.0f || m->px0 - g->px0 != (int)rx ||
-          m->pb0 - g->pb0 != (int)rb)
+          m->pb0 - g_pb0 != (int)rb)
         continue;
       dpx = rx;
       dpb = rb;
@@ -6794,14 +6871,14 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
       continue;
     }
     if ((float)m->px0 - dpx < (float)g->px0 - ptol || (float)(m->px0 + m->w) - dpx > (float)(g->px0 + g->w) + ptol ||
-        (float)m->pb0 - dpb < (float)g->pb0 - ptol || (float)(m->pb0 + m->h) - dpb > (float)(g->pb0 + g->h) + ptol)
+        (float)m->pb0 - dpb < (float)g_pb0 - ptol || (float)(m->pb0 + m->h) - dpb > (float)(g_pb0 + g->h) + ptol)
       continue;
     if (m->progressive) {
       // (what it shows of its blur, within what the slot's shows; its fades moved with it, the blur made by them)
       if ((float)(m->px0 + m->vis_x) - dpx < (float)(g->px0 + g->vis_x) - ptol ||
           (float)(m->px0 + m->vis_x + m->vis_w) - dpx > (float)(g->px0 + g->vis_x + g->vis_w) + ptol ||
-          (float)(m->pb0 + m->vis_y) - dpb < (float)(g->pb0 + g->vis_y) - ptol ||
-          (float)(m->pb0 + m->vis_y + m->vis_h) - dpb > (float)(g->pb0 + g->vis_y + g->vis_h) + ptol)
+          (float)(m->pb0 + m->vis_y) - dpb < (float)(g_pb0 + g->vis_y) - ptol ||
+          (float)(m->pb0 + m->vis_y + m->vis_h) - dpb > (float)(g_pb0 + g->vis_y + g->vis_h) + ptol)
         continue;
       int fades_ok = 1;
       for (int q = 0; q < 4 && fades_ok; q += 2) {
@@ -6927,7 +7004,7 @@ static glass_slot *slot_match_shifted(const float *f, int32_t start, int32_t cou
     *show = *m;
     show->src_on = 1;
     show->src_px0 = s->grab.px0;
-    show->src_pb0 = s->grab.pb0;
+    show->src_pb0 = m->top - (s->grab.top - s->grab.pb0);
     show->src_w = s->grab.w;
     show->src_h = s->grab.h;
     show->src_vis_x = s->grab.vis_x;
