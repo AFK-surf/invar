@@ -1,0 +1,516 @@
+// A container's flow made again in place in its depth's pool (flow_children_into), the row a page's list lays on its
+// grid put up with no closure (rows_up), a clean item laid out before taken as size_node takes it without the call, and
+// an empty leaf measured in place in a compute that reuses: each as what it stands for has it, none of its nodes kept
+// by the pool after.
+
+fn pf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pool_flow_fast_test: " + msg)
+  }
+}
+
+fn pf_leaf(w : Double, h : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(w))
+  n.style.set_height(Dim::Pt(h))
+  n
+}
+
+fn pf_same_nodes(a : Array[Node], b : Array[Node]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if !physical_equal(a[i], b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+// flow_children_into against flow_children on `node`, both zeroing and not; `out` handed in holding stale nodes.
+fn pf_flow_same(node : Node, label : String) -> Unit {
+  let stale = Node::new()
+  for z in [true, false] {
+    let out = [stale, stale, stale]
+    let want = flow_children(node, zeroing=z)
+    flow_children_into(node, out, zeroing=z)
+    pf_check(pf_same_nodes(want, out), label + ": flow (zeroing \{z}) \{out.length()} vs \{want.length()}")
+    pf_check(!physical_equal(out, want), label + ": made in the array handed in")
+  }
+}
+
+fn pf_rects(n : Node, out : Array[Double]) -> Unit {
+  out.push(n.left)
+  out.push(n.top)
+  out.push(n.width)
+  out.push(n.height)
+  for c in n.children {
+    pf_rects(c, out)
+  }
+}
+
+fn pf_same_rects(a : Node, b : Node, label : String) -> Unit {
+  let ra = []
+  let rb = []
+  pf_rects(a, ra)
+  pf_rects(b, rb)
+  pf_check(ra.length() == rb.length(), label + ": as many nodes")
+  for i in 0..<ra.length() {
+    pf_check(ra[i] == rb[i], label + ": rect slot \{i}: \{ra[i]} vs \{rb[i]}")
+  }
+}
+
+fn pf_pools_empty(label : String) -> Unit {
+  for i, p in pools {
+    pf_check(p.flow.length() == 0, label + ": pool \{i} keeps \{p.flow.length()} nodes")
+  }
+}
+
+// A page's list: `rows` rows, each four containers deep holding a label-like leaf and an icon, on a grid.
+fn pf_list(rows : Int) -> (Node, Array[Node]) {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  root.style.set_rows_grid(3.0)
+  root.style.set_width(Dim::Pt(320.0))
+  let leaves = []
+  for i in 0..<rows {
+    let r = Node::new()
+    r.style.direction = FlexDirection::Row
+    r.style.set_padding_left(Dim::Pt(4.0))
+    let a = Node::new()
+    a.style.direction = FlexDirection::Column
+    a.style.grow = 1.0
+    let b = Node::new()
+    b.style.direction = FlexDirection::Row
+    let c = Node::new()
+    c.style.direction = FlexDirection::Column
+    let leaf = pf_leaf(40.0 + (i % 5).to_double(), 17.0 + (i % 3).to_double() * 0.25)
+    c.add(leaf)
+    b.add(c)
+    a.add(b)
+    r.add(a)
+    r.add(pf_leaf(16.0, 16.0))
+    root.add(r)
+    leaves.push(leaf)
+  }
+  (root, leaves)
+}
+
+test "pool flow: plain children, made again in place as flow_children has them" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  for _ in 0..<5 {
+    row.add(pf_leaf(10.0, 10.0))
+  }
+  pf_flow_same(row, "plain")
+  let empty = Node::new()
+  pf_flow_same(empty, "empty")
+}
+
+test "pool flow: none shown left out, display: contents lifted up at any depth, zeroed as flow_children zeroes" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = pf_leaf(10.0, 10.0)
+  let hidden = pf_leaf(10.0, 10.0)
+  hidden.style.display = Display::DisplayNone
+  let c1 = Node::new()
+  c1.style.display = Display::Contents
+  let c2 = Node::new()
+  c2.style.display = Display::Contents
+  let x = pf_leaf(5.0, 5.0)
+  let y = pf_leaf(6.0, 6.0)
+  let y_hidden = pf_leaf(6.0, 6.0)
+  y_hidden.style.display = Display::DisplayNone
+  c2.add(x)
+  c2.add(y_hidden)
+  c1.add(c2)
+  c1.add(y)
+  row.add(a)
+  row.add(hidden)
+  row.add(c1)
+  row.add(pf_leaf(7.0, 7.0))
+  pf_flow_same(row, "contents")
+  // zeroing: the contents boxes laid out of no size, as flow_children has it
+  c1.width = 3.0
+  c2.left = 4.0
+  x.height = 9.0
+  let out = []
+  flow_children_into(row, out)
+  pf_check(out.length() == 4, "a, x, y and the last: \{out.length()}")
+  pf_check(c1.width == 0.0 && c2.left == 0.0 && x.height == 0.0, "zeroed")
+  c1.width = 3.0
+  flow_children_into(row, out, zeroing=false)
+  pf_check(c1.width == 3.0, "not zeroed")
+}
+
+test "pool flow: one taking no room holding nothing left out, beside and under display: contents" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let g = Node::new()
+  g.style.set_gone_empty(true)
+  let g_full = Node::new()
+  g_full.style.set_gone_empty(true)
+  g_full.add(pf_leaf(3.0, 3.0))
+  let c1 = Node::new()
+  c1.style.display = Display::Contents
+  let g_in = Node::new()
+  g_in.style.set_gone_empty(true)
+  c1.add(g_in)
+  c1.add(pf_leaf(4.0, 4.0))
+  let none = pf_leaf(1.0, 1.0)
+  none.style.display = Display::DisplayNone
+  row.add(g)
+  row.add(pf_leaf(10.0, 10.0))
+  row.add(g_full)
+  row.add(c1)
+  row.add(none)
+  pf_check(row.holds_gone && c1.holds_gone, "both hold one taking no room")
+  pf_flow_same(row, "gone")
+  let out = []
+  flow_children_into(row, out)
+  pf_check(out.length() == 3, "the leaf, the full one and the one under contents: \{out.length()}")
+}
+
+test "pool flow: an order said sorted once over all, stably, as flow_children sorts each" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = pf_leaf(10.0, 10.0)
+  let b = pf_leaf(10.0, 10.0)
+  b.style.set_order(1)
+  let c1 = Node::new()
+  c1.style.display = Display::Contents
+  let x = pf_leaf(5.0, 5.0)
+  x.style.set_order(-1)
+  let y = pf_leaf(5.0, 5.0)
+  y.style.set_order(1)
+  let z = pf_leaf(5.0, 5.0)
+  c1.add(y)
+  c1.add(x)
+  c1.add(z)
+  let c2 = Node::new()
+  c2.style.display = Display::Contents
+  c2.style.set_gone_empty(false)
+  let w = pf_leaf(5.0, 5.0)
+  w.style.set_order(-1)
+  let gone = Node::new()
+  gone.style.set_gone_empty(true)
+  c2.add(gone)
+  c2.add(w)
+  row.add(b)
+  row.add(c1)
+  row.add(a)
+  row.add(c2)
+  pf_flow_same(row, "order")
+  let out = []
+  flow_children_into(row, out)
+  pf_check(pf_same_nodes(out, [x, w, z, a, b, y]), "order -1 first in the order held, then 0, then 1")
+  compute(row, width=200.0, height=20.0)
+  pf_check(x.left == 0.0 && w.left == 5.0 && z.left == 10.0 && a.left == 15.0, "laid out in that order")
+  pf_pools_empty("order")
+}
+
+test "pool flow: a measure that cuts its parent's children while laid out lays out the flow it began with" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let a = Node::new()
+  let c = pf_leaf(10.0, 10.0)
+  let cut = collections::cell(false)
+  a.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+    ignore(w)
+    ignore(wm)
+    ignore(h)
+    ignore(hm)
+    if !cut.v {
+      cut.v = true
+      row.children_cut(2)
+      row.add(pf_leaf(30.0, 30.0))
+    }
+    (20.0, 10.0)
+  })
+  row.add(a)
+  row.add(pf_leaf(10.0, 10.0))
+  row.add(c)
+  compute(row, width=200.0, height=40.0)
+  pf_check(cut.v, "measured")
+  pf_check(a.width == 20.0 && a.left == 0.0, "a laid out: \{a.width} at \{a.left}")
+  pf_check(c.left == 30.0, "c laid out where it was in the flow begun with: \{c.left}")
+  pf_pools_empty("cut")
+  // laid out again, the children it has now
+  row.dirty = true
+  compute(row, width=200.0, height=40.0)
+  pf_check(row.children.length() == 3 && row.children[2].left == 30.0, "the new one where c was")
+  pf_pools_empty("cut again")
+}
+
+test "pool flow: each depth its own, none of its nodes kept once laid out" {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(300.0))
+  let mut at = root
+  let wides = []
+  for i in 0..<12 {
+    let n = Node::new()
+    n.style.set_padding_left(Dim::Pt(1.0))
+    n.style.direction = if i % 2 == 0 { FlexDirection::Row } else { FlexDirection::Column }
+    // a sibling at every depth: the flow of each depth longer than one, read after what is nested in it is laid out
+    let side = pf_leaf(2.0, 3.0)
+    at.add(n)
+    at.add(side)
+    wides.push(side)
+    at = n
+  }
+  at.add(pf_leaf(10.0, 10.0))
+  compute(root)
+  pf_check(pools.length() >= 13, "a pool for each depth: \{pools.length()}")
+  pf_pools_empty("nested")
+  for i, side in wides {
+    pf_check(side.width == 2.0 && side.height == 3.0, "side \{i} laid out: \{side.width} x \{side.height}")
+  }
+  pf_check(at.children[0].width == 10.0, "the deepest leaf laid out")
+  // and a page's list laid out with reuse
+  let (list, _) = pf_list(8)
+  compute(list, round=false, reuse=true, grid=3.0)
+  pf_pools_empty("list")
+}
+
+test "rows grid: put up with no closure, bit for bit as rows_on_way had it" {
+  let reference = fn(size : Double, from : Double, goal : Double, g : Double) -> Double {
+    if g <= 0.0 {
+      return size
+    }
+    let up = fn(v : Double) { (v * g - 0.000001).ceil() / g }
+    if !known(from) || !known(goal) || (goal - from).abs() < 0.000001 {
+      return up(size)
+    }
+    let (lf, lg) = (up(from), up(goal))
+    let laid = lf + (lg - lf) * ((size - from) / (goal - from))
+    if goal > from {
+      fmin((laid * g - 0.000001).ceil() / g, lg)
+    } else {
+      fmax((laid * g + 0.000001).floor() / g, lg)
+    }
+  }
+  // at rest, growing, closing, no way, off the grid
+  pf_check(rows_on_way(10.1, undef, undef, 3.0) == 31.0 / 3.0, "at rest, up")
+  pf_check(rows_on_way(10.0, undef, undef, 3.0) == 10.0, "at rest on the grid, as it is")
+  pf_check(rows_on_way(10.3, 0.0, 20.0, 2.0) == 10.5, "growing: up")
+  pf_check(rows_on_way(10.3, 20.0, 0.0, 2.0) == 10.0, "closing: down")
+  pf_check(rows_on_way(25.0, 0.0, 20.0, 2.0) == 20.0, "growing, never past its rest")
+  pf_check(rows_on_way(-5.0, 20.0, 0.0, 2.0) == 0.0, "closing, never past its rest")
+  pf_check(rows_on_way(10.3, 5.0, 5.0, 2.0) == 10.5, "no way: up")
+  pf_check(rows_on_way(10.3, 0.0, 20.0, 0.0) == 10.3, "off the grid")
+  pf_check(rows_on_way(10.3, 0.0, 20.0, -1.0) == 10.3, "no grid")
+  pf_check(rows_up(10.1, 3.0) == 31.0 / 3.0, "rows_up")
+  let gs = [1.0, 2.0, 3.0, 2.625, 1.5, 0.0, -2.0]
+  let ends = [undef, 0.0, 7.3, 20.0, 33.33]
+  for g in gs {
+    for from in ends {
+      for goal in ends {
+        for i in 0..<120 {
+          let size = i.to_double() * 0.37 - 3.0
+          let want = reference(size, from, goal, g)
+          let got = rows_on_way(size, from, goal, g)
+          pf_check(got == want || (!known(got) && !known(want)), "rows_on_way(\{size}, \{from}, \{goal}, \{g}): \{got} vs \{want}")
+        }
+      }
+    }
+  }
+}
+
+test "rows grid: a row on its grid at rest, on its way, in a curtain and with no grid" {
+  let s = Style::new()
+  for g in [3.0, 2.0, 0.0, -1.0] {
+    for i in 0..<60 {
+      let size = i.to_double() * 0.41
+      let want = rows_on_way(size, undef, undef, g)
+      pf_check(row_on_grid(s, size, g) == want, "at rest (\{size}, \{g})")
+    }
+  }
+  pf_check(row_on_grid(s, 10.1, 3.0) == 31.0 / 3.0, "at rest, up")
+  pf_check(row_on_grid(s, 10.1, 0.0) == 10.1, "no grid")
+  // on its way down a column, growing then closing
+  let way = Style::new()
+  let cm = way.come_mut()
+  cm.come_now = 0.0
+  cm.come_ends = 100.0
+  cm.come_from = 0.0
+  cm.come_goal = 20.0
+  pf_check(row_on_grid(way, 10.3, 2.0) == rows_on_way(10.3, 0.0, 20.0, 2.0), "growing")
+  pf_check(row_on_grid(way, 10.3, 2.0) == 10.5, "growing: up")
+  cm.come_from = 20.0
+  cm.come_goal = 0.0
+  pf_check(row_on_grid(way, 10.3, 2.0) == 10.0, "closing: down")
+  pf_check(row_on_grid(way, 10.3, 0.0) == 10.3, "closing, no grid")
+  // past its way's end: at rest
+  cm.come_now = 100.0
+  pf_check(row_on_grid(way, 10.3, 2.0) == 10.5, "its way ended: up")
+  // across: at rest
+  cm.come_now = 0.0
+  cm.come_across = true
+  pf_check(row_on_grid(way, 10.1, 3.0) == 31.0 / 3.0, "across: up")
+  // in a curtain: the nearest pixel, half up
+  let cur = Style::new()
+  cur.set_come_curtain(Some((CurtainRun::new([10.0], 0.0, 0.0, 10.0, 0.0), 0)))
+  pf_check(row_on_grid(cur, 10.3, 2.0) == 10.5, "curtain: nearest")
+  pf_check(row_on_grid(cur, 10.2, 2.0) == 10.0, "curtain: nearest, down")
+  pf_check(row_on_grid(cur, 10.25, 2.0) == 10.5, "curtain: half up")
+  pf_check(row_on_grid(cur, 10.3, 0.0) == 10.3, "curtain, no grid")
+}
+
+test "reuse: a clean item laid out before taken as it was, with what size_node counts" {
+  let (list, leaves) = pf_list(35)
+  compute(list, round=false, reuse=true, grid=3.0)
+  let (fresh, fresh_leaves) = pf_list(35)
+  // one row's leaf changed: it, what holds it and the root laid out again, the other rows kept
+  for l in [leaves[7], fresh_leaves[7]] {
+    l.style.set_width(Dim::Pt(90.0))
+  }
+  let row7 = list.children[7]
+  let a7 = row7.children[0]
+  let b7 = a7.children[0]
+  let c7 = b7.children[0]
+  for x in [leaves[7], c7, b7, a7, row7, list] {
+    x.dirty = true
+  }
+  let hits = counters[1]
+  let sizes = counters[0]
+  compute(list, round=false, reuse=true, grid=3.0)
+  let dh = counters[1] - hits
+  let ds = counters[0] - sizes
+  for i, r in list.children {
+    if i == 7 {
+      pf_check(!kept(r), "the changed row laid out again")
+    } else {
+      pf_check(kept(r), "row \{i} kept")
+      pf_check(!r.dirty && r.p_ok, "row \{i} as it was")
+    }
+  }
+  compute(fresh, round=false, grid=3.0)
+  pf_same_rects(list, fresh, "one row changed")
+  // the 34 rows kept, each a hit, and what the changed row's measures found kept: as size_node counted them, the same
+  // counts as the code before this had
+  pf_check(dh == 75, "hits \{dh}")
+  pf_check(ds == 16, "sizes \{ds}")
+  pf_pools_empty("reuse")
+  // nothing changed: the root alone, kept
+  let hits2 = counters[1]
+  let sizes2 = counters[0]
+  compute(list, round=false, reuse=true, grid=3.0)
+  pf_check(counters[1] - hits2 == 1 && counters[0] == sizes2, "the root kept")
+  pf_same_rects(list, fresh, "nothing changed")
+}
+
+test "reuse: an item a sibling's measure dirties while laid out is not taken as it was" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  // told its room as it is laid out (View::by_room): what it is told dirties its sibling, after that is touched
+  let a = Node::new()
+  a.room = true
+  a.style.set_width(Dim::Pt(20.0))
+  a.style.set_height(Dim::Pt(10.0))
+  let b = pf_leaf(10.0, 10.0)
+  let bc = Node::new()
+  bc.style.direction = FlexDirection::Column
+  bc.add(b)
+  let dirtying = collections::cell(false)
+  let told = collections::cell(0)
+  a.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+    ignore(w)
+    ignore(wm)
+    ignore(h)
+    ignore(hm)
+    if dirtying.v && performing() {
+      told.v = told.v + 1
+      bc.dirty = true
+    }
+    (0.0, 0.0)
+  })
+  row.add(a)
+  row.add(bc)
+  compute(row, width=200.0, height=40.0, round=false, reuse=true)
+  compute(row, width=200.0, height=40.0, round=false, reuse=true)
+  pf_check(bc.p_ok && bc.width == 10.0 && bc.left == 20.0, "laid out: \{bc.width} at \{bc.left}")
+  // a changed: laid out again, what it is told dirtying bc after bc is touched, before bc's place is worked out
+  dirtying.v = true
+  a.dirty = true
+  row.dirty = true
+  compute(row, width=200.0, height=40.0, round=false, reuse=true)
+  pf_check(told.v >= 1, "told its room as laid out")
+  pf_check(bc.dirty, "bc left dirty for the next compute, not cleared")
+  pf_check(bc.width == 10.0 && bc.height == 40.0 && bc.left == 20.0, "bc where it was: \{bc.width} x \{bc.height} at \{bc.left}")
+  pf_pools_empty("dirtied")
+  // the next compute lays bc out again
+  dirtying.v = false
+  row.dirty = true
+  compute(row, width=200.0, height=40.0, round=false, reuse=true)
+  pf_check(!bc.dirty && !kept(bc) && bc.left == 20.0 && b.width == 10.0, "laid out again")
+}
+
+test "reuse: an empty leaf mounted or dirtied measured in place, its cache as size_node keeps it" {
+  let (list, _) = pf_list(6)
+  compute(list, round=false, reuse=true, grid=3.0)
+  // a new leaf sized by nothing it holds along the row (its width unknown), mounted into row 2
+  let row2 = list.children[2]
+  let leaf = Node::new()
+  leaf.style.set_height(Dim::Pt(12.0))
+  leaf.style.set_min_width(Dim::Pt(5.0))
+  row2.add(leaf)
+  row2.dirty = true
+  list.dirty = true
+  let sizes = counters[0]
+  let hits = counters[1]
+  compute(list, round=false, reuse=true, grid=3.0)
+  // (the same counts as the code before this had)
+  pf_check(counters[0] - sizes == 9 && counters[1] - hits == 19, "measured: \{counters[0] - sizes}, \{counters[1] - hits}")
+  // measured for its basis (in place), then across at the width it came to (size_node)
+  pf_check(leaf.cache_used == 16, "two entries: \{leaf.cache_used}")
+  pf_check(!known(leaf.cache[0]) && leaf.cache[1] == 12.0 && leaf.cache[6] == 5.0 && leaf.cache[7] == 12.0, "its basis")
+  pf_check(leaf.p_content_sized, "sized by what it holds")
+  pf_check(leaf.cache_gen == generation.v, "touched in this compute")
+  pf_check(leaf.width == 5.0 && leaf.height == 12.0, "laid out: \{leaf.width} x \{leaf.height}")
+  // what size_node keeps for a twin asked the same in this compute
+  let twin = Node::new()
+  twin.style.set_height(Dim::Pt(12.0))
+  twin.style.set_min_width(Dim::Pt(5.0))
+  twin.cache_gen = generation.v
+  let c = leaf.cache
+  let tw = size_node(twin, c[0], c[1], c[2], c[3], c[4], c[5], false)
+  pf_check(twin.cache_used == 8, "twin: one entry")
+  for k in 0..<8 {
+    let same_slot = twin.cache[k] == c[k] || (!known(twin.cache[k]) && !known(c[k]))
+    pf_check(same_slot, "cache slot \{k}: \{twin.cache[k]} vs \{c[k]}")
+  }
+  pf_check(tw == c[6] && twin.p_content_sized, "twin as wide, sized by what it holds")
+  let kept_cache = []
+  for k in 0..<16 {
+    kept_cache.push(c[k])
+  }
+  // reused again: its measure found kept, laid out as it was
+  let sizes2 = counters[0]
+  let hits2 = counters[1]
+  row2.dirty = true
+  list.dirty = true
+  compute(list, round=false, reuse=true, grid=3.0)
+  pf_check(counters[1] - hits2 == 18 && counters[0] - sizes2 == 3, "found kept: \{counters[1] - hits2}, \{counters[0] - sizes2}")
+  pf_check(leaf.cache_used == 16 && leaf.width == 5.0, "as it was")
+  for k in 0..<16 {
+    let same_slot = leaf.cache[k] == kept_cache[k] || (!known(leaf.cache[k]) && !known(kept_cache[k]))
+    pf_check(same_slot, "kept slot \{k}")
+  }
+  // dirtied: measured in place again
+  leaf.style.set_min_width(Dim::Pt(9.0))
+  leaf.dirty = true
+  row2.dirty = true
+  list.dirty = true
+  compute(list, round=false, reuse=true, grid=3.0)
+  pf_check(leaf.cache_used == 16 && leaf.width == 9.0 && leaf.p_content_sized, "measured again: \{leaf.width}")
+  pf_check(!known(leaf.cache[0]) && leaf.cache[6] == 9.0, "its basis again")
+  let (fresh, _) = pf_list(6)
+  let fl = Node::new()
+  fl.style.set_height(Dim::Pt(12.0))
+  fl.style.set_min_width(Dim::Pt(9.0))
+  fresh.children[2].add(fl)
+  compute(fresh, round=false, grid=3.0)
+  pf_same_rects(list, fresh, "as a fresh layout")
+  pf_pools_empty("leaf")
+}

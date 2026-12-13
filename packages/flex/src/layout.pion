@@ -518,17 +518,22 @@ pub fn rows_on_way(size : Double, from : Double, goal : Double, g : Double) -> D
   if g <= 0.0 {
     return size
   }
-  let up = fn(v : Double) { (v * g - 0.000001).ceil() / g }
   if !known(from) || !known(goal) || (goal - from).abs() < 0.000001 {
-    return up(size)
+    return rows_up(size, g)
   }
-  let (lf, lg) = (up(from), up(goal))
+  let (lf, lg) = (rows_up(from, g), rows_up(goal, g))
   let laid = lf + (lg - lf) * ((size - from) / (goal - from))
   if goal > from {
     fmin((laid * g - 0.000001).ceil() / g, lg)
   } else {
     fmax((laid * g + 0.000001).floor() / g, lg)
   }
+}
+
+///|
+/// `v` on a grid of `g` pixels a point (more than 0), put up: as a row at rest is laid (rows_on_way).
+fn rows_up(v : Double, g : Double) -> Double {
+  (v * g - 0.000001).ceil() / g
 }
 
 ///|
@@ -543,8 +548,11 @@ fn row_on_grid(s : Style, size : Double, g : Double) -> Double {
     }
   } else if known(s.come_style.come_now) && known(s.come_style.come_ends) && known(s.come_style.come_goal) && s.come_style.come_now < s.come_style.come_ends && !s.come_style.come_across {
     rows_on_way(size, s.come_style.come_from, s.come_style.come_goal, g)
+  } else if g > 0.0 {
+    // (at rest: rows_on_way(size, undef, undef, g))
+    rows_up(size, g)
   } else {
-    rows_on_way(size, undef, undef, g)
+    size
   }
 }
 
@@ -1481,6 +1489,9 @@ struct Pool {
   mut gap_before : Array[Double]
   lines : Array[Line]
   line_store : Array[Line]
+  // (this depth's container's flow, made again in place for each container laid out at it: flow_children_into; cleared
+  // as its layout_flex ends, holding none of its nodes after)
+  flow : Array[Node]
 }
 
 ///|
@@ -1667,12 +1678,15 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       gap_before: [],
       lines: [],
       line_store: [],
+      flow: [],
     })
   }
   let pool = pools[d]
   pool.count = 0
   pool.lines.clear()
-  let flow = flow_children(node)
+  // (this depth's own flow, made again in place: a container nested in it is laid out a depth down, its own)
+  flow_children_into(node, pool.flow)
+  let flow = pool.flow
   // a row that leaves out what it has not the room for (Style's `drop`), as it is in this room
   let all = flow
   // (no row that leaves out what it has not the room for: nothing made for it, the shared empty arrays)
@@ -1984,8 +1998,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
         let avail_m = if known(held_main) { held_main - margin_main } else { undef }
         let avail_c = if known(avail_cross) { avail_cross - margin_cross } else { undef }
+        // (in a compute that reuses, one touched above in this one and nothing kept: touch as size_node has it does
+        // nothing more, and what it is measured to comes out as there)
         if cb_fresh &&
-        !reusing_now &&
+        (!reusing_now || (!measuring_outside.v && !probe_active.v && c.cache_gen == gen_now && !c.dirty)) &&
         c.cache_used == 0 &&
         !c.has_measure() &&
         !c.room &&
@@ -2664,7 +2680,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let oy = if rows_g > 0.0 { rows_room(oy, rows_g) } else { oy }
     let grid_g = placing_grid.v
     let reusing_now = reusing.v
-    let gen_lo = generation.v.to_int64() & LO32
+    let gen_now = generation.v
+    let gen_lo = gen_now.to_int64() & LO32
+    let gen_hi = gen_now.to_int64() << 32
+    let outside_now = measuring_outside.v
     for k in 0..<count {
       let i = k * ITEM
       let n = flow[at[k]]
@@ -2675,7 +2694,26 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let iw = if row { f[i + MAIN] } else { f[i + CROSS] }
       let ih = if row { f[i + CROSS] } else { f[i + MAIN] }
       let ns = n.style
-      if !reusing_now &&
+      if reusing_now &&
+      !fast &&
+      !outside_now &&
+      n.p_ok &&
+      !n.dirty &&
+      n.cache_gen == gen_now &&
+      n.p_kw == iw &&
+      n.p_kh == ih &&
+      same(n.p_cbw, cb_w) &&
+      same(n.p_cbh, cb_h) {
+        // laid out before as now asked, touched in this compute, nothing under it changed since: it stands as it is, as
+        // size_node finds it, without the call (its touch nothing more; its containing block the one it was laid out in,
+        // or one as unknown: a column sized by what it holds, laid_in_cb)
+        n.p_cbw = cb_w
+        n.p_cbh = cb_h
+        n.gens = (n.gens & LO32) | gen_hi
+        counters[1] = counters[1] + 1
+        n.width = n.p_w
+        n.height = n.p_h
+      } else if !reusing_now &&
       !n.has_measure() &&
       known(iw) &&
       known(ih) &&
@@ -2832,6 +2870,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     first_out.v = first_in_pool(node, b, flow, pool, row, fw, fh, gone_cut, rows_g, cb_w, cb_h, asked == 2)
   }
   pool.count = 0
+  // (none of its nodes kept by this depth's flow once laid out: what holds them may let them go)
+  pool.flow.clear()
   depth.v = d
   out_h.v = fh
   fw
@@ -3676,6 +3716,57 @@ fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
     }
   }
   if order_said.v { in_order(out) } else { out }
+}
+
+///|
+/// flow_children of `node` made again in `out` (what it held before cleared), none other made for it: as that has
+/// them, in the same order (a display: contents one's children lifted up into `out` itself).
+fn flow_children_into(node : Node, out : Array[Node], zeroing~ : Bool = true) -> Unit {
+  out.clear()
+  flow_children_append(node, out, zeroing)
+  if order_said.v {
+    in_order(out) |> ignore
+  }
+}
+
+///|
+/// flow_children of `node` added to `out`, before ordering (in_order: sorted once over all, stably, as each of them
+/// sorted before is).
+fn flow_children_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit {
+  if node.holds_gone {
+    flow_children_gone_append(node, out, zeroing)
+    return
+  }
+  for c in node.children {
+    match c.style.display {
+      Display::DisplayNone => ()
+      Display::Contents => {
+        if zeroing {
+          zero(c)
+        }
+        flow_children_append(c, out, zeroing)
+      }
+      Display::Flex => out.push(c)
+    }
+  }
+}
+
+///|
+/// flow_children_gone of `node` added to `out`, before ordering.
+fn flow_children_gone_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit {
+  for c in node.children {
+    match c.style.display {
+      Display::DisplayNone => ()
+      Display::Flex if c.style.gone_empty() && holds_none(c) => ()
+      Display::Contents => {
+        if zeroing {
+          zero(c)
+        }
+        flow_children_append(c, out, zeroing)
+      }
+      Display::Flex => out.push(c)
+    }
+  }
 }
 
 ///|
