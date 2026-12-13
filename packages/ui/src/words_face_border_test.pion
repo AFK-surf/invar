@@ -1,0 +1,396 @@
+// Box / Row / Col's `border_color_by` (an edge's colour followed, before a `border_color` said once), and the face a
+// subtree's words are set in (View::words_face) as the window's tree measures and draws them: plain words, words in
+// pieces (each piece's own face, code and `mono` kept), a field (a `mono` one kept).
+
+import "view"
+
+///|
+fn wfb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("words_face_border: " + msg)
+  }
+}
+
+///|
+fn wfb_drawn(v : view::View) -> view::Drawn {
+  match view_tree() {
+    Some(tree) =>
+    match tree.drawn_of(v.id()) {
+      Some(d) => d
+      None => abort("not drawn")
+    }
+    None => abort("no tree")
+  }
+}
+
+///|
+fn wfb_content(v : view::View) -> view::Content {
+  match view_tree() {
+    Some(tree) => tree.paint_content_at(v.id().at)
+    None => abort("no tree")
+  }
+}
+
+///|
+/// The style an empty field's placeholder is set in as it is placed (FieldBox::hint_style), mono or not.
+fn wfb_hint_style(v : view::View, mono : Bool) -> Int {
+  FieldBox::{
+    id: tree_said_id(v.id()),
+    x: 0.0,
+    y: 0.0,
+    w: 200.0,
+    h: 30.0,
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    font_size: 15.0,
+    weight: 400,
+    line_h: 20.0,
+    wrap: false,
+    trim: false,
+    mono,
+    centered: false,
+    rtl: false,
+    halo: (0.0, 0L),
+    hint: "hint",
+    shorter: [],
+  }.hint_style()
+}
+
+test "border_color_by: Box, Row and Col follow it, before border_color, at border_width" {
+  let ink = signals::signal(0xFF0000FFL)
+  let made : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    Box(root, width=60.0, height=20.0, border_color=0x00FF00FFL, border_color_by=fn() { ink.get() }, border_width=2.0, ref_view=fn(v) { made.push(v) }) |> ignore
+    Row(root, width=60.0, height=20.0, border_color_by=fn() { ink.get() }, border_width=3.0, ref_view=fn(v) { made.push(v) }) |> ignore
+    Col(root, width=60.0, height=20.0, border_color_by=fn() { ink.get() }, ref_view=fn(v) { made.push(v) }) |> ignore
+    Box(root, width=60.0, height=20.0, border_color=0x00FF00FFL, ref_view=fn(v) { made.push(v) }) |> ignore
+  }, w=300.0, h=200.0)
+  t.frame(ms=16.0)
+  wfb_check(made.length() == 4, "made \{made.length()}")
+  wfb_check(wfb_drawn(made[0]).edge == (2.0, 0xFF0000FFL), "Box: border_color_by before border_color")
+  wfb_check(wfb_drawn(made[1]).edge == (3.0, 0xFF0000FFL), "Row")
+  wfb_check(wfb_drawn(made[2]).edge == (1.0, 0xFF0000FFL), "Col at the default width")
+  ink.set(0x0000FFFFL)
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(made[0]).edge == (2.0, 0x0000FFFFL) && wfb_drawn(made[1]).edge.1 == 0x0000FFFFL && wfb_drawn(made[2]).edge.1 == 0x0000FFFFL, "followed")
+  wfb_check(wfb_drawn(made[3]).edge == (1.0, 0x00FF00FFL), "border_color alone as before")
+  t.dispose()
+}
+
+test "words_face: the faces words may be set in, given, set in their style; pieces of their own kept" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=100.0, h=100.0)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(5, "/fonts/face5.ttf"), "faces given")
+  let plain = view::words_plain
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=4)) == 4, "plain words in 4")
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=9)) == 0, "9 not given: none")
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=3)) == 0, "3 no words may take")
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain)) == 0, "none said")
+  let runs = [
+    text::span("prose"),
+    text::span("code", code=true),
+    text::span("mono", mono=true),
+    text::Run::{ ..text::span("own"), face: Some(6) },
+  ]
+  let set = words_face_runs(runs, 5)
+  wfb_check(set[0].face == Some(5) && set[1].face is Option::None && set[2].face is Option::None && set[3].face == Some(6), "prose alone in 5")
+  wfb_check(physical_equal(words_face_runs(runs, 9), runs), "a face not given: as given, nothing copied")
+  let r = view_rich(runs, plain, view::runs_plain, 1.0, false, face=5)
+  wfb_check(hostapi::face_of_style(r.run_style(r.runs[0])) == 5, "the paragraph's prose in 5")
+  wfb_check(hostapi::face_of_style(r.run_style(r.runs[2])) == 0 && (r.run_style(r.runs[2]) & hostapi::style_mono) != 0, "mono kept")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: the window's tree draws its words and a field in the face said, a mono field in its own" {
+  let face = signals::signal(Some(4))
+  let words : Array[view::View] = []
+  let text_field = Field::new(text="typed")
+  let code_field = Field::new(text="code")
+  let empty_field = Field::new()
+  let empty_node : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::By(fn() { face.get() })) |> ignore
+    root.box(fn(b) { words.push(b.words(view::Live::Is("plain"))) }) |> ignore
+    root.box(fn(b) { words.push(b.words_runs(view::Live::Is([text::span("pieces"), text::span("x", mono=true)]))) }) |> ignore
+    field(root, text_field, placeholder="hint", max_lines=1) |> ignore
+    empty_node.push(field(root, empty_field, placeholder="hint", max_lines=1))
+    field(root, code_field, mono=true, max_lines=1) |> ignore
+  }, w=300.0, h=300.0)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(5, "/fonts/face5.ttf"), "faces given")
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 4 && wfb_drawn(words[1]).words_face == 4, "drawn in 4")
+  wfb_check(hostapi::face_of_style(text_field.st.face_style()) == 4 && hostapi::face_of_style(empty_field.st.face_style()) == 4, "fields in 4")
+  wfb_check(hostapi::face_of_style(wfb_hint_style(empty_node[0], false)) == 4, "the placeholder in 4")
+  wfb_check(wfb_hint_style(empty_node[0], true) == hostapi::style_mono, "a mono one's in code's face")
+  wfb_check(code_field.st.face_style() == hostapi::style_mono, "a mono field its own")
+  face.set(Some(5))
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 5 && wfb_drawn(words[1]).words_face == 5, "drawn in 5")
+  wfb_check(hostapi::face_of_style(text_field.st.face_style()) == 5 && hostapi::face_of_style(empty_field.st.face_style()) == 5, "fields in 5")
+  wfb_check(hostapi::face_of_style(wfb_hint_style(empty_node[0], false)) == 5, "the placeholder in 5")
+  face.set(Option::None)
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 0 && hostapi::face_of_style(text_field.st.face_style()) == 0, "back in their own")
+  wfb_check(hostapi::face_of_style(wfb_hint_style(empty_node[0], false)) == 0, "the placeholder back in its own")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: a field handed to another node while the old one leaves takes no face from the one leaving" {
+  let old_face = signals::signal(Some(4))
+  let other = signals::signal(false)
+  let f = Field::new(text="typed")
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(a : view::View) {
+      a.words_face(view::Live::By(fn() { old_face.get() })) |> ignore
+      // (the old one goes over its time in a transition, the new one at once: the field the new one's meanwhile)
+      a.show(fn() { !other.get() }, fn(b : view::View) { nodes.push(field(b, f, max_lines=1)) }, leave=200.0)
+    })
+    |> ignore
+    root.box(fn(a : view::View) {
+      a.words_face(view::Live::Is(Some(5))) |> ignore
+      a.show(fn() { other.get() }, fn(b : view::View) { nodes.push(field(b, f, max_lines=1)) }, at_once=true)
+    })
+    |> ignore
+  }, w=300.0, h=200.0)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(5, "/fonts/face5.ttf") && face_add(6, "/fonts/face6.ttf"), "faces given")
+  t.frame(ms=16.0)
+  wfb_check(f.st.words_face == 4, "in the first one's face: \{f.st.words_face}")
+  view::transition(fn() { other.set(true) })
+  t.frame(ms=16.0)
+  wfb_check(nodes.length() == 2 && nodes[0].alive() && f.st.tree_node == Some(nodes[1].id()), "the first still leaving, the field the second's")
+  wfb_check(f.st.words_face == 5, "in the second one's face: \{f.st.words_face}")
+  // (what the one leaving is in said otherwise: nothing of the field's)
+  old_face.set(Some(6))
+  t.frame(ms=16.0)
+  wfb_check(nodes[0].alive(), "the first still leaving as its face is said otherwise")
+  wfb_check(f.st.words_face == 5 && hostapi::face_of_style(f.st.face_style()) == 5, "still in the second one's face: \{f.st.words_face}")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: a field drawn from its kept drawing is drawn again in another face as wide" {
+  let face = signals::signal(Some(4))
+  let f = Field::new(text="typed")
+  let made : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::By(fn() { face.get() })) |> ignore
+    made.push(field(root, f, max_lines=1))
+  }, w=300.0, h=200.0)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(5, "/fonts/face5.ttf"), "faces given")
+  let cached = fn() {
+    match tree_fields.get(made[0].id()) {
+      Some(tf) =>
+      match tf.paint_cache {
+        Some(c) => c.words_face
+        None => -1
+      }
+      None => -2
+    }
+  }
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  wfb_check(cached() == 4, "kept as drawn in 4: \{cached()}")
+  let w4 = made[0].rect()
+  face.set(Some(5))
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  wfb_check(made[0].rect() == w4, "as wide in 5")
+  wfb_check(cached() == 5 && hostapi::face_of_style(f.st.face_style()) == 5, "drawn again in 5: \{cached()}")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: with a shimmer over them, right to left, its words are set in the face said" {
+  let face = signals::signal(Some(4))
+  let words : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().dir(fn() { Some(view::Direction::Rtl) }).words_face(view::Live::By(fn() { face.get() })) |> ignore
+    root.box(fn(b) {
+      let w = b.words(view::Live::Is("שלום world"))
+      text_shimmer(w, view::Live::Is(0x888888FFL), view::Live::Is(0xFFFFFFFFL)) |> ignore
+      words.push(w)
+    })
+    |> ignore
+  }, w=300.0, h=200.0)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(5, "/fonts/face5.ttf"), "faces given")
+  t.frame(ms=16.0)
+  let d = wfb_drawn(words[0])
+  wfb_check(d.words_face == 4 && d.words_rtl, "in 4, right to left: \{d.words_face} \{d.words_rtl}")
+  wfb_check(t.drawn_glyphs().length() > 0, "drawn with its shimmer")
+  face.set(Some(5))
+  t.frame(ms=16.0)
+  let d = wfb_drawn(words[0])
+  wfb_check(d.words_face == 5 && d.words_rtl, "in 5, still right to left")
+  wfb_check(t.drawn_glyphs().length() > 0, "drawn again with its shimmer")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: slot 7 late load, replace, and clear invalidate plain, rich, and multiline Field" {
+  let plain_nodes : Array[view::View] = []
+  let rich_nodes : Array[view::View] = []
+  let field_nodes : Array[view::View] = []
+  let ml_field = Field::new(text="one two three four five six")
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::Is(Some(7))) |> ignore
+    root.box(fn(r) {
+      r.row(view::Live::Is(true)) |> ignore
+      r.box(fn(w) { plain_nodes.push(w.words(view::Live::Is("hello world"))) }) |> ignore
+    })
+    |> ignore
+    root.box(fn(r) {
+      r.row(view::Live::Is(true)) |> ignore
+      r.box(fn(w) { rich_nodes.push(w.words_runs(view::Live::Is([text::span("hello rich")]))) }) |> ignore
+    })
+    |> ignore
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(140.0))) |> ignore
+      field_nodes.push(field(b, ml_field, max_lines=6))
+    })
+    |> ignore
+  }, w=400.0, h=400.0)
+  t.frame(ms=16.0)
+  let pw0 = plain_nodes[0].rect().2
+  let rw0 = rich_nodes[0].rect().2
+  let fh0 = field_nodes[0].rect().3
+  // Late load slot 7 with a wider font
+  t.face_wider(7, 0.5)
+  wfb_check(face_add(7, "/fonts/face7_a.ttf"), "slot 7 added")
+  t.frame(ms=16.0)
+  let pw1 = plain_nodes[0].rect().2
+  let rw1 = rich_nodes[0].rect().2
+  let fh1 = field_nodes[0].rect().3
+  wfb_check(pw1 > pw0, "plain grew after slot 7 add: \{pw0} -> \{pw1}")
+  wfb_check(rw1 > rw0, "rich grew after slot 7 add: \{rw0} -> \{rw1}")
+  wfb_check(fh1 > fh0, "multiline field height grew after slot 7 add: \{fh0} -> \{fh1}")
+  // Replace slot 7 with an even wider font
+  t.face_wider(7, 1.5)
+  wfb_check(face_add(7, "/fonts/face7_b.ttf"), "slot 7 replaced")
+  t.frame(ms=16.0)
+  let pw2 = plain_nodes[0].rect().2
+  let rw2 = rich_nodes[0].rect().2
+  let fh2 = field_nodes[0].rect().3
+  wfb_check(pw2 > pw1, "plain grew after slot 7 replace: \{pw1} -> \{pw2}")
+  wfb_check(rw2 > rw1, "rich grew after slot 7 replace: \{rw1} -> \{rw2}")
+  wfb_check(fh2 > fh1, "multiline field height grew after slot 7 replace: \{fh1} -> \{fh2}")
+  // Clear slot 7 -> returns to baseline metrics
+  face_clear(7)
+  t.frame(ms=16.0)
+  let pw3 = plain_nodes[0].rect().2
+  let rw3 = rich_nodes[0].rect().2
+  let fh3 = field_nodes[0].rect().3
+  wfb_check(pw3 == pw0, "plain restored after slot 7 clear: \{pw3} vs \{pw0}")
+  wfb_check(rw3 == rw0, "rich restored after slot 7 clear: \{rw3} vs \{rw0}")
+  wfb_check(fh3 == fh0, "multiline field height restored after slot 7 clear: \{fh3} vs \{fh0}")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: 2x wider face drives shorter, cut_middle, words_cut_now, and tracks" {
+  let face = signals::signal(Option::None)
+  let shorter_nodes : Array[view::View] = []
+  let cut_plain_nodes : Array[view::View] = []
+  let cut_rich_nodes : Array[view::View] = []
+  let overflow_nodes : Array[view::View] = []
+  let tracks_ref : signals::Ref[Option[view::Tracks]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::By(fn() { face.get() })) |> ignore
+    // 10 chars at 15pt (one line): 1x = 75pt, 2x = 150pt; container 110pt fits 1x, overflows 2x
+    let one_line = view::WordsLook::{ ..view::words_plain, wrap: false }
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(110.0))) |> ignore
+      shorter_nodes.push(b.words(view::Live::Is("0123456789"), look=one_line).shorter(["short"]))
+    })
+    |> ignore
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(110.0))) |> ignore
+      cut_plain_nodes.push(b.words(view::Live::Is("0123456789"), look=one_line).cut_middle(view::Live::Is(true)))
+    })
+    |> ignore
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(110.0))) |> ignore
+      cut_rich_nodes.push(b.words_runs(view::Live::Is([text::span("0123456789")]), look=one_line).cut_middle(view::Live::Is(true)))
+    })
+    |> ignore
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(110.0))) |> ignore
+      overflow_nodes.push(b.words(view::Live::Is("0123456789"), look=one_line))
+    })
+    |> ignore
+    root.box(fn(b) {
+      let tr = b.tracks(
+        fn() { [[view::TrackCell::Said([text::span("0123456789")], view::words_plain, view::runs_plain)]] },
+        fn() { 400.0 },
+        fn(e, _) { ([e[0][0].whole], e[0][0].whole) },
+      )
+      tracks_ref.v = Some(tr)
+    })
+    |> ignore
+  }, w=400.0, h=400.0)
+  t.face_wider(4, 0.5)
+  wfb_check(face_add(4, "/fonts/wide2x.ttf"), "face 4 added")
+  t.frame(ms=16.0)
+  let tr = match tracks_ref.v {
+    Some(x) => x
+    Option::None => abort("no tracks")
+  }
+  let tw0 = (tr.widths)().1
+  wfb_check(wfb_content(shorter_nodes[0]).words_drawn is Option::None, "shorter fits at 1x")
+  wfb_check(wfb_content(cut_plain_nodes[0]).words_drawn is Option::None, "cut_middle plain fits at 1x")
+  wfb_check(wfb_content(cut_rich_nodes[0]).runs[0].text == "0123456789", "cut_middle rich fits at 1x")
+  wfb_check(!overflow_nodes[0].words_cut_now(), "words_cut_now false at 1x")
+  face.set(Some(4))
+  t.frame(ms=16.0)
+  let tw1 = (tr.widths)().1
+  wfb_check(wfb_content(shorter_nodes[0]).words_drawn == Some("short"), "shorter picks alt at 2x")
+  wfb_check(wfb_content(cut_plain_nodes[0]).words_drawn is Some(_), "cut_middle plain truncates at 2x")
+  wfb_check(wfb_content(cut_rich_nodes[0]).runs[0].text != "0123456789", "cut_middle rich truncates at 2x")
+  wfb_check(overflow_nodes[0].words_cut_now(), "words_cut_now true at 2x")
+  wfb_check(tw1 > tw0 * 1.8, "tracks width doubled at 2x: \{tw0} -> \{tw1}")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: fixed-width Field advances drawn_rev and repaints with check_looks(false)" {
+  let face = signals::signal(Some(4))
+  let f = Field::new(text="fixed width")
+  let made : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::By(fn() { face.get() })) |> ignore
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(200.0))) |> ignore
+      made.push(field(b, f, max_lines=1))
+    })
+    |> ignore
+  }, w=300.0, h=200.0)
+  t.check_looks(false)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(5, "/fonts/face5.ttf"), "faces given")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let tf = match tree_fields.get(made[0].id()) {
+    Some(x) => x
+    Option::None => abort("no tree_field")
+  }
+  let rev0 = tf.drawn_rev
+  let cached0 = match tf.paint_cache {
+    Some(c) => c.words_face
+    Option::None => -1
+  }
+  wfb_check(cached0 == 4, "cached in face 4: \{cached0}")
+  face.set(Some(5))
+  t.frame(ms=16.0)
+  let rev1 = tf.drawn_rev
+  let cached1 = match tf.paint_cache {
+    Some(c) => c.words_face
+    Option::None => -1
+  }
+  wfb_check(rev1 > rev0, "drawn_rev advanced under check_looks(false): \{rev0} -> \{rev1}")
+  wfb_check(cached1 == 5, "repainted in face 5 under check_looks(false): \{cached1}")
+  t.dispose()
+  faces_reset()
+}

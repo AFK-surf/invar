@@ -48,7 +48,7 @@ struct RowNodes {
   mut bones : Int64
   mut sel : Bool
   mut layer : Int
-  mut direction : Direction
+  mut direction : view::Direction
   mut stint : Int
   mut scale : Double
   mut whole_px : Bool
@@ -588,7 +588,7 @@ fn row_nodes_new(list : Int, item : Int) -> RowNodes {
     bones: 0L,
     sel: false,
     layer: 0,
-    direction: Direction::Ltr,
+    direction: view::Direction::Ltr,
     stint: 0,
     scale: 0.0,
     whole_px: false,

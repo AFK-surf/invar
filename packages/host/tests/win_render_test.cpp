@@ -28,6 +28,7 @@
 #include "win_render.h"
 #include "cr_mips.h"
 #include "win_v19_portable_hlsl.h"
+#include "win_display_capture_stream_test.h"
 
 static size_t g_test_buf_len = 0;
 static ID3D11ShaderResourceView *g_test_pic_srv = NULL;
@@ -2680,6 +2681,10 @@ int main(int argc, char **argv) {
     ok = 0;
   }
 
+  if (pass == 2 && !capture_stream_test()) {
+    fprintf(stderr, "FAIL: HDR capture and explicit mip sampling\n");
+    ok = 0;
+  }
   if (!run_smooth_fades()) {
     fprintf(stderr, "FAIL: WARP smooth fades failed\n");
     ok = 0;

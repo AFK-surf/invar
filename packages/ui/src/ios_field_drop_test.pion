@@ -1,0 +1,66 @@
+// A finger's tap on a field on iOS (feel 1) puts the caret as it is let go, with iOS's own caret: no Android drop under
+// it (field_touch_feel's alone); Android's keeps its drop.
+
+import "signals"
+import "view"
+
+fn ifd_tap_field(platform : Int) -> (Bool, Bool, Bool) {
+  let fld = Field::new(text="hello world")
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(300.0) |> ignore
+      fid.v = Some(field(b, fld, max_lines=1, label="Msg").id())
+    })
+    |> ignore
+  }, w=390.0, h=700.0, platform=platform, pointing=Pointing::Finger)
+  t.run_for(400.0)
+  let (x, y, w, h) = match (view_tree(), fid.v) {
+    (Some(tr), Some(id)) => tr.drawn_bounds(id, drawn=true).unwrap_or((0.0, 0.0, 0.0, 0.0))
+    _ => (0.0, 0.0, 0.0, 0.0)
+  }
+  t.press_at(x + w * 0.5, y + h * 0.5)
+  let focused_on_down = fld.focused()
+  t.release(x + w * 0.5, y + h * 0.5)
+  t.run_for(50.0)
+  let c = g()
+  let drop = match c.editors.get(c.focus) {
+    Some(st) => st.handle_on
+    Option::None => false
+  }
+  let focused = fld.focused()
+  t.dispose()
+  (focused_on_down, focused, drop)
+}
+
+test "ios field drop: a finger's tap focuses an iOS field as it is let go, no Android drop; Android's drop kept" {
+  let (down_ios, ios, drop_ios) = ifd_tap_field(1)
+  debug_assert(!down_ios, "iOS: a finger's press waits for the tap")
+  debug_assert(ios, "iOS: the tap focuses the field")
+  debug_assert(!drop_ios, "iOS: no Android drop under the caret")
+  let (_, android, drop_android) = ifd_tap_field(2)
+  debug_assert(android, "Android: the tap focuses the field")
+  debug_assert(drop_android, "Android: its drop under the caret, as before")
+}
+
+test "ios field drop: only the menu's Select shows handles over the picked word" {
+  for from_menu in [false, true] {
+    let fld = Field::new(text="hello world")
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(300.0) |> ignore
+        field(b, fld, max_lines=1, label="Msg") |> ignore
+      })
+      |> ignore
+    }, w=390.0, h=700.0, platform=1, pointing=Pointing::Finger)
+    t.run_for(400.0)
+    fld.focus()
+    t.run_for(50.0)
+    fld.st.menu = true
+    t.ime_select(6, 11, from_menu=from_menu)
+    let (a, b) = fld.selection()
+    debug_assert(a == 6 && b == 11, "both sources pick the word")
+    debug_assert(fld.st.sel_handles == from_menu && fld.st.menu == from_menu, "only Select keeps menu and handles")
+    t.dispose()
+  }
+}

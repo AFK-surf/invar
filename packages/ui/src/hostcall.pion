@@ -149,6 +149,7 @@ pub struct FakeHost {
   priv window_corner : Double
   priv window_corners : Option[FixedArray[Double]]
   priv mut backdrop_supported : Bool
+  priv mut level_supported : Bool
   priv mut backdrop : Int
   priv mut font_scale : Double
   priv mut utc_offset : Int

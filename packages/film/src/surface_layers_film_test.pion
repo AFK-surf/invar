@@ -25,7 +25,7 @@ fn slf_str(c : (Int, Int, Int, Int)) -> String {
 }
 
 fn slf_render(w : Int, h : Int, tag : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
-  let png_path = "/tmp/invar_surface_film_\{tag}_\{process_id()}.png"
+  let png_path = film_test_tmp("invar_surface_film_\{tag}_\{process_id()}.png")
   let ok = picture(build, path=png_path, w=w.to_double(), h=h.to_double(), scale=2.0, dark=false)
   slf_check(ok, "film::picture must succeed for " + tag)
   host::install()

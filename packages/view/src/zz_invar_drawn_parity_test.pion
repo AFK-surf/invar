@@ -61,6 +61,7 @@ fn dp_drawn_eq(a : Drawn, b : Drawn) -> Bool {
   a.words_breaks == b.words_breaks &&
   a.words_optical == b.words_optical &&
   dp_opt_eq(a.words_tabular, b.words_tabular) &&
+  a.words_face == b.words_face &&
   a.glyphs_said == b.glyphs_said &&
   a.ellipsis_past == b.ellipsis_past &&
   dp_opt_eq(a.picture, b.picture) &&
@@ -449,6 +450,7 @@ fn dp_verify_paint_nodes(t : Tree, ids : Array[NodeId], label : String) -> Unit 
     dp_assert(pw.words_breaks == c.words_breaks, label + ": pw.words_breaks")
     dp_assert(pw.words_optical == c.words_optical, label + ": pw.words_optical")
     dp_assert(pw.words_tabular == c.words_tabular, label + ": pw.words_tabular")
+    dp_assert(pw.words_face == c.words_face, label + ": pw.words_face")
     dp_assert(pw.ellipsis_past == c.ellipsis_past, label + ": pw.ellipsis_past")
     for ov in [false, true] {
       let ref_after = c.edge.0 > 0.0 && (

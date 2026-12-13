@@ -123,6 +123,7 @@ typedef struct WinSlot {
   int panel;
   int borderless;
   int desired_level;
+  int level_requested;
   int no_activate;
   int ignores_mouse;
   MbHitRects hit_rects;
@@ -1640,6 +1641,7 @@ typedef struct {
   int (*move_resize)(Display *, Window, int, int, unsigned int, unsigned int);
   Status (*get_normal_hints)(Display *, Window, XSizeHints *, long *);
   void (*set_normal_hints)(Display *, Window, XSizeHints *);
+  Status (*send_event)(Display *, Window, Bool, long, XEvent *);
   int (*flush)(Display *);
 } LinuxX11Api;
 
@@ -1653,12 +1655,57 @@ static LinuxX11Api *linux_x11_api(void) {
       *(void **)&api.move_resize = dlsym(h, "XMoveResizeWindow");
       *(void **)&api.get_normal_hints = dlsym(h, "XGetWMNormalHints");
       *(void **)&api.set_normal_hints = dlsym(h, "XSetWMNormalHints");
+      *(void **)&api.send_event = dlsym(h, "XSendEvent");
       *(void **)&api.flush = dlsym(h, "XFlush");
     }
   }
   return &api;
 }
 #endif
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static int linux_level_supported(GdkDisplay *display) {
+#ifdef GDK_WINDOWING_X11
+  if (!display || !GDK_IS_X11_DISPLAY(display) || gdk_display_is_closed(display)) return 0;
+  LinuxX11Api *x11 = linux_x11_api();
+  GdkX11Screen *screen = gdk_x11_display_get_screen(display);
+  return x11->send_event && x11->flush && screen &&
+         gdk_x11_screen_supports_net_wm_hint(screen, "_NET_WM_STATE") &&
+         gdk_x11_screen_supports_net_wm_hint(screen, "_NET_WM_STATE_ABOVE");
+#else
+  (void)display;
+  return 0;
+#endif
+}
+
+// Ask the WM to change only ABOVE. A hidden window gets the last request on its next map.
+static void linux_apply_x11_level(WinSlot *o) {
+#ifdef GDK_WINDOWING_X11
+  if ((!o->desired_level && !o->level_requested) || o->closing || !o->win || !gtk_widget_get_mapped(o->win)) return;
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surface || !GDK_IS_X11_SURFACE(surface) || gdk_surface_is_destroyed(surface)) return;
+  GdkDisplay *display = gdk_surface_get_display(surface);
+  if (!linux_level_supported(display)) return;
+  Display *d = gdk_x11_display_get_xdisplay(display);
+  Window root = gdk_x11_display_get_xrootwindow(display);
+  Window xid = gdk_x11_surface_get_xid(surface);
+  if (!d || !root || !xid) return;
+  XEvent event = {0};
+  event.xclient.type = ClientMessage;
+  event.xclient.window = xid;
+  event.xclient.message_type = gdk_x11_get_xatom_by_name_for_display(display, "_NET_WM_STATE");
+  event.xclient.format = 32;
+  event.xclient.data.l[0] = o->desired_level > 0 ? 1 : 0;  // ADD or REMOVE, never TOGGLE
+  event.xclient.data.l[1] = gdk_x11_get_xatom_by_name_for_display(display, "_NET_WM_STATE_ABOVE");
+  event.xclient.data.l[3] = 1;  // application
+  LinuxX11Api *x11 = linux_x11_api();
+  x11->send_event(d, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
+  x11->flush(d);
+#else
+  (void)o;
+#endif
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 static void linux_apply_x11_frame(int wid) {
 #ifdef GDK_WINDOWING_X11
@@ -1790,6 +1837,7 @@ static void on_win_map(GtkWidget *w, gpointer data) {
   int wid = win_of_key(data);
   if (wid < 0) return;
   linux_apply_window_frame(wid);
+  linux_apply_x11_level(&win_slots[wid]);
   linux_apply_input_region(wid);
   away_back();
 }
@@ -2388,6 +2436,7 @@ static gboolean held_frame(gpointer data) {
 // Window `wid` gone (closed by the person, or by the app: mb_host_windows' 3; its GtkWindow destroyed): its views taken
 // off it, what it drew let go of (in the canvases' context), the app told between frames (MB_OUTSIDE_WINDOW; one the
 // app closed itself it knows of already).
+// Defer both close and notification, but run them before redraws so continuous painting cannot starve them.
 static gboolean win_closed_told(gpointer data) {
   int key = GPOINTER_TO_INT(data);
   int wid = mb_win_key_wid(key);
@@ -2417,9 +2466,23 @@ static gboolean win_closed_told(gpointer data) {
 static char role_path[4096];
 static void role_write(const MbRoleSizes *sizes) {
   char *dir = g_path_get_dirname(role_path);
-  if (g_mkdir_with_parents(dir, 0700) == 0)
-    g_file_set_contents_full(role_path, (const char *)sizes, sizeof *sizes, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+  int made = g_mkdir_with_parents(dir, 0700);
   g_free(dir);
+  if (made != 0) return;
+  // Quit waits only briefly. Publish a complete cache without waiting for a disk flush.
+  char *tmp = g_strconcat(role_path, ".XXXXXX", NULL);
+  int fd = g_mkstemp_full(tmp, O_WRONLY | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    size_t done = 0;
+    while (done < sizeof *sizes) {
+      ssize_t n = write(fd, (const char *)sizes + done, sizeof *sizes - done);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      done += (size_t)n;
+    }
+    if (close(fd) != 0 || done != sizeof *sizes || rename(tmp, role_path) != 0) unlink(tmp);
+  }
+  g_free(tmp);
 }
 #include "role_store.h"
 
@@ -2621,9 +2684,9 @@ static void win_closed(GtkWidget *w, gpointer data) {
     unsigned cgen = mb_win_gen_next(&win_close_gen_next);
     o->close_tell_pending = 1;
     o->close_tell_gen = cgen;
-    g_idle_add(win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)));
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)), NULL);
   } else {
-    g_idle_add(win_closed_told, GINT_TO_POINTER(0));
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(0), NULL);
   }
 }
 
@@ -2792,7 +2855,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (w && !win_slots[wid].closing) {
         role_keep(&win_slots[wid], 0);
         win_slots[wid].closing = 1;
-        g_idle_add(win_close_later, win_key(wid));
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_close_later, win_key(wid), NULL);
       } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
         win_slots[wid].close_tell_pending = 0;
       }
@@ -2822,6 +2885,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 11: return !presenting;
     // (the app run again: @hostapi.relaunch, linux_update.h)
     case 14: return relaunch();
+    case 18: return linux_level_supported(gdk_display_get_default());
     case 9:
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
@@ -2986,6 +3050,115 @@ void mb_host_edit_can(int32_t can) { (void)can; }
 // whether the clipboard's words are the last secret this app copied, to be taken off (while the clipboard is the
 // app's still: gdk_clipboard_is_local)
 static GdkContentProvider *secret_prov = NULL;
+
+int32_t mb_host_clipboard_files_supported(void) { return 1; }
+
+static int64_t clipboard_generation;
+
+static void clipboard_changed(GdkClipboard *cb, gpointer data) {
+  (void)cb; (void)data;
+  ++clipboard_generation;
+}
+
+static GdkClipboard *files_clipboard(void) {
+  GdkDisplay *display = gdk_display_get_default();
+  GdkClipboard *cb = display ? gdk_display_get_clipboard(display) : NULL;
+  if (cb && !g_object_get_data(G_OBJECT(cb), "invar-clipboard-changed")) {
+    g_signal_connect(cb, "changed", G_CALLBACK(clipboard_changed), NULL);
+    g_object_set_data(G_OBJECT(cb), "invar-clipboard-changed", GINT_TO_POINTER(1));
+    ++clipboard_generation;
+  }
+  return cb;
+}
+
+int64_t mb_host_clipboard_gen(void) {
+  return files_clipboard() ? clipboard_generation : -1;
+}
+
+typedef struct {
+  GPtrArray *files;
+  GString *uris, *gnome;
+} linux_clip_files;
+
+void mb_host_clipboard_files_free(void *prepared) {
+  linux_clip_files *list = prepared;
+  g_ptr_array_unref(list->files);
+  g_string_free(list->uris, TRUE);
+  g_string_free(list->gnome, TRUE);
+  g_free(list);
+}
+
+void *mb_host_clipboard_files_prepare(const char *paths) {
+  if (!*paths) return NULL;
+  linux_clip_files *list = g_new0(linux_clip_files, 1);
+  list->files = g_ptr_array_new_with_free_func(g_object_unref);
+  list->uris = g_string_new(NULL);
+  list->gnome = g_string_new("copy");
+  for (const char *p = paths; *p; p += strlen(p) + 1) {
+    char *path = realpath(p, NULL);
+    struct stat info;
+    char *uri = path && !stat(path, &info) && S_ISREG(info.st_mode) ? g_filename_to_uri(path, NULL, NULL) : NULL;
+    if (!uri) {
+      free(path);
+      mb_host_clipboard_files_free(list);
+      return NULL;
+    }
+    g_ptr_array_add(list->files, g_file_new_for_path(path));
+    g_string_append_printf(list->uris, "%s\r\n", uri);
+    g_string_append_printf(list->gnome, "\n%s", uri);
+    free(path);
+    g_free(uri);
+  }
+  return list;
+}
+
+static GdkContentProvider *clipboard_bytes(const char *mime, GString *data) {
+  GBytes *bytes = g_bytes_new(data->str, data->len);
+  GdkContentProvider *provider = gdk_content_provider_new_for_bytes(mime, bytes);
+  g_bytes_unref(bytes);
+  return provider;
+}
+
+#ifdef GDK_WINDOWING_WAYLAND
+// While unfocused, GTK can miss another client's selection and accept a local
+// provider even when the compositor rejects our old input serial. An embedded
+// host's active window need not be one of the framework's window slots.
+static gboolean clipboard_has_active_window(GdkDisplay *display) {
+  GListModel *windows = gtk_window_get_toplevels();
+  for (guint i = 0, n = g_list_model_get_n_items(windows); i < n; ++i) {
+    GtkWindow *window = g_list_model_get_item(windows, i);
+    gboolean active = gtk_widget_get_display(GTK_WIDGET(window)) == display && gtk_window_is_active(window);
+    g_object_unref(window);
+    if (active) return TRUE;
+  }
+  return FALSE;
+}
+#endif
+
+int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+#ifdef GDK_WINDOWING_WAYLAND
+  GdkDisplay *display = gdk_display_get_default();
+  if (display && GDK_IS_WAYLAND_DISPLAY(display) && !clipboard_has_active_window(display)) return 0;
+#endif
+  GdkClipboard *cb = files_clipboard();
+  if (!cb || !prepared) return 0;
+  linux_clip_files *list = prepared;
+  GdkContentProvider *providers[3];
+  size_t count = 0;
+  providers[count++] = clipboard_bytes("text/uri-list", list->uris);
+  providers[count++] = clipboard_bytes("x-special/gnome-copied-files", list->gnome);
+#if GTK_CHECK_VERSION(4, 8, 0)
+  // Supply the native type for same-process Ctrl+V. GTK 4.6 only has the URI deserializer.
+  GdkFileList *files = gdk_file_list_new_from_array((GFile **)list->files->pdata, list->files->len);
+  providers[count++] = gdk_content_provider_new_typed(GDK_TYPE_FILE_LIST, files);
+  g_boxed_free(GDK_TYPE_FILE_LIST, files);
+#endif
+  GdkContentProvider *provider = gdk_content_provider_new_union(providers, count);
+  gboolean ok = (expected < 0 || expected == clipboard_generation) && gdk_clipboard_set_content(cb, provider);
+  g_object_unref(provider);
+  if (ok) g_clear_object(&secret_prov);
+  return ok;
+}
 
 // Words on the clipboard, and whether GTK's clipboard claim succeeded (@hostapi.clipboard_set_then): 0 with no
 // window's clipboard yet or if gdk_clipboard_set_content refused the claim (prior content and secret_prov preserved).
@@ -3798,8 +3971,14 @@ void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth) {
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
-  (void)wid;
-  (void)level;
+  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3) return;
+  WinSlot *o = &win_slots[wid];
+  if (o->closing || (wid && !o->win)) return;
+  // Keep the opening spec intact on Wayland: it determines the surface role.
+  if (o->win && !linux_level_supported(gtk_widget_get_display(o->win))) return;
+  o->desired_level = level;
+  o->level_requested = 1;
+  linux_apply_x11_level(o);
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {

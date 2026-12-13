@@ -218,7 +218,20 @@ double mb_app_scale(void) { return 1.0; }
 static double test_present_time_ms = 0.0;
 #define MB_WIN_TEST_PRESENT_TIME_MS test_present_time_ms
 #include <d3d11_1.h>
+struct AppliedClip {
+  void *clip;
+  float l, t, r, b, radius;
+  int mode;
+};
+static AppliedClip first_clip, last_clip;
+static int clips_applied;
+static void record_clip(void *clip, float l, float t, float r, float b, float radius, int mode) {
+  last_clip = {clip, l, t, r, b, radius, mode};
+  if (!clips_applied++) first_clip = last_clip;
+}
+#define MB_WIN_PANEL_CLIP_APPLIED record_clip
 #include "win_render.cpp"
+#include "embed_receipt.h"
 #include "frame_late.h"
 
 static int failed = 0;
@@ -899,7 +912,7 @@ static void test_win_triple_buffer_headroom(void) {
   win_device_teardown();
   rw = &render_wins[0];
   render_win_fresh(rw);
-  HWND hw = CreateWindowExW(0, L"STATIC", L"win_triple_buf_test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 160, 160,
+  HWND hw = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"win_triple_buf_test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 160, 160,
                             NULL, NULL, NULL, NULL);
   CHECK(hw != NULL);
   if (hw) {
@@ -942,11 +955,39 @@ static void test_win_triple_buffer_headroom(void) {
     mb_render_set_size(W, H, (double)W, (double)H, 1.0);
     check_device_and_chain(0);
 
+    // A bucket is larger than the panel. Check the actual successful DirectComposition calls
+    // both when recreating the visual and after reconciling it with the HWND's client size.
+    auto check_clip = [&](const AppliedClip &applied, int w, int h) {
+      CHECK(rw->dclip && applied.clip == rw->dclip);
+      CHECK(applied.l == 0 && applied.t == 0 && applied.r == (float)w && applied.b == (float)h);
+      CHECK(applied.radius == 18.0f && applied.mode == DCOMPOSITION_BORDER_MODE_SOFT);
+    };
+    CHECK(dcomp && droot);
+    mb_render_set_corner_radius(0, 18.0f);
+    check_clip(last_clip, W, H);
+    rw->resizing = 1;
+    mb_render_set_size(301, 203, 301.0, 203.0, 1.0);
+    CHECK(chain_w > fb_w && chain_h > fb_h);
+    check_clip(last_clip, 301, 203);
+
     // Device-loss rebuild must preserve MaxFrameLatency == 1 and BufferCount == 3.
     win_device_teardown();
+    CHECK(!rw->dclip && rw->corner_radius_px == 18.0f);
+    clips_applied = 0;
     dev_lost_until_ms = 0;
     CHECK(win_device_rebuild() == 1);
     check_device_and_chain(0);
+    CHECK(clips_applied >= 2);
+    check_clip(first_clip, 301, 203);
+    check_clip(last_clip, fb_w, fb_h);
+    mb_render_set_size(301, 203, 301.0, 203.0, 1.0);
+    CHECK(chain_w > fb_w && chain_h > fb_h);
+    check_clip(last_clip, fb_w, fb_h);
+    printf("win_vbuf: panel rebuild clip 0,0,%d,%d chain %d x %d radius %.1f soft %d\n",
+           fb_w, fb_h, chain_w, chain_h, last_clip.radius, last_clip.mode == DCOMPOSITION_BORDER_MODE_SOFT);
+    mb_render_set_corner_radius(0, 0.0f);
+    CHECK(!rw->dclip);
+    rw->resizing = 0;
 
     // MBUI_NO_DCOMP=1 (make_own_chain -> FLIP_DISCARD): must preserve MaxFrameLatency == 1, BufferCount == 3,
     // and present partial redraws via Present() (not Present1 DirtyRects, which fails on FLIP_DISCARD).
@@ -1041,12 +1082,13 @@ static void strict_lose_device_no_dcomp(void) {
 }
 static void test_strict_surface_waits_for_dcomp(void) {
   int f0 = failed;
+  CHECK(!mb_render_views_retrying(-1) && !mb_render_views_retrying(MB_WINS));
   win_device_teardown();
   for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
   rw = &render_wins[0];
   SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
   SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-  HWND primary = CreateWindowExW(0, L"STATIC", L"strict primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL, NULL,
+  HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"strict primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL, NULL,
                                  NULL, NULL);
   HWND side = primary ? CreateWindowExW(0, L"STATIC", L"strict side", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
                                         NULL, NULL, NULL) : NULL;
@@ -1059,14 +1101,27 @@ static void test_strict_surface_waits_for_dcomp(void) {
     CHECK(mb_render_open_ex(1, side, 1) == 1 && mb_render_open_ex(2, sibling, 0) == 1);
     CHECK(strict_present_drawn(1, 0.9) == 1 && strict_present_drawn(2, 0.8) == 1);
     CHECK(mb_render_composed(1) == 1);
+    static int observed_composition, material_want, material_on, material_restored;
+    observed_composition = -1;
+    material_want = 3, material_on = 3, material_restored = 0;  // a rounded panel with the app's material
+    // The host's resync (win_backdrop.h) as the window's message loop runs it after each notice.
+    mb_render_set_panel_changed(1, [](int wid) {
+      observed_composition = mb_render_composed(wid);
+      int act = mb_win_backdrop_resync(material_want, material_on, observed_composition);
+      if (act < 0) material_on = 0;
+      if (act > 0) material_on = material_want, material_restored++;
+    });
     uint32_t rebuilds0 = dev_rebuild_count;
     test_present_time_ms = 50000.0;  // (the renderer's clock, win_now_qpc_ms, held still: the backoff counted on it)
     test_wake_window_calls = 0;
     strict_lose_device_no_dcomp();
     CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);  // the device stands (before: 0, torn down again)
     CHECK(strict_present_drawn(2, 0.35) == 1);  // the opaque one draws again
+    CHECK(observed_composition == 0);
+    CHECK(material_on == 0 && material_want == 3 && material_restored == 0);  // taken off, the app's kind kept
     CHECK(!strict_has_chain(1) && mb_render_composed(1) == 0);  // the strict one waits, never opaque
     CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
+    CHECK(mb_render_views_retrying(1) && !mb_render_views_retrying(0) && !mb_render_views_retrying(2));
     CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 100.0);  // that one alone woken
     pace_owed = 0;
     int req0 = test_request_frame_calls;
@@ -1091,6 +1146,10 @@ static void test_strict_surface_waits_for_dcomp(void) {
     SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
     CHECK(strict_present_drawn(1, 0.6) == 1);
     CHECK(strict_has_chain(1) && mb_render_composed(1) == 1 && render_wins[1].chain_wait_at == 0.0);
+    CHECK(observed_composition == 1);
+    CHECK(material_on == 3 && material_restored == 1);  // put back by itself
+    mb_render_set_panel_changed(1, NULL);
+    CHECK(!mb_render_views_retrying(1) && !mb_render_views_retrying(2));
     CHECK(dev_rebuild_count == rebuilds0 + 1);
     CHECK(strict_present_drawn(2, 0.4) == 1);
     test_present_time_ms = 0.0;
@@ -1183,7 +1242,7 @@ static void test_opaque_fallback_surface(void) {
   rw = &render_wins[0];
   SetEnvironmentVariableW(L"MBUI_ALLOW_OPAQUE_CLEAR", NULL);
   SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
-  HWND primary = CreateWindowExW(0, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
+  HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"fallback primary", WS_POPUP | WS_VISIBLE, 30, 30, 520, 200, NULL,
                                  NULL, NULL, NULL);
   HWND side = primary ? CreateWindowExW(0, L"STATIC", L"opted in", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
                                         NULL, NULL, NULL) : NULL;
@@ -1220,6 +1279,7 @@ static void test_opaque_fallback_surface(void) {
     mb_render_sync_own_hwnd(1, 120, 120);
     CHECK(render_wins[1].chain_wait_at == 50100.0 && render_wins[1].chain_wait_n == 1);
     CHECK(!strict_has_chain(3) && mb_render_composed(3) == 0);
+    CHECK(mb_render_views_retrying(1) && mb_render_views_retrying(3) && !mb_render_views_retrying(0));
     // The first frame after the change shows nothing and asks for the next at once.
     test_wake_window_last_wid = -1;
     CHECK(strict_present(1, 0.5) == 0);
@@ -1242,6 +1302,7 @@ static void test_opaque_fallback_surface(void) {
     test_wake_window_last_wid = -1;
     CHECK(strict_present(1, 0.3) == 0);
     CHECK(mb_render_composed(1) == 1 && render_wins[1].own_held == own && chain_of(1) != own);
+    CHECK(!mb_render_views_retrying(1) && mb_render_views_retrying(3));
     CHECK(render_wins[1].own_hwnd != NULL && IsWindow(render_wins[1].own_hwnd));
     CHECK(test_wake_window_last_wid == 1 && test_wake_window_last_ms == 0.0 && render_wins[1].chain_wait_at == 0.0);
     CHECK(strict_present_drawn(1, 0.3) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
@@ -1333,11 +1394,13 @@ static void test_opaque_fallback_surface(void) {
     CHECK(mb_render_init(NULL) == 1 && dcomp == NULL);
     CHECK(mb_render_open_ex(1, side, 2) == 1 && mb_render_open_ex(3, strict, 1) == 0);
     CHECK(mb_render_composed(1) == 0 && render_wins[1].chain_wait_at > 0.0);
+    CHECK(mb_render_views_retrying(1));
     CHECK(render_wins[1].own_hwnd != NULL && GetParent(render_wins[1].own_hwnd) == side);
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 0);
     SetEnvironmentVariableW(L"MBUI_NO_DCOMP", NULL);
     mb_render_chains_retry_now();
     CHECK(strict_present(1, 0.7) == 0 && mb_render_composed(1) == 1 && render_wins[1].own_held != NULL);
+    CHECK(!mb_render_views_retrying(1));
     CHECK(render_wins[1].own_hwnd != NULL && IsWindow(render_wins[1].own_hwnd));
     CHECK(strict_present_drawn(1, 0.7) == 1 && mb_render_composed(1) == 1 && render_wins[1].own_held == NULL);
     CHECK(render_wins[1].own_hwnd == NULL);
@@ -2940,6 +3003,744 @@ static void test_win_display_change_filter(void) {
   if (failed == f0) printf("win_vbuf: display_changed filter ok\n");
 }
 
+// 27. A hidden top-level window brought back after its hide trimmed it to 16x16 (win_reveal.h, win_app.c
+//     win_reshow_hold / win_rehide_release / held_shown_now): held cloaked till its frame back is presented, never
+//     twice, let go of when hidden again first, a failed cloak no hold, embedded children and keep_cloaked kept.
+#ifndef DWM_CLOAKED_APP
+#define DWM_CLOAKED_APP 0x0000001
+#endif
+static int reshow_cloak_calls, reshow_uncloak_calls;
+static int reshow_dwm_cloak(void *h, int on) {
+  BOOL b = on ? TRUE : FALSE;
+  if (on) reshow_cloak_calls++;
+  else reshow_uncloak_calls++;
+  return SUCCEEDED(DwmSetWindowAttribute((HWND)h, DWMWA_CLOAK, &b, sizeof b));
+}
+static int reshow_failing_cloak(void *, int on) {
+  if (on) reshow_cloak_calls++;
+  else reshow_uncloak_calls++;
+  return 0;
+}
+static int reshow_counting_cloak(void *, int on) {
+  if (on) reshow_cloak_calls++;
+  else reshow_uncloak_calls++;
+  return 1;
+}
+static int reshow_cloaked(HWND h) {
+  DWORD c = 0;
+  if (FAILED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &c, sizeof c))) return -1;
+  return (c & DWM_CLOAKED_APP) ? 1 : 0;
+}
+
+// The host's slot as these helpers see it, driven as win_app.c drives it.
+struct ReshowSlot {
+  HWND h;
+  int embedded, closing, keep_cloaked, held, present_retries, trimmed;
+  uint64_t buf_gen;
+};
+static void reshow_hide(ReshowSlot *s, mb_win_cloak_fn fn) {
+  // (WM_SHOWWINDOW(FALSE): trimmed while WS_VISIBLE is still set, the window passed as the one hiding)
+  ShowWindow(s->h, SW_HIDE);
+  mb_win_buffer_lost(s->embedded, &s->buf_gen, &s->trimmed, &s->held, NULL);
+  mb_win_rehide_release(s->h, s->closing, s->keep_cloaked, &s->held, &s->present_retries, fn);
+}
+static int reshow_show(ReshowSlot *s, mb_win_cloak_fn fn) {
+  int held = mb_win_reshow_hold(s->h, s->embedded, s->closing, IsWindowVisible(s->h) != 0, s->trimmed, &s->held,
+                                &s->present_retries, fn);
+  ShowWindow(s->h, SW_SHOWNOACTIVATE);
+  return held;
+}
+static void reshow_present(ReshowSlot *s, int ok) {
+  int win0_rev = 0, sub = 0, pres = 0, want = 0;
+  double paced_at = -1.0, margin = 0.0;
+  int must = mb_win_must_present(s->held, 0, 0, 0, 1);
+  mb_win_on_present_result(must, ok, ok, 0, 0, 128.0, 128.0, 1000.0, &s->held, &win0_rev, &sub, &pres,
+                           &s->present_retries, &want, &paced_at, &margin);
+  mb_win_trim_on_present(ok, &s->trimmed);
+}
+static void reshow_shown_now(ReshowSlot *s, mb_win_cloak_fn fn) {
+  if (s->held != 2 || s->closing) return;
+  s->held = 0;
+  if (!s->keep_cloaked) fn(s->h, 0);
+}
+
+// The first window (slot 0) as held_shown_now drives it: its own hold as it is brought back, the app's reveal after a
+// frame (mb_app_reveal_after_frame: win0_reveal 1) and the single uncloak decision (mb_win0_reveal_step).
+struct ReshowWin0 {
+  int held, trimmed, win0_reveal, to_show, shown, keep_cloaked, retries;
+  double paced_at, paced_margin, uncloak_retry_at;
+};
+static mb_win_cloak_fn reshow_flaky_base;
+static int reshow_flaky_fail_uncloaks;
+static int reshow_flaky_cloak(void *h, int on) {
+  if (!on && reshow_flaky_fail_uncloaks > 0) {
+    reshow_flaky_fail_uncloaks--;
+    reshow_uncloak_calls++;
+    return 0;
+  }
+  return reshow_flaky_base(h, on);
+}
+static void reshow_win0_present(ReshowWin0 *w, int pics_missing, double frame_w, double now) {
+  int sub = 0, pres = 0, want = 0;
+  int must = mb_win_must_present(w->held, 1, w->win0_reveal, w->to_show, w->shown);
+  mb_win_on_present_result(must, 1, 1, 1, pics_missing, frame_w, 120.0, now, &w->held, &w->win0_reveal, &sub, &pres,
+                           &w->retries, &want, &w->paced_at, &w->paced_margin);
+  mb_win_trim_on_present(1, &w->trimmed);
+}
+static int reshow_win0_shown_now(ReshowWin0 *w, void *h, double now, mb_win_cloak_fn fn) {
+  int first_ready = mb_win_try_reveal_win0(&w->to_show, &w->shown, 1, 1);
+  return mb_win0_reveal_step(h, &w->held, &w->win0_reveal, first_ready, w->to_show && !w->shown, 0, w->keep_cloaked,
+                             now, &w->uncloak_retry_at, &w->paced_at, &w->paced_margin, fn);
+}
+// Hidden (trimmed), brought back (held), the app's reveal asked: mode 0 a frame with pictures missing, 1 one 32 px
+// wide, 2 a complete one, 3 a complete one kept cloaked; then the next complete frame.
+static void reshow_win0_scenarios(void *h, mb_win_cloak_fn fn, int dwm) {
+  for (int mode = 0; mode < 4; mode++) {
+    ReshowWin0 w = {0, 0, 0, 0, 1, mode == 3, 0, -1.0, 0.0, -1.0};
+    uint64_t gen = 0;
+    mb_win_buffer_lost(0, &gen, &w.trimmed, &w.held, &w.win0_reveal);
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, fn) == 1 && w.held == 1);
+    w.win0_reveal = 1;  // mb_app_reveal_after_frame(0)
+    reshow_win0_present(&w, mode == 0, mode == 1 ? 32.0 : 160.0, 1000.0);
+    CHECK(w.held == 2);
+    int un = reshow_win0_shown_now(&w, h, 1000.0, fn);
+    if (mode < 2) {
+      // the app's reveal still waits: the hold ends its own wait, the window stays cloaked
+      CHECK(un == 0 && w.held == 0 && w.win0_reveal == 1 && reshow_uncloak_calls == 0);
+      if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+      reshow_win0_present(&w, 0, 160.0, 1016.0);
+      CHECK(w.win0_reveal == 2);
+      un = reshow_win0_shown_now(&w, h, 1016.0, fn);
+    }
+    if (mode == 3) {
+      CHECK(un == 0 && reshow_uncloak_calls == 0 && w.held == 0 && w.win0_reveal == 0);
+      if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+      fn(h, 0);
+    } else {
+      CHECK(un == 1 && reshow_uncloak_calls == 1 && w.held == 0 && w.win0_reveal == 0);
+      if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+    }
+    // nothing owed: a later round uncloaks nothing more
+    CHECK(reshow_win0_shown_now(&w, h, 1032.0, fn) == 0);
+  }
+  // One uncloak refused: the reveal kept owed (held 2) and retried on the paced timer; the next round uncloaks.
+  {
+    ReshowWin0 w = {0, 1, 0, 0, 1, 0, 0, -1.0, 0.0, -1.0};
+    reshow_flaky_base = fn;
+    reshow_flaky_fail_uncloaks = 1;
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, reshow_flaky_cloak) == 1);
+    reshow_win0_present(&w, 0, 160.0, 2000.0);
+    CHECK(reshow_win0_shown_now(&w, h, 2000.0, reshow_flaky_cloak) == 0);
+    CHECK(w.held == 2 && reshow_uncloak_calls == 1 && w.paced_at == 2000.0 + MB_WIN_RETRY_BACKOFF_MS);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+    reshow_win0_present(&w, 0, 160.0, w.paced_at);
+    CHECK(reshow_win0_shown_now(&w, h, w.paced_at, reshow_flaky_cloak) == 1);
+    CHECK(w.held == 0 && reshow_uncloak_calls == 2);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+  // The first showing (window_hold) and the app's reveal together: one uncloak, once both are there.
+  {
+    ReshowWin0 w = {0, 0, 1, 1, 0, 0, 0, -1.0, 0.0, -1.0};
+    fn(h, 1);
+    reshow_uncloak_calls = 0;
+    reshow_win0_present(&w, 1, 160.0, 3000.0);
+    CHECK(reshow_win0_shown_now(&w, h, 3000.0, fn) == 0 && w.shown == 1 && reshow_uncloak_calls == 0);
+    reshow_win0_present(&w, 0, 160.0, 3016.0);
+    CHECK(reshow_win0_shown_now(&w, h, 3016.0, fn) == 1 && reshow_uncloak_calls == 1);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+  // The app's reveal's frame there (win0_reveal 2), then hidden (trimmed) and shown again before any round: that frame
+  // was given back by the trim, so the reveal waits again for a complete frame after it (one with pictures missing
+  // uncloaks nothing).
+  {
+    ReshowWin0 w = {0, 1, 0, 0, 1, 0, 0, -1.0, 0.0, -1.0};
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, fn) == 1);
+    w.win0_reveal = 1;
+    reshow_win0_present(&w, 0, 160.0, 4000.0);
+    CHECK(w.held == 2 && w.win0_reveal == 2);
+    // hidden: win_note_trimmed (mb_win_buffer_lost: the reveal and the hold's frame given back), win_rehide_release
+    uint64_t gen = 0;
+    mb_win_buffer_lost(0, &gen, &w.trimmed, &w.held, &w.win0_reveal);
+    CHECK(w.win0_reveal == 1 && w.held == 1 && gen == 1);
+    mb_win_rehide_release(h, 0, 0, &w.held, &w.retries, fn);
+    CHECK(w.held == 0 && reshow_uncloak_calls == 1);
+    // shown again: held anew (win_reshow_hold: mb_win0_reveal_on_trim again, a no-op here)
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, fn) == 1 && w.held == 1);
+    mb_win0_reveal_on_trim(&w.win0_reveal);
+    CHECK(reshow_win0_shown_now(&w, h, 4004.0, fn) == 0 && reshow_uncloak_calls == 1);
+    reshow_win0_present(&w, 1, 160.0, 4016.0);
+    CHECK(w.held == 2 && w.win0_reveal == 1);
+    CHECK(reshow_win0_shown_now(&w, h, 4016.0, fn) == 0 && w.held == 0 && reshow_uncloak_calls == 1);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+    reshow_win0_present(&w, 0, 160.0, 4032.0);
+    CHECK(reshow_win0_shown_now(&w, h, 4032.0, fn) == 1 && reshow_uncloak_calls == 2);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+    // (a reveal not yet ready is left as it is)
+    int rev = 1;
+    mb_win0_reveal_on_trim(&rev);
+    CHECK(rev == 1);
+    rev = 0;
+    mb_win0_reveal_on_trim(&rev);
+    CHECK(rev == 0);
+  }
+  // Uncloaks refused while another window animates (a round every 16 ms): DWM asked once, then not again till
+  // MB_WIN_RETRY_BACKOFF_MS is past; for the first window and for one beside it alike.
+  {
+    ReshowWin0 w = {0, 1, 0, 0, 1, 0, 0, -1.0, 0.0, -1.0};
+    int held1 = 0, retries1 = 0;
+    double retry1 = -1.0, paced1 = -1.0, margin1 = 0.0;
+    reshow_flaky_base = fn;
+    reshow_flaky_fail_uncloaks = 1000;
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, reshow_flaky_cloak) == 1);
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, 1, &held1, &retries1, reshow_flaky_cloak) == 1);
+    reshow_win0_present(&w, 0, 160.0, 5000.0);
+    held1 = 2;  // (its frame presented)
+    CHECK(reshow_win0_shown_now(&w, h, 5000.0, reshow_flaky_cloak) == 0);
+    CHECK(mb_win_held_shown_step(h, &held1, 0, 5000.0, &retry1, &paced1, &margin1, reshow_flaky_cloak) == 0);
+    CHECK(reshow_uncloak_calls == 2 && w.held == 2 && held1 == 2);
+    CHECK(w.uncloak_retry_at == 5000.0 + MB_WIN_RETRY_BACKOFF_MS && retry1 == 5000.0 + MB_WIN_RETRY_BACKOFF_MS);
+    CHECK(w.paced_at == 5000.0 + MB_WIN_RETRY_BACKOFF_MS && paced1 == 5000.0 + MB_WIN_RETRY_BACKOFF_MS);
+    for (int j = 1; j <= 15; j++) {
+      double now = 5000.0 + 16.0 * j;
+      CHECK(reshow_win0_shown_now(&w, h, now, reshow_flaky_cloak) == 0);
+      CHECK(mb_win_held_shown_step(h, &held1, 0, now, &retry1, &paced1, &margin1, reshow_flaky_cloak) == 0);
+    }
+    CHECK(reshow_uncloak_calls == 2 && w.held == 2 && held1 == 2);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+    // due: asked once more each, refused again, the next try 250 ms on
+    CHECK(reshow_win0_shown_now(&w, h, 5250.0, reshow_flaky_cloak) == 0);
+    CHECK(mb_win_held_shown_step(h, &held1, 0, 5250.0, &retry1, &paced1, &margin1, reshow_flaky_cloak) == 0);
+    CHECK(reshow_uncloak_calls == 4 && w.uncloak_retry_at == 5500.0 && retry1 == 5500.0);
+    // DWM takes it again: uncloaked at the next due round, the retry cleared
+    reshow_flaky_fail_uncloaks = 0;
+    CHECK(reshow_win0_shown_now(&w, h, 5300.0, reshow_flaky_cloak) == 0 && reshow_uncloak_calls == 4);
+    CHECK(reshow_win0_shown_now(&w, h, 5500.0, reshow_flaky_cloak) == 1);
+    CHECK(mb_win_held_shown_step(h, &held1, 0, 5500.0, &retry1, &paced1, &margin1, reshow_flaky_cloak) == 1);
+    CHECK(w.held == 0 && held1 == 0 && w.uncloak_retry_at < 0.0 && retry1 < 0.0);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+  // Its own frame redrawn meanwhile (the pace taken): the retry's wake set back, DWM not asked; idle, it still wakes at
+  // the retry. While the retry waits, frames_paced_with skips the reveal's mb_render_finish (mb_win_uncloak_waits).
+  {
+    ReshowWin0 w = {0, 1, 0, 0, 1, 0, 0, -1.0, 0.0, -1.0};
+    reshow_flaky_base = fn;
+    reshow_flaky_fail_uncloaks = 1;
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, reshow_flaky_cloak) == 1);
+    reshow_win0_present(&w, 0, 160.0, 6000.0);
+    w.paced_at = 6100.0;  // (an earlier pace)
+    CHECK(reshow_win0_shown_now(&w, h, 6000.0, reshow_flaky_cloak) == 0);
+    CHECK(w.held == 2 && w.uncloak_retry_at == 6250.0 && w.paced_at == 6100.0 && reshow_uncloak_calls == 1);
+    CHECK(mb_win_uncloak_waits(6016.0, &w.uncloak_retry_at) && !mb_win_uncloak_waits(6250.0, &w.uncloak_retry_at));
+    w.paced_at = -1.0;  // (taken by its own frame at 6100)
+    reshow_win0_present(&w, 0, 160.0, 6100.0);
+    CHECK(reshow_win0_shown_now(&w, h, 6100.0, reshow_flaky_cloak) == 0);
+    CHECK(w.held == 2 && w.paced_at == 6250.0 && w.uncloak_retry_at == 6250.0 && reshow_uncloak_calls == 1);
+    CHECK(reshow_win0_shown_now(&w, h, w.paced_at, reshow_flaky_cloak) == 1 && reshow_uncloak_calls == 2);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+  // The app's reveal's frame there (win0_reveal 2), its uncloak refused: the reveal kept as it is (not folded into
+  // `held`), so hidden (trimmed) and shown again it waits for a complete frame after the trim; one with pictures
+  // missing uncloaks nothing even with DWM taking uncloaks again.
+  {
+    ReshowWin0 w = {0, 1, 0, 0, 1, 0, 0, -1.0, 0.0, -1.0};
+    reshow_flaky_base = fn;
+    reshow_flaky_fail_uncloaks = 1000;
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, reshow_flaky_cloak) == 1);
+    w.win0_reveal = 1;
+    reshow_win0_present(&w, 0, 160.0, 7000.0);
+    CHECK(w.held == 2 && w.win0_reveal == 2);
+    CHECK(reshow_win0_shown_now(&w, h, 7000.0, reshow_flaky_cloak) == 0);
+    CHECK(w.win0_reveal == 2 && w.held == 2 && reshow_uncloak_calls == 1);
+    // not due: both kept, DWM not asked
+    CHECK(reshow_win0_shown_now(&w, h, 7016.0, reshow_flaky_cloak) == 0);
+    CHECK(w.win0_reveal == 2 && w.held == 2 && reshow_uncloak_calls == 1);
+    // hidden (trimmed; its uncloak refused again on the hide), then shown again before any round
+    uint64_t gen = 0;
+    mb_win_buffer_lost(0, &gen, &w.trimmed, &w.held, &w.win0_reveal);
+    CHECK(w.win0_reveal == 1 && w.held == 1);
+    w.uncloak_retry_at = -1.0;  // (win_rehide_release)
+    CHECK(mb_win_rehide_release(h, 0, 0, &w.held, &w.retries, reshow_flaky_cloak) == 0 && w.held == 2);
+    CHECK(mb_win_reshow_hold(h, 0, 0, 0, w.trimmed, &w.held, &w.retries, reshow_flaky_cloak) == 1 && w.held == 1);
+    mb_win0_reveal_on_trim(&w.win0_reveal);
+    reshow_flaky_fail_uncloaks = 0;  // (DWM takes uncloaks again)
+    reshow_win0_present(&w, 1, 160.0, 7032.0);
+    CHECK(w.held == 2 && w.win0_reveal == 1);
+    int calls = reshow_uncloak_calls;
+    CHECK(reshow_win0_shown_now(&w, h, 7032.0, reshow_flaky_cloak) == 0);
+    CHECK(w.held == 0 && w.win0_reveal == 1 && reshow_uncloak_calls == calls);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+    reshow_win0_present(&w, 0, 160.0, 7048.0);
+    CHECK(reshow_win0_shown_now(&w, h, 7048.0, reshow_flaky_cloak) == 1 && reshow_uncloak_calls == calls + 1);
+    CHECK(w.held == 0 && w.win0_reveal == 0 && w.uncloak_retry_at < 0.0);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+  // The first showing taken with its uncloak refused: no state of its own left, so it is kept owed as `held` 2.
+  {
+    ReshowWin0 w = {0, 0, 0, 1, 0, 0, 0, -1.0, 0.0, -1.0};
+    fn(h, 1);
+    reshow_flaky_base = fn;
+    reshow_flaky_fail_uncloaks = 1;
+    reshow_uncloak_calls = 0;
+    reshow_win0_present(&w, 0, 160.0, 8000.0);
+    CHECK(reshow_win0_shown_now(&w, h, 8000.0, reshow_flaky_cloak) == 0);
+    CHECK(w.shown == 1 && w.held == 2 && w.win0_reveal == 0 && reshow_uncloak_calls == 1);
+    CHECK(reshow_win0_shown_now(&w, h, 8250.0, reshow_flaky_cloak) == 1 && w.held == 0 && reshow_uncloak_calls == 2);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+}
+
+// The app hiding or minimizing its window inside its own frame (ui::on_before_frame -> window_set_visible(wid, false),
+// or its minimize): the trim (WM_SHOWWINDOW(FALSE) / WM_SIZE(SIZE_MINIMIZED)) takes the buffer draw_frame sized the
+// frame for, so that frame is not presented nor counted (mb_win_buffer_lost, mb_win_frame_lost). Modes: 0 no hide,
+// 1 hidden in it and shown again later, 2 hidden and shown again in it, 3 minimized in it and restored later,
+// 4 minimized and restored in it. Hidden: cloaked as it is shown again; minimized: never cloaked (DWM kept its
+// thumbnail). For the first window (is_win0: mb_win0_reveal_step, its app's reveal waiting) and one beside it
+// (mb_win_held_shown_step).
+static void reshow_frame_trim_modes(void *h, mb_win_cloak_fn fn, int dwm) {
+  for (int is_win0 = 0; is_win0 < 2; is_win0++) {
+    for (int mode = 0; mode < 5; mode++) {
+      int held = 0, trimmed = 0, retries = 0, want = 0, deferred = 0, away = 0, rev = 0, sub = 0, pres = 0;
+      int presented_px = 0, minimizes = mode >= 3;
+      uint64_t buf_gen = 0, frame_gen = 0;
+      double paced_at = -1.0, margin = 0.0, retry_at = -1.0;
+      reshow_cloak_calls = reshow_uncloak_calls = 0;
+      // (the renderer's trim took this window's chain: win_note_trimmed)
+      auto lost = [&]() { mb_win_buffer_lost(0, &buf_gen, &trimmed, &held, is_win0 ? &rev : NULL); };
+      auto hide = [&]() {
+        away = 1;
+        lost();
+        if (!minimizes) mb_win_rehide_release(h, 0, 0, &held, &retries, fn);
+      };
+      auto show = [&]() {
+        // (restored from minimized: visible all along, win_reshow_hold leaves it)
+        if (mb_win_reshow_hold(h, 0, 0, minimizes, trimmed, &held, &retries, fn)) retry_at = -1.0;
+        away = 0;
+        mb_win_restore_frame_on_show(&want, &deferred, 1);
+      };
+      auto present = [&](int px) {
+        if (mb_win_frame_lost(buf_gen, frame_gen, away, &want, &deferred)) return;
+        presented_px = px;
+        int must = mb_win_must_present(held, is_win0, rev, 0, 1);
+        mb_win_on_present_result(must, 1, 1, is_win0, 0, 160.0, 120.0, 1000.0, &held, &rev, &sub, &pres, &retries,
+                                 &want, &paced_at, &margin);
+        mb_win_trim_on_present(1, &trimmed);
+      };
+      auto reveal_round = [&]() {
+        if (is_win0)
+          return mb_win0_reveal_step(h, &held, &rev, 0, 0, 0, 0, 1000.0, &retry_at, &paced_at, &margin, fn);
+        return mb_win_held_shown_step(h, &held, 0, 1000.0, &retry_at, &paced_at, &margin, fn);
+      };
+      if (mode == 0) {
+        hide();
+        show();
+      }
+      // (the first's app's reveal asked: a whole frame needed, never one of a buffer a trim took)
+      if (is_win0) {
+        rev = 1;
+        if (!held && fn(h, 1)) reshow_cloak_calls--;  // (cloaked for the reveal as win_app.c has it; not counted)
+      }
+      // a frame: its size set (frame_gen taken), the app's frame run, presented
+      frame_gen = buf_gen;
+      want = deferred = 0;
+      if (mode == 1 || mode == 3) hide();
+      if (mode == 2 || mode == 4) hide(), show();
+      want = deferred = 0;  // (the show's own ask aside: what the lost frame asks)
+      present(160);
+      if (mode == 0) {
+        CHECK(presented_px == 160 && held == 2 && trimmed == 0);
+      } else {
+        // nothing presented into the trimmed buffer, no reveal or trim cleared by it
+        CHECK(presented_px == 0 && trimmed == 1 && sub == 0);
+        if (is_win0) CHECK(rev == 1);
+        CHECK(held == (mode == 2 ? 1 : 0));
+        // (shown: asked again now; away: once it is back, never spinning while out of sight)
+        int back = mode == 2 || mode == 4;
+        CHECK(want == back && deferred == !back);
+        // minimized: never cloaked, here or as it is restored
+        if (minimizes) CHECK(reshow_cloak_calls == 0);
+      }
+      CHECK(reveal_round() == (mode == 0 ? 1 : 0));
+      if (mode >= 1) {
+        if (mode == 2) CHECK(held == 1 && reshow_uncloak_calls == 0);
+        if (dwm && (mode == 2 || is_win0)) CHECK(reshow_cloaked((HWND)h) == 1);
+        if (mode == 1 || mode == 3) show();
+        CHECK(held == (minimizes ? 0 : 1) && want == 1);
+        if (minimizes) CHECK(reshow_cloak_calls == 0);
+        if (dwm && (!minimizes || is_win0)) CHECK(reshow_cloaked((HWND)h) == 1);
+        // the next frame, its size set again: presented whole, revealed once (the minimized one beside the first was
+        // never cloaked: nothing to reveal)
+        frame_gen = buf_gen;
+        present(160);
+        CHECK(presented_px == 160 && trimmed == 0 && sub == 1);
+        int calls = reshow_uncloak_calls;
+        int reveals = !(minimizes && !is_win0);
+        CHECK(reveal_round() == reveals && held == 0 && reshow_uncloak_calls == calls + reveals);
+        if (is_win0) CHECK(rev == 0);
+      }
+      if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+    }
+  }
+  // A reveal owed (its uncloak refused: `held` 2, cloaked) when a trim takes the buffer (minimized here, never hidden):
+  // it waits for a frame presented after the trim, never let go of on the next round.
+  for (int is_win0 = 0; is_win0 < 2; is_win0++) {
+    int held = 2, trimmed = 0, rev = is_win0 ? 2 : 0, want = 0, sub = 0, pres = 0, retries = 0;
+    uint64_t buf_gen = 0;
+    double paced_at = -1.0, margin = 0.0, retry_at = -1.0;
+    fn(h, 1);
+    reshow_uncloak_calls = 0;
+    mb_win_buffer_lost(0, &buf_gen, &trimmed, &held, is_win0 ? &rev : NULL);
+    CHECK(held == 1 && rev == (is_win0 ? 1 : 0) && trimmed == 1 && buf_gen == 1);
+    if (is_win0) CHECK(mb_win0_reveal_step(h, &held, &rev, 0, 0, 0, 0, 2000.0, &retry_at, &paced_at, &margin, fn) == 0);
+    else CHECK(mb_win_held_shown_step(h, &held, 0, 2000.0, &retry_at, &paced_at, &margin, fn) == 0);
+    CHECK(reshow_uncloak_calls == 0 && held == 1);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 1);
+    // restored, a whole frame presented: revealed then
+    int must = mb_win_must_present(held, is_win0, rev, 0, 1);
+    CHECK(must == 1);
+    mb_win_on_present_result(must, 1, 1, is_win0, 0, 160.0, 120.0, 2016.0, &held, &rev, &sub, &pres, &retries, &want,
+                             &paced_at, &margin);
+    mb_win_trim_on_present(1, &trimmed);
+    int un = is_win0 ? mb_win0_reveal_step(h, &held, &rev, 0, 0, 0, 0, 2016.0, &retry_at, &paced_at, &margin, fn)
+                     : mb_win_held_shown_step(h, &held, 0, 2016.0, &retry_at, &paced_at, &margin, fn);
+    CHECK(un == 1 && held == 0 && rev == 0 && trimmed == 0 && reshow_uncloak_calls == 1);
+    if (dwm) CHECK(reshow_cloaked((HWND)h) == 0);
+  }
+  // (the helpers alone)
+  {
+    // same generation never lost; lost: asked now where it is not away, else deferred till it is back
+    int want = 0, deferred = 0;
+    CHECK(mb_win_frame_lost(3, 3, 0, &want, &deferred) == 0 && want == 0 && deferred == 0);
+    CHECK(mb_win_frame_lost(4, 3, 1, &want, &deferred) == 1 && want == 0 && deferred == 1);
+    deferred = 0;
+    CHECK(mb_win_frame_lost(4, 3, 0, &want, &deferred) == 1 && want == 1 && deferred == 0);
+    // a buffer lost: its generation steps (embedded too), a top-level window trimmed, owed reveals sent back to waiting
+    uint64_t g = 0;
+    int t = 0, held = 2, rev = 2;
+    mb_win_buffer_lost(1, &g, &t, &held, NULL);
+    CHECK(g == 1 && t == 0 && held == 1);
+    held = 1;
+    mb_win_buffer_lost(0, &g, &t, &held, &rev);
+    CHECK(g == 2 && t == 1 && held == 1 && rev == 1);
+    held = 0, rev = 0;
+    mb_win_buffer_lost(0, &g, &t, &held, &rev);
+    CHECK(g == 3 && held == 0 && rev == 0);
+  }
+  // A frame built while the window was away (draw_frame), the app's frame bringing it back or not
+  // (mb_win_after_away_frame): back, its frame asked now; still away, deferred with no frame or pace asked.
+  {
+    int want = 1, deferred = 0;
+    double pa = 1234.0, pm = 2.0;
+    mb_win_after_away_frame(1, &want, &pa, &pm, &deferred);
+    CHECK(want == 0 && deferred == 1 && pa < 0.0 && pm == 0.0);
+    want = 0, deferred = 0;
+    mb_win_after_away_frame(1, &want, &pa, &pm, &deferred);
+    CHECK(want == 0 && deferred == 1);
+    mb_win_after_away_frame(0, &want, &pa, &pm, &deferred);
+    CHECK(want == 1 && deferred == 0);
+    want = 0;
+    mb_win_after_away_frame(0, &want, &pa, &pm, &deferred);
+    CHECK(want == 1 && deferred == 0);
+  }
+}
+
+static void test_reshow_after_trim(void) {
+  int f0 = failed;
+  // (a) pure state machine
+  {
+    int t = 0, hd = 0;
+    uint64_t g = 0;
+    mb_win_buffer_lost(1, &g, &t, &hd, NULL);
+    CHECK(t == 0 && g == 1);  // embedded children: their frame lost, never held as they are shown again
+    mb_win_buffer_lost(0, &g, &t, &hd, NULL);
+    CHECK(t == 1 && g == 2);
+    mb_win_trim_on_present(0, &t);
+    CHECK(t == 1);  // a failed submit leaves it trimmed
+    mb_win_trim_on_present(1, &t);
+    CHECK(t == 0);
+    // wants a hold only for a hidden, trimmed, top-level, not closing, not held window
+    CHECK(mb_win_reshow_wants_hold(0, 0, 0, 1, 0) == 1);
+    CHECK(mb_win_reshow_wants_hold(1, 0, 0, 1, 0) == 0);
+    CHECK(mb_win_reshow_wants_hold(0, 1, 0, 1, 0) == 0);
+    CHECK(mb_win_reshow_wants_hold(0, 0, 1, 1, 0) == 0);
+    CHECK(mb_win_reshow_wants_hold(0, 0, 0, 0, 0) == 0);
+    CHECK(mb_win_reshow_wants_hold(0, 0, 0, 1, 1) == 0);
+    CHECK(mb_win_reshow_wants_hold(0, 0, 0, 1, 2) == 1);  // (its reveal owed, still cloaked: held again)
+    CHECK(mb_win_reshow_wants_hold(0, 0, 1, 1, 2) == 0);
+    CHECK(mb_win_reshow_wants_hold(0, 0, 0, 0, 2) == 0);
+    void *fake = (void *)(uintptr_t)0x1234;
+    int held = 0, retries = 5;
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    CHECK(mb_win_reshow_hold(fake, 0, 0, 0, 1, &held, &retries, reshow_failing_cloak) == 0);
+    CHECK(held == 0 && retries == 5 && reshow_cloak_calls == 1);  // cloak refused: shown as before, no hold
+    CHECK(mb_win_reshow_hold(NULL, 0, 0, 0, 1, &held, &retries, reshow_counting_cloak) == 0);
+    CHECK(mb_win_reshow_hold(fake, 0, 0, 1, 1, &held, &retries, reshow_counting_cloak) == 0);  // visible
+    CHECK(reshow_cloak_calls == 1);
+    CHECK(mb_win_reshow_hold(fake, 0, 0, 0, 1, &held, &retries, reshow_counting_cloak) == 1);
+    CHECK(held == 1 && retries == 0 && reshow_cloak_calls == 2);
+    CHECK(mb_win_must_present(held, 0, 0, 0, 1) == 1 && mb_win_must_present(held, 1, 0, 0, 1) == 1);
+    CHECK(mb_win_reshow_hold(fake, 0, 0, 0, 1, &held, &retries, reshow_counting_cloak) == 0);  // never twice
+    CHECK(reshow_cloak_calls == 2);
+    // hidden again before its frame: let go of, uncloaked
+    retries = 3;
+    CHECK(mb_win_rehide_release(fake, 0, 0, &held, &retries, reshow_counting_cloak) == 1);
+    CHECK(held == 0 && retries == 0 && reshow_uncloak_calls == 1);
+    CHECK(mb_win_rehide_release(fake, 0, 0, &held, &retries, reshow_counting_cloak) == 0);  // nothing held
+    CHECK(reshow_uncloak_calls == 1);
+    // held at 2 (presented, before held_shown_now) is let go of too
+    held = 2;
+    CHECK(mb_win_rehide_release(fake, 0, 0, &held, &retries, reshow_counting_cloak) == 1 && held == 0);
+    // keep_cloaked: let go of, left cloaked
+    held = 1;
+    CHECK(mb_win_rehide_release(fake, 0, 1, &held, &retries, reshow_counting_cloak) == 0);
+    CHECK(held == 0 && reshow_uncloak_calls == 2);
+    // closing: its own cloak and hold kept
+    held = 1;
+    CHECK(mb_win_rehide_release(fake, 1, 0, &held, &retries, reshow_counting_cloak) == 0);
+    CHECK(held == 1 && reshow_uncloak_calls == 2);
+    // hidden again with the uncloak refused: owed (held 2), still cloaked; shown again before any round, it is held
+    // again on that cloak (no second cloak) and no round uncloaks it before a frame of this showing is presented
+    CHECK(mb_win_rehide_release(fake, 0, 0, &held, &retries, reshow_failing_cloak) == 0);
+    CHECK(held == 2 && retries == 0 && reshow_uncloak_calls == 3);
+    int cloaks_before = reshow_cloak_calls;
+    retries = 4;
+    CHECK(mb_win_reshow_hold(fake, 0, 0, 0, 1, &held, &retries, reshow_counting_cloak) == 1);
+    CHECK(held == 1 && retries == 0 && reshow_cloak_calls == cloaks_before);
+    CHECK(mb_win_must_present(held, 0, 0, 0, 1) == 1);
+    double paced_at = -1.0, margin = 3.0, retry_at = -1.0;
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 400.0, &retry_at, &paced_at, &margin, reshow_counting_cloak) == 0);
+    CHECK(held == 1 && reshow_uncloak_calls == 3);
+    {
+      int w0_held = held, w0_rev = 0, w0_tr = 1, w0_retries = 0;
+      double w0_at = -1.0, w0_margin = 0.0, w0_retry = -1.0;
+      CHECK(mb_win0_reveal_step(fake, &w0_held, &w0_rev, 0, 0, 0, 0, 400.0, &w0_retry, &w0_at, &w0_margin,
+                                reshow_counting_cloak) == 0);
+      CHECK(w0_held == 1 && reshow_uncloak_calls == 3);
+      // (the first window the same way: refused on its hide, shown again, held on its cloak)
+      w0_held = 1;
+      CHECK(mb_win_rehide_release(fake, 0, 0, &w0_held, &w0_retries, reshow_failing_cloak) == 0 && w0_held == 2);
+      CHECK(mb_win_reshow_hold(fake, 0, 0, 0, w0_tr, &w0_held, &w0_retries, reshow_counting_cloak) == 1);
+      CHECK(w0_held == 1 && reshow_cloak_calls == cloaks_before);
+      CHECK(mb_win0_reveal_step(fake, &w0_held, &w0_rev, 0, 0, 0, 0, 400.0, &w0_retry, &w0_at, &w0_margin,
+                                reshow_counting_cloak) == 0);
+      CHECK(w0_held == 1 && reshow_uncloak_calls == 4);
+      // its fresh frame presented: uncloaked once
+      int sub = 0, pres = 0, want = 0;
+      mb_win_on_present_result(1, 1, 1, 1, 0, 160.0, 120.0, 410.0, &w0_held, &w0_rev, &sub, &pres, &w0_retries,
+                               &want, &w0_at, &w0_margin);
+      CHECK(w0_held == 2);
+      CHECK(mb_win0_reveal_step(fake, &w0_held, &w0_rev, 0, 0, 0, 0, 410.0, &w0_retry, &w0_at, &w0_margin,
+                                reshow_counting_cloak) == 1);
+      CHECK(w0_held == 0 && reshow_uncloak_calls == 5);
+    }
+    // its fresh frame presented: only now uncloaked
+    {
+      int sub = 0, pres = 0, want = 0, w0r = 0;
+      mb_win_on_present_result(1, 1, 1, 0, 0, 160.0, 120.0, 410.0, &held, &w0r, &sub, &pres, &retries, &want,
+                               &paced_at, &margin);
+    }
+    CHECK(held == 2);
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 410.0, &retry_at, &paced_at, &margin, reshow_counting_cloak) == 1);
+    CHECK(held == 0 && reshow_uncloak_calls == 6);
+    // hidden again refused, owed: a window beside the first is left owed (held 2) for the rounds below
+    held = 1;
+    CHECK(mb_win_rehide_release(fake, 0, 0, &held, &retries, reshow_failing_cloak) == 0 && held == 2);
+    // a window beside the first: uncloaked and let go of; keep_cloaked let go of without it; refused kept and retried
+    paced_at = -1.0;
+    margin = 3.0;
+    reshow_uncloak_calls = 0;
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 500.0, &retry_at, &paced_at, &margin, reshow_failing_cloak) == 0);
+    CHECK(held == 2 && reshow_uncloak_calls == 1 && paced_at == 500.0 + MB_WIN_RETRY_BACKOFF_MS && margin == 0.0);
+    CHECK(retry_at == 500.0 + MB_WIN_RETRY_BACKOFF_MS);
+    // (not due: DWM not asked, the retry kept)
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 600.0, &retry_at, &paced_at, &margin, reshow_failing_cloak) == 0);
+    CHECK(held == 2 && reshow_uncloak_calls == 1 && retry_at == 750.0);
+    paced_at = 800.0;  // (an earlier pace kept)
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 750.0, &retry_at, &paced_at, &margin, reshow_failing_cloak) == 0);
+    CHECK(held == 2 && reshow_uncloak_calls == 2 && paced_at == 800.0 && retry_at == 1000.0);
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 860.0, &retry_at, &paced_at, &margin, reshow_counting_cloak) == 0);
+    CHECK(held == 2 && reshow_uncloak_calls == 2);
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 1000.0, &retry_at, &paced_at, &margin, reshow_counting_cloak) == 1);
+    CHECK(held == 0 && reshow_uncloak_calls == 3 && retry_at < 0.0);
+    CHECK(mb_win_held_shown_step(fake, &held, 0, 1000.0, &retry_at, &paced_at, &margin, reshow_counting_cloak) == 0);
+    held = 2;
+    retry_at = 2000.0;  // (keep_cloaked lets it go whatever is due)
+    CHECK(mb_win_held_shown_step(fake, &held, 1, 900.0, &retry_at, &paced_at, &margin, reshow_counting_cloak) == 0);
+    CHECK(held == 0 && reshow_uncloak_calls == 3 && retry_at < 0.0);
+    // An earlier pace kept as a refused uncloak sets its retry, then taken (the loop clears it) before the retry is
+    // due: a round meanwhile asks DWM nothing and sets the pace back to the retry, so an idle loop still wakes for it.
+    {
+      int h1 = 2, h0 = 2, rev0 = 0;
+      double r1 = -1.0, p1 = 120.0, m1 = 2.0, r0 = -1.0, p0 = 120.0, m0 = 2.0;
+      reshow_uncloak_calls = 0;
+      CHECK(mb_win_held_shown_step(fake, &h1, 0, 100.0, &r1, &p1, &m1, reshow_failing_cloak) == 0);
+      CHECK(mb_win0_reveal_step(fake, &h0, &rev0, 0, 0, 0, 0, 100.0, &r0, &p0, &m0, reshow_failing_cloak) == 0);
+      CHECK(reshow_uncloak_calls == 2 && r1 == 350.0 && r0 == 350.0 && p1 == 120.0 && p0 == 120.0);
+      p1 = p0 = -1.0;  // (the paced frame at 120 taken)
+      CHECK(mb_win_held_shown_step(fake, &h1, 0, 120.0, &r1, &p1, &m1, reshow_failing_cloak) == 0);
+      CHECK(mb_win0_reveal_step(fake, &h0, &rev0, 0, 0, 0, 0, 120.0, &r0, &p0, &m0, reshow_failing_cloak) == 0);
+      CHECK(reshow_uncloak_calls == 2 && h1 == 2 && h0 == 2);
+      CHECK(p1 == 350.0 && p0 == 350.0 && m1 == 0.0 && m0 == 0.0 && r1 == 350.0 && r0 == 350.0);
+      // (a sooner pace left as it is)
+      p1 = p0 = 200.0;
+      CHECK(mb_win_held_shown_step(fake, &h1, 0, 130.0, &r1, &p1, &m1, reshow_failing_cloak) == 0);
+      CHECK(mb_win0_reveal_step(fake, &h0, &rev0, 0, 0, 0, 0, 130.0, &r0, &p0, &m0, reshow_failing_cloak) == 0);
+      CHECK(reshow_uncloak_calls == 2 && p1 == 200.0 && p0 == 200.0);
+      // due: asked again
+      CHECK(mb_win_held_shown_step(fake, &h1, 0, 350.0, &r1, &p1, &m1, reshow_counting_cloak) == 1);
+      CHECK(mb_win0_reveal_step(fake, &h0, &rev0, 0, 0, 0, 0, 350.0, &r0, &p0, &m0, reshow_counting_cloak) == 1);
+      CHECK(reshow_uncloak_calls == 4 && h1 == 0 && h0 == 0 && r1 < 0.0 && r0 < 0.0);
+    }
+    // the first window's single decision, on a cloak that always succeeds
+    reshow_win0_scenarios(fake, reshow_counting_cloak, 0);
+    // a frame whose buffer the app's own hide trimmed in it
+    reshow_frame_trim_modes(fake, reshow_counting_cloak, 0);
+  }
+
+  // (b) real Win32 top-level windows (WS_EX_NOACTIVATE: never activated) and DWM's own cloak
+  HWND top = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"reshow_top", WS_POPUP, 40, 40, 160,
+                             120, NULL, NULL, NULL, NULL);
+  HWND parent = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"reshow_parent", WS_POPUP, 220, 40,
+                                160, 120, NULL, NULL, NULL, NULL);
+  HWND child = parent ? CreateWindowExW(0, L"STATIC", L"reshow_child", WS_CHILD | WS_VISIBLE, 0, 0, 80, 60, parent,
+                                        NULL, NULL, NULL)
+                      : NULL;
+  CHECK(top != NULL && parent != NULL && child != NULL);
+  if (top && parent && child) {
+    ShowWindow(top, SW_SHOWNOACTIVATE);
+    ShowWindow(parent, SW_SHOWNOACTIVATE);
+    CHECK(GetForegroundWindow() != top);
+    // DWM's cloak on this machine. Where it takes the cloak, the whole path runs on it (and is read back where
+    // DWMWA_CLOAKED reads it); where it refuses it, the production contract is asserted on it (no hold, shown as
+    // before) and the rest of the flow runs on a cloak that succeeds without DWM.
+    int dwm_set = 0, dwm = 0;
+    {
+      BOOL on = TRUE;
+      dwm_set = SUCCEEDED(DwmSetWindowAttribute(top, DWMWA_CLOAK, &on, sizeof on));
+      dwm = dwm_set && reshow_cloaked(top) == 1;
+      on = FALSE;
+      if (dwm_set) DwmSetWindowAttribute(top, DWMWA_CLOAK, &on, sizeof on);
+      if (dwm) CHECK(reshow_cloaked(top) == 0);
+    }
+    printf("win_vbuf: reshow_after_trim: DWM cloak %s, read back %s\n", dwm_set ? "taken" : "refused",
+           dwm ? "yes" : "no");
+    mb_win_cloak_fn fn = dwm_set ? reshow_dwm_cloak : reshow_counting_cloak;
+    ReshowSlot s = {top, 0, 0, 0, 0, 0, 0};
+    if (!dwm_set) {
+      // the real DWM refusing it: shown, never held
+      reshow_cloak_calls = 0;
+      reshow_hide(&s, reshow_dwm_cloak);
+      CHECK(s.trimmed == 1);
+      CHECK(reshow_show(&s, reshow_dwm_cloak) == 0 && reshow_cloak_calls == 1);
+      CHECK(IsWindowVisible(top) && s.held == 0 && s.trimmed == 1);
+      reshow_present(&s, 1);
+      CHECK(s.held == 0 && s.trimmed == 0);
+    }
+
+    // Several rounds of hide (trimmed) -> show (held cloaked) -> present -> uncloaked.
+    for (int round = 0; round < 3; round++) {
+      reshow_cloak_calls = reshow_uncloak_calls = 0;
+      reshow_hide(&s, fn);
+      CHECK(!IsWindowVisible(top) && s.trimmed == 1 && s.held == 0);
+      CHECK(reshow_show(&s, fn) == 1);
+      CHECK(IsWindowVisible(top) && s.held == 1 && reshow_cloak_calls == 1);
+      if (dwm) CHECK(reshow_cloaked(top) == 1);
+      // shown again while visible: never cloaked twice
+      CHECK(reshow_show(&s, fn) == 0 && reshow_cloak_calls == 1);
+      // a failed submit keeps it cloaked and trimmed
+      reshow_present(&s, 0);
+      CHECK(s.held == 1 && s.trimmed == 1 && s.present_retries == 1);
+      if (dwm) CHECK(reshow_cloaked(top) == 1);
+      reshow_present(&s, 1);
+      CHECK(s.held == 2 && s.trimmed == 0 && s.present_retries == 0);
+      reshow_shown_now(&s, fn);
+      CHECK(s.held == 0 && reshow_uncloak_calls == 1);
+      if (dwm) CHECK(reshow_cloaked(top) == 0);
+      // its frame back presented, untrimmed: shown again needs no hold
+      CHECK(reshow_show(&s, fn) == 0 && reshow_cloak_calls == 1);
+    }
+
+    // Hidden again before its frame back is presented: let go of and uncloaked; a frame then reveals nothing, and
+    // the next showing (still trimmed) is held afresh.
+    reshow_cloak_calls = reshow_uncloak_calls = 0;
+    reshow_hide(&s, fn);
+    CHECK(reshow_show(&s, fn) == 1 && s.held == 1);
+    reshow_hide(&s, fn);
+    CHECK(!IsWindowVisible(top) && s.held == 0 && s.present_retries == 0 && reshow_uncloak_calls == 1);
+    if (dwm) CHECK(reshow_cloaked(top) == 0);
+    CHECK(mb_win_must_present(s.held, 0, 0, 0, 1) == 0);
+    CHECK(reshow_show(&s, fn) == 1 && s.held == 1 && reshow_cloak_calls == 2);
+    if (dwm) CHECK(reshow_cloaked(top) == 1);
+    reshow_present(&s, 1);
+    reshow_shown_now(&s, fn);
+    CHECK(s.held == 0 && s.trimmed == 0);
+    if (dwm) CHECK(reshow_cloaked(top) == 0);
+
+    // A refused cloak: shown as before, never held (no frame waits on an uncloak that cannot come).
+    reshow_cloak_calls = 0;
+    reshow_hide(&s, fn);
+    CHECK(reshow_show(&s, reshow_failing_cloak) == 0 && reshow_cloak_calls == 1);
+    CHECK(IsWindowVisible(top) && s.held == 0 && s.trimmed == 1);
+    if (dwm) CHECK(reshow_cloaked(top) == 0);
+    reshow_present(&s, 1);
+    CHECK(s.held == 0 && s.trimmed == 0);
+
+    // keep_cloaked: held and revealed as any, its cloak never let go of, hidden or presented.
+    s.keep_cloaked = 1;
+    {
+      BOOL on = TRUE;
+      DwmSetWindowAttribute(top, DWMWA_CLOAK, &on, sizeof on);
+    }
+    reshow_uncloak_calls = 0;
+    reshow_hide(&s, fn);
+    CHECK(reshow_show(&s, fn) == 1 && s.held == 1);
+    reshow_hide(&s, fn);
+    CHECK(s.held == 0 && reshow_uncloak_calls == 0);
+    if (dwm) CHECK(reshow_cloaked(top) == 1);
+    CHECK(reshow_show(&s, fn) == 1);
+    reshow_present(&s, 1);
+    reshow_shown_now(&s, fn);
+    CHECK(s.held == 0 && reshow_uncloak_calls == 0);
+    if (dwm) CHECK(reshow_cloaked(top) == 1);
+    s.keep_cloaked = 0;
+    {
+      BOOL off = FALSE;
+      DwmSetWindowAttribute(top, DWMWA_CLOAK, &off, sizeof off);
+    }
+
+    // The first window's single uncloak decision on the real window (DWM's cloak, or the stub where it is refused).
+    reshow_win0_scenarios(top, fn, dwm);
+    reshow_frame_trim_modes(top, fn, dwm);
+
+    // Embedded child: neither trimmed on hide nor cloaked as it is shown again.
+    ReshowSlot e = {child, 1, 0, 0, 0, 0, 0};
+    reshow_cloak_calls = 0;
+    reshow_hide(&e, fn);
+    CHECK(!IsWindowVisible(child) && e.trimmed == 0);
+    e.trimmed = 1;  // (even marked: an embedded child is never held)
+    CHECK(reshow_show(&e, fn) == 0 && e.held == 0 && reshow_cloak_calls == 0);
+    CHECK(IsWindowVisible(child));
+
+    // Closing: its own cloak kept as it is hidden, never held again.
+    s.closing = 1;
+    s.held = 1;
+    reshow_uncloak_calls = 0;
+    reshow_hide(&s, fn);
+    CHECK(s.held == 1 && reshow_uncloak_calls == 0);
+    s.held = 0;
+    CHECK(reshow_show(&s, fn) == 0 && s.held == 0);
+  }
+  if (child) DestroyWindow(child);
+  if (parent) DestroyWindow(parent);
+  if (top) DestroyWindow(top);
+  if (failed == f0) printf("win_vbuf: reshow_after_trim ok\n");
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_present_stats_logic();
@@ -3339,6 +4140,15 @@ int main(void) {
   CHECK(fake_sc0.present_full_calls == 1 && fake_sc0.present1_calls == 0);
   CHECK(dirty_told == 0 && dirty_whole == 0 && dirty_n == 0);
   CHECK(rw->ad_frame_serial == serial_before);
+  // 10b. an embedded child's receipt asks the next frame presented (mb_render_present_unskipped_next): the identical
+  //      frame presented and visible, once; the one after it skipped again.
+  int shown_before = fake_sc0.present_full_calls + fake_sc0.present1_calls;
+  mb_render_present_unskipped_next();
+  CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0) == 1);
+  CHECK(mb_render_last_presented(0) == 1);
+  CHECK(fake_sc0.present_full_calls + fake_sc0.present1_calls == shown_before + 1);
+  CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0) == 0);
+  CHECK(fake_sc0.present_full_calls + fake_sc0.present1_calls == shown_before + 1);
 
   // 11. Left-side shared UV overwrite + right-side-only cursor damage: must invalidate the canvas,
   //     and pixels inside the left glass-covered region must match a fresh uncached full draw.
@@ -3465,6 +4275,53 @@ int main(void) {
   CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 1) == 1);
   CHECK(mb_render_last_presented(0) == 1 && rw->swap_needs_full == 0);
 
+  // 16a. an embedded child's receipt (embed_receipt.h, as win_app.c mb_host_present drives it) over this renderer's own
+  //      present results: an identical frame presented occluded (DXGI_STATUS_OCCLUDED: submitted, not visible) is a
+  //      retry, done as a swap chain test alone (mb_render_present_test: DXGI_PRESENT_TEST, nothing drawn) while that
+  //      answers occluded; once it answers shown, the frame drawn and presented visible makes the ticket due once.
+  {
+    MbReceipt rc = {0};
+    uint64_t rc_seq = 0;
+    int occ = 0;
+    uint64_t t = mb_receipt_ask(&rc, &rc_seq);
+    mb_receipt_arm(&rc);
+    fake_sc0.next_hr = DXGI_STATUS_OCCLUDED;
+    mb_render_present_unskipped_next();
+    int p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 1 && mb_render_last_presented(0) == 0);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, p && mb_render_last_presented(0), 0, &occ) ==
+          MB_RECEIPT_RETRY);
+    CHECK(occ == 1 && rc.due == 0);
+    UINT shown_n = fake_sc0.present_count;
+    int full_n = fake_sc0.present_full_calls, p1_n = fake_sc0.present1_calls;
+    fake_sc0.next_hr = DXGI_STATUS_OCCLUDED;
+    CHECK(mb_receipt_retry(&rc, occ, mb_render_present_test(0)) == MB_RECEIPT_RETRY_LATER);
+    CHECK(fake_sc0.last_present_flags == DXGI_PRESENT_TEST && fake_sc0.present_count == shown_n);
+    CHECK(fake_sc0.present_full_calls == full_n + 1 && fake_sc0.present1_calls == p1_n);
+    CHECK(mb_receipt_retry(&rc, occ, mb_render_present_test(0)) == MB_RECEIPT_RETRY_DRAW);
+    mb_receipt_arm(&rc);
+    mb_render_present_unskipped_next();
+    p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 1 && mb_render_last_presented(0) == 1);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, p && mb_render_last_presented(0), 0, &occ) ==
+          MB_RECEIPT_DUE);
+    CHECK(occ == 0 && mb_receipt_take(&rc) == t);
+    // (a refused present: Map(vbuf) failing, not presented: a retry, nothing due)
+    uint64_t t2 = mb_receipt_ask(&rc, &rc_seq);
+    mb_receipt_arm(&rc);
+    fail_map_vbuf_count = 1;
+    mb_render_present_unskipped_next();
+    p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 0 && mb_render_last_presented(0) == 0);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, 0, 0, &occ) == MB_RECEIPT_RETRY && occ == 0);
+    mb_receipt_arm(&rc);
+    mb_render_present_unskipped_next();
+    p = mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0);
+    CHECK(p == 1 && mb_render_last_presented(0) == 1);
+    CHECK(mb_receipt_after_present(&rc, mb_receipt_frame_ticket(&rc), p, 1, 0, &occ) == MB_RECEIPT_DUE);
+    CHECK(mb_receipt_take(&rc) == t2);
+  }
+
   // 16b. Host reveal state machine (win_reveal.h): 9 consecutive Map(vbuf) failures stay cloaked,
   //      exhaust fast retries onto the 250 ms paced_at backoff timer, and uncloak on attempt 10 recovery;
   //      DXGI_STATUS_OCCLUDED reveals immediately on attempt 1.
@@ -3545,6 +4402,7 @@ int main(void) {
     const int side = mb_atlas_size;
     CHECK(atlas_pages_n == 1 && mb_host_atlas_pages_now(0) == 1);
     CHECK(mb_host_atlas_pages_most(0) >= 2 && mb_host_atlas_pages_most(1) == 1);
+    CHECK(mb_host_atlas_initial_size(0) == mb_atlas_size && mb_host_atlas_initial_size(1) == 0);
     CHECK(!mb_atlas_fits(0, side, 16, 16) && mb_atlas_fits(0, 0, 16, 16));
     static float pages_scene[2 * MB_INST];
     memset(pages_scene, 0, sizeof pages_scene);
@@ -4744,8 +5602,8 @@ int main(void) {
 
     // 24b–24d. Real Win32 HWNDs + FakeSwapChain to verify multi-window visibility, WM_SHOWWINDOW(FALSE) hiding_hwnd,
     // IsIconic (minimized without transparent Present), and any_visible gating of IDXGIDevice3::Trim().
-    HWND h0 = CreateWindowExW(0, L"STATIC", L"g5_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
-    HWND h1 = CreateWindowExW(0, L"STATIC", L"g5_w1", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    HWND h0 = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"g5_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    HWND h1 = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"g5_w1", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
     CHECK(h0 != NULL && h1 != NULL);
     if (h0 && h1) {
       int prev_off = is_offscreen_mode;
@@ -4846,7 +5704,7 @@ int main(void) {
       // 24b. Multi-window: hide h1 while WS_VISIBLE is still TRUE (WM_SHOWWINDOW(FALSE) timing) & h0 stays visible.
       CHECK(IsWindowVisible(h0) && IsWindowVisible(h1));
       uint32_t tr1 = dxgi3_trim_count;
-      mb_render_trim_window(h1);
+      CHECK((mb_render_trim_window(h1) & 3u) == 2u);  // (the windows it took to 16x16: h1 alone)
       rw = &render_wins[1];
       CHECK(vbuf == NULL && fb_w == 16 && c1.resize_calls == 1 && c1.present_calls == 1);
       rw = &render_wins[0];
@@ -4856,7 +5714,7 @@ int main(void) {
       // 24c. Now hide h1 truly and pass h0 as hiding_hwnd while IsWindowVisible(h0) is STILL TRUE: must trim h0 & call Trim().
       ShowWindow(h1, SW_HIDE);
       CHECK(IsWindowVisible(h0) && !IsWindowVisible(h1));
-      mb_render_trim_window(h0);
+      CHECK((mb_render_trim_window(h0) & 3u) == 1u);  // (h1 already 16x16: not taken again)
       rw = &render_wins[0];
       CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == 1 && c0.present_calls == 1);
       CHECK(dxgi3_trim_count == tr1 + 1);
@@ -4873,11 +5731,97 @@ int main(void) {
       CHECK(IsIconic(h0));
       int pres_before = c0.present_calls;
       uint32_t tr2 = dxgi3_trim_count;
-      mb_render_trim();
+      CHECK((mb_render_trim() & 3u) == 1u);  // (minimized: its buffer taken too, a frame begun on it lost)
       rw = &render_wins[0];
       CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == 2);
       CHECK(c0.present_calls == pres_before);  // DWM taskbar thumbnail preserved!
       CHECK(dxgi3_trim_count == tr2 + 1);
+
+      // 24e. keepWarm: a window kept warm (mb_render_set_keep_warm) is passed by in an ordinary trim, hidden or not,
+      //      alone or beside a window that is trimmed, its swap chain and buffers kept, never in the result, so the
+      //      host's win_note_trimmed leaves it untrimmed and showing it again needs no cloak hold; a forced trim
+      //      (mb_render_trim_all: display off, locked, suspended) still takes it, and its reshow is held as any.
+      {
+        ShowWindow(h0, SW_SHOWNOACTIVATE);
+        ShowWindow(h1, SW_SHOWNOACTIVATE);
+        CHECK(IsWindowVisible(h0) && IsWindowVisible(h1) && !IsIconic(h0));
+        ID3D11Buffer *vw0 = NULL, *vw1 = NULL;
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vw0)) && vw0 != NULL);
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vw1)) && vw1 != NULL);
+        rw = &render_wins[0];
+        vbuf = vw0;
+        vbuf_cap = 256;
+        fb_w = chain_w = 128;
+        fb_h = chain_h = 128;
+        rw = &render_wins[1];
+        vbuf = vw1;
+        vbuf_cap = 256;
+        fb_w = chain_w = 128;
+        fb_h = chain_h = 128;
+        mb_render_set_keep_warm(1, 1);
+        CHECK(render_wins[1].keep_warm == 1 && render_wins[0].keep_warm == 0);
+        int rs0 = c0.resize_calls, rs1 = c1.resize_calls, ps1 = c1.present_calls;
+        // the host's slots as win_note_trimmed keeps them (one trimmed bit, buffer generation, hold a window)
+        int tr_w[2] = {0, 0}, hd_w[2] = {0, 0};
+        uint64_t gen_w[2] = {0, 0};
+        auto note = [&](uint32_t bits) {
+          for (int k = 0; k < 2; k++)
+            if (bits & (1u << k)) mb_win_buffer_lost(0, &gen_w[k], &tr_w[k], &hd_w[k], NULL);
+        };
+        // its own ordinary hide (WM_SHOWWINDOW(FALSE): the host asks no trim, mb_win_should_trim_on_hide; were it
+        // asked, the renderer passes it by): nothing of it taken
+        CHECK(mb_win_should_trim_on_hide(0, 0, 0, 1) == 0);
+        uint32_t bits = mb_render_trim_window(h1);
+        note(bits);
+        CHECK((bits & 3u) == 0u);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && chain_w == 128 && c1.resize_calls == rs1 && c1.present_calls == ps1);
+        rw = &render_wins[0];
+        CHECK(vbuf == vw0 && fb_w == 128 && c0.resize_calls == rs0);
+        ShowWindow(h1, SW_HIDE);
+        CHECK(!IsWindowVisible(h1));
+        bits = mb_render_trim();
+        note(bits);
+        CHECK((bits & 3u) == 0u);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && c1.resize_calls == rs1);
+        // shown again: not trimmed, so no cloak hold (its frame back presented at once)
+        CHECK(tr_w[1] == 0 && gen_w[1] == 0);
+        CHECK(mb_win_reshow_wants_hold(0, 0, 0, tr_w[1], hd_w[1]) == 0);
+        // the other, ordinary window hidden beside it: trimmed as ever, the kept-warm one left as it is
+        uint32_t tr3 = dxgi3_trim_count;
+        bits = mb_render_trim_window(h0);
+        note(bits);
+        CHECK((bits & 3u) == 1u);
+        rw = &render_wins[0];
+        CHECK(vbuf == NULL && fb_w == 16 && c0.resize_calls == rs0 + 1);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && c1.resize_calls == rs1);
+        CHECK(dxgi3_trim_count == tr3 + 1);  // (nothing visible: the device trimmed, the kept-warm buffers kept)
+        CHECK(tr_w[0] == 1 && mb_win_reshow_wants_hold(0, 0, 0, tr_w[0], hd_w[0]) == 1);
+        CHECK(tr_w[1] == 0);
+        // minimized and kept warm: an ordinary trim passes it by too
+        ShowWindow(h1, SW_SHOWMINNOACTIVE);
+        CHECK(IsIconic(h1));
+        bits = mb_render_trim();
+        CHECK((bits & 2u) == 0u);
+        rw = &render_wins[1];
+        CHECK(vbuf == vw1 && fb_w == 128 && c1.resize_calls == rs1);
+        // display off / locked / suspended: the forced trim takes it, and its reshow is held
+        ShowWindow(h1, SW_HIDE);
+        bits = mb_render_trim_all();
+        note(bits);
+        CHECK((bits & 2u) == 2u);
+        rw = &render_wins[1];
+        CHECK(vbuf == NULL && fb_w == 16 && chain_w == 16 && c1.resize_calls == rs1 + 1);
+        CHECK(tr_w[1] == 1 && gen_w[1] == 1 && mb_win_reshow_wants_hold(0, 0, 0, tr_w[1], hd_w[1]) == 1);
+        // a window opened afresh in the slot is not kept warm (render_win_fresh clears it)
+        mb_render_set_keep_warm(1, 0);
+        CHECK(render_wins[1].keep_warm == 0);
+        mb_render_set_keep_warm(-1, 1);
+        mb_render_set_keep_warm(MB_WINS, 1);
+        if (failed == 0) printf("win_vbuf: keepWarm trims ok\n");
+      }
 
       // Clean up temporary HWNDs and restore offscreen render_wins[0..1] state.
       rw = &render_wins[1];
@@ -5039,7 +5983,7 @@ int main(void) {
     CHECK(mb_win_paced_fallback_ms(60.0) == 0.0);
 
     // 26d. Real D3D11 WARP + visible HWND: mb_render_trim_all() trims even visible windows without presenting 16x16.
-    HWND hs = CreateWindowExW(0, L"STATIC", L"suspend_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64,
+    HWND hs = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"suspend_w0", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 64, 64,
                               NULL, NULL, NULL, NULL);
     CHECK(hs != NULL);
     if (hs) {
@@ -5127,12 +6071,12 @@ int main(void) {
 
       // Ordinary mb_render_trim() must NOT trim a visible non-iconic window.
       uint32_t tr0 = dxgi3_trim_count;
-      mb_render_trim();
+      CHECK((mb_render_trim() & 1u) == 0u);
       CHECK(vbuf != NULL && fb_w == 128 && sc.resize_calls == 0 && dxgi3_trim_count == tr0);
 
       // Display-off / session-lock mb_render_trim_all() MUST trim transient buffers & call IDXGIDevice3::Trim(),
       // while leaving the visible window's swap chain intact (no 16x16 ResizeBuffers or Present) to prevent wake flashes.
-      mb_render_trim_all();
+      CHECK((mb_render_trim_all() & 1u) == 0u);  // (its buffer kept: a frame begun on it not lost)
       CHECK(vbuf == NULL && fb_w == 128 && fb_h == 128 && sc.resize_calls == 0);
       CHECK(sc.present_calls == 0);
       CHECK(rw->shown_ok == 0 && rw->swap_needs_full == 1);
@@ -5662,6 +6606,7 @@ int main(void) {
   test_preferred_adapter_luid();
   test_hit_rects_and_ignores_style();
   test_win_display_change_filter();
+  test_reshow_after_trim();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

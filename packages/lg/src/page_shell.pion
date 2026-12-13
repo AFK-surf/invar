@@ -17,6 +17,10 @@ import "view"
 
 let split_floating_detail_lent : view::Lent[Bool] = view::Lent::new()
 
+/// How far a floating sidebar island's glass rim reaches past its frame; `SplitShell` leaves this much room
+/// between the island and the detail, so no detail ground, scroll-edge fade or bottom seam can cover the rim.
+let floating_island_rim_w : Double = 1.0
+
 /// Full-height Apple scroll-under page shell:
 /// - Solid Content Layer background (`surface().canvas`, or `surface().grouped_bg` when `grouped=true`).
 /// - Single 100%-height `ui::scroll_box` with automatic top/bottom insets so content never hides at rest
@@ -382,10 +386,10 @@ pub fn split_shell_node(
       let w = split.window_w()
       if w <= 0.0 { true } else { w >= breakpoint }
     }
-    // Wide layout: fixed sidebar (solid + 0.5pt hairline, or floating Tahoe glass island) + fill detail
-    split.show(
-      is_wide,
-      fn(wide : view::View) -> Unit {
+    // A shared editor must leave the old pane before the new pane can mount it.
+    split.switch_by(is_wide, fn(pane : view::View, wide_layout : Bool) -> Unit {
+      if wide_layout {
+        let wide = pane
         wide.fill().row(view::Live::Is(true)).clips(view::Live::Is(true))
         if floating_sidebar {
           wide.ground(view::Live::By(fn() { surface_in(wide).grouped_bg }))
@@ -394,7 +398,8 @@ pub fn split_shell_node(
             .height_share(view::Live::Is(1.0))
             .shrink(view::Live::Is(0.0))
             .min_height(view::Live::Is(Some(0.0)))
-            .padding(view::Live::Is((sidebar_inset, sidebar_inset, 0.0, sidebar_inset)))
+            // (top, end, bottom, start): its rim toward the detail, the inset at the window's edge, right to left too
+            .padding_logical(view::Live::Is((sidebar_inset, floating_island_rim_w, sidebar_inset, sidebar_inset)))
             sb_wrap.box(fn(sb : view::View) -> Unit {
               sb
               .width(view::Live::Is(Some(sidebar_width)))
@@ -419,7 +424,8 @@ pub fn split_shell_node(
           // floating island's right-edge ambient shadow falls smoothly over `dt` without interior fill.
           let _ = wide.box(fn(sb_sh : view::View) -> Unit {
             let _ = sb_sh
-            .over(view::Live::Is(true), edges=(Some(sidebar_inset), Some(sidebar_inset), None, Some(sidebar_inset)))
+            // (top, end, bottom, start): over the island, at the window's edge right to left too
+            .over_logical(view::Live::Is((Some(sidebar_inset), None, Some(sidebar_inset), Some(sidebar_inset))))
             .width(view::Live::Is(Some(sidebar_width)))
             .points(view::Live::Is(false))
             .radius(view::Live::Is(sidebar_radius))
@@ -449,13 +455,8 @@ pub fn split_shell_node(
             detail(dt)
           })
         }
-      },
-      at_once=true,
-    )
-    // Narrow layout: full-screen sidebar or full-screen detail controlled by `show_detail()`
-    split.show(
-      fn() { !is_wide() },
-      fn(narrow : view::View) -> Unit {
+      } else {
+        let narrow = pane
         narrow.fill().clips(view::Live::Is(true))
         narrow.show(
           fn() { !show_detail() },
@@ -479,9 +480,8 @@ pub fn split_shell_node(
           },
           at_once=true,
         )
-      },
-      at_once=true,
-    )
+      }
+    })
   })
 }
 

@@ -271,7 +271,9 @@ NSString *mb_ns_from_string(moonbit_string_t s) {
 }
 
 void mb_render_init(CAMetalLayer *layer) { (void)layer; }
-void mb_render_use(int wid) { (void)wid; }
+static int trim_wid;
+static unsigned trims_by_window[MB_WINS];
+void mb_render_use(int wid) { trim_wid = wid; }
 void mb_render_forget(int wid) {
   (void)wid;
   render_forget_calls++;
@@ -290,6 +292,14 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   render_present_calls++;
 }
 void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
+// (the receipt the frame last presented carried: mac_app.m's mb_host_present)
+static uint64_t render_last_receipt;
+void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+  render_last_receipt = receipt;
+  mb_render_present(inst, count, r, g, b);
+}
+void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
+void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
 // (what is told and given back as no window is shown, in order: S the app told, R a window's drawing trimmed, T the
 // glyphs' tables)
 static char trim_log[64];
@@ -298,8 +308,12 @@ static void trim_log_add(char c) {
   if (trim_log_n < (int)sizeof trim_log - 1) trim_log[trim_log_n++] = c;
   trim_log[trim_log_n] = 0;
 }
-void mb_render_trim(void) { trim_log_add('R'); }
-void mb_render_trim_window(void) {}
+void mb_render_trim(void) {
+  if (trim_wid >= 0 && trim_wid < MB_WINS) trims_by_window[trim_wid]++;
+  trim_log_add('R');
+}
+static int render_trim_window_calls;
+void mb_render_trim_window(void) { render_trim_window_calls++; }
 void mb_text_trim(void) { trim_log_add('T'); }
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
@@ -334,6 +348,10 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
   return 1;
 }
 static void (*test_mac_layer_destroy_hook)(int32_t);
+BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
+  (void)layer, (void)surface, (void)w, (void)h, (void)mips, (void)done;
+  return NO;
+}
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { test_mac_layer_destroy_hook = fn; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_window(mb_text_refusals *r) { (void)r; }
@@ -926,6 +944,32 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       CHECK(window_seen == 1);
     }
 
+    // Hiding the last visible panel reaches the global hidden-window trim through tell_state.
+    mb_host_set_app_state(NULL);
+    s5.panel = YES;
+    s5.keepWarm = YES;
+    s0.revealUntil = s5.revealUntil = 0;
+    m0.mockVisible = NO;
+    m5.mockVisible = YES;
+    m5.mockCovered = NO;
+    tell_state();
+    CHECK(window_seen == 1);
+    unsigned normal = trims_by_window[0], warm = trims_by_window[5];
+    m5.mockVisible = NO;
+    tell_state();
+    CHECK(window_seen == 0 && trims_by_window[0] > normal && trims_by_window[5] == warm);
+    trim_all_renders(YES);
+    CHECK(trims_by_window[5] == warm + 1);
+    screens_asleep = 1;
+    trim_hidden();
+    CHECK(trims_by_window[5] == warm + 2);
+    screens_asleep = 0;
+    [win_slots removeObjectForKey:@0];
+    trim_hidden();
+    CHECK(trims_by_window[5] == warm + 2);
+    win_slots[@0] = s0;
+    m0.mockVisible = m5.mockVisible = YES;
+    printf("mac_tray_panel: last visible and single kept-warm panel retained, forced and sleep trims checked\n");
     render_adaptive_settling_result = 0;
     [v0.link invalidate]; v0.link = nil;
     [v5.link invalidate]; v5.link = nil;
@@ -3317,6 +3361,265 @@ static void test_mac_late_events_number_reused(void) {
   win_use(saved_active);
 }
 
+// An embedded view's receipt of its next frame on the screen (mb_embed_request_presented), as mac_app.m keeps it: the
+// ticket carried by the frames begun after the ask (none by the one it was asked in), to the renderer (stubbed here:
+// render_last_receipt); the renderer's word (embed_presented) telling it once, outside the app's frame, cleared first;
+// none told for one withdrawn, replaced, or of a surface detached or another in its wid; a callback that detaches its
+// surface leaves the other told.
+static int rc_n;
+static int rc_wid[8];
+static uint64_t rc_t[8];
+static int rc_detach_in_told;
+static int rc_frame_mode;
+static uint64_t rc_in_frame_ticket, rc_say7, rc_say9;
+static void rc_told(int32_t wid, uint64_t t) {
+  if (rc_n < 8) {
+    rc_wid[rc_n] = wid;
+    rc_t[rc_n] = t;
+  }
+  rc_n++;
+  if (rc_detach_in_told == wid) {
+    rc_detach_in_told = 0;
+    mb_embed_detach(wid);
+  }
+}
+static MBView *rc_nest_v9, *rc_nest_v7;
+static uint64_t rc_nest_receipt7, rc_nest_receipt9;
+static int rc_nest_told_in_outer = -1;
+static void rc_frame(double w, double h, double scale, double begins) {
+  (void)w, (void)h, (void)scale, (void)begins;
+  // (3: 7's frame draws 9's inside it before presenting; 4: that inner frame, its word said inside the outer frame)
+  if (rc_frame_mode == 3 && win_active == 7) {
+    rc_frame_mode = 4;
+    [rc_nest_v9 drawFrame];
+    rc_frame_mode = 3;
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt7 = render_last_receipt;
+    rc_nest_told_in_outer = rc_n;
+    return;
+  }
+  if (rc_frame_mode == 4) {
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt9 = render_last_receipt;
+    embed_presented(9, rc_say9);
+    return;
+  }
+  // (5: 7's frame draws 7's own inside it before presenting (6: that inner frame))
+  if (rc_frame_mode == 5 && win_active == 7) {
+    rc_frame_mode = 6;
+    [rc_nest_v7 drawFrame];
+    rc_frame_mode = 5;
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt7 = render_last_receipt;
+    return;
+  }
+  if (rc_frame_mode == 6) {
+    mb_host_present(NULL, 0, 0, 0, 0);
+    rc_nest_receipt9 = render_last_receipt;
+    return;
+  }
+  if (rc_frame_mode == 1) rc_in_frame_ticket = mb_embed_request_presented(win_active);
+  mb_host_present(NULL, 0, 0, 0, 0);
+  if (rc_frame_mode == 2) {
+    embed_presented(7, rc_say7);
+    embed_presented(9, rc_say9);
+  }
+}
+static MBView *rc_window(int wid, MockStateWindow **out_w, MBWinSlot **out_s) {
+  NSRect r = NSMakeRect(0, 0, 200, 160);
+  MockStateWindow *w = [[MockStateWindow alloc] initWithContentRect:r
+                                                          styleMask:NSWindowStyleMaskBorderless
+                                                            backing:NSBackingStoreBuffered
+                                                              defer:NO];
+  w.mockVisible = YES;
+  NSView *box = [[NSView alloc] initWithFrame:r];
+  box.wantsLayer = YES;
+  MBView *v = [[MBView alloc] initWithFrame:r];
+  v.wid = wid;
+  [box addSubview:v];
+  w.contentView = box;
+  MBWinSlot *s = [MBWinSlot new];
+  s.wid = wid;
+  s.win = w;
+  s.box = box;
+  s.view = v;
+  s.embedded = YES;
+  s.zoom = 1.0;
+  s.observers = [NSMutableArray new];
+  win_slots[@(wid)] = s;
+  *out_w = w;
+  *out_s = s;
+  return v;
+}
+static void test_mac_embed_presented_receipt(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  BOOL saved_embed = embed_mode;
+  embed_mode = YES;
+  win_use(0);
+  mb_cb = (mb_callbacks){rc_frame, win_pointer, win_wheel, win_key, win_text};
+  mb_embed_set_presented_callback(rc_told);
+  MockStateWindow *w7 = nil, *w9 = nil;
+  MBWinSlot *s7 = nil, *s9 = nil;
+  MBView *v7 = rc_window(7, &w7, &s7);
+  MBView *v9 = rc_window(9, &w9, &s9);
+  // 0. nothing asked: no frame carries one
+  render_present_calls = 0;
+  [v7 drawFrame];
+  CHECK(render_present_calls == 1 && render_last_receipt == 0);
+  CHECK(mb_embed_request_presented(0) == 0 && mb_embed_request_presented(5) == 0);
+  // 1. asked: the next frame carries it; the renderer's word tells it once
+  uint64_t t = mb_embed_request_presented(7);
+  CHECK(t != 0);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t && rc_n == 0);
+  embed_presented(7, t);
+  CHECK(rc_n == 1 && rc_wid[0] == 7 && rc_t[0] == t);
+  embed_presented(7, t);
+  CHECK(rc_n == 1);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == 0);
+  // 2. a frame not presented (no word), the next presented: told once, by it
+  rc_n = 0;
+  t = mb_embed_request_presented(7);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t && rc_n == 0);
+  embed_presented(7, t);
+  CHECK(rc_n == 1 && rc_t[0] == t);
+  // 3. hidden: nothing presented; shown again, its frame carries it
+  rc_n = 0;
+  t = mb_embed_request_presented(7);
+  w7.mockVisible = NO;
+  render_present_calls = 0;
+  render_last_receipt = 0;
+  [v7 drawFrame];
+  CHECK(render_present_calls == 0 && render_last_receipt == 0);
+  w7.mockVisible = YES;
+  [v7 drawFrame];
+  CHECK(render_present_calls == 1 && render_last_receipt == t);
+  embed_presented(7, t);
+  CHECK(rc_n == 1);
+  // 4. asked in a frame: not that frame's, the next's
+  rc_n = 0;
+  rc_frame_mode = 1;
+  [v7 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(rc_in_frame_ticket != 0 && render_last_receipt == 0);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == rc_in_frame_ticket);
+  embed_presented(7, rc_in_frame_ticket);
+  CHECK(rc_n == 1 && rc_t[0] == rc_in_frame_ticket);
+  // 5. continuous frames: each carries the one ticket; the words of several (replaced, in flight) tell it once
+  rc_n = 0;
+  t = mb_embed_request_presented(7);
+  for (int k = 0; k < 4; k++) {
+    [v7 drawFrame];
+    CHECK(render_last_receipt == t);
+  }
+  for (int k = 0; k < 3; k++) embed_presented(7, t);
+  CHECK(rc_n == 1);
+  // 6. withdrawn (the layout empty again): no frame carries it, its word tells nothing; asked again, the old word late
+  rc_n = 0;
+  uint64_t t1 = mb_embed_request_presented(7);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t1);
+  mb_embed_cancel_presented(7, t1);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == 0);
+  uint64_t t2 = mb_embed_request_presented(7);
+  CHECK(t2 != t1);
+  embed_presented(7, t1);
+  CHECK(rc_n == 0);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == t2);
+  embed_presented(7, t2);
+  CHECK(rc_n == 1 && rc_t[0] == t2);
+  // 6b. 9's frame drawn inside 7's (a link's tick run in the app's frame): 7's frame still carries its own ticket as
+  // 9's ends (the outer frame's state put back, not cleared), 9's frame its own; 9's word said inside the outer frame
+  // is told only once the outermost frame has ended
+  rc_n = 0;
+  rc_say7 = mb_embed_request_presented(7);
+  rc_say9 = mb_embed_request_presented(9);
+  rc_nest_v9 = v9;
+  rc_frame_mode = 3;
+  [v7 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(rc_nest_receipt9 == rc_say9 && rc_nest_receipt7 == rc_say7);
+  CHECK(rc_nest_told_in_outer == 0 && rc_n == 0);
+  CHECK(wait_until(^BOOL { return rc_n >= 1; }, MB_TEST_WAIT_MOST, "9's receipt told after the outer frame", nil));
+  CHECK(rc_n == 1 && rc_wid[0] == 9 && rc_t[0] == rc_say9);
+  embed_presented(7, rc_say7);
+  CHECK(rc_n == 2 && rc_wid[1] == 7 && rc_t[1] == rc_say7);
+  // 6b'. 7's own frame drawn inside 7's: the inner frame carries the ticket, and the outer frame still carries it as
+  // the inner ends (its armed ticket put back, not cleared); the ticket told once
+  rc_n = 0;
+  rc_say7 = mb_embed_request_presented(7);
+  rc_nest_v7 = v7;
+  rc_nest_receipt7 = rc_nest_receipt9 = 0;
+  rc_frame_mode = 5;
+  [v7 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(rc_nest_receipt9 == rc_say7 && rc_nest_receipt7 == rc_say7);
+  embed_presented(7, rc_say7);
+  embed_presented(7, rc_say7);
+  CHECK(rc_n == 1 && rc_t[0] == rc_say7);
+  // 6c. the view hidden, or an ancestor of it (the host's box): its frames presented as before but carrying none;
+  // shown again, its frame asked (viewDidUnhide), carrying the ticket
+  for (int ancestor = 0; ancestor < 2; ancestor++) {
+    rc_n = 0;
+    NSView *hid = ancestor ? s7.box : v7;
+    t = mb_embed_request_presented(7);
+    hid.hidden = YES;
+    render_present_calls = 0;
+    render_last_receipt = 0;
+    [v7 drawFrame];
+    CHECK(render_present_calls == 1 && render_last_receipt == 0);
+    v7.wantFrame = NO;
+    hid.hidden = NO;
+    CHECK(v7.wantFrame);
+    [v7 drawFrame];
+    CHECK(render_last_receipt == t);
+    embed_presented(7, t);
+    CHECK(rc_n == 1 && rc_t[0] == t);
+  }
+  // 7. two surfaces' words in the app's frame (a loop run inside it): told after it, on the main queue; the first's
+  // callback detaches its surface, the second still told
+  rc_n = 0;
+  rc_say7 = mb_embed_request_presented(7);
+  rc_say9 = mb_embed_request_presented(9);
+  [v7 drawFrame];
+  CHECK(render_last_receipt == rc_say7);
+  rc_frame_mode = 2;
+  [v9 drawFrame];
+  rc_frame_mode = 0;
+  CHECK(render_last_receipt == rc_say9 && rc_n == 0);
+  rc_detach_in_told = 7;
+  CHECK(wait_until(^BOOL { return rc_n == 2; }, MB_TEST_WAIT_MOST, "both receipts told", nil));
+  CHECK(rc_wid[0] == 7 && rc_t[0] == rc_say7 && rc_wid[1] == 9 && rc_t[1] == rc_say9);
+  CHECK(win_slots[@7] == nil);
+  // 8. the same wid given to another surface: the old ticket's word tells nothing, the new one's frames carry none
+  rc_n = 0;
+  t = mb_embed_request_presented(9);
+  [v9 drawFrame];
+  CHECK(render_last_receipt == t);
+  mb_embed_detach(9);
+  v9 = rc_window(9, &w9, &s9);
+  embed_presented(9, t);
+  CHECK(rc_n == 0);
+  [v9 drawFrame];
+  CHECK(render_last_receipt == 0);
+  mb_embed_cancel_presented(9, t);
+  CHECK(mb_embed_request_presented(7) == 0);
+
+  mb_embed_detach(9);
+  mb_embed_set_presented_callback(NULL);
+  embed_mode = saved_embed;
+  mb_cb = saved_mb;
+  win_use(saved_active);
+}
+
 // A surface's detach put off till the main queue gets to it (mb_host_windows' 3, embedded) detaches that surface, never
 // one attached under its number meanwhile (the container may detach it first and the number go to another).
 static void test_mac_deferred_detach(void) {
@@ -4643,6 +4946,40 @@ static void drain_main_queue_once(void) {
   CHECK(drained);
 }
 
+static void check_secondary_full_screen(NSString *fields, NSWindowLevel level, NSWindowCollectionBehavior expected) {
+  int wid = win_open([NSString stringWithFormat:@"{\"visible\":false,\"w\":320,\"h\":220,%@}", fields]);
+  CHECK(wid > 0);
+  if (wid <= 0) return;
+  NSWindow *w = win_slots[@(wid)].win;
+  NSWindowCollectionBehavior mask =
+      NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary;
+  CHECK(w.level == level);
+  CHECK((w.collectionBehavior & mask) == expected);
+  if (expected == NSWindowCollectionBehaviorFullScreenPrimary) {
+    CHECK((w.styleMask & NSWindowStyleMaskTitled) && (w.styleMask & NSWindowStyleMaskResizable));
+    mb_host_window_set_level(wid, 1);
+    CHECK(w.level == NSFloatingWindowLevel);
+    CHECK((w.collectionBehavior & mask) == expected);
+    mb_host_window_set_level(wid, 0);
+    CHECK(w.level == NSNormalWindowLevel);
+    CHECK((w.collectionBehavior & mask) == expected);
+  }
+  mb_host_windows(3, wid, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid)] == nil);
+}
+
+static void test_secondary_full_screen_behavior(void) {
+  BOOL saved_in_bundle = fake_in_bundle;
+  fake_in_bundle = YES;
+  check_secondary_full_screen(@"\"inset\":false", NSNormalWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"inset\":true", NSNormalWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"level\":\"floating\"", NSFloatingWindowLevel, NSWindowCollectionBehaviorFullScreenPrimary);
+  check_secondary_full_screen(@"\"panel\":true", NSStatusWindowLevel, NSWindowCollectionBehaviorFullScreenAuxiliary);
+  check_secondary_full_screen(@"\"borderless\":true", NSNormalWindowLevel, NSWindowCollectionBehaviorDefault);
+  fake_in_bundle = saved_in_bundle;
+}
+
 static void test_mac_window_close_aba_guard(void) {
   void (*saved_outside)(int32_t, int32_t, int32_t) = outside_cb;
   BOOL saved_in_bundle = fake_in_bundle;
@@ -4885,6 +5222,131 @@ static int role_child(NSString *phase, NSString *role) {
   return 1;
 }
 
+// A rounded borderless floating panel ("cornerRadius") and one kept warm while hidden ("keepWarm"): its layers cut to
+// the radius with the continuous curve, the backdrop material allowed behind its transparent ground and cut alike,
+// window_corner its own radius (a panel or borderless window without one square), and its hide trimming nothing.
+static void rounded_layer_ok(CALayer *l, double r, const char *what) {
+  int ok = l && fabs(l.cornerRadius - r) < 1e-9 && [l.cornerCurve isEqualToString:kCACornerCurveContinuous] &&
+           l.masksToBounds;
+  if (!ok) fprintf(stderr, "rounded layer %s: radius %.2f, expected %.2f\n", what, l ? l.cornerRadius : -1.0, r);
+  CHECK(ok);
+}
+static void test_rounded_keep_warm_panel(void) {
+  int back = win_active;
+  NSString *rounded = @"{\"panel\":true,\"borderless\":true,\"clear\":true,\"cornerRadius\":12,\"keepWarm\":true,"
+                      @"\"visible\":true,\"x\":40,\"y\":40,\"w\":240,\"h\":120}";
+  int rw = mb_host_windows(1, 0, mb_string_from_ns(rounded));
+  CHECK(rw > 0);
+  MBWinSlot *rs = win_slots[@(rw)];
+  CHECK(rs != nil && rs.panel && rs.clearWindow && rs.keepWarm && rs.cornerRadius == 12.0);
+  if (rs) {
+    rounded_layer_ok(rs.box.layer, 12.0, "box");
+    rounded_layer_ok(rs.view.layer, 12.0, "view");
+    // the backdrop material behind a transparent ground: allowed for a rounded panel, cut to its corners
+    CHECK(mac_apply_backdrop(rw, 1) == 1);
+    CHECK(rs.backdropView != nil && rs.backdrop == 1);
+    rounded_layer_ok(rs.backdropView.layer, 12.0, "backdrop");
+    CHECK(render_clear_last_wid == rw && render_clear_last_on == 1 && rs.win.isOpaque == NO);
+    // taken away: still transparent (never made opaque)
+    CHECK(mac_apply_backdrop(rw, 0) == 1);
+    CHECK(rs.backdropView == nil && rs.backdrop == 0);
+    CHECK(render_clear_last_wid == rw && render_clear_last_on == 1);
+    CHECK(rs.win.isOpaque == NO && [rs.win.backgroundColor isEqual:NSColor.clearColor]);
+    rounded_layer_ok(rs.box.layer, 12.0, "box after backdrop");
+    win_use(rw);
+    CHECK(mb_host_window_corner() == 12.0 && mb_host_window_corner_at(2) == 12.0);
+    win_use(back);
+    // kept warm: hidden and shown again with nothing of its drawing given back
+    int trims = render_trim_window_calls;
+    mb_host_window_set_visible(rw, 0);
+    CHECK(rs.hiddenByApp == YES && !rs.win.isVisible);
+    CHECK(render_trim_window_calls == trims);
+    mb_host_window_set_visible(rw, 1);
+    CHECK(rs.hiddenByApp == NO);
+  }
+
+  // an ordinary transparent panel: square, no backdrop behind its transparent ground, its hide trims its drawing
+  NSString *plain = @"{\"panel\":true,\"visible\":true,\"x\":60,\"y\":60,\"w\":200,\"h\":100}";
+  int pw = mb_host_windows(1, 0, mb_string_from_ns(plain));
+  CHECK(pw > 0 && pw != rw);
+  MBWinSlot *ps = win_slots[@(pw)];
+  CHECK(ps != nil && ps.panel && ps.clearWindow && !ps.keepWarm && ps.cornerRadius == 0.0);
+  if (ps) {
+    CHECK(ps.box.layer.cornerRadius == 0.0);
+    CHECK(mac_apply_backdrop(pw, 1) == 0 && ps.backdropView == nil);
+    win_use(pw);
+    CHECK(mb_host_window_corner() == 0.0);
+    win_use(back);
+    int trims = render_trim_window_calls;
+    mb_host_window_set_visible(pw, 0);
+    CHECK(render_trim_window_calls == trims + 1);
+    mb_host_window_set_visible(pw, 1);
+  }
+
+  // a borderless window with a small radius, one with a negative radius (square), and a framed window's own frame
+  int bw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"borderless\":true,\"cornerRadius\":5,\"visible\":true}"));
+  int nw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"borderless\":true,\"cornerRadius\":-5,\"visible\":true}"));
+  int fw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"cornerRadius\":9,\"visible\":true,\"w\":300,\"h\":200}"));
+  CHECK(bw > 0 && nw > 0 && fw > 0);
+  MBWinSlot *bs = win_slots[@(bw)], *ns = win_slots[@(nw)], *fs = win_slots[@(fw)];
+  CHECK(bs && bs.cornerRadius == 5.0 && !bs.keepWarm);
+  if (bs) {
+    rounded_layer_ok(bs.box.layer, 5.0, "borderless box");
+    CHECK(!bs.clearWindow && !bs.win.isOpaque && [bs.win.backgroundColor isEqual:NSColor.clearColor]);
+    CHECK(bs.box.layer.backgroundColor && CGColorGetAlpha(bs.box.layer.backgroundColor) == 1.0);
+    CHECK(mac_apply_backdrop(bw, 1) == 1 && !bs.win.isOpaque);
+    CHECK([bs.win.backgroundColor isEqual:NSColor.clearColor] && !bs.box.layer.backgroundColor);
+    CHECK(mac_apply_backdrop(bw, 0) == 1 && !bs.win.isOpaque);
+    CHECK([bs.win.backgroundColor isEqual:NSColor.clearColor]);
+    CHECK(bs.box.layer.backgroundColor && CGColorGetAlpha(bs.box.layer.backgroundColor) == 1.0);
+    // its ground follows the window's appearance, light to dark and back, the material off as on
+    CGColorRef grounds[2] = {NULL, NULL};
+    NSAppearanceName names[2] = {NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+    for (int i = 0; i < 2; i++) {
+      __block CGColorRef g = NULL;
+      [[NSAppearance appearanceNamed:names[i]] performAsCurrentDrawingAppearance:^{
+        g = CGColorRetain(NSColor.windowBackgroundColor.CGColor);
+      }];
+      grounds[i] = g;
+    }
+    CHECK(grounds[0] && grounds[1] && !CGColorEqualToColor(grounds[0], grounds[1]));
+    for (int step = 0; step < 4; step++) {
+      int dark = step & 1;
+      bs.win.appearance = [NSAppearance appearanceNamed:names[dark]];
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+      if (step == 2) CHECK(mac_apply_backdrop(bw, 2) == 1 && mac_apply_backdrop(bw, 0) == 1);
+      int same = bs.box.layer.backgroundColor && CGColorEqualToColor(bs.box.layer.backgroundColor, grounds[dark]);
+      if (!same) fprintf(stderr, "rounded ground at step %d (%s) not the appearance's\n", step, dark ? "dark" : "light");
+      CHECK(same);
+    }
+    bs.win.appearance = nil;
+    CGColorRelease(grounds[0]);
+    CGColorRelease(grounds[1]);
+  }
+  printf("mac_tray_panel: rounded transparent panel and borderless opaque ground with backdrop on/off and appearance checked\n");
+  CHECK(ns && ns.cornerRadius == 0.0 && ns.box.layer.cornerRadius == 0.0);
+  CHECK(fs && fs.cornerRadius == 0.0 && fs.box.layer.cornerRadius == 0.0);
+  win_use(bw);
+  CHECK(mb_host_window_corner() == 5.0);
+  win_use(nw);
+  CHECK(mb_host_window_corner() == 0.0);
+  win_use(fw);
+  CHECK(mb_host_window_corner() > 0.0);
+  win_use(back);
+
+  // (closed as a run of windows does, so the last of them closing does not end this bare run)
+  setenv("MBUI_WINDOW", "1", 1);
+  NSArray *opened = @[ @(fw), @(nw), @(bw), @(pw), @(rw) ];
+  for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+  CHECK(wait_until(^BOOL {
+          for (NSNumber *k in opened)
+            if (win_slots[k] != nil) return NO;
+          return YES;
+        }, MB_TEST_WAIT_MOST, "rounded and kept-warm windows' slots gone as they close",
+        ^NSString * { return slots_left(opened); }));
+  unsetenv("MBUI_WINDOW");
+}
+
 static void test_role_sizes(void) {
   NSString *role = NSUUID.UUID.UUIDString;
   for (NSString *phase in @[ @"--role-save", @"--role-read" ]) {
@@ -4899,6 +5361,45 @@ static void test_role_sizes(void) {
   [NSWindow removeFrameUsingName:[@"MBWindow_" stringByAppendingString:role]];
 }
 
+// This test uses a private pasteboard even when run in a logged-in desktop session.
+static void test_clip_files(void) {
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+  NSFileManager *fm = NSFileManager.defaultManager;
+  CHECK([fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:nil]);
+  NSString *first = [dir stringByAppendingPathComponent:@"one #.mp4"];
+  NSString *second = [dir stringByAppendingPathComponent:@"二.mov"];
+  NSData *contents = [@"sample" dataUsingEncoding:NSUTF8StringEncoding];
+  CHECK([contents writeToFile:first atomically:YES] && [contents writeToFile:second atomically:YES]);
+  NSMutableData *paths = [NSMutableData data];
+  [paths appendBytes:first.UTF8String length:strlen(first.UTF8String) + 1];
+  [paths appendBytes:second.UTF8String length:strlen(second.UTF8String) + 1];
+  [paths appendBytes:"" length:1];
+  void *files = mb_host_clipboard_files_prepare(paths.bytes);
+  CHECK(files != NULL);
+  NSInteger old = pb.changeCount;
+  [pb clearContents];
+  CHECK([pb setString:@"new" forType:NSPasteboardTypeString]);
+  CHECK(!mac_publish_files(pb, files, old));
+  CHECK([[pb stringForType:NSPasteboardTypeString] isEqualToString:@"new"]);
+  CHECK(mac_publish_files(pb, files, pb.changeCount));
+  NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+  CHECK(urls.count == 2);
+  if (urls.count == 2) {
+    CHECK([urls[0].lastPathComponent isEqualToString:first.lastPathComponent]);
+    CHECK([urls[1].lastPathComponent isEqualToString:second.lastPathComponent]);
+    CHECK([[NSData dataWithContentsOfURL:urls[0]] isEqualToData:contents]);
+  }
+  if (files) mb_host_clipboard_files_free(files);
+  NSInteger generation = pb.changeCount;
+  CHECK([fm removeItemAtPath:second error:nil]);
+  CHECK(!mb_host_clipboard_files_prepare(paths.bytes));
+  CHECK(!mb_host_clipboard_files_prepare(dir.UTF8String));
+  CHECK(pb.changeCount == generation);
+  CHECK([fm removeItemAtPath:dir error:nil]);
+  [pb releaseGlobally];
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -4907,6 +5408,8 @@ int main(int argc, char **argv) {
   }
   install_crash_handlers();
   @autoreleasepool {
+    test_clip_files();
+    if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];
     // Wire both mb_cb.frame and app_cb.key: when >0.25s elapses between requestFrame calls on a
@@ -5808,11 +6311,14 @@ int main(int argc, char **argv) {
       test_mac_late_events_of_closed_window();
       test_mac_late_events_number_reused();
       test_mac_deferred_detach();
+      test_mac_embed_presented_receipt();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);
       test_mac_reentrant_win_slots_close(v0, s0);
       test_mac_window_close_aba_guard();
+      test_secondary_full_screen_behavior();
+      test_rounded_keep_warm_panel();
       test_role_sizes();
     }
   }

@@ -124,6 +124,7 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   ext.atlas_pages_most = native_ext.atlas_pages_most
   ext.atlas_pages_now = native_ext.atlas_pages_now
   ext.atlas_pages = native_ext.atlas_pages
+  ext.atlas_initial_size = native_ext.atlas_initial_size
   ext.layer_supported = native_ext.layer_supported
   ext.layer_render = native_ext.layer_render
   ext.layer_destroy = native_ext.layer_destroy
@@ -591,7 +592,11 @@ pub fn picture_bytes(
   solid_glass~ : Bool = false,
 ) -> Option[Bytes] {
   picture_bytes_seq.v = picture_bytes_seq.v + 1
-  let tmp_path = "/tmp/invar_film_bytes_\{process_id()}_\{picture_bytes_seq.v}.png"
+  let dir = run_dir()
+  if dir == "" {
+    return None
+  }
+  let tmp_path = dir + "/invar_film_bytes_\{picture_bytes_seq.v}.png"
   let ok = picture(
     tree,
     path=tmp_path,

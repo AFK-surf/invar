@@ -1,0 +1,169 @@
+// Words read right to left are shaped as their own entries of the shapes cache, beside the left to right ones (one
+
+import "hostapi"
+// font's shapes with a direction, FontShapes::rtl), kept, thinned, counted and let go as they are: nothing shaped
+// left to right first, nothing held from one to the other.
+
+fn r6_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("direction_r6_test: " + msg)
+  }
+}
+
+///|
+/// How many strings are kept shaped, and in how many fonts, right to left and left to right.
+fn r6_kept() -> (Int, Int, Int, Int) {
+  let mut rtl = 0
+  let mut ltr = 0
+  let mut rtl_fonts = 0
+  let mut ltr_fonts = 0
+  for f in text_cache.fonts {
+    if f.rtl {
+      rtl = rtl + f.map.length()
+      rtl_fonts = rtl_fonts + 1
+    } else {
+      ltr = ltr + f.map.length()
+      ltr_fonts = ltr_fonts + 1
+    }
+  }
+  (ltr, rtl, ltr_fonts, rtl_fonts)
+}
+
+test "direction r6: the first words right to left shape nothing left to right, and are counted" {
+  opt_spaced_here()
+  clear_shapes()
+  let tl = layout_text("abc שלום.", 16.0, 400, 200.0, true, rtl=true)
+  let (ltr, rtl, _, rtl_fonts) = r6_kept()
+  r6_check(ltr == 0 && rtl == 1 && rtl_fonts == 1, "only right to left kept: \{ltr} \{rtl} \{rtl_fonts}")
+  r6_check(text_cache.shaped == 1, "counted: \{text_cache.shaped}")
+  r6_check(tl.shaped.bidi is Some(_), "its levels from a paragraph right to left")
+  clear_shapes()
+}
+
+test "direction r6: directions taken in turn each keep their own, found again, not shaped again" {
+  opt_spaced_here()
+  clear_shapes()
+  let words = "abc שלום."
+  let mut ltr_s : Option[Shaped] = None
+  let mut rtl_s : Option[Shaped] = None
+  for k in 0..<6 {
+    let rtl = k % 2 == 1
+    let s = layout_text(words, 16.0, 400, 200.0, true, rtl~).shaped
+    match if rtl { rtl_s } else { ltr_s } {
+      Some(was) => r6_check(physical_equal(was, s), "found again \{k}")
+      None => if rtl { rtl_s = Some(s) } else { ltr_s = Some(s) }
+    }
+  }
+  let (ltr, rtl, ltr_fonts, rtl_fonts) = r6_kept()
+  r6_check(ltr == 1 && rtl == 1 && ltr_fonts == 1 && rtl_fonts == 1 && text_cache.shaped == 2, "one each: \{ltr} \{rtl} \{ltr_fonts} \{rtl_fonts} \{text_cache.shaped}")
+  match (ltr_s, rtl_s) {
+    (Some(a), Some(b)) => r6_check(!physical_equal(a, b), "two shapes, not one")
+    _ => r6_check(false, "both shaped")
+  }
+  // (measured alike: the same words as wide either way)
+  let a = layout_text(words, 16.0, 400, 1000.0, false)
+  let b = layout_text(words, 16.0, 400, 1000.0, false, rtl=true)
+  r6_check((a.w - b.w).abs() < 0.01, "as wide either way: \{a.w} \{b.w}")
+  clear_shapes()
+}
+
+test "direction r6: wrapped right to left, each width its own lines, let go with its shape" {
+  opt_spaced_here()
+  clear_shapes()
+  let words = "abc שלום עולם def ghi"
+  let wide = layout_text(words, 16.0, 400, 400.0, true, rtl=true)
+  let narrow = layout_text(words, 16.0, 400, 50.0, true, rtl=true)
+  r6_check(narrow.line_w.length() > wide.line_w.length() && wide.line_w.length() == 1, "more lines narrower: \{wide.line_w.length()} \{narrow.line_w.length()}")
+  r6_check(physical_equal(wide.shaped, narrow.shaped) && wide.shaped.lays.length() == 2, "one shape, two layouts: \{wide.shaped.lays.length()}")
+  let again = layout_text(words, 16.0, 400, 50.0, true, rtl=true)
+  r6_check(physical_equal(again, narrow), "the narrow layout found again")
+  clear_shapes()
+  r6_check(wide.shaped.lays.length() == 0, "let go: \{wide.shaped.lays.length()}")
+}
+
+test "direction r6: a face let go takes its words right to left with it, and only those" {
+  opt_spaced_here()
+  clear_shapes()
+  let face = 7
+  let in_face = hostapi::style_face(face)
+  let a = layout_text("abc שלום.", 16.0, 400, 200.0, true, style=in_face, rtl=true)
+  let _ = layout_text("abc שלום.", 16.0, 400, 200.0, true, style=in_face)
+  let _ = layout_text("abc שלום.", 16.0, 400, 200.0, true, rtl=true)
+  let (ltr0, rtl0, _, _) = r6_kept()
+  r6_check(ltr0 == 1 && rtl0 == 2, "before: \{ltr0} \{rtl0}")
+  forget_words_for_face(face)
+  let (ltr1, rtl1, _, _) = r6_kept()
+  r6_check(ltr1 == 0 && rtl1 == 1 && a.shaped.lays.length() == 0, "the face's gone, either way, the other kept: \{ltr1} \{rtl1} \{a.shaped.lays.length()}")
+  clear_shapes()
+}
+
+///|
+/// From the fifth review, as sent: a shape right to left let go with the cache (cleared or thinned) and laid out anew
+/// as web lines turn on, as one left to right is.
+fn twin5_clear(rtl : Bool, thin : Bool) -> Unit {
+  opt_spaced_here()
+  clear_shapes()
+  let lay = fn(w : Double) { layout_text("abc שלום.", 16.0, 400, w, true, rtl=rtl) }
+  let first = lay(100.0)
+  let _ = lay(37.0)
+  let _ = lay(21.0)
+  let count = first.shaped.lays.length()
+  if thin {
+    text_frame()
+    let _ = shape("recent5", 16.0, 400)
+    text_frame()
+    shapes_thin()
+  } else {
+    clear_shapes()
+  }
+  let left = first.shaped.lays.length()
+  let same = physical_equal(first.shaped, lay(100.0).shaped)
+  let back = if left > 0 { physical_equal(first.shaped.lays[0].lay.shaped, first.shaped) } else { false }
+  first.shaped.clear_lays()
+  clear_shapes()
+  debug_assert(count == 3 && !same && left == 0,"rtl=\{rtl} thin=\{thin} before=\{count} after=\{left} same_after_relookup=\{same} back_edge=\{back}")
+}
+test "direction r6: a shape's layouts let go when cleared, left to right" { twin5_clear(false,false) }
+test "direction r6: a shape's layouts let go when cleared, right to left" { twin5_clear(true,false) }
+test "direction r6: a shape's layouts let go when thinned, left to right" { twin5_clear(false,true) }
+test "direction r6: a shape's layouts let go when thinned, right to left" { twin5_clear(true,true) }
+fn twin5_lines(rtl : Bool) -> Unit {
+  opt_spaced_here()
+  let was = web_lines_on()
+  set_web_lines(false)
+  clear_shapes()
+  let lay = fn() { layout_text("abc שלום.",16.0,400,160.0,false,line=8.0,rtl=rtl) }
+  let a = lay()
+  set_web_lines(true)
+  let b = lay()
+  let same = physical_equal(a,b)
+  a.shaped.clear_lays()
+  let cold = lay()
+  let ok = b.h == cold.h && !same
+  cold.shaped.clear_lays()
+  set_web_lines(was)
+  clear_shapes()
+  debug_assert(ok,"rtl=\{rtl} old_h=\{a.h} web_cached=\{b.h} web_cold=\{cold.h} reused_old=\{same}")
+}
+test "direction r6: web lines turned on lay out anew, left to right" { twin5_lines(false) }
+test "direction r6: web lines turned on lay out anew, right to left" { twin5_lines(true) }
+
+///|
+/// From the fifth review, as sent: the host's own face let go takes a right to left shape's layouts with it.
+fn face5(rtl : Bool) -> Unit {
+  opt_spaced_here()
+  clear_shapes()
+  let f = fn() { layout_text("abc שלום.", 16.0, 400, 100.0, true, rtl=rtl) }
+  let a = f()
+  let face = hostapi::face_of_style(0)
+  forget_words_for_face(face)
+  let left = a.shaped.lays.length()
+  let again = f()
+  let stale = physical_equal(a.shaped,again.shaped)
+  a.shaped.clear_lays()
+  again.shaped.clear_lays()
+  clear_shapes()
+  debug_assert(!stale && left == 0, "rtl=\{rtl} face=\{face} left=\{left} same=\{stale}")
+}
+test "direction r6: the host face let go takes its layouts, left to right" { face5(false) }
+test "direction r6: the host face let go takes its layouts, right to left" { face5(true) }

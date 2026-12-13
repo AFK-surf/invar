@@ -1,0 +1,623 @@
+// A list kept whole by one header (a group holding its rows' headers, view_ride.pion's list_ride_end) whose rows came,
+// went or changed: the group is set again (often as another), the header stands for as many as it now holds, and
+// compared as one unit it would be drawn again whole, its old reach and its new. Its rows' groups are mostly those of
+// the kept frame, each drawn where it was or moved with the rest, so the rows are paired instead (Damage::list_diff_try):
+// - a row kept is one whose header draws the same group as one of the kept frame's (nothing of it set or let go since),
+//   as many of it, its pieces and clip the same, and its bands' pieces the same, in the same order among those kept
+//   (the longest run in order of both frames, so a row moved across the others leaves the rest kept);
+// - where the most of them (by how many instances they draw) are drawn where they were, to the bit (groups.h's Float32
+//   sums), they are left as they are and only what else changed drawn again: the rows not kept, where they were and
+//   where they are, and the list's own instances where it holds any;
+// - where the most of them moved by the same whole pixels of the window, the list's clip is said as a pixel shift
+//   (ScrollShift) under the same rules as a list moved whole (scroll_shift.pion), each row kept checked as a list moved
+//   whole checks its rows; a row the shift cannot carry is drawn again where it was moved to and where it is.
+
+/// Whether header unit `k_old` of the kept frame `prev` and unit `k_new` of the frame `inst` both draw a list: a group
+/// holding headers (its rows'), known as each frame has it.
+fn Damage::is_list_head_pair(self : Damage, prev : FixedArray[Float], k_old : Int, inst : FixedArray[Float], k_new : Int) -> Bool {
+  if kind_at(prev, k_old) != 13 || kind_at(inst, k_new) != 13 {
+    return false
+  }
+  // (this frame's first: most headers are of groups holding none)
+  let now = match self.groups.get(inst[k_new * inst_size + 12].to_int()) {
+    Some(g) => g
+    None => return false
+  }
+  if now.heads.length() == 0 {
+    return false
+  }
+  match self.info(prev[k_old * inst_size + 12].to_int(), true) {
+    Some(g) => g.heads.length() > 0
+    None => false
+  }
+}
+
+/// The headers group `g` holds as `head` draws them (Damage::each_group's room), each where it draws its group: its
+/// place the Float32 sum of the list's and its own (groups.h mb_group_out), carried as its `shift_from`.
+fn list_rows(head : GroupAt, g : GroupInfo) -> Array[GroupAt] {
+  let top = GroupAt::{ ..head, shift_from: Some((head.dx.to_float(), head.dy.to_float())) }
+  let rows : Array[GroupAt] = []
+  let mut extra = 0
+  for it in g.items {
+    match it.head {
+      Some(h) => {
+        let room = top.n - it.at - extra
+        if room <= 0 {
+          break
+        }
+        let inner = top.inner(h, room)
+        rows.push(inner)
+        extra += inner.n - 1
+      }
+      None => ()
+    }
+  }
+  rows
+}
+
+/// Where row `r` (of list_rows) draws its group: its Float32 place.
+fn row_place(r : GroupAt) -> (Float, Float) {
+  match r.shift_from {
+    Some(p) => p
+    None => (r.dx.to_float(), r.dy.to_float())
+  }
+}
+
+/// Whether rows `a` and `b` draw the same group as alike: as many of it, its pieces and clip the same.
+fn same_row(a : GroupAt, b : GroupAt) -> Bool {
+  a.id == b.id &&
+  a.first == b.first &&
+  a.n == b.n &&
+  a.seg_by == b.seg_by &&
+  a.cut == b.cut &&
+  (!a.cut || (a.clip.x0 == b.clip.x0 && a.clip.y0 == b.clip.y0 && a.clip.x1 == b.clip.x1 && a.clip.y1 == b.clip.y1))
+}
+
+/// Whether nothing row `r` of the kept frame draws was set or let go since (none of it unknown), list `list` holding it.
+fn Damage::row_kept(self : Damage, r : GroupAt, list : Int) -> Bool {
+  let kept : Array[Bool] = [true]
+  self.each_group(r, true, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+    if g is None || self.stale.contains(at.id) {
+      kept[0] = false
+    }
+  })
+  kept[0]
+}
+
+/// Whether every band row `r` of the frame draws is of the pieces the kept frame has there (as Damage::bands_changed)
+/// and, where `still`, nothing of it is drawn from a picture that changes as its numbers stay.
+fn Damage::row_same_pieces(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+  r : GroupAt,
+  list : Int,
+  still : Bool,
+) -> Bool {
+  let same : Array[Bool] = [true]
+  self.each_group(r, false, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+    match g {
+      None => same[0] = false
+      Some(g) => {
+        if still && g.fixed.live {
+          same[0] = false
+        }
+        if same[0] && g.bands.length() > 0 {
+          let (from, to) = g.drawn(at)
+          for b in g.bands {
+            if b.at < from || b.at >= to {
+              continue
+            }
+            let first = b.first + at.seg_by.to_int()
+            if first < 0 || !same_pieces(prev, seg_old, n_old, inst, seg, count, first, b.n) {
+              same[0] = false
+              break
+            }
+          }
+        }
+      }
+    }
+  })
+  same[0]
+}
+
+/// Whether every group row `r` of the frame (`old`: of the kept frame) draws is known, list `list` holding it.
+fn Damage::row_known(self : Damage, r : GroupAt, list : Int, old : Bool) -> Bool {
+  let known : Array[Bool] = [true]
+  self.each_group(r, old, [list], fn(g : Option[GroupInfo], _at : GroupAt) {
+    if g is None {
+      known[0] = false
+    }
+  })
+  known[0]
+}
+
+/// Whether a shift cannot be told for row `r` of the frame (`old`: of the kept frame), list `list` holding it: a group
+/// of it not known, of a reach that cannot be told or with a layer, as Damage::shift_reach and Damage::shift_try refuse.
+fn Damage::row_untold(self : Damage, r : GroupAt, list : Int, old : Bool) -> Bool {
+  let bad : Array[Bool] = [false]
+  self.each_group(r, old, [list], fn(g : Option[GroupInfo], _at : GroupAt) {
+    match g {
+      None => bad[0] = true
+      Some(g) => if g.fixed.unsafe_reach || g.layers.length() > 0 { bad[0] = true }
+    }
+  })
+  bad[0]
+}
+
+/// As far as any pixel of what header `head` draws reaches, put in `into`, as Damage::reach_of has a header's; `old`: its
+/// groups as the kept frame was drawn.
+fn Damage::reach_of_at(self : Damage, head : GroupAt, into : Rect, old : Bool) -> Unit {
+  self.each_group(head, old, [], fn(g : Option[GroupInfo], at : GroupAt) {
+    match g {
+      Some(g) => own_reach(g, at, into)
+      None => into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+    }
+  })
+}
+
+/// As far as any pixel of group `g`'s own instances reaches where `at` draws it, put in `into` (Damage::reach_of's).
+fn own_reach(g : GroupInfo, at : GroupAt, into : Rect) -> Unit {
+  at.add(g.own, into)
+  if !g.local_rot.empty() {
+    at.add(g.local_rot, into, cut=false)
+  }
+  for fr in g.fixed_rot {
+    at.add_fixed_rot(fr, into)
+  }
+}
+
+/// The glass of the groups header `head` draws, put in `out` as drawn by unit `k` (as Damage::group_glass).
+fn Damage::group_glass_at(self : Damage, head : GroupAt, k : Int, out : Array[GlassBox], old : Bool) -> Unit {
+  self.each_group(head, old, [], fn(g : Option[GroupInfo], at : GroupAt) {
+    match g {
+      Some(g) => {
+        let (from, to) = g.drawn(at)
+        for one in g.glass {
+          if one.at < from || one.at >= to {
+            continue
+          }
+          let b = one.glass
+          let into = glass_of(out, b.id)
+          if k < into.first { into.first = k }
+          if k > into.last { into.last = k }
+          into.box.add(b.box.x0 + at.dx, b.box.y0 + at.dy, b.box.x1 + at.dx, b.box.y1 + at.dy)
+          into.margin = dmax(into.margin, b.margin)
+        }
+      }
+      None => ()
+    }
+  })
+}
+
+/// Whether group `g` draws anything of its own (not its rows').
+fn has_own(g : GroupInfo) -> Bool {
+  !g.own.empty() || !g.local_rot.empty() || g.fixed_rot.length() > 0
+}
+
+/// The kept frame's header unit `k` (of `prev`, shapes up to `seg_old`) and this frame's unit `k` (of `inst`, shapes up
+/// to `seg`), each drawing a list (Damage::is_list_head_pair) and differing: whether what changed is said by its rows
+/// (the list's notes above), the parts drawn again added to `parts` (in the order `order`, or of what is drawn over it,
+/// `orders`), the glass of the rows gone or drawn again to `old_changed`, and, where `shift_ok` (the host keeps its
+/// pixels and no shift is said yet), a shift of the list's clip said (Damage::shift). Not so: nothing added, the list
+/// left to be drawn again as any change is.
+fn Damage::list_diff_try(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+  k : Int,
+  scale : Double,
+  window : Rect,
+  parts : Array[Rect],
+  orders : Array[Int],
+  old_changed : Array[GlassBox],
+  order : Int,
+  shift_ok : Bool,
+) -> Bool {
+  let h_old = group_at(prev, k)
+  let h_new = group_at(inst, k)
+  let g_old = match self.info(h_old.id, true) {
+    Some(g) => g
+    None => return false
+  }
+  let g_new = match self.info(h_new.id, false) {
+    Some(g) => g
+    None => return false
+  }
+  // (the list's own: nothing read from under it, no layer nor band of its own, nothing it cannot tell the reach of)
+  for g in [g_old, g_new] {
+    if g.heads.length() == 0 || g.layers.length() > 0 || g.is_glass || g.glass.length() > 0 || g.bands.length() > 0 ||
+    g.fixed.unsafe_reach {
+      return false
+    }
+    for it in g.items {
+      if it.head is None {
+        return false
+      }
+    }
+  }
+  let rows_old = list_rows(h_old, g_old)
+  let rows_new = list_rows(h_new, g_new)
+  let n_a = rows_old.length()
+  let n_b = rows_new.length()
+  if n_a == 0 || n_b == 0 {
+    return false
+  }
+  // (the kept frame's rows that still draw what they drew, by their groups)
+  let by_id : Map[Int, Array[Int]] = Map::new()
+  for i in 0..<n_a {
+    let r = rows_old[i]
+    if self.row_kept(r, h_old.id) {
+      match by_id.get(r.id) {
+        Some(at) => at.push(i)
+        None => by_id.set(r.id, [i])
+      }
+    }
+  }
+  if by_id.length() == 0 {
+    return false
+  }
+  // (each pair alike: how far it moved, by whole pixels of the window; the move most of them share, by how many
+  // instances they draw, taken; none moved first among as many)
+  let can_shift = shift_ok && scale > 0.0 && h_old.cut && h_new.cut && h_old.clip.x0 == h_new.clip.x0 &&
+  h_old.clip.y0 == h_new.clip.y0 && h_old.clip.x1 == h_new.clip.x1 && h_old.clip.y1 == h_new.clip.y1
+  let exact_scale = scale > 0.0 && (1.0 / scale).to_float().to_double() * scale == 1.0
+  let pair_old : Array[Int] = []
+  let pair_new : Array[Int] = []
+  let pair_key : Array[Int] = []
+  let keys_x : Array[Int] = [0]
+  let keys_y : Array[Int] = [0]
+  let votes : Array[Int] = [0]
+  for j in 0..<n_b {
+    let b = rows_new[j]
+    let olds = match by_id.get(b.id) {
+      Some(at) => at
+      None => continue
+    }
+    let (bx, by) = row_place(b)
+    // (its kept rows from the last back: one of them at most kept in order, Damage::list_diff_try's run)
+    let mut q = olds.length() - 1
+    while q >= 0 {
+      let i = olds[q]
+      q -= 1
+      let a = rows_old[i]
+      if !same_row(a, b) {
+        continue
+      }
+      let (ax, ay) = row_place(a)
+      let mut key = -1
+      if ax.reinterpret_as_int() == bx.reinterpret_as_int() && ay.reinterpret_as_int() == by.reinterpret_as_int() {
+        key = 0
+      } else if can_shift {
+        let dx = bx.to_double() - ax.to_double()
+        let dy = by.to_double() - ay.to_double()
+        let dx_px = (dx * scale).round()
+        let dy_px = (dy * scale).round()
+        if (dx_px != 0.0 || dy_px != 0.0) &&
+        dx_px.abs() < 32768.0 &&
+        dy_px.abs() < 32768.0 &&
+        shift_delta_fits(ax, bx, dx, dx_px, scale, exact_scale) &&
+        shift_delta_fits(ay, by, dy, dy_px, scale, exact_scale) {
+          let x = dx_px.to_int()
+          let y = dy_px.to_int()
+          for c in 1..<keys_x.length() {
+            if keys_x[c] == x && keys_y[c] == y {
+              key = c
+              break
+            }
+          }
+          if key < 0 && keys_x.length() < 32 {
+            key = keys_x.length()
+            keys_x.push(x)
+            keys_y.push(y)
+            votes.push(0)
+          }
+        }
+      }
+      if key >= 0 {
+        pair_old.push(i)
+        pair_new.push(j)
+        pair_key.push(key)
+        votes[key] += b.n
+      }
+    }
+  }
+  let mut win = 0
+  for c in 1..<votes.length() {
+    if votes[c] > votes[win] {
+      win = c
+    }
+  }
+  if votes[win] == 0 {
+    return false
+  }
+  let win_x = keys_x[win]
+  let win_y = keys_y[win]
+  let shifting = win != 0
+  // (of the pairs moved so, those whose bands' pieces are the same, and none drawn from a picture that changes where
+  // nothing moves: the longest run in the order of both frames, each row of either in one pair at most)
+  let run_old : Array[Int] = []
+  let run_new : Array[Int] = []
+  for p in 0..<pair_old.length() {
+    if pair_key[p] == win &&
+    self.row_same_pieces(prev, seg_old, n_old, inst, seg, count, rows_new[pair_new[p]], h_new.id, !shifting) {
+      run_old.push(pair_old[p])
+      run_new.push(pair_new[p])
+    }
+  }
+  let tails : Array[Int] = []
+  let back : Array[Int] = []
+  for p in 0..<run_old.length() {
+    let v = run_old[p]
+    let mut lo = 0
+    let mut hi = tails.length()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if run_old[tails[mid]] < v {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    back.push(if lo > 0 { tails[lo - 1] } else { -1 })
+    if lo == tails.length() {
+      tails.push(p)
+    } else {
+      tails[lo] = p
+    }
+  }
+  if tails.length() == 0 {
+    return false
+  }
+  let kept_old = FixedArray::make(n_a, false)
+  let kept_new = FixedArray::make(n_b, false)
+  let paired = FixedArray::make(n_b, -1)
+  let mut p = tails[tails.length() - 1]
+  while p >= 0 {
+    kept_old[run_old[p]] = true
+    kept_new[run_new[p]] = true
+    paired[run_new[p]] = run_old[p]
+    p = back[p]
+  }
+  let more : Array[Rect] = []
+  let more_at : Array[Int] = []
+  let r = Rect::none()
+  if !shifting {
+    // (the rows kept drawn where they were, to the bit: only the rows gone and come, and the list's own, drawn again)
+    // (one of a group not known reaches all of the window: drawn again whole, as any change)
+    for i in 0..<n_a {
+      if !kept_old[i] && !self.row_known(rows_old[i], h_old.id, true) {
+        return false
+      }
+    }
+    for j in 0..<n_b {
+      if !kept_new[j] && !self.row_known(rows_new[j], h_new.id, false) {
+        return false
+      }
+    }
+    let glass : Array[GlassBox] = []
+    for i in 0..<n_a {
+      if !kept_old[i] {
+        self.group_glass_at(rows_old[i], k, glass, true)
+        r.clear()
+        self.reach_of_at(rows_old[i], r, true)
+        r.cut_to(window)
+        if !r.empty() {
+          more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+          more_at.push(order)
+        }
+      }
+    }
+    for j in 0..<n_b {
+      if !kept_new[j] {
+        r.clear()
+        self.reach_of_at(rows_new[j], r, false)
+        r.cut_to(window)
+        if !r.empty() {
+          more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+          more_at.push(order)
+        }
+      }
+    }
+    if has_own(g_old) {
+      r.clear()
+      own_reach(g_old, h_old, r)
+      r.cut_to(window)
+      if !r.empty() {
+        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+        more_at.push(order)
+      }
+    }
+    if has_own(g_new) {
+      r.clear()
+      own_reach(g_new, h_new, r)
+      r.cut_to(window)
+      if !r.empty() {
+        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+        more_at.push(order)
+      }
+    }
+    for g in glass {
+      old_changed.push(g)
+    }
+    self.list_told(inst, k, more.length())
+    for i in 0..<more.length() {
+      let _ = add_part(parts, more[i], orders=orders, order=more_at[i])
+    }
+    return true
+  }
+  // (a shift of the list's clip by whole pixels, less than the clip, as a list moved whole is said)
+  let clip = h_new.clip.within(window)
+  if clip.empty() {
+    return false
+  }
+  let dx_px = win_x.to_double()
+  let dy_px = win_y.to_double()
+  let px_box = match shift_pixels(clip, scale, dx_px, dy_px) {
+    Some(b) => b
+    None => return false
+  }
+  let dx = dx_px / scale
+  let dy = dy_px / scale
+  // (each row kept: carried by the shift as a list moved whole has its rows (shift_fits), else drawn again where it was
+  // moved to and where it is; one whose reach cannot be told, none said)
+  let keep = ShiftKeep::new()
+  let mut kept = 0
+  for j in 0..<n_b {
+    if !kept_new[j] {
+      continue
+    }
+    let b = rows_new[j]
+    let i = paired[j]
+    let a = rows_old[i]
+    let (ax, ay) = row_place(a)
+    let (bx, by) = row_place(b)
+    let row_dx = bx.to_double() - ax.to_double()
+    let row_dy = by.to_double() - ay.to_double()
+    let row_keep = ShiftKeep::new()
+    let verdict : Array[Int] = [0]
+    self.each_group(GroupAt::{ ..b, shift_from: Some((ax, ay)) }, false, [h_new.id], fn(g : Option[GroupInfo], at : GroupAt) {
+      match g {
+        None => verdict[0] = 2
+        Some(g) => {
+          if g.fixed.unsafe_reach || g.layers.length() > 0 {
+            verdict[0] = 2
+          } else if verdict[0] == 0 && !shift_fits(g, at, clip, row_dx, row_dy, dx_px, dy_px, scale, exact_scale, row_keep) {
+            verdict[0] = 1
+          }
+        }
+      }
+    })
+    if verdict[0] == 2 {
+      return false
+    }
+    if verdict[0] == 1 {
+      kept_new[j] = false
+      kept_old[i] = false
+      continue
+    }
+    kept += 1
+    keep.round = dmax(keep.round, row_keep.round)
+    keep.clean.x0 = dmax(keep.clean.x0, row_keep.clean.x0)
+    keep.clean.y0 = dmax(keep.clean.y0, row_keep.clean.y0)
+    keep.clean.x1 = dmin(keep.clean.x1, row_keep.clean.x1)
+    keep.clean.y1 = dmin(keep.clean.y1, row_keep.clean.y1)
+  }
+  if kept == 0 {
+    return false
+  }
+  for i in 0..<n_a {
+    if !kept_old[i] && self.row_untold(rows_old[i], h_old.id, true) {
+      return false
+    }
+  }
+  for j in 0..<n_b {
+    if !kept_new[j] && self.row_untold(rows_new[j], h_new.id, false) {
+      return false
+    }
+  }
+  // (under it in its clip: one colour in both frames)
+  if !self.shift_ground(prev, inst, k, clip, 1.0 / scale) {
+    return false
+  }
+  if !self.shift_parts(prev, seg_old, inst, seg, k, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+    return false
+  }
+  // what the shift moved that is not so now: where it went, and outside the clip where it was
+  let moved_from = fn(r : Rect) {
+    let m = r.within(clip)
+    if !m.empty() {
+      m.x0 += dx
+      m.y0 += dy
+      m.x1 += dx
+      m.y1 += dy
+      m.cut_to(clip)
+      if !m.empty() {
+        more.push(m)
+        more_at.push(order)
+      }
+    }
+    if !clip.holds(r) {
+      let w = r.within(window)
+      if !w.empty() {
+        more.push(w)
+        more_at.push(order)
+      }
+    }
+  }
+  let now_at = fn(r : Rect) {
+    let w = r.within(window)
+    if !w.empty() {
+      more.push(w)
+      more_at.push(order)
+    }
+  }
+  let glass : Array[GlassBox] = []
+  for i in 0..<n_a {
+    if !kept_old[i] {
+      self.group_glass_at(rows_old[i], k, glass, true)
+      r.clear()
+      self.reach_of_at(rows_old[i], r, true)
+      if !r.empty() {
+        moved_from(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+      }
+    }
+  }
+  for j in 0..<n_b {
+    if !kept_new[j] {
+      r.clear()
+      self.reach_of_at(rows_new[j], r, false)
+      if !r.empty() {
+        now_at(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+      }
+    }
+  }
+  if has_own(g_old) {
+    r.clear()
+    own_reach(g_old, h_old, r)
+    if !r.empty() {
+      moved_from(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+    }
+  }
+  if has_own(g_new) {
+    r.clear()
+    own_reach(g_new, h_new, r)
+    if !r.empty() {
+      now_at(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+    }
+  }
+  for g in glass {
+    old_changed.push(g)
+  }
+  self.list_told(inst, k, more.length())
+  for i in 0..<more.length() {
+    let _ = add_part(parts, more[i], orders=orders, order=more_at[i])
+  }
+  self.shift_now = Some(ScrollShift::{
+    clip_x: clip.x0,
+    clip_y: clip.y0,
+    clip_w: clip.x1 - clip.x0,
+    clip_h: clip.y1 - clip.y0,
+    dx_px: win_x,
+    dy_px: win_y,
+  })
+  true
+}
+
+/// While told to: list header `k` of `inst` said by its rows, `n` parts of it.
+fn Damage::list_told(self : Damage, inst : FixedArray[Float], k : Int, n : Int) -> Unit {
+  if self.telling && self.seen.length() < 400 && n > 0 {
+    self.seen.push(
+      "#" + k.to_string() + " kind 13 at " + inst[k * inst_size].to_double().to_string() + "," +
+      inst[k * inst_size + 1].to_double().to_string() + " rows",
+    )
+  }
+}

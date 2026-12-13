@@ -91,7 +91,7 @@ pub struct ListState {
   priv mut vh : Double
   priv mut sel : Bool
   priv mut theme : Theme
-  priv mut direction : Direction
+  priv mut direction : view::Direction
   priv mut stint : Int
   priv mut layer : Int
   priv mut causes : Option[RowCauses]
@@ -162,6 +162,8 @@ pub struct EditorState {
   priv mut sel_color : Int64
   priv mut secret : Bool
   priv mut words : Bool
+  // (the face its words are set in as the nearest of what holds its field says, View::words_face: 0 none)
+  priv mut words_face : Int
   priv mut mono : Bool
   priv mut look : Option[(String) -> (String, Array[(Int, Int, Int64)])]
   priv mut looked : Option[(String, String, Array[(Int, Int, Int64)])]
@@ -181,6 +183,9 @@ pub struct EditorState {
   priv mut room_w : Double
   priv mut room_h : Double
   priv mut centered : Bool
+  // (its words read as a paragraph right to left, at the end of each line where not centred: its node's direction,
+  // view::View::dir_is_rtl, followed by ui::field)
+  priv mut rtl : Bool
   priv mut center_w : Double
   priv mut said_words : Option[signals::Signal[String]]
   priv mut said_composed : Option[signals::Signal[String]]
@@ -416,7 +421,7 @@ pub struct Ctx {
   mut lit_every : Bool
   mut window_corner : Double
   window_corners : FixedArray[Double]
-  mut direction : Direction
+  mut direction : view::Direction
   mut sems : Array[Sem]
   mut sem_hide : Int
   mut asked_actions : Array[(Int, view::Action)]
@@ -675,7 +680,7 @@ fn Ctx::new() -> Ctx {
     window_corner: 0.0,
     window_corners: FixedArray::make(4, 0.0),
     inner_faults: [],
-    direction: Direction::Ltr,
+    direction: view::Direction::Ltr,
     sems: [],
     sem_hide: 0,
     asked_actions: [],
@@ -1225,7 +1230,7 @@ pub fn Ctx::box(self : Ctx, style? : Style, selected? : Bool, disabled? : Bool, 
     Some(false) => Some(Dir::Column)
     Option::None => Option::None
   }).unwrap_or(Dir::Column)
-  n.rtl = self.direction == Direction::Rtl
+  n.rtl = self.direction == view::Direction::Rtl
   n.aspect = aspect
   n.keep = keep
   n.drop = if more { -1 } else { drop }

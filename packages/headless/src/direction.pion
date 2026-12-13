@@ -1,0 +1,12 @@
+import "view"
+
+///|
+/// Whether what is made of `headless` steps right to left where its keys or its pointer are read at `v`: as `said`
+/// (its `rtl`) says, else as `v`'s direction is now (view::View::dir: what holds it or the anchor its overlay is linked
+/// to), read as the key or the pointer comes, so a direction said otherwise is followed at once.
+fn rtl_at(said : Option[Bool], v : view::View) -> Bool {
+  match said {
+    Some(r) => r
+    None => v.dirs_said() && v.dir_is_rtl()
+  }
+}

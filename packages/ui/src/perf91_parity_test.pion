@@ -166,6 +166,8 @@ fn perf91_make_kept(
     rev: 1,
     x: 0.0,
     y: 0.0,
+    ax: 0.0,
+    ay: 0.0,
     a: 1.0,
     ux: 0.0,
     uy: 0.0,

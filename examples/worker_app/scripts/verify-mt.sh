@@ -6,6 +6,7 @@ STRESS_DIR="$SCRIPT_DIR/../mt_stress"
 PIONC="${1:-${PIONC:-}}"
 RUNS="${RUNS:-5}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-3}"
+SKIP_RELEASE="${INVAR_MT_SKIP_RELEASE:-0}"
 
 if [ -z "$PIONC" ] || [ ! -x "$PIONC" ]; then
   echo "usage: PIONC=/path/to/pionc2 $0 [pionc2]" >&2
@@ -26,8 +27,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 DEBUG_BIN="$TMP_DIR/worker_mt_stress_debug"
 RELEASE_BIN="$TMP_DIR/worker_mt_stress_release"
 
-echo "=== Building worker_app/mt_stress (debug & --release, parallel) ==="
-(
+wait_debug_cas() {
   if [ -n "${INVAR_MT_WAIT_DEBUG_CAS_FILE:-}" ]; then
     w_start=0
     while [ ! -f "$INVAR_MT_WAIT_DEBUG_CAS_FILE" ] && [ "$w_start" -lt 850 ]; do
@@ -38,27 +38,43 @@ echo "=== Building worker_app/mt_stress (debug & --release, parallel) ==="
       echo "WARN: timed out waiting for $INVAR_MT_WAIT_DEBUG_CAS_FILE after 170s; proceeding with cold debug build" >&2
     fi
   fi
-  "$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR"
-) &
-PID_DBG=$!
-"$PIONC" build --release -o "$RELEASE_BIN" "$STRESS_DIR" &
-PID_REL=$!
-BUILD_FAIL=0
-wait "$PID_DBG" || BUILD_FAIL=1
-wait "$PID_REL" || BUILD_FAIL=1
-if [ "$BUILD_FAIL" -ne 0 ]; then
-  echo "FAIL: building worker_app/mt_stress failed" >&2
-  exit 1
+}
+
+if [ "$SKIP_RELEASE" = "1" ]; then
+  echo "=== Building worker_app/mt_stress (debug only; INVAR_MT_SKIP_RELEASE=1) ==="
+  wait_debug_cas
+  if ! "$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR"; then
+    echo "FAIL: building worker_app/mt_stress failed" >&2
+    exit 1
+  fi
+  set -- "debug:$DEBUG_BIN"
+else
+  echo "=== Building worker_app/mt_stress (debug & --release, parallel) ==="
+  (
+    wait_debug_cas
+    "$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR"
+  ) &
+  PID_DBG=$!
+  "$PIONC" build --release -o "$RELEASE_BIN" "$STRESS_DIR" &
+  PID_REL=$!
+  BUILD_FAIL=0
+  wait "$PID_DBG" || BUILD_FAIL=1
+  wait "$PID_REL" || BUILD_FAIL=1
+  if [ "$BUILD_FAIL" -ne 0 ]; then
+    echo "FAIL: building worker_app/mt_stress failed" >&2
+    exit 1
+  fi
+  set -- "debug:$DEBUG_BIN" "release:$RELEASE_BIN"
 fi
 
-python3 - "$RUNS" "$TIMEOUT_SEC" "$DEBUG_BIN" "$RELEASE_BIN" <<'PY'
+python3 - "$RUNS" "$TIMEOUT_SEC" "$@" <<'PY'
 import subprocess
 import sys
 import time
 
 total = int(sys.argv[1])
 timeout_s = float(sys.argv[2])
-suites = [("debug", sys.argv[3]), ("release", sys.argv[4])]
+suites = [arg.split(":", 1) for arg in sys.argv[3:]]
 
 for mode, bin_path in suites:
     print(f"=== Running {mode} x{total} (timeout={sys.argv[2]}s each) ===", flush=True)
@@ -81,4 +97,8 @@ for mode, bin_path in suites:
         print(f"[{mode} {idx}/{total}] PASS ({elapsed_ms:.1f} ms): {out}", flush=True)
 PY
 
-echo "=== worker_app/mt_stress: ALL PASSED ($RUNS/$RUNS debug + $RUNS/$RUNS release) ==="
+if [ "$SKIP_RELEASE" = "1" ]; then
+  echo "=== worker_app/mt_stress: ALL PASSED ($RUNS/$RUNS debug) ==="
+else
+  echo "=== worker_app/mt_stress: ALL PASSED ($RUNS/$RUNS debug + $RUNS/$RUNS release) ==="
+fi

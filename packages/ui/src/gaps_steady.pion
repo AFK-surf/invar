@@ -8,7 +8,7 @@ import "view"
 // was to what it comes to: it never opens and closes again (or closes and opens again) on the way. Each may go
 // smoothly on its own way, and rows_steady, sizes_steady and words_over all hold, while the room between them comes
 // and goes: words sent rising late on their flight's curve as the rows over them went up at once on the list's way, the
-// room between them 78, 100, then 28, every time anything was sent (the user, 2026-11-10: agent 
+// room between them 78, 100, then 28, every time anything was sent (the user, 2026-11-10: agent
 //  for that one, taken out again by; for all of them). Held on every frame a
 // Tester draws, as rows_steady.pion's rule is.
 //
@@ -34,10 +34,15 @@ import "view"
 
 ///|
 /// One pair's way: where each line stood the frame before and when, the room between them then, the way the room last
-/// went (1 opening, -1 closing, 0 none yet), how far it went that way all told and from what, and how far back since.
+/// went (1 opening, -1 closing, 0 none yet), how far it went that way all told and from what, and how far back since;
+/// and the nodes whose words each line was, and those of the same words then fading (Tester::gaps_fading).
 struct GapWay {
   mut top : Double
   mut under : Double
+  mut top_id : Option[view::NodeId]
+  mut under_id : Option[view::NodeId]
+  mut top_fading : Option[Array[view::NodeId]]
+  mut under_fading : Option[Array[view::NodeId]]
   mut at : Double
   mut room : Double
   mut way : Double
@@ -112,20 +117,14 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     return out
   }
   // (each line drawn once, seen, in the window)
-  let said = collections::arr_filter(self.gaps_words(), fn(w) { w.5 >= words_over_seen_least })
+  let drawn = self.gaps_words()
+  let fading = self.gaps_fading(drawn)
+  let said = collections::arr_filter(drawn, fn(w) { w.5 >= words_over_seen_least })
   let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for w in said {
     count.set(w.0, count.get(w.0).unwrap_or(0) + 1)
   }
-  let lines = collections::arr_filter(said, fn(w) {
-    count.get(w.0) == Some(1) &&
-    w.4 > 0.0 &&
-    w.3 > 0.0 &&
-    w.2 + w.4 > 0.0 &&
-    w.2 < self.h &&
-    w.1 + w.3 > 0.0 &&
-    w.1 < self.w
-  })
+  let lines = collections::arr_filter(said, fn(w) { count.get(w.0) == Some(1) && self.gaps_in_window(w) })
   let here : collections::OrderedSet[String] = collections::ordered_set_from_array([])
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
@@ -176,10 +175,29 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     let said = gaps_said(a.0) + " | " + gaps_said(b.0)
     here.insert(key)
     let room = b.2 - (a.2 + a.4)
+    let top_fading = gaps_fading_of(fading, a.0)
+    let under_fading = gaps_fading_of(fading, b.0)
+    // (either line now another node's words, the two crossing as one fades out while the other fades in: two ways, not
+    // one seen to jump between them; words gone from one node at once and shown by another, faded or not, are one way)
     let w = match gaps_steady.ways.get(key) {
-      Some(w) if now - w.at <= 2.5 * period => w
+      Some(w) if now - w.at <= 2.5 * period &&
+      !gaps_crossfading(w.top_id, a.6, w.top_fading, top_fading) &&
+      !gaps_crossfading(w.under_id, b.6, w.under_fading, under_fading) => w
       _ => {
-        gaps_steady.ways.set(key, GapWay::{ top: a.2, under: b.2, at: now, room: room, way: 0.0, went: 0.0, from: room, back: 0.0 })
+        gaps_steady.ways.set(key, GapWay::{
+          top: a.2,
+          under: b.2,
+          top_id: a.6,
+          under_id: b.6,
+          top_fading,
+          under_fading,
+          at: now,
+          room: room,
+          way: 0.0,
+          went: 0.0,
+          from: room,
+          back: 0.0,
+        })
         continue
       }
     }
@@ -187,6 +205,10 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     let d = room - w.room
     w.top = a.2
     w.under = b.2
+    w.top_id = a.6
+    w.under_id = b.6
+    w.top_fading = top_fading
+    w.under_fading = under_fading
     w.at = now
     let was = w.room
     w.room = room
@@ -234,6 +256,62 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     gaps_steady.ways.remove(k)
   }
   out
+}
+
+///|
+/// Whether words drawn are in the window, of some size.
+fn Tester::gaps_in_window(self : Tester, w : (String, Double, Double, Double, Double, Double, Option[view::NodeId])) -> Bool {
+  w.4 > 0.0 && w.3 > 0.0 && w.2 + w.4 > 0.0 && w.2 < self.h && w.1 + w.3 > 0.0 && w.1 < self.w
+}
+
+///|
+/// The nodes whose words are fading on the frame, by their words: in the window, of some size, drawn but fainter than
+/// words_over_seen_least (seen too faintly to be a line). None where none are, as on most frames.
+fn Tester::gaps_fading(self : Tester, drawn : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])]) -> Option[collections::OrderedMap[String, Array[view::NodeId]]] {
+  let mut out : Option[collections::OrderedMap[String, Array[view::NodeId]]] = None
+  for w in drawn {
+    guard w.6 is Some(id) && w.5 > 0.0 && w.5 < words_over_seen_least && self.gaps_in_window(w) else { continue }
+    let m = match out {
+      Some(m) => m
+      None => {
+        let m : collections::OrderedMap[String, Array[view::NodeId]] = collections::ordered_map_new()
+        out = Some(m)
+        m
+      }
+    }
+    match m.get(w.0) {
+      Some(ids) => ids.push(id)
+      None => m.set(w.0, [id])
+    }
+  }
+  out
+}
+
+///|
+fn gaps_fading_of(fading : Option[collections::OrderedMap[String, Array[view::NodeId]]], words : String) -> Option[Array[view::NodeId]] {
+  match fading {
+    Some(m) => m.get(words)
+    None => None
+  }
+}
+
+///|
+fn gaps_holds(ids : Option[Array[view::NodeId]], id : view::NodeId) -> Bool {
+  match ids {
+    Some(a) => arr_any(a, fn(i) { i == id })
+    None => false
+  }
+}
+
+///|
+/// Whether a line's words, node `was`'s the frame before, are now another node's, `cur`'s, the two crossing in a fade:
+/// `was` fading out of them now, or `cur` fading into them the frame before (`was_fading`, those of the same words then
+/// fading; `fading`, now).
+fn gaps_crossfading(was : Option[view::NodeId], cur : Option[view::NodeId], was_fading : Option[Array[view::NodeId]], fading : Option[Array[view::NodeId]]) -> Bool {
+  match (was, cur) {
+    (Some(p), Some(c)) => p != c && (gaps_holds(fading, p) || gaps_holds(was_fading, c))
+    _ => false
+  }
 }
 
 ///|

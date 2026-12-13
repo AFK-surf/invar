@@ -104,6 +104,39 @@ public final class ImeRequestTest {
         expect("non-edge ime<bars clamped to 0", ImeRequest.imeOverPx(false, 60, 144) == 0, true);
         expect("non-edge ime==bars is 0", ImeRequest.imeOverPx(false, 144, 144) == 0, true);
         expect("non-edge ime>bars subtracts bars", ImeRequest.imeOverPx(false, 900, 144) == 756, true);
+        // Docked soft keyboard vs hardware-keyboard candidate/shortcut strip blur protection.
+        expect("0 dp is not a docked soft keyboard", ImeRequest.isDockedSoftKeyboard(0f), false);
+        expect("compact 56 dp candidate strip is not a docked soft keyboard", ImeRequest.isDockedSoftKeyboard(56f), false);
+        expect("119.9 dp below threshold", ImeRequest.isDockedSoftKeyboard(119.9f), false);
+        expect("120 dp at threshold is a docked soft keyboard", ImeRequest.isDockedSoftKeyboard(120f), true);
+        expect("300 dp soft keyboard is docked", ImeRequest.isDockedSoftKeyboard(300f), true);
+        expect("softKbShown true for docked soft keyboard without hw kb",
+                ImeRequest.nextSoftKbShown(true, 280f, true, false), true);
+        expect("softKbShown false for compact candidate strip without hw kb",
+                ImeRequest.nextSoftKbShown(true, 56f, true, false), false);
+        expect("softKbShown false when hw kb is attached even for tall inset",
+                ImeRequest.nextSoftKbShown(true, 280f, true, true), false);
+        expect("softKbShown false when field inactive",
+                ImeRequest.nextSoftKbShown(true, 280f, false, false), false);
+        expect("softKbShown false when IME hidden",
+                ImeRequest.nextSoftKbShown(false, 280f, true, false), false);
+        // Blur only when a previously shown docked soft keyboard hides with no hardware keyboard attached.
+        expect("docked soft keyboard hide blurs active field",
+                ImeRequest.shouldBlurOnImeHide(true, false, true, false, true, 1, false), true);
+        expect("compact candidate strip hide (wasSoftKbShown=false) does not blur",
+                ImeRequest.shouldBlurOnImeHide(false, false, true, false, true, 1, false), false);
+        expect("hide with hardware keyboard attached does not blur",
+                ImeRequest.shouldBlurOnImeHide(true, false, true, false, true, 1, true), false);
+        expect("still shown does not blur",
+                ImeRequest.shouldBlurOnImeHide(true, true, true, false, true, 1, false), false);
+        expect("awaited keyboard does not blur",
+                ImeRequest.shouldBlurOnImeHide(true, false, true, true, true, 1, false), false);
+        expect("unfocused window does not blur",
+                ImeRequest.shouldBlurOnImeHide(true, false, true, false, false, 1, false), false);
+        expect("zero epoch does not blur",
+                ImeRequest.shouldBlurOnImeHide(true, false, true, false, true, 0, false), false);
+        expect("inactive field does not blur",
+                ImeRequest.shouldBlurOnImeHide(true, false, false, false, true, 1, false), false);
         if (failures != 0) throw new AssertionError(failures + " IME request test(s) failed");
         System.out.println("IME request tests passed");
     }

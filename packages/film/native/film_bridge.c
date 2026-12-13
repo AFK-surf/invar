@@ -15,6 +15,8 @@
 #include <process.h>
 #include <wchar.h>
 #else
+#include <dirent.h>
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -541,5 +543,150 @@ int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len) {
   int ok = film_mkdir_one(buf);
   free(buf);
   return ok;
+}
+#endif
+
+// This run's own directory, made once (mode 0700 on POSIX) under TMPDIR (or /tmp; %TEMP% on Windows) with a name no
+// other run takes (mkdtemp's, or a name CreateDirectoryW made first), so a run never meets what another run or user
+// left at a path of the same pid. Removed with everything in it when the process exits; nothing outside it is touched.
+#ifdef _WIN32
+static wchar_t film_run_dir_w[MAX_PATH + 64];
+static char film_run_dir_u8[(MAX_PATH + 64) * 3];
+static INIT_ONCE film_run_dir_once = INIT_ONCE_STATIC_INIT;
+
+static void film_rm_tree_w(const wchar_t *dir) {
+  size_t n = wcslen(dir);
+  wchar_t *pat = (wchar_t *)malloc((n + 3) * sizeof(wchar_t));
+  if (!pat) return;
+  swprintf(pat, n + 3, L"%ls\\*", dir);
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(pat, &fd);
+  free(pat);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+      size_t m = n + wcslen(fd.cFileName) + 2;
+      wchar_t *p = (wchar_t *)malloc(m * sizeof(wchar_t));
+      if (!p) continue;
+      swprintf(p, m, L"%ls\\%ls", dir, fd.cFileName);
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p, fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        // (a junction or a link to a directory: only the link goes, never what it points at)
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) film_rm_tree_w(p);
+        else RemoveDirectoryW(p);
+      } else {
+        DeleteFileW(p);
+      }
+      free(p);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  RemoveDirectoryW(dir);
+}
+
+static void film_run_dir_remove(void) {
+  if (film_run_dir_w[0]) film_rm_tree_w(film_run_dir_w);
+}
+
+static BOOL CALLBACK film_run_dir_make(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once, (void)param, (void)ctx;
+  wchar_t base[MAX_PATH + 1];
+  DWORD bn = GetTempPathW(MAX_PATH + 1, base);
+  if (bn == 0 || bn > MAX_PATH) return TRUE;
+  unsigned long pid = (unsigned long)GetCurrentProcessId();
+  for (unsigned i = 0; i < 100; i++) {
+    wchar_t dir[MAX_PATH + 64];
+    swprintf(dir, MAX_PATH + 64, L"%lsinvar_film_%lu_%08lx%02u", base, pid, (unsigned long)GetTickCount(), i);
+    if (CreateDirectoryW(dir, NULL)) {
+      if (WideCharToMultiByte(CP_UTF8, 0, dir, -1, film_run_dir_u8, (int)sizeof film_run_dir_u8, NULL, NULL) <= 0) {
+        RemoveDirectoryW(dir);
+        film_run_dir_u8[0] = '\0';
+        return TRUE;
+      }
+      wcscpy(film_run_dir_w, dir);
+      atexit(film_run_dir_remove);
+      return TRUE;
+    }
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return TRUE;
+  }
+  return TRUE;
+}
+
+int64_t pion_film_run_dir(char *out, int64_t cap) {
+  InitOnceExecuteOnce(&film_run_dir_once, film_run_dir_make, NULL, NULL);
+  int64_t n = (int64_t)strlen(film_run_dir_u8);
+  if (n > 0 && n <= cap) memcpy(out, film_run_dir_u8, (size_t)n);
+  return n;
+}
+#else
+// (owned by the process that made it: a child of fork() makes its own and never removes its parent's at its exit)
+static char film_run_dir_path[PATH_MAX];
+static pid_t film_run_dir_owner;
+static pthread_mutex_t film_run_dir_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t film_run_dir_hooks_once = PTHREAD_ONCE_INIT;
+
+static void film_rm_tree(const char *dir) {
+  DIR *d = opendir(dir);
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      char p[PATH_MAX];
+      if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
+      struct stat st;
+      // (lstat: a link is removed itself, never followed out of the directory)
+      if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) film_rm_tree(p);
+      else unlink(p);
+    }
+    closedir(d);
+  }
+  rmdir(dir);
+}
+
+static void film_run_dir_remove(void) {
+  if (film_run_dir_path[0] && film_run_dir_owner == getpid()) film_rm_tree(film_run_dir_path);
+}
+
+static void film_run_dir_lock(void) { pthread_mutex_lock(&film_run_dir_mu); }
+static void film_run_dir_unlock(void) { pthread_mutex_unlock(&film_run_dir_mu); }
+static void film_run_dir_after_fork(void) {
+  film_run_dir_path[0] = '\0';
+  film_run_dir_owner = 0;
+  pthread_mutex_unlock(&film_run_dir_mu);
+}
+
+static void film_run_dir_hooks(void) {
+  atexit(film_run_dir_remove);
+  pthread_atfork(film_run_dir_lock, film_run_dir_unlock, film_run_dir_after_fork);
+}
+
+static int film_run_dir_try(const char *base) {
+  // (made absolute first: a relative TMPDIR would name another place once the process changed its directory)
+  char resolved[PATH_MAX];
+  if (!base || !base[0] || !realpath(base, resolved)) return 0;
+  size_t bl = strlen(resolved);
+  while (bl > 1 && resolved[bl - 1] == '/') bl--;
+  char tmpl[PATH_MAX];
+  if (snprintf(tmpl, sizeof tmpl, "%.*s/invar_film_%d_XXXXXX", (int)bl, resolved, (int)getpid()) >= (int)sizeof tmpl)
+    return 0;
+  if (!mkdtemp(tmpl)) return 0;
+  memcpy(film_run_dir_path, tmpl, strlen(tmpl) + 1);
+  return 1;
+}
+
+int64_t pion_film_run_dir(char *out, int64_t cap) {
+  pthread_once(&film_run_dir_hooks_once, film_run_dir_hooks);
+  pthread_mutex_lock(&film_run_dir_mu);
+  pid_t me = getpid();
+  if (film_run_dir_owner != me) {
+    // (tried once a process: made, or "" for good)
+    film_run_dir_path[0] = '\0';
+    if (!film_run_dir_try(getenv("TMPDIR"))) film_run_dir_try("/tmp");
+    film_run_dir_owner = me;
+  }
+  int64_t n = (int64_t)strlen(film_run_dir_path);
+  if (n > 0 && n <= cap) memcpy(out, film_run_dir_path, (size_t)n);
+  pthread_mutex_unlock(&film_run_dir_mu);
+  return n;
 }
 #endif

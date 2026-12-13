@@ -73,6 +73,7 @@ pub fn View::list_uniform(
   bar? : ScrollBar,
   bar_by_hand? : Bool,
   bar_extra? : () -> Double,
+  bar_metric? : BarMetric,
   fill? : Bool,
   head? : (View) -> Unit,
   foot? : (View) -> Unit,
@@ -321,7 +322,7 @@ pub fn View::list_uniform(
     })
   }
   s.whole = Some(whole_now)
-  let out = self.scrolls(s, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, fn(held : View) {
+  let out = self.scrolls(s, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, fn(held : View) {
     match head {
       Some(make_head) =>
       held.box(fn(o : View) {

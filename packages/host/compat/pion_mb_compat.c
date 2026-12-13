@@ -907,6 +907,20 @@ void pion_host_set_ime(int32_t active, double x, double y, double w, double h,
   moonbit_decref(ms);
 }
 
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE) || (defined(__linux__) && !defined(__ANDROID__))
+#include "clipboard_files.h"
+int32_t pion_host_clipboard_files_start(const char *paths, int64_t len, int32_t count, int64_t expected) {
+  return file_copy_start(paths, len, count, expected);
+}
+int32_t pion_host_clipboard_files_take(void) { return file_copy_take(); }
+#else
+int32_t pion_host_clipboard_files_start(const char *paths, int64_t len, int32_t count, int64_t expected) {
+  (void)paths; (void)len; (void)count; (void)expected;
+  return 0;
+}
+int32_t pion_host_clipboard_files_take(void) { return 0; }
+#endif
+
 void pion_host_clipboard_set(const char *s, int64_t len) {
   moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
   if (!ms) return;
@@ -1800,4 +1814,14 @@ int32_t mb_host_present_sample(double *out) {
   (void)out;
   return 0;
 }
+#endif
+
+
+#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX)
+// Desktop streaming is optional. Web uses the default hostapi hooks.
+int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  (void)wid; (void)layer; (void)fps; (void)dim; (void)mips;
+  return 0;
+}
+void mb_host_display_capture_stream_stop(int32_t handle) { (void)handle; }
 #endif

@@ -611,6 +611,103 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_atlasTexture(JNIEnv *env, jclass c)
 
 JNIEXPORT jint JNICALL Java_dev_invar_Native_colourAtlasTexture(JNIEnv *env, jclass c) { return (jint)catlas; }
 
+// Only the window GLSurfaceView has just sized can offer a back buffer. EGL is already loaded.
+static struct {
+  EGLDisplay (*display)(void);
+  EGLContext (*context)(void);
+  EGLSurface (*surface)(EGLint);
+  const char *(*extensions)(EGLDisplay, EGLint);
+  EGLBoolean (*query)(EGLDisplay, EGLSurface, EGLint, EGLint *);
+  void *(*proc)(const char *);
+  EGLBoolean (*set_damage)(EGLDisplay, EGLSurface, const EGLint *, EGLint);
+} window_api;
+
+static _Thread_local struct {
+  EGLDisplay dpy;
+  EGLContext ctx;
+  EGLSurface draw;
+  // (the display offers EGL_KHR_partial_update: a frame drawn in part tells the surface which parts first)
+  int has_partial_update;
+} window_egl;
+
+// Whether `ext` (an EGL extension string: names apart by spaces) names `name` whole.
+static int egl_has_ext(const char *ext, const char *name) {
+  size_t len = strlen(name);
+  for (const char *p = ext; p && (p = strstr(p, name)); p += len) {
+    char end = p[len];
+    if ((p == ext || p[-1] == ' ') && (!end || end == ' ')) return 1;
+  }
+  return 0;
+}
+
+static void window_api_load(void) {
+  void *egl = dlopen("libEGL.so", RTLD_NOW);
+  if (!egl) return;
+  *(void **)&window_api.display = dlsym(egl, "eglGetCurrentDisplay");
+  *(void **)&window_api.context = dlsym(egl, "eglGetCurrentContext");
+  *(void **)&window_api.surface = dlsym(egl, "eglGetCurrentSurface");
+  *(void **)&window_api.extensions = dlsym(egl, "eglQueryString");
+  *(void **)&window_api.query = dlsym(egl, "eglQuerySurface");
+  *(void **)&window_api.proc = dlsym(egl, "eglGetProcAddress");
+  if (window_api.proc) *(void **)&window_api.set_damage = window_api.proc("eglSetDamageRegionKHR");
+  if (!window_api.set_damage) *(void **)&window_api.set_damage = dlsym(egl, "eglSetDamageRegionKHR");
+}
+
+static void window_age_setup(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, window_api_load);
+  window_egl.draw = EGL_NO_SURFACE;
+  window_egl.has_partial_update = 0;
+  if (!window_api.display || !window_api.context || !window_api.surface || !window_api.query || !window_api.extensions)
+    return;
+  window_egl.dpy = window_api.display();
+  window_egl.ctx = window_api.context();
+  if (!window_egl.dpy || !window_egl.ctx) return;
+  const char *ext = window_api.extensions(window_egl.dpy, EGL_EXTENSIONS);
+  if (!egl_has_ext(ext, "EGL_EXT_buffer_age")) return;
+  window_egl.draw = window_api.surface(EGL_DRAW);
+  // (a damage region is only for a surface whose buffers are not kept from frame to frame, EGL_BUFFER_DESTROYED: one
+  // EGL_BUFFER_PRESERVED turns every call down, its buffer age still good)
+  EGLint swap = 0;
+  window_egl.has_partial_update = window_egl.draw != EGL_NO_SURFACE && window_api.set_damage != NULL &&
+                                  egl_has_ext(ext, "EGL_KHR_partial_update") &&
+                                  window_api.query(window_egl.dpy, window_egl.draw, EGL_SWAP_BEHAVIOR, &swap) &&
+                                  swap == EGL_BUFFER_DESTROYED;
+}
+
+// Whether what is current is the surface window_age_setup found, at the size the renderer draws.
+static int window_surface_ok(void) {
+  EGLDisplay d = window_egl.dpy;
+  EGLSurface s = window_egl.draw;
+  EGLint w, h;
+  return s && window_api.display() == d && window_api.context() == window_egl.ctx && window_api.surface(EGL_DRAW) == s &&
+         window_api.query(d, s, EGL_WIDTH, &w) && w == fb_w && window_api.query(d, s, EGL_HEIGHT, &h) && h == fb_h;
+}
+
+// The back buffer's age (0: its contents unknown), -1 where it cannot be asked of the surface the run was drawn on.
+static int window_age(void) {
+  EGLint age;
+  if (!window_surface_ok() || !window_api.query(window_egl.dpy, window_egl.draw, 0x313D /* EGL_BUFFER_AGE_EXT */, &age) ||
+      age < 0)
+    return -1;
+  return age;
+}
+
+// (gl_present_surface, a frame drawn in part: after its buffer's age was asked, before anything is drawn onto it) the
+// parts it repairs, the surface's pixels GL's way up within it, all of what differs from what the buffer holds.
+static void window_set_damage(const int (*rects)[4], int n) {
+  EGLDisplay d = window_egl.dpy;
+  EGLSurface s = window_egl.draw;
+  if (!window_egl.has_partial_update || !s || !rects || n <= 0 || n > MB_PARTS || window_api.display() != d ||
+      window_api.context() != window_egl.ctx || window_api.surface(EGL_DRAW) != s)
+    return;
+  EGLint egl_rects[MB_PARTS * 4];
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < 4; j++) egl_rects[i * 4 + j] = rects[i][j];
+  // (turned down: told no more on this surface, its frames drawn in part all the same)
+  if (!window_api.set_damage(d, s, egl_rects, n)) window_egl.has_partial_update = 0;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
   fm_shown(0);
   canvas_invalidate();
@@ -618,6 +715,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint 
   fb_h = h;
   // (a surface made again or changed, the context kept: its framebuffer checked anew as the next frame is drawn)
   gl_surface_told();
+  if (!one_thread) window_age_setup();
 }
 
 // Over another app (OverActivity: Native.overOther): what the app does not paint stays clear, the app under it shows.
@@ -726,14 +824,21 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
 // (GL thread, MBView.finishSwap: right after the swap, the context current) a frame timed by stage has its swap stage
 // ended (gles_render.h gl_gpu_stages_swapped)
-JNIEXPORT void JNICALL Java_dev_invar_Native_gpuStagesSwapped(JNIEnv *env, jclass c) { gl_gpu_stages_swapped(); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_gpuStagesSwapped(JNIEnv *env, jclass c) {
+  surface_swapped();
+  gl_gpu_stages_swapped();
+}
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env, jclass c) {
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) {
+JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
-  gl_present_kept(kept_count, kept_r, kept_g, kept_b);
+  // (another surface current, or this one at another size: drawn whole, nothing of the run kept)
+  int can_age = !one_thread && window_egl.draw && !target_fb && !__atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED) &&
+                window_surface_ok();
+  gl_present_window_damage(view_gen, can_age ? window_age : NULL,
+                           can_age && window_egl.has_partial_update ? window_set_damage : NULL);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
 }
@@ -773,6 +878,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_takeGpuError(JNIEnv *env, jclass c)
 // (MBView.onDrawFrame, GL thread: only a native view's picture changed since the last frame, or nothing to draw but the
 // surface to fill)
 JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c) {
+  surface_forget();
   // (no frame of the app's yet, a new surface's first not come in a while: left clear, the window's ground under it)
   if (!fbuf) {
     glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
@@ -865,7 +971,10 @@ static int32_t gl_sync_run(void) {
   return 0;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) { sync_ask.result = gl_sync_run(); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) {
+  surface_forget();
+  sync_ask.result = gl_sync_run();
+}
 
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out) {
@@ -1535,6 +1644,9 @@ void mb_host_text_menu_own(moonbit_string_t words) {
   (*env)->CallStaticVoidMethod(env, host_cls, m_text_menu_own, j);
   (*env)->DeleteLocalRef(env, j);
 }
+
+int32_t mb_host_clipboard_files_supported(void) { return 0; }
+int64_t mb_host_clipboard_gen(void) { return -1; }
 
 // A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): none here (Android's clipboard
 // takes a picture only as a content URI another app can read), so never said to be put there: 0.
@@ -3850,6 +3962,8 @@ int32_t mb_host_atlas_pages_now(int32_t colour) {
   atlas_told_sync();
   return atlas_told[colour ? 1 : 0];
 }
+
+int32_t mb_host_atlas_initial_size(int32_t colour) { return gl_atlas_side_for(colour); }
 
 // The atlas `colour` made `n` pages for what is put after this: an op among the glyphs MBText keeps for the GL thread,
 // in order with them (MBText.atlasPages: given back, handed over at once though no frame is drawn).

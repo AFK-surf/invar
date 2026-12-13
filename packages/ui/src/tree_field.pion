@@ -38,6 +38,9 @@ struct FieldPaintCache {
   wrap : Bool
   trim : Bool
   centered : Bool
+  rtl : Bool
+  // (the face its words were set in, EditorState's `words_face`: another as wide still drawn again)
+  words_face : Int
   color : Int64
   ph_shown : Int64
   alpha : Double
@@ -200,8 +203,9 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// `max_length_by`: at most how many UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit;
 /// surrogate pairs are never split, rejected inserts at the cap preserve undo history, and `Field::set` is unaffected).
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
-/// calls it (none: its placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String) -> view::View {
+/// calls it (none: its placeholder). `label_by`: what a screen reader calls it as it is now, followed (a language
+/// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). The node made.
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let line = line.unwrap_or(0.0)
@@ -369,6 +373,17 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       paint_cache: Option::None,
       enter_sends_auto: enter_sends_auto,
     }
+    // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
+    // line where not centred, followed: laid out and drawn again in it as that is said otherwise, its caret, what is
+    // picked and where a press puts the caret with them)
+    f.reacts(fn() { f.dir_is_rtl() }, fn(rtl) {
+      // (only while the field is this node's: one leaving after handing it to another never turns the new one's)
+      guard st.tree_node == Some(id) else { return }
+      if st.rtl != rtl {
+        st.rtl = rtl
+        entry.redraw()
+      }
+    })
     // (its editor and the scroll of its words that window's too, g()'s there: in_tree_window)
     in_tree_window(f.tree, fn() {
       tree_fields_rev.v = tree_fields_rev.v + 1
@@ -389,6 +404,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         s
       }
     }
+    let last_face_rev = signals::ref_new(-1)
     f
     // (laid out as what it shows, a secret's dots, what its look makes of its words, worked out here anew as they or what
     // the look reads change: the one working out its layout and its drawing take (EditorState::look_of's, kept);
@@ -396,6 +412,19 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     .measured(
       view::Live::By(fn() {
         sets_sig.get() |> ignore
+        // (in the face the nearest of what holds it says for words, followed: View::words_face; a `mono` one its own;
+        // read here either way, set only while the field is this node's: one leaving after handing it to another never
+        // sets the new one's face)
+        let face = f.words_face_now().unwrap_or(0)
+        let face_rev = if face >= hostapi::face_try { f.tree.words_face_redone(face) } else { 0 }
+        let face_changed = st.words_face != face || (last_face_rev.v >= 0 && last_face_rev.v != face_rev)
+        last_face_rev.v = face_rev
+        if st.tree_node == Some(id) {
+          st.words_face = face
+          if face_changed {
+            signals::untracked(fn() { entry.redraw() })
+          }
+        }
         entry.measured_rev = entry.measured_rev + 1
         let laid = field.laid(font_size=size(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
@@ -417,6 +446,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           spans,
           st.sets_shown(),
           st.face_style(),
+          face_rev,
         )
       }),
       fn(k, w) { k.0.size_set(w, k.2, style=k.3) },
@@ -435,7 +465,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     // ComboboxScope, exposes Role::Combobox + expanded/controls/active_descendant on the focused input)
     .says(view::Live::By(fn() {
       let value = field.composed_said()
-      let lbl = if label != "" { label } else { hint() }
+      let said_label = match label_by {
+        Some(by) => by()
+        Option::None => ""
+      }
+      let lbl = if said_label != "" { said_label } else if label != "" { label } else { hint() }
       let said_val = if secret { "" } else { value }
       match f.combobox_scope() {
         Some(cb) => {
@@ -454,7 +488,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           }
         }
         Option::None =>
-          Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
+        Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
       }
     }))
     // (a press on it: taken as it goes down where the field takes it so, else a tap's as it is let go: tree_field_down)
@@ -1013,7 +1047,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
 
 ///|
 /// A primary press went down on field node `id` at (`x`, `y`) at `at`, as an old view's field takes it (app.pion's): on
-/// Android's, nothing yet: a tap's as the finger is let go where it went down (tree_field_tapped), a hold of
+/// Android's, and a finger's on iOS's (field_finger_waits), nothing yet: a tap's as the finger is let go where it went down (tree_field_tapped), a hold of
 /// long_press_ms there the word there picked (tree_field_held), a finger moving on what holds it's to take over
 /// (Compose's); elsewhere at once: the focus its, the caret put there (Shift held: what is picked widened to there; a
 /// double click's second the word there, a triple's third the paragraph), what is picked dragged on from there, the
@@ -1038,7 +1072,7 @@ fn tree_field_down(id : view::NodeId, x : Double, y : Double, at : Double, press
   // (its words flung on: stopped where they are, as an old view's field's are as a finger goes down, sideways_down)
   sideways_down(tree_said_id(id))
   let st = tf.st
-  if field_touch_feel() {
+  if field_finger_waits() {
     // (held still long_press_ms where it went down: at that moment, on the tree's timeline, whatever frames come)
     tf.hold_off = tf.view.at_moment(at + long_press_ms, fn() { pointed_edits(fn() { tree_field_held(id) }) })
     return false
@@ -1072,11 +1106,28 @@ fn tree_field_down(id : view::NodeId, x : Double, y : Double, at : Double, press
 ///|
 /// Whether the press now held on field node `id` went down on a ground round it (field_backdrop: a label or an icon
 /// laid before its words, its padding) while it had not the focus, before where its words start: a press to write on
-/// in it, its caret at its words' end as a focus given it leaves it, never before the first of them.
+/// in it, its caret at its words' end as a focus given it leaves it, never before the first of them. Before is past
+/// their right right to left (EditorState's `rtl`): where its words' room ends there, or their width where unknown;
+/// the room as it stands, however far a long line is scrolled in it.
 fn tree_field_to_end(tf : TreeField, id : view::NodeId, x : Double, y : Double) -> Bool {
   guard tf.pressed_node is Some(pid) && pid != id && g().focus != tree_said_id(id) else { return false }
-  match tf.st.local_point(x, y) {
-    Some((lx, _)) => lx < tf.st.ox
+  let st = tf.st
+  match st.local_point(x, y) {
+    Some((lx, _)) =>
+    if st.rtl {
+      let edge = if st.center_w > 0.0 {
+        st.center_w
+      } else {
+        match st.tl {
+          Some(tl) => tl.w
+          Option::None => 0.0
+        }
+      }
+      // (its words' room as it stands, however far they are scrolled in it: st.ox is where they start scrolled)
+      lx > st.ox + st.scroll_x + edge
+    } else {
+      lx < st.ox + st.scroll_x
+    }
     Option::None => false
   }
 }
@@ -1662,9 +1713,9 @@ fn desk_orphan_pasting() -> Unit {
 fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
   match desk.pasting {
     Some((_, prev)) =>
-      if prev.got() is Option::None {
-        desk.stale_pasting.push(prev)
-      }
+    if prev.got() is Option::None {
+      desk.stale_pasting.push(prev)
+    }
     Option::None => ()
   }
   desk.pasting = Some((said, r))
@@ -1777,6 +1828,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     trim: tf.trim,
     mono: tf.st.mono,
     centered: tf.view.words_centered_now(),
+    rtl: tf.st.rtl,
     halo: tf.view.words_halo_now(),
     hint: (tf.hint)(),
     shorter: tf.shorter,
@@ -1878,22 +1930,22 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   let centered = tf.view.words_centered_now()
   let halo = tf.view.words_halo_now()
   let cache_eligible = view_blocks_enabled.v &&
-    !focused &&
-    !parked &&
-    halo.0 <= 0.0 &&
-    glass_paint.ink_r <= 0.0 &&
-    !glass_paint.ink_line &&
-    glyph_look.v is Option::None &&
-    words_zoom.v == 1.0 &&
-    !has_scroll &&
-    st.marked == "" &&
-    st.floating is Option::None &&
-    !st.menu &&
-    !st.handle &&
-    !st.sel_handles &&
-    st.scroll == 0.0 &&
-    st.scroll_x == 0.0 &&
-    tf.measured_rev > 0
+  !focused &&
+  !parked &&
+  halo.0 <= 0.0 &&
+  glass_paint.ink_r <= 0.0 &&
+  !glass_paint.ink_line &&
+  glyph_look.v is Option::None &&
+  words_zoom.v == 1.0 &&
+  !has_scroll &&
+  st.marked == "" &&
+  st.floating is Option::None &&
+  !st.menu &&
+  !st.handle &&
+  !st.sel_handles &&
+  st.scroll == 0.0 &&
+  st.scroll_x == 0.0 &&
+  tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
   let raw_line = (tf.line)()
   let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
@@ -1904,30 +1956,32 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   if cache_eligible {
     match tf.paint_cache {
       Some(c) if c.drawn_rev == tf.drawn_rev &&
-        c.measured_rev == tf.measured_rev &&
-        c.shaped_in == shaped_in &&
-        c.text == st.text &&
-        c.secret == st.secret &&
-        c.words == st.words &&
-        c.mono == st.mono &&
-        (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
-        c.w == w &&
-        c.h == h &&
-        c.font_size == font_size &&
-        c.line_h == line_h &&
-        c.wrap == wrap &&
-        c.trim == tf.trim &&
-        c.centered == centered &&
-        c.color == st.color &&
-        c.alpha == alpha &&
-        c.scale == self.scale &&
-        (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
-        (!keep_runs || c.has_runs) &&
-        ride_whole(ux_origin - c.ux_origin, self.scale) &&
-        ride_whole(uy - c.uy, self.scale) &&
-        (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
-        st.tl is Some(_) &&
-        self.editors.contains(said) => {
+      c.measured_rev == tf.measured_rev &&
+      c.shaped_in == shaped_in &&
+      c.text == st.text &&
+      c.secret == st.secret &&
+      c.words == st.words &&
+      c.mono == st.mono &&
+      (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
+      c.w == w &&
+      c.h == h &&
+      c.font_size == font_size &&
+      c.line_h == line_h &&
+      c.wrap == wrap &&
+      c.trim == tf.trim &&
+      c.centered == centered &&
+      c.rtl == st.rtl &&
+      c.words_face == st.words_face &&
+      c.color == st.color &&
+      c.alpha == alpha &&
+      c.scale == self.scale &&
+      (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
+      (!keep_runs || c.has_runs) &&
+      ride_whole(ux_origin - c.ux_origin, self.scale) &&
+      ride_whole(uy - c.uy, self.scale) &&
+      (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
+      st.tl is Some(_) &&
+      self.editors.contains(said) => {
         st.placed_x = ux
         st.placed_y = uy
         st.ox = ux + c.pad_x
@@ -1937,6 +1991,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
         st.room_w = w
         st.room_h = h
         st.centered = centered
+        st.rtl = c.rtl
         st.center_w = dmax(w - c.pad_x * 2.0, 0.0)
         if keep_runs && !c.runs.is_empty() {
           let rdx = ux - c.ux
@@ -2022,6 +2077,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
     trim: tf.trim,
     mono: st.mono,
     centered: centered,
+    rtl: st.rtl,
     halo: halo,
     hint: (tf.hint)(),
     shorter: tf.shorter,
@@ -2120,6 +2176,8 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
       wrap: fb.wrap,
       trim: fb.trim,
       centered: centered,
+      rtl: fb.rtl,
+      words_face: st.words_face,
       color: st.color,
       ph_shown: ph_shown,
       alpha: alpha,

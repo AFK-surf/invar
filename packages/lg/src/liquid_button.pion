@@ -216,12 +216,20 @@ pub fn liquid_button_node(
           let d = is_dark_in(pill)
           if prominent || eff_tint(d) != clear {
             (0.0, clear)
-          } else if is_secondary {
+          } else if is_secondary && d {
             (hairline_w, surface_in(pill).separator_strong)
+          } else if is_secondary {
+            (0.0, clear)
           } else {
             ctrl_flat_edge(d)
           }
         }))
+        if is_secondary {
+          // Light: a contact shadow outside the frame, so the fill spans it as a prominent button's does.
+          let _ = pill
+          .shadow(view::Live::By(fn() { if is_dark_in(pill) { shadow_none } else { (1.0, 0.5, 0x00000033L) } }))
+          .shadow_outside(view::Live::Is(true))
+        }
       } else {
         let _ = pill
         .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(pill)) }))

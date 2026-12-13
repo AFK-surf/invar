@@ -21,7 +21,7 @@ fn cof_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int,
 }
 
 fn cof_render_rgba(w : Int, h : Int, tag : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
-  let png_path = "/tmp/invar_clip_out_film_\{tag}_\{process_id()}.png"
+  let png_path = film_test_tmp("invar_clip_out_film_\{tag}_\{process_id()}.png")
   let ok = picture(
     build,
     path=png_path,

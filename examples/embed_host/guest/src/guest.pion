@@ -195,6 +195,15 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   pokes_by_wid.remove(wid)
 }
 
+/// One embedded frame step pumped by the host, and the host's clock owned or given back (Windows; nothing on macOS).
+pub extern "C" fn guest_embed_tick() -> Unit {
+  ui::embed_tick()
+}
+
+pub extern "C" fn guest_embed_set_host_pump(on : Int) -> Unit {
+  ui::embed_set_host_pump(on != 0)
+}
+
 pub extern "C" fn guest_embed_view(wid : Int) -> Ptr {
   ui::embed_view(wid)
 }

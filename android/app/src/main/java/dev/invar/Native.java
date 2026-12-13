@@ -44,8 +44,8 @@ public final class Native {
     static native boolean take(boolean shown);
     /** The frame handed over let go undrawn (under MBView's lock: made before the GL context it would be drawn in). */
     static native void dropPending();
-    /** The frame taken drawn (GL thread). */
-    static native void draw();
+    /** The frame taken drawn (GL thread). Pass zero when it must also service a redraw. */
+    static native void draw(int viewGen);
     /** Right after the surface's swap (GL thread, the context current): a frame timed by stage has its swap stage ended. */
     static native void gpuStagesSwapped();
 

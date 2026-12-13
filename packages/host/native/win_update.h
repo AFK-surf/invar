@@ -171,20 +171,49 @@ static void update_log(const WCHAR *fmt, ...) {
   }
 }
 
-// Parse build number from standard Windows release filenames (`*-0.1.<N>-<x64|arm64>-win.exe` or `*-<N>-<x64|arm64>-win.exe`).
+// Parse build number from standard Windows release filenames:
+// - `*-0.1.<N>-<x64|arm64>-win.<exe|zip>` or `*-<N>-<x64|arm64>-win.<exe|zip>`
+// - `*-v<ver>-build<N>.zip` or `*-build<N>.zip`
 static long long update_build_from_filename(const WCHAR *name) {
   if (!name || !*name) return 0;
-  const WCHAR *suffix = wcsstr(name, L"-x64-win.exe");
-  if (!suffix) suffix = wcsstr(name, L"-arm64-win.exe");
-  if (!suffix || suffix <= name) return 0;
-  const WCHAR *end = suffix;
-  const WCHAR *p = end;
-  while (p > name && p[-1] >= L'0' && p[-1] <= L'9') p--;
-  if (p == end || (end - p) < 2) return 0;
-  if (p > name && p[-1] != L'.' && p[-1] != L'-') return 0;
-  long long v = 0;
-  for (const WCHAR *c = p; c < end; c++) v = v * 10 + (*c - L'0');
-  return v;
+  static const WCHAR *const suffixes[] = {
+      L"-x64-win.exe", L"-arm64-win.exe", L"-x64-win.zip", L"-arm64-win.zip",
+  };
+  const WCHAR *end = NULL;
+  for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+    const WCHAR *hit = wcsstr(name, suffixes[i]);
+    if (hit && hit > name && hit[wcslen(suffixes[i])] == 0) {
+      end = hit;
+      break;
+    }
+  }
+  if (end) {
+    const WCHAR *p = end;
+    while (p > name && p[-1] >= L'0' && p[-1] <= L'9') p--;
+    if (p == end || (end - p) < 2) return 0;
+    if (p > name && p[-1] != L'.' && p[-1] != L'-') return 0;
+    long long v = 0;
+    for (const WCHAR *c = p; c < end; c++) v = v * 10 + (*c - L'0');
+    return v;
+  }
+  size_t len = wcslen(name);
+  if (len > 4 && !_wcsicmp(name + len - 4, L".zip")) {
+    const WCHAR *z = name + len - 4;
+    const WCHAR *p = z;
+    while (p > name && p[-1] >= L'0' && p[-1] <= L'9') p--;
+    if (p < z && (z - p) >= 2 && (size_t)(p - name) >= 6 && !_wcsnicmp(p - 6, L"-build", 6)) {
+      long long v = 0;
+      for (const WCHAR *c = p; c < z; c++) v = v * 10 + (*c - L'0');
+      return v;
+    }
+  }
+  return 0;
+}
+
+static int update_is_zip_path(const WCHAR *path) {
+  if (!path) return 0;
+  size_t n = wcslen(path);
+  return n > 4 && !_wcsicmp(path + n - 4, L".zip");
 }
 
 // Read `<the app's data folder>\updater\state.json` (update_state_dir) into UTF-8 buffer (caller frees).
@@ -814,12 +843,454 @@ static int update_install_root(WCHAR *out, size_t cap) {
     }
   }
   lstrcpynW(out, dir, (int)cap);
+  size_t olen = wcslen(out);
+  while (olen > 0 && out[olen - 1] == L'\\') {
+    out[--olen] = 0;
+  }
   return out[0] != 0;
 }
 
 // Clean quit-time staging (called explicitly on clean WM_QUIT, NEVER from `atexit()` or during OS shutdown/logoff).
-// Runs `setup.exe --updated /S "/D=<install_dir>"` (without `--force-run`) to stage the immutable slot
-// `releases\<build>\` and register it in WAL `state.json` without touching the currently-running slot.
+// - For `.exe` installers: runs `setup.exe --updated /S "/D=<install_dir>"` (without `--force-run`) to stage the
+//   immutable slot `releases\<build>\` and register it in WAL `state.json`.
+// - For portable `.zip` archives: NEVER calls `CreateProcessW`; instead verifies SHA-256 and atomically writes
+//   `<state_dir>\pending-apply.json` so the next launch of the known-good app hands off to the external helper
+//   (`apply-win`) before window creation with full watchdog + auto-rollback.
+static int update_self_exe_name(WCHAR *out, size_t cap) {
+  WCHAR self[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (!n || n >= MAX_PATH * 2) return 0;
+  WCHAR *leaf = wcsrchr(self, L'\\');
+  const WCHAR *name = leaf ? (leaf + 1) : self;
+  if (!*name) return 0;
+  lstrcpynW(out, name, (int)cap);
+  return out[0] != 0;
+}
+
+static int update_json_escape_wide(char *dst, size_t *pos, size_t cap, const WCHAR *ws) {
+  if (!ws) return 1;
+  int ulen = WideCharToMultiByte(CP_UTF8, 0, ws, -1, NULL, 0, NULL, NULL);
+  if (ulen <= 1) return 1;
+  char *u8 = (char *)malloc((size_t)ulen);
+  if (!u8) return 0;
+  WideCharToMultiByte(CP_UTF8, 0, ws, -1, u8, ulen, NULL, NULL);
+  size_t p = *pos;
+  for (int i = 0; i < ulen - 1; i++) {
+    unsigned char ch = (unsigned char)u8[i];
+    if (ch == '"' || ch == '\\') {
+      if (p + 2 >= cap) {
+        free(u8);
+        return 0;
+      }
+      dst[p++] = '\\';
+      dst[p++] = (char)ch;
+    } else if (ch >= 0x20) {
+      if (p + 1 >= cap) {
+        free(u8);
+        return 0;
+      }
+      dst[p++] = (char)ch;
+    }
+  }
+  dst[p] = 0;
+  *pos = p;
+  free(u8);
+  return 1;
+}
+
+static int update_write_utf8_atomic(const WCHAR *path, const char *data, size_t len) {
+  WCHAR tmp[MAX_PATH * 2];
+  if (!update_fmt_path(tmp, MAX_PATH * 2, L"%ls.tmp-%lu-%llu", path, (unsigned long)GetCurrentProcessId(),
+                       (unsigned long long)GetTickCount64()))
+    return 0;
+  HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f == INVALID_HANDLE_VALUE) return 0;
+  DWORD written = 0;
+  BOOL ok = WriteFile(f, data, (DWORD)len, &written, NULL) && written == (DWORD)len && FlushFileBuffers(f);
+  CloseHandle(f);
+  if (!ok) {
+    DeleteFileW(tmp);
+    return 0;
+  }
+  if (!MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(tmp);
+    return 0;
+  }
+  return 1;
+}
+
+static int update_pending_apply_path(WCHAR *out, size_t cap) {
+  WCHAR sdir[MAX_PATH * 2];
+  if (!update_state_dir(sdir, MAX_PATH * 2)) return 0;
+  return update_fmt_path(out, cap, L"%ls\\pending-apply.json", sdir);
+}
+
+static char *update_read_utf8_file(const WCHAR *path) {
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return NULL;
+  LARGE_INTEGER sz;
+  char *buf = NULL;
+  if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < (1 << 20)) {
+    buf = (char *)malloc((size_t)sz.QuadPart + 1);
+    DWORD got = 0;
+    if (buf && ReadFile(f, buf, (DWORD)sz.QuadPart, &got, NULL) && got == (DWORD)sz.QuadPart) buf[got] = 0;
+    else free(buf), buf = NULL;
+  }
+  CloseHandle(f);
+  return buf;
+}
+
+// Atomically copy the discovered updater helper outside `<install_dir>` into `<state_dir>\bin\updater-<build>.exe`
+// so `apply-win` never holds an open executable handle inside the directory being replaced.
+static int update_prepare_helper_copy(WCHAR *out, size_t cap, WCHAR *why) {
+  WCHAR src[MAX_PATH * 2], sdir[MAX_PATH * 2], bin_dir[MAX_PATH * 2], dst[MAX_PATH * 2], tmp[MAX_PATH * 2];
+  if (!update_find_helper(src, MAX_PATH * 2)) {
+    if (why) lstrcpynW(why, L"updater helper missing", 300);
+    return 0;
+  }
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_fmt_path(bin_dir, MAX_PATH * 2, L"%ls\\bin", sdir)) {
+    if (why) lstrcpynW(why, L"updater state path too long", 300);
+    return 0;
+  }
+  SHCreateDirectoryExW(NULL, bin_dir, NULL);
+  int32_t cur = mb_host_app_version();
+  if (!update_fmt_path(dst, MAX_PATH * 2, L"%ls\\updater-%d.exe", bin_dir, (int)cur) ||
+      !update_fmt_path(tmp, MAX_PATH * 2, L"%ls\\.updater-%d-%lu-%llu.tmp", bin_dir, (int)cur,
+                       (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64())) {
+    if (why) lstrcpynW(why, L"updater helper copy path too long", 300);
+    return 0;
+  }
+  if (!CopyFileW(src, tmp, FALSE)) {
+    if (why) _snwprintf(why, 300, L"cannot copy updater helper (%lu)", GetLastError());
+    return 0;
+  }
+  if (!MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(tmp);
+    // If dst already exists and is held open by a sibling helper, fall back to a unique copy name.
+    if (!update_fmt_path(dst, MAX_PATH * 2, L"%ls\\updater-%d-%lu.exe", bin_dir, (int)cur,
+                         (unsigned long)GetCurrentProcessId()) ||
+        !CopyFileW(src, dst, FALSE)) {
+      if (why) _snwprintf(why, 300, L"cannot install updater helper (%lu)", GetLastError());
+      return 0;
+    }
+  }
+  // Prune stale cached helper copies (`updater-*.exe`) from previous versions (best-effort),
+  // preserving the actual `dst` leaf (whether `updater-<cur>.exe` or fallback `updater-<cur>-<pid>.exe`).
+  WCHAR pat[MAX_PATH * 2];
+  const WCHAR *keep_leaf = wcsrchr(dst, L'\\');
+  keep_leaf = keep_leaf ? (keep_leaf + 1) : dst;
+  if (update_fmt_path(pat, MAX_PATH * 2, L"%ls\\updater-*.exe", bin_dir)) {
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(pat, &fd);
+    if (fh != INVALID_HANDLE_VALUE) {
+      do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && _wcsicmp(fd.cFileName, keep_leaf) != 0) {
+          WCHAR stale[MAX_PATH * 2];
+          if (update_fmt_path(stale, MAX_PATH * 2, L"%ls\\%ls", bin_dir, fd.cFileName)) DeleteFileW(stale);
+        }
+      } while (FindNextFileW(fh, &fd));
+      FindClose(fh);
+    }
+  }
+  lstrcpynW(out, dst, (int)cap);
+  return 1;
+}
+
+#ifndef MB_WIN_UPDATER_ACCEPT_TIMEOUT_MS
+#define MB_WIN_UPDATER_ACCEPT_TIMEOUT_MS 8000ULL
+#endif
+#ifndef MB_WIN_UPDATER_ACCEPT_MAX_MS
+#define MB_WIN_UPDATER_ACCEPT_MAX_MS 60000ULL
+#endif
+
+// Check whether another updater helper currently holds `<sdir>\updater.lock` (matching updater_sys_win.c FNV-1a mutex).
+static int update_helper_lock_held(const WCHAR *sdir) {
+  WCHAR lpath_w[MAX_PATH * 2];
+  if (!update_fmt_path(lpath_w, MAX_PATH * 2, L"%ls\\updater.lock", sdir)) return 0;
+  char lpath_u8[MAX_PATH * 4];
+  int n = WideCharToMultiByte(CP_UTF8, 0, lpath_w, -1, lpath_u8, (int)sizeof lpath_u8, NULL, NULL);
+  if (n <= 1) return 0;
+  uint64_t h1 = 14695981039346656037ULL;
+  uint64_t h2 = 1099511628211ULL;
+  for (const unsigned char *p = (const unsigned char *)lpath_u8; *p; p++) {
+    unsigned char c = (*p >= 'A' && *p <= 'Z') ? (unsigned char)(*p + 32) : *p;
+    if (c == '/') c = '\\';
+    h1 = (h1 ^ c) * 1099511628211ULL;
+    h2 = (h2 ^ (uint64_t)(c + 17)) * 14695981039346656037ULL;
+  }
+  WCHAR mname[128];
+  _snwprintf(mname, 128, L"Local\\invar-updater-%016llx%016llx", (unsigned long long)h1, (unsigned long long)h2);
+  HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, mname);
+  if (!h) return 0;
+  DWORD w = WaitForSingleObject(h, 0);
+  int held = (w == WAIT_TIMEOUT) ? 1 : 0;
+  if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) ReleaseMutex(h);
+  CloseHandle(h);
+  return held;
+}
+
+// Spawn detached updater helper and wait for preflight `--accept-file` handshake before terminating the app.
+// Extends wait while the helper updates `<accept_path>.alive` within the heartbeat window (8s), capped at 60s.
+static int update_spawn_accept(const WCHAR *exe, WCHAR *cmdline, const WCHAR *cwd, const WCHAR *accept_path,
+                               WCHAR *why) {
+  WCHAR alive_path[MAX_PATH * 2];
+  int has_alive = update_fmt_path(alive_path, MAX_PATH * 2, L"%ls.alive", accept_path);
+  DeleteFileW(accept_path);
+  if (has_alive) DeleteFileW(alive_path);
+  STARTUPINFOW si;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  if (!CreateProcessW(exe, cmdline, NULL, NULL, FALSE,
+                      CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, NULL, cwd, &si, &pi)) {
+    if (why) _snwprintf(why, 300, L"failed to launch updater helper (%lu)", GetLastError());
+    return 0;
+  }
+  ULONGLONG start_ms = GetTickCount64();
+  ULONGLONG last_beat_ms = start_ms;
+  ULONGLONG max_deadline = start_ms + (ULONGLONG)(MB_WIN_UPDATER_ACCEPT_MAX_MS);
+  FILETIME last_ft = {0, 0};
+  int saw_alive = 0;
+  for (;;) {
+    if (GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES) {
+      DeleteFileW(accept_path);
+      if (has_alive) DeleteFileW(alive_path);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      return 1;
+    }
+    if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {
+      if (GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileW(accept_path);
+        if (has_alive) DeleteFileW(alive_path);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 1;
+      }
+      DWORD ec = 1;
+      GetExitCodeProcess(pi.hProcess, &ec);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      if (has_alive) DeleteFileW(alive_path);
+      if (why) _snwprintf(why, 300, L"updater helper rejected handoff (status %lu)", (unsigned long)ec);
+      return 0;
+    }
+    ULONGLONG now_ms = GetTickCount64();
+    if (has_alive) {
+      WIN32_FILE_ATTRIBUTE_DATA fa;
+      if (GetFileAttributesExW(alive_path, GetFileExInfoStandard, &fa)) {
+        if (!saw_alive || fa.ftLastWriteTime.dwLowDateTime != last_ft.dwLowDateTime ||
+            fa.ftLastWriteTime.dwHighDateTime != last_ft.dwHighDateTime) {
+          saw_alive = 1;
+          last_ft = fa.ftLastWriteTime;
+          last_beat_ms = now_ms;
+        }
+      }
+    }
+    if (now_ms >= max_deadline || (now_ms - last_beat_ms) >= (ULONGLONG)(MB_WIN_UPDATER_ACCEPT_TIMEOUT_MS)) break;
+  }
+  if (GetFileAttributesW(accept_path) != INVALID_FILE_ATTRIBUTES) {
+    DeleteFileW(accept_path);
+    if (has_alive) DeleteFileW(alive_path);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+  }
+  TerminateProcess(pi.hProcess, 1);
+  WaitForSingleObject(pi.hProcess, 1000);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  DeleteFileW(accept_path);
+  if (has_alive) DeleteFileW(alive_path);
+  if (why) lstrcpynW(why, L"updater helper did not confirm preflight in time", 300);
+  return 0;
+}
+
+static int update_write_pending_apply(const WCHAR *archive_path, const char *sha256, const WCHAR *target_dir,
+                                      const WCHAR *exe_name, long long new_build, int32_t prev_build, int attempts) {
+  WCHAR sdir[MAX_PATH * 2], ppath[MAX_PATH * 2];
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_pending_apply_path(ppath, MAX_PATH * 2)) return 0;
+  SHCreateDirectoryExW(NULL, sdir, NULL);
+  const size_t cap = 8192;
+  char *buf = (char *)malloc(cap);
+  if (!buf) return 0;
+  size_t o = 0;
+  int n = snprintf(buf + o, cap - o, "{\"archivePath\":\"");
+  if (n < 0 || (size_t)n >= cap - o) { free(buf); return 0; }
+  o += (size_t)n;
+  if (!update_json_escape_wide(buf, &o, cap, archive_path)) { free(buf); return 0; }
+  n = snprintf(buf + o, cap - o, "\",\"sha256\":\"%s\",\"targetDir\":\"", sha256);
+  if (n < 0 || (size_t)n >= cap - o) { free(buf); return 0; }
+  o += (size_t)n;
+  if (!update_json_escape_wide(buf, &o, cap, target_dir)) { free(buf); return 0; }
+  n = snprintf(buf + o, cap - o, "\",\"exeName\":\"");
+  if (n < 0 || (size_t)n >= cap - o) { free(buf); return 0; }
+  o += (size_t)n;
+  if (!update_json_escape_wide(buf, &o, cap, exe_name)) { free(buf); return 0; }
+  n = snprintf(buf + o, cap - o, "\",\"build\":%lld,\"prevBuild\":%d,\"attempts\":%d}\n",
+               new_build, (int)prev_build, attempts);
+  if (n < 0 || (size_t)n >= cap - o) { free(buf); return 0; }
+  o += (size_t)n;
+  int ok = update_write_utf8_atomic(ppath, buf, o);
+  free(buf);
+  return ok;
+}
+
+// Startup recovery & deferred next-launch portable `.zip` handoff (called before creating any window).
+// Returns 1 when external helper accepted handoff and this process should terminate immediately.
+// Zero process spawns on normal startup (`idle`/`committed`/absent journal and no `pending-apply.json`).
+static int update_startup_check(void) {
+  int32_t cur = mb_host_app_version();
+  const WCHAR *sc = _wgetenv(L"MBUI_SCRIPT");
+  const WCHAR *dr = _wgetenv(L"MBUI_DRIVE");
+  const WCHAR *drb = _wgetenv(L"MBUI_DRIVE_B64");
+  if (cur <= 0 || window_run() || (sc && *sc) || (dr && *dr) || (drb && *drb)) return 0;
+
+  WCHAR sdir[MAX_PATH * 2], root[MAX_PATH * 2], exe_name[MAX_PATH];
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||
+      !update_self_exe_name(exe_name, MAX_PATH))
+    return 0;
+
+  char phase[32] = "";
+  long long trial_build = 0, trial_pid = 0;
+  char *jtxt = update_read_journal_text();
+  if (jtxt) {
+    const char *p = jtxt;
+    jv jroot;
+    memset(&jroot, 0, sizeof jroot);
+    if (jparse(&p, &jroot, 0) && jroot.kind == 'o') {
+      const char *ph = jtext(&jroot, "phase");
+      if (ph) lstrcpynA(phase, ph, sizeof phase);
+      const jv *tb = jget(&jroot, "trialBuild");
+      if (tb && tb->kind == 'n' && tb->s) trial_build = _strtoi64(tb->s, NULL, 10);
+      const jv *tp = jget(&jroot, "trialPid");
+      if (tp && tp->kind == 'n' && tp->s) trial_pid = _strtoi64(tp->s, NULL, 10);
+    }
+    jv_free(&jroot);
+    free(jtxt);
+  }
+
+  // 1. Interrupted swap/rollback or orphaned trial recovery.
+  int need_recover = 0;
+  int force_rollback_trial = 0;
+  if (!strcmp(phase, "swapping") || !strcmp(phase, "rolling_back")) {
+    need_recover = 1;
+  } else if (!strcmp(phase, "trial")) {
+    if (trial_build != (long long)cur) need_recover = 1;
+    else if (trial_pid > 0 && trial_pid != (long long)GetCurrentProcessId()) need_recover = 1;
+    else if (trial_pid <= 0 && !update_helper_lock_held(sdir)) {
+      need_recover = 1;
+      force_rollback_trial = 1;
+    }
+  }
+  if (need_recover) {
+    WCHAR helper[MAX_PATH * 2], accept_path[MAX_PATH * 2], cmd[MAX_PATH * 8], why[300] = L"";
+    if (update_prepare_helper_copy(helper, MAX_PATH * 2, why) &&
+        update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.recover-accept-%lu-%llu", sdir,
+                        (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) &&
+        update_fmt_path(cmd, MAX_PATH * 8,
+                        force_rollback_trial
+                            ? L"\"%ls\" recover --state-dir \"%ls\" --caller-pid %lu --reopen 1 --force-rollback-trial --exe-name \"%ls\" --accept-file \"%ls\""
+                            : L"\"%ls\" recover --state-dir \"%ls\" --caller-pid %lu --reopen 1 --exe-name \"%ls\" --accept-file \"%ls\"",
+                        helper, sdir, (unsigned long)GetCurrentProcessId(), exe_name, accept_path)) {
+      if (update_spawn_accept(helper, cmd, sdir, accept_path, why)) {
+        update_log(L"startup recovery accepted handoff for phase %hs; exiting for restore", phase);
+        InterlockedExchange(&update_applying_now, 1);
+        return 1;
+      }
+      update_log(L"startup recovery finished/rejected for phase %hs (%ls)", phase, why);
+    }
+    return 0;
+  }
+
+  // 2. Deferred next-launch portable `.zip` handoff from `pending-apply.json`.
+  if (!phase[0] || !strcmp(phase, "idle") || !strcmp(phase, "committed")) {
+    WCHAR ppath[MAX_PATH * 2];
+    if (!update_pending_apply_path(ppath, MAX_PATH * 2)) return 0;
+    char *ptxt = update_read_utf8_file(ppath);
+    if (!ptxt) return 0;
+    const char *p = ptxt;
+    jv pa;
+    memset(&pa, 0, sizeof pa);
+    WCHAR archive_w[MAX_PATH * 2] = L"", target_w[MAX_PATH * 2] = L"", exe_w[MAX_PATH] = L"";
+    char sha[65] = "";
+    long long new_build = 0;
+    int attempts = 0;
+    int parsed = 0;
+    if (jparse(&p, &pa, 0) && pa.kind == 'o') {
+      const char *ap = jtext(&pa, "archivePath");
+      const char *sh = jtext(&pa, "sha256");
+      const char *td = jtext(&pa, "targetDir");
+      const char *en = jtext(&pa, "exeName");
+      const jv *nb = jget(&pa, "build");
+      const jv *at = jget(&pa, "attempts");
+      if (ap && *ap) MultiByteToWideChar(CP_UTF8, 0, ap, -1, archive_w, MAX_PATH * 2);
+      if (td && *td) MultiByteToWideChar(CP_UTF8, 0, td, -1, target_w, MAX_PATH * 2);
+      if (en && *en) MultiByteToWideChar(CP_UTF8, 0, en, -1, exe_w, MAX_PATH);
+      if (sh && strlen(sh) == 64) lstrcpynA(sha, sh, 65);
+      if (nb && nb->kind == 'n' && nb->s) new_build = _strtoi64(nb->s, NULL, 10);
+      if (at && at->kind == 'n' && at->s) attempts = (int)_strtoi64(at->s, NULL, 10);
+      parsed = 1;
+    }
+    jv_free(&pa);
+    free(ptxt);
+    if (!parsed) {
+      DeleteFileW(ppath);
+      return 0;
+    }
+    if (attempts >= 3) {
+      DeleteFileW(ppath);
+      update_log(L"deferred pending-apply exceeded 3 attempts; clearing pending-apply.json");
+      return 0;
+    }
+    // Only consume if targetDir matches this installation.
+    if (target_w[0] && _wcsicmp(target_w, root) != 0) return 0;
+    if (!archive_w[0] || !sha[0] || new_build <= (long long)cur || update_is_bad_build(new_build) ||
+        GetFileAttributesW(archive_w) == INVALID_FILE_ATTRIBUTES) {
+      DeleteFileW(ppath);
+      return 0;
+    }
+    char sum[65];
+    file_sha256(archive_w, sum);
+    if (!sum[0] || _stricmp(sum, sha) != 0) {
+      DeleteFileW(ppath);
+      DeleteFileW(archive_w);
+      update_log(L"deferred pending-apply rejected: SHA-256 mismatch for %ls", archive_w);
+      return 0;
+    }
+    const WCHAR *use_exe = exe_w[0] ? exe_w : exe_name;
+    WCHAR helper[MAX_PATH * 2], accept_path[MAX_PATH * 2], cmd[MAX_PATH * 10], why[300] = L"";
+    if (!update_prepare_helper_copy(helper, MAX_PATH * 2, why)) {
+      DeleteFileW(ppath);
+      update_log(L"deferred pending-apply skipped: %ls", why);
+      return 0;
+    }
+    if (update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.apply-accept-%lu-%llu", sdir,
+                        (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) &&
+        update_fmt_path(cmd, MAX_PATH * 10,
+                        L"\"%ls\" apply-win --state-dir \"%ls\" --install-dir \"%ls\" --exe-name \"%ls\" "
+                        L"--archive \"%ls\" --sha256 %hs --build %lld --prev-build %d --wait-pid %lu "
+                        L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
+                        helper, sdir, root, use_exe, archive_w, sha, new_build, (int)cur,
+                        (unsigned long)GetCurrentProcessId(), accept_path)) {
+      if (update_spawn_accept(helper, cmd, sdir, accept_path, why)) {
+        DeleteFileW(ppath);
+        update_log(L"deferred next-launch apply-win accepted for build %lld; exiting", new_build);
+        InterlockedExchange(&update_applying_now, 1);
+        return 1;
+      }
+      if (wcsstr(why, L"in time") && (attempts + 1) < 3) {
+        update_write_pending_apply(archive_w, sha, root, use_exe, new_build, cur, attempts + 1);
+      } else {
+        DeleteFileW(ppath);
+      }
+      update_log(L"deferred next-launch apply-win rejected (%ls); continuing in build %d", why, (int)cur);
+    }
+  }
+  return 0;
+}
+
 static void update_on_quit(void) {
   if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
   WCHAR file[MAX_PATH * 2], dir[MAX_PATH], root[MAX_PATH * 2], command[MAX_PATH * 5];
@@ -838,6 +1309,23 @@ static void update_on_quit(void) {
   if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
     DeleteFileW(file);
     update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
+    return;
+  }
+  // Portable `.zip` branch: NEVER call `CreateProcessW` on quit; record `pending-apply.json` for next launch.
+  if (update_is_zip_path(file)) {
+    WCHAR exe_name[MAX_PATH];
+    int32_t cur = mb_host_app_version();
+    long long new_build = update_build_from_filename(file);
+    if (new_build <= (long long)cur) {
+      update_log(L"skipping deferred portable update for %ls: archive missing valid newer build number", file);
+      return;
+    }
+    if (update_install_root(root, MAX_PATH * 2) && update_self_exe_name(exe_name, MAX_PATH) &&
+        update_write_pending_apply(file, want_sha, root, exe_name, new_build, cur, 0)) {
+      update_log(L"recorded deferred next-launch portable update for build %lld (%ls)", new_build, file);
+    } else {
+      update_log(L"failed to record deferred next-launch portable update for %ls", file);
+    }
     return;
   }
   int has_root = update_install_root(root, MAX_PATH * 2);
@@ -966,9 +1454,62 @@ void mb_host_update_apply(moonbit_string_t said) {
     return;
   }
   update_say("installing", -1, NULL);
+  WCHAR root[MAX_PATH * 2], why[300] = L"";
+  // Portable `.zip` branch: copy helper outside install dir, launch `apply-win` with preflight `--accept-file`
+  // handshake, and only quit the running app once the helper confirms preflight acceptance.
+  if (update_is_zip_path(file)) {
+    WCHAR sdir[MAX_PATH * 2], exe_name[MAX_PATH], helper[MAX_PATH * 2], accept_path[MAX_PATH * 2], cmd[MAX_PATH * 10];
+    int32_t cur = mb_host_app_version();
+    long long new_build = update_build_from_filename(file);
+    if (new_build <= (long long)cur) {
+      update_log(L"refusing apply of %ls: archive missing valid newer build number", file);
+      update_say("failed", -1, L"update archive missing valid newer build number");
+      return;
+    }
+    if (update_is_bad_build(new_build)) {
+      _snwprintf(why, 300, L"build %lld was quarantined after a previous failed update", new_build);
+      update_log(L"refusing apply of %ls: %ls", file, why);
+      update_say("failed", -1, why);
+      return;
+    }
+    if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||
+        !update_self_exe_name(exe_name, MAX_PATH)) {
+      update_log(L"failed: update path too long");
+      update_say("failed", -1, L"update path too long");
+      return;
+    }
+    if (!update_prepare_helper_copy(helper, MAX_PATH * 2, why)) {
+      update_log(L"failed: %ls", why);
+      update_say("failed", -1, why);
+      return;
+    }
+    if (!update_fmt_path(accept_path, MAX_PATH * 2, L"%ls\\.apply-accept-%lu-%llu", sdir,
+                         (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64()) ||
+        !update_fmt_path(cmd, MAX_PATH * 10,
+                         L"\"%ls\" apply-win --state-dir \"%ls\" --install-dir \"%ls\" --exe-name \"%ls\" "
+                         L"--archive \"%ls\" --sha256 %hs --build %lld --prev-build %d --wait-pid %lu "
+                         L"--reopen 1 --health-timeout-ms 20000 --accept-file \"%ls\"",
+                         helper, sdir, root, exe_name, file, want_sha, new_build, (int)cur,
+                         (unsigned long)GetCurrentProcessId(), accept_path)) {
+      update_log(L"failed: update command too long");
+      update_say("failed", -1, L"update command too long");
+      return;
+    }
+    if (update_spawn_accept(helper, cmd, sdir, accept_path, why)) {
+      InterlockedExchange(&update_applying_now, 1);
+      update_log(L"apply-win accepted handoff for %ls (build %lld): this one quits", file, new_build);
+      fflush(stdout);
+      post_app(WM_MB_QUIT, 0, 0);
+    } else {
+      update_log(L"apply-win rejected handoff: %ls", why);
+      update_say("failed", -1, why);
+    }
+    return;
+  }
+  // Existing `.exe` installer path (zero regression):
   // Run the slot installer with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact,
   // it stages the immutable slot, waits for this process to exit, and launches the thin stub -> slot launcher watchdog.
-  WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5], why[300];
+  WCHAR command[MAX_PATH * 5];
   int has_root = update_install_root(root, MAX_PATH * 2);
   int ok = has_root
                ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu \"/D=%ls\"",

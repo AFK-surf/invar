@@ -7,7 +7,7 @@ import "view"
 
 test "film_at_once_switch_by_tap_adds_row" {
   let n = signals::signal(1)
-  let path = "/tmp/invar_film_at_once_\{process_id()}.png"
+  let path = film_test_tmp("invar_film_at_once_\{process_id()}.png")
   let ok = picture(
     fn(root : view::View) -> Unit {
       root.box(fn(c : view::View) -> Unit {

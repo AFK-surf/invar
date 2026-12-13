@@ -79,11 +79,15 @@ fn BarState::hides_at(self : BarState, b : ScrollBar) -> Double {
 fn BarState::shown(self : BarState, b : ScrollBar, now : Double) -> Double {
   let hide = self.hides_at(b)
   let (in_at, in_from) = (self.in_at.get(), self.in_from.get())
-  let come = fn(t : Double) { in_from + (1.0 - in_from) * (b.ease)(dclamp((t - in_at) / b.fade_ms, 0.0, 1.0)) }
+  let come = fn(t : Double) {
+    let p = if b.fade_ms > 0.0 { dclamp((t - in_at) / b.fade_ms, 0.0, 1.0) } else { 1.0 }
+    in_from + (1.0 - in_from) * (b.ease)(p)
+  }
   if now < hide {
     come(now)
   } else {
-    come(hide) * (1.0 - (b.ease)(dclamp((now - hide) / b.fade_ms, 0.0, 1.0)))
+    let p = if b.fade_ms > 0.0 { dclamp((now - hide) / b.fade_ms, 0.0, 1.0) } else { 1.0 }
+    come(hide) * (1.0 - (b.ease)(p))
   }
 }
 
@@ -138,7 +142,11 @@ fn BarState::rested_at(self : BarState, b : ScrollBar, v : View) -> Unit {
     }
     // (gone from the first: never come in)
     let phase = if phase == 1 && self.in_at.get() < -1.0e8 { 0 } else { phase }
+    let prev = self.phase.get()
     self.phase.set(phase, loc="ui/src/view/scroll_bar.pion:141:5")
+    if prev != 0 && phase != 0 {
+      v.look_woke()
+    }
     match next {
       Some(at) => self.rest_off = v.at_moment_active(at, fn() { self.rested_at(b, v) })
       Option::None => ()
@@ -161,8 +169,101 @@ pub fn bar_track_of(at : Double, len : Double, size : Double, content : Double, 
 }
 
 ///|
+/// A paged column's bar reckoned in items rather than points (View::scrolls' `bar_metric`): `total` how many items it
+/// holds in all, those not loaded yet among them, and how long one is reckoned to be (its nominal step, in points),
+/// read where the thumb's length is worked out alone (never as it scrolls); `at` how many items lie before a point `y`
+/// of what is loaded (fractions of one as `y` runs through it: never fewer further down, from 0 up to those loaded).
+/// The thumb is as long as `count` items of `step` would make it, so it keeps its length as each page comes, and it
+/// stands as far along its track as the items above the view are of those not in it (`a / (a + count - b)`, `a` above
+/// its top, `b` above its foot): at its start at the top, at its end at the foot of all, never back as a page comes.
+pub struct BarMetric {
+  pub total : () -> (Double, Double)
+  pub at : (Double) -> Double
+}
+
+///|
+/// The items and their step `m` says (BarMetric's total), where both are finite and within reckoning (count in
+/// (0, 1e12), step in (0, 1e9)): else None, and the bar reckons in points.
+fn bar_metric_total(m : BarMetric) -> Option[(Double, Double)] {
+  let (count, step) = (m.total)()
+  if count > 0.0 && count < 1.0e12 && step > 0.0 && step < 1.0e9 {
+    Some((count, step))
+  } else {
+    None
+  }
+}
+
+///|
+/// How far along its track (0 … 1) a bar reckoned by `m` stands with what scrolls at `x` (held within `top` … `most`:
+/// what is pulled past an end not read as more of the items), `vh` of it in view, `count` items in all: the items
+/// above its view over those above it and those past its foot, loaded or not. Never less further down; 0 at its top,
+/// 1 where nothing is past its foot. Counted from its resting `top` (what is tucked over it not above the view), so it
+/// is at 0 there. What `at` says out of order or no number is held within what it can be.
+fn bar_metric_p(m : BarMetric, x : Double, vh : Double, count : Double, top : Double, most : Double) -> Double {
+  let cx = dclamp(x, top, dmax(top, most))
+  // (counted from its resting top (Scroll::top_now: what is tucked over it, a search, not counted as above the view);
+  // no number from `at`: none above, none more in view)
+  let raw_a0 = (m.at)(top)
+  let a0 = if raw_a0 > 0.0 { dmin(raw_a0, count) } else { 0.0 }
+  let raw_a = (m.at)(cx)
+  let a = if raw_a > a0 { dmin(raw_a, count) - a0 } else { 0.0 }
+  let raw_b = (m.at)(cx + vh)
+  let b = if raw_b > a0 + a { dmin(raw_b, count) } else { a0 + a }
+  let rem = dmax(0.0, count - b)
+  let denom = a + rem
+  if denom > 1.0e-12 {
+    dclamp(a / denom, 0.0, 1.0)
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Whether `m` says something a bar can stand by for what scrolls from `top` to `most`, `vh` of it in view, `count`
+/// items in all: it scrolls at all, the items it says are loaded are a number no more than `count`, and its thumb
+/// stands further along at the foot than at the top. Else the bar reckons in points (no items told among what is
+/// loaded, an `at` that says nothing, a `count` short of what is loaded), as told again each time it is asked.
+fn bar_metric_valid(m : BarMetric, vh : Double, count : Double, top : Double, most : Double) -> Bool {
+  if vh <= 0.0 || most <= top + 1.0 {
+    return false
+  }
+  let raw_end = (m.at)(most + vh)
+  if !(raw_end == raw_end) || raw_end > count + 1.0e-6 {
+    return false
+  }
+  let p_lo = bar_metric_p(m, top, vh, count, top, most)
+  let p_hi = bar_metric_p(m, most, vh, count, top, most)
+  p_hi > p_lo + 1.0e-6
+}
+
+///|
+/// Where what scrolls is to be (within `top` … `most`) for a bar reckoned by `m` to stand at `want` along its track:
+/// its top or its foot past either end, else the one place `bar_metric_p` says it of (halved 28 times: well under a
+/// point's thousandth of what any column scrolls).
+fn bar_metric_x(m : BarMetric, want : Double, vh : Double, count : Double, top : Double, most : Double) -> Double {
+  let most = dmax(top, most)
+  if want <= bar_metric_p(m, top, vh, count, top, most) {
+    return top
+  }
+  if want >= bar_metric_p(m, most, vh, count, top, most) {
+    return most
+  }
+  let mut lo = top
+  let mut hi = most
+  for _ in 0..<28 {
+    let mid = (lo + hi) / 2.0
+    if bar_metric_p(m, mid, vh, count, top, most) < want {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  (lo + hi) / 2.0
+}
+
+///|
 /// How far in from either end of the edge its bar runs along (across: its foot, from its left and from its right;
-/// else its right, from its top and from its foot) the round corners of what cuts it take its bar: the nearest of it
+/// else its end, from its top and from its foot: its right, its left right to left, View::dir_is_rtl) the round corners of what cuts it take its bar: the nearest of it
 /// and what holds it that clips (View::clips) with a corner round, where its edge runs through that corner's rounding
 /// (keep clear of rounded corners, every bar so unless its caller says more). None past what scrolls over it:
 /// what is under that moves.
@@ -195,6 +296,8 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
         }
         return if across {
           (past(bl, left, foot), past(br, right, foot))
+        } else if self.dir_is_rtl() {
+          (past(tl, top, left), past(bl, foot, left))
         } else {
           (past(tr, top, right), past(br, foot, right))
         }
@@ -213,8 +316,9 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
 /// The bar of column `v` (View::scrolls'), scrolled by `s`, as `b` says: a thumb along its right, its edge's strip
 /// bringing it out where the pointer is along it. Across (Scroll::across): along its foot, `bar_in` in from either end,
 /// the pointer along its foot bringing it out. `bar_extra`: what more it is reckoned to hold past what is loaded, read
-/// into its track alone (View::scrolls').
-fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_in? : Double, bar_clear? : () -> (Double, Double), bar_extra? : () -> Double) -> Unit {
+/// into its track alone (View::scrolls'). `bar_metric`: what it holds reckoned in items (BarMetric), its thumb's length
+/// and where it stands read from that instead, where it says a count and a step within reckoning.
+fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_in? : Double, bar_clear? : () -> (Double, Double), bar_extra? : () -> Double, bar_metric? : BarMetric) -> Unit {
   let bar_in = bar_in.unwrap_or(0.0)
   let bar_clear = match bar_clear { Some(v) => v, None => fn() { (0.0, 0.0) } }
 
@@ -240,6 +344,9 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     }
   }
   let along = signals::ref_new((0.0, 0.0, 0.0, 0.0, 0.0))
+  // (reckoned in items: how many in all as the thumb was last sized (None: in points), read as it scrolls, never asked
+  // of `bar_metric` then)
+  let metric_count : signals::Ref[Option[Double]] = signals::ref_new(None)
   let track_along = fn(x : Double) {
     let (vh, ends, content, start, end) = along.v
     bar_track_of(ends, vh - 2.0 * ends, vh - 2.0 * ends, content - 2.0 * ends, x, start, end, b.least, b.inset)
@@ -261,15 +368,48 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       Option::None => (0.0, 0.0)
     }
     // (and what more it is reckoned to hold, not loaded yet: `bar_extra`, none where it says less than nothing or
-    // what is no number or past all reckoning)
-    let extra = match bar_extra {
-      Some(f) => {
-        let e = f()
-        if e > 0.0 && e < 1.0e12 { e } else { 0.0 }
+    // what is no number or past all reckoning; asked only where the bar reckons in points)
+    let extra_now = fn() {
+      match bar_extra {
+        Some(f) => {
+          let e = f()
+          if e > 0.0 && e < 1.0e12 { e } else { 0.0 }
+        }
+        Option::None => 0.0
       }
-      Option::None => 0.0
     }
-    let content = vh + s.most_now() + extra
+    let most = s.most_now()
+    // (reckoned in items: as long as that many items of that step, in view or not; else what is loaded, and more)
+    let content = match bar_metric {
+      Some(m) =>
+      match bar_metric_total(m) {
+        Some((count, step)) => {
+          let top = s.tuck_origin()
+          if vh <= 0.0 || most <= top + 1.0 {
+            // (not laid out yet, or nothing past the view: what is loaded, nothing reckoned past it)
+            metric_count.v = None
+            vh + most
+          } else if bar_metric_valid(m, vh, count, top, most) {
+            metric_count.v = Some(count)
+            // (as few items as fit in view, yet what is loaded runs past it (a short list's headings): as long as that
+            // is, so its thumb keeps room to run)
+            if count * step > vh + 1.0 {
+              count * step
+            } else {
+              vh + most
+            }
+          } else {
+            metric_count.v = None
+            vh + most + extra_now()
+          }
+        }
+        Option::None => {
+          metric_count.v = None
+          vh + most + extra_now()
+        }
+      }
+      Option::None => vh + most + extra_now()
+    }
     // (down a column, what lies over its top and its foot kept clear: `bar_clear`, as ui's bar_track's start and end)
     let (start, end) = if across {
       (0.0, 0.0)
@@ -283,30 +423,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
   // (whether it has a bar at all: what it holds more than a point past what shows, as ui's bar_drawn has it; drawn,
   // come out along its edge and pressed by that alone)
   let has_bar = fn() { s.most_now() - s.tuck_room.get() > s.top_now() + 1.0 }
-  // (how far it shows as it is drawn: by the time while it is not at rest)
-  let level = fn() {
-    if !(b.drawn)() || !has_bar() {
-      return 0.0
-    }
-    // (coming in or going: by the time as it is drawn; out or gone: as it stands, no time read)
-    match bar.phase.get() {
-      1 | 3 => bar.shown(b, self.tree.drawn_said())
-      // (out: as it stands, unless what is drawn is drawn past where it starts to go, the logic not come to it yet:
-      // from there by the time as drawn)
-      // (out: as it stands, unless what is drawn is drawn past where it starts to go, the logic not come to it yet:
-      // from there by the time as drawn)
-      2 => {
-        let hide = bar.hides_at(b)
-        if hide < 1.0e299 && self.drawn_past(hide) {
-          bar.shown(b, self.tree.drawn_said())
-        } else {
-          // (out all of it till it starts to go: as at its coming in's end, the time not read)
-          bar.shown(b, bar.in_at.untracked() + b.fade_ms)
-        }
-      }
-      _ => 0.0
-    }
-  }
+  let bar_inf = Double::from_bits(0x7ff0000000000000L)
   self.box(fn(over) {
     // (over what it holds, none of the column's own fading or stretching what it holds: its own showing alone, on its
     // own track; what holds the column drawing it as it draws the column)
@@ -334,12 +451,32 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       // nothing of it placed again as it scrolls)
       let tn = self.tree.nodes[me.at]
       tn.set_scroll_by(self.at)
+      // (reckoned in items: as far along its track as those above the view are of those not in it, by `bar_metric_p`)
+      let room_now = fn() { track_along(1.0e300).0 - track_along(0.0).0 }
+      // (across right to left: its thumb from the right end of its track, moved left as it scrolls on; read as it is
+      // drawn)
+      let mirror = fn() { across && signals::untracked(fn() { self.dir_is_rtl() }) }
+      let along_by = match bar_metric {
+        Some(m) =>
+        fn(t : Double) -> Double {
+          let x = s.where_at(if s.goes_on() { t } else { 0.0 })
+          let vh = along.v.0
+          let (top, most) = (s.tuck_origin(), s.most_now())
+          match metric_count.v {
+            Some(count) if bar_metric_valid(m, vh, count, top, most) => bar_metric_p(m, x, vh, count, top, most) * room_now()
+            _ => track_along(x).0 - track_along(0.0).0
+          }
+        }
+        Option::None => fn(t : Double) -> Double { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 }
+      }
       tn.scroll_off = Some(ScrollOff::{
-        by: fn(t) { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 },
+        by: fn(t) { if mirror() { -along_by(t) } else { along_by(t) } },
         across: across,
       })
       thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } })
       let held_y = signals::ref_new(0.0)
+      // (the hand along it toward its end: right to left, toward the left)
+      let flip = fn() { if signals::untracked(fn() { self.dir_is_rtl() }) { -1.0 } else { 1.0 } }
       // (how far the hand has gone past an end of the track since it took the thumb, in its own points: given back
       // first as it comes back, so the thumb stays under the point it took, as a web page's bar's does)
       let past = signals::ref_new(0.0)
@@ -352,7 +489,12 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       .offset(Live::By(fn() {
         let (bw, bh) = box_size().unwrap_or((0.0, 0.0))
         if across {
-          (track(0.0).0 - b.grab, bh - b.inset - b.size - b.grab)
+          // (right to left: from the right end of its track, as far in as it is from the left left to right)
+          let (start, len, _) = track(0.0)
+          (if self.dir_is_rtl() { bw - start - len - b.grab } else { start - b.grab }, bh - b.inset - b.size - b.grab)
+        } else if self.dir_is_rtl() {
+          // (down a column right to left: along its end, its left)
+          (b.inset - b.grab, track(0.0).0 - b.grab)
         } else {
           (bw - b.inset - b.size - b.grab, track(0.0).0 - b.grab)
         }
@@ -370,10 +512,16 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             bar.woke(b, self, d.at)
             bar.held.set(true, loc="ui/src/view/scroll_bar.pion:359:13")
             bar.rested_at(b, self)
+            // (where the hand is, as on the screen: each step turned toward its end as it is read, so the direction
+            // said otherwise as it is held never moves it by where the hand already was)
             held_y.v = if across { d.wx } else { d.wy }
             past.v = 0.0
             drag_most.v = s.most_now()
-            drag_top.v = s.top_now()
+            // (its top as this drag reckons it: where what is tucked over it ends, reckoned in items; else its top now)
+            drag_top.v = match (bar_metric, metric_count.v) {
+              (Some(m), Some(count)) if bar_metric_valid(m, along.v.0, count, s.tuck_origin(), s.most_now()) => s.tuck_origin()
+              _ => s.top_now()
+            }
             s.stopped(d.at) |> ignore
           }
           DragIs::Moved => {
@@ -383,7 +531,15 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             // A page can extend the end that stopped the drag, or move the anchored
             // offset away from that end (a prepend leaves the upper limit at zero).
             let cur_most = s.most_now()
-            let cur_top = s.top_now()
+            // (reckoned in items where what it says still stands, from where what is tucked over its top ends, pulled out
+            // or not: Scroll::tuck_origin)
+            let m_top = s.tuck_origin()
+            let metric = match (bar_metric, metric_count.v) {
+              (Some(m), Some(count)) if bar_metric_valid(m, along.v.0, count, m_top, cur_most) => Some((m, count))
+              _ => Option::None
+            }
+            // (its top as the drag reckons it, as the thumb is drawn: where what is tucked ends, reckoned in items)
+            let cur_top = if metric is Some(_) { m_top } else { s.top_now() }
             if (past.v > 0.0 && (cur_most > drag_most.v || at < cur_most - 1.0e-6)) ||
             (past.v < 0.0 && (cur_top < drag_top.v || at > cur_top + 1.0e-6)) {
               past.v = 0.0
@@ -391,13 +547,38 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             drag_most.v = cur_most
             drag_top.v = cur_top
             let w = if across { d.wx } else { d.wy }
-            let went = past.v + (w - held_y.v) / (if sc > 0.0 { sc } else { 1.0 })
+            let step = if across { flip() * (w - held_y.v) } else { w - held_y.v }
+            let went = past.v + step / (if sc > 0.0 { sc } else { 1.0 })
             held_y.v = w
-            if ratio > 0.0 {
-              let was = s.stopped(d.at)
-              s.moved(d.at, went * ratio)
-              // (what the end cut off the move kept, to be given back first)
-              past.v = went - (s.stopped(d.at) - was) / ratio
+            match metric {
+              Some((m, count)) => {
+                // (reckoned in items: where the thumb is to stand, its track's points for the hand's, and what scrolls
+                // put where the thumb stands there, the one way it is drawn (bar_metric_p); what the end cut off kept)
+                let room = room_now()
+                if room > 0.0 {
+                  let vh = along.v.0
+                  let p_now = bar_metric_p(m, at, vh, count, m_top, cur_most)
+                  let want = p_now + went / room
+                  let was = s.stopped(d.at)
+                  // (what is tucked pulled out, the thumb at its top and taken up: left as it is, not put down to where
+                  // what is tucked ends)
+                  let target = if was < m_top && want <= bar_metric_p(m, m_top, vh, count, m_top, cur_most) {
+                    was
+                  } else {
+                    bar_metric_x(m, want, vh, count, m_top, cur_most)
+                  }
+                  s.moved(d.at, target - was)
+                  let p_after = bar_metric_p(m, s.stopped(d.at), vh, count, m_top, cur_most)
+                  past.v = went - (p_after - p_now) * room
+                }
+              }
+              Option::None =>
+              if ratio > 0.0 {
+                let was = s.stopped(d.at)
+                s.moved(d.at, went * ratio)
+                // (what the end cut off the move kept, to be given back first)
+                past.v = went - (s.stopped(d.at) - was) / ratio
+              }
             }
           }
           DragIs::Up | DragIs::Off => {
@@ -413,7 +594,32 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         .offset(Live::Is((b.grab, b.grab)))
         .radius(Live::Is(b.size / 2.0))
         .ground(Live::By(fn() { if bar.held.get() || thumb.pointed() { (b.ink_held)() } else { (b.ink)() } }))
-        .alpha(Live::By(level))
+        .alpha(Live::By(fn() { if (b.drawn)() && has_bar() && bar.phase.get() != 0 { 1.0 } else { 0.0 } }))
+        .visual_look(alpha_only=true, fn(t) {
+          if !(b.drawn)() || !has_bar() {
+            return (0.0, 0.0, 0.0, bar_inf)
+          }
+          let in_at = bar.in_at.get()
+          if in_at < -1.0e8 {
+            return (0.0, 0.0, 0.0, bar_inf)
+          }
+          let hide = bar.hides_at(b)
+          let fade = if b.fade_ms > 0.0 { b.fade_ms } else { 0.0 }
+          let come_end = in_at + fade
+          let go_end = hide + fade
+          if t >= go_end {
+            return (0.0, 0.0, 0.0, bar_inf)
+          }
+          let alpha = bar.shown(b, t)
+          let next_at = if t < come_end {
+            -1.0
+          } else if t < hide {
+            hide
+          } else {
+            -1.0
+          }
+          (alpha, 0.0, 0.0, next_at)
+        })
         |> ignore
       })
       |> ignore

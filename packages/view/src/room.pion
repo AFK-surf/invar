@@ -310,6 +310,8 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
 /// what runs the queue (Tree::laid_out, Tree::measured_now) is in the middle of it, this layout come of a binding it
 /// ran, the queue is left as it stands, those run in it no more queued, for it to go on through from where it was.
 fn Tree::room_bindings_run(self : Tree) -> Unit {
+  let outer = self.draining == 0
+  self.draining += 1
   let rest : Array[Bound] = []
   let mut i = 0
   while i < self.bindings_due.length() {
@@ -324,7 +326,8 @@ fn Tree::room_bindings_run(self : Tree) -> Unit {
       rest.push(b)
     }
   }
-  if self.draining == 0 {
+  self.draining -= 1
+  if outer {
     self.bindings_due.clear()
     self.bindings_due.extend(rest)
   }
@@ -360,6 +363,7 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
       n.flex.dirty = true
       n.flex.cache_gen = -1
       n.flex.pre_gen = -1
+      n.flex.m_out_gen = -1
       i = n.parent
     }
     self.ox_invalidate()

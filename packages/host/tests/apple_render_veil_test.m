@@ -4,7 +4,7 @@
 // whole:
 //   cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
 //     packages/host/tests/apple_render_veil_test.m \
-//     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+//     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -framework CoreVideo -framework CoreMedia -lz \
 //     -o target/apple_render_veil_test && target/apple_render_veil_test
 #include <stdio.h>
 #pragma clang diagnostic push
@@ -82,6 +82,8 @@ static void test_on_layer_destroy(int32_t lid) {
   test_layer_destroy_hook_calls++;
   test_layer_destroy_hook_last_id = lid;
 }
+
+#include "mac_display_stream_test.h"
 
 int main(void) {
   @autoreleasepool {
@@ -1257,6 +1259,8 @@ int main(void) {
                max_h_kink_px, max_v_bow_px);
       }
     }
+
+    test_display_stream();
 
     // Display backdrop GPU upload path: mb_render_layer_upload_bgra (tight & padded stride) ->
     // mb_host_layer_read_rgba channel parity + mb_render_set_layer_destroy_hook on mb_host_layer_destroy.

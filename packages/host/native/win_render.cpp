@@ -24,6 +24,7 @@
 #include <string.h>
 #include <new>
 #include "win_chain_wait.h"
+#include "win_panel_clip.h"
 #include "win_render.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
@@ -225,6 +226,7 @@ static double win_refresh_period_ms(void) {
 }
 
 static void win_device_teardown(void);
+static void (*capture_device_changed)(int);
 static void win_handle_device_lost(void);
 static int win_device_rebuild(void);
 static int win_chain_try(void);
@@ -316,6 +318,9 @@ struct RenderWin {
   IDCompositionTarget *dtarget;
   IDCompositionVisual *droot, *dunder, *dcanvas;
   IDCompositionEffectGroup *dfade;
+  IDCompositionRectangleClip *dclip;
+  float corner_radius_px;
+  void (*panel_changed)(int wid);  // retained across device loss, unlike the clip
   int external_tex;
   int ext_publish_pending;
   MbWinSharedTexRing ext_ring;
@@ -339,6 +344,10 @@ struct RenderWin {
   int pictures_missing;
   // transparent ground for borderless composed child windows (mb_render_set_clear)
   int clear;
+  // kept warm while hidden (mb_render_set_keep_warm, a window opened with "keepWarm"): an ordinary trim
+  // (mb_render_trim, mb_render_trim_window) leaves its canvas, vertex buffer and swap chain as they are, so showing it
+  // again presents at once; a forced one (mb_render_trim_all: display off, locked, suspended) takes them as any
+  int keep_warm;
   // strict premultiplied-alpha DComp requirement (set only for embedded clear_bg surfaces;
   // standalone panels preserve their original opaque swap-chain fallback on DComp failure)
   int strict_clear;
@@ -372,6 +381,8 @@ struct RenderWin {
   uint64_t ad_frame_serial;
   int ad_settling;
   int last_presented;
+  // the next frame presented even if it is the one shown (mb_render_present_unskipped_next)
+  int present_unskipped;
   int shown_ok;
   int shown_streams;
   int32_t shown_stream_sids[8];
@@ -420,7 +431,15 @@ struct RenderWin {
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
 static int win_composed_changed(RenderWin *w);
+extern "C" void mb_render_set_panel_changed(int wid, void (*fn)(int)) {
+  if (wid >= 0 && wid < MB_WINS) render_wins[wid].panel_changed = fn;
+}
 static void win_own_held_release(RenderWin *w);
+static void release_panel_clip(RenderWin *w) {
+  if (w->dclip) w->dclip->Release();
+  w->dclip = NULL;
+}
+
 static void render_win_fresh(RenderWin *w) {
   memset(w, 0, sizeof *w);
   w->vw = 800, w->vh = 600, w->vscale = 1;
@@ -463,6 +482,21 @@ static inline void win_present_retry_reset(RenderWin *w) {
 }
 static void win_fence_free_win(RenderWin *w);
 static void win_fence_free_all(void);
+// A resize bucket may be larger than the client. Clip at the visible edge in that case.
+static void update_panel_clip(RenderWin *w, int width, int height) {
+  if (!dcomp || !w->droot || (!w->dclip && w->corner_radius_px <= 0.0f)) return;
+  if (SUCCEEDED(mb_win_panel_clip(dcomp, w->droot, &w->dclip, width, height, w->corner_radius_px)))
+    dcomp->Commit();
+}
+
+extern "C" void mb_render_set_corner_radius(int wid, float radius_px) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  RenderWin *w = &render_wins[wid];
+  if (w->corner_radius_px == radius_px) return;
+  w->corner_radius_px = radius_px > 0.0f ? radius_px : 0.0f;
+  update_panel_clip(w, w->fb_w > 0 ? w->fb_w : w->chain_w, w->fb_h > 0 ? w->fb_h : w->chain_h);
+}
+
 // (a window's own swap chain and its buffer's view, read where `chain` and `rtv` below name the active window's)
 static inline IDXGISwapChain1 *render_win_chain(const RenderWin *w) { return w->chain; }
 static inline ID3D11RenderTargetView *render_win_rtv(const RenderWin *w) { return w->rtv; }
@@ -505,6 +539,10 @@ void mb_render_use(int wid) {
 
 extern "C" void mb_render_set_clear(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) render_wins[wid].clear = on ? 1 : 0;
+}
+
+extern "C" void mb_render_set_keep_warm(int wid, int on) {
+  if (wid >= 0 && wid < MB_WINS) render_wins[wid].keep_warm = on ? 1 : 0;
 }
 
 // the numbers of an instance (packages/ui/src/scene.pion)
@@ -3077,7 +3115,7 @@ static bool shader_path(wchar_t *out, size_t cap, UINT64 key) {
 }
 
 // Local ID3DBlob for cached or baked bytecode so reading shaders never loads d3dcompiler_47.dll.
-struct KeptBlob : public ID3DBlob {
+struct KeptBlob final : public ID3DBlob {
   LONG refs = 1;
   SIZE_T size = 0;
   void *bytes = NULL;
@@ -3635,6 +3673,9 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (SUCCEEDED(hr)) hr = dcanvas->SetContent(chain);
   if (SUCCEEDED(hr)) hr = droot->AddVisual(dunder, FALSE, NULL);
   if (SUCCEEDED(hr)) hr = droot->AddVisual(dcanvas, TRUE, dunder);
+  if (SUCCEEDED(hr) && rw->corner_radius_px > 0.0f)
+    hr = mb_win_panel_clip(dcomp, droot, &rw->dclip, fb_w > 0 ? fb_w : (int)sd.Width,
+                           fb_h > 0 ? fb_h : (int)sd.Height, rw->corner_radius_px);
   if (SUCCEEDED(hr)) hr = dtarget->SetRoot(droot);
   if (SUCCEEDED(hr)) hr = dcomp->Commit();
   if (SUCCEEDED(hr)) {
@@ -3647,6 +3688,7 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   fprintf(stderr, "no DirectComposition (0x%08lx): the window's own swap chain, no native views\n", (unsigned long)hr);
   if (dcanvas) dcanvas->Release();
   if (dunder) dunder->Release();
+  release_panel_clip(rw);
   if (droot) droot->Release();
   if (chain) chain->Release();
   if (dtarget) dtarget->Release();
@@ -4662,6 +4704,7 @@ void mb_render_forget(int wid) {
   grave_put(g, rtv);
   if (dtarget) dtarget->SetRoot(NULL);
   if (dcanvas) dcanvas->SetContent(NULL);
+  release_panel_clip(rw);
   if (droot) {
     droot->SetEffect(NULL);
     droot->RemoveAllVisuals();
@@ -4712,6 +4755,10 @@ void *mb_render_views_visual_of(int wid) {
   IDCompositionVisual *v = dunder;
   rw = back;
   return v;
+}
+
+int mb_render_views_retrying(int wid) {
+  return wid >= 0 && wid < MB_WINS && render_wins[wid].chain_wait_at > 0.0;
 }
 
 // The kinds drawn by a pixel shader of their own: the shader with its kind fixed (ONE_KIND), so each is compiled to its
@@ -5210,6 +5257,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
       pw, ph, chain_w, chain_h, rtv != NULL, can_bucket, /*shrink_margin=*/0,
       D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, &target_w, &target_h);
   if (!need_resize) {
+    update_panel_clip(rw, pw, ph);
     ensure_canvas(0, 0);
     fb_w = pw;
     fb_h = ph;
@@ -5257,6 +5305,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   }
   fb_w = pw;
   fb_h = ph;
+  update_panel_clip(rw, pw, ph);
   rw->shown_ok = 0;
   rw->swap_needs_full = 1;
   win_present_retry_reset(rw);
@@ -6312,7 +6361,7 @@ struct MBWinLayer {
   ID3D11RenderTargetView *rt;
   ID3D11ShaderResourceView *srv;
   int pw, ph;
-  int is_f16;
+  int is_f16, mipmaps;
 };
 static MBWinLayer *win_layers;
 static int win_layers_n, win_layers_cap;
@@ -6322,6 +6371,16 @@ struct MBWinCustomShader {
   char *src;
   ID3D11PixelShader *ps;
 };
+// The conversion is a runtime pass, independent of the baked startup shaders.
+static char capture_source[] =
+    "float4 invar_frag(float2 uv) {\n"
+    "  float3 v = saturate(invar_tex0(uv).rgb * invar_u(0).x);\n"
+    "  float3 hi = 1.055 * pow(v, 1.0 / 2.4) - 0.055;\n"
+    "  return float4(lerp(v * 12.92, hi, step(0.0031308, v)), 1.0);\n"
+    "}\n";
+static MBWinCustomShader capture_shader = {0, capture_source, NULL};
+extern "C" void mb_render_set_capture_device_hook(void (*fn)(int)) { capture_device_changed = fn; }
+
 static MBWinCustomShader *win_shaders;
 static int win_shaders_n, win_shaders_cap;
 
@@ -6343,6 +6402,10 @@ static ID3D11ShaderResourceView *mb_layer_srv(int id) {
 }
 
 static void win_layers_release(void) {
+  if (capture_shader.ps) {
+    capture_shader.ps->Release();
+    capture_shader.ps = NULL;
+  }
   if (ctx) {
     ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
     ctx->PSSetShaderResources(0, 4, none);
@@ -6385,7 +6448,10 @@ static uint32_t dxgi3_trim_count = 0;
 // When `force_all` is non-zero (display off / session locked / system suspended), every window's transient GPU
 // resources (glass/blur/canvas/vbuf/queries) are trimmed and IDXGIDevice3::Trim() runs, while visible non-iconic
 // windows keep their swap chain intact so waking the display never flashes a 16x16 or black frame.
-static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
+// The windows whose frames it made void (`1u << k`): each whose swap chain it set out to take to 16x16, its bit set
+// before ResizeBuffers, so the bit says the buffer a frame began on is gone, not that the resize succeeded (every
+// window on a device lost on the way).
+static uint32_t win_render_trim_impl(void *hiding_hwnd, int force_all) {
   if (ctx) {
     // Unbind transient IA/VS/PS/OM slots before releasing COM pointers so D3D11 drops its internal references
     // immediately instead of holding GPU memory until the next frame rebinds those slots.
@@ -6405,6 +6471,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
   RenderWin *back = rw;
   int any_visible = 0;
   int any_chain_trimmed = 0;
+  uint32_t trimmed = 0;
   for (int k = 0; k < MB_WINS; k++) {
     rw = &render_wins[k];
     if (!target_hwnd) {
@@ -6423,6 +6490,8 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
       any_visible = 1;
       continue;
     }
+    // (kept warm: an ordinary trim passes it by, hidden or minimized; only a forced one takes its buffers)
+    if (!force_all && rw->keep_warm) continue;
     if (ctx) ctx->OMSetRenderTargets(0, NULL, NULL);
     ensure_canvas(0, 0);
     if (vbuf) vbuf->Release(), vbuf = NULL;
@@ -6435,12 +6504,13 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
     // or lock keep their last front buffer intact so DWM never flashes a blank/16x16 frame before the wake redraw.
     if ((hidden || iconic) && chain && dev && ctx && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
       any_chain_trimmed = 1;
+      trimmed |= 1u << k;
       if (rtv) rtv->Release(), rtv = NULL;
       HRESULT hr_rb = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
       if (is_device_lost_hr(hr_rb)) {
         rw = back;
         win_handle_device_lost();
-        return;
+        return MB_RENDER_TRIMMED_ALL;
       }
       ID3D11Texture2D *back_tex = NULL;
       if (SUCCEEDED(hr_rb) && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back_tex))) {
@@ -6460,7 +6530,7 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
         if (is_device_lost_hr(hr_p)) {
           rw = back;
           win_handle_device_lost();
-          return;
+          return MB_RENDER_TRIMMED_ALL;
         }
       }
     }
@@ -6483,18 +6553,19 @@ static void win_render_trim_impl(void *hiding_hwnd, int force_all) {
       dxgi3->Release();
     }
   }
+  return trimmed;
 }
 
-void mb_render_trim_window(void *hiding_hwnd) {
-  win_render_trim_impl(hiding_hwnd, 0);
+uint32_t mb_render_trim_window(void *hiding_hwnd) {
+  return win_render_trim_impl(hiding_hwnd, 0);
 }
 
-void mb_render_trim(void) {
-  win_render_trim_impl(NULL, 0);
+uint32_t mb_render_trim(void) {
+  return win_render_trim_impl(NULL, 0);
 }
 
-void mb_render_trim_all(void) {
-  win_render_trim_impl(NULL, 1);
+uint32_t mb_render_trim_all(void) {
+  return win_render_trim_impl(NULL, 1);
 }
 
 static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy) {
@@ -6548,19 +6619,8 @@ extern "C" void mb_host_render_dirty(double x, double y, double w, double h) {
   dirty_told = 1;
   if (w < 0 || h < 0) {
     dirty_whole = 1;
-  } else if (w > 0 && h > 0) {
-    // (more than it keeps: the last one grown round it)
-    if (dirty_n == MB_PARTS) {
-      double *d = dirty[MB_PARTS - 1];
-      double x1 = fmax(d[0] + d[2], x + w), y1 = fmax(d[1] + d[3], y + h);
-      d[0] = fmin(d[0], x);
-      d[1] = fmin(d[1], y);
-      d[2] = x1 - d[0];
-      d[3] = y1 - d[1];
-    } else {
-      double *d = dirty[dirty_n++];
-      d[0] = x; d[1] = y; d[2] = w; d[3] = h;
-    }
+  } else {
+    mb_dirty_part_add(dirty, &dirty_n, MB_PARTS, x, y, w, h);
   }
 }
 
@@ -9340,6 +9400,19 @@ static int win_record_present_stats(HRESULT hr) {
   return visible_ok;
 }
 
+void mb_render_present_unskipped_next(void) {
+  if (rw) rw->present_unskipped = 1;
+}
+
+int mb_render_present_test(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return -1;
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  HRESULT hr = chain ? chain->Present(0, DXGI_PRESENT_TEST) : E_FAIL;
+  rw = back;
+  return hr == DXGI_STATUS_OCCLUDED ? 0 : hr == S_OK ? 1 : -1;
+}
+
 extern "C" int mb_render_last_presented(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   return render_wins[wid].last_presented;
@@ -9531,6 +9604,9 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
+  // (a receipt's frame: not let go of as the one shown below, whatever else it is)
+  int unskipped = rw->present_unskipped;
+  rw->present_unskipped = 0;
   // (whether it is composed as this frame comes, as mb_render_composed said it to the frame's on_before_frame: before
   // the device or its composed chain may be made again below)
   int composed_at_entry = mb_render_composed((int)(rw - render_wins));
@@ -9642,6 +9718,8 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
           same = 1;
       }
     }
+    // (the frame shown asked to be presented again, a receipt's: drawn as any other, never one held back as a retry)
+    if (same && unskipped && !can_pending_retry) same = 0;
     if (same) {
       dirty_told = dirty_whole = dirty_n = 0;
       if (!can_pending_retry) {
@@ -10500,6 +10578,7 @@ static void win_device_teardown(void) {
   mb_views_device_lost();
   mb_image_device_lost();
   mb_stream_device_lost();
+  if (capture_device_changed) capture_device_changed(0);
   mb_atlas_lost();
   win_layers_release();
   blur_layers_release();
@@ -10527,6 +10606,7 @@ static void win_device_teardown(void) {
     if (rtv) { rtv->Release(); rtv = NULL; }
     if (dtarget) dtarget->SetRoot(NULL);
     if (dcanvas) dcanvas->SetContent(NULL);
+    release_panel_clip(rw);
     if (droot) { droot->SetEffect(NULL); droot->RemoveAllVisuals(); droot->Release(); droot = NULL; }
     if (rw->dfade) { rw->dfade->Release(); rw->dfade = NULL; }
     if (dunder) { dunder->RemoveAllVisuals(); dunder->Release(); dunder = NULL; }
@@ -10627,6 +10707,7 @@ static int win_chain_try(void) {
     return 0;
   }
   win_chain_size_and_reset(1);
+  if (rw->panel_changed) rw->panel_changed(wid);
   return rtv != NULL;
 }
 
@@ -10668,7 +10749,9 @@ static int win_composed_changed(RenderWin *w) {
   int now = 1 + render_win_composed(w);
   int was = w->composed_shown;
   w->composed_shown = now;
-  return was != 0 && was != now;
+  if (!was || was == now) return 0;
+  if (w->panel_changed) w->panel_changed((int)(w - render_wins));
+  return 1;
 }
 
 // The own chain kept on screen as the surface (w) took its composed one back (own_held), let go of, and its
@@ -10690,6 +10773,12 @@ extern "C" void mb_render_chains_retry_now(void) {
     w->chain_wait_at = 1.0;  // (due: any time is past it; 0 would say not waiting)
     mb_host_wake_window_after(k, 0.0);
   }
+}
+
+// A shared device change can affect a hidden panel even when another surface caused it.
+static void notify_panel_rebuild(void) {
+  for (int k = 0; k < MB_WINS; ++k)
+    if (render_wins[k].panel_changed) render_wins[k].panel_changed(k);
 }
 
 static int win_device_rebuild_ex(bool force_warp) {
@@ -10853,6 +10942,7 @@ static int win_device_rebuild_ex(bool force_warp) {
     uint64_t backoff = win_dev_backoff_ms(dev_lost_streak);
     dev_lost_until_ms = GetTickCount64() + backoff;
     mb_host_wake_after((double)backoff);
+    notify_panel_rebuild();
     return 0;
   }
   if (!initial_device_is_warp && (fell_back_to_warp || device_is_software)) {
@@ -10867,8 +10957,10 @@ static int win_device_rebuild_ex(bool force_warp) {
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
   dev_rebuild_count++;
+  notify_panel_rebuild();
   mb_views_device_restored();
   mb_stream_device_restored();
+  if (capture_device_changed) capture_device_changed(1);
   mb_image_device_restored();
   mb_host_request_frame();
   return 1;
@@ -11501,7 +11593,7 @@ extern "C" int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max
   ID3D11Texture2D *staging = NULL;
   if (FAILED(dev->CreateTexture2D(&td, NULL, &staging)) || !staging) return 0;
 
-  ctx->CopyResource(staging, L->t);
+  ctx->CopySubresourceRegion(staging, 0, 0, 0, 0, L->t, 0, NULL);
   int ok = 0;
   D3D11_MAPPED_SUBRESOURCE m;
   if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
@@ -11552,7 +11644,7 @@ static MBWinLayer *win_layer_ensure_bgra(int32_t id, int32_t pw, int32_t ph) {
   }
   ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 4, none);
-  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != 0) {
+  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -11560,7 +11652,7 @@ static MBWinLayer *win_layer_ensure_bgra(int32_t id, int32_t pw, int32_t ph) {
     L->rt = NULL;
     L->t = NULL;
     L->pw = L->ph = 0;
-    L->is_f16 = 0;
+    L->is_f16 = L->mipmaps = 0;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;
@@ -11674,9 +11766,13 @@ static int win_custom_build_ps(MBWinCustomShader *sh) {
       "#define invar_res (_invar_res.xy)\n"
       "float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
       "float4 invar_tex0(float2 uv) { return _t0.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex0_lod(float2 uv, float lod) { return _t0.SampleLevel(_s, uv, lod); }\n"
       "float4 invar_tex1(float2 uv) { return _t1.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex1_lod(float2 uv, float lod) { return _t1.SampleLevel(_s, uv, lod); }\n"
       "float4 invar_tex2(float2 uv) { return _t2.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex2_lod(float2 uv, float lod) { return _t2.SampleLevel(_s, uv, lod); }\n"
       "float4 invar_tex3(float2 uv) { return _t3.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex3_lod(float2 uv, float lod) { return _t3.SampleLevel(_s, uv, lod); }\n"
       "float2 _iv_v2(float x) { return float2(x, x); }\n"
       "float2 _iv_v2(float x, float y) { return float2(x, y); }\n"
       "float2 _iv_v2(float2 v) { return v; }\n"
@@ -11793,25 +11889,9 @@ extern "C" void mb_host_shader_destroy(int32_t id) {
   }
 }
 
-extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
-                                      const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
-                                      int32_t flags) {
-  if (!dev || !ctx || !pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
-  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
-  if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
-  int32_t nt = n_tex > 4 ? 4 : n_tex;
-  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
-  for (int32_t i = 0; i < nt; i++) {
-    if (tex_ids[i] == target_tid) return 0;
-  }
-  MBWinCustomShader *sh = NULL;
-  for (int i = 0; i < win_shaders_n; i++) {
-    if (win_shaders[i].id == shader_id) {
-      sh = &win_shaders[i];
-      break;
-    }
-  }
-  if (!sh) return 0;
+static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32_t pw, int32_t ph,
+                           const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t nt,
+                           int32_t flags, ID3D11ShaderResourceView *capture) {
   if (!sh->ps && !win_custom_build_ps(sh)) return 0;
 
   if (!custom_cb) {
@@ -11849,7 +11929,8 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   ID3D11ShaderResourceView *nulls[4] = {NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 4, nulls);
 
-  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != want_f16) {
+  int mips = (flags & 2) != 0;
+  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != want_f16 || L->mipmaps != mips) {
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -11861,7 +11942,9 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;
-    td.MipLevels = td.ArraySize = 1;
+    td.ArraySize = 1;
+    td.MipLevels = mips ? 0 : 1;
+    if (mips) td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     td.Format = want_f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
@@ -11893,6 +11976,7 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     L->pw = pw;
     L->ph = ph;
     L->is_f16 = want_f16;
+    L->mipmaps = mips;
   }
 
   float udata[4 + 64];
@@ -11913,6 +11997,7 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
     if (s) in_srv[i] = s;
   }
 
+  if (capture) in_srv[0] = capture;
   D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)pw, (float)ph, 0.0f, 1.0f};
   ctx->OMSetRenderTargets(1, &L->rt, NULL);
   ctx->RSSetViewports(1, &vp);
@@ -11929,10 +12014,39 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   ctx->PSSetShaderResources(0, 4, nulls);
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
+  if (mips) ctx->GenerateMips(L->srv);
   slots_invalidate_layer(target_layer_id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
   return 1;
+}
+
+extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                                      const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                                      int32_t flags) {
+  if (!dev || !ctx || !pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
+  if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
+  int32_t nt = n_tex > 4 ? 4 : n_tex;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < nt; i++) {
+    if (tex_ids[i] == target_tid) return 0;
+  }
+  MBWinCustomShader *sh = NULL;
+  for (int i = 0; i < win_shaders_n; i++) {
+    if (win_shaders[i].id == shader_id) {
+      sh = &win_shaders[i];
+      break;
+    }
+  }
+  if (!sh) return 0;
+  return win_custom_draw(sh, target_layer_id, pw, ph, uniforms, n_uniforms, tex_ids, nt, flags, NULL);
+}
+
+extern "C" int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view) {
+  if (!dev || !ctx || !pvs || !view || layer <= 0 || w <= 0 || h <= 0) return 0;
+  return win_custom_draw(&capture_shader, layer, w, h, &gain, 1, NULL, 0, mipmaps ? 2 : 0,
+                         static_cast<ID3D11ShaderResourceView *>(view));
 }
 
 static int win_mesh_ensure_pipeline(void) {
@@ -12142,7 +12256,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
     L->srv = NULL; L->rt = NULL; L->t = NULL;
-    L->pw = L->ph = 0; L->is_f16 = 0;
+    L->pw = L->ph = 0; L->is_f16 = L->mipmaps = 0;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;
@@ -12288,6 +12402,8 @@ int32_t mb_host_atlas_pages_most(int32_t colour) {
 }
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : atlas_pages_n; }
+
+int32_t mb_host_atlas_initial_size(int32_t colour) { return colour ? 0 : mb_atlas_size; }
 
 // How many pages the atlas's texture has (for tests).
 int32_t mb_render_atlas_pages_held(int32_t colour) {

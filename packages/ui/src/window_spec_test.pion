@@ -1,0 +1,36 @@
+// WindowSpec's JSON as the host is told it: the rounded and kept-warm keys only where they are asked for.
+
+test "WindowSpec leaves cornerRadius and keepWarm out unless asked" {
+  let plain = WindowSpec::new(what="panel:2", title="Inspector", w=400.0, h=300.0)
+  debug_assert(plain.corner_radius == 0.0 && !plain.keep_warm, "defaults are square and not kept warm")
+  debug_assert(!plain.panel && !plain.borderless && !plain.clear, "default window flags")
+  let said = plain.to_json_string()
+  debug_assert(said == "{\"title\":\"Inspector\",\"w\":400,\"h\":300,\"what\":\"panel:2\"}", "unchanged JSON: " + said)
+  debug_assert(WindowSpec::new().to_json_string() == "{}", "empty spec says nothing")
+}
+
+test "WindowSpec says cornerRadius when above zero and keepWarm when true" {
+  let spec = WindowSpec::new(what="palette", w=640.0, h=72.0, corner_radius=12.5, keep_warm=true)
+  let said = spec.to_json_string()
+  debug_assert(said == "{\"w\":640,\"h\":72,\"what\":\"palette\",\"cornerRadius\":12.5,\"keepWarm\":true}", "rounded kept-warm JSON: " + said)
+  let only_warm = WindowSpec::new(keep_warm=true).to_json_string()
+  debug_assert(only_warm == "{\"keepWarm\":true}", "keepWarm alone: " + only_warm)
+  let only_round = WindowSpec::new(corner_radius=8.0).to_json_string()
+  debug_assert(only_round == "{\"cornerRadius\":8}", "cornerRadius alone: " + only_round)
+}
+
+test "WindowSpec drops a negative or not finite cornerRadius" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  debug_assert(WindowSpec::new(corner_radius=-4.0).to_json_string() == "{}", "negative radius dropped")
+  debug_assert(WindowSpec::new(corner_radius=nan).to_json_string() == "{}", "NaN radius dropped")
+  debug_assert(WindowSpec::new(corner_radius=inf).to_json_string() == "{}", "infinite radius dropped")
+  debug_assert(WindowSpec::new(corner_radius=-inf).to_json_string() == "{}", "negative infinite radius dropped")
+}
+
+test "WindowSpec opens a transparent rounded floating panel" {
+  let spec = WindowSpec::new(panel=true, borderless=true, clear=true, corner_radius=12.0, keep_warm=true)
+  let said = spec.to_json_string()
+  debug_assert(said == "{\"panel\":true,\"borderless\":true,\"clear\":true,\"cornerRadius\":12,\"keepWarm\":true}", "panel JSON: " + said)
+  debug_assert(WindowSpec::new(panel=false, borderless=false, clear=false).to_json_string() == "{}", "omit false flags")
+}

@@ -1,0 +1,82 @@
+import "signals"
+import "view"
+
+fn check_field_handoff(start_w : Double, end_w : Double) -> Unit {
+  let draft = Field::new(text="Draft")
+  let shift = signals::signal(false)
+  let targets : Array[view::View] = []
+  let editors : Array[view::View] = []
+  let hovered : Array[Bool] = []
+  let panes : Array[Bool] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shift.get() }, fn(v : view::View) { v.size(80.0, 32.0) }, at_once=true)
+    let target = root.box(fn(v : view::View) {
+      v.size(80.0, 32.0).ground(fn() { if v.pointer_within() { 0x2244CCFFL } else { 0x888888FFL } })
+    })
+    targets.push(target)
+    let wide = fn() {
+      let w = root.window_w()
+      // Start on the outgoing pane even before the first window size arrives.
+      if w <= 0.0 { start_w <= 0.0 || start_w >= 600.0 } else { w >= 600.0 }
+    }
+    root.switch_by(wide, fn(branch : view::View, is_wide : Bool) {
+      panes.push(is_wide)
+      hovered.push(signals::untracked(fn() { target.pointer_within() }))
+      editors.push(field(branch, draft, label="Message"))
+    })
+  }, w=if start_w > 0.0 { start_w } else { end_w }, h=300.0, pointing=Pointing::Mouse)
+  if start_w > 0.0 {
+    t.move_to(16.0, 16.0)
+    debug_assert(targets[0].pointer_within(), "the mouse is over the target")
+    // Move the target from under the still pointer before the window changes.
+    shift.set(true)
+    t.resize_next(end_w, 300.0)
+    t.frame(ms=16.0)
+  }
+  debug_assert(panes == [end_w < 600.0, end_w >= 600.0], "the two panes mount once each in order")
+  debug_assert(hovered == [false, false], "the new branch sees the settled pointer")
+  debug_assert(editors.length() == 2 && !editors[0].alive() && editors[1].alive(), "only the second editor remains")
+  debug_assert(draft.st.tree_node == Some(editors[1].id()), "the second editor owns the field")
+  debug_assert(draft.text() == "Draft", "the field keeps the draft")
+  t.dispose()
+}
+
+test "frame environment field handoff on first mount" {
+  check_field_handoff(0.0, 390.0)
+}
+
+test "frame environment field handoff on shrink with a mouse" {
+  check_field_handoff(800.0, 390.0)
+}
+
+test "frame environment field handoff on grow with a mouse" {
+  check_field_handoff(390.0, 800.0)
+}
+
+test "frame environment field handoff on a keyboard change under a still mouse" {
+  let draft = Field::new(text="Draft")
+  let shift = signals::signal(false)
+  let targets : Array[view::View] = []
+  let editors : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shift.get() }, fn(v : view::View) { v.size(80.0, 32.0) }, at_once=true)
+    targets.push(root.box(fn(v : view::View) {
+      v.size(80.0, 32.0).ground(fn() { if v.pointer_within() { 0x2244CCFFL } else { 0x888888FFL } })
+    }))
+    let mount = fn(branch : view::View) {
+      editors.push(field(branch, draft, label="Message"))
+    }
+    root.show(fn() { root.keyboard_inset() <= 0.0 }, mount, at_once=true)
+    root.show(fn() { root.keyboard_inset() > 0.0 }, mount, at_once=true)
+  }, w=800.0, h=300.0, pointing=Pointing::Mouse)
+  t.move_to(16.0, 16.0)
+  debug_assert(targets[0].pointer_within(), "mouse over target")
+  // Move the target without moving the mouse. The pending hover change must
+  // not run the second show before the first one releases its editor.
+  shift.set(true)
+  t.set_ime_inset(20.0)
+  t.frame(ms=16.0)
+  debug_assert(editors.length() == 2 && !editors[0].alive() && editors[1].alive(), "editor handoff")
+  debug_assert(draft.st.tree_node == Some(editors[1].id()) && draft.text() == "Draft", "live field")
+  t.dispose()
+}

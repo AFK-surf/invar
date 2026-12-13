@@ -1,0 +1,518 @@
+// A row that scrolls across (Scroll::across) laid out right to left: how far it is scrolled is from its start, at its
+// right; what it holds moves right as it scrolls on, the wheel, the hand, its bar, its fades and what is brought into
+// sight going that way too, and the same scroll read anew as the direction is said otherwise. Left to right as before.
+
+import "signals"
+
+///|
+fn rtl_test_bar() -> ScrollBar {
+  ScrollBar::{
+    drawn: fn() { true },
+    ink: fn() { 0L },
+    ink_held: fn() { 0L },
+    ease: fn(x) { x },
+    size: 6.0,
+    inset: 2.0,
+    least: 20.0,
+    near: 10.0,
+    grab: 4.0,
+    hold_ms: 800.0,
+    fade_ms: 200.0,
+  }
+}
+
+///|
+/// A 300pt-wide sideways scroller holding 10 chips of 100pt (700pt to scroll), in a tree said to go `dir`.
+fn rtl_across_tree(dir : signals::Signal[Direction]) -> (Tree, Scroll, View, Array[View]) {
+  let s = Scroll::across()
+  let chips : Array[View] = []
+  let vp : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
+    vp.v = Some(root.box(fn(v : View) {
+      v.width(Some(300.0)).height(Some(44.0)).rigid() |> ignore
+      v.scrolls(s, fn(body : View) {
+        body.row(true) |> ignore
+        for _ in 0..<10 {
+          chips.push(body.box(fn(c : View) { c.width(Some(100.0)).height(Some(36.0)).rigid() |> ignore }))
+        }
+      }, bar=rtl_test_bar())
+      |> ignore
+    }))
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  match vp.v {
+    Some(v) => (tree, s, v, chips)
+    None => panic()
+  }
+}
+
+///|
+fn rtl_x(v : View) -> Double {
+  let (x, _, _, _) = v.rect()
+  x
+}
+
+///|
+fn rtl_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.5
+}
+
+///|
+fn rtl_thumb(tree : Tree) -> (Double, Double) {
+  let th = tree.thumbs_now()
+  guard th.length() > 0 else { return (-1.0, -1.0) }
+  let (x, _, sc) = tree.placed(th[0].at)
+  (x, x + tree.nodes[th[0].at].flex.width * sc)
+}
+
+test "scroll across rtl: put from its start at the right, to its end at the left; left to right as before" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, v, chips) = rtl_across_tree(dir)
+    debug_assert(rtl_near(s.most(), 700.0), "rtl=\{rtl}: 700 to scroll: \{s.most()}")
+    // (at its start: the first chip at its start, the last past its end)
+    let x0 = rtl_x(chips[0])
+    let x9 = rtl_x(chips[9])
+    if rtl {
+      debug_assert(rtl_near(x0, 200.0), "rtl: first chip at the right: \{x0}")
+      debug_assert(rtl_near(x9, -700.0), "rtl: last chip past the left: \{x9}")
+    } else {
+      debug_assert(rtl_near(x0, 0.0), "ltr: first chip at the left: \{x0}")
+      debug_assert(rtl_near(x9, 900.0), "ltr: last chip past the right: \{x9}")
+    }
+    let (fl, _, fr, _) = tree.fades_of(v.id())
+    debug_assert(if rtl { fl > 0.0 && fr == 0.0 } else { fl == 0.0 && fr > 0.0 }, "rtl=\{rtl}: faded toward its end alone: \{fl},\{fr}")
+    // (at its end: the last chip in sight at its end, never all of it scrolled out of sight)
+    s.put(s.most())
+    tree.frame(300.0, 200.0, now=16.0)
+    let x9 = rtl_x(chips[9])
+    let x0 = rtl_x(chips[0])
+    if rtl {
+      debug_assert(rtl_near(x9, 0.0), "rtl: last chip at the left: \{x9}")
+      debug_assert(rtl_near(x0, 900.0), "rtl: first chip past the right: \{x0}")
+    } else {
+      debug_assert(rtl_near(x9, 200.0), "ltr: last chip at the right: \{x9}")
+      debug_assert(rtl_near(x0, -700.0), "ltr: first chip past the left: \{x0}")
+    }
+    let (fl, _, fr, _) = tree.fades_of(v.id())
+    debug_assert(if rtl { fl == 0.0 && fr > 0.0 } else { fl > 0.0 && fr == 0.0 }, "rtl=\{rtl}: faded toward its start alone: \{fl},\{fr}")
+    tree.dispose()
+  }
+}
+
+test "scroll across rtl: the wheel and the hand move it the way they go on the screen" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, v, chips) = rtl_across_tree(dir)
+    // (the wheel toward its start at its start: nowhere to go)
+    let back = if rtl { 50.0 } else { -50.0 }
+    tree.wheel_at(150.0, 20.0, back, 0.0, 0, 100.0) |> ignore
+    tree.frame(300.0, 200.0, now=116.0)
+    debug_assert(rtl_near(s.at(tree), 0.0), "rtl=\{rtl}: the wheel toward its start at its start: \{s.at(tree)}")
+    // (the wheel toward its end: on by as much, what it holds moved that way)
+    tree.wheel_at(150.0, 20.0, -back, 0.0, 0, 200.0) |> ignore
+    tree.frame(300.0, 200.0, now=216.0)
+    debug_assert(rtl_near(s.at(tree), 50.0), "rtl=\{rtl}: the wheel toward its end: \{s.at(tree)}")
+    let x0 = rtl_x(chips[0])
+    debug_assert(rtl_near(x0, if rtl { 250.0 } else { -50.0 }), "rtl=\{rtl}: the first chip moved with the wheel: \{x0}")
+    // (the hand: what it holds follows it, right where it goes right)
+    s.put(0.0)
+    tree.frame(300.0, 200.0, now=300.0)
+    let id = v.id()
+    let (vx, vy, _, _) = v.rect()
+    let along = if rtl { 120.0 } else { -120.0 }
+    tree.drag_at(id, Down, vx + 150.0, vy + 20.0, 400.0) |> ignore
+    tree.drag_at(id, Moved, vx + 150.0 + along / 2.0, vy + 20.0, 410.0) |> ignore
+    tree.drag_at(id, Moved, vx + 150.0 + along, vy + 20.0, 420.0) |> ignore
+    tree.frame(300.0, 200.0, now=420.0)
+    let at = s.at(tree)
+    debug_assert(at > 60.0 && at <= 120.5, "rtl=\{rtl}: the hand moved it on toward its end: \{at}")
+    let x0 = rtl_x(chips[0])
+    debug_assert(rtl_near(x0, if rtl { 200.0 + at } else { -at }), "rtl=\{rtl}: the first chip under the hand: \{x0} at \{at}")
+    tree.drag_at(id, Off, vx + 150.0 + along, vy + 20.0, 430.0) |> ignore
+    tree.dispose()
+  }
+}
+
+test "scroll across rtl: its bar's thumb from its right, and what is brought into sight from its right" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, _, chips) = rtl_across_tree(dir)
+    let (t0, t1) = rtl_thumb(tree)
+    debug_assert(t1 > t0, "rtl=\{rtl}: a thumb: \{t0}..\{t1}")
+    if rtl {
+      debug_assert(t1 > 280.0 && t0 > 150.0, "rtl: the thumb at the right at its start: \{t0}..\{t1}")
+    } else {
+      debug_assert(t0 < 20.0 && t1 < 150.0, "ltr: the thumb at the left at its start: \{t0}..\{t1}")
+    }
+    s.put(s.most())
+    tree.frame(300.0, 200.0, now=16.0)
+    let (e0, e1) = rtl_thumb(tree)
+    if rtl {
+      debug_assert(e0 < 20.0 && e1 < 150.0, "rtl: the thumb at the left at its end: \{e0}..\{e1}")
+    } else {
+      debug_assert(e1 > 280.0 && e0 > 150.0, "ltr: the thumb at the right at its end: \{e0}..\{e1}")
+    }
+    // (the sixth chip brought into sight from its start: no further than that takes, at its far side)
+    s.put(0.0)
+    tree.frame(300.0, 200.0, now=32.0)
+    tree.show_in_sight(chips[5].id())
+    tree.frame(300.0, 200.0, now=48.0)
+    debug_assert(rtl_near(s.at(tree), 300.0), "rtl=\{rtl}: scrolled as far as it takes: \{s.at(tree)}")
+    let x5 = rtl_x(chips[5])
+    debug_assert(rtl_near(x5, if rtl { 0.0 } else { 200.0 }), "rtl=\{rtl}: the sixth chip in sight at its far side: \{x5}")
+    tree.dispose()
+  }
+}
+
+test "scroll across rtl: the direction said otherwise keeps how far it is scrolled, from its new start" {
+  let dir = signals::signal(Direction::Rtl)
+  let (tree, s, _, chips) = rtl_across_tree(dir)
+  s.put(100.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(rtl_near(rtl_x(chips[0]), 300.0), "rtl: the first chip past the right: \{rtl_x(chips[0])}")
+  debug_assert(rtl_near(rtl_x(chips[3]), 0.0), "rtl: the fourth chip at the left: \{rtl_x(chips[3])}")
+  dir.set(Direction::Ltr)
+  tree.frame(300.0, 200.0, now=32.0)
+  debug_assert(rtl_near(s.at(tree), 100.0), "ltr: as far scrolled: \{s.at(tree)}")
+  debug_assert(rtl_near(rtl_x(chips[0]), -100.0), "ltr: the first chip past the left: \{rtl_x(chips[0])}")
+  debug_assert(rtl_near(rtl_x(chips[3]), 200.0), "ltr: the fourth chip at the right: \{rtl_x(chips[3])}")
+  let (t0, _) = rtl_thumb(tree)
+  dir.set(Direction::Rtl)
+  tree.frame(300.0, 200.0, now=48.0)
+  debug_assert(rtl_near(rtl_x(chips[0]), 300.0), "rtl again: \{rtl_x(chips[0])}")
+  let (_, r1) = rtl_thumb(tree)
+  debug_assert(rtl_near(300.0 - r1, t0), "the thumb mirrored: \{t0} from the left, \{300.0 - r1} from the right")
+  // (nothing past what it holds shown, either way: no more than its whole width scrolled)
+  s.put(s.most())
+  tree.frame(300.0, 200.0, now=64.0)
+  dir.set(Direction::Ltr)
+  tree.frame(300.0, 200.0, now=80.0)
+  debug_assert(rtl_near(rtl_x(chips[9]), 200.0), "ltr at its end: \{rtl_x(chips[9])}")
+  tree.dispose()
+}
+
+test "scroll across rtl: what it holds narrower than it stands at its start, at the right" {
+  let dir = signals::signal(Direction::Rtl)
+  let s = Scroll::across()
+  let chip : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
+    root.box(fn(v : View) {
+      v.width(Some(300.0)).height(Some(44.0)).rigid() |> ignore
+      v.scrolls(s, fn(body : View) {
+        body.row(true) |> ignore
+        chip.v = Some(body.box(fn(c : View) { c.width(Some(100.0)).height(Some(36.0)).rigid() |> ignore }))
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  debug_assert(s.most() == 0.0, "nothing to scroll: \{s.most()}")
+  match chip.v {
+    Some(c) => {
+      debug_assert(rtl_near(rtl_x(c), 200.0), "rtl: at the right: \{rtl_x(c)}")
+      tree.wheel_at(150.0, 20.0, -80.0, 0.0, 0, 100.0) |> ignore
+      tree.frame(300.0, 200.0, now=116.0)
+      debug_assert(rtl_near(rtl_x(c), 200.0), "rtl: the wheel moves nothing: \{rtl_x(c)}")
+      dir.set(Direction::Ltr)
+      tree.frame(300.0, 200.0, now=132.0)
+      debug_assert(rtl_near(rtl_x(c), 0.0), "ltr: at the left: \{rtl_x(c)}")
+    }
+    None => debug_assert(false, "made")
+  }
+  tree.dispose()
+}
+
+///|
+/// A column 200 by 100 that scrolls down (10 rows of 50: 400 to scroll), its bar along its end, in a box that clips
+/// with a round top-start corner (`corner`: its top left left to right, its top right right to left... said as one
+/// corner of each side: tl = tr = corner), in a tree said to go `dir`; whether the pointer is along its bar.
+fn rtl_down_tree(dir : signals::Signal[Direction], corner : Double) -> (Tree, Scroll, View, signals::Ref[Bool]) {
+  let s = Scroll::new()
+  let near = signals::ref_new(false)
+  let vp : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
+    root.box(fn(clip : View) {
+      clip.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+      clip.clips(Is(true)).corners(Is(Some((corner, corner, 0.0, 0.0)))) |> ignore
+      vp.v = Some(clip.box(fn(v : View) {
+        v.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+        v.scrolls(s, fn(body : View) {
+          for _ in 0..<10 {
+            body.box(fn(c : View) { c.width(Some(200.0)).height(Some(50.0)).rigid() |> ignore }) |> ignore
+          }
+        }, bar=rtl_test_bar())
+        |> ignore
+        v.reacts(fn() { v.bar_near(16.0) }, fn(on : Bool) { near.v = on })
+      }))
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  match vp.v {
+    Some(v) => (tree, s, v, near)
+    None => panic()
+  }
+}
+
+///|
+fn rtl_thumb_box(tree : Tree) -> (Double, Double, Double, Double) {
+  let th = tree.thumbs_now()
+  guard th.length() > 0 else { return (-1.0, -1.0, -1.0, -1.0) }
+  let (x, y, sc) = tree.placed(th[0].at)
+  let n = tree.nodes[th[0].at]
+  (x, y, x + n.flex.width * sc, y + n.flex.height * sc)
+}
+
+test "scroll down rtl: its bar along its end, its left; the pointer along that edge brings it out, held it scrolls" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, _, near) = rtl_down_tree(dir, 0.0)
+    let (x0, y0, x1, _) = rtl_thumb_box(tree)
+    if rtl {
+      debug_assert(x0 < 10.0 && x1 < 20.0, "rtl: the thumb at the left: \{x0} … \{x1}")
+    } else {
+      debug_assert(x1 > 190.0 && x0 > 180.0, "ltr: the thumb at the right: \{x0} … \{x1}")
+    }
+    // (the pointer along its end brings it out; along its other side, nothing)
+    let (end_x, other_x) = if rtl { (4.0, 196.0) } else { (196.0, 4.0) }
+    tree.point_at(end_x, 50.0)
+    tree.frame(300.0, 200.0, now=16.0)
+    debug_assert(near.v, "rtl=\{rtl}: along its end: near")
+    tree.point_at(other_x, 50.0)
+    tree.frame(300.0, 200.0, now=32.0)
+    debug_assert(!near.v, "rtl=\{rtl}: along its other side: not near")
+    // (its thumb held and taken down: it scrolls down, whichever side it is on)
+    let th = tree.thumbs_now()[0]
+    let gx = (x0 + x1) / 2.0
+    let gy = y0 + 10.0
+    tree.drag_at(th, Down, gx, gy, 100.0) |> ignore
+    tree.drag_at(th, Moved, gx, gy + 20.0, 110.0) |> ignore
+    tree.frame(300.0, 200.0, now=110.0)
+    debug_assert(s.at(tree) > 20.0, "rtl=\{rtl}: held and taken down, it scrolls down: \{s.at(tree)}")
+    tree.drag_at(th, Up, gx, gy + 20.0, 120.0) |> ignore
+    tree.dispose()
+  }
+}
+
+test "scroll down rtl: its bar kept clear of the round corner at its end, the direction said otherwise kept as scrolled" {
+  // (a round corner at its top on both sides: its bar's track starts below it on either side)
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, _, _, _) = rtl_down_tree(dir, 30.0)
+    let (_, y_round, _, _) = rtl_thumb_box(tree)
+    tree.dispose()
+    let (tree, _, _, _) = rtl_down_tree(dir, 0.0)
+    let (_, y_square, _, _) = rtl_thumb_box(tree)
+    tree.dispose()
+    debug_assert(y_round > y_square + 5.0, "rtl=\{rtl}: clear of the round corner at its end: \{y_round} vs \{y_square}")
+  }
+  // (a round corner at the top left alone: right to left its bar keeps clear of it, left to right it is on the other
+  // side)
+  let left_round = fn(rtl : Bool) -> Double {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let s = Scroll::new()
+    let tree = Tree::new(fn(root : View) {
+      root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
+      root.box(fn(clip : View) {
+        clip.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+        clip.clips(Is(true)).corners(Is(Some((30.0, 0.0, 0.0, 0.0)))) |> ignore
+        clip.box(fn(v : View) {
+          v.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+          v.scrolls(s, fn(body : View) {
+            for _ in 0..<10 {
+              body.box(fn(c : View) { c.width(Some(200.0)).height(Some(50.0)).rigid() |> ignore }) |> ignore
+            }
+          }, bar=rtl_test_bar())
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    tree.frame(300.0, 200.0, now=0.0)
+    let (_, y, _, _) = rtl_thumb_box(tree)
+    tree.dispose()
+    y
+  }
+  let (ly, ry) = (left_round(false), left_round(true))
+  debug_assert(ry > ly + 5.0, "a top left corner kept clear of right to left alone: \{ly} vs \{ry}")
+  // (the direction said otherwise: the bar moves to the other side, how far it is scrolled kept)
+  let dir = signals::signal(Direction::Rtl)
+  let (tree, s, _, _) = rtl_down_tree(dir, 0.0)
+  s.put(150.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  let (ax, ay, _, _) = rtl_thumb_box(tree)
+  dir.set(Direction::Ltr)
+  tree.frame(300.0, 200.0, now=32.0)
+  let (bx, by, _, _) = rtl_thumb_box(tree)
+  debug_assert(rtl_near(s.at(tree), 150.0), "as far scrolled: \{s.at(tree)}")
+  debug_assert(ax < 20.0 && bx > 180.0 && rtl_near(ay, by), "moved across, not along: \{ax},\{ay} → \{bx},\{by}")
+  tree.dispose()
+}
+
+test "view show: what leaves, read by all it holds, tells each without a fan-out fault; others' still checked" {
+  let open = signals::signal(true)
+  let other = signals::signal(0)
+  let sibling_reads = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { open.get() }, fn(host : View) {
+      for _ in 0..<96 {
+        host.box(fn(child : View) { child.points(By(fn() { !child.leaving() })) |> ignore }) |> ignore
+      }
+    }, leave=200.0)
+    |> ignore
+    // (beside it, reading nothing of it: never told as it leaves)
+    root.box(fn(b : View) {
+      b.points(By(fn() {
+        sibling_reads.v = sibling_reads.v + 1
+        true
+      }))
+      |> ignore
+    })
+    |> ignore
+    // (70 readers of one plain signal: a fan-out fault as ever)
+    root.box(fn(b : View) {
+      for _ in 0..<70 {
+        b.box(fn(c : View) { c.points(By(fn() { other.get() >= 0 })) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let faults : Array[(String, Int)] = []
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(at, n) { faults.push((at, n)) }))
+  let sibling_before = sibling_reads.v
+  open.set(false)
+  tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=100.0)
+  let leaving_faults = faults.length()
+  debug_assert(leaving_faults == 0, "no fan-out fault for one leaving's readers: \{leaving_faults}")
+  debug_assert(sibling_reads.v == sibling_before, "what is beside it not told: \{sibling_reads.v - sibling_before}")
+  other.set(1)
+  tree.frame(300.0, 200.0, now=116.0)
+  debug_assert(faults.length() > leaving_faults, "a plain signal's 70 readers still a fan-out fault")
+  signals::set_on_fanout(None)
+  signals::set_fanout_limit(0)
+  tree.dispose()
+}
+
+test "scroll down rtl: the direction said otherwise under a still pointer brings out the bar along its new end" {
+  // (no bar of its own: only where the pointer is along its end says it, Tree::bar_near_at, worked out again as the
+  // direction is said otherwise, the pointer not moved)
+  let dir = signals::signal(Direction::Ltr)
+  let near = signals::ref_new(false)
+  let s = Scroll::new()
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
+    root.box(fn(v : View) {
+      v.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+      v.scrolls(s, fn(body : View) {
+        for _ in 0..<10 {
+          body.box(fn(c : View) { c.width(Some(200.0)).height(Some(50.0)).rigid() |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+      v.reacts(fn() { v.bar_near(16.0) }, fn(on : Bool) { near.v = on })
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  tree.point_at(4.0, 50.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(!near.v, "ltr: along its left, not its end")
+  dir.set(Direction::Rtl)
+  tree.frame(300.0, 200.0, now=32.0)
+  debug_assert(near.v, "rtl: the same place now along its end")
+  dir.set(Direction::Ltr)
+  tree.frame(300.0, 200.0, now=48.0)
+  debug_assert(!near.v, "ltr again: along its left, not its end")
+  tree.dispose()
+}
+
+test "scroll across rtl: the direction said otherwise as the hand holds it never jumps it" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, v, _) = rtl_across_tree(dir)
+    s.put(200.0)
+    tree.frame(300.0, 200.0, now=16.0)
+    let id = v.id()
+    let (vx, vy, _, _) = v.rect()
+    let x = vx + 150.0
+    tree.drag_at(id, Down, x, vy + 20.0, 100.0) |> ignore
+    tree.drag_at(id, Moved, x - 40.0, vy + 20.0, 110.0) |> ignore
+    tree.frame(300.0, 200.0, now=110.0)
+    let a = s.at(tree)
+    debug_assert(rtl_near((a - 200.0).abs(), 40.0), "rtl=\{rtl}: the hand moved it as far as it went: \{a}")
+    dir.set(if rtl { Direction::Ltr } else { Direction::Rtl })
+    tree.frame(300.0, 200.0, now=120.0)
+    debug_assert(rtl_near(s.at(tree), a), "rtl=\{rtl}: turned, kept: \{s.at(tree)} vs \{a}")
+    // (a step of 10 more held on: 10 more, the way the new direction reads it, never all the way the hand already was)
+    tree.drag_at(id, Moved, x - 50.0, vy + 20.0, 130.0) |> ignore
+    tree.frame(300.0, 200.0, now=130.0)
+    let b = s.at(tree)
+    debug_assert(rtl_near((b - a).abs(), 10.0), "rtl=\{rtl}: one step of 10 after it turned: \{a} -> \{b}")
+    tree.drag_at(id, Off, x - 50.0, vy + 20.0, 140.0) |> ignore
+    tree.dispose()
+  }
+}
+
+test "scroll across rtl: the direction said otherwise as its thumb is held never jumps it" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, _, _) = rtl_across_tree(dir)
+    s.put(200.0)
+    tree.frame(300.0, 200.0, now=16.0)
+    let th = tree.thumbs_now()[0]
+    let (t0, t1) = rtl_thumb(tree)
+    let gx = (t0 + t1) / 2.0
+    let (_, gy, _) = tree.placed(th.at)
+    // (the pointer over it brings it out to be taken)
+    tree.point_at(gx, gy + 2.0)
+    tree.frame(300.0, 200.0, now=32.0)
+    tree.drag_at(th, Down, gx, gy + 2.0, 100.0) |> ignore
+    tree.drag_at(th, Moved, gx + 20.0, gy + 2.0, 110.0) |> ignore
+    tree.frame(300.0, 200.0, now=110.0)
+    let a = s.at(tree)
+    let first = a - 200.0
+    debug_assert(first.abs() > 5.0, "rtl=\{rtl}: the thumb taken 20 moved it: \{a}")
+    // (toward the end its own way: right left to right, left right to left)
+    debug_assert(if rtl { first < 0.0 } else { first > 0.0 }, "rtl=\{rtl}: taken right: \{first}")
+    dir.set(if rtl { Direction::Ltr } else { Direction::Rtl })
+    tree.frame(300.0, 200.0, now=120.0)
+    tree.drag_at(th, Moved, gx + 40.0, gy + 2.0, 130.0) |> ignore
+    tree.frame(300.0, 200.0, now=130.0)
+    let b = s.at(tree)
+    // (20 more: as far again, the way the new direction reads it)
+    debug_assert(rtl_near((b - a).abs(), first.abs()), "rtl=\{rtl}: one step of 20 after it turned: \{a} -> \{b} (\{first})")
+    tree.drag_at(th, Up, gx + 40.0, gy + 2.0, 140.0) |> ignore
+    tree.dispose()
+  }
+}
+
+test "scroll across rtl: flung by the hand toward its end, the left right to left" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s, v, _) = rtl_across_tree(dir)
+    let id = v.id()
+    let (vx, vy, _, _) = v.rect()
+    let x = vx + 150.0
+    let on = if rtl { 1.0 } else { -1.0 }
+    tree.drag_at(id, Down, x, vy + 20.0, 100.0) |> ignore
+    for k in 1..=4 {
+      tree.drag_at(id, Moved, x + on * 15.0 * k.to_double(), vy + 20.0, 100.0 + 8.0 * k.to_double()) |> ignore
+    }
+    tree.drag_at(id, Up, x + on * 60.0, vy + 20.0, 132.0) |> ignore
+    tree.frame(300.0, 200.0, now=132.0)
+    let let_go = s.at(tree)
+    debug_assert(rtl_near(let_go, 60.0), "rtl=\{rtl}: held as far as the hand went: \{let_go}")
+    tree.frame(300.0, 200.0, now=232.0)
+    debug_assert(s.at(tree) > let_go + 20.0, "rtl=\{rtl}: flung on toward its end: \{let_go} -> \{s.at(tree)}")
+    tree.dispose()
+  }
+}

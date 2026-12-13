@@ -1,0 +1,95 @@
+// What is made of `headless` with no `rtl` said steps as its node's direction is when the key comes (view::View::dir):
+// followed at once as it is said otherwise; an `rtl` said stands whatever the direction.
+
+import "signals"
+import "view"
+import "headless_core"
+
+fn hd_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("headless direction_test: " + msg)
+  }
+}
+
+///|
+/// A toolbar of three under a root saying `d`, its `rtl` said where given: the tree and its three items.
+fn hd_toolbar(d : signals::Signal[Option[view::Direction]], rtl : Option[Bool]) -> (view::Tree, Array[view::View]) {
+  let items : Array[view::View] = []
+  let tree = make_tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    toolbar(root, fn() { "Tools" }, fn(_v, tb) {
+      for _ in 0..<3 {
+        items.push(tb.item(_v, fn(b) { b.width(Some(20.0)).height(Some(20.0)).presses(true).focusable(true, keys=view::focus_enter) |> ignore }))
+      }
+    }, axis=GroupAxis::Horizontal, rtl?=rtl)
+    |> ignore
+  })
+  tree.frame(300.0, 100.0, now=0.0) |> ignore
+  (tree, items)
+}
+
+test "headless direction: a toolbar's arrows follow its direction, said otherwise at once" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  let (tree, items) = hd_toolbar(d, Option::None)
+  items[0].ask_focus(visible=true) |> ignore
+  tree.frame(300.0, 100.0, now=8.0) |> ignore
+  // (right to left: ← on, → back)
+  hd_check(tree.key_at(headless_core::key_left, 0, 16.0) && items[1].focused(), "right to left: ← to the next")
+  hd_check(tree.key_at(headless_core::key_right, 0, 32.0) && items[0].focused(), "right to left: → back")
+  d.set(Some(view::Direction::Ltr))
+  tree.frame(300.0, 100.0, now=40.0) |> ignore
+  hd_check(tree.key_at(headless_core::key_right, 0, 48.0) && items[1].focused(), "left to right now: → to the next")
+  tree.dispose()
+  // (said: as said, whatever the direction)
+  let (tree, items) = hd_toolbar(signals::signal(Some(view::Direction::Rtl)), Some(false))
+  items[0].ask_focus(visible=true) |> ignore
+  tree.frame(300.0, 100.0, now=8.0) |> ignore
+  hd_check(tree.key_at(headless_core::key_right, 0, 16.0) && items[1].focused(), "said left to right: → to the next")
+  tree.dispose()
+}
+
+test "headless direction: a slider's arrows and its pointer follow its direction" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  let vol = signals::signal(50.0)
+  let sl : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let tree = make_tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    sl.v = Some(slider(root, fn() { "Volume" }, fn() { vol.get() }, min=0.0, max=100.0, step=5.0, fn(v) { vol.set(v) }, fn(_, _) { () }))
+  })
+  tree.frame(200.0, 100.0, now=0.0) |> ignore
+  let v = match sl.v {
+    Some(x) => x
+    None => panic("missing slider")
+  }
+  v.ask_focus(visible=true) |> ignore
+  hd_check(tree.key_at(headless_core::key_right, 0, 16.0) && vol.get() == 45.0, "right to left: → lowers it: \{vol.get()}")
+  d.set(Some(view::Direction::Ltr))
+  tree.frame(200.0, 100.0, now=24.0) |> ignore
+  hd_check(tree.key_at(headless_core::key_right, 0, 32.0) && vol.get() == 50.0, "left to right: → raises it: \{vol.get()}")
+  tree.dispose()
+}
+
+test "headless direction: a roving focus made with none said reads each key's member" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Option::None)
+  let rf = RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=false)
+  let vs : Array[view::View] = []
+  let tree = make_tree(fn(root : view::View) {
+    root.dir(fn() { d.get() }) |> ignore
+    root.box(fn(bar : view::View) {
+      for _ in 0..<2 {
+        let k = bar.box(fn(v : view::View) { v.presses(true).focusable(true, keys=view::focus_enter) |> ignore })
+        rf.add(k)
+        vs.push(k)
+      }
+      bar.on_key(fn(k) { k.mods == 0 && rf.step(k.code) is Some(_) }) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 100.0, now=0.0) |> ignore
+  vs[0].ask_focus(visible=true) |> ignore
+  hd_check(tree.key_at(headless_core::key_right, 0, 16.0) && vs[1].focused(), "none said: the root's, left to right")
+  d.set(Some(view::Direction::Rtl))
+  tree.frame(300.0, 100.0, now=24.0) |> ignore
+  hd_check(tree.key_at(headless_core::key_right, 0, 32.0) && vs[0].focused(), "right to left: → back")
+  tree.dispose()
+}

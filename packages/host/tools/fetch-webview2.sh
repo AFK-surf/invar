@@ -10,7 +10,11 @@ if [ -f "$D/$V/build/native/include/WebView2.h" ]; then
   exit 0
 fi
 mkdir -p "$D"
-curl -sSfL --retry 3 -o "$D/$V.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$V"
+# (a reset or a 5xx retried too, each try held to a minute: --retry-all-errors where this curl has it, 7.71 and later)
+RETRY_ALL=
+if curl --help all 2>/dev/null | grep -q -- '--retry-all-errors'; then RETRY_ALL=--retry-all-errors; fi
+curl -sSfL --retry 3 $RETRY_ALL --retry-delay 2 --connect-timeout 15 --max-time 60 \
+  -o "$D/$V.nupkg" "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$V"
 rm -rf "$D/$V" && mkdir -p "$D/$V"
 # windows-2022 runner images from 20261207 ship no unzip: fall back to Python's zipfile
 if command -v unzip >/dev/null 2>&1; then

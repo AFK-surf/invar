@@ -19,15 +19,26 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg);
 void mb_render_use(int wid);
 void mb_render_forget(int wid);
 // what drawing holds beyond its frames given back (a window minimized, hidden, or display/session suspended), made again as it draws
-void mb_render_trim(void);
-void mb_render_trim_window(void *hiding_hwnd);
-void mb_render_trim_all(void);
+// (each: the windows whose frames it made void, their swap chains set to 16x16 (ResizeBuffers' result aside), one bit a
+// window, `1u << wid`)
+#define MB_RENDER_TRIMMED_ALL (0xFFFFFFFFu >> (32 - MB_WINS))
+uint32_t mb_render_trim(void);
+uint32_t mb_render_trim_window(void *hiding_hwnd);
+uint32_t mb_render_trim_all(void);
 // 1 while rendering on emergency WARP software fallback or in active TDR backoff (forces solid-glass keep-alive)
 int mb_render_is_software_fallback(void);
 // invalidates cached display refresh period and prompts hardware GPU recovery probe if currently on WARP fallback
 void mb_render_display_changed(void);
 // transparent ground for a borderless/composed child window (no redirection bitmap); 0 opaque (default)
 void mb_render_set_clear(int wid, int on);
+// window `wid` kept warm while hidden or minimized (1; 0 default, a window opened afresh): mb_render_trim and
+// mb_render_trim_window pass it by (its canvas, vertex buffer and swap chain kept, never in their result), while
+// mb_render_trim_all (display off, locked, suspended) still takes them
+void mb_render_set_keep_warm(int wid, int on);
+// The whole composed visual tree, in physical pixels. Zero removes its clip.
+void mb_render_set_corner_radius(int wid, float radius_px);
+// Notify the host after recovery or a switch between composed and opaque chains.
+void mb_render_set_panel_changed(int wid, void (*fn)(int wid));
 // whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
 int mb_render_pictures_missing(void);
 void mb_render_finish(void);
@@ -35,6 +46,9 @@ void mb_render_finish(void);
 int mb_render_snap_win(int wid, const wchar_t *path);
 // Internal BGRA8 texture upload & single-consumer layer-destroy hook for host display backdrop capture (win_render.cpp).
 int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t ph, const uint8_t *bgra, int32_t row_bytes);
+// A borrowed RGBA16F view on the renderer device. Consumed on the render thread.
+int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view);
+void mb_render_set_capture_device_hook(void (*fn)(int restored));
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
 // optional startup knobs (call before mb_render_init, or set MBUI_ATLAS_SIZE / MBUI_NO_VIDEO)
 void mb_render_set_atlas_size(int size);
@@ -88,6 +102,12 @@ void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(int wid);
 int mb_render_adaptive_step(int wid);
 int mb_render_last_presented(int wid);
+// The next frame of the window in place presented even if it is the one shown (not let go as unchanged): for an
+// embedded child's receipt (win_app.c mb_embed_request_presented), taken by that frame's present
+void mb_render_present_unskipped_next(void);
+// Whether window `wid`'s swap chain would be shown, asked of it without presenting (DXGI_PRESENT_TEST): 1 shown, 0
+// occluded, -1 no chain to ask or another answer
+int mb_render_present_test(int wid);
 int mb_frame_beats(void);
 // renders the last presented frame again and reads the rectangle x, y, w × h of its pixels (from its top left) into
 // `out`: RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels); 1 when read

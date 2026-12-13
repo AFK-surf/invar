@@ -1102,12 +1102,14 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_spans = ride_spans.copy()
       let saved_shape_tile_spans = c.shape_tile_spans.copy()
       let saved_list_heads = list_heads.copy()
+      let saved_node_looks = node_looks.copy()
       let saved_offsets_flat = offsets_flat.copy()
       let saved_tops = dr.tops.copy()
       let saved_raised_tops = dr.raised_tops.copy()
       ride_spans.clear()
       c.shape_tile_spans.clear()
       list_heads.clear()
+      node_looks.clear()
       offsets_flat.clear()
       dr.tops.clear()
       dr.raised_tops.clear()
@@ -1126,6 +1128,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       c.shape_tile_spans.extend(saved_shape_tile_spans)
       list_heads.clear()
       for h in saved_list_heads { list_heads.push(h) }
+      node_looks.clear()
+      for h in saved_node_looks { node_looks.push(h) }
       offsets_flat.clear()
       for ob in saved_offsets_flat { offsets_flat.push(ob) }
       dr.tops.clear()
@@ -1167,7 +1171,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // what is drawn by the clock, as its cycle is now (cycle_look.pion), what it is drawn over kept for a frame of it alone
   // (frame_watch.pion)
   looks_keep(c)
-  looks_apply(c)
+  looks_apply(c) |> ignore
   // the shots being taken, each into instances of its own (shot.pion)
   c.paint_shots()
   if !looks_ref_pass.v {
@@ -3253,7 +3257,7 @@ fn float_caret(c : Ctx, st : EditorState, kind : Int, x : Double, y : Double, t 
     st.blink0 = f.let_go + float_caret_back_ms
     return
   }
-  f.follow(tl, x, y)
+  f.follow(tl, x, y, x0=st.float_x0(tl))
   place_caret(st, st.ox + f.x, st.oy + f.y, t)
 }
 
@@ -3276,9 +3280,7 @@ fn place_caret(st : EditorState, x : Double, y : Double, t : Double) -> Unit {
   st.sel_handles = false
   match st.tl {
     Some(tl) => {
-      if utf16::len(st.marked) > 0 {
-        st.text_input(2, "", 0, 0, t)
-      }
+      st.commit_composing_by_hand(t)
       st.caret_to_point(tl, x, y)
       st.anchor = st.caret
     }

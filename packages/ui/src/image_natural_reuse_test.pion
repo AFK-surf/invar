@@ -1,0 +1,426 @@
+// A raster picture decoded whole (its original's size each way) stands in for every bigger size asked of it: no
+// decode of the same pixels again (image_entry_serves). Smaller than its original, a size of its own; drawn anew at each
+// size (SVG, PDF), never.
+
+import "signals"
+import "view"
+
+fn nr_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("image_natural_reuse_test: " + msg)
+  }
+}
+
+/// The sizes `src` was asked of the host at, in order.
+fn nr_loads(t : Tester, src : String) -> Array[Int] {
+  let out : Array[Int] = []
+  for l in t.image_loads() {
+    if l.0 == src {
+      out.push(l.1)
+    }
+  }
+  out
+}
+
+/// How many decodes of handed-over bytes were asked of the host.
+fn nr_byte_loads(t : Tester) -> Int {
+  let mut n = 0
+  for l in t.image_loads() {
+    if l.0.starts_with("bytes:") {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn nr_same(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn nr_show_str(a : Array[Int]) -> String {
+  let mut s = "["
+  for i in 0..<a.length() {
+    if i > 0 {
+      s = s + ", "
+    }
+    s = s + a[i].to_string()
+  }
+  s + "]"
+}
+
+/// A Tester drawing nothing, `images` its host's pictures by source.
+fn nr_tester(images : Array[(String, Int, Int)]) -> Tester {
+  Tester::new(fn(_c) { () }, images=images, w=400.0, h=400.0, scale=1.0)
+}
+
+/// `src` asked for at `px` on its long side, as a draw asks it (image_entry_for), and every decode asked done.
+fn nr_show(t : Tester, src : String, px : Double) -> Unit {
+  let ctx = t.ctx()
+  image_entry_for(src, px, ctx.frame_no, ctx.clock) |> ignore
+  t.finish_all()
+  t.frame(ms=16.0)
+}
+
+/// What every read-only lookup says of `src` at `px` agrees: the decode drawn is ready and decoded at `px_of`, nothing
+/// awaited, its state done, its pixels read back without another decode.
+fn nr_all_agree(t : Tester, src : String, px : Double, px_of : Int, what : String) -> Unit {
+  let ctx = t.ctx()
+  match ctx.image_for_cached(src, px) {
+    Some(e) => nr_assert(e.state == 1 && e.px == px_of, "\{what}: image_for_cached picks px \{e.px} state \{e.state}, wanted \{px_of}")
+    Option::None => nr_assert(false, "\{what}: image_for_cached found nothing")
+  }
+  nr_assert(ctx.image_ready_cached(src, px), "\{what}: image_ready_cached")
+  nr_assert(!image_awaited(src, px), "\{what}: image_awaited still says it is coming")
+  nr_assert(decode_state_now(src, image_want_px(src, px)) == DecodeState::DecodeDone, "\{what}: decode state not done")
+  match image_entry_for_opts(src, px, ctx.frame_no, ctx.clock, track=false) {
+    Some(e) => nr_assert(e.px == px_of, "\{what}: image_entry_for picks px \{e.px}, wanted \{px_of}")
+    Option::None => nr_assert(false, "\{what}: image_entry_for found nothing")
+  }
+  match ctx.image_pixels(src, px.to_int()) {
+    ImagePixels::PixelsRead(_, _, _) => ()
+    _ => nr_assert(false, "\{what}: image_pixels not read")
+  }
+}
+
+test "image natural reuse: a 160x90 raster asked at 1024, 2048, 4096 and 256 is decoded once, at 64 again" {
+  let src = "thumb/small.png"
+  let t = nr_tester([(src, 160, 90)])
+  nr_show(t, src, 1024.0)
+  nr_assert(nr_same(nr_loads(t, src), [1024]), "first decode at 1024, got \{nr_show_str(nr_loads(t, src))}")
+  match image_cache.get(src) {
+    Some(list) =>
+    nr_assert(list.length() == 1 && list[0].w == 160.0 && list[0].h == 90.0 && list[0].ow == 160.0 && list[0].oh == 90.0, "decoded whole at 1024")
+    Option::None => nr_assert(false, "no decode kept")
+  }
+  nr_all_agree(t, src, 1024.0, 1024, "1024")
+  nr_show(t, src, 2048.0)
+  nr_all_agree(t, src, 2048.0, 1024, "2048")
+  nr_show(t, src, 4096.0)
+  nr_all_agree(t, src, 4096.0, 1024, "4096")
+  nr_assert(nr_same(nr_loads(t, src), [1024]), "1024 -> 2048 -> 4096 decodes once, got \{nr_show_str(nr_loads(t, src))}")
+  // (smaller than asked before, still no smaller than the original: the same whole decode)
+  nr_show(t, src, 256.0)
+  nr_all_agree(t, src, 256.0, 1024, "256")
+  nr_assert(nr_same(nr_loads(t, src), [1024]), "256 (>= 160) decodes nothing more, got \{nr_show_str(nr_loads(t, src))}")
+  match image_cache.get(src) {
+    Some(list) => nr_assert(list.length() == 1, "one texture kept, got \{list.length()}")
+    Option::None => nr_assert(false, "decode let go of")
+  }
+  // (smaller than its original: shrunk on the GPU it would be jagged, so a decode of that size)
+  nr_show(t, src, 64.0)
+  nr_assert(nr_same(nr_loads(t, src), [1024, 64]), "64 (< 160) decodes at 64, got \{nr_show_str(nr_loads(t, src))}")
+  nr_all_agree(t, src, 64.0, 64, "64")
+  t.dispose()
+}
+
+test "image natural reuse: a 2000x1000 raster asked at 512, 1024, 2048, 4096 decodes three times" {
+  let src = "photo/big.jpg"
+  let t = nr_tester([(src, 2000, 1000)])
+  nr_show(t, src, 512.0)
+  nr_show(t, src, 1024.0)
+  nr_show(t, src, 2048.0)
+  nr_all_agree(t, src, 2048.0, 2048, "2048")
+  nr_show(t, src, 4096.0)
+  nr_assert(nr_same(nr_loads(t, src), [512, 1024, 2048]), "4096 served by the whole 2048 decode, got \{nr_show_str(nr_loads(t, src))}")
+  nr_all_agree(t, src, 4096.0, 2048, "4096")
+  // (1024 and 512 each their own decode still: smaller than the original)
+  nr_all_agree(t, src, 1024.0, 1024, "1024")
+  nr_all_agree(t, src, 512.0, 512, "512")
+  t.dispose()
+}
+
+test "image natural reuse: SVG and PDF sources named so are drawn again at a bigger size" {
+  let names = ["art/icon.svg", "art/ICON.SVGZ?v=2#frag", "data:image/svg+xml;utf8,<svg/>", "Data:Image/SVG+XML;base64,PHN2Zy8+"]
+  for src in names {
+    let t = nr_tester([(src, 160, 90)])
+    nr_show(t, src, 1024.0)
+    nr_show(t, src, 2048.0)
+    nr_assert(nr_same(nr_loads(t, src), [1024, 2048]), "\{src}: drawn again at 2048, got \{nr_show_str(nr_loads(t, src))}")
+    nr_all_agree(t, src, 2048.0, 2048, src)
+    t.dispose()
+  }
+  nr_assert(image_is_scalable("pdf:3/0"), "a PDF's page is drawn at each size")
+  nr_assert(image_is_scalable("content://media/external/images/1"), "an Android thumbnail is made at each size")
+  nr_assert(image_is_scalable("https://x.test/a.svg?w=1"), "an SVG URL with a query")
+  nr_assert(image_is_scalable("/p/a.SvG#top"), "an SVG path with a fragment, any case")
+  nr_assert(!image_is_scalable("https://x.test/a.png?f=.svg"), "an .svg only in the query is not the name")
+  nr_assert(!image_is_scalable("art/a.svg.png"), "a PNG named after an SVG")
+  nr_assert(!image_is_scalable("mem:raster.svg"), "a key handed raster bytes, named .svg")
+  nr_assert(!image_is_scalable("data:image/png;base64,AAAA.svg"), "a PNG data URL")
+  nr_assert(!image_is_scalable("svg"), "too short to end .svg")
+}
+
+test "image natural reuse: vector pictures in memory are drawn again at a bigger size" {
+  let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"9\"/>".to_bytes()
+  // (its own renderer: a picture 16 by 9 whatever size it is asked, so its decode looks whole)
+  let t = nr_tester([])
+  let asked : Array[Int] = []
+  add_vector_image("mem:vec-own", svg, fn(_d, px) {
+    asked.push(px)
+    Some((16, 9, FixedArray::make(16 * 9 * 4, 0xFF.to_byte())))
+  })
+  nr_show(t, "mem:vec-own", 1024.0)
+  let first = nr_byte_loads(t)
+  nr_show(t, "mem:vec-own", 2048.0)
+  nr_assert(nr_byte_loads(t) == first + 1, "add_vector_image: drawn again at 2048, \{nr_byte_loads(t) - first} more decodes")
+  nr_assert(asked.length() == 2 && asked[1] == 2048, "add_vector_image: renderer asked at 2048")
+  nr_all_agree(t, "mem:vec-own", 2048.0, 2048, "add_vector_image")
+  t.dispose()
+  // (the app's renderer, bytes handed over as an SVG: image_svg_keys)
+  let t2 = nr_tester([])
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(_px : Int) { Some((16, 9, FixedArray::make(16 * 9 * 4, 0xFF.to_byte()))) })
+  })
+  add_image("mem:vec-app", svg)
+  nr_show(t2, "mem:vec-app", 1024.0)
+  let first2 = nr_byte_loads(t2)
+  match image_cache.get("mem:vec-app") {
+    Some(list) => nr_assert(list.length() == 1 && list[0].w == list[0].ow && list[0].state == 1, "memory SVG decoded whole at 1024")
+    Option::None => nr_assert(false, "memory SVG not decoded")
+  }
+  nr_show(t2, "mem:vec-app", 2048.0)
+  nr_assert(nr_byte_loads(t2) == first2 + 1, "memory SVG: drawn again at 2048, \{nr_byte_loads(t2) - first2} more decodes")
+  nr_all_agree(t2, "mem:vec-app", 2048.0, 2048, "memory SVG")
+  // (drawn again as its renderer can draw more now: each decode kept only to stand in, px 0)
+  redraw_vector_pictures()
+  match image_cache.get("mem:vec-app") {
+    Some(list) => {
+      for e in list {
+        nr_assert(e.px == 0 && !image_entry_serves("mem:vec-app", e, 2048) && !image_entry_serves("mem:vec-app", e, 8192), "redrawn stand-in serves a size")
+      }
+    }
+    Option::None => nr_assert(false, "stand-ins let go of")
+  }
+  let before_redraw = nr_byte_loads(t2)
+  nr_show(t2, "mem:vec-app", 2048.0)
+  nr_assert(nr_byte_loads(t2) == before_redraw + 1, "redrawn at 2048, \{nr_byte_loads(t2) - before_redraw} more decodes")
+  nr_all_agree(t2, "mem:vec-app", 2048.0, 2048, "memory SVG redrawn")
+  clear_vector_pictures()
+  t2.dispose()
+}
+
+test "image natural reuse: a decode only standing in for what a picture showed before, px 0, serves no size" {
+  let t = nr_tester([])
+  add_image("mem:renewed", "first bytes".to_bytes())
+  nr_show(t, "mem:renewed", 1024.0)
+  let first = nr_byte_loads(t)
+  match image_cache.get("mem:renewed") {
+    Some(list) => nr_assert(list.length() == 1 && list[0].w >= list[0].ow && list[0].ow > 0.0, "decoded whole at 1024")
+    Option::None => nr_assert(false, "not decoded")
+  }
+  // (other bytes: the ready decode kept only to stand in, px 0, until one of the new bytes is ready)
+  add_image("mem:renewed", "other bytes".to_bytes())
+  match image_cache.get("mem:renewed") {
+    Some(list) => {
+      nr_assert(list.length() == 1 && list[0].px == 0, "stand-in at px 0")
+      nr_assert(!image_entry_serves("mem:renewed", list[0], 1024), "stand-in serves 1024")
+      nr_assert(!image_entry_serves("mem:renewed", list[0], 4096), "stand-in serves 4096")
+    }
+    Option::None => nr_assert(false, "stand-in let go of")
+  }
+  nr_assert(image_awaited("mem:renewed", 1024.0) || decode_state_now("mem:renewed", 1024) != DecodeState::DecodeDone, "stand-in said done")
+  nr_show(t, "mem:renewed", 1024.0)
+  nr_assert(nr_byte_loads(t) == first + 1, "new bytes decoded, \{nr_byte_loads(t) - first} more decodes")
+  match image_cache.get("mem:renewed") {
+    Some(list) => nr_assert(list.length() == 1 && list[0].px == 1024, "the new decode alone kept")
+    Option::None => nr_assert(false, "new decode let go of")
+  }
+  t.dispose()
+}
+
+test "image natural reuse: drawn at 4096 after a whole decode at 1024, a 160x90 raster asks nothing more" {
+  let src = "thumb/drawn.png"
+  let shown = signals::ref_new(false)
+  let t = Tester::new(
+    fn(c) {
+      if shown.v {
+        c.image(src, w=Px(4096.0), h=Px(4096.0), fit=FitContain) |> ignore
+      }
+    },
+    images=[(src, 160, 90)],
+    w=4200.0,
+    h=4200.0,
+    scale=1.0,
+  )
+  nr_show(t, src, 1024.0)
+  shown.v = true
+  t.draw()
+  t.finish_all()
+  t.frame(ms=16.0)
+  nr_assert(nr_same(nr_loads(t, src), [1024]), "drawn at 4096: no decode more, got \{nr_show_str(nr_loads(t, src))}")
+  nr_assert(t.drawn_images().length() == 1, "drawn once, got \{t.drawn_images().length()}")
+  t.dispose()
+}
+
+test "image natural reuse: a bigger decode still coming is not waited for once a whole one is ready" {
+  let src = "thumb/raced.png"
+  // (each decode done only as the test says: Tester::finish)
+  let t = Tester::new(fn(_c) { () }, images=[(src, 160, 90)], w=400.0, h=400.0, scale=1.0, finish=false)
+  let ctx = t.ctx()
+  // (asked at 1024, then at 2048 before the first is done: two decodes coming)
+  image_entry_for(src, 1024.0, ctx.frame_no, ctx.clock) |> ignore
+  image_entry_for(src, 2048.0, ctx.frame_no, ctx.clock) |> ignore
+  nr_assert(nr_same(nr_loads(t, src), [1024, 2048]), "two decodes asked, got \{nr_show_str(nr_loads(t, src))}")
+  let first = match image_cache.get(src) {
+    Some(list) => list[0].id
+    Option::None => 0
+  }
+  nr_assert(image_awaited(src, 2048.0), "2048 awaited while nothing is ready")
+  t.finish(1, first)
+  t.frame(ms=16.0)
+  // (the whole one ready: the one still coming adds nothing a shot need wait for)
+  nr_assert(!image_awaited(src, 2048.0), "2048 still awaited with a whole decode ready")
+  nr_assert(!image_awaited(src, 4096.0), "4096 awaited with a whole decode ready")
+  nr_assert(decode_state_now(src, 2048) == DecodeState::DecodeDone, "2048 not said done")
+  match t.ctx().image_for_cached(src, 2048.0) {
+    Some(e) => nr_assert(e.id == first, "image_for_cached picks another than the whole decode")
+    Option::None => nr_assert(false, "image_for_cached found nothing")
+  }
+  image_entry_for(src, 4096.0, t.ctx().frame_no, t.ctx().clock) |> ignore
+  nr_assert(nr_same(nr_loads(t, src), [1024, 2048]), "4096 asks nothing more, got \{nr_show_str(nr_loads(t, src))}")
+  t.finish_all()
+  t.frame(ms=16.0)
+  t.dispose()
+}
+
+/// Whether `p` is pixels read, `w` by `h`.
+fn nr_read(p : ImagePixels, w : Int, h : Int) -> Bool {
+  match p {
+    ImagePixels::PixelsRead(pw, ph, _) => pw == w && ph == h
+    _ => false
+  }
+}
+
+fn nr_pixels_str(p : ImagePixels) -> String {
+  match p {
+    ImagePixels::PixelsRead(w, h, _) => "read \{w}x\{h}"
+    ImagePixels::PixelsFailed => "failed"
+    ImagePixels::PixelsComing => "coming"
+  }
+}
+
+/// A Tester whose host does each decode only as the test says, its window's root kept to follow pixels from.
+fn nr_tree_tester(src : String, root : signals::Ref[Option[view::View]]) -> Tester {
+  Tester::tree(
+    fn(r : view::View) -> Unit { root.v = Some(r) },
+    images=[(src, 160, 90)],
+    w=400.0,
+    h=400.0,
+    scale=1.0,
+    finish=false,
+  )
+}
+
+/// The ids of `src`'s decodes, smallest first.
+fn nr_ids(src : String) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  match image_cache.get(src) {
+    Some(list) => {
+      for e in list {
+        out.push((e.px, e.id))
+      }
+    }
+    Option::None => ()
+  }
+  out
+}
+
+fn nr_id_at(src : String, px : Int) -> Int {
+  for p in nr_ids(src) {
+    if p.0 == px {
+      return p.1
+    }
+  }
+  0
+}
+
+test "image natural reuse: pixels failed for want of a bigger decode are read once a whole decode is ready" {
+  let src = "thumb/pix-failed.png"
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = nr_tree_tester(src, root)
+  let ctx = t.ctx()
+  // (1024 and 2048 both coming; 2048 fails first)
+  image_entry_for(src, 1024.0, ctx.frame_no, ctx.clock) |> ignore
+  image_entry_for(src, 2048.0, ctx.frame_no, ctx.clock) |> ignore
+  t.finish(1, nr_id_at(src, 2048), ok=false)
+  t.frame(ms=16.0)
+  let loads = nr_loads(t, src).length()
+  let c = t.ctx()
+  for px in [2048, 1024, 256, 64] {
+    let p = c.image_pixels(src, px)
+    nr_assert(p == ImagePixels::PixelsFailed, "\{px}: failed while 2048 failed and 1024 comes, got \{nr_pixels_str(p)}")
+  }
+  let r = match root.v {
+    Some(v) => v
+    Option::None => panic("no root")
+  }
+  let follow = [(2048, tree_image_pixels(r, src, 2048)), (1024, tree_image_pixels(r, src, 1024)), (256, tree_image_pixels(r, src, 256))]
+  for f in follow {
+    nr_assert(f.1() == Some(ImagePixels::PixelsFailed), "tree_image_pixels \{f.0}: failed before 1024 is ready")
+  }
+  t.finish(1, nr_id_at(src, 1024))
+  t.frame(ms=16.0)
+  let c2 = t.ctx()
+  for px in [2048, 1024, 256] {
+    let p = c2.image_pixels(src, px)
+    nr_assert(nr_read(p, 160, 90), "\{px}: read from the whole 1024 decode, got \{nr_pixels_str(p)}")
+  }
+  for f in follow {
+    match f.1() {
+      Some(p) => nr_assert(nr_read(p, 160, 90), "tree_image_pixels \{f.0}: read once 1024 is ready, got \{nr_pixels_str(p)}")
+      Option::None => nr_assert(false, "tree_image_pixels \{f.0}: nothing")
+    }
+  }
+  // (64, smaller than the original: not what the whole decode serves; its failure kept, not let go of)
+  nr_assert(pixels_read.contains("64 \{src}"), "64 failure let go of as 1024 came")
+  nr_assert(c2.image_pixels(src, 64) == ImagePixels::PixelsFailed, "64 failure let go of by a decode that does not serve 64")
+  nr_assert(nr_loads(t, src).length() == loads, "pixels read with no decode more")
+  t.dispose()
+}
+
+test "image natural reuse: a whole decode ready before a bigger one fails reads its pixels at every size it serves" {
+  let src = "thumb/pix-order.png"
+  let root : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = nr_tree_tester(src, root)
+  let ctx = t.ctx()
+  image_entry_for(src, 1024.0, ctx.frame_no, ctx.clock) |> ignore
+  image_entry_for(src, 2048.0, ctx.frame_no, ctx.clock) |> ignore
+  t.finish(1, nr_id_at(src, 1024))
+  t.frame(ms=16.0)
+  t.finish(1, nr_id_at(src, 2048), ok=false)
+  t.frame(ms=16.0)
+  let loads = nr_loads(t, src).length()
+  let c = t.ctx()
+  for px in [4096, 2048, 1024, 256] {
+    let p = c.image_pixels(src, px)
+    nr_assert(nr_read(p, 160, 90), "\{px}: read from the whole 1024 decode, got \{nr_pixels_str(p)}")
+  }
+  nr_assert(nr_loads(t, src).length() == loads, "no decode more")
+  t.dispose()
+}
+
+test "image natural reuse: pixels the host could not read back are not let go of as a decode is ready again" {
+  let src = "thumb/pix-readback.png"
+  let t = nr_tester([(src, 160, 90)])
+  nr_show(t, src, 1024.0)
+  let id = nr_id_at(src, 1024)
+  // (the host's texture there but not read back: a host that cannot read its images)
+  t.fake.images.set(id, FakeImage::{ state: 0, w: 160.0, h: 90.0, ow: 160.0, oh: 90.0 })
+  nr_assert(t.ctx().image_pixels(src, 1024) == ImagePixels::PixelsFailed, "read back failed")
+  t.fake.images.set(id, FakeImage::{ state: 1, w: 160.0, h: 90.0, ow: 160.0, oh: 90.0 })
+  // (the host says again that the decode is ready)
+  match image_cache.get(src) {
+    Some(list) => image_done(src, list[0], t.ctx().clock)
+    Option::None => nr_assert(false, "decode let go of")
+  }
+  nr_assert(t.ctx().image_pixels(src, 1024) == ImagePixels::PixelsFailed, "a read back the host failed let go of")
+  t.dispose()
+}

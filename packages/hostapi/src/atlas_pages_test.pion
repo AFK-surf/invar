@@ -552,3 +552,112 @@ test "paged atlas: a page's square in use made smaller for tests keeps the host'
   }
   page_host_done()
 }
+
+///|
+/// Place one glyph per plot. Check the first page matches the expected stable-partition order
+/// (top-left `init_n × init_n` in row-major order, then the rest in row-major order) and the
+/// second page begins in row-major order.
+fn check_page_order(b : PagedAtlas, n : Int, init_n : Int) -> Unit {
+  let expected : Array[(Int, Int)] = []
+  if init_n > 0 && init_n < n {
+    for row in 0..<init_n {
+      for col in 0..<init_n {
+        expected.push((col, row))
+      }
+    }
+    for row in 0..<n {
+      for col in 0..<n {
+        if col >= init_n || row >= init_n {
+          expected.push((col, row))
+        }
+      }
+    }
+  } else {
+    for row in 0..<n {
+      for col in 0..<n {
+        expected.push((col, row))
+      }
+    }
+  }
+  ha_assert(expected.length() == n * n, "expected plot count")
+  let seen = Array::make(n * n, false)
+  b.next_frame()
+  for k in 0..<(n * n + n) {
+    guard b.place(k, 512, 512, fn(_) { panic("evicted a visible plot") }) is Some((_, x, y)) else {
+      panic("missing plot")
+    }
+    let i = k % (n * n)
+    let top = if k < n * n { 0 } else { b.side() }
+    let row = (y - top) / 512
+    let col = x / 512
+    ha_assert(x == col * 512 && y == top + row * 512 && col >= 0 && col < n && row >= 0 && row < n, "plot bounds")
+    if top == 0 {
+      ha_assert(!seen[row * n + col], "duplicate plot")
+      seen[row * n + col] = true
+      let (ec, er) = expected[i]
+      ha_assert(col == ec && row == er, "page 0 plot \{i}: got (\{col},\{row}) want (\{ec},\{er})")
+    } else {
+      ha_assert(col == i % n && row == i / n, "page 1 row order")
+    }
+  }
+  ha_assert(b.pages() == 2, "one full page and the next row")
+}
+
+test "paged atlas: initial plot order follows atlas_initial_size across all platforms" {
+  let init_ref = [0]
+  for os in 0..<6 {
+    let _host = PageHost::install(2)
+    let ext = host_ext()
+    ext.atlas_initial_size = fn(_c) { init_ref[0] }
+    let h = Host::noop()
+    h.platform = fn() { os }
+    h.atlas_size = fn(_) { 4096 }
+    set_host(h)
+    // 0 (fallback to atlas_size) and full side both keep row-major order on every platform.
+    init_ref[0] = 0
+    ha_assert(atlas_initial_size(false) == 4096, "0 falls back to atlas_size")
+    let b = PagedAtlas::new(false, 4096, fn() { () })
+    check_page_order(b, 8, 0)
+    init_ref[0] = 4096
+    b.clear()
+    check_page_order(b, 8, 0)
+    // Changing atlas_initial_size with side unchanged rebuilds page 0 plot order on clear().
+    init_ref[0] = 2048
+    b.clear()
+    check_page_order(b, 8, 4)
+    init_ref[0] = 1024
+    b.clear()
+    check_page_order(b, 8, 2)
+    // set_atlas_page_use smaller than side disables initial-size reordering; clearing it restores it.
+    set_atlas_page_use(2048)
+    b.clear()
+    check_page_order(b, 4, 0)
+    set_atlas_page_use(0)
+    b.clear()
+    check_page_order(b, 8, 2)
+    page_host_done()
+  }
+}
+
+test "paged atlas: mono and colour atlases read atlas_initial_size independently" {
+  let _host = PageHost::install(2)
+  let ext = host_ext()
+  ext.atlas_initial_size = fn(colour) { if colour { 512 } else { 2048 } }
+  let h = Host::noop()
+  h.platform = fn() { 2 }
+  h.atlas_size = fn(colour) { if colour { 1024 } else { 4096 } }
+  set_host(h)
+  ha_assert(atlas_initial_size(false) == 2048 && atlas_initial_size(true) == 512, "independent initial sizes")
+  let mono = PagedAtlas::new(false, 4096, fn() { () })
+  let colour = PagedAtlas::new(true, 1024, fn() { () })
+  check_page_order(mono, 8, 4)
+  check_page_order(colour, 2, 1)
+  // Colour atlas with a non-trivial sub-square (2048 -> 1024) while mono stays full (4096 -> 4096).
+  h.atlas_size = fn(c) { if c { 2048 } else { 4096 } }
+  ext.atlas_initial_size = fn(c) { if c { 1024 } else { 4096 } }
+  mono.clear()
+  colour.clear()
+  check_page_order(mono, 8, 0)
+  check_page_order(colour, 4, 2)
+  page_host_done()
+}

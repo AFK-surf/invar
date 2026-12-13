@@ -45,6 +45,8 @@ scope(world, fn(s : Scope) -> Unit {
 | **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 四端着色器同步门禁 |
 | **Web** | WebGL2 | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`） | `packages/host_web`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
 
+iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](https://developer.apple.com/documentation/bundleresources/information-property-list/uiapplicationsupportsindirectinputevents) 配置。设为 `YES` 时，UIKit 将鼠标或触控板的按键事件标为 `UITouchTypeIndirectPointer`，宿主按鼠标处理。设为 `NO` 时，UIKit 按直接触摸兼容派发，宿主无法据此区分指针和手指。应用未声明该键时，iOS 17 及以后默认开启，此前默认关闭。
+
 ---
 
 ## 57 个包架构总览 / 57-Package Layout

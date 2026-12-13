@@ -27,6 +27,7 @@ static wchar_t *test_wpath(const char *utf8) {
   return w;
 }
 #else
+#include <sys/wait.h>
 #include <unistd.h>
 #define RMDIR rmdir
 #endif
@@ -296,6 +297,139 @@ int main(void) {
   const char bad_utf8[] = {'C', ':', '\\', (char)0xFF, (char)0xFE, '\\', 'a', '.', 'b'};
   CHECK(pion_film_ensure_parent_dir(bad_utf8, (int64_t)sizeof bad_utf8) == 0);
   CHECK(pion_film_file_size(bad_utf8, (int64_t)sizeof bad_utf8) == -1);
+#endif
+
+  // 5. pion_film_run_dir: this run's own directory, its last part `invar_film_<pid>_` and a suffix of its own.
+  char run_dir[4096];
+  int64_t run_n = pion_film_run_dir(run_dir, (int64_t)sizeof run_dir - 1);
+  if (run_n <= 0 || run_n >= (int64_t)sizeof run_dir) {
+    fprintf(stderr, "win_film_bridge_test: pion_film_run_dir gave %lld\n", (long long)run_n);
+    return 1;
+  }
+  run_dir[run_n] = '\0';
+  CHECK(pion_film_run_dir(run_dir + run_n, 0) == run_n);  // (made once: the same, cap 0 writes nothing)
+  {
+    const char *leaf = run_dir;
+    for (const char *p = run_dir; *p; p++) {
+      if (*p == '/' || *p == '\\') leaf = p + 1;
+    }
+    char want[64];
+    snprintf(want, sizeof want, "invar_film_%d_", (int)pid);
+    CHECK(strncmp(leaf, want, strlen(want)) == 0 && strlen(leaf) > strlen(want));
+  }
+  char run_file[4200];
+  snprintf(run_file, sizeof run_file, "%s/frame.txt", run_dir);
+#ifdef _WIN32
+  wchar_t *wrun = test_wpath(run_file);
+  FILE *rf = wrun ? _wfopen(wrun, L"wb") : NULL;
+  free(wrun);
+#else
+  FILE *rf = fopen(run_file, "wb");
+#endif
+  CHECK(rf != NULL);
+  if (rf) {
+    CHECK(fwrite(payload, 1, sizeof payload - 1, rf) == sizeof payload - 1);
+    fclose(rf);
+  }
+#ifndef _WIN32
+  // 6. fork(): the child makes a directory of its own, and its exit removes that one, never its parent's.
+  {
+    int fds[2];
+    if (pipe(fds) != 0) {
+      fprintf(stderr, "win_film_bridge_test: pipe failed\n");
+      return 1;
+    }
+    fflush(NULL);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+      close(fds[0]);
+      char mine[4096];
+      int64_t n = pion_film_run_dir(mine, (int64_t)sizeof mine - 1);
+      if (n > 0 && n < (int64_t)sizeof mine) {
+        mine[n] = '\0';
+        if (write(fds[1], mine, (size_t)n) != (ssize_t)n) exit(4);
+      }
+      close(fds[1]);
+      exit(n > 0 && strcmp(mine, run_dir) != 0 ? 0 : 3);
+    }
+    if (child > 0) {
+      close(fds[1]);
+      char got_dir[4096];
+      ssize_t r = read(fds[0], got_dir, sizeof got_dir - 1);
+      got_dir[r > 0 ? r : 0] = '\0';
+      close(fds[0]);
+      int status = 0;
+      CHECK(waitpid(child, &status, 0) == child);
+      CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+      struct stat cst;
+      CHECK(stat(run_dir, &cst) == 0 && S_ISDIR(cst.st_mode));
+      CHECK(pion_film_file_size(run_file, (int64_t)strlen(run_file)) == (int64_t)(sizeof payload - 1));
+      CHECK(r > 0 && strcmp(got_dir, run_dir) != 0);
+      CHECK(r > 0 && stat(got_dir, &cst) != 0);
+    }
+  }
+  // 7. a relative TMPDIR: the directory is made from its absolute path, so the exit removes it after a chdir too.
+  // (rel_root is made in this run's own directory, which no other run has: nothing here meets another's files)
+  {
+    char rel_root[4200];
+    char rel_tmp[4300];
+    snprintf(rel_root, sizeof rel_root, "%s/rel_root", run_dir);
+    snprintf(rel_tmp, sizeof rel_tmp, "%s/rel", rel_root);
+    if (mkdir(rel_root, 0700) != 0) {
+      fprintf(stderr, "win_film_bridge_test: mkdir %s failed\n", rel_root);
+      return 1;
+    }
+    if (mkdir(rel_tmp, 0700) != 0) {
+      fprintf(stderr, "win_film_bridge_test: mkdir %s failed\n", rel_tmp);
+      RMDIR(rel_root);
+      return 1;
+    }
+    char rel_abs[4096];
+    int fds[2];
+    if (!realpath(rel_tmp, rel_abs) || pipe(fds) != 0) {
+      fprintf(stderr, "win_film_bridge_test: realpath or pipe failed\n");
+      RMDIR(rel_tmp);
+      RMDIR(rel_root);
+      return 1;
+    }
+    fflush(NULL);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+      close(fds[0]);
+      if (chdir(rel_root) != 0 || setenv("TMPDIR", "rel", 1) != 0) exit(5);
+      char mine[4096];
+      int64_t n = pion_film_run_dir(mine, (int64_t)sizeof mine - 1);
+      if (n <= 0 || n >= (int64_t)sizeof mine) exit(6);
+      mine[n] = '\0';
+      char nested[4200];
+      snprintf(nested, sizeof nested, "%s/a/b/shot.bin", mine);
+      if (!pion_film_ensure_parent_dir(nested, (int64_t)strlen(nested))) exit(7);
+      FILE *nf = fopen(nested, "wb");
+      if (!nf) exit(8);
+      fclose(nf);
+      if (write(fds[1], mine, (size_t)n) != (ssize_t)n) exit(9);
+      close(fds[1]);
+      if (chdir("/") != 0) exit(10);
+      exit(0);
+    }
+    if (child > 0) {
+      close(fds[1]);
+      char got_dir[4096];
+      ssize_t r = read(fds[0], got_dir, sizeof got_dir - 1);
+      got_dir[r > 0 ? r : 0] = '\0';
+      close(fds[0]);
+      int status = 0;
+      CHECK(waitpid(child, &status, 0) == child);
+      CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+      CHECK(r > 0 && got_dir[0] == '/' && strncmp(got_dir, rel_abs, strlen(rel_abs)) == 0);
+      struct stat cst;
+      CHECK(r > 0 && stat(got_dir, &cst) != 0);
+      CHECK(RMDIR(rel_tmp) == 0);
+      CHECK(RMDIR(rel_root) == 0);
+    }
+  }
 #endif
 
   if (failed) return 1;

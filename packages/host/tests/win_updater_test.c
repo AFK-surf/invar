@@ -45,6 +45,7 @@ static WCHAR test_app_id[128] = L"dev.invar.win_updater_test";
 static WCHAR test_updater_bin[MAX_PATH * 2] = L"";
 static int test_is_child_window = 0;
 static int test_wake_calls = 0;
+static int test_quit_posts = 0;
 
 static const WCHAR *app_id(void) { return test_app_id; }
 static const WCHAR *app_name(const WCHAR *fallback) { return (fallback && *fallback) ? fallback : L"InvarTest"; }
@@ -71,7 +72,10 @@ static const WCHAR *data_root(void) {
 }
 static void mb_app_wake(void) { test_wake_calls++; }
 // (what win_update.h posts to the app: win_app.c post_app, posted to the window as it is here)
-static int post_app(UINT msg, WPARAM wp, LPARAM lp) { return PostMessageW(hwnd, msg, wp, lp) != 0; }
+static int post_app(UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_MB_QUIT) test_quit_posts++;
+  return hwnd ? (PostMessageW(hwnd, msg, wp, lp) != 0) : 1;
+}
 static size_t json_put(char *b, size_t o, size_t cap, const WCHAR *s, int n) {
   for (int i = 0; i < n && o + 1 < cap; i++) b[o++] = (char)(s[i] < 128 ? s[i] : '?');
   b[o] = 0;
@@ -250,8 +254,10 @@ static void remove_dir_files(const WCHAR *dir) {
 
 static int run_mock_helper(int argc, wchar_t **argv) {
   const WCHAR *state_dir = NULL;
+  const WCHAR *accept_file = NULL;
   for (int i = 2; i + 1 < argc; i++) {
     if (wcscmp(argv[i], L"--state-dir") == 0) state_dir = argv[i + 1];
+    else if (wcscmp(argv[i], L"--accept-file") == 0) accept_file = argv[i + 1];
   }
   if (!state_dir) return 2;
   WCHAR log_path[MAX_PATH * 2];
@@ -264,12 +270,37 @@ static int run_mock_helper(int argc, wchar_t **argv) {
   }
   fprintf(f, "|%ls\n", nonce ? nonce : L"");
   fclose(f);
+  if (accept_file) {
+    const WCHAR *reject = _wgetenv(L"TEST_HELPER_REJECT");
+    if (reject && wcscmp(reject, L"1") == 0) return 7;
+    FILE *af = _wfopen(accept_file, L"wb");
+    if (!af) return 5;
+    fprintf(af, "accepted\n");
+    fclose(af);
+  }
+  return 0;
+}
+
+static int run_mock_exe_installer(int argc, wchar_t **argv) {
+  const WCHAR *log_path = _wgetenv(L"TEST_EXE_INSTALLER_LOG");
+  if (log_path && *log_path) {
+    FILE *f = _wfopen(log_path, L"ab");
+    if (f) {
+      for (int i = 1; i < argc; i++) fprintf(f, "%s%ls", i > 1 ? "|" : "", argv[i]);
+      fprintf(f, "\n");
+      fclose(f);
+    }
+  }
   return 0;
 }
 
 int wmain(int argc, wchar_t **argv) {
-  if (argc >= 2 && wcscmp(argv[1], L"commit-health") == 0) {
+  if (argc >= 2 && (wcscmp(argv[1], L"commit-health") == 0 || wcscmp(argv[1], L"apply-win") == 0 ||
+                    wcscmp(argv[1], L"recover") == 0)) {
     return run_mock_helper(argc, argv);
+  }
+  if (argc >= 2 && wcscmp(argv[1], L"--updated") == 0) {
+    return run_mock_exe_installer(argc, argv);
   }
   HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 
@@ -282,10 +313,13 @@ int wmain(int argc, wchar_t **argv) {
   assert(mb_host_app_version() == 70000);
   assert(_wputenv_s(L"MBUI_BUILD", L"") == 0);
 
-  // 2. `update_build_from_filename()` handles BOTH x64 and arm64 Windows release names.
+  // 2. `update_build_from_filename()` handles BOTH x64 and arm64 Windows `.exe` and `.zip` release names.
   assert(update_build_from_filename(L"invar-app-0.1.70001-x64-win.exe") == 70001);
   assert(update_build_from_filename(L"invar-app-0.1.70002-arm64-win.exe") == 70002);
   assert(update_build_from_filename(L"invar-app-99-arm64-win.exe") == 99);
+  assert(update_build_from_filename(L"invar-app-0.1.70003-x64-win.zip") == 70003);
+  assert(update_build_from_filename(L"invar-app-70004-arm64-win.zip") == 70004);
+  assert(update_build_from_filename(L"invar-app-v1.2.3-build70005.zip") == 70005);
   assert(update_build_from_filename(L"invar-app-7-x64-win.exe") == 0);
   assert(update_build_from_filename(L"invar-app-70001-x64-linux.tar.gz") == 0);
   assert(update_build_from_filename(L"") == 0);
@@ -395,6 +429,200 @@ int wmain(int argc, wchar_t **argv) {
   update_on_quit();
   assert(update_ready[0] == 0);
   assert(GetFileAttributesW(fake_setup) == INVALID_FILE_ATTRIBUTES);
+
+  // 6. Portable `.zip` via `mb_host_update_apply()`:
+  //    (a) tampered SHA-256 is refused, deleted, sets `failed`, and does NOT post WM_MB_QUIT.
+  write_utf8_file(state_path, "{\"phase\":\"committed\",\"currentBuild\":70000,\"badBuilds\":[]}");
+  WCHAR zip_path[MAX_PATH * 2];
+  assert(update_fmt_path(zip_path, MAX_PATH * 2, L"%ls\\invar-app-0.1.70010-x64-win.zip", sdir));
+  write_utf8_file(zip_path, "tampered-zip-bytes");
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  lstrcpynW(update_ready, zip_path, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, sdir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, "1111111111111111111111111111111111111111111111111111111111111111", 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  test_quit_posts = 0;
+  InterlockedExchange(&update_applying_now, 0);
+  mb_host_update_apply(NULL);
+  assert(GetFileAttributesW(zip_path) == INVALID_FILE_ATTRIBUTES);
+  assert(strcmp(update_phase, "failed") == 0);
+  assert(test_quit_posts == 0);
+  assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 0);
+
+  //    (b) valid `.zip` -> helper copied outside install dir, `apply-win` preflight accepted, sets applying + posts WM_MB_QUIT.
+  write_utf8_file(zip_path, "valid-portable-zip-payload");
+  char zip_sha[65];
+  file_sha256(zip_path, zip_sha);
+  assert(strlen(zip_sha) == 64);
+  DeleteFileW(helper_log);
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  lstrcpynW(update_ready, zip_path, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, sdir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, zip_sha, 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  test_quit_posts = 0;
+  InterlockedExchange(&update_applying_now, 0);
+  mb_host_update_apply(NULL);
+  assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 1);
+  assert(test_quit_posts == 1);
+  {
+    FILE *f = _wfopen(helper_log, L"rb");
+    assert(f != NULL);
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    buf[got] = 0;
+    fclose(f);
+    assert(strstr(buf, "apply-win|--state-dir|") != NULL);
+    assert(strstr(buf, "|--build|70010|--prev-build|70000|") != NULL);
+    assert(strstr(buf, "|--accept-file|") != NULL);
+  }
+  WCHAR helper_copy[MAX_PATH * 2];
+  assert(update_fmt_path(helper_copy, MAX_PATH * 2, L"%ls\\bin\\updater-70000.exe", sdir));
+  assert(GetFileAttributesW(helper_copy) != INVALID_FILE_ATTRIBUTES);
+
+  //    (c) helper preflight rejection keeps app open (`failed` phase, no WM_MB_QUIT).
+  assert(SetEnvironmentVariableW(L"TEST_HELPER_REJECT", L"1"));
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  lstrcpynW(update_ready, zip_path, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, sdir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, zip_sha, 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  test_quit_posts = 0;
+  InterlockedExchange(&update_applying_now, 0);
+  mb_host_update_apply(NULL);
+  assert(SetEnvironmentVariableW(L"TEST_HELPER_REJECT", NULL));
+  assert(strcmp(update_phase, "failed") == 0);
+  assert(test_quit_posts == 0);
+  assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 0);
+
+  // 7. Portable `.zip` on `update_on_quit()` writes `pending-apply.json` and NEVER calls `CreateProcessW`.
+  DeleteFileW(helper_log);
+  WCHAR pending_path[MAX_PATH * 2];
+  assert(update_pending_apply_path(pending_path, MAX_PATH * 2));
+  DeleteFileW(pending_path);
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  lstrcpynW(update_ready, zip_path, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, sdir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, zip_sha, 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  InterlockedExchange(&update_applying_now, 0);
+  update_on_quit();
+  assert(GetFileAttributesW(helper_log) == INVALID_FILE_ATTRIBUTES);  // zero process spawns on quit!
+  assert(GetFileAttributesW(pending_path) != INVALID_FILE_ATTRIBUTES);
+  {
+    char *ptxt = update_read_utf8_file(pending_path);
+    assert(ptxt != NULL);
+    assert(strstr(ptxt, "\"build\":70010") != NULL);
+    assert(strstr(ptxt, "\"prevBuild\":70000") != NULL);
+    assert(strstr(ptxt, zip_sha) != NULL);
+    free(ptxt);
+  }
+
+  // 8. `update_startup_check()`:
+  //    (a) consumes valid `pending-apply.json` -> spawns `apply-win`, deletes `pending-apply.json`, returns 1.
+  InterlockedExchange(&update_applying_now, 0);
+  assert(update_startup_check() == 1);
+  assert(GetFileAttributesW(pending_path) == INVALID_FILE_ATTRIBUTES);
+  assert(GetFileAttributesW(helper_log) != INVALID_FILE_ATTRIBUTES);
+
+  //    (b) normal committed state with no `pending-apply.json` -> returns 0 with ZERO helper spawns.
+  DeleteFileW(helper_log);
+  InterlockedExchange(&update_applying_now, 0);
+  assert(update_startup_check() == 0);
+  assert(GetFileAttributesW(helper_log) == INVALID_FILE_ATTRIBUTES);
+
+  //    (c) interrupted `state.json` (`phase: "swapping"`) -> spawns `recover` and returns 1.
+  write_utf8_file(state_path, "{\"phase\":\"swapping\",\"trialBuild\":70010,\"currentBuild\":70000}");
+  InterlockedExchange(&update_applying_now, 0);
+  assert(update_startup_check() == 1);
+  {
+    FILE *f = _wfopen(helper_log, L"rb");
+    assert(f != NULL);
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    buf[got] = 0;
+    fclose(f);
+    assert(strstr(buf, "recover|--state-dir|") != NULL);
+    assert(strstr(buf, "|--reopen|1|") != NULL);
+  }
+
+  //    (d) orphaned `trial` with `trialPid == 0` and unlocked mutex -> spawns `recover --force-rollback-trial`.
+  DeleteFileW(helper_log);
+  write_utf8_file(state_path, "{\"phase\":\"trial\",\"trialBuild\":70000,\"trialPid\":0,\"currentBuild\":69999}");
+  InterlockedExchange(&update_applying_now, 0);
+  assert(update_startup_check() == 1);
+  {
+    FILE *f = _wfopen(helper_log, L"rb");
+    assert(f != NULL);
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    buf[got] = 0;
+    fclose(f);
+    assert(strstr(buf, "--force-rollback-trial") != NULL);
+  }
+
+  //    (e) `.zip` missing a valid newer build number is strictly rejected (never fabricates `cur + 1`).
+  write_utf8_file(state_path, "{\"phase\":\"committed\",\"currentBuild\":70000,\"badBuilds\":[]}");
+  WCHAR bad_name_zip[MAX_PATH * 2];
+  assert(update_fmt_path(bad_name_zip, MAX_PATH * 2, L"%ls\\invar-app-unknown.zip", sdir));
+  write_utf8_file(bad_name_zip, "valid-bytes-bad-name");
+  char bad_name_sha[65];
+  file_sha256(bad_name_zip, bad_name_sha);
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  lstrcpynW(update_ready, bad_name_zip, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, sdir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, bad_name_sha, 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  test_quit_posts = 0;
+  InterlockedExchange(&update_applying_now, 0);
+  mb_host_update_apply(NULL);
+  assert(strcmp(update_phase, "failed") == 0);
+  assert(test_quit_posts == 0);
+  assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 0);
+
+  //    (f) `pending-apply.json` with `attempts >= 3` is discarded without spawning helper.
+  DeleteFileW(helper_log);
+  assert(update_write_pending_apply(zip_path, zip_sha, sdir, L"win_updater_test.exe", 70010, 70000, 3));
+  assert(update_startup_check() == 0);
+  assert(GetFileAttributesW(pending_path) == INVALID_FILE_ATTRIBUTES);
+  assert(GetFileAttributesW(helper_log) == INVALID_FILE_ATTRIBUTES);
+
+  // 9. Existing `.exe` installer path zero regression: `mb_host_update_apply` invokes `.exe` with `--updated /S --force-run --wait-pid`.
+  WCHAR self_copy_exe[MAX_PATH * 2], exe_log[MAX_PATH * 2];
+  assert(update_fmt_path(self_copy_exe, MAX_PATH * 2, L"%ls\\invar-app-0.1.70012-x64-win.exe", sdir));
+  assert(update_fmt_path(exe_log, MAX_PATH * 2, L"%ls\\exe_installer.log", sdir));
+  DeleteFileW(exe_log);
+  assert(CopyFileW(test_updater_bin, self_copy_exe, FALSE));
+  char exe_sha[65];
+  file_sha256(self_copy_exe, exe_sha);
+  assert(strlen(exe_sha) == 64);
+  assert(SetEnvironmentVariableW(L"TEST_EXE_INSTALLER_LOG", exe_log));
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  lstrcpynW(update_ready, self_copy_exe, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, sdir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, exe_sha, 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  test_quit_posts = 0;
+  InterlockedExchange(&update_applying_now, 0);
+  mb_host_update_apply(NULL);
+  assert(SetEnvironmentVariableW(L"TEST_EXE_INSTALLER_LOG", NULL));
+  assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 1);
+  assert(test_quit_posts == 1);
+  buf[0] = 0;
+  for (int i = 0; i < 60; i++) {
+    FILE *f = _wfopen(exe_log, L"rb");
+    if (f) {
+      size_t got = fread(buf, 1, sizeof buf - 1, f);
+      buf[got] = 0;
+      fclose(f);
+      if (strchr(buf, '\n')) break;
+    }
+    Sleep(50);
+  }
+  assert(strstr(buf, "--updated|/S|--force-run|--wait-pid|") != NULL);
 
   // Clean up `%LOCALAPPDATA%\<test_app_id>`.
   WCHAR *tail = wcsrchr(sdir, L'\\');

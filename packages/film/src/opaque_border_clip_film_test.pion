@@ -147,7 +147,7 @@ test "opaque_border_clip_inset_3x_gpu_offscreen" {
   let png_path = if dump_path != "" {
     dump_path
   } else {
-    "/tmp/invar_opaque_border_clip_3x_\{process_id()}.png"
+    film_test_tmp("invar_opaque_border_clip_3x_\{process_id()}.png")
   }
   let sc = 3.0
   let dark_canvas = pixels::Canvas::new(48, 48)
@@ -288,8 +288,8 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
         )
       }
       let save_this = dump_2x05 != "" && (sc - 2.0).abs() < 0.01 && (bw - 0.5).abs() < 0.01 && ring_name == "E5E5E5"
-      let p_white = if save_this { dump_2x05 } else { "/tmp/invar_obc_w_\{process_id()}.png" }
-      let p_black = "/tmp/invar_obc_b_\{process_id()}.png"
+      let p_white = if save_this { dump_2x05 } else { film_test_tmp("invar_obc_w_\{process_id()}.png") }
+      let p_black = film_test_tmp("invar_obc_b_\{process_id()}.png")
       obc_check(render(p_white, 0xFFFFFFFFL), "white-ground render failed at scale=\{sc} bw=\{bw}")
       obc_check(render(p_black, 0x000000FFL), "black-ground render failed at scale=\{sc} bw=\{bw}")
       let (pw, ph, px_w) = halo_load_rgba(p_white)
@@ -405,7 +405,7 @@ test "opaque_flush_outer_ring_seam_gpu_offscreen" {
   // tree, still seals)
   for run in [(3.0, false), (2.0, false), (3.0, true), (2.0, true)] {
     let (sc, revealed) = run
-    let path = if dump_3x != "" && sc == 3.0 && !revealed { dump_3x } else { "/tmp/invar_obc_ring_\{process_id()}.png" }
+    let path = if dump_3x != "" && sc == 3.0 && !revealed { dump_3x } else { film_test_tmp("invar_obc_ring_\{process_id()}.png") }
     // (each pair: what is under at its left, the node with a 2pt flush opaque ring over it, 16pt over it (31.75pt
     // for the cards); light pairs on the top row, the dark pair below)
     let ok = picture(
@@ -635,8 +635,8 @@ test "opaque_flush_outer_ring_seals_only_what_covers_its_edge_and_stays_over_all
       scale=sc,
     )
   }
-  let p_ring = "/tmp/invar_obc_flush_ring_\{process_id()}.png"
-  let p_bare = "/tmp/invar_obc_flush_bare_\{process_id()}.png"
+  let p_ring = film_test_tmp("invar_obc_flush_ring_\{process_id()}.png")
+  let p_bare = film_test_tmp("invar_obc_flush_bare_\{process_id()}.png")
   obc_check(render(p_ring, true), "ring render failed")
   obc_check(render(p_bare, false), "bare render failed")
   let (pw, _, px_r) = halo_load_rgba(p_ring)
@@ -721,8 +721,8 @@ test "opaque_flush_outer_ring_no_seal_under_an_ancestor_fade_gpu_offscreen" {
           scale=sc,
         )
       }
-      let p_ring = "/tmp/invar_obc_fade_ring_\{process_id()}.png"
-      let p_bare = "/tmp/invar_obc_fade_bare_\{process_id()}.png"
+      let p_ring = film_test_tmp("invar_obc_fade_ring_\{process_id()}.png")
+      let p_bare = film_test_tmp("invar_obc_fade_bare_\{process_id()}.png")
       obc_check(render(p_ring, true) && render(p_bare, false), "fade render failed at \{sc}x oy=\{oy}")
       let (pw, _, px_r) = halo_load_rgba(p_ring)
       let (_, _, px_b) = halo_load_rgba(p_bare)

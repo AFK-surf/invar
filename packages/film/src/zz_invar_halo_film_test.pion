@@ -58,7 +58,7 @@ test "words_halo_3x_drawn_by_the_host" {
     return
   }
   let env_path = hostapi::process_env("INVAR_HALO_SHOT")
-  let png_path = if env_path != "" { env_path } else { "/tmp/invar_halo_3x_\{process_id()}.png" }
+  let png_path = if env_path != "" { env_path } else { film_test_tmp("invar_halo_3x_\{process_id()}.png") }
   let sc = 3.0
   let ok = picture(
     fn(root : view::View) -> Unit {

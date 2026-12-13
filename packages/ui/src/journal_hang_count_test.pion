@@ -1,0 +1,90 @@
+import "hostapi"
+import "signals"
+import "view"
+
+fn hang_count_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("hang count: " + msg)
+  }
+}
+
+///|
+test "hang count: only foreground work and the event that hides the app count" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  let now = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now.v }))
+  on_app_change(fn(_, _) { now.v += 60.0 })
+  let told : Array[(Seal, Bool)] = []
+  let totals : Array[Int] = []
+  let mut counted = 0
+  hangs_told_with_count(Some(fn(hang, included) {
+    hang_count_assert(signals::untracked_depth() > 0, "listener runs untracked")
+    told.push((hang.sealed_by, included))
+    if included {
+      counted += 1
+    }
+  }))
+  hang_summary_told(Some(fn(s) {
+    hang_count_assert(s.stalls == counted, "counted hangs must precede their summary")
+    totals.push(s.stalls)
+    counted = 0
+  }))
+
+  t.app_state(true, false)
+  hang_count_assert(told.length() == 1 && told[0].1, "foreground")
+  t.app_state(false, false)
+  hang_count_assert(told.length() == 2 && told[1] == (Seal::Hidden, true), "falling edge")
+  hang_count_assert(totals.length() == 1 && totals[0] == 2, "both stalls in the first summary")
+  t.app_state(false, false, awake=true)
+  hang_count_assert(told.length() == 3 && told[2] == (Seal::Hidden, false), "already hidden")
+
+  t.app_state(true, true)
+  let was_hidden = hostapi::host().frame_hidden
+  hostapi::host().frame_hidden = Some(fn() { true })
+  t.app_state(true, false)
+  hostapi::host().frame_hidden = was_hidden
+  hang_count_assert(told.length() == 5 && told[3].1 && told[4] == (Seal::Hidden, false), "offscreen event while visible")
+  t.app_state(false, false)
+  hang_count_assert(totals.length() == 2 && totals[1] == 2, "only resuming and hiding count")
+  hang_count_assert(hangs().length() == 6 && told.length() == 6, "one report per hang")
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "hang count: both APIs replace and clear one listener without changing the summary" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  let now = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now.v }))
+  on_app_change(fn(_, _) { now.v += 60.0 })
+  let mut old = 0
+  let mut new_calls = 0
+  let legacy = fn(_hang : Hang) { old += 1 }
+  let detailed = fn(_hang : Hang, _included : Bool) { new_calls += 1 }
+  let totals : Array[Int] = []
+  hang_summary_told(Some(fn(s) { totals.push(s.stalls) }))
+  hangs_told(Some(legacy))
+  hangs_told_with_count(Some(detailed))
+  t.app_state(true, false)
+  hang_count_assert(old == 0 && new_calls == 1, "detailed replaces legacy")
+  hangs_told(Some(legacy))
+  t.app_state(true, true)
+  hang_count_assert(old == 1 && new_calls == 1, "legacy replaces detailed")
+  hangs_told_with_count(None)
+  t.app_state(true, false)
+  hangs_told_with_count(Some(detailed))
+  hangs_told(None)
+  t.app_state(false, false)
+  hang_count_assert(old == 1 && new_calls == 1, "either None clears the listener")
+  hang_count_assert(totals.length() == 1 && totals[0] == 4, "unobserved hangs still count")
+
+  t.app_state(true, true)
+  hangs_told_with_count(Some(detailed))
+  journal_reset()
+  t.app_state(false, false)
+  hang_count_assert(hangs().length() == 1 && new_calls == 1, "reset clears the listener")
+  set_work_clock(None)
+  t.dispose()
+}

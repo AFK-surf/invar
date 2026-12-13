@@ -589,7 +589,11 @@ static void test_linux_display_watch(void) {
   g_object_unref(store);
 }
 
-int main(void) {
+#include "linux_clipboard_files.h"
+
+int main(int argc, char **argv) {
+  if (argc >= 2 && !strcmp(argv[1], "--clipboard-files-only"))
+    return test_clipboard_files(argc == 3 ? argv[2] : NULL);
   test_frame_math();
   test_linux_display_watch();
 #ifdef GDK_WINDOWING_X11

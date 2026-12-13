@@ -314,6 +314,12 @@ public final class FrameMailTest {
         check(m.handOver(90, glyphs("f"), false), "newer non-paced frame");
         FrameMail.Taken<String> t6 = m.take();
         check(t6.took && !t6.paced, "took overwrites redrawPaced");
+        check(t6.redraw, "newer frame still owes a surface redraw");
+        check(m.redrawAsked(91, false), "another redraw before a newer frame");
+        n.present();
+        check(m.handOver(92, glyphs("g"), false), "second newer frame");
+        FrameMail.Taken<String> again = m.take();
+        check(again.took && again.redraw, "consecutive frames can both owe a redraw");
         FrameMail.Taken<String> t7 = m.take();
         check(!t7.took && !t7.redraw && !t7.paced, "redrawPaced cleared after took");
 

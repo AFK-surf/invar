@@ -1,0 +1,272 @@
+import "signals"
+import "view"
+
+test "worker frame: a draw deadline samples the delivered value and preserves its cause" {
+  for delivered in [false, true] {
+    let worker : Worker[Double, Double] = Worker::inline(fn(h : Double, emit : (Double) -> Unit) { emit(h) })
+    let height = signals::signal(if delivered { 40.0 } else { 100.0 })
+    let other = signals::signal(0.0)
+    let deadline = signals::signal(1.0e9)
+    let cards : Array[view::View] = []
+    let t = Tester::tree(fn(root : view::View) {
+      worker.bind(fn(h : Double) {
+        if delivered { height.set(h) } else { other.set(h) }
+      })
+      root.box(fn(v : view::View) {
+        cards.push(v)
+        v.height(fn() {
+          let h = height.get()
+          Some(if v.drawn_past(deadline.get()) { h } else { 40.0 })
+        }).ground(0x2244CCFFL).says(view::said(.Group, label="Card"))
+      })
+    }, w=320.0, h=240.0)
+    if !delivered {
+      t.motion = MotionJudged::Count
+    }
+    deadline.set(t.time() + 96.0)
+    for _ in 0..<5 { t.frame(ms=16.0) }
+    let card = cards[0]
+    let now = t.time() + 16.0
+    let samples : Array[Double] = []
+    let stop = signals::effect(fn() {
+      if card.drawn_past(now) { samples.push(height.untracked()) }
+    })
+    let marked : Array[Bool] = []
+    let hook = on_before_frame(fn() {
+      after_frame(fn() { marked.push(card.tree.props_answered_seen(now, now).contains(card.id().at)) })
+    })
+    debug_assert(t.get(.Group, label="Card").rect.3 == 40.0, "the card starts short")
+    debug_assert(worker.send(100.0), "queued the reply")
+    t.frame(ms=16.0)
+    stop()
+    remove_before_frame(hook)
+    debug_assert(delivered || other.untracked() == 100.0, "the independent reply was drained")
+    debug_assert(t.get(.Group, label="Card").rect.3 == 100.0, "the deadline used the new height")
+    debug_assert(marked == [delivered], "only the delivery counts as an answer")
+    debug_assert(samples == [100.0], "the deadline used the delivered height")
+    for _ in 0..<3 { t.frame(ms=16.0) }
+    debug_assert((sizes_steady.found.length() == 0) == delivered, "a clock-only step is still judged")
+    worker.close()
+    t.dispose()
+  }
+}
+
+fn check_reply_at_resize(lead : Double) -> Unit {
+  let worker : Worker[Double, Double] = Worker::inline(fn(h : Double, emit : (Double) -> Unit) { emit(h) })
+  let height = signals::signal(40.0)
+  let cards : Array[view::View] = []
+  let widths : Array[Double] = []
+  let t = Tester::tree(fn(root : view::View) {
+    worker.bind(fn(h : Double) {
+      widths.push(root.window_w())
+      height.set(h)
+    })
+    root.box(fn(v : view::View) {
+      cards.push(v)
+      v.height(fn() { Some(height.get()) }).ground(0x2244CCFFL).says(view::said(.Group, label="Card"))
+    })
+    root.show(fn() { root.window_w() > 500.0 }, fn(v : view::View) {
+      v.size(100.0, 30.0)
+    }, at_once=true)
+  }, w=400.0, h=800.0)
+  t.frame(ms=16.0)
+  let now = t.time() + 16.0
+  let shown = now + lead
+  let samples : Array[Double] = []
+  let card = cards[0]
+  let shown_samples : Array[Double] = []
+  let stop = signals::effect(fn() {
+    if card.drawn_past(now) { samples.push(height.untracked()) }
+  })
+  let stop_shown = signals::effect(fn() {
+    if card.drawn_past(shown) { shown_samples.push(height.untracked()) }
+  })
+  debug_assert(worker.send(100.0), "reply queued")
+  t.resize_next(800.0, 800.0)
+  if lead > 0.0 { t.frame_shown_at(now, shown) } else { t.frame(ms=16.0) }
+  stop()
+  stop_shown()
+  debug_assert(widths == [800.0] && height.untracked() == 100.0, "drained after resize")
+  debug_assert(t.get(.Group, label="Card").rect.3 == 100.0, "delivered size")
+  debug_assert(samples == [100.0] && shown_samples == [100.0], "both deadlines see only the delivered height")
+  worker.close()
+  t.dispose()
+}
+
+test "worker frame: a resize drains the reply before predicted presentation" {
+  check_reply_at_resize(8.0)
+}
+
+test "worker frame: a resize drains the reply before drawing" {
+  check_reply_at_resize(0.0)
+}
+
+fn check_resize_branch_reply(watches_size : Bool) -> Unit {
+  let worker : Worker[Double, Double] = Worker::inline(fn(h : Double, emit : (Double) -> Unit) { emit(h) })
+  let height = signals::signal(40.0)
+  let shift = signals::signal(false)
+  let deadline = signals::signal(1.0e9)
+  let cards : Array[view::View] = []
+  let opened : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    worker.bind(fn(h : Double) {
+      height.set(h)
+    })
+    root.show(fn() { shift.get() }, fn(v : view::View) { v.size(32.0, 16.0) }, at_once=true)
+    root.show(fn() {
+      if watches_size { root.window_w() > 500.0 } else { height.get() > 50.0 }
+    }, fn(v : view::View) {
+      opened.push(v)
+      v.size(32.0, 16.0)
+    }, at_once=true)
+    root.box(fn(v : view::View) {
+      cards.push(v)
+      v.height(fn() {
+        let h = height.get()
+        Some(if v.drawn_past(deadline.get()) { h } else { 40.0 })
+      }).ground(fn() { if v.pointer_within() { 0x2244CCFFL } else { 0x888888FFL } }).says(view::said(.Group, label="Card"))
+    })
+  }, w=400.0, h=800.0, pointing=Pointing::Mouse)
+  deadline.set(t.time() + 96.0)
+  for _ in 0..<5 { t.frame(ms=16.0) }
+  let card = cards[0]
+  let now = t.time() + 16.0
+  let samples : Array[Double] = []
+  let stop = signals::effect(fn() {
+    if card.drawn_past(now) {
+      samples.push(height.untracked())
+    }
+  })
+  let marked : Array[Bool] = []
+  let hook = on_before_frame(fn() {
+    after_frame(fn() { marked.push(card.tree.props_answered_seen(now, now).contains(card.id().at)) })
+  })
+  debug_assert(t.get(.Group, label="Card").rect.3 == 40.0, "old height")
+  // Leave a layout pending, without ever moving a mouse into the window.
+  debug_assert(opened.is_empty(), "the branch starts closed")
+  shift.set(true)
+  t.resize_next(800.0, 800.0)
+  debug_assert(worker.send(100.0), "reply queued")
+  t.frame(ms=16.0)
+  stop()
+  remove_before_frame(hook)
+  debug_assert(opened.length() == 1 && opened[0].alive(), "the branch opened on the resize frame")
+  debug_assert(t.get(.Group, label="Card").rect.3 == 100.0, "new height")
+  for _ in 0..<3 { t.frame(ms=16.0) }
+  debug_assert(samples == [100.0], "the deadline sees only the delivered height")
+  debug_assert(marked == [true], "the delivered height is an answer")
+  debug_assert(sizes_steady.found.length() == 0 && sizes_steady.found_across.length() == 0, "no unexplained step")
+  worker.close()
+  t.dispose()
+}
+
+test "worker frame: the reply opens a branch while resizing" {
+  check_resize_branch_reply(false)
+}
+
+test "worker frame: the window opens a branch as the reply arrives" {
+  check_resize_branch_reply(true)
+}
+
+test "worker frame: an unchanged binding at the reply time does not excuse a later clock step" {
+  let worker : Worker[Double, Double] = Worker::inline(fn(h : Double, emit : (Double) -> Unit) { emit(h) })
+  let height = signals::signal(40.0)
+  let other = signals::signal(0.0)
+  let deadline = signals::signal(1.0e9)
+  let reads : Array[Double] = []
+  let cards : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    worker.bind(fn(h : Double) {
+      if h > 0.0 { height.set(h) } else { other.set(h) }
+    })
+    root.box(fn(v : view::View) {
+      cards.push(v)
+      v.height(fn() {
+        let h = height.get()
+        if h == 100.0 { reads.push(v.tree.brought_at()) }
+        Some(if v.drawn_past(deadline.get()) { h } else { 40.0 })
+      }).ground(0x2244CCFFL).says(view::said(.Group, label="Card"))
+    })
+  }, w=320.0, h=240.0)
+  t.motion = MotionJudged::Count
+  deadline.set(t.time() + 96.0)
+  for _ in 0..<4 { t.frame(ms=16.0) }
+  let card = cards[0]
+  debug_assert(worker.send(100.0), "queue the new height one frame early")
+  t.frame(ms=16.0)
+  debug_assert(reads.contains(t.time()), "the binding read the reply with the clock already caught up")
+  debug_assert(t.get(.Group, label="Card").rect.3 == 40.0, "the reply did not change the height")
+  // Wake the deadline frame without writing anything the binding reads.
+  let now = t.time() + 16.0
+  let marked : Array[Bool] = []
+  let hook = on_before_frame(fn() {
+    after_frame(fn() { marked.push(card.tree.props_answered_seen(now, now).contains(card.id().at)) })
+  })
+  debug_assert(worker.send(-1.0), "queue the unrelated reply")
+  t.frame(ms=16.0)
+  remove_before_frame(hook)
+  debug_assert(other.untracked() == -1.0 && marked == [false], "the clock step is not an answer")
+  debug_assert(t.get(.Group, label="Card").rect.3 == 100.0, "the clock alone changed the height")
+  for _ in 0..<3 { t.frame(ms=16.0) }
+  debug_assert(sizes_steady.found.length() > 0, "the size judge still reports the step")
+  worker.close()
+  t.dispose()
+}
+
+fn check_later_clock_step(gap : Int, resize : Bool) -> Unit {
+  let worker : Worker[Double, Double] = Worker::inline(fn(h : Double, emit : (Double) -> Unit) { emit(h) })
+  let height = signals::signal(40.0)
+  let shift = signals::signal(false)
+  let deadline = signals::signal(1.0e9)
+  let cards : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    worker.bind(fn(h : Double) { if h > 0.0 { height.set(h) } })
+    root.show(fn() { shift.get() }, fn(v : view::View) { v.size(32.0, 16.0) }, at_once=true)
+    // The branch reacts first. Settling the pending hover layout can read the
+    // card at the previous drawing time, while its height is still unchanged.
+    root.show(fn() { height.get() > 50.0 }, fn(v : view::View) { v.size(32.0, 16.0) }, at_once=true)
+    root.box(fn(v : view::View) {
+      cards.push(v)
+      v.height(fn() {
+        let h = height.get()
+        Some(if v.drawn_past(deadline.get()) { h } else { 40.0 })
+      }).ground(fn() { if v.pointer_within() { 0x2244CCFFL } else { 0x888888FFL } }).says(view::said(.Group, label="Card"))
+    })
+  }, w=400.0, h=800.0, pointing=Pointing::Mouse)
+  t.motion = MotionJudged::Count
+  let due = t.time() + 96.0 + 16.0 * gap.to_double()
+  deadline.set(due)
+  for _ in 0..<5 { t.frame(ms=16.0) }
+  shift.set(true)
+  if resize { t.resize_next(800.0, 800.0) }
+  debug_assert(worker.send(100.0), "queue the reply")
+  t.frame(ms=16.0)
+  debug_assert(height.untracked() == 100.0 && t.get(.Group, label="Card").rect.3 == 40.0, "the reply arrived before the deadline")
+  // Ask for the remaining frames without writing the signal again.
+  for _ in 1..<gap {
+    debug_assert(worker.send(-1.0), "wake before the deadline")
+    t.frame(ms=16.0)
+  }
+  let card = cards[0]
+  let marked : Array[Bool] = []
+  let hook = on_before_frame(fn() {
+    after_frame(fn() { marked.push(card.tree.props_answered_seen(due, due).contains(card.id().at)) })
+  })
+  debug_assert(worker.send(-1.0), "wake at the deadline")
+  t.frame(ms=16.0)
+  remove_before_frame(hook)
+  debug_assert(t.time() == due && t.get(.Group, label="Card").rect.3 == 100.0, "only the deadline changes the height")
+  for _ in 0..<3 { t.frame(ms=16.0) }
+  let found = sizes_steady.found.length()
+  debug_assert(marked == [false] && found > 0, "clock step after \{gap} frames: answered=\{marked.contains(true)} size faults=\{found}")
+  worker.close()
+  t.dispose()
+}
+
+test "worker frame: a pending hover cannot carry a reply one frame past delivery" {
+  check_later_clock_step(1, false)
+}
+
+test "worker frame: a resize with pending hover cannot carry a reply eight frames past delivery" {
+  check_later_clock_step(8, true)
+}

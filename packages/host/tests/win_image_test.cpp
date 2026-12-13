@@ -270,7 +270,10 @@ static int clip_dib_info(HGLOBAL h, LONG *w, LONG *ht, uint8_t bottom[4], uint8_
   return ok;
 }
 
+#include "win_clipboard_files_test.h"
+
 int main(void) {
+  test_clipboard_files();
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   CHECK(SUCCEEDED(co));
 

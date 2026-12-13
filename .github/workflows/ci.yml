@@ -93,9 +93,18 @@ jobs:
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped).
+        # Record exact PIDs and stop them before Timing report so "Complete job" spends 0s cleaning up orphans.
         run: |
-          nohup bash -c 'top -l 0 -s 2 -n 0 | awk '"'"'/^CPU usage/ { if (seen++) { cmd = "date +%s"; cmd | getline ts; close(cmd); print ts, $0; fflush() } }'"'"'' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          FIFO="$RUNNER_TEMP/cpu-sampler.fifo"
+          rm -f "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          mkfifo "$FIFO"
+          nohup bash -c '
+            fifo=$1; pidfile=$2
+            top -l 0 -s 2 -n 0 > "$fifo" 2>&1 < /dev/null &
+            printf "%s\n" "$!" > "$pidfile.tmp" && mv -f "$pidfile.tmp" "$pidfile"
+            exec awk '\''/^CPU usage/ { if (seen++) { cmd = "date +%s"; cmd | getline ts; close(cmd); print ts, $0; fflush() } }'\'' < "$fifo"
+          ' _ "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler-awk.pid"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -450,7 +459,7 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
@@ -483,16 +492,35 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
-            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
+            # linux-x86_64 runs all ~58 workspace packages (`invar test --json` + `--only-ws-test-json`).
+            # On 3-core macos-arm64, run Stage 1 (`lg`) first to warm shared CAS (`flex`/`view`/`ui`/`host`/`lg`)
+            # and immediately release `native_cas.ready` for downstream Apple/Metal gates, then run the remaining
+            # macOS-linked + core packages in parallel reusing Stage 1 CAS.
+            STAGE1_PKG="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            STAGE1_T0=$SECONDS
+            python3 scripts/invar test --pkg "$STAGE1_PKG" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+            echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            touch "$CI_JSON_DIR/native_cas.ready"
+            progress "done ws-test-stage1 ($STAGE1_PKG, $(( SECONDS - STAGE1_T0 ))s); released native_cas.ready"
+            REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
+            REST_ARGS=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
+            done <<< "$REST_OUT"
+            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
+            STAGE2_T0=$SECONDS
+            python3 scripts/invar test "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
+            echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
-            # worker_app/mt_stress is a root workspace member: build --release immediately at nice +5 while
-            # its debug build waits for native_cas.ready and reuses ws-test's warm CAS in ~0.4s (1 .o instead of 19).
-            INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
+            # worker_app/mt_stress is a root workspace member: linux-x86_64 already runs both debug and --release.
+            # On 3-core macos-arm64, skip --release (which cannot reuse ws-test's debug CAS and would recompile the
+            # whole ui tree, ~40 CPU-s) and run the debug build once native_cas.ready lands (~0.4s, full 500x3 ARM64 OS-thread stress).
+            INVAR_MT_SKIP_RELEASE=1 INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -514,11 +542,25 @@ jobs:
               sleep 0.2
             done
             echo "jsx-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            "$PIONC" build -o /tmp/jsx_app examples/jsx_app
-            rm -f /tmp/jsx_app
-            bash examples/embed_host/run_smoke.sh
+            "$PIONC" build -o "${{ runner.temp }}/jsx_app" examples/jsx_app
+            rm -f "${{ runner.temp }}/jsx_app"
           ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
           PID_JSX=$!; track_pid "$PID_JSX"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
+            # Precompile host.m at low priority while ws-test warms the Pion CAS, then run_smoke.sh reuses the binary
+            # and builds only the guest cdylib once native_cas.ready lands (in parallel with jsx-build).
+            nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host"
+            WAIT_START=$SECONDS
+            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
+              sleep 0.2
+            done
+            echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
+          ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
+          PID_EMBED=$!; track_pid "$PID_EMBED"
 
           (
             set -euo pipefail
@@ -534,18 +576,25 @@ jobs:
 
           FAIL=0
           WS_TEST_OK=1
-          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
+          wait "$PID_WS_TEST" || { echo "::error::macOS targeted unit tests failed"; FAIL=1; WS_TEST_OK=0; }
           if [ "$WS_TEST_OK" -eq 1 ]; then
-            bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
-              || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
+            python3 scripts/ci-macos-pkgs.py --verify-json "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
+              || { echo "::error::macOS targeted test JSON validation failed"; FAIL=1; }
           fi
           # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
-          echo "=== Workspace unit tests ==="
-          if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
-            cat "$CI_JSON_DIR/ws_test.json"
+          echo "=== macOS targeted unit tests (Stage 1) ==="
+          if [ -s "$CI_JSON_DIR/ws_test_stage1.json" ]; then
+            cat "$CI_JSON_DIR/ws_test_stage1.json"
           fi
-          if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
-            cat "${{ runner.temp }}/ci-logs/ws-test.err"
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test-stage1.err" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+          fi
+          echo "=== macOS targeted unit tests (Stage 2: macOS-linked + core) ==="
+          if [ -s "$CI_JSON_DIR/ws_test_rest.json" ]; then
+            cat "$CI_JSON_DIR/ws_test_rest.json"
+          fi
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test-rest.err" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test-rest.err"
           fi
           if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
             cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
@@ -557,6 +606,7 @@ jobs:
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
+          wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
           echo "=== invar doctor ==="
           cat "${{ runner.temp }}/ci-logs/doctor.log"
@@ -570,6 +620,8 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
           echo "=== JSX example build ==="
           cat "${{ runner.temp }}/ci-logs/jsx-build.log"
+          echo "=== Embedded host smoke ==="
+          cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
 
@@ -679,7 +731,25 @@ jobs:
 
       - name: Timing report
         if: always()
-        run: python3 scripts/ci-timing-report.py
+        run: |
+          for pf in "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"; do
+            [ -f "$pf" ] || continue
+            PID="$(cat "$pf" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+          done
+          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
         if: always()
@@ -818,8 +888,27 @@ jobs:
           SECONDS=0
           chmod +x "$PIONC" "$PION_QBE"
           mkdir -p "$PION_CACHE_DIR"
-          # macos-arm64's own command, so what it leaves in the CAS is what that job looks up.
-          python3 scripts/invar test --json > "$RUNNER_TEMP/seed.json" 2> "$RUNNER_TEMP/seed.err" &
+          # macos-arm64's own targeted commands, so what they leave in the CAS is what that job looks up.
+          (
+            set -euo pipefail
+            CHILD=""
+            trap '[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null || true; exit 143' TERM INT
+            STAGE1_PKG="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            python3 scripts/invar test --pkg "$STAGE1_PKG" --json > "$RUNNER_TEMP/seed_stage1.json" 2> "$RUNNER_TEMP/seed.err" &
+            CHILD=$!
+            wait "$CHILD"
+            CHILD=""
+            REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
+            REST_ARGS=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
+            done <<< "$REST_OUT"
+            [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
+            python3 scripts/invar test "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
+            CHILD=$!
+            wait "$CHILD"
+            CHILD=""
+          ) &
           PID=$!
           echo "$PID" > "$RUNNER_TEMP/ci-bg.pids"
           KIND=full
@@ -928,8 +1017,19 @@ jobs:
 
       - name: Sample CPU use for the timing report
         run: |
-          nohup bash -c 'while :; do echo "$(date +%s) $(head -n 1 /proc/stat)"; sleep 2; done' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          nohup bash -c '
+            spid=""
+            trap '\''[ -n "$spid" ] && kill "$spid" 2>/dev/null || true; exit 0'\'' TERM INT
+            while :; do
+              echo "$(date +%s) $(head -n 1 /proc/stat)"
+              sleep 2 &
+              spid=$!
+              wait "$spid" 2>/dev/null || true
+              spid=""
+            done
+          ' > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler.pid"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1649,7 +1749,24 @@ jobs:
 
       - name: Timing report
         if: always()
-        run: python3 scripts/ci-timing-report.py
+        run: |
+          if [ -f "$RUNNER_TEMP/cpu-sampler.pid" ]; then
+            PID="$(cat "$RUNNER_TEMP/cpu-sampler.pid" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+            rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          fi
+          python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
         if: always()
@@ -1680,8 +1797,19 @@ jobs:
 
       - name: Sample CPU use for the timing report
         run: |
-          nohup bash -c 'while :; do echo "$(date +%s) $(head -n 1 /proc/stat)"; sleep 2; done' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          nohup bash -c '
+            spid=""
+            trap '\''[ -n "$spid" ] && kill "$spid" 2>/dev/null || true; exit 0'\'' TERM INT
+            while :; do
+              echo "$(date +%s) $(head -n 1 /proc/stat)"
+              sleep 2 &
+              spid=$!
+              wait "$spid" 2>/dev/null || true
+              spid=""
+            done
+          ' > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler.pid"
 
       - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -2103,7 +2231,24 @@ jobs:
 
       - name: Timing report
         if: always()
-        run: python3 scripts/ci-timing-report.py
+        run: |
+          if [ -f "$RUNNER_TEMP/cpu-sampler.pid" ]; then
+            PID="$(cat "$RUNNER_TEMP/cpu-sampler.pid" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+            rm -f "$RUNNER_TEMP/cpu-sampler.pid"
+          fi
+          python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
         if: always()

@@ -40,7 +40,7 @@ test "field_align_halo_3x_centered_gpu_offscreen" {
   if !is_supported() {
     return
   }
-  let png_path = "/tmp/invar_field_align_halo_3x_\{process_id()}.png"
+  let png_path = film_test_tmp("invar_field_align_halo_3x_\{process_id()}.png")
   let sc = 3.0
   let f_halo = ui::Field::new(text="Halo")
   let f_bare = ui::Field::new(text="Halo")

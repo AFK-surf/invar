@@ -464,3 +464,36 @@ fn faces_from_env() -> Unit {
     }
   }
 }
+
+///|
+/// Whether words may be set in `face` as a subtree says it (View::words_face): one of the faces for words that name them
+/// (view's words_face_least to words_face_most), given (face_add); else they stay in their own.
+fn words_face_on(face : Int) -> Bool {
+  face >= view::words_face_least && face <= view::words_face_most && face_given(face)
+}
+
+///|
+/// What a node's plain words in `face` (View::words_face) add to their style: the face, where it is given.
+fn words_face_style(face : Int) -> Int {
+  if words_face_on(face) {
+    hostapi::style_face(face)
+  } else {
+    0
+  }
+}
+
+///|
+/// A node's words in pieces in `face` (View::words_face): each piece that names no face of its own and is neither code
+/// nor `mono` set in it, the rest as they say; as given where the face is not one words may be set in or none takes it.
+fn words_face_runs(runs : Array[text::Run], face : Int) -> Array[text::Run] {
+  if !words_face_on(face) || !collections::arr_iter(runs).any(fn(r) { r.face is Option::None && !r.code && !r.mono }) {
+    return runs
+  }
+  collections::arr_map(runs, fn(r) {
+    if r.face is Option::None && !r.code && !r.mono {
+      text::Run::{ ..r, face: Some(face) }
+    } else {
+      r
+    }
+  })
+}

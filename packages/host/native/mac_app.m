@@ -43,6 +43,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "non_mod_keys.h"
 #include "late_event.h"  // an event of a window that has closed: dropped
 #include "hit_rects.h"
+#include "embed_receipt.h"  // the host's receipt of an embedded view's next frame presented
 #include "notice_front.h"
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
@@ -51,6 +52,7 @@ __asm__(".linker_option \"-framework\", \"Network\"");
 // (game controllers, mb_host_gamepads: GameController's, asked of the linker the same way)
 __asm__(".linker_option \"-framework\", \"GameController\"");
 __asm__(".linker_option \"-framework\", \"AVFoundation\"");
+__asm__(".linker_option \"-framework\", \"CoreMedia\"");
 __asm__(".linker_option \"-framework\", \"ApplicationServices\"");
 
 mb_callbacks mb_cb;
@@ -154,6 +156,9 @@ static NSView *the_box;
  @public
   MBNonModKeys physNonModKeys;
   MbHitRects hitRects;
+  // an embedded view's receipt of its next frame presented (mb_embed_request_presented): its slot's own, gone
+  // with it
+  MbReceipt receipt;
 }
 @property(nonatomic) int wid;
 @property(nonatomic, strong) NSWindow *win;
@@ -193,6 +198,12 @@ static NSView *the_box;
 @property(nonatomic) int backOn;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL borderless;
+// a rounded panel or borderless window (its spec's "cornerRadius", points; 0 square, negative or not finite counted
+// as 0): its layers cut to it with the continuous corner curve (mac_apply_slot_round), the backdrop material too
+@property(nonatomic) double cornerRadius;
+// kept warm while hidden (its spec's "keepWarm"): its hide gives back none of its drawing (trim_render_window passed
+// by); a forced trim on display sleep or wake still takes it
+@property(nonatomic) BOOL keepWarm;
 @property(nonatomic) int desiredLevel;
 @property(nonatomic) BOOL stepDownOnResign;
 @property(nonatomic) BOOL noActivate;
@@ -354,6 +365,57 @@ void mb_app_window_round(int wid, double radius) {
     cl.masksToBounds = YES;
   }
   [w invalidateShadow];
+}
+// Whether a window opened beside the first is a rounded panel or borderless window ("cornerRadius" above 0).
+static BOOL mac_slot_rounded(MBWinSlot *slot) {
+  return slot && (slot.panel || slot.borderless) && slot.cornerRadius > 0.0;
+}
+static void mac_round_layer(CALayer *l, double radius) {
+  if (!l) return;
+  l.cornerRadius = radius;
+  l.cornerCurve = kCACornerCurveContinuous;
+  l.masksToBounds = YES;
+}
+// A rounded window's box ground: none under a material or on a transparent window, else its kept ground resolved for
+// the window's appearance now. A dynamic colour's CGColor is only what it resolves to when asked, so it is asked again
+// as the appearance changes (MBView's viewDidChangeEffectiveAppearance).
+static void mac_slot_box_ground(MBWinSlot *slot) {
+  CALayer *l = slot.box.layer;
+  if (!l) return;
+  if (slot.clearWindow || slot.backdrop) {
+    l.backgroundColor = NULL;
+    return;
+  }
+  NSColor *c = slot.savedBgColor ?: NSColor.windowBackgroundColor;
+  NSAppearance *a = slot.win.effectiveAppearance ?: NSApp.effectiveAppearance;
+  if (a) [a performAsCurrentDrawingAppearance:^{ l.backgroundColor = c.CGColor; }];
+  else l.backgroundColor = c.CGColor;
+}
+// A rounded panel or borderless window's layers cut to its radius with the continuous curve: its box, its view and the
+// backdrop material behind them (mac_apply_backdrop), so neither its ground nor the material shows past its corners.
+static void mac_apply_slot_round(MBWinSlot *slot) {
+  if (!mac_slot_rounded(slot) || !slot.win) return;
+  double radius = slot.cornerRadius;
+  // The window itself stays transparent. Only the clipped box can supply an opaque ground.
+  if (!slot.clearWindow && !slot.savedBgColor) {
+    CGColorRef ground = slot.box.layer.backgroundColor;
+    slot.savedBgColor = ground && CGColorGetAlpha(ground) == 1.0 ? [NSColor colorWithCGColor:ground]
+                                                                : NSColor.windowBackgroundColor;
+  }
+  slot.win.opaque = NO;
+  slot.win.backgroundColor = NSColor.clearColor;
+  if (slot.box) {
+    slot.box.wantsLayer = YES;
+    mac_round_layer(slot.box.layer, radius);
+    slot.box.layer.opaque = NO;
+    mac_slot_box_ground(slot);
+  }
+  if (slot.view) mac_round_layer(slot.view.layer, radius);
+  if (slot.backdropView) {
+    slot.backdropView.wantsLayer = YES;
+    mac_round_layer(slot.backdropView.layer, radius);
+  }
+  [slot.win invalidateShadow];
 }
 static void (*app_reopen_cb)(void);
 void mb_app_set_reopen(void (*fn)(void)) { app_reopen_cb = fn; }
@@ -517,7 +579,7 @@ static void mac_sync_tray_dock_policy(void);
 static uint64_t front_gen;
 static void pause_all_links(void);
 static void rebind_all_links(void);
-static void trim_all_renders(void);
+static void trim_all_renders(BOOL force_all);
 static void clear_stale_sleep_if_active(NSWindow *w);
 static void screen_changed(NSWindow *w);
 // The run's windows and the screens there are, as last said to the renderer (@hostapi.present_sample): the screens
@@ -750,6 +812,8 @@ static double settle_clock;        // ms, the frames' clock
 static double settle_wake = -1;    // when the app asked to be woken, on that clock (-1: not)
 static BOOL app_wants;             // the app (or the host for it) asked for a frame since the last one began
 static BOOL in_app_frame;          // the app's frame is being built (what it asks for there, its frame's end says)
+static BOOL presented_deferred;    // an embedded view's receipt presented as the app's frame was built: told after it
+static void presented_tell_soon(void);
 // A frame from outside asked while the app's frame was being built (a nested run loop's: a sheet the frame ran), with no
 // window shown: built once that frame is done (away_frame), not inside it, nor left till another comes.
 static BOOL away_frame_after;
@@ -1036,6 +1100,14 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (o == self.window && self.window.visible) [self requestFrame];
 }
 
+// (shown again, itself or an ancestor: an embedded view's receipt still asked has its frame asked, its frames while
+// hidden counting for none)
+- (void)viewDidUnhide {
+  [super viewDidUnhide];
+  MBWinSlot *slot = embed_mode && self.wid > 0 && win_slots ? win_slots[@(self.wid)] : nil;
+  if (slot && slot.view == self && slot->receipt.want) [self requestFrame];
+}
+
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   [self.link invalidate];
@@ -1142,6 +1214,12 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   [self drawWithWindow];
 }
 
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+  MBWinSlot *slot = win_slots[@(self.wid)];
+  if (slot && slot.view == self && mac_slot_rounded(slot)) mac_slot_box_ground(slot);
+}
+
 - (void)viewDidChangeBackingProperties {
   [super viewDidChangeBackingProperties];
   [self requestFrame];
@@ -1175,6 +1253,13 @@ static double record_t0 = -1;
 }
 
 - (void)drawFrameHere {
+  // (an embedded view's receipt: the ticket asked as the frame begins is the frame's, one asked in it the next's)
+  MBWinSlot *receipt_slot = embed_mode && self.wid > 0 ? win_slots[@(self.wid)] : nil;
+  if (receipt_slot.view != self) receipt_slot = nil;
+  // (the same view's frame drawn inside its own (a link's tick run in it): the outer frame's armed ticket put back as
+  // this one ends, on every way out)
+  uint64_t outer_armed = receipt_slot ? receipt_slot->receipt.armed : 0;
+  if (receipt_slot) receipt_slot->receipt.armed = 0;
   NSSize s = self.bounds.size;
   double scale = self.window.backingScaleFactor ?: 2.0;
   ((CAMetalLayer *)self.layer).contentsScale = scale;
@@ -1201,11 +1286,16 @@ static double record_t0 = -1;
     if (record_n >= record_from + record_frames) exit(0);
     // every frame drawn, moving or not: the video's clock
     self.wantFrame = YES;
+    if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
     return;
   }
   if (settle) app_wants = NO;
   MBWinSlot *drawn_slot = win_slots[@(self.wid)];
   BOOL was_revealing = (drawn_slot && drawn_slot.revealing);
+  if (receipt_slot && !settle) mb_receipt_arm(&receipt_slot->receipt);
+  // (a frame drawn inside another's (a link's tick run in it): the outer frame still under way as this one ends, its
+  // state put back, not cleared)
+  BOOL outer_in_app_frame = in_app_frame;
   in_app_frame = YES;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends
@@ -1220,7 +1310,13 @@ static double record_t0 = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet)
   if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
-  in_app_frame = NO;
+  in_app_frame = outer_in_app_frame;
+  if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
+  // (a receipt presented while the frame was built, in a loop run inside it: told once the outermost frame ends)
+  if (presented_deferred && !in_app_frame) {
+    presented_deferred = NO;
+    presented_tell_soon();
+  }
   if (away_frame_after) {
     away_frame_after = NO;
     away_frame_soon();
@@ -2727,7 +2823,8 @@ static int mac_apply_backdrop(int wid, int kind) {
   if (kind < 0 || kind > 5) return 0;
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.win || !slot.box || !slot.view) return 0;
-  if (slot.clearWindow) return kind == 0 ? 1 : 0;
+  // (a transparent window takes none, but a rounded one: the material cut to its corners as its ground is)
+  if (slot.clearWindow && !mac_slot_rounded(slot)) return kind == 0 ? 1 : 0;
   if (kind == 0) {
     if (slot.backdropView) {
       [slot.backdropView removeFromSuperview];
@@ -2735,10 +2832,15 @@ static int mac_apply_backdrop(int wid, int kind) {
     }
     if (slot.backdrop != 0) {
       slot.backdrop = 0;
-      mb_render_set_clear(wid, 0);
-      slot.win.backgroundColor = slot.savedBgColor ?: NSColor.windowBackgroundColor;
-      slot.savedBgColor = nil;
-      slot.win.opaque = YES;
+      // (a transparent window stays so)
+      mb_render_set_clear(wid, slot.clearWindow ? 1 : 0);
+      if (mac_slot_rounded(slot)) {
+        mac_apply_slot_round(slot);
+      } else {
+        slot.win.backgroundColor = slot.savedBgColor ?: NSColor.windowBackgroundColor;
+        slot.savedBgColor = nil;
+        slot.win.opaque = YES;
+      }
       if (wid == 0) set_ground();
       int prev = win_active;
       win_use(wid);
@@ -2760,6 +2862,7 @@ static int mac_apply_backdrop(int wid, int kind) {
   }
   slot.backdropView.material = mat;
   slot.backdrop = kind;
+  mac_apply_slot_round(slot);
   mb_render_set_clear(wid, 1);
   slot.box.layer.backgroundColor = NULL;
   slot.win.opaque = NO;
@@ -3131,6 +3234,8 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
   mac_hit_rects_sync_monitors();
 }
 
+#import "mac_display_stream.h"
+
 // Runtime-loaded ScreenCaptureKit protocols (zero link-time ScreenCaptureKit.framework dependency;
 // compiles cleanly with -mmacosx-version-min=13.0 and runs single-frame capture on macOS 14.0+).
 @protocol MBSCDisplay <NSObject>
@@ -3171,14 +3276,26 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
              completionHandler:(void (^)(CGImageRef image, NSError *error))handler;
 @end
 
-static mb_capture_inflight mac_captures;
-static int mac_captures_inited;
-
-static void mac_display_capture_on_layer_destroy(int32_t layer_id) {
-  if (mac_captures_inited) mb_capture_inflight_cancel_layer(&mac_captures, layer_id);
+int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  if (wid < -1 || layer <= 0 || fps <= 0 || dim < 0) return 0;
+  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  int32_t owner = wid < 0 ? win_active : wid;
+  if (!win_slots[@(owner)].win) return 0;
+  if (!mb_host_layer_supported()) return 0;
+  NSScreen *screen = wid < 0 ? mac_screen_at_cursor() : mac_screen_for_wid(wid);
+  CGDirectDisplayID did = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+  if (!did) return 0;
+  CGFloat scale = screen.backingScaleFactor;
+  int32_t w = 0, h = 0;
+  if (!mb_capture_fit_dims((int)llround(screen.frame.size.width * scale),
+                           (int)llround(screen.frame.size.height * scale), dim, &w, &h)) return 0;
+  mac_capture_init();
+  for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; i++) {
+    mb_capture_slot *slot = &mac_captures.slots[i];
+    if (slot->active && !slot->cancelled && slot->layer_id == layer) return 0;
+  }
+  return mac_stream_begin(owner, layer, did, w, h, fps, mips);
 }
-
-static void say_system(NSDictionary *said);
 
 static void mac_display_capture_post_result(int32_t req_id, int32_t layer_id, int ok, int32_t w, int32_t h) {
   say_system(@{
@@ -3193,7 +3310,7 @@ static void mac_display_capture_post_result(int32_t req_id, int32_t layer_id, in
 }
 
 static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32_t max_dim) {
-  if (!scr || layer_id <= 0 || max_dim < 0) return 0;
+  if (!scr || layer_id <= 0 || max_dim < 0 || mac_stream_for_layer(layer_id)) return 0;
   if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
   if (!mb_host_layer_supported()) return 0;
   if (!CGPreflightScreenCaptureAccess()) return 0;
@@ -3241,11 +3358,7 @@ static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32
     return 0;
   }
 
-  if (!mac_captures_inited) {
-    mb_capture_inflight_reset(&mac_captures);
-    mb_render_set_layer_destroy_hook(mac_display_capture_on_layer_destroy);
-    mac_captures_inited = 1;
-  }
+  mac_capture_init();
   int32_t req_id = mb_capture_inflight_begin(&mac_captures, layer_id);
   if (req_id <= 0) return 0;
 
@@ -3573,11 +3686,13 @@ void mb_host_set_full_screen(int32_t on) {
 
 // How round the system draws the window's corners (@hostapi.window_corner), in points: what AppKit's own frame of it
 // says (16 on macOS 27, for a window with a title bar, one see-through over its content, one with a toolbar alike);
-// where it says nothing, by the system's version (16 since macOS 26, 10 before). None filling the screen.
+// where it says nothing, by the system's version (16 since macOS 26, 10 before). None filling the screen. A panel or
+// borderless window has no frame of the system's: its own "cornerRadius" (mac_apply_slot_round), else square.
 double mb_host_window_corner(void) {
   MBWinSlot *slot = slot_now();
   NSWindow *w = slot.win;
   if (!w || slot.fullScreenOn) return 0;
+  if (slot.panel || slot.borderless) return slot.cornerRadius;
   SEL s = NSSelectorFromString(@"_cornerRadius");
   if ([w respondsToSelector:s]) {
     NSMethodSignature *sig = [w methodSignatureForSelector:s];
@@ -3885,6 +4000,7 @@ static void win_closed(int wid) {
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
   BOOL was_app_closing = slot.closing;
+  mac_stream_window_closed(wid);
   [win_slots removeObjectForKey:@(wid)];
   mac_hit_rects_sync_monitors();
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
@@ -3946,6 +4062,9 @@ static int win_open(NSString *what) {
   BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
   BOOL ignores_mouse = [spec[@"ignoresMouseEvents"] isEqual:@YES];
   BOOL exclude_capture = [spec[@"excludeFromCapture"] isEqual:@YES];
+  double corner_radius = spec_num(spec, @"cornerRadius");
+  if (!(corner_radius > 0.0) || !isfinite(corner_radius)) corner_radius = 0.0;
+  BOOL keep_warm = [spec[@"keepWarm"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
@@ -3989,6 +4108,8 @@ static int win_open(NSString *what) {
                               NSWindowStyleMaskMiniaturizable;
     if (inset) style |= NSWindowStyleMaskFullSizeContentView;
     w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    // AppKit can ignore toggleFullScreen: at floating levels unless the window is explicitly primary.
+    w.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
   }
   w.releasedWhenClosed = NO;
   w.title = given_title.length ? given_title : (first.title ?: @"");
@@ -4033,6 +4154,8 @@ static int win_open(NSString *what) {
   slot.inset = inset;
   slot.panel = panel;
   slot.borderless = borderless;
+  slot.cornerRadius = (panel || borderless) ? corner_radius : 0.0;
+  slot.keepWarm = keep_warm;
   slot.desiredLevel = desired_level;
   slot.stepDownOnResign = step_down;
   slot.clearWindow = clear ? YES : NO;
@@ -4043,6 +4166,7 @@ static int win_open(NSString *what) {
   static int opened;
   slot.opened = ++opened;
   win_slots[@(wid)] = slot;
+  mac_apply_slot_round(slot);
   if (step_down) mac_ensure_resign_observers();
   mac_apply_slot_level(slot);
   making_inset = -1;
@@ -4418,13 +4542,14 @@ static void trim_render_window(int wid) {
   mb_render_use(back);
 }
 
-static void trim_all_renders(void) {
-  if (win_slots.count < 2) {
+static void trim_all_renders(BOOL force_all) {
+  if (!win_slots.count) {
     mb_render_trim();
     return;
   }
   int back = win_active;
   for (NSNumber *k in win_slots) {
+    if (!force_all && win_slots[k].keepWarm) continue;
     mb_render_use(k.intValue);
     mb_render_trim();
   }
@@ -4509,7 +4634,7 @@ static void clear_stale_sleep_if_active(NSWindow *w) {
   uint64_t since = asleep_at;
   asleep_at = 0;
   screens_asleep = 0;
-  trim_all_renders();
+  trim_all_renders(YES);
   if (since) {
     say_shown(since);
     woke_said_at = MB_HOST_MONO_NS() ?: 1;
@@ -4593,7 +4718,8 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
   }
   if (wid >= 0) {
     mb_views_set_window_visible(wid, 0);
-    trim_render_window(wid);
+    // (kept warm: shown again at once, its drawing kept; a forced trim still takes it)
+    if (!(slot && slot.keepWarm)) trim_render_window(wid);
   }
   if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
   tell_state();
@@ -4945,7 +5071,7 @@ static void watch_sleep(void) {
                 woke_said_at = 0;
                 NSWindow *w = win_slots[@0].win ?: the_view.window;
                 if (screens_asleep && (!w || MB_HOST_DISPLAY_ACTIVE(w))) screens_asleep = 0;
-                trim_all_renders();
+                trim_all_renders(YES);
                 if (!already_said) say_shown(since);
                 rebind_all_links();
                 tell_state_with_rebind(YES);
@@ -4962,7 +5088,7 @@ static void watch_sleep(void) {
                 uint64_t since = asleep_at;
                 asleep_at = 0;
                 screens_asleep = 0;
-                trim_all_renders();
+                trim_all_renders(YES);
                 if (since) {
                   say_shown(since);
                   woke_said_at = MB_HOST_MONO_NS() ?: 1;
@@ -5710,11 +5836,79 @@ void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn) {
   embed_unhandled_key_cb = fn;
 }
 
+// The host's receipts of an embedded view's next frame presented (apple.h mb_embed_request_presented): asked by ticket,
+// snapshot as a frame begins (drawFrameHere), carried by the frame presented to the presenting queue (apple_render.m
+// mb_render_present_receipt: never handed on to the frame that takes its place before it is drawn), said back on the
+// main queue once it had a drawable, was not degraded and its commands completed, its window still in its slot (forget
+// epoch), then found still asked in the slot there (the slot object: one made again in the wid has none), and told
+// outside the app's frame, cleared before it is told.
+static mb_embed_presented_fn presented_fn;
+static uint64_t presented_seq;
+static BOOL presented_queued;
+
+MB_EMBED_RECEIPT_API void mb_embed_set_presented_callback(mb_embed_presented_fn fn) { presented_fn = fn; }
+
+MB_EMBED_RECEIPT_API uint64_t mb_embed_request_presented(int32_t wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return 0;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.embedded || !slot.view) return 0;
+  uint64_t t = mb_receipt_ask(&slot->receipt, &presented_seq);
+  // (a frame for it, presented even if nothing changed; nothing more asked if it is not presented)
+  [slot.view requestFrame];
+  return t;
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket) {
+  if (wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (slot) mb_receipt_cancel(&slot->receipt, ticket);
+}
+
+static void presented_tell(void) {
+  if (in_app_frame) {
+    presented_deferred = YES;
+    return;
+  }
+  // (by wid, each looked up again: what one is told may detach or attach any)
+  for (int k = 1; k < MB_WINS; k++) {
+    MBWinSlot *slot = win_slots[@(k)];
+    uint64_t t = slot ? mb_receipt_take(&slot->receipt) : 0;
+    mb_embed_presented_fn fn = presented_fn;
+    if (t && fn) fn((int32_t)k, t);
+  }
+}
+
+static void presented_tell_soon(void) {
+  if (presented_queued) return;
+  presented_queued = YES;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    presented_queued = NO;
+    presented_tell();
+  });
+}
+
+// (the renderer's word, on the main queue: a frame of ticket `t` presented for window `wid`)
+// (the renderer's retry of window `wid`'s failed frame as it comes due: its receipt still asked, that view's frame
+// asked, mb_host_gpu_failed asking the window in place's)
+static void embed_retry(int wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (slot && slot.view && slot->receipt.want) [slot.view requestFrame];
+}
+
+static void embed_presented(int wid, uint64_t t) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (slot && mb_receipt_presented(&slot->receipt, t)) presented_tell();
+}
+
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
   embed_mode = YES;
   window_content_zoom = 1.0;
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
+  mb_render_set_presented_hook(embed_presented);
+  mb_render_set_retry_hook(embed_retry);
   mac_install_key_up_monitor();
   if (!win_slots) win_slots = [NSMutableDictionary new];
   if (!win_slots[@0]) {
@@ -5837,6 +6031,7 @@ void mb_embed_detach(int32_t wid) {
   [slot.box removeFromSuperview];
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
+  mac_stream_window_closed(wid);
   [win_slots removeObjectForKey:@(wid)];
   mac_hit_rects_sync_monitors();
   if (win_active == wid) {
@@ -6040,7 +6235,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                       object:w
                                                        queue:nil
-                                                  usingBlock:^(NSNotification *n) { exit(0); }];
+                                                  usingBlock:^(NSNotification *n) { mac_stream_window_closed(0); exit(0); }];
     watch_sleep();
     network_start();
     for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
@@ -6399,7 +6594,13 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     mb_render_skip_hidden();
     return;
   }
-  mb_render_present(buf, count, r, g, b);
+  // (an embedded view's receipt the frame was begun with, still asked: carried by the frame to its present)
+  // (presented as before, but a receipt counted only of a view seen: not hidden, nor any of its ancestors (the host's
+  // own views); shown again, viewDidUnhide asks the frame that counts)
+  uint64_t receipt = embed_mode && win_active > 0 && slot && in_app_frame && !v.hiddenOrHasHiddenAncestor
+                         ? mb_receipt_frame_ticket(&slot->receipt)
+                         : 0;
+  mb_render_present_receipt(buf, count, r, g, b, receipt);
 }
 
 // What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the
@@ -6510,6 +6711,43 @@ void mb_host_clipboard_secret_off(void) {
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   if (secret_count >= 0 && pb.changeCount == secret_count) [pb clearContents];
   secret_count = -1;
+}
+
+int32_t mb_host_clipboard_files_supported(void) { return 1; }
+
+int64_t mb_host_clipboard_gen(void) {
+  NSPasteboard *pb = [NSPasteboard generalPasteboard];
+  return pb ? pb.changeCount : -1;
+}
+
+// Run all path resolution and metadata queries on the worker. Only URLs cross to AppKit.
+void *mb_host_clipboard_files_prepare(const char *paths) {
+  @autoreleasepool {
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    for (const char *p = paths; *p; p += strlen(p) + 1) {
+      NSString *path = [NSString stringWithUTF8String:p];
+      NSURL *url = path ? [NSURL fileURLWithPath:path isDirectory:NO] : nil;
+      struct stat info;
+      if (!url || !url.fileSystemRepresentation || stat(url.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode))
+        return NULL;
+      [urls addObject:url];
+    }
+    return urls.count ? (__bridge_retained void *)[urls copy] : NULL;
+  }
+}
+
+void mb_host_clipboard_files_free(void *prepared) { CFRelease(prepared); }
+
+static int mac_publish_files(NSPasteboard *pb, void *prepared, int64_t expected) {
+  if (!pb || !prepared || (expected >= 0 && pb.changeCount != expected)) return 0;
+  // As for secret_off, AppKit provides no cross-process compare-and-clear.
+  [pb clearContents];
+  secret_count = -1;
+  return [pb writeObjects:(__bridge NSArray *)prepared] ? 1 : 0;
+}
+
+int32_t mb_host_clipboard_files_publish(void *prepared, int64_t expected) {
+  return mac_publish_files([NSPasteboard generalPasteboard], prepared, expected);
 }
 
 // A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): write raw PNG on
@@ -6998,7 +7236,7 @@ static uint64_t told_windows = UINT64_MAX;
 // (no window shown: what drawing holds given back, the frame shown kept, and the glyphs' tables with the atlases
 // (mb_text_trim, mb_render_trim), then the runtime's free memory; a frame after makes what it needs again)
 static void trim_hidden(void) {
-  trim_all_renders();
+  trim_all_renders(displays_off());
   mb_text_trim();
   trim_pion_runtime();
 }

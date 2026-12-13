@@ -881,10 +881,17 @@ static int ad_rb_busy_sum(void) {
   return sum;
 }
 
+// (up to 8 s: a shared runner's GPU queue can hold a read back past 2 s; one that never ends still fails, and says how
+// many were busy and for how long)
 static void wait_ad_rb_idle(void) {
-  double deadline = CACurrentMediaTime() + 2.0;
+  double start = CACurrentMediaTime();
+  double deadline = start + 8.0;
   while (ad_rb_busy_sum() > 0 && CACurrentMediaTime() < deadline) usleep(100);
-  CHECK(ad_rb_busy_sum() == 0);
+  int busy = ad_rb_busy_sum();
+  if (busy != 0) {
+    printf("apple_render_batch_test: read backs still busy after %.0f ms: %d\n", (CACurrentMediaTime() - start) * 1000.0, busy);
+  }
+  CHECK(busy == 0);
 }
 
 static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {
@@ -1214,22 +1221,37 @@ static void test_settle_keeps_app_frame(CAMetalLayer *layer) {
   MBFrame *app = rw->pending;
   int had = app != nil && !app->is_settle;
   int n0 = app ? app->parts.n : 0;
+  MBDirty sd = rw->ad_settle_dirty;
   if (app) {
     app->lat = 7;
     app->clear = 1;
   }
   os_unfair_lock_unlock(&present_mu);
-  CHECK(had);
+  CHECK(had && n0 == 2 && sd.told && !sd.whole && sd.n == 1);
   int32_t d0 = mb_host_frames_dropped();
-  CHECK(mb_render_adaptive_step(0) == 1);
-  os_unfair_lock_lock(&present_mu);
-  MBFrame *now = rw->pending;
-  CHECK(now == app);
-  CHECK(now && now->lat == 7 && now->clear == 1 && now->is_settle == 0);
-  CHECK(now && now->parts.told && (now->parts.whole || now->parts.n > n0));
-  os_unfair_lock_unlock(&present_mu);
-  CHECK(mb_host_frames_dropped() == d0);
-  if (app) app->clear = 0;
+  const double strip[4] = {0, 190, 400, 40};
+  for (int step = 0; step < 2; step++) {
+    CHECK(mb_render_adaptive_step(0) == 1);
+    os_unfair_lock_lock(&present_mu);
+    MBFrame *now = rw->pending;
+    CHECK(now == app);
+    CHECK(now && now->lat == 7 && now->clear == 1 && now->is_settle == 0);
+    CHECK(now && now->parts.told && !now->parts.whole && now->parts.glass_closure);
+    CHECK(now && now->parts.n == n0);
+    if (now && now->parts.n == 2) {
+      CHECK(memcmp(now->parts.r[0], strip, sizeof(strip)) == 0);
+      CHECK(memcmp(now->parts.r[1], sd.r[0], sizeof(strip)) == 0);
+    }
+    if (app && step == 0) {
+      // Present already included the glass. Remove it so the next step must add it back.
+      app->parts.n = 1;
+      app->parts.glass_closure = 0;
+    } else if (app) {
+      app->clear = 0;
+    }
+    os_unfair_lock_unlock(&present_mu);
+    CHECK(mb_host_frames_dropped() == d0);
+  }
   dispatch_semaphore_signal(gate);
   present_drain();
   free(s.d);
@@ -2098,6 +2120,229 @@ static void test_copy_rect_render_discard_load_action(void) {
   if (failed == f0) printf("apple_render_batch_test: copy_rect_render_discard_load_action ok\n");
 }
 
+// The host's receipt of a frame presented (mb_render_present_receipt): said on the main queue once the frame had a
+// drawable, was not degraded and its commands completed, once per frame drawn; a frame the same as the one shown
+// presented all the same when it carries one; a frame that takes the place of one not drawn yet never inherits its
+// receipt (several replaced, one said: the one drawn, as its own); none said while in the background, one said by the
+// frame after; none for a window let go of (mb_render_forget) before the main queue gets to it.
+static int receipt_n, receipt_wid;
+static uint64_t receipt_t;
+static void receipt_hook(int wid, uint64_t t) {
+  receipt_n++;
+  receipt_wid = wid;
+  receipt_t = t;
+}
+static int retry_hook_n, retry_hook_wid;
+static void retry_hook_count(int wid) {
+  retry_hook_n++;
+  retry_hook_wid = wid;
+}
+static void main_queue_run(void) {
+  // (the frames handed over drawn, their commands completed (their completed handlers run: a buffer of the same queue
+  // committed after them completes after them), then the main queue's blocks queued by now run: one of ours queued
+  // after them comes back)
+  present_drain();
+  id<MTLCommandBuffer> last = [queue commandBuffer];
+  [last commit];
+  [last waitUntilCompleted];
+  usleep(20000);
+  __block int back = 0;
+  dispatch_async(dispatch_get_main_queue(), ^{ back = 1; });
+  double end = CACurrentMediaTime() + 10.0;
+  while (!back && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  CHECK(back);
+}
+
+static void test_presented_receipt(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_set_presented_hook(receipt_hook);
+  Scene s = {.W = 400, .H = 300};
+  // (window 1, an embedded surface's slot: wid 0 never carries one)
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+  // 1. presented: said once, with its window and ticket, on the main queue (never before it runs), once its commands
+  // completed
+  plain_frame(&s, 20);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 11);
+  present_drain();
+  CHECK(receipt_n == 0);
+  main_queue_run();
+  CHECK(receipt_n == 1 && receipt_wid == 1 && receipt_t == 11);
+  // 2. the same frame again: let go of as the one shown with none, presented and said with one (an unchanged first
+  // frame after the ask)
+  int drawn0 = present_drawn;
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(present_drawn == drawn0);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 12);
+  present_drain();
+  CHECK(present_drawn == drawn0 + 1);
+  main_queue_run();
+  CHECK(receipt_n == 2 && receipt_t == 12);
+  // 2b. receipt frames drawn in part (the canvas: only the rect said changed drawn, the rest kept) are the frame: each
+  // compared byte for byte with the same frame drawn cold and whole (read_last). One that changes a rect, then the same
+  // frame again with a rect said changed but nothing changed (a receipt's frame is never let go of as the one shown).
+  {
+    receipt_n = 0;
+    plain_frame(&s, 40);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+    plain_frame(&s, 44);
+    mb_host_render_dirty(40, 200, 30, 20);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+    CHECK(rw->cv && rw->cv_ok);
+    for (int k = 0; k < 2; k++) {
+      if (k == 0) plain_frame(&s, 48);
+      mb_host_render_dirty(44, 200, 30, 20);
+      int partial0 = (int)rw->said.n, whole0 = rw->said.whole;
+      mb_render_present_receipt(s.d, s.n, 1, 1, 1, 21 + k);
+      present_drain();
+      int cw = 0, ch = 0, lw = 0, lh = 0;
+      uint8_t *drawn = read_texture(rw->cv, &cw, &ch);
+      uint8_t *cold = read_last(&lw, &lh);
+      int same = drawn && cold && cw == lw && ch == lh && memcmp(drawn, cold, (size_t)cw * ch * 4) == 0;
+      if (!same)
+        fprintf(stderr, "apple_render_batch_test: receipt partial frame %d differs from cold (%dx%d vs %dx%d)\n", k, cw,
+                ch, lw, lh);
+      CHECK(partial0 == 1 && !whole0 && rw->cv_ok && same);
+      free(drawn);
+      free(cold);
+    }
+    main_queue_run();
+    CHECK(receipt_n == 2);
+  }
+  // 3. continuous frames handed over while the queue is held: each replaced before drawn, the one drawn said once
+  receipt_n = 0;
+  dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  for (int k = 0; k < 3; k++) {
+    plain_frame(&s, 60 + 40 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present_receipt(s.d, s.n, 1, 1, 1, 13);
+  }
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  main_queue_run();
+  CHECK(receipt_n == 1 && receipt_t == 13);
+  // 4. one with a receipt replaced by one without (built once it was withdrawn): none said
+  receipt_n = 0;
+  gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+  });
+  plain_frame(&s, 200);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 14);
+  plain_frame(&s, 240);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  main_queue_run();
+  CHECK(receipt_n == 0);
+  // 5. in the background: nothing drawn, none said; the frame after, presented, says it
+  mb_render_background();
+  plain_frame(&s, 280);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 15);
+  present_drain();
+  main_queue_run();
+  CHECK(receipt_n == 0);
+  mb_render_foreground();
+  mb_render_use(1);
+  plain_frame(&s, 300);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 15);
+  present_drain();
+  main_queue_run();
+  CHECK(receipt_n == 1 && receipt_t == 15);
+  // 5b. its command buffer failed (a GPU error, as its completed handler finds it): none said; the frame drawn during
+  // the failure's back-off is dropped (no drawable asked for): none said; the frame after the back-off says it.
+  receipt_n = 0;
+  int backoff_base = gpu_backoff_base_ms;
+  gpu_backoff_base_ms = 1500;  // (long enough to draw a frame inside it on a loaded machine)
+  atomic_store(&mb_test_cb_fail, 1);
+  plain_frame(&s, 310);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 17);
+  main_queue_run();
+  CHECK(receipt_n == 0 && atomic_load(&mb_test_cb_fail) == 0);
+  CHECK(atomic_load(&rw->gpu_backoff_until_us) > (uint64_t)(CACurrentMediaTime() * 1e6));
+  int dropped0 = (int)atomic_load(&present_dropped);
+  plain_frame(&s, 311);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 17);
+  main_queue_run();
+  CHECK((int)atomic_load(&present_dropped) > dropped0 && receipt_n == 0);
+  while (atomic_load(&rw->gpu_backoff_until_us) > (uint64_t)(CACurrentMediaTime() * 1e6)) usleep(5000);
+  plain_frame(&s, 312);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 17);
+  main_queue_run();
+  CHECK(receipt_n == 1 && receipt_t == 17);
+  gpu_backoff_base_ms = backoff_base;
+  // 5c. no room for its floats (memory out): nothing drawn, none said; with a receipt (only then) its frame asked again
+  // after a back-off (gpu_schedule_retry), told by window (the retry hook) as it comes due; that frame says it
+  {
+    double end = CACurrentMediaTime() + 5.0;
+    while (gpu_retry_state[1].due_us != 0 && CACurrentMediaTime() < end)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    CHECK(gpu_retry_state[1].due_us == 0);
+    mb_render_set_retry_hook(retry_hook_count);
+    retry_hook_n = 0;
+    receipt_n = 0;
+    test_fail_next_room = 1;
+    next_cap = 0;
+    plain_frame(&s, 316);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    CHECK(gpu_retry_state[1].due_us == 0);
+    next_cap = 0;
+    mb_render_present_receipt(s.d, s.n, 1, 1, 1, 19);
+    test_fail_next_room = 0;
+    CHECK(gpu_retry_state[1].due_us != 0);
+    main_queue_run();
+    CHECK(receipt_n == 0);
+    end = CACurrentMediaTime() + 5.0;
+    while (retry_hook_n == 0 && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    CHECK(retry_hook_n == 1 && retry_hook_wid == 1);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present_receipt(s.d, s.n, 1, 1, 1, 19);
+    main_queue_run();
+    CHECK(receipt_n == 1 && receipt_t == 19);
+    mb_render_set_retry_hook(NULL);
+  }
+  // 6. presented, its commands completed (its completed handler run, its word queued for the main queue), then the
+  // window let go of before the main queue runs: none said (the epoch looked at again on the main queue)
+  receipt_n = 0;
+  plain_frame(&s, 320);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present_receipt(s.d, s.n, 1, 1, 1, 16);
+  present_drain();
+  {
+    id<MTLCommandBuffer> last = [queue commandBuffer];
+    [last commit];
+    [last waitUntilCompleted];
+    usleep(20000);
+  }
+  mb_render_forget(1);
+  main_queue_run();
+  CHECK(receipt_n == 0);
+  mb_render_set_presented_hook(NULL);
+  mb_render_use(0);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: presented_receipt ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -2123,6 +2368,7 @@ int main(void) {
       CAMetalLayer *layer2 = [CAMetalLayer layer];
       layer2.allowsNextDrawableTimeout = NO;
       test_present_wind_down(layer, layer2);
+      test_presented_receipt(layer, layer2);
     }
     test_ad_converge();
     test_backdrop_back();

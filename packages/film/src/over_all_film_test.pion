@@ -114,7 +114,7 @@ fn oaf_page(toaster : Bool, shown_at_start : Bool, stays : Double) -> (view::Vie
 fn oaf_render(tag : String, build : (view::View) -> Unit, script : String, at : Double) -> FixedArray[Byte] {
   host::install()
   let dir = hostapi::process_env("INVAR_OVER_ALL_SHOTS")
-  let png_path = if dir != "" { dir + "/" + tag + ".png" } else { "/tmp/invar_over_all_film_\{tag}_\{process_id()}.png" }
+  let png_path = if dir != "" { dir + "/" + tag + ".png" } else { film_test_tmp("invar_over_all_film_\{tag}_\{process_id()}.png") }
   let ok = picture(build, path=png_path, w=oaf_w.to_double(), h=oaf_h.to_double(), scale=1.0, script=script, at=at)
   oaf_check(ok, "film::picture must succeed for " + tag)
   let img_id = hostapi::image_load(png_path, 1024)

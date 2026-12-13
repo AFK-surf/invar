@@ -105,6 +105,7 @@ test "native_host_install_and_system_probes" {
   // macOS platform == 0, Linux platform == 5
   let plat = hostapi::platform()
   assert(plat == 0 || plat == 5, "native platform must be macOS (0) or Linux (5)")
+  assert(hostapi::window_level_supported() == (plat == 0), "macOS supports levels, Linux needs an open display")
   assert(hostapi::now() > 0.0, "monotonic clock must be positive")
   assert(hostapi::wall_ms() > 1577836800000.0, "wall_ms must be after 2020")
   assert(hostapi::atlas_size(false) == 4096, "alpha glyph atlas must be 4096")
@@ -1670,6 +1671,25 @@ test "native_host wires all 8 synced hooks cleanly" {
   (h.set_win_text_tuning)(false)
   let _hidden = h.frame_hidden()
   (h.dv_ime_let_go)()
+}
+
+test "native clipboard files: wait for metadata and preserve a reentrant copy" {
+  let h = native_host()
+  assert(h.clipboard_files_supported(), "desktop file copies supported")
+  let told : Array[Bool] = []
+  h.clipboard_set_files_then([], fn(ok) { told.push(ok) })
+  assert(told.length() == 1 && !told[0], "empty copy rejected synchronously")
+  let slot = FileCopy::{ pending: Some(fn(ok : Bool) { told.push(ok) }) }
+  slot.take(fn() { -1 })
+  assert(told.length() == 1, "not ready")
+  slot.take(fn() {
+    assert(slot.pending is None, "no callback to supersede during publication")
+    slot.pending = Some(fn(ok : Bool) { told.push(ok) })
+    1
+  })
+  slot.take(fn() { 0 })
+  slot.take(fn() { 1 })
+  assert(told.length() == 3 && told[1] && !told[2], "each answered exactly once")
 }
 
 test "native clipboard_set_image_then: bytes no host can read told false at once, the clipboard untouched" {

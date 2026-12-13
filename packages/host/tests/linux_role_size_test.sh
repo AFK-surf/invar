@@ -20,6 +20,8 @@ trap cleanup EXIT
 export HOME="$root" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state"
 export MBUI_APP_ID=dev.invar.WindowTest MBUI_NO_SINGLE_INSTANCE=1 GTK_A11Y=none GDK_BACKEND=x11 GDK_SCALE=1
 unset MBUI_WINDOW MBUI_WINDOW_OF MBUI_DRIVE MBUI_DRIVE_B64 MBUI_SCRIPT MBUI_RECORD MBUI_BENCH MBUI_SHOT_DIR MBUI_WIN
+"$1" busy-close
+"$1" reuse-close
 "$1" fast
 "$1" reopen
 GDK_SCALE=2 MBUI_APP_ID=dev.invar.Scale "$1" fast
@@ -31,12 +33,18 @@ if command -v openbox >/dev/null; then
   wm=$!
 fi
 file="$XDG_STATE_HOME/$MBUI_APP_ID/window-sizes"
+shopt -s nullglob
+chmod 0644 "$file"
 "$1" save
 test -s "$file"
+[[ -f $file && ! -L $file && $(stat -c %a "$file") == 600 ]]
+leftovers=("$file".*)
+(( ${#leftovers[@]} == 0 ))
 if [[ -n $wm ]]; then
   "$1" maximize
   "$1" fullscreen
   "$1" minimize
+  "$1" levels
 else
   echo 'linux_role_size_test: SKIP WM transitions (no openbox)'
 fi
@@ -52,4 +60,11 @@ cmp "$file" "$root/saved"
 printf broken > "$file"
 "$1" default
 XDG_STATE_HOME="$root/saved" "$1" default
+# A directory at the destination makes rename fail, even when run as root.
+rm "$file"
+mkdir "$file"
+"$1" default
+[[ -d $file ]]
+leftovers=("$file".*)
+(( ${#leftovers[@]} == 0 ))
 echo 'linux_role_size_test: ok'

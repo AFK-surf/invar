@@ -2772,7 +2772,55 @@ static GLuint target_fb;
 // a round trip to the driver, a stall frame after frame as a list scrolls), again as a host tells of a surface made,
 // changed or let go (gl_surface_told: Android's Native.surfaceCreated / resize / trim, Linux's mb_render_target).
 static int fb0_ok_w = -1, fb0_ok_h = -1;
-static void gl_surface_told(void) { fb0_ok_w = fb0_ok_h = -1; }
+// the parts of a frame that differ from the one before it (points: x, y, w, h), at most this many
+#define MB_PARTS 8
+// The surface's buffers a frame drawn straight onto it can repair in part (buffer age 1 to 4): what each of the frames
+// swapped last changed against the one before it, the newest at `hist_head`. A record `partial` holds its parts; one
+// `full` was drawn whole and only starts the run (what it changed is not known). `shown` records are good: those of
+// the frames swapped since the run began, each against the same surface and ground (`key`).
+#define SURFACE_HIST_MAX 4
+enum { SURFACE_HIST_NONE, SURFACE_HIST_PARTIAL, SURFACE_HIST_FULL };
+typedef struct {
+  int valid, n;
+  double rects[MB_PARTS][4];
+} surface_hist;
+// An old view's GL thread can report its swap after another view has drawn.
+// Count only swaps reported on the drawing thread. A missing report breaks the run.
+static _Thread_local struct {
+  int shown, pending, last_view;
+  double key[9];
+  int hist_head;
+  surface_hist hist[SURFACE_HIST_MAX];
+  // (the frame drawn, recorded as its swap is reported: `pend_reset` starts the run again at it, under `pend_key`)
+  int pend_valid, pend_reset, pend_n;
+  double pend_rects[MB_PARTS][4];
+  double pend_key[9];
+} surface_run;
+
+static void surface_forget(void) {
+  surface_run.shown = surface_run.pending = 0;
+  surface_run.pend_valid = surface_run.pend_reset = 0;
+}
+static inline void surface_swapped(void) {
+  if (surface_run.pend_valid) {
+    if (surface_run.pend_reset) {
+      memcpy(surface_run.key, surface_run.pend_key, sizeof surface_run.key);
+      surface_run.hist_head = 0;
+    } else {
+      surface_run.hist_head = (surface_run.hist_head + 1) % SURFACE_HIST_MAX;
+    }
+    surface_hist *h = &surface_run.hist[surface_run.hist_head];
+    h->valid = surface_run.pend_valid;
+    h->n = surface_run.pend_n;
+    memcpy(h->rects, surface_run.pend_rects, sizeof h->rects);
+  }
+  surface_run.shown = surface_run.pending;
+  surface_run.pending = surface_run.pend_valid = surface_run.pend_reset = 0;
+}
+static void gl_surface_told(void) {
+  surface_forget();
+  fb0_ok_w = fb0_ok_h = -1;
+}
 
 static void glass_lost(void);
 static void canvas_lost(void);
@@ -2783,7 +2831,7 @@ static void offscreen_lost(void);
 
 // What the app does not paint left clear, what is under the surface showing (Android's over another app: OverActivity,
 // Native.overOther).
-static volatile int over_other;
+static _Atomic int over_other;
 
 // Programs: none compiled as a context is made (gl_setup), each made as it is first used, from what was linked before
 // (the binary cache on disk, a host that says where: Android's, Native.setShaderCacheDir) or compiled then; a host that
@@ -3844,6 +3892,41 @@ static int ensure_lens_levels(int w, int h) {
   return rebuild_levels(lens_lv, 4, &lens_w, &lens_h, nw, nh, GL_RGBA8);
 }
 
+// The only two ways this renderer lets an attachment go before writing it (glInvalidateFramebuffer); `invar audit`
+// (INVAR_E017_RAW_GLES_INVALIDATE) refuses the call anywhere else in packages/host/native. A tiler (Adreno, Mali)
+// carries a discard on into whatever pass next writes the attachment: when that pass draws only part of it (scissored,
+// a smaller viewport, blending over a copy), the rest comes back as the tiles' old contents, noise on the screen.
+//
+// gl_discard_for_full_pass: `att` of the framebuffer bound at `target` let go, only when the very next write to it is
+// an unscissored draw or a glClear covering the whole attachment (post_pass_ex over all of dst, lens_lv[0]).
+static inline void gl_discard_for_full_pass(GLenum target, GLenum att) {
+#ifdef GL_ES_VERSION_3_0
+  glInvalidateFramebuffer(target, 1, &att);
+#else
+  (void)target;
+  (void)att;
+#endif
+}
+
+// gl_blit_whole_final: src_fb's (sx0, sy0)-(sx1, sy1) blitted unscissored over all of dst_fb (0, 0)-(dst_w, dst_h),
+// what dst_fb held let go first. Only for a final target, written whole by this blit and never drawn into again after
+// it (sampled as a texture or swapped): blur_into's out->fb, the surface in canvas_shown when it is the default
+// framebuffer. Never for one a later pass draws part of (canvas_fb / canvas_fb2, lv[0], ad_fb, veil_fb): copy into
+// those with no discard. Leaves both framebuffers bound and the scissor off.
+static inline void gl_blit_whole_final(GLuint src_fb, int sx0, int sy0, int sx1, int sy1, GLuint dst_fb, int dst_w,
+                                       int dst_h, int is_default_fb) {
+  glDisable(GL_SCISSOR_TEST);
+  gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
+#ifdef GL_ES_VERSION_3_0
+  const GLenum att = is_default_fb ? GL_COLOR : GL_COLOR_ATTACHMENT0;
+  glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+#else
+  (void)is_default_fb;
+#endif
+  glBlitFramebuffer(sx0, sy0, sx1, sy1, 0, 0, dst_w, dst_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+}
+
 static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, int mode, float sg, float dx, float dy,
                          int scissored, int preserve_dst) {
   gl_bind_fb(GL_FRAMEBUFFER, dst->fb);
@@ -3856,8 +3939,7 @@ static void post_pass_ex(level *src, int sw, int sh, level *dst, int w, int h, i
     // or (0, 0, w, h)) so TBDR GPUs get hardware LOAD_OP_CLEAR on interior tiles without expanding renderArea to the
     // oversized backing texture.
     if (!scissored && w >= dst->w && h >= dst->h) {
-      const GLenum att = GL_COLOR_ATTACHMENT0;
-      glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+      gl_discard_for_full_pass(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0);
     } else {
       if (!scissored) {
         glEnable(GL_SCISSOR_TEST);
@@ -3943,12 +4025,12 @@ static int canvas_ok;
 static int shift_warm_ttl;
 
 static void canvas_invalidate(void) {
+  surface_forget();
   canvas_ok = 0;
   shift_warm_ttl = 0;
 }
 
 // the parts of the next frame that differ (points: x, y, w, h), all of it (`dirty_whole`), and whether any was said
-#define MB_PARTS 8
 static double dirty[MB_PARTS][4];
 static int dirty_n, dirty_whole, dirty_told;
 // optional pixel-aligned scroll shift of the kept canvas inside clip (points) by (dx_px, dy_px) top-left physical px
@@ -3964,19 +4046,8 @@ static void gl_dirty_add(double x, double y, double w, double h) {
   dirty_told = 1;
   if (w < 0 || h < 0) {
     dirty_whole = 1;
-  } else if (w > 0 && h > 0) {
-    // (more than it keeps: the last one grown round it)
-    if (dirty_n == MB_PARTS) {
-      double *d = dirty[MB_PARTS - 1];
-      double x1 = fmax(d[0] + d[2], x + w), y1 = fmax(d[1] + d[3], y + h);
-      d[0] = fmin(d[0], x);
-      d[1] = fmin(d[1], y);
-      d[2] = x1 - d[0];
-      d[3] = y1 - d[1];
-    } else {
-      double *d = dirty[dirty_n++];
-      d[0] = x; d[1] = y; d[2] = w; d[3] = h;
-    }
+  } else {
+    mb_dirty_part_add(dirty, &dirty_n, MB_PARTS, x, y, w, h);
   }
 }
 
@@ -3997,7 +4068,7 @@ static void gl_shift_set(double cx, double cy, double cw, double ch, int32_t dx_
   shift_dy_px = dy_px;
 }
 
-static volatile float g_light_angle = 0.0f;
+static _Atomic float g_light_angle = 0.0f;
 static void gl_set_glass_light_angle(double rad) { g_light_angle = (float)rad; }
 
 #ifndef MB_HOST_THREADS
@@ -4183,11 +4254,35 @@ static int shift_stretched(void) {
          fabs(cur_w * cur_scale - fb_w) >= 0.5 || fabs(cur_h * cur_scale - gl_view_height()) >= 0.5;
 }
 
+// One rectangle of a scroll-blit, destination [dx0, dx1) x [dy0, dy1) read from (dx + ox, dy + oy) (GL's way up), its
+// ends that any of `cov` ([x0, y0, x1, y1), the parts the frame redraws right after) spans whole across taken off
+// until none does, then copied if anything is left: what a redraw covers is never copied first.
+static void shift_blit_trimmed(int dx0, int dy0, int dx1, int dy1, int ox, int oy, const int cov[][4], int n_cov) {
+  for (int changed = 1; changed && dx1 > dx0 && dy1 > dy0;) {
+    changed = 0;
+    for (int j = 0; j < n_cov && dx1 > dx0 && dy1 > dy0; j++) {
+      const int *c = cov[j];
+      if (c[0] <= dx0 && c[2] >= dx1) {
+        if (c[1] <= dy0 && c[3] > dy0) dy0 = c[3], changed = 1;
+        if (c[3] >= dy1 && c[1] < dy1) dy1 = c[1], changed = 1;
+      }
+      if (dy1 > dy0 && c[1] <= dy0 && c[3] >= dy1) {
+        if (c[0] <= dx0 && c[2] > dx0) dx0 = c[2], changed = 1;
+        if (c[2] >= dx1 && c[0] < dx1) dx1 = c[0], changed = 1;
+      }
+    }
+  }
+  if (dx1 > dx0 && dy1 > dy0)
+    glBlitFramebuffer(dx0 + ox, dy0 + oy, dx1 + ox, dy1 + oy, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+}
+
 // Ping-pong scroll-blit: copy unchanged outer margins (up to 4 non-overlapping strips) plus the shifted interior of
-// `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST). Returns 1 on success, 0 to fall back
-// to a whole-frame redraw.
-static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
+// `clip` from `src_fb` to `dst_fb` (strictly <= 1x screen bandwidth, GL_NEAREST), less what the `n_parts` parts the
+// frame redraws next (take_parts: draw_into_rects) cover whole across a strip's ends. Returns 1 on success, 0 to fall
+// back to a whole-frame redraw.
+static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb, const int (*parts)[4], int n_parts) {
   if (fb_w <= 0 || fb_h <= 0 || shift_stretched()) return 0;
+  int vh = gl_view_height(), yv0 = fb_h - vh;
   int bx0 = (int)ceil(shift_cx * cur_scale - 1.0e-6);
   int by0 = (int)ceil(shift_cy * cur_scale - 1.0e-6);
   int bx1 = (int)floor((shift_cx + shift_cw) * cur_scale + 1.0e-6);
@@ -4195,11 +4290,27 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
   if (bx0 < 0) bx0 = 0;
   if (by0 < 0) by0 = 0;
   if (bx1 > fb_w) bx1 = fb_w;
-  if (by1 > gl_view_height()) by1 = gl_view_height();
+  if (by1 > vh) by1 = vh;
   int bw = bx1 - bx0;
   int bh = by1 - by0;
   int64_t adx = llabs((long long)shift_dx_px), ady = llabs((long long)shift_dy_px);
   if (bw <= 0 || bh <= 0 || (adx == 0 && ady == 0) || adx >= bw || ady >= bh) return 0;
+  // (the parts as edges, cut to the app's part of the surface: draw_into_rects redraws only within it (its viewport,
+  // vy0 = yv0 once it runs; vy0 and vhp still the frame before's now), never under the soft keyboard)
+  int cov[MB_PARTS][4], n_cov = 0;
+  for (int j = 0; j < n_parts && j < MB_PARTS; j++) {
+    int rx0 = parts[j][0], ry0 = parts[j][1], rx1 = parts[j][0] + parts[j][2], ry1 = parts[j][1] + parts[j][3];
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < yv0) ry0 = yv0;
+    if (rx1 > fb_w) rx1 = fb_w;
+    if (ry1 > fb_h) ry1 = fb_h;
+    if (rx1 <= rx0 || ry1 <= ry0) continue;
+    cov[n_cov][0] = rx0;
+    cov[n_cov][1] = ry0;
+    cov[n_cov][2] = rx1;
+    cov[n_cov][3] = ry1;
+    n_cov++;
+  }
   int by0_gl = fb_h - by1;
   int by1_gl = fb_h - by0;
   int dx_gl = shift_dx_px;
@@ -4207,26 +4318,22 @@ static int canvas_shift_blit(GLuint src_fb, GLuint dst_fb) {
   glDisable(GL_SCISSOR_TEST);
   gl_bind_fb(GL_READ_FRAMEBUFFER, src_fb);
   gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst_fb);
-#ifdef GL_ES_VERSION_3_0
-  {
-    const GLenum att = GL_COLOR_ATTACHMENT0;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
-  }
-#endif
+  // Never discarded first (glInvalidateFramebuffer), though the blits below cover all of it but the newly exposed strip
+  // and the parts redrawn: draw_into_rects(dst_fb, parts) follows with a scissored redraw of the damaged parts, and on
+  // a tiler (Adreno and other mobile TBDR GPUs) a glBlitFramebuffer runs apart from the 3D pass (a 2D blitter) and does
+  // not use up the discard, so that pass begins without a load and writes back its tiles as they were: the shifted
+  // interior it did not redraw left undefined, a screen of noise as it scrolls (#849: a discard outlasts a copy; #598).
   // Up to 4 non-overlapping outer strips around the clip box
-  if (by0_gl > 0) glBlitFramebuffer(0, 0, fb_w, by0_gl, 0, 0, fb_w, by0_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (by1_gl < fb_h) glBlitFramebuffer(0, by1_gl, fb_w, fb_h, 0, by1_gl, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (bx0 > 0) glBlitFramebuffer(0, by0_gl, bx0, by1_gl, 0, by0_gl, bx0, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (bx1 < fb_w) glBlitFramebuffer(bx1, by0_gl, fb_w, by1_gl, bx1, by0_gl, fb_w, by1_gl, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (by0_gl > 0) shift_blit_trimmed(0, 0, fb_w, by0_gl, 0, 0, (const int (*)[4])cov, n_cov);
+  if (by1_gl < fb_h) shift_blit_trimmed(0, by1_gl, fb_w, fb_h, 0, 0, (const int (*)[4])cov, n_cov);
+  if (bx0 > 0) shift_blit_trimmed(0, by0_gl, bx0, by1_gl, 0, 0, (const int (*)[4])cov, n_cov);
+  if (bx1 < fb_w) shift_blit_trimmed(bx1, by0_gl, fb_w, by1_gl, 0, 0, (const int (*)[4])cov, n_cov);
   // Shifted interior inside the clip box
   int dx0 = bx0 + dx_gl > bx0 ? bx0 + dx_gl : bx0;
   int dx1 = bx1 + dx_gl < bx1 ? bx1 + dx_gl : bx1;
   int dy0 = by0_gl + dy_gl > by0_gl ? by0_gl + dy_gl : by0_gl;
   int dy1 = by1_gl + dy_gl < by1_gl ? by1_gl + dy_gl : by1_gl;
-  if (dx1 > dx0 && dy1 > dy0) {
-    glBlitFramebuffer(dx0 - dx_gl, dy0 - dy_gl, dx1 - dx_gl, dy1 - dy_gl, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT,
-                      GL_NEAREST);
-  }
+  if (dx1 > dx0 && dy1 > dy0) shift_blit_trimmed(dx0, dy0, dx1, dy1, -dx_gl, -dy_gl, (const int (*)[4])cov, n_cov);
   gl_bind_fb(GL_FRAMEBUFFER, dst_fb);
   return 1;
 }
@@ -4741,51 +4848,53 @@ static int blur_into(const Grab *m, level *out) {
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
   const gl_chain_draw *chain = blur_chain && blur_chain->n > 0 ? blur_chain : NULL;
   level *blit_dst = raw_copy && !chain ? out : &lv[0];
-  gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
-  gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
-#ifdef GL_ES_VERSION_3_0
-  int cleared = 0;
-  // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
-  // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back)
-  if (chain) {
-  } else if (w >= blit_dst->w && h >= blit_dst->h) {
-    const GLenum att = GL_COLOR_ATTACHMENT0;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+  if (!chain && blit_dst != &lv[0] && w >= blit_dst->w && h >= blit_dst->h) {
+    // (blit_dst is out here: the raw copy, the slot's whole and last write)
+    gl_blit_whole_final(target_fb, m->px0, m->pb0, m->px0 + w, m->pb0 + h, blit_dst->fb, w, h, 0);
   } else {
-    // A capture is most often smaller than lv[0] (sized to the largest yet, 512 at least): the copy's own rectangle
-    // cleared first, scissored to it (#605: never the whole attachment before a partial write, #598), so a tiler
-    // begins it with LOAD_OP_CLEAR rather than loading what the level held; the blit, cut by the same scissor, writes
-    // all of it.
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, w, h);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    cleared = 1;
-  }
-#endif
-  glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, blit_dst->fb);
+    int cleared = 0;
 #ifdef GL_ES_VERSION_3_0
-  if (cleared) glDisable(GL_SCISSOR_TEST);
+    // (a chain draws into lv[0] after the copy, blending over it: nothing discarded or cleared before the copy then,
+    // a tiler (Adreno) carries a discard across the blit into the pass that draws, its tiles' old contents back. Nor
+    // is lv[0] discarded when a capture fills it: a later capture of the frame may be chained, copied into lv[0] with
+    // no discard or clear and drawn over, the discard carried across both copies into that pass (#849))
+    if (!chain) {
+      // A capture is most often smaller than lv[0] (sized to the largest yet, 512 at least): the copy's own rectangle
+      // cleared first, scissored to it (#605: never the whole attachment before a partial write, #598), so a tiler
+      // begins it with LOAD_OP_CLEAR rather than loading what the level held; the blit, cut by the same scissor,
+      // writes all of it.
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(0, 0, w, h);
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      cleared = 1;
+    }
 #endif
+    glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (cleared) glDisable(GL_SCISSOR_TEST);
+  }
   if (chain) {
     chain_draw_into_lv0(m, chain);
     if (raw_copy) {
       // (no blur: the copy as it is into the slot, nothing drawn into the slot after it)
-      gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
-      gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
-#ifdef GL_ES_VERSION_3_0
       if (w >= out->w && h >= out->h) {
-        const GLenum att = GL_COLOR_ATTACHMENT0;
-        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+        gl_blit_whole_final(lv[0].fb, 0, 0, w, h, out->fb, w, h, 0);
       } else {
+        gl_bind_fb(GL_READ_FRAMEBUFFER, lv[0].fb);
+        gl_bind_fb(GL_DRAW_FRAMEBUFFER, out->fb);
+#ifdef GL_ES_VERSION_3_0
         glEnable(GL_SCISSOR_TEST);
         glScissor(0, 0, w, h);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-      }
 #endif
-      glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-      glDisable(GL_SCISSOR_TEST);
+        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#ifdef GL_ES_VERSION_3_0
+        glDisable(GL_SCISSOR_TEST);
+#endif
+      }
       return 1;
     }
   }
@@ -8167,7 +8276,7 @@ typedef struct {
   GLuint tex;
   GLuint fb;
   int pw, ph;
-  int is_f16;
+  int is_f16, mipmaps;
   int f16_oom;
 } MBOffLayer;
 static MBOffLayer *gl_layers;
@@ -8347,10 +8456,11 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   }
   GLint prev_fb = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
-  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0) {
+  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
+    L->mipmaps = 0;
     L->f16_oom = 0;
     L->pw = L->ph = 0;
     L->is_f16 = 0;
@@ -8463,10 +8573,14 @@ static int gl_custom_build_prog(MBGlCustomShader *sh) {
       "uniform sampler2D u_tex3;\n"
       "vec4 invar_u(int i) { return u_data[clamp(i, 0, 15)]; }\n"
       "vec2 _iv_uv(vec2 uv, float fl) { return vec2(uv.x, mix(uv.y, 1.0 - uv.y, fl)); }\n"
-      "vec4 invar_tex0(vec2 uv) { return texture(u_tex0, _iv_uv(uv, u_flip.x)); }\n"
-      "vec4 invar_tex1(vec2 uv) { return texture(u_tex1, _iv_uv(uv, u_flip.y)); }\n"
-      "vec4 invar_tex2(vec2 uv) { return texture(u_tex2, _iv_uv(uv, u_flip.z)); }\n"
-      "vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }\n";
+      "vec4 invar_tex0(vec2 uv) { return textureLod(u_tex0, _iv_uv(uv, u_flip.x), 0.0); }\n"
+      "vec4 invar_tex0_lod(vec2 uv, float lod) { return textureLod(u_tex0, _iv_uv(uv, u_flip.x), lod); }\n"
+      "vec4 invar_tex1(vec2 uv) { return textureLod(u_tex1, _iv_uv(uv, u_flip.y), 0.0); }\n"
+      "vec4 invar_tex1_lod(vec2 uv, float lod) { return textureLod(u_tex1, _iv_uv(uv, u_flip.y), lod); }\n"
+      "vec4 invar_tex2(vec2 uv) { return textureLod(u_tex2, _iv_uv(uv, u_flip.z), 0.0); }\n"
+      "vec4 invar_tex2_lod(vec2 uv, float lod) { return textureLod(u_tex2, _iv_uv(uv, u_flip.z), lod); }\n"
+      "vec4 invar_tex3(vec2 uv) { return textureLod(u_tex3, _iv_uv(uv, u_flip.w), 0.0); }\n"
+      "vec4 invar_tex3_lod(vec2 uv, float lod) { return textureLod(u_tex3, _iv_uv(uv, u_flip.w), lod); }\n";
   static const char *kFSSuf =
       "\nout vec4 _invar_out;\n"
       "void main() {\n"
@@ -8611,7 +8725,13 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
   glGetIntegerv(GL_VIEWPORT, prev_vp);
 
-  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != want_f16) {
+  int mips = (flags & 2) != 0;
+  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != want_f16 || L->mipmaps != mips) {
+    int levels = 1;
+    if (mips) {
+      for (int d = pw > ph ? pw : ph; d > 1; d >>= 1) levels++;
+    }
+    L->mipmaps = mips;
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
@@ -8622,7 +8742,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       gl_drain_errors();
       glGenTextures(1, &L->tex);
       glBindTexture(GL_TEXTURE_2D, L->tex);
-      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, pw, ph);
+      glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA16F, pw, ph);
       int f16_saw_oom = 0;
       int f16_saw_err = 0;
       GLenum e;
@@ -8632,7 +8752,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       }
       GLenum f16_status = GL_FRAMEBUFFER_UNSUPPORTED;
       if (!f16_saw_oom && !f16_saw_err) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8670,8 +8790,8 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     if (!got_ok) {
       glGenTextures(1, &L->tex);
       glBindTexture(GL_TEXTURE_2D, L->tex);
-      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, pw, ph);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -8724,6 +8844,10 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   }
   glBindVertexArray(gl_shader_vao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+  if (mips) {
+    glBindTexture(GL_TEXTURE_2D, L->tex);
+    glGenerateMipmap(GL_TEXTURE_2D);
+  }
   for (int i = 0; i < 4; i++) {
     glActiveTexture(GL_TEXTURE0 + (GLenum)i);
     glBindTexture(GL_TEXTURE_2D, stand_tex);
@@ -8896,7 +9020,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
     fresh = 1;
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
-    L->fb = L->tex = 0; L->pw = L->ph = 0; L->is_f16 = 0;
+    L->fb = L->tex = 0; L->pw = L->ph = 0; L->is_f16 = L->mipmaps = 0;
     glGenTextures(1, &L->tex);
     glBindTexture(GL_TEXTURE_2D, L->tex);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
@@ -9021,7 +9145,8 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
 
 // The frame in fbuf (`count` instances as floats, its groups drawn out: gl_present's, or Android's made on the app's
 // thread and handed over) kept and drawn, as gl_present says.
-static void gl_present_drawn(int32_t count, double r, double g, double b);
+static void gl_present_drawn(int32_t count, double r, double g, double b, const int (*direct)[4], int direct_n,
+                             void (*set_damage)(const int (*)[4], int));
 // Exact union area (in points^2) of dirty[0..n) clamped to [0, cw] x [0, ch], for MB_PARTS <= 8.
 static double gl_dirty_union_area(const double r[][4], int n, double cw, double ch) {
   if (n <= 0 || !(cw > 0.0) || !(ch > 0.0)) return 0.0;
@@ -9526,7 +9651,125 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   return s && mb_damage_pin(&damage_pins, start, (int)(s - slots), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 
-static void gl_present_kept(int32_t count, double r, double g, double b) {
+// Where the frame drawn straight onto the surface can repair only the parts the buffer it is given lacks: their pixels
+// (GL's way up, as `cut`) into `parts`, how many (0: drawn whole). Age a means the buffer holds frame t-a: what differs
+// from it is what this frame changed and what each frame swapped after t-a did, all known only while those frames
+// (and t-a itself) belong to the run (surface_run). Never assume a fixed rotation. `inc` (its count in `*inc_n`, 0: not
+// known) is what this frame changes against the frame swapped last, recorded once it is swapped (gl_present_surface),
+// whether or not it is drawn in part. All it checks without the run (the glass's captures too) before the age is asked.
+// An age below 0 (`*age_failed`): the surface could not say, or is not the one the run was drawn on: nothing recorded.
+#define SURFACE_PART_MAX_AREA 0.25
+static int surface_part(int (*age)(void), int32_t count, double r, double g, double b, const double state[9],
+                        double inc[MB_PARTS][4], int *inc_n, int parts[MB_PARTS][4], int *age_failed) {
+  *inc_n = 0;
+  *age_failed = 0;
+  if (!dirty_told || dirty_whole || dirty_n <= 0 || dirty_n > MB_PARTS || shift_warm_ttl || canvas_ok ||
+      pictures_missing || cut_on || over_other || gl_adaptive_settling() || gl_oom_seen || gl_glass_failed ||
+      views_drawn_in() || fb_w <= 0 || fb_h <= 0 || vhp != gl_view_height() || vy0 != fb_h - vhp ||
+      !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0))
+    return 0;
+  for (int i = 0; i < dirty_n; i++) {
+    const double *d = dirty[i];
+    if (!isfinite(d[0]) || !isfinite(d[1]) || !isfinite(d[2]) || !isfinite(d[3]) || !(d[2] > 0.0) || !(d[3] > 0.0) ||
+        !(d[0] >= 0.0 && d[1] >= 0.0 && d[0] + d[2] <= cur_w && d[1] + d[3] <= cur_h))
+      return 0;
+  }
+  for (int32_t i = 0; i < count; i++) {
+    const float *a = fbuf + (size_t)i * MB_INST;
+    int k = (int)(a[5] + 0.5f), tid = (int)a[20];
+    if (k == 12) continue;
+    if (mb_glass_binding_boundary(k) || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return 0;
+  }
+  const double most = SURFACE_PART_MAX_AREA * cur_w * cur_h;
+  double cur[MB_PARTS][4];
+  int cur_n = dirty_n;
+  memcpy(cur, dirty, sizeof cur);
+  if (gl_dirty_union_area(cur, cur_n, cur_w, cur_h) > most) return 0;
+  // (every capture the frame shows kept exactly as it is: one made anew would read the old buffer)
+  double key[9] = {fb_w, fb_h, cur_scale, r, g, b, 0, 0, 0};
+  MBGlassDamage scratch[MB_GLASS_GROUPS_MAX];
+  if (!mb_glass_damage_plan_in(fbuf, count, cur, &cur_n, fb_w / cur_scale, fb_h / cur_scale, cur_scale,
+                               active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX) ||
+      cur_n <= 0)
+    return 0;
+  int shown = surface_run.shown;
+  if (shown <= 0 || memcmp(state, surface_run.key, sizeof surface_run.key)) return 0;
+  memcpy(inc, cur, sizeof cur);
+  *inc_n = cur_n;
+  int a = age();
+  if (a < 0) {
+    *age_failed = 1;
+    *inc_n = 0;
+    return 0;
+  }
+  if (a < 1 || a > SURFACE_HIST_MAX || a > shown) return 0;
+  // (frame t-a, what the buffer holds, any record; those after it what each changed)
+  double u[MB_PARTS][4];
+  int u_n = cur_n;
+  memcpy(u, cur, sizeof u);
+  for (int o = 0; o < a; o++) {
+    const surface_hist *h = &surface_run.hist[(surface_run.hist_head - o + SURFACE_HIST_MAX) % SURFACE_HIST_MAX];
+    if (o == a - 1 ? h->valid == SURFACE_HIST_NONE : h->valid != SURFACE_HIST_PARTIAL) return 0;
+    if (o == a - 1) break;
+    for (int i = 0; i < h->n; i++) mb_dirty_part_add(u, &u_n, MB_PARTS, h->rects[i][0], h->rects[i][1],
+                                                     h->rects[i][2], h->rects[i][3]);
+  }
+  if (gl_dirty_union_area(u, u_n, cur_w, cur_h) > most) return 0;
+  // (parts that overlap merged where little is wasted: each is a pass drawing the scene again within it)
+  for (int i = 0; i < u_n; i++) {
+    u[i][2] += u[i][0];
+    u[i][3] += u[i][1];
+  }
+  for (int merged = 1; merged;) {
+    merged = 0;
+    for (int i = 0; i < u_n && !merged; i++) {
+      for (int j = i + 1; j < u_n; j++) {
+        if (!mb_damage_mergeable(u[i], u[j])) continue;
+        u[i][0] = fmin(u[i][0], u[j][0]);
+        u[i][1] = fmin(u[i][1], u[j][1]);
+        u[i][2] = fmax(u[i][2], u[j][2]);
+        u[i][3] = fmax(u[i][3], u[j][3]);
+        memmove(u[j], u[j + 1], sizeof u[0] * (size_t)(u_n - j - 1));
+        u_n--;
+        merged = 1;
+        break;
+      }
+    }
+  }
+  for (int i = 0; i < u_n; i++) {
+    u[i][2] -= u[i][0];
+    u[i][3] -= u[i][1];
+  }
+  // (as take_parts: whole pixels round it, and one more; never under the soft keyboard)
+  int n = 0;
+  double drawn = 0.0;
+  for (int i = 0; i < u_n; i++) {
+    int x0 = (int)floor(u[i][0] * cur_scale) - 1, y0 = (int)floor(u[i][1] * cur_scale) - 1;
+    int x1 = (int)ceil((u[i][0] + u[i][2]) * cur_scale) + 1;
+    int y1 = (int)ceil((u[i][1] + u[i][3]) * cur_scale) + 1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > fb_w) x1 = fb_w;
+    if (y1 > fb_h) y1 = fb_h;
+    if (x1 <= x0 || y1 <= y0) continue;
+    parts[n][0] = x0;
+    parts[n][1] = fb_h - y1;
+    parts[n][2] = x1 - x0;
+    parts[n][3] = y1 - y0;
+    if (parts[n][1] < vy0) return 0;
+    drawn += (double)parts[n][2] * parts[n][3];
+    n++;
+  }
+  // (what the passes write all told, overlaps counted each time, held to the same share of what shows with room for
+  // the pixel added round each part)
+  if (n <= 0 || drawn > (SURFACE_PART_MAX_AREA + 0.05) * fb_w * vhp) return 0;
+  return n;
+}
+
+// `age` (NULL: no buffer of the surface's is known) as surface_part asks it; `set_damage` (NULL: none) told the parts a
+// frame drawn in part repairs before anything is drawn onto the surface (EGL_KHR_partial_update), never for one whole.
+static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void),
+                               void (*set_damage)(const int (*)[4], int)) {
   gs_frame_begin();
   ad_poll_readbacks();
   ad_settle_read();
@@ -9572,6 +9815,16 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
     }
   }
   damage_pins.mask = 0;
+  // (read before surface_forget: a swap not reported after this frame leaves nothing of the run to the next)
+  const int prev_shown = surface_run.shown;
+  const double state[9] = {fb_w, fb_h, cur_w, cur_h, cur_scale, r, g, b, g_light_angle};
+  double inc[MB_PARTS][4];
+  int inc_n = 0, direct_parts[MB_PARTS][4], age_failed = 0;
+  int direct = age && !offscreen && parts_whole_now && !stretched
+                   ? surface_part(age, count, r, g, b, state, inc, &inc_n, direct_parts, &age_failed)
+                   : 0;
+  if (!direct) damage_pins.mask = 0;
+  surface_forget();
   if (!whole && !dirty_whole && dirty_n) {
     int height = gl_view_height();
     double stretch_w = floor(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
@@ -9589,7 +9842,8 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
     whole = 1;
     shift_has = 0;
   }
-  gl_present_drawn(count, r, g, b);
+  if (direct) whole = 0;
+  gl_present_drawn(count, r, g, b, (const int (*)[4])direct_parts, direct, set_damage);
   gs_frame_end();
   damage_pins.mask = 0;
   donor_plan_ready = 0;
@@ -9597,6 +9851,26 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   ad_finalize_frame(whole, ad_frame_serial);
   veil_finalize_frame(whole, ad_frame_serial);
   glass_idle_tick();
+  // (the frame drawn exactly as a whole one would be, straight onto the surface: the next can build on it, as the run's
+  // next frame where what it changed is known (inc), else the first of a new one)
+  if (age && !age_failed && !offscreen && parts_whole_now && !stretched && !encode_missing && !level_failed && !gl_oom_seen &&
+      !gl_glass_failed && !gl_adaptive_settling() && !over_other && !views_drawn_in() && !cut_on && !shift_warm_ttl &&
+      !canvas_ok && !pictures_missing && fb_w > 0 && fb_h > 0 && vhp == gl_view_height() && vy0 == fb_h - vhp &&
+      isfinite(cur_scale) && g_light_angle == state[8]) {
+    if (inc_n > 0) {
+      surface_run.pend_valid = SURFACE_HIST_PARTIAL;
+      surface_run.pend_reset = 0;
+      surface_run.pend_n = inc_n;
+      memcpy(surface_run.pend_rects, inc, sizeof inc);
+      surface_run.pending = prev_shown < SURFACE_HIST_MAX ? prev_shown + 1 : SURFACE_HIST_MAX;
+    } else {
+      surface_run.pend_valid = SURFACE_HIST_FULL;
+      surface_run.pend_reset = 1;
+      surface_run.pend_n = 0;
+      memcpy(surface_run.pend_key, state, sizeof state);
+      surface_run.pending = 1;
+    }
+  }
   // (the surface's context's first frame drawn: what it has no program of yet made ahead, not in a frame that first
   // needs it; never offscreen, which has no binary cache set: an offscreen renderer's draws stay all on its thread)
   if (!offscreen && __atomic_exchange_n(&ahead_rearm, 0, __ATOMIC_ACQ_REL)) ahead_due = 1;
@@ -9611,6 +9885,21 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
 #endif
   }
 }
+
+static void gl_present_kept(int32_t count, double r, double g, double b) {
+  gl_present_surface(count, r, g, b, NULL, NULL);
+}
+
+// An inactive view's skipped draw still swaps. The view generation changes even if the same
+// window returns with its context intact. Zero means the frame must also service a redraw.
+// `set_damage` (NULL: the surface has no EGL_KHR_partial_update) as gl_present_surface tells it.
+static inline void gl_present_window_damage(int view_gen, int (*age)(void),
+                                            void (*set_damage)(const int (*)[4], int)) {
+  if (surface_run.last_view != view_gen) surface_forget();
+  surface_run.last_view = view_gen;
+  gl_present_surface(kept_count, kept_r, kept_g, kept_b, view_gen ? age : NULL, view_gen ? set_damage : NULL);
+}
+static inline void gl_present_window(int view_gen, int (*age)(void)) { gl_present_window_damage(view_gen, age, NULL); }
 
 static int gl_adaptive_step(void) {
   if (!gl_adaptive_settling() || kept_count <= 0 || !fbuf) return 0;
@@ -9641,7 +9930,10 @@ static int gl_adaptive_step(void) {
   return 1;
 }
 
-static void gl_present_drawn(int32_t count, double r, double g, double b) {
+// `direct_n` > 0: the frame drawn straight onto the surface only within `direct` (surface_part), the surface told of
+// them first (`set_damage`, NULL: not).
+static void gl_present_drawn(int32_t count, double r, double g, double b, const int (*direct)[4], int direct_n,
+                             void (*set_damage)(const int (*)[4], int)) {
   kept_count = count;
   kept_r = r;
   kept_g = g;
@@ -9655,17 +9947,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
   }
   if (offscreen) {
     if (do_shift && canvas_ok && dirty_told && !dirty_whole && !pictures_missing) {
-      ensure_canvas2();
-      if (canvas_fb2 && canvas_shift_blit(target_fb, canvas_fb2)) {
-        draw_parts(canvas_fb2, 1);
+      // (the parts taken first: the blit leaves out what they redraw)
+      int parts[MB_PARTS][4];
+      int n_parts = take_parts(1, parts);
+      if (n_parts >= 0) ensure_canvas2();
+      if (n_parts >= 0 && canvas_fb2 && canvas_shift_blit(target_fb, canvas_fb2, (const int (*)[4])parts, n_parts)) {
+        if (n_parts > 0) {
+          draw_into_rects(canvas_fb2, (const int (*)[4])parts, n_parts);
+          pictures_missing = encode_missing;
+        }
         glDisable(GL_SCISSOR_TEST);
         gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb2);
         gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
         glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         gl_bind_fb(GL_FRAMEBUFFER, target_fb);
       } else {
-        dirty_whole = 1;
-        draw_parts(target_fb, 0);
+        draw_into_rects(target_fb, NULL, -1);
+        pictures_missing = encode_missing;
       }
     } else {
       draw_parts(target_fb, canvas_ok);
@@ -9682,6 +9980,12 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
       draw_into_rects(canvas_fb, NULL, -1);
       pictures_missing = encode_missing;
       canvas_shown();
+    } else if (direct_n > 0) {
+      // (the buffer holds the frame it was swapped with, never discarded nor copied over whole: #1114, #1118)
+      canvas_invalidate();
+      if (set_damage) set_damage(direct, direct_n);
+      draw_into_rects(target_fb, direct, direct_n);
+      pictures_missing = encode_missing;
     } else {
       canvas_invalidate();
       draw_into(target_fb, 0);
@@ -9694,17 +9998,23 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
       draw_into(target_fb, 0);
       pictures_missing = encode_missing;
     } else if (do_shift && canvas_ok) {
-      ensure_canvas2();
-      if (canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2)) {
-        draw_parts(canvas_fb2, 1);
+      // (the parts taken first: the blit leaves out what they redraw)
+      int parts[MB_PARTS][4];
+      int n_parts = take_parts(1, parts);
+      if (n_parts >= 0) ensure_canvas2();
+      if (n_parts >= 0 && canvas_fb2 && canvas_shift_blit(canvas_fb, canvas_fb2, (const int (*)[4])parts, n_parts)) {
+        if (n_parts > 0) {
+          draw_into_rects(canvas_fb2, (const int (*)[4])parts, n_parts);
+          pictures_missing = encode_missing;
+        }
         GLuint tmp_fb = canvas_fb, tmp_tex = canvas_tex;
         canvas_fb = canvas_fb2;
         canvas_tex = canvas_tex2;
         canvas_fb2 = tmp_fb;
         canvas_tex2 = tmp_tex;
       } else {
-        dirty_whole = 1;
-        draw_parts(canvas_fb, 0);
+        draw_into_rects(canvas_fb, NULL, -1);
+        pictures_missing = encode_missing;
       }
     } else {
       draw_parts(canvas_fb, canvas_ok);
@@ -9721,19 +10031,17 @@ static void gl_present_drawn(int32_t count, double r, double g, double b) {
 
 // The canvas onto the surface (target_fb), whole.
 static void canvas_shown(void) {
-  glDisable(GL_SCISSOR_TEST);
-  gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb);
-  gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
-#ifdef GL_ES_VERSION_3_0
   // (the surface's own, fb_w x fb_h as it was told, written whole by the blit, unscissored: what it held let go first,
   // so a tiler does not load the surface into its tiles only to cover them; the whole attachment overwritten, #598's
-  // partial write is not)
+  // partial write is not. A framebuffer of the caller's (target_fb != 0) is kept: it may be drawn over after)
   if (target_fb == 0) {
-    const GLenum att = GL_COLOR;
-    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
+    gl_blit_whole_final(canvas_fb, 0, 0, fb_w, fb_h, target_fb, fb_w, fb_h, 1);
+  } else {
+    glDisable(GL_SCISSOR_TEST);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, canvas_fb);
+    gl_bind_fb(GL_DRAW_FRAMEBUFFER, target_fb);
+    glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   }
-#endif
-  glBlitFramebuffer(0, 0, fb_w, fb_h, 0, 0, fb_w, fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   gl_bind_fb(GL_FRAMEBUFFER, target_fb);
 }
 
@@ -10250,8 +10558,22 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     ad_fill_uniforms();
     main_state();
     if (cut_on) {
-      // (the ground a rect: the UI program's)
-      if (!use_prog(MB_PROG_UI)) continue;
+      // (the ground a rect: the UI program's; without it, cleared to the ground within the app's part of the surface,
+      // the rect's pass not drawn: what canvas_shift_blit left out for it never shown as it was)
+      if (!use_prog(MB_PROG_UI)) {
+        int cx0 = cut[0], cy0 = cut[1] > vy0 ? cut[1] : vy0;
+        int cx1 = cut[0] + cut[2] < fb_w ? cut[0] + cut[2] : fb_w;
+        int cy1 = cut[1] + cut[3] < vy0 + vhp ? cut[1] + cut[3] : vy0 + vhp;
+        if (cx0 < 0) cx0 = 0;
+        if (cx1 > cx0 && cy1 > cy0) {
+          glEnable(GL_SCISSOR_TEST);
+          glScissor(cx0, cy0, cx1 - cx0, cy1 - cy0);
+          if (over_other) glClearColor(0, 0, 0, 0);
+          else glClearColor((float)r, (float)g, (float)b, 1);
+          glClear(GL_COLOR_BUFFER_BIT);
+        }
+        continue;
+      }
       for (int i = 0; i < MB_INST / 4; i++)
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
       glDisable(GL_BLEND);
@@ -10599,10 +10921,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         // Pass 1: render children into lens_lv[0]
         gl_bind_fb(GL_FRAMEBUFFER, lens_lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
-        if (pw >= lens_lv[0].w && ph >= lens_lv[0].h) {
-          const GLenum att = GL_COLOR_ATTACHMENT0;
-          glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
-        }
+        if (pw >= lens_lv[0].w && ph >= lens_lv[0].h) gl_discard_for_full_pass(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0);
 #endif
         // (u_bd off any lens level: one bound there by a lens before is drawn into now)
         glActiveTexture(GL_TEXTURE2);

@@ -793,7 +793,81 @@ static void test_defer_first_frame(void) {
   g_free(r_url2);
 }
 
+// The download outlives its view. A late finished signal and a missed one
+// must both release the staging directory without publishing another event.
+static int download_cancels;
+static void fake_download_cancel(void *dl) {
+  assert(G_IS_OBJECT(dl));
+  download_cancels++;
+}
+
+static void test_download_close(void) {
+  wk.webkit_download_cancel = fake_download_cancel;
+  guint finished = g_signal_new("finished", G_TYPE_OBJECT, G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+                                NULL, G_TYPE_NONE, 0);
+  for (int mode = 0; mode < 4; ++mode) {
+    char root[] = "/tmp/invar-download-XXXXXX";
+    assert(mkdtemp(root));
+    char *save = g_strdup_printf("%s\nfile.bin", root);
+    MBDownloadTarget *target = mb_dl_prepare(save);
+    assert(target);
+    int fd = openat(target->stage, "partial", O_CREAT | O_WRONLY, 0600);
+    assert(fd >= 0);
+    close(fd);
+    View *v = make_fake_view(8200 + mode, 5, NULL);
+    GObject *dl = g_object_new(G_TYPE_OBJECT, NULL);
+    GtkTransfer *x = g_new0(GtkTransfer, 1);
+    x->id = 1;
+    x->vid = v->vid;
+    x->asked = 1;
+    x->download = g_object_ref(dl);
+    v->transfers = g_list_prepend(NULL, x);
+    if (mode != 3) x->target = target;
+    if (mode == 0) {
+      transfer_answer(v, "1");
+      transfer_answer(v, "1");
+    } else if (mode == 1) {
+      GtkTransfer *early = g_new0(GtkTransfer, 1);
+      early->download = g_object_new(G_TYPE_OBJECT, NULL);
+      v->transfers = g_list_prepend(v->transfers, early);
+      mb_views_forget(v->wid);
+    }
+    if (mode < 2) {
+      assert(!v->transfers && g_queue_get_length(&v->said) == 1);
+      assert(strstr(g_queue_peek_head(&v->said), "\"state\":\"cancelled\""));
+    }
+    int vid = v->vid;
+    mb_host_view_close(vid);
+    assert(!find(vid));
+    if (mode == 3) {
+      // The worker's successful prepare arrived after close.
+      GtkTransferWork *w = g_new0(GtkTransferWork, 1);
+      w->vid = vid;
+      w->id = 1;
+      w->save = g_strdup(save);
+      w->target = target;
+      transfer_ready(w);
+    } else {
+      GSource *deadline = g_main_context_find_source_by_id(NULL, x->timeout);
+      assert(deadline && !faccessat(target->stage, "partial", F_OK, 0));
+      if (mode == 2) g_source_set_ready_time(deadline, 0);
+      else g_signal_emit(dl, finished, 0);
+    }
+    gint64 end = g_get_monotonic_time() + 2000000;
+    while (rmdir(root)) {
+      assert(errno == ENOTEMPTY && g_get_monotonic_time() < end);
+      pump_glib_main();
+      g_usleep(1000);
+    }
+    g_signal_emit(dl, finished, 0); // late, after the timer or first signal
+    g_object_unref(dl);
+    g_free(save);
+  }
+  assert(download_cancels == 5);
+}
+
 int main(void) {
+  test_download_close();
   test_browser();
   test_page_and_site_grabs();
   test_player_cancel_op23();

@@ -181,7 +181,10 @@ pub fn Scroll::plain() -> Scroll {
 }
 
 ///|
-/// A row's scroll, at its start: across, as an old view's box scrolled sideways does (ui's Ctx::sideways).
+/// A row's scroll, at its start: across, as an old view's box scrolled sideways does (ui's Ctx::sideways). How far
+/// it is scrolled is from its start, as it reads: its left, or its right where it is laid out right to left
+/// (View::dir_is_rtl), what it holds moved right as it scrolls on there, the wheel, the hand, its bar and what is
+/// brought into sight going that way too.
 pub fn Scroll::across() -> Scroll {
   Scroll::made(false, across=true, rows_list=false)
 }
@@ -214,6 +217,13 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     peers_scrolled: self.peers_scrolled,
     peers_hosts: self.peers_hosts,
   }
+}
+
+///|
+/// Along a row that scrolls across, a move on the screen toward the right as a move toward its end: 1 left to right,
+/// -1 right to left (its start at its right).
+fn across_sign(rtl : Bool) -> Double {
+  if rtl { -1.0 } else { 1.0 }
 }
 
 ///|
@@ -387,8 +397,12 @@ fn Scroll::rest_now(self : Scroll) -> Option[Double] {
 
 ///|
 /// How far a fling from `x0` at `v0` has gone `t` ms on, slowing by scroll_friction a ms: solved for the time, the same
-/// at any frame rate.
+/// at any frame rate. Before it set out (a moment read that is earlier: an event's own time, the fling set out at the
+/// last frame's, Tree::shown_by), where it set out from.
 fn scroll_fling_at(x0 : Double, v0 : Double, t : Double) -> Double {
+  if t <= 0.0 {
+    return x0
+  }
   x0 + v0 * (dmath::pow(scroll_friction, t) - 1.0) / dmath::ln(scroll_friction)
 }
 
@@ -588,6 +602,17 @@ pub fn Scroll::overflows_past_tuck(self : Scroll) -> Bool {
 }
 
 ///|
+/// Where what is tucked over its top (Scroll::tucks) ends, while it is kept so, whether the hand has pulled it out of
+/// sight or into it (unlike Scroll::top_now, not by whether it is shut): the one origin a bar reckoned in items counts
+/// from, so pulling the search out or letting it shut never moves its thumb back. 0 where nothing is tucked.
+fn Scroll::tuck_origin(self : Scroll) -> Double {
+  match self.tuck_at.get() {
+    Some(at) if (self.tuck_kept)() => dmax(0.0, dmin(at, self.most_now()))
+    _ => 0.0
+  }
+}
+
+///|
 /// How far up the hand takes it, followed: its top (0); where what is tucked over its top (Scroll::tucks) ends, once
 /// the hand took that out of sight, till it pulls on past there anew (Scroll::pulled): scrolled back up, what is tucked
 /// stays out of sight (scrolling up does not reveal the search header; only pulling down again at the top reveals it).
@@ -645,7 +670,7 @@ fn Scroll::fling_speed_at(self : Scroll, t : Double) -> Double {
     Some(f) if t < f.end_t =>
     match f.way {
       Some(w) => (if f.v0 < 0.0 { -1.0 } else { 1.0 }) * w.speed(f.v0, t - f.t0)
-      Option::None => f.v0 * dmath::pow(scroll_friction, t - f.t0)
+      Option::None => f.v0 * dmath::pow(scroll_friction, dmax(t - f.t0, 0.0))
     }
     _ => 0.0
   }
@@ -746,7 +771,8 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
   self.tuck_margin_sub = self.whole is Option::None || adaptive_window
   if self.whole is Option::None {
     host.reacts(at_start=false, fn() { (self.tuck_at.get(), (self.tuck_kept)()) }, fn(_) {
-      host.tree.layout_marked_at(host.at)
+      // (what it holds put again, not its own size: laid out from it where it lays out alone)
+      host.tree.layout_marked_at(host.at, within=true)
     })
   } else if adaptive_window {
     // (adaptive virtualized lists (`s.whole is Some`, e.g. `hugs=true` sheets) subtract the tucked bar from
@@ -1112,14 +1138,14 @@ pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
 /// Convenience scrollable column without declaring a `Scroll` state up front: creates `Scroll::new()` when `scroll` is
 /// omitted, and fills its parent (`fill=true`) by default without overflowing flex containers.
 
-pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, loc~ : String = "") -> View {
+pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll, fill? : Bool, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, loc~ : String = "") -> View {
   let fill = fill.unwrap_or(true)
 
   let s = match scroll {
     Some(s) => s
     Option::None => Scroll::new()
   }
-  self.scrolls(s, body, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, fill=false)
+  self.scrolls(s, body, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, fill=false)
   if fill {
     self.fill(loc=loc) |> ignore
   }
@@ -1150,9 +1176,13 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// now: its bar's track and thumb (how long, where, how far a point of it goes) read as if that were there too, so
 /// the thumb keeps its length as each page comes; nothing else of the column (how far it goes, its ends, whether it
 /// has a bar) moved by it. Only finite estimates strictly between 0 and 1e12 count.
+/// `bar_metric`: what it holds reckoned in items (BarMetric: how many in all and their nominal step, how many lie above
+/// a point of what is loaded): its thumb as long as all of them would make it, page come or not, and as far along its
+/// track as the items above its view are of those not in it, wheeled or dragged; `bar_extra` not read then. A count
+/// and step out of reckoning (BarMetric's total), and its bar reckons in points as without it.
 /// `for_in`: what holds the field whose choices it scrolls, its keyboard kept as a finger scrolls them (View::claims'
 /// `for_in`).
-pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool, bar_extra? : () -> Double) -> View {
+pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric) -> View {
   let bar_in = bar_in.unwrap_or(0.0)
   let bar_by_hand = bar_by_hand.unwrap_or(false)
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
@@ -1231,6 +1261,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // has it)
   self.tree.nodes[self.at].flex.style.overflow = flex::Overflow::Scroll
   self.tree.soft_min_applied(self.at)
+  // (a change in what it holds laid out from it, nothing above it, while what holds it gives it its size by none of what
+  // it holds (flex's Node::laid_given): one as tall as what it holds (hugging it, up to a most) laid out with what holds
+  // it, as ever)
+  self.lays_out_alone() |> ignore
   self.tree.layout_marked_at(self.at)
   // (how far it can go and how big it shows what it holds, worked out as it is laid out, in that same layout: what it
   // holds measured there (as tall as it comes to; across, as wide), the room it shows it in its own; what reads them
@@ -1258,12 +1292,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how big what it holds comes to, its natural height without tucked header/padding, and how big it shows it, given
   // `w` by `h` so)
   let sizes = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> (Double, Double, Double) {
+    let outside = flex::performing() || (if across { wm is .Exactly } else { hm is .Exactly })
     let hs = tree.nodes[held.at].flex.style
     let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
     if across {
       let along = pt(hs.margin_left_kind(), hs.margin_left_value()) +
       pt(hs.margin_right_kind(), hs.margin_right_value())
-      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0) + along
+      let size = tree.measured_width_of(tree.nodes[held.at].flex, 0.0 / 0.0, outside=outside) + along
       (size, size, if wm is .Undefined { size } else if wm is .AtMost { dmin(size, w) } else { w })
     } else {
       let side = pt(hs.margin_left_kind(), hs.margin_left_value()) +
@@ -1272,7 +1307,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       pt(hs.margin_bottom_kind(), hs.margin_bottom_value())
       let held_h = match s.whole {
         Some(f) => f()
-        Option::None => tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side))
+        Option::None => tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side), outside=outside)
       }
       let tuck = signals::untracked(tucked_h)
       // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
@@ -1371,7 +1406,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         press_ends.v = false
         press_unpin.v = self.at_moment(tree.cause_now() + flex::move_most_ms, fn() {
           press_ends.v = true
-          tree.layout_marked_at(me)
+          tree.layout_marked_at(me, within=true)
         })
       }
     }
@@ -1530,7 +1565,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       .offset(Live::By(fn() {
         let t = if s.goes_on() { held.tree.drawn_said() } else { 0.0 }
         if across {
-          (-s.where_at(t), 0.0)
+          // (right to left: its start at the right (a row laid out from its end, what it holds past its left), so
+          // what it holds moves right as it scrolls on: Scroll::across_sign)
+          (-across_sign(self.dir_is_rtl()) * s.where_at(t), 0.0)
         } else {
           (0.0, -s.where_at(t) + s.past_moved(t))
         }
@@ -1563,7 +1600,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             (None, None) => -1.0e9
           }
         })
-        self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear, bar_extra?=bar_extra)
+        self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear, bar_extra?=bar_extra, bar_metric?=bar_metric)
         // (by the hand where it is on nothing by itself: Scroll::goes_on; where it shows only by hand (`bar_by_hand`),
         // nothing of what the app's code scrolls wakes it: shown already, it keeps its own time, its thumb following)
         s.peers_scrolled.set(self.at, fn(t, by_user) {
@@ -1595,9 +1632,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       let top = if across { 0.0 } else { s.top_now() }
       let most = s.most_now()
       let (a, b) = (dclamp(x - top, 0.0, scroll_soft_most), dclamp(most - x, 0.0, scroll_soft_most))
-      // (across: towards its start and its end)
+      // (across: towards its start and its end, its start at the right right to left)
       if across {
-        (a, 0.0, b, 0.0)
+        if self.dir_is_rtl() { (b, 0.0, a, 0.0) } else { (a, 0.0, b, 0.0) }
       } else {
         (0.0, a, 0.0, b)
       }
@@ -1736,7 +1773,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // goes that way: sideways_wheel_moves)
     if across {
       guard w.dx != 0.0 && w.dx.abs() >= w.dy.abs() else { return false }
-      let ok = s.moved(w.at, w.dx)
+      // (the way the wheel goes on the screen: right to left, toward its end is toward the left)
+      let ok = s.moved(w.at, across_sign(signals::untracked(fn() { self.dir_is_rtl() })) * w.dx)
       if ok {
         s.caught_v = 0.0
         s.caught_at = -1.0e9
@@ -1792,8 +1830,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       return false
     }
     let x = s.at(self.tree)
-    // (across: along the row, what holds it asked what goes up or down)
-    let (along, other) = if across { (dx, dy) } else { (dy, dx) }
+    // (across: along the row, toward its end, what holds it asked what goes up or down)
+    let (along, other) = if across {
+      (across_sign(signals::untracked(fn() { self.dir_is_rtl() })) * dx, dy)
+    } else {
+      (dy, dx)
+    }
     // (a page's list's pulled past its end, where its platform's is)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
     (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop)
@@ -1805,9 +1847,18 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (held, its own terms: what it holds moved as far as the hand, as big as it is drawn; multiple fingers at once, the
   // last down leading it, others' moves kept without moving it, velocity tracked over cumulative driven deltas)
   .on_drag(fn(d) {
+    // (what the hand does to it is done no earlier than the frame last shown: a host's frames are for when they are on
+    // the screen, a touch comes at its own time, before that, on a clock a host may not keep on the frames'. Let go as
+    // of the touch's time, the first frame after would carry it on by all that lay between at once, and a fling caught
+    // would go back by it. The hand's speed, and how long since it caught a fling, are by the touches' own times, as
+    // they are apart)
+    let at = self.tree.shown_by(d.at)
     // route 2D pan and two-finger pinch through scroll_zoom
     guard !s.zoom_hand(d, self.tree, slop()) else { return }
-    // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
+    // (where the hand is along it, in its own terms and the window's, as on the screen: kept so, each finger's, and
+    // each step it takes turned toward its end as it is read, across right to left from the right (Scroll::across_sign),
+    // so the direction said otherwise as it is held never moves it by where the hand already was)
+    let sign = if across { across_sign(signals::untracked(fn() { self.dir_is_rtl() })) } else { 1.0 }
     let (hy, hwy) = if across { (d.x, d.wx) } else { (d.y, d.wy) }
     match d.kind {
       DragIs::Down => {
@@ -1818,7 +1869,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.hand_fingers.clear()
           // (the hand on it: what it kept in sight for the focus kept no more, Tree::holds_now)
           self.tree.focus_holds.remove(self.at)
-          let gv = s.fling_speed_at(d.at)
+          let gv = s.fling_speed_at(at)
           if gv != 0.0 {
             s.caught_v = gv
             s.caught_at = d.at
@@ -1828,10 +1879,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           }
           // (what shows past an end of a page's list caught where it shows: held by the finger from there)
           if s.as_list {
-            s.past_held(d.at)
+            s.past_held(at)
           }
-          s.stopped(d.at)
-          s.hand_anew(d.at)
+          s.stopped(at)
+          s.hand_anew(at)
           s.hand_v = 0.0
           s.hand_on.set(true)
         }
@@ -1840,7 +1891,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.hand_track.reset()
           let said = if across { d.speed.across } else { d.speed.down }
           match said {
-            Some(tr) => tr.seed_deltas(s.hand_track, hwy)
+            Some(tr) => tr.seed_deltas(s.hand_track, sign * hwy, sign=sign)
             Option::None => s.hand_track.add(d.at, 0.0)
           }
         }
@@ -1861,14 +1912,14 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         // (where it is kept, leading or not: what leads it again goes on from there)
         s.hand_fingers[i] = (d.finger, hy, hwy)
         guard i == s.hand_fingers.length() - 1 else { return }
-        let dw = hwy - prev_wy
+        let dw = sign * (hwy - prev_wy)
         s.hand_cum = s.hand_cum + dw
         s.hand_track.add(d.at, s.hand_cum)
         // (taken over by a move: held from there, though its press went down on what it holds)
         s.hand_on.set(true)
         // (taken over: the first move from where it went down past the slop alone, in the window's points, as big
         // in its own terms as it is drawn)
-        let mut dy = hy - prev_y
+        let mut dy = sign * (hy - prev_y)
         if s.claimed && dw != 0.0 {
           s.claimed = false
           let past = if dw > 0.0 { dmax(dw - slop(), 0.0) } else { dmin(dw + slop(), 0.0) }
@@ -1882,9 +1933,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.pull_free = false
         }
         if s.as_list {
-          s.dragged(self, d.at, -dy)
+          s.dragged(self, at, -dy)
         } else {
-          s.moved(d.at, -dy) |> ignore
+          s.moved(at, -dy) |> ignore
         }
       }
       // (let go: flung at the cumulative driven speed as of then, chained with caught glide momentum when repeated
@@ -1906,7 +1957,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.hand_on.set(false)
         s.pull_free = false
         s.claimed = false
-        let up_dw = hwy - prev_wy
+        let up_dw = sign * (hwy - prev_wy)
         if up_dw != 0.0 {
           s.hand_cum = s.hand_cum + up_dw
           s.hand_track.up(d.at, s.hand_cum)
@@ -1927,9 +1978,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.caught_v = 0.0
         s.caught_at = -1.0e9
         if s.as_list {
-          s.let_go(self, d.at)
+          s.let_go(self, at)
         } else {
-          s.flung(self, d.at)
+          s.flung(self, at)
         }
       }
       // (called off: a page's list's let go of still; told once a finger down (Tree::drag_at), let go once)
@@ -1946,9 +1997,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         s.pull_free = false
         if s.as_list {
           s.hand_v = 0.0
-          s.let_go(self, d.at)
+          s.let_go(self, at)
         } else {
-          s.stopped(d.at) |> ignore
+          s.stopped(at) |> ignore
         }
       }
     }
@@ -1969,6 +2020,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (where it is, read: stopped and sent only where something of it has to move. In sight already, it is left as it
     // is, on its way or at its foot following it, nothing written of it)
     let x = signals::untracked(fn() { s.where_at(t) })
+    // (right to left: its start and its end from its right, and what it holds moved right as it scrolls on)
+    let rtl = across && signals::untracked(fn() { self.dir_is_rtl() })
+    let (top, foot) = if rtl { (vh - foot, vh - top) } else { (top, foot) }
     if top < tc {
       s.sent(t, x + top - tc) |> ignore
     } else if foot > vh {
@@ -1976,7 +2030,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     } else {
       return 0.0
     }
-    s.at(self.tree) - x
+    (if rtl { -1.0 } else { 1.0 }) * (s.at(self.tree) - x)
   }, across=across, room?=if across {
     Option::None
   } else {

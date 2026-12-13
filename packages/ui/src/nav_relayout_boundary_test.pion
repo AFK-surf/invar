@@ -1,0 +1,368 @@
+import "signals"
+import "view"
+
+// Regression tests for scroll relayout boundary propagation through `nav_view` and `nav_flat_view`.
+// Uses only existing `view` public APIs (`Tree::work`, `Tree::laid_facts`, `View::rect`, `View::kids`, `View::laid_size`).
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+///|
+fn nrb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("nav_relayout_boundary_test: " + msg)
+  }
+}
+
+///|
+fn nrb_collect_rects(v : view::View, out : Array[(Double, Double, Double, Double)]) -> Unit {
+  if !v.alive() {
+    return
+  }
+  out.push(v.rect())
+  for k in v.kids() {
+    nrb_collect_rects(k, out)
+  }
+}
+
+///|
+fn nrb_assert_same_rect_arrays(
+  got : Array[(Double, Double, Double, Double)],
+  want : Array[(Double, Double, Double, Double)],
+  label : String,
+) -> Unit {
+  nrb_check(got.length() == want.length(), "\{label}: node count (\{got.length()} != \{want.length()})")
+  for i in 0..<got.length() {
+    let (x0, y0, w0, h0) = got[i]
+    let (x1, y1, w1, h1) = want[i]
+    nrb_check(
+      x0.to_bits() == x1.to_bits() &&
+      y0.to_bits() == y1.to_bits() &&
+      w0.to_bits() == w1.to_bits() &&
+      h0.to_bits() == h1.to_bits(),
+      "\{label}: node #\{i} rect (\{x0}, \{y0}, \{w0}, \{h0}) != cold (\{x1}, \{y1}, \{w1}, \{h1})",
+    )
+  }
+}
+
+///|
+fn nrb_assert_same_rects(a : view::View, b : view::View, label : String) -> Unit {
+  let got : Array[(Double, Double, Double, Double)] = []
+  let want : Array[(Double, Double, Double, Double)] = []
+  nrb_collect_rects(a, got)
+  nrb_collect_rects(b, want)
+  nrb_assert_same_rect_arrays(got, want, label)
+}
+
+///|
+fn nrb_assert_matches_full_relayout(
+  t : view::Tree,
+  rv : view::View,
+  bar_h : signals::Signal[Double],
+  w : Double,
+  h : Double,
+  now : Double,
+  label : String,
+) -> Unit {
+  let got : Array[(Double, Double, Double, Double)] = []
+  nrb_collect_rects(rv, got)
+  // Perturb sibling header height (44 -> 45 -> 44) to force full-tree relayout from root
+  // without changing viewport width (preserving scrolls_window's measured-row cache).
+  bar_h.set(45.0)
+  t.frame(w, h, now=now)
+  bar_h.set(44.0)
+  t.frame(w, h, now=now + 16.0)
+  let want : Array[(Double, Double, Double, Double)] = []
+  nrb_collect_rects(rv, want)
+  nrb_assert_same_rect_arrays(got, want, label)
+}
+
+///|
+fn nrb_mount_nav_tree(
+  use_flat : Bool,
+  bar_h : signals::Signal[Double],
+  hs : Array[signals::Signal[Double]],
+  keys : Array[Int],
+  sc : view::Scroll,
+  made_rows : Array[(Int, view::View)],
+  root_v : signals::Ref[Option[view::View]],
+  nav_v : signals::Ref[Option[view::View]],
+  scroller_v : signals::Ref[Option[view::View]],
+  foot_v : signals::Ref[Option[view::View]],
+) -> view::Tree {
+  let nav = Nav::new("home")
+  let make_page = fn(_p : String) {
+    Some((
+      "list",
+      fn(page_v : view::View, _page : () -> String, _under : Option[String], _stint : () -> Int, _serial : Int) {
+        page_v.box(fn(p : view::View) {
+          scroller_v.v = Some(p)
+          p.fill()
+          .scrolls_window(sc, fn() { keys }, fn(slot : view::View, k : Int) {
+            made_rows.push((k, slot.box(fn(b : view::View) { b.height(fn() { Some(hs[k].get()) }) |> ignore })))
+          }, est=40.0)
+          |> ignore
+        })
+        |> ignore
+      },
+    ))
+  }
+  view::Tree::new(fn(root : view::View) {
+    root_v.v = Some(root)
+    // Heavy sibling header (60 child boxes) so bubbling to root is unambiguously detected by Tree::work().
+    root.box(fn(bar : view::View) {
+      bar.height(fn() { Some(bar_h.get()) }).row(true) |> ignore
+      for _ in 0..<60 {
+        bar.box(fn(c : view::View) { c.width(4.0).height(4.0) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+    let nv = if use_flat {
+      nav_flat_view(root, nav, fn(_c : Ctx, _p : String) { }, fn(_) { true }, 0.0, keeps_made=true, made=make_page)
+    } else {
+      nav_view(root, nav, fn(_c : Ctx, _p : String) { }, keeps_made=true, made=make_page)
+    }
+    nav_v.v = Some(nv)
+    // Heavy sibling footer (60 child boxes).
+    root.box(fn(f : view::View) {
+      foot_v.v = Some(f)
+      f.height(30.0).row(true) |> ignore
+      for _ in 0..<60 {
+        f.box(fn(c : view::View) { c.width(4.0).height(4.0) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+  })
+}
+
+///|
+test "nav_relayout_boundary: nav_view keeps_made + scrolls_window isolates scroll refill and row growth in 351x805" {
+  let hs : Array[signals::Signal[Double]] = []
+  let keys : Array[Int] = []
+  for k in 0..<80 {
+    hs.push(signals::signal(55.0))
+    keys.push(k)
+  }
+  let sc = view::Scroll::list()
+  let made_rows : Array[(Int, view::View)] = []
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let nav_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let scroller_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let foot_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let bar_h = signals::signal(44.0)
+  let t = nrb_mount_nav_tree(false, bar_h, hs, keys, sc, made_rows, root_v, nav_v, scroller_v, foot_v)
+  t.frame(351.0, 805.0, now=0.0)
+  t.frame(351.0, 805.0, now=16.0)
+  let nv = match nav_v.v { Some(v) => v, None => abort("nav_view not mounted") }
+  let sv = match scroller_v.v { Some(v) => v, None => abort("nav_view scroller not mounted") }
+  let rv = match root_v.v { Some(v) => v, None => abort("root not mounted") }
+  let fv = match foot_v.v { Some(v) => v, None => abort("foot not mounted") }
+  match t.laid_facts(nv.id()) {
+    Some(lf) => nrb_check(lf.grow == 1.0 && lf.shrink == 1.0, "nav_view outer wrapper grow/shrink")
+    None => nrb_check(false, "nav_view outer wrapper missing laid_facts")
+  }
+  let (_, sh) = sv.laid_size()
+  nrb_check(sh == 805.0 - 44.0 - 30.0, "nav_view scroller fills height: \{sh}")
+  let foot_top = fv.rect().1
+  // Scroll so unmeasured rows (55pt vs 40pt estimate) enter the viewport.
+  let w0 = t.work()
+  sc.put(1500.0)
+  t.frame(351.0, 805.0, now=32.0)
+  t.frame(351.0, 805.0, now=48.0)
+  let w1 = t.work()
+  let refill_walked = w1.boxes_walked - w0.boxes_walked
+  nrb_check(
+    refill_walked < 100,
+    "nav_view scroll refill must stay inside scroll boundary (boxes_walked delta=\{refill_walked}, outer siblings=120)",
+  )
+  nrb_check(fv.rect().1 == foot_top, "nav_view foot top unchanged")
+  nrb_check(sc.drawn(t) > 1000.0, "nav_view scrolled: \{sc.drawn(t)}")
+  // Pick two visible rows and grow both in the same frame alongside another scroll step.
+  let vis : Array[Int] = []
+  for m in made_rows {
+    let (key, v) = m
+    if v.alive() && v.laid_size().1 == 55.0 && !vis.contains(key) {
+      vis.push(key)
+    }
+  }
+  nrb_check(vis.length() >= 2, "nav_view at least 2 visible rows")
+  let k1 = vis[0]
+  let k2 = vis[1]
+  let w2 = t.work()
+  sc.put(1620.0)
+  hs[k1].set(120.0)
+  hs[k2].set(95.0)
+  t.frame(351.0, 805.0, now=64.0)
+  let w3 = t.work()
+  let grow_walked = w3.boxes_walked - w2.boxes_walked
+  nrb_check(
+    grow_walked < 100,
+    "nav_view scroll + 2-row growth must stay inside scroll boundary (boxes_walked delta=\{grow_walked}, outer siblings=120)",
+  )
+  // Compare every live node's rect bit-for-bit against a full-tree relayout from root.
+  nrb_assert_matches_full_relayout(t, rv, bar_h, 351.0, 805.0, 80.0, "nav_view alone vs full relayout")
+  t.dispose()
+}
+
+///|
+test "nav_relayout_boundary: nav_flat_view keeps_made + scrolls_window isolates scroll refill and row growth in 351x805" {
+  let hs : Array[signals::Signal[Double]] = []
+  let keys : Array[Int] = []
+  for k in 0..<80 {
+    hs.push(signals::signal(55.0))
+    keys.push(k)
+  }
+  let sc = view::Scroll::list()
+  let made_rows : Array[(Int, view::View)] = []
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let nav_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let scroller_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let foot_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let bar_h = signals::signal(44.0)
+  let t = nrb_mount_nav_tree(true, bar_h, hs, keys, sc, made_rows, root_v, nav_v, scroller_v, foot_v)
+  t.frame(351.0, 805.0, now=0.0)
+  t.frame(351.0, 805.0, now=16.0)
+  let nv = match nav_v.v { Some(v) => v, None => abort("nav_flat_view not mounted") }
+  let sv = match scroller_v.v { Some(v) => v, None => abort("nav_flat_view scroller not mounted") }
+  let rv = match root_v.v { Some(v) => v, None => abort("root not mounted") }
+  let fv = match foot_v.v { Some(v) => v, None => abort("foot not mounted") }
+  match t.laid_facts(nv.id()) {
+    Some(lf) => nrb_check(lf.grow == 1.0 && lf.shrink == 1.0, "nav_flat_view outer wrapper grow/shrink")
+    None => nrb_check(false, "nav_flat_view outer wrapper missing laid_facts")
+  }
+  let (_, sh) = sv.laid_size()
+  nrb_check(sh == 805.0 - 44.0 - 30.0, "nav_flat_view scroller fills height: \{sh}")
+  let foot_top = fv.rect().1
+  let w0 = t.work()
+  sc.put(1500.0)
+  t.frame(351.0, 805.0, now=32.0)
+  t.frame(351.0, 805.0, now=48.0)
+  let w1 = t.work()
+  let refill_walked = w1.boxes_walked - w0.boxes_walked
+  nrb_check(
+    refill_walked < 100,
+    "nav_flat_view scroll refill must stay inside scroll boundary (boxes_walked delta=\{refill_walked}, outer siblings=120)",
+  )
+  nrb_check(fv.rect().1 == foot_top, "nav_flat_view foot top unchanged")
+  nrb_check(sc.drawn(t) > 1000.0, "nav_flat_view scrolled: \{sc.drawn(t)}")
+  let vis : Array[Int] = []
+  for m in made_rows {
+    let (key, v) = m
+    if v.alive() && v.laid_size().1 == 55.0 && !vis.contains(key) {
+      vis.push(key)
+    }
+  }
+  nrb_check(vis.length() >= 2, "nav_flat_view at least 2 visible rows")
+  let k1 = vis[0]
+  let k2 = vis[1]
+  let w2 = t.work()
+  sc.put(1620.0)
+  hs[k1].set(120.0)
+  hs[k2].set(95.0)
+  t.frame(351.0, 805.0, now=64.0)
+  let w3 = t.work()
+  let grow_walked = w3.boxes_walked - w2.boxes_walked
+  nrb_check(
+    grow_walked < 100,
+    "nav_flat_view scroll + 2-row growth must stay inside scroll boundary (boxes_walked delta=\{grow_walked}, outer siblings=120)",
+  )
+  nrb_assert_matches_full_relayout(t, rv, bar_h, 351.0, 805.0, 80.0, "nav_flat_view alone vs full relayout")
+  t.dispose()
+}
+
+///|
+fn nrb_mount_hugs_tree(
+  hh : signals::Signal[Double],
+  root_v : signals::Ref[Option[view::View]],
+  wrap_v : signals::Ref[Option[view::View]],
+  nav_v : signals::Ref[Option[view::View]],
+  page_v : signals::Ref[Option[view::View]],
+  foot_v : signals::Ref[Option[view::View]],
+) -> view::Tree {
+  let nav = Nav::new("home")
+  view::Tree::new(fn(root : view::View) {
+    root_v.v = Some(root)
+    root.box(fn(w : view::View) {
+      wrap_v.v = Some(w)
+      w.row(true).max_height(300.0) |> ignore
+      w.box(fn(sib : view::View) {
+        sib.width(80.0).height(fn() { Some(hh.get()) }) |> ignore
+      })
+      |> ignore
+      let nv = nav_view(
+        w,
+        nav,
+        fn(_c : Ctx, _p : String) { },
+        keeps_made=true,
+        made=fn(_p : String) {
+          Some((
+            "card",
+            fn(pv : view::View, _page, _under, _stint, _serial) {
+              pv.box(fn(body : view::View) {
+                page_v.v = Some(body)
+                body.fill() |> ignore
+              })
+              |> ignore
+            },
+          ))
+        },
+      )
+      nav_v.v = Some(nv)
+    })
+    |> ignore
+    root.box(fn(f : view::View) {
+      foot_v.v = Some(f)
+      f.height(30.0) |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+fn nrb_check_hugs_cold(rv : view::View, h : Double, label : String) -> Unit {
+  let hh_cold = signals::signal(h)
+  let r_cold : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let w_cold : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let n_cold : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let p_cold : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let f_cold : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t_cold = nrb_mount_hugs_tree(hh_cold, r_cold, w_cold, n_cold, p_cold, f_cold)
+  t_cold.frame(351.0, 805.0, now=0.0)
+  let rc = match r_cold.v { Some(v) => v, None => abort("cold hugs root missing") }
+  nrb_assert_same_rects(rv, rc, label)
+  t_cold.dispose()
+}
+
+///|
+test "nav_relayout_boundary: nav_view inside auto-height hugs container grows and shrinks without collapsing" {
+  let hh = signals::signal(120.0)
+  let root_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let wrap_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let nav_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let page_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let foot_v : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = nrb_mount_hugs_tree(hh, root_v, wrap_v, nav_v, page_v, foot_v)
+  t.frame(351.0, 805.0, now=0.0)
+  let rv = match root_v.v { Some(v) => v, None => abort("missing root") }
+  let wv = match wrap_v.v { Some(v) => v, None => abort("missing wrap") }
+  let nv = match nav_v.v { Some(v) => v, None => abort("missing nav") }
+  let pv = match page_v.v { Some(v) => v, None => abort("missing page") }
+  let fv = match foot_v.v { Some(v) => v, None => abort("missing foot") }
+  nrb_check(wv.laid_size().1 == 120.0 && nv.laid_size().1 == 120.0 && pv.laid_size().1 == 120.0, "initial hugs height 120")
+  nrb_check(fv.rect().1 == 120.0, "foot under 120")
+  nrb_check_hugs_cold(rv, 120.0, "hugs 120")
+  hh.set(220.0)
+  t.frame(351.0, 805.0, now=16.0)
+  nrb_check(wv.laid_size().1 == 220.0 && nv.laid_size().1 == 220.0 && pv.laid_size().1 == 220.0, "grows to 220")
+  nrb_check(fv.rect().1 == 220.0, "foot under 220")
+  nrb_check_hugs_cold(rv, 220.0, "hugs 220")
+  hh.set(420.0)
+  t.frame(351.0, 805.0, now=32.0)
+  nrb_check(wv.laid_size().1 == 300.0 && nv.laid_size().1 == 300.0 && pv.laid_size().1 == 300.0, "clamps at max_height 300")
+  nrb_check(fv.rect().1 == 300.0, "foot under 300")
+  nrb_check_hugs_cold(rv, 420.0, "hugs 300")
+  hh.set(80.0)
+  t.frame(351.0, 805.0, now=48.0)
+  nrb_check(wv.laid_size().1 == 80.0 && nv.laid_size().1 == 80.0 && pv.laid_size().1 == 80.0, "shrinks to 80")
+  nrb_check(fv.rect().1 == 80.0, "foot under 80")
+  nrb_check_hugs_cold(rv, 80.0, "hugs 80")
+  t.dispose()
+}

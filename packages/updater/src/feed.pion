@@ -49,6 +49,21 @@ pub struct SelectedArtifact {
   pub size : Int64
   pub is_delta : Bool
   pub from_version : Int
+  /// Uncompressed target the download must reconstruct: from the signed payload when keys are pinned.
+  /// A delta is only ever selected with it, and its output must be checked against it before install.
+  pub raw : Option[RawArtifact]
+}
+
+/// Release fields proven by a pinned Ed25519 signature. Nothing here comes from the unsigned outer feed except
+/// `feed.file`'s directory prefix (its basename is signed and the path passes `is_safe_rel_path`): `feed.deltas`
+/// are only those inside the signed payload, never the outer feed's.
+pub struct VerifiedRelease {
+  /// The release rebuilt from the signed payload (`signed` is `None`).
+  pub feed : ReleaseFeed
+  pub kind : String
+  pub channel : String
+  pub key_id : String
+  pub expires : Int64
 }
 
 /// Return true if `s` is exactly 64 lowercase hexadecimal characters (`0-9`, `a-f`).
@@ -64,38 +79,6 @@ pub fn is_safe_rel_path(path : String) -> Bool {
 fn json_str(obj : Map[String, hostapi::JsonValue], key : String) -> Option[String] {
   match obj.get(key) {
     Some(hostapi::JsonValue::JString(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn json_pos_int64(obj : Map[String, hostapi::JsonValue], key : String) -> Option[Int64] {
-  match obj.get(key) {
-    Some(hostapi::JsonValue::JNumber(n)) => {
-      let i = n.to_int64()
-      if n > 0.0 && i.to_double() == n && i < 9007199254740992L {
-        Some(i)
-      } else {
-        None
-      }
-    }
-    _ => None
-  }
-}
-
-fn json_pos_int(obj : Map[String, hostapi::JsonValue], key : String) -> Option[Int] {
-  match json_pos_int64(obj, key) {
-    Some(i) if i <= 2147483647L => Some(i.to_int())
-    _ => None
-  }
-}
-
-fn parse_raw_artifact(v : hostapi::JsonValue) -> Option[RawArtifact] {
-  match v {
-    hostapi::JsonValue::JObject(obj) =>
-    match (json_str(obj, "sha256"), json_pos_int64(obj, "size")) {
-      (Some(sha), Some(sz)) if is_lower_hex64(sha) => Some(RawArtifact::{ sha256: sha, size: sz })
-      _ => None
-    }
     _ => None
   }
 }
@@ -140,82 +123,227 @@ pub fn parse_release_feed(json_text : String) -> Result[ReleaseFeed, String] {
   })
 }
 
-/// Verify a parsed feed's detached Ed25519 signature against `pinned_pubkeys` (base64-encoded 32-byte keys).
-/// Returns the signed `raw` artifact metadata (if present in the signed payload).
-pub fn verify_feed_signature(
-  feed : ReleaseFeed,
+fn raw_from_pkg(r : Option[updater_pkg::RawArtifact]) -> Option[RawArtifact] {
+  match r {
+    Some(x) => Some(RawArtifact::{ sha256: x.sha256, size: x.size })
+    None => None
+  }
+}
+
+fn json_quote(s : String) -> String {
+  codec::Json::string(s).stringify()
+}
+
+// The outer fields `verify_feed_signature` can see, as feed JSON for `updater_pkg::verify_desktop_manifest`.
+fn feed_envelope_json(feed : ReleaseFeed, signed : SignedBlock) -> String {
+  "{\"version\":" +
+  json_quote(feed.version) +
+  ",\"versionCode\":" +
+  feed.version_code.to_string() +
+  ",\"file\":" +
+  json_quote(feed.file) +
+  ",\"sha256\":" +
+  json_quote(feed.sha256) +
+  ",\"size\":" +
+  feed.size.to_string() +
+  ",\"signed\":{\"key\":" +
+  json_quote(signed.key) +
+  ",\"release\":" +
+  json_quote(signed.release) +
+  ",\"signature\":" +
+  json_quote(signed.signature) +
+  "}}"
+}
+
+// Verify `feed_json` (whose outer fields `outer` was parsed from) against the pinned keys and the signed policy
+// fields, returning only what the signature proves.
+fn verify_signed_feed(
+  feed_json : String,
+  outer : ReleaseFeed,
   pinned_pubkeys : Array[String],
-  expected_kind~ : String = "",
-) -> Result[Option[RawArtifact], String] {
-  let signed = match feed.signed {
-    Some(s) => s
-    None => return Err("release is not signed")
+  expected_kind : String,
+  expected_channel : String,
+  now_unix : Int64,
+  require_expiry : Bool,
+  current_os : String,
+) -> Result[VerifiedRelease, String] {
+  if pinned_pubkeys.length() == 0 {
+    return Err("no pinned release signing keys")
   }
   let ring = match updater_pkg::KeyRing::from_base64_keys(pinned_pubkeys) {
     Ok(r) => r
     Err(e) => return Err(e.to_string())
   }
-  let env = updater_pkg::SignedEnvelope::{
-    key_id: signed.key,
-    release_b64: signed.release,
-    signature_b64: signed.signature,
-  }
-  match updater_pkg::verify_envelope(env, ring) {
-    Ok(_) => ()
+  // Signature, strict signed-payload parsing, and outer version/versionCode/channel/file/sha256/size binding.
+  let (m, outer_file) = match updater_pkg::verify_desktop_manifest(feed_json, ring) {
+    Ok(v) => v
     Err(e) => return Err(e.to_string())
   }
-  let release_bytes = match codec::from_base64_exact(signed.release) {
-    Some(b) => b
-    None => return Err("signed release payload is not valid base64")
+  if expected_kind.length() > 0 && m.kind != expected_kind {
+    return Err("signed release kind mismatch")
   }
-  let sb = StringBuilder::new()
-  for i in 0..<release_bytes.length() {
-    sb.write_byte(release_bytes[i])
+  if (expected_channel.length() > 0 || m.channel.length() > 0) && m.channel != expected_channel {
+    return Err("signed release channel mismatch")
   }
-  let r_json = match hostapi::json_parse(sb.to_string()) {
-    Some(v) => v
-    None => return Err("signed release payload is not valid JSON")
+  if m.build <= 0L || m.build > 2147483647L {
+    return Err("signed release build must be a positive versionCode")
   }
-  let r = match r_json {
-    hostapi::JsonValue::JObject(m) => m
-    _ => return Err("signed release payload must be a JSON object")
+  if m.build != outer.version_code.to_int64() {
+    return Err("signed release build does not match feed versionCode")
   }
-  if expected_kind.length() > 0 {
-    match json_str(r, "kind") {
-      Some(k) if k == expected_kind => ()
-      _ => return Err("signed release kind mismatch")
+  if m.version != outer.version {
+    return Err("signed release version does not match feed version")
+  }
+  if require_expiry && m.expires <= 0L {
+    return Err("signed release is missing required expires timestamp")
+  }
+  if m.expires > 0L && (now_unix <= 0L || now_unix > m.expires) {
+    return Err("signed release has expired (or no now_unix was given to check its expiry)")
+  }
+  if updater_pkg::is_desktop_version_revoked(m, m.version, m.build) {
+    return Err("signed release is revoked")
+  }
+  if m.min_os.length() > 0 {
+    if current_os.length() == 0 {
+      return Err("signed release requires min_os " + m.min_os + " but no current_os was given")
+    }
+    match updater_pkg::compare_os_version(current_os, m.min_os) {
+      Ok(c) if c >= 0 => ()
+      Ok(_) => return Err("current OS " + current_os + " is below the signed min_os " + m.min_os)
+      Err(e) => return Err(e.to_string())
     }
   }
-  match json_pos_int(r, "build") {
-    Some(b) if b == feed.version_code => ()
-    _ => return Err("signed release build does not match feed versionCode")
+  let raw = raw_from_pkg(m.raw)
+  match (outer.raw, raw) {
+    (Some(o), Some(s)) if o != s => return Err("feed raw does not match the signed raw")
+    (Some(_), None) => return Err("feed raw is present without a signed raw")
+    _ => ()
   }
-  let base_file = updater_pkg::safe_feed_basename(feed.file).unwrap_or(feed.file)
-  match json_str(r, "file") {
-    Some(f) if f == base_file => ()
-    _ => return Err("signed release file does not match feed file")
+  // `verify_desktop_manifest` falls back to the outer feed's unsigned `deltas` when the signed payload has none:
+  // take deltas only from the same envelope without any outer `deltas`, so they are the signed ones or none.
+  let signed_deltas = if m.deltas.length() == 0 {
+    m.deltas
+  } else {
+    match outer.signed {
+      Some(env) => {
+        let bare = ReleaseFeed::{ ..outer, file: outer_file }
+        match updater_pkg::verify_desktop_manifest(feed_envelope_json(bare, env), ring) {
+          Ok((sm, _)) => sm.deltas
+          Err(e) => return Err(e.to_string())
+        }
+      }
+      None => return Err("release is not signed")
+    }
   }
-  match json_str(r, "sha256") {
-    Some(s) if s == feed.sha256 => ()
-    _ => return Err("signed release sha256 does not match feed sha256")
+  let deltas : Array[FeedDelta] = []
+  for d in signed_deltas {
+    if d.from_build > 0L && d.from_build <= 2147483647L {
+      deltas.push(FeedDelta::{
+        from: d.from_build.to_int(),
+        file: d.file,
+        sha256: d.sha256,
+        size: d.size,
+      })
+    }
   }
-  match json_pos_int64(r, "size") {
-    Some(sz) if sz == feed.size => ()
-    _ => return Err("signed release size does not match feed size")
+  Ok(VerifiedRelease::{
+    feed: ReleaseFeed::{
+      version: m.version,
+      version_code: m.build.to_int(),
+      file: outer_file,
+      sha256: m.sha256,
+      size: m.size,
+      raw,
+      deltas,
+      signed: None,
+    },
+    kind: m.kind,
+    channel: m.channel,
+    key_id: m.key_id,
+    expires: m.expires,
+  })
+}
+
+/// Parse `feed_json` and verify its detached Ed25519 signature against `pinned_pubkeys` (base64 32-byte keys).
+/// Every field of the returned release comes from the signed payload: the signed `kind` (when `expected_kind`
+/// is set), `channel` (must equal `expected_channel`, empty included), `expires` (against `now_unix`, required
+/// when the payload has one), `revoked_builds`/`revoked_versions` and `min_os` (against `current_os`) are enforced.
+/// Production callers should pass a non-empty `expected_kind` (domain separation between products sharing keys)
+/// and, against a frozen or replayed feed, `require_expiry=true` with `now_unix`.
+pub fn verify_release_feed(
+  feed_json : String,
+  pinned_pubkeys : Array[String],
+  expected_kind~ : String = "",
+  expected_channel~ : String = "",
+  now_unix~ : Int64 = 0L,
+  require_expiry~ : Bool = false,
+  current_os~ : String = "",
+) -> Result[VerifiedRelease, String] {
+  let outer = match parse_release_feed(feed_json) {
+    Ok(f) => f
+    Err(e) => return Err(e)
   }
-  let signed_raw = match r.get("raw") {
-    Some(v) => parse_raw_artifact(v)
-    None => None
+  verify_signed_feed(
+    feed_json,
+    outer,
+    pinned_pubkeys,
+    expected_kind,
+    expected_channel,
+    now_unix,
+    require_expiry,
+    current_os,
+  )
+}
+
+/// Verify a parsed feed's detached Ed25519 signature against `pinned_pubkeys` (base64-encoded 32-byte keys),
+/// with the same checks as `verify_release_feed`. Returns the signed `raw` artifact metadata, if signed: pass it
+/// as `select_artifact`'s `trusted_raw`. The feed's `raw` and every entry of its `deltas` must be in the signed
+/// payload, or it is rejected. Prefer `verify_release_feed` + `select_artifact(verified.feed, ...)` (or
+/// `check_for_update`), which select from the signed release itself.
+pub fn verify_feed_signature(
+  feed : ReleaseFeed,
+  pinned_pubkeys : Array[String],
+  expected_kind~ : String = "",
+  expected_channel~ : String = "",
+  now_unix~ : Int64 = 0L,
+  require_expiry~ : Bool = false,
+  current_os~ : String = "",
+) -> Result[Option[RawArtifact], String] {
+  let signed = match feed.signed {
+    Some(s) => s
+    None => return Err("release is not signed")
   }
-  Ok(signed_raw)
+  match
+  verify_signed_feed(
+    feed_envelope_json(feed, signed),
+    feed,
+    pinned_pubkeys,
+    expected_kind,
+    expected_channel,
+    now_unix,
+    require_expiry,
+    current_os,
+  ) {
+    Ok(v) => {
+      for d in feed.deltas {
+        if !v.feed.deltas.contains(d) {
+          return Err("feed deltas contain an unsigned or mismatched entry")
+        }
+      }
+      Ok(v.feed.raw)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 /// Select the best artifact to update from `current_version_code` to `feed`.
-/// Enforces monotonic version upgrade (`feed.version_code > current_version_code`),
-/// prefers a valid matching incremental delta (`from == current_version_code`), and falls back to the full package.
+/// Enforces monotonic version upgrade (`feed.version_code > current_version_code`) and falls back to the full
+/// package. A delta (`from == current_version_code`) is chosen only with `trusted_raw`, the uncompressed target
+/// it must rebuild (the signed `raw` from `verify_feed_signature`), which the result carries as `raw`.
 pub fn select_artifact(
   feed : ReleaseFeed,
   current_version_code : Int,
+  trusted_raw~ : Option[RawArtifact] = None,
 ) -> Result[Option[SelectedArtifact], String] {
   if feed.version_code <= current_version_code {
     return Ok(None)
@@ -223,22 +351,31 @@ pub fn select_artifact(
   if !is_safe_rel_path(feed.file) || !is_lower_hex64(feed.sha256) || feed.size <= 0L {
     return Err("feed primary artifact failed integrity validation")
   }
-  for d in feed.deltas {
-    if d.from == current_version_code &&
-    is_safe_rel_path(d.file) &&
-    is_lower_hex64(d.sha256) &&
-    d.size > 0L {
-      return Ok(
-        Some(
-          SelectedArtifact::{
-            file: d.file,
-            sha256: d.sha256,
-            size: d.size,
-            is_delta: true,
-            from_version: d.from,
-          },
-        ),
-      )
+  match trusted_raw {
+    Some(r) if !(is_lower_hex64(r.sha256) && r.size > 0L) =>
+    return Err("trusted raw artifact failed integrity validation")
+    _ => ()
+  }
+  if trusted_raw is Some(_) {
+    for d in feed.deltas {
+      if d.from > 0 &&
+      d.from == current_version_code &&
+      is_safe_rel_path(d.file) &&
+      is_lower_hex64(d.sha256) &&
+      d.size > 0L {
+        return Ok(
+          Some(
+            SelectedArtifact::{
+              file: d.file,
+              sha256: d.sha256,
+              size: d.size,
+              is_delta: true,
+              from_version: d.from,
+              raw: trusted_raw,
+            },
+          ),
+        )
+      }
     }
   }
   Ok(
@@ -249,6 +386,7 @@ pub fn select_artifact(
         size: feed.size,
         is_delta: false,
         from_version: current_version_code,
+        raw: trusted_raw,
       },
     ),
   )
