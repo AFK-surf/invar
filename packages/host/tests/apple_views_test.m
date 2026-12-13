@@ -1130,19 +1130,26 @@ static int dl_server(void) {
   return port;
 }
 
-// Browser `v` loads `path` of the loopback server; what it says (its first event) waited on: until it says something,
-// or its load is over and a moment more has gone by (a page's script's download set off as it is read), at most
-// `secs` (nil: nothing said).
-static NSDictionary *dl_load(MBNative *v, int port, NSString *path, double secs) {
+// Browser `v` loads `path` of the loopback server; what it says (its first event) waited on:
+// - when `expect_event` is YES: wait until an event arrives or `secs` elapses (never break early on idle,
+//   so a slow cold-start WebContent process keeps the full `secs` budget while fast runs exit immediately);
+// - when `expect_event` is NO: once loading has been observed (or 2.0s have elapsed), break after 0.5s idle.
+static NSDictionary *dl_load(MBNative *v, int port, NSString *path, double secs, BOOL expect_event) {
   [v.said removeAllObjects];
   NSString *u = [NSString stringWithFormat:@"http://127.0.0.1:%d%@", port, path];
   [v.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:u]]];
   CFAbsoluteTime start = CFAbsoluteTimeGetCurrent(), idle = 0;
+  BOOL saw_loading = v.web.loading;
   while (v.said.count == 0 && CFAbsoluteTimeGetCurrent() - start < secs) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    if (v.web.loading) idle = 0;
-    else if (!idle) idle = CFAbsoluteTimeGetCurrent();
-    else if (!v.downloads && CFAbsoluteTimeGetCurrent() - idle > 0.5) break;
+    if (v.web.loading) {
+      saw_loading = YES;
+      idle = 0;
+    } else if (!expect_event) {
+      CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+      if (!idle) idle = now;
+      else if (!v.downloads && (saw_loading || now - start >= 2.0) && now - idle > 0.5) break;
+    }
   }
   // (a little longer: anything else it would say said too)
   for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < 0.2;)
@@ -1187,7 +1194,7 @@ static void run_download_choices(int port, NSString *home) {
   for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); v.web.loading && CFAbsoluteTimeGetCurrent() - t < 5;)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   for (NSString *path in @[ @"/att", @"/blob", @"/data" ]) {
-    NSDictionary *ask = dl_load(v, port, path, 10);
+    NSDictionary *ask = dl_load(v, port, path, 10, YES);
     NSNumber *key = ask[@"download_ask"];
     NSString *scheme = [path isEqualToString:@"/att"] ? @"http" : [path substringFromIndex:1];
     CHECK(key.intValue > 0 && [ask[@"scheme"] isEqualToString:scheme] && !ask[@"url"]);
@@ -1211,7 +1218,7 @@ static void run_download_choices(int port, NSString *home) {
     CHECK(completed && [[fm contentsAtPath:file] isEqualToData:[@"secret" dataUsingEncoding:NSUTF8StringEncoding]]);
     CHECK([fm removeItemAtPath:file error:nil]);
   }
-  NSNumber *cancel = dl_load(v, port, @"/att", 10)[@"download_ask"];
+  NSNumber *cancel = dl_load(v, port, @"/att", 10, YES)[@"download_ask"];
   CHECK(cancel.intValue > 0);
   if (cancel) mb_host_view_tell(vid, 11, u16(cancel.stringValue));
   CHECK(!v.downloads.count);
@@ -1232,29 +1239,32 @@ static void run_browser_downloads(void) {
   CHECK(told > 0 && quiet > 0);
   MBNative *vt = views[@(told)], *vq = views[@(quiet)];
   CHECK(vt.downloadTold && !vq.downloadTold);
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+       (vt.web.loading || vq.web.loading) && CFAbsoluteTimeGetCurrent() - t < 5;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   // an attachment, a type no web view shows, a link with `download`: cancelled, told with its http(s) address and a
   // safe name
-  NSDictionary *e = dl_load(vt, port, @"/att", 10);
+  NSDictionary *e = dl_load(vt, port, @"/att", 10, YES);
   NSString *want = [NSString stringWithFormat:@"http://127.0.0.1:%d/att", port];
   CHECK([e[@"download"] isEqualToString:want] && dl_name_safe(e[@"name"]));
   CHECK(vt.said.count <= 1);
-  e = dl_load(vt, port, [NSString stringWithFormat:@"/bin/%s.bin", dl_tag], 10);
+  e = dl_load(vt, port, [NSString stringWithFormat:@"/bin/%s.bin", dl_tag], 10, YES);
   NSString *bin = [NSString stringWithFormat:@"%s.bin", dl_tag];
   CHECK([e[@"download"] hasSuffix:bin] && [e[@"name"] isEqualToString:bin]);
   // a 204 (no content): never told
-  CHECK(dl_load(vt, port, @"/empty", 10) == nil);
+  CHECK(dl_load(vt, port, @"/empty", 10, NO) == nil);
   if (@available(macOS 11.3, *)) {
-    e = dl_load(vt, port, @"/link", 10);
+    e = dl_load(vt, port, @"/link", 10, YES);
     NSString *file = [NSString stringWithFormat:@"http://127.0.0.1:%d/file/%s.bin", port, dl_tag];
     CHECK([e[@"download"] isEqualToString:file]);
     CHECK(dl_name_safe(e[@"name"]));
     // a blob's: cancelled, never told (no http(s) address)
-    e = dl_load(vt, port, @"/blob", 10);
+    e = dl_load(vt, port, @"/blob", 10, NO);
     CHECK(e == nil);
   }
   // a browser that asked for none: each cancelled all the same, nothing told
   NSString *quietBin = [NSString stringWithFormat:@"/bin/%s-quiet.bin", dl_tag];
-  for (NSString *path in @[ @"/att", quietBin, @"/link", @"/blob" ]) CHECK(dl_load(vq, port, path, 10) == nil);
+  for (NSString *path in @[ @"/att", quietBin, @"/link", @"/blob" ]) CHECK(dl_load(vq, port, path, 10, NO) == nil);
   // none written: not in the user's downloads folder (where a download WebKit is let go on with no destination of
   // the app's would land)
   NSURL *downloads = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
