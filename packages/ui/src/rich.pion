@@ -3010,10 +3010,14 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
               self.emit_shape_or_defer(x, y, s.outlines, false, s.width * 0.5, false, stroke_color, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult)
             }
           }
+          // (its own words' glyphs told where they stand from the box's left, as the words around them are: glyph_x0)
+          let gx0_was = glyph_x0.v
           for word in d.words {
             let tl = layout_text(word.0, word.3, 400, 100000.0, false, style=hostapi::style_serif)
+            glyph_x0.v = gx0_was + (x + word.1 - ox0)
             self.emit_text(tl, x + word.1, y + word.2 - tl.ascent, color, alpha, font=(word.3, 400, hostapi::style_serif, 0.0), unplaced=unplaced.unwrap_or(empty_unplaced_glyphs))
           }
+          glyph_x0.v = gx0_was
         }
         Option::None => ()
       }
@@ -3029,7 +3033,7 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
     let top = oy + lay.line_y[l]
     // (its own look, where what holds it says one: Ctx::glyphs_by)
     let adv = lay.adv[c]
-    let own = glyph_next(ox + lay.xs[c], top, lay.line_h[l], l, lay.xs[c] + adv / 2.0, adv)
+    let own = glyph_next(ox + lay.xs[c], top, lay.line_h[l], l, lay.xs[c] + adv / 2.0, adv, if l < lay.line_w.length() { lay.line_w[l] } else { 0.0 }, ox - ox0)
     match own {
       Some(gl) if gl.alpha <= 0.002 => continue
       _ => ()

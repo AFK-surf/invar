@@ -1,0 +1,316 @@
+import "dmath"
+import "signals"
+import "view"
+
+// Words with a band of light swept across them (a loading label's shimmer, "Thinking…"): each glyph drawn by the band
+// where it is now (View::glyphs_by: a colour at its advance's left and one at its right, the renderers' gradient
+// across each glyph), the band moved by the clock (View::cycle: followed, and still where the cycle rests: under
+// View::quiet_cycles, or where the node is not seen, an ancestor at alpha 0 or out of the window; a subtree covered
+// in a stack (View::covered_box) and still drawn is not still for that). Left to right the band goes from the words'
+// left to their right; right to left (view::View::dir), from their right to their left. Still where it is not on,
+// where motion is reduced or `period` is none: nothing read of the clock, no frame asked for, the words drawn as ever.
+
+///|
+/// Where the band is and what it lays: how far through its cycle (0 to 1), which way it runs, half its width (measured
+/// square to it), how far it runs (`span`; else across its node's box, `box_w` wide, where `across_box`; else each
+/// line's own width), the cosine and sine of its lean from upright (1 and 0 upright) over words `tall` (its node's box's
+/// height), whether its light falls off in a straight line from its middle (`linear`) or in a cosine bell, whether it
+/// is moved straight across (`horizontal`) or square to itself, and the colours it goes between (through `mid` at half
+/// strength where there is one).
+
+#derive(Eq)
+struct ShimmerAt {
+  phase : Double
+  rtl : Bool
+  half : Double
+  span : Double
+  across_box : Bool
+  box_w : Double
+  cs : Double
+  sn : Double
+  tall : Double
+  linear : Bool
+  horizontal : Bool
+  base : Int64
+  highlight : Int64
+  mid : Option[Int64]
+}
+
+///|
+/// How much of the band's light is at `d` from its middle, half of it `half` wide: 1 at its middle, 0 at its edge and
+/// past it, a cosine bell between.
+fn shimmer_weight(d : Double, half : Double) -> Double {
+  if half <= 0.0 || d >= half || d <= -half {
+    0.0
+  } else {
+    0.5 * (1.0 + dmath::cos(3.141592653589793 * d / half))
+  }
+}
+
+///|
+/// How much of the band's light is at `d` from its middle, falling off in a straight line to none at `half` (a linear
+/// gradient's stops: base, highlight, base).
+fn shimmer_linear(d : Double, half : Double) -> Double {
+  if half <= 0.0 {
+    0.0
+  } else {
+    dmax(0.0, 1.0 - d.abs() / half)
+  }
+}
+
+///|
+/// Colour `a` (0xRRGGBBAA) `t` of the way to `b`.
+fn shimmer_mix(a : Int64, b : Int64, t : Double, premultiply~ : Bool = false) -> Int64 {
+  if t <= 0.0 {
+    return a
+  }
+  if t >= 1.0 {
+    return b
+  }
+  let alpha_a = (a & 0xFFL).to_double()
+  let alpha_b = (b & 0xFFL).to_double()
+  let alpha = alpha_a + (alpha_b - alpha_a) * t
+  // For premultiplied interpolation, b contributes its share of the resulting alpha.
+  if premultiply && alpha <= 0.0 { return 0L }
+  let u = if premultiply && alpha_a != alpha_b { alpha_b * t / alpha } else { t }
+  let ch = fn(sh : Int) {
+    let x = ((a >> sh) & 0xFFL).to_double()
+    let y = ((b >> sh) & 0xFFL).to_double()
+    (x + (y - x) * u).round().to_int64() & 0xFFL
+  }
+  (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | alpha.round().to_int64()
+}
+
+///|
+fn shimmer_color(s : ShimmerAt, weight : Double) -> Int64 {
+  match s.mid {
+    None => shimmer_mix(s.base, s.highlight, weight)
+    Some(mid) => if weight <= 0.5 {
+      shimmer_mix(s.base, mid, 2.0 * weight, premultiply=true)
+    } else {
+      shimmer_mix(mid, s.highlight, 2.0 * weight - 1.0, premultiply=true)
+    }
+  }
+}
+
+///|
+/// A glyph `at` as the band `s` lights it: from its advance's left to its right, each end the band's light there;
+/// wholly outside the band, its base colour alone (no gradient).
+fn shimmer_glyph(s : ShimmerAt, at : view::GlyphAt) -> view::GlyphLook {
+  if at.w <= 0.0 {
+    return view::GlyphLook::of(color=s.base)
+  }
+  // (how far along the way the band runs each end of it is, square to the band: its place along the line, or in its
+  // node's box where the band runs across that, leaning as a gradient at 90° and the angle does, from the words' middle
+  // down; the band from before the first of all of that to past the last, the other way right to left)
+  let across = dmax(if s.span > 0.0 { s.span } else if s.across_box { s.box_w } else { at.line_w }, 1.0)
+  let x = if s.across_box { at.line_x + at.cx } else { at.cx }
+  let (u0, u1, lo, hi) = if s.sn == 0.0 {
+    (x - at.w * 0.5, x + at.w * 0.5, 0.0, across)
+  } else {
+    let down = (at.y + at.h * 0.5 - s.tall * 0.5) * s.sn
+    let lean = s.tall * 0.5 * s.sn.abs()
+    ((x - at.w * 0.5) * s.cs + down, (x + at.w * 0.5) * s.cs + down, -lean, across * s.cs + lean)
+  }
+  let center = if s.horizontal {
+    // (moved straight across as a CSS gradient's position is: its middle from half the band before the start of what
+    // it runs across to half past its end, the other way right to left; only that middle taken square to the band)
+    let p = if s.rtl { 1.0 - s.phase } else { s.phase }
+    ((across + 2.0 * s.half) * p - s.half) * s.cs
+  } else {
+    let travel = hi - lo + 2.0 * s.half
+    if s.rtl { hi + s.half - s.phase * travel } else { lo - s.half + s.phase * travel }
+  }
+  let w0 = if s.linear { shimmer_linear(u0 - center, s.half) } else { shimmer_weight(u0 - center, s.half) }
+  let w1 = if s.linear { shimmer_linear(u1 - center, s.half) } else { shimmer_weight(u1 - center, s.half) }
+  // (no light at either end, the band past it: its base colour alone, drawn without a gradient)
+  if w0 <= 0.0 && w1 <= 0.0 {
+    return view::GlyphLook::of(color=s.base)
+  }
+  let left = shimmer_color(s, w0)
+  let right = shimmer_color(s, w1)
+  if left == right {
+    view::GlyphLook::of(color=left)
+  } else {
+    view::GlyphLook::of(color=left, color_right=right)
+  }
+}
+
+///|
+fn shimmer_live[T](v : view::Live[T]) -> T {
+  match v {
+    view::Live::Is(x) => x
+    view::Live::By(f) => f()
+  }
+}
+
+///|
+/// `node`'s words shimmering: a band `band_width` wide of `highlight` swept across them over their `base` colour every
+/// `period` ms while `active` (each followed), across `span` points (0: across each line, as wide as it is drawn: read
+/// as it is painted, nothing laid out for it). Left to right it goes from their left; right to left (view::View::dir),
+/// from their right, following the direction as it is said; `reverse` (followed), the other way of either. `once`: one
+/// sweep each time it comes on, from the moment it does to `period` after (a moment on the timeline), then still as
+/// when off; up to that end it reads the clock whether or not its subtree's cycles are quiet or it is seen, and after
+/// it none. Endless (not `once`), it runs on View::cycle and rests where that does (View::quiet_cycles, an ancestor at
+/// alpha 0, out of the window), not where it is only covered. `angle`: the band leaning that many degrees from upright
+/// (within 85 either way), as a CSS linear gradient at 90° and that angle leans its band (square to it, `band_width`
+/// wide). `across_box` (with no `span`): across its node's box as it is laid out, its padding and border with it, each
+/// glyph where it stands in that box (GlyphAt's `line_x + cx`), not along each line. `linear`: its light falling off in
+/// a straight line from its middle, as a linear gradient's stops do; else a cosine bell. `horizontal`: the band moved
+/// straight across what it runs across, as a CSS gradient's position is, its middle from half the band before its start
+/// to half past its end (with an angle, its leaning ends may still be over the first or last words as a sweep starts or
+/// ends); else it runs square to itself from wholly before the words to wholly past them. Changes to direction or
+/// `reverse` keep the current phase and leave a finished sweep at rest. `mid` (followed): the colour at half strength,
+/// both halves mixed in premultiplied alpha; without it the channels are mixed each on its own. Off, where motion is
+/// reduced or `period` is none, its words are drawn as ever: nothing it said of them kept, the clock not read, no frame
+/// asked for. It is one binding of the node's glyph look (View::glyphs_by_some), watching whether it is on once:
+/// anything said of that look after it (another text_shimmer, View::glyphs_by, View::glyphs_clear) lets it go, its
+/// watch and its sweep's end with it (View::glyphs_hold). `node`.
+pub fn text_shimmer(
+  node : view::View,
+  into base : view::Live[Int64],
+  into highlight : view::Live[Int64],
+  into mid~ : view::Live[Option[Int64]] = view::Live::Is(None),
+  into active~ : view::Live[Bool] = view::Live::Is(true),
+  period~ : Double = 1800.0,
+  band_width~ : Double = 96.0,
+  span~ : Double = 0.0,
+  into reverse~ : view::Live[Bool] = view::Live::Is(false),
+  once~ : Bool = false,
+  angle~ : Double = 0.0,
+  across_box~ : Bool = false,
+  linear~ : Bool = false,
+  horizontal~ : Bool = false,
+  loc~ : String = "",
+) -> view::View {
+  guard node.alive() else { return node }
+  let half = dmax(band_width, 1.0) * 0.5
+  let (cs, sn) = if angle == 0.0 {
+    (1.0, 0.0)
+  } else {
+    let a = dclamp(angle, -85.0, 85.0) * 3.141592653589793 / 180.0
+    (dmath::cos(a), dmath::sin(a))
+  }
+  let boxed = across_box && span <= 0.0
+  let on = fn() { period > 0.0 && shimmer_live(active) && !reduced_motion() }
+  // (whether its look is drawn now: told by the one watch of whether it is on, as it comes on and goes off, and for
+  // `once` at its sweep's end, a moment on the timeline; what draws it reads this alone, not what says it is on)
+  let showing = signals::signal(false)
+  let start = signals::ref_new(0.0)
+  let unsweep : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let phase = fn() {
+    if once {
+      let t0 = start.v
+      let now = node.drawn_while(fn(t) { t < t0 + period })
+      dclamp((now - t0) / period, 0.0, 1.0)
+    } else {
+      node.cycle(period)
+    }
+  }
+  let state = fn() {
+    ShimmerAt::{
+      phase: phase(),
+      rtl: node.dir_is_rtl() != shimmer_live(reverse),
+      half,
+      span,
+      across_box: boxed,
+      box_w: if boxed {
+        match node.laid_size_told() {
+          Some((w, _)) => w
+          None => 0.0
+        }
+      } else {
+        0.0
+      },
+      cs,
+      sn,
+      tall: if sn == 0.0 {
+        0.0
+      } else {
+        match node.laid_size_told() {
+          Some((_, h)) => h
+          None => 0.0
+        }
+      },
+      linear,
+      horizontal,
+      base: shimmer_live(base),
+      highlight: shimmer_live(highlight),
+      mid: shimmer_live(mid),
+    }
+  }
+  // (one binding of what its glyphs are drawn by, None while it is not drawn: what is said of them after it lets it go,
+  // and with it the watch and the sweep's end it holds, so neither clears nor takes back what replaced it. Held as its
+  // binding first reads, before what it sets is marked (a frame that marking runs at once may say its glyphs again);
+  // where that happened, or it was not said at all (said as what was before it is stopped), nothing watched)
+  let held = signals::ref_new(true)
+  let attached = signals::ref_new(false)
+  let stop_watch : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let stop_all = fn() {
+    if held.v {
+      held.v = false
+      (stop_watch.v)()
+      stop_watch.v = fn() { () }
+      (unsweep.v)()
+      unsweep.v = fn() { () }
+    }
+  }
+  node.glyphs_by_some(loc=loc, view::Live::By(fn() {
+    if !attached.v {
+      attached.v = true
+      node.glyphs_hold(stop_all) |> ignore
+    }
+    if showing.get() { Some(state()) } else { None }
+  }), shimmer_glyph)
+  |> ignore
+  if !attached.v || !held.v {
+    return node
+  }
+  // (each turn of whether it is on numbered: what an earlier turn set, or its sweep's end, done after a later one began
+  // (a frame run at once as it is set, turning it again) does nothing)
+  let turn = signals::ref_new(0)
+  let unwatch = node.reacts_while(on, fn(running) {
+    if !held.v {
+      return
+    }
+    turn.v = turn.v + 1
+    let my_turn = turn.v
+    (unsweep.v)()
+    unsweep.v = fn() { () }
+    if !held.v || turn.v != my_turn {
+      return
+    }
+    if running && once {
+      let t0 = node.cause_at()
+      start.v = t0
+      // (its end may come as it is set: a frame run at once going past it)
+      let ended = signals::ref_new(false)
+      let cancel = node.at_moment(t0 + period, fn() {
+        ended.v = true
+        if turn.v == my_turn {
+          showing.set(false)
+        }
+      })
+      // (let go as it was set: a frame its setting ran at once cleared it, or turned it again)
+      if !held.v || turn.v != my_turn {
+        cancel()
+        return
+      }
+      if ended.v {
+        showing.set(false)
+        return
+      }
+      unsweep.v = cancel
+    }
+    showing.set(running)
+  })
+  // (let go as it first read whether it is on: stopped now, its sweep's end with it)
+  if held.v {
+    stop_watch.v = unwatch
+  } else {
+    unwatch()
+    (unsweep.v)()
+    unsweep.v = fn() { () }
+  }
+  node
+}

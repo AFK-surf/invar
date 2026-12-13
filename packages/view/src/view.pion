@@ -4727,6 +4727,10 @@ fn View::slot_said(self : View, what : String, loc : String) -> Unit {
 ///|
 fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
   guard self.live() is Some(n) else { return 0 }
+  // (said again while the one before it is being stopped, by what that stop does: nothing said)
+  if prop_replacing_now.v.length() != 0 && self.prop_replacing(prop.ord()) {
+    return 0
+  }
   // (a direction is said of what it holds, as a context is: a node of no box takes it, and it makes no box its own)
   if !(prop is Prop::Dir) && !self.mark_structure_own() {
     self.slot_said(prop.to_string(), loc)
@@ -4751,14 +4755,18 @@ fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
           return 0
         }
       }
-      n.prop_stop(ord)
+      if !self.prop_replace(n, ord) {
+        return 0
+      }
       if self.tree.dirs_touched {
         self.dir_intent_drop(prop)
       }
       2
     }
     _ => {
-      n.prop_stop(prop.ord())
+      if !self.prop_replace(n, prop.ord()) {
+        return 0
+      }
       if self.tree.dirs_touched {
         self.dir_intent_drop(prop)
       }
@@ -4800,6 +4808,10 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
     }
     Live::By(f) => {
       guard self.live() is Some(n) else { return }
+      // (said again while the one before it is being stopped, by what that stop does: nothing said)
+      if prop_replacing_now.v.length() != 0 && self.prop_replacing(prop.ord()) {
+        return
+      }
       if !(prop is Prop::Dir) && !self.mark_structure_own() {
         self.slot_said(prop.to_string(), loc)
         return
@@ -4815,7 +4827,10 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       tree.said_count += 1
       let at = self.at
       let moves_hits = prop.moves_hits(phase)
-      n.prop_stop(prop.ord())
+      let ord = prop.ord()
+      if !self.prop_replace(n, ord) {
+        return
+      }
       let last : Array[T] = Array::with_capacity(1)
       let gen = self.gen
       // (read so that a way it reads as it goes says its end a moment what is under a still pointer is found again at
@@ -4876,7 +4891,8 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         tree.binding_running = tree.binding_running + 1
         let was_sub = signals::push_untracked()
         let n = tree.nodes[at]
-        if n.live && n.gen == gen {
+        // (stopped as it read: said again in its place by what it read, or by what stopping what it read did)
+        if b.live && n.live && n.gen == gen {
           let work = tree.work
           work.bound = work.bound + 1
           let changed = if last.is_empty() {
@@ -4926,22 +4942,32 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         bound_pop_scopes(scopes)
         tree.change_ended()
       }
+      // (said bound before its first run, so what that run says of the same property in its place (from what it reads,
+      // or what it sets) stops this one, never the other way round)
+      let stop = tree.bound_stop_fn(b)
+      tree.bindings = tree.bindings + 1
+      n.prop_set(ord, stop)
+      let holds_before = glyphs_hold_seq.v
       (b.run)()
+      // (stopped as it ran: said again in its place, or its node let go; what took its place stands)
+      if !b.live || !n.live || n.gen != gen {
+        return
+      }
       // (what it read can never change (a closure of constants, or of what it reads untracked): set once, as a value
       // is (Live::Is), its watch and run let go now, nothing kept of it on the node; a node of a long list made of
       // such closures keeps none of their watches)
-      if b.live && w.reads_nothing() {
-        b.live = false
-        b.run = bound_runs_not
-        b.watch = Option::None
-        w.stop()
+      if w.reads_nothing() {
+        stop()
         tree.work.bound_once = tree.work.bound_once + 1
-        // (still said bound, as what reads the node's properties asks (Node::prop_has): nothing to stop)
-        n.prop_set(prop.ord(), bound_once_stop)
-        return
+        if prop is Prop::GlyphsBy && n.motion.glyphs_fn is None {
+          // (its glyphs drawn by nothing it said: as None said once, nothing held; what its run held done now)
+          n.prop_stop(ord)
+        } else if holds_before == glyphs_hold_seq.v {
+          // (still said bound, as what reads the node's properties asks (Node::prop_has): nothing to stop)
+          n.prop_set(ord, bound_once_stop)
+        }
+        // (else what its run held with it (View::glyphs_hold) kept in its place, done as that is let go)
       }
-      tree.bindings = tree.bindings + 1
-      n.prop_set(prop.ord(), tree.bound_stop_fn(b))
     }
   }
 }
@@ -10898,6 +10924,40 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
       return
     }
   }
+}
+
+///|
+/// Whether its property `ord` (Prop::ord) is being said again now: the binding said before it being stopped
+/// (View::prop_replace). What that stop says of the same property of the same node is not said.
+fn View::prop_replacing(self : View, ord : Int) -> Bool {
+  let stack = prop_replacing_now.v
+  let n = stack.length()
+  if n == 0 {
+    return false
+  }
+  let tid = self.tree.phys_id
+  for i in 0..<n {
+    let e = stack[i]
+    if e.0 == tid && e.1 == self.at && e.2 == self.gen && e.3 == ord {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The binding of its property `ord` (Prop::ord) said before stopped, `n` its node, once: what that stop says of the
+/// same property in its place said not at all (View::prop_replacing), so nothing said before is left running once
+/// another is said, and nothing in between. Whether the node still stands after (what was stopped may let it go):
+/// nothing is to be said of it where not.
+fn View::prop_replace(self : View, n : Node, ord : Int) -> Bool {
+  if n.prop_has(ord) {
+    let stack = prop_replacing_now.v
+    stack.push((self.tree.phys_id, self.at, self.gen, ord))
+    n.prop_stop(ord)
+    collections::arr_remove(stack, stack.length() - 1) |> ignore
+  }
+  n.live && n.gen == self.gen
 }
 
 ///|
@@ -21644,6 +21704,33 @@ pub fn View::reacts[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_sta
     let stop = self.tree.structured(read, fn(v) { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }, at_start=at_start)
     self.owns(stop) |> ignore
   })
+}
+
+///|
+/// As View::reacts, and what stops it: done no more once that is called or the node is let go, whichever comes first,
+/// nothing of it kept by the node after (View::owns_while). For a watch that ends before its node does (what it is part
+/// of said again in its place).
+pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_start? : Bool) -> () -> Unit {
+  let at_start = at_start.unwrap_or(true)
+  let out : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  self.owning(fn() {
+    let stop = self.tree.structured(read, fn(v) { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }, at_start=at_start)
+    let live = signals::ref_new(true)
+    let unkeep = self.owns_while(fn() {
+      if live.v {
+        live.v = false
+        stop()
+      }
+    })
+    out.v = fn() {
+      if live.v {
+        live.v = false
+        unkeep()
+        stop()
+      }
+    }
+  })
+  out.v
 }
 
 ///|

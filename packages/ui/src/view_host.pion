@@ -5419,11 +5419,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     let mut color_locks_buf : Array[Int] = empty_view_marks
     let glyphs_was = match tree.glyphs_of(cid) {
       Some(f) => {
-        let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
+        let was = (glyph_look.v, glyph_n.v, glyph_cut.v, glyph_x0.v)
         let k = clip_top()
         glyph_look.v = Some(fn(at) { signals::untracked(fn() { f(at) }) })
         glyph_n.v = 0
         glyph_cut.v = (clip_stack[k + 1], clip_stack[k + 3])
+        // (its words' content box from its own box's left, its padding and border: GlyphAt's line_x in its box's terms)
+        glyph_x0.v = tx
         let buf : Array[Int] = []
         color_locks_buf = buf
         glyph_color_locks.v = Some(buf)
@@ -5627,10 +5629,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
     }
     match glyphs_was {
-      Some((l, gi, cut_at)) => {
+      Some((l, gi, cut_at, x0)) => {
         glyph_look.v = l
         glyph_n.v = gi
         glyph_cut.v = cut_at
+        glyph_x0.v = x0
       }
       Option::None => ()
     }

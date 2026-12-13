@@ -2196,6 +2196,8 @@ let ink_now : signals::Ref[Option[Int64]] = signals::ref_new(None)
 
 let glyph_cut : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
 
+let glyph_x0 : signals::Ref[Double] = signals::ref_new(0.0)
+
 let glyph_pushing : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: view_host.pion:4727
