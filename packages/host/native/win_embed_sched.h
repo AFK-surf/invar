@@ -247,4 +247,17 @@ static inline int mb_win_embed_should_skip_paced(int embed_mode, int host_pump_a
   return 0;
 }
 
+// mb_embed_present_now_ex's flags (win.h, the same value: this header stands alone for its tests).
+#ifndef MB_EMBED_PRESENT_NO_DWM_FLUSH
+#define MB_EMBED_PRESENT_NO_DWM_FLUSH 1u
+#endif
+
+// Whether mb_embed_present_now_ex(wid, flags), its frame presented (its GPU work already finished and its composition
+// committed), then waits for the compositor's next composition (DwmFlush: up to a whole refresh period, 4.2 ms at
+// 240 Hz, 16.7 ms at 60 Hz): yes unless MB_EMBED_PRESENT_NO_DWM_FLUSH asks it not to (flags 0, mb_embed_present_now:
+// as it always did). Other bits are ignored.
+static inline int mb_win_embed_present_now_flushes(unsigned int flags) {
+  return (flags & MB_EMBED_PRESENT_NO_DWM_FLUSH) ? 0 : 1;
+}
+
 #endif

@@ -105,6 +105,10 @@ int mb_render_last_presented(int wid);
 // The next frame of the window in place presented even if it is the one shown (not let go as unchanged): for an
 // embedded child's receipt (win_app.c mb_embed_request_presented), taken by that frame's present
 void mb_render_present_unskipped_next(void);
+// Surface `wid`'s last frame taken off its composition visual, committed at once; nothing shown till its next frame is
+// presented, which puts the visual's content back in that frame's own commit (win.h mb_embed_clear_visual). 1 when
+// cleared, 0 where the surface has no composition visual (not composed, or no swap chain).
+int mb_render_clear_visual(int wid);
 // Whether window `wid`'s swap chain would be shown, asked of it without presenting (DXGI_PRESENT_TEST): 1 shown, 0
 // occluded, -1 no chain to ask or another answer
 int mb_render_present_test(int wid);

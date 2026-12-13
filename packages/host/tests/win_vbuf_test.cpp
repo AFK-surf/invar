@@ -1101,6 +1101,9 @@ static void test_strict_surface_waits_for_dcomp(void) {
     CHECK(mb_render_open_ex(1, side, 1) == 1 && mb_render_open_ex(2, sibling, 0) == 1);
     CHECK(strict_present_drawn(1, 0.9) == 1 && strict_present_drawn(2, 0.8) == 1);
     CHECK(mb_render_composed(1) == 1);
+    // (its visual cleared, then let go of with its device below: the one made again holds its new chain, never left
+    // cleared, mb_render_clear_visual)
+    CHECK(mb_render_clear_visual(1) == 1 && render_wins[1].visual_cleared == 1);
     static int observed_composition, material_want, material_on, material_restored;
     observed_composition = -1;
     material_want = 3, material_on = 3, material_restored = 0;  // a rounded panel with the app's material
@@ -1116,6 +1119,7 @@ static void test_strict_surface_waits_for_dcomp(void) {
     test_wake_window_calls = 0;
     strict_lose_device_no_dcomp();
     CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);  // the device stands (before: 0, torn down again)
+    CHECK(render_wins[1].visual_cleared == 0);
     CHECK(strict_present_drawn(2, 0.35) == 1);  // the opaque one draws again
     CHECK(observed_composition == 0);
     CHECK(material_on == 0 && material_want == 3 && material_restored == 0);  // taken off, the app's kind kept
@@ -1147,6 +1151,7 @@ static void test_strict_surface_waits_for_dcomp(void) {
     CHECK(strict_present_drawn(1, 0.6) == 1);
     CHECK(strict_has_chain(1) && mb_render_composed(1) == 1 && render_wins[1].chain_wait_at == 0.0);
     CHECK(observed_composition == 1);
+    CHECK(render_wins[1].visual_cleared == 0);
     CHECK(material_on == 3 && material_restored == 1);  // put back by itself
     mb_render_set_panel_changed(1, NULL);
     CHECK(!mb_render_views_retrying(1) && !mb_render_views_retrying(2));
@@ -5491,6 +5496,136 @@ int main(void) {
       CHECK(sc_res.present_full_calls == pfull2 && sc_res.present1_calls == p12 + 1);
       CHECK(mb_render_present_opts(inst2, 4, 0.28, 0.35, 0.45, 0) == 0);
       CHECK(sc_res.present_full_calls == pfull2 && sc_res.present1_calls == p12 + 1);
+    }
+    // 23c9. A surface's visual cleared (mb_render_clear_visual, win.h mb_embed_clear_visual: an embedded popup surface
+    //       hidden, to be shown again with other content): its content taken off and committed at once; it stays off
+    //       while no frame of it is presented and seen (nothing drawn, occluded, refused), so the chain's frame from
+    //       before is never put back; the first one presented and seen, drawn whole even if unchanged, puts the chain
+    //       back before the one commit that frame makes (a retry of a refused frame drawn after the clear too); an
+    //       adaptive step (which redraws the frame from before) asks for a whole frame instead and keeps it off.
+    {
+      struct FakeVisual : public IDCompositionVisual {
+        IUnknown *content = (IUnknown *)(uintptr_t)1;  // (as made: the chain on it)
+        int set_calls = 0;
+        int commits_at_set = -1;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **ppv) override {
+          if (ppv) *ppv = NULL;
+          return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef(void) override { return 1; }
+        ULONG STDMETHODCALLTYPE Release(void) override { return 1; }
+        HRESULT STDMETHODCALLTYPE SetOffsetX(float) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetOffsetX(IDCompositionAnimation *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetOffsetY(float) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetOffsetY(IDCompositionAnimation *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetTransform(const D2D_MATRIX_3X2_F &) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetTransform(IDCompositionTransform *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetTransformParent(IDCompositionVisual *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetEffect(IDCompositionEffect *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetBorderMode(DCOMPOSITION_BORDER_MODE) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetClip(const D2D_RECT_F &) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetClip(IDCompositionClip *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetContent(IUnknown *c) override {
+          content = c;
+          set_calls++;
+          commits_at_set = dcomp_commit_calls;
+          return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE AddVisual(IDCompositionVisual *, BOOL, IDCompositionVisual *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE RemoveVisual(IDCompositionVisual *) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE RemoveAllVisuals(void) override { return S_OK; }
+        HRESULT STDMETHODCALLTYPE SetCompositeMode(DCOMPOSITION_COMPOSITE_MODE) override { return S_OK; }
+      };
+      FakeVisual fv;
+      IDCompositionVisual *saved_dcanvas = dcanvas;
+      dcomp = (IDCompositionDevice *)1;
+      flip_chain = 1;
+      dtarget = (IDCompositionTarget *)1;
+      chain = &sc_res;
+      dcanvas = &fv;
+      sc_res.persist_count = 0;
+      sc_res.next_hr = S_OK;
+      win_present_retry_reset(rw);
+      rw->present_pending = 0;
+      rw->ad_settling = 0;
+      commit_after_present = false;
+      float cv[4 * MB_INST];
+      memcpy(cv, inst, sizeof cv);
+      cv[8] = 0.62f;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 1);
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 0);  // (unchanged: skipped, as ever)
+      CHECK(fv.set_calls == 0);
+
+      // (a) no such surface, or one with no visual: nothing done
+      int commits0 = dcomp_commit_calls;
+      CHECK(mb_render_clear_visual(-1) == 0 && mb_render_clear_visual(MB_WINS) == 0);
+      CHECK(mb_render_clear_visual(MB_WINS - 1) == 0);  // (never opened: no visual)
+      CHECK(fv.set_calls == 0 && dcomp_commit_calls == commits0 && rw == &render_wins[0]);
+
+      // (b) cleared: content off, committed at once, its next frame drawn whole and never skipped
+      CHECK(mb_render_clear_visual(0) == 1);
+      CHECK(fv.set_calls == 1 && fv.content == NULL && fv.commits_at_set == commits0);
+      CHECK(dcomp_commit_calls == commits0 + 1);
+      CHECK(rw->visual_cleared == 1 && rw->shown_ok == 0 && rw->swap_needs_full == 1 && rw->present_unskipped == 1);
+
+      // (c) nothing drawn (Map(vbuf) failing: render_present_opts' `!drawn || !chain` return): stays off, no commit
+      fail_map_vbuf_count = 1;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 0);
+      CHECK(rw->visual_cleared == 1 && fv.set_calls == 1 && fv.content == NULL && dcomp_commit_calls == commits0 + 1);
+
+      // (d) presented occluded (not seen): stays off
+      sc_res.next_hr = DXGI_STATUS_OCCLUDED;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 1);
+      CHECK(mb_render_last_presented(0) == 0);
+      CHECK(rw->visual_cleared == 1 && fv.set_calls == 1 && fv.content == NULL && dcomp_commit_calls == commits0 + 1);
+
+      // (e) refused (WAS_STILL_DRAWING): stays off; its retry, the frame drawn after the clear presented without being
+      //     drawn again, puts the chain back, set before the one commit
+      sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+      sc_res.persist_count = 10;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 0);
+      CHECK(rw->visual_cleared == 1 && fv.set_calls == 1 && dcomp_commit_calls == commits0 + 1);
+      CHECK(rw->present_pending == 1 && canvas_ok == 1 && rw->present_drop_streak == 1);
+      sc_res.persist_count = 0;
+      uint32_t subs0 = submit_total_calls;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 1);
+      CHECK(submit_total_calls == subs0);  // (the retry: nothing drawn again)
+      CHECK(mb_render_last_presented(0) == 1);
+      CHECK(rw->visual_cleared == 0 && fv.set_calls == 2 && fv.content == (IUnknown *)&sc_res);
+      CHECK(fv.commits_at_set == commits0 + 1 && dcomp_commit_calls == commits0 + 2 && !commit_after_present);
+
+      // (f) cleared again, the same frame asked: drawn whole and presented (not skipped as unchanged), the chain put
+      //     back before that frame's one commit; the frame after it skipped again, nothing set or committed
+      CHECK(mb_render_clear_visual(0) == 1);
+      CHECK(fv.set_calls == 3 && fv.content == NULL && dcomp_commit_calls == commits0 + 3);
+      int pf0 = sc_res.present_full_calls, pp0 = sc_res.present1_calls;
+      subs0 = submit_total_calls;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 1);
+      CHECK(submit_total_calls == subs0 + 1);
+      CHECK(sc_res.present_full_calls == pf0 + 1 && sc_res.present1_calls == pp0);  // (whole: no dirty rects)
+      CHECK(mb_render_last_presented(0) == 1);
+      CHECK(rw->visual_cleared == 0 && fv.set_calls == 4 && fv.content == (IUnknown *)&sc_res);
+      CHECK(fv.commits_at_set == commits0 + 3 && dcomp_commit_calls == commits0 + 4 && !commit_after_present);
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 0);
+      CHECK(fv.set_calls == 4 && dcomp_commit_calls == commits0 + 4);
+
+      // (g) an adaptive step while cleared: a whole frame asked for (-1), nothing presented, kept off; that frame puts
+      //     it back
+      CHECK(mb_render_clear_visual(0) == 1);
+      rw->ad_settling = 1;
+      pf0 = sc_res.present_full_calls, pp0 = sc_res.present1_calls;
+      CHECK(mb_render_adaptive_step(0) == -1);
+      CHECK(sc_res.present_full_calls == pf0 && sc_res.present1_calls == pp0);
+      CHECK(rw->visual_cleared == 1 && fv.set_calls == 5 && fv.content == NULL);
+      rw->ad_settling = 0;
+      CHECK(mb_render_present_opts(cv, 4, 0.31, 0.32, 0.33, 0) == 1);
+      CHECK(rw->visual_cleared == 0 && fv.set_calls == 6 && fv.content == (IUnknown *)&sc_res);
+
+      dcanvas = saved_dcanvas;
+      win_present_retry_reset(rw);
+      rw->present_pending = 0;
+      commit_after_present = false;
     }
     drops0 = mb_host_frames_dropped() - 1;  // align expected baseline for 23d below
 
