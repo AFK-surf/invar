@@ -1,0 +1,446 @@
+// Deterministic positive and negative tests for:
+// 1. Performance-cliff audit gate (`scroll_glass_faults`, `assert_scroll_glass`, `AuditPolicy::with_scroll_glass`,
+//    `scroll_shift_count`, `assert_scroll_shift`).
+// 2. Built-in audit false-positive fixes (`first_line_faults`, `corner_clearance_faults`, `words_over_faults`).
+// 3. Opt-in alignment helpers (`align_left_faults`, `align_right_faults`, `align_center_x_faults`, `align_mid_y_faults`).
+
+import "paint"
+import "view"
+
+fn pca_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("perf_cliff_audit_test: " + msg)
+  }
+}
+
+fn pca_scroll_rows(held : view::View, count : Int) -> Unit {
+  held.as_col().gap(8.0).pad(12.0) |> ignore
+  for i in 0..<count {
+    let color = if i % 2 == 0 { rgba(232, 238, 245, 255) } else { rgba(220, 230, 242, 255) }
+    held.box(fn(row : view::View) {
+      row.width(296.0).height(44.0).shrink(0.0).ground(color) |> ignore
+    }) |> ignore
+  }
+}
+
+test "scroll_glass_faults: catches scroller directly over large live liquid/frosted glass and passes shielded, floating-bar, and solid-degraded scenes" {
+  set_glass_solid(None)
+
+  // Negative 1: large live Glass::liquid (>= 25% viewport) directly backing a scroll_box
+  let sc_liq = view::Scroll::list()
+  let t_liq = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(245, 247, 250, 255)).box(fn(drawer : view::View) {
+        drawer.width(320.0).height(420.0).glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 40))) |> ignore
+        drawer.box(fn(panel : view::View) {
+          panel.fill().clips(true)
+          .says(view::said(view::Role::Group, label="GlassScroller"))
+          .scrolls(sc_liq, fn(held : view::View) { pca_scroll_rows(held, 24) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t_liq.frame()
+  let liq_faults = t_liq.scroll_glass_faults()
+  pca_assert(liq_faults.length() == 1, "expected 1 scroll_glass fault for liquid glass backdrop, got \{liq_faults.length()}")
+  pca_assert(liq_faults[0].starts_with("scroll_glass:"), "fault must carry scroll_glass: prefix")
+  pca_assert(str_contains(liq_faults[0], "GlassScroller"), "fault must name scroller")
+  pca_assert(t_liq.audit_with(AuditPolicy::default()).is_empty(), "default policy leaves scroll_glass off")
+  pca_assert(!t_liq.audit_with(AuditPolicy::default().with_scroll_glass()).is_empty(), "with_scroll_glass catches liquid glass scroller")
+  pca_assert(!t_liq.audit_with(AuditPolicy::strict()).is_empty(), "strict policy enables scroll_glass")
+  let nan = 0.0 / 0.0
+  let p_nan = AuditPolicy::default().with_scroll_glass(min_share=nan)
+  pca_assert(p_nan.scroll_glass && p_nan.scroll_glass_min_share == 0.0, "with_scroll_glass clamps NaN min_share")
+  t_liq.dispose()
+
+  // Negative 2: large live Glass::frosted (>= 25% viewport) directly backing a scroll_box
+  let sc_fro = view::Scroll::list()
+  let t_fro = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(245, 247, 250, 255)).box(fn(drawer : view::View) {
+        drawer.width(320.0).height(420.0).glass(paint::Glass::frosted(blur=16.0, tint=rgba(255, 255, 255, 64), solid=rgba(245, 247, 250, 255))) |> ignore
+        drawer.box(fn(panel : view::View) {
+          panel.fill().clips(true)
+          .says(view::said(view::Role::Group, label="FrostedScroller"))
+          .scrolls(sc_fro, fn(held : view::View) { pca_scroll_rows(held, 24) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t_fro.frame()
+  let fro_faults = t_fro.scroll_glass_faults()
+  pca_assert(fro_faults.length() == 1 && fro_faults[0].starts_with("scroll_glass:"), "expected scroll_glass fault for frosted glass backdrop")
+  t_fro.dispose()
+
+  // Positive 1: opaque solid panel isolates scroller from the large glass drawer behind it
+  let sc_shield = view::Scroll::list()
+  let t_shield = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(245, 247, 250, 255)).box(fn(drawer : view::View) {
+        drawer.width(320.0).height(420.0).glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 40))) |> ignore
+        drawer.box(fn(solid_panel : view::View) {
+          solid_panel.fill().ground(rgba(255, 255, 255, 255)) |> ignore
+          solid_panel.box(fn(panel : view::View) {
+            panel.fill().clips(true)
+            .says(view::said(view::Role::Group, label="ShieldedScroller"))
+            .scrolls(sc_shield, fn(held : view::View) { pca_scroll_rows(held, 24) }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t_shield.frame()
+  t_shield.assert_scroll_glass(label="shielded-by-opaque-panel")
+  t_shield.dispose()
+
+  // Positive 2: floating top and bottom liquid glass bars painted OVER a full-height scroller
+  let sc_float = view::Scroll::list()
+  let t_float = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(255, 255, 255, 255)) |> ignore
+      root.box(fn(panel : view::View) {
+        panel.fill().clips(true)
+        .says(view::said(view::Role::Group, label="PageShellScroller"))
+        .scrolls(sc_float, fn(held : view::View) { pca_scroll_rows(held, 24) }) |> ignore
+      }) |> ignore
+      root.box(fn(top_bar : view::View) {
+        top_bar.over(true, edges=(Some(16.0), Some(12.0), Some(16.0), None))
+        .height(48.0).radius(24.0)
+        .glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 48))) |> ignore
+      }) |> ignore
+      root.box(fn(bot_bar : view::View) {
+        bot_bar.over(true, edges=(Some(16.0), None, Some(16.0), Some(12.0)))
+        .height(52.0).radius(26.0)
+        .glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 48))) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t_float.frame()
+  t_float.assert_scroll_glass(label="floating-glass-bars-over-scroller")
+  t_float.dispose()
+
+  // Positive 3: set_glass_solid(Some(true)) degrades glass to kind 0 -> 0 faults
+  set_glass_solid(Some(true))
+  let sc_deg = view::Scroll::list()
+  let t_deg = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(245, 247, 250, 255)).box(fn(drawer : view::View) {
+        drawer.width(320.0).height(420.0).glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 40))) |> ignore
+        drawer.box(fn(panel : view::View) {
+          panel.fill().clips(true)
+          .says(view::said(view::Role::Group, label="DegradedScroller"))
+          .scrolls(sc_deg, fn(held : view::View) { pca_scroll_rows(held, 24) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t_deg.frame()
+  t_deg.assert_scroll_glass(label="degraded-solid-glass")
+  t_deg.dispose()
+  set_glass_solid(None)
+}
+
+test "scroll_shift_count and assert_scroll_shift: pass on opaque-backed list and report 0 + scroll_glass hint on live glass backdrop" {
+  set_glass_solid(None)
+
+  // Positive: opaque-backed list emits render_scroll_shift
+  let sc_ok = view::Scroll::list()
+  let t_ok = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t_ok.set_groups(true)
+  t_ok.set_rows_on_pixels(true)
+  t_ok.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(rgba(255, 255, 255, 255)).box(fn(panel : view::View) {
+      panel.width(320.0).height(480.0).shrink(0.0).clips(true) |> ignore
+      panel.scrolls(sc_ok, fn(held : view::View) { pca_scroll_rows(held, 40) }) |> ignore
+    }) |> ignore
+  })
+  t_ok.draw()
+  sc_ok.put(10.0)
+  t_ok.frame_at(16.0)
+  t_ok.frame_at(32.0)
+  t_ok.assert_scroll_shift(fn() {
+    sc_ok.put(30.0)
+    t_ok.frame_at(48.0)
+  }, label="opaque-list")
+  let n_ok = t_ok.scroll_shift_count(fn() {
+    sc_ok.put(50.0)
+    t_ok.frame_at(64.0)
+  })
+  pca_assert(n_ok >= 1, "opaque list must emit >= 1 render_scroll_shift, got \{n_ok}")
+  t_ok.dispose()
+
+  // Negative: scroller directly over full-viewport live glass disables ScrollShift (count == 0) and trips scroll_glass_faults
+  let sc_bad = view::Scroll::list()
+  let t_bad = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t_bad.set_groups(true)
+  t_bad.set_rows_on_pixels(true)
+  t_bad.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(rgba(240, 244, 250, 255)).box(fn(glass_bg : view::View) {
+      glass_bg.width(320.0).height(480.0).shrink(0.0)
+      .glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 40))) |> ignore
+      glass_bg.box(fn(panel : view::View) {
+        panel.width(320.0).height(480.0).shrink(0.0).clips(true)
+        .says(view::said(view::Role::Group, label="GlassBackedList")) |> ignore
+        panel.scrolls(sc_bad, fn(held : view::View) { pca_scroll_rows(held, 40) }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t_bad.draw()
+  sc_bad.put(10.0)
+  t_bad.frame_at(16.0)
+  t_bad.frame_at(32.0)
+  let n_bad = t_bad.scroll_shift_count(fn() {
+    sc_bad.put(30.0)
+    t_bad.frame_at(48.0)
+  })
+  pca_assert(n_bad == 0, "live-glass-backed list must degrade to 0 ScrollShifts, got \{n_bad}")
+  let sg = t_bad.scroll_glass_faults()
+  pca_assert(sg.length() == 1 && sg[0].starts_with("scroll_glass:"), "scroll_glass_faults must explain why ScrollShift degraded")
+  t_bad.dispose()
+}
+
+test "first_line_faults false-positive fixes: thin 4x24 splitter handle and bottom-aligned 24x24 chat avatar pass; centered 20x20 icon still fails" {
+  // Positive 1a: 4x24 vertical splitter drag handle centered beside a multi-line pane
+  let t_split = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(row : view::View) {
+        row.as_row().align_items(view::Along::Middle).gap(8.0).pad(12.0) |> ignore
+        row.box(fn(handle : view::View) {
+          handle.width(4.0).height(24.0).radius(2.0).ground(rgba(160, 168, 180, 255)) |> ignore
+        }) |> ignore
+        row.box(fn(pane : view::View) {
+          pane.as_col().gap(4.0) |> ignore
+          pane.box(fn(l1 : view::View) { l1.words("Pane line 1", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+          pane.box(fn(l2 : view::View) { l2.words("Pane line 2", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+          pane.box(fn(l3 : view::View) { l3.words("Pane line 3", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t_split.assert_first_line(label="thin-4x24-splitter")
+  t_split.dispose()
+
+  // Positive 1b: bottom-aligned 24x24 avatar beside a multi-line chat bubble
+  let t_chat = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(row : view::View) {
+        row.as_row().align_items(view::Along::End).gap(8.0).pad(12.0) |> ignore
+        row.box(fn(avatar : view::View) {
+          avatar.width(24.0).height(24.0).radius(12.0).ground(rgba(80, 140, 240, 255)) |> ignore
+        }) |> ignore
+        row.box(fn(bubble : view::View) {
+          bubble.as_col().gap(4.0).pad(10.0).radius(14.0).ground(rgba(235, 240, 248, 255)) |> ignore
+          bubble.box(fn(l1 : view::View) { l1.words("Hello there, this is line one", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+          bubble.box(fn(l2 : view::View) { l2.words("And this is line two of the bubble", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+          bubble.box(fn(l3 : view::View) { l3.words("Plus a third line at the bottom", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=480.0,
+    h=200.0,
+  )
+  t_chat.assert_first_line(label="bottom-aligned-chat-avatar")
+  t_chat.dispose()
+
+  // Negative: centered 20x20 icon beside a 3-line card block must still be caught
+  let t_bad = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(row : view::View) {
+        row.as_row().align_items(view::Along::Middle).gap(8.0).pad(12.0) |> ignore
+        row.box(fn(icon : view::View) {
+          icon.width(20.0).height(20.0).radius(4.0).ground(rgba(80, 120, 240, 255)) |> ignore
+        }) |> ignore
+        row.box(fn(col : view::View) {
+          col.as_col().gap(4.0) |> ignore
+          col.box(fn(l1 : view::View) { l1.words("Card title", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+          col.box(fn(l2 : view::View) { l2.words("Card subtitle", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+          col.box(fn(l3 : view::View) { l3.words("Card third line", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=200.0,
+  )
+  let bad_fs = t_bad.first_line_faults()
+  pca_assert(bad_fs.length() == 1, "centered 20x20 icon beside 3-line block must fail first_line_faults, got \{bad_fs.length()}")
+  t_bad.dispose()
+}
+
+test "corner_clearance_faults false-positive fix: circular 28x28 and 30x30 icon buttons pass; cramped rounded card still fails" {
+  // Positive: 28x28 (r=14) and 30x30 (r=15) circular icon buttons with centered 16x16 icons
+  let t_circ = Tester::tree(
+    fn(root : view::View) {
+      root.as_row().gap(12.0).pad(16.0) |> ignore
+      root.box(fn(btn28 : view::View) {
+        btn28.width(28.0).height(28.0).radius(14.0)
+        .align_items(view::Along::Middle).justify(view::Lies::Middle)
+        .ground(rgba(235, 238, 244, 255)) |> ignore
+        btn28.box(fn(ic : view::View) {
+          ic.width(16.0).height(16.0).ground(rgba(40, 44, 52, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+      root.box(fn(btn30 : view::View) {
+        btn30.width(30.0).height(30.0).radius(15.0)
+        .align_items(view::Along::Middle).justify(view::Lies::Middle)
+        .ground(rgba(235, 238, 244, 255)) |> ignore
+        btn30.box(fn(ic : view::View) {
+          ic.width(16.0).height(16.0).ground(rgba(40, 44, 52, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t_circ.assert_corner_clearance(label="circular-icon-buttons")
+  t_circ.dispose()
+
+  // Negative 1: rounded card with cramped sharp-cornered child button
+  let t_card = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card.width(220.0).height(120.0).pad(6.0).radius(24.0).clips(true)
+        .ground(rgba(250, 250, 252, 255)) |> ignore
+        card.box(fn(btn : view::View) {
+          btn.width(100.0).height(32.0).ground(rgba(210, 214, 224, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=180.0,
+  )
+  pca_assert(!t_card.corner_clearance_faults().is_empty(), "cramped sharp child in R=24 card must fail corner_clearance_faults")
+  t_card.dispose()
+
+  // Negative 2: oversized 24x24 sharp box inside 28x28 (r=14) circle still fails
+  let t_big = Tester::tree(
+    fn(root : view::View) {
+      root.pad(16.0).box(fn(btn28 : view::View) {
+        btn28.width(28.0).height(28.0).radius(14.0)
+        .align_items(view::Along::Middle).justify(view::Lies::Middle)
+        .ground(rgba(235, 238, 244, 255)) |> ignore
+        btn28.box(fn(big_ic : view::View) {
+          big_ic.width(24.0).height(24.0).ground(rgba(40, 44, 52, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+  )
+  pca_assert(!t_big.corner_clearance_faults().is_empty(), "oversized 24x24 sharp box in 28x28 circle must fail corner_clearance_faults")
+  t_big.dispose()
+}
+
+test "words_over_faults false-positive fix: inline button in trailing blank corner of multi-line paragraph passes; real glyph overlap still fails" {
+  // Positive: multi-line text with short last line, and an inline button positioned inside
+  // the paragraph's empty bottom-right bounding rect (zero actual glyph overlap).
+  let t_ok = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(260.0).height(120.0).pad(12.0) |> ignore
+        stage.box(fn(para : view::View) {
+          para.width(236.0)
+          .words("First line is fairly wide here\nEnd", look=view::WordsLook::of(14.0))
+          .ink(rgba(24, 24, 28, 255)) |> ignore
+        }) |> ignore
+        // Place inline badge/button at bottom-right of the 2-line paragraph box, well clear of "End"
+        stage.box(fn(inline_btn : view::View) {
+          inline_btn.over(true, edges=(Some(160.0), Some(30.0), None, None))
+          .words("Edit", look=view::WordsLook::of(13.0))
+          .ink(rgba(30, 90, 220, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=140.0,
+  )
+  t_ok.frame()
+  t_ok.assert_words_over(label="inline-button-after-short-trailing-line")
+  t_ok.dispose()
+
+  // Negative: real glyph overlap must still be caught
+  let t_bad = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(260.0).height(120.0) |> ignore
+        stage.box(fn(a : view::View) {
+          a.over(true, edges=(Some(12.0), Some(12.0), None, None))
+          .words("Real overlap one", look=view::WordsLook::of(14.0))
+          .ink(rgba(24, 24, 28, 255)) |> ignore
+        }) |> ignore
+        stage.box(fn(b : view::View) {
+          b.over(true, edges=(Some(16.0), Some(14.0), None, None))
+          .words("Real overlap two", look=view::WordsLook::of(14.0))
+          .ink(rgba(220, 40, 40, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=140.0,
+  )
+  t_bad.frame()
+  pca_assert(!t_bad.words_over_faults().is_empty(), "real glyph overlap must fail words_over_faults")
+  t_bad.dispose()
+}
+
+test "align_*_faults helpers: positive, negative, tolerance, and AuditPolicy::with_check composition" {
+  // align_left_faults
+  let left_ok = [("A", (16.0, 10.0, 80.0, 20.0)), ("B", (16.8, 40.0, 120.0, 20.0))]
+  pca_assert(align_left_faults(left_ok).is_empty(), "align_left within 1pt passes")
+  let left_bad = [("A", (16.0, 10.0, 80.0, 20.0)), ("B", (20.0, 40.0, 120.0, 20.0))]
+  let fl = align_left_faults(left_bad)
+  pca_assert(fl.length() == 1 && fl[0].starts_with("align_left:"), "align_left catches 4pt drift")
+
+  // align_right_faults
+  let right_ok = [("A", (20.0, 10.0, 100.0, 20.0)), ("B", (40.5, 40.0, 80.0, 20.0))]
+  pca_assert(align_right_faults(right_ok).is_empty(), "align_right within 1pt passes")
+  let right_bad = [("A", (20.0, 10.0, 100.0, 20.0)), ("B", (40.0, 40.0, 86.0, 20.0))]
+  let fr = align_right_faults(right_bad)
+  pca_assert(fr.length() == 1 && fr[0].starts_with("align_right:"), "align_right catches 6pt drift")
+
+  // align_center_x_faults
+  let cx_ok = [("A", (50.0, 10.0, 100.0, 20.0)), ("B", (70.0, 40.0, 60.0, 20.0))]
+  pca_assert(align_center_x_faults(cx_ok).is_empty(), "align_center_x exact match passes")
+  let cx_bad = [("A", (50.0, 10.0, 100.0, 20.0)), ("B", (75.0, 40.0, 60.0, 20.0))]
+  let fc = align_center_x_faults(cx_bad)
+  pca_assert(fc.length() == 1 && fc[0].starts_with("align_center_x:"), "align_center_x catches 5pt drift")
+
+  // align_mid_y_faults
+  let my_ok = [("A", (10.0, 20.0, 40.0, 24.0)), ("B", (60.0, 24.0, 80.0, 16.0))]
+  pca_assert(align_mid_y_faults(my_ok).is_empty(), "align_mid_y exact match passes")
+  let my_bad = [("A", (10.0, 20.0, 40.0, 24.0)), ("B", (60.0, 28.0, 80.0, 16.0))]
+  let fm = align_mid_y_faults(my_bad)
+  pca_assert(fm.length() == 1 && fm[0].starts_with("align_mid_y:"), "align_mid_y catches 4pt drift")
+
+  // Single-item / empty inputs always pass
+  pca_assert(align_left_faults([]).is_empty() && align_mid_y_faults([("Only", (0.0, 0.0, 10.0, 10.0))]).is_empty(), "0/1 items pass")
+
+  // Composes cleanly inside AuditPolicy::with_check
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(100.0).ground(rgba(255, 255, 255, 255)) |> ignore
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.frame()
+  let policy = AuditPolicy::default().with_check(fn(_tester : Tester) -> Array[String] {
+    align_left_faults(left_bad)
+  })
+  let combined = t.audit_with(policy)
+  pca_assert(combined.length() == 1 && combined[0].starts_with("align_left:"), "align_*_faults composes with AuditPolicy::with_check")
+  t.dispose()
+}

@@ -190,6 +190,18 @@ pub fn Tester::corner_clearance_faults(
       None => drawn_corner_radii(a, aw, ah)
     }
     let a_radii = [ar0, ar1, ar2, ar3]
+    // True circular icon buttons (e.g. 28x28 r=14, 30x30 r=15) containing a centered,
+    // inscribed non-text icon do not crowd the circle's perimeter.
+    if !is_text && (aw - ah).abs() <= 1.0 {
+      let min_circle_r = aw * 0.48
+      if ar0 >= min_circle_r && ar1 >= min_circle_r && ar2 >= min_circle_r && ar3 >= min_circle_r {
+        let cx_off = (bx + bw * 0.5 - (ax + aw * 0.5)).abs()
+        let cy_off = (by + bh * 0.5 - (ay + ah * 0.5)).abs()
+        if cx_off <= 2.0 && cy_off <= 2.0 && bw <= aw * 0.65 && bh <= ah * 0.65 {
+          return
+        }
+      }
+    }
     let gaps = [
       (bx - ax, by - ay),
       ((ax + aw) - (bx + bw), by - ay),
@@ -374,13 +386,40 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
           i += 1
         }
         let nb = boxes.length()
+        let c = g()
+        let has_glyphs : Map[Int, Bool] = Map::new()
+        if c.ninst > 0 {
+          let mut gi = 0
+          while gi < c.ninst {
+            let base = gi * inst_size
+            let kind = c.inst[base + 5]
+            if (kind == 1.0f || kind == 3.0f || kind == 7.0f) &&
+            c.inst[base + 2] > 0.0f &&
+            c.inst[base + 3] > 0.0f &&
+            c.inst[base + 11].to_double() >= words_over_seen_least {
+              match inst_tree_owner(gi) {
+                Some(nid) => has_glyphs.set(nid.at, true)
+                None => ()
+              }
+            }
+            gi += 1
+          }
+        }
         let mut a = 0
         while a < nb {
           let ba = boxes[a]
           let mut b = a + 1
           while b < nb {
             let bb = boxes[b]
-            if !tree.holds_in_order(ba.0, bb.0) && !tree.holds_in_order(bb.0, ba.0) {
+            // When the scene already encoded real glyph instances for both nodes and `words_over_now()`
+            // reported zero glyph-level overlap, do not fall back to full multi-line bounding boxes
+            // (which false-positives on inline controls placed after a short trailing line).
+            let both_glyph_checked = c.ninst > 0 &&
+            has_glyphs.contains(ba.0.at) &&
+            has_glyphs.contains(bb.0.at)
+            if !both_glyph_checked &&
+            !tree.holds_in_order(ba.0, bb.0) &&
+            !tree.holds_in_order(bb.0, ba.0) {
               let ix0 = dmax(ba.2, bb.2)
               let iy0 = dmax(ba.3, bb.3)
               let ix1 = dmin(ba.4, bb.4)
@@ -671,6 +710,364 @@ pub fn Tester::assert_shadow_clip(
   )
 }
 
+/// Detect visible scroll containers sitting directly over large live glass (`kind == 5` frosted or
+/// `kind == 6` liquid, area >= `min_share` of viewport, covering >= 50% of the scroller viewport,
+/// painted before the scroller's content) with no opaque solid `kind == 0` ground between them.
+/// Scrolling content over live glass forces fullscreen glass repaint and disables `ScrollShift`.
+pub fn Tester::scroll_glass_faults(
+  self : Tester,
+  min_share~ : Double = 0.25,
+) -> Array[String] {
+  self.reads_own()
+  let share = if min_share.is_nan() || min_share < 0.0 { 0.0 } else { min_share }
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => return []
+  }
+  let vp_area = self.w * self.h
+  if vp_area <= 1.0 {
+    return []
+  }
+  let c = g()
+  c.flat_from(0)
+  let glass_insts : Array[(Int, Double, Double, Double, Double, Double, Double, Option[view::NodeId])] = []
+  let opaque_insts : Array[(Int, Double, Double, Double, Double, Option[view::NodeId])] = []
+  let mut k = 0
+  while k < c.ninst {
+    let base = k * inst_size
+    let kind = c.inst[base + 5]
+    if (kind == 5.0f || kind == 6.0f) && c.inst[base + 11].to_double() > 0.02 {
+      let rx0 = c.inst[base].to_double()
+      let ry0 = c.inst[base + 1].to_double()
+      let rx1 = rx0 + c.inst[base + 2].to_double()
+      let ry1 = ry0 + c.inst[base + 3].to_double()
+      let gx0 = dmax(dmax(rx0, c.inst[base + 16].to_double()), 0.0)
+      let gy0 = dmax(dmax(ry0, c.inst[base + 17].to_double()), 0.0)
+      let gx1 = dmin(dmin(rx1, c.inst[base + 18].to_double()), self.w)
+      let gy1 = dmin(dmin(ry1, c.inst[base + 19].to_double()), self.h)
+      let gw = gx1 - gx0
+      let gh = gy1 - gy0
+      if gw > 0.5 && gh > 0.5 && gw * gh >= vp_area * share {
+        glass_insts.push((k, gx0, gy0, gx1, gy1, gw, gh, inst_tree_owner(k)))
+      }
+    } else if kind == 0.0f &&
+    c.inst[base + 11].to_double() >= 0.999 &&
+    c.inst[base + 7] == 0.0f &&
+    c.inst[base + 32] == 0.0f &&
+    c.inst[base + 53] == 0.0f &&
+    c.inst[base + 55] == 0.0f &&
+    c.inst[base + 57] == 0.0f &&
+    c.inst[base + 59] == 0.0f {
+      let rx0 = c.inst[base].to_double()
+      let ry0 = c.inst[base + 1].to_double()
+      let rx1 = rx0 + c.inst[base + 2].to_double()
+      let ry1 = ry0 + c.inst[base + 3].to_double()
+      let ox0 = dmax(dmax(rx0, c.inst[base + 16].to_double()), 0.0)
+      let oy0 = dmax(dmax(ry0, c.inst[base + 17].to_double()), 0.0)
+      let ox1 = dmin(dmin(rx1, c.inst[base + 18].to_double()), self.w)
+      let oy1 = dmin(dmin(ry1, c.inst[base + 19].to_double()), self.h)
+      if ox1 - ox0 > 0.5 && oy1 - oy0 > 0.5 {
+        opaque_insts.push((k, ox0, oy0, ox1, oy1, inst_tree_owner(k)))
+      }
+    }
+    k += 1
+  }
+  if glass_insts.is_empty() {
+    return []
+  }
+  let held = tree.drawn_held()
+  let n = held.length()
+  let held_idx_by_at : Map[Int, Int] = Map::new()
+  let mut hi = 0
+  while hi < n {
+    held_idx_by_at.set(held[hi].0.id.at, hi)
+    hi += 1
+  }
+  let is_strict_desc = fn(node_at : Int, anc_idx : Int) -> Bool {
+    match held_idx_by_at.get(node_at) {
+      Some(idx) => {
+        if idx == anc_idx {
+          return false
+        }
+        let mut p = held[idx].1
+        while p >= 0 && p < n {
+          if p == anc_idx {
+            return true
+          }
+          p = held[p].1
+        }
+        false
+      }
+      None => false
+    }
+  }
+  let faults : Array[String] = []
+  let mut i = 0
+  while i < n {
+    let d = held[i].0
+    if tree.is_scroller(d.id) && d.alpha > 0.02 && d.w > 0.5 && d.h > 0.5 {
+      let mut sx0 = dmax(d.x, 0.0)
+      let mut sy0 = dmax(d.y, 0.0)
+      let mut sx1 = dmin(d.x + d.w, self.w)
+      let mut sy1 = dmin(d.y + d.h, self.h)
+      let mut p = held[i].1
+      while p >= 0 && p < n {
+        let pd = held[p].0
+        if pd.clips || pd.clips_self {
+          sx0 = dmax(sx0, pd.x)
+          sy0 = dmax(sy0, pd.y)
+          sx1 = dmin(sx1, pd.x + pd.w)
+          sy1 = dmin(sy1, pd.y + pd.h)
+        }
+        p = held[p].1
+      }
+      let sw = sx1 - sx0
+      let sh = sy1 - sy0
+      if sw > 0.5 && sh > 0.5 && (sw * sh >= 4000.0 || tree.scrolls_now(d.id)) {
+        // Compute DFS subtree end index for paint-order fallback when the scroller has no drawn children.
+        let mut sub_end = i
+        let mut scan = i + 1
+        while scan < n && is_strict_desc(held[scan].0.id.at, i) {
+          sub_end = scan
+          scan += 1
+        }
+        let mut content_first_k = -1
+        let mut ci = 0
+        while ci < c.ninst {
+          match inst_tree_owner(ci) {
+            Some(nid) if is_strict_desc(nid.at, i) => {
+              content_first_k = ci
+              break
+            }
+            _ => ()
+          }
+          ci += 1
+        }
+        for ginst in glass_insts {
+          let (gi, gx0, gy0, gx1, gy1, gw, gh, g_owner) = ginst
+          let behind_scroller = if content_first_k >= 0 {
+            let inside_content = match g_owner {
+              Some(oid) => is_strict_desc(oid.at, i)
+              None => false
+            }
+            gi < content_first_k && !inside_content
+          } else {
+            match g_owner {
+              Some(oid) =>
+              match held_idx_by_at.get(oid.at) {
+                Some(g_hi) => g_hi <= i
+                None => false
+              }
+              None => true
+            }
+          }
+          if !behind_scroller {
+            continue
+          }
+          let ix0 = dmax(gx0, sx0)
+          let iy0 = dmax(gy0, sy0)
+          let ix1 = dmin(gx1, sx1)
+          let iy1 = dmin(gy1, sy1)
+          let iw = ix1 - ix0
+          let ih = iy1 - iy0
+          if iw <= 0.5 || ih <= 0.5 || iw * ih < sw * sh * 0.5 {
+            continue
+          }
+          let mut shielded = false
+          for oinst in opaque_insts {
+            let (ok, ox0, oy0, ox1, oy1, o_owner) = oinst
+            if ok <= gi {
+              continue
+            }
+            let before_content = if content_first_k >= 0 {
+              ok < content_first_k
+            } else {
+              match o_owner {
+                Some(oid) =>
+                match held_idx_by_at.get(oid.at) {
+                  Some(o_hi) => o_hi <= sub_end
+                  None => false
+                }
+                None => true
+              }
+            }
+            if before_content &&
+            ox0 <= ix0 + 1.0 &&
+            oy0 <= iy0 + 1.0 &&
+            ox1 >= ix1 - 1.0 &&
+            oy1 >= iy1 - 1.0 {
+              shielded = true
+              break
+            }
+          }
+          if !shielded {
+            let pct = (gw * gh / vp_area * 100.0).round().to_int()
+            faults.push(
+              "scroll_glass: scroller \{gate_label(tree, d)} sits directly over large live glass (\{gw.round().to_int()}x\{gh.round().to_int()}, \{pct}% of viewport) with no opaque ground between them; scrolling forces fullscreen glass repaint and disables ScrollShift — use an opaque ground or solid panel",
+            )
+            break
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  faults
+}
+
+/// Assert zero scroll-over-live-glass faults (`scroll_glass_faults`).
+pub fn Tester::assert_scroll_glass(
+  self : Tester,
+  min_share~ : Double = 0.25,
+  label~ : String = "",
+) -> Unit {
+  assert_fault_list(
+    "scroll_glass_faults",
+    self.scroll_glass_faults(min_share=min_share),
+    label,
+  )
+}
+
+/// Clear recorded `render_scroll_shift` calls, run `action`, and return how many
+/// `render_scroll_shift` fast-path blits were emitted.
+pub fn Tester::scroll_shift_count(self : Tester, action : () -> Unit) -> Int {
+  self.fake.clear_scroll_shifts()
+  action()
+  self.fake.scroll_shifts().length()
+}
+
+/// Assert that `action` emits at least one `render_scroll_shift` fast-path blit rather than
+/// falling back to a full-frame repaint. On failure, appends `scroll_faults()` and
+/// `scroll_glass_faults()` diagnostics.
+pub fn Tester::assert_scroll_shift(
+  self : Tester,
+  action : () -> Unit,
+  label~ : String = "",
+) -> Unit {
+  let count = self.scroll_shift_count(action)
+  if count <= 0 {
+    let mut msg = if label.length() > 0 {
+      "assert_scroll_shift failed in \{label}: expected >= 1 render_scroll_shift, got 0 (degraded to full repaint)"
+    } else {
+      "assert_scroll_shift failed: expected >= 1 render_scroll_shift, got 0 (degraded to full repaint)"
+    }
+    for f in self.scroll_faults() {
+      msg = "\{msg}\n  - \{f}"
+    }
+    for f in self.scroll_glass_faults() {
+      msg = "\{msg}\n  - \{f}"
+    }
+    panic(msg)
+  }
+}
+
+/// Check that all `(label, (x, y, w, h))` items share the same left edge (`x`) within `tolerance` pt.
+pub fn align_left_faults(
+  items : Array[(String, (Double, Double, Double, Double))],
+  tolerance~ : Double = 1.0,
+) -> Array[String] {
+  let faults : Array[String] = []
+  if items.length() < 2 {
+    return faults
+  }
+  let tol = if tolerance.is_nan() || tolerance < 0.0 { 0.0 } else { tolerance }
+  let (base_lbl, base_r) = items[0]
+  let base_v = base_r.0
+  let mut i = 1
+  while i < items.length() {
+    let (lbl, r) = items[i]
+    let diff = (r.0 - base_v).abs()
+    if diff > tol {
+      faults.push(
+        "align_left: \{lbl} left=\{round_tenth(r.0)}pt differs from \{base_lbl} left=\{round_tenth(base_v)}pt by \{round_tenth(diff)}pt (tolerance \{round_tenth(tol)}pt)",
+      )
+    }
+    i += 1
+  }
+  faults
+}
+
+/// Check that all `(label, (x, y, w, h))` items share the same right edge (`x + w`) within `tolerance` pt.
+pub fn align_right_faults(
+  items : Array[(String, (Double, Double, Double, Double))],
+  tolerance~ : Double = 1.0,
+) -> Array[String] {
+  let faults : Array[String] = []
+  if items.length() < 2 {
+    return faults
+  }
+  let tol = if tolerance.is_nan() || tolerance < 0.0 { 0.0 } else { tolerance }
+  let (base_lbl, base_r) = items[0]
+  let base_v = base_r.0 + base_r.2
+  let mut i = 1
+  while i < items.length() {
+    let (lbl, r) = items[i]
+    let v = r.0 + r.2
+    let diff = (v - base_v).abs()
+    if diff > tol {
+      faults.push(
+        "align_right: \{lbl} right=\{round_tenth(v)}pt differs from \{base_lbl} right=\{round_tenth(base_v)}pt by \{round_tenth(diff)}pt (tolerance \{round_tenth(tol)}pt)",
+      )
+    }
+    i += 1
+  }
+  faults
+}
+
+/// Check that all `(label, (x, y, w, h))` items share the same horizontal center (`x + w / 2`) within `tolerance` pt.
+pub fn align_center_x_faults(
+  items : Array[(String, (Double, Double, Double, Double))],
+  tolerance~ : Double = 1.0,
+) -> Array[String] {
+  let faults : Array[String] = []
+  if items.length() < 2 {
+    return faults
+  }
+  let tol = if tolerance.is_nan() || tolerance < 0.0 { 0.0 } else { tolerance }
+  let (base_lbl, base_r) = items[0]
+  let base_v = base_r.0 + base_r.2 * 0.5
+  let mut i = 1
+  while i < items.length() {
+    let (lbl, r) = items[i]
+    let v = r.0 + r.2 * 0.5
+    let diff = (v - base_v).abs()
+    if diff > tol {
+      faults.push(
+        "align_center_x: \{lbl} center_x=\{round_tenth(v)}pt differs from \{base_lbl} center_x=\{round_tenth(base_v)}pt by \{round_tenth(diff)}pt (tolerance \{round_tenth(tol)}pt)",
+      )
+    }
+    i += 1
+  }
+  faults
+}
+
+/// Check that all `(label, (x, y, w, h))` items share the same vertical midpoint (`y + h / 2`) within `tolerance` pt.
+pub fn align_mid_y_faults(
+  items : Array[(String, (Double, Double, Double, Double))],
+  tolerance~ : Double = 1.0,
+) -> Array[String] {
+  let faults : Array[String] = []
+  if items.length() < 2 {
+    return faults
+  }
+  let tol = if tolerance.is_nan() || tolerance < 0.0 { 0.0 } else { tolerance }
+  let (base_lbl, base_r) = items[0]
+  let base_v = base_r.1 + base_r.3 * 0.5
+  let mut i = 1
+  while i < items.length() {
+    let (lbl, r) = items[i]
+    let v = r.1 + r.3 * 0.5
+    let diff = (v - base_v).abs()
+    if diff > tol {
+      faults.push(
+        "align_mid_y: \{lbl} mid_y=\{round_tenth(v)}pt differs from \{base_lbl} mid_y=\{round_tenth(base_v)}pt by \{round_tenth(diff)}pt (tolerance \{round_tenth(tol)}pt)",
+      )
+    }
+    i += 1
+  }
+  faults
+}
+
 /// Combined style-agnostic UI craft audit aggregating room, scroll, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
 /// Delegates directly to `self.audit_with(AuditPolicy::default())`. Concentric corners (`corner_faults`) are a
 /// design-language rule, not a style-agnostic one: a style library that holds it opts in with
@@ -690,6 +1087,8 @@ pub struct AuditPolicy {
   pub room : Bool
   pub tree_room : Bool
   pub scroll : Bool
+  pub scroll_glass : Bool
+  pub scroll_glass_min_share : Double
   pub corner : Bool
   pub corner_clearance : Bool
   pub corner_min_clearance : Double
@@ -718,6 +1117,8 @@ pub fn AuditPolicy::default() -> AuditPolicy {
     room: true,
     tree_room: true,
     scroll: true,
+    scroll_glass: false,
+    scroll_glass_min_share: 0.25,
     corner: false,
     corner_clearance: true,
     corner_min_clearance: 4.0,
@@ -740,13 +1141,15 @@ pub fn AuditPolicy::default() -> AuditPolicy {
   }
 }
 
-/// Strict policy enabling all craft gates plus reactivity (`fanout`, `unnamed_press`, `untracked_read`,
+/// Strict policy enabling all craft gates plus `scroll_glass` (performance-cliff guard against scrollers
+/// sitting directly over large live glass), reactivity (`fanout`, `unnamed_press`, `untracked_read`,
 /// `effect_in_view`), `a11y` (validates accessibility mirror parity once `Tester::set_a11y(true)` and `frame()` have run),
 /// and viewport shadow-clip checks (`sigma=2.5`, `include_viewport=true`). Like `default()` it stays style-agnostic:
 /// concentric corners stay off unless `with_concentric_corners()` adds them.
 pub fn AuditPolicy::strict() -> AuditPolicy {
   AuditPolicy::{
     ..AuditPolicy::default(),
+    scroll_glass: true,
     shadow_sigma: 2.5,
     shadow_include_viewport: true,
     fanout: true,
@@ -778,6 +1181,15 @@ pub fn AuditPolicy::with_corner_clearance(
   AuditPolicy::{ ..self, corner_clearance: true, corner_min_clearance: c, corner_min_radius: r }
 }
 
+/// Return a copy of `self` with scroll-over-live-glass gate enabled and configured to `min_share`.
+pub fn AuditPolicy::with_scroll_glass(
+  self : AuditPolicy,
+  min_share~ : Double = 0.25,
+) -> AuditPolicy {
+  let s = if min_share.is_nan() || min_share < 0.0 { 0.0 } else { min_share }
+  AuditPolicy::{ ..self, scroll_glass: true, scroll_glass_min_share: s }
+}
+
 /// Return a copy of `self` with the concentric-corner gate (`Tester::corner_faults`) enabled: a design-language rule
 /// for style libraries whose rounded containers nest their inner corners concentrically (`lg::apple_audit_policy()`).
 pub fn AuditPolicy::with_concentric_corners(self : AuditPolicy) -> AuditPolicy {
@@ -805,6 +1217,9 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   if policy.room { push_all(self.room_faults()) }
   if policy.tree_room { push_all(self.tree_room_faults()) }
   if policy.scroll { push_all(self.scroll_faults()) }
+  if policy.scroll_glass {
+    push_all(self.scroll_glass_faults(min_share=policy.scroll_glass_min_share))
+  }
   if policy.corner { push_all(self.corner_faults()) }
   if policy.corner_clearance {
     push_all(self.corner_clearance_faults(min_clearance=policy.corner_min_clearance, min_radius=policy.corner_min_radius))
