@@ -846,13 +846,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (mail.handOver(shows, MBText.placed, paced, motion, mayQuiet)) requestRender();
     }
 
-    /** VSync-paced settle wakeup for adaptive glass (main thread Choreographer -> GLThread requestRender, capped <= 60 Hz). */
+    /** VSync-paced settle wakeup for adaptive glass (main thread Choreographer -> GLThread non-blocking poll -> requestRender only if still settling, capped <= 60 Hz). */
     private final java.util.concurrent.atomic.AtomicBoolean settleScheduled = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long lastSettleNs;
+    private volatile int glDrawGen;
+    private volatile int settlePollGen;
     private final Choreographer.FrameCallback settleVsync = this::onSettleVsync;
+    private final Runnable pollAdaptiveSettleOnGl = this::pollAdaptiveSettle;
 
     private void onSettleVsync(long t) {
-        if (paused || Host.view != this || !Native.adaptiveSettling()) {
+        if (paused || !glAlive || Host.view != this || !Native.adaptiveSettling()) {
             settleScheduled.set(false);
             return;
         }
@@ -862,14 +865,25 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         settleScheduled.set(false);
         lastSettleNs = t;
-        requestRender();
+        settlePollGen = glDrawGen;
+        queueEvent(pollAdaptiveSettleOnGl);
+    }
+
+    private void pollAdaptiveSettle() {
+        if (paused || !glAlive || Host.view != this || mine != setUp || !glCurrent()) return;
+        if (glDrawGen != settlePollGen) return;
+        if (Native.pollAdaptiveSettling()) {
+            requestRender();
+        } else {
+            glSettling = false;
+        }
     }
 
     private void scheduleAdaptiveSettle() {
-        if (paused) return;
+        if (paused || !glAlive) return;
         if (settleScheduled.compareAndSet(false, true)) {
             Host.main.post(() -> {
-                if (paused || Host.view != this) {
+                if (paused || !glAlive || Host.view != this) {
                     settleScheduled.set(false);
                     return;
                 }
@@ -1068,6 +1082,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             Native.redraw();
         }
         drawnBy = mine;
+        glDrawGen++;
         int mailDropped = mail.takeDropped();
         gpuErrors();
         boolean settlingNow = Native.adaptiveSettling();
@@ -1392,6 +1407,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override
     protected void onDetachedFromWindow() {
+        if (settleScheduled.getAndSet(false)) {
+            Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
+        }
         android.hardware.display.DisplayManager dm = getContext().getSystemService(android.hardware.display.DisplayManager.class);
         if (dm != null) dm.unregisterDisplayListener(displays);
         super.onDetachedFromWindow();

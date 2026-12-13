@@ -53,6 +53,8 @@ public final class Native {
     static native boolean gpuStagesTimedLast();
     /** Whether adaptive liquid glass is still settling temporally on the GL thread. */
     static native boolean adaptiveSettling();
+    /** Polls pending adaptive readback fences on the GL thread without drawing or swapping; returns whether still settling. */
+    static native boolean pollAdaptiveSettling();
     /** What drawing holds beyond its frames given back (GL thread, its context current: MBView.trim). */
     static native void trim();
     /** GL thread, after drawing. Reads and clears sticky flags without a GL query:
