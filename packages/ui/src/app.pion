@@ -1144,6 +1144,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_shape_tile_spans = c.shape_tile_spans.copy()
       let saved_list_heads = list_heads.copy()
       let saved_node_looks = node_looks.copy()
+      let saved_node_turns = node_turns.copy()
       let saved_offsets_flat = offsets_flat.copy()
       let saved_tops = dr.tops.copy()
       let saved_raised_tops = dr.raised_tops.copy()
@@ -1151,6 +1152,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       c.shape_tile_spans.clear()
       list_heads.clear()
       node_looks.clear()
+      node_turns.clear()
       offsets_flat.clear()
       dr.tops.clear()
       dr.raised_tops.clear()
@@ -1171,6 +1173,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       for h in saved_list_heads { list_heads.push(h) }
       node_looks.clear()
       for h in saved_node_looks { node_looks.push(h) }
+      node_turns.clear()
+      for h in saved_node_turns { node_turns.push(h) }
       offsets_flat.clear()
       for ob in saved_offsets_flat { offsets_flat.push(ob) }
       dr.tops.clear()

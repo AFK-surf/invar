@@ -445,6 +445,9 @@ pub struct Tree {
   priv node_looks : collections::OrderedMap[Int, (Int, NodeLook)]
   pub mut node_looks_n : Int
   priv mut on_look : Option[() -> Unit]
+  priv turn_fast_nodes : collections::OrderedMap[Int, Int]
+  priv mut turn_fast_n : Int
+  priv mut turns_only_said : Int
   mut advancing : Bool
   // (the moment of the `Once` being done now (-1: none), the moment it was asked for, and the moment the advance doing it
   // goes to: Tree::once_at_late)
@@ -1000,6 +1003,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     node_looks: collections::ordered_map_new(),
     node_looks_n: 0,
     on_look: Option::None,
+    turn_fast_nodes: collections::ordered_map_new(),
+    turn_fast_n: 0,
+    turns_only_said: 0,
     told: 0,
     clock_came_at: -1.0e9,
     advancing: false,
@@ -1411,6 +1417,10 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       if self.node_looks_n > 0 {
         self.node_looks.remove(i)
         self.node_looks_n = self.node_looks.length()
+      }
+      if self.turn_fast_n > 0 {
+        self.turn_fast_nodes.remove(i)
+        self.turn_fast_n = self.turn_fast_nodes.length()
       }
       n.look_due = false
       n.place_due = false
@@ -2569,6 +2579,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.node_looks.clear()
   self.node_looks_n = 0
   self.on_look = Option::None
+  self.turn_fast_nodes.clear()
+  self.turn_fast_n = 0
   self.owning_depth = 0
   self.owning_at.clear()
   self.owning_gen.clear()
@@ -4969,7 +4981,8 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         if b.live && n.live && n.gen == gen {
           let work = tree.work
           work.bound = work.bound + 1
-          let changed = if last.is_empty() {
+          let is_first = last.is_empty()
+          let changed = if is_first {
             last.push(v)
             true
           } else if last[0] == v {
@@ -4979,11 +4992,20 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
             true
           }
           if changed {
+            let turn_fast = prop is Prop::Turn && !is_first && tree.turn_fast_has(at, gen)
+            let old_turn_r = if turn_fast { n.look.extra_part.turn } else { 0.0 }
+            let old_turn_drawn = if turn_fast { n.look.extra_part.turn_drawn } else { false }
             apply(v)
             if prop.affects_sel() {
               tree.sel_rev = tree.sel_rev + 1
             }
-            tree.bound_marked(at, phase, moves_hits=moves_hits)
+            if turn_fast && n.look.extra_part.turn_drawn == old_turn_drawn {
+              if n.look.extra_part.turn != old_turn_r {
+                tree.turns_only_bump()
+              }
+            } else {
+              tree.bound_marked(at, phase, moves_hits=moves_hits)
+            }
             if tree.binding_answered && !(phase is Phase::Said) {
               tree.prop_answered(at)
             }
@@ -11961,6 +11983,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.node_looks.remove(at)
     self.node_looks_n = self.node_looks.length()
   }
+  if self.turn_fast_n > 0 {
+    self.turn_fast_nodes.remove(at)
+    self.turn_fast_n = self.turn_fast_nodes.length()
+  }
   n.let_go_held()
   if !self.flow_held_whole {
     self.flow_held_changed(at)
@@ -15955,6 +15981,10 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     if self.node_looks_n > 0 {
       self.node_looks.remove(at)
       self.node_looks_n = self.node_looks.length()
+    }
+    if self.turn_fast_n > 0 {
+      self.turn_fast_nodes.remove(at)
+      self.turn_fast_n = self.turn_fast_nodes.length()
     }
     n.let_go_held()
     if !self.flow_held_whole {
@@ -21799,6 +21829,52 @@ pub fn Tree::node_look_at(self : Tree, id : NodeId, t : Double) -> Option[(Doubl
     Some((gen, nl)) if gen == id.gen => Some(signals::untracked(fn() { (nl.at)(t) }))
     _ => Option::None
   }
+}
+
+///|
+/// Register or unregister `id` as eligible for zero-`view_paint` `looks_frame` rotation updates.
+pub fn Tree::turn_fast_set(self : Tree, id : NodeId, on : Bool) -> Unit {
+  if on {
+    if self.alive_id(id) {
+      self.turn_fast_nodes.set(id.at, id.gen)
+      self.turn_fast_n = self.turn_fast_nodes.length()
+    }
+  } else if self.turn_fast_n > 0 {
+    self.turn_fast_nodes.remove(id.at)
+    self.turn_fast_n = self.turn_fast_nodes.length()
+  }
+}
+
+///|
+/// Clear all nodes registered for zero-`view_paint` `looks_frame` rotation updates.
+pub fn Tree::turn_fast_clear(self : Tree) -> Unit {
+  if self.turn_fast_n > 0 {
+    self.turn_fast_nodes.clear()
+    self.turn_fast_n = 0
+  }
+}
+
+///|
+/// Monotonic counter incremented when a `turn_fast` node updates its rotation angle without scheduling `view_paint`.
+pub fn Tree::turns_only_said(self : Tree) -> Int {
+  self.turns_only_said
+}
+
+///|
+fn Tree::turn_fast_has(self : Tree, at : Int, gen : Int) -> Bool {
+  if self.turn_fast_n == 0 {
+    return false
+  }
+  match collections::ordered_map_get_mapkey(self.turn_fast_nodes, at) {
+    Some(g) => g == gen
+    Option::None => false
+  }
+}
+
+///|
+fn Tree::turns_only_bump(self : Tree) -> Unit {
+  self.turns_only_said += 1
+  self.marked()
 }
 
 ///|

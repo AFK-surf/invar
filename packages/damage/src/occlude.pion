@@ -314,7 +314,14 @@ pub fn Damage::occlude_moved(
         self.occ_hid += if hide { 1 } else { -1 }
         flipped = true
       }
-    } else if kind == 0 && self.occ_hid == 0 && inst[k * inst_size + 11] < 1.0f {
+    } else if self.occ_hid == 0 && (
+      kind == 2 ||
+      (kind == 0 && (
+        inst[k * inst_size + 11] < 1.0f ||
+        inst[k * inst_size + 32] != f0 ||
+        inst[k * inst_size + 2].to_double() * inst[k * inst_size + 3].to_double() < w * h * cover_least
+      ))
+    ) {
       let u = match self.unit_at_k(k) {
         Some(v) => v
         None => return None
@@ -328,7 +335,7 @@ pub fn Damage::occlude_moved(
         e += 6
       }
       let mut hide = false
-      if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, 0) {
+      if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, kind) {
         let n = self.covers_at(u)
         if n > 0 {
           r.clear()
@@ -350,9 +357,11 @@ pub fn Damage::occlude_moved(
     }
   }
   if self.occ_hid == 0 {
+    self.occlude_moved_hits += 1
     return Some((inst, count))
   }
   if flipped {
+    self.occlude_moved_hits += 1
     return Some(self.shown_put(inst))
   }
   for k in moved {
@@ -365,6 +374,7 @@ pub fn Damage::occlude_moved(
       None => ()
     }
   }
+  self.occlude_moved_hits += 1
   Some((self.shown, self.occ_shown))
 }
 

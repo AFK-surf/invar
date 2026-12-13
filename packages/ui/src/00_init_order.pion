@@ -3457,6 +3457,11 @@ let list_heads : Array[ListHead] = []
 
 let node_looks : Array[NodeLookHead] = []
 
+let node_turns : Array[NodeTurnHead] = []
+
+// invar-process-global: immutable shared empty sentinel for NodeTurnHead without outer clip_out
+let empty_turn_outer : FixedArray[Float] = FixedArray::make(0, 0.0f)
+
 let offsets_flat : Array[Int] = []
 
 let stretch_painted : collections::OrderedMap[view::NodeId, Double] = collections::ordered_map_new()

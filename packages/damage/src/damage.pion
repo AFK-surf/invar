@@ -287,6 +287,10 @@ pub struct Damage {
   mut asked_seg_by : Int
   /// The shift said with the parts of the frame compared last (Damage::shift).
   mut shift_now : Option[ScrollShift]
+  /// Count of frames that succeeded on the `Damage::moved` fast path.
+  mut moved_hits : Int
+  /// Count of frames that succeeded on the `Damage::occlude_moved` fast path.
+  mut occlude_moved_hits : Int
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -366,7 +370,19 @@ pub fn Damage::new() -> Damage {
     asked_span: 0,
     asked_seg_by: 0,
     shift_now: None,
+    moved_hits: 0,
+    occlude_moved_hits: 0,
   }
+}
+
+/// Number of frames that succeeded on the `Damage::moved` fast path.
+pub fn Damage::moved_hits(self : Damage) -> Int {
+  self.moved_hits
+}
+
+/// Number of frames that succeeded on the `Damage::occlude_moved` fast path.
+pub fn Damage::occlude_moved_hits(self : Damage) -> Int {
+  self.occlude_moved_hits
 }
 
 /// The next frame drawn whole, whatever it is.
@@ -637,7 +653,7 @@ pub fn Damage::moved(
         }
         changed.push((k, u, diff))
       }
-    } else if kind == 0 && kind_at(prev, u) == 0 && inst[k * inst_size + 20] == f0 && prev[u * inst_size + 20] == f0 {
+    } else if (kind == 0 || kind == 2) && kind_at(prev, u) == kind && inst[k * inst_size + 20] == f0 && prev[u * inst_size + 20] == f0 {
       let diff = same_pair_diff(prev, u, inst, k)
       if diff >= 0 {
         changed.push((k, u, diff))
@@ -739,6 +755,7 @@ pub fn Damage::moved(
   }
   self.stale_clear()
   if parts.length() == 0 {
+    self.moved_hits += 1
     return Some([])
   }
   // (what glass and layers read, as Damage::changed takes it in: those of the frame, which no header changes, with
@@ -765,12 +782,14 @@ pub fn Damage::moved(
   if parts_area(parts) > most_area {
     self.why = 5
     self.step_known = false
+    self.moved_hits += 1
     return Some([(0.0, 0.0, -1.0, -1.0)])
   }
   let res : Array[(Double, Double, Double, Double)] = []
   for p in parts {
     res.push((p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0))
   }
+  self.moved_hits += 1
   Some(res)
 }
 
@@ -2829,6 +2848,8 @@ fn Damage::clone_state(self : Damage) -> Damage {
     asked_span: 0,
     asked_seg_by: 0,
     shift_now: None,
+    moved_hits: self.moved_hits,
+    occlude_moved_hits: self.occlude_moved_hits,
   }
 }
 
@@ -2899,6 +2920,8 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.step_known = o.step_known
   self.dirty_tids = o.dirty_tids
   self.shift_now = None
+  self.moved_hits = o.moved_hits
+  self.occlude_moved_hits = o.occlude_moved_hits
 }
 
 /// Read-only view of the last presented frame (uncompacted instances ready for `hostapi::present` /

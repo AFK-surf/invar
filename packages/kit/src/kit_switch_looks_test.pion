@@ -23,6 +23,8 @@ test "kit_switch_spring_uses_looks_alone_zero_view_paint" {
   let mut spring_repaints = 0
   let mut frames = 0
   let mut first_why = ""
+  let moved0 = t.damage_moved_hits()
+  let occ_moved0 = t.damage_occlude_moved_hits()
   while t.wanted_after() < 1.0e299 && frames < 60 {
     let before = t.looks_alone()
     ui::view_paint_work_reset()
@@ -46,6 +48,8 @@ test "kit_switch_spring_uses_looks_alone_zero_view_paint" {
   }
   debug_assert(spring_looks >= 5, "switch spring transition must run >= 5 looks_alone frames, got \{spring_looks} (frames=\{frames} repaints=\{spring_repaints} wanted=\{t.wanted_after()} first_why=\{first_why})")
   debug_assert(spring_repaints == 0, "switch spring transition must do 0 view_paint, got \{spring_repaints} (first_why=\{first_why})")
+  debug_assert(t.damage_moved_hits() >= moved0 + spring_looks, "switch spring must hit Damage::moved fast path on looks frames (got \{t.damage_moved_hits() - moved0} vs \{spring_looks})")
+  debug_assert(t.damage_occlude_moved_hits() >= occ_moved0 + spring_looks, "switch spring must hit Damage::occlude_moved fast path on looks frames (got \{t.damage_occlude_moved_hits() - occ_moved0} vs \{spring_looks})")
   debug_assert(t.wanted_after() >= 1.0e299, "switch must sleep completely after spring ends (wanted_after=\{t.wanted_after()})")
   ui::set_reduced_motion(None)
   t.dispose()

@@ -650,6 +650,7 @@ fn looks_apply(c : Ctx) -> Bool {
   // (what columns scroll by their offsets alone moved by their headers to where they have them now: list_looks)
   list_looks(c)
   let node_mutated = node_looks_apply(c)
+  let turn_mutated = turn_looks_apply(c)
   c.cycle_looks()
   // (the window's tree's endless decorations on the resident clock (View::cycle_resident): its next step woken for,
   // said later, as a look's here is: nothing built for it; a step nobody can see waits)
@@ -660,7 +661,60 @@ fn looks_apply(c : Ctx) -> Bool {
     }
   }
   in_looks.v = false
-  node_mutated
+  node_mutated || turn_mutated
+}
+
+///|
+/// Apply dynamic `View::turn(Live::By(...))` rotations to their recorded instances in place.
+/// Returns `true` if any instance was modified on this frame.
+fn turn_looks_apply(c : Ctx) -> Bool {
+  if node_turns.is_empty() {
+    return false
+  }
+  let tree = match view_app.v {
+    Some(t) => t
+    Option::None => return false
+  }
+  let a = c.inst
+  let mut mutated = false
+  let mut last = view::NodeId::{ at: -1, gen: -1 }
+  let mut cur_r = 0.0
+  for h in node_turns {
+    if h.at >= c.ninst {
+      continue
+    }
+    if last != h.id {
+      last = h.id
+      cur_r = tree.turn_angle_of(h.id)
+    }
+    if cur_r != h.applied_r {
+      let b = h.at * inst_size
+      if cur_r == 0.0 {
+        a[b + 32] = 0.0f
+        a[b + 33] = 0.0f
+        a[b + 34] = 0.0f
+        a[b + 35] = 0.0f
+        if h.has_outer {
+          for j in 0..<12 {
+            a[b + 40 + j] = h.orig_outer[j]
+          }
+        }
+      } else {
+        a[b + 32] = cur_r.to_float()
+        a[b + 33] = h.px
+        a[b + 34] = h.py
+        a[b + 35] = h.screen
+        if h.has_outer {
+          for j in 0..<12 {
+            a[b + 40 + j] = h.outer[j]
+          }
+        }
+      }
+      h.applied_r = cur_r
+      mutated = true
+    }
+  }
+  mutated
 }
 
 ///|
@@ -1049,19 +1103,42 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
       h.applied_a = -1.0
       h.anchor_valid = false
     }
+    for h in node_turns {
+      h.applied_r = h.base_r
+    }
     looks_apply(c) |> ignore
-  } else if !list_heads.is_empty() || !node_looks.is_empty() {
+  } else if !list_heads.is_empty() || !node_looks.is_empty() || !node_turns.is_empty() {
     // (what columns scroll by their offsets alone moved by their headers, the rest as it was painted: list_looks; what
     // the host draws again of it found from those headers alone, h_present)
     let node_mutated = looks_apply(c)
     if !list_heads.is_empty() && !node_mutated {
       looks_heads_only.v = true
-    } else if !node_looks.is_empty() {
+    } else if !node_looks.is_empty() || !node_turns.is_empty() {
       let mut all_simple = true
       for h in node_looks {
-        if h.at < 0 || h.at >= c.ninst || c.inst[h.at * inst_size + 5] != 0.0f || c.inst[h.at * inst_size + 20] != 0.0f {
+        if h.at < 0 || h.at >= c.ninst {
           all_simple = false
           break
+        }
+        let b = h.at * inst_size
+        let k = c.inst[b + 5]
+        if (k != 0.0f && k != 2.0f) || c.inst[b + 20] != 0.0f {
+          all_simple = false
+          break
+        }
+      }
+      if all_simple {
+        for h in node_turns {
+          if h.at < 0 || h.at >= c.ninst {
+            all_simple = false
+            break
+          }
+          let b = h.at * inst_size
+          let k = c.inst[b + 5]
+          if (k != 0.0f && k != 2.0f) || c.inst[b + 20] != 0.0f {
+            all_simple = false
+            break
+          }
         }
       }
       if all_simple {
