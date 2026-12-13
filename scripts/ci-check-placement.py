@@ -33,11 +33,20 @@ COMMANDS = {
     "web-check": re.compile(r"scripts/invar web check\b"),
     "site-e2e": re.compile(r"website/run_e2e\.sh\b"),
     "reactive-audit": re.compile(r"scripts/test-reactive-audit\.sh\b"),
+    "web-fail-stop": re.compile(r"scripts/test-web-fail-stop\.mjs\b"),
+    "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
+    "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
     "ws-test-full": re.compile(r"scripts/invar test --json\b"),
     "ws-test-full-json": re.compile(r"scripts/test-invar-cli\.sh --only-ws-test-json\b"),
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
 }
-EXPECTED_JOB = {
+EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
+    "web-check": "ci.yml:linux-web-android",
+    "site-e2e": "ci.yml:linux-web-android",
+    "reactive-audit": "ci.yml:linux-web-android",
+    "web-fail-stop": "ci.yml:linux-web-android",
+    "web-shaders": ("ci.yml:linux-static-js-java", "ci.yml:macos-arm64"),
+    "android-static": "ci.yml:linux-static-js-java",
     "ws-test-full": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
@@ -161,12 +170,25 @@ def macos_pkgs_self_test_errors(root: Path) -> list[str]:
 
 def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str], dict[str, list[str]]]:
     where = placements(workflows, root)
-    errors = [f"{check}: runs {len(at)} times, must run exactly once" + (f" ({'; '.join(at)})" if at else "")
-              for check, at in where.items() if len(at) != 1]
-    for check_name, want_at in EXPECTED_JOB.items():
-        got = where.get(check_name, [])
-        if got and got != [want_at]:
-            errors.append(f"{check_name}: runs in {got}, must run in [{want_at!r}]")
+    errors: list[str] = []
+    for check_name, at in where.items():
+        want = EXPECTED_JOB.get(check_name)
+        if isinstance(want, tuple):
+            if len(at) != len(want):
+                errors.append(
+                    f"{check_name}: runs {len(at)} times, must run {len(want)} times"
+                    + (f" ({'; '.join(at)})" if at else "")
+                )
+            elif sorted(at) != sorted(want):
+                errors.append(f"{check_name}: runs in {sorted(at)}, must run in {sorted(want)}")
+        else:
+            if len(at) != 1:
+                errors.append(
+                    f"{check_name}: runs {len(at)} times, must run exactly once"
+                    + (f" ({'; '.join(at)})" if at else "")
+                )
+            elif want is not None and at != [want]:
+                errors.append(f"{check_name}: runs in {at}, must run in [{want!r}]")
     return errors + script_gate_errors(script) + macos_pkgs_errors(workflows), where
 
 
@@ -196,13 +218,16 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     cases.append(("neither side skipping (`--skip-web` dropped)",
                   {**workflows, wf: workflows[wf].replace(line, line.replace(" --skip-web", ""), 1)}))
     for moved, pat in COMMANDS.items():
+        want = EXPECTED_JOB.get(moved)
+        want_n = len(want) if isinstance(want, tuple) else 1
         hits = [(wf, l) for wf, t in workflows.items() for l in t.splitlines()
                 if pat.search(l) and not l.lstrip().startswith("#")]
-        if len(hits) != 1:
-            return problems + [f"self-test: expected one call of {moved}, found {len(hits)}"]
-        wf, line = hits[0]
-        cases.append((f"the {moved} call removed", {**workflows, wf: workflows[wf].replace(line + "\n", "", 1)}))
-        cases.append((f"the {moved} call twice", {**workflows, wf: workflows[wf].replace(line + "\n", line + "\n" + line + "\n", 1)}))
+        if len(hits) != want_n:
+            return problems + [f"self-test: expected {want_n} call(s) of {moved}, found {len(hits)}"]
+        for i, (wf, line) in enumerate(hits):
+            suffix = f" #{i + 1}" if want_n > 1 else ""
+            cases.append((f"the {moved}{suffix} call removed", {**workflows, wf: workflows[wf].replace(line + "\n", "", 1)}))
+            cases.append((f"the {moved}{suffix} call twice", {**workflows, wf: workflows[wf].replace(line + "\n", line + "\n" + line + "\n", 1)}))
     ci_text = workflows.get("ci.yml", "")
     # Negative mutations for --stage1 / --rest in macos-arm64 and macos-cas-seed, plus EXPECTED_JOB mismatch.
     stage1_lines = [l for l in ci_text.splitlines() if "scripts/ci-macos-pkgs.py --stage1" in l and not l.lstrip().startswith("#")]
@@ -235,6 +260,22 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         cases.append(("ws-test-macos-verify misplaced in linux-x86_64", {**workflows, "ci.yml": moved_verify}))
     else:
         problems.append("self-test: could not construct EXPECTED_JOB misplacement case for ws-test-macos-verify")
+
+    misplace_specs = [
+        ("android-static", "scripts/check-android-host.sh", "  linux-web-android:\n", "linux-web-android"),
+        ("reactive-audit", "scripts/test-reactive-audit.sh", "  linux-static-js-java:\n", "linux-static-js-java"),
+        ("web-fail-stop", "scripts/test-web-fail-stop.mjs", "  linux-static-js-java:\n", "linux-static-js-java"),
+        ("web-shaders", "node scripts/check-web-shaders.mjs &", "  linux-web-android:\n", "linux-web-android"),
+    ]
+    for check_name, needle, target_marker, target_job in misplace_specs:
+        match_lines = [l for l in ci_text.splitlines() if needle in l and not l.lstrip().startswith("#")]
+        if len(match_lines) == 1 and target_marker in ci_text:
+            moved_ci = ci_text.replace(match_lines[0] + "\n", "", 1).replace(
+                target_marker, target_marker + "    # injected\n" + match_lines[0] + "\n", 1
+            )
+            cases.append((f"{check_name} misplaced in {target_job}", {**workflows, "ci.yml": moved_ci}))
+        else:
+            problems.append(f"self-test: could not construct EXPECTED_JOB misplacement case for {check_name}")
 
     for name, broken in cases:
         errors, where = check(broken, script, root)
