@@ -900,7 +900,7 @@ pub fn layer_render(
   inst : FixedArray[Float],
   count : Int,
 ) -> Bool {
-  if count < 0 || (count > 0 && inst.length() < count * 60) {
+  if count < 0 || (count > 0 && inst.length() < count * 64) {
     return false
   }
   let ptr = if count == 0 { ptr_null() } else { array_data_ptr(inst) }

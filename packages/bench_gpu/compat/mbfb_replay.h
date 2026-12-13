@@ -1,4 +1,4 @@
-// MBFB1: a recorded stream of the frames a host was handed (the 60-float instance buffers, their clear colour and the
+// MBFB1: a recorded stream of the frames a host was handed (the 64-float instance buffers, their clear colour and the
 // parts said to differ), replayed offscreen by invar-bench-gpu --replay. Plain C99, no renderer: parsed, encoded and
 // checked here alone (mbfb_replay_test.c), drawn by bench_gpu_clock.c.
 //
@@ -28,7 +28,7 @@
 
 #define MBFB_MAGIC "MBFB1\0\0\0"
 #define MBFB_HEADER_BYTES 44u
-#define MBFB_INST_FLOATS 60u
+#define MBFB_INST_FLOATS 64u
 #define MBFB_MAX_FRAMES 100000u
 #define MBFB_MAX_INST 1000000u
 #define MBFB_MAX_DIRTY 8u
@@ -76,7 +76,7 @@ static MBFB_UNUSED const char *mbfb_error_name(int e) {
     case MBFB_OK: return "ok";
     case MBFB_E_TRUNCATED: return "truncated";
     case MBFB_E_MAGIC: return "bad magic (not MBFB1)";
-    case MBFB_E_INST_FLOATS: return "inst_floats is not 60";
+    case MBFB_E_INST_FLOATS: return "inst_floats is not 64";
     case MBFB_E_SIZE: return "w, h or scale not finite and positive";
     case MBFB_E_FRAME_COUNT: return "frame_count out of 1..100000";
     case MBFB_E_INST_COUNT: return "inst_count out of 0..1000000";
@@ -194,7 +194,7 @@ static MBFB_UNUSED int mbfb_parse(const uint8_t *buf, size_t len, MbfbStream *ou
       if (!isfinite(f->dirty[k])) err = MBFB_E_NOT_FINITE;
     }
     if (err) break;
-    // (at most 1e6 * 60 floats: 240 MB, within a size_t; checked against what is left before allocating)
+    // (at most 1e6 * 64 floats: 256 MB, within a size_t; checked against what is left before allocating)
     uint64_t nfl = (uint64_t)f->inst_count * MBFB_INST_FLOATS;
     if (nfl * 4u > (uint64_t)c.left) { err = MBFB_E_TRUNCATED; break; }
     const uint8_t *ip = mbfb_take(&c, (size_t)(nfl * 4u));

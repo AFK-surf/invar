@@ -183,6 +183,11 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   inst[b3 + 25] = 16.0
   inst[b3 + 26] = 16.0
   inst[b3 + 27] = 16.0
+  // (its rounded clip's rect: 60-63)
+  inst[b3 + 60] = 0.0
+  inst[b3 + 61] = 0.0
+  inst[b3 + 62] = 390.0
+  inst[b3 + 63] = 600.0
   inst[b3 + 36] = 16.0
   inst[b3 + 37] = 16.0
   inst[b3 + 38] = 16.0

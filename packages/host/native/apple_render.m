@@ -14,7 +14,7 @@
 #include <zlib.h>
 
 // the numbers of an instance (packages/ui/src/scene.pion)
-#define MB_INST 60
+#define MB_INST 64
 #include "glass_damage.h"
 #include "present_settle.h"
 
@@ -549,13 +549,14 @@ static NSString *shader_src = @
 "using namespace metal;\n"
 "// the kind of what this pipeline draws, fixed (kind_pipe); -1 any, as the instance says\n"
 "constant int one_kind [[function_constant(0)]];\n"
-"// scene.pion's 60 numbers: clip, rc and rs the rounded rect it is cut to (its rect x0 y0 x1 y1, its corners' radii,\n"
-"// how smooth they are); rot how it is turned (radians, about rot.yz; its clip where it is drawn when rot.w is 1); rr\n"
-"// a box's corners' radii (top left, top right, bottom right, bottom left); oclip, orc, ors the rounded clip outside\n"
-"// its own that its own cuts through, as clip, rc, rs (none where orc is 0); fade where it fades out towards a cut\n"
+"// scene.pion's 64 numbers: clip the square it is cut to, hard (x0 y0 x1 y1); rclip, rc and rs the rounded rect it is\n"
+"// cut to as well, whole (its rect, its corners' radii, how smooth they are; none where rc is 0); rot how it is turned\n"
+"// (radians, about rot.yz; its clip where it is drawn when rot.w is 1); rr a box's corners' radii (top left, top\n"
+"// right, bottom right, bottom left); oclip, orc, ors a second rounded rect it is cut to, as rclip, rc, rs (none where\n"
+"// orc is 0; cut out of it where orc is below 0); fade where it fades out towards a cut\n"
 "// (from its top: 0 at x, whole y below it; from its foot: 0 at z, whole w above it; none where y, w are 0), fadex\n"
 "// the same across (from its left, from its right)\n"
-"struct Inst { float4 rect; float4 p; float4 color; float4 c2; float4 clip; float4 pad; float4 rc; float4 rs; float4 rot; float4 rr; float4 oclip; float4 orc; float4 ors; float4 fade; float4 fadex; };\n"
+"struct Inst { float4 rect; float4 p; float4 color; float4 c2; float4 clip; float4 pad; float4 rc; float4 rs; float4 rot; float4 rr; float4 oclip; float4 orc; float4 ors; float4 fade; float4 fadex; float4 rclip; };\n"
 "struct U { float2 vp; float scale; float pad; float2 origin; float2 _pad2; };\n"
 "// glass: where a point's backdrop is in the blurred copy (uv = p * map.xy + map.zw, kept in uvc), a liquid group's\n"
 "// bounds, shapes and corners, how many (misc.x); misc.y 1 where what it copied of a native view's hole is let through\n"
@@ -886,21 +887,23 @@ static NSString *shader_src = @
 "    float2 qlo = min(p0, p1);\n"
 "    float2 qhi = max(p0, p1);\n"
 "    float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
-"    float2 c_hi = rc_pos ? max(I.clip.zw, I.clip.xy) : I.clip.zw;\n"
-"    if ((!rc_pos && (I.clip.z < I.clip.x || I.clip.w < I.clip.y)) ||\n"
-"        qhi.x < I.clip.x - ep || qlo.x > c_hi.x + ep ||\n"
-"        qhi.y < I.clip.y - ep || qlo.y > c_hi.y + ep) {\n"
+"    if (I.clip.z < I.clip.x || I.clip.w < I.clip.y ||\n"
+"        qhi.x < I.clip.x - ep || qlo.x > I.clip.z + ep ||\n"
+"        qhi.y < I.clip.y - ep || qlo.y > I.clip.w + ep) {\n"
 "      off_clip = true;\n"
 "    } else {\n"
 "      if (rc_pos) {\n"
-"        if (!(kind == 4 && I.pad.z > 0.5) &&\n"
-"            qlo.x >= I.clip.x + ep && qlo.y >= I.clip.y + ep &&\n"
-"            qhi.x <= I.clip.z - ep && qhi.y <= I.clip.w - ep) {\n"
+"        float2 r_hi = max(I.rclip.zw, I.rclip.xy);\n"
+"        if (qhi.x < I.rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < I.rclip.y - ep || qlo.y > r_hi.y + ep) {\n"
+"          off_clip = true;\n"
+"        } else if (!(kind == 4 && I.pad.z > 0.5) &&\n"
+"            qlo.x >= I.rclip.x + ep && qlo.y >= I.rclip.y + ep &&\n"
+"            qhi.x <= I.rclip.z - ep && qhi.y <= I.rclip.w - ep) {\n"
 "          float4 lim = I.rc * mix(float4(1.75), float4(1.25), step(float4(1.0), I.rs)) + 1.0;\n"
-"          if ((I.rc.x > 0.0 && qlo.x < I.clip.x + lim.x && qlo.y < I.clip.y + lim.x) ||\n"
-"              (I.rc.y > 0.0 && qhi.x > I.clip.z - lim.y && qlo.y < I.clip.y + lim.y) ||\n"
-"              (I.rc.z > 0.0 && qhi.x > I.clip.z - lim.z && qhi.y > I.clip.w - lim.z) ||\n"
-"              (I.rc.w > 0.0 && qlo.x < I.clip.x + lim.w && qhi.y > I.clip.w - lim.w)) cflags |= 1u;\n"
+"          if ((I.rc.x > 0.0 && qlo.x < I.rclip.x + lim.x && qlo.y < I.rclip.y + lim.x) ||\n"
+"              (I.rc.y > 0.0 && qhi.x > I.rclip.z - lim.y && qlo.y < I.rclip.y + lim.y) ||\n"
+"              (I.rc.z > 0.0 && qhi.x > I.rclip.z - lim.z && qhi.y > I.rclip.w - lim.z) ||\n"
+"              (I.rc.w > 0.0 && qlo.x < I.rclip.x + lim.w && qhi.y > I.rclip.w - lim.w)) cflags |= 1u;\n"
 "        } else cflags |= 1u;\n"
 "      }\n"
 "      if (orc_neg) cflags |= 2u;\n"
@@ -1254,12 +1257,13 @@ MB_CORNER_SL
 "    p = I.rot.yz + float2(in.rot_cs.x * d.x + in.rot_cs.y * d.y, -in.rot_cs.y * d.x + in.rot_cs.x * d.y);\n"
 "    cp = I.rot.w > 0.5 ? at_p : p;\n"
 "  }\n"
-"  // cut to its clip: a rect's, hard; a rounded one's, covered as edges are\n"
+"  // cut to its square, hard; then to its rounded rect, covered as edges are\n"
 "  float cover = 1.0;\n"
+"  if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard_fragment();\n"
 "  if ((in.clip_flags & 1u) != 0u) {\n"
-"    cover = clip_cover(cp, I.clip, I.rc, I.rs, u.scale);\n"
+"    cover = clip_cover(cp, I.rclip, I.rc, I.rs, u.scale);\n"
 "    if (cover <= 0.0) discard_fragment();\n"
-"  } else if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard_fragment();\n"
+"  }\n"
 "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
 "  if ((in.clip_flags & 2u) != 0u) {\n"
 "    if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
@@ -2341,7 +2345,7 @@ MB_CORNER_SL
 "      pic += float4(col.rgb * I.pad.y, I.pad.y) * (1.0 - pic.a);\n"
 "      if (I.rot.w < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
 "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
-"          all(I.clip.xy >= I.rect.xy) && all(I.clip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
+"          all(I.rclip.xy >= I.rect.xy) && all(I.rclip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
 "    } else if (I.pad.z < -0.5) {\n"
 "      // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).\n"
 "      pic = float4(col.rgb * pic.a, pic.a);\n"
@@ -4961,11 +4965,11 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
     const float *cb = (kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f))
                           ? (f + (size_t)run * MB_INST)
                           : b;
-    float cpad = (cb[24] > 0.0f || cb[25] > 0.0f || cb[26] > 0.0f || cb[27] > 0.0f) ? 1.0f : 0.0f;
-    if (cb[16] - cpad > x0) x0 = cb[16] - cpad;
-    if (cb[17] - cpad > y0) y0 = cb[17] - cpad;
-    if (cb[18] + cpad < x1) x1 = cb[18] + cpad;
-    if (cb[19] + cpad < y1) y1 = cb[19] + cpad;
+    if (cb[16] > x0) x0 = cb[16];
+    if (cb[17] > y0) y0 = cb[17];
+    if (cb[18] < x1) x1 = cb[18];
+    if (cb[19] < y1) y1 = cb[19];
+    mb_inst_round_box(cb, &x0, &y0, &x1, &y1);
     if (cb[44] > 0.0f || cb[45] > 0.0f || cb[46] > 0.0f || cb[47] > 0.0f) {
       if (cb[40] - 1.0f > x0) x0 = cb[40] - 1.0f;
       if (cb[41] - 1.0f > y0) y0 = cb[41] - 1.0f;
@@ -5824,7 +5828,7 @@ static int is_simple_rect(const float *f, int32_t i) {
   if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
-  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 16, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
   if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
   return 1;
 }
@@ -6072,11 +6076,11 @@ static int region_untouched(const float *f, int32_t from, int32_t to, int32_t co
         if (bx1 > ux1) ux1 = bx1;
         if (by1 > uy1) uy1 = by1;
       }
-      float cpad = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) ? 1.0f : 0.0f;
-      if (b[16] - cpad > ux0) ux0 = b[16] - cpad;
-      if (b[17] - cpad > uy0) uy0 = b[17] - cpad;
-      if (b[18] + cpad < ux1) ux1 = b[18] + cpad;
-      if (b[19] + cpad < uy1) uy1 = b[19] + cpad;
+      if (b[16] > ux0) ux0 = b[16];
+      if (b[17] > uy0) uy0 = b[17];
+      if (b[18] < ux1) ux1 = b[18];
+      if (b[19] < uy1) uy1 = b[19];
+      mb_inst_round_box(b, &ux0, &uy0, &ux1, &uy1);
       if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
         if (b[40] - 1.0f > ux0) ux0 = b[40] - 1.0f;
         if (b[41] - 1.0f > uy0) uy0 = b[41] - 1.0f;
@@ -6270,12 +6274,11 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;
   float y1 = fmaxf(b[1], b[1] + b[3]) + grow;
-  float cpad = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f) ? 1.0f : 0.0f;
-  float cx0 = b[16] - cpad, cy0 = b[17] - cpad, cx1 = b[18] + cpad, cy1 = b[19] + cpad;
-  if (cx0 > x0) x0 = cx0;
-  if (cy0 > y0) y0 = cy0;
-  if (cx1 < x1) x1 = cx1;
-  if (cy1 < y1) y1 = cy1;
+  if (b[16] > x0) x0 = b[16];
+  if (b[17] > y0) y0 = b[17];
+  if (b[18] < x1) x1 = b[18];
+  if (b[19] < y1) y1 = b[19];
+  mb_inst_round_box(b, &x0, &y0, &x1, &y1);
   if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
     float ox0 = b[40] - 1.0f, oy0 = b[41] - 1.0f, ox1 = b[42] + 1.0f, oy1 = b[43] + 1.0f;
     if (ox0 > x0) x0 = ox0;

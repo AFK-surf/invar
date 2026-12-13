@@ -19,7 +19,7 @@ static void check(int cond, const char *msg) {
 }
 
 static void init_inst(float *a, float x, float y, float w, float h, float kind) {
-  memset(a, 0, 60 * sizeof(float));
+  memset(a, 0, MB_BAND_INST * sizeof(float));
   a[0] = x;
   a[1] = y;
   a[2] = w;
@@ -41,7 +41,7 @@ static void init_inst(float *a, float x, float y, float w, float h, float kind) 
 }
 
 static void test_plain_rect_pieces(void) {
-  float inst[60];
+  float inst[MB_BAND_INST];
   init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
   MBStrip to = mb_strip(0, 0, 2000, 2000);
   MBStrip out[MB_STRIPS];
@@ -103,7 +103,7 @@ static void verify_tail_bubble_pieces(const float *inst, float scale, int tail_c
 }
 
 static void test_tailed_bubble_pieces_and_adaptive_bypass(void) {
-  float inst[60];
+  float inst[MB_BAND_INST];
   MBStrip to = mb_strip(0, 0, 4000, 4000);
   MBStrip out[MB_STRIPS];
 
@@ -174,7 +174,7 @@ static void test_tailed_bubble_pieces_and_adaptive_bypass(void) {
 }
 
 static void test_filled_bordered_rect_pieces(void) {
-  float inst[60];
+  float inst[MB_BAND_INST];
   MBStrip to = mb_strip(0, 0, 4000, 4000);
   MBStrip out[MB_STRIPS];
 
@@ -210,7 +210,7 @@ static void test_filled_bordered_rect_pieces(void) {
 }
 
 static void test_border_ring_and_shadow_negative_slot23(void) {
-  float inst[60];
+  float inst[MB_BAND_INST];
   MBStrip to = mb_strip(0, 0, 2000, 2000);
   MBStrip out[MB_STRIPS];
 
@@ -240,7 +240,7 @@ static void test_border_ring_and_shadow_negative_slot23(void) {
 }
 
 static void test_shadow_under_tailed_bubble_and_small_rect(void) {
-  float pair[120];
+  float pair[2 * MB_BAND_INST];
   MBStrip to = mb_strip(0, 0, 2000, 2000);
   MBStrip out[MB_STRIPS];
 
@@ -248,31 +248,31 @@ static void test_shadow_under_tailed_bubble_and_small_rect(void) {
   init_inst(pair, 40.0f, 40.0f, 320.0f, 240.0f, 2.0f);
   pair[7] = 12.0f;
   pair[12] = 0.0f;
-  init_inst(pair + 60, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
+  init_inst(pair + MB_BAND_INST, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
   check(mb_bands(pair, 0, 2, 2.0f, to, out) > 0,
         "shadow under normal opaque rect should band its occluded interior");
 
   // Shadow under opaque tailed bubble (b[23]==-1/-2) or bare adaptive kind-0 (b[23]<0):
   // shadow MUST draw whole so the concave bottom-edge tail cutout cannot lose its shadow,
   // while the large tailed bubble itself splits its flat interior safely.
-  pair[60 + 23] = -1.0f;
+  pair[MB_BAND_INST + 23] = -1.0f;
   check(mb_bands(pair, 0, 2, 2.0f, to, out) == -1,
         "shadow under opaque tailed bubble must draw whole");
   check(mb_bands(pair, 1, 2, 2.0f, to, out) > 0,
         "large opaque tailed bubble itself splits flat interior safely");
-  pair[60 + 23] = -40960.0f;
+  pair[MB_BAND_INST + 23] = -40960.0f;
   check(mb_bands(pair, 0, 2, 2.0f, to, out) == -1,
         "shadow under bare adaptive kind-0 must draw whole");
 
   // Small plain rect below MB_PIECE_COST draws whole.
-  float small[60];
+  float small[MB_BAND_INST];
   init_inst(small, 40.0f, 40.0f, 20.0f, 20.0f, 0.0f);
   check(mb_bands(small, 0, 1, 1.0f, to, out) == -1,
         "small kind==0 rect below MB_PIECE_COST should draw whole");
 }
 
 static void test_rounded_clip_pieces_and_clip_out(void) {
-  float inst[60];
+  float inst[MB_BAND_INST];
   MBStrip to = mb_strip(0, 0, 2000, 2000);
   MBStrip out[MB_STRIPS];
 
@@ -280,7 +280,9 @@ static void test_rounded_clip_pieces_and_clip_out(void) {
   // should emit flat pieces strictly outside all 4 rounded clip corners, tiling whole cleanly.
   init_inst(inst, 64.0f, 6.0f, 564.0f, 750.0f, 0.0f);
   inst[4] = 42.0f;
-  inst[16] = 64.0f; inst[17] = 6.0f; inst[18] = 628.0f; inst[19] = 756.0f;
+  // (its square cut the panel grown by a point, its rounded shape the panel whole: scene.pion's push_box_clip)
+  inst[16] = 63.0f; inst[17] = 5.0f; inst[18] = 629.0f; inst[19] = 757.0f;
+  inst[60] = 64.0f; inst[61] = 6.0f; inst[62] = 628.0f; inst[63] = 756.0f;
   inst[24] = inst[25] = inst[26] = inst[27] = 42.0f;
   inst[28] = inst[29] = inst[30] = inst[31] = 1.0f;
   inst[36] = inst[37] = inst[38] = inst[39] = 42.0f;
@@ -320,14 +322,14 @@ static void test_rounded_clip_pieces_and_clip_out(void) {
   inst[44] = inst[45] = inst[46] = inst[47] = -24.0f;
   check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "negative outer clip (clip_out) must not split into flat pieces");
 
-  // Inverted rounded clip (c2 < c0): MUST reject flat pieces.
+  // Inverted square cut (c2 < c0): MUST reject flat pieces.
   inst[44] = inst[45] = inst[46] = inst[47] = 0.0f;
   inst[16] = 500.0f; inst[18] = 300.0f;
-  check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "inverted rounded clip must not split into flat pieces");
+  check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1, "inverted square cut must not split into flat pieces");
 }
 
 static void test_circular_corners_pieces(void) {
-  float inst[60];
+  float inst[MB_BAND_INST];
   init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
   inst[4] = -36.0f;
   inst[36] = inst[37] = inst[38] = inst[39] = -36.0f;

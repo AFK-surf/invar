@@ -2206,7 +2206,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   }
   if body_end < self.ninst {
     push_unclipped()
-    self.transform_insts_raw(body_end, self.ninst, ux, uy, s, s, x - ux, y - uy, -1.0e9, -1.0e9, 1.0e9, 1.0e9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    self.transform_insts_clip(body_end, self.ninst, ux, uy, s, s, x - ux, y - uy, clip_top())
     pop_clip()
   }
 }

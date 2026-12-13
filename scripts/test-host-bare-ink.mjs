@@ -74,7 +74,7 @@ function makeBrowser() {
   return { H, gl: main };
 }
 
-const INST = 60;
+const INST = 64;
 function inst(x, y, w, h, kind, tid = 0) {
   const b = new Float32Array(INST);
   b[0] = x; b[1] = y; b[2] = w; b[3] = h; b[5] = kind;

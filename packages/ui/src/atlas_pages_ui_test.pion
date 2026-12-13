@@ -19,7 +19,7 @@ fn glyph_quads(t : Tester) -> (Int, Int) {
   let mut n = 0
   let mut past_page = 0
   for i in 0..<sc.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = sc.inst[b + 5]
     if (kind - 1.0).abs() < 0.01 || (kind - 3.0).abs() < 0.01 {
       n += 1

@@ -53,9 +53,9 @@ int main(void) {
   uint8_t *b = NULL;
   size_t n = 0;
   CHECK(mbfb_encode(&in, &b, &n) == MBFB_OK);
-  size_t want = 44 + (36 + 2 * 240) + (36 + 64 + 3 * 240) + 36;
+  size_t want = 44 + (36 + 2 * 256) + (36 + 64 + 3 * 256) + 36;
   CHECK(n == want);
-  CHECK(memcmp(b, "MBFB1\0\0\0", 8) == 0 && b[8] == 60 && b[9] == 0);
+  CHECK(memcmp(b, "MBFB1\0\0\0", 8) == 0 && b[8] == 64 && b[9] == 0);
 
   // round trip
   {
@@ -122,13 +122,13 @@ int main(void) {
   MUTATED(mbfb_put_f64(m + 44, NAN), MBFB_E_NOT_FINITE);
   MUTATED(mbfb_put_u32(m + 44 + 24, 1000001), MBFB_E_INST_COUNT);
   MUTATED(mbfb_put_u32(m + 44 + 24, 0xFFFFFFFFu), MBFB_E_INST_COUNT);
-  // (inst_count * 60 * 4 past 2^32 were it 32-bit: within range, so refused for the bytes it lacks, not wrapped)
+  // (inst_count * 64 * 4 past 2^32 were it 32-bit: within range, so refused for the bytes it lacks, not wrapped)
   MUTATED(mbfb_put_u32(m + 44 + 24, 1000000), MBFB_E_TRUNCATED);
   MUTATED(mbfb_put_u32(m + 44 + 28, 2), MBFB_E_DIRTY_WHOLE);
   MUTATED(mbfb_put_u32(m + 44 + 32, 9), MBFB_E_DIRTY_N);
   MUTATED(mbfb_put_u32(m + 44 + 32, 0xFFFFFFFFu), MBFB_E_DIRTY_N);
-  // second frame (at 44 + 36 + 480): a dirty rect not finite
-  MUTATED(mbfb_put_f64(m + 560 + 36 + 8, INFINITY), MBFB_E_NOT_FINITE);
+  // second frame (at 44 + 36 + 512): a dirty rect not finite
+  MUTATED(mbfb_put_f64(m + 592 + 36 + 8, INFINITY), MBFB_E_NOT_FINITE);
   // a byte past the last frame
   {
     memcpy(m, b, n);

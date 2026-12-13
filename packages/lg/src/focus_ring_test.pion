@@ -23,7 +23,7 @@ fn fr_find_ring(
   let ea = (color_rgba & 0xFFL).to_double() / 255.0
   let mut i = 0
   while i < scene.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = scene.inst[b + 5].to_double()
     let bw = scene.inst[b + 6].to_double()
     let fill_a = scene.inst[b + 11].to_double()

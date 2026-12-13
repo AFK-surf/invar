@@ -13,7 +13,9 @@ import "utf16"
 // places and image ids are each renderer's own.
 //
 // The format, a line each, numbers as Pion writes doubles (exact), in this order:
-//   ui-dl 4|5|6|7|8|9           (9: an instance's 60 numbers, where it fades out towards a cut across 56-59, written
+//   ui-dl 4|5|6|7|8|9|10        (10: an instance's 64 numbers, the rect of the rounded shape it is cut to 60-63
+//                                 (16-19 its square cut then, cut hard), written only where something is cut round;
+//                                 9: 60, where it fades out towards a cut across 56-59, written
 //                                 only where something does; 8: 56, where it fades out towards a cut down 52-55, written
 //                                 only where something does; 7: 52, the rounded clip outside its own that its own cuts
 //                                 through 40-51, written only where something has one; 6: 40, a box's corners each its
@@ -33,10 +35,11 @@ import "utf16"
 //                                 (Tester::drawlist_images)
 //   bytes N BASE64                those bytes, when the list is to carry them (Tester::drawlist(bytes=true)): a list a
 //                                 renderer draws by itself, with no files beside it
-//   i N0 … N31                    an instance (scene.pion: its 32 numbers, 36, 40, 52, 56 or 60), in drawing order, but a glyph's 12 its
-//                                 glyph's N (13 its phase, 0 to 3) and an image's 20 its image's N; 16-19 and 24-27 the rounded
-//                                 rect it is cut to (its rect, its corners' radii: top left, top right, bottom right,
-//                                 bottom left), 28-31 how smooth those corners are (smooth.pion)
+//   i N0 … N31                    an instance (scene.pion: its 32 numbers, 36, 40, 52, 56, 60 or 64), in drawing order, but a glyph's 12
+//                                 its glyph's N (13 its phase, 0 to 3) and an image's 20 its image's N; 16-19 its square
+//                                 cut; 60-63 and 24-27 the rounded rect it is cut to (its rect, its corners' radii: top
+//                                 left, top right, bottom right, bottom left), 28-31 how smooth those corners are
+//                                 (smooth.pion); before 10, where 24-27 are not 0, 16-19 that rounded rect's own rect
 
 ///|
 /// What the last frame drew, as a draw list (the file's head); `bytes`: with the pictures handed over as bytes in it.
@@ -226,15 +229,19 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
     Option::None => ()
   }
   let sb = StringBuilder()
-  // (fading towards a cut across: 9 and its 60 numbers; down: 8 and 56; an outer clip: 7 and 52; a box's corners each its own: 6 and 40;
+  // (cut round: 10 and its 64 numbers; fading towards a cut across: 9 and 60; down: 8 and 56; an outer clip: 7 and 52; a box's corners each its own: 6 and 40;
   // turned: 5 and 36; else 4 and 32, as before anything turned)
   let mut fades = false
   let mut across = false
   let mut turned = false
   let mut each = false
   let mut outer = false
+  let mut round = false
   for k in 0..<c.ninst {
     let o = k * inst_size
+    if inst_has_round(c.inst, o) {
+      round = true
+    }
     if c.inst[o + 32] != 0.0f {
       turned = true
     }
@@ -252,8 +259,10 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
       across = true
     }
   }
-  let numbers = if across {
+  let numbers = if round {
     inst_size
+  } else if across {
+    60
   } else if fades {
     56
   } else if outer {
@@ -266,7 +275,9 @@ fn drawlist_of(c : Ctx, bytes? : Bool) -> String {
     32
   }
   sb.write_string(
-    if across {
+    if round {
+      "mbui-dl 10\n"
+    } else if across {
       "mbui-dl 9\n"
     } else if fades {
       "mbui-dl 8\n"

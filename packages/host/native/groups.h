@@ -7,11 +7,11 @@
 //
 // A header's numbers: 0, 1 how far its group's instances are moved; 5 13; 12 the group; 13 the first of its instances,
 // 14 how many (the header and the room after it the frame gives them, unwritten), 15 how far on its shapes' pieces
-// (a band's 12, kind 11) are among the frame's; 16-19 a clip they are all cut to (x0, y0, x1, y1; all 0: none), a list's
-// column's whole (packages/ui/src/view_ride.pion's ListRiding). Each of the group's instances moved: its rect (0, 1) always;
-// its clip (16-19), its outer (40-43) and its turn's point (33, 34) as its `moves` bits say; then cut to the header's
-// clip: its own where that is square (no corner's radius, 24-27) or it has no outer, a corner the cut moves square;
-// else its outer. A group may hold headers of others (a list's rows kept, in the list's group kept whole), each in one
+// (a band's 12, kind 11) are among the frame's; 16-19 a square clip they are all cut to (x0, y0, x1, y1; all 0: none), a
+// list's column's whole (packages/ui/src/view_ride.pion's ListRiding). Each of the group's instances moved: its rect (0, 1)
+// always; its square cut (16-19), its second rounded shape's rect (40-43), its first's (60-63) and its turn's point
+// (33, 34) as its `moves` bits say; then its square cut (16-19) alone cut to the header's clip, its rounded shapes kept
+// whole (a rounded box cut through by a list's edge keeps its corners round, #995). A group may hold headers of others (a list's rows kept, in the list's group kept whole), each in one
 // place of it: a header of such a group stands for all of it, its 14 how many it draws out to (each header in it as
 // many as that one says), each header in it drawn out where it comes, moved with it and cut to its clip as well.
 //
@@ -27,7 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MB_GROUP_INST 60
+#define MB_GROUP_INST 64
 #define MB_GROUP_HEAD 13.0f
 // Headers are drawn out in headers no deeper than this (a group that comes round to itself ends there).
 #define MB_GROUP_DEPTH 8
@@ -49,12 +49,7 @@ typedef struct {
   // whether every instance in a leaf group is an unrotated safe kind whose conservative
   // local quad bounds [min_x..max_y] allow O(1) whole-group skip against a header's clip
   int32_t all_cullable;
-  // whether any instance in an all_cullable leaf group carries rounded clip corners (slots 24..27 > 0)
-  int32_t has_round_clip;
-  // upper bounds on rounded-clipped instances' clamped clip origins (fixed vs moving with dx/dy),
-  // guaranteeing post-clamp rounded clips stay within [h0, h2] x [h1, h3] (never inverted past h2/h3)
-  double rc_fix_x0, rc_fix_y0, rc_mov_x0, rc_mov_y0;
-  // whether every instance in an all_cullable leaf group is also unclipped by its own clip/outer-clip
+  // whether every instance in an all_cullable leaf group is also unclipped by its own square cut and rounded shapes
   // (so when [min_x+dx..max_y+dy] lies completely inside the header's clip, the group skips per-instance cull checks)
   int32_t all_unclipped;
   double min_x, min_y, max_x, max_y;
@@ -178,39 +173,45 @@ static inline int mb_inst_cull_grow(const float *e, double *grow_out) {
   return 0;
 }
 
-// Whether an already-moved, cullable instance `t` (with vertex expansion `grow`) lies strictly outside its own active
-// clip(s) with a conservative 2 pt safety margin (covers rounded-clip AA half-pixel band 0.5/scale for all display
-// scales >= 0.25; matching fmain / corner.sl mb_sd_clip where rounded clips clamp hs >= 0 so an inverted rounded clip
-// can still cover near its top-left corner, whereas square clips hard-discard whenever c2 < c0 or c3 < c1).
+// The box (*x0 *y0 *x1 *y1) cut to the rect of instance `b`'s first rounded shape (60..63, where 24..27 has a radius),
+// a point round it for its covered edge: its square cut (16..19) cuts hard, by itself.
+static inline void mb_inst_round_box(const float *b, float *x0, float *y0, float *x1, float *y1) {
+  if (!(b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f)) return;
+  if (b[60] - 1.0f > *x0) *x0 = b[60] - 1.0f;
+  if (b[61] - 1.0f > *y0) *y0 = b[61] - 1.0f;
+  if (b[62] + 1.0f < *x1) *x1 = b[62] + 1.0f;
+  if (b[63] + 1.0f < *y1) *y1 = b[63] + 1.0f;
+}
+
+// Whether an already-moved, cullable instance `t` (with vertex expansion `grow`) lies strictly outside its own clips: its
+// square cut (16..19, hard: an inverted one cuts all), then the rects of its rounded shapes (60..63 where 24..27 has a
+// radius, 40..43 where 44..47 has a positive one), each with a conservative 2 pt safety margin (covers the rounded-clip
+// AA half-pixel band 0.5/scale for all display scales >= 0.25, corner.sl mb_sd_clip).
+static inline int mb_inst_clip_box_out(double *x0, double *y0, double *x1, double *y1, double c0, double c1, double c2,
+                                       double c3) {
+  if (c2 < c0) c2 = c0;
+  if (c3 < c1) c3 = c1;
+  if (c0 - 2.0 > *x0) *x0 = c0 - 2.0;
+  if (c2 + 2.0 < *x1) *x1 = c2 + 2.0;
+  if (c1 - 2.0 > *y0) *y0 = c1 - 2.0;
+  if (c3 + 2.0 < *y1) *y1 = c3 + 2.0;
+  return *x1 < *x0 || *y1 < *y0;
+}
+
 static inline int mb_inst_clipped_out(const float *t, double grow) {
   double t0 = (double)t[0], t1 = (double)t[1], t2 = (double)t[2], t3 = (double)t[3];
-  double qx0 = (t2 < 0.0 ? t0 + t2 : t0) - grow;
-  double qx1 = (t2 < 0.0 ? t0 : t0 + t2) + grow;
-  double qy0 = (t3 < 0.0 ? t1 + t3 : t1) - grow;
-  double qy1 = (t3 < 0.0 ? t1 : t1 + t3) + grow;
-  int rc = (t[24] > 0.0f || t[25] > 0.0f || t[26] > 0.0f || t[27] > 0.0f);
-  double cx0 = (double)t[16], cy0 = (double)t[17], cx1 = (double)t[18], cy1 = (double)t[19];
-  if (!rc) {
-    if (cx1 < cx0 || cy1 < cy0) return 1;
-  } else {
-    if (cx1 < cx0) cx1 = cx0;
-    if (cy1 < cy0) cy1 = cy0;
-  }
-  double x0 = qx0 > cx0 - 2.0 ? qx0 : cx0 - 2.0;
-  double x1 = qx1 < cx1 + 2.0 ? qx1 : cx1 + 2.0;
-  double y0 = qy0 > cy0 - 2.0 ? qy0 : cy0 - 2.0;
-  double y1 = qy1 < cy1 + 2.0 ? qy1 : cy1 + 2.0;
-  if (x1 < x0 || y1 < y0) return 1;
-  if (t[44] > 0.0f || t[45] > 0.0f || t[46] > 0.0f || t[47] > 0.0f) {
-    double ox0 = (double)t[40], oy0 = (double)t[41];
-    double ox1 = (double)t[42] > ox0 ? (double)t[42] : ox0;
-    double oy1 = (double)t[43] > oy0 ? (double)t[43] : oy0;
-    if (ox0 - 2.0 > x0) x0 = ox0 - 2.0;
-    if (ox1 + 2.0 < x1) x1 = ox1 + 2.0;
-    if (oy0 - 2.0 > y0) y0 = oy0 - 2.0;
-    if (oy1 + 2.0 < y1) y1 = oy1 + 2.0;
-    if (x1 < x0 || y1 < y0) return 1;
-  }
+  double x0 = (t2 < 0.0 ? t0 + t2 : t0) - grow;
+  double x1 = (t2 < 0.0 ? t0 : t0 + t2) + grow;
+  double y0 = (t3 < 0.0 ? t1 + t3 : t1) - grow;
+  double y1 = (t3 < 0.0 ? t1 : t1 + t3) + grow;
+  if (t[18] < t[16] || t[19] < t[17]) return 1;
+  if (mb_inst_clip_box_out(&x0, &y0, &x1, &y1, (double)t[16], (double)t[17], (double)t[18], (double)t[19])) return 1;
+  if ((t[24] > 0.0f || t[25] > 0.0f || t[26] > 0.0f || t[27] > 0.0f) &&
+      mb_inst_clip_box_out(&x0, &y0, &x1, &y1, (double)t[60], (double)t[61], (double)t[62], (double)t[63]))
+    return 1;
+  if ((t[44] > 0.0f || t[45] > 0.0f || t[46] > 0.0f || t[47] > 0.0f) &&
+      mb_inst_clip_box_out(&x0, &y0, &x1, &y1, (double)t[40], (double)t[41], (double)t[42], (double)t[43]))
+    return 1;
   return 0;
 }
 
@@ -218,8 +219,7 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
   mb_host_group_drop(id);
   if (id <= 0 || n < 0) return;
   mb_group g = {id, n, (float *)malloc(sizeof(float) * MB_GROUP_INST * (size_t)(n > 0 ? n : 1)),
-                (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > 0 ? n : 1)), 0, 1, 0, -1e30, -1e30, -1e30, -1e30, 1,
-                0.0, 0.0, 0.0, 0.0, 0u};
+                (int32_t *)malloc(sizeof(int32_t) * (size_t)(n > 0 ? n : 1)), 0, 1, 1, 0.0, 0.0, 0.0, 0.0, 0u};
   mb_groups_room();
   // (no room for it: not kept; one place is always left free, where a look ends)
   if (!g.inst || !g.moves || mb_groups_taken + 1 >= mb_groups_cap) {
@@ -240,32 +240,9 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
       g.all_unclipped = 0;
     } else if (g.all_cullable) {
       double grow = 0.0;
-      int has_rc = (e[24] > 0.0f || e[25] > 0.0f || e[26] > 0.0f || e[27] > 0.0f);
-      int malformed_outer = has_rc &&
-                            (e[40] != 0.0f || e[41] != 0.0f || e[42] != 0.0f || e[43] != 0.0f) &&
-                            (e[44] == 0.0f && e[45] == 0.0f && e[46] == 0.0f && e[47] == 0.0f);
-      if (mb_inst_cull_grow(e, &grow) && !malformed_outer &&
+      if (mb_inst_cull_grow(e, &grow) &&
           isfinite(e[0]) && isfinite(e[1]) && isfinite(e[2]) && isfinite(e[3]) && isfinite(grow) &&
-          isfinite(e[16]) && isfinite(e[17]) && isfinite(e[18]) && isfinite(e[19]) &&
-          (!has_rc || (isfinite(e[40]) && isfinite(e[41])))) {
-        if (has_rc) {
-          g.has_round_clip = 1;
-          g.all_unclipped = 0;
-          int use_outer = !(e[40] == 0.0f && e[41] == 0.0f && e[42] == 0.0f && e[43] == 0.0f) &&
-                          !(e[44] < 0.0f || e[45] < 0.0f || e[46] < 0.0f || e[47] < 0.0f);
-          double a0 = (double)(use_outer ? e[40] : e[16]);
-          double a1 = (double)(use_outer ? e[41] : e[17]);
-          if (m & (use_outer ? 16 : 1)) {
-            if (a0 > g.rc_mov_x0) g.rc_mov_x0 = a0;
-          } else {
-            if (a0 > g.rc_fix_x0) g.rc_fix_x0 = a0;
-          }
-          if (m & (use_outer ? 32 : 2)) {
-            if (a1 > g.rc_mov_y0) g.rc_mov_y0 = a1;
-          } else {
-            if (a1 > g.rc_fix_y0) g.rc_fix_y0 = a1;
-          }
-        }
+          isfinite(e[16]) && isfinite(e[17]) && isfinite(e[18]) && isfinite(e[19])) {
         double e0 = (double)e[0], e1 = (double)e[1], e2 = (double)e[2], e3 = (double)e[3];
         double qx0 = (e2 < 0.0 ? e0 + e2 : e0) - grow;
         double qx1 = (e2 < 0.0 ? e0 : e0 + e2) + grow;
@@ -282,7 +259,8 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
           if (qy1 > g.max_y) g.max_y = qy1;
         }
         if (g.all_unclipped) {
-          int no_outer = (e[44] == 0.0f && e[45] == 0.0f && e[46] == 0.0f && e[47] == 0.0f);
+          int no_outer = (e[44] == 0.0f && e[45] == 0.0f && e[46] == 0.0f && e[47] == 0.0f) &&
+                         !(e[24] > 0.0f || e[25] > 0.0f || e[26] > 0.0f || e[27] > 0.0f);
           int clip_covers = ((m & 0xF) == 0xF)
                               ? ((double)e[16] <= qx0 && (double)e[18] >= qx1 && (double)e[17] <= qy0 && (double)e[19] >= qy1)
                               : ((m & 0xF) == 0 && e[16] <= -1e5f && e[18] >= 1e5f && e[17] <= -1e5f && e[19] >= 1e5f);
@@ -300,11 +278,6 @@ MB_GROUPS_C void mb_host_group_set(int32_t id, const float *inst, const double *
   }
   mb_group_put(g);
 }
-
-// How far a group's cut may move a rounded clip's edge and leave its corners there round: half a point, as far as a
-// list's row set on the device's pixels stands past its foot (damage/src/groups.pion clip_hair, the same).
-#define MB_CLIP_HAIR 0.5
-static inline int mb_clip_moved(double a, double b) { return a - b > MB_CLIP_HAIR + 1e-6 || b - a > MB_CLIP_HAIR + 1e-6; }
 
 // Instance `e` of a group moved by (dx, dy) as its `moves` bits `m` say, its shapes' pieces `seg_by` on, cut to
 // (h0, h1, h2, h3) where `cut`.
@@ -324,6 +297,7 @@ static void mb_group_inst_moved(float *e, int32_t m, float dx, float dy, float s
       float by = j % 2 == 0 ? dx : dy;
       if (m & (1 << j)) e[16 + j] += by;
       if (m & (1 << (4 + j))) e[40 + j] += by;
+      if (m & (1 << (14 + j))) e[60 + j] += by;
     }
     if (e[5] != 17.0f) {
       if (m & 256) {
@@ -337,29 +311,11 @@ static void mb_group_inst_moved(float *e, int32_t m, float dx, float dy, float s
     }
   }
   if (!cut) return;
-  if ((e[24] == 0.0f && e[25] == 0.0f && e[26] == 0.0f && e[27] == 0.0f) ||
-      (e[40] == 0.0f && e[41] == 0.0f && e[42] == 0.0f && e[43] == 0.0f) ||
-      (e[44] < 0.0f || e[45] < 0.0f || e[46] < 0.0f || e[47] < 0.0f)) {
-    // (a square clip, or a round one with no outer: it cut to it, a corner the cut moves square, as
-    // ui/scene.pion's clamp_inst_clip; never it as its outer, which with no corner's radius is none)
-    float m0 = e[16], m1 = e[17], m2 = e[18], m3 = e[19];
-    if (e[16] < h0) e[16] = h0;
-    if (e[17] < h1) e[17] = h1;
-    if (e[18] > h2) e[18] = h2;
-    if (e[19] > h3) e[19] = h3;
-    // (by more than a hair: MB_CLIP_HAIR)
-    int l = mb_clip_moved((double)e[16], (double)m0), t = mb_clip_moved((double)e[17], (double)m1);
-    int r = mb_clip_moved((double)e[18], (double)m2), f = mb_clip_moved((double)e[19], (double)m3);
-    if (l || t) e[24] = e[28] = 0.0f;
-    if (r || t) e[25] = e[29] = 0.0f;
-    if (r || f) e[26] = e[30] = 0.0f;
-    if (l || f) e[27] = e[31] = 0.0f;
-  } else {
-    if (e[40] < h0) e[40] = h0;
-    if (e[41] < h1) e[41] = h1;
-    if (e[42] > h2) e[42] = h2;
-    if (e[43] > h3) e[43] = h3;
-  }
+  // (its square cut alone, its rounded shapes whole: ui/view_ride.pion's inst_cut_to, damage/src/groups.pion's inst_out)
+  if (e[16] < h0) e[16] = h0;
+  if (e[17] < h1) e[17] = h1;
+  if (e[18] > h2) e[18] = h2;
+  if (e[19] > h3) e[19] = h3;
 }
 
 // Instance `e` of a group (float32, as kept) into `o` as floats, moved and cut as mb_group_inst_moved says.
@@ -370,29 +326,14 @@ static int32_t mb_group_inst_emit(float *o, const float *e, int32_t m, float dx,
   double grow = 0.0;
   if (cull && *lens_rem == 0 && mb_inst_cull_grow(e, &grow)) {
     if (cut) {
-      int rc = (e[24] > 0.0f || e[25] > 0.0f || e[26] > 0.0f || e[27] > 0.0f);
-      int malformed_outer = rc &&
-                            (e[40] != 0.0f || e[41] != 0.0f || e[42] != 0.0f || e[43] != 0.0f) &&
-                            (e[44] == 0.0f && e[45] == 0.0f && e[46] == 0.0f && e[47] == 0.0f);
-      if (!malformed_outer) {
-        if (!rc && (h2 < h0 || h3 < h1)) return 0;
-        int rc_in_h = 1;
-        if (rc) {
-          int use_outer = !(e[40] == 0.0f && e[41] == 0.0f && e[42] == 0.0f && e[43] == 0.0f) &&
-                          !(e[44] < 0.0f || e[45] < 0.0f || e[46] < 0.0f || e[47] < 0.0f);
-          double a0 = (double)(use_outer ? e[40] : e[16]) + ((m & (use_outer ? 16 : 1)) ? (double)dx : 0.0);
-          double a1 = (double)(use_outer ? e[41] : e[17]) + ((m & (use_outer ? 32 : 2)) ? (double)dy : 0.0);
-          rc_in_h = (a0 <= (double)h2 && a1 <= (double)h3);
-        }
-        if (rc_in_h && h2 >= h0 && h3 >= h1) {
-          double e0 = (double)e[0], e1 = (double)e[1], e2 = (double)e[2], e3 = (double)e[3];
-          double qx0 = (e2 < 0.0 ? e0 + e2 : e0) + (double)dx - grow;
-          double qx1 = (e2 < 0.0 ? e0 : e0 + e2) + (double)dx + grow;
-          double qy0 = (e3 < 0.0 ? e1 + e3 : e1) + (double)dy - grow;
-          double qy1 = (e3 < 0.0 ? e1 : e1 + e3) + (double)dy + grow;
-          if (qx1 < (double)h0 - 2.0 || qx0 > (double)h2 + 2.0 || qy1 < (double)h1 - 2.0 || qy0 > (double)h3 + 2.0) return 0;
-        }
-      }
+      // (the header's clip cuts its square cut hard: an inverted one draws nothing, one it lies wholly outside nothing)
+      if (h2 < h0 || h3 < h1) return 0;
+      double e0 = (double)e[0], e1 = (double)e[1], e2 = (double)e[2], e3 = (double)e[3];
+      double qx0 = (e2 < 0.0 ? e0 + e2 : e0) + (double)dx - grow;
+      double qx1 = (e2 < 0.0 ? e0 : e0 + e2) + (double)dx + grow;
+      double qy0 = (e3 < 0.0 ? e1 + e3 : e1) + (double)dy - grow;
+      double qy1 = (e3 < 0.0 ? e1 : e1 + e3) + (double)dy + grow;
+      if (qx1 < (double)h0 - 2.0 || qx0 > (double)h2 + 2.0 || qy1 < (double)h1 - 2.0 || qy0 > (double)h3 + 2.0) return 0;
     }
     memcpy(o, e, sizeof(float) * MB_GROUP_INST);
     mb_group_inst_moved(o, m, dx, dy, seg_by, cut, h0, h1, h2, h3);
@@ -492,13 +433,9 @@ static int32_t mb_group_out(float *d, int32_t room, const float *h, int32_t *len
     return out_w;
   }
   if (cull && *lens_rem == 0 && cut && g->all_cullable) {
-    int rc_in_h = !g->has_round_clip ||
-                  (g->rc_fix_x0 <= (double)h2 && g->rc_fix_y0 <= (double)h3 &&
-                   g->rc_mov_x0 + (double)dx <= (double)h2 && g->rc_mov_y0 + (double)dy <= (double)h3);
-    if ((!g->has_round_clip && (h2 < h0 || h3 < h1)) ||
-        (rc_in_h && h2 >= h0 && h3 >= h1 &&
-         (g->max_x + (double)dx < (double)h0 - 2.0 || g->min_x + (double)dx > (double)h2 + 2.0 ||
-          g->max_y + (double)dy < (double)h1 - 2.0 || g->min_y + (double)dy > (double)h3 + 2.0))) {
+    if (h2 < h0 || h3 < h1 ||
+        g->max_x + (double)dx < (double)h0 - 2.0 || g->min_x + (double)dx > (double)h2 + 2.0 ||
+        g->max_y + (double)dy < (double)h1 - 2.0 || g->min_y + (double)dy > (double)h3 + 2.0) {
       *in_used = n;
       return 0;
     }

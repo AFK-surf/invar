@@ -360,8 +360,8 @@ test "perf95: a still header's band compared once its pieces differ, the pieces 
     for t in 2..<12 {
       a[t * inst_size + 5] = f12
     }
-    let o = 60
-    for j in 0..<60 {
+    let o = 64
+    for j in 0..<64 {
       a[o + j] = 0.0
     }
     a[o + 1] = 10.0
@@ -369,8 +369,8 @@ test "perf95: a still header's band compared once its pieces differ, the pieces 
     a[o + 12] = 7.0
     a[o + 14] = 1.0
     a[o + 15] = 6.0
-    a[180] = first.to_float()
-    a[180 + 40] = other.to_float()
+    a[192] = first.to_float()
+    a[192 + 40] = other.to_float()
     a
   }
   let d = Damage::new()
@@ -384,11 +384,11 @@ test "perf95: a still header's band compared once its pieces differ, the pieces 
   t95_check(parts.length() == 1 && d.tail_known == 0, "its band, the pieces compared")
   // -0.0 for 0.0 in a piece read: alike, nothing drawn, and the kept frame takes the bits
   let z = make(0.25, 0.5)
-  z[180 + 1] = Float::from_double(-0.0)
+  z[192 + 1] = Float::from_double(-0.0)
   t95_check(d.next(z, 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 0, "-0.0 alike")
   // NaN in a piece its band reads: never alike, drawn every frame
   let q = make(0.25, 0.5)
-  q[180 + 2] = (0.0 / 0.0).to_float()
+  q[192 + 2] = (0.0 / 0.0).to_float()
   t95_check(d.next(q, 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 1, "NaN drawn")
   t95_check(d.next(copy_frame(q), 12, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 1, "NaN drawn again")
 }

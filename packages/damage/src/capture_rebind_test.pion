@@ -34,7 +34,7 @@ fn cr_frame(far : Array[Int], at~ : Int = 1, third~ : Bool = false) -> FixedArra
   }
   let a = mk_frame(units)
   for k in 0..<units.length() {
-    let o = k * 60
+    let o = k * 64
     let (x, _, _, _, kind) = units[k]
     if kind == 6 || (kind == 5 && x == 380.0) {
       a[o + 20] = if x == 380.0 { -9.0 } else { -5.0 }
@@ -204,11 +204,11 @@ test "capture rebind: a blur layer's start and end set again in one group betwee
     }
     g
   }
-  let frame = make_floats(5 * 60, f0)
-  blit_floats(mk_frame([(0.0, 0.0, 400.0, 300.0, 0)]), 0, frame, 0, 60)
-  blit_floats(cr_glass_group(40.0, 40.0, 120.0, 30.0), 0, frame, 60, 60)
+  let frame = make_floats(5 * 64, f0)
+  blit_floats(mk_frame([(0.0, 0.0, 400.0, 300.0, 0)]), 0, frame, 0, 64)
+  blit_floats(cr_glass_group(40.0, 40.0, 120.0, 30.0), 0, frame, 64, 64)
   gd_head(frame, 2, 20, 2, 0.0, 0.0)
-  blit_floats(cr_glass_group(40.0, 76.0, 300.0, 60.0), 0, frame, 4 * 60, 60)
+  blit_floats(cr_glass_group(40.0, 76.0, 300.0, 60.0), 0, frame, 4 * 64, 64)
   for dir in [false, true] {
     let d = Damage::new()
     d.group_set(20, group(dir), 2)

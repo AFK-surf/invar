@@ -153,17 +153,6 @@ fn clip_to(a : FixedArray[Float], at : Int, h : FixedArray[Float]) -> Unit {
   }
 }
 
-/// How far a cut may move a rounded clip's edge and leave its corners there round: half a point, as far as a list's row
-/// set on the device's pixels stands past its foot (groups.h `MB_CLIP_HAIR`, the same).
-let clip_hair : Double = 0.5
-
-/// Whether a cut moved an edge from `b` to `a` by more than a hair (groups.h `mb_clip_moved`).
-fn clip_moved(a : Float, b : Float) -> Bool {
-  let ad = a.to_double()
-  let bd = b.to_double()
-  ad - bd > clip_hair + 1.0e-6 || bd - ad > clip_hair + 1.0e-6
-}
-
 /// Instance `i` of `g` as instance `at` of `out`, moved and cut as header `h` says (groups.h `mb_group_inst_moved`).
 fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : FixedArray[Float], cut : Bool) -> Unit {
   let b = at * inst_size
@@ -192,6 +181,9 @@ fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : Fixed
       if (m & (16 << j)) != 0 {
         out[b + 40 + j] += by
       }
+      if (m & (16384 << j)) != 0 {
+        out[b + 60 + j] += by
+      }
     }
     if out[b + 5] != f17 {
       if (m & 256) != 0 {
@@ -208,37 +200,6 @@ fn inst_out(out : FixedArray[Float], at : Int, g : KeptGroup, i : Int, h : Fixed
   if !cut {
     return
   }
-  let square = out[b + 24] == f0 && out[b + 25] == f0 && out[b + 26] == f0 && out[b + 27] == f0
-  let no_outer = out[b + 40] == f0 && out[b + 41] == f0 && out[b + 42] == f0 && out[b + 43] == f0
-  let outer_out = out[b + 44] < f0 || out[b + 45] < f0 || out[b + 46] < f0 || out[b + 47] < f0
-  if square || no_outer || outer_out {
-    let m0 = out[b + 16]
-    let m1 = out[b + 17]
-    let m2 = out[b + 18]
-    let m3 = out[b + 19]
-    clip_to(out, b + 16, h)
-    // (by more than a hair: clip_hair)
-    let left = clip_moved(out[b + 16], m0)
-    let top = clip_moved(out[b + 17], m1)
-    let right = clip_moved(out[b + 18], m2)
-    let foot = clip_moved(out[b + 19], m3)
-    if left || top {
-      out[b + 24] = f0
-      out[b + 28] = f0
-    }
-    if right || top {
-      out[b + 25] = f0
-      out[b + 29] = f0
-    }
-    if right || foot {
-      out[b + 26] = f0
-      out[b + 30] = f0
-    }
-    if left || foot {
-      out[b + 27] = f0
-      out[b + 31] = f0
-    }
-  } else {
-    clip_to(out, b + 40, h)
-  }
+  // (its square cut alone cut to the header's, its rounded shapes whole: ui/view_ride.pion's inst_cut_to)
+  clip_to(out, b + 16, h)
 }

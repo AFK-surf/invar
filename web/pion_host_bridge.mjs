@@ -3,7 +3,7 @@
 // (modifier state, keyup, async clipboard, picker, downloads, keep-awake, drag-and-drop, native views,
 // WebCodecs/WebAudio streams, terminal, streaming HTTP, WebSocket, WebAuthn, Pointer Lock, Gamepads, a11y, perf recording) to Wasm.
 
-const INST = 60;
+const INST = 64;
 const KEYMAP = {
   Backspace: 1, Delete: 2, ArrowLeft: 3, ArrowRight: 4, ArrowUp: 5, ArrowDown: 6,
   Enter: 7, Home: 8, End: 9, PageUp: 15, PageDown: 16, Escape: 17, Tab: 18,

@@ -18,7 +18,7 @@ const source = fs.readFileSync(path.join(root, 'web/host.js'), 'utf8');
   assert.ok(start >= 0 && end > start, 'bands/simple-rect section not found in web/host.js');
   const evalBands = new Function(
     'r',
-    'const INST=60,f32=new Float32Array(60);' +
+    'const INST=64,f32=new Float32Array(64);' +
       source.slice(start, end) +
       `
     f32[2]=320; f32[3]=240; f32[11]=1;
@@ -55,7 +55,7 @@ const source = fs.readFileSync(path.join(root, 'web/host.js'), 'utf8');
   // uniform circular radius (f32[4] < 0, f32[36..39] = 0) must NOT take FS_RECT or redundant clear.
   const evalUniform = new Function(
     'r',
-    'const INST=60,f32=new Float32Array(60);' +
+    'const INST=64,f32=new Float32Array(64);' +
       source.slice(start, end) +
       `
     f32[2]=320; f32[3]=240; f32[11]=1;
@@ -78,7 +78,7 @@ const source = fs.readFileSync(path.join(root, 'web/host.js'), 'utf8');
     'const b=0,mN=0,mRad=new Float32Array(4);' + source.slice(start, stop) + 'return Array.from(mRad);'
   );
   for (const sign of [1, -1]) {
-    const f = new Float32Array(60);
+    const f = new Float32Array(64);
     f[4] = 36 * sign;
     f.set([36 * sign, 0, 12 * sign, 0], 36);
     assert.deepEqual(pack(f), [36 * sign, 0, 12 * sign, 0], `merged glass per-corner radii sign=${sign} must be preserved`);

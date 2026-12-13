@@ -2630,9 +2630,9 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
 /// - Applies to descendants (matching `View::clips`), not to this node's own ground, border, or shadow.
 /// - Paint-only: pointer hit testing follows the node's clip rect and is unaffected by the cutout.
 /// - Nested `clip_out` scopes stack cleanly; while inside an inner `clip_out`, the innermost cutout is active.
-/// - Shares the per-instance outer rounded-clip slot (`40..51`): instances whose visible bounds do not intersect
-///   the cutout retain any ancestor rounded outer clip; if a single instance simultaneously intersects both an
-///   ancestor rounded outer clip and the cutout, the cutout takes precedence.
+/// - Takes the per-instance second rounded-clip slot (`40..51`) of the instances whose visible bounds intersect the
+///   cutout; any ancestor rounded clip they carry there moves to the first slot (`60..63`, `24..31`) where that one is
+///   free, else cuts as its rect. Instances that do not intersect the cutout keep their rounded clips as they are.
 pub fn View::clip_out(
   self : View,
   into cutout : Live[Option[(Double, Double, Double, Double, Double)]],

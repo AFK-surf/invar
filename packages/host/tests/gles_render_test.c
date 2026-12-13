@@ -741,6 +741,13 @@ static void rect_at(float *d, double x, double y, double w, double h, int kind, 
   d[20] = tid;
 }
 
+// Instance `d`'s clip (16..19) with corners' radii (24..27) made a rounded rect as scene.pion pushes one: that rect
+// whole its rounded shape (60..63), its square cut that rect grown by a point (clip_aa_room).
+static void round_clip_of(float *d) {
+  for (int j = 0; j < 4; j++) d[60 + j] = d[16 + j];
+  d[16] -= 1.0f; d[17] -= 1.0f; d[18] += 1.0f; d[19] += 1.0f;
+}
+
 static unsigned char *pixels_of_fb(GLuint fb) {
   unsigned char *px = (unsigned char *)malloc((size_t)fb_w * (size_t)fb_h * 4);
   epoxy_glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
@@ -1460,6 +1467,7 @@ static int shift_variant_scene(float *a, double ox, double oy, int v, double W, 
     case SHV_SMOOTH_CLIP:  // (a smooth-cornered clip whose right edge stays 9 pt past the window's: its corner reaches in)
       c[18] = (float)(W + 9.0);
       c[24] = c[25] = c[26] = c[27] = 6.0f;
+      round_clip_of(c);
       break;
     default:
       break;
@@ -6597,6 +6605,7 @@ int main(void) {
                 arr[k][16] = x + 0.5; arr[k][17] = ys[k] + 0.5;
                 arr[k][18] = x + 23.5; arr[k][19] = ys[k] + 31.5;
                 arr[k][24] = arr[k][25] = arr[k][26] = arr[k][27] = 8.0;
+                round_clip_of(arr[k]);
               }
             }
           }
@@ -6733,6 +6742,7 @@ int main(void) {
           float sc_rnd0[8 * MB_INST], sc_rnd1[8 * MB_INST];
           memcpy(sc_rnd0, sc0, (size_t)n * MB_INST * sizeof(float));
           sc_rnd0[1 * MB_INST + 24] = sc_rnd0[1 * MB_INST + 25] = sc_rnd0[1 * MB_INST + 26] = sc_rnd0[1 * MB_INST + 27] = 6.0;
+          round_clip_of(sc_rnd0 + 1 * MB_INST);
           memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(float));
           sc_rnd1[1 * MB_INST + 8] = 0.90;
           under_floor_off = 1;
@@ -7893,8 +7903,7 @@ int main(void) {
       sc_rc[0 * MB_INST + 18] = 146.0f; sc_rc[0 * MB_INST + 19] = 296.0f;
       sc_rc[0 * MB_INST + 24] = sc_rc[0 * MB_INST + 25] = sc_rc[0 * MB_INST + 26] = sc_rc[0 * MB_INST + 27] = 24.0f;
       sc_rc[0 * MB_INST + 28] = sc_rc[0 * MB_INST + 29] = sc_rc[0 * MB_INST + 30] = sc_rc[0 * MB_INST + 31] = rs;
-      CHECK(is_simple_rect(sc_rc, 0) == 1);
-
+      round_clip_of(sc_rc + 0 * MB_INST);
       // Rounded bubble inside interior
       rect_at(sc_rc + 1 * MB_INST, 30, 100, 90, 60, 0, 0.88, 0.32, 0.25, 0, cur_w, cur_h);
       sc_rc[1 * MB_INST + 4] = 14.0f;
@@ -7903,6 +7912,7 @@ int main(void) {
       sc_rc[1 * MB_INST + 18] = 146.0f; sc_rc[1 * MB_INST + 19] = 296.0f;
       sc_rc[1 * MB_INST + 24] = sc_rc[1 * MB_INST + 25] = sc_rc[1 * MB_INST + 26] = sc_rc[1 * MB_INST + 27] = 24.0f;
       sc_rc[1 * MB_INST + 28] = sc_rc[1 * MB_INST + 29] = sc_rc[1 * MB_INST + 30] = sc_rc[1 * MB_INST + 31] = rs;
+      round_clip_of(sc_rc + 1 * MB_INST);
 
       // Off-clip rect strictly outside clip -> must collapse with 0 pixels written
       rect_at(sc_rc + 2 * MB_INST, 152, 100, 30, 30, 0, 0.95, 0.1, 0.1, 0, cur_w, cur_h);
@@ -7910,7 +7920,9 @@ int main(void) {
       sc_rc[2 * MB_INST + 18] = 146.0f; sc_rc[2 * MB_INST + 19] = 296.0f;
       sc_rc[2 * MB_INST + 24] = sc_rc[2 * MB_INST + 25] = sc_rc[2 * MB_INST + 26] = sc_rc[2 * MB_INST + 27] = 24.0f;
       sc_rc[2 * MB_INST + 28] = sc_rc[2 * MB_INST + 29] = sc_rc[2 * MB_INST + 30] = sc_rc[2 * MB_INST + 31] = rs;
+      round_clip_of(sc_rc + 2 * MB_INST);
 
+      CHECK(is_simple_rect(sc_rc, 0) == 1);
       memcpy(sc_sq, sc_rc, 2 * MB_INST * sizeof(float));
       for (int k = 0; k < 2; k++) {
         sc_sq[k * MB_INST + 24] = sc_sq[k * MB_INST + 25] = sc_sq[k * MB_INST + 26] = sc_sq[k * MB_INST + 27] = 0.0f;
@@ -7948,6 +7960,7 @@ int main(void) {
       p_flat[16] = 4.0f; p_flat[17] = 4.0f; p_flat[18] = 296.0f; p_flat[19] = 296.0f;
       p_flat[24] = p_flat[25] = p_flat[26] = p_flat[27] = 28.0f;
       p_flat[28] = p_flat[29] = p_flat[30] = p_flat[31] = 1.0f;
+      round_clip_of(p_flat);
       MBStrip st[MB_STRIPS];
       CHECK(mb_bands(p_flat, 0, 1, (float)cur_scale, mb_strip(0, 0, fb_w, fb_h), st) > 0);
       memcpy(p_ref, p_flat, sizeof p_ref);
@@ -7986,7 +7999,8 @@ int main(void) {
       glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
     }
 
-    // (c) groups.h rounded-clip leaf group culling + inverted rounded-clip safety.
+    // (c) groups.h leaf group culling with rounded shapes (60..63 whole): the header's clip cuts the square cut alone,
+    //     hard; a group past it culled at once, an inverted square cut culled, a rounded shape's rect culling too.
     {
       float grp_inst[2 * MB_INST];
       double grp_moves[2] = {0.0, 0.0};
@@ -7994,13 +8008,15 @@ int main(void) {
       grp_inst[0 * MB_INST + 16] = 10.0f; grp_inst[0 * MB_INST + 17] = 10.0f;
       grp_inst[0 * MB_INST + 18] = 140.0f; grp_inst[0 * MB_INST + 19] = 290.0f;
       grp_inst[0 * MB_INST + 24] = grp_inst[0 * MB_INST + 25] = grp_inst[0 * MB_INST + 26] = grp_inst[0 * MB_INST + 27] = 24.0f;
+      round_clip_of(grp_inst + 0 * MB_INST);
       rect_at(grp_inst + 1 * MB_INST, 70, 20, 40, 20, 0, 0.9, 0.3, 0.2, 0, 150, 300);
       grp_inst[1 * MB_INST + 16] = 10.0f; grp_inst[1 * MB_INST + 17] = 10.0f;
       grp_inst[1 * MB_INST + 18] = 140.0f; grp_inst[1 * MB_INST + 19] = 290.0f;
       grp_inst[1 * MB_INST + 24] = grp_inst[1 * MB_INST + 25] = grp_inst[1 * MB_INST + 26] = grp_inst[1 * MB_INST + 27] = 24.0f;
+      round_clip_of(grp_inst + 1 * MB_INST);
       mb_host_group_set(9901, grp_inst, grp_moves, 2);
       mb_group *mg = mb_group_find(9901);
-      CHECK(mg != NULL && mg->all_cullable == 1 && mg->has_round_clip == 1 && mg->all_unclipped == 0);
+      CHECK(mg != NULL && mg->all_cullable == 1 && mg->all_unclipped == 0);
 
       // Off-cut header (group translated to y=400, cut [0, 0, 150, 300]) -> O(1) culled to 0.
       float frame[2 * MB_INST], out_f[2 * MB_INST];
@@ -8010,58 +8026,53 @@ int main(void) {
       frame[16] = 0.0f; frame[17] = 0.0f; frame[18] = 150.0f; frame[19] = 300.0f;
       CHECK(mb_groups_floats(out_f, frame, 2) == 0);
 
-      // On-cut header (dy=0) -> both instances kept.
+      // On-cut header (dy=0) -> both instances kept, their rounded shapes whole.
       frame[1] = 0.0f;
       CHECK(mb_groups_floats(out_f, frame, 2) == 2);
+      CHECK(out_f[60] == 10.0f && out_f[63] == 290.0f && out_f[24] == 24.0f);
 
-      // Pathological inverted rounded clip: instance's own rounded clip starts at x=500 > h2=300 and quad covers x=500;
-      // clamping clip to [0, 300] leaves an inverted rounded clip [500, 300] whose mb_sd_clip center is at x=500,
-      // so mb_groups_floats MUST NOT falsely cull it.
+      // A square cut the header leaves inverted (its own from x=500, the header's to x=300) draws nothing: culled.
       float inv_inst[MB_INST];
       double inv_moves[1] = {0.0};
       rect_at(inv_inst, 499, 20, 4, 20, 0, 0.8, 0.2, 0.4, 0, 600, 300);
       inv_inst[16] = 500.0f; inv_inst[17] = 10.0f; inv_inst[18] = 600.0f; inv_inst[19] = 290.0f;
       inv_inst[24] = inv_inst[25] = inv_inst[26] = inv_inst[27] = 24.0f;
+      round_clip_of(inv_inst);
       mb_host_group_set(9902, inv_inst, inv_moves, 1);
       float inv_frame[MB_INST];
       memset(inv_frame, 0, sizeof inv_frame);
       inv_frame[5] = MB_GROUP_HEAD; inv_frame[12] = 9902.0f; inv_frame[14] = 1.0f;
       inv_frame[16] = 0.0f; inv_frame[17] = 0.0f; inv_frame[18] = 300.0f; inv_frame[19] = 300.0f;
-      CHECK(mb_groups_floats(out_f, inv_frame, 1) == 1);
+      CHECK(mb_groups_floats(out_f, inv_frame, 1) == 0);
 
-      mb_host_group_drop(9901);
-      mb_host_group_drop(9902);
-
-      // Moving rounded clip (moves bit 0/1 -> rc_mov_x0/y0):
-      // Group clip starts at x=10, moves with dx:
-      //  - dx=200 (quad at x=220..260, clip origin at 210 <= h2=150 is FALSE -> NOT culled when inverted past h2)
-      //  - dx=0, dy=400 with fixed y clip (moves=1: x moves, y fixed at 10 <= h3=300) -> O(1) culled to 0.
+      // A rounded shape moving with the group (bits 14..17): kept where it moves, culled once wholly past the header.
       float mov_inst[MB_INST];
-      double mov_moves[1] = {1.0}; // bit 0: clip.x0 moves with dx; clip.y0 fixed at 10
+      double mov_moves[1] = {(double)(1 | 2 | 4 | 8 | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 17))};
       rect_at(mov_inst, 20, 20, 40, 20, 0, 0.4, 0.7, 0.2, 0, 150, 300);
       mov_inst[16] = 10.0f; mov_inst[17] = 10.0f; mov_inst[18] = 140.0f; mov_inst[19] = 290.0f;
       mov_inst[24] = mov_inst[25] = mov_inst[26] = mov_inst[27] = 24.0f;
+      round_clip_of(mov_inst);
       mb_host_group_set(9903, mov_inst, mov_moves, 1);
       float mov_frame[MB_INST];
       memset(mov_frame, 0, sizeof mov_frame);
       mov_frame[5] = MB_GROUP_HEAD; mov_frame[12] = 9903.0f; mov_frame[14] = 1.0f;
       mov_frame[16] = 0.0f; mov_frame[17] = 0.0f; mov_frame[18] = 150.0f; mov_frame[19] = 300.0f;
-      mov_frame[1] = 400.0f; // dy=400, clip.x0=10<=150, clip.y0=10<=300 -> O(1) culled
-      CHECK(mb_groups_floats(out_f, mov_frame, 1) == 0);
-      // Translate dx=490 so moved clip.x0=500 > h2=150 and quad covers x=510..550 -> must not falsely cull if quad hits 500
-      mov_inst[0] = 9.0f; mov_inst[2] = 4.0f; // quad moves to 499..503, covering inverted clip origin 500
-      mb_host_group_set(9903, mov_inst, mov_moves, 1);
-      mov_frame[0] = 490.0f; mov_frame[1] = 0.0f;
+      mov_frame[1] = 30.0f;
       CHECK(mb_groups_floats(out_f, mov_frame, 1) == 1);
+      CHECK(out_f[61] == 40.0f && out_f[63] == 320.0f && out_f[19] == 300.0f);
+      mov_frame[1] = 400.0f;
+      CHECK(mb_groups_floats(out_f, mov_frame, 1) == 0);
+      mb_host_group_drop(9901);
+      mb_host_group_drop(9902);
       mb_host_group_drop(9903);
 
-      // Positive outer rounded clip (use_outer path: header clamps outer clip 40..43):
-      // Normal off-cut group is O(1) culled; inverted outer clip past h2 covering quad is preserved.
+      // A second positive rounded shape (40..51): the header cuts neither shape, its rect culling too.
       float out_inst[MB_INST];
       double out_moves[1] = {0.0};
       rect_at(out_inst, 20, 20, 40, 20, 0, 0.2, 0.5, 0.9, 0, 150, 300);
       out_inst[16] = 10.0f; out_inst[17] = 10.0f; out_inst[18] = 140.0f; out_inst[19] = 290.0f;
       out_inst[24] = out_inst[25] = out_inst[26] = out_inst[27] = 24.0f;
+      round_clip_of(out_inst);
       out_inst[40] = 10.0f; out_inst[41] = 10.0f; out_inst[42] = 140.0f; out_inst[43] = 290.0f;
       out_inst[44] = out_inst[45] = out_inst[46] = out_inst[47] = 16.0f;
       mb_host_group_set(9904, out_inst, out_moves, 1);
@@ -8071,12 +8082,9 @@ int main(void) {
       out_frame[16] = 0.0f; out_frame[17] = 0.0f; out_frame[18] = 150.0f; out_frame[19] = 300.0f;
       out_frame[1] = 400.0f;
       CHECK(mb_groups_floats(out_f, out_frame, 1) == 0);
-      out_inst[0] = 499.0f; out_inst[2] = 4.0f;
-      out_inst[16] = 0.0f; out_inst[18] = 600.0f;
-      out_inst[40] = 500.0f; out_inst[42] = 600.0f;
-      mb_host_group_set(9904, out_inst, out_moves, 1);
       out_frame[1] = 0.0f;
       CHECK(mb_groups_floats(out_f, out_frame, 1) == 1);
+      CHECK(out_f[40] == 10.0f && out_f[43] == 290.0f && out_f[44] == 16.0f);
       mb_host_group_drop(9904);
     }
 
@@ -8092,6 +8100,7 @@ int main(void) {
       q_culled[16] = 4.0f; q_culled[17] = 4.0f; q_culled[18] = 146.0f; q_culled[19] = 296.0f;
       q_culled[24] = q_culled[25] = q_culled[26] = q_culled[27] = 24.0f;
       q_culled[28] = q_culled[29] = q_culled[30] = q_culled[31] = rs;
+      round_clip_of(q_culled);
       // Reference: same quad rotated by 1e-7 rad (forces VS to skip unrotated corner-culling path, keeping all 4 rc).
       memcpy(q_full, q_culled, sizeof q_full);
       q_full[32] = 1e-7f; q_full[33] = 30.0f; q_full[34] = 30.0f;
@@ -8160,6 +8169,7 @@ int main(void) {
         a[16] = 20.0f; a[17] = 10.0f; a[18] = (float)(lw - 20.0); a[19] = (float)(lh - 10.0);
         a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
         a[28] = a[29] = a[30] = a[31] = 1.0f;
+        round_clip_of(a);
       }
       MBStrip st[MB_STRIPS];
       int nb = mb_bands(a, 0, 1, (float)cur_scale, to, st);
@@ -10111,6 +10121,7 @@ int main(void) {
           row[24 + j] = 55.0f;
           row[28 + j] = (float)smooth;
         }
+        round_clip_of(row);
         double mask = 0.0;
         mb_host_group_set(9912, row, &mask, 1);
         memset(row, 0, MB_INST * sizeof(float));

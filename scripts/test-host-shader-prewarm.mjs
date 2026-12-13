@@ -348,7 +348,18 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
   return { H, win, canvas, gl: main, popups, scheduled, pendingTasks, runNextTask, drainTasks, mainRafs, runNextRaf };
 }
 
-const INST = 60;
+const INST = 64;
+// What host.js's instUpload uploaded (each instance's first 60 numbers, then their rounded rects' rects, 4 each) as the
+// frame's instances, 64 numbers each, as they were presented.
+function unpackedUpload(data) {
+  if (!ArrayBuffer.isView(data) || data.BYTES_PER_ELEMENT !== 4 || data.length % INST !== 0) return data.slice();
+  const m = data.length / INST, out = new Float32Array(data.length);
+  for (let k = 0; k < m; k++) {
+    out.set(data.subarray(k * 60, k * 60 + 60), k * INST);
+    out.set(data.subarray(m * 60 + k * 4, m * 60 + k * 4 + 4), k * INST + 60);
+  }
+  return out;
+}
 function makeInst(kind, padW = 0, tex = 0) {
   const buf = new Float32Array(INST);
   buf[0] = 10; buf[1] = 10; buf[2] = 60; buf[3] = 40;
@@ -620,7 +631,7 @@ function traceFirstUse(b) {
   watch('framebufferTexture2D', (_, a, t, tex) => attachments.set(state.fb, tex));
   watch('viewport', (x, y, w, h) => { state.viewport = [w, h]; });
   watch('uniform2f', (loc, w, h) => { if (loc.u === 'u_vp') state.vp = [w, h]; });
-  watch('bufferData', (_, data) => uploads.push([state.buf, data.slice()]));
+  watch('bufferData', (_, data) => uploads.push([state.buf, unpackedUpload(data)]));
   watch('bufferSubData', (_, offset, data) => instances.push([state.buf, data.slice()]));
   for (const op of ['drawArrays', 'drawArraysInstanced']) {
     watch(op, () => draws.push({ ...state, op, feedback: [...textures.values()].includes(attachments.get(state.fb)) }));
@@ -2405,7 +2416,8 @@ test('instance varyings leave one of 15 vectors for gl_FragCoord', () => {
   const check = (src, direction, label) => {
     const qualifier = new RegExp('^(?:flat )?' + direction + ' ');
     const declarations = src.split(/[;\n]/).map(line => line.trim()).filter(line => qualifier.test(line));
-    for (const line of declarations) assert.match(line, /^(?:flat )?(?:in|out) vec4 \w+$/, label);
+    // (a flat uvec4 is as wide as a vec4: both rounded rects' smoothness, two to a component)
+    for (const line of declarations) assert.match(line, /^(?:flat )?(?:in|out) u?vec4 \w+$/, label);
     assert.ok(declarations.length <= 14, label + ' uses ' + declarations.length + ' vectors');
     assert.ok(declarations.includes(direction + ' vec4 v_ramp'), label);
     return declarations.map(line => line.replace(direction + ' ', '')).sort();
@@ -2691,7 +2703,7 @@ test('five clip variants start once per kind, then draw with the same programs',
   for (const src of b.gl.shaderSrc.values()) {
     if (!src.includes('#define MB_ROUND_CLIP')) continue;
     const code = preprocess(src, {});
-    assert.match(code, /clip_cover\(cp, v_clip, v_rc, vec4\(0\.0\), u_scale\)/);
+    assert.match(code, /clip_cover\(cp, v_rclip, v_rc, vec4\(0\.0\), u_scale\)/);
     assert.doesNotMatch(code, /clip_cover\(cp, v_oclip/);
   }
 });
@@ -2806,6 +2818,8 @@ function clippedBasic(kind, inset = 5) {
   const item = makeInst(kind);
   item.set([inset, inset, 64 - 2 * inset, 64 - 2 * inset]);
   item.set([0, 0, 64, 64], 16);
+  // (its rounded rect the clip's whole: 60..63)
+  item.set([0, 0, 64, 64], 60);
   item.fill(8, 24, 28);
   item.fill(1, 28, 32);
   if (kind === 16) item[22] = 1;
@@ -2856,7 +2870,7 @@ test('plain clip proof bounds the expanded quad at each corner and rejects uncer
     const item = clippedBasic(kind, 5 + grow);
     for (const [slot, value] of [
       [0, NaN], [1, Infinity], [2, -1], [3, 0], [5, 2], [5, 17], [5, 1.25],
-      [16, -1e9], [17, 65], [18, 0], [19, Infinity], [20, 1], [23, -1], [23, 1],
+      [60, -1e9], [61, 65], [62, 0], [63, Infinity], [20, 1], [23, -1], [23, 1],
       [24, -8], [25, NaN], [26, 1e9], [27, Infinity], [28, -1], [29, 0.5], [30, 1.1],
       [31, NaN], [32, 0.01], [35, 1], [44, 1], [47, -1],
     ]) {

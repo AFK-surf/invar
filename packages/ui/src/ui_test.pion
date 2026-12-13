@@ -602,7 +602,7 @@ test "26 FakeHost::shape 4-Double layout + glyph + atlas_size" {
   t.dispose()
 }
 
-test "27 60-Double Metal protocol: clip, rr vs rc, merged ground+edge, ring, shadow, and real glyph atlas" {
+test "27 64-Double Metal protocol: clip, rr vs rc, merged ground+edge, ring, shadow, and real glyph atlas" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
       let _ = v.width(view::Live::Is(Some(240.0)))
@@ -626,7 +626,7 @@ test "27 60-Double Metal protocol: clip, rr vs rc, merged ground+edge, ring, sha
   let mut glyph_count = 0
   let mut i = 0
   while i < ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = inst[b + 5]
     // Verify default clip (0, 0, 1e9, 1e9) when unclipped
     debug_assert(inst[b + 18] >= 100.0 && inst[b + 19] >= 100.0, "clip width/height must be positive")
@@ -781,7 +781,7 @@ test "31 encode_glass assigns negative capture IDs (-1.0, -2.0) in slot 20 (tex_
   let glass_ids : Array[Double] = []
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = sc.inst[b + 5]
     if (kind - 5.0).abs() < 0.01 || (kind - 6.0).abs() < 0.01 {
       glass_ids.push(sc.inst[b + 20].to_double())
@@ -809,7 +809,7 @@ test "32 encode_words wraps at word boundaries without splitting English words" 
   let mut line2_count = 0
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = sc.inst[b + 5]
     if (kind - 1.0).abs() < 0.01 {
       let y = sc.inst[b + 1].to_double()
@@ -843,7 +843,7 @@ test "33 Glass::clear + zoom encodes negative slot 7 and glass_spot packs into s
   let mut found = false
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc.inst[b + 5] - 6.0).abs() < 0.01 {
       found = true
       // zoom=1.5 with blur=0.0 -> slot 7 = -(1.5 - 1.0) = -0.5
@@ -903,7 +903,7 @@ test "35 d.shapes emits kind=11.0 bands and frame-tail kind=12.0 segment packs" 
   let mut last_kind = -1.0
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = sc.inst[b + 5]
     last_kind = kind.to_double()
     if (kind - 11.0).abs() < 0.01 {
@@ -939,11 +939,11 @@ test "36 ancestor clips + rounded rc inheritance and d.turn writes rot[32..35]" 
   let mut found = false
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc.inst[b + 5] - 0.0).abs() < 0.01 && (sc.inst[b + 32] - (-0.32)).abs() < 0.001 {
       found = true
       debug_assert((sc.inst[b + 35] - 1.0).abs() < 0.01, "rot.w outer_clip_flag == 1.0")
-      debug_assert((sc.inst[b + 18] - 200.0).abs() < 1.0 && (sc.inst[b + 19] - 120.0).abs() < 1.0, "inherited ancestor clip bounds")
+      debug_assert((sc.inst[b + 62] - 200.0).abs() < 1.0 && (sc.inst[b + 63] - 120.0).abs() < 1.0, "inherited ancestor rounded clip bounds")
       debug_assert((sc.inst[b + 24] - 18.0).abs() < 0.5, "inherited ancestor rounded clip rc.tl == 18.0")
       debug_assert((sc.inst[b + 28] - 1.0).abs() < 1.0e-6, "inherited rounded clip as smooth as the card's own corner (rs.tl == 1)")
     }
@@ -975,7 +975,7 @@ test "36c a box's edge is drawn over what it holds" {
   let mut edge_at = -1
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc.inst[b + 5] - 0.0).abs() < 0.01 && (sc.inst[b + 2] - 40.0).abs() < 0.5 {
       if sc.inst[b + 8] > 0.9 && sc.inst[b + 9] < 0.1 {
         fill_at = i
@@ -990,7 +990,7 @@ test "36c a box's edge is drawn over what it holds" {
   }
   debug_assert(ground_at >= 0 && fill_at > ground_at, "ground, then the child")
   debug_assert(edge_at > fill_at, "the edge after the child it holds")
-  debug_assert((sc.inst[edge_at * 60 + 24] - 6.0).abs() < 0.5 || sc.inst[edge_at * 60 + 24] == 0.0, "edge cut as its ground")
+  debug_assert((sc.inst[edge_at * 64 + 24] - 6.0).abs() < 0.5 || sc.inst[edge_at * 64 + 24] == 0.0, "edge cut as its ground")
   t.dispose()
 }
 
@@ -1015,7 +1015,7 @@ test "36b a rounded clip's corners are as smooth as the box whose corners they a
     let out : Array[Double] = []
     let mut i = 0
     while i < sc.ninst {
-      let b = i * 60
+      let b = i * 64
       if (sc.inst[b + 5] - 0.0).abs() < 0.01 && (sc.inst[b + 24] - 18.0).abs() < 0.5 {
         out.push(sc.inst[b + 28].to_double())
         out.push(sc.inst[b + 29].to_double())
@@ -1169,7 +1169,7 @@ test "40 View::ground_drawn offsets/resizes shadow, glass, ground and skips when
   let mut found_empty_red = false
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = sc.inst[b + 5]
     if (kind - 0.0).abs() < 0.01 && sc.inst[b + 8] > 0.95 && sc.inst[b + 9] < 0.05 {
       found_empty_red = true
@@ -1208,7 +1208,7 @@ test "41 host_words_measure uses real hostapi::shape advances and avoids spuriou
   let mut glyph_n = 0
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc.inst[b + 5] - 1.0).abs() < 0.01 {
       if glyph_n == 0 {
         y0 = sc.inst[b + 1].to_double()
@@ -1257,7 +1257,7 @@ test "42 set_underlay_painter runs before tree nodes, shares frame-tail kind=12 
   let mut saw_k12 = false
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     let kind = sc.inst[b + 5]
     if tree_idx < 0 && i > 0 && (kind - 0.0).abs() < 0.01 && (sc.inst[b + 2] - 100.0).abs() < 0.01 {
       tree_idx = i
@@ -1380,7 +1380,7 @@ test "45 WordsLook.tracking affects host_words_measure, encode_words glyph x spa
   let xs : Array[Double] = []
   let mut i = 0
   while i < sc.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc.inst[b + 5] - 1.0).abs() < 0.01 {
       xs.push(sc.inst[b].to_double())
     }
@@ -1473,7 +1473,7 @@ test "47 resolve_ligatures merges gkey==-2 clusters via text_key, splits advance
   let xs : Array[Double] = []
   let mut i = 0
   while i < tree_sc.ninst {
-    let b = i * 60
+    let b = i * 64
     if (tree_sc.inst[b + 5] - 1.0).abs() < 0.01 {
       xs.push(tree_sc.inst[b + 0].to_double())
       ys.push(tree_sc.inst[b + 1].to_double())
@@ -5296,7 +5296,7 @@ test "reactive View::turn updates emitted kind-11 shape and cached block rot[32]
   let mut k11_0 = false
   let mut i = 0
   while i < sc0.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc0.inst[b + 5] - 0.0).abs() < 0.01 && sc0.inst[b + 32].abs() < 1.0e-5 {
       k0_0 = true
     }
@@ -5314,7 +5314,7 @@ test "reactive View::turn updates emitted kind-11 shape and cached block rot[32]
   let mut k11_rot = false
   i = 0
   while i < sc1.ninst {
-    let b = i * 60
+    let b = i * 64
     if (sc1.inst[b + 5] - 0.0).abs() < 0.01 && (sc1.inst[b + 32].to_double() - dmath::pi_over_2_const).abs() < 1.0e-4 {
       k0_rot = true
     }
@@ -5351,7 +5351,7 @@ test "liquid glass negative refraction clamps to 0.0 in scene instance slot 21" 
   let mut found = false
   let mut i = 0
   while i < sc.ninst {
-    let base = i * 60
+    let base = i * 64
     if (sc.inst[base + 5] - 6.0).abs() < 0.01 {
       found = true
       debug_assert(
@@ -5392,7 +5392,7 @@ test "effective_glass clear droplet at frost=0.128 clamps blur >= 0.01 outside c
   let mut blur_slot = 0.0
   let mut i = 0
   while i < sc.ninst {
-    let base = i * 60
+    let base = i * 64
     if (sc.inst[base + 5] - 6.0).abs() < 0.01 {
       found = true
       blur_slot = sc.inst[base + 7].to_double()

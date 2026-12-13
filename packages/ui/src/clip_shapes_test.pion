@@ -1,0 +1,392 @@
+// A clip's square cut and its rounded shapes kept apart (scene.pion's clip_stack, clip_settle; #995): a rounded clip is
+// never cut to the square clip it is in, its rect and corners kept whole however deep that one cuts; of the rounded
+// shapes the clips round it have, those that still cut what can show kept, two at most; what an instance carries of
+// them (16-19, 24-31, 40-51, 60-63) moved and cut as kept rows and lists move and cut them (ride_moves bits 14..17,
+// inst_cut_to). (Replaces clip_outer_tie_test: the outer chosen of two clips as deep is now both kept, each whole.)
+
+import "paint"
+
+fn cst_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("clip_shapes_test: " + msg)
+  }
+}
+
+///|
+/// Whether the level at `k` has the rounded shape (x0 y0 x1 y1, all four corners `r`) as its first (`second`: second).
+fn cst_has_shape(k : Int, second : Bool, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : Double) -> Bool {
+  let s = clip_stack
+  let (rect, rad) = if second { (k + 12, k + 16) } else { (k + 24, k + 4) }
+  s[rect] == x0 && s[rect + 1] == y0 && s[rect + 2] == x1 && s[rect + 3] == y1 &&
+  s[rad] == r && s[rad + 1] == r && s[rad + 2] == r && s[rad + 3] == r
+}
+
+test "a rounded clip cut through by the square clip it is in is kept whole, its square cut the other's (#995)" {
+  let depth0 = clip_stack.length()
+  for up in [0.0, 0.01, 0.25, 0.75, 1.75, 3.75, 9.0, 16.0] {
+    push_clip(0.0, 0.0, 200.0, 160.0)
+    push_box_clip(3.0, 0.0 - up, 36.0, 36.0, 15.0, 15.0, 15.0, 15.0)
+    let k = clip_top()
+    // (its rounded rect whole, as drawn: never squared where the holder's edge cuts its corner)
+    cst_check(cst_has_shape(k, false, 3.0, 0.0 - up, 39.0, 36.0 - up, 15.0), "up \{up}: the rounded rect kept whole")
+    cst_check(!clip_has_outer(k), "up \{up}: no second shape")
+    // (its square cut the holder's, to its rect grown by clip_aa_room: its edge covered as its ground's)
+    cst_check(clip_stack[k + 1] == 0.0 && clip_stack[k] == 2.0 && clip_stack[k + 2] == 40.0 && clip_stack[k + 3] == 37.0 - up, "up \{up}: the square cut")
+    pop_clip()
+    pop_clip()
+  }
+  cst_check(clip_stack.length() == depth0, "clip_stack back as it was")
+}
+
+test "a square clip in a rounded one keeps its curves only where they still cut what it leaves" {
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  push_box_clip(20.0, 20.0, 260.0, 200.0, 24.0, 24.0, 24.0, 24.0)
+  let card = clip_top()
+  // (a list down the card's middle, far from its corners: nothing round left to cut it)
+  push_clip_intersect(60.0, 60.0, 240.0, 180.0)
+  cst_check(!clip_has_round(clip_top()) && !clip_has_outer(clip_top()), "a square clip clear of the curves cuts square")
+  pop_clip()
+  // (one down to the card's foot: the card's curves its first shape, whole)
+  push_clip_intersect(20.0, 44.0, 280.0, 240.0)
+  let view = clip_top()
+  cst_check(cst_has_shape(view, false, 20.0, 20.0, 280.0, 220.0, 24.0), "the card's shape kept whole")
+  cst_check(clip_stack[view + 1] == 44.0 && clip_stack[view + 3] == 221.0, "its square cut within the card's grown rect")
+  pop_clip()
+  pop_clip()
+  pop_clip()
+  ignore(card)
+}
+
+test "a card rounded by 24, a square viewport in it, an avatar rounded by 15 across both: two shapes and a square cut" {
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  push_box_clip(20.0, 20.0, 260.0, 200.0, 24.0, 24.0, 24.0, 24.0)
+  push_clip_intersect(20.0, 44.0, 280.0, 220.0)
+  // (across the card's lower left curve and the viewport's left edge)
+  push_box_clip(16.0, 200.0, 36.0, 36.0, 15.0, 15.0, 15.0, 15.0)
+  let k = clip_top()
+  cst_check(cst_has_shape(k, false, 16.0, 200.0, 52.0, 236.0, 15.0), "the avatar its first shape, whole")
+  cst_check(cst_has_shape(k, true, 20.0, 20.0, 280.0, 220.0, 24.0), "the card its second, whole")
+  cst_check(clip_stack[k] == 20.0 && clip_stack[k + 1] == 199.0 && clip_stack[k + 3] == 220.0, "the viewport's square cut")
+  // (what is drawn in it carries all three)
+  let c = Ctx::new()
+  c.push_inst(16.0, 200.0, 36.0, 36.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  let a = c.inst
+  cst_check(a[60] == 16.0f && a[63] == 236.0f && a[24] == 15.0f, "the instance's first shape")
+  cst_check(a[40] == 20.0f && a[43] == 220.0f && a[44] == 24.0f, "the instance's second shape")
+  cst_check(a[16] == 20.0f && a[19] == 220.0f, "the instance's square cut")
+  for _ in 0..<4 {
+    pop_clip()
+  }
+}
+
+test "a rounded clip in a square one with a rounded rect cut out of it carries the cut out beside its shape" {
+  push_clip(0.0, 0.0, 400.0, 200.0)
+  push_clip_intersect(10.0, 10.0, 290.0, 110.0)
+  push_box_clip(70.0, -2.0, 120.0, 80.0, 20.0, 20.0, 20.0, 20.0)
+  push_clip_out(100.0, 28.0, 160.0, 58.0, 15.0, 0.0)
+  let c = Ctx::new()
+  c.push_inst(70.0, -2.0, 120.0, 80.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  let a = c.inst
+  cst_check(a[17] == 10.0f, "cut square by the viewport's top")
+  cst_check(a[60] == 70.0f && a[61] == -2.0f && a[24] == 20.0f, "its rounded shape whole")
+  cst_check(a[40] == 100.0f && a[44] < 0.0f, "the cut out beside it")
+  pop_clip_out()
+  pop_clip()
+  pop_clip()
+  pop_clip()
+}
+
+test "three curves at once: two kept whole, the one left out cutting nothing they do not, or as its rect" {
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  push_box_clip(0.0, 0.0, 200.0, 200.0, 60.0, 60.0, 60.0, 60.0)
+  push_box_clip(10.0, 10.0, 170.0, 170.0, 40.0, 40.0, 40.0, 40.0)
+  push_box_clip(2.0, 2.0, 50.0, 50.0, 10.0, 10.0, 10.0, 10.0)
+  let k = clip_top()
+  cst_check(cst_has_shape(k, false, 2.0, 2.0, 52.0, 52.0, 10.0), "its own first")
+  cst_check(clip_has_outer(k), "a second kept")
+  // (what an instance drawn in it shows, point by point, as all three and the square cut cut it, but on their edges)
+  let c = Ctx::new()
+  c.push_inst(0.0, 0.0, 60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  let a = c.inst
+  let sd = fn(x : Double, y : Double, x0 : Double, w : Double, r : Double) -> Double {
+    let s = paint::smoothness(r, w / 2.0)
+    paint::sd_clip_raw(x, y, x0, x0, x0 + w, x0 + w, r, r, r, r, s, s, s, s)
+  }
+  let mut wrong = 0
+  let mut checked = 0
+  for i in 0..<120 {
+    for j in 0..<120 {
+      let x = i.to_double() * 0.5
+      let y = j.to_double() * 0.5
+      let d = dmax(dmax(sd(x, y, 0.0, 200.0, 60.0), sd(x, y, 10.0, 170.0, 40.0)), sd(x, y, 2.0, 50.0, 10.0))
+      if d.abs() < 0.25 {
+        continue
+      }
+      checked += 1
+      if in_inst_clip(a, 0, x, y) != (d < 0.0) {
+        wrong += 1
+      }
+    }
+  }
+  cst_check(checked > 10000 && wrong == 0, "three curves: \{wrong} of \{checked} points cut otherwise")
+  for _ in 0..<4 {
+    pop_clip()
+  }
+}
+
+test "rows kept move their rounded shapes with them (bits 14..17) and a list's cut leaves them whole" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[16] = 0.0f
+  a[17] = 30.0f
+  a[18] = 300.0f
+  a[19] = 200.0f
+  a[60] = 10.0f
+  a[61] = 40.0f
+  a[62] = 46.0f
+  a[63] = 76.0f
+  for j in 24..<28 {
+    a[j] = 15.0f
+  }
+  // (the list's clip: its square cut alone, no shape of its own)
+  let e = FixedArray::make(clip_n, 0.0)
+  e[0] = 0.0
+  e[1] = 30.0
+  e[2] = 300.0
+  e[3] = 200.0
+  let m = ride_moves(a, 0, e)
+  cst_check((m & 15) == 0, "its square cut the list's: not moved")
+  cst_check((m & (16384 | 32768 | 65536 | 131072)) == (16384 | 32768 | 65536 | 131072), "its own shape moves")
+  list_move(a, 0, m, 0.0, -12.5)
+  cst_check(a[61] == 27.5f && a[63] == 63.5f && a[17] == 30.0f, "moved: its shape, not the list's cut")
+  inst_cut_to(a, 0, 0.0, 30.0, 300.0, 200.0)
+  cst_check(a[61] == 27.5f && a[24] == 15.0f && a[17] == 30.0f, "cut by the list: its shape whole, its corners round")
+  // (a shape that is the list's own stays where it is)
+  let e2 = FixedArray::make(clip_n, 0.0)
+  for j in 0..<4 {
+    e2[j] = e[j]
+    e2[24 + j] = a[60 + j].to_double()
+    e2[4 + j] = 15.0
+  }
+  cst_check((ride_moves(a, 0, e2) & (16384 | 32768 | 65536 | 131072)) == 0, "the list's own shape: not moved")
+}
+
+test "an instance moved into a clip takes the curves of that clip that cut it (inst_clip_into)" {
+  push_clip(0.0, 0.0, 390.0, 844.0)
+  push_circle_clip(89.0, 149.0, 111.0)
+  let circle = clip_top()
+  // (the circle whole, reaching past the window's left side: its square cut the window's)
+  cst_check(cst_has_shape(circle, false, -22.0, 38.0, 200.0, 260.0, 111.0), "the circle kept whole")
+  cst_check(clip_stack[circle] == 0.0, "cut square by the window's left side")
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[16] = 12.0f
+  a[17] = 58.0f
+  a[18] = 378.0f
+  a[19] = 425.0f
+  inst_clip_into(a, 0, circle)
+  cst_check(a[60] == -22.0f && a[24] == 111.0f, "the circle its shape")
+  cst_check(a[16] == 12.0f && a[18] == 201.0f, "its square cut its own within the circle's")
+  cst_check(!in_inst_clip(a, 0, 40.0, 254.0), "past the circle's curve")
+  cst_check(in_inst_clip(a, 0, 89.0, 149.0), "inside the circle")
+  pop_clip()
+  pop_clip()
+}
+
+test "a second shape apart (where a look is drawn) never empties what a level leaves, however far it is moved" {
+  // (a card's own shape where it is laid out; the clip outside the look, mapped where it is drawn: moved by -500, then
+  // by -100, partly over the card)
+  for dx in [-500.0, -100.0] {
+    push_clip(0.0, 0.0, 400.0, 400.0)
+    clip_cand_clear()
+    clip_cand_add(20.0, 20.0, 280.0, 220.0, 24.0, 24.0, 24.0, 24.0, 0.0, 0.0, 0.0, 0.0, first=true)
+    clip_cand_add(20.0 + dx, 20.0, 280.0 + dx, 220.0, 16.0, 16.0, 16.0, 16.0, 0.0, 0.0, 0.0, 0.0, apart=true)
+    clip_settle(0.0, 0.0, 400.0, 400.0)
+    let r = clip_res
+    cst_check(r[2] > r[0] && r[3] > r[1], "dx \{dx}: not the empty clip")
+    cst_check(r[0] == 0.0 && r[2] == 400.0, "dx \{dx}: its square cut not cut by the one apart")
+    cst_check(r[24] == 20.0 && r[4] == 24.0, "dx \{dx}: its own shape first")
+    cst_check(r[12] == 20.0 + dx && r[16] == 16.0 && clip_res_apart.v, "dx \{dx}: the one apart second, kept")
+    // (pushed: what can show there is the card's, its corners the card's; the one apart none of it)
+    clip_push_res(false)
+    let k = clip_top()
+    let seen = clip_seen_at(k)
+    cst_check(seen[0] == 20.0 && seen[1] == 20.0 && seen[2] == 280.0 && seen[3] == 220.0, "dx \{dx}: what shows")
+    cst_check(clip_seen_corner(k, 0, 20.0, 20.0, 280.0, 220.0) == 24.0, "dx \{dx}: its corner the card's")
+    pop_clip()
+    pop_clip()
+  }
+  // (the one apart settled first, a shape laid out after it: its corners not the one apart's)
+  clip_cand_clear()
+  clip_cand_add(-480.0, 20.0, -220.0, 220.0, 16.0, 16.0, 16.0, 16.0, 0.0, 0.0, 0.0, 0.0, apart=true)
+  clip_cand_add(20.0, 20.0, 280.0, 220.0, 24.0, 24.0, 24.0, 24.0, 0.0, 0.0, 0.0, 0.0)
+  clip_settle(0.0, 0.0, 400.0, 400.0)
+  cst_check(clip_res[2] > clip_res[0] && clip_res[24] == 20.0 && clip_res[12] == -480.0, "apart first: both kept")
+}
+
+test "a particle flown in a rounded card keeps the card's shape and moves its own whole" {
+  // (where it lands: a card rounded by 24, its square cut grown round it by clip_aa_room)
+  let outer = FixedArray::make(clip_n, 0.0)
+  outer[0] = 19.0
+  outer[1] = 19.0
+  outer[2] = 281.0
+  outer[3] = 221.0
+  outer[24] = 20.0
+  outer[25] = 20.0
+  outer[26] = 280.0
+  outer[27] = 220.0
+  for j in 4..<8 {
+    outer[j] = 24.0
+  }
+  // (an avatar rounded by 15, drawn in that card, landing in its top left corner, where the card's curve cuts it: its own
+  // shape, the card's second)
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[16] = 19.0f
+  a[17] = 19.0f
+  a[18] = 281.0f
+  a[19] = 221.0f
+  a[60] = 10.0f
+  a[61] = 15.0f
+  a[62] = 46.0f
+  a[63] = 51.0f
+  for j in 24..<28 {
+    a[j] = 15.0f
+  }
+  a[40] = 20.0f
+  a[41] = 20.0f
+  a[42] = 280.0f
+  a[43] = 220.0f
+  for j in 44..<48 {
+    a[j] = 24.0f
+  }
+  particle_translate_clip(a, 0, outer, 10.0, 5.0)
+  cst_check(a[60] == 20.0f && a[61] == 20.0f && a[62] == 56.0f && a[63] == 56.0f && a[24] == 15.0f, "its own shape moved whole")
+  cst_check(a[40] == 20.0f && a[41] == 20.0f && a[42] == 280.0f && a[43] == 220.0f && a[44] == 24.0f, "the card's kept where it is")
+  // (one with no shape of its own: the card's its first)
+  let p = FixedArray::make(inst_size, 0.0f)
+  p[16] = -1.0e9f
+  p[17] = -1.0e9f
+  p[18] = 1.0e9f
+  p[19] = 1.0e9f
+  particle_translate_clip(p, 0, outer, 10.0, 5.0)
+  cst_check(p[60] == 20.0f && p[63] == 220.0f && p[24] == 24.0f, "the card's shape its first")
+  cst_check(p[16] == 19.0f && p[19] == 221.0f, "cut square as the card is")
+}
+
+test "a row's rounded shape sharing an edge with its list's moves whole, never stretched (ride bits 14..17)" {
+  // (a list's clip rounded by 12; a row's avatar rounded by 15 in its top left corner, sharing its top and left edges)
+  let e = FixedArray::make(clip_n, 0.0)
+  e[0] = -1.0
+  e[1] = 29.0
+  e[2] = 301.0
+  e[3] = 201.0
+  e[24] = 0.0
+  e[25] = 30.0
+  e[26] = 300.0
+  e[27] = 200.0
+  for j in 4..<8 {
+    e[j] = 12.0
+  }
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[16] = -1.0f
+  a[17] = 29.0f
+  a[18] = 301.0f
+  a[19] = 201.0f
+  a[60] = 0.0f
+  a[61] = 30.0f
+  a[62] = 46.0f
+  a[63] = 76.0f
+  for j in 24..<28 {
+    a[j] = 15.0f
+  }
+  // (the list's shape its second)
+  a[40] = 0.0f
+  a[41] = 30.0f
+  a[42] = 300.0f
+  a[43] = 200.0f
+  for j in 44..<48 {
+    a[j] = 12.0f
+  }
+  let m = ride_moves(a, 0, e)
+  cst_check((m & 0x3C000) == 0x3C000, "its own shape moves, all four edges")
+  cst_check((m & 0xF0) == 0, "the list's shape stays")
+  list_move(a, 0, m, 0.0, -12.5)
+  cst_check(a[60] == 0.0f && a[61] == 17.5f && a[62] == 46.0f && a[63] == 63.5f, "moved whole: \{a[61]}..\{a[63]}")
+  cst_check(a[41] == 30.0f && a[43] == 200.0f, "the list's shape where it was")
+  // (the same as a level: what shows of it moved whole, its rect as tall as it was)
+  push_clip(-1.0, -1.0, 400.0, 400.0)
+  push_box_clip(0.0, 30.0, 46.0, 46.0, 15.0, 15.0, 15.0, 15.0)
+  let k = clip_top()
+  for j in 4..<12 {
+    e[j] = clip_stack[k + j]
+  }
+  for j in 4..<8 {
+    e[j] = 12.0
+  }
+  e[8] = paint::smoothness(12.0, 85.0)
+  e[9] = e[8]
+  e[10] = e[8]
+  e[11] = e[8]
+  let seen = clip_seen_moved(k, e, 0.0, -12.5)
+  // (cut by the list's square cut above, its own shape's foot moved with it: never its top held at the list's edge)
+  cst_check(seen[1] == 29.0 && seen[3] == 63.5, "what shows moved whole: \{seen[1]}..\{seen[3]}")
+  pop_clip()
+  pop_clip()
+}
+
+test "a rounded box in a turned node, within a point of the clip outside it, turns its shape with it" {
+  push_clip(0.0, 0.0, 200.0, 200.0)
+  let ck = clip_top()
+  // (its square cut grown by clip_aa_room is the outer's, to the point; its shape its own)
+  push_box_clip(1.0, 1.0, 198.0, 198.0, 20.0, 20.0, 20.0, 20.0)
+  let c = Ctx::new()
+  c.push_inst(1.0, 1.0, 198.0, 198.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  pop_clip()
+  // (one cut square as the outer alone)
+  c.push_inst(10.0, 10.0, 20.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  let a = c.inst
+  cst_check(a[16] == 0.0f && a[18] == 200.0f && a[24] == 20.0f, "its square cut the outer's, its shape its own")
+  turn_insts_clip(a, 0, 2, 0.3, 100.0, 100.0, ck)
+  cst_check(a[35] == 0.0f, "its rounded shape turned with it")
+  cst_check(a[inst_size + 35] == 1.0f, "the one cut as the outer alone kept on the screen")
+  // (as the window's fast turn says it too: view_host.pion's node_turns, the same rule)
+  cst_check(!inst_shapes_of_level(a, 0, ck) && inst_shapes_of_level(a, inst_size, ck), "the fast turn's rule the same")
+  pop_clip()
+}
+
+test "a picture's hash says where its rounded shape is (drawn_hash, 60..63), as before where it has none" {
+  let c = g()
+  let n0 = c.ninst
+  if c.inst.length() < inst_size {
+    c.grow()
+  }
+  let saved = FixedArray::make(inst_size, 0.0f)
+  for j in 0..<inst_size {
+    saved[j] = c.inst[j]
+    c.inst[j] = 0.0f
+  }
+  c.ninst = 1
+  c.inst[2] = 40.0f
+  c.inst[3] = 40.0f
+  c.inst[11] = 1.0f
+  c.inst[16] = -1.0f
+  c.inst[17] = -1.0f
+  c.inst[18] = 41.0f
+  c.inst[19] = 41.0f
+  // (none: what is in 60..63 not said)
+  let plain = drawn_hash()
+  c.inst[60] = 3.0f
+  cst_check(drawn_hash() == plain, "no rounded shape: 60..63 not hashed")
+  // (one: where it is said)
+  for j in 24..<28 {
+    c.inst[j] = 12.0f
+  }
+  c.inst[60] = 0.0f
+  c.inst[62] = 40.0f
+  c.inst[63] = 40.0f
+  let at0 = drawn_hash()
+  c.inst[61] = 2.0f
+  cst_check(drawn_hash() != at0, "its rounded shape moved: hashed otherwise")
+  for j in 0..<inst_size {
+    c.inst[j] = saved[j]
+  }
+  c.ninst = n0
+}

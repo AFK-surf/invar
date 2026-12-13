@@ -2041,6 +2041,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       for j in 0..<12 {
         self.inst[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
       }
+      for j in 0..<4 {
+        self.inst[b + 60 + j] = clip_stack[ck + 24 + j].to_float()
+      }
     }
     self.ninst = idx + 1
   }
@@ -3071,11 +3074,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if (rare_open.v & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && (pflags & view::PAINT_OVER_SCRIM) != 0 {
       ride_spoil()
       // (its instances moved among the frame's after it is drawn: no list round it drawn whole as one)
-      let k = clip_top()
-      let mut cx0 = clip_stack[k]
-      let mut cy0 = clip_stack[k + 1]
-      let mut cx1 = clip_stack[k + 2]
-      let mut cy1 = clip_stack[k + 3]
+      // (what can show of it: its square cut within its rounded shapes' rects, each moved as `list_put` moves it)
+      let seen = match list_riding.v {
+        Some(l) => clip_seen_moved(clip_top(), l.clip, l.dx, l.dy)
+        Option::None => clip_seen_at(clip_top())
+      }
+      let mut cx0 = seen[0]
+      let mut cy0 = seen[1]
+      let mut cx1 = seen[2]
+      let mut cy1 = seen[3]
       let mut box_y0 = y
       let mut box_y1 = y + ch * s
       match list_riding.v {
@@ -3085,10 +3092,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           // before the scrim runs `tree_over_scrim_clear`; store `box_y` and `cut` in that post-`list_put` screen space.
           box_y0 = box_y0 + l.dy
           box_y1 = box_y1 + l.dy
-          if cx0 != l.clip[0] { cx0 = cx0 + l.dx }
-          if cy0 != l.clip[1] { cy0 = cy0 + l.dy }
-          if cx1 != l.clip[2] { cx1 = cx1 + l.dx }
-          if cy1 != l.clip[3] { cy1 = cy1 + l.dy }
           let (h0, h1, h2, h3) = (l.hc[0], l.hc[1], l.hc[2], l.hc[3])
           if !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0) {
             if h0 > cx0 { cx0 = h0 }
@@ -3147,7 +3150,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             damage_known.push((dmin(pf.from_x, pf.to_x) - spread - 12.0, dmin(pf.from_y, pf.to_y) - spread - 12.0, dmax(pf.from_x, pf.to_x) + max_w + spread + 12.0, dmax(pf.from_y, pf.to_y) + max_h + spread + 12.0),)
           }
           let ck = clip_top()
-          let outer_clip = collections::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+          let outer_clip = collections::fixed_array_makei(clip_n, fn(j) { clip_stack[ck + j] })
           particling.push(ParticleAt::{ id: cid, pf: pf, k0: self.ninst, outer_clip: outer_clip, base_x: x, base_y: y, base_s: s, fast_fade: [] })
           rare_open.v = rare_open.v | rm_particling
         }
@@ -3164,7 +3167,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               Option::None => ()
             }
             let ck = clip_top()
-            let outer_clip = collections::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+            let outer_clip = collections::fixed_array_makei(clip_n, fn(j) { clip_stack[ck + j] })
             let co_top = clip_out_top()
             let outer_clip_out = if co_top >= 0 {
               Some(collections::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
@@ -4524,10 +4527,12 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
             let a17 = self.inst[b + 17].to_double()
             let a18 = self.inst[b + 18].to_double()
             let a19 = self.inst[b + 19].to_double()
+            // (as turn_insts_raw says it: its rounded shapes the outer's too)
             let screen = if (a16 - c0).abs() <= t0 &&
             (a17 - c1).abs() <= t1 &&
             (a18 - c2).abs() <= t2 &&
-            (a19 - c3).abs() <= t3 {
+            (a19 - c3).abs() <= t3 &&
+            inst_shapes_of_level(self.inst, b, ck) {
               1.0f
             } else {
               0.0f
@@ -4868,18 +4873,18 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
     let ry1f = dmax(y1, self.window_h - dy).to_float()
     for k in r.0..<r.1 {
       let b = k * inst_size
-      // release each square edge matching `tree_over_scrim_cut` independently while preserving edges
-      // bounded by internal rounded clip corners (adjacent corner radius > 0), on both primary (16..19) and outer (40..43) clips.
-      if a[b + 16] == x0f && a[b + 24] <= 0.0f && a[b + 27] <= 0.0f {
+      // release each edge of its square cut (16..19) matching `tree_over_scrim_cut` independently; its rounded shapes
+      // (24..31 with 60..63, 40..51) are kept whole, cutting as they did.
+      if a[b + 16] == x0f {
         a[b + 16] = rx0f
       }
-      if a[b + 17] == y0f && a[b + 24] <= 0.0f && a[b + 25] <= 0.0f {
+      if a[b + 17] == y0f {
         a[b + 17] = ry0f
       }
-      if a[b + 18] == x1f && a[b + 25] <= 0.0f && a[b + 26] <= 0.0f {
+      if a[b + 18] == x1f {
         a[b + 18] = rx1f
       }
-      if a[b + 19] == y1f && a[b + 26] <= 0.0f && a[b + 27] <= 0.0f {
+      if a[b + 19] == y1f {
         a[b + 19] = ry1f
       }
       if a[b + 40] != 0.0f || a[b + 41] != 0.0f || a[b + 42] != 0.0f || a[b + 43] != 0.0f {
@@ -6743,13 +6748,13 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
 }
 
 ///|
-/// Classify `clip_stack[ck..ck+24]` for `Ctx::view_blit` on instances emitted under `push_unclipped()`
-/// (whose slots `24..31` and `40..51` are already `0.0`):
-/// - `0`: plain square clip with no outer clip (only slots `16..19` need writing)
-/// - `1`: rounded clip with no outer clip (slots `16..19` and `24..31` need writing; skips 12 zero outer-clip copies)
-/// - `2`: clip with an active outer clip (slots `16..19`, `24..31`, and `40..51` all written)
-/// Relies on `push_clip_r` / `push_unclipped` invariants: absent outer clip zeroes all of `ck+12..23`, a non-empty
-/// outer clip always has non-zero rect `ck+12..15`, and `smoothness(0.0, _) == 0.0` ensures `ck+4..7 == 0 => ck+8..11 == 0`.
+/// Classify `clip_stack[ck..ck+28]` for `Ctx::view_blit` on instances emitted under `push_unclipped()`
+/// (whose slots `24..31`, `40..51` and `60..63` are already `0.0`):
+/// - `0`: plain square clip with no rounded shape (only slots `16..19` need writing)
+/// - `1`: one rounded shape, no second (slots `16..19`, `24..31` and `60..63` need writing; skips 12 zero copies)
+/// - `2`: a second rounded shape (slots `16..19`, `24..31`, `40..51` and `60..63` all written)
+/// Relies on `clip_settle` / `push_unclipped` invariants: absent second shape zeroes all of `ck+12..23`, a present one
+/// always has non-zero rect `ck+12..15`, and an absent first shape zeroes `ck+4..11` and `ck+24..27`.
 fn clip_tier(ck : Int) -> Int {
   let cs = clip_stack
   if cs[ck + 12] != 0.0 ||
@@ -6857,6 +6862,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let c9 = cs[k + 9].to_float()
       let c10 = cs[k + 10].to_float()
       let c11 = cs[k + 11].to_float()
+      let r0 = cs[k + 24].to_float()
+      let r1 = cs[k + 25].to_float()
+      let r2 = cs[k + 26].to_float()
+      let r3 = cs[k + 27].to_float()
       let mut b = at
       if all_glyphs {
         for _ in 0..<n {
@@ -6876,6 +6885,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           s[b + 29] = c9
           s[b + 30] = c10
           s[b + 31] = c11
+          s[b + 60] = r0
+          s[b + 61] = r1
+          s[b + 62] = r2
+          s[b + 63] = r3
           b = b + inst_size
         }
       } else {
@@ -6898,6 +6911,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           s[b + 29] = c9
           s[b + 30] = c10
           s[b + 31] = c11
+          s[b + 60] = r0
+          s[b + 61] = r1
+          s[b + 62] = r2
+          s[b + 63] = r3
           b = b + inst_size
         }
       }
@@ -7036,6 +7053,10 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           s[b + 29] = cs[ck + 9].to_float()
           s[b + 30] = cs[ck + 10].to_float()
           s[b + 31] = cs[ck + 11].to_float()
+          s[b + 60] = cs[ck + 24].to_float()
+          s[b + 61] = cs[ck + 25].to_float()
+          s[b + 62] = cs[ck + 26].to_float()
+          s[b + 63] = cs[ck + 27].to_float()
           if tier == 2 {
             s[b + 40] = cs[ck + 12].to_float()
             s[b + 41] = cs[ck + 13].to_float()

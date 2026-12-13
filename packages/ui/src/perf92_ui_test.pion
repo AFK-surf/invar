@@ -219,7 +219,7 @@ test "perf92: ride_scan_range reordered kind/texture branches match the referenc
       }
       let moves = FixedArray::make(count, 0)
       let (bands, glasses, _, _, groupable) = ride_scan_range(
-        inst, moves, 0, count, 0.0, 0.0, 0.0, 0.0, true, 0.0, 0.0, 0.0, 0.0, empty_ride_ints, empty_ride_ints, false, 0, true,
+        inst, moves, 0, count, FixedArray::make(clip_n, 0.0), empty_ride_ints, empty_ride_ints, false, 0, true,
       )
       let (rb, rg, rgroup) = u92_ref_scan(inst, 0, count)
       u92_check(u92_same_ints(bands, rb), "band_ats differ at case " + cases.to_string())

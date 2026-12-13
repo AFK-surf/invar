@@ -585,64 +585,22 @@ fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy :
 
 ///|
 /// Instance `b` of `s` cut to (h0, h1, h2, h3) as well, as a header's clip cuts its group's (its 16-19; none, all 0):
-/// where its own clip is square or it has no outer, its own clip cut to it as a square clip cuts a round one it holds
-/// (push_box_clip, clamp_inst_clip: a corner the cut moves square); else its outer. Never the header's as its outer
-/// where it has none: an outer with no corner's radius is none (scene.pion 40-51), what it cut drawn whole (a row's
-/// words in a round box scrolled past the list's top, over what is above it). As the host draws a header out
-/// (groups.h's mb_groups_floats), the same.
+/// its square cut cut to it, square, its rounded shapes whole as they are (a rounded box scrolled past the list's top
+/// keeps its corners round where they still show, #995). As the host draws a header out (groups.h's
+/// mb_group_inst_moved), the same to the bit.
 fn inst_cut_to(s : FixedArray[Float], b : Int, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   if h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0 {
     return
   }
-  if (s[b + 24] == 0.0f && s[b + 25] == 0.0f && s[b + 26] == 0.0f && s[b + 27] == 0.0f) ||
-  (s[b + 40] == 0.0f && s[b + 41] == 0.0f && s[b + 42] == 0.0f && s[b + 43] == 0.0f) ||
-  inst_has_outer_out(s, b) {
-    let m0 = s[b + 16].to_double()
-    let m1 = s[b + 17].to_double()
-    let m2 = s[b + 18].to_double()
-    let m3 = s[b + 19].to_double()
-    let n0 = if m0 > h0 { m0 } else { h0 }
-    let n1 = if m1 > h1 { m1 } else { h1 }
-    let n2 = if m2 < h2 { m2 } else { h2 }
-    let n3 = if m3 < h3 { m3 } else { h3 }
-    if n0 == m0 && n1 == m1 && n2 == m2 && n3 == m3 {
-      return
-    }
-    s[b + 16] = n0.to_float()
-    s[b + 17] = n1.to_float()
-    s[b + 18] = n2.to_float()
-    s[b + 19] = n3.to_float()
-    // (a corner the cut moves by more than a hair square: clip_hair)
-    let l = !clip_edge_near(n0, m0)
-    let t = !clip_edge_near(n1, m1)
-    let r = !clip_edge_near(n2, m2)
-    let f = !clip_edge_near(n3, m3)
-    if l || t {
-      s[b + 24] = 0.0f
-      s[b + 28] = 0.0f
-    }
-    if r || t {
-      s[b + 25] = 0.0f
-      s[b + 29] = 0.0f
-    }
-    if r || f {
-      s[b + 26] = 0.0f
-      s[b + 30] = 0.0f
-    }
-    if l || f {
-      s[b + 27] = 0.0f
-      s[b + 31] = 0.0f
-    }
-  } else {
-    let o0 = s[b + 40].to_double()
-    let o1 = s[b + 41].to_double()
-    let o2 = s[b + 42].to_double()
-    let o3 = s[b + 43].to_double()
-    s[b + 40] = (if o0 > h0 { o0 } else { h0 }).to_float()
-    s[b + 41] = (if o1 > h1 { o1 } else { h1 }).to_float()
-    s[b + 42] = (if o2 < h2 { o2 } else { h2 }).to_float()
-    s[b + 43] = (if o3 < h3 { o3 } else { h3 }).to_float()
-  }
+  let m0 = s[b + 16].to_double()
+  let m1 = s[b + 17].to_double()
+  let m2 = s[b + 18].to_double()
+  let m3 = s[b + 19].to_double()
+  // (an edge not a number cut to the header's, as ride_put's fast paths cut it)
+  if !(m0 > h0) { s[b + 16] = h0.to_float() }
+  if !(m1 > h1) { s[b + 17] = h1.to_float() }
+  if !(m2 < h2) { s[b + 18] = h2.to_float() }
+  if !(m3 < h3) { s[b + 19] = h3.to_float() }
 }
 
 ///|
@@ -748,53 +706,18 @@ fn ride_clip_square(c : FixedArray[Double]) -> Bool {
 }
 
 ///|
-/// Which of instance `b`'s numbers (in `a`) move with the row drawn in clip `e`: its clip's edges and its outer's
-/// that are not `e`'s own (its own clips' within it, as far inside it as the row is), as bits 0-3 and 4-7; bit 8, the
-/// place 33-34 says; bits 9-12, where it fades out towards a cut (52, 54, 56, 58), each that it says: all of it what
-/// holds it inside the row or list said, none faded round them (a row or a list is kept only where nothing round it
-/// fades), so it moves with them (a field's words fading at its edges, in a list scrolled: drawn where the field was
-/// laid out, faded out wholly where it is drawn, till 2026-11-13).
+/// Which of instance `b`'s numbers (in `a`) move with the row drawn in clip `e` (a level's 28 numbers): its square
+/// cut's edges that are not `e`'s own (its own clips' within it, as far inside it as the row is), as bits 0-3; its
+/// second rounded shape's rect's (40-43) and its first's (60-63) that are not `e`'s shapes', as bits 4-7 and 14-17;
+/// bit 8, the place 33-34 says; bits 9-12, where it fades out towards a cut (52, 54, 56, 58), each that it says: all of
+/// it what holds it inside the row or list said, none faded round them (a row or a list is kept only where nothing round
+/// it fades), so it moves with them (a field's words fading at its edges, in a list scrolled: drawn where the field was
+/// laid out, faded out wholly where it is drawn, till 2026-11-13); bit 13, a perspective quad's corners (kind 17).
 fn ride_moves(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> Int {
   // (read unchecked, once known to lie in `a`: worked out for each instance of each row and list kept, each frame
   // one is drawn anew)
-  if b >= 0 && b + inst_size <= a.length() && e.length() >= 16 {
-
-    let mut m = 0
-    for j in 0..<4 {
-      if a[b + 16 + j] != e[j].to_float() {
-        m = m | (1 << j)
-      }
-    }
-    let none = a[b + 40] == 0.0f &&
-    a[b + 41] == 0.0f &&
-    a[b + 42] == 0.0f &&
-    a[b + 43] == 0.0f
-    // (`e`'s own outer, where it has one: none, every edge of the instance's its own)
-    let e_none = e[12] == 0.0 &&
-    e[13] == 0.0 &&
-    e[14] == 0.0 &&
-    e[15] == 0.0
-    if !none {
-      for j in 0..<4 {
-        let v = a[b + 40 + j]
-        if v != e[j].to_float() && (e_none || v != e[12 + j].to_float()) {
-          m = m | (1 << (4 + j))
-        }
-      }
-    }
-    if a[b + 5] == 17.0f {
-      m = m | 8192
-    } else {
-      if a[b + 32] != 0.0f {
-        m = m | 256
-      }
-      for j in 0..<4 {
-        if a[b + 53 + 2 * j] != 0.0f {
-          m = m | (512 << j)
-        }
-      }
-    }
-    m
+  if b >= 0 && b + inst_size <= a.length() && e.length() >= clip_n {
+    ride_moves_fast(a, b, e)
   } else {
     halt::saying("ride_moves: an instance past its frame", loc="view_ride.pion:574:5")
   }
@@ -853,25 +776,21 @@ fn ride_append_kept(r : Riding, more : Array[KeptGlyphs]) -> Unit {
 }
 
 ///|
-fn ride_moves_fast(a : FixedArray[Float], b : Int, e0 : Double, e1 : Double, e2 : Double, e3 : Double, e_none : Bool, eo0 : Double, eo1 : Double, eo2 : Double, eo3 : Double) -> Int {
-  let e0f = e0.to_float()
-  let e1f = e1.to_float()
-  let e2f = e2.to_float()
-  let e3f = e3.to_float()
+/// As `ride_moves`, `a` and `e` read unchecked.
+fn ride_moves_fast(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> Int {
   let mut mv = 0
-  if a[b + 16] != e0f { mv = mv | 1 }
-  if a[b + 17] != e1f { mv = mv | 2 }
-  if a[b + 18] != e2f { mv = mv | 4 }
-  if a[b + 19] != e3f { mv = mv | 8 }
-  let a40 = a[b + 40]
-  let a41 = a[b + 41]
-  let a42 = a[b + 42]
-  let a43 = a[b + 43]
-  if !(a40 == 0.0f && a41 == 0.0f && a42 == 0.0f && a43 == 0.0f) {
-    if a40 != e0f && (e_none || a40 != eo0.to_float()) { mv = mv | 16 }
-    if a41 != e1f && (e_none || a41 != eo1.to_float()) { mv = mv | 32 }
-    if a42 != e2f && (e_none || a42 != eo2.to_float()) { mv = mv | 64 }
-    if a43 != e3f && (e_none || a43 != eo3.to_float()) { mv = mv | 128 }
+  if a[b + 16] != e[0].to_float() { mv = mv | 1 }
+  if a[b + 17] != e[1].to_float() { mv = mv | 2 }
+  if a[b + 18] != e[2].to_float() { mv = mv | 4 }
+  if a[b + 19] != e[3].to_float() { mv = mv | 8 }
+  // (its rounded shapes, each whole: one of `e`'s own stays where it is, any other moves whole, never edge by edge)
+  if !(a[b + 40] == 0.0f && a[b + 41] == 0.0f && a[b + 42] == 0.0f && a[b + 43] == 0.0f) &&
+    !inst_shape_of_clip(a, b + 40, b + 44, b + 48, e) {
+    mv = mv | 0xF0
+  }
+  if (a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f) &&
+    !inst_shape_of_clip(a, b + 60, b + 24, b + 28, e) {
+    mv = mv | 0x3C000
   }
   if a[b + 5] == 17.0f {
     mv = mv | 8192
@@ -887,21 +806,13 @@ fn ride_moves_fast(a : FixedArray[Float], b : Int, e0 : Double, e1 : Double, e2 
 
 ///|
 /// Scans kept instances `[i0, i1)` in a single pointer-advancing pass, computing `moves`, `moves_union`,
-/// `has_outer_clip`, `groupable`, `band_ats`, and `glass_ats` while reading outer-clip slots `40..43` only once.
+/// `has_outer_clip`, `groupable`, `band_ats`, and `glass_ats`.
 fn ride_scan_range(
   inst : FixedArray[Float],
   moves : FixedArray[Int],
   i0 : Int,
   i1 : Int,
-  e0 : Double,
-  e1 : Double,
-  e2 : Double,
-  e3 : Double,
-  e_none : Bool,
-  eo0 : Double,
-  eo1 : Double,
-  eo2 : Double,
-  eo3 : Double,
+  e : FixedArray[Double],
   band_ats_in : Array[Int],
   glass_ats_in : Array[Int],
   has_outer_in : Bool,
@@ -914,14 +825,6 @@ fn ride_scan_range(
   if !(i0 >= 0 && i1 * inst_size <= inst.length() && i1 <= moves.length()) {
     halt::saying("ride_scan_range: an instance past its frame", loc="view_ride.pion:ride_scan_range")
   }
-  let e0f = e0.to_float()
-  let e1f = e1.to_float()
-  let e2f = e2.to_float()
-  let e3f = e3.to_float()
-  let eo0f = eo0.to_float()
-  let eo1f = eo1.to_float()
-  let eo2f = eo2.to_float()
-  let eo3f = eo3.to_float()
   let stream_base_f = damage::stream_tex_base.to_float()
   let mut band_ats = band_ats_in
   let mut glass_ats = glass_ats_in
@@ -930,32 +833,11 @@ fn ride_scan_range(
   let mut groupable = groupable_in
   let mut b = i0 * inst_size
   for i in i0..<i1 {
-    let mut mv = 0
-    if inst[b + 16] != e0f { mv = mv | 1 }
-    if inst[b + 17] != e1f { mv = mv | 2 }
-    if inst[b + 18] != e2f { mv = mv | 4 }
-    if inst[b + 19] != e3f { mv = mv | 8 }
-    let a40 = inst[b + 40]
-    let a41 = inst[b + 41]
-    let a42 = inst[b + 42]
-    let a43 = inst[b + 43]
-    if !(a40 == 0.0f && a41 == 0.0f && a42 == 0.0f && a43 == 0.0f) {
+    let mv = ride_moves_fast(inst, b, e)
+    if !(inst[b + 40] == 0.0f && inst[b + 41] == 0.0f && inst[b + 42] == 0.0f && inst[b + 43] == 0.0f) {
       has_outer_clip = true
-      if a40 != e0f && (e_none || a40 != eo0f) { mv = mv | 16 }
-      if a41 != e1f && (e_none || a41 != eo1f) { mv = mv | 32 }
-      if a42 != e2f && (e_none || a42 != eo2f) { mv = mv | 64 }
-      if a43 != e3f && (e_none || a43 != eo3f) { mv = mv | 128 }
     }
     let kind = inst[b + 5]
-    if kind == 17.0f {
-      mv = mv | 8192
-    } else {
-      if inst[b + 32] != 0.0f { mv = mv | 256 }
-      if inst[b + 53] != 0.0f { mv = mv | 512 }
-      if inst[b + 55] != 0.0f { mv = mv | 1024 }
-      if inst[b + 57] != 0.0f { mv = mv | 2048 }
-      if inst[b + 59] != 0.0f { mv = mv | 4096 }
-    }
     moves[i] = mv
     moves_union = moves_union | mv
     let t = inst[b + 20]
@@ -1058,29 +940,12 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   }
   let inst = inst_copy(self.inst, r.k0 * inst_size, n * inst_size)
   let moves = FixedArray::make(n, 0)
-  let e0 = e[0]
-  let e1 = e[1]
-  let e2 = e[2]
-  let e3 = e[3]
-  let eo0 = e[12]
-  let eo1 = e[13]
-  let eo2 = e[14]
-  let eo3 = e[15]
-  let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
   let (band_ats, glass_ats, has_outer_clip, moves_union, groupable) = ride_scan_range(
     inst,
     moves,
     0,
     n,
-    e0,
-    e1,
-    e2,
-    e3,
-    e_none,
-    eo0,
-    eo1,
-    eo2,
-    eo3,
+    e,
     empty_ride_ints,
     empty_ride_ints,
     false,
@@ -1354,11 +1219,19 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
           let moved = j < 4 && v != e[j]
           clip_stack.push(if moved { v + (if j % 2 == 0 { dx } else { dy }) } else { v })
         }
-        for j in 12..<16 {
-          let v = clip_stack[clip_stack.length() - clip_n + j]
-          let none = cl[12] == 0.0 && cl[13] == 0.0 && cl[14] == 0.0 && cl[15] == 0.0
-          if !none && v != e[j - 12] && v != e[j] {
-            clip_stack[clip_stack.length() - clip_n + j] = v + (if j % 2 == 0 { dx } else { dy })
+        // (its rounded shapes moved with it, each whole, but one of `e`'s own: ride_moves's rule)
+        let top = clip_stack.length() - clip_n
+        let outer_by = !(cl[12] == 0.0 && cl[13] == 0.0 && cl[14] == 0.0 && cl[15] == 0.0) &&
+          !clip_shape_of_clip(top + 12, top + 16, top + 20, e)
+        let round_by = (cl[4] > 0.0 || cl[5] > 0.0 || cl[6] > 0.0 || cl[7] > 0.0) &&
+          !clip_shape_of_clip(top + 24, top + 4, top + 8, e)
+        for j in 0..<4 {
+          let by = if j % 2 == 0 { dx } else { dy }
+          if outer_by {
+            clip_stack[top + 12 + j] = cl[12 + j] + by
+          }
+          if round_by {
+            clip_stack[top + 24 + j] = cl[24 + j] + by
           }
         }
         clip_say_apart(sp.apart)
@@ -1607,7 +1480,7 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
   let has_seg = false
   let has_glass = !k.glass_ats.is_empty()
   let union = k.moves_union
-  // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` with no outer clip and lies inside `(h0..h3)`.
+  // O(1) zero-scan clip elision when every instance shares `k.clip[0..3]` lying inside `(h0..h3)`.
   let finite_cut_shift = has_cut &&
   h0 == h0 &&
   h1 == h1 &&
@@ -1618,7 +1491,6 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
   if finite_cut_shift &&
   k.clips_match_e &&
   (union & 15) == 0 &&
-  !k.has_outer_clip &&
   k.clip.length() >= 4 {
     let e0 = k.clip[0]
     let e1 = k.clip[1]
@@ -1634,32 +1506,8 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
     }
     return
   }
-  let fast_cut = if has_cut && !k.has_outer_clip {
-    if k.round_clip < 0 {
-      let a = k.inst
-      let total = a.length()
-      let mut found = 0
-      let mut o = 0
-      while o + inst_size <= total {
-        if a[o + 24] != 0.0f ||
-        a[o + 25] != 0.0f ||
-        a[o + 26] != 0.0f ||
-        a[o + 27] != 0.0f ||
-        a[o + 28] != 0.0f ||
-        a[o + 29] != 0.0f ||
-        a[o + 30] != 0.0f ||
-        a[o + 31] != 0.0f {
-          found = 1
-          break
-        }
-        o = o + inst_size
-      }
-      k.round_clip = found
-    }
-    k.round_clip == 0
-  } else {
-    false
-  }
+  // (a cut moves a square cut's edges alone, never a rounded shape's: inst_cut_to)
+  let fast_cut = has_cut
   let moves = k.moves
   let mut b = at * inst_size
   let e_valid = fast_cut &&
@@ -1705,12 +1553,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
   let h3f = h3.to_float()
   let has_dx = dx != 0.0
   let has_dy = dy != 0.0
-  // Axis bitmasks over `moves` (bits 0..13): Y-axis slots = 2|8|32|128|256|512|1024|8192 (0x27AA),
-  // X-axis slots = 1|4|16|64|256|2048|4096|8192 (0x3955).
-  let y_mask = 0x27AA
-  let x_mask = 0x3955
-  let y_high_mask = 0x27A0
-  let x_high_mask = 0x3950
+  // Axis bitmasks over `moves` (bits 0..17): Y-axis slots = 2|8|32|128|256|512|1024|8192|32768|131072 (0x2A7AA),
+  // X-axis slots = 1|4|16|64|256|2048|4096|8192|16384|65536 (0x17955).
+  let y_mask = 0x2A7AA
+  let x_mask = 0x17955
+  let y_high_mask = 0x2A7A0
+  let x_high_mask = 0x17950
   let no_y_extra = (union & y_mask) == 0
   let no_x_extra = (union & x_mask) == 0
   if (!has_cut || (e_valid && (union & 15) == 0)) &&
@@ -1775,6 +1623,8 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
                 s[b + 37] = s[b + 37] + dyf
                 s[b + 39] = s[b + 39] + dyf
               }
+              if (m & 32768) != 0 { s[b + 61] = s[b + 61] + dyf }
+              if (m & 131072) != 0 { s[b + 63] = s[b + 63] + dyf }
             }
           }
         }
@@ -1812,6 +1662,8 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
                 s[b + 36] = s[b + 36] + dxf
                 s[b + 38] = s[b + 38] + dxf
               }
+              if (m & 16384) != 0 { s[b + 60] = s[b + 60] + dxf }
+              if (m & 65536) != 0 { s[b + 62] = s[b + 62] + dxf }
             }
           }
         }
@@ -1845,6 +1697,8 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
               s[b + 37] = s[b + 37] + dyf
               s[b + 39] = s[b + 39] + dyf
             }
+            if (m & 32768) != 0 { s[b + 61] = s[b + 61] + dyf }
+            if (m & 131072) != 0 { s[b + 63] = s[b + 63] + dyf }
           }
         }
         if (m & 15) == 0 {
@@ -1918,6 +1772,10 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
                 s[b + 39] = s[b + 39] + dyf
               }
             }
+            if has_dx && (m & 16384) != 0 { s[b + 60] = s[b + 60] + dxf }
+            if has_dy && (m & 32768) != 0 { s[b + 61] = s[b + 61] + dyf }
+            if has_dx && (m & 65536) != 0 { s[b + 62] = s[b + 62] + dxf }
+            if has_dy && (m & 131072) != 0 { s[b + 63] = s[b + 63] + dyf }
           }
         }
       }
@@ -1958,6 +1816,8 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
                 s[b + 37] = s[b + 37] + dyf
                 s[b + 39] = s[b + 39] + dyf
               }
+              if (m & 32768) != 0 { s[b + 61] = s[b + 61] + dyf }
+              if (m & 131072) != 0 { s[b + 63] = s[b + 63] + dyf }
             }
           }
         }
@@ -1996,6 +1856,8 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
                 s[b + 36] = s[b + 36] + dxf
                 s[b + 38] = s[b + 38] + dxf
               }
+              if (m & 16384) != 0 { s[b + 60] = s[b + 60] + dxf }
+              if (m & 65536) != 0 { s[b + 62] = s[b + 62] + dxf }
             }
           }
         }
@@ -2048,6 +1910,10 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
                 s[b + 38] = s[b + 38] + dxf
                 s[b + 39] = s[b + 39] + dyf
               }
+              if (m & 16384) != 0 { s[b + 60] = s[b + 60] + dxf }
+              if (m & 32768) != 0 { s[b + 61] = s[b + 61] + dyf }
+              if (m & 65536) != 0 { s[b + 62] = s[b + 62] + dxf }
+              if (m & 131072) != 0 { s[b + 63] = s[b + 63] + dyf }
             }
           }
         }
@@ -2560,18 +2426,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   if moving_gif || l.cycle_marks {
     ride_let_go(l.id)
     let s = self.inst
-    guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= 16 else {
+    guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= clip_n else {
       halt::saying("list_ride_end moving_gif: out of bounds", loc="view_ride.pion:list_ride_end")
     }
-    let e0 = e[0]
-    let e1 = e[1]
-    let e2 = e[2]
-    let e3 = e[3]
-    let eo0 = e[12]
-    let eo1 = e[13]
-    let eo2 = e[14]
-    let eo3 = e[15]
-    let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
     let cut = !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0)
     let mut q = 0
     while q < n {
@@ -2606,7 +2463,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         let c = s[b + 14].to_double().to_int()
         q = q + (if c < 1 { 1 } else { c })
       } else {
-        let moves = ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
+        let moves = ride_moves_fast(s, b, e)
         if scroll_looks {
           let base = FixedArray::make(inst_size, 0.0f)
           s.blit_to(base, len=inst_size, src_offset=b)
@@ -2660,15 +2517,6 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0f)
       let moves = FixedArray::make(m, 0)
-      let e0 = e[0]
-      let e1 = e[1]
-      let e2 = e[2]
-      let e3 = e[3]
-      let eo0 = e[12]
-      let eo1 = e[13]
-      let eo2 = e[14]
-      let eo3 = e[15]
-      let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
       let stream_base_f = damage::stream_tex_base.to_float()
       let mut groupable = true
       let mut band_ats : Array[Int] = empty_ride_ints
@@ -2707,15 +2555,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
             moves,
             i,
             i + r - q,
-            e0,
-            e1,
-            e2,
-            e3,
-            e_none,
-            eo0,
-            eo1,
-            eo2,
-            eo3,
+            e,
             band_ats,
             glass_ats,
             has_outer_clip,
@@ -2864,24 +2704,14 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
 fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Float], moves : FixedArray[Int], k_clip : FixedArray[Double], e : FixedArray[Double]) -> Bool {
   let m = at.length()
   guard m * inst_size == inst.length() && m == moves.length() else { return false }
-  let e0 = e[0]
-  let e1 = e[1]
-  let e2 = e[2]
-  let e3 = e[3]
-  let eo0 = e[12]
-  let eo1 = e[13]
-  let eo2 = e[14]
-  let eo3 = e[15]
-  let same_clip = k_clip.length() >= 16 &&
-  k_clip[0] == e0 &&
-  k_clip[1] == e1 &&
-  k_clip[2] == e2 &&
-  k_clip[3] == e3 &&
-  k_clip[12] == eo0 &&
-  k_clip[13] == eo1 &&
-  k_clip[14] == eo2 &&
-  k_clip[15] == eo3
-  let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+  let mut same_clip = k_clip.length() >= clip_n && e.length() >= clip_n
+  if same_clip {
+    for j in 0..<clip_n {
+      if k_clip[j] != e[j] {
+        same_clip = false
+      }
+    }
+  }
   for t in 0..<m {
     let i = if t == 0 { 0 } else { m - t }
     let b = at[i]
@@ -2901,7 +2731,7 @@ fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Fl
       let mv = if src[b + 5] == 13.0f {
         0
       } else {
-        ride_moves_fast(src, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
+        ride_moves_fast(src, b, e)
       }
       if moves[i] != mv {
         return false
@@ -3033,7 +2863,7 @@ fn list_put(s : FixedArray[Float], b : Int, m : Int, dx : Double, dy : Double, h
 }
 
 ///|
-/// Instance `b` of `s` moved by (dx, dy), what of its clip and outer `m` says (ride_moves) with it.
+/// Instance `b` of `s` moved by (dx, dy), what of its square cut and rounded shapes `m` says (ride_moves) with it.
 fn list_move(s : FixedArray[Float], b : Int, m : Int, dx : Double, dy : Double) -> Unit {
   let dxf = dx.to_float()
   let dyf = dy.to_float()
@@ -3067,6 +2897,12 @@ fn list_move(s : FixedArray[Float], b : Int, m : Int, dx : Double, dy : Double) 
           s[b + 37] = s[b + 37] + dyf
           s[b + 38] = s[b + 38] + dxf
           s[b + 39] = s[b + 39] + dyf
+        }
+        if m >= 16384 {
+          if (m & 16384) != 0 { s[b + 60] = s[b + 60] + dxf }
+          if (m & 32768) != 0 { s[b + 61] = s[b + 61] + dyf }
+          if (m & 65536) != 0 { s[b + 62] = s[b + 62] + dxf }
+          if (m & 131072) != 0 { s[b + 63] = s[b + 63] + dyf }
         }
       }
     }

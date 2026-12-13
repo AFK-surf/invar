@@ -1433,7 +1433,9 @@ static void test_rounded_clip_culling_parity(void) {
     Scene s_rc = {.W = 400, .H = 320}, s_sq = {.W = 400, .H = 320};
     // Interior sharp rect (well inside [20, 10, 380, 310] with rc=42 -> avoids all 4 corners)
     float *r1 = add(&s_rc, 100, 100, 200, 120, 0, 0.2, 0.45, 0.85, 0);
-    r1[16] = 20; r1[17] = 10; r1[18] = 380; r1[19] = 310;
+    // (its square cut the rounded rect grown by a point, its rounded shape that rect whole: scene.pion's push_box_clip)
+    r1[16] = 20 - 1; r1[17] = 10 - 1; r1[18] = 380 + 1; r1[19] = 310 + 1;
+    r1[60] = 20; r1[61] = 10; r1[62] = 380; r1[63] = 310;
     r1[24] = r1[25] = r1[26] = r1[27] = 42;
     r1[28] = r1[29] = r1[30] = r1[31] = rs;
     CHECK(is_simple_rect(s_rc.d, 0) == 1);
@@ -1443,7 +1445,9 @@ static void test_rounded_clip_culling_parity(void) {
 
     // Off-clip rect strictly outside clip (should collapse cleanly with zero pixels written)
     float *off = add(&s_rc, 390, 100, 40, 40, 0, 0.9, 0.1, 0.1, 0);
-    off[16] = 20; off[17] = 10; off[18] = 380; off[19] = 310;
+    // (its square cut the rounded rect grown by a point, its rounded shape that rect whole: scene.pion's push_box_clip)
+    off[16] = 20 - 1; off[17] = 10 - 1; off[18] = 380 + 1; off[19] = 310 + 1;
+    off[60] = 20; off[61] = 10; off[62] = 380; off[63] = 310;
     off[24] = off[25] = off[26] = off[27] = 42;
     off[28] = off[29] = off[30] = off[31] = rs;
 
@@ -1461,7 +1465,9 @@ static void test_rounded_clip_culling_parity(void) {
   {
     Scene s = {.W = 400, .H = 320};
     float *panel = add(&s, 20, 10, 360, 300, 0, 0.15, 0.35, 0.75, 0);
-    panel[16] = 20; panel[17] = 10; panel[18] = 380; panel[19] = 310;
+    // (its square cut the rounded rect grown by a point, its rounded shape that rect whole: scene.pion's push_box_clip)
+    panel[16] = 20 - 1; panel[17] = 10 - 1; panel[18] = 380 + 1; panel[19] = 310 + 1;
+    panel[60] = 20; panel[61] = 10; panel[62] = 380; panel[63] = 310;
     panel[24] = panel[25] = panel[26] = panel[27] = 42;
     panel[28] = panel[29] = panel[30] = panel[31] = 1.0f;
     // Negative clip_out hole in the center of the panel
@@ -1492,7 +1498,9 @@ static void test_rounded_clip_culling_parity(void) {
     Scene s_flat = {.W = 400, .H = 320}, s_ref = {.W = 400, .H = 320};
     float *a = add(&s_flat, 20, 10, 360, 300, 0, 0.25, 0.55, 0.85, 0);
     a[4] = 42; a[36] = a[37] = a[38] = a[39] = 42;
-    a[16] = 20; a[17] = 10; a[18] = 380; a[19] = 310;
+    // (its square cut the rounded rect grown by a point, its rounded shape that rect whole: scene.pion's push_box_clip)
+    a[16] = 20 - 1; a[17] = 10 - 1; a[18] = 380 + 1; a[19] = 310 + 1;
+    a[60] = 20; a[61] = 10; a[62] = 380; a[63] = 310;
     a[24] = a[25] = a[26] = a[27] = 42;
     a[28] = a[29] = a[30] = a[31] = 1.0f;
     // Use an offscreen negative orc (clip_out) on s_ref to bypass mb_pieces without affecting any viewport pixel.
@@ -1501,7 +1509,9 @@ static void test_rounded_clip_culling_parity(void) {
     CHECK(nb > 0);
     float *b = add(&s_ref, 20, 10, 360, 300, 0, 0.25, 0.55, 0.85, 0);
     b[4] = 42; b[36] = b[37] = b[38] = b[39] = 42;
-    b[16] = 20; b[17] = 10; b[18] = 380; b[19] = 310;
+    // (its square cut the rounded rect grown by a point, its rounded shape that rect whole: scene.pion's push_box_clip)
+    b[16] = 20 - 1; b[17] = 10 - 1; b[18] = 380 + 1; b[19] = 310 + 1;
+    b[60] = 20; b[61] = 10; b[62] = 380; b[63] = 310;
     b[24] = b[25] = b[26] = b[27] = 42;
     b[28] = b[29] = b[30] = b[31] = 1.0f;
     b[40] = 900; b[41] = 900; b[42] = 920; b[43] = 920;
@@ -1548,7 +1558,9 @@ static void test_rounded_clip_culling_parity(void) {
       a[12] = 0.15f; a[13] = 0.25f; a[14] = 0.35f; a[15] = cases[ci].ba;
       a[23] = cases[ci].pad_w;
       if (cases[ci].rc > 0.0f) {
-        a[16] = 20; a[17] = 10; a[18] = (float)(lw - 20.0); a[19] = (float)(lh - 10.0);
+        // (its square cut the rounded rect grown by a point, its rounded shape that rect whole: scene.pion's push_box_clip)
+        a[16] = 20 - 1; a[17] = 10 - 1; a[18] = (float)(lw - 20.0) + 1; a[19] = (float)(lh - 10.0) + 1;
+        a[60] = 20; a[61] = 10; a[62] = (float)(lw - 20.0); a[63] = (float)(lh - 10.0);
         a[24] = a[25] = a[26] = a[27] = cases[ci].rc;
         a[28] = a[29] = a[30] = a[31] = 1.0f;
       }

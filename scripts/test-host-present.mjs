@@ -240,7 +240,12 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     const rcard = inst(seam, scrollY, W - seam, 36, 0);
     rcard[8] = tint; rcard[9] = 0.55; rcard[10] = 0.90;
     rcard[16] = unclipped ? 0 : seam; rcard[17] = 0; rcard[18] = W; rcard[19] = Hh;
-    if (rounded) { rcard[24] = rcard[25] = rcard[26] = rcard[27] = 6; }
+    if (rounded) {
+      // (its rounded rect the clip's whole, its square cut that grown by a point: scene.pion's push_box_clip)
+      rcard[24] = rcard[25] = rcard[26] = rcard[27] = 6;
+      rcard[60] = seam; rcard[61] = 0; rcard[62] = W; rcard[63] = Hh;
+      rcard[16] = seam - 1; rcard[17] = -1; rcard[18] = W + 1; rcard[19] = Hh + 1;
+    }
     parts.push(rcard);
     const rscrim = inst(seam, 0, W - seam, 36, 5, -1);
     rscrim[6] = 1.08; rscrim[7] = 8; rscrim[8] = rscrim[9] = rscrim[10] = 0.95; rscrim[11] = 0.2;

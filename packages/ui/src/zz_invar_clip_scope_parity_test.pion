@@ -111,16 +111,22 @@ test "clip_scope_parity: push_clip_raw, clip_cut_depth_arr, and pop_clip truncat
   if d_sq != -1.0e9 {
     panic("expected -1e9 for square clip fast path, got \{d_sq}")
   }
-  // Rounded outer clip cutting into inner box must be promoted to outer slot (+12..+23).
+  // Rounded parent clip cutting into a square inner box must be kept whole as its rounded shape (+24..+27, +4..+11).
   push_box_clip(0.0, 0.0, 120.0, 120.0, 24.0, 24.0, 24.0, 24.0)
   let k_outer = clip_top()
   push_box_clip(4.0, 4.0, 80.0, 80.0, 0.0, 0.0, 0.0, 0.0)
   let k_inner = clip_top()
-  if !clip_has_outer(k_inner) {
-    panic("inner box clipped by rounded parent corner must inherit outer clip")
+  if !clip_has_round(k_inner) || clip_has_outer(k_inner) {
+    panic("inner box clipped by rounded parent corner must inherit its rounded shape")
   }
-  if clip_stack[k_inner + 16] != clip_stack[k_outer + 4] {
-    panic("outer clip radius mismatch")
+  for j in 0..<4 {
+    if clip_stack[k_inner + 4 + j] != clip_stack[k_outer + 4 + j] || clip_stack[k_inner + 24 + j] != clip_stack[k_outer + 24 + j] {
+      panic("rounded shape mismatch")
+    }
+  }
+  // its square cut: the box's, the rounded shape not cutting it to its own rect
+  if clip_stack[k_inner] != 4.0 || clip_stack[k_inner + 1] != 4.0 || clip_stack[k_inner + 2] != 84.0 || clip_stack[k_inner + 3] != 84.0 {
+    panic("inner square cut must be the box's own")
   }
   pop_clip()
   pop_clip()
@@ -149,7 +155,7 @@ test "clip_scope_parity: in_round_rect, over/blend bit-exactness, and bar_drawn_
     (110.0, 70.0),
   ]
   for pt in pts {
-    let got = in_round_rect(clips, 0, pt.0, pt.1)
+    let got = in_round_rect(clips, 0, 4, pt.0, pt.1)
     let want = paint::sd_clip(
       pt.0,
       pt.1,

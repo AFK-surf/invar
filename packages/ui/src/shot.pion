@@ -506,18 +506,9 @@ fn shift_inst(a : FixedArray[Float], b : Int, dx : Double, dy : Double) -> Unit 
   let dyf = dy.to_float()
   a[b] = a[b] + dxf
   a[b + 1] = a[b + 1] + dyf
-  a[b + 16] = a[b + 16] + dxf
-  a[b + 17] = a[b + 17] + dyf
-  a[b + 18] = a[b + 18] + dxf
-  a[b + 19] = a[b + 19] + dyf
+  inst_clip_moved(a, b, dxf, dyf)
   inst_fade_moved(a, b, 0.0, 1.0, dy)
   inst_fade_moved_across(a, b, 0.0, 1.0, dx)
-  if inst_has_outer(a, b) {
-    a[b + 40] = a[b + 40] + dxf
-    a[b + 41] = a[b + 41] + dyf
-    a[b + 42] = a[b + 42] + dxf
-    a[b + 43] = a[b + 43] + dyf
-  }
   if a[b + 32] != 0.0f {
     a[b + 33] = a[b + 33] + dxf
     a[b + 34] = a[b + 34] + dyf
@@ -669,6 +660,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       self.inst[b + 31] = clip_stack[ck + 11].to_float()
       for j in 0..<12 {
         self.inst[b + 40 + j] = clip_stack[ck + 12 + j].to_float()
+      }
+      for j in 0..<4 {
+        self.inst[b + 60 + j] = clip_stack[ck + 24 + j].to_float()
       }
     }
     self.ninst = idx + 1

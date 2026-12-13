@@ -91,7 +91,7 @@ void mb_host_wake_after(double) {}
 void mb_host_wake_window_after(int, double) {}
 }
 
-static const int INST_SIZE = 60;
+static const int INST_SIZE = 64;
 static const int EXPECTED_SHADER_KEYS = 24;
 
 static void push_inst(
@@ -1620,7 +1620,9 @@ static int run_warp_smoke(int pass) {
           double ys[3] = {6.0, 6.0, 42.0};
           for (int k = 0; k < 3; k++) {
             float *b = inst + idxs[k] * INST_SIZE;
-            b[16] = x + 0.5; b[17] = ys[k] + 0.5; b[18] = x + 25.5; b[19] = ys[k] + 27.5;
+            // (its rounded rect whole, 60..63; its square cut that grown by a point: scene.pion's push_box_clip)
+            b[60] = x + 0.5; b[61] = ys[k] + 0.5; b[62] = x + 25.5; b[63] = ys[k] + 27.5;
+            b[16] = x - 0.5; b[17] = ys[k] - 0.5; b[18] = x + 26.5; b[19] = ys[k] + 28.5;
             b[24] = b[25] = b[26] = b[27] = 8.0;
           }
         }
@@ -1818,6 +1820,10 @@ static int run_warp_smoke(int pass) {
     float sc_rnd0[8 * INST_SIZE], sc_rnd1[8 * INST_SIZE];
     memcpy(sc_rnd0, sc0, (size_t)n * INST_SIZE * sizeof(float));
     sc_rnd0[1 * INST_SIZE + 24] = sc_rnd0[1 * INST_SIZE + 25] = sc_rnd0[1 * INST_SIZE + 26] = sc_rnd0[1 * INST_SIZE + 27] = 6.0;
+    // (its rounded rect whole, 60..63; its square cut that grown by a point: scene.pion's push_box_clip)
+    for (int j = 0; j < 4; j++) sc_rnd0[1 * INST_SIZE + 60 + j] = sc_rnd0[1 * INST_SIZE + 16 + j];
+    sc_rnd0[1 * INST_SIZE + 16] -= 1.0f; sc_rnd0[1 * INST_SIZE + 17] -= 1.0f;
+    sc_rnd0[1 * INST_SIZE + 18] += 1.0f; sc_rnd0[1 * INST_SIZE + 19] += 1.0f;
     memcpy(sc_rnd1, sc_rnd0, (size_t)n * INST_SIZE * sizeof(float));
     sc_rnd1[1 * INST_SIZE + 8] = 0.90;
     invar_win_glass_forget();

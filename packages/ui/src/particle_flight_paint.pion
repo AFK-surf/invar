@@ -76,7 +76,7 @@ fn particle_out_of_corner(lx : Double, ly : Double, w : Double, h : Double, rad 
 }
 
 ///|
-/// Apply the captured outer clip (24 doubles from clip_stack) onto instance at base `b`.
+/// Apply the captured outer clip (a level's 28 doubles from clip_stack) onto instance at base `b`.
 fn particle_set_outer_clip(a : FixedArray[Float], b : Int, clip : FixedArray[Double]) -> Unit {
   { a[b + 16] = clip[0].to_float() }
   { a[b + 17] = clip[1].to_float() }
@@ -93,11 +93,15 @@ fn particle_set_outer_clip(a : FixedArray[Float], b : Int, clip : FixedArray[Dou
   for j in 0..<12 {
     { a[b + 40 + j] = clip[12 + j].to_float() }
   }
+  for j in 0..<4 {
+    { a[b + 60 + j] = clip[24 + j].to_float() }
+  }
 }
 
 ///|
-/// Translate any internal clip edges (strictly inside `outer`) by `(dx, dy)` and clamp to `outer`, preserving
-/// inner clip corner radii `[24..31]` while restoring `outer`'s outer-clip slots `[40..51]`.
+/// Translate any internal square-cut edges (strictly inside `outer`) by `(dx, dy)` and clamp to `outer`, its own rounded
+/// shapes (`[60..63]` and `[40..43]`, each whole, where it is not one of `outer`'s) translated with it, then cut into
+/// `outer` as an instance drawn in it is (inst_clip_into_fixed: `outer`'s rounded shapes kept with its own).
 fn particle_translate_clip(a : FixedArray[Float], b : Int, outer : FixedArray[Double], dx : Double, dy : Double) -> Unit {
   let c0 = a[b + 16].to_double()
   let c1 = a[b + 17].to_double()
@@ -115,13 +119,26 @@ fn particle_translate_clip(a : FixedArray[Float], b : Int, outer : FixedArray[Do
   { a[b + 17] = n1.to_float() }
   { a[b + 18] = n2.to_float() }
   { a[b + 19] = n3.to_float() }
-  for j in 0..<12 {
-    { a[b + 40 + j] = outer[12 + j].to_float() }
+  if inst_has_round(a, b) && !inst_shape_of_clip(a, b + 60, b + 24, b + 28, outer) {
+    particle_shift_rect(a, b + 60, dx, dy)
   }
+  if inst_has_outer(a, b) && !inst_shape_of_clip(a, b + 40, b + 44, b + 48, outer) {
+    particle_shift_rect(a, b + 40, dx, dy)
+  }
+  inst_clip_into_fixed(a, b, outer)
 }
 
 ///|
-/// Append one 60-float instance (copied from `src[src_off ..< src_off + inst_size]`) and its owner entry, returning
+/// The rect at `r` (x0 y0 x1 y1, in `a`) moved by `(dx, dy)`.
+fn particle_shift_rect(a : FixedArray[Float], r : Int, dx : Double, dy : Double) -> Unit {
+  { a[r] = (a[r].to_double() + dx).to_float() }
+  { a[r + 1] = (a[r + 1].to_double() + dy).to_float() }
+  { a[r + 2] = (a[r + 2].to_double() + dx).to_float() }
+  { a[r + 3] = (a[r + 3].to_double() + dy).to_float() }
+}
+
+///|
+/// Append one 64-float instance (copied from `src[src_off ..< src_off + inst_size]`) and its owner entry, returning
 /// the new instance's base index `k * inst_size`.
 fn Ctx::particle_emit_copy(self : Ctx, src : FixedArray[Float], src_off : Int, keep_owner : Bool, ow : Int, cel : (Double, Double), tre : Option[view::NodeId], mar : Int) -> Int {
   if (self.ninst + 1) * inst_size > self.inst.length() {

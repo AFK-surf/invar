@@ -1968,8 +1968,9 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
     Some((cx, cy, cw, ch)) => (nx + cx, ny + cy, cw, ch)
     Option::None => (nx, ny, nw, nh)
   }
-  // seen within the node and the clip it is painted in, as that shows (not a recording's band: clip_shown)
-  let (part_1, _) = clip_shown(); let (cx0, cy0, cx1, cy1) = part_1
+  // seen within the node and the clip it is painted in, as that shows (not a recording's band: clip_seen_at)
+  let seen = clip_seen_at(clip_top())
+  let (cx0, cy0, cx1, cy1) = (seen[0], seen[1], seen[2], seen[3])
   let x0 = dmax(nx, cx0)
   let y0 = dmax(ny, cy0)
   let x1 = dmin(nx + nw, cx1)

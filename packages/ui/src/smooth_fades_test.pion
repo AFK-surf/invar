@@ -64,7 +64,7 @@ test "smooth fades have identical fast and slow retained movement masks" {
   let clip = FixedArray::make(clip_n, 0.0)
   for j in 0..<4 {
     a[53 + 2 * j] = -20.0f
-    let fast = ride_moves_fast(a, 0, 0.0, 0.0, 0.0, 0.0, true, 0.0, 0.0, 0.0, 0.0)
+    let fast = ride_moves_fast(a, 0, clip)
     debug_assert(fast == (512 << j) && ride_moves(a, 0, clip) == fast, "each signed length moves its edge")
     a[53 + 2 * j] = 0.0f
   }

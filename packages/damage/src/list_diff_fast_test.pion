@@ -119,25 +119,25 @@ fn ld_holder(d : Damage, id : Int, heads : Array[(Int, Double)]) -> Unit {
 
 /// A row's group as a band: its box, then a band of two pieces from 0 (as list_row_shift_test's).
 fn ld_banded() -> FixedArray[Float] {
-  let g = FixedArray::make(120, 0.0f)
-  blit_floats(lr_row(60.0, 0.3), 0, g, 0, 60)
-  g[60] = 20.0
-  g[61] = 4.0
-  g[62] = 100.0
-  g[63] = 20.0
-  g[65] = 11.0
-  g[71] = 1.0
-  g[72] = 0.0
-  g[73] = 2.0
-  g[78] = 400.0
-  g[79] = 600.0
+  let g = FixedArray::make(128, 0.0f)
+  blit_floats(lr_row(60.0, 0.3), 0, g, 0, 64)
+  g[64] = 20.0
+  g[65] = 4.0
+  g[66] = 100.0
+  g[67] = 20.0
+  g[69] = 11.0
+  g[75] = 1.0
+  g[76] = 0.0
+  g[77] = 2.0
+  g[82] = 400.0
+  g[83] = 600.0
   g
 }
 
 /// A frame of `n` empty units, then two pieces `v`, `w` (kind 12): the frame, where its pieces start.
 fn ld_pieces(n : Int, v : Float, w : Float) -> (FixedArray[Float], Int) {
-  let a = FixedArray::make((n + 1) * 60, 0.0f)
-  let o = n * 60
+  let a = FixedArray::make((n + 1) * 64, 0.0f)
+  let o = n * 64
   a[o + 5] = 12.0
   a[o] = v
   a[o + 1] = w
@@ -227,10 +227,10 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
         for still in [false, true] {
           for p in [(inst, seg), (inst2, seg2)] {
             let (now, s) = p
-            let count = now.length() / 60
-            let same = d.row_same_pieces(prev, seg_old, prev.length() / 60, now, s, count, r, list, still)
+            let count = now.length() / 64
+            let same = d.row_same_pieces(prev, seg_old, prev.length() / 64, now, s, count, r, list, still)
             debug_assert(
-              same == ld_ref_same_pieces(d, prev, seg_old, prev.length() / 60, now, s, count, r, list, still),
+              same == ld_ref_same_pieces(d, prev, seg_old, prev.length() / 64, now, s, count, r, list, still),
               "row_same_pieces " + id.to_string() + " of " + list.to_string(),
             )
             seen[if same { 4 } else { 5 }] = true
@@ -244,8 +244,8 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
   }
   // (the band's pieces changed: a banded row of the same pieces no more)
   let banded = ld_row(d, 16, 0.0, 0.0)
-  debug_assert(d.row_same_pieces(prev, seg_old, prev.length() / 60, inst, seg, inst.length() / 60, banded, 100, false), "same")
-  debug_assert(!d.row_same_pieces(prev, seg_old, prev.length() / 60, inst2, seg2, inst2.length() / 60, banded, 100, false), "changed")
+  debug_assert(d.row_same_pieces(prev, seg_old, prev.length() / 64, inst, seg, inst.length() / 64, banded, 100, false), "same")
+  debug_assert(!d.row_same_pieces(prev, seg_old, prev.length() / 64, inst2, seg2, inst2.length() / 64, banded, 100, false), "changed")
   debug_assert(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[5], "both answers asked of each")
 }
 

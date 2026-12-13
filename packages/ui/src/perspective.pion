@@ -1030,6 +1030,12 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double) 
     if buf[b + 42].abs() < 1.0e7f { buf[b + 42] = buf[b + 42] + dxf }
     if buf[b + 43].abs() < 1.0e7f { buf[b + 43] = buf[b + 43] + dyf }
   }
+  if buf[b + 24] > 0.0f || buf[b + 25] > 0.0f || buf[b + 26] > 0.0f || buf[b + 27] > 0.0f {
+    buf[b + 60] = buf[b + 60] + dxf
+    buf[b + 61] = buf[b + 61] + dyf
+    buf[b + 62] = buf[b + 62] + dxf
+    buf[b + 63] = buf[b + 63] + dyf
+  }
   if kind == 17 {
     buf[b + 32] = buf[b + 32] + dxf
     buf[b + 33] = buf[b + 33] + dyf
@@ -1051,7 +1057,7 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double) 
   }
 }
 
-/// Apply saved 24-float `outer_clip` and optional 12-float `outer_clip_out` to instance at `b`.
+/// Apply saved 28-float `outer_clip` (a clip_stack level) and optional 12-float `outer_clip_out` to instance at `b`.
 fn apply_saved_clips_to_inst(
   s : FixedArray[Float],
   b : Int,
@@ -1064,6 +1070,9 @@ fn apply_saved_clips_to_inst(
   s[b + 19] = outer_clip[3].to_float()
   for j in 0..<8 {
     s[b + 24 + j] = outer_clip[4 + j].to_float()
+  }
+  for j in 0..<4 {
+    s[b + 60 + j] = outer_clip[24 + j].to_float()
   }
   let has_outer = outer_clip[16] > 0.0 || outer_clip[17] > 0.0 || outer_clip[18] > 0.0 || outer_clip[19] > 0.0
   if has_outer {
@@ -1091,12 +1100,6 @@ fn restore_outer_clips_range(
   outer_clip : FixedArray[Double],
   outer_clip_out : Option[FixedArray[Double]],
 ) -> Unit {
-  let has_oc_rounded = outer_clip[4] > 0.0 || outer_clip[5] > 0.0 || outer_clip[6] > 0.0 || outer_clip[7] > 0.0
-  let has_oc_outer = outer_clip[16] > 0.0 || outer_clip[17] > 0.0 || outer_clip[18] > 0.0 || outer_clip[19] > 0.0
-  let oc0 = outer_clip[0].to_float()
-  let oc1 = outer_clip[1].to_float()
-  let oc2 = outer_clip[2].to_float()
-  let oc3 = outer_clip[3].to_float()
   for i in k0..<end {
     let b = i * inst_size
     let k = (s[b + 5] + 0.5f).to_int()
@@ -1107,20 +1110,8 @@ fn restore_outer_clips_range(
       apply_saved_clips_to_inst(s, b, outer_clip, outer_clip_out)
       continue
     }
-    if oc0 > s[b + 16] { s[b + 16] = oc0 }
-    if oc1 > s[b + 17] { s[b + 17] = oc1 }
-    if oc2 < s[b + 18] { s[b + 18] = oc2 }
-    if oc3 < s[b + 19] { s[b + 19] = oc3 }
-    let child_has_orc = s[b + 44] != 0.0f || s[b + 45] != 0.0f || s[b + 46] != 0.0f || s[b + 47] != 0.0f
-    if !child_has_orc && has_oc_rounded {
-      for j in 0..<12 {
-        s[b + 40 + j] = outer_clip[j].to_float()
-      }
-    } else if !child_has_orc && has_oc_outer {
-      for j in 0..<12 {
-        s[b + 40 + j] = outer_clip[12 + j].to_float()
-      }
-    }
+    // (its own clip cut by the ancestor's, as one pushed in it is: inst_clip_into)
+    inst_clip_into_fixed(s, b, outer_clip)
     let now_has_orc = s[b + 44] != 0.0f || s[b + 45] != 0.0f || s[b + 46] != 0.0f || s[b + 47] != 0.0f
     if !now_has_orc {
       match outer_clip_out {
@@ -1318,7 +1309,7 @@ fn Ctx::emit_view_perspective_strips(
           return
         }
         let ck = clip_top()
-        let outer_clip = collections::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+        let outer_clip = collections::fixed_array_makei(clip_n, fn(j) { clip_stack[ck + j] })
         let co_top = clip_out_top()
         let outer_clip_out = if co_top >= 0 {
           Some(collections::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))

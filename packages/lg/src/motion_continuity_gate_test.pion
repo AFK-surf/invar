@@ -617,9 +617,9 @@ test "lg_motion_gate_search_dock_vertical_centering" {
   let sc = t.scene()
   let mut caret_checked = false
   let mut ci = 0
-  let inst_n = sc.inst.length() / 60
+  let inst_n = sc.inst.length() / 64
   while ci < inst_n {
-    let base = ci * 60
+    let base = ci * 64
     let ix = sc.inst[base].to_double()
     let iy = sc.inst[base + 1].to_double()
     let iw = sc.inst[base + 2].to_double()

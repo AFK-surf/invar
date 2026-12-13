@@ -465,9 +465,11 @@ test "over_scrim 07: parent clip [100,140) + dy=-40 + lifted child [70,80) visib
   // Inner child moved to [70, 80)
   debug_assert((sc.inst[b + 1] - 70.0).abs() < 0.5, "inner child y == 70")
   debug_assert((sc.inst[b + 3] - 10.0).abs() < 0.5, "inner child h == 10")
-  // Clip comes from lifted root [60, 100), NOT old outer clip [100, 140)!
-  debug_assert((sc.inst[b + 17] - 60.0).abs() < 0.5, "inner clip_y == 60 (lifted root top)")
-  debug_assert((sc.inst[b + 19] - 100.0).abs() < 0.5, "inner clip_y1 == 100 (lifted root bottom)")
+  // Clip comes from lifted root [60, 100) (its rounded shape, 60-63, moved with it), NOT old outer clip [100, 140)
+  // (its square cut, 16-19, released from that clip: no tighter than the lifted root)!
+  debug_assert((sc.inst[b + 61] - 60.0).abs() < 0.5, "inner clip_y == 60 (lifted root top)")
+  debug_assert((sc.inst[b + 63] - 100.0).abs() < 0.5, "inner clip_y1 == 100 (lifted root bottom)")
+  debug_assert(sc.inst[b + 17] <= 60.0 && sc.inst[b + 19] >= 100.0, "the outer clip released from its square cut")
   // Internal rounded clip corners preserved from lifted_root (radius 10.0)
   debug_assert((sc.inst[b + 24] - 10.0).abs() < 0.5, "internal clip corner tl == 10")
   debug_assert((sc.inst[b + 25] - 10.0).abs() < 0.5, "internal clip corner tr == 10")
@@ -1762,10 +1764,12 @@ test "over_scrim 16: half-clipped rounded item at bottom of scrolled ListRiding 
   os_check(idx_scrim >= 0 && idx_img > idx_scrim, "half-clipped rounded item must lift above scrim")
   let b = idx_img * inst_size
   let img_y = sc.inst[b + 1]
-  let clip_y0 = sc.inst[b + 17]
+  // (its rounded clip whole: 60-63; its square cut no tighter than that, 16-19)
+  let clip_y0 = sc.inst[b + 61]
   let clip_y1 = sc.inst[b + 19]
   os_check((img_y - 368.0).abs() < 1.0, "half-clipped item must lift to y=368 (420-52), got " + img_y.to_string())
   os_check((clip_y0 - 368.0).abs() < 1.0, "top rounded clip edge preserved at y=368, got " + clip_y0.to_string())
+  os_check(sc.inst[b + 17] <= clip_y0, "its square cut no tighter than its rounded one's top")
   os_check(clip_y1 >= 507.5, "list bottom clip (500) must be released so full lifted item [368, 508) is visible, got clip_y1=" + clip_y1.to_string())
   os_check((sc.inst[b + 24] - 12.0).abs() < 0.5 && (sc.inst[b + 25] - 12.0).abs() < 0.5, "top rounded clip corners (12pt) preserved")
   remove_over_scrim_floor(tok_ref.v)

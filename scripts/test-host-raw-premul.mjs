@@ -566,8 +566,8 @@ test('slotTex downscales to secondary gl.MAX_TEXTURE_SIZE and retries instead of
   let hostRef = null;
   const drawImageFrame = () => {
     if (!imageId || !hostRef) return;
-    // INST = 60 floats: kind=2 (image) at offset 5, tex=imageId at offset 20, clip [-1e9, -1e9, 1e9, 1e9] at 16..19
-    const inst = new Float32Array(60);
+    // INST = 64 floats: kind=2 (image) at offset 5, tex=imageId at offset 20, clip [-1e9, -1e9, 1e9, 1e9] at 16..19
+    const inst = new Float32Array(64);
     inst[0] = 0; inst[1] = 0; inst[2] = 64; inst[3] = 32;
     inst[5] = 2;
     inst[8] = 1; inst[9] = 1; inst[10] = 1; inst[11] = 1;
@@ -632,7 +632,7 @@ test('slotTex downscales oversized layer texture (tid > LAYER_TEX) asynchronousl
   let hostRef = null;
   const drawLayerFrame = () => {
     if (!layerTid || !hostRef) return;
-    const inst = new Float32Array(60);
+    const inst = new Float32Array(64);
     inst[0] = 0; inst[1] = 0; inst[2] = 64; inst[3] = 32;
     inst[5] = 4;
     inst[8] = 1; inst[9] = 1; inst[10] = 1; inst[11] = 1;
@@ -682,7 +682,7 @@ test('secondary window glass does not cache empty backdrop while oversized layer
   let hostRef = null;
   const drawLayerUnderGlass = () => {
     if (!layerTid || !hostRef) return;
-    const buf = new Float64Array(2 * 60);
+    const buf = new Float64Array(2 * 64);
     // Instance 0: oversized offscreen layer drawn as image quad
     buf[0] = 0; buf[1] = 0; buf[2] = 140; buf[3] = 100;
     buf[5] = 4;
@@ -691,7 +691,7 @@ test('secondary window glass does not cache empty backdrop while oversized layer
     buf[16] = 0; buf[17] = 0; buf[18] = 200; buf[19] = 200;
     buf[20] = layerTid;
     // Instance 1: frosted glass directly over the layer
-    const g = 60;
+    const g = 64;
     buf[g + 0] = 20; buf[g + 1] = 20; buf[g + 2] = 64; buf[g + 3] = 64;
     buf[g + 5] = 5; buf[g + 6] = 1; buf[g + 7] = 4;
     buf[g + 8] = 1; buf[g + 9] = 1; buf[g + 10] = 1; buf[g + 11] = 0;

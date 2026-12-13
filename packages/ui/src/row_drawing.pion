@@ -208,6 +208,13 @@ fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : A
         band = false
       }
     }
+    if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
+      for q in 0..<4 {
+        if a[b + 60 + q] != clip[24 + q].to_float() {
+          band = false
+        }
+      }
+    }
     if band {
       klass.push(0)
     } else if (if whole {
@@ -400,58 +407,20 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     self.ninst += 1
     a[b] += dxf
     a[b + 1] += dyf
-    // (cut by a clip of its own: moved with it, and cut by the list's where that cuts it, its corners square where
-    // cut, as push_box_clip makes them; by the list's: in it as it is now; turned about a point: that point too;
-    // faded towards a cut: where)
+    // (cut by a clip of its own: moved with it, its square cut cut by the list's where that cuts it, its rounded
+    // shapes whole; by the list's: in it as it is now; turned about a point: that point too; faded towards a cut:
+    // where)
     if how == 1 {
       for c in 0..<4 {
         a[b + 16 + c] = clip_stack[k + c].to_float()
       }
     } else {
-      let (x0, y0, x1, y1) = (
-        a[b + 16].to_double() + dx,
-        a[b + 17].to_double() + dy,
-        a[b + 18].to_double() + dx,
-        a[b + 19].to_double() + dy,
-      )
+      inst_clip_moved(a, b, dxf, dyf)
       if how == 3 {
-        let (cx0, cy0, cx1, cy1) = (dmax(x0, bx0), dmax(y0, by0), dmin(x1, bx1), dmin(y1, by1))
-        // (by more than a hair: clip_hair)
-        let cut_l = !clip_edge_near(cx0, x0)
-        let cut_t = !clip_edge_near(cy0, y0)
-        let cut_r = !clip_edge_near(cx1, x1)
-        let cut_b = !clip_edge_near(cy1, y1)
-        for c in 0..<4 {
-          let cut = if c == 0 {
-            cut_l || cut_t
-          } else if c == 1 {
-            cut_r || cut_t
-          } else if c == 2 {
-            cut_r || cut_b
-          } else {
-            cut_l || cut_b
-          }
-          if cut {
-            a[b + 24 + c] = 0.0f
-            a[b + 28 + c] = 0.0f
-          }
-        }
-        a[b + 16] = cx0.to_float()
-        a[b + 17] = cy0.to_float()
-        a[b + 18] = cx1.to_float()
-        a[b + 19] = cy1.to_float()
-      } else {
-        a[b + 16] = x0.to_float()
-        a[b + 17] = y0.to_float()
-        a[b + 18] = x1.to_float()
-        a[b + 19] = y1.to_float()
-        if a[b + 48] != 0.0f || a[b + 49] != 0.0f || a[b + 50] != 0.0f || a[b + 51] != 0.0f ||
-        a[b + 40] != 0.0f || a[b + 41] != 0.0f || a[b + 42] != 0.0f || a[b + 43] != 0.0f {
-          a[b + 40] += dxf
-          a[b + 41] += dyf
-          a[b + 42] += dxf
-          a[b + 43] += dyf
-        }
+        a[b + 16] = dmax(a[b + 16].to_double(), bx0).to_float()
+        a[b + 17] = dmax(a[b + 17].to_double(), by0).to_float()
+        a[b + 18] = dmin(a[b + 18].to_double(), bx1).to_float()
+        a[b + 19] = dmin(a[b + 19].to_double(), by1).to_float()
       }
     }
     // a perspective quad's corners (kind 17: x0, y0 .. x3, y3 in 32-39) move with it; its 52-59 are its corners'

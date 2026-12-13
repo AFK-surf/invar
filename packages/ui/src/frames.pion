@@ -209,7 +209,11 @@ fn drawn_hash() -> Int64 {
         continue
       }
       // (its outer clip only where it has one: drawn as before they were kept elsewhere)
-      if j >= 40 && !inst_has_outer(c.inst, k * inst_size) {
+      if j >= 40 && j < 60 && !inst_has_outer(c.inst, k * inst_size) {
+        continue
+      }
+      // (its rounded shape's rect only where it has one: a picture with none hashed as before)
+      if j >= 60 && !inst_has_round(c.inst, k * inst_size) {
         continue
       }
       h = hash_mix(h, (x * 64.0).round().to_int64())
