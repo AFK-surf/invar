@@ -32,20 +32,20 @@ pub fn embed_start(
   set_window_tree(wrapped)
   bench.host = hostapi::bench_mode()
   bench.mode = if bench.host == bench_app { 0 } else { bench.host }
-  hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
-  hostapi::set_window_key(fn(code, mods) {
+  hostapi::set_back(fn(wid, k, x, p, e) { in_host_window_id(wid, fn() { on_back(k, x, p, e) }) })
+  hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
-    in_host_window(fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   hostapi::embed_start(
-    fn(w, h, s, t) { in_host_window(fn() { on_frame(w, h, s, t) }) },
-    fn(k, x, y, b) { in_host_window(fn() { host_pointer(k, x, y, b) }) },
-    fn(x, y, dx, dy, ph) { in_host_window(fn() { host_wheel(x, y, dx, dy, ph) }) },
-    fn(k, m) { in_host_window(fn() { on_key(k, m) }) },
-    fn(k, s, a, b) { in_host_window(fn() { on_text(k, s, a, b) }) },
+    fn(wid, w, h, s, t) { in_host_window_id(wid, fn() { on_frame(w, h, s, t) }) },
+    fn(wid, k, x, y, b) { in_host_window_id(wid, fn() { host_pointer(k, x, y, b) }) },
+    fn(wid, x, y, dx, dy, ph) { in_host_window_id(wid, fn() { host_wheel(x, y, dx, dy, ph) }) },
+    fn(wid, k, m) { in_host_window_id(wid, fn() { on_key(k, m) }) },
+    fn(wid, k, s, a, b) { in_host_window_id(wid, fn() { on_text(k, s, a, b) }) },
   )
 }
 

@@ -304,7 +304,7 @@ function makeHostEnv(query = "") {
     const hb1 = attachHostBridge({
       imports: { pion_rt: {} },
       getExports: () => ({
-        web_text(_k, p) {
+        web_text(_wid, _k, p) {
           headerAt = Number(p) - 4;
           rt.imports.pion_rt.pion_panic_oob(0n, 0n);
         },

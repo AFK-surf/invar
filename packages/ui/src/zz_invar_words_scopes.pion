@@ -25,13 +25,16 @@ import "view"
 /// The nodes lending a scope of words picked with the pointer (words_picked), each tree's by its physical identity
 /// (Tree::phys_id): each node's place to its making. Each is let go as its node is (View::owns), a tree's all at once
 /// as the run lets it go (view_forget).
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let words_scope_lenders : Map[Int, Map[Int, Int]] = Map::new()
 
 ///|
 /// How many times what is over a point (tree_words_under) or what can be picked (tree_sels) went through a tree, and how
 /// many nodes those walks were handed, since the trees were last let go (tests).
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let words_scope_walks : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let words_scope_seen : signals::Ref[Int] = signals::ref_new(0)
 
 ///|

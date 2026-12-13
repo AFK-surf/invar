@@ -413,11 +413,11 @@ static int32_t dummy_window_close(void) {
   close_cb_calls++;
   return 1;
 }
-static void dummy_frame(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void dummy_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
 }
-static void dummy_key(int32_t k, int32_t m) { (void)k, (void)m; }
+static void dummy_key(int32_t wid, int32_t k, int32_t m) { (void)wid, (void)k, (void)m; }
 
 static NSMutableArray<NSDictionary *> *drain_posts_on(NSString *want_ch) {
   NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
@@ -459,8 +459,8 @@ static void log_state_asking(int32_t st) {
   trim_log_add('S');
   mb_host_request_frame();
 }
-static void frame_asks_wake(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void frame_asks_wake(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
   mb_host_wake_after(9000);
 }
@@ -485,7 +485,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
 
   // 8a. The first's frame asks a wake (its tree's at_moment); the window beside it draws a frame asking none: the
   // first's wake is the run's still (it was set back to none by that frame, and the first drew no frame for it).
-  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  mb_frame_fn saved_frame = mb_cb.frame;
   MBView *saved_view = the_view;
   wake_met();
   CHECK(wake_for == -1);
@@ -1050,7 +1050,7 @@ static void consume_without_frame(int32_t kind, int32_t id, int32_t state) {
 // link's, a consumed post without a frame request must not drive pre-existing animation wantFrame, and a frame that
 // asked for nothing is not drawn again.
 static void test_away_frame(MBView *v0, MBWinSlot *s0) {
-  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  mb_frame_fn saved_frame = mb_cb.frame;
   MBView *saved_view = the_view;
   NSWindow *saved_w0 = s0.win;
   mb_outside_fn saved_outside = outside_cb;
@@ -1151,8 +1151,8 @@ static void test_away_frame(MBView *v0, MBWinSlot *s0) {
 static int away_unpresented, away_presents_in_frame, away_ask_own, away_ask_timer;
 // (a frame that runs a nested run loop, as a sheet it opens does, a wake coming meanwhile)
 static int away_nest, away_depth, away_depth_most, away_unseen_after_nest = -1;
-static void away_counting_frame(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void away_counting_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
   if (++away_depth > away_depth_most) away_depth_most = away_depth;
   if (away_nest) {
@@ -1178,7 +1178,7 @@ static void away_outside_cb(int32_t kind, int32_t id, int32_t state) {
   if (away_told_asks) mb_host_request_frame();
 }
 static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
-  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  mb_frame_fn saved_frame = mb_cb.frame;
   MBView *saved_view = the_view;
   NSWindow *saved_w0 = s0.win;
   mb_outside_fn saved_outside = outside_cb;
@@ -2211,8 +2211,8 @@ static void test_fallback_display_link(MBView *v0) {
 static int lat_ptr_count;
 static int32_t lat_ptr_kinds[8];
 static double lat_ptr_xs[8], lat_ptr_ys[8];
-static void lat_test_pointer_cb(int32_t kind, double x, double y, int32_t btn) {
-  (void)btn;
+static void lat_test_pointer_cb(int32_t wid, int32_t kind, double x, double y, int32_t btn) {
+  (void)wid, (void)btn;
   if (lat_ptr_count < 8) {
     lat_ptr_kinds[lat_ptr_count] = kind;
     lat_ptr_xs[lat_ptr_count] = x;
@@ -2223,7 +2223,7 @@ static void lat_test_pointer_cb(int32_t kind, double x, double y, int32_t btn) {
 
 static void test_mac_latency_type_and_looked_at(MBView *v0) {
   MBView *saved_view = the_view;
-  void (*saved_ptr)(int32_t, double, double, int32_t) = mb_cb.pointer;
+  mb_pointer_fn saved_ptr = mb_cb.pointer;
   BOOL saved_ime = v0.imeActive;
   double saved_lx = lat_x, saved_ly = lat_y;
   int saved_asleep = screens_asleep;
@@ -2703,15 +2703,16 @@ static int32_t non_mod_key_cb_last_mods;
 static int32_t non_mod_key_cb_observed_held;
 static int non_mod_text_cb_calls;
 
-static void non_mod_test_key_cb(int32_t code, int32_t mods) {
+static void non_mod_test_key_cb(int32_t wid, int32_t code, int32_t mods) {
+  (void)wid;
   non_mod_key_cb_calls++;
   non_mod_key_cb_last_code = code;
   non_mod_key_cb_last_mods = mods;
   non_mod_key_cb_observed_held = mb_host_non_mod_keys_held();
 }
 
-static void non_mod_test_text_cb(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
-  (void)kind; (void)s; (void)a; (void)b;
+static void non_mod_test_text_cb(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+  (void)wid; (void)kind; (void)s; (void)a; (void)b;
   non_mod_text_cb_calls++;
 }
 
@@ -2800,9 +2801,9 @@ static void test_promotion_frame_rate_range(MBView *v0) {
 }
 
 static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
-  void (*saved_key)(int32_t, int32_t) = mb_cb.key;
-  void (*saved_app_key)(int32_t, int32_t) = app_cb.key;
-  void (*saved_text)(int32_t, moonbit_string_t, int32_t, int32_t) = mb_cb.text;
+  mb_key_fn saved_key = mb_cb.key;
+  mb_key_fn saved_app_key = app_cb.key;
+  mb_text_fn saved_text = mb_cb.text;
   BOOL saved_ime = v0.imeActive;
   NSUInteger saved_marked = v0.markedLen;
   int saved_hidden = window_hidden;
@@ -3140,8 +3141,8 @@ static double nav_ptr_last_x, nav_ptr_last_y;
 @implementation MBFakeTrackingEvent
 @end
 
-static void nav_test_pointer_cb(int32_t kind, double x, double y, int32_t button) {
-  (void)button;
+static void nav_test_pointer_cb(int32_t wid, int32_t kind, double x, double y, int32_t button) {
+  (void)wid, (void)button;
   nav_ptr_events++;
   nav_ptr_last_kind = kind;
   nav_ptr_last_x = x;
@@ -3164,13 +3165,13 @@ static void late_rec(void) {
   late_calls++;
   if (win_active == 0) late_calls_first++;
 }
-static void late_pointer(int32_t k, double x, double y, int32_t b) { (void)k, (void)x, (void)y, (void)b; late_rec(); }
-static void late_wheel(double x, double y, double dx, double dy, int32_t ph) {
-  (void)x, (void)y, (void)dx, (void)dy, (void)ph;
+static void late_pointer(int32_t wid, int32_t k, double x, double y, int32_t b) { (void)wid, (void)k, (void)x, (void)y, (void)b; late_rec(); }
+static void late_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t ph) {
+  (void)wid, (void)x, (void)y, (void)dx, (void)dy, (void)ph;
   late_rec();
 }
-static void late_key(int32_t c, int32_t m) { (void)c, (void)m; late_rec(); }
-static void late_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { (void)k, (void)s, (void)a, (void)b; late_rec(); }
+static void late_key(int32_t wid, int32_t c, int32_t m) { (void)wid, (void)c, (void)m; late_rec(); }
+static void late_text(int32_t wid, int32_t k, moonbit_string_t s, int32_t a, int32_t b) { (void)wid, (void)k, (void)s, (void)a, (void)b; late_rec(); }
 
 static NSEvent *late_key_event(NSEventType t, NSWindow *w, NSString *ch, unsigned short code, NSEventModifierFlags f,
                                double ts) {
@@ -3275,8 +3276,8 @@ static void late_outside_cb(int32_t kind, int32_t id, int32_t state) {
   late_rec();
 }
 static int late_frames;
-static void late_frame(double w, double h, double scale, double begins) {
-  (void)w, (void)h, (void)scale, (void)begins;
+static void late_frame(int32_t wid, double w, double h, double scale, double begins) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)begins;
   late_frames++;
 }
 static MBView *late_window(int wid, NSRect r, NSWindow **out_w, MBWinSlot **out_s) {
@@ -3386,8 +3387,8 @@ static void rc_told(int32_t wid, uint64_t t) {
 static MBView *rc_nest_v9, *rc_nest_v7;
 static uint64_t rc_nest_receipt7, rc_nest_receipt9;
 static int rc_nest_told_in_outer = -1;
-static void rc_frame(double w, double h, double scale, double begins) {
-  (void)w, (void)h, (void)scale, (void)begins;
+static void rc_frame(int32_t wid, double w, double h, double scale, double begins) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)begins;
   // (3: 7's frame draws 9's inside it before presenting; 4: that inner frame, its word said inside the outer frame)
   if (rc_frame_mode == 3 && win_active == 7) {
     rc_frame_mode = 4;
@@ -3665,7 +3666,7 @@ static void test_mac_deferred_detach(void) {
 }
 
 static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
-  void (*saved_ptr)(int32_t, double, double, int32_t) = mb_cb.pointer;
+  mb_pointer_fn saved_ptr = mb_cb.pointer;
   int saved_pass = test_views_pass_through_override;
   int saved_in_page = test_views_point_in_page_override;
   int saved_page_ta = test_views_page_tracking_override;
@@ -3975,14 +3976,14 @@ static void tip_say(NSString *words, NSRect box) {
 }
 
 static int tip_pointer_calls;
-static void tip_pointer_cb(int32_t kind, double x, double y, int32_t button) {
-  (void)kind, (void)x, (void)y, (void)button;
+static void tip_pointer_cb(int32_t wid, int32_t kind, double x, double y, int32_t button) {
+  (void)wid, (void)kind, (void)x, (void)y, (void)button;
   tip_pointer_calls++;
 }
-static void tip_wheel_cb(double x, double y, double dx, double dy, int32_t phase) {
-  (void)x, (void)y, (void)dx, (void)dy, (void)phase;
+static void tip_wheel_cb(int32_t wid, double x, double y, double dx, double dy, int32_t phase) {
+  (void)wid, (void)x, (void)y, (void)dx, (void)dy, (void)phase;
 }
-static void tip_text_cb(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) { (void)kind, (void)s, (void)a, (void)b; }
+static void tip_text_cb(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) { (void)wid, (void)kind, (void)s, (void)a, (void)b; }
 
 static void test_mac_system_tip(MBView *v0, MBWinSlot *s0) {
   int back = win_active;
@@ -4511,8 +4512,8 @@ static void reentry_win_closed(int wid) {
   }
 }
 
-static void reentry_close_panel_frame(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void reentry_close_panel_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   if (win_active == 0) g_reentry_main_draws++;
   if (!g_reentry_did_close) {
     g_reentry_did_close = YES;
@@ -4554,8 +4555,8 @@ static int g_reentry_space_up_wid;
 static int g_reentry_space_keyup_wid;
 static NSRect g_reentry_slot_rect;
 
-static void reentry_space_key_cb(int32_t code, int32_t mods) {
-  (void)mods;
+static void reentry_space_key_cb(int32_t wid, int32_t code, int32_t mods) {
+  (void)wid, (void)mods;
   if (code == 1032) g_reentry_space_down_wid = win_active;
 }
 
@@ -4574,8 +4575,8 @@ static int g_reentry_sibling_trigger_wid;
 static int g_reentry_sibling_victim_wid;
 static BOOL g_reentry_sibling_replace_victim;
 
-static void reentry_sibling_close_frame(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void reentry_sibling_close_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   if (win_active == g_reentry_sibling_trigger_wid && g_reentry_sibling_victim_wid >= 0) {
     int victim = g_reentry_sibling_victim_wid;
     g_reentry_sibling_victim_wid = -1;
@@ -4593,7 +4594,7 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
   MBView *saved_v0 = s0.view;
   MBView *saved_the_view = the_view;
   int saved_win_active = win_active;
-  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  mb_frame_fn saved_frame = mb_cb.frame;
   CFTimeInterval saved_media_held = test_media_held;
   uint64_t saved_asleep = asleep_at;
   int saved_screens = screens_asleep;
@@ -4770,8 +4771,8 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
 
   // Case 4: Space keyUp dual callback (MB_OUTSIDE_SPACE closes and reuses slot) must not dispatch KEY_UP to wid 0.
   {
-    void (*saved_mb_key)(int32_t, int32_t) = mb_cb.key;
-    void (*saved_app_key)(int32_t, int32_t) = app_cb.key;
+    mb_key_fn saved_mb_key = mb_cb.key;
+    mb_key_fn saved_app_key = app_cb.key;
     mb_outside_fn saved_outside = outside_cb;
     mb_cb.key = win_key;
     app_cb.key = reentry_space_key_cb;
@@ -5398,6 +5399,62 @@ static void test_clip_files(void) {
   CHECK(pb.changeCount == generation);
   CHECK([fm removeItemAtPath:dir error:nil]);
   [pb releaseGlobally];
+}
+
+static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot *s0) {
+  int saved_active = win_active;
+  int32_t saved_can0 = s0.editCan;
+
+  // 1. Per-window MBWinSlot.editCan isolation: Window 0 writing edit_can(0) must not clobber Window 1's editCan.
+  NSRect r = NSMakeRect(0, 0, 240, 180);
+  NSWindow *w1 = [[MBWindow alloc] initWithContentRect:r
+                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  NSView *box1 = [[NSView alloc] initWithFrame:r];
+  box1.wantsLayer = YES;
+  MBView *v1 = [[MBView alloc] initWithFrame:r];
+  v1.wid = 11;
+  [box1 addSubview:v1];
+  w1.contentView = box1;
+  MBWinSlot *s1 = [MBWinSlot new];
+  s1.wid = 11;
+  s1.win = w1;
+  s1.box = box1;
+  s1.view = v1;
+  s1.a11yNodes = [NSMutableDictionary new];
+  s1.a11yElements = [NSMutableDictionary new];
+  win_slots[@11] = s1;
+
+  NSMenuItem *copyItem = [[NSMenuItem alloc] initWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+  NSMenuItem *pasteItem = [[NSMenuItem alloc] initWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+
+  // Default editCan is -1 (enabled until app sets).
+  CHECK(s1.editCan == -1);
+  CHECK([v1 validateMenuItem:copyItem] == YES);
+
+  // Secondary window enables Copy (bit 2), disables Paste (bit 4).
+  win_use(11);
+  mb_host_edit_can(2);
+  // Primary window background frame sets edit_can(4) (Paste only, no Copy).
+  win_use(0);
+  mb_host_edit_can(4);
+
+  CHECK(s0.editCan == 4 && s1.editCan == 2);
+  CHECK([v0 validateMenuItem:copyItem] == NO && [v0 validateMenuItem:pasteItem] == YES);
+  CHECK([v1 validateMenuItem:copyItem] == YES && [v1 validateMenuItem:pasteItem] == NO);
+
+  // 2. full_screen_did_exit restores desiredLevel when not hideAfterFullScreenExit.
+  s1.desiredLevel = 1;  // floating
+  s1.stepDownOnResign = NO;
+  s1.hideAfterFullScreenExit = NO;
+  w1.level = NSNormalWindowLevel;
+  full_screen_did_exit(w1);
+  CHECK(w1.level == NSFloatingWindowLevel);
+
+  [win_slots removeObjectForKey:@11];
+  s0.editCan = saved_can0;
+  win_use(saved_active);
 }
 
 int main(int argc, char **argv) {
@@ -6320,6 +6377,7 @@ int main(int argc, char **argv) {
       test_secondary_full_screen_behavior();
       test_rounded_keep_warm_panel();
       test_role_sizes();
+      test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
     }
   }
   crash_stage = 7;

@@ -121,6 +121,7 @@ fn link_starts(runs : Array[text::Run], k : Int) -> Bool {
   runs[k].link != "" && (k == 0 || runs[k - 1].link != runs[k].link)
 }
 
+// invar-process-global: immutable shared empty sentinel
 let empty_inline_strokes : Array[text::InlineStroke] = []
 
 ///|

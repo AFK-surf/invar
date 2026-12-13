@@ -63,16 +63,19 @@ static moonbit_string_t mstr(NSString *s) {
 
 static NSString *nstr(moonbit_string_t s) { return mb_ns_from_string(s) ?: @""; }
 
-static void on_text(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+static void on_text(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+  (void)wid;
   [told addObject:[NSString stringWithFormat:@"text %d '%@' %d %d", kind, nstr(s), a, b]];
 }
-static void on_key(int32_t code, int32_t mods) {
+static void on_key(int32_t wid, int32_t code, int32_t mods) {
+  (void)wid;
   [told addObject:[NSString stringWithFormat:@"key %d %d", code, mods]];
 }
 static NSMutableArray<NSString *> *pointed;  // the pointer's events the host handed on: kind x y id/button by
 static double point_times[8];
 static int point_ids[8], point_kinds[8];
-static void on_pointer(int32_t k, double x, double y, int32_t id) {
+static void on_pointer(int32_t wid, int32_t k, double x, double y, int32_t id) {
+  (void)wid;
   if (pointed.count < 8) {
     point_times[pointed.count] = mb_host_event_time();
     point_ids[pointed.count] = id;
@@ -80,7 +83,7 @@ static void on_pointer(int32_t k, double x, double y, int32_t id) {
   }
   [pointed addObject:[NSString stringWithFormat:@"%d %.0f %.0f %d %d", k, x, y, id, mb_host_event_finger()]];
 }
-static void on_wheel(double a, double b, double c, double d, int32_t e) { (void)a, (void)b, (void)c, (void)d, (void)e; }
+static void on_wheel(int32_t wid, double a, double b, double c, double d, int32_t e) { (void)wid, (void)a, (void)b, (void)c, (void)d, (void)e; }
 
 // A touch as UIKit hands it to the view, made here: its type (a finger's, UITouchTypeDirect, or an iPad's pointer's,
 // UITouchTypeIndirectPointer), where it is and when, read by the host as a real one's are.
@@ -431,7 +434,8 @@ static void page_clock(UIView *v, int vid, int index) {
   });
 }
 
-static void frame(double w, double h, double scale, double at) {
+static void frame(int32_t wid, double w, double h, double scale, double at) {
+  (void)wid;
   (void)w, (void)h, (void)scale, (void)at;
   step++;
   if (step < wait_until) {

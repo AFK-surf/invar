@@ -299,3 +299,14 @@ fn Tree::on_list(self : Tree, x : Double, y : Double, serial : Int) -> Bool {
   }
   false
 }
+
+///|
+pub fn scroll_zooms_window_take() -> (() -> Unit) {
+  let saved = scroll_zooms.v
+  fn() { scroll_zooms.v = saved }
+}
+
+///|
+pub fn scroll_zooms_window_fresh() -> Unit {
+  scroll_zooms.v = collections::ordered_map_new()
+}

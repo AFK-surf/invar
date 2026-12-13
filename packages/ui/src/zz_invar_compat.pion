@@ -145,7 +145,9 @@ pub fn scroll_row(
 
 // --- Persistent before-frame hooks (preserved across first ui::run / Tester::tree) ---
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_hooks : Array[(Int, () -> Unit)] = []
+// invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_next_id : signals::Ref[Int] = signals::ref_new(1)
 
 pub fn on_before_frame(cb : () -> Unit) -> Int {
@@ -182,7 +184,9 @@ fn run_before_frame_hooks() -> Unit {
 // --- Over-scrim floor stack ---
 
 let over_scrim_stack : Array[(Int, (Double, Double) -> Option[(Double, Double)])] = []
+// invar-process-global: process-wide hook/diagnostic/compat state
 let over_scrim_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let over_scrim_token_win : Map[Int, Int] = Map::new()
 
 fn current_over_scrim_floor(c : Ctx) -> Option[(Double, Double)] {
@@ -678,6 +682,7 @@ pub fn view_scene_last() -> Scene {
   Scene::{ inst: snap, ninst: n, width: c.width, height: c.height, scale: c.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: last_scene_perf(n) }
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let standalone_encode : signals::Ref[Bool] = signals::ref_new(false)
 
 pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Double, now : Double) -> Scene {
@@ -882,6 +887,7 @@ pub fn glass_frost() -> Double {
   glass_frost_said.v.get()
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let view_cull_enabled : signals::Ref[Bool] = signals::ref_new(true)
 
 pub fn set_view_cull_enabled(on : Bool) -> Unit {
@@ -1675,6 +1681,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   prev
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let view_blocks_enabled : signals::Ref[Bool] = signals::ref_new(true)
 
 pub fn set_view_blocks_enabled(on : Bool) -> Unit {
@@ -1690,10 +1697,15 @@ pub enum DamageReport {
   Rects(Array[(Double, Double, Double, Double)])
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let in_frame_looks_hook : signals::Ref[Option[(Scene, Scene, DamageReport, Double, Double, Double, Double, Double, Double) -> Unit]] = signals::ref_new(Option::None)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let damage_report_poison : signals::Ref[Option[DamageReport]] = signals::ref_new(Option::None)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let view_block_poison : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let looks_ref_pass : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let underlay_painter_hook : signals::Ref[Option[(Scene, Double, Double, Double, Double) -> Unit]] = signals::ref_new(Option::None)
 
 pub fn set_in_frame_looks_hook(f : Option[(Scene, Scene, DamageReport, Double, Double, Double, Double, Double, Double) -> Unit]) -> Unit {
@@ -1892,6 +1904,7 @@ pub fn fake_host_dispatch_back(wid : Int, kind : Int, x : Double, progress : Dou
   true
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let tester_halt_intercept : signals::Ref[Option[(String) -> Unit]] = ref_new(None)
 
 fn tester_halt(msg : String) -> Unit {
@@ -1910,11 +1923,17 @@ pub fn tester_capture_halts(f : () -> Unit) -> Array[String] {
   caught
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let last_damage_report : signals::Ref[DamageReport] = signals::ref_new(DamageReport::Full)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_inst : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+// invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_light : signals::Ref[Double] = signals::ref_new(-999.0)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_atlas : signals::Ref[Int] = signals::ref_new(-1)
+// invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_bg : signals::Ref[Int64] = signals::ref_new(-1L)
 
 fn rects_cover_bbox(rects : Array[(Double, Double, Double, Double)], bx0 : Double, by0 : Double, bx1 : Double, by1 : Double) -> Bool {
@@ -2606,6 +2625,7 @@ pub fn hand_on_message(channel : String, json : String, bytes? : Bytes) -> Unit 
   hand_on(channel, json, bytes)
 }
 
+// invar-process-global: process-wide hook/diagnostic/compat state
 let pending_shot_dones : Array[() -> Unit] = []
 
 fn drain_pending_shot_dones() -> Unit {

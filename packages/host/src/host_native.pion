@@ -4,66 +4,66 @@
 // ---- Callback trampolines (Pion closures <-> C function pointers) ----
 
 struct CallbackSlots {
-  mut window_key : (Int, Int) -> Int
+  mut window_key : (Int, Int, Int) -> Int
   mut window_close : () -> Bool
-  mut frame : (Double, Double, Double, Double) -> Unit
-  mut pointer : (Int, Double, Double, Int) -> Unit
-  mut wheel : (Double, Double, Double, Double, Int) -> Unit
-  mut key : (Int, Int) -> Unit
-  mut text : (Int, String, Int, Int) -> Unit
+  mut frame : (Int, Double, Double, Double, Double) -> Unit
+  mut pointer : (Int, Int, Double, Double, Int) -> Unit
+  mut wheel : (Int, Double, Double, Double, Double, Int) -> Unit
+  mut key : (Int, Int, Int) -> Unit
+  mut text : (Int, Int, String, Int, Int) -> Unit
   mut outside : (Int, Int, Int) -> Unit
-  mut back : (Int, Double, Double, Int) -> Unit
+  mut back : (Int, Int, Double, Double, Int) -> Unit
   mut app_state : (Int) -> Unit
 }
 
 let cb_slots : CallbackSlots = CallbackSlots::{
-  window_key: fn(_k : Int, _m : Int) -> Int { 0 },
+  window_key: fn(_wid : Int, _k : Int, _m : Int) -> Int { 0 },
   window_close: fn() -> Bool { true },
-  frame: fn(_w : Double, _h : Double, _s : Double, _t : Double) -> Unit { () },
-  pointer: fn(_k : Int, _x : Double, _y : Double, _b : Int) -> Unit { () },
-  wheel: fn(_x : Double, _y : Double, _dx : Double, _dy : Double, _p : Int) -> Unit { () },
-  key: fn(_k : Int, _m : Int) -> Unit { () },
-  text: fn(_k : Int, _s : String, _a : Int, _b : Int) -> Unit { () },
+  frame: fn(_wid : Int, _w : Double, _h : Double, _s : Double, _t : Double) -> Unit { () },
+  pointer: fn(_wid : Int, _k : Int, _x : Double, _y : Double, _b : Int) -> Unit { () },
+  wheel: fn(_wid : Int, _x : Double, _y : Double, _dx : Double, _dy : Double, _p : Int) -> Unit { () },
+  key: fn(_wid : Int, _k : Int, _m : Int) -> Unit { () },
+  text: fn(_wid : Int, _k : Int, _s : String, _a : Int, _b : Int) -> Unit { () },
   outside: fn(_k : Int, _id : Int, _st : Int) -> Unit { () },
-  back: fn(_k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
+  back: fn(_wid : Int, _k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
   app_state: fn(_st : Int) -> Unit { () },
 }
 
-extern "C" fn pion_cb_window_key(k : Int, m : Int) -> Int = "pion_host_cb_window_key" {
-  (cb_slots.window_key)(k, m)
+extern "C" fn pion_cb_window_key(wid : Int, k : Int, m : Int) -> Int = "pion_host_cb_window_key" {
+  (cb_slots.window_key)(wid, k, m)
 }
 
 extern "C" fn pion_cb_window_close() -> Int = "pion_host_cb_window_close" {
   if (cb_slots.window_close)() { 1 } else { 0 }
 }
 
-extern "C" fn pion_cb_frame(w : Double, h : Double, s : Double, t : Double) -> Unit = "pion_host_cb_frame" {
+extern "C" fn pion_cb_frame(wid : Int, w : Double, h : Double, s : Double, t : Double) -> Unit = "pion_host_cb_frame" {
   file_copy.take(c_clipboard_files_take)
-  (cb_slots.frame)(w, h, s, t)
+  (cb_slots.frame)(wid, w, h, s, t)
 }
 
-extern "C" fn pion_cb_pointer(k : Int, x : Double, y : Double, b : Int) -> Unit = "pion_host_cb_pointer" {
-  (cb_slots.pointer)(k, x, y, b)
+extern "C" fn pion_cb_pointer(wid : Int, k : Int, x : Double, y : Double, b : Int) -> Unit = "pion_host_cb_pointer" {
+  (cb_slots.pointer)(wid, k, x, y, b)
 }
 
-extern "C" fn pion_cb_wheel(x : Double, y : Double, dx : Double, dy : Double, p : Int) -> Unit = "pion_host_cb_wheel" {
-  (cb_slots.wheel)(x, y, dx, dy, p)
+extern "C" fn pion_cb_wheel(wid : Int, x : Double, y : Double, dx : Double, dy : Double, p : Int) -> Unit = "pion_host_cb_wheel" {
+  (cb_slots.wheel)(wid, x, y, dx, dy, p)
 }
 
-extern "C" fn pion_cb_key(k : Int, m : Int) -> Unit = "pion_host_cb_key" {
-  (cb_slots.key)(k, m)
+extern "C" fn pion_cb_key(wid : Int, k : Int, m : Int) -> Unit = "pion_host_cb_key" {
+  (cb_slots.key)(wid, k, m)
 }
 
-extern "C" fn pion_cb_text(k : Int, cstr : Ptr, a : Int, b : Int) -> Unit = "pion_host_cb_text" {
-  (cb_slots.text)(k, cstr_to_str(cstr), a, b)
+extern "C" fn pion_cb_text(wid : Int, k : Int, cstr : Ptr, a : Int, b : Int) -> Unit = "pion_host_cb_text" {
+  (cb_slots.text)(wid, k, cstr_to_str(cstr), a, b)
 }
 
 extern "C" fn pion_cb_outside(k : Int, id : Int, st : Int) -> Unit = "pion_host_cb_outside" {
   (cb_slots.outside)(k, id, st)
 }
 
-extern "C" fn pion_cb_back(k : Int, x : Double, p : Double, e : Int) -> Unit = "pion_host_cb_back" {
-  (cb_slots.back)(k, x, p, e)
+extern "C" fn pion_cb_back(wid : Int, k : Int, x : Double, p : Double, e : Int) -> Unit = "pion_host_cb_back" {
+  (cb_slots.back)(wid, k, x, p, e)
 }
 
 extern "C" fn pion_cb_app_state(st : Int) -> Unit = "pion_host_cb_app_state" {
@@ -568,7 +568,7 @@ extern "C" fn c_hotkey_clear(id : Ptr, id_len : Int64) -> Unit = "pion_host_hotk
 
 fn set_window_zoom(zoom : Double) -> Unit { c_set_window_zoom(zoom) }
 
-fn set_window_key(f : (Int, Int) -> Int) -> Unit {
+fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   cb_slots.window_key = f
   c_set_window_key(c_fn_ptr(pion_cb_window_key))
 }
@@ -699,11 +699,11 @@ fn gamepads(out : FixedArray[Double]) -> Int { c_gamepads(array_data_ptr(out)) }
 
 fn run(
   title : String,
-  frame : (Double, Double, Double, Double) -> Unit,
-  pointer : (Int, Double, Double, Int) -> Unit,
-  wheel : (Double, Double, Double, Double, Int) -> Unit,
-  key : (Int, Int) -> Unit,
-  text : (Int, String, Int, Int) -> Unit,
+  frame : (Int, Double, Double, Double, Double) -> Unit,
+  pointer : (Int, Int, Double, Double, Int) -> Unit,
+  wheel : (Int, Double, Double, Double, Double, Int) -> Unit,
+  key : (Int, Int, Int) -> Unit,
+  text : (Int, Int, String, Int, Int) -> Unit,
 ) -> Unit {
   cb_slots.frame = frame
   cb_slots.pointer = pointer
@@ -722,11 +722,11 @@ fn run(
 }
 
 fn embed_start(
-  frame : (Double, Double, Double, Double) -> Unit,
-  pointer : (Int, Double, Double, Int) -> Unit,
-  wheel : (Double, Double, Double, Double, Int) -> Unit,
-  key : (Int, Int) -> Unit,
-  text : (Int, String, Int, Int) -> Unit,
+  frame : (Int, Double, Double, Double, Double) -> Unit,
+  pointer : (Int, Int, Double, Double, Int) -> Unit,
+  wheel : (Int, Double, Double, Double, Double, Int) -> Unit,
+  key : (Int, Int, Int) -> Unit,
+  text : (Int, Int, String, Int, Int) -> Unit,
 ) -> Unit {
   cb_slots.frame = frame
   cb_slots.pointer = pointer
@@ -1168,7 +1168,7 @@ fn reduce_motion() -> Bool {
 fn exit(code : Int) -> Unit { c_exit(code) }
 fn mem_bytes() -> Double { c_mem_bytes() }
 
-fn set_back(back : (Int, Double, Double, Int) -> Unit) -> Unit {
+fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
   cb_slots.back = back
   c_set_back(c_fn_ptr(pion_cb_back))
 }

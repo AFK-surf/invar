@@ -424,7 +424,7 @@ fn window_kept_ui_11() -> Array[WindowKept] {
     words_over.held = held
     words_over.file = file
     words_over.list_motion_allowed = allowed
-  }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] })]
+  }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] }), kept_ref(window_key_handler, fn() { None }), kept_ref(modal_parked_field, fn() { Option::None }), kept_ref(back_sync_pending, fn() { false }), kept_ref(pending_focus_field, fn() { Option::None }), kept_ref(finger_ends_done, fn() { false }), kept_ref(back_gesture_gen, fn() { 0 }), kept_ref(view::tree_moment_waits_kept(), fn() { [] }), kept_ref(view::active_event_tree_kept(), fn() { Option::None }), kept_ref(view::last_key_taker_id_kept(), fn() { Option::None }), kept_struct(view::scroll_zooms_window_take, view::scroll_zooms_window_fresh), kept_map(view::scroll_notch_landed_kept())]
 }
 
 ///|

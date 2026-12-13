@@ -747,7 +747,7 @@ pub fn View::reacts_by[T](
       },
       fn(_) {
         match last.v {
-          Some(v) => self.owning(fn() { f(v) })
+          Some(v) => run_in_window_action_hook(fn() { self.owning(fn() { f(v) }) })
           None => ()
         }
       },
@@ -2722,4 +2722,32 @@ pub fn View::clear_on_press(self : View) -> View {
   self.tree.said_marked(self.at, words=false, state=true)
   self.tree.hits_bump()
   self
+}
+
+let window_action_hook : signals::Ref[(() -> Unit) -> Unit] = signals::ref_new(fn(f : () -> Unit) -> Unit { f() })
+
+///|
+/// Register a window-context wrapper for side-effect action callbacks (`HoldGate`, `View::at_moment`,
+/// `View::reacts`, `View::reacts_while`, `View::reacts_by`). Defaults to running `f()` directly.
+pub fn register_window_action_hook(run : (() -> Unit) -> Unit) -> Unit {
+  window_action_hook.v = run
+}
+
+fn run_in_window_action_hook(f : () -> Unit) -> Unit {
+  (window_action_hook.v)(f)
+}
+
+///|
+pub fn tree_moment_waits_kept() -> signals::Ref[Array[() -> Unit]] {
+  tree_moment_waits
+}
+
+///|
+pub fn active_event_tree_kept() -> signals::Ref[Option[Tree]] {
+  active_event_tree
+}
+
+///|
+pub fn scroll_notch_landed_kept() -> collections::OrderedMap[Int, Bool] {
+  scroll_notch_landed
 }

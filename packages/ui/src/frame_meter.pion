@@ -68,6 +68,7 @@ pub fn FramePart::name(self : FramePart) -> String {
 let frame_parts_n : Int = 9
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let frame_parts_all : Array[FramePart] = [
   FramePart::Seg,
   FramePart::Frame,
@@ -84,55 +85,71 @@ let frame_parts_all : Array[FramePart] = [
 /// The last frame's parts and counts (its own, no allocation to read: frame_work_last*), and the window's: sums,
 /// most of any one frame, the worst frame's (by its segment, or its work where nothing was timed).
 // kept across runs: put back as a run begins (frame_work_reset)
+// invar-process-global: process-wide frame/present telemetry
 let fw_last_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_last_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_last_tree : FixedArray[Int] = FixedArray::make(10, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_sum_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_max_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_max_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_tree : FixedArray[Int] = FixedArray::make(10, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_max_tree : FixedArray[Int] = FixedArray::make(10, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_worst_ms : FixedArray[Double] = FixedArray::make(9, 0.0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_worst_counts : FixedArray[Int] = FixedArray::make(view::work_counts_n, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_worst_tree : FixedArray[Int] = FixedArray::make(10, 0)
 
 ///|
 /// The window's frames counted, those built again and those painted alone, and its worst's: whether it was one, what
 /// the app showed, its window, its refresh period (ms), whether it was built again (-1 frames: none yet).
+// invar-process-global: process-wide frame/present telemetry
 let fw_win_frames : FixedArray[Int] = FixedArray::make(3, 0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_worst_at : signals::Ref[(Int, String, Int, Double, Bool)] = signals::ref_new((-1, "", 0, 0.0, false))
 
 ///|
 /// Each window of the run's refresh period (ms) as its last frame had it, by window id: kept apart, never added.
+// invar-process-global: process-wide frame/present telemetry
 let fw_periods : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
 
 ///|
 /// Whether frames are accounted (on unless an app or a bench turns it off: frame_work_on).
+// invar-process-global: process-wide frame/present telemetry
 let fw_on : signals::Ref[Bool] = signals::ref_new(true)
 
 ///|
@@ -151,12 +168,15 @@ pub fn frame_work_on(on : Bool) -> Unit {
 /// the app was away as the outermost began (what is said of it is said as it was then: journal_frame_ended puts the
 /// hidden edge back before the frame ends), and the summaries sealed in it (journal_said_shown) whose window's digest is
 /// said once the frame that sealed them is counted in it (frame_work_closed), in the order sealed.
+// invar-process-global: process-wide frame/present telemetry
 let fw_frames_open : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_frame_away : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let fw_sealed : signals::Ref[Array[HangSummary]] = signals::ref_new([])
 
 ///|
@@ -348,15 +368,18 @@ pub fn frame_work_last_tree(c : view::TreeCount) -> Int {
 
 ///|
 /// The host's classes as last read, and as they were when this window began (its cursor), and the window's own.
+// invar-process-global: process-wide frame/present telemetry
 let present_buf : FixedArray[Double] = FixedArray::make(8, 0.0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let present_seen : FixedArray[Double] = FixedArray::make(8, -1.0)
 
 ///|
 /// The window's rises: replaced, busy, resource failed, device lost; frames that, by the rule before classes (any frame
 /// not drawn), would have been late, and those that are by classes (one not drawn for a harm, not a replacement); the
 /// host's version and the classes it measured and estimated (as last read).
+// invar-process-global: process-wide frame/present telemetry
 let present_win : FixedArray[Int] = FixedArray::make(9, 0)
 
 ///|
@@ -501,19 +524,24 @@ pub let window_digest_version : Int = 1
 /// The rate normal windows are sampled at, the run's salt (None: drawn from the wall clock as the first window is said),
 /// the windows said so far, and who is told each.
 // kept across runs: set by an app's main; the number put back as a run begins (frame_work_reset)
+// invar-process-global: process-wide frame/present telemetry
 let window_rate : signals::Ref[Double] = signals::ref_new(0.1)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let window_salt : signals::Ref[Option[UInt64]] = signals::ref_new(None)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let window_serial : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let window_digest_tell : signals::Ref[Option[(WindowDigest) -> Unit]] = signals::ref_new(None)
 
 ///|
 /// The last digests said, oldest first (at most `hangs_kept_most`).
+// invar-process-global: process-wide frame/present telemetry
 let window_digests_kept : signals::Ref[Array[WindowDigest]] = signals::ref_new([])
 
 ///|

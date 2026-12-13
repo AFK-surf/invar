@@ -874,7 +874,7 @@ pub fn Ctx::ime_inset(self : Ctx) -> Double {
 /// moves.
 pub fn Ctx::keyboard_up(self : Ctx) -> Bool {
   ignore(self)
-  ime_up.get()
+  ime_up.untracked().get()
 }
 
 ///|

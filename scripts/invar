@@ -3663,6 +3663,28 @@ def _cmd_audit_body(
     if not is_external_app:
         _run_tree_dispose_audit(os.path.abspath(target_dir) if target_dir else os.path.abspath(INVAR_ROOT), add_diag)
 
+    # E018: Every top-level mutable global in packages/ui/src/*.pion must be isolated or annotated
+    if not is_external_app:
+        win_globals_script = os.path.join(INVAR_ROOT, "scripts", "check-window-globals.py")
+        if os.path.isfile(win_globals_script):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("check_window_globals", win_globals_script)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["check_window_globals"] = mod
+                spec.loader.exec_module(mod)
+                audit_root = os.path.abspath(target_dir) if target_dir else os.path.abspath(INVAR_ROOT)
+                ui_src_dir = os.path.join(audit_root, "packages", "ui", "src")
+                for v in mod.check_ui_dir(ui_src_dir, audit_root):
+                    add_diag(
+                        "INVAR_E018_WINDOW_GLOBAL",
+                        "error",
+                        v.file,
+                        v.line,
+                        v.reason,
+                        "Register in window_kept.pion, use WindowSlot/HostSaid, or add `// invar-process-global: <reason>`.",
+                    )
+
     # E014: Non-test UI/lg/glass framework sources MUST use `panic(...)`, never release-elided `debug_assert(...)`
     e014_pkgs = ("ui", "lg", "glass")
     debug_assert_pat = re.compile(r"\bdebug_assert\s*\(")

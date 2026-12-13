@@ -4,11 +4,13 @@
 #include <stdint.h>
 #include "moonbit.h"
 
-typedef void (*mb_frame_fn)(double, double, double, double);
-typedef void (*mb_pointer_fn)(int32_t, double, double, int32_t);
-typedef void (*mb_wheel_fn)(double, double, double, double, int32_t);
-typedef void (*mb_key_fn)(int32_t, int32_t);
-typedef void (*mb_text_fn)(int32_t, moonbit_string_t, int32_t, int32_t);
+typedef void (*mb_frame_fn)(int32_t, double, double, double, double);
+typedef void (*mb_pointer_fn)(int32_t, int32_t, double, double, int32_t);
+typedef void (*mb_wheel_fn)(int32_t, double, double, double, double, int32_t);
+typedef void (*mb_key_fn)(int32_t, int32_t, int32_t);
+typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t);
+typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
+typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
 // the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery,
 // marks or update of its own yet)

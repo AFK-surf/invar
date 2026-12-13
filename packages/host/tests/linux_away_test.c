@@ -104,7 +104,8 @@ static int frames, unpresented, ask_own, ask_timer;
 static int nest, depth, depth_most, unseen_after_nest = -1;
 static void pump(int ms);
 static double frame_w, frame_h;
-static void frame(double w, double h, double scale, double t) {
+static void frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid;
   (void)scale, (void)t;
   frames++;
   if (++depth > depth_most) depth_most = depth;

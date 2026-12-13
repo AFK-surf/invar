@@ -145,41 +145,68 @@ fn start_host_window(title : String) -> Unit {
   // (what every node shares, found written by a layout and put back: said on the log, the app going on; a test's tree
   // fails on it as it is let go, view's Tree::dispose)
   view::on_shared_mended(fn(names) { h_log("view: shared defaults (\{names}) were written; put back") })
-  hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
-  hostapi::set_window_key(fn(code, mods) {
+  hostapi::set_back(fn(wid, k, x, p, e) { in_host_window_id(wid, fn() { on_back(k, x, p, e) }) })
+  hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
-    in_host_window(fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   back_sync_pending.v = true
-  hostapi::run(title, fn(w, h, s, t) { in_host_window(fn() { on_frame(w, h, s, t) }) }, fn(k, x, y, b) { in_host_window(fn() { host_pointer(k, x, y, b) }) }, fn(x, y, dx, dy, ph) { in_host_window(fn() { host_wheel(x, y, dx, dy, ph) }) }, fn(k, m) { in_host_window(fn() { on_key(k, m) }) }, fn(k, s, a, b) { in_host_window(fn() { on_text(k, s, a, b) }) })
+  hostapi::run(
+    title,
+    fn(wid, w, h, s, t) { in_host_window_id(wid, fn() { on_frame(w, h, s, t) }) },
+    fn(wid, k, x, y, b) { in_host_window_id(wid, fn() { host_pointer(k, x, y, b) }) },
+    fn(wid, x, y, dx, dy, ph) { in_host_window_id(wid, fn() { host_wheel(x, y, dx, dy, ph) }) },
+    fn(wid, k, m) { in_host_window_id(wid, fn() { on_key(k, m) }) },
+    fn(wid, k, s, a, b) { in_host_window_id(wid, fn() { on_text(k, s, a, b) }) },
+  )
 }
 
 ///|
 // Resources whose readers change during one frame may finish their handover at its end.
 // moved to 00_init_order.pion: frame_afters
 
+fn run_after_in_window(wid : Int, inst : Int, f : () -> Unit) -> Unit {
+  if wid == window_now.now && (inst == 0 || inst == current_window_inst_id()) {
+    f()
+    return
+  }
+  if inst != 0 && !window_inst_is_live_or_closing(inst) {
+    return
+  }
+  if wid > 0 && (!windows_beside.contains(wid) || (inst != 0 && !window_gen_is(wid, inst))) {
+    return
+  }
+  if wid == window_now.now {
+    f()
+    return
+  }
+  in_window(wid, f)
+}
+
 ///|
 /// Run at the end of the current frame, or of the current outside event between frames; otherwise run now. Told in an
 /// event as another window (as_window, a node of another window's tree), it runs as that event ends all the same, as
 /// the window it was told as: never left for that window's next frame, which may not come.
 pub fn after_frame(f : () -> Unit) -> Unit {
+  let target = reactive_window_id()
+  let target_inst = reactive_window_inst_id()
   if frame_running.v {
-    frame_afters.v.push(f)
+    frame_afters.v.push((target, target_inst, f))
   } else if event_depth.v > 0 {
-    event_afters.push((window_now.now, window_active_gen.v, f))
+    event_afters.push((target, target_inst, f))
   } else {
-    f()
+    run_after_in_window(target, target_inst, f)
   }
 }
 
 ///|
-/// What after_frame was told in events (event_afters), each as the window it was told as where that one is open still,
-/// as the window in place where it has closed (what it does of that window then nothing, as after its close): run as
-/// the outermost event ends between frames, or as a frame ends where the event was in one. As frame_afters, at most 64
-/// passes of what they tell in turn, the rest left for a frame asked for.
+/// What after_frame was told in events (event_afters), each as the window it was told as where that one is open still
+/// (dropped if that secondary window has closed since, never falling back to window 0): run as the outermost event
+/// ends between frames, or as a frame ends where the event was in one. As frame_afters, at most 64 passes of what they
+/// tell in turn, the rest left for a frame asked for.
 fn event_afters_run_passes(passes_used : Int) -> Int {
   let passes_most = 64
   let mut passes = passes_used
@@ -188,12 +215,8 @@ fn event_afters_run_passes(passes_used : Int) -> Int {
     let pending = event_afters.copy()
     event_afters.clear()
     for item in pending {
-      let (wid, gen, f) = item
-      if wid == 0 || (windows_beside.contains(wid) && (gen == 0 || window_gen_is(wid, gen))) {
-        in_window(wid, f)
-      } else {
-        f()
-      }
+      let (wid, inst, f) = item
+      run_after_in_window(wid, inst, f)
     }
   }
   if event_afters.length() > 0 {
@@ -230,7 +253,10 @@ fn frame_afters_run_passes(passes_used : Int) -> Int {
     passes = passes + 1
     let pending = frame_afters.v
     frame_afters.v = []
-    for f in pending { f() }
+    for item in pending {
+      let (wid, inst, f) = item
+      run_after_in_window(wid, inst, f)
+    }
   }
   if !frame_afters.v.is_empty() {
     h_request_frame()

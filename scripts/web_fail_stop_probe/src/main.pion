@@ -20,7 +20,7 @@ extern "C" fn probe_entries() -> Int = "probe_entries" {
   entries.v
 }
 
-extern "C" fn web_pointer(kind : Int, x : Double, y : Double, btn : Int) -> Unit = "web_pointer" {
+extern "C" fn web_pointer(_wid : Int, kind : Int, x : Double, y : Double, btn : Int) -> Unit = "web_pointer" {
   entries.v = entries.v + 1
   if kind == 1 {
     nodes[0].press() |> ignore
@@ -31,11 +31,11 @@ extern "C" fn web_outside(kind : Int, id : Int, st : Int) -> Unit = "web_outside
   entries.v = entries.v + 1
 }
 
-extern "C" fn web_text(kind : Int, words : Ptr, a : Int, b : Int) -> Unit = "web_text" {
+extern "C" fn web_text(_wid : Int, kind : Int, words : Ptr, a : Int, b : Int) -> Unit = "web_text" {
   entries.v = entries.v + 1
 }
 
-extern "C" fn web_frame(w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
+extern "C" fn web_frame(_wid : Int, w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
   entries.v = entries.v + 1
   if mode.v == 3 {
     entries.v = entries.v + 100 / zero.v

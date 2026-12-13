@@ -489,12 +489,19 @@ struct PerspectiveAt {
   outer_clip_out : Option[FixedArray[Double]]
 }
 
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_nodes : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, PerspectiveNodeState]] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_strip_nodes : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, PerspectiveStripsState]] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_strips_rev : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_live_layers : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_next_id : signals::Ref[Int] = signals::ref_new(2097152)
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let layer_tex_revs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let pending_window_dirty_tids : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
 
 fn bump_layer_tex_rev(tid : Int) -> Unit {

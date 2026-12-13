@@ -23,14 +23,22 @@ let shader_target_src_prefix : String = "invar://shader-target/"
 let shader_layer_id_min : Int = 4000001
 let shader_layer_id_max : Int = 4194303
 
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_next_prog_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_live_progs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_next_layer_id : signals::Ref[Int] = signals::ref_new(4000001)
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_target_entries : collections::OrderedMap[String, ImageEntry] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_target_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_target_windows : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_targets_by_lid : collections::OrderedMap[Int, ShaderTarget] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_target_capture_reqs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 fn is_shader_target_src(src : String) -> Bool {
@@ -430,6 +438,7 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
 }
 
 // Streams also end when their source window closes, even if another window owns the target.
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let capture_streams : collections::OrderedMap[Int, (Int, ShaderTarget)] = collections::ordered_map_new()
 
 fn retire_shader_target(id : Int) -> Unit {

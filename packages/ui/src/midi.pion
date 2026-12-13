@@ -171,14 +171,22 @@ pub struct MidiAccess {
   opened : collections::OrderedMap[String, (MidiMessage) -> Unit]
 }
 
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_accesses : collections::OrderedMap[Int, MidiAccess] = collections::ordered_map_new()
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_hw_running : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_shared : collections::OrderedMap[String, MidiShared] = collections::ordered_map_new()
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_shared_ids : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_devices : signals::Ref[Array[MidiDevice]] = signals::ref_new([])
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_last_seq : signals::Ref[Int] = signals::ref_new(-1)
 let midi_poll_cap : Int = 128
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let midi_poll_buf : FixedArray[Double] = FixedArray::make(4 + 3 * 128, 0.0)
 
 fn midi_live_list(running_only : Bool) -> Array[MidiAccess] {
@@ -582,6 +590,7 @@ struct FakeMidi {
   mut close_calls : Int
 }
 
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let fake_midi : FakeMidi = FakeMidi::{
   installed: false,
   start_ok: true,
