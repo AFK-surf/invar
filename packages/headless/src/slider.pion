@@ -107,7 +107,6 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
   let thumb_room = thumb_room.unwrap_or(0.0)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let vertical = vertical.unwrap_or(false)
-  let rtl = rtl.unwrap_or(false)
   let focus_on_press = focus_on_press.unwrap_or(true)
 
   let step_by = if step > 0.0 { step } else { (max - min) / 100.0 }
@@ -185,11 +184,11 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
         }
       } else {
         match d.kind {
-          // (along its width, `min` at its left (or right when `rtl`); `vertical`, up its height, `min` at its foot)
-          // (along its width, `min` at its left (or right when `rtl`); `vertical`, up its height, `min` at its foot)
+          // (along its width, `min` at its left (or right when `rtl`, or its direction right to left: view::View::dir);
+          // `vertical`, up its height, `min` at its foot)
           .Down | view::DragIs::Moved if !vertical && d.w > thumb_room => {
             let raw = slider_clamp((d.x - thumb_room / 2.0) / (d.w - thumb_room), 0.0, 1.0)
-            let frac = if rtl { 1.0 - raw } else { raw }
+            let frac = if rtl_at(rtl, v) { 1.0 - raw } else { raw }
             go(min + frac * (max - min))
           }
           .Down | view::DragIs::Moved if vertical && d.h > thumb_room => {
@@ -208,7 +207,7 @@ pub fn slider(parent : view::View, label : () -> String, value : () -> Double, m
       let cur = value()
       // 3 Left, 4 Right, 5 Up, 6 Down, 8 Home, 9 End, 15 Page Up, 16 Page Down (packages/ui/src/desktop.pion key_code_*): a page ten
       // steps, as kit's slider and Radix's; horizontal rtl flips Left/Right
-      let flip_h = !vertical && rtl
+      let flip_h = !vertical && rtl_at(rtl, v)
       let dec_h = if flip_h { 4 } else { 3 }
       let inc_h = if flip_h { 3 } else { 4 }
       let to = if k.code == dec_h || k.code == 6 {

@@ -1,0 +1,97 @@
+import "hostapi"
+import "signals"
+import "view"
+
+fn touch_move_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("journal touch move: " + msg)
+  }
+}
+
+///|
+test "journal touch move: each sample is told before the next event or frame" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  let mut moves = 0
+  touch_moves_told(Some(fn() {
+    touch_move_assert(journal_moved.v && event_depth.v == 0, "outer event completed with its move marked")
+    touch_move_assert(signals::untracked_depth() > 0, "listener runs untracked")
+    moves += 1
+  }))
+  t.frame(ms=16.0)
+  t.move_to(10.0, 10.0)
+  t.touch_raw(0, 1, 10.0, 10.0, t.time())
+  t.frame(ms=16.0)
+  touch_move_assert(moves == 0, "idle, mouse move, down and hold")
+  let mut at_frame = -1
+  let hook = on_before_frame(fn() { at_frame = moves })
+  let at = t.time()
+  t.touch_raw(4, 1, 15.0, 10.0, at + 1.0)
+  touch_move_assert(moves == 1 && moves_batched.v && at_frame == -1, "first sample before the batch flush")
+  t.touch_raw(1, 1, 20.0, 10.0, at + 2.0)
+  touch_move_assert(moves == 2 && !moves_batched.v && at_frame == -1, "last sample before the frame")
+  t.frame(ms=16.0)
+  touch_move_assert(at_frame == 2, "frame saw both moves")
+  remove_before_frame(hook)
+  t.touch_raw(2, 1, 20.0, 10.0, t.time())
+  t.touch_raw(0, 2, 10.0, 10.0, t.time())
+  t.touch_raw(3, 2, 10.0, 10.0, t.time())
+  t.frame(ms=16.0)
+  touch_move_assert(moves == 2, "no repeats on frames, up or cancel")
+  touch_moves_told(None)
+  t.dispose()
+}
+
+///|
+test "journal touch move: an unrouted sample closes idle and the listener can be replaced or cleared" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  t.touch_raw(0, 1, 10.0, 10.0, t.time())
+  t.touch_raw(0, 2, 20.0, 10.0, t.time())
+  t.touch_raw(0, 3, 30.0, 10.0, t.time())
+  t.frame(ms=16.0)
+  journal_reset()
+  let mut moves = 0
+  touch_moves_told(Some(fn() { moves += 1 }))
+  // No target accepts a third finger. Its move still reaches the journal, with no frame requested.
+  t.touch_raw(1, 3, 31.0, 10.0, t.time())
+  let entries = journal()
+  touch_move_assert(moves == 1 && !journal_moved.v, "move told and sealed without a frame")
+  touch_move_assert(entries.length() > 0 && entries[entries.length() - 1] is Entry::Boundary(seal, _) && seal == Seal::Idle, "idle boundary preserved")
+  touch_moves_told(Some(fn() { moves += 10 }))
+  t.touch_raw(1, 1, 11.0, 10.0, t.time())
+  touch_move_assert(moves == 11, "only the replacement ran")
+  touch_moves_told(None)
+  t.touch_raw(1, 1, 12.0, 10.0, t.time())
+  touch_move_assert(moves == 11, "listener removed")
+  touch_moves_told(Some(fn() { moves += 1 }))
+  journal_reset()
+  t.touch_raw(1, 1, 13.0, 10.0, t.time())
+  touch_move_assert(moves == 11, "reset removed the listener")
+  t.dispose()
+}
+
+///|
+test "journal touch move: hidden windows, the falling edge and away events stay silent" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.check_looks(false)
+  let mut moves = 0
+  touch_moves_told(Some(fn() { moves += 1 }))
+  t.touch_raw(0, 1, 10.0, 10.0, t.time())
+  let was_hidden = hostapi::host().frame_hidden
+  hostapi::host().frame_hidden = Some(fn() { true })
+  t.touch_raw(1, 1, 11.0, 10.0, t.time())
+  hostapi::host().frame_hidden = was_hidden
+  journal_hidden.v = true
+  t.touch_raw(1, 1, 12.0, 10.0, t.time())
+  touch_move_assert(!journal_hidden.v, "falling edge sealed")
+  t.app_state(false, false)
+  t.touch_raw(1, 1, 13.0, 10.0, t.time())
+  touch_move_assert(journal_away.v && moves == 0, "no hidden move told")
+  t.app_state(true, true)
+  t.touch_raw(0, 2, 10.0, 10.0, t.time())
+  t.touch_raw(1, 2, 14.0, 10.0, t.time())
+  touch_move_assert(moves == 1, "listener resumed in the foreground")
+  touch_moves_told(None)
+  t.dispose()
+}

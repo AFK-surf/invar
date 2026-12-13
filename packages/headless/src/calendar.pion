@@ -27,10 +27,11 @@ import "view"
 /// A calendar as its look reads it, to make its months (`Calendar::grid`) and its turn buttons by.
 pub struct Calendar {
   priv core : headless_core::CalendarCore
-  priv rtl : Bool
+  priv rtl : Option[Bool]
   priv off : () -> Bool
   priv day_label : (headless_core::CalDate, Bool) -> String
   priv days : Array[CalendarDayEntry]
+  priv focus_before_move : signals::Ref[Option[view::NodeId]]
   priv k_focus : signals::Keyed[Int]
   priv k_selected : signals::Keyed[Int]
   priv k_start : signals::Keyed[Int]
@@ -81,14 +82,25 @@ fn cal_key_of(d : Option[headless_core::CalDate]) -> Array[Int] {
 }
 
 /// A day's English name: "Monday, March 16, 2026", today "Today, Monday, March 16, 2026".
-fn cal_day_label_en(d : headless_core::CalDate, today : Bool) -> String {
-  if today { "Today, " + d.spoken_en() } else { d.spoken_en() }
+fn cal_day_label_en(system : headless_core::CalendarSystem, d : headless_core::CalDate, today : Bool) -> String {
+  let name = if system == .Gregorian {
+    d.spoken_en()
+  } else {
+    let (year, month, day) = system.parts(d)
+    "\{headless_core::weekday_names_en[d.weekday()]}, \{system.month_name_en(month)} \{day}, \{year}"
+  }
+  if today { "Today, " + name } else { name }
 }
 
 ///|
 /// The calendar's keyed sets kept as the core changes (each told only of what it reads).
 fn Calendar::keep_keyed(self : Calendar, v : view::View) -> Unit {
-  v.reacts(fn() { [self.core.focused().to_epoch_days()] }, fn(ks : Array[Int]) { self.k_focus.set(ks) })
+  v.reacts(fn() { [self.core.focused().to_epoch_days()] }, fn(ks : Array[Int]) {
+    // Moving the tab stop releases the old cell's focus. A caller may already
+    // have cleared it after the press, before this event commits.
+    self.focus_before_move.v = v.tree.focused_now().0
+    self.k_focus.set(ks)
+  })
   v.reacts(
     fn() {
       match self.core.mode() {
@@ -139,8 +151,8 @@ fn Calendar::keep_keyed(self : Calendar, v : view::View) -> Unit {
       let out : Array[Int] = []
       for i in 0..<self.core.months() {
         let (y, m) = self.core.shown_month(i)
-        let first = headless_core::CalDate::new(y, m, 1).to_epoch_days()
-        for j in 0..<headless_core::days_in_month(y, m) {
+        let first = self.core.calendar().month_start(y, m).to_epoch_days()
+        for j in 0..<self.core.calendar().month_length(y, m) {
           out.push(first + j)
         }
       }
@@ -379,10 +391,11 @@ pub fn CalendarDay::pressed(self : CalendarDay) -> Bool {
 pub fn calendar(parent : view::View, core : headless_core::CalendarCore, label : () -> String, look : (view::View, Calendar) -> Unit, rtl? : Bool, disabled? : () -> Bool, day_label? : (headless_core::CalDate, Bool) -> String, made_for? : String, loc~ : String = "") -> view::View {
   let cal = Calendar::{
     core,
-    rtl: rtl.unwrap_or(false),
+    rtl: rtl,
     off: match disabled { Some(v) => v, None => fn() { false } },
-    day_label: match day_label { Some(f) => f, None => cal_day_label_en },
+    day_label: match day_label { Some(f) => f, None => fn(d, today) { cal_day_label_en(core.calendar(), d, today) } },
     days: [],
+    focus_before_move: signals::ref_new(None),
     k_focus: signals::keyed(),
     k_selected: signals::keyed(),
     k_start: signals::keyed(),
@@ -412,9 +425,9 @@ pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look :
   let k_own : signals::Keyed[Int] = signals::keyed()
   parent.reacts(month_now, fn(ym : (Int, Int)) {
     let (y, m) = ym
-    let first = headless_core::CalDate::new(y, m, 1).to_epoch_days()
+    let first = self.core.calendar().month_start(y, m).to_epoch_days()
     let out : Array[Int] = []
-    for i in 0..<headless_core::days_in_month(y, m) {
+    for i in 0..<self.core.calendar().month_length(y, m) {
       out.push(first + i)
     }
     k_own.set(out)
@@ -425,7 +438,7 @@ pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look :
     None =>
     fn() {
       let (y, m) = g.month()
-      "\{headless_core::month_name_en(m)} \{y}"
+      "\{self.core.calendar().month_name_en(m)} \{y}"
     }
   }
   let setup = fn(v : view::View) {
@@ -440,7 +453,7 @@ pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look :
       if k.code == headless_core::key_enter || k.code == headless_core::key_space {
         return false
       }
-      let took = self.core.on_key(k.code, shift=(k.mods & mod_shift) != 0, rtl=self.rtl)
+      let took = self.core.on_key(k.code, shift=(k.mods & mod_shift) != 0, rtl=rtl_at(self.rtl, v))
       if took {
         self.follow_focus(v)
       }
@@ -456,14 +469,16 @@ pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look :
   }
 }
 
-/// The keyboard's focus asked onto the node of the core's focused day once what changed is laid out (a turned month's
-/// days made anew), shown.
-fn Calendar::follow_focus(self : Calendar, from : view::View) -> Unit {
+/// Focus the owning cell after the day's tab stop has moved. A pointer request belongs
+/// to the pressed cell and yields to a focus transfer made by the selection callback.
+fn Calendar::follow_focus(self : Calendar, from : view::View, pressed? : () -> Bool) -> Unit {
   from.at_moment(from.cause_at(), fn() {
+    if pressed is Some(current) && !current() {
+      return
+    }
     let target = self.core.focused().to_epoch_days()
-    match self.node_of(target) {
-      Some(n) => n.ask_focus(visible=true) |> ignore
-      None => ()
+    if self.node_of(target) is Some(n) && n.tree.can_focus(n.id()) && n.takes_input() {
+      n.ask_focus(visible=pressed is None)
     }
   }, later=true)
   |> ignore
@@ -517,9 +532,11 @@ pub fn CalendarGrid::week_number(self : CalendarGrid, parent : view::View, date 
 
 ///|
 /// The day of `date` (followed: a day made by `View::each` keyed by its date keeps it) of the grid's month in `parent`
-/// (`parent` itself where `in_node`), a `GridCell`: the stop of Tab's where it is the core's focused day and a day of
-/// this month (not one shown outside it); a press, Enter or Space on it picks it; a pointer resting on it tells the
-/// core. `look` is given its node and its `CalendarDay` once as it is made. Its node.
+/// (`parent` itself where `in_node`), a `GridCell`. The core's focused day is the Tab stop, preferring a cell in
+/// its own month. This alone does not give it input focus. A pointer press picks the date and requests focus on
+/// its owning cell without showing keyboard focus, unless the caller moves focus. Enter, Space and accessibility
+/// activation pick the date without that request. A pointer resting on it tells the core.
+/// `look` is given its node and its `CalendarDay` once as it is made. Its node.
 
 pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> headless_core::CalDate, look : (view::View, CalendarDay) -> Unit, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let cal = self.cal
@@ -570,7 +587,20 @@ pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> 
       if off() {
         return
       }
-      cal.core.select(headless_core::CalDate::from_epoch_days(key())) |> ignore
+      let d = headless_core::CalDate::from_epoch_days(key())
+      let pointer = v.tree.press_by_now() == Some(view::MenuBy::Pointer)
+      let before = v.tree.focused_now()
+      // Two presses in one event can move the core's date before the old cell lets go.
+      let held_day = pointer && before.0 is Some(id) && collections::arr_any(cal.days, fn(e) { e.node.id() == id })
+      // A selection callback may move or clear focus synchronously. Only the old
+      // day can lose focus naturally when the tab stop changes at event commit.
+      if cal.core.select(d) && pointer && v.tree.focused_now() == before {
+        cal.follow_focus(v, pressed=fn() {
+          let now = v.tree.focused_now()
+          let released = now.0 is None && held_day && before.0 is Some(old) && !v.tree.can_focus(old) && cal.focus_before_move.v == before.0
+          (now == before || released) && v.takes_input() && !off() && date() == d && cal.core.focused() == d
+        })
+      }
     })
     |> ignore
   }

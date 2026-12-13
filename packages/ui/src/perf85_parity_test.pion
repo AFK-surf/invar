@@ -80,6 +80,8 @@ test "perf85: ride_put fast square-clip path and shift bits match inst_cut_to in
       rev: 0,
       x: 0.0,
       y: 0.0,
+      ax: 0.0,
+      ay: 0.0,
       a: 1.0,
       ux: 0.0,
       uy: 0.0,

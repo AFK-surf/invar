@@ -95,15 +95,20 @@ pub fn CalDate::start_of_week(self : CalDate, week_start~ : Int = 0) -> CalDate 
 /// numbers): weeks start on `week_start`, and week 1 is the one holding January `first_week_min_days` (1: the week
 /// holding January 1st, en-US; 4 with Monday: ISO 8601).
 pub fn CalDate::week_of_year(self : CalDate, week_start~ : Int = 0, first_week_min_days~ : Int = 1) -> Int {
+  cal_week(self, .Gregorian, week_start, first_week_min_days)
+}
+
+fn cal_week(date : CalDate, calendar : CalendarSystem, week_start : Int, first_week_min_days : Int) -> Int {
   let ws = cal_mod_pos(week_start, 7)
   let min_days = if first_week_min_days < 1 { 1 } else if first_week_min_days > 7 { 7 } else { first_week_min_days }
   let first_week = fn(year : Int) -> Int {
-    CalDate::new(year, 1, min_days).start_of_week(week_start=ws).to_epoch_days()
+    calendar.month_start(year, 1).add_days(min_days - 1).start_of_week(week_start=ws).to_epoch_days()
   }
-  let d = self.to_epoch_days()
-  let this_year = first_week(self.year)
-  let next_year = first_week(self.year + 1)
-  let start = if d >= next_year { next_year } else if d >= this_year { this_year } else { first_week(self.year - 1) }
+  let d = date.to_epoch_days()
+  let year = calendar.parts(date).0
+  let this_year = first_week(year)
+  let next_year = first_week(year + 1)
+  let start = if d >= next_year { next_year } else if d >= this_year { this_year } else { first_week(year - 1) }
   (d - start) / 7 + 1
 }
 
@@ -348,6 +353,7 @@ pub enum CalendarRangeRule {
 /// Pure reactive calendar & date-range selection state machine.
 pub struct CalendarCore {
   mode : CalendarMode
+  calendar : CalendarSystem
   week_start : Int
   fixed_weeks : Bool
   allow_disabled_in_range : Bool
@@ -393,36 +399,13 @@ fn clamp_date_bounds(d : CalDate, min_d : Option[CalDate], max_d : Option[CalDat
   cur
 }
 
-fn clamp_ym_bounds(year : Int, month : Int, min_d : Option[CalDate], max_d : Option[CalDate]) -> (Int, Int) {
-  let mut y = year
-  let mut m = if month < 1 { 1 } else if month > 12 { 12 } else { month }
-  match min_d {
-    Some(lo) => {
-      if y < lo.year || (y == lo.year && m < lo.month) {
-        y = lo.year
-        m = lo.month
-      }
-    }
-    None => ()
-  }
-  match max_d {
-    Some(hi) => {
-      if y > hi.year || (y == hi.year && m > hi.month) {
-        y = hi.year
-        m = hi.month
-      }
-    }
-    None => ()
-  }
-  (y, m)
-}
-
 /// Create a reactive `CalendarCore` controller.
 ///
 /// - `initial`: initial focused date & displayed month (clamped to `[min_date, max_date]`).
 ///   If both `min_date` and `max_date` are valid with `min_date > max_date`, they are swapped.
 /// - `mode`: `Single`, `Range`, or `Multiple` (default `Single`).
-/// - `week_start`: `0` for Sunday (default), `1` for Monday, ..., `6` for Saturday.
+/// - `calendar`: the system of the displayed year and month. All `CalDate` values stay Gregorian.
+/// - `week_start`: 0 Sunday through 6 Saturday. Defaults to Sunday for Gregorian, Saturday for Persian.
 /// - `fixed_weeks`: `true` emits a fixed 42-cell (6-week) grid; `false` emits 4/5/6 tight weeks.
 /// - `allow_disabled_in_range`: when `false`, selecting a second endpoint whose range spans any
 ///   disabled date restarts the pending anchor at the clicked date instead of committing.
@@ -444,7 +427,8 @@ pub fn CalendarCore::new(
   initial : CalDate,
   mode~ : CalendarMode = CalendarMode::Single,
   today? : CalDate,
-  week_start~ : Int = 0,
+  calendar~ : CalendarSystem = .Gregorian,
+  week_start? : Int,
   fixed_weeks~ : Bool = true,
   min_date? : CalDate,
   max_date? : CalDate,
@@ -482,7 +466,7 @@ pub fn CalendarCore::new(
   }
   let ym_of = fn(d : Option[CalDate]) -> Option[(Int, Int)] {
     match d {
-      Some(x) if x.is_valid() => Some((x.year, x.month))
+      Some(x) if x.is_valid() => Some(calendar.ym(x))
       _ => None
     }
   }
@@ -500,15 +484,15 @@ pub fn CalendarCore::new(
     _ => None
   }
   let shown = if months < 1 { 1 } else { months }
-  let first = clamp_first_month(focused.year, focused.month, shown, nav_start, nav_end)
+  let (year, month_number, day) = calendar.parts(focused)
+  let first = clamp_first_month(year, month_number, shown, nav_start, nav_end)
   let (mg, ms) = match (month, on_month) {
     (Some(g), Some(put)) =>
     (
       Some(fn() -> (Int, Int) {
-        let d = g()
-        (d.year, d.month)
+        calendar.ym(g())
       }),
-      Some(fn(ym : (Int, Int)) { put(CalDate::new(ym.0, ym.1, 1)) }),
+      Some(fn(ym : (Int, Int)) { put(calendar.month_start(ym.0, ym.1)) }),
     )
     _ => (None, None)
   }
@@ -517,7 +501,8 @@ pub fn CalendarCore::new(
   let (kg, ks) = cal_pair(many, on_many)
   let core = CalendarCore::{
     mode,
-    week_start: cal_mod_pos(week_start, 7),
+    calendar,
+    week_start: cal_mod_pos(week_start.unwrap_or(if calendar == .Persian { 6 } else { 0 }), 7),
     fixed_weeks,
     allow_disabled_in_range,
     min_date: min_opt,
@@ -551,11 +536,11 @@ pub fn CalendarCore::new(
   // (the focus on a day the first month shown holds that can take it: the initial date where it can, else the nearest
   // day of that month that can, as a turn finds it)
   let (fy, fm) = cal_peek(core.view_ym_sig, core.view_ym_get)
-  let start = focused.year * 12 + focused.month
+  let start = year * 12 + month_number
   let shown_from = fy * 12 + fm
   if start < shown_from || start >= shown_from + core.months || !core.focusable_date(focused) {
-    let (sy, sm) = if start < shown_from || start >= shown_from + core.months { (fy, fm) } else { (focused.year, focused.month) }
-    core.focused_sig.set(core.settle_focus(focused.day, sy, sm))
+    let (sy, sm) = if start < shown_from || start >= shown_from + core.months { (fy, fm) } else { (year, month_number) }
+    core.focused_sig.set(core.settle_focus(day, sy, sm))
   }
   core
 }
@@ -599,7 +584,12 @@ pub fn CalendarCore::week_start(self : CalendarCore) -> Int {
   self.week_start
 }
 
-/// Currently displayed `(year, month)` (reactive).
+/// The system of the displayed years and months.
+pub fn CalendarCore::calendar(self : CalendarCore) -> CalendarSystem {
+  self.calendar
+}
+
+/// Currently displayed civil `(year, month)` (reactive).
 pub fn CalendarCore::view_month(self : CalendarCore) -> (Int, Int) {
   cal_read(self.view_ym_sig, self.view_ym_get)
 }
@@ -677,7 +667,8 @@ pub fn CalendarCore::is_disabled(self : CalendarCore, date : CalDate) -> Bool {
 /// Whether `date` is hidden: in a month before `start_month` or after `end_month` (react-day-picker hides such days;
 /// the arrows pass over them as over disabled ones). Shown outside its month is not hidden.
 pub fn CalendarCore::is_hidden(self : CalendarCore, date : CalDate) -> Bool {
-  let k = date.year * 12 + date.month
+  let (year, month) = self.calendar.ym(date)
+  let k = year * 12 + month
   let before = match self.nav_start {
     Some((y, m)) => k < y * 12 + m
     None => false
@@ -743,7 +734,7 @@ pub fn CalendarCore::go_to_month(self : CalendarCore, year : Int, month : Int) -
   let (cy, cm) = clamp_first_month(year, month, self.months, self.nav_start, self.nav_end)
   cal_write(self.view_ym_sig, self.view_ym_put, (cy, cm))
   let cur = self.focused_sig.untracked()
-  self.focused_sig.set(self.settle_focus(cur.day, cy, cm))
+  self.focused_sig.set(self.settle_focus(self.calendar.parts(cur).2, cy, cm))
 }
 
 /// Whether the focus may rest on `date`: kept to `[min_date, max_date]`, not disabled, not hidden.
@@ -756,21 +747,22 @@ fn CalendarCore::focusable_date(self : CalendarCore, date : CalDate) -> Bool {
 /// month that can, looking on to the month's end and then back to its start; where none can, that day still (the
 /// binding's turn buttons keep a stop of Tab's).
 fn CalendarCore::settle_focus(self : CalendarCore, day : Int, year : Int, month : Int) -> CalDate {
-  let dim = days_in_month(year, month)
+  let first = self.calendar.month_start(year, month)
+  let dim = self.calendar.month_length(year, month)
   let d0 = if day > dim { dim } else if day < 1 { 1 } else { day }
-  let cand = CalDate::new(year, month, d0)
+  let cand = first.add_days(d0 - 1)
   if self.focusable_date(cand) {
     return cand
   }
   for d in (d0 + 1)..=dim {
-    let c = CalDate::new(year, month, d)
+    let c = first.add_days(d - 1)
     if self.focusable_date(c) {
       return c
     }
   }
   let mut d = d0 - 1
   while d >= 1 {
-    let c = CalDate::new(year, month, d)
+    let c = first.add_days(d - 1)
     if self.focusable_date(c) {
       return c
     }
@@ -781,14 +773,14 @@ fn CalendarCore::settle_focus(self : CalendarCore, day : Int, year : Int, month 
 
 pub fn CalendarCore::prev_month(self : CalendarCore) -> Unit {
   let (y, m) = cal_peek(self.view_ym_sig, self.view_ym_get)
-  let next = CalDate::new(y, m, 1).add_months(-1)
-  self.go_to_month(next.year, next.month)
+  let (ny, nm) = cal_shift_month(y, m, -1)
+  self.go_to_month(ny, nm)
 }
 
 pub fn CalendarCore::next_month(self : CalendarCore) -> Unit {
   let (y, m) = cal_peek(self.view_ym_sig, self.view_ym_get)
-  let next = CalDate::new(y, m, 1).add_months(1)
-  self.go_to_month(next.year, next.month)
+  let (ny, nm) = cal_shift_month(y, m, 1)
+  self.go_to_month(ny, nm)
 }
 
 pub fn CalendarCore::prev_year(self : CalendarCore) -> Unit {
@@ -809,8 +801,7 @@ pub fn CalendarCore::months(self : CalendarCore) -> Int {
 /// The `offset`-th month shown (from 0: `view_month()`), followed.
 pub fn CalendarCore::shown_month(self : CalendarCore, offset : Int) -> (Int, Int) {
   let (y, m) = cal_read(self.view_ym_sig, self.view_ym_get)
-  let d = CalDate::new(y, m, 1).add_months(offset)
-  (d.year, d.month)
+  cal_shift_month(y, m, offset)
 }
 
 /// Whether the month before the first shown can be turned to (followed): a previous-month button's enabled state.
@@ -854,8 +845,8 @@ pub fn CalendarCore::month_choices(self : CalendarCore, year : Int) -> Array[(In
 /// before `today` (else the focused date) and up to that year (react-day-picker's defaults for a dropdown caption).
 pub fn CalendarCore::year_choices(self : CalendarCore) -> Array[Int] {
   let base = match self.today_sig.get() {
-    Some(t) => t.year
-    None => self.focused_sig.get().year
+    Some(t) => self.calendar.parts(t).0
+    None => self.calendar.parts(self.focused_sig.get()).0
   }
   let first = match self.nav_start {
     Some((y, _)) => y
@@ -873,12 +864,12 @@ pub fn CalendarCore::year_choices(self : CalendarCore) -> Array[Int] {
 }
 
 /// The week number shown beside the week holding `date` (react-day-picker's `showWeekNumber`: weeks from the
-/// calendar's `week_start`, week 1 holding January 1st; `iso` true: ISO 8601 weeks).
+/// calendar's `week_start`, week 1 holding the first day of the civil year; `iso` true: ISO 8601 weeks).
 pub fn CalendarCore::week_number(self : CalendarCore, date : CalDate, iso~ : Bool = false) -> Int {
   if iso {
     date.iso_week()
   } else {
-    date.week_of_year(week_start=self.week_start)
+    cal_week(date, self.calendar, self.week_start, 1)
   }
 }
 
@@ -887,8 +878,8 @@ fn CalendarCore::in_shown_grids(self : CalendarCore, date : CalDate) -> Bool {
   // (any day the grids show, those shown outside their month too: react-day-picker's `isDayInCalendar`)
   let (y, m) = cal_peek(self.view_ym_sig, self.view_ym_get)
   let first = self.grid_dates(y, m)
-  let last_month = CalDate::new(y, m, 1).add_months(self.months - 1)
-  let last = self.grid_dates(last_month.year, last_month.month)
+  let (ly, lm) = cal_shift_month(y, m, self.months - 1)
+  let last = self.grid_dates(ly, lm)
   if first.length() == 0 || last.length() == 0 {
     return false
   }
@@ -910,7 +901,8 @@ pub fn CalendarCore::focus_date(self : CalendarCore, date : CalDate) -> Unit {
   }
   self.focused_sig.set(target)
   if !self.in_shown_grids(target) {
-    let first = clamp_first_month(target.year, target.month, self.months, self.nav_start, self.nav_end)
+    let (y, m) = self.calendar.ym(target)
+    let first = clamp_first_month(y, m, self.months, self.nav_start, self.nav_end)
     cal_write(self.view_ym_sig, self.view_ym_put, first)
   }
 }
@@ -1140,10 +1132,10 @@ pub fn CalendarCore::on_key(
     self.move_focus(fn(d) { d.start_of_week(week_start=ws).add_days(6) })
     true
   } else if code == key_page_up {
-    self.move_focus(fn(d) { if shift { d.add_years(-1) } else { d.add_months(-1) } })
+    self.move_focus(fn(d) { self.calendar.add_months(d, if shift { -12 } else { -1 }) })
     true
   } else if code == key_page_down {
-    self.move_focus(fn(d) { if shift { d.add_years(1) } else { d.add_months(1) } })
+    self.move_focus(fn(d) { self.calendar.add_months(d, if shift { 12 } else { 1 }) })
     true
   } else if code == key_enter || code == key_space {
     self.select(self.focused_sig.untracked())
@@ -1167,7 +1159,7 @@ fn date_in_array(arr : Array[CalDate], target : CalDate) -> Bool {
 /// month or one shown outside it, and its states. What a binding's day reads alone, no grid made.
 pub fn CalendarCore::cell(self : CalendarCore, date : CalDate, year : Int, month : Int) -> CalendarCell {
   let d = date
-  let in_month = d.year == year && d.month == month
+  let in_month = self.calendar.ym(d) == (year, month)
   let is_today = match self.today_sig.get() {
     Some(td) => d == td
     None => false
@@ -1225,9 +1217,9 @@ pub fn CalendarCore::cell(self : CalendarCore, date : CalDate, year : Int, month
 /// The dates the grid of (`year`, `month`) shows, by week (`fixed_weeks`: always 6), from the week holding its first.
 pub fn CalendarCore::grid_dates(self : CalendarCore, year : Int, month : Int) -> Array[CalDate] {
   let safe_m = if month < 1 { 1 } else if month > 12 { 12 } else { month }
-  let first = CalDate::new(year, safe_m, 1)
+  let first = self.calendar.month_start(year, safe_m)
   let lead = cal_mod_pos(first.weekday() - self.week_start, 7)
-  let dim = days_in_month(year, safe_m)
+  let dim = self.calendar.month_length(year, safe_m)
   let total_cells = if self.fixed_weeks {
     42
   } else {

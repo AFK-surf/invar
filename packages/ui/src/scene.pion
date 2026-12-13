@@ -1310,7 +1310,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   if !glyph_pushing.v {
     match glyph_look.v {
       Some(f) => {
-        let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0, w: 0.0 })
+        let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0, w: 0.0, line_w: 0.0, line_x: 0.0 })
         y = y + l.dy
         alpha = alpha * l.alpha
         if kind == 0.0 || kind == 16.0 {
@@ -1528,19 +1528,27 @@ fn Ctx::emit_rect(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
 // moved to 00_init_order.pion: glyph_cut
 
 ///|
+/// How far the words whose glyphs have looks of their own start from their node's box's left (its padding and border:
+/// GlyphAt's line_x told in the box's terms); 0 for an old view's.
+// kept across runs: set only while a node that says it is painted, put back as it is done
+// moved to 00_init_order.pion: glyph_x0
+
+///|
 /// Whether what is pushed now is a glyph (drawn by its own look) rather than what goes with them.
 // kept across runs: set only while a glyph is pushed, put back as it is
 // moved to 00_init_order.pion: glyph_pushing
 
 ///|
 /// The next glyph's own look, where what is painted says one (Ctx::glyphs_by, View::glyphs_by), counted: its line's
-/// box from (x, y), `h` high; it on line `line` of its words, its middle `cx` and advance width `w` along it (GlyphAt's).
-fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double, w : Double) -> Option[view::GlyphLook] {
+/// box from (x, y), `h` high; it on line `line` of its words, its middle `cx` and advance width `w` along it, the line
+/// `line_w` wide and moved `line_x` across its words' box, told from its node's box's left (glyph_x0: its padding and
+/// border for a node's, none for an old view's; GlyphAt's).
+fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double, w : Double, line_w : Double, line_x : Double) -> Option[view::GlyphLook] {
   match glyph_look.v {
     Some(f) => {
       let gi = glyph_n.v
       glyph_n.v = gi + 1
-      Some(f({ index: gi, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: line, cx: cx, w: w }))
+      Some(f({ index: gi, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: line, cx: cx, w: w, line_w: line_w, line_x: glyph_x0.v + line_x }))
     }
     Option::None => Option::None
   }
@@ -1705,8 +1713,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   if text_runs.on && inst_owners.tree_painting_at < 0 {
     keep_text_runs(tl, ox, oy, fn(line) {
-      if center_in >= 0.0 && line < tl.line_w.length() {
-        dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+      if line < tl.line_w.length() {
+        words_line_dx(center_in, tl.line_w[line])
       } else {
         0.0
       }
@@ -1723,8 +1731,8 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       if top > cy1 || top + tl.line_h < cy0 {
         continue
       }
-      let dx = if center_in >= 0.0 && line < tl.line_w.length() {
-        dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+      let dx = if line < tl.line_w.length() {
+        words_line_dx(center_in, tl.line_w[line])
       } else {
         0.0
       }
@@ -1741,7 +1749,13 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     let top = oy + line.to_double() * tl.line_h
     // (its own look, where what holds it says one: numbered whether or not it shows, Ctx::glyphs_by)
     let adv = tl.adv_at(c)
-    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + adv / 2.0, adv)
+    // centred or at the end: each line by what it leaves of the box (told to its glyphs' own look too)
+    let dx = if line < tl.line_w.length() {
+      words_line_dx(center_in, tl.line_w[line])
+    } else {
+      0.0
+    }
+    let own = glyph_next(ox + tl.xs[c], top, tl.line_h, line, tl.xs[c] + adv / 2.0, adv, if line < tl.line_w.length() { tl.line_w[line] } else { 0.0 }, dx)
     match own {
       Some(l) if l.alpha <= 0.002 => continue
       _ => ()
@@ -1749,12 +1763,6 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     if top > cy1 || top + tl.line_h < cy0 {
       left_out()
       continue
-    }
-    // centred: each line by half of what it leaves of the box
-    let dx = if center_in >= 0.0 && line < tl.line_w.length() {
-      dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
-    } else {
-      0.0
     }
     let base_key = key
     let key = glyph_sub(base_key, ox + dx + tl.pen_x(c), sc, z)
@@ -1980,11 +1988,13 @@ fn Ctx::paint(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   // (its glyphs each drawn by a look of its own, numbered from here: Ctx::glyphs_by)
   let glyphs_was = match self.drawn_entry(i) {
     Option::Some(payload_2) if (match payload_2.glyphs_by { Some(f) => (drawing), _ => false }) => match payload_2.glyphs_by { Some(f) => {
-      let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
+      let was = (glyph_look.v, glyph_n.v, glyph_cut.v, glyph_x0.v)
       let k = clip_top()
       glyph_look.v = Some(f)
       glyph_n.v = 0
       glyph_cut.v = (clip_stack[k + 1], clip_stack[k + 3])
+      // (an old view's line_x from where its words start, as ever)
+      glyph_x0.v = 0.0
       Some(was)
     }, _ => panic("unreachable") }
     _ => Option::None
@@ -2019,10 +2029,11 @@ fn Ctx::paint(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   glyphs_carried[0] = carried_x
   glyphs_carried[1] = carried_y
   match glyphs_was {
-    Some((f, n, cut)) => {
+    Some((f, n, cut, x0)) => {
       glyph_look.v = f
       glyph_n.v = n
       glyph_cut.v = cut
+      glyph_x0.v = x0
     }
     Option::None => ()
   }

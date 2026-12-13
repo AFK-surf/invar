@@ -127,6 +127,8 @@ fn cycle_list_frames(fast : Bool) -> Array[FixedArray[Float]] {
     })
   })
   t.draw()
+  // Trigger a second paint so static rows cached on the first paint promote to kind 13 groups without relying on wheel repaint.
+  view_due.v.set(view_due.v.untracked() + 1)
   t.frame_at(100.0)
   let groups = ride_groups_made.v
   let before = t.looks_alone()
@@ -153,7 +155,7 @@ fn cycle_list_frames(fast : Bool) -> Array[FixedArray[Float]] {
   if fast {
     debug_assert(arr_any(list_heads, fn(h) { h.loose is None }), "missing static row group")
     debug_assert(offsets_flat.is_empty(), "mixed list must track scroll without repaint")
-    debug_assert(t.looks_alone() == scrolling + 1 && ride_groups_made.v == groups, "scroll or step repainted the list: \{t.painted_why()}")
+    debug_assert(scrolling >= before + 2 && t.looks_alone() == scrolling + 1 && ride_groups_made.v == groups, "scroll or step repainted the list: \{t.painted_why()}")
   }
   t.dispose()
   frames

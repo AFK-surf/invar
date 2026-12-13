@@ -234,6 +234,7 @@ struct Req {
 };
 
 struct WinPlayer;
+struct WinDownload;
 
 struct View {
   int vid, kind;
@@ -241,7 +242,7 @@ struct View {
   // then the one in place as it is placed (a view a window's frames place goes there); -1, its window closed (hidden,
   // under none, till the app closes it)
   int wid = 0;
-  double raster = 0;  // the scale its web view draws at (its window's, as it was last placed there)
+  double raster = 0;  // web or video scale when last placed in its own window
   int sid = 0;  // a stream's picture's (kind 4): the stream's id
   WinPlayer *player = NULL;  // native Media Foundation player (kind 1)
   long long z = 0;  // where it is stacked: over those of a lower z (opened later, or raised later: view_tell 5)
@@ -274,7 +275,7 @@ struct View {
   double progress = 0;
   std::wstring find_term, hovered;
   bool creating = false;  // its web view asked for and not made yet (one ask at most)
-  // its downloads watched (WebView2's DownloadStarting, each cancelled: download_guard.h), let go of as it closes
+  // its downloads watched (WebView2's DownloadStarting, cancelled by default), let go of as it closes
   EventRegistrationToken dl_tok = {};
   bool dl_watched = false;
   // its site media capture permission requests (WebView2's PermissionRequested, deferred until view_tell 10 or closed)
@@ -293,6 +294,8 @@ struct View {
   bool fav_watched = false;
   int media_ask_seq = 0;
   bool unbridged = false;
+  std::map<int, std::shared_ptr<WinDownload>> downloads;
+  int download_seq = 0;
   std::map<int, MediaAsk> media_asks;
   // a page's and a site's: when a person's own input last reached it (GetTickCount64, ms: a mouse button pressed down
   // on it, handed to it by mb_views_input; a key WebView2 offers as an accelerator while it has the focus), never a
@@ -380,6 +383,8 @@ static View *find(int vid) {
   auto it = views.find(vid);
   return it == views.end() ? NULL : it->second;
 }
+
+#include "win_browser_download.h"
 
 static void run_scripts(View *v);
 static void apply_visibility(View *v);
@@ -634,14 +639,30 @@ static double scale_now(void) { return mb_app_scale(); }
 // (AddVisual with no reference visual and insertAbove TRUE puts it under all of them: FALSE, over them.)
 static void stack(View *v) {
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
-  if (!under || !v->box) return;
-  View *over = NULL;
-  for (auto &kv : views) {
-    View *o = kv.second;
-    if (o != v && o->wid == v->wid && o->box && o->z > v->z && (!over || o->z < over->z)) over = o;
+  bool reattaching = v->player && v->player->layer_waiting;
+  if (v->player) {
+    WinPlayer *p = v->player;
+    // An opaque fallback may be permanent or waiting for a composed chain.
+    p->layer_waiting = !under && mb_render_views_retrying(v->wid);
+    if (!under) {
+      p->presented = false;
+      p->layer_failed = !p->layer_waiting && mb_render_device();
+    } else if (!v->box && (reattaching || !p->layer_failed)) {
+      p->layer_failed = false;
+      win_player_create_layer(v);
+    }
   }
-  under->RemoveVisual(v->box.Get());
-  under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
+  if (under && v->box) {
+    View *over = NULL;
+    for (auto &kv : views) {
+      View *o = kv.second;
+      if (o != v && o->wid == v->wid && o->box && o->z > v->z && (!over || o->z < over->z)) over = o;
+    }
+    under->RemoveVisual(v->box.Get());
+    HRESULT hr = under->AddVisual(v->box.Get(), FALSE, over ? over->box.Get() : NULL);
+    if (v->player) v->player->layer_failed = FAILED(hr);
+  }
+  if (reattaching && !v->player->layer_waiting) win_player_device_restored(v);
 }
 
 // The colour a web view's page shows before it draws (0xRRGGBBFF), as its web view's default background is set (made,
@@ -877,10 +898,16 @@ static void apply_visibility(View *v) {
 // Placed as it was last told: its box at the clip, the web view (and its backing) at its rect within it, hidden by an
 // empty clip. A web view's backing placed before its web view is made, committed with the frame that cuts its hole.
 static void apply_place(View *v) {
+  // A device rebuild replaces every window's clip, even if layout never
+  // changes again. Restore other players at their own last physical scale.
+  bool here = v->wid == mb_app_wid();
+  if (!here && (v->kind != 1 || v->raster <= 0)) return;
+  double s = here ? scale_now() : v->raster;
+  if (v->kind == 1) {
+    v->raster = s;
+    if (!v->box) return apply_visibility(v);
+  }
   if (!v->box || (!v->ctl && !v->bg_holder && v->kind != 4 && v->kind != 1)) return;
-  // (a window's scale is its own: a view in another than the one in place is placed as it is taken there)
-  if (v->wid != mb_app_wid()) return;
-  double s = scale_now();
   ComPtr<ICoreWebView2Controller3> c3;
   if (v->ctl && v->raster != s && SUCCEEDED(v->ctl.As(&c3))) c3->put_RasterizationScale(s), v->raster = s;
   double bx = round(v->cx0 * s), by = round(v->cy0 * s);
@@ -941,6 +968,7 @@ static void apply_place(View *v) {
     v->round.Reset();
   }
   apply_visibility(v);
+  if (!here) return win_player_placed(v, pw, ph);  // device restoration commits all windows together
   // (the view under the mouse, this one or one it now covers or uncovers, asked again)
   sync_hover_for_window(v->wid);
   mb_render_commit_with_frame();
@@ -1628,63 +1656,16 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  // a new window asked for (target=_blank, window.open): none opens; a site's is said as a link left by; a browser's
-  // goes there in this view, as a link followed (its address through the same rule: on_nav_start). WebView2 (SDK
-  // 1.0.4258.31, WebView2.h) says nothing of such a request but its address: ICoreWebView2NewWindowRequestedEventArgs
-  // a download its page sets off (a link with `download`, an attachment, a type no web view shows, a `blob:` or
-  // `data:` one, a redirect to any of them), any kind's: cancelled before anything is written and its download
-  // window kept shut, whatever the app asked and whatever its address; told to the app only for a browser that asked
-  // (`download`) and an http(s) address, with the name WebView2 would have given its file (its last part alone) made
-  // safe to show. No WebView2 with downloads (ICoreWebView2_4, 1.0.902): no view at all, never one that writes.
-  {
-    ComPtr<ICoreWebView2_4> w4;
-    if (FAILED(v->web.As(&w4)) ||
-        FAILED(w4->add_DownloadStarting(
-            Callback<ICoreWebView2DownloadStartingEventHandler>(
-                [vid](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *a) -> HRESULT {
-                  if (!a) return S_OK;
-                  a->put_Cancel(TRUE);
-                  a->put_Handled(TRUE);
-                  View *v = find(vid);
-                  bool tell = v && !v->closed && v->kind == 5 && v->opts.download;
-                  ComPtr<ICoreWebView2DownloadOperation> op;
-                  LPWSTR uri = NULL, path = NULL;
-                  std::string u, name;
-                  if (tell && SUCCEEDED(a->get_DownloadOperation(&op)) && op && SUCCEEDED(op->get_Uri(&uri)) && uri) {
-                    u = utf8(uri);
-                    if (SUCCEEDED(a->get_ResultFilePath(&path)) && path) name = utf8(path);
-                  }
-                  CoTaskMemFree(uri);
-                  CoTaskMemFree(path);
-                  tell = tell && !u.empty() && mb_download_url_ok(u.c_str());
-                  vlog("view %d: download cancelled%s", vid, tell ? ", told" : "");
-                  if (!tell) return S_OK;
-                  char clean[MB_DOWNLOAD_NAME_MAX + 1];
-                  if (name.empty() || !mb_download_name_clean(name.c_str(), clean, sizeof clean))
-                    mb_download_name_from_url(u.c_str(), clean, sizeof clean);
-                  std::wstring wu(uri_wide(u)), wn(uri_wide(clean));
-                  std::wstring e = L"{\"download\":";
-                  jstr(e, wu.c_str());
-                  e += L",\"name\":";
-                  jstr(e, wn.c_str());
-                  e += L'}';
-                  said_push(v, e);
-                  mb_host_request_frame();
-                  return S_OK;
-                })
-                .Get(),
-            &v->dl_tok))) {
-      // (let go of before anything loads in it: no controller, no web view left for any path to navigate)
-      if (v->ctl) v->ctl->Close();
-      v->ctl.Reset();
-      v->comp.Reset();
-      v->web.Reset();
-      release_web_visuals(v);
-      mb_render_commit();
-      fail(v, "its web view could not keep downloads from being written", E_NOINTERFACE);
-      return;
-    }
-    v->dl_watched = true;
+  if (!watch_downloads(v)) {
+    // (let go of before anything loads in it: no controller, no web view left for any path to navigate)
+    if (v->ctl) v->ctl->Close();
+    v->ctl.Reset();
+    v->comp.Reset();
+    v->web.Reset();
+    release_web_visuals(v);
+    mb_render_commit();
+    fail(v, "its web view could not keep downloads from being written", E_NOINTERFACE);
+    return;
   }
   // camera/microphone permission requests on kind-5 browsers and kind-3 sites: always intercept to suppress WebView2's
   // default prompt and profile persistence (`SavesInProfile = FALSE`); defer to the app when `media_ask` is enabled
@@ -2629,6 +2610,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   if (!v) return;
   views.erase(vid);
   v->closed = true;
+  while (!v->downloads.empty()) download_end(v, v->downloads.begin()->first, false, true);
   v->grab_gen++;
   for (auto &kv : v->reqs) {
     if (kv.second->deferral) kv.second->deferral->Complete();
@@ -4281,6 +4263,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;
     stack(v);
+    if (v->player) win_player_layer_ok(v);
     sync_hover_for_window(v->wid);
     mb_render_commit();
     say_stack();
@@ -4304,6 +4287,10 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
       // (its backing too, its web view made or not)
       if (sync_web_bg_visual(v)) mb_render_commit();
     }
+    return;
+  }
+  if (what == 11) {
+    download_answer(v, utf8(t.c_str()));
     return;
   }
   // a browser's or a site's media capture permission answer ("<ask>:1" grant, "<ask>:0" deny)
@@ -4700,6 +4687,12 @@ extern "C" int mb_views_waiting(void) {
   int said_new = 0;
   for (auto &kv : views) {
     View *v = kv.second;
+    if (v->player && v->player->layer_waiting && !v->closed && !v->failed && v->wid >= 0 &&
+        mb_render_device() && (mb_render_views_visual_of(v->wid) || !mb_render_views_retrying(v->wid))) {
+      stack(v);
+      if (v->placed) apply_place(v);
+      mb_render_commit_soon();
+    }
     if (!v->closed && mb_win_said_new(&v->said_seen, v->said_arrived, v->said.size())) said_new = 1;
   }
   return said_new || !told.empty() || !grabs.empty() || !stoods.empty();
@@ -4782,6 +4775,11 @@ extern "C" void mb_views_forget(int wid) {
       captured = 0;
       ReleaseCapture();
     }
+    while (!v->downloads.empty()) {
+      int id = v->downloads.begin()->first;
+      download_event(v, id, L"cancelled", 0, L"");
+      download_end(v, id, false, true);
+    }
     clear_hover_view(v);
     v->wid = -1;
     apply_visibility(v);
@@ -4834,10 +4832,17 @@ extern "C" void mb_views_device_lost(void) {
 extern "C" void mb_views_device_restored(void) {
   win_player_device_restored_global();
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  if (!dc) return;
+  if (!dc && !mb_render_device()) return;
   for (auto &kv : views) {
     View *v = kv.second;
     if (!v || v->closed || v->wid < 0) continue;
+    if (v->player) {
+      stack(v);
+      win_player_device_restored(v);
+      if (v->placed) apply_place(v);
+      continue;
+    }
+    if (!dc) continue;
     IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(v->wid);
     if (!under) continue;
     if (is_web(v)) {
@@ -4856,7 +4861,6 @@ extern "C" void mb_views_device_restored(void) {
     }
     if (v->comp) v->comp->put_RootVisualTarget(v->content.Get());
     if (v->kind == 4 && v->sid > 0) mb_stream_attach(v->sid, v->content.Get());
-    if (v->kind == 1 && v->player) win_player_device_restored(v);
     if (v->placed) apply_place(v);
   }
   mb_render_commit();

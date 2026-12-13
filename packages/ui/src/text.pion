@@ -152,7 +152,9 @@ struct Glyph {
 }
 
 ///|
-/// The strings shaped in one font (size, weight, style) with one letter spacing and effective CJK companion config.
+/// The strings shaped in one font (size, weight, style) with one letter spacing and effective CJK companion config,
+/// read as paragraphs left to right or, `rtl`, right to left (View::dir): each its own shapes, kept, counted, thinned
+/// and let go alike.
 struct FontShapes {
   size : Double
   weight : Int
@@ -161,6 +163,7 @@ struct FontShapes {
   cjk_slot : Int
   cjk_scale_pct : Int
   cjk_weight_off : Int
+  rtl : Bool
   map : collections::OrderedMap[String, Shaped]
 }
 
@@ -677,10 +680,42 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
     return Option::None
   }
   let big = shape(text, size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
-  if big.keys.length() == s.keys.length() {
-    Some(big.keys)
-  } else {
-    Option::None
+  if big.keys.length() != s.keys.length() {
+    return Option::None
+  }
+  // (each mirrored character as `s`'s paragraph reads it, L4: its levels, not those of the words shaped again here)
+  match s.bidi {
+    Some(bd) => {
+      let keys = big.keys.copy()
+      bidi_mirror_keys(text, bd, s.starts, s.lens, keys, fn(_, c) {
+        let one = shape(c.unsafe_to_char().to_string(), size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
+        if one.keys.length() == 1 { one.keys[0] } else { -1 }
+      })
+      Some(keys)
+    }
+    Option::None => Some(big.keys)
+  }
+}
+
+///|
+/// L4 for clusters shaped in pieces or again: each cluster of one code unit (`starts`, `lens` in `text`) that has a
+/// mirror image, with a key to draw (not a drawing's, not one drawn as nothing), drawn as its paragraph `bd` reads it:
+/// its mirror where its level is odd, itself where even, its key `key_of(cluster, character)` where it is not that
+/// already (a key of -1: left as it was). `keys` is the caller's own, written in place.
+fn bidi_mirror_keys(text : String, bd : text::Bidi, starts : Array[Int], lens : Array[Int], keys : Array[Int], key_of : (Int, Int) -> Int) -> Unit {
+  for k in 0..<starts.length() {
+    if lens[k] != 1 || keys[k] < 0 {
+      continue
+    }
+    let c = utf16::code_unit_at(text, starts[k]).to_int()
+    let m = text::mirror(c)
+    if m == c {
+      continue
+    }
+    let key = key_of(k, if bd.levels[starts[k]] % 2 == 1 { m } else { c })
+    if key >= 0 {
+      keys[k] = key
+    }
   }
 }
 
@@ -938,9 +973,9 @@ fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, 
 
 ///|
 /// The shapes of one font (with its effective CJK companion config): looked up by the string alone, no key to build.
-fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int) -> collections::OrderedMap[String, Shaped] {
+fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool) -> collections::OrderedMap[String, Shaped] {
   match text_cache.last_font {
-    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off => return f.map
+    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off && f.rtl == rtl => return f.map
     _ => ()
   }
   for f in text_cache.fonts {
@@ -950,13 +985,14 @@ fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_s
     f.spacing == spacing &&
     f.cjk_slot == cjk_slot &&
     f.cjk_scale_pct == cjk_scale_pct &&
-    f.cjk_weight_off == cjk_weight_off {
+    f.cjk_weight_off == cjk_weight_off &&
+    f.rtl == rtl {
       text_cache.last_font = Some(f)
       return f.map
     }
   }
   let map : collections::OrderedMap[String, Shaped] = collections::ordered_map_new()
-  let f : FontShapes = FontShapes::{ size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, map: map }
+  let f : FontShapes = FontShapes::{ size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, map: map }
   text_cache.fonts.push(f)
   text_cache.last_font = Some(f)
   map
@@ -2085,8 +2121,7 @@ fn merge_non_joining_clusters(
 ///|
 /// With `spacing` (letter spacing, as Android's: each cluster's advance has it, half before its piece and half
 /// after), shaped with no ligatures (@hostapi.style_no_ligatures): a ligature's letters would not be spaced.
-fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None) -> Shaped {
-
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false) -> Shaped {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
   let style = if spacing != 0.0 { style | hostapi::style_no_ligatures } else { style }
@@ -2111,7 +2146,8 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
     Option::None => ()
   }
   let cjk_scale = cjk_scale_pct.to_double() / 100.0
-  let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off)
+  // (right to left, its levels read from a paragraph that runs so: shapes of their own, beside the left to right ones)
+  let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl)
   match shapes.get(text) {
     Some(s) => {
       s.used = text_cache.frame
@@ -2525,7 +2561,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
         }
         Option::None => empty_shape_ints
       }
-      let bd = if !has_bidi { None } else { text::bidi_mixed(text) }
+      let bd = if rtl { Some(text::Bidi::new(text, dir=1)) } else if !has_bidi { None } else { text::bidi_mixed(text) }
       // L4: a bracket (or another mirrored character) reading right to left is drawn as its mirror image, ")" for
       // "(" (each cluster is drawn on its own, out of the line the shaper would have mirrored it in)
       match bd {
@@ -3730,10 +3766,12 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 }
 
 ///|
-fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set) -> TextLayout {
+/// `rtl`: read as a paragraph right to left (View::dir), for words of one set of faces; words in sets of their own
+/// (`set`: a document's or an editor's, shape_set) are read left to right, their levels their own.
+fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false) -> TextLayout {
 
   let s = if set.is_empty() {
-    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override)
+    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override, rtl=rtl)
   } else {
     shape_set(text, size, weight, style, set)
   }

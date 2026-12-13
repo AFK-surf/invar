@@ -1,0 +1,532 @@
+// A single-line lg text field on iOS (feel 1) held by a finger: the system's floating edit menu (UIEditMenuInteraction,
+// @hostapi.text_menu) over its caret or the word held, as iOS's own fields offer it; a tap a caret, a finger sliding off
+// it or scrolling no menu; a mouse or an iPad's pointer still drags what is picked from the press; Android's as before.
+
+import "halt"
+import "signals"
+import "ui"
+import "view"
+
+fn ifm_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("ios_field_menu_test: \{msg}", loc="ios_field_menu_test.pion")
+  }
+}
+
+// (@hostapi.text_menu_*: what the floating menu offers)
+let ifm_cut : Int = 1
+
+let ifm_copy : Int = 2
+
+let ifm_paste : Int = 4
+
+let ifm_select_all : Int = 8
+
+fn ifm_bounds(id : signals::Ref[Option[view::NodeId]]) -> (Double, Double, Double, Double) {
+  match (ui::view_tree(), id.v) {
+    (Some(tr), Some(nid)) =>
+    match tr.drawn_bounds(nid, drawn=true) {
+      Some(b) => b
+      None => halt::saying("ios_field_menu_test: field not drawn", loc="ios_field_menu_test.pion")
+    }
+    _ => halt::saying("ios_field_menu_test: no tree or field", loc="ios_field_menu_test.pion")
+  }
+}
+
+// One flat single-line lg field (a secret's where `secret`) at the top of a 390-wide window, below it a tall column the
+// window scrolls, as a phone's form; on `platform` (1 iOS, 2 Android) pointed at by `pointing`.
+fn ifm_tester(field : ui::Field, id : signals::Ref[Option[view::NodeId]], platform : Int, pointing : ui::Pointing, secret? : Bool) -> ui::Tester {
+  let secret = secret.unwrap_or(false)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill() |> ignore
+    ui::scroll_box(root, fn(inner : view::View) {
+      inner.gap(12.0) |> ignore
+      let b = inner.box(fn(b : view::View) {
+        b.width(300.0) |> ignore
+        liquid_text_field_node(b, field, placeholder="Email", flat=true, secret=secret) |> ignore
+      })
+      id.v = Some(b.id())
+      inner.box(fn(sp : view::View) { sp.height(1600.0).width(300.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=390.0, h=700.0, platform=platform, pointing=pointing, corners_held=false)
+  t.run_for(400.0)
+  assert_apple_ui(t, label="ios_field_menu")
+  t
+}
+
+// (a finger held still at (x, y) past the long press, then let go there)
+fn ifm_hold(t : ui::Tester, x : Double, y : Double) -> Unit {
+  t.press_at(x, y)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.release(x, y)
+  t.run_for(50.0)
+}
+
+fn ifm_menu_can(t : ui::Tester) -> Int {
+  let (shown, _, _, _, _, can) = t.text_menu()
+  if shown {
+    can
+  } else {
+    -1
+  }
+}
+
+test "ios field menu: a finger held on an empty single-line lg field focuses it, its menu over the caret offers paste" {
+  let field = ui::Field::new()
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  t.press_at(x + w * 0.5, y + h * 0.5)
+  // (held, not yet the long press: nothing taken as the finger went down, no focus, no menu)
+  t.run_for(100.0)
+  ifm_check(!field.focused(), "a finger on an iOS field must wait for the hold or the tap, not take the field as it goes down")
+  t.run_for(ui::long_press_ms)
+  ifm_check(field.focused(), "the long press must focus the field")
+  t.release(x + w * 0.5, y + h * 0.5)
+  t.run_for(50.0)
+  let can = ifm_menu_can(t)
+  ifm_check(can >= 0, "the system edit menu must be shown over the empty field's caret")
+  ifm_check((can & ifm_paste) != 0, "an empty field's menu offers paste, got \{can}")
+  ifm_check((can & (ifm_cut | ifm_copy | ifm_select_all)) == 0, "nothing to cut, copy or select in an empty field, got \{can}")
+  // (the menu put away as the field loses the focus: a tap far below, on the page)
+  t.tap(x + w * 0.5, y + 500.0)
+  t.run_for(50.0)
+  ifm_check(ifm_menu_can(t) < 0, "the menu must go away once the field lets go of the focus")
+  t.dispose()
+}
+
+test "ios field menu: a finger held on a word picks it; held past the words, the caret and a menu that can select all" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  // (past the words' end, in the field's blank: the caret at the end, nothing picked)
+  ifm_hold(t, x + w - 20.0, y + h * 0.5)
+  ifm_check(field.focused(), "the long press past the words must focus the field")
+  let (a0, b0) = field.selection()
+  ifm_check(a0 == b0 && b0 == 11, "held past the words: the caret at their end, nothing picked, got \{a0}..\{b0}")
+  let can0 = ifm_menu_can(t)
+  ifm_check(can0 >= 0, "the menu must be shown over the caret held past the words")
+  ifm_check((can0 & ifm_paste) != 0 && (can0 & ifm_select_all) != 0, "caret menu offers paste and select all, got \{can0}")
+  ifm_check((can0 & (ifm_cut | ifm_copy)) == 0, "nothing picked: no cut or copy, got \{can0}")
+  // (select all from it: all picked, the menu over it now offering cut and copy)
+  t.key(ui::key_code_select_all)
+  t.run_for(50.0)
+  let (a1, b1) = field.selection()
+  ifm_check(a1 == 0 && b1 == 11, "select all from the menu picks all of it, got \{a1}..\{b1}")
+  let can1 = ifm_menu_can(t)
+  ifm_check(can1 >= 0 && (can1 & (ifm_cut | ifm_copy)) == (ifm_cut | ifm_copy), "after select all: cut and copy, got \{can1}")
+  t.dispose()
+}
+
+test "ios field menu: a held word is picked with the menu over it" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, _, h) = ifm_bounds(id)
+  // (the first word, a few points into it from the field's leading padding)
+  ifm_hold(t, x + 24.0, y + h * 0.5)
+  let (a, b) = field.selection()
+  ifm_check(a == 0 && b == 5, "held on the first word picks it, got \{a}..\{b}")
+  let can = ifm_menu_can(t)
+  ifm_check(can >= 0 && (can & (ifm_cut | ifm_copy | ifm_paste)) == (ifm_cut | ifm_copy | ifm_paste), "the word's menu offers cut, copy, paste, got \{can}")
+  t.dispose()
+}
+
+test "ios field menu: a tap puts the caret, a finger sliding off or scrolling the page brings no menu" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  // (a finger dragged up from the field past the slop before the long press: the page scrolled, the field untouched)
+  t.drag(x + w * 0.5, y + h * 0.5, x + w * 0.5, y + h * 0.5 - 200.0, steps=8)
+  t.run_for(ui::long_press_ms + 100.0)
+  ifm_check(!field.focused(), "a finger that scrolls from the field must not focus it")
+  ifm_check(ifm_menu_can(t) < 0, "a scroll from the field brings no menu")
+  ifm_check(y - ifm_bounds(id).1 > 100.0, "the finger moving on from the field scrolls the page")
+  t.dispose()
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  // (a plain tap: the caret, the field focused, no menu)
+  t.tap(x + w - 20.0, y + h * 0.5)
+  t.run_for(50.0)
+  ifm_check(field.focused(), "a tap focuses the field")
+  ifm_check(ifm_menu_can(t) < 0, "a first tap brings no menu")
+  // (held, then slid off past the slop before the long press: called off, no menu)
+  t.press_at(x + 30.0, y + h * 0.5)
+  t.run_for(100.0)
+  t.move_to(x + 30.0, y + h * 0.5 + 60.0)
+  t.run_for(ui::long_press_ms)
+  t.release(x + 30.0, y + h * 0.5 + 60.0)
+  t.run_for(50.0)
+  ifm_check(ifm_menu_can(t) < 0, "a finger slid off before the long press brings no menu")
+  t.dispose()
+}
+
+test "ios field menu: a secret field held offers paste and select all, never cut or copy" {
+  let field = ui::Field::new(text="hunter2")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger, secret=true)
+  let (x, y, _, h) = ifm_bounds(id)
+  ifm_hold(t, x + 24.0, y + h * 0.5)
+  ifm_check(field.focused(), "the long press focuses the secret field")
+  let (a, b) = field.selection()
+  ifm_check(a == b, "a secret's word is not picked by a hold, got \{a}..\{b}")
+  let can = ifm_menu_can(t)
+  ifm_check(can >= 0 && (can & ifm_paste) != 0, "the secret's menu offers paste, got \{can}")
+  ifm_check((can & (ifm_cut | ifm_copy)) == 0, "a secret is never cut or copied, got \{can}")
+  t.dispose()
+}
+
+test "ios field menu: a mouse or an iPad's pointer still takes the field as it goes down and drags what is picked" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Mouse)
+  let (x, y, w, h) = ifm_bounds(id)
+  t.press_at(x + 14.0, y + h * 0.5)
+  ifm_check(field.focused(), "a pointer's press focuses the field at once")
+  t.move_to(x + w - 20.0, y + h * 0.5)
+  t.run_for(ui::long_press_ms + 50.0)
+  t.release(x + w - 20.0, y + h * 0.5)
+  t.run_for(50.0)
+  let (a, b) = field.selection()
+  ifm_check(a != b, "a pointer dragged from the press picks what it went over, got \{a}..\{b}")
+  ifm_check(ifm_menu_can(t) < 0, "a pointer's press and drag brings no floating menu")
+  t.dispose()
+}
+
+test "ios field menu: Android's field held still picks the word with its menu, as before" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 2, ui::Pointing::Finger)
+  let (x, y, _, h) = ifm_bounds(id)
+  ifm_hold(t, x + 24.0, y + h * 0.5)
+  let (a, b) = field.selection()
+  ifm_check(a == 0 && b == 5, "Android: held on the first word picks it, got \{a}..\{b}")
+  let can = ifm_menu_can(t)
+  ifm_check(can >= 0 && (can & (ifm_cut | ifm_copy)) == (ifm_cut | ifm_copy), "Android: the word's menu, got \{can}")
+  t.dispose()
+}
+
+test "ios field menu: the menu's Select picks the system's word and keeps the menu over it" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  ifm_hold(t, x + w - 20.0, y + h * 0.5)
+  ifm_check(ifm_menu_can(t) >= 0, "the caret's menu is up before Select")
+  t.ime_select(6, 11, from_menu=true)
+  t.run_for(50.0)
+  let (a, b) = field.selection()
+  ifm_check(a == 6 && b == 11, "Select picks the word, got \{a}..\{b}")
+  let can = ifm_menu_can(t)
+  ifm_check(can >= 0, "the menu stays up over the word Select picked")
+  ifm_check((can & (ifm_cut | ifm_copy | ifm_paste)) == (ifm_cut | ifm_copy | ifm_paste), "the word's menu: cut, copy, paste, got \{can}")
+  // (copy from it: the word on the clipboard, the field's words unchanged)
+  t.key(ui::key_code_copy)
+  t.run_for(50.0)
+  ifm_check(field.text() == "hello world", "copy leaves the words as they are, got \{field.text()}")
+  t.dispose()
+}
+
+test "ios field menu: an ordinary keyboard range never revives a dismissed caret menu" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  ifm_hold(t, x + w - 20.0, y + h * 0.5)
+  ifm_check(ifm_menu_can(t) >= 0, "the caret requested its menu")
+  // UIKit may have dismissed the menu without another frame from the field.
+  t.ime_select(6, 11)
+  t.run_for(50.0)
+  let (a, b) = field.selection()
+  ifm_check(a == 6 && b == 11, "the keyboard still moves the range")
+  ifm_check(ifm_menu_can(t) < 0, "an ordinary range must not revive the menu")
+  t.dispose()
+}
+
+test "ios field menu: the keyboard moving the caret or picking with no menu up brings none" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  t.tap(x + w - 20.0, y + h * 0.5)
+  t.run_for(50.0)
+  ifm_check(field.focused() && ifm_menu_can(t) < 0, "tapped: focused, no menu")
+  // (the keyboard's trackpad, a two-finger pick on it: setSelectedTextRange with no menu up)
+  t.ime_select(0, 5)
+  t.run_for(50.0)
+  let (a, b) = field.selection()
+  ifm_check(a == 0 && b == 5, "the input method's pick is the field's, got \{a}..\{b}")
+  ifm_check(ifm_menu_can(t) < 0, "a pick by the keyboard with no menu up brings none")
+  t.dispose()
+}
+
+test "ios field menu: elsewhere a range the input method moves with the caret's menu up lets it go, as before" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 2, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  ifm_hold(t, x + w - 20.0, y + h * 0.5)
+  ifm_check(ifm_menu_can(t) >= 0, "Android: the caret's menu is up after the hold past the words")
+  t.ime_select(6, 11)
+  t.run_for(50.0)
+  let (a, b) = field.selection()
+  ifm_check(a == 6 && b == 11, "Android: the input method's range is the field's, got \{a}..\{b}")
+  ifm_check(ifm_menu_can(t) < 0, "Android: a range the input method moves lets the menu go, as before")
+  t.dispose()
+}
+
+test "ios field menu: an iPad's pointer, its events said a mouse's by the host, takes the field at once; a finger after it waits" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  // (an iPad: a finger's hand as it starts; its pointer's presses come as a mouse's, event_finger 0: ios_app.m)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  t.host_says_finger(Some(false))
+  t.press_at(x + 14.0, y + h * 0.5)
+  ifm_check(field.focused(), "the pointer's press focuses the field as it goes down")
+  ifm_check(ui::pointing() is ui::Pointing::Mouse, "the pointer's press said a mouse's makes the hand a mouse")
+  t.move_to(x + w - 20.0, y + h * 0.5)
+  t.run_for(50.0)
+  t.release(x + w - 20.0, y + h * 0.5)
+  t.run_for(50.0)
+  let (a, b) = field.selection()
+  ifm_check(a != b, "the pointer dragged from its press picks what it went over at once, got \{a}..\{b}")
+  ifm_check(ifm_menu_can(t) < 0, "the pointer's press and drag brings no floating menu")
+  // (a finger on the same screen after it: its touches, the host saying nothing of them, a finger's hand again)
+  t.host_says_finger(None)
+  t.touch_raw(0, 21, x + 14.0, y + h * 0.5, t.time())
+  t.run_for(30.0)
+  ifm_check(ui::pointing() is ui::Pointing::Finger, "a finger's touch after the pointer makes the hand a finger's")
+  t.touch_raw(2, 21, x + 14.0, y + h * 0.5, t.time())
+  t.run_for(50.0)
+  t.dispose()
+}
+
+test "ios field menu: a finger's touches on an iPad that began with a mouse's hand wait, dragging nothing from the press" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Mouse)
+  let (x, y, w, h) = ifm_bounds(id)
+  t.touch_raw(0, 9, x + 14.0, y + h * 0.5, t.time())
+  t.run_for(30.0)
+  ifm_check(!field.focused() && ui::pointing() is ui::Pointing::Finger, "a finger's touch waits, its hand a finger's")
+  t.touch_raw(1, 9, x + w - 20.0, y + h * 0.5, t.time())
+  t.run_for(100.0)
+  t.touch_raw(2, 9, x + w - 20.0, y + h * 0.5, t.time())
+  t.run_for(60.0)
+  let (a, b) = field.selection()
+  ifm_check(a == b, "a finger moved on before the long press picks nothing, got \{a}..\{b}")
+  t.dispose()
+}
+
+test "ios field menu: an empty field tapped, then held by the finger, offers paste alone; pasted, the menu goes" {
+  let field = ui::Field::new()
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, h) = ifm_bounds(id)
+  let (xx, yy) = (x + w * 0.5, y + h * 0.5)
+  t.touch_raw(0, 7, xx, yy, t.time())
+  t.run_for(50.0)
+  t.touch_raw(2, 7, xx, yy, t.time())
+  t.set_ime_inset(290.0)
+  t.run_for(600.0)
+  ifm_check(field.focused() && ifm_menu_can(t) < 0, "a tap focuses the empty field with no menu")
+  let link = "https://example.com/subscribe"
+  t.clipboard_gives(link)
+  t.touch_raw(0, 8, xx, yy, t.time())
+  t.run_for(ui::long_press_ms + 400.0)
+  t.touch_raw(2, 8, xx, yy, t.time())
+  t.run_for(50.0)
+  ifm_check(ifm_menu_can(t) == ifm_paste, "the empty field held offers paste alone, got \{ifm_menu_can(t)}")
+  t.paste(link)
+  t.run_for(50.0)
+  ifm_check(field.text() == link && ifm_menu_can(t) < 0, "pasted: the words in, the menu gone")
+  t.dispose()
+}
+
+// (what the iOS host hands on of a finger and an iPad's pointer together: one source's gesture at a time, the first
+// press taken holding the canvas, the other's touches turned away whole (ios_app.m's gesture_begin; the host's own
+// test, scripts/test-ios-edit-menu.sh); here the field fed what is handed on)
+
+test "ios field menu: a finger down first, a pointer's press on the field meanwhile turned away: the field untouched" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, w, _) = ifm_bounds(id)
+  let (fx, fy) = (x + w - 20.0, y + 140.0)
+  // (the finger's alone: down below the field, moved, let go; the pointer's press, drag and let-go none of it)
+  t.touch_raw(0, 1, fx, fy, t.time())
+  t.run_for(20.0)
+  t.touch_raw(1, 1, fx, fy - 20.0, t.time())
+  t.run_for(20.0)
+  t.touch_raw(2, 1, fx, fy - 20.0, t.time())
+  t.run_for(60.0)
+  let (a, b) = field.selection()
+  ifm_check(!field.focused() && a == b, "a pointer's press turned away focuses and picks nothing, got \{a}..\{b}")
+  t.type_text("X")
+  ifm_check(field.text() == "hello world", "the words kept, got \{field.text()}")
+  t.dispose()
+}
+
+test "ios field menu: a pointer's press first, fingers meanwhile turned away: its drag picks, the words kept till typed over" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, _, h) = ifm_bounds(id)
+  let (px, py) = (x + 14.0, y + h * 0.5)
+  t.host_says_finger(Some(false))
+  t.press_at(px, py)
+  t.run_for(20.0)
+  t.move_to(px + 40.0, py)
+  t.run_for(40.0)
+  t.release(px + 40.0, py)
+  t.run_for(60.0)
+  let (a, b) = field.selection()
+  ifm_check(field.focused() && a == 0 && b > 0 && b < 11, "the pointer's own drag picks from its press, got \{a}..\{b}")
+  ifm_check(field.text() == "hello world", "nothing typed: the words kept, got \{field.text()}")
+  t.host_says_finger(None)
+  t.type_text("X")
+  let rest = "hello world".slice(b, 11)
+  ifm_check(field.text() == "X" + rest, "typed: what was picked replaced, got \{field.text()}")
+  t.dispose()
+}
+
+test "ios field menu: a pointer's press called off, a finger's new gesture after it is a finger's" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, _, h) = ifm_bounds(id)
+  t.host_says_finger(Some(false))
+  t.press_at(x + 14.0, y + h * 0.5)
+  t.run_for(20.0)
+  t.touch_at(3, x + 14.0, y + h * 0.5, t.time())
+  t.run_for(60.0)
+  t.host_says_finger(None)
+  t.touch_raw(0, 5, x + 24.0, y + h * 0.5, t.time())
+  t.run_for(ui::long_press_ms + 100.0)
+  t.touch_raw(2, 5, x + 24.0, y + h * 0.5, t.time())
+  t.run_for(60.0)
+  let (a, b) = field.selection()
+  ifm_check(ui::pointing() is ui::Pointing::Finger, "the finger's gesture a finger's hand")
+  ifm_check(a == 0 && b == 5 && ifm_menu_can(t) >= 0, "the finger held on a word picks it with the menu, got \{a}..\{b}")
+  t.dispose()
+}
+
+// (what is composed, ended by the person's own hand on the field: committed once, the input method told it is let go
+// before it is told the words and the pick (EditorState::commit_composing_by_hand); not as a press that scrolls)
+
+// A focused "hello " composing "ni" at its end, a finger's (iOS), and how often the host was told to let go then.
+fn ifm_composing(field : ui::Field, id : signals::Ref[Option[view::NodeId]], pointing? : ui::Pointing) -> (ui::Tester, Int) {
+  let t = ifm_tester(field, id, 1, pointing.unwrap_or(ui::Pointing::Finger))
+  let (x, y, w, h) = ifm_bounds(id)
+  t.tap(x + w - 20.0, y + h * 0.5)
+  t.run_for(600.0)
+  t.compose("ni")
+  t.run_for(60.0)
+  ifm_check(field.composing(), "composing ni")
+  (t, t.ime_let_go())
+}
+
+// (the host told the words and the pick the field has, nothing composed)
+fn ifm_host_agrees(t : ui::Tester, field : ui::Field, what : String) -> Unit {
+  let (active, words, a, b) = t.ime()
+  let (sa, sb) = field.selection()
+  // (the host's pick start to end, whichever way the field's runs)
+  let (fa, fb) = if sa <= sb { (sa, sb) } else { (sb, sa) }
+  ifm_check(active && words == field.text() && a == fa && b == fb, "\{what}: host told '\{words}' \{a}..\{b}, field '\{field.text()}' \{fa}..\{fb}")
+}
+
+test "ios field menu: a long press while composing commits it once, the input method let go; typed after, the pick replaced" {
+  let field = ui::Field::new(text="hello ")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let (t, before) = ifm_composing(field, id)
+  let (x, y, _, h) = ifm_bounds(id)
+  t.touch_raw(0, 3, x + 24.0, y + h * 0.5, t.time())
+  t.run_for(ui::long_press_ms + 400.0)
+  t.touch_raw(2, 3, x + 24.0, y + h * 0.5, t.time())
+  t.run_for(60.0)
+  let (a, b) = field.selection()
+  ifm_check(!field.composing() && field.text() == "hello ni", "committed once, got \{field.text()}")
+  ifm_check(t.ime_let_go() == before + 1, "the input method told to let go once, \{t.ime_let_go() - before}")
+  ifm_check(a == 0 && b == 5 && ifm_menu_can(t) >= 0, "the held word picked with the menu, got \{a}..\{b}")
+  ifm_host_agrees(t, field, "after the long press")
+  // Deliberate new typing replaces the selection. This cannot simulate a particular keyboard's candidate queue.
+  t.type_text("你")
+  ifm_check(field.text() == "你 ni", "typed over the pick, got \{field.text()}")
+  t.dispose()
+}
+
+test "ios field menu: a tap and a double tap while composing commit it once each, the input method let go" {
+  let field = ui::Field::new(text="hello ")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let (t, before) = ifm_composing(field, id)
+  let (x, y, _, h) = ifm_bounds(id)
+  t.tap(x + 24.0, y + h * 0.5)
+  t.run_for(400.0)
+  ifm_check(!field.composing() && field.text() == "hello ni", "the tap commits, got \{field.text()}")
+  ifm_check(t.ime_let_go() == before + 1, "a tap: let go once, \{t.ime_let_go() - before}")
+  let (a, b) = field.selection()
+  ifm_check(a == b && a < 5, "tap moves the caret into hello, got \{a}..\{b}")
+  ifm_host_agrees(t, field, "after the tap")
+  t.dispose()
+  let field = ui::Field::new(text="hello ")
+  let (t, before) = ifm_composing(field, id)
+  let (x, y, _, h) = ifm_bounds(id)
+  t.tap(x + 24.0, y + h * 0.5)
+  t.run_for(60.0)
+  t.tap(x + 24.0, y + h * 0.5)
+  t.run_for(400.0)
+  ifm_check(!field.composing() && field.text() == "hello ni", "the double tap commits, got \{field.text()}")
+  ifm_check(t.ime_let_go() == before + 1, "a double tap: let go once, \{t.ime_let_go() - before}")
+  let (a, b) = field.selection()
+  ifm_check(a == 0 && b == 5, "double tap selects hello, got \{a}..\{b}")
+  ifm_host_agrees(t, field, "after the double tap")
+  t.dispose()
+}
+
+test "ios field menu: a pointer's Shift press while composing commits it once and widens the pick" {
+  let field = ui::Field::new(text="hello ")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let (t, before) = ifm_composing(field, id, pointing=ui::Pointing::Mouse)
+  let (x, y, _, h) = ifm_bounds(id)
+  t.host_says_finger(Some(false))
+  t.hold_mods(ui::mod_shift_key)
+  t.press_at(x + 14.0, y + h * 0.5)
+  t.release(x + 14.0, y + h * 0.5)
+  t.hold_mods(0)
+  t.run_for(60.0)
+  let (a, b) = field.selection()
+  ifm_check(!field.composing() && field.text() == "hello ni", "committed once, got \{field.text()}")
+  ifm_check(t.ime_let_go() == before + 1, "let go once, \{t.ime_let_go() - before}")
+  ifm_check(a != b, "the Shift press widens the pick, got \{a}..\{b}")
+  ifm_host_agrees(t, field, "after the Shift press")
+  t.dispose()
+}
+
+test "ios field menu: a finger going down on the field while composing and scrolling the page ends nothing" {
+  let field = ui::Field::new(text="hello ")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let (t, before) = ifm_composing(field, id)
+  let (x, y, w, h) = ifm_bounds(id)
+  t.drag(x + w * 0.5, y + h * 0.5, x + w * 0.5, y + h * 0.5 - 200.0, steps=8)
+  t.run_for(ui::long_press_ms + 100.0)
+  ifm_check(y - ifm_bounds(id).1 > 100.0, "the page actually scrolled")
+  ifm_check(field.composing(), "still composing, got \{field.text()}")
+  ifm_check(t.ime_let_go() == before, "nothing let go, \{t.ime_let_go() - before}")
+  t.dispose()
+}
+
+test "ios field menu: a long press with nothing composed tells no let-go" {
+  let field = ui::Field::new(text="hello world")
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = ifm_tester(field, id, 1, ui::Pointing::Finger)
+  let (x, y, _, h) = ifm_bounds(id)
+  let before = t.ime_let_go()
+  ifm_hold(t, x + 24.0, y + h * 0.5)
+  ifm_check(t.ime_let_go() == before, "no let-go with nothing composed, \{t.ime_let_go() - before}")
+  ifm_host_agrees(t, field, "after the long press")
+  t.dispose()
+}

@@ -1101,7 +1101,6 @@ fn computed_end_update(c : Int, prev_sub : Int) -> Unit {
   g.nodes[c].flags = g.nodes[c].flags & bit_not(flag_recursed_check)
   purge_deps(c)
   finish_computed_read(c)
-  computed_afters_due()
 }
 
 fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
@@ -1123,10 +1122,11 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
   }
   state.value = Some(value)
   computed_end_update(c, prev_sub)
-  match old_value {
+  let changed = match old_value {
     Some(old) => !(state.same)(old, value)
     None => true
   }
+  changed
 }
 
 fn record_batch_read_dirty(s : Int) -> Unit {
@@ -1173,8 +1173,7 @@ fn run_effect(e : Int) -> Unit {
       o.marked_by = ""
       return
     }
-    let dirty = (flags & flag_dirty) != 0 ||
-      ((flags & flag_pending) != 0 && g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
+    let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && check_dirty_settled(e))
     if !g.nodes[e].alive || g.nodes[e].gen != e_gen || o.gone || g.nodes[e].watch_id != wid {
       return
     }
@@ -1196,7 +1195,7 @@ fn run_effect(e : Int) -> Unit {
     }
     return
   }
-  let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
+  let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && check_dirty_settled(e))
   if !g.nodes[e].alive || g.nodes[e].gen != e_gen || g.nodes[e].flags == 0 {
     return
   }
@@ -1384,32 +1383,114 @@ pub fn with_cause[T](cause : Int, f : () -> T) -> T {
 }
 
 pub fn after_computing(f : () -> Unit) -> Unit {
-  if g.computing > 0 {
+  // (put off while a computed is worked out or held, or while what was put off runs: run after, in the order put off)
+  if g.computing > 0 || g.afters_held > 0 || g.draining_afters {
     g.computed_afters.push(Some(f))
   } else {
     f()
   }
 }
 
+/// check_dirty for an effect or a watch `e` (no computed: nothing reads it), then what after_computing put off while the
+/// computeds on its way were brought up to date, each of which has told its readers by now.
+fn check_dirty_settled(e : Int) -> Bool {
+  check_dirty_settled_res(e) is CheckDirty::Dirty
+}
+
+/// What check_dirty_settled answers, as check_dirty does. While what was put off runs, `e` is held as on its way
+/// (flag_recursed_check, as run_effect holds an effect it runs): a write to what it reads marks it pending again rather
+/// than being taken as told already (it was pending as it was checked), and it is not queued again; a stop of it is put
+/// off till then. Found pending again, it is checked again: dirty only if what it reads did change.
+fn check_dirty_settled_res(e : Int) -> CheckDirty {
+  let e_gen = g.nodes[e].gen
+  let alive = fn() { g.nodes[e].alive && g.nodes[e].gen == e_gen }
+  // (stopped from what was put off: let go now, as run_effect lets go one stopped as it ran)
+  let stopped = fn() {
+    if (g.nodes[e].flags & flag_dispose_after_update) == 0 {
+      return false
+    }
+    g.nodes[e].flags = g.nodes[e].flags & bit_not(flag_recursed_check)
+    if g.nodes[e].kind == kind_watch {
+      effect_scope_oper(e)
+    } else {
+      effect_oper(e)
+    }
+    true
+  }
+  while true {
+    let res = if g.nodes[e].deps >= 0 { check_dirty(g.nodes[e].deps, e) } else { CheckDirty::Clean }
+    // (let go meanwhile: what was put off runs all the same, its slot, another's now perhaps, left alone)
+    if !alive() {
+      computed_afters_due()
+      return res
+    }
+    // (inside a run of what was put off, or held: that run takes what this puts off, this one only checks)
+    if g.computing > 0 || g.afters_held > 0 || g.draining_afters || g.computed_afters.length() == 0 {
+      return res
+    }
+    if res is CheckDirty::Dirty {
+      // (found dirty: said so on it before what was put off runs, as check_dirty says it of no single reader of what it
+      // brought up to date, so that one asking of it meanwhile (Watch::changed_now, a read out) finds it changed)
+      g.nodes[e].flags = (g.nodes[e].flags & bit_not(flag_pending)) | flag_recursed_check | flag_dirty
+      computed_afters_due()
+      if !alive() || stopped() {
+        return CheckDirty::Clean
+      }
+      g.nodes[e].flags = g.nodes[e].flags & bit_not(flag_recursed_check)
+      let flags = g.nodes[e].flags
+      if (flags & flag_dirty) != 0 {
+        return CheckDirty::Dirty
+      }
+      // (read again meanwhile, what it said taken there: nothing to tell, unless that read is told again since)
+      if (flags & flag_pending) == 0 {
+        return CheckDirty::Clean
+      }
+      continue
+    }
+    g.nodes[e].flags = (g.nodes[e].flags & bit_not(flag_pending | flag_recursed)) | flag_recursed_check
+    computed_afters_due()
+    if !alive() || stopped() {
+      return CheckDirty::Clean
+    }
+    g.nodes[e].flags = g.nodes[e].flags & bit_not(flag_recursed_check | flag_recursed)
+    let flags = g.nodes[e].flags
+    if (flags & flag_dirty) != 0 {
+      return CheckDirty::Dirty
+    }
+    // (told nothing: watching again, never left with no flags, which run_effect reads as let go)
+    if (flags & flag_pending) == 0 {
+      g.nodes[e].flags = flag_watching | (flags & flag_has_child_effect)
+      return res
+    }
+  }
+  CheckDirty::Clean
+}
+
+
+/// Runs what after_computing put off, once no computed is being worked out. Never from inside update_computed: a
+/// computed it brought up to date has not yet marked its readers dirty there, and a write the callback makes flushes
+/// effects that would read those readers' old values as clean.
 fn computed_afters_due() -> Unit {
-  if g.computing > 0 || g.computed_afters.length() == 0 {
+  if g.computing > 0 || g.afters_held > 0 || g.draining_afters || g.computed_afters.length() == 0 {
     return
   }
-  let due : Array[() -> Unit] = []
-  for i in 0..<g.computed_afters.length() {
-    match g.computed_afters[i] {
-      Some(f) => due.push(f)
-      None => ()
-    }
-    g.computed_afters[i] = None
-  }
-  g.computed_afters.clear()
+  // (run in the order put off, one put off meanwhile run after by this same run, never in a run inside it)
+  g.draining_afters = true
   let was = g.active_sub
   g.active_sub = -1
-  for f in due {
-    f()
+  let mut i = 0
+  while i < g.computed_afters.length() {
+    let f = g.computed_afters[i]
+    g.computed_afters[i] = None
+    i = i + 1
+    match f {
+      Some(run) => run()
+      None => ()
+    }
   }
   g.active_sub = was
+  g.computed_afters.clear()
+  g.draining_afters = false
 }
 
 fn report_untracked_read(node_id : Int) -> Unit {
@@ -1464,7 +1545,6 @@ fn computed_init_end(node_id : Int, prev_sub : Int) -> Unit {
   g.active_sub = prev_sub
   g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_recursed_check)
   finish_computed_read(node_id)
-  computed_afters_due()
 }
 
 fn computed_unwatch_if_unused(node_id : Int) -> Unit {
@@ -1524,9 +1604,13 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     } else {
       ensure_computed_slot(state)
     }
+    // (what after_computing put off held till its same is asked and its readers are told: a computed a same or a
+    // reader reads meanwhile runs none of it, afters_held)
+    g.afters_held += 1
     if update_computed(nid, state) {
       computed_after_update(nid, state.node_id)
     }
+    g.afters_held -= 1
   } else if flags == 0 {
     let prev_sub = computed_init_begin(node_id)
     let init_val = match state.ctx_enter {
@@ -1556,6 +1640,8 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   if is_untracked {
     computed_unwatch_if_unused(state.node_id)
   }
+  // (what after_computing put off runs once this computed is up to date and has told its readers, never between)
+  computed_afters_due()
   value
 }
 
@@ -2176,8 +2262,7 @@ fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
     return
   }
   if (g.nodes[e].flags & (flag_dirty | flag_pending)) != 0 {
-    let dirty = (g.nodes[e].flags & flag_dirty) != 0 ||
-      (g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
+    let dirty = (g.nodes[e].flags & flag_dirty) != 0 || check_dirty_settled(e)
     if !watch_alive(self) || own.gone {
       return
     }
@@ -2289,12 +2374,16 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
   if (flags & flag_pending) == 0 {
     return false
   }
-  let res = if g.nodes[e].deps >= 0 { check_dirty(g.nodes[e].deps, e) } else { CheckDirty::Clean }
+  let res = check_dirty_settled_res(e)
   if !watch_alive(self) || own.gone {
     return true
   }
+  // (told: the mark left on it, so that a check of it under way outside this one finds it, what it read brought up to
+  // date by this one; what that check holds on it kept)
   if res is CheckDirty::Clean {
-    g.nodes[e].flags = flag_watching
+    g.nodes[e].flags = (g.nodes[e].flags & bit_not(flag_pending)) | flag_watching
+  } else if res is CheckDirty::Dirty {
+    g.nodes[e].flags = (g.nodes[e].flags & bit_not(flag_pending)) | flag_dirty
   }
   res is CheckDirty::Dirty
 }

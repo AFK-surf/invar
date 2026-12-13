@@ -162,10 +162,22 @@ public final class Host {
         android.hardware.input.InputManager im = view.getContext().getSystemService(android.hardware.input.InputManager.class);
         if (im == null) return;
         main.post(() -> im.registerInputDeviceListener(new android.hardware.input.InputManager.InputDeviceListener() {
-            @Override public void onInputDeviceAdded(int id) { requestFrame(); }
+            @Override public void onInputDeviceAdded(int id) {
+                if (keyboard() != 0) hardwareKeyActive();
+                requestFrame();
+            }
             @Override public void onInputDeviceRemoved(int id) { requestFrame(); }
             @Override public void onInputDeviceChanged(int id) { requestFrame(); }
         }, main));
+    }
+
+    /**
+     * Clears the active activity's docked soft-keyboard tracking when a physical key is pressed or a hardware
+     * keyboard connects, so an auto-hidden soft keyboard does not blur the focused field.
+     */
+    static void hardwareKeyActive() {
+        MainActivity a = activity;
+        if (a != null) a.onHardwareKeyActive();
     }
 
     /** Whether a service reads the screen (@hostapi.a11y_on; A11y.on). */

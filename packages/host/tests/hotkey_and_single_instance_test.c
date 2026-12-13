@@ -21,6 +21,7 @@
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
 #include "win_backdrop.h"
+#include "hit_rects.h"
 #include "display_capture_math.h"
 #include "non_mod_keys.h"
 #include "data_root.h"
@@ -396,6 +397,139 @@ int main(void) {
   // Legacy GDI-redirected fallback still extends -1 when active and resets to 0 when cleared.
   CHECK(mb_win_backdrop_frame_margin(0, 1) == -1);
   CHECK(mb_win_backdrop_frame_margin(0, 0) == 0);
+
+  // 4b. Rounded borderless floating panels (win_backdrop.h): two clipped visuals.
+  {
+    double nan_v = NAN, inf_v = INFINITY;
+    CHECK(mb_win_corner_radius_norm(8.0) == 8.0);
+    CHECK(mb_win_corner_radius_norm(0.0) == 0.0);
+    CHECK(mb_win_corner_radius_norm(-3.0) == 0.0);
+    CHECK(mb_win_corner_radius_norm(nan_v) == 0.0);
+    CHECK(mb_win_corner_radius_norm(inf_v) == 0.0);
+    CHECK(mb_win_corner_radius_norm(-inf_v) == 0.0);
+    CHECK(mb_win_rounded_frameless(1, 0, 8.0) == 1 && mb_win_rounded_frameless(0, 1, 2.0) == 1);
+    CHECK(mb_win_rounded_frameless(0, 0, 8.0) == 0 && mb_win_rounded_frameless(1, 1, 0.0) == 0);
+    CHECK(mb_win_rounded_frameless(1, 0, nan_v) == 0);
+    CHECK(mb_win_toplevel_ex_style_rounded(1, 0, 0, 1, 8.0) ==
+          (MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_TOPMOST | MB_WIN_EX_NOREDIRECTIONBITMAP));
+    CHECK(mb_win_toplevel_ex_style_rounded(1, 0, 1, 1, 8.0) ==
+          (MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_TOPMOST | MB_WIN_EX_NOREDIRECTIONBITMAP));
+    CHECK(mb_win_toplevel_ex_style_rounded(0, 1, 0, 1, 4.0) == MB_WIN_EX_NOREDIRECTIONBITMAP);
+    CHECK(mb_win_toplevel_ex_style_rounded(0, 1, 1, 1, 4.0) == (MB_WIN_EX_NOREDIRECTIONBITMAP | MB_WIN_EX_TOOLWINDOW));
+    CHECK(mb_win_toplevel_ex_style_rounded(1, 0, 0, 0, 8.0) ==
+          (MB_WIN_EX_TOOLWINDOW | MB_WIN_EX_TOPMOST | MB_WIN_EX_NOREDIRECTIONBITMAP));
+    CHECK(mb_win_toplevel_ex_style_rounded(0, 1, 0, 0, 8.0) == MB_WIN_EX_NOREDIRECTIONBITMAP);
+    for (int panel = 0; panel < 2; panel++)
+      for (int clear = 0; clear < 2; clear++)
+        for (int sup = 0; sup < 2; sup++)
+          CHECK(mb_win_toplevel_ex_style_rounded(panel, 0, clear, sup, 0.0) == mb_win_toplevel_ex_style(panel, clear, sup));
+    for (int clear = 0; clear < 2; clear++) {
+      for (int supported = 0; supported < 2; supported++) {
+        CHECK(mb_win_backdrop_mode(clear, 1, 12.25, 1, supported) == (supported ? 2 : 0));
+        CHECK(mb_win_backdrop_mode(clear, 1, 12.25, 0, supported) == 0);
+        CHECK(mb_win_backdrop_mode(clear, 0, 0.0, 0, supported) == 0);
+        CHECK(mb_win_backdrop_mode(clear, 0, 12.25, 1, supported) == (!clear && supported));
+        CHECK(mb_win_backdrop_mode(clear, 1, 0.0, 1, supported) == (!clear && supported));
+        CHECK(mb_win_backdrop_mode(clear, 1, nan_v, 1, supported) == (!clear && supported));
+      }
+    }
+    // The material through a device loss and a setting change: taken off with the app's kind kept, put back once it
+    // can show, never brought back after the app cleared it.
+    for (int want = 0; want <= 5; want++)
+      for (int active = 0; active <= 5; active++)
+        for (int available = 0; available < 2; available++) {
+          int act = mb_win_backdrop_resync(want, active, available);
+          CHECK(act == (active && !available ? -1 : (!active && want && available ? 1 : 0)));
+        }
+    {
+      int want = 2, active = 2, composed = 1, supported = 1;
+      int act = mb_win_backdrop_resync(want, active, composed && supported);
+      CHECK(act == 0);
+      composed = 0;  // device lost
+      act = mb_win_backdrop_resync(want, active, composed && supported);
+      CHECK(act == -1);
+      active = 0;
+      CHECK(mb_win_backdrop_resync(want, active, composed && supported) == 0);  // stays off while lost
+      composed = 1;  // device back
+      act = mb_win_backdrop_resync(want, active, composed && supported);
+      CHECK(act == 1);
+      active = want;
+      supported = 0;  // transparency effects turned off, a remote session, battery saver
+      CHECK(mb_win_backdrop_resync(want, active, composed && supported) == -1);
+      active = 0;
+      supported = 1;
+      CHECK(mb_win_backdrop_resync(want, active, composed && supported) == 1);
+      want = 0;  // the app cleared it (set_window_backdrop(0)), the material taken off with it
+      active = 0;
+      composed = 0;
+      CHECK(mb_win_backdrop_resync(want, active, composed && supported) == 0);
+      composed = 1;
+      CHECK(mb_win_backdrop_resync(want, active, composed && supported) == 0);
+    }
+    CHECK(mb_win_corner_reported(22000, 0, 0, 0, 0.0, 0) == 8.0);
+    CHECK(mb_win_corner_reported(26100, 0, 0, 0, 12.25, 1) == 8.0);
+    CHECK(mb_win_corner_reported(21999, 0, 0, 0, 0.0, 1) == 0.0);
+    CHECK(mb_win_corner_reported(19045, 1, 0, 0, 12.25, 1) == 12.25);
+    CHECK(mb_win_corner_reported(26100, 1, 0, 0, 3.5, 1) == 3.5);
+    CHECK(mb_win_corner_reported(26100, 1, 0, 0, 12.25, 0) == 0.0);
+    CHECK(mb_win_corner_reported(26100, 1, 0, 0, inf_v, 1) == 0.0);
+    CHECK(mb_win_corner_reported(26100, 1, 0, 0, 0.0, 1) == 0.0);
+    for (int frameless = 0; frameless < 2; frameless++) {
+      CHECK(mb_win_corner_reported(26100, frameless, 1, 0, 12.25, 1) == 0.0);
+      CHECK(mb_win_corner_reported(26100, frameless, 0, 1, 12.25, 1) == 0.0);
+    }
+  }
+
+  // 4c. The outside of rounded corners passes clicks through (hit_rects.h mb_hit_region_takes).
+  {
+    // 200 x 100 points, radius 8: corners' outside out, the arc's inside and the straight edges in
+    CHECK(mb_hit_round_rect_contains(0.5, 0.5, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(2.0, 2.0, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(3.0, 3.0, 200.0, 100.0, 8.0) == 1);
+    CHECK(mb_hit_round_rect_contains(199.5, 0.5, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(0.5, 99.5, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(199.5, 99.5, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(100.0, 0.5, 200.0, 100.0, 8.0) == 1);
+    CHECK(mb_hit_round_rect_contains(0.5, 50.0, 200.0, 100.0, 8.0) == 1);
+    CHECK(mb_hit_round_rect_contains(8.0, 0.5, 200.0, 100.0, 8.0) == 1);
+    CHECK(mb_hit_round_rect_contains(-0.5, 50.0, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(200.0, 50.0, 200.0, 100.0, 8.0) == 0);
+    CHECK(mb_hit_round_rect_contains(0.5, 0.5, 200.0, 100.0, 0.0) == 1);
+    CHECK(mb_hit_round_rect_contains(NAN, 0.5, 200.0, 100.0, 8.0) == 0);
+    // a radius past half the shorter side is taken to it (a capsule)
+    CHECK(mb_hit_round_rect_contains(10.0, 10.0, 40.0, 20.0, 80.0) == 1);
+    CHECK(mb_hit_round_rect_contains(1.0, 1.0, 40.0, 20.0, 80.0) == 0);
+    MbHitRects hr;
+    memset(&hr, 0, sizeof hr);
+    // no click regions: off the window counts as taken (no style churn), the corners' outside alone passes through
+    CHECK(mb_hit_region_takes(&hr, 8.0, -20.0, -20.0, 0.5, 200.0, 100.0) == 1);
+    CHECK(mb_hit_region_takes(&hr, 8.0, 0.0, 0.0, 0.5, 200.0, 100.0) == 0);
+    CHECK(mb_hit_region_takes(&hr, 8.0, 199.0, 99.0, 0.5, 200.0, 100.0) == 0);
+    CHECK(mb_hit_region_takes(&hr, 8.0, 100.0, 0.0, 0.5, 200.0, 100.0) == 1);
+    CHECK(mb_hit_region_takes(&hr, 0.0, 0.0, 0.0, 0.5, 200.0, 100.0) == 1);
+    // The pixel centred just inside the arc and its preceding neighbour at 144 and 192 DPI.
+    for (int dpi = 144; dpi <= 192; dpi += 48) {
+      double k = dpi / 96.0, half_px = 0.5 / k;
+      double first = dpi == 144 ? 5.0 : 7.0;
+      double x = first / k, prev = (first - 1.0) / k;
+      CHECK(mb_hit_region_takes(&hr, 12.0, x, x, half_px, 200.0, 100.0));
+      CHECK(!mb_hit_region_takes(&hr, 12.0, prev, prev, half_px, 200.0, 100.0));
+      double sample[4] = {x + half_px * 0.5, x + half_px * 0.5, half_px, half_px};
+      CHECK(mb_hit_rects_set(&hr, sample, 1));
+      CHECK(mb_hit_region_takes(&hr, 12.0, x, x, half_px, 200.0, 100.0));
+      CHECK(!mb_hit_region_takes(&hr, 12.0, x + 1.0 / k, x, half_px, 200.0, 100.0));
+      mb_hit_rects_free(&hr);
+    }
+    // with click regions: their intersection with the rounded shape; off them passes through as before
+    double rect[4] = {0.0, 0.0, 200.0, 50.0};
+    CHECK(mb_hit_rects_set(&hr, rect, 1) == 1 && hr.active == 1);
+    CHECK(mb_hit_region_takes(&hr, 8.0, 0.0, 0.0, 0.5, 200.0, 100.0) == 0);
+    CHECK(mb_hit_region_takes(&hr, 8.0, 100.0, 10.0, 0.5, 200.0, 100.0) == 1);
+    CHECK(mb_hit_region_takes(&hr, 8.0, 100.0, 70.0, 0.5, 200.0, 100.0) == 0);
+    CHECK(mb_hit_region_takes(&hr, 8.0, -20.0, -20.0, 0.5, 200.0, 100.0) == 0);
+    CHECK(mb_hit_region_takes(&hr, 0.0, 0.0, 0.0, 0.5, 200.0, 100.0) == 1);
+    mb_hit_rects_free(&hr);
+  }
 
   // 5. Win32 click-through (ignoresMouseEvents) extended-style state machine (win_backdrop.h).
   {

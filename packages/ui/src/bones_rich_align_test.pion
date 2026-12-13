@@ -1,0 +1,47 @@
+// A paragraph of runs drawn as its bones stands where its words would: in the middle where centred, at the end right
+// to left, as view_made draws its words (rich_line_x).
+
+import "signals"
+import "text"
+import "view"
+
+fn bone_rich_bar(rtl : Bool, centered : Bool) -> ((Double, Double), (Double, Double)) {
+  let runs = [text::plain("abc "), text::bold("def")]
+  let boxes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
+    boxes.push(root.box(fn(b : view::View) {
+      b.width(Some(200.0)).height(Some(22.0)).words_runs(runs, look=view::WordsLook::of(15.0, line=22.0)).words_centered(centered).bones(0xCCCCCCFFL) |> ignore
+    }))
+  }, w=300.0, h=150.0)
+  t.frame()
+  let b = boxes[0]
+  let words = match runs_piece(b, 0, 7)(200.0, 22.0) {
+    Some(r) => (r.0, r.0 + r.2)
+    None => panic("no words")
+  }
+  let blk = match view_blocks.get_at(b.id().at, b.id().gen) {
+    Some(k) => k
+    None => panic("no block")
+  }
+  let mut bar = (0.0, -1.0)
+  for k in 0..<blk.marks.length() {
+    if blk.marks[k] == 3 {
+      let x = blk.inst[k * inst_size].to_double()
+      bar = (x, x + blk.inst[k * inst_size + 2].to_double())
+    }
+  }
+  t.dispose()
+  (words, bar)
+}
+
+test "bones of runs stand where their words are drawn, centred or right to left" {
+  for c in [(false, false), (false, true), (true, false), (true, true)] {
+    let (words, bar) = bone_rich_bar(c.0, c.1)
+    debug_assert(bar.1 > bar.0, "rtl=\{c.0} centered=\{c.1}: a bone bar")
+    debug_assert(
+      (bar.0 - words.0).abs() <= 1.0 && (bar.1 - words.1).abs() <= 1.0,
+      "rtl=\{c.0} centered=\{c.1}: bar \{bar.0}..\{bar.1} words \{words.0}..\{words.1}",
+    )
+  }
+}

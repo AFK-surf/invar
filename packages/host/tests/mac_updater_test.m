@@ -206,6 +206,11 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   (void)inst, (void)count, (void)r, (void)g, (void)b;
 }
 void mb_render_skip_hidden(void) {}
+void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
+  (void)inst, (void)count, (void)r, (void)g, (void)b, (void)receipt;
+}
+void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
+void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
 void mb_render_trim(void) {}
 void mb_render_trim_window(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }
@@ -232,6 +237,10 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
                                     int32_t row_bytes) {
   (void)layer_id; (void)phys_w; (void)phys_h; (void)bgra; (void)row_bytes;
   return 0;
+}
+BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
+  (void)layer, (void)surface, (void)w, (void)h, (void)mips, (void)done;
+  return NO;
 }
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) { (void)fn; }
 void mb_text_set_scale(double scale) { (void)scale; }

@@ -94,11 +94,13 @@ fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
   // (all of them, where they say how many lines they are drawn on: cut after the last as they are laid out)
   let look = if l.words_look.max_lines > 0 { WordsLook::{ ..l.words_look, max_lines: 0 } } else { l.words_look }
   let measured = fn(width : Double) {
-    if runs {
-      (self.by_host.measure_runs)(l.extra_part.runs, look, l.extra_part.runs_look, width, scale)
-    } else {
-      (self.by_host.measure)(l.words, look, width, scale)
-    }
+    self.with_measuring_words(at, fn() {
+      if runs {
+        (self.by_host.measure_runs)(l.extra_part.runs, look, l.extra_part.runs_look, width, scale)
+      } else {
+        (self.by_host.measure)(l.words, look, width, scale)
+      }
+    })
   }
   if l.words_look.wrap {
     measured(n.flex.width).1 > n.flex.height + 0.5

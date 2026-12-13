@@ -1,0 +1,50 @@
+// Standalone native CLI entrypoint for `invar-updater`:
+// - `verify-manifest`: Ed25519 signature, 64-bit monotonic build, min_os, expiry, revocation & quarantine check
+// - `stage`: verify manifest + download/verify artifact SHA-256 & size + persist `Staged` WAL
+// - `stage-slot`: register immutable versioned slot `<root>/releases/<build>/<exe>` in WAL
+// - `apply-mac`: APFS single-syscall `RENAME_SWAP` atomic bundle swap + pre-swap verify + health-gated auto-rollback
+// - `apply-win`: Windows portable directory / `.zip` atomic swap + preflight handshake + health-gated auto-rollback
+// - `launch-slot`: Windows/Linux immutable versioned slots + thin stub launcher with trial health-gate & auto-rollback
+// - `commit-health`: writes atomic health receipt `{build, pid, nonce}` and commits healthy trial
+// - `recover`: idempotent, identity-verified crash recovery from interrupted WAL transaction state
+
+import "updater_sys"
+
+fn main() -> Unit {
+  let args = updater_sys::argv()
+  if args.length() < 2 {
+    updater_sys::write_stderr(usage_line() + "\n")
+    updater_sys::exit_process(2)
+  }
+  let cmd = args[1]
+  let sub : Array[String] = []
+  for i in 2..<args.length() {
+    sub.push(args[i])
+  }
+  let rc = if cmd == "--version" || cmd == "version" {
+    updater_sys::write_stdout(version_line() + "\n")
+    0
+  } else if cmd == "verify-manifest" {
+    cmd_verify_manifest(sub)
+  } else if cmd == "stage" {
+    cmd_stage(sub)
+  } else if cmd == "stage-slot" {
+    cmd_stage_slot(sub)
+  } else if cmd == "apply-mac" {
+    cmd_apply_mac(sub)
+  } else if cmd == "apply-win" {
+    cmd_apply_win(sub)
+  } else if cmd == "launch-slot" {
+    cmd_launch_slot(sub)
+  } else if cmd == "commit-health" {
+    cmd_commit_health(sub)
+  } else if cmd == "recover" {
+    cmd_recover(sub)
+  } else {
+    updater_sys::write_stderr("unknown command: " + cmd + "\n" + usage_line() + "\n")
+    2
+  }
+  if rc != 0 {
+    updater_sys::exit_process(rc)
+  }
+}

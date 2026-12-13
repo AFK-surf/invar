@@ -789,6 +789,43 @@ static void ensure_shape_glyph_cap(size_t need) {
   shape_glyph_cap = nc;
 }
 
+// Each character's share of the line's width (`adv[0..len)`, summing to it): its glyphs' base advances
+// (CTRunGetBaseAdvancesAndOrigins), the room each takes before the shaper's offsets. A glyph's place
+// (CTRunGetPositions) has its offset in it: a mark (an Arabic letter's dots, a vowel sign, a tanween, Hebrew points)
+// is set off its letter and listed before it as the line is seen, so the step from one glyph's place to the next is
+// no glyph's room (Noto Sans Arabic's فتح الدرج: a mark's 4.1pt offset taken from the letter before it and given to the
+// word after the space, the space itself lost). The frames' thread's (shape_line's scratch).
+static CGSize *shape_base_adv;
+static size_t shape_base_cap;
+static void line_char_advances(CTLineRef line, CFIndex len, double *adv) {
+  memset(adv, 0, sizeof(double) * (size_t)(len + 1));
+  CFArrayRef runs = CTLineGetGlyphRuns(line);
+  CFIndex n_runs = CFArrayGetCount(runs);
+  for (CFIndex r = 0; r < n_runs; r++) {
+    CTRunRef run = CFArrayGetValueAtIndex(runs, r);
+    CFIndex gc = CTRunGetGlyphCount(run);
+    if (gc <= 0) continue;
+    ensure_shape_glyph_cap((size_t)gc);
+    if (shape_base_cap < shape_glyph_cap) {
+      CGSize *nb = realloc(shape_base_adv, sizeof(CGSize) * shape_glyph_cap);
+      if (!nb) return;
+      shape_base_adv = nb;
+      shape_base_cap = shape_glyph_cap;
+    }
+    const CFIndex *idx = CTRunGetStringIndicesPtr(run);
+    if (!idx) {
+      CTRunGetStringIndices(run, CFRangeMake(0, 0), shape_idx);
+      idx = shape_idx;
+    }
+    CTRunGetBaseAdvancesAndOrigins(run, CFRangeMake(0, 0), shape_base_adv, NULL);
+    for (CFIndex g = 0; g < gc; g++) {
+      CFIndex ci = idx[g];
+      if (ci >= 0 && ci < len) adv[ci] += shape_base_adv[g].width;
+    }
+  }
+}
+
+
 // make_line's line, its attributes built once while the font and flags stay those of the line before (last_attrs).
 static CTLineRef make_line_cached(CFStringRef s, CTFontRef f, int style) {
   int flags = (style_no_ligatures(style) ? 1 : 0) | (unspaced() ? 2 : 0);
@@ -1082,34 +1119,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     }
   }
   if (expect_loc != len) runs_contig = 0;
-  if (any_rtl) {
-    memset(glyph_adv, 0, sizeof(double) * need_chars);
-    for (CFIndex r = 0; r < n_runs; r++) {
-      CTRunRef run = CFArrayGetValueAtIndex(runs, r);
-      CFIndex gc = CTRunGetGlyphCount(run);
-      if (gc <= 0) continue;
-      const CFIndex *idx = CTRunGetStringIndicesPtr(run);
-      const CGPoint *pos = CTRunGetPositionsPtr(run);
-      if (!idx || !pos) {
-        ensure_shape_glyph_cap((size_t)gc);
-        if (!idx) {
-          CTRunGetStringIndices(run, CFRangeMake(0, 0), shape_idx);
-          idx = shape_idx;
-        }
-        if (!pos) {
-          CTRunGetPositions(run, CFRangeMake(0, 0), shape_pos);
-          pos = shape_pos;
-        }
-      }
-      double w = CTRunGetTypographicBounds(run, CFRangeMake(0, 0), NULL, NULL, NULL);
-      for (CFIndex g = 0; g < gc; g++) {
-        CFIndex ci = idx[g];
-        if (ci < 0 || ci >= len) continue;
-        double next = g + 1 < gc ? pos[g + 1].x : pos[0].x + w;
-        glyph_adv[ci] += next - pos[g].x;
-      }
-    }
-  }
+  if (any_rtl) line_char_advances(line, len, glyph_adv);
   int32_t k = 0;
   NSUInteger i = 0;
   int fast_caret = !has_no_room && !any_rtl && !any_nonpos && n_runs > 0;

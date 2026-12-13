@@ -54,6 +54,7 @@ fn edges_one_rich(runs : Array[text::Run], code_bg? : Int64) -> Rich {
     shaped_in: words_shaped_in.get(),
     cjk_override: Option::None,
     code_cjk_override: Option::None,
+    rtl: false,
   }
 }
 

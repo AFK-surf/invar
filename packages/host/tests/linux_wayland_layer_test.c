@@ -53,6 +53,7 @@ moonbit_bytes_t moonbit_make_bytes(int32_t len, int fill) {
 void moonbit_decref(void *p) { (void)p; }
 
 extern void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h);
+extern void mb_host_window_set_level(int32_t wid, int32_t level);
 extern void mb_host_window_set_visible(int32_t wid, int32_t visible);
 extern void mb_host_window_hide(void);
 extern void mb_host_window_show(void);
@@ -1069,6 +1070,8 @@ static void scenario_v4_full(SharedLog *log) {
   CHECK(disp != NULL && GDK_IS_WAYLAND_DISPLAY(disp));
   if (!disp) return;
 
+  CHECK(!mb_host_windows(18, 0, NULL));
+
   // Primary window wid=0 must stay a normal xdg_toplevel.
   GtkWidget *main_win = gtk_window_new();
   gtk_window_set_default_size(GTK_WINDOW(main_win), 800, 600);
@@ -1082,6 +1085,7 @@ static void scenario_v4_full(SharedLog *log) {
   GtkWidget *normal_win = gtk_window_new();
   gtk_window_set_decorated(GTK_WINDOW(normal_win), TRUE);
   mb_linux_test_bind_window_slot_opts(2, normal_win, 0, 0, 0, 0);
+  mb_host_window_set_level(2, 1);  // must not opt a normal Wayland window into layer shell
   mb_host_window_set_frame(2, 300.0, 120.0, 400.0, 300.0);
   mb_host_window_set_visible(2, 1);
   pump_gtk(80);

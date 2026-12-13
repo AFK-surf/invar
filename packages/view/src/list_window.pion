@@ -941,7 +941,7 @@ pub struct BarItems[K] {
 /// column running from the foot of the one before it (the column's top, for its first) to its own foot (where what is
 /// loaded ends, for its last), what is not an item read as part of the item it comes before (after the last: the
 /// last's). Which block is whose is worked out again as its keys change alone (Column::refills), never as it scrolls.
-fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, total : () -> (Double, Double), keys_said : Option[signals::Signal[Int]]) -> BarMetric {
+fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, total : () -> (Double, Double), laid_read : () -> Unit) -> BarMetric {
   // (each item's last block, in order, and whose item each block is read as part of: for the column's keys as filled)
   let item_end_row : Array[Int] = []
   let row_owner : Array[Int] = []
@@ -968,12 +968,10 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
   }
   let foot_of = fn(r : Int) { column.top(r) + column.h(r) }
   BarMetric::{
-    // (read as its keys change too: whether what it says stands is told again then, its thumb sized anew)
+    // (read as its keys change too, as the column that takes them is laid out: whether what it says stands is told
+    // again then, its thumb sized anew)
     total: fn() {
-      match keys_said {
-        Some(r) => r.get() |> ignore
-        Option::None => ()
-      }
+      laid_read()
       total()
     },
     at: fn(y : Double) {
@@ -999,6 +997,17 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
       j.to_double() + frac
     },
   }
+}
+
+///|
+/// A hidden spare keeps its slot and measurements. While a fill is deferred,
+/// draw the old contents of the slot with the spare still frozen.
+fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
+  guard self.live() is Some(n) && n.draw_flag(node_spare_hidden) != hidden else { return false }
+  n.set_draw_flag(node_spare_hidden, hidden)
+  self.tree.touched(self.at, words=false)
+  self.tree.hits_bump()
+  true
 }
 
 ///|
@@ -1197,6 +1206,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     showing.set(k, true)
     superseded.remove(v.at)
     parked_blocks.remove(v.at)
+    if v.set_spare_hidden(false) { self.tree.marked() }
   }
   let is_showing_owner = fn(k : Int, v : View) -> Bool {
     !collections::ordered_map_contains_mapkey(superseded, v.at) && (collections::ordered_map_get_mapkey(showing_block, k) is Some(cur) && cur.same(v))
@@ -1472,12 +1482,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   let column : Column[Int] = Column::new()
-  // (its bar reckoned in its items: told as its keys change, so what it says of them is read again then, never as it
-  // scrolls)
-  let bar_items_rev : Option[signals::Signal[Int]] = match bar_items_count {
-    Some(_) => Some(signals::signal(0))
-    Option::None => None
-  }
   // (where its first block's top is now, under its head: for what judges its rows, lists_seen.pion)
   s.keys_start = fn() { column.start }
   s.keys_from_end = fn() { from_end }
@@ -1735,10 +1739,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if keys_other(was, ks, p) {
         s.keys_changed()
         keys_rev.v = keys_rev.v + 1
-        match bar_items_rev {
-          Some(r) => signals::after_computing(fn() { r.set(r.untracked() + 1) })
-          Option::None => ()
-        }
       } else if keys_rev.v == 0 && ks.length() > 0 {
         keys_rev.v = 1
       }
@@ -2661,7 +2661,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (the column marked laid out again: not while it is laid out, its fill going on to what that changed itself)
   let laid_again = fn() {
     if self.tree.rooming != self.at {
-      self.tree.layout_marked_at(self.at)
+      // (what it holds to be filled again, not its own size: laid out from it where it lays out alone)
+      self.tree.layout_marked_at(self.at, within=true)
     }
   }
   // (what is made, as its fill left it: the top of the first, where it ends, the top of the last and where it ends; the
@@ -3489,6 +3490,25 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let flip_pending_qhf_conflict : signals::Ref[Bool] = signals::ref_new(false)
   let yielded_frame : signals::Ref[Int] = signals::ref_new(-1)
   let yielded_incomplete : signals::Ref[Bool] = signals::ref_new(false)
+  // Scrolling can bring a measured row back before the budget admits its fill.
+  // Keep the last contents of attached spares available until coverage catches up,
+  // without claiming them or waking their bindings.
+  let set_yielded_incomplete = fn(pending : Bool) {
+    if yielded_incomplete.v == pending { return }
+    yielded_incomplete.v = pending
+    let mut changed = false
+    spare.each(fn(_, all) {
+      for entry in all {
+        let v = entry.0
+        if entry.3 is Some(slot) && slot.alive() && v.live() is Some(n) && n.parent == slot.at &&
+        collections::ordered_map_contains_mapkey(parked_blocks, v.at) && v.set_spare_hidden(!pending) {
+          changed = true
+        }
+      }
+    })
+    // A host can take a frame synchronously. Finish walking the pool before notifying it.
+    if changed { self.tree.marked() }
+  }
   let yielded_this_frame = fn() -> Bool {
     let seq = self.tree.frame_seq()
     seq > 0 && yielded_frame.v == seq
@@ -4880,7 +4900,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if needs_new_mount {
         if self.tree.frame_hydration_blocked(self.at) {
           yielded_frame.v = self.tree.frame_seq()
-          yielded_incomplete.v = true
+          set_yielded_incomplete(true)
           self.tree.defer_fill_next_frame(self.id())
           return
         }
@@ -6281,7 +6301,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       filled_rev.v = laid_rev.v
     }
     let was_yielded_incomplete = yielded_incomplete.v
-    yielded_incomplete.v = budget_yielded || (was_yielded_incomplete && incomplete)
+    set_yielded_incomplete(budget_yielded || (was_yielded_incomplete && incomplete))
     if was_yielded_incomplete && !yielded_incomplete.v {
       self.tree.sight_owe(self.tree.logic_said())
     }
@@ -8208,7 +8228,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (its bar reckoned in its items, by the column as it is laid; what the page says itself, BarMetric, first)
   let bar_metric = match (bar_metric, bar_items_count, bar_items_total) {
     (Some(m), _, _) => Some(m)
-    (None, Some(counts), Some(total)) => Some(column_bar_metric(column, s, counts, total, bar_items_rev))
+    (None, Some(counts), Some(total)) => {
+      // (its keys as last laid out: worked out from the layout that takes them, changed only as they do, so its total
+      // is asked again as they change and never as it scrolls; nothing written from inside that layout)
+      let keys_laid = signals::computed(fn(_) {
+        laid.get() |> ignore
+        keys_rev.v
+      }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.pion:8202:23")
+      Some(column_bar_metric(column, s, counts, total, fn() { keys_laid.get() |> ignore }))
+    }
     _ => None
   }
   let out = self.scrolls(s, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, top_covered=top_covered, bar_clear?=bar_clear, fn(held) {
@@ -8763,17 +8791,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     all
                   }
                 }
-                // (left where it is, in its slot out of sight, what it binds at rest: nothing drawn changes as it goes,
-                // so it is drawn again for nothing; moved only as the next to show takes it)
                 if all.length() < spare_most && v.alive() {
                   // (kept in its slot while the slot lives; if the slot is later let go on split/removal,
                   // `slot.before_let_go` parks it into `spare`; a slot counted at `est` parks immediately so a taller
                   // block cannot overflow `est` into sight)
                   if (slot_keys.untracked().contains(k) && collections::ordered_map_contains_mapkey(heights, k)) || !collections::ordered_map_contains_mapkey(laid_at, k) {
                     let wake = v.rests()
-                    if v.alive() && !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {
+                    // Rest hooks can reenter the list. Only hide a block still held by this slot.
+                    if slot.alive() && v.live() is Some(n) && n.parent == slot.at &&
+                    !collections::ordered_map_contains_mapkey(parked_blocks, v.at) {
                       parked_blocks.set(v.at, true)
                       all.push((v, key, wake, Some(slot), stale, false))
+                      if v.set_spare_hidden(!yielded_incomplete.v) { self.tree.marked() }
                     }
                   } else {
                     // (its slot no more among those kept (found anew in the same change, let go as it is told), or its

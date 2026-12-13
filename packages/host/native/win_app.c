@@ -20,10 +20,12 @@
 #include <string.h>
 #include <time.h>
 #include "win_render.h"
+#include "win_panel_backdrop.h"
 #include <dwmapi.h>
 #include "post.h"
 #include "frame_late.h"
 #include "frame_pace.h"
+#include "embed_receipt.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
 #include "win_fg_take.h"
@@ -37,6 +39,7 @@
 #include "win_ime.h"
 #include "win_pointer_route.h"
 #include "display_capture_math.h"
+#include "win_display_capture_stream.h"
 #include "win_closing.h"
 #include "late_event.h"
 #include "non_mod_keys.h"
@@ -182,14 +185,31 @@ typedef struct WinSlot {
   POINT touch_screen, touch_move_from;
   RECT touch_move_rect;
   int touch_moving;
-  // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown)
+  // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown); or
+  // any top-level window (the first too) brought back from hidden with its swap chain trimmed, till its first frame
+  // back is (win_reshow_hold)
   int held;
+  // its swap chain taken to 16x16 by a trim (win_note_trimmed), till a frame of it is presented again; the buffer's
+  // generation (buf_gen) and the one the frame under way began on (frame_buf_gen, draw_frame): a frame whose buffer a
+  // trim took meanwhile is not presented (win_reveal.h mb_win_buffer_lost, mb_win_frame_lost)
+  int trimmed;
+  uint64_t buf_gen, frame_buf_gen;
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
       hidden_by_app, keep_cloaked;
   // declarative per-region mouse hit-test state (hit_rects.h)
   MbHitRects hit_rects;
   int hit_cursor_inside;
+  // Requested and effective radii in points. A maximized or full-screen window has square corners.
+  double corner_radius, corner_hit_r;
+  int host_brush_enabled;  // HWND opt-in, kept across material changes
+  int backdrop_host;  // clipped lower target instead of the window-wide DWM material
+  // the kind the app last set and the host took (0: none), put back when the material can show again
+  int backdrop_want;
+  // a material and corner sync is posted to the window (WM_MB_PANEL_SYNC), not run in the renderer's frame
+  int panel_dirty;
+  // kept warm while hidden (its spec's "keepWarm"): its hide trims nothing (mb_render_set_keep_warm)
+  int keep_warm;
   // the app closed it (mb_host_windows op 3): its tree let go of already, out of sight at once (cloaked), drawn and
   // presented no more, till its WM_CLOSE is taken and it is destroyed (win_slot_fresh clears it)
   int closing;
@@ -201,7 +221,7 @@ typedef struct WinSlot {
   HWND restore_fg;
   // created with WS_EX_NOREDIRECTIONBITMAP (no GDI redirection bitmap; DWM backdrop needs no -1 frame extension)
   int no_redir;
-  // native DWM system backdrop material active on this window (0: none, 1..5: WindowBackdrop)
+  // native backdrop material active on this window (0: none, 1..5: WindowBackdrop)
   int backdrop;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
   // kept under it as it closes, a second of the role set down and to the right of the one before), when it opened,
@@ -235,6 +255,8 @@ typedef struct WinSlot {
   int presented_this;
   int submitted_this;
   int present_retries;
+  // mb_now_ms() before which a refused uncloak is not tried again (-1: none; win_reveal.h mb_win_uncloak_waits)
+  double uncloak_retry_at;
   // cached GDI solid brush matching this window's latest opaque clear color so any exposed GDI strip during DComp
   // live resize matches the theme background instead of an uninitialized black redirection surface
   COLORREF bg_color;
@@ -264,13 +286,20 @@ typedef struct WinSlot {
   int ext_visible;
   int ext_focused;
   uint64_t live_gen;
+  // the host's receipt of its next frame presented (mb_embed_request_presented, an embedded child's: embed_receipt.h)
+  MbReceipt receipt;
+  // its receipt's retry, apart from the frames' pacing (paced_at): when (mb_now_ms(); 0 none), and whether its last
+  // receipt frame was submitted unseen (occluded, its root window minimized, it hidden), its retry then asking whether
+  // it would be seen (win_receipt_shown) before a frame is drawn again (embed_tick_internal)
+  double receipt_retry_at;
+  int receipt_occluded;
   // the system's own hover tip over it (@hostapi.system_tip: win_system_tip.h)
   MBWinTip tip;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
 typedef char mb_win_key_fits_wid[(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS)) ? 1 : -1];
 static unsigned win_close_gen_next = 1;
-static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0}};
+static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0, .uncloak_retry_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
 // per-window back navigation
@@ -316,6 +345,7 @@ static void win_bg_set(WinSlot *w, double r, double g, double b) {
 }
 static uint64_t g_win_slot_gen = 1;
 static void win_slot_fresh(WinSlot *w) {
+  if (w->backdrop_host) mb_win_panel_backdrop_release(w->h);
   win_bg_free(w);
   mb_win_tip_free(&w->tip);
   mb_hit_rects_free(&w->hit_rects);
@@ -326,6 +356,7 @@ static void win_slot_fresh(WinSlot *w) {
   w->paced_at = -1.0;
   w->paced_margin = 0.0;
   w->embed_resize_reconcile_at = -1.0;
+  w->uncloak_retry_at = -1.0;
   w->live_gen = g_win_slot_gen++;
 }
 static void reset_all_last_begin(void) {
@@ -344,6 +375,21 @@ static MbWinSuspend win_suspend;
 static int win_render_suspended(void) { return !looked_at_run() && mb_win_suspend_active(&win_suspend); }
 static inline int win_slot_live(const WinSlot *w) {
   return w && (w->h != NULL || w->is_embedded_texture != 0);
+}
+// An embedded child seen as its receipt counts it: shown with its ancestors (IsWindowVisible) and its root window not
+// minimized (a present to a child of a minimized window may still succeed).
+static int win_receipt_seen(const WinSlot *w) {
+  HWND h = w ? w->h : NULL;
+  if (!h || !IsWindowVisible(h)) return 0;
+  HWND root = GetAncestor(h, GA_ROOT);
+  return !(root && IsIconic(root));
+}
+// Whether window `wid`'s receipt frame would now be seen, asked without drawing: not where it is not
+// (win_receipt_seen), else its swap chain's test (mb_render_present_test: 1 shown, 0 occluded, -1 cannot say).
+static int win_slot_away(const WinSlot *w);
+static int win_receipt_shown(int wid) {
+  if (win_slot_away(&win_slots[wid]) || !win_receipt_seen(&win_slots[wid])) return 0;
+  return mb_render_present_test(wid);
 }
 // Window `wid` beside the first, open and not being closed (op 3: its tree let go of, cloaked, its WM_CLOSE to come):
 // what the app does to a window by its id, and the frames, act on none other. NULL where it is none such.
@@ -436,6 +482,9 @@ static int first_full_screen_said, first_level_said, first_ignores_said;
 static double *first_hit_rects_said;
 static int first_hit_rects_count;
 static int win_sync_raw_mouse(void);
+// Whether window `s` passes some clicks through by where they fall: click regions said (window_set_hit_rects) or the
+// outside of its rounded corners (corner_hit_r).
+static inline int win_hit_region(const WinSlot *s) { return s->hit_rects.active || s->corner_hit_r > 0.0; }
 static void win_hit_rects_refresh_slot(WinSlot *s);
 static void win_hit_rects_refresh_all(void);
 static int first_held(void);
@@ -464,8 +513,11 @@ static MbWinEmbedSched embed_sched;
 static volatile LONG embed_outside_wake_posted;
 static volatile LONG embed_rel_wake_posted;
 #define MB_EMBED_TIMER_ID 2
+// a receipt told by a timer of the embed message window where its message could not be posted (presented_post)
+#define MB_PRESENTED_TIMER_ID 3
 static void embed_sync_timer(int force_rearm);
 static int embed_drain_deferred_releases(void);
+static void presented_tell(void);
 static void embed_schedule_wake(void) {
   if (!embed_mode) return;
   if (mb_win_embed_should_post_wake(&embed_sched, embed_msg_hwnd != NULL)) {
@@ -498,7 +550,8 @@ enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_A
        WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12,
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
        WM_MB_RESIZE_PACE = WM_APP + 14,
-       WM_MB_OCC_CHECK = WM_APP + 16 };  // (win_life.h has 1 to 5 and 15, win.h 4)
+       WM_MB_OCC_CHECK = WM_APP + 16, WM_MB_PANEL_SYNC = WM_APP + 17,
+       WM_MB_PRESENTED = WM_APP + 18 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -573,6 +626,7 @@ static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goe
 static void update_commit_health_once(void);
 static void update_mark_powering_off(void);
 static void update_on_quit(void);
+static int update_startup_check(void);
 static int window_hidden = 0;
 // Hide to tray (@hostapi.set_hide_to_tray): the first window minimized goes to the icon in the notification area,
 // off the taskbar (win_life.h win_minimize_to_tray); only while that icon is there (win_can_hide_to_tray).
@@ -635,6 +689,12 @@ static void picks_between(void) {
   ws->want_frame |= was;
 }
 static int presenting = 1;  // the frame under way is put on the screen
+static int frame_depth;     // inside the app's frame (mb_cb.frame): no receipt told there (presented_tell)
+static int presented_deferred;  // a receipt's message came inside a frame or a tick: posted again as it ends
+static int presented_posted;    // a receipt's message (or its timer) on its way: none posted again till it comes
+// (a receipt's word neither posted nor set as a timer: tried again at this time by the embed timer, 0 none)
+static double presented_retry_at;
+static void presented_post(void);
 
 static double win_scale(HWND h) {
   const char *s = getenv("MBUI_SCALE");
@@ -654,6 +714,58 @@ static int win_sync_scale(HWND h) {
   ime_place();
   mb_views_rescale();
   return 1;
+}
+
+static void win_sync_panel(int wid, WinSlot *w) {
+  if (!w->h || w->corner_radius <= 0.0) return;
+  double radius = mb_win_corner_reported(0, 1, IsZoomed(w->h), w->full_screen, w->corner_radius, mb_render_composed(wid));
+  float px = (float)(radius * w->scale);
+  mb_render_set_corner_radius(wid, px);
+  if (w->backdrop_host) {
+    RECT c;
+    if (GetClientRect(w->h, &c)) mb_win_panel_backdrop_resize(w->h, c.right, c.bottom, px);
+  }
+  if (w->corner_hit_r != radius) {
+    w->corner_hit_r = radius;
+    win_hit_rects_refresh_slot(w);
+    (void)win_sync_raw_mouse();
+  }
+}
+
+static int win_backdrop_available(int wid);
+static uint64_t win_panel_dev_gen;
+
+// Run on the window's own message loop: the material taken off while it cannot show (want kept) and put back once
+// it can, the corners made to match.
+static void win_panel_resync(int wid) {
+  WinSlot *w = &win_slots[wid];
+  w->panel_dirty = 0;
+  if (!w->h || w->closing) return;
+  uint64_t gen = mb_render_device_gen();
+  if (gen != win_panel_dev_gen) {
+    win_panel_dev_gen = gen;
+    mb_win_panel_backdrop_invalidate_support();
+  }
+  win_sync_panel(wid, w);
+  switch (mb_win_backdrop_resync(w->backdrop_want, w->backdrop, win_backdrop_available(wid))) {
+    case -1: win_apply_backdrop(wid, 0); break;
+    case 1: win_apply_backdrop(wid, w->backdrop_want); break;
+  }
+}
+
+// Called from the renderer as a surface's composition or the device changes: only noted, run by WM_MB_PANEL_SYNC.
+static void win_panel_changed(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  WinSlot *w = &win_slots[wid];
+  if (!w->h || w->closing || w->panel_dirty) return;
+  w->panel_dirty = 1;
+  if (!PostMessageW(w->h, WM_MB_PANEL_SYNC, 0, 0)) w->panel_dirty = 0;
+}
+
+// The app set a material (kind) and the host took it: kept to put back, the renderer telling this window of changes.
+static void win_backdrop_wanted(int wid, int kind) {
+  win_slots[wid].backdrop_want = kind;
+  if (kind) mb_render_set_panel_changed(wid, win_panel_changed);
 }
 
 static void win_sync_scale_for_input(HWND h) {
@@ -692,12 +804,27 @@ static void after_first_frame_call(void *arg) {
   after_first_frame();
 }
 
+// A surface away (hidden, an ancestor hidden, zero-sized, suspended, its root minimized) with a receipt still asked: no
+// frame of it presented, and what shows it again may tell this window nothing (an ancestor shown by the host, a sibling
+// moved off it). Its receipt's retry asks, a back-off on and again till it is seen, whether it would be (win_receipt_shown,
+// nothing drawn meanwhile), and asks the frame once it is.
+static void receipt_probe_while_away(WinSlot *w) {
+  if (!mb_receipt_win_surface(w->is_embedded_child, w->is_embedded_texture) || !w->receipt.want) return;
+  w->receipt_occluded = 1;
+  double at = mb_now_ms() + MB_WIN_RETRY_BACKOFF_MS;
+  if (w->receipt_retry_at <= 0.0 || at < w->receipt_retry_at) w->receipt_retry_at = at;
+  // (the embed timer set to it: by the tick this frame is in as it ends, else a wake now)
+  if (embed_mode) embed_schedule_wake();
+}
+
 static void draw_frame(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
     ws->want_frame = 0;
     return;
   }
+  // (a receipt asked before the frame begins is this frame's to tell; one asked in it, the next's: snapshot below)
+  ws->receipt.armed = 0;
   int pw = 0, ph = 0;
   int visible = 0, iconic = 0;
   if (ws->is_embedded_texture) {
@@ -737,6 +864,7 @@ static void draw_frame(void) {
     if ((!outside && !mb_post_pending()) || ws->frame_w <= 0) {
       ws->deferred_frame = 1;
       ws->last_begin = -1.0;
+      receipt_probe_while_away(ws);
       return;
     }
     frame_late = 0.0;
@@ -744,12 +872,21 @@ static void draw_frame(void) {
     presenting = 0;
     flight_built++, flight_built_w[win_active]++;
     if (win_active == 0) first_frame_begun = 1;
+    // (the window as the frame began: the app's frame may show it again, close it, or open another in its slot)
+    int away_wid = win_active;
+    uint64_t away_gen = ws->live_gen;
+    frame_depth++;
     mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
+    if (--frame_depth == 0 && presented_deferred) presented_post();
     presenting = 1;
     after_first_frame();
-    // Defer any motion/redraw asked by the offscreen frame until visible again so frames_round() does not spin DwmFlush.
-    mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame, 0);
-    ws->deferred_frame = 1;
+    // (only that same window, still open: away again as it is now, or brought back by the app in it, win_suspend.h)
+    WinSlot *aw = &win_slots[away_wid];
+    if (aw->live_gen == away_gen && win_slot_live(aw) && !aw->closing) {
+      mb_win_after_away_frame(win_slot_away(aw), &aw->want_frame, &aw->paced_at, &aw->paced_margin,
+                              &aw->deferred_frame);
+      receipt_probe_while_away(aw);
+    }
     frame_counted();
     return;
   }
@@ -779,6 +916,7 @@ static void draw_frame(void) {
   double t_set_begin = (sizing && win_active == sizing_win && ws->resized_in_loop) ? mb_now_ms() : 0.0;
   mb_render_set_size(pw, ph, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
                      ws->scale * ws->window_content_zoom);
+  ws->frame_buf_gen = ws->buf_gen;
   double begins = mb_now_ms();
   frame_late = ws->last_begin >= 0.0 && !script ? mb_frame_late_from_begin(ws->last_begin, begins, display_period(), 0) : 0.0;
   double prev_building = building_for;
@@ -787,7 +925,10 @@ static void draw_frame(void) {
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
   flight_built++, flight_built_w[win_active]++;
   if (win_active == 0) first_frame_begun = 1;
+  if (mb_receipt_win_surface(ws->is_embedded_child, ws->is_embedded_texture)) mb_receipt_arm(&ws->receipt);
+  frame_depth++;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
+  if (--frame_depth == 0 && presented_deferred) presented_post();
   building_for = prev_building;
   after_first_frame();
   WinSlot *orig_ws = (orig_wid >= 0 && orig_wid < MB_WINS &&
@@ -873,6 +1014,36 @@ static void tell_state(void);
 static void bring_back(void);
 
 static int cloak(HWND h, BOOL on) { return SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on)); }
+static int cloak_v(void *h, int on) { return cloak((HWND)h, on ? TRUE : FALSE); }
+
+// The windows whose swap chains a trim just took to 16x16, as the renderer says (`trimmed`, one bit a window; hidden
+// or minimized alike): their buffers gone, win_reveal.h mb_win_buffer_lost.
+static void win_note_trimmed(uint32_t trimmed) {
+  for (int k = 0; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    if (!s->h || !(trimmed & (1u << k))) continue;
+    mb_win_buffer_lost(s->is_embedded_child || s->is_embedded_texture, &s->buf_gen, &s->trimmed, &s->held,
+                       k == 0 ? &win0_reveal : NULL);
+  }
+}
+
+// Before a hidden window is shown again (mb_host_window_set_visible, op 9, bring_back): cloaked and held till its
+// first frame back is presented where its hide trimmed it, so DWM never composes the empty 16x16 buffer.
+static void win_reshow_hold(WinSlot *s) {
+  if (!s->h) return;
+  if (!mb_win_reshow_hold(s->h, s->is_embedded_child || s->is_embedded_texture, s->closing,
+                          IsWindowVisible(s->h) != 0, s->trimmed, &s->held, &s->present_retries, cloak_v))
+    return;
+  s->uncloak_retry_at = -1.0;
+  if (s == &win_slots[0]) mb_win0_reveal_on_trim(&win0_reveal);
+}
+
+// After a window's hide: a hold still waiting for its frame let go of (and uncloaked unless the app keeps it so).
+static void win_rehide_release(WinSlot *s) {
+  if (!s->h || s->closing || !s->held) return;
+  s->uncloak_retry_at = -1.0;
+  mb_win_rehide_release(s->h, s->closing, s->keep_cloaked, &s->held, &s->present_retries, cloak_v);
+}
 
 void mb_app_reveal_after_frame(int wid) {
   if (wid == 0 && hwnd) {
@@ -922,6 +1093,7 @@ void mb_host_window_hide(void) {
     // (minimized, not hidden: on the taskbar, mb_host_window_show restores it as an iconic window)
     if (how == MB_TRAY_HIDE_MINIMIZE) window_hidden = 0;
     ShowWindow(hwnd, how == MB_TRAY_HIDE_MINIMIZE ? SW_MINIMIZE : SW_HIDE);
+    win_rehide_release(&win_slots[0]);
     (void)win_sync_raw_mouse();
     tell_state();
   }
@@ -943,7 +1115,7 @@ void mb_host_window_show(void) {
       cloak(hwnd, FALSE);
     }
     bring_back();
-    if (win_slots[0].hit_rects.active) win_hit_rects_refresh_slot(&win_slots[0]);
+    if (win_hit_region(&win_slots[0])) win_hit_rects_refresh_slot(&win_slots[0]);
     (void)win_sync_raw_mouse();
   }
 }
@@ -953,29 +1125,26 @@ void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 // After a round of frames, the compositor's beat waited for (mb_render_pace: what they presented taken by it): a window
 // held whose frame is there uncloaked, the first window once the app has shown it.
 static void held_shown_now(void) {
+  double now = mb_now_ms();
   for (int k = 1; k < MB_WINS; k++) {
     WinSlot *w = &win_slots[k];
     if (!w->h || w->held != 2 || w->closing) continue;
-    w->held = 0;
-    if (w->hidden_by_app) {
-      ShowWindow(w->h, SW_HIDE);
-      if (!w->keep_cloaked) cloak(w->h, FALSE);
-      continue;
-    }
-    if (!w->keep_cloaked) cloak(w->h, FALSE);
+    if (w->hidden_by_app) ShowWindow(w->h, SW_HIDE);
+    mb_win_held_shown_step(w->h, &w->held, w->keep_cloaked, now, &w->uncloak_retry_at, &w->paced_at,
+                           &w->paced_margin, cloak_v);
   }
-  if (win0_reveal == 2 && hwnd) {
-    win0_reveal = 0;
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
-  }
-  if (mb_win_try_reveal_win0(&window_to_show, &window_shown, hwnd != NULL, win_slots[0].submitted_this)) {
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
-  }
+  // (the first: one decision, whatever holds it, win_reveal.h mb_win0_reveal_step)
+  if (!hwnd) return;
+  WinSlot *w0 = &win_slots[0];
+  int first_ready = mb_win_try_reveal_win0(&window_to_show, &window_shown, 1, w0->submitted_this);
+  mb_win0_reveal_step(hwnd, &w0->held, &win0_reveal, first_ready, window_to_show && !window_shown, w0->closing,
+                      w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at, &w0->paced_margin, cloak_v);
 }
 
 // What the frames presented since the last round owe the compositor waited for, and what was held shown then.
 static void frames_paced_with(void (*pace_fn)(void)) {
-  if (win0_reveal == 2) mb_render_finish();
+  // (the first's reveal's frame finished for the compositor, not again at each round while its refused uncloak waits)
+  if (win0_reveal == 2 && !mb_win_uncloak_waits(mb_now_ms(), &win_slots[0].uncloak_retry_at)) mb_render_finish();
   double t0 = mb_now_ms();
   pace_fn();
   double waited = mb_now_ms() - t0;
@@ -1601,7 +1770,7 @@ static int win_sync_raw_mouse(void) {
   HWND hit_target = NULL;
   for (int i = 0; i < MB_WINS; i++) {
     WinSlot *s = &win_slots[i];
-    if (!s->h || s->closing || !s->hit_rects.active || s->ignores_mouse) continue;
+    if (!s->h || s->closing || !win_hit_region(s) || s->ignores_mouse) continue;
     if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) continue;
     if (i == 0 ? window_hidden : s->hidden_by_app) continue;
     hit_target = s->h;
@@ -1888,6 +2057,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           embed_tick_internal(0);
           return 0;
         }
+        if (wp == MB_PRESENTED_TIMER_ID) {
+          KillTimer(h, MB_PRESENTED_TIMER_ID);
+          presented_tell();
+          return 0;
+        }
         break;
       case WM_MB_POSTED:
         told_between(MB_OUTSIDE_POSTED, 0);
@@ -1909,8 +2083,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ((void (*)(void *))wp)((void *)lp);
         embed_tick_internal(0);
         return 0;
+      case WM_MB_PRESENTED:
+        presented_tell();
+        return 0;
       case WM_DESTROY:
         KillTimer(h, MB_EMBED_TIMER_ID);
+        KillTimer(h, MB_PRESENTED_TIMER_ID);
+        presented_posted = 0;
+        presented_deferred = 0;
+        presented_retry_at = 0.0;
         mb_win_embed_on_timer_killed(&embed_sched);
         mb_win_embed_sched_reset(&embed_sched);
         InterlockedExchange(&embed_outside_wake_posted, 0);
@@ -2030,6 +2211,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
       ws->tracking_leave = TrackMouseEvent(&t) ? 1 : 0;
     }
+    return 0;
+  }
+  if ((msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE || msg == WM_POWERBROADCAST ||
+       msg == WM_WTSSESSION_CHANGE || msg == WM_DWMCOMPOSITIONCHANGED) && h == hwnd) {
+    mb_win_panel_backdrop_invalidate_support();
+    for (int k = 0; k < MB_WINS; ++k)
+      if (win_slots[k].backdrop_want || win_slots[k].backdrop || win_slots[k].corner_radius > 0.0)
+        win_panel_changed(k);
+  }
+  if (msg == WM_MB_PANEL_SYNC) {
+    for (int k = 0; k < MB_WINS; ++k)
+      if (win_slots[k].h == h && win_slots[k].panel_dirty) win_panel_resync(k);
     return 0;
   }
   LRESULT taken = 0;
@@ -2189,7 +2382,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           if (mask & 1) pointer_by(0, 3, -1, -1, 0);
           if (mask & 2) pointer_by(0, 3, -1, -1, 3);
         }
-        if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+        if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       }
       break;
     case WM_PAINT: {
@@ -2261,8 +2454,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                    mb_render_adaptive_settling(win_active));
         HWND root_h = ws->is_embedded_child ? GetAncestor(h, GA_ROOT) : h;
         int root_iconic = root_h ? (IsIconic(root_h) != 0) : 0;
-        if (mb_win_embed_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended())) {
-          mb_render_trim_window(h);
+        // (kept warm: an ordinary hide trims nothing of it, its frame back presented at once with no hold; the
+        // renderer passes it by in any other window's trim too, mb_render_trim_all alone takes it)
+        if (mb_win_should_trim_on_hide(ws->is_embedded_child, root_iconic, win_render_suspended(), ws->keep_warm)) {
+          win_note_trimmed(mb_render_trim_window(h));
         }
       } else if (!IsIconic(h) && !win_render_suspended()) {
         // Restore/redraw on show (standalone/top-level windows were trimmed to 16x16; embedded children stay warm).
@@ -2278,6 +2473,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_WINDOWPOSCHANGED:
       win_occlusion_schedule_check();
+      // (shown by a position change (SetWindowPos's SWP_SHOWWINDOW, which may bring no WM_SHOWWINDOW): what it put off
+      // while away drawn now, as a showing does)
+      if ((((const WINDOWPOS *)lp)->flags & SWP_SHOWWINDOW) && !win_slot_away(ws)) {
+        mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 0);
+        if (embed_mode) embed_schedule_wake();
+      }
       if (win_sync_scale(h)) {
         if (win_slot_away(ws)) ws->deferred_frame = 1;
         else {
@@ -2288,11 +2489,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_MOVE:
       win_occlusion_schedule_check();
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       break;
     case WM_SIZE:
       win_sync_scale(h);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (wp != SIZE_MINIMIZED) win_sync_panel(win_active, ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       if (win_active >= 0 && wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && HIWORD(lp) > 0)
         mb_render_sync_own_hwnd(win_active, (int)LOWORD(lp), (int)HIWORD(lp));
       // (the first, put away minimized, restored from the taskbar: out again, as bring_back has it)
@@ -2307,7 +2509,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ws->occluded = 0;
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
-        mb_render_trim();
+        win_note_trimmed(mb_render_trim());
       } else if (IsWindowVisible(h) && !win_render_suspended()) {
         int occ_hidden = (!looked_at_run() && !ws->is_embedded_child && ws->occluded) ? 1 : 0;
         if (!occ_hidden) mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
@@ -2479,7 +2681,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
       win_sync_scale(h);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      win_sync_panel(win_active, ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       mb_win_tip_rescale(&ws->tip, h, ws->scale);
       int k = win_of(h);
       if (badge_now_app > 0 && win_has_taskbar_button(k, h)) {
@@ -2526,14 +2729,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ws->tracking_leave = TrackMouseEvent(&t) ? 1 : 0;
       }
       pointer(1, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_MOUSELEAVE:
       ws->tracking_leave = 0;
       if (mb_win_route_on_canvas_mouse_leave(&ws->canvas_hovered, ws->mouse_captured_mask, ws->right_down)) {
         pointer_by(0, 7, -1, -1, 0);
       }
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_RBUTTONDOWN:
       ws->canvas_hovered = 1;
@@ -2545,7 +2748,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->right_down) pointer_button(2, lp, 2);
       ws->right_down = 0;
       win_canvas_sync_after_up(h, wp, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     // the middle button: the host's 3, down and up, held as the primary is (the window's till it is let go)
     case WM_MBUTTONDOWN:
@@ -2562,7 +2765,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       pointer_button(2, lp, 3);
       win_canvas_sync_after_up(h, wp, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_INPUT:
       if (lock_win >= 0) lock_input(h, lp);
@@ -2603,7 +2806,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (!ws->mouse_captured_mask && GetCapture() == h) ReleaseCapture();
       pointer(2, lp);
       win_canvas_sync_after_up(h, wp, lp);
-      if (ws->hit_rects.active) win_hit_rects_refresh_slot(ws);
+      if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
@@ -2727,6 +2930,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
     case WM_DESTROY:
+      if (ws->backdrop_host) {
+        mb_win_panel_backdrop_release(h);
+        ws->backdrop_host = 0;
+      }
+      mb_capture_window_closed(NULL);
       win_unhook_fg_event_hook();
       win_unhook_occ_event_hooks();
       win_bg_free(&win_slots[0]);
@@ -2849,6 +3057,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
   // default, or here when MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
   life_ensure_started();
+  if (update_startup_check()) return;
   roles_begin();
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2916,7 +3125,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   mb_start_mark("window made");
   if (!mb_render_init(hwnd)) exit(1);
   render_ready = 1;
-  if (setup_backdrop != 0) win_apply_backdrop(0, setup_backdrop);
+  if (setup_backdrop != 0 && win_apply_backdrop(0, setup_backdrop)) win_backdrop_wanted(0, setup_backdrop);
   mb_start_mark("renderer made");
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
@@ -3184,6 +3393,9 @@ static void embed_sync_timer(int force_rearm) {
     double p = win_slots[k].paced_at;
     double r = win_slots[k].embed_resize_reconcile_at;
     if (r >= 0.0 && (p < 0.0 || r < p)) p = r;
+    // (a receipt's retry: its own deadline, as a beat the timer comes back for)
+    double rr = win_slots[k].receipt_retry_at;
+    if (rr > 0.0 && (p < 0.0 || rr < p)) p = rr;
     paced[k] = p;
   }
   double now = mb_now_ms();
@@ -3196,6 +3408,7 @@ static void embed_sync_timer(int force_rearm) {
   // (a closed window's resources kept till their fence maps: the tick comes back to ask it, as the window's loop does,
   // win_flight.h mb_win_grave_ask_in_ms; no frame asked for it)
   double wake = wake_at;
+  if (presented_retry_at > 0.0 && (wake < 0.0 || presented_retry_at < wake)) wake = presented_retry_at;
   double graves_in = mb_render_graves_ask_in_ms(display_period());
   if (graves_in >= 0.0) {
     double g = now + graves_in;
@@ -3230,6 +3443,15 @@ static void embed_tick_internal(int from_host) {
     }
   }
   int any_pending_deadline = (wake_at >= 0.0) || mb_render_graves_kept();
+  // (a receipt's word that could not be posted: tried again as this tick ends)
+  if (presented_retry_at > 0.0) {
+    if (now >= presented_retry_at) {
+      presented_retry_at = 0.0;
+      presented_deferred = 1;
+    } else {
+      any_pending_deadline = 1;
+    }
+  }
   for (int k = 1; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].embed_resize_reconcile_at >= 0.0) {
@@ -3238,6 +3460,28 @@ static void embed_tick_internal(int from_host) {
         mb_render_set_window_resizing(k, 0);
         if (!win_slot_away(&win_slots[k])) {
           win_slots[k].want_frame = 1;
+        }
+      } else {
+        any_pending_deadline = 1;
+      }
+    }
+    // (a receipt's retry, its own deadline: dropped once no ticket is asked; while its last frame was unseen, nothing
+    // drawn as long as it still would not be shown (asked again a back-off on); else a frame, or once shown if away)
+    if (win_slots[k].receipt_retry_at > 0.0) {
+      if (now >= win_slots[k].receipt_retry_at) {
+        WinSlot *rs = &win_slots[k];
+        rs->receipt_retry_at = 0.0;
+        int unseen = rs->receipt_occluded;
+        int act = mb_receipt_retry(&rs->receipt, unseen, unseen && rs->receipt.want ? win_receipt_shown(k) : 1);
+        if (act == MB_RECEIPT_RETRY_LATER) {
+          rs->receipt_retry_at = now + MB_WIN_RETRY_BACKOFF_MS;
+          any_pending_deadline = 1;
+        } else if (act == MB_RECEIPT_RETRY_DRAW) {
+          rs->receipt_occluded = 0;
+          if (win_slot_away(rs)) rs->deferred_frame = 1;
+          else rs->want_frame = 1;
+        } else {
+          rs->receipt_occluded = 0;
         }
       } else {
         any_pending_deadline = 1;
@@ -3261,6 +3505,8 @@ static void embed_tick_internal(int from_host) {
     reset_all_last_begin();
   }
   mb_win_embed_tick_leave(&embed_sched);
+  // (a receipt whose message could not be posted, or that came while the app's frame or the tick ran: posted now)
+  if (presented_deferred) presented_post();
   // Skip redundant syscalls when completely idle & no OS timer is armed; when an OS timer
   // IS armed (including after WM_TIMER fired) or a future deadline exists, always run
   // embed_sync_timer to arm/rearm/KillTimer cleanly.
@@ -3272,6 +3518,90 @@ static void embed_tick_internal(int from_host) {
 
 void mb_embed_tick(void) {
   embed_tick_internal(1);
+}
+
+// The host's receipts of an embedded child's next frame presented (win.h mb_embed_request_presented): asked by
+// ticket, snapshot as a frame begins (draw_frame: one asked in the frame is the next's), found presented by
+// mb_host_present (that present's own result, visible, not occluded; the window not closing, its buffer not lost), told
+// from a message of its own (WM_MB_PRESENTED, or a timer where it could not be posted) on the UI thread, wherever its
+// message loop runs but never inside a frame or a tick (put off till they end), cleared before it is told.
+static mb_embed_presented_fn presented_fn;
+static uint64_t presented_seq;
+
+
+MB_EMBED_RECEIPT_API void mb_embed_set_presented_callback(mb_embed_presented_fn fn) { presented_fn = fn; }
+
+MB_EMBED_RECEIPT_API uint64_t mb_embed_request_presented(int32_t wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!win_slot_live(s) || s->closing || !mb_receipt_win_surface(s->is_embedded_child, s->is_embedded_texture))
+    return 0;
+  // (one presented and not told yet is the older ticket's: replaced, never told)
+  uint64_t t = mb_receipt_ask(&s->receipt, &presented_seq);
+  // (a frame for it: one, the content shown as it is presented again if nothing changed, win_render.cpp
+  // mb_render_present_unskipped_next; nothing more asked if that one is not presented)
+  s->want_frame = 1;
+  embed_schedule_wake();
+  // (the embed timer set too: the wake's message may not be posted, and a static surface asks nothing else)
+  if (!embed_sched.in_tick) embed_sync_timer(0);
+  return t;
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket) {
+  if (wid <= 0 || wid >= MB_WINS || !ticket) return;
+  WinSlot *s = &win_slots[wid];
+  mb_receipt_cancel(&s->receipt, ticket);
+  // (its retry withdrawn with it; the frames' own pacing left as it is)
+  if (!s->receipt.want) {
+    s->receipt_retry_at = 0.0;
+    s->receipt_occluded = 0;
+  }
+}
+
+static int presented_post_message(void *ctx) {
+  (void)ctx;
+  return PostMessageW(embed_msg_hwnd, WM_MB_PRESENTED, 0, 0) != 0;
+}
+static int presented_post_timer(void *ctx) {
+  (void)ctx;
+  return SetTimer(embed_msg_hwnd, MB_PRESENTED_TIMER_ID, USER_TIMER_MINIMUM, NULL) != 0;
+}
+
+static void presented_post(void) {
+  presented_deferred = 0;
+  if (presented_posted || !embed_mode || !embed_msg_hwnd) return;
+  int any = 0;
+  for (int k = 1; k < MB_WINS && !any; k++) any = win_slots[k].receipt.due != 0;
+  if (!any) return;
+  // (not posted, the message queue full: a timer of the window's, which takes no place in the queue (WM_TIMER is made
+  // as the queue is read); that failing too, tried again as the next frame or tick ends)
+  if (mb_receipt_post(presented_post_message, presented_post_timer, NULL)) {
+    presented_posted = 1;
+    presented_retry_at = 0.0;
+  } else {
+    presented_deferred = 1;
+    // (a static surface asks no frame or tick of its own: the embed timer brings one a back-off on)
+    presented_retry_at = mb_now_ms() + MB_WIN_RETRY_BACKOFF_MS;
+    if (!embed_sched.in_tick) embed_sync_timer(0);
+  }
+}
+
+static void presented_tell(void) {
+  presented_posted = 0;
+  // (dispatched by a loop run inside a frame or a tick: told once it ends, the frame's end or the tick's posting again)
+  if (frame_depth > 0 || embed_sched.in_tick) {
+    presented_deferred = 1;
+    return;
+  }
+  for (int k = 1; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    uint64_t t = mb_receipt_take(&s->receipt);
+    if (!t) continue;
+    if (!win_slot_live(s) || s->closing || !mb_receipt_win_surface(s->is_embedded_child, s->is_embedded_texture))
+      continue;
+    mb_embed_presented_fn fn = presented_fn;
+    if (fn) fn((int32_t)k, t);
+  }
 }
 
 void mb_embed_set_host_pump(int active) {
@@ -3737,6 +4067,11 @@ static void win_closed(int wid) {
   }
   win_restore_external_fg(&win_slots[wid]);
   HWND closed_h = win_slots[wid].h;
+  if (win_slots[wid].backdrop_host) {
+    mb_win_panel_backdrop_release(closed_h);
+    win_slots[wid].backdrop_host = 0;
+  }
+  if (closed_h) mb_capture_window_closed(closed_h);
   if (win_active == wid) win_use(0);
   if (closed_h) role_keep(&win_slots[wid], 0);
   drop_stop(wid);
@@ -4070,7 +4405,7 @@ static void win_apply_ignores_mouse(WinSlot *s) {
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
   LONG_PTR cur = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
   int drag_active = (s->mouse_captured_mask != 0 || s->right_down != 0 || GetCapture() == s->h) ? 1 : 0;
-  int eff = mb_hit_rects_effective_ignores(s->ignores_mouse, s->hit_rects.active, s->hit_cursor_inside, drag_active);
+  int eff = mb_hit_rects_effective_ignores(s->ignores_mouse, win_hit_region(s), s->hit_cursor_inside, drag_active);
   int need_lwa = 0;
   uint32_t next_u = mb_win_ignores_mouse_ex_style(
       (uint32_t)cur, eff, &s->layered_by_ignores, s->no_redir, &need_lwa);
@@ -4091,14 +4426,19 @@ static void win_apply_ignores_mouse(WinSlot *s) {
 static void win_hit_rects_refresh_slot(WinSlot *s) {
   if (!s || !s->h || s->closing) return;
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
-  if (s->hit_rects.active) {
+  if (win_hit_region(s)) {
     POINT p;
-    if (GetCursorPos(&p) && ScreenToClient(s->h, &p)) {
+    RECT c;
+    if (GetCursorPos(&p) && ScreenToClient(s->h, &p) && GetClientRect(s->h, &c)) {
       double k = win_scale(s->h);
       if (k <= 0.0) k = 1.0;
-      s->hit_cursor_inside = mb_hit_rects_contains(&s->hit_rects, (double)p.x / k, (double)p.y / k);
+      // (click regions as said, cut by the rounded corners' outside: hit_rects.h mb_hit_region_takes)
+      s->hit_cursor_inside = mb_hit_region_takes(&s->hit_rects, s->corner_hit_r, (double)p.x / k, (double)p.y / k,
+                                                 0.5 / k, (double)(c.right - c.left) / k,
+                                                 (double)(c.bottom - c.top) / k);
     } else {
-      s->hit_cursor_inside = 0;
+      // (where the pointer is not known: regions said pass it through as ever, rounded corners alone take it)
+      s->hit_cursor_inside = s->hit_rects.active ? 0 : 1;
     }
   } else {
     s->hit_cursor_inside = 0;
@@ -4110,7 +4450,7 @@ static void win_hit_rects_refresh_all(void) {
   if (!raw_mouse_hit_active) return;
   for (int i = 0; i < MB_WINS; i++) {
     WinSlot *s = &win_slots[i];
-    if (s->h && !s->closing && s->hit_rects.active && !s->ignores_mouse) {
+    if (s->h && !s->closing && win_hit_region(s) && !s->ignores_mouse) {
       win_hit_rects_refresh_slot(s);
     }
   }
@@ -4153,6 +4493,10 @@ static int win_open(moonbit_string_t what) {
   if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
   const jv *ign_v = jget(&spec, "ignoresMouseEvents");
   int ignores_mouse = ign_v && ign_v->kind == 't';
+  // (a rounded panel or borderless window: composition clips, win_backdrop.h; kept warm while hidden: win_render.h)
+  double corner_radius = mb_win_corner_radius_norm(jnum(&spec, "cornerRadius", 0.0));
+  const jv *warm_v = jget(&spec, "keepWarm");
+  int keep_warm = warm_v && warm_v->kind == 't';
   const jv *excl_v = jget(&spec, "excludeFromCapture");
   int exclude_capture = excl_v && excl_v->kind == 't';
   const jv *vis_v = jget(&spec, "visible");
@@ -4204,9 +4548,10 @@ static int win_open(moonbit_string_t what) {
   }
   jv_free(&spec);
   free(u);
-  DWORD ex = (DWORD)mb_win_toplevel_ex_style(panel, clear, win_supports_backdrop());
+  int backdrop_supported = win_supports_backdrop();
+  DWORD ex = (DWORD)mb_win_toplevel_ex_style_rounded(panel, borderless, clear, backdrop_supported, corner_radius);
   DWORD st = (panel || clear || borderless) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
-  w->no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 ? 1 : 0;
+  w->no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0;
   win_making = wid;
   HWND h = CreateWindowExW(ex, win_class, title, st, x, y, cx, cy, NULL, NULL, GetModuleHandleW(NULL),
                            NULL);
@@ -4218,6 +4563,14 @@ static int win_open(moonbit_string_t what) {
   w->h = h;
   w->panel = panel;
   w->borderless = borderless;
+  w->keep_warm = keep_warm;
+  w->corner_radius = panel || borderless ? corner_radius : 0.0;
+  // Opt in before creating either composition target. The attribute belongs to the HWND,
+  // so disposing the lower target must leave it set for the next backdrop on this window.
+  if (backdrop_supported && w->no_redir && mb_win_rounded_frameless(panel, borderless, corner_radius)) {
+    BOOL enable = TRUE;
+    w->host_brush_enabled = SUCCEEDED(DwmSetWindowAttribute(h, MB_DWMWA_USE_HOSTBACKDROPBRUSH, &enable, sizeof enable));
+  }
   w->desired_level = desired_level;
   w->step_down_on_resign = step_down;
   w->no_activate = no_activate;
@@ -4248,6 +4601,9 @@ static int win_open(moonbit_string_t what) {
   }
   if (clear) mb_render_set_clear(wid, 1);
   else title_dark_of(h);
+  if (w->corner_radius > 0.0) mb_render_set_panel_changed(wid, win_panel_changed);
+  win_sync_panel(wid, w);
+  if (keep_warm) mb_render_set_keep_warm(wid, 1);
   drop_start(wid);
   w->held = cloak(h, TRUE) ? 1 : 0;
   ShowWindow(h, (!want_visible || no_activate) ? SW_SHOWNOACTIVATE : SW_SHOW);
@@ -4313,6 +4669,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (!h) return 0;
       WinSlot *s = &win_slots[wid];
       s->hidden_by_app = 0;
+      win_reshow_hold(s);
       if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !win_level_waits(s)) win_apply_slot_level(s);
       // (a panel: 1 only where it took the keys, win_front_panel; another window is raised without them)
       int took = 1;
@@ -4551,7 +4908,33 @@ static mb_capture_inflight win_captures;
 static int win_captures_inited;
 
 static void win_display_capture_on_layer_destroy(int32_t layer_id) {
+  mb_capture_layer_destroyed(layer_id);
   if (win_captures_inited) mb_capture_inflight_cancel_layer(&win_captures, layer_id);
+}
+
+static void win_capture_init(void) {
+  if (!win_captures_inited) {
+    mb_capture_inflight_reset(&win_captures);
+    mb_render_set_layer_destroy_hook(win_display_capture_on_layer_destroy);
+    win_captures_inited = 1;
+  }
+}
+
+// -1 selects the pointer's monitor once. Its backdrop belongs to the active window.
+int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  if (wid < -1 || wid >= MB_WINS || layer <= 0 || fps <= 0 || dim < 0) return 0;
+  if (first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
+  int owner = wid < 0 ? win_active : wid;
+  if (owner < 0 || owner >= MB_WINS || (owner && !win_slot_open(owner))) return 0;
+  HWND h = win_slots[owner].h;
+  if (!h) return 0;
+  win_capture_init();
+  for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; ++i) {
+    mb_capture_slot *slot = &win_captures.slots[i];
+    if (slot->active && !slot->cancelled && slot->layer_id == layer) return 0;
+  }
+  HMONITOR mon = wid < 0 ? win_monitor_at_cursor() : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+  return mb_capture_start(h, mon, layer, fps, dim, mips);
 }
 
 static void win_display_capture_finish(void *arg) {
@@ -4635,11 +5018,8 @@ static int32_t win_display_capture_monitor(HMONITOR mon, int32_t layer_id, int32
   int32_t dw = 0, dh = 0;
   if (!mb_capture_fit_dims(sw, sh, max_dim, &dw, &dh)) return 0;
 
-  if (!win_captures_inited) {
-    mb_capture_inflight_reset(&win_captures);
-    mb_render_set_layer_destroy_hook(win_display_capture_on_layer_destroy);
-    win_captures_inited = 1;
-  }
+  if (mb_capture_streaming(layer_id)) return 0;
+  win_capture_init();
   int32_t req_id = mb_capture_inflight_begin(&win_captures, layer_id);
   if (req_id <= 0) return 0;
 
@@ -4712,12 +5092,14 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     mb_non_mod_keys_clear(&s->phys_non_mod_keys);
     win_restore_external_fg(s);
     ShowWindow(s->h, SW_HIDE);
+    win_rehide_release(s);
     (void)win_sync_raw_mouse();
     tell_state();
     return;
   }
   s->hidden_by_app = 0;
   s->occluded = 0;
+  win_reshow_hold(s);
   // (an activating panel's level waiting for win_front_panel, as op 9's)
   int waits = !s->no_activate && win_level_waits(s);
   if ((s->desired_level > 0 || s->step_down_on_resign || s->panel) && !waits) win_apply_slot_level(s);
@@ -4731,7 +5113,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     ShowWindow(s->h, IsIconic(s->h) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(s->h);
   }
-  if (s->hit_rects.active) win_hit_rects_refresh_slot(s);
+  if (win_hit_region(s)) win_hit_rects_refresh_slot(s);
   (void)win_sync_raw_mouse();
   s->want_frame = 1;
   win_occlusion_schedule_check();
@@ -4823,6 +5205,13 @@ void mb_host_wake_after(double ms) {
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
+// A frame begun on buffer generation `frame_bg` whose buffer a trim took since (win_reveal.h mb_win_frame_lost). The
+// generations compared first: whether the window is away (GetClientRect and the rest) asked only of a frame lost.
+static int win_frame_lost(WinSlot *s, uint64_t frame_bg) {
+  if (s->buf_gen == frame_bg) return 0;
+  return mb_win_frame_lost(s->buf_gen, frame_bg, win_slot_away(s), &s->want_frame, &s->deferred_frame);
+}
+
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // Always exit active-paint mode and flush deferred subpixel prewarm even when the window is hidden/minimized.
   mb_text_flush_ahead();
@@ -4831,9 +5220,17 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   if (!presenting || ws->closing) return;
   int orig_wid = win_active;
   uint64_t orig_gen = win_slots[orig_wid].live_gen;
+  // (its buffer taken by a trim since the frame began, the app hiding or minimizing the window in it: not presented,
+  // win_reveal.h)
+  uint64_t frame_bg = ws->frame_buf_gen;
+  if (win_frame_lost(ws, frame_bg)) return;
   win_bg_set(ws, r, g, b);
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
   int must_present = mb_win_must_present(ws->held, orig_wid == 0, win0_reveal, window_to_show, window_shown);
+  // (the host's receipt this frame was begun with, still asked: the frame presented even if it is the one shown)
+  int receipt_surface = mb_receipt_win_surface(ws->is_embedded_child, ws->is_embedded_texture);
+  uint64_t receipt = receipt_surface ? mb_receipt_frame_ticket(&ws->receipt) : 0;
+  if (receipt) mb_render_present_unskipped_next();
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
   static int presented_first;
   if (presented && !presented_first && orig_wid == 0) {
@@ -4848,11 +5245,35 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     return;
   }
   WinSlot *orig_ws = &win_slots[orig_wid];
+  // (trimmed while it was presented: the texture-ready callback hiding it; nothing of it counted)
+  if (win_frame_lost(orig_ws, frame_bg)) return;
   mb_win_on_present_result(must_present, presented, mb_render_last_presented(orig_wid), orig_wid == 0,
                            mb_render_pictures_missing(), orig_ws->frame_w, orig_ws->frame_h, mb_now_ms(),
                            &orig_ws->held, &win0_reveal, &orig_ws->submitted_this, &orig_ws->presented_this,
                            &orig_ws->present_retries, &orig_ws->want_frame, &orig_ws->paced_at,
                            &orig_ws->paced_margin);
+  mb_win_trim_on_present(presented, &orig_ws->trimmed);
+  // (this present's own result: on the screen, not occluded; the ticket not withdrawn or replaced meanwhile)
+  int occluded = 0;
+  int act = orig_ws->closing ? MB_RECEIPT_NONE
+                             : mb_receipt_after_present(&orig_ws->receipt, receipt, presented,
+                                                        presented && mb_render_last_presented(orig_wid) &&
+                                                            win_receipt_seen(orig_ws),
+                                                        must_present, &occluded);
+  if (receipt && act != MB_RECEIPT_NONE) orig_ws->receipt_occluded = occluded;
+  if (act == MB_RECEIPT_DUE) {
+    orig_ws->receipt_retry_at = 0.0;
+    presented_post();
+  } else if (act == MB_RECEIPT_RETRY) {
+    // (not presented, or presented occluded: what a frame not on the screen asks of nothing else, the receipt asks
+    // once more a back-off on (win_reveal.h's, as a must_present frame's): a static surface with nothing else to draw
+    // is drawn again, not at each beat; an occluded one is drawn again only once it would be shown)
+    // (its own deadline, never the frames' pacing: a beat the app asked keeps its time)
+    double at = mb_now_ms() + MB_WIN_RETRY_BACKOFF_MS;
+    if (orig_ws->receipt_retry_at <= 0.0 || at < orig_ws->receipt_retry_at) orig_ws->receipt_retry_at = at;
+    // (the embed timer set to it: woken by the tick this frame is in as it ends, else now)
+    if (embed_mode) embed_schedule_wake();
+  }
   // (a held window's frame that lets it be uncloaked: whether the compositor took it, or it was occluded)
   if (must_present && presented && win_fg_trace()) {
     fprintf(stderr, "mbui-fg reveal wid=%d composed=%d\n", orig_wid, mb_render_last_presented(orig_wid));
@@ -5563,56 +5984,72 @@ static int win_supports_backdrop(void) {
   return mb_win_backdrop_build_supported((uint32_t)vi.dwMajorVersion, (uint32_t)vi.dwBuildNumber, dcomp_disabled);
 }
 
+static int win_backdrop_mode_for_slot(int wid) {
+  WinSlot *w = &win_slots[wid];
+  int supported = w->corner_radius > 0.0 ? w->host_brush_enabled : win_supports_backdrop();
+  return mb_win_backdrop_mode(w->clear, w->panel || w->borderless, w->corner_radius,
+                              mb_render_composed(wid), supported);
+}
+
 static int win_apply_backdrop(int wid, int kind) {
   if (kind < 0 || kind > 5) return 0;
   if (wid < 0 || wid >= MB_WINS) return 0;
   WinSlot *w = &win_slots[wid];
-  if (!w->h || w->clear || w->closing) return kind == 0 ? 1 : 0;
-  if (kind == 0) {
-    if (w->backdrop != 0) {
-      DWORD bt = (DWORD)MB_DWMSBT_NONE;
+  if (!w->h || w->closing) return kind == 0;
+  if (!kind) {
+    if (!w->backdrop) return 1;
+    if (w->backdrop_host) {
+      mb_win_panel_backdrop_release(w->h);
+      w->backdrop_host = 0;
+    } else {
+      DWORD bt = MB_DWMSBT_NONE;
       DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt);
       if (!w->no_redir) {
         MARGINS zero = {0, 0, 0, 0};
         DwmExtendFrameIntoClientArea(w->h, &zero);
       }
-      w->backdrop = 0;
-      mb_render_set_clear(wid, 0);
-      InvalidateRect(w->h, NULL, TRUE);
-      w->want_frame = 1;
     }
-    return 1;
-  }
-  if (!win_supports_backdrop() || !mb_render_composed(wid)) return 0;
-  DWORD bt = (DWORD)mb_win_backdrop_dwm_type(kind);
-  int m = mb_win_backdrop_frame_margin(w->no_redir, 1);
-  MARGINS margins = {m, m, m, m};
-  if (m != 0) {
-    if (FAILED(DwmExtendFrameIntoClientArea(w->h, &margins))) return 0;
   } else {
-    (void)DwmExtendFrameIntoClientArea(w->h, &margins);
-  }
-  if (FAILED(DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt))) {
-    if (m != 0) {
-      MARGINS zero = {0, 0, 0, 0};
-      DwmExtendFrameIntoClientArea(w->h, &zero);
+    int mode = win_backdrop_mode_for_slot(wid);
+    if (!mode) return 0;
+    if (mode == 2) {
+      RECT c;
+      if (!GetClientRect(w->h, &c) ||
+          !mb_win_panel_backdrop_set(w->h, c.right, c.bottom, (float)(w->corner_hit_r * w->scale), 1)) {
+        if (w->backdrop_host) win_apply_backdrop(wid, 0);
+        return 0;
+      }
+      w->backdrop_host = 1;
+    } else {
+      DWORD bt = (DWORD)mb_win_backdrop_dwm_type(kind);
+      int m = mb_win_backdrop_frame_margin(w->no_redir, 1);
+      MARGINS margins = {m, m, m, m};
+      if (FAILED(DwmExtendFrameIntoClientArea(w->h, &margins)) && m != 0) return 0;
+      if (FAILED(DwmSetWindowAttribute(w->h, MB_DWMWA_SYSTEMBACKDROP_TYPE, &bt, sizeof bt))) {
+        if (m != 0) {
+          MARGINS zero = {0, 0, 0, 0};
+          DwmExtendFrameIntoClientArea(w->h, &zero);
+        }
+        return 0;
+      }
     }
-    return 0;
   }
   w->backdrop = kind;
-  mb_render_set_clear(wid, 1);
+  mb_render_set_clear(wid, kind ? 1 : w->clear);
   InvalidateRect(w->h, NULL, TRUE);
   w->want_frame = 1;
   return 1;
 }
 
+static int win_backdrop_available(int wid) {
+  int mode = win_backdrop_mode_for_slot(wid);
+  return mode == 2 ? mb_win_panel_backdrop_supported() : mode != 0;
+}
+
 int32_t mb_host_window_backdrop_supported(void) {
-  if (!win_supports_backdrop()) return 0;
-  if (render_ready && win_active >= 0 && win_active < MB_WINS && win_slots[win_active].h &&
-      !mb_render_composed(win_active)) {
-    return 0;
-  }
-  return 1;
+  if (!render_ready || win_active < 0 || win_active >= MB_WINS || !win_slots[win_active].h)
+    return win_supports_backdrop();
+  return win_backdrop_available(win_active);
 }
 
 int32_t mb_host_set_window_backdrop(int32_t kind) {
@@ -5626,7 +6063,9 @@ int32_t mb_host_set_window_backdrop(int32_t kind) {
     setup_backdrop = kind;
     return 1;
   }
-  return win_apply_backdrop(win_active, kind);
+  if (!win_apply_backdrop(win_active, kind)) return 0;
+  win_backdrop_wanted(win_active, kind);
+  return 1;
 }
 
 // Whether the app's top row is the window's title bar (an inset window, maximized too, not filling its monitor), the
@@ -5683,8 +6122,7 @@ void mb_host_set_full_screen(int32_t on) {
 }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
 
-// How round the system draws the window's corners (@hostapi.window_corner): Windows 11's 8 (its build 22000 on: the
-// rounding DWM gives every window that does not ask otherwise), none maximised; Windows 10's are square.
+// Framed windows follow the system. A composed panel uses the radius of its visual clip.
 double mb_host_window_corner(void) {
   static int build = -1;
   if (build < 0) {
@@ -5697,8 +6135,11 @@ double mb_host_window_corner(void) {
   }
   // (the first window not made yet: as it is to be shown)
   if (first_held()) return mb_first_corner(build, mb_host_full_screen(), &first_said);
-  if (build < 22000 || !ws->h || IsZoomed(ws->h) || ws->full_screen) return 0;
-  return 8;
+  if (!ws->h) return 0;
+  // (an embedded surface as before: the host window's corners)
+  int frameless = (ws->panel || ws->borderless || ws->clear) && !ws->is_embedded_child && !ws->is_embedded_texture;
+  return mb_win_corner_reported(build, frameless, IsZoomed(ws->h) != 0, ws->full_screen, ws->corner_radius,
+                                mb_render_composed(win_active));
 }
 
 // Each corner (@hostapi.window_corner_at): all alike.

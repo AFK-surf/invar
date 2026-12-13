@@ -1,0 +1,767 @@
+// Comprehensive unit & end-to-end tests for `updater_cli`:
+// - CLI argument / path / receipt helpers
+// - Pure-Pion safe ZIP extraction (valid, traversal, absolute, drive, Windows reserved names,
+//   trailing dot/space, case-folding duplicates, non-ASCII, symlinks, bad CRC-32)
+// - `verify-manifest` (missing keys, invalid JSON, bad signature)
+// - `apply-mac` (happy path + commit-health)
+// - `apply-win` (managed file-level transactional swap preserving unrelated user files,
+//   crash/timeout rollback + quarantine preserving unrelated user files, SHA-256 tamper,
+//   path traversal ZIP, root-dir refusal, missing *-updater.exe refusal, build-id mismatch refusal,
+//   directory archive refusal)
+// - `recover` (idempotent file-level recovery of interrupted Windows Swapping & orphaned Trial)
+
+import "codec"
+import "updater_pkg"
+import "updater_sys"
+import "zip"
+
+fn push_u16_le(buf : Array[Byte], v : Int) -> Unit {
+  buf.push((v & 0xFF) as Byte)
+  buf.push(((v >> 8) & 0xFF) as Byte)
+}
+
+fn push_u32_le(buf : Array[Byte], v : Int64) -> Unit {
+  buf.push((v & 0xFFL).to_int() as Byte)
+  buf.push(((v >> 8) & 0xFFL).to_int() as Byte)
+  buf.push(((v >> 16) & 0xFFL).to_int() as Byte)
+  buf.push(((v >> 24) & 0xFFL).to_int() as Byte)
+}
+
+fn push_bytes(buf : Array[Byte], b : Bytes) -> Unit {
+  for i in 0..<b.length() {
+    buf.push(b[i])
+  }
+}
+
+fn to_bytes(arr : Array[Byte]) -> Bytes {
+  let out = Bytes::new(arr.length())
+  for i in 0..<arr.length() {
+    out[i] = arr[i]
+  }
+  out
+}
+
+/// Build a minimal STORED ZIP archive in memory for deterministic tests.
+/// Each tuple is `(entry_name, content_bytes, unix_mode, crc_override_opt)`.
+fn make_test_zip(entries : Array[(String, Bytes, Int, Option[Int64])]) -> Bytes {
+  let out : Array[Byte] = []
+  let offsets : Array[Int] = []
+  let crcs : Array[Int64] = []
+
+  for i in 0..<entries.length() {
+    let (name, data, _mode, crc_ov) = entries[i]
+    let name_b = name.to_bytes()
+    let crc = match crc_ov {
+      Some(c) => c
+      None => zip::crc32(data).to_int64() & 0xFFFFFFFFL
+    }
+    offsets.push(out.length())
+    crcs.push(crc)
+
+    // Local File Header
+    push_u32_le(out, 0x04034b50L)
+    push_u16_le(out, 20)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u32_le(out, crc)
+    push_u32_le(out, data.length().to_int64())
+    push_u32_le(out, data.length().to_int64())
+    push_u16_le(out, name_b.length())
+    push_u16_le(out, 0)
+    push_bytes(out, name_b)
+    push_bytes(out, data)
+  }
+
+  let cd_start = out.length()
+  for i in 0..<entries.length() {
+    let (name, data, mode, _crc_ov) = entries[i]
+    let name_b = name.to_bytes()
+    let crc = crcs[i]
+    let ext_attr = (mode.to_int64() & 0xFFFFL) << 16
+
+    // Central Directory Header
+    push_u32_le(out, 0x02014b50L)
+    push_u16_le(out, (3 << 8) | 20)
+    push_u16_le(out, 20)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u32_le(out, crc)
+    push_u32_le(out, data.length().to_int64())
+    push_u32_le(out, data.length().to_int64())
+    push_u16_le(out, name_b.length())
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u16_le(out, 0)
+    push_u32_le(out, ext_attr)
+    push_u32_le(out, offsets[i].to_int64())
+    push_bytes(out, name_b)
+  }
+  let cd_size = out.length() - cd_start
+
+  // End of Central Directory Record
+  push_u32_le(out, 0x06054b50L)
+  push_u16_le(out, 0)
+  push_u16_le(out, 0)
+  push_u16_le(out, entries.length())
+  push_u16_le(out, entries.length())
+  push_u32_le(out, cd_size.to_int64())
+  push_u32_le(out, cd_start.to_int64())
+  push_u16_le(out, 0)
+
+  to_bytes(out)
+}
+
+fn make_temp_root(tag : String) -> String {
+  let dir = "/tmp/invar-updater-cli-" + tag + "-" + updater_sys::pid().to_string() + "-" + updater_sys::random_hex(4)
+  let _ = updater_sys::rm_rf(dir)
+  let _ = updater_sys::mkdir_p(dir)
+  dir
+}
+
+test "join_path, parent_dir, parse_flag, normalize_install_dir, and is_root_dir behave cleanly" {
+  debug_assert(join_path("/a/b", "c") == "/a/b/c", "join_path adds slash")
+  debug_assert(join_path("/a/b/", "c") == "/a/b/c", "join_path avoids double slash")
+  debug_assert(parent_dir("/Applications/Sample.app") == "/Applications", "parent_dir mac app")
+  debug_assert(normalize_install_dir("C:\\Apps\\Demo\\") == "C:\\Apps\\Demo", "strip trailing backslash")
+  debug_assert(is_root_dir(normalize_install_dir("C:\\")), "C:\\ is root")
+  debug_assert(is_root_dir(normalize_install_dir("/")), "/ is root")
+  debug_assert(!is_root_dir(normalize_install_dir("C:\\Apps\\Demo")), "subdir is not root")
+
+  let argv = ["--root", "/opt/app", "--exe", "app.exe", "--", "--flag", "val"]
+  debug_assert(parse_flag(argv, "--root").unwrap_or("") == "/opt/app", "parse_flag reads before --")
+  debug_assert(parse_flag(argv, "--flag").is_none(), "parse_flag ignores flags after --")
+  let pass = passthrough_args(argv)
+  debug_assert(pass.length() == 2 && pass[0] == "--flag" && pass[1] == "val", "passthrough_args extracts tail")
+}
+
+test "is_valid_run_dir_name rejects numeric, traversal, and punctuation names" {
+  debug_assert(is_valid_run_dir_name("current"), "current is valid")
+  debug_assert(is_valid_run_dir_name("run_slot-1"), "alphanumeric with letter is valid")
+  debug_assert(!is_valid_run_dir_name(""), "empty rejected")
+  debug_assert(!is_valid_run_dir_name("14097"), "purely numeric build name rejected")
+  debug_assert(!is_valid_run_dir_name(".current"), "leading dot rejected")
+  debug_assert(!is_valid_run_dir_name("-current"), "leading dash rejected")
+  debug_assert(!is_valid_run_dir_name("a/b"), "slash rejected")
+  debug_assert(!is_valid_run_dir_name("a\\b"), "backslash rejected")
+  debug_assert(!is_valid_run_dir_name("current.staging-1"), "dot rejected")
+  debug_assert(!is_valid_run_dir_name(".."), "dotdot rejected")
+  debug_assert(!is_valid_run_dir_name("con"), "CON rejected")
+  debug_assert(!is_valid_run_dir_name("NUL"), "NUL rejected")
+  debug_assert(!is_valid_run_dir_name("COM1"), "COM1 rejected")
+  debug_assert(!is_valid_run_dir_name("lpt9"), "LPT9 rejected")
+}
+
+test "exited_trial_receipt validates build, nonce, and pid strictly" {
+  let receipt = updater_pkg::HealthReceipt::{ build: 451L, pid: 31337L, nonce: "nonce-451-2", recorded_at: 7L }
+  let text = match updater_pkg::health_to_json_string(receipt) {
+    Ok(t) => t
+    Err(_) => ""
+  }
+  debug_assert(text.length() > 0, "receipt serialized")
+  let kept = exited_trial_receipt(text, 451L, "nonce-451-2", 31337L)
+  debug_assert(kept.is_some(), "matching receipt accepted")
+  debug_assert(exited_trial_receipt(text, 451L, "nonce-451-1", 31337L).is_none(), "wrong nonce refused")
+  debug_assert(exited_trial_receipt(text, 452L, "nonce-451-2", 31337L).is_none(), "wrong build refused")
+  debug_assert(exited_trial_receipt(text, 451L, "nonce-451-2", 4242L).is_none(), "wrong pid refused")
+  debug_assert(exited_trial_receipt("{not json", 451L, "nonce-451-2", 31337L).is_none(), "corrupt json refused")
+}
+
+test "extract_zip_bytes_safe hardens against traversal, reserved names, case collisions, symlinks, and bad CRC" {
+  let root = make_temp_root("zip")
+  let ok_dir = join_path(root, "ok")
+  let good_zip = make_test_zip([
+    ("app.exe", "binary-v2".to_bytes(), 0x81ED, None),
+    ("sub/data.txt", "hello-sub".to_bytes(), 0x81A4, None),
+  ])
+  match extract_zip_bytes_safe(good_zip, ok_dir) {
+    Ok(files) => {
+      debug_assert(files.length() == 2, "extracted 2 files")
+      debug_assert(updater_sys::read_file_text(join_path(ok_dir, "app.exe")).unwrap_or("") == "binary-v2", "exe content")
+      debug_assert(updater_sys::read_file_text(join_path(ok_dir, "sub/data.txt")).unwrap_or("") == "hello-sub", "sub content")
+    }
+    Err(e) => debug_assert(false, "good zip should succeed: " + e)
+  }
+
+  // Path traversal rejected
+  let trav_zip = make_test_zip([("../escape.txt", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(trav_zip, join_path(root, "trav")).is_err(), "traversal rejected")
+
+  // Absolute path rejected
+  let abs_zip = make_test_zip([("/etc/passwd", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(abs_zip, join_path(root, "abs")).is_err(), "absolute path rejected")
+
+  // Windows drive prefix rejected
+  let drv_zip = make_test_zip([("C:evil.exe", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(drv_zip, join_path(root, "drv")).is_err(), "drive prefix rejected")
+
+  // Windows reserved device name rejected (including with extension)
+  let nul_zip = make_test_zip([("sub/NUL.txt", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(nul_zip, join_path(root, "nul")).is_err(), "NUL.txt rejected")
+  let com_zip = make_test_zip([("COM1", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(com_zip, join_path(root, "com")).is_err(), "COM1 rejected")
+
+  // Trailing dot or space segment rejected
+  let dot_zip = make_test_zip([("file.", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(dot_zip, join_path(root, "dot")).is_err(), "trailing dot rejected")
+  let spc_zip = make_test_zip([("dir /file.txt", "bad".to_bytes(), 0x81A4, None)])
+  debug_assert(extract_zip_bytes_safe(spc_zip, join_path(root, "spc")).is_err(), "trailing space rejected")
+
+  // Case-folding duplicate entry rejected
+  let dup_zip = make_test_zip([
+    ("App.exe", "v1".to_bytes(), 0x81ED, None),
+    ("app.exe", "v2".to_bytes(), 0x81ED, None),
+  ])
+  debug_assert(extract_zip_bytes_safe(dup_zip, join_path(root, "dup")).is_err(), "case collision rejected")
+
+  // Symlink rejected (S_IFLNK = 0xA1FF)
+  let sym_zip = make_test_zip([("link.txt", "/etc/hosts".to_bytes(), 0xA1FF, None)])
+  debug_assert(extract_zip_bytes_safe(sym_zip, join_path(root, "sym")).is_err(), "symlink rejected")
+
+  // CRC-32 mismatch rejected
+  let bad_crc_zip = make_test_zip([("app.exe", "binary-v2".to_bytes(), 0x81ED, Some(0x12345678L))])
+  debug_assert(extract_zip_bytes_safe(bad_crc_zip, join_path(root, "crc")).is_err(), "bad CRC rejected")
+
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-win happy path: file-level swap preserves unrelated user files and commits health" {
+  let root = make_temp_root("win-ok")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "shared_downloads")
+  let accept_file = join_path(state_dir, "accept.ok")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(install_dir)
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "old-v100")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "invar-updater.exe"), "old-helper")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "keep-user-note.txt"), "user personal file")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, ".invar-installed-files"), "app.exe\ninvar-updater.exe\nobsolete.dll\n")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "obsolete.dll"), "old-obsolete")
+
+  // Create valid zip for build 101 (includes bundled invar-updater.exe)
+  let zip_path = join_path(root, "update-101.zip")
+  let zip_bytes = make_test_zip([
+    ("app.exe", "new-v101".to_bytes(), 0x81ED, None),
+    ("invar-updater.exe", "new-helper-101".to_bytes(), 0x81ED, None),
+    ("assets/ver.txt", "101".to_bytes(), 0x81A4, None),
+  ])
+  debug_assert(updater_sys::write_file_atomic(zip_path, zip_bytes), "write zip")
+  let zip_sha = updater_sys::file_sha256(zip_path).unwrap_or("")
+  debug_assert(zip_sha.length() == 64, "zip sha256 computed")
+
+  let launcher = join_path(root, "mock_launcher.sh")
+  let script = "#!/bin/sh\n" +
+  "printf '{\"build\":%s,\"pid\":%s,\"nonce\":\"%s\",\"recordedAt\":1000}\\n' \"$INVAR_UPDATER_BUILD\" \"$$\" \"$INVAR_UPDATER_NONCE\" > \"$INVAR_UPDATER_STATE_DIR/health.json\"\n" +
+  "sleep 0.3\n"
+  debug_assert(updater_sys::write_text_atomic(launcher, script), "write launcher")
+  debug_assert(updater_sys::set_exec(launcher), "chmod launcher")
+
+  let rc = cmd_apply_win([
+    "--state-dir", state_dir,
+    "--install-dir", install_dir + "/",
+    "--exe-name", "app.exe",
+    "--archive", zip_path,
+    "--sha256", zip_sha,
+    "--build", "101",
+    "--prev-build", "100",
+    "--reopen", "1",
+    "--health-timeout-ms", "5000",
+    "--accept-file", accept_file,
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc == 0, "apply-win happy path exited 0")
+  debug_assert(updater_sys::exists(accept_file), "accept-file was written")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "app.exe")).unwrap_or("") == "new-v101", "new exe installed")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "assets/ver.txt")).unwrap_or("") == "101", "new asset installed")
+  debug_assert(!updater_sys::exists(join_path(install_dir, "obsolete.dll")), "obsolete managed file removed")
+  debug_assert(
+    updater_sys::read_file_text(join_path(install_dir, "keep-user-note.txt")).unwrap_or("") == "user personal file",
+    "unrelated user file preserved intact",
+  )
+  debug_assert(!updater_sys::exists(zip_path), "consumed source zip cleaned up after commit")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.phase == updater_pkg::UpdatePhase::Committed, "WAL phase is Committed")
+      debug_assert(st.current_build == 101L, "current_build is 101")
+      debug_assert(st.bad_builds.length() == 0, "no bad builds")
+    }
+    _ => debug_assert(false, "state.json should load cleanly")
+  }
+  let _ = updater_sys::sleep_ms(350L)
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-win crash rolls back managed files, preserves unrelated user file, quarantines build, and reopens previous" {
+  let root = make_temp_root("win-rb")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "shared_desktop")
+  let reopen_log = join_path(root, "reopen.log")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(install_dir)
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "good-v200")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "invar-updater.exe"), "helper-200")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "keep-user-note.txt"), "do not touch me")
+
+  let zip_path = join_path(root, "update-201.zip")
+  let zip_bytes = make_test_zip([
+    ("app.exe", "crashy-v201".to_bytes(), 0x81ED, None),
+    ("invar-updater.exe", "helper-201".to_bytes(), 0x81ED, None),
+    ("extra_new.dat", "new-only".to_bytes(), 0x81A4, None),
+  ])
+  debug_assert(updater_sys::write_file_atomic(zip_path, zip_bytes), "write zip")
+  let zip_sha = updater_sys::file_sha256(zip_path).unwrap_or("")
+
+  let launcher = join_path(root, "crash_launcher.sh")
+  let script = "#!/bin/sh\n" +
+  "if [ \"$3\" = \"201\" ]; then exit 1; fi\n" +
+  "echo \"reopened-$3\" >> \"" + reopen_log + "\"\n"
+  debug_assert(updater_sys::write_text_atomic(launcher, script), "write crash launcher")
+  debug_assert(updater_sys::set_exec(launcher), "chmod crash launcher")
+
+  let rc = cmd_apply_win([
+    "--state-dir", state_dir,
+    "--install-dir", install_dir,
+    "--exe-name", "app.exe",
+    "--archive", zip_path,
+    "--sha256", zip_sha,
+    "--build", "201",
+    "--prev-build", "200",
+    "--reopen", "1",
+    "--health-timeout-ms", "2000",
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc != 0, "apply-win returns non-zero on failed trial")
+  let mut reopened = false
+  for _ in 0..<40 {
+    if updater_sys::read_file_text(reopen_log).unwrap_or("").contains("reopened-200") {
+      reopened = true
+      break
+    }
+    updater_sys::sleep_ms(25L)
+  }
+  debug_assert(reopened, "rollback reopened previous known-good build 200")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "app.exe")).unwrap_or("") == "good-v200", "old exe restored")
+  debug_assert(!updater_sys::exists(join_path(install_dir, "extra_new.dat")), "new-only file removed on rollback")
+  debug_assert(
+    updater_sys::read_file_text(join_path(install_dir, "keep-user-note.txt")).unwrap_or("") == "do not touch me",
+    "unrelated user file preserved intact across rollback",
+  )
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.current_build == 200L, "current_build rolled back to 200")
+      debug_assert(updater_pkg::is_bad_build(st, 201L), "build 201 quarantined in badBuilds")
+    }
+    _ => debug_assert(false, "state.json should load after rollback")
+  }
+  // Quarantined build 201 must be rejected BEFORE accept-file
+  let accept2 = join_path(state_dir, "accept2.ok")
+  let rc2 = cmd_apply_win([
+    "--state-dir", state_dir,
+    "--install-dir", install_dir,
+    "--exe-name", "app.exe",
+    "--archive", zip_path,
+    "--sha256", zip_sha,
+    "--build", "201",
+    "--prev-build", "200",
+    "--accept-file", accept2,
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc2 != 0, "quarantined build rejected")
+  debug_assert(!updater_sys::exists(accept2), "accept-file NOT written for quarantined build")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-win rejects root dir, dir archive, missing helper, build-id mismatch, SHA-256 tamper, and traversal ZIP" {
+  let root = make_temp_root("win-sec")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "install")
+  let accept_file = join_path(state_dir, "accept.ok")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(install_dir)
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "untouched-v10")
+
+  // 1. Refuse root directory
+  let zip_path = join_path(root, "good.zip")
+  let zip_bytes = make_test_zip([
+    ("app.exe", "new-v11".to_bytes(), 0x81ED, None),
+    ("invar-updater.exe", "helper-11".to_bytes(), 0x81ED, None),
+  ])
+  let _ = updater_sys::write_file_atomic(zip_path, zip_bytes)
+  let zip_sha = updater_sys::file_sha256(zip_path).unwrap_or("")
+  debug_assert(
+    cmd_apply_win([
+      "--state-dir", state_dir,
+      "--install-dir", "C:\\",
+      "--exe-name", "app.exe",
+      "--archive", zip_path,
+      "--sha256", zip_sha,
+      "--build", "11",
+      "--prev-build", "10",
+    ]) == 2,
+    "drive root refused",
+  )
+
+  // 2. Refuse directory passed as --archive (P2-6)
+  debug_assert(
+    cmd_apply_win([
+      "--state-dir", state_dir,
+      "--install-dir", install_dir,
+      "--exe-name", "app.exe",
+      "--archive", install_dir,
+      "--sha256", zip_sha,
+      "--build", "11",
+      "--prev-build", "10",
+    ]) == 2,
+    "directory archive refused",
+  )
+
+  // 3. Refuse archive missing *-updater.exe helper (P2-1)
+  let no_helper_zip = join_path(root, "no-helper.zip")
+  let _ = updater_sys::write_file_atomic(no_helper_zip, make_test_zip([("app.exe", "new-v11".to_bytes(), 0x81ED, None)]))
+  let no_helper_sha = updater_sys::file_sha256(no_helper_zip).unwrap_or("")
+  debug_assert(
+    cmd_apply_win([
+      "--state-dir", state_dir,
+      "--install-dir", install_dir,
+      "--exe-name", "app.exe",
+      "--archive", no_helper_zip,
+      "--sha256", no_helper_sha,
+      "--build", "11",
+      "--prev-build", "10",
+      "--accept-file", accept_file,
+    ]) != 0,
+    "missing helper zip rejected",
+  )
+  debug_assert(!updater_sys::exists(accept_file), "accept-file not written for missing helper")
+
+  // 4. Refuse archive with mismatched .invar-build-id
+  let bad_id_zip = join_path(root, "bad-id.zip")
+  let _ = updater_sys::write_file_atomic(
+    bad_id_zip,
+    make_test_zip([
+      ("app.exe", "new-v11".to_bytes(), 0x81ED, None),
+      ("invar-updater.exe", "helper-11".to_bytes(), 0x81ED, None),
+      (".invar-build-id", "999\n".to_bytes(), 0x81A4, None),
+    ]),
+  )
+  let bad_id_sha = updater_sys::file_sha256(bad_id_zip).unwrap_or("")
+  debug_assert(
+    cmd_apply_win([
+      "--state-dir", state_dir,
+      "--install-dir", install_dir,
+      "--exe-name", "app.exe",
+      "--archive", bad_id_zip,
+      "--sha256", bad_id_sha,
+      "--build", "11",
+      "--prev-build", "10",
+      "--accept-file", accept_file,
+    ]) != 0,
+    "mismatched .invar-build-id rejected",
+  )
+  debug_assert(!updater_sys::exists(accept_file), "accept-file not written on build-id mismatch")
+
+  // 5. Tampered SHA-256
+  let rc_sha = cmd_apply_win([
+    "--state-dir", state_dir,
+    "--install-dir", install_dir,
+    "--exe-name", "app.exe",
+    "--archive", zip_path,
+    "--sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "--build", "11",
+    "--prev-build", "10",
+    "--accept-file", accept_file,
+  ])
+  debug_assert(rc_sha != 0, "tampered SHA-256 rejected")
+  debug_assert(!updater_sys::exists(accept_file), "accept-file not written on SHA-256 mismatch")
+
+  // 6. Path traversal ZIP (even with valid SHA-256)
+  let evil_zip = join_path(root, "evil.zip")
+  let evil_bytes = make_test_zip([
+    ("app.exe", "new-v11".to_bytes(), 0x81ED, None),
+    ("invar-updater.exe", "helper-11".to_bytes(), 0x81ED, None),
+    ("../escaped.txt", "pwn".to_bytes(), 0x81A4, None),
+  ])
+  let _ = updater_sys::write_file_atomic(evil_zip, evil_bytes)
+  let evil_sha = updater_sys::file_sha256(evil_zip).unwrap_or("")
+  let rc_trav = cmd_apply_win([
+    "--state-dir", state_dir,
+    "--install-dir", install_dir,
+    "--exe-name", "app.exe",
+    "--archive", evil_zip,
+    "--sha256", evil_sha,
+    "--build", "11",
+    "--prev-build", "10",
+    "--accept-file", accept_file,
+  ])
+  debug_assert(rc_trav != 0, "path traversal zip rejected")
+  debug_assert(!updater_sys::exists(accept_file), "accept-file not written on traversal zip")
+  debug_assert(!updater_sys::exists(join_path(root, "escaped.txt")), "escaped file not created")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "app.exe")).unwrap_or("") == "untouched-v10", "install untouched")
+
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "recover restores interrupted Windows file-level Swapping and orphaned Trial idempotently" {
+  let root = make_temp_root("win-rec")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "install")
+  let backup_dir = join_path(state_dir, "backups/backup-300")
+  let backup_files = join_path(backup_dir, "files")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(install_dir)
+  let _ = updater_sys::mkdir_p(backup_files)
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "broken-v301")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "user-keep.txt"), "precious")
+  let _ = updater_sys::write_text_atomic(join_path(backup_files, "app.exe"), "good-v300")
+  let _ = updater_sys::write_text_atomic(join_path(backup_dir, ".invar-backup-meta"), "prev=300\nnew=301\nN:app.exe\nB:app.exe\n")
+
+  let m0 = fresh_machine(300L, now_unix=100L)
+  let sha = fallback_sha256_for_path(join_path(install_dir, "app.exe"))
+  let m1 = match updater_pkg::mark_staged(m0, 301L, join_path(root, "stage"), 101L, staged_version="0.1.301", staged_sha256=sha) {
+    Ok(s) => s
+    Err(_) => m0
+  }
+  let m2 = match updater_pkg::begin_swap(m1, install_dir, backup_dir, 102L) {
+    Ok(s) => s
+    Err(_) => m1
+  }
+  debug_assert(save_state(state_dir, m2), "save Swapping WAL")
+
+  debug_assert(cmd_recover(["--state-dir", state_dir]) == 0, "recover Swapping exited 0")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "app.exe")).unwrap_or("") == "good-v300", "good exe restored")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "user-keep.txt")).unwrap_or("") == "precious", "user file preserved")
+  debug_assert(!updater_sys::exists(backup_dir), "backup cleaned")
+  debug_assert(cmd_recover(["--state-dir", state_dir]) == 0, "second recover is idempotent")
+
+  // Orphaned Trial (dead pid 999999, no health.json)
+  let _ = updater_sys::mkdir_p(backup_files)
+  let _ = updater_sys::write_text_atomic(join_path(backup_files, "app.exe"), "good-v300")
+  let _ = updater_sys::write_text_atomic(join_path(backup_dir, ".invar-backup-meta"), "prev=300\nnew=302\nN:app.exe\nB:app.exe\n")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "trial-v302")
+  let t0 = fresh_machine(300L, now_unix=200L)
+  let t1 = match updater_pkg::mark_staged(t0, 302L, join_path(root, "stage2"), 201L, staged_version="0.1.302", staged_sha256=sha) {
+    Ok(s) => s
+    Err(_) => t0
+  }
+  let t2 = match updater_pkg::begin_swap(t1, install_dir, backup_dir, 202L) {
+    Ok(s) => s
+    Err(_) => t1
+  }
+  let t3 = match updater_pkg::enter_trial(t2, "nonce-302", 203L) {
+    Ok(s) => updater_pkg::set_trial_pid(s, 999999L)
+    Err(_) => t2
+  }
+  debug_assert(save_state(state_dir, t3), "save Trial WAL")
+
+  debug_assert(cmd_recover(["--state-dir", state_dir]) == 0, "recover Trial exited 0")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "app.exe")).unwrap_or("") == "good-v300", "trial rolled back to good-v300")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "user-keep.txt")).unwrap_or("") == "precious", "user file preserved")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.current_build == 300L, "current_build is 300")
+      debug_assert(updater_pkg::is_bad_build(st, 302L), "build 302 quarantined")
+    }
+    _ => debug_assert(false, "state.json should load after trial recover")
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-mac happy path with --skip-bundle-check" {
+  let root = make_temp_root("mac-e2e")
+  let state_dir = join_path(root, "state")
+  let target_app = join_path(root, "Sample.app")
+  let staged_app = join_path(root, "Staged.app")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(target_app)
+  let _ = updater_sys::mkdir_p(staged_app)
+  let _ = updater_sys::write_text_atomic(join_path(target_app, "ver.txt"), "500")
+  let _ = updater_sys::write_text_atomic(join_path(staged_app, "ver.txt"), "501")
+
+  let launcher = join_path(root, "mac_launch.sh")
+  let script = "#!/bin/sh\n" +
+  "printf '{\"build\":%s,\"pid\":%s,\"nonce\":\"%s\",\"recordedAt\":2000}\\n' \"$INVAR_UPDATER_BUILD\" \"$$\" \"$INVAR_UPDATER_NONCE\" > \"$INVAR_UPDATER_STATE_DIR/health.json\"\n" +
+  "sleep 0.3\n"
+  let _ = updater_sys::write_text_atomic(launcher, script)
+  let _ = updater_sys::set_exec(launcher)
+
+  let rc = cmd_apply_mac([
+    "--target", target_app,
+    "--staged", staged_app,
+    "--state-dir", state_dir,
+    "--build", "501",
+    "--prev-build", "500",
+    "--reopen", "1",
+    "--health-timeout-ms", "5000",
+    "--skip-bundle-check",
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc == 0, "apply-mac happy path exited 0")
+  debug_assert(updater_sys::read_file_text(join_path(target_app, "ver.txt")).unwrap_or("") == "501", "target_app swapped to 501")
+  let _ = updater_sys::sleep_ms(350L)
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "verify-manifest rejects missing keys, invalid json, and bad signatures" {
+  let root = make_temp_root("verify")
+  let manifest_path = join_path(root, "latest.json")
+  let _ = updater_sys::write_text_atomic(manifest_path, "{invalid json")
+  debug_assert(cmd_verify_manifest(["--manifest", manifest_path, "--kind", "invar-desktop-mac"]) == 2, "missing keys exits 2")
+
+  let pk_b64 = codec::base64(codec::from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"))
+  let kid = match updater_pkg::key_id_from_base64(pk_b64) {
+    Ok(k) => k
+    Err(_) => ""
+  }
+  debug_assert(kid.length() > 0, "key_id computed")
+
+  debug_assert(
+    cmd_verify_manifest(["--manifest", manifest_path, "--kind", "invar-desktop-win", "--keys", pk_b64]) == 1,
+    "invalid json exits 1",
+  )
+
+  let payload = "{\"kind\":\"invar-desktop-win\",\"version\":\"0.1.900\",\"build\":900,\"file\":\"app-0.1.900-x64-win.zip\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":1024,\"publishedAt\":1700000000,\"expires\":2000000000,\"minOs\":\"10.0\"}"
+  let rel_b64 = codec::base64(payload.to_bytes())
+  let bad_sig_b64 = codec::base64(Bytes::new(64))
+  let mjson = "{\"version\":\"0.1.900\",\"file\":\"app-0.1.900-x64-win.zip\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":1024,\"signed\":{\"key\":\"" +
+  kid + "\",\"release\":\"" + rel_b64 + "\",\"signature\":\"" + bad_sig_b64 + "\"}}"
+  let _ = updater_sys::write_text_atomic(manifest_path, mjson)
+  debug_assert(
+    cmd_verify_manifest([
+      "--manifest", manifest_path,
+      "--kind", "invar-desktop-win",
+      "--keys", pk_b64,
+      "--current-build", "899",
+      "--os-ver", "10.0.19045",
+      "--now", "1750000000",
+    ]) == 1,
+    "tampered signature rejected",
+  )
+
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "restore_win_dir_idempotent preserves unbacked-up old files after mid-backup crash and is idempotent" {
+  let root = make_temp_root("win-mid-bak")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "install")
+  let backup_dir = join_path(state_dir, "backups/backup-400")
+  let backup_files = join_path(backup_dir, "files")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(install_dir)
+  let _ = updater_sys::mkdir_p(backup_files)
+
+  // Simulate crash mid-backup: meta lists N:{a,b,c} and B:{a,b}, but only `a` reached backup/files/a.
+  // `b` is still in install_dir with its original good bytes (backup/files/b does NOT exist).
+  // `c` is a newly added file (not in B), and `user.txt` is an unrelated user file.
+  let _ = updater_sys::write_text_atomic(join_path(backup_files, "a.txt"), "old-a")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "a.txt"), "partial-new-a")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "b.txt"), "old-b-unbacked")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "c.txt"), "new-junk-c")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "user.txt"), "user-keepsake")
+  let _ = updater_sys::write_text_atomic(
+    join_path(backup_dir, ".invar-backup-meta"),
+    "prev=400\nnew=401\nN:a.txt\nN:b.txt\nN:c.txt\nB:a.txt\nB:b.txt\n",
+  )
+
+  let m0 = fresh_machine(400L, now_unix=100L)
+  let sha = fallback_sha256_for_path(join_path(install_dir, "b.txt"))
+  let m1 = match updater_pkg::mark_staged(m0, 401L, join_path(root, "stage"), 101L, staged_version="0.1.401", staged_sha256=sha) {
+    Ok(s) => s
+    Err(_) => m0
+  }
+  let m2 = match updater_pkg::begin_swap(m1, install_dir, backup_dir, 102L) {
+    Ok(s) => s
+    Err(_) => m1
+  }
+
+  // First restore
+  debug_assert(restore_win_dir_idempotent(state_dir, m2, 400L).is_ok(), "first mid-backup restore succeeds")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "a.txt")).unwrap_or("") == "old-a", "a restored from backup")
+  debug_assert(
+    updater_sys::read_file_text(join_path(install_dir, "b.txt")).unwrap_or("") == "old-b-unbacked",
+    "unbacked-up b preserved intact (never deleted!)",
+  )
+  debug_assert(!updater_sys::exists(join_path(install_dir, "c.txt")), "purely new c removed")
+  debug_assert(
+    updater_sys::read_file_text(join_path(install_dir, "user.txt")).unwrap_or("") == "user-keepsake",
+    "unrelated user file preserved",
+  )
+  debug_assert(!updater_sys::exists(backup_dir), "backup dir cleaned")
+
+  // Re-running restore with same state is idempotent and leaves all restored files intact
+  debug_assert(restore_win_dir_idempotent(state_dir, m2, 400L).is_ok(), "second restore is idempotent")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "a.txt")).unwrap_or("") == "old-a", "a still intact")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "b.txt")).unwrap_or("") == "old-b-unbacked", "b still intact")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "user.txt")).unwrap_or("") == "user-keepsake", "user file still intact")
+
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-win backup-phase failure restores backed-up files and preserves unbacked-up old files" {
+  let root = make_temp_root("win-bak-fail")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "install")
+  let locked_sub = join_path(install_dir, "locked_sub")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(locked_sub)
+
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "a.txt"), "old-a")
+  let _ = updater_sys::write_text_atomic(join_path(locked_sub, "b.txt"), "old-b")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "old-app-500")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "invar-updater.exe"), "old-helper-500")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "user.txt"), "user-untouched")
+
+  let zip_path = join_path(root, "update-501.zip")
+  let zip_bytes = make_test_zip([
+    ("a.txt", "new-a".to_bytes(), 0x81A4, None),
+    ("locked_sub/b.txt", "new-b".to_bytes(), 0x81A4, None),
+    ("app.exe", "new-app-501".to_bytes(), 0x81ED, None),
+    ("invar-updater.exe", "new-helper-501".to_bytes(), 0x81ED, None),
+    ("extra_new.txt", "new-extra".to_bytes(), 0x81A4, None),
+  ])
+  debug_assert(updater_sys::write_file_atomic(zip_path, zip_bytes), "write zip")
+  let zip_sha = updater_sys::file_sha256(zip_path).unwrap_or("")
+
+  // Make `locked_sub` read-only (0555) so moving `locked_sub/b.txt` fails mid-backup while `install_dir` stays writable
+  let chmod_rc = updater_sys::spawn_wait("/bin/chmod", ["/bin/chmod", "0555", locked_sub], root, 5000L)
+  debug_assert(chmod_rc == Ok(0), "chmod 0555 locked_sub")
+
+  let rc = cmd_apply_win([
+    "--state-dir", state_dir,
+    "--install-dir", install_dir,
+    "--exe-name", "app.exe",
+    "--archive", zip_path,
+    "--sha256", zip_sha,
+    "--build", "501",
+    "--prev-build", "500",
+    "--reopen", "0",
+  ])
+  // Restore write bit on locked_sub before assertions/cleanup
+  let _ = updater_sys::spawn_wait("/bin/chmod", ["/bin/chmod", "0755", locked_sub], root, 5000L)
+
+  debug_assert(rc != 0, "apply-win returns non-zero when backup fails mid-way")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "a.txt")).unwrap_or("") == "old-a", "backed-up a.txt restored")
+  debug_assert(updater_sys::read_file_text(join_path(locked_sub, "b.txt")).unwrap_or("") == "old-b", "locked_sub/b.txt intact")
+  debug_assert(updater_sys::read_file_text(join_path(install_dir, "app.exe")).unwrap_or("") == "old-app-500", "unbacked-up app.exe preserved")
+  debug_assert(
+    updater_sys::read_file_text(join_path(install_dir, "invar-updater.exe")).unwrap_or("") == "old-helper-500",
+    "unbacked-up helper preserved",
+  )
+  debug_assert(!updater_sys::exists(join_path(install_dir, "extra_new.txt")), "new-only file not left behind")
+  debug_assert(
+    updater_sys::read_file_text(join_path(install_dir, "user.txt")).unwrap_or("") == "user-untouched",
+    "unrelated user file preserved",
+  )
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.phase != updater_pkg::UpdatePhase::Committed, "WAL not marked Committed on backup failure")
+      debug_assert(st.current_build == 500L, "current_build remains 500")
+    }
+    _ => debug_assert(false, "state.json should load cleanly")
+  }
+  let _ = updater_sys::rm_rf(root)
+}

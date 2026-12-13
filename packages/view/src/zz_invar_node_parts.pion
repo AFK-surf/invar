@@ -52,9 +52,11 @@ let node_corners_said : Int = 1 << 18
 // (it has no box of its own: a slot, View::slot and View::contents; beside `slot` so what a box's property marks
 // reads one word for both it and node_structure_box)
 let node_no_box : Int = 1 << 19
+// A spare omitted from drawing and input. Attached spares draw again while their list's fill is pending.
+let node_spare_hidden : Int = 1 << 20
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
-node_no_box
+node_no_box | node_spare_hidden
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
@@ -173,9 +175,11 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     clips_self: n.draw_flag(content_clips_self),
     clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
     words_center: n.look.words_center(),
+    words_rtl: n.look.words_rtl(),
     words_breaks: n.look.words_breaks(),
     words_optical: n.look.words_optical(),
     words_tabular: n.look.words_tabular,
+    words_face: n.look.words_face,
     glyphs_said: n.look.extra_part.glyphs_said,
     ellipsis_past: n.look.extra_part.ellipsis_past,
     picture: n.look.extra_part.picture,
@@ -568,6 +572,7 @@ fn Look::fresh() -> Look {
     scale: 1.0,
     pivot: Pivot::At(0.5, 0.5),
     words_tabular: Option::None,
+    words_face: 0,
     extra_part: default_look_extra,
   }
 }
@@ -2668,6 +2673,17 @@ fn Node::set_look_words_middle(self : Node, v : Bool) -> Unit {
 }
 
 ///|
+fn Node::set_look_words_rtl(self : Node, v : Bool) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.set_words_rtl(v)
+  } else if v != default_look.words_rtl() {
+    self.preserve_content()
+    self.look_mut().set_words_rtl(v)
+  }
+}
+
+///|
 fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
@@ -2708,6 +2724,17 @@ fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
   } else if v != default_look.words_optical() {
     self.preserve_content()
     self.look_mut().set_words_optical(v)
+  }
+}
+
+///|
+fn Node::set_look_words_face(self : Node, v : Int) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.words_face = v
+  } else if v != 0 {
+    self.preserve_content()
+    self.look_mut().words_face = v
   }
 }
 
@@ -2960,6 +2987,7 @@ fn Look::mend_from(self : Look, d : Look) -> Unit {
   self.scale = d.scale
   self.pivot = d.pivot
   self.words_tabular = d.words_tabular
+  self.words_face = d.words_face
   self.extra_part = d.extra_part
 }
 

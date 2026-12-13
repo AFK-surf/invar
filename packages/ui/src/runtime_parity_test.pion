@@ -1340,3 +1340,39 @@ test "ui::pick hold=true + picked_read / picked_release end-to-end via Tester::p
   debug_assert(tlogs.length() >= 1 && tlogs[tlogs.length() - 1] == "picked-spy-check", "Tester::logs observes hostapi::log")
   t.dispose()
 }
+
+test "image_decode_ahead asked by a getter after 65 replies put off by it decodes, nothing left waiting" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=200.0)
+  let key = "mem:r3-image"
+  add_image(key, Bytes::new(4))
+  let src = signals::signal(0)
+  let replies = signals::ref_new(0)
+  let deps : Array[signals::Computed[Int]] = []
+  for _ in 0..<65 {
+    let d = signals::computed(fn(_prev : Option[Int]) { src.get() })
+    d.get() |> ignore
+    deps.push(d)
+  }
+  let outer = signals::computed(fn(_prev : Option[Int]) {
+    let mut count = 0
+    for d in deps {
+      count += d.get()
+      answered_from_outside(fn() { replies.v = replies.v + 1 }, told=false)
+    }
+    image_decode_ahead(key, 64.0)
+    count
+  })
+  src.set(1)
+  let n = outer.get()
+  t.finish_all()
+  let ready = image_any_ready(key)
+  image_decode_ahead(key, 64.0)
+  t.finish_all()
+  let retry = image_any_ready(key)
+  let pending = image_decoding(key)
+  let stuck = images_ahead.contains(key)
+  outer.dispose()
+  forget_image(key)
+  t.dispose()
+  debug_assert(ready && retry && replies.v == 65 && n == 65 && !pending && !stuck, "n=\{n} replies=\{replies.v} ready=\{ready} retry=\{retry} pending=\{pending} images_ahead=\{stuck}")
+}

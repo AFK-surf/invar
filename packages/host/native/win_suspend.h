@@ -167,6 +167,20 @@ static inline int mb_win_restore_frame_on_show(int *want_frame, int *deferred_fr
   return 0;
 }
 
+// After a frame the app built while its window was away (win_app.c draw_frame: not presented), `still_away` as it is
+// once the app's frame returned. Still away: what the frame asked deferred till it is visible again, so frames_round()
+// does not spin DwmFlush. Brought back by the app in that frame: nothing of it was presented and its showing already
+// came, so the frame it is owed is asked now (one ask, no second wake).
+static inline void mb_win_after_away_frame(int still_away, int *want_frame, double *paced_at, double *paced_margin,
+                                           int *deferred_frame) {
+  if (still_away) {
+    mb_win_defer_frame_on_away(want_frame, paced_at, paced_margin, deferred_frame, 0);
+    *deferred_frame = 1;
+    return;
+  }
+  mb_win_restore_frame_on_show(want_frame, deferred_frame, 1);
+}
+
 // Fallback period (ms) for mb_host_frames_paced when DWM composition timing is unavailable (e.g. display
 // transitioning off or desktop switched). Returns > 0 for sub-60 Hz paced animations so they never collapse
 // into an unthrottled want_frame=1 spin loop.

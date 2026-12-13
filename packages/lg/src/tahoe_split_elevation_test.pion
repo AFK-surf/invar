@@ -181,6 +181,141 @@ test "lg_split_shell_floating_sidebar_wide_narrow_and_glass_solid" {
   ui::set_glass_solid(None)
 }
 
+test "lg_split_shell_floating_island_rim_keeps_clear_of_detail" {
+  // The glass island's rim reaches past its frame: SplitShell leaves 1pt between the island and
+  // the detail, so nothing the detail draws (its ground, a scroll-edge fade, a bottom seam, an opaque flush-left box,
+  // a locally themed page) can cover the rim, whatever the detail is.
+  let sb_w = 264.0
+  let inset = 10.0
+  let sb_right = inset + sb_w
+  // The rim's room, written out here on purpose rather than read from SplitShell.
+  let rim_expected = 1.0
+  let win_w = 1120.0
+  let scenes = ["page_shell_title_and_bottom", "opaque_flush_left", "locally_themed_detail"]
+  let modes = [false, true]
+  for dark in modes {
+    for scene in scenes {
+      ui::set_glass_solid(None)
+      let build_scene = fn(root : view::View) -> Unit {
+        ui::set_tree_theme(ui_theme)
+        let _ = split_shell_node(
+          root,
+          fn(sb : view::View) -> Unit {
+            sb.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+            sb.box(fn(w : view::View) -> Unit {
+              w
+              .words(view::Live::Is("Workspace"), look=words_at(15.0, weight=600))
+              .ink(view::Live::By(fn() { surface_in(w).ink }))
+            })
+          },
+          fn(dt : view::View) -> Unit {
+            let page = fn(host : view::View) -> Unit {
+              let _ = page_shell_node(
+                host,
+                fn(content : view::View) -> Unit {
+                  content.padding(view::Live::Is((20.0, 16.0, 20.0, 16.0))).gap(view::Live::Is(14.0))
+                  for i in 0..<24 {
+                    let _ = surface_card_node(
+                      content,
+                      fn(c : view::View) -> Unit {
+                        c.box(fn(w : view::View) -> Unit {
+                          w
+                          .words(view::Live::Is("Row \{i}"), look=words_at(15.0, weight=600))
+                          .ink(view::Live::By(fn() { surface_in(w).ink }))
+                        })
+                      },
+                      label=fn() { "Card \{i}" },
+                    )
+                  }
+                },
+                title=fn() { "Requests" },
+                bottom=fn(bar : view::View) -> Unit {
+                  bar.box(fn(w : view::View) -> Unit {
+                    w
+                    .words(view::Live::Is("12 connections"), look=words_at(13.0))
+                    .ink(view::Live::By(fn() { surface_in(w).ink_secondary }))
+                  })
+                },
+                bottom_edge_blur=true,
+              )
+            }
+            if scene == "opaque_flush_left" {
+              dt.box(fn(solid : view::View) -> Unit {
+                solid.fill().ground(view::Live::By(fn() { surface_in(solid).card }))
+                solid.box(fn(w : view::View) -> Unit {
+                  w
+                  .words(view::Live::Is("Flush detail"), look=words_at(15.0, weight=600))
+                  .ink(view::Live::By(fn() { surface_in(w).ink }))
+                })
+              })
+            } else if scene == "locally_themed_detail" {
+              dt.box(fn(themed : view::View) -> Unit {
+                themed.fill()
+                provide_dark(themed, Some(!dark))
+                page(themed)
+              })
+            } else {
+              page(dt)
+            }
+          },
+          floating_sidebar=true,
+        )
+      }
+      set_dark(Some(dark))
+      let t = ui::Tester::tree(build_scene, w=win_w, h=760.0, scale=2.0, theme=ui_theme)
+      t.run_shown(springs_out)
+      let tag = "\{scene}_dark_\{dark}"
+      // Measured from what is drawn, not from SplitShell's constants: the island's right edge is the right edge of the
+      // sidebar's glass, and the detail starts at the leftmost node drawn right of it.
+      let mut island_right = 0.0
+      for d in t.drawn() {
+        if d.glass.is_some() && d.x < sb_right && d.x + d.w > island_right {
+          island_right = d.x + d.w
+        }
+      }
+      debug_assert((island_right - sb_right).abs() < 0.01, "\{tag}: the island ends at \{sb_right}, got \{island_right}")
+      let mut detail_left = win_w
+      let mut opposite_ground = false
+      let opposite_bg = surface_for(!dark).grouped_bg
+      let mut paints_in_gap = 0
+      for d in t.drawn() {
+        let is_canvas = d.x < 0.5 && d.w >= win_w - 0.5
+        if is_canvas || d.x + d.w <= island_right + 0.01 {
+          continue
+        }
+        if d.x >= island_right - 0.01 && d.x < detail_left {
+          detail_left = d.x
+        }
+        if d.ground == opposite_bg {
+          opposite_ground = true
+        }
+        let paints = (d.ground & 0xFFL) != 0L ||
+        d.shadow.0 > 0.0 ||
+        d.edge.0 > 0.0 ||
+        d.words != "" ||
+        d.glass.is_some() ||
+        d.blur > 0.0 ||
+        d.rects.length() > 0 ||
+        d.shapes.length() > 0 ||
+        d.lines.length() > 0
+        if paints && d.x < island_right + rim_expected - 0.01 {
+          paints_in_gap += 1
+        }
+      }
+      let gap = detail_left - island_right
+      debug_assert((gap - rim_expected).abs() < 0.01, "\{tag}: detail left - island right must be \{rim_expected}pt, got \{gap}")
+      debug_assert(paints_in_gap == 0, "\{tag}: nothing right of the island may paint inside its \{rim_expected}pt rim, got \{paints_in_gap}")
+      if scene == "locally_themed_detail" {
+        debug_assert(opposite_ground, "\{tag}: the locally themed detail paints the opposite theme's grouped_bg")
+      }
+      assert_apple_ui(t, label="tahoe_split_rim_\{tag}")
+      t.dispose()
+    }
+  }
+  set_dark(None)
+  ui::set_glass_solid(None)
+}
+
 test "lg_surface_card_elevation_well_muted_and_semantic_override" {
   let modes = [false, true]
   for dark in modes {

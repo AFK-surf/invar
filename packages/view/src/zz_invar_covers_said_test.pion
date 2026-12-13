@@ -1,0 +1,115 @@
+import "signals"
+
+test "covers_said: held_to press and release bump hits_said but not covers_said" {
+  let btn_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    let btn = root.box(fn(b : View) {
+      b.width(100.0).height(40.0).on_press(fn() { () }) |> ignore
+    })
+    btn_id.v = Some(btn.id())
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  let id = match btn_id.v {
+    Some(id) => id
+    None => {
+      debug_assert(false, "button node must exist")
+      tree.dispose()
+      return
+    }
+  }
+  let hits0 = tree.hits_said()
+  let covers0 = tree.covers_said()
+  tree.hold_press(id)
+  debug_assert(tree.hits_said() == hits0 + 1, "hold_press must bump hits_said")
+  debug_assert(tree.covers_said() == covers0, "hold_press must not bump covers_said")
+  let held = tree.press_held(id)
+  debug_assert(held, "press_held must report held node")
+  debug_assert(tree.hits_said() == hits0 + 2, "press_held release must bump hits_said")
+  debug_assert(tree.covers_said() == covers0, "press_held release must not bump covers_said")
+  tree.dispose()
+}
+
+test "covers_said: first View::pointed read bumps hits_said but not covers_said" {
+  let box_ref : signals::Ref[Option[View]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    let b = root.box(fn(v : View) { v.width(80.0).height(40.0) |> ignore })
+    box_ref.v = Some(b)
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  let b = match box_ref.v {
+    Some(v) => v
+    None => {
+      debug_assert(false, "box view must exist")
+      tree.dispose()
+      return
+    }
+  }
+  let hits0 = tree.hits_said()
+  let covers0 = tree.covers_said()
+  let _ = b.pointed()
+  debug_assert(tree.hits_said() == hits0 + 1, "first View::pointed read must bump hits_said")
+  debug_assert(tree.covers_said() == covers0, "first View::pointed read must not bump covers_said")
+  let hits1 = tree.hits_said()
+  let _ = b.pointed()
+  debug_assert(tree.hits_said() == hits1, "second View::pointed read must not bump hits_said again")
+  debug_assert(tree.covers_said() == covers0, "second View::pointed read must not bump covers_said")
+  tree.dispose()
+}
+
+test "covers_said: presses, modal, on_press, and layout size changes bump both hits_said and covers_said" {
+  let presses_on = signals::signal(false)
+  let modal_on = signals::signal(false)
+  let box_w = signals::signal(80.0)
+  let target_ref : signals::Ref[Option[View]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    let b = root.box(fn(v : View) {
+      v
+      .width(fn() { Some(box_w.get()) })
+      .height(40.0)
+      .presses(presses_on)
+      .modal(modal_on) |> ignore
+    })
+    target_ref.v = Some(b)
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+
+  // 1. View::presses change
+  let h0 = tree.hits_said()
+  let c0 = tree.covers_said()
+  presses_on.set(true)
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  debug_assert(tree.hits_said() > h0, "View::presses change must bump hits_said")
+  debug_assert(tree.covers_said() > c0, "View::presses change must bump covers_said")
+
+  // 2. View::modal change
+  let h1 = tree.hits_said()
+  let c1 = tree.covers_said()
+  modal_on.set(true)
+  tree.frame(200.0, 200.0, now=32.0) |> ignore
+  debug_assert(tree.hits_said() > h1, "View::modal change must bump hits_said")
+  debug_assert(tree.covers_said() > c1, "View::modal change must bump covers_said")
+
+  // 3. View::on_press attachment
+  let h2 = tree.hits_said()
+  let c2 = tree.covers_said()
+  match target_ref.v {
+    Some(v) => v.on_press(fn() { () }) |> ignore
+    None => debug_assert(false, "target view must exist")
+  }
+  tree.frame(200.0, 200.0, now=48.0) |> ignore
+  debug_assert(tree.hits_said() > h2, "View::on_press change must bump hits_said")
+  debug_assert(tree.covers_said() > c2, "View::on_press change must bump covers_said")
+
+  // 4. Layout size change
+  let h3 = tree.hits_said()
+  let c3 = tree.covers_said()
+  box_w.set(140.0)
+  tree.frame(200.0, 200.0, now=64.0) |> ignore
+  debug_assert(tree.hits_said() > h3, "layout size change must bump hits_said")
+  debug_assert(tree.covers_said() > c3, "layout size change must bump covers_said")
+
+  tree.dispose()
+}

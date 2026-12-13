@@ -119,6 +119,7 @@ typedef struct WinSlot {
   int panel;
   int borderless;
   int desired_level;
+  int level_requested;
   int no_activate;
   int ignores_mouse;
   MbHitRects hit_rects;
@@ -1636,6 +1637,7 @@ typedef struct {
   int (*move_resize)(Display *, Window, int, int, unsigned int, unsigned int);
   Status (*get_normal_hints)(Display *, Window, XSizeHints *, long *);
   void (*set_normal_hints)(Display *, Window, XSizeHints *);
+  Status (*send_event)(Display *, Window, Bool, long, XEvent *);
   int (*flush)(Display *);
 } LinuxX11Api;
 
@@ -1649,12 +1651,57 @@ static LinuxX11Api *linux_x11_api(void) {
       *(void **)&api.move_resize = dlsym(h, "XMoveResizeWindow");
       *(void **)&api.get_normal_hints = dlsym(h, "XGetWMNormalHints");
       *(void **)&api.set_normal_hints = dlsym(h, "XSetWMNormalHints");
+      *(void **)&api.send_event = dlsym(h, "XSendEvent");
       *(void **)&api.flush = dlsym(h, "XFlush");
     }
   }
   return &api;
 }
 #endif
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static int linux_level_supported(GdkDisplay *display) {
+#ifdef GDK_WINDOWING_X11
+  if (!display || !GDK_IS_X11_DISPLAY(display) || gdk_display_is_closed(display)) return 0;
+  LinuxX11Api *x11 = linux_x11_api();
+  GdkX11Screen *screen = gdk_x11_display_get_screen(display);
+  return x11->send_event && x11->flush && screen &&
+         gdk_x11_screen_supports_net_wm_hint(screen, "_NET_WM_STATE") &&
+         gdk_x11_screen_supports_net_wm_hint(screen, "_NET_WM_STATE_ABOVE");
+#else
+  (void)display;
+  return 0;
+#endif
+}
+
+// Ask the WM to change only ABOVE. A hidden window gets the last request on its next map.
+static void linux_apply_x11_level(WinSlot *o) {
+#ifdef GDK_WINDOWING_X11
+  if ((!o->desired_level && !o->level_requested) || o->closing || !o->win || !gtk_widget_get_mapped(o->win)) return;
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surface || !GDK_IS_X11_SURFACE(surface) || gdk_surface_is_destroyed(surface)) return;
+  GdkDisplay *display = gdk_surface_get_display(surface);
+  if (!linux_level_supported(display)) return;
+  Display *d = gdk_x11_display_get_xdisplay(display);
+  Window root = gdk_x11_display_get_xrootwindow(display);
+  Window xid = gdk_x11_surface_get_xid(surface);
+  if (!d || !root || !xid) return;
+  XEvent event = {0};
+  event.xclient.type = ClientMessage;
+  event.xclient.window = xid;
+  event.xclient.message_type = gdk_x11_get_xatom_by_name_for_display(display, "_NET_WM_STATE");
+  event.xclient.format = 32;
+  event.xclient.data.l[0] = o->desired_level > 0 ? 1 : 0;  // ADD or REMOVE, never TOGGLE
+  event.xclient.data.l[1] = gdk_x11_get_xatom_by_name_for_display(display, "_NET_WM_STATE_ABOVE");
+  event.xclient.data.l[3] = 1;  // application
+  LinuxX11Api *x11 = linux_x11_api();
+  x11->send_event(d, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
+  x11->flush(d);
+#else
+  (void)o;
+#endif
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 static void linux_apply_x11_frame(int wid) {
 #ifdef GDK_WINDOWING_X11
@@ -1786,6 +1833,7 @@ static void on_win_map(GtkWidget *w, gpointer data) {
   int wid = win_of_key(data);
   if (wid < 0) return;
   linux_apply_window_frame(wid);
+  linux_apply_x11_level(&win_slots[wid]);
   linux_apply_input_region(wid);
   away_back();
 }
@@ -2282,6 +2330,7 @@ static gboolean held_frame(gpointer data) {
 // Window `wid` gone (closed by the person, or by the app: mb_host_windows' 3; its GtkWindow destroyed): its views taken
 // off it, what it drew let go of (in the canvases' context), the app told between frames (MB_OUTSIDE_WINDOW; one the
 // app closed itself it knows of already).
+// Defer both close and notification, but run them before redraws so continuous painting cannot starve them.
 static gboolean win_closed_told(gpointer data) {
   int key = GPOINTER_TO_INT(data);
   int wid = mb_win_key_wid(key);
@@ -2529,9 +2578,9 @@ static void win_closed(GtkWidget *w, gpointer data) {
     unsigned cgen = mb_win_gen_next(&win_close_gen_next);
     o->close_tell_pending = 1;
     o->close_tell_gen = cgen;
-    g_idle_add(win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)));
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(mb_win_key(wid, cgen)), NULL);
   } else {
-    g_idle_add(win_closed_told, GINT_TO_POINTER(0));
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_closed_told, GINT_TO_POINTER(0), NULL);
   }
 }
 
@@ -2700,7 +2749,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (w && !win_slots[wid].closing) {
         role_keep(&win_slots[wid], 0);
         win_slots[wid].closing = 1;
-        g_idle_add(win_close_later, win_key(wid));
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, win_close_later, win_key(wid), NULL);
       } else if (!w && wid > 0 && wid < MB_WINS && win_slots[wid].close_tell_pending) {
         win_slots[wid].close_tell_pending = 0;
       }
@@ -2730,6 +2779,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 11: return !presenting;
     // (the app run again: @hostapi.relaunch, linux_update.h)
     case 14: return relaunch();
+    case 18: return linux_level_supported(gdk_display_get_default());
     case 9:
       if (!w) return 0;
       gtk_window_unminimize(GTK_WINDOW(w));
@@ -3814,8 +3864,14 @@ void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth) {
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
-  (void)wid;
-  (void)level;
+  if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3) return;
+  WinSlot *o = &win_slots[wid];
+  if (o->closing || (wid && !o->win)) return;
+  // Keep the opening spec intact on Wayland: it determines the surface role.
+  if (o->win && !linux_level_supported(gtk_widget_get_display(o->win))) return;
+  o->desired_level = level;
+  o->level_requested = 1;
+  linux_apply_x11_level(o);
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {

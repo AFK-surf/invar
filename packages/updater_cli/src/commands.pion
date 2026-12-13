@@ -1,0 +1,1401 @@
+// Core CLI subcommands for `invar-updater`:
+// `verify-manifest`, `stage`, `stage-slot`, `apply-mac`, `launch-slot`, `commit-health`, `recover`.
+
+import "codec"
+import "collections"
+import "updater_pkg"
+import "updater_sys"
+
+fn json_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::OrderedMap::new()
+  for i in 0..<pairs.length() {
+    let (k, v) = pairs[i]
+    m.set(k, v)
+  }
+  codec::Json::object(m)
+}
+
+fn json_i64(n : Int64) -> codec::Json {
+  codec::Json::number(n.to_double(), repr=Some(n.to_string()))
+}
+
+fn build_key_ring(args : Array[String]) -> Result[updater_pkg::KeyRing, String] {
+  let keys_csv = parse_flag(args, "--keys").unwrap_or(updater_sys::getenv(ENV_RELEASE_KEYS).unwrap_or(""))
+  if updater_pkg::trim_ascii(keys_csv).length() == 0 {
+    return Err("no trusted public keys supplied (pass --keys or set " + ENV_RELEASE_KEYS + ")")
+  }
+  match updater_pkg::KeyRing::from_csv(keys_csv) {
+    Ok(ring) => Ok(ring)
+    Err(e) => Err(e.to_string())
+  }
+}
+
+// ---- Command: verify-manifest ----
+
+pub fn cmd_verify_manifest(args : Array[String]) -> Int {
+  let manifest_path = match parse_flag(args, "--manifest") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("verify-manifest: missing --manifest\n")
+      return 2
+    }
+  }
+  let kind = match parse_flag(args, "--kind") {
+    Some(k) => k
+    None => {
+      updater_sys::write_stderr("verify-manifest: missing --kind\n")
+      return 2
+    }
+  }
+  let current_build = parse_i64_flag(args, "--current-build", 0L)
+  let current_version = parse_flag(args, "--current-version").unwrap_or("0.1." + current_build.to_string())
+  let current_os = parse_flag(args, "--os-ver").unwrap_or(updater_sys::os_version())
+  let now_unix = parse_i64_flag(args, "--now", updater_sys::wall_unix())
+  let allow_downgrade = has_flag(args, "--allow-downgrade")
+  let require_expiry = !has_flag(args, "--no-require-expiry")
+  let platform_opt = parse_flag(args, "--platform")
+
+  let bad_builds : Array[Int64] = match parse_flag(args, "--state-dir") {
+    Some(sd) => match load_state_strict(sd) {
+      StateLoad::Loaded(st) => st.bad_builds
+      _ => []
+    }
+    None => []
+  }
+
+  let ring = match build_key_ring(args) {
+    Ok(r) => r
+    Err(e) => {
+      updater_sys::write_stderr("verify-manifest: " + e + "\n")
+      return 2
+    }
+  }
+
+  let raw_text = match updater_sys::read_file_text(manifest_path) {
+    Some(t) => t
+    None => {
+      updater_sys::write_stderr("verify-manifest: cannot read " + manifest_path + "\n")
+      return 1
+    }
+  }
+
+  match platform_opt {
+    Some(platform) => {
+      let policy = updater_pkg::VerifyPolicy::new(
+        kind,
+        current_version,
+        current_build=current_build,
+        target=platform,
+        current_os=current_os,
+        now_unix=now_unix,
+        require_expiry=require_expiry,
+        allow_downgrade=allow_downgrade,
+        quarantined_builds=bad_builds,
+      )
+      match updater_pkg::verify_platform_feed(raw_text, ring, policy) {
+        Ok(Some(m)) => {
+          let out = json_obj([
+            ("ok", codec::Json::boolean(true)),
+            ("kind", codec::Json::string(m.kind)),
+            ("version", codec::Json::string(m.version)),
+            ("build", json_i64(m.build)),
+            ("commit", codec::Json::string(m.commit)),
+            ("platform", codec::Json::string(m.platform)),
+            ("sha256", codec::Json::string(m.sha256)),
+            ("size", json_i64(m.size)),
+            ("keyId", codec::Json::string(m.key_id)),
+          ]).stringify()
+          updater_sys::write_stdout(out + "\n")
+          0
+        }
+        Ok(None) => {
+          updater_sys::write_stderr("verify-manifest: up to date\n")
+          1
+        }
+        Err(e) => {
+          updater_sys::write_stderr("verify-manifest: rejected: " + e.to_string() + "\n")
+          1
+        }
+      }
+    }
+    None => {
+      let policy = updater_pkg::VerifyPolicy::new(
+        kind,
+        current_version,
+        current_build=current_build,
+        current_os=current_os,
+        now_unix=now_unix,
+        require_expiry=require_expiry,
+        allow_downgrade=allow_downgrade,
+        quarantined_builds=bad_builds,
+      )
+      match updater_pkg::verify_desktop_feed(raw_text, ring, policy) {
+        Ok(updater_pkg::UpdateDecision::UpdateAvailable(art)) => {
+          let out = json_obj([
+            ("ok", codec::Json::boolean(true)),
+            ("kind", codec::Json::string(art.kind)),
+            ("version", codec::Json::string(art.version)),
+            ("build", json_i64(art.build)),
+            ("file", codec::Json::string(art.full_file)),
+            ("sha256", codec::Json::string(art.full_sha256)),
+            ("size", json_i64(art.full_size)),
+          ]).stringify()
+          updater_sys::write_stdout(out + "\n")
+          0
+        }
+        Ok(updater_pkg::UpdateDecision::UpToDate) => {
+          updater_sys::write_stderr("verify-manifest: up to date\n")
+          1
+        }
+        Err(e) => {
+          updater_sys::write_stderr("verify-manifest: rejected: " + e.to_string() + "\n")
+          1
+        }
+      }
+    }
+  }
+}
+
+// ---- Command: stage ----
+
+pub fn cmd_stage(args : Array[String]) -> Int {
+  let manifest_path = match parse_flag(args, "--manifest") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("stage: missing --manifest\n")
+      return 2
+    }
+  }
+  let kind = match parse_flag(args, "--kind") {
+    Some(k) => k
+    None => {
+      updater_sys::write_stderr("stage: missing --kind\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("stage: missing --state-dir\n")
+      return 2
+    }
+  }
+  let url_opt = parse_flag(args, "--url")
+  let artifact_opt = parse_flag(args, "--artifact")
+  let staged_path_opt = parse_flag(args, "--staged-path")
+  if url_opt == None && artifact_opt == None {
+    updater_sys::write_stderr("stage: requires --artifact <file> or --url <url>\n")
+    return 2
+  }
+  if url_opt != None && artifact_opt != None {
+    updater_sys::write_stderr("stage: --url and --artifact are mutually exclusive\n")
+    return 2
+  }
+  let current_os = parse_flag(args, "--os-ver").unwrap_or(updater_sys::os_version())
+  let now_unix = parse_i64_flag(args, "--now", updater_sys::wall_unix())
+  let allow_downgrade = has_flag(args, "--allow-downgrade")
+  let require_expiry = !has_flag(args, "--no-require-expiry")
+  let explicit_current = parse_i64_flag(args, "--current-build", 0L)
+
+  let ring = match build_key_ring(args) {
+    Ok(r) => r
+    Err(e) => {
+      updater_sys::write_stderr("stage: " + e + "\n")
+      return 2
+    }
+  }
+
+  let _ = updater_sys::mkdir_p(state_dir)
+  let init_lock = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      updater_sys::write_stderr("stage: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(_) => return 1
+  }
+  let st0 = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    StateLoad::Missing => {
+      let base_b = match load_lkg(state_dir) {
+        Some(lkg_b) => lkg_b
+        None => explicit_current
+      }
+      fresh_machine(base_b, now_unix=now_unix)
+    }
+    StateLoad::Corrupt(e) => {
+      log_msg(state_dir, "stage: refusing to overwrite corrupt state.json: " + e)
+      let _ = updater_sys::lock_release(init_lock)
+      updater_sys::write_stderr("stage: corrupt state.json: " + e + "\n")
+      return 1
+    }
+  }
+  let _ = updater_sys::lock_release(init_lock)
+
+  if updater_pkg::is_in_flight(st0.phase) {
+    updater_sys::write_stderr("stage: cannot stage while transaction is in flight (" + st0.phase.to_string() + ")\n")
+    return 1
+  }
+  let current_build = if explicit_current > 0L { explicit_current } else { st0.current_build }
+
+  let raw_text = match updater_sys::read_file_text(manifest_path) {
+    Some(t) => t
+    None => {
+      updater_sys::write_stderr("stage: cannot read " + manifest_path + "\n")
+      return 1
+    }
+  }
+  let policy = updater_pkg::VerifyPolicy::new(
+    kind,
+    "0.1." + current_build.to_string(),
+    current_build=current_build,
+    current_os=current_os,
+    now_unix=now_unix,
+    require_expiry=require_expiry,
+    allow_downgrade=allow_downgrade,
+    quarantined_builds=st0.bad_builds,
+  )
+  let art = match updater_pkg::verify_desktop_feed(raw_text, ring, policy) {
+    Ok(updater_pkg::UpdateDecision::UpdateAvailable(a)) => a
+    Ok(updater_pkg::UpdateDecision::UpToDate) => {
+      updater_sys::write_stderr("stage: already up to date\n")
+      return 1
+    }
+    Err(e) => {
+      updater_sys::write_stderr("stage: manifest rejected: " + e.to_string() + "\n")
+      return 1
+    }
+  }
+
+  let dl_dir = join_path(state_dir, "downloads")
+  let _ = updater_sys::mkdir_p(dl_dir)
+  let dest_file = match artifact_opt {
+    Some(p) => p
+    None => {
+      let base = updater_pkg::safe_feed_basename(art.full_file).unwrap_or("update-" + art.build.to_string())
+      let p = join_path(dl_dir, base)
+      match updater_sys::http_download(url_opt.unwrap_or(""), p, art.full_size) {
+        Ok(_) => p
+        Err(e) => {
+          updater_sys::write_stderr("stage: download failed: " + e + "\n")
+          return 1
+        }
+      }
+    }
+  }
+
+  let actual_size = updater_sys::file_size(dest_file)
+  if art.full_size > 0L && actual_size != art.full_size {
+    updater_sys::write_stderr("stage: artifact size mismatch\n")
+    return 1
+  }
+  let actual_sha = match updater_sys::file_sha256(dest_file) {
+    Some(h) => updater_pkg::ascii_lower(h)
+    None => {
+      updater_sys::write_stderr("stage: failed to hash artifact\n")
+      return 1
+    }
+  }
+  if actual_sha != updater_pkg::ascii_lower(art.full_sha256) {
+    updater_sys::write_stderr("stage: artifact SHA-256 mismatch\n")
+    return 1
+  }
+
+  let final_staged = staged_path_opt.unwrap_or(dest_file)
+  let commit_lock = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    _ => {
+      updater_sys::write_stderr("stage: lock busy on commit\n")
+      return 2
+    }
+  }
+  let st_now = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    StateLoad::Missing => st0
+    StateLoad::Corrupt(e) => {
+      let _ = updater_sys::lock_release(commit_lock)
+      updater_sys::write_stderr("stage: corrupt state.json: " + e + "\n")
+      return 1
+    }
+  }
+  match updater_pkg::mark_staged(
+    st_now,
+    art.build,
+    final_staged,
+    updater_sys::wall_unix(),
+    staged_version=art.version,
+    allow_downgrade=allow_downgrade,
+    staged_sha256=actual_sha,
+  ) {
+    Ok(ns) => {
+      let ok = save_state(state_dir, ns)
+      let _ = updater_sys::lock_release(commit_lock)
+      if !ok {
+        updater_sys::write_stderr("stage: failed to persist state.json\n")
+        return 1
+      }
+      log_msg(state_dir, "stage: staged build=" + art.build.to_string() + " at " + final_staged)
+      0
+    }
+    Err(e) => {
+      let _ = updater_sys::lock_release(commit_lock)
+      updater_sys::write_stderr("stage: " + e.to_string() + "\n")
+      1
+    }
+  }
+}
+
+// ---- Command: stage-slot ----
+
+fn slot_exe_path(root : String, build : Int64, rel_exe : String) -> String {
+  join_path(join_path(join_path(root, "releases"), build.to_string()), rel_exe)
+}
+
+pub fn cmd_stage_slot(args : Array[String]) -> Int {
+  let root = match parse_flag(args, "--root") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("stage-slot: missing --root\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => join_path(root, "state")
+  }
+  let build = parse_i64_flag(args, "--build", 0L)
+  let prev_build = parse_i64_flag(args, "--prev-build", 0L)
+  let promote_from_opt = parse_flag(args, "--promote-from")
+  let rel_exe = match parse_flag(args, "--exe") {
+    Some(e) => e
+    None => {
+      updater_sys::write_stderr("stage-slot: missing --exe\n")
+      return 2
+    }
+  }
+  let allow_downgrade = has_flag(args, "--allow-downgrade")
+  let clear_quarantine = has_flag(args, "--clear-quarantine")
+  if build <= 0L {
+    updater_sys::write_stderr("stage-slot: --build must be positive\n")
+    return 2
+  }
+  let releases_dir = join_path(root, "releases")
+  let slot_dir = join_path(releases_dir, build.to_string())
+  let source_dir = promote_from_opt.unwrap_or(slot_dir)
+  let exe_path = join_path(source_dir, rel_exe)
+  if !updater_sys::is_dir(source_dir) || !updater_sys::is_exec(exe_path) {
+    updater_sys::write_stderr("stage-slot: missing or non-executable slot binary " + exe_path + "\n")
+    return 1
+  }
+  let exe_sha = match updater_sys::file_sha256(exe_path) {
+    Some(h) => updater_pkg::ascii_lower(h)
+    None => {
+      updater_sys::write_stderr("stage-slot: failed to hash " + exe_path + "\n")
+      return 1
+    }
+  }
+  let _ = updater_sys::mkdir_p(state_dir)
+  let lock_h = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      updater_sys::write_stderr("stage-slot: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(_) => return 1
+  }
+
+  let now = updater_sys::wall_unix()
+  let marker_body = "build=" + build.to_string() + "\nsha256=" + exe_sha + "\n"
+  let mut st = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    StateLoad::Missing => {
+      let base_b = if prev_build > 0L && prev_build < build {
+        prev_build
+      } else {
+        load_lkg(state_dir).unwrap_or(0L)
+      }
+      fresh_machine(base_b, now_unix=now)
+    }
+    StateLoad::Corrupt(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("stage-slot: corrupt state.json: " + e + "\n")
+      return 1
+    }
+  }
+
+  if clear_quarantine && updater_pkg::is_bad_build(st, build) {
+    let kept : Array[Int64] = []
+    for i in 0..<st.bad_builds.length() {
+      if st.bad_builds[i] != build {
+        kept.push(st.bad_builds[i])
+      }
+    }
+    st = updater_pkg::UpdateMachine::{
+      schema_version: st.schema_version,
+      phase: st.phase,
+      kind: st.kind,
+      channel: st.channel,
+      target: st.target,
+      current_version: st.current_version,
+      current_build: st.current_build,
+      previous_version: st.previous_version,
+      previous_build: st.previous_build,
+      pending_build: st.pending_build,
+      trial_build: st.trial_build,
+      trial_nonce: st.trial_nonce,
+      trial_pid: st.trial_pid,
+      trial_attempts: st.trial_attempts,
+      max_trial_attempts: st.max_trial_attempts,
+      candidate: st.candidate,
+      downloaded_bytes: st.downloaded_bytes,
+      total_bytes: st.total_bytes,
+      staged_version: st.staged_version,
+      staged_build: st.staged_build,
+      staged_sha256: st.staged_sha256,
+      staged_path: st.staged_path,
+      backup_path: st.backup_path,
+      target_path: st.target_path,
+      highest_seen_published_at: st.highest_seen_published_at,
+      highest_seen_build: st.highest_seen_build,
+      quarantined_versions: st.quarantined_versions,
+      bad_builds: kept,
+      retry_count: st.retry_count,
+      max_retries: st.max_retries,
+      last_error: st.last_error,
+      updated_at: st.updated_at,
+    }
+    log_msg(state_dir, "stage-slot: cleared quarantine for build=" + build.to_string())
+  }
+
+  let promoted = match promote_from_opt {
+    None => true
+    Some(pf) => if pf == slot_dir {
+      true
+    } else {
+      if updater_sys::exists(slot_dir) {
+        let bak = join_path(releases_dir, build.to_string() + ".replaced-" + updater_sys::pid().to_string())
+        let _ = updater_sys::rm_rf(bak)
+        if !updater_sys::rename_retry(slot_dir, bak, 3000L) {
+          let _ = updater_sys::rm_rf(pf)
+          false
+        } else if !updater_sys::rename_retry(pf, slot_dir, 3000L) {
+          let _ = updater_sys::rename_retry(bak, slot_dir, 3000L)
+          let _ = updater_sys::rm_rf(pf)
+          false
+        } else {
+          let _ = updater_sys::rm_rf(bak)
+          true
+        }
+      } else {
+        updater_sys::rename_retry(pf, slot_dir, 3000L)
+      }
+    }
+  }
+  if !promoted {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("stage-slot: failed to promote staged slot\n")
+    return 1
+  }
+
+  if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("stage-slot: failed to write slot marker\n")
+    return 1
+  }
+
+  if st.current_build == 0L {
+    let init_st = fresh_machine(build, now_unix=now)
+    let ok = save_state(state_dir, init_st)
+    let _ = save_lkg(state_dir, build)
+    let _ = updater_sys::lock_release(lock_h)
+    if !ok {
+      return 1
+    }
+    log_msg(state_dir, "stage-slot: initialized fresh slot build=" + build.to_string())
+    return 0
+  }
+
+  match updater_pkg::mark_staged(
+    st,
+    build,
+    slot_dir,
+    now,
+    staged_version="0.1." + build.to_string(),
+    allow_downgrade=allow_downgrade,
+    staged_sha256=exe_sha,
+  ) {
+    Ok(ns) => {
+      let ok = save_state(state_dir, ns)
+      let _ = updater_sys::lock_release(lock_h)
+      if !ok {
+        updater_sys::write_stderr("stage-slot: failed to persist state.json\n")
+        return 1
+      }
+      log_msg(state_dir, "stage-slot: staged build=" + build.to_string())
+      0
+    }
+    Err(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("stage-slot: " + e.to_string() + "\n")
+      1
+    }
+  }
+}
+
+// ---- Command: apply-mac ----
+
+fn launch_mac_target(
+  target : String,
+  launch_cmd : Option[String],
+  state_dir : String,
+  nonce : String,
+  build : Int64,
+  open_timeout_ms : Int64 = 8000L,
+) -> Result[Int64, String] {
+  match launch_cmd {
+    Some(cmd) => {
+      let _ = updater_sys::setenv(ENV_NONCE, nonce)
+      let _ = updater_sys::setenv(ENV_BUILD, if build > 0L { build.to_string() } else { "" })
+      let _ = updater_sys::setenv(ENV_STATE_DIR, state_dir)
+      updater_sys::spawn_detached(cmd, [cmd, target, build.to_string()], parent_dir(target))
+    }
+    None => updater_sys::mac_open_app(target, nonce, build, state_dir, open_timeout_ms)
+  }
+}
+
+pub fn restore_bundle_idempotent(
+  state_dir : String,
+  st : updater_pkg::UpdateMachine,
+  want_good_build : Int64,
+) -> Result[Unit, String] {
+  let target = st.target_path
+  let backup = st.backup_path
+  let staged = st.staged_path
+  if target.length() == 0 {
+    return Err("target_path is empty")
+  }
+  let target_exists = updater_sys::is_dir(target)
+  let backup_exists = backup.length() > 0 && updater_sys::is_dir(backup)
+  let staged_exists = staged.length() > 0 && updater_sys::is_dir(staged)
+
+  if target_exists && want_good_build > 0L {
+    match read_dir_build_identity(target) {
+      Some(tid) => if tid == want_good_build {
+        if backup_exists {
+          let _ = updater_sys::rm_rf(backup)
+        }
+        log_msg(state_dir, "restore: target already contains good build=" + want_good_build.to_string())
+        return Ok(())
+      }
+      None => ()
+    }
+  }
+
+  let backup_has_good = match read_dir_build_identity(backup) {
+    Some(bid) => want_good_build > 0L && bid == want_good_build
+    None => false
+  }
+  if backup_exists && backup_has_good {
+    if target_exists {
+      match updater_sys::atomic_swap(target, backup) {
+        Ok(_) => {
+          let _ = updater_sys::rm_rf(backup)
+          log_msg(state_dir, "restore: swapped good build back from backup")
+          return Ok(())
+        }
+        Err(e) => return Err("atomic_swap restore from backup failed: " + e)
+      }
+    } else if updater_sys::rename(backup, target) {
+      log_msg(state_dir, "restore: moved good build from backup to missing target")
+      return Ok(())
+    } else {
+      return Err("rename restore from backup failed")
+    }
+  }
+
+  let staged_has_good = match read_dir_build_identity(staged) {
+    Some(sid) => want_good_build > 0L && sid == want_good_build
+    None => false
+  }
+  if staged_exists && staged_has_good {
+    if target_exists {
+      match updater_sys::atomic_swap(target, staged) {
+        Ok(_) => {
+          let _ = updater_sys::rm_rf(staged)
+          log_msg(state_dir, "restore: swapped good build back from post-swap staged path")
+          return Ok(())
+        }
+        Err(e) => return Err("atomic_swap restore from staged failed: " + e)
+      }
+    } else if updater_sys::rename(staged, target) {
+      log_msg(state_dir, "restore: moved good build from staged to missing target")
+      return Ok(())
+    } else {
+      return Err("rename restore from staged failed")
+    }
+  }
+
+  Err("ambiguous recovery state: cannot verify good build " + want_good_build.to_string())
+}
+
+pub fn cmd_apply_mac(args : Array[String]) -> Int {
+  let target_raw = match parse_flag(args, "--target") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("apply-mac: missing --target\n")
+      return 2
+    }
+  }
+  let staged = match parse_flag(args, "--staged") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("apply-mac: missing --staged\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("apply-mac: missing --state-dir\n")
+      return 2
+    }
+  }
+  let build = parse_i64_flag(args, "--build", 0L)
+  let prev_build = parse_i64_flag(args, "--prev-build", 0L)
+  let wait_pid = parse_i64_flag(args, "--wait-pid", 0L)
+  let reopen = parse_i64_flag(args, "--reopen", 1L) != 0L
+  let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 20000L)
+  let require_signed = parse_i64_flag(args, "--require-signed", 1L) != 0L
+  let skip_bundle_check = has_flag(args, "--skip-bundle-check")
+  let accept_file = parse_flag(args, "--accept-file")
+  let launch_cmd = parse_flag(args, "--launch-cmd")
+
+  if build <= 0L {
+    updater_sys::write_stderr("apply-mac: --build must be positive\n")
+    return 2
+  }
+  let target = updater_sys::resolve_translocated(target_raw)
+  let _ = updater_sys::mkdir_p(state_dir)
+
+  let lock_h = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      updater_sys::write_stderr("apply-mac: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(_) => return 1
+  }
+
+  let now = updater_sys::wall_unix()
+  let st0 = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    StateLoad::Missing => fresh_machine(prev_build, now_unix=now)
+    StateLoad::Corrupt(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: corrupt state.json: " + e + "\n")
+      return 1
+    }
+  }
+
+  let effective_prev = if prev_build > 0L { prev_build } else { st0.current_build }
+  if updater_pkg::is_in_flight(st0.phase) {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("apply-mac: update already in flight\n")
+    return 1
+  }
+  if updater_pkg::is_bad_build(st0, build) {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("apply-mac: build " + build.to_string() + " is quarantined\n")
+    return 1
+  }
+  if !updater_sys::is_dir(staged) || !updater_sys::is_dir(target) {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("apply-mac: staged or target bundle missing\n")
+    return 1
+  }
+  if !updater_sys::is_writable_dir(parent_dir(target)) {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("apply-mac: target directory is not writable\n")
+    return 1
+  }
+  if !skip_bundle_check {
+    match updater_sys::mac_verify_bundle(staged, target, build, effective_prev, require_signed) {
+      Ok(_) => ()
+      Err(why) => {
+        let _ = updater_sys::lock_release(lock_h)
+        updater_sys::write_stderr("apply-mac: pre-swap verification failed: " + why + "\n")
+        return 1
+      }
+    }
+  } else {
+    write_build_id_marker(target, effective_prev)
+    write_build_id_marker(staged, build)
+  }
+  let _ = updater_sys::strip_quarantine(staged)
+  if !updater_sys::same_volume(target, staged) {
+    let _ = updater_sys::lock_release(lock_h)
+    updater_sys::write_stderr("apply-mac: cross-volume swap refused\n")
+    return 1
+  }
+
+  let backup_dir = join_path(state_dir, "backup-" + effective_prev.to_string() + "-" + updater_sys::pid().to_string())
+  let backup_bundle = join_path(backup_dir, "prev.app")
+  let _ = updater_sys::rm_rf(backup_dir)
+  if !updater_sys::mkdir_p(backup_dir) {
+    let _ = updater_sys::lock_release(lock_h)
+    return 1
+  }
+
+  let st_base = if st0.current_build == 0L && effective_prev > 0L {
+    fresh_machine(effective_prev, now_unix=now)
+  } else {
+    st0
+  }
+  let st_staged = match updater_pkg::mark_staged(
+    st_base,
+    build,
+    staged,
+    now,
+    staged_version="0.1." + build.to_string(),
+    staged_sha256=fallback_sha256_for_path(staged),
+  ) {
+    Ok(s) => s
+    Err(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: " + e.to_string() + "\n")
+      return 1
+    }
+  }
+  let st_swapping = match updater_pkg::begin_swap(st_staged, target, backup_bundle, now) {
+    Ok(s) => s
+    Err(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: " + e.to_string() + "\n")
+      return 1
+    }
+  }
+
+  match accept_file {
+    Some(ap) => {
+      if !updater_sys::write_text_atomic(ap, "accepted\n") {
+        let _ = updater_sys::lock_release(lock_h)
+        return 1
+      }
+    }
+    None => ()
+  }
+
+  if wait_pid > 0L {
+    if !updater_sys::wait_pid_gone(wait_pid, 15000L) {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: old process did not exit in time\n")
+      return 1
+    }
+  }
+
+  if !save_state(state_dir, st_swapping) {
+    if reopen && wait_pid > 0L && !updater_sys::pid_alive(wait_pid) {
+      let _ = launch_mac_target(target, launch_cmd, state_dir, "", effective_prev, open_timeout_ms=5000L)
+    }
+    let _ = updater_sys::lock_release(lock_h)
+    return 1
+  }
+
+  match updater_sys::atomic_swap(target, staged) {
+    Ok(_) => ()
+    Err(e) => {
+      let ab = updater_pkg::abort_swap_rollback(st_swapping, "atomic_swap failed: " + e, updater_sys::wall_unix())
+      let _ = save_state(state_dir, ab)
+      if reopen && wait_pid > 0L && !updater_sys::pid_alive(wait_pid) {
+        let _ = launch_mac_target(target, launch_cmd, state_dir, "", effective_prev, open_timeout_ms=5000L)
+      }
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: atomic_swap failed: " + e + "\n")
+      return 1
+    }
+  }
+
+  // Move old bundle (now at `staged`) into `backup_bundle`
+  let mut active_backup = staged
+  if updater_sys::rename(staged, backup_bundle) {
+    active_backup = backup_bundle
+  }
+
+  let nonce = updater_sys::random_hex(16)
+  let mut st_trial = match updater_pkg::enter_trial(st_swapping, nonce, updater_sys::wall_unix()) {
+    Ok(s) => updater_pkg::UpdateMachine::{
+      schema_version: s.schema_version,
+      phase: s.phase,
+      kind: s.kind,
+      channel: s.channel,
+      target: s.target,
+      current_version: s.current_version,
+      current_build: s.current_build,
+      previous_version: s.previous_version,
+      previous_build: s.previous_build,
+      pending_build: s.pending_build,
+      trial_build: s.trial_build,
+      trial_nonce: s.trial_nonce,
+      trial_pid: s.trial_pid,
+      trial_attempts: s.trial_attempts,
+      max_trial_attempts: s.max_trial_attempts,
+      candidate: s.candidate,
+      downloaded_bytes: s.downloaded_bytes,
+      total_bytes: s.total_bytes,
+      staged_version: s.staged_version,
+      staged_build: s.staged_build,
+      staged_sha256: s.staged_sha256,
+      staged_path: s.staged_path,
+      backup_path: active_backup,
+      target_path: s.target_path,
+      highest_seen_published_at: s.highest_seen_published_at,
+      highest_seen_build: s.highest_seen_build,
+      quarantined_versions: s.quarantined_versions,
+      bad_builds: s.bad_builds,
+      retry_count: s.retry_count,
+      max_retries: s.max_retries,
+      last_error: s.last_error,
+      updated_at: s.updated_at,
+    }
+    Err(_) => {
+      let _ = restore_bundle_idempotent(state_dir, st_swapping, effective_prev)
+      let _ = updater_sys::lock_release(lock_h)
+      return 1
+    }
+  }
+  let _ = updater_sys::rm_rf(health_path(state_dir))
+  let _ = save_state(state_dir, st_trial)
+
+  if !reopen {
+    let _ = updater_sys::lock_release(lock_h)
+    return 0
+  }
+
+  let child_pid = match launch_mac_target(target, launch_cmd, state_dir, nonce, build) {
+    Ok(p) => p
+    Err(e) => {
+      let rb0 = updater_pkg::begin_rollback(st_trial, "launch failed: " + e, updater_sys::wall_unix())
+      let _ = save_state(state_dir, rb0)
+      let _ = restore_bundle_idempotent(state_dir, rb0, effective_prev)
+      let rb1 = updater_pkg::finish_rollback(rb0, "launch failed: " + e, updater_sys::wall_unix())
+      let _ = save_state(state_dir, rb1)
+      let _ = launch_mac_target(target, launch_cmd, state_dir, "", rb1.current_build, open_timeout_ms=5000L)
+      let _ = updater_sys::lock_release(lock_h)
+      return 1
+    }
+  }
+  st_trial = updater_pkg::set_trial_pid(st_trial, child_pid)
+  let _ = save_state(state_dir, st_trial)
+  let _ = updater_sys::lock_release(lock_h)
+
+  let deadline = updater_sys::mono_ms() + health_timeout_ms
+  let mut matched : Option[updater_pkg::HealthReceipt] = None
+  let mut fail_why = "health receipt timeout"
+  while updater_sys::mono_ms() < deadline {
+    let exited = child_pid > 0L && !updater_sys::pid_alive(child_pid)
+    let r = if exited {
+      read_exited_trial_health(state_dir, build, nonce, child_pid)
+    } else {
+      read_matching_health(state_dir, build, nonce, child_pid)
+    }
+    match r {
+      Some(rec) => {
+        matched = Some(rec)
+        break
+      }
+      None => ()
+    }
+    if exited {
+      fail_why = "trial process exited prematurely before health commit"
+      break
+    }
+    updater_sys::sleep_ms(25L)
+  }
+
+  let commit_h = match acquire_lock_wait(state_dir, 5000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    _ => return match matched {
+      Some(_) => 0
+      None => 1
+    }
+  }
+  let fresh = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    _ => st_trial
+  }
+  match matched {
+    Some(rec) => {
+      let committed = if fresh.phase == updater_pkg::UpdatePhase::Committed && fresh.current_build == build {
+        fresh
+      } else {
+        match updater_pkg::confirm_health(fresh, rec, updater_sys::wall_unix()) {
+          Ok(c) => c
+          Err(_) => fresh
+        }
+      }
+      let _ = save_state(state_dir, committed)
+      let _ = save_lkg(state_dir, build)
+      let _ = updater_sys::rm_rf(backup_dir)
+      let _ = updater_sys::lock_release(commit_h)
+      0
+    }
+    None => {
+      if child_pid > 0L && updater_sys::pid_alive(child_pid) {
+        let _ = updater_sys::terminate_pid(child_pid, 1500L)
+      }
+      let rb0 = updater_pkg::begin_rollback(fresh, fail_why, updater_sys::wall_unix())
+      let _ = save_state(state_dir, rb0)
+      match restore_bundle_idempotent(state_dir, rb0, effective_prev) {
+        Ok(_) => {
+          let rb1 = updater_pkg::finish_rollback(rb0, fail_why, updater_sys::wall_unix())
+          let _ = save_state(state_dir, rb1)
+          let _ = updater_sys::rm_rf(backup_dir)
+          let _ = launch_mac_target(target, launch_cmd, state_dir, "", rb1.current_build, open_timeout_ms=5000L)
+        }
+        Err(e) => log_msg(state_dir, "apply-mac: rollback restore failed: " + e)
+      }
+      let _ = updater_sys::lock_release(commit_h)
+      1
+    }
+  }
+}
+
+// ---- Command: launch-slot ----
+
+pub fn cmd_launch_slot(args : Array[String]) -> Int {
+  let root = match parse_flag(args, "--root") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("launch-slot: missing --root\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => join_path(root, "state")
+  }
+  let rel_exe = match parse_flag(args, "--exe") {
+    Some(e) => e
+    None => {
+      updater_sys::write_stderr("launch-slot: missing --exe\n")
+      return 2
+    }
+  }
+  let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 20000L)
+  let app_args = passthrough_args(args)
+  let _ = updater_sys::mkdir_p(state_dir)
+
+  let lock_h = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    _ => {
+      updater_sys::write_stderr("launch-slot: updater lock busy\n")
+      return 2
+    }
+  }
+  let mut st = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    _ => {
+      let lkg = load_lkg(state_dir).unwrap_or(0L)
+      if lkg <= 0L {
+        let _ = updater_sys::lock_release(lock_h)
+        updater_sys::write_stderr("launch-slot: no installed build in state.json or lkg.json\n")
+        return 1
+      }
+      fresh_machine(lkg, now_unix=updater_sys::wall_unix())
+    }
+  }
+
+  let mut in_trial = false
+  let mut run_build = updater_pkg::active_build(st)
+  let mut trial_nonce = ""
+
+  if st.phase == updater_pkg::UpdatePhase::Staged && st.pending_build > 0L && !updater_pkg::is_bad_build(st, st.pending_build) {
+    let nonce = updater_sys::random_hex(16)
+    match updater_pkg::enter_trial(st, nonce, updater_sys::wall_unix()) {
+      Ok(ts) => {
+        st = ts
+        in_trial = true
+        run_build = st.trial_build
+        trial_nonce = nonce
+        let _ = updater_sys::rm_rf(health_path(state_dir))
+        let _ = save_state(state_dir, st)
+      }
+      Err(_) => ()
+    }
+  }
+
+  let exe_path = slot_exe_path(root, run_build, rel_exe)
+  let spawn_argv : Array[String] = [exe_path]
+  for i in 0..<app_args.length() {
+    spawn_argv.push(app_args[i])
+  }
+  let _ = updater_sys::setenv(ENV_NONCE, if in_trial { trial_nonce } else { "" })
+  let _ = updater_sys::setenv(ENV_BUILD, run_build.to_string())
+  let _ = updater_sys::setenv(ENV_STATE_DIR, state_dir)
+
+  let child_pid = match updater_sys::spawn_detached(exe_path, spawn_argv, root) {
+    Ok(p) => p
+    Err(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("launch-slot: spawn failed: " + e + "\n")
+      return 1
+    }
+  }
+  if in_trial {
+    st = updater_pkg::set_trial_pid(st, child_pid)
+    let _ = save_state(state_dir, st)
+  }
+  let _ = updater_sys::lock_release(lock_h)
+  if !in_trial {
+    return 0
+  }
+
+  let deadline = updater_sys::mono_ms() + health_timeout_ms
+  let mut matched : Option[updater_pkg::HealthReceipt] = None
+  let mut fail_why = "health receipt timeout"
+  while updater_sys::mono_ms() < deadline {
+    let exited = !updater_sys::pid_alive(child_pid)
+    let r = if exited {
+      read_exited_trial_health(state_dir, run_build, trial_nonce, child_pid)
+    } else {
+      read_matching_health(state_dir, run_build, trial_nonce, child_pid)
+    }
+    match r {
+      Some(rec) => {
+        matched = Some(rec)
+        break
+      }
+      None => ()
+    }
+    if exited {
+      fail_why = "trial process exited prematurely before health commit"
+      break
+    }
+    updater_sys::sleep_ms(25L)
+  }
+
+  let commit_h = match acquire_lock_wait(state_dir, 5000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    _ => return match matched {
+      Some(_) => 0
+      None => 1
+    }
+  }
+  let fresh = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    _ => st
+  }
+  match matched {
+    Some(rec) => {
+      let committed = match updater_pkg::confirm_health(fresh, rec, updater_sys::wall_unix()) {
+        Ok(c) => c
+        Err(_) => fresh
+      }
+      let _ = save_state(state_dir, committed)
+      let _ = save_lkg(state_dir, run_build)
+      let _ = updater_sys::lock_release(commit_h)
+      0
+    }
+    None => {
+      if updater_sys::pid_alive(child_pid) {
+        let _ = updater_sys::terminate_pid(child_pid, 1500L)
+      }
+      let rb0 = updater_pkg::begin_rollback(fresh, fail_why, updater_sys::wall_unix())
+      let rb1 = updater_pkg::finish_rollback(rb0, fail_why, updater_sys::wall_unix())
+      let _ = save_state(state_dir, rb1)
+      let _ = updater_sys::setenv(ENV_NONCE, "")
+      let prev_exe = slot_exe_path(root, rb1.current_build, rel_exe)
+      let prev_argv : Array[String] = [prev_exe]
+      for i in 0..<app_args.length() {
+        prev_argv.push(app_args[i])
+      }
+      let _ = updater_sys::spawn_detached(prev_exe, prev_argv, root)
+      let _ = updater_sys::lock_release(commit_h)
+      1
+    }
+  }
+}
+
+// ---- Command: commit-health ----
+
+pub fn cmd_commit_health(args : Array[String]) -> Int {
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => match updater_sys::getenv(ENV_STATE_DIR) {
+      Some(p) => p
+      None => {
+        updater_sys::write_stderr("commit-health: missing --state-dir\n")
+        return 2
+      }
+    }
+  }
+  let build = parse_i64_flag(
+    args,
+    "--build",
+    parse_nonneg_i64(updater_sys::getenv(ENV_BUILD).unwrap_or("")).unwrap_or(0L),
+  )
+  let caller_pid = parse_i64_flag(args, "--pid", updater_sys::ppid())
+  let nonce = parse_flag(args, "--nonce").unwrap_or(updater_sys::getenv(ENV_NONCE).unwrap_or(""))
+  let bundle_path_opt = parse_flag(args, "--bundle-path")
+
+  if build <= 0L || caller_pid <= 0L {
+    updater_sys::write_stderr("commit-health: invalid --build or --pid\n")
+    return 2
+  }
+  if nonce.length() == 0 {
+    updater_sys::write_stderr("commit-health: missing nonce (pass --nonce or set " + ENV_NONCE + ")\n")
+    return 2
+  }
+  match bundle_path_opt {
+    Some(bp) => if bp.ends_with(".app") && !updater_sys::mac_pid_in_bundle(caller_pid, bp) {
+      updater_sys::write_stderr("commit-health: pid is not running inside bundle\n")
+      return 1
+    }
+    None => ()
+  }
+
+  let _ = updater_sys::mkdir_p(state_dir)
+  let now = updater_sys::wall_unix()
+  let receipt = updater_pkg::HealthReceipt::{
+    build: build,
+    pid: caller_pid,
+    nonce: nonce,
+    recorded_at: now,
+  }
+  let payload = match updater_pkg::health_to_json_string(receipt) {
+    Ok(p) => p
+    Err(e) => {
+      updater_sys::write_stderr("commit-health: failed to encode receipt: " + e.to_string() + "\n")
+      return 1
+    }
+  }
+  if !updater_sys::write_text_atomic(health_path(state_dir), payload) {
+    updater_sys::write_stderr("commit-health: failed to write health.json\n")
+    return 1
+  }
+
+  // Opportunistically commit state.json if lock is immediately available
+  match updater_sys::lock_try(lock_path(state_dir)) {
+    updater_sys::LockResult::Acquired(h) => {
+      match load_state_strict(state_dir) {
+        StateLoad::Loaded(st) => {
+          if st.phase == updater_pkg::UpdatePhase::Trial && st.trial_build == build && st.trial_nonce == nonce {
+            match updater_pkg::confirm_health(st, receipt, now) {
+              Ok(c) => {
+                let _ = save_state(state_dir, c)
+                let _ = save_lkg(state_dir, build)
+                log_msg(state_dir, "commit-health: committed build=" + build.to_string() + " pid=" + caller_pid.to_string())
+              }
+              Err(_) => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let _ = updater_sys::lock_release(h)
+    }
+    _ => ()
+  }
+  0
+}
+
+// ---- Command: recover ----
+
+fn restore_any_target(
+  state_dir : String,
+  st : updater_pkg::UpdateMachine,
+  want_good : Int64,
+) -> Result[Unit, String] {
+  if st.target_path.ends_with(".app") {
+    restore_bundle_idempotent(state_dir, st, want_good)
+  } else {
+    restore_win_dir_idempotent(state_dir, st, want_good)
+  }
+}
+
+pub fn cmd_recover(args : Array[String]) -> Int {
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("recover: missing --state-dir\n")
+      return 2
+    }
+  }
+  let caller_pid = parse_i64_flag(args, "--caller-pid", 0L)
+  let reopen = parse_i64_flag(args, "--reopen", 0L) != 0L
+  let force_rollback_trial = has_flag(args, "--force-rollback-trial")
+  let accept_file = parse_flag(args, "--accept-file")
+  let launch_cmd = parse_flag(args, "--launch-cmd")
+  let exe_name_opt = parse_flag(args, "--exe-name")
+
+  let _ = updater_sys::mkdir_p(state_dir)
+  let lock_h = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      updater_sys::write_stderr("recover: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(_) => return 1
+  }
+
+  let st = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => s
+    StateLoad::Missing => {
+      let _ = updater_sys::lock_release(lock_h)
+      return 0
+    }
+    StateLoad::Corrupt(e) => {
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("recover: corrupt state.json: " + e + "\n")
+      return 1
+    }
+  }
+
+  let target_exists = st.target_path.length() > 0 && updater_sys::exists(st.target_path)
+  let backup_exists = st.backup_path.length() > 0 && updater_sys::exists(st.backup_path)
+  let staged_exists = st.staged_path.length() > 0 && updater_sys::exists(st.staged_path)
+  let receipt_opt = if st.phase == updater_pkg::UpdatePhase::Trial {
+    match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
+      Some(r) => Some(r)
+      None => read_exited_trial_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+    }
+  } else {
+    None
+  }
+
+  let action = updater_pkg::decide_recovery(st, target_exists, staged_exists, backup_exists)
+  let want_good = if st.previous_build > 0L { st.previous_build } else { st.current_build }
+  let now = updater_sys::wall_unix()
+
+  let mut rc = 0
+  match action {
+    updater_pkg::RecoveryAction::NoOp => {
+      rc = 0
+    }
+    updater_pkg::RecoveryAction::ClearStaleStage => {
+      let cleared = updater_pkg::clear_stage(st, "recovered missing staged artifact", now)
+      if !save_state(state_dir, cleared) {
+        rc = 1
+      }
+    }
+    updater_pkg::RecoveryAction::RestoreFromBackup | updater_pkg::RecoveryAction::FinishRollback => {
+      if st.target_path.length() > 0 {
+        match accept_file {
+          Some(ap) => {
+            let _ = updater_sys::write_text_atomic(ap, "handoff\n")
+          }
+          None => ()
+        }
+        if caller_pid > 0L {
+          let _ = updater_sys::wait_pid_gone(caller_pid, 5000L)
+        }
+        match restore_any_target(state_dir, st, want_good) {
+          Ok(_) => {
+            let done = if st.phase == updater_pkg::UpdatePhase::Swapping {
+              updater_pkg::abort_swap_rollback(st, "recovered interrupted swap", now)
+            } else {
+              updater_pkg::finish_rollback(st, "recovered interrupted rollback", now)
+            }
+            if !save_state(state_dir, done) {
+              rc = 1
+            } else if reopen {
+              if st.target_path.ends_with(".app") {
+                let _ = launch_mac_target(st.target_path, launch_cmd, state_dir, "", done.current_build, open_timeout_ms=5000L)
+              } else {
+                match exe_name_opt {
+                  Some(en) => {
+                    let _ = launch_win_exe(st.target_path, en, launch_cmd, state_dir, "", done.current_build)
+                  }
+                  None => ()
+                }
+              }
+            }
+          }
+          Err(e) => {
+            log_msg(state_dir, "recover: restore failed: " + e)
+            updater_sys::write_stderr("recover: " + e + "\n")
+            rc = 1
+          }
+        }
+      } else {
+        let done = updater_pkg::finish_rollback(st, "recovered interrupted transaction", now)
+        if !save_state(state_dir, done) {
+          rc = 1
+        }
+      }
+    }
+    updater_pkg::RecoveryAction::CommitOrRollbackTrial => {
+      match receipt_opt {
+        Some(rec) => {
+          match updater_pkg::confirm_health(st, rec, now) {
+            Ok(c) => {
+              let _ = save_state(state_dir, c)
+              let _ = save_lkg(state_dir, rec.build)
+              if backup_exists {
+                let _ = updater_sys::rm_rf(st.backup_path)
+              }
+            }
+            Err(_) => rc = 1
+          }
+        }
+        None => {
+          if st.trial_pid > 0L && st.trial_pid != caller_pid && updater_sys::pid_alive(st.trial_pid) {
+            updater_sys::write_stderr("recover: trial process is still alive\n")
+            rc = 2
+          } else if st.trial_pid == 0L && !force_rollback_trial {
+            rc = 0
+          } else {
+            match accept_file {
+              Some(ap) => {
+                let _ = updater_sys::write_text_atomic(ap, "handoff\n")
+              }
+              None => ()
+            }
+            if caller_pid > 0L {
+              let _ = updater_sys::wait_pid_gone(caller_pid, 5000L)
+            }
+            let rb0 = updater_pkg::begin_rollback(st, "recovered uncommitted trial", now)
+            let _ = save_state(state_dir, rb0)
+            let restore_ok = if st.target_path.length() > 0 && st.backup_path.length() > 0 {
+              match restore_any_target(state_dir, rb0, want_good) {
+                Ok(_) => true
+                Err(e) => {
+                  log_msg(state_dir, "recover: trial rollback restore failed: " + e)
+                  updater_sys::write_stderr("recover: " + e + "\n")
+                  false
+                }
+              }
+            } else {
+              true
+            }
+            if restore_ok {
+              let rb1 = updater_pkg::finish_rollback(rb0, "recovered uncommitted trial", now)
+              if !save_state(state_dir, rb1) {
+                rc = 1
+              } else if reopen && st.backup_path.length() > 0 {
+                // Only reopen `st.target_path` for in-place swap mode (where `backup_path` was restored into
+                // `target_path`). In immutable-slot mode (`backup_path` empty), `st.target_path` points at the
+                // quarantined `staged_path` and must never be re-launched.
+                if st.target_path.ends_with(".app") {
+                  let _ = launch_mac_target(st.target_path, launch_cmd, state_dir, "", rb1.current_build, open_timeout_ms=5000L)
+                } else {
+                  match exe_name_opt {
+                    Some(en) => {
+                      let _ = launch_win_exe(st.target_path, en, launch_cmd, state_dir, "", rb1.current_build)
+                    }
+                    None => ()
+                  }
+                }
+              }
+            } else {
+              rc = 1
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let _ = updater_sys::lock_release(lock_h)
+  rc
+}

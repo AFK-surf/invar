@@ -1,0 +1,228 @@
+// What a binding lays out as of the logic's moment (View::laid_size, laid_window_now, laid_place_now:
+// Tree::measured_now; Tree::laid_now) while the tree runs its bindings or pulls them with its clock at a moment other
+// than the logic's (a change told at its own moment as a drawer slides in, drawn at the frame's): laid out where the
+// clock stands, never set to the logic's moment and back inside that run, which told a binding following the clock
+// again each time round, the run never ending (Tree::clock_free). A run inside another never empties its queue.
+
+import "signals"
+
+///|
+/// Two boxes, each a binding following a way's clock (View::drawn_while) and reading `read` (its laid size), told by
+/// `from` and `wide`; `runs` counts its runs, `node` the first box.
+fn clocked_tree(from : signals::Signal[Double], wide : signals::Signal[Double], runs : signals::Ref[Int], node : signals::Ref[Option[View]], read : (View) -> Double) -> Tree {
+  Tree::new(fn(root : View) {
+    for i in 0..<2 {
+      root.box(fn(n : View) {
+        if i == 0 {
+          node.v = Some(n)
+        }
+        n.width(By(fn() { Some(wide.get()) })).height(Is(Some(40.0)))
+        n.words(By(fn() {
+          runs.v = runs.v + 1
+          let f = from.get()
+          let at = n.drawn_while(fn(now) { f >= 0.0 && now < f + 300.0 })
+          "\{at} \{read(n)}"
+        }), look=words_plain)
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+}
+
+///|
+/// A change told at 15 while what is drawn is drawn at 10, its bindings run there (Tree::bound_at): they run a few
+/// times, the clock left at 10, and the next frame lays the boxes out 160 wide.
+fn clocked_change_ends(t : Tree, from : signals::Signal[Double], wide : signals::Signal[Double], runs : signals::Ref[Int], node : signals::Ref[Option[View]]) -> Unit {
+  t.frame(300.0, 300.0, now=10.0)
+  let r0 = runs.v
+  t.cause_at = 15.0
+  from.set(15.0)
+  wide.set(160.0)
+  t.bound_at(10.0)
+  t.cause_at = -1.0
+  debug_assert(runs.v - r0 < 20, "the bindings ran \{runs.v - r0} times for one change")
+  debug_assert(t.clock.untracked() == 10.0, "its clock left at \{t.clock.untracked()}")
+  debug_assert(!t.measuring_bound && t.pulling == 0 && t.draining == 0, "nothing of the run left over")
+  t.frame(300.0, 300.0, now=26.0)
+  match node.v {
+    Some(n) => debug_assert(n.laid_size().0 == 160.0, "laid out \{n.laid_size().0} wide")
+    None => abort("no node")
+  }
+  t.dispose()
+}
+
+test "measured_now: a binding following a way's clock reads its laid size as bindings run off the logic's moment" {
+  let from = signals::signal(-1.0)
+  let wide = signals::signal(100.0)
+  let runs = ref_new(0)
+  let node : signals::Ref[Option[View]] = ref_new(None)
+  let t = clocked_tree(from, wide, runs, node, fn(n) {
+    let (w, _) = n.laid_size()
+    let (_, _, lw, _) = n.laid_window_now()
+    let (_, _, pw, _) = n.laid_place_now()
+    w + lw + pw
+  })
+  clocked_change_ends(t, from, wide, runs, node)
+}
+
+test "laid_now: a binding following a way's clock laying the tree out as bindings run off the logic's moment" {
+  let from = signals::signal(-1.0)
+  let wide = signals::signal(100.0)
+  let runs = ref_new(0)
+  let node : signals::Ref[Option[View]] = ref_new(None)
+  let t = clocked_tree(from, wide, runs, node, fn(n) {
+    n.tree.laid_now() |> ignore
+    0.0
+  })
+  clocked_change_ends(t, from, wide, runs, node)
+}
+
+test "measured_now: eight boxes, each reading its own laid size as its width changes, all read the new width" {
+  let w = signals::signal(100.0)
+  let read : Array[Double] = Array::make(8, 0.0)
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<8 {
+      root.box(fn(n : View) {
+        n.width(By(fn() { Some(w.get()) })).height(Is(Some(20.0)))
+        n.words(By(fn() {
+          let v = w.get()
+          read[i] = n.laid_size().0
+          "\{v}"
+        }), look=words_plain)
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.frame(300.0, 400.0, now=10.0)
+  w.set(160.0)
+  t.frame(300.0, 400.0, now=26.0)
+  for i in 0..<8 {
+    debug_assert(read[i] == 160.0, "box \{i} read \{read[i]} once 160 wide")
+  }
+  t.dispose()
+}
+
+test "measured_now: a binding reading its node's laid size, set in the same run or batch, reads it as set" {
+  let label = signals::signal(0)
+  let w = signals::signal(100.0)
+  let read : Array[Double] = [0.0, 0.0, 0.0]
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      n.width(By(fn() { Some(w.get()) })).height(Is(Some(40.0)))
+      n.words(By(fn() {
+        let v = w.get()
+        let l = label.get()
+        read[0] = n.laid_size().0
+        let (_, _, ww, _) = n.laid_window_now()
+        let (_, _, pw, _) = n.laid_place_now()
+        read[1] = ww
+        read[2] = pw
+        "\{v} \{l}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  w.set(160.0)
+  t.frame(300.0, 300.0, now=26.0)
+  debug_assert(read[0] == 160.0 && read[1] == 160.0 && read[2] == 160.0, "read \{read[0]} \{read[1]} \{read[2]} once 160 wide")
+  signals::batch(fn() {
+    label.set(1)
+    w.set(120.0)
+  })
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(read[0] == 120.0, "read \{read[0]} once told 120 in one batch")
+  t.dispose()
+}
+
+test "bindings_due_run: a binding laying the tree out as it runs leaves the queue it runs in whole" {
+  let a = signals::signal(0)
+  let c = signals::signal(0)
+  let seen = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    // (made first, told after the one below began: queued behind it in the run under way)
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        seen.v = c.get()
+        "c\{seen.v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        let v = a.get()
+        if v > 0 {
+          n.tree.laid_now() |> ignore
+          signals::untracked(fn() { c.set(v) })
+        }
+        "a\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  a.set(1)
+  t.frame(300.0, 300.0, now=26.0)
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(seen.v == 1, "read \{seen.v}, told 1 as the run went on")
+  c.set(2)
+  t.frame(300.0, 300.0, now=58.0)
+  debug_assert(seen.v == 2, "read \{seen.v}, told 2 after")
+  t.dispose()
+}
+
+test "room_bindings_run: a binding in a room's fill laying the tree out as it runs leaves the queue it runs in whole" {
+  let a = signals::signal(0)
+  let c = signals::signal(0)
+  let seen = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) {
+      n.words(By(fn() {
+        seen.v = c.get()
+        "c\{seen.v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+    root.by_room(fn(held, _room) {
+      held.words(By(fn() {
+        let v = a.get()
+        if v > 0 {
+          held.tree.laid_now() |> ignore
+          signals::untracked(fn() { c.set(v) })
+        }
+        "a\{v}"
+      }), look=words_plain)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  a.set(1)
+  t.frame(300.0, 300.0, now=26.0)
+  t.frame(300.0, 300.0, now=42.0)
+  debug_assert(seen.v == 1, "read \{seen.v}, told 1 as the run went on")
+  c.set(2)
+  t.frame(300.0, 300.0, now=58.0)
+  debug_assert(seen.v == 2, "read \{seen.v}, told 2 after")
+  t.dispose()
+}
+
+test "measured_now: its root let go as it lays out, it is measuring no more" {
+  let w = signals::signal(100.0)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(n : View) { n.width(By(fn() { Some(w.get()) })).height(Is(Some(40.0))) |> ignore }) |> ignore
+  })
+  t.frame(300.0, 300.0, now=10.0)
+  w.set(160.0)
+  t.nodes[0].live = false
+  t.measured_now()
+  debug_assert(!t.measuring && !t.measuring_bound, "measuring left \{t.measuring}, bound \{t.measuring_bound}")
+  t.nodes[0].live = true
+  t.dispose()
+}

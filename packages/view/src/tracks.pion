@@ -44,7 +44,7 @@ pub struct Tracks {
 /// let go of, or its block taken for another key's): what is asked anew of other cells, another room or another size
 /// of words is worked out anew.
 pub struct TracksKept {
-  priv mut measured : Option[((Array[Array[TrackCell]], Double, Int, Int), Array[Array[TrackExtent]])]
+  priv mut measured : Option[((Array[Array[TrackCell]], Double, Int, Int, Int), Array[Array[TrackExtent]])]
   priv mut shared : Option[(Array[Array[TrackExtent]], Double, (Array[Double], Double))]
 }
 
@@ -63,8 +63,10 @@ pub fn TracksKept::new() -> TracksKept {
 /// rule as the others'.
 pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : () -> Double, share : (Array[Array[TrackExtent]], Double) -> (Array[Double], Double), kept? : TracksKept) -> Tracks {
   let tree = self.tree
-  let measured = fn(rows : Array[Array[TrackCell]], scale : Double) {
-    collections::arr_map(rows, fn(row) {
+  let measured = fn(rows : Array[Array[TrackCell]], scale : Double, face : Int) {
+    let prev_face = tree.measuring_face
+    tree.measuring_face = face
+    let out = collections::arr_map(rows, fn(row) {
       collections::arr_map(row, fn(cell) {
         match cell {
           TrackCell::Said(runs, look, set) => {
@@ -79,13 +81,16 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
         }
       })
     })
+    tree.measuring_face = prev_face
+    out
   }
   // (worked out again only as what the cells say, their size of words or how words are shaped comes to be otherwise:
   // what they read told again the same, or this read anew after what read it let go of it as it was parked, measures
   // nothing again)
   let extents = signals::memo(fn() {
     let rows = cells()
-    let mut mask = 0
+    let face = self.words_face_now().unwrap_or(0)
+    let mut mask = if face >= 7 && face < 32 { 1 << face } else { 0 }
     for row in rows {
       for cell in row {
         match cell {
@@ -117,18 +122,18 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
         }
       }
     }
-    (rows, self.words_scale(), self.tree.words_redone.get(), face_rev)
+    (rows, self.words_scale(), self.tree.words_redone.get(), face, face_rev)
   }, fn(k) {
     match kept {
       // (the same cells another piece had measured, at the same size and shaping: what they came to)
       // (the same cells another piece had measured, at the same size and shaping: what they came to)
       Option::Some(payload_1) if (match payload_1.measured { Some((was, e)) => (was == k), _ => false }) => match payload_1.measured { Some((was, e)) => e, _ => panic("unreachable") }
       Some(kp) => {
-        let e = measured(k.0, k.1)
+        let e = measured(k.0, k.1, k.3)
         kp.measured = Some((k, e))
         e
       }
-      Option::None => measured(k.0, k.1)
+      Option::None => measured(k.0, k.1, k.3)
       _ => panic("unreachable")
     }
   }, loc="ui/src/view/tracks.pion:86:17")
@@ -149,6 +154,6 @@ pub fn View::tracks(self : View, cells : () -> Array[Array[TrackCell]], room : (
   }, loc="ui/src/view/tracks.pion:135:16")
   Tracks::{
     widths: fn() { widths.get() },
-    of: fn(rows) { signals::untracked(fn() { share(measured(rows, self.words_scale()), room()) }) },
+    of: fn(rows) { signals::untracked(fn() { share(measured(rows, self.words_scale(), self.words_face_now().unwrap_or(0)), room()) }) },
   }
 }

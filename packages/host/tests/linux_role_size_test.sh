@@ -20,6 +20,8 @@ trap cleanup EXIT
 export HOME="$root" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state"
 export MBUI_APP_ID=dev.invar.WindowTest MBUI_NO_SINGLE_INSTANCE=1 GTK_A11Y=none GDK_BACKEND=x11 GDK_SCALE=1
 unset MBUI_WINDOW MBUI_WINDOW_OF MBUI_DRIVE MBUI_DRIVE_B64 MBUI_SCRIPT MBUI_RECORD MBUI_BENCH MBUI_SHOT_DIR MBUI_WIN
+"$1" busy-close
+"$1" reuse-close
 "$1" fast
 "$1" reopen
 GDK_SCALE=2 MBUI_APP_ID=dev.invar.Scale "$1" fast
@@ -42,6 +44,7 @@ if [[ -n $wm ]]; then
   "$1" maximize
   "$1" fullscreen
   "$1" minimize
+  "$1" levels
 else
   echo 'linux_role_size_test: SKIP WM transitions (no openbox)'
 fi

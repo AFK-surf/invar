@@ -55,10 +55,9 @@ pub fn toggle_group[K](parent : view::View, label : () -> String, is_on : (K) ->
   let kind = match kind { Some(v) => v, None => ToggleGroupKind::Multiple }
   let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
   let wraps = wraps.unwrap_or(true)
-  let rtl = rtl.unwrap_or(false)
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
-  let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl=rtl)
+  let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl?=rtl)
   let g : ToggleGroup[K] = ToggleGroup::{ kind: kind, is_on: is_on, turn: turn, off: disabled, items: items }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     look(v, g)

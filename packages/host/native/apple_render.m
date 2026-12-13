@@ -84,6 +84,10 @@ typedef struct {
   double handed_at, period_s, top_hz;
   int follows, paced, fallback, after_quiet;
   int64_t ps_gen;
+  // (the host's receipt this frame tells once it is presented, and its window's forget epoch as it was made: 0, none.
+  // Its own, never one of a frame it takes the place of: mb_render_present_receipt)
+  uint64_t receipt;
+  unsigned receipt_fep;
 }
 @end
 
@@ -318,6 +322,27 @@ static atomic_uint win_ad_rb_epoch[MB_WINS];
 // Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
 // distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning).
 static atomic_uint win_forget_epoch[MB_WINS];
+
+// The host's receipts of frames presented (mb_render_present_receipt): said by the frame's completed handler (its
+// commands, the canvas's too, completed; a drawable had, the frame not degraded), told the main thread's hook
+// (mac_app.m's) from a block of its own on the main queue, never from present_q or Metal's threads, and only while the
+// window the frame was made for is still the one in its slot (win_forget_epoch: as the frame was made, as the handler
+// runs, and again on the main queue).
+static mb_render_presented_fn presented_hook;
+// (a window's frame asked again after a failure, by the window: mb_host_gpu_failed asks the window in place's, which in
+// an embedding host is not the one that failed; mac_app.m's asks it of the window whose receipt waits)
+static void (*retry_hook)(int wid);
+
+void mb_render_set_presented_hook(mb_render_presented_fn fn) { presented_hook = fn; }
+void mb_render_set_retry_hook(void (*fn)(int wid)) { retry_hook = fn; }
+
+static void presented_say(int wid, unsigned fep, uint64_t ticket) {
+  if (wid <= 0 || wid >= MB_WINS || !ticket) return;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    mb_render_presented_fn fn = presented_hook;
+    if (fn && atomic_load(&win_forget_epoch[wid]) == fep) fn(wid, ticket);
+  });
+}
 
 // The process's sums of what the screen did with the frames and of where the drawing side's time went
 // (@hostapi.present_sample: present_settle.h's MBPresentAcc), taken whole by mb_host_present_sample.
@@ -2791,6 +2816,8 @@ static int inflight_wait_atlas_ms = 1500;
 static int gpu_backoff_base_ms = 50;
 static int gpu_backoff_max_ms = 1000;
 static int mb_test_fail_alloc;
+// (command buffers that complete taken as failed, as a GPU error leaves them: counted down)
+static atomic_int mb_test_cb_fail;
 #else
 static const int inflight_wait_frame_ms = 500;
 static const int inflight_wait_tx_ms = 150;
@@ -7518,6 +7545,7 @@ static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
       return;
     }
     mb_host_gpu_failed();
+    if (retry_hook) retry_hook((int)wid);
   });
 }
 
@@ -7827,14 +7855,24 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
 #endif
   int cb_wid = (int)(w - render_wins);
   unsigned cb_fep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) : 0;
+  // (the host's receipt of it: only a frame with a drawable, not degraded, made for the window still in its
+  // slot (its epoch as the frame was made), and said only once its commands completed, the canvas's too; a failure
+  // says nothing, the frame after it (gpu_record_failure's retry) carrying the receipt again)
+  uint64_t rc_ticket = fr->receipt && drawable && !frame_degraded ? fr->receipt : 0;
+  unsigned rc_fep = fr->receipt_fep;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
     int slot_alive = (cb_wid >= 0 && cb_wid < MB_WINS &&
                       atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) == cb_fep);
-    if (done.status != MTLCommandBufferStatusCompleted ||
-        (ccb && ccb.status != MTLCommandBufferStatusCompleted)) {
+    int cb_failed = done.status != MTLCommandBufferStatusCompleted ||
+                    (ccb && ccb.status != MTLCommandBufferStatusCompleted);
+#ifdef MB_RENDER_TEST_HOOKS
+    if (!cb_failed && atomic_load(&mb_test_cb_fail) > 0) cb_failed = atomic_fetch_sub(&mb_test_cb_fail, 1) > 0;
+#endif
+    if (cb_failed) {
       if (slot_alive) gpu_record_failure(win);
     } else {
       if (slot_alive) gpu_record_success(win);
+      if (slot_alive && rc_ticket) presented_say(cb_wid, rc_fep, rc_ticket);
       int bad = 0;
       double g_sec = apple_cb_gpu_sec(ccb, &bad) + apple_cb_gpu_sec(done, &bad);
       // (by the frame's number, never begun again for the slot: late for a window let go of, it names no frame kept)
@@ -7924,6 +7962,10 @@ void mb_render_skip_hidden(void) {
 }
 
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b) {
+  mb_render_present_receipt(inst, count, r, g, b, 0);
+}
+
+void mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
   if (atomic_load(&render_bg)) {
     mb_render_skip_hidden();
     return;
@@ -7944,6 +7986,9 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
     rw->said.whole = 1;
     through_n = 0;
     mb_text_flush_ahead();
+    // (a receipt's frame: nothing else may ask one of a static surface, so its frame asked again after the back-off a
+    // failed frame has, gpu_schedule_retry, bounded as drops grow)
+    if (receipt) gpu_schedule_retry(rw, gpu_backoff_delay_ms(atomic_fetch_add(&rw->drop_streak, 1) + 1));
     return;
   }
   count = frame_instances(f, inst, count, 1);
@@ -7955,7 +8000,8 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
   uint64_t ow = atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed);
-  if (!opaque_changed && same_as_shown(f, count, r, g, b)) {
+  // (a receipt's frame is presented even if it is the one shown: what it tells is a present of its own)
+  if (!opaque_changed && !receipt && same_as_shown(f, count, r, g, b)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
     through_n = 0;
@@ -7975,6 +8021,8 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
   fr->count = count;
   fr->bg[0] = r; fr->bg[1] = g; fr->bg[2] = b;
   fr->w = vw; fr->h = vh; fr->scale = vscale;
+  fr->receipt = receipt;
+  if (receipt) fr->receipt_fep = atomic_load(&win_forget_epoch[rw - render_wins]);
   fr->clear = rw->clear;
   fr->tw = (int)mlayer.drawableSize.width;
   fr->th = (int)mlayer.drawableSize.height;
@@ -8051,7 +8099,8 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
     was = w->pending;
     if (was) {
       // (it takes the place of one not drawn yet: what that said differs is still to be drawn, the events that one
-      // showed this one shows)
+      // showed this one shows; that one's receipt is not this one's (a receipt still asked as this one was built is
+      // in it already, mb_receipt_frame_ticket), and goes with it)
       dirty_join(&fr->parts, &was->parts);
       if (fr->glass) fr->parts.glass_closure = 1;
       if (was->tw != fr->tw || was->th != fr->th || was->scale != fr->scale) fr->parts.whole = fr->parts.told = 1;
@@ -8855,6 +8904,52 @@ int32_t mb_host_layer_supported(void) {
   return dev != nil ? 1 : 0;
 }
 
+static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
+  if (!layer_texs) layer_texs = [NSMutableDictionary new];
+  NSNumber *key = @(layer);
+  id<MTLTexture> tex = layer_texs[key];
+  mips = mips && (w > 1 || h > 1);
+  if (tex && (int)tex.width == w && (int)tex.height == h && tex.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+      (tex.mipmapLevelCount > 1) == mips) return tex;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                              width:w height:h mipmapped:mips];
+  td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  td.storageMode = MTLStorageModePrivate;
+  tex = mb_new_tex(td);
+  if (tex) layer_texs[key] = tex;
+  return tex;
+}
+
+#if TARGET_OS_OSX
+// Keep the capture pool independent of the displayed texture. The submitter
+// retains the pixel buffer until this blit completes on the renderer's queue.
+BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
+  if (!surface || layer <= 0 || w <= 0 || h <= 0 || !done || !prepared ||
+      dispatch_group_wait(prepared, DISPATCH_TIME_NOW) || !dev || !queue) return NO;
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                              width:w height:h mipmapped:NO];
+  td.storageMode = [dev supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
+  td.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> src = [dev newTextureWithDescriptor:td iosurface:surface plane:0];
+  if (!src) return NO;
+  id<MTLTexture> dst = layer_bgra(layer, w, h, mips);
+  if (!dst) return NO;
+  id<MTLCommandBuffer> cb = [queue commandBuffer];
+  id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+  if (!blit) return NO;
+  [blit copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(w, h, 1) toTexture:dst destinationSlice:0 destinationLevel:0
+      destinationOrigin:MTLOriginMake(0, 0, 0)];
+  if (dst.mipmapLevelCount > 1) [blit generateMipmapsForTexture:dst];
+  [blit endEncoding];
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) { done(buffer.status == MTLCommandBufferStatusCompleted); }];
+  [cb commit];
+  slots_invalidate_layer(layer);
+  if (rw) shown_ok = 0;
+  return YES;
+}
+#endif
+
 int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst,
                              int32_t count) {
   if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !(scale > 0.0) || count < 0 || (count > 0 && !inst)) return 0;
@@ -8863,21 +8958,8 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
   @autoreleasepool {
     present_drain();
     if (!atlas_flush(UINT64_MAX, 0)) return 0;
-    if (!layer_texs) layer_texs = [NSMutableDictionary new];
-    NSNumber *key = @(layer_id);
-    id<MTLTexture> tex = layer_texs[key];
-    if (!tex || (int)tex.width != phys_w || (int)tex.height != phys_h || tex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor
-          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                       width:(NSUInteger)phys_w
-                                      height:(NSUInteger)phys_h
-                                   mipmapped:NO];
-      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-      td.storageMode = MTLStorageModePrivate;
-      tex = mb_new_tex(td);
-      if (!tex) return 0;
-      layer_texs[key] = tex;
-    }
+    id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
+    if (!tex) return 0;
     double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
     NSDictionary<NSNumber *, id> *saved_texs = at_texs;
     int saved_through_n = at_through_n;
@@ -8956,21 +9038,8 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
   if (!dev || !queue) return 0;
   @autoreleasepool {
     present_drain();
-    if (!layer_texs) layer_texs = [NSMutableDictionary new];
-    NSNumber *key = @(layer_id);
-    id<MTLTexture> tex = layer_texs[key];
-    if (!tex || (int)tex.width != phys_w || (int)tex.height != phys_h || tex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-      MTLTextureDescriptor *td = [MTLTextureDescriptor
-          texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                       width:(NSUInteger)phys_w
-                                      height:(NSUInteger)phys_h
-                                   mipmapped:NO];
-      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-      td.storageMode = MTLStorageModePrivate;
-      tex = mb_new_tex(td);
-      if (!tex) return 0;
-      layer_texs[key] = tex;
-    }
+    id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
+    if (!tex) return 0;
     size_t dst_bpr = (size_t)phys_w * 4u;
     size_t total_bytes = dst_bpr * (size_t)phys_h;
     id<MTLBuffer> staging = nil;
@@ -9134,12 +9203,16 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
         @"  texture2d<float> _t1;\n"
         @"  texture2d<float> _t2;\n"
         @"  texture2d<float> _t3;\n"
-        @"  sampler _s;\n"
+        @"  sampler _s, _s_lod;\n"
         @"  float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
-        @"  float4 invar_tex0(float2 uv) { return _t0.sample(_s, uv); }\n"
-        @"  float4 invar_tex1(float2 uv) { return _t1.sample(_s, uv); }\n"
-        @"  float4 invar_tex2(float2 uv) { return _t2.sample(_s, uv); }\n"
-        @"  float4 invar_tex3(float2 uv) { return _t3.sample(_s, uv); }\n"
+        @"  float4 invar_tex0(float2 uv) { return _t0.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex0_lod(float2 uv, float lod) { return _t0.sample(_s_lod, uv, level(lod)); }\n"
+        @"  float4 invar_tex1(float2 uv) { return _t1.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex1_lod(float2 uv, float lod) { return _t1.sample(_s_lod, uv, level(lod)); }\n"
+        @"  float4 invar_tex2(float2 uv) { return _t2.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex2_lod(float2 uv, float lod) { return _t2.sample(_s_lod, uv, level(lod)); }\n"
+        @"  float4 invar_tex3(float2 uv) { return _t3.sample(_s, uv, level(0.0)); }\n"
+        @"  float4 invar_tex3_lod(float2 uv, float lod) { return _t3.sample(_s_lod, uv, level(lod)); }\n"
         @"  float invar_mod(float x, float y) { return x - y * floor(x / y); }\n"
         @"  float2 invar_mod(float2 x, float y) { return x - y * floor(x / y); }\n"
         @"  float2 invar_mod(float2 x, float2 y) { return x - y * floor(x / y); }\n"
@@ -9156,7 +9229,8 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
         @"    texture2d<float> _t2 [[texture(2)]],\n"
         @"    texture2d<float> _t3 [[texture(3)]]) {\n"
         @"  constexpr sampler _s(filter::linear, address::clamp_to_edge);\n"
-        @"  _InvarCtx _ctx { _iu.res.xy, _iu.u, _t0, _t1, _t2, _t3, _s };\n"
+        @"  constexpr sampler _s_lod(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
+        @"  _InvarCtx _ctx { _iu.res.xy, _iu.u, _t0, _t1, _t2, _t3, _s, _s_lod };\n"
         @"  return _ctx.invar_frag(pos.xy / _iu.res.xy);\n"
         @"}\n";
     NSString *body = [NSString stringWithUTF8String:msl];
@@ -9218,12 +9292,14 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     if (!layer_texs) layer_texs = [NSMutableDictionary new];
     NSNumber *key = @(target_layer_id);
     id<MTLTexture> dst = layer_texs[key];
-    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt) {
+    BOOL mips = (flags & 2) && (phys_w > 1 || phys_h > 1);
+    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
+        (dst.mipmapLevelCount > 1) != mips) {
       MTLTextureDescriptor *td = [MTLTextureDescriptor
           texture2DDescriptorWithPixelFormat:fmt
                                        width:(NSUInteger)phys_w
                                       height:(NSUInteger)phys_h
-                                   mipmapped:NO];
+                                   mipmapped:mips];
       td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
       td.storageMode = MTLStorageModePrivate;
       dst = mb_new_tex(td);
@@ -9264,6 +9340,12 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     }
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
+    if (mips) {
+      id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+      if (!blit) return 0;
+      [blit generateMipmapsForTexture:dst];
+      [blit endEncoding];
+    }
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;
@@ -9554,6 +9636,10 @@ int32_t mb_render_atlas_lost_bumps(void) {
 }
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return atlas_pages_n[colour ? 1 : 0]; }
+
+int32_t mb_host_atlas_initial_size(int32_t colour) {
+  return atlas_initial_side(colour ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE, 1);
+}
 
 // How many pages each atlas's texture has, once the queue has done what it holds (for tests).
 int32_t mb_render_atlas_pages_held(int32_t colour) {

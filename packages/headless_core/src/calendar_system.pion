@@ -1,0 +1,88 @@
+/// The civil year, month and day used by a calendar. Dates crossing the API
+/// (including selection, focus, month anchors and bounds) stay Gregorian.
+#derive(Eq)
+pub enum CalendarSystem {
+  Gregorian
+  Persian
+}
+
+// The arithmetic Jalali calendar: a 33-year cycle has eight leap years. Its
+// year starts equal those of the jalaali-js year breaks from 1178 through
+// 1634 (1799 to 2256 CE). Work relative to Unix day zero (JDN 2440588);
+// Farvardin 1 of year 1 is JDN 1948320.
+fn persian_year_start(year : Int) -> Int {
+  365 * (year - 1) + cal_div_floor(8 * year + 21, 33) - 492268
+}
+
+/// Fields of an absolute date in this calendar. Months and days start at 1.
+pub fn CalendarSystem::parts(self : CalendarSystem, date : CalDate) -> (Int, Int, Int) {
+  if self == .Gregorian {
+    return (date.year, date.month, date.day)
+  }
+  let epoch = date.to_epoch_days()
+  let days = epoch + 492268
+  let cycle = cal_div_floor(days, 12053)
+  let within = cal_mod_pos(days, 12053)
+  let estimate = cycle * 33 + 1 + (33 * within + 3) / 12053
+  let year = if epoch < persian_year_start(estimate) { estimate - 1 } else { estimate }
+  let offset = epoch - persian_year_start(year)
+  if offset < 186 {
+    (year, 1 + offset / 31, 1 + offset % 31)
+  } else {
+    (year, 7 + (offset - 186) / 30, 1 + (offset - 186) % 30)
+  }
+}
+
+/// The Gregorian date of the first day of a civil month (1..=12).
+pub fn CalendarSystem::month_start(self : CalendarSystem, year : Int, month : Int) -> CalDate {
+  if self == .Gregorian {
+    return CalDate::new(year, month, 1)
+  }
+  let days = if month <= 6 { (month - 1) * 31 } else { 186 + (month - 7) * 30 }
+  CalDate::from_epoch_days(persian_year_start(year) + days)
+}
+
+/// The number of days in a civil month (1..=12), else 0.
+pub fn CalendarSystem::month_length(self : CalendarSystem, year : Int, month : Int) -> Int {
+  if self == .Gregorian {
+    days_in_month(year, month)
+  } else if month < 1 || month > 12 {
+    0
+  } else if month <= 6 {
+    31
+  } else if month < 12 {
+    30
+  } else {
+    persian_year_start(year + 1) - persian_year_start(year) - 336
+  }
+}
+
+fn cal_shift_month(year : Int, month : Int, delta : Int) -> (Int, Int) {
+  let index = month - 1 + delta
+  (year + cal_div_floor(index, 12), cal_mod_pos(index, 12) + 1)
+}
+
+/// Move by civil months, keeping the day where possible.
+pub fn CalendarSystem::add_months(self : CalendarSystem, date : CalDate, delta : Int) -> CalDate {
+  if self == .Gregorian {
+    return date.add_months(delta)
+  }
+  let (year, month, day) = self.parts(date)
+  let (y, m) = cal_shift_month(year, month, delta)
+  let last = self.month_length(y, m)
+  self.month_start(y, m).add_days((if day > last { last } else { day }) - 1)
+}
+
+/// The English name of a civil month (1..=12), else "".
+pub fn CalendarSystem::month_name_en(self : CalendarSystem, month : Int) -> String {
+  if self == .Gregorian {
+    return month_name_en(month)
+  }
+  let names = ["Farvardin", "Ordibehesht", "Khordad", "Tir", "Mordad", "Shahrivar", "Mehr", "Aban", "Azar", "Dey", "Bahman", "Esfand"]
+  if month >= 1 && month <= 12 { names[month - 1] } else { "" }
+}
+
+fn CalendarSystem::ym(self : CalendarSystem, date : CalDate) -> (Int, Int) {
+  let (y, m, _) = self.parts(date)
+  (y, m)
+}

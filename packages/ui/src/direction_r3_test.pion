@@ -1,0 +1,27 @@
+// A part of 160 words linked to another that says another direction: told as one, no FAN_OUT.
+
+import "view"
+
+test "direction r3: retarget 160 words on Tester" {
+  let parts : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let a = root.box(fn(v : view::View) { v.dir(Some(view::Direction::Ltr)) |> ignore })
+    let b = root.box(fn(v : view::View) { v.dir(Some(view::Direction::Rtl)) |> ignore })
+    let p = root.box(fn(v : view::View) {
+      v.inherit_context_from(a) |> ignore
+      for _ in 0..<160 {
+        v.box(fn(k : view::View) { k.width(80.0).height(16.0).words("hey") |> ignore }) |> ignore
+      }
+    })
+    parts.push(p)
+    parts.push(b)
+  },w=400.0,h=300.0)
+  let before = t.fanout_faults().length()
+  parts[0].inherit_context_from(parts[1]) |> ignore
+  let after = t.fanout_faults().length()
+  let what = t.fanout_faults().join(" ")
+  t.set_fanout_limit(0)
+  t.frame()
+  t.dispose()
+  debug_assert(before == after,"before=\{before} after=\{after} \{what}")
+}

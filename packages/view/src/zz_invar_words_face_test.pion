@@ -1,0 +1,293 @@
+// The face a subtree's words are set in (View::words_face): followed by its words nodes made after, nearest first,
+// across what holds it with no box of its own and what is shown in another's place; a tree saying none binds nothing.
+
+import "signals"
+
+///|
+fn wf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("words_face: " + msg)
+  }
+}
+
+test "words_face: words follow the nearest face said, None and faces no words may take saying nothing" {
+  let outer = signals::signal(Some(4))
+  let inner = signals::signal(Option::None)
+  let words : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.words_face(By(fn() { outer.get() })) |> ignore
+    root.box(fn(b : View) {
+      words.push(b.words(Is("outer")))
+      b.box(fn(i : View) {
+        i.words_face(By(fn() { inner.get() })) |> ignore
+        words.push(i.words(Is("inner")))
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(words[0].words_face_said() == 4 && words[1].words_face_said() == 4, "4 from the root, None inherits it")
+  inner.set(Some(5))
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(words[0].words_face_said() == 4 && words[1].words_face_said() == 5, "the nearest says 5")
+  inner.set(Some(3))
+  outer.set(Some(16))
+  t.frame(300.0, 200.0, now=42.0)
+  wf_check(words[0].words_face_said() == 0 && words[1].words_face_said() == 0, "3 and 16 no words may take: none")
+  outer.set(Option::None)
+  inner.set(Some(15))
+  t.frame(300.0, 200.0, now=58.0)
+  wf_check(words[0].words_face_said() == 0 && words[1].words_face_said() == 15, "15 the most")
+  wf_check(words_face_valid(Some(4)) == Some(4) && words_face_valid(Some(0)) is Option::None, "valid range")
+  t.dispose()
+}
+
+test "words_face: words in pieces follow it, laid out again as it changes" {
+  let face = signals::signal(Some(4))
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.words_face(By(fn() { face.get() })) |> ignore
+    root.box(fn(b : View) { node.push(b.words_runs(Is([text::span("rich words")]))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  let w = node[0]
+  wf_check(w.words_face_said() == 4, "pieces in 4")
+  let laids = t.laids
+  face.set(Some(5))
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(w.words_face_said() == 5 && t.laids > laids, "pieces in 5, laid out again")
+  t.dispose()
+}
+
+test "words_face: across a node of no box and what is shown in another's place" {
+  let face = signals::signal(Some(6))
+  let in_contents : Array[View] = []
+  let in_portal : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    let anchor : Array[View] = []
+    root.box(fn(b : View) {
+      anchor.push(b)
+      b.words_face(By(fn() { face.get() })) |> ignore
+      b.contents(fn(c : View) {
+        c.box(fn(cc : View) { in_contents.push(cc.words(Is("in contents"))) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(p : View) {
+      p.inherit_context_from(anchor[0]) |> ignore
+      p.box(fn(pp : View) { in_portal.push(pp.words(Is("in portal"))) }) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(in_contents[0].words_face_said() == 6, "through contents: \{in_contents[0].words_face_said()}")
+  wf_check(in_portal[0].words_face_said() == 6, "through the portal: \{in_portal[0].words_face_said()}")
+  face.set(Some(7))
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(in_contents[0].words_face_said() == 7 && in_portal[0].words_face_said() == 7, "both follow")
+  t.dispose()
+}
+
+test "words_face: a tree saying none binds nothing for its words; one saying one, one binding each" {
+  let build = fn(said : Bool) {
+    Tree::new(fn(root : View) {
+      if said {
+        root.words_face(Is(Option::None)) |> ignore
+      }
+      for i in 0..<20 {
+        root.box(fn(b : View) { b.words(Is("words \{i}")) |> ignore }) |> ignore
+      }
+    })
+  }
+  let plain = build(false)
+  let faced = build(true)
+  plain.frame(300.0, 400.0, now=10.0)
+  faced.frame(300.0, 400.0, now=10.0)
+  wf_check(plain.words_faces_said() == 0 && faced.words_faces_said() == 1, "slots")
+  wf_check(faced.bindings_held() - plain.bindings_held() == 20, "one binding a words node: \{faced.bindings_held() - plain.bindings_held()}")
+  plain.dispose()
+  faced.dispose()
+  wf_check(faced.words_faces_said() == 0, "let go with its tree")
+}
+
+test "words_face: 160 words switched together trip no fan-out, a sibling's mount wakes none of them" {
+  let face = signals::signal(Some(4))
+  let pop = signals::signal(false)
+  let runs = signals::ref_new(0)
+  let words : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(list : View) {
+      list.words_face(By(fn() { face.get() })) |> ignore
+      for i in 0..<160 {
+        list.box(fn(b : View) {
+          words.push(b.words(By(fn() {
+            runs.v = runs.v + 1
+            "row \{i}"
+          })))
+        })
+        |> ignore
+      }
+    })
+    |> ignore
+    root.show(fn() { pop.get() }, fn(p : View) {
+      p.words_face(Is(Some(9))) |> ignore
+      p.words(Is("popover")) |> ignore
+    })
+  })
+  t.frame(300.0, 6000.0, now=10.0)
+  let most = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_l, n) { if n > most.v { most.v = n } }))
+  face.set(Some(5))
+  t.frame(300.0, 6000.0, now=26.0)
+  wf_check(most.v == 0 && words[159].words_face_said() == 5, "160 switched, fan-out \{most.v}")
+  let before = runs.v
+  pop.set(true)
+  t.frame(300.0, 6000.0, now=42.0)
+  pop.set(false)
+  t.frame(300.0, 6000.0, now=58.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  wf_check(runs.v == before && words[0].words_face_said() == 5, "a sibling's popover woke \{runs.v - before} words")
+  t.dispose()
+}
+
+test "words_face: words taken from under one face into another's follow the new holder's" {
+  let w : Array[View] = []
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let four = root.box(fn(b : View) { b.words_face(Is(Some(4))) |> ignore })
+  let five = root.box(fn(b : View) { b.words_face(Is(Some(5))) |> ignore })
+  let moving = four.box(fn(m : View) { m.box(fn(x : View) { w.push(x.words(Is("moving"))) }) |> ignore })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(w[0].words_face_said() == 4, "under 4: \{w[0].words_face_said()}")
+  // (put by, its bindings at rest, woken as it is held again: View::park's)
+  let wake = four.park(moving)
+  five.take_in(moving)
+  wake()
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(w[0].words_face_said() == 5, "taken in under 5: \{w[0].words_face_said()}")
+  t.dispose()
+}
+
+test "words_face: one face no words may take said as another is no change to what reads it" {
+  let face = signals::signal(Some(3))
+  let reads = signals::ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.words_face(By(fn() { face.get() })) |> ignore
+    root.box(fn(b : View) {
+      b.reacts(fn() {
+        reads.v = reads.v + 1
+        b.words_face_now()
+      }, fn(_) { () })
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  let r0 = reads.v
+  face.set(Some(16))
+  t.frame(300.0, 200.0, now=26.0)
+  face.set(Option::None)
+  t.frame(300.0, 200.0, now=42.0)
+  wf_check(reads.v == r0, "read again \{reads.v - r0} times for 3, 16 and None")
+  face.set(Some(4))
+  t.frame(300.0, 200.0, now=58.0)
+  wf_check(reads.v == r0 + 1, "read once for 4")
+  t.dispose()
+}
+
+test "words_face: park+take_in of 80-word box and portal inherit_context_from switch trip zero fan-out" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let four = root.box(fn(b : View) { b.words_face(Is(Some(4))) |> ignore })
+  let five = root.box(fn(b : View) { b.words_face(Is(Some(5))) |> ignore })
+  let box_words : Array[View] = []
+  let moving = four.box(fn(m : View) {
+    for i in 0..<80 {
+      box_words.push(m.words(Is("box \{i}")))
+    }
+  })
+  let portal_words : Array[View] = []
+  let portal = root.box(fn(p : View) {
+    p.inherit_context_from(four) |> ignore
+    for i in 0..<80 {
+      portal_words.push(p.words(Is("portal \{i}")))
+    }
+  })
+  t.frame(300.0, 2000.0, now=10.0)
+  wf_check(box_words[0].words_face_said() == 4 && box_words[79].words_face_said() == 4, "box under 4")
+  wf_check(portal_words[0].words_face_said() == 4 && portal_words[79].words_face_said() == 4, "portal under 4")
+  let most = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_l, n) { if n > most.v { most.v = n } }))
+  let wake = four.park(moving)
+  five.take_in(moving)
+  wake()
+  t.frame(300.0, 2000.0, now=26.0)
+  wf_check(most.v == 0, "park+take_in 80 words fan-out \{most.v}")
+  wf_check(box_words[0].words_face_said() == 5 && box_words[79].words_face_said() == 5, "box moved to 5")
+  portal.inherit_context_from(five) |> ignore
+  t.frame(300.0, 2000.0, now=42.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  wf_check(most.v == 0, "portal inherit_context_from 80 words fan-out \{most.v}")
+  wf_check(portal_words[0].words_face_said() == 5 && portal_words[79].words_face_said() == 5, "portal switched to 5")
+  t.dispose()
+}
+
+test "words_face: parked subtree with words_face and memos leaks zero signals on Tree::dispose" {
+  let face = signals::signal(Some(4))
+  let sub_face = signals::signal(Some(5))
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  root.words_face(By(fn() { face.get() })) |> ignore
+  let sub = root.box(fn(b : View) {
+    b.words_face(By(fn() { sub_face.get() })) |> ignore
+  })
+  wf_check(sub.words_face_now() == Some(5), "sub memo populated")
+  t.frame(300.0, 200.0, now=10.0)
+  let _wake = root.park(sub)
+  t.frame(300.0, 200.0, now=26.0)
+  t.dispose()
+  wf_check(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+test "words_face: delayed inherit_context_from refreshes words_face in a tree with no dir" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let anchor = root.box(fn(b : View) { b.words_face(Is(Some(4))) |> ignore })
+  let portal_word : Array[View] = []
+  let portal = root.box(fn(p : View) {
+    p.box(fn(c : View) { portal_word.push(c.words(Is("delayed portal"))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(portal_word[0].words_face_said() == 0, "before inherit_context_from: \{portal_word[0].words_face_said()}")
+  portal.inherit_context_from(anchor) |> ignore
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(portal_word[0].words_face_said() == 4, "after delayed inherit_context_from: \{portal_word[0].words_face_said()}")
+  t.dispose()
+}
+
+test "words_face: root words_face added after words_face_memo already traversed root updates descendants" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  root.box(fn(a : View) { a.words_face(Is(Some(4))) |> ignore }) |> ignore
+  let other_word : Array[View] = []
+  root.box(fn(b : View) {
+    b.box(fn(c : View) { other_word.push(c.words(Is("other branch"))) }) |> ignore
+  })
+  |> ignore
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(other_word[0].words_face_said() == 0, "before root.words_face: \{other_word[0].words_face_said()}")
+  root.words_face(Is(Some(5))) |> ignore
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(other_word[0].words_face_said() == 5, "after root.words_face: \{other_word[0].words_face_said()}")
+  t.dispose()
+}

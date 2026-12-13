@@ -32,7 +32,7 @@ bounded() {
   shift
   "$@" &
   local pid=$!
-  ( sleep "$secs"; kill "$pid" ) >/dev/null 2>&1 &
+  python3 -c 'import os,signal,sys,time; time.sleep(float(sys.argv[1])); os.kill(int(sys.argv[2]), signal.SIGTERM)' "$secs" "$pid" >/dev/null 2>&1 &
   local watcher=$!
   wait "$pid"
   local rc=$?

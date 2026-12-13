@@ -1839,7 +1839,13 @@ test "lg_flat_secondary_button_with_radius_in_a_card_light_and_dark" {
     let rest = pill.ground
     let raised = if dark { s.card_secondary } else { s.card }
     debug_assert(rest == raised, "\{tag}: secondary rests on the raised paper fill")
-    debug_assert((pill.edge.0 - hairline_w).abs() < 0.001 && pill.edge.1 == s.separator_strong, "\{tag}: secondary draws a 0.5pt separator_strong border")
+    if dark {
+      debug_assert((pill.edge.0 - hairline_w).abs() < 0.001 && pill.edge.1 == s.separator_strong, "\{tag}: dark secondary draws a 0.5pt separator_strong border")
+      debug_assert(pill.shadow.0 == 0.0 && pill.shadow.2 == shadow_none.2, "\{tag}: dark secondary casts no shadow, got (\{pill.shadow.0}, \{pill.shadow.1}, \{pill.shadow.2})")
+    } else {
+      debug_assert(pill.edge.0 == 0.0, "\{tag}: light secondary fills its whole frame, with no inside border")
+      debug_assert(pill.shadow == (1.0, 0.5, 0x00000033L), "\{tag}: light secondary casts a (1.0, 0.5, 0x00000033) contact shadow, got (\{pill.shadow.0}, \{pill.shadow.1}, \{pill.shadow.2})")
+    }
     let ink = kit_words_ink(t, "Cancel")
     let cr = ui::contrast_ratio(ink, over(s.card, rest))
     debug_assert(cr >= 4.5, "\{tag}: secondary label contrast must reach 4.5:1, got \{cr}")

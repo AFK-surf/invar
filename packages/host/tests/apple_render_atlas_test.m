@@ -69,6 +69,13 @@ static void check_glyph_pixels(int count) {
 // A glyph ending at the small texture's edge and one crossing it, on each atlas.
 // Keep the original glyphs through promotion and sample all four again after giving the textures back.
 static void check_first_page(void) {
+  CHECK(mb_host_atlas_initial_size(0) == atlas_initial_side(MB_ATLAS_SIDE, 1));
+  CHECK(mb_host_atlas_initial_size(1) == atlas_initial_side(MB_ATLAS_COLOR_SIDE, 1));
+#if TARGET_OS_OSX
+  CHECK(mb_host_atlas_initial_size(0) == 2048 && mb_host_atlas_initial_size(1) == 512);
+#else
+  CHECK(mb_host_atlas_initial_size(0) == MB_ATLAS_SIDE && mb_host_atlas_initial_size(1) == MB_ATLAS_COLOR_SIDE);
+#endif
   uint8_t white[16 * 16], red[16 * 16 * 4];
   memset(white, 255, sizeof white);
   for (int i = 0; i < 16 * 16; i++) {

@@ -151,6 +151,13 @@ function buildTestPrograms(shaders) {
       fs: shaders.fragmentSource(kind, true),
     });
   }
+  // Read the actual decoded kind before shading. Rounding 6.25 to 6 would still
+  // select the same liquid program but lose the adaptive slot.
+  const liquid = shaders.fragmentSource(13, false);
+  const probe = liquid.replace('shade(p, fade_r, cover);',
+    'o = vec4(v_p.y == 6.25 ? 1.0 : 0.0, v_p.y == 6.0 ? 1.0 : 0.0, fade_mask / 15.0, 1.0);');
+  if (probe === liquid) throw new Error('Missing liquid shade call');
+  programs.push({ name: 'liquid fade flags', vs: shaders.vertexFor(13), fs: probe });
   const pfsTail = shaders.PFS.slice(fsHeader.length);
   for (const mode of POST_MODES) {
     programs.push({
@@ -196,6 +203,25 @@ function buildHtmlPage(programs) {
   if (!gl) {
     report = { ok: false, error: 'WebGL2 context unavailable', passed: 0, total: programs.length, results: [] };
   } else {
+    // Some linkers count gl_FragCoord against the 15-vector minimum. Keep extra
+    // slots live on larger implementations, even when a draw never takes this branch.
+    const maxVaryings = gl.getParameter(gl.MAX_VARYING_VECTORS);
+    const extra = Math.min(256, Math.max(0, maxVaryings - 15));
+    for (const kind of [0, 4, 10, -1]) {
+      const original = programs.find(p => p.name === 'FS(ONE_KIND=' + kind + ')');
+      let { vs, fs } = original;
+      if (extra) {
+        const main = 'void main() {';
+        const slots = 'vec4 slots[' + extra + '];\\n' + main;
+        const loop = 'for (int i = 0; i < ' + extra + '; ++i) ';
+        vs = vs.replace(main, 'flat out ' + slots + loop + 'slots[i] = a_p + float(i) * a_rect;');
+        fs = fs.replace(main, 'flat in ' + slots + 'if (u_top < -2.0) { o = vec4(0.0); ' +
+          loop + 'o += slots[i]; return; }');
+        if (vs === original.vs || fs === original.fs) throw new Error('Missing varying probe entry point');
+      }
+      programs.push({ name: original.name + ' varying budget (' + extra + ' reserved of ' + maxVaryings + ')', vs, fs });
+    }
+
     const results = [];
     const compiledProgs = new Map();
     let passed = 0;
@@ -294,6 +320,27 @@ function buildHtmlPage(programs) {
         return errs;
       };
       drainErr();
+
+      // Compare the same vertex, clip specialization and inputs with only the fragment mode changed.
+      const compareCompact = (name, label, scale, draw, hole = false) => {
+        const full = draw(name);
+        const compact = draw(name + ' compact');
+        let maxDiff = 0, visible = 0, partial = 0;
+        for (let i = 0; i < full.length; i++) {
+          maxDiff = Math.max(maxDiff, Math.abs(full[i] - compact[i]));
+          if (i % 4 === 3 && full[i]) {
+            visible++;
+            if (full[i] < 255) partial++;
+          }
+        }
+        const center = full[((canvas.height / 2) * canvas.width + canvas.width / 2) * 4 + 3];
+        const glErrors = drainErr();
+        const ok = !glErrors.length && maxDiff === 0 && visible > 0 && visible < full.length / 4 &&
+          partial > 0 && (hole ? center === 0 : center > 0);
+        if (ok) drawPassed++;
+        drawChecks.push({ name: 'draw:compact ' + name + ' ' + label + ' @' + scale + 'x',
+          ok, maxDiff, visible, partial, center, glErrors });
+      };
 
       // 1. FS_FLAT solid rect (1.0, 0.25, 0.5, 1.0) -> [255, 64, 128, 255]
       {
@@ -593,6 +640,42 @@ function buildHtmlPage(programs) {
           canvas.width = W * scale;
           canvas.height = H * scale;
           gl.viewport(0, 0, canvas.width, canvas.height);
+          // A six-pixel ramp sampled 1.5 pixels in gives 1 / 4 linear or 5 / 32 eased.
+          // Check each edge in isolation and the product where adjacent edges meet.
+          const w = W * scale, h = H * scale;
+          for (let mask = 0; mask < 16; mask++) {
+            const flags = [1, 2, 4, 8].map(bit => !!(mask & bit));
+            const [left, top, right, bottom] = flags.map(eased => (eased ? -6 : 6) / scale);
+            const gradient = new Float32Array(INST);
+            gradient.set([0, 0, W, H, 0, 16, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, W, H]);
+            gradient[21] = 1;
+            gradient.set([0, top, H, bottom, 0, left, W, right], 52);
+            const fixed = render('FS(ONE_KIND=16)', gradient, scale);
+            const dynamic = render('FS(ONE_KIND=-1)', gradient, scale);
+            const alpha = (x, y) => fixed[((h - 1 - y) * w + x) * 4 + 3];
+            const samples = [alpha(1, h / 2), alpha(w / 2, 1), alpha(w - 2, h / 2), alpha(w / 2, h - 2),
+              alpha(1, 1), alpha(w - 2, 1), alpha(w - 2, h - 2), alpha(1, h - 2)];
+            const edges = flags.map(eased => eased ? 5 / 32 : 1 / 4);
+            const expected = edges.concat(edges.map((a, i) => a * edges[(i + 1) % 4])).map(a => Math.round(a * 255));
+
+            // The same flags must survive the adaptive vertex rewrite. Negative
+            // zero on an unused edge must leave its bit clear.
+            const liquid = gradient.slice();
+            liquid[5] = 6;
+            liquid[14] = -1;
+            liquid.set([0, top < 0 ? top : -0, H, bottom < 0 ? bottom : -0,
+                        0, left < 0 ? left : -0, W, right < 0 ? right : -0], 52);
+            const center = ((h / 2) * w + w / 2) * 4;
+            const decoded = adaptive => Array.from(render('liquid fade flags', liquid, scale, adaptive).slice(center, center + 4));
+            const slotted = decoded(true), unslotted = decoded(false);
+            const identical = fixed.every((v, i) => v === dynamic[i]);
+            const glErrors = drainErr();
+            const ok = !glErrors.length && identical && samples.every((v, i) => v === expected[i]) &&
+              near(slotted, [255, 0, mask * 17, 255], 0) && near(unslotted, [0, 255, mask * 17, 255], 0);
+            if (ok) drawPassed++;
+            drawChecks.push({ name: 'draw:fade flags ' + mask + ' @' + scale + 'x',
+              ok, samples, expected, identical, slotted, unslotted, glErrors });
+          }
           for (const kind of [0, 1, 11, 16]) {
             const sample = inst.slice();
             sample[5] = kind;
@@ -663,6 +746,25 @@ function buildHtmlPage(programs) {
             sample.fill(3, 24, 28);
             compare('straight edge', true);
           }
+          const box = new Float32Array(INST);
+          box.set([0, 0, W, H, 0, 0, 0, 0, 0.2, 0.5, 0.9, 1]);
+          box.set([1.25, 1.5, 14.75, 14.5], 16);
+          box.set([2, 3, 4, 5], 24);
+          box.set([-1, 0, 0.5, 1], 28);
+          const drawBox = name => render(name, box, scale, true);
+          compareCompact('FS(ONE_KIND=0)', 'unequal smooth corners', scale, drawBox);
+          box.set([2.5, 0.75, 13.5, 15.25], 40);
+          box.set([4, 5, 2, 3], 44);
+          box.set([1, 0.5, 0, -1], 48);
+          compareCompact('FS(ONE_KIND=0)', 'intersection', scale, drawBox);
+          box[45] = -2;
+          compareCompact('FS(ONE_KIND=-1)', 'positive outer radius wins', scale, drawBox);
+          box.set([4.25, 4.5, 11.75, 11.5], 40);
+          box.set([-1, -2, -3, -1.5], 44);
+          compareCompact('FS(ONE_KIND=0)', 'rounded exclusion', scale, drawBox, true);
+          box.fill(0, 24, 28);
+          compareCompact('FS(ONE_KIND=-1)', 'hard edge and exclusion', scale, drawBox, true);
+
           // Compare the host's fixed vertex and short fragment together against the
           // dynamic adaptive vertex and the original two-clip fragment, byte for byte.
           const compareClip = (kind, sample, label) => {
@@ -681,6 +783,7 @@ function buildHtmlPage(programs) {
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:short clip ' + kind + ' ' + label + ' @' + scale + 'x',
               ok, maxDiff, center, outside, partial, glErrors });
+            compareCompact(name + ' short clip', label, scale, prog => render(prog, sample, scale, true));
           };
           const shadow = new Float32Array(INST);
           shadow.set([2, 2, 12, 12, 0, 2, 0, 1.5, 0.1, 0.2, 0.3, 0.8]);
@@ -723,6 +826,13 @@ function buildHtmlPage(programs) {
             const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
             if (ok) drawPassed++;
             drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+            if (kind === 18 || kind === 6) {
+              sample.set([2.25, 2.5, 13.75, 13.5], 16);
+              sample.set([3, 4, 5, 2], 24);
+              sample.set([1, -1, 0, 0.5], 28);
+              compareCompact(kind === 18 ? 'FS(ONE_KIND=-1)' : name, kind === 18 ? 'quad' : 'merged',
+                scale, prog => render(prog, sample, scale, true));
+            }
             if (kind === 0 || kind === 7 || kind === 11 || kind === 20) {
               sample.set([4 + 0.5 / scale, 2, 14 + 0.5 / scale, 14], 16);
               compareClip(kind, sample, 'hard edge');
@@ -888,14 +998,14 @@ function buildHtmlPage(programs) {
         canvas.height = PH;
         gl.viewport(0, 0, PW, PH);
 
-        const renderLiquid = (progName, inst) => {
+        const renderLiquid = (progName, inst, scale = 1) => {
           const p = linkProg(progName);
           gl.useProgram(p);
           const loc = (n) => gl.getUniformLocation(p, n);
           gl.uniform2f(loc('u_vp'), PW, PH);
           gl.uniform2f(loc('u_origin'), 0, 0);
-          gl.uniform1f(loc('u_scale'), 1.0);
-          gl.uniform1f(loc('u_top'), PH);
+          gl.uniform1f(loc('u_scale'), scale);
+          gl.uniform1f(loc('u_top'), PH * scale);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 0);
           if (loc('u_bd')) gl.uniform1i(loc('u_bd'), 2);
           if (loc('u_ad')) gl.uniform1i(loc('u_ad'), 4);
@@ -915,8 +1025,8 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
-          const buf = new Uint8Array(PW * PH * 4);
-          gl.readPixels(0, 0, PW, PH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          const buf = new Uint8Array(PW * PH * scale * scale * 4);
+          gl.readPixels(0, 0, PW * scale, PH * scale, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           return buf;
         };
         const maxByteDiff = (a, b) => {
@@ -968,6 +1078,25 @@ function buildHtmlPage(programs) {
         const clrOk = clrErrs.length === 0 && dClr === 0;
         if (clrOk) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=21)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
+
+        for (const scale of [2, 3]) {
+          canvas.width = PW * scale;
+          canvas.height = PH * scale;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          const check = (name, label, inst) =>
+            compareCompact(name, label, scale, prog => renderLiquid(prog, inst, scale));
+          check('FS(ONE_KIND=13)', 'transition', mkLiq(i => { i[11] = 0.105; }));
+          for (const side of [-1, -2]) {
+            check('FS(ONE_KIND=13)', 'tail ' + side, mkLiq(i => { i[23] = side; }));
+          }
+          check('FS(ONE_KIND=20) short clip', 'regular', regCases[0]);
+          check('FS(ONE_KIND=20)', 'rounded clip', mkLiq(i => {
+            i.set([6.25, 5.5, 58.75, 59.5], 16);
+            i.set([20, 18, 16, 22], 24);
+            i.set([0, 0.5, 1, -1], 28);
+          }));
+          for (const [i, inst] of clrCases.entries()) check('FS(ONE_KIND=21)', 'clear ' + i, inst);
+        }
 
         gl.deleteTexture(bdPatTex);
         canvas.width = W;
@@ -2586,7 +2715,7 @@ function buildHtmlPage(programs) {
             [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
             'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
 
-          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 15 varyings,
+          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse,
           // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
           const pqTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);
@@ -2960,6 +3089,46 @@ function buildHtmlPage(programs) {
             bot[3] >= 250 && bot[2] > bot[0] + 40 && bot[1] > 10;
           if (ok) hostPassed++;
           hostChecks.push({ name: 'host:layerRender_liquid_glass_donor', ok, corner, top, bot, glErrors: errs });
+        }
+
+        // A 2x4 black-over-red source has 0 at the top, 1/2 at the last
+        // level, and 1/4 halfway from level 1 to 2. Include the GL Y flip.
+        {
+          const src = H.shaderCreate(102, 'vec4 invar_frag(vec2 uv) { return vec4(step(0.5, uv.y), 0.0, 0.0, 1.0); }');
+          const probe = H.shaderCreate(103, 'vec4 invar_frag(vec2 uv) { vec2 p = vec2(0.25, 0.0); return vec4(invar_tex0_lod(p, 0.0).r, invar_tex1_lod(p, 2.0).r, invar_tex2_lod(p, 1.5).r, invar_tex3_lod(p, 2.0).a); }');
+          const inputs = new Int32Array(4).fill(LAYER_TEX + 6);
+          const rgba = new Uint8Array(4);
+          const passed = src && probe && H.shaderRun(102, 6, 2, 4, [], 0, [], 0, 2) &&
+            H.shaderRun(103, 7, 1, 1, [], 0, inputs, 4, 0) && H.layerReadRgba(7, rgba) === 4 &&
+            nearRgba(rgba, [0, 128, 64, 255]);
+          H.layerDestroy(6);
+          H.layerDestroy(7);
+          H.shaderDestroy(102);
+          H.shaderDestroy(103);
+          const errs = drainHostErr();
+          const ok = !!passed && !errs.length;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:shader_explicit_lod', ok, rgba: [...rgba], glErrors: errs });
+        }
+
+        // A minified 8x8 stripe pattern must still sample the first black
+        // texel on all four ordinary inputs. Every lower mip is half red.
+        {
+          const src = H.shaderCreate(104, 'vec4 invar_frag(vec2 uv) { return vec4(step(0.5, fract(uv.y * 4.0)), 0.0, 0.0, 1.0); }');
+          const probe = H.shaderCreate(105, 'vec4 invar_frag(vec2 uv) { vec2 p = uv * 2.0 - vec2(0.9375, 0.9375); return vec4(invar_tex0(p).r, invar_tex1(p).r, invar_tex2(p).r, 1.0 - invar_tex3(p).r); }');
+          const inputs = new Int32Array(4).fill(LAYER_TEX + 6);
+          const rgba = new Uint8Array(4);
+          const passed = src && probe && H.shaderRun(104, 6, 8, 8, [], 0, [], 0, 2) &&
+            H.shaderRun(105, 7, 1, 1, [], 0, inputs, 4, 0) && H.layerReadRgba(7, rgba) === 4 &&
+            nearRgba(rgba, [0, 0, 0, 255]);
+          H.layerDestroy(6);
+          H.layerDestroy(7);
+          H.shaderDestroy(104);
+          H.shaderDestroy(105);
+          const errs = drainHostErr();
+          const ok = !!passed && !errs.length;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:shader_level_zero', ok, rgba: [...rgba], glErrors: errs });
         }
 
         // H5: H.shaderCreate + H.shaderRun sampling Layer 1 via invar_tex0/invar_u + main-canvas H.present + destroy cleanup
@@ -3376,7 +3545,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 11,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 13,
       passed,
       total: programs.length,
       drawPassed,
@@ -3445,6 +3614,15 @@ async function runCheck() {
       programs.push({ name: name + ' short clip', vs: host.vertexFor(kind), fs: host.fragmentSource(kind, true) });
     }
   }
+  const addCompact = (kind, short) => {
+    const host = kind === 7 || kind === 11 ? small : shaders;
+    const name = 'FS(ONE_KIND=' + kind + (host === small ? ',ATLAS=8)' : ')') + (short ? ' short clip' : '');
+    const fs = host.fragmentSource(kind, short, true);
+    if (!fs.includes('#define MB_COMPACT 1\n')) throw new Error('Missing compact fragment for ' + name);
+    programs.push({ name: name + ' compact', vs: host.vertexFor(kind), fs });
+  };
+  for (const kind of [-1, 0, 6, 13, 20, 21]) addCompact(kind, false);
+  for (const kind of [0, 2, 7, 11, 20]) addCompact(kind, true);
   const html = buildHtmlPage(programs);
 
   let resolveResult;

@@ -305,6 +305,8 @@ test "list_motion: scrolls_window and scrolls_reused forward goes_way and uncut 
   lmu_check(tree2.nodes[check20_at].motion.come_uncut, "scrolls_reused leaving row must have come_uncut=true")
   lmu_check(!tree2.nodes[check20_at].look.clips(), "scrolls_reused leaving row must not clip")
   lmu_check((tree2.nodes[check20_at].flex.style.come_ends() - 326.0).abs() < 1.0e-3, "scrolls_reused goes_way must end at 116+210=326, got \{tree2.nodes[check20_at].flex.style.come_ends()}")
+  tree2.frame(300.0, 400.0, now=221.0)
+  lmu_check(tree2.drawn_one(r20.id()).is_some(), "the leaving row must still draw halfway through its transition")
   tree2.dispose()
 }
 

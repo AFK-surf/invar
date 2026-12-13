@@ -1,0 +1,332 @@
+import "headless_core"
+import "signals"
+import "view"
+
+/// A controlled slider with independently focusable thumbs. Slots follow sorted positions, not values. Thumbs cross
+/// unless a minimum gap keeps them apart.
+pub struct MultiSlider {
+  priv root : view::View
+  priv values : () -> Array[Double]
+  priv low : Double
+  priv high : Double
+  priv step : Double
+  priv step_by : Double
+  priv gap : Double
+  priv digits : Int
+  priv off : () -> Bool
+  priv vertical : Bool
+  priv rtl : Option[Bool]
+  priv change : (Array[Double]) -> Unit
+  priv held : signals::Signal[Int]
+  priv thumbs : Map[Int, view::View]
+}
+
+/// The state of one thumb, as its look reads it.
+pub struct MultiThumb {
+  priv owner : MultiSlider
+  priv node : view::View
+  pub index : Int
+}
+
+/// The ends of the selected track as fractions, even before the caller has sorted the values.
+pub fn MultiSlider::parts(self : MultiSlider) -> (Double, Double) {
+  let a = (self.values)()
+  if a.length() == 0 { return (0.0, 0.0) }
+  let mut lo = a[0]
+  let mut hi = a[0]
+  for x in a {
+    if x < lo { lo = x }
+    if x > hi { hi = x }
+  }
+  (headless_core::slider_part(lo, self.low, self.high), headless_core::slider_part(hi, self.low, self.high))
+}
+
+/// Give the thumb at this position the focus, for example from a label.
+pub fn MultiSlider::focus(self : MultiSlider, index : Int, visible~ : Bool = true) -> Unit {
+  if !(self.off)() && self.thumbs.get(index) is Some(v) && v.alive() {
+    v.ask_focus(visible=visible)
+  }
+}
+
+/// The track whose coordinate system this thumb uses.
+pub fn MultiThumb::track(self : MultiThumb) -> view::View {
+  self.owner.root
+}
+
+/// Its value, kept to the bounds.
+pub fn MultiThumb::value(self : MultiThumb) -> Double {
+  let s = self.owner
+  let a = (s.values)()
+  if self.index < a.length() { headless_core::slider_clamp(a[self.index], s.low, s.high) } else { s.low }
+}
+
+/// Its value as a fraction of the track.
+pub fn MultiThumb::part(self : MultiThumb) -> Double {
+  headless_core::slider_part(self.value(), self.owner.low, self.owner.high)
+}
+
+/// Whether the slider is disabled.
+pub fn MultiThumb::disabled(self : MultiThumb) -> Bool {
+  (self.owner.off)()
+}
+
+/// Whether a pointer is dragging it.
+pub fn MultiThumb::pressed(self : MultiThumb) -> Bool {
+  self.owner.held.get() == self.index
+}
+
+/// Whether a pointer is over it.
+pub fn MultiThumb::hovered(self : MultiThumb) -> Bool {
+  self.node.pointed()
+}
+
+/// Whether it shows keyboard focus.
+pub fn MultiThumb::focus_shown(self : MultiThumb) -> Bool {
+  self.node.focus_shown()
+}
+
+// Use the same decimal mark for direction comparisons and for sorted equality.
+fn MultiSlider::decimal(self : MultiSlider, x : Double) -> Double {
+  if self.digits <= 9 { headless_core::number_round(x, self.digits) } else { x }
+}
+
+// A controlled calculation can miss a decimal mark by one representable value.
+// Use this only to choose a direction. Never merge endpoints or a full step.
+fn MultiSlider::on_mark(self : MultiSlider, now : Double, mark : Double) -> Bool {
+  if now == mark { return true }
+  if now == self.low || now == self.high || (now < 0.0) != (mark < 0.0) || (now - mark).abs() >= self.step {
+    return false
+  }
+  let gap = now.abs().to_bits() - mark.abs().to_bits()
+  gap == 1L || gap == -1L
+}
+
+// Count neighbours, including a partial final interval. A controlled value may also
+// lie between marks. Count the closest mark only if it lies ahead in this direction.
+fn MultiThumb::advance(self : MultiThumb, by : Int) -> Unit {
+  if by == 0 { return }
+  let s = self.owner
+  let now = self.value()
+  let target = if s.step > 0.0 {
+    let k = ((now - s.low) / s.step).round()
+    let mark = s.decimal(s.low + k * s.step)
+    let offset = if s.on_mark(now, mark) { 0.0 } else if by < 0 && mark < now { 1.0 } else if by > 0 && mark > now { -1.0 } else { 0.0 }
+    s.decimal(s.low + (k + by.to_double() + offset) * s.step)
+  } else {
+    now + by.to_double() * s.step_by
+  }
+  s.move_to(self.index, target, false)
+}
+
+// Copy before sorting. For an already sorted input only the changed value moves.
+fn MultiSlider::move_to(self : MultiSlider, index : Int, target : Double, hand : Bool) -> Unit {
+  let a = (self.values)()
+  if index < 0 || index >= a.length() || (self.off)() { return }
+  let mut x = if target <= self.low {
+    self.low
+  } else if target >= self.high {
+    self.high
+  } else {
+    // Keep the full neighbouring mark until decimal correction. For instance,
+    // 3 * 0.1 can equal the upper bound immediately above the real mark 0.3.
+    let snapped = headless_core::slider_snap(target, self.low, self.high + self.step_by, self.step)
+    headless_core::slider_clamp(self.decimal(snapped), self.low, self.high)
+  }
+  if self.gap > 0.0 {
+    // Stop short of the neighbours, which also keeps the order. Equal values order by slot. A thumb already
+    // closer than the gap stays where it is on that side, so a limit never pushes it past the target.
+    let now = headless_core::slider_clamp(a[index], self.low, self.high)
+    let mut lo = self.low
+    let mut hi = self.high
+    for j in 0..<a.length() {
+      if j != index {
+        let o = a[j]
+        if o < now || (o == now && j < index) {
+          let floor = self.decimal(o + self.gap)
+          let limit = if floor < now { floor } else { now }
+          if limit > lo { lo = limit }
+        } else {
+          let ceiling = self.decimal(o - self.gap)
+          let limit = if ceiling > now { ceiling } else { now }
+          if limit < hi { hi = limit }
+        }
+      }
+    }
+    if lo > hi { return }
+    x = headless_core::slider_clamp(x, lo, hi)
+  }
+  let next : Array[Double] = []
+  for i in 0..<a.length() {
+    let v = if i == index { x } else { a[i] }
+    next.push(v)
+    let mut j = i
+    while j > 0 && next[j - 1] > v {
+      next[j] = next[j - 1]
+      j -= 1
+    }
+    next[j] = v
+  }
+  // A stationary press on stacked thumbs still belongs to the thumb that was hit.
+  if next == a { return }
+  // The first equal value wins. The pointer stays captured on the original node.
+  let mut at = 0
+  while at < next.length() && next[at] < x { at += 1 }
+  (self.change)(next)
+  // A controlled owner can decline a move. Follow the sorted slot only once it exists.
+  if !self.root.alive() || (self.off)() || (self.values)() != next { return }
+  self.focus(at, visible=!hand)
+  if hand { self.held.set(at) }
+}
+
+fn MultiSlider::drag(self : MultiSlider, d : view::Drag) -> Unit {
+  if d.kind == .Up || d.kind == .Off || (self.off)() {
+    self.held.set(-1)
+    return
+  }
+  // The track owns one continuous hit area. At a thumb, focus the topmost one without moving it.
+  if d.kind == .Down {
+    let mut i = (self.values)().length()
+    while i > 0 {
+      i -= 1
+      if self.thumbs.get(i) is Some(node) {
+        let (left, top, width, height) = node.rect()
+        if d.wx >= left && d.wx < left + width && d.wy >= top && d.wy < top + height {
+          self.held.set(i)
+          self.focus(i, visible=false)
+          return
+        }
+      }
+    }
+  }
+  let (x, y, w, h) = self.root.rect()
+  let span = if self.vertical { h } else { w }
+  if span <= 0.0 { return }
+  let pos = if self.vertical { h - (d.wy - y) } else if rtl_at(self.rtl, self.root) { w - (d.wx - x) } else { d.wx - x }
+  let target = if pos <= 0.0 { self.low } else if pos >= span { self.high } else { self.low + pos / span * (self.high - self.low) }
+  if d.kind == .Down {
+    let a = (self.values)()
+    if a.length() == 0 { return }
+    let mut closest = 0
+    for i in 1..<a.length() {
+      // Thumbs kept apart cannot pass each other: of stacked thumbs, the last moves up.
+      let stacked = self.gap > 0.0 && a[i] == a[closest] && target > a[closest]
+      if (a[i] - target).abs() < (a[closest] - target).abs() || stacked { closest = i }
+    }
+    self.held.set(closest)
+    self.move_to(closest, target, true)
+  } else {
+    self.move_to(self.held.untracked(), target, true)
+  }
+}
+
+fn MultiThumb::key(self : MultiThumb, k : view::Key) -> Bool {
+  let s = self.owner
+  if self.disabled() || (k.mods != 0 && k.mods != headless_core::mod_shift) { return false }
+  if k.code == headless_core::key_home {
+    s.move_to(0, s.low, false)
+  } else if k.code == headless_core::key_end {
+    s.move_to((s.values)().length() - 1, s.high, false)
+  } else {
+    let rtl = !s.vertical && rtl_at(s.rtl, s.root)
+    let page = k.code == headless_core::key_page_up || k.code == headless_core::key_page_down
+    let steps = if page || k.mods == headless_core::mod_shift { 10 } else { 1 }
+    let back = if rtl { headless_core::key_right } else { headless_core::key_left }
+    let forward = if rtl { headless_core::key_left } else { headless_core::key_right }
+    if k.code == back || k.code == headless_core::key_down || k.code == headless_core::key_page_down {
+      self.advance(-steps)
+    } else if k.code == forward || k.code == headless_core::key_up || k.code == headless_core::key_page_up {
+      self.advance(steps)
+    } else {
+      return false
+    }
+  }
+  true
+}
+
+/// One slider per value. Draw the track in 'look' and each thumb in 'thumb'. A thumb stays mounted while its
+/// index exists. The group takes 'label'. Each thumb takes 'thumb_label' with its zero-based index and the
+/// current count. 'value_text' can format the number for a screen reader. 'min_steps_between_thumbs' above 0 keeps
+/// neighbouring thumbs at least that many steps apart, so they never cross; a move that would come closer stops at
+/// the gap. Use 'range_slider' for a pair of bounds with distinct roles.
+pub fn multi_slider(
+  parent : view::View,
+  label : () -> String,
+  thumb_label~ : (Int, Int) -> String,
+  values : () -> Array[Double],
+  min~ : Double,
+  max~ : Double,
+  step~ : Double,
+  change : (Array[Double]) -> Unit,
+  look : (view::View, MultiSlider) -> Unit,
+  thumb : (view::View, MultiThumb) -> Unit,
+  disabled~ : () -> Bool = fn() -> Bool { false },
+  vertical~ : Bool = false,
+  rtl? : Bool,
+  value_text? : (Double) -> String,
+  min_steps_between_thumbs~ : Int = 0,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(root) {
+    let low = if min <= max { min } else { max }
+    let high = if min <= max { max } else { min }
+    let step_by = if step > 0.0 { step } else { (high - low) / 100.0 }
+    let gap = if min_steps_between_thumbs > 0 { min_steps_between_thumbs.to_double() * step_by } else { 0.0 }
+    // The grid starts at low. Both the origin and the interval must survive decimal rounding.
+    // A continuous or finer-than-nine-place grid keeps slider_snap's result unchanged.
+    let mut digits = if step > 0.0 { 0 } else { 10 }
+    while digits <= 9 && (headless_core::number_round(low, digits) != low || headless_core::number_round(step, digits) != step) {
+      digits += 1
+    }
+    let text_of = match value_text {
+      Some(f) => f
+      None => fn(v : Double) {
+        if digits == 0 && v == v.round() && v.abs() < 9.0e18 { v.to_int64().to_string() } else { v.to_string() }
+      }
+    }
+    let count = root.memo(fn() { values().length() })
+    let able = fn() { !disabled() }
+    let s = MultiSlider::{
+      root, values, low, high, step, step_by, gap, digits, off: disabled, vertical, rtl, change,
+      held: signals::signal(-1), thumbs: Map::new(),
+    }
+    look(root, s)
+    root.presses(.By(able))
+    .says(.By(fn() { Some(view::said(.Group, label=label())) }))
+    .on_drag(fn(d) { s.drag(d) }, captures=true)
+    // One key handler for the group, regardless of the number of focus stops.
+    .on_focused_key(fn(k) {
+      for i in 0..<count() {
+        if s.thumbs.get(i) is Some(v) && v.focused() {
+          let state = MultiThumb::{ owner: s, node: v, index: i }
+          return state.key(k)
+        }
+      }
+      false
+    })
+    root.reacts(fn() { (count(), disabled()) }, fn(_) { s.held.set(-1) }, at_start=false)
+    root.owns(fn() { s.held.set(-1) })
+    root.each(fn() {
+      let indices : Array[Int] = []
+      for i in 0..<count() { indices.push(i) }
+      indices
+    }, fn(i : Int) { i }, fn(slot, index) {
+      let i = index.untracked()
+      slot.box(fn(v) {
+        s.thumbs[i] = v
+        v.owns(fn() { s.thumbs.remove(i) })
+        let state = MultiThumb::{ owner: s, node: v, index: i }
+        thumb(v, state)
+        v.presses(.By(able))
+        .focusable(.By(able))
+        .says(.By(fn() {
+          let now = state.value()
+          let actions : Array[view::Action] = if disabled() { [] } else { [.Increment, .Decrement] }
+          Some(view::said(.Slider, label=thumb_label(i, count()), value=text_of(now), range=(low, now, high), actions=actions))
+        }))
+        .on_step(fn(by) { state.advance(by) })
+      })
+      ()
+    }, contents=true)
+  })
+}

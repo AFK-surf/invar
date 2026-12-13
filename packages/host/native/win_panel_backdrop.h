@@ -1,0 +1,22 @@
+#pragma once
+#include <windows.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The lower target of a rounded panel. All calls run on the owner thread.
+int mb_win_panel_backdrop_supported(void);  // cached per thread
+// Forget the cached answer: settings, display, power, composition or the device changed.
+void mb_win_panel_backdrop_invalidate_support(void);
+#ifdef MB_WIN_PANEL_TEST
+int mb_win_panel_backdrop_set_unchecked(HWND hwnd, int w, int h, float radius_px);
+#endif
+int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_px, int active);
+void mb_win_panel_backdrop_resize(HWND hwnd, int w, int h, float radius_px);
+int mb_win_panel_backdrop_status(HWND hwnd);  // 1 ready, 0 pending, -1 absent or failed
+void mb_win_panel_backdrop_release(HWND hwnd);
+
+#ifdef __cplusplus
+}
+#endif

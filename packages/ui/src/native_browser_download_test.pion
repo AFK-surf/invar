@@ -4,8 +4,7 @@ import "collections"
 import "utf16"
 import "view"
 
-// NativeView::browser's downloads: every one its page sets off cancelled by its host, nothing written, whatever the app
-// asks; `download` only told of one, an http(s) address alone, its name made safe to show (browser_download_name, the
+// The default remains cancellation without writing a file. `download` only told of one, an http(s) address alone, its name made safe to show (browser_download_name, the
 // same rules as the hosts' download_guard.h), checked again here whatever its host says.
 
 ///|
@@ -157,4 +156,75 @@ test "browser download: a record keeps no more of a download than its address's 
   let kept = fn(e : String) { browser_event_kept(e).stringify() }
   let e = kept(download_event("https://u:p@a.example:8443/f/statement-alice.pdf?tok=1#x", "statement-alice.pdf"))
   debug_assert(e == "{\"download\":\"https://a.example:8443\",\"name\":\"-\"}", "kept: \{e}")
+}
+
+test "browser download asks register before callbacks, answer once and retire on close" {
+  let views : Array[NativeView] = []
+  let events : Array[String] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) {
+    NativeView::browser(u, download_ask=fn(id, name, scheme) {
+      events.push("\{id} \{name} \{scheme}")
+      if scheme == "blob" {
+        views[0].download_answer(id, .SaveTo("/output", None))
+        views[0].download_answer(id, .SaveTo("/other", None))
+      }
+    }, download_event=fn(e) {
+      events.push(match e {
+        .Progress(id, n) => "progress \{id} \{n}"
+        .Completed(id) => "done \{id}"
+        .Failed(id, why) => "failed \{id} \{why}"
+        .Cancelled(id) => "cancel \{id}"
+      })
+    })
+  })
+  let v = vs[0]
+  views.push(v)
+  let id = v.id()
+  t.browser_downloads(id, "blob:https://a.example/item", name="../a.txt")
+  t.frame()
+  debug_assert(count_lines(t, "browser \{id} download save 1\n/output\na.txt") == 1, "synchronous save")
+  debug_assert(count_lines(t, "browser \{id} download save 1\n/other\na.txt") == 0, "duplicate ignored")
+  t.browser_says(id, "{\"download_event\":1,\"state\":\"progress\",\"progress\":500}")
+  t.browser_says(id, "{\"download_event\":1,\"state\":\"completed\"}")
+  t.browser_says(id, "{\"download_event\":1,\"state\":\"failed\"}")
+  t.browser_downloads(id, "data:text/plain,hello", name="note")
+  t.frame()
+  debug_assert(events.join("|") == "1 a.txt blob|progress 1 500|done 1|2 note data", "events")
+  v.download_answer(2, .SaveTo("/chosen", Some("other.txt")))
+  debug_assert(count_lines(t, "browser \{id} download save 2\n/chosen\nother.txt") == 1, "late answer")
+  t.browser_says(id, "{\"download_event\":2,\"state\":\"failed\",\"reason\":\"destination\"}")
+  t.browser_downloads(id, "https://a.example/file")
+  t.frame()
+  v.download_answer(3, .Cancel)
+  v.download_answer(3, .Cancel)
+  t.frame()
+  debug_assert(events[4] == "failed 2 destination" && events[6] == "cancel 3" && t.browser_downloads_cancelled(id) == 1, "terminal")
+  t.browser_downloads(id, "data:,pending")
+  t.frame()
+  v.close()
+  debug_assert(count_lines(t, "browser \{id} download 1 closed") == 0, "completed transfer released")
+  v.download_answer(4, .SaveTo("/chosen", Some("ignored")))
+  debug_assert(count_lines(t, "browser \{id} download 4 closed") == 1 && v.downloads.is_empty(), "close")
+  t.dispose()
+}
+
+test "browser download cancel during save and ignore a late finish" {
+  let results : Array[Int] = []
+  let (t, vs) = open_browsers(["https://a.example/"], fn(u) {
+    NativeView::browser(u, download_ask=fn(_, _, _) { () }, download_event=fn(e) {
+      match e {
+        .Cancelled(id) => results.push(id)
+        _ => results.push(-1)
+      }
+    })
+  })
+  let v = vs[0]
+  t.browser_downloads(v.id(), "https://a.example/file", name="item")
+  t.frame()
+  v.download_answer(1, .SaveTo("/chosen", None))
+  v.download_answer(1, .Cancel)
+  t.browser_says(v.id(), "{\"download_event\":1,\"state\":\"completed\"}")
+  t.frame()
+  debug_assert(results == [1], "one terminal event")
+  t.dispose()
 }

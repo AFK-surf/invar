@@ -916,8 +916,8 @@ fn doc_runs_to_sets(runs : Array[text::Run], default_weight : Int) -> (String, A
     if rlen > 0 {
       sb.write_string(r.text)
       let st = (if r.italic || r.emph { hostapi::style_italic } else { 0 }) |
-        (if r.mono || r.code { hostapi::style_mono } else { 0 }) |
-        (if r.serif { hostapi::style_serif } else { 0 })
+      (if r.mono || r.code { hostapi::style_mono } else { 0 }) |
+      (if r.serif { hostapi::style_serif } else { 0 })
       let w = if r.weight > 0 { r.weight } else { default_weight }
       let ground = r.bg
       if w != default_weight || st != 0 || r.color != 0L || ground != 0L || r.strike {
@@ -1387,10 +1387,10 @@ fn doc_atom_gone(id : view::NodeId, atom : DocAtom) -> Unit {
 /// paint pass rather than O(mounted_blocks * total_keys)), stamping `order_idx` onto mounted blocks/atoms.
 fn doc_ensure_sel_cache(ds : DocSurface, frame_no : Int, sel : DocSelection) -> Unit {
   if ds.sel_cache_valid &&
-    ds.sel_cache_frame == frame_no &&
-    ds.sel_cache_drawn_rev == ds.drawn_rev &&
-    ds.sel_cache_blocks_rev == tree_doc_blocks_rev.v &&
-    ds.sel_cache_sel == Some(sel) {
+  ds.sel_cache_frame == frame_no &&
+  ds.sel_cache_drawn_rev == ds.drawn_rev &&
+  ds.sel_cache_blocks_rev == tree_doc_blocks_rev.v &&
+  ds.sel_cache_sel == Some(sel) {
     return
   }
   let keys = (ds.model.block_keys)()
@@ -1689,15 +1689,15 @@ fn Ctx::paint_doc_block(
   blk.line_h_last = line_h
 
   let cache_eligible = view_blocks_enabled.v &&
-    !has_caret &&
-    !has_marked &&
-    !has_sel_handle &&
-    local_sel is Option::None &&
-    glass_paint.ink_r <= 0.0 &&
-    !glass_paint.ink_line &&
-    glyph_look.v is Option::None &&
-    words_zoom.v == 1.0 &&
-    blk.measured_rev > 0
+  !has_caret &&
+  !has_marked &&
+  !has_sel_handle &&
+  local_sel is Option::None &&
+  glass_paint.ink_r <= 0.0 &&
+  !glass_paint.ink_line &&
+  glyph_look.v is Option::None &&
+  words_zoom.v == 1.0 &&
+  blk.measured_rev > 0
   // A paint is kept only when the whole block lies within its clip: `emit_text` culls the lines the clip cuts off, and
   // a paint kept without them would be blitted as it is once the block is scrolled wholly into sight.
   let cache_store = cache_eligible && uy >= clip_stack[ck + 1] && uy + h <= clip_stack[ck + 3]
@@ -1705,26 +1705,26 @@ fn Ctx::paint_doc_block(
   if cache_eligible {
     match blk.paint_cache {
       Some(c) if c.measured_rev == blk.measured_rev &&
-        c.shaped_in == shaped_in &&
-        c.text == base_text &&
-        c.hint == hint &&
-        c.sets_hash == sets_hash &&
-        c.w == w &&
-        c.h == h &&
-        c.font_size == font_size &&
-        c.weight == wt &&
-        c.line_h == line_h &&
-        c.style == style &&
-        c.color == ink &&
-        c.ph_color == ph_color &&
-        c.alpha == alpha &&
-        c.scale == self.scale &&
-        (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
-        (!keep_runs || c.has_runs) &&
-        ride_whole(ux_origin - c.ux_origin, self.scale) &&
-        ride_whole(uy - c.uy, self.scale) &&
-        (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
-        blk.tl is Some(_) => {
+      c.shaped_in == shaped_in &&
+      c.text == base_text &&
+      c.hint == hint &&
+      c.sets_hash == sets_hash &&
+      c.w == w &&
+      c.h == h &&
+      c.font_size == font_size &&
+      c.weight == wt &&
+      c.line_h == line_h &&
+      c.style == style &&
+      c.color == ink &&
+      c.ph_color == ph_color &&
+      c.alpha == alpha &&
+      c.scale == self.scale &&
+      (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
+      (!keep_runs || c.has_runs) &&
+      ride_whole(ux_origin - c.ux_origin, self.scale) &&
+      ride_whole(uy - c.uy, self.scale) &&
+      (c.kept.is_empty() || (!glyphs_lost.v && c.glyph_moves == glyph_moves.v) || glyphs_still(c.kept, self.scale)) &&
+      blk.tl is Some(_) => {
         if keep_runs && !c.runs.is_empty() {
           let rdx = ux - c.ux
           let rdy = uy - c.uy
@@ -2164,10 +2164,10 @@ fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : ()
   // Keep ONE continuous IME field session across all blocks of this DocSurface (never reset on cross-block navigation
   // or virtualized block unmount). Only advance session when entering this DocSurface or after an authoritative external edit.
   let need_new_epoch = c.ime_session_told <= 0 ||
-    focus != c.ime_session_focus ||
-    c.ime_session_editor is Some(_) ||
-    ds.app_edit_rev != c.ime_session_editor_rev ||
-    c.ime_session_was_secret
+  focus != c.ime_session_focus ||
+  c.ime_session_editor is Some(_) ||
+  ds.app_edit_rev != c.ime_session_editor_rev ||
+  c.ime_session_was_secret
   if need_new_epoch {
     let next_sess = next_ime_seq()
     c.ime_session_told = next_sess
@@ -3889,11 +3889,11 @@ fn doc_diff_utf16(old : String, committed : String, target_a : Int, target_b : I
   // Never split a UTF-16 surrogate pair at `pre`.
   if pre > 0 {
     let split_old = pre < old_len &&
-      doc_is_high_surrogate(utf16::code_unit_at(old, pre - 1)) &&
-      doc_is_low_surrogate(utf16::code_unit_at(old, pre))
+    doc_is_high_surrogate(utf16::code_unit_at(old, pre - 1)) &&
+    doc_is_low_surrogate(utf16::code_unit_at(old, pre))
     let split_new = pre < new_len &&
-      doc_is_high_surrogate(utf16::code_unit_at(committed, pre - 1)) &&
-      doc_is_low_surrogate(utf16::code_unit_at(committed, pre))
+    doc_is_high_surrogate(utf16::code_unit_at(committed, pre - 1)) &&
+    doc_is_low_surrogate(utf16::code_unit_at(committed, pre))
     if split_old || split_new {
       pre = pre - 1
     }
@@ -3901,11 +3901,11 @@ fn doc_diff_utf16(old : String, committed : String, target_a : Int, target_b : I
   // Never split a UTF-16 surrogate pair at `old_end` / `new_end` (shrink shared suffix in lockstep).
   if suf > 0 {
     let split_old = old_end > 0 &&
-      doc_is_high_surrogate(utf16::code_unit_at(old, old_end - 1)) &&
-      doc_is_low_surrogate(utf16::code_unit_at(old, old_end))
+    doc_is_high_surrogate(utf16::code_unit_at(old, old_end - 1)) &&
+    doc_is_low_surrogate(utf16::code_unit_at(old, old_end))
     let split_new = new_end > 0 &&
-      doc_is_high_surrogate(utf16::code_unit_at(committed, new_end - 1)) &&
-      doc_is_low_surrogate(utf16::code_unit_at(committed, new_end))
+    doc_is_high_surrogate(utf16::code_unit_at(committed, new_end - 1)) &&
+    doc_is_low_surrogate(utf16::code_unit_at(committed, new_end))
     if split_old || split_new {
       old_end = old_end + 1
       new_end = new_end + 1
@@ -4058,7 +4058,7 @@ fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b
     let old_a = doc_clamp_int(sel.anchor.offset, 0, old_len)
     let old_b = doc_clamp_int(sel.focus.offset, 0, old_len)
     let same_sel = (old_a == target_a && old_b == target_b) ||
-      (target_a < target_b && imin(old_a, old_b) == target_a && imax(old_a, old_b) == target_b)
+    (target_a < target_b && imin(old_a, old_b) == target_a && imax(old_a, old_b) == target_b)
     if !same_sel {
       (ds.model.on_select)(DocSelection::range(DocPos::new(bk, target_a), DocPos::new(bk, target_b)))
     }
@@ -4116,11 +4116,11 @@ fn doc_surface_apply_text_state(c : Ctx, ds : DocSurface, s : String, a : Int, b
   let after_sel = (ds.model.selection)()
   let model_matches = match after_sel {
     Some(asel) =>
-      if asel.anchor.block == bk && asel.focus.block == bk {
-        (ds.model.block_text)(bk) == committed
-      } else {
-        false
-      }
+    if asel.anchor.block == bk && asel.focus.block == bk {
+      (ds.model.block_text)(bk) == committed
+    } else {
+      false
+    }
     Option::None => false
   }
   if model_matches {
@@ -4296,8 +4296,8 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
     }
     return true
   }
-  if kind == 3 {
-    // The input method moves the selection within the active focus block (iOS/Web/Android).
+  if kind == 3 || kind == text_menu_select {
+    // The input method or the iOS edit menu moves the selection within the active focus block.
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     ds.touch_menu = false

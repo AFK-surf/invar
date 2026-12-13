@@ -1,0 +1,214 @@
+// Tests for NodeLook zero-view_paint visual transitions
+// (scrollbar fade-in/hold/fade-out, mid-fade-out re-scroll, concurrent scroll+fade, and raise_ranges).
+
+import "view"
+import "signals"
+
+fn nl_check(cond : Bool, msg : String) -> Unit {
+  debug_assert(cond, "node_look_test: " + msg)
+}
+
+fn nl_bar() -> view::ScrollBar {
+  let b = tree_scroll_bar()
+  view::ScrollBar::{ ..b, ink: fn() { 0x13579BFFL }, ink_held: fn() { 0x13579BFFL } }
+}
+
+fn nl_make_scroller(s : view::Scroll) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(320.0)
+      root.box(fn(col : view::View) {
+        col.width(400.0).height(320.0).scrolls(s, fn(body : view::View) {
+          for i in 0..<40 {
+            body.box(fn(row : view::View) {
+              row.width(380.0).height(40.0).ground(if i % 2 == 0 { 0x3366CCFFL } else { 0x4488EEFFL }) |> ignore
+            })
+          }
+        }, bar=nl_bar())
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+    transitions_only=false,
+  )
+}
+
+fn nl_bar_alpha(t : Tester) -> Double {
+  let sc = t.scene()
+  let mut most = 0.0
+  let target_r = (0x13.to_double() / 255.0).to_float()
+  let target_g = (0x57.to_double() / 255.0).to_float()
+  let target_b = (0x9B.to_double() / 255.0).to_float()
+  for q in 0..<sc.ninst {
+    let b = q * inst_size
+    if (sc.inst[b + 8] - target_r).abs() < 0.01f &&
+    (sc.inst[b + 9] - target_g).abs() < 0.01f &&
+    (sc.inst[b + 10] - target_b).abs() < 0.01f {
+      let a = sc.inst[b + 11].to_double()
+      if a > most {
+        most = a
+      }
+    }
+  }
+  most
+}
+
+test "node_look_scrollbar_fade_in_hold_out_zero_view_paint" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = nl_make_scroller(s)
+  // Keep Tester::check_looks(true) enabled so every looks_alone frame is compared
+  // field-by-field against a forced full rebuild/repaint!
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Wake scrollbar via wheel scroll (phase 0 -> 1 paints ink once).
+  t.wheel(200.0, 160.0, 60.0)
+  // Intermediate fade-in frames must all use looks_alone with 0 view_paint.
+  let mut fade_in_looks = 0
+  let mut fade_in_repaints = 0
+  for step in 0..<4 {
+    let before_looks = t.looks_alone()
+    view_paint_work_reset()
+    let drew = t.frame_as_host()
+    let w = view_paint_work_now()
+    nl_check(drew, "fade-in frame \{step} must be requested by host")
+    if t.looks_alone() > before_looks {
+      fade_in_looks = fade_in_looks + 1
+    } else {
+      nl_check(false, "fade-in step \{step} not looks_alone: built_why='\{built_why.v}' painted_why='\{painted_why.v}' made=\{w.made} copied=\{w.copied}")
+    }
+    if w.made > 0 || w.copied > 0 {
+      fade_in_repaints = fade_in_repaints + 1
+    }
+  }
+  nl_check(fade_in_looks == 4, "fade-in intermediate frames must use looks_alone (got \{fade_in_looks}/4)")
+  nl_check(fade_in_repaints == 0, "fade-in intermediate frames must do 0 view_paint (got \{fade_in_repaints})")
+  let mid_in_a = nl_bar_alpha(t)
+  nl_check(mid_in_a > 0.1 && mid_in_a < 1.0, "expected mid-fade-in alpha in (0.1, 1.0), got \{mid_in_a}")
+
+  // Advance host frames through hold period until fade-out starts (alpha drops below 0.99).
+  let mut reached_hold = false
+  let mut fade_out_looks = 0
+  let mut fade_out_repaints = 0
+  let mut mid_out_a = 1.0
+  for _ in 0..<120 {
+    let before_looks = t.looks_alone()
+    view_paint_work_reset()
+    let drew = t.frame_as_host()
+    if drew {
+      let a = nl_bar_alpha(t)
+      if a >= 0.99 {
+        reached_hold = true
+      } else if reached_hold && a > 0.05 && a < 0.95 {
+        let w = view_paint_work_now()
+        if t.looks_alone() > before_looks {
+          fade_out_looks = fade_out_looks + 1
+        }
+        if w.made > 0 || w.copied > 0 {
+          fade_out_repaints = fade_out_repaints + 1
+        }
+        mid_out_a = a
+        if fade_out_looks >= 2 {
+          break
+        }
+      }
+    }
+  }
+  nl_check(reached_hold, "scrollbar must reach full opacity during hold")
+  nl_check(fade_out_looks >= 2, "fade-out intermediate frames must use looks_alone (got \{fade_out_looks})")
+  nl_check(fade_out_repaints == 0, "fade-out intermediate frames must do 0 view_paint (got \{fade_out_repaints})")
+  nl_check(mid_out_a > 0.05 && mid_out_a < 0.95, "expected mid-fade-out alpha in (0.05, 0.95), got \{mid_out_a}")
+
+  // Mid-fade-out re-scroll (phase 3 -> 1): must recover smoothly without view_paint!
+  let before_rescroll_looks = t.looks_alone()
+  view_paint_work_reset()
+  t.wheel(200.0, 160.0, 40.0)
+  let _ = t.frame_as_host()
+  let _ = t.frame_as_host()
+  let rescroll_work = view_paint_work_now()
+  nl_check(t.looks_alone() >= before_rescroll_looks + 2, "mid-fade-out re-scroll must stay on looks_alone (delta=\{t.looks_alone() - before_rescroll_looks}, painted_why='\{painted_why.v}')")
+  nl_check(rescroll_work.made == 0 && rescroll_work.copied == 0, "mid-fade-out re-scroll must do 0 view_paint (made=\{rescroll_work.made}, copied=\{rescroll_work.copied})")
+  nl_check(nl_bar_alpha(t) > mid_out_a, "mid-fade-out re-scroll must increase alpha (\{mid_out_a} -> \{nl_bar_alpha(t)})")
+
+  // Let scrollbar finish hold + fade-out and disappear completely at go_end.
+  let mut steps = 0
+  while nl_bar_alpha(t) > 0.0 && steps < 240 {
+    let _ = t.frame_as_host()
+    steps = steps + 1
+  }
+  nl_check(nl_bar_alpha(t) == 0.0, "scrollbar must disappear at go_end")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "node_look_scrollbar_concurrent_scroll_and_fade" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = nl_make_scroller(s)
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  // Continuous wheel scrolling during fade-in: both list_looks (offset) and node_looks (alpha) run together.
+  // Tester::check_looks(true) compares every looks_alone frame field-by-field against full repaint!
+  t.wheel(200.0, 160.0, 80.0)
+  let mut looks_hits = 0
+  for _ in 0..<5 {
+    let before = t.looks_alone()
+    view_paint_work_reset()
+    t.wheel(200.0, 160.0, 40.0)
+    let w = view_paint_work_now()
+    if t.looks_alone() > before {
+      looks_hits = looks_hits + 1
+    }
+    nl_check(w.made == 0 && w.copied == 0, "concurrent scroll+fade must do 0 view_paint (made=\{w.made}, copied=\{w.copied})")
+  }
+  nl_check(looks_hits == 5, "all 5 concurrent scroll+fade frames must use looks_alone (got \{looks_hits})")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "node_look_raise_ranges_remaps_indices_without_drift" {
+  let c = Ctx::new()
+  c.inst = FixedArray::make(inst_size * 10, 0.0f)
+  c.ninst = 10
+  for q in 0..<10 {
+    c.inst[q * inst_size] = q.to_float()
+  }
+  let saved_nl = node_looks.copy()
+  node_looks.clear()
+  let tracked = [1, 2, 3, 4, 6, 8]
+  for idx in tracked {
+    node_looks.push(NodeLookHead::{
+      at: idx,
+      base_a: 1.0f,
+      id: view::NodeId::{ at: idx, gen: 0 },
+      s: 1.0,
+      alpha_only: true,
+      anchor_valid: false,
+      anchor_x: 0.0,
+      anchor_y: 0.0,
+      anchor_px: 0.0,
+      anchor_py: 0.0,
+      applied_a: 1.0,
+      applied_x: 0.0,
+      applied_y: 0.0,
+    })
+  }
+  c.raise_ranges([(2, 4), (6, 7)])
+  let expected = [1, 7, 8, 2, 9, 5]
+  nl_check(node_looks.length() == expected.length(), "node_looks length preserved (\{node_looks.length()})")
+  for i in 0..<expected.length() {
+    let got_at = node_looks[i].at
+    let exp_at = expected[i]
+    nl_check(got_at == exp_at, "tracked[\{i}] original=\{tracked[i]} expected at=\{exp_at}, got \{got_at}")
+    nl_check(c.inst[got_at * inst_size] == tracked[i].to_float(), "c.inst[\{got_at}] must hold original slot \{tracked[i]}")
+  }
+  node_looks.clear()
+  for h in saved_nl {
+    node_looks.push(h)
+  }
+}

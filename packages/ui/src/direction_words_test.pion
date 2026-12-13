@@ -1,0 +1,294 @@
+// A node's words where its direction runs right to left (view::View::dir): read as a paragraph right to left (its
+// levels from a paragraph that runs so) and standing at its right, drawn, found and read alike; left to right, and where
+// no node says a direction, as ever (nothing worked out for it).
+
+import "signals"
+import "text"
+import "view"
+
+fn dw_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("direction_words_test: " + msg)
+  }
+}
+
+///|
+/// The left of the leftmost glyph and the right of the rightmost a tree `make` draws.
+fn dw_span(t : Tester) -> (Double, Double) {
+  let gs = t.glyphs_shown()
+  let mut lo = 1.0e9
+  let mut hi = -1.0e9
+  for g in gs {
+    lo = dmin(lo, g.0)
+    hi = dmax(hi, g.2)
+  }
+  (lo, hi)
+}
+
+///|
+/// Words in a box 200 wide under a root saying `d` (None: saying nothing), centred where `center`; in pieces where
+/// `runs`.
+fn dw_tree(d : signals::Signal[Option[view::Direction]], said : Bool, center : Bool, runs : Bool) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    if said {
+      root.dir(fn() { d.get() }) |> ignore
+    }
+    root.box(fn(b : view::View) {
+      b.width(Some(200.0))
+      if runs {
+        b.words_runs([text::plain("Hi "), text::bold("there")]) |> ignore
+      } else {
+        b.words("Hi there") |> ignore
+      }
+      if center {
+        b.words_centered(true) |> ignore
+      }
+    })
+    |> ignore
+  }, w=300.0, h=200.0)
+}
+
+test "direction words: right to left a node's words stand at its right, and back as it is said otherwise" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  for runs in [false, true] {
+    let t = dw_tree(d, true, false, runs)
+    let (lo, hi) = dw_span(t)
+    dw_check(hi > 190.0 && hi <= 200.5 && lo > 100.0, "right to left (runs \{runs}): at its right, \{lo} … \{hi}")
+    let found = t.text_runs()
+    dw_check(found.length() > 0 && found[0].x1 > 190.0, "found where drawn (runs \{runs}): \{found.length()} \{if found.length() > 0 { found[0].x1 } else { -1.0 }}")
+    d.set(Some(view::Direction::Ltr))
+    t.frame()
+    let (lo, hi) = dw_span(t)
+    dw_check(lo < 2.0 && hi < 100.0, "left to right as said (runs \{runs}): \{lo} … \{hi}")
+    d.set(Some(view::Direction::Rtl))
+    t.frame()
+    let (_, hi) = dw_span(t)
+    dw_check(hi > 190.0, "right to left again (runs \{runs}): \{hi}")
+    t.dispose()
+  }
+}
+
+test "direction words: centred words stay in the middle whatever their direction" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+  let t = dw_tree(d, true, true, false)
+  let (lo, hi) = dw_span(t)
+  dw_check((lo + hi) / 2.0 > 95.0 && (lo + hi) / 2.0 < 105.0, "centred right to left: \{lo} … \{hi}")
+  t.dispose()
+}
+
+test "direction words: a tree that says no direction draws them from its left, reading nothing more" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Option::None)
+  let t = dw_tree(d, false, false, false)
+  let (lo, _) = dw_span(t)
+  dw_check(lo < 2.0, "from its left: \{lo}")
+  t.dispose()
+}
+
+test "direction words: right to left, words read as a paragraph that runs so; left to right, none worked out" {
+  // (the full stop after left to right letters ends a paragraph right to left at its left: P2/P3 with dir 1)
+  let t = Tester::new(fn(_c) { () })
+  let rtl = layout_text("abc.", 15.0, 400, 1.0e9, false, rtl=true)
+  dw_check(rtl.xs.length() == 4, "four clusters: \{rtl.xs.length()}")
+  dw_check(rtl.xs[3] < rtl.xs[0], "right to left: the stop at the left, \{rtl.xs[3]} vs \{rtl.xs[0]}")
+  dw_check(rtl.xs[0] < rtl.xs[1] && rtl.xs[1] < rtl.xs[2], "the letters still left to right among themselves")
+  let ltr = layout_text("abc.", 15.0, 400, 1.0e9, false)
+  dw_check(ltr.xs[3] > ltr.xs[0], "left to right: the stop at the right")
+  dw_check(ltr.shaped.bidi is None, "left to right: no levels worked out")
+  dw_check(rtl.shaped.bidi is Some(_) && !physical_equal(rtl.shaped, ltr.shaped), "right to left: its own, kept beside")
+  // (asked again: the same, kept)
+  dw_check(physical_equal(shape("abc.", 15.0, 400, rtl=true), rtl.shaped), "kept beside the left to right one")
+  dw_check(rtl.w == ltr.w, "as wide either way: \{rtl.w} vs \{ltr.w}")
+  t.dispose()
+}
+
+test "direction words: aligned by where they stand: the middle, the end, or not at all" {
+  dw_check(words_line_dx(words_align_in(true, true, 100.0), 40.0) == 30.0, "centred wins")
+  dw_check(words_line_dx(words_align_in(false, true, 100.0), 40.0) == 60.0, "right to left: at the end")
+  dw_check(words_line_dx(words_align_in(false, false, 100.0), 40.0) == 0.0, "left to right: at the start")
+  dw_check(words_line_dx(words_align_in(false, true, 30.0), 40.0) == 0.0, "wider than its room: from its start")
+  dw_check(!words_lined_in(-1.0) && words_lined_in(0.0) && words_lined_in(-2.0), "lined in")
+}
+
+///|
+/// How many FAN_OUT faults the run has recorded, said.
+fn dw_fanouts(t : Tester) -> String {
+  t.fanout_faults().join(" | ")
+}
+
+test "direction words: a subtree of 160 turned at once is told as one, no FAN_OUT; another signal still is" {
+  let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Ltr))
+  let other = signals::signal(0)
+  let rows : Array[view::View] = []
+  let kids : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c : view::View) {
+      c.dir(fn() { d.get() }) |> ignore
+      c.width(Some(240.0))
+      for i in 0..<160 {
+        rows.push(
+          c.box(fn(r : view::View) {
+            r.row(true).width(Some(240.0)).height(Some(12.0)).padding_logical((0.0, 0.0, 0.0, 4.0))
+            kids.push(r.box(fn(k : view::View) { k.width(Some(20.0)).height(Some(10.0)).words("w\{i}") |> ignore }))
+          }),
+        )
+      }
+    })
+    |> ignore
+    // (a plain signal read by 70: still a FAN_OUT when written)
+    for _ in 0..<70 {
+      root.box(fn(o : view::View) { o.width(Some(1.0)).height(fn() { Some(1.0 + (other.get() % 2).to_double()) }) |> ignore }) |> ignore
+    }
+  }, w=300.0, h=400.0)
+  let before = t.fanout_faults().length()
+  d.set(Some(view::Direction::Rtl))
+  t.frame()
+  dw_check(t.fanout_faults().length() == before, "turned right to left: no FAN_OUT: \{dw_fanouts(t)}")
+  let mut all = true
+  for k in kids {
+    if !k.words_rtl_now() || k.rect().0 != 240.0 - 4.0 - 20.0 {
+      all = false
+    }
+  }
+  dw_check(all, "all 160 right to left, from their right: \{kids[0].rect().0} \{kids[159].rect().0}")
+  d.set(Some(view::Direction::Ltr))
+  t.frame()
+  dw_check(t.fanout_faults().length() == before && kids[159].rect().0 == 4.0 && !kids[159].words_rtl_now(), "and back: \{dw_fanouts(t)}")
+  // (said as it is written; the frame would stop on it, so the limit let go before it)
+  other.set(1)
+  dw_check(t.fanout_faults().length() > before, "a plain signal's FAN_OUT still said")
+  t.set_fanout_limit(0)
+  t.frame()
+  t.dispose()
+}
+
+///|
+/// 160 nodes with words and logical sides, each counting what reads its direction, beside a part that comes and goes
+/// saying right to left (`d` flipping it) and an inner part said `inner` after what it holds was made; the tree, the
+/// 160, the count, and the inner part's row's boxes and padded box.
+fn dw_siblings(show : signals::Signal[Bool], d : signals::Signal[Option[view::Direction]], under_ltr : Bool) -> (Tester, signals::Ref[Int], Array[view::View]) {
+  let evals : signals::Ref[Int] = signals::ref_new(0)
+  let sibs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(c : view::View) {
+      if under_ltr {
+        c.dir(Some(view::Direction::Ltr)) |> ignore
+      }
+      for i in 0..<160 {
+        sibs.push(
+          c.box(fn(k : view::View) {
+            k.width(Some(30.0)).height(Some(8.0)).words("s\{i}").padding_logical((0.0, 0.0, 0.0, 2.0))
+            k.ground(fn() {
+              evals.v = evals.v + 1
+              if k.dir_is_rtl() { 0x111111FFL } else { 0x222222FFL }
+            })
+            |> ignore
+          }),
+        )
+      }
+    })
+    |> ignore
+    root.show(fn() { show.get() }, fn(m : view::View) {
+      m.box(fn(p : view::View) {
+        p.dir(Some(view::Direction::Rtl)) |> ignore
+        p.box(fn(q : view::View) {
+          q.dir(fn() { d.get() }).width(Some(50.0)).height(Some(10.0)).words("pop") |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+  }, w=300.0, h=2000.0)
+  (t, evals, sibs)
+}
+
+test "direction words: a part saying a direction coming and going beside 160 wakes none of them" {
+  for under_ltr in [false, true] {
+    let show = signals::signal(false)
+    let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+    let (t, evals, sibs) = dw_siblings(show, d, under_ltr)
+    let before = evals.v
+    let fans = t.fanout_faults().length()
+    show.set(true)
+    t.frame()
+    d.set(Some(view::Direction::Ltr))
+    t.frame()
+    d.set(Option::None)
+    t.frame()
+    show.set(false)
+    t.frame()
+    dw_check(evals.v == before, "under ltr \{under_ltr}: none of the 160 woken: \{evals.v - before}")
+    dw_check(t.fanout_faults().length() == fans, "no FAN_OUT: \{dw_fanouts(t)}")
+    dw_check(!sibs[0].dir_is_rtl(), "they stay left to right")
+    t.dispose()
+  }
+}
+
+test "direction words: said further in after what it holds read one from further out, it alone is turned" {
+  let outer_evals : signals::Ref[Int] = signals::ref_new(0)
+  let inner_evals : signals::Ref[Int] = signals::ref_new(0)
+  let sib_evals : signals::Ref[Int] = signals::ref_new(0)
+  let inner : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let kids : Array[view::View] = []
+  let padded : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let portal : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let anchor : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(Some(view::Direction::Ltr)) |> ignore
+    root.ground(fn() {
+      outer_evals.v = outer_evals.v + 1
+      if root.dir_is_rtl() { 0x111111FFL } else { 0x222222FFL }
+    })
+    |> ignore
+    root.box(fn(s : view::View) {
+      s.width(Some(10.0)).height(Some(10.0))
+      s.ground(fn() {
+        sib_evals.v = sib_evals.v + 1
+        if s.dir_is_rtl() { 0x111111FFL } else { 0x222222FFL }
+      })
+      |> ignore
+    })
+    |> ignore
+    inner.v = Some(
+      root.box(fn(i : view::View) {
+        i.row(true).width(Some(200.0)).height(Some(20.0)).padding_logical((0.0, 0.0, 0.0, 10.0))
+        i.ground(fn() {
+          inner_evals.v = inner_evals.v + 1
+          if i.dir_is_rtl() { 0x111111FFL } else { 0x222222FFL }
+        })
+        for _ in 0..<2 {
+          kids.push(i.box(fn(k : view::View) { k.width(Some(40.0)).height(Some(20.0)) |> ignore }))
+        }
+      }),
+    )
+    root.box(fn(a : view::View) {
+      a.width(Some(100.0)).height(Some(20.0))
+      anchor.v = Some(a)
+      padded.v = Some(a.box(fn(k : view::View) { k.width(Some(10.0)).height(Some(10.0)).words("x") |> ignore }))
+    })
+    |> ignore
+    portal.v = Some(root.box(fn(p : view::View) { p.width(Some(10.0)).height(Some(10.0)) |> ignore }))
+  }, w=300.0, h=300.0)
+  let p = match portal.v { Some(p) => p; None => panic("no portal") }
+  let a = match anchor.v { Some(a) => a; None => panic("no anchor") }
+  let i = match inner.v { Some(i) => i; None => panic("no inner") }
+  p.inherit_context_from(a)
+  let seen = p.dir_is_rtl()
+  dw_check(!seen && !i.dir_is_rtl(), "left to right first")
+  dw_check(kids[0].rect().0 == 10.0 && kids[1].rect().0 == 50.0, "a row from its left, padded at its start: \{kids[0].rect().0}")
+  let (o0, s0, i0) = (outer_evals.v, sib_evals.v, inner_evals.v)
+  // (said further in, after: it alone turned)
+  i.dir(Some(view::Direction::Rtl)) |> ignore
+  t.frame()
+  dw_check(i.dir_is_rtl() && kids[0].rect().0 == 200.0 - 10.0 - 40.0 && kids[1].rect().0 < kids[0].rect().0, "turned: from its right, padded at its right: \{kids[0].rect().0} \{kids[1].rect().0}")
+  dw_check(inner_evals.v > i0, "what read it there read again")
+  dw_check(outer_evals.v == o0 && sib_evals.v == s0, "nothing further out or beside woken: \{outer_evals.v - o0} \{sib_evals.v - s0}")
+  // (an overlay linked to a node that says one after it read one through it)
+  let follows = signals::computed(fn(_ : Option[Bool]) { p.dir_is_rtl() })
+  dw_check(!follows.get(), "the overlay left to right")
+  a.dir(Some(view::Direction::Rtl)) |> ignore
+  t.frame()
+  dw_check(follows.get() && p.dir_is_rtl(), "the overlay turned with what it is linked to")
+  dw_check(outer_evals.v == o0 && sib_evals.v == s0, "still nothing further out or beside woken")
+  follows.dispose()
+  t.dispose()
+}

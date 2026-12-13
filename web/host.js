@@ -62,9 +62,13 @@
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm or async frame wait scheduled
   // for one never runs in the next)
   let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0, prewarmNeedIdle = false;
-  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderWaitHidden = false, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
   let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
   let pendingFences = [];
+  // Page context only. Undefined until the first interactive frame, null on other renderers (until a slow link wait
+  // promotes it).
+  // shaderWaitHidden: the page was hidden, sent away or frozen during the current wait, so its length proves nothing.
+  let coldDraws, pageAway = false, pageFrozen = false;
   let pendingProgs = new Array(PROGRAM_COUNT).fill(null);
   let curW = 0, curH = 0, curScale = 1;
   const rtW = () => curW || canvas.width;
@@ -611,12 +615,11 @@ ${makeVSBody('', '')}`;
   uniform vec2 u_origin;
   uniform vec4 u_gb;${adDecls}
   flat out vec4 v_rot;
-  flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
+  flat out vec4 v_rect; flat out vec4 v_packed; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
   flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;
   // how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
-  flat out vec4 v_fade_lengths;
   void main() {
     int vid = gl_VertexID;
     vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
@@ -688,15 +691,20 @@ ${makeVSBody('', '')}`;
     }
     gl_Position = off_clip ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
-    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
+    vec4 v_p = a_p;
+    v_rect = a_rect; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
     // (a glyph's or shape tile's p.x: how it is turned, for its texels taken whole where it is not;
     // for kind 1, preserve horizontal gradient flag a_p.x in v_p.w before overwriting v_p.x)
     if (kind == 1) v_p.w = a_p.x;
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
     v_oclip = a_oclip; v_orc = orc; v_ors = a_ors;
-    // Varying 15 of 15. Only the distances interpolate; the signs select the curve per edge.
-    v_fade_lengths = vec4(a_fadex.y, a_fade.y, a_fadex.w, a_fade.w);
+    // Leave a varying slot for gl_FragCoord. Kinds are below 32, so adding the four
+    // fade flags after the adaptive rewrite preserves even 6.25 exactly.
+    float fade_mask = (a_fadex.y < 0.0 ? 1.0 : 0.0) + (a_fade.y < 0.0 ? 2.0 : 0.0)
+                    + (a_fadex.w < 0.0 ? 4.0 : 0.0) + (a_fade.w < 0.0 ? 8.0 : 0.0);
+    v_packed = v_p;
+    v_packed.y += fade_mask * 32.0;
     if (kind == 17) {
       v_rr = a_fadex;
       v_ramp = vec4(pq, 0.0, 0.0);
@@ -1312,10 +1320,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 0 || kind === 7 || kind === 11;
   }
 
-  function fragmentSource(kind, short) {
+  // Software renderers pay for each inlined distance call at first draw. Keep the unrolled paths on hardware.
+  function fragmentSource(kind, short, compact = false) {
     const header = '#version 300 es\n';
     const clip = !short ? '' : roundClipKind(kind) ? '#define MB_ROUND_CLIP 1\n' : '#define MB_PLAIN_CLIP 1\n';
-    return header + '#define ONE_KIND ' + kind + '\n' + clip + FS.slice(header.length);
+    const mode = compact ? '#define MB_COMPACT 1\n' : '';
+    return header + '#define ONE_KIND ' + kind + '\n' + clip + mode + FS.slice(header.length);
   }
 
   const FS = `#version 300 es
@@ -1360,10 +1370,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #define MB_HAS_CLEAR_LIQUID 0
   #endif
   flat in vec4 v_rot;
-  flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
+  flat in vec4 v_rect; flat in vec4 v_packed; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;
   flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;
   in vec4 v_ramp;
-  flat in vec4 v_fade_lengths;
+  vec4 v_p;
   uniform float u_scale;
   uniform float u_top;
   uniform vec2 u_origin;
@@ -1663,7 +1673,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
   float clip_cover(vec2 p, vec4 c, vec4 r, vec4 s, float scale) {
+    #ifdef MB_COMPACT
+    float band = 1.0 + 2.0 / scale;
+    float d = mb_sd_clip(p, c, vec4(0.0), vec4(0.0), band);
+    vec2 hs = max((c.zw - c.xy) * 0.5, vec2(0.0));
+    vec2 tl = p - c.xy, br = c.zw - p;
+    for (int i = 0; i < 4; ++i) {
+      if (r[i] > 0.0) {
+        float lim = r[i] * (s[i] < 0.0 ? 1.0 : (s[i] >= 1.0 ? 1.25 : 1.75));
+        bool left = i == 0 || i == 3, top = i < 2;
+        if ((left ? tl.x : br.x) < lim && (top ? tl.y : br.y) < lim) {
+          vec2 corner = vec2(left ? c.x : c.z, top ? c.y : c.w);
+          vec2 inward = vec2(left ? 1.0 : -1.0, top ? 1.0 : -1.0);
+          d = max(d, mb_clip_corner(p, corner, inward, hs, r[i], s[i], band));
+        }
+      }
+    }
+    #else
     float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);
+    #endif
     return clamp(0.5 - d * scale, 0.0, 1.0);
   }
   #endif
@@ -1813,6 +1841,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 ct = v_rect.xy + hs;
       vec2 ch = max(hs - vec2(halfMinor, halfMinor), vec2(0.0, 0.0));
       extSpineVec = p - clamp(p, ct - ch, ct + ch);
+      #ifdef MB_COMPACT
+      bool interior = false;
+      d = 0.0;
+      #endif
       if (v_pad.w >= -0.5 && v_rect.z > 0.0 && v_rect.w > 0.0) {
         float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);
         float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;
@@ -1830,12 +1862,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           analytic_grad = true;
         } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {
           d = max(dx, dy);
+      #ifdef MB_COMPACT
+          interior = true;
+        }
+      }
+      if (!analytic_grad && !interior) d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
+      #else
         } else {
           d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
         }
       } else {
         d = MB_SD_SINGLE(p, v_rect, s_rr, v_pad.w);
       }
+      #endif
       #else
       #if ONE_KIND != 6
       if (k <= 0.0) {
@@ -1961,10 +2000,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         } else {
           float e = 0.5;
           #if MB_SINGLE_LIQUID
+          #ifdef MB_COMPACT
+          vec4 distances = vec4(0.0);
+          for (int i = 0; i < 4; ++i) {
+            float delta = (i & 1) == 0 ? e : -e;
+            vec2 offset = i < 2 ? vec2(delta, 0.0) : vec2(0.0, delta);
+            distances[i] = MB_SD_SINGLE(p + offset, v_rect, s_rr, v_pad.w);
+          }
+          vec2 grad = (distances.xz - distances.yw) / (2.0 * e);
+          #else
           vec2 grad = vec2(
               MB_SD_SINGLE(p + vec2(e, 0.0), v_rect, s_rr, v_pad.w) - MB_SD_SINGLE(p - vec2(e, 0.0), v_rect, s_rr, v_pad.w),
               MB_SD_SINGLE(p + vec2(0.0, e), v_rect, s_rr, v_pad.w) - MB_SD_SINGLE(p - vec2(0.0, e), v_rect, s_rr, v_pad.w)
             ) / (2.0 * e);
+          #endif
           #elif ONE_KIND == 6
           vec2 grad = vec2(
               sd_group(p + vec2(e, 0.0), k) - sd_group(p - vec2(e, 0.0), k),
@@ -3050,6 +3099,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // cut to its clip: a rect's, hard; a rounded one's, covered as edges are
   void main() {
+    v_p = v_packed;
+    float fade_mask = floor(v_packed.y / 32.0);
+    v_p.y -= fade_mask * 32.0;
     vec2 at_p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale + u_origin;
     vec2 p = at_p, cp = at_p;
     float rl = dot(v_rot.xy, v_rot.xy);
@@ -3068,6 +3120,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float d = mb_sd_clip(cp, v_clip, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
       cover = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (cover <= 0.0) discard;
+    }
+  #elif defined(MB_COMPACT) && !defined(MB_ROUND_CLIP)
+    for (int i = 0; i < 2; ++i) {
+      bool inner = i == 0;
+      vec4 r = inner ? v_rc : v_orc;
+      bool positive = max(max(r.x, r.y), max(r.z, r.w)) > 0.0;
+      bool exclude = !inner && !positive && min(min(r.x, r.y), min(r.z, r.w)) < 0.0;
+      if (positive || exclude) {
+        float a = clip_cover(cp, inner ? v_clip : v_oclip, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
+        cover *= exclude ? (1.0 - a) : a;
+        if (cover <= 0.0) discard;
+      } else if (inner && (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w)) discard;
     }
   #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
@@ -3096,7 +3160,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float fade_r = 1.0;
     if (kind != 17) {
       vec4 ramp = clamp(v_ramp, 0.0, 1.0);
-      bvec4 eased = lessThan(v_fade_lengths, vec4(0.0));
+      bvec4 eased = notEqual(ivec4(int(fade_mask)) & ivec4(1, 2, 4, 8), ivec4(0));
       bool in_smooth = false;
       if (!prog_glass && any(eased)) {
         // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.
@@ -3564,11 +3628,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // ---- programs: non-blocking parallel compile + paced idle prewarm ----
   // setupGL starts only the two tiny fast-path programs (rect and flat, ~20 lines of GLSL) so context setup and resize
   // never stall behind heavy compiles. Each frame's startNeeded() starts only the kinds, post-blur modes, and adaptive
-  // programs that frame draws with in one parallel batch. When KHR_parallel_shader_compile is available (and not in a
-  // test/screenshot/render capture), presentCached() checks non-blocking COMPLETION_STATUS_KHR and defers drawing via
-  // rAF while shaders compile off-thread, preventing multi-second main-thread freezes on cold load. Once the first frame
-  // paints, remaining common programs are warmed strictly one at a time in idle with cooldown gaps so the browser's
-  // shared GPU compiler process never saturates or hangs the browser.
+  // programs that frame draws with, pacing heavy links on interactive software or slow non-KHR renderers. With
+  // KHR_parallel_shader_compile outside captures and tests, presentCached() checks non-blocking COMPLETION_STATUS_KHR
+  // and defers drawing via rAF while shaders compile off-thread, preventing multi-second main-thread freezes on cold
+  // load. Once the first frame paints, remaining common programs are warmed strictly one at a time in idle with
+  // cooldown gaps so the browser's shared GPU compiler process never saturates or hangs the browser.
   function compileRaw(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -3674,12 +3738,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // (the context made again or lost: what was started in it is nothing now, and any scheduled prewarm/wait never runs)
   function resetPendingState() {
     glGen++;
+    if (winActive === 0) {
+      endColdTurn(coldDraws);
+      coldDraws = undefined;
+    }
     vsAd = null;
     cancelPrewarm();
     cancelShaderWait();
     dropPendingFences(pendingFences, gl);
     shaderWaitStart = 0;
     shaderWaitReadyCount = 0;
+    shaderWaitHidden = false;
     shaderDeferred = false;
     startNeededGen = -1;
     startNeededScale = 0;
@@ -3738,6 +3807,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const PREWARM_MAX_POLLS = 100;
   const SHADER_WAIT_MAX_MS = 20000;
   const SHADER_WAIT_FENCE_MAX_MS = 5000;
+  // Renderers that compile pipelines on first draw, paced as cold draws from the first frame.
+  const SOFTWARE_RENDERER_RE = /\b(?:SwiftShader|llvmpipe|softpipe|swrast|Microsoft Basic Render|Apple Software Renderer|Software Rasterizer|WARP)\b/i;
+  // A visible non-KHR link wait at least this long promotes an unlisted renderer to cold draws.
+  const COLD_DRAW_SLOW_FENCE_MS = 400;
+  // One private first draw at a time across this origin's pages.
+  const COLD_DRAW_LOCK = 'invar-cold-first-draw';
   const FULL_PROGRAM_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, MB_KIND_LIQUID_SINGLE,
     MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, MB_KINDS];
   const PFS_BODY = PFS.slice('#version 300 es\n'.length);
@@ -3760,8 +3835,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const kind = idx > PLAIN_BOX ? SHORT_KINDS[idx - PLAIN_BOX - 1] :
       idx === PLAIN_GLYPH ? 1 : idx === PLAIN_BOX ? 16 : idx === MB_KINDS ? -1 : idx;
     const short = idx > MB_KINDS;
-    const pend = startLink(instanceVertex(kind), fragmentSource(kind, short), 'kind ' + kind + (short ? ' short clip' : ''));
+    const fs = fragmentSource(kind, short, winActive === 0 && !!coldDraws);
+    const pend = startLink(instanceVertex(kind), fs, 'kind ' + kind + (short ? ' short clip' : ''));
     pend.idx = idx;
+    pend.kind = kind;
     return pend;
   }
   function startPostMode(mode) {
@@ -3805,13 +3882,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   const progIdx = (kind) => (kind >= 0 && (hasOwnProg(kind) || isLiquidSpecKind(kind)) ? kind : MB_KINDS);
   // (one started adopted, else compiled now; null where the context is lost)
-  function getProg(idx) {
+  function getProg(idx, vertexOnly = false) {
     let k = progs[idx];
     if (k) return k;
     const pend = pendingProgs[idx] || startProg(idx);
     pendingProgs[idx] = null;
-    k = finishProg(pend);
-    if (k) progs[idx] = k;
+    if (pend.prepared) {
+      k = pend.prepared;
+      pend.done = true;
+    } else k = finishProg(pend);
+    if (k && vertexOnly) {
+      // The link is finished, but the raster pass is still owed. A layer or
+      // replacement frame can take the same program without linking it again.
+      pend.prepared = k;
+      pend.fs = null;
+      pend.done = false;
+      pendingProgs[idx] = pend;
+    } else if (k) progs[idx] = k;
     return k;
   }
 
@@ -3990,10 +4077,36 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return progs[base] || (full && (!progs[plain] || needed.includes(full))) ? base : plain;
   }
 
-  // Starts every kind, post-blur mode and adaptive program frame `n` draws with that is neither linked nor pending,
-  // and returns the list of pending program handles this frame still needs (for non-blocking async polling).
+  // Keep unstarted requests separate from real handles. Nonnegative keys are
+  // program indices, negative keys are post modes (which start at one).
+  function startFrameLink(needed, key) {
+    const post = key < 0, i = post ? -key : key;
+    if (post ? postProgs[i] : progs[i]) return false;
+    const pending = post ? pendingPostProgs : pendingProgs;
+    const p = pending[i] || (pending[i] = post ? startPostMode(i) : startProg(i));
+    needed.push(p);
+    return true;
+  }
+
+  function needsFirstDraw(p) {
+    return !p.done && (p.postMode !== undefined || (p.idx !== undefined && p.idx !== MB_KINDS));
+  }
+
+  // A link and its first draw share one turn. Even a signaled link from a
+  // replaced frame needs that draw before we submit another program.
+  function startFrameBatch(needed, paced) {
+    if (paced && needed.some(needsFirstDraw)) return;
+    const links = needed.links;
+    while (links.length) {
+      if (startFrameLink(needed, links.shift()) && paced) break;
+    }
+    if (!links.length) needed.links = null;
+  }
+
+  // Scan once for the frame's kinds, post modes and adaptive programs. Only
+  // interactive software rendering splits the resulting links across frames.
   // Cached per (f32Gen, sc) so repeated polls, adaptive settle ticks, and multi-part dirty draws are O(1).
-  function startNeeded(n, sc) {
+  function startNeeded(n, sc, paced = false) {
     if (n <= 0) return [];
     if (progsAll && progRect && progFlat && (!veil.pending || veil.prog)) {
       startNeededGen = f32Gen;
@@ -4013,6 +4126,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (!veil.prog && veil.pending && !veil.pending.done && !startNeededPending.includes(veil.pending)) {
         startNeededPending.push(veil.pending);
       }
+      if (startNeededPending.links) startFrameBatch(startNeededPending, paced);
       return startNeededPending;
     }
     const needed = [];
@@ -4033,18 +4147,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       if (!(fullKinds & bit) && (o < 0 || !shortClip(base, o))) fullKinds |= bit;
     };
-    const start = (idx) => {
-      if (progs[idx]) return;
-      if (!pendingProgs[idx]) pendingProgs[idx] = startProg(idx);
-      track(pendingProgs[idx]);
+    const start = (key) => {
+      if (key >= 0 && progs[key]) return;
+      if (paced) (needed.links ||= []).push(key);
+      else startFrameLink(needed, key);
     };
     const startPost = (mode) => {
       if (postProgs[mode]) return;
       const bit = 1 << mode;
-      if (!pendingPostProgs[mode]) pendingPostProgs[mode] = startPostMode(mode);
       if (!(seenPosts & bit)) {
         seenPosts |= bit;
-        track(pendingPostProgs[mode]);
+        start(-mode);
       }
     };
     const startAd = (dark) => {
@@ -4149,6 +4262,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     if (plainBox && !(seenKinds & (1 << 16))) start(clipProgram(16, PLAIN_BOX, needed));
     if (plainGlyph && !(seenKinds & (1 << 1))) start(clipProgram(1, PLAIN_GLYPH, needed));
+    if (needed.links) startFrameBatch(needed, true);
     if (!progsAll) {
       let missing = !adProg || !adPeakProg;
       if (!missing) {
@@ -4169,8 +4283,39 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const hasFenceSync = () => !!(gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function' &&
     gl.SYNC_GPU_COMMANDS_COMPLETE === 0x9117 && gl.SYNC_STATUS === 0x9114 &&
     gl.UNSIGNALED === 0x9118 && gl.SIGNALED === 0x9119);
+  function issueFence() {
+    const f = { sync: null, signaled: false, failed: false };
+    try {
+      f.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (f.sync) {
+        gl.flush();
+        pendingFences.push(f);
+        return f;
+      }
+    } catch (e) { /* fall through to synchronous adoption */ }
+    releaseFence(f, true);
+    return f;
+  }
+  function releaseFence(f, failed) {
+    if (f.sync) {
+      try { gl.deleteSync(f.sync); } catch (e) { /* context gone */ }
+      f.sync = null;
+      const idx = pendingFences.indexOf(f);
+      if (idx >= 0) pendingFences.splice(idx, 1);
+    }
+    f.signaled = true;
+    f.failed = failed;
+  }
+  function fenceReady(f) {
+    if (!f || f.signaled) return true;
+    let status;
+    try { status = gl.getSyncParameter(f.sync, gl.SYNC_STATUS); } catch (e) { /* invalid sync */ }
+    if (status === gl.UNSIGNALED) return false;
+    releaseFence(f, status !== gl.SIGNALED);
+    return true;
+  }
   // Attach one shared WebGL2 fenceSync to any unfenced pending programs when KHR_parallel_shader_compile is absent
-  // (e.g. Safari/WebKit, Firefox, software SwiftShader), so link completion is polled non-blockingly across rAF/timers.
+  // (e.g. Safari/WebKit, Firefox, software renderers), so link completion is polled non-blockingly across rAF/timers.
   function attachFence(pends) {
     if (hasParallelExt() || !hasFenceSync() || !pends || !pends.length) return;
     let unfenced = null;
@@ -4182,13 +4327,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
     if (!unfenced) return;
-    let sync = null;
-    try {
-      sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (sync && typeof gl.flush === 'function') gl.flush();
-    } catch (e) { sync = null; }
-    const f = sync ? { sync, signaled: false } : { sync: null, signaled: true };
-    if (sync) pendingFences.push(f);
+    const f = issueFence();
     for (let i = 0; i < unfenced.length; i++) unfenced[i].fence = f;
   }
   function isPendReady(pend) {
@@ -4196,21 +4335,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (hasParallelExt()) {
       return !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
     }
-    const f = pend.fence;
-    if (!f || f.signaled) return true;
-    if (!f.sync) { f.signaled = true; return true; }
-    const st = gl.getSyncParameter(f.sync, gl.SYNC_STATUS);
-    if (st !== gl.UNSIGNALED) {
-      if (typeof gl.deleteSync === 'function') {
-        try { gl.deleteSync(f.sync); } catch (e) { /* context gone */ }
-      }
-      f.sync = null;
-      f.signaled = true;
-      const idx = pendingFences.indexOf(f);
-      if (idx >= 0) pendingFences.splice(idx, 1);
-      return true;
-    }
-    return false;
+    return fenceReady(pend.fence);
   }
 
   // Adopt all ready pending programs for the upcoming frame BEFORE the first draw/blit call,
@@ -4231,7 +4356,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // Speculative idle prewarm requires genuine driver parallel compilation (KHR_parallel_shader_compile) so browsers
-  // without it (Safari/WebKit, Firefox, software SwiftShader) never queue unused shaders ahead of interactive frames.
+  // without it (Safari/WebKit, Firefox, software renderers) never queue unused shaders ahead of interactive frames.
   // Frame-needed async deferral (canAsyncShaders) also uses core WebGL2 fenceSync when KHR_parallel_shader_compile
   // is absent, avoiding synchronous main-thread stalls for shaders the frame must already compile.
   function canPrewarm() {
@@ -4244,23 +4369,206 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       !rendering && refFrameName === null);
   }
 
+  // Software renderers (and slow non-KHR ones, promoted in presentCached) can compile a pipeline on its first draw
+  // even after the link fence signals. Only the interactive page participates. No queue of frames or programs
+  // survives a yield.
+  function canColdDraws() {
+    return !hasParallelExt() && hasFenceSync() && canAsyncShaders() && typeof gl.flush === 'function' &&
+      typeof gl.deleteSync === 'function' && typeof requestAnimationFrame === 'function' && !gl.isContextLost();
+  }
+  function makeColdDraws() {
+    return { fence: null, started: 0, overdue: false, baseline: false, used: false, failedCanvas: null };
+  }
+  function detectColdDraws() {
+    if (!canColdDraws()) return null;
+    try {
+      const renderer = H.renderInfo();
+      if (typeof renderer === 'string' && SOFTWARE_RENDERER_RE.test(renderer)) return makeColdDraws();
+    } catch (e) { /* unknown renderer */ }
+    return null;
+  }
+
+  function coldPaused() {
+    return document.hidden || pageAway || pageFrozen || window.closed;
+  }
+
+  function endColdTurn(cold) {
+    const turn = cold?.turn;
+    if (!turn) return;
+    cold.turn = null;
+    try {
+      if (turn.timer !== undefined) clearTimeout(turn.timer);
+    } catch (e) { cold.unlocked = true; }
+    if (turn.release) turn.release();
+    else if (turn.controller) {
+      try { turn.controller.abort(); } catch (e) { cold.unlocked = true; }
+    } else cold.unlocked = true; // Cannot cancel the outstanding request.
+  }
+
+  // One origin-wide turn per private draw. The callback only grants the turn:
+  // the existing frame loop still decides what to draw. Bound both queueing
+  // and ownership even if the page stops getting animation frames.
+  function coldTurnReady(cold, pend) {
+    if (cold.unlocked) return true;
+    if (cold.turn) return !!cold.turn.release;
+    const turn = cold.turn = { pend };
+    const giveUp = () => {
+      if (cold.turn !== turn) return;
+      cold.unlocked = true;
+      endColdTurn(cold);
+    };
+    try {
+      const locks = globalThis.navigator?.locks;
+      if (!locks?.request) {
+        giveUp();
+        return true;
+      }
+      if (typeof AbortController === 'function') turn.controller = new AbortController();
+      turn.timer = setTimeout(() => {
+        if (!turn.release) giveUp();
+      }, SHADER_WAIT_FENCE_MAX_MS);
+      locks.request(COLD_DRAW_LOCK, turn.controller ? { signal: turn.controller.signal } : {}, lock => {
+        if (cold.turn !== turn) return;
+        if (!lock) return giveUp();
+        if (coldPaused() || pend.done || mainGl()?.isContextLost()) {
+          endColdTurn(cold);
+          return;
+        }
+        // Time spent waiting for other pages must not shorten this draw's deadline.
+        const queued = turn.timer;
+        turn.timer = undefined;
+        try {
+          clearTimeout(queued);
+          turn.timer = setTimeout(giveUp, SHADER_WAIT_FENCE_MAX_MS);
+        } catch (e) {
+          return giveUp();
+        }
+        return new Promise(resolve => { turn.release = resolve; });
+      }).catch(giveUp);
+      return false;
+    } catch (e) {
+      giveUp();
+      return true;
+    }
+  }
+
+  function startColdDraw(list, cold) {
+    const pend = list.find(needsFirstDraw);
+    if (!pend) return false;
+    if (!coldTurnReady(cold, pend)) return true;
+    const post = pend.postMode !== undefined;
+    const vertexOnly = !post && !pend.prepared &&
+      (isLiquidSpecKind(pend.kind) || pend.kind === 0 || pend.kind === 1 || pend.kind === 16);
+    // Keep real compile/link failures visible. Only the optional draw may fail open.
+    try {
+      const program = post ? getPostMode(pend.postMode) : getProg(pend.idx, vertexOnly);
+      if (gl.isContextLost()) return false;
+      try {
+        if (program && blCompVao && blCompBuf && standTex &&
+            drawFirstUse(pend, program, post, vertexOnly) && !gl.isContextLost()) {
+          const fence = issueFence();
+          if (!fence.failed) {
+            fence.draw = true;
+            fence.vertexOnly = vertexOnly;
+            cold.fence = fence;
+            cold.started = performance.now();
+            return true;
+          }
+        }
+      } catch (e) { /* draw the frame normally */ }
+      coldDraws = null;
+      return false;
+    } finally {
+      if (!cold.fence) endColdTurn(cold);
+    }
+  }
+
+  function drawFirstUse(pend, program, post, vertexOnly) {
+    let dst;
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      dst = colorTarget(post ? gl.RGB10_A2 : gl.RGBA8, 1, 1, true);
+      if (!dst) return false;
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
+      for (let unit = 1; unit <= 5; unit++) {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, standTex);
+      }
+      gl.bindVertexArray(blCompVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
+      gl.disable(gl.SCISSOR_TEST);
+      if (post) {
+        gl.disable(gl.BLEND);
+        // Contained blur divides by the pixel step in u_c[0].zw.
+        const edge = pend.postMode === 3 ? new Float32Array(36) : null;
+        if (edge) edge.set([0, 1, 1, -1, 0, 0, 1, 1]);
+        return postPass({ t: standTex, w: 1, h: 1 }, 1, 1, dst, 1, 1, pend.postMode, 1, 1, 0, false, edge);
+      }
+      gl.enable(gl.BLEND);
+      gl.viewport(0, 0, 1, 1);
+      const inst = new Float32Array(INST);
+      inst.set([0, 0, 1, 1, 0, isLiquidSpecKind(pend.kind) ? 6 : pend.kind, 0, 1, 1, 1, 1, 1]);
+      inst.set([0, 0, 1, 1], 16);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
+      // Another pass may have run since the vertex draw. Keep the generation
+      // stale so the first real draw sends the complete frame uniforms.
+      if (progNow !== program.p) {
+        gl.useProgram(program.p);
+        progNow = program.p;
+      }
+      const u = program.u;
+      gl.uniform2f(u.u_vp, 1, 1);
+      gl.uniform1f(u.u_scale, 1);
+      gl.uniform1f(u.u_top, 1);
+      // Let the heavier vertex pipelines compile separately from rasterization.
+      try {
+        if (vertexOnly) gl.enable(gl.RASTERIZER_DISCARD);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+      } finally {
+        if (vertexOnly) gl.disable(gl.RASTERIZER_DISCARD);
+      }
+      return true;
+    } finally {
+      if (dst) {
+        gl.deleteFramebuffer(dst.fb);
+        gl.deleteTexture(dst.t);
+      }
+      unbindPostExtra();
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      mainState();
+    }
+  }
+
+  function deferShaderFrame() {
+    shaderDeferred = true;
+    dirtyWhole = true;
+    scheduleShaderWait(winActive, glGen);
+    return false;
+  }
+
   function scheduleShaderWait(wid, gen) {
     if (shaderWaitRaf) return;
     const raf = wid === 0
       ? (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null)
       : (f) => (wins[wid] && !wins[wid].closed && typeof wins[wid].win.requestAnimationFrame === 'function' ? wins[wid].win.requestAnimationFrame(f) : 0);
     if (!raf) return;
-    shaderWaitRaf = raf(() => {
+    const id = raf(() => {
       inWin(wid, () => {
+        // A delayed callback must not resume a replacement context or a newer wait.
+        if (glGen !== gen || shaderWaitRaf !== id) return;
         shaderWaitRaf = 0;
-        if (!gl || glGen !== gen || !lastKept || (gl.isContextLost && gl.isContextLost())) {
+        if (!gl || !lastKept || (gl.isContextLost && gl.isContextLost())) {
+          if (wid === 0) endColdTurn(coldDraws);
           shaderWaitStart = 0;
           shaderWaitReadyCount = 0;
+          shaderWaitHidden = false;
           return;
         }
         if (presentCached(true)) schedulePrewarm();
       });
     });
+    shaderWaitRaf = id;
   }
 
   function armPrewarmStep(wid, gen, delayMs) {
@@ -5083,12 +5391,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
   }
-  function glassForget() {
-    slotsInvalidate();
-    adForget();
-    veilForget();
-  }
-  function glassLost() {
+  function glassLost(keepFrame = false) {
     lv = null; lvW = 0; lvH = 0; bdTex = null;
     lensLv = null; lensW = 0; lensH = 0;
     blTex = [null, null, null, null]; blFb = [null, null, null, null]; blW = 0; blH = 0;
@@ -5098,11 +5401,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adPeakTex = null; adPeakFb = null; adCur = 0;
-    veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
-    lastKept = false;
-    glassForget();
+    slotsInvalidate();
+    adForget();
+    if (!keepFrame) {
+      veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
+      veilForget();
+      lastKept = false;
+    }
   }
-  function glassFree() {
+  function glassFree(keepFrame = false) {
     if (lv && gl) for (const l of lv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     if (lensLv && gl) for (const l of lensLv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
     if (blPy && gl) for (const l of blPy) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
@@ -5119,13 +5426,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let i = 0; i < 2; i++) {
         if (adFb[i]) gl.deleteFramebuffer(adFb[i]);
         if (adTex[i]) gl.deleteTexture(adTex[i]);
-        if (veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
-        if (veil.tex[i]) gl.deleteTexture(veil.tex[i]);
+        if (!keepFrame && veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
+        if (!keepFrame && veil.tex[i]) gl.deleteTexture(veil.tex[i]);
       }
       if (adPeakFb) gl.deleteFramebuffer(adPeakFb);
       if (adPeakTex) gl.deleteTexture(adPeakTex);
     }
-    glassLost();
+    glassLost(keepFrame);
   }
   function glassIdleTick() {
     glassFrameSeq++;
@@ -5153,7 +5460,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const s = wins[i];
       if (!s || (i !== 0 && s.closed)) continue;
       inWin(i, () => {
-        glassFree();
+        // Pending f32 already refers to the bare-ink slots. Keep those two tiny
+        // rows, but release the full-size surfaces even while a first draw waits.
+        glassFree(i === 0 && coldDraws && shaderDeferred && lastKept);
         glassIdle = 0;
         if (cv && gl) { gl.deleteTexture(cv.t); gl.deleteFramebuffer(cv.fb); }
         cv = null; cvOk = false;
@@ -5162,9 +5471,59 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (and the frame's buffers grown for a long list let go back to their first size)
     if (underIdx.length > 4096) underIdx = new Int32Array(256);
     if (fix.kind.length > 16384) frameIndexFree();
-    if (f32.length > INST * 8192) f32 = new Float32Array(INST * 4096);
+    if (f32.length > INST * 8192 && !(winActive === 0 && coldDraws && shaderDeferred)) f32 = new Float32Array(INST * 4096);
   }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) trimRender(); });
+  function pauseColdDraws() {
+    if (!coldDraws) return;
+    endColdTurn(coldDraws);
+    inWin(0, () => {
+      cancelShaderWait();
+      shaderWaitStart = 0;
+      shaderWaitHidden = false;
+    });
+  }
+  // A main-page wait that spans a hidden, away or frozen page cannot prove a slow renderer.
+  function markShaderWaitHidden() {
+    inWin(0, () => {
+      if (shaderWaitStart > 0) shaderWaitHidden = true;
+    });
+  }
+  function resumeColdDraws() {
+    // pageshow and visibilitychange can arrive in either order. Only queue a
+    // visible frame, leaving the draw and any canvas rebuild to its callback.
+    if (!coldDraws || coldPaused()) return;
+    inWin(0, () => {
+      if (!shaderDeferred || !lastKept || !gl || gl.isContextLost()) return;
+      if (coldDraws.fence) coldDraws.started = performance.now();
+      scheduleShaderWait(0, glGen);
+    });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      markShaderWaitHidden();
+      pauseColdDraws();
+      trimRender();
+    } else resumeColdDraws();
+  });
+  document.addEventListener('freeze', () => {
+    pageFrozen = true;
+    markShaderWaitHidden();
+    pauseColdDraws();
+  });
+  document.addEventListener('resume', () => {
+    pageFrozen = false;
+    resumeColdDraws();
+  });
+  window.addEventListener('pagehide', (e) => {
+    pageAway = true;
+    markShaderWaitHidden();
+    pauseColdDraws();
+    if (coldDraws && !e.persisted) inWin(0, () => dropPendingFences(pendingFences));
+  });
+  window.addEventListener('pageshow', () => {
+    pageAway = false;
+    resumeColdDraws();
+  });
   function ensureLevels(w, h) {
     if (lv && lvW >= w && lvH >= h) return;
     if (lv) for (const l of lv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
@@ -5224,7 +5583,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.activeTexture(gl.TEXTURE0);
   }
   // ---- partial redraw ----
-  // Whole-screen frames draw straight into the default framebuffer (null) without allocating or blitting cv.
+  // Whole frames normally draw straight to the window, except on a matching first-use target (presentCached).
   // Once the app reports partial dirty rects (H.renderDirty), we allocate cv, draw a baseline if !cvOk, and
   // scissor-redraw only dirty rects into cv before blitting to null (matching gles_render.h:1526-1542).
   let cv = null, cvOk = false, target = null;
@@ -5266,21 +5625,45 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return out;
   }
+  // A private first draw and the canvas baseline it prepares must never fall through
+  // to drawing into the default framebuffer on an incomplete allocation.
+  function colorTarget(format, w, h, check) {
+    let t, fb;
+    try {
+      t = gl.createTexture();
+      if (!t) return null;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
+      fb = gl.createFramebuffer();
+      if (fb) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        if (!check || gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) return { t, fb, w, h };
+      }
+    } catch (e) {
+      if (!check) throw e;
+    }
+    if (fb) gl.deleteFramebuffer(fb);
+    if (t) gl.deleteTexture(t);
+    return null;
+  }
   // cv the canvas's size: made again at another, what it held lost
-  function ensureCanvas() {
+  function ensureCanvas(check = false) {
     const W = canvas.width, Hh = canvas.height;
     if (cv && cv.w === W && cv.h === Hh) return;
     if (cv) { gl.deleteTexture(cv.t); gl.deleteFramebuffer(cv.fb); }
     cv = null;
     cvOk = false;
-    if (W <= 0 || Hh <= 0) return;
-    const t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, W, Hh);
-    const fb = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-    cv = { t, fb, w: W, h: Hh };
+    if (!(W > 0 && Hh > 0)) return;
+    // After a failed full-size allocation, don't retry it on every frame.
+    // A new size or a new context gets a fresh attempt.
+    const cold = winActive === 0 && coldDraws;
+    if (cold && cold.failedCanvas) {
+      if (cold.failedCanvas.w === W && cold.failedCanvas.h === Hh) return;
+      cold.failedCanvas = null;
+    }
+    cv = colorTarget(gl.RGBA8, W, Hh, check);
+    if (check && !cv) cold.failedCanvas = { w: W, h: Hh };
   }
 
   function grabOf(start, end, count, donorOf = null, boundsOnly = false) {
@@ -6692,7 +7075,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   H.layerRender = (id, physW, physH, scale, f64, count) => inWin(0, () => {
     if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
     let L = layers.get(id);
-    if (!L || L.w !== physW || L.h !== physH || L.isF16) {
+    if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
       if (L) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
@@ -6735,6 +7118,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       frameUpload(count);
       drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale);
     } finally {
+      if (coldDraws?.turn?.pend.done && !coldDraws.fence) endColdTurn(coldDraws);
       f32 = savedF32;
       startNeededGen = -1;
       startNeededScale = 0;
@@ -6828,10 +7212,14 @@ uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 vec4 invar_u(int i) { return u_data[clamp(i, 0, 15)]; }
 vec2 _iv_uv(vec2 uv, float fl) { return vec2(uv.x, mix(uv.y, 1.0 - uv.y, fl)); }
-vec4 invar_tex0(vec2 uv) { return texture(u_tex0, _iv_uv(uv, u_flip.x)); }
-vec4 invar_tex1(vec2 uv) { return texture(u_tex1, _iv_uv(uv, u_flip.y)); }
-vec4 invar_tex2(vec2 uv) { return texture(u_tex2, _iv_uv(uv, u_flip.z)); }
-vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }
+vec4 invar_tex0(vec2 uv) { return textureLod(u_tex0, _iv_uv(uv, u_flip.x), 0.0); }
+vec4 invar_tex0_lod(vec2 uv, float lod) { return textureLod(u_tex0, _iv_uv(uv, u_flip.x), lod); }
+vec4 invar_tex1(vec2 uv) { return textureLod(u_tex1, _iv_uv(uv, u_flip.y), 0.0); }
+vec4 invar_tex1_lod(vec2 uv, float lod) { return textureLod(u_tex1, _iv_uv(uv, u_flip.y), lod); }
+vec4 invar_tex2(vec2 uv) { return textureLod(u_tex2, _iv_uv(uv, u_flip.z), 0.0); }
+vec4 invar_tex2_lod(vec2 uv, float lod) { return textureLod(u_tex2, _iv_uv(uv, u_flip.z), lod); }
+vec4 invar_tex3(vec2 uv) { return textureLod(u_tex3, _iv_uv(uv, u_flip.w), 0.0); }
+vec4 invar_tex3_lod(vec2 uv, float lod) { return textureLod(u_tex3, _iv_uv(uv, u_flip.w), lod); }
 `;
   const CUSTOM_FS_SUF = `
 out vec4 _invar_out;
@@ -6920,7 +7308,9 @@ void main() {
     const resized = !L || L.w !== physW || L.h !== physH;
     const f16Oom = !resized && !!L.f16Oom;
     const wantF16 = ((flags & 1) !== 0) && shaderF16Ok && !f16Oom;
-    if (resized || L.isF16 !== wantF16) {
+    const mipmaps = (flags & 2) !== 0;
+    if (resized || L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps) {
+      const levels = mipmaps ? 32 - Math.clz32(Math.max(physW, physH)) : 1;
       if (L) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
@@ -6932,7 +7322,7 @@ void main() {
         while (gl.getError() !== gl.NO_ERROR) {}
         tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, physW, physH);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, physW, physH);
         let sawOom = false, sawErr = false, e;
         while ((e = gl.getError()) !== gl.NO_ERROR) {
           if (e === gl.OUT_OF_MEMORY) sawOom = true;
@@ -6940,7 +7330,7 @@ void main() {
         }
         let status = gl.FRAMEBUFFER_UNSUPPORTED;
         if (!sawOom && !sawErr) {
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -6967,8 +7357,8 @@ void main() {
       if (!tex) {
         tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, physW, physH);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -6982,7 +7372,7 @@ void main() {
           return 0;
         }
       }
-      L = { tex, fb, w: physW, h: physH, isF16: useF16, f16Oom: hitF16Oom };
+      L = { tex, fb, w: physW, h: physH, isF16: useF16, mipmaps, f16Oom: hitF16Oom };
       layers.set(targetLayerId, L);
     }
 
@@ -7017,6 +7407,10 @@ void main() {
     }
     gl.bindVertexArray(shaderVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (mipmaps) {
+      gl.bindTexture(gl.TEXTURE_2D, L.tex);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
     for (let i = 0; i < 4; i++) {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, standTex);
@@ -8238,49 +8632,139 @@ void main() {
   function presentCached(fromCache = false) {
     const n = lastN, r = lastR, g = lastG, b = lastB;
     if (fromCache && !lastKept) return false;
+    if (winActive === 0 && coldDraws === undefined && n > 0 && refFrameName === null) {
+      coldDraws = detectColdDraws();
+    }
+    let cold = winActive === 0 && coldDraws, fenceFailed = false;
+    if (cold) {
+      if (gl.isContextLost()) {
+        endColdTurn(cold);
+        return false;
+      }
+      if (!canAsyncShaders() || typeof requestAnimationFrame !== 'function') {
+        endColdTurn(cold);
+        // A synchronous capture replaces this frame, not the renderer choice.
+        if (cold.fence?.draw) {
+          releaseFence(cold.fence, true);
+          cold.fence = null;
+        }
+        cold.baseline = false;
+        cold = null;
+      } else if (coldPaused()) {
+        endColdTurn(cold);
+        shaderDeferred = dirtyWhole = true;
+        return false;
+      } else if (cold.fence) {
+        // Poll before starting any links for a replacement frame.
+        const live = cold.fence.sync;
+        if (!fenceReady(cold.fence)) {
+          // After one timeout, advance one unsignaled fence per rAF until
+          // the driver really signals again. Replacement frames must wait.
+          if (!fromCache || (!cold.overdue && performance.now() - cold.started < SHADER_WAIT_FENCE_MAX_MS)) {
+            return deferShaderFrame();
+          }
+          cold.overdue = true;
+          releaseFence(cold.fence, false);
+        } else if (live && !cold.fence.failed) {
+          cold.overdue = false;
+        }
+        if (cold.fence.draw) endColdTurn(cold);
+        if (cold.fence.failed) {
+          // Drain even the unstarted links synchronously. A fresh fence here
+          // could stall the same frame for a second full timeout.
+          fenceFailed = true;
+          cold = coldDraws = null;
+        } else {
+          if (cold.fence.draw && !cold.fence.vertexOnly) cold.baseline = true;
+          cold.fence = null;
+        }
+      }
+    }
     adMode = 1;
     adCurDt = adNextDt();
-    adFrameSerial++;
-    // (the bare words' slots in their place, and the frame's donors, once a frame: before it is uploaded, the damage
-    // closed over them below and every part drawn use the same)
-    veilAssign(n, adFrameSerial);
-    const pendingProgsForFrame = startNeeded(n, dpr);
+    // A deferred frame keeps its assigned bare-ink slots and serial through
+    // link batches and private draws. A replacement frame needs a fresh scan.
+    if (!cold || !shaderDeferred || startNeededGen !== f32Gen || startNeededScale !== dpr) {
+      adFrameSerial++;
+      veilAssign(n, adFrameSerial);
+    }
+    const pendingProgsForFrame = startNeeded(n, dpr, !!cold);
+    if (cold && gl.isContextLost()) {
+      endColdTurn(cold);
+      return false;
+    }
+    if (cold?.turn && !pendingProgsForFrame.includes(cold.turn.pend)) endColdTurn(cold);
     const reportMainBoot = winActive === 0 && !presentedOnce && bootStageCb !== null;
-    if (n > 0 && pendingProgsForFrame.length > 0 && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
+    if (n > 0 && pendingProgsForFrame.length > 0 && !fenceFailed && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
       const hasRaf = winActive === 0
         ? typeof requestAnimationFrame === 'function'
         : !!(wins[winActive] && !wins[winActive].closed && typeof wins[winActive].win.requestAnimationFrame === 'function');
       if (hasRaf) {
         attachFence(pendingProgsForFrame);
         const now = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
-        let readyCount = 0;
+        let readyCount = 0, waiting;
         for (let i = 0; i < pendingProgsForFrame.length; i++) {
-          if (isPendReady(pendingProgsForFrame[i])) readyCount++;
+          const p = pendingProgsForFrame[i];
+          // A newly attached link can signal on its first poll. A fence
+          // already released at the deadline is not evidence of recovery.
+          const live = cold && cold.overdue && !p.done && p.fence?.sync;
+          if (isPendReady(p)) {
+            readyCount++;
+            if (live && !p.fence.failed) cold.overdue = false;
+          } else waiting = p;
         }
-        if (readyCount < pendingProgsForFrame.length) {
+        if (cold) {
+          // Hold the shared link fence even if a new frame replaces this
+          // scan. Only a completed draw fence establishes a canvas baseline.
+          if (pendingProgsForFrame.some(p => p.fence?.failed)) {
+            endColdTurn(cold);
+            cold = coldDraws = null;
+          } else if (waiting) {
+            endColdTurn(cold);
+            cold.fence = waiting.fence;
+            cold.started = now;
+            if (reportMainBoot) reportBootStage('shaders', -1, pendingProgsForFrame.length);
+            return deferShaderFrame();
+          } else if (startColdDraw(pendingProgsForFrame, cold)) {
+            return deferShaderFrame();
+          }
+          if (gl.isContextLost()) return false;
+          cold = coldDraws;
+          // The all-kinds fallback has no private draw. Yield after its link,
+          // but drain the frame immediately if the optional draw failed.
+          if (cold && pendingProgsForFrame.links) return deferShaderFrame();
+        } else if (readyCount < pendingProgsForFrame.length) {
           if (reportMainBoot) {
             reportBootStage('shaders', hasParallelExt() ? readyCount : -1, pendingProgsForFrame.length);
           }
           if (!shaderWaitStart || readyCount > shaderWaitReadyCount) {
-            shaderWaitStart = now;
+            shaderWaitStart = now || Number.MIN_VALUE; // zero is also a valid first timestamp
             shaderWaitReadyCount = readyCount;
           }
+          if (winActive === 0 && coldPaused()) shaderWaitHidden = true;
           const waitLimit = hasParallelExt() ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS;
           const timedOut = shaderWaitStart > 0 && now > shaderWaitStart && (now - shaderWaitStart >= waitLimit);
-          if (!timedOut) {
-            shaderDeferred = true;
-            dirtyWhole = true;
-            scheduleShaderWait(winActive, glGen);
-            return false;
-          }
+          if (!timedOut) return deferShaderFrame();
         } else if (reportMainBoot && hasParallelExt()) {
           reportBootStage('shaders', readyCount, pendingProgsForFrame.length);
+        }
+        // A renderer that hides its name (or one not listed) but took a full visible wait to link this frame's
+        // programs pays like a software one: draw this frame as linked, then pace and isolate later first uses.
+        if (!cold && winActive === 0 && coldDraws === null && !fenceFailed && shaderWaitStart > 0 &&
+            !shaderWaitHidden && !coldPaused() && readyCount === pendingProgsForFrame.length && canColdDraws() &&
+            !pendingProgsForFrame.some(p => p.fence?.failed) &&
+            now > shaderWaitStart && now - shaderWaitStart >= COLD_DRAW_SLOW_FENCE_MS) {
+          coldDraws = makeColdDraws();
         }
       }
     }
     cancelShaderWait();
     shaderWaitStart = 0;
     shaderWaitReadyCount = 0;
+    shaderWaitHidden = false;
+    // A failed fence must fall back with the entire frame, including links
+    // that had not yet been submitted.
+    if (pendingProgsForFrame.links) startFrameBatch(pendingProgsForFrame, false);
     adoptPending(pendingProgsForFrame);
     if (reportMainBoot) reportBootStage('draw');
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
@@ -8298,7 +8782,16 @@ void main() {
         if (v.who !== 0 && v.settleLeft > 0) dirty.push([v.cx - v.hx - 2, v.cy - v.hy - 2, v.hx * 2 + 4, v.hy * 2 + 4]);
       }
     }
-    if (whole) {
+    // Switching back to the default framebuffer can compile the same pipeline
+    // again. Keep interactive whole frames on RGBA8 even after resize or trim.
+    if (cold && cold.baseline) {
+      cold.baseline = false;
+      cold.used = true;
+      dirtyWhole = true;
+    }
+    const reuse = whole && cold && cold.used && !gl.isContextLost();
+    if (!whole || reuse) ensureCanvas(reuse);
+    if (!cv || (whole && !reuse)) {
       dirtyTold = false;
       dirtyWhole = false;
       dirty = [];
@@ -8313,23 +8806,7 @@ void main() {
       glassIdleTick();
       return finishPresent();
     }
-    ensureCanvas();
-    if (!cv) {
-      dirtyTold = false;
-      dirtyWhole = false;
-      dirty = [];
-      cvOk = false;
-      target = null;
-      frameUpload(n);
-      glassDrawn = false;
-      drawFrame(n, r, g, b, false);
-      donorPlanReady = false;
-      missing = drewMissing;
-      adFinalizeFrame(true, adFrameSerial);
-      glassIdleTick();
-      return finishPresent();
-    }
-    const parts = takeParts(cvOk);
+    const parts = takeParts(!whole && cvOk);
     damagePinnedSlots.clear();
     damageHits.clear();
     curW = canvas.width; curH = canvas.height; curScale = dpr;
@@ -8371,7 +8848,7 @@ void main() {
     return finishPresent();
   }
 
-  // A frame presented: whole-screen frames straight onto the default framebuffer (null); once the app reports partial
+  // A frame presented: whole frames normally straight onto the default framebuffer (null); once the app reports partial
   // dirty rects, into cv (building a baseline if !cvOk, then scissor-updating dirty rects) and blitted onto null.
   H.present = (buf, n, r, g, b) => {
     if (presentQuiet()) {
@@ -13427,7 +13904,7 @@ void main() {
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -13438,7 +13915,7 @@ void main() {
   function winLoad(s) {
     ({
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
@@ -13695,7 +14172,7 @@ void main() {
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
@@ -13818,7 +14295,7 @@ void main() {
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,

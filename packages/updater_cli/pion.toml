@@ -1,0 +1,11 @@
+[package]
+name = "updater_cli"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+collections = { path = "../collections" }
+codec = { path = "../codec" }
+zip = { path = "../zip" }
+updater_sys = { path = "../updater_sys" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.2", subdir = "packages/updater" }

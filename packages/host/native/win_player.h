@@ -28,6 +28,8 @@
 #include <mfmediaengine.h>
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
+#include <atomic>
+#include <memory>
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -923,7 +925,32 @@ static bool mp4_find_box(const uint8_t *buf, size_t s, size_t e, const char tag[
   return false;
 }
 
-static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
+// frames() is best effort. Only a complete, unambiguous video timeline
+// can also tell us how long the same picture may legitimately remain.
+struct WinFrameTiming {
+  double first_ms = 0, last_ms = 0, max_gap_ms = 0;
+  static constexpr double min_stall_ms = 1000.0, gap_count = 8.0;
+  std::vector<double> pts_ms = {};
+
+  static WinFrameTiming from_sorted(std::vector<double> ms) {
+    if (ms.empty()) return {};
+    WinFrameTiming span{ms.front(), ms.back(), 0};
+    double min_gap_ms = span.last_ms - span.first_ms;
+    for (size_t i = 1; i < ms.size(); ++i) {
+      double gap = ms[i] - ms[i - 1];
+      min_gap_ms = (std::min)(min_gap_ms, gap);
+      span.max_gap_ms = (std::max)(span.max_gap_ms, gap);
+    }
+    // Only variable spacing with long frames needs the schedule. Ignore
+    // rounding differences smaller than one Media Foundation tick (100 ns).
+    if (span.max_gap_ms > min_stall_ms / gap_count && span.max_gap_ms - min_gap_ms > 0.0001)
+      span.pts_ms = std::move(ms);
+    return span;
+  }
+};
+
+static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *timing = nullptr) {
+  if (timing) *timing = {};
   int64_t total = cache->wait_total();
   if (total <= 8) return L"";
   uint64_t off = 0;
@@ -961,22 +988,30 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
   // Fragmented MP4 has no complete moov sample table.
   if (mp4_find_box(d, 0, len, "mvex", tmp)) return L"";
   uint32_t mts = 1000;
+  bool trusted = false;
   if (mp4_find_box(d, 0, len, "mvhd", tmp) && tmp.e - tmp.s >= 16) {
     uint8_t ver = d[tmp.s];
     size_t toff = ver ? 20 : 12;
     if (tmp.s + toff + 4 <= tmp.e) {
       uint32_t v = mp4_u32(d + tmp.s + toff);
+      trusted = ver <= 1 && v > 0;
       if (v > 0) mts = v;
     }
   }
   size_t tpos = 0;
+  std::wstring out;
+  WinFrameTiming span;
   Mp4Box tr = {};
   while (mp4_next_box(d, tpos, len, tr)) {
     if (memcmp(tr.tag, "trak", 4) != 0) continue;
     Mp4Box mdia = {}, hdlr = {}, mdhd = {}, minf = {}, stbl = {};
-    if (!mp4_find_box(d, tr.s, tr.e, "mdia", mdia)) continue;
-    if (!mp4_find_box(d, mdia.s, mdia.e, "hdlr", hdlr) || hdlr.s + 12 > hdlr.e) continue;
+    if (!mp4_find_box(d, tr.s, tr.e, "mdia", mdia) ||
+        !mp4_find_box(d, mdia.s, mdia.e, "hdlr", hdlr) || hdlr.s + 12 > hdlr.e) {
+      trusted = false;
+      continue;
+    }
     if (memcmp(d + hdlr.s + 8, "vide", 4) != 0) continue;
+    if (!out.empty()) return out;  // More than one video track, selection unknown.
     if (!mp4_find_box(d, mdia.s, mdia.e, "mdhd", mdhd) || mdhd.s + 16 > mdhd.e) return L"";
     uint8_t mver = d[mdhd.s];
     size_t moff = mver ? 20 : 12;
@@ -988,8 +1023,10 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
     // Edit list: initial empty edit delays presentation; first non-empty edit shifts media start.
     int64_t shift = 0;
     double empty = 0.0;
+    double edit_ms = 0;
     Mp4Box edts = {}, elst = {};
-    if (mp4_find_box(d, tr.s, tr.e, "edts", edts) && mp4_find_box(d, edts.s, edts.e, "elst", elst) &&
+    bool edited = mp4_find_box(d, tr.s, tr.e, "edts", edts);
+    if (edited && mp4_find_box(d, edts.s, edts.e, "elst", elst) &&
         elst.s + 8 <= elst.e) {
       uint8_t ev = d[elst.s];
       uint32_t cnt = mp4_u32(d + elst.s + 4);
@@ -998,6 +1035,9 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
       for (uint32_t i = 0; i < cnt && o + stride <= elst.e; i++, o += stride) {
         uint64_t dur = ev ? mp4_u64(d + o) : (uint64_t)mp4_u32(d + o);
         int64_t mt = ev ? mp4_i64(d + o + 8) : (int64_t)mp4_i32(d + o + 4);
+        if (ev <= 1 && cnt == 1 && mt >= 0 && o + stride == elst.e &&
+            mp4_u32(d + o + stride - 4) == 0x00010000)
+          edit_ms = (double)dur * 1000.0 / mts;
         if (mt == -1) {
           empty += (double)dur / (double)mts;
           continue;
@@ -1016,34 +1056,44 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
     std::vector<int64_t> dts(count, 0);
     std::vector<int64_t> cto(count, 0);
     uint32_t stts_entries = mp4_u32(d + stts.s + 4);
+    if (mver > 1 || d[stsz.s] || d[stts.s] ||
+        (!mp4_u32(d + stsz.s + 4) && stsz.e - stsz.s != 12 + 4 * count) ||
+        stts.e - stts.s != 8 + 8ull * stts_entries) trusted = false;
     uint32_t idx = 0;
     int64_t acc = 0;
     for (uint32_t e = 0; e < stts_entries && stts.s + 8 + (size_t)(e + 1) * 8 <= stts.e && idx < count; e++) {
       uint32_t c = mp4_u32(d + stts.s + 8 + (size_t)e * 8);
       uint32_t dl = mp4_u32(d + stts.s + 12 + (size_t)e * 8);
+      if (!dl || !c || c > count - idx || (idx + c == count && e + 1 != stts_entries)) trusted = false;
       for (uint32_t j = 0; j < c && idx < count; j++, idx++) {
         dts[idx] = acc;
         acc += (int64_t)dl;
       }
     }
+    if (idx != count) trusted = false;  // Padded timestamps are not evidence.
     for (; idx < count; idx++) dts[idx] = acc;
 
-    if (mp4_find_box(d, stbl.s, stbl.e, "ctts", ctts) && ctts.s + 8 <= ctts.e) {
+    bool offsets = mp4_find_box(d, stbl.s, stbl.e, "ctts", ctts);
+    if (offsets && ctts.s + 8 <= ctts.e) {
       uint32_t ctts_entries = mp4_u32(d + ctts.s + 4);
+      if (d[ctts.s] > 1 || ctts.e - ctts.s != 8 + 8ull * ctts_entries) trusted = false;
       idx = 0;
       for (uint32_t e = 0; e < ctts_entries && ctts.s + 8 + (size_t)(e + 1) * 8 <= ctts.e && idx < count; e++) {
         uint32_t c = mp4_u32(d + ctts.s + 8 + (size_t)e * 8);
         int32_t co = mp4_i32(d + ctts.s + 12 + (size_t)e * 8);
+        if (!c || c > count - idx || (idx + c == count && e + 1 != ctts_entries) ||
+            (!d[ctts.s] && co < 0)) trusted = false;
         for (uint32_t j = 0; j < c && idx < count; j++, idx++) cto[idx] = (int64_t)co;
       }
-    }
+      if (idx != count) trusted = false;
+    } else if (offsets) trusted = false;
 
     std::vector<double> ms(count);
     for (uint32_t i = 0; i < count; i++) {
       ms[i] = ((double)(dts[i] + cto[i] - shift) / (double)ts + empty) * 1000.0;
     }
     std::sort(ms.begin(), ms.end());
-    std::wstring out;
+    if (ms.front() < 0 || (edited && ms.back() >= edit_ms)) trusted = false;
     out.reserve((size_t)count * 9u);
     wchar_t num[32];
     for (uint32_t i = 0; i < count; i++) {
@@ -1051,9 +1101,11 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
       swprintf(num, 32, L"%.3f", ms[i]);
       out += num;
     }
-    return out;
+    if (!timing || !trusted) return out;
+    span = WinFrameTiming::from_sorted(std::move(ms));
   }
-  return L"";
+  if (timing && trusted && tpos == len) *timing = std::move(span);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1169,6 +1221,8 @@ static bool win_mf_grab_frame_png(WinMediaCache *cache, const std::wstring &mime
 // Per-view native Media Foundation player state (owned by UI thread)
 
 class WinEngineNotify;
+struct WinScrubCancel;
+struct WinScrubFrames;
 
 struct WinPlayer {
   int vid = 0;
@@ -1182,18 +1236,38 @@ struct WinPlayer {
   // When each stage of opening was reached (GetTickCount64), told with "player ready": a slow open names its stage.
   ULONGLONG t_init = 0, t_start = 0, t_mf = 0, t_engine = 0, t_audio = 0, t_source = 0;
   bool use_dxgi = false;
+  bool software_only = false, recovering = false;
+  bool check_streams = false, device_removed = false;
+  bool layer_failed = false, layer_waiting = false;
   bool muted_headless = false;
   bool retried_muted = false;
   bool visible = false;
   bool want_play = false;
   bool scrubbing = false;
+  bool scrub_served = false;
+  bool scrub_landing = false;
+  bool scrub_decoding = false;
+  bool scrub_unavailable = false;
+  double scrub_last_ms = -1.0;
+  double scrub_shown_ms = -1.0;
+  double scrub_want_ms = -1.0;
+  int scrub_want_dir = 0;  // -1 backward, 0 centered, +1 forward
+  std::shared_ptr<WinScrubCancel> scrub_cancel;
+  std::shared_ptr<WinScrubFrames> scrub_frames;
   bool seeking = false;
   bool seek_drive = false;  // MF decoding a paused seek, independent of the user's mute/rate
+  bool seek_drive_running = false;  // zero-rate Play/Pause started for the active paused seek
+  enum class Picture { Normal, Preroll, Candidate, Latched, Landed, AwaitingAck, AwaitingAckWithFrame, Held };
+  Picture picture = Picture::Normal;
+  ULONGLONG seek_deadline = 0;  // one monotonic budget, including the wait for SEEKED
+  bool seek_near = false;
   double seek_seconds = 0.0;  // accepted target; pending_seek_ms may already be the next one
   bool all_bytes = false;
   bool video = false;
   bool frame_ready = false;  // first decode on this engine, even offscreen
   bool frame_current = false;  // reusable since the last accepted seek
+  bool presented = false;  // the current sample reached Present, so grab may copy it
+  LONGLONG presented_pts = INT64_MIN;  // last successful delivery since opening or seeking
   LONGLONG sample_pts = INT64_MIN, seek_from_pts = INT64_MIN;
   double volume = 1.0;
   double rate = 1.0;
@@ -1202,6 +1276,9 @@ struct WinPlayer {
   bool pending_seek_near = false;
   int grab_gen = 0;
   bool frames_running = false;
+  WinFrameTiming timing;
+  double watch_start_ms = 0, watch_last_ms = 0;
+  int observations = 0;
   // DirectComposition video layer inside View::content
   ComPtr<IDCompositionVisual> pic;
   ComPtr<IDXGISwapChain1> chain;
@@ -1210,34 +1287,87 @@ struct WinPlayer {
   ComPtr<IWICBitmap> wic_frame;
   int wic_w = 0, wic_h = 0;
 
+  void did_present() {
+    if (presented_pts != sample_pts) observations = 0;
+    presented_pts = sample_pts;
+    presented = true;
+  }
+
+  // Observe only actual TIMEUPDATE ticks. Require both an unchanged picture
+  // and a lag behind the media clock over several source frame intervals.
+  bool video_stalled(double ms) {
+    if (!use_dxgi || software_only || recovering || !visible || !video || !want_play ||
+        seeking || has_pending_seek || seek_drive || scrubbing || device_removed || layer_waiting ||
+        layer_failed || (frame_current && !presented) || timing.max_gap_ms <= 0 ||
+        !isfinite(ms) || ms < timing.first_ms || ms > timing.last_ms) {
+      observations = 0;
+      return false;
+    }
+    if (!observations || ms < watch_last_ms) {
+      watch_start_ms = watch_last_ms = ms;
+      observations = 1;
+      return false;
+    }
+    if (ms == watch_last_ms) return false;
+    watch_last_ms = ms;
+    if (observations < 3) ++observations;
+    if (observations < 3) return false;
+    double picture = presented_pts >= 0 ? presented_pts / 10000.0 : timing.first_ms;
+    double lag = (std::min)(ms - watch_start_ms, ms - picture);
+    if (lag < timing.min_stall_ms) return false;
+    if (lag >= timing.gap_count * timing.max_gap_ms) return true;
+    if (timing.pts_ms.empty()) return false;
+    if (presented_pts < 0) return true;  // the first frame is already overdue
+    // A later hold cannot excuse missing the next frame after the one shown.
+    // Allow for sub-millisecond rounding between MF and the MP4 timestamps.
+    auto next = std::upper_bound(timing.pts_ms.begin(), timing.pts_ms.end(), picture + 1.0);
+    return next != timing.pts_ms.end() && ms >= *next + timing.min_stall_ms;
+  }
+
   static LONGLONG clock_pts(double seconds) {
     double ticks = seconds * 10000000.0;
     return ticks >= 0 && ticks < (double)INT64_MAX ? llround(ticks) : INT64_MIN;
   }
 
-  void accept_seek(double seconds, bool asynchronous, double before) {
-    seek_from_pts = sample_pts != INT64_MIN ? sample_pts : clock_pts(before);
-    sample_pts = INT64_MIN;
-    seek_seconds = seconds;
-    seeking = asynchronous;
-    frame_current = false;
+  bool awaiting_ack() const {
+    return picture == Picture::AwaitingAck || picture == Picture::AwaitingAckWithFrame;
   }
 
-  template <class Engine>
-  void finish_seek(Engine *source, DWORD event) {
-    // The only paused sample may have been consumed while MF was still seeking.
-    // A repeated PTS is usable only if the seek actually landed back there.
-    if (event == MF_MEDIA_ENGINE_EVENT_SEEKED && seek_drive && !frame_current && sample_pts != INT64_MIN) {
-      bool changed = seek_from_pts != INT64_MIN && sample_pts != seek_from_pts;
-      if (changed || sample_pts == clock_pts(source->GetCurrentTime())) frame_ready = frame_current = true;
-    }
-    seeking = false;
+  bool holding_seek_frame() const { return !want_play && (picture == Picture::Held || awaiting_ack()); }
+
+  bool has_seek_sample() const {
+    return frame_current || picture == Picture::Latched || picture == Picture::Candidate;
+  }
+
+  void accept_seek(double seconds, bool asynchronous) {
+    observations = 0;
+    // Preserve both the last successful presentation and the most recent
+    // tick (possibly drained). The clock alone is not evidence of a picture.
+    if (presented_pts >= 0) seek_from_pts = presented_pts;
+    presented_pts = INT64_MIN;
+    presented = frame_current = false;
+    picture = Picture::Normal;
+    seek_seconds = seconds;
+    seek_near = pending_seek_near;
+    seeking = asynchronous;
+  }
+
+  double seek_position(double landed) const { return seek_near ? landed : seek_seconds; }
+
+  void land_seek(double landed) {
+    // An old PTS can legitimately be the landing frame, but only if MF
+    // actually offered it during this request.
+    if (has_seek_sample() || picture == Picture::AwaitingAckWithFrame ||
+        (picture == Picture::Preroll && sample_pts >= 0 && sample_pts == clock_pts(seek_position(landed))))
+      frame_current = true;
+    picture = Picture::Landed;
   }
 };
 
 static int win_player_state(View *v) {
   if (v->failed) return v->player_failure;
   WinPlayer *p = v->player;
+  if (p && p->recovering) return 0;
   if (p && p->all_bytes && p->video && !p->frame_ready) return 2;
   return v->ready ? 1 : 0;
 }
@@ -1384,7 +1514,6 @@ static bool win_player_chain_ready(View *v, int w, int h) {
   p->chain_w = w;
   p->chain_h = h;
   win_player_layer_transform(p);
-  mb_render_commit_soon();
   return true;
 }
 
@@ -1454,18 +1583,67 @@ static bool win_player_transfer_to_bgra(WinPlayer *p, int w, int h, std::vector<
   return true;
 }
 
+static void win_player_fail(View *v, const char *why, HRESULT hr);
+static void win_player_video_error(View *v, const char *why, HRESULT hr);
+
+// Probe only on failure. Device removal belongs to the host's shared
+// teardown/rebuild path, not a new decoder or a new chain on this device.
+static bool win_player_device_removed(WinPlayer *p) {
+  if (p->device_removed) return true;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  if (!dev) return true;
+  if (SUCCEEDED(dev->GetDeviceRemovedReason())) return false;
+  p->device_removed = true;
+  p->presented = false;
+  mb_host_request_frame();
+  return true;
+}
+
+static bool win_player_layer_ok(View *v) {
+  WinPlayer *p = v->player;
+  if (!p->layer_failed || !p->visible || !v->ready || !p->video || !mb_render_device()) return true;
+  if (win_player_device_removed(p)) return true;
+  if (!v->failed) win_player_fail(v, "the player cannot attach the video layer", E_FAIL);
+  return false;
+}
+
 // MF may need the old frame drained to finish seeking. Classify it before
 // ticking: consuming that frame can itself clear IsSeeking.
 template <class Engine>
-static bool win_player_sample(View *v, Engine *engine, bool force) {
+static bool win_player_sample(View *v, Engine *engine, bool force, bool discard = false) {
   WinPlayer *p = v->player;
-  bool drain = (!v->ready && p->has_pending_seek) || (p->seeking && engine->IsSeeking());
+  bool landed = p->picture == WinPlayer::Picture::Landed;
+  bool drain = discard || (!v->ready && p->has_pending_seek) ||
+               (p->seeking && !landed && engine->IsSeeking());
   LONGLONG pts = 0;
   HRESULT tick = engine->OnVideoStreamTick(&pts);
+  if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
+      !p->layer_waiting && !win_player_device_removed(p) && !engine->IsSeeking() && !engine->IsEnded() &&
+      engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA)
+    win_player_video_error(v, "the player cannot decode a video frame", tick);
   if (tick == S_OK) {
-    p->sample_pts = drain && p->seeking && !p->seek_drive ? INT64_MIN : pts;
+    p->frame_ready = true;  // even preroll proves that this engine can decode
+    p->presented = false;
     p->frame_current = !drain;
-    if (!drain) p->frame_ready = true;
+    if (p->seeking && !discard) {
+      using Picture = WinPlayer::Picture;
+      bool candidate = p->picture == Picture::Candidate;
+      bool reference = p->seek_from_pts >= 0 || p->picture == Picture::Preroll || candidate;
+      if (!landed) p->picture = Picture::Preroll;
+      if (!p->want_play) {
+        // A first busy tick needs a real reference. A changed sample can
+        // repeat while MF is draining, up to the tick that clears IsSeeking.
+        bool fresh = pts != p->seek_from_pts && pts != p->sample_pts;
+        bool match = (!p->seek_near || landed) &&
+                     pts == WinPlayer::clock_pts(p->seek_position(engine->GetCurrentTime()));
+        bool usable = pts >= 0 && (match || (candidate && pts == p->sample_pts) ||
+                                   (fresh && (!drain || reference)));
+        if (usable && drain) p->picture = engine->IsSeeking() ? Picture::Candidate : Picture::Latched;
+        p->frame_current = usable && !drain;
+        if (!p->frame_current) drain = true;
+      }
+    }
+    p->sample_pts = pts;
   }
 #ifdef MB_WIN_PLAYER_TEST
   win_player_test_tick(v, tick, pts, force, drain);
@@ -1475,11 +1653,58 @@ static bool win_player_sample(View *v, Engine *engine, bool force) {
   return !drain && !p->seeking && p->frame_current && (tick == S_OK || (tick == S_FALSE && force));
 }
 
-static void win_player_render_frame(View *v, bool force) {
-  WinPlayer *p = v ? v->player : NULL;
-  if (!p || !p->engine || v->closed || v->failed || !p->engine->HasVideo()) return;
-  if (!win_player_sample(v, p->engine.Get(), force)) return;
-  if (!p->visible || !p->pic || !mb_render_device()) return;
+// Keep the back buffer and the WIC lock local to one attempt. A retry must
+// release both before replacing the swap chain, without consuming another tick.
+static HRESULT win_player_present(View *v, bool &decoder_error) {
+  WinPlayer *p = v->player;
+  if (!win_player_chain_ready(v, v->vw, v->vh)) return E_FAIL;
+  ComPtr<ID3D11Texture2D> back;
+  HRESULT hr = p->chain->GetBuffer(0, IID_PPV_ARGS(&back));
+  if (FAILED(hr)) return hr;
+  if (p->use_dxgi) {
+    MFVideoNormalizedRect src = {0.0f, 0.0f, 1.0f, 1.0f};
+    RECT dst = {0, 0, v->vw, v->vh};
+    MFARGB border = {0, 0, 0, 255};
+#ifdef MB_WIN_PLAYER_TEST
+    if (v->reject_transfer) {
+      decoder_error = true;
+      return E_FAIL;
+    }
+#endif
+    hr = p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border);
+    if (FAILED(hr)) {
+      decoder_error = true;
+      return hr;
+    }
+  } else {
+    if (!p->wic_frame || p->wic_w != v->vw || p->wic_h != v->vh) {
+      p->wic_frame.Reset();
+      p->wic_w = v->vw;
+      p->wic_h = v->vh;
+    }
+    if (!win_player_transfer_to_wic(p, v->vw, v->vh, p->wic_frame)) return E_FAIL;
+    WICRect rect = {0, 0, v->vw, v->vh};
+    ComPtr<IWICBitmapLock> lk;
+    if (FAILED(p->wic_frame->Lock(&rect, WICBitmapLockRead, &lk))) return E_FAIL;
+    UINT stride = 0, buf_size = 0;
+    BYTE *ptr = NULL;
+    if (FAILED(lk->GetStride(&stride)) || FAILED(lk->GetDataPointer(&buf_size, &ptr)) || !ptr) return E_FAIL;
+    ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+    if (!ctx) return E_FAIL;
+    ctx->UpdateSubresource(back.Get(), 0, NULL, ptr, stride, 0);
+  }
+#ifdef MB_WIN_PLAYER_TEST
+  hr = win_player_test_before_present(v, back.Get());
+  if (hr != S_OK) return hr;
+#endif
+  return p->chain->Present(0, 0);
+}
+
+static void win_player_deliver(View *v) {
+  WinPlayer *p = v->player;
+  if (p->scrub_served) return;
+  if (!win_player_layer_ok(v) || p->device_removed || p->layer_waiting ||
+      !p->visible || !p->pic || !mb_render_device()) return;
   if (v->vw <= 0 || v->vh <= 0) {
     DWORD nw = 0, nh = 0;
     if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
@@ -1488,38 +1713,30 @@ static void win_player_render_frame(View *v, bool force) {
     }
   }
   if (v->vw <= 0 || v->vh <= 0) return;
-  if (!win_player_chain_ready(v, v->vw, v->vh)) return;
-  ComPtr<ID3D11Texture2D> back;
-  if (FAILED(p->chain->GetBuffer(0, IID_PPV_ARGS(&back)))) return;
-  MFVideoNormalizedRect src = {0.0f, 0.0f, 1.0f, 1.0f};
-  RECT dst = {0, 0, v->vw, v->vh};
-  MFARGB border = {0, 0, 0, 255};
-  bool transferred = false;
-  if (p->use_dxgi) {
-    if (SUCCEEDED(p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border))) transferred = true;
-  } else {
-    if (!p->wic_frame || p->wic_w != v->vw || p->wic_h != v->vh) {
-      p->wic_frame.Reset();
-      p->wic_w = v->vw;
-      p->wic_h = v->vh;
-    }
-    if (win_player_transfer_to_wic(p, v->vw, v->vh, p->wic_frame)) {
-      WICRect rect = {0, 0, v->vw, v->vh};
-      ComPtr<IWICBitmapLock> lk;
-      if (SUCCEEDED(p->wic_frame->Lock(&rect, WICBitmapLockRead, &lk))) {
-        UINT stride = 0, buf_size = 0;
-        BYTE *ptr = NULL;
-        if (SUCCEEDED(lk->GetStride(&stride)) && SUCCEEDED(lk->GetDataPointer(&buf_size, &ptr)) && ptr) {
-          ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
-          if (ctx) {
-            ctx->UpdateSubresource(back.Get(), 0, NULL, ptr, stride, 0);
-            transferred = true;
-          }
-        }
-      }
-    }
+  bool decoder_error = false;
+  HRESULT hr = win_player_present(v, decoder_error);
+  if (FAILED(hr) && !decoder_error) {
+    if (win_player_device_removed(p)) return;
+    p->pic->SetContent(NULL);
+    p->chain.Reset();
+    p->wic_frame.Reset();
+    p->chain_w = p->chain_h = 0;
+    hr = win_player_present(v, decoder_error);
   }
-  if (!transferred || p->chain->Present(0, 0) != S_OK) return;
+  if (hr != S_OK) {
+    p->presented = false;
+    p->observations = 0;
+    if (FAILED(hr) && !win_player_device_removed(p)) {
+      if (decoder_error) win_player_video_error(v, "the player cannot transfer a video frame", hr);
+      else win_player_fail(v, "the player cannot present a video frame", hr);
+    }
+    return;  // DXGI_STATUS_OCCLUDED is transient
+  }
+  p->did_present();
+  if (p->scrub_landing && !p->seeking) p->scrub_landing = false;
+#ifdef MB_WIN_PLAYER_TEST
+  win_player_test_presented(v);
+#endif
   mb_render_commit_soon();
   if (!v->drawn) {
     v->drawn = 1;
@@ -1533,24 +1750,121 @@ static double win_player_position_ms(double seconds, double duration_ms) {
   return duration_ms > 0.0 && ms > duration_ms ? duration_ms : ms;
 }
 
-static void win_player_refresh_state(View *v) {
+static bool win_player_known_video(View *v) {
+  return (v->ready && v->player->video) || (v->vw > 0 && v->vh > 0);
+}
+
+static bool win_player_end_seek_wait(View *v);
+
+template <class Engine>
+static void win_player_discard_seek_sample(View *v, Engine *engine) {
+  if (!v->player->has_seek_sample() && engine->HasVideo())
+    win_player_sample(v, engine, false, true);
+}
+
+// Never turn a missing ACK, an empty tick or a repeated preroll into a
+// successful seek. On timeout leave the screen alone and allow a new request.
+template <class Engine>
+static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool force, bool last = false) {
+  WinPlayer *p = v->player;
+  bool landed = p->picture == WinPlayer::Picture::Landed;
+  bool ended = landed && engine->IsEnded();
+  if (!ended && !p->frame_current && p->picture != WinPlayer::Picture::Latched && engine->HasVideo())
+    win_player_sample(v, engine, force || landed);
+  if (v->failed || p->recovering) return false;
+  if (!ended && !last && (!landed || !p->frame_current) && now < p->seek_deadline) return false;
+  // An expired drive never restarts. A first matching ACK may still
+  // settle this request once, using the cached sample or a single tick.
+  using Picture = WinPlayer::Picture;
+  if (!landed && !p->has_pending_seek)
+    p->picture = p->has_seek_sample() ? Picture::AwaitingAckWithFrame : Picture::AwaitingAck;
+  else
+    p->picture = Picture::Held;
+  p->frame_current = landed && p->frame_current && !p->has_pending_seek;
+  p->seeking = false;
+  p->seek_deadline = 0;
+  if (!p->has_pending_seek) {
+    v->ended = ended;
+    if (ended && v->dur > 0) v->pos = v->dur;
+    else if (p->frame_current)
+      v->pos = win_player_position_ms(p->seek_position(engine->GetCurrentTime()), v->dur);
+    else if (win_player_known_video(v) || engine->HasVideo())
+      v->pos = win_player_position_ms(p->seek_from_pts >= 0 ? p->seek_from_pts / 10000000.0 : 0.0, v->dur);
+  }
+  return true;
+}
+
+template <class Engine>
+static void win_player_finish_seek_frame(View *v, Engine *engine, bool force, bool last = false) {
+  if (win_player_seek_frame(v, engine, GetTickCount64(), force, last) && win_player_end_seek_wait(v) &&
+      v->player->frame_current && engine->HasVideo())
+    win_player_deliver(v);
+}
+
+template <class Engine>
+static void win_player_tick_frame(View *v, Engine *engine, bool force, bool time_update) {
+  WinPlayer *p = v->player;
+  // Play interrupted a paused seek. Once MF is idle, resume even if its
+  // SEEKED was lost. Drain A before issuing a queued B, never as B's picture.
+  if (p->seek_deadline && p->want_play && !engine->IsSeeking()) {
+    if (p->has_pending_seek) win_player_discard_seek_sample(v, engine);
+    p->seeking = false;
+    if (!win_player_end_seek_wait(v)) return;
+    force = true;
+  }
+  if (p->seek_deadline && !p->want_play) {
+    win_player_finish_seek_frame(v, engine, force);
+    return;
+  }
+  if (p->holding_seek_frame()) {
+    if (force && p->frame_current && engine->HasVideo()) win_player_deliver(v);
+    return;
+  }
+  if (!engine->HasVideo()) {
+    p->observations = 0;
+    return;
+  }
+  if (win_player_sample(v, engine, force)) win_player_deliver(v);
+  if (!time_update || !p->use_dxgi || !p->timing.max_gap_ms) return;
+  if (v->failed || p->recovering || !v->ready || !v->playing || v->ended || v->buffering ||
+      !p->pic || !mb_render_device() || engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA ||
+      engine->IsPaused() || engine->IsSeeking() || engine->IsEnded()) {
+    p->observations = 0;
+    return;
+  }
+  if (p->video_stalled(engine->GetCurrentTime() * 1000.0) && !win_player_device_removed(p))
+    win_player_video_error(v, "the video stopped advancing", E_FAIL);
+}
+
+static void win_player_render_frame(View *v, bool force, bool time_update = false) {
   WinPlayer *p = v ? v->player : NULL;
-  if (!p || !p->engine) return;
+  if (!p || !p->engine || p->recovering || v->closed || v->failed) return;
+  win_player_tick_frame(v, p->engine.Get(), force, time_update);
+}
+
+static void win_player_refresh_state(View *v, bool seek_landed = false) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine || v->failed || p->recovering) return;
   double d = p->engine->GetDuration();
   v->dur = (isfinite(d) && d >= 0.0) ? d * 1000.0 : -1.0;
   double t = p->engine->GetCurrentTime();
-  if (!p->seeking && !p->has_pending_seek && isfinite(t) && t >= 0.0) v->pos = win_player_position_ms(t, v->dur);
+  // Between successful presentations a long frame can span many normal S_FALSE ticks.
+  bool waiting = p->visible && !p->presented && (p->video || p->engine->HasVideo());
+  if (!p->scrub_served && !p->holding_seek_frame() && (!waiting || seek_landed) && !p->seeking && !p->has_pending_seek && isfinite(t) && t >= 0.0)
+    v->pos = win_player_position_ms(t, v->dur);
   double r = p->engine->GetPlaybackRate();
   if (!p->seek_drive && isfinite(r) && r > 0.0) v->rate = r;
   // MF notifications may have been queued before the last control. Read the engine now, and
   // never turn a pause back into a play (or take an old end for the end of a replay).
-  v->ended = !p->seeking && !p->has_pending_seek && p->engine->IsEnded();
+  v->ended = !p->scrub_served && !p->seeking && !p->has_pending_seek && !p->awaiting_ack() && p->engine->IsEnded();
   v->playing = p->want_play && !v->ended && (p->seeking || !p->engine->IsPaused());
   if (v->vw <= 0 || v->vh <= 0) {
     DWORD nw = 0, nh = 0;
     if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
       v->vw = (int)nw;
       v->vh = (int)nh;
+      if (p->holding_seek_frame() && p->frame_current && !p->presented && p->engine->HasVideo())
+        win_player_deliver(v);
     }
   }
   double ahead = 0.0;
@@ -1585,6 +1899,7 @@ static void win_player_refresh_state(View *v) {
     LeaveCriticalSection(&p->cache->mu);
   }
   v->buffering = !v->ended && reading;
+  if (!v->playing || v->buffering || rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA) p->observations = 0;
   if (!was_buf && v->buffering) {
     v->buf_since = GetTickCount64();
   } else if (was_buf && !v->buffering && v->buf_since) {
@@ -1598,8 +1913,9 @@ static void win_player_refresh_state(View *v) {
 
 static bool win_player_needs_tick(View *v) {
   WinPlayer *p = v->kind == 1 ? v->player : NULL;
-  return p && !v->closed && !v->failed && v->ready && !v->ended && p->want_play && p->visible &&
-         p->video && p->engine && p->pic && mb_render_device();
+  if (!p || v->closed || v->failed || p->recovering || p->device_removed || !v->ready || !p->engine) return false;
+  bool playback = !p->layer_waiting && !v->ended && p->want_play && p->visible && p->video && p->pic;
+  return (playback || (p->seek_deadline && !p->want_play)) && mb_render_device();
 }
 
 static void win_player_update_timer(void);
@@ -1640,8 +1956,8 @@ static void win_player_post_tick() {
     InterlockedExchange(&win_player_tick_pending, 0);
 }
 
-// Vsync-aligned pacer active only while at least one player is playing (DwmFlush on desktop, WaitForSingleObject
-// fallback on headless sessions without DWM composition). Zero CPU/GPU work when paused or hidden.
+// Vsync-aligned pacer for visible playback or a bounded paused seek awaiting
+// its picture. Headless sessions without DWM composition use the same fallback.
 static DWORD WINAPI win_player_pacer_proc(LPVOID arg) {
   HANDLE stop_ev = (HANDLE)arg;
   while (WaitForSingleObject(stop_ev, 0) == WAIT_TIMEOUT) {
@@ -1681,31 +1997,51 @@ static void win_player_update_timer(void) {
 
 // A paused engine can acknowledge the new time without ever decoding it. Play at zero until
 // completion. Set both rates because Play can pick up the default while loading the topology.
-static HRESULT win_player_set_rate(WinPlayer *p, double rate) {
-  HRESULT def = p->engine->SetDefaultPlaybackRate(rate);
-  HRESULT hr = p->engine->SetPlaybackRate(rate);
+template <class Engine>
+static HRESULT win_player_rate(Engine *engine, double rate) {
+  HRESULT def = engine->SetDefaultPlaybackRate(rate);
+  HRESULT hr = engine->SetPlaybackRate(rate);
   return FAILED(def) ? def : hr;
 }
 
-static HRESULT win_player_restore_seek(WinPlayer *p) {
+static HRESULT win_player_set_rate(WinPlayer *p, double rate) { return win_player_rate(p->engine.Get(), rate); }
+
+template <class Engine>
+static HRESULT win_player_restore_on(WinPlayer *p, Engine *engine) {
   if (!p->seek_drive) return S_OK;
-  // Stop before restoring a positive rate unless the user has explicitly resumed.
-  HRESULT hr = p->want_play ? S_OK : p->engine->Pause();
-  if (SUCCEEDED(hr)) {
-    hr = win_player_set_rate(p, p->rate);
-    if (FAILED(hr) && p->rate != 1.0) hr = win_player_set_rate(p, 1.0);
+  if (p->picture == WinPlayer::Picture::Landed) {
+    p->picture = WinPlayer::Picture::Normal;
+    p->seeking = false;
   }
-  if (SUCCEEDED(hr)) hr = p->engine->SetMuted(p->scrubbing || p->muted_headless);
+  if (!p->want_play || !p->seeking) p->seek_deadline = 0;
+  // Stop before restoring a positive rate unless the user has explicitly resumed.
+  HRESULT hr = p->want_play ? S_OK : engine->Pause();
+  if (SUCCEEDED(hr)) {
+    hr = win_player_rate(engine, p->rate);
+    if (FAILED(hr) && p->rate != 1.0) hr = win_player_rate(engine, 1.0);
+  }
+  if (SUCCEEDED(hr)) hr = engine->SetMuted(p->scrubbing || p->muted_headless);
   p->seek_drive = false;
+  p->seek_drive_running = false;
 #ifdef MB_WIN_PLAYER_TEST
   vlog("gen %d seek restore resume=%d hr=0x%08lx", p->gen, (int)p->want_play, (unsigned long)hr);
 #endif
   return hr;
 }
 
-static void win_player_fail(View *v, const char *why, HRESULT hr) {
+static HRESULT win_player_restore_seek(WinPlayer *p) { return win_player_restore_on(p, p->engine.Get()); }
+
+static void win_player_hold_position(View *v) {
   WinPlayer *p = v->player;
-  p->want_play = p->seeking = p->has_pending_seek = false;
+  if (p->visible && !p->seeking && !p->has_pending_seek && p->presented_pts >= 0)
+    v->pos = win_player_position_ms(p->presented_pts / 10000000.0, v->dur);
+  p->presented = false;
+}
+
+static void win_player_fail(View *v, const char *why, HRESULT hr) {
+  win_player_hold_position(v);
+  WinPlayer *p = v->player;
+  p->want_play = p->seeking = p->has_pending_seek = p->scrub_landing = false;
   if (p->seek_drive) win_player_restore_seek(p);
   else if (p->engine) p->engine->Pause();
   v->playing = v->buffering = 0;
@@ -1714,79 +2050,237 @@ static void win_player_fail(View *v, const char *why, HRESULT hr) {
   win_player_update_timer();
 }
 
+static void win_player_do_seek(View *v, bool successor = false);
+
+static bool win_player_end_seek_wait(View *v) {
+  HRESULT hr = win_player_restore_seek(v->player);
+  if (FAILED(hr)) {
+    win_player_fail(v, "the player cannot finish seeking", hr);
+    return false;
+  }
+  if (v->player->has_pending_seek) {
+    win_player_do_seek(v, true);
+    if (!v->player->seeking) v->player->seek_deadline = 0;
+    return false;
+  }
+  v->player->seek_deadline = 0;
+  if (!v->player->seeking) v->player->scrub_landing = false;
+  win_player_update_timer();
+  return true;
+}
+
+static void win_player_arm_seek(View *v) {
+  win_player_update_timer();
+  WinPlayer *p = v->player;
+  if (p->seek_deadline && !p->want_play && !win_player_pacer_thread && !p->recovering && !v->failed) {
+    // There will be no next tick. Close the wait without claiming a picture.
+    win_player_finish_seek_frame(v, p->engine.Get(), true, true);
+  }
+}
+
+template <class Engine>
+static HRESULT win_player_begin_drive(Engine *source, HRESULT zero) {
+  // Play may pick up either rate. Never chase the target at positive speed.
+  if (FAILED(zero) || source->GetPlaybackRate() != 0 || source->GetDefaultPlaybackRate() != 0)
+    return source->Pause();
+  return source->Play();
+}
+
+template <class Engine>
+static void win_player_log_drive(WinPlayer *p, Engine *engine, const char *stage, HRESULT zero, HRESULT drive) {
+#ifdef MB_WIN_PLAYER_TEST
+  vlog("gen %d seek %s zero_hr=0x%08lx drive_hr=0x%08lx rate=%.3f default=%.3f paused=%d seeking=%d ended=%d",
+       p->gen, stage, (unsigned long)zero, (unsigned long)drive, engine->GetPlaybackRate(),
+       engine->GetDefaultPlaybackRate(), (int)!!engine->IsPaused(), (int)!!engine->IsSeeking(),
+       (int)!!engine->IsEnded());
+#else
+  (void)p;
+  (void)engine;
+  (void)stage;
+  (void)zero;
+  (void)drive;
+#endif
+}
+
+// Mute for the drive and start its budget. Never restore here: a failure is the caller's.
+template <class Engine>
+static HRESULT win_player_quiet_on(WinPlayer *p, Engine *engine) {
+  p->seek_drive = true;
+  if (!p->seek_deadline) p->seek_deadline = GetTickCount64() + 2000;
+  return engine->SetMuted(TRUE);
+}
+
+template <class Engine>
+static HRESULT win_player_drive_on(WinPlayer *p, Engine *engine) {
+  if (!p->seek_drive) {
+    HRESULT hr = win_player_quiet_on(p, engine);
+    if (FAILED(hr)) return hr;
+  }
+  HRESULT zero = win_player_rate(engine, 0.0);
+  HRESULT hr = win_player_begin_drive(engine, zero);
+  if (SUCCEEDED(hr)) p->seek_drive_running = true;
+  win_player_log_drive(p, engine, "drive", zero, hr);
+  return hr;
+}
+
 static void win_player_drive_seek(View *v) {
   WinPlayer *p = v->player;
-  if (p->want_play || p->seek_drive) return;
-  p->seek_drive = true;
-  HRESULT hr = p->engine->SetMuted(TRUE);
-  if (SUCCEEDED(hr)) {
-    hr = win_player_set_rate(p, 0.0);
-#ifdef MB_WIN_PLAYER_TEST
-    vlog("gen %d paused seek zero rate hr=0x%08lx", p->gen, (unsigned long)hr);
-#endif
-    // Some formats reject zero. Reset both rates even if only one setter succeeded.
-    // Stay muted and stop on the same seek completion event.
-    if (FAILED(hr)) hr = win_player_set_rate(p, 1.0);
-  }
-  if (SUCCEEDED(hr)) hr = p->engine->Play();
-#ifdef MB_WIN_PLAYER_TEST
-  vlog("gen %d paused seek Play hr=0x%08lx", p->gen, (unsigned long)hr);
-#endif
+  if (p->want_play || p->seek_drive_running) return;
+  HRESULT hr = win_player_drive_on(p, p->engine.Get());
   if (FAILED(hr)) win_player_fail(v, "the player cannot seek while paused", hr);
 }
 
+struct WinSeekOrder {
+  HRESULT drive = S_OK;  // the drive failed, before or after the new time
+  HRESULT seek = E_ABORT;
+  bool seeked = false;
+};
+
+// Scrub a paused video as Media Foundation expects: zero rate and a running drive first,
+// then the new time. A paused engine told the time first can land with its video queue
+// emptied and then return S_FALSE for every tick. An ended engine is not played first,
+// since Play at the end starts over from zero: it is muted at zero rate, and played
+// once the new time has taken it off the end. A drive that does not start leaves the
+// time alone; a time that is refused puts back the mute and rate at once.
+template <class Engine, class Seek>
+static WinSeekOrder win_player_ordered_seek(WinPlayer *p, Engine *engine, bool drive, Seek seek) {
+  WinSeekOrder out;
+  drive = drive && !p->want_play && !p->seek_drive;
+  bool was_ended = drive && engine->IsEnded() != FALSE;
+  if (drive && !was_ended) {
+    out.drive = win_player_drive_on(p, engine);
+    if (FAILED(out.drive)) return out;
+  } else if (was_ended) {
+    out.drive = win_player_quiet_on(p, engine);
+    if (FAILED(out.drive)) return out;
+    HRESULT zero = win_player_rate(engine, 0.0);
+    if (FAILED(zero) && !engine->IsPaused()) {
+      out.drive = engine->Pause();
+      if (FAILED(out.drive)) {
+        win_player_restore_on(p, engine);
+        return out;
+      }
+    }
+  }
+  out.seek = seek();
+  if (FAILED(out.seek)) {
+    if (drive) out.drive = win_player_restore_on(p, engine);
+    return out;
+  }
+  out.seeked = true;
+  if (was_ended && !engine->IsEnded()) {
+    HRESULT zero = win_player_rate(engine, 0.0);
+    out.drive = win_player_begin_drive(engine, zero);
+    if (SUCCEEDED(out.drive)) p->seek_drive_running = true;
+    win_player_log_drive(p, engine, "drive after end", zero, out.drive);
+  }
+  return out;
+}
+
 // Keep one accepted request and coalesce all later targets, including the release of a scrub.
-static void win_player_do_seek(View *v) {
+static void win_player_land_seek(View *v) {
   WinPlayer *p = v->player;
-  if (p->seeking || !p->has_pending_seek || !p->engine || !v->ready) return;
+  if (p->has_pending_seek) win_player_discard_seek_sample(v, p->engine.Get());
+  else if (!p->want_play && (win_player_known_video(v) || p->engine->HasVideo())) {
+    bool late = p->awaiting_ack();
+    p->seeking = true;
+    p->land_seek(p->engine->GetCurrentTime());
+    if (late) {
+      win_player_finish_seek_frame(v, p->engine.Get(), true, true);
+      return;
+    }
+    if (p->engine->IsEnded()) {
+      if (!p->seek_deadline) p->seek_deadline = GetTickCount64();
+      return;
+    }
+    win_player_drive_seek(v);
+    if (!v->failed && (p->engine->GetPlaybackRate() != 0 || p->engine->GetDefaultPlaybackRate() != 0)) {
+      HRESULT hr = p->engine->Pause();
+      if (FAILED(hr)) win_player_fail(v, "the player cannot pause at the seek target", hr);
+    }
+    return;
+  }
+  p->seeking = false;
+  p->picture = WinPlayer::Picture::Normal;
+  if (win_player_end_seek_wait(v)) win_player_render_frame(v, true);
+}
+
+static void win_player_do_seek(View *v, bool successor) {
+  WinPlayer *p = v->player;
+  if (v->failed || p->recovering || p->seeking || !p->has_pending_seek || !p->engine || !v->ready) return;
   p->has_pending_seek = false;
   if (v->dur > 0.0 && p->pending_seek_ms > v->dur) p->pending_seek_ms = v->dur;
   double sec = p->pending_seek_ms / 1000.0;
   double before = p->engine->GetCurrentTime();
-  if (!p->engine->IsSeeking() && !p->engine->IsEnded() && before == sec) {
+  bool picture = !p->want_play && (p->sample_pts >= 0 || p->holding_seek_frame());
+  if (!successor && (!picture || (!p->presented && p->frame_current)) && !p->engine->IsSeeking() &&
+      !p->engine->IsEnded() && before == sec) {
+    p->scrub_landing = false;
     v->pos = p->pending_seek_ms;
     stood(v);
+    if (!p->presented && p->frame_current) win_player_render_frame(v, true);
     return;
   }
+  if (p->awaiting_ack()) p->picture = WinPlayer::Picture::Held;
   if (p->notify) InterlockedIncrement(&p->notify->seek_id);
-  HRESULT hr = p->pending_seek_near && p->engine_ex
-      ? p->engine_ex->SetCurrentTimeEx(sec, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE)
-      : p->engine->SetCurrentTime(sec);
+  bool drive = !p->want_play && (win_player_known_video(v) || p->engine->HasVideo());
+  WinSeekOrder order = win_player_ordered_seek(p, p->engine.Get(), drive, [&]() -> HRESULT {
+    return p->pending_seek_near && p->engine_ex
+        ? p->engine_ex->SetCurrentTimeEx(sec, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE)
+        : p->engine->SetCurrentTime(sec);
+  });
+  HRESULT hr = order.seek;
 #ifdef MB_WIN_PLAYER_TEST
-  vlog("view %d gen %d seek %.3f sec hr=0x%08lx before=%.3f", v->vid, p->gen, sec, (unsigned long)hr, before);
+  vlog("view %d gen %d seek %.3f sec hr=0x%08lx drive_hr=0x%08lx seeked=%d before=%.3f", v->vid, p->gen, sec,
+       (unsigned long)hr, (unsigned long)order.drive, (int)order.seeked, before);
 #endif
+  if (FAILED(order.drive)) {
+    win_player_fail(v, "the player cannot seek while paused", order.drive);
+    stood(v);
+    win_player_arm_seek(v);
+    return;
+  }
   if (SUCCEEDED(hr)) {
-    p->accept_seek(sec, p->engine->IsSeeking() != FALSE, before);
+    p->accept_seek(sec, p->engine->IsSeeking() != FALSE);
     if (p->seeking) {
       v->ended = 0;
       v->pos = p->pending_seek_ms;
-      win_player_drive_seek(v);
+      if (!p->engine->IsEnded()) win_player_drive_seek(v);
     } else {
       // A synchronous seek need not send SEEKED and can land on a nearby key frame.
-      win_player_refresh_state(v);
-      win_player_render_frame(v, true);
+      win_player_land_seek(v);
+      win_player_refresh_state(v, true);
+      if (p->seek_deadline) win_player_render_frame(v, true);
     }
   } else {
     // A rejected seek sends no SEEKED and the engine may already be shut down.
+    p->scrub_landing = false;
     if (isfinite(before) && before >= 0.0) v->pos = win_player_position_ms(before, v->dur);
   }
   stood(v);
-  win_player_update_timer();
+  win_player_arm_seek(v);
 }
+
+#include "win_scrub.h"
 
 static void win_player_start_engine(View *v, bool force_muted = false) {
   WinPlayer *p = v->player;
   if (!p || v->closed || v->failed) return;
   if (p->engine) {
-    if (!p->has_pending_seek && !p->seeking) {
+    win_scrub_reset(p);
+    if (!p->has_pending_seek && !p->seeking && !p->recovering) {
       double t = p->engine->GetCurrentTime();
       p->pending_seek_ms = isfinite(t) && t > 0.0 ? win_player_position_ms(t, v->dur) : v->pos;
       p->pending_seek_near = false;
     }
     p->has_pending_seek = p->has_pending_seek || p->seeking || p->pending_seek_ms > 0.0;
-    p->engine_started = p->seeking = p->seek_drive = false;
-    p->frame_ready = p->frame_current = false;
-    p->sample_pts = p->seek_from_pts = INT64_MIN;
+    p->engine_started = p->seeking = p->seek_drive = p->seek_drive_running = false;
+    p->seek_deadline = 0;
+    p->picture = WinPlayer::Picture::Normal;
+    p->observations = 0;
+    p->frame_ready = p->frame_current = p->presented = false;
+    p->sample_pts = p->seek_from_pts = p->presented_pts = INT64_MIN;
+    p->check_streams = p->check_streams || p->software_only;
     v->ready = v->playing = v->ended = v->buffering = v->drawn = 0;
     v->buf_since = 0;
     v->loaded = false;
@@ -1826,14 +2320,15 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     attrs->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media);
     if (try_dxgi) {
       IMFDXGIDeviceManager *mgr = win_player_get_dxgi_manager();
-      if (mgr) attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
-      else return E_NOINTERFACE;
+      if (!mgr) return E_NOINTERFACE;
+      hr = attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
+      if (FAILED(hr)) return hr;
     }
     return factory->CreateInstance(0, attrs.Get(), &p->engine);
   };
 
   p->use_dxgi = false;
-  HRESULT hr = make_engine(true);
+  HRESULT hr = p->software_only ? E_NOINTERFACE : make_engine(true);
   if (SUCCEEDED(hr) && p->engine) {
     p->use_dxgi = true;
   } else {
@@ -1871,17 +2366,87 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
   p->engine_started = true;
 }
 
+// Restart outside the event/render stack. The queued callback owns no View,
+// engine or cache, and a later seek can supersede the saved position.
+struct WinVideoRetry { int vid, gen; };
+
+static void win_player_retry_ui(void *arg) {
+  WinVideoRetry retry = *(WinVideoRetry *)arg;
+  delete (WinVideoRetry *)arg;
+  View *v = find(retry.vid);
+  if (!v || v->closed || v->failed || !v->player || v->player->gen != retry.gen) return;
+  WinPlayer *p = v->player;
+  if (!p->recovering) return;
+  win_player_start_engine(v, p->muted_headless);
+  p->recovering = false;
+}
+
+static void win_player_video_error(View *v, const char *why, HRESULT hr) {
+  WinPlayer *p = v->player;
+  if (p->recovering || v->failed || p->device_removed) return;
+  // A failed frame or surface alone does not establish a damaged source.
+  if (!p->use_dxgi || p->software_only) return win_player_fail(v, why, hr);
+  vlog("view %d: %s (0x%08lx), retrying in software", v->vid, why, (unsigned long)hr);
+  win_player_hold_position(v);
+  if (!p->has_pending_seek && !p->seeking) {
+    // At the beginning the replacement can use its own first frame. A
+    // redundant pending seek could drain the only paused sample before metadata.
+    p->has_pending_seek = v->pos > 0.0;
+    p->pending_seek_ms = v->pos;
+    p->pending_seek_near = false;
+  }
+  p->software_only = p->recovering = true;
+  p->engine->Pause();
+  v->playing = v->buffering = 0;
+  win_player_update_timer();
+  stood(v);
+  auto *retry = new WinVideoRetry{v->vid, p->gen};
+  if (!mb_app_call(win_player_retry_ui, retry)) {
+    delete retry;
+    p->recovering = false;
+    win_player_fail(v, why, hr);
+  }
+}
+
+// STREAMRENDERINGERROR can mean only audio was lost. Never infer a video
+// track from the MIME hint, or a missing selection from a failed query.
+template <class Engine>
+static bool win_player_lost_video(Engine *engine, bool known_video) {
+  bool has_video = engine->HasVideo() != FALSE;
+  if (known_video && !has_video) return true;
+  DWORD count = 0;
+  if (FAILED(engine->GetNumberOfStreams(&count))) return false;
+  bool video = false, unknown = false;
+  for (DWORD i = 0; i < count; ++i) {
+    PROPVARIANT type = {};
+    HRESULT hr = engine->GetStreamAttribute(i, MF_MT_MAJOR_TYPE, &type);
+    bool known = SUCCEEDED(hr) && type.vt == VT_CLSID && type.puuid;
+    bool picture = known && *type.puuid == MFMediaType_Video;
+    PropVariantClear(&type);
+    if (!known) unknown = true;
+    if (!picture) continue;
+    if (!has_video) return true;
+    video = true;
+    BOOL selected = FALSE;
+    if (FAILED(engine->GetStreamSelection(i, &selected))) unknown = true;
+    else if (selected) return false;
+  }
+  return (video || (known_video && count > 0)) && !unknown;
+}
+
 // SEEKED can precede IsSeeking clearing. Conversely, an idle clock at the target
 // can precede the video sample, so only audio or an actual end can settle early.
 template <class Engine>
-static bool win_player_seek_complete(WinPlayer *p, Engine *engine, DWORD ev) {
+static bool win_player_seek_complete(View *v, Engine *engine, DWORD ev) {
+  WinPlayer *p = v->player;
   if (ev == MF_MEDIA_ENGINE_EVENT_SEEKED) return true;
   // Wait for the paired SEEKED before starting a queued successor.
   if (p->has_pending_seek) return false;
   if (ev != MF_MEDIA_ENGINE_EVENT_TIMEUPDATE && ev != MF_MEDIA_ENGINE_EVENT_CANPLAY &&
       ev != MF_MEDIA_ENGINE_EVENT_ENDED) return false;
   if (engine->IsSeeking()) return false;
-  return engine->IsEnded() || (!engine->HasVideo() && fabs(engine->GetCurrentTime() - p->seek_seconds) <= 1e-7);
+  return engine->IsEnded() || (!engine->HasVideo() && !win_player_known_video(v) &&
+                               fabs(engine->GetCurrentTime() - p->seek_seconds) <= 1e-7);
 }
 
 static void win_player_on_mf_event_ui(void *arg) {
@@ -1897,15 +2462,23 @@ static void win_player_on_mf_event_ui(void *arg) {
   if (!v || v->closed || v->failed || v->kind != 1 || !v->player || v->player->gen != gen || !v->player->engine) return;
   WinPlayer *p = v->player;
 
+  if (p->recovering) return;
+  if (ev == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) p->check_streams = true;
   bool current = !p->notify || seek_id == p->notify->seek_id;
-  if (ev == MF_MEDIA_ENGINE_EVENT_SEEKED && !current) return;
-  if (p->seeking && current && win_player_seek_complete(p, p->engine.Get(), ev)) {
-    p->finish_seek(p->engine.Get(), ev);
-    HRESULT hr = win_player_restore_seek(p);
-    if (FAILED(hr)) return win_player_fail(v, "the player cannot finish seeking", hr);
-    win_player_render_frame(v, true);
-    win_player_do_seek(v);
-    if (v->failed) return;
+  if (ev == MF_MEDIA_ENGINE_EVENT_SEEKED && !current) {
+    // Never acknowledge B with A's token. While B is still busy the
+    // notification can release a queued sample left behind by A.
+    if (p->seeking && p->picture != WinPlayer::Picture::Landed && p->engine->IsSeeking())
+      win_player_discard_seek_sample(v, p->engine.Get());
+    return;
+  }
+  bool landed = current && ((p->awaiting_ack() && ev == MF_MEDIA_ENGINE_EVENT_SEEKED) ||
+                            (p->seeking && p->picture != WinPlayer::Picture::Landed &&
+                             win_player_seek_complete(v, p->engine.Get(), ev)));
+  if (landed) {
+    bool successor = p->has_pending_seek;
+    win_player_land_seek(v);
+    if (successor || v->failed || p->recovering) return;
   }
 
   switch (ev) {
@@ -1914,23 +2487,27 @@ static void win_player_on_mf_event_ui(void *arg) {
     case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
     case MF_MEDIA_ENGINE_EVENT_CANPLAY:
     case MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH: {
-      win_player_refresh_state(v);
       p->video = p->engine->HasVideo() != FALSE;
+      win_player_refresh_state(v);
+      if (v->ready && !win_player_layer_ok(v)) return;
       if (!v->ready && (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || !p->video || (v->vw > 0 && v->vh > 0))) {
         v->ready = 1;
+        if (!win_player_layer_ok(v)) return;
         v->loaded = true;
         v->loading = false;
         vlog("view %d: player ready (%.0f ms, %dx%d)", v->vid, v->dur, v->vw, v->vh);
         win_player_tell_stages(v, "ready");
         if (!v->told) tell(v, 1);
         win_player_do_seek(v);
-        if (v->failed) return;
+        if (v->failed || p->recovering) return;
         if (p->want_play) {
           p->engine->SetPlaybackRate(p->rate);
-          p->engine->Play();
+          HRESULT hr = p->engine->Play();
+          if (FAILED(hr)) return win_player_fail(v, "the player cannot resume", hr);
         }
       }
-      if (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) win_player_render_frame(v, true);
+      if (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA && (!p->holding_seek_frame() || !p->presented))
+        win_player_render_frame(v, true);
       stood(v);
       win_player_update_timer();
       break;
@@ -1945,16 +2522,17 @@ static void win_player_on_mf_event_ui(void *arg) {
     case MF_MEDIA_ENGINE_EVENT_PROGRESS:
     case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE:
     case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
-      win_player_refresh_state(v);
-      if (v->ended) {
+      if (ev == MF_MEDIA_ENGINE_EVENT_WAITING || ev == MF_MEDIA_ENGINE_EVENT_PAUSE) p->observations = 0;
+      win_player_refresh_state(v, landed);
+      if (v->ended && !p->scrub_served) {
         p->want_play = false;
         if (v->dur >= 0.0) v->pos = v->dur;
-      } else if (win_player_needs_tick(v) || ev == MF_MEDIA_ENGINE_EVENT_SEEKED ||
-                 ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE) {
-        win_player_render_frame(v, false);
+      } else if (!p->scrub_served && (win_player_needs_tick(v) || (ev == MF_MEDIA_ENGINE_EVENT_SEEKED && (landed || p->want_play)) ||
+                 ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE)) {
+        win_player_render_frame(v, false, current && ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE);
       }
       stood(v);
-      win_player_update_timer();
+      win_player_arm_seek(v);
       break;
     case MF_MEDIA_ENGINE_EVENT_ERROR: {
       USHORT err_code = (USHORT)p1;
@@ -1970,6 +2548,8 @@ static void win_player_on_mf_event_ui(void *arg) {
         win_player_start_engine(v, true);
         break;
       }
+      if (err_code == MF_MEDIA_ENGINE_ERR_DECODE && p->use_dxgi)
+        return win_player_video_error(v, "the player cannot decode the stream", ext_hr != S_OK ? ext_hr : E_FAIL);
       if (!v->failed) {
         v->player_failure = (err_code == MF_MEDIA_ENGINE_ERR_DECODE || err_code == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED) ? -4 : -1;
         win_player_tell_stages(v, "failed");
@@ -1979,6 +2559,11 @@ static void win_player_on_mf_event_ui(void *arg) {
     }
     default:
       break;
+  }
+  if (p->check_streams && v->ready && !v->failed && !p->recovering && p->engine_ex) {
+    p->check_streams = false;
+    if (win_player_lost_video(p->engine_ex.Get(), v->vw > 0 && v->vh > 0))
+      win_player_video_error(v, "the player lost the video stream", E_FAIL);
   }
 }
 
@@ -2030,6 +2615,7 @@ struct WinFramesJob {
 struct WinFramesDone {
   int vid;
   std::wstring frames;
+  WinFrameTiming timing;
 };
 
 static void win_player_frames_done_ui(void *arg) {
@@ -2037,6 +2623,7 @@ static void win_player_frames_done_ui(void *arg) {
   View *v = find(d->vid);
   if (v && !v->closed && v->kind == 1 && v->player) {
     v->player->frames_running = false;
+    v->player->timing = std::move(d->timing);
     v->frames.swap(d->frames);
     v->frames_said = true;
     vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
@@ -2047,15 +2634,31 @@ static void win_player_frames_done_ui(void *arg) {
 
 static void CALLBACK win_player_frames_worker(PTP_CALLBACK_INSTANCE, void *arg) {
   WinFramesJob *j = (WinFramesJob *)arg;
-  std::wstring out = win_mp4_parse_frames(j->cache);
+  WinFrameTiming timing;
+  std::wstring out = win_mp4_parse_frames(j->cache, &timing);
   j->cache->release();
-  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out)};
+  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out), std::move(timing)};
   delete j;
-  mb_app_call(win_player_frames_done_ui, done);
+  if (!mb_app_call(win_player_frames_done_ui, done)) delete done;
 }
 
 // ---------------------------------------------------------------------------
 // Public hooks called from win_views.cpp
+
+static void win_player_create_layer(View *v) {
+  WinPlayer *p = v->player;
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  if (dc && SUCCEEDED(dc->CreateVisual(&v->box)) && SUCCEEDED(dc->CreateVisual(&v->content)) &&
+      SUCCEEDED(dc->CreateVisual(&p->pic)) && SUCCEEDED(v->box->AddVisual(v->content.Get(), FALSE, NULL)) &&
+      SUCCEEDED(v->content->AddVisual(p->pic.Get(), FALSE, NULL))) {
+    v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
+  } else {
+    p->layer_failed = true;
+    v->box.Reset();
+    v->content.Reset();
+    p->pic.Reset();
+  }
+}
 
 static bool win_player_init(View *v, const std::wstring &mime) {
   if (!win_player_ensure_mf()) return false;
@@ -2065,19 +2668,10 @@ static bool win_player_init(View *v, const std::wstring &mime) {
   p->t_init = GetTickCount64();
   p->vid = v->vid;
   p->video = _wcsnicmp(mime.c_str(), L"video/", 6) == 0;  // until MF identifies the tracks
+  p->scrub_cancel = std::make_shared<WinScrubCancel>();
   p->cache = new WinMediaCache(v->vid);
-  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  if (dc && SUCCEEDED(dc->CreateVisual(&v->box)) && SUCCEEDED(dc->CreateVisual(&v->content)) &&
-      SUCCEEDED(dc->CreateVisual(&p->pic))) {
-    v->box->AddVisual(v->content.Get(), FALSE, NULL);
-    v->content->AddVisual(p->pic.Get(), FALSE, NULL);
-    v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
-  } else {
-    v->box.Reset();
-    v->content.Reset();
-    p->pic.Reset();
-  }
   v->player = p;
+  win_player_create_layer(v);
   return true;
 }
 
@@ -2085,6 +2679,7 @@ static void win_player_close(View *v) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p) return;
   v->player = NULL;
+  win_scrub_reset(p);
   p->grab_gen++;
   if (p->notify) p->notify->detach();
   if (p->cache) p->cache->close();
@@ -2145,6 +2740,8 @@ static void win_player_device_lost(View *v) {
   p->chain.Reset();
   p->chain_w = 0;
   p->chain_h = 0;
+  p->presented = p->layer_failed = p->layer_waiting = false;
+  p->observations = 0;
   v->drawn = 0;
   stood(v);
   win_player_update_timer();
@@ -2152,14 +2749,27 @@ static void win_player_device_lost(View *v) {
 
 static void win_player_device_restored(View *v) {
   WinPlayer *p = v ? v->player : NULL;
-  if (!p || !v->content) return;
+  if (!p || v->failed || !mb_render_device()) return;
+  p->device_removed = false;
+  p->observations = 0;
+  if (p->layer_waiting) return;
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  if (dc && SUCCEEDED(dc->CreateVisual(&p->pic)) && p->pic) {
-    v->content->AddVisual(p->pic.Get(), FALSE, NULL);
-    win_player_layer_transform(p);
-    win_player_render_frame(v, true);
-    win_player_update_timer();
+  if (!p->pic && (!dc || !v->content || FAILED(dc->CreateVisual(&p->pic)) || !p->pic ||
+                 FAILED(v->content->AddVisual(p->pic.Get(), FALSE, NULL)))) {
+    p->pic.Reset();
+    p->layer_failed = true;
   }
+  if (!win_player_layer_ok(v) || p->layer_failed) return;
+  // An old manager on a new software device can keep ticking S_FALSE forever.
+  if (p->use_dxgi && win_player_dxgi_state < 0 && p->engine && p->engine->HasVideo())
+    return win_player_video_error(v, "the restored device cannot decode video", E_FAIL);
+  win_player_layer_transform(p);
+  if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
+    win_scrub_show(v, p->scrub_shown_ms);
+  } else {
+    win_player_render_frame(v, true);
+  }
+  win_player_update_timer();
 }
 
 static void win_player_set_visible(View *v, bool vis) {
@@ -2167,6 +2777,15 @@ static void win_player_set_visible(View *v, bool vis) {
   if (!p) return;
   bool was = p->visible;
   p->visible = vis;
+  if (!vis) {
+    p->observations = 0;
+    // Hidden playback advances without Present. Never rewind to the last
+    // visible frame if the first upload after showing fails.
+    if (!p->want_play && p->presented_pts >= 0) p->seek_from_pts = p->presented_pts;
+    p->presented = false;
+    p->presented_pts = INT64_MIN;
+  }
+  if (vis && !win_player_layer_ok(v)) return;
   if (vis && !was && p->engine) {
     win_player_render_frame(v, true);
   }
@@ -2175,8 +2794,8 @@ static void win_player_set_visible(View *v, bool vis) {
 
 static bool win_player_can_copy_frame(View *v) {
   WinPlayer *p = v ? v->player : NULL;
-  return p && p->engine && p->visible && !v->closed && !v->failed && v->drawn && p->frame_current &&
-         !p->seeking && !p->has_pending_seek && v->vw > 0 && v->vh > 0;
+  return p && p->engine && p->visible && !v->closed && !v->failed && v->drawn && p->frame_current && p->presented &&
+         !p->scrub_served && !p->scrub_landing && !p->seeking && !p->has_pending_seek && v->vw > 0 && v->vh > 0;
 }
 
 static void win_player_grab_shown(View *v, double side) {
@@ -2225,59 +2844,111 @@ static void win_player_control(View *v, int op, double value) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || (v->failed && op <= 11)) return;
   switch (op) {
-    case 1:  // play
+    case 1: {  // play
+      double resume_ms = -1.0;
+      if (p->scrubbing || p->scrub_served || p->scrub_landing) {
+        if (p->scrub_served) resume_ms = p->scrub_shown_ms;
+        win_scrub_on(v, false, false);
+        p->scrub_landing = false;
+      }
+      if (p->holding_seek_frame()) p->picture = WinPlayer::Picture::Normal;
       p->want_play = true;
-      if (p->engine && v->ready) {
-        if (v->ended) {
+      if (p->engine && v->ready && !p->recovering) {
+        HRESULT hr = S_OK;
+        if (p->seek_drive) {
+          hr = win_player_restore_seek(p);
+          if (FAILED(hr)) return win_player_fail(v, "the player cannot resume", hr);
+        }
+        if (resume_ms >= 0.0) {
+          v->ended = 0;
+          p->has_pending_seek = true;
+          p->pending_seek_ms = resume_ms;
+          p->pending_seek_near = false;
+        } else if (!p->has_pending_seek && v->ended) {
           p->has_pending_seek = true;
           p->pending_seek_ms = 0.0;
           p->pending_seek_near = false;
-          win_player_do_seek(v);
         }
-        HRESULT hr = S_OK;
-        if (p->seek_drive) hr = win_player_restore_seek(p);
-        else p->engine->SetPlaybackRate(p->rate);
-        if (SUCCEEDED(hr)) hr = p->engine->Play();
+        if (p->has_pending_seek && !p->seeking) {
+          win_player_do_seek(v);
+          if (v->failed || p->recovering) return;
+        }
+        if (!p->seek_drive) p->engine->SetPlaybackRate(p->rate);
+        hr = p->engine->Play();
         if (FAILED(hr)) return win_player_fail(v, "the player cannot resume", hr);
       }
       win_player_update_timer();
       break;
+    }
     case 2:  // pause
+      p->observations = 0;
       p->want_play = false;
-      if (p->seeking) win_player_drive_seek(v);
+      if (p->seeking && !p->recovering) win_player_drive_seek(v);
       else if (p->engine) p->engine->Pause();
       v->playing = v->buffering = 0;
       v->buf_since = 0;
       stood(v);
-      win_player_update_timer();
+      win_player_arm_seek(v);
       break;
     case 3:   // exact seek
-    case 11:  // approximate/keyframe seek
+    case 11: {  // approximate/keyframe seek
+      double ms = value > 0.0 ? value : 0.0;
+      if (v->dur > 0 && ms > v->dur) ms = v->dur;
+      bool approximate = op == 11;
+      if (op == 3 && p->scrubbing && !p->recovering && v->ready && !p->scrub_unavailable &&
+          (win_player_known_video(v) || (p->engine && p->engine->HasVideo()))) {
+        if (win_scrub_to(v, ms)) {
+          v->pos = ms;
+          v->ended = 0;
+          stood(v);
+          return;
+        }
+      }
+      if (op == 11 && p->scrub_served) p->scrub_served = false;
+      if (!p->recovering && (p->seeking || (p->holding_seek_frame() && p->frame_current)) &&
+          p->seek_seconds == ms / 1000.0 && p->seek_near == approximate) {
+        if (p->has_pending_seek) {
+          p->has_pending_seek = false;
+          p->pending_seek_ms = v->pos = ms;
+          p->pending_seek_near = approximate;
+          stood(v);
+        } else if (!p->seeking && !p->presented && p->frame_current) {
+          p->scrub_landing = false;
+          v->pos = ms;
+          stood(v);
+          win_player_render_frame(v, true);
+        }
+        return;
+      }
+      p->observations = 0;
+      bool replacing = p->picture == WinPlayer::Picture::Landed;
+      if (replacing && !p->recovering && !win_player_end_seek_wait(v)) return;
       p->has_pending_seek = true;
-      p->pending_seek_ms = value > 0.0 ? value : 0.0;
-      p->pending_seek_near = op == 11;
-      if (!v->ready || p->seeking) {
-        v->pos = p->pending_seek_ms;
+      p->pending_seek_ms = ms;
+      p->pending_seek_near = approximate;
+      if (!v->ready || p->seeking || p->recovering) {
+        v->pos = ms;
         stood(v);
       } else {
-        win_player_do_seek(v);
+        win_player_do_seek(v, replacing);
       }
       break;
+    }
     case 9:  // scrub on/off
-      p->scrubbing = value > 0.0;
-      if (p->engine && !p->seek_drive) p->engine->SetMuted(p->scrubbing || p->muted_headless);
+      p->observations = 0;
+      win_scrub_on(v, value > 0.0, true);
       break;
     case 4:  // playback rate
       if (value > 0.0) {
         p->rate = value;
         v->rate = value;
-        if (p->engine && !p->seek_drive) win_player_set_rate(p, value);
+        if (p->engine && !p->recovering && !p->seek_drive) win_player_set_rate(p, value);
         stood(v);
       }
       break;
     case 10:  // volume
       p->volume = value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
-      if (p->engine) p->engine->SetVolume(p->volume);
+      if (p->engine && !p->recovering) p->engine->SetVolume(p->volume);
       break;
     case 20:  // frames()
       if (!v->frames_said && !p->frames_running) {

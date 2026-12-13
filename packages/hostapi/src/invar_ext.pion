@@ -18,6 +18,7 @@ pub struct HostExt {
   pub mut atlas_pages_most : (Bool) -> Int
   pub mut atlas_pages_now : (Bool) -> Int
   pub mut atlas_pages : (Bool, Int) -> Bool
+  pub mut atlas_initial_size : (Bool) -> Int
   pub mut ime_field_session : (Int) -> Unit
   pub mut update_mark_ready : () -> Unit
   pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
@@ -47,6 +48,7 @@ pub fn HostExt::noop() -> HostExt {
     atlas_pages_most: fn(_colour : Bool) -> Int { 1 },
     atlas_pages_now: fn(_colour : Bool) -> Int { 1 },
     atlas_pages: fn(_colour : Bool, n : Int) -> Bool { n == 1 },
+    atlas_initial_size: fn(_colour : Bool) -> Int { 0 },
     ime_field_session: fn(_session : Int) -> Unit { () },
     update_mark_ready: fn() -> Unit { () },
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
@@ -128,6 +130,7 @@ struct MidiHooks {
 struct WindowOverlayHooks {
   mut screen_work_area : (Int) -> (Double, Double, Double, Double)
   mut window_set_level : (Int, Int) -> Unit
+  mut window_level_supported : () -> Bool
   mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
   mut window_set_ignores_mouse : (Int, Bool) -> Unit
   mut window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit
@@ -152,6 +155,8 @@ struct BrowserCookieHooks {
 }
 
 struct DisplayCaptureHooks {
+  mut start : (Int, Int, Int, Int, Int) -> Int
+  mut stop : (Int) -> Unit
   mut capture : (Int, Int, Int) -> Int
   mut capture_at_cursor : (Int, Int) -> Int
 }
@@ -290,6 +295,9 @@ pub let layer_tex_base : Int = 12582912
 /// Flag bit for `shader_run`: request an `RGBA16F` half-float offscreen target texture
 /// when supported by the GPU (falling back gracefully to 8-bit RGBA when unavailable).
 pub let shader_flag_float16 : Int = 1
+
+/// Generate a complete mip chain after writing the custom shader target.
+pub let shader_flag_mipmaps : Int = 2
 
 /// Maximum scalar float uniforms accepted by `shader_run` (16 `vec4` slots = 64 floats).
 pub let shader_max_uniforms : Int = 64
@@ -504,6 +512,7 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
   WindowOverlayHooks::{
     screen_work_area: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_level: fn(_wid : Int, _level : Int) -> Unit { () },
+    window_level_supported: fn() { false },
     screen_full_bounds: fn(_wid : Int) -> (Double, Double, Double, Double) { (0.0, 0.0, 0.0, 0.0) },
     window_set_ignores_mouse: fn(_wid : Int, _ignores : Bool) -> Unit { () },
     window_set_hit_rects: fn(_wid : Int, _rects : Array[(Double, Double, Double, Double)]) -> Unit { () },
@@ -520,9 +529,11 @@ let window_overlay_hooks : WindowOverlayHooks = window_overlay_hooks_noop()
 pub fn set_window_overlay_hooks(
   screen_work_area : (Int) -> (Double, Double, Double, Double),
   window_set_level : (Int, Int) -> Unit,
+  level_supported~ : () -> Bool = fn() { false },
 ) -> Unit {
   window_overlay_hooks.screen_work_area = screen_work_area
   window_overlay_hooks.window_set_level = window_set_level
+  window_overlay_hooks.window_level_supported = level_supported
 }
 
 /// Installs extended desktop overlay window hooks (`screen_full_bounds`, `window_set_ignores_mouse`)
@@ -562,6 +573,7 @@ pub fn reset_window_overlay_hooks() -> Unit {
   let d = window_overlay_hooks_noop()
   window_overlay_hooks.screen_work_area = d.screen_work_area
   window_overlay_hooks.window_set_level = d.window_set_level
+  window_overlay_hooks.window_level_supported = d.window_level_supported
   window_overlay_hooks.screen_full_bounds = d.screen_full_bounds
   window_overlay_hooks.window_set_ignores_mouse = d.window_set_ignores_mouse
   window_overlay_hooks.window_set_hit_rects = d.window_set_hit_rects
@@ -578,6 +590,7 @@ let has_saved_window_overlay_hooks : Array[Bool] = [false]
 pub fn save_window_overlay_hooks() -> Unit {
   saved_window_overlay_hooks.screen_work_area = window_overlay_hooks.screen_work_area
   saved_window_overlay_hooks.window_set_level = window_overlay_hooks.window_set_level
+  saved_window_overlay_hooks.window_level_supported = window_overlay_hooks.window_level_supported
   saved_window_overlay_hooks.screen_full_bounds = window_overlay_hooks.screen_full_bounds
   saved_window_overlay_hooks.window_set_ignores_mouse = window_overlay_hooks.window_set_ignores_mouse
   saved_window_overlay_hooks.window_set_hit_rects = window_overlay_hooks.window_set_hit_rects
@@ -594,6 +607,7 @@ pub fn restore_window_overlay_hooks() -> Unit {
     has_saved_window_overlay_hooks[0] = false
     window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
     window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
+    window_overlay_hooks.window_level_supported = saved_window_overlay_hooks.window_level_supported
     window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
     window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
     window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
@@ -725,12 +739,20 @@ pub fn restore_browser_cookie_hooks() -> Unit {
 
 fn display_capture_hooks_noop() -> DisplayCaptureHooks {
   DisplayCaptureHooks::{
+    start: fn(_, _, _, _, _) { 0 },
+    stop: fn(_) { () },
     capture: fn(_wid : Int, _layer_id : Int, _max_dim : Int) -> Int { 0 },
     capture_at_cursor: fn(_layer_id : Int, _max_dim : Int) -> Int { 0 },
   }
 }
 
 let display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
+
+/// A stream source of -1 selects the monitor under the cursor at start.
+pub fn set_display_capture_stream_hooks(start : (Int, Int, Int, Int, Int) -> Int, stop : (Int) -> Unit) -> Unit {
+  display_capture_hooks.start = start
+  display_capture_hooks.stop = stop
+}
 
 /// Installs the desktop display single-frame GPU backdrop capture hook (`display_capture_to_layer`) alongside `HostExt`.
 pub fn set_display_capture_hook(capture : (Int, Int, Int) -> Int) -> Unit {
@@ -746,6 +768,8 @@ pub fn set_display_capture_cursor_hook(capture_at_cursor : (Int, Int) -> Int) ->
 pub fn reset_display_capture_hook() -> Unit {
   let d = display_capture_hooks_noop()
   display_capture_hooks.capture = d.capture
+  display_capture_hooks.start = d.start
+  display_capture_hooks.stop = d.stop
   display_capture_hooks.capture_at_cursor = d.capture_at_cursor
 }
 
@@ -755,6 +779,8 @@ let has_saved_display_capture_hooks : Array[Bool] = [false]
 /// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
 pub fn save_display_capture_hook() -> Unit {
   saved_display_capture_hooks.capture = display_capture_hooks.capture
+  saved_display_capture_hooks.start = display_capture_hooks.start
+  saved_display_capture_hooks.stop = display_capture_hooks.stop
   saved_display_capture_hooks.capture_at_cursor = display_capture_hooks.capture_at_cursor
   has_saved_display_capture_hooks[0] = true
 }
@@ -764,6 +790,8 @@ pub fn restore_display_capture_hook() -> Unit {
   if has_saved_display_capture_hooks[0] {
     has_saved_display_capture_hooks[0] = false
     display_capture_hooks.capture = saved_display_capture_hooks.capture
+    display_capture_hooks.start = saved_display_capture_hooks.start
+    display_capture_hooks.stop = saved_display_capture_hooks.stop
     display_capture_hooks.capture_at_cursor = saved_display_capture_hooks.capture_at_cursor
   }
 }
@@ -1601,11 +1629,18 @@ pub fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
   (x, y, w, h)
 }
 
+/// Whether this host can request that a window stay above normal windows. On Linux, query
+/// after GTK opens the display. The X11 window manager decides whether to honor each request.
+pub fn window_level_supported() -> Bool {
+  (window_overlay_hooks.window_level_supported)()
+}
+
 /// Updates the desired OS stacking level of window `wid` (`0` = primary window, `> 0` = secondary
 /// window from `window_open_id`).
 /// - macOS: maps all four `WindowLevel` tiers to `NSWindowLevel` (`Normal`/`Floating`/`MainMenu`/`Status`).
 /// - Windows: maps `Normal` to `HWND_NOTOPMOST` and elevated tiers (`Floating`/`MainMenu`/`Status`) to `HWND_TOPMOST`.
-/// - Linux / iOS / Android / Web: currently a no-op.
+/// - Linux X11: requests EWMH ABOVE for all elevated tiers and removes it for Normal.
+/// - Native Wayland / iOS / Android / Web: no-op.
 /// For windows opened with `"stepDownOnResign": true` on macOS/Windows, updates the desired active
 /// level immediately while keeping the window stepped down to `Normal` if the app is currently
 /// inactive, restoring the desired level when the app regains focus. No-op if `wid < 0`.
@@ -2367,14 +2402,48 @@ pub fn display_capture_at_cursor_to_layer(layer_id : Int, max_dim~ : Int = 0) ->
   if req_id > 0 { req_id } else { 0 }
 }
 
+fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Bool) -> Int {
+  if layer <= 0 || fps <= 0 || dim < 0 {
+    return 0
+  }
+  let id = (display_capture_hooks.start)(wid, layer, fps, dim, if mips { 1 } else { 0 })
+  if id > 0 { id } else { 0 }
+}
+
+/// Stream the display containing window `wid` to a retained layer. Zero means unavailable.
+/// Each GPU update posts a `display_capture_stream` result. An error ends the stream.
+pub fn display_capture_stream_start(wid : Int, target : Int, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
+  if wid < 0 { return 0 }
+  start_capture_stream(wid, target, max_fps, max_dim, mipmaps)
+}
+
+/// Select the display under the pointer once, when starting the stream.
+pub fn display_capture_stream_at_cursor(target : Int, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
+  start_capture_stream(-1, target, max_fps, max_dim, mipmaps)
+}
+
+pub fn display_capture_stream_stop(handle : Int) -> Unit {
+  if handle > 0 {
+    (display_capture_hooks.stop)(handle)
+  }
+}
+
 /// Parses a `"display_capture"` completion event from a `system_channel` JSON payload, if present.
 pub fn system_display_capture(json : String) -> Option[DisplayCaptureResult] {
+  capture_result(json, "display_capture")
+}
+
+pub fn system_display_capture_stream(json : String) -> Option[DisplayCaptureResult] {
+  capture_result(json, "display_capture_stream")
+}
+
+fn capture_result(json : String, key : String) -> Option[DisplayCaptureResult] {
   let v = match codec::parse_json(json) {
     Ok(parsed) => parsed
     Err(_) => return None
   }
   guard v is .Object(m) else { return None }
-  match m.get("display_capture") {
+  match m.get(key) {
     Some(.Object(o)) => {
       let id = ext_json_num(o, "id").to_int()
       let layer_id = ext_json_num(o, "layer").to_int()
@@ -2538,6 +2607,14 @@ pub fn atlas_pages_now(colour : Bool) -> Int {
 /// as it had, keep their pixels, a page more starts empty. Whether it has them.
 pub fn atlas_pages(colour : Bool, n : Int) -> Bool {
   (current_host_ext.ext.atlas_pages)(colour, n)
+}
+
+///|
+/// The initial physical side of page 0 of the host's glyph atlas (falling back to `atlas_size(colour)` when the host
+/// returns 0 or allocates the full page upfront).
+pub fn atlas_initial_size(colour : Bool) -> Int {
+  let init = (current_host_ext.ext.atlas_initial_size)(colour)
+  if init > 0 { init } else { atlas_size(colour) }
 }
 
 /// Reports the active IME causal edit epoch to the host (0: unfocused, >0: editor epoch, <0: key catcher epoch).

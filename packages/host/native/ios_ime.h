@@ -91,6 +91,23 @@ static inline void mb_ime_set(id<MBImeView> v, BOOL active, CGRect caret, NSStri
   if (!v.imeActive && (was || v.isFirstResponder)) [v resignFirstResponder];
 }
 
+// Whether the system's edit menu may offer Select (canPerformAction: select:, with a word at the caret: ios_text_doc.h's
+// mb_doc_word_at): over the focused field's caret (nothing picked), where it has words, not a secret's (`secret`:
+// ime_action 4), nothing being composed; as UITextField offers it. The pasteboard is never read for it.
+static inline BOOL mb_ime_can_select(id<MBImeView> v, BOOL secret) {
+  return v && v.imeActive && !secret && v.marked.location == NSNotFound && v.sel.length == 0 && v.doc.length > 0;
+}
+
+// What is picked in the keyboard's copy of the field moved by the view itself to `r` (Select's word), its input delegate
+// told, as a selection the view moves is told to it.
+static inline void mb_ime_put_sel(id<MBImeView> v, NSRange r) {
+  if (!v || NSEqualRanges(v.sel, r)) return;
+  id<MBImeDelegate> d = [v imeInputDelegate];
+  [d selectionWillChange:v];
+  v.sel = r;
+  [d selectionDidChange:v];
+}
+
 // Minimum height (in points) above the bottom safe area for a docked keyboard frame to count as a full on-screen
 // software keyboard rather than an off-screen frame or a hardware-keyboard shortcut bar (~35-69 pt).
 #define MB_IME_SOFT_KB_MIN_OVER 120.0

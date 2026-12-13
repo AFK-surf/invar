@@ -227,8 +227,10 @@ fn view_handed_comes(c : Ctx) -> Unit {
 // moved to 00_init_order.pion: view_due
 
 ///|
-/// How many times what a point would hit may have changed, as the tree said it when it was last brought (Tree::hits_said):
-/// past it, what a paint finds changed (view_brought).
+/// How many times structural/cover hit-testing may have changed, as the tree said it when it was last brought
+/// (`Tree::covers_said`, driving `view_due` and `NativeView::tell_covers`): past it, what a paint's covers find
+/// changed (`view_brought`). Ephemeral pointer-hold / hover-cell tracking stays on `Tree::hits_said()`
+/// (`view_point_seen` / `view_hand_at`) so it does not trigger repaints.
 // kept across runs: only a count
 // moved to 00_init_order.pion: view_hits_seen
 
@@ -497,6 +499,12 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
       Option::None => None
     }
   }
+  let measuring_face = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_face()
+      Option::None => 0
+    }
+  }
   let measuring_ox = fn() {
     match made.v {
       Some(tree) => tree.measuring_origin_x()
@@ -532,27 +540,27 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     })
   }, measure=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure(words, look, width, scale, tabular=measuring_tab())
+      view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_runs=fn(runs, look, set, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_measure(runs, look, set, width, scale, tabular=measuring_tab())
+      view_runs_measure(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_kept=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab())
+      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_runs_kept=fn(runs, look, set, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_measure_kept(runs, look, set, width, scale, tabular=measuring_tab())
+      view_runs_measure_kept(runs, look, set, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_runs_least=fn(runs, look, set, scale) {
     with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-      view_runs_least(runs, look, set, scale, tabular=measuring_tab())
+      view_runs_least(runs, look, set, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, measure_shorter=fn(words, shorter, look, width, scale) {
     with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
-      view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab())
+      view_shorter_measure(words, shorter, look, width, scale, tabular=measuring_tab(), face=measuring_face())
     })
   }, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
   made.v = Some(t)
@@ -572,6 +580,9 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   t.on_modals(fn() {
     in_window(tree_wid, fn() { view_modals_told() })
   })
+  t.on_look_set(Some(fn() {
+    in_window(tree_wid, fn() { h_frame_owed() })
+  }))
   // (what of an old view takes a press there, who it is: a hold going through to it handed so, its from then; where
   // none, what of the tree is drawn small over it reached from round it, Tree::reached)
   t.hosts_at(fn(island, x, y) { old_taker_at(t, island, x, y) })
@@ -679,6 +690,8 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   // (its work by part, for the hangs found in it: journal.pion, @hostapi.work_part's clock and note)
   t.timed_by(Some((fn() { hostapi::work_began() }, fn(what, ms) { hostapi::work_took(what, ms) })))
   view_app.v = Some(t)
+  view_hits_seen.v = t.covers_said()
+  view_scroll_hits_seen.v = t.scroll_covers_said()
   view_due.v.set(view_due.v.untracked() + 1)
   // (the tree in place of the one before, whole: whether the app takes back, as it has it, told the host now, as a change
   // to it is: what it takes it by said as it was made, before what tells of its changes was set)
@@ -718,11 +731,14 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   view_skip_forget()
   let old_tree = window_zero_tree.v
   window_zero_tree.v = None
+  view_hits_seen.v = 0
+  view_scroll_hits_seen.v = 0
   if window_now.now == 0 {
     view_app.v = None
   }
   match old_tree {
     Some(t) => {
+      t.on_look_set(None)
       dispose_primary_tree(t)
       // the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
       // node is, View::owns: this whatever of them were not), and what was counted of walks (zz_invar_words_scopes.pion)
@@ -915,21 +931,21 @@ fn view_forget() -> Unit {
 /// Words of a node made once measured as they are drawn (text.pion), in `width` (< 0: as wide as they are): at the
 /// size of words `scale` its node's are at (View::words_scale's: the system's, as an old view's are, Ctx::sp, but where
 /// it says its words are as said), the look's size and line said at 1.
-fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
-  view_words_measure_set(words, look, false, width, scale, tabular=tabular)
+fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
+  view_words_measure_set(words, look, false, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// Words of a node made once that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_kept`.
-fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
-  view_words_measure_set(words, look, true, width, scale, tabular=tabular)
+fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
+  view_words_measure_set(words, look, true, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// Words of a node made once measured as they are drawn (view_words_measure), their line breaks kept where `kept`.
-fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None) -> (Double, Double) {
-  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style_for(tabular, look), max_lines=look.max_lines)
+fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
+  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style_for(tabular, look, face=face), max_lines=look.max_lines)
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_words_first_told(tl)
   // (broken onto more lines than their own where the width ran out: as wide as it, as an old view's words are, leaf_size;
@@ -993,7 +1009,7 @@ pub fn words_ahead_able() -> Bool {
 /// Prewarm shaping, layout, and quarter-pixel-aligned background glyph rasterization for `words` at horizontal
 /// window origin `origin_x` without creating View nodes or touching the tree's first-measure baseline.
 /// Returns the laid-out width (or 0.0 when empty or disabled).
-pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, scale : Double, width? : Double, kept? : Bool, tabular? : Option[Bool]) -> Double {
+pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, scale : Double, width? : Double, kept? : Bool, tabular? : Option[Bool], face~ : Int = 0) -> Double {
   let width = width.unwrap_or(-1.0)
   let kept = kept.unwrap_or(false)
   let tabular = match tabular { Some(v) => v, None => Option::None }
@@ -1006,7 +1022,7 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     let (size, line, style, spacing) = (
       view_sp(scale, look.size),
       view_line(scale, look),
-      view_words_style(tabular=tabular, look=look),
+      view_words_style(tabular=tabular, look=look, face=face),
       view_spacing(scale, look),
     )
     let max_w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
@@ -1029,15 +1045,15 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
 /// The lines a node's own plain words `shown` (looked `look`, at the host's size of words `scale`) are drawn as in the
 /// box of its words `tw` wide (Tree::words_frame): wrapped in it, or on one line cut to it ending in an ellipsis, as an
 /// old view's words on one line are. Ctx::view_made draws them so; Tester::lines_of and text_runs read them so.
-fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool]) -> TextLayout {
+fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Double, tw : Double, breaks : Bool, tabular : Option[Bool], rtl~ : Bool = false, face~ : Int = 0) -> TextLayout {
   let size = view_sp(scale, look.size)
   let line = view_line(scale, look)
-  let style = view_words_style_for(tabular, look)
+  let style = view_words_style_for(tabular, look, face=face)
   let spacing = view_spacing(scale, look)
   let words = view_words_set(shown, look, breaks)
-  let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
+  let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
   if !look.wrap && tl.w > tw + 0.5 {
-    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=rtl) })
   } else {
     tl
   }
@@ -1056,11 +1072,11 @@ pub fn words_ahead_flush() -> Unit {
 /// How wide a node's words too wide for `width` on one line are drawn where they say `shorter` ways (View::shorter), as
 /// an old view's are laid out (said_in: the first that fits whole, else the last cut with an ellipsis), at `scale`
 /// (view_words_measure's).
-fn view_shorter_measure(words : String, shorter : Array[String], look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> Double {
+fn view_shorter_measure(words : String, shorter : Array[String], look : view::WordsLook, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> Double {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let lay = fn(s : String, keep_tabular : Bool) {
-    layout_text(s, view_sp(scale, look.size), look.weight, 1.0e9, false, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular), keep_tabular=keep_tabular)
+    layout_text(s, view_sp(scale, look.size), look.weight, 1.0e9, false, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(tabular=tabular, face=face), keep_tabular=keep_tabular)
   }
   // (set on one line as they are drawn, its own and the shorter ones alike: view_words_set)
   let words = view_words_set(words, look, false)
@@ -1071,7 +1087,7 @@ fn view_shorter_measure(words : String, shorter : Array[String], look : view::Wo
 /// How a node's words are shaped besides their size and weight: their digits all one width where the node or the tree's
 /// theme says so (View::words_tabular, Theme::tabular), as an old view's words are where they say nothing of it
 /// (Ctx::text).
-fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook) -> Int {
+fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook, face~ : Int = 0) -> Int {
   let tab_eff = match tabular {
     Some(_) => tabular
     Option::None => look.tabular
@@ -1085,18 +1101,18 @@ fn view_words_style_for(tabular : Option[Bool], look : view::WordsLook) -> Int {
   if use_tab {
     bits = bits | hostapi::style_tabular
   }
-  bits
+  bits | words_face_style(face)
 }
 
-fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsLook) -> Int {
+fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsLook, face~ : Int = 0) -> Int {
   match look {
-    Some(k) => view_words_style_for(tabular, k)
+    Some(k) => view_words_style_for(tabular, k, face=face)
     Option::None => {
       let use_tab = match tabular {
         Some(b) => b
         Option::None => tree_theme().tabular
       }
-      if use_tab { hostapi::style_tabular } else { 0 }
+      (if use_tab { hostapi::style_tabular } else { 0 }) | words_face_style(face)
     }
   }
 }
@@ -1108,9 +1124,12 @@ fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsL
 /// node's are at (view_words_measure's), in the theme's digits where they are the app's own words (view_words_style),
 /// in the face chosen for a person's words where they are those (faces_style, as Ctx::rich's `words`); their line
 /// breaks kept where `kept` (View::words_breaks).
-fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool]) -> Rich {
+fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool], rtl~ : Bool = false, face~ : Int = 0) -> Rich {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
+  // (in the face the nearest of what holds it says for words (View::words_face), each piece that says nothing of its
+  // face, nor is code or `mono`: those kept as they say)
+  let runs = words_face_runs(runs, face)
   // (on one line where they do not wrap: what breaks them run on with a space across all of them at once, a break and
   // what blanks follow it perhaps in two of them, as Ctx::rich's; each as weighty and inked as it was; on their lines
   // as written where they keep their breaks, as Ctx::rich's `breaks`)
@@ -1144,6 +1163,7 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
     shaped_in: words_shaped_in.get(),
     cjk_override: set.cjk,
     code_cjk_override: set.code_cjk,
+    rtl: rtl,
   }
 }
 
@@ -1169,11 +1189,11 @@ fn runs_past(r : Rich, lay : RichLayout) -> Bool {
 /// paragraph is where it is placed (Node::rich_layout's), cut after the last of the lines it says it is drawn on (and
 /// whether they were); on one line wider than it, cut to it, ending in an ellipsis, as its plain words are (and whether
 /// they were), at `scale` (view_rich's), its breaks kept where `kept`.
-fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool]) -> (Rich, RichLayout, Bool) {
+fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, w : Double, scale : Double, kept? : Bool, tabular? : Option[Bool], rtl? : Bool, face~ : Int = 0) -> (Rich, RichLayout, Bool) {
   let kept = kept.unwrap_or(false)
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  let r = view_rich(runs, look, set, scale, kept, tabular=tabular)
+  let r = view_rich(runs, look, set, scale, kept, tabular=tabular, rtl=rtl.unwrap_or(false), face=face)
   let lay = layout_rich(r, if r.wrap { w } else { 1.0e9 })
   if runs_over(r, lay, w) {
     let cut_r = cut_rich(Rich::{ ..r, max_lines: 1 }, lay, w)
@@ -1190,27 +1210,27 @@ fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::R
 
 ///|
 /// A node's words in pieces measured as they are drawn (view_rich), in `width` (< 0: as wide as they are), at `scale`.
-fn view_runs_measure(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
+fn view_runs_measure(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> (Double, Double) {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  view_runs_measure_set(runs, look, set, false, width, scale, tabular=tabular)
+  view_runs_measure_set(runs, look, set, false, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// A node's words in pieces that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_runs_kept`.
-fn view_runs_measure_kept(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
+fn view_runs_measure_kept(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> (Double, Double) {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  view_runs_measure_set(runs, look, set, true, width, scale, tabular=tabular)
+  view_runs_measure_set(runs, look, set, true, width, scale, tabular=tabular, face=face)
 }
 
 ///|
 /// A node's words in pieces measured as they are drawn (view_runs_measure), their line breaks kept where `kept`.
-fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool]) -> (Double, Double) {
+fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, kept : Bool, width : Double, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> (Double, Double) {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
-  let r = view_rich(runs, look, set, scale, kept, tabular=tabular)
+  let r = view_rich(runs, look, set, scale, kept, tabular=tabular, face=face)
   let w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
   let lay = layout_rich(r, w)
   // (on more lines than it says it is drawn on: cut after the last, as it is drawn, view_runs_laid)
@@ -1224,14 +1244,14 @@ fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : 
 ///|
 /// How narrow a node's words in pieces may wrap, measured as they are drawn (view_runs_measure): the tree's
 /// `measure_runs_least`.
-fn view_runs_least(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, tabular? : Option[Bool]) -> Double {
+fn view_runs_least(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, tabular? : Option[Bool], face~ : Int = 0) -> Double {
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
   // (on one line where they do not wrap: as wide as that line)
   if !look.wrap {
-    return view_runs_measure(runs, look, set, -1.0, scale, tabular=tabular).0
+    return view_runs_measure(runs, look, set, -1.0, scale, tabular=tabular, face=face).0
   }
-  rich_least_w(view_rich(runs, look, set, scale, false, tabular=tabular))
+  rich_least_w(view_rich(runs, look, set, scale, false, tabular=tabular, face=face))
 }
 
 ///|
@@ -1259,7 +1279,12 @@ fn view_words_rescaled() -> Unit {
 fn view_words_rescaled_for_face(face : Int) -> Unit {
   for id in tree_fields.keys() {
     match tree_fields.get(id) {
-      Some(tf) => tf.paint_cache = Option::None
+      Some(tf) => {
+        tf.paint_cache = Option::None
+        if tf.st.words_face == face {
+          tf.redraw()
+        }
+      }
       Option::None => ()
     }
   }
@@ -1270,12 +1295,9 @@ fn view_words_rescaled_for_face(face : Int) -> Unit {
 }
 
 ///|
-/// A resize can mount a branch immediately. Set the clock first, then publish the grid, scale, window and
+/// A resize can mount a branch immediately. Publish the grid, scale, window and
 /// keyboard together so layout and before-frame hooks see the same dimensions.
-fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Double, h : Double, scale : Double, t : Double, z : Double) -> Unit {
-  if initial_tree is Some(tree) {
-    signals::untracked(fn() { tree.at(t) })
-  }
+fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Double, h : Double, scale : Double, z : Double) -> Unit {
   signals::batch(fn() {
     if tree_window_zoom.v.untracked() != z {
       tree_window_zoom.v.set(z)
@@ -1312,8 +1334,14 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // Sample the logic time once, even if a hook installs another tree before layout.
   view_logic_at.v = h_now()
   let initial_tree = view_app.v
-  publish_frame_environment(c, initial_tree, w, h, scale, t, z)
-  run_before_frame_hooks()
+  let prepare = fn() {
+    publish_frame_environment(c, initial_tree, w, h, scale, z)
+    run_before_frame_hooks()
+  }
+  match initial_tree {
+    Some(tree) => tree.defer_drawing_clock(prepare)
+    Option::None => prepare()
+  }
   sync_ctx_focus_from_tree()
   let tree = match view_app.v {
     Some(tree) => tree
@@ -1322,10 +1350,13 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       return
     }
   }
+  // Let worker replies mark their bindings before the drawing clock can mark them for the same frame.
+  // Only the tree that survived the hooks is drawn at t, which can be ahead of the logic time.
+  signals::untracked(fn() { tree.at(t) })
   // Replacing a tree resets the window signals. The new tree needs this frame before its first layout.
   match initial_tree {
     Some(prev) if physical_equal(tree, prev) => ()
-    _ => publish_frame_environment(g(), Some(tree), w, h, scale, t, z)
+    _ => publish_frame_environment(g(), Some(tree), w, h, scale, z)
   }
   if frame_skip_deferred_fills_for_msgs() {
     tree.set_frame_defer_hydration(true)
@@ -1396,13 +1427,23 @@ fn view_arrived() -> Unit {
 }
 
 ///|
+/// Whether the current window owns at least one open (non-closed) `NativeView`.
+fn window_has_open_native_views() -> Bool {
+  !open_views.is_empty() && arr_any(open_views, fn(v) { !v.closed && v.wid == window_now.now })
+}
+
+///|
 /// The tree brought as the frame goes (its logic to the host's now, drawn at the frame's moment), what it marked done:
 /// the instances it changed to be made again, where each old view is placed now. As the frame begins, and again where
 /// something told it as the frame went (a message the frame took), before the old views are built and before it is
 /// painted: what a frame takes it draws.
 ///
-/// Brought outside a paint (`told`), what it changed of what is drawn or found told the paint (view_due): nothing of it,
-/// nothing told, what set it going said no more. In a paint, what it brings is the paint's already.
+/// Brought outside a paint (`told`), what it changed of what is drawn, of structural/cover hit-testing
+/// (`Tree::covers_said`), or of scroll-offset cover hit-testing (`Tree::scroll_covers_said`, gated on whether the
+/// current window has an open `NativeView` for `NativeView::tell_covers`) is told to the paint (`view_due`): nothing
+/// of it, nothing told, what set it going said no more. `view_scroll_hits_seen` is always kept in sync so a newly
+/// opened `NativeView` never triggers a stale mismatch on its first frame. Ephemeral pointer-hold / hover-cell bumps
+/// stay on `Tree::hits_said()` (`view_hand_at` / `view_point_seen`). In a paint, what it brings is the paint's already.
 fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   let told = told.unwrap_or(true)
 
@@ -1415,9 +1456,12 @@ fn view_brought(tree : view::Tree, told? : Bool) -> Unit {
   })
   let taken = view_changes_taken(tree)
   old_place(tree)
-  let hits = tree.hits_said()
-  let changed = drawn || taken || hits != view_hits_seen.v
+  let hits = tree.covers_said()
+  let scroll_hits = tree.scroll_covers_said()
+  let scroll_covers_changed = scroll_hits != view_scroll_hits_seen.v && window_has_open_native_views()
+  let changed = drawn || taken || hits != view_hits_seen.v || scroll_covers_changed
   view_hits_seen.v = hits
+  view_scroll_hits_seen.v = scroll_hits
   if !told {
     return
   }
@@ -2773,21 +2817,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if grouping.v is Some(gid) && gid == cid {
       grouping.v = None
       let (ox, oy) = tree.scroll_off_of(cid, self.clock).unwrap_or((0.0, 0.0))
+      let sdx = s * ox
+      let sdy = s * oy
       let in_unsnapped_scope = (rare_open.v & (rm_perspectiving | rm_lifting)) != 0
-      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s) }) {
+      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy) }) {
         Some(k) => {
           let at = clip_top()
           let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
-          self.list_again(k, cid, x - k.x, y - k.y, s, s * ox, s * oy, hc)
+          self.list_again(k, cid, (x - k.x) - k.ax, (y - k.y) - k.ay, s, sdx, sdy, hc)
           view_paint_work.copied = view_paint_work.copied + k.nodes
           // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
           view_skip_spoil()
           return true
         }
         Option::None => {
+          let ax = if in_unsnapped_scope { 0.0 } else { list_anchor(sdx) }
+          let ay = if in_unsnapped_scope { 0.0 } else { list_anchor(sdy) }
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
-          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, s * ox, s * oy, c0, r0)
+          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0)
           if in_unsnapped_scope {
             match list_riding.v {
               Some(l) => l.spoiled = true
@@ -2821,6 +2869,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     } else {
       None
+    }
+    match list_riding.v {
+      Some(l) => {
+        x = x + l.ax
+        y = y + l.ay
+      }
+      Option::None => ()
     }
     if (pflags & view::PAINT_SECTION_SLOT) != 0 {
       match tree.section_clip_of(cid) {
@@ -3328,8 +3383,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let c = tree.paint_content_at(node_at)
         let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
         for r in c.runs {
-          if r.text != "" {
-            words_ahead(r.text, c.words_look, x + tx * s, s, width=tw * s) |> ignore
+          if r.text != "" && r.face is Option::None && !r.code && !r.mono {
+            words_ahead(r.text, c.words_look, x + tx * s, s, width=tw * s, face=c.words_face) |> ignore
           }
         }
       }
@@ -4369,6 +4424,31 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       None => ()
     }
   }
+  if self.ninst > i0 && tree.node_looks_n > 0 && tree.has_node_look(cat) {
+    ride_spoil()
+    match list_riding.v {
+      Some(l) => l.cycle_marks = true
+      None => ()
+    }
+    let alpha_only = tree.node_look_alpha_only(cat)
+    for q in i0..<self.ninst {
+      node_looks.push(NodeLookHead::{
+        at: q,
+        base_a: self.inst[q * inst_size + 11],
+        id: cid,
+        s: s,
+        alpha_only: alpha_only,
+        anchor_valid: false,
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+        anchor_px: 0.0,
+        anchor_py: 0.0,
+        applied_a: 1.0,
+        applied_x: 0.0,
+        applied_y: 0.0,
+      })
+    }
+  }
   ride_note_cycling(tree, cid)
   if block_hit {
     view_paint_work.copied = view_paint_work.copied + 1
@@ -4851,6 +4931,23 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
       h.at = h.at - 1
     }
   }
+  if !node_looks.is_empty() {
+    let mut nl_w = 0
+    for i in 0..<node_looks.length() {
+      let h = node_looks[i]
+      if h.at == k {
+        continue
+      }
+      if h.at > k {
+        h.at = h.at - 1
+      }
+      if nl_w != i {
+        node_looks[nl_w] = h
+      }
+      nl_w += 1
+    }
+    node_looks.truncate(nl_w)
+  }
   // (what is drawn anew each time after it, of what is being drawn to be kept, one back with it)
   for r in ridings {
     for i in 0..<r.spots.length() {
@@ -5081,9 +5178,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut pw_ink = -1L
   let mut pw_look = view::words_plain
   let mut pw_center = false
+  let mut pw_rtl = false
   let mut pw_breaks = false
   let mut pw_optical = false
   let mut pw_tabular : Option[Bool] = Option::None
+  let mut pw_face = 0
   let mut pw_ellipsis_past = false
   match content {
     Some(c) => {
@@ -5092,9 +5191,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       pw_ink = c.ink
       pw_look = c.words_look
       pw_center = c.words_center
+      pw_rtl = c.words_rtl
       pw_breaks = c.words_breaks
       pw_optical = c.words_optical
       pw_tabular = c.words_tabular
+      pw_face = c.words_face
       pw_ellipsis_past = c.ellipsis_past
     }
     Option::None =>
@@ -5105,9 +5206,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         pw_ink = view_paint_words_cur.ink
         pw_look = view_paint_words_cur.words_look
         pw_center = view_paint_words_cur.words_center
+        pw_rtl = view_paint_words_cur.words_rtl
         pw_breaks = view_paint_words_cur.words_breaks
         pw_optical = view_paint_words_cur.words_optical
         pw_tabular = view_paint_words_cur.words_tabular
+        pw_face = view_paint_words_cur.words_face
         pw_ellipsis_past = view_paint_words_cur.ellipsis_past
       }
   }
@@ -5363,7 +5466,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         // (as their words are laid out to be drawn, below: one line given less than it is wide cut to it, its ellipsis's
         // bar with it)
         if c.words != "" && !c.runs.is_empty() {
-          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular)
+          let r = view_rich(c.runs, c.words_look, c.runs_look, words_scale, c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
           let lay = layout_rich(r, if r.wrap { tw } else { 1.0e9 })
           let lay = if runs_over(r, lay, tw) {
             layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, tw), 1.0e9)
@@ -5372,12 +5475,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           } else {
             lay
           }
-          self.emit_bone_rich(lay, tx, ty + words_mid(th, lay.h, tmid), view_sp(words_scale, c.words_look.size), bones, 1.0)
+          self.emit_bone_rich(lay, tx, ty + words_mid(th, lay.h, tmid), view_sp(words_scale, c.words_look.size), bones, 1.0, center_in=words_align_in(c.words_center, c.words_rtl, tw))
         } else if pw_shown != "" {
           // (what is drawn of its words: shorter ones where it says them and its own have not the room, View::shorter)
           let shown = pw_shown
           let k = pw_look
-          let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k), view_spacing(words_scale, k))
+          let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k, face=pw_face), view_spacing(words_scale, k))
           let words = view_words_set(shown, k, pw_breaks)
           let tl = layout_words(words, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
           let tl = if !k.wrap && tl.w > tw + 0.5 {
@@ -5385,10 +5488,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           } else {
             tl
           }
-          let bone_center = pw_center
+          let bone_in = words_align_in(pw_center, pw_rtl, tw)
           self.emit_bone_text(tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) {
-            if bone_center && l < tl.line_w.length() {
-              dmax((tw - tl.line_w[l]) / 2.0, 0.0)
+            if l < tl.line_w.length() {
+              words_line_dx(bone_in, tl.line_w[l])
             } else {
               0.0
             }
@@ -5409,11 +5512,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     let mut color_locks_buf : Array[Int] = empty_view_marks
     let glyphs_was = match tree.glyphs_of(cid) {
       Some(f) => {
-        let was = (glyph_look.v, glyph_n.v, glyph_cut.v)
+        let was = (glyph_look.v, glyph_n.v, glyph_cut.v, glyph_x0.v)
         let k = clip_top()
         glyph_look.v = Some(fn(at) { signals::untracked(fn() { f(at) }) })
         glyph_n.v = 0
         glyph_cut.v = (clip_stack[k + 1], clip_stack[k + 3])
+        // (its words' content box from its own box's left, its padding and border: GlyphAt's line_x in its box's terms)
+        glyph_x0.v = tx
         let buf : Array[Int] = []
         color_locks_buf = buf
         glyph_color_locks.v = Some(buf)
@@ -5429,7 +5534,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(c) => {
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
           // ending in an ellipsis, as its plain words are)
-          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular)
+          let (r, lay, over) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, words_scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
           let (rx, ry) = (tx, ty + words_mid(th, lay.h, tmid))
           // (each run's ink its own, else a link's, code's, else the node's: as an old view's paragraph's, Rich::run_colors)
           let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
@@ -5441,7 +5546,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
           let k = clip_top()
           let from = self.ninst - start
-          let center_in = if c.words_center { tw } else { -1.0 }
+          let center_in = words_align_in(c.words_center, c.words_rtl, tw)
           // (its grounds under its words (code's, a label's, a link's pressed ground), below marks/selection/hover so
           // opaque inline code pills never occlude selection, Cmd-hover, or search highlights; the lines through or
           // under them over them: as an old view's paragraph's, Ctx::paint_rich's)
@@ -5524,7 +5629,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
             let sel_c = if c.runs_picked_ink != 0L { c.runs_picked_ink } else { desk.sel_color }
             for rect in lay.rects(pa, pb) {
               // (each line where it is drawn: in its middle where it stands so)
-              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, if c.words_center { tw } else { -1.0 })
+              let dx = rich_shift_at(lay, rect.1 + rect.3 / 2.0, words_align_in(c.words_center, c.words_rtl, tw))
               self.emit_rect(rx + rect.0 + dx, ry + rect.1, rect.2, rect.3, 0.0, sel_c, 0.0, 0L, 1.0)
             }
           }
@@ -5557,10 +5662,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       // (at the system's size of words, in the theme's digits, as measured: view_words_measure)
       let size = view_sp(words_scale, k.size)
       let line = view_line(words_scale, k)
-      let style = view_words_style_for(pw_tabular, k)
+      let style = view_words_style_for(pw_tabular, k, face=pw_face)
       let spacing = view_spacing(words_scale, k)
       // (wrapped in its width as laid out, as an old view's words are where they are placed: Node::text_layout's)
-      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular)
+      let tl = view_words_drawn_layout(shown, k, words_scale, tw, pw_breaks, pw_tabular, rtl=pw_rtl, face=pw_face)
       // (the halo they are drawn on, under them, not cut with them where they are cut short: View::words_halo,
       // halo.pion)
       let mut halo_blur = 0.0
@@ -5598,12 +5703,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         let n_was = glyph_n.v
         for o in words_edge_ways {
           glyph_n.v = n_was
-          self.emit_text(tl, tx + o.0 * edge_out, ty + words_mid(th, tl.h, tmid) + o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=if pw_center { tw } else { -1.0 }, font?=emit_font)
+          self.emit_text(tl, tx + o.0 * edge_out, ty + words_mid(th, tl.h, tmid) + o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=words_align_in(pw_center, pw_rtl, tw), font?=emit_font)
         }
         glyph_n.v = n_was
       }
       // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
-      self.emit_text(tl, tx, ty + words_mid(th, tl.h, tmid) + dy, ink, 1.0, unplaced=glyphs, center_in=if pw_center { tw } else { -1.0 }, font?=emit_font)
+      self.emit_text(tl, tx, ty + words_mid(th, tl.h, tmid) + dy, ink, 1.0, unplaced=glyphs, center_in=words_align_in(pw_center, pw_rtl, tw), font?=emit_font)
       self.scale = saved_scale
       words_zoom.v = saved_zoom
       if halo_at >= 0 {
@@ -5617,10 +5722,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
     }
     match glyphs_was {
-      Some((l, gi, cut_at)) => {
+      Some((l, gi, cut_at, x0)) => {
         glyph_look.v = l
         glyph_n.v = gi
         glyph_cut.v = cut_at
+        glyph_x0.v = x0
       }
       Option::None => ()
     }
@@ -6083,10 +6189,12 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         words_scale,
         kept=c.words_breaks,
         tabular=c.words_tabular,
+        rtl=c.words_rtl,
+        face=c.words_face,
       )
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
       let colors = r.run_colors(ink)
-      let center_in = if c.words_center { tw } else { -1.0 }
+      let center_in = words_align_in(c.words_center, c.words_rtl, tw)
       words_zoom.v = raster_zoom
       let zoomed = rich_zoomed_keys(r, lay)
       words_zoom.v = zoom
@@ -6104,8 +6212,8 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         if top > cy1 || top + lay.line_h[l] * s < cy0 {
           continue
         }
-        let dx = if center_in >= 0.0 && l < lay.line_w.length() {
-          dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+        let dx = if l < lay.line_w.length() {
+          words_line_dx(center_in, lay.line_w[l])
         } else {
           0.0
         }
@@ -6126,7 +6234,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       let (size, line, style, spacing) = (
         view_sp(words_scale, k.size),
         view_line(words_scale, k),
-        view_words_style(tabular=c.words_tabular, look=k),
+        view_words_style(tabular=c.words_tabular, look=k, face=c.words_face),
         view_spacing(words_scale, k),
       )
       let words = view_words_set(shown, k, c.words_breaks)
@@ -6141,10 +6249,11 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         style=style,
         spacing=spacing,
         max_lines=k.max_lines,
+        rtl=c.words_rtl,
       )
       let tl = if !k.wrap && tl.w > tw + 0.5 {
         ellipsized(words, tl, tw, fn(ws, keep_tabular) {
-          layout_text(ws, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular)
+          layout_text(ws, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=c.words_rtl)
         })
       } else {
         tl
@@ -6157,7 +6266,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         Some(big) => (big, raster_zoom)
         Option::None => (s_shaped.keys, 1.0)
       }
-      let center_in = if c.words_center { tw } else { -1.0 }
+      let center_in = words_align_in(c.words_center, c.words_rtl, tw)
       let n = s_shaped.starts.length()
       for i in 0..<n {
         if paint_ahead_buf.length() >= glyphs_ahead_most {
@@ -6172,8 +6281,8 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         if top > cy1 || top + tl.line_h * s < cy0 {
           continue
         }
-        let dx = if center_in >= 0.0 && ln < tl.line_w.length() {
-          dmax((center_in - tl.line_w[ln]) / 2.0, 0.0)
+        let dx = if ln < tl.line_w.length() {
+          words_line_dx(center_in, tl.line_w[ln])
         } else {
           0.0
         }
@@ -12361,7 +12470,9 @@ fn view_scroll_key(c : Ctx, code : Int) -> Bool {
 /// a drag is inputs, each found once; a wheel's notches each one; the glide after a fling is let go a way, found at its
 /// end, not on the frames it goes by.
 fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
-  if pointing() is Pointing::Finger {
+  // (told as a change is, maybe inside a node's making (View::stacked's places told, the flush it runs, the sights told,
+  // the hand owed): whether a finger points is its own to know, followed by nothing it is in)
+  if signals::untracked(pointing) is Pointing::Finger {
     return
   }
   match view_point.v {

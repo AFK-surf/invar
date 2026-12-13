@@ -274,10 +274,14 @@ test "window state: a window closed in front is neither shown nor in front, and 
 }
 
 test "desktop overlay primitives: ui::screen_work_area and ui::window_set_level through Tester" {
+  let before = window_level_supported()
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.words(view::Live::Is("overlay-host"))
   }, w=1280.0, h=800.0, windows_beside=true)
   set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.words(view::Live::Is("overlay")) } })
+  debug_assert(!window_level_supported(), "Tester starts without native level support")
+  t.set_window_level_supported(true)
+  debug_assert(window_level_supported() && hostapi::window_level_supported(), "Tester level capability")
   debug_assert(screen_work_area(0) == (0.0, 0.0, 1280.0, 800.0), "primary window work area matches Tester size")
   debug_assert(screen_work_area(-1) == (0.0, 0.0, 0.0, 0.0), "negative wid returns zero work area")
   debug_assert(screen_work_area(99) == (0.0, 0.0, 0.0, 0.0), "unopened secondary wid returns zero work area")
@@ -328,6 +332,7 @@ test "desktop overlay primitives: ui::screen_work_area and ui::window_set_level 
   debug_assert(screen_work_area(ow) == (0.0, 0.0, 0.0, 0.0), "closed secondary window returns zero work area")
   debug_assert(screen_full_bounds(ow) == (0.0, 0.0, 0.0, 0.0), "closed secondary window returns zero full bounds")
   t.dispose()
+  debug_assert(window_level_supported() == before, "Tester restores the previous level capability")
 }
 
 test "desktop dock visibility and system permissions through Tester" {
@@ -610,5 +615,43 @@ test "window state: a host that does not tell its windows apart never says the f
   let t = Tester::tree(fn(_root : view::View) { () })
   t.app_state(false, false)
   debug_assert(!window_put_away_of(0), "the app hidden: its state says nothing of put away")
+  t.dispose()
+}
+
+test "display capture stream tracks frames and expires on either owner closing" {
+  let t = Tester::tree(fn(root : view::View) { root.fill(); () })
+  let target = ShaderTarget::new(1, 1, mipmaps=true)
+  let layer = target.layer_id()
+  let starts : Array[Int] = []
+  let stopped : Array[Int] = []
+  hostapi::reset_display_capture_hook()
+  debug_assert(display_capture_stream_start(0, target) == 0, "unsupported host")
+  hostapi::set_display_capture_stream_hooks(
+    fn(wid, lid, fps, dim, mips) {
+      debug_assert(lid == layer && fps == 30 && dim == 640 && mips == 1, "stream options")
+      starts.push(wid)
+      starts.length()
+    },
+    fn(id) { stopped.push(id) },
+  )
+  debug_assert(display_capture_stream_start(-1, target) == 0 && display_capture_stream_at_cursor(target, max_fps=0) == 0, "invalid source or rate")
+  let id = display_capture_stream_start(7, target, max_fps=30, max_dim=640)
+  debug_assert(id == 1 && starts[0] == 7 && display_capture_stream_at_cursor(target) == 0, "single stream per target")
+  let frame = "{\"display_capture_stream\":{\"id\":1,\"layer\":" + layer.to_string() + ",\"ok\":true,\"w\":640,\"h\":360}}"
+  for i = 1; i <= 2; i = i + 1 {
+    t.post(hostapi::system_channel, frame)
+    t.draw()
+    debug_assert(target.rev() == i && target.width() == 640 && target.height() == 360, "each frame updates damage")
+  }
+  shader_clear_window(7)
+  display_capture_stream_stop(id)
+  t.post(hostapi::system_channel, frame)
+  t.draw()
+  debug_assert(target.rev() == 2 && stopped.length() == 1 && stopped[0] == 1, "late frame and duplicate stop ignored")
+  let next = display_capture_stream_at_cursor(target, max_fps=30, max_dim=640)
+  debug_assert(next == 2 && starts[1] == -1, "cursor stream")
+  target.destroy()
+  display_capture_stream_stop(next)
+  debug_assert(stopped.length() == 2 && stopped[1] == 2 && display_capture_stream_start(0, target) == 0, "destroy stops once")
   t.dispose()
 }

@@ -1,0 +1,43 @@
+import "collections"
+import "signals"
+import "view"
+
+test "frame environment mounts at logic time and draws only the current tree at presentation" {
+  for replace in [false, true] {
+    let mounted : Array[(Double, Double, Double, Double, Double, Double, Double)] = []
+    let build = fn(r : view::View) {
+      r.show(fn() { r.window_w() > 500.0 }, fn(v : view::View) {
+        mounted.push(signals::untracked(fn() {
+          (v.cause_at(), v.window_w(), v.window_h(), v.pixel_scale(), v.tree.rows_grid_now(), v.keyboard_inset(), v.clear().2)
+        }))
+        v.size(100.0, 30.0)
+      }, at_once=true)
+    }
+    let t = Tester::tree(fn(r : view::View) {
+      if !replace { build(r) }
+    }, w=400.0, h=800.0, scale=2.0, platform=2)
+    t.set_rows_on_pixels(true)
+    set_system_bars(0.0, 34.0, 0.0, 0.0)
+    t.frame(ms=16.0)
+    let old = collections::opt_unwrap(view_tree())
+    let now = t.time() + 16.0
+    let shown = now + 8.0
+    let hook = on_before_frame(fn() {
+      if replace {
+        set_view_app(build)
+        set_system_bars(0.0, 34.0, 0.0, 0.0)
+      }
+    })
+    t.set_scale(3.0)
+    t.set_ime_inset(20.0)
+    t.resize_next(800.0, 780.0)
+    t.frame_shown_at(now, shown)
+    remove_before_frame(hook)
+    let active = collections::opt_unwrap(view_tree())
+    debug_assert(mounted == [(now, 800.0, 780.0, 3.0, 3.0, 20.0, 14.0)], "mount at the logic time with the new environment")
+    debug_assert(active.logic_at() == now && active.brought_at() == shown, "only drawing predicts presentation")
+    debug_assert(!replace || old.brought_at() < shown, "the discarded tree never reaches presentation")
+    set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.dispose()
+  }
+}

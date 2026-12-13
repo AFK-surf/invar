@@ -123,11 +123,33 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if kind == 17 {
     return
   }
-  if (a[o + 53] != f0 && (m & 512) != 0) ||
-  (a[o + 55] != f0 && (m & 1024) != 0) ||
-  (a[o + 57] != f0 && (m & 2048) != 0) ||
-  (a[o + 59] != f0 && (m & 4096) != 0) {
-    self.live = true
+  if a[o + 53] != f0 && (m & 512) != 0 {
+    if a[o + 53].to_double().abs() < 1.0 {
+      self.my.push(a[o + 52])
+    } else {
+      self.py.push(a[o + 52])
+    }
+  }
+  if a[o + 55] != f0 && (m & 1024) != 0 {
+    if a[o + 55].to_double().abs() < 1.0 {
+      self.my.push(a[o + 54])
+    } else {
+      self.py.push(a[o + 54])
+    }
+  }
+  if a[o + 57] != f0 && (m & 2048) != 0 {
+    if a[o + 57].to_double().abs() < 1.0 {
+      self.mx.push(a[o + 56])
+    } else {
+      self.px.push(a[o + 56])
+    }
+  }
+  if a[o + 59] != f0 && (m & 4096) != 0 {
+    if a[o + 59].to_double().abs() < 1.0 {
+      self.mx.push(a[o + 58])
+    } else {
+      self.px.push(a[o + 58])
+    }
   }
   if a[o + 53] != f0 && (m & 512) == 0 {
     self.cy0 = dmax(self.cy0, a[o + 52].to_double() + a[o + 53].to_double().abs())
@@ -278,6 +300,217 @@ fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double,
   !hard || ((a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05)
 }
 
+/// The whole pixels of the window `clip` (points) holds at `scale`: x0, y0, x1, y1; None where it holds none, or a move
+/// of `dx_px`, `dy_px` pixels is not less than it along either way.
+fn shift_pixels(clip : Rect, scale : Double, dx_px : Double, dy_px : Double) -> Option[(Double, Double, Double, Double)] {
+  let bx0 = (clip.x0 * scale - 1.0e-6).ceil()
+  let by0 = (clip.y0 * scale - 1.0e-6).ceil()
+  let bx1 = (clip.x1 * scale + 1.0e-6).floor()
+  let by1 = (clip.y1 * scale + 1.0e-6).floor()
+  if bx1 <= bx0 || by1 <= by0 || dx_px.abs() >= bx1 - bx0 || dy_px.abs() >= by1 - by0 {
+    return None
+  }
+  Some((bx0, by0, bx1, by1))
+}
+
+/// What the groups a shift moves say of how far it reaches and fades (Damage::shift_fits): the roundest corner cut,
+/// and where fades left where they are have faded none.
+struct ShiftKeep {
+  mut round : Double
+  clean : Rect
+}
+
+fn ShiftKeep::new() -> ShiftKeep {
+  ShiftKeep::{ round: 0.0, clean: Rect::{ x0: -1.0e18, y0: -1.0e18, x1: 1.0e18, y1: 1.0e18 } }
+}
+
+/// Whether group `g`, drawn where `at` has it (its `shift_from` where it was), moved `dx`, `dy` points (`dx_px`, `dy_px`
+/// of the window's pixels), is carried by a pixel shift of `clip`: nothing of it reading what is under it, drawn from a
+/// picture that changes or turned, nor left where it is across the way it moves, and each of its places and moving
+/// edges landing on the pixels moved (groups.h's Float32 sums). Its corners and fades noted in `keep`.
+fn shift_fits(
+  g : GroupInfo,
+  at : GroupAt,
+  clip : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact_scale : Bool,
+  keep : ShiftKeep,
+) -> Bool {
+  let mut fit = true
+  if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live || g.fixed.has_rot || g.fixed.unsafe_reach {
+    fit = false
+  }
+  // (a header in it cutting what it draws short of the list's clip: what it cuts stays as the rows move)
+  if at.cut && !at.clip.holds(clip) {
+    fit = false
+  }
+  let f = g.fixed
+  if dx != 0.0 && (f.fx0 > clip.x0 || f.fx1 < clip.x1) {
+    fit = false
+  }
+  if dy != 0.0 && (f.fy0 > clip.y0 || f.fy1 < clip.y1) {
+    fit = false
+  }
+  // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
+  let (old_x, old_y) = match at.shift_from {
+    Some(pair) => pair
+    None => return false
+  }
+  if dx != 0.0 && fit {
+    let new_x = at.dx.to_float()
+    for c in f.px {
+      if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, false) {
+        fit = false
+        break
+      }
+    }
+    for c in f.mx {
+      if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
+        fit = false
+        break
+      }
+    }
+  }
+  if dy != 0.0 && fit {
+    let new_y = at.dy.to_float()
+    for c in f.py {
+      if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, false) {
+        fit = false
+        break
+      }
+    }
+    for c in f.my {
+      if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
+        fit = false
+        break
+      }
+    }
+  }
+  keep.round = dmax(keep.round, f.round)
+  keep.clean.x0 = dmax(keep.clean.x0, f.cx0)
+  keep.clean.y0 = dmax(keep.clean.y0, f.cy0)
+  keep.clean.x1 = dmin(keep.clean.x1, f.cx1)
+  keep.clean.y1 = dmin(keep.clean.y1, f.cy1)
+  fit
+}
+
+/// Whether what is under header unit `k` in `clip` is one colour, in both the kept frame `prev` and this one `inst`.
+fn Damage::shift_ground(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, px : Double) -> Bool {
+  let r = Rect::none()
+  for j in 0..<k {
+    if kind_at(inst, j) != 12 {
+      if !self.shift_reach(inst, j, r, px) { return false }
+      if r.meets(clip) && !paints_one_colour(inst, j, clip) {
+        return false
+      }
+    }
+    if kind_at(prev, j) != 12 {
+      if !self.shift_reach(prev, j, r, px, old=true) { return false }
+      if r.meets(clip) && !paints_one_colour(prev, j, clip) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
+/// `k`'s rows cannot carry, put in `more` (each cut to the clip, in the order of what draws it, `more_at`): the strips it
+/// bares, a band as deep as the roundest corner its rows are cut by, its fades left where they are, and what is drawn
+/// over it in its clip where it is and where its pixels were moved to. False (nothing of it to be used) where what is
+/// over it reaches where it cannot be told.
+fn Damage::shift_parts(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  k : Int,
+  clip : Rect,
+  px_box : (Double, Double, Double, Double),
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  keep : ShiftKeep,
+  more : Array[Rect],
+  more_at : Array[Int],
+) -> Bool {
+  let (bx0, by0, bx1, by1) = px_box
+  let px = 1.0 / scale
+  let round = keep.round
+  let clean = keep.clean
+  // (the pixels kept that the moved ones land on: the clip's whole pixels, both where they were and where they go)
+  let vx0 = dmax(bx0, bx0 + dx_px) / scale
+  let vy0 = dmax(by0, by0 + dy_px) / scale
+  let vx1 = dmin(bx1, bx1 + dx_px) / scale
+  let vy1 = dmin(by1, by1 + dy_px) / scale
+  let put = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double, at : Int) {
+    let p = Rect::{ x0, y0, x1, y1 }
+    p.cut_to(clip)
+    if !p.empty() {
+      more.push(p)
+      more_at.push(at)
+    }
+  }
+  // the strips the move bares, and the clip's pixels cut through
+  put(clip.x0, clip.y0, clip.x1, vy0, k)
+  put(clip.x0, vy1, clip.x1, clip.y1, k)
+  put(clip.x0, vy0, vx0, vy1, k)
+  put(vx1, vy0, clip.x1, vy1, k)
+  // a band along each edge across the way it moves, as deep as the roundest corner its rows' clips are cut by
+  if round > 0.0 {
+    let deep = round + clip_hair + 2.0 * px
+    if dy != 0.0 {
+      put(clip.x0, vy0, clip.x1, vy0 + deep, k)
+      put(clip.x0, vy1 - deep, clip.x1, vy1, k)
+    }
+    if dx != 0.0 {
+      put(vx0, clip.y0, vx0 + deep, clip.y1, k)
+      put(vx1 - deep, clip.y0, vx1, clip.y1, k)
+    }
+  }
+  // its fades left where they are: where either frame has them fade
+  if dy != 0.0 && (clean.y0 > -1.0e17 || clean.y1 < 1.0e17) {
+    let c0 = dmax(clean.y0, clean.y0 + dy) + px
+    let c1 = dmin(clean.y1, clean.y1 + dy) - px
+    put(clip.x0, clip.y0, clip.x1, c0, k)
+    put(clip.x0, c1, clip.x1, clip.y1, k)
+  }
+  if dx != 0.0 && (clean.x0 > -1.0e17 || clean.x1 < 1.0e17) {
+    let c0 = dmax(clean.x0, clean.x0 + dx) + px
+    let c1 = dmin(clean.x1, clean.x1 + dx) - px
+    put(clip.x0, clip.y0, c0, clip.y1, k)
+    put(c1, clip.y0, clip.x1, clip.y1, k)
+  }
+  // what is drawn over it in its clip: where it is, and where its pixels were moved to
+  let r = Rect::none()
+  let was = Rect::none()
+  for j in (k + 1)..<seg {
+    if kind_at(inst, j) != 12 {
+      if !self.shift_reach(inst, j, r, px) { return false }
+      if r.meets(clip) {
+        put(r.x0, r.y0, r.x1, r.y1, j)
+      }
+    }
+  }
+  for j in (k + 1)..<seg_old {
+    if kind_at(prev, j) != 12 {
+      if !self.shift_reach(prev, j, was, px, old=true) { return false }
+      if was.meets(clip) {
+        // Old indices need not correspond to the current glass draw order.
+        put(was.x0 + dx, was.y0 + dy, was.x1 + dx, was.y1 + dy, if seg == seg_old { j } else { k })
+      }
+    }
+  }
+  true
+}
+
 /// Header unit `k` of the frame `inst` (shapes up to `seg`), only moved from where unit `k` of the kept frame `prev`
 /// drew its group (offset_only, the units through this header in the same places): whether the move is said as a shift of
 /// the kept pixels (Damage::shift, set so), the parts the shift cannot carry added to `parts` (in the order of what
@@ -317,165 +550,31 @@ fn Damage::shift_try(
   !shift_delta_fits(prev[o + 1], inst[o + 1], dy, dy_px, scale, exact_scale) {
     return false
   }
-  let bx0 = (clip.x0 * scale - 1.0e-6).ceil()
-  let by0 = (clip.y0 * scale - 1.0e-6).ceil()
-  let bx1 = (clip.x1 * scale + 1.0e-6).floor()
-  let by1 = (clip.y1 * scale + 1.0e-6).floor()
-  if bx1 <= bx0 || by1 <= by0 || dx_px.abs() >= bx1 - bx0 || dy_px.abs() >= by1 - by0 {
-    return false
+  let px_box = match shift_pixels(clip, scale, dx_px, dy_px) {
+    Some(b) => b
+    None => return false
   }
   // (nothing of what it draws set or let go since, nor reading what is under it, nor left where it is across the way
   // it moves)
   let fit : Array[Bool] = [true]
-  let round : Array[Double] = [0.0]
-  let clean = Rect::{ x0: -1.0e18, y0: -1.0e18, x1: 1.0e18, y1: 1.0e18 }
+  let keep = ShiftKeep::new()
   self.each_group(head, false, [], fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
       None => fit[0] = false
-      Some(g) => {
-        if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live || g.fixed.has_rot || g.fixed.unsafe_reach {
-          fit[0] = false
-        }
-        // (a header in it cutting what it draws short of the list's clip: what it cuts stays as the rows move)
-        if at.cut && !at.clip.holds(clip) {
-          fit[0] = false
-        }
-        let f = g.fixed
-        if dx != 0.0 && (f.fx0 > clip.x0 || f.fx1 < clip.x1) {
-          fit[0] = false
-        }
-        if dy != 0.0 && (f.fy0 > clip.y0 || f.fy1 < clip.y1) {
-          fit[0] = false
-        }
-        // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
-        let (old_x, old_y) = match at.shift_from {
-          Some(pair) => pair
-          None => {
-            fit[0] = false
-            return
-          }
-        }
-        if dx != 0.0 && fit[0] {
-          let new_x = at.dx.to_float()
-          for c in f.px {
-            if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, false) {
-              fit[0] = false
-              break
-            }
-          }
-          for c in f.mx {
-            if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
-              fit[0] = false
-              break
-            }
-          }
-        }
-        if dy != 0.0 && fit[0] {
-          let new_y = at.dy.to_float()
-          for c in f.py {
-            if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, false) {
-              fit[0] = false
-              break
-            }
-          }
-          for c in f.my {
-            if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
-              fit[0] = false
-              break
-            }
-          }
-        }
-        round[0] = dmax(round[0], f.round)
-        clean.x0 = dmax(clean.x0, f.cx0)
-        clean.y0 = dmax(clean.y0, f.cy0)
-        clean.x1 = dmin(clean.x1, f.cx1)
-        clean.y1 = dmin(clean.y1, f.cy1)
-      }
+      Some(g) => if !shift_fits(g, at, clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { fit[0] = false }
     }
   })
   if !fit[0] {
     return false
   }
   // (under it in its clip: one colour in both the kept frame and this one)
-  let px = 1.0 / scale
-  let r = Rect::none()
-  for j in 0..<k {
-    if kind_at(inst, j) != 12 {
-      if !self.shift_reach(inst, j, r, px) { return false }
-      if r.meets(clip) && !paints_one_colour(inst, j, clip) {
-        return false
-      }
-    }
-    if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, r, px, old=true) { return false }
-      if r.meets(clip) && !paints_one_colour(prev, j, clip) {
-        return false
-      }
-    }
+  if !self.shift_ground(prev, inst, k, clip, 1.0 / scale) {
+    return false
   }
-  // (the pixels kept that the moved ones land on: the clip's whole pixels, both where they were and where they go)
-  let vx0 = dmax(bx0, bx0 + dx_px) / scale
-  let vy0 = dmax(by0, by0 + dy_px) / scale
-  let vx1 = dmin(bx1, bx1 + dx_px) / scale
-  let vy1 = dmin(by1, by1 + dy_px) / scale
   let more : Array[Rect] = []
   let more_at : Array[Int] = []
-  let put = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double, at : Int) {
-    let p = Rect::{ x0, y0, x1, y1 }
-    p.cut_to(clip)
-    if !p.empty() {
-      more.push(p)
-      more_at.push(at)
-    }
-  }
-  // the strips the move bares, and the clip's pixels cut through
-  put(clip.x0, clip.y0, clip.x1, vy0, k)
-  put(clip.x0, vy1, clip.x1, clip.y1, k)
-  put(clip.x0, vy0, vx0, vy1, k)
-  put(vx1, vy0, clip.x1, vy1, k)
-  // a band along each edge across the way it moves, as deep as the roundest corner its rows' clips are cut by
-  if round[0] > 0.0 {
-    let deep = round[0] + clip_hair + 2.0 * px
-    if dy != 0.0 {
-      put(clip.x0, vy0, clip.x1, vy0 + deep, k)
-      put(clip.x0, vy1 - deep, clip.x1, vy1, k)
-    }
-    if dx != 0.0 {
-      put(vx0, clip.y0, vx0 + deep, clip.y1, k)
-      put(vx1 - deep, clip.y0, vx1, clip.y1, k)
-    }
-  }
-  // its fades left where they are: where either frame has them fade
-  if dy != 0.0 && (clean.y0 > -1.0e17 || clean.y1 < 1.0e17) {
-    let c0 = dmax(clean.y0, clean.y0 + dy) + px
-    let c1 = dmin(clean.y1, clean.y1 + dy) - px
-    put(clip.x0, clip.y0, clip.x1, c0, k)
-    put(clip.x0, c1, clip.x1, clip.y1, k)
-  }
-  if dx != 0.0 && (clean.x0 > -1.0e17 || clean.x1 < 1.0e17) {
-    let c0 = dmax(clean.x0, clean.x0 + dx) + px
-    let c1 = dmin(clean.x1, clean.x1 + dx) - px
-    put(clip.x0, clip.y0, c0, clip.y1, k)
-    put(c1, clip.y0, clip.x1, clip.y1, k)
-  }
-  // what is drawn over it in its clip: where it is, and where its pixels were moved to
-  let was = Rect::none()
-  for j in (k + 1)..<seg {
-    if kind_at(inst, j) != 12 {
-      if !self.shift_reach(inst, j, r, px) { return false }
-      if r.meets(clip) {
-        put(r.x0, r.y0, r.x1, r.y1, j)
-      }
-    }
-  }
-  for j in (k + 1)..<seg_old {
-    if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, was, px, old=true) { return false }
-      if was.meets(clip) {
-        // Old indices need not correspond to the current glass draw order.
-        put(was.x0 + dx, was.y0 + dy, was.x1 + dx, was.y1 + dy, if seg == seg_old { j } else { k })
-      }
-    }
+  if !self.shift_parts(prev, seg_old, inst, seg, k, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+    return false
   }
   for i in 0..<more.length() {
     let _ = add_part(parts, more[i], orders=orders, order=more_at[i])

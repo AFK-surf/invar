@@ -11,6 +11,160 @@ fn cdt_assert(ok : Bool, msg : String) -> Unit {
   }
 }
 
+test "calendar: pointer picks focus the owning day without changing key or accessibility presses" {
+  let jun = headless_core::CalDate::new(2026, 6, 15)
+  let jul = headless_core::CalDate::new(2026, 7, 1)
+  let writes : Array[Option[headless_core::CalDate]] = []
+  let core = headless_core::CalendarCore::new(jun, months=2, selected=fn() { None }, on_selected=fn(d) { writes.push(d) })
+  let cells : Array[view::View] = []
+  let t = view::Tree::new(fn(root) {
+    calendar(root, core, fn() { "Dates" }, fn(v, cal) {
+      for i in 0..<2 {
+        cal.grid(v, i, fn(gv, g) {
+          if i == 0 {
+            cells.push(g.day(gv, fn() { jun }, fn(_, _) { () }))
+          }
+          cells.push(g.day(gv, fn() { jul }, fn(_, _) { () }))
+        })
+      }
+    })
+  }, time=fn() { 0.0 })
+  t.frame(400.0, 400.0, now=0.0)
+  cdt_assert(t.focused_now().0 is None, "the initial tab stop has no focus")
+  cdt_assert(t.activate_at(cells[0].id(), 1.0), "activate")
+  t.frame(400.0, 400.0, now=2.0)
+  cdt_assert(t.focused_now().0 is None, "activation does not request pointer focus")
+  cdt_assert(t.run_press_at(cells[1].id(), 3.0, place=(1.0, 1.0)), "press outside copy")
+  t.frame(400.0, 400.0, now=4.0)
+  cdt_assert(t.focused_now() == (Some(cells[2].id()), false), "pointer focus belongs to July")
+  cdt_assert(cells[2].ask_focus(visible=true), "show keyboard focus")
+  cdt_assert(t.press_focused_at(cells[2].id(), 5.0), "key press")
+  t.frame(400.0, 400.0, now=6.0)
+  cdt_assert(t.focused_now() == (Some(cells[2].id()), true), "keyboard focus stays visible")
+  cdt_assert(writes.length() == 3 && writes[0] == Some(jun) && writes[1] == Some(jul) && writes[2] == Some(jul), "one selection per press")
+  t.dispose()
+}
+
+test "calendar: pointer focus yields to the selection callback and dies with the pressed day" {
+  let a = headless_core::CalDate::new(2026, 6, 10)
+  let b = a.add_days(1)
+  for action in ["clear", "natural", "later-clear", "day-clear", "same-clear", "day-transfer", "transfer", "later", "disable", "replace", "leave", "retarget", "redirect", "reverse", "forward", "forward-clear"] {
+    let enabled = signals::signal(true)
+    let shown = signals::signal(true)
+    let date = signals::signal(a)
+    let cells : Array[view::View] = []
+    let second : Array[view::View] = []
+    let third : Array[view::View] = []
+    let other : Array[view::View] = []
+    let calls = signals::ref_new(0)
+    let core = headless_core::CalendarCore::new(
+      b,
+      selected=fn() { None },
+      on_selected=fn(_) {
+        calls.v += 1
+        match action {
+          "clear" => { cdt_assert(other[0].tree.focus_to(None), "callback clears focus") }
+          "transfer" => { other[0].ask_focus(visible=true) }
+          "disable" => enabled.set(false)
+          "leave" | "replace" => shown.set(false)
+          "retarget" => date.set(b.add_days(1))
+          _ => ()
+        }
+      },
+    )
+    let tree = view::Tree::new(fn(root) {
+      other.push(root.box(fn(v) { v.focusable(true) }))
+      calendar(root, core, fn() { "Pick" }, fn(v, cal) {
+        cal.grid(v, 0, fn(gv, grid) {
+          gv.show(fn() { shown.get() }, fn(slot) {
+            cells.push(grid.day(slot, fn() { date.get() }, fn(_, _) { () }))
+          })
+          second.push(grid.day(gv, fn() { b }, fn(_, _) { () }))
+          if action == "forward" || action == "forward-clear" {
+            third.push(grid.day(gv, fn() { b.add_days(1) }, fn(_, _) { () }))
+          }
+        })
+      }, disabled=fn() { !enabled.get() })
+    }, time=fn() { 0.0 })
+    tree.frame(320.0, 240.0, now=0.0)
+    if action == "clear" || action == "later-clear" {
+      cdt_assert(other[0].ask_focus(visible=true), "initial focus outside the calendar")
+    }
+    if action == "natural" || action == "day-clear" || action == "same-clear" || action == "day-transfer" || third.length() > 0 {
+      cdt_assert(second[0].ask_focus(visible=true), "initial focus on the previous day cell")
+    }
+    let source = if action == "same-clear" { second[0] } else { cells[0] }
+    tree.event(1.0, fn() {
+      cdt_assert(tree.run_press_at(source.id(), 1.0, place=(1.0, 1.0)), "first press")
+      if action == "later-clear" || action == "day-clear" || action == "same-clear" { cdt_assert(tree.focus_to(None), "clear after the press") }
+      if action == "later" || action == "day-transfer" { cdt_assert(other[0].ask_focus(visible=true), "move focus after the press") }
+      if action == "redirect" { core.focus_date(b) }
+      if third.length() > 0 {
+        cdt_assert(tree.run_press_at(third[0].id(), 1.0, place=(1.0, 1.0)), "press a third date before commit")
+        if action == "forward-clear" { cdt_assert(tree.focus_to(None), "clear after both presses") }
+      }
+      if action == "reverse" {
+        cdt_assert(tree.run_press_at(second[0].id(), 1.0, place=(1.0, 1.0)), "second press")
+      }
+    })
+    tree.frame(320.0, 240.0, now=2.0)
+    if action == "replace" {
+      shown.set(true)
+      tree.frame(320.0, 240.0, now=3.0)
+      cdt_assert(!source.alive() && cells.length() == 2, "same date in a new node")
+    }
+    match action {
+      "natural" => cdt_assert(tree.focused_now() == (Some(source.id()), false), "old tab stop yields to the pressed day")
+      "transfer" | "later" | "day-transfer" => cdt_assert(tree.focused_now() == (Some(other[0].id()), true), "callback moved focus")
+      "forward" => cdt_assert(tree.focused_now() == (Some(third[0].id()), false), "last press takes focus from the original day")
+      "reverse" => cdt_assert(tree.focused_now() == (Some(second[0].id()), false), "only the latest date")
+      _ => cdt_assert(tree.focused_now().0 is None, "no late focus after " + action)
+    }
+    cdt_assert(calls.v == (if action == "reverse" || third.length() > 0 { 2 } else { 1 }), "callback count")
+    tree.dispose()
+  }
+}
+
+test "calendar: pointer focus cannot follow a recycled day into the other month's outside copy" {
+  let june = headless_core::CalDate::new(2026, 6, 1)
+  let july = headless_core::CalDate::new(2026, 7, 1)
+  let first = signals::signal(june)
+  let picked : signals::Signal[Option[headless_core::CalDate]] = signals::signal(None)
+  let core = headless_core::CalendarCore::new(
+    july,
+    months=2,
+    week_start=0,
+    month=fn() { first.get() },
+    on_month=fn(m) { first.set(m) },
+    selected=fn() { picked.get() },
+    on_selected=fn(d) { picked.set(d); first.set(headless_core::CalDate::new(2026, 5, 1)) },
+  )
+  let days : Array[CalendarDay] = []
+  let t = view::Tree::new(fn(root) {
+    calendar(root, core, fn() { "Dates" }, fn(v, cal) {
+      // July 1 is both the fifth Wednesday in June's grid and the first in July's.
+      for i in 0..<2 {
+        cal.grid(v, i, fn(gv, g) {
+          for week in [0, 4] {
+            g.day(gv, fn() { g.weeks()[week][3] }, fn(_, day) { days.push(day) })
+          }
+        })
+      }
+    })
+  }, time=fn() { 0.0 })
+  t.frame(400.0, 400.0, now=0.0)
+  let source = days[2].node
+  let copy = days[3].node
+  cdt_assert(t.can_focus(source.id()) && !t.can_focus(days[1].node.id()), "only the July cell starts as a tab stop")
+  cdt_assert(t.run_press_at(source.id(), 1.0, place=(1.0, 1.0)), "pick July 1")
+  t.frame(400.0, 400.0, now=2.0)
+  cdt_assert(source.takes_input() && signals::untracked(fn() { days[2].date() }) == june.add_days(2), "pressed cell now shows June 3")
+  cdt_assert(signals::untracked(fn() { days[3].date() == july && days[3].outside() && core.selected() == Some(july) }), "July 1 survives outside June")
+  cdt_assert(t.can_focus(copy.id()) && copy.takes_input(), "the outside copy can take focus")
+  cdt_assert(t.focused_now().0 is None, "no focus from a recycled day")
+  t.dispose()
+}
+
 test "calendar: fixed cells given a turned month's dates keep one entry a shown date" {
   let core = headless_core::CalendarCore::new(headless_core::CalDate::new(2026, 3, 18))
   let held : signals::Ref[Option[Calendar]] = signals::ref_new(None)
@@ -91,6 +245,41 @@ test "calendar: a range of decades is told only for the days on screen; weekday 
   match grid.v {
     Some(g) => cdt_assert(g.weekday_at(-1) == 6 && g.weekday_at(7) == 0 && g.weekday_at(-8) == 6, "columns wrap")
     None => cdt_assert(false, "no grid")
+  }
+  t.dispose()
+}
+
+test "calendar: Persian grid owns Gregorian days across month boundaries" {
+  let core = headless_core::CalendarCore::new(headless_core::CalDate::new(2025, 6, 12), calendar=.Persian)
+  let days : Array[CalendarDay] = []
+  let t = view::Tree::new(fn(root : view::View) {
+    calendar(root, core, fn() { "Persian" }, fn(v, cal) {
+      let date = headless_core::CalDate::new(2025, 6, 12)
+      cdt_assert((cal.day_label)(date, true) == "Today, Thursday, Khordad 22, 1404", "civil day name")
+      cal.grid(v, 0, fn(gv, g) {
+        for w in 0..<6 {
+          g.week(gv, fn(row) {
+            for d in 0..<7 {
+              g.day(row, fn() { g.weeks()[w][d] }, fn(_c, day) { days.push(day) })
+            }
+          })
+        }
+      })
+    })
+  }, time=fn() { 0.0 })
+  for i in 0..<3 {
+    t.frame(400.0, 400.0, now=i.to_double() * 16.0)
+    let (y, m) = core.view_month()
+    let mut own = 0
+    let mut focused = 0
+    for day in days {
+      let cell = core.cell(day.date(), y, m)
+      cdt_assert(day.outside() != cell.in_month, "membership")
+      if !day.outside() { own = own + 1 }
+      if day.focused() { focused = focused + 1 }
+    }
+    cdt_assert(own == 31 && focused == 1, "one focus and all days")
+    core.next_month()
   }
   t.dispose()
 }
