@@ -1,0 +1,226 @@
+// A trackpad's (or a smooth wheel's) samples come at 240 Hz, four to a 60 Hz frame. Each sample after the first at the
+// same point, no frame between, goes on with the burst (Tree::wheel_burst_ready): taken unlaid where the last frame laid
+// things, its settling (layout, rows brought into sight, what is under the pointer) left to the next frame, as a
+// scrolling finger's move is. A notch, a pinch, a sample at an end, or another event between (a click, a key) is taken
+// as ever, settled before it finds anything.
+
+import "collections"
+import "signals"
+import "view"
+
+fn wds_tree(
+  sc : view::Scroll,
+  pointed : Array[Bool],
+  pressed : signals::Ref[Int],
+  ticks? : signals::Ref[Int],
+  keys? : (Int) -> Unit,
+  built? : Array[Bool],
+) -> Tester {
+  let ks = collections::arr_makei(40, fn(i) { i })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(p : view::View) {
+      let _ = p.width(Some(300.0)).height(Some(200.0))
+      match keys {
+        Some(k) => {
+          let _ = p.on_key(fn(e) {
+            k(e.code)
+            false
+          })
+        }
+        Option::None => ()
+      }
+      let _ = p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : view::View, k : Int) {
+          match built {
+            Some(m) => m[k] = true
+            Option::None => ()
+          }
+          let _ = slot.box(fn(b : view::View) {
+            let _ = b.points(true).height(Some(40.0)).on_press(fn() { pressed.v = k })
+            b.reacts(fn() { b.pointed() }, fn(v) { pointed[k] = v })
+            let _ = b.words("wrow\{k}")
+          })
+        },
+        est=40.0,
+        bar=tree_scroll_bar(),
+        slop=touch_slop(),
+      )
+    })
+    match ticks {
+      Some(n) => {
+        let tick : Array[() -> Unit] = []
+        tick.push(fn() {
+          n.v = n.v + 1
+          let _ = after(root, 50.0, tick[0])
+        })
+        let _ = after(root, 50.0, tick[0])
+      }
+      Option::None => ()
+    }
+  })
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  // (the mouse over the list's third row, as a hand at rest on a trackpad)
+  t.move_to(150.0, 100.0)
+  t.frame(ms=16.0)
+  t
+}
+
+fn wds_tree_of() -> view::Tree {
+  match view_tree() {
+    Some(tr) => tr
+    None => abort("expected active view tree")
+  }
+}
+
+fn wds_said_at(t : Tester, at : Double, f : () -> Unit) -> Unit {
+  t.fake.event_at = at
+  f()
+  t.fake.event_at = -1.0
+}
+
+// (the rows drawn now pointed at, as "2" or "2,3": one where the mouse is; a row let go of as it left sight is told
+// nothing more)
+fn wds_pointed(t : Tester, pointed : Array[Bool]) -> String {
+  let mut out = ""
+  for i in 0..<pointed.length() {
+    if pointed[i] && collections::arr_iter(t.drawn()).any(fn(d) { d.words == "wrow\{i}" }) {
+      out = if out == "" { "\{i}" } else { out + ",\{i}" }
+    }
+  }
+  out
+}
+
+test "a 240 Hz wheel burst lays out once, at the next frame, every sample's distance kept" {
+  // (the same samples a frame apart, for how far they go and what they show)
+  let sc_ref = view::Scroll::list()
+  let pointed_ref = Array::make(40, false)
+  let r = wds_tree(sc_ref, pointed_ref, signals::ref_new(-1))
+  let r0 = r.time()
+  for k in 1..=4 {
+    r.wheel_told(150.0, 100.0, 0.0, 40.0, 0, r0 + 4.0 * k.to_double())
+    r.frame_at(r0 + 4.0 * k.to_double())
+  }
+  r.frame_at(r0 + 16.0)
+  let want = sc_ref.at(wds_tree_of())
+  r.dispose()
+  debug_assert(want > 100.0, "a frame apart, the samples scrolled: \{want}")
+
+  let sc = view::Scroll::list()
+  let pointed = Array::make(40, false)
+  let t = wds_tree(sc, pointed, signals::ref_new(-1))
+  let tree = wds_tree_of()
+  debug_assert(wds_pointed(t, pointed) == "2", "the mouse over row 2 at rest: \{wds_pointed(t, pointed)}")
+  let computes_before = tree.work().computes
+  let t0 = t.time()
+  for k in 1..=4 {
+    t.wheel_told(150.0, 100.0, 0.0, 40.0, 0, t0 + 4.0 * k.to_double())
+  }
+  let computes_burst = tree.work().computes - computes_before
+  debug_assert(computes_burst == 0, "four samples between frames lay nothing out: \{computes_burst} layouts")
+  debug_assert(tree.event_settle_deferred(), "the burst's last sample left its settling to the frame")
+  debug_assert(sc.at(tree) == want, "every sample's distance kept: \{sc.at(tree)} against \{want}")
+  // (the frame: laid out once, the rows come into sight drawn, what is under the mouse told)
+  t.frame_at(t0 + 16.0)
+  debug_assert(!tree.event_settle_deferred(), "the frame settled what the burst left")
+  let row = ((100.0 + sc.at(tree)) / 40.0).to_int()
+  debug_assert(wds_pointed(t, pointed) == "\{row}", "the frame points at row \{row} under the mouse: \{wds_pointed(t, pointed)}")
+  let bottom = ((200.0 + sc.at(tree)) / 40.0).to_int() - 1
+  debug_assert(collections::arr_iter(t.drawn()).any(fn(d) { d.words == "wrow\{bottom}" }), "row \{bottom} drawn at the foot")
+  t.dispose()
+}
+
+test "a wheel's notch, a pinch and a sample at an end settle as they come" {
+  let sc = view::Scroll::list()
+  let pointed = Array::make(40, false)
+  let t = wds_tree(sc, pointed, signals::ref_new(-1))
+  let tree = wds_tree_of()
+  let t0 = t.time()
+  // (a smooth sample: deferred)
+  wds_said_at(t, t0 + 4.0, fn() { finger_wheel(150.0, 100.0, 0.0, 20.0, 0) })
+  debug_assert(tree.event_settle_deferred(), "a smooth sample that scrolled defers")
+  // (a notch: settled as it comes)
+  wds_said_at(t, t0 + 8.0, fn() { finger_wheel(150.0, 100.0, 0.0, 20.0, 4) })
+  debug_assert(!tree.event_settle_deferred(), "a notch settles")
+  wds_said_at(t, t0 + 12.0, fn() { finger_wheel(150.0, 100.0, 0.0, 20.0, 0) })
+  debug_assert(tree.event_settle_deferred(), "smooth again: deferred")
+  // (a pinch: settled as it comes)
+  wds_said_at(t, t0 + 16.0, fn() { finger_wheel(150.0, 100.0, 0.0, 0.5, wheel_mod_pinch * 16) })
+  debug_assert(!tree.event_settle_deferred(), "a pinch settles")
+  t.frame_at(t0 + 16.0)
+  // (past the list's end: the column declines, nothing scrolled, settled as it comes)
+  let t1 = t.time()
+  wds_said_at(t, t1 + 4.0, fn() { finger_wheel(150.0, 100.0, 0.0, 5000.0, 0) })
+  let end = sc.at(tree)
+  debug_assert(end > 0.0, "scrolled toward the end: \{end}")
+  t.frame_at(t1 + 4.0)
+  let t2 = t.time()
+  wds_said_at(t, t2 + 4.0, fn() { finger_wheel(150.0, 100.0, 0.0, 40.0, 0) })
+  wds_said_at(t, t2 + 8.0, fn() { finger_wheel(150.0, 100.0, 0.0, 40.0, 0) })
+  debug_assert(!tree.event_settle_deferred(), "at its end nothing scrolled: settled as it came")
+  t.dispose()
+}
+
+test "a click and a key right after a wheel burst, no frame between, find things where the burst left them" {
+  let sc = view::Scroll::list()
+  let pointed = Array::make(40, false)
+  let pressed = signals::ref_new(-1)
+  // (what the key's handler finds as it is taken: the row the burst brought under the mouse made and laid out)
+  let built = Array::make(40, false)
+  let seen_in_key = signals::ref_new(-1)
+  let t = wds_tree(sc, pointed, pressed, keys=fn(_) {
+    match view_tree() {
+      Some(tr) => {
+        let row = ((100.0 + sc.at(tr)) / 40.0).to_int()
+        seen_in_key.v = if row < built.length() && built[row] { row } else { -2 }
+      }
+      None => ()
+    }
+  }, built~)
+  let tree = wds_tree_of()
+  let t0 = t.time()
+  for k in 1..=4 {
+    t.wheel_told(150.0, 100.0, 0.0, 40.0, 0, t0 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.event_settle_deferred(), "the burst deferred")
+  // (a key: the tree brought to its moment before it is taken, what is under the mouse told then)
+  t.key_told(65, 0, t0 + 18.0)
+  debug_assert(!tree.event_settle_deferred(), "a key goes on with no burst")
+  let row = ((100.0 + sc.at(tree)) / 40.0).to_int()
+  debug_assert(seen_in_key.v == row, "the key's handler found row \{row} under the mouse made as it was taken: \{seen_in_key.v}")
+  debug_assert(pointed[row], "after the key, no frame between, the mouse points at row \{row}")
+  // (another burst, then a click at once: the row the burst brought under the mouse pressed)
+  let t1 = t0 + 20.0
+  for k in 1..=4 {
+    t.wheel_told(150.0, 100.0, 0.0, 40.0, 0, t1 + 4.0 * k.to_double())
+  }
+  debug_assert(tree.event_settle_deferred(), "the second burst deferred")
+  let row2 = ((100.0 + sc.at(tree)) / 40.0).to_int()
+  wds_said_at(t, t1 + 18.0, fn() { on_pointer(0, 150.0, 100.0, 0) })
+  wds_said_at(t, t1 + 19.0, fn() { on_pointer(2, 150.0, 100.0, 0) })
+  debug_assert(pressed.v == row2, "the click pressed row \{row2} the burst brought under it: \{pressed.v}")
+  t.dispose()
+}
+
+test "a wheel burst's samples run what came due by their moments, no frame between" {
+  let sc = view::Scroll::list()
+  let pointed = Array::make(40, false)
+  let ticks = signals::ref_new(0)
+  let t = wds_tree(sc, pointed, signals::ref_new(-1), ticks~)
+  let tree = wds_tree_of()
+  let before = ticks.v
+  let t0 = t.time()
+  t.wheel_told(150.0, 100.0, 0.0, 4.0, 0, t0 + 4.0)
+  debug_assert(tree.event_settle_deferred(), "the first sample began a burst")
+  // (going on with it past the timer's moment, 50 ms on)
+  let mut k = 2
+  while k <= 20 {
+    t.wheel_told(150.0, 100.0, 0.0, 4.0, 0, t0 + 4.0 * k.to_double())
+    k = k + 1
+  }
+  debug_assert(tree.event_settle_deferred(), "the samples went on with the burst")
+  debug_assert(ticks.v > before, "what came due by a sample's moment ran with it: \{before} -> \{ticks.v}")
+  t.dispose()
+}
