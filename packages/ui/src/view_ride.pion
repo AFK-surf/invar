@@ -168,6 +168,8 @@ struct NodeLookHead {
   mut anchor_y : Double
   mut anchor_px : Double
   mut anchor_py : Double
+  /// a perspective quad's (kind 17) corners as painted (x0, y0 .. x3, y3), what it moves from: none for any other
+  mut anchor_quad : Option[FixedArray[Double]]
   mut applied_a : Double
   mut applied_x : Double
   mut applied_y : Double
@@ -2101,7 +2103,13 @@ fn Ctx::node_look_fold(self : Ctx, tree : view::Tree, l : ListRiding, cid : view
     if moves {
       a[b] = (a[b].to_double() + dx_px).to_float()
       a[b + 1] = (a[b + 1].to_double() + dy_px).to_float()
-      if a[b + 32] != 0.0f {
+      // (a perspective quad's corners, kind 17: x0, y0 .. x3, y3 in 32-39, move with it)
+      if a[b + 5] == 17.0f {
+        for c in 0..<4 {
+          a[b + 32 + 2 * c] = (a[b + 32 + 2 * c].to_double() + dx_px).to_float()
+          a[b + 33 + 2 * c] = (a[b + 33 + 2 * c].to_double() + dy_px).to_float()
+        }
+      } else if a[b + 32] != 0.0f {
         a[b + 33] = (a[b + 33].to_double() + dx_px).to_float()
         a[b + 34] = (a[b + 34].to_double() + dy_px).to_float()
       }

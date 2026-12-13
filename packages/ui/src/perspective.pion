@@ -1359,3 +1359,25 @@ fn Ctx::emit_view_perspective_strips(
     }
   }
 }
+
+///|
+/// Perspective quad (`kind == 17`) instance `b` of `a`: its rect (0..3) made what holds its four corners (32..39) again,
+/// after they are moved, scaled or turned.
+fn quad_bounds(a : FixedArray[Float], b : Int) -> Unit {
+  let mut x0 = a[b + 32].to_double()
+  let mut y0 = a[b + 33].to_double()
+  let mut x1 = x0
+  let mut y1 = y0
+  for j in 1..<4 {
+    let x = a[b + 32 + 2 * j].to_double()
+    let y = a[b + 33 + 2 * j].to_double()
+    x0 = dmin(x0, x)
+    y0 = dmin(y0, y)
+    x1 = dmax(x1, x)
+    y1 = dmax(y1, y)
+  }
+  a[b] = x0.to_float()
+  a[b + 1] = y0.to_float()
+  a[b + 2] = (x1 - x0).to_float()
+  a[b + 3] = (y1 - y0).to_float()
+}

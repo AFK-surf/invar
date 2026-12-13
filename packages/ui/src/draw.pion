@@ -1607,13 +1607,27 @@ fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : 
     (a17 - c1).abs() <= t1 &&
     (a18 - c2).abs() <= t2 &&
     (a19 - c3).abs() <= t3
-    a[b + 35] = if screen { 1.0f } else { 0.0f }
     let co = clip_out_top()
     if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a16, a17, a18, a19) {
       for j in 0..<12 {
         a[b + 40 + j] = clip_out_stack[co + j].to_float()
       }
     }
+    // a perspective quad (kind 17: corners x0, y0 .. x3, y3 in 32-39, drawn where they are) has no turn of its own:
+    // its corners turn about the point as points do, its rect holding them again
+    if a[b + 5] == 17.0f {
+      let (cb, sb) = (dmath::cos(rot), dmath::sin(rot))
+      for j in 0..<4 {
+        let x = a[b + 32 + 2 * j].to_double() - px
+        let y = a[b + 33 + 2 * j].to_double() - py
+        a[b + 32 + 2 * j] = (px + cb * x - sb * y).to_float()
+        a[b + 33 + 2 * j] = (py + sb * x + cb * y).to_float()
+      }
+      quad_bounds(a, b)
+      b = b + inst_size
+      continue
+    }
+    a[b + 35] = if screen { 1.0f } else { 0.0f }
     let was = a[b + 32].to_double()
     if was == 0.0 {
       a[b + 32] = rot.to_float()
