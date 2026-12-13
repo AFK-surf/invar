@@ -1641,7 +1641,6 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   }
   let node_id = ensure_computed_slot(state)
   let node_gen = g.nodes[node_id].gen
-  let is_untracked = state.untracked_dispose && !has_sub
   let flags = g.nodes[node_id].flags
   let stale = if (flags & flag_dirty) != 0 {
     true
@@ -1689,8 +1688,14 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       halt::saying("unreachable", loc="signals.pion")
     }
   }
-  if is_untracked {
-    computed_unwatch_if_unused(state.node_id)
+  // (read with no live reader, the entry snapshot or one disposed meanwhile: a scoped computed lets go of its chain,
+  // and so does any computed that reaches a held resource, an `on_unwatched` signal or a scoped computed, any hops up)
+  if !has_sub || !has_live_active_sub() {
+    if state.untracked_dispose {
+      computed_unwatch_if_unused(state.node_id)
+    } else {
+      release_unwatched_resource(state.node_id)
+    }
   }
   // (what after_computing put off runs once this computed is up to date and has told its readers, never between)
   computed_afters_due()
@@ -2101,24 +2106,6 @@ fn release_unwatched_resource(node_id : Int) -> Unit {
   if node_id >= 0 && g.nodes[node_id].alive && g.nodes[node_id].holds && g.nodes[node_id].subs < 0 {
     unwatched_node(node_id)
   }
-}
-
-fn Computed::get_releasing[T](self : Computed[T]) -> T {
-  let value = self.get()
-  if !has_live_active_sub() {
-    let nid = self.state.node_id
-    if nid >= 0 {
-      release_unwatched_resource(nid)
-    }
-  }
-  value
-}
-
-fn Computed::untracked_releasing[T](self : Computed[T]) -> T {
-  let prev = start_untracked()
-  let value = self.get_releasing()
-  end_untracked(prev)
-  value
 }
 
 pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {

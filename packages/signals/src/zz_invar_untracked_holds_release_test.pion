@@ -1,0 +1,153 @@
+// A plain computed that reads, through any number of hops, a signal with `on_unwatched` (or a `computed_scoped`)
+// holds a resource: read with no live subscriber, it must let go of its chain at once, as a `DerivedSignal` does.
+
+struct HoldsChain {
+  src : Signal[Int]
+  hits : Array[Int]
+  top : Computed[Int]
+}
+
+fn holds_chain(stop_in_top : () -> Unit) -> HoldsChain {
+  let src = signal(1)
+  let hits = [0]
+  src.on_unwatched(fn() -> Unit { hits[0] += 1 })
+  let scoped = computed_scoped(fn(_p : Option[Int]) -> Int { src.get() + 1 })
+  let c1 = computed(fn(_p : Option[Int]) -> Int { scoped.get() * 2 })
+  let c2 = computed(fn(_p : Option[Int]) -> Int { c1.get() + 1 })
+  let top = computed(fn(_p : Option[Int]) -> Int {
+    stop_in_top()
+    c2.get() * 10
+  })
+  HoldsChain::{ src, hits, top }
+}
+
+test "untracked reads of a plain computed over a held chain release every hop at once" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let ch = holds_chain(fn() -> Unit { () })
+  // (1 + 1) * 2 + 1 = 5, * 10
+  let v1 = ch.top.get()
+  debug_assert(v1 == 50, "top-level get == 50, got \{v1}")
+  debug_assert(ch.hits[0] == 1, "on_unwatched fired after top-level get, got \{ch.hits[0]}")
+  debug_assert(!ch.top.watched(), "top unwatched after top-level get")
+  debug_assert(
+    live_node_count() == base_nodes && live_link_count() == base_links,
+    "no nodes or links left after top-level get: nodes \{live_node_count() - base_nodes}, links \{live_link_count() - base_links}",
+  )
+  let v2 = ch.top.untracked()
+  debug_assert(v2 == 50, "untracked == 50, got \{v2}")
+  debug_assert(ch.hits[0] == 2, "on_unwatched fired after untracked, got \{ch.hits[0]}")
+  debug_assert(!ch.top.watched(), "top unwatched after untracked")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no residue after untracked")
+  ch.src.set(2)
+  let v3 = untracked(fn() { ch.top.get() })
+  debug_assert(v3 == 70, "untracked(fn) sees the new value 70, got \{v3}")
+  debug_assert(ch.hits[0] == 3, "on_unwatched fired after untracked(fn), got \{ch.hits[0]}")
+  debug_assert(!ch.top.watched(), "top unwatched after untracked(fn)")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no residue after untracked(fn)")
+  let rv = ch.top.read().untracked()
+  debug_assert(rv == 70 && ch.hits[0] == 4, "ReadSignal::untracked releases too")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no residue after ReadSignal read")
+}
+
+test "untracked reads beside a live Watch keep the chain; after the Watch stops they release it" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let ch = holds_chain(fn() -> Unit { () })
+  let told = [0]
+  let w = watch(fn() -> Unit { told[0] += 1 })
+  let v0 = w.read(fn() { ch.top.get() })
+  debug_assert(v0 == 50 && ch.top.watched(), "watch subscribes top")
+  let a = ch.top.untracked()
+  let b = untracked(fn() { ch.top.get() })
+  debug_assert(a == 50 && b == 50, "untracked reads beside the watch == 50")
+  debug_assert(ch.hits[0] == 0, "on_unwatched never fires while the watch is live, got \{ch.hits[0]}")
+  debug_assert(ch.top.watched(), "top still watched")
+  ch.src.set(3)
+  debug_assert(told[0] >= 1, "watch told of the change")
+  let v1 = w.read(fn() { ch.top.get() })
+  debug_assert(v1 == 90, "watch reads 90, got \{v1}")
+  debug_assert(ch.hits[0] == 0, "still held while watched")
+  w.stop()
+  debug_assert(ch.hits[0] == 1, "on_unwatched fires once when the watch stops, got \{ch.hits[0]}")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no residue after stop")
+  let v2 = ch.top.untracked()
+  debug_assert(v2 == 90, "untracked after stop == 90, got \{v2}")
+  debug_assert(ch.hits[0] == 2, "on_unwatched fires again right after the untracked read, got \{ch.hits[0]}")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "no residue after untracked")
+}
+
+test "a Watch disposed while it reads a held computed leaves nothing subscribed" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let w_box : TestBox[Watch] = TestBox::{ item: None }
+  let ch = holds_chain(fn() -> Unit {
+    match w_box.item {
+      Some(w) => w.stop()
+      None => ()
+    }
+  })
+  let w = watch(fn() -> Unit { () })
+  w_box.item = Some(w)
+  let v = w.read(fn() { ch.top.get() })
+  w_box.item = None
+  debug_assert(v == 50, "read value == 50, got \{v}")
+  debug_assert(w.gone(), "watch disposed")
+  debug_assert(!ch.top.watched(), "top not left watched")
+  debug_assert(ch.hits[0] == 1, "on_unwatched fired, got \{ch.hits[0]}")
+  debug_assert(
+    live_node_count() == base_nodes && live_link_count() == base_links,
+    "no residue: nodes \{live_node_count() - base_nodes}, links \{live_link_count() - base_links}",
+  )
+}
+
+test "an Effect disposed while it reads a held computed leaves nothing subscribed" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let stop_box : TestBox[() -> Unit] = TestBox::{ item: None }
+  let ch = holds_chain(fn() -> Unit {
+    match stop_box.item {
+      Some(stop) => stop()
+      None => ()
+    }
+  })
+  let seen = [0]
+  let armed = [false]
+  let stop = effect(fn() -> Unit {
+    let _ = ch.src.get()
+    if armed[0] {
+      seen[0] = ch.top.get()
+    }
+  })
+  stop_box.item = Some(stop)
+  armed[0] = true
+  ch.src.set(2)
+  stop_box.item = None
+  debug_assert(seen[0] == 70, "effect read 70, got \{seen[0]}")
+  debug_assert(!ch.top.watched(), "top not left watched")
+  debug_assert(ch.hits[0] >= 1, "on_unwatched fired")
+  debug_assert(
+    live_node_count() == base_nodes && live_link_count() == base_links,
+    "no residue: nodes \{live_node_count() - base_nodes}, links \{live_link_count() - base_links}",
+  )
+}
+
+test "a plain computed over nothing held keeps its cache across untracked reads" {
+  let base_nodes = live_node_count()
+  let s = signal(4)
+  let runs = [0]
+  let c1 = computed(fn(_p : Option[Int]) -> Int {
+    runs[0] += 1
+    s.get() * 2
+  })
+  let top = computed(fn(_p : Option[Int]) -> Int { c1.get() + 1 })
+  debug_assert(top.get() == 9, "first read")
+  debug_assert(top.untracked() == 9, "second read")
+  debug_assert(untracked(fn() { top.get() }) == 9, "third read")
+  debug_assert(runs[0] == 1, "cached across untracked reads, ran \{runs[0]}")
+  debug_assert(live_node_count() > base_nodes, "plain chain keeps its nodes")
+  s.set(5)
+  debug_assert(top.untracked() == 11 && runs[0] == 2, "recomputes once on change")
+  top.dispose()
+  c1.dispose()
+}
