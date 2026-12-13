@@ -176,6 +176,23 @@ let fw_frames_open : signals::Ref[Int] = signals::ref_new(0)
 let fw_frame_away : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
+/// Whether the host said the outermost frame running now hidden, asked once as it began (frame_work_begun) and read by
+/// frame_hidden_now in it.
+// invar-process-global: process-wide frame/present telemetry
+let fw_frame_hidden : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// Whether the frame being built is hidden (@hostapi.frame_hidden): inside one frame, as the host said it when the frame
+/// began; outside any, or in a Tester's window beside another's frame, asked of the host each time.
+fn frame_hidden_now() -> Bool {
+  if fw_frames_open.v == 1 {
+    fw_frame_hidden.v
+  } else {
+    hostapi::frame_hidden()
+  }
+}
+
+///|
 // invar-process-global: process-wide frame/present telemetry
 let fw_sealed : signals::Ref[Array[HangSummary]] = signals::ref_new([])
 
@@ -183,7 +200,9 @@ let fw_sealed : signals::Ref[Array[HangSummary]] = signals::ref_new([])
 /// A frame of the host's begins (on_frame): its window tree's meter opened, whether the app is away kept.
 fn frame_work_begun() -> Option[view::Tree] {
   if fw_frames_open.v == 0 {
-    fw_frame_away.v = journal_is_away() || hostapi::frame_hidden()
+    let hidden = hostapi::frame_hidden()
+    fw_frame_hidden.v = hidden
+    fw_frame_away.v = (journal_away.v && !journal_hidden.v) || hidden
   }
   fw_frames_open.v = fw_frames_open.v + 1
   frame_meter_open()
@@ -196,6 +215,11 @@ fn frame_work_ended(t : Option[view::Tree]) -> Unit {
   frame_meter_close(t)
   frame_work_closed(t)
   fw_frames_open.v = fw_frames_open.v - 1
+  if fw_frames_open.v <= 0 {
+    fw_frames_open.v = 0
+    fw_frame_hidden.v = false
+    fw_frame_away.v = false
+  }
   if fw_frames_open.v == 0 && !fw_sealed.v.is_empty() {
     let sealed = fw_sealed.v
     fw_sealed.v = []
@@ -293,7 +317,7 @@ fn frame_work_closed(t : Option[view::Tree]) -> Unit {
   fw_last_ms[3] = cur.rise_ms(m, view::WorkTime::MsgArriveMs)
   fw_last_ms[4] = cur.rise_ms(m, view::WorkTime::MsgTakeMs)
   cur.mark(m, tree)
-  let away = if fw_frames_open.v > 0 { fw_frame_away.v } else { journal_is_away() || hostapi::frame_hidden() }
+  let away = if fw_frames_open.v > 0 { fw_frame_away.v } else { journal_is_away() }
   if away {
     return
   }
@@ -332,8 +356,8 @@ fn frame_work_closed(t : Option[view::Tree]) -> Unit {
   let work = fw_last_tree[0] + fw_last_tree[4]
   let wwork = fw_worst_tree[0] + fw_worst_tree[4]
   let worse = fw_worst_at.v.0 < 0 ||
-    fw_last_ms[0] > fw_worst_ms[0] ||
-    (fw_last_ms[0] == fw_worst_ms[0] && (fw_last_ms[1] > fw_worst_ms[1] || (fw_last_ms[1] == fw_worst_ms[1] && work > wwork)))
+  fw_last_ms[0] > fw_worst_ms[0] ||
+  (fw_last_ms[0] == fw_worst_ms[0] && (fw_last_ms[1] > fw_worst_ms[1] || (fw_last_ms[1] == fw_worst_ms[1] && work > wwork)))
   if worse {
     for i in 0..<frame_parts_n {
       fw_worst_ms[i] = fw_last_ms[i]
@@ -732,6 +756,9 @@ fn frame_work_reset() -> Unit {
   fw_periods.clear()
   fw_on.v = true
   window_serial.v = 0
+  fw_frames_open.v = 0
+  fw_frame_hidden.v = false
+  fw_frame_away.v = false
   fw_sealed.v = []
   window_digests_kept.v = []
   window_digest_tell.v = None
@@ -799,14 +826,14 @@ pub fn WindowDigest::json(self : WindowDigest) -> codec::Json {
   ])
   match self.worst {
     Some(w) =>
-      o.set("worst", codec::Json::object(collections::ordered_map_from_array([
-        ("page", codec::Json::string(w.page)),
-        ("window_id", codec::Json::number(w.window_id.to_double())),
-        ("period_ms", codec::Json::number(journal_ms(w.period_ms))),
-        ("rebuilt", codec::Json::boolean(w.rebuilt)),
-        ("parts", named_json_ms(w.parts)),
-        ("counts", named_json(w.counts)),
-      ])))
+    o.set("worst", codec::Json::object(collections::ordered_map_from_array([
+      ("page", codec::Json::string(w.page)),
+      ("window_id", codec::Json::number(w.window_id.to_double())),
+      ("period_ms", codec::Json::number(journal_ms(w.period_ms))),
+      ("rebuilt", codec::Json::boolean(w.rebuilt)),
+      ("parts", named_json_ms(w.parts)),
+      ("counts", named_json(w.counts)),
+    ])))
     None => ()
   }
   codec::Json::object(o)
