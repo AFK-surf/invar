@@ -59,27 +59,42 @@ pub fn parse_update_state(json_text : String) -> UpdateStatus {
 
 /// End-to-end update check decision:
 /// 1. Parses and validates `feed_json`.
-/// 2. Enforces monotonic version check (`feed.version_code > current_version_code`).
-/// 3. If `pinned_pubkeys` is non-empty, verifies the Ed25519 signature envelope against them.
-/// 4. Selects an incremental delta if available for `current_version_code`, otherwise the full artifact.
+/// 2. If `pinned_pubkeys` is non-empty, verifies the Ed25519 signature (`verify_release_feed`, whose parameter
+///    notes apply) and continues with the signed release only: its build, sha256, size, `raw` and the deltas
+///    inside the signed payload. Of the outer feed only `file`'s directory prefix is used (its basename is signed).
+/// 3. Enforces monotonic version check (`version_code > current_version_code`).
+/// 4. Selects an incremental delta for `current_version_code` only when a target `raw` is known (signed when keys
+///    are pinned), otherwise the full artifact.
 pub fn check_for_update(
   feed_json : String,
   current_version_code : Int,
   pinned_pubkeys~ : Array[String] = [],
   expected_kind~ : String = "",
+  expected_channel~ : String = "",
+  now_unix~ : Int64 = 0L,
+  require_expiry~ : Bool = false,
+  current_os~ : String = "",
 ) -> Result[Option[SelectedArtifact], String] {
   let feed = match parse_release_feed(feed_json) {
     Ok(f) => f
     Err(e) => return Err(e)
   }
-  if feed.version_code <= current_version_code {
-    return Ok(None)
+  if pinned_pubkeys.length() == 0 {
+    return select_artifact(feed, current_version_code, trusted_raw=feed.raw)
   }
-  if pinned_pubkeys.length() > 0 {
-    match verify_feed_signature(feed, pinned_pubkeys, expected_kind=expected_kind) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+  let verified = match
+  verify_signed_feed(
+    feed_json,
+    feed,
+    pinned_pubkeys,
+    expected_kind,
+    expected_channel,
+    now_unix,
+    require_expiry,
+    current_os,
+  ) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
-  select_artifact(feed, current_version_code)
+  select_artifact(verified.feed, current_version_code, trusted_raw=verified.feed.raw)
 }
