@@ -1,0 +1,437 @@
+import "signals"
+import "view"
+
+test "submenu_corridor: buffer geometry (default backward-compat vs buffered gap & RTL)" {
+  // Default buffer=0.0 preserves legacy strict <1pt rejection and exact apex.
+  assert(
+    !submenu_in_aim_corridor(100.5, 120.0, 100.0, 120.0, 150.0, 80.0, 120.0, 200.0),
+    "buffer=0 rejects <1pt step",
+  )
+  assert(
+    submenu_in_aim_corridor(130.0, 140.0, 100.0, 120.0, 150.0, 80.0, 120.0, 200.0),
+    "buffer=0 accepts diagonal toward right submenu",
+  )
+
+  // Buffered (4.0pt): <1pt step and 4px right-padding gap stay inside corridor.
+  assert(
+    submenu_in_aim_corridor(100.5, 120.0, 100.0, 120.0, 106.0, 80.0, 120.0, 200.0, buffer=4.0),
+    "buffer=4 accepts 0.5pt step across gap",
+  )
+  assert(
+    submenu_in_aim_corridor(103.5, 122.0, 100.0, 120.0, 106.0, 80.0, 120.0, 200.0, buffer=4.0),
+    "buffer=4 accepts 3.5pt step with slight vertical drift across 4px gap",
+  )
+  // Moving backward (left of leave point) or far vertically away still returns false.
+  assert(
+    !submenu_in_aim_corridor(98.0, 120.0, 100.0, 120.0, 150.0, 80.0, 120.0, 200.0, buffer=4.0),
+    "buffer=4 rejects reverse movement away from right submenu",
+  )
+  assert(
+    !submenu_in_aim_corridor(100.0, 150.0, 100.0, 120.0, 150.0, 80.0, 120.0, 200.0, buffer=4.0),
+    "buffer=4 rejects vertical drop far outside corridor",
+  )
+
+  // RTL (submenu to the left of leave point): (40, 80, 100, 200), leave point (146, 120) for gap & (190, 120) for vertical drop.
+  assert(
+    submenu_in_aim_corridor(145.5, 120.0, 146.0, 120.0, 40.0, 80.0, 100.0, 200.0, buffer=4.0),
+    "RTL buffer=4 accepts 0.5pt step left across gap",
+  )
+  assert(
+    submenu_in_aim_corridor(143.0, 122.0, 146.0, 120.0, 40.0, 80.0, 100.0, 200.0, buffer=4.0),
+    "RTL buffer=4 accepts 3pt step left across gap",
+  )
+  assert(
+    !submenu_in_aim_corridor(148.0, 120.0, 146.0, 120.0, 40.0, 80.0, 100.0, 200.0, buffer=4.0),
+    "RTL buffer=4 rejects reverse movement right away from left submenu",
+  )
+  assert(
+    !submenu_in_aim_corridor(190.0, 150.0, 190.0, 120.0, 40.0, 80.0, 100.0, 200.0, buffer=4.0),
+    "RTL buffer=4 rejects vertical drop outside corridor",
+  )
+}
+
+test "submenu_corridor: pointer_focus=true crosses 4px gap, sustains >300ms diagonal move, and hands off on exit/expiry" {
+  let sub_open = signals::signal(false)
+  let menu_ref : signals::Ref[Option[Menu]] = signals::ref_new(None)
+  let menu_node_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let trig_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sib_bm_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sib_dis_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sib_set_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sub_item_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+  let sub = Submenu::new(
+    fn() { sub_open.get() },
+    fn(v : Bool) { sub_open.set(v) },
+    open_delay_ms=100.0,
+    close_delay_ms=150.0,
+    corridor_ms=300.0,
+  )
+
+  let tree = make_tree(fn(root : view::View) {
+    root.width(420.0).height(300.0)
+    // Parent menu box at (10, 40, 160, 130) with 4px inner padding -> items span x=[14, 166], leaving 4px right gap [166, 170]
+    menu(
+      root,
+      fn(mv : view::View, m : Menu) {
+        menu_ref.v = Some(m)
+        menu_node_ref.v = Some(mv)
+        mv.over_at((Some(10.0), Some(40.0), None, None)).width(160.0).height(130.0)
+        trig_ref.v = Some(
+          m.sub_trigger(mv, sub, fn() { "More Tools" }, fn(tv : view::View, _it : MenuItem) {
+            tv.over_at((Some(4.0), Some(4.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+        sib_bm_ref.v = Some(
+          m.item(mv, fn() { "Show Bookmarks" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(32.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+        sib_dis_ref.v = Some(
+          m.item(
+            mv,
+            fn() { "Disabled Action" },
+            fn(_n) { () },
+            fn(iv : view::View, _it : MenuItem) {
+              iv.over_at((Some(4.0), Some(60.0), None, None)).width(152.0).height(28.0)
+            },
+            disabled=fn() { true },
+          ),
+        )
+        sib_set_ref.v = Some(
+          m.item(mv, fn() { "Settings" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(88.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+      },
+      takes_focus=true,
+      pointer_focus=true,
+    )
+    |> ignore
+    root.show(fn() { sub_open.get() }, fn(s : view::View) {
+      sub.menu(s, fn(sv : view::View, sm : Menu) {
+        sv.over_at((Some(172.0), Some(44.0), None, None)).width(140.0).height(140.0)
+        sub_item_ref.v = Some(
+          sm.item(sv, fn() { "Developer Tools" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(76.0), None, None)).width(132.0).height(28.0)
+          }),
+        )
+      })
+      |> ignore
+    }, at_once=true)
+  })
+  let _ = tree.frame(420.0, 300.0, now=0.0)
+
+  let m = match menu_ref.v { Some(x) => x; None => panic("missing menu") }
+  let menu_node = match menu_node_ref.v { Some(x) => x; None => panic("missing menu_node") }
+  let trig = match trig_ref.v { Some(x) => x; None => panic("missing trig") }
+  let sib_bm = match sib_bm_ref.v { Some(x) => x; None => panic("missing sib_bm") }
+  let sib_set = match sib_set_ref.v { Some(x) => x; None => panic("missing sib_set") }
+
+  // 1. Hover trigger -> implicit focus + open submenu after open_delay_ms
+  tree.at(10.0)
+  tree.point_at(165.6, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=10.0)
+  assert(trig.focused() && !trig.focus_shown(), "pointer_focus gives implicit focus to trigger")
+  let _ = tree.frame(420.0, 300.0, now=120.0)
+  assert(sub.open(), "submenu opens after open_delay_ms")
+
+  // 2. Creep right across the 4px parent-menu padding gap in <1pt steps -> stays open
+  tree.at(130.0)
+  tree.point_at(166.2, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=130.0)
+  assert(sub.in_corridor() && m.in_submenu_corridor(), "0.6pt step into 4px gap stays in corridor")
+  assert(sub.open(), "submenu stays open across <1pt gap step")
+
+  tree.at(150.0)
+  tree.point_at(168.5, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=150.0)
+  assert(sub.in_corridor() && sub.open(), "midpoint of 4px gap stays open")
+
+  // 3. Return to trigger, then slowly slide diagonally across Show Bookmarks for >300ms total
+  tree.at(200.0)
+  tree.point_at(120.0, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=200.0)
+  assert(sub.open() && trig.focused(), "back on trigger")
+
+  // Step 1 (+110ms): over Show Bookmarks inside safe polygon -> corridor keepalive, sibling MUST NOT steal focus
+  tree.at(220.0)
+  tree.point_at(135.0, 80.0)
+  let _ = tree.frame(420.0, 300.0, now=220.0)
+  assert(sub.in_corridor(), "step 1 on sibling is inside corridor")
+  assert(sub.open(), "step 1 keeps submenu open")
+  assert(!sib_bm.focused() && trig.focused(), "sibling inside corridor must not steal focus")
+
+  // Step 2 (+120ms, elapsed 120ms)
+  tree.at(340.0)
+  tree.point_at(150.0, 92.0)
+  let _ = tree.frame(420.0, 300.0, now=340.0)
+  assert(sub.in_corridor() && sub.open(), "step 2 keeps submenu open")
+  assert(!sib_bm.focused(), "sibling still suppressed on step 2")
+
+  // Step 3 (+120ms, elapsed 240ms)
+  tree.at(460.0)
+  tree.point_at(162.0, 104.0)
+  let _ = tree.frame(420.0, 300.0, now=460.0)
+  assert(sub.in_corridor() && sub.open(), "step 3 keeps submenu open")
+
+  // Step 4 (+120ms, elapsed 360ms > 300ms corridor_ms!)
+  tree.at(580.0)
+  tree.point_at(169.0, 114.0)
+  let _ = tree.frame(420.0, 300.0, now=580.0)
+  assert(sub.in_corridor() && sub.open(), "continuous diagonal move >300ms stays open via keepalive")
+
+  // Step 5: enter submenu item -> stays open and inherits pointer_focus=true
+  tree.at(680.0)
+  tree.point_at(190.0, 130.0)
+  let _ = tree.frame(420.0, 300.0, now=680.0)
+  assert(sub.open(), "entering submenu keeps it open")
+  let sub_item = match sub_item_ref.v { Some(x) => x; None => panic("missing sub_item") }
+  assert(sub_item.focused() && !sub_item.focus_shown(), "submenu inherits pointer_focus=true")
+
+  // 4. Exit corridor onto Settings -> shortens 300ms corridor timer to 150ms close_delay_ms and focuses Settings
+  tree.at(800.0)
+  tree.point_at(120.0, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=800.0)
+  tree.at(820.0)
+  tree.point_at(150.0, 80.0) // inside corridor -> deadline 1120ms
+  let _ = tree.frame(420.0, 300.0, now=820.0)
+  assert(sub.in_corridor() && sub.open(), "inside corridor before exit")
+
+  tree.at(840.0)
+  tree.point_at(110.0, 140.0) // vertically down onto Settings, outside corridor -> deadline converges to 840+150=990ms
+  let _ = tree.frame(420.0, 300.0, now=840.0)
+  assert(!sub.in_corridor(), "Settings at (110, 140) is outside corridor")
+  assert(sib_set.focused() && !sib_set.focus_shown(), "Settings takes implicit focus once outside corridor")
+  assert(sub.open(), "submenu still open before close_delay_ms expires")
+
+  let _ = tree.frame(420.0, 300.0, now=1010.0)
+  assert(!sub.open(), "submenu closes after shortened close_delay_ms (well before 1120ms)")
+
+  // 5. Moving from enabled item onto disabled item returns implicit focus to menu root (takes_focus=true)
+  tree.at(1050.0)
+  tree.point_at(80.0, 110.0) // Disabled Action at y=[100, 128]
+  let _ = tree.frame(420.0, 300.0, now=1050.0)
+  assert(menu_node.focused() && !sib_set.focused(), "hovering disabled item returns implicit focus to menu root")
+
+  // 6. Stall inside corridor on Show Bookmarks -> expires after corridor_ms and hands focus to Show Bookmarks
+  tree.at(1200.0)
+  tree.point_at(120.0, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=1200.0)
+  let _ = tree.frame(420.0, 300.0, now=1320.0)
+  assert(sub.open(), "reopened submenu")
+  tree.at(1340.0)
+  tree.point_at(150.0, 82.0) // on Show Bookmarks inside corridor
+  let _ = tree.frame(420.0, 300.0, now=1340.0)
+  assert(sub.in_corridor() && !sib_bm.focused(), "suppressed while stalled in corridor")
+  let _ = tree.frame(420.0, 300.0, now=1520.0)
+  assert(sub.open(), "still open before 300ms corridor_ms expires")
+  let _ = tree.frame(420.0, 300.0, now=1660.0)
+  assert(!sub.open(), "stalled corridor expires after corridor_ms")
+  assert(sib_bm.focused() && !sib_bm.focus_shown(), "pointed sibling naturally takes implicit focus after expiry")
+
+  tree.dispose()
+}
+
+test "submenu_corridor: manual ask_focus(visible=false) no longer 0ms-kills corridor, while keyboard Down still closes at 0ms" {
+  let sub_open = signals::signal(false)
+  let trig_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let sib_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+  let sub = Submenu::new(
+    fn() { sub_open.get() },
+    fn(v : Bool) { sub_open.set(v) },
+    open_delay_ms=50.0,
+    close_delay_ms=150.0,
+    corridor_ms=300.0,
+  )
+
+  let tree = make_tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    // pointer_focus=false (default), caller manually calls ask_focus(visible=false) in look
+    menu(
+      root,
+      fn(mv : view::View, m : Menu) {
+        mv.over_at((Some(10.0), Some(40.0), None, None)).width(160.0).height(100.0)
+        trig_ref.v = Some(
+          m.sub_trigger(mv, sub, fn() { "More Tools" }, fn(tv : view::View, it : MenuItem) {
+            tv.over_at((Some(4.0), Some(4.0), None, None)).width(152.0).height(28.0)
+            tv.reacts(fn() { it.hovered() }, at_start=false, fn(on) {
+              if on {
+                tv.ask_focus(visible=false) |> ignore
+              } else {
+                mv.ask_focus(visible=false) |> ignore
+              }
+            })
+          }),
+        )
+        sib_ref.v = Some(
+          m.item(mv, fn() { "Show Bookmarks" }, fn(_n) { () }, fn(iv : view::View, it : MenuItem) {
+            iv.over_at((Some(4.0), Some(32.0), None, None)).width(152.0).height(28.0)
+            iv.reacts(fn() { it.hovered() }, at_start=false, fn(on) {
+              if on {
+                iv.ask_focus(visible=false) |> ignore
+              }
+            })
+          }),
+        )
+      },
+      takes_focus=true,
+    )
+    |> ignore
+    root.show(fn() { sub_open.get() }, fn(s : view::View) {
+      sub.menu(s, fn(sv : view::View, sm : Menu) {
+        sv.over_at((Some(172.0), Some(44.0), None, None)).width(140.0).height(120.0)
+        sm.item(sv, fn() { "DevTools" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+          iv.width(132.0).height(28.0)
+        })
+        |> ignore
+      })
+      |> ignore
+    }, at_once=true)
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+
+  let trig = match trig_ref.v { Some(x) => x; None => panic("missing trig") }
+  let sib = match sib_ref.v { Some(x) => x; None => panic("missing sib") }
+
+  // Hover trigger to open submenu
+  tree.at(10.0)
+  tree.point_at(165.0, 58.0)
+  let _ = tree.frame(400.0, 300.0, now=10.0)
+  let _ = tree.frame(400.0, 300.0, now=70.0)
+  assert(sub.open() && trig.focused(), "trigger hovered and submenu open")
+
+  // Move into 4px gap: manual item_look moves implicit focus to menu root -> MUST NOT 0ms-close submenu!
+  tree.at(80.0)
+  tree.point_at(167.5, 58.0)
+  let _ = tree.frame(400.0, 300.0, now=80.0)
+  assert(sub.in_corridor(), "4px gap is in corridor")
+  assert(sub.open(), "manual mv.ask_focus(visible=false) must not 0ms-kill submenu")
+
+  // Return to trigger at x=120, then move diagonally onto sibling inside corridor:
+  // manual iv.ask_focus(visible=false) -> STILL must not 0ms-close!
+  tree.at(100.0)
+  tree.point_at(120.0, 58.0)
+  let _ = tree.frame(400.0, 300.0, now=100.0)
+  tree.at(120.0)
+  tree.point_at(150.0, 80.0)
+  let _ = tree.frame(400.0, 300.0, now=120.0)
+  assert(sub.in_corridor() && sib.focused() && !sib.focus_shown(), "sibling took manual implicit focus")
+  assert(sub.open(), "manual sibling ask_focus(visible=false) inside corridor must not 0ms-kill submenu")
+
+  // Keyboard Down (visible=true) from trigger MUST still close submenu immediately at 0ms
+  tree.at(200.0)
+  tree.point_at(0.0, 0.0) // pointer away from trigger and submenu
+  let _ = tree.frame(400.0, 300.0, now=200.0)
+  sub.close()
+  let _ = tree.frame(400.0, 300.0, now=210.0)
+  trig.ask_focus(visible=true) |> ignore
+  sub_open.set(true)
+  let _ = tree.frame(400.0, 300.0, now=220.0)
+  assert(sub.open() && trig.focused() && trig.focus_shown(), "trigger visibly focused with submenu open")
+  assert(tree.key_at(6, 0, 220.0), "Down arrow handled")
+  let _ = tree.frame(400.0, 300.0, now=220.0)
+  assert(sib.focused() && sib.focus_shown(), "Down moved visible focus to sibling")
+  assert(!sub.open(), "keyboard Down closes submenu immediately at 0ms")
+
+  tree.dispose()
+}
+
+test "submenu_corridor: RTL left-side corridor, pointer_focus=false default, and trigger disposal cleanup" {
+  let sub_open = signals::signal(false)
+  let show_trigger = signals::signal(true)
+  let menu_ref : signals::Ref[Option[Menu]] = signals::ref_new(None)
+  let sib_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+  let sub = Submenu::new(
+    fn() { sub_open.get() },
+    fn(v : Bool) { sub_open.set(v) },
+    open_delay_ms=50.0,
+    close_delay_ms=100.0,
+    corridor_ms=300.0,
+    rtl=true,
+  )
+
+  let tree = make_tree(fn(root : view::View) {
+    root.width(420.0).height(300.0)
+    // RTL parent menu on the right x=[210, 370], submenu on the left x=[48, 198]
+    menu(
+      root,
+      fn(mv : view::View, m : Menu) {
+        menu_ref.v = Some(m)
+        mv.over_at((Some(210.0), Some(40.0), None, None)).width(160.0).height(100.0)
+        mv.show(fn() { show_trigger.get() }, fn(holder : view::View) {
+          m.sub_trigger(holder, sub, fn() { "More" }, fn(tv : view::View, _it : MenuItem) {
+            tv.over_at((Some(4.0), Some(4.0), None, None)).width(152.0).height(28.0)
+          })
+          |> ignore
+        }, at_once=true)
+        sib_ref.v = Some(
+          m.item(mv, fn() { "Sibling" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+            iv.over_at((Some(4.0), Some(32.0), None, None)).width(152.0).height(28.0)
+          }),
+        )
+      },
+      pointer_focus=false,
+    )
+    |> ignore
+    root.show(fn() { sub_open.get() }, fn(s : view::View) {
+      sub.menu(s, fn(sv : view::View, sm : Menu) {
+        sv.over_at((Some(56.0), Some(44.0), None, None)).width(150.0).height(120.0)
+        sm.item(sv, fn() { "Left Item" }, fn(_n) { () }, fn(iv : view::View, _it : MenuItem) {
+          iv.width(142.0).height(28.0)
+        })
+        |> ignore
+      })
+      |> ignore
+    }, at_once=true)
+  })
+  let _ = tree.frame(420.0, 300.0, now=0.0)
+
+  let m = match menu_ref.v { Some(x) => x; None => panic("missing menu") }
+  let sib = match sib_ref.v { Some(x) => x; None => panic("missing sib") }
+
+  // Default pointer_focus=false: hovering sibling does NOT focus it
+  tree.at(10.0)
+  tree.point_at(260.0, 82.0)
+  let _ = tree.frame(420.0, 300.0, now=10.0)
+  assert(!sib.focused(), "pointer_focus=false leaves hover focus unchanged")
+
+  // Hover RTL trigger, open submenu, step <1pt left across 4px gap and slide diagonally >300ms
+  tree.at(30.0)
+  tree.point_at(214.4, 58.0)
+  let _ = tree.frame(420.0, 300.0, now=30.0)
+  let _ = tree.frame(420.0, 300.0, now=90.0)
+  assert(sub.open(), "RTL submenu opened")
+
+  tree.at(100.0)
+  tree.point_at(213.8, 58.0) // 0.6pt left into 4px left padding gap
+  let _ = tree.frame(420.0, 300.0, now=100.0)
+  assert(sub.in_corridor() && m.in_submenu_corridor() && sub.open(), "RTL 0.6pt gap step stays open")
+
+  tree.at(240.0)
+  tree.point_at(210.0, 74.0)
+  let _ = tree.frame(420.0, 300.0, now=240.0)
+  assert(sub.in_corridor() && sub.open(), "RTL diagonal step 1 keeps submenu open")
+
+  tree.at(380.0)
+  tree.point_at(207.0, 92.0)
+  let _ = tree.frame(420.0, 300.0, now=380.0)
+  assert(sub.in_corridor() && sub.open(), "RTL diagonal step 2 keeps submenu open")
+
+  tree.at(520.0)
+  tree.point_at(206.5, 108.0) // 420ms total > 300ms corridor_ms
+  let _ = tree.frame(420.0, 300.0, now=520.0)
+  assert(sub.in_corridor() && sub.open(), "RTL continuous move >300ms keeps submenu open")
+
+  // Dispose trigger node -> submenu cleaned up from Menu::submenus with no leak or crash on further pointer moves
+  show_trigger.set(false)
+  let _ = tree.frame(420.0, 300.0, now=540.0)
+  assert(!m.in_submenu_corridor(), "disposed trigger removed from menu submenu corridor tracking")
+  tree.at(560.0)
+  tree.point_at(190.0, 80.0)
+  let _ = tree.frame(420.0, 300.0, now=560.0)
+
+  tree.dispose()
+}
