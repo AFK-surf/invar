@@ -2831,6 +2831,8 @@ static int gpu_backoff_max_ms = 1000;
 static int mb_test_fail_alloc;
 // (command buffers that complete taken as failed, as a GPU error leaves them: counted down)
 static atomic_int mb_test_cb_fail;
+// (frames given no drawable, as nextDrawable's 1 s timeout leaves one on a loaded machine: counted down)
+static atomic_int mb_test_no_drawable;
 #else
 static const int inflight_wait_frame_ms = 500;
 static const int inflight_wait_tx_ms = 150;
@@ -7896,6 +7898,9 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   }
   double p2 = CACurrentMediaTime();
   id<CAMetalDrawable> drawable = [w->layer nextDrawable];
+#ifdef MB_RENDER_TEST_HOOKS
+  if (drawable && atomic_load(&mb_test_no_drawable) > 0 && atomic_fetch_sub(&mb_test_no_drawable, 1) > 0) drawable = nil;
+#endif
   double p3 = CACurrentMediaTime();
   id<MTLCommandBuffer> pcb = [queue commandBuffer];
   if (!pcb) return drop_frame(w, 1, 0, DROP_RESOURCE);

@@ -2342,6 +2342,29 @@ static void test_presented_receipt(CAMetalLayer *layer, CAMetalLayer *layer2) {
     mb_render_present_receipt(s.d, s.n, 1, 1, 1, 19);
     main_queue_run();
     CHECK(receipt_n == 1 && receipt_t == 19);
+    // 5d. no drawable (nextDrawable timed out, as on a loaded runner): its commands complete but none said; its frame
+    // asked again after a back-off (gpu_schedule_retry), told by window as it comes due; that frame says it, once
+    end = CACurrentMediaTime() + 5.0;
+    while (gpu_retry_state[1].due_us != 0 && CACurrentMediaTime() < end)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    CHECK(gpu_retry_state[1].due_us == 0);
+    retry_hook_n = 0;
+    receipt_n = 0;
+    atomic_store(&mb_test_no_drawable, 1);
+    plain_frame(&s, 318);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present_receipt(s.d, s.n, 1, 1, 1, 23);
+    present_drain();
+    CHECK(atomic_load(&mb_test_no_drawable) == 0 && gpu_retry_state[1].due_us != 0);
+    main_queue_run();
+    CHECK(receipt_n == 0);
+    end = CACurrentMediaTime() + 5.0;
+    while (retry_hook_n == 0 && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+    CHECK(retry_hook_n == 1 && retry_hook_wid == 1);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present_receipt(s.d, s.n, 1, 1, 1, 23);
+    main_queue_run();
+    CHECK(receipt_n == 1 && receipt_t == 23);
     mb_render_set_retry_hook(NULL);
   }
   // 6. presented, its commands completed (its completed handler run, its word queued for the main queue), then the
