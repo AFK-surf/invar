@@ -661,9 +661,15 @@ static void window_age_setup(void) {
   // (a damage region — and EGL_BUFFER_AGE_KHR when only EGL_KHR_partial_update is advertised — requires a surface
   // whose buffers are not preserved across swaps, EGL_BUFFER_DESTROYED; EGL_EXT_buffer_age alone works on preserved)
   EGLint swap = 0;
+  int has_ext_age = mb_egl_has_ext(ext, "EGL_EXT_buffer_age");
+  int has_khr_partial = mb_egl_has_ext(ext, "EGL_KHR_partial_update");
+  int has_set_damage = window_api.set_damage != NULL;
   int is_destroyed = window_api.query(window_egl.dpy, draw, EGL_SWAP_BEHAVIOR, &swap) && swap == EGL_BUFFER_DESTROYED;
   int can_query_age = 0, can_partial_update = 0;
-  mb_android_egl_age_caps(ext, window_api.set_damage != NULL, is_destroyed, &can_query_age, &can_partial_update);
+  mb_android_egl_age_caps(ext, has_set_damage, is_destroyed, &can_query_age, &can_partial_update);
+  LOG("window_age_setup: ext_age=%d khr_partial=%d swap=0x%x destroyed=%d set_damage=%d can_age=%d can_partial=%d fb=%dx%d",
+      has_ext_age, has_khr_partial, (unsigned)swap, is_destroyed, has_set_damage, can_query_age, can_partial_update,
+      fb_w, fb_h);
   if (!can_query_age) return;
   window_egl.draw = draw;
   window_egl.has_partial_update = can_partial_update;
@@ -828,6 +834,11 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
+static int64_t sp_log_last_ns;
+static uint32_t sp_log_prev_hits;
+static uint32_t sp_log_prev_misses;
+static int sp_log_first_hit;
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
   // (another surface current, or this one at another size: drawn whole, nothing of the run kept)
@@ -835,6 +846,25 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
                 window_surface_ok();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
+  {
+    MBGlSurfacePartDiag sp;
+    gl_surface_part_diag_take(&sp);
+    uint32_t dh = sp.hits - sp_log_prev_hits;
+    uint32_t dm = sp.misses - sp_log_prev_misses;
+    if (dh || dm) {
+      int64_t now_ns = android_monotonic_ns();
+      int first_hit = !sp_log_first_hit && dh > 0;
+      if (first_hit || !sp_log_last_ns || now_ns - sp_log_last_ns >= 5000000000LL) {
+        if (first_hit) sp_log_first_hit = 1;
+        sp_log_last_ns = now_ns;
+        sp_log_prev_hits = sp.hits;
+        sp_log_prev_misses = sp.misses;
+        LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d",
+            dh, dm, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown, can_age,
+            window_egl.has_partial_update);
+      }
+    }
+  }
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   fm_shown(!encode_missing);
 }
