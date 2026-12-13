@@ -3459,6 +3459,8 @@ let node_looks : Array[NodeLookHead] = []
 
 let node_turns : Array[NodeTurnHead] = []
 
+let list_folded_node_looks : Array[FoldedNodeLook] = []
+
 // invar-process-global: immutable shared empty sentinel for NodeTurnHead without outer clip_out
 let empty_turn_outer : FixedArray[Float] = FixedArray::make(0, 0.0f)
 

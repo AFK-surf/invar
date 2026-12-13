@@ -171,6 +171,19 @@ struct NodeLookHead {
 }
 
 ///|
+/// A still `view::NodeLook` (no motion, no timed wake) drawn inside what a column scrolls by its offset alone
+/// (ListRiding): its `(alpha, dx, dy)` baked into the instances it drew as they were painted, so the list stays one host
+/// group (`kind 13`) scrolled by its header alone. Kept with the list and the rows it was drawn in (`ride_ids`), all let
+/// go once the look says otherwise (folded_node_looks_woke).
+struct FoldedNodeLook {
+  id : view::NodeId
+  alpha : Double
+  dx : Double
+  dy : Double
+  ride_ids : Array[view::NodeId]
+}
+
+///|
 /// Per-instance record for a node carrying a dynamic `View::turn(Live::By(...))`,
 /// updated in place during `looks_apply` without copying the full scene or re-running `view_paint`.
 struct NodeTurnHead {
@@ -394,6 +407,7 @@ fn ride_let_go_all() -> Unit {
   }, None => break } } }
   ride_groups.clear()
   ride_kept.clear()
+  list_folded_node_looks.clear()
 }
 
 ///|
@@ -1981,6 +1995,94 @@ fn ride_spoil() -> Unit {
   match riding_now() {
     Some(r) => r.spoiled = true
     Option::None => ()
+  }
+}
+
+///|
+/// Node `cid`'s `NodeLook`, drawn now in list `l` as instances `i0` up to the frame's count, `s` times as big:
+/// where it is still (neither moving nor waiting for a moment), its `(alpha, dx, dy)` written into them as
+/// `node_looks_apply` would write them (bit for bit) and kept in list_folded_node_looks with the list and the rows it is
+/// drawn in; neither the row nor the list spoiled for it. False where it moves or waits, nothing written.
+fn Ctx::node_look_fold(self : Ctx, tree : view::Tree, l : ListRiding, cid : view::NodeId, i0 : Int, s : Double, alpha_only : Bool) -> Bool {
+  guard tree.node_look_at(cid, self.clock) is Some((alpha, dx, dy, next_at)) && next_at >= 1.0e299 else {
+    return false
+  }
+  let a = self.inst
+  let moves = !alpha_only && (dx != 0.0 || dy != 0.0)
+  let dx_px = dx * s
+  let dy_px = dy * s
+  for q in i0..<self.ninst {
+    let b = q * inst_size
+    if alpha != 1.0 {
+      a[b + 11] = (a[b + 11].to_double() * alpha).to_float()
+    }
+    if moves {
+      a[b] = (a[b].to_double() + dx_px).to_float()
+      a[b + 1] = (a[b + 1].to_double() + dy_px).to_float()
+      if a[b + 32] != 0.0f {
+        a[b + 33] = (a[b + 33].to_double() + dx_px).to_float()
+        a[b + 34] = (a[b + 34].to_double() + dy_px).to_float()
+      }
+    }
+  }
+  let ride_ids = [l.id]
+  for r in ridings {
+    ride_ids.push(r.id)
+  }
+  let entry = FoldedNodeLook::{ id: cid, alpha, dx, dy, ride_ids }
+  for i in 0..<list_folded_node_looks.length() {
+    if list_folded_node_looks[i].id == cid {
+      list_folded_node_looks[i] = entry
+      return true
+    }
+  }
+  list_folded_node_looks.push(entry)
+  true
+}
+
+///|
+/// Node `cid`'s look drawn otherwise than baked (moving, waiting, or not in a list): no longer kept as folded.
+fn folded_node_look_drop(cid : view::NodeId) -> Unit {
+  if list_folded_node_looks.is_empty() {
+    return
+  }
+  for i in 0..<list_folded_node_looks.length() {
+    if list_folded_node_looks[i].id == cid {
+      list_folded_node_looks.remove(i) |> ignore
+      return
+    }
+  }
+}
+
+///|
+/// A `NodeLook` of tree `t` said anew (View::look_woke): each look baked into a list (FoldedNodeLook) that is gone, now
+/// moves or waits for a moment, or reads otherwise than baked lets go of the list and rows it was drawn in, and the tree
+/// is painted anew; a look said anew elsewhere (a scroll bar's thumb) leaves the baked ones as they are, nothing painted.
+fn folded_node_looks_woke(t : view::Tree) -> Unit {
+  if list_folded_node_looks.is_empty() {
+    return
+  }
+  let now = t.root().cause_at()
+  let mut woke = false
+  let mut i = 0
+  while i < list_folded_node_looks.length() {
+    let e = list_folded_node_looks[i]
+    let still = match t.node_look_at(e.id, now) {
+      Some((alpha, dx, dy, next_at)) => next_at >= 1.0e299 && alpha == e.alpha && dx == e.dx && dy == e.dy
+      Option::None => false
+    }
+    if still {
+      i = i + 1
+    } else {
+      for fid in e.ride_ids {
+        ride_let_go(fid)
+      }
+      list_folded_node_looks.remove(i) |> ignore
+      woke = true
+    }
+  }
+  if woke {
+    view_due.v.set(view_due.v.untracked() + 1)
   }
 }
 
