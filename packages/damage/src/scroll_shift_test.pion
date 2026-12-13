@@ -917,3 +917,339 @@ test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift wh
     None => debug_assert(false, "list_diff_try across row recycling with flush title bar must emit ScrollShift")
   }
 }
+
+fn ss_live_underlay(a : FixedArray[Float]) -> Unit {
+  // 0: text glyph (kind 1) in clip
+  ss_rect(a, 0, 20.0, 140.0, 120.0, 20.0)
+  a[0 * 60 + 5] = 1.0
+  // 1: image (kind 4) in clip
+  ss_rect(a, 1, 20.0, 180.0, 160.0, 120.0)
+  a[1 * 60 + 5] = 4.0
+  a[1 * 60 + 20] = 7.0
+  // 2: shadow (kind 2) in clip
+  ss_rect(a, 2, 16.0, 320.0, 368.0, 80.0)
+  a[2 * 60 + 5] = 2.0
+  a[2 * 60 + 7] = 12.0
+  // 3: liquid glass (kind 6) in clip
+  ss_rect(a, 3, 40.0, 420.0, 320.0, 60.0)
+  a[3 * 60 + 5] = 6.0
+}
+
+fn ss_sheet_ground(a : FixedArray[Float], k : Int, r : Double, g : Double, b : Double, alpha~ : Double = 1.0) -> Unit {
+  ss_rect(a, k, 0.0, 40.0, 400.0, 560.0, alpha=alpha)
+  let o = k * 60
+  a[o + 8] = r.to_float()
+  a[o + 9] = g.to_float()
+  a[o + 10] = b.to_float()
+}
+
+test "scroll_shift: opaque solid sheet ground over live page emits ScrollShift for shift_try and list_diff_try" {
+  // 1) shift_try: 4 live underlay instances (text, image, shadow, glass) occluded by opaque solid sheet at slot 4.
+  let d = Damage::new()
+  d.group_set(801, ss_rows(), 2, moves=ss_moves_all(2))
+  let f = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f)
+  ss_sheet_ground(f, 4, 0.96, 0.96, 0.98)
+  ss_head(f, 5, 801, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[5 * 60 + 1] = -24.0
+  let parts = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => {
+      debug_assert(s.clip_y == 120.0 && s.dx_px == 0 && s.dy_px == -48, "shift_try over opaque sheet ground must emit ScrollShift dy_px=-48")
+      debug_assert(d.why() != 5 && parts.length() > 0 && parts[0].2 >= 0.0, "must not fall back to whole")
+    }
+    None => debug_assert(false, "opaque sheet ground occluding live page must allow ScrollShift")
+  }
+
+  // 2) list_diff_try: same live underlay + opaque sheet ground with recycled rows.
+  let dl = Damage::new()
+  for i in 0..<6 {
+    let r = FixedArray::make(60, Float::from_int(0))
+    ss_rect(r, 0, 16.0, 120.0 + (i * 80).to_double(), 368.0, 60.0)
+    r[18] = 400.0
+    r[19] = 600.0
+    dl.group_set(810 + i, r, 1, moves=FixedArray::make(1, 15))
+  }
+  let list_a = FixedArray::make(5 * 60, Float::from_int(0))
+  for i in 0..<5 {
+    ss_head(list_a, i, 810 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(820, list_a, 5)
+  let top = FixedArray::make(10 * 60, Float::from_int(0))
+  ss_live_underlay(top)
+  ss_sheet_ground(top, 4, 0.96, 0.96, 0.98)
+  ss_head(top, 5, 820, 5, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = dl.next(top, 10, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  let list_b = FixedArray::make(5 * 60, Float::from_int(0))
+  for i in 0..<4 {
+    ss_head(list_b, i, 811 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  ss_head(list_b, 4, 815, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
+  dl.group_set(821, list_b, 5)
+  ss_head(top, 5, 821, 5, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let parts_l = dl.next(top, 10, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match dl.shift() {
+    Some(s) => {
+      debug_assert(s.clip_y == 120.0 && s.dx_px == 0 && s.dy_px == -160, "list_diff_try over opaque sheet ground must emit ScrollShift dy_px=-160")
+      debug_assert(dl.why() != 5 && parts_l.length() > 0 && parts_l[0].2 >= 0.0, "list_diff_try must not fall back to whole")
+    }
+    None => debug_assert(false, "list_diff_try over opaque sheet ground must emit ScrollShift")
+  }
+}
+
+test "scroll_shift: top-rounded 38pt bordered opaque sheet allows ScrollShift when clip clears corners and border" {
+  let d = Damage::new()
+  d.group_set(830, ss_rows(), 2, moves=ss_moves_all(2))
+  let f = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f)
+  ss_sheet_ground(f, 4, 0.95, 0.95, 0.97)
+  let o = 4 * 60
+  // Top 38pt smooth corners on box (4 + 36..39), inner clip (16..19, 24..31), outer clip (40..51), plus 1px border (6).
+  f[o + 4] = 38.0
+  f[o + 6] = 1.0
+  f[o + 12] = 0.8
+  f[o + 13] = 0.8
+  f[o + 14] = 0.8
+  f[o + 15] = 1.0
+  f[o + 36] = 38.0
+  f[o + 37] = 38.0
+  f[o + 38] = 0.0
+  f[o + 39] = 0.0
+  f[o + 16] = 0.0
+  f[o + 17] = 40.0
+  f[o + 18] = 400.0
+  f[o + 19] = 600.0
+  f[o + 24] = 38.0
+  f[o + 25] = 38.0
+  f[o + 28] = 1.0
+  f[o + 29] = 1.0
+  f[o + 40] = 0.0
+  f[o + 41] = 40.0
+  f[o + 42] = 400.0
+  f[o + 43] = 600.0
+  f[o + 44] = 38.0
+  f[o + 45] = 38.0
+  f[o + 48] = 1.0
+  f[o + 49] = 1.0
+  // Scroll clip inset past border + reach_pad (1 + 2 = 3pt) and below title bar.
+  ss_head(f, 5, 830, 2, 0.0, 0.0, 4.0, 120.0, 396.0, 596.0)
+  let _ = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[5 * 60 + 1] = -20.0
+  let _ = d.next(f, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => debug_assert(s.clip_x == 4.0 && s.clip_y == 120.0 && s.dy_px == -40, "rounded bordered sheet clearing clip must emit ScrollShift")
+    None => debug_assert(false, "top 38pt rounded bordered sheet with clip below title bar must emit ScrollShift")
+  }
+
+  // Inactive outer clip (40..43 non-zero but 44..47 all zero) is ignored by all four GPU renderers -> allow ScrollShift.
+  let d_inact = Damage::new()
+  d_inact.group_set(831, ss_rows(), 2, moves=ss_moves_all(2))
+  let fi = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(fi)
+  ss_sheet_ground(fi, 4, 0.95, 0.95, 0.97)
+  fi[4 * 60 + 40] = 50.0
+  fi[4 * 60 + 41] = 200.0
+  fi[4 * 60 + 42] = 150.0
+  fi[4 * 60 + 43] = 300.0
+  ss_head(fi, 5, 831, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d_inact.next(fi, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  fi[5 * 60 + 1] = -20.0
+  let _ = d_inact.next(fi, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d_inact.shift() is Some(_), "inactive outer clip (44..47 all zero) must allow ScrollShift")
+}
+
+test "scroll_shift: rejects rounded corner intrusion, border intrusion, and negative clip_out exclusion" {
+  // 1) Top 38pt box corner arc intruding into clip (clip.y0 = 76 < 40 + 38*1.25 + 2) -> reject.
+  let d1 = Damage::new()
+  d1.group_set(840, ss_rows(), 2, moves=ss_moves_all(2))
+  let f1 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f1)
+  ss_sheet_ground(f1, 4, 0.95, 0.95, 0.97)
+  f1[4 * 60 + 4] = 38.0
+  f1[4 * 60 + 36] = 38.0
+  f1[4 * 60 + 37] = 38.0
+  ss_head(f1, 5, 840, 2, 0.0, 0.0, 0.0, 76.0, 400.0, 600.0)
+  let _ = d1.next(f1, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f1[5 * 60 + 1] = -20.0
+  let _ = d1.next(f1, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d1.shift() is None, "box corner arc intruding into clip must reject ScrollShift")
+
+  // 2) Inner clip corner intruding into clip -> reject.
+  let d2 = Damage::new()
+  d2.group_set(841, ss_rows(), 2, moves=ss_moves_all(2))
+  let f2 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f2)
+  ss_sheet_ground(f2, 4, 0.95, 0.95, 0.97)
+  f2[4 * 60 + 17] = 40.0
+  f2[4 * 60 + 24] = 38.0
+  f2[4 * 60 + 25] = 38.0
+  f2[4 * 60 + 28] = 1.0
+  f2[4 * 60 + 29] = 1.0
+  ss_head(f2, 5, 841, 2, 0.0, 0.0, 0.0, 76.0, 400.0, 600.0)
+  let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f2[5 * 60 + 1] = -20.0
+  let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d2.shift() is None, "inner clip corner intruding into clip must reject ScrollShift")
+
+  // 3) 1px border AA margin overlapping clip edge (clip.x0 = 1.0 < ax + border + reach_pad = 3.0) -> reject.
+  let d3 = Damage::new()
+  d3.group_set(842, ss_rows(), 2, moves=ss_moves_all(2))
+  let f3 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f3)
+  ss_sheet_ground(f3, 4, 0.95, 0.95, 0.97)
+  f3[4 * 60 + 6] = 1.0
+  ss_head(f3, 5, 842, 2, 0.0, 0.0, 1.0, 120.0, 399.0, 599.0)
+  let _ = d3.next(f3, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f3[5 * 60 + 1] = -20.0
+  let _ = d3.next(f3, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d3.shift() is None, "sheet border AA margin intruding into clip must reject ScrollShift")
+
+  // 4) Negative outer clip radius (View::clip_out exclusion hole) -> reject.
+  let d4 = Damage::new()
+  d4.group_set(843, ss_rows(), 2, moves=ss_moves_all(2))
+  let f4 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f4)
+  ss_sheet_ground(f4, 4, 0.95, 0.95, 0.97)
+  f4[4 * 60 + 40] = 100.0
+  f4[4 * 60 + 41] = 200.0
+  f4[4 * 60 + 42] = 220.0
+  f4[4 * 60 + 43] = 280.0
+  f4[4 * 60 + 44] = -12.0
+  ss_head(f4, 5, 843, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f4[5 * 60 + 1] = -20.0
+  let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d4.shift() is None, "negative outer clip radius (clip_out) must reject ScrollShift")
+
+  // 5) Positive outer clip corner intruding into clip -> reject.
+  let d5 = Damage::new()
+  d5.group_set(844, ss_rows(), 2, moves=ss_moves_all(2))
+  let f5 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f5)
+  ss_sheet_ground(f5, 4, 0.95, 0.95, 0.97)
+  f5[4 * 60 + 40] = 0.0
+  f5[4 * 60 + 41] = 40.0
+  f5[4 * 60 + 42] = 400.0
+  f5[4 * 60 + 43] = 600.0
+  f5[4 * 60 + 44] = 38.0
+  f5[4 * 60 + 45] = 38.0
+  f5[4 * 60 + 48] = 1.0
+  f5[4 * 60 + 49] = 1.0
+  ss_head(f5, 5, 844, 2, 0.0, 0.0, 0.0, 76.0, 400.0, 600.0)
+  let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f5[5 * 60 + 1] = -20.0
+  let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d5.shift() is None, "outer clip corner intruding into clip must reject ScrollShift")
+}
+
+test "scroll_shift: rejects non-uniform element above solid ground, ground color/presence change, translucent or faded ground" {
+  // 1) Decorative gradient (kind 16) painted ABOVE solid sheet ground and BELOW list, meeting clip -> reject.
+  let d1 = Damage::new()
+  d1.group_set(850, ss_rows(), 2, moves=ss_moves_all(2))
+  let f1 = FixedArray::make(7 * 60, Float::from_int(0))
+  ss_live_underlay(f1)
+  ss_sheet_ground(f1, 4, 0.95, 0.95, 0.97)
+  ss_rect(f1, 5, 0.0, 120.0, 400.0, 32.0)
+  f1[5 * 60 + 5] = 16.0
+  ss_head(f1, 6, 850, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d1.next(f1, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f1[6 * 60 + 1] = -20.0
+  let _ = d1.next(f1, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d1.shift() is None, "gradient above solid ground inside clip must reject ScrollShift")
+
+  // 2) Solid sheet ground changes colour between prev and inst (e.g. theme switch) -> reject.
+  let d2 = Damage::new()
+  d2.group_set(851, ss_rows(), 2, moves=ss_moves_all(2))
+  let f2 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f2)
+  ss_sheet_ground(f2, 4, 0.95, 0.95, 0.97)
+  ss_head(f2, 5, 851, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  ss_sheet_ground(f2, 4, 0.12, 0.12, 0.14)
+  f2[5 * 60 + 1] = -20.0
+  let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d2.shift() is None, "ground color change between frames must reject ScrollShift")
+
+  // 3) First frame with sheet ground where prev had no solid ground covering clip -> reject.
+  let d3 = Damage::new()
+  d3.group_set(852, ss_rows(), 2, moves=ss_moves_all(2))
+  let f3_prev = FixedArray::make(2 * 60, Float::from_int(0))
+  // prev has a tiny rect outside clip at slot 0, so prev ground is -1 (window clear color).
+  ss_rect(f3_prev, 0, 0.0, 0.0, 100.0, 20.0)
+  ss_head(f3_prev, 1, 852, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d3.next(f3_prev, 2, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  let f3_next = FixedArray::make(2 * 60, Float::from_int(0))
+  ss_sheet_ground(f3_next, 0, 0.95, 0.95, 0.97)
+  ss_head(f3_next, 1, 852, 2, 0.0, -20.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d3.next(f3_next, 2, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d3.shift() is None, "appearing solid ground (prev had none) must reject ScrollShift")
+
+  // 4) Translucent ground (alpha = 0.9 < 1.0) over live page -> reject.
+  let d4 = Damage::new()
+  d4.group_set(853, ss_rows(), 2, moves=ss_moves_all(2))
+  let f4 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f4)
+  ss_sheet_ground(f4, 4, 0.95, 0.95, 0.97, alpha=0.9)
+  ss_head(f4, 5, 853, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f4[5 * 60 + 1] = -20.0
+  let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d4.shift() is None, "translucent sheet ground must reject ScrollShift")
+
+  // 5) Ground with edge fade (slots 52..53 non-zero) over live page -> reject.
+  let d5 = Damage::new()
+  d5.group_set(854, ss_rows(), 2, moves=ss_moves_all(2))
+  let f5 = FixedArray::make(6 * 60, Float::from_int(0))
+  ss_live_underlay(f5)
+  ss_sheet_ground(f5, 4, 0.95, 0.95, 0.97)
+  f5[4 * 60 + 52] = 120.0
+  f5[4 * 60 + 53] = 24.0
+  ss_head(f5, 5, 854, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f5[5 * 60 + 1] = -20.0
+  let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d5.shift() is None, "faded sheet ground must reject ScrollShift")
+}
+
+test "scroll_shift: rejects opaque ground enclosed in offscreen opacity/blur layer (kind 14/15)" {
+  // 1) Whole sheet (ground + list) wrapped inside an unclosed kind 14..15 opacity layer -> reject.
+  let d1 = Damage::new()
+  d1.group_set(860, ss_rows(), 2, moves=ss_moves_all(2))
+  let f1 = FixedArray::make(8 * 60, Float::from_int(0))
+  ss_live_underlay(f1)
+  // Slot 4: PUSH_BLUR_LAYER (kind 14, opacity 0.5)
+  ss_rect(f1, 4, 0.0, 40.0, 400.0, 560.0, alpha=0.5)
+  f1[4 * 60 + 5] = 14.0
+  // Slot 5: opaque solid sheet ground inside layer
+  ss_sheet_ground(f1, 5, 0.95, 0.95, 0.97)
+  // Slot 6: list header inside layer
+  ss_head(f1, 6, 860, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  // Slot 7: POP_BLUR_LAYER (kind 15) after list
+  ss_rect(f1, 7, 0.0, 40.0, 400.0, 560.0, alpha=0.5)
+  f1[7 * 60 + 5] = 15.0
+  let _ = d1.next(f1, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f1[6 * 60 + 1] = -20.0
+  let _ = d1.next(f1, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d1.shift() is None, "opaque sheet ground inside unclosed kind 14/15 layer must reject ScrollShift")
+
+  // 2) Closed kind 14..15 layer before list whose kind 15 marker sits outside clip, containing an alpha=1 rect covering clip -> reject.
+  let d2 = Damage::new()
+  d2.group_set(861, ss_rows(), 2, moves=ss_moves_all(2))
+  let f2 = FixedArray::make(8 * 60, Float::from_int(0))
+  ss_live_underlay(f2)
+  // Slot 4: PUSH_BLUR_LAYER (kind 14) outside clip
+  ss_rect(f2, 4, 0.0, 0.0, 400.0, 40.0, alpha=0.5)
+  f2[4 * 60 + 5] = 14.0
+  // Slot 5: alpha=1 kind=0 rect covering clip inside the 14..15 layer
+  ss_sheet_ground(f2, 5, 0.95, 0.95, 0.97)
+  // Slot 6: POP_BLUR_LAYER (kind 15) outside clip
+  ss_rect(f2, 6, 0.0, 0.0, 400.0, 40.0, alpha=0.5)
+  f2[6 * 60 + 5] = 15.0
+  // Slot 7: list header after closed layer
+  ss_head(f2, 7, 861, 2, 0.0, 0.0, 0.0, 120.0, 400.0, 600.0)
+  let _ = d2.next(f2, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f2[7 * 60 + 1] = -20.0
+  let _ = d2.next(f2, 8, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d2.shift() is None, "alpha=1 ground inside closed kind 14..15 layer before list must reject ScrollShift")
+}

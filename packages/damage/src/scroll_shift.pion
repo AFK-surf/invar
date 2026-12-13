@@ -214,28 +214,165 @@ fn offset_only(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], k :
   true
 }
 
-/// Whether box unit `j` of `a` paints all of `clip` one colour, opaque: square, no edge, shadow, picture, gradient or
-/// fade, unturned, its own clip square and over all of it.
+/// Effective corner curve reach for a rounded clip corner of radius `r` and smoothness `s` (corner.sl `mb_sd_clip`).
+fn clip_corner_reach(r : Double, s : Double) -> Double {
+  if r <= 0.0 {
+    0.0
+  } else {
+    let mult = if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 }
+    r * mult
+  }
+}
+
+/// Effective corner curve reach for a box's own corner of radius `r` in half-minor `room` (corner.sl `mb_sd_box`).
+fn box_corner_reach(r : Double, room : Double) -> Double {
+  if r <= 0.0 || room <= 0.0 {
+    0.0
+  } else {
+    let rr = dmin(r, room)
+    if rr <= 0.8 * room { rr * 1.25 } else { rr * 1.75 }
+  }
+}
+
+/// Whether the rounded rectangle `[x0, y0, x1, y1]` with corner reaches `(tl, tr, br, bl)` (padded by `pad` for
+/// antialiasing margin) completely covers `clip` without any corner curve intruding into `clip`.
+fn rounded_rect_holds(
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  tl : Double,
+  tr : Double,
+  br : Double,
+  bl : Double,
+  pad : Double,
+  clip : Rect,
+) -> Bool {
+  if tl < 0.0 || tr < 0.0 || br < 0.0 || bl < 0.0 {
+    return false
+  }
+  if !(x0 <= clip.x0 && y0 <= clip.y0 && clip.x1 <= x1 && clip.y1 <= y1) {
+    return false
+  }
+  if tl > 0.0 && clip.x0 < x0 + tl + pad && clip.y0 < y0 + tl + pad {
+    return false
+  }
+  if tr > 0.0 && clip.x1 > x1 - tr - pad && clip.y0 < y0 + tr + pad {
+    return false
+  }
+  if br > 0.0 && clip.x1 > x1 - br - pad && clip.y1 > y1 - br - pad {
+    return false
+  }
+  if bl > 0.0 && clip.x0 < x0 + bl + pad && clip.y1 > y1 - bl - pad {
+    return false
+  }
+  true
+}
+
+/// Whether box unit `j` of `a` paints all of `clip` one colour, opaque: kind 0, fill alpha 1, no shadow, image,
+/// notch, rotation or fade; any border inset away from `clip`, and box, inner clip and outer clip corners all clear
+/// of `clip` (negative clip radii such as `View::clip_out` exclusion holes always rejected).
 fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
   let o = j * inst_size
-  if a[o + 5] != f0 || a[o + 4] != f0 || a[o + 7] != f0 || a[o + 11] != f1 || a[o + 20] != f0 {
+  if a[o + 5] != f0 || a[o + 7] != f0 || a[o + 11] != f1 || a[o + 20] != f0 {
     return false
   }
-  if a[o + 6] != f0 {
+  if a[o + 21] != f0 || a[o + 22] != f0 || a[o + 23] != f0 {
     return false
   }
-  for s in 21..<inst_size {
-    if a[o + s] != f0 {
+  if a[o + 32] != f0 || a[o + 33] != f0 || a[o + 34] != f0 || a[o + 35] != f0 {
+    return false
+  }
+  if a[o + 52] != f0 ||
+  a[o + 53] != f0 ||
+  a[o + 54] != f0 ||
+  a[o + 55] != f0 ||
+  a[o + 56] != f0 ||
+  a[o + 57] != f0 ||
+  a[o + 58] != f0 ||
+  a[o + 59] != f0 {
+    return false
+  }
+  if a[o + 6] < f0 {
+    return false
+  }
+  let border = a[o + 6].to_double()
+  let ax = a[o].to_double()
+  let ay = a[o + 1].to_double()
+  let aw = a[o + 2].to_double()
+  let ah = a[o + 3].to_double()
+  if aw <= 0.0 || ah <= 0.0 {
+    return false
+  }
+  let r_base = a[o + 4].to_double()
+  let r0 = a[o + 36].to_double()
+  let r1 = a[o + 37].to_double()
+  let r2 = a[o + 38].to_double()
+  let r3 = a[o + 39].to_double()
+  if r_base < 0.0 || r0 < 0.0 || r1 < 0.0 || r2 < 0.0 || r3 < 0.0 {
+    return false
+  }
+  let has_rr = r0 != 0.0 || r1 != 0.0 || r2 != 0.0 || r3 != 0.0
+  let b0 = if has_rr { r0 } else { r_base }
+  let b1 = if has_rr { r1 } else { r_base }
+  let b2 = if has_rr { r2 } else { r_base }
+  let b3 = if has_rr { r3 } else { r_base }
+  let room = dmin(aw, ah) * 0.5
+  let edge_inset = if border > 0.0 { border + reach_pad } else { 0.0 }
+  let bt0 = if b0 > 0.0 { box_corner_reach(b0, room) + border } else { 0.0 }
+  let bt1 = if b1 > 0.0 { box_corner_reach(b1, room) + border } else { 0.0 }
+  let bt2 = if b2 > 0.0 { box_corner_reach(b2, room) + border } else { 0.0 }
+  let bt3 = if b3 > 0.0 { box_corner_reach(b3, room) + border } else { 0.0 }
+  if !rounded_rect_holds(ax + edge_inset, ay + edge_inset, ax + aw - edge_inset, ay + ah - edge_inset, bt0, bt1, bt2, bt3, reach_pad, clip) {
+    return false
+  }
+  let ic0 = a[o + 24].to_double()
+  let ic1 = a[o + 25].to_double()
+  let ic2 = a[o + 26].to_double()
+  let ic3 = a[o + 27].to_double()
+  if ic0 < 0.0 || ic1 < 0.0 || ic2 < 0.0 || ic3 < 0.0 {
+    return false
+  }
+  if !rounded_rect_holds(
+    a[o + 16].to_double(),
+    a[o + 17].to_double(),
+    a[o + 18].to_double(),
+    a[o + 19].to_double(),
+    clip_corner_reach(ic0, a[o + 28].to_double()),
+    clip_corner_reach(ic1, a[o + 29].to_double()),
+    clip_corner_reach(ic2, a[o + 30].to_double()),
+    clip_corner_reach(ic3, a[o + 31].to_double()),
+    reach_pad,
+    clip,
+  ) {
+    return false
+  }
+  // All four GPU renderers only activate outer clip (40..51) when at least one of 44..47 is non-zero;
+  // negative radii encode `View::clip_out` exclusion holes and must always be rejected.
+  let oc0 = a[o + 44].to_double()
+  let oc1 = a[o + 45].to_double()
+  let oc2 = a[o + 46].to_double()
+  let oc3 = a[o + 47].to_double()
+  if oc0 < 0.0 || oc1 < 0.0 || oc2 < 0.0 || oc3 < 0.0 {
+    return false
+  }
+  if oc0 > 0.0 || oc1 > 0.0 || oc2 > 0.0 || oc3 > 0.0 {
+    if !rounded_rect_holds(
+      a[o + 40].to_double(),
+      a[o + 41].to_double(),
+      a[o + 42].to_double(),
+      a[o + 43].to_double(),
+      clip_corner_reach(oc0, a[o + 48].to_double()),
+      clip_corner_reach(oc1, a[o + 49].to_double()),
+      clip_corner_reach(oc2, a[o + 50].to_double()),
+      clip_corner_reach(oc3, a[o + 51].to_double()),
+      reach_pad,
+      clip,
+    ) {
       return false
     }
   }
-  let box = Rect::{
-    x0: dmax(a[o].to_double(), a[o + 16].to_double()),
-    y0: dmax(a[o + 1].to_double(), a[o + 17].to_double()),
-    x1: dmin(a[o].to_double() + a[o + 2].to_double(), a[o + 18].to_double()),
-    y1: dmin(a[o + 1].to_double() + a[o + 3].to_double(), a[o + 19].to_double()),
-  }
-  box.holds(clip)
+  true
 }
 
 /// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): an unshadowed, unrotated square box
@@ -416,24 +553,91 @@ fn shift_fits(
   fit
 }
 
-/// Whether what is under header unit `k` in `clip` is one colour, in both the kept frame `prev` and this one `inst`.
-fn Damage::shift_ground(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double) -> Bool {
-  let r = Rect::none()
-  for j in 0..<k {
-    if kind_at(inst, j) != 12 {
-      if !self.shift_reach(inst, j, r, scale) { return false }
-      if r.meets(clip) && !paints_one_colour(inst, j, clip) {
-        return false
+/// Whether instance `target` of `a` sits inside an unclosed blur/opacity layer (`kind == 14..15`) or a
+/// `ContentLens` span (`kind == 8`), scanning `0..<target`.
+fn layer_or_lens_open_at(a : FixedArray[Float], target : Int) -> Bool {
+  let mut depth = 0
+  let mut lens_end = 0
+  let mut i = 0
+  while i < target {
+    let kind = kind_at(a, i)
+    if kind == 14 {
+      depth += 1
+    } else if kind == 15 {
+      if depth > 0 {
+        depth -= 1
+      }
+    } else if kind == 8 {
+      let span = dmax(a[i * inst_size + 12].to_double(), 0.0).to_int()
+      let end = i + 1 + span
+      if end > lens_end {
+        lens_end = end
       }
     }
-    if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, r, scale, old=true) { return false }
-      if r.meets(clip) && !paints_one_colour(prev, j, clip) {
-        return false
-      }
-    }
+    i += 1
   }
-  true
+  depth > 0 || target < lens_end
+}
+
+/// Scan `0..<k` in reverse to find whether what is under header unit `k` inside `clip` is a single uniform colour:
+/// - `-2`: unsafe (a non-uniform instance or one with untellable reach meets `clip` above any opaque solid ground,
+///   or the ground/list is enclosed by an offscreen blur/opacity layer or content lens)
+/// - `-1`: safe, no opaque solid ground covers `clip` (exposes the window clear colour)
+/// - `j >= 0`: safe, instance `j` is an opaque single-colour box covering all of `clip` (occluding `0..<j`)
+fn Damage::shift_ground_one(self : Damage, a : FixedArray[Float], k : Int, clip : Rect, scale : Double, old : Bool) -> Int {
+  let r = Rect::none()
+  let mut closed_layer_depth = 0
+  let mut j = k - 1
+  while j >= 0 {
+    let kind = kind_at(a, j)
+    if kind != 12 {
+      if kind == 15 {
+        closed_layer_depth += 1
+      } else if kind == 14 {
+        if closed_layer_depth > 0 {
+          closed_layer_depth -= 1
+        } else {
+          return -2
+        }
+      }
+      if closed_layer_depth == 0 && paints_one_colour(a, j, clip) {
+        if layer_or_lens_open_at(a, j) {
+          return -2
+        }
+        return j
+      }
+      if !self.shift_reach(a, j, r, scale, old=old) {
+        return -2
+      }
+      if r.meets(clip) {
+        return -2
+      }
+    }
+    j -= 1
+  }
+  -1
+}
+
+/// Whether what is under header unit `k` in `clip` is the same single colour, in both the kept frame `prev` and this
+/// one `inst`.
+fn Damage::shift_ground(self : Damage, prev : FixedArray[Float], inst : FixedArray[Float], k : Int, clip : Rect, scale : Double) -> Bool {
+  let gi = self.shift_ground_one(inst, k, clip, scale, false)
+  if gi == -2 {
+    return false
+  }
+  let gp = self.shift_ground_one(prev, k, clip, scale, true)
+  if gp == -2 {
+    return false
+  }
+  if gi >= 0 && gp >= 0 {
+    let oi = gi * inst_size
+    let op = gp * inst_size
+    return inst[oi + 8].reinterpret_as_int() == prev[op + 8].reinterpret_as_int() &&
+    inst[oi + 9].reinterpret_as_int() == prev[op + 9].reinterpret_as_int() &&
+    inst[oi + 10].reinterpret_as_int() == prev[op + 10].reinterpret_as_int() &&
+    inst[oi + 11].reinterpret_as_int() == prev[op + 11].reinterpret_as_int()
+  }
+  gi == -1 && gp == -1
 }
 
 /// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
