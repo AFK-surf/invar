@@ -483,3 +483,128 @@ test "tree_field: FieldPaintCache preserves Tester::text_runs parity across stea
     tfc_check(cached[i] == uncached[i], "text_runs[\{i}] mismatch after cached integer shift")
   }
 }
+
+// Who drew each instance (owner, tree node, mark) in a frame drawn with owners kept, as `contrast_faults` draws it.
+fn tfc_owners_frame(t : Tester) -> Array[(Int, Int, Int, Int)] {
+  inst_owners.on = true
+  inst_owners_clear()
+  t.frame_again()
+  inst_owners.on = false
+  let out : Array[(Int, Int, Int, Int)] = []
+  let n = g().ninst
+  for k in 0..<n {
+    if k < inst_owners.owner.length() {
+      out.push((inst_owners.owner[k], inst_owners.tree_at[k], inst_owners.tree_gen[k], inst_owners.mark[k]))
+    } else {
+      out.push((-2, -2, -2, -2))
+    }
+  }
+  out
+}
+
+fn tfc_strs_equal(a : Array[String], b : Array[String], label : String) -> Unit {
+  tfc_check(a.join(" | ") == b.join(" | "), "\{label}: kept \{a.join(" | ")} vs drawn afresh \{b.join(" | ")}")
+}
+
+fn tfc_owners_equal(a : Array[(Int, Int, Int, Int)], b : Array[(Int, Int, Int, Int)], label : String) -> Unit {
+  tfc_check(a.length() == b.length(), "\{label}: owner count mismatch (\{a.length()} vs \{b.length()})")
+  for k in 0..<a.length() {
+    let (o0, at0, gen0, m0) = a[k]
+    let (o1, at1, gen1, m1) = b[k]
+    tfc_check(
+      o0 == o1 && at0 == at1 && gen0 == gen1 && m0 == m1,
+      "\{label}: inst[\{k}] owner (\{o0}, \{at0}, \{gen0}, \{m0}) kept vs (\{o1}, \{at1}, \{gen1}, \{m1}) drawn afresh",
+    )
+  }
+}
+
+// The second owned frame replays the paint kept by the first (its cells kept with it): kept and drawn afresh must own
+// the same instances and so find the same contrast and audit faults.
+fn tfc_owner_parity(build : (view::View) -> Unit, label : String, kept? : (Bool) -> Unit) -> Unit {
+  let run = fn(blocks_on : Bool) -> (Array[(Int, Int, Int, Int)], Array[String], Array[String]) {
+    set_view_blocks_enabled(blocks_on)
+    let t = Tester::tree(build, w=360.0, h=240.0, platform=0, pointing=Pointing::Mouse)
+    t.draw()
+    tfc_owners_frame(t) |> ignore
+    let owners = tfc_owners_frame(t)
+    match kept {
+      Some(f) => f(blocks_on)
+      Option::None => ()
+    }
+    let faults = t.contrast_faults()
+    let audit = t.audit()
+    t.dispose()
+    (owners, faults, audit)
+  }
+  let (o_kept, f_kept, a_kept) = run(true)
+  let (o_fresh, f_fresh, a_fresh) = run(false)
+  set_view_blocks_enabled(true)
+  tfc_owners_equal(o_kept, o_fresh, label + " owners")
+  tfc_strs_equal(f_kept, f_fresh, label + " contrast_faults")
+  tfc_strs_equal(a_kept, a_fresh, label + " audit")
+  for f in f_kept {
+    tfc_check(!f.contains("words \"\""), "\{label}: a kept paint read as a node's empty words: \{f}")
+  }
+}
+
+test "tree_field: a FieldPaintCache hit owns its instances as the miss does, same contrast and audit faults" {
+  let f_empty = Field::new(text="")
+  let f_faint = Field::new(text="Faint words")
+  let ids : Array[view::NodeId] = []
+  tfc_owner_parity(
+    fn(root : view::View) {
+      root.width(360.0).height(240.0).ground(0xE7E5E1FFL).padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+      ids.push(field(root, f_empty, font_size=15.0, line=20.0, max_lines=1, placeholder="Search", label="Search").id())
+      ids.push(field(root, f_faint, font_size=15.0, line=20.0, max_lines=1, color=0x8E8E93FFL, label="Faint").id())
+    },
+    "field",
+    kept=fn(blocks_on) {
+      if blocks_on {
+        for id in ids {
+          match tree_fields.get(id) {
+            Some(tf) => tfc_check(tf.paint_cache is Some(_), "unfocused field keeps its paint")
+            Option::None => tfc_check(false, "field missing from tree_fields")
+          }
+        }
+      }
+      ids.clear()
+    },
+  )
+}
+
+test "doc_block: a DocBlockPaintCache hit owns its instances as the miss does, same contrast and audit faults" {
+  let h = TestDocHarness::new([("b0", "Faint block words"), ("b1", "")])
+  let ds = DocSurface::new(h.make_model())
+  let ids : Array[view::NodeId] = []
+  let faint = fn() { (0x8E8E93FFL, 0x9E9EA3FFL, 0x0A84FFFFL) }
+  tfc_owner_parity(
+    fn(root : view::View) {
+      root.width(360.0).height(240.0).ground(0xE7E5E1FFL).padding((16.0, 16.0, 16.0, 16.0))
+      root.box(fn(doc : view::View) {
+        doc_surface(doc, ds) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) {
+          ids.push(b.id())
+          doc_block(b, ds, "b0", fn() { h.text_of("b0") }, colors=faint) |> ignore
+        })
+        doc.box(fn(b : view::View) {
+          ids.push(b.id())
+          doc_block(b, ds, "b1", fn() { h.text_of("b1") }, placeholder=fn() { "Type something..." }, colors=faint)
+          |> ignore
+        })
+      })
+    },
+    "doc_block",
+    kept=fn(blocks_on) {
+      if blocks_on {
+        for id in ids {
+          match tree_doc_blocks.get(id) {
+            Some(blk) => tfc_check(blk.paint_cache is Some(_), "unfocused doc block keeps its paint")
+            Option::None => tfc_check(false, "doc block missing from tree_doc_blocks")
+          }
+        }
+      }
+      ids.clear()
+    },
+  )
+}
