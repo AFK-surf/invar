@@ -1,0 +1,92 @@
+// A change committed right after another, with no frame between: what the first owes of what is under the pointer is
+// laid out as the second starts (Tree::at_cause, Tree::advance_logic), and a list the first mounted is filled then, its
+// rows shown before the second reads it, as a frame between would have shown them.
+
+import "signals"
+
+///|
+/// What a reaction to a write made at 40 ms reads of a list (View::shown_across, and how many of its rows are made)
+/// whose page was shown at 20 ms with the pointer over another node: with a frame drawn between the two (`framed`) or
+/// none. The page fills what holds it, so the list has no room, and no rows, till it is laid out.
+fn aci_read_after_switch(framed : Bool) -> (Option[(Double, Double)], Int, Int) {
+  let now = signals::ref_new(0.0)
+  let page = signals::signal(0)
+  let poke = signals::signal(0)
+  let keys : Array[Int] = []
+  for k in 0..<30 {
+    keys.push(k)
+  }
+  let keys_sig = signals::signal_by(keys, same=fn(a, b) { a == b })
+  let list_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let rows : Array[View] = []
+  let read : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let read_rows = signals::ref_new(-1)
+  let reads = signals::ref_new(0)
+  let hovered = signals::ref_new(false)
+  let t = Tree::new(fn(root : View) {
+    root.width(300.0).height(300.0)
+    root.box(fn(n : View) {
+      n.width(300.0).height(20.0)
+      n.reacts(fn() { n.pointer_within() }, fn(v) { hovered.v = v })
+    })
+    |> ignore
+    root.show(fn() { page.get() == 1 }, fn(p : View) {
+      p.fill() |> ignore
+      let list = p.scrolls_window(
+        Scroll::list(),
+        fn() { keys_sig.get() },
+        fn(v : View, k : Int) {
+          rows.push(v)
+          // (each row as wide as its key says: what the list shows across tells which rows show)
+          v.height(50.0).width(40.0 + 5.0 * k.to_double())
+          v.words("row-" + k.to_string()) |> ignore
+        },
+        est=20.0,
+        follows=fn() { true },
+      )
+      list_ref.v = Some(list)
+    })
+    root.reacts(fn() { poke.get() }, fn(v) {
+      if v > 0 {
+        reads.v = reads.v + 1
+        read.v = match list_ref.v {
+          Some(l) => l.shown_across()
+          Option::None => Option::None
+        }
+        let mut n = 0
+        for r in rows {
+          if r.alive() {
+            n += 1
+          }
+        }
+        read_rows.v = n
+      }
+    })
+  }, time=fn() { now.v })
+  t.frame(300.0, 300.0, now=0.0) |> ignore
+  t.point_at(10.0, 10.0)
+  now.v = 16.0
+  t.frame(300.0, 300.0, now=16.0) |> ignore
+  debug_assert(hovered.v, "the pointer is over the top node")
+  now.v = 20.0
+  page.set(1)
+  if framed {
+    now.v = 32.0
+    t.frame(300.0, 300.0, now=32.0) |> ignore
+  }
+  now.v = 40.0
+  poke.set(1)
+  let out = (read.v, read_rows.v, reads.v)
+  t.dispose()
+  out
+}
+
+test "a list shown by one change is filled before the next reads it, no frame between" {
+  let (framed, framed_rows, framed_reads) = aci_read_after_switch(true)
+  let (at_once, at_once_rows, at_once_reads) = aci_read_after_switch(false)
+  debug_assert(framed_reads == 1 && at_once_reads == 1, "the reaction ran once in each")
+  // (followed to its foot: the last rows show, the widest the last)
+  debug_assert(framed == Some((0.0, 185.0)) && framed_rows > 0, "with a frame between, the list's last rows show")
+  debug_assert(at_once_rows == framed_rows, "with no frame between, as many rows are made as with one")
+  debug_assert(at_once == framed, "with no frame between, the same rows show as with one")
+}
