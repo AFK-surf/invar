@@ -850,3 +850,70 @@ test "scroll_shift: same-axis moving fade passes whole-pixel shift and rejects F
   let _ = d_drift.next(f_drift, 1, 350.0, 600.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d_drift.shift() is None, "same-axis moving fade with Float32 drift must be rejected")
 }
+
+test "scroll_shift: flush integer title bar and 1px divider allow ScrollShift while 0.1pt intrusion rejects" {
+  // 1) Title bar (y=0..44) + 1px hairline divider (y=43..44) flush against clip.y0=44.0 at scale=2.0 -> must emit ScrollShift.
+  let d = Damage::new()
+  d.group_set(501, ss_rows(), 2, moves=ss_moves_all(2))
+  let f = FixedArray::make(4 * 60, Float::from_int(0))
+  ss_rect(f, 0, 0.0, 0.0, 400.0, 44.0)
+  ss_rect(f, 1, 0.0, 43.0, 400.0, 1.0)
+  ss_head(f, 2, 501, 2, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
+  let _ = d.next(f, 4, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[2 * 60 + 1] = -20.0
+  let parts = d.next(f, 4, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => {
+      debug_assert(s.clip_y == 44.0 && s.dx_px == 0 && s.dy_px == -40, "flush title bar + divider must emit ScrollShift dy_px=-40")
+      debug_assert(d.why() != 5 && parts.length() > 0 && parts[0].2 >= 0.0, "flush title bar must not fall back to whole")
+    }
+    None => debug_assert(false, "flush title bar + 1px divider must not kill ScrollShift")
+  }
+
+  // 2) Rect protruding 0.1pt (y=0..44.1) into clip.y0=44.0 -> must still reject ScrollShift.
+  let d_bad = Damage::new()
+  d_bad.group_set(502, ss_rows(), 2, moves=ss_moves_all(2))
+  let fb = FixedArray::make(3 * 60, Float::from_int(0))
+  ss_rect(fb, 0, 0.0, 0.0, 400.0, 44.1)
+  ss_head(fb, 1, 502, 2, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
+  let _ = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  fb[1 * 60 + 1] = -20.0
+  let _ = d_bad.next(fb, 3, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d_bad.shift() is None, "0.1pt invading rect must still reject ScrollShift")
+
+  // 3) list_diff_try across added/removed rows + flush title bar (y=0..44) -> must emit ScrollShift.
+  let dl = Damage::new()
+  for i in 0..<6 {
+    let r = FixedArray::make(60, Float::from_int(0))
+    ss_rect(r, 0, 16.0, 44.0 + (i * 80).to_double(), 368.0, 60.0)
+    r[18] = 400.0
+    r[19] = 600.0
+    dl.group_set(600 + i, r, 1, moves=FixedArray::make(1, 15))
+  }
+  let list_a = FixedArray::make(5 * 60, Float::from_int(0))
+  for i in 0..<5 {
+    ss_head(list_a, i, 600 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(700, list_a, 5)
+  let top = FixedArray::make(7 * 60, Float::from_int(0))
+  ss_rect(top, 0, 0.0, 0.0, 400.0, 44.0)
+  ss_rect(top, 1, 0.0, 43.0, 400.0, 1.0)
+  ss_head(top, 2, 700, 5, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
+  let _ = dl.next(top, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  // Drop row 0, shift rows 1..4 up by 80pt, append row 5.
+  let list_b = FixedArray::make(5 * 60, Float::from_int(0))
+  for i in 0..<4 {
+    ss_head(list_b, i, 601 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  ss_head(list_b, 4, 605, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
+  dl.group_set(701, list_b, 5)
+  ss_head(top, 2, 701, 5, 0.0, 0.0, 0.0, 44.0, 400.0, 600.0)
+  let parts_l = dl.next(top, 7, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match dl.shift() {
+    Some(s) => {
+      debug_assert(s.clip_y == 44.0 && s.dx_px == 0 && s.dy_px == -160, "list_diff_try with flush title bar must emit ScrollShift dy_px=-160")
+      debug_assert(dl.why() != 5 && parts_l.length() > 0 && parts_l[0].2 >= 0.0, "list_diff_try must not fall back to whole")
+    }
+    None => debug_assert(false, "list_diff_try across row recycling with flush title bar must emit ScrollShift")
+  }
+}

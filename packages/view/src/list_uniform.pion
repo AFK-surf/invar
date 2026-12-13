@@ -340,6 +340,7 @@ pub fn View::list_uniform(
     held.box(fn(t : View) { t.height(Live::By(fn() { Some(top_h.get()) })).shrink(Live::Is(0.0)) |> ignore }) |> ignore
     held.box(fn(b : View) {
       b.gap(Live::By(fn() { rg_s.get() })).shrink(Live::Is(0.0)) |> ignore
+      self.tree.paint_map_set(b.at, paint_map_scroll_rows)
       slots_v.v = Some(b)
     })
     |> ignore

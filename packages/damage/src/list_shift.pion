@@ -525,7 +525,7 @@ fn Damage::list_diff_try(
     }
   }
   // (under it in its clip: one colour in both frames)
-  if !self.shift_ground(prev, inst, k, clip, 1.0 / scale) {
+  if !self.shift_ground(prev, inst, k, clip, scale) {
     return false
   }
   if !self.shift_parts(prev, seg_old, inst, seg, k, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {

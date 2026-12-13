@@ -609,25 +609,41 @@ pub fn Damage::moved(
     return None
   }
   let changed : Array[(Int, Int, Int)] = []
+  let seen_u : Array[Int] = []
   let prev = self.prev
   for k in moved {
-    let u = self.head_unit(k)
-    guard u >= 0 && u < self.n && kind_at(inst, k) == 13 else { return None }
-    // (one that stands for as many as before, as units_of kept it: else what was in its room, or is now, is of the
-    // frame)
-    guard inst[k * inst_size + 14] == self.prev[u * inst_size + 14] else { return None }
-    let diff = same_pair_diff(prev, u, inst, k)
-    // (a header only moved, where the host can shift what it keeps: compared whole, Damage::changed, to say so)
-    if shift_ok && diff >= 0 && offset_only(prev, u, inst, k) {
-      return None
+    let u = self.unit_for_raw(k)
+    guard u >= 0 && u < self.n else { return None }
+    if seen_u.contains(u) {
+      continue
     }
-    if diff >= 0 || !self.group_same(prev, u) {
-      // (a list whose rows came, went or changed: compared whole, Damage::changed, to say it by its rows; one only moved
-      // whole, where no shift is said, has none of them where they were)
-      if (shift_ok || !offset_only(prev, u, inst, k)) && self.is_list_head_pair(prev, u, inst, k) {
+    seen_u.push(u)
+    let kind = kind_at(inst, k)
+    if kind == 13 {
+      guard kind_at(prev, u) == 13 else { return None }
+      // (one that stands for as many as before, as units_of kept it: else what was in its room, or is now, is of the
+      // frame)
+      guard inst[k * inst_size + 14] == prev[u * inst_size + 14] else { return None }
+      let diff = same_pair_diff(prev, u, inst, k)
+      // (a header only moved, where the host can shift what it keeps: compared whole, Damage::changed, to say so)
+      if shift_ok && diff >= 0 && offset_only(prev, u, inst, k) {
         return None
       }
-      changed.push((k, u, diff))
+      if diff >= 0 || !self.group_same(prev, u) {
+        // (a list whose rows came, went or changed: compared whole, Damage::changed, to say it by its rows; one only moved
+        // whole, where no shift is said, has none of them where they were)
+        if (shift_ok || !offset_only(prev, u, inst, k)) && self.is_list_head_pair(prev, u, inst, k) {
+          return None
+        }
+        changed.push((k, u, diff))
+      }
+    } else if kind == 0 && kind_at(prev, u) == 0 && inst[k * inst_size + 20] == f0 && prev[u * inst_size + 20] == f0 {
+      let diff = same_pair_diff(prev, u, inst, k)
+      if diff >= 0 {
+        changed.push((k, u, diff))
+      }
+    } else {
+      return None
     }
   }
   // (a group of another header set or let go since: compared whole)
@@ -688,7 +704,9 @@ pub fn Damage::moved(
   let layers_were : Array[Rect] = []
   let old_changed : Array[GlassBox] = []
   for header in changed {
-    self.group_glass(prev, header.1, old_changed, true)
+    if kind_at(prev, header.1) == 13 {
+      self.group_glass(prev, header.1, old_changed, true)
+    }
   }
   if !old_changed.is_empty() {
     self.old_captures(prev, self.kept_seg, old_changed, layers_were)
@@ -702,7 +720,9 @@ pub fn Damage::moved(
     now.clear()
     self.reach_of(prev, u, was, old=true)
     was.cut_to(window)
-    self.group_layers(prev, u, layers_were, true)
+    if kind_at(prev, u) == 13 {
+      self.group_layers(prev, u, layers_were, true)
+    }
     blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
     if u < self.prev_at.length() {
       self.prev_at[u] = -1
@@ -754,23 +774,41 @@ pub fn Damage::moved(
   Some(res)
 }
 
-/// The unit of the kept frame that is the header given as instance `k` (they were given in order); -1 where none is.
-fn Damage::head_unit(self : Damage, k : Int) -> Int {
+/// The unit index in the kept frame (`self.prev`) corresponding to raw instance `k`, accounting for collapsed
+/// `kind == 13` header spans in `self.heads_at`; returns -1 if `k` is out of range or inside a collapsed header span.
+fn Damage::unit_for_raw(self : Damage, k : Int) -> Int {
+  if k < 0 {
+    return -1
+  }
+  let m = self.heads_at.length()
+  if m == 0 {
+    return if k < self.n { k } else { -1 }
+  }
   let mut lo = 0
-  let mut hi = self.heads_at.length()
+  let mut hi = m
   while lo < hi {
     let mid = (lo + hi) / 2
-    let (at, u) = self.heads_at[mid]
-    if at == k {
-      return u
-    }
-    if at < k {
+    if self.heads_at[mid].0 <= k {
       lo = mid + 1
     } else {
       hi = mid
     }
   }
-  -1
+  let idx = lo - 1
+  if idx < 0 {
+    return if k < self.n { k } else { -1 }
+  }
+  let (at, u) = self.heads_at[idx]
+  if at == k {
+    return u
+  }
+  let take = self.prev[u * inst_size + 14].to_int()
+  let span = if take < 1 { 1 } else { take }
+  if k < at + span {
+    return -1
+  }
+  let mapped = u + 1 + (k - (at + span))
+  if mapped < self.n { mapped } else { -1 }
 }
 
 /// As far as any pixel of unit `k` of `a` reaches; `old`: its groups as the kept frame was drawn.

@@ -18854,14 +18854,17 @@ pub fn Tree::drawn_rev_taken(self : Tree) -> Int {
 /// (a slot's): one of a list's rows, drawn as it was wherever it is scrolled to.
 pub fn Tree::rides_scroll(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
+  if self.paint_map_has(id.at, paint_map_scroll_rows) {
+    return false
+  }
   let mut p = self.nodes[id.at].parent
   while p >= 0 && self.nodes[p].slot {
     p = self.nodes[p].parent
   }
-  p >= 0 && {
+  p >= 0 && (self.paint_map_has(p, paint_map_scroll_rows) || {
     let s = self.nodes[p].parent
     s >= 0 && self.nodes[s].scroll_held == p
-  }
+  })
 }
 
 ///|

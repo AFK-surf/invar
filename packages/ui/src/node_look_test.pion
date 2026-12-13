@@ -505,3 +505,111 @@ test "node_look_offscreen_shot_and_snapshot_do_not_pollute_main_window" {
   set_reduced_motion(None)
   t.dispose()
 }
+
+test "scroll_shift: flush header over large list_uniform emits ScrollShift across row recycling" {
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(400.0).height(444.0).ground(0xFFFFFFFFL)
+      root.box(fn(hdr : view::View) {
+        hdr.width(400.0).height(44.0).shrink(0.0).ground(0xF5F6F8FFL)
+        hdr.box(fn(div : view::View) {
+          div.over_xy(0.0, 43.0).width(400.0).height(1.0).ground(0xD8DCE2FFL) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 10_000 }, 40.0, fn(row : view::View, i : () -> Int) {
+          row.width(400.0).height(40.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+          row.words(view::Live::By(fn() { "Row \{i()}" }), look=view::words_plain) |> ignore
+        }, scroll=s)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=444.0,
+    scale=2.0,
+  )
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  t.draw()
+  // Warm up list group at y=0 and then at y=10.
+  s.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  t.fake.clear_scroll_shifts()
+
+  // Scroll across multiple recycled rows (by 80pt = 2 rows = 160px at scale=2.0).
+  s.put(90.0)
+  t.frame_at(48.0)
+
+  nl_check(presented.shift() is Some(_), "large list_uniform under flush 44pt header must emit ScrollShift")
+  nl_check(presented.why() != 5, "large list_uniform must not fall back to whole-window redraw (why=\{presented.why()})")
+  nl_check(presented_share.v < 0.5, "large list_uniform ScrollShift dirty share must be < 0.5 (got \{presented_share.v})")
+  t.dispose()
+}
+
+test "node_look: scrollbar standalone fade-out takes moved + occlude_moved fast path with check_looks(true)" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = nl_make_scroller(s)
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+
+  t.wheel(200.0, 160.0, 60.0)
+  let mut reached_hold = false
+  let mut fade_frames = 0
+  for _ in 0..<240 {
+    let drew = t.frame_as_host()
+    if !drew {
+      continue
+    }
+    let a = nl_bar_alpha(t)
+    if a >= 0.99 {
+      reached_hold = true
+    } else if reached_hold && a > 0.05 && a < 0.95 {
+      // Verify check_looks(true) passed with 0 diff and partial dirty rect (not whole window).
+      nl_check(presented.why() != 5, "scrollbar standalone fade-out must not redraw whole window")
+      nl_check(presented_share.v < 0.1, "scrollbar standalone fade-out dirty share must be tiny (got \{presented_share.v})")
+      fade_frames = fade_frames + 1
+    } else if reached_hold && a == 0.0 {
+      break
+    }
+  }
+  nl_check(reached_hold && fade_frames >= 3, "expected >= 3 scrollbar fade-out frames (got \{fade_frames})")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "pointer_up: no-op press on node does not schedule redundant frame" {
+  let clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(100.0)
+      root.box(fn(btn : view::View) {
+        btn.width(100.0).height(40.0).ground(0x3366CCFFL).words("Tap", look=view::words_plain).on_press(fn() {
+          clicks.v = clicks.v + 1
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  // Pointer down + flush any press-down frame.
+  let _ = view_pointer(0, 20.0, 20.0, 0)
+  let _ = t.frame_as_host()
+  // Pointer up on the same node: callback mutates no Signal, so no redundant frame should be owed.
+  let _ = view_pointer(2, 20.0, 20.0, 0)
+  nl_check(clicks.v == 1, "on_press must have fired once (got \{clicks.v})")
+  nl_check(!t.frame_as_host(), "no-op pointer-up must not schedule a redundant frame")
+  t.dispose()
+}

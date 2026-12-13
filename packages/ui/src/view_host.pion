@@ -2851,8 +2851,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if has_scrolled && (if scrolled_len == 1 { scrolled0 == cid } else { scrolled.contains(cid) }) {
-      let k = clip_top()
-      damage_known.push((dmax(x, clip_stack[k]), dmax(y, clip_stack[k + 1]), dmin(x + cw * s, clip_stack[k + 2]), dmin(y + ch * s, clip_stack[k + 3])),)
+      let in_list_group = match list_riding.v {
+        Some(l) => l.id == cid && !l.spoiled && groups_on() && dr.mode == 0
+        Option::None => false
+      }
+      if !in_list_group {
+        let k = clip_top()
+        damage_known.push((dmax(x, clip_stack[k]), dmax(y, clip_stack[k + 1]), dmin(x + cw * s, clip_stack[k + 2]), dmin(y + ch * s, clip_stack[k + 3])),)
+      }
     }
     // (a list's row: drawn as kept, moved, where nothing of it changed since and it is only moved (Ctx::ride_kept_for),
     // all it holds passed over; else drawn, and kept as it ends where it can be drawn so again. So too what else holds
@@ -8092,7 +8098,6 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       }
       tree_field_let_go(fid, x, y, true)
       doc_surface_hook_let_go(id, up=true)
-      h_frame_owed()
       true
     }
     // (a second or extra finger while held on a node of the tree's: the node's too, as one of the fingers it takes
