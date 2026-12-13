@@ -156,6 +156,9 @@ class WinByteStream;
 struct WinMediaCache {
   static const uint64_t kChunk = 256 * 1024;
   static const uint64_t kMaxChunk = 2 * 1024 * 1024;
+  static const uint64_t kStreamChunk = 1024 * 1024;
+  static const uint64_t kReadAhead = 4 * 1024 * 1024;
+  static const int kMaxStreamInFlight = 2;
 
   struct AppRead {
     int rid = 0;
@@ -194,6 +197,7 @@ struct WinMediaCache {
   bool failed = false;
   bool closed = false;
   bool notify_pending = false;
+  bool io_check_pending = false;
   int next_rid = 0;
   std::map<int, AppRead> active_reads;
   std::deque<int> unread_rids;
@@ -313,6 +317,28 @@ struct WinMediaCache {
   }
 
   static void notify_ui_cb(void *arg);
+  static void io_check_ui_cb(void *arg);
+
+  bool read_cached_only(uint64_t off, uint8_t *dst, size_t n) {
+    if (n == 0) return true;
+    if (!dst || (uint64_t)n > UINT64_MAX - off) return false;
+    EnterCriticalSection(&mu);
+    bool ok = false;
+    if (!closed && !failed && cached_end_locked(off) >= off + (uint64_t)n) {
+      ok = read_store_locked(off, dst, n) == n;
+    }
+    LeaveCriticalSection(&mu);
+    return ok;
+  }
+
+  void schedule_io_check() {
+    add_ref();
+    if (mb_app_call(io_check_ui_cb, this)) return;
+    EnterCriticalSection(&mu);
+    io_check_pending = false;
+    LeaveCriticalSection(&mu);
+    release();
+  }
 
   // (under mu) ensure an active read covers `off`, and return true if UI needs notification
   bool ensure_read_locked(uint64_t off, uint64_t want_hint, WinByteStream *owner = NULL, bool for_length = false) {
@@ -384,6 +410,9 @@ struct WinMediaCache {
 
   // Pump pending async reads that can now be completed (returns list to invoke outside lock).
   void collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results);
+  void update_io_blocked_locked(WinByteStream *owner);
+  bool stream_blocked_io(WinByteStream *owner, ULONGLONG *blocked_ms_out = NULL, uint64_t *blocked_off_out = NULL);
+  bool prefetch_ahead_locked(WinByteStream *owner, uint64_t from_off);
 
   void invoke_ready(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
     for (auto &res : ready_results) MFInvokeCallback(res.Get());
@@ -391,15 +420,19 @@ struct WinMediaCache {
 
   void close() {
     std::vector<ComPtr<IMFAsyncResult>> to_invoke;
+    std::vector<WinByteStream *> affected;
     EnterCriticalSection(&mu);
     closed = true;
     for (auto &pa : pending_async) {
+      if (pa.owner && std::find(affected.begin(), affected.end(), pa.owner) == affected.end())
+        affected.push_back(pa.owner);
       pa.op->cb_read = 0;
       pa.op->hr = MF_E_OPERATION_CANCELLED;
       pa.result->SetStatus(pa.op->hr);
       to_invoke.push_back(pa.result);
     }
     pending_async.clear();
+    for (WinByteStream *o : affected) update_io_blocked_locked(o);
     active_reads.clear();
     unread_rids.clear();
     LeaveCriticalSection(&mu);
@@ -419,6 +452,7 @@ struct WinMediaCache {
         ++it;
       }
     }
+    update_io_blocked_locked(owner);
     bool notify = false;
     for (auto it = active_reads.begin(); it != active_reads.end();) {
       AppRead &r = it->second;
@@ -462,45 +496,74 @@ struct WinMediaCache {
   // Synchronous read for worker threads (IMFSourceReader, MP4 parser, or MF worker Read()).
   // The stream epoch is sampled with the starting position, so a seek to the same offset cancels too.
   static bool cancelled_locked(WinByteStream *owner, uint64_t epoch);
+  void sync_waiter_enter_locked(WinByteStream *owner);
+  bool sync_waiter_leave_locked(WinByteStream *owner);
   HRESULT read_sync(uint64_t off, uint8_t *dst, ULONG want, ULONG *out_got, bool fill_all,
                     WinByteStream *owner = NULL, uint64_t epoch = 0) {
     *out_got = 0;
     if (want == 0) return S_OK;
     bool on_ui = (win_player_ui_tid != 0 && GetCurrentThreadId() == win_player_ui_tid);
     ULONG total_got = 0;
+    bool waiting = false;
+    auto finish_wait_locked = [&]() -> bool {
+      if (!waiting || !owner) return false;
+      waiting = false;
+      if (sync_waiter_leave_locked(owner) && !closed && !failed && !io_check_pending) {
+        io_check_pending = true;
+        return true;
+      }
+      return false;
+    };
     while (total_got < want) {
       uint64_t cur = off + total_got;
       bool notify = false;
+      bool io_check = false;
       EnterCriticalSection(&mu);
       if (closed || cancelled_locked(owner, epoch)) {
+        io_check = finish_wait_locked();
         LeaveCriticalSection(&mu);
+        if (io_check) schedule_io_check();
         return MF_E_OPERATION_CANCELLED;
       }
       if (failed) {
+        io_check = finish_wait_locked();
         LeaveCriticalSection(&mu);
+        if (io_check) schedule_io_check();
         return E_FAIL;
       }
       if (total >= 0 && (int64_t)cur >= total) {
+        io_check = finish_wait_locked();
         LeaveCriticalSection(&mu);
+        if (io_check) schedule_io_check();
         break;
       }
       uint64_t end = cached_end_locked(cur);
       if (end > cur) {
         size_t take = (size_t)win_min_u64((uint64_t)(want - total_got), end - cur);
         size_t got = read_store_locked(cur, dst + total_got, take);
+        io_check = finish_wait_locked();
         LeaveCriticalSection(&mu);
+        if (io_check) schedule_io_check();
         total_got += (ULONG)got;
         if (!fill_all || got == 0) break;
         continue;
       }
       notify = ensure_read_locked(cur, (uint64_t)(want - total_got), owner);
       if (on_ui) {
+        io_check = finish_wait_locked();
         LeaveCriticalSection(&mu);
+        if (io_check) schedule_io_check();
         if (notify) schedule_notify();
         if (total_got > 0) break;
         return E_PENDING;
       }
-      if (!notify) SleepConditionVariableCS(&cv, &mu, INFINITE);
+      if (!notify) {
+        if (owner && !waiting) {
+          sync_waiter_enter_locked(owner);
+          waiting = true;
+        }
+        SleepConditionVariableCS(&cv, &mu, INFINITE);
+      }
       LeaveCriticalSection(&mu);
       if (notify) schedule_notify();
     }
@@ -520,6 +583,9 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
   uint64_t pos = 0;
   bool stream_closed = false;
   uint64_t epoch = 0;
+  int sync_waiters = 0;
+  ULONGLONG io_blocked_since = 0;
+  bool allow_prefetch = false;
 
   WinByteStream(WinMediaCache *c, const std::wstring &mime, const std::wstring &url) : cache(c) {
     cache->add_ref();
@@ -573,7 +639,14 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
   // IMFByteStream
   HRESULT STDMETHODCALLTYPE GetCapabilities(DWORD *pdwCapabilities) override {
     if (!pdwCapabilities) return E_POINTER;
-    *pdwCapabilities = MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE | MFBYTESTREAM_HAS_SLOW_SEEK;
+    EnterCriticalSection(&cache->mu);
+    bool partial = !(cache->total > 0 && cache->cached_end_locked(0) >= (uint64_t)cache->total);
+    LeaveCriticalSection(&cache->mu);
+    if (partial) {
+      *pdwCapabilities = MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE | MFBYTESTREAM_IS_REMOTE;
+    } else {
+      *pdwCapabilities = MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE;
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetLength(QWORD *pqwLength) override {
@@ -619,13 +692,19 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
     LeaveCriticalSection(&cache->mu);
     ULONG got = 0;
     HRESULT hr = cache->read_sync(cur, pb, cb, &got, true, this, started);
+    bool notify_pf = false;
     EnterCriticalSection(&cache->mu);
     if (cache->closed || epoch != started) hr = MF_E_OPERATION_CANCELLED;
     if (SUCCEEDED(hr)) {
       if (pos == cur) pos = cur + got;
       *pcbRead = got;
+      if (allow_prefetch && cache->total > 0 &&
+          cache->cached_end_locked(pos) < win_min_u64((uint64_t)cache->total, pos + WinMediaCache::kReadAhead / 2)) {
+        notify_pf = cache->prefetch_ahead_locked(this, pos);
+      }
     }
     LeaveCriticalSection(&cache->mu);
+    if (notify_pf) cache->schedule_notify();
     return hr;
   }
   HRESULT STDMETHODCALLTYPE BeginRead(BYTE *pb, ULONG cb, IMFAsyncCallback *pCallback, IUnknown *punkState) override {
@@ -661,6 +740,10 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
         op->cb_read = (ULONG)got;
         op->hr = S_OK;
         complete_now = true;
+        if (allow_prefetch && cache->total > 0 &&
+            cache->cached_end_locked(pos) < win_min_u64((uint64_t)cache->total, pos + WinMediaCache::kReadAhead / 2)) {
+          notify = cache->prefetch_ahead_locked(this, pos);
+        }
       } else {
         notify = cache->ensure_read_locked(end, cur + cb - end, this);
         WinMediaCache::PendingAsync pa;
@@ -671,6 +754,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
         pa.op = op;
         pa.result = result;
         cache->pending_async.push_back(std::move(pa));
+        cache->update_io_blocked_locked(this);
       }
     }
     LeaveCriticalSection(&cache->mu);
@@ -769,9 +853,138 @@ inline bool WinMediaCache::cancelled_locked(WinByteStream *owner, uint64_t epoch
   return owner && owner->epoch != epoch;
 }
 
+inline void WinMediaCache::update_io_blocked_locked(WinByteStream *owner) {
+  if (!owner) return;
+  bool blocked = owner->sync_waiters > 0;
+  if (!blocked) {
+    for (const auto &pa : pending_async) {
+      if (pa.owner == owner) {
+        blocked = true;
+        break;
+      }
+    }
+  }
+  if (blocked) {
+    if (owner->io_blocked_since == 0) {
+      ULONGLONG now = GetTickCount64();
+      owner->io_blocked_since = now ? now : 1;
+    }
+  } else {
+    owner->io_blocked_since = 0;
+  }
+}
+
+inline void WinMediaCache::sync_waiter_enter_locked(WinByteStream *owner) {
+  if (!owner) return;
+  ++owner->sync_waiters;
+  update_io_blocked_locked(owner);
+}
+
+inline bool WinMediaCache::sync_waiter_leave_locked(WinByteStream *owner) {
+  if (!owner) return false;
+  bool was_blocked = owner->io_blocked_since != 0;
+  if (owner->sync_waiters > 0) --owner->sync_waiters;
+  update_io_blocked_locked(owner);
+  return was_blocked && owner->io_blocked_since == 0;
+}
+
+inline bool WinMediaCache::stream_blocked_io(WinByteStream *owner, ULONGLONG *blocked_ms_out,
+                                             uint64_t *blocked_off_out) {
+  if (blocked_ms_out) *blocked_ms_out = 0;
+  if (blocked_off_out) *blocked_off_out = 0;
+  if (!owner) return false;
+  EnterCriticalSection(&mu);
+  bool blocked = owner->sync_waiters > 0;
+  bool has_off = false;
+  uint64_t min_off = 0;
+  if (owner->sync_waiters > 0) {
+    min_off = owner->pos;
+    has_off = true;
+  }
+  for (const auto &pa : pending_async) {
+    if (pa.owner == owner) {
+      blocked = true;
+      if (!has_off || pa.off < min_off) {
+        min_off = pa.off;
+        has_off = true;
+      }
+    }
+  }
+  ULONGLONG since = blocked ? owner->io_blocked_since : 0;
+  LeaveCriticalSection(&mu);
+  if (!blocked) return false;
+  if (blocked_ms_out) {
+    ULONGLONG now = GetTickCount64();
+    *blocked_ms_out = (since != 0 && now >= since) ? (now - since) : 0;
+  }
+  if (blocked_off_out) *blocked_off_out = min_off;
+  return true;
+}
+
+inline bool WinMediaCache::prefetch_ahead_locked(WinByteStream *owner, uint64_t from_off) {
+  if (!owner || !owner->allow_prefetch || closed || failed || total <= 0 || from_off >= (uint64_t)total)
+    return false;
+  int in_flight = 0;
+  for (const auto &kv : active_reads) {
+    const auto &readers = kv.second.readers;
+    if (std::find(readers.begin(), readers.end(), owner) != readers.end()) ++in_flight;
+  }
+  if (in_flight >= kMaxStreamInFlight) return false;
+  uint64_t target = win_min_u64((uint64_t)total, from_off + kReadAhead);
+  if (cached_end_locked(from_off) >= target) return false;
+  bool need_notify = false;
+  uint64_t cur = from_off;
+  while (cur < target && in_flight < kMaxStreamInFlight) {
+    uint64_t cend = cached_end_locked(cur);
+    if (cend > cur) {
+      cur = cend;
+      continue;
+    }
+    bool covered = false;
+    uint64_t next_stop = target;
+    for (auto &kv : active_reads) {
+      AppRead &r = kv.second;
+      if (r.start <= cur && r.start + r.len > cur) {
+        bool already_owner = std::find(r.readers.begin(), r.readers.end(), owner) != r.readers.end();
+        r.join(owner, false);
+        if (!already_owner) ++in_flight;
+        cur = r.start + r.len;
+        covered = true;
+        break;
+      }
+      if (r.start > cur && r.start < next_stop) next_stop = r.start;
+    }
+    if (covered) continue;
+    if (in_flight >= kMaxStreamInFlight) break;
+    for (const auto &rg : ranges) {
+      if (rg.first > cur) {
+        if (rg.first < next_stop) next_stop = rg.first;
+        break;
+      }
+    }
+    if (next_stop <= cur) break;
+    uint64_t ask = win_min_u64(next_stop - cur, kStreamChunk);
+    if (ask == 0) break;
+    size_t before = active_reads.size();
+    if (ensure_read_locked(cur, ask, owner)) need_notify = true;
+    if (active_reads.size() > before) {
+      ++in_flight;
+      cur += ask;
+    } else {
+      break;
+    }
+  }
+  return need_notify;
+}
+
 inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
+  std::vector<WinByteStream *> affected;
+  auto note_owner = [&](WinByteStream *o) {
+    if (o && std::find(affected.begin(), affected.end(), o) == affected.end()) affected.push_back(o);
+  };
   for (auto it = pending_async.begin(); it != pending_async.end();) {
     if (closed) {
+      note_owner(it->owner);
       it->op->cb_read = 0;
       it->op->hr = MF_E_OPERATION_CANCELLED;
       it->result->SetStatus(it->op->hr);
@@ -780,6 +993,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       continue;
     }
     if (failed) {
+      note_owner(it->owner);
       it->op->cb_read = 0;
       it->op->hr = E_FAIL;
       it->result->SetStatus(it->op->hr);
@@ -788,6 +1002,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       continue;
     }
     if (total >= 0 && (int64_t)it->off >= total) {
+      note_owner(it->owner);
       it->op->cb_read = 0;
       it->op->hr = S_OK;
       it->result->SetStatus(S_OK);
@@ -797,6 +1012,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     }
     uint64_t end = 0;
     if (whole_locked(it->off, it->cb, end)) {
+      note_owner(it->owner);
       size_t take = (size_t)win_min_u64((uint64_t)it->cb, end - it->off);
       size_t got = read_store_locked(it->off, it->pb, take);
       if (it->owner && it->owner->pos == it->off) it->owner->pos = it->off + got;
@@ -809,6 +1025,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     }
     ++it;
   }
+  for (WinByteStream *o : affected) update_io_blocked_locked(o);
 }
 
 // ---------------------------------------------------------------------------
@@ -927,10 +1144,16 @@ static bool mp4_find_box(const uint8_t *buf, size_t s, size_t e, const char tag[
 
 // frames() is best effort. Only a complete, unambiguous video timeline
 // can also tell us how long the same picture may legitimately remain.
+struct WinChunkSpan {
+  uint64_t start_byte = 0, end_byte = 0;
+  double start_ms = 0.0, end_ms = 0.0;
+};
+
 struct WinFrameTiming {
   double first_ms = 0, last_ms = 0, max_gap_ms = 0;
   static constexpr double min_stall_ms = 1000.0, gap_count = 8.0;
   std::vector<double> pts_ms = {};
+  std::vector<WinChunkSpan> chunks = {};
 
   static WinFrameTiming from_sorted(std::vector<double> ms) {
     if (ms.empty()) return {};
@@ -949,9 +1172,17 @@ struct WinFrameTiming {
   }
 };
 
-static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *timing = nullptr) {
+static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *timing = nullptr,
+                                         bool cached_only = false) {
   if (timing) *timing = {};
-  int64_t total = cache->wait_total();
+  int64_t total = -1;
+  if (cached_only) {
+    EnterCriticalSection(&cache->mu);
+    total = (!cache->closed && !cache->failed) ? cache->total : -1;
+    LeaveCriticalSection(&cache->mu);
+  } else {
+    total = cache->wait_total();
+  }
   if (total <= 8) return L"";
   uint64_t off = 0;
   std::vector<uint8_t> moov;
@@ -959,7 +1190,12 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *t
     uint8_t hdr[16] = {};
     ULONG got = 0;
     ULONG ask = (ULONG)win_min_u64(16, (uint64_t)total - off);
-    if (FAILED(cache->read_sync(off, hdr, ask, &got, true)) || got < 8) break;
+    if (cached_only) {
+      if (!cache->read_cached_only(off, hdr, (size_t)ask)) break;
+      got = ask;
+    } else {
+      if (FAILED(cache->read_sync(off, hdr, ask, &got, true)) || got < 8) break;
+    }
     uint64_t n = mp4_u32(hdr);
     uint64_t hd = 8;
     if (n == 1 && got >= 16) {
@@ -973,9 +1209,13 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *t
       uint64_t body = n - hd;
       if (body == 0 || body > (64u << 20)) break;
       moov.resize((size_t)body);
-      ULONG mgot = 0;
-      if (FAILED(cache->read_sync(off + hd, moov.data(), (ULONG)body, &mgot, true)) || mgot < body) {
-        moov.clear();
+      if (cached_only) {
+        if (!cache->read_cached_only(off + hd, moov.data(), (size_t)body)) moov.clear();
+      } else {
+        ULONG mgot = 0;
+        if (FAILED(cache->read_sync(off + hd, moov.data(), (ULONG)body, &mgot, true)) || mgot < body) {
+          moov.clear();
+        }
       }
       break;
     }
@@ -1092,6 +1332,65 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *t
     for (uint32_t i = 0; i < count; i++) {
       ms[i] = ((double)(dts[i] + cto[i] - shift) / (double)ts + empty) * 1000.0;
     }
+
+    std::vector<WinChunkSpan> parsed_chunks;
+    if (timing) {
+      Mp4Box stsc = {}, co = {};
+      bool is_co64 = false;
+      bool has_co = mp4_find_box(d, stbl.s, stbl.e, "stco", co);
+      if (!has_co) {
+        has_co = mp4_find_box(d, stbl.s, stbl.e, "co64", co);
+        is_co64 = has_co;
+      }
+      uint32_t uniform_sz = mp4_u32(d + stsz.s + 4);
+      bool stsz_ok = uniform_sz != 0 || (stsz.e - stsz.s >= 12u && (stsz.e - stsz.s - 12u) / 4u >= (size_t)count);
+      if (stsz_ok && has_co && mp4_find_box(d, stbl.s, stbl.e, "stsc", stsc) &&
+          stsc.e - stsc.s >= 8u && co.e - co.s >= 8u) {
+        uint32_t stsc_entries = mp4_u32(d + stsc.s + 4);
+        uint32_t chunk_count = mp4_u32(d + co.s + 4);
+        size_t co_stride = is_co64 ? 8u : 4u;
+        if (stsc_entries > 0 && chunk_count > 0 && chunk_count <= 5000000u &&
+            (stsc.e - stsc.s - 8u) / 12u >= (size_t)stsc_entries &&
+            (co.e - co.s - 8u) / co_stride >= (size_t)chunk_count) {
+          parsed_chunks.reserve(chunk_count);
+          uint32_t stsc_idx = 0;
+          uint32_t sample_idx = 0;
+          for (uint32_t c = 0; c < chunk_count && sample_idx < count; ++c) {
+            uint32_t c1 = c + 1;
+            while (stsc_idx + 1 < stsc_entries &&
+                   mp4_u32(d + stsc.s + 8 + (size_t)(stsc_idx + 1) * 12u) <= c1) {
+              ++stsc_idx;
+            }
+            uint32_t first_chunk = mp4_u32(d + stsc.s + 8 + (size_t)stsc_idx * 12u);
+            uint32_t spc = mp4_u32(d + stsc.s + 12 + (size_t)stsc_idx * 12u);
+            if (first_chunk > c1 || spc == 0) break;
+            uint64_t ch_start = is_co64 ? mp4_u64(d + co.s + 8 + (size_t)c * 8u)
+                                        : (uint64_t)mp4_u32(d + co.s + 8 + (size_t)c * 4u);
+            uint64_t ch_bytes = 0;
+            double lo_ms = ms[sample_idx];
+            double hi_ms = ms[sample_idx];
+            for (uint32_t k = 0; k < spc && sample_idx < count; ++k, ++sample_idx) {
+              uint32_t ssz = uniform_sz != 0 ? uniform_sz : mp4_u32(d + stsz.s + 12 + (size_t)sample_idx * 4u);
+              if ((uint64_t)ssz > UINT64_MAX - ch_bytes) ch_bytes = UINT64_MAX;
+              else ch_bytes += (uint64_t)ssz;
+              double t = ms[sample_idx];
+              if (t < lo_ms) lo_ms = t;
+              if (t > hi_ms) hi_ms = t;
+            }
+            if (ch_bytes > 0 && ch_start < (uint64_t)total && ch_bytes <= UINT64_MAX - ch_start) {
+              uint64_t ch_end = ch_start + ch_bytes;
+              if (ch_end > (uint64_t)total) ch_end = (uint64_t)total;
+              if (ch_end > ch_start) {
+                parsed_chunks.push_back(WinChunkSpan{ch_start, ch_end, lo_ms, hi_ms});
+              }
+            }
+          }
+          std::sort(parsed_chunks.begin(), parsed_chunks.end(),
+                    [](const WinChunkSpan &a, const WinChunkSpan &b) { return a.start_byte < b.start_byte; });
+        }
+      }
+    }
+
     std::sort(ms.begin(), ms.end());
     if (ms.front() < 0 || (edited && ms.back() >= edit_ms)) trusted = false;
     out.reserve((size_t)count * 9u);
@@ -1101,10 +1400,21 @@ static std::wstring win_mp4_parse_frames(WinMediaCache *cache, WinFrameTiming *t
       swprintf(num, 32, L"%.3f", ms[i]);
       out += num;
     }
-    if (!timing || !trusted) return out;
-    span = WinFrameTiming::from_sorted(std::move(ms));
+    if (!timing) return out;
+    if (trusted) span = WinFrameTiming::from_sorted(std::move(ms));
+    span.chunks = std::move(parsed_chunks);
+    if (!trusted) {
+      *timing = std::move(span);
+      return out;
+    }
   }
-  if (timing && trusted && tpos == len) *timing = std::move(span);
+  if (timing && tpos == len) {
+    if (trusted) {
+      *timing = std::move(span);
+    } else if (!span.chunks.empty()) {
+      timing->chunks = std::move(span.chunks);
+    }
+  }
   return out;
 }
 
@@ -1262,7 +1572,12 @@ struct WinPlayer {
   ULONGLONG seek_deadline = 0;  // one monotonic budget, including the wait for SEEKED
   bool seek_near = false;
   double seek_seconds = 0.0;  // accepted target; pending_seek_ms may already be the next one
+  static constexpr ULONGLONG kIoPauseDelayMs = 150;
+  static constexpr ULONGLONG kIoFrameStarveMs = 350;
+  static constexpr uint64_t kIoResumeBytes = 256 * 1024;
   bool all_bytes = false;
+  bool io_paused = false;
+  ULONGLONG last_present_ms = 0;
   bool video = false;
   bool frame_ready = false;  // first decode on this engine, even offscreen
   bool frame_current = false;  // reusable since the last accepted seek
@@ -1296,7 +1611,7 @@ struct WinPlayer {
   // Observe only actual TIMEUPDATE ticks. Require both an unchanged picture
   // and a lag behind the media clock over several source frame intervals.
   bool video_stalled(double ms) {
-    if (!use_dxgi || software_only || recovering || !visible || !video || !want_play ||
+    if (!use_dxgi || software_only || recovering || !visible || !video || !want_play || io_paused ||
         seeking || has_pending_seek || seek_drive || scrubbing || device_removed || layer_waiting ||
         layer_failed || (frame_current && !presented) || timing.max_gap_ms <= 0 ||
         !isfinite(ms) || ms < timing.first_ms || ms > timing.last_ms) {
@@ -1733,6 +2048,7 @@ static void win_player_deliver(View *v) {
     return;  // DXGI_STATUS_OCCLUDED is transient
   }
   p->did_present();
+  p->last_present_ms = GetTickCount64();
   if (p->scrub_landing && !p->seeking) p->scrub_landing = false;
 #ifdef MB_WIN_PLAYER_TEST
   win_player_test_presented(v);
@@ -1765,14 +2081,21 @@ static void win_player_discard_seek_sample(View *v, Engine *engine) {
 // Never turn a missing ACK, an empty tick or a repeated preroll into a
 // successful seek. On timeout leave the screen alone and allow a new request.
 template <class Engine>
-static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool force, bool last = false) {
+static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool force, bool last = false,
+                                  bool io_blocked = false) {
   WinPlayer *p = v->player;
   bool landed = p->picture == WinPlayer::Picture::Landed;
   bool ended = landed && engine->IsEnded();
   if (!ended && !p->frame_current && p->picture != WinPlayer::Picture::Latched && engine->HasVideo())
     win_player_sample(v, engine, force || landed);
   if (v->failed || p->recovering) return false;
-  if (!ended && !last && (!landed || !p->frame_current) && now < p->seek_deadline) return false;
+  if (!ended && !last && (!landed || !p->frame_current)) {
+    if (io_blocked && !p->has_pending_seek) {
+      p->seek_deadline = now + 2000;
+      return false;
+    }
+    if (now < p->seek_deadline) return false;
+  }
   // An expired drive never restarts. A first matching ACK may still
   // settle this request once, using the cached sample or a single tick.
   using Picture = WinPlayer::Picture;
@@ -1796,7 +2119,9 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
 
 template <class Engine>
 static void win_player_finish_seek_frame(View *v, Engine *engine, bool force, bool last = false) {
-  if (win_player_seek_frame(v, engine, GetTickCount64(), force, last) && win_player_end_seek_wait(v) &&
+  WinPlayer *p = v->player;
+  bool io_blocked = !last && p->cache && p->stream && p->cache->stream_blocked_io(p->stream.Get(), NULL, NULL);
+  if (win_player_seek_frame(v, engine, GetTickCount64(), force, last, io_blocked) && win_player_end_seek_wait(v) &&
       v->player->frame_current && engine->HasVideo())
     win_player_deliver(v);
 }
@@ -1826,8 +2151,10 @@ static void win_player_tick_frame(View *v, Engine *engine, bool force, bool time
   }
   if (win_player_sample(v, engine, force)) win_player_deliver(v);
   if (!time_update || !p->use_dxgi || !p->timing.max_gap_ms) return;
+  bool io_blocked = p->cache && p->stream && p->cache->stream_blocked_io(p->stream.Get(), NULL, NULL);
   if (v->failed || p->recovering || !v->ready || !v->playing || v->ended || v->buffering ||
-      !p->pic || !mb_render_device() || engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA ||
+      p->io_paused || io_blocked || !p->pic || !mb_render_device() ||
+      engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA ||
       engine->IsPaused() || engine->IsSeeking() || engine->IsEnded()) {
     p->observations = 0;
     return;
@@ -1842,22 +2169,86 @@ static void win_player_render_frame(View *v, bool force, bool time_update = fals
   win_player_tick_frame(v, p->engine.Get(), force, time_update);
 }
 
+static double win_player_buffered_ms(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !v->ready || v->dur <= 0.0 || !p->cache) return 0.0;
+  if (p->all_bytes) return v->dur;
+  double pos = v->pos;
+  if (!isfinite(pos) || pos < 0.0) pos = 0.0;
+  if (pos > v->dur) pos = v->dur;
+  double result = pos;
+  EnterCriticalSection(&p->cache->mu);
+  if (!p->timing.chunks.empty()) {
+    const auto &chunks = p->timing.chunks;
+    size_t start_idx = chunks.size() - 1;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+      if (chunks[i].end_ms >= pos - 1.0) {
+        start_idx = i;
+        break;
+      }
+    }
+    uint64_t cur_byte = chunks[start_idx].start_byte;
+    uint64_t avail = p->cache->cached_end_locked(cur_byte);
+    if (avail <= cur_byte) {
+      result = pos;
+    } else {
+      double buf_ms = pos;
+      for (size_t i = start_idx; i < chunks.size(); ++i) {
+        const auto &ch = chunks[i];
+        if (ch.start_byte >= avail) break;
+        if (ch.end_byte <= avail) {
+          if (ch.end_ms > buf_ms) buf_ms = ch.end_ms;
+        } else {
+          double span_bytes = (double)(ch.end_byte - ch.start_byte);
+          double frac = span_bytes > 0.0 ? (double)(avail - ch.start_byte) / span_bytes : 0.0;
+          if (frac < 0.0) frac = 0.0;
+          if (frac > 1.0) frac = 1.0;
+          double interp = ch.start_ms + frac * (ch.end_ms - ch.start_ms);
+          if (interp > buf_ms) buf_ms = interp;
+          break;
+        }
+      }
+      result = buf_ms;
+    }
+  } else if (p->cache->total > 0) {
+    double frac = pos / v->dur;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    uint64_t total = (uint64_t)p->cache->total;
+    uint64_t est = (uint64_t)(frac * (double)total);
+    if (est > total) est = total;
+    uint64_t avail = p->cache->cached_end_locked(est);
+    if (avail > est) {
+      result = ((double)avail / (double)total) * v->dur;
+    } else if (v->drawn && p->stream && p->stream->pos < total) {
+      uint64_t spos = p->stream->pos;
+      uint64_t savail = p->cache->cached_end_locked(spos);
+      if (savail > spos) {
+        result = pos + ((double)(savail - spos) / (double)total) * v->dur;
+      } else {
+        result = pos;
+      }
+    } else {
+      result = pos;
+    }
+  }
+  LeaveCriticalSection(&p->cache->mu);
+  if (result < pos) result = pos;
+  if (result > v->dur) result = v->dur;
+  return result;
+}
+
 static void win_player_refresh_state(View *v, bool seek_landed = false) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !p->engine || v->failed || p->recovering) return;
   double d = p->engine->GetDuration();
   v->dur = (isfinite(d) && d >= 0.0) ? d * 1000.0 : -1.0;
-  double t = p->engine->GetCurrentTime();
-  // Between successful presentations a long frame can span many normal S_FALSE ticks.
-  bool waiting = p->visible && !p->presented && (p->video || p->engine->HasVideo());
-  if (!p->scrub_served && !p->holding_seek_frame() && (!waiting || seek_landed) && !p->seeking && !p->has_pending_seek && isfinite(t) && t >= 0.0)
-    v->pos = win_player_position_ms(t, v->dur);
   double r = p->engine->GetPlaybackRate();
   if (!p->seek_drive && isfinite(r) && r > 0.0) v->rate = r;
   // MF notifications may have been queued before the last control. Read the engine now, and
   // never turn a pause back into a play (or take an old end for the end of a replay).
   v->ended = !p->scrub_served && !p->seeking && !p->has_pending_seek && !p->awaiting_ack() && p->engine->IsEnded();
-  v->playing = p->want_play && !v->ended && (p->seeking || !p->engine->IsPaused());
+  v->playing = p->want_play && !v->ended && !p->io_paused && (p->seeking || !p->engine->IsPaused());
   if (v->vw <= 0 || v->vh <= 0) {
     DWORD nw = 0, nh = 0;
     if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
@@ -1867,38 +2258,39 @@ static void win_player_refresh_state(View *v, bool seek_landed = false) {
         win_player_deliver(v);
     }
   }
-  double ahead = 0.0;
-  ComPtr<IMFMediaTimeRange> buf;
-  if (SUCCEEDED(p->engine->GetBuffered(&buf)) && buf) {
-    DWORD n = buf->GetLength();
-    double cur_s = v->pos / 1000.0;
-    for (DWORD i = 0; i < n; i++) {
-      double s = 0.0, e = 0.0;
-      if (SUCCEEDED(buf->GetStart(i, &s)) && SUCCEEDED(buf->GetEnd(i, &e))) {
-        if (s <= cur_s + 0.05 && e > ahead) ahead = e;
-      }
-    }
-  }
-  v->ahead = ahead * 1000.0;
   USHORT rs = p->engine->GetReadyState();
   int was_buf = v->buffering;
-  bool reading = false;
+  bool io_blocked = p->cache && p->stream && p->cache->stream_blocked_io(p->stream.Get(), NULL, NULL);
+  bool stream_has_active_read = false;
   if (p->cache) {
     EnterCriticalSection(&p->cache->mu);
     v->given = p->cache->given;
     if (p->cache->total >= 0) v->total = (double)p->cache->total;
-    if (p->want_play && !p->all_bytes && rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA) {
+    if (p->want_play && !p->all_bytes && rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA && p->stream) {
       for (auto &kv : p->cache->active_reads) {
         auto &readers = kv.second.readers;
         if (std::find(readers.begin(), readers.end(), p->stream.Get()) != readers.end()) {
-          reading = true;
+          stream_has_active_read = true;
           break;
         }
       }
     }
     LeaveCriticalSection(&p->cache->mu);
   }
-  v->buffering = !v->ended && reading;
+  v->buffering = !v->ended && p->want_play && !p->all_bytes &&
+                 (p->io_paused || (!v->drawn && io_blocked) ||
+                  (rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA && (io_blocked || stream_has_active_read)));
+  double t = p->engine->GetCurrentTime();
+  // Between successful presentations a long frame can span many normal S_FALSE ticks.
+  bool waiting = p->visible && !p->presented && (p->video || p->engine->HasVideo());
+  if (!p->scrub_served && !p->holding_seek_frame() && (!waiting || seek_landed) && !p->seeking && !p->has_pending_seek && isfinite(t) && t >= 0.0)
+    v->pos = win_player_position_ms(t, v->dur);
+  if (v->buffering && p->video && p->presented_pts >= 0 && !p->seeking && !p->has_pending_seek &&
+      !p->scrub_served && !p->holding_seek_frame()) {
+    double presented_ms = win_player_position_ms(p->presented_pts / 10000000.0, v->dur);
+    if (v->pos > presented_ms) v->pos = presented_ms;
+  }
+  v->ahead = win_player_buffered_ms(v);
   if (!v->playing || v->buffering || rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA) p->observations = 0;
   if (!was_buf && v->buffering) {
     v->buf_since = GetTickCount64();
@@ -1914,11 +2306,12 @@ static void win_player_refresh_state(View *v, bool seek_landed = false) {
 static bool win_player_needs_tick(View *v) {
   WinPlayer *p = v->kind == 1 ? v->player : NULL;
   if (!p || v->closed || v->failed || p->recovering || p->device_removed || !v->ready || !p->engine) return false;
-  bool playback = !p->layer_waiting && !v->ended && p->want_play && p->visible && p->video && p->pic;
+  bool playback = !p->layer_waiting && !v->ended && p->want_play && !p->io_paused && p->visible && p->video && p->pic;
   return (playback || (p->seek_deadline && !p->want_play)) && mb_render_device();
 }
 
 static void win_player_update_timer(void);
+static void win_player_check_io_buffering(View *v);
 
 static void win_player_stop_pacer(void) {
   if (win_player_pacer_stop) {
@@ -1943,8 +2336,11 @@ static void win_player_tick_ui(void *) {
     if (!win_player_needs_tick(v)) continue;
     any_active = true;
     win_player_render_frame(v, false);
-    win_player_refresh_state(v);
-    stood(v);
+    win_player_check_io_buffering(v);
+    if (!v->failed && !v->closed && v->player) {
+      win_player_refresh_state(v);
+      stood(v);
+    }
   }
   if (!any_active && win_player_pacer_thread) {
     win_player_stop_pacer();
@@ -2041,13 +2437,117 @@ static void win_player_hold_position(View *v) {
 static void win_player_fail(View *v, const char *why, HRESULT hr) {
   win_player_hold_position(v);
   WinPlayer *p = v->player;
-  p->want_play = p->seeking = p->has_pending_seek = p->scrub_landing = false;
+  p->want_play = p->seeking = p->has_pending_seek = p->scrub_landing = p->io_paused = false;
   if (p->seek_drive) win_player_restore_seek(p);
   else if (p->engine) p->engine->Pause();
   v->playing = v->buffering = 0;
   v->buf_since = 0;
   fail(v, why, hr);
   win_player_update_timer();
+}
+
+static void win_player_resume_if_paused(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine || !v->ready || v->failed || v->closed || p->recovering || !p->want_play || p->io_paused ||
+      p->scrubbing || p->seeking || p->has_pending_seek || p->engine->IsEnded() || !p->engine->IsPaused()) {
+    return;
+  }
+  if (!p->seek_drive) p->engine->SetPlaybackRate(p->rate);
+  HRESULT hr = p->engine->Play();
+  if (FAILED(hr)) {
+    win_player_fail(v, "the player cannot resume", hr);
+    return;
+  }
+  p->last_present_ms = GetTickCount64();
+  win_player_refresh_state(v);
+  win_player_update_timer();
+  stood(v);
+}
+
+static void win_player_check_io_buffering(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine || !p->cache || !p->stream || !v->ready || v->failed || v->closed || p->recovering ||
+      p->scrubbing) {
+    return;
+  }
+  if (!p->want_play || v->ended || p->engine->IsEnded() || p->seeking || p->has_pending_seek) {
+    p->io_paused = false;
+    return;
+  }
+  ULONGLONG blocked_ms = 0;
+  bool io_blocked = p->cache->stream_blocked_io(p->stream.Get(), &blocked_ms, NULL);
+  if (!p->io_paused) {
+    USHORT rs = p->engine->GetReadyState();
+    ULONGLONG now = GetTickCount64();
+    ULONGLONG starve_ms = WinPlayer::kIoFrameStarveMs;
+    if (p->timing.max_gap_ms > 0.0) {
+      ULONGLONG g = (ULONGLONG)p->timing.max_gap_ms + 150;
+      if (g > starve_ms) starve_ms = g;
+    }
+    bool starved = rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA ||
+                   (p->video && p->visible && v->drawn && p->last_present_ms != 0 &&
+                    now >= p->last_present_ms && (now - p->last_present_ms) >= starve_ms);
+    if (io_blocked && blocked_ms >= WinPlayer::kIoPauseDelayMs && starved && !p->all_bytes) {
+      p->io_paused = true;
+      p->observations = 0;
+      if (!p->engine->IsPaused()) p->engine->Pause();
+      win_player_refresh_state(v);
+      win_player_update_timer();
+      stood(v);
+    }
+    return;
+  }
+  bool ready_to_resume = false;
+  if (!io_blocked) {
+    if (p->all_bytes) {
+      ready_to_resume = true;
+    } else {
+      bool need_notify = false;
+      EnterCriticalSection(&p->cache->mu);
+      int64_t total = p->cache->total;
+      uint64_t anchor = p->stream->pos;
+      if (total >= 0 && anchor >= (uint64_t)total) {
+        ready_to_resume = true;
+      } else {
+        uint64_t target = total > 0 ? win_min_u64((uint64_t)total, anchor + WinPlayer::kIoResumeBytes)
+                                    : (anchor + WinPlayer::kIoResumeBytes);
+        ready_to_resume = p->cache->cached_end_locked(anchor) >= target;
+        if (!ready_to_resume && p->stream->allow_prefetch) {
+          need_notify = p->cache->prefetch_ahead_locked(p->stream.Get(), anchor);
+        }
+      }
+      LeaveCriticalSection(&p->cache->mu);
+      if (need_notify) p->cache->schedule_notify();
+    }
+  }
+  if (ready_to_resume) {
+    p->io_paused = false;
+    p->observations = 0;
+    if (!p->seek_drive) p->engine->SetPlaybackRate(p->rate);
+    HRESULT hr = p->engine->Play();
+    if (FAILED(hr)) {
+      win_player_fail(v, "the player cannot resume", hr);
+      return;
+    }
+    p->last_present_ms = GetTickCount64();
+    win_player_refresh_state(v);
+    win_player_update_timer();
+    stood(v);
+  }
+}
+
+inline void WinMediaCache::io_check_ui_cb(void *arg) {
+  WinMediaCache *c = (WinMediaCache *)arg;
+  EnterCriticalSection(&c->mu);
+  c->io_check_pending = false;
+  bool alive = !c->closed && !c->failed;
+  int vid = c->vid;
+  LeaveCriticalSection(&c->mu);
+  if (alive) {
+    View *v = find(vid);
+    if (v && !v->closed && !v->failed && v->kind == 1) win_player_check_io_buffering(v);
+  }
+  c->release();
 }
 
 static void win_player_do_seek(View *v, bool successor = false);
@@ -2202,7 +2702,10 @@ static void win_player_land_seek(View *v) {
   }
   p->seeking = false;
   p->picture = WinPlayer::Picture::Normal;
-  if (win_player_end_seek_wait(v)) win_player_render_frame(v, true);
+  if (win_player_end_seek_wait(v)) {
+    win_player_resume_if_paused(v);
+    if (!v->failed && !p->recovering) win_player_render_frame(v, true);
+  }
 }
 
 static void win_player_do_seek(View *v, bool successor) {
@@ -2219,6 +2722,7 @@ static void win_player_do_seek(View *v, bool successor) {
     v->pos = p->pending_seek_ms;
     stood(v);
     if (!p->presented && p->frame_current) win_player_render_frame(v, true);
+    win_player_resume_if_paused(v);
     return;
   }
   if (p->awaiting_ack()) p->picture = WinPlayer::Picture::Held;
@@ -2256,6 +2760,7 @@ static void win_player_do_seek(View *v, bool successor) {
     // A rejected seek sends no SEEKED and the engine may already be shut down.
     p->scrub_landing = false;
     if (isfinite(before) && before >= 0.0) v->pos = win_player_position_ms(before, v->dur);
+    win_player_resume_if_paused(v);
   }
   stood(v);
   win_player_arm_seek(v);
@@ -2274,7 +2779,8 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
       p->pending_seek_near = false;
     }
     p->has_pending_seek = p->has_pending_seek || p->seeking || p->pending_seek_ms > 0.0;
-    p->engine_started = p->seeking = p->seek_drive = p->seek_drive_running = false;
+    p->engine_started = p->seeking = p->seek_drive = p->seek_drive_running = p->io_paused = false;
+    p->last_present_ms = 0;
     p->seek_deadline = 0;
     p->picture = WinPlayer::Picture::Normal;
     p->observations = 0;
@@ -2295,6 +2801,8 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     win_player_update_timer();
     stood(v);
   }
+  p->io_paused = false;
+  p->last_present_ms = 0;
   p->t_start = GetTickCount64();
   if (!win_player_ensure_mf()) {
     win_player_tell_stages(v, "failed");
@@ -2396,6 +2904,7 @@ static void win_player_video_error(View *v, const char *why, HRESULT hr) {
     p->pending_seek_near = false;
   }
   p->software_only = p->recovering = true;
+  p->io_paused = false;
   p->engine->Pause();
   v->playing = v->buffering = 0;
   win_player_update_timer();
@@ -2498,12 +3007,27 @@ static void win_player_on_mf_event_ui(void *arg) {
         vlog("view %d: player ready (%.0f ms, %dx%d)", v->vid, v->dur, v->vw, v->vh);
         win_player_tell_stages(v, "ready");
         if (!v->told) tell(v, 1);
+        if (p->timing.chunks.empty() && p->cache) {
+          WinFrameTiming tmp;
+          win_mp4_parse_frames(p->cache, &tmp, true);
+          if (!tmp.chunks.empty()) p->timing.chunks = std::move(tmp.chunks);
+        }
         win_player_do_seek(v);
         if (v->failed || p->recovering) return;
+        if (p->stream && p->cache) {
+          bool notify_pf = false;
+          EnterCriticalSection(&p->cache->mu);
+          p->stream->allow_prefetch = !p->scrubbing;
+          if (p->stream->allow_prefetch) notify_pf = p->cache->prefetch_ahead_locked(p->stream.Get(), p->stream->pos);
+          LeaveCriticalSection(&p->cache->mu);
+          if (notify_pf) p->cache->schedule_notify();
+        }
+        v->ahead = win_player_buffered_ms(v);
         if (p->want_play) {
           p->engine->SetPlaybackRate(p->rate);
           HRESULT hr = p->engine->Play();
           if (FAILED(hr)) return win_player_fail(v, "the player cannot resume", hr);
+          p->last_present_ms = GetTickCount64();
         }
       }
       if (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA && (!p->holding_seek_frame() || !p->presented))
@@ -2523,13 +3047,22 @@ static void win_player_on_mf_event_ui(void *arg) {
     case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE:
     case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
       if (ev == MF_MEDIA_ENGINE_EVENT_WAITING || ev == MF_MEDIA_ENGINE_EVENT_PAUSE) p->observations = 0;
+      if (ev == MF_MEDIA_ENGINE_EVENT_ENDED) p->io_paused = false;
       win_player_refresh_state(v, landed);
       if (v->ended && !p->scrub_served) {
         p->want_play = false;
-        if (v->dur >= 0.0) v->pos = v->dur;
+        p->io_paused = false;
+        if (v->dur >= 0.0) {
+          v->pos = v->dur;
+          if (v->ahead < v->pos) v->ahead = v->pos;
+        }
       } else if (!p->scrub_served && (win_player_needs_tick(v) || (ev == MF_MEDIA_ENGINE_EVENT_SEEKED && (landed || p->want_play)) ||
                  ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE)) {
         win_player_render_frame(v, false, current && ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE);
+      }
+      if (ev == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE || ev == MF_MEDIA_ENGINE_EVENT_WAITING ||
+          ev == MF_MEDIA_ENGINE_EVENT_PROGRESS) {
+        win_player_check_io_buffering(v);
       }
       stood(v);
       win_player_arm_seek(v);
@@ -2623,10 +3156,18 @@ static void win_player_frames_done_ui(void *arg) {
   View *v = find(d->vid);
   if (v && !v->closed && v->kind == 1 && v->player) {
     v->player->frames_running = false;
+    std::vector<WinChunkSpan> prev_chunks = std::move(v->player->timing.chunks);
     v->player->timing = std::move(d->timing);
+    if (v->player->timing.chunks.empty() && !prev_chunks.empty()) {
+      v->player->timing.chunks = std::move(prev_chunks);
+    }
     v->frames.swap(d->frames);
     v->frames_said = true;
     vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
+    if (v->ready && !v->failed && !v->player->recovering) {
+      v->ahead = win_player_buffered_ms(v);
+      stood(v);
+    }
     mb_host_request_frame();
   }
   delete d;
@@ -2852,6 +3393,7 @@ static void win_player_control(View *v, int op, double value) {
         p->scrub_landing = false;
       }
       if (p->holding_seek_frame()) p->picture = WinPlayer::Picture::Normal;
+      p->io_paused = false;
       p->want_play = true;
       if (p->engine && v->ready && !p->recovering) {
         HRESULT hr = S_OK;
@@ -2876,12 +3418,14 @@ static void win_player_control(View *v, int op, double value) {
         if (!p->seek_drive) p->engine->SetPlaybackRate(p->rate);
         hr = p->engine->Play();
         if (FAILED(hr)) return win_player_fail(v, "the player cannot resume", hr);
+        p->last_present_ms = GetTickCount64();
       }
       win_player_update_timer();
       break;
     }
     case 2:  // pause
       p->observations = 0;
+      p->io_paused = false;
       p->want_play = false;
       if (p->seeking && !p->recovering) win_player_drive_seek(v);
       else if (p->engine) p->engine->Pause();
@@ -2892,6 +3436,7 @@ static void win_player_control(View *v, int op, double value) {
       break;
     case 3:   // exact seek
     case 11: {  // approximate/keyframe seek
+      p->io_paused = false;
       double ms = value > 0.0 ? value : 0.0;
       if (v->dur > 0 && ms > v->dur) ms = v->dur;
       bool approximate = op == 11;
@@ -2918,6 +3463,7 @@ static void win_player_control(View *v, int op, double value) {
           stood(v);
           win_player_render_frame(v, true);
         }
+        win_player_resume_if_paused(v);
         return;
       }
       p->observations = 0;
@@ -3067,6 +3613,9 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
         uint64_t from = c->cached_end_locked(pa.off);
         if (c->ensure_read_locked(from, pa.off + pa.cb - from, pa.owner)) need_notify = true;
       }
+      if (p->engine && v->ready && !p->recovering && !p->scrubbing && p->stream) {
+        if (c->prefetch_ahead_locked(p->stream.Get(), p->stream->pos)) need_notify = true;
+      }
     }
   }
   p->all_bytes = c->total > 0 && c->cached_end_locked(0) == (uint64_t)c->total;
@@ -3077,6 +3626,9 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
   WakeAllConditionVariable(&c->cv);
   if (need_notify) c->schedule_notify();
   c->invoke_ready(to_invoke);
+  if (!read_failed && !empty_media && v->ready && !v->failed && !p->recovering) {
+    v->ahead = win_player_buffered_ms(v);
+  }
   stood(v);
   if (read_failed) {
     win_player_fail(v, "its file could not be read", E_FAIL);
@@ -3085,5 +3637,7 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
     win_player_fail(v, "empty media", E_FAIL);
   } else if (start_now) {
     win_player_start_engine(v);
+  } else if (v->ready && !v->failed && !p->recovering) {
+    win_player_check_io_buffering(v);
   }
 }
