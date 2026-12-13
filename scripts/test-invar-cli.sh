@@ -881,6 +881,45 @@ assert got == 'pion panic at lg_shots/src/x_test.pion:57: the sentinel failed', 
 print('OK: workspace test stderr keeps a package panic named by its manifest name')
 " "$INVAR"
 
+  # A custom --html template keeps its own non-empty <title> unless a title is given (--title or boot.json's); the
+  # package's name is written only where it has none, and the default template is filled as before.
+  assert_py "
+import importlib.machinery, importlib.util, os, sys, tempfile
+loader = importlib.machinery.SourceFileLoader('invar_cli_title', sys.argv[1])
+spec = importlib.util.spec_from_loader('invar_cli_title', loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+with tempfile.TemporaryDirectory() as td:
+    pkg = os.path.join(td, 'my_app')
+    os.makedirs(pkg)
+    def page(tpl, title='', cfg=None):
+        html_path = ''
+        if tpl is not None:
+            html_path = os.path.join(td, 'tpl.html')
+            open(html_path, 'w', encoding='utf-8').write(tpl)
+        cfg_path = ''
+        if cfg is not None:
+            cfg_path = os.path.join(td, 'boot.json')
+            open(cfg_path, 'w', encoding='utf-8').write(cfg)
+        ok, err, b = mod._resolve_web_boot(pkg, 'my_app', cli_title=title, cli_html=html_path, cli_boot_config=cfg_path)
+        assert ok, err
+        return mod._apply_web_boot_template(open(b['html_path'], encoding='utf-8').read(), 'my_app.wasm', b)
+    own = '<!doctype html><html><head><title>Acme Studio</title></head><body></body></html>'
+    got = page(own)
+    assert '<title>Acme Studio</title>' in got, got
+    got = page(own, title='Given & Co')
+    assert '<title>Given &amp; Co</title>' in got and 'Acme Studio' not in got, got
+    got = page(own, cfg='{\"title\": \"From Boot\"}')
+    assert '<title>From Boot</title>' in got and 'Acme Studio' not in got, got
+    got = page('<html><head><title>  </title></head></html>')
+    assert '<title>my_app — Invar</title>' in got, got
+    got = page('<html><head><title>{{TITLE}}</title></head></html>')
+    assert '<title>my_app — Invar</title>' in got, got
+    got = page(None)
+    assert '<title>my_app — Invar</title>' in got, got[:400]
+print('OK: a custom --html template keeps its own <title> unless a title is given')
+" "$INVAR"
+
   wait_ready_file "${INVAR_CLI_WAIT_WS_CHECK_FILE:-}" "cli-wait-ws-check" "ws-check"
   if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then
     WS_CHK_JSON="$(cat "$INVAR_CLI_TEST_WS_CHECK_JSON")"

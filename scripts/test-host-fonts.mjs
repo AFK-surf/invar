@@ -10,7 +10,7 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 
-function makeHost(onMeasure = null) {
+function makeHost(onMeasure = null, fontLog = null) {
   const fonts = [];
   const docFonts = {
     add(f) { if (!fonts.includes(f)) fonts.push(f); },
@@ -27,9 +27,15 @@ function makeHost(onMeasure = null) {
     title: '', fonts: docFonts, body: element(), head: element(), documentElement: element(),
     createElement: () => ({
       ...element(),
-      getContext: () => ({
-        measureText: (s) => (onMeasure ? onMeasure(s) : { width: 8 }),
-      }),
+      getContext: () => {
+        let font = '';
+        return {
+          get font() { return font; },
+          set font(f) { font = f; if (fontLog) fontLog.push(f); },
+          measureText: (s) => (onMeasure ? onMeasure(s) : { width: 8 }),
+          fillRect() {}, scale() {}, fillText() {},
+        };
+      },
     }),
     getElementById: () => element(),
     addEventListener() {},
@@ -115,4 +121,25 @@ test('H.fontMetrics caches per font string and invalidates on faceAdd / faceClea
   H.fontMetrics(16, 400, 0, out);
   assert.equal(measures, 3, 'faceClear invalidates fontMetricsCache');
   assert.equal(out[0], 11);
+});
+
+test('the code face (style bit 2) asks for any monospace before the proportional CJK sans, measured and drawn', () => {
+  const MONO = /const MONO = '([^']*)';/.exec(source)[1].split(',').map((f) => f.trim());
+  const mono = MONO.indexOf('monospace');
+  assert.ok(mono >= 0, 'MONO ends its code fonts with the generic monospace');
+  for (const cjk of ['"PingFang SC"', '"Noto Sans CJK SC"']) {
+    // (a CJK sans has Latin of its own, proportional: before monospace it would set ASCII where no code font is)
+    assert.ok(MONO.indexOf(cjk) < 0 || MONO.indexOf(cjk) > mono, `${cjk} comes after monospace`);
+  }
+  const fontLog = [];
+  const { H } = makeHost(() => ({ fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10 }), fontLog);
+  H.fontMetrics(12, 400, 2, new Float64Array(6));
+  H.refBegin(100, 40, 1, 0xffffff);
+  H.refText('iW 国', 12, 400, 2, 0, 20, 0, new Float64Array(5));
+  const mono2 = fontLog.filter((f) => /monospace/.test(f));
+  assert.equal(mono2.length, 2, `measured and drawn in the code face (${fontLog.join(' | ')})`);
+  for (const f of mono2) {
+    assert.ok(f.endsWith(MONO.join(', ')), `the font string ends with MONO as written: ${f}`);
+    assert.ok(f.indexOf('monospace') < f.indexOf('"PingFang SC"'), `monospace before PingFang SC: ${f}`);
+  }
 });

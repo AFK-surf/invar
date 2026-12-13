@@ -4500,6 +4500,8 @@ def _resolve_web_boot(
     return True, "", {
         "html_path": html_path,
         "is_custom_html": is_custom_html,
+        # a title someone gave (--title or boot.json's), not the one made of the package's name
+        "title_given": bool(cli_title or cfg_title),
         "config_path": cfg_path,
         "doc_title": doc_title,
         "boot_title": boot_title,
@@ -4546,6 +4548,7 @@ def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
             pat_parts.append(r"<title>.*?</title>")
         custom_re = re.compile("|".join(pat_parts), flags=re.S)
         title_done = [False]
+        title_given = boot_cfg.get("title_given", True)
 
         def _custom_repl(m):
             tok = m.group(0)
@@ -4553,6 +4556,9 @@ def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
                 return custom_map[tok]
             if not title_done[0]:
                 title_done[0] = True
+                # (the template's own <title> stays unless a title was given: the package's name is no better)
+                if not title_given and tok[len("<title>") : -len("</title>")].strip():
+                    return tok
                 return f"<title>{esc_doc_title}</title>"
             return tok
 

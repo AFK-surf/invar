@@ -3,10 +3,11 @@
 // atlas, and a hidden textarea that receives the system input method.
 (() => {
   const FAMILY = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif';
-  // the code face (style bit 2), its Han from the system's sans
+  // the code face (style bit 2), its Han from the system's sans: those come after `monospace`, as they carry proportional
+  // Latin of their own, which a system without one of the named code fonts would otherwise set its ASCII in
   // the serif face (style bit 4): a reader's 宋体
   const SERIF = '"Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif';
-  const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "JetBrains Mono", "PingFang SC", "Noto Sans CJK SC", monospace';
+  const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "JetBrains Mono", monospace, "PingFang SC", "Noto Sans CJK SC"';
   const ATLAS = 4096;
   const hostScriptSrc = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || location.href;
   const params = new URLSearchParams(location.search);

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -100,7 +101,35 @@ def main():
         d = json.loads(out)
         assert d["ok"] is False
 
-        # 3. Directory byte-identical fast path (485 identical PNGs should run well under 1s)
+        # 3. Directory byte-identical fast path: a pair the same to the byte is identical by its bytes and PNG
+        # framing alone, its pixels never decoded (a frame body no decoder takes, said identical), and 485 such pairs
+        # run in well under the guard below (a regression decoding them all takes many times it)
+        def png_chunk(ctype, data):
+            crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+            return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+        undecodable = (
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + png_chunk(b"IDAT", b"no deflate stream: a frame body no decoder takes")
+            + png_chunk(b"IEND", b"")
+        )
+        f_undec = os.path.join(tmp, "undecodable.png")
+        with open(f_undec, "wb") as fu:
+            fu.write(undecodable)
+        rc, out, err = run_diff(f_undec, f_undec, "--json")
+        assert rc != 0, ("a frame body no decoder takes, decoded", rc, out, err)
+        d_undec_a = os.path.join(tmp, "undec_a")
+        d_undec_b = os.path.join(tmp, "undec_b")
+        for dd in (d_undec_a, d_undec_b):
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, "frame.png"), "wb") as fu:
+                fu.write(undecodable)
+        rc, out, err = run_diff(d_undec_a, d_undec_b, "--fail-above", "0.0", "--json")
+        assert rc == 0, (rc, out, err)
+        d = json.loads(out)
+        assert d["ok"] is True and d["total"] == 1 and d["identical"] == 1 and d["changed"] == 0, d
+
         d_fast_a = os.path.join(tmp, "fast_a")
         d_fast_b = os.path.join(tmp, "fast_b")
         os.makedirs(d_fast_a, exist_ok=True)
@@ -127,7 +156,8 @@ def main():
         assert d["size_mismatch"] == 0 and d["above_threshold"] == 0
         assert d["added"] == [] and d["removed"] == [] and d["top_drifts"] == []
         assert d["exceeded_fail_above"] is False
-        assert elapsed_ms < 2000.0, f"fast path too slow: {elapsed_ms:.1f}ms"
+        # (the wall clock only a guard against decoding them all again: a loaded runner's stall is no failure)
+        assert elapsed_ms < 10000.0, f"fast path too slow: {elapsed_ms:.1f}ms"
 
         # 4. Directory with single-pixel drift (below ratio-threshold 0.02, fail-above 0.01 passes, 0.0 fails)
         d_s1 = os.path.join(tmp, "single_a")
