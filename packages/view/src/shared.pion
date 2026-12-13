@@ -3400,7 +3400,7 @@ fn Tree::images_asked_now(self : Tree) -> Unit {
     let (id, src, px) = w
     if self.alive_id(id) && self.attached(id.at) && !asked.contains((src, px)) {
       asked.push((src, px))
-      (self.env.image_ask)(src, px)
+      signals::untracked(fn() { (self.env.image_ask)(src, px) })
     }
   }
 }

@@ -1,0 +1,241 @@
+// Tester::audit_with shares one drawn_held snapshot across its read-only gates (tree_drawn_held_cache) and mounts the
+// tree's nodes once for first_line + line_start: what it reports is, line for line, what each gate reports called
+// alone (none of it shared), in the policy's order; the snapshot is let go before contrast and the policy's own checks.
+
+import "signals"
+import "view"
+
+///|
+/// Every gate of `policy` called alone, in audit_with's order, nothing shared between them.
+fn awc_alone(t : Tester, policy : AuditPolicy) -> Array[String] {
+  let out : Array[String] = []
+  let push_all = fn(fs : Array[String]) {
+    for f in fs {
+      out.push(f)
+    }
+  }
+  debug_assert(!tree_drawn_held_cache.v.0, "the reference runs with no snapshot shared")
+  if policy.room { push_all(t.room_faults()) }
+  if policy.tree_room { push_all(t.tree_room_faults()) }
+  if policy.scroll { push_all(t.scroll_faults()) }
+  if policy.scroll_glass { push_all(t.scroll_glass_faults(min_share=policy.scroll_glass_min_share)) }
+  if policy.corner { push_all(t.corner_faults()) }
+  if policy.corner_clearance {
+    push_all(t.corner_clearance_faults(min_clearance=policy.corner_min_clearance, min_radius=policy.corner_min_radius))
+  }
+  if policy.unseen_press { push_all(t.unseen_press_faults()) }
+  if policy.focus_visible { push_all(t.focus_visible_faults()) }
+  if policy.words_over { push_all(t.words_over_faults()) }
+  if policy.first_line { push_all(t.first_line_faults()) }
+  if policy.line_start { push_all(t.line_start_faults()) }
+  if policy.shadow_clip {
+    push_all(t.shadow_clip_faults(sigma=policy.shadow_sigma, include_viewport=policy.shadow_include_viewport))
+  }
+  if policy.fanout { push_all(t.fanout_faults()) }
+  if policy.unnamed_press { push_all(t.unnamed_press_faults()) }
+  if policy.untracked_read { push_all(t.untracked_read_faults()) }
+  if policy.effect_in_view { push_all(t.effect_in_view_faults()) }
+  if policy.a11y { push_all(t.a11y_faults()) }
+  if policy.contrast { push_all(t.contrast_faults()) }
+  for check in policy.extra {
+    push_all(check(t))
+  }
+  out
+}
+
+///|
+fn awc_same(label : String, got : Array[String], want : Array[String]) -> Unit {
+  debug_assert(got.length() == want.length(), "\{label}: audit_with \{got.length()} faults, alone \{want.length()}")
+  for i in 0..<got.length() {
+    debug_assert(got[i] == want[i], "\{label}: fault \{i}: \{got[i]} vs \{want[i]}")
+  }
+  debug_assert(!tree_drawn_held_cache.v.0, "\{label}: the snapshot is let go after audit_with")
+  debug_assert(!tree_nodes_scope.v.0, "\{label}: no tree nodes left mounted after audit_with")
+}
+
+///|
+/// Every gate on, its policy's own check last: it says whether a snapshot was still shared when it ran.
+fn awc_policy(shared_in_extra : Array[Bool]) -> AuditPolicy {
+  let p = AuditPolicy::strict()
+  .with_concentric_corners()
+  .with_corner_clearance()
+  .with_shadow_clip(sigma=2.5, include_viewport=true)
+  .with_scroll_glass(min_share=0.0)
+  .with_check(fn(_t : Tester) -> Array[String] {
+    shared_in_extra.push(tree_drawn_held_cache.v.0)
+    ["extra: the policy's own check ran"]
+  })
+  AuditPolicy::{ ..p, contrast: true }
+}
+
+///|
+/// A scene breaking many gates at once: an off-concentric box in a rounded card, words in a rounded corner, words
+/// over words, a shadow cut by what clips it, a scroller made on a box that already holds a header, faint words.
+fn awc_faulty(root : view::View) -> Unit {
+  root.padding((12.0, 12.0, 12.0, 12.0)).ground(0xFFFFFFFFL)
+  // (corner: a card r=16 pad=8 holding a box r=14, not concentric)
+  root.box(fn(card : view::View) {
+    card.width(200.0).height(80.0).padding((8.0, 8.0, 8.0, 8.0)).radius(16.0).ground(0x1E1E24FFL)
+    card.box(fn(inner : view::View) { inner.width(120.0).height(48.0).radius(14.0).ground(0x3C404CFFL) |> ignore })
+    |> ignore
+  })
+  |> ignore
+  // (corner clearance: words flush in a 24pt-round card's corner)
+  root.box(fn(card : view::View) {
+    card.width(220.0).height(60.0).padding((2.0, 2.0, 2.0, 2.0)).radius(24.0).ground(0xE0E0E8FFL)
+    card.box(fn(lbl : view::View) { lbl.words("Corner words", ink=0x111111FFL, look=view::words_plain) |> ignore })
+    |> ignore
+  })
+  |> ignore
+  // (words over words)
+  root.box(fn(stack : view::View) {
+    stack.width(220.0).height(30.0)
+    stack.box(fn(a : view::View) {
+      a.over(true).offset((0.0, 0.0)).words("Under words", ink=0x111111FFL, look=view::words_plain) |> ignore
+    })
+    |> ignore
+    stack.box(fn(b : view::View) {
+      b.over(true).offset((4.0, 2.0)).words("Over words", ink=0x111111FFL, look=view::words_plain) |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  // (a shadow cut by what clips it)
+  root.box(fn(clip : view::View) {
+    clip.width(200.0).height(50.0).padding((4.0, 4.0, 4.0, 4.0)).clips(true).ground(0xF0F0F0FFL)
+    clip.box(fn(sh : view::View) {
+      sh.width(160.0).height(30.0).ground(0xFFFFFFFFL).radius(8.0).shadow((12.0, 6.0, 0x00000060L)) |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  // (a scroller made on a box that already holds a header)
+  root.box(fn(pane : view::View) {
+    pane.height(120.0)
+    pane.box(fn(hdr : view::View) { hdr.height(24.0) |> ignore }) |> ignore
+    pane.scrolls(view::Scroll::new(), fn(body : view::View) {
+      body.box(fn(tall : view::View) { tall.height(600.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  // (first line: a 16pt mark centred beside three lines)
+  root.box(fn(r : view::View) {
+    r.row(true).align_items(view::Along::Middle).gap(8.0).pad(12.0)
+    r.box(fn(icon : view::View) { icon.width(16.0).height(16.0).ground(0x5078F0FFL) |> ignore }) |> ignore
+    r.box(fn(col : view::View) {
+      col.gap(4.0)
+      col.box(fn(l1 : view::View) { l1.words("First line title", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+      col.box(fn(l2 : view::View) { l2.words("Second line detail", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+      col.box(fn(l3 : view::View) { l3.words("Third line extra", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  // (line start: a line under a marked header starting between its mark and its words)
+  root.box(fn(col : view::View) {
+    col.pad(12.0).gap(6.0)
+    col.box(fn(head : view::View) {
+      head.row(true).gap(8.0)
+      head.box(fn(mark : view::View) { mark.width(20.0).height(20.0).ground(0x5078F0FFL) |> ignore }) |> ignore
+      head.box(fn(title : view::View) { title.words("Header", look=view::WordsLook::of(14.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+    col.box(fn(off : view::View) {
+      off.padding((10.0, 0.0, 0.0, 0.0))
+      off.box(fn(line : view::View) { line.words("Floating line", look=view::WordsLook::of(13.0)) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  // (faint words)
+  root.box(fn(faint : view::View) {
+    faint.words("Faint words", ink=0xF4F4F4FFL, look=view::words_plain) |> ignore
+  })
+  |> ignore
+}
+
+test "audit_with shared snapshot: faults line for line as each gate alone, policy order kept" {
+  let t = Tester::tree(awc_faulty, w=480.0, h=900.0, corners_held=false)
+  t.frame(ms=16.0)
+  let shared_alone : Array[Bool] = []
+  let want = awc_alone(t, awc_policy(shared_alone))
+  let shared_with : Array[Bool] = []
+  let got = t.audit_with(awc_policy(shared_with))
+  awc_same("faulty", got, want)
+  debug_assert(shared_with == [false], "the policy's own check runs with no snapshot shared")
+  let kinds = ["wants corner", "words_over:", "shadow_clip:", "View::scrolls", "1.10:1", "first line:", "line start:", "corner_clearance:", "extra:"]
+  for k in kinds {
+    let mut found = false
+    for f in want {
+      if f.contains(k) {
+        found = true
+      }
+    }
+    debug_assert(found, "the faulty scene trips \{k}: \{want.join(" | ")}")
+  }
+  // (each gate's own policy alone, the shared snapshot or a single mount in play for each)
+  let one = fn(p : AuditPolicy, label : String) {
+    let base = AuditPolicy::{ ..p, extra: [] }
+    let w = awc_alone(t, base)
+    let g2 = t.audit_with(base)
+    awc_same(label, g2, w)
+  }
+  let off = AuditPolicy::{
+    ..AuditPolicy::default(),
+    room: false,
+    tree_room: false,
+    scroll: false,
+    corner_clearance: false,
+    unseen_press: false,
+    focus_visible: false,
+    words_over: false,
+    first_line: false,
+    line_start: false,
+    shadow_clip: false,
+  }
+  one(AuditPolicy::{ ..off, first_line: true }, "first_line alone")
+  one(AuditPolicy::{ ..off, line_start: true }, "line_start alone")
+  one(AuditPolicy::{ ..off, first_line: true, line_start: true }, "first_line + line_start")
+  one(AuditPolicy::{ ..off, corner: true, corner_clearance: true }, "corner + clearance")
+  one(AuditPolicy::{ ..off, words_over: true, shadow_clip: true }, "words_over + shadow_clip")
+  one(AuditPolicy::default(), "default")
+  t.dispose()
+}
+
+test "audit_with shared snapshot: a clean scene passes as each gate alone" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.padding((16.0, 16.0, 16.0, 16.0)).ground(0xFFFFFFFFL)
+    root.box(fn(card : view::View) {
+      card.padding((16.0, 16.0, 16.0, 16.0)).radius(16.0).ground(0xF2F2F7FFL)
+      card.words("Plain card words", ink=0x111111FFL, look=view::words_plain) |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0, corners_held=false)
+  t.frame(ms=16.0)
+  let p = AuditPolicy::default().with_concentric_corners()
+  let want = awc_alone(t, p)
+  let got = t.audit_with(p)
+  awc_same("clean", got, want)
+  debug_assert(got.is_empty(), "the clean scene passes: \{got.join(" | ")}")
+  t.dispose()
+}
+
+test "audit_with shared snapshot: a frame drawn after audit_with is read anew" {
+  let wide = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.padding((12.0, 12.0, 12.0, 12.0)).ground(0xFFFFFFFFL)
+    root.box(fn(card : view::View) {
+      card.width(fn() { Some(if wide.get() { 300.0 } else { 220.0 }) }).height(60.0).radius(24.0).ground(0xE0E0E8FFL)
+      card.words("Corner words", ink=0x111111FFL, look=view::words_plain) |> ignore
+    })
+    |> ignore
+  }, w=480.0, h=300.0, corners_held=false)
+  t.frame(ms=16.0)
+  let p = AuditPolicy::default().with_concentric_corners()
+  awc_same("before", t.audit_with(p), awc_alone(t, p))
+  wide.set(true)
+  t.frame(ms=16.0)
+  awc_same("after", t.audit_with(p), awc_alone(t, p))
+  t.dispose()
+}

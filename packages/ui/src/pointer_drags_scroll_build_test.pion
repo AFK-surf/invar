@@ -1,0 +1,35 @@
+// What a window's `make` says of the pointer dragging what scrolls (Tree::pointer_drags_scroll) stands once the window
+// is wired (view_build_tree says the default before `make`); none said, it follows the frames' saying (desk.mouse_drags).
+
+import "view"
+
+///|
+fn pds_tree() -> view::Tree {
+  match view_tree() {
+    Some(tree) => tree
+    Option::None => panic("pointer_drags_scroll test: no window tree")
+  }
+}
+
+test "pointer_drags_scroll: what build says stands after the window is wired" {
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.tree.pointer_drags_scroll(fn() { false })
+    root.words("list", look=view::words_plain) |> ignore
+  })
+  t.frame(ms=16.0)
+  debug_assert(desk.mouse_drags, "the frames say the mouse drags lists")
+  debug_assert(!pds_tree().pointer_drags_scroll_now(), "build's pointer_drags_scroll(false) is kept, not overwritten")
+  t.dispose()
+}
+
+test "pointer_drags_scroll: none said in build, it follows desk.mouse_drags" {
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.words("list", look=view::words_plain) |> ignore })
+  t.frame(ms=16.0)
+  let prev = desk.mouse_drags
+  desk.mouse_drags = true
+  debug_assert(pds_tree().pointer_drags_scroll_now(), "default follows mouse_drags = true")
+  desk.mouse_drags = false
+  debug_assert(!pds_tree().pointer_drags_scroll_now(), "default follows mouse_drags = false")
+  desk.mouse_drags = prev
+  t.dispose()
+}
