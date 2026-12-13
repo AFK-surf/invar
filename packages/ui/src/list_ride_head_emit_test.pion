@@ -1,0 +1,260 @@
+// Ctx::ride_end: a row of a list drawn whole as one, drawn anew and kept as a group of the host's, stands in its place by
+// its header (kind 13) at once, as Ctx::ride_copy has it where it is drawn again: the list's group holds each of its rows
+// by a header whether drawn anew or again, so a row taken again as the list scrolls leaves the others paired as they
+// moved (Damage::list_diff_try) and the list's clip shifted (ScrollShift), never drawn again whole.
+
+fn lrh_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="list_ride_head_emit_test.pion")
+  }
+}
+
+// (a million rows of 52pt, each a ground and its words; `odd` puts something else in row 3)
+fn lrh_tester(s : view::Scroll, odd? : Int) -> Tester {
+  let odd = odd.unwrap_or(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(400.0).height(1040.0).ground(0xFFFFFFFFL)
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 1_000_000 }, 52.0, fn(row : view::View, i : () -> Int) {
+          row.width(400.0).height(52.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+          row.as_row()
+          row.box(fn(w : view::View) { w.words(view::Live::By(fn() { "row\{i()}" }), look=view::words_plain) |> ignore }) |> ignore
+          if odd == 1 {
+            // (a look that cycles in every seventh row: that row spoiled, the list keeping its rows' headers in place, ListRiding's
+            // cycle_marks)
+            row.show(fn() { i() % 7 == 3 }, fn(b : view::View) {
+              b.box(fn(m : view::View) {
+                m
+                .width(20.0)
+                .height(20.0)
+                .ground(0xAA3344FFL)
+                .visual_look(alpha_only=true, pace_hz=30.0, fn(now) { (0.5 + 0.25 * (now / 1000.0).sin(), 0.0, 0.0, -1.0) })
+                |> ignore
+              })
+              |> ignore
+            }, at_once=true)
+          } else if odd == 2 {
+            // (a row in its bones: the list drawn out, ListRiding's spoiled)
+            row.show(fn() { i() % 7 == 3 }, fn(b : view::View) {
+              b.box(fn(m : view::View) { m.width(40.0).height(12.0).ground(0xE0E4EAFFL).bones(0xD0D4DAFFL) |> ignore }) |> ignore
+            }, at_once=true)
+          }
+        }, scroll=s)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=1040.0,
+    scale=2.0,
+  )
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  t
+}
+
+// (the list kept whole as one: the node a column scrolls by its offset alone, kept with a group of the host's)
+fn lrh_list() -> Option[RideKept] {
+  guard view_app.v is Some(tree) else { return None }
+  let mut out : Option[RideKept] = None
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.group >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      _ => ()
+    }
+  }
+  out
+}
+
+// (how many of what the list's group holds are its rows' headers, how many bare instances)
+fn lrh_heads(k : RideKept) -> (Int, Int) {
+  let m = k.inst.length() / inst_size
+  let mut heads = 0
+  let mut bare = 0
+  for i in 0..<m {
+    if k.inst[i * inst_size + 5] == 13.0f {
+      heads = heads + 1
+    } else {
+      bare = bare + 1
+    }
+  }
+  (heads, bare)
+}
+
+// (how many rows are kept with a group of the host's: each drawn by its header)
+fn lrh_rows_grouped() -> Int {
+  guard view_app.v is Some(tree) else { return 0 }
+  let mut n = 0
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.group >= 0 && tree.scroll_off_by(id) < 0 => n = n + 1
+      _ => ()
+    }
+  }
+  n
+}
+
+// (the frame's headers each where ride_spans says, in order, within the frame; none unsaid: as the frame is presented,
+// all drawn out (FakeHost::present), none left said)
+fn lrh_spans_sound(what : String) -> Unit {
+  let c = g()
+  let mut last = -1
+  for at in ride_spans {
+    lrh_check(at > last, "\{what}: ride_spans in order (\{at} after \{last})")
+    lrh_check(at >= 0 && at < c.ninst, "\{what}: ride_span \{at} within the frame's \{c.ninst}")
+    lrh_check(c.inst[at * inst_size + 5] == 13.0f, "\{what}: ride_span \{at} a header")
+    last = at
+  }
+  let mut q = 0
+  while q < c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 13.0f {
+      lrh_check(ride_spans.contains(q), "\{what}: header at \{q} said in ride_spans")
+    }
+    q = inst_after(c.inst, q)
+  }
+}
+
+// (the rows shown, by their words, top to bottom within the window)
+fn lrh_shown(t : Tester) -> Array[String] {
+  let out : Array[String] = []
+  for d in t.drawn() {
+    if d.words.length() > 3 && d.words.code_unit_at(0) == 'r'.to_int() && d.words.code_unit_at(1) == 'o'.to_int() && d.y + d.h > 0.0 && d.y < 1040.0 {
+      out.push(d.words)
+    }
+  }
+  out
+}
+
+test "list ride heads: a list_uniform's rows each kept by a header in its group, drawn anew or again" {
+  let s = view::Scroll::list()
+  let t = lrh_tester(s)
+  t.draw()
+  // (the first frame: every row drawn anew, each by its header)
+  match lrh_list() {
+    Some(k) => {
+      let (heads, bare) = lrh_heads(k)
+      lrh_check(k.heads && heads >= 20 && bare == 0, "first frame: rows' headers \{heads}, bare \{bare}")
+    }
+    None => lrh_check(false, "first frame: the list kept whole as one")
+  }
+  lrh_spans_sound("first frame")
+  // (a few rows down: one taken from the top to the foot each frame)
+  let mut at = 16.0
+  for step in 1..=6 {
+    s.put(step.to_double() * 52.0)
+    t.frame_at(at)
+    at = at + 16.0
+    match lrh_list() {
+      Some(k) => {
+        let (heads, bare) = lrh_heads(k)
+        lrh_check(k.heads && heads >= 20 && bare == 0, "step \{step}: rows' headers \{heads}, bare \{bare}")
+      }
+      None => lrh_check(false, "step \{step}: the list kept whole as one")
+    }
+    lrh_spans_sound("step \{step}")
+    let shown = lrh_shown(t)
+    lrh_check(shown.contains("row\{step}") && !shown.contains("row\{step - 1}"), "step \{step}: row \{step} at the top")
+  }
+  t.dispose()
+}
+
+test "list ride heads: a row taken again leaves the rest drawn as kept, the list's clip shifted" {
+  let s = view::Scroll::list()
+  let t = lrh_tester(s)
+  t.draw()
+  s.put(52.0)
+  t.frame_at(16.0)
+  s.put(104.0)
+  t.frame_at(32.0)
+  let mut at = 48.0
+  for step in 3..=10 {
+    let drawn0 = ride_drawn.v
+    t.fake.clear_scroll_shifts()
+    s.put(step.to_double() * 52.0)
+    t.frame_at(at)
+    at = at + 16.0
+    let heads = match lrh_list() {
+      Some(k) => lrh_heads(k).0
+      None => 0
+    }
+    let again = ride_drawn.v - drawn0
+    lrh_check(heads >= 20 && again >= heads - 2, "step \{step}: rows drawn as kept \{again} of \{heads}")
+    lrh_check(presented.why() != 5, "step \{step}: not drawn again whole (why=\{presented.why()})")
+    lrh_check(presented.shift() is Some(_), "step \{step}: the list's clip shifted (ScrollShift)")
+    lrh_check(t.fake.scroll_shifts().length() == 1, "step \{step}: one shift told the host")
+    lrh_check(presented_share.v < 0.5, "step \{step}: what is drawn again under half the window (\{presented_share.v})")
+  }
+  t.dispose()
+}
+
+test "list ride heads: a list spoiled, cycling or shot offscreen keeps its headers sound" {
+  // (a look cycling in each row: the rows spoiled, the list keeping what headers it has in place)
+  let s1 = view::Scroll::list()
+  let t1 = lrh_tester(s1, odd=1)
+  t1.draw()
+  let mut at = 16.0
+  for step in 1..=4 {
+    s1.put(step.to_double() * 52.0)
+    t1.frame_at(at)
+    at = at + 16.0
+    lrh_spans_sound("cycling step \{step}")
+    lrh_check(lrh_list() is None, "cycling step \{step}: the list not kept whole as one")
+    lrh_check(lrh_rows_grouped() >= 15, "cycling step \{step}: the other rows kept by groups: \{lrh_rows_grouped()}")
+    lrh_check(lrh_shown(t1).contains("row\{step}"), "cycling step \{step}: row \{step} shown")
+  }
+  t1.dispose()
+  // (rows in their bones among them: the list drawn out, its rows' headers drawn out with it)
+  let s2 = view::Scroll::list()
+  let t2 = lrh_tester(s2, odd=2)
+  t2.draw()
+  lrh_spans_sound("bones first frame")
+  let mut at = 16.0
+  for step in 1..=4 {
+    s2.put(step.to_double() * 52.0)
+    t2.frame_at(at)
+    at = at + 16.0
+    lrh_spans_sound("bones step \{step}")
+    lrh_check(lrh_list() is None && ride_spans.is_empty(), "bones step \{step}: the list drawn out, its rows' headers with it (list kept \{lrh_list() is Some(_)}, spans \{ride_spans.length()})")
+    lrh_check(lrh_shown(t2).contains("row\{step}"), "bones step \{step}: row \{step} shown")
+  }
+  t2.dispose()
+  // (a list shot offscreen while the window's list is kept: the shot drawn out, the window's list as it was)
+  let s3 = view::Scroll::list()
+  let t3 = lrh_tester(s3)
+  t3.draw()
+  s3.put(52.0)
+  t3.frame_at(16.0)
+  let shot_done = signals::ref_new(false)
+  take_picture("lrh-shot", 200.0, fn(r : view::View) {
+    r.width(200.0).height(160.0)
+    r.box(fn(body : view::View) {
+      body.fill()
+      body.list_uniform(fn() { 1000 }, 40.0, fn(row : view::View, i : () -> Int) {
+        row.width(200.0).height(40.0).ground(0xEEF0F4FFL)
+        row.words(view::Live::By(fn() { "shot\{i()}" }), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, fn(_) { shot_done.v = true })
+  s3.put(104.0)
+  t3.frame_at(32.0)
+  lrh_check(shot_done.v, "the shot taken")
+  lrh_spans_sound("after the shot")
+  match lrh_list() {
+    Some(k) => {
+      let (heads, bare) = lrh_heads(k)
+      lrh_check(heads >= 20 && bare == 0, "after the shot: rows' headers \{heads}, bare \{bare}")
+    }
+    None => lrh_check(false, "after the shot: the list kept whole as one")
+  }
+  s3.put(156.0)
+  t3.frame_at(48.0)
+  lrh_spans_sound("after the shot, scrolled")
+  lrh_check(lrh_shown(t3).contains("row3"), "after the shot: row 3 shown")
+  t3.dispose()
+}
