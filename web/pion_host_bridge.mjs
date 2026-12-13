@@ -1087,13 +1087,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const title = rt.readUtf8(titlePtr, titleLen);
       state.lastTitle = title;
       attachDesktopListeners();
+      const curWid = () => (H && typeof H.windows === "function" ? (H.windows(4) | 0) : 0);
       H.run(
         title,
         (w, h, scale, now) => {
           const exp = rt.getExports();
           if (!exp || !exp.web_frame) return;
           const t0 = performance.now();
-          exp.web_frame(w, h, scale, now);
+          exp.web_frame(curWid(), w, h, scale, now);
           const dt = performance.now() - t0;
           frameTimes.push(dt);
           if (frameTimes.length > 240) frameTimes.shift();
@@ -1106,20 +1107,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
         (kind, x, y, btn) => {
           const exp = rt.getExports();
           if (!exp || !exp.web_pointer) return;
-          exp.web_pointer(kind | 0, x, y, btn | 0);
+          exp.web_pointer(curWid(), kind | 0, x, y, btn | 0);
           H.requestFrame();
         },
         (x, y, dx, dy, phase) => {
           const exp = rt.getExports();
           if (!exp || !exp.web_wheel) return;
-          exp.web_wheel(x, y, dx, dy, phase | 0);
+          exp.web_wheel(curWid(), x, y, dx, dy, phase | 0);
           H.requestFrame();
         },
         (code, mods) => {
           modsHeld = mods | 0;
           const exp = rt.getExports();
           if (!exp || !exp.web_key) return;
-          exp.web_key(code | 0, mods | 0);
+          exp.web_key(curWid(), code | 0, mods | 0);
           H.requestFrame();
         },
         (kind, text, a, b) => {
@@ -1127,7 +1128,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           if (!exp || !exp.web_text) return;
           const cptr = rt.mkCStr(text);
           try {
-            exp.web_text(kind | 0, cptr, a | 0, b | 0);
+            exp.web_text(curWid(), kind | 0, cptr, a | 0, b | 0);
           } finally {
             rt.rawFree(Number(cptr));
           }
@@ -2510,7 +2511,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (!H || !H.setBack) return;
       H.setBack((kind, x, p, e) => {
         const exp = rt.getExports();
-        if (exp && exp.web_back) exp.web_back(kind | 0, x, p, e | 0);
+        const wid = typeof H.windows === "function" ? (H.windows(4) | 0) : 0;
+        if (exp && exp.web_back) exp.web_back(wid, kind | 0, x, p, e | 0);
       });
     },
     mb_web_back_enabled(on) {

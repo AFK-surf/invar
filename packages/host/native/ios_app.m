@@ -181,7 +181,7 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
 }
 
 static void send_text(int kind, NSString *s, int a, int b) {
-  mb_cb.text(kind, mb_string_from_ns(s ?: @""), a, b);
+  mb_cb.text(0, kind, mb_string_from_ns(s ?: @""), a, b);
 }
 
 // the device beyond the window (device.pion): a key catcher's keys, the soft keyboard, the clipboard, awake, haptics
@@ -261,13 +261,13 @@ static void link_rate(CADisplayLink *l) {
     [items addObject:[UIAction actionWithTitle:[kit localizedStringForKey:@"Copy" value:@"Copy" table:nil]
                                          image:nil
                                     identifier:nil
-                                       handler:^(UIAction *a) { mb_cb.key(13, 0); [me requestFrame]; }]];
+                                       handler:^(UIAction *a) { mb_cb.key(0, 13, 0); [me requestFrame]; }]];
   }
   if (menu_can & 8) {
     [items addObject:[UIAction actionWithTitle:[kit localizedStringForKey:@"Select All" value:@"Select All" table:nil]
                                          image:nil
                                     identifier:nil
-                                       handler:^(UIAction *a) { mb_cb.key(12, 0); [me requestFrame]; }]];
+                                       handler:^(UIAction *a) { mb_cb.key(0, 12, 0); [me requestFrame]; }]];
   }
   // (the app's own, after the system's, in their order: the k-th chosen, the key 60 + k; the menu pages on where they
   // do not fit)
@@ -278,7 +278,7 @@ static void link_rate(CADisplayLink *l) {
       [items addObject:[UIAction actionWithTitle:menu_own[k]
                                            image:nil
                                       identifier:nil
-                                         handler:^(UIAction *a) { mb_cb.key(key, 0); [me requestFrame]; }]];
+                                         handler:^(UIAction *a) { mb_cb.key(0, key, 0); [me requestFrame]; }]];
     }
   }
   return [UIMenu menuWithChildren:items];
@@ -413,7 +413,7 @@ static int windows_said;
     wake_for = -1;
     building_for = target;
     in_frame = YES;
-    mb_cb.frame(s.width, h, scale, target);
+    mb_cb.frame(0, s.width, h, scale, target);
     in_frame = NO;
     building_for = -1;
     [CATransaction commit];
@@ -465,7 +465,7 @@ static int touch_id(UITouch *u) {
 static void touch_at(int kind, UITouch *u, UITouch *at, UIView *v) {
   CGPoint p = [at locationInView:v];
   event_time = touch_ms(at.timestamp);
-  mb_cb.pointer(kind, p.x, p.y, touch_id(u));
+  mb_cb.pointer(0, kind, p.x, p.y, touch_id(u));
   event_time = -1;
 }
 // One callback's touches `t` handed on as `kind` in the order they were taken: by their times, one moment's by the
@@ -575,7 +575,7 @@ static void ios_held_release_all(void) {
     }
     if (code) {
       ios_held_record(p.key.keyCode, code);
-      mb_cb.key(code, mods);
+      mb_cb.key(0, code, mods);
       handled = YES;
     }
   }
@@ -603,7 +603,7 @@ static void ios_held_release_all(void) {
   if ([text isEqualToString:@"\n"]) {
     if (self.marked.location != NSNotFound) send_text(2, @"", 0, 0);
     self.marked = NSMakeRange(NSNotFound, 0);
-    mb_cb.key(7, 0);
+    mb_cb.key(0, 7, 0);
     return;
   }
   [self echo:self.marked.location != NSNotFound ? self.marked : self.sel with:text];
@@ -621,7 +621,7 @@ static void ios_held_release_all(void) {
   if (!key_catching && self.sel.length > 0) [self echo:self.sel with:@""];
   else if (!key_catching && self.sel.location > 0 && self.sel.location <= self.doc.length)
     [self echo:[self.doc rangeOfComposedCharacterSequenceAtIndex:self.sel.location - 1] with:@""];
-  mb_cb.key(1, 0);
+  mb_cb.key(0, 1, 0);
 }
 
 - (NSString *)textInRange:(UITextRange *)range {
@@ -756,16 +756,16 @@ static void ios_held_release_all(void) {
 - (void)paste:(id)sender {
   UIPasteboard *pb = UIPasteboard.generalPasteboard;
   if (pb.hasImages) {
-    mb_cb.key(1000 + 'v', 8);
+    mb_cb.key(0, 1000 + 'v', 8);
     [self requestFrame];
     return;
   }
   NSString *s = pb.string;
   if (s.length) send_text(8, s, 0, 0);
 }
-- (void)cut:(id)sender { mb_cb.key(14, 0); [self requestFrame]; }
-- (void)copy:(id)sender { mb_cb.key(13, 0); [self requestFrame]; }
-- (void)selectAll:(id)sender { mb_cb.key(12, 0); [self requestFrame]; }
+- (void)cut:(id)sender { mb_cb.key(0, 14, 0); [self requestFrame]; }
+- (void)copy:(id)sender { mb_cb.key(0, 13, 0); [self requestFrame]; }
+- (void)selectAll:(id)sender { mb_cb.key(0, 12, 0); [self requestFrame]; }
 // The keyboard as Android's app asks for it (MBView.onCreateInputConnection: plain text, many lines, its suggestions,
 // no action of its own): no capitals put in by itself, no quotes or dashes made curly, its return key a new line the
 // field decides on; a search field's (hostapi ime_action, apple_device.h) its search key, an address's the keyboard
@@ -814,7 +814,7 @@ static void ios_held_release_all(void) {
 // finger `u`'s event (kind 10-13, as the canvas's own: touch_at) at `p`, at time `t`
 - (void)canvasTouch:(int)kind of:(UITouch *)u at:(CGPoint)p time:(double)t {
   event_time = touch_ms(t);
-  mb_cb.pointer(kind, p.x, p.y, touch_id(u));
+  mb_cb.pointer(0, kind, p.x, p.y, touch_id(u));
   event_time = -1;
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e {
@@ -1265,7 +1265,7 @@ static BOOL ios_other_subview_focused(void) {
         int mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
                    ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
         ios_held_record(press.key.keyCode, code);
-        mb_cb.key(code, mods);
+        mb_cb.key(0, code, mods);
       }
     }
     [super sendEvent:event];
@@ -2032,8 +2032,8 @@ static void run_script_step(int step) {
     switch (step) {
       case 20: shot("01-start"); break;
       case 21:
-        mb_cb.pointer(0, 100, s.height - 30, 0);
-        mb_cb.pointer(2, 100, s.height - 30, 0);
+        mb_cb.pointer(0, 0, 100, s.height - 30, 0);
+        mb_cb.pointer(0, 2, 100, s.height - 30, 0);
         break;
       case 60: [v setMarkedText:@"ni'hao" selectedRange:NSMakeRange(6, 0)]; break;
       case 80: shot("02-composing"); break;
@@ -2045,8 +2045,8 @@ static void run_script_step(int step) {
       case 101: [v insertText:@"\n"]; break;
       case 160: shot("04-sent"); break;
       case 161:  // focus again so the system keyboard shows for the screenshot
-        mb_cb.pointer(0, 100, s.height - 30, 0);
-        mb_cb.pointer(2, 100, s.height - 30, 0);
+        mb_cb.pointer(0, 0, 100, s.height - 30, 0);
+        mb_cb.pointer(0, 2, 100, s.height - 30, 0);
         break;
       default: break;
     }
@@ -2382,7 +2382,6 @@ double mb_host_mem_bytes(void) {
 // Back (host_native.pion `set_back`): iOS has no system back of its own; the left edge's swipe back is the app's, a
 // page's own (packages/ui/src/nav.pion: from the touches, within 20 points of the edge, as UINavigationController's), so nothing
 // is told from here. Kept for a hardware keyboard's later.
-typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
 static int back_on;
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
@@ -2684,7 +2683,7 @@ void mb_host_set_app_state(void (*f)(int32_t)) {
 // Whether the system is set to dark (@hostapi.system_dark): the screen's interface style.
 // Words as the app sizes them (@hostapi.font_scale): the system's own size of words not followed here yet.
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
-void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { (void)f; }
+void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
 double mb_host_font_scale(void) { return 1.0; }
 // What the app was started to be used with (@hostapi.native_pointing): keyboard and mouse where a mouse or a trackpad is
 // connected as it starts (GCMouse: an iPad's Magic Keyboard, a mouse), else touch.

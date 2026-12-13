@@ -40,7 +40,6 @@
 mb_callbacks mb_cb;
 
 // Back (host_native.pion `set_back`): a mouse's back button and Alt+Left, while the app takes it.
-typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
 static int go_back(void);
 
@@ -118,7 +117,7 @@ static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
 static int go_back(void) {
   if (!back_cb || !ws || !ws->back_on) return 0;
-  back_cb(2, 0, 1, 0);
+  back_cb(win_active, 2, 0, 1, 0);
   return 1;
 }
 static int win_of_area(GtkWidget *a) {
@@ -185,7 +184,7 @@ static char *utf8(moonbit_string_t s) {
   return g_string_free(o, FALSE);
 }
 
-static void send_text(int kind, const char *s, int a, int b) { mb_cb.text(kind, mstr(s), a, b); }
+static void send_text(int kind, const char *s, int a, int b) { mb_cb.text(win_active, kind, mstr(s), a, b); }
 
 static void run_script_step(int step);
 double mb_host_mem_bytes(void);
@@ -614,7 +613,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   ws->paced_at = -1.0;
   double prev_building = building_for;
   building_for = mb_now_ms();
-  mb_cb.frame(w, h, ws->scale, now);
+  mb_cb.frame(win_active, w, h, ws->scale, now);
   building_for = prev_building;
   linux_gpu_errors();
   // (a scripted run's steps go by the first window's frames)
@@ -786,7 +785,7 @@ static gboolean on_delete_surrounding_here(GtkIMContext *c, int offset, int n, g
   (void)c, (void)data;
   int before = offset < 0 ? -offset : 0, after = offset + n > 0 ? offset + n : 0;
   if (before > n) before = n;
-  mb_cb.text(4, moonbit_make_string_raw(0), before, after);
+  mb_cb.text(win_active, 4, moonbit_make_string_raw(0), before, after);
   return TRUE;
 }
 
@@ -863,7 +862,7 @@ static void linux_held_release_all(void) {
 
 static void linux_emit_key(guint keycode, int32_t code, int32_t mods) {
   if (code != 0) linux_held_record(keycode, code);
-  mb_cb.key(code, mods);
+  mb_cb.key(win_active, code, mods);
 }
 
 static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
@@ -1003,7 +1002,7 @@ static void scroll(GdkEvent *ev, double x, double y) {
     dx = dy;
     dy = 0;
   }
-  if (dx != 0 || dy != 0) mb_cb.wheel(x, y, dx, dy, phase | (mods << 4));
+  if (dx != 0 || dy != 0) mb_cb.wheel(win_active, x, y, dx, dy, phase | (mods << 4));
 }
 
 // The touches, each by its sequence (the same from its begin to its end), given an id of its own while it lasts (its
@@ -1034,7 +1033,7 @@ static void touch(GdkEvent *ev, GdkEventType t, double x, double y) {
     g_hash_table_insert(touch_ids, s, GINT_TO_POINTER(id));
   }
   if (kind == 10) gtk_widget_grab_focus(ws->area);
-  mb_cb.pointer(kind, x, y, id);
+  mb_cb.pointer(win_active, kind, x, y, id);
   if (kind == 12 || kind == 13) g_hash_table_remove(touch_ids, s);
 }
 
@@ -1070,13 +1069,13 @@ static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointe
       gtk_widget_grab_focus(ws->area);
       if (b == 1) {
         ws->left_down = 1;
-        mb_cb.pointer(0, x, y, 0);
+        mb_cb.pointer(win_active, 0, x, y, 0);
       } else if (b == 2) {
         ws->middle_down = 1;
-        mb_cb.pointer(0, x, y, 3);
+        mb_cb.pointer(win_active, 0, x, y, 3);
       } else if (b == 3) {
         ws->right_down = 1;
-        mb_cb.pointer(0, x, y, 2);
+        mb_cb.pointer(win_active, 0, x, y, 2);
       }
       return TRUE;
     }
@@ -1085,26 +1084,26 @@ static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointe
       guint b = gdk_button_event_get_button(ev);
       if (b == 1 && ws->left_down) {
         ws->left_down = 0;
-        mb_cb.pointer(2, x, y, 0);
+        mb_cb.pointer(win_active, 2, x, y, 0);
       } else if (b == 2 && ws->middle_down) {
         ws->middle_down = 0;
-        mb_cb.pointer(2, x, y, 3);
+        mb_cb.pointer(win_active, 2, x, y, 3);
       } else if (b == 3 && ws->right_down) {
         ws->right_down = 0;
-        mb_cb.pointer(2, x, y, 2);
+        mb_cb.pointer(win_active, 2, x, y, 2);
       } else if (b == 8) {
         return go_back() ? TRUE : FALSE;
       } else if (b == 9) {
-        mb_cb.key(40, 0);
+        mb_cb.key(win_active, 40, 0);
       }
       return TRUE;
     }
     case GDK_MOTION_NOTIFY:
       area_point(ev, &x, &y);
-      mb_cb.pointer(1, x, y, 0);
+      mb_cb.pointer(win_active, 1, x, y, 0);
       return TRUE;
     case GDK_LEAVE_NOTIFY:
-      if (!ws->left_down && !ws->middle_down) mb_cb.pointer(7, -1, -1, 0);
+      if (!ws->left_down && !ws->middle_down) mb_cb.pointer(win_active, 7, -1, -1, 0);
       return FALSE;
     case GDK_SCROLL:
       area_point(ev, &x, &y);
@@ -1203,7 +1202,7 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
 static gboolean on_modifiers(GtkEventControllerKey *k, GdkModifierType state, gpointer data) {
   (void)k;
   int back = win_in(data);
-  mb_cb.key(0, mods_of(state));
+  mb_cb.key(win_active, 0, mods_of(state));
   win_put_back(back);
   return FALSE;
 }
@@ -1215,7 +1214,7 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
 }
 static void on_focus_in(GtkEventControllerFocus *f, gpointer data) {
   int back = win_in(data);
-  mb_cb.key(0, mb_host_mods_held());
+  mb_cb.key(win_active, 0, mb_host_mods_held());
   on_focus_in_here(f, data);
   win_put_back(back);
 }
@@ -1223,7 +1222,7 @@ static void on_focus_out(GtkEventControllerFocus *f, gpointer data) {
   int back = win_in(data);
   release_space();
   linux_held_release_all();
-  mb_cb.key(0, 0);
+  mb_cb.key(win_active, 0, 0);
   on_focus_out_here(f, data);
   win_put_back(back);
 }
@@ -1405,8 +1404,8 @@ static void run_script_step(int step) {
     switch (step) {
       case 20: shot("01-start"); break;
       case 21:  // click the composer
-        mb_cb.pointer(0, 120, h - 30, 0);
-        mb_cb.pointer(2, 120, h - 30, 0);
+        mb_cb.pointer(win_active, 0, 120, h - 30, 0);
+        mb_cb.pointer(win_active, 2, 120, h - 30, 0);
         break;
       case 30: ws->marked_len = 6; send_text(1, "ni'hao", 6, 0); break;
       case 40: shot("02-composing"); break;
@@ -1416,10 +1415,10 @@ static void run_script_step(int step) {
       case 50: shot("03-composing-2"); break;
       case 51: ws->marked_len = 0; send_text(0, "\xe4\xb8\x96\xe7\x95\x8c \xf0\x9f\x91\x8b", 0, 0); break;  // 世界 👋
       case 60: shot("04-typed"); break;
-      case 61: mb_cb.key(7, 0); break;
+      case 61: mb_cb.key(win_active, 7, 0); break;
       case 100: shot("05-sent"); break;
       case 101:
-        for (int i = 0; i < 40; i++) mb_cb.wheel(300, 300, 0, 120, 0);
+        for (int i = 0; i < 40; i++) mb_cb.wheel(win_active, 300, 300, 0, 120, 0);
         break;
       case 140: shot("06-scrolled"); break;
       case 141: exit(0);
@@ -2626,7 +2625,7 @@ int32_t mb_host_system_dark(void) {
 }
 
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
-void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { (void)f; }
+void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
 
 // Words as the app sizes them (@hostapi.font_scale): the system's text scale (GNOME's "Large Text", its scaling
 // factor), as Xft's DPI over 96.

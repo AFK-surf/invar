@@ -14,3 +14,8 @@ pub fn Tree::last_key_taker(self : Tree) -> Option[NodeId] {
     _ => Option::None
   }
 }
+
+///|
+pub fn last_key_taker_id_kept() -> signals::Ref[Option[NodeId]] {
+  last_key_taker_id
+}

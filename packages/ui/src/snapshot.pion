@@ -24,9 +24,13 @@ let snapshot_id_max : Int = 2097151
 // Kept across frames until released explicitly (`FrameSnapshot::release`), on owning-view unmount
 // (`FrameSnapshot::bind`), on owning-window close (`window_gone`), or on run reset (`reset_globals` /
 // `Tester::end_run` / `images_reset`).
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_entries : collections::OrderedMap[String, ImageEntry] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_layer_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_window_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_next_id : signals::Ref[Int] = signals::ref_new(1048576)
 let snapshot_warn_threshold : Int = 8
 

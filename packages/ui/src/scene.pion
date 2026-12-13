@@ -1334,8 +1334,11 @@ fn ink_short_word_centers(tl : TextLayout, keys : Array[Int]) -> (FixedArray[Dou
   (wcx, has)
 }
 
+// invar-process-global: immutable shared empty sentinel
 let empty_text_spans : Array[(Int, Int, Int64)] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_f64_fixed : FixedArray[Double] = FixedArray::make(0, 0.0)
+// invar-process-global: immutable shared empty sentinel
 let empty_bool_fixed : FixedArray[Bool] = FixedArray::make(0, false)
 
 ///|

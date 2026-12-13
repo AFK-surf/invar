@@ -115,7 +115,8 @@ static int32_t keys[2];
 static int frames;
 static int32_t seen_generation = -1;
 static double frame_scale = 1.0;  // the window's, as its frames are drawn
-static void frame(double w, double h, double scale, double t) {
+static void frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid;
   (void)w, (void)h, (void)t;
   frames++;
   frame_scale = scale;

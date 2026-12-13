@@ -103,6 +103,7 @@ fn FakeHost::display_hz(self : FakeHost) -> Double {
 ///|
 /// What a Tester's host settled of its frames' showing since it was last asked (Tester::push_present_sample), summed as
 /// a host sums them; taken whole as the app asks (@hostapi.present_sample), put back as its host is made.
+// invar-process-global: FakeHost / Tester harness state
 let fake_present_samples : signals::Ref[Array[hostapi::PresentSample]] = signals::ref_new([])
 
 ///|

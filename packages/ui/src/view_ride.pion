@@ -79,9 +79,13 @@ struct RideKept {
 
 ///|
 // kept across runs: empty immutable sentinels reused by `RideKept` to avoid empty-array allocations
+// invar-process-global: immutable shared empty sentinel
 let empty_ride_ints : Array[Int] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_ride_doubles : Array[Double] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_ride_spots : Array[RideSpot] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_ride_kept : Array[KeptGlyphs] = []
 
 ///|

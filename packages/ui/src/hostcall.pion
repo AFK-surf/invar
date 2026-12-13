@@ -468,7 +468,9 @@ fn h_request_frame() -> Unit {
 
 ///|
 /// The host's next frame asked for what the frames' watch saw change (frame_watch.pion): nothing come from outside.
+// invar-process-global: process-wide host event and message pump state
 let frame_owed_count : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide host event and message pump state
 let outside_event_woke : signals::Ref[Int] = signals::ref_new(-1)
 
 fn h_frame_owed() -> Unit {

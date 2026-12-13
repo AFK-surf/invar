@@ -707,6 +707,7 @@ fn fake_post(f : FakeHost, channel : String, json : String, bytes : Option[Bytes
 /// As a frame begins, before it is decided what it does again (frame_watch.pion): all that was posted since the last,
 /// taken from the host in the order posted, said come from outside where any came (so the frame is built and hands
 /// them on: take_messages).
+// invar-process-global: process-wide host event and message pump state
 let messages_handed_between : signals::Ref[Int] = signals::ref_new(0)
 
 fn can_admit_next_budgeted(next_bytes : Int, extra_count~ : Int = 0, extra_bytes~ : Int = 0) -> Bool {

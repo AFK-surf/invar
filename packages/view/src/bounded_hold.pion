@@ -388,8 +388,8 @@ fn HoldGate::finish(self : HoldGate, run : HoldRun, result : HoldRead) -> Unit {
   }
   self.holding.set(false)
   match result {
-    .Ready => signals::untracked(run.go)
-    HoldRead::Cancelled => signals::untracked(run.give_up)
+    .Ready => signals::untracked(fn() { run_in_window_action_hook(run.go) })
+    HoldRead::Cancelled => signals::untracked(fn() { run_in_window_action_hook(run.give_up) })
     _ => ()
   }
 }

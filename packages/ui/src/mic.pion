@@ -125,9 +125,13 @@ pub struct MicStream {
   peak_sig : signals::Signal[Double]
 }
 
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let mic_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let mic_streams : collections::OrderedMap[Int, MicStream] = collections::ordered_map_new()
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let mic_hw_running : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let mic_poll_buf : FixedArray[Double] = FixedArray::make(4 + hostapi::mic_max_bands, 0.0)
 
 fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i : Int) -> Double {
@@ -507,6 +511,7 @@ struct FakeMic {
   mut last_start_bands : Int
 }
 
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let fake_mic : FakeMic = FakeMic::{
   installed: false,
   start_ok: true,

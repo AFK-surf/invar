@@ -308,9 +308,13 @@ fn UnplacedGlyphs::push(
 
 // kept across runs: shared immutable empty sentinels for non-text / non-shape / non-owner blocks
 let empty_unplaced_glyphs : UnplacedGlyphs = UnplacedGlyphs::new()
+// invar-process-global: immutable shared empty sentinel
 let empty_unplaced_shapes : Array[UnplacedShape] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_cell_xs : Array[Double] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_view_marks : Array[Int] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_shape_marks : Array[(Int, Int, Int)] = []
 
 ///|
@@ -556,7 +560,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
 /// Wire runtime callbacks for `t` and make it the active tree for `tree_wid`.
 fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   if tree_wid == 0 {
-    window_zero_tree.v = Some(t)
+    window_zero_tree_set(Some(t))
   }
   // (what the old frame's topmost modal layer holds under it, as it is as an input asks: one dismissed by it, at once;
   // Tree::held_under_by)
@@ -710,7 +714,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   // the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
   view_skip_forget()
   let old_tree = window_zero_tree.v
-  window_zero_tree.v = None
+  window_zero_tree_set(None)
   if window_now.now == 0 {
     view_app.v = None
   }
@@ -8647,6 +8651,7 @@ fn view_key_facts(c : Ctx, focus : Int) -> Array[String] {
 /// Ctx::focus_keeps; a layer of the old frame's open over all of it that takes the keys: a modal one, a menu, a
 /// dialog, one the focus is in, one Escape dismisses), theirs; else asked of the tree's
 /// nodes that take keys, at its moment (Tree::key_at). True where one of those took it.
+// invar-process-global: process-wide key-event reentrancy guard
 let in_on_key : signals::Ref[Bool] = signals::ref_new(false)
 
 fn view_key(code : Int, mods : Int) -> Bool {

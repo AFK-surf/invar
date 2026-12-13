@@ -15,11 +15,12 @@ extern int32_t mb_host_set_outside(mb_outside_fn);
 extern void mb_host_exit(int32_t);
 extern void mb_host_present(float *, int32_t, double, double, double);
 
-static void pointer(int32_t kind, double x, double y, int32_t id) {}
-static void wheel(double x, double y, double a, double b, int32_t phase) {}
-static void key(int32_t k, int32_t mods) {}
-static void text(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {}
-static void frame(double w, double h, double scale, double time) {
+static void pointer(int32_t wid, int32_t kind, double x, double y, int32_t id) { (void)wid, (void)kind, (void)x, (void)y, (void)id; }
+static void wheel(int32_t wid, double x, double y, double a, double b, int32_t phase) { (void)wid, (void)x, (void)y, (void)a, (void)b, (void)phase; }
+static void key(int32_t wid, int32_t k, int32_t mods) { (void)wid, (void)k, (void)mods; }
+static void text(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) { (void)wid, (void)kind, (void)s, (void)a, (void)b; }
+static void frame(int32_t wid, double w, double h, double scale, double time) {
+  (void)wid;
   float inst[60] = {0};
   mb_host_present(inst, 1, 0, 0, 0);
 }

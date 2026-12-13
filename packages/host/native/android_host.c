@@ -34,12 +34,13 @@
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
 
-typedef void (*mb_frame_fn)(double, double, double, double);
-typedef void (*mb_pointer_fn)(int32_t, double, double, int32_t);
-typedef void (*mb_wheel_fn)(double, double, double, double, int32_t);
-typedef void (*mb_key_fn)(int32_t, int32_t);
-typedef void (*mb_text_fn)(int32_t, moonbit_string_t, int32_t, int32_t);
-typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
+typedef void (*mb_frame_fn)(int32_t, double, double, double, double);
+typedef void (*mb_pointer_fn)(int32_t, int32_t, double, double, int32_t);
+typedef void (*mb_wheel_fn)(int32_t, double, double, double, double, int32_t);
+typedef void (*mb_key_fn)(int32_t, int32_t, int32_t);
+typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t);
+typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
+typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
 
 static struct {
   mb_frame_fn frame;
@@ -1086,7 +1087,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
   atomic_store_explicit(&post_woken, 0, memory_order_release);
   mb_mic_tell_android();
   mb_tilt_tell_android();
-  if (cb.frame) cb.frame(w, h, scale, now);
+  if (cb.frame) cb.frame(0, w, h, scale, now);
   return want_frame ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1097,7 +1098,7 @@ static double event_time = -1;
 JNIEXPORT void JNICALL Java_dev_invar_Native_pointer(JNIEnv *env, jclass c, jint kind, jfloat x,
                                                    jfloat y, jdouble t) {
   event_time = t;
-  if (cb.pointer) cb.pointer(kind, x, y, 0);
+  if (cb.pointer) cb.pointer(0, kind, x, y, 0);
   event_time = -1;
 }
 
@@ -1105,7 +1106,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_pointer(JNIEnv *env, jclass c, jint
 JNIEXPORT void JNICALL Java_dev_invar_Native_touch(JNIEnv *env, jclass c, jint kind, jint id, jfloat x, jfloat y,
                                                  jdouble t) {
   event_time = t;
-  if (cb.pointer) cb.pointer(kind, x, y, id);
+  if (cb.pointer) cb.pointer(0, kind, x, y, id);
   event_time = -1;
 }
 
@@ -1119,12 +1120,12 @@ double mb_host_frame_late(void) { return frame_late; }
 int32_t mb_host_platform(void) { return 2; }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_key(JNIEnv *env, jclass c, jint code, jint mods) {
-  if (cb.key) cb.key(code, mods);
+  if (cb.key) cb.key(0, code, mods);
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_text(JNIEnv *env, jclass c, jint kind, jstring s,
                                                 jint a, jint b) {
-  if (cb.text) cb.text(kind, mstr(env, s), a, b);
+  if (cb.text) cb.text(0, kind, mstr(env, s), a, b);
 }
 
 // The system's back (MainActivity: OnBackAnimationCallback, its predictive back gesture; on older systems
@@ -1154,7 +1155,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_postBytes(JNIEnv *env, jclass c, js
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_back(JNIEnv *env, jclass c, jint kind, jfloat x, jfloat progress,
                                                 jint edge) {
-  if (back_cb) back_cb(kind, x, progress, edge);
+  if (back_cb) back_cb(0, kind, x, progress, edge);
 }
 
 // ---------------------------------------------------------------------------
@@ -1269,7 +1270,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
 }
 
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
-void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { (void)f; }
+void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
 
 // How much bigger the system's words setting makes words (@hostapi.font_scale), as MainActivity keeps it (Host.fontScale:
 // the configuration's fontScale, a frame asked for when it changes).

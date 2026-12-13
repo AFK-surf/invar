@@ -37,22 +37,27 @@ pub struct PresentStats {
 ///|
 /// The window's sums in PresentStats's order (hostapi::present_sample_slots), and whether its host ever said any (a
 /// window with none settled then a known 0, not unknown).
+// invar-process-global: process-wide frame/present telemetry
 let present_win_acc : FixedArray[Double] = FixedArray::make(12, 0.0)
 
 ///|
 /// The window's true GPU times summed (PresentSample's true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames): -1 till
 /// a host says them.
+// invar-process-global: process-wide frame/present telemetry
 let present_win_true : FixedArray[Double] = FixedArray::make(3, -1.0)
 
 ///|
+// invar-process-global: process-wide frame/present telemetry
 let present_said : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// The window's stages (hostapi::PresentStages, summed as PresentStages::add sums them: unknown till a host says any).
+// invar-process-global: process-wide frame/present telemetry
 let present_win_stages : signals::Ref[hostapi::PresentStages] = signals::ref_new(hostapi::PresentStages::unknown())
 
 ///|
 /// The window's GPU stages (hostapi::GpuStages, summed as GpuStages::add sums them: unknown till a host says any).
+// invar-process-global: process-wide frame/present telemetry
 let present_win_gpu : signals::Ref[hostapi::GpuStages] = signals::ref_new(hostapi::GpuStages::unknown())
 
 ///|

@@ -240,11 +240,11 @@ int32_t pion_mb_bytes_len(void *p) {
 
 // ---- Upstream native declarations (unmodified native/*.m) ----
 
-typedef void (*mb_frame_fn)(double, double, double, double);
-typedef void (*mb_pointer_fn)(int32_t, double, double, int32_t);
-typedef void (*mb_wheel_fn)(double, double, double, double, int32_t);
-typedef void (*mb_key_fn)(int32_t, int32_t);
-typedef void (*mb_text_fn)(int32_t, moonbit_string_t, int32_t, int32_t);
+typedef void (*mb_frame_fn)(int32_t, double, double, double, double);
+typedef void (*mb_pointer_fn)(int32_t, int32_t, double, double, int32_t);
+typedef void (*mb_wheel_fn)(int32_t, double, double, double, double, int32_t);
+typedef void (*mb_key_fn)(int32_t, int32_t, int32_t);
+typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t);
 
 extern int mb_render_init_offscreen(double w, double h, double scale);
 extern void mb_render_present(const float *inst, int32_t count, double r, double g, double b);
@@ -551,10 +551,10 @@ void pion_host_pump_main_loop(double ms) {
 
 // ---- Run callback bridge ----
 
-typedef void (*pion_text_cb_fn)(int32_t, const char *, int32_t, int32_t);
+typedef void (*pion_text_cb_fn)(int32_t, int32_t, const char *, int32_t, int32_t);
 static pion_text_cb_fn pion_text_cb = NULL;
 
-static void pion_text_trampoline(int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+static void pion_text_trampoline(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
   if (!pion_text_cb) {
     if (s) moonbit_decref(s);
     return;
@@ -562,7 +562,7 @@ static void pion_text_trampoline(int32_t kind, moonbit_string_t s, int32_t a, in
   int64_t utf8_len = 0;
   char *buf = mb_str_to_utf8_buf(s, &utf8_len);
   if (s) moonbit_decref(s);
-  pion_text_cb(kind, buf ? buf : "", a, b);
+  pion_text_cb(wid, kind, buf ? buf : "", a, b);
   free(buf);
 }
 

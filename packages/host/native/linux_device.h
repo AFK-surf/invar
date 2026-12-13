@@ -55,7 +55,7 @@ static int catch_key(guint keyval, int mods) {
     int ch = key_char(keyval);
     if (ch) code = 1000 + ch;
   }
-  if (code) mb_cb.key(code, mods);
+  if (code) mb_cb.key(win_active, code, mods);
   return code;
 }
 

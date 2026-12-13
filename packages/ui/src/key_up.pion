@@ -38,9 +38,13 @@ struct KeyUpCand {
   slot : KeyUpNodeSlot
 }
 
+// invar-process-global: process-wide key-up registry keyed by tree_id or wid
 let key_up_by_tree : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, KeyUpNodeSlot]] = collections::OrderedMap::new()
+// invar-process-global: process-wide key-up registry keyed by tree_id or wid
 let key_down_target_by_tree : collections::OrderedMap[Int, collections::OrderedMap[Int, view::NodeId]] = collections::OrderedMap::new()
+// invar-process-global: process-wide key-up registry keyed by tree_id or wid
 let window_key_up_by_win : collections::OrderedMap[Int, Array[WindowKeyUpSlot]] = collections::OrderedMap::new()
+// invar-process-global: process-wide key-up registry keyed by tree_id or wid
 let window_key_up_id_seq : signals::Ref[Int] = signals::ref_new(0)
 
 /// Attach a key-up handler to `v` (returning `v` for fluent chaining).

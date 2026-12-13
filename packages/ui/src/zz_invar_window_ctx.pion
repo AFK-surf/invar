@@ -35,31 +35,57 @@ let tree_narrow_enabled_sig : signals::Ref[signals::Signal[Bool]] = signals::ref
   signals::signal(false, same=fn(a, b) { a == b }),
 )
 
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let invar_window_ctx_registered : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let logical_window_now : signals::Ref[Option[(Int, Int, Int)]] = signals::ref_new(None)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let disposing_window_instance : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let disposing_primary_epoch : signals::Ref[Option[Int]] = signals::ref_new(None)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let disposing_primary_prev_live0 : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_host_detached : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let host_said_detached : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_switching : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_open_seq : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_live_gen : Map[Int, Int] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_closing_gen : Map[Int, Int] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_active_gen : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let disposing_window_slots : Map[Int, Array[() -> Unit]] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let disposing_window_detached : Map[Int, Bool] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_opening_closed : Map[Int, Array[(Int, signals::Ref[Bool])]] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_opening_saved_slot : Map[Int, Array[() -> Unit]] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let primary_building_epochs : Array[Int] = []
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let primary_building_saved_slot : Map[Int, Array[() -> Unit]] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let replacing_app : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let ui_ctx_depth : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let ui_ctx_native_base : signals::Ref[Option[InvarUiCtxSnap]] = signals::ref_new(None)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let ui_ctx_epoch : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let ui_ctx_slots_rev : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_slot_seq : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_instance_cleanups : Map[Int, Map[Int, () -> Unit]] = Map::new()
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
 
 fn primary_inst_key(epoch : Int) -> Int {
@@ -328,6 +354,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
   window_kept_ref(tree_narrow_enabled_sig, fn() {
     signals::signal(false, same=fn(a, b) { a == b })
   })
+  view::register_window_action_hook(in_reactive_window)
   signals::register_reactive_context(fn() -> (() -> (() -> Unit)) {
     let (owner_wid, owner_gen, owner_inst) = match logical_window_now.v {
       Some(triple) => triple
@@ -523,7 +550,7 @@ fn build_secondary_tree_here(
       failed = true
     } else {
       view_wire_tree(tree, wid)
-      window_trees.set(wid, tree)
+      window_tree_register(wid, tree)
       g_view.v = (match window_tree_around.v {
         Some(f) => f
         Option::None => old_frame
@@ -1057,7 +1084,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     None => 0
   }
   let tree_opt = window_trees.get(wid)
-  window_trees.remove(wid)
+  window_tree_unregister_wid(wid)
   window_live_gen.remove(wid)
   if live_gen > 0 {
     window_closing_gen[wid] = live_gen
@@ -1166,7 +1193,7 @@ fn windows_reset_checked() -> Bool {
       None => 0
     }
     let k_slot = window_slots.get(k)
-    window_trees.remove(k)
+    window_tree_unregister_wid(k)
     window_live_gen.remove(k)
     window_slots.remove(k)
     match tree_opt {
@@ -1264,6 +1291,11 @@ fn windows_reset_checked() -> Bool {
   }
   let restore0 = if was_secondary { window_slots.get(0) } else { None }
   windows_beside.clear()
+  window_id_by_tree.clear()
+  match window_zero_tree.v {
+    Some(z) => window_id_by_tree[z.phys_id()] = 0
+    None => ()
+  }
   window_slots.clear()
   window_live_gen.clear()
   window_closing_gen.clear()
@@ -1352,6 +1384,26 @@ pub fn reactive_window_id() -> Int {
   match logical_window_now.v {
     Some((wid, _, _)) => wid
     None => window_now.now
+  }
+}
+
+/// Runs `body` in the physical window context matching the current reactive closure's logical window:
+/// silently drops work if that logical window instance is already closed, switches via `in_window(wid, body)`
+/// when `wid != current_window_id()` and not mid-switch, and takes the zero-overhead direct path when already
+/// in the owning window or outside reactive evaluation.
+pub fn in_reactive_window(body : () -> Unit) -> Unit {
+  match logical_window_now.v {
+    Some((wid, _gen, inst)) => {
+      if inst != 0 && !window_inst_is_live_or_closing(inst) {
+        return
+      }
+      if wid != window_now.now && !window_switching.v {
+        in_window(wid, body)
+      } else {
+        body()
+      }
+    }
+    None => body()
   }
 }
 
@@ -1502,3 +1554,12 @@ fn init_invar_window_reactive_ctx() -> Bool {
 }
 
 let _invar_window_reactive_ctx_init : Bool = init_invar_window_reactive_ctx()
+
+let ime_said : WindowSlot[Double] = WindowSlot::new(
+  fn() { 0.0 },
+  same=fn(a, b) { a == b },
+)
+
+let ime_up : WindowSlot[signals::Computed[Bool]] = WindowSlot::new(fn() {
+  signals::computed(fn(_) { ime_said.get() > 0.0 }, same=fn(a, b) { a == b }, loc="device.pion:639:40")
+})

@@ -141,30 +141,82 @@ fn start_host_window(title : String) -> Unit {
   // (the app's own bench, bench_app: the framework's does not run beside it)
   bench.mode = if bench.host == bench_app { 0 } else { bench.host }
   drive_init_or_fail()
-  hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
-  hostapi::set_window_key(fn(code, mods) {
+  hostapi::set_back(fn(wid, k, x, p, e) { in_host_window_id(wid, fn() { on_back(k, x, p, e) }) })
+  hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
-    in_host_window(fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   back_sync_pending.v = true
-  hostapi::run(title, fn(w, h, s, t) { in_host_window(fn() { on_frame(w, h, s, t) }) }, fn(k, x, y, b) { in_host_window(fn() { host_pointer(k, x, y, b) }) }, fn(x, y, dx, dy, ph) { in_host_window(fn() { host_wheel(x, y, dx, dy, ph) }) }, fn(k, m) { in_host_window(fn() { on_key(k, m) }) }, fn(k, s, a, b) { in_host_window(fn() { on_text(k, s, a, b) }) })
+  hostapi::run(
+    title,
+    fn(wid, w, h, s, t) { in_host_window_id(wid, fn() { on_frame(w, h, s, t) }) },
+    fn(wid, k, x, y, b) { in_host_window_id(wid, fn() { host_pointer(k, x, y, b) }) },
+    fn(wid, x, y, dx, dy, ph) { in_host_window_id(wid, fn() { host_wheel(x, y, dx, dy, ph) }) },
+    fn(wid, k, m) { in_host_window_id(wid, fn() { on_key(k, m) }) },
+    fn(wid, k, s, a, b) { in_host_window_id(wid, fn() { on_text(k, s, a, b) }) },
+  )
 }
 
 ///|
 // Resources whose readers change during one frame may finish their handover at its end.
 // moved to 00_init_order.pion: frame_afters
 
+fn run_after_in_window(wid : Int, inst : Int, f : () -> Unit) -> Unit {
+  if wid == window_now.now && (inst == 0 || inst == current_window_inst_id()) {
+    f()
+    return
+  }
+  if inst != 0 && !window_inst_is_live_or_closing(inst) {
+    return
+  }
+  if wid > 0 && (!windows_beside.contains(wid) || (inst != 0 && !window_gen_is(wid, inst))) {
+    return
+  }
+  if wid == window_now.now {
+    f()
+    return
+  }
+  in_window(wid, f)
+}
+
 ///|
 /// Run at the end of the current frame, or of the current outside event between frames; otherwise run now.
 pub fn after_frame(f : () -> Unit) -> Unit {
-  if frame_running.v || event_depth.v > 0 {
-    frame_afters.v.push(f)
+  let target = reactive_window_id()
+  let target_inst = reactive_window_inst_id()
+  if frame_running.v {
+    frame_afters.v.push((target, target_inst, f))
+  } else if event_depth.v > 0 {
+    event_afters.push((target, target_inst, f))
   } else {
-    f()
+    run_after_in_window(target, target_inst, f)
   }
+}
+
+///|
+/// What after_frame was told in events (event_afters), each as the window it was told as where that one is open still
+/// (dropped if that secondary window has closed since, never falling back to window 0): run as the outermost event
+/// ends between frames, or as a frame ends where the event was in one. As frame_afters, at most 64 passes of what they
+/// tell in turn, the rest left for a frame asked for.
+fn event_afters_run_passes(passes_used : Int) -> Int {
+  let passes_most = 64
+  let mut passes = passes_used
+  while event_afters.length() > 0 && passes < passes_most {
+    passes = passes + 1
+    let pending = event_afters.copy()
+    event_afters.clear()
+    for item in pending {
+      let (wid, inst, f) = item
+      run_after_in_window(wid, inst, f)
+    }
+  }
+  if event_afters.length() > 0 {
+    h_request_frame()
+  }
+  passes
 }
 
 ///|
@@ -195,7 +247,10 @@ fn frame_afters_run_passes(passes_used : Int) -> Int {
     passes = passes + 1
     let pending = frame_afters.v
     frame_afters.v = []
-    for f in pending { f() }
+    for item in pending {
+      let (wid, inst, f) = item
+      run_after_in_window(wid, inst, f)
+    }
   }
   if !frame_afters.v.is_empty() {
     h_request_frame()

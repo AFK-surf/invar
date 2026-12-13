@@ -299,11 +299,11 @@ static int32_t dummy_window_close(void) {
   close_cb_calls++;
   return 1;
 }
-static void dummy_frame(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void dummy_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
 }
-static void dummy_key(int32_t k, int32_t m) { (void)k, (void)m; }
+static void dummy_key(int32_t wid, int32_t k, int32_t m) { (void)wid, (void)k, (void)m; }
 
 static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
   NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
@@ -334,8 +334,8 @@ static void count_state(int32_t st) {
   state_cb_calls++;
   state_cb_last = st;
 }
-static void frame_asks_wake(double w, double h, double scale, double t) {
-  (void)w, (void)h, (void)scale, (void)t;
+static void frame_asks_wake(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
   mb_host_wake_after(9000);
 }
@@ -360,7 +360,7 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
 
   // 8a. The first's frame asks a wake (its tree's at_moment); the window beside it draws a frame asking none: the
   // first's wake is the run's still (it was set back to none by that frame, and the first drew no frame for it).
-  void (*saved_frame)(double, double, double, double) = mb_cb.frame;
+  mb_frame_fn saved_frame = mb_cb.frame;
   MBView *saved_view = the_view;
   wake_met();
   CHECK(wake_for == -1);
@@ -802,8 +802,8 @@ static double nav_ptr_last_x, nav_ptr_last_y;
 @implementation MBFakeTrackingEvent
 @end
 
-static void nav_test_pointer_cb(int32_t kind, double x, double y, int32_t button) {
-  (void)button;
+static void nav_test_pointer_cb(int32_t wid, int32_t kind, double x, double y, int32_t button) {
+  (void)wid, (void)button;
   nav_ptr_events++;
   nav_ptr_last_kind = kind;
   nav_ptr_last_wid = win_active;
@@ -819,7 +819,7 @@ static void nav_test_pointer_cb(int32_t kind, double x, double y, int32_t button
 }
 
 static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
-  void (*saved_ptr)(int32_t, double, double, int32_t) = mb_cb.pointer;
+  mb_pointer_fn saved_ptr = mb_cb.pointer;
   int saved_pass = test_views_pass_through_override;
   int saved_in_page = test_views_point_in_page_override;
   int saved_page_ta = test_views_page_tracking_override;
@@ -1044,7 +1044,7 @@ static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   // 13. Multi-window async sync (mb_app_sync_canvas_hover on secondary window wid=2) routes through
   //     real win_pointer -> IN_EVENT_WINDOW -> event_wid() to wid=2 even when primary window wid=0
   //     is active/key, leaving wid=0 hover untouched.
-  void (*saved_app_ptr)(int32_t, double, double, int32_t) = app_cb.pointer;
+  mb_pointer_fn saved_app_ptr = app_cb.pointer;
   NSRect r2 = NSMakeRect(0, 0, 320, 240);
   NSWindow *w2 = [[MBWindow alloc] initWithContentRect:r2
                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
@@ -1082,7 +1082,6 @@ static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   CHECK(nav_ptr_last_wid == 2);
   CHECK(s2.cursorKind == 0);
   CHECK(s0.cursorKind == 1);
-  CHECK(event_wid_override == -1);
   [win_slots removeObjectForKey:@(2)];
   [w2 close];
   app_cb.pointer = saved_app_ptr;
@@ -1335,6 +1334,59 @@ static void test_clip_files(void) {
   CHECK(pb.changeCount == generation);
   CHECK([fm removeItemAtPath:dir error:nil]);
   [pb releaseGlobally];
+}
+
+static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot *s0) {
+  int saved_active = win_active;
+  int32_t saved_can0 = s0.editCan;
+
+  // 1. Per-window MBWinSlot.editCan isolation: Window 0 writing edit_can(0) must not clobber Window 1's editCan.
+  NSRect r = NSMakeRect(0, 0, 240, 180);
+  NSWindow *w1 = [[MBWindow alloc] initWithContentRect:r
+                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  NSView *box1 = [[NSView alloc] initWithFrame:r];
+  box1.wantsLayer = YES;
+  MBView *v1 = [[MBView alloc] initWithFrame:r];
+  v1.wid = 11;
+  [box1 addSubview:v1];
+  w1.contentView = box1;
+  MBWinSlot *s1 = [MBWinSlot new];
+  s1.wid = 11;
+  s1.win = w1;
+  s1.box = box1;
+  s1.view = v1;
+  s1.a11yNodes = [NSMutableDictionary new];
+  s1.a11yElements = [NSMutableDictionary new];
+  win_slots[@11] = s1;
+
+  NSMenuItem *copyItem = [[NSMenuItem alloc] initWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+  NSMenuItem *pasteItem = [[NSMenuItem alloc] initWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+
+  CHECK(s1.editCan == -1);
+  CHECK([v1 validateMenuItem:copyItem] == YES);
+
+  win_use(11);
+  mb_host_edit_can(2);
+  win_use(0);
+  mb_host_edit_can(4);
+
+  CHECK(s0.editCan == 4 && s1.editCan == 2);
+  CHECK([v0 validateMenuItem:copyItem] == NO && [v0 validateMenuItem:pasteItem] == YES);
+  CHECK([v1 validateMenuItem:copyItem] == YES && [v1 validateMenuItem:pasteItem] == NO);
+
+  // 2. full_screen_did_exit restores desiredLevel when not hideAfterFullScreenExit.
+  s1.desiredLevel = 1;  // floating
+  s1.levelRequested = YES;
+  s1.hideAfterFullScreenExit = NO;
+  w1.level = NSNormalWindowLevel;
+  full_screen_did_exit(w1);
+  CHECK(w1.level == NSFloatingWindowLevel);
+
+  [win_slots removeObjectForKey:@11];
+  s0.editCan = saved_can0;
+  win_use(saved_active);
 }
 
 int main(int argc, char **argv) {
@@ -2113,6 +2165,7 @@ int main(int argc, char **argv) {
       test_mac_native_view_canvas_leave(v0, s0);
       test_secondary_full_screen_behavior();
       test_role_sizes(argv[0]);
+      test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
     }
   }
   crash_stage = 7;

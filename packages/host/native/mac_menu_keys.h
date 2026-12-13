@@ -2,7 +2,7 @@
 // also offers window-wide keys to the app before the page. Included after the_view, window_key and the windows of the run (win_slots) are declared.
 #ifndef MB_KEY_VIEW
 #define MB_KEY_VIEW() the_view
-#define MB_IN_KEY_WINDOW(call) call
+#define MB_IN_KEY_WINDOW(call) do { int wid_ = 0; call; } while (0)
 #endif
 @interface MBShownKeysMenu : NSMenu
 @end
@@ -25,7 +25,7 @@
   if (kv.window.firstResponder == kv && !(code == 1000 + 'w' && mods == 8)) return NO;
   if (!code) return NO;
   __block BOOL taken = NO;
-  MB_IN_KEY_WINDOW(taken = window_key(code, mods) != 0);
+  MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods) != 0);
   return taken;
 }
 @end

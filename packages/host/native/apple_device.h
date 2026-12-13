@@ -88,7 +88,7 @@ static int catch_press(UIPress *p) {
              ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
   int named = ios_named_key_code(p.key.keyCode);
   int code = catch_code(named, p.key.charactersIgnoringModifiers, mods);
-  if (code) mb_cb.key(code, mods);
+  if (code) mb_cb.key(0, code, mods);
   return code;
 }
 
@@ -147,7 +147,7 @@ static int mac_named_key_code(unsigned short keyCode) {
   }
 }
 
-static int catch_key_down(NSEvent *e) {
+static int catch_key_down(int wid, NSEvent *e) {
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -159,7 +159,7 @@ static int catch_key_down(NSEvent *e) {
     int ansi = mac_ansi_char(e.keyCode);
     if (ansi) code = 1000 + ansi;
   }
-  if (code) mb_cb.key(code, mods);
+  if (code) mb_cb.key(wid, code, mods);
   return code;
 }
 

@@ -57,7 +57,7 @@ static int catch_vk(WPARAM vk) {
   int mods = mods_now();
   int altgr = (mods & (2 | 4)) == (2 | 4) && GetKeyState(VK_RMENU) < 0;
   int code = catch_code(vk, mods, altgr);
-  if (code) mb_cb.key(code, mods);
+  if (code) mb_cb.key(win_active, code, mods);
   return code;
 }
 
