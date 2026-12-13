@@ -289,7 +289,15 @@ test "occlude: opaque sheet hides covered rows, respects round corners and glass
     (0.0, 100.0, 400.0, 200.0, 0),
   ])
   g[60 + 20] = -1.0
-  debug_assert(kept_count(d, g) == 3, "glass sees under it")
+  debug_assert(kept_count(d, g) == 1, "wholly covered frosted glass and row under it are hidden")
+
+  let g_vis = mk_frame([
+    (0.0, 110.0, 400.0, 50.0, 0),
+    (20.0, 60.0, 200.0, 100.0, 5),
+    (0.0, 100.0, 400.0, 200.0, 0),
+  ])
+  g_vis[60 + 20] = -1.0
+  debug_assert(kept_count(d, g_vis) == 3, "visible glass sees under it")
 
   let small = mk_frame([(10.0, 10.0, 20.0, 20.0, 0), (0.0, 0.0, 100.0, 100.0, 0)])
   debug_assert(kept_count(d, small) == 2, "under 1/8 window hides nothing")

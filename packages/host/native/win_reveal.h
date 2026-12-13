@@ -52,4 +52,52 @@ static inline int mb_win_try_reveal_win0(int *window_to_show, int *window_shown,
   return 0;
 }
 
+// Deferred front request for a cloaked (`held != 0`) top-level window (mb_host_windows op 2, bring_back,
+// held_shown_now):
+// - While `held != 0`, records `*front_on_uncloak = 1` and returns 1 so the caller skips `win_take_foreground`
+//   (preserving `win_intent_at` until the window is actually uncloaked).
+// - When `held == 0`, clears `*front_on_uncloak` and returns 0 so the caller attempts foreground immediately.
+static inline int mb_win_front_defer_if_held(int held, int *front_on_uncloak) {
+  if (held) {
+    if (front_on_uncloak) *front_on_uncloak = 1;
+    return 1;
+  }
+  if (front_on_uncloak) *front_on_uncloak = 0;
+  return 0;
+}
+
+// Consumes a deferred front request once a held window finishes uncloaking (`uncloaked != 0`).
+// Clears `*front_on_uncloak` whenever the window is closing, hidden, or uncloaked; returns 1 only when the
+// window just uncloaked, is neither closing nor hidden, and had a pending front request.
+static inline int mb_win_front_take_on_uncloak(int uncloaked, int closing, int hidden, int *front_on_uncloak) {
+  if (!front_on_uncloak) return 0;
+  if (closing || hidden) {
+    *front_on_uncloak = 0;
+    return 0;
+  }
+  if (!uncloaked) return 0;
+  int pending = *front_on_uncloak != 0;
+  *front_on_uncloak = 0;
+  return pending;
+}
+
+// Clears any deferred front request (on window close or hide before uncloak).
+static inline void mb_win_front_clear(int *front_on_uncloak) {
+  if (front_on_uncloak) *front_on_uncloak = 0;
+}
+
+// Whether a live top-level window whose `win_take_foreground` call returned `took` needs a
+// `SetWindowPos(h, HWND_TOP, ..., SWP_NOACTIVATE)` z-order fallback so it is not left buried behind
+// sibling windows when the OS foreground lock refuses activation.
+static inline int mb_win_front_needs_z_fallback(int has_hwnd, int took) {
+  return has_hwnd && !took;
+}
+
+// Cross-platform `mb_host_windows(op=2)` return contract: 1 whenever the target window exists and is not
+// closing (regardless of whether the OS foreground lock granted activation), 0 only when the window does
+// not exist or is closing.
+static inline int mb_win_front_op_result(int has_hwnd, int closing) {
+  return (has_hwnd && !closing) ? 1 : 0;
+}
+
 #endif

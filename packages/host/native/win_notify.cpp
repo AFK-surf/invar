@@ -28,6 +28,12 @@
 #include <wrl/wrappers/corewrappers.h>
 #include <windows.ui.notifications.h>
 #include <windows.data.xml.dom.h>
+#if defined(__has_include)
+#if __has_include(<notificationactivationcallback.h>)
+#include <notificationactivationcallback.h>
+#define MB_HAS_WINSDK_NOTIFICATION_ACTIVATION_CALLBACK 1
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <new>
@@ -36,7 +42,22 @@
 #include "win.h"
 #include "win_badge_sched.h"
 #include "win_launch_queue.h"
+#include "win_notify_activator.h"
 #include "win_notify_queue.h"
+
+#ifndef MB_HAS_WINSDK_NOTIFICATION_ACTIVATION_CALLBACK
+struct NOTIFICATION_USER_INPUT_DATA {
+  LPCWSTR Key;
+  LPCWSTR Value;
+};
+
+MIDL_INTERFACE("53E31837-6600-4A81-9395-75CFFE746F94")
+INotificationActivationCallback : public IUnknown {
+ public:
+  virtual HRESULT STDMETHODCALLTYPE Activate(LPCWSTR appUserModelId, LPCWSTR invokedArgs,
+                                             const NOTIFICATION_USER_INPUT_DATA *data, ULONG count) = 0;
+};
+#endif
 
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "gdiplus.lib")
@@ -92,21 +113,48 @@ std::wstring system_tag(const std::wstring &tag) {
   return b;
 }
 
-std::wstring xml_escaped(const std::wstring &s) {
-  std::wstring o;
-  for (wchar_t c : s) {
-    switch (c) {
-      case L'&': o += L"&amp;"; break;
-      case L'<': o += L"&lt;"; break;
-      case L'>': o += L"&gt;"; break;
-      case L'"': o += L"&quot;"; break;
-      case L'\'': o += L"&apos;"; break;
-      default:
-        // (control characters but a line's end are not XML's)
-        if (c >= 0x20 || c == L'\n' || c == L'\t') o += c;
+// IID_INotificationActivationCallback = {53E31837-6600-4A81-9395-75CFFE746F94}
+const IID kIidNotificationActivationCallback = {
+    0x53e31837, 0x6600, 0x4a81, {0x93, 0x95, 0x75, 0xcf, 0xfe, 0x74, 0x6f, 0x94}};
+
+GUID to_win_guid(const mb::ToastGuid &g) {
+  GUID out{};
+  out.Data1 = (unsigned long)g.data1;
+  out.Data2 = (unsigned short)g.data2;
+  out.Data3 = (unsigned short)g.data3;
+  memcpy(out.Data4, g.data4, sizeof(out.Data4));
+  return out;
+}
+
+// Resolves this executable's path for HKCU LocalServer32 registration. When running from an immutable release slot
+// (`<install_dir>\releases\<build>\<exe>.exe`) and the root stub `<install_dir>\<exe>.exe` exists, prefers the root
+// stub so Action Center clicks survive app upgrades and old-slot cleanup.
+std::wstring own_activator_exe_path() {
+  DWORD cap = MAX_PATH;
+  std::wstring self;
+  for (;;) {
+    std::vector<wchar_t> buf(cap);
+    DWORD n = GetModuleFileNameW(NULL, buf.data(), cap);
+    if (n == 0) return L"";
+    if (n < cap) {
+      self.assign(buf.data(), (size_t)n);
+      break;
+    }
+    if (cap >= 32768) return L"";
+    cap *= 2;
+  }
+  size_t leaf = self.find_last_of(L'\\');
+  if (leaf != std::wstring::npos && leaf > 0) {
+    size_t s1 = self.find_last_of(L'\\', leaf - 1);
+    if (s1 != std::wstring::npos && s1 > 0) {
+      size_t s2 = self.find_last_of(L'\\', s1 - 1);
+      if (s2 != std::wstring::npos && _wcsicmp(self.substr(s2 + 1, s1 - s2 - 1).c_str(), L"releases") == 0) {
+        std::wstring cand = self.substr(0, s2) + self.substr(leaf);
+        if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) return cand;
+      }
     }
   }
-  return o;
+  return self;
 }
 
 // the program's own icon's largest picture (its group 1's entries: PNGs, the Windows packaging script), as a file
@@ -141,17 +189,42 @@ std::wstring own_icon_file(const std::wstring &id) {
   return ok ? path : L"";
 }
 
-// the system told the app's name and icon for its id (what an app outside a package shows toasts with)
-void register_id(const std::wstring &id, const std::wstring &name) {
+// the system told the app's name, icon, and (when allowed) COM CustomActivator CLSID for its id (what an app outside
+// a package shows toasts with). Returns true when HKCU CustomActivator + LocalServer32 were registered.
+bool register_id(const std::wstring &id, const std::wstring &name, bool allow_com_activator,
+                 const std::wstring &clsid_str) {
   std::wstring key = L"Software\\Classes\\AppUserModelId\\" + id;
   HKEY k = NULL;
-  if (RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+    return false;
   std::wstring shown = name.empty() ? id : name;
   RegSetValueExW(k, L"DisplayName", 0, REG_SZ, (const BYTE *)shown.c_str(), (DWORD)((shown.size() + 1) * sizeof(wchar_t)));
   std::wstring icon = own_icon_file(id);
   if (!icon.empty())
     RegSetValueExW(k, L"IconUri", 0, REG_SZ, (const BYTE *)icon.c_str(), (DWORD)((icon.size() + 1) * sizeof(wchar_t)));
+
+  bool com_registered = false;
+  if (allow_com_activator && !clsid_str.empty()) {
+    std::wstring exe = own_activator_exe_path();
+    std::wstring cmd = mb::build_local_server_command(exe, L"--mb-toast-activated");
+    if (!cmd.empty()) {
+      std::wstring ls_key = L"Software\\Classes\\CLSID\\" + clsid_str + L"\\LocalServer32";
+      HKEY lk = NULL;
+      if (RegCreateKeyExW(HKEY_CURRENT_USER, ls_key.c_str(), 0, NULL, 0, KEY_SET_VALUE, NULL, &lk, NULL) ==
+          ERROR_SUCCESS) {
+        LONG lr = RegSetValueExW(lk, NULL, 0, REG_SZ, (const BYTE *)cmd.c_str(),
+                                 (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(lk);
+        if (lr == ERROR_SUCCESS &&
+            RegSetValueExW(k, L"CustomActivator", 0, REG_SZ, (const BYTE *)clsid_str.c_str(),
+                           (DWORD)((clsid_str.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS) {
+          com_registered = true;
+        }
+      }
+    }
+  }
   RegCloseKey(k);
+  return com_registered;
 }
 
 // a tap: what it opens kept for the app, the window brought back on its own thread
@@ -174,6 +247,97 @@ void forget(const std::wstring &tag) {
     }
 }
 
+class ToastActivationCallback final : public INotificationActivationCallback {
+ public:
+  explicit ToastActivationCallback(mb::ToastActivationDedup *dedup) : ref_count_(1), dedup_(dedup) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    *ppv = NULL;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, kIidNotificationActivationCallback)) {
+      *ppv = static_cast<INotificationActivationCallback *>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref_count_); }
+
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG next = (ULONG)InterlockedDecrement(&ref_count_);
+    if (next == 0) delete this;
+    return next;
+  }
+
+  HRESULT STDMETHODCALLTYPE Activate(LPCWSTR appUserModelId, LPCWSTR invokedArgs,
+                                     const NOTIFICATION_USER_INPUT_DATA *data, ULONG count) override {
+    (void)appUserModelId;
+    (void)data;
+    (void)count;
+    std::wstring args = invokedArgs ? std::wstring(invokedArgs) : std::wstring();
+    std::wstring tag;
+    std::wstring opens;
+    uint64_t pid_token = 0;
+    uint64_t seq = 0;
+    mb::parse_toast_launch(args, tag, opens, pid_token, seq);
+    if (!dedup_ || dedup_->should_dispatch(pid_token, seq)) {
+      tapped(tag, opens);
+    }
+    return S_OK;
+  }
+
+ private:
+  ~ToastActivationCallback() = default;
+  volatile LONG ref_count_;
+  mb::ToastActivationDedup *dedup_;
+};
+
+class ToastActivationClassFactory final : public IClassFactory {
+ public:
+  explicit ToastActivationClassFactory(mb::ToastActivationDedup *dedup) : ref_count_(1), dedup_(dedup) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    *ppv = NULL;
+    if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IClassFactory)) {
+      *ppv = static_cast<IClassFactory *>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref_count_); }
+
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG next = (ULONG)InterlockedDecrement(&ref_count_);
+    if (next == 0) delete this;
+    return next;
+  }
+
+  HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown *outer, REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    *ppv = NULL;
+    if (outer) return CLASS_E_NOAGGREGATION;
+    ToastActivationCallback *cb = new (std::nothrow) ToastActivationCallback(dedup_);
+    if (!cb) return E_OUTOFMEMORY;
+    HRESULT hr = cb->QueryInterface(riid, ppv);
+    cb->Release();
+    return hr;
+  }
+
+  HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override {
+    (void)lock;
+    return S_OK;
+  }
+
+ private:
+  ~ToastActivationClassFactory() = default;
+  volatile LONG ref_count_;
+  mb::ToastActivationDedup *dedup_;
+};
+
 struct WinNoticeOps {
   using ToastHandle = ComPtr<IToastNotification>;
   using Token = EventRegistrationToken;
@@ -184,12 +348,58 @@ struct WinNoticeOps {
   // Populated on the UI thread in mb_win_notify_start() before spawning the worker thread.
   std::wstring aumid;
   std::wstring app_name;
+  bool allow_com_activator = false;
+  // Worker-thread-initialized COM CustomActivator state (lifetime tied to intentionally leaked NoticeWorker).
+  bool com_activator_ready = false;
+  DWORD com_reg_cookie = 0;
+  ComPtr<IClassFactory> com_factory;
+  mb::ToastActivationDedup dedup;
+  uint64_t pid_token = 0;
+  uint64_t next_seq = 0;
 
   bool ensure_ready() {
     if (toasts >= 0) return toasts == 1;
     toasts = 0;
     if (aumid.empty()) return false;
-    register_id(aumid, app_name);
+    if (pid_token == 0) {
+      pid_token = ((uint64_t)GetCurrentProcessId() << 32) | ((uint64_t)GetTickCount64() & 0xFFFFFFFFull);
+      if (pid_token == 0) pid_token = 1;
+      dedup.set_current_pid_token(pid_token);
+    }
+    mb::ToastGuid tguid = mb::clsid_for_aumid(aumid);
+    std::wstring clsid_str = mb::format_toast_guid(tguid);
+    bool co_ok = com_activator_ready;
+    if (allow_com_activator && !co_ok) {
+      ToastActivationClassFactory *raw_factory = new (std::nothrow) ToastActivationClassFactory(&dedup);
+      if (raw_factory) {
+        com_factory.Attach(raw_factory);
+        GUID clsid = to_win_guid(tguid);
+        HRESULT reg_hr = CoRegisterClassObject(clsid, com_factory.Get(), CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE,
+                                               &com_reg_cookie);
+        if (SUCCEEDED(reg_hr)) {
+          co_ok = true;
+        } else {
+          com_factory.Reset();
+          com_reg_cookie = 0;
+          fprintf(stderr, "NOTICE CustomActivator CoRegisterClassObject failed (%08lx), using in-process fallback\n",
+                  (unsigned long)reg_hr);
+          fflush(stderr);
+        }
+      }
+    }
+    bool reg_ok = register_id(aumid, app_name, co_ok, clsid_str);
+    if (co_ok) {
+      if (reg_ok) {
+        com_activator_ready = true;
+      } else {
+        CoRevokeClassObject(com_reg_cookie);
+        com_reg_cookie = 0;
+        com_factory.Reset();
+        com_activator_ready = false;
+        fprintf(stderr, "NOTICE CustomActivator HKCU registration failed, using in-process fallback\n");
+        fflush(stderr);
+      }
+    }
     ComPtr<IToastNotificationManagerStatics> mgr;
     if (FAILED(::Windows::Foundation::GetActivationFactory(
             HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotificationManager).Get(), &mgr)))
@@ -208,9 +418,9 @@ struct WinNoticeOps {
     return s == NotificationSetting_Enabled ? 1 : 2;
   }
 
-  ComPtr<IToastNotification> toast_of(const std::wstring &tag, const std::wstring &title, const std::wstring &body) {
-    std::wstring xml = L"<toast><visual><binding template=\"ToastGeneric\"><text>" + xml_escaped(title) +
-                       L"</text><text>" + xml_escaped(body) + L"</text></binding></visual></toast>";
+  ComPtr<IToastNotification> toast_of(const std::wstring &tag, const std::wstring &title, const std::wstring &body,
+                                      const std::wstring &launch) {
+    std::wstring xml = mb::build_toast_xml(title, body, launch);
     ComPtr<IInspectable> made;
     ComPtr<IXmlDocument> doc;
     ComPtr<IXmlDocumentIO> io;
@@ -233,23 +443,35 @@ struct WinNoticeOps {
 
   bool show_toast(const std::wstring &tag, const std::wstring &title, const std::wstring &body,
                   const std::wstring &opens, ToastHandle &out_toast, Token &out_token, bool &out_subscribed) {
-    ComPtr<IToastNotification> toast = toast_of(tag, title, body);
+    uint64_t seq = ++next_seq;
+    std::wstring launch = mb::encode_toast_launch(pid_token, seq, tag, opens);
+    ComPtr<IToastNotification> toast = toast_of(tag, title, body, launch);
     if (!toast) return false;
-    std::wstring t = tag, o = opens;
-    HRESULT sub = toast->add_Activated(Callback<ITypedEventHandler<ToastNotification *, IInspectable *>>(
-                                           [t, o](IToastNotification *, IInspectable *) -> HRESULT {
-                                             tapped(t, o);
-                                             return S_OK;
-                                           })
-                                           .Get(),
-                                       &out_token);
-    out_subscribed = SUCCEEDED(sub);
+    out_token = {};
+    out_subscribed = false;
+    if (!com_activator_ready) {
+      // Graceful fallback when COM CustomActivator is unavailable (e.g. restricted sandbox or scripted run).
+      std::wstring t = tag, o = opens;
+      mb::ToastActivationDedup *dedup_ptr = &dedup;
+      uint64_t pt = pid_token;
+      HRESULT sub = toast->add_Activated(Callback<ITypedEventHandler<ToastNotification *, IInspectable *>>(
+                                             [t, o, dedup_ptr, pt, seq](IToastNotification *, IInspectable *) -> HRESULT {
+                                               if (!dedup_ptr || dedup_ptr->should_dispatch(pt, seq)) {
+                                                 tapped(t, o);
+                                               }
+                                               return S_OK;
+                                             })
+                                             .Get(),
+                                         &out_token);
+      out_subscribed = SUCCEEDED(sub);
+    }
     HRESULT shown = notifier->Show(toast.Get());
     fprintf(stdout, SUCCEEDED(shown) ? "NOTICE shown by the system\n" : "NOTICE not shown by the system (%08lx)\n",
             (unsigned long)shown);
     fflush(stdout);
     if (FAILED(shown)) {
       if (out_subscribed) toast->remove_Activated(out_token);
+      out_subscribed = false;
       return false;
     }
     out_toast = toast;
@@ -322,6 +544,10 @@ void mb_win_notify_start(void) {
   const wchar_t *name = mb_win_app_name();
   w->ops.aumid = id;
   w->ops.app_name = name ? name : L"";
+  bool is_scripted =
+      mb_win_looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64");
+  const wchar_t *aux_win = _wgetenv(L"MBUI_WINDOW");
+  w->ops.allow_com_activator = !is_scripted && !(aux_win && *aux_win);
   w->queue.set_initial_setting(5);
   w->queue.request_refresh();
   w->wake_ev = CreateEventW(NULL, FALSE, FALSE, NULL);

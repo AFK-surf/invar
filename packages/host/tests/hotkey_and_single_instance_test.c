@@ -14,6 +14,8 @@
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
 #include "notice_front.h"
+#include "win_fg_take.h"
+#include "win_reveal.h"
 
 static int failed;
 #define CHECK(c)                                                      \
@@ -198,6 +200,66 @@ int main(void) {
   CHECK(mb_single_instance_deferred_w(L"gui") == 1);
   CHECK(mb_single_instance_deferred_w(L"GUI") == 1);
 #endif
+
+  // Windows toast foreground intent, deferred front while cloaked (`held != 0`), and op=2 return contract.
+  {
+    // 1. WM_MB_TAPPED refreshes win_intent_at from a spent (-1.0) state so foreground nudge is eligible.
+    double intent_at = mb_win_fg_intent_after(1000.0, 1, 1);
+    CHECK(intent_at < 0.0);
+    CHECK(!mb_win_fg_intent_recent(5000.0, intent_at));
+    intent_at = mb_win_fg_note_intent(5000.0);
+    CHECK(intent_at == 5000.0);
+    CHECK(mb_win_fg_intent_recent(5050.0, intent_at));
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(5050.0, intent_at), 0));
+
+    // 2. Requesting front while cloaked (`held == 1` or `2`): defers foreground, preserves `intent_at`, op=2 returns 1.
+    int held = 1, front_on_uncloak = 0;
+    CHECK(mb_win_front_op_result(1, 0) == 1);
+    CHECK(mb_win_front_defer_if_held(held, &front_on_uncloak) == 1);
+    CHECK(front_on_uncloak == 1);
+    CHECK(intent_at == 5000.0);  // not spent while cloaked
+
+    // First frame presented (`held` 1 -> 2), then uncloak fails once (front stays pending),
+    // then uncloak succeeds and consumes `front_on_uncloak` while `intent_at` is still fresh.
+    int win0_rev = 0, sub = 0, pres = 0, retries = 0, want = 0;
+    double paced_at = -1.0, paced_margin = 0.0;
+    mb_win_on_present_result(1, 1, 1, 0, 0, 640.0, 480.0, 5020.0, &held, &win0_rev, &sub, &pres, &retries, &want,
+                             &paced_at, &paced_margin);
+    CHECK(held == 2);
+    CHECK(!mb_win_front_take_on_uncloak(0, 0, 0, &front_on_uncloak));
+    CHECK(front_on_uncloak == 1);  // kept until uncloak actually succeeds
+    CHECK(mb_win_front_take_on_uncloak(1, 0, 0, &front_on_uncloak) == 1);
+    CHECK(front_on_uncloak == 0);
+    // Consumed once; a second check does not re-trigger.
+    CHECK(mb_win_front_take_on_uncloak(1, 0, 0, &front_on_uncloak) == 0);
+    CHECK(mb_win_fg_should_nudge(0, mb_win_fg_intent_recent(5300.0, intent_at), 0));
+
+    // 3. Closing or hiding before uncloak clears `front_on_uncloak` and never pulls a closed/hidden window to front.
+    front_on_uncloak = 0;
+    CHECK(mb_win_front_defer_if_held(1, &front_on_uncloak) == 1 && front_on_uncloak == 1);
+    mb_win_front_clear(&front_on_uncloak);
+    CHECK(front_on_uncloak == 0);
+    CHECK(!mb_win_front_take_on_uncloak(1, 0, 0, &front_on_uncloak));
+
+    front_on_uncloak = 1;
+    CHECK(!mb_win_front_take_on_uncloak(1, 1, 0, &front_on_uncloak));  // closing
+    CHECK(front_on_uncloak == 0);
+
+    front_on_uncloak = 1;
+    CHECK(!mb_win_front_take_on_uncloak(1, 0, 1, &front_on_uncloak));  // hidden
+    CHECK(front_on_uncloak == 0);
+
+    // 4. Live non-held window (`held == 0`): op=2 returns 1 even when foreground lock refuses activation (`took == 0`),
+    //    and triggers HWND_TOP z-order fallback; only missing or closing window returns 0.
+    front_on_uncloak = 1;
+    CHECK(mb_win_front_defer_if_held(0, &front_on_uncloak) == 0 && front_on_uncloak == 0);
+    CHECK(mb_win_front_op_result(1, 0) == 1);
+    CHECK(mb_win_front_op_result(0, 0) == 0);
+    CHECK(mb_win_front_op_result(1, 1) == 0);
+    CHECK(mb_win_front_needs_z_fallback(1, 0) == 1);
+    CHECK(mb_win_front_needs_z_fallback(1, 1) == 0);
+    CHECK(mb_win_front_needs_z_fallback(0, 0) == 0);
+  }
 
   if (failed) return 1;
   printf("hotkey_and_single_instance_test: ok\n");

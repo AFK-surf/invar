@@ -197,23 +197,23 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
   inst[b3 + 47] = 12.0
 
   let (shown, shown_n) = d.occlude(inst, 4, 390.0, 844.0)
-  d90_check(shown_n == 3, "shown_n must be 3")
-  d90_check(!d.hidden[0] && !d.hidden[1] && d.hidden[2] && !d.hidden[3], "hidden flags mismatch")
-  let expected_src = [0, 1, 3]
+  d90_check(shown_n == 2, "shown_n must be 2")
+  d90_check(d.hidden[0] && !d.hidden[1] && d.hidden[2] && !d.hidden[3], "hidden flags mismatch")
+  let expected_src = [1, 3]
   for out_i, src_i in expected_src {
     for f in 0..<inst_size {
       d90_eq_f64(shown[out_i * inst_size + f].to_double(), inst[src_i * inst_size + f].to_double(), "shown slot mismatch")
     }
   }
   d90_check(d.covers_at(2) > 0, "covers_at(2) must be > 0")
-  d90_check(d.covers_at(0) == 0, "covers_at(0) must be 0 after glass reset")
+  d90_check(d.covers_at(0) > 0, "covers_at(0) must retain subtracted covers outside glass capture box")
   let log_len_1 = d.cover_log.length()
   d90_check(log_len_1 >= 6, "cover_log must record cover entries")
 
   // Second call on identical input must remain deterministic (zero scratch bleed).
   let (shown2, shown_n2) = d.occlude(inst, 4, 390.0, 844.0)
-  d90_check(shown_n2 == 3 && d.cover_log.length() == log_len_1, "second occlude call mismatch")
-  for k in 0..<(3 * inst_size) {
+  d90_check(shown_n2 == 2 && d.cover_log.length() == log_len_1, "second occlude call mismatch")
+  for k in 0..<(2 * inst_size) {
     d90_eq_f64(shown2[k].to_double(), shown[k].to_double(), "second occlude slot mismatch")
   }
 }

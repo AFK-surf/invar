@@ -26,6 +26,7 @@
 #include "frame_late.h"
 #include "frame_pace.h"
 #include "win_reveal.h"
+#include "win_fg_take.h"
 #include "win_suspend.h"
 #include "notice_front.h"
 #include "win_ime.h"
@@ -116,6 +117,8 @@ typedef struct WinSlot {
   int touch_moving;
   // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown)
   int held;
+  // deferred front request received while this window is cloaked (`held != 0`); consumed on uncloak (held_shown_now)
+  int front_on_uncloak;
   // transparent borderless child window (win_open clear), floating panel mode, and app-managed visibility/cloak override
   int clear, panel, no_activate, hidden_by_app, keep_cloaked;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
@@ -492,6 +495,16 @@ typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
 static void tell_state(void);
 static void bring_back(void);
+static int win_take_foreground(HWND h);
+
+static void win_front_top_level(HWND h) {
+  if (!h) return;
+  if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+  int took = win_take_foreground(h);
+  if (mb_win_front_needs_z_fallback(1, took)) {
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+}
 
 static int cloak(HWND h, BOOL on) { return SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on)); }
 
@@ -533,6 +546,7 @@ void mb_host_window_center(void) {
 
 void mb_host_window_hide(void) {
   window_hidden = 1;
+  mb_win_front_clear(&win_slots[0].front_on_uncloak);
   if (hwnd) {
     ShowWindow(hwnd, SW_HIDE);
     tell_state();
@@ -570,16 +584,27 @@ static void held_shown_now(void) {
     if (w->hidden_by_app) {
       ShowWindow(w->h, SW_HIDE);
       if (!w->keep_cloaked) cloak(w->h, FALSE);
+      mb_win_front_clear(&w->front_on_uncloak);
       continue;
     }
-    if (!w->keep_cloaked) cloak(w->h, FALSE);
+    int uncloaked = w->keep_cloaked ? 0 : cloak(w->h, FALSE);
+    if (mb_win_front_take_on_uncloak(uncloaked, w->closing, w->hidden_by_app, &w->front_on_uncloak)) {
+      win_front_top_level(w->h);
+      tell_state();
+    }
   }
+  int w0_uncloaked = 0;
   if (win0_reveal == 2 && hwnd) {
     win0_reveal = 0;
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
+    if (!win_slots[0].keep_cloaked && cloak(hwnd, FALSE)) w0_uncloaked = 1;
   }
   if (mb_win_try_reveal_win0(&window_to_show, &window_shown, hwnd != NULL, win_slots[0].submitted_this)) {
-    if (!win_slots[0].keep_cloaked) cloak(hwnd, FALSE);
+    if (!win_slots[0].keep_cloaked && cloak(hwnd, FALSE)) w0_uncloaked = 1;
+  }
+  if (hwnd && mb_win_front_take_on_uncloak(w0_uncloaked, win_slots[0].closing, window_hidden,
+                                           &win_slots[0].front_on_uncloak)) {
+    win_front_top_level(hwnd);
+    tell_state();
   }
 }
 
@@ -808,6 +833,75 @@ static void keys_set_catching(int on) { ws->key_catching = on != 0; }
 #undef want_frame
 // its log files: what it says on stderr, its performance record
 #include "win_logs.h"
+// ---- the foreground taken for what the user asked for (win_intent_at, win_fg_take.h) ----
+
+static double win_intent_at = -1.0;
+static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
+
+static int win_fg_trace(void) {
+  static int t = -1;
+  if (t < 0) {
+    const char *e = getenv("MBUI_FG_TRACE");
+    t = e && *e && *e != '0';
+  }
+  return t;
+}
+
+static DWORD WINAPI win_nudge_proc(LPVOID arg) {
+  (void)arg;
+  INPUT in;
+  memset(&in, 0, sizeof in);
+  in.type = INPUT_MOUSE;  // (no move, no button: the cursor stays, no app sees a key)
+  SendInput(1, &in, sizeof in);
+  InterlockedExchange(&win_nudge_busy, 0);
+  return 0;
+}
+
+static int win_nudge(void) {
+  if (InterlockedCompareExchange(&win_nudge_busy, 1, 0) != 0) return -1;
+  HANDLE t = CreateThread(NULL, 0, win_nudge_proc, NULL, 0, NULL);
+  if (!t) {
+    InterlockedExchange(&win_nudge_busy, 0);
+    return -1;
+  }
+  int done = WaitForSingleObject(t, MB_WIN_FG_NUDGE_WAIT_MS) == WAIT_OBJECT_0;
+  CloseHandle(t);
+  return done ? 1 : 0;
+}
+
+static int win_focus_in(HWND h) {
+  GUITHREADINFO gi;
+  memset(&gi, 0, sizeof gi);
+  gi.cbSize = sizeof gi;
+  if (!GetGUIThreadInfo(0, &gi) || !gi.hwndFocus) return -1;
+  return gi.hwndFocus == h || IsChild(h, gi.hwndFocus);
+}
+
+static int win_take_foreground(HWND h) {
+  if (!h) return 0;
+  int plain = -1, nudged = -1;
+  int recent = mb_win_fg_intent_recent(mb_now_ms(), win_intent_at);
+  if (GetForegroundWindow() != h) {
+    SetForegroundWindow(h);
+    plain = GetForegroundWindow() == h;
+    if (mb_win_fg_should_nudge(plain, recent, win_nudge_busy != 0)) {
+      nudged = win_nudge();
+      if (nudged == 1) SetForegroundWindow(h);
+    }
+  }
+  int fg = GetForegroundWindow() == h;
+  if (fg && win_focus_in(h) < 0) SetFocus(h);
+  int focus = win_focus_in(h) == 1;
+  int took = mb_win_fg_took(fg, focus);
+  win_intent_at = mb_win_fg_intent_after(win_intent_at, nudged >= 0, took);
+  if (win_fg_trace()) {
+    fprintf(stderr, "mbui-fg intent=%d plain=%c nudge=%c fg=%d focus=%d\n", recent,
+            plain < 0 ? '-' : '0' + plain, nudged < 0 ? '-' : '0' + nudged, fg, focus);
+    fflush(stderr);
+  }
+  return took;
+}
+
 // the app's life: once for its person, put away to the notification area, links, in front or not, light or dark
 static void roles_on_quit(void);
 static void roles_begin(void);
@@ -2441,21 +2535,30 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 1: return win_open(what);
     case 2:
       if (wid == 0) {
-        if (!hwnd) return 0;
+        if (!mb_win_front_op_result(hwnd != NULL, win_slots[0].closing)) return 0;
         notice_front_seq++;
         bring_back();
         return 1;
       }
-      if (!h) return 0;
+      if (!mb_win_front_op_result(h != NULL, win_slots[wid].closing)) return 0;
       notice_front_seq++;
-      if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
-      SetForegroundWindow(h);
+      if ((GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) {
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h);
+        return 1;
+      }
+      if (mb_win_front_defer_if_held(win_slots[wid].held, &win_slots[wid].front_on_uncloak)) {
+        win_slots[wid].want_frame = 1;
+        return 1;
+      }
+      win_front_top_level(h);
       return 1;
     // (closed after the frame the app asked it in: never in the middle of drawing it)
     case 3:
       if (h && !win_slots[wid].closing) {
         role_keep(&win_slots[wid], 0);
         win_slots[wid].closing = 1;
+        mb_win_front_clear(&win_slots[wid].front_on_uncloak);
         if (!PostMessageW(h, WM_CLOSE, 0, 0)) win_slots[wid].closing = 0;
       }
       return 0;
@@ -2528,6 +2631,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   WinSlot *s = &win_slots[wid];
   if (!visible) {
     s->hidden_by_app = 1;
+    mb_win_front_clear(&s->front_on_uncloak);
     ShowWindow(s->h, SW_HIDE);
     tell_state();
     return;

@@ -570,7 +570,10 @@ static void bring_back(void) {
     fflush(stdout);
   }
   ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(hwnd);
+  if (!mb_win_front_defer_if_held(win_slots[0].held || (window_held && !window_shown),
+                                  &win_slots[0].front_on_uncloak)) {
+    win_front_top_level(hwnd);
+  }
   if (put_away_at) {
     say_shown(put_away_at);
     put_away_at = 0;
@@ -1485,8 +1488,10 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_MB_QUIT:
       quit();
       return 1;
-    // a notification tapped (win_notify.cpp): deliver between frames first, bring back window 0 unless the app fronted a window or claimed the tap
+    // a notification tapped (win_notify.cpp): record user foreground intent, deliver between frames first,
+    // bring back window 0 unless the app fronted a window or claimed the tap
     case WM_MB_TAPPED: {
+      win_intent_at = mb_win_fg_note_intent(mb_now_ms());
       mb_notice_scope tap = mb_notice_begin();
       told_between(MB_OUTSIDE_NOTICE, 0);
       if (mb_notice_end(tap)) bring_back();

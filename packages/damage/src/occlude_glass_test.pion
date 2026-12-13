@@ -1,0 +1,314 @@
+// Unit tests for opaque occlusion culling of covered glass and per-glass cover subtraction.
+
+fn og_glass_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying("occlude_glass_test: " + msg, loc="occlude_glass_test.pion")
+  }
+}
+
+fn og_set_inst(
+  a : FixedArray[Float],
+  idx : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  kind : Int,
+  win_w : Double,
+  win_h : Double,
+) -> Unit {
+  let o = idx * inst_size
+  a[o + 0] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = Float::from_int(kind)
+  a[o + 11] = f1
+  a[o + 16] = f0
+  a[o + 17] = f0
+  a[o + 18] = win_w.to_float()
+  a[o + 19] = win_h.to_float()
+}
+
+test "occlude glass: opaque drawer hides covered frosted/liquid glass and 100+ underlying items" {
+  let win_w = 390.0
+  let win_h = 844.0
+  let content_n = 120
+  // 120 underlying items (kinds 0, 1, 4) + 3 covered glasses (kind 5, non-merged kind 6, bubble-tail kind 6) + 1 opaque drawer
+  let total = content_n + 4
+  let inst = make_floats(total * inst_size, f0)
+
+  for i in 0..<content_n {
+    let row_y = 20.0 + (i % 40).to_double() * 18.0
+    let kind = if i % 3 == 0 { 0 } else if i % 3 == 1 { 1 } else { 4 }
+    og_set_inst(inst, i, 56.0, row_y, 280.0, 14.0, kind, win_w, win_h)
+    if kind == 4 {
+      inst[i * inst_size + 20] = Float::from_int(100 + i)
+    }
+  }
+
+  // Covered frosted glass (kind 5, blur = 14pt) completely inside the 90% right-side drawer [40..390, 0..844]
+  let g5 = content_n
+  og_set_inst(inst, g5, 52.0, 760.0, 320.0, 56.0, 5, win_w, win_h)
+  inst[g5 * inst_size + 7] = 14.0f
+  inst[g5 * inst_size + 20] = -1.0f
+
+  // Covered non-merged liquid glass (kind 6, blur = 2pt, refract = 12pt, s23 = 0)
+  let g6 = content_n + 1
+  og_set_inst(inst, g6, 56.0, 680.0, 310.0, 52.0, 6, win_w, win_h)
+  inst[g6 * inst_size + 7] = 2.0f
+  inst[g6 * inst_size + 11] = 0.25f
+  inst[g6 * inst_size + 20] = -2.0f
+  inst[g6 * inst_size + 21] = 12.0f
+  inst[g6 * inst_size + 23] = 0.0f
+
+  // Covered non-merged liquid glass with bubble tail (kind 6, s23 = -1.0)
+  let g6_tail = content_n + 2
+  og_set_inst(inst, g6_tail, 64.0, 600.0, 260.0, 44.0, 6, win_w, win_h)
+  inst[g6_tail * inst_size + 7] = 2.0f
+  inst[g6_tail * inst_size + 11] = 0.25f
+  inst[g6_tail * inst_size + 20] = -3.0f
+  inst[g6_tail * inst_size + 21] = 10.0f
+  inst[g6_tail * inst_size + 23] = -1.0f
+
+  // Opaque 90% drawer covering x = 40..390, y = 0..844
+  let drawer = content_n + 3
+  og_set_inst(inst, drawer, 40.0, 0.0, 350.0, 844.0, 0, win_w, win_h)
+
+  let d = Damage::new()
+  let (shown, shown_n) = d.occlude(inst, total, win_w, win_h)
+  og_glass_check(shown_n == 1, "expected only opaque drawer to remain, got " + shown_n.to_string())
+  og_glass_check(d.occ_hid == total - 1, "expected occ_hid == total - 1, got " + d.occ_hid.to_string())
+  og_glass_check(d.hidden[g5], "covered frosted glass must be hidden")
+  og_glass_check(d.hidden[g6], "covered non-merged liquid glass must be hidden")
+  og_glass_check(d.hidden[g6_tail], "covered bubble-tail liquid glass must be hidden")
+  og_glass_check(!d.hidden[drawer], "opaque drawer must remain visible")
+  og_glass_check(shown[5] == f0 && shown[0] == 40.0f, "remaining instance must be the drawer")
+}
+
+test "occlude glass: merged liquid glass group (s23 > 0) is never hidden when half-covered" {
+  let win_w = 400.0
+  let win_h = 600.0
+  // 0: row far below pills, under drawer -> should still be hidden
+  // 1: merged liquid pill A inside drawer (x = 180..260, y = 40..84, s23 = 16)
+  // 2: merged liquid pill B outside drawer (x = 20..100, y = 40..84, s23 = 16)
+  // 3: opaque drawer covering x = 140..400, y = 0..600
+  let inst = make_floats(4 * inst_size, f0)
+  og_set_inst(inst, 0, 180.0, 400.0, 160.0, 30.0, 0, win_w, win_h)
+
+  og_set_inst(inst, 1, 180.0, 40.0, 80.0, 44.0, 6, win_w, win_h)
+  inst[1 * inst_size + 7] = 2.0f
+  inst[1 * inst_size + 11] = 0.25f
+  inst[1 * inst_size + 20] = -10.0f
+  inst[1 * inst_size + 21] = 10.0f
+  inst[1 * inst_size + 23] = 16.0f
+
+  og_set_inst(inst, 2, 20.0, 40.0, 80.0, 44.0, 6, win_w, win_h)
+  inst[2 * inst_size + 7] = 2.0f
+  inst[2 * inst_size + 11] = 0.25f
+  inst[2 * inst_size + 20] = -10.0f
+  inst[2 * inst_size + 21] = 10.0f
+  inst[2 * inst_size + 23] = 16.0f
+
+  og_set_inst(inst, 3, 140.0, 0.0, 260.0, 600.0, 0, win_w, win_h)
+
+  let d = Damage::new()
+  let (_, shown_n) = d.occlude(inst, 4, win_w, win_h)
+  og_glass_check(!d.hidden[1], "merged liquid pill inside drawer must NOT be hidden")
+  og_glass_check(!d.hidden[2], "merged liquid pill outside drawer must NOT be hidden")
+  og_glass_check(d.hidden[0], "covered row far from merged pills must still be hidden")
+  og_glass_check(shown_n == 3, "expected 3 shown (2 merged pills + drawer), got " + shown_n.to_string())
+}
+
+test "occlude glass: partially visible glass preserves backdrop in capture box G and culls outside G" {
+  let win_w = 400.0
+  let win_h = 600.0
+  // 0: content inside visible frosted glass's blur margin (y = 85..105, glass is y = 20..80 with blur=10 -> margin=36 -> G reaches y=116)
+  // 1: content outside G and inside drawer (y = 300..330) -> MUST be hidden
+  // 2: visible frosted glass bar at top (x = 20..380, y = 20..80, blur = 10pt), partially above drawer (drawer starts at y = 60)
+  // 3: opaque drawer covering x = 0..400, y = 60..600
+  let inst = make_floats(4 * inst_size, f0)
+  og_set_inst(inst, 0, 40.0, 85.0, 200.0, 20.0, 0, win_w, win_h)
+  og_set_inst(inst, 1, 40.0, 300.0, 200.0, 30.0, 0, win_w, win_h)
+  og_set_inst(inst, 2, 20.0, 20.0, 360.0, 60.0, 5, win_w, win_h)
+  inst[2 * inst_size + 7] = 10.0f
+  inst[2 * inst_size + 20] = -1.0f
+  og_set_inst(inst, 3, 0.0, 60.0, 400.0, 540.0, 0, win_w, win_h)
+
+  let d = Damage::new()
+  let (_, shown_n) = d.occlude(inst, 4, win_w, win_h)
+  og_glass_check(!d.hidden[0], "content within visible glass capture box G must NOT be hidden")
+  og_glass_check(d.hidden[1], "content outside G under opaque drawer MUST be hidden")
+  og_glass_check(!d.hidden[2], "partially visible glass must NOT be hidden")
+  og_glass_check(shown_n == 3, "expected 3 shown, got " + shown_n.to_string())
+
+  // Also test with visible liquid glass (kind 6, clear-lens refract scale 2.20x: a7=0, a11=0.1, a21=10 -> margin >= 27.6pt)
+  let inst2 = make_floats(4 * inst_size, f0)
+  og_set_inst(inst2, 0, 40.0, 90.0, 200.0, 18.0, 1, win_w, win_h)
+  og_set_inst(inst2, 1, 40.0, 320.0, 200.0, 18.0, 1, win_w, win_h)
+  og_set_inst(inst2, 2, 20.0, 20.0, 360.0, 60.0, 6, win_w, win_h)
+  inst2[2 * inst_size + 7] = 0.0f
+  inst2[2 * inst_size + 11] = 0.1f
+  inst2[2 * inst_size + 20] = -2.0f
+  inst2[2 * inst_size + 21] = 10.0f
+  og_set_inst(inst2, 3, 0.0, 60.0, 400.0, 540.0, 0, win_w, win_h)
+
+  let d2 = Damage::new()
+  let (_, shown_n2) = d2.occlude(inst2, 4, win_w, win_h)
+  og_glass_check(!d2.hidden[0], "glyph within clear liquid glass refraction capture box G must NOT be hidden")
+  og_glass_check(d2.hidden[1], "glyph outside G under opaque drawer MUST be hidden")
+  og_glass_check(shown_n2 == 3, "expected 3 shown for liquid glass case, got " + shown_n2.to_string())
+}
+
+test "occlude glass: visible liquid glass protects larger overlapping frosted donor beneath drawer" {
+  let win_w = 400.0
+  let win_h = 600.0
+  // 0: unrelated covered row far below -> hidden
+  // 1: progressive frosted donor (kind 5, a[22] = -1.0) covering x = 20..380, y = 80..320 (larger than G, partially overlaps G)
+  // 2: visible liquid glass (kind 6) at x = 20..120, y = 20..90 (partially above drawer y = 70..600)
+  // 3: opaque drawer covering x = 0..400, y = 70..600
+  let inst = make_floats(4 * inst_size, f0)
+  og_set_inst(inst, 0, 40.0, 450.0, 200.0, 30.0, 0, win_w, win_h)
+
+  og_set_inst(inst, 1, 20.0, 80.0, 360.0, 240.0, 5, win_w, win_h)
+  inst[1 * inst_size + 7] = 12.0f
+  inst[1 * inst_size + 20] = -20.0f
+  inst[1 * inst_size + 22] = -1.0f
+
+  og_set_inst(inst, 2, 20.0, 20.0, 100.0, 70.0, 6, win_w, win_h)
+  inst[2 * inst_size + 7] = 2.0f
+  inst[2 * inst_size + 11] = 0.25f
+  inst[2 * inst_size + 20] = -21.0f
+  inst[2 * inst_size + 21] = 10.0f
+
+  og_set_inst(inst, 3, 0.0, 70.0, 400.0, 530.0, 0, win_w, win_h)
+
+  let d = Damage::new()
+  let (_, shown_n) = d.occlude(inst, 4, win_w, win_h)
+  og_glass_check(!d.hidden[1], "frosted donor overlapping visible liquid glass capture box G must NOT be hidden")
+  og_glass_check(!d.hidden[2], "visible liquid glass must NOT be hidden")
+  og_glass_check(d.hidden[0], "unrelated covered row far below must still be hidden")
+  og_glass_check(shown_n == 3, "expected 3 shown, got " + shown_n.to_string())
+}
+
+test "occlude glass: visible adaptive kind 7 protects preceding covered glass binding" {
+  let win_w = 400.0
+  let win_h = 600.0
+  // 0: covered frosted glass at y = 200..260 (completely inside drawer y = 100..600)
+  // 1: visible bare adaptive glyph (kind 7) at y = 20..40 (above drawer) with no glass between 0 and 1
+  // 2: opaque drawer at y = 100..600
+  let inst = make_floats(3 * inst_size, f0)
+  og_set_inst(inst, 0, 20.0, 200.0, 300.0, 60.0, 5, win_w, win_h)
+  inst[0 * inst_size + 7] = 8.0f
+  inst[0 * inst_size + 20] = -30.0f
+
+  og_set_inst(inst, 1, 20.0, 20.0, 80.0, 20.0, 7, win_w, win_h)
+  inst[1 * inst_size + 21] = 60.0f
+  inst[1 * inst_size + 22] = 30.0f
+  inst[1 * inst_size + 23] = -(40.0 * 4096.0 + 10.0).to_float()
+
+  og_set_inst(inst, 2, 0.0, 100.0, 400.0, 500.0, 0, win_w, win_h)
+
+  let d = Damage::new()
+  let (_, shown_n) = d.occlude(inst, 3, win_w, win_h)
+  og_glass_check(!d.hidden[0], "covered glass needed by visible adaptive kind 7 after it must NOT be hidden")
+  og_glass_check(!d.hidden[1], "visible kind 7 must NOT be hidden")
+  og_glass_check(shown_n == 3, "expected 3 shown, got " + shown_n.to_string())
+}
+
+test "occlude glass: visible kind 13 group with adaptive kind 1 glyph (s23 = -1) protects preceding covered kind 6" {
+  let win_w = 400.0
+  let win_h = 600.0
+  // Group 50 contains only a kind 1 adaptive glyph (s23 = -1.0, no kind 5/6/7).
+  let grp = make_floats(inst_size, f0)
+  og_set_inst(grp, 0, 0.0, 0.0, 80.0, 20.0, 1, win_w, win_h)
+  grp[23] = -1.0f
+
+  // 0: covered non-merged liquid glass (kind 6) at y = 200..260 (completely inside drawer y = 100..600)
+  // 1: visible kind 13 header referencing group 50 at y = 20..40 (above drawer)
+  // 2: opaque drawer at y = 100..600
+  let inst = make_floats(3 * inst_size, f0)
+  og_set_inst(inst, 0, 20.0, 200.0, 300.0, 60.0, 6, win_w, win_h)
+  inst[0 * inst_size + 7] = 2.0f
+  inst[0 * inst_size + 11] = 0.25f
+  inst[0 * inst_size + 20] = -31.0f
+  inst[0 * inst_size + 21] = 10.0f
+
+  og_set_inst(inst, 1, 20.0, 20.0, 0.0, 0.0, 13, win_w, win_h)
+  inst[1 * inst_size + 12] = 50.0f
+  inst[1 * inst_size + 14] = 1.0f
+
+  og_set_inst(inst, 2, 0.0, 100.0, 400.0, 500.0, 0, win_w, win_h)
+
+  let d = Damage::new()
+  d.group_set(50, grp, 1)
+  let (_, shown_n) = d.occlude(inst, 3, win_w, win_h)
+  og_glass_check(!d.hidden[0], "covered kind 6 needed by visible kind 13 adaptive glyph group must NOT be hidden")
+  og_glass_check(!d.hidden[1], "visible kind 13 group must NOT be hidden")
+  og_glass_check(shown_n == 3, "expected 3 shown, got " + shown_n.to_string())
+}
+
+test "occlude glass: occlude_moved matches full occlude byte-for-byte with covered and cover-subtracting glass" {
+  let win_w = 400.0
+  let win_h = 600.0
+  let grp = make_floats(inst_size, f0)
+  og_set_inst(grp, 0, 0.0, 0.0, 200.0, 30.0, 0, win_w, win_h)
+
+  let mk_scene = fn(y_a : Double, y_b : Double) -> FixedArray[Float] {
+    // 0: kind 13 header A (span 1)
+    // 1: kind 13 header B (span 1)
+    // 2: covered frosted glass (hidden) at y = 480..540
+    // 3: partially visible frosted glass at y = 20..90 (blur = 8pt -> G reaches y = 120)
+    // 4: opaque drawer covering x = 0..400, y = 70..600
+    let a = make_floats(5 * inst_size, f0)
+    og_set_inst(a, 0, 40.0, y_a, 0.0, 0.0, 13, win_w, win_h)
+    a[0 * inst_size + 12] = 7.0f
+    a[0 * inst_size + 14] = 1.0f
+
+    og_set_inst(a, 1, 40.0, y_b, 0.0, 0.0, 13, win_w, win_h)
+    a[1 * inst_size + 12] = 7.0f
+    a[1 * inst_size + 14] = 1.0f
+
+    og_set_inst(a, 2, 40.0, 480.0, 300.0, 60.0, 5, win_w, win_h)
+    a[2 * inst_size + 7] = 10.0f
+    a[2 * inst_size + 20] = -40.0f
+
+    og_set_inst(a, 3, 20.0, 20.0, 360.0, 70.0, 5, win_w, win_h)
+    a[3 * inst_size + 7] = 8.0f
+    a[3 * inst_size + 20] = -41.0f
+
+    og_set_inst(a, 4, 0.0, 70.0, 400.0, 530.0, 0, win_w, win_h)
+    a
+  }
+
+  let fast = Damage::new()
+  fast.group_set(7, grp, 1)
+  let _ = fast.occlude(mk_scene(85.0, 300.0), 5, win_w, win_h)
+
+  // Move headers across: inside glass capture box G (85), inside subtracted cover (250, 350), above drawer (10), straddling G boundary (110)
+  let steps = [
+    (250.0, 350.0),
+    (85.0, 110.0),
+    (10.0, 260.0),
+    (320.0, 85.0),
+    (150.0, 400.0),
+  ]
+  for st in steps {
+    let scene = mk_scene(st.0, st.1)
+    let fresh = Damage::new()
+    fresh.group_set(7, grp, 1)
+    let (want, want_n) = fresh.occlude(scene, 5, win_w, win_h)
+    match fast.occlude_moved(scene, 5, win_w, win_h, [0, 1]) {
+      Some((got, got_n)) => {
+        og_glass_check(got_n == want_n, "occlude_moved count mismatch: got " + got_n.to_string() + " want " + want_n.to_string())
+        for i in 0..<(want_n * inst_size) {
+          og_glass_check(
+            got[i].reinterpret_as_int() == want[i].reinterpret_as_int(),
+            "occlude_moved float bits mismatch at index " + i.to_string(),
+          )
+        }
+      }
+      None => og_glass_check(false, "expected Some from occlude_moved")
+    }
+  }
+}
