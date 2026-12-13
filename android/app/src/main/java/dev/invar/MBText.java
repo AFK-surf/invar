@@ -1327,6 +1327,16 @@ final class MBText {
         if (ahead.ahead(entries, ks, n, density(), faces, generation)) startAhead();
     }
 
+    /** Pauses background glyph rasterization for the duration of a foreground frame (app thread). */
+    static void beginFrame() {
+        ahead.beginFrame();
+    }
+
+    /** Ends the foreground frame gate and wakes background rasterization once the frame is handed over (app thread). */
+    static void endFrame() {
+        if (ahead.endFrame()) startAhead();
+    }
+
     /**
      * Ends active foreground paint, flushes deferred extra-phase requests for moved glyphs in a single lock
      * acquisition, and resumes paused background work (app thread; idempotent O(1) no-op on steady frames).

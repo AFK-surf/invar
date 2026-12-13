@@ -1545,6 +1545,12 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   })
   view_event_said(fn() { pointing_said_by_host(by) }, fn() {
     pointer_in_now(kind, x, y, button, mods, by=by, more=more, batched=batched)
+    if moved && (by == 1 || (by < 0 && pointing() is Pointing::Finger)) {
+      match (view_app.v, view_held.v) {
+        (Some(tree), Some(.Dragging(id))) if tree.claims_scroll(id) => tree.defer_event_settle()
+        _ => ()
+      }
+    }
   }, what="pointer", input=!batched && !defer_scroll_drag, more=more)
 }
 

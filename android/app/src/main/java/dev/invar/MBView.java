@@ -632,10 +632,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     private void shotFrame(float w, float h) {
         double t = shotClock;
-        takeBacks(Long.MAX_VALUE);
-        Native.frame(w, h, density, t, 0);
-        gpuErrors();
-        MBText.flushAhead();
+        MBText.beginFrame();
+        try {
+            takeBacks(Long.MAX_VALUE);
+            Native.frame(w, h, density, t, 0);
+            gpuErrors();
+        } finally {
+            MBText.flushAhead();
+            MBText.endFrame();
+        }
         // (a run to a moment: the native views' frames put where they show at once)
         NativeViews.framed(false);
         Script.frameDrawn();
@@ -758,16 +763,24 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         long began = System.nanoTime();
         FramePacer.Begun b = pacer.begin(at, began, tk.external, tk.continuityGen);
-        // the system's back said before this frame's vsync (back(), below); what was said after it, the next frame's
-        boolean later = takeBacks(b.vsync != 0 ? b.vsync : began);
-        // (what it waits for said again by the frame, if it still does: Host.wakeAfter, from its time)
-        pacer.clearWake();
-        buildingFor = b.now;
-        pacedRate = 0;
-        boolean more = Native.frame(w, h, density, b.now, b.late);
-        buildingFor = -1;
-        gpuErrors();
-        MBText.flushAhead();
+        boolean later;
+        boolean more;
+        MBText.beginFrame();
+        try {
+            // the system's back said before this frame's vsync (back(), below); what was said after it, the next frame's
+            later = takeBacks(b.vsync != 0 ? b.vsync : began);
+            // (what it waits for said again by the frame, if it still does: Host.wakeAfter, from its time)
+            pacer.clearWake();
+            buildingFor = b.now;
+            pacedRate = 0;
+            more = Native.frame(w, h, density, b.now, b.late);
+            buildingFor = -1;
+            gpuErrors();
+        } finally {
+            buildingFor = -1;
+            MBText.flushAhead();
+            MBText.endFrame();
+        }
         glSettling = Native.adaptiveSettling();
         // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
         StreamLayer.frameEnded();
@@ -808,26 +821,34 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         long began = System.nanoTime();
         FramePacer.Begun b = pacer.begin(at, began, tk.external, tk.continuityGen);
-        boolean later = takeBacks(b.vsync != 0 ? b.vsync : began);
-        pacer.clearWake();
-        buildingFor = b.now;
-        pacedRate = 0;
-        boolean more = Native.frame(w, h, density, b.now, b.late);
-        buildingFor = -1;
-        MBText.flushAhead();
-        // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
-        StreamLayer.frameEnded();
-        boolean pacedBefore = pacer.isPacedActive();
-        boolean pacedNow = pacer.applyRate(more, later, b.following, pacedRate, b.externalDemand);
-        boolean pacedExit = pacer.consumePacedExit();
-        // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
-        // nothing asks for the next vsync, its moves late by their own shows)
-        FrameMail.Motion motion = new FrameMail.Motion(more || later || b.following || pacer.touching, more || later,
-                b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
-        // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
-        // only as a frame is drawn, NativeViews.latch)
-        handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
-                FrameMail.mayQuiet(pictured, mine, setUp, drawnBy));
+        boolean later;
+        boolean more;
+        MBText.beginFrame();
+        try {
+            later = takeBacks(b.vsync != 0 ? b.vsync : began);
+            pacer.clearWake();
+            buildingFor = b.now;
+            pacedRate = 0;
+            more = Native.frame(w, h, density, b.now, b.late);
+            buildingFor = -1;
+            // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
+            StreamLayer.frameEnded();
+            boolean pacedBefore = pacer.isPacedActive();
+            boolean pacedNow = pacer.applyRate(more, later, b.following, pacedRate, b.externalDemand);
+            boolean pacedExit = pacer.consumePacedExit();
+            // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
+            // nothing asks for the next vsync, its moves late by their own shows)
+            FrameMail.Motion motion = new FrameMail.Motion(more || later || b.following || pacer.touching, more || later,
+                    b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
+            // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
+            // only as a frame is drawn, NativeViews.latch)
+            handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
+                    FrameMail.mayQuiet(pictured, mine, setUp, drawnBy));
+        } finally {
+            buildingFor = -1;
+            MBText.flushAhead();
+            MBText.endFrame();
+        }
         pacer.scheduleNext(more || later);
         NativeViews.framed(more || later);
         frameWorked(System.nanoTime() - began, glWorked.getAndSet(0L));

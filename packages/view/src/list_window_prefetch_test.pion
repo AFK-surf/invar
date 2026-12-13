@@ -539,7 +539,7 @@ test "list_window prefetch: frontier cap <= 2, direction reversal cleanup, key r
 
 test "list_window prefetch: programmatic single-frame put(>=12pt) does not fast-arm on 1st frame while slow (+2pt) keeps cap 2" {
   // Part A: programmatic jump `put(20.0)` (not dragging, not flinging) must NOT fast-arm on frame 1;
-  // sustained consecutive frames still arm at `prefetch_arm_frames` (3) with fast cap 3.
+  // sustained consecutive frames still arm at `prefetch_arm_frames` (3) with cap 2.
   let ks_prog = collections::arr_makei(20, fn(i) { i })
   let sc_prog = Scroll::list()
   let live_prog : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -576,7 +576,7 @@ test "list_window prefetch: programmatic single-frame put(>=12pt) does not fast-
   t_prog.frame(300.0, 410.0, now=32.0) |> ignore
   debug_assert(!collections::ordered_map_contains_mapkey(live_prog, 5), "prog: 2nd programmatic frame must preserve hysteresis")
 
-  // Frame 3: 3rd consecutive programmatic frame arms and prefetches row 5 (1 row/frame, cap = 3 for delta >= 12pt).
+  // Frame 3: 3rd consecutive programmatic frame arms and prefetches row 5 (1 row/frame, cap = 2 for non-interactive scroll).
   sc_prog.put(60.0)
   t_prog.frame(300.0, 410.0, now=48.0) |> ignore
   debug_assert(collections::ordered_map_contains_mapkey(live_prog, 5), "prog: 3rd consecutive frame arms and prefetches row 5")
@@ -749,4 +749,117 @@ test "list_window prefetch: interactive drag (hand_on) and fling (delta >= 12pt)
   t_fling.frame(300.0, 410.0, now=16.0) |> ignore
   debug_assert(collections::ordered_map_contains_mapkey(live_fling, 5), "fling: row 5 must prefetch on 1st fling frame")
   t_fling.dispose()
+}
+
+test "list_window prefetch: sustained non-interactive fast scroll (delta=30pt) stays capped at 2 while interactive drag/fling reaches 3" {
+  // Part A: non-interactive sustained fast scroll (abs_delta = 30.0 >= 12.0, !hand_on && fling is None)
+  // over 6 consecutive frames arms prefetch on frame 3 and strictly caps offscreen frontier at prefetch_max (2).
+  // 200pt rows in a 610pt viewport keep rows 0..3 visible throughout x=0..180.
+  let ks_wheel = collections::arr_makei(20, fn(i) { i })
+  let sc_wheel = Scroll::list()
+  let live_wheel : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let t_wheel = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(610.0)))
+      p.scrolls_window(
+        sc_wheel,
+        fn() { ks_wheel },
+        fn(slot : View, k : Int) {
+          live_wheel.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_wheel.remove(k) })
+            b.height(Is(Some(200.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=200.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  t_wheel.frame(300.0, 610.0, now=0.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_wheel, 3), "non-interactive: row 3 visible")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_wheel, 4), "non-interactive: row 4 not mounted statically")
+
+  // Frames 1..2 (+30pt each): hysteresis holds, 0 offscreen rows prefetched.
+  sc_wheel.put(30.0)
+  t_wheel.frame(300.0, 610.0, now=16.0) |> ignore
+  sc_wheel.put(60.0)
+  t_wheel.frame(300.0, 610.0, now=32.0) |> ignore
+  debug_assert(!sc_wheel.in_hand() && !sc_wheel.goes_on(), "non-interactive: must not be in hand or flinging")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_wheel, 4), "non-interactive: first 2 frames must preserve hysteresis")
+
+  // Frame 3 (+30pt): arms prefetch, mounts 1st offscreen row (4).
+  sc_wheel.put(90.0)
+  t_wheel.frame(300.0, 610.0, now=48.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_wheel, 4), "non-interactive: 3rd frame arms and prefetches row 4")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_wheel, 5), "non-interactive: at most 1 row per frame")
+
+  // Frame 4 (+30pt): mounts 2nd offscreen row (5), reaching prefetch_max = 2.
+  sc_wheel.put(120.0)
+  t_wheel.frame(300.0, 610.0, now=64.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_wheel, 5), "non-interactive: 4th frame prefetches row 5")
+  debug_assert(!collections::ordered_map_contains_mapkey(live_wheel, 6), "non-interactive: row 6 must not prefetch")
+
+  // Frames 5..6 (+30pt each): armed and fast, yet !interactive -> strictly capped at 2 (row 6 never mounts, 0 work).
+  let struct_warm = t_wheel.work.structure
+  let layout_warm = t_wheel.work.computes
+  sc_wheel.put(150.0)
+  t_wheel.frame(300.0, 610.0, now=80.0) |> ignore
+  sc_wheel.put(180.0)
+  t_wheel.frame(300.0, 610.0, now=96.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_wheel, 6), "non-interactive: fast scroll must stay capped at 2 offscreen rows")
+  debug_assert(t_wheel.work.structure == struct_warm, "non-interactive: warm 2-row frontier must do 0 structure work")
+  debug_assert(t_wheel.work.computes == layout_warm, "non-interactive: warm 2-row frontier must do 0 layout work")
+  t_wheel.dispose()
+
+  // Part B: interactive drag (hand_on == true, abs_delta = 30.0) on identical geometry fast-arms on frame 1 and reaches cap 3.
+  let ks_drag = collections::arr_makei(20, fn(i) { i })
+  let sc_drag = Scroll::list()
+  let live_drag : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let host_drag : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t_drag = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(610.0)))
+      p.scrolls_window(
+        sc_drag,
+        fn() { ks_drag },
+        fn(slot : View, k : Int) {
+          live_drag.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live_drag.remove(k) })
+            b.height(Is(Some(200.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=200.0,
+        at_once=true,
+      ) |> ignore
+      host_drag.v = Some(p.id())
+    }) |> ignore
+  })
+  t_drag.frame(300.0, 610.0, now=0.0) |> ignore
+  let id_drag = match host_drag.v {
+    Some(id) => id
+    None => {
+      debug_assert(false, "drag host_id must be set")
+      NodeId::{ at: 0, gen: 0 }
+    }
+  }
+  t_drag.drag_at(id_drag, Down, 150.0, 500.0, 16.0)
+  t_drag.drag_at(id_drag, Moved, 150.0, 470.0, 16.0)
+  t_drag.frame(300.0, 610.0, now=16.0) |> ignore
+  debug_assert(sc_drag.in_hand(), "interactive drag: hand_on must be true")
+  debug_assert(collections::ordered_map_contains_mapkey(live_drag, 4), "interactive drag: fast-arms row 4 on 1st frame")
+  t_drag.drag_at(id_drag, Moved, 150.0, 440.0, 32.0)
+  t_drag.frame(300.0, 610.0, now=32.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_drag, 5), "interactive drag: prefetches row 5 on 2nd frame")
+  t_drag.drag_at(id_drag, Moved, 150.0, 410.0, 48.0)
+  t_drag.frame(300.0, 610.0, now=48.0) |> ignore
+  debug_assert(collections::ordered_map_contains_mapkey(live_drag, 6), "interactive drag: reaches prefetch_max_fast (3) with row 6")
+  t_drag.drag_at(id_drag, Moved, 150.0, 380.0, 64.0)
+  t_drag.frame(300.0, 610.0, now=64.0) |> ignore
+  debug_assert(!collections::ordered_map_contains_mapkey(live_drag, 7), "interactive drag: must not exceed prefetch_max_fast (3)")
+  t_drag.drag_at(id_drag, Up, 150.0, 380.0, 64.0)
+  t_drag.dispose()
 }

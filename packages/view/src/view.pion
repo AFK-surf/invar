@@ -632,6 +632,7 @@ pub struct Tree {
   mut moves_causes : Int
   mut unsettled_at : Double
   mut batch_owed_at : Double
+  priv mut defer_event_settle : Bool
   mut unsettled_clean : Bool
   mut settling_unsettled : Bool
   mut answer_unsettled : Bool
@@ -1051,6 +1052,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     moves_causes: 0,
     unsettled_at: -1.0,
     batch_owed_at: -1.0,
+    defer_event_settle: false,
     unsettled_clean: false,
     settling_unsettled: false,
     answer_unsettled: false,
@@ -2194,6 +2196,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.drain_parked_garbage()
   self.unsettled_at = -1.0
   self.batch_owed_at = -1.0
+  self.defer_event_settle = false
   self.unsettled_clean = false
   self.answer_unsettled = false
   self.rest_book_clear()
@@ -13955,6 +13958,22 @@ pub fn Tree::input(self : Tree, at : Double, f : () -> Unit) -> Unit {
 /// `sight_owe(at)` (and `batch_owed_at` if motion causes are active), while deferring `withins_settled`, `settle_now`,
 /// `hand_now`, `sights_now`, and trailing `withins_owed_now` until the final sample (`more=false`), a mid-batch
 /// `@view.transition`, or the next frame.
+///|
+/// Defer end-of-event eager settlement (`modals_settled` withins, `settle_now`, `hand_now`, `sights_now`, and trailing
+/// `withins_owed_now`) for the currently executing outer `Tree::event_said` until the next frame or non-deferred event.
+/// Only takes effect while `self.in_events > 0`.
+pub fn Tree::defer_event_settle(self : Tree) -> Unit {
+  if self.in_events > 0 {
+    self.defer_event_settle = true
+  }
+}
+
+///|
+/// Whether the latest outer `Tree::event_said` deferred its end-of-event settlement.
+pub fn Tree::event_settle_deferred(self : Tree) -> Bool {
+  self.defer_event_settle
+}
+
 pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> Unit, brings? : Bool, more? : Bool) -> Unit {
   let brings = brings.unwrap_or(false)
   let more = more.unwrap_or(false)
@@ -13981,9 +14000,14 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   let passes_was = self.work.passes
   self.in_events += 1
   // (what the changes before it at its moment owe, settled before it finds anything)
-  self.withins_owed_now()
+  if !self.defer_event_settle {
+    self.withins_owed_now()
+  }
   self.settle(at)
   let was = self.cause_at
+  if was < 0.0 {
+    self.defer_event_settle = false
+  }
   self.cause_at = at
   self.committing += 1
   // (its facts told before it is taken: what is bound to them so as it is found)
@@ -13997,7 +14021,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   signals::untracked(f)
   signals::end_batch()
   self.committing -= 1
-  self.modals_settled(withins=!more)
+  self.modals_settled(withins=!(more || self.defer_event_settle))
   // (what waits for it committed whole, each a change of its own of this moment, in order)
   while self.afters.length() > 0 {
     let next = collections::arr_remove(self.afters, 0)
@@ -14006,7 +14030,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     signals::untracked(next)
     signals::end_batch()
     self.committing -= 1
-    self.modals_settled(withins=!more)
+    self.modals_settled(withins=!(more || self.defer_event_settle))
   }
   ()
   // (what was let go of and made in it with one id paired, as it is committed whole: shared.pion)
@@ -14016,8 +14040,9 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   self.cause_at = was
   self.change_ended()
   // (where things stand once it is told whole, for the next change: Tree::settle_after_change)
+  let defer = more || self.defer_event_settle
   if was < 0.0 {
-    if !more {
+    if !defer {
       self.settle_now(at)
       self.hand_now()
     } else if self.moves_causes > 0 || self.before_causes > 0 {
@@ -14028,12 +14053,12 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     if !self.sights_telling {
       self.sight_owe(at)
     }
-    if !more {
+    if !defer {
       self.sights_now()
     }
   }
   // (and what a change told in it as it was laid out left owed, as it ends: what follows finds it settled)
-  if !more {
+  if !defer {
     self.withins_owed_now()
   }
   self.in_events -= 1
@@ -14425,7 +14450,7 @@ pub fn Tree::advance(self : Tree, upto : Double) -> Unit {
 /// told separately so a structure can tell it together with its own change (Tree::at_cause).
 fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
   // (what the changes of the moment it was at owe, settled as of it before anything of a later one)
-  if upto > self.logic && !self.advancing {
+  if upto > self.logic && !self.advancing && !self.defer_event_settle {
     self.withins_owed_now()
   }
   // (one thing due at a time, all it does committed before the next is chosen: asked again while one is being done (a
@@ -15017,6 +15042,7 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   self.pass_via = via
   // (what the changes of this moment owed of what is under the pointer: this pass lays it out and tells it)
   self.withins_owed = false
+  self.defer_event_settle = false
   let settling_was = self.settling_unsettled
   self.settling_unsettled = had_unsettled || self.unsettled_at >= 0.0
   self.laid_out(upto)

@@ -7847,7 +7847,15 @@ fn view_event_said(said : () -> Unit, f : () -> Unit, what? : String, input? : B
   // the event has run. An event inside a frame leaves its handovers for the frame's end instead.
   if event_depth.v == 0 && !frame_running.v {
     frame_afters_run()
-    if !more {
+    let deferred = match tree {
+      Some(t) => t.event_settle_deferred()
+      Option::None =>
+        match view_app.v {
+          Some(t) => t.event_settle_deferred()
+          Option::None => false
+        }
+    }
+    if !more && !deferred {
       glyphs_ahead()
     }
   }
