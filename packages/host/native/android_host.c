@@ -847,6 +847,12 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_adaptiveSettling(JNIEnv *env, j
   return gl_adaptive_settling() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  return gl_poll_adaptive_settling() ? JNI_TRUE : JNI_FALSE;
+}
+
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
   mb_render_trim();
