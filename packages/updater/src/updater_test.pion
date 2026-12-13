@@ -108,10 +108,20 @@ test "release_feed_parsing_delta_selection_and_antidowngrade" {
     _ => debug_assert(false, "higher installed versionCode must not downgrade")
   }
 
-  // Matching delta preferred when updating from build 239 -> 240
+  // Without a known target `raw` a delta cannot be checked, so the full package is chosen.
   match select_artifact(feed, 239) {
+    Ok(Some(art)) => debug_assert(!art.is_delta && art.file == "releases/app-2.4.0.dmg", "no delta without raw")
+    _ => debug_assert(false, "expected full artifact from 239 without raw")
+  }
+
+  // Matching delta preferred when updating from build 239 -> 240 with the target `raw` known
+  let raw = RawArtifact::{ sha256: full_sha, size: 20971520L }
+  match select_artifact(feed, 239, trusted_raw=Some(raw)) {
     Ok(Some(art)) => {
-      debug_assert(art.is_delta && art.file == "deltas/239-240.patch" && art.sha256 == delta_sha, "delta preferred")
+      debug_assert(
+        art.is_delta && art.file == "deltas/239-240.patch" && art.sha256 == delta_sha && art.raw == Some(raw),
+        "delta preferred",
+      )
     }
     _ => debug_assert(false, "expected delta artifact from 239")
   }
@@ -178,11 +188,13 @@ test "verify_feed_signature_valid_ed25519_and_check_for_update_happy_path" {
   let delta_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
   let release_payload =
-  "{\"kind\":\"desktop\",\"build\":240,\"file\":\"app-2.4.0.dmg\",\"sha256\":\"" +
+  "{\"kind\":\"desktop\",\"version\":\"2.4.0\",\"build\":240,\"file\":\"app-2.4.0.dmg\",\"sha256\":\"" +
   full_sha +
   "\",\"size\":10485760,\"raw\":{\"sha256\":\"" +
   raw_sha +
-  "\",\"size\":20971520}}"
+  "\",\"size\":20971520},\"deltas\":[{\"from\":239,\"file\":\"deltas/239-240.patch\",\"sha256\":\"" +
+  delta_sha +
+  "\",\"size\":512000}]}"
   let release_bytes = str_to_bytes(release_payload)
   let sig = match crypto::ed25519_sign(seed, release_bytes) {
     Ok(s) => s

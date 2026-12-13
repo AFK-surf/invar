@@ -1,0 +1,378 @@
+// Adversarial tests for signed release feeds: under pinned keys every artifact `check_for_update` returns, deltas
+// included, comes from the Ed25519-signed payload; of the outer `latest.json` only `file`'s directory prefix is used
+// (its basename is signed). Fields an attacker adds to or changes in the outer feed are rejected or never used.
+
+import "codec"
+import "crypto"
+
+let full_sha : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let evil_sha : String = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+let raw_sha : String = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+let delta_sha : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+// RFC 8032 Section 7.1 TEST 1 seed.
+fn seed() -> Bytes {
+  codec::from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+}
+
+fn pubkey_b64() -> String {
+  match crypto::ed25519_public_key(seed()) {
+    Ok(k) => codec::base64(k)
+    Err(_) => ""
+  }
+}
+
+// Signs `payload` and wraps it as `{<outer>,"signed":{...}}`.
+fn signed_feed(payload : String, outer : String) -> String {
+  let pk = match crypto::ed25519_public_key(seed()) {
+    Ok(k) => k
+    Err(_) => return ""
+  }
+  let msg = payload.to_bytes()
+  let sig = match crypto::ed25519_sign(seed(), msg) {
+    Ok(s) => s
+    Err(_) => return ""
+  }
+  "{" +
+  outer +
+  ",\"signed\":{\"key\":\"" +
+  key_id(pk) +
+  "\",\"release\":\"" +
+  codec::base64(msg) +
+  "\",\"signature\":\"" +
+  codec::base64(sig) +
+  "\"}}"
+}
+
+fn payload(extra : String) -> String {
+  "{\"kind\":\"desktop\",\"version\":\"2.4.0\",\"build\":240,\"file\":\"app-2.4.0.dmg\",\"sha256\":\"" +
+  full_sha +
+  "\",\"size\":10485760" +
+  extra +
+  "}"
+}
+
+fn outer(extra : String) -> String {
+  "\"version\":\"2.4.0\",\"versionCode\":240,\"file\":\"releases/app-2.4.0.dmg\",\"sha256\":\"" +
+  full_sha +
+  "\",\"size\":10485760" +
+  extra
+}
+
+fn raw_json(sha : String, size : String) -> String {
+  ",\"raw\":{\"sha256\":\"" + sha + "\",\"size\":" + size + "}"
+}
+
+fn evil_delta() -> String {
+  "{\"from\":239,\"file\":\"deltas/evil.patch\",\"sha256\":\"" + evil_sha + "\",\"size\":4096}"
+}
+
+fn evil_deltas() -> String {
+  ",\"deltas\":[" + evil_delta() + "]"
+}
+
+fn check(feed_json : String, current : Int) -> Result[Option[SelectedArtifact], String] {
+  check_for_update(feed_json, current, pinned_pubkeys=[pubkey_b64()], expected_kind="desktop")
+}
+
+fn expect_full(r : Result[Option[SelectedArtifact], String], label : String) -> Unit {
+  match r {
+    Ok(Some(art)) =>
+    debug_assert(
+      !art.is_delta && art.file == "releases/app-2.4.0.dmg" && art.sha256 == full_sha && art.size == 10485760L,
+      label,
+    )
+    Ok(None) => debug_assert(false, label + ": unexpected up to date")
+    Err(e) => debug_assert(false, label + ": \{e}")
+  }
+}
+
+fn expect_err(r : Result[Option[SelectedArtifact], String], label : String) -> Unit {
+  debug_assert(r.is_err(), label)
+}
+
+test "signed_feed_without_signed_raw_ignores_injected_outer_deltas" {
+  let feed_json = signed_feed(payload(""), outer(evil_deltas()))
+  expect_full(check(feed_json, 239), "injected outer delta ignored without signed raw")
+  match check(feed_json, 239) {
+    Ok(Some(art)) => debug_assert(art.raw == None, "no raw without signed raw")
+    _ => debug_assert(false, "expected full artifact")
+  }
+
+  // An outer `raw` the payload does not sign is rejected (it cannot unlock the injected delta either).
+  let with_outer_raw = signed_feed(payload(""), outer(raw_json(raw_sha, "20971520") + evil_deltas()))
+  expect_err(check(with_outer_raw, 239), "unsigned outer raw rejected")
+
+  // The parse + verify + select path a direct caller writes: unsigned outer deltas fail verification, and
+  // `select_artifact` picks no delta without a trusted raw.
+  let feed = match parse_release_feed(feed_json) {
+    Ok(f) => f
+    Err(e) => {
+      debug_assert(false, "parse: \{e}")
+      return
+    }
+  }
+  debug_assert(verify_feed_signature(feed, [pubkey_b64()], expected_kind="desktop").is_err(), "outer deltas refused")
+  expect_full(select_artifact(feed, 239), "select_artifact defaults to no deltas")
+  match parse_release_feed(signed_feed(payload(""), outer(""))) {
+    Ok(f) =>
+    match verify_feed_signature(f, [pubkey_b64()], expected_kind="desktop") {
+      Ok(trusted) => {
+        debug_assert(trusted == None, "no signed raw")
+        expect_full(select_artifact(f, 239, trusted_raw=trusted), "direct select with verified raw")
+      }
+      Err(e) => debug_assert(false, "verify: \{e}")
+    }
+    Err(e) => debug_assert(false, "parse: \{e}")
+  }
+}
+
+test "signed_raw_is_bound_and_signed_deltas_win" {
+  let signed_raw = RawArtifact::{ sha256: raw_sha, size: 20971520L }
+  let signed_delta =
+  ",\"deltas\":[{\"from\":239,\"file\":\"deltas/239-240.patch\",\"sha256\":\"" + delta_sha + "\",\"size\":512000}]"
+  let p = payload(raw_json(raw_sha, "20971520") + signed_delta)
+
+  // Signed deltas are used even when the outer feed carries other ones; `raw` is the signed one.
+  match check(signed_feed(p, outer(evil_deltas())), 239) {
+    Ok(Some(art)) =>
+    debug_assert(
+      art.is_delta && art.file == "deltas/239-240.patch" && art.sha256 == delta_sha && art.raw == Some(signed_raw),
+      "signed delta and signed raw selected",
+    )
+    _ => debug_assert(false, "expected signed delta")
+  }
+  // Full package carries the signed raw too.
+  match check(signed_feed(p, outer("")), 230) {
+    Ok(Some(art)) => debug_assert(!art.is_delta && art.raw == Some(signed_raw), "full package carries signed raw")
+    _ => debug_assert(false, "expected full artifact")
+  }
+  // An outer raw that differs from the signed one is rejected, whichever field differs.
+  expect_err(check(signed_feed(p, outer(raw_json(evil_sha, "20971520"))), 239), "tampered outer raw sha256")
+  expect_err(check(signed_feed(p, outer(raw_json(raw_sha, "20971521"))), 239), "tampered outer raw size")
+  match check(signed_feed(p, outer(raw_json(raw_sha, "20971520"))), 239) {
+    Ok(Some(art)) => debug_assert(art.raw == Some(signed_raw), "matching outer raw accepted")
+    _ => debug_assert(false, "expected update with matching outer raw")
+  }
+  let feed = match parse_release_feed(signed_feed(p, outer(raw_json(evil_sha, "20971520")))) {
+    Ok(f) => f
+    Err(e) => {
+      debug_assert(false, "parse: \{e}")
+      return
+    }
+  }
+  debug_assert(verify_feed_signature(feed, [pubkey_b64()]).is_err(), "verify_feed_signature rejects tampered raw")
+}
+
+test "tampered_outer_or_signed_fields_are_rejected" {
+  let p = payload("")
+  expect_full(check(signed_feed(p, outer("")), 239), "untampered feed accepted")
+  let tail = ",\"file\":\"releases/app-2.4.0.dmg\",\"sha256\":\"" + full_sha + "\",\"size\":10485760"
+  expect_err(check(signed_feed(p, "\"version\":\"9.9.9\",\"versionCode\":240" + tail), 239), "tampered version")
+  expect_err(check(signed_feed(p, "\"version\":\"2.4.0\",\"versionCode\":241" + tail), 239), "tampered versionCode")
+  expect_err(check(signed_feed(p, "\"version\":\"2.4.0\",\"build\":241" + tail), 239), "tampered outer build key")
+  let head = "\"version\":\"2.4.0\",\"versionCode\":240"
+  expect_err(
+    check(
+      signed_feed(p, head + ",\"file\":\"releases/evil.dmg\",\"sha256\":\"" + full_sha + "\",\"size\":10485760"),
+      239,
+    ),
+    "tampered file",
+  )
+  expect_err(
+    check(
+      signed_feed(p, head + ",\"file\":\"releases/app-2.4.0.dmg\",\"sha256\":\"" + evil_sha + "\",\"size\":10485760"),
+      239,
+    ),
+    "tampered sha256",
+  )
+  expect_err(
+    check(
+      signed_feed(p, head + ",\"file\":\"releases/app-2.4.0.dmg\",\"sha256\":\"" + full_sha + "\",\"size\":10485761"),
+      239,
+    ),
+    "tampered size",
+  )
+  // Kind is domain separation: a valid signature for another product is refused.
+  let other_kind = signed_feed(
+    "{\"kind\":\"mobile\",\"version\":\"2.4.0\",\"build\":240,\"file\":\"app-2.4.0.dmg\",\"sha256\":\"" +
+    full_sha +
+    "\",\"size\":10485760}",
+    outer(""),
+  )
+  expect_err(check(other_kind, 239), "tampered kind")
+  // A payload without a signed version cannot bind the outer one.
+  let no_version = signed_feed(
+    "{\"kind\":\"desktop\",\"build\":240,\"file\":\"app-2.4.0.dmg\",\"sha256\":\"" + full_sha + "\",\"size\":10485760}",
+    outer(""),
+  )
+  expect_err(check(no_version, 239), "unsigned version")
+  // A signed release that does not exceed the installed build is not offered, the signed build counts.
+  match check(signed_feed(p, outer("")), 240) {
+    Ok(None) => ()
+    _ => debug_assert(false, "same signed build is up to date")
+  }
+  // Payload swapped after signing: signature no longer verifies.
+  let good = signed_feed(p, outer(""))
+  let swapped = good.replace(
+    codec::base64(p.to_bytes()),
+    codec::base64(payload(raw_json(raw_sha, "20971520")).to_bytes()),
+  )
+  expect_err(check(swapped, 239), "payload swapped after signing")
+}
+
+test "unsigned_or_untrusted_feeds_are_rejected_with_pinned_keys" {
+  expect_err(check("{" + outer(evil_deltas()) + "}", 239), "unsigned feed rejected")
+  let other_pk = codec::base64(codec::from_hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"))
+  expect_err(
+    check_for_update(signed_feed(payload(""), outer("")), 239, pinned_pubkeys=[other_pk]),
+    "untrusted signing key rejected",
+  )
+  match parse_release_feed("{" + outer("") + "}") {
+    Ok(f) => debug_assert(verify_feed_signature(f, [pubkey_b64()]).is_err(), "verify_feed_signature needs signed")
+    Err(e) => debug_assert(false, "parse: \{e}")
+  }
+  // Signed block fields are quoted, not spliced, when `verify_feed_signature` rebuilds the feed JSON.
+  let injected = signed_feed(payload(""), outer("")).replace("\"key\":\"", "\"key\":\"\\\"}}x")
+  match parse_release_feed(injected) {
+    Ok(f) => debug_assert(verify_feed_signature(f, [pubkey_b64()]).is_err(), "key injection rejected")
+    Err(_) => ()
+  }
+}
+
+test "signed_expiry_revocation_and_min_os_are_enforced" {
+  let pk = [pubkey_b64()]
+  let expiring = signed_feed(payload(",\"expires\":2000000000"), outer(""))
+  expect_err(check_for_update(expiring, 239, pinned_pubkeys=pk), "expiry needs a clock")
+  expect_err(check_for_update(expiring, 239, pinned_pubkeys=pk, now_unix=2000000001L), "expired feed rejected")
+  expect_full(check_for_update(expiring, 239, pinned_pubkeys=pk, now_unix=1900000000L), "unexpired feed accepted")
+
+  let revoked_build = signed_feed(payload(",\"revoked_builds\":[240]"), outer(""))
+  expect_err(check_for_update(revoked_build, 239, pinned_pubkeys=pk), "revoked build rejected")
+  let revoked_version = signed_feed(payload(",\"revoked_versions\":[\"2.4.0\"]"), outer(""))
+  expect_err(check_for_update(revoked_version, 239, pinned_pubkeys=pk), "revoked version rejected")
+
+  let min_os = signed_feed(payload(",\"min_os\":\"14.0\""), outer(""))
+  expect_err(check_for_update(min_os, 239, pinned_pubkeys=pk), "min_os needs current_os")
+  expect_err(check_for_update(min_os, 239, pinned_pubkeys=pk, current_os="13.5"), "older OS rejected")
+  expect_full(check_for_update(min_os, 239, pinned_pubkeys=pk, current_os="14.1"), "newer OS accepted")
+
+  let beta = signed_feed(payload(",\"channel\":\"beta\""), outer(""))
+  expect_err(check_for_update(beta, 239, pinned_pubkeys=pk, expected_channel="stable"), "channel mismatch")
+  expect_full(check_for_update(beta, 239, pinned_pubkeys=pk, expected_channel="beta"), "channel match")
+}
+
+fn legit_delta() -> String {
+  "{\"from\":239,\"file\":\"deltas/239-240.patch\",\"sha256\":\"" + delta_sha + "\",\"size\":512000}"
+}
+
+fn three_step(feed_json : String) -> Result[Option[RawArtifact], String] {
+  match parse_release_feed(feed_json) {
+    Ok(f) => verify_feed_signature(f, [pubkey_b64()], expected_kind="desktop")
+    Err(e) => Err(e)
+  }
+}
+
+test "outer_deltas_never_used_when_signed_raw_has_no_signed_deltas" {
+  let p = payload(raw_json(raw_sha, "20971520"))
+  let feed_json = signed_feed(p, outer(evil_deltas()))
+  expect_full(check(feed_json, 239), "outer deltas ignored when payload signs raw but no deltas")
+  match verify_release_feed(feed_json, [pubkey_b64()], expected_kind="desktop") {
+    Ok(v) => debug_assert(v.feed.deltas.length() == 0, "verified release has no outer deltas")
+    Err(e) => debug_assert(false, "verify_release_feed: \{e}")
+  }
+  debug_assert(three_step(feed_json).is_err(), "three-step rejects unsigned outer deltas")
+}
+
+test "three_step_rejects_outer_deltas_not_in_signed_payload" {
+  let raw = raw_json(raw_sha, "20971520")
+  // Signed `"deltas": []`.
+  let empty = payload(raw + ",\"deltas\":[]")
+  debug_assert(three_step(signed_feed(empty, outer(evil_deltas()))).is_err(), "signed [] + injected outer delta")
+  expect_full(check(signed_feed(empty, outer(evil_deltas())), 239), "signed [] + injected delta gives full")
+  // Signed `[legit]`.
+  let legit = payload(raw + ",\"deltas\":[" + legit_delta() + "]")
+  debug_assert(three_step(signed_feed(legit, outer(evil_deltas()))).is_err(), "signed [legit] + swapped outer delta")
+  debug_assert(
+    three_step(signed_feed(legit, outer(",\"deltas\":[" + legit_delta() + "," + evil_delta() + "]"))).is_err(),
+    "signed [legit] + appended outer delta",
+  )
+  match three_step(signed_feed(legit, outer(",\"deltas\":[" + legit_delta() + "]"))) {
+    Ok(Some(r)) => debug_assert(r.sha256 == raw_sha, "outer deltas equal to signed ones accepted")
+    _ => debug_assert(false, "expected signed raw for matching outer deltas")
+  }
+}
+
+test "outer_version_name_alias_is_bound_to_signed_version" {
+  let p = payload("")
+  let tail = ",\"versionCode\":240,\"file\":\"releases/app-2.4.0.dmg\",\"sha256\":\"" + full_sha + "\",\"size\":10485760"
+  let by_name = signed_feed(p, "\"versionName\":\"9.9.9\"" + tail)
+  expect_err(check(by_name, 239), "versionName alias tampered")
+  debug_assert(verify_release_feed(by_name, [pubkey_b64()]).is_err(), "verify_release_feed rejects versionName")
+  let mixed = signed_feed(p, "\"version\":123,\"versionName\":\"9.9.9\"" + tail)
+  match parse_release_feed(mixed) {
+    Ok(_) => {
+      expect_err(check(mixed, 239), "numeric version + versionName tampered")
+      debug_assert(verify_release_feed(mixed, [pubkey_b64()]).is_err(), "verify_release_feed rejects mixed")
+    }
+    Err(_) => ()
+  }
+  expect_full(check(signed_feed(p, "\"versionName\":\"2.4.0\"" + tail), 239), "matching versionName accepted")
+}
+
+test "signed_channel_needs_matching_expected_channel" {
+  let nightly = signed_feed(payload(",\"channel\":\"nightly\""), outer(""))
+  expect_err(check(nightly, 239), "default expected_channel rejects signed nightly")
+  expect_err(
+    check_for_update(nightly, 239, pinned_pubkeys=[pubkey_b64()], expected_channel="stable"),
+    "stable rejects nightly",
+  )
+  expect_err(
+    check_for_update(signed_feed(payload(""), outer("")), 239, pinned_pubkeys=[pubkey_b64()], expected_channel="stable"),
+    "stable rejects an unchanneled release",
+  )
+}
+
+test "select_artifact_rejects_bad_trusted_raw_and_zero_from" {
+  let feed = match parse_release_feed("{" + outer(evil_deltas()) + "}") {
+    Ok(f) => f
+    Err(e) => {
+      debug_assert(false, "parse: \{e}")
+      return
+    }
+  }
+  let bad_sha = RawArtifact::{ sha256: "ABC", size: 10L }
+  debug_assert(select_artifact(feed, 239, trusted_raw=Some(bad_sha)).is_err(), "malformed trusted raw sha")
+  let bad_size = RawArtifact::{ sha256: raw_sha, size: 0L }
+  debug_assert(select_artifact(feed, 239, trusted_raw=Some(bad_size)).is_err(), "non-positive trusted raw size")
+  let zero_from = ReleaseFeed::{
+    ..feed,
+    deltas: [FeedDelta::{ from: 0, file: "deltas/zero.patch", sha256: delta_sha, size: 10L }],
+  }
+  let raw = RawArtifact::{ sha256: raw_sha, size: 20971520L }
+  match select_artifact(zero_from, 0, trusted_raw=Some(raw)) {
+    Ok(Some(art)) => debug_assert(!art.is_delta, "from == 0 delta never selected")
+    _ => debug_assert(false, "expected full artifact for from == 0")
+  }
+}
+
+test "require_expiry_rejects_missing_or_zero_expires" {
+  let pk = [pubkey_b64()]
+  let none = signed_feed(payload(""), outer(""))
+  expect_err(check_for_update(none, 239, pinned_pubkeys=pk, require_expiry=true, now_unix=1900000000L), "missing expires")
+  let zero = signed_feed(payload(",\"expires\":0"), outer(""))
+  expect_err(check_for_update(zero, 239, pinned_pubkeys=pk, require_expiry=true, now_unix=1900000000L), "zero expires")
+  match parse_release_feed(none) {
+    Ok(f) => debug_assert(verify_feed_signature(f, pk, require_expiry=true).is_err(), "three-step require_expiry")
+    Err(e) => debug_assert(false, "parse: \{e}")
+  }
+  let ok = signed_feed(payload(",\"expires\":2000000000"), outer(""))
+  expect_full(check_for_update(ok, 239, pinned_pubkeys=pk, require_expiry=true, now_unix=1900000000L), "expires ok")
+}
+
+test "outer_raw_without_signed_raw_is_rejected" {
+  let feed_json = signed_feed(payload(""), outer(raw_json(raw_sha, "20971520")))
+  expect_err(check(feed_json, 230), "check_for_update rejects injected raw")
+  debug_assert(verify_release_feed(feed_json, [pubkey_b64()]).is_err(), "verify_release_feed rejects injected raw")
+  debug_assert(three_step(feed_json).is_err(), "verify_feed_signature rejects injected raw")
+}
