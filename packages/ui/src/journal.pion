@@ -344,20 +344,20 @@ fn journal_sample_mem() -> Unit {
 
 ///|
 fn journal_is_away() -> Bool {
-  (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
+  (journal_away.v && !journal_hidden.v) || frame_hidden_now()
 }
 
 ///|
-fn journal_maybe_roll_summary(seal : Seal, at : Double, away? : Bool) -> Unit {
-  let away = away.unwrap_or(false)
-
+/// The summary window rolled where it has run its time: `hidden`, the frame's hidden as its caller read it
+/// (frame_hidden_now). Its flags plain or labelled, not optional: a Bool wrapped in an Option is made anew each call.
+fn journal_maybe_roll_summary(seal : Seal, at : Double, hidden : Bool, away~ : Bool = false) -> Unit {
   if !away &&
   !journal_away.v &&
-  !hostapi::frame_hidden() &&
   seal != Seal::Hidden &&
   journal_counts[5] >= 0.0 &&
   at - journal_counts[5] >= journal_summary_roll_ms &&
-  journal_counts[0] > 0.0 {
+  journal_counts[0] > 0.0 &&
+  !hidden {
     journal_said_shown(at)
   }
 }
@@ -681,7 +681,7 @@ fn journal_flush_small() -> Unit {
       what: Done::Small(journal_small[0].to_int(), journal_small[1]),
       start: journal_small[2],
       end: journal_small[3],
-      notes: [],
+      notes: empty_journal_notes,
     }))
     journal_small.fill(0.0)
   }
@@ -689,10 +689,11 @@ fn journal_flush_small() -> Unit {
 
 ///|
 /// Drains accumulated `@hostapi.work_part` notes for the piece just finished, keeping the longest `journal_notes_kept`
-/// parts that took at least `journal_floor_ms`.
+/// parts that took at least `journal_floor_ms`. None noted: the shared empty_journal_notes, which nothing pushes to
+/// (journal_notes_own).
 fn journal_take_notes() -> Array[(String, Double)] {
   if journal_notes.is_empty() {
-    []
+    empty_journal_notes
   } else {
     let all = collections::arr_filter(journal_notes.to_array(), fn(n) { n.1 >= journal_floor_ms })
     journal_notes.clear()
@@ -706,10 +707,25 @@ fn journal_take_notes() -> Array[(String, Double)] {
 }
 
 ///|
+/// The notes of a piece none were taken for, shared by every such piece and never pushed to (journal_notes_own).
+// invar-process-global: immutable shared empty sentinel
+let empty_journal_notes : Array[(String, Double)] = []
+
+///|
+/// `notes` to push to: a new array in place of the shared empty_journal_notes, `notes` itself otherwise.
+fn journal_notes_own(notes : Array[(String, Double)]) -> Array[(String, Double)] {
+  if physical_equal(notes, empty_journal_notes) {
+    []
+  } else {
+    notes
+  }
+}
+
+///|
 /// A piece of work done from `start` to `end`: kept, or folded where it is short and of a kind that comes often (an
 /// event, what follows a frame). When `wall >= 4.0ms` and `cpu_ms >= 0.0`, attaches `("cpu", round_tenth(cpu_ms))`
 /// to `Worked.notes` (bypassing `journal_floor_ms` so OS preemption like wall=53.7ms, cpu=0.3ms is preserved).
-fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, late_ms? : Double, gpu_ms? : Double, gpu_dropped? : Int, taken_notes? : Option[Array[(String, Double)]]) -> Unit {
+fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, late_ms? : Double, gpu_ms? : Double, gpu_dropped? : Int, taken_notes? : Option[Array[(String, Double)]], away~ : Bool = journal_is_away()) -> Unit {
   let cpu_ms = cpu_ms.unwrap_or(-1.0)
   let late_ms = late_ms.unwrap_or(-1.0)
   let gpu_ms = gpu_ms.unwrap_or(-1.0)
@@ -717,7 +733,7 @@ fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, lat
   let taken_notes = match taken_notes { Some(v) => v, None => Option::None }
 
   let wall_ms = end - start
-  if !journal_is_away() {
+  if !away {
     if journal_counts[5] < 0.0 {
       journal_counts[5] = start
     }
@@ -725,20 +741,24 @@ fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, lat
   }
   // (what it went on, the longest first)
   // (a part 1 ms in all at least: its pieces summed by where it was made, each as short as work_part tells)
-  let notes : Array[(String, Double)] = match taken_notes {
+  let mut notes : Array[(String, Double)] = match taken_notes {
     Some(ns) => ns
     Option::None => journal_take_notes()
   }
   if wall_ms >= 4.0 && cpu_ms >= 0.0 {
+    notes = journal_notes_own(notes)
     notes.push(("cpu", journal_ms(cpu_ms)))
   }
   if late_ms > 0.0 {
+    notes = journal_notes_own(notes)
     notes.push(("late_ms", journal_ms(late_ms)))
   }
   if gpu_ms >= 0.0 {
+    notes = journal_notes_own(notes)
     notes.push(("gpu_ms", journal_ms(gpu_ms)))
   }
   if gpu_dropped > 0 {
+    notes = journal_notes_own(notes)
     notes.push(("gpu_dropped", gpu_dropped.to_double()))
   }
   let foldable = match what {
@@ -761,7 +781,7 @@ fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, lat
 ///|
 /// A frame asked of the host (h_request_frame, h_frame_owed, h_request_frame_on): the open interval waits on it.
 fn journal_wants() -> Unit {
-  if journal_away.v || hostapi::frame_hidden() {
+  if journal_away.v || frame_hidden_now() {
     return
   }
   if frame_running.v {
@@ -799,7 +819,7 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
   let taken_notes = match taken_notes { Some(v) => v, None => Option::None }
 
   let wall_ms = end - start
-  let notes : Array[(String, Double)] = match taken_notes {
+  let mut notes : Array[(String, Double)] = match taken_notes {
     Some(ns) => ns
     Option::None => journal_take_notes()
   }
@@ -811,12 +831,15 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
     return
   }
   if wall_ms >= 4.0 && cpu_ms >= 0.0 {
+    notes = journal_notes_own(notes)
     notes.push(("cpu", journal_ms(cpu_ms)))
   }
   if gpu_ms >= 0.0 {
+    notes = journal_notes_own(notes)
     notes.push(("gpu_ms", journal_ms(gpu_ms)))
   }
   if gpu_dropped > 0 {
+    notes = journal_notes_own(notes)
     notes.push(("gpu_dropped", gpu_dropped.to_double()))
   }
   let hang = Hang::{
@@ -859,29 +882,32 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
   let end = work_now()
   // (the thread's CPU read only where it is said: journal_work and journal_report_offscreen_piece note it from 4 ms)
   let c1 = if c0 >= 0.0 && end - start >= 4.0 { work_thread_cpu() } else { -1.0 }
-  if !journal_away.v && !journal_hidden.v && hostapi::frame_hidden() {
+  // (the host asked once: what the event is kept as and the interval it closes, read of it)
+  let hidden = frame_hidden_now()
+  if !journal_away.v && !journal_hidden.v && hidden {
     journal_report_offscreen_piece(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1))
     return
   }
+  let away = (journal_away.v && !journal_hidden.v) || hidden
   if what == "touch-move" {
     journal_moved.v = true
     if !journal_away.v && !journal_hidden.v && touch_move_tell.v is Some(f) {
       signals::untracked(f)
     }
   }
-  journal_work(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1))
+  journal_work(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1), away=away)
   if journal_hidden.v {
     journal_hidden.v = false
     journal_dirty_at.v = -1.0
     journal_asked.v = false
-    journal_seal(Seal::Hidden, end, away=false)
+    journal_seal(Seal::Hidden, end, away=false, hidden=hidden)
     journal_said_shown(end)
   } else if journal_away.v {
     journal_dirty_at.v = -1.0
     journal_asked.v = false
-    journal_seal(Seal::Hidden, end, away=true)
+    journal_seal(Seal::Hidden, end, away=true, hidden=hidden)
   } else if journal_dirty_at.v < 0.0 {
-    journal_seal(Seal::Idle, end, away=false)
+    journal_seal(Seal::Idle, end, away=false, hidden=hidden)
   }
 }
 
@@ -924,19 +950,30 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
   journal_tree_work.v = now
   let passes_was = journal_passes.v
   journal_passes.v = passes
-  let again_said : Array[String] = []
+  // (made only where a pass ran again: most frames none)
+  let mut again_said : Option[Array[String]] = None
   for i, n in again {
     let d = journal_since(n, journal_again.v[i])
     if d > 0 && i < view::again_names.length() {
-      again_said.push("\{view::again_names[i]}=\{d}")
+      let said = match again_said {
+        Some(a) => a
+        None => {
+          let a : Array[String] = []
+          again_said = Some(a)
+          a
+        }
+      }
+      said.push("\{view::again_names[i]}=\{d}")
     }
     journal_again.v[i] = n
   }
-  let offscreen = hostapi::frame_hidden() && !journal_away.v && !journal_hidden.v
+  // (the host asked once: what the frame is kept as and the interval it closes, read of it)
+  let hidden = frame_hidden_now()
+  let offscreen = hidden && !journal_away.v && !journal_hidden.v
   if !offscreen {
     journal_laid.v = journal_since(now.2, was.2) > 0
   }
-  let away = journal_is_away()
+  let away = (journal_away.v && !journal_hidden.v) || hidden
   let late = hostapi::frame_late()
   if !away && late > 0.0 {
     journal_late_bands[late_band(late)] += 1
@@ -944,7 +981,10 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
       journal_extra_ms[0] = late
     }
   }
-  let (gms, gdrop, gslow) = gpu_frame_consume()
+  let gms = gpu_frame_ms.v
+  let gdrop = gpu_frame_dropped.v
+  let gslow = gpu_frame_slow.v
+  gpu_frame_taken()
   // (what of the frame its worst would say, before its notes are told on: journal_work adds the cpu and gpu's to them)
   let (why_note, why_note_ms, why_glyph_ms) = match frame_notes {
     Some(ns) => frame_notes_why(ns)
@@ -963,7 +1003,10 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     laid: journal_since(now.2, was.2),
     measured: journal_since(now.3, was.3),
     passes: journal_since(passes, passes_was),
-    again: again_said.join(" "),
+    again: match again_said {
+      Some(a) => a.join(" ")
+      None => ""
+    },
     bindings: journal_since(bindings, bindings_was),
     why: why,
   })
@@ -972,10 +1015,10 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     journal_report_offscreen_piece(Done::Present, t3, t4, cpu_ms=journal_cpu_delta(c3, c4))
     return
   }
-  journal_work(frame_done, tw, t3, cpu_ms=journal_cpu_delta(cw, c3), late_ms=if away { -1.0 } else { late }, gpu_ms=gms, gpu_dropped=gdrop, taken_notes=frame_notes)
-  journal_work(Done::Present, t3, t4, cpu_ms=journal_cpu_delta(c3, c4))
+  journal_work(frame_done, tw, t3, cpu_ms=journal_cpu_delta(cw, c3), late_ms=if away { -1.0 } else { late }, gpu_ms=gms, gpu_dropped=gdrop, taken_notes=frame_notes, away=away)
+  journal_work(Done::Present, t3, t4, cpu_ms=journal_cpu_delta(c3, c4), away=away)
   if away {
-    journal_seal(Seal::Hidden, t4, away=true)
+    journal_seal(Seal::Hidden, t4, away=true, hidden=hidden)
   } else {
     journal_counts[0] += 1.0
     if journal_counts[0].to_int() % 60 == 1 {
@@ -1006,7 +1049,7 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
         })
       }
     }
-    journal_seal(Seal::Presented, t4, gpu_slow=gslow, away=false)
+    journal_seal(Seal::Presented, t4, gpu_slow=gslow, away=false, hidden=hidden)
     journal_presented.v = true
   }
   journal_dirty_at.v = -1.0
@@ -1046,37 +1089,38 @@ fn journal_frame_ended(t4 : Double, c4? : Double) -> Unit {
   let end = work_now()
   // (read only where it is said, as journal_event's)
   let cend = if c4 >= 0.0 && end - t4 >= 4.0 { work_thread_cpu() } else { -1.0 }
-  if !journal_away.v && !journal_hidden.v && hostapi::frame_hidden() {
+  // (the host asked once, as journal_event's)
+  let hidden = frame_hidden_now()
+  if !journal_away.v && !journal_hidden.v && hidden {
     journal_report_offscreen_piece(Done::FrameEnd, t4, end, cpu_ms=journal_cpu_delta(c4, cend))
     return
   }
-  journal_work(Done::FrameEnd, t4, end, cpu_ms=journal_cpu_delta(c4, cend))
+  let away = (journal_away.v && !journal_hidden.v) || hidden
+  journal_work(Done::FrameEnd, t4, end, cpu_ms=journal_cpu_delta(c4, cend), away=away)
   if journal_hidden.v {
     journal_hidden.v = false
     journal_asked.v = false
     journal_dirty_at.v = -1.0
-    journal_seal(Seal::Hidden, end, away=false)
+    journal_seal(Seal::Hidden, end, away=false, hidden=hidden)
     journal_said_shown(end)
   } else if journal_away.v {
     journal_asked.v = false
     journal_dirty_at.v = -1.0
-    journal_seal(Seal::Hidden, end, away=true)
+    journal_seal(Seal::Hidden, end, away=true, hidden=hidden)
   } else if journal_asked.v {
     journal_asked.v = false
     if journal_dirty_at.v < 0.0 {
       journal_dirty_at.v = t4
     }
   } else if journal_dirty_at.v < 0.0 {
-    journal_seal(Seal::Idle, end, away=false)
+    journal_seal(Seal::Idle, end, away=false, hidden=hidden)
   }
 }
 
 ///|
-/// The open interval closed by `seal` at `at`, looked over for a hang.
-fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Unit {
-  let gpu_slow = gpu_slow.unwrap_or(false)
-  let away = match away { Some(v) => v, None => journal_away.v }
-
+/// The open interval closed by `seal` at `at`, looked over for a hang; `hidden`, the frame's hidden as the caller read
+/// it (journal_maybe_roll_summary). Its flags labelled, not optional, as journal_maybe_roll_summary's.
+fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool = journal_away.v, hidden~ : Bool = frame_hidden_now()) -> Unit {
   journal_flush_small()
   let from = journal_at[1]
   let to = journal_at[0]
@@ -1092,7 +1136,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   journal_put(Entry::Boundary(seal, at))
   journal_at[1] = journal_at[0]
   if to == from {
-    journal_maybe_roll_summary(seal, at, away=away)
+    journal_maybe_roll_summary(seal, at, hidden, away=away)
     return
   }
   // (summed first with nothing made, as every frame closes one: what is kept of it only where it is a hang)
@@ -1104,7 +1148,6 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   // (what the frame waited on: all since it was asked for, what asked for it too; a frame the host drew of its own,
   // all of the interval)
   let mut waited = 0.0
-  let waits = fn(w : Worked) { dirty < 0.0 || w.end >= dirty }
   for i in first..<to {
     match journal_ring[(i % journal_cap)] {
       Entry::Work(payload_1) if (match payload_1.what { Small(k, ms) => true, _ => false }) => match payload_1.what { Small(k, ms) => {
@@ -1116,7 +1159,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
         pieces += 1
         work += w.ms()
         longest = dmax(longest, w.ms())
-        if waits(w) {
+        if dirty < 0.0 || w.end >= dirty {
           waited += w.ms()
         }
       }
@@ -1132,14 +1175,14 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
     Stall
   } else if seal == Seal::Presented {
     if lost > 0 || (waited + small_ms < probe_slow_ms && !gpu_slow) {
-      journal_maybe_roll_summary(seal, at, away=away)
+      journal_maybe_roll_summary(seal, at, hidden, away=away)
       return
     }
     LateFrame
   } else if longest >= probe_slow_ms {
     Blocking
   } else {
-    journal_maybe_roll_summary(seal, at, away=away)
+    journal_maybe_roll_summary(seal, at, hidden, away=away)
     return
   }
   let mut contributors : Array[Worked] = []
@@ -1147,7 +1190,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
     if journal_ring[(i % journal_cap)] is Entry::Work(w) && !(w.what is Small(_, _)) {
       let made = match trigger {
         Stall => w.ms() >= hang_stall_ms
-        LateFrame => waits(w)
+        LateFrame => dirty < 0.0 || w.end >= dirty
         Blocking => w.ms() >= probe_slow_ms
       }
       if made {
@@ -1209,7 +1252,7 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Uni
   if hang_tell.v is Some(f) {
     signals::untracked(fn() { f(hang, !away) })
   }
-  journal_maybe_roll_summary(seal, at, away=away)
+  journal_maybe_roll_summary(seal, at, hidden, away=away)
 }
 
 ///|

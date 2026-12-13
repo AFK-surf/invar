@@ -1,0 +1,326 @@
+import "hostapi"
+import "signals"
+import "view"
+
+// frame_meter.pion / journal.pion: the host is asked whether the frame is hidden once as a frame begins and read from
+// there by all the frame says (frame_hidden_now), once per event or frame end outside any frame; what is kept of the
+// frames, events and summaries the same as before. The notes of a piece none were taken for are one shared empty
+// array nothing pushes to; the interval's waits and the frame's passes run again said as before.
+
+fn jfh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("journal frame hidden fast: " + msg)
+  }
+}
+
+///|
+fn jfh_tree(tick : signals::Signal[Int]) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t
+}
+
+///|
+fn jfh_step(t : Tester, tick : signals::Signal[Int]) -> Unit {
+  tick.set(tick.untracked() + 1)
+  t.fake.wants = true
+}
+
+///|
+/// The host's frame_hidden counted: each ask adds one to `calls` and says `hidden`.
+fn jfh_count(hidden : signals::Ref[Bool], calls : signals::Ref[Int]) -> Unit {
+  hostapi::host().frame_hidden = Some(fn() {
+    calls.v = calls.v + 1
+    hidden.v
+  })
+}
+
+///|
+/// The last piece kept, its notes.
+fn jfh_last_notes() -> Array[(String, Double)] {
+  let mut out : Array[(String, Double)] = []
+  for e in journal() {
+    if e is Entry::Work(w) {
+      out = w.notes
+    }
+  }
+  out
+}
+
+///|
+/// The last frame kept, what it said of the passes run again.
+fn jfh_last_again() -> Option[String] {
+  let mut out : Option[String] = None
+  for e in journal() {
+    if e is Entry::Work(w) && w.what is Done::Frame(f) {
+      out = Some(f.again)
+    }
+  }
+  out
+}
+
+///|
+test "journal frame hidden: a frame asks the host once whether it is hidden, hidden or shown" {
+  let tick = signals::signal(0)
+  let t = jfh_tree(tick)
+  t.draw()
+  journal_reset()
+  let was = hostapi::host().frame_hidden
+  let hidden = signals::ref_new(false)
+  let calls = signals::ref_new(0)
+  jfh_count(hidden, calls)
+  // (shown: asked once, the frame counted in the window's digest and the summary)
+  jfh_step(t, tick)
+  let frames0 = journal_counts[0]
+  let win0 = fw_win_frames[0]
+  calls.v = 0
+  t.frame(ms=16.0)
+  jfh_check(calls.v == 1, "shown frame: asked \{calls.v} times")
+  jfh_check(journal_counts[0] == frames0 + 1.0 && fw_win_frames[0] == win0 + 1, "shown frame counted")
+  jfh_check(fw_frames_open.v == 0 && !fw_frame_hidden.v && !fw_frame_away.v, "after the frame: none open, nothing kept")
+  // (hidden: asked once, counted in neither)
+  hidden.v = true
+  jfh_step(t, tick)
+  let frames1 = journal_counts[0]
+  let win1 = fw_win_frames[0]
+  calls.v = 0
+  t.frame(ms=16.0)
+  jfh_check(calls.v == 1, "hidden frame: asked \{calls.v} times")
+  jfh_check(journal_counts[0] == frames1 && fw_win_frames[0] == win1, "hidden frame not counted")
+  jfh_check(!fw_frame_hidden.v && !fw_frame_away.v, "hidden frame: nothing kept after it")
+  // (shown again: the next frame counted at once)
+  hidden.v = false
+  jfh_step(t, tick)
+  calls.v = 0
+  t.frame(ms=16.0)
+  jfh_check(calls.v == 1, "shown again: asked \{calls.v} times")
+  jfh_check(journal_counts[0] == frames1 + 1.0 && fw_win_frames[0] == win1 + 1, "shown again counted")
+  hostapi::host().frame_hidden = was
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "journal frame hidden: an event, a frame or its end outside any frame asks the host once" {
+  let t = jfh_tree(signals::signal(0))
+  t.draw()
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  set_work_clock(Some(fn() { now.v }))
+  let was = hostapi::host().frame_hidden
+  let hidden = signals::ref_new(false)
+  let calls = signals::ref_new(0)
+  jfh_count(hidden, calls)
+  let c = g()
+  for h in [false, true] {
+    hidden.v = h
+    // (240 events a second: each asks once)
+    for i in 0..<8 {
+      let start = now.v
+      now.v = start + (if i % 2 == 0 { 0.25 } else { 6.0 })
+      calls.v = 0
+      journal_event("touch-move", start)
+      jfh_check(calls.v == 1, "event (hidden \{h}): asked \{calls.v} times")
+      now.v = now.v + 4.0
+    }
+    let tw = now.v
+    calls.v = 0
+    journal_frame(c, tw, tw + 1.0, tw + 3.0, tw + 4.0, frame_notes=Some(journal_take_notes()))
+    jfh_check(calls.v == 1, "frame (hidden \{h}): asked \{calls.v} times")
+    now.v = tw + 5.0
+    calls.v = 0
+    journal_frame_ended(tw + 4.0)
+    jfh_check(calls.v == 1, "frame end (hidden \{h}): asked \{calls.v} times")
+    now.v = tw + 16.0
+  }
+  hostapi::host().frame_hidden = was
+  set_work_clock(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "journal frame hidden: the shared empty notes are never pushed to, the notes said as before" {
+  let t = jfh_tree(signals::signal(0))
+  t.draw()
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  set_work_clock(Some(fn() { now.v }))
+  let none = journal_take_notes()
+  jfh_check(physical_equal(none, empty_journal_notes), "none noted: the shared empty notes")
+  let c = g()
+  // (fast frames: nothing noted, the shared notes kept as they are)
+  for _ in 0..<3 {
+    let tw = now.v
+    journal_frame(c, tw, tw + 1.0, tw + 2.0, tw + 2.5, frame_notes=Some(journal_take_notes()))
+    now.v = tw + 3.0
+    journal_frame_ended(tw + 2.5)
+    now.v = tw + 16.0
+  }
+  jfh_check(empty_journal_notes.is_empty(), "fast frames: the shared notes empty")
+  // (a slow piece with its cpu, late, gpu and frames dropped: said in that order, the shared notes untouched)
+  journal_work(Done::Present, 2000.0, 2010.0, cpu_ms=3.04, late_ms=2.0, gpu_ms=1.26, gpu_dropped=2, taken_notes=Some(journal_take_notes()))
+  let ns = jfh_last_notes()
+  jfh_check(ns.length() == 4 && ns[0] == ("cpu", 3.0) && ns[1] == ("late_ms", 2.0) && ns[2] == ("gpu_ms", 1.3) && ns[3] == ("gpu_dropped", 2.0), "notes in order: \{ns.length()}")
+  jfh_check(!physical_equal(ns, empty_journal_notes) && empty_journal_notes.is_empty(), "slow piece: its own notes")
+  // (the same with none taken: asked of journal_take_notes itself)
+  journal_work(Done::Present, 2020.0, 2030.0, cpu_ms=5.0)
+  let ns = jfh_last_notes()
+  jfh_check(ns.length() == 1 && ns[0] == ("cpu", 5.0) && empty_journal_notes.is_empty(), "none taken: its own notes")
+  // (a piece of 4 ms or less with none of these: the shared notes, still empty)
+  journal_work(Done::Present, 2040.0, 2042.0, cpu_ms=1.0)
+  jfh_check(physical_equal(jfh_last_notes(), empty_journal_notes) && empty_journal_notes.is_empty(), "nothing said: shared")
+  // (notes taken that are its own: pushed to in place, as before)
+  journal_notes.set("svg raster", 8.0)
+  let mine = journal_take_notes()
+  jfh_check(!physical_equal(mine, empty_journal_notes) && mine.length() == 1, "noted: its own array")
+  journal_work(Done::Present, 2050.0, 2060.0, gpu_ms=0.5, taken_notes=Some(mine))
+  let ns = jfh_last_notes()
+  jfh_check(physical_equal(ns, mine) && ns.length() == 2 && ns[0] == ("svg raster", 8.0) && ns[1] == ("gpu_ms", 0.5), "own notes pushed to")
+  // (an offscreen slow piece: its notes its own, the shared ones untouched)
+  let was = hostapi::host().frame_hidden
+  hostapi::host().frame_hidden = Some(fn() { true })
+  let found = hangs().length()
+  journal_report_offscreen_piece(Done::Present, 3000.0, 3030.0, cpu_ms=4.0, gpu_ms=2.0, gpu_dropped=1, taken_notes=Some(journal_take_notes()))
+  hostapi::host().frame_hidden = was
+  let hs = hangs()
+  jfh_check(hs.length() == found + 1, "offscreen slow piece found")
+  let ons = hs[hs.length() - 1].contributors[0].notes
+  jfh_check(ons.length() == 3 && ons[0] == ("cpu", 4.0) && ons[1] == ("gpu_ms", 2.0) && ons[2] == ("gpu_dropped", 1.0), "offscreen notes in order")
+  jfh_check(empty_journal_notes.is_empty(), "offscreen: the shared notes empty")
+  // (folded pieces: the shared notes)
+  for i in 0..<3 {
+    let s = 4000.0 + i.to_double()
+    journal_work(Done::FrameEnd, s, s + 0.5)
+  }
+  journal_flush_small()
+  jfh_check(physical_equal(jfh_last_notes(), empty_journal_notes) && empty_journal_notes.is_empty(), "folded: shared, empty")
+  set_work_clock(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+/// An interval of three 13 ms pieces ending at 110, 120 and 130 closed by a frame presented at 131, the frame asked
+/// for at `dirty` (late from 24 ms waited on): the ends of the late frame's contributors, latest first; none where it
+/// was not late.
+fn jfh_late_ends(dirty : Double) -> Array[Double] {
+  journal_reset()
+  journal_dirty_at.v = dirty
+  for e in [110.0, 120.0, 130.0] {
+    journal_work(Done::Present, e - 13.0, e, away=false)
+  }
+  journal_seal(Seal::Presented, 131.0, away=false, hidden=false)
+  let ends : Array[Double] = []
+  for h in hangs() {
+    if h.trigger is HangTrigger::LateFrame {
+      for w in h.contributors {
+        ends.push(w.end)
+      }
+    }
+  }
+  ends
+}
+
+///|
+fn jfh_ends_are(got : Array[Double], want : Array[Double]) -> Bool {
+  if got.length() != want.length() {
+    return false
+  }
+  for w in want {
+    let mut n = 0
+    for g in got {
+      if g == w {
+        n += 1
+      }
+    }
+    if n != 1 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+test "journal frame hidden: what a late frame waited on, at each edge of when it was asked for" {
+  let t = jfh_tree(signals::signal(0))
+  t.draw()
+  // (none asked: all of it waited on)
+  let all = jfh_late_ends(-1.0)
+  jfh_check(jfh_ends_are(all, [110.0, 120.0, 130.0]), "none asked: \{all.length()}")
+  // (asked at 120: the piece ending before it not, the one ending at it and after it waited on, 26 ms)
+  let at = jfh_late_ends(120.0)
+  jfh_check(jfh_ends_are(at, [120.0, 130.0]), "asked at 120: \{at.length()}")
+  // (asked just before 120: the same two)
+  let before = jfh_late_ends(119.5)
+  jfh_check(jfh_ends_are(before, [120.0, 130.0]), "asked at 119.5: \{before.length()}")
+  // (asked just after 120: the last alone, 13 ms waited, not late)
+  let after = jfh_late_ends(120.5)
+  jfh_check(after.length() == 0, "asked at 120.5: not late, \{after.length()}")
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "journal frame hidden: the passes run again said as before, empty or not" {
+  let t = jfh_tree(signals::signal(0))
+  t.draw()
+  journal_reset()
+  let now = signals::ref_new(1000.0)
+  set_work_clock(Some(fn() { now.v }))
+  let c = g()
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic()
+  }
+  // (none again: said "")
+  let tw = now.v
+  journal_frame(c, tw, tw + 1.0, tw + 2.0, tw + 2.5)
+  jfh_check(jfh_last_again() == Some(""), "none again: empty")
+  // (two kinds again since the frame before: named in order, joined by a space)
+  let again = tree.work().again
+  journal_again.v[1] = again[1] - 2
+  journal_again.v[3] = again[3] - 5
+  let tw = tw + 16.0
+  now.v = tw
+  journal_frame(c, tw, tw + 1.0, tw + 2.0, tw + 2.5)
+  let said = jfh_last_again().unwrap_or("?")
+  jfh_check(said == "\{view::again_names[1]}=2 \{view::again_names[3]}=5", "again said: \{said}")
+  // (the frame after: none again)
+  let tw = tw + 16.0
+  now.v = tw
+  journal_frame(c, tw, tw + 1.0, tw + 2.0, tw + 2.5)
+  jfh_check(jfh_last_again() == Some(""), "none again after: empty")
+  set_work_clock(None)
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "journal frame hidden: a run's reset leaves no frame open and nothing of one kept" {
+  let t = jfh_tree(signals::signal(0))
+  t.draw()
+  fw_frames_open.v = 3
+  fw_frame_hidden.v = true
+  fw_frame_away.v = true
+  journal_reset()
+  jfh_check(fw_frames_open.v == 0 && !fw_frame_hidden.v && !fw_frame_away.v, "journal_reset: none open, nothing kept")
+  fw_frames_open.v = 1
+  fw_frame_hidden.v = true
+  fw_frame_away.v = true
+  frame_work_reset()
+  jfh_check(fw_frames_open.v == 0 && !fw_frame_hidden.v && !fw_frame_away.v, "frame_work_reset: none open, nothing kept")
+  // (outside any frame the host is asked, not what a frame kept)
+  let was = hostapi::host().frame_hidden
+  hostapi::host().frame_hidden = Some(fn() { false })
+  fw_frame_hidden.v = true
+  jfh_check(!frame_hidden_now(), "outside a frame: asked of the host")
+  fw_frame_hidden.v = false
+  hostapi::host().frame_hidden = was
+  t.dispose()
+}

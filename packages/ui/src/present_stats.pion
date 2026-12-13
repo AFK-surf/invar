@@ -75,7 +75,7 @@ fn present_display_known() -> Bool {
 ///|
 /// What the host settled since it was last asked, taken: added to the window shown, or let go of while it is away.
 fn present_sample_consume() -> Unit {
-  let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
+  let away = (journal_away.v && !journal_hidden.v) || frame_hidden_now()
   present_sample_arrive(away)
 }
 

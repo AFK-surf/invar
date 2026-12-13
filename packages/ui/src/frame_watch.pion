@@ -1628,7 +1628,7 @@ pub struct GpuFrames {
 /// A frame drawn, the GPU's time of the last the host finished `gms` (-1: not known) and the frames it never drew in
 /// all `dropped` (called at the start of `on_frame` for GpuFrames / journal telemetry).
 fn gpu_frames_count(gms : Double, dropped : Int) -> Unit {
-  let away = (journal_away.v && !journal_hidden.v) || hostapi::frame_hidden()
+  let away = (journal_away.v && !journal_hidden.v) || frame_hidden_now()
   // (what the drawing side did by class, where its host tells them apart: frame_meter.pion; -1 none told)
   let harm = present_arrive(away)
   if away {
@@ -1705,13 +1705,12 @@ fn gpu_frames_count(gms : Double, dropped : Int) -> Unit {
   }
 }
 ///|
-/// Take and clear the current frame's GPU telemetry for journal_frame.
-fn gpu_frame_consume() -> (Double, Int, Bool) {
-  let res = (gpu_frame_ms.v, gpu_frame_dropped.v, gpu_frame_slow.v)
+/// Clear the current frame's GPU telemetry once journal_frame has read it (gpu_frame_ms, gpu_frame_dropped,
+/// gpu_frame_slow, read in place: a tuple handed back is made anew each frame wherever the call is not inlined).
+fn gpu_frame_taken() -> Unit {
   gpu_frame_ms.v = -1.0
   gpu_frame_dropped.v = 0
   gpu_frame_slow.v = false
-  res
 }
 
 ///|
