@@ -30,8 +30,6 @@ let order_said : collections::Cell[Bool] = collections::cell(false)
 
 let performing_now : collections::Cell[Bool] = collections::cell(false)
 
-let measuring_outside : collections::Cell[Bool] = collections::cell(false)
-
 let generation : collections::Cell[Int] = collections::cell(0)
 let layout_ticket : collections::Cell[Int] = collections::cell(0)
 
