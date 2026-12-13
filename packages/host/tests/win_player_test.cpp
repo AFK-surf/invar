@@ -1033,7 +1033,8 @@ static void check_seek_order() {
     bool ended = false, stays_ended = false, paused = true, refuses_zero = false;
     BOOL muted = FALSE;
     double rate = 1, def = 1;
-    HRESULT mute_hr = S_OK, play_hr = S_OK, seek_hr = S_OK;
+    HRESULT mute_hr = S_OK, play_hr = S_OK, pause_hr = S_OK, seek_hr = S_OK;
+    int pause_failures = 0;
     int restarts = 0;
     HRESULT SetMuted(BOOL m) {
       calls += m ? "mute " : "unmute ";
@@ -1063,6 +1064,11 @@ static void check_seek_order() {
     }
     HRESULT Pause() {
       calls += "pause ";
+      if (pause_failures > 0) {
+        --pause_failures;
+        return E_FAIL;
+      }
+      if (FAILED(pause_hr)) return pause_hr;
       paused = true;
       return S_OK;
     }
@@ -1090,14 +1096,16 @@ static void check_seek_order() {
     r.seek(true);
     CHECK(r.e.calls == "mute zero play seek ");
     CHECK(SUCCEEDED(r.out.drive) && SUCCEEDED(r.out.seek) && r.out.seeked);
-    CHECK(r.p.seek_drive && r.p.seek_deadline > 0 && r.e.muted && r.e.rate == 0 && r.e.def == 0 && !r.e.paused);
+    CHECK(r.p.seek_drive && r.p.seek_drive_running && r.p.seek_deadline > 0 && r.e.muted && r.e.rate == 0 &&
+          r.e.def == 0 && !r.e.paused);
   }
   // A source without zero rate stays paused through its seek, as before.
   {
     Run r;
     r.e.refuses_zero = true;
     r.seek(true);
-    CHECK(r.e.calls == "mute zero pause seek " && SUCCEEDED(r.out.drive) && r.out.seeked && r.e.paused);
+    CHECK(r.e.calls == "mute zero pause seek " && SUCCEEDED(r.out.drive) && r.out.seeked && r.p.seek_drive &&
+          r.p.seek_drive_running && r.e.paused);
   }
   // (b) Never play an ended engine before its new time.
   for (bool refuses_zero : {false, true}) {
@@ -1106,14 +1114,41 @@ static void check_seek_order() {
     r.e.refuses_zero = refuses_zero;
     r.seek(true);
     CHECK(r.e.calls == (refuses_zero ? "mute zero seek zero pause " : "mute zero seek zero play "));
-    CHECK(SUCCEEDED(r.out.drive) && r.out.seeked && r.p.seek_drive && r.e.muted && r.e.restarts == 0);
+    CHECK(SUCCEEDED(r.out.drive) && r.out.seeked && r.p.seek_drive && r.p.seek_drive_running && r.e.muted &&
+          r.e.restarts == 0);
     CHECK(r.e.paused == refuses_zero);
   }
+  // When IsEnded() clears asynchronously at SEEKED, win_player_drive_on finishes the zero-rate Play() without re-muting.
   {
     Run r;
     r.e.ended = r.e.stays_ended = true;
     r.seek(true);
-    CHECK(r.e.calls == "mute zero seek " && r.out.seeked && r.p.seek_drive && r.e.paused && r.e.restarts == 0);
+    CHECK(SUCCEEDED(r.out.drive) && r.out.seeked && r.p.seek_drive && !r.p.seek_drive_running &&
+          r.e.calls == "mute zero seek " && r.e.paused && r.e.restarts == 0);
+    r.e.ended = false;
+    r.e.calls.clear();
+    CHECK(SUCCEEDED(win_player_drive_on(&r.p, &r.e)));
+    CHECK(r.p.seek_drive && r.p.seek_drive_running && r.e.calls == "zero play " && !r.e.paused && r.e.restarts == 0);
+  }
+  // An ended unpaused source that refuses zero rate pauses before Seek(), and restores cleanly if Pause() fails.
+  {
+    Run r;
+    r.e.ended = true;
+    r.e.paused = false;
+    r.e.refuses_zero = true;
+    r.seek(true);
+    CHECK(r.e.calls == "mute zero pause seek zero pause " && SUCCEEDED(r.out.drive) && r.out.seeked &&
+          r.p.seek_drive && r.p.seek_drive_running && r.e.paused && r.e.restarts == 0);
+  }
+  {
+    Run r;
+    r.e.ended = true;
+    r.e.paused = false;
+    r.e.refuses_zero = true;
+    r.e.pause_failures = 1;
+    r.seek(true);
+    CHECK(FAILED(r.out.drive) && !r.out.seeked && !r.p.seek_drive && !r.p.seek_drive_running && !r.e.muted &&
+          r.e.paused);
   }
   // (c) A drive that does not start leaves the time alone.
   for (int fault = 0; fault < 3; ++fault) {
@@ -1124,11 +1159,12 @@ static void check_seek_order() {
     r.p.rate = 0.5;
     r.seek(true);
     CHECK(r.e.calls == (fault == 1 ? "mute zero play " : "mute "));
-    CHECK(FAILED(r.out.drive) && !r.out.seeked && r.p.seek_drive);
+    CHECK(FAILED(r.out.drive) && !r.out.seeked && r.p.seek_drive && !r.p.seek_drive_running);
     // The failure is the caller's: win_player_fail restores the engine.
     r.e.calls.clear();
     CHECK(SUCCEEDED(win_player_restore_on(&r.p, &r.e)));
-    CHECK(r.e.calls == "pause rate unmute " && !r.p.seek_drive && !r.e.muted && r.e.rate == 0.5 && r.e.def == 0.5);
+    CHECK(r.e.calls == "pause rate unmute " && !r.p.seek_drive && !r.p.seek_drive_running && !r.e.muted &&
+          r.e.rate == 0.5 && r.e.def == 0.5);
   }
   // (d) A refused time puts back the mute and rate at once.
   for (bool ended : {false, true}) {
@@ -1139,16 +1175,33 @@ static void check_seek_order() {
     r.seek(true);
     CHECK(r.e.calls == (ended ? "mute zero seek pause rate unmute " : "mute zero play seek pause rate unmute "));
     CHECK(SUCCEEDED(r.out.drive) && FAILED(r.out.seek) && !r.out.seeked);
-    CHECK(!r.p.seek_drive && !r.p.seek_deadline && !r.e.muted && r.e.paused);
+    CHECK(!r.p.seek_drive && !r.p.seek_drive_running && !r.p.seek_deadline && !r.e.muted && r.e.paused);
     CHECK(r.e.rate == 0.5 && r.e.def == 0.5 && r.e.restarts == 0);
+  }
+  // When both Seek() and restore fail, surface the restore failure through out.drive.
+  {
+    Run r;
+    r.e.seek_hr = E_FAIL;
+    r.e.pause_hr = E_FAIL;
+    r.seek(true);
+    CHECK(FAILED(r.out.seek) && FAILED(r.out.drive) && !r.out.seeked && !r.p.seek_drive && !r.p.seek_drive_running);
+  }
+  // Without a drive, a refused Seek() leaves mute, rate and pause untouched.
+  {
+    Run r;
+    r.e.seek_hr = E_FAIL;
+    r.seek(false);
+    CHECK(FAILED(r.out.seek) && SUCCEEDED(r.out.drive) && !r.out.seeked && r.e.calls == "seek " &&
+          !r.p.seek_drive && !r.p.seek_drive_running && !r.e.muted && r.e.rate == 1 && r.e.def == 1 && r.e.paused);
   }
   // (e) Paused audio, a playing engine and a running drive go straight to the time.
   for (int c = 0; c < 3; ++c) {
     Run r;
     r.p.want_play = c == 1;
-    r.p.seek_drive = c == 2;
+    r.p.seek_drive = r.p.seek_drive_running = c == 2;
     r.seek(c != 0);
-    CHECK(r.e.calls == "seek " && r.out.seeked && r.p.seek_drive == (c == 2) && !r.e.muted && r.e.rate == 1);
+    CHECK(r.e.calls == "seek " && r.out.seeked && r.p.seek_drive == (c == 2) &&
+          r.p.seek_drive_running == (c == 2) && !r.e.muted && r.e.rate == 1);
   }
 }
 
@@ -1461,6 +1514,32 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
     REQUIRE(!win_player_pacer_thread);
   }
   win_player_control(v, 4, 1);
+
+  // Natural play-to-end followed by a paused backward seek must decode the target frame.
+  win_player_set_visible(v, true);
+  win_player_control(v, 3, 1700);
+  if (!await_player(v, bytes, "seek to 1.7s before end", [&] {
+        return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
+      })) return;
+  red = red_at(v, 60, 12);
+  REQUIRE(red >= 0 && red < 150);
+  win_player_control(v, 1, 0);
+  if (!await_player(v, bytes, "play to end before paused seek", [&] {
+        return v->ended == 1 && !v->playing && !win_player_pacer_thread;
+      })) return;
+  REQUIRE(!p->want_play);
+  win_player_control(v, 3, 200);
+  if (!await_player(v, bytes, "paused seek after end", [&] {
+        return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
+      })) return;
+  REQUIRE(fabs(p->engine->GetCurrentTime() - 0.2) < 0.1);
+  REQUIRE(fabs(v->pos - 200) < 100);
+  REQUIRE(!v->ended && !v->playing && !v->buffering);
+  REQUIRE(!p->seek_drive && !p->seek_drive_running && p->engine->IsPaused());
+  REQUIRE(p->engine->GetPlaybackRate() == 1 && p->engine->GetDefaultPlaybackRate() == 1 &&
+          !!p->engine->GetMuted() == p->muted_headless);
+  REQUIRE(red_at(v, 60, 12) > 185);
+  REQUIRE(!win_player_pacer_thread);
 
   win_player_control(v, 1, 0);
   REQUIRE(win_player_pacer_thread != NULL);
