@@ -19,6 +19,7 @@ struct InvarUiCtxSnap {
   inset_said : signals::Signal[Option[Bool]]
   glass_forced : signals::Signal[Int]
   glass_material : signals::Signal[GlassMaterial]
+  glass_edge_blurs : signals::Signal[Bool]
   inset : HostSaid[Bool]
   zoomed : HostSaid[Bool]
   snap : HostSaid[Int]
@@ -236,6 +237,7 @@ fn invar_ui_ctx_snapshot() -> InvarUiCtxSnap {
     inset_said: tree_inset_said.v,
     glass_forced: glass_forced_said.v,
     glass_material: glass_material_said.v,
+    glass_edge_blurs: glass_edge_blurs_said.v,
     inset: inset_said.v,
     zoomed: zoomed_said.v,
     snap: snap_said.v,
@@ -255,6 +257,7 @@ fn invar_ui_ctx_restore(snap : InvarUiCtxSnap) -> Unit {
   tree_inset_said.v = snap.inset_said
   glass_forced_said.v = snap.glass_forced
   glass_material_said.v = snap.glass_material
+  glass_edge_blurs_said.v = snap.glass_edge_blurs
   inset_said.v = snap.inset
   zoomed_said.v = snap.zoomed
   snap_said.v = snap.snap
@@ -312,6 +315,7 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   let saved_inset_said = signals::signal(tree_inset_said.v.untracked(), same=fn(a, b) { a == b })
   let saved_glass = signals::signal(glass_forced_said.v.untracked(), same=fn(a, b) { a == b })
   let saved_material = signals::signal(glass_material_said.v.untracked(), same=fn(a, b) { a == b })
+  let saved_edge_blurs = signals::signal(glass_edge_blurs_said.v.untracked(), same=fn(a, b) { a == b })
   let saved_inset = host_said_detached_clone(inset_said.v)
   let saved_zoomed = host_said_detached_clone(zoomed_said.v)
   let saved_snap = host_said_detached_clone(snap_said.v)
@@ -331,6 +335,7 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
     tree_inset_said.v = saved_inset_said
     glass_forced_said.v = saved_glass
     glass_material_said.v = saved_material
+    glass_edge_blurs_said.v = saved_edge_blurs
     inset_said.v = saved_inset
     zoomed_said.v = saved_zoomed
     snap_said.v = saved_snap
@@ -378,6 +383,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
     let cap_inset_said = tree_inset_said.v
     let cap_glass_forced = glass_forced_said.v
     let cap_glass_material = glass_material_said.v
+    let cap_glass_edge_blurs = glass_edge_blurs_said.v
     let cap_inset = inset_said.v
     let cap_zoomed = zoomed_said.v
     let cap_snap = snap_said.v
@@ -416,6 +422,7 @@ fn register_invar_window_reactive_ctx() -> Unit {
         tree_inset_said.v = cap_inset_said
         glass_forced_said.v = cap_glass_forced
         glass_material_said.v = cap_glass_material
+        glass_edge_blurs_said.v = cap_glass_edge_blurs
         inset_said.v = cap_inset
         zoomed_said.v = cap_zoomed
         snap_said.v = cap_snap

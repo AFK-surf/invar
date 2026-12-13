@@ -1276,6 +1276,7 @@ let glass_paint : GlassPaint = GlassPaint::{
   run_start: -1,
   run_len: 0,
   solid: false,
+  edge_solid: false,
   material: GlassMaterial::Liquid,
   contrast: false,
   forced: -1,
@@ -1292,6 +1293,8 @@ let glass_forced_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(si
 let glass_light_angle_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal(0.0, same=fn(a, b) { a == b }))
 
 let glass_material_said : signals::Ref[signals::Signal[GlassMaterial]] = signals::ref_new(signals::signal(Liquid, same=fn(a, b) { a == b }),)
+
+let glass_edge_blurs_said : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false, same=fn(a, b) { a == b }))
 
 let frosted_frost : Double = 0.22
 

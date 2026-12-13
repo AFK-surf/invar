@@ -1,0 +1,134 @@
+import "paint"
+import "signals"
+import "view"
+
+///|
+/// The glass instances (kind 5 frosted, kind 6 liquid) a 400x300 tree with one progressive scroll edge and one plain
+/// frosted panel draws with the window as `set` makes it, as (progressive's, panel's).
+fn edge_blur_kinds(set : () -> Unit) -> (Int, Int) {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(page : view::View) {
+        page.width(400.0).height(300.0)
+        page.box(fn(edge : view::View) {
+          edge
+          .over(true)
+          .width(400.0)
+          .height(60.0)
+          .glass(paint::Glass::frosted(blur=8.5, tint=0xFFFFFFF5L, solid=0xFFFFFFFFL, progressive=true))
+        })
+        page.box(fn(panel : view::View) {
+          panel
+          .over(true)
+          .offset((100.0, 150.0))
+          .width(120.0)
+          .height(80.0)
+          .glass(paint::Glass::frosted(blur=8.5, tint=0xFFFFFFF5L, solid=0xFFFFFFFFL))
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  set()
+  t.draw()
+  let mut edge = 0
+  let mut panel = 0
+  for a in t.drawn_instances() {
+    if a.length() > 5 && (a[5] == 5.0 || a[5] == 6.0) {
+      if a[1] < 100.0 {
+        edge += 1
+      } else {
+        panel += 1
+      }
+    }
+  }
+  (edge, panel)
+}
+
+test "a window drawn solid keeps its progressive scroll edges blurred only where set_glass_edge_blurs says, and only for its material" {
+  // (the material alone: every glass solid, edges too)
+  let solid_only = edge_blur_kinds(fn() { set_glass_material(GlassMaterial::Solid) })
+  if solid_only != (0, 0) {
+    panic("Solid material: glass drawn \{solid_only.0}, \{solid_only.1}")
+  }
+  if !signals::untracked(fn() { glass_edge_solid() }) {
+    panic("Solid material: edges not solid")
+  }
+  // (kept: the edge blurred, the panel still solid)
+  let (edge, panel) = edge_blur_kinds(fn() {
+    set_glass_material(GlassMaterial::Solid)
+    set_glass_edge_blurs(true)
+  })
+  if !(edge > 0 && panel == 0) {
+    panic("edge blurs kept: edge \{edge}, panel \{panel}")
+  }
+  if signals::untracked(fn() { glass_edge_solid() }) {
+    panic("edge blurs kept: edges solid")
+  }
+  // (solid asked by the app (or the system) wins over it)
+  let forced = edge_blur_kinds(fn() {
+    set_glass_material(GlassMaterial::Solid)
+    set_glass_edge_blurs(true)
+    set_glass_solid(Some(true))
+  })
+  set_glass_solid(None)
+  set_glass_edge_blurs(false)
+  set_glass_material(GlassMaterial::Liquid)
+  if forced != (0, 0) {
+    panic("forced solid: glass drawn \{forced.0}, \{forced.1}")
+  }
+}
+
+test "set_glass_edge_blurs is isolated per window" {
+  let shared = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.words(fn() {
+        let _ = shared.get()
+        if glass_edge_solid() { "w0:solid" } else { "w0:blur" }
+      })
+    },
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.words(fn() {
+        let _ = shared.get()
+        if glass_edge_solid() { "w1:solid" } else { "w1:blur" }
+      })
+    }
+  })
+  set_glass_material(GlassMaterial::Solid)
+  set_glass_edge_blurs(true)
+  let w1 = window_open_here("beside")
+  debug_assert(w1 > 0, "secondary window must open")
+  as_window(w1, fn() {
+    set_glass_material(GlassMaterial::Solid)
+  })
+  t.draw()
+  debug_assert(t.find("w0:blur") is Some(_), "window 0 keeps progressive scroll edge blurred")
+  let mut w1_solid = false
+  let mut w1_edge_blurs_flag = true
+  t.in_window(w1, fn() {
+    w1_solid = t.find("w1:solid") is Some(_)
+    w1_edge_blurs_flag = signals::untracked(fn() { glass_edge_blurs_said.v.get() })
+  })
+  debug_assert(w1_solid, "secondary window defaults to solid scroll edges even when primary enables edge blurs")
+  debug_assert(!w1_edge_blurs_flag, "secondary window glass_edge_blurs_said defaults to false")
+
+  // Cross-window reactive re-evaluation triggered from Window 0 must keep Window 1's own glass_edge_blurs context.
+  shared.set(1)
+  t.draw()
+  debug_assert(t.find("w0:blur") is Some(_), "window 0 remains blurred after shared signal update")
+  let mut w1_still_solid = false
+  t.in_window(w1, fn() {
+    w1_still_solid = t.find("w1:solid") is Some(_)
+  })
+  debug_assert(w1_still_solid, "secondary window remains solid after shared signal update from window 0")
+
+  window_close_here(w1)
+  set_glass_edge_blurs(false)
+  set_glass_material(GlassMaterial::Liquid)
+  t.dispose()
+}
