@@ -5988,6 +5988,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     ink_cx: icx,
                     ink_cy: icy,
                     mark: mark,
+                    snap_phase: false,
                   })
                 }
               }
@@ -6040,6 +6041,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     ink_cx: icx,
                     ink_cy: icy,
                     mark: mark,
+                    snap_phase: false,
                   })
                 }
               }
