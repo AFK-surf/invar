@@ -58,14 +58,12 @@ mb_callbacks mb_cb;
 
 // Back (host_native.pion `set_back`): a mouse's back button, while the app takes it (⌘[ is the app's key: its keymap's
 // nav.back, as Ctrl+[ elsewhere).
-typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
 static int back_on_pending;
-static int event_wid(void);
 static void win_use(int wid);
 static int win_active;
 static void window_modifiers(int wid, BOOL active);
-static int go_back(void);
+static int go_back(int wid);
 
 // Display-link interface matching macOS 14+ CADisplayLink so macOS 13 deployment targets
 // compile without -Wunguarded-availability-new and run cleanly via MBFallbackDisplayLink.
@@ -228,12 +226,14 @@ static NSView *the_box;
 // back to the exact originating surface even if firstResponder moved within the same window.
 @property(nonatomic) BOOL spaceHeld;
 @property(nonatomic) BOOL closing;
+@property(nonatomic) int32_t editCan;
 @end
 static uint64_t a11y_next_gen = 1;
 @implementation MBWinSlot
 - (instancetype)init {
   if ((self = [super init])) {
     _a11yGen = ++a11y_next_gen;
+    _editCan = -1;
   }
   return self;
 }
@@ -249,7 +249,6 @@ static unsigned win_close_gen_next = 1;
 static int win_active;  // the window in place (0, the first, between frames and input)
 static int win_making;  // the window whose views are being made (their layer its: makeBackingLayer)
 static BOOL embed_mode = NO;
-static int event_wid_override = -1;
 static mb_unhandled_key_fn embed_unhandled_key_cb = NULL;
 static void a11y_swap(MBWinSlot *from, MBWinSlot *to);
 
@@ -286,14 +285,13 @@ static void for_each_live_win_slot(void (^fn)(NSNumber *key, MBWinSlot *slot)) {
   }
 }
 
-static int go_back(void) {
-  if (!back_cb) return 0;
-  int wid = event_wid();
+static int go_back(int wid) {
+  if (!back_cb || wid < 0) return 0;
   MBWinSlot *slot = win_slots[@(wid)];
   if (!slot || !slot.backOn) return 0;
   int back = win_active;
   win_use(wid);
-  back_cb(2, 0, 1, 0);
+  back_cb(wid, 2, 0, 1, 0);
   win_use(back);
   return 1;
 }
@@ -437,29 +435,10 @@ static MBWinSlot *slot_of_window(NSWindow *w) {
   int k = w ? win_of(w) : -1;
   return k >= 0 ? win_slots[@(k)] : nil;
 }
-// The windows of the run that have closed (win_closed), as long as AppKit keeps them: an event still coming from one
-// is of no window of the app's now, dropped (late_event.h), never the first window's.
-static NSHashTable<NSWindow *> *closed_wins;
-static int event_wid(void) {
-  if (event_wid_override >= 0) return event_wid_override;
-  NSWindow *cur = NSApp.currentEvent.window;
-  if (cur && win_of(cur) < 0 && [closed_wins containsObject:cur]) return -1;
-  if (win_slots.count < 2) return win_active;
-  int w = win_of(cur);
-  if (w < 0) w = win_of(NSApp.keyWindow);
-  return w < 0 ? 0 : w;
-}
-// The window an event is handed to the app as: event_wid, or -1 where that window has closed (late_event.h).
-static int event_wid_open(void) {
-  int w = event_wid();
-  return mb_event_window(w, w >= 0 && win_slots[@(w)] != nil);
-}
-
 // The one way in for what a view hands the app (late_event.h): its window's number where the view is the one its
 // window's slot holds now, else -1, handed to no one: its window has closed, or another window has opened under its
 // number since (win_open takes the least number free), so the number alone never says which window a view is of. Every
-// method of MBView that reaches the app asks it first (MB_VIEW_IN), the rest of its way through MB_WITH_SELF_WID (no
-// static check holds a new one to it: review does).
+// method of MBView that reaches the app asks it first (MB_VIEW_IN) and passes its explicit `wid` down to callbacks.
 static int view_wid(MBView *v) {
   if (!v) return -1;
   if (!win_slots) return v.wid;  // (no window of the run made yet: the first's)
@@ -472,23 +451,40 @@ static int view_wid(MBView *v) {
     if (view_wid(self) < 0) return __VA_ARGS__; \
   } while (0)
 
-// The app's own callbacks (mb_host_run's): input handed to it as the window it came to, put in place for it.
+// The app's own callbacks (mb_host_run's): input handed to it with explicit window ID, put in place for it.
 static mb_callbacks app_cb;
-#define IN_EVENT_WINDOW(call)          \
-  do {                                 \
-    int wid_ = event_wid_open();       \
-    if (wid_ < 0) break;               \
-    int back_ = win_active;            \
-    win_use(wid_);                     \
-    call;                              \
-    win_use(back_);                    \
+#define IN_EXPLICIT_WINDOW(wid_expr, call)                                            \
+  do {                                                                                \
+    int wid_ = (wid_expr);                                                            \
+    BOOL open_ = !win_slots ? (wid_ >= 0) : (wid_ >= 0 && win_slots[@(wid_)] != nil); \
+    if (mb_event_window(wid_, open_) < 0) break;                                      \
+    int back_ = win_active;                                                           \
+    win_use(wid_);                                                                    \
+    call;                                                                             \
+    win_use(back_);                                                                   \
   } while (0)
-static void win_pointer(int32_t k, double x, double y, int32_t b) { IN_EVENT_WINDOW(app_cb.pointer(k, x, y, b)); }
-static void win_wheel(double x, double y, double dx, double dy, int32_t ph) {
-  IN_EVENT_WINDOW(app_cb.wheel(x, y, dx, dy, ph));
+static void win_pointer(int32_t wid, int32_t k, double x, double y, int32_t b) {
+  IN_EXPLICIT_WINDOW(wid, if (app_cb.pointer) app_cb.pointer(wid_, k, x, y, b));
 }
-static void win_key(int32_t k, int32_t m) { IN_EVENT_WINDOW(app_cb.key(k, m)); }
-static void win_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { IN_EVENT_WINDOW(app_cb.text(k, s, a, b)); }
+static void win_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t ph) {
+  IN_EXPLICIT_WINDOW(wid, if (app_cb.wheel) app_cb.wheel(wid_, x, y, dx, dy, ph));
+}
+static void win_key(int32_t wid, int32_t k, int32_t m) {
+  IN_EXPLICIT_WINDOW(wid, if (app_cb.key) app_cb.key(wid_, k, m));
+}
+static void win_text(int32_t wid, int32_t k, moonbit_string_t s, int32_t a, int32_t b) {
+  int wid_ = wid;
+  BOOL open_ = !win_slots ? (wid_ >= 0) : (wid_ >= 0 && win_slots[@(wid_)] != nil);
+  if (mb_event_window(wid_, open_) < 0) {
+    if (s) moonbit_decref(s);
+    return;
+  }
+  int back_ = win_active;
+  win_use(wid_);
+  if (app_cb.text) app_cb.text(wid_, k, s, a, b);
+  else if (s) moonbit_decref(s);
+  win_use(back_);
+}
 static BOOL cur_key_down_active;
 static unsigned short cur_key_down_kc;
 static MBWinSlot *cur_key_down_slot;
@@ -515,11 +511,11 @@ static void mac_held_release_all(MBWinSlot *slot) {
     if (n.intValue) mb_host_outside(MB_OUTSIDE_KEY_UP, n.intValue, 0);
   }
 }
-static void mac_send_key(int32_t code, int32_t mods) {
+static void mac_send_key(int wid, int32_t code, int32_t mods) {
   if (cur_key_down_active && code != 0 && cur_key_down_slot) {
     mac_held_record(cur_key_down_slot, cur_key_down_kc, code);
   }
-  mb_cb.key(code, mods);
+  mb_cb.key(wid, code, mods);
 }
 
 // A focus notice names its window explicitly; the current NSEvent may belong to a different one.
@@ -545,7 +541,7 @@ static void window_modifiers(int wid, BOOL active) {
     mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
     mac_held_release_all(s);
   }
-  app_cb.key(0, mods);
+  app_cb.key(wid, 0, mods);
   win_use(back);
 }
 // the press under way (what @hostapi.window_drag drags the window with)
@@ -837,22 +833,22 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
   return (CTFontRef)CFBridgingRetain(f);
 }
 
-static void send_text(int kind, NSString *s, int a, int b) {
-  mb_cb.text(kind, mb_string_from_ns(s ?: @""), a, b);
+static void send_text(int wid, int kind, NSString *s, int a, int b) {
+  mb_cb.text(wid, kind, mb_string_from_ns(s ?: @""), a, b);
 }
 
 // ⌘V (the key, or the menu bar's 粘贴): files on the clipboard (copied in Finder, or by an app that copies a picture as
 // its file) or a picture are the app's ⌘V (1000 + v), which reads the clipboard for them (@hostapi.clip_read), as a
 // page's paste takes the clipboard's files; else its words, pasted (text kind 8: put in as typed, a step of its own
 // to undo)
-static void paste_now(int mods) {
+static void paste_now(int wid, int mods) {
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   BOOL files = [pb canReadObjectForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
   if (files || [pb canReadItemWithDataConformingToTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image" ]]) {
-    mac_send_key(1000 + 'v', mods);
+    mac_send_key(wid, 1000 + 'v', mods);
   } else {
     NSString *s = [pb stringForType:NSPasteboardTypeString];
-    if (s.length) send_text(8, s, 0, 0);
+    if (s.length) send_text(wid, 8, s, 0, 0);
   }
 }
 
@@ -860,13 +856,13 @@ static void run_script_step(int step);
 static void window_shown_now(void);
 static void held_shown(MBView *v);
 static double window_content_zoom = 1.0;
-static int32_t (*window_key)(int32_t, int32_t);
+static mb_window_key_fn window_key;
 
 void mb_host_set_window_zoom(double zoom) {
   if (zoom > 0) window_content_zoom = zoom;
 }
 
-void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { window_key = f; }
+void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
 
 // the device beyond the window (device.pion): a key catcher's keys, the clipboard, awake, haptics
 #include "apple_device.h"
@@ -897,9 +893,6 @@ static BOOL drag_has_files(id<NSDraggingInfo> info) {
 static BOOL drag_has_words(id<NSDraggingInfo> info) {
   return [info.draggingPasteboard availableTypeFromArray:@[ NSPasteboardTypeString ]] != nil;
 }
-
-// What the menu bar's editing items can do (@hostapi.edit_can: text_menu_* bits), -1 till the app first says.
-static int32_t edit_can_now = -1;
 
 // how much later than its time the frame before reached the screen (mb_host_frame_late)
 static double frame_late;
@@ -1275,7 +1268,7 @@ static double record_t0 = -1;
       fprintf(stdout, "RECORD t0 %.6f\n", record_t0);
       fflush(stdout);
     }
-    mb_cb.frame(s.width, s.height, scale, record_t0 + record_n * (1000.0 / 60.0));
+    mb_cb.frame(self.wid, s.width, s.height, scale, record_t0 + record_n * (1000.0 / 60.0));
     if (record_n >= record_from && record_n < record_from + record_frames) {
       char p[1024];
       snprintf(p, sizeof p, "%s/f%05d.png", record_dir, record_n - record_from);
@@ -1304,7 +1297,7 @@ static double record_t0 = -1;
   self.wakeFor = -1;
   wake_recount();
   building_for = settle ? -1 : mb_now_ms();
-  mb_cb.frame(s.width, s.height, scale, settle ? settle_clock : building_for);
+  mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
   building_for = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet)
   if (!settle && wake_for >= 0) wake_arm(wake_for);
@@ -1603,24 +1596,16 @@ int32_t mb_host_gamepads(double *out) {
 
 // the event's own time (seconds since startup, CACurrentMediaTime's clock) while MoonBit handles it
 static double event_time = -1;
-static void mouse(int kind, NSPoint p, NSEvent *e) {
+static void mouse(int wid, int kind, NSPoint p, NSEvent *e) {
   event_time = e.timestamp * 1000.0;
-  mb_cb.pointer(kind, p.x, p.y, 0);
+  mb_cb.pointer(wid, kind, p.x, p.y, 0);
   event_time = -1;
 }
-static void mouse_button(int kind, NSPoint p, NSEvent *e, int button) {
+static void mouse_button(int wid, int kind, NSPoint p, NSEvent *e, int button) {
   event_time = e.timestamp * 1000.0;
-  mb_cb.pointer(kind, p.x, p.y, button);
+  mb_cb.pointer(wid, kind, p.x, p.y, button);
   event_time = -1;
 }
-#define MB_WITH_SELF_WID(...)             \
-  do {                                    \
-    if (view_wid(self) < 0) break;        \
-    int _prev_ov = event_wid_override;    \
-    event_wid_override = self.wid;        \
-    __VA_ARGS__;                          \
-    event_wid_override = _prev_ov;        \
-  } while (0)
 
 static NSCursor *cursor_of(int kind);
 
@@ -1672,15 +1657,12 @@ static void mac_canvas_leave(MBView *v, int wid, BOOL force) {
   }
   if (!force && NSEvent.pressedMouseButtons != 0) return;
   int back = win_active;
-  int prev_ov = event_wid_override;
   win_use(wid);
-  event_wid_override = wid;
-  // Keep canvasHovered=YES during mb_cb.pointer(7) so pointer_left -> mb_host_set_cursor(0)
+  // Keep canvasHovered=YES during mb_cb.pointer(wid, 7, ...) so pointer_left -> mb_host_set_cursor(0)
   // clears any stale canvas cursor (e.g. resize) before handoff, then flip NO so later
   // background frames cannot clobber the native view's cursor.
-  if (mb_cb.pointer) mb_cb.pointer(7, -1, -1, 0);
+  if (mb_cb.pointer) mb_cb.pointer(wid, 7, -1, -1, 0);
   v.canvasHovered = NO;
-  event_wid_override = prev_ov;
   win_use(back);
 }
 
@@ -1723,97 +1705,88 @@ void mb_app_sync_canvas_hover(int wid) {
 }
 
 - (void)mouseDown:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    clear_stale_sleep_if_active(self.window);
-    mac_canvas_enter(self);
-    NSPoint p = [self pt:e];
-    [self.window makeFirstResponder:self];
-    // Ctrl-click is the secondary click (a context menu's)
-    down_secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
-    if (down_secondary) {
-      mouse_button(0, p, e, 2);
-    } else {
-      last_down_dragged = down_dragged;
-      down_dragged = false;
-      down_event = e;
-      mouse(0, p, e);
-      down_event = nil;
-    }
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  clear_stale_sleep_if_active(self.window);
+  mac_canvas_enter(self);
+  NSPoint p = [self pt:e];
+  [self.window makeFirstResponder:self];
+  // Ctrl-click is the secondary click (a context menu's)
+  down_secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+  if (down_secondary) {
+    mouse_button(wid, 0, p, e, 2);
+  } else {
+    last_down_dragged = down_dragged;
+    down_dragged = false;
+    down_event = e;
+    mouse(wid, 0, p, e);
+    down_event = nil;
+  }
 }
 - (void)mouseDragged:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    lock_moved(e);
-    mouse(1, [self pt:e], e);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  lock_moved(e);
+  mouse(wid, 1, [self pt:e], e);
 }
 - (void)mouseMoved:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    // AppKit routes NSEventTypeMouseMoved to firstResponder regardless of hitTest:. When MBView is
-    // still firstResponder while the pointer moves over an embedded native view or titlebar chrome,
-    // ignore the move here so we never re-enter canvasHovered or emit a stray pointer(1).
-    if (!lock_on && !mac_point_on_canvas(self, e.locationInWindow, NULL, NULL, NULL, NULL)) {
-      mac_canvas_leave(self, self.wid, NO);
-      return;
-    }
-    mac_canvas_enter(self);
-    lock_moved(e);
-    mouse(1, [self pt:e], e);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  // AppKit routes NSEventTypeMouseMoved to firstResponder regardless of hitTest:. When MBView is
+  // still firstResponder while the pointer moves over an embedded native view or titlebar chrome,
+  // ignore the move here so we never re-enter canvasHovered or emit a stray pointer(1).
+  if (!lock_on && !mac_point_on_canvas(self, e.locationInWindow, NULL, NULL, NULL, NULL)) {
+    mac_canvas_leave(self, wid, NO);
+    return;
+  }
+  mac_canvas_enter(self);
+  lock_moved(e);
+  mouse(wid, 1, [self pt:e], e);
 }
 - (void)rightMouseDragged:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    lock_moved(e);
-    mouse(1, [self pt:e], e);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  lock_moved(e);
+  mouse(wid, 1, [self pt:e], e);
 }
 - (void)otherMouseDragged:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    lock_moved(e);
-    mouse(1, [self pt:e], e);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  lock_moved(e);
+  mouse(wid, 1, [self pt:e], e);
 }
 // the middle button (the system's 2): the host's 3, down and up (the back and forward buttons, 3 and 4, as they go up)
 - (void)otherMouseDown:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    if (e.buttonNumber == 2) {
-      mac_canvas_enter(self);
-      mouse_button(0, [self pt:e], e, 3);
-    }
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  if (e.buttonNumber == 2) {
+    mac_canvas_enter(self);
+    mouse_button(wid, 0, [self pt:e], e, 3);
+  }
 }
 - (void)mouseUp:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    if (down_secondary) {
-      down_secondary = 0;
-      mouse_button(2, [self pt:e], e, 2);
-    } else {
-      mouse(2, [self pt:e], e);
-    }
-    mac_canvas_sync_after_up(self, e);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  if (down_secondary) {
+    down_secondary = 0;
+    mouse_button(wid, 2, [self pt:e], e, 2);
+  } else {
+    mouse(wid, 2, [self pt:e], e);
+  }
+  mac_canvas_sync_after_up(self, e);
 }
 - (void)rightMouseDown:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    clear_stale_sleep_if_active(self.window);
-    mac_canvas_enter(self);
-    mouse_button(0, [self pt:e], e, 2);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  clear_stale_sleep_if_active(self.window);
+  mac_canvas_enter(self);
+  mouse_button(wid, 0, [self pt:e], e, 2);
 }
 - (void)rightMouseUp:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    mouse_button(2, [self pt:e], e, 2);
-    mac_canvas_sync_after_up(self, e);
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  mouse_button(wid, 2, [self pt:e], e, 2);
+  mac_canvas_sync_after_up(self, e);
 }
 // the pointer gone out of the window (nothing hovered), and its shape where it comes in
 - (void)mouseExited:(NSEvent *)e {
@@ -1859,51 +1832,51 @@ static NSCursor *cursor_of(int kind) {
   [cursor_of(win_slots[@(self.wid)].cursorKind) set];
 }
 - (void)otherMouseUp:(NSEvent *)e {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   if (e.buttonNumber == 2) {
-    MB_WITH_SELF_WID({
-      mouse_button(2, [self pt:e], e, 3);
-      mac_canvas_sync_after_up(self, e);
-    });
+    mouse_button(wid, 2, [self pt:e], e, 3);
+    mac_canvas_sync_after_up(self, e);
   } else if (e.buttonNumber == 3) {
-    if (!go_back()) [super otherMouseUp:e];
+    if (!go_back(wid)) [super otherMouseUp:e];
   }
   // the forward button: the app's key (key_forward), read as its forward
-  else if (e.buttonNumber == 4) MB_WITH_SELF_WID(mb_cb.key(40, 0));
+  else if (e.buttonNumber == 4) mb_cb.key(wid, 40, 0);
   else [super otherMouseUp:e];
 }
 - (void)scrollWheel:(NSEvent *)e {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    clear_stale_sleep_if_active(self.window);
-    NSPoint p = [self pt:e];
-    double dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
-    double dx = e.hasPreciseScrollingDeltas ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
-    int phase = !e.hasPreciseScrollingDeltas ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
-    NSEventModifierFlags m = e.modifierFlags;
-    int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
-               ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-    mb_cb.wheel(p.x, p.y, -dx, -dy, phase | (mods << 4));
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  clear_stale_sleep_if_active(self.window);
+  NSPoint p = [self pt:e];
+  double dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 40.0;
+  double dx = e.hasPreciseScrollingDeltas ? e.scrollingDeltaX : e.scrollingDeltaX * 40.0;
+  int phase = !e.hasPreciseScrollingDeltas ? 4 : e.momentumPhase != NSEventPhaseNone ? 3 : (e.phase != NSEventPhaseNone ? 1 : 0);
+  NSEventModifierFlags m = e.modifierFlags;
+  int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+             ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+  mb_cb.wheel(wid, p.x, p.y, -dx, -dy, phase | (mods << 4));
 }
 // a trackpad's pinch: a wheel with ⌃ held and marked a pinch (ui's wheel_mod_pinch), as a browser gives one: a
 // picture zooms by it (its magnification as a hundredth of a wheel's point each way), no list scrolls
 - (void)magnifyWithEvent:(NSEvent *)e {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   NSPoint p = [self pt:e];
-  MB_WITH_SELF_WID(mb_cb.wheel(p.x, p.y, 0, -e.magnification * 100.0, 1 | ((2 | 16) << 4)));
+  mb_cb.wheel(wid, p.x, p.y, 0, -e.magnification * 100.0, 1 | ((2 | 16) << 4));
 }
 
 // ---- keys ----
 
 // Modifier changes are input of their own: the app can change a control before another key is pressed.
 - (void)flagsChanged:(NSEvent *)e {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
   // (this view's window's, as its keys are: one that has closed, dropped, late_event.h)
-  MB_WITH_SELF_WID(mb_cb.key(0, mods));
+  mb_cb.key(wid, 0, mods);
 }
 
 // A key with ⌘ is the view's first, as it was before the app had a menu bar (the app's shortcuts, a field's editing
@@ -1966,48 +1939,56 @@ static NSCursor *cursor_of(int kind) {
                 : a == @selector(undo:)      ? 16
                 : a == @selector(redo:)      ? 32
                                              : 0;
-  return bit == 0 || edit_can_now < 0 || (edit_can_now & bit) != 0;
+  MBWinSlot *slot = win_slots[@(self.wid)] ?: slot_of_window(self.window);
+  int32_t can = slot ? slot.editCan : -1;
+  return bit == 0 || can < 0 || (can & bit) != 0;
 }
-static void mac_tap_key(int32_t code, int32_t mods) {
-  mb_cb.key(code, mods);
-  mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+static void mac_tap_key(int wid, int32_t code, int32_t mods) {
+  mb_cb.key(wid, code, mods);
+  IN_EXPLICIT_WINDOW(wid, mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods));
 }
 
 - (void)cut:(id)sender {
-  MB_VIEW_IN();
-  mb_cb.key(14, 8);
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  mb_cb.key(wid, 14, 8);
 }
 - (void)copy:(id)sender {
-  MB_VIEW_IN();
-  mb_cb.key(13, 8);
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  mb_cb.key(wid, 13, 8);
 }
 - (void)paste:(id)sender {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
-    mac_tap_key(1000 + 'v', 8);
+    mac_tap_key(wid, 1000 + 'v', 8);
     return;
   }
-  paste_now(8);
+  paste_now(wid, 8);
 }
 - (void)selectAll:(id)sender {
-  MB_VIEW_IN();
-  mb_cb.key(12, 8);
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  mb_cb.key(wid, 12, 8);
 }
 - (void)undo:(id)sender {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
-    mac_tap_key(1000 + 'z', 8);
+    mac_tap_key(wid, 1000 + 'z', 8);
     return;
   }
-  mb_cb.key(1000 + 'z', 8);
+  mb_cb.key(wid, 1000 + 'z', 8);
 }
 - (void)redo:(id)sender {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
-    mac_tap_key(1000 + 'z', 9);
+    mac_tap_key(wid, 1000 + 'z', 9);
     return;
   }
-  mb_cb.key(1000 + 'z', 9);
+  mb_cb.key(wid, 1000 + 'z', 9);
 }
 
 // Physical top-row digit keys (kVK_ANSI_1..0) map to ASCII digits when Control is held without Shift,
@@ -2058,7 +2039,8 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 - (void)keyDown:(NSEvent *)e {
   // (a view whose window has closed: the key counted held as the key is, in no window's slot (a window opened since
   // under its number not touched), its own key up letting it go; handed to no window, late_event.h)
-  if (view_wid(self) < 0) {
+  int wid = view_wid(self);
+  if (wid < 0) {
     if (!mb_mac_keycode_is_modifier(e.keyCode)) {
       mb_non_mod_keys_down(&mac_orphan_non_mod_keys, (uint32_t)e.keyCode);
       (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
@@ -2066,23 +2048,21 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     return;
   }
   [self frameBeforeKey];
-  MB_WITH_SELF_WID({
-    BOOL prevActive = cur_key_down_active;
-    unsigned short prevKc = cur_key_down_kc;
-    MBWinSlot *prevSlot = cur_key_down_slot;
-    cur_key_down_active = YES;
-    cur_key_down_kc = e.keyCode;
-    cur_key_down_slot = win_slots[@(self.wid)] ?: slot_of_window(self.window);
-    if (!mb_mac_keycode_is_modifier(e.keyCode)) {
-      mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
-                           (uint32_t)e.keyCode);
-      (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
-    }
-    [self handleKeyDown:e];
-    cur_key_down_active = prevActive;
-    cur_key_down_kc = prevKc;
-    cur_key_down_slot = prevSlot;
-  });
+  BOOL prevActive = cur_key_down_active;
+  unsigned short prevKc = cur_key_down_kc;
+  MBWinSlot *prevSlot = cur_key_down_slot;
+  cur_key_down_active = YES;
+  cur_key_down_kc = e.keyCode;
+  cur_key_down_slot = win_slots[@(wid)] ?: slot_of_window(self.window);
+  if (!mb_mac_keycode_is_modifier(e.keyCode)) {
+    mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
+                         (uint32_t)e.keyCode);
+    (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
+  }
+  [self handleKeyDown:e];
+  cur_key_down_active = prevActive;
+  cur_key_down_kc = prevKc;
+  cur_key_down_slot = prevSlot;
 }
 
 static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
@@ -2097,11 +2077,13 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
 }
 
 - (void)handleKeyDown:(NSEvent *)e {
+  int wid = view_wid(self);
+  if (wid < 0) return;
   clear_stale_sleep_if_active(self.window);
   if (e.keyCode == 49 && !e.isARepeat && !self.imeActive) {
-    MBWinSlot *s = win_slots[@(self.wid)];
+    MBWinSlot *s = win_slots[@(wid)];
     if (s) s.spaceHeld = YES;
-    IN_EVENT_WINDOW(mb_host_outside(MB_OUTSIDE_SPACE, 0, 1));
+    IN_EXPLICIT_WINDOW(wid, mb_host_outside(MB_OUTSIDE_SPACE, 0, 1));
   }
   // a key catcher's focus (apple_device.h): its keys (a composition under way keeps them)
   if (self.keyCatching && self.imeActive && self.markedLen == 0) {
@@ -2109,7 +2091,7 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     int caught = catch_key_down_code(e, &cmods);
     if (caught) {
       if (cur_key_down_slot) mac_held_record(cur_key_down_slot, e.keyCode, caught);
-      mb_cb.key(caught, cmods);
+      mb_cb.key(wid, caught, cmods);
       return;
     }
   }
@@ -2124,43 +2106,43 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     NSString *c = e.charactersIgnoringModifiers.lowercaseString;
     if (editing) {
       if (self.imeActive) [self interpretKeyEvents:@[ e ]];
-      else mac_send_key(editing, mods);
+      else mac_send_key(wid, editing, mods);
     } else if (e.keyCode == 36 || e.keyCode == 76) {
       // ⌘Return: the Enter key held with ⌘ (a message sent where Enter is a new line); a composition under way keeps it
       if (self.markedLen > 0) [self interpretKeyEvents:@[ e ]];
-      else mac_send_key(7, mods);
+      else mac_send_key(wid, 7, mods);
     } else if ([c isEqualToString:@"q"]) [NSApp terminate:nil];
-    else if ([c isEqualToString:@"a"]) mac_send_key(12, mods);
-    else if ([c isEqualToString:@"c"]) mac_send_key(13, mods);
-    else if ([c isEqualToString:@"x"]) mac_send_key(14, mods);
-    else if ([c isEqualToString:@"v"]) paste_now(mods);
+    else if ([c isEqualToString:@"a"]) mac_send_key(wid, 12, mods);
+    else if ([c isEqualToString:@"c"]) mac_send_key(wid, 13, mods);
+    else if ([c isEqualToString:@"x"]) mac_send_key(wid, 14, mods);
+    else if ([c isEqualToString:@"v"]) paste_now(wid, mods);
     else if (c.length == 1) {
       // any other ⌘ key: the app's shortcut (1000 + the character)
-      mac_send_key(1000 + [c characterAtIndex:0], mods);
+      mac_send_key(wid, 1000 + [c characterAtIndex:0], mods);
     }
     return;
   }
   // Escape and Tab are the app's (a composition under way keeps its Escape)
   if (e.keyCode == 53 && self.markedLen == 0) {
-    mac_send_key(17, mods);
+    mac_send_key(wid, 17, mods);
     return;
   }
   if (e.keyCode == 48 && self.markedLen == 0) {
-    mac_send_key(18, mods);
+    mac_send_key(wid, 18, mods);
     return;
   }
   if (e.keyCode == 110 && mods == 0 && self.markedLen == 0) {
-    mac_send_key(54, 0);
+    mac_send_key(wid, 54, 0);
     return;
   }
   if (e.keyCode == 109 && mods == 1 && self.markedLen == 0) {
-    mac_send_key(51, 1);
+    mac_send_key(wid, 51, 1);
     return;
   }
   if (self.imeActive) {
     // ⌥ with an arrow and an empty field: the app's (the chat before or after)
     if (arrow && (m & NSEventModifierFlagOption) && self.mirror.length == 0 && self.markedLen == 0) {
-      mac_send_key(arrow, mods);
+      mac_send_key(wid, arrow, mods);
       return;
     }
     NSUInteger wasMarked = self.markedLen;
@@ -2170,32 +2152,32 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     // Cocoa Control editing bindings (⌃A, ⌃E, ⌃K, and user key bindings) already ran in doCommandBySelector:.
     if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0 && (m & NSEventModifierFlagControl)) {
       if (arrow) {
-        mac_send_key(arrow, mods);
+        mac_send_key(wid, arrow, mods);
       } else if (!editing && e.keyCode != 36 && e.keyCode != 76) {
         int code = mac_char_key_code(e, m);
-        if (code) mac_send_key(code, mods);
+        if (code) mac_send_key(wid, code, mods);
       }
     }
     return;
   }
   // without a field to type in: keys that scroll the list under the pointer
   switch (e.keyCode) {
-    case 115: mac_send_key(8, mods); break;   // Home
-    case 119: mac_send_key(9, mods); break;   // End
-    case 116: mac_send_key(15, mods); break;  // Page Up
-    case 121: mac_send_key(16, mods); break;  // Page Down
-    case 126: mac_send_key(5, mods); break;   // up
-    case 125: mac_send_key(6, mods); break;   // down
-    case 123: mac_send_key(3, mods); break;   // left
-    case 124: mac_send_key(4, mods); break;   // right
-    case 51: mac_send_key(1, mods); break;    // Delete (Backspace)
-    case 117: mac_send_key(2, mods); break;   // forward Delete
+    case 115: mac_send_key(wid, 8, mods); break;   // Home
+    case 119: mac_send_key(wid, 9, mods); break;   // End
+    case 116: mac_send_key(wid, 15, mods); break;  // Page Up
+    case 121: mac_send_key(wid, 16, mods); break;  // Page Down
+    case 126: mac_send_key(wid, 5, mods); break;   // up
+    case 125: mac_send_key(wid, 6, mods); break;   // down
+    case 123: mac_send_key(wid, 3, mods); break;   // left
+    case 124: mac_send_key(wid, 4, mods); break;   // right
+    case 51: mac_send_key(wid, 1, mods); break;    // Delete (Backspace)
+    case 117: mac_send_key(wid, 2, mods); break;   // forward Delete
     case 36:
-    case 76: mac_send_key(7, mods); break;    // Return, Enter
+    case 76: mac_send_key(wid, 7, mods); break;    // Return, Enter
     default: {
       // a character with no field to take it (Space, a letter): the app's, as 1000 + it
       int code = mac_char_key_code(e, m);
-      if (code) mac_send_key(code, mods);
+      if (code) mac_send_key(wid, code, mods);
     }
   }
 }
@@ -2209,7 +2191,8 @@ static int shift_down(void) {
 // (ui's key_code_word_back…); "…AndModifySelection" is the same with Shift. One the field does nothing with (a scroll,
 // transpose:) is no key.
 - (void)doCommandBySelector:(SEL)sel {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   static NSDictionary<NSString *, NSNumber *> *codes;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
@@ -2243,7 +2226,7 @@ static int shift_down(void) {
   if (code == 7 && shift_down()) mods |= 1;
   if (code) {
     self.imeHandled = YES;
-    mac_send_key(code, mods);
+    mac_send_key(wid, code, mods);
   }
 }
 
@@ -2262,60 +2245,57 @@ static int shift_down(void) {
       stringByAppendingString:[m substringFromIndex:at]];
 }
 - (void)insertText:(id)string replacementRange:(NSRange)r {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   (void)r;
-  MB_WITH_SELF_WID({
-    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
-    self.imeHandled = YES;
-    [self clearMarkedState];
-    NSString *m = self.mirror ?: @"";
-    NSUInteger start = MIN(self.sel.location, m.length);
-    NSUInteger end = MIN(start + self.sel.length, m.length);
-    self.mirror = [[[m substringToIndex:start] stringByAppendingString:s]
-        stringByAppendingString:[m substringFromIndex:end]];
-    self.sel = NSMakeRange(start + s.length, 0);
-    send_text(0, s, 0, 0);
-  });
+  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
+  self.imeHandled = YES;
+  [self clearMarkedState];
+  NSString *m = self.mirror ?: @"";
+  NSUInteger start = MIN(self.sel.location, m.length);
+  NSUInteger end = MIN(start + self.sel.length, m.length);
+  self.mirror = [[[m substringToIndex:start] stringByAppendingString:s]
+      stringByAppendingString:[m substringFromIndex:end]];
+  self.sel = NSMakeRange(start + s.length, 0);
+  send_text(wid, 0, s, 0, 0);
 }
 - (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)r {
-  MB_VIEW_IN();
+  int wid = view_wid(self);
+  if (wid < 0) return;
   (void)r;
-  MB_WITH_SELF_WID({
-    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
-    self.imeHandled = YES;
-    if (s.length == 0) {
-      [self clearMarkedState];
-      send_text(1, @"", 0, 0);
-    } else {
-      if (self.sel.length > 0) {
-        NSString *m = self.mirror ?: @"";
-        NSUInteger start = MIN(self.sel.location, m.length);
-        NSUInteger end = MIN(start + self.sel.length, m.length);
-        self.mirror = [[m substringToIndex:start] stringByAppendingString:[m substringFromIndex:end]];
-        self.sel = NSMakeRange(start, 0);
-      }
-      NSUInteger loc = sel.location == NSNotFound ? s.length : MIN(sel.location, s.length);
-      NSUInteger len = MIN(sel.length, s.length - loc);
-      self.markedText = s;
-      self.markedLen = s.length;
-      self.markedSel = NSMakeRange(loc, len);
-      send_text(1, s, (int)loc, (int)len);
+  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
+  self.imeHandled = YES;
+  if (s.length == 0) {
+    [self clearMarkedState];
+    send_text(wid, 1, @"", 0, 0);
+  } else {
+    if (self.sel.length > 0) {
+      NSString *m = self.mirror ?: @"";
+      NSUInteger start = MIN(self.sel.location, m.length);
+      NSUInteger end = MIN(start + self.sel.length, m.length);
+      self.mirror = [[m substringToIndex:start] stringByAppendingString:[m substringFromIndex:end]];
+      self.sel = NSMakeRange(start, 0);
     }
-  });
+    NSUInteger loc = sel.location == NSNotFound ? s.length : MIN(sel.location, s.length);
+    NSUInteger len = MIN(sel.length, s.length - loc);
+    self.markedText = s;
+    self.markedLen = s.length;
+    self.markedSel = NSMakeRange(loc, len);
+    send_text(wid, 1, s, (int)loc, (int)len);
+  }
 }
 - (void)unmarkText {
-  MB_VIEW_IN();
-  MB_WITH_SELF_WID({
-    self.imeHandled = YES;
-    if (self.markedLen > 0 && self.markedText.length > 0) {
-      NSString *t = self.markedText;
-      [self clearMarkedState];
-      [self insertText:t replacementRange:NSMakeRange(NSNotFound, 0)];
-    } else {
-      [self clearMarkedState];
-      send_text(2, @"", 0, 0);
-    }
-  });
+  int wid = view_wid(self);
+  if (wid < 0) return;
+  self.imeHandled = YES;
+  if (self.markedLen > 0 && self.markedText.length > 0) {
+    NSString *t = self.markedText;
+    [self clearMarkedState];
+    [self insertText:t replacementRange:NSMakeRange(NSNotFound, 0)];
+  } else {
+    [self clearMarkedState];
+    send_text(wid, 2, @"", 0, 0);
+  }
 }
 - (BOOL)hasMarkedText { return self.markedLen > 0; }
 - (NSRange)markedRange {
@@ -2388,8 +2368,8 @@ static void run_script_step(int step) {
     switch (step) {
       case 20: shot("01-start"); break;
       case 21:  // click the composer
-        mb_cb.pointer(0, 120, s.height - 30, 0);
-        mb_cb.pointer(2, 120, s.height - 30, 0);
+        mb_cb.pointer(0, 0, 120, s.height - 30, 0);
+        mb_cb.pointer(0, 2, 120, s.height - 30, 0);
         break;
       case 30:
         [v setMarkedText:@"ni'hao" selectedRange:NSMakeRange(6, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
@@ -2406,7 +2386,7 @@ static void run_script_step(int step) {
       case 61: [v doCommandBySelector:@selector(insertNewline:)]; break;
       case 100: shot("05-sent"); break;
       case 101:
-        for (int i = 0; i < 40; i++) mb_cb.wheel(300, 300, 0, -120, 0);
+        for (int i = 0; i < 40; i++) mb_cb.wheel(0, 300, 300, 0, -120, 0);
         break;
       case 140: shot("06-scrolled"); break;
       case 141: exit(0);
@@ -2422,19 +2402,19 @@ static void run_script_step(int step) {
       case 30: shot("books-1-shelf"); break;
       case 31: {
         double x = narrow ? 70 : 110, y = narrow ? 200 : 220;
-        mb_cb.pointer(0, x, y, 0); mb_cb.pointer(2, x, y, 0); break;
+        mb_cb.pointer(0, 0, x, y, 0); mb_cb.pointer(0, 2, x, y, 0); break;
       }
       case 60: shot("books-2-page"); break;
-      case 61: mb_cb.pointer(0, s.width - 30, 400, 0); mb_cb.pointer(2, s.width - 30, 400, 0); break;
+      case 61: mb_cb.pointer(0, 0, s.width - 30, 400, 0); mb_cb.pointer(0, 2, s.width - 30, 400, 0); break;
       case 90: shot("books-3-next"); break;
       case 91:
-        if (narrow) { mb_cb.pointer(0, s.width / 2, s.height / 2, 0); mb_cb.pointer(2, s.width / 2, s.height / 2, 0); }
-        else { mb_cb.pointer(0, s.width - 62, 22, 0); mb_cb.pointer(2, s.width - 62, 22, 0); }
+        if (narrow) { mb_cb.pointer(0, 0, s.width / 2, s.height / 2, 0); mb_cb.pointer(0, 2, s.width / 2, s.height / 2, 0); }
+        else { mb_cb.pointer(0, 0, s.width - 62, 22, 0); mb_cb.pointer(0, 2, s.width - 62, 22, 0); }
         break;
       case 120: shot(narrow ? "books-4-bars" : "books-4-contents"); break;
       case 121: {
         double x = narrow ? 81 : s.width - 28, y = narrow ? s.height - 45 : 22;
-        mb_cb.pointer(0, x, y, 0); mb_cb.pointer(2, x, y, 0); break;
+        mb_cb.pointer(0, 0, x, y, 0); mb_cb.pointer(0, 2, x, y, 0); break;
       }
       case 160: shot(narrow ? "books-5-contents" : "books-5-layout"); break;
       case 161: exit(0);
@@ -2445,12 +2425,12 @@ static void run_script_step(int step) {
     // up and a picture opened
     int narrow = s.width < 700;
     if (step == 120) shot("photos-1");
-    if (step == 121) for (int i = 0; i < 30; i++) mb_cb.wheel(300, 300, 0, 200, 0);
+    if (step == 121) for (int i = 0; i < 30; i++) mb_cb.wheel(0, 300, 300, 0, 200, 0);
     if (step == 220) shot("photos-2");
-    if (step == 221) for (int i = 0; i < 60; i++) mb_cb.wheel(300, 300, 0, -200, 0);
+    if (step == 221) for (int i = 0; i < 60; i++) mb_cb.wheel(0, 300, 300, 0, -200, 0);
     if (step == 260) {
       double x = narrow ? 50 : 110, y = narrow ? 150 : 200;
-      mb_cb.pointer(0, x, y, 0); mb_cb.pointer(2, x, y, 0);
+      mb_cb.pointer(0, 0, x, y, 0); mb_cb.pointer(0, 2, x, y, 0);
     }
     if (step == 340) shot("photos-3-viewer");
     if (step == 341) exit(0);
@@ -2461,16 +2441,16 @@ static void run_script_step(int step) {
     switch (step) {
       case 30: shot("kit-1-root"); break;
       // scrolled down first: back, it is where it was left
-      case 31: mb_cb.wheel(200, 500, 0, 360, 0); break;
-      case 40: mb_cb.pointer(0, s.width - 50, 26, 0); mb_cb.pointer(2, s.width - 50, 26, 0); break;
+      case 31: mb_cb.wheel(0, 200, 500, 0, 360, 0); break;
+      case 40: mb_cb.pointer(0, 0, s.width - 50, 26, 0); mb_cb.pointer(0, 2, s.width - 50, 26, 0); break;
       case 80: shot("kit-2-pushed"); break;
-      case 81: mb_cb.pointer(0, 5, 400, 0); break;
+      case 81: mb_cb.pointer(0, 0, 5, 400, 0); break;
       case 120: shot("kit-3-swipe"); break;
-      case 121: mb_cb.pointer(2, 5 + 10 * 20, 400, 0); break;
+      case 121: mb_cb.pointer(0, 2, 5 + 10 * 20, 400, 0); break;
       case 170: shot("kit-4-back"); break;
       case 171: exit(0);
     }
-    if (step > 81 && step <= 91) mb_cb.pointer(1, 5 + (step - 81) * 20, 400, 0);
+    if (step > 81 && step <= 91) mb_cb.pointer(0, 1, 5 + (step - 81) * 20, 400, 0);
     script_next();
   } else if (strcmp(script, "shot") == 0) {
     // a stable run: the frame at a declared moment on its own clock (MBUI_SHOT_MS, 1000 by default: the frames 1/60 s
@@ -3965,8 +3945,6 @@ static void win_closed(int wid) {
   [slot.observers removeAllObjects];
   if (!mac_quitting) role_keep(slot, NO);
   mb_render_set_clear(wid, 0);
-  if (!closed_wins) closed_wins = [NSHashTable weakObjectsHashTable];
-  if (slot.win) [closed_wins addObject:slot.win];
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
   BOOL was_app_closing = slot.closing;
@@ -4765,6 +4743,8 @@ static void full_screen_did_exit(NSWindow *w) {
   slot.fullScreenExiting = NO;
   if (slot.hideAfterFullScreenExit) {
     finish_window_hide(w, slot, slot.putAwayAfterFullScreenExit);
+  } else {
+    mac_apply_slot_level(slot);
   }
 }
 
@@ -5164,9 +5144,10 @@ static MBView *key_view(void) {
 #define MB_KEY_VIEW() key_view()
 #define MB_IN_KEY_WINDOW(call)                   \
   do {                                           \
-    int back_ = win_active;                      \
     int wid_ = win_of(NSApp.keyWindow);          \
-    win_use(wid_ < 0 ? 0 : wid_);                \
+    if (wid_ < 0) break;                         \
+    int back_ = win_active;                      \
+    win_use(wid_);                               \
     call;                                        \
     win_use(back_);                              \
   } while (0)
@@ -6604,7 +6585,10 @@ void mb_host_text_menu(int32_t shown, double x, double y, double w, double h, in
 // the app's own items of a floating text menu (@hostapi.text_menu_own): no such menu here
 void mb_host_text_menu_own(moonbit_string_t words) { (void)words; }
 
-void mb_host_edit_can(int32_t can) { edit_can_now = can; }
+void mb_host_edit_can(int32_t can) {
+  MBWinSlot *slot = win_slots[@(win_active)];
+  if (slot) slot.editCan = can;
+}
 
 // Words on the clipboard, and whether the pasteboard took them (@hostapi.clipboard_set_then): 1 taken, 0 not.
 int32_t mb_host_clipboard_set_result(moonbit_string_t s) {

@@ -14,7 +14,7 @@ import "halt"
 ///|
 pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
-  pub mut set_window_key : ((Int, Int) -> Int) -> Unit
+  pub mut set_window_key : ((Int, Int, Int) -> Int) -> Unit
   pub mut wheel_kept : (Bool) -> Unit
   pub mut window_setup : (Double, Double, Double, Double, Bool) -> Unit
   pub mut window_inset : () -> Bool
@@ -52,8 +52,8 @@ pub struct Host {
   pub mut mods_held : () -> Int
   pub mut non_mod_keys_held : () -> Int
   pub mut non_mod_key_down_seq : () -> Int
-  pub mut run : (String, (Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit
-  pub mut embed_start : Option[((Double, Double, Double, Double) -> Unit, (Int, Double, Double, Int) -> Unit, (Double, Double, Double, Double, Int) -> Unit, (Int, Int) -> Unit, (Int, String, Int, Int) -> Unit) -> Unit]
+  pub mut run : (String, (Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit
+  pub mut embed_start : Option[((Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit]
   pub mut embed_attach : Option[(Ptr, Int) -> Int]
   pub mut embed_attach_texture : Option[(Int, Int, Double, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
@@ -128,7 +128,7 @@ pub struct Host {
   pub mut keys_platform : () -> Int
   pub mut exit : (Int) -> Unit
   pub mut mem_bytes : () -> Double
-  pub mut set_back : ((Int, Double, Double, Int) -> Unit) -> Unit
+  pub mut set_back : ((Int, Int, Double, Double, Int) -> Unit) -> Unit
   pub mut back_enabled : (Bool) -> Unit
   pub mut reduce_transparency : () -> Bool
   pub mut increase_contrast : () -> Bool
@@ -1107,7 +1107,7 @@ pub fn set_window_zoom(zoom : Double) -> Unit {
 
 ///|
 /// An app's window-wide key, offered before an embedded native page takes it; nonzero when the app took it.
-pub fn set_window_key(f : (Int, Int) -> Int) -> Unit {
+pub fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   (current.v.set_window_key)(f)
 }
 
@@ -1389,13 +1389,13 @@ pub fn non_mod_key_down_seq() -> Int {
 }
 
 ///|
-pub fn run(title : String, frame : (Double, Double, Double, Double) -> Unit, pointer : (Int, Double, Double, Int) -> Unit, wheel : (Double, Double, Double, Double, Int) -> Unit, key : (Int, Int) -> Unit, text : (Int, String, Int, Int) -> Unit) -> Unit {
+pub fn run(title : String, frame : (Int, Double, Double, Double, Double) -> Unit, pointer : (Int, Int, Double, Double, Int) -> Unit, wheel : (Int, Double, Double, Double, Double, Int) -> Unit, key : (Int, Int, Int) -> Unit, text : (Int, Int, String, Int, Int) -> Unit) -> Unit {
   (current.v.run)(title, frame, pointer, wheel, key, text)
 }
 
 ///|
 /// Starts Invar in embedded host mode without taking over NSApplication / message loop.
-pub fn embed_start(frame : (Double, Double, Double, Double) -> Unit, pointer : (Int, Double, Double, Int) -> Unit, wheel : (Double, Double, Double, Double, Int) -> Unit, key : (Int, Int) -> Unit, text : (Int, String, Int, Int) -> Unit) -> Unit {
+pub fn embed_start(frame : (Int, Double, Double, Double, Double) -> Unit, pointer : (Int, Int, Double, Double, Int) -> Unit, wheel : (Int, Double, Double, Double, Double, Int) -> Unit, key : (Int, Int, Int) -> Unit, text : (Int, Int, String, Int, Int) -> Unit) -> Unit {
   match current.v.embed_start {
     Some(f) => f(frame, pointer, wheel, key, text)
     None => ()
@@ -2102,7 +2102,7 @@ pub fn mem_bytes() -> Double {
 /// (to x, `progress` 0-1 as the system has it), 2 let go to go back (or a
 /// back with no gesture), 3 called off; edge 0 the left, 1 the right.
 /// Called before `run`.
-pub fn set_back(back : (Int, Double, Double, Int) -> Unit) -> Unit {
+pub fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
   (current.v.set_back)(back)
 }
 

@@ -22007,7 +22007,7 @@ pub fn View::reacts[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_sta
   // (made, and done each time, owned by the node's scope: what it makes let go with the node, its watch none of what
   // was running as it was said, whose running again would let it go)
   self.owning(fn() {
-    let stop = self.tree.structured(read, fn(v) { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }, at_start=at_start)
+    let stop = self.tree.structured(read, fn(v) { run_in_window_action_hook(fn() { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }) }, at_start=at_start)
     self.owns(stop) |> ignore
   })
 }
@@ -22020,7 +22020,7 @@ pub fn View::reacts_while[T : Eq](self : View, read : () -> T, f : (T) -> Unit, 
   let at_start = at_start.unwrap_or(true)
   let out : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   self.owning(fn() {
-    let stop = self.tree.structured(read, fn(v) { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }, at_start=at_start)
+    let stop = self.tree.structured(read, fn(v) { run_in_window_action_hook(fn() { self.owning(fn() { self.tree.with_answer_held(self.at, fn() { f(v) }) }) }) }, at_start=at_start)
     let live = signals::ref_new(true)
     let unkeep = self.owns_while(fn() {
       if live.v {
@@ -22077,10 +22077,20 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
     }
   }
   unkeep.v = self.owns_while(stop)
+  let captured_ctx = signals::capture_reactive_context()
   let done = fn() {
     live.v = false
     (unkeep.v)()
-    f()
+    match captured_ctx {
+      Some(enter) => {
+        let leave = enter()
+        run_in_window_action_hook(f)
+        if !physical_equal(leave, signals::reactive_context_noop_leave) {
+          leave()
+        }
+      }
+      None => run_in_window_action_hook(f)
+    }
   }
   // (a moment gone by as it is asked (a way's end that never set out: 0) is done at the moment it is asked, its cause's
   // that one, never at the one gone by: what is committed with it is not told as of before what asked it; one between

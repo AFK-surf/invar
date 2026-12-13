@@ -465,16 +465,19 @@ fn FakeHost::display_hz(self : FakeHost) -> Double {
 ///|
 /// A Tester's windows' own refresh rates (Hz) by window id, where one is said (Tester::set_window_hz): put back as its
 /// host is made (FakeHost::as_host).
+// invar-process-global: FakeHost / Tester harness state
 let fake_window_hz : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
 
 ///|
 /// The classes a Tester's host says of its frames (Tester::set_present_classes; None: it tells none apart), put back as
 /// its host is made.
+// invar-process-global: FakeHost / Tester harness state
 let fake_present : signals::Ref[Option[FixedArray[Double]]] = signals::ref_new(None)
 
 ///|
 /// What a Tester's host settled of its frames' showing since it was last asked (Tester::push_present_sample), summed as
 /// a host sums them; taken whole as the app asks (@hostapi.present_sample), put back as its host is made.
+// invar-process-global: FakeHost / Tester harness state
 let fake_present_samples : signals::Ref[Array[hostapi::PresentSample]] = signals::ref_new([])
 
 ///|

@@ -272,6 +272,7 @@ struct SizesSteady {
 // Sentinel for absent `tree_frame_ids` entries (`NodeId.at` is a non-negative `Tree.nodes` index).
 let no_frame_id : view::NodeId = view::NodeId::{ at: -1, gen: 0 }
 
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 
 ///|

@@ -7,26 +7,26 @@
 import "hostapi"
 
 struct WebCbSlots {
-  mut frame : (Double, Double, Double, Double) -> Unit
-  mut pointer : (Int, Double, Double, Int) -> Unit
-  mut wheel : (Double, Double, Double, Double, Int) -> Unit
-  mut key : (Int, Int) -> Unit
+  mut frame : (Int, Double, Double, Double, Double) -> Unit
+  mut pointer : (Int, Int, Double, Double, Int) -> Unit
+  mut wheel : (Int, Double, Double, Double, Double, Int) -> Unit
+  mut key : (Int, Int, Int) -> Unit
   mut key_up : (Int, Int) -> Unit
-  mut text : (Int, String, Int, Int) -> Unit
+  mut text : (Int, Int, String, Int, Int) -> Unit
   mut outside : (Int, Int, Int) -> Unit
-  mut back : (Int, Double, Double, Int) -> Unit
+  mut back : (Int, Int, Double, Double, Int) -> Unit
   mut app_state : (Int) -> Unit
 }
 
 let cb_slots : WebCbSlots = WebCbSlots::{
-  frame: fn(_w : Double, _h : Double, _s : Double, _t : Double) -> Unit { () },
-  pointer: fn(_k : Int, _x : Double, _y : Double, _b : Int) -> Unit { () },
-  wheel: fn(_x : Double, _y : Double, _dx : Double, _dy : Double, _p : Int) -> Unit { () },
-  key: fn(_k : Int, _m : Int) -> Unit { () },
+  frame: fn(_wid : Int, _w : Double, _h : Double, _s : Double, _t : Double) -> Unit { () },
+  pointer: fn(_wid : Int, _k : Int, _x : Double, _y : Double, _b : Int) -> Unit { () },
+  wheel: fn(_wid : Int, _x : Double, _y : Double, _dx : Double, _dy : Double, _p : Int) -> Unit { () },
+  key: fn(_wid : Int, _k : Int, _m : Int) -> Unit { () },
   key_up: fn(_k : Int, _m : Int) -> Unit { () },
-  text: fn(_k : Int, _s : String, _a : Int, _b : Int) -> Unit { () },
+  text: fn(_wid : Int, _k : Int, _s : String, _a : Int, _b : Int) -> Unit { () },
   outside: fn(_k : Int, _id : Int, _st : Int) -> Unit { () },
-  back: fn(_k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
+  back: fn(_wid : Int, _k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
   app_state: fn(_st : Int) -> Unit { () },
 }
 
@@ -54,36 +54,36 @@ pub fn web_non_mod_key_down_seq() -> Int {
 
 // ---- Exported Wasm callbacks invoked by `web/pion_host_bridge.mjs` ----
 
-extern "C" fn web_cb_frame(w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
-  (cb_slots.frame)(w, h, scale, now)
+extern "C" fn web_cb_frame(wid : Int, w : Double, h : Double, scale : Double, now : Double) -> Unit = "web_frame" {
+  (cb_slots.frame)(wid, w, h, scale, now)
 }
 
-extern "C" fn web_cb_pointer(kind : Int, x : Double, y : Double, btn : Int) -> Unit = "web_pointer" {
-  (cb_slots.pointer)(kind, x, y, btn)
+extern "C" fn web_cb_pointer(wid : Int, kind : Int, x : Double, y : Double, btn : Int) -> Unit = "web_pointer" {
+  (cb_slots.pointer)(wid, kind, x, y, btn)
 }
 
-extern "C" fn web_cb_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Unit = "web_wheel" {
-  (cb_slots.wheel)(x, y, dx, dy, phase)
+extern "C" fn web_cb_wheel(wid : Int, x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Unit = "web_wheel" {
+  (cb_slots.wheel)(wid, x, y, dx, dy, phase)
 }
 
-extern "C" fn web_cb_key(code : Int, mods : Int) -> Unit = "web_key" {
-  (cb_slots.key)(code, mods)
+extern "C" fn web_cb_key(wid : Int, code : Int, mods : Int) -> Unit = "web_key" {
+  (cb_slots.key)(wid, code, mods)
 }
 
 extern "C" fn web_cb_key_up(code : Int, mods : Int) -> Unit = "web_key_up" {
   (cb_slots.key_up)(code, mods)
 }
 
-extern "C" fn web_cb_text(kind : Int, cstr : Ptr, a : Int, b : Int) -> Unit = "web_text" {
-  (cb_slots.text)(kind, cstr_to_str(cstr), a, b)
+extern "C" fn web_cb_text(wid : Int, kind : Int, cstr : Ptr, a : Int, b : Int) -> Unit = "web_text" {
+  (cb_slots.text)(wid, kind, cstr_to_str(cstr), a, b)
 }
 
 extern "C" fn web_cb_outside(kind : Int, id : Int, st : Int) -> Unit = "web_outside" {
   (cb_slots.outside)(kind, id, st)
 }
 
-extern "C" fn web_cb_back(kind : Int, x : Double, p : Double, e : Int) -> Unit = "web_back" {
-  (cb_slots.back)(kind, x, p, e)
+extern "C" fn web_cb_back(wid : Int, kind : Int, x : Double, p : Double, e : Int) -> Unit = "web_back" {
+  (cb_slots.back)(wid, kind, x, p, e)
 }
 
 extern "C" fn web_cb_app_state(st : Int) -> Unit = "web_app_state" {
@@ -603,11 +603,11 @@ pub fn web_host() -> hostapi::Host {
   // Event loop & clocks
   h.run = fn(
     title : String,
-    frame : (Double, Double, Double, Double) -> Unit,
-    pointer : (Int, Double, Double, Int) -> Unit,
-    wheel : (Double, Double, Double, Double, Int) -> Unit,
-    key : (Int, Int) -> Unit,
-    text : (Int, String, Int, Int) -> Unit,
+    frame : (Int, Double, Double, Double, Double) -> Unit,
+    pointer : (Int, Int, Double, Double, Int) -> Unit,
+    wheel : (Int, Double, Double, Double, Double, Int) -> Unit,
+    key : (Int, Int, Int) -> Unit,
+    text : (Int, Int, String, Int, Int) -> Unit,
   ) -> Unit {
     cb_slots.frame = frame
     cb_slots.pointer = pointer
@@ -1007,7 +1007,7 @@ pub fn web_host() -> hostapi::Host {
     cb_slots.outside = f
     mb_web_set_outside() != 0
   }
-  h.set_back = fn(f : (Int, Double, Double, Int) -> Unit) -> Unit {
+  h.set_back = fn(f : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
     cb_slots.back = f
     mb_web_set_back()
   }

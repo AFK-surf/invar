@@ -387,33 +387,71 @@ pub fn window_close_here(wid : Int) -> Unit {
 // kept across runs: put back by view_forget
 // moved to 00_init_order.pion: window_zero_tree
 
+// invar-process-global: process-wide O(1) tree_id -> wid registry kept in lockstep with window_zero_tree/window_trees
+let window_id_by_tree : Map[Int, Int] = Map::new()
+
+fn window_zero_tree_set(t : Option[view::Tree]) -> Unit {
+  match window_zero_tree.v {
+    Some(old) => window_id_by_tree.remove(old.phys_id())
+    None => ()
+  }
+  window_zero_tree.v = t
+  match t {
+    Some(nt) => window_id_by_tree[nt.phys_id()] = 0
+    None => ()
+  }
+}
+
+fn window_tree_register(wid : Int, tree : view::Tree) -> Unit {
+  match window_trees.get(wid) {
+    Some(old) => window_id_by_tree.remove(old.phys_id())
+    None => ()
+  }
+  window_trees.set(wid, tree)
+  window_id_by_tree[tree.phys_id()] = wid
+}
+
+fn window_tree_unregister_wid(wid : Int) -> Unit {
+  match window_trees.get(wid) {
+    Some(old) => window_id_by_tree.remove(old.phys_id())
+    None => ()
+  }
+  collections::ordered_map_let_go(window_trees, wid)
+}
+
+///|
+/// O(1) lookup of the window ID owning `tree` (`Some(0)` for the primary window, `Some(wid)` for an open
+/// secondary window, `None` if untracked or already closed).
+pub fn window_of_tree(tree : view::Tree) -> Option[Int] {
+  window_id_by_tree.get(tree.phys_id())
+}
+
+///|
+/// O(1) lookup of the window ID owning `v`'s tree.
+pub fn window_of_view(v : view::View) -> Option[Int] {
+  window_id_by_tree.get(v.tree_id())
+}
+
 ///|
 /// `f` with the globals of the window `tree` is drawn in in place (a window beside the first telling the first's tree to
 /// show something: what it says of the first's nodes said in the first's state), then the one in place before put back.
 /// At once where `tree` is the one in place.
-fn in_tree_window(tree : view::Tree, f : () -> Unit) -> Unit {
+pub fn in_tree_window(tree : view::Tree, f : () -> Unit) -> Unit {
   if view_app.v is Some(t) && physical_equal(t, tree) {
     f()
     return
   }
-  let target = if window_zero_tree.v is Some(z) && physical_equal(z, tree) {
-    Some(0)
-  } else {
-    let mut found = None
-    { let iter_2 = collections::ordered_map_iter_lazy(window_trees); while true { match (iter_2.next)() { Some((wid, t)) => {
-      if physical_equal(t, tree) {
-        found = Some(wid)
-      }
-    }, None => break } } }
-    found
+  match window_of_tree(tree) {
+    Some(wid) if wid != window_now.now => in_window(wid, f)
+    _ => f()
   }
-  match target {
-    Some(wid) if wid != window_now.now => {
-      let back = window_now.now
-      window_put_in(wid)
-      f()
-      window_put_in(back) |> ignore
-    }
+}
+
+///|
+/// Runs `f` in the window owning view `v` (fast-pathing directly when already in that window).
+pub fn in_view_window(v : view::View, f : () -> Unit) -> Unit {
+  match window_of_view(v) {
+    Some(wid) if wid != window_now.now => in_window(wid, f)
     _ => f()
   }
 }
@@ -431,7 +469,7 @@ fn window_use(wid : Int) -> Unit {
       _ => ()
     }
     match view_app.v {
-      Some(t) if wid > 0 => window_trees.set(wid, t)
+      Some(t) if wid > 0 => window_tree_register(wid, t)
       _ => ()
     }
   }
@@ -504,7 +542,7 @@ fn window_gone(wid : Int) -> Unit {
   windows_beside.remove(wid)
   window_state_closed(wid)
   tips_told_forget(wid)
-  collections::ordered_map_let_go(window_trees, wid)
+  window_tree_unregister_wid(wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)
   perspective_clear_window(wid)
@@ -534,6 +572,24 @@ fn window_closed_heard(wid : Int) -> Unit {
 }
 
 ///|
+/// Runs `f` in the explicit host window `wid` passed by a host callback: drops negative or already-closed
+/// secondary windows without polling `hostapi::window_current()`.
+fn in_host_window_id(wid : Int, f : () -> Unit) -> Unit {
+  if wid < 0 {
+    return
+  }
+  if wid == 0 {
+    if !windows_ever_beside.v && window_now.now == 0 {
+      f()
+    } else {
+      in_window(0, f)
+    }
+  } else if windows_beside.contains(wid) {
+    in_window(wid, f)
+  }
+}
+
+///|
 /// What the host hands now (a frame, input) done as the window it is of: that window put in place for it, the first
 /// put back after; what is of a window closed since (input still on its way to it) dropped. A run that never opened a
 /// window beside the first does it as it is, asking the host nothing; once one has been open, even with none open now,
@@ -543,12 +599,7 @@ fn in_host_window(f : () -> Unit) -> Unit {
     f()
     return
   }
-  let wid = hostapi::window_current()
-  if wid == 0 {
-    in_window(0, f)
-  } else if windows_beside.contains(wid) {
-    in_window(wid, f)
-  }
+  in_host_window_id(hostapi::window_current(), f)
 }
 
 ///|

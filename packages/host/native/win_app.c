@@ -112,7 +112,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 mb_callbacks mb_cb;
 
 // Back (host_native.pion `set_back`): a mouse's back button and Alt+Left, while the app takes it.
-typedef void (*mb_back_fn)(int32_t, double, double, int32_t);
 static mb_back_fn back_cb;
 static int go_back(void);
 
@@ -305,7 +304,7 @@ static int win_active;  // the window in place (0, the first, between frames and
 // per-window back navigation
 static int go_back(void) {
   if (!back_cb || !ws || !ws->back_on) return 0;
-  back_cb(2, 0, 1, 0);
+  back_cb(win_active, 2, 0, 1, 0);
   return 1;
 }
 static int badge_now_app = 0;
@@ -527,13 +526,13 @@ static void embed_schedule_wake(void) {
   }
 }
 static WCHAR win_class[300];
-static int32_t (*window_key)(int32_t, int32_t);
+static mb_window_key_fn window_key;
 
 void mb_host_set_window_zoom(double zoom) {
   if (zoom > 0) ws->window_content_zoom = zoom;
 }
-void mb_host_set_window_key(int32_t (*f)(int32_t, int32_t)) { window_key = f; }
-int32_t mb_host_window_key(int32_t code, int32_t mods) { return window_key ? window_key(code, mods) : 0; }
+void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+int32_t mb_host_window_key(int32_t code, int32_t mods) { return window_key ? window_key(win_active, code, mods) : 0; }
 static const char *script;
 static const wchar_t *shot_dir;
 // The window as the app asks for it (@hostapi.window_setup)
@@ -595,7 +594,7 @@ static double event_t = -1;
 static void send_text(int kind, const WCHAR *s, int n, int a, int b) {
   moonbit_string_t out = moonbit_make_string_raw(n);
   if (n) memcpy(out, s, (size_t)n * sizeof(WCHAR));
-  mb_cb.text(kind, out, a, b);
+  mb_cb.text(win_active, kind, out, a, b);
 }
 
 static void run_script_step(int step);
@@ -876,7 +875,7 @@ static void draw_frame(void) {
     int away_wid = win_active;
     uint64_t away_gen = ws->live_gen;
     frame_depth++;
-    mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
+    mb_cb.frame(win_active, ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     if (--frame_depth == 0 && presented_deferred) presented_post();
     presenting = 1;
     after_first_frame();
@@ -927,7 +926,7 @@ static void draw_frame(void) {
   if (win_active == 0) first_frame_begun = 1;
   if (mb_receipt_win_surface(ws->is_embedded_child, ws->is_embedded_texture)) mb_receipt_arm(&ws->receipt);
   frame_depth++;
-  mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
+  mb_cb.frame(win_active, ws->frame_w, ws->frame_h, ws->scale, begins);
   if (--frame_depth == 0 && presented_deferred) presented_post();
   building_for = prev_building;
   after_first_frame();
@@ -1598,7 +1597,7 @@ static void win_emit_key(int32_t code, int32_t mods) {
     else fprintf(stderr, "mbui-fg key_to_app wid=%d code=char\n", win_active);
     fflush(stderr);
   }
-  mb_cb.key(code, mods);
+  mb_cb.key(win_active, code, mods);
 }
 
 // A paste by key (`mods` the app's Ctrl with what else is held): files on it (Explorer's copied ones) or a picture (PNG,
@@ -1642,7 +1641,7 @@ static void key_down(WPARAM vk) {
     int caught = catch_vk_code(vk, &cmods);
     if (caught) {
       win_held_record((uint16_t)vk, caught);
-      mb_cb.key(caught, cmods);
+      mb_cb.key(win_active, caught, cmods);
       ws->cur_down_vk = prev_vk;
       ws->cur_down_active = prev_active;
       return;
@@ -1740,7 +1739,7 @@ int32_t mb_host_event_finger(void) { return event_by; }
 
 static void pointer_by(int by, int kind, double x, double y, int button) {
   event_by = by;
-  mb_cb.pointer(kind, x, y, button);
+  mb_cb.pointer(win_active, kind, x, y, button);
   event_by = -1;
 }
 
@@ -2010,8 +2009,8 @@ static void wheel(WPARAM wp, LPARAM lp, int horizontal) {
   int mods = ((keys & MK_SHIFT) ? 1 : 0) | ((keys & MK_CONTROL) ? 2 : 0) | (GetKeyState(VK_MENU) < 0 ? 4 : 0);
   // Shift turns a mouse's wheel sideways, as Explorer and the browsers do (Linux's host the same)
   if (!horizontal && (mods & 1)) horizontal = 1, d = -d;
-  if (horizontal) mb_cb.wheel(p.x / ws->scale, p.y / ws->scale, d, 0, 4 | (mods << 4));
-  else mb_cb.wheel(p.x / ws->scale, p.y / ws->scale, 0, -d, 4 | (mods << 4));
+  if (horizontal) mb_cb.wheel(win_active, p.x / ws->scale, p.y / ws->scale, d, 0, 4 | (mods << 4));
+  else mb_cb.wheel(win_active, p.x / ws->scale, p.y / ws->scale, 0, -d, 4 | (mods << 4));
 }
 
 static void win_closed(int wid);
@@ -2826,18 +2825,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
         outside_cb(MB_OUTSIDE_SPACE, 0, 1);
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
+      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
       key_down(wp); return 0;
     case WM_KEYUP: {
       mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(0, mods_now()); return 0; }
+      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(win_active, 0, mods_now()); return 0; }
       int32_t code = win_held_take((uint16_t)wp);
       if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
       break;
     }
     case WM_MB_CAUGHT_KEY:
-      if (catch_canvas()) mb_cb.key((int32_t)wp, (int32_t)lp);
+      if (catch_canvas()) mb_cb.key(win_active, (int32_t)wp, (int32_t)lp);
       return 0;
     case WM_MB_CAUGHT_KEY_UP:
       if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);
@@ -2847,14 +2846,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
         (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
       }
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
+      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)
       if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
         int cmods = 0;
         int caught = catch_vk_code(wp, &cmods);
         if (caught) {
           win_held_record((uint16_t)wp, caught);
-          mb_cb.key(caught, cmods);
+          mb_cb.key(win_active, caught, cmods);
           return 0;
         }
       }
@@ -2862,13 +2861,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // Alt+Right: forward, the app's key (key_forward)
       if (wp == VK_RIGHT) {
         win_held_record((uint16_t)wp, 40);
-        mb_cb.key(40, 0);
+        mb_cb.key(win_active, 40, 0);
         return 0;
       }
       // Shift+F10 arrives as WM_SYSKEYDOWN on Win32; dispatch canonical key_code_f10 (51) and suppress system menu bar.
       if (wp == VK_F10 && mods_now() == 1 && ws->marked_len == 0) {
         win_held_record((uint16_t)wp, 51);
-        mb_cb.key(51, 1);
+        mb_cb.key(win_active, 51, 1);
         return 0;
       }
       break;
@@ -2876,7 +2875,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
-        mb_cb.key(0, mods_now());
+        mb_cb.key(win_active, 0, mods_now());
       } else {
         int32_t code = win_held_take((uint16_t)wp);
         if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
@@ -2888,7 +2887,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (go_back()) return TRUE;
         break;
       } else if (GET_XBUTTON_WPARAM(wp) == XBUTTON2) {
-        mb_cb.key(40, 0);
+        mb_cb.key(win_active, 40, 0);
         return TRUE;
       }
       break;
@@ -2900,7 +2899,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // (embedded, the app's window takes no top-level broadcast nor WM_ACTIVATEAPP: what pointing devices the machine
       // has is read again as its surface takes the focus)
       if (embed_mode) win_pointer_kinds_reread();
-      if (render_ready) mb_cb.key(0, mods_now());
+      if (render_ready) mb_cb.key(win_active, 0, mods_now());
       catch_keys_focus(1);
       ime_sync();
       ws->caret_px = 0;  // (whatever caret the thread had was another window's: ime_place makes this one's)
@@ -2914,7 +2913,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (render_ready) {
         if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
         win_held_release_all();
-        mb_cb.key(0, 0);
+        mb_cb.key(win_active, 0, 0);
       }
       catch_keys_focus(0); DestroyCaret(); ws->caret_px = 0; return 0;
     case WM_IME_SETCONTEXT:
@@ -2975,8 +2974,8 @@ static void run_script_step(int step) {
     switch (step) {
       case 20: shot("01-start"); break;
       case 21:  // click the composer
-        mb_cb.pointer(0, 120, h - 30, 0);
-        mb_cb.pointer(2, 120, h - 30, 0);
+        mb_cb.pointer(win_active, 0, 120, h - 30, 0);
+        mb_cb.pointer(win_active, 2, 120, h - 30, 0);
         break;
       case 30: ime_compose(L"ni'hao", 6, 6); break;
       case 40: shot("02-composing"); break;
@@ -2986,10 +2985,10 @@ static void run_script_step(int step) {
       case 50: shot("03-composing-2"); break;
       case 51: ime_commit(L"\x4e16\x754c \xd83d\xdc4b", 5); break;  // 世界 👋
       case 60: shot("04-typed"); break;
-      case 61: mb_cb.key(7, 0); break;
+      case 61: mb_cb.key(win_active, 7, 0); break;
       case 100: shot("05-sent"); break;
       case 101:
-        for (int i = 0; i < 40; i++) mb_cb.wheel(300, 300, 0, -120, 0);
+        for (int i = 0; i < 40; i++) mb_cb.wheel(win_active, 300, 300, 0, -120, 0);
         break;
       case 140: shot("06-scrolled"); break;
       case 141: exit(0);
@@ -3009,7 +3008,7 @@ static void run_script_step(int step) {
       shot(name);
       fprintf(stdout, "memory at %s: %.1f MB\n", name, mb_host_mem_bytes() / 1048576.0);
       fflush(stdout);
-      mb_cb.pointer(1, 300, 300, 0);
+      mb_cb.pointer(win_active, 1, 300, 300, 0);
       if (phase == 0) for (int i = 0; i < 3; i++) SendMessageW(hwnd, WM_KEYDOWN, VK_NEXT, 0);
       if (phase == 1) SendMessageW(hwnd, WM_KEYDOWN, VK_END, 0);
       if (phase == 2) exit(0);
@@ -3844,7 +3843,7 @@ void mb_embed_inject_wheel(int32_t wid, double x, double y, double dx, double dy
   if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
   int back = win_active;
   win_use(wid);
-  mb_cb.wheel(x, y, dx, dy, mods);
+  mb_cb.wheel(wid, x, y, dx, dy, mods);
   win_put_back(back);
 }
 
@@ -3858,7 +3857,7 @@ void mb_embed_inject_key(int32_t wid, int32_t code, int32_t mods, int32_t is_up)
     }
   } else {
     if (code != 0) win_held_record((uint16_t)(0x8000u | ((uint32_t)code & 0x7FFFu)), code);
-    mb_cb.key(code, mods);
+    mb_cb.key(wid, code, mods);
   }
   win_put_back(back);
 }
@@ -3890,7 +3889,7 @@ void mb_embed_inject_focus(int32_t wid, int32_t focused) {
   int focus_changed = (ws->ext_focused != next_focus);
   ws->ext_focused = next_focus;
   if (focused) {
-    mb_cb.key(0, mods_now());
+    mb_cb.key(wid, 0, mods_now());
   } else {
     if (ws->marked_len > 0) {
       // Cancel uncommitted composition without committing preedit (matches HWND focus loss).
@@ -3899,7 +3898,7 @@ void mb_embed_inject_focus(int32_t wid, int32_t focused) {
     }
     if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
     win_held_release_all();
-    mb_cb.key(0, 0);
+    mb_cb.key(wid, 0, 0);
   }
   if (focus_changed) tell_state();
   win_put_back(back);

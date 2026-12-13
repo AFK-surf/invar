@@ -82,9 +82,13 @@ fn sparse_at(a : Array[Double], c : Int) -> Double {
 
 ///|
 // kept across runs: shared immutable empty sentinels for text shaping & layout fast paths
+// invar-process-global: immutable shared empty sentinel
 let empty_shape_bools : Array[Bool] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_shape_ints : Array[Int] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_shape_doubles : Array[Double] = []
+// invar-process-global: immutable shared empty sentinel
 let empty_words_set : Array[WordsSet] = []
 
 ///|
@@ -556,6 +560,7 @@ fn KeptGlyphs::extend(self : KeptGlyphs, other : KeptGlyphs) -> Unit {
 }
 
 // kept across runs: shared immutable empty sentinel for non-text blocks
+// invar-process-global: immutable shared empty sentinel
 let empty_kept_glyphs : KeptGlyphs = KeptGlyphs::{ key: [], uv: [], gen: 0 }
 
 ///|
@@ -644,7 +649,9 @@ fn glyphs_mark_drawn(kept : KeptGlyphs, sc : Double) -> Unit {
 // moved to 00_init_order.pion: words_zoom
 
 // Quarter-octave centers and the geometric midpoints between them (2^((n + 0.5) / 4)).
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let glyph_zoom_boundaries : FixedArray[Double] = [1.0905077326652577, 1.2968395546510096, 1.5422108254079407, 1.8340080864093424, 2.1810154653305154, 2.5936791093020193, 3.0844216508158815, 3.668016172818685]
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let glyph_zoom_centers : FixedArray[Double] = [1.0, 1.189207115002721, 1.4142135623730951, 1.681792830507429, 2.0, 2.378414230005442, 2.8284271247461903, 3.363585661014858, 4.0]
 
 fn glyph_zoom_bucket(scale : Double) -> Double {
@@ -3263,6 +3270,7 @@ fn glyph_other_scale(g : Glyph, sc : Double) -> Bool {
 ///|
 /// Whether a glyph too large for the atlas has been logged: once a run.
 // kept across runs: only goes to true, and only says whether a line was logged
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let glyph_big_told : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
@@ -3293,6 +3301,7 @@ fn paint_glyph_flush() -> Unit {
 }
 
 ///|
+// invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let dry_run_glyphs : signals::Ref[Bool] = signals::ref_new(false)
 
 fn glyph_miss(key : Int, sc : Double) -> Glyph {

@@ -185,9 +185,13 @@ pub struct TiltStream {
   yaw_sig : signals::Signal[Double]
 }
 
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let tilt_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let tilt_streams : collections::OrderedMap[Int, TiltStream] = collections::ordered_map_new()
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let tilt_hw_running : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let tilt_poll_buf : FixedArray[Double] = FixedArray::make(5, 0.0)
 
 fn tilt_has_running_stream() -> Bool {
@@ -516,6 +520,7 @@ struct FakeTilt {
   mut stop_calls : Int
 }
 
+// invar-process-global: process-wide hardware sensor/audio/MIDI registry keyed by stream id
 let fake_tilt : FakeTilt = FakeTilt::{
   installed: false,
   start_ok: true,

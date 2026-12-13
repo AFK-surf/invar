@@ -36,45 +36,55 @@ struct ViewSkipKept {
 ///|
 /// Each window's tree's (by its physical identity, Tree::phys_id; none holds the tree itself): let go as a run's
 /// trees are (view_forget).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_kept : Map[Int, ViewSkipKept] = Map::new()
 
 ///|
 /// The kept measures of the tree the paint now goes through.
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_now : signals::Ref[ViewSkipKept] = signals::ref_new(ViewSkipKept::{ gen: [], rev: [], box: [] })
 
 ///|
 /// Whether the paint now going through the tree passes over what lies far past its clip (set as `Ctx::view_paint`
 /// begins its walk, cleared as it ends).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_active : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// Whether the paint may pass over what lies far past its clip at all (the cull's own switch, set_view_cull_enabled,
 /// turns it off too): off, every node is gone through as before (tests compare the two).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_enabled : signals::Ref[Bool] = signals::ref_new(true)
 
 ///|
 /// The count of changes the paint now going through the tree took as it began (Tree::drawn_rev_taken): what is
 /// measured is kept as of it, a node changed since (as the paint went on) not kept.
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_paint_rev : signals::Ref[Int] = signals::ref_new(-1)
 
 ///|
 /// The nodes being measured, the innermost last: each one's id, and (8 numbers each)
 /// where it is drawn (x, y), how big (s), the union so far in the window (x0, y0, x1, y1), and whether anything in it
 /// may not be passed over (1.0).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_ids : Array[view::NodeId] = []
 
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_meas : Array[Double] = []
 
 ///|
 /// The box the cull looks at for one node, written to `view_skip_scratch[0..4]` (no pair made for it).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_scratch : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 ///|
 /// How many nodes the walk passed over whole, with all they hold, since the trees were last let go (tests).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_passed : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// How many offscreen plain leaves `skip_at` culled directly before entering the visitor (tests).
+// invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_plain_passed : signals::Ref[Int] = signals::ref_new(0)
 
 ///|

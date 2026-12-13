@@ -15,6 +15,7 @@ import "view"
 // what holds it free to take a finger moving on over meanwhile (View::claims). What its words give up (Enter, where it sends) told once, at the moment of the
 // input that gave them (tree_field_said), never as a frame is drawn.
 
+// invar-process-global: immutable shared empty sentinel
 let empty_field_text_runs : Array[TextRun] = []
 
 ///|

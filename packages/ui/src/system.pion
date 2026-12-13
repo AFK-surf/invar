@@ -126,6 +126,7 @@ fn system_took(json : String) -> Unit {
 /// on @hostapi.system_channel), -1 where none was or the host said none (the app behind, a tray's menu, an older
 /// host). Put back by each Tester (messages_reset).
 // kept across runs: put back as a run begins (messages_reset)
+// invar-process-global: process-wide system tooltip/menu state keyed by wid
 let menu_window_said : signals::Ref[Int] = signals::ref_new(-1)
 
 ///|

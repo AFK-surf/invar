@@ -12,12 +12,14 @@ import "signals"
 /// What the host last said of each window read so far (8 | 1 shown | 2 in front; 0: nothing said), a signal each, by
 /// the window's id: made as it is first read, said again as the host tells the app's state (window_states_refresh).
 // kept across runs: emptied by each Tester (reset_globals: window_states_reset)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let window_state_sigs : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
 
 ///|
 /// How many times the windows of the run changed (one opened beside the first, one closed): read by what goes through
 /// them (window_focused_id, a window's fallback to the app's), so a window opened or closed is met as it is.
 // kept across runs: only counts
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
 let windows_set_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 ///|

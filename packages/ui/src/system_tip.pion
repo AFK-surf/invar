@@ -10,12 +10,14 @@ import "view"
 ///|
 /// What the host was last told of each window's system tip (by the window's id), none said yet: none.
 // kept across runs: let go of as a run begins (desk_reset) and as a window goes (window_gone)
+// invar-process-global: process-wide system tooltip/menu state keyed by wid
 let tips_told : collections::OrderedMap[Int, (String, Double, Double, Double, Double)] = collections::ordered_map_new()
 
 ///|
 /// The windows whose tree's tip was said anew while another window was in place (view_cursor_said), told as each is
 /// next drawn (view_tips_owed_tell).
 // kept across runs: let go of as a run begins (desk_reset) and as a window goes (window_gone)
+// invar-process-global: process-wide system tooltip/menu state keyed by wid
 let tips_owed : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
 ///|

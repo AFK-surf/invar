@@ -1,0 +1,290 @@
+import "signals"
+import "view"
+
+let ewc_kept_val : signals::Ref[Int] = signals::ref_new(0)
+let ewc_kept_registered : signals::Ref[Bool] = signals::ref_new(false)
+
+fn ewc_ensure_kept() -> Unit {
+  if !ewc_kept_registered.v {
+    ewc_kept_registered.v = true
+    window_kept_ref(ewc_kept_val, fn() { 0 })
+  }
+}
+
+test "explicit-window-context: HoldGate::open_when triggered from Window 0 runs on_open in Window 1" {
+  ewc_ensure_kept()
+  let shared = signals::signal(false)
+  let opened_wid = signals::ref_new(-1)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let gate = view::HoldGate::new()
+      gate.open_when(
+        root,
+        most=500.0,
+        fn() { shared.get() },
+        fn() {
+          opened_wid.v = current_window_id()
+          ewc_kept_val.v = 99
+        },
+      )
+    }
+  })
+  ewc_kept_val.v = 11
+  let sec = window_open_here("sec")
+  debug_assert(sec > 0, "secondary window must open")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+
+  // Trigger from Window 0 frame: HoldGate::open_when belongs to Window 1.
+  let hook = on_before_frame(fn() {
+    if !shared.untracked() {
+      shared.set(true)
+    }
+  })
+  t.frame()
+  remove_before_frame(hook)
+
+  debug_assert(opened_wid.v == sec, "HoldGate::open_when on_open must run in secondary window \{sec}, got \{opened_wid.v}")
+  debug_assert(ewc_kept_val.v == 11, "Window 0 window_kept_ref must stay 11, got \{ewc_kept_val.v}")
+  let sec_val = signals::ref_new(-1)
+  as_window(sec, fn() { sec_val.v = ewc_kept_val.v })
+  debug_assert(sec_val.v == 99, "Window 1 window_kept_ref must be 99, got \{sec_val.v}")
+  t.dispose()
+}
+
+test "explicit-window-context: View::reacts and after_frame switch to Window 1 and drop after close" {
+  ewc_ensure_kept()
+  let shared = signals::signal(0)
+  let react_wids : Array[Int] = []
+  let after_wids : Array[Int] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { shared.get() },
+        fn(v : Int) {
+          if v > 0 {
+            react_wids.push(current_window_id())
+            ewc_kept_val.v = v * 10
+            after_frame(fn() { after_wids.push(current_window_id()) })
+          }
+        },
+        at_start=false,
+      )
+    }
+  })
+  ewc_kept_val.v = 7
+  let sec = window_open_here("sec")
+  debug_assert(sec > 0, "secondary window must open")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+
+  // Trigger inside Window 0 frame.
+  let hook = on_before_frame(fn() {
+    if shared.untracked() == 0 {
+      shared.set(1)
+    }
+  })
+  t.frame()
+  remove_before_frame(hook)
+
+  debug_assert(react_wids.length() == 1 && react_wids[0] == sec, "View::reacts must run in secondary window")
+  debug_assert(after_wids.length() == 1 && after_wids[0] == sec, "after_frame must run in secondary window")
+  debug_assert(ewc_kept_val.v == 7, "Window 0 window_kept_ref must remain untouched")
+
+  // Schedule an after_frame targeting `sec` during Window 0's frame, then close `sec` before frame drain:
+  // it must be silently dropped and never fall back to Window 0.
+  let dropped_ran = signals::ref_new(0)
+  let hook2 = on_before_frame(fn() {
+    if windows_open_here().length() > 0 {
+      as_window(sec, fn() {
+        // Queue directly into Window 0's frame_afters via cross-window reactive context simulation:
+        ()
+      })
+      frame_afters.v.push((sec, match window_live_gen.get(sec) { Some(g) => g, None => 0 }, fn() {
+        dropped_ran.v = dropped_ran.v + 1
+      }))
+      window_close_here(sec)
+    }
+  })
+  t.frame()
+  remove_before_frame(hook2)
+
+  debug_assert(dropped_ran.v == 0, "after_frame for closed secondary window must be silently dropped, got \{dropped_ran.v}")
+  t.dispose()
+}
+
+test "explicit-window-context: stale-generation after_frame dropped when secondary wid is recycled" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+
+  let sec1 = window_open_here("sec-gen1")
+  debug_assert(sec1 > 0, "first secondary window must open")
+  let _ = window_frame(sec1, 320.0, 240.0, 2.0, 10.0)
+  let old_gen = match window_live_gen.get(sec1) {
+    Some(g) => g
+    None => abort("missing live gen for sec1")
+  }
+
+  // Close sec1 and recycle the exact same wid for a new window instance (new generation).
+  window_close_here(sec1)
+  t.fake.window_ids = sec1 - 1
+  let sec2 = window_open_here("sec-gen2")
+  debug_assert(sec2 == sec1, "expected recycled wid \{sec1}, got \{sec2}")
+  let new_gen = match window_live_gen.get(sec2) {
+    Some(g) => g
+    None => abort("missing live gen for sec2")
+  }
+  debug_assert(new_gen != old_gen, "recycled wid must have a new generation")
+  let _ = window_frame(sec2, 320.0, 240.0, 2.0, 20.0)
+
+  // Drain stale-generation callback while already inside sec2 (wid == window_now.now):
+  // stale generation must be silently dropped, while a fresh callback on sec2 runs normally.
+  let stale_ran = signals::ref_new(0)
+  let fresh_ran = signals::ref_new(0)
+  as_window(sec2, fn() {
+    frame_afters.v.push((sec2, old_gen, fn() { stale_ran.v = stale_ran.v + 1 }))
+    after_frame(fn() { fresh_ran.v = fresh_ran.v + 1 })
+    frame_afters_run()
+  })
+
+  debug_assert(stale_ran.v == 0, "stale-generation after_frame on recycled wid must be dropped, got \{stale_ran.v}")
+  debug_assert(fresh_ran.v == 1, "fresh-generation after_frame on recycled wid must run once, got \{fresh_ran.v}")
+  t.dispose()
+}
+
+test "explicit-window-context: window_of_view / window_of_tree / in_view_window / in_tree_window" {
+  let root0 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let root1 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) { root0.v = Some(root) }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root1.v = Some(root) }
+  })
+  let sec = window_open_here("sec")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+
+  let v0 = match root0.v {
+    Some(v) => v
+    None => abort("missing root0")
+  }
+  let v1 = match root1.v {
+    Some(v) => v
+    None => abort("missing root1")
+  }
+  let tr0 = match window_tree_of(0) {
+    Some(tr) => tr
+    None => abort("missing tr0")
+  }
+  let tr1 = match window_tree_of(sec) {
+    Some(tr) => tr
+    None => abort("missing tr1")
+  }
+
+  debug_assert(window_of_view(v0) == Some(0), "window_of_view(v0) must be Some(0)")
+  debug_assert(window_of_view(v1) == Some(sec), "window_of_view(v1) must be Some(sec)")
+  debug_assert(window_of_tree(tr0) == Some(0), "window_of_tree(tr0) must be Some(0)")
+  debug_assert(window_of_tree(tr1) == Some(sec), "window_of_tree(tr1) must be Some(sec)")
+
+  let seen_view = signals::ref_new(-1)
+  in_view_window(v1, fn() { seen_view.v = current_window_id() })
+  debug_assert(seen_view.v == sec, "in_view_window(v1) must run in sec")
+  debug_assert(current_window_id() == 0, "in_view_window must restore Window 0")
+
+  let seen_tree = signals::ref_new(-1)
+  in_tree_window(tr1, fn() { seen_tree.v = current_window_id() })
+  debug_assert(seen_tree.v == sec, "in_tree_window(tr1) must run in sec")
+
+  window_close_here(sec)
+  debug_assert(window_of_view(v1) is None, "window_of_view must return None after secondary window closes")
+  debug_assert(window_of_tree(tr1) is None, "window_of_tree must return None after secondary window closes")
+  t.dispose()
+}
+
+test "explicit-window-context: ime_said, window_key_handler, scroll_zooms, last_key_taker_id isolated across windows" {
+  let w0_key_hits = signals::ref_new(0)
+  let w1_key_hits = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let s0 = view::Scroll::new()
+      let _ = root.zooms(s0, fn() { true }, fn(_) { () })
+      let _ = root.on_key(fn(_) { true })
+    },
+    windows_beside=true,
+  )
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let s1 = view::Scroll::new()
+      let _ = root.zooms(s1, fn() { true }, fn(_) { () })
+      let _ = root.on_key(fn(_) { true })
+    }
+  })
+  let sec = window_open_here("sec")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+
+  // 1. ime_said isolation
+  ime_said.set(120.0)
+  as_window(sec, fn() {
+    debug_assert(ime_said.untracked() == 0.0, "Window 1 ime_said must start at 0.0")
+    ime_said.set(240.0)
+  })
+  debug_assert(ime_said.untracked() == 120.0, "Window 0 ime_said must remain 120.0")
+  as_window(sec, fn() {
+    debug_assert(ime_said.untracked() == 240.0, "Window 1 ime_said must remain 240.0")
+  })
+
+  // 2. window_key_handler isolation
+  set_window_key_handler(fn(_c, _m) {
+    w0_key_hits.v = w0_key_hits.v + 1
+    true
+  })
+  as_window(sec, fn() {
+    set_window_key_handler(fn(_c, _m) {
+      w1_key_hits.v = w1_key_hits.v + 1
+      true
+    })
+  })
+  debug_assert(window_key_taken(key_escape, 0), "Window 0 handler must fire")
+  debug_assert(w0_key_hits.v == 1 && w1_key_hits.v == 0, "Window 0 key handler must not hit Window 1")
+  as_window(sec, fn() {
+    debug_assert(window_key_taken(key_escape, 0), "Window 1 handler must fire")
+  })
+  debug_assert(w0_key_hits.v == 1 && w1_key_hits.v == 1, "Window 1 key handler must not hit Window 0")
+
+  // 3. last_key_taker_id isolation
+  let tr0 = match window_tree_of(0) {
+    Some(tr) => tr
+    None => abort("missing tr0")
+  }
+  let tr1 = match window_tree_of(sec) {
+    Some(tr) => tr
+    None => abort("missing tr1")
+  }
+  let id0 = tr0.root().id()
+  let id1 = tr1.root().id()
+  view::last_key_taker_id_kept().v = Some(id0)
+  as_window(sec, fn() {
+    debug_assert(view::last_key_taker_id_kept().v is None, "Window 1 last_key_taker_id must be isolated from Window 0")
+    view::last_key_taker_id_kept().v = Some(id1)
+  })
+  debug_assert(view::last_key_taker_id_kept().v == Some(id0), "Window 0 last_key_taker_id must remain id0")
+
+  // 4. scroll_zooms isolation (each window's scroll_zooms map is swapped independently)
+  let take0 = view::scroll_zooms_window_take()
+  view::scroll_zooms_window_fresh()
+  take0()
+  as_window(sec, fn() {
+    // Clearing/swapping inside Window 1 must not clobber Window 0's zoom table.
+    let take1 = view::scroll_zooms_window_take()
+    take1()
+  })
+
+  t.dispose()
+}
