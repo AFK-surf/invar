@@ -1,5 +1,5 @@
 // Occlusion of glyphs wholly past the window (occlude.pion, Damage::occlude): left out of what the host draws,
-// whatever covers the window, but for glyphs in a group, lens or layer, turned, tagged or adaptive.
+// whatever covers the window, but for glyphs in a group, lens or layer, turned, tagged or adaptive, or after glass.
 
 fn og_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -91,7 +91,9 @@ test "offscreen glyphs: in a group, a lens or a layer kept" {
   ])
   g[60 + 12] = 9.0
   g[60 + 14] = 2.0
-  og_assert(og_same(og_shown_xs(Damage::new(), g), [0.0, 0.0, 1.0]), "a group's glyph kept")
+  let dg = Damage::new()
+  dg.group_set(9, mk_frame([(0.0, 0.0, 400.0, 40.0, 0)]), 1)
+  og_assert(og_same(og_shown_xs(dg, g), [0.0, 0.0, 1.0]), "a group's glyph kept")
   let l = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
     (0.0, 0.0, 400.0, 300.0, 8), // a lens drawing the one after it
@@ -172,4 +174,64 @@ test "offscreen glyphs: occlude_moved keeps them out as headers move" {
       None => og_assert(false, "expected the fast path")
     }
   }
+}
+
+test "offscreen glyphs: after glass, a group or a lens holding it, kept (the hosts' donor plan reads past the window)" {
+  // (a progressive frosted donor, a glyph just past the window, then liquid glass and bare adaptive words: the donor
+  // plan's occlusion box is grown past the window by the liquid glass's margin, so the glyph between them counts)
+  let a = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (1.0, -40.0, 10.0, 12.0, 1), // before any glass: out
+    (0.0, 0.0, 400.0, 60.0, 5), // progressive frosted donor
+    (403.0, 20.0, 10.0, 12.0, 1), // past the window after glass: kept
+    (300.0, 10.0, 90.0, 40.0, 6), // liquid glass
+    (310.0, 20.0, 10.0, 12.0, 7), // bare adaptive words
+    (5.0, 400.0, 10.0, 12.0, 1), // past the window after glass: kept
+  ])
+  a[2 * 60 + 20] = -1.0
+  a[2 * 60 + 22] = -1.0
+  a[4 * 60 + 20] = -2.0
+  a[4 * 60 + 7] = 6.0
+  a[5 * 60 + 23] = -8.0
+  og_assert(og_same(og_shown_xs(Damage::new(), a), [0.0, 0.0, 403.0, 300.0, 310.0, 5.0]), "after frosted glass kept")
+  for gk in [6, 7] {
+    let b = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (1.0, -40.0, 10.0, 12.0, 1), (0.0, 0.0, 40.0, 40.0, gk), (2.0, -40.0, 10.0, 12.0, 1)])
+    b[2 * 60 + 20] = -1.0
+    og_assert(og_same(og_shown_xs(Damage::new(), b), [0.0, 0.0, 2.0]), "after glass kind \{gk} kept")
+  }
+  // (a group: one holding glass, or one not known, reads under it; one known without glass does not)
+  let mk_g = fn() -> FixedArray[Float] {
+    let g = mk_frame([
+      (0.0, 0.0, 400.0, 300.0, 0),
+      (0.0, 0.0, 0.0, 0.0, 13),
+      (1.0, 0.0, 400.0, 40.0, 0),
+      (2.0, 500.0, 10.0, 12.0, 1),
+    ])
+    g[60 + 12] = 4.0
+    g[60 + 14] = 2.0
+    g
+  }
+  let plain = Damage::new()
+  plain.group_set(4, mk_frame([(0.0, 0.0, 400.0, 40.0, 0)]), 1)
+  og_assert(og_shown_xs(plain, mk_g()).length() == 3, "after a group without glass: out")
+  og_assert(og_shown_xs(Damage::new(), mk_g()).length() == 4, "after a group not known: kept")
+  let glassy = Damage::new()
+  let gf = mk_frame([(0.0, 0.0, 400.0, 40.0, 5)])
+  gf[20] = -3.0
+  glassy.group_set(4, gf, 1)
+  og_assert(og_shown_xs(glassy, mk_g()).length() == 4, "after a group holding glass: kept")
+  // (a lens: holding glass, what follows it kept; holding none, not)
+  let mk_l = fn(child : Int) -> FixedArray[Float] {
+    let l = mk_frame([
+      (0.0, 0.0, 400.0, 300.0, 0),
+      (0.0, 0.0, 100.0, 100.0, 8),
+      (1.0, 10.0, 10.0, 12.0, child),
+      (2.0, 500.0, 10.0, 12.0, 1),
+    ])
+    l[60 + 12] = 1.0
+    l[2 * 60 + 20] = if child == 5 { -4.0 } else { 0.0 }
+    l
+  }
+  og_assert(og_shown_xs(Damage::new(), mk_l(1)).length() == 3, "after a lens without glass: out")
+  og_assert(og_shown_xs(Damage::new(), mk_l(5)).length() == 4, "after a lens holding glass: kept")
 }
