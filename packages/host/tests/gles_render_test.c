@@ -576,6 +576,13 @@ static void checked_use_program(GLuint p) {
 // (the CPU's time counting the pixels of a frame timed by stage, said: gpu_stages)
 #define MB_GS_COVER_TIMED 1
 #include "gles_render.h"
+#ifdef MB_PROGS_AHEAD
+static unsigned test_progs_ahead_started;
+static void progs_ahead_start(unsigned gen) {
+  (void)gen;
+  test_progs_ahead_started++;
+}
+#endif
 #include "frame_mail.h"
 
 static void *test_gs_proc(const char *name) { return (void *)eglGetProcAddress(name); }
@@ -1329,6 +1336,175 @@ static int fm_still(void) {
 static int fm_easing(void) {
   fm_settle_asked++;
   return 1;
+}
+
+typedef struct {
+  unsigned gen;
+  _Atomic int done;
+  int rc;
+  uint64_t elapsed_ns;
+} ahead_wait_probe;
+
+static void *ahead_wait_probe_run(void *arg) {
+  ahead_wait_probe *p = (ahead_wait_probe *)arg;
+  uint64_t t0 = ahead_monotonic_ns();
+  p->rc = gl_progs_ahead_wait_quiet(p->gen);
+  p->elapsed_ns = ahead_monotonic_ns() - t0;
+  __atomic_store_n(&p->done, 1, __ATOMIC_RELEASE);
+  return NULL;
+}
+
+static void ahead_sleep_ms(int ms) {
+  struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+  nanosleep(&ts, NULL);
+}
+
+// Regression test for gl_progs_ahead_order and the CLOCK_MONOTONIC foreground-frame / active-animation gate.
+static void progs_ahead_gate_test(void) {
+  int f0 = failed;
+
+  // 1) Order table: exact permutation of 0..MB_SLOTS-1, transition shaders ahead of MB_PROG_FROSTED.
+  unsigned seen = 0;
+  int pos[MB_SLOTS];
+  for (int i = 0; i < MB_SLOTS; i++) pos[i] = -1;
+  for (int i = 0; i < MB_SLOTS; i++) {
+    int slot = gl_progs_ahead_order[i];
+    CHECK(slot >= 0 && slot < MB_SLOTS);
+    if (slot >= 0 && slot < MB_SLOTS) {
+      CHECK((seen & (1u << slot)) == 0);
+      seen |= 1u << slot;
+      pos[slot] = i;
+    }
+  }
+  CHECK(seen == slots_all());
+  CHECK(pos[MB_PROG_UI] == 0);
+  CHECK(pos[MB_PROG_FROSTED] == MB_SLOTS - 1);
+  CHECK(pos[MB_PROG_UI] < pos[MB_PROG_FROSTED]);
+  CHECK(pos[MB_PROG_LIQUID_SINGLE] < pos[MB_PROG_FROSTED]);
+  CHECK(pos[MB_SLOT_VEIL] < pos[MB_PROG_FROSTED]);
+  CHECK(pos[MB_PROG_LENS] < pos[MB_PROG_FROSTED]);
+  CHECK(pos[MB_PROG_LIQUID_MERGED] < pos[MB_PROG_FROSTED]);
+
+  // 2) Deterministic timestamp state machine (isolated frame => 4 ms yield; <50 ms gap => 120 ms cooldown).
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 0 && ahead_last_frame_end_ns == 0 && ahead_busy_until_ns == 0);
+  pthread_mutex_unlock(&ahead_mu);
+
+  gl_progs_ahead_frame_begin();
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 1);
+  pthread_mutex_unlock(&ahead_mu);
+
+  uint64_t t0 = 1000000000ull;
+  gl_progs_ahead_frame_end_at(t0);
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 0);
+  CHECK(ahead_last_frame_end_ns == t0);
+  CHECK(ahead_busy_until_ns == t0 + MB_AHEAD_IDLE_YIELD_NS);
+  pthread_mutex_unlock(&ahead_mu);
+
+  // Adjacent frame 8.33 ms later (120 Hz < 50 ms) => 120 ms active-animation cooldown.
+  uint64_t t1 = t0 + 8333333ull;
+  gl_progs_ahead_frame_begin();
+  gl_progs_ahead_frame_end_at(t1);
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 0);
+  CHECK(ahead_last_frame_end_ns == t1);
+  CHECK(ahead_busy_until_ns == t1 + MB_AHEAD_ANIM_COOLDOWN_NS);
+  pthread_mutex_unlock(&ahead_mu);
+
+  // Frame exactly at 50 ms boundary (not < 50 ms) => isolated 4 ms yield again.
+  uint64_t t2 = t1 + MB_AHEAD_ANIM_GAP_NS;
+  gl_progs_ahead_frame_begin();
+  gl_progs_ahead_frame_end_at(t2);
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 0);
+  CHECK(ahead_last_frame_end_ns == t2);
+  CHECK(ahead_busy_until_ns == t2 + MB_AHEAD_IDLE_YIELD_NS);
+  pthread_mutex_unlock(&ahead_mu);
+
+  // 3a) Multithreaded: frame_begin blocks wait_quiet; isolated frame_end releases after ~4 ms.
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  unsigned gen = ahead_gen;
+  pthread_mutex_unlock(&ahead_mu);
+  gl_progs_ahead_frame_begin();
+  ahead_wait_probe probe = {.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
+  pthread_t th;
+  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  ahead_sleep_ms(25);
+  CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
+  gl_progs_ahead_frame_end();
+  CHECK(pthread_join(th, NULL) == 0);
+  CHECK(probe.rc == 1);
+  CHECK(probe.elapsed_ns >= 25000000ull && probe.elapsed_ns < 100000000ull);
+
+  // 3b) Multithreaded: two frames <50 ms apart trigger 120 ms active-animation cooldown.
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  gen = ahead_gen;
+  pthread_mutex_unlock(&ahead_mu);
+  gl_progs_ahead_frame_begin();
+  gl_progs_ahead_frame_end();
+  ahead_sleep_ms(8);
+  gl_progs_ahead_frame_begin();
+  gl_progs_ahead_frame_end();
+  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
+  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  ahead_sleep_ms(40);
+  CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
+  CHECK(pthread_join(th, NULL) == 0);
+  CHECK(probe.rc == 1);
+  CHECK(probe.elapsed_ns >= 100000000ull);
+
+  // 3c) Multithreaded: gl_progs_ahead_fence() wakes active-cooldown waiter in <20 ms with rc == 0.
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  gen = ahead_gen;
+  pthread_mutex_unlock(&ahead_mu);
+  gl_progs_ahead_frame_begin();
+  gl_progs_ahead_frame_end();
+  ahead_sleep_ms(8);
+  gl_progs_ahead_frame_begin();
+  gl_progs_ahead_frame_end();
+  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
+  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  ahead_sleep_ms(5);
+  CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
+  uint64_t fence_t0 = ahead_monotonic_ns();
+  gl_progs_ahead_fence();
+  CHECK(pthread_join(th, NULL) == 0);
+  uint64_t fence_wake_ns = ahead_monotonic_ns() - fence_t0;
+  CHECK(probe.rc == 0);
+  CHECK(fence_wake_ns < 20000000ull);
+
+  // 3d) Multithreaded: gl_progs_ahead_fence() wakes in-frame waiter in <20 ms with rc == 0, without clearing
+  // ahead_in_frame; ahead_reset() clears ahead_in_frame.
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  gen = ahead_gen;
+  pthread_mutex_unlock(&ahead_mu);
+  gl_progs_ahead_frame_begin();
+  probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1, .elapsed_ns = 0};
+  CHECK(pthread_create(&th, NULL, ahead_wait_probe_run, &probe) == 0);
+  ahead_sleep_ms(5);
+  CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
+  fence_t0 = ahead_monotonic_ns();
+  gl_progs_ahead_fence();
+  CHECK(pthread_join(th, NULL) == 0);
+  fence_wake_ns = ahead_monotonic_ns() - fence_t0;
+  CHECK(probe.rc == 0);
+  CHECK(fence_wake_ns < 20000000ull);
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 1);
+  pthread_mutex_unlock(&ahead_mu);
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(ahead_in_frame == 0);
+  pthread_mutex_unlock(&ahead_mu);
+
+  if (failed == f0) printf("gles_render: progs_ahead_gate ok\n");
 }
 
 // frame_mail.h's frames that show nothing new (fm_quiet): let go only where told no part, as the one handed over
@@ -4940,6 +5116,66 @@ int main(void) {
       CHECK(!gl_progs_ahead_live(gen) && __atomic_load_n(&ahead_rearm, __ATOMIC_ACQUIRE) == 1);
       gl_present(sc, n, 1.0, 1.0, 1.0);
       CHECK(__atomic_load_n(&ahead_rearm, __ATOMIC_ACQUIRE) == 0);
+      // Foreground (!offscreen) present updates ahead_last_frame_end_ns / ahead_busy_until_ns and leaves
+      // ahead_in_frame == 0; offscreen present leaves the foreground gate untouched.
+      ahead_reset();
+      int saved_offscreen = offscreen;
+      offscreen = 1;
+      gl_present(sc, n, 1.0, 1.0, 1.0);
+      pthread_mutex_lock(&ahead_mu);
+      CHECK(ahead_in_frame == 0 && ahead_last_frame_end_ns == 0 && ahead_busy_until_ns == 0);
+      pthread_mutex_unlock(&ahead_mu);
+      offscreen = 0;
+      gl_present(sc, n, 1.0, 1.0, 1.0);
+      pthread_mutex_lock(&ahead_mu);
+      CHECK(ahead_in_frame == 0 && ahead_last_frame_end_ns != 0 &&
+            ahead_busy_until_ns == ahead_last_frame_end_ns + MB_AHEAD_IDLE_YIELD_NS);
+      pthread_mutex_unlock(&ahead_mu);
+      offscreen = saved_offscreen;
+#ifdef MB_PROGS_AHEAD
+      // Exercise gl_progs_ahead() binary-cache hit path (prog_cache_load before link_source).
+      if (prog_bin_capable()) {
+        char adir[] = "/tmp/gles_render_ahead_cache.XXXXXX";
+        if (mkdtemp(adir)) {
+          gl_set_prog_cache_dir(adir);
+          ahead_reset();
+          pthread_mutex_lock(&ahead_mu);
+          // Leave only MB_SLOT_FLAT unclaimed so the cache-hit test stays fast on software llvmpipe.
+          ahead_claimed = slots_all() & ~(1u << MB_SLOT_FLAT);
+          unsigned agen = ahead_gen;
+          pthread_mutex_unlock(&ahead_mu);
+          int made1 = gl_progs_ahead(agen);
+          CHECK(made1 == 1);
+          GLuint p1 = ahead_take(MB_SLOT_FLAT);
+          CHECK(p1 != 0);
+          if (p1) glDeleteProgram(p1);
+          // Second pass with same cache dir must hit prog_cache_load with 0 shader compiles.
+          ahead_reset();
+          pthread_mutex_lock(&ahead_mu);
+          ahead_claimed = slots_all() & ~(1u << MB_SLOT_FLAT);
+          agen = ahead_gen;
+          pthread_mutex_unlock(&ahead_mu);
+          int hits0 = __atomic_load_n(&prog_cache_hits, __ATOMIC_RELAXED);
+          shader_compiles = 0;
+          int made2 = gl_progs_ahead(agen);
+          CHECK(made2 == 1 && shader_compiles == 0 &&
+                __atomic_load_n(&prog_cache_hits, __ATOMIC_RELAXED) > hits0);
+          GLuint p2 = ahead_take(MB_SLOT_FLAT);
+          CHECK(p2 != 0);
+          if (p2) glDeleteProgram(p2);
+          gl_set_prog_cache_dir(NULL);
+          DIR *ad = opendir(adir);
+          for (struct dirent *e; ad && (e = readdir(ad));) {
+            if (e->d_name[0] == '.') continue;
+            char ap[700];
+            snprintf(ap, sizeof ap, "%s/%s", adir, e->d_name);
+            unlink(ap);
+          }
+          if (ad) closedir(ad);
+          rmdir(adir);
+        }
+      }
+#endif
     }
     printf("gles_render: prog_cache_dir_and_ahead_fence ok\n");
     CHECK(feedback_loops == 0);
@@ -9292,6 +9528,7 @@ int main(void) {
   CHECK(sticky_discard_scissored_draws == 0);
   CHECK(sim_discarded_overflows == 0);
   frame_mail_quiet_test();
+  progs_ahead_gate_test();
   if (!failed) printf("gles_render_test: OK\n");
   return failed;
 }
