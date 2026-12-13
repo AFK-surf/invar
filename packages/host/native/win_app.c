@@ -3594,7 +3594,19 @@ MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket
   }
 }
 
-MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) {
+// (win.h mb_embed_clear_visual: the same surfaces mb_embed_present_now draws, at the same times; neither inside a frame
+// nor a tick, where the frame in place may be its own)
+MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || frame_depth > 0 || embed_sched.in_tick ||
+      win_render_suspended()) {
+    return 0;
+  }
+  WinSlot *w = &win_slots[wid];
+  if (!win_slot_live(w) || w->closing || !w->is_embedded_child) return 0;
+  return mb_render_clear_visual(wid) ? 1 : 0;
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags) {
   if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || frame_depth > 0 || embed_sched.in_tick ||
       win_render_suspended()) {
     return 0;
@@ -3625,12 +3637,17 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) {
     win_slots[wid].present_now_ok = 0;
   }
   if (ok) {
+    // (its GPU work done and its composition committed with its Present either way; the compositor's next composition
+    // waited for only where asked: win_embed_sched.h)
     mb_render_finish();
-    (void)DwmFlush();
+    if (mb_win_embed_present_now_flushes(flags)) (void)DwmFlush();
   }
   if (presented_deferred) presented_post();
   return ok ? 1 : 0;
 }
+
+// (win.h: mb_embed_present_now_ex with no flags, the compositor's next composition waited for)
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) { return mb_embed_present_now_ex(wid, 0); }
 
 static int presented_post_message(void *ctx) {
   (void)ctx;

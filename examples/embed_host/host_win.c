@@ -31,6 +31,10 @@ typedef void (*set_presented_fn)(presented_fn fn);
 typedef uint64_t (*request_presented_fn)(int32_t wid);
 typedef void (*cancel_presented_fn)(int32_t wid, uint64_t ticket);
 typedef int32_t (*present_now_fn)(int32_t wid);
+// win.h mb_embed_present_now_ex / mb_embed_clear_visual
+typedef int32_t (*present_now_ex_fn)(int32_t wid, uint32_t flags);
+typedef int32_t (*clear_visual_fn)(int32_t wid);
+#define EMBED_PRESENT_NO_DWM_FLUSH 1u
 
 // What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
 // (none of the calls the gate makes runs a loop, so none may: the receipt comes from the embed message window's own
@@ -162,8 +166,11 @@ int main(int argc, const char **argv) {
   request_presented_fn request_presented = (request_presented_fn)GetProcAddress(lib, "mb_embed_request_presented");
   cancel_presented_fn cancel_presented = (cancel_presented_fn)GetProcAddress(lib, "mb_embed_cancel_presented");
   present_now_fn present_now = (present_now_fn)GetProcAddress(lib, "mb_embed_present_now");
-  if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now) {
-    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented/present_now exports\n");
+  present_now_ex_fn present_now_ex = (present_now_ex_fn)GetProcAddress(lib, "mb_embed_present_now_ex");
+  clear_visual_fn clear_visual = (clear_visual_fn)GetProcAddress(lib, "mb_embed_clear_visual");
+  if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
+      !present_now_ex || !clear_visual) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented/present_now(_ex)/clear_visual exports\n");
     return 1;
   }
   if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible) {
@@ -981,6 +988,78 @@ int main(int argc, const char **argv) {
     pump_ms(60);
     printf("Gate 11 present_now ok (invalid wids -> 0, hidden -> 1 [%d->%d], SWP_SHOWWINDOW -> 1 [%d->%d], app_visible=%d)\n",
            fP0, fP1, fP2, fP3, vis_after);
+  }
+
+  // Gate 11b: an embedded popup surface hidden, its visual cleared (mb_embed_clear_visual), drawn while hidden without
+  // waiting for the compositor (mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_NO_DWM_FLUSH)), then shown and drawn
+  // again (flags 0): each 1 on a composed surface, frames drawn each time, invalid wids 0; frames go on after it.
+  {
+    if (clear_visual(0) != 0 || clear_visual(-1) != 0 || clear_visual(999) != 0 ||
+        present_now_ex(0, EMBED_PRESENT_NO_DWM_FLUSH) != 0 || present_now_ex(-1, 0) != 0 ||
+        present_now_ex(999, EMBED_PRESENT_NO_DWM_FLUSH) != 0) {
+      fprintf(stderr, "FAIL: Gate 11b invalid wids must return 0\n");
+      return 1;
+    }
+    HWND winQ = CreateWindowExW(0, wc.lpszClassName, L"Host Q", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                140, 140, 300, 360, NULL, NULL, wc.hInstance, NULL);
+    int widQ = winQ ? guest_attach((void *)winQ, "ClearVisual", 1) : -1;
+    HWND childQ = widQ > 0 ? (HWND)guest_view(widQ) : NULL;
+    if (widQ <= 0 || !childQ || pump_until_frame(guest_frames, widQ, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 11b attach/initial frame failed (widQ=%d)\n", widQ);
+      return 1;
+    }
+    if (guest_composed(widQ) != 1) {
+      fprintf(stderr, "FAIL: Gate 11b expected a composed surface (composed=%d)\n", guest_composed(widQ));
+      return 1;
+    }
+    ShowWindow(childQ, SW_HIDE);
+    pump_ms(60);
+    int cq = clear_visual(widQ);
+    if (cq != 1) {
+      fprintf(stderr, "FAIL: Gate 11b mb_embed_clear_visual on a hidden composed surface returned %d\n", cq);
+      return 1;
+    }
+    guest_poke(widQ);
+    int fQ0 = guest_frames(widQ);
+    LARGE_INTEGER qf, q0, q1;
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&q0);
+    int32_t pq0 = present_now_ex(widQ, EMBED_PRESENT_NO_DWM_FLUSH);
+    QueryPerformanceCounter(&q1);
+    int fQ1 = guest_frames(widQ);
+    double no_flush_ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+    if (pq0 != 1 || fQ1 <= fQ0) {
+      fprintf(stderr, "FAIL: Gate 11b present_now_ex(NO_DWM_FLUSH) after clear failed (ret=%d frames %d -> %d)\n",
+              pq0, fQ0, fQ1);
+      return 1;
+    }
+    SetWindowPos(childQ, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    guest_poke(widQ);
+    int fQ2 = guest_frames(widQ);
+    QueryPerformanceCounter(&q0);
+    int32_t pq1 = present_now_ex(widQ, 0);
+    QueryPerformanceCounter(&q1);
+    int fQ3 = guest_frames(widQ);
+    double flush_ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+    if (pq1 != 1 || fQ3 <= fQ2) {
+      fprintf(stderr, "FAIL: Gate 11b present_now_ex(0) after show failed (ret=%d frames %d -> %d)\n", pq1, fQ2, fQ3);
+      return 1;
+    }
+    guest_poke(widQ);
+    if (pump_until_frame(guest_frames, widQ, fQ3, 2000) <= fQ3) {
+      fprintf(stderr, "FAIL: Gate 11b no ordinary frame after clear + present_now_ex\n");
+      return 1;
+    }
+    guest_detach(widQ);
+    if (clear_visual(widQ) != 0) {
+      fprintf(stderr, "FAIL: Gate 11b mb_embed_clear_visual on a detached surface must return 0\n");
+      return 1;
+    }
+    DestroyWindow(winQ);
+    pump_ms(60);
+    printf("Gate 11b clear_visual + present_now_ex ok (hidden NO_DWM_FLUSH -> 1 [%d->%d] %.2f ms, shown flags 0 -> 1 "
+           "[%d->%d] %.2f ms)\n",
+           fQ0, fQ1, no_flush_ms, fQ2, fQ3, flush_ms);
   }
   DestroyWindow(winA);
   DestroyWindow(winB);

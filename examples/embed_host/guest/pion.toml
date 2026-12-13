@@ -41,4 +41,6 @@ flags = [
   "-Wl,/EXPORT:mb_embed_request_presented",
   "-Wl,/EXPORT:mb_embed_cancel_presented",
   "-Wl,/EXPORT:mb_embed_present_now",
+  "-Wl,/EXPORT:mb_embed_present_now_ex",
+  "-Wl,/EXPORT:mb_embed_clear_visual",
 ]

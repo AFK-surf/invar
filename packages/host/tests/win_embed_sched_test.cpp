@@ -474,6 +474,17 @@ static void test_embed_paced_skip_policy(void) {
   assert(mb_win_embed_should_skip_paced(/*embed_mode=*/1, /*host_pump_active=*/1, /*has_wake_timer=*/0, 120.0) == 1);
 }
 
+// mb_embed_present_now_ex's compositor wait: flags 0 (mb_embed_present_now) waits as it always did,
+// MB_EMBED_PRESENT_NO_DWM_FLUSH does not, whatever other bits come with it; the flag's value is win.h's.
+static void test_present_now_flush_flags(void) {
+  assert(MB_EMBED_PRESENT_NO_DWM_FLUSH == 1u);
+  assert(mb_win_embed_present_now_flushes(0u) == 1);
+  assert(mb_win_embed_present_now_flushes(MB_EMBED_PRESENT_NO_DWM_FLUSH) == 0);
+  assert(mb_win_embed_present_now_flushes(MB_EMBED_PRESENT_NO_DWM_FLUSH | 0x80000000u) == 0);
+  assert(mb_win_embed_present_now_flushes(0x2u) == 1);   // (bits not defined: no change)
+  assert(mb_win_embed_present_now_flushes(0xFFFFFFFEu) == 1);
+}
+
 int main(void) {
   test_views_said_new();
   test_burst_coalescing();
@@ -485,6 +496,7 @@ int main(void) {
   test_host_vsync_single_clock_and_detach_kill();
   test_embed_bucketed_swapchain_resize();
   test_embed_paced_skip_policy();
-  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile, paced skip policy)\n");
+  test_present_now_flush_flags();
+  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile, paced skip policy, present_now flush flags)\n");
   return 0;
 }

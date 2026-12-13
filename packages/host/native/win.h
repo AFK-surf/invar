@@ -95,6 +95,20 @@ void mb_embed_cancel_presented(int32_t wid, uint64_t ticket);
 // 0 otherwise (not in embed mode, renderer not ready, invalid/non-embedded wid, re-entrant
 // inside a frame or tick, iconic/zero-sized window, render suspended, or present failed).
 int32_t mb_embed_present_now(int32_t wid);
+// mb_embed_present_now_ex's flags. MB_EMBED_PRESENT_NO_DWM_FLUSH: the frame is still drawn, its GPU work finished and
+// its composition committed before the call returns, but the call does not then wait for the compositor's next
+// composition (DwmFlush: up to a whole refresh period, 4.2 ms at 240 Hz, 16.7 ms at 60 Hz). For a surface about to be shown
+// by the host in the same composition its own commit is in.
+#define MB_EMBED_PRESENT_NO_DWM_FLUSH 1u
+// mb_embed_present_now with flags (0: exactly mb_embed_present_now). Same results.
+int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags);
+// Takes embedded child surface `wid`'s last frame off its composition visual (committed at once), so that when the
+// surface is shown again nothing of what it showed before is seen: it shows nothing until its next frame is presented,
+// which puts the visual's content back in the same commit as that frame (mb_embed_present_now_ex draws one at once).
+// For an embedded popup surface hidden now and shown again later with other content. Returns 1 when cleared, 0
+// otherwise (not in embed mode, renderer not ready, invalid/non-embedded wid, re-entrant inside a frame or tick,
+// render suspended, or a surface not composed through DirectComposition).
+int32_t mb_embed_clear_visual(int32_t wid);
 // Headless DXGI shared-texture embed mode (zero child HWND, zero-copy into host compositor):
 // Called on the UI thread after Invar finishes copying a frame into a KeyedMutex-synchronized
 // DXGI_FORMAT_B8G8R8A8_UNORM shared NT handle (`AcquireSync(0)` / `ReleaseSync(0)`).

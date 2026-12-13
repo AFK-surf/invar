@@ -382,6 +382,9 @@ struct RenderWin {
   int last_presented;
   // the next frame presented even if it is the one shown (mb_render_present_unskipped_next)
   int present_unskipped;
+  // its composition visual's content taken off (mb_render_clear_visual): nothing of it seen till a frame of it is
+  // presented, which puts the content back in its own commit (win_visual_reattach); 0 again as a visual is made afresh
+  int visual_cleared;
   int shown_ok;
   int shown_streams;
   int32_t shown_stream_sids[8];
@@ -3680,6 +3683,7 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (SUCCEEDED(hr)) hr = dcomp->CreateVisual(&dunder);
   if (SUCCEEDED(hr)) hr = dcomp->CreateVisual(&dcanvas);
   if (SUCCEEDED(hr)) hr = dcanvas->SetContent(chain);
+  if (SUCCEEDED(hr)) rw->visual_cleared = 0;  // (a visual made afresh holds its chain)
   if (SUCCEEDED(hr)) hr = droot->AddVisual(dunder, FALSE, NULL);
   if (SUCCEEDED(hr)) hr = droot->AddVisual(dcanvas, TRUE, dunder);
   if (SUCCEEDED(hr) && rw->corner_radius_px > 0.0f)
@@ -5228,6 +5232,44 @@ static void commit_presented(void) {
   if (!commit_after_present) return;
   commit_after_present = false;
   mb_render_commit();
+}
+
+// The surface in place, its visual's content taken off (mb_render_clear_visual), with a frame of its own just presented
+// (`hr`, that Present's result) into its chain: the chain put back on the visual, committed by the commit_presented
+// that follows (one commit: the content back and that frame together, never the frame shown before it). Only a frame
+// presented and seen (not occluded) puts it back: one refused, failed, occluded or never presented (nothing drawn) keeps
+// it off, so what the chain held before is never seen; the next frame then drawn whole (shown_ok 0) does it.
+static void win_visual_reattach(HRESULT hr) {
+  if (!rw->visual_cleared || !dcanvas || !chain) return;
+  if (!SUCCEEDED(hr) || hr == DXGI_STATUS_OCCLUDED) return;
+  if (FAILED(dcanvas->SetContent(chain))) {
+    rw->shown_ok = 0;
+    rw->swap_needs_full = 1;
+    return;
+  }
+  rw->visual_cleared = 0;
+  commit_after_present = true;
+}
+
+int mb_render_clear_visual(int wid) {
+  if (wid < 0 || wid >= MB_WINS || !dcomp) return 0;
+  RenderWin *back = rw;
+  rw = &render_wins[wid];
+  int ok = 0;
+  if (dcanvas && dtarget && chain && !rw->external_tex && SUCCEEDED(dcanvas->SetContent(NULL))) {
+    rw->visual_cleared = 1;
+    // (its next frame drawn whole and presented even if it is the one shown: nothing of it is on screen now)
+    rw->present_unskipped = 1;
+    rw->swap_needs_full = 1;
+    rw->shown_ok = 0;
+    rw->present_pending = 0;
+    // (an own chain kept on screen as it came back to its composed one: shown no more either)
+    if (rw->own_held) win_own_held_release(rw);
+    ok = 1;
+  }
+  rw = back;
+  if (ok) mb_render_commit();
+  return ok;
 }
 
 static void ensure_canvas(int tw, int th);
@@ -9752,6 +9794,8 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
         mb_host_wake_after(wake_ms);
         return 0;
       }
+      // (the frame drawn after a clear and refused then, now presented: the visual's content back with it)
+      win_visual_reattach(hr);
       commit_presented();
       rw->commit_owed = 0;
       win_present_retry_reset(rw);
@@ -9932,6 +9976,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   }
   if (!drawn || !chain) {
     rw->last_presented = 0;
+    // (nothing presented: a cleared visual stays cleared, win_visual_reattach not asked)
     commit_presented();
     if (drawn) rw->commit_owed = 0;
     return 0;
@@ -10021,6 +10066,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   }
   // (a Present failed otherwise: the frame's fence submitted all the same)
   if (FAILED(hr)) ctx->Flush();
+  win_visual_reattach(hr);
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
@@ -10106,6 +10152,13 @@ static int render_adaptive_step(int wid) {
     rw->last_presented = 0;
     rw = back;
     return 0;
+  }
+  // (its visual cleared, mb_render_clear_visual: a step redraws last_inst, the frame from before the clear, and must not
+  // be what puts the content back; a whole frame drawn instead, which does, win_visual_reattach)
+  if (rw->visual_cleared) {
+    rw->last_presented = 0;
+    rw = back;
+    return -1;
   }
   if (win_adaptive_step_stale(rw)) {
     rw->last_presented = 0;
@@ -10604,6 +10657,7 @@ static void win_device_teardown(void) {
     rw->swap_needs_full = 1;
     rw->last_presented = 0;
     rw->commit_owed = 0;
+    rw->visual_cleared = 0;  // (its visual let go of: the next one made holds its new chain)
     rw->has_glass = 0;
     rw->chain_wait_at = 0.0;  // (no chain waited for with no device: a rebuild starts each one's backoff afresh)
     rw->chain_wait_n = 0;
