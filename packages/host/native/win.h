@@ -220,6 +220,7 @@ const wchar_t *mb_win_app_id(void);
 const wchar_t *mb_win_app_name(void);
 // a name of the program's environment as the process's says it, else as the program's own (win_life.h): NULL none
 const wchar_t *mb_win_env(const wchar_t *name);
+int mb_win_looked_at_run(void);
 #define WM_MB_TAPPED (0x8000 + 4)  /* WM_APP + 4 */
 // notifications (win_notify.cpp): worker startup/refresh, and a scripted run's tap (1) or look (0) at the one whose
 // words hold `text`: 1 found

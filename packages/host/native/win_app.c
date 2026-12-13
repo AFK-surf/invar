@@ -2665,6 +2665,7 @@ static int looked_at_run(void) {
                : 0;
   return cached;
 }
+int mb_win_looked_at_run(void) { return looked_at_run(); }
 
 // A frame for what moves on by the clock that needs fewer (@hostapi.frames_paced): scheduled on this window's
 // vblank grid via high-resolution waitable timer when display timing is available, else drawn on the next beat.
