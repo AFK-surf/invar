@@ -2018,8 +2018,11 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
           c.inst.blit_to(self.inst, len=len, dst_offset=i0 * inst_size)
           self.ninst = i0 + n
           if keep_owners {
-            let id_at = id.at
-            let id_gen = id.gen
+            // (owned as a miss's paint owns what it draws, inst_owned's: whoever is painting now, not the field's
+            // node, so a hit and a miss leave the same owners)
+            let cur_owner = inst_owners.painting
+            let cur_at = inst_owners.tree_painting_at
+            let cur_gen = inst_owners.tree_painting_gen
             let mcx0 = c.cell_x0
             let mcx1 = c.cell_x1
             let ncells = mcx0.length()
@@ -2032,22 +2035,22 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
             let mk = inst_owners.mark
             if o.length() == i0 {
               for i in 0..<n {
-                o.push(-1)
+                o.push(cur_owner)
                 x0.push(if i < ncells { mcx0[i] } else { 0.0 })
                 x1.push(if i < ncells { mcx1[i] } else { 1.0 })
-                tat.push(id_at)
-                tgen.push(id_gen)
+                tat.push(cur_at)
+                tgen.push(cur_gen)
                 mk.push(0)
               }
             } else {
               inst_owners.pad_to(i0 + n)
               for i in 0..<n {
                 let k = i0 + i
-                o[k] = -1
+                o[k] = cur_owner
                 x0[k] = if i < ncells { mcx0[i] } else { 0.0 }
                 x1[k] = if i < ncells { mcx1[i] } else { 1.0 }
-                tat[k] = id_at
-                tgen[k] = id_gen
+                tat[k] = cur_at
+                tgen[k] = cur_gen
                 mk[k] = 0
               }
             }
