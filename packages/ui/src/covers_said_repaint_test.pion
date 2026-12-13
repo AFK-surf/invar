@@ -1,0 +1,220 @@
+test "covers_said: no-op click triggers on_press with zero view_due bumps and zero view_paint" {
+  let clicks = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(240.0).height(120.0)
+    root.box(fn(btn : view::View) {
+      btn
+      .width(120.0)
+      .height(48.0)
+      .ground(0x3366CCFFL)
+      .says(view::said(view::Role::Button, label="NoOp"))
+      .on_press(fn() { clicks.v = clicks.v + 1 }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=120.0)
+  t.check_looks(false)
+  // Settle initial paint
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let due0 = view_due.v.untracked()
+  view_paint_work_reset()
+
+  // Single click via host pointer events + host vsync (frame_as_host)
+  finger(0, 40.0, 24.0)
+  let _ = t.frame_as_host()
+  finger(2, 40.0, 24.0)
+  let _ = t.frame_as_host()
+  let w1 = view_paint_work_now()
+  debug_assert(clicks.v == 1, "no-op click must still invoke on_press")
+  debug_assert(view_due.v.untracked() == due0, "no-op click must not bump view_due (got \{view_due.v.untracked() - due0})")
+  debug_assert(painted_why.v == "", "no-op click must not trigger paint_frame (painted_why=\{painted_why.v})")
+  debug_assert(w1.made == 0 && w1.copied == 0 && w1.handed == 0, "no-op click must not run view_paint")
+
+  // 9 more clicks -> 10 total
+  for _ in 0..<9 {
+    finger(0, 40.0, 24.0)
+    let _ = t.frame_as_host()
+    finger(2, 40.0, 24.0)
+    let _ = t.frame_as_host()
+  }
+  let w10 = view_paint_work_now()
+  debug_assert(clicks.v == 10, "10 no-op clicks must invoke on_press 10 times")
+  debug_assert(view_due.v.untracked() == due0, "10 no-op clicks must add 0 view_due bumps (got \{view_due.v.untracked() - due0})")
+  debug_assert(w10.made == 0 && w10.copied == 0 && w10.handed == 0, "10 no-op clicks must add 0 view_paint work")
+  t.dispose()
+}
+
+test "covers_said: click with View::pressed and View::press_shown visual subscriptions repaints on press and release" {
+  let idle_color = 0x3366CCFFL
+  let active_color = 0xE63333FFL
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(240.0).height(160.0)
+    root.box(fn(btn : view::View) {
+      btn
+      .width(120.0)
+      .height(48.0)
+      .says(view::said(view::Role::Button, label="PressedBtn"))
+      .ground(fn() { if btn.pressed() { active_color } else { idle_color } })
+      .on_press(fn() { () }) |> ignore
+    }) |> ignore
+    root.box(fn(btn2 : view::View) {
+      btn2
+      .width(120.0)
+      .height(48.0)
+      .says(view::said(view::Role::Button, label="PressShownBtn"))
+      .ground(fn() { if btn2.press_shown() { active_color } else { idle_color } })
+      .on_press(fn() { () }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=160.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  // Button 1: View::pressed() (drawn[0] is root, drawn[1] is btn, drawn[2] is btn2)
+  let f0 = t.frames_on()
+  let drawn0 = t.drawn()
+  debug_assert(drawn0.length() >= 3, "expected root + 2 drawn boxes")
+  let c0 = drawn0[1].ground
+  t.press_at(40.0, 24.0)
+  let f1 = t.frames_on()
+  let c1 = t.drawn()[1].ground
+  debug_assert(f1 > f0, "pressing View::pressed() button must repaint")
+  debug_assert(c1 != c0, "pressing View::pressed() button must change drawn color")
+  t.release(40.0, 24.0)
+  let f2 = t.frames_on()
+  let c2 = t.drawn()[1].ground
+  debug_assert(f2 > f1, "releasing View::pressed() button must repaint")
+  debug_assert(c2 == c0, "releasing View::pressed() button must restore drawn color")
+
+  // Button 2: View::press_shown()
+  let b2_idle = t.drawn()[2].ground
+  t.press_at(40.0, 72.0)
+  let f3 = t.frames_on()
+  let b2_down = t.drawn()[2].ground
+  debug_assert(f3 > f2, "pressing View::press_shown() button must repaint")
+  debug_assert(b2_down != b2_idle, "pressing View::press_shown() button must change drawn color")
+  t.release(40.0, 72.0)
+  let f4 = t.frames_on()
+  let b2_up = t.drawn()[2].ground
+  debug_assert(f4 > f3, "releasing View::press_shown() button must repaint")
+  debug_assert(b2_up == b2_idle, "releasing View::press_shown() button must restore drawn color")
+  t.dispose()
+}
+
+test "covers_said: click whose on_press mutates a visual signal repaints normally" {
+  let active = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(240.0).height(120.0)
+    root.box(fn(btn : view::View) {
+      btn
+      .width(120.0)
+      .height(48.0)
+      .says(view::said(view::Role::Button, label="ToggleBtn"))
+      .ground(fn() { if active.get() { 0x1ACC4DFFL } else { 0x333333FFL } })
+      .on_press(fn() { active.toggle() }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=120.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let f0 = t.frames_on()
+  let c0 = t.drawn()[1].ground
+  t.press_at(40.0, 24.0)
+  t.release(40.0, 24.0)
+  debug_assert(active.untracked(), "on_press must toggle active signal")
+  debug_assert(t.frames_on() > f0, "visual signal mutation in on_press must trigger repaint")
+  debug_assert(t.drawn()[1].ground != c0, "visual signal mutation in on_press must update drawn color")
+  t.dispose()
+}
+
+test "covers_said: hover capture semantics (View::pointed and cursor) still update via view_hand_at" {
+  let pointed_now = signals::ref_new(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(240.0).height(120.0)
+    root.box(fn(btn : view::View) {
+      btn
+      .width(100.0)
+      .height(48.0)
+      .says(view::said(view::Role::Button, label="HoverBtn"))
+      .cursor(view::Cursor::Hand)
+      .ground(fn() {
+        pointed_now.v = btn.pointed()
+        0x4D4D4DFFL
+      })
+      .on_press(fn() { () }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=120.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+
+  // Move pointer onto button -> pointed true, cursor Hand
+  t.move_to(40.0, 24.0)
+  debug_assert(pointed_now.v, "hovering button must set View::pointed() true")
+  debug_assert(t.cursor() == .Hand, "hovering button must set cursor to Hand")
+
+  // Press down, move away outside button, release -> pointed false, cursor Arrow
+  t.press_at(40.0, 24.0)
+  t.move_to(200.0, 90.0)
+  t.release(200.0, 90.0)
+  t.frame(ms=16.0)
+  debug_assert(!pointed_now.v, "releasing outside button must clear View::pointed()")
+  debug_assert(t.cursor() == .Arrow, "releasing outside button must restore Arrow cursor")
+  t.dispose()
+}
+
+test "covers_said: NativeView::tell_covers still updates when transparent overlay toggles presses or modal" {
+  let cover_presses = signals::signal(false)
+  let cover_modal = signals::signal(false)
+  let nv_ref : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(320.0).height(160.0)
+    let nv = NativeView::page("<html><body>ok</body></html>")
+    nv_ref.v = Some(nv)
+    native(root, nv).width(320.0).height(160.0) |> ignore
+    // Transparent overlay with zero visual paint: toggling presses only bumps covers_said
+    root.box(fn(overlay : view::View) {
+      overlay
+      .over(true)
+      .width(320.0)
+      .height(160.0)
+      .says(view::said(view::Role::Button, label="CoverOverlay"))
+      .presses(cover_presses)
+      .on_press(fn() { () }) |> ignore
+    }) |> ignore
+    // Transparent modal overlay with zero visual paint: toggling modal only bumps covers_said
+    root.box(fn(modal_overlay : view::View) {
+      modal_overlay
+      .over(true)
+      .width(320.0)
+      .height(160.0)
+      .modal(cover_modal) |> ignore
+    }) |> ignore
+  }, w=320.0, h=160.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let nv_id = match nv_ref.v {
+    Some(nv) => nv.id()
+    None => {
+      debug_assert(false, "native view must exist")
+      t.dispose()
+      return
+    }
+  }
+  debug_assert(!fake_covered(t.fake, nv_id, 40.0, 40.0), "overlay initially does not cover native view")
+
+  cover_presses.set(true)
+  t.frame(ms=16.0)
+  debug_assert(fake_covered(t.fake, nv_id, 40.0, 40.0), "toggling overlay presses=true must update NativeView covers")
+
+  cover_presses.set(false)
+  t.frame(ms=16.0)
+  debug_assert(!fake_covered(t.fake, nv_id, 40.0, 40.0), "toggling overlay presses=false must clear NativeView covers")
+
+  cover_modal.set(true)
+  t.frame(ms=16.0)
+  debug_assert(fake_covered(t.fake, nv_id, 40.0, 40.0), "toggling overlay modal=true must update NativeView covers")
+
+  cover_modal.set(false)
+  t.frame(ms=16.0)
+  debug_assert(!fake_covered(t.fake, nv_id, 40.0, 40.0), "toggling overlay modal=false must clear NativeView covers")
+  t.dispose()
+}

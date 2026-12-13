@@ -206,7 +206,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
   let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
   v.box(fn(s) {
-    s.grow(view::Live::Is(1.0)) |> ignore
+    s.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
     nav.floor = 0
     if keeps_left is Some(_) {
       nav.keeps_left = keeps_left
@@ -339,7 +339,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
             _ => ""
           }
         }, fn(b, kind) {
-          b.grow(view::Live::Is(1.0)) |> ignore
+          b.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
           match signals::untracked(fn() { collections::opt_map(nav.entry(k), fn(e) { (e, made(e.page)) }) }) {
             Some((e, Some((_, f)))) if kind != "" => {
               // (made the first time it shows, as its old view would first be built: a page put on under another before
@@ -353,13 +353,13 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
                 shown.v
               }, fn(m) {
                 // (covered made pages are parked at rest via EachKept rather than laid_nowhere, keeping their layout cache)
-                m.grow(view::Live::Is(1.0)) |> ignore
+                m.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
                 nav.made(m, k, e, f, bg, edge)
               })
             }
             _ =>
             b.show(at_once=true, fn() { nav.shows(k) }, fn(o) {
-              o.grow(view::Live::Is(1.0)) |> ignore
+              o.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
               let draw_page = draw_for(o)
               let key = fn() {
                 match nav.entry(k) {
@@ -373,7 +373,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
                   Option::None => ""
                 }
               }
-              old(o, fn(c) { nav.page_built(c, k, draw_page, bg(), edge) }, key=key, loc="nav_view.pion:393:19").grow(.Is(1.0)) |> ignore
+              old(o, fn(c) { nav.page_built(c, k, draw_page, bg(), edge) }, key=key, loc="nav_view.pion:393:19").grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
             })
           }
         })
@@ -676,6 +676,9 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
   let nav = self
   m
   .grow(.Is(1.0))
+  .shrink(.Is(1.0))
+  .basis(.Is(Some(0.0)))
+  .min_height(.Is(Some(0.0)))
   // (cut to its room, its ground and all it holds, as the old view of a page is by the island it is built in)
   .clips(view::Live::Is(true))
   |> ignore

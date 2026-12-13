@@ -578,6 +578,7 @@ pub struct Tree {
   mut inputs_whole : Bool
   mut point_said : Int
   mut hits : Int
+  mut covers_hits : Int
   mut ticking : Bool
   mut laying : Bool
   mut binding_running : Int
@@ -999,6 +1000,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     inputs_whole: false,
     point_said: 0,
     hits: 0,
+    covers_hits: 0,
     ticking: false,
     laying: false,
     binding_running: 0,
@@ -2503,7 +2505,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
     self.alone_due_popped(at)
     let n = self.nodes[at]
     if n.live && n.flex.dirty {
-      let mut anc_dirty = false
+      let mut highest_dirty = -1
       // (in what is laid out nowhere (a page under the one on top, a pane switched off): not laid out at all, its change
       // kept (dirty) for when it shows, and laid out whole then with what holds it; what it holds otherwise laid out
       // alone for each change of it, for nothing seen, e.g. hidden lists under an active page)
@@ -2518,10 +2520,11 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           break
         }
         if !pn.slot && pn.flex.dirty {
-          anc_dirty = true
+          highest_dirty = p
         }
         p = pn.parent
       }
+      let anc_dirty = highest_dirty >= 0
       if nowhere || top != 0 {
         if top != 0 {
           let mut i = n.parent
@@ -2555,7 +2558,8 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
               if !m.slot {
                 m.flex.dirty = true
                 if m.input.alone && m.flex.laid_given() {
-                  self.alone_due.push(i)
+                  // (once, however many it holds ask it in this pass)
+                  self.alone_due_push(self.perf_aux(), i)
                   break
                 }
               }
@@ -2565,15 +2569,19 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           _ => ()
         }
       } else {
-        // (no longer as it was asked, or what holds it already to be laid out: laid out with what holds it, by the
-        // layout of all of it after this)
+        // (no longer as it was asked, or what holds it already to be laid out: laid out with what holds it, stopping at
+        // an enclosing boundary once past the highest dirty ancestor)
+        let mut past_dirty = highest_dirty < 0
         let mut i = n.parent
         while i >= 0 {
+          if i == highest_dirty {
+            past_dirty = true
+          }
           let m = self.nodes[i]
           if !m.slot {
             m.flex.dirty = true
-            if m.input.alone && m.flex.laid_given() && !anc_dirty {
-              self.alone_due.push(i)
+            if m.input.alone && m.flex.laid_given() && past_dirty {
+              self.alone_due_push(self.perf_aux(), i)
               break
             }
           }
@@ -2692,6 +2700,7 @@ fn Tree::order_put_in(self : Tree, at : Int, h : Int) -> Unit {
   self.order_ins.push((at, h))
   self.order_due = true
   self.hits = self.hits + 1
+  self.covers_hits = self.covers_hits + 1
   self.marked()
 }
 
@@ -2704,6 +2713,7 @@ fn Tree::order_taken_out(self : Tree, at : Int, gen : Int, parent : Int) -> Unit
   self.order_outs.push(parent)
   self.order_due = true
   self.hits = self.hits + 1
+  self.covers_hits = self.covers_hits + 1
   self.marked()
 }
 
@@ -19775,7 +19785,7 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
     self.press_shown_update(h, immediate)
     // (what a still pointer is over worked out again: held by what captures it, nothing else is pointed at; let go, what
     // is under it is again: Tree::pointed_of)
-    self.hits_bump()
+    self.hits_bump(covers=false)
   }
 }
 
@@ -19826,7 +19836,7 @@ pub fn View::pointed(self : View) -> Bool {
       // what is where found anew)
       if !n.input.inputs_own {
         self.tree.inputs_own_said(self.at)
-        self.tree.hits_bump()
+        self.tree.hits_bump(covers=false)
       }
       s
     }
@@ -20457,6 +20467,13 @@ pub fn Tree::hits_said(self : Tree) -> Int {
 }
 
 ///|
+/// How many times structural/cover hit-testing (what `Tree::finger_areas` and `Tree::taken_over` read) may have
+/// changed, excluding ephemeral pointer-hold and hover-cell tracking (`Tree::held_to`, `View::pointed`).
+pub fn Tree::covers_said(self : Tree) -> Int {
+  self.covers_hits
+}
+
+///|
 /// What the pointer is over now, of what takes a press there (Tree::point_at), None nothing.
 pub fn Tree::pointed_now(self : Tree) -> Option[NodeId] {
   self.pointed
@@ -20675,8 +20692,11 @@ fn Tree::made_none(self : Tree, at : Int, said : Int) -> Bool {
 /// change told, not the clock), what is under a still pointer owed to be worked out again at that change's moment
 /// (Tree::hand_now). As a way goes, nothing: what moves under a still pointer is worked out once, at its end
 /// (Tree::hand_at_end).
-fn Tree::hits_bump(self : Tree) -> Unit {
+fn Tree::hits_bump(self : Tree, covers~ : Bool = true) -> Unit {
   self.hits = self.hits + 1
+  if covers {
+    self.covers_hits = self.covers_hits + 1
+  }
   let in_change = if self.laying {
     // (a frame's laying out (its rooms, what it measures): its own, unless a binding a change told runs in it)
     self.binding_running > 0 && !self.bound_by_clock && self.cause_at >= 0.0

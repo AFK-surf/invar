@@ -126,7 +126,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
   // (what shows pushed over the page in place, where what is pushed over is so here)
   let stacked = fn() { stacks() && nav.stacked() }
   v.box(fn(s) {
-    s.grow(view::Live::Is(1.0)).clips(view::Live::Is(true)) |> ignore
+    s.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))).clips(view::Live::Is(true)) |> ignore
     if keeps_left is Some(_) {
       nav.keeps_left = keeps_left
       // (its kept left this node's: let go with it, what it put by let go by the each below, each left for good)
@@ -431,7 +431,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
             }
             _ =>
             pb.show(at_once=true, shows, fn(b) {
-              b.grow(view::Live::Is(1.0)) |> ignore
+              b.grow(view::Live::Is(1.0)).shrink(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_height(view::Live::Is(Some(0.0))) |> ignore
               let draw_page = draw_for(b)
               let key = fn() {
                 match entry {
@@ -474,6 +474,9 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
                   }
                 }, key=key, loc="nav_flat_view.pion:460:21")
                 .grow(.Is(1.0))
+                .shrink(.Is(1.0))
+                .basis(.Is(Some(0.0)))
+                .min_height(.Is(Some(0.0)))
                 |> ignore
               }
               match head {

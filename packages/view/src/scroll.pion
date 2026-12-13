@@ -759,7 +759,8 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
   self.tuck_margin_sub = self.whole is Option::None || adaptive_window
   if self.whole is Option::None {
     host.reacts(at_start=false, fn() { (self.tuck_at.get(), (self.tuck_kept)()) }, fn(_) {
-      host.tree.layout_marked_at(host.at)
+      // (what it holds put again, not its own size: laid out from it where it lays out alone)
+      host.tree.layout_marked_at(host.at, within=true)
     })
   } else if adaptive_window {
     // (adaptive virtualized lists (`s.whole is Some`, e.g. `hugs=true` sheets) subtract the tucked bar from
@@ -1235,6 +1236,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // has it)
   self.tree.nodes[self.at].flex.style.overflow = flex::Overflow::Scroll
   self.tree.soft_min_applied(self.at)
+  // (a change in what it holds laid out from it, nothing above it, while what holds it gives it its size by none of what
+  // it holds (flex's Node::laid_given): one as tall as what it holds (hugging it, up to a most) laid out with what holds
+  // it, as ever)
+  self.lays_out_alone() |> ignore
   self.tree.layout_marked_at(self.at)
   // (how far it can go and how big it shows what it holds, worked out as it is laid out, in that same layout: what it
   // holds measured there (as tall as it comes to; across, as wide), the room it shows it in its own; what reads them
@@ -1371,7 +1376,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         press_ends.v = false
         press_unpin.v = self.at_moment(tree.cause_now() + flex::move_most_ms, fn() {
           press_ends.v = true
-          tree.layout_marked_at(me)
+          tree.layout_marked_at(me, within=true)
         })
       }
     }

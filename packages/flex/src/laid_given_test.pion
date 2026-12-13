@@ -1,0 +1,326 @@
+// Node::laid_given: a node laid out at the size it was asked, measured by what holds it by none of what it holds (no
+// unknown size of it measured, not lined up by its first line), whatever its own height style says; and relayout from
+// such a node coming out as a cold compute of the whole does.
+
+fn lg_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("laid_given_test: " + msg)
+  }
+}
+
+/// A leaf as tall as `h[0]`, as wide as it is given (100 where it is not).
+fn lg_leaf(h : Array[Double]) -> Node {
+  let n = Node::new()
+  n.measure = Some(fn(width, wm, _h, _hm) {
+    let w = match wm {
+      MeasureMode::Undefined => 100.0
+      _ => width
+    }
+    (w, h[0])
+  })
+  n
+}
+
+/// Grows into what is left along a column, from nothing, as low as nothing (View::fill).
+fn lg_fill(n : Node) -> Node {
+  n.style.grow = 1.0
+  n.style.shrink = 1.0
+  n.style.set_basis(Dim::Pt(0.0))
+  n.style.set_min_height(Dim::Pt(0.0))
+  n.style.set_min_width(Dim::Pt(0.0))
+  n
+}
+
+/// Every box under `n` (itself too), depth first.
+fn lg_boxes(n : Node, out : Array[(Double, Double, Double, Double)]) -> Unit {
+  out.push((n.left, n.top, n.width, n.height))
+  for c in n.children {
+    lg_boxes(c, out)
+  }
+}
+
+/// A page: a bar 44 tall, a body that fills (holding a column of rows as tall as each leaf says, scrolling), a foot as
+/// tall as what it holds.
+fn lg_page(rows : Array[Array[Double]], foot_h : Array[Double]) -> (Node, Node, Node, Node, Array[Node]) {
+  let root = Node::new()
+  let bar = Node::new()
+  bar.style.set_height(Dim::Pt(44.0))
+  root.add(bar)
+  let body = lg_fill(Node::new())
+  body.style.overflow = Overflow::Scroll
+  root.add(body)
+  let col = Node::new()
+  body.add(col)
+  let leaves : Array[Node] = []
+  for h in rows {
+    let leaf = lg_leaf(h)
+    col.add(leaf)
+    leaves.push(leaf)
+  }
+  let foot = Node::new()
+  foot.add(lg_leaf(foot_h))
+  root.add(foot)
+  (root, bar, body, foot, leaves)
+}
+
+test "laid_given: a filling body is laid out as asked; one as tall as what it holds, or wide as it, is not" {
+  let (root, bar, body, foot, leaves) = lg_page([[30.0], [40.0]], [20.0])
+  compute(root, width=320.0, height=480.0)
+  lg_check(body.laid_given(), "the filling body is laid out at the size it is asked, whatever it holds")
+  lg_check(bar.laid_given(), "the bar, its height said and its width stretched, too")
+  lg_check(!foot.laid_given(), "the foot, as tall as what it holds, is not")
+  lg_check(!leaves[0].laid_given(), "a row, as tall as it measures, is not")
+  // (in a row: its height said, its width what it holds)
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  let chip = Node::new()
+  chip.style.set_height(Dim::Pt(20.0))
+  chip.add(lg_leaf([10.0]))
+  row.add(chip)
+  compute(row, width=300.0, height=40.0)
+  lg_check(!chip.laid_given(), "its height said but as wide as what it holds: not laid out as asked")
+}
+
+test "laid_given: one hugging what it holds up to a most, or as tall as it, is not; nor one lined up by its baseline" {
+  let root = Node::new()
+  let sheet = Node::new()
+  sheet.style.set_max_height(Dim::Pt(200.0))
+  sheet.style.overflow = Overflow::Scroll
+  sheet.add(lg_leaf([500.0]))
+  root.add(sheet)
+  compute(root, width=320.0, height=480.0)
+  lg_check(sheet.height == 200.0, "hugs up to its most: \{sheet.height}")
+  lg_check(!sheet.laid_given(), "as tall as what it holds, up to a most: not laid out as asked")
+  // (lined up by its first line: where it is depends on what it holds)
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.align_items = Align::Baseline
+  let a = Node::new()
+  a.style.set_width(Dim::Pt(50.0))
+  a.style.set_height(Dim::Pt(30.0))
+  a.add(lg_leaf([12.0]))
+  row.add(a)
+  row.add(lg_leaf([20.0]))
+  compute(row, width=300.0, height=60.0)
+  lg_check(!a.laid_given(), "its size said, but lined up by its first line: not laid out alone")
+}
+
+test "laid_given: follows what holds it as that changes, a compute that reuses included" {
+  let (root, _bar, body, _foot, _leaves) = lg_page([[30.0]], [20.0])
+  compute(root, width=320.0, height=480.0)
+  lg_check(body.laid_given(), "filling: laid out as asked")
+  // (as tall as what it holds now)
+  body.style.grow = 0.0
+  body.style.set_basis(Dim::Auto)
+  body.dirty = true
+  root.dirty = true
+  compute(root, width=320.0, height=480.0, reuse=true)
+  lg_check(!body.laid_given(), "as tall as what it holds: no more")
+  lg_check(body.height == 30.0, "as tall as what it holds: \{body.height}")
+  // (filling again)
+  lg_fill(body) |> ignore
+  body.dirty = true
+  root.dirty = true
+  compute(root, width=320.0, height=480.0, reuse=true)
+  lg_check(body.laid_given(), "filling again: laid out as asked again")
+  // (what holds it as tall as what it holds: laid out with what holds it)
+  let outer = Node::new()
+  let hold = Node::new()
+  outer.add(hold)
+  hold.add(lg_leaf([70.0]))
+  compute(outer, width=320.0, height=480.0)
+  lg_check(!hold.laid_given(), "the holder as tall as what it holds: not laid out as asked")
+  // (a parent compute reusing, its kept measure of it: the body not touched, what it was told kept)
+  root.dirty = true
+  compute(root, width=320.0, height=480.0, reuse=true)
+  lg_check(body.laid_given(), "kept across a compute that reuses")
+}
+
+test "laid_given: measured from outside, what holds it still lays it out as asked" {
+  let (root, _bar, body, _foot, _leaves) = lg_page([[30.0], [40.0]], [20.0])
+  compute(root, width=320.0, height=480.0)
+  lg_check(body.laid_given(), "laid out as asked")
+  let h = measured_height(body, 320.0)
+  lg_check(h == 70.0, "measured as tall as what it holds: \{h}")
+  measured_width(body, 100.0) |> ignore
+  lg_check(body.laid_given(), "a measure from outside is none of what holds it")
+}
+
+test "relayout from a body laid out as asked comes out as a cold compute of the whole" {
+  let rows : Array[Array[Double]] = [[30.0], [40.0], [25.0], [60.0]]
+  let foot_h = [20.0]
+  let (root, bar, body, foot, leaves) = lg_page(rows, foot_h)
+  compute(root, width=320.0, height=480.0, round=false)
+  lg_check(body.laid_given(), "the body lays out alone")
+  let root_at = root.laid_out_at()
+  let bar_at = bar.laid_out_at()
+  let foot_at = foot.laid_out_at()
+  // (a row grown, another shrunk, a row added: marked up to the body, laid out from it)
+  rows[1][0] = 95.0
+  rows[3][0] = 12.0
+  let added = [33.0]
+  let col = body.children[0]
+  let leaf = lg_leaf(added)
+  col.add(leaf)
+  leaves[1].dirty = true
+  leaves[3].dirty = true
+  col.dirty = true
+  body.dirty = true
+  relayout(body)
+  lg_check(root.laid_out_at() == root_at && bar.laid_out_at() == bar_at && foot.laid_out_at() == foot_at, "nothing above it or beside it laid out again")
+  lg_check(col.height == 30.0 + 95.0 + 25.0 + 12.0 + 33.0, "what it holds as tall as it is now: \{col.height}")
+  let got : Array[(Double, Double, Double, Double)] = []
+  lg_boxes(root, got)
+  // (the same tree laid out cold)
+  let rows2 : Array[Array[Double]] = [[30.0], [95.0], [25.0], [12.0]]
+  let (root2, _, body2, _, _) = lg_page(rows2, [20.0])
+  body2.children[0].add(lg_leaf([33.0]))
+  compute(root2, width=320.0, height=480.0, round=false)
+  let want : Array[(Double, Double, Double, Double)] = []
+  lg_boxes(root2, want)
+  lg_check(got.length() == want.length(), "as many boxes")
+  for i in 0..<got.length() {
+    let (a, b, c, d) = got[i]
+    let (e, f, g, h) = want[i]
+    lg_check(a.to_bits() == e.to_bits() && b.to_bits() == f.to_bits() && c.to_bits() == g.to_bits() && d.to_bits() == h.to_bits(), "box \{i}: (\{a}, \{b}, \{c}, \{d}) != (\{e}, \{f}, \{g}, \{h})")
+  }
+}
+
+test "laid_given: fits, fit_least_held, kept_of and soft_min nodes do not falsely report laid_given" {
+  // (1) fits row: its children are inspected by fit_item_build before layout_flex's inline touch loop
+  let fits_row = Node::new()
+  fits_row.style.direction = FlexDirection::Row
+  fits_row.style.fits = true
+  let fit_child = Node::new()
+  fit_child.style.set_width(Dim::Pt(100.0))
+  fit_child.style.set_height(Dim::Pt(30.0))
+  fit_child.add(lg_leaf([12.0]))
+  fits_row.add(fit_child)
+  let drop_child = Node::new()
+  drop_child.style.drop = 1
+  drop_child.style.set_width(Dim::Pt(80.0))
+  drop_child.style.set_height(Dim::Pt(30.0))
+  fits_row.add(drop_child)
+  compute(fits_row, width=150.0, height=40.0)
+  lg_check(!fit_child.laid_given(), "child of a fits row: inspected by fit_item_build, not laid_given")
+  // (2) fit_least_held: a fits row with min_held inside an outer row
+  let outer_row = Node::new()
+  outer_row.style.direction = FlexDirection::Row
+  let nested_fits = Node::new()
+  nested_fits.style.direction = FlexDirection::Row
+  nested_fits.style.fits = true
+  nested_fits.style.set_min_held(true)
+  nested_fits.style.set_width(Dim::Pt(120.0))
+  nested_fits.style.set_height(Dim::Pt(30.0))
+  let nf_leaf = Node::new()
+  nf_leaf.style.set_width(Dim::Pt(60.0))
+  nf_leaf.style.set_height(Dim::Pt(20.0))
+  nested_fits.add(nf_leaf)
+  outer_row.add(nested_fits)
+  compute(outer_row, width=200.0, height=40.0)
+  lg_check(!nested_fits.laid_given(), "fits + min_held row: inspected by fit_least_held, not laid_given")
+  // (3) soft_min: an overflowing row triggers soft_min_of on a container with soft_min < 0 and Overflow::Visible
+  let sm_row = Node::new()
+  sm_row.style.direction = FlexDirection::Row
+  let sm_box = Node::new()
+  sm_box.style.direction = FlexDirection::Row
+  sm_box.style.soft_min = -1.0
+  sm_box.style.set_width(Dim::Pt(140.0))
+  sm_box.style.set_height(Dim::Pt(30.0))
+  sm_box.style.set_min_width(Dim::Pt(140.0))
+  let sm_inner = Node::new()
+  sm_inner.style.soft_min = 40.0
+  sm_inner.style.set_width(Dim::Pt(140.0))
+  sm_inner.style.set_height(Dim::Pt(20.0))
+  sm_box.add(sm_inner)
+  sm_row.add(sm_box)
+  let sm_peer = Node::new()
+  sm_peer.style.set_width(Dim::Pt(140.0))
+  sm_peer.style.set_height(Dim::Pt(30.0))
+  sm_peer.style.set_min_width(Dim::Pt(140.0))
+  sm_row.add(sm_peer)
+  compute(sm_row, width=180.0, height=40.0)
+  lg_check(!sm_box.laid_given(), "container traversed by soft_min_of: not laid_given")
+}
+
+test "laid_given: gone_empty node is not laid_given and collapses box and gap when last child hides" {
+  let root = Node::new()
+  root.style.set_gap_row(Dim::Pt(10.0))
+  root.style.set_gap_col(Dim::Pt(0.0))
+  let top = Node::new()
+  top.style.set_height(Dim::Pt(20.0))
+  root.add(top)
+  let mid = Node::new()
+  mid.style.set_height(Dim::Pt(40.0))
+  mid.style.set_gone_empty(true)
+  let child = Node::new()
+  child.style.set_height(Dim::Pt(16.0))
+  mid.add(child)
+  root.add(mid)
+  let foot = Node::new()
+  foot.style.set_height(Dim::Pt(20.0))
+  root.add(foot)
+  compute(root, width=200.0, height=200.0)
+  lg_check(!mid.laid_given(), "gone_empty node: never laid_given")
+  lg_check(foot.top == 20.0 + 10.0 + 40.0 + 10.0, "foot below mid with gaps: \{foot.top}")
+  child.style.display = Display::DisplayNone
+  child.dirty = true
+  mid.dirty = true
+  root.dirty = true
+  compute(root, width=200.0, height=200.0, reuse=true)
+  lg_check(!mid.laid_given(), "gone_empty node stays not laid_given when empty")
+  lg_check(foot.top == 20.0 + 10.0, "empty gone_empty box and its gap collapsed: \{foot.top}")
+}
+
+test "laid_given: Row(Baseline) -> Wrapper(fixed) -> Leaf(fixed) keeps Leaf not laid_given after two layouts" {
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  row.style.align_items = Align::Baseline
+  let wrapper = Node::new()
+  wrapper.style.set_width(Dim::Pt(80.0))
+  wrapper.style.set_height(Dim::Pt(40.0))
+  let leaf = Node::new()
+  leaf.style.set_width(Dim::Pt(60.0))
+  leaf.style.set_height(Dim::Pt(20.0))
+  leaf.measure = Some(fn(_w, _wm, _h, _hm) {
+    first_line_told(14.0, 10.0)
+    (60.0, 20.0)
+  })
+  wrapper.add(leaf)
+  row.add(wrapper)
+  let peer = Node::new()
+  peer.style.set_width(Dim::Pt(50.0))
+  peer.style.set_height(Dim::Pt(30.0))
+  peer.measure = Some(fn(_w, _wm, _h, _hm) {
+    first_line_told(20.0, 15.0)
+    (50.0, 30.0)
+  })
+  row.add(peer)
+  // Layout 1: establishes leaf.first_baseline
+  compute(row, width=300.0, height=80.0)
+  lg_check(!wrapper.laid_given(), "layout 1: wrapper not laid_given")
+  lg_check(!leaf.laid_given(), "layout 1: leaf not laid_given")
+  // Layout 2: hits first_line_at single-leaf wrapper fast path
+  compute(row, width=300.0, height=80.0)
+  lg_check(!wrapper.laid_given(), "layout 2: wrapper not laid_given")
+  lg_check(!leaf.laid_given(), "layout 2: leaf still not laid_given after single-leaf fast path")
+}
+
+test "laid_given: outer measured_width does not pollute inner fixed-size laid_given node" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  let outer = Node::new()
+  outer.style.set_height(Dim::Pt(100.0))
+  let inner = Node::new()
+  inner.style.set_width(Dim::Pt(80.0))
+  inner.style.set_height(Dim::Pt(40.0))
+  inner.add(lg_leaf([15.0]))
+  outer.add(inner)
+  root.add(outer)
+  compute(root, width=300.0, height=200.0)
+  lg_check(outer.laid_given(), "outer laid_given")
+  lg_check(inner.laid_given(), "inner laid_given before measured_width")
+  measured_width(outer, 100.0) |> ignore
+  lg_check(outer.laid_given(), "outer still laid_given after measured_width")
+  lg_check(inner.laid_given(), "inner still laid_given after outer measured_width")
+}
