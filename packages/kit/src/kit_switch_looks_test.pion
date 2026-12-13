@@ -163,3 +163,114 @@ test "kit_switch_in_scroll_list_preserves_scroll_offset_and_clip" {
   ui::set_reduced_motion(None)
   t.dispose()
 }
+
+// Where the knob drawn in `ink` sits across (the instance's own units), -1 where not drawn.
+fn ksl_knob_x(t : ui::Tester, ink : Int64) -> Double {
+  let sc = t.scene()
+  let want_r = (((ink >> 24) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  let want_g = (((ink >> 16) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  let want_b = (((ink >> 8) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  for q in 0..<sc.ninst {
+    let b = q * ui::inst_size
+    if (sc.inst[b + 8] - want_r).abs() < 0.002f && (sc.inst[b + 9] - want_g).abs() < 0.002f &&
+    (sc.inst[b + 10] - want_b).abs() < 0.002f {
+      return sc.inst[b].to_double()
+    }
+  }
+  -1.0
+}
+
+let ksl_off_ink : Int64 = 0xE01010FFL
+
+let ksl_on_ink : Int64 = 0x10E010FFL
+
+test "kit_switch_still_in_grouped_list_head_keeps_scroll_shift_and_springs_on_toggle" {
+  for check in [false, true] {
+    ui::set_reduced_motion(Some(false))
+    let bt = signals::signal(false)
+    let wifi = signals::signal(true)
+    let stripe = signals::signal(0)
+    let s = view::Scroll::list()
+    let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+      root.as_col().width(400.0).height(444.0).ground(0xFFFFFFFFL)
+      root.box(fn(body : view::View) -> Unit {
+        body.fill()
+        body.list_uniform(fn() { 10_000 }, 40.0, fn(row : view::View, i : () -> Int) -> Unit {
+          row.width(400.0).height(40.0).ground(fn() { if (i() + stripe.get()) % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } }) |> ignore
+        }, scroll=s, head=fn(head : view::View) -> Unit {
+          head.as_col().width(400.0).gap(12.0)
+          head.box(fn(top : view::View) -> Unit { top.width(400.0).height(60.0) |> ignore }) |> ignore
+          let _ = switch(head, "Bluetooth", fn() -> Bool { bt.get() }, fn(v : Bool) -> Unit { bt.set(v) }, look=switch_look_of(knob_bg=ksl_off_ink))
+          let _ = switch(head, "WiFi", fn() -> Bool { wifi.get() }, fn(v : Bool) -> Unit { wifi.set(v) }, look=switch_look_of(knob_bg=ksl_on_ink))
+        }) |> ignore
+      }) |> ignore
+    }, w=400.0, h=444.0, scale=2.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(check)
+    t.draw()
+    s.put(4.0)
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let rest = ksl_knob_x(t, ksl_off_ink)
+    let span = ksl_knob_x(t, ksl_on_ink) - rest
+    debug_assert(rest >= 0.0 && span == 18.0, "check=\{check}: still OFF/ON knobs drawn at rest and at full travel (rest=\{rest} span=\{span})")
+    // Scrolling over the still switches moves the list's one host group by its header alone.
+    for k in 0..<2 {
+      let n = t.scroll_shift_count(fn() {
+        s.put(12.0 + k.to_double() * 8.0)
+        t.frame(ms=16.0)
+      })
+      debug_assert(check || n >= 1, "check=\{check}: scroll \{k} over still switches must present ScrollShift (got \{n})")
+      debug_assert(ksl_knob_x(t, ksl_on_ink) == rest + span, "check=\{check}: ON knob keeps its offset while scrolled")
+    }
+    // Toggle: the knob springs across on looks frames alone, nothing painted.
+    t.tap_by_name("Bluetooth")
+    debug_assert(bt.get(), "check=\{check}: pressing the switch in the list turns it on")
+    let mut looks = 0
+    let mut repaints = 0
+    let mut frames = 0
+    let mut last = ksl_knob_x(t, ksl_off_ink)
+    let mut moved = false
+    while t.wanted_after() < 1.0e299 && frames < 60 {
+      let before = t.looks_alone()
+      ui::view_paint_work_reset()
+      if !t.frame_as_host() {
+        break
+      }
+      let w = ui::view_paint_work_now()
+      if t.looks_alone() > before {
+        looks = looks + 1
+      }
+      if w.made > 0 || w.copied > 0 {
+        repaints = repaints + 1
+      }
+      let x = ksl_knob_x(t, ksl_off_ink)
+      if x > last {
+        moved = true
+      }
+      last = x
+      frames = frames + 1
+    }
+    debug_assert(moved && looks >= 5, "check=\{check}: the toggled knob springs on looks frames (looks=\{looks} frames=\{frames})")
+    debug_assert(repaints == 0, "check=\{check}: the spring paints nothing (got \{repaints})")
+    debug_assert(ksl_knob_x(t, ksl_off_ink) == rest + span, "check=\{check}: the knob ends at full travel (x=\{ksl_knob_x(t, ksl_off_ink)})")
+    // Once anything paints again, the still knob is folded back and scrolls shift again.
+    stripe.set(1)
+    t.frame(ms=16.0)
+    let n = t.scroll_shift_count(fn() {
+      s.put(28.0)
+      t.frame(ms=16.0)
+    })
+    debug_assert(check || n >= 1, "check=\{check}: scrolling after the spring presents ScrollShift again (got \{n})")
+    debug_assert(ksl_knob_x(t, ksl_off_ink) == rest + span, "check=\{check}: the refolded knob keeps its new offset")
+    // Reduced motion: the knob jumps back at once.
+    ui::set_reduced_motion(Some(true))
+    t.tap_by_name("Bluetooth")
+    debug_assert(!bt.get(), "check=\{check}: pressing again turns it off")
+    let _ = t.frame_as_host()
+    debug_assert(ksl_knob_x(t, ksl_off_ink) == rest, "check=\{check}: under reduced motion the knob is drawn back at rest at once (x=\{ksl_knob_x(t, ksl_off_ink)})")
+    ui::set_reduced_motion(None)
+    t.dispose()
+  }
+}

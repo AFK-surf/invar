@@ -909,3 +909,380 @@ test "turn_looks: dynamic View::turn with outer edge_after ring falls back clean
   nl_check(node_turns.is_empty(), "edge_after node must not register in node_turns (got \{node_turns.length()})")
   t.dispose()
 }
+
+// Still `View::visual_look` knobs inside a grouped scrolling list: baked into the list's `kind 13` host group
+// (Ctx::node_look_fold) so its scrolls stay a ScrollShift, and let go once a look itself moves (View::look_woke).
+struct NlFoldKnob {
+  from : signals::Ref[Double]
+  to : signals::Ref[Double]
+  start : signals::Ref[Double]
+}
+
+fn nl_fold_knob(to : Double) -> NlFoldKnob {
+  NlFoldKnob::{ from: signals::ref_new(to), to: signals::ref_new(to), start: signals::ref_new(-1.0e300) }
+}
+
+fn nl_fold_ms() -> Double {
+  160.0
+}
+
+fn nl_fold_still() -> Double {
+  Double::from_bits(0x7ff0000000000000L)
+}
+
+fn nl_fold_look(k : NlFoldKnob, t : Double) -> (Double, Double, Double, Double) {
+  let e = t - k.start.v
+  if e < nl_fold_ms() {
+    let p = if e <= 0.0 { 0.0 } else { e / nl_fold_ms() }
+    (1.0, k.from.v + (k.to.v - k.from.v) * p, 0.0, -1.0)
+  } else {
+    (1.0, k.to.v, 0.0, nl_fold_still())
+  }
+}
+
+// What a test's list is known by: any node of its tree, to wake its looks by (View::look_woke); each knob node built,
+// to tell its per-frame NodeLookHead entries from the scroll bar's; the list's own header ids (not the scroll bar's
+// thumb, whose fade is drawn loose while it moves).
+struct NlFold {
+  root : signals::Ref[Option[view::View]]
+  knob_ids : Array[view::NodeId]
+  ids : Array[view::NodeId]
+}
+
+fn nl_fold_new() -> NlFold {
+  NlFold::{ root: signals::ref_new(None), knob_ids: [], ids: [] }
+}
+
+// Sends knob `k` toward `to` by its look alone (no signal any binding reads changes), then View::look_woke.
+fn nl_fold_go(f : NlFold, k : NlFoldKnob, to : Double, at : Double, jump~ : Bool = false) -> Unit {
+  let cur = nl_fold_look(k, at).1
+  k.from.v = if jump { to } else { cur }
+  k.to.v = to
+  k.start.v = if jump { -1.0e300 } else { at }
+  match f.root.v {
+    Some(n) => n.look_woke()
+    None => ()
+  }
+}
+
+// Rows 2, 12, ...: knobs moving as `off` says; rows 4, 14, ...: as `on` (20pt across at rest); rows 6, 16, ...: half
+// opaque; the rest still.
+fn nl_fold_row_look(off : NlFoldKnob, on : NlFoldKnob, i : Int, t : Double) -> (Double, Double, Double, Double) {
+  let r = i % 10
+  if r == 2 {
+    nl_fold_look(off, t)
+  } else if r == 4 {
+    nl_fold_look(on, t)
+  } else if r == 6 {
+    (0.5, 0.0, 0.0, nl_fold_still())
+  } else {
+    (1.0, 0.0, 0.0, nl_fold_still())
+  }
+}
+
+fn nl_fold_knob_ink(row : Int) -> Int64 {
+  let r = row % 10
+  if r == 2 {
+    0xE01010FFL
+  } else if r == 4 {
+    0x10E010FFL
+  } else if r == 6 {
+    0x1010E0FFL
+  } else {
+    0x808080FFL
+  }
+}
+
+fn nl_fold_list(f : NlFold, s : view::Scroll, off : NlFoldKnob, on : NlFoldKnob) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      f.root.v = Some(root)
+      root.as_col().width(400.0).height(444.0).ground(0xFFFFFFFFL)
+      root.box(fn(hdr : view::View) {
+        hdr.width(400.0).height(44.0).shrink(0.0).ground(0xF5F6F8FFL) |> ignore
+      })
+      |> ignore
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 10_000 }, 40.0, fn(row : view::View, i : () -> Int) {
+          row.width(400.0).height(40.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+          row.words(view::Live::By(fn() { "Row \{i()}" }), look=view::words_plain) |> ignore
+          row.box(fn(kv : view::View) {
+            f.knob_ids.push(kv.id())
+            kv.over_xy(300.0, 8.0).width(24.0).height(24.0).ground(fn() { nl_fold_knob_ink(i()) })
+            kv.visual_look(alpha_only=false, fn(t) { nl_fold_row_look(off, on, i(), t) }) |> ignore
+          })
+          |> ignore
+        }, scroll=s, bar=nl_bar())
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=444.0,
+    scale=2.0,
+  )
+}
+
+// Where the knob drawn in row `row` sits across (the instance's own units), -1 where not drawn.
+fn nl_fold_knob_x(t : Tester, row : Int) -> Double {
+  let sc = t.scene()
+  let ink = nl_fold_knob_ink(row)
+  let want_r = (((ink >> 24) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  let want_g = (((ink >> 16) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  let want_b = (((ink >> 8) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  for q in 0..<sc.ninst {
+    let b = q * inst_size
+    if (sc.inst[b + 8] - want_r).abs() < 0.002f && (sc.inst[b + 9] - want_g).abs() < 0.002f &&
+    (sc.inst[b + 10] - want_b).abs() < 0.002f {
+      return sc.inst[b].to_double()
+    }
+  }
+  -1.0
+}
+
+// The alpha the knob in row `row` is drawn at, -1 where not drawn.
+fn nl_fold_knob_a(t : Tester, row : Int) -> Double {
+  let sc = t.scene()
+  let ink = nl_fold_knob_ink(row)
+  let want_b = (((ink >> 8) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  let want_r = (((ink >> 24) & 0xFFL).to_int().to_double() / 255.0).to_float()
+  for q in 0..<sc.ninst {
+    let b = q * inst_size
+    if (sc.inst[b + 8] - want_r).abs() < 0.002f && (sc.inst[b + 10] - want_b).abs() < 0.002f {
+      return sc.inst[b + 11].to_double()
+    }
+  }
+  -1.0
+}
+
+// How many per-frame NodeLookHead entries the knobs have (none where every knob's look is folded).
+fn nl_fold_heads(f : NlFold) -> Int {
+  let mut n = 0
+  for h in node_looks {
+    if f.knob_ids.contains(h.id) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn nl_fold_grouped(f : NlFold) -> Bool {
+  let mut ours = 0
+  for h in list_heads {
+    if f.ids.contains(h.id) {
+      if h.loose is Some(_) {
+        return false
+      }
+      ours = ours + 1
+    }
+  }
+  ours > 0
+}
+
+// `check`: each frame of the looks alone also drawn whole and compared field by field (Tester::check_looks); its
+// reference pass keeps the damage from presenting a ScrollShift even with no look at all, so shifts are judged without.
+fn nl_fold_warm(f : NlFold, t : Tester, s : view::Scroll, check : Bool) -> Unit {
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(check)
+  t.draw()
+  s.put(10.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  // (the list's own header, drawn before any scroll bar shows)
+  for h in list_heads {
+    if !f.ids.contains(h.id) {
+      f.ids.push(h.id)
+    }
+  }
+}
+
+test "node_look_fold: still knobs in a grouped list keep one kind 13 group, ScrollShift, and scroll-bar wakes fold nothing" {
+  for check in [false, true] {
+    set_reduced_motion(Some(false))
+    let s = view::Scroll::list()
+    let off = nl_fold_knob(0.0)
+    let on = nl_fold_knob(20.0)
+    let f = nl_fold_new()
+    let t = nl_fold_list(f, s, off, on)
+    nl_fold_warm(f, t, s, check)
+    let rest = nl_fold_knob_x(t, 2)
+    let span = nl_fold_knob_x(t, 4) - rest
+    nl_check(rest >= 0.0 && span == 20.0, "ON knob baked 20pt past the OFF one (rest=\{rest} span=\{span})")
+    nl_check(nl_fold_knob_a(t, 6) == 0.5, "half knob baked at alpha 0.5 (got \{nl_fold_knob_a(t, 6)})")
+    let folded = list_folded_node_looks.length()
+    nl_check(folded >= 10, "every drawn knob's still look folded (got \{folded})")
+    nl_check(nl_fold_heads(f) == 0, "folded looks leave no per-frame NodeLookHead (got \{nl_fold_heads(f)})")
+    nl_check(nl_fold_grouped(f), "list kept as one kind 13 group with no loose instances (heads=\{list_heads.length()})")
+    // Scrolls over the still knobs: header-only ScrollShift, no whole-window redraw.
+    for step in 0..<2 {
+      t.fake.clear_scroll_shifts()
+      s.put(90.0 + step.to_double() * 80.0)
+      t.frame_at(t.fake.time + 16.0)
+      nl_check(nl_fold_grouped(f), "scroll \{step}: list stays one kind 13 group")
+      if !check {
+        nl_check(presented.shift() is Some(_), "scroll \{step} over still knobs must present ScrollShift")
+        nl_check(presented.why() != 5, "scroll \{step} must not redraw the whole window (why=\{presented.why()})")
+        nl_check(presented_share.v < 0.5, "scroll \{step} ScrollShift dirty share < 0.5 (got \{presented_share.v})")
+      }
+      nl_check(nl_fold_knob_x(t, 4) == rest + span, "ON knob keeps its baked offset while scrolled")
+    }
+    // A look said anew elsewhere (as the scroll bar's thumb says its own: View::look_woke): nothing folded let go.
+    let due0 = view_due.v.untracked()
+    let folded = list_folded_node_looks.length()
+    match f.root.v {
+      Some(n) => n.look_woke()
+      None => ()
+    }
+    nl_check(view_due.v.untracked() == due0, "an unrelated look wake must not bump view_due (delta=\{view_due.v.untracked() - due0})")
+    nl_check(list_folded_node_looks.length() == folded, "an unrelated look wake keeps every folded look")
+    // Wheel scrolls wake the scroll bar's own NodeLook (fade in, hold, fade out): the knobs stay folded throughout.
+    for _ in 0..<3 {
+      t.wheel(200.0, 200.0, 10.0)
+      nl_check(nl_fold_grouped(f), "wheel: list stays one kind 13 group")
+      nl_check(nl_fold_heads(f) == 0, "wheel: the knobs stay folded (heads=\{nl_fold_heads(f)})")
+    }
+    for _ in 0..<12 {
+      let _ = t.frame_as_host()
+      nl_check(nl_fold_heads(f) == 0, "scroll-bar fade: the knobs stay folded (heads=\{nl_fold_heads(f)})")
+    }
+    nl_check(list_folded_node_looks.length() >= folded, "scroll-bar wakes keep every folded look (got \{list_folded_node_looks.length()})")
+    nl_check(nl_fold_knob_x(t, 4) == rest + span, "ON knob keeps its baked offset after the wheel")
+    set_reduced_motion(None)
+    t.dispose()
+  }
+}
+
+test "node_look_fold: look_woke alone unfolds, animates on looks frames, and refolds at rest" {
+  for check in [false, true] {
+    set_reduced_motion(Some(false))
+    let s = view::Scroll::list()
+    let off = nl_fold_knob(0.0)
+    let on = nl_fold_knob(20.0)
+    let f = nl_fold_new()
+    let t = nl_fold_list(f, s, off, on)
+    nl_fold_warm(f, t, s, check)
+    let rest = nl_fold_knob_x(t, 2)
+    let span = nl_fold_knob_x(t, 4) - rest
+    let folded = list_folded_node_looks.length()
+    nl_check(span == 20.0 && folded >= 10, "knobs folded before the wake (span=\{span} folded=\{folded})")
+    // Only the closure's state changes, then View::look_woke: the fold must let go and the knob must move.
+    let due0 = view_due.v.untracked()
+    nl_fold_go(f, off, 20.0, clock_now())
+    nl_check(view_due.v.untracked() == due0 + 1, "a folded look woken to move bumps view_due once (delta=\{view_due.v.untracked() - due0})")
+    nl_check(list_folded_node_looks.length() < folded, "the woken looks are unfolded (got \{list_folded_node_looks.length()} of \{folded})")
+    nl_check(t.frame_as_host(), "the woken knob asks for a frame")
+    nl_check(nl_fold_heads(f) > 0, "the moving knob is applied per frame (NodeLookHead)")
+    let x0 = nl_fold_knob_x(t, 2)
+    nl_check(x0 >= rest && x0 < rest + span, "the woken knob starts from rest (x=\{x0} rest=\{rest})")
+    // Motion frames, two with a concurrent scroll: looks alone, no view_paint, check_looks(true) on each.
+    let mut looks_hits = 0
+    let mut repaints = 0
+    let mut last_x = x0
+    let mut moved = false
+    for step in 0..<6 {
+      let before = t.looks_alone()
+      view_paint_work_reset()
+      if step == 1 || step == 3 {
+        s.put(10.0 + step.to_double() * 4.0)
+        t.frame_at(t.fake.time + 16.0)
+      } else {
+        let _ = t.frame_as_host()
+      }
+      let w = view_paint_work_now()
+      if t.looks_alone() > before {
+        looks_hits = looks_hits + 1
+      }
+      if w.made > 0 || w.copied > 0 {
+        repaints = repaints + 1
+      }
+      let x = nl_fold_knob_x(t, 2)
+      if x > last_x {
+        moved = true
+      }
+      last_x = x
+    }
+    nl_check(moved, "the knob moves on its looks frames (last x=\{last_x})")
+    nl_check(looks_hits >= 5, "knob motion + concurrent scroll stay looks alone (got \{looks_hits}/6)")
+    nl_check(repaints == 0, "knob motion + concurrent scroll do 0 view_paint (got \{repaints})")
+    // Run the motion out, then repaint once (as any change does): the look folds back and scrolls shift again.
+    let mut n = 0
+    while t.wanted_after() < 1.0e299 && n < 40 {
+      let _ = t.frame_as_host()
+      n = n + 1
+    }
+    nl_check(nl_fold_knob_x(t, 2) == rest + span, "the knob ends at its new rest (x=\{nl_fold_knob_x(t, 2)})")
+    view_due.v.set(view_due.v.untracked() + 1)
+    t.frame_at(t.fake.time + 16.0)
+    nl_check(list_folded_node_looks.length() == folded, "at rest the look folds again (got \{list_folded_node_looks.length()} of \{folded})")
+    nl_check(nl_fold_heads(f) == 0, "no per-frame NodeLookHead left for the knobs at rest (got \{nl_fold_heads(f)})")
+    nl_check(nl_fold_grouped(f), "the list is one kind 13 group again")
+    // (a frame now and then of these puts redraws the whole window for reasons of its own, the same with no knob at all:
+    // most of them shift)
+    let mut shifts = 0
+    for k in 0..<4 {
+      t.fake.clear_scroll_shifts()
+      s.put(90.0 + k.to_double() * 40.0)
+      t.frame_at(t.fake.time + 16.0)
+      nl_check(nl_fold_grouped(f), "scroll \{k} at rest: list stays one kind 13 group")
+      if presented.shift() is Some(_) {
+        shifts = shifts + 1
+      }
+    }
+    nl_check(check || shifts >= 2, "scrolling at rest presents ScrollShift again (got \{shifts}/4)")
+    nl_check(nl_fold_knob_x(t, 2) == rest + span, "the refolded knob keeps its new offset (x=\{nl_fold_knob_x(t, 2)})")
+    // Reduced motion: the look jumps; the new still offset is drawn at once and folded again.
+    set_reduced_motion(Some(true))
+    let due1 = view_due.v.untracked()
+    let folded = list_folded_node_looks.length()
+    nl_fold_go(f, on, 0.0, clock_now(), jump=true)
+    nl_check(view_due.v.untracked() == due1 + 1, "a folded look jumped elsewhere bumps view_due once")
+    nl_check(list_folded_node_looks.length() < folded, "the jumped looks are unfolded")
+    nl_check(t.frame_as_host(), "a jumped look asks for a frame")
+    nl_check(nl_fold_knob_x(t, 4) == rest, "the jumped knob is drawn at its new offset (x=\{nl_fold_knob_x(t, 4)} rest=\{rest})")
+    nl_check(list_folded_node_looks.length() == folded, "the jumped look folds again at once (got \{list_folded_node_looks.length()})")
+    nl_check(nl_fold_grouped(f), "the list stays one kind 13 group after the jump")
+    set_reduced_motion(None)
+    t.dispose()
+  }
+}
+
+test "node_look_fold: offscreen snapshot paints leave the main window's folded looks and their wakes as they are" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let off = nl_fold_knob(0.0)
+  let on = nl_fold_knob(20.0)
+  let f = nl_fold_new()
+  let t = nl_fold_list(f, s, off, on)
+  nl_fold_warm(f, t, s, false)
+  let folded = list_folded_node_looks.length()
+  nl_check(folded >= 10, "knobs folded before the snapshot (got \{folded})")
+  // A snapshot of its own tree whose many nodes (ids overlapping the window's knobs') each carry a moving look.
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id : Int, _pw : Int, _ph : Int, _sc : Double, _inst : FixedArray[Float], _count : Int) -> Bool { true }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+  let snap = capture_subtree_snapshot(200.0, 200.0, fn(r : view::View) {
+    r.width(200.0).height(200.0)
+    for _ in 0..<400 {
+      r.box(fn(b : view::View) {
+        b.width(4.0).height(4.0).ground(0x336699FFL).visual_look(alpha_only=false, fn(_) { (1.0, 2.0, 0.0, -1.0) }) |> ignore
+      })
+      |> ignore
+    }
+  })
+  nl_check(snap is Some(_), "capture_subtree_snapshot must succeed")
+  match snap {
+    Some(sn) => sn.release()
+    Option::None => ()
+  }
+  nl_check(list_folded_node_looks.length() == folded, "a snapshot must not drop the window's folded looks (\{list_folded_node_looks.length()} of \{folded})")
+  // The window's knob woken by its look alone still unfolds and moves.
+  let due0 = view_due.v.untracked()
+  nl_fold_go(f, off, 20.0, clock_now())
+  nl_check(view_due.v.untracked() == due0 + 1, "after a snapshot, a folded look woken to move still bumps view_due once (delta=\{view_due.v.untracked() - due0})")
+  nl_check(t.frame_as_host(), "the woken knob asks for a frame")
+  nl_check(nl_fold_heads(f) > 0, "the woken knob is applied per frame after the snapshot")
+  set_reduced_motion(None)
+  t.dispose()
+}

@@ -585,7 +585,11 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
     in_window(tree_wid, fn() { view_modals_told() })
   })
   t.on_look_set(Some(fn() {
-    in_window(tree_wid, fn() { h_frame_owed() })
+    in_window(tree_wid, fn() {
+      // (a look baked into a list drawn otherwise now: that list and its rows painted anew, folded_node_looks_woke)
+      folded_node_looks_woke(t)
+      h_frame_owed()
+    })
   }))
   // (what of an old view takes a press there, who it is: a hold going through to it handed so, its from then; where
   // none, what of the tree is drawn small over it reached from round it, Tree::reached)
@@ -4551,7 +4555,26 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       None => ()
     }
   }
-  if self.ninst > i0 && tree.node_looks_n > 0 && tree.has_node_look(cat) {
+  // (a still look drawn inside what a column scrolls by its offset alone: baked into its instances, the list kept one
+  // group scrolled by its header (Ctx::node_look_fold); else applied each frame of the looks, the row and list spoiled.
+  // Never the look of the node so scrolled itself (a scroll bar's thumb, whose fade every scroll wakes))
+  let folded = self.ninst > i0 &&
+  tree.node_looks_n > 0 &&
+  tree.has_node_look(cat) &&
+  !shooting.v &&
+  !dry_run_glyphs.v &&
+  groups_on() &&
+  dr.mode == 0 &&
+  (match list_riding.v {
+    Some(l) => l.id != cid && self.node_look_fold(tree, l, cid, i0, s, tree.node_look_alpha_only(cat))
+    None => false
+  })
+  if !folded && self.ninst > i0 && tree.node_looks_n > 0 && tree.has_node_look(cat) {
+    // (only a paint of the window's own: an offscreen shot's or snapshot's tree, a reference or hit paint leave what the
+    // window's lists folded as it is)
+    if !shooting.v && !dry_run_glyphs.v && dr.mode == 0 {
+      folded_node_look_drop(cid)
+    }
     ride_spoil()
     match list_riding.v {
       Some(l) => l.cycle_marks = true
