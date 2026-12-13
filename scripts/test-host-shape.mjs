@@ -552,3 +552,95 @@ test('H.atlasPut puts a halo cover (A8) as RGBA in the atlas page, refuses one o
   assert.equal(H.glyphPicture(k + 1, pic), false);
   assert.equal(H.glyphPicture(k, new Uint8Array(w * h * 4 - 1)), false);
 });
+
+test('H.atlasPut expands A8 via reusable u32 scratch buffer across boundary values, size shrinks, and capacity growth', () => {
+  const element = () => ({ style: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {} });
+  const uploads = [];
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'texSubImage3D') return (...args) => {
+      const view = args.at(-1);
+      uploads.push({
+        x: args[2], y: args[3], page: args[4], w: args[5], h: args[6],
+        byteLength: view.byteLength,
+        byteOffset: view.byteOffset,
+        buffer: view.buffer,
+        bytes: new Uint8Array(view),
+      });
+    };
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => ({});
+  } });
+  const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }) };
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText() { return { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }; },
+    clearRect() {}, fillText() {},
+    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+  };
+  const document = { ...element(), fonts: new Set(), body: element(), title: '',
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
+    getElementById: (id) => id === 'c' ? mainCanvas : element() };
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {} };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+
+  const assertExpanded = (up, px, label) => {
+    const n = up.w * up.h;
+    assert.equal(up.byteOffset, 0, `${label}: subarray starts at offset 0`);
+    assert.equal(up.byteLength, n * 4, `${label}: subarray length matches w*h*4 with no tail`);
+    assert.equal(up.bytes.length, n * 4);
+    for (let i = 0; i < n; i++) {
+      const c = px[i] & 0xff;
+      assert.equal(up.bytes[i * 4], c, `${label}: R[${i}]`);
+      assert.equal(up.bytes[i * 4 + 1], c, `${label}: G[${i}]`);
+      assert.equal(up.bytes[i * 4 + 2], c, `${label}: B[${i}]`);
+      assert.equal(up.bytes[i * 4 + 3], c, `${label}: A[${i}]`);
+    }
+  };
+
+  // 1. Boundary pixel values including 0, 1, 127, 128, 255 and full 0..255 sweep (256 px <= 1024 initial cap).
+  const sweep = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) sweep[i] = i;
+  assert.equal(H.atlasPut(0, 0, 16, 16, sweep), true);
+  const up1 = uploads.at(-1);
+  assertExpanded(up1, sweep, '0..255 sweep');
+  const buf1 = up1.buffer;
+
+  // 2. Smaller call after larger non-zero call: reuses scratch buffer, exact view length, no dirty tail.
+  const small = new Uint8Array([0, 1, 127, 128, 255, 0]);
+  assert.equal(H.atlasPut(20, 0, 3, 2, small), true);
+  const up2 = uploads.at(-1);
+  assertExpanded(up2, small, 'smaller reuse');
+  assert.equal(up2.buffer, buf1, 'scratch buffer reused without reallocation');
+
+  // 3. Growth beyond initial 1024-pixel cap (40*40 = 1600 -> grows to 2048 pixels).
+  const med = new Uint8Array(40 * 40);
+  const edges = [0, 1, 127, 128, 255];
+  for (let i = 0; i < med.length; i++) med[i] = edges[i % edges.length];
+  assert.equal(H.atlasPut(0, 20, 40, 40, med), true);
+  const up3 = uploads.at(-1);
+  assertExpanded(up3, med, 'first growth (1600 px)');
+  const buf3 = up3.buffer;
+  assert.notEqual(buf3, buf1, 'scratch buffer grew for 1600 px');
+  assert.ok(buf3.byteLength >= med.length * 4);
+
+  // 4. Second growth (64*64 = 4096 > 2048) followed by shrink reuse.
+  const big = new Uint8Array(64 * 64);
+  for (let i = 0; i < big.length; i++) big[i] = (i * 73 + 19) & 0xff;
+  assert.equal(H.atlasPut(64, 20, 64, 64, big), true);
+  const up4 = uploads.at(-1);
+  assertExpanded(up4, big, 'second growth (4096 px)');
+  const buf4 = up4.buffer;
+  assert.notEqual(buf4, buf3, 'scratch buffer grew again for 4096 px');
+
+  const tiny = new Uint8Array([255, 128, 1, 0]);
+  assert.equal(H.atlasPut(0, 100, 2, 2, tiny), true);
+  const up5 = uploads.at(-1);
+  assertExpanded(up5, tiny, 'post-growth shrink reuse');
+  assert.equal(up5.buffer, buf4, 'grown scratch buffer reused for smaller upload');
+});
