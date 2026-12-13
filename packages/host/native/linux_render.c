@@ -623,7 +623,8 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
   mb_host_present((float *)inst, count, r, g, b);
   glFinish();
   out[0] = mb_host_now() - t0;
-  out[1] = -1;
+  // (the frame's GPU time where its stages are timed, mb_render_gpu_diag_enable: -1 where not)
+  out[1] = gl_gpu_stages_take_last_ms();
 }
 
 // A benchmark's GPU diagnostics (bench_gpu --replay): the frames' GPU time by stage (gles_render.h gl_gpu_stages_*,

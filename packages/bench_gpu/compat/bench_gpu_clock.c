@@ -61,8 +61,9 @@ extern int32_t mb_render_gpu_diag_take(double *out, int32_t cap);
 
 static MbfbStream replay_stream;
 
-// Loads the stream at `path` (its images' ids put to none where `zero_textures`): MBFB_OK and `hdr` (6: w, h, scale,
-// dark, frame_count, the image ids put to none), or the error, said on stderr.
+// Loads the stream at `path` (its images' ids put to none where `zero_textures`): MBFB_OK and `hdr` (7: w, h, scale,
+// dark, frame_count, the image ids put to none, the group headers left in it: said on stderr too), or the error, said
+// on stderr.
 int32_t invar_bench_gpu_replay_open(const char *path, int64_t path_len, int32_t zero_textures, double *hdr) {
   mbfb_free(&replay_stream);
   if (path_len < 0) path_len = 0;
@@ -78,6 +79,14 @@ int32_t invar_bench_gpu_replay_open(const char *path, int64_t path_len, int32_t 
   hdr[3] = (replay_stream.flags & MBFB_FLAG_DARK) ? 1.0 : 0.0;
   hdr[4] = replay_stream.frame_count;
   hdr[5] = (double)zeroed;
+  uint64_t heads = mbfb_unresolved_group_headers(&replay_stream);
+  hdr[6] = (double)heads;
+  if (heads > 0)
+    fprintf(stderr,
+            "invar-bench-gpu: --replay %.*s: warning: %llu group headers (kind 13) not drawn out: the stream holds none of "
+            "their groups' instances, so the replay draws less than the host did; record it with the headers drawn "
+            "out (damage::Groups::draw_out) first\n",
+            (int)path_len, path, (unsigned long long)heads);
   return MBFB_OK;
 }
 

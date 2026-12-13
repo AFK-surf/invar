@@ -4179,6 +4179,22 @@ static int32_t shift_dx_px, shift_dy_px;
 static int pictures_missing, encode_missing;
 static int cut_on;
 static int cut[4];
+// (any: the parts a frame drawn in part draws in one go, each instance into each before the next
+// (draw_into_rects), none meeting another; `cut` the one being drawn into. 0: `cut` alone)
+static int cuts_n;
+static int cuts[MB_PARTS][4];
+
+// Whether pixels [px0, px1) x [pb0, pb1) (GL's way up) meet the part drawn: any of `cuts`, else `cut`; all when
+// drawn whole.
+static int px_meets_cut(int px0, int pb0, int px1, int pb1) {
+  if (!cut_on) return 1;
+  int n = cuts_n > 0 ? cuts_n : 1;
+  for (int i = 0; i < n; i++) {
+    const int *c = cuts_n > 0 ? cuts[i] : cut;
+    if (px0 < c[0] + c[2] && c[0] < px1 && pb0 < c[1] + c[3] && c[1] < pb1) return 1;
+  }
+  return 0;
+}
 
 static void gl_dirty_add(double x, double y, double w, double h) {
   dirty_told = 1;
@@ -4674,7 +4690,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   if (pb1 > top) pb1 = top;
   if (px1 <= px0 || pb1 <= pb0 || x1 <= x0 || y1 <= y0) return 0;
   // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
-  if (cut_on && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return 0;
+  if (!px_meets_cut(px0, pb0, px1, pb1)) return 0;
   m->px0 = px0; m->pb0 = pb0; m->w = px1 - px0; m->h = pb1 - pb0; m->top = top;
 #ifdef MB_VIEWS_UNDER
   if (kind == 6) {
@@ -4836,8 +4852,9 @@ static int ad_advance_cur_mask(const float *f, int32_t start, int32_t end, const
                                int reset);
 static uint32_t ad_cur_mask;
 static uint64_t ad_frame_serial;
-// (draw_banded into lv[0] for a chain: its strips, the target's, moved by (-x, -y) and cut to w x h)
-static int band_lv_on, band_lv_x, band_lv_y, band_lv_w, band_lv_h;
+// (draw_banded into lv[0] for a chain: its strips, the target's, moved by (-x, -y) and cut to [sx0, sx1) x [sy0, sy1),
+// lv[0]'s scissor: the copy, and the part drawn where the frame is drawn in part)
+static int band_lv_on, band_lv_x, band_lv_y, band_lv_sx0, band_lv_sy0, band_lv_sx1, band_lv_sy1;
 #define MB_CULL_SPLIT_GAP 16
 
 // The chain drawn into lv[0], which holds grab m's copy of target_fb (lv[0]'s (0, 0) the surface's (m->px0, m->pb0)):
@@ -4846,12 +4863,17 @@ static int band_lv_on, band_lv_x, band_lv_y, band_lv_w, band_lv_h;
 // copy, drawn as the frame draws them, rects by the rect program, strips by draw_banded), at the very pixel positions
 // (the viewport moved by whole pixels, u_fc taking each fragment back to the surface's pixel, draw_banded's strips
 // moved as well), so what lands in the copy is, to the byte, what target_fb would hold there had all of it been drawn
-// into it first and the copy taken after.
-static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
+// into it first and the copy taken after. Where the frame is drawn in part (cut_on), only within the part (each of
+// the parts drawn at once that meets the copy, chain_draw_into_lv0): target_fb holds the frame before outside it (that
+// glass drawn there already), and the frame draws nothing there. This, within lv[0]'s [sx0, sx1) x [sy0, sy1).
+static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int sy0, int sx1, int sy1) {
+  int top = vy0 + vhp;
+  // (the surface's pixels, top down, that instances are culled to)
+  int rx0 = m->px0 + sx0, rx1 = m->px0 + sx1, ry0 = top - (m->pb0 + sy1), ry1 = top - (m->pb0 + sy0);
   gl_bind_fb(GL_FRAMEBUFFER, lv[0].fb);
   glViewport(-m->px0, vy0 - m->pb0, fb_w, vhp);
   glEnable(GL_SCISSOR_TEST);
-  glScissor(0, 0, m->w, m->h);
+  glScissor(sx0, sy0, sx1 - sx0, sy1 - sy0);
   main_bindings();
   // (no level on a 2D unit the programs sample: u_img's, unit 1)
   glActiveTexture(GL_TEXTURE1);
@@ -4872,8 +4894,6 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
   ad_fill_uniforms();
   float sx = cur_w > 0.0 ? (float)fb_w / (float)cur_w : (float)cur_scale;
   float sy = cur_h > 0.0 ? (float)vhp / (float)cur_h : (float)cur_scale;
-  int top = vy0 + vhp;
-  int rx0 = m->px0, rx1 = m->px0 + m->w, ry0 = top - (m->pb0 + m->h), ry1 = top - m->pb0;
   for (int i = 0; i < c->ops_n; i++) {
     const gl_chain_op *o = &c->op[i];
     const float *a = fbuf + (size_t)o->start * MB_INST;
@@ -4940,8 +4960,10 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
         band_lv_on = 1;
         band_lv_x = m->px0;
         band_lv_y = m->pb0;
-        band_lv_w = m->w;
-        band_lv_h = m->h;
+        band_lv_sx0 = sx0;
+        band_lv_sy0 = sy0;
+        band_lv_sx1 = sx1;
+        band_lv_sy1 = sy1;
         draw_banded(a0, hi, c->count, c->allow_fast);
         band_lv_on = 0;
       } else {
@@ -4968,6 +4990,27 @@ static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
   prog_gen++;
   glDisable(GL_BLEND);
   glDisable(GL_SCISSOR_TEST);
+}
+
+static void chain_draw_into_lv0(const Grab *m, const gl_chain_draw *c) {
+  if (!cut_on) {
+    chain_draw_part(m, c, 0, 0, m->w, m->h);
+    return;
+  }
+  // (each part that meets the copy, `cut` it while it is drawn: draw_banded's strips cut to it)
+  int was_cut[4];
+  memcpy(was_cut, cut, sizeof cut);
+  int n = cuts_n > 0 ? cuts_n : 1;
+  for (int i = 0; i < n; i++) {
+    const int *p = cuts_n > 0 ? cuts[i] : was_cut;
+    int sx0 = p[0] - m->px0 > 0 ? p[0] - m->px0 : 0, sy0 = p[1] - m->pb0 > 0 ? p[1] - m->pb0 : 0;
+    int sx1 = p[0] + p[2] - m->px0 < m->w ? p[0] + p[2] - m->px0 : m->w;
+    int sy1 = p[1] + p[3] - m->pb0 < m->h ? p[1] + p[3] - m->pb0 : m->h;
+    if (sx1 <= sx0 || sy1 <= sy0) continue;
+    memcpy(cut, p, sizeof cut);
+    chain_draw_part(m, c, sx0, sy0, sx1, sy1);
+  }
+  memcpy(cut, was_cut, sizeof cut);
 }
 
 // (a progressive level's Gaussian in one pass by bilinear pairs both ways up to this many texels; past it, as a 7 x 7 in
@@ -7171,6 +7214,9 @@ static glass_slot *slot_find(const float *f, int32_t start, int32_t count, int32
 
 static uint32_t lookahead_slot_mask;
 static int lookahead_force_off;
+// (1: the parts said to differ drawn as said, not closed over the captures they reach (mb_glass_damage_plan): glass
+// whose capture crosses a part's edge, captured within it, as gles_render_test compares)
+static int damage_close_off;
 static int lookahead_batched;
 
 // Donors (pure progressive frosted glass, a scroll edge's): bare adaptive words drawn after a liquid capsule whose own
@@ -7625,7 +7671,7 @@ static int grab_in_rect(const Grab *m, const int r[4]) {
   return m->px0 < r[0] + r[2] && r[0] < m->px0 + m->w && m->pb0 < r[1] + r[3] && r[1] < m->pb0 + m->h;
 }
 
-static int grab_in_cut(const Grab *m) { return !cut_on || grab_in_rect(m, cut); }
+static int grab_in_cut(const Grab *m) { return px_meets_cut(m->px0, m->pb0, m->px0 + m->w, m->pb0 + m->h); }
 
 static int grab_in_any_rect(const Grab *m, const int (*rects)[4], int n_rects) {
   if (!rects || n_rects < 0) return 1;
@@ -8212,7 +8258,9 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
                 int got = ad_item_boxes(f, groups[gl].start, count, &groups[gl].gm, later + later_n * 4, room);
                 later_n = got >= room ? -1 : later_n + got;
               }
-              int cn = !lookahead_chain_off && !cut_on && chain_src_n > 0
+              // (in a part drawn again (cut_on) too: the chain drawn within the part alone, chain_draw_into_lv0; and
+              // with no glass to show (src_n 0: chain_plan reads none of src then, the glass it meets left out))
+              int cn = !lookahead_chain_off
                            ? chain_plan(f, start, gg->start, count, pieces, box, chain_src, chain_src_n, donor_of,
                                         later, later_n, &chain)
                            : -1;
@@ -9516,12 +9564,16 @@ static double gs_cover_g, gs_cover_u;
 static int gs_every_said, gs_swap_said;
 // (the frame drawn last was timed: gl_gpu_stages_timed_last)
 static int gs_last_timed;
+// (the drawing thread's) the GPU time of the frame whose results were taken last (its stages summed, ms), -1 none since
+// read: gl_gpu_stages_take_last_ms
+static double gs_last_frame_ms = -1.0;
 
 // (the host, the drawing thread, its context current) time the frames' stages, one frame drawn in `every`, with the
 // extension's functions as `proc` finds them (eglGetProcAddress); 0 turns it off
 static void gl_gpu_stages_enable(int every, void *(*proc)(const char *)) {
   gs.every = every > 0 ? every : 0;
   gs.proc = proc;
+  gs_last_frame_ms = -1.0;
   pthread_mutex_lock(&gs_mu);
   gs_every_said = gs.every;
   pthread_mutex_unlock(&gs_mu);
@@ -9545,6 +9597,7 @@ static void gs_lost(void) {
   gs.cur = -1;
   memset(gs.pending, 0, sizeof gs.pending);
   memset(gs.n, 0, sizeof gs.n);
+  gs_last_frame_ms = -1.0;
 }
 
 typedef void (*mb_gs_getqiv_fn)(GLenum, GLenum, GLint *);
@@ -9746,10 +9799,21 @@ static void gs_poll(void) {
         if (passes > gs_passes_worst) gs_passes_worst = passes;
         gs_frames++;
         pthread_mutex_unlock(&gs_mu);
+        gs_last_frame_ms = whole;
         gs.pending[r] = 0;
       }
     }
   }
+}
+
+// (the host, its drawing thread, its context current, a frame drawn and finished: glFinish) that frame's GPU time, its
+// stages summed (ms), as a benchmark takes each frame's: the results the GPU has taken first; -1 where none is known
+// (the stages not timed, no timer, the frame not timed or let go, or read already: a second read says -1)
+static inline double gl_gpu_stages_take_last_ms(void) {
+  if (__atomic_load_n(&gs.on, __ATOMIC_ACQUIRE) && gs_ready()) gs_poll();
+  double ms = gs_last_frame_ms;
+  gs_last_frame_ms = -1.0;
+  return ms;
 }
 
 // (as a frame is begun, gl_present_kept) what came of the frames timed before taken; this one timed if it is its turn
@@ -10246,7 +10310,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   }
   if (!direct) damage_pins.mask = 0;
   surface_forget();
-  if (!whole && !dirty_whole && dirty_n) {
+  if (!whole && !dirty_whole && dirty_n && !damage_close_off) {
     int height = gl_view_height();
     double stretch_w = floor(cur_w * cur_scale + 0.5) != fb_w ? cur_w : 0.0;
     double stretch_h = height == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
@@ -10739,10 +10803,10 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
         if (k == 0) lookahead_chain_bands++;
         int x0 = st[k].x0 - band_lv_x, y0 = top - st[k].y1 - band_lv_y;
         int x1 = st[k].x1 - band_lv_x, y1 = top - st[k].y0 - band_lv_y;
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x1 > band_lv_w) x1 = band_lv_w;
-        if (y1 > band_lv_h) y1 = band_lv_h;
+        if (x0 < band_lv_sx0) x0 = band_lv_sx0;
+        if (y0 < band_lv_sy0) y0 = band_lv_sy0;
+        if (x1 > band_lv_sx1) x1 = band_lv_sx1;
+        if (y1 > band_lv_sy1) y1 = band_lv_sy1;
         if (x1 <= x0 || y1 <= y0) continue;
         glScissor(x0, y0, x1 - x0, y1 - y0);
       } else {
@@ -10752,7 +10816,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
     }
     gs.banding = 0;
     if (n > 0 && st[n - 1].flat) glUseProgram(prog_now);
-    if (band_lv_on) glScissor(0, 0, band_lv_w, band_lv_h);
+    if (band_lv_on) glScissor(band_lv_sx0, band_lv_sy0, band_lv_sx1 - band_lv_sx0, band_lv_sy1 - band_lv_sy0);
     else if (cut_on) glScissor(cut[0], cut[1], cut[2], cut[3]);
     else glDisable(GL_SCISSOR_TEST);
     s = i + 1;
@@ -10768,6 +10832,61 @@ static void bl_py_clear(const level *l, int w, int h) {
   glScissor(0, 0, w + 1 < l->w ? w + 1 : l->w, h + 1 < l->h ? h + 1 : l->h);
   glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+}
+
+// (1: the parts of a frame drawn in part each drawn on its own, one after another, as before: gles_render_test's)
+static int rects_sync_off;
+// (frames whose parts were drawn at once: gles_render_test's)
+static int rects_synced;
+
+// Rect j of `r` (*n of them) cut by rect i, which it meets, where i spans j's whole extent across one axis: the end of
+// j inside i along the other cut off (j wholly inside i let go of). 0 where it cannot be (j reaching past i both ways
+// along that axis, or past it across both).
+static int rect_cut_by(int (*r)[4], int *n, int i, int j) {
+  for (int ax = 0; ax < 2; ax++) {
+    int o = 1 - ax;
+    if (r[j][o] < r[i][o] || r[j][o] + r[j][o + 2] > r[i][o] + r[i][o + 2]) continue;
+    int a = r[j][ax], b = r[j][ax] + r[j][ax + 2], c = r[i][ax], d = r[i][ax] + r[i][ax + 2];
+    if (a >= c && b <= d) {
+      for (int k = j + 1; k < *n; k++) memcpy(r[k - 1], r[k], sizeof r[k]);
+      (*n)--;
+    } else if (a < c && b <= d) {
+      r[j][ax + 2] = c - a;
+    } else if (a >= c && b > d) {
+      r[j][ax] = d;
+      r[j][ax + 2] = b - d;
+    } else {
+      continue;
+    }
+    return 1;
+  }
+  return 0;
+}
+
+// Rects `r` (x, y, w, h; *n of them) made to meet none of each other, covering what they covered: where two meet and
+// one lies across the other's width (or height), the end of it inside the other cut off it (one wholly inside another
+// let go of), whichever of the two comes first. 0 where two meet otherwise (a cross, a corner: cutting would leave two
+// pieces).
+static int rects_part_disjoint(int (*r)[4], int *n) {
+  for (int changed = 1; changed;) {
+    changed = 0;
+    for (int i = 0; i < *n && !changed; i++) {
+      for (int j = i + 1; j < *n && !changed; j++) {
+        if (!(r[i][0] < r[j][0] + r[j][2] && r[j][0] < r[i][0] + r[i][2] && r[i][1] < r[j][1] + r[j][3] &&
+              r[j][1] < r[i][1] + r[i][3]))
+          continue;
+        changed = rect_cut_by(r, n, i, j) || rect_cut_by(r, n, j, i);
+        if (!changed) return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+// (drawing in parts at once: `cut` part i of `cuts`, the scissor cut to it)
+static void cut_to_part(int i) {
+  memcpy(cut, cuts[i], sizeof cut);
+  glScissor(cut[0], cut[1], cut[2], cut[3]);
 }
 
 // The frame kept drawn into `fb`: whole (rects NULL), or only within each of `n_rects` rectangles of the surface's
@@ -10971,11 +11090,31 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   int top = vy0 + vhp;
   float sx = cur_w > 0.0 ? (float)fb_w / (float)cur_w : (float)cur_scale;
   float sy = cur_h > 0.0 ? (float)vhp / (float)cur_h : (float)cur_scale;
-  int pass_n = is_partial ? n_rects : 1;
+  // Parts that meet none of each other, in a frame with no lens and no blur layer (which cut what they draw to a part
+  // of their own), drawn in one go: each run of instances into each part before the next run (cuts), so a capture
+  // made in one part finds the others drawn as far as it too, and the captures it looks ahead to there are made with
+  // it (capture's lookahead, chain_draw_into_lv0); each pixel in one part alone, drawn what it was drawn one part
+  // after another. Else each part on its own, one after another.
+  // (parts that meet only along an end of one of them, a scroll bar's strip and the bands it reaches into, cut so as
+  // to meet none: rects_part_disjoint)
+  int sync = is_partial && n_rects > 1 && n_rects <= MB_PARTS && !rects_sync_off;
+  for (int32_t i = 0; sync && i < pieces; i++) {
+    int k = (int)(fbuf[(size_t)i * MB_INST + 5] + 0.5f);
+    if (k == 8 || k == 14 || k == 15) sync = 0;
+  }
+  int sync_n = n_rects;
+  if (sync) {
+    memcpy(cuts, rects, (size_t)n_rects * sizeof cuts[0]);
+    sync = rects_part_disjoint(cuts, &sync_n);
+  }
+  cuts_n = sync ? sync_n : 0;
+  rects_synced += sync;
+  int parts_n = sync ? sync_n : 1;
+  int pass_n = is_partial && !sync ? n_rects : 1;
   for (int pi = 0; pi < pass_n; pi++) {
     target_fb = fb;
     cut_on = is_partial;
-    if (is_partial) memcpy(cut, rects[pi], sizeof cut);
+    if (is_partial) memcpy(cut, sync ? cuts[0] : rects[pi], sizeof cut);
     bd_tex = 0;
     memset(gmap, 0, sizeof gmap);
     memset(guvc, 0, sizeof guvc);
@@ -10989,23 +11128,29 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       // (the ground a rect: the UI program's; without it, cleared to the ground within the app's part of the surface,
       // the rect's pass not drawn: what canvas_shift_blit left out for it never shown as it was)
       if (!use_prog(MB_PROG_UI)) {
-        int cx0 = cut[0], cy0 = cut[1] > vy0 ? cut[1] : vy0;
-        int cx1 = cut[0] + cut[2] < fb_w ? cut[0] + cut[2] : fb_w;
-        int cy1 = cut[1] + cut[3] < vy0 + vhp ? cut[1] + cut[3] : vy0 + vhp;
-        if (cx0 < 0) cx0 = 0;
-        if (cx1 > cx0 && cy1 > cy0) {
-          glEnable(GL_SCISSOR_TEST);
-          glScissor(cx0, cy0, cx1 - cx0, cy1 - cy0);
-          if (over_other) glClearColor(0, 0, 0, 0);
-          else glClearColor((float)r, (float)g, (float)b, 1);
-          glClear(GL_COLOR_BUFFER_BIT);
+        for (int ri = 0; ri < parts_n; ri++) {
+          const int *c = sync ? cuts[ri] : cut;
+          int cx0 = c[0], cy0 = c[1] > vy0 ? c[1] : vy0;
+          int cx1 = c[0] + c[2] < fb_w ? c[0] + c[2] : fb_w;
+          int cy1 = c[1] + c[3] < vy0 + vhp ? c[1] + c[3] : vy0 + vhp;
+          if (cx0 < 0) cx0 = 0;
+          if (cx1 > cx0 && cy1 > cy0) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(cx0, cy0, cx1 - cx0, cy1 - cy0);
+            if (over_other) glClearColor(0, 0, 0, 0);
+            else glClearColor((float)r, (float)g, (float)b, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+          }
         }
         continue;
       }
       for (int i = 0; i < MB_INST / 4; i++)
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
       glDisable(GL_BLEND);
-      glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+      for (int ri = 0; ri < parts_n; ri++) {
+        if (sync) cut_to_part(ri);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+      }
       glEnable(GL_BLEND);
     }
     // one draw per run of instances showing the same image (slot 20; 0: none, the atlas stands in; a native view's
@@ -11536,9 +11681,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (!use_prog(glass_run_prog(fbuf, start, end))) { start = end; continue; }
           for (int i = 0; i < MB_INST / 4; i++)
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
-          // (a merged group drawn as one: its pieces' rects, what it covers)
-          gs_cover(start, end - start, 1);
-          glDrawArraysInstanced(GL_TRIANGLES, 0, 6, merged_liquid ? 1 : end - start);
+          // (a merged group drawn as one: its pieces' rects, what it covers; into each part drawn at once)
+          for (int ri = 0; ri < parts_n; ri++) {
+            if (sync) cut_to_part(ri);
+            gs_cover(start, end - start, 1);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, merged_liquid ? 1 : end - start);
+          }
         }
         start = end;
         continue;
@@ -11550,8 +11698,14 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         // (in the part drawn: the first instance of the run that can reach it, none: nothing drawn, the program unmade)
         int32_t lo = start;
         if (cut_on && !is_view) {
-          int rx0 = cut[0], rx1 = cut[0] + cut[2], ry0 = top - (cut[1] + cut[3]), ry1 = top - cut[1];
-          while (lo < end && !inst_in_px_rect(fbuf + (size_t)lo * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) lo++;
+          lo = end;
+          for (int ri = 0; ri < parts_n; ri++) {
+            const int *c = sync ? cuts[ri] : cut;
+            int rx0 = c[0], rx1 = c[0] + c[2], ry0 = top - (c[1] + c[3]), ry1 = top - c[1];
+            int32_t l = start;
+            while (l < lo && !inst_in_px_rect(fbuf + (size_t)l * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) l++;
+            if (l < lo) lo = l;
+          }
         }
         if (lo < end) {
           // (bare words a donor serves: drawn over its capture, the one bound put back after)
@@ -11598,11 +11752,17 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           int under = is_view && view_under(tid);
           if (under) glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 #endif
-          if (!cut_on || is_view) {
+          if (!cut_on || (is_view && !sync)) {
             if (tid == 0) draw_banded(start, end, count, allow_fast_compile);
             else draw_run(start, end - start);
-          } else {
+          } else if (is_view) {
+            for (int ri = 0; ri < parts_n; ri++) {
+              cut_to_part(ri);
+              draw_run(start, end - start);
+            }
+          } else for (int ri = 0; ri < parts_n; ri++) {
             // (runs of the instances that can reach the part drawn, split where MB_CULL_SPLIT_GAP in a row cannot)
+            if (sync) cut_to_part(ri);
             int rx0 = cut[0], rx1 = cut[0] + cut[2], ry0 = top - (cut[1] + cut[3]), ry1 = top - cut[1];
             int32_t cur = lo;
             while (cur < end) {
@@ -11645,6 +11805,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   if (levels_sized && slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) slots_evict_budget(-1, frame_clock, 1);
   if (cut_on) glDisable(GL_SCISSOR_TEST);
   cut_on = 0;
+  cuts_n = 0;
   target_fb = was;
 }
 

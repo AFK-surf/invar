@@ -677,6 +677,36 @@ static void test_gs_result(GLuint q, GLenum pname, GLuint64 *v) {
   *v = q == test_gs_done_q ? test_gs_ns : 1000000;
 }
 
+static uint64_t fnv64(const unsigned char *p, size_t n);
+// What the slot glass `tid` used last holds where its glass reads it (its blur's level, grab_map_uvc's, not what is
+// past it: a slot made anew holds there what it held before), read as the context reads that framebuffer, hashed; 0:
+// none.
+static uint64_t slot_blur_hash(int tid) {
+  const glass_slot *best = NULL;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++)
+    if (slots[i].bt && slots[i].bfb && slots[i].tid == tid && (!best || slots[i].used > best->used)) best = &slots[i];
+  if (!best || best->bw <= 0 || best->bh <= 0) return 0;
+  float map[4], uvc[4];
+  grab_map_uvc(&best->grab, best->bw, best->bh, map, uvc);
+  int w = (int)(uvc[2] * (float)best->bw + 0.5f), h = (int)(uvc[3] * (float)best->bh + 0.5f);
+  if (w <= 0 || h <= 0 || w > best->bw || h > best->bh) return 0;
+  epoxy_glBindFramebuffer(GL_READ_FRAMEBUFFER, best->bfb);
+  GLint fmt = GL_RGBA, type = GL_UNSIGNED_BYTE;
+  if (best->bf != GL_RGBA8) {
+    epoxy_glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &fmt);
+    epoxy_glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+  }
+  size_t texel = (fmt == GL_RGBA ? 4 : fmt == GL_RGB ? 3 : fmt == GL_RG ? 2 : 1) *
+                 (type == GL_FLOAT ? 4 : type == GL_HALF_FLOAT ? 2 : 1);
+  size_t n = (size_t)w * (size_t)h * texel;
+  unsigned char *px = (unsigned char *)calloc(1, n);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  epoxy_glReadPixels(0, 0, w, h, (GLenum)fmt, (GLenum)type, px);
+  uint64_t hash = epoxy_glGetError() == GL_NO_ERROR ? fnv64(px, n) : 0;
+  free(px);
+  return hash;
+}
+
 static int chain_on_lv0(void) {
   return blur_chain && blur_chain->n > 0 && lv[0].fb && current_draw_fb == lv[0].fb;
 }
@@ -1022,6 +1052,62 @@ static int plain_chain_scene(float *sc, double scroll, int dark, int variant) {
   liquid_at(sc + n++ * MB_INST, 108, 254, 36, 36, 18, -25, W, H, dark);
   sc[(n - 1) * MB_INST + 23] = 6.0;
   rect_at(sc + n++ * MB_INST, 20, 266, 60, 10, 0, 0.55, 0.55, 0.58, 0, W, H);
+  return n;
+}
+
+// plain_chain_scene (variant 0) for 4f': where a part's edge is to cross the second capsule's capture (`crossing`),
+// that capsule frosted with a wide blur (8 pt) instead, so what its capture holds out of the part (the frame before
+// there: the progressive blur, that capsule itself) reaches the pixels it draws within the part.
+static int cut_chain_scene(float *sc, int dark, int crossing) {
+  int n = plain_chain_scene(sc, 0.0, dark, 0);
+  for (int i = 0; crossing && i < n; i++) {
+    float *d = sc + (size_t)i * MB_INST;
+    if (d[20] != -22.0f) continue;
+    d[5] = 5.0f;
+    d[4] = 10.0f;
+    d[6] = 1.6f;
+    d[7] = 8.0f;
+    d[11] = 0.35f;
+    d[14] = 0.0f;
+    d[21] = d[22] = 0.0f;
+  }
+  return n;
+}
+
+// A chat scrolled under its bars (150 x 300 pt), as a phone's partial frame draws it: rows (`tint` the second's and the
+// second to last's colour), at the foot a composer (liquid, -1) with its shadow; at the top a sheet (large, opaque,
+// drawn in strips), a capsule's shadow and the capsule (liquid, -2), whose capture they reach; a scroll bar's thumb
+// at `bar_y`.
+static int parts_scene(float *sc, int dark, double tint, double bar_y) {
+  int n = 0;
+  const double W = 150.0, H = 300.0;
+  for (int i = 0; i < 12; i++) {
+    double y = 4.0 + i * 25.0;
+    double rr = (i == 1 || i == 10) ? tint : 0.2 + 0.05 * (i % 5);
+    rect_at(sc + n++ * MB_INST, 6 + (i % 3) * 8, y, 120 - (i % 4) * 10, 20, 0, rr, 0.45 + 0.04 * (i % 7),
+            0.85 - 0.05 * (i % 6), 0, W, H);
+    sc[(n - 1) * MB_INST + 4] = 6.0;
+  }
+  float *sh = sc + n++ * MB_INST;
+  rect_at(sh, 10, 252, 130, 36, 2, 0, 0, 0, 0, W, H);
+  sh[4] = 18.0;
+  sh[7] = 4.0;
+  sh[11] = 0.18;
+  sh[13] = 2.0;
+  liquid_at(sc + n++ * MB_INST, 10, 250, 130, 36, 18, -1, W, H, dark);
+  sc[(n - 1) * MB_INST + 23] = 6.0;
+  float *sheet = sc + n++ * MB_INST;
+  rect_at(sheet, 0, 0, 150, 80, 0, dark ? 0.12 : 0.93, dark ? 0.12 : 0.93, dark ? 0.13 : 0.94, 0, W, H);
+  sheet[4] = 10.0;
+  sh = sc + n++ * MB_INST;
+  rect_at(sh, 40, 14, 70, 30, 2, 0, 0, 0, 0, W, H);
+  sh[4] = 15.0;
+  sh[7] = 4.0;
+  sh[11] = 0.18;
+  sh[13] = 2.0;
+  liquid_at(sc + n++ * MB_INST, 40, 12, 70, 30, 15, -2, W, H, dark);
+  rect_at(sc + n++ * MB_INST, 146, bar_y, 3, 40, 0, 0.5, 0.5, 0.5, 0, W, H);
+  sc[(n - 1) * MB_INST + 4] = 1.5;
   return n;
 }
 
@@ -3795,7 +3881,7 @@ int main(void) {
   //     foot's blur) captured off target_fb, that glass drawn under them in lv[0]: target_fb resolved once a frame,
   //     every frame (light and dark, scrolled, adaptive state carried frame to frame) the same to the byte as drawn
   //     with no lookahead at all; words between a blur and its capsule drawn in the chain too (the same frames); a
-  //     part drawn again (cut) never chains, and is as fresh; no feedback loop, no GL error.
+  //     part drawn again (cut) as fresh; no feedback loop, no GL error.
   {
     enum { CH_FRAMES = 4 };
     static float csc[64 * MB_INST];
@@ -3845,14 +3931,12 @@ int main(void) {
             CHECK(lookahead_chained == 0);
           }
         }
-        // a part drawn again: the top capsule's icon and the composer's middle (cut: no chain), as fresh
-        lookahead_chained = 0;
+        // a part drawn again: the top capsule's icon and the composer's middle (cut: chained within it, 4f'), as fresh
         int cn = chain_scene(csc, (CH_FRAMES - 1) * 7.5, dark, words);
         csc[(cn - 6) * MB_INST + 8] = 0.6f;
         gl_dirty_add(28, 42, 14, 14);
         gl_dirty_add(40, 262, 40, 20);
         gl_present(csc, cn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
-        CHECK(lookahead_chained == 0);
         CHECK(surface_as_fresh(test_fb));
         for (int fi = 0; fi < CH_FRAMES; fi++) free(ref[fi]);
       }
@@ -4015,6 +4099,160 @@ int main(void) {
     }
     gl_batch_split_kinds = 0;
     lookahead_force_off = 0;
+    CHECK(chain_lv0_discards == 0);
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // 4f') The lookahead chain in a part drawn again (cut_on): a row under the top bar recoloured, the part closed over
+  //      the captures it reaches (the top blur's, both capsules'), the first capsule's capture (its shadow over the
+  //      blur) and the second's (the first capsule, its shadow, inked icon and marks) chained off
+  //      target_fb within the part: fewer passes over target_fb, the whole surface (in the part and out of it) the same
+  //      to the byte as with the chain off. And a part said whose edge crosses the second capsule's capture
+  //      (damage_close_off: not closed over it; that capsule frosted with a wide blur, cut_chain_scene), out of which
+  //      target_fb holds the frame before (that capsule and the top blur drawn there already): the chain drawn within
+  //      the part alone (chain_draw_into_lv0), nothing drawn twice out of it, the frame and both captures (their slots
+  //      read back) the same to the byte too.
+  {
+    static float qsc[256 * MB_INST];
+    const int saved_sim = sim_sticky_discard;
+    for (int crossing = 0; crossing < 3; crossing++) {
+      for (int dark = 0; dark < 2; dark++) {
+        unsigned char *px[3];
+        int chained[3], batched[3], resolves[3], bands[3];
+        uint64_t blur21[3], blur22[3];
+        for (int mode = 0; mode < 3; mode++) {
+          // (0: the chain off; 1: on; 2: on, on a tiler whose discards outlast a copy)
+          glass_forget();
+          gl_adaptive_reset();
+          lookahead_force_off = 0;
+          lookahead_chain_off = mode == 0;
+          sim_sticky_discard = mode == 2;
+          sim_discarded_n = 0;
+          int qn = cut_chain_scene(qsc, dark, crossing);
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(qsc, qn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+          // (the same again, told in part: drawn whole into the canvas, which the next frame is drawn in part over)
+          gl_dirty_add(0, 0, 1, 1);
+          gl_present(qsc, qn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+          CHECK(canvas_ok && canvas_fb);
+          // (the second row, y 32..52 under both capsules, recoloured)
+          qn = cut_chain_scene(qsc, dark, crossing);
+          qsc[2 * MB_INST + 8] = 0.95f;
+          qsc[2 * MB_INST + 9] = 0.35f;
+          damage_close_off = crossing > 0;
+          if (crossing == 1) gl_dirty_add(0, 0, 80, 70);
+          else if (crossing == 2) gl_dirty_add(0, 0, 80, 140);
+          else gl_dirty_add(14, 32, 110, 20);
+          reset_counters(canvas_fb);
+          lookahead_chained = lookahead_batched = lookahead_chain_bands = 0;
+          gl_present(qsc, qn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+          damage_close_off = 0;
+          chained[mode] = lookahead_chained;
+          batched[mode] = lookahead_batched;
+          bands[mode] = lookahead_chain_bands;
+          resolves[mode] = target_fb_resolves;
+          px[mode] = pixels_of_fb(test_fb);
+          blur21[mode] = slot_blur_hash(-21);
+          blur22[mode] = slot_blur_hash(-22);
+        }
+        sim_sticky_discard = saved_sim;
+        sim_discarded_n = 0;
+        int md1 = max_pixel_diff(px[0], px[1], px_bytes), md2 = max_pixel_diff(px[0], px[2], px_bytes);
+        printf("gles_render_test: cut_chain crossing=%d dark=%d chained=%d->%d batched=%d->%d bands=%d resolves=%d->%d "
+               "max_diff=%d,%d\n",
+               crossing, dark, chained[0], chained[1], batched[0], batched[1], bands[1], resolves[0], resolves[1], md1,
+               md2);
+        CHECK(chained[0] == 0);
+        CHECK(chained[1] > 0 && batched[1] > 0 && chained[2] == chained[1]);
+        CHECK(resolves[1] < resolves[0]);
+        CHECK(md1 == 0 && md2 == 0);
+        // (the captures chained the same to the byte as made in draw order, out of the part too: what is kept of
+        // them as good)
+        CHECK(blur21[0] != 0 && blur21[1] == blur21[0] && blur21[2] == blur21[0]);
+        CHECK(blur22[0] != 0 && blur22[1] == blur22[0] && blur22[2] == blur22[0]);
+        for (int i = 0; i < 3; i++) free(px[i]);
+      }
+    }
+    lookahead_chain_off = 0;
+    CHECK(chain_lv0_discards == 0);
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // 4f'') A phone's chat scrolled under its bars drawn in parts (the rows under the top bar and under the composer
+  //       recoloured, the scroll bar moved: three parts, the bar's track cut where it reaches into the bands so that none
+  //       meets another, each glass's capture in one):
+  //       the parts drawn at once (rects_synced), the top capsule's capture made off target_fb with the composer's
+  //       (its shadow and the sheet, in strips, drawn under it in lv[0] within its part): target_fb left once rather
+  //       than twice, the surface and both captures the same to the byte as the parts drawn one after another
+  //       (rects_sync_off), with the chain off, on a tiler, and as the frame drawn whole. The same with the bar's track
+  //       told before the bands (the wide part second: cut all the same, rects_part_disjoint).
+  {
+    static float psc2[64 * MB_INST];
+    const int saved_sim = sim_sticky_discard;
+    for (int v = 0; v < 4; v++) {
+      int dark = v & 1, bar_first = v >> 1;
+      unsigned char *px[4];
+      int chained[4], batched[4], resolves[4], bands[4], synced[4];
+      uint64_t blur1[4], blur2[4];
+      int fresh = 0;
+      for (int mode = 0; mode < 4; mode++) {
+        // (0: each part on its own; 1: at once, the chain off; 2: at once; 3: at once, on a tiler whose discards
+        // outlast a copy)
+        glass_forget();
+        gl_adaptive_reset();
+        lookahead_force_off = 0;
+        rects_sync_off = mode == 0;
+        lookahead_chain_off = mode == 1;
+        sim_sticky_discard = mode == 3;
+        sim_discarded_n = 0;
+        int pn = parts_scene(psc2, dark, 0.3, 120.0);
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(psc2, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        gl_dirty_add(0, 0, 1, 1);
+        gl_present(psc2, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        CHECK(canvas_ok && canvas_fb);
+        pn = parts_scene(psc2, dark, 0.8, 128.0);
+        // (the scroll bar's track, reaching into both bands: cut off where it meets them, rects_part_disjoint)
+        if (bar_first) gl_dirty_add(146, 40, 3, 230);
+        gl_dirty_add(6, 29, 120, 20);
+        gl_dirty_add(6, 254, 120, 20);
+        if (!bar_first) gl_dirty_add(146, 40, 3, 230);
+        reset_counters(canvas_fb);
+        lookahead_chained = lookahead_batched = lookahead_chain_bands = rects_synced = 0;
+        gl_present(psc2, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        chained[mode] = lookahead_chained;
+        batched[mode] = lookahead_batched;
+        bands[mode] = lookahead_chain_bands;
+        synced[mode] = rects_synced;
+        resolves[mode] = target_fb_resolves;
+        px[mode] = pixels_of_fb(test_fb);
+        blur1[mode] = slot_blur_hash(-1);
+        blur2[mode] = slot_blur_hash(-2);
+        if (mode == 2) fresh = surface_as_fresh(test_fb);
+      }
+      rects_sync_off = 0;
+      lookahead_chain_off = 0;
+      sim_sticky_discard = saved_sim;
+      sim_discarded_n = 0;
+      int md[4] = {0, 0, 0, 0};
+      for (int mode = 1; mode < 4; mode++) md[mode] = max_pixel_diff(px[0], px[mode], px_bytes);
+      printf("gles_render_test: parts_chain dark=%d bar_first=%d synced=%d,%d,%d,%d chained=%d,%d,%d batched=%d,%d,%d bands=%d "
+             "resolves=%d,%d,%d,%d max_diff=%d,%d,%d fresh=%d\n",
+             dark, bar_first, synced[0], synced[1], synced[2], synced[3], chained[0], chained[1], chained[2], batched[0],
+             batched[1], batched[2], bands[2], resolves[0], resolves[1], resolves[2], resolves[3], md[1], md[2], md[3],
+             fresh);
+      CHECK(synced[0] == 0 && synced[1] == 1 && synced[2] == 1 && synced[3] == 1);
+      CHECK(chained[0] == 0 && chained[1] == 0);
+      CHECK(chained[2] > 0 && batched[2] > 0 && bands[2] > 0 && chained[3] == chained[2]);
+      CHECK(resolves[2] < resolves[0] && resolves[2] < resolves[1] && resolves[3] == resolves[2]);
+      CHECK(md[1] == 0 && md[2] == 0 && md[3] == 0);
+      CHECK(fresh);
+      for (int mode = 1; mode < 4; mode++) CHECK(blur1[mode] == blur1[0] && blur2[mode] == blur2[0]);
+      CHECK(blur1[0] != 0 && blur2[0] != 0);
+      for (int i = 0; i < 4; i++) free(px[i]);
+    }
     CHECK(chain_lv0_discards == 0);
     CHECK(feedback_loops == 0);
     CHECK(glGetError() == GL_NO_ERROR);
@@ -8142,6 +8380,25 @@ int main(void) {
     CHECK(calls_per_timed > 0 && calls_per_timed <= 4 * st[19] + MB_GS_RING + 2);
     // (taken: none since)
     CHECK(gl_gpu_stages_take(st) == 1 && st[0] == 0.0);
+    // a frame's GPU time as a benchmark takes it, the frame drawn and finished (bench_gpu --replay's gpu_ms:
+    // gl_gpu_stages_take_last_ms): its stages summed, read once; none where the stages are not timed
+    {
+      int m = chat_scene(sc, 0.0, 1, 1);
+      gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+      gl_present(sc, m, 0.0, 0.0, 0.0);
+      glFinish();
+      double last = gl_gpu_stages_take_last_ms();
+      printf("gles_render: gpu_stages last frame %.3f ms\n", last);
+      CHECK(last > 0.0);
+      CHECK(gl_gpu_stages_take_last_ms() == -1.0);
+      gl_gpu_stages_take(st);
+      gl_gpu_stages_enable(0, NULL);
+      gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+      gl_present(sc, m, 0.0, 0.0, 0.0);
+      glFinish();
+      CHECK(gl_gpu_stages_take_last_ms() == -1.0);
+      gl_gpu_stages_enable(1, test_gs_proc);
+    }
     // a host that says the swap (Android's MBView.finishSwap): what follows the frame's drawing to it a stage of its
     // own, in the sum; one never told swapped (a pause, a surface gone) ended as the next frame begins, not counted,
     // no query begun while another is open (no GL error)
