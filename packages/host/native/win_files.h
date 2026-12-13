@@ -829,3 +829,129 @@ static void drop_stop(int wid) {
   RevokeDragDrop(win_slots[wid].h);
   drop_targets[wid].has_files = 0;
 }
+
+// ---- where to save (keep.pion's way 4, @hostapi.pick_save_path) ----
+// Only a path: IFileSaveDialog over the window (FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR) on a
+// thread of its own (an STA), nothing ever made, opened or written at the path picked. Each ask is a node of its own on
+// the heap, never in win_app.c's keeps (which realloc moves): two references while the dialog's thread runs (the
+// keep's, the thread's), the last let go freeing it; the thread writes the path, then the state (an interlocked store,
+// after which the path is read), then wakes the window. A keep let go of first (save_ask_drop) only marks it ended:
+// the dialog goes on till the person closes it (a COM dialog is the STA's own, not closed from another thread), and
+// its answer is told no one.
+#include <shlobj.h>
+#include <knownfolders.h>
+
+typedef struct {
+  volatile LONG refs;
+  volatile LONG state;  // 0 asking, 1 picked, 2 called off, -1 failed
+  volatile LONG ended;
+  void (*wake)(void);
+  WCHAR name[MAX_PATH], path[MAX_PATH];
+} win_save_ask;
+
+// a new ask (one reference, the keep's), asking; NULL where there is no memory for it
+static win_save_ask *save_ask_new(const WCHAR *name, void (*wake)(void)) {
+  win_save_ask *a = (win_save_ask *)calloc(1, sizeof *a);
+  if (!a) return NULL;
+  a->refs = 1;
+  a->wake = wake;
+  lstrcpynW(a->name, name ? name : L"", MAX_PATH);
+  return a;
+}
+
+static void save_ask_release(win_save_ask *a) {
+  if (a && InterlockedDecrement(&a->refs) == 0) free(a);
+}
+
+// the answer (the path with 1; one too long for MAX_PATH failed, closed), told the window unless the keep was let go of
+static void save_ask_answer(win_save_ask *a, LONG state, const WCHAR *path) {
+  if (state == 1) {
+    size_t n = path ? wcslen(path) : 0;
+    if (n == 0 || n >= MAX_PATH) state = -1;
+    else memcpy(a->path, path, (n + 1) * sizeof(WCHAR));
+  }
+  InterlockedExchange(&a->state, state);
+  if (!InterlockedCompareExchange(&a->ended, 0, 0) && a->wake) a->wake();
+}
+
+// how it stands (0 asking); picked, its path into `out` (`cap` wide chars)
+static LONG save_ask_take(win_save_ask *a, WCHAR *out, size_t cap) {
+  LONG st = InterlockedCompareExchange(&a->state, 0, 0);
+  if (st == 1 && out && cap) lstrcpynW(out, a->path, (int)cap);
+  return st;
+}
+
+// the keep let go of it: its answer told no one, its reference let go
+static void save_ask_drop(win_save_ask *a) {
+  if (!a) return;
+  InterlockedExchange(&a->ended, 1);
+  save_ask_release(a);
+}
+
+static DWORD WINAPI save_ask_thread(void *arg) {
+  win_save_ask *a = (win_save_ask *)arg;
+  LONG st = -1;
+  PWSTR got = NULL;
+  HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  IFileSaveDialog *d = NULL;
+  if (SUCCEEDED(CoCreateInstance(&CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileSaveDialog, (void **)&d))) {
+    FILEOPENDIALOGOPTIONS o = 0;
+    d->lpVtbl->GetOptions(d, &o);
+    d->lpVtbl->SetOptions(d, o | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+    d->lpVtbl->SetFileName(d, a->name);
+    PWSTR dl = NULL;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, NULL, &dl))) {
+      IShellItem *folder = NULL;
+      if (SUCCEEDED(SHCreateItemFromParsingName(dl, NULL, &IID_IShellItem, (void **)&folder))) {
+        d->lpVtbl->SetFolder(d, folder);
+        folder->lpVtbl->Release(folder);
+      }
+    }
+    if (dl) CoTaskMemFree(dl);
+    // (over the window as pick_thread's: the run's first, read as the dialog shows, so an ask made before it was
+    // made is still owned by it once it is)
+    HRESULT hr = d->lpVtbl->Show(d, hwnd);
+    if (SUCCEEDED(hr)) {
+      IShellItem *it = NULL;
+      if (SUCCEEDED(d->lpVtbl->GetResult(d, &it)) && SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &got)))
+        st = 1;
+      if (it) it->lpVtbl->Release(it);
+    } else if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+      st = 2;
+    }
+    d->lpVtbl->Release(d);
+  }
+  save_ask_answer(a, st, got);
+  if (got) CoTaskMemFree(got);
+  if (SUCCEEDED(ci)) CoUninitialize();
+  save_ask_release(a);
+  return 0;
+}
+
+// the dialog asked on a thread of its own (a second reference, the thread's); 0 where no thread could be made (the
+// ask then failed)
+static int save_ask_start(win_save_ask *a) {
+  InterlockedIncrement(&a->refs);
+  HANDLE t = CreateThread(NULL, 0, save_ask_thread, a, 0, NULL);
+  if (!t) {
+    InterlockedDecrement(&a->refs);
+    InterlockedExchange(&a->state, -1);
+    return 0;
+  }
+  CloseHandle(t);
+  return 1;
+}
+
+// a scripted run's answer (MBUI_DOWNLOADS_DIR): `dir`\`name` into `out` (`cap` wide chars), nothing made there; 0
+// where it does not fit
+static int save_ask_scripted(const WCHAR *dir, const WCHAR *name, WCHAR *out, size_t cap) {
+  if (!dir || !*dir || !name || !*name || !out || cap == 0) return 0;
+  size_t dn = wcslen(dir);
+  int sep = dir[dn - 1] == L'\\' || dir[dn - 1] == L'/';
+  int n = _snwprintf(out, cap, sep ? L"%ls%ls" : L"%ls\\%ls", dir, name);
+  if (n < 0 || (size_t)n >= cap) {
+    out[0] = 0;
+    return 0;
+  }
+  return 1;
+}

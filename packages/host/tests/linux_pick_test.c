@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <glib.h>
+#include <gtk/gtk.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,15 @@ extern int32_t mb_linux_pick_live_count_for_test(void);
 extern int32_t mb_linux_held_live_count_for_test(void);
 extern uint64_t mb_linux_held_total_bytes_for_test(void);
 extern const char *mb_linux_held_dir_for_test(void);
+extern int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way);
+extern int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data);
+extern void mb_host_keep_finish(int32_t id);
+extern int32_t mb_host_keep_state(int32_t id);
+extern moonbit_string_t mb_host_keep_where(int32_t id);
+extern void mb_host_keep_end(int32_t id);
+extern int32_t mb_linux_keep_save_asking_for_test(moonbit_string_t name);
+extern void mb_linux_keep_save_answer_for_test(int32_t id, GFile *f, const GError *err);
+extern int mb_linux_keep_save_has_cancel_for_test(int32_t id);
 
 static int32_t g_last_kind = 0, g_last_id = 0, g_last_val = 0;
 static void on_outside(int32_t kind, int32_t id, int32_t val) {
@@ -101,8 +111,130 @@ static int count_pid_entries(const char *path, unsigned long pid) {
   return n;
 }
 
+// Way 4 (@hostapi.pick_save_path): only where to save. Scripted (MBUI_DOWNLOADS_DIR): the path at once, nothing made
+// at it (a file there left as it was), no part file; append and finish refused. The dialog's answers: a local path
+// picked, dismissed (called off), a place with no local path (GVFS: failed, closed), any other error failed; an answer
+// after end told no one, end cancelling the dialog.
+static moonbit_string_t mstr_from_utf8(const char *s) {
+  glong n = 0;
+  gunichar2 *u = g_utf8_to_utf16(s, -1, NULL, &n, NULL);
+  moonbit_string_t out = moonbit_make_string_raw((int32_t)n);
+  memcpy(out, u, (size_t)n * sizeof(uint16_t));
+  g_free(u);
+  return out;
+}
+
+static int count_entries(const char *path) {
+  GDir *d = g_dir_open(path, 0, NULL);
+  if (!d) return -1;
+  int n = 0;
+  while (g_dir_read_name(d)) n++;
+  g_dir_close(d);
+  return n;
+}
+
+static void test_keep_save_path(void) {
+  char tmpl[] = "/tmp/invar_linux_save_path_XXXXXX";
+  char *dir = mkdtemp(tmpl);
+  assert(dir != NULL);
+  char *taken = g_strdup_printf("%s/taken.txt", dir);
+  assert(g_file_set_contents(taken, "kept as it was", 14, NULL));
+  g_setenv("MBUI_DOWNLOADS_DIR", dir, TRUE);
+  moonbit_string_t empty = moonbit_make_string_raw(0);
+
+  int32_t id = mb_host_keep_begin(mstr_from_utf8("re/port.txt"), empty, 4);
+  assert(id > 0);
+  assert(mb_host_keep_state(id) == 1);
+  char *where = mstr_to_utf8(mb_host_keep_where(id));
+  char *want = g_strdup_printf("%s/re_port.txt", dir);
+  assert(strcmp(where, want) == 0);
+  assert(!g_file_test(want, G_FILE_TEST_EXISTS));
+  assert(count_entries(dir) == 1);  // (taken.txt alone: no part file either)
+  assert(mb_host_keep_append(id, moonbit_make_bytes(4, 'x')) == 0);
+  mb_host_keep_finish(id);
+  assert(mb_host_keep_state(id) == 1);
+  assert(!g_file_test(want, G_FILE_TEST_EXISTS));
+  assert(count_entries(dir) == 1);
+  mb_host_keep_end(id);
+  assert(mb_host_keep_state(id) == -1);
+  g_free(where);
+  g_free(want);
+
+  int32_t tid = mb_host_keep_begin(mstr_from_utf8("taken.txt"), empty, 4);
+  assert(mb_host_keep_state(tid) == 1);
+  where = mstr_to_utf8(mb_host_keep_where(tid));
+  assert(strcmp(where, taken) == 0);
+  char *got = NULL;
+  gsize got_n = 0;
+  assert(g_file_get_contents(taken, &got, &got_n, NULL));
+  assert(got_n == 14 && memcmp(got, "kept as it was", 14) == 0);
+  g_free(got);
+  g_free(where);
+  mb_host_keep_end(tid);
+  assert(count_entries(dir) == 1);
+  g_unsetenv("MBUI_DOWNLOADS_DIR");
+
+  // the dialog's answers
+  char *picked_p = g_strdup_printf("%s/renamed.txt", dir);
+  GFile *picked = g_file_new_for_path(picked_p);
+  int32_t a = mb_linux_keep_save_asking_for_test(mstr_from_utf8("a.txt"));
+  assert(mb_host_keep_state(a) == 0 && mb_linux_keep_save_has_cancel_for_test(a));
+  mb_linux_keep_save_answer_for_test(a, picked, NULL);
+  assert(mb_host_keep_state(a) == 1 && !mb_linux_keep_save_has_cancel_for_test(a));
+  where = mstr_to_utf8(mb_host_keep_where(a));
+  assert(strcmp(where, picked_p) == 0);
+  assert(!g_file_test(picked_p, G_FILE_TEST_EXISTS));
+  g_free(where);
+  // (a later answer to the same, told no one)
+  GError *dismissed = g_error_new_literal(GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED, "dismissed");
+  mb_linux_keep_save_answer_for_test(a, NULL, dismissed);
+  assert(mb_host_keep_state(a) == 1);
+  mb_host_keep_end(a);
+
+  int32_t b = mb_linux_keep_save_asking_for_test(mstr_from_utf8("b.txt"));
+  mb_linux_keep_save_answer_for_test(b, NULL, dismissed);
+  assert(mb_host_keep_state(b) == 2);
+  where = mstr_to_utf8(mb_host_keep_where(b));
+  assert(where[0] == 0);
+  g_free(where);
+  mb_host_keep_end(b);
+
+  GFile *remote = g_file_new_for_uri("sftp://example.invalid/home/lin/c.txt");
+  int32_t c = mb_linux_keep_save_asking_for_test(mstr_from_utf8("c.txt"));
+  mb_linux_keep_save_answer_for_test(c, remote, NULL);
+  assert(mb_host_keep_state(c) == -1);
+  mb_host_keep_end(c);
+
+  GError *failed = g_error_new_literal(GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_FAILED, "failed");
+  int32_t d = mb_linux_keep_save_asking_for_test(mstr_from_utf8("d.txt"));
+  mb_linux_keep_save_answer_for_test(d, NULL, failed);
+  assert(mb_host_keep_state(d) == -1);
+  mb_host_keep_end(d);
+
+  // let go of while asking: the dialog cancelled, its answer after told no one
+  int32_t e = mb_linux_keep_save_asking_for_test(mstr_from_utf8("e.txt"));
+  mb_host_keep_end(e);
+  assert(!mb_linux_keep_save_has_cancel_for_test(e));
+  mb_linux_keep_save_answer_for_test(e, picked, NULL);
+  assert(mb_host_keep_state(e) == -1);
+  where = mstr_to_utf8(mb_host_keep_where(e));
+  assert(where[0] == 0);
+  g_free(where);
+
+  g_error_free(dismissed);
+  g_error_free(failed);
+  g_object_unref(picked);
+  g_object_unref(remote);
+  g_free(picked_p);
+  unlink(taken);
+  g_free(taken);
+  assert(count_entries(dir) == 0);
+  rmdir(dir);
+}
+
 int main(void) {
   mb_host_set_outside(on_outside);
+  test_keep_save_path();
 
   char tmpl[] = "/tmp/invar_linux_pick_XXXXXX";
   char *dir = mkdtemp(tmpl);

@@ -343,7 +343,9 @@
   window.addEventListener('pagehide', () => revokeKept(true));
   // (as the `download` attribute takes it: no folder, nothing unprintable, never empty)
   const keepName = (name) => String(name || '').replace(/[\/\\]/g, '_').replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'download';
+  // Way 4 (@hostapi.pick_save_path, only where to save): none here (a page is told no path), 0: nothing made.
   H.keepBegin = (name, mime, way) => {
+    if ((way | 0) === 4) return 0;
     const id = nextKeep++;
     keeps.set(id, { name: keepName(name), mime: String(mime || ''), way, parts: [], state: 0 });
     return id;

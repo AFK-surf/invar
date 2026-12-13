@@ -247,6 +247,27 @@ pub fn Tester::kept_ways(self : Tester) -> Array[(String, hostapi::KeepWay)] {
 }
 
 ///|
+/// The names the app asked where to save (@hostapi.pick_save_path), oldest first: each asked of the person at once,
+/// Picked the frame after (where downloads go, its name after it) unless the test answers it (Tester::save_path_answer).
+pub fn Tester::save_path_asks(self : Tester) -> Array[String] {
+  collections::arr_map(collections::arr_filter(self.fake.keeps, fn(k) { k.save }), fn(k) { k.name })
+}
+
+///|
+/// The person answers the `n`-th ask of where to save (from 1, in the order asked: Tester::save_path_asks) with
+/// `result`, from now on: Picking holds the panel open until answered again. Nothing is made or written at the path.
+pub fn Tester::save_path_answer(self : Tester, n : Int, result : hostapi::SavePathResult) -> Unit {
+  let asks = collections::arr_filter(self.fake.keeps, fn(k) { k.save })
+  match collections::arr_get(asks, n - 1) {
+    Some(k) => {
+      k.answer = Some(result)
+      self.fake.wants = true
+    }
+    Option::None => ()
+  }
+}
+
+///|
 /// The device's gallery being read (@hostapi.GalleryRead), waited on until its photos are taken.
 pub struct GalleryRead {
   priv host : hostapi::GalleryRead

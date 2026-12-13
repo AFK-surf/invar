@@ -5168,11 +5168,17 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 // MBUI_DOWNLOADS_DIR set (a scripted run), either way the file goes there and
 // nothing is asked. All on the main thread but the moves, which go to a queue
 // and come back.
+// Way 4 (@hostapi.pick_save_path) only asks where: no part file, nothing ever
+// made, opened or written at the path picked (macOS: NSSavePanel over the
+// window; MBUI_DOWNLOADS_DIR's folder and the name, at once; iOS: none, 0).
 
 @interface MBKeep : NSObject
 @property(nonatomic) int32_t kid, way, state;  // state: 0 keeping, 1 kept, 2 called off, -1 failed
 @property(nonatomic, copy) NSString *name, *where, *part;
 @property(nonatomic, strong) NSFileHandle *out;
+#if TARGET_OS_OSX
+@property(nonatomic, weak) NSSavePanel *panel;  // way 4's, while it asks
+#endif
 @end
 @implementation MBKeep
 @end
@@ -5277,13 +5283,51 @@ static UIViewController *keep_top(void) {
 }
 #endif
 
+#if TARGET_OS_OSX
+// Way 4: where to save asked, the answer the path alone (k.out nil: append and finish refuse it). The panel's
+// answer coming after the keep was let go of (mb_host_keep_end) is told no one.
+static void keep_save_path(MBKeep *k) {
+  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  if (over && *over) {
+    keep_answer(k, 1, [@(over) stringByAppendingPathComponent:k.name]);
+    return;
+  }
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  panel.nameFieldStringValue = k.name;
+  panel.canCreateDirectories = YES;
+  NSString *dl = keep_downloads();
+  if (dl) panel.directoryURL = [NSURL fileURLWithPath:dl isDirectory:YES];
+  k.panel = panel;
+  void (^done)(NSModalResponse) = ^(NSModalResponse r) {
+    k.panel = nil;
+    if (keeps[@(k.kid)] != k || k.state != 0) return;
+    NSString *p = r == NSModalResponseOK ? panel.URL.path : nil;
+    if (p.length) keep_answer(k, 1, p);
+    else keep_answer(k, 2, nil);
+  };
+  NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
+  if (w) [panel beginSheetModalForWindow:w completionHandler:done];
+  else [panel beginWithCompletionHandler:done];
+}
+#endif
+
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   (void)mime;
+#if !TARGET_OS_OSX
+  if (way == 4) return 0;  // (no path of its own to give: the Files sheet exports a copy)
+#endif
   if (!keeps) keeps = [NSMutableDictionary new];
   MBKeep *k = [MBKeep new];
   k.kid = next_keep++;
   k.way = way;
   k.name = keep_safe(mb_ns_from_string(name));
+#if TARGET_OS_OSX
+  if (way == 4) {
+    keeps[@(k.kid)] = k;
+    keep_save_path(k);
+    return k.kid;
+  }
+#endif
   NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
                                               [NSString stringWithFormat:@"mbui-keeping/%@", NSUUID.UUID.UUIDString]];
   NSFileManager *fm = NSFileManager.defaultManager;
@@ -5397,4 +5441,13 @@ void mb_host_keep_end(int32_t kid) {
   // one whose bytes are still coming is called off; one being moved or asked about finishes on its own
   if (k.out) keep_drop(k);
   [keeps removeObjectForKey:@(kid)];
+#if TARGET_OS_OSX
+  // a save panel still asking closed (its answer, after, told no one)
+  NSSavePanel *panel = k.panel;
+  k.panel = nil;
+  if (panel) {
+    if (panel.sheetParent) [panel.sheetParent endSheet:panel returnCode:NSModalResponseCancel];
+    else [panel cancel:nil];
+  }
+#endif
 }

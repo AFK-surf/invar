@@ -211,6 +211,61 @@ static IDataObjectVtbl fake_do_vtbl = {
     .EnumDAdvise = fdo_enum_dadvise,
 };
 
+// Way 4 (@hostapi.pick_save_path): a scripted run's path (nothing made there), and an ask's node apart from keeps: its
+// answer read after the state, a wake per answer while the keep holds it, none once let go of, freed by whichever of
+// the keep and the dialog's thread lets go last; a path too long for MAX_PATH failed, closed.
+static volatile LONG g_save_wakes = 0;
+static void save_wake(void) { InterlockedIncrement(&g_save_wakes); }
+
+static void test_save_path(const WCHAR *root) {
+  WCHAR out[MAX_PATH];
+  CHECK(save_ask_scripted(root, L"report.txt", out, MAX_PATH));
+  WCHAR want[MAX_PATH];
+  _snwprintf(want, MAX_PATH, L"%ls\\report.txt", root);
+  want[MAX_PATH - 1] = 0;
+  CHECK(wcscmp(out, want) == 0);
+  CHECK(GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES);  // nothing made at it
+  CHECK(save_ask_scripted(L"C:\\dl\\", L"a.txt", out, MAX_PATH) && wcscmp(out, L"C:\\dl\\a.txt") == 0);
+  CHECK(!save_ask_scripted(L"C:\\dl", L"a.txt", out, 6) && out[0] == 0);
+  CHECK(!save_ask_scripted(L"", L"a.txt", out, MAX_PATH));
+
+  // answered while the keep holds it: the path, one wake
+  win_save_ask *a = save_ask_new(L"a.txt", save_wake);
+  CHECK(a && a->refs == 1 && save_ask_take(a, out, MAX_PATH) == 0);
+  InterlockedIncrement(&a->refs);  // (the dialog's thread's)
+  LONG wakes = g_save_wakes;
+  save_ask_answer(a, 1, L"D:\\Documents\\renamed.txt");
+  save_ask_release(a);  // (the thread done)
+  CHECK(g_save_wakes == wakes + 1);
+  out[0] = 0;
+  CHECK(save_ask_take(a, out, MAX_PATH) == 1 && wcscmp(out, L"D:\\Documents\\renamed.txt") == 0);
+  CHECK(a->refs == 1);
+  save_ask_drop(a);  // freed here
+
+  // called off; failed; a path too long failed, closed
+  win_save_ask *b = save_ask_new(L"b.txt", save_wake);
+  save_ask_answer(b, 2, NULL);
+  CHECK(save_ask_take(b, out, MAX_PATH) == 2);
+  save_ask_drop(b);
+  WCHAR longp[MAX_PATH + 8];
+  for (int i = 0; i < MAX_PATH + 7; i++) longp[i] = L'x';
+  longp[MAX_PATH + 7] = 0;
+  win_save_ask *c = save_ask_new(L"c.txt", save_wake);
+  save_ask_answer(c, 1, longp);
+  CHECK(save_ask_take(c, out, MAX_PATH) == -1);
+  save_ask_drop(c);
+
+  // let go of while the dialog asks: the thread's reference keeps it, its answer wakes no one, its release frees it
+  win_save_ask *d = save_ask_new(L"d.txt", save_wake);
+  InterlockedIncrement(&d->refs);
+  save_ask_drop(d);
+  CHECK(d->refs == 1 && d->ended == 1);
+  wakes = g_save_wakes;
+  save_ask_answer(d, 1, L"D:\\late.txt");
+  CHECK(g_save_wakes == wakes);
+  save_ask_release(d);  // freed here
+}
+
 int main(void) {
   WCHAR tmp_base[MAX_PATH];
   DWORD tn = GetTempPathW(MAX_PATH, tmp_base);
@@ -430,6 +485,8 @@ int main(void) {
     CHECK(InterlockedCompareExchange(&win_files_read_calls, 0, 0) == reads_before_fzc);
     SetEnvironmentVariableW(L"MBUI_PICK_FILES", NULL);
   }
+
+  test_save_path(root);
 
   // Cleanup temp files
   DeleteFileW(small_p);

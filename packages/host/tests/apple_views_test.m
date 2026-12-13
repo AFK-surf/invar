@@ -1938,6 +1938,69 @@ static void run_site_media_and_input(void) {
   mb_views_use(0);
 }
 
+// Way 4 (@hostapi.pick_save_path) in a scripted run (MBUI_DOWNLOADS_DIR): the path there at once, its name made
+// safe; nothing made, opened or written at it (a file there left as it was), no part file under mbui-keeping; append
+// and finish refused; end lets go. (iOS: 0, not built here.)
+static NSUInteger keeping_count(void) {
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-keeping"];
+  return [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil].count;
+}
+
+static void run_keep_save_path(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                                              [NSString stringWithFormat:@"invar-save-path-%@", NSUUID.UUID.UUIDString]];
+  CHECK([fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]);
+  const char *was = getenv("MBUI_DOWNLOADS_DIR");
+  NSString *before = was ? @(was) : nil;
+  setenv("MBUI_DOWNLOADS_DIR", dir.UTF8String, 1);
+  NSUInteger parts = keeping_count();
+  int frames = request_frame_count;
+  static uint16_t empty[] = {0};
+
+  uint16_t *name = u16(@"../re:port.txt");
+  int32_t kid = mb_host_keep_begin(name, empty, 4);
+  free(name);
+  CHECK(kid > 0);
+  CHECK(mb_host_keep_state(kid) == 1);
+  NSString *want = [dir stringByAppendingPathComponent:@"re_port.txt"];
+  CHECK([keeps[@(kid)].where isEqualToString:want]);
+  CHECK(keeps[@(kid)].out == nil && keeps[@(kid)].part == nil);
+  CHECK(request_frame_count > frames);
+  CHECK(![fm fileExistsAtPath:want]);
+  CHECK(keeping_count() == parts);
+  // (its bytes refused, finish nothing: still no file, still picked)
+  static uint8_t bytes[16];
+  CHECK(mb_host_keep_append(kid, bytes) == 0);
+  mb_host_keep_finish(kid);
+  CHECK(mb_host_keep_state(kid) == 1);
+  CHECK(![fm fileExistsAtPath:want]);
+  CHECK(keeping_count() == parts);
+  mb_host_keep_end(kid);
+  CHECK(keeps[@(kid)] == nil);
+  CHECK(mb_host_keep_state(kid) == -1);
+
+  // a file already at the name: picked as it is (the panel would have asked), never truncated or replaced
+  NSString *taken = [dir stringByAppendingPathComponent:@"taken.txt"];
+  CHECK([@"kept as it was" writeToFile:taken atomically:NO encoding:NSUTF8StringEncoding error:nil]);
+  uint16_t *tname = u16(@"taken.txt");
+  int32_t tid = mb_host_keep_begin(tname, empty, 4);
+  free(tname);
+  CHECK(tid > 0 && tid != kid);
+  CHECK(mb_host_keep_state(tid) == 1);
+  CHECK([keeps[@(tid)].where isEqualToString:taken]);
+  CHECK([[NSString stringWithContentsOfFile:taken encoding:NSUTF8StringEncoding error:nil]
+      isEqualToString:@"kept as it was"]);
+  mb_host_keep_end(tid);
+  NSArray *left = [fm contentsOfDirectoryAtPath:dir error:nil];
+  CHECK(left.count == 1 && [left.firstObject isEqualToString:@"taken.txt"]);
+  CHECK(keeping_count() == parts);
+
+  if (before) setenv("MBUI_DOWNLOADS_DIR", before.UTF8String, 1);
+  else unsetenv("MBUI_DOWNLOADS_DIR");
+  [fm removeItemAtPath:dir error:nil];
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -1954,6 +2017,7 @@ int main(void) {
     run_browser_set_cookies();
     run_native_view_backing();
     run_site_media_and_input();
+    run_keep_save_path();
     fflush(stdout);
     dup2(out, 1);
     close(out);
