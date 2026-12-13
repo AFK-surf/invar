@@ -39,6 +39,8 @@ struct ComputedState[T] {
   mut untracked_read : Option[() -> Option[T]]
   made_at : String
   mut ctx_enter : Option[() -> (() -> Unit)]
+  // (let go by its owner, Computed::retire: what it read let go of once nothing reads it)
+  mut retired : Bool
 }
 
 let reactive_context_hooks : Array[() -> (() -> (() -> Unit))] = []
@@ -410,7 +412,8 @@ fn unwatched_node(node_id : Int) -> Unit {
       None => ()
     }
     release_node_slot(node_id, gen)
-  } else if slot.kind == kind_effect {
+  } else if slot.kind == kind_effect || (slot.kind == kind_scope && slot.cleanup.is_some()) {
+    // (a scope carrying a cleanup is one `on_cleanup` or an owned computed hung on its owner: run as it goes)
     effect_oper(node_id)
   } else {
     effect_scope_oper(node_id)
@@ -551,13 +554,17 @@ fn push_owner_frame() -> Int {
     g.owner_gen_stack[depth] = g.owner_gen
     g.owner_maker_stack[depth] = g.owner_maker
     g.owner_arg_stack[depth] = g.owner_arg
+    g.owner_blocked_stack[depth] = g.lexical_owner_blocked
   } else {
     g.owner_stack.push(g.owner)
     g.owner_gen_stack.push(g.owner_gen)
     g.owner_maker_stack.push(g.owner_maker)
     g.owner_arg_stack.push(g.owner_arg)
+    g.owner_blocked_stack.push(g.lexical_owner_blocked)
   }
   g.owner_depth = depth + 1
+  // (an owner entered: what is made under it is its own)
+  g.lexical_owner_blocked = false
   depth
 }
 
@@ -603,6 +610,7 @@ pub fn pop_owner(depth : Int) -> Unit {
   g.owner_gen = g.owner_gen_stack[idx]
   g.owner_maker = g.owner_maker_stack[idx]
   g.owner_arg = g.owner_arg_stack[idx]
+  g.lexical_owner_blocked = g.owner_blocked_stack[idx]
   // Clear closure slot on pop so native RC releases any captured closure immediately.
   g.owner_maker_stack[idx] = None
   g.owner_depth = idx
@@ -610,6 +618,60 @@ pub fn pop_owner(depth : Int) -> Unit {
 
 fn owner_now() -> Int {
   if g.active_sub >= 0 { g.active_sub } else { current_owner_id() }
+}
+
+/// The lexical owner what is made here belongs to (materializing a pending lazy owner), or `-1`: none while a
+/// computed works out its value, a `Watch::read` or `Computed::reading` reads (tracked or not, resting or not) or a
+/// cleanup runs (`lexical_owner_blocked`), so nothing made lazily under a read is let go with whoever happened to read
+/// it, until an effect, a scope or an owner is entered inside.
+fn lexical_owner_id() -> Int {
+  if g.lexical_owner_blocked || (g.owner < 0 && g.owner_maker.is_none()) {
+    return -1
+  }
+  current_owner_id()
+}
+
+/// Block lexical owners (`lexical_owner_id`), returning what was there for `owner_unblock`.
+fn owner_block() -> Bool {
+  let was = g.lexical_owner_blocked
+  g.lexical_owner_blocked = true
+  was
+}
+
+fn owner_unblock(was : Bool) -> Unit {
+  g.lexical_owner_blocked = was
+}
+
+/// Hang `f` on `owner` as a child: run (untracked) when the owner is stopped or, an effect, runs again, in reverse
+/// order with its other children (child effects, scopes, watches, other cleanups).
+fn hang_cleanup(owner : Int, f : () -> Unit) -> Unit {
+  let id = alloc_node(flag_none, kind_scope, None, -1, None)
+  g.nodes[id].cleanup = Some(f)
+  link_nodes(id, owner, 0)
+  g.nodes[owner].flags = g.nodes[owner].flags | flag_has_child_effect
+}
+
+/// Run `f` when the current lexical owner (the running `effect`, the `effect_scope` being built, a `View` being made)
+/// is stopped, or before an effect runs again: in reverse order of registration, interleaved with its child effects
+/// and scopes (LIFO), untracked. With no owner (top level, or inside a computed's getter or a `Watch::read`) it is a
+/// no-op: `f` is never run.
+pub fn on_cleanup(f : () -> Unit) -> Unit {
+  let owner = lexical_owner_id()
+  if owner >= 0 {
+    hang_cleanup(owner, f)
+  }
+}
+
+/// Run `f` with no owner and nothing followed: what it makes (`effect`, `effect_scope`, `watch`, `computed`,
+/// `on_cleanup`) belongs to no outer scope or `View` and lives until stopped or disposed by hand, and an outer lazy
+/// owner is never materialized by it. Reads in `f` are untracked.
+pub fn detached[T](f : () -> T) -> T {
+  let was_sub = push_untracked()
+  let depth = push_owner(None)
+  let v = f()
+  pop_owner(depth)
+  pop_untracked(was_sub)
+  v
 }
 
 pub fn batch_depth() -> Int {
@@ -738,6 +800,33 @@ pub fn signal_by[T](initial : T, same~ : (T, T) -> Bool) -> Signal[T] {
   Signal::{ state }
 }
 
+/// A signal marked as a broadcast (`Signal::set_broadcast(true)`): a low-frequency global or subtree source (theme,
+/// language, settings) whose writes may tell many readers at once without a `[FAN_OUT]` fault.
+pub fn broadcast_signal[T : Eq](initial : T, same? : (T, T) -> Bool) -> Signal[T] {
+  let cmp = match same {
+    Some(f) => f
+    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+  }
+  let s = signal_by(initial, same=cmp)
+  s.state.broadcast = true
+  s
+}
+
+/// A computed marked as a broadcast hub (`Computed::set_broadcast(true)`), as `broadcast_signal` is for a signal.
+pub fn broadcast_computed[T : Eq](
+  getter : (Option[T]) -> T,
+  same? : (T, T) -> Bool,
+  loc~ : String = "",
+) -> Computed[T] {
+  let cmp = match same {
+    Some(f) => f
+    None => fn(a : T, b : T) -> Bool { same_value(a, b) }
+  }
+  let c = computed_by(getter, same=cmp, loc=loc)
+  c.state.broadcast = true
+  c
+}
+
 pub fn computed[T : Eq](getter : (Option[T]) -> T, same? : (T, T) -> Bool, loc~ : String = "") -> Computed[T] {
   let cmp = match same {
     Some(f) => f
@@ -775,7 +864,12 @@ fn ensure_computed_slot[T](state : ComputedState[T]) -> Int {
   slot.broadcast = state.broadcast
   slot.on_free = Some(fn() -> Unit {
     let s = g.nodes[id]
-    state.cached_clean = s.deps < 0 && (s.flags & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
+    if state.retired {
+      state.cached_clean = false
+      state.ctx_enter = None
+    } else {
+      state.cached_clean = s.deps < 0 && (s.flags & (flag_dirty | flag_pending)) == 0 && state.value.is_some()
+    }
     state.node_id = -1
   })
   state.node_id = id
@@ -797,8 +891,14 @@ pub fn computed_by_at[T](getter : (Option[T]) -> T, same : (T, T) -> Bool, loc :
     untracked_read: None,
     made_at: loc,
     ctx_enter,
+    retired: false,
   }
-  Computed::{ state }
+  let c = Computed::{ state }
+  let owner = lexical_owner_id()
+  if owner >= 0 {
+    hang_cleanup(owner, fn() -> Unit { c.retire() })
+  }
+  c
 }
 
 pub fn memo[K : Eq, V : Eq](
@@ -1002,6 +1102,8 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   let prev_owner = g.owner
   let prev_owner_gen = g.owner_gen
   let prev_owner_depth = g.owner_depth
+  let prev_blocked = g.lexical_owner_blocked
+  g.lexical_owner_blocked = false
   let has_lazy = g.owner_maker.is_some()
   let saved_owner = if has_lazy {
     push_owner_id(e, gen)
@@ -1030,6 +1132,7 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
     g.owner_maker = None
     g.owner_arg = -1
   }
+  g.lexical_owner_blocked = prev_blocked
   if g.nodes[e].alive && g.nodes[e].gen == gen {
     let slot = g.nodes[e]
     if (slot.flags & flag_dispose_after_update) != 0 {
@@ -1056,6 +1159,8 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   let prev_owner = g.owner
   let prev_owner_gen = g.owner_gen
   let prev_owner_depth = g.owner_depth
+  let prev_blocked = g.lexical_owner_blocked
+  g.lexical_owner_blocked = false
   let has_lazy = g.owner_maker.is_some()
   let saved_owner = if has_lazy {
     push_owner_id(e, gen)
@@ -1082,6 +1187,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
     g.owner_maker = None
     g.owner_arg = -1
   }
+  g.lexical_owner_blocked = prev_blocked
   fn() -> Unit {
     if g.nodes[e].alive && g.nodes[e].gen == gen {
       effect_scope_oper(e)
@@ -1128,6 +1234,13 @@ fn computed_begin_update(c : Int) -> Int {
       let prev_gen = if prev >= 0 { g.links[prev].gen } else { 0 }
       if effect_like(g.links[link_id].dep) {
         let _ = unlink_edge(link_id, c)
+        // (a cleanup that stopped an earlier child let go of the link before this one: from the end again)
+        if prev >= 0 && (!g.links[prev].alive || g.links[prev].gen != prev_gen || g.links[prev].sub != c) {
+          let tail = if g.nodes[c].alive { g.nodes[c].deps_tail } else { -1 }
+          link_id = tail
+          link_gen = if tail >= 0 { g.links[tail].gen } else { 0 }
+          continue
+        }
       }
       link_id = prev
       link_gen = prev_gen
@@ -1143,13 +1256,16 @@ fn computed_begin_update(c : Int) -> Int {
   g.active_sub = c
   g.cycle += 1
   g.computing += 1
-  prev_sub
+  // (the reader and whether owners were blocked, in one: `((prev_sub + 1) << 1) | blocked`)
+  let was_blocked = if owner_block() { 1 } else { 0 }
+  ((prev_sub + 1) << 1) | was_blocked
 }
 
 /// Non-generic epilogue for `update_computed[T]`.
-fn computed_end_update(c : Int, prev_sub : Int) -> Unit {
+fn computed_end_update(c : Int, saved : Int) -> Unit {
   g.computing -= 1
-  g.active_sub = prev_sub
+  g.active_sub = (saved >> 1) - 1
+  owner_unblock((saved & 1) != 0)
   g.nodes[c].flags = g.nodes[c].flags & bit_not(flag_recursed_check)
   purge_deps(c)
   finish_computed_read(c)
@@ -1261,6 +1377,13 @@ fn run_effect(e : Int) -> Unit {
         let prev_gen = if prev >= 0 { g.links[prev].gen } else { 0 }
         if effect_like(g.links[link_id].dep) {
           let _ = unlink_edge(link_id, e)
+          // (a cleanup that stopped an earlier child let go of the link before this one: from the end again)
+          if prev >= 0 && (!g.links[prev].alive || g.links[prev].gen != prev_gen || g.links[prev].sub != e) {
+            let tail = if g.nodes[e].alive { g.nodes[e].deps_tail } else { -1 }
+            link_id = tail
+            link_gen = if tail >= 0 { g.links[tail].gen } else { 0 }
+            continue
+          }
         }
         link_id = prev
         link_gen = prev_gen
@@ -1281,6 +1404,8 @@ fn run_effect(e : Int) -> Unit {
     let prev_owner = g.owner
     let prev_owner_gen = g.owner_gen
     let prev_owner_depth = g.owner_depth
+    let prev_blocked = g.lexical_owner_blocked
+    g.lexical_owner_blocked = false
     let has_lazy = g.owner_maker.is_some()
     let saved_owner = if has_lazy {
       push_owner_id(e, e_gen)
@@ -1312,6 +1437,7 @@ fn run_effect(e : Int) -> Unit {
       g.owner_maker = None
       g.owner_arg = -1
     }
+    g.lexical_owner_blocked = prev_blocked
     if !g.nodes[e].alive || g.nodes[e].gen != e_gen {
       return
     }
@@ -1589,12 +1715,14 @@ fn computed_init_begin(node_id : Int) -> Int {
   let prev_sub = g.active_sub
   g.active_sub = node_id
   g.computing += 1
-  prev_sub
+  let was_blocked = if owner_block() { 1 } else { 0 }
+  ((prev_sub + 1) << 1) | was_blocked
 }
 
-fn computed_init_end(node_id : Int, prev_sub : Int) -> Unit {
+fn computed_init_end(node_id : Int, saved : Int) -> Unit {
   g.computing -= 1
-  g.active_sub = prev_sub
+  g.active_sub = (saved >> 1) - 1
+  owner_unblock((saved & 1) != 0)
   g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_recursed_check)
   finish_computed_read(node_id)
 }
@@ -1691,6 +1819,9 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   }
   if is_untracked {
     computed_unwatch_if_unused(state.node_id)
+  }
+  if state.retired && state.node_id >= 0 {
+    computed_retire_node(state.node_id)
   }
   // (what after_computing put off runs once this computed is up to date and has told its readers, never between)
   computed_afters_due()
@@ -1859,7 +1990,9 @@ fn run_cleanup(e : Int) -> Unit {
     Some(cleanup) => {
       let prev_sub = g.active_sub
       g.active_sub = -1
+      let was_blocked = owner_block()
       cleanup()
+      owner_unblock(was_blocked)
       g.active_sub = prev_sub
     }
     None => ()
@@ -1869,6 +2002,8 @@ fn run_cleanup(e : Int) -> Unit {
 fn effect_oper(e : Int) -> Unit {
   let cb = g.nodes[e].cleanup
   g.nodes[e].cleanup = None
+  // (what its children's cleanups and its own make is hung on no outer owner)
+  let was_blocked = owner_block()
   effect_scope_oper(e)
   match cb {
     Some(cleanup) => {
@@ -1879,12 +2014,14 @@ fn effect_oper(e : Int) -> Unit {
     }
     None => ()
   }
+  owner_unblock(was_blocked)
 }
 
 fn effect_scope_oper(e : Int) -> Unit {
   if e < 0 || !g.nodes[e].alive {
     return
   }
+  let e_gen = g.nodes[e].gen
   let kind = g.nodes[e].kind
   let defer_free = (g.nodes[e].flags & flag_recursed_check) != 0
   if kind == kind_watch && g.nodes[e].watch_id >= 0 {
@@ -1913,7 +2050,8 @@ fn effect_scope_oper(e : Int) -> Unit {
   }
   g.nodes[e].flags = flag_none
   dispose_all_deps_in_reverse(e)
-  if !g.nodes[e].alive {
+  // (stopped, and its slot made anew, by a cleanup of its own children: the new node is not this one)
+  if !g.nodes[e].alive || g.nodes[e].gen != e_gen {
     return
   }
   let subs = g.nodes[e].subs
@@ -1986,6 +2124,39 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
     self.state.ctx_enter = None
     g.nodes[node_id].on_dispose = None
     g.nodes[node_id].flags = g.nodes[node_id].flags | flag_dirty
+    unwatched_node(node_id)
+  }
+}
+
+/// Let this computed go as its owner does, safely (two-phase): what it read is let go of at once where nothing reads
+/// it (read untracked, never followed), or once the last reader following it lets go of it, never under readers
+/// still following it, which go on being told. Unlike `dispose`, it never cuts a computed off from what it reads while
+/// it is followed. Run for a computed made under an owner when that owner stops. Idempotent; it stays readable (a
+/// later read works it out again, with no reactive context).
+pub fn Computed::retire[T](self : Computed[T]) -> Unit {
+  let state = self.state
+  state.retired = true
+  let node_id = state.node_id
+  if node_id < 0 {
+    state.cached_clean = false
+    state.ctx_enter = None
+    return
+  }
+  computed_retire_node(node_id)
+  if state.node_id < 0 {
+    state.cached_clean = false
+    state.ctx_enter = None
+  }
+}
+
+fn computed_retire_node(node_id : Int) -> Unit {
+  let slot = g.nodes[node_id]
+  if !slot.alive || slot.kind != kind_computed {
+    return
+  }
+  // (while it works its value out, nothing yet: its reader may still come to follow it once the read ends, so it is let
+  // go of as that read ends with nothing following it, Computed::get, Computed::reading)
+  if (slot.flags & flag_recursed_check) == 0 && !computed_extra_reading(node_id) && slot.subs < 0 {
     unwatched_node(node_id)
   }
 }
@@ -2142,10 +2313,15 @@ pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
   g.computed_extra_reads.push(node_id)
   let prev = g.active_sub
   g.active_sub = node_id
+  let was_blocked = owner_block()
   let v = f()
+  owner_unblock(was_blocked)
   g.active_sub = prev
   let _ = g.computed_extra_reads.pop()
   finish_computed_read(node_id)
+  if self.state.retired && self.state.node_id >= 0 {
+    computed_retire_node(self.state.node_id)
+  }
   v
 }
 
@@ -2330,13 +2506,18 @@ fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
 
 pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
   let code = watch_read_enter(self)
+  // (what its read makes lazily is hung on no owner, resting or gone as well)
+  let was_blocked = owner_block()
   if code == 0 || code == 1 {
-    return untracked(f)
+    let v = untracked(f)
+    owner_unblock(was_blocked)
+    return v
   }
   if code == 2 {
     let leave = watch_ctx_enter(self)
     let v = untracked(f)
     watch_ctx_leave(leave)
+    owner_unblock(was_blocked)
     return v
   }
   let v = if (code & 1) != 0 {
@@ -2347,6 +2528,7 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
   } else {
     f()
   }
+  owner_unblock(was_blocked)
   watch_read_finish(self, ((code - 4) >> 1) - 1)
   v
 }

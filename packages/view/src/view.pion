@@ -5444,14 +5444,14 @@ fn Tree::slot_row(self : Tree, at : Int) -> signals::Computed[Bool] {
       if other is Some((_, old)) {
         old.dispose()
       }
-      let m = signals::computed_by(
+      let m = signals::detached(fn() { signals::computed_by(
         fn(_prev : Option[Bool]) -> Bool {
           guard self.nodes[at].live && self.nodes[at].gen == gen else { return false }
           self.track_parent_of(at, gen)
           self.row_of_holder(self.nodes[at].parent)
         },
         same=fn(a, b) { a == b },
-      )
+      ) })
       m.set_broadcast(true)
       self.slot_rows.set(at, (gen, m))
       m
@@ -10656,7 +10656,7 @@ fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double)
   let u = match unit.v {
     Some(u) => u
     Option::None => {
-      let u = signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.pion:8801:15")
+      let u = signals::detached(fn() { signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.pion:8801:15") })
       n.input_mut().takes_units.push((u, w, h, at))
       u
     }

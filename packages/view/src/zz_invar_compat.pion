@@ -1517,20 +1517,23 @@ pub fn View::memo_by[T](self : View, f : () -> T, same : (T, T) -> Bool, loc~ : 
   let tree = self.tree
   let read_clock = ref_new(false)
   let prev_read_clock = ref_new(false)
-  let c = signals::computed_by_at(
-    fn(_last : Option[T]) -> T {
-      let prev = tree.clock_read_now
-      tree.clock_read_now = false
-      let v = f()
-      let read = tree.clock_read_now
-      prev_read_clock.v = read_clock.v
-      read_clock.v = read
-      tree.clock_read_now = prev || read
-      v
-    },
-    fn(a : T, b : T) -> Bool { prev_read_clock.v == read_clock.v && same(a, b) },
-    loc,
-  )
+  // (let go with the node by hand, View::owns below: no owner of its own, none made for it)
+  let c = signals::detached(fn() {
+    signals::computed_by_at(
+      fn(_last : Option[T]) -> T {
+        let prev = tree.clock_read_now
+        tree.clock_read_now = false
+        let v = f()
+        let read = tree.clock_read_now
+        prev_read_clock.v = read_clock.v
+        read_clock.v = read
+        tree.clock_read_now = prev || read
+        v
+      },
+      fn(a : T, b : T) -> Bool { prev_read_clock.v == read_clock.v && same(a, b) },
+      loc,
+    )
+  })
   self.owns(fn() -> Unit { c.dispose() })
   fn() -> T {
     let v = c.get()

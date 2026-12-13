@@ -50,18 +50,21 @@ pub fn View::words_face(self : View, into face : Live[Option[Int]], loc~ : Strin
     _ => ()
   }
   let source = signals::signal_by(face, same=fn(_, _) { false })
-  let memo = signals::computed_by(
-    // (as words may take it: one they may not take is none, so another such told after is no change)
-    fn(_prev : Option[Option[Int]]) -> Option[Int] {
-      words_face_valid(
-        match source.get() {
-          Live::Is(v) => v
-          Live::By(f) => f()
-        },
-      )
-    },
-    same=fn(a, b) { a == b },
-  )
+  // (kept by the tree and let go with the node by hand, below: no owner of its own, none made for it)
+  let memo = signals::detached(fn() {
+    signals::computed_by(
+      // (as words may take it: one they may not take is none, so another such told after is no change)
+      fn(_prev : Option[Option[Int]]) -> Option[Int] {
+        words_face_valid(
+          match source.get() {
+            Live::Is(v) => v
+            Live::By(f) => f()
+          },
+        )
+      },
+      same=fn(a, b) { a == b },
+    )
+  })
   memo.set_broadcast(true)
   tree.words_faces.set(at, (gen, WordsFaceSlot::{ source, memo }))
   match tree.words_face_memos.get(at) {
@@ -109,42 +112,45 @@ fn View::words_face_memo(self : View) -> signals::Computed[Option[Int]] {
   match self.tree.words_face_memos.get(self.at) {
     Some((g, m)) if g == self.gen => m
     _ => {
-      let m = signals::computed_by(
-        fn(_prev : Option[Option[Int]]) -> Option[Int] {
-          guard self.alive() else { return Option::None }
-          match self.tree.words_faces.get(self.at) {
-            Some((g, slot)) if g == self.gen =>
-            match slot.memo.get() {
-              Some(f) => return Some(f)
-              Option::None => ()
-            }
-            _ => ()
-          }
-          if self.at == 0 {
-            let sig = match self.tree.root_words_face_rev {
-              Some(s) => s
-              Option::None => {
-                let s = signals::signal(0, same=fn(a, b) { a == b })
-                self.tree.root_words_face_rev = Some(s)
-                s
+      // (kept by the tree and let go with the node, Tree::drop_words_face_at: no owner of its own, none made for it)
+      let m = signals::detached(fn() {
+        signals::computed_by(
+          fn(_prev : Option[Option[Int]]) -> Option[Int] {
+            guard self.alive() else { return Option::None }
+            match self.tree.words_faces.get(self.at) {
+              Some((g, slot)) if g == self.gen =>
+              match slot.memo.get() {
+                Some(f) => return Some(f)
+                Option::None => ()
               }
+              _ => ()
             }
-            sig.get() |> ignore
-          } else {
-            self.tree.track_parent_of(self.at, self.gen)
-          }
-          let next = if self.tree.context_origins.is_empty() {
-            self.parent()
-          } else {
-            self.context_parent_step(track_physical=false).0
-          }
-          match next {
-            Some(p) => p.words_face_memo().get()
-            Option::None => Option::None
-          }
-        },
-        same=fn(a, b) { a == b },
-      )
+            if self.at == 0 {
+              let sig = match self.tree.root_words_face_rev {
+                Some(s) => s
+                Option::None => {
+                  let s = signals::signal(0, same=fn(a, b) { a == b })
+                  self.tree.root_words_face_rev = Some(s)
+                  s
+                }
+              }
+              sig.get() |> ignore
+            } else {
+              self.tree.track_parent_of(self.at, self.gen)
+            }
+            let next = if self.tree.context_origins.is_empty() {
+              self.parent()
+            } else {
+              self.context_parent_step(track_physical=false).0
+            }
+            match next {
+              Some(p) => p.words_face_memo().get()
+              Option::None => Option::None
+            }
+          },
+          same=fn(a, b) { a == b },
+        )
+      })
       m.set_broadcast(true)
       self.tree.words_face_memos.set(self.at, (self.gen, m))
       m

@@ -101,6 +101,10 @@ struct GraphState {
   mut owner_maker : Option[(Int) -> Option[ReactiveNode]]
   mut owner_arg : Int
   mut owner_depth : Int
+  // (what is made now is hung on no lexical owner: a computed works out its value, a watch or `Computed::reading`
+  // reads, a cleanup runs; cleared again where an effect runs or a scope or owner is entered)
+  mut lexical_owner_blocked : Bool
+  owner_blocked_stack : Array[Bool]
   owner_stack : Array[Int]
   owner_gen_stack : Array[Int]
   owner_maker_stack : Array[Option[(Int) -> Option[ReactiveNode]]]
@@ -169,6 +173,8 @@ let g : GraphState = GraphState::{
   owner_gen_stack: [],
   owner_maker_stack: [],
   owner_arg_stack: [],
+  lexical_owner_blocked: false,
+  owner_blocked_stack: [],
   queued: [],
   flushing: 0,
   afters: [],

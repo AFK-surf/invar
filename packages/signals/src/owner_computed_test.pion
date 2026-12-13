@@ -1,0 +1,462 @@
+// Computeds owned by their lexical owner (`Computed::retire` when it stops), `on_cleanup`, `detached` and the
+// broadcast constructors.
+
+fn oc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn oc_counts() -> (Int, Int) {
+  (live_node_count(), live_link_count())
+}
+
+fn oc_same_counts(before : (Int, Int), msg : String) -> Unit {
+  let (n, l) = oc_counts()
+  oc_check(n == before.0 && l == before.1, msg + ": nodes \{n} (was \{before.0}), links \{l} (was \{before.1})")
+}
+
+test "owned computed: read untracked in an effect_scope, let go with it (nodes and links back to zero)" {
+  let before = oc_counts()
+  let src = signal(1)
+  let mid = signal(10)
+  let seen : Array[Int] = []
+  let stop = effect_scope(fn() -> Unit {
+    let c = computed(fn(_) { src.get() + mid.get() })
+    // (read once untracked: it keeps a node and its edges to `src` and `mid` with nobody following it)
+    seen.push(untracked(fn() -> Int { c.get() }))
+  })
+  oc_check(seen == [11], "computed read untracked inside the scope")
+  oc_check(live_node_count() > before.0, "the untracked read keeps the computed and its sources in the graph")
+  stop()
+  oc_same_counts(before, "a computed read untracked is let go with its scope")
+  src.set(2)
+  oc_same_counts(before, "writing its source after the scope stopped allocates nothing")
+}
+
+test "owned computed: made under a lazy owner (as a View makes it), let go as that owner stops" {
+  let before = oc_counts()
+  let calls = [0]
+  let made : TestBox[ReactiveNode] = TestBox::{ item: None }
+  let maker = fn(_arg : Int) -> Option[ReactiveNode] {
+    calls[0] += 1
+    let o = scope_new()
+    made.item = Some(o)
+    Some(o)
+  }
+  let src = signal(3)
+  let held : TestBox[Computed[Int]] = TestBox::{ item: None }
+  let depth = push_lazy_owner(maker, 7)
+  let was = push_untracked()
+  let c = computed(fn(_) { src.get() * 2 })
+  held.item = Some(c)
+  oc_check(c.get() == 6, "computed read untracked as the view is made")
+  pop_untracked(was)
+  pop_owner(depth)
+  oc_check(calls[0] == 1, "the lazy owner is made once for the computed")
+  match made.item {
+    Some(o) => scope_stop(o)
+    None => panic("expected the lazy owner")
+  }
+  oc_same_counts(before, "the computed is let go with the lazy owner")
+  oc_check(c.state.retired && c.state.node_id < 0, "retired, holding no node")
+  // (still readable: worked out anew, followed by nothing, let go again as it is read untracked by an effect's end)
+  src.set(4)
+  oc_check(c.get() == 8, "a retired computed read again works its value out anew")
+}
+
+test "owned computed: an owner stopping never freezes readers outside it; their going lets it go" {
+  let before = oc_counts()
+  let src = signal(1)
+  let held : TestBox[Computed[Int]] = TestBox::{ item: None }
+  let stop_scope = effect_scope(fn() -> Unit {
+    held.item = Some(computed(fn(_) { src.get() * 10 }))
+  })
+  let c = match held.item {
+    Some(c) => c
+    None => panic("expected the computed")
+  }
+  let seen : Array[Int] = []
+  // (followed from outside the scope that made it)
+  let stop_outer = detached(fn() { effect(fn() -> Unit { seen.push(c.get()) }) })
+  oc_check(seen == [10], "the outside effect reads it")
+  stop_scope()
+  oc_check(c.state.retired, "retired as its owner stopped")
+  oc_check(c.watched(), "still followed by the outside effect")
+  src.set(2)
+  oc_check(seen == [10, 20], "the outside reader is still told after the owner stopped")
+  src.set(3)
+  oc_check(seen == [10, 20, 30], "and again")
+  stop_outer()
+  oc_check(c.state.node_id < 0, "let go once its last reader went")
+  oc_check(c.state.ctx_enter is None && !c.state.cached_clean, "its reactive context let go with its node")
+  oc_same_counts(before, "nothing left once the outside reader went")
+}
+
+test "owned computed: Computed::dispose still cuts a followed computed off (unchanged)" {
+  let src = signal(1)
+  let c = computed(fn(_) { src.get() + 1 })
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(c.get()) })
+  c.dispose()
+  src.set(5)
+  oc_check(seen == [2], "dispose cuts the computed off from its source even while followed")
+  stop()
+}
+
+test "owned computed: retire while it works its value out (untracked and followed) is safe" {
+  let before = oc_counts()
+  let src = signal(1)
+  // (retired from inside its own getter, read untracked: let go once the read ends)
+  let me : TestBox[Computed[Int]] = TestBox::{ item: None }
+  let c = computed(fn(_) {
+    let v = src.get()
+    match me.item {
+      Some(self_c) => self_c.retire()
+      None => ()
+    }
+    v + 100
+  })
+  me.item = Some(c)
+  oc_check(c.get() == 101, "value worked out while retiring itself")
+  oc_check(c.state.node_id < 0, "let go as its read ended")
+  oc_same_counts(before, "nothing left after retiring mid-read")
+
+  // (retired from inside its getter while an effect follows it: kept for the effect, let go as the effect goes)
+  let me2 : TestBox[Computed[Int]] = TestBox::{ item: None }
+  let c2 = computed(fn(_) {
+    let v = src.get()
+    match me2.item {
+      Some(self_c) => self_c.retire()
+      None => ()
+    }
+    v * 3
+  })
+  me2.item = Some(c2)
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit { seen.push(c2.get()) })
+  src.set(2)
+  oc_check(seen == [3, 6], "a computed retired mid-read keeps telling its reader")
+  // (read inside Computed::reading of itself while it is retired: deferred as well)
+  let c3 = computed(fn(_) { src.get() })
+  let _ = c3.reading(fn() -> Int {
+    c3.retire()
+    c3.state.node_id
+  })
+  stop()
+  oc_check(c2.state.node_id < 0 && c3.state.node_id < 0, "both let go")
+  oc_same_counts(before, "nothing left after the reader went")
+}
+
+test "owned computed: one made lazily inside a reader's read is not hung on whoever reads it" {
+  let before = oc_counts()
+  let src = signal(1)
+  let lazy : TestBox[Computed[Int]] = TestBox::{ item: None }
+  // (a cache made the first time it is read, as Tree caches are: by an effect's read, or a computed's getter)
+  let get_lazy = fn() -> Int {
+    let c = match lazy.item {
+      Some(c) => c
+      None => {
+        let c = computed(fn(_) { src.get() + 1 })
+        lazy.item = Some(c)
+        c
+      }
+    }
+    c.get()
+  }
+  let outer = computed(fn(_) { get_lazy() })
+  let held_w : TestBox[Watch] = TestBox::{ item: None }
+  let stop_scope = effect_scope(fn() -> Unit {
+    let w = watch(fn() { () })
+    held_w.item = Some(w)
+    let _ = w.read(fn() -> Int { outer.get() })
+  })
+  stop_scope()
+  let w = match held_w.item {
+    Some(w) => w
+    None => panic("expected the watch")
+  }
+  match lazy.item {
+    Some(c) => oc_check(!c.state.retired, "made inside a computed's getter: hung on no owner")
+    None => panic("expected the lazy computed")
+  }
+  oc_check(w.gone(), "the watch went with its scope")
+  outer.dispose()
+  match lazy.item {
+    Some(c) => c.dispose()
+    None => ()
+  }
+  oc_same_counts(before, "nothing left")
+}
+
+test "on_cleanup: LIFO with child effects and scopes, nested, before an effect runs again, none without an owner" {
+  let before = oc_counts()
+  let order : Array[String] = []
+  let stop = effect_scope(fn() -> Unit {
+    on_cleanup(fn() { order.push("a") })
+    let _ = effect(fn() -> Unit {
+      on_cleanup(fn() { order.push("e1") })
+      on_cleanup(fn() { order.push("e2") })
+    })
+    let _ = effect_scope(fn() -> Unit {
+      on_cleanup(fn() { order.push("inner1") })
+      on_cleanup(fn() { order.push("inner2") })
+    })
+    on_cleanup(fn() { order.push("b") })
+  })
+  oc_check(order.length() == 0, "nothing runs before the scope stops")
+  stop()
+  oc_check(order == ["b", "inner2", "inner1", "e2", "e1", "a"], "reverse order of registration")
+  oc_same_counts(before, "cleanups leave nothing behind")
+
+  // (an effect: its cleanups run before it runs again, then as it is stopped, untracked)
+  let src = signal(0)
+  let other = signal(0)
+  let runs = [0]
+  let log : Array[String] = []
+  let stop_e = effect(fn() -> Unit {
+    let v = src.get()
+    runs[0] += 1
+    on_cleanup(fn() {
+      // (read untracked: never followed by the effect)
+      let _ = other.get()
+      log.push("c\{v}")
+    })
+  })
+  src.set(1)
+  oc_check(log == ["c0"], "cleanup ran before the effect ran again")
+  other.set(1)
+  oc_check(runs[0] == 2, "a read inside the cleanup is not followed")
+  stop_e()
+  oc_check(log == ["c0", "c1"], "cleanup ran as the effect stopped")
+  oc_same_counts(before, "nothing left after the effect")
+
+  // (no owner: nothing hung, never run)
+  let ran = [false]
+  on_cleanup(fn() { ran[0] = true })
+  oc_same_counts(before, "on_cleanup without an owner allocates nothing")
+  oc_check(!ran[0], "on_cleanup without an owner never runs")
+}
+
+test "detached: never materializes an outer lazy owner; what it makes outlives the outer owner" {
+  let before = oc_counts()
+  let calls = [0]
+  let maker = fn(_arg : Int) -> Option[ReactiveNode] {
+    calls[0] += 1
+    Some(scope_new())
+  }
+  let src = signal(1)
+  let seen : Array[Int] = []
+  let cleaned = [false]
+  let depth = push_lazy_owner(maker, 1)
+  let (stop_eff, c) = detached(fn() {
+    on_cleanup(fn() { cleaned[0] = true })
+    let c = computed(fn(_) { src.get() })
+    let stop_eff = effect(fn() -> Unit { seen.push(src.get()) })
+    (stop_eff, c)
+  })
+  pop_owner(depth)
+  oc_check(calls[0] == 0, "detached made nothing of the outer lazy owner")
+  oc_check(!c.state.retired, "a computed made detached is owned by nobody")
+  oc_check(!cleaned[0], "on_cleanup inside detached hangs on no owner")
+  oc_check(g.owner_depth == 0, "owner stack balanced")
+
+  // (inside an effect: what detached makes is not its child, so it survives the effect running again and stopping)
+  let inner_runs = [0]
+  let inner_stop : TestBox[() -> Unit] = TestBox::{ item: None }
+  let stop_outer = effect(fn() -> Unit {
+    let _ = src.get()
+    if inner_stop.item is None {
+      inner_stop.item = Some(detached(fn() { effect(fn() -> Unit { inner_runs[0] += 1 }) }))
+    }
+  })
+  src.set(2)
+  stop_outer()
+  oc_check(seen == [1, 2], "the detached effect follows its source")
+  oc_check(inner_runs[0] == 1, "the detached inner effect ran once")
+  match inner_stop.item {
+    Some(f) => {
+      oc_check(live_node_count() > before.0, "the detached inner effect outlived the outer effect")
+      f()
+    }
+    None => panic("expected the inner effect")
+  }
+  stop_eff()
+  c.dispose()
+  oc_same_counts(before, "nothing left once stopped by hand")
+}
+
+test "broadcast_signal / broadcast_computed: marked as broadcasts, so writes reaching many readers raise no fan-out" {
+  let hits : Array[Int] = []
+  fanout_limit.v = 3
+  on_fanout.v = Some(fn(_loc : Option[String], n : Int) -> Unit { hits.push(n) })
+  let theme = broadcast_signal(0)
+  let plain = signal(0)
+  let base = signal(1)
+  let lang = broadcast_computed(fn(_) { base.get() * 2 })
+  let stops : Array[() -> Unit] = []
+  for _i in 0..<4 {
+    stops.push(effect(fn() -> Unit { let _ = theme.get() }))
+    stops.push(effect(fn() -> Unit { let _ = plain.get() }))
+    stops.push(effect(fn() -> Unit { let _ = lang.get() }))
+  }
+  oc_check(theme.state.broadcast && g.nodes[theme.state.node_id].broadcast, "broadcast_signal marks its node")
+  oc_check(lang.state.broadcast && g.nodes[lang.state.node_id].broadcast, "broadcast_computed marks its node")
+  theme.set(1)
+  oc_check(hits.length() == 0, "a broadcast signal's write is no fan-out")
+  base.set(2)
+  oc_check(hits.length() == 0, "a broadcast computed's readers told is no fan-out")
+  plain.set(1)
+  oc_check(hits == [4], "a plain signal read by 4 still is")
+  fanout_limit.v = 0
+  on_fanout.v = None
+  for s in stops {
+    s()
+  }
+}
+
+test "lexical owner: nothing made inside a Watch::read (tracked, untracked, resting or gone) is hung on the scope around it" {
+  let before = oc_counts()
+  let src = signal(1)
+  let made : Array[Computed[Int]] = []
+  let w = watch(fn() { () })
+  let resting = watch(fn() { () })
+  let rest_scope = scope_new()
+  let gone = watch(fn() { () })
+  gone.stop()
+  let depth = push_owner(Some(rest_scope))
+  let in_rest = watch(fn() { () })
+  pop_owner(depth)
+  let _ = resting
+  let wake = rest(rest_scope)
+  let stop = effect_scope(fn() -> Unit {
+    // (read untracked inside a tracked watch read: active_sub cleared, still no owner)
+    let _ = w.read(fn() -> Int {
+      untracked(fn() -> Int {
+        let c = computed(fn(_) { src.get() })
+        made.push(c)
+        c.get()
+      })
+    })
+    // (a resting watch and a gone one read f untracked)
+    let _ = in_rest.read(fn() -> Int {
+      let c = computed(fn(_) { src.get() + 1 })
+      made.push(c)
+      0
+    })
+    let _ = gone.read(fn() -> Int {
+      let c = computed(fn(_) { src.get() + 2 })
+      made.push(c)
+      0
+    })
+  })
+  stop()
+  oc_check(made.length() == 3, "three made")
+  for c in made {
+    oc_check(!c.state.retired, "made inside a watch's read: hung on no owner")
+  }
+  wake()
+  scope_stop(rest_scope)
+  w.stop()
+  resting.stop()
+  for c in made {
+    c.dispose()
+  }
+  oc_same_counts(before, "nothing left")
+}
+
+test "lexical owner: cleanups never make an outer lazy owner (effect_oper, run_cleanup)" {
+  let calls = [0]
+  let maker = fn(_arg : Int) -> Option[ReactiveNode] {
+    calls[0] += 1
+    Some(scope_new())
+  }
+  let src = signal(0)
+  let made : Array[Computed[Int]] = []
+  let stop = effect_cleanup(fn() {
+    let _ = src.get()
+    fn() {
+      made.push(computed(fn(_) { 1 }))
+      on_cleanup(fn() { () })
+    }
+  })
+  let stop_scope = effect_scope(fn() -> Unit {
+    on_cleanup(fn() { made.push(computed(fn(_) { 2 })) })
+  })
+  let depth = push_lazy_owner(maker, 1)
+  // (an effect running again under the lazy frame: its cleanup runs, run_cleanup)
+  src.set(1)
+  stop()
+  stop_scope()
+  pop_owner(depth)
+  oc_check(calls[0] == 0, "no cleanup made the outer lazy owner: \{calls[0]}")
+  oc_check(made.length() == 3, "the cleanups ran: \{made.length()}")
+  for c in made {
+    oc_check(!c.state.retired, "made in a cleanup: hung on no owner")
+  }
+}
+
+test "lexical owner: an effect_scope made inside a computed's getter owns what is made in it" {
+  let before = oc_counts()
+  let src = signal(1)
+  let order : Array[String] = []
+  let stops : Array[() -> Unit] = []
+  let inner : Array[Computed[Int]] = []
+  let c = computed(fn(_) {
+    let v = src.get()
+    if stops.length() == 0 {
+      stops.push(
+        effect_scope(fn() -> Unit {
+          on_cleanup(fn() { order.push("scope cleanup") })
+          let ic = computed(fn(_) { 7 })
+          let _ = untracked(fn() -> Int { ic.get() })
+          inner.push(ic)
+        }),
+      )
+    }
+    v
+  })
+  oc_check(c.get() == 1, "worked out")
+  stops[0]()
+  oc_check(order == ["scope cleanup"], "the scope's on_cleanup ran as it stopped")
+  oc_check(inner[0].state.retired && inner[0].state.node_id < 0, "the scope's computed let go with it")
+  c.dispose()
+  oc_same_counts(before, "nothing left")
+}
+
+test "on_cleanup: one stopping an earlier child effect still runs the cleanups before it, before the effect runs again" {
+  let src = signal(0)
+  let log : Array[String] = []
+  let stop = effect(fn() -> Unit {
+    let v = src.get()
+    log.push("run\{v}")
+    on_cleanup(fn() { log.push("a\{v}") })
+    let stop_child = effect(fn() -> Unit { () })
+    on_cleanup(fn() {
+      log.push("b\{v}")
+      stop_child()
+    })
+  })
+  src.set(1)
+  oc_check(log == ["run0", "b0", "a0", "run1"], "LIFO before running again, the stopped child skipped nothing: \{log.join(",")}")
+  stop()
+  oc_check(log == ["run0", "b0", "a0", "run1", "b1", "a1"], "and as it stops: \{log.join(",")}")
+}
+
+test "on_cleanup: a cleanup stopping its own scope and making a new one in its slot leaves the new one alive" {
+  let marks : Array[String] = []
+  let made : Array[() -> Unit] = []
+  let self_stop : Array[() -> Unit] = []
+  let stop = effect_scope(fn() -> Unit {
+    on_cleanup(fn() {
+      self_stop[0]()
+      made.push(effect_scope(fn() -> Unit { on_cleanup(fn() { marks.push("new scope let go") }) }))
+    })
+  })
+  self_stop.push(stop)
+  stop()
+  oc_check(made.length() == 1, "the new scope was made")
+  oc_check(marks.length() == 0, "the new scope is still alive")
+  made[0]()
+  oc_check(marks == ["new scope let go"], "the new scope stops by its own hand, its cleanup run")
+}

@@ -369,28 +369,31 @@ fn View::dir_memo(self : View) -> signals::Computed[Option[Direction]] {
     _ => {
       self.tree.dirs_touched = true
       let s = self.dir_slot()
-      let m = signals::computed_by(
-        fn(_prev : Option[Option[Direction]]) -> Option[Direction] {
-          match s.get() {
-            Some(d) => Some(d)
-            Option::None => {
-              guard self.alive() else { return Option::None }
-              // (where it is held followed: taken in elsewhere, linked to another, worked out again)
-              self.tree.track_parent_of(self.at, self.gen)
-              let next = if self.tree.context_origins.is_empty() {
-                self.parent()
-              } else {
-                self.context_parent_step(track_physical=false).0
-              }
-              match next {
-                Some(p) => p.dir_memo().get()
-                Option::None => Option::None
+      // (kept by the tree and let go with the node, Tree::drop_dir_at: no owner of its own, none made for it)
+      let m = signals::detached(fn() {
+        signals::computed_by(
+          fn(_prev : Option[Option[Direction]]) -> Option[Direction] {
+            match s.get() {
+              Some(d) => Some(d)
+              Option::None => {
+                guard self.alive() else { return Option::None }
+                // (where it is held followed: taken in elsewhere, linked to another, worked out again)
+                self.tree.track_parent_of(self.at, self.gen)
+                let next = if self.tree.context_origins.is_empty() {
+                  self.parent()
+                } else {
+                  self.context_parent_step(track_physical=false).0
+                }
+                match next {
+                  Some(p) => p.dir_memo().get()
+                  Option::None => Option::None
+                }
               }
             }
-          }
-        },
-        same=opt_dir_same,
-      )
+          },
+          same=opt_dir_same,
+        )
+      })
       m.set_broadcast(true)
       self.tree.dir_memos.set(self.at, (self.gen, m))
       m

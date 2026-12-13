@@ -107,10 +107,13 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
     }
   }
   let source = signals::signal_by(value, same=fn(_, _) { false })
-  let memo = signals::computed_by(
-    fn(_prev : Option[T]) -> T { eval_live_ctx(source.get()) },
-    same=self.same,
-  )
+  // (let go with the node by hand, below: no owner of its own, none made for it)
+  let memo = signals::detached(fn() {
+    signals::computed_by(
+      fn(_prev : Option[T]) -> T { eval_live_ctx(source.get()) },
+      same=self.same,
+    )
+  })
   if self.broadcast {
     memo.set_broadcast(true)
   }

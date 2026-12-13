@@ -1,0 +1,77 @@
+// A computed made as a view is made belongs to that view's owner: read untracked (never followed), it is let go with
+// the view rather than kept in the graph for good; a computed the tree keeps for itself (View::memo, the direction and
+// words face caches) makes no owner for the view.
+
+fn owned_computed_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "owned computed: made and read untracked as a shown view is made, let go as it is hidden" {
+  let src = signals::signal(1)
+  let shown = signals::signal(true)
+  let read : Array[Int] = []
+  let kept : Array[signals::Computed[Int]] = []
+  let shown_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.show(
+      fn() { shown.get() },
+      fn(v : View) {
+        v.height(Is(Some(16.0)))
+        let c = signals::computed(fn(_) { src.get() * 2 })
+        kept.push(c)
+        read.push(c.untracked())
+        shown_ids.push(v.id())
+      },
+      at_once=true,
+    )
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  owned_computed_check(read == [2], "read as the view is made")
+  owned_computed_check(t.nodes[shown_ids[0].at].owner is Some(_), "the view's owner is made for the computed")
+  let with_view = (signals::live_node_count(), signals::live_link_count())
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  owned_computed_check(kept[0].peek() is Some(2) && !kept[0].watched(), "the computed followed by nothing")
+  let (n, l) = (signals::live_node_count(), signals::live_link_count())
+  // (the computed, its edge to `src`, `src` itself, its owner and the owner's hold on it: all let go)
+  owned_computed_check(n <= with_view.0 - 3 && l <= with_view.1 - 2, "let go with the view: nodes \{n} (\{with_view.0}), links \{l} (\{with_view.1})")
+  src.set(5)
+  t.frame(200.0, 200.0, now=32.0)
+  owned_computed_check(kept[0].peek() is Some(2), "not worked out again once let go")
+  t.dispose()
+}
+
+test "owned computed: View::memo makes no owner for its view" {
+  let src = signals::signal(1)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.box(fn(v : View) {
+      let m = v.memo(fn() { src.get() + 1 })
+      let _ = m
+      ids.push(v.id())
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  owned_computed_check(t.nodes[ids[0].at].owner is None, "View::memo keeps its computed by hand: no owner made")
+  t.dispose()
+}
+
+test "owned computed: View::memo_by makes no owner for its view" {
+  let src = signals::signal(1)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.box(fn(v : View) {
+      let m = v.memo_by(fn() { src.get() + 1 }, fn(a, b) { a == b })
+      let _ = m
+      ids.push(v.id())
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  owned_computed_check(t.nodes[ids[0].at].owner is None, "View::memo_by keeps its computed by hand: no owner made")
+  t.dispose()
+}
