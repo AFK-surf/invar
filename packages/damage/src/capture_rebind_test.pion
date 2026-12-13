@@ -1,0 +1,220 @@
+// Glass shares the capture of glass of its capture drawn before it, or takes its own, by what is drawn between the
+// two: a lens (8), a blur layer's start or end (14, 15) or glass of another capture end the sharing, as every renderer
+// binds them (glass_damage.h mb_glass_binding_boundary, `tid != bound`). A unit far from the glass that starts or stops
+// being one of those changes what the glass after it shows, though nothing near it differs: that glass is drawn again.
+
+/// Units far off, at 380, 280: `kinds` of them, or plain marks where 0; glass of capture -9 where -1.
+fn cr_far(kinds : Array[Int]) -> Array[(Double, Double, Double, Double, Int)] {
+  let out : Array[(Double, Double, Double, Double, Int)] = []
+  for kind in kinds {
+    out.push((380.0, 280.0, 4.0, 4.0, if kind < 0 { 5 } else { kind }))
+  }
+  out
+}
+
+/// A ground, a capsule of glass, a mark under the bar, `far` at `at` (0 before the capsule, 1 between the two glass,
+/// 2 after the bar), and a bar of glass of the capsule's capture; `third`: another bar of it after.
+fn cr_frame(far : Array[Int], at~ : Int = 1, third~ : Bool = false) -> FixedArray[Float] {
+  let units : Array[(Double, Double, Double, Double, Int)] = [(0.0, 0.0, 400.0, 300.0, 0)]
+  let farr = cr_far(far)
+  if at == 0 {
+    for u in farr { units.push(u) }
+  }
+  units.push((40.0, 40.0, 120.0, 30.0, 6))
+  units.push((200.0, 80.0, 40.0, 40.0, 0))
+  if at == 1 {
+    for u in farr { units.push(u) }
+  }
+  units.push((40.0, 76.0, 300.0, 60.0, 6))
+  if third {
+    units.push((40.0, 142.0, 300.0, 30.0, 6))
+  }
+  if at == 2 {
+    for u in farr { units.push(u) }
+  }
+  let a = mk_frame(units)
+  for k in 0..<units.length() {
+    let o = k * 60
+    let (x, _, _, _, kind) = units[k]
+    if kind == 6 || (kind == 5 && x == 380.0) {
+      a[o + 20] = if x == 380.0 { -9.0 } else { -5.0 }
+      a[o + 7] = 4.0
+    }
+    if kind == 14 {
+      a[o + 6] = 1.0
+    }
+  }
+  a
+}
+
+fn cr_say(got : Array[(Double, Double, Double, Double)]) -> String {
+  let mut s = got.length().to_string() + " parts:"
+  for p in got {
+    s = s + " " + p.0.to_string() + "," + p.1.to_string() + " " + p.2.to_string() + "x" + p.3.to_string()
+  }
+  s
+}
+
+fn cr_whole(got : Array[(Double, Double, Double, Double)]) -> Bool {
+  for p in got {
+    if p.2 < 0.0 {
+      return true
+    }
+  }
+  false
+}
+
+/// From `a` to `b`, the parts hold the box x0, y0 to x1, y1 (not by drawing all).
+fn cr_redrawn(a : FixedArray[Float], b : FixedArray[Float], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let got = next_frame(seen_frame(a), b)
+  !cr_whole(got) && gd_holds(got, x0, y0, x1, y1)
+}
+
+test "capture rebind: a far unit that stops being a blur layer redraws the glass after it" {
+  let got = next_frame(seen_frame(cr_frame([14, 15])), cr_frame([0, 0]))
+  if cr_whole(got) || !gd_holds(got, 40.0, 76.0, 340.0, 136.0) {
+    panic("the bar is not drawn again: " + cr_say(got))
+  }
+}
+
+test "capture rebind: a far unit that becomes a blur layer redraws the glass after it" {
+  let got = next_frame(seen_frame(cr_frame([0, 0])), cr_frame([14, 15]))
+  if cr_whole(got) || !gd_holds(got, 40.0, 76.0, 340.0, 136.0) {
+    panic("the bar is not drawn again: " + cr_say(got))
+  }
+}
+
+test "capture rebind: a far lens or glass of another capture, come or gone, redraws the glass after it" {
+  for far in [8, -1] {
+    debug_assert(cr_redrawn(cr_frame([0]), cr_frame([far]), 40.0, 76.0, 340.0, 136.0), "come: " + far.to_string())
+    debug_assert(cr_redrawn(cr_frame([far]), cr_frame([0]), 40.0, 76.0, 340.0, 136.0), "gone: " + far.to_string())
+  }
+}
+
+test "capture rebind: a far unit come or gone among units in between redraws the glass, more units than before" {
+  // (the frames of unequal length: compared by their common head and tail)
+  debug_assert(cr_redrawn(cr_frame([]), cr_frame([14, 15]), 40.0, 76.0, 340.0, 136.0), "come")
+  debug_assert(cr_redrawn(cr_frame([14, 15]), cr_frame([]), 40.0, 76.0, 340.0, 136.0), "gone")
+  debug_assert(cr_redrawn(cr_frame([]), cr_frame([8]), 40.0, 76.0, 340.0, 136.0), "a lens come")
+  debug_assert(cr_redrawn(cr_frame([-1]), cr_frame([]), 40.0, 76.0, 340.0, 136.0), "glass of another gone")
+}
+
+test "capture rebind: a far change before both glass or after both leaves the bar alone" {
+  for at in [0, 2] {
+    for far in [[14, 15], [8, 0], [-1, 0]] {
+      for dir in [false, true] {
+        let a = cr_frame(if dir { far } else { [0, 0] }, at~)
+        let b = cr_frame(if dir { [0, 0] } else { far }, at~)
+        let got = next_frame(seen_frame(a), b)
+        let what = "at " + at.to_string() + " kind " + far[0].to_string() + ": " + cr_say(got)
+        debug_assert(!cr_whole(got), "not all: " + what)
+        debug_assert(!gd_holds(got, 40.0, 76.0, 340.0, 136.0), "the bar not drawn again: " + what)
+      }
+    }
+  }
+}
+
+test "capture rebind: with three of a capture, the breaker between the first two redraws both after it" {
+  for dir in [false, true] {
+    let a = cr_frame(if dir { [14, 15] } else { [0, 0] }, third=true)
+    let b = cr_frame(if dir { [0, 0] } else { [14, 15] }, third=true)
+    let got = next_frame(seen_frame(a), b)
+    debug_assert(!cr_whole(got), "not all: " + cr_say(got))
+    debug_assert(gd_holds(got, 40.0, 76.0, 340.0, 136.0), "the second: " + cr_say(got))
+    debug_assert(gd_holds(got, 40.0, 142.0, 340.0, 172.0), "the third: " + cr_say(got))
+  }
+}
+
+test "capture rebind: an unchanged frame with glass and breakers is nothing" {
+  let a = cr_frame([14, 15], third=true)
+  debug_assert(next_frame(seen_frame(a), cr_frame([14, 15], third=true)).length() == 0, "nothing")
+}
+
+/// Group of one unit at the far corner: `kind` there (0 a plain mark).
+fn cr_far_group(kind : Int) -> FixedArray[Float] {
+  let g = mk_frame([(380.0, 280.0, 4.0, 4.0, kind)])
+  if kind == 14 {
+    g[6] = 1.0
+  }
+  g
+}
+
+fn cr_glass_group(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] {
+  let g = mk_frame([(x, y, w, h, 6)])
+  g[20] = -5.0
+  g[7] = 4.0
+  g
+}
+
+/// The capsule (group 10), the far units (11, 12) and the bar (13), each by a header.
+fn cr_headed_groups(d : Damage, layer : Bool) -> Unit {
+  d.group_set(10, cr_glass_group(40.0, 40.0, 120.0, 30.0), 1)
+  cr_far_set(d, layer)
+  d.group_set(13, cr_glass_group(40.0, 76.0, 300.0, 60.0), 1)
+}
+
+/// The far groups alone set again.
+fn cr_far_set(d : Damage, layer : Bool) -> Unit {
+  d.group_set(11, cr_far_group(if layer { 14 } else { 0 }), 1)
+  d.group_set(12, cr_far_group(if layer { 15 } else { 0 }), 1)
+}
+
+fn cr_headed() -> FixedArray[Float] {
+  gd_frame([(10, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0), (12, 0, 1, 0.0, 0.0), (13, 0, 1, 0.0, 0.0)])
+}
+
+test "capture rebind: headers, the far groups set again as a blur layer or not, redraw the bar's group" {
+  for dir in [false, true] {
+    let d = Damage::new()
+    cr_headed_groups(d, dir)
+    let _ = gd_next(d, cr_headed())
+    cr_far_set(d, !dir)
+    let got = gd_next(d, cr_headed())
+    debug_assert(!cr_whole(got) && gd_holds(got, 40.0, 76.0, 340.0, 136.0), "next: " + cr_say(got))
+    // (the same by the fast path of moved headers)
+    let e = Damage::new()
+    cr_headed_groups(e, dir)
+    let _ = gd_next(e, cr_headed())
+    cr_far_set(e, !dir)
+    match gd_moved(e, cr_headed(), [2, 3]) {
+      Some(p) => debug_assert(!cr_whole(p) && gd_holds(p, 40.0, 76.0, 340.0, 136.0), "moved: " + cr_say(p))
+      None => debug_assert(false, "moved is Some")
+    }
+  }
+}
+
+test "capture rebind: headers, the far groups set again after the bar, leave it alone" {
+  let frame = gd_frame([(10, 0, 1, 0.0, 0.0), (13, 0, 1, 0.0, 0.0), (11, 0, 1, 0.0, 0.0), (12, 0, 1, 0.0, 0.0)])
+  for dir in [false, true] {
+    let d = Damage::new()
+    cr_headed_groups(d, dir)
+    let _ = gd_next(d, frame)
+    cr_far_set(d, !dir)
+    let got = gd_next(d, frame)
+    debug_assert(!cr_whole(got) && !gd_holds(got, 40.0, 76.0, 340.0, 136.0), "next: " + cr_say(got))
+  }
+}
+
+test "capture rebind: a blur layer's start and end set again in one group between the glass redraws the bar" {
+  // (the capsule; group 20, by a header with room for its two: a layer's start and end or two marks; the bar)
+  let group = fn(layer : Bool) -> FixedArray[Float] {
+    let g = mk_frame([(380.0, 280.0, 4.0, 4.0, if layer { 14 } else { 0 }), (380.0, 280.0, 4.0, 4.0, if layer { 15 } else { 0 })])
+    if layer {
+      g[6] = 1.0
+    }
+    g
+  }
+  let frame = make_floats(5 * 60, f0)
+  blit_floats(mk_frame([(0.0, 0.0, 400.0, 300.0, 0)]), 0, frame, 0, 60)
+  blit_floats(cr_glass_group(40.0, 40.0, 120.0, 30.0), 0, frame, 60, 60)
+  gd_head(frame, 2, 20, 2, 0.0, 0.0)
+  blit_floats(cr_glass_group(40.0, 76.0, 300.0, 60.0), 0, frame, 4 * 60, 60)
+  for dir in [false, true] {
+    let d = Damage::new()
+    d.group_set(20, group(dir), 2)
+    let _ = gd_next(d, frame)
+    d.group_set(20, group(!dir), 2)
+    let got = gd_next(d, frame)
+    debug_assert(!cr_whole(got) && gd_holds(got, 40.0, 76.0, 340.0, 136.0), "next: " + cr_say(got))
+  }
+}

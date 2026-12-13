@@ -291,6 +291,9 @@ pub struct Damage {
   mut moved_hits : Int
   /// Count of frames that succeeded on the `Damage::occlude_moved` fast path.
   mut occlude_moved_hits : Int
+  /// Whether a unit Damage::changed compares changed where the binding of glass to captures may differ
+  /// (Damage::note_rebind).
+  mut rebind : Bool
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -372,6 +375,7 @@ pub fn Damage::new() -> Damage {
     shift_now: None,
     moved_hits: 0,
     occlude_moved_hits: 0,
+    rebind: false,
   }
 }
 
@@ -627,6 +631,9 @@ pub fn Damage::moved(
   let changed : Array[(Int, Int, Int)] = []
   let seen_u : Array[Int] = []
   let prev = self.prev
+  // (a header saying another group, or of one set since, where either binds glass to captures: the binding as it was
+  // kept, to tell the glass that so draws with another capture, Damage::rebound)
+  let mut rebinds = false
   for k in moved {
     let u = self.unit_for_raw(k)
     guard u >= 0 && u < self.n else { return None }
@@ -650,6 +657,15 @@ pub fn Damage::moved(
         // whole, where no shift is said, has none of them where they were)
         if (shift_ok || !offset_only(prev, u, inst, k)) && self.is_list_head_pair(prev, u, inst, k) {
           return None
+        }
+        let o = k * inst_size
+        let ou = u * inst_size
+        // (diff below 0: its groups set since)
+        if !rebinds &&
+        (diff < 0 || prev[ou + 12] != inst[o + 12] || prev[ou + 13] != inst[o + 13] || prev[ou + 14] != inst[o + 14] || self.stale.length() > 0) &&
+        (self.group_binds(prev[ou + 12].to_int(), true, 0) || self.group_binds(inst[o + 12].to_int(), false, 0)) &&
+        (diff < 0 || prev[ou + 12] != inst[o + 12] || prev[ou + 13] != inst[o + 13] || prev[ou + 14] != inst[o + 14] || !self.group_same(prev, u)) {
+          rebinds = true
         }
         changed.push((k, u, diff))
       }
@@ -692,6 +708,7 @@ pub fn Damage::moved(
   if self.kept_streams || !self.dirty_tids.is_empty() {
     return None
   }
+  let was_bound = if rebinds { Some(self.binds_of(prev, self.kept_seg, true)) } else { None }
   self.stamp += 1
   self.why = 0
   self.seen = []
@@ -752,6 +769,13 @@ pub fn Damage::moved(
       let _ = add_part(parts, was, orders=orders, order=u)
       let _ = add_part(parts, now, orders=orders, order=u)
     }
+  }
+  match was_bound {
+    Some(wb) =>
+    if self.rebound(wb, self.binds_of(prev, self.kept_seg, false), parts, orders, window, -1) {
+      self.step_known = false
+    }
+    None => ()
   }
   self.stale_clear()
   if parts.length() == 0 {
@@ -2044,6 +2068,7 @@ fn Damage::changed(
   self.tail_known = -1
   self.band_work = 0L
   self.asked_changed = -1
+  self.rebind = false
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
   let was = dmg_was
@@ -2189,6 +2214,20 @@ fn Damage::changed(
           } else if pki == 13 {
             any_head_old = true
           }
+          // (only kinds from 5 bind glass to captures, a header only moved not: Damage::note_rebind)
+          if !self.rebind &&
+          !(
+            pk == f13 &&
+            kv == f13 &&
+            self.stale.length() == 0 &&
+            prev[o + 12] == inst[o + 12] &&
+            prev[o + 13] == inst[o + 13] &&
+            prev[o + 14] == inst[o + 14]
+          ) {
+            self.note_rebind(prev, k, inst, k)
+          }
+        } else if kv >= f4_5 && !self.rebind {
+          self.note_rebind(prev, k, inst, k)
         }
         if shift_ok && shift_k < 0 && diff >= 0 && kv == f13 && offset_only(prev, k, inst, k) {
           shift_k = k
@@ -2224,6 +2263,7 @@ fn Damage::changed(
     self.is_list_head_pair(prev, head, inst, head) &&
     self.list_diff_try(prev, seg_old, n_old, inst, seg, count, head, scale, window, parts, orders, old_changed, head, shift_ok) {
       // (a list whose rows came, went or changed, said by its rows: Damage::list_diff_try)
+      self.note_rebind(prev, head, inst, head)
       self.step_known = false
       if parts_area(parts) > most_area {
         whole[0] = true
@@ -2237,19 +2277,27 @@ fn Damage::changed(
     }
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
+    // (what binds glass to captures among the units that differ: Damage::note_rebind)
+    let changed_far = fn(k_old : Int, k : Int, diff : Int) -> Unit {
+      if !self.rebind &&
+      ((k_old >= 0 && prev[k_old * inst_size + 5] >= f4_5) || (k >= 0 && inst[k * inst_size + 5] >= f4_5)) {
+        self.note_rebind(prev, k_old, inst, k)
+      }
+      changed(k_old, k, diff)
+    }
     if n_a == 0 {
       for j in 0..<n_b {
         if whole[0] {
           break
         }
-        changed(-1, head + j, 0)
+        changed_far(-1, head + j, 0)
       }
     } else if n_b == 0 {
       for i in 0..<n_a {
         if whole[0] {
           break
         }
-        changed(head + i, -1, 0)
+        changed_far(head + i, -1, 0)
       }
     } else {
       let ha = self.scratch_ha
@@ -2280,7 +2328,7 @@ fn Damage::changed(
         if x < in_a.length() && in_a[x] == i {
           x += 1
         } else {
-          changed(head + i, -1, 0)
+          changed_far(head + i, -1, 0)
         }
       }
       let mut y = 0
@@ -2291,7 +2339,7 @@ fn Damage::changed(
         if y < in_b.length() && in_b[y] == j {
           y += 1
         } else {
-          changed(-1, head + j, 0)
+          changed_far(-1, head + j, 0)
         }
       }
       if !whole[0] {
@@ -2322,11 +2370,11 @@ fn Damage::changed(
               let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
               let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
               if ko < 0 || kn < 0 {
-                changed(ko, kn, 0)
+                changed_far(ko, kn, 0)
               } else {
                 let diff = self.unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids)
                 if diff != -2 {
-                  changed(ko, kn, diff)
+                  changed_far(ko, kn, diff)
                 }
               }
             }
@@ -2336,13 +2384,13 @@ fn Damage::changed(
               if whole[0] {
                 break
               }
-              changed(head + i, -1, 0)
+              changed_far(head + i, -1, 0)
             }
             for j in in_b {
               if whole[0] {
                 break
               }
-              changed(-1, head + j, 0)
+              changed_far(-1, head + j, 0)
             }
           }
         }
@@ -2361,11 +2409,13 @@ fn Damage::changed(
     } else if self.is_list_head_pair(prev, shift_k, inst, shift_k) &&
     self.list_diff_try(prev, seg_old, n_old, inst, seg, count, shift_k, scale, window, parts, orders, old_changed, shift_k, shift_ok && self.shift_now is None) {
       // (a list moved whole as rows of it came, went or changed: said by its rows)
+      self.note_rebind(prev, shift_k, inst, shift_k)
       self.step_known = false
       if parts_area(parts) > most_area {
         whole[0] = true
       }
     } else {
+      self.note_rebind(prev, shift_k, inst, shift_k)
       changed(shift_k, shift_k, shift_diff)
     }
   }
@@ -2375,12 +2425,25 @@ fn Damage::changed(
     }
     let (k, diff) = one
     if self.list_diff_try(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, k, shift_ok && self.shift_now is None) {
+      self.note_rebind(prev, k, inst, k)
       self.step_known = false
       if parts_area(parts) > most_area {
         whole[0] = true
       }
     } else {
       changed(k, k, diff)
+    }
+  }
+  if self.rebind && !whole[0] {
+    // (a unit that binds glass to captures changed: the glass that so draws with another capture drawn again)
+    self.rebind = false
+    let was_bound = self.binds_of(prev, seg_old, true)
+    let now_bound = self.binds_of(inst, seg, false)
+    if self.rebound(was_bound, now_bound, parts, orders, window, if seg == seg_old { -1 } else { common_prefix }) {
+      self.step_known = false
+      if parts_area(parts) > most_area {
+        whole[0] = true
+      }
     }
   }
   if seg == seg_old {
@@ -2850,6 +2913,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     shift_now: None,
     moved_hits: self.moved_hits,
     occlude_moved_hits: self.occlude_moved_hits,
+    rebind: false,
   }
 }
 

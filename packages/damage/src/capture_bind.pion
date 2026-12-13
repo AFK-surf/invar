@@ -1,0 +1,260 @@
+// Which capture each glass draws with, as the renderers bind them: glass of a capture (slot 20 negative) takes a capture
+// of its own where the capture bound last is another, else draws with that one; a lens (8) or a blur layer's start or end
+// (14, 15) binds none (glass_damage.h mb_glass_binding_boundary, the renderers' `tid != bound`), a lens's content passed
+// over. A unit far from some glass that starts or stops being one of those changes, from the frame before, which glass
+// after it takes its own capture and so what it shows, though nothing near it differs: Damage::rebound draws that glass
+// again.
+
+/// Glass of capture `id` as the renderers bind it: whether it takes a capture of its own (`fresh`), what it draws in
+/// with what its capture takes in round it (`box`), and the unit it is of (`order`).
+struct CaptureBind {
+  id : Double
+  fresh : Bool
+  box : Rect
+  order : Int
+}
+
+/// Whether unit `k` of `a` is one the binding of glass to captures turns on: glass of a capture, a lens, a blur layer's
+/// start or end, or a header whose groups hold one (`old`: as the kept frame drew them).
+fn Damage::binds_at(self : Damage, a : FixedArray[Float], k : Int, old : Bool) -> Bool {
+  let o = k * inst_size
+  let kind = kind_at(a, k)
+  if is_glass(kind) {
+    return a[o + 20] < f0
+  }
+  is_layer(kind) || (kind == 13 && self.group_binds(a[o + 12].to_int(), old, 0))
+}
+
+/// Whether group `id`, or a group a header in it draws, holds glass of a capture, a lens or a blur layer's start or end.
+fn Damage::group_binds(self : Damage, id : Int, old : Bool, depth : Int) -> Bool {
+  match self.info(id, old) {
+    Some(g) => {
+      if g.glass.length() > 0 || g.layers.length() > 0 {
+        return true
+      }
+      if depth >= group_depth {
+        return false
+      }
+      for h in g.heads {
+        if self.group_binds(h.id, old, depth + 1) {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Whether unit `k_old` of the kept frame and `k` of this one, compared as a pair, bind glass alike: neither binds, both
+/// glass of one capture, the same layer's kind (a lens over as many), or headers saying the same of groups not set since.
+fn Damage::binds_alike(self : Damage, prev : FixedArray[Float], k_old : Int, inst : FixedArray[Float], k : Int) -> Bool {
+  let oo = k_old * inst_size
+  let o = k * inst_size
+  let ko = kind_at(prev, k_old)
+  let kn = kind_at(inst, k)
+  if ko == 13 || kn == 13 {
+    return ko == kn &&
+    self.stale.length() == 0 &&
+    prev[oo + 12] == inst[o + 12] &&
+    prev[oo + 13] == inst[o + 13] &&
+    prev[oo + 14] == inst[o + 14]
+  }
+  let go = is_glass(ko) && prev[oo + 20] < f0
+  let gn = is_glass(kn) && inst[o + 20] < f0
+  if go || gn {
+    return go && gn && prev[oo + 20] == inst[o + 20]
+  }
+  if is_layer(ko) || is_layer(kn) {
+    return ko == kn && (ko != 8 || prev[oo + 12] == inst[o + 12])
+  }
+  true
+}
+
+/// Unit `k_old` of the kept frame and `k` of this one (-1: none) changed: noted where the binding of glass may differ
+/// for it (Damage::rebound).
+fn Damage::note_rebind(self : Damage, prev : FixedArray[Float], k_old : Int, inst : FixedArray[Float], k : Int) -> Unit {
+  if self.rebind || (k_old >= 0 && k >= 0 && self.binds_alike(prev, k_old, inst, k)) {
+    return
+  }
+  if (k_old >= 0 && self.binds_at(prev, k_old, true)) || (k >= 0 && self.binds_at(inst, k, false)) {
+    self.rebind = true
+  }
+}
+
+/// The glass of the first `seg` units of `a`, its headers' groups' with its own, in the order drawn, each as bound.
+fn Damage::binds_of(self : Damage, a : FixedArray[Float], seg : Int, old : Bool) -> Array[CaptureBind] {
+  let out : Array[CaptureBind] = []
+  let mut bound = 0.0
+  let mut k = 0
+  while k < seg {
+    let o = k * inst_size
+    let kind = kind_at(a, k)
+    if kind == 8 {
+      // (its content drawn through it, not bound to the frame's captures)
+      let more = dmax(a[o + 12].to_double(), 0.0).to_int()
+      bound = 0.0
+      k += 1 + (if more > seg - k - 1 { seg - k - 1 } else { more })
+      continue
+    }
+    if kind == 14 || kind == 15 {
+      bound = 0.0
+    } else if kind == 13 {
+      bound = self.binds_in(group_at(a, k), k, old, [], out, bound)
+    } else if is_glass(kind) && a[o + 20] < f0 {
+      let id = a[o + 20].to_double()
+      let box = Rect::none()
+      glass_box(a, k, box)
+      let m = glass_margin(a, k)
+      out.push(CaptureBind::{ id, fresh: id != bound, box: Rect::{ x0: box.x0 - m, y0: box.y0 - m, x1: box.x1 + m, y1: box.y1 + m }, order: k })
+      bound = id
+    }
+    k += 1
+  }
+  out
+}
+
+/// The glass header `at` (unit `k`) draws put in `out`, bound after `bound`: the capture bound after it.
+fn Damage::binds_in(
+  self : Damage,
+  at : GroupAt,
+  k : Int,
+  old : Bool,
+  path : Array[Int],
+  out : Array[CaptureBind],
+  bound : Double,
+) -> Double {
+  // (one not known, or that comes round to itself, draws nothing: Damage::each_group)
+  if path.length() >= group_depth || path.contains(at.id) {
+    return bound
+  }
+  let g = match self.info(at.id, old) {
+    Some(g) => g
+    None => return bound
+  }
+  let (from, to) = g.drawn(at)
+  let mut b = bound
+  let mut gi = 0
+  let mut ii = 0
+  let mut extra = 0
+  let mut past = -1
+  path.push(at.id)
+  while gi < g.glass.length() || ii < g.items.length() {
+    let glass_next = gi < g.glass.length() && (ii >= g.items.length() || g.glass[gi].at < g.items[ii].at)
+    if glass_next {
+      let one = g.glass[gi]
+      gi += 1
+      if one.at <= past || one.at < from || one.at >= to {
+        continue
+      }
+      let gb = one.glass
+      let m = gb.margin
+      out.push(CaptureBind::{
+        id: gb.id,
+        fresh: gb.id != b,
+        box: Rect::{ x0: gb.box.x0 + at.dx - m, y0: gb.box.y0 + at.dy - m, x1: gb.box.x1 + at.dx + m, y1: gb.box.y1 + at.dy + m },
+        order: k,
+      })
+      b = gb.id
+      continue
+    }
+    let it = g.items[ii]
+    ii += 1
+    match it.head {
+      Some(h) => {
+        // (each header in it as many as it stands for, of the room left: Damage::each_group)
+        let room = at.n - it.at - extra
+        if room <= 0 {
+          break
+        }
+        let inner = at.inner(h, room)
+        extra += inner.n - 1
+        if it.at > past {
+          b = self.binds_in(inner, k, old, path, out, b)
+        }
+      }
+      None => {
+        if it.at <= past || it.at < from || it.at >= to {
+          continue
+        }
+        b = 0.0
+        if it.kind == 8 {
+          past = it.at + it.more
+        }
+      }
+    }
+  }
+  let _ = path.pop()
+  b
+}
+
+/// The glass that takes its own capture in one of the frames where it drew with another's in the other, or draws with
+/// one taken elsewhere, with what draws with it, each where it was and is, put in `parts` (drawn at `order`, below 0:
+/// as each glass is). Glass of a capture with more or fewer of it in the frame is all put there. Whether any was added.
+fn Damage::rebound(
+  self : Damage,
+  was : Array[CaptureBind],
+  now : Array[CaptureBind],
+  parts : Array[Rect],
+  orders : Array[Int],
+  window : Rect,
+  order : Int,
+) -> Bool {
+  let mut grew = false
+  let done : Array[Double] = []
+  let ws : Array[Int] = []
+  let ns : Array[Int] = []
+  for side in 0..<2 {
+    let list = if side == 0 { now } else { was }
+    for e in list {
+      if done.contains(e.id) {
+        continue
+      }
+      done.push(e.id)
+      ws.clear()
+      ns.clear()
+      for i, w in was {
+        if w.id == e.id { ws.push(i) }
+      }
+      for i, n in now {
+        if n.id == e.id { ns.push(i) }
+      }
+      let all = ws.length() != ns.length()
+      let mut moved = false
+      for j in 0..<(if ws.length() > ns.length() { ws.length() } else { ns.length() }) {
+        if !all {
+          let fw = was[ws[j]].fresh
+          let fnow = now[ns[j]].fresh
+          // (a capture taken where none was or none where one was; or drawn with one so moved)
+          moved = fw != fnow || (!fw && moved)
+          if !moved {
+            continue
+          }
+        }
+        let wb = if j < ws.length() { Some(was[ws[j]]) } else { None }
+        let nb = if j < ns.length() { Some(now[ns[j]]) } else { None }
+        // (the earlier of where it was and is drawn, and of `order` where one is given)
+        let mut at = match (wb, nb) {
+          (Some(x), Some(y)) => if x.order < y.order { x.order } else { y.order }
+          (Some(x), None) => x.order
+          (None, Some(y)) => y.order
+          (None, None) => 0
+        }
+        if order >= 0 && order < at {
+          at = order
+        }
+        for one in [wb, nb] {
+          match one {
+            Some(c) => {
+              if add_part(parts, c.box.within(window), orders~, order=at) {
+                grew = true
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  grew
+}
