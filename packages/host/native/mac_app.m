@@ -2913,6 +2913,8 @@ static int window_center_pending = 0;
 static int window_hidden = 0;
 static int dock_visible_pending = -1;
 static BOOL host_run_started = NO;
+static int looked_at_env_cached = 0;
+static BOOL looked_at_env_ready = NO;
 static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_cache;
 static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_ts;
 static NSMutableSet<NSString *> *mac_auto_perm_inflight;
@@ -6115,6 +6117,12 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                                       : NSApplicationActivationPolicyRegular];
     if (to_tray) tray_demoted = YES;
     host_run_started = YES;
+    looked_at_env_cached = (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
+                            getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") ||
+                            getenv("MBUI_RECORD"))
+                               ? 1
+                               : 0;
+    looked_at_env_ready = YES;
     if (latency_run())
       [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
                                                    reason:@"measuring input latency"];
@@ -6597,6 +6605,9 @@ static void wake_arm(double at) {
 // that takes pictures (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
 static int looked_at_run(void) {
   // (MBUI_SCRIPT read as well as `script`, which is set only as the window runs: asked before, the same answer)
+  if (looked_at_env_ready) {
+    return script || settle || record_dir || shot_path || looked_at_env_cached || latency_run();
+  }
   return script || settle || record_dir || shot_path || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") ||
          getenv("MBUI_DRIVE_B64") || getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") ||
          getenv("MBUI_RECORD") || latency_run();

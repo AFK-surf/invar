@@ -2370,17 +2370,17 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   at_texs = nil;
   CHECK(tex_of(0) == nil);
   CHECK(tex_of(-1) == nil);
-  int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1;
-  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
-  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0);
+  int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1, has_veil = -1;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0 && has_veil == 0);
 
   // 2. Hole-only positive tid (kind == 9): skipped by frame_texs and has_ext_tex == 0.
   s.n = 0;
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
   add(&s, 10, 10, 100, 80, 9, 0, 0, 0, 99);
   CHECK(frame_texs(s.d, s.n) == nil);
-  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
-  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0);
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(glass == 0 && has_ad == 0 && streams == 0 && has_ext_tex == 0 && has_veil == 0);
 
   // 3. Mixed frame: image, video stream, offscreen layer, hole (ignored), and adaptive liquid glass.
   s.n = 0;
@@ -2390,8 +2390,8 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   add(&s, 200, 10, 80, 80, 3, 1, 1, 1, MB_LAYER_TEX + 2);
   add(&s, 290, 10, 80, 80, 9, 0, 0, 0, 99);
   liquid(&s, 20, 120, 160, 44, 2.0, 0.4, -1);
-  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
-  CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1);
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(glass == 1 && has_ad == 1 && streams == 1 && has_ext_tex == 1 && has_veil == 0);
   NSMutableDictionary<NSNumber *, id> *d = frame_texs(s.d, s.n);
   CHECK(d != nil);
   CHECK(d.count == 3);
@@ -2412,10 +2412,184 @@ static void test_frame_texs_and_scan_fast_paths(void) {
   add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
   add(&s, 10, 10, 80, 80, 3, 1, 1, 1, MB_LAYER_TEX + 5);
   frosted(&s, 100, 10, 100, 60, 4.0, -2);
-  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex);
-  CHECK(glass == 1 && has_ad == 0 && streams == 0 && has_ext_tex == 1);
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(glass == 1 && has_ad == 0 && streams == 0 && has_ext_tex == 1 && has_veil == 0);
+
+  // 5. Veil detection: matches veil_assign ((kind == 2 || kind == 7) && b[23] < 0 && b[6] != 0).
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  float *v0 = add(&s, 20, 20, 80, 20, 7, 1, 1, 1, 0);
+  v0[6] = 0.0f;
+  v0[23] = -1.0f;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(has_veil == 0);
+  v0[6] = 1.0f;
+  v0[23] = 0.0f;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(has_veil == 0);
+  v0[23] = -1.0f;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(has_veil == 1);
+  // kind == 2 with b[23] < 0 && b[6] != 0 also sets has_veil == 1.
+  s.n = 0;
+  add(&s, 0, 0, 400, 300, 0, 0.95, 0.95, 0.95, 0);
+  float *v2 = add(&s, 20, 20, 80, 20, 2, 1, 1, 1, 0);
+  v2[6] = 2.0f;
+  v2[23] = -0.5f;
+  mb_scan_frame_insts(s.d, s.n, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
+  CHECK(has_veil == 1);
   free(s.d);
   if (failed == f0) printf("apple_render_batch_test: frame_texs_and_scan_fast_paths ok\n");
+}
+
+@interface MockNilDrawableLayer : CAMetalLayer
+@end
+@implementation MockNilDrawableLayer
+- (id<CAMetalDrawable>)nextDrawable {
+  return nil;
+}
+@end
+
+static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
+  int f0 = failed;
+  // 1. mb_reuse_rp(): reused per thread (main vs present_q) and never retains target textures after pass creation.
+  MTLRenderPassDescriptor *rp_main_a = mb_reuse_rp();
+  MTLRenderPassDescriptor *rp_main_b = mb_reuse_rp();
+  CHECK(rp_main_a != nil && rp_main_a == rp_main_b);
+  __block MTLRenderPassDescriptor *rp_q = nil;
+  if (present_q) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(present_q, ^{
+      rp_q = mb_reuse_rp();
+      CHECK(rp_q != nil && rp_q == mb_reuse_rp());
+      CHECK(rp_q.colorAttachments[0].texture == nil);
+      dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    CHECK(rp_q != nil && rp_q != rp_main_a);
+  }
+
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(320, 240, 2);
+  mb_render_adaptive_reset();
+  slots_invalidate();
+  int tw = 640, th = 480;
+  ensure_canvas(rw, tw, th);
+  CHECK(rw->cv != nil);
+  {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:(NSUInteger)tw
+                                                                                 height:(NSUInteger)th
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> dst = [dev newTextureWithDescriptor:td];
+    id<MTLBuffer> tmp_buf = [dev newBufferWithLength:MB_INST * sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    at_w = 320;
+    at_h = 240;
+    at_scale = 2;
+    id<MTLRenderCommandEncoder> enc = begin_pass_ex(cb, rw->cv, mpipe, tmp_buf, 1, 0.2, 0.3, 0.4, 1.0,
+                                                    0.0f, 0.0f, 320.0f, 240.0f, 0, 0, 0);
+    CHECK(enc != nil);
+    CHECK(mb_reuse_rp().colorAttachments[0].texture == nil);
+    [enc endEncoding];
+    copy_to_drawable(cb, rw->cv, dst);
+    CHECK(mb_reuse_rp().colorAttachments[0].texture == nil);
+    [cb commit];
+    [cb waitUntilCompleted];
+  }
+
+  // 2. Two consecutive non-glass partial frames: first populates cv, second takes single_cb_partial path
+  //    with byte-for-byte parity against a full-frame encode.
+  Scene s = {.W = 320, .H = 240};
+  add(&s, 0, 0, 320, 240, 0, 0.92, 0.93, 0.95, 0);
+  add(&s, 20, 20, 120, 80, 0, 0.15, 0.45, 0.85, 0);
+  float *patch = add(&s, 60, 120, 90, 50, 0, 0.20, 0.70, 0.30, 0);
+  rw->cv_ok = 0;
+  shown_ok = 0;
+  pictures_missing = 0;
+  atomic_store(&mb_test_single_cb_partial_hits, 0);
+  mb_host_render_dirty(0, 0, 320, 240);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(rw->cv_ok == 1);
+  CHECK(atomic_load(&mb_test_single_cb_partial_hits) == 0);
+
+  // Modify only the patch rect and submit partial dirty: must hit single_cb_partial.
+  patch[8] = 0.85f;
+  patch[9] = 0.25f;
+  patch[10] = 0.15f;
+  int drawn_before = present_drawn;
+  mb_host_render_dirty(58, 118, 94, 54);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(atomic_load(&mb_test_single_cb_partial_hits) == 1);
+  CHECK(present_drawn == drawn_before + 1);
+  CHECK(rw->cv_ok == 1);
+  CHECK(at_frame_no_glass == 0 && at_frame_no_veil == 0);
+  {
+    id<MTLCommandBuffer> sync_cb = [queue commandBuffer];
+    [sync_cb commit];
+    [sync_cb waitUntilCompleted];
+  }
+  uint8_t *got = read_region(rw->cv, tw, th, 4);
+
+  // Full-frame reference of the exact same scene.
+  MTLTextureDescriptor *rtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                 width:(NSUInteger)tw
+                                                                                height:(NSUInteger)th
+                                                                             mipmapped:NO];
+  rtd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+  rtd.storageMode = MTLStorageModePrivate;
+  id<MTLTexture> ref_tex = [dev newTextureWithDescriptor:rtd];
+  {
+    id<MTLBuffer> rbuf = [dev newBufferWithBytes:s.d
+                                          length:(NSUInteger)s.n * MB_INST * sizeof(float)
+                                         options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> rcb = [queue commandBuffer];
+    at_w = 320;
+    at_h = 240;
+    at_scale = 2;
+    at_win = rw;
+    encode(rcb, ref_tex, mpipe, rbuf, s.n, 1, 1, 1, 1, NULL, -1.0, 0);
+    at_win = NULL;
+    [rcb commit];
+    [rcb waitUntilCompleted];
+  }
+  uint8_t *ref = read_region(ref_tex, tw, th, 4);
+  CHECK(memcmp(got, ref, (size_t)tw * th * 4) == 0);
+  free(got);
+  free(ref);
+
+  // 3. !drawable failure on single_cb_partial path must clear w->cv_ok so next frame never trusts stale canvas.
+  MockNilDrawableLayer *nil_layer = [MockNilDrawableLayer layer];
+  nil_layer.device = dev;
+  nil_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+  nil_layer.drawableSize = CGSizeMake(tw, th);
+  CAMetalLayer *saved_layer = rw->layer;
+  rw->layer = nil_layer;
+  rw->cv_ok = 1;
+  MBFrame *fr = [MBFrame new];
+  fr->inst = pool_take((size_t)s.n * MB_INST * sizeof(float), &fr->cap);
+  memcpy(fr->inst, s.d, (size_t)s.n * MB_INST * sizeof(float));
+  fr->count = s.n;
+  fr->bg[0] = 1; fr->bg[1] = 1; fr->bg[2] = 1;
+  fr->w = 320; fr->h = 240; fr->scale = 2;
+  fr->tw = tw; fr->th = th;
+  fr->glass = 0; fr->has_veil = 0; fr->clear = 0;
+  fr->parts.told = 1; fr->parts.whole = 0; fr->parts.n = 1;
+  fr->parts.r[0][0] = 58; fr->parts.r[0][1] = 118; fr->parts.r[0][2] = 94; fr->parts.r[0][3] = 54;
+  int ok = draw_frame(rw, fr, 0, 0);
+  CHECK(ok == 0);
+  CHECK(rw->cv_ok == 0);
+  CHECK(at_frame_no_glass == 0 && at_frame_no_veil == 0);
+  rw->layer = saved_layer;
+  atomic_store(&rw->missed, 0);
+  atomic_store(&rw->drop_streak, 0);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: single_cb_partial_and_rp_reuse ok\n");
 }
 
 int main(void) {
@@ -2461,6 +2635,7 @@ int main(void) {
     test_partial_encode_rects_cull_and_parity();
     test_copy_rect_render_discard_load_action();
     test_frame_texs_and_scan_fast_paths();
+    test_single_cb_partial_and_rp_reuse(layer);
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);

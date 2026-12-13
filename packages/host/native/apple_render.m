@@ -9,6 +9,7 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <zlib.h>
 
@@ -68,7 +69,7 @@ typedef struct {
   size_t cap;
   int32_t count;
   double bg[3], w, h, scale;
-  int tw, th, glass, lat, clear;
+  int tw, th, glass, has_veil, lat, clear;
   // (a settle step's frame, mb_render_adaptive_step's: the last frame drawn again for glass easing out, never one the
   // app built, so one that takes its place before it is drawn is no frame dropped)
   int is_settle;
@@ -196,6 +197,7 @@ typedef struct {
   id<MTLTexture> veil_tex[2];
   int veil_cur;
   MBVeilSlot veil_slots[MB_VEIL_MAX];
+  int veil_any_active;
 } MBRenderWin;
 static MBRenderWin render_wins[MB_WINS] = {[0 ... MB_WINS - 1] = {.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1}};
 static MBRenderWin *rw = &render_wins[0];
@@ -4030,6 +4032,8 @@ static size_t under_now_cap, under_now_n;
 static int32_t under_whole, under_picked;
 
 static MBRenderWin *at_win;
+static int at_frame_no_glass;
+static int at_frame_no_veil;
 
 static void ad_forget(MBRenderWin *w) {
   if (!w) return;
@@ -4048,6 +4052,7 @@ static void ad_forget(MBRenderWin *w) {
   w->ad_settle_dirty = (MBDirty){0};
   os_unfair_lock_unlock(&present_mu);
   memset(w->veil_slots, 0, sizeof w->veil_slots);
+  w->veil_any_active = 0;
 }
 
 static int pictures_missing, encode_missing, encode_degraded, draw_parts_degraded;
@@ -4627,6 +4632,11 @@ static void veil_assign(MBRenderWin *w, float *f, int32_t count, uint64_t serial
     a[6] = -(float)(sl + 1);
   }
   if (any) ensure_veil_tex(w);
+  int active = 0;
+  for (int k = 0; k < MB_VEIL_MAX; k++) {
+    if (w->veil_slots[k].who != 0.0f) { active = 1; break; }
+  }
+  w->veil_any_active = active;
 }
 
 // (how many bare words after the glass run [.., end) of capture `tid` (till the next glass) want their state eased now)
@@ -4764,6 +4774,7 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
       dirty_add(&sd, s->cx - s->hx - 4.0, s->cy - s->hy - 4.0, s->hx * 2.0 + 8.0, s->hy * 2.0 + 8.0);
     }
   }
+  int veil_active = 0;
   for (int k = 0; k < MB_VEIL_MAX; k++) {
     MBVeilSlot *v = &w->veil_slots[k];
     if (v->who == 0.0f) continue;
@@ -4771,6 +4782,7 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
       memset(v, 0, sizeof *v);
       continue;
     }
+    veil_active = 1;
     // (bare words alone keep the window's frames asked for as glass does: mb_render_adaptive_settling_of)
     has_ad = 1;
     // (bare adaptive words easing: their own box)
@@ -4779,6 +4791,7 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
       dirty_add(&sd, v->cx - v->hx - 2.0, v->cy - v->hy - 2.0, v->hx * 2.0 + 4.0, v->hy * 2.0 + 4.0);
     }
   }
+  w->veil_any_active = veil_active;
   sd.glass_closure = settling;
   os_unfair_lock_lock(&present_mu);
   w->ad_settle_dirty = sd;
@@ -5600,15 +5613,29 @@ static int grab_in_part(const Grab *m) {
          (int)sc.y < m->py0 + m->h;
 }
 
+// Reused per-thread MTLRenderPassDescriptor (main thread vs serial present_q) to avoid per-pass alloc/dealloc.
+// Callers MUST clear colorAttachments[0].texture = nil immediately after creating the render command encoder.
+static MTLRenderPassDescriptor *mb_reuse_rp(void) {
+  static MTLRenderPassDescriptor *rp_main;
+  static MTLRenderPassDescriptor *rp_present;
+  if (pthread_main_np()) {
+    if (!rp_main) rp_main = [MTLRenderPassDescriptor renderPassDescriptor];
+    return rp_main;
+  }
+  if (!rp_present) rp_present = [MTLRenderPassDescriptor renderPassDescriptor];
+  return rp_present;
+}
+
 static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderPipelineState> p,
                                                  id<MTLBuffer> buf, int clear, double r, double g, double b, double alpha,
                                                  float ox, float oy, float vp_w, float vp_h, int use_sc, int vpw, int vph) {
-  MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+  MTLRenderPassDescriptor *rp = mb_reuse_rp();
   rp.colorAttachments[0].texture = target;
   rp.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
   rp.colorAttachments[0].storeAction = MTLStoreActionStore;
   rp.colorAttachments[0].clearColor = MTLClearColorMake(r, g, b, alpha);
   id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+  rp.colorAttachments[0].texture = nil;
   if (vpw > 0 && vph > 0) {
     [enc setViewport:(MTLViewport){0, 0, (double)vpw, (double)vph, 0, 1}];
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
@@ -5770,25 +5797,28 @@ static NSMutableDictionary<NSNumber *, id> *frame_texs(const float *f, int32_t c
   return d;
 }
 
-// Single-pass scan over frame instances for glass, adaptive glass, live video streams, and external textures.
+// Single-pass scan over frame instances for glass, adaptive glass, live video streams, external textures, and veil words.
 static void mb_scan_frame_insts(const float *f, int32_t count, int *out_glass, int *out_has_ad, int *out_streams,
-                                int *out_has_ext_tex) {
-  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0;
+                                int *out_has_ext_tex, int *out_has_veil) {
+  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0;
   for (int32_t i = 0; i < count; i++) {
     const float *b = f + (size_t)i * MB_INST;
+    int kind = (int)(b[5] + 0.5f);
     float t = b[20];
     if (t < 0.0f) glass = 1;
     else if (t > 0.0f) {
       if (!streams && t > (float)MB_STREAM_TEX && t <= (float)MB_LAYER_TEX) streams = 1;
-      if (!has_ext_tex && (int)t > 0 && (int)(b[5] + 0.5f) != 9) has_ext_tex = 1;
+      if (!has_ext_tex && (int)t > 0 && kind != 9) has_ext_tex = 1;
     }
-    if (!has_ad && (int)(b[5] + 0.5f) == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) has_ad = 1;
-    if (glass && has_ad && streams && has_ext_tex) break;
+    if (!has_ad && kind == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) has_ad = 1;
+    if (!has_veil && (kind == 2 || kind == 7) && b[23] < 0.0f && b[6] != 0.0f) has_veil = 1;
+    if (glass && has_ad && streams && has_ext_tex && has_veil) break;
   }
   if (out_glass) *out_glass = glass;
   if (out_has_ad) *out_has_ad = has_ad;
   if (out_streams) *out_streams = streams;
   if (out_has_ext_tex) *out_has_ext_tex = has_ext_tex;
+  if (out_has_veil) *out_has_veil = has_veil;
 }
 
 // Whether a grab's rectangle meets any of `parts[0..n_parts)` (all of it where drawn whole).
@@ -6160,9 +6190,15 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
   const float *f = (const float *)buf.contents;
   // (the frame's donors, worked out once a frame: draw_parts', else now)
   if (!donor_plan_ready) {
-    compute_donor_plan(f, count, (float)(at_w > 0.0 ? at_w : (double)target.width / (at_scale > 0.0 ? at_scale : 1.0)),
-                       (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
-                       (float)at_scale);
+    if (at_frame_no_glass) {
+      donor_plan_ok = 0;
+      donor_elig_n = 0;
+      donor_delegated_count = 0;
+    } else {
+      compute_donor_plan(f, count, (float)(at_w > 0.0 ? at_w : (double)target.width / (at_scale > 0.0 ? at_scale : 1.0)),
+                         (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
+                         (float)at_scale);
+    }
   }
   const int *donor_of = active_donor_of();
   MBDonorLive donors[MB_MAX_DONORS];
@@ -6179,7 +6215,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
   int levels_sized = 0;
   MBPreHit pre_hits[16];
   int pre_hits_n = 0;
-  {
+  if (!at_frame_no_glass) {
     int any_glass = 0, pre_bd = 0;
     for (int32_t s0 = 0; s0 < count; s0++) {
       int sk = (int)(f[s0 * MB_INST + 5] + 0.5f);
@@ -6949,10 +6985,16 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
   float *fb = (float *)buf.contents;
   // (the bare words' slots in their place, in the frame's own buffer (shared, read once this is committed), and the
   // frame's donors, once a frame: the damage closed over them below and every part's pass use the same)
-  if (at_win && ad_dt >= 0.0) veil_assign(at_win, fb, count, ad_serial);
-  compute_donor_plan(fb, count, (float)(at_w > 0.0 ? at_w : (double)target.width / (at_scale > 0.0 ? at_scale : 1.0)),
-                     (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
-                     (float)at_scale);
+  if (at_win && ad_dt >= 0.0 && !at_frame_no_veil) veil_assign(at_win, fb, count, ad_serial);
+  if (at_frame_no_glass) {
+    donor_plan_ok = 0;
+    donor_elig_n = 0;
+    donor_delegated_count = 0;
+  } else {
+    compute_donor_plan(fb, count, (float)(at_w > 0.0 ? at_w : (double)target.width / (at_scale > 0.0 ? at_scale : 1.0)),
+                       (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
+                       (float)at_scale);
+  }
   donor_plan_ready = 1;
   double key[7] = {target.width, target.height, at_scale, r, g, b, alpha};
   damage_pins.mask = 0;
@@ -7595,11 +7637,12 @@ static void gpu_record_success(MBRenderWin *win) {
 
 // Copies `src` into `dst` (a drawable's texture) with a render pass so `mlayer.framebufferOnly` stays YES.
 static void copy_to_drawable(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst) {
-  MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+  MTLRenderPassDescriptor *rp = mb_reuse_rp();
   rp.colorAttachments[0].texture = dst;
   rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
   rp.colorAttachments[0].storeAction = MTLStoreActionStore;
   id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+  rp.colorAttachments[0].texture = nil;
   [e setRenderPipelineState:cpipe];
   [e setViewport:(MTLViewport){0, 0, (double)dst.width, (double)dst.height, 0, 1}];
   [e setFragmentTexture:src atIndex:0];
@@ -7633,6 +7676,8 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
   at_texs = nil;
   at_through_n = 0;
   at_win = NULL;
+  at_frame_no_glass = 0;
+  at_frame_no_veil = 0;
   w->cv_ok = 0;
   slots_invalidate();
   atomic_store(&w->missed, 1);
@@ -7713,6 +7758,7 @@ static void (^const ps_shown)(id<MTLDrawable>) = ^(id<MTLDrawable> d) {
 // what the display said themselves)
 static atomic_int ps_test_submitted;
 static int ps_test_no_handler;
+static atomic_int mb_test_single_cb_partial_hits;
 #endif
 
 static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
@@ -7755,6 +7801,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_texs = fr->texs;
   at_through_n = fr->through_n;
   at_win = w;
+  at_frame_no_glass = !fr->glass;
+  at_frame_no_veil = !fr->has_veil && !w->veil_any_active;
   memcpy(at_through_tid, fr->through_tid, sizeof at_through_tid);
   double ad_dt = ad_next_dt(w);
   uint64_t ad_serial = ++w->ad_frame_serial;
@@ -7780,9 +7828,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // drawn in part.
   int tw = fr->tw, th = fr->th;
   int direct = !fr->glass && tw > 0 && th > 0 && (fr->clear || !fr->parts.told || fr->parts.whole || pictures_missing);
+  int single_cb_partial = !direct && !fr->glass && !tx && !check && tw > 0 && th > 0 && w->cv_ok && fr->parts.told &&
+                          !fr->parts.whole;
   // drawn into the canvas and committed before asking for the drawable, so the GPU draws the canvas while nextDrawable
   // waits on the swapchain and the drawable is held only for the final copy; a drawable of another size than the
-  // canvas (a resize between) redraws the canvas at that size before copying
+  // canvas (a resize between) redraws the canvas at that size before copying. Non-glass partial frames with a valid
+  // canvas defer draw_parts into `pcb` after nextDrawable so the whole frame takes a single command buffer and commit.
   int checked = 0;
   int frame_degraded = 0;
   id<MTLCommandBuffer> cb = nil;
@@ -7790,7 +7841,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   id<MTLCommandBuffer> ccb = nil;
   if (direct) {
     w->cv_ok = 0;
-  } else if (tw > 0 && th > 0) {
+  } else if (!single_cb_partial && tw > 0 && th > 0) {
     ensure_canvas(w, tw, th);
     if (!w->cv) {
       if (fr->glass) return drop_frame(w, 1, 1, DROP_RESOURCE);
@@ -7824,7 +7875,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     frame_degraded |= encode_degraded;
   } else if (drawable) {
     int dw = (int)drawable.texture.width, dh = (int)drawable.texture.height;
-    if (dw != tw || dh != th || !w->cv) {
+    if (dw != tw || dh != th || !w->cv || (int)w->cv.width != dw || (int)w->cv.height != dh) {
       ensure_canvas(w, dw, dh);
       if (w->cv) {
         encode(pcb, w->cv, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
@@ -7842,6 +7893,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
         w->cv_ok = 0;
         checked = 0;
       }
+    } else if (single_cb_partial) {
+      checked = draw_parts(pcb, w->cv, buf, count, r, g, b, ga, w->cv_ok, &fr->parts, ad_dt, ad_serial);
+      frame_degraded |= draw_parts_degraded;
+      w->cv_ok = frame_degraded ? 0 : 1;
+#ifdef MB_RENDER_TEST_HOOKS
+      atomic_fetch_add(&mb_test_single_cb_partial_hits, 1);
+#endif
     }
     if (drawable && !direct && w->cv) copy_to_drawable(pcb, w->cv, drawable.texture);
   }
@@ -7853,6 +7911,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     gpu_mark_unhealthy();
     gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else if (!drawable) {
+    if (single_cb_partial) w->cv_ok = 0;
     slots_invalidate();
     atomic_store(&w->missed, 1);
     int ds = atomic_fetch_add(&w->drop_streak, 1) + 1;
@@ -7864,6 +7923,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // (the state's read back after all the frame draws: pcb is committed after cb)
   ad_rb_finish(pcb, ccb, w, ad_serial);
   at_win = NULL;
+  at_frame_no_glass = 0;
+  at_frame_no_veil = 0;
   __block dispatch_semaphore_t sem = inflight;
   MBRenderWin *win = w;
   // (the frame's number for what the screen does with it, its drawable put in the window's table before it is
@@ -8067,10 +8128,11 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
   fr->ps_gen = rw->ps_gen;
   rw->ps_quiet = 0;
   ps_next_clear(rw);
-  // Single-pass scan for glass (slot 20 negative), adaptive glass, video streams, and external textures.
-  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0;
-  mb_scan_frame_insts(f, count, &glass, &has_ad, &streams, &has_ext_tex);
+  // Single-pass scan for glass (slot 20 negative), adaptive glass, video streams, external textures, and veil words.
+  int glass = 0, has_ad = 0, streams = 0, has_ext_tex = 0, has_veil = 0;
+  mb_scan_frame_insts(f, count, &glass, &has_ad, &streams, &has_ext_tex, &has_veil);
   fr->glass = glass;
+  fr->has_veil = has_veil;
   if (has_ad) atomic_store(&rw->ad_has_adaptive, 1);
   if (atomic_load(&rw->ad_settling) && rw->said.told && !rw->said.whole) {
     os_unfair_lock_lock(&present_mu);
@@ -8219,6 +8281,7 @@ int mb_render_adaptive_step(int wid) {
     fr->tw = (int)w->layer.drawableSize.width;
     fr->th = (int)w->layer.drawableSize.height;
     fr->glass = 1;
+    fr->has_veil = 1;
     fr->is_settle = 1;
     fr->handed_at = CACurrentMediaTime();
     fr->ps_gen = w->ps_gen;
