@@ -1248,7 +1248,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 0 || kind === 7 || kind === 11;
   }
 
-  // SwiftShader pays for each inlined distance call at first draw. Keep the unrolled paths on hardware.
+  // Software renderers pay for each inlined distance call at first draw. Keep the unrolled paths on hardware.
   function fragmentSource(kind, short, box = false, compact = false) {
     const header = '#version 300 es\n';
     const clip = !short ? '' : !box && roundClipKind(kind) ? '#define MB_ROUND_CLIP 1\n' : '#define MB_PLAIN_CLIP 1\n';
@@ -3564,7 +3564,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Each context owns its wait. A stale callback cannot resume a restored context or a reused window slot.
   function newShaderState() {
     return {
-      raf: null, deferred: false, since: null, ready: 0, serial: 0, fence: null, fenced: 0,
+      raf: null, deferred: false, since: null, ready: 0, waitHidden: false, fenceFailed: false,
+      serial: 0, fence: null, fenced: 0,
       cold: undefined, frame: 0, planned: -1, needed: [], scale: 0, w: 0, h: 0,
     };
   }
@@ -3576,6 +3577,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     state.since = null;
     state.ready = 0;
+    state.waitHidden = false;
+    state.fenceFailed = false;
   }
   function dropFence(state, g) {
     if (state.fence) {
@@ -4091,21 +4094,43 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function fenceReady(list) {
     if (!shaders.fence || list.some(p => !p.done && p.serial > shaders.fenced)) {
       dropFence(shaders, gl);
-      return !issueFence();
+      shaders.fenceFailed = false;
+      if (issueFence()) return false;
+      shaders.fenceFailed = true;
+      return true;
     }
-    try { return gl.getSyncParameter(shaders.fence, gl.SYNC_STATUS) !== gl.UNSIGNALED; }
-    catch (e) { return true; }
+    try {
+      const status = gl.getSyncParameter(shaders.fence, gl.SYNC_STATUS);
+      if (status === gl.UNSIGNALED) return false;
+      if (status !== gl.SIGNALED) shaders.fenceFailed = true;
+      return true;
+    } catch (e) {
+      shaders.fenceFailed = true;
+      return true;
+    }
   }
 
-  // SwiftShader can compile a pipeline on its first draw even after the link fence signals.
+  // Renderers that compile pipelines on first draw, paced as cold draws from the first frame.
+  const SOFTWARE_RENDERER_RE = /\b(?:SwiftShader|llvmpipe|softpipe|swrast|Microsoft Basic Render|Apple Software Renderer|Software Rasterizer|WARP)\b/i;
+  // A visible non-KHR link wait at least this long promotes an unlisted renderer to cold draws.
+  const COLD_DRAW_SLOW_FENCE_MS = 400;
+  // One private first draw at a time across this origin's pages.
+  const COLD_DRAW_LOCK = 'invar-cold-first-draw';
+
+  // Software renderers (and slow non-KHR ones, promoted in prepareShaders) can compile a pipeline on its first draw
+  // even after the link fence signals.
+  function canColdDraws() {
+    return gl.SYNC_GPU_COMMANDS_COMPLETE === 0x9117 && gl.UNSIGNALED === 0x9118 &&
+      typeof gl.flush === 'function' && typeof gl.deleteSync === 'function' && !gl.isContextLost();
+  }
+  function makeColdDraws() {
+    return { draw: false, overdue: false, used: false, failedCanvas: null };
+  }
   function detectColdDraws() {
-    if (gl.SYNC_GPU_COMMANDS_COMPLETE !== 0x9117 || gl.UNSIGNALED !== 0x9118 ||
-        typeof gl.flush !== 'function' || typeof gl.deleteSync !== 'function') return null;
+    if (!canColdDraws()) return null;
     try {
       const renderer = H.renderInfo();
-      if (typeof renderer === 'string' && /\bSwiftShader\b/i.test(renderer)) {
-        return { draw: false, overdue: false, used: false, failedCanvas: null };
-      }
+      if (typeof renderer === 'string' && SOFTWARE_RENDERER_RE.test(renderer)) return makeColdDraws();
     } catch (e) { /* unknown renderer */ }
     return null;
   }
@@ -4173,7 +4198,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       turn.timer = setTimeout(() => {
         if (!turn.release) giveUp();
       }, SHADER_WAIT_FENCE_MAX_MS);
-      locks.request('invar-swiftshader-first-draw', turn.controller ? { signal: turn.controller.signal } : {}, lock => {
+      locks.request(COLD_DRAW_LOCK, turn.controller ? { signal: turn.controller.signal } : {}, lock => {
         if (cold.turn !== turn) return;
         if (!lock) return giveUp();
         if (pageHidden || pageFrozen || document.hidden || window.closed || wins[0]?.closing ||
@@ -4343,16 +4368,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (parallel) {
         for (const p of list) if (p.done || gl.getProgramParameter(p.p, extParallel.COMPLETION_STATUS_KHR)) ready++;
       } else if (fenceReady(list)) ready = list.length;
+      const now = performance.now();
       if (ready < list.length) {
-        const now = performance.now();
         if (shaders.since === null || ready > shaders.ready) {
           shaders.since = now;
           shaders.ready = ready;
         }
+        if (winActive === 0 && (shaderSuspended() || pageFrozen)) shaders.waitHidden = true;
         // A broken completion signal must not leave the canvas blank forever.
         if (now - shaders.since < (parallel ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS)) {
           return deferShaderFrame();
         }
+      } else if (!parallel && fence && winActive === 0 && shaders.cold === null && shaders.since !== null &&
+          !shaders.waitHidden && !shaders.fenceFailed && !shaderSuspended() && !pageFrozen && canColdDraws() &&
+          now > shaders.since && now - shaders.since >= COLD_DRAW_SLOW_FENCE_MS) {
+        // A renderer that hides its name (or one not listed) but took a full visible wait to link this frame's
+        // programs pays like a software one: draw this frame as linked, then pace and isolate later first uses.
+        shaders.cold = makeColdDraws();
       }
     }
     pauseShaders(shaders, hostWin);
@@ -5139,6 +5171,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (shaders.deferred && lastKept && !shaderSuspended()) scheduleShaderWait();
       return;
     }
+    if (shaders.since !== null) shaders.waitHidden = true;
     pauseShaders(shaders, hostWin);
     if (shaders.deferred && shaders.cold && lastKept) {
       // Drop the large targets, but keep the frame and any assigned bare-ink rows.
@@ -5156,7 +5189,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   document.addEventListener('visibilitychange', () => inWin(0, shaderVisibilityChanged));
   document.addEventListener('freeze', () => {
     pageFrozen = true;
-    inWin(0, () => { if (shaders.cold) pauseShaders(shaders, hostWin); });
+    inWin(0, () => {
+      if (shaders.since !== null) shaders.waitHidden = true;
+      if (shaders.cold) pauseShaders(shaders, hostWin);
+    });
   });
   document.addEventListener('resume', () => {
     pageFrozen = false;
@@ -12398,6 +12434,7 @@ void main() {
     window.addEventListener('pagehide', (e) => {
       pageHidden = true;
       inWin(0, () => {
+        if (shaders.since !== null) shaders.waitHidden = true;
         pauseShaders(shaders, hostWin);
         if (shaders.cold && !e.persisted) dropFence(shaders, gl);
       });
