@@ -124,7 +124,7 @@ fn lift_look_p(l : Lift) -> Double {
 /// faded in (the new one) or not yet out (the old one), and the look it set out from.
 struct Lift {
   follow : Int
-  top : Int
+  mut top : Int
   mut host : Int
   box : Bool
   mut kids_a : Double
@@ -808,8 +808,7 @@ pub fn Tree::lift_cut(self : Tree, id : NodeId) -> Option[(Double, Double, Doubl
     _ => ()
   }
   guard l.stays is Some(e) else { return self.within_cut(l) }
-  let (wx, wy, ww, wh) = self.placed_window(l.top)
-  let (x0, y0, x1, y1) = (wx, wy, wx + ww, wy + wh)
+  let (x0, y0, x1, y1) = self.lift_bounds(l)
   // (how far it is from that end, 0 there, 1 at the other (its route's `opened` where what flies says one): what is
   // seen of that end opened so far; where what flies says its route, it slides out from under what covers its column
   // drawn under that (FlightRoute's `in_stays`), so as what holds it cuts it alone (Tree::seen_bounds); else as that
@@ -856,8 +855,7 @@ pub fn Tree::lift_cut_corners(self : Tree, id : NodeId) -> Option[(Double, Doubl
     (Some(e), _) => {
       let (ca, cb, cc, cd) = self.look_from(id.at, 1.0).corners
       guard self.lift_cut(id) is Some((q0, q1, q2, q3)) else { return Some((ca, cb, cc, cd)) }
-      let (wx, wy, ww, wh) = self.placed_window(l.top)
-      let (x0, y0, x1, y1) = (wx, wy, wx + ww, wy + wh)
+      let (x0, y0, x1, y1) = self.lift_bounds(l)
       let (raw_cut, raw_r, t) = match e.route {
         Some(r) => (e.held_cut, e.held_corners, (r.opened)(e.ends, 1.0 - l.k))
         Option::None => (e.cut, e.cut_corners, l.from_stays_end())
@@ -2252,6 +2250,86 @@ fn Tree::from_stays(self : Tree, st : Int, to : NodeId) -> Unit {
 }
 
 ///|
+/// Window bounds `(x0, y0, x1, y1)` for a stays flight's open clip: its layer's bounds, unioned with the staying
+/// node's own root layer when flying across root layers, falling back to the staying node's layer if `l.top` is gone.
+fn Tree::lift_bounds(self : Tree, l : Lift) -> (Double, Double, Double, Double) {
+  let st_top = self.top_node_of(l.follow)
+  if l.top >= 0 && l.top < self.nodes.length() && self.nodes[l.top].live {
+    let (wx, wy, ww, wh) = self.placed_window(l.top)
+    if l.top == st_top || st_top < 0 || st_top >= self.nodes.length() || !self.nodes[st_top].live {
+      (wx, wy, wx + ww, wy + wh)
+    } else {
+      let (sx, sy, sw, sh) = self.placed_window(st_top)
+      (dmin(wx, sx), dmin(wy, sy), dmax(wx + ww, sx + sw), dmax(wy + wh, sy + sh))
+    }
+  } else {
+    let (sx, sy, sw, sh) = self.placed_window(st_top)
+    (sx, sy, sx + sw, sy + sh)
+  }
+}
+
+///|
+/// Whether `at` is a live root layer currently present in `self.root_layers()`.
+fn Tree::root_layer_alive(self : Tree, at : Int) -> Bool {
+  at > 0 && at < self.nodes.length() && self.nodes[at].live && self.root_layers().contains(at)
+}
+
+///|
+/// The live root layer that held departure `d` (from `d.chain`, nearest to root, skipping slots); -1 if none.
+fn Tree::departed_root_layer(self : Tree, d : Departure) -> Int {
+  let mut i = d.chain.length() - 1
+  while i >= 0 && d.chain[i].at == 0 {
+    i = i - 1
+  }
+  while i >= 0 {
+    let c = d.chain[i]
+    if self.alive_id(c) && !self.nodes[c.at].slot {
+      return c.at
+    }
+    i = i - 1
+  }
+  -1
+}
+
+///|
+/// Base `(host, after)` for a stays flight: anchored on root right after `l.top` when `l.top` is a live higher root
+/// layer, falling back to the staying node's own root layer if `l.top` is destroyed or detached.
+fn Tree::stays_base_host(self : Tree, node_at : Int, l : Lift) -> (Int, Int) {
+  let st_top = self.top_node_of(node_at)
+  if l.top != st_top {
+    if self.root_layer_alive(l.top) {
+      return (0, l.top)
+    }
+    l.top = st_top
+  }
+  (st_top, -1)
+}
+
+///|
+/// Falls back any cross-layer root-anchored flight whose departing root layer is no longer live or in `layers`.
+fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
+  for f in self.flights {
+    if f.host != 0 || f.after <= 0 {
+      continue
+    }
+    if f.after < self.nodes.length() && self.nodes[f.after].live && layers.contains(f.after) {
+      continue
+    }
+    guard self.alive_id(f.node) else { continue }
+    let st_top = self.top_node_of(f.node.at)
+    f.host = st_top
+    f.after = -1
+    match self.nodes[f.node.at].motion.lift {
+      Some(l) => {
+        l.top = st_top
+        l.host = st_top
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
 /// Departure `d` (the last of its id that moves) let go of where node `st` of its id stays: `st` set flying from where
 /// `d`'s was drawn, as it looked, back to its own place, its picture as it draws it, its room as cut where it is; what
 /// `d`'s was let go of with let go of as it would have been, its node drawn no more. Whether it flies.
@@ -2260,7 +2338,20 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   let to : NodeId = NodeId::{ at: st, gen: self.nodes[st].gen }
   let e = self.stays_of(st, false)
   e.route = self.nodes[d.node.at].motion.share_route
-  if !self.fly_stays(to, d.from, d.look, e) {
+  // When returning from a higher stacked root layer to a lower root layer, anchor the flight on root right after the
+  // departing layer so the departing layer's fading backdrop never paints over the returning element (nor clips/fades it).
+  let d_top = self.departed_root_layer(d)
+  let st_top = self.top_node_of(st)
+  let over_top = if d_top > 0 && d_top != d.node.at && d_top != st_top {
+    let layers = self.root_layers()
+    match (collections::arr_search(layers, d_top), collections::arr_search(layers, st_top)) {
+      (Some(dr), Some(sr)) if dr > sr => d_top
+      _ => -1
+    }
+  } else {
+    -1
+  }
+  if !self.fly_stays(to, d.from, d.look, e, over_top=over_top) {
     return false
   }
   // (what moved told of the way back, before it is let go of)
@@ -2317,8 +2408,8 @@ fn Tree::stays_told(self : Tree, mover : Int, flies : Int) -> Unit {
 ///|
 /// Node `to` set flying from `from` (where it sets out, how it looks there) to its place, one picture moving: not faded,
 /// no old copy, `stays` its end that stays. Whether it flies (not, at once: as with motion reduced, or as far as nothing).
-fn Tree::fly_stays(self : Tree, to : NodeId, from : (Double, Double, Double, Double), look : FromLook, stays : StaysEnd) -> Bool {
-  self.fly_from(to, from, look, Some(stays), 0.0)
+fn Tree::fly_stays(self : Tree, to : NodeId, from : (Double, Double, Double, Double), look : FromLook, stays : StaysEnd, over_top? : Int) -> Bool {
+  self.fly_from(to, from, look, Some(stays), 0.0, over_top?=over_top)
 }
 
 ///|
@@ -2326,7 +2417,7 @@ fn Tree::fly_stays(self : Tree, to : NodeId, from : (Double, Double, Double, Dou
 /// no old copy, `stays` its end that stays where there is one (View::shared's; none: View::flies_in's). Its rise lags its
 /// way across by `late` of its length (View::flies_in's `up_late`). Whether it
 /// flies (not, at once: as with motion reduced, or as far as nothing).
-fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Double), look : FromLook, stays : Option[StaysEnd], late : Double, from_fn? : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]], within? : Option[NodeId], far_of? : Option[((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double], lead? : Bool, way? : Option[(Double, (Double) -> Double)], host? : Int, after? : Int, cut_fn? : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]], from_cut? : Option[(Double, Double, Double, Double)], container? : Bool, in_list? : Bool, particle? : Bool, bare_ground? : Bool) -> Bool {
+fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Double), look : FromLook, stays : Option[StaysEnd], late : Double, from_fn? : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]], within? : Option[NodeId], far_of? : Option[((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double], lead? : Bool, way? : Option[(Double, (Double) -> Double)], host? : Int, after? : Int, over_top? : Int, cut_fn? : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]], from_cut? : Option[(Double, Double, Double, Double)], container? : Bool, in_list? : Bool, particle? : Bool, bare_ground? : Bool) -> Bool {
   let from_fn = match from_fn { Some(v) => v, None => Option::None }
   let within = match within { Some(v) => v, None => Option::None }
   let far_of = match far_of { Some(v) => v, None => Option::None }
@@ -2334,6 +2425,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   let way = match way { Some(v) => v, None => Option::None }
   let host = host.unwrap_or(-1)
   let after = after.unwrap_or(-1)
+  let over_top = over_top.unwrap_or(-1)
   let cut_fn = match cut_fn { Some(v) => v, None => Option::None }
   let from_cut = match from_cut { Some(v) => v, None => Option::None }
   let container = container.unwrap_or(false)
@@ -2384,12 +2476,18 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
     Option::None => ()
   }
   let at = self.cause_now()
-  let top = self.top_node_of(to.at)
+  let top = if over_top > 0 { over_top } else { self.top_node_of(to.at) }
   // (drawn among the rest in what holds where it goes and where it sets out (Tree::incoming_host), at the end of all
-  // that holds; none, over the rest of its layer; one with an end that stays whose route has it set out from under what
-  // covers that end's column (FlightRoute's `in_stays`), in that column under that (Tree::stays_scroll_slot))
-  let base_host = if host >= 0 && host != to.at { host } else { top }
-  let base_after = if host >= 0 && host != to.at { after } else { -1 }
+  // that holds; none, over the rest of its layer; when returning across root layers (`over_top > 0`), on root right
+  // after `over_top`; one with an end that stays whose route has it set out from under what covers that end's column
+  // (FlightRoute's `in_stays`), in that column under that (Tree::stays_scroll_slot))
+  let (base_host, base_after) = if host >= 0 && host != to.at {
+    (host, after)
+  } else if over_top > 0 {
+    (0, over_top)
+  } else {
+    (top, -1)
+  }
   let (host, after) = match stays {
     Some(e) =>
     match e.route {
@@ -2679,14 +2777,15 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
         // slides out from under it or back (FlightRoute's `in_stays`, Tree::stays_scroll_slot), over the rest of its
         // layer else; the order made again where that changes)
         match l.stays {
-          Option::Some(e) if (match e.route { Some(r) => true, _ => false }) => match e.route { Some(r) => {
-            let (want_host, want_after) = if (r.in_stays)(e.ends, 1.0 - k) {
+          Option::Some(e) => {
+            let (base_host, base_after) = self.stays_base_host(f.node.at, l)
+            let (want_host, want_after) = match e.route {
+              Some(r) if (r.in_stays)(e.ends, 1.0 - k) =>
               match self.stays_scroll_slot(e.scroll_at) {
                 (sh, sa) if sh >= 0 && sh != f.node.at => (sh, sa)
-                _ => (l.top, -1)
+                _ => (base_host, base_after)
               }
-            } else {
-              (l.top, -1)
+              _ => (base_host, base_after)
             }
             if want_host != f.host || want_after != f.after {
               f.host = want_host
@@ -2694,9 +2793,8 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
               l.host = want_host
               self.lifted_order()
             }
-          }, _ => panic("unreachable") }
+          }
           Option::None => self.lower_cleared_flight(f, l)
-          _ => ()
         }
         self.lift_marked(f.node.at)
       }
@@ -3175,6 +3273,7 @@ fn Tree::lifted_order(self : Tree) -> Unit {
 /// What flies in node `host` (the one at `me` in the order, in layer `top`) just after what it holds at `after` (-1:
 /// after all it holds), in the order: each flight's old copy, then its new one over it.
 fn Tree::ordered_lifted(self : Tree, host : Int, after : Int, me : Int, top : Int) -> Unit {
+  let lift_top = if top < 0 && after > 0 { after } else { top }
   for f in self.flights {
     if f.host != host || f.after != after {
       continue
@@ -3182,7 +3281,7 @@ fn Tree::ordered_lifted(self : Tree, host : Int, after : Int, me : Int, top : In
     match f.ghost {
       Some(g) if self.alive_id(g) => {
         self.lifting = true
-        self.ordered(g.at, me, top)
+        self.ordered(g.at, me, lift_top)
       }
       _ => ()
     }
@@ -3191,7 +3290,7 @@ fn Tree::ordered_lifted(self : Tree, host : Int, after : Int, me : Int, top : In
         Some(l) if !self.lifted_over(self.nodes[f.node.at], l) => ()
         _ => {
           self.lifting = true
-          self.ordered(f.node.at, me, top)
+          self.ordered(f.node.at, me, lift_top)
         }
       }
     }
