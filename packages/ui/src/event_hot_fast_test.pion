@@ -1,0 +1,736 @@
+// The hand's hot paths (a wheel, a pointer's move, a frame's turns_said) done without making what they do not need:
+// what each says, taps on the tape and leaves behind is what it was, item by item. turns_said is held to the way it
+// was written before (eh_turns_said_was, below) over every mix of what the pointer is over, what is down, the layers
+// drawn and what was kept; the rest to what each event leaves, with the tape kept and without. Assertions panic, so
+// they hold in release builds too.
+
+import "collections"
+import "signals"
+import "view"
+
+fn eh_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("event_hot_fast_test: " + msg)
+  }
+}
+
+// A plain layer, as drawn (Ctx::overlay's): only its id read here.
+fn eh_layer(id : Int) -> Layer {
+  Layer::{
+    id: id,
+    node: 0,
+    parent: 0,
+    modal: false,
+    trap: false,
+    escape: false,
+    on_escape: Option::None,
+    stays: Option::None,
+    outside: false,
+    inert: false,
+    anchor: 0,
+    anchor_node: Option::None,
+    initial: 0,
+  }
+}
+
+fn eh_turns_copy(t : Turns) -> Turns {
+  Turns::{
+    over: t.over.copy(),
+    left: t.left.copy(),
+    down: t.down,
+    down_at: t.down_at,
+    pointer_in: t.pointer_in.copy(),
+    keys_in: t.keys_in.copy(),
+    start: t.start,
+  }
+}
+
+fn eh_turns_say(t : Turns) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("over[")
+  t.over.each(fn(k, v) { sb.write_string("\{k}@\{v} ") })
+  sb.write_string("] left[")
+  t.left.each(fn(k, v) { sb.write_string("\{k}@\{v} ") })
+  sb.write_string("] down=\{t.down}@\{t.down_at} pointer_in[")
+  t.pointer_in.each(fn(k, v) { sb.write_string("\{k}:\{v.0}@\{v.1} ") })
+  sb.write_string("] keys_in[")
+  t.keys_in.each(fn(k, v) { sb.write_string("\{k}:\{v.0}@\{v.1} ") })
+  sb.write_string("] start=\{t.start}")
+  sb.to_string()
+}
+
+// turns_said as it was written before its empty and allocation-free ways (13e377d5), on `turns` given.
+fn eh_turns_said_was(turns : Turns, c : Ctx, at : Double, frame? : Bool) -> Unit {
+  let frame = frame.unwrap_or(false)
+  let now = c.hover_in.copy()
+  if c.hover != 0 {
+    now.push(c.hover)
+  }
+  for id in now {
+    if !turns.over.contains(id) {
+      turns.over.set(id, at)
+      turns.left.remove(id)
+    }
+  }
+  let gone : Array[Int] = []
+  turns.over.each(fn(id, _) { if !now.contains(id) { gone.push(id) } })
+  for id in gone {
+    turns.over.remove(id)
+    turns.left.set(id, at)
+  }
+  if c.down != turns.down {
+    turns.down = c.down
+    turns.down_at = at
+  }
+  signals::untracked(fn() {
+    for l in c.last_layers {
+      turned(turns.pointer_in, l.id, c.pointer_in_overlay(l.id), at)
+      turned(turns.keys_in, l.id, c.keyboard_in_overlay(l.id), at)
+    }
+  })
+  if frame {
+    let drawn = collections::arr_map(c.last_layers, fn(l) { l.id })
+    for m in [turns.pointer_in, turns.keys_in] {
+      let old : Array[Int] = []
+      m.each(fn(id, _) { if !drawn.contains(id) { old.push(id) } })
+      for id in old {
+        m.remove(id)
+      }
+    }
+    let old : Array[Int] = []
+    turns.left.each(fn(id, _) { if !c.hit_ids.contains(id) { old.push(id) } })
+    for id in old {
+      turns.left.remove(id)
+    }
+  }
+}
+
+// A small deterministic stream of numbers (an LCG): the same mixes each run.
+fn eh_next(seed : signals::Ref[Int]) -> Int {
+  seed.v = (seed.v * 1103515245 + 12345) & 0x7fffffff
+  seed.v / 65536
+}
+
+fn eh_subset(seed : signals::Ref[Int], from : Int, n : Int, chance : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    if eh_next(seed) % 100 < chance {
+      out.push(from + i)
+    }
+  }
+  // (now and then one twice: what is over a thing reached two ways)
+  if out.length() > 0 && eh_next(seed) % 7 == 0 {
+    out.push(out[0])
+  }
+  out
+}
+
+///|
+test "turns_said: every mix of over, down, layers and what was kept said as before, the empty one with down still told" {
+  let t = Tester::new(fn(_c) { }, w=200.0, h=120.0)
+  t.check_looks(false)
+  t.frame()
+  let c = g()
+  let (hover_in0, hover0, down0, layers0, hits0) = (c.hover_in, c.hover, c.down, c.last_layers, c.hit_ids)
+  turns_reset(1000.0)
+  let was = eh_turns_copy(turns)
+  let seed = signals::ref_new(20261213)
+  let mut at = 1000.0
+  let mut empties = 0
+  for step in 0..<4000 {
+    at = at + 4.0
+    // (a third of the steps all empty, only down moving: a pure View app's wheel, move and frame)
+    let empty = eh_next(seed) % 3 == 0
+    c.hover_in = if empty { [] } else { eh_subset(seed, 1, 6, 30) }
+    c.hover = if empty || eh_next(seed) % 2 == 0 { 0 } else { 1 + eh_next(seed) % 6 }
+    c.down = eh_next(seed) % 4 == 0
+    c.last_layers = if empty || eh_next(seed) % 3 != 0 { [] } else { collections::arr_map(eh_subset(seed, 10, 4, 40), eh_layer) }
+    c.hit_ids = if eh_next(seed) % 2 == 0 { [] } else { eh_subset(seed, 1, 6, 50) }
+    let frame = eh_next(seed) % 2 == 0
+    if empty {
+      empties += 1
+    }
+    let before = eh_turns_say(turns)
+    eh_turns_said_was(was, c, at, frame=frame)
+    turns_said(c, at, frame=frame)
+    let (a, b) = (eh_turns_say(turns), eh_turns_say(was))
+    eh_check(a == b, "step \{step} (frame \{frame}, from \{before}): said \{a}, as before \{b}")
+  }
+  eh_check(empties > 1000, "empty steps: \{empties}")
+  // (all empty: down still told, at its moment, with or without the frame's)
+  c.hover_in = []
+  c.hover = 0
+  c.last_layers = []
+  c.hit_ids = []
+  turns_reset(5000.0)
+  for frame in [false, true] {
+    c.down = true
+    turns_said(c, 5010.0, frame=frame)
+    eh_check(turns.down && turns.down_at == 5010.0, "down told at 5010 (frame \{frame}): \{turns.down}@\{turns.down_at}")
+    turns_said(c, 5020.0, frame=frame)
+    eh_check(turns.down_at == 5010.0, "down kept since 5010 (frame \{frame}): \{turns.down_at}")
+    c.down = false
+    turns_said(c, 5030.0, frame=frame)
+    eh_check(!turns.down && turns.down_at == 5030.0, "up told at 5030 (frame \{frame}): \{turns.down}@\{turns.down_at}")
+    eh_check(turns.over.is_empty() && turns.left.is_empty() && turns.pointer_in.is_empty(), "nothing else said")
+  }
+  // (a frame forgets what the pointer left once it is no target, and layers no longer drawn)
+  c.hover = 3
+  c.last_layers = [eh_layer(11)]
+  c.hit_ids = [3]
+  turns_said(c, 6000.0, frame=true)
+  c.hover = 0
+  c.last_layers = []
+  turns_said(c, 6010.0)
+  eh_check(turns.left.get(3) == Some(6010.0) && turns.pointer_in.contains(11), "left 3 at 6010, layer 11 kept till a frame")
+  c.hit_ids = []
+  turns_said(c, 6020.0, frame=true)
+  eh_check(turns.left.is_empty() && turns.pointer_in.is_empty() && turns.keys_in.is_empty(), "a frame forgets 3 and 11")
+  c.hover_in = hover_in0
+  c.hover = hover0
+  c.down = down0
+  c.last_layers = layers0
+  c.hit_ids = hits0
+  t.dispose()
+}
+
+///|
+test "pointed_edits: no editors runs it alone; one Field under two ids told once; words changed not told" {
+  let t = Tester::new(fn(_c) { }, w=200.0, h=120.0)
+  t.check_looks(false)
+  t.frame()
+  let c = g()
+  // (no editor: what it does done, nothing else)
+  let editors0 = c.editors.length()
+  let ran = signals::ref_new(0)
+  if editors0 == 0 {
+    pointed_edits(fn() { ran.v += 1 })
+    eh_check(ran.v == 1, "run once with no editors: \{ran.v}")
+  }
+  let told : Array[String] = []
+  let a = EditorState::fresh("hello", 0.0)
+  let b = EditorState::fresh("world", 0.0)
+  let d = EditorState::fresh("third", 0.0)
+  a.on_edit = Some(fn(e) { told.push("a \{e.was_selection.0},\{e.was_selection.1}->\{e.selection.0},\{e.selection.1} \{e.by == FieldEditBy::Pointed}") })
+  b.on_edit = Some(fn(e) { told.push("b \{e.was}->\{e.now}") })
+  d.on_edit = Some(fn(e) { told.push("d \{e.was_selection.0},\{e.was_selection.1}->\{e.selection.0},\{e.selection.1}") })
+  c.editors.set(-901, a)
+  c.editors.set(-902, b)
+  c.editors.set(-903, a)
+  c.editors.set(-904, d)
+  pointed_edits(fn() {
+    ran.v += 1
+    a.anchor = 1
+    a.caret = 3
+    b.text = "words"
+    b.caret = 0
+  })
+  eh_check(ran.v == (if editors0 == 0 { 2 } else { 1 }), "run once more: \{ran.v}")
+  eh_check(told.length() == 1 && told[0] == "a 5,5->1,3 true", "told: \{told.join(" | ")}")
+  // (nothing moved: none told)
+  pointed_edits(fn() { ran.v += 1 })
+  eh_check(told.length() == 1, "nothing moved, none told: \{told.join(" | ")}")
+  pointed_edits(fn() { d.caret = 2 })
+  eh_check(told.length() == 2 && told[1] == "d 5,5->5,2", "d told: \{told.join(" | ")}")
+  c.editors.remove(-901)
+  c.editors.remove(-902)
+  c.editors.remove(-903)
+  c.editors.remove(-904)
+  t.dispose()
+}
+
+// What an event left: of the hand's, what came, what is owed a build, what went where, which way a wheel went.
+fn eh_left(counts : signals::Ref[(Int, Int)]) -> String {
+  let (said, outside) = (outside_said.untracked(), outside_events.v)
+  let s = "since=\{inputs_since.v} taken=\{inputs_taken.v} said+\{said - counts.v.0} outside+\{outside - counts.v.1} to=\{view_input_to.v} went=\{wheel_went.v}"
+  counts.v = (said, outside)
+  inputs_since.v = false
+  inputs_taken.v = false
+  view_input_to.v = -3
+  s
+}
+
+fn eh_inputs(t : Tester) -> Array[String] {
+  let out : Array[String] = []
+  for l in t.tape().split("\n") {
+    if l.starts_with("INPUT ") {
+      out.push(l)
+    }
+  }
+  out
+}
+
+// A run of wheels, moves, presses, keys, backs and a finger's batch on a window with a list of its tree's that scrolls,
+// a button, a root overlay of the old frame's and an old view hosted in the tree: what each left, and the tape's INPUT
+// lines where it is kept.
+fn eh_run(taped : Bool) -> (Array[String], Array[String]) {
+  let wheels : Array[view::Wheel] = []
+  let presses = signals::ref_new(0)
+  let keys : Array[Int] = []
+  let buttons : Array[Int] = []
+  let t = Tester::new(
+    fn(c) {
+      c.overlay("cover", fn() {
+        let id = c.id("cover")
+        c.box(id=id, left=300.0, top=0.0, w=.Px(100.0), h=.Px(40.0), taps=true, fn() { }) |> ignore
+        c.on_press(id, fn() { presses.v += 100 })
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    tree=fn(root) {
+      root.on_key(fn(k : view::Key) {
+        keys.push(k.code)
+        k.code == key_enter
+      })
+      |> ignore
+      root.box(fn(e) {
+        e.over_xy(0.0, 0.0).size(200.0, 120.0).on_wheel(fn(w : view::Wheel) { wheels.push(w) }) |> ignore
+      })
+      root.box(fn(e) {
+        e
+        .over_xy(0.0, 140.0)
+        .size(120.0, 40.0)
+        .presses(true)
+        .says(view::said(.Button, label="Action"))
+        .on_press(fn() { presses.v += 1 })
+        .on_buttons(fn(b : view::Buttons) { buttons.push(b.button) })
+        |> ignore
+      })
+      old(root, fn(c) {
+        let id = c.id("island")
+        c.box(id=id, w=.Px(60.0), h=.Px(40.0), taps=true, fn() { }) |> ignore
+        c.on_press(id, fn() { presses.v += 10 })
+      })
+      .over_at((Some(220.0), Some(200.0), Option::None, Option::None))
+      .width(60.0)
+      .height(40.0)
+      |> ignore
+    },
+  )
+  t.check_looks(false)
+  t.frame()
+  if taped {
+    t.start_tape()
+  }
+  let left : Array[String] = []
+  let counts = signals::ref_new((0, 0))
+  eh_left(counts) |> ignore
+  let at = signals::ref_new(10000.0)
+  let step = fn(what : String, f : () -> Unit) {
+    at.v = at.v + 4.0
+    t.fake.event_at = at.v
+    f()
+    t.fake.event_at = -1.0
+    left.push(what + ": " + eh_left(counts))
+  }
+  // wheels: the tree's list (fingers, moved, coasting, a notch, none), the root overlay's place, the old view's, nothing
+  for w in [(1, -12.0), (2, -30.0), (2, -18.0), (3, -9.0), (4, -40.0), (0, -10.0)] {
+    step("wheel list \{w.0}", fn() { finger_wheel(100.0, 60.0, 0.0, w.1, w.0) })
+  }
+  step("wheel cover", fn() { finger_wheel(350.0, 20.0, 0.0, -10.0, 0) })
+  step("wheel island", fn() { finger_wheel(250.0, 220.0, 0.0, -10.0, 0) })
+  step("wheel bare", fn() { finger_wheel(100.0, 280.0, 0.0, -10.0, 0) })
+  t.frame(ms=16.0)
+  // pointer: moves over the list, the button, the overlay, the old view; a press on each; the button's other buttons
+  for p in [(100.0, 60.0), (60.0, 160.0), (350.0, 20.0), (250.0, 220.0), (100.0, 280.0)] {
+    step("move \{p.0},\{p.1}", fn() { on_pointer(1, p.0, p.1, 0) })
+    step("down \{p.0},\{p.1}", fn() { on_pointer(0, p.0, p.1, 0) })
+    step("up \{p.0},\{p.1}", fn() { on_pointer(2, p.0, p.1, 0) })
+    t.frame(ms=16.0)
+  }
+  for b in [1, 2] {
+    step("button \{b} down", fn() { on_pointer(0, 60.0, 160.0, b) })
+    step("button \{b} move", fn() { on_pointer(1, 62.0, 161.0, b) })
+    step("button \{b} up", fn() { on_pointer(2, 62.0, 161.0, b) })
+  }
+  t.frame(ms=16.0)
+  // keys: one the tree takes, one it does not, one with a window-wide handler taking it
+  step("key enter", fn() { on_key(key_enter, 0) })
+  step("key a", fn() { on_key(key_of_char('a'), 0) })
+  window_key_handler.v = Some(fn(code, _) { code == key_of_char('z') })
+  step("key z", fn() { on_key(key_of_char('z'), mod_cmd) })
+  window_key_handler.v = None
+  t.frame(ms=16.0)
+  // the system's back, nothing taking it
+  for k in [0, 1, 2] {
+    step("back \{k}", fn() { on_back(k, 10.0 + k.to_double() * 20.0, 0.1 * k.to_double(), 0) })
+  }
+  t.frame(ms=16.0)
+  // a finger's batch: down, moves with more after them, the last, up
+  for p in [(0, 100.0, 60.0), (4, 100.0, 64.0), (4, 100.0, 70.0), (1, 100.0, 76.0), (2, 100.0, 76.0)] {
+    step("touch \{p.0}", fn() { touch_in(p.0, 7, p.1, p.2) })
+  }
+  t.frame(ms=16.0)
+  left.push("wheels \{wheels.length()} presses \{presses.v} keys \{collections::arr_map(keys, fn(k) { k.to_string() }).join(",")} buttons \{collections::arr_map(buttons, fn(b) { b.to_string() }).join(",")}")
+  let inputs = if taped { eh_inputs(t) } else { [] }
+  tape.v = None
+  t.dispose()
+  (left, inputs)
+}
+
+///|
+test "input_taped held to taping: what each wheel, move, press, key, back and batch leaves the same with the tape and without" {
+  let (with_tape, inputs) = eh_run(true)
+  let (without, none) = eh_run(false)
+  eh_check(none.length() == 0, "no tape, no INPUT: \{none.join(" | ")}")
+  eh_check(with_tape.length() == without.length(), "steps: \{with_tape.length()} with the tape, \{without.length()} without")
+  for i in 0..<with_tape.length() {
+    eh_check(with_tape[i] == without[i], "step \{i}: \{with_tape[i]} with the tape, \{without[i]} without")
+  }
+  let want_left = eh_want_left()
+  eh_check(with_tape.length() == want_left.length(), "steps \{with_tape.length()}, want \{want_left.length()}:\n\{with_tape.join("\n")}")
+  for i in 0..<want_left.length() {
+    eh_check(with_tape[i] == want_left[i], "step \{i}: \{with_tape[i]}, want \{want_left[i]}\nall:\n\{with_tape.join("\n")}")
+  }
+  let want_inputs = eh_want_inputs()
+  eh_check(inputs.length() == want_inputs.length(), "INPUT lines \{inputs.length()}, want \{want_inputs.length()}:\n\{inputs.join("\n")}")
+  for i in 0..<want_inputs.length() {
+    eh_check(inputs[i] == want_inputs[i], "INPUT \{i}: \{inputs[i]}, want \{want_inputs[i]}\nall:\n\{inputs.join("\n")}")
+  }
+}
+
+fn eh_sweep(s : WheelSweep) -> String {
+  match s {
+    .Still => "still"
+    .Theirs => "theirs"
+    .Deciding => "deciding"
+    .Back => "back"
+    .Forward => "forward"
+    .Spent => "spent"
+  }
+}
+
+// A trackpad's sweeps over a stack of the tree's pages (Nav::backs_over), on the fake host's clock: what the swipe is
+// after each wheel and each wait, where the stack is, and the tape's INPUT lines.
+fn eh_swipe_run(taped : Bool) -> (Array[String], Array[String]) {
+  let nav = Nav::new("home")
+  nav.push("chat")
+  nav.settle()
+  let t = Tester::new(fn(_c) { }, w=400.0, h=800.0)
+  t.check_looks(false)
+  // (a page to go back from, the stack mounted over it anew)
+  let mount = fn() {
+    nav.settle()
+    if nav.depth() < 2 {
+      nav.push("chat")
+      nav.settle()
+    }
+    let serial = nav.pages[1].serial
+    set_view_app(fn(root : view::View) {
+      root.box(fn(m : view::View) {
+        m.width(400.0).height(800.0)
+        nav.backs_over(m, serial, 20.0, fn() { })
+      })
+      |> ignore
+    })
+    t.draw()
+  }
+  mount()
+  if taped {
+    t.start_tape()
+  }
+  let out : Array[String] = []
+  let say = fn(what : String) {
+    let s = wheel_back.v
+    out.push(
+      "\{what}: \{eh_sweep(s.sweep)} sx=\{s.sx} across=\{s.across} count=\{s.back_count} mode=\{nav.mode} p=\{(nav.p * 1000.0).round() / 1000.0} depth=\{nav.depth()} went=\{wheel_went.v} t=\{t.time()}",
+    )
+  }
+  let wheel = fn(dx : Double, dy : Double, phase : Int) {
+    t.advance(8.0)
+    t.fake.event_at = t.time()
+    finger_wheel(200.0, 400.0, dx, dy, phase)
+    t.fake.event_at = -1.0
+    say("wheel \{dx},\{dy} \{phase}")
+  }
+  // 1. fingers swept right, back taken past the slop, followed, let go wheel_back_still_ms after the last
+  wheel(-2.0, 0.0, 1)
+  for _ in 0..<5 {
+    wheel(-6.0, 0.5, 2)
+  }
+  t.frame(ms=16.0)
+  t.advance(wheel_back_still_ms - 20.0)
+  say("before still")
+  t.frame(ms=16.0)
+  t.advance(30.0)
+  t.frame(ms=16.0)
+  say("after still")
+  mount()
+  // 2. a burst taken, then its momentum: spent, the rest said as the swipe's
+  t.advance(300.0)
+  wheel(-3.0, 0.0, 1)
+  for _ in 0..<4 {
+    wheel(-8.0, 0.0, 2)
+  }
+  wheel(-12.0, 0.0, 3)
+  wheel(-10.0, 0.0, 3)
+  // 3. fingers down again right after momentum: another burst; up and down more than across, theirs
+  mount()
+  wheel(-1.0, 0.0, 1)
+  wheel(-2.0, -20.0, 2)
+  wheel(-30.0, 0.0, 2)
+  t.frame(ms=16.0)
+  mount()
+  // 4. a browser's wheels (phase 0): taken, followed, let go as its speed falls
+  t.advance(400.0)
+  for dx in [-4.0, -12.0, -30.0, -40.0, -40.0, -36.0, -24.0, -12.0, -6.0, -3.0, -1.0] {
+    wheel(dx, 0.0, 0)
+  }
+  t.frame(ms=16.0)
+  t.advance(200.0)
+  t.frame(ms=16.0)
+  say("end")
+  let inputs = if taped { eh_inputs(t) } else { [] }
+  tape.v = None
+  t.dispose()
+  // 5. the old frame's stack under an empty tree: what the swipe takes is the old frame's input (took_input)
+  let nav2 = Nav::new("home")
+  nav2.push("chat")
+  nav2.settle()
+  let t2 = Tester::new(fn(c) { c.nav(nav2, fn(p) { c.text(p) }) |> ignore }, w=400.0, h=800.0, tree=fn(_root) { })
+  t2.check_looks(false)
+  t2.frame()
+  if taped {
+    t2.start_tape()
+  }
+  let counts = signals::ref_new((outside_said.untracked(), outside_events.v))
+  for w in [(-2.0, 1), (-8.0, 2), (-8.0, 2), (-8.0, 2), (-12.0, 3), (-6.0, 3)] {
+    t2.advance(8.0)
+    t2.fake.event_at = t2.time()
+    finger_wheel(200.0, 400.0, w.0, 0.0, w.1)
+    t2.fake.event_at = -1.0
+    let s = wheel_back.v
+    out.push("old wheel \{w.0} \{w.1}: \{eh_sweep(s.sweep)} across=\{s.across} mode=\{nav2.mode} depth=\{nav2.depth()} \{eh_left(counts)}")
+  }
+  t2.frame(ms=16.0)
+  if taped {
+    for l in eh_inputs(t2) {
+      inputs.push(l)
+    }
+  }
+  tape.v = None
+  t2.dispose()
+  (out, inputs)
+}
+
+///|
+test "wheel_back_take: the swipe's every step, wait and let go as before, its tape the same, the clock its event's" {
+  let (with_tape, inputs) = eh_swipe_run(true)
+  let (without, _) = eh_swipe_run(false)
+  eh_check(with_tape.length() == without.length(), "steps: \{with_tape.length()} with the tape, \{without.length()} without")
+  for i in 0..<with_tape.length() {
+    eh_check(with_tape[i] == without[i], "step \{i}: \{with_tape[i]} with the tape, \{without[i]} without")
+  }
+  let want = eh_want_swipe()
+  eh_check(with_tape.length() == want.length(), "steps \{with_tape.length()}, want \{want.length()}:\n\{with_tape.join("\n")}")
+  for i in 0..<want.length() {
+    eh_check(with_tape[i] == want[i], "step \{i}: \{with_tape[i]}, want \{want[i]}\nall:\n\{with_tape.join("\n")}")
+  }
+  let want_inputs = eh_want_swipe_inputs()
+  eh_check(inputs.length() == want_inputs.length(), "INPUT lines \{inputs.length()}, want \{want_inputs.length()}:\n\{inputs.join("\n")}")
+  for i in 0..<want_inputs.length() {
+    eh_check(inputs[i] == want_inputs[i], "INPUT \{i}: \{inputs[i]}, want \{want_inputs[i]}\nall:\n\{inputs.join("\n")}")
+  }
+}
+
+///|
+test "view_wheel: a root overlay of the old frame's still stops the wheel where no old view is hosted" {
+  let wheels = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c) {
+      c.overlay("cover", fn() {
+        let id = c.id("cover")
+        c.box(id=id, left=0.0, top=0.0, w=.Px(100.0), h=.Px(40.0), taps=true, fn() { }) |> ignore
+        c.on_press(id, fn() { })
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=120.0,
+    tree=fn(root) { root.box(fn(e) { e.over_xy(0.0, 0.0).size(200.0, 120.0).on_wheel(fn(_w) { wheels.v += 1 }) |> ignore }) },
+  )
+  t.check_looks(false)
+  t.frame()
+  eh_check(old_hits.is_empty() && !g().hit_ids.is_empty(), "no old view hosted, the overlay's target there")
+  finger_wheel(50.0, 20.0, 0.0, -10.0, 0)
+  eh_check(wheels.v == 0 && wheel_went.v == 3, "under the overlay: none to the tree (\{wheels.v}), the old frame's (\{wheel_went.v})")
+  finger_wheel(150.0, 80.0, 0.0, -10.0, 0)
+  eh_check(wheels.v == 1 && wheel_went.v == 1, "beside it: the tree's (\{wheels.v}, went \{wheel_went.v})")
+  t.dispose()
+}
+
+// What eh_run left at each step, and its tape's INPUT lines, as 13e377d5 had them.
+fn eh_want_left() -> Array[String] {
+  [
+    "wheel list 1: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel list 2: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel list 2: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel list 3: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel list 4: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel list 0: since=false taken=false said+0 outside+0 to=-3 went=1",
+    "wheel cover: since=true taken=true said+1 outside+1 to=-1 went=3",
+    "wheel island: since=true taken=true said+1 outside+1 to=-1 went=3",
+    "wheel bare: since=true taken=true said+1 outside+1 to=-1 went=3",
+    "move 100,60: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "down 100,60: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "up 100,60: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "move 60,160: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "down 60,160: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "up 60,160: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "move 350,20: since=true taken=false said+0 outside+0 to=-1 went=3",
+    "down 350,20: since=true taken=true said+2 outside+0 to=-1 went=3",
+    "up 350,20: since=true taken=true said+2 outside+0 to=-1 went=3",
+    "move 250,220: since=true taken=false said+0 outside+0 to=-1 went=3",
+    "down 250,220: since=true taken=true said+2 outside+0 to=-1 went=3",
+    "up 250,220: since=true taken=true said+2 outside+0 to=-1 went=3",
+    "move 100,280: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "down 100,280: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "up 100,280: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "button 1 down: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "button 1 move: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "button 1 up: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "button 2 down: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "button 2 move: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "button 2 up: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "key enter: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "key a: since=true taken=true said+2 outside+1 to=-1 went=3",
+    "key z: since=false taken=false said+1 outside+0 to=-3 went=3",
+    "back 0: since=true taken=true said+2 outside+1 to=-1 went=3",
+    "back 1: since=true taken=false said+0 outside+0 to=-1 went=3",
+    "back 2: since=true taken=true said+2 outside+1 to=-1 went=3",
+    "touch 0: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "touch 4: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "touch 4: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "touch 1: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "touch 2: since=false taken=false said+0 outside+0 to=-3 went=3",
+    "wheels 6 presses 102 keys 7,1097 buttons 2,0,2",
+  ]
+}
+
+fn eh_want_inputs() -> Array[String] {
+  [
+    "INPUT {\"k\":\"wheel\",\"t\":10004,\"a\":[100,60,0,-12,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10008,\"a\":[100,60,0,-30,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10012,\"a\":[100,60,0,-18,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10016,\"a\":[100,60,0,-9,3]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10020,\"a\":[100,60,0,-40,4]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10024,\"a\":[100,60,0,-10,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10028,\"a\":[350,20,0,-10,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10032,\"a\":[250,220,0,-10,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":10036,\"a\":[100,280,0,-10,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10040,\"a\":[1,100,60,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10044,\"a\":[0,100,60,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10048,\"a\":[2,100,60,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10052,\"a\":[1,60,160,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10056,\"a\":[0,60,160,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10060,\"a\":[2,60,160,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10064,\"a\":[1,350,20,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10068,\"a\":[0,350,20,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10072,\"a\":[2,350,20,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10076,\"a\":[1,250,220,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10080,\"a\":[0,250,220,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10084,\"a\":[2,250,220,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10088,\"a\":[1,100,280,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10092,\"a\":[0,100,280,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10096,\"a\":[2,100,280,0,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10100,\"a\":[0,60,160,1,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10104,\"a\":[1,62,161,1,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10108,\"a\":[2,62,161,1,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10112,\"a\":[0,60,160,2,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10116,\"a\":[1,62,161,2,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10120,\"a\":[2,62,161,2,0]}",
+    "INPUT {\"k\":\"key\",\"t\":10124,\"a\":[7,0]}",
+    "INPUT {\"k\":\"key\",\"t\":10128,\"a\":[1097,0]}",
+    "INPUT {\"k\":\"key\",\"t\":10132,\"a\":[1122,8]}",
+    "INPUT {\"k\":\"back\",\"t\":10136,\"a\":[0,10,0,0]}",
+    "INPUT {\"k\":\"back\",\"t\":10140,\"a\":[1,30,0.1,0]}",
+    "INPUT {\"k\":\"back\",\"t\":10144,\"a\":[2,50,0.2,0]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10148,\"a\":[0,100,60,0,0,1]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10152,\"a\":[1,100,64,0,0,1,1]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10156,\"a\":[1,100,70,0,0,1,1]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10160,\"a\":[1,100,76,0,0,1]}",
+    "INPUT {\"k\":\"pointer\",\"t\":10164,\"a\":[2,100,76,0,0,1]}",
+  ]
+}
+
+// What eh_swipe_run said at each step, and its tape's INPUT lines, as 13e377d5 had them.
+fn eh_want_swipe() -> Array[String] {
+  [
+    "wheel -2,0 1: deciding sx=-2 across=0 count=0 mode=0 p=0 depth=2 went=3 t=1024.6666666666665",
+    "wheel -6,0.5 2: deciding sx=-8 across=0 count=0 mode=0 p=0 depth=2 went=3 t=1032.6666666666665",
+    "wheel -6,0.5 2: back sx=-14 across=14 count=0 mode=3 p=0.035 depth=2 went=3 t=1040.6666666666665",
+    "wheel -6,0.5 2: back sx=-14 across=20 count=0 mode=3 p=0.05 depth=2 went=3 t=1048.6666666666665",
+    "wheel -6,0.5 2: back sx=-14 across=26 count=0 mode=3 p=0.065 depth=2 went=3 t=1056.6666666666665",
+    "wheel -6,0.5 2: back sx=-14 across=32 count=0 mode=3 p=0.08 depth=2 went=3 t=1064.6666666666665",
+    "before still: back sx=-14 across=32 count=0 mode=3 p=0.08 depth=2 went=3 t=1180.6666666666665",
+    "after still: still sx=-14 across=32 count=0 mode=4 p=0.08 depth=2 went=3 t=1242.6666666666665",
+    "wheel -3,0 1: deciding sx=-3 across=32 count=0 mode=0 p=0 depth=2 went=3 t=1550.6666666666665",
+    "wheel -8,0 2: back sx=-11 across=11 count=0 mode=3 p=0.028 depth=2 went=3 t=1558.6666666666665",
+    "wheel -8,0 2: back sx=-11 across=19 count=0 mode=3 p=0.048 depth=2 went=3 t=1566.6666666666665",
+    "wheel -8,0 2: back sx=-11 across=27 count=0 mode=3 p=0.068 depth=2 went=3 t=1574.6666666666665",
+    "wheel -8,0 2: back sx=-11 across=35 count=0 mode=3 p=0.088 depth=2 went=3 t=1582.6666666666665",
+    "wheel -12,0 3: spent sx=-11 across=47 count=0 mode=2 p=0.118 depth=1 went=3 t=1590.6666666666665",
+    "wheel -10,0 3: spent sx=-11 across=47 count=0 mode=2 p=0.118 depth=1 went=3 t=1598.6666666666665",
+    "wheel -1,0 1: deciding sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1606.6666666666665",
+    "wheel -2,-20 2: theirs sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1614.6666666666665",
+    "wheel -30,0 2: theirs sx=-1 across=47 count=0 mode=0 p=0 depth=2 went=3 t=1622.6666666666665",
+    "wheel -4,0 0: deciding sx=-4 across=47 count=0 mode=0 p=0 depth=2 went=3 t=2046.6666666666665",
+    "wheel -12,0 0: back sx=-16 across=16 count=0 mode=3 p=0.04 depth=2 went=3 t=2054.6666666666665",
+    "wheel -30,0 0: back sx=-16 across=46 count=1 mode=3 p=0.115 depth=2 went=3 t=2062.6666666666665",
+    "wheel -40,0 0: back sx=-16 across=86 count=2 mode=3 p=0.215 depth=2 went=3 t=2070.6666666666665",
+    "wheel -40,0 0: back sx=-16 across=126 count=3 mode=3 p=0.315 depth=2 went=3 t=2078.6666666666665",
+    "wheel -36,0 0: back sx=-16 across=162 count=4 mode=3 p=0.405 depth=2 went=3 t=2086.6666666666665",
+    "wheel -24,0 0: back sx=-16 across=186 count=5 mode=3 p=0.465 depth=2 went=3 t=2094.6666666666665",
+    "wheel -12,0 0: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2102.6666666666665",
+    "wheel -6,0 0: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2110.6666666666665",
+    "wheel -3,0 0: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2118.6666666666665",
+    "wheel -1,0 0: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2126.6666666666665",
+    "end: spent sx=-16 across=198 count=6 mode=2 p=0.495 depth=1 went=3 t=2358.6666666666665",
+    "old wheel -2 1: deciding across=0 mode=0 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
+    "old wheel -8 2: deciding across=0 mode=0 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
+    "old wheel -8 2: back across=18 mode=3 depth=2 since=true taken=true said+1 outside+1 to=-1 went=3",
+    "old wheel -8 2: back across=26 mode=3 depth=2 since=true taken=false said+0 outside+0 to=-1 went=3",
+    "old wheel -12 3: spent across=38 mode=4 depth=2 since=true taken=false said+1 outside+0 to=-1 went=3",
+    "old wheel -6 3: spent across=38 mode=4 depth=2 since=true taken=false said+0 outside+0 to=-1 went=3",
+  ]
+}
+
+fn eh_want_swipe_inputs() -> Array[String] {
+  [
+    "INPUT {\"k\":\"wheel\",\"t\":1024.6666666666665,\"a\":[200,400,-2,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1032.6666666666665,\"a\":[200,400,-6,0.5,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1040.6666666666665,\"a\":[200,400,-6,0.5,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1048.6666666666665,\"a\":[200,400,-6,0.5,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1056.6666666666665,\"a\":[200,400,-6,0.5,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1064.6666666666665,\"a\":[200,400,-6,0.5,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1550.6666666666665,\"a\":[200,400,-3,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1558.6666666666665,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1566.6666666666665,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1574.6666666666665,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1582.6666666666665,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1590.6666666666665,\"a\":[200,400,-12,0,3]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1598.6666666666665,\"a\":[200,400,-10,0,3]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1606.6666666666665,\"a\":[200,400,-1,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1614.6666666666665,\"a\":[200,400,-2,-20,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1622.6666666666665,\"a\":[200,400,-30,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2046.6666666666665,\"a\":[200,400,-4,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2054.6666666666665,\"a\":[200,400,-12,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2062.6666666666665,\"a\":[200,400,-30,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2070.6666666666665,\"a\":[200,400,-40,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2078.6666666666665,\"a\":[200,400,-40,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2086.6666666666665,\"a\":[200,400,-36,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2094.6666666666665,\"a\":[200,400,-24,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2102.6666666666665,\"a\":[200,400,-12,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2110.6666666666665,\"a\":[200,400,-6,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2118.6666666666665,\"a\":[200,400,-3,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":2126.6666666666665,\"a\":[200,400,-1,0,0]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1041.3333333333333,\"a\":[200,400,-2,0,1]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1049.3333333333333,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1057.3333333333333,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1065.3333333333333,\"a\":[200,400,-8,0,2]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1073.3333333333333,\"a\":[200,400,-12,0,3]}",
+    "INPUT {\"k\":\"wheel\",\"t\":1081.3333333333333,\"a\":[200,400,-6,0,3]}",
+  ]
+}

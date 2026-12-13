@@ -43,50 +43,105 @@ fn turns_reset(at : Double) -> Unit {
 fn turns_said(c : Ctx, at : Double, frame? : Bool) -> Unit {
   let frame = frame.unwrap_or(false)
 
-  // what the pointer is over
-  let now = c.hover_in.copy()
-  if c.hover != 0 {
-    now.push(c.hover)
-  }
-  for id in now {
-    if !turns.over.contains(id) {
-      turns.over.set(id, at)
-      turns.left.remove(id)
-    }
-  }
-  let gone : Array[Int] = []
-  turns.over.each(fn(id, _) { if !now.contains(id) { gone.push(id) } })
-  for id in gone {
-    turns.over.remove(id)
-    turns.left.set(id, at)
-  }
   // down
   if c.down != turns.down {
     turns.down = c.down
     turns.down_at = at
   }
-  // the layers drawn
-  signals::untracked(fn() {
-    for l in c.last_layers {
-      turned(turns.pointer_in, l.id, c.pointer_in_overlay(l.id), at)
-      turned(turns.keys_in, l.id, c.keyboard_in_overlay(l.id), at)
+  // (nothing over, nothing was, no layer drawn nor kept: nothing else to say, and nothing made to say it; a pure View
+  // app's every wheel, move and frame)
+  let over_none = c.hover_in.is_empty() && c.hover == 0
+  if over_none &&
+  turns.over.is_empty() &&
+  c.last_layers.is_empty() &&
+  (!frame || (turns.pointer_in.is_empty() && turns.keys_in.is_empty() && turns.left.is_empty())) {
+    return
+  }
+  // what the pointer is over
+  if !over_none {
+    for id in c.hover_in {
+      turns_over(id, at)
     }
-  })
-  if frame {
-    let drawn = collections::arr_map(c.last_layers, fn(l) { l.id })
-    for m in [turns.pointer_in, turns.keys_in] {
-      let old : Array[Int] = []
-      m.each(fn(id, _) { if !drawn.contains(id) { old.push(id) } })
-      for id in old {
-        m.remove(id)
-      }
-    }
-    let old : Array[Int] = []
-    turns.left.each(fn(id, _) { if !c.hit_ids.contains(id) { old.push(id) } })
-    for id in old {
-      turns.left.remove(id)
+    if c.hover != 0 {
+      turns_over(c.hover, at)
     }
   }
+  if !turns.over.is_empty() {
+    let gone : Array[Int] = []
+    for i in 0..<turns.over.slot_len() {
+      if turns.over.slot_live(i) {
+        let id = turns.over.slot_key(i)
+        if (c.hover == 0 || id != c.hover) && !c.hover_in.contains(id) {
+          gone.push(id)
+        }
+      }
+    }
+    for id in gone {
+      turns.over.remove(id)
+      turns.left.set(id, at)
+    }
+  }
+  // the layers drawn
+  if !c.last_layers.is_empty() {
+    signals::untracked(fn() {
+      for l in c.last_layers {
+        turned(turns.pointer_in, l.id, c.pointer_in_overlay(l.id), at)
+        turned(turns.keys_in, l.id, c.keyboard_in_overlay(l.id), at)
+      }
+    })
+  }
+  if frame {
+    if !turns.pointer_in.is_empty() {
+      turns_drop_undrawn(c, turns.pointer_in)
+    }
+    if !turns.keys_in.is_empty() {
+      turns_drop_undrawn(c, turns.keys_in)
+    }
+    if !turns.left.is_empty() {
+      let old : Array[Int] = []
+      for i in 0..<turns.left.slot_len() {
+        if turns.left.slot_live(i) && !c.hit_ids.contains(turns.left.slot_key(i)) {
+          old.push(turns.left.slot_key(i))
+        }
+      }
+      for id in old {
+        turns.left.remove(id)
+      }
+    }
+  }
+}
+
+///|
+/// The pointer over `id` as of `at`, if it was not (turns_said's).
+fn turns_over(id : Int, at : Double) -> Unit {
+  if !turns.over.contains(id) {
+    turns.over.set(id, at)
+    turns.left.remove(id)
+  }
+}
+
+///|
+/// What of `m` the frame no longer draws a layer of, forgotten (turns_said's).
+fn turns_drop_undrawn(c : Ctx, m : collections::OrderedMap[Int, (Bool, Double)]) -> Unit {
+  let old : Array[Int] = []
+  for i in 0..<m.slot_len() {
+    if m.slot_live(i) && !turns_layer_drawn(c, m.slot_key(i)) {
+      old.push(m.slot_key(i))
+    }
+  }
+  for id in old {
+    m.remove(id)
+  }
+}
+
+///|
+fn turns_layer_drawn(c : Ctx, id : Int) -> Bool {
+  for l in c.last_layers {
+    if l.id == id {
+      return true
+    }
+  }
+  false
 }
 
 ///|
