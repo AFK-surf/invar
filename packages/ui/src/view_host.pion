@@ -550,6 +550,9 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     view_drawn_by(root.tree)
     root.tree.on_moves(view_moves)
     root.tree.on_hand(fn(at) { view_hand_at(root.tree, at) })
+    // (the mouse dragging what scrolls up or down only where the frames say it drags lists: Ctx::mouse_drags_lists, the
+    // last said holding, as an old view's list is dragged; said before `make`, so what `make` says of it stands)
+    root.tree.pointer_drags_scroll(fn() { desk.mouse_drags })
     make(root)
     root.reacts(fn() { view_words_style() }, fn(_s) {
       match made.v {
@@ -639,9 +642,6 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
     }
     (feel, g().scale)
   })
-  // (the mouse dragging what scrolls up or down only where the frames say it drags lists: Ctx::mouse_drags_lists, the
-  // last said holding, as an old view's list is dragged)
-  t.pointer_drags_scroll(fn() { desk.mouse_drags })
   // (what comes or goes at once where motion is reduced)
   t.reduces_motion(reduced_motion)
   // (what is drawn smaller than a press's room reached from round it, the room by the native input as an old view's

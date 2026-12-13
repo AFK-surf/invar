@@ -147,5 +147,11 @@ pub fn assert_apple_ui(
     allow_large_overlay=allow_large_overlay,
   )
   t.assert_scrollable(label=label)
-  t.assert_audit_with(apple_audit_policy(), label=label)
+  t.assert_audit_with(apple_ui_rest_policy(), label=label)
+}
+
+/// What `assert_apple_ui` runs after `t.assert_scrollable`: `apple_audit_policy()` without its `scroll` gate, which
+/// `assert_scrollable` has just run (`apple_audit_policy()` itself keeps `scroll` on for those who run it alone).
+fn apple_ui_rest_policy() -> ui::AuditPolicy {
+  ui::AuditPolicy::{ ..apple_audit_policy(), scroll: false }
 }

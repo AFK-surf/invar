@@ -273,6 +273,34 @@ fn apply_ground_drawn_to_nodes(
 }
 
 ///|
+/// The window's tree's scene as Tree::drawn_held has it, with how big each is drawn (its `scales`): the one snapshot a
+/// scoped audit shares (tree_drawn_held_cache, on through Tester::audit's and Tester::audit_with's read-only gates)
+/// where it is on and holds this tree's; else worked out now, and kept where it is on. `fresh`: worked out now, nothing
+/// kept touched.
+fn tree_drawn_held_scaled(tree : view::Tree, fresh : Bool) -> (Array[(view::Drawn, Int, Bool)], Array[Double]) {
+  let cache = tree_drawn_held_cache.v
+  if !fresh && cache.0 && cache.1 == tree.phys_id {
+    return (cache.2, cache.3)
+  }
+  let scales : Array[Double] = []
+  let h = tree.drawn_held(scales~)
+  if !fresh && cache.0 {
+    tree_drawn_held_cache.v = (true, tree.phys_id, h, scales)
+  }
+  (h, scales)
+}
+
+///|
+/// Tree::drawn_held of the window's tree for a read-only audit gate: the scoped audit's snapshot where one is on
+/// (tree_drawn_held_scaled), else Tree::drawn_held as ever. What it returns is read, never changed.
+fn cached_tree_drawn_held(tree : view::Tree) -> Array[(view::Drawn, Int, Bool)] {
+  if !tree_drawn_held_cache.v.0 {
+    return tree.drawn_held()
+  }
+  tree_drawn_held_scaled(tree, false).0
+}
+
+///|
 fn Ctx::with_tree_nodes[T](self : Ctx, f : () -> T, laid? : Bool, fresh? : Bool, facts? : Bool, ground_drawn? : Bool) -> T {
   let laid = laid.unwrap_or(false)
   let fresh = fresh.unwrap_or(false)
@@ -567,17 +595,9 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   } else if laid {
     tree.laid_held_hosted()
   } else {
-    let cache = tree_drawn_held_cache.v
-    if !fresh && cache.0 && cache.1 == tree.phys_id {
-      scales = cache.3
-      cache.2
-    } else {
-      let h = tree.drawn_held(scales~)
-      if !fresh && cache.0 {
-        tree_drawn_held_cache.v = (true, tree.phys_id, h, scales)
-      }
-      h
-    }
+    let (h, sc) = tree_drawn_held_scaled(tree, fresh)
+    scales = sc
+    h
   }
   // (what each draws as it is drawn, and how big: what the squeeze reads of its words, View::shorter's and its scale)
   let contents : Array[Option[(view::Content, Double)]] = []

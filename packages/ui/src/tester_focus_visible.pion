@@ -14,7 +14,7 @@ pub fn Tester::focus_visible_faults(self : Tester) -> Array[String] {
     Some(id) => id
     Option::None => return []
   }
-  let held = tree.drawn_held()
+  let held = cached_tree_drawn_held(tree)
   let n = held.length()
   let mut found = -1
   let mut i = 0

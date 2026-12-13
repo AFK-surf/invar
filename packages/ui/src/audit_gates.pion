@@ -87,7 +87,7 @@ pub fn Tester::corner_clearance_faults(
     Some(tr) => tr
     None => return []
   }
-  let held = tree.drawn_held()
+  let held = cached_tree_drawn_held(tree)
   let n = held.length()
   // Map each tree node to the tight bounding box of its actually drawn glyph instances
   // (`kind == 1` grayscale or `kind == 7` color/subpixel), so flex-stretched boxes with
@@ -344,7 +344,7 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
   if out.is_empty() {
     match view_tree() {
       Some(tree) => {
-        let held = tree.drawn_held()
+        let held = cached_tree_drawn_held(tree)
         let n = held.length()
         let boxes : Array[(view::NodeId, String, Double, Double, Double, Double)] = []
         let mut i = 0
@@ -589,7 +589,7 @@ pub fn Tester::shadow_clip_faults(
     Some(tr) => tr
     None => return []
   }
-  let held = tree.drawn_held()
+  let held = cached_tree_drawn_held(tree)
   let n = held.length()
   let faults : Array[String] = []
   let vw = self.w
@@ -775,7 +775,7 @@ pub fn Tester::scroll_glass_faults(
   if glass_insts.is_empty() {
     return []
   }
-  let held = tree.drawn_held()
+  let held = cached_tree_drawn_held(tree)
   let n = held.length()
   let held_idx_by_at : Map[Int, Int] = Map::new()
   let mut hi = 0
@@ -1214,6 +1214,11 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
       out.push(f)
     }
   }
+  // One drawn_held snapshot (tree_drawn_held_cache) shared across the read-only gates, room to a11y, as Tester::audit
+  // shares it; let go before contrast_faults (which draws the frame again) and policy.extra (a caller's check may
+  // change the tree or draw a frame).
+  let prev_held_cache = tree_drawn_held_cache.v
+  tree_drawn_held_cache.v = (true, 0, [], [])
   if policy.room { push_all(self.room_faults()) }
   if policy.tree_room { push_all(self.tree_room_faults()) }
   if policy.scroll { push_all(self.scroll_faults()) }
@@ -1227,8 +1232,18 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   if policy.unseen_press { push_all(self.unseen_press_faults()) }
   if policy.focus_visible { push_all(self.focus_visible_faults()) }
   if policy.words_over { push_all(self.words_over_faults()) }
-  if policy.first_line { push_all(self.first_line_faults()) }
-  if policy.line_start { push_all(self.line_start_faults()) }
+  // (first line and line start both read the tree's nodes with their facts: mounted once for the two, Tester::audit's)
+  if policy.first_line || policy.line_start {
+    self.reads_own()
+    let c = g()
+    let (first_line_out, line_start_out) = c.with_tree_nodes(facts=true, fn() {
+      let fl = if policy.first_line { c.first_line_faults() } else { [] }
+      let ls = if policy.line_start { c.line_start_faults() } else { [] }
+      (fl, ls)
+    })
+    push_all(first_line_out)
+    push_all(line_start_out)
+  }
   if policy.shadow_clip {
     push_all(self.shadow_clip_faults(sigma=policy.shadow_sigma, include_viewport=policy.shadow_include_viewport))
   }
@@ -1237,6 +1252,7 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   if policy.untracked_read { push_all(self.untracked_read_faults()) }
   if policy.effect_in_view { push_all(self.effect_in_view_faults()) }
   if policy.a11y { push_all(self.a11y_faults()) }
+  tree_drawn_held_cache.v = prev_held_cache
   if policy.contrast { push_all(self.contrast_faults()) }
   for check in policy.extra {
     push_all(check(self))

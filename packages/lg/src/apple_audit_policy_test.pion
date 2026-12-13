@@ -28,3 +28,38 @@ test "lg apple_audit_policy holds concentric corners that the style-agnostic ui_
   debug_assert(p.corner, "apple_audit_policy must turn on concentric corners")
   debug_assert(!ui::AuditPolicy::default().corner, "ui::AuditPolicy::default must stay style-agnostic")
 }
+
+test "lg assert_apple_ui runs scroll_faults once: its rest policy leaves scroll to assert_scrollable" {
+  debug_assert(apple_audit_policy().scroll, "apple_audit_policy keeps scroll on for direct callers")
+  let rest = apple_ui_rest_policy()
+  debug_assert(!rest.scroll, "assert_apple_ui's policy after assert_scrollable has scroll off")
+  let full = apple_audit_policy()
+  debug_assert(rest.corner == full.corner && rest.room == full.room && rest.tree_room == full.tree_room &&
+    rest.corner_clearance == full.corner_clearance && rest.first_line == full.first_line &&
+    rest.line_start == full.line_start && rest.words_over == full.words_over && rest.shadow_clip == full.shadow_clip &&
+    rest.contrast == full.contrast && rest.a11y == full.a11y && rest.extra.length() == full.extra.length(),
+    "only scroll differs")
+  // `.scrolls` on a container that already holds a header: scroll_faults reports it; the rest policy plus
+  // scroll_faults is the full policy.
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(hdr : view::View) { hdr.height(48.0) |> ignore }) |> ignore
+    root.scrolls(view::Scroll::new(), fn(body : view::View) {
+      body.box(fn(tall : view::View) { tall.height(900.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0)
+  t.frame()
+  let scroll = t.scroll_faults()
+  debug_assert(!scroll.is_empty(), "the scene trips scroll_faults")
+  let whole = t.audit_with(full)
+  let rest_out = t.audit_with(rest)
+  debug_assert(whole.length() == scroll.length() + rest_out.length(),
+    "full = scroll + rest: \{whole.length()} vs \{scroll.length()} + \{rest_out.length()}")
+  for f in scroll {
+    debug_assert(whole.contains(f) && !rest_out.contains(f), "scroll fault only in the full policy: \{f}")
+  }
+  for f in rest_out {
+    debug_assert(whole.contains(f), "rest fault also in the full policy: \{f}")
+  }
+  t.dispose()
+}
