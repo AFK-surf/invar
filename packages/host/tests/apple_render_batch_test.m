@@ -2102,6 +2102,287 @@ static void test_partial_encode_rects_cull_and_parity(void) {
 // 11. `copy_rect_render` loadAction discipline: scratch `lv[0]` copies in `blur_into` and `ad_rb_tex` row 0 use
 // `MTLLoadActionDontCare` even when copying a smaller sub-rect (`m->h < lv[0].height`), while `ad_rb_finish` row 1
 // preserves row 0 with `MTLLoadActionLoad`.
+// 35 rows of a list (row, words, badge, words, divider): rects (kind 0) between glyph runs (kind 1), ~176 runs.
+static void enc_rows(Scene *s) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.93, 0.94, 0.95, 0);
+  for (int i = 0; i < 35; i++) {
+    double y = 12 + i * 22;
+    float *row = add(s, 8, y, s->W - 16, 20, 0, 0.99, 0.99, 1.0, 0);
+    row[4] = 6;
+    for (int j = 0; j < 8; j++) add(s, 18 + j * 9, y + 4, 7, 12, 1, 0.1, 0.1, 0.12, 0);
+    float *badge = add(s, s->W - 70, y + 3, 30, 14, 0, 0.2, 0.5, 0.95, 0);
+    badge[4] = 7;
+    for (int j = 0; j < 3; j++) add(s, s->W - 66 + j * 8, y + 4, 6, 12, 1, 1, 1, 1, 0);
+    add(s, 18, y + 20.5, s->W - 36, 0.5, 0, 0.8, 0.8, 0.82, 0);
+  }
+}
+
+static float *enc_image(Scene *s, double x, double y, double w, double h, double tid) {
+  float *d = add(s, x, y, w, h, 4, 1, 1, 1, tid);
+  d[14] = 1; d[15] = 1;
+  return d;
+}
+
+// The runs of a frame of no glass, lens or blur layer, as encode_rects makes them: all of them, and those of a kind
+// drawn in strips (0, 2) or of no kind of their own.
+static void enc_runs(const Scene *s, int *all, int *banded) {
+  *all = *banded = 0;
+  for (int i = 0; i < s->n;) {
+    const float *b = s->d + (size_t)i * MB_INST;
+    int kind = (int)(b[5] + 0.5f), tid = (int)b[20], simple = kind == 0 && tid == 0 && is_simple_rect(s->d, i);
+    int own = has_own_pipe(kind), j = i + 1;
+    while (j < s->n) {
+      const float *e = s->d + (size_t)j * MB_INST;
+      int k = (int)(e[5] + 0.5f);
+      if ((int)e[20] != tid || (own ? k != kind : has_own_pipe(k))) break;
+      if (kind == 0 && tid == 0 && is_simple_rect(s->d, j) != simple) break;
+      j++;
+    }
+    (*all)++;
+    if (kind != 9 && (!own || kind == 0 || kind == 2)) (*banded)++;
+    i = j;
+  }
+}
+
+typedef struct {
+  long pipe, tex1, banded, scans, enc;
+} EncCounts;
+
+// One frame drawn by draw_parts into `target` (as it holds it: kept), its pixels read back (the caller frees them).
+static uint8_t *enc_frame(const Scene *s, id<MTLTexture> target, int kept, const MBDirty *d, int plain, EncCounts *c) {
+  mb_test_enc_plain = plain;
+  mb_test_enc_counts_reset();
+  long enc0 = n_enc;
+  id<MTLBuffer> buf = ring_put(s->d, s->n, 0.96, 0.96, 0.97, 1.0f);
+  id<MTLCommandBuffer> cb = [queue commandBuffer];
+  draw_parts(cb, target, buf, s->n, 0.96, 0.96, 0.97, 1.0, kept, d, -1, 0);
+  [cb commit];
+  [cb waitUntilCompleted];
+  CHECK(cb.status == MTLCommandBufferStatusCompleted);
+  if (c) {
+    c->pipe = atomic_load(&mb_test_enc_pipe_sets);
+    c->tex1 = atomic_load(&mb_test_enc_tex1_sets);
+    c->banded = atomic_load(&mb_test_draw_banded_calls);
+    c->scans = atomic_load(&mb_test_glass_damage_scans);
+    c->enc = n_enc - enc0;
+  }
+  mb_test_enc_plain = 0;
+  int w = 0, h = 0;
+  return read_texture(target, &w, &h);
+}
+
+// The frame drawn whole, then again in the parts `part` says (the canvas kept), with the encoder's state kept and as
+// it was before (plain): the same bytes both ways, and the same as the frame drawn whole.
+static int enc_parity(const Scene *before, const Scene *s, const MBDirty *part, EncCounts *kept_c, EncCounts *plain_c,
+                      int tw, int th) {
+  size_t bytes = (size_t)tw * th * 4;
+  MBDirty whole = {.told = 1, .whole = 1};
+  uint8_t *px[2];
+  for (int plain = 0; plain <= 1; plain++) {
+    free(enc_frame(before, rw->cv, 0, &whole, plain, NULL));
+    MBDirty d = *part;
+    px[plain] = enc_frame(s, rw->cv, 1, &d, plain, plain ? plain_c : kept_c);
+  }
+  uint8_t *ref = enc_frame(s, off_target, 0, &whole, 1, NULL);
+  int same = memcmp(px[0], px[1], bytes) == 0 && memcmp(px[0], ref, bytes) == 0;
+  free(px[0]);
+  free(px[1]);
+  free(ref);
+  return same;
+}
+
+// 41. The encoder's pipeline and image slot set only when they change (MBEncState), runs of a kind never drawn in
+// strips not looked over for them, a part of a frame of no glass bound again only where something changed since, and
+// such a frame's damage cut to the target without a pass over it: the same bytes as each made as before.
+static void test_enc_state_tracking(void) {
+  int f0 = failed;
+  const double W = 390.0, H = 844.0, sc = 2.0;
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_init_offscreen(W, H, sc);
+  dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
+  ad_rb_force_off = 1;
+  int tw = (int)off_target.width, th = (int)off_target.height;
+  at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+  ensure_canvas(rw, tw, th);
+  size_t bytes = (size_t)tw * th * 4;
+  int saved_no_glass = at_frame_no_glass, saved_no_veil = at_frame_no_veil;
+  MBDirty whole = {.told = 1, .whole = 1};
+
+  // (a) the list, whole: no image slot set past the pass's own, only rect runs looked over for strips, the same bytes
+  Scene s = {.W = W, .H = H};
+  enc_rows(&s);
+  int runs = 0, banded_runs = 0;
+  enc_runs(&s, &runs, &banded_runs);
+  at_frame_no_glass = 1; at_frame_no_veil = 1;
+  EncCounts kc, pc;
+  uint8_t *kp = enc_frame(&s, off_target, 0, &whole, 0, &kc);
+  uint8_t *pp = enc_frame(&s, off_target, 0, &whole, 1, &pc);
+  CHECK(runs >= 170);
+  CHECK(kc.tex1 == 0 && pc.tex1 == runs);
+  CHECK(kc.banded == banded_runs && banded_runs == 1 + 35 * 3 && pc.banded == runs);
+  CHECK(kc.pipe < pc.pipe);  // (rect, glyph and rect pipelines take turns here; the strips' flat one counted too)
+  CHECK(memcmp(kp, pp, bytes) == 0);
+  printf("apple_render_batch_test: enc list: runs=%d tex1 %ld/%ld pipe %ld/%ld banded %ld/%ld (kept/plain) diff=0\n",
+         runs, kc.tex1, pc.tex1, kc.pipe, pc.pipe, kc.banded, pc.banded);
+  free(kp);
+  free(pp);
+
+  // (b) images in and out of the slot: a pipeline set once for runs of the same, the slot back to the clear stand-in
+  // after an image (the tid 0 picture draws nothing over the page, never the picture before it)
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                width:4
+                                                                               height:4
+                                                                            mipmapped:NO];
+  td.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> red = [dev newTextureWithDescriptor:td], green = [dev newTextureWithDescriptor:td];
+  uint32_t rpx[16], gpx[16];
+  for (int i = 0; i < 16; i++) { rpx[i] = 0xff0000ffu; gpx[i] = 0xff00ff00u; }
+  [red replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:rpx bytesPerRow:16];
+  [green replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:gpx bytesPerRow:16];
+  at_texs = @{@1: red, @2: green};
+  Scene m = {.W = W, .H = H};
+  add(&m, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);  // (the clear colour, the page: left out, a redundant clear)
+  for (int j = 0; j < 3; j++) add(&m, 20 + j * 9, 20, 7, 12, 1, 0.1, 0.1, 0.1, 0);
+  enc_image(&m, 20, 40, 40, 40, 1);
+  enc_image(&m, 70, 40, 40, 40, 1);
+  enc_image(&m, 120, 40, 40, 40, 2);
+  enc_image(&m, 170, 40, 40, 40, 0);
+  for (int j = 0; j < 2; j++) add(&m, 20 + j * 9, 100, 7, 12, 1, 0.1, 0.1, 0.1, 0);
+  kp = enc_frame(&m, off_target, 0, &whole, 0, &kc);
+  pp = enc_frame(&m, off_target, 0, &whole, 1, &pc);
+  CHECK(kc.pipe == 3 && kc.tex1 == 3 && kc.banded == 0);
+  CHECK(pc.pipe == 5 && pc.tex1 == 5 && pc.banded == 5);
+  CHECK(memcmp(kp, pp, bytes) == 0);
+  {
+    const uint8_t *at = kp + ((size_t)(60 * sc) * tw + (size_t)(190 * sc)) * 4;  // (the tid 0 picture's middle)
+    const uint8_t *page_px = kp + ((size_t)(60 * sc) * tw + (size_t)(300 * sc)) * 4;
+    const uint8_t *img2 = kp + ((size_t)(60 * sc) * tw + (size_t)(140 * sc)) * 4;
+    CHECK(memcmp(at, page_px, 4) == 0);
+    CHECK(img2[1] > 200 && img2[0] < 40 && img2[2] < 40);  // (BGRA: green)
+  }
+  printf("apple_render_batch_test: enc images: pipe %ld/%ld tex1 %ld/%ld banded %ld/%ld (kept/plain) diff=0\n",
+         kc.pipe, pc.pipe, kc.tex1, pc.tex1, kc.banded, pc.banded);
+  free(kp);
+  free(pp);
+
+  // (c) the list with pictures, a hole, a blur layer, a lens and kinds of their own (3, 7, 10, 11) in it, drawn in
+  // three parts (one past the target's edge, one wholly off it, one empty): the same bytes kept and plain and whole,
+  // the damage never planned over the frame, one encoder before the lens and the blur layer are reached
+  Scene b = {.W = W, .H = H}, b0 = {.W = W, .H = H};
+  for (int tick = 0; tick <= 1; tick++) {
+    Scene *t = tick ? &b : &b0;
+    enc_rows(t);
+    enc_image(t, 300, 14, 16, 16, 1);
+    for (int j = 0; j < 3; j++) add(t, 320 + j * 8, 16, 6, 12, 1, 0.1, 0.1, 0.1, 0);
+    enc_image(t, 300, 36, 16, 16, 0);
+    add(t, 20, 790, 60, 30, 9, 0, 0, 0, 0)[4] = 6;
+    add(t, 100, 790, 20, 12, 3, 1, 1, 1, 0);
+    add(t, 130, 790, 20, 12, 7, 0.2, 0.2, 0.2, 0);
+    add(t, 160, 790, 20, 12, 10, 0.2, 0.2, 0.2, 0);
+    add(t, 190, 790, 20, 12, 11, 0.2, 0.2, 0.2, 0);
+    float *bl = add(t, 220, 780, 80, 40, 14, 0, 0, 0, 0);
+    bl[7] = 3;
+    add(t, 230, 790, 30, 14, 0, 0.9, 0.2, 0.2, 0)[4] = 4;
+    enc_image(t, 265, 790, 14, 14, 2);
+    add(t, 0, 0, 0, 0, 15, 0, 0, 0, 0);
+    float *lens = add(t, 300, 780, 70, 40, 8, 1, 1, 1, 0);
+    lens[4] = 20; lens[7] = 1; lens[11] = 1; lens[12] = 2; lens[14] = 3;
+    enc_image(t, 306, 786, 20, 20, 1);
+    add(t, 330, 790, 30, 12, 0, 0.2, 0.4, 0.8, 0)[4] = 4;
+    // what changes: a badge in row 3, a word in row 20, the lens' word
+    float *badge = t->d + (size_t)(1 + 3 * 14 + 9) * MB_INST;
+    badge[8] = tick ? 0.95f : 0.2f;
+    float *word = t->d + (size_t)(1 + 20 * 14 + 3) * MB_INST;
+    word[8] = tick ? 0.9f : 0.1f;
+    t->d[(size_t)(t->n - 1) * MB_INST + 9] = tick ? 0.9f : 0.4f;
+  }
+  MBDirty part = {.told = 1, .n = 5};
+  double rects[5][4] = {{W - 70, 12 + 3 * 22 + 3, 30, 14},
+                        {18 + 3 * 9 - 2, 12 + 20 * 22 + 2, 12, 16},
+                        {300, 770, 200, 60},
+                        {-30, -30, 10, 10},
+                        {40, 40, 0, 10}};
+  memcpy(part.r, rects, sizeof rects);
+  CHECK(enc_parity(&b0, &b, &part, &kc, &pc, tw, th));
+  CHECK(kc.scans == 0 && pc.scans == 1);
+  CHECK(kc.tex1 < pc.tex1 && kc.banded < pc.banded && kc.pipe < pc.pipe);
+  printf("apple_render_batch_test: enc mixed 3 parts: scans %ld/%ld tex1 %ld/%ld pipe %ld/%ld banded %ld/%ld enc %ld/%ld "
+         "(kept/plain) diff=0\n",
+         kc.scans, pc.scans, kc.tex1, pc.tex1, kc.pipe, pc.pipe, kc.banded, pc.banded, kc.enc, pc.enc);
+  // (the same parts in the plain list: nothing past the scissor bound again between them, one encoder)
+  {
+    Scene a0 = {.W = W, .H = H}, a1 = {.W = W, .H = H};
+    enc_rows(&a0);
+    enc_rows(&a1);
+    a1.d[(size_t)(1 + 3 * 14 + 9) * MB_INST + 8] = 0.95f;
+    a1.d[(size_t)(1 + 20 * 14 + 3) * MB_INST + 8] = 0.9f;
+    MBDirty two = {.told = 1, .n = 2};
+    memcpy(two.r, rects, sizeof(double) * 8);
+    CHECK(enc_parity(&a0, &a1, &two, &kc, &pc, tw, th));
+    CHECK(kc.scans == 0 && kc.enc == 1 && pc.enc == 1 && kc.tex1 == 0);
+    printf("apple_render_batch_test: enc list 2 parts: scans %ld/%ld tex1 %ld/%ld enc %ld/%ld (kept/plain) diff=0\n",
+           kc.scans, pc.scans, kc.tex1, pc.tex1, kc.enc, pc.enc);
+    free(a0.d);
+    free(a1.d);
+  }
+
+  // (d) the parts cut as mb_glass_damage_plan cuts them where there is no glass: the same rectangles, and none
+  {
+    double cases[][4] = {{-10, -10, 30, 30}, {W - 5, H - 5, 20, 20}, {W + 1, 0, 5, 5}, {0, H, 5, 5},
+                         {10, 10, 0, 5},     {10, 10, 5, -1},        {-50, 10, 20, 5}, {100, 200, 50, 60}};
+    for (int n = 0; n <= 8; n++) {
+      double a[MB_PARTS][4], c[MB_PARTS][4];
+      memcpy(a, cases, sizeof(double) * 4 * (size_t)n);
+      memcpy(c, cases, sizeof(double) * 4 * (size_t)n);
+      int na = n, nc = n;
+      CHECK(mb_glass_damage_plan(s.d, s.n, a, &na, W, H, sc, NULL, NULL, NULL, NULL));
+      mb_parts_cut_to(c, &nc, W, H);
+      CHECK(na == nc && memcmp(a, c, sizeof(double) * 4 * (size_t)na) == 0);
+    }
+    double one[1][4] = {{1, 1, 1, 1}};
+    int zero = 0, minus = -2;
+    mb_parts_cut_to(one, &zero, W, H);
+    mb_parts_cut_to(one, &minus, W, H);
+    CHECK(zero == 0 && minus == 0);
+  }
+
+  // (e) with glass, the damage planned over the frame as before, kept and plain the same bytes
+  {
+    at_frame_no_glass = 0; at_frame_no_veil = 0;
+    Scene g0 = {.W = W, .H = H}, g1 = {.W = W, .H = H};
+    for (int tick = 0; tick <= 1; tick++) {
+      Scene *t = tick ? &g1 : &g0;
+      enc_rows(t);
+      t->d[(size_t)(1 + 3 * 14 + 9) * MB_INST + 8] = tick ? 0.95f : 0.2f;
+      liquid(t, 12, 12, 120, 44, 2, 0.4, -1);
+      frosted(t, 200, 700, 160, 50, 3, -2);
+      enc_image(t, 210, 710, 20, 20, 1);
+      add(t, 240, 712, 7, 12, 1, 0.1, 0.1, 0.1, 0);
+    }
+    slots_invalidate();
+    MBDirty gp = {.told = 1, .n = 2};
+    memcpy(gp.r, rects, sizeof(double) * 4);
+    gp.r[1][0] = 205; gp.r[1][1] = 705; gp.r[1][2] = 40; gp.r[1][3] = 24;
+    CHECK(enc_parity(&g0, &g1, &gp, &kc, &pc, tw, th));
+    CHECK(kc.scans >= 1 && pc.scans >= 1 && kc.tex1 < pc.tex1);
+    printf("apple_render_batch_test: enc glass 2 parts: scans %ld/%ld tex1 %ld/%ld pipe %ld/%ld (kept/plain) diff=0\n",
+           kc.scans, pc.scans, kc.tex1, pc.tex1, kc.pipe, pc.pipe);
+    free(g0.d);
+    free(g1.d);
+  }
+
+  at_texs = nil;
+  at_frame_no_glass = saved_no_glass;
+  at_frame_no_veil = saved_no_veil;
+  free(s.d);
+  free(m.d);
+  free(b.d);
+  free(b0.d);
+  printf("apple_render_batch_test: enc_state_tracking %s\n", failed == f0 ? "ok" : "FAILED");
+}
+
 static void test_copy_rect_render_discard_load_action(void) {
   int f0 = failed;
   glass_free();
@@ -2636,9 +2917,11 @@ static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
     at_w = 320;
     at_h = 240;
     at_scale = 2;
+    MBEncState es;
     id<MTLRenderCommandEncoder> enc = begin_pass_ex(cb, rw->cv, mpipe, tmp_buf, 1, 0.2, 0.3, 0.4, 1.0,
-                                                    0.0f, 0.0f, 320.0f, 240.0f, 0, 0, 0);
+                                                    0.0f, 0.0f, 320.0f, 240.0f, 0, 0, 0, &es);
     CHECK(enc != nil);
+    CHECK(es.enc == enc && es.pipe == mpipe && es.tex1 == stand_tex);
     CHECK(mb_reuse_rp().colorAttachments[0].texture == nil);
     [enc endEncoding];
     copy_to_drawable(cb, rw->cv, dst);
@@ -3037,6 +3320,7 @@ int main(void) {
     test_shared_glass_binding(14);
     test_glass_overlay_damage();
     test_partial_encode_rects_cull_and_parity();
+    test_enc_state_tracking();
     test_copy_rect_render_discard_load_action();
     test_frame_texs_and_scan_fast_paths();
     test_next_room_geometric();
