@@ -2135,12 +2135,16 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     return Option::None
   }
   let at = self.cause_now()
-  let top = self.top_node_of(to.at)
+  let to_top = self.top_node_of(to.at)
   // (drawn among the rest where its two ends meet: just after the later of the two branches of the nearest that holds
-  // both; where they meet in nothing but the root, over the rest of its layer)
-  let (host, after) = match self.flight_host(d.chain, to.at) {
-    (h, a) if h >= 0 && h != to.at => (h, a)
-    _ => (top, -1)
+  // both; where they meet in nothing but the root, over the rest of its layer, or, set out from a root layer drawn
+  // over its own, on the root right after that one: the departing layer's fading backdrop never painted over the pair)
+  let (top, host, after) = match self.flight_host(d.chain, to.at) {
+    (h, a) if h >= 0 && h != to.at => (to_top, h, a)
+    _ => {
+      let d_top = self.over_root_layer(d, to_top)
+      if d_top > 0 { (d_top, 0, d_top) } else { (to_top, to_top, -1) }
+    }
   }
   // (both ends within one node that says so: drawn within it all the way)
   let within = match (d.within, self.flights_within_of(to.at)) {
@@ -2292,6 +2296,19 @@ fn Tree::departed_root_layer(self : Tree, d : Departure) -> Int {
 }
 
 ///|
+/// The root layer departure `d` set out from where it is drawn over root layer `to_top` (where the flight lands): what a
+/// flight across root layers is drawn just after on the root; -1 where it set out in `to_top` or under it.
+fn Tree::over_root_layer(self : Tree, d : Departure, to_top : Int) -> Int {
+  let d_top = self.departed_root_layer(d)
+  guard d_top > 0 && d_top != d.node.at && d_top != to_top else { return -1 }
+  let layers = self.root_layers()
+  match (collections::arr_search(layers, d_top), collections::arr_search(layers, to_top)) {
+    (Some(dr), Some(sr)) if dr > sr => d_top
+    _ => -1
+  }
+}
+
+///|
 /// Base `(host, after)` for a stays flight: anchored on root right after `l.top` when `l.top` is a live higher root
 /// layer, falling back to the staying node's own root layer if `l.top` is destroyed or detached.
 fn Tree::stays_base_host(self : Tree, node_at : Int, l : Lift) -> (Int, Int) {
@@ -2326,6 +2343,18 @@ fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
       }
       Option::None => ()
     }
+    // (a pair's old copy drawn with its new end, in the same place)
+    match f.ghost {
+      Some(g) if self.alive_id(g) =>
+      match self.nodes[g.at].motion.lift {
+        Some(l) => {
+          l.top = st_top
+          l.host = st_top
+        }
+        Option::None => ()
+      }
+      _ => ()
+    }
   }
 }
 
@@ -2340,17 +2369,7 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   e.route = self.nodes[d.node.at].motion.share_route
   // When returning from a higher stacked root layer to a lower root layer, anchor the flight on root right after the
   // departing layer so the departing layer's fading backdrop never paints over the returning element (nor clips/fades it).
-  let d_top = self.departed_root_layer(d)
-  let st_top = self.top_node_of(st)
-  let over_top = if d_top > 0 && d_top != d.node.at && d_top != st_top {
-    let layers = self.root_layers()
-    match (collections::arr_search(layers, d_top), collections::arr_search(layers, st_top)) {
-      (Some(dr), Some(sr)) if dr > sr => d_top
-      _ => -1
-    }
-  } else {
-    -1
-  }
+  let over_top = self.over_root_layer(d, self.top_node_of(st))
   if !self.fly_stays(to, d.from, d.look, e, over_top=over_top) {
     return false
   }
@@ -2794,7 +2813,15 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
               self.lifted_order()
             }
           }
-          Option::None => self.lower_cleared_flight(f, l)
+          Option::None => {
+            // (one drawn on the root over the root layer it set out from (Tree::paired): back over its own layer once
+            // that one is gone, as the order made again would put it)
+            if f.host == 0 && f.after > 0 && !self.root_layer_alive(f.after) {
+              self.repair_lifted_root_hosts(self.root_layers())
+              self.lifted_order()
+            }
+            self.lower_cleared_flight(f, l)
+          }
         }
         self.lift_marked(f.node.at)
       }
