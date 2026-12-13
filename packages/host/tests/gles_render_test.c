@@ -8368,6 +8368,70 @@ int main(void) {
       CHECK(said_timed == 2 && said_twice == 0);
       CHECK(timed == 2 && gs.calls == c0);
     }
+    // a benchmark's diagnostics in one (gl_bench_diag_take, mb_render_gpu_diag_take's): the stages as taken, -1 each
+    // and [31] 0 where none are timed; surface_part's counts as they stand; lookahead's taken (back to 0); too small an
+    // `out` left alone
+    {
+      memset(gs.pending, 0, sizeof gs.pending);
+      gl_gpu_stages_enable(1, test_gs_proc);
+      double st[22];
+      gl_gpu_stages_take(st);
+      gl_surface_part_diag_reset();
+      MBGlSurfacePartDiag sp0;
+      gl_surface_part_diag_take(&sp0);
+      CHECK(sp0.hits == 0 && sp0.misses == 0 && sp0.last_reason == 0 && sp0.last_sub == 0);
+      for (int fi = 0; fi < 3; fi++) {
+        int m = chat_scene(sc, 12.0 * fi, 1, 1);
+        gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+        gl_present(sc, m, 0.0, 0.0, 0.0);
+      }
+      glFinish();
+      gs_poll();
+      sp_diag.hits = 7;
+      sp_diag.misses = 3;
+      sp_diag.last_reason = MB_SP_AGE_RANGE;
+      sp_diag.last_sub = 5;
+      sp_diag.last_age = 2;
+      sp_diag.last_shown = 4;
+      lookahead_batched = 11;
+      lookahead_chained = 6;
+      lookahead_chain_runs = 9;
+      double d[33];
+      for (int k = 0; k < 33; k++) d[k] = 42.0;
+      CHECK(gl_bench_diag_take(d, 31) == 0 && d[0] == 42.0 && d[30] == 42.0);
+      CHECK(lookahead_batched == 11);
+      CHECK(gl_bench_diag_take(d, 32) == 32);
+      CHECK(d[31] == 1.0 && d[0] >= 1.0 && d[1] == 1.0 && d[16] > 0.0);
+      CHECK(d[2 + MB_GS_SWAP * 2] == -1.0);
+      CHECK(d[22] == 7.0 && d[23] == 3.0 && d[24] == MB_SP_AGE_RANGE && d[25] == 5.0 && d[26] == 2.0 && d[27] == 4.0);
+      CHECK(d[28] == 11.0 && d[29] == 6.0 && d[30] == 9.0 && d[32] == 42.0);
+      CHECK(lookahead_batched == 0 && lookahead_chained == 0 && lookahead_chain_runs == 0);
+      // (surface_part's left as they stand: reset only where asked)
+      CHECK(sp_diag.hits == 7);
+      gl_surface_part_diag_reset();
+      CHECK(sp_diag.hits == 0 && sp_diag.misses == 0 && sp_diag.last_shown == 0);
+      int la[3] = {-1, -1, -1};
+      gl_lookahead_diag_take(la);
+      CHECK(la[0] == 0 && la[1] == 0 && la[2] == 0);
+      // (the last frame drawn finished and taken at once, no frame after it: its results polled, not left behind)
+      gl_gpu_stages_enable(1, test_gs_proc);
+      glFinish();
+      gs_poll();
+      gl_bench_diag_take(d, 32);
+      {
+        int m = chat_scene(sc, 0.0, 1, 1);
+        gl_dirty_add(0, 0, CHAT_W, CHAT_H);
+        gl_present(sc, m, 0.0, 0.0, 0.0);
+        glFinish();
+        CHECK(gl_bench_diag_take(d, 32) == 32);
+        CHECK(d[31] == 1.0 && d[0] == 1.0 && d[16] > 0.0);
+      }
+      // (the stages not timed: unknown, never 0)
+      gl_gpu_stages_enable(0, NULL);
+      CHECK(gl_bench_diag_take(d, 32) == 32);
+      CHECK(d[31] == 0.0 && d[0] == -1.0 && d[21] == -1.0 && d[22] == 0.0 && d[28] == 0.0);
+      memset(gs.pending, 0, sizeof gs.pending);
+    }
     CHECK(glGetError() == GL_NO_ERROR);
     gl_set_fixed_dt(0.0);
     gl_gpu_stages_enable(0, NULL);

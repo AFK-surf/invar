@@ -1127,14 +1127,17 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     timer = ext && strstr(ext, "GL_EXT_disjoint_timer_query") != NULL;
     if (timer) glGenQueries(1, &q);
   }
+  // (the stages timed, gl_gpu_stages_*: their own GL_TIME_ELAPSED_EXT queries time the frames, none around them, as two
+  // of that target are never open at once)
+  int timed = timer && !__atomic_load_n(&gs.on, __ATOMIC_ACQUIRE);
   double t0 = mb_host_now();
-  if (timer) glBeginQuery(0x88BF, q);
+  if (timed) glBeginQuery(0x88BF, q);
   mb_host_present((float *)inst, count, r, g, b);
-  if (timer) glEndQuery(0x88BF);
+  if (timed) glEndQuery(0x88BF);
   glFinish();
   out[0] = mb_host_now() - t0;
   out[1] = -1;
-  if (timer) {
+  if (timed) {
     GLuint ns = 0;
     glGetQueryObjectuiv(q, GL_QUERY_RESULT, &ns);
     GLint disjoint = 0;
@@ -1142,6 +1145,20 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     if (!disjoint) out[1] = ns / 1e6;
   }
 }
+
+// A benchmark's GPU diagnostics (bench_gpu --replay), as linux_render.c's: the frames' GPU time by stage, one frame in
+// `every` (gles_render.h gl_gpu_stages_*, with gs_proc as the surface's), surface_part's and lookahead's counts, all put
+// back to none as it begins; taken whole with mb_render_gpu_diag_take (gl_bench_diag_take's 32).
+void mb_render_gpu_diag_enable(int32_t every) {
+  gl_gpu_stages_enable(every > 0 ? every : 1, gs_proc);
+  double dropped[22];
+  gl_gpu_stages_take(dropped);
+  gl_surface_part_diag_reset();
+  int discard[3];
+  gl_lookahead_diag_take(discard);
+}
+
+int32_t mb_render_gpu_diag_take(double *out, int32_t cap) { return gl_bench_diag_take(out, cap); }
 
 // the images decoded meanwhile uploaded here (Images.pump), then a while for more
 void mb_render_spin(double ms) {

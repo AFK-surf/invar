@@ -11059,6 +11059,17 @@ extern "C" void mb_render_draw_timed(const float *inst, int32_t count, double r,
   out[1] = -1;
 }
 
+// A benchmark's GPU diagnostics (bench_gpu --replay; gles_render.h gl_bench_diag_take's layout): D3D11 times no stage,
+// surface_part or lookahead of its own, so none asked and each said unknown (-1), [31] 0.
+extern "C" void mb_render_gpu_diag_enable(int32_t every) { (void)every; }
+
+extern "C" int32_t mb_render_gpu_diag_take(double *out, int32_t cap) {
+  if (!out || cap < 32) return 0;
+  for (int i = 0; i < 32; i++) out[i] = -1.0;
+  out[31] = 0.0;
+  return 0;
+}
+
 static int write_png(const wchar_t *path, const uint8_t *bgra, int w, int h, int stride) {
   size_t plen = wcslen(path);
   if (plen > 4 && _wcsicmp(path + plen - 4, L".raw") == 0) {

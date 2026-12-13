@@ -1,6 +1,8 @@
 // Real synchronous GPU offscreen frame benchmark suite (Layer 2).
 // Runs on Apple Metal (macOS) or EGL/GLES3 (Linux) at 1280x800 @2x (2560x1600 physical px).
 // Usage: invar-bench-gpu [--json] [--filter <substr>]
+//        invar-bench-gpu --replay <path.mbfb> [--warmup N] [--loops N] [--zero-textures] [--json]
+//   (--replay: an MBFB1 stream of recorded frames, compat/mbfb_replay.h, drawn offscreen frame by frame)
 
 import "film"
 import "host"
@@ -16,6 +18,9 @@ extern "C" fn c_gpu_now_ms() -> Double = "invar_bench_gpu_now_ms"
 extern "C" fn c_gpu_rss_kb() -> Int64 = "invar_bench_gpu_rss_kb"
 extern "C" fn c_gpu_platform_id() -> Int = "invar_bench_gpu_platform_id"
 extern "C" fn c_gpu_draw_timed(inst : Ptr, count : Int, r : Double, g : Double, b : Double, out : Ptr) -> Unit = "invar_bench_gpu_draw_timed"
+extern "C" fn c_replay_open(path : Ptr, path_len : Int64, zero_textures : Int, hdr : Ptr) -> Int = "invar_bench_gpu_replay_open"
+extern "C" fn c_replay_run(warmup : Int, loops : Int, cpu : Ptr, gpu : Ptr, diag : Ptr) -> Int = "invar_bench_gpu_replay_run"
+extern "C" fn c_replay_close() -> Unit = "invar_bench_gpu_replay_close"
 
 let gpu_timed_out : Array[Double] = [0.0, 0.0]
 
@@ -694,10 +699,206 @@ fn format_gpu_table(results : Array[GpuBenchResult], rss_kb : Int64) -> String {
   sb.to_string()
 }
 
+// ── --replay: an MBFB1 stream drawn offscreen ──────────────────────────
+
+fn parse_count(s : String) -> Option[Int] {
+  if s.length() == 0 || s.length() > 7 {
+    return None
+  }
+  let mut v = 0
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i).to_int()
+    if c < 48 || c > 57 {
+      return None
+    }
+    v = v * 10 + (c - 48)
+    i += 1
+  }
+  Some(v)
+}
+
+struct MsStats {
+  p50 : Double
+  p95 : Double
+  p99 : Double
+  avg : Double
+  max : Double
+  n : Int
+}
+
+// (the samples measured: a GPU time the renderer does not say, -1, left out)
+fn ms_stats(xs : Array[Double]) -> MsStats {
+  let s : Array[Double] = []
+  let mut sum = 0.0
+  for v in xs {
+    if v >= 0.0 {
+      s.push(v)
+      sum = sum + v
+    }
+  }
+  sort_doubles(s)
+  let n = s.length()
+  if n == 0 {
+    return MsStats::{ p50: -1.0, p95: -1.0, p99: -1.0, avg: -1.0, max: -1.0, n: 0 }
+  }
+  MsStats::{ p50: pct(s, 50.0), p95: pct(s, 95.0), p99: pct(s, 99.0), avg: sum / n.to_double(), max: s[n - 1], n }
+}
+
+fn fmt_ms(x : Double) -> String {
+  if x < 0.0 { "null" } else { fmt_d(x, 3) }
+}
+
+fn stats_json(st : MsStats) -> String {
+  "{\"p50\": " + fmt_ms(st.p50) + ", \"p95\": " + fmt_ms(st.p95) + ", \"p99\": " + fmt_ms(st.p99) + ", \"avg\": " + fmt_ms(st.avg) + ", \"max\": " + fmt_ms(st.max) + ", \"samples\": " + st.n.to_string() + "}"
+}
+
+fn budget_hit_pct(cpu : Array[Double], gpu : Array[Double], budget : Double) -> Double {
+  let n = cpu.length()
+  if n == 0 {
+    return 0.0
+  }
+  let mut hit = 0
+  let mut i = 0
+  while i < n {
+    let g = if gpu[i] > cpu[i] { gpu[i] } else { cpu[i] }
+    if g <= budget {
+      hit += 1
+    }
+    i += 1
+  }
+  hit.to_double() * 100.0 / n.to_double()
+}
+
+fn diag_num(x : Double) -> String {
+  if x < 0.0 { "null" } else { fmt_d(x, 3) }
+}
+
+fn diag_int(x : Double) -> String {
+  x.to_int64().to_string()
+}
+
+let gpu_stage_names : Array[String] = ["main", "capture", "blur", "adaptive", "layer", "other", "swap"]
+
+fn replay_diag_json(d : FixedArray[Double]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("  \"gpu_stages\": ")
+  if d[31] != 1.0 {
+    sb.write_string("null,\n")
+  } else {
+    sb.write_string("{\"frames_timed\": " + diag_int(d[0]) + ", \"every\": " + diag_int(d[1]))
+    let mut st = 0
+    while st < gpu_stage_names.length() {
+      sb.write_string(", \"" + gpu_stage_names[st] + "_ms\": " + diag_num(d[2 + st * 2]))
+      sb.write_string(", \"" + gpu_stage_names[st] + "_worst_ms\": " + diag_num(d[3 + st * 2]))
+      st += 1
+    }
+    sb.write_string(", \"total_ms\": " + diag_num(d[16]) + ", \"total_worst_ms\": " + diag_num(d[17]))
+    sb.write_string(", \"passes\": " + diag_int(d[18]) + ", \"passes_worst\": " + diag_int(d[19]))
+    sb.write_string(", \"cover_glass_mpx\": " + diag_num(d[20]) + ", \"cover_rest_mpx\": " + diag_num(d[21]) + "},\n")
+  }
+  if d[31] != 1.0 && d[22] < 0.0 {
+    sb.write_string("  \"surface_part\": null,\n  \"lookahead\": null\n")
+  } else {
+    sb.write_string("  \"surface_part\": {\"hits\": " + diag_int(d[22]) + ", \"misses\": " + diag_int(d[23]) + ", \"last_reason\": " + diag_int(d[24]) + ", \"last_sub\": " + diag_int(d[25]) + ", \"last_age\": " + diag_int(d[26]) + ", \"last_shown\": " + diag_int(d[27]) + "},\n")
+    sb.write_string("  \"lookahead\": {\"batched\": " + diag_int(d[28]) + ", \"chained\": " + diag_int(d[29]) + ", \"chain_runs\": " + diag_int(d[30]) + "}\n")
+  }
+  sb.to_string()
+}
+
+fn run_replay(world : World, path : String, warmup : Int, loops : Int, zero_textures : Bool, as_json : Bool) -> Int {
+  let hdr = FixedArray::make(6, 0.0)
+  if c_replay_open(str_data_ptr(path), path.length().to_int64(), if zero_textures { 1 } else { 0 }, array_data_ptr(hdr)) != 0 {
+    return 1
+  }
+  let frames = hdr[4].to_int()
+  if loops > 1000000 / frames {
+    c_replay_close()
+    io_eprintln(world, "invar-bench-gpu: --replay: " + frames.to_string() + " frames x " + loops.to_string() + " loops is past 1000000 frames timed")
+    return 2
+  }
+  let total = frames * loops
+  let cpu_buf = FixedArray::make(if total > 0 { total } else { 1 }, 0.0)
+  let gpu_buf = FixedArray::make(if total > 0 { total } else { 1 }, 0.0)
+  let diag = FixedArray::make(32, -1.0)
+  let n = c_replay_run(warmup, loops, array_data_ptr(cpu_buf), array_data_ptr(gpu_buf), array_data_ptr(diag))
+  c_replay_close()
+  if n < 0 {
+    io_eprintln(world, "invar-bench-gpu: --replay: offscreen renderer initialization failed")
+    return 1
+  }
+  let cpu : Array[Double] = []
+  let gpu : Array[Double] = []
+  let mut i = 0
+  while i < n {
+    cpu.push(cpu_buf[i])
+    gpu.push(gpu_buf[i])
+    i += 1
+  }
+  let cs = ms_stats(cpu)
+  let gs = ms_stats(gpu)
+  let hit120 = budget_hit_pct(cpu, gpu, 8.333333)
+  let hit60 = budget_hit_pct(cpu, gpu, 16.666667)
+  let dark = hdr[3] == 1.0
+  if as_json {
+    let sb = StringBuilder::new()
+    sb.write_string("{\n")
+    sb.write_string("  \"suite\": \"gpu_replay\",\n")
+    sb.write_string("  \"renderer\": \"" + renderer_name() + "\",\n")
+    sb.write_string("  \"frames\": " + n.to_string() + ",\n")
+    sb.write_string("  \"stream_frames\": " + frames.to_string() + ",\n")
+    sb.write_string("  \"warmup\": " + warmup.to_string() + ",\n")
+    sb.write_string("  \"loops\": " + loops.to_string() + ",\n")
+    sb.write_string("  \"w\": " + fmt_d(hdr[0], 3) + ",\n")
+    sb.write_string("  \"h\": " + fmt_d(hdr[1], 3) + ",\n")
+    sb.write_string("  \"scale\": " + fmt_d(hdr[2], 3) + ",\n")
+    sb.write_string("  \"dark\": " + (if dark { "true" } else { "false" }) + ",\n")
+    sb.write_string("  \"zero_textures\": " + (if zero_textures { "true" } else { "false" }) + ",\n")
+    sb.write_string("  \"textures_zeroed\": " + diag_int(hdr[5]) + ",\n")
+    sb.write_string("  \"cpu_ms\": " + stats_json(cs) + ",\n")
+    sb.write_string("  \"gpu_ms\": " + stats_json(gs) + ",\n")
+    sb.write_string("  \"cpu_p50\": " + fmt_ms(cs.p50) + ", \"cpu_p95\": " + fmt_ms(cs.p95) + ", \"cpu_p99\": " + fmt_ms(cs.p99) + ", \"cpu_avg\": " + fmt_ms(cs.avg) + ", \"cpu_max\": " + fmt_ms(cs.max) + ",\n")
+    sb.write_string("  \"gpu_p50\": " + fmt_ms(gs.p50) + ", \"gpu_p95\": " + fmt_ms(gs.p95) + ", \"gpu_p99\": " + fmt_ms(gs.p99) + ", \"gpu_avg\": " + fmt_ms(gs.avg) + ", \"gpu_max\": " + fmt_ms(gs.max) + ",\n")
+    sb.write_string("  \"budget_120fps_hit_pct\": " + fmt_d(hit120, 1) + ",\n")
+    sb.write_string("  \"budget_60fps_hit_pct\": " + fmt_d(hit60, 1) + ",\n")
+    sb.write_string("  \"rss_peak_kb\": " + gpu_rss_kb().to_string() + ",\n")
+    sb.write_string(replay_diag_json(diag))
+    sb.write_string("}")
+    io_println(world, sb.to_string())
+  } else {
+    let sb = StringBuilder::new()
+    sb.write_string("Invar GPU Replay (" + renderer_name() + ", " + fmt_d(hdr[0], 0) + "x" + fmt_d(hdr[1], 0) + "@" + fmt_d(hdr[2], 2) + "x, " + (if dark { "dark" } else { "light" }) + ", " + n.to_string() + " frames)\n")
+    sb.write_string(pad_r("", 6) + pad_l("P50", 9) + pad_l("P95", 9) + pad_l("P99", 9) + pad_l("Avg", 9) + pad_l("Max", 9) + "\n")
+    sb.write_string(pad_r("cpu", 6) + pad_l(fmt_ms(cs.p50), 9) + pad_l(fmt_ms(cs.p95), 9) + pad_l(fmt_ms(cs.p99), 9) + pad_l(fmt_ms(cs.avg), 9) + pad_l(fmt_ms(cs.max), 9) + "\n")
+    sb.write_string(pad_r("gpu", 6) + pad_l(fmt_ms(gs.p50), 9) + pad_l(fmt_ms(gs.p95), 9) + pad_l(fmt_ms(gs.p99), 9) + pad_l(fmt_ms(gs.avg), 9) + pad_l(fmt_ms(gs.max), 9) + "\n")
+    sb.write_string("120fps hit " + fmt_d(hit120, 1) + "%, 60fps hit " + fmt_d(hit60, 1) + "%\n")
+    if diag[31] == 1.0 {
+      sb.write_string("gpu stages (" + diag_int(diag[0]) + " frames timed): ")
+      let mut st = 0
+      while st < gpu_stage_names.length() {
+        sb.write_string(gpu_stage_names[st] + "=" + diag_num(diag[2 + st * 2]) + " ")
+        st += 1
+      }
+      sb.write_string("total=" + diag_num(diag[16]) + " ms\n")
+    } else {
+      sb.write_string("gpu stages: not timed on this renderer\n")
+    }
+    if diag[22] >= 0.0 {
+      sb.write_string("surface_part hits=" + diag_int(diag[22]) + " misses=" + diag_int(diag[23]) + " last_reason=" + diag_int(diag[24]) + "; lookahead batched=" + diag_int(diag[28]) + " chained=" + diag_int(diag[29]) + " chain_runs=" + diag_int(diag[30]) + "\n")
+    }
+    io_println(world, sb.to_string())
+  }
+  0
+}
+
 pub fn main(world : World) -> Int {
   let args = world_args(world)
   let mut as_json = false
   let mut filter = ""
+  let mut replay = ""
+  let mut warmup = 1
+  let mut loops = 1
+  let mut zero_textures = false
   let mut i = 1
   while i < args.length() {
     let a = args[i]
@@ -706,11 +907,32 @@ pub fn main(world : World) -> Int {
     } else if a == "--filter" && i + 1 < args.length() {
       filter = args[i + 1]
       i += 1
+    } else if a == "--replay" && i + 1 < args.length() {
+      replay = args[i + 1]
+      i += 1
+    } else if (a == "--warmup" || a == "--loops") && i + 1 < args.length() {
+      match parse_count(args[i + 1]) {
+        Some(v) => if a == "--warmup" { warmup = v } else if v >= 1 { loops = v } else {
+          io_eprintln(world, "invar-bench-gpu: --loops must be at least 1")
+          return 2
+        }
+        None => {
+          io_eprintln(world, "invar-bench-gpu: " + a + " takes a count, not " + args[i + 1])
+          return 2
+        }
+      }
+      i += 1
+    } else if a == "--zero-textures" {
+      zero_textures = true
     } else if a == "--help" || a == "-h" {
-      io_println(world, "Usage: invar-bench-gpu [--json] [--filter <substr>]")
+      io_println(world, "Usage: invar-bench-gpu [--json] [--filter <substr>]\n       invar-bench-gpu --replay <path.mbfb> [--warmup N] [--loops N] [--zero-textures] [--json]")
       return 0
     }
     i += 1
+  }
+  if replay != "" {
+    view::faults_stop.v = false
+    return run_replay(world, replay, warmup, loops, zero_textures, as_json)
   }
 
   install_sync_gpu_host()
