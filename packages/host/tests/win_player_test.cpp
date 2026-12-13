@@ -15,6 +15,10 @@
 //    requested frames after a scrub, a hidden seek and a device rebuild.
 // 6. WARP presents both scenes of the B-frame fixture, recovers the same sample after a surface failure,
 //    and restarts in software on a rejected GPU transfer.
+// 7. Progressive streaming: playback stops only when pictures starve and restarts with 2 s of media after the playhead
+//    in every track; read-ahead keeps 2 MB pieces in flight per window and a short seek keeps them; 4 KB answers
+//    tell the view at most every 100 ms; real Media Foundation plays multi-MB MP4s fed at 2x, 0.45x and (moov at
+//    the end) 2x their bitrate to the end, logging the measured gaps, stops and restarts.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -48,6 +52,9 @@ struct DeliveryProbe {
   double resume_ms = -1;
   int r = 0, g = 0, b = 0;
   int ticks = 0, attempts = 0, failures = 0, successes = 0;
+  // Between successful presents; play: no wait for bytes (a first-play wait or a stop) in between.
+  ULONGLONG last_ok_ms = 0, max_gap_ms = 0, max_play_gap_ms = 0;
+  int gap_starts = 0;
   HRESULT fault = E_FAIL;
   UINT first_count = 0;
   double first_ms = 0;
@@ -74,7 +81,7 @@ struct View {
   double dur = -1, pos = 0, rate = 1, ahead = 0;
   int playing = 0, vw = 0, vh = 0, drawn = 0, buffering = 0, ended = 0, ready = 0;
   int player_failure = -1;
-  int said_drawn = 0, tells = 0, logged_ticks = 0;
+  int said_drawn = 0, tells = 0, logged_ticks = 0, stood_calls = 0;
   LONGLONG sample_pts = -1, first_present_pts = -1;
   ULONGLONG buf_since = 0;
 };
@@ -99,6 +106,7 @@ static View *find(int vid) {
 static int g_outside;
 static void outside(View *, int) { ++g_outside; }
 static void stood(View *v) {
+  ++v->stood_calls;
   if (v->drawn && !v->said_drawn) v->first_present_pts = v->sample_pts;
   v->said_drawn = v->drawn;
 }
@@ -244,6 +252,15 @@ static HRESULT win_player_test_before_present(View *v, ID3D11Texture2D *back) {
 static void win_player_test_presented(View *v) {
   DeliveryProbe &d = v->probe;
   ++d.successes;
+  ULONGLONG now = GetTickCount64();
+  if (d.last_ok_ms) {
+    ULONGLONG gap = now - d.last_ok_ms;
+    d.max_gap_ms = (std::max)(d.max_gap_ms, gap);
+    if (v->player->io_resume_count == d.gap_starts && !v->player->io_paused)
+      d.max_play_gap_ms = (std::max)(d.max_play_gap_ms, gap);
+  }
+  d.last_ok_ms = now;
+  d.gap_starts = v->player->io_resume_count;
   if (!d.watch) return;
   WinPlayer *p = v->player;
   UINT count = 0;
@@ -2222,11 +2239,13 @@ static std::vector<uint8_t> make_streaming_mp4(const std::vector<uint8_t> &src, 
 }
 
 static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
-  // 1. Unit test: WinByteStream capabilities, 4 MB prefetch window, gap skipping, total clamp, Seek cancel.
+  // 1. Unit test: WinByteStream capabilities, 8 MB read-ahead of 2 MB pieces, gap skipping, total clamp, seek cancel.
   {
     ReadTest t;
     WinByteStream *s = t.player.stream.Get();
-    const uint64_t total = 10u * 1024u * 1024u;
+    const uint64_t SC = WinMediaCache::kStreamChunk;
+    const uint64_t total = 20u * SC;
+    CHECK(WinMediaCache::kReadAhead == 4u * SC && SC == 2u * 1024u * 1024u);
     EnterCriticalSection(&t.cache->mu);
     t.cache->total = (int64_t)total;
     s->allow_prefetch = true;
@@ -2234,80 +2253,93 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
 
     DWORD caps = 0;
     CHECK(SUCCEEDED(s->GetCapabilities(&caps)));
-    CHECK((caps & MFBYTESTREAM_IS_READABLE) != 0 && (caps & MFBYTESTREAM_IS_SEEKABLE) != 0);
-    CHECK((caps & MFBYTESTREAM_IS_REMOTE) != 0 && (caps & MFBYTESTREAM_IS_PARTIALLY_DOWNLOADED) == 0 &&
-          (caps & MFBYTESTREAM_HAS_SLOW_SEEK) == 0);
+    CHECK(caps == (MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE | MFBYTESTREAM_HAS_SLOW_SEEK));
+    CHECK((caps & MFBYTESTREAM_IS_REMOTE) == 0 && (caps & MFBYTESTREAM_IS_PARTIALLY_DOWNLOADED) == 0);
 
     EnterCriticalSection(&t.cache->mu);
     CHECK(t.cache->prefetch_ahead_locked(s, 0));
     LeaveCriticalSection(&t.cache->mu);
 
     int r1 = t.next();
-    CHECK(r1 > 0 && t.request[0] == 0.0 && t.request[1] == (double)WinMediaCache::kStreamChunk);
+    CHECK(r1 > 0 && t.request[0] == 0.0 && t.request[1] == (double)SC);
     int r2 = t.next();
-    CHECK(r2 > r1 && t.request[0] == (double)WinMediaCache::kStreamChunk &&
-          t.request[1] == (double)WinMediaCache::kStreamChunk);
+    CHECK(r2 > r1 && t.request[0] == (double)SC && t.request[1] == (double)SC);
     CHECK(t.next() == 0);  // capped at kMaxStreamInFlight == 2
 
-    // Complete r1 [0, 1 MB), prefetch should issue r3 [2 MB, 3 MB) without overlapping in-flight r2.
+    // Complete r1, prefetch should issue r3 [2 SC, 3 SC) without overlapping in-flight r2.
     EnterCriticalSection(&t.cache->mu);
-    t.cache->add_range_locked(0, WinMediaCache::kStreamChunk);
+    t.cache->add_range_locked(0, SC);
     t.cache->active_reads.erase(r1);
     t.cache->notify_pending = false;
     CHECK(t.cache->prefetch_ahead_locked(s, 0));
     LeaveCriticalSection(&t.cache->mu);
     int r3 = t.next();
-    CHECK(r3 > r2 && t.request[0] == (double)(2u * WinMediaCache::kStreamChunk) &&
-          t.request[1] == (double)WinMediaCache::kStreamChunk);
+    CHECK(r3 > r2 && t.request[0] == (double)(2u * SC) && t.request[1] == (double)SC);
     CHECK(t.next() == 0);
 
-    // Complete r2 and r3, prefetch should issue r4 [3 MB, 4 MB) and stop at 4 MB window.
+    // Complete r2 and r3, prefetch should issue r4 [3 SC, 4 SC) and stop at the 8 MB window.
     EnterCriticalSection(&t.cache->mu);
-    t.cache->add_range_locked(WinMediaCache::kStreamChunk, 3u * WinMediaCache::kStreamChunk);
+    t.cache->add_range_locked(SC, 3u * SC);
     t.cache->active_reads.erase(r2);
     t.cache->active_reads.erase(r3);
     t.cache->notify_pending = false;
     CHECK(t.cache->prefetch_ahead_locked(s, 0));
     LeaveCriticalSection(&t.cache->mu);
     int r4 = t.next();
-    CHECK(r4 > r3 && t.request[0] == (double)(3u * WinMediaCache::kStreamChunk) &&
-          t.request[1] == (double)WinMediaCache::kStreamChunk);
+    CHECK(r4 > r3 && t.request[0] == (double)(3u * SC) && t.request[1] == (double)SC);
     CHECK(t.next() == 0);
 
-    // Pre-cached island [5 MB, 6 MB) must not be re-requested.
+    // Pre-cached island [5 SC, 6 SC) must not be re-requested.
     EnterCriticalSection(&t.cache->mu);
-    t.cache->add_range_locked(3u * WinMediaCache::kStreamChunk, 4u * WinMediaCache::kStreamChunk);
-    t.cache->add_range_locked(5u * WinMediaCache::kStreamChunk, 6u * WinMediaCache::kStreamChunk);
+    t.cache->add_range_locked(3u * SC, 4u * SC);
+    t.cache->add_range_locked(5u * SC, 6u * SC);
     t.cache->active_reads.erase(r4);
     t.cache->notify_pending = false;
-    CHECK(t.cache->prefetch_ahead_locked(s, 4u * WinMediaCache::kStreamChunk));
+    CHECK(t.cache->prefetch_ahead_locked(s, 4u * SC));
     LeaveCriticalSection(&t.cache->mu);
     int r5 = t.next();
-    CHECK(r5 > r4 && t.request[0] == (double)(4u * WinMediaCache::kStreamChunk) &&
-          t.request[1] == (double)WinMediaCache::kStreamChunk);
+    CHECK(r5 > r4 && t.request[0] == (double)(4u * SC) && t.request[1] == (double)SC);
     int r6 = t.next();
-    CHECK(r6 > r5 && t.request[0] == (double)(6u * WinMediaCache::kStreamChunk) &&
-          t.request[1] == (double)WinMediaCache::kStreamChunk);
+    CHECK(r6 > r5 && t.request[0] == (double)(6u * SC) && t.request[1] == (double)SC);
     CHECK(t.next() == 0);
 
-    // Seek with CANCEL_PENDING_IO must emit -rid cancellations for both in-flight prefetches.
-    CHECK(SUCCEEDED(s->Seek(msoBegin, 9 * 1024 * 1024 + 512 * 1024, cancel_io, NULL)));
+    // A short seek with CANCEL_PENDING_IO into an arriving piece keeps it and the read-ahead after it.
+    CHECK(SUCCEEDED(s->Seek(msoBegin, (LONGLONG)(4 * SC + SC / 2), cancel_io, NULL)));
+    CHECK(t.next() == 0);
+    EnterCriticalSection(&t.cache->mu);
+    CHECK(t.cache->active_reads.count(r5) == 1 && t.cache->active_reads.count(r6) == 1);
+    LeaveCriticalSection(&t.cache->mu);
+
+    // A far seek cancels both, and the new position gets both slots at once.
+    CHECK(SUCCEEDED(s->Seek(msoBegin, (LONGLONG)(15 * SC), cancel_io, NULL)));
     int c1 = t.next();
     int c2 = t.next();
     CHECK((c1 == -r5 && c2 == -r6) || (c1 == -r6 && c2 == -r5));
     CHECK(t.next() == 0);
-
-    // Near EOF, prefetch clamps strictly to total.
     EnterCriticalSection(&t.cache->mu);
     t.cache->notify_pending = false;
-    CHECK(t.cache->prefetch_ahead_locked(s, 9u * 1024u * 1024u + 512u * 1024u));
+    CHECK(t.cache->prefetch_ahead_locked(s, 15u * SC));
     LeaveCriticalSection(&t.cache->mu);
-    int r7 = t.next();
-    CHECK(r7 > r6 && t.request[0] == (double)(9u * 1024u * 1024u + 512u * 1024u) &&
-          t.request[1] == (double)(512u * 1024u));
+    int n1 = t.next();
+    CHECK(n1 > r6 && t.request[0] == (double)(15u * SC) && t.request[1] == (double)SC);
+    int n2 = t.next();
+    CHECK(n2 > n1 && t.request[0] == (double)(16u * SC));
     CHECK(t.next() == 0);
 
-    // Once fully cached, GetCapabilities drops REMOTE and PARTIALLY_DOWNLOADED.
+    // Near EOF, prefetch clamps strictly to total.
+    CHECK(SUCCEEDED(s->Seek(msoBegin, (LONGLONG)(total - SC / 4), cancel_io, NULL)));
+    c1 = t.next();
+    c2 = t.next();
+    CHECK((c1 == -n1 && c2 == -n2) || (c1 == -n2 && c2 == -n1));
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->notify_pending = false;
+    CHECK(t.cache->prefetch_ahead_locked(s, total - SC / 4));
+    LeaveCriticalSection(&t.cache->mu);
+    int r7 = t.next();
+    CHECK(r7 > n2 && t.request[0] == (double)(total - SC / 4) && t.request[1] == (double)(SC / 4));
+    CHECK(t.next() == 0);
+
+    // Once fully cached, GetCapabilities drops HAS_SLOW_SEEK.
     EnterCriticalSection(&t.cache->mu);
     t.cache->add_range_locked(0, total);
     LeaveCriticalSection(&t.cache->mu);
@@ -2696,6 +2728,911 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Progressive streaming: rebuffer hysteresis, two-track sample tables, read-ahead windows, 4 KB answers, and real
+// Media Foundation playback fed at a fixed bandwidth.
+
+struct RebufferEngine {
+  USHORT rs = MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA;
+  bool paused = false;
+  int plays = 0, pauses = 0;
+  double now_s = 0.0;
+  double GetCurrentTime() { return now_s; }
+  USHORT GetReadyState() { return rs; }
+  BOOL IsEnded() { return FALSE; }
+  BOOL IsPaused() { return paused ? TRUE : FALSE; }
+  HRESULT Pause() {
+    paused = true;
+    ++pauses;
+    return S_OK;
+  }
+  HRESULT Play() {
+    paused = false;
+    ++plays;
+    return S_OK;
+  }
+  HRESULT SetPlaybackRate(double) { return S_OK; }
+};
+
+static std::vector<WinChunkSpan> one_second_chunks(uint64_t first_byte, uint64_t bytes, int count, double tail_ms) {
+  std::vector<WinChunkSpan> out;
+  for (int i = 0; i < count; ++i)
+    out.push_back({first_byte + (uint64_t)i * bytes, first_byte + (uint64_t)(i + 1) * bytes, i * 1000.0,
+                   i * 1000.0 + tail_ms});
+  return out;
+}
+
+static void set_cached(WinMediaCache *c, uint64_t a, uint64_t b) {
+  EnterCriticalSection(&c->mu);
+  c->ranges.clear();
+  c->add_range_locked(a, b);
+  LeaveCriticalSection(&c->mu);
+}
+
+static void check_rebuffer() {
+  const uint64_t MB = 1024u * 1024u;
+  // Video only: ten 1 MB chunks of one second each. The demuxer waits for a read at 3 MB.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    v.pos = 0.0;
+    p.video = p.visible = p.want_play = true;
+    p.timing.chunks = one_second_chunks(0, MB, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * MB);
+    s->allow_prefetch = true;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 256 * 1024);
+    ComPtr<CountingCallback> cb;
+    cb.Attach(new CountingCallback);
+    cb->stream = s;
+    BYTE bytes[64];
+    CHECK(s->Seek(msoBegin, (LONGLONG)(3 * MB), 0, NULL) == S_OK && s->BeginRead(bytes, 64, cb.Get(), NULL) == S_OK);
+    EnterCriticalSection(&t.cache->mu);
+    s->io_blocked_since = GetTickCount64() - 1000;
+    LeaveCriticalSection(&t.cache->mu);
+
+    // Pictures still move: a waiting read ahead and an engine short of future data never stop playback.
+    engine.rs = MF_MEDIA_ENGINE_READY_HAVE_METADATA;
+    p.last_present_ms = GetTickCount64();
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.pauses == 0);
+    // No new picture for the local frame gap (100 ms + 150 ms): stop at once, so the clock does not run on.
+    p.last_present_ms = GetTickCount64() - 300;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && p.io_pause_count == 1 && engine.pauses == 1 && engine.paused);
+    CHECK(p.io_pause_anchor == 3 * MB && p.io_pause_need_end == 3 * MB + 64);
+    // 256 KB, then 1.81 s of media after the playhead, is not enough to start again.
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);
+    set_cached(t.cache, 0, MB * 19 / 10);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->add_range_locked(3 * MB, 3 * MB + 64);
+    LeaveCriticalSection(&t.cache->mu);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);
+    // 2.45 s after the playhead, but the read the demuxer waits on is still missing: it gives nothing out yet.
+    set_cached(t.cache, 0, MB * 5 / 2);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);
+    // That read cached, but nothing after it: the demuxer reads on at once and stops again. Wait for 2 s of bytes
+    // (at the average rate, 2 MB here) after the read it waits on.
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->add_range_locked(3 * MB, 3 * MB + 64);
+    LeaveCriticalSection(&t.cache->mu);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->add_range_locked(3 * MB, 5 * MB + 64);
+    LeaveCriticalSection(&t.cache->mu);
+    CHECK(t.cache->stream_blocked_io(s, NULL, NULL));
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.plays == 1 && p.io_resume_count == 1 && !engine.paused);
+    // Before the first picture (and for audio) the engine's ready state decides.
+    set_cached(t.cache, 0, 256 * 1024);  // nothing a restart could go on with
+    v.drawn = 0;
+    p.last_present_ms = GetTickCount64() - 5000;
+    engine.rs = MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused);
+    engine.rs = MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && p.io_pause_count == 2);
+    CHECK(s->Close() == S_OK && WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0);
+  }
+  // The picture was held at 2000 ms while the engine's clock ran on to 3400 ms: the margin counts from the clock, or
+  // playback starts again into frames the engine then drops as late.
+  {
+    ReadTest t;
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    v.pos = 2000.0;
+    engine.now_s = 3.4;
+    engine.paused = true;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.io_pause_anchor = 2 * MB;
+    p.io_pause_need_end = 2 * MB + 256 * 1024;
+    p.timing.chunks = one_second_chunks(0, MB, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * MB);
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 5 * MB);  // 4.9 s: enough from the picture, not from the clock
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);
+    EnterCriticalSection(&t.cache->mu);
+    p.stream->last_io_blocked_ms = GetTickCount64();
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, MB * 56 / 10);  // 5.54 s
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.plays == 1 && p.stream->last_io_blocked_ms == 0);
+  }
+  // 80 Mbit/s: 2 s of media (20 MB) is more than read-ahead ever brings in. Starting from nothing cached, answering
+  // every read it asks for, playback must start once the read-ahead window stops growing.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    const uint64_t big = 10 * MB;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    engine.paused = true;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.timing.chunks = one_second_chunks(0, big, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * big);
+    s->allow_prefetch = true;
+    LeaveCriticalSection(&t.cache->mu);
+    std::vector<uint8_t> zeros(WinMediaCache::kMaxChunk, 0);
+    int rounds = 0;
+    uint64_t fed = 0;
+    for (; rounds < 20 && p.io_paused; ++rounds) {
+      win_player_io_buffering_on(&v, &engine);
+      int asked = 0;
+      for (int rid = t.next(); rid != 0; rid = t.next()) {
+        if (rid < 0) continue;
+        size_t n = (size_t)t.request[1];
+        REQUIRE(n <= zeros.size());
+        win_player_read_answer(&t.v, rid, zeros.data(), (int32_t)n, (double)(10 * big), 0);
+        fed += n;
+        ++asked;
+      }
+      if (!asked && p.io_paused) break;
+    }
+    vlog("80 Mbit/s restart: %d rounds, %llu bytes fed, paused %d", rounds, (unsigned long long)fed, (int)p.io_paused);
+    CHECK(!p.io_paused && engine.plays == 1 && fed <= WinMediaCache::kReadAhead + WinMediaCache::kStreamChunk);
+  }
+  // The first play asks the restart's own question: at 80 Mbit/s a full read-ahead window lets it play.
+  {
+    ReadTest t;
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    v.ready = 1;
+    v.dur = 10000.0;
+    p.video = true;
+    p.timing.chunks = one_second_chunks(0, 10 * MB, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(100 * MB);
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, MB);
+    CHECK(win_player_start_waits(&v));
+    set_cached(t.cache, 0, WinMediaCache::kReadAhead);
+    CHECK(!win_player_start_waits(&v));
+  }
+  // No sample table (WebM, fragmented MP4, MP3): a stop 3 MB in waits for 1.5 MB after where it stopped, not after
+  // where an earlier stop did.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    p.video = p.visible = p.want_play = true;
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * MB);
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 3 * MB);
+    ComPtr<CountingCallback> cb;
+    cb.Attach(new CountingCallback);
+    cb->stream = s;
+    BYTE bytes[64];
+    CHECK(s->Seek(msoBegin, (LONGLONG)(3 * MB), 0, NULL) == S_OK && s->BeginRead(bytes, 64, cb.Get(), NULL) == S_OK);
+    p.last_present_ms = GetTickCount64() - 1000;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && p.io_pause_count == 1 && p.io_pause_anchor == 3 * MB);
+    int rid = t.next();
+    REQUIRE(rid > 0 && t.request[0] == (double)(3 * MB));
+    std::vector<uint8_t> zeros((size_t)t.request[1], 0);
+    win_player_read_answer(&t.v, rid, zeros.data(), (int32_t)zeros.size(), (double)(10 * MB), 0);
+    CHECK(WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0 && !t.cache->stream_blocked_io(s, NULL, NULL));
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);  // 256 KB after the stop
+    set_cached(t.cache, 0, 4 * MB + MB / 2);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.plays == 1);
+  }
+  // The read playback stopped for was cancelled (a seek): it no longer holds the restart back.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    engine.paused = true;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.timing.chunks = one_second_chunks(0, MB, 10, 900.0);
+    p.io_pause_anchor = 7 * MB;
+    p.io_pause_need_end = 7 * MB + 64;
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * MB);
+    s->pos = MB;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 4 * MB);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.plays == 1);
+  }
+  // Unknown length, nothing waiting and nothing in flight: only playing makes the demuxer ask for more.
+  {
+    ReadTest t;
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    engine.paused = true;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.io_pause_since = GetTickCount64();
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->given = 256.0 * 1024.0;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 256 * 1024);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.plays == 1);
+  }
+  // B-frames stored one sample per chunk: chunk times out of byte order become non-decreasing, and the buffered time
+  // only grows as chunks arrive and never claims a frame not cached.
+  {
+    const double t_ms[] = {0, 100, 33, 67, 200, 133, 167};
+    std::vector<WinChunkSpan> chunks;
+    for (int i = 0; i < 7; ++i) chunks.push_back({(uint64_t)i * 1000, (uint64_t)(i + 1) * 1000, t_ms[i], t_ms[i]});
+    win_chunks_monotonic(chunks);
+    const double safe[] = {0, 33, 67, 100, 133, 167, 200};
+    REQUIRE(chunks.size() == 7);
+    for (int i = 0; i < 7; ++i) {
+      CHECK(chunks[i].end_ms == safe[i] && chunks[i].start_ms <= chunks[i].end_ms);
+      if (i > 0) CHECK(chunks[i].start_ms >= chunks[i - 1].end_ms);
+    }
+    WinMediaCache *c = new WinMediaCache(115);
+    EnterCriticalSection(&c->mu);
+    c->total = 7000;
+    double last = -1;
+    for (int k = 1; k <= 7; ++k) {
+      c->add_range_locked(0, (uint64_t)k * 1000);
+      double at = win_player_track_buffered_locked(c, chunks, 0.0, 300.0, NULL);
+      double truth = 1e9;  // the earliest frame not cached yet
+      for (int i = k; i < 7; ++i) truth = (std::min)(truth, t_ms[i]);
+      CHECK(at >= last && (k == 7 || at <= truth));
+      last = at;
+    }
+    LeaveCriticalSection(&c->mu);
+    c->close();
+    c->release();
+    std::vector<WinChunkSpan> wild = {{0, 10, 3000, 3900}, {10, 20, 0, 900}};  // 3 s back: no table
+    win_chunks_monotonic(wild);
+    CHECK(wild.empty());
+  }
+  // The demuxer's headroom stays inside the file (a file smaller than the least headroom included) and read-ahead.
+  {
+    const uint64_t KB = 1024;
+    CHECK(win_player_reader_need(0, 0, (int64_t)(128 * KB), 5000.0) == 128 * KB);  // smaller than kChunk
+    CHECK(win_player_reader_need(64 * KB, 96 * KB, (int64_t)(128 * KB), 5000.0) == 128 * KB);
+    CHECK(win_player_reader_need(MB, MB + 64, (int64_t)(10 * MB), 10000.0) == MB + 64 + 2 * MB);
+    CHECK(win_player_reader_need(MB, MB + 64, (int64_t)(10 * MB), 1e9) == MB + 64 + WinMediaCache::kChunk);
+    CHECK(win_player_reader_need(MB, MB + 64, (int64_t)(100 * MB), 10000.0) == MB + 64 + WinMediaCache::kReadAhead / 2);
+    CHECK(win_player_reader_need(9 * MB, 10 * MB - 1, (int64_t)(10 * MB), 10000.0) == 10 * MB);
+  }
+  // No false playback: the progress stops at the next frame not yet presented.
+  {
+    ULONGLONG now = GetTickCount64();
+    WinFrameTiming vfr;
+    vfr.pts_ms = {0, 100, 200, 2200, 2300};
+    vfr.max_gap_ms = 2000;
+    vfr.last_ms = 2300;
+    CHECK(win_player_pos_limit(100, vfr, now, now) == 200);
+    CHECK(win_player_pos_limit(200, vfr, now, now) == 2200);  // a 2 s still frame plays out
+    CHECK(isinf(win_player_pos_limit(2300, vfr, now, now)));  // the last frame: nothing is missing
+    WinFrameTiming uniform;  // a uniform timeline keeps no pts_ms
+    uniform.max_gap_ms = 100;
+    uniform.last_ms = 4900;
+    CHECK(win_player_pos_limit(500, uniform, now, now) == 600);
+    CHECK(win_player_pos_limit(4850, uniform, now, now) == 4900);
+    CHECK(isinf(win_player_pos_limit(4900, uniform, now, now)));
+    WinFrameTiming none;
+    CHECK(win_player_pos_limit(500, none, now - 100, now) == 500 + WinPlayer::kIoFrameStarveMs);
+    CHECK(win_player_pos_limit(500, none, now - 300, now) == 500);
+  }
+  // Short waits each too short to see (a slightly slow download): a frame 50 ms late stops playback at once.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    p.video = p.visible = p.want_play = true;
+    p.timing.chunks = one_second_chunks(0, MB, 10, 900.0);
+    for (int i = 0; i < 100; ++i) p.timing.pts_ms.push_back(i * 100.0);
+    p.presented_pts = 1000000;  // 100 ms, the next frame at 200 ms
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * MB);
+    s->pos = 600 * 1024;
+    s->last_io_blocked_ms = GetTickCount64() - 100;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 600 * 1024);
+    p.last_present_ms = GetTickCount64() - 200;
+    engine.now_s = 0.24;  // 40 ms late: not yet
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused);
+    engine.now_s = 0.26;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && p.io_pause_count == 1 && p.io_pause_anchor == 600 * 1024 && p.io_pause_need_end == 600 * 1024);
+    // Without any recent wait a late frame is the decoder's, not the network's: no stop.
+    p.io_paused = false;
+    EnterCriticalSection(&t.cache->mu);
+    s->last_io_blocked_ms = GetTickCount64() - 2000;
+    LeaveCriticalSection(&t.cache->mu);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_count == 1);
+    // Late and recent waits, but a restart would already go ahead (2 s after the clock, room after the demuxer):
+    // stopping now would wait for an answer that never comes.
+    EnterCriticalSection(&t.cache->mu);
+    s->last_io_blocked_ms = GetTickCount64() - 100;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 4 * MB);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_count == 1);
+    // The last frame shown, long after its time: nothing is missing.
+    set_cached(t.cache, 0, 600 * 1024);
+    p.presented_pts = 99000000;  // 9900 ms, the last frame
+    p.last_present_ms = GetTickCount64() - 1000;
+    engine.now_s = 9.99;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_count == 1);
+  }
+  // The local frame gap, not the longest one anywhere in the video, sets the starve period.
+  {
+    WinPlayer p;
+    p.timing.pts_ms = {0, 100, 200, 300, 2300, 2400};
+    p.timing.max_gap_ms = 2000;
+    p.presented_pts = 1000000;  // 100 ms
+    CHECK(win_player_starve_ms(&p) == WinPlayer::kIoFrameStarveMs);
+    p.presented_pts = 3000000;  // 300 ms, the next picture 2 s later
+    CHECK(win_player_starve_ms(&p) == 2150);
+    p.timing.pts_ms.clear();
+    p.timing.max_gap_ms = 100;
+    CHECK(win_player_starve_ms(&p) == WinPlayer::kIoFrameStarveMs);
+  }
+  // Audio stored apart from video: buffered time is the least of both tracks, and audio holds the restart back.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 5000.0;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.timing.chunks = one_second_chunks(0, MB, 5, 900.0);
+    p.timing.audio_chunks = one_second_chunks(5 * MB, 100 * 1024, 5, 980.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(5 * MB + 500 * 1024);
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 5 * MB);
+    CHECK(win_player_buffered_ms(&v) == 0.0);
+    CHECK(s->play_off[0] == 0 && s->play_off[1] == 5 * MB);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && engine.plays == 0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->add_range_locked(5 * MB, 5 * MB + 250 * 1024);
+    LeaveCriticalSection(&t.cache->mu);
+    double both = win_player_buffered_ms(&v);
+    CHECK(fabs(both - 2490.0) < 1.0);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && engine.plays == 1);
+    // The video track alone, fully cached through its last chunk, has the whole duration.
+    p.timing.audio_chunks.clear();
+    CHECK(win_player_buffered_ms(&v) == v.dur);
+  }
+  // Chunk lookups use binary search on byte and time order and stop at the first hole.
+  {
+    WinMediaCache *c = new WinMediaCache(112);
+    std::vector<WinChunkSpan> chunks = one_second_chunks(1000, 1000, 2000, 900.0);
+    EnterCriticalSection(&c->mu);
+    c->total = 3000000;
+    c->add_range_locked(1000, 1500500);  // through 1499 full chunks and half of the next
+    uint64_t off = 0;
+    double at = win_player_track_buffered_locked(c, chunks, 0.0, 2000000.0, &off);
+    CHECK(off == 1000 && fabs(at - (1499000.0 + 450.0)) < 0.01);
+    at = win_player_track_buffered_locked(c, chunks, 1700000.0, 2000000.0, &off);
+    CHECK(off == 1701000 && at == 1700000.0);
+    LeaveCriticalSection(&c->mu);
+    c->close();
+    c->release();
+  }
+}
+
+static void check_stream_windows() {
+  const uint64_t SC = WinMediaCache::kStreamChunk;
+  // Read-ahead left behind by a demuxer that moved without cancelling (old windows) is dropped once the playhead's
+  // offsets are known, so the new window gets both slots.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(20 * SC);
+    s->allow_prefetch = true;
+    CHECK(t.cache->prefetch_ahead_locked(s, 0));
+    LeaveCriticalSection(&t.cache->mu);
+    int a = t.next(), b = t.next();
+    CHECK(a > 0 && b > a && t.next() == 0);
+    CHECK(s->Seek(msoBegin, (LONGLONG)(12 * SC), 0, NULL) == S_OK);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->notify_pending = false;
+    // Without playhead offsets nothing is pruned: the old reads only no longer count against the new window.
+    CHECK(t.cache->prefetch_ahead_locked(s, 12 * SC));
+    CHECK(t.cache->active_reads.count(a) == 1 && t.cache->active_reads.size() == 3);
+    LeaveCriticalSection(&t.cache->mu);
+    int c = t.next();
+    CHECK(c > b && t.request[0] == (double)(12 * SC) && t.next() == 0);  // kMaxOwnerInFlight
+    EnterCriticalSection(&t.cache->mu);
+    s->play_off[0] = 12 * SC;
+    t.cache->notify_pending = false;
+    CHECK(t.cache->prefetch_ahead_locked(s, 12 * SC));
+    LeaveCriticalSection(&t.cache->mu);
+    int x = t.next(), y = t.next();
+    CHECK((x == -a && y == -b) || (x == -b && y == -a));
+    int d = t.next();
+    CHECK(d > c && t.request[0] == (double)(13 * SC) && t.next() == 0);
+  }
+  // A miss on a playback stream asks for a whole stream piece and the read-ahead behind it.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(20 * SC);
+    s->allow_prefetch = true;
+    LeaveCriticalSection(&t.cache->mu);
+    ComPtr<CountingCallback> cb;
+    cb.Attach(new CountingCallback);
+    cb->stream = s;
+    BYTE bytes[4096];
+    CHECK(s->BeginRead(bytes, sizeof bytes, cb.Get(), NULL) == S_OK);
+    int a = t.next();
+    CHECK(a > 0 && t.request[0] == 0 && t.request[1] == (double)SC);
+    int b = t.next();
+    CHECK(b > a && t.request[0] == (double)SC && t.request[1] == (double)SC && t.next() == 0);
+    CHECK(s->Close() == S_OK && WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0);
+  }
+  // The app answers in 4 KB pieces: the view is told at most every 100 ms, not 256 times.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    t.v.ready = 1;
+    t.v.dur = 10000.0;
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(20 * SC);
+    s->allow_prefetch = true;
+    CHECK(t.cache->prefetch_ahead_locked(s, 0));
+    LeaveCriticalSection(&t.cache->mu);
+    int rid = t.next();
+    CHECK(rid > 0);
+    std::vector<uint8_t> piece(4096, 0x5a);
+    int before = t.v.stood_calls;
+    ULONGLONG t0 = GetTickCount64();
+    for (int i = 0; i < 256; ++i) win_player_read_answer(&t.v, rid, piece.data(), 4096, (double)(20 * SC), 1);
+    ULONGLONG spent = GetTickCount64() - t0;
+    int told = t.v.stood_calls - before;
+    vlog("4 KB answers: 256 pieces in %llu ms told the view %d times", (unsigned long long)spent, told);
+    CHECK(told >= 1 && (told <= 8 || spent >= 50));
+    CHECK(t.v.given == 256.0 * 4096.0);
+    win_player_read_answer(&t.v, rid, NULL, 0, (double)(20 * SC), 0);  // the end of a read is always told
+    CHECK(t.v.stood_calls == before + told + 1);
+  }
+}
+
+// Media of `gops` seconds from playcheck-bframes.mp4's two 1 s GOPs (red, green, red, ...), each sample grown by an
+// H.264 filler-data NAL unit to `gop_bytes` per GOP, one chunk per GOP. faststart puts the moov before the mdat.
+static std::vector<uint8_t> make_long_mp4(const std::vector<uint8_t> &src, int gops, size_t gop_bytes, bool faststart,
+                                          size_t &first_chunk_out, size_t &moov_off_out) {
+  auto put_u32 = [](uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v & 0xFF);
+  };
+  auto push_u32 = [](std::vector<uint8_t> &dst, uint32_t v) {
+    dst.push_back((uint8_t)(v >> 24));
+    dst.push_back((uint8_t)(v >> 16));
+    dst.push_back((uint8_t)(v >> 8));
+    dst.push_back((uint8_t)(v & 0xFF));
+  };
+  auto push_box_hdr = [&](std::vector<uint8_t> &dst, uint32_t sz, const char tag[4]) {
+    push_u32(dst, sz);
+    dst.insert(dst.end(), tag, tag + 4);
+  };
+  const size_t moov_off = 3343, moov_len = 994;
+  const size_t stbl_rel = 401, stbl_end = 933;
+  const size_t stsd_rel = 409, stts_rel = 601, ctts_rel = 649, stsz_rel = 813;
+  if (src.size() != 4337 || memcmp(src.data() + moov_off + 4, "moov", 4) != 0) return {};
+  const uint8_t *moov = src.data() + moov_off;
+  std::vector<uint32_t> cto, ssz(20);
+  for (uint32_t e = 0, n = mp4_u32(moov + ctts_rel + 12); e < n; ++e)
+    for (uint32_t k = 0; k < mp4_u32(moov + ctts_rel + 16 + (size_t)e * 8u) && cto.size() < 20; ++k)
+      cto.push_back(mp4_u32(moov + ctts_rel + 20 + (size_t)e * 8u));
+  std::vector<size_t> sample_off(20);
+  size_t at = 48;
+  for (size_t i = 0; i < 20; ++i) {
+    ssz[i] = mp4_u32(moov + stsz_rel + 20 + i * 4u);
+    sample_off[i] = at;
+    at += ssz[i];
+  }
+  if (cto.size() != 20 || at != moov_off) return {};
+
+  // Samples: the original bytes, then one filler NAL (length, type 12, 0xFF..., rbsp trailing bits).
+  std::vector<std::vector<uint8_t>> gop_data(2);
+  std::vector<uint32_t> big(20);
+  for (int g = 0; g < 2; ++g) {
+    size_t orig = 0;
+    for (int i = 0; i < 10; ++i) orig += ssz[g * 10 + i];
+    size_t filler = gop_bytes > orig ? (gop_bytes - orig) / 10 : 0;
+    if (filler < 6) filler = 6;
+    for (int i = 0; i < 10; ++i) {
+      size_t k = (size_t)g * 10 + (size_t)i;
+      auto &d = gop_data[g];
+      d.insert(d.end(), src.begin() + (ptrdiff_t)sample_off[k], src.begin() + (ptrdiff_t)(sample_off[k] + ssz[k]));
+      push_u32(d, (uint32_t)(filler - 4));
+      d.push_back(0x0C);
+      d.insert(d.end(), filler - 6, 0xFF);
+      d.push_back(0x80);
+      big[k] = ssz[k] + (uint32_t)filler;
+    }
+  }
+  const uint32_t count = (uint32_t)gops * 10u;
+  auto build_moov = [&](size_t data_start) {
+    std::vector<uint8_t> body;
+    body.insert(body.end(), moov + stsd_rel, moov + stts_rel);
+    push_box_hdr(body, 24u, "stts");
+    push_u32(body, 0u);
+    push_u32(body, 1u);
+    push_u32(body, count);
+    push_u32(body, 1024u);
+    push_box_hdr(body, 16u + 4u * (uint32_t)gops, "stss");
+    push_u32(body, 0u);
+    push_u32(body, (uint32_t)gops);
+    for (int g = 0; g < gops; ++g) push_u32(body, (uint32_t)g * 10u + 1u);
+    push_box_hdr(body, 16u + 8u * count, "ctts");
+    push_u32(body, 0u);
+    push_u32(body, count);
+    for (int g = 0; g < gops; ++g)
+      for (int i = 0; i < 10; ++i) {
+        push_u32(body, 1u);
+        push_u32(body, cto[(size_t)(g % 2) * 10 + (size_t)i]);
+      }
+    push_box_hdr(body, 28u, "stsc");
+    push_u32(body, 0u);
+    push_u32(body, 1u);
+    push_u32(body, 1u);
+    push_u32(body, 10u);
+    push_u32(body, 1u);
+    push_box_hdr(body, 20u + 4u * count, "stsz");
+    push_u32(body, 0u);
+    push_u32(body, 0u);
+    push_u32(body, count);
+    for (int g = 0; g < gops; ++g)
+      for (int i = 0; i < 10; ++i) push_u32(body, big[(size_t)(g % 2) * 10 + (size_t)i]);
+    push_box_hdr(body, 16u + 4u * (uint32_t)gops, "stco");
+    push_u32(body, 0u);
+    push_u32(body, (uint32_t)gops);
+    size_t off = data_start;
+    for (int g = 0; g < gops; ++g) {
+      push_u32(body, (uint32_t)off);
+      off += gop_data[(size_t)(g % 2)].size();
+    }
+    uint32_t delta = (uint32_t)(8u + body.size()) - (uint32_t)(stbl_end - stbl_rel);
+    std::vector<uint8_t> m(moov, moov + stbl_rel);
+    push_box_hdr(m, (uint32_t)(8u + body.size()), "stbl");
+    m.insert(m.end(), body.begin(), body.end());
+    m.insert(m.end(), moov + stbl_end, moov + moov_len);
+    uint32_t ms = (uint32_t)gops * 1000u;
+    put_u32(m.data() + 8 + 24, ms);     // mvhd duration
+    put_u32(m.data() + 124 + 28, ms);   // tkhd duration
+    put_u32(m.data() + 224 + 16, ms);   // elst segment duration
+    put_u32(m.data() + 260 + 24, (uint32_t)gops * 10240u);  // mdhd duration
+    for (size_t rel : {size_t(0), size_t(116), size_t(252), size_t(337)}) put_u32(m.data() + rel, mp4_u32(m.data() + rel) + delta);
+    return m;
+  };
+  size_t mdat_body = 0;
+  for (int g = 0; g < gops; ++g) mdat_body += gop_data[(size_t)(g % 2)].size();
+  std::vector<uint8_t> out(src.begin(), src.begin() + 32);  // ftyp
+  size_t moov_size = build_moov(0).size();
+  size_t data_start = faststart ? 32 + moov_size + 8 : 40;
+  std::vector<uint8_t> m = build_moov(data_start);
+  if (faststart) {
+    moov_off_out = out.size();
+    out.insert(out.end(), m.begin(), m.end());
+  }
+  push_u32(out, (uint32_t)(8u + mdat_body));
+  out.insert(out.end(), {'m', 'd', 'a', 't'});
+  first_chunk_out = out.size();
+  for (int g = 0; g < gops; ++g) out.insert(out.end(), gop_data[(size_t)(g % 2)].begin(), gop_data[(size_t)(g % 2)].end());
+  if (!faststart) {
+    moov_off_out = out.size();
+    out.insert(out.end(), m.begin(), m.end());
+  }
+  return out;
+}
+
+// The bframes fixture with a copy of its track relabelled as audio, its one chunk at byte 100.
+static void check_two_track_parse(const std::vector<uint8_t> &src) {
+  const size_t moov_off = 3343, trak_rel = 116, trak_len = 817;
+  REQUIRE(src.size() == 4337 && mp4_u32(src.data() + moov_off + trak_rel) == trak_len);
+  std::vector<uint8_t> file(src.begin(), src.end());
+  std::vector<uint8_t> trak(src.begin() + (ptrdiff_t)(moov_off + trak_rel),
+                            src.begin() + (ptrdiff_t)(moov_off + trak_rel + trak_len));
+  REQUIRE(!memcmp(trak.data() + 192, "vide", 4) && !memcmp(trak.data() + 913 - trak_rel + 4, "stco", 4));
+  memcpy(trak.data() + 192, "soun", 4);
+  uint8_t at100[4] = {0, 0, 0, 100};
+  memcpy(trak.data() + 913 - trak_rel + 16, at100, 4);
+  file.insert(file.end(), trak.begin(), trak.end());
+  uint32_t moov_size = mp4_u32(file.data() + moov_off) + (uint32_t)trak_len;
+  uint8_t be[4] = {(uint8_t)(moov_size >> 24), (uint8_t)(moov_size >> 16), (uint8_t)(moov_size >> 8), (uint8_t)moov_size};
+  memcpy(file.data() + moov_off, be, 4);
+  WinMediaCache *c = new WinMediaCache(113);
+  EnterCriticalSection(&c->mu);
+  CHECK(c->write_store_locked(0, file.data(), file.size()));
+  c->add_range_locked(0, file.size());
+  c->total = (int64_t)file.size();
+  LeaveCriticalSection(&c->mu);
+  WinFrameTiming timing;
+  std::wstring frames = win_mp4_parse_frames(c, &timing);
+  CHECK(frames.find(L"0.000,100.000,200.000") == 0 && timing.chunks.size() == 1 && timing.audio_chunks.size() == 1);
+  CHECK(timing.chunks.size() == 1 && timing.chunks[0].start_byte == 48 && timing.chunks[0].end_byte == 3343);
+  if (timing.audio_chunks.size() == 1) {
+    const WinChunkSpan &a = timing.audio_chunks[0];
+    vlog("audio chunk %llu..%llu %.1f..%.1f ms", (unsigned long long)a.start_byte, (unsigned long long)a.end_byte,
+         a.start_ms, a.end_ms);
+    CHECK(a.start_byte == 100 && a.end_byte == 100 + 3295 && fabs(a.end_ms - 1700.0) < 0.01);
+  }
+  CHECK(timing.max_gap_ms == 100);  // the video timeline is still trusted
+  c->close();
+  c->release();
+}
+
+// One view fed in 4 KB pieces at a fixed bandwidth, oldest read first (one connection), as an app downloads.
+struct ThrottledFeed {
+  const char *name = "";
+  View *v = NULL;
+  std::vector<uint8_t> bytes;
+  double media_ms = 0, bytes_per_ms = 0;
+  size_t first_chunk = 0, moov_off = 0;
+  bool faststart = true;
+  ULONGLONG t0 = 0, last = 0, ready_ms = 0, drawn_ms = 0, ended_ms = 0;
+  double credit = 0;
+  std::vector<PieceRead> open;
+  int pieces = 0, answer_stood = 0;
+  bool was_ready = false, prefetch_at_mdat = false, pos_ok = true;
+  double max_pos_lead_ms = -1e9;  // the progress ahead of the picture shown, while playing
+  int last_pauses = 0, last_resumes = 0, presents_at_resume = -1, min_run = 1 << 30, runs = 0;
+
+  bool done() const { return v->failed || v->ended; }
+
+  void step() {
+    WinPlayer *p = v->player;
+    ULONGLONG now = GetTickCount64();
+    if (!t0) t0 = last = now;
+    credit = (std::min)(credit + (double)(now - last) * bytes_per_ms, 65536.0);
+    last = now;
+    if (v->ready && !was_ready) {
+      was_ready = true;
+      ready_ms = now - t0;
+      // Read-ahead must start at the first samples, not at the moov the demuxer read last.
+      EnterCriticalSection(&p->cache->mu);
+      uint64_t from = p->cache->cached_end_locked(first_chunk);
+      for (auto &kv : p->cache->active_reads) {
+        const auto &r = kv.second;
+        bool mine = std::find(r.readers.begin(), r.readers.end(), p->stream.Get()) != r.readers.end();
+        if (mine && r.start <= from && from < r.start + r.len && r.start < moov_off + (faststart ? bytes.size() : 0))
+          prefetch_at_mdat = true;
+      }
+      if (from >= (std::min)((uint64_t)bytes.size(), (uint64_t)first_chunk + WinMediaCache::kStreamChunk))
+        prefetch_at_mdat = true;
+      LeaveCriticalSection(&p->cache->mu);
+    }
+    if (v->buffering && p->presented_pts >= 0 && !p->seeking && !p->has_pending_seek &&
+        v->pos > win_player_position_ms(p->presented_pts / 10000000.0, v->dur) + 1.0)
+      pos_ok = false;
+    double req[2] = {};
+    for (int rid = win_player_read_next(v, req); rid != 0; rid = win_player_read_next(v, req)) {
+      if (rid < 0) {
+        open.erase(std::remove_if(open.begin(), open.end(), [rid](const PieceRead &r) { return r.rid == -rid; }),
+                   open.end());
+        continue;
+      }
+      size_t off = req[0] > 0.0 ? (size_t)req[0] : 0;
+      size_t end = (std::min)(off + (size_t)req[1], bytes.size());
+      open.push_back({rid, off, end < off ? off : end});
+    }
+    while (!open.empty() && !v->failed) {
+      PieceRead &r = open.front();
+      size_t n = (std::min)((size_t)4096, r.end - r.off);
+      if (n > 0 && credit < (double)n) break;
+      credit -= (double)n;
+      int more = r.off + n < r.end ? 1 : 0;
+      int rid = r.rid;
+      const uint8_t *data = n ? bytes.data() + r.off : NULL;
+      r.off += n;
+      if (!more) open.erase(open.begin());
+      int told = v->stood_calls;
+      win_player_read_answer(v, rid, data, (int32_t)n, (double)bytes.size(), more);
+      answer_stood += v->stood_calls - told;
+      ++pieces;
+      // Answers can cancel reads or ask for more: pick those up before spending more bandwidth.
+      for (int id = win_player_read_next(v, req); id != 0; id = win_player_read_next(v, req)) {
+        if (id < 0) {
+          open.erase(std::remove_if(open.begin(), open.end(), [id](const PieceRead &x) { return x.rid == -id; }),
+                     open.end());
+          continue;
+        }
+        size_t off = req[0] > 0.0 ? (size_t)req[0] : 0;
+        size_t end = (std::min)(off + (size_t)req[1], bytes.size());
+        open.push_back({id, off, end < off ? off : end});
+      }
+    }
+  }
+
+  // After every pump, done or not: when pictures, stops and restarts happened, and how many pictures each run showed.
+  void note() {
+    WinPlayer *p = v->player;
+    ULONGLONG now = GetTickCount64();
+    if (!t0 || ended_ms) return;
+    if (v->drawn && !drawn_ms) drawn_ms = now - t0;
+    if (v->drawn && !v->ended && p->presented_pts >= 0 && !p->seeking && !p->has_pending_seek)
+      max_pos_lead_ms =
+          (std::max)(max_pos_lead_ms, v->pos - win_player_position_ms(p->presented_pts / 10000000.0, v->dur));
+    if (p->io_resume_count != last_resumes) {
+      last_resumes = p->io_resume_count;
+      presents_at_resume = v->probe.successes;
+    }
+    if (p->io_pause_count != last_pauses) {
+      last_pauses = p->io_pause_count;
+      if (presents_at_resume >= 0) {
+        min_run = (std::min)(min_run, v->probe.successes - presents_at_resume);
+        ++runs;
+        presents_at_resume = -1;
+      }
+    }
+    if (v->ended) {
+      ended_ms = now - t0;
+      if (presents_at_resume >= 0) {
+        min_run = (std::min)(min_run, v->probe.successes - presents_at_resume);
+        ++runs;
+      }
+    }
+  }
+
+  void report() const {
+    WinPlayer *p = v->player;
+    double kbps = bytes.size() * 8.0 / media_ms;  // kbit/s
+    vlog("streaming %s: %.2f MB, %.0f ms media, bitrate %.0f kbit/s, bandwidth %.0f kbit/s (%.2fx), ready +%llu ms, "
+         "first picture +%llu ms, ended +%llu ms, presents %d, max gap %llu ms (playing %llu ms), start waits %d, "
+         "io pauses %d, resumes %d, shortest run after a resume %d, view told %d times (%d by %d answers), software %d, "
+         "progress ahead of the picture at most %.1f ms",
+         name, bytes.size() / 1048576.0, media_ms, kbps, bytes_per_ms * 8.0, bytes_per_ms * media_ms / bytes.size(),
+         (unsigned long long)ready_ms, (unsigned long long)drawn_ms, (unsigned long long)ended_ms,
+         v->probe.successes, (unsigned long long)v->probe.max_gap_ms, (unsigned long long)v->probe.max_play_gap_ms,
+         p->io_start_waits, p->io_pause_count, p->io_resume_count, runs ? min_run : -1, v->stood_calls, answer_stood, pieces,
+         (int)p->software_only, max_pos_lead_ms);
+  }
+};
+
+static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
+  const size_t gop_bytes = 420 * 1024;
+  struct Case {
+    const char *name;
+    bool faststart;
+    double speed;  // bandwidth / bitrate
+    int gops;  // seconds
+  } cases[] = {{"A fast network", true, 2.0, 5}, {"B slow network", true, 0.45, 8}, {"C moov at the end", false, 2.0, 5},
+               {"D slightly slow network", true, 0.75, 5}};
+  ThrottledFeed feeds[4];
+  for (int i = 0; i < 4; ++i) {
+    ThrottledFeed &f = feeds[i];
+    f.name = cases[i].name;
+    f.faststart = cases[i].faststart;
+    const int gops = cases[i].gops;
+    f.bytes = make_long_mp4(bframes, gops, gop_bytes, f.faststart, f.first_chunk, f.moov_off);
+    REQUIRE(f.bytes.size() > 2u * 1024u * 1024u);
+    f.media_ms = gops * 1000.0;
+    f.bytes_per_ms = cases[i].speed * (double)f.bytes.size() / f.media_ms;
+    if (i == 0) {
+      WinMediaCache *c = new WinMediaCache(114);
+      EnterCriticalSection(&c->mu);
+      CHECK(c->write_store_locked(0, f.bytes.data(), f.bytes.size()));
+      c->add_range_locked(0, f.bytes.size());
+      c->total = (int64_t)f.bytes.size();
+      LeaveCriticalSection(&c->mu);
+      WinFrameTiming timing;
+      win_mp4_parse_frames(c, &timing);
+      CHECK(timing.chunks.size() == (size_t)gops && timing.chunks[0].start_byte == f.first_chunk);
+      c->close();
+      c->release();
+    }
+    View *v = new View;
+    v->vid = 50 + i;
+    v->kind = 1;
+    f.v = v;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, true);
+    win_player_control(v, 1, 0.0);  // play as soon as it is ready
+    v->player->cache->start_probe();
+  }
+  ULONGLONG t0 = GetTickCount64();
+  for (;;) {
+    bool all = true;
+    for (auto &f : feeds) all = all && f.done();
+    if (all || GetTickCount64() - t0 > 40000) break;
+    pump_ui(NULL, NULL, 0.0, 0);
+    for (auto &f : feeds) f.note();
+    for (auto &f : feeds)
+      if (!f.done()) f.step();
+    Sleep(2);
+  }
+  for (auto &f : feeds) {
+    f.report();
+    WinPlayer *p = f.v->player;
+    CHECK(!f.v->failed && f.v->ended == 1 && !p->software_only && !p->io_paused);
+    CHECK(f.pos_ok);
+    CHECK(f.answer_stood * 4 <= f.pieces);
+  }
+  ThrottledFeed &a = feeds[0], &b = feeds[1], &c = feeds[2];
+  ThrottledFeed &d = feeds[3];
+  for (auto &f : feeds) CHECK(f.max_pos_lead_ms <= 105.0);  // the progress never ran ahead of the pictures
+  for (ThrottledFeed *f : {&a, &c})  // 50 pictures in 5 s, at most a wait before the first play
+    CHECK(f->v->player->io_pause_count == 0 && f->v->probe.max_play_gap_ms < 1000 && f->v->probe.successes >= 48);
+  // It must wait for bytes (before the first play or on the way), never play on without them.
+  CHECK(d.v->player->io_start_waits + d.v->player->io_pause_count >= 1 && d.v->player->io_pause_count <= 3);
+  CHECK(d.v->probe.successes >= 46 && d.v->probe.max_play_gap_ms < 1000);
+  CHECK(c.prefetch_at_mdat);
+  // 80 pictures in 8 s, waiting a few times on the way and playing on after each start (2 s is 20 pictures).
+  CHECK(b.v->player->io_start_waits + b.v->player->io_pause_count >= 2 && b.v->player->io_pause_count >= 1 &&
+        b.v->player->io_pause_count <= 4);
+  CHECK(b.runs >= 2 && b.min_run >= 10);
+  CHECK(b.v->probe.successes >= 76 && b.v->probe.max_play_gap_ms < 1000);
+  for (auto &f : feeds) {
+    views.erase(f.v->vid);
+    f.v->closed = true;
+    win_player_close(f.v);
+    delete f.v;
+  }
+  pump_ui(NULL, NULL, 0, 0);
+  CHECK(!win_player_pacer_thread);
+}
+
 // Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
 // second ctts run covers one sample, with a timescale of 10240 ticks/s.
 static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_t> &bytes) {
@@ -3022,6 +3959,10 @@ int main(void) {
     std::vector<uint8_t> bframes_mp4;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bframes_mp4));
     if (!bframes_mp4.empty()) check_streaming(bframes_mp4);
+    check_rebuffer();
+    check_stream_windows();
+    if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
+    if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);
   }
   pump_ui(NULL, NULL, 0, 0);
   g_dc.Reset();
