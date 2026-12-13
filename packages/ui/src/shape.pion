@@ -214,6 +214,7 @@ struct UnplacedShape {
   ink_cx : Double
   ink_cy : Double
   mark : Int
+  snap_phase : Bool
 }
 
 ///|
@@ -257,6 +258,7 @@ struct ShapeCache {
 let shape_glyph_key_base : Int = -0x40000000
 let shape_lru_bytes_max : Int = 8 * 1024 * 1024
 let shape_gpu_area_threshold : Double = 16384.0
+let shape_subpixel_phase_max_px : Double = 64.0
 let shape_refused_most : Int = 3
 
 fn ShapeCache::new() -> ShapeCache {
@@ -888,8 +890,16 @@ fn shape_tile_put(
 
 ///|
 /// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
-/// `(ix, iy, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
+/// `(ox_px, oy_px, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
 ///
+/// - Small icon/glyph-sized shapes (`raw_w <= 64px && raw_h <= 64px`), or shapes with
+///   `snap_phase=true` (rich-text inline drawings / torn grounds adjacent to crisp text), use
+///   1/4-device-pixel subpixel phase quantisation (`px_q, py_q in 0..3`) with integer device-pixel
+///   origins `(ix, iy)` for exact 1:1 texel sharpness.
+/// - Larger standalone vector shapes (`raw_w > 64px || raw_h > 64px` with `snap_phase=false`) pin
+///   `px_q = 0, py_q = 0` and return the exact floating-point device-pixel origin `(gx, gy)` so
+///   translations reuse a single cached tile set with zero re-rasterisation and GPU bilinear
+///   interpolation (and exact 1:1 sampling at integer rest).
 /// - Checks L2 `tile_to_glyph` before touching L1 `ShapeRaster` so L1 eviction never causes
 ///   redundant CPU re-rasterisation or duplicate GPU atlas uploads for still-live tiles.
 /// - Shapes whose full A8 raster exceeds `shape_lru_bytes_max` (8 MiB) are rasterised tile-by-tile
@@ -903,25 +913,34 @@ fn shape_resolve_tiles(
   oy : Double,
   sc : Double,
   clip? : Option[(Double, Double, Double, Double)],
-) -> (Int, Int, Array[(Int, Int, Int, Int, Glyph)], Bool) {
+  snap_phase? : Bool,
+) -> (Double, Double, Array[(Int, Int, Int, Int, Glyph)], Bool) {
   let clip = match clip { Some(v) => v, None => Option::None }
+  let snap_phase = snap_phase.unwrap_or(false)
   if content.empty || sc <= 0.0 {
-    return (0, 0, [], false)
+    return (0.0, 0.0, [], false)
   }
   let (atlas, _) = atlas_for(false)
   if !atlas.sized() {
-    return (0, 0, [], false)
+    return (0.0, 0.0, [], false)
   }
   let gx = (ox + content.bx0) * sc - 1.0
   let gy = (oy + content.by0) * sc - 1.0
-  let (ix, px_q) = shape_quantize_phase(gx)
-  let (iy, py_q) = shape_quantize_phase(gy)
+  let raw_w = (content.bx1 - content.bx0) * sc
+  let raw_h = (content.by1 - content.by0) * sc
+  let (ox_px, oy_px, px_q, py_q) = if snap_phase || (raw_w <= shape_subpixel_phase_max_px && raw_h <= shape_subpixel_phase_max_px) {
+    let (ix, qx) = shape_quantize_phase(gx)
+    let (iy, qy) = shape_quantize_phase(gy)
+    (ix.to_double(), iy.to_double(), qx, qy)
+  } else {
+    (gx, gy, 0, 0)
+  }
   let phx = px_q.to_double() * 0.25
   let phy = py_q.to_double() * 0.25
-  let tw = ((content.bx1 - content.bx0) * sc + 2.0 + phx).ceil().to_int()
-  let th = ((content.by1 - content.by0) * sc + 2.0 + phy).ceil().to_int()
+  let tw = (raw_w + 2.0 + phx).ceil().to_int()
+  let th = (raw_h + 2.0 + phy).ceil().to_int()
   if tw <= 0 || th <= 0 {
-    return (ix, iy, [], false)
+    return (ox_px, oy_px, [], false)
   }
   let sc_bits = sc.to_bits()
   let lim = shape_atlas_tile_limit(atlas)
@@ -932,10 +951,10 @@ fn shape_resolve_tiles(
   if tw.to_int64() * th.to_int64() > shape_lru_bytes_max.to_int64() {
     let (tx0, ty0, tx1, ty1) = match clip {
       Some((cx0, cy0, cx1, cy1)) if cx1 > cx0 && cy1 > cy0 => {
-        let px0 = (cx0 * sc).floor().to_int() - ix
-        let py0 = (cy0 * sc).floor().to_int() - iy
-        let px1 = (cx1 * sc).ceil().to_int() - ix
-        let py1 = (cy1 * sc).ceil().to_int() - iy
+        let px0 = (cx0 * sc - ox_px).floor().to_int()
+        let py0 = (cy0 * sc - oy_px).floor().to_int()
+        let px1 = (cx1 * sc - ox_px).ceil().to_int()
+        let py1 = (cy1 * sc - oy_px).ceil().to_int()
         let ax0 = if px0 <= 0 { 0 } else { px0 / lim }
         let ay0 = if py0 <= 0 { 0 } else { py0 / lim }
         let ax1 = if px1 <= 0 { 0 } else { (px1 + lim - 1) / lim }
@@ -981,7 +1000,7 @@ fn shape_resolve_tiles(
         }
       }
     }
-    return (ix, iy, out, any_short)
+    return (ox_px, oy_px, out, any_short)
   }
   let out : Array[(Int, Int, Int, Int, Glyph)] = Array::with_capacity(nx * ny)
   let mut any_short = false
@@ -1024,7 +1043,7 @@ fn shape_resolve_tiles(
       }
     }
   }
-  (ix, iy, out, any_short)
+  (ox_px, oy_px, out, any_short)
 }
 
 ///|
@@ -1531,6 +1550,7 @@ fn Ctx::emit_shape_content(
   color : Int64,
   alpha : Double,
   ink_center? : Option[(Double, Double)],
+  snap_phase? : Bool,
 ) -> Unit {
   let ink_center = match ink_center { Some(v) => v, None => Option::None }
   if content.empty || (color & 0xFFL) == 0L || alpha <= 0.0 {
@@ -1601,7 +1621,7 @@ fn Ctx::emit_shape_content(
   } else {
     Option::None
   }
-  let (ix, iy, tiles, short) = shape_resolve_tiles(content, ox, oy, sc, clip=clip)
+  let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, ox, oy, sc, clip=clip, snap_phase?=snap_phase)
   if track_ride {
     glyphs_kept.v = was_kept
     match ride_kept {
@@ -1617,8 +1637,8 @@ fn Ctx::emit_shape_content(
   let span_start = self.ninst
   for t in tiles {
     let (sx, sy, sw, sh, g) = t
-    let rx = (ix + sx).to_double() / sc
-    let ry = (iy + sy).to_double() / sc
+    let rx = (ox_px + sx.to_double()) / sc
+    let ry = (oy_px + sy.to_double()) / sc
     let rw = sw.to_double() / sc
     let rh = sh.to_double() / sc
     let (dx, dy) = match center {
@@ -1690,6 +1710,7 @@ fn Ctx::emit_shape_or_defer(
   defer_into : Option[Array[UnplacedShape]],
   block_start : Int,
   scale_mult? : Double,
+  snap_phase? : Bool,
 ) -> Unit {
   let c = shape_content_intern(outlines, fill, hw, even_odd)
   if c.empty || (color & 0xFFL) == 0L || alpha <= 0.0 {
@@ -1729,9 +1750,10 @@ fn Ctx::emit_shape_or_defer(
         ink_cx: icx,
         ink_cy: icy,
         mark: 0,
+        snap_phase: snap_phase.unwrap_or(false),
       })
     }
-    Option::None => self.emit_shape_content(ox, oy, c, color, alpha)
+    Option::None => self.emit_shape_content(ox, oy, c, color, alpha, snap_phase?=snap_phase)
   }
 }
 
@@ -1892,7 +1914,7 @@ fn Ctx::view_blit_shapes(
       Option::None
     }
     let shape_sc = if us.scale_mult > 0.0 { eff_sc * us.scale_mult } else { eff_sc }
-    let (ix, iy, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip)
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase)
     if short {
       any_short = true
     }
@@ -1902,8 +1924,8 @@ fn Ctx::view_blit_shapes(
     }
     // First tile goes into the placeholder slot `b`.
     let (sx0, sy0, sw0, sh0, g0) = tiles[0]
-    let rx0 = (ix + sx0).to_double() / shape_sc
-    let ry0 = (iy + sy0).to_double() / shape_sc
+    let rx0 = (ox_px + sx0.to_double()) / shape_sc
+    let ry0 = (oy_px + sy0.to_double()) / shape_sc
     let rw0 = sw0.to_double() / shape_sc
     let rh0 = sh0.to_double() / shape_sc
     let s = self.inst
@@ -1947,8 +1969,8 @@ fn Ctx::view_blit_shapes(
         for j in 0..<inst_size {
           s2[nb + j] = s2[b + j]
         }
-        let rx = (ix + sx).to_double() / shape_sc
-        let ry = (iy + sy).to_double() / shape_sc
+        let rx = (ox_px + sx.to_double()) / shape_sc
+        let ry = (oy_px + sy.to_double()) / shape_sc
         let rw = sw.to_double() / shape_sc
         let rh = sh.to_double() / shape_sc
         s2[nb] = rx.to_float()

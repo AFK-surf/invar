@@ -1645,3 +1645,129 @@ test "shape_raster: wrapped rich torn_outline background snaps to exact device p
   debug_assert(k11 >= 2, "wrapped code background must emit >= 2 torn_outline kind=11 shapes, got \{k11}")
   t.dispose()
 }
+
+///|
+test "shape_raster: large shape (160x90) pins zero phase across 1/4-px offsets with 1 rasterization and 1 atlas tile" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.size(200.0, 120.0)
+      })
+    },
+    w=220.0,
+    h=140.0,
+    scale=1.0,
+  )
+  t.frame()
+  let sc = 1.0
+  let pts : Array[Double] = [0.0, 0.0, 160.0, 0.0, 160.0, 90.0, 0.0, 90.0]
+  let content = shape_content_intern([(pts, true)], true, 0.0, false)
+  let r0 = shapes_cache.rasterized
+  let p0 = shapes_cache.put_count
+  let offsets : Array[Double] = [0.0, 0.25, 0.5, 0.75]
+  let mut first_u = -1.0
+  let mut first_v = -1.0
+  for ox in offsets {
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, ox, 10.0, sc)
+    debug_assert(!short, "large shape tile placement must succeed at ox=\{ox}")
+    debug_assert(tiles.length() == 1, "160x90 shape at 1x must fit in 1 atlas tile, got \{tiles.length()}")
+    let (sx, sy, _sw, _sh, g) = tiles[0]
+    if first_u < 0.0 {
+      first_u = g.u
+      first_v = g.v
+    } else {
+      debug_assert(
+        g.u == first_u && g.v == first_v,
+        "large shape must reuse the exact same atlas tile (u, v) at ox=\{ox} (got (\{g.u}, \{g.v}) vs (\{first_u}, \{first_v}))",
+      )
+    }
+    let rx = (ox_px + sx.to_double()) / sc
+    let ry = (oy_px + sy.to_double()) / sc
+    let expect_rx = ox - 1.0
+    let expect_ry = 9.0
+    debug_assert(
+      (rx - expect_rx).abs() < 1.0e-6 && (ry - expect_ry).abs() < 1.0e-6,
+      "large shape logical origin must track ox linearly: got (\{rx}, \{ry}), expected (\{expect_rx}, \{expect_ry})",
+    )
+  }
+  debug_assert(
+    shapes_cache.rasterized == r0 + 1,
+    "large shape must rasterize exactly once across 4 quarter-pixel offsets (delta=\{shapes_cache.rasterized - r0})",
+  )
+  debug_assert(
+    shapes_cache.put_count == p0 + 1,
+    "large shape must upload exactly 1 atlas tile across 4 quarter-pixel offsets (delta=\{shapes_cache.put_count - p0})",
+  )
+  t.dispose()
+}
+
+///|
+test "shape_raster: small icon (16x16) keeps 1/4-px subpixel phase cache across fractional offsets" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.size(40.0, 40.0)
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=1.0,
+  )
+  t.frame()
+  let sc = 1.0
+  let pts : Array[Double] = [0.0, 0.0, 16.0, 0.0, 8.0, 16.0]
+  let content = shape_content_intern([(pts, true)], true, 0.0, false)
+  let r0 = shapes_cache.rasterized
+  let p0 = shapes_cache.put_count
+  let offsets : Array[Double] = [0.0, 0.25, 0.5, 0.75]
+  for ox in offsets {
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, ox, 10.0, sc)
+    debug_assert(!short && tiles.length() == 1, "small icon must place 1 tile at ox=\{ox}")
+    debug_assert(
+      (ox_px - ox_px.round()).abs() < 1.0e-6 && (oy_px - oy_px.round()).abs() < 1.0e-6,
+      "small icon must snap to integer device pixels at ox=\{ox}, got (\{ox_px}, \{oy_px})",
+    )
+  }
+  debug_assert(
+    shapes_cache.rasterized == r0 + 4,
+    "small icon must rasterize all 4 quarter-pixel phases (delta=\{shapes_cache.rasterized - r0})",
+  )
+  debug_assert(
+    shapes_cache.put_count == p0 + 4,
+    "small icon must upload all 4 quarter-pixel phase tiles (delta=\{shapes_cache.put_count - p0})",
+  )
+  t.dispose()
+}
+
+///|
+test "shape_raster: large shape with snap_phase=true keeps integer device-pixel alignment" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.size(200.0, 120.0)
+      })
+    },
+    w=220.0,
+    h=140.0,
+    scale=1.0,
+  )
+  t.frame()
+  let sc = 1.0
+  let pts : Array[Double] = [0.0, 0.0, 160.0, 0.0, 160.0, 90.0, 0.0, 90.0]
+  let content = shape_content_intern([(pts, true)], true, 0.0, false)
+  let r0 = shapes_cache.rasterized
+  let offsets : Array[Double] = [0.0, 0.25, 0.5, 0.75]
+  for ox in offsets {
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, ox, 10.0, sc, snap_phase=true)
+    debug_assert(!short && tiles.length() == 1, "snap_phase=true large shape must place 1 tile at ox=\{ox}")
+    debug_assert(
+      (ox_px - ox_px.round()).abs() < 1.0e-6 && (oy_px - oy_px.round()).abs() < 1.0e-6,
+      "snap_phase=true large shape must snap to integer device pixels at ox=\{ox}, got (\{ox_px}, \{oy_px})",
+    )
+  }
+  debug_assert(
+    shapes_cache.rasterized == r0 + 4,
+    "snap_phase=true large shape must rasterize all 4 quarter-pixel phases (delta=\{shapes_cache.rasterized - r0})",
+  )
+  t.dispose()
+}
