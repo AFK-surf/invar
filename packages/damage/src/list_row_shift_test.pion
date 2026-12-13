@@ -1,0 +1,562 @@
+// A list kept whole by one header whose rows came, went or changed (Damage::list_diff_try): its rows paired, those that
+// stayed left as they are or said as a pixel shift, only what else changed drawn again.
+
+/// A row's group: a box 368 x `h` at (16, 0) of its row, its colour by `tone`, its clip the window's moving with it.
+fn lr_row(h : Double, tone : Double) -> FixedArray[Float] {
+  let g = FixedArray::make(60, 0.0f)
+  g[0] = 16.0
+  g[2] = 368.0
+  g[3] = h.to_float()
+  g[8] = tone.to_float()
+  g[9] = 0.5
+  g[10] = 0.25
+  g[11] = 1.0
+  g[18] = 400.0
+  g[19] = 600.0
+  g
+}
+
+fn lr_moves(n : Int) -> FixedArray[Int] {
+  FixedArray::make(n, 15)
+}
+
+/// Rows `ids` set, each `h` high.
+fn lr_rows(d : Damage, ids : Array[Int], h~ : Double = 60.0) -> Unit {
+  for id in ids {
+    d.group_set(id, lr_row(h, id.to_double() / 100.0), 1, moves=lr_moves(1))
+  }
+}
+
+/// List group `id`: a header of each row of `rows` (its group, where it is in the list), then boxes of its own
+/// (x, y, w, h). How many it stands for.
+fn lr_list(d : Damage, id : Int, rows : Array[(Int, Double)], own~ : Array[(Double, Double, Double, Double)] = []) -> Int {
+  let n = rows.length() + own.length()
+  let g = FixedArray::make(n * 60, 0.0f)
+  // (each row's header standing for all its group holds)
+  let mut span = own.length()
+  for i, r in rows {
+    let o = i * 60
+    let held = match d.groups.get(r.0) {
+      Some(rg) => rg.n
+      None => 1
+    }
+    span += held
+    g[o + 1] = r.1.to_float()
+    g[o + 5] = 13.0
+    g[o + 12] = Float::from_int(r.0)
+    g[o + 14] = Float::from_int(held)
+  }
+  for i, b in own {
+    let o = (rows.length() + i) * 60
+    g[o] = b.0.to_float()
+    g[o + 1] = b.1.to_float()
+    g[o + 2] = b.2.to_float()
+    g[o + 3] = b.3.to_float()
+    g[o + 8] = 0.75
+    g[o + 11] = 1.0
+    g[o + 18] = 400.0
+    g[o + 19] = 600.0
+  }
+  d.group_set(id, g, n, moves=lr_moves(n))
+  span
+}
+
+/// Rows `ids` at `gap` apart from `from`.
+fn lr_at(ids : Array[Int], gap~ : Double = 70.0, from~ : Double = 0.0) -> Array[(Int, Double)] {
+  let out : Array[(Int, Double)] = []
+  for i, id in ids {
+    out.push((id, from + i.to_double() * gap))
+  }
+  out
+}
+
+fn lr_ids(from : Int, n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(from + i)
+  }
+  out
+}
+
+/// A frame: where `ground`, a white box over all the window first; a header of each of `lists` (group, as many, its
+/// place x y, its clip's left and right, the window's height down); then boxes over them (x, y, w, h).
+fn lr_frame(
+  lists : Array[(Int, Int, Double, Double, Double, Double)],
+  over~ : Array[(Double, Double, Double, Double)] = [],
+  ground~ : Bool = true,
+) -> FixedArray[Float] {
+  let g0 = if ground { 1 } else { 0 }
+  // (each header followed by the room it stands for, as a host is given it)
+  let mut room = 0
+  for l in lists {
+    room += if l.1 < 1 { 1 } else { l.1 }
+  }
+  let a = FixedArray::make((g0 + room + over.length()) * 60, 0.0f)
+  if ground {
+    a[2] = 400.0
+    a[3] = 600.0
+    a[8] = 1.0
+    a[9] = 1.0
+    a[10] = 1.0
+    a[11] = 1.0
+    a[18] = 400.0
+    a[19] = 600.0
+  }
+  let mut at = g0
+  for l in lists {
+    let o = at * 60
+    at += if l.1 < 1 { 1 } else { l.1 }
+    a[o] = l.2.to_float()
+    a[o + 1] = l.3.to_float()
+    a[o + 5] = 13.0
+    a[o + 12] = Float::from_int(l.0)
+    a[o + 14] = Float::from_int(l.1)
+    a[o + 16] = l.4.to_float()
+    a[o + 18] = l.5.to_float()
+    a[o + 19] = 600.0
+  }
+  for i, b in over {
+    let o = (at + i) * 60
+    a[o] = b.0.to_float()
+    a[o + 1] = b.1.to_float()
+    a[o + 2] = b.2.to_float()
+    a[o + 3] = b.3.to_float()
+    a[o + 8] = 0.1
+    a[o + 11] = 1.0
+    a[o + 18] = 400.0
+    a[o + 19] = 600.0
+  }
+  a
+}
+
+fn lr_next(d : Damage, a : FixedArray[Float], scale~ : Double = 2.0, shift_ok~ : Bool = true) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / 60, 400.0, 600.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok~)
+}
+
+fn lr_whole(parts : Array[(Double, Double, Double, Double)]) -> Bool {
+  parts.length() == 1 && parts[0].2 < 0.0
+}
+
+/// Whether some part holds the rect.
+fn lr_holds(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  for p in parts {
+    let (x, y, w, h) = p
+    if w >= 0.0 && x <= x0 + 1.0e-6 && y <= y0 + 1.0e-6 && x + w >= x1 - 1.0e-6 && y + h >= y1 - 1.0e-6 {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether no part meets the rect.
+fn lr_clear(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  for p in parts {
+    let (x, y, w, h) = p
+    if w < 0.0 || (x < x1 && x + w > x0 && y < y1 && y + h > y0) {
+      return false
+    }
+  }
+  true
+}
+
+fn lr_area(parts : Array[(Double, Double, Double, Double)]) -> Double {
+  let mut s = 0.0
+  for p in parts {
+    s += p.2 * p.3
+  }
+  s
+}
+
+/// Eight rows (ids 10 on) 70 apart in list 100, kept as frame one: the Damage, as many as its header stands for.
+fn lr_eight(scale~ : Double = 2.0, dy~ : Double = 0.0) -> Damage {
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 8))
+  let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+  let _ = lr_next(d, lr_frame([(100, n, 0.0, dy, 0.0, 400.0)]), scale~)
+  d
+}
+
+test "list rows: a row edited in place draws that row alone, with or without a shift" {
+  for shift_ok in [false, true] {
+    // (its group set again, the list's the same)
+    let d = lr_eight()
+    d.group_set(13, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
+    let parts = lr_next(d, lr_frame([(100, 8, 0.0, 0.0, 0.0, 400.0)]), shift_ok~)
+    debug_assert(!lr_whole(parts), "one row edited is not the whole")
+    debug_assert(lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "the edited row drawn again")
+    debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 205.0) && lr_clear(parts, 0.0, 275.0, 400.0, 600.0), "the rest left")
+    debug_assert(d.shift() is None, "nothing shifted")
+    // (as another group, the list's set again as another)
+    let e = lr_eight()
+    lr_rows(e, [23])
+    let ids = [10, 11, 12, 23, 14, 15, 16, 17]
+    let n = lr_list(e, 101, lr_at(ids))
+    let parts = lr_next(e, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok~)
+    debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "the new row drawn")
+    debug_assert(lr_area(parts) < 400.0 * 90.0, "and little else: " + lr_area(parts).to_string())
+    debug_assert(e.shift() is None, "nothing shifted")
+  }
+}
+
+test "list rows: a row added at the foot, as a row or as the list's own, draws only it" {
+  for shift_ok in [false, true] {
+    let d = lr_eight()
+    lr_rows(d, [18])
+    let n = lr_list(d, 101, lr_at(lr_ids(10, 9)))
+    let parts = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok~)
+    debug_assert(!lr_whole(parts), "a row added is not the whole")
+    debug_assert(lr_holds(parts, 16.0, 560.0, 384.0, 600.0), "the new row drawn")
+    debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 550.0), "the rest left")
+    debug_assert(d.shift() is None, "nothing shifted")
+    // (its box the list's own)
+    let e = lr_eight()
+    let n = lr_list(e, 101, lr_at(lr_ids(10, 8)), own=[(16.0, 560.0, 368.0, 60.0)])
+    let parts = lr_next(e, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok~)
+    debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 560.0, 384.0, 600.0), "its own box drawn")
+    debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 550.0), "the rows left")
+  }
+}
+
+test "list rows: the last row taken out draws only where it was" {
+  let d = lr_eight()
+  let n = lr_list(d, 101, lr_at(lr_ids(10, 7)))
+  let parts = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), shift_ok=false)
+  debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 490.0, 384.0, 550.0), "where it was")
+  debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 480.0), "the rest left")
+}
+
+test "list rows: Damage::moved leaves a list whose group changed to Damage::next" {
+  let d = lr_eight()
+  // (its header kept as the one it was, then a row as another group: the list's group another, as many)
+  lr_rows(d, [23])
+  let n = lr_list(d, 101, lr_at([10, 11, 12, 23, 14, 15, 16, 17]))
+  let a = lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)])
+  debug_assert(d.moved(a, a.length() / 60, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) is None, "left to next")
+  let parts = lr_next(d, a)
+  debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "by its rows")
+  debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 205.0), "the rest left")
+  // (only moved, where nothing is shifted: Damage::moved's still)
+  let e = lr_eight()
+  let b = lr_frame([(100, 8, 0.0, 10.0, 0.0, 400.0)])
+  debug_assert(e.moved(b, b.length() / 60, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1]) is Some(_), "moved whole")
+}
+
+test "list rows: a row gone whose glass shares a capture restores the capture's old union" {
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 8))
+  // (row 13 with glass of capture -7, shared by a bar over the list)
+  let glassy = FixedArray::make(120, 0.0f)
+  blit_floats(lr_row(60.0, 0.3), 0, glassy, 0, 60)
+  glassy[60] = 100.0
+  glassy[61] = 10.0
+  glassy[62] = 40.0
+  glassy[63] = 40.0
+  glassy[65] = 5.0
+  glassy[67] = 4.0
+  glassy[80] = -7.0
+  glassy[78] = 400.0
+  glassy[79] = 600.0
+  d.group_set(13, glassy, 2, moves=lr_moves(2))
+  let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+  let bar = fn(a : FixedArray[Float]) -> FixedArray[Float] {
+    let b = FixedArray::make(a.length() + 60, 0.0f)
+    blit_floats(a, 0, b, 0, a.length())
+    let o = a.length()
+    b[o] = 150.0
+    b[o + 1] = 300.0
+    b[o + 2] = 80.0
+    b[o + 3] = 30.0
+    b[o + 5] = 5.0
+    b[o + 7] = 4.0
+    b[o + 20] = -7.0
+    b[o + 18] = 400.0
+    b[o + 19] = 600.0
+    b
+  }
+  let _ = lr_next(d, bar(lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)])))
+  // (it taken out of the list, as another list, the others where they were)
+  let m = lr_list(d, 101, [(10, 0.0), (11, 70.0), (12, 140.0), (14, 280.0), (15, 350.0), (16, 420.0), (17, 490.0)])
+  let parts = lr_next(d, bar(lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)])), shift_ok=false)
+  debug_assert(!lr_whole(parts), "not the whole")
+  debug_assert(lr_holds(parts, 100.0, 220.0, 140.0, 250.0), "where its glass was")
+  debug_assert(lr_holds(parts, 150.0, 300.0, 230.0, 330.0), "the capture it shared, as it was")
+}
+
+test "list rows: a kept row whose band's pieces changed, or drawn from a stream, is drawn again" {
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 8))
+  // (row 15: a band of two pieces from 0; row 16: a stream's picture)
+  let banded = FixedArray::make(120, 0.0f)
+  blit_floats(lr_row(60.0, 0.3), 0, banded, 0, 60)
+  banded[60] = 20.0
+  banded[61] = 4.0
+  banded[62] = 100.0
+  banded[63] = 20.0
+  banded[65] = 11.0
+  banded[71] = 1.0
+  banded[72] = 0.0
+  banded[73] = 2.0
+  banded[78] = 400.0
+  banded[79] = 600.0
+  d.group_set(15, banded, 2, moves=lr_moves(2))
+  let stream = lr_row(60.0, 0.4)
+  stream[20] = 4194305.0
+  d.group_set(16, stream, 1, moves=lr_moves(1))
+  let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+  let with_pieces = fn(a : FixedArray[Float], v : Float) -> FixedArray[Float] {
+    let b = FixedArray::make(a.length() + 60, 0.0f)
+    blit_floats(a, 0, b, 0, a.length())
+    let o = a.length()
+    b[o + 5] = 12.0
+    b[o] = v
+    b[o + 1] = v
+    b
+  }
+  let _ = lr_next(d, with_pieces(lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), 1.0))
+  // (row 13 edited, row 15's pieces changed, row 16 still a stream)
+  d.group_set(13, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
+  let parts = lr_next(d, with_pieces(lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), 2.0), shift_ok=false)
+  debug_assert(!lr_whole(parts), "not the whole")
+  debug_assert(lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "the edited row")
+  debug_assert(lr_holds(parts, 20.0, 354.0, 120.0, 374.0), "the band whose pieces changed")
+  debug_assert(lr_holds(parts, 16.0, 420.0, 384.0, 480.0), "the stream's row")
+  debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 200.0), "the rows above left")
+}
+
+test "list rows: a chat kept to its foot shifts its rows up for a row added below" {
+  for own in [false, true] {
+    // (twelve rows, the last at the window's foot)
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 12))
+    let n0 = lr_list(d, 100, lr_at(lr_ids(10, 12)))
+    let _ = lr_next(d, lr_frame([(100, n0, 0.0, -230.0, 0.0, 400.0)]))
+    let n = if own {
+      lr_list(d, 101, lr_at(lr_ids(10, 12)), own=[(16.0, 840.0, 368.0, 60.0)])
+    } else {
+      lr_rows(d, [22])
+      lr_list(d, 101, lr_at(lr_ids(10, 13)))
+    }
+    // (its foot kept at the window's: the list up a row)
+    let parts = lr_next(d, lr_frame([(101, n, 0.0, -300.0, 0.0, 400.0)]))
+    match d.shift() {
+      Some(s) => debug_assert(s.dx_px == 0 && s.dy_px == -140 && s.clip_h == 600.0, "up 70pt at 2x")
+      None => debug_assert(false, "a shift")
+    }
+    debug_assert(lr_holds(parts, 16.0, 540.0, 384.0, 600.0), "the new row drawn")
+    debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 525.0), "the rows moved, not drawn")
+  }
+}
+
+test "list rows: a row put in at the top shifts the rest down" {
+  let d = lr_eight()
+  lr_rows(d, [9])
+  let n = lr_list(d, 101, lr_at(lr_ids(9, 9)))
+  let parts = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]))
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == 140, "down 70pt at 2x")
+    None => debug_assert(false, "a shift")
+  }
+  debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 60.0), "the new row drawn")
+  debug_assert(lr_clear(parts, 0.0, 75.0, 400.0, 600.0), "the rows moved, not drawn")
+}
+
+test "list rows: a row grown moves those after it, the shift of most kept, the others drawn where they were and are" {
+  let d = lr_eight()
+  d.group_set(11, lr_row(100.0, 0.9), 1, moves=lr_moves(1))
+  let rows : Array[(Int, Double)] = [(10, 0.0), (11, 70.0), (12, 180.0), (13, 250.0), (14, 320.0), (15, 390.0), (16, 460.0), (17, 530.0)]
+  let n = lr_list(d, 101, rows)
+  let parts = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]))
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == 80, "down 40pt at 2x, as the six after it")
+    None => debug_assert(false, "a shift")
+  }
+  // (the row above it: where it is, and where the shift put it; the grown row where it was moved to and is)
+  debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 170.0), "the row above and the grown row")
+  debug_assert(lr_clear(parts, 0.0, 180.0, 400.0, 600.0), "the rows after it moved, not drawn")
+}
+
+test "list rows: a header kept in place over rows that moved is drawn where it was and is" {
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 8))
+  lr_rows(d, [50], h=40.0)
+  let rows = lr_at(lr_ids(10, 8), from=50.0)
+  rows.push((50, 0.0))
+  let n = lr_list(d, 100, rows)
+  let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+  // (the list scrolled 30pt, its header held at the top)
+  let rows2 = lr_at(lr_ids(10, 8), from=50.0)
+  rows2.push((50, 30.0))
+  let m = lr_list(d, 101, rows2)
+  let parts = lr_next(d, lr_frame([(101, m, 0.0, -30.0, 0.0, 400.0)]))
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == -60, "up 30pt")
+    None => debug_assert(false, "a shift")
+  }
+  debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 40.0), "the header where it is")
+  debug_assert(lr_holds(parts, 16.0, -30.0 + 0.0, 384.0, 10.0) || lr_holds(parts, 16.0, 0.0, 384.0, 10.0), "and where the shift put it")
+  debug_assert(lr_clear(parts, 0.0, 60.0, 400.0, 560.0), "the rows moved, not drawn")
+}
+
+test "list rows: a row moved across the others leaves the rest in order kept" {
+  let d = lr_eight()
+  let ids = [15, 10, 11, 12, 13, 14, 16, 17]
+  let n = lr_list(d, 101, lr_at(ids))
+  let parts = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]))
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == 140, "the five moved down")
+    None => debug_assert(false, "a shift")
+  }
+  debug_assert(lr_holds(parts, 16.0, 0.0, 384.0, 60.0), "the row moved to the top")
+  debug_assert(lr_holds(parts, 16.0, 420.0, 384.0, 600.0), "the rows after it, kept where they were, drawn")
+  debug_assert(lr_clear(parts, 0.0, 75.0, 400.0, 345.0), "the five moved, not drawn")
+}
+
+test "list rows: a turned row is drawn again where the others shift" {
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 8))
+  let turned = lr_row(60.0, 0.5)
+  turned[2] = 40.0
+  turned[3] = 20.0
+  turned[32] = 0.2
+  turned[33] = 36.0
+  turned[34] = 10.0
+  d.group_set(12, turned, 1, moves=FixedArray::make(1, 15 + 256))
+  let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+  let _ = lr_next(d, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]))
+  lr_rows(d, [9])
+  let m = lr_list(d, 101, lr_at(lr_ids(9, 9)))
+  let parts = lr_next(d, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]))
+  debug_assert(d.shift() is Some(_), "the rest shifted")
+  debug_assert(lr_holds(parts, 16.0, 210.0, 56.0, 230.0), "the turned row where it is, and where the shift put it")
+  debug_assert(lr_clear(parts, 0.0, 280.0, 400.0, 600.0), "the rows after it moved, not drawn")
+}
+
+test "list rows: no shift said over what it cannot carry" {
+  // (a row of a projected quad, of a blur layer, or over a ground not one colour)
+  for what in 0..<3 {
+    let d = Damage::new()
+    lr_rows(d, lr_ids(10, 8))
+    if what < 2 {
+      let odd = lr_row(60.0, 0.5)
+      odd[5] = if what == 0 { 17.0 } else { 14.0 }
+      d.group_set(12, odd, 1, moves=lr_moves(1))
+    }
+    let n = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+    let frame = fn(id : Int, m : Int) -> FixedArray[Float] {
+      let a = lr_frame([(id, m, 0.0, 0.0, 0.0, 400.0)])
+      if what == 2 {
+        a[2] = 200.0
+      }
+      a
+    }
+    let _ = lr_next(d, frame(100, n))
+    lr_rows(d, [9])
+    let m = lr_list(d, 101, lr_at(lr_ids(9, 9)))
+    let _ = lr_next(d, frame(101, m))
+    debug_assert(d.shift() is None, "no shift " + what.to_string())
+  }
+}
+
+test "list rows: Float32 drift and a moving hard edge on a pixel's centre refuse the shift at 1x, 2x and 3x" {
+  for scale in [1.0, 2.0, 3.0] {
+    // (a step that is not whole pixels)
+    let d = lr_eight(scale~)
+    let rows : Array[(Int, Double)] = []
+    rows.push((9, 0.0))
+    for i in 0..<8 {
+      rows.push((10 + i, 70.0 + 0.1 / scale + i.to_double() * 70.0))
+    }
+    lr_rows(d, [9])
+    let n = lr_list(d, 101, rows)
+    let _ = lr_next(d, lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)]), scale~)
+    debug_assert(d.shift() is None, "not whole pixels at " + scale.to_string())
+    // (deep down, where Float32 drifts: whole pixels in Double, not in the sums the host makes)
+    // (a row's height 70 pixels at 3x: 23.333334 points, each sum rounded to 0.125 so far down)
+    let e = Damage::new()
+    lr_rows(e, lr_ids(9, 9))
+    let step = 70.0 / 3.0
+    let n = lr_list(e, 100, lr_at(lr_ids(10, 8), gap=step))
+    let _ = lr_next(e, lr_frame([(100, n, 0.0, -1234567.0, 0.0, 400.0)]), scale~)
+    let m = lr_list(e, 101, lr_at(lr_ids(9, 9), gap=step))
+    let _ = lr_next(e, lr_frame([(101, m, 0.0, -1234567.0, 0.0, 400.0)]), scale~)
+    debug_assert(e.shift() is None, "Float32 drift at " + scale.to_string())
+    // (a clip's edge moving with the rows on a pixel's centre)
+    let f = Damage::new()
+    for id in lr_ids(10, 8) {
+      let r = lr_row(60.0, 0.5)
+      r[17] = (0.5 / scale).to_float()
+      f.group_set(id, r, 1, moves=lr_moves(1))
+    }
+    let n = lr_list(f, 100, lr_at(lr_ids(10, 8)))
+    let _ = lr_next(f, lr_frame([(100, n, 0.0, 0.0, 0.0, 400.0)]), scale~)
+    lr_rows(f, [9])
+    let m = lr_list(f, 101, lr_at(lr_ids(9, 9)))
+    let _ = lr_next(f, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]), scale~)
+    debug_assert(f.shift() is None, "a hard edge on a pixel's centre at " + scale.to_string())
+    // (and whole pixels at each, as the rows move a row's height)
+    let g = lr_eight(scale~)
+    lr_rows(g, [9])
+    let m = lr_list(g, 101, lr_at(lr_ids(9, 9)))
+    let _ = lr_next(g, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]), scale~)
+    match g.shift() {
+      Some(s) => debug_assert(s.dy_px == (70.0 * scale).to_int(), "whole pixels at " + scale.to_string())
+      None => debug_assert(false, "a shift at " + scale.to_string())
+    }
+  }
+}
+
+test "list rows: a bar and a scroll bar over the list drawn where they are and where the shift put them" {
+  let d = lr_eight(dy=-100.0)
+  let over = [(0.0, 0.0, 400.0, 44.0), (394.0, 300.0, 4.0, 80.0)]
+  let _ = lr_next(d, lr_frame([(100, 8, 0.0, -100.0, 0.0, 400.0)], over~))
+  lr_rows(d, [18])
+  let n = lr_list(d, 101, lr_at(lr_ids(10, 9)))
+  let over2 = [(0.0, 0.0, 400.0, 44.0), (394.0, 320.0, 4.0, 76.0)]
+  let parts = lr_next(d, lr_frame([(101, n, 0.0, -170.0, 0.0, 400.0)], over=over2))
+  debug_assert(d.shift() is Some(_), "a shift")
+  debug_assert(lr_holds(parts, 0.0, 0.0, 400.0, 44.0), "the bar where it is")
+  debug_assert(lr_holds(parts, 394.0, 320.0, 398.0, 396.0), "the scroll bar where it is")
+  debug_assert(lr_holds(parts, 394.0, 230.0, 398.0, 310.0), "and where the shift put it")
+}
+
+test "list rows: two lists, the one not shifted left as it is" {
+  let d = Damage::new()
+  lr_rows(d, lr_ids(10, 8))
+  lr_rows(d, lr_ids(30, 8))
+  let a = lr_list(d, 100, lr_at(lr_ids(10, 8)))
+  let b = lr_list(d, 200, lr_at(lr_ids(30, 8)))
+  let _ = lr_next(d, lr_frame([(100, a, 0.0, 0.0, 0.0, 200.0), (200, b, 200.0, 0.0, 200.0, 400.0)]))
+  lr_rows(d, [9])
+  let a2 = lr_list(d, 101, lr_at(lr_ids(9, 9)))
+  let parts = lr_next(d, lr_frame([(101, a2, 0.0, 0.0, 0.0, 200.0), (200, b, 200.0, 0.0, 200.0, 400.0)]))
+  match d.shift() {
+    Some(s) => debug_assert(s.clip_x == 0.0 && s.clip_w == 200.0 && s.dy_px == 140, "the left list shifted")
+    None => debug_assert(false, "a shift")
+  }
+  debug_assert(lr_clear(parts, 202.0, 0.0, 400.0, 600.0), "the right list left")
+}
+
+test "list rows: more than half the window drawn again is drawn whole, no shift said" {
+  let d = lr_eight()
+  // (all but one row another group, the list shifted a row)
+  lr_rows(d, lr_ids(40, 8))
+  let ids = lr_ids(40, 7)
+  ids.push(17)
+  let n = lr_list(d, 101, lr_at(ids))
+  let parts = lr_next(d, lr_frame([(101, n, 0.0, -70.0, 0.0, 400.0)]))
+  debug_assert(lr_whole(parts), "whole")
+  debug_assert(d.shift() is None, "no shift said")
+}
+
+test "list rows: a list scrolled as a row of it changed shifts, that row drawn again" {
+  let d = lr_eight()
+  d.group_set(13, lr_row(60.0, 0.9), 1, moves=lr_moves(1))
+  let parts = lr_next(d, lr_frame([(100, 8, 0.0, -30.0, 0.0, 400.0)]))
+  match d.shift() {
+    Some(s) => debug_assert(s.dy_px == -60, "up 30pt at 2x")
+    None => debug_assert(false, "a shift")
+  }
+  debug_assert(lr_holds(parts, 16.0, 180.0, 384.0, 240.0), "the changed row where it is")
+  debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 170.0), "the rows above moved, not drawn")
+  debug_assert(lr_clear(parts, 0.0, 250.0, 400.0, 560.0), "the rows below moved, not drawn")
+}

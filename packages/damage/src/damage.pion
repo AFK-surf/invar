@@ -269,6 +269,8 @@ pub struct Damage {
   /// are the same to the bit: Damage::keep copies those alone. Where `diff_shapes` it holds every such shape (before
   /// `seg_now`), the pieces after them not compared: Damage::keep copies those shapes and all the pieces.
   scratch_diff : Array[Int]
+  /// The lists of the frame Damage::changed compares whose rows are compared once all else is (unit, its diff).
+  scratch_lists : Array[(Int, Int)]
   mut diff_whole : Bool
   mut diff_shapes : Bool
   /// Whether the pieces after the shapes of the frame Damage::changed compares are those of the kept frame
@@ -353,6 +355,7 @@ pub fn Damage::new() -> Damage {
     scratch_ra: [],
     scratch_rb: [],
     scratch_diff: [],
+    scratch_lists: [],
     diff_whole: false,
     diff_shapes: false,
     tail_known: -1,
@@ -578,6 +581,11 @@ pub fn Damage::moved(
       return None
     }
     if diff >= 0 || !self.group_same(prev, u) {
+      // (a list whose rows came, went or changed: compared whole, Damage::changed, to say it by its rows; one only moved
+      // whole, where no shift is said, has none of them where they were)
+      if (shift_ok || !offset_only(prev, u, inst, k)) && self.is_list_head_pair(prev, u, inst, k) {
+        return None
+      }
       changed.push((k, u, diff))
     }
   }
@@ -1991,6 +1999,8 @@ fn Damage::changed(
   let mut any_head_now = false
   let mut any_layer_old = false
   let mut any_head_old = false
+  let list_diffs = self.scratch_lists
+  list_diffs.clear()
   if seg == seg_old {
     let mut o = 0
     for k in 0..<seg {
@@ -2070,6 +2080,14 @@ fn Damage::changed(
         if shift_ok && shift_k < 0 && diff >= 0 && kv == f13 && offset_only(prev, k, inst, k) {
           shift_k = k
           shift_diff = diff
+        } else if kv == f13 &&
+        prev[o + 5] == f13 &&
+        (self.stale.length() > 0 || prev[o + 12] != inst[o + 12] || prev[o + 13] != inst[o + 13] || prev[o + 14] != inst[o + 14]) &&
+        self.is_list_head_pair(prev, k, inst, k) &&
+        (if diff >= 0 { !offset_only(prev, k, inst, k) || !self.group_same(prev, k) } else { !self.group_same(prev, k) }) {
+          // (a list whose rows came, went or changed: its rows compared once all else is, Damage::list_diff_try; one only
+          // moved whole, not the shift said, has none of them where they were nor a shift of its own)
+          list_diffs.push((k, diff))
         } else {
           changed(k, k, diff)
         }
@@ -2088,6 +2106,15 @@ fn Damage::changed(
     // conservative draw order for captures in either frame.
     if shift_ok && head < least && offset_only(prev, head, inst, head) {
       shift_k = head
+      head += 1
+    } else if head < least &&
+    self.is_list_head_pair(prev, head, inst, head) &&
+    self.list_diff_try(prev, seg_old, n_old, inst, seg, count, head, scale, window, parts, orders, old_changed, head, shift_ok) {
+      // (a list whose rows came, went or changed, said by its rows: Damage::list_diff_try)
+      self.step_known = false
+      if parts_area(parts) > most_area {
+        whole[0] = true
+      }
       head += 1
     }
     let mut tail = 0
@@ -2218,8 +2245,29 @@ fn Damage::changed(
       if parts_area(parts) > most_area {
         whole[0] = true
       }
+    } else if self.is_list_head_pair(prev, shift_k, inst, shift_k) &&
+    self.list_diff_try(prev, seg_old, n_old, inst, seg, count, shift_k, scale, window, parts, orders, old_changed, shift_k, shift_ok && self.shift_now is None) {
+      // (a list moved whole as rows of it came, went or changed: said by its rows)
+      self.step_known = false
+      if parts_area(parts) > most_area {
+        whole[0] = true
+      }
     } else {
       changed(shift_k, shift_k, shift_diff)
+    }
+  }
+  for one in list_diffs {
+    if whole[0] {
+      break
+    }
+    let (k, diff) = one
+    if self.list_diff_try(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, k, shift_ok && self.shift_now is None) {
+      self.step_known = false
+      if parts_area(parts) > most_area {
+        whole[0] = true
+      }
+    } else {
+      changed(k, k, diff)
     }
   }
   if seg == seg_old {
@@ -2676,6 +2724,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_ra: [],
     scratch_rb: [],
     scratch_diff: [],
+    scratch_lists: [],
     diff_whole: false,
     diff_shapes: false,
     tail_known: -1,
