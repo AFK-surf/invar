@@ -1328,12 +1328,13 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   // View::rests) lets go of it, so the tree is not moving for a way nothing draws, and reads it anew as it wakes,
   // where the clock has it then: @signals.rest)
   t.clock.on_unwatched(fn() { })
-  // (the tree's frame clock, its beat and its resident moment: one written, read by every way that goes in it, each
-  // let go of at rest (View::drawn_while, resident_readers): broadcasts, never a fan-out fault of their own; other
-  // signals' readers checked as ever)
+  // (the tree's frame clock, its beat, its resident moment, and its room size: one written, read by every way that goes
+  // in it, each let go of at rest (View::drawn_while, resident_readers): broadcasts, never a fan-out fault of their own;
+  // other signals' readers checked as ever)
   t.clock.set_broadcast(true)
   t.beat.set_broadcast(true)
   t.resident.set_broadcast(true)
+  t.room.set_broadcast(true)
   // Lazy owner materializer capturing only `nodes`/`owning_at`/`owning_gen` (never `t`, so zero RC cycle).
   let maker_nodes = t.nodes
   let maker_at = t.owning_at
