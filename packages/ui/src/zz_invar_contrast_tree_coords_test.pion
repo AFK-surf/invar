@@ -88,6 +88,7 @@ test "contrast_tree_coords: icon and line shape faults include rounded instance 
   let icon_shape = paint::Shape::{
     outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)],
     fill: faint_icon,
+    fill_gradient: Option::None,
     stroke: 0L,
     width: 0.0,
     even_odd: false,
@@ -95,6 +96,7 @@ test "contrast_tree_coords: icon and line shape faults include rounded instance 
   let line_shape = paint::Shape::{
     outlines: [([4.0, 4.0, 56.0, 4.0, 56.0, 56.0, 4.0, 56.0], true)],
     fill: faint_line,
+    fill_gradient: Option::None,
     stroke: 0L,
     width: 0.0,
     even_odd: false,

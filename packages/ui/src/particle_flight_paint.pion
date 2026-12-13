@@ -295,7 +295,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         { a[b + 11] = snap[o + 11] * fadef }
         if kind == 0.0 || kind == 16.0 {
           { a[b + 15] = snap[o + 15] * fadef }
-        } else if kind == 1.0 && snap[o + 4] > 0.5f {
+        } else if (kind == 1.0 && snap[o + 4] > 0.5f) || is_gradient_shape_inst(snap, o) {
           { a[b + 39] = snap[o + 39] * fadef }
         }
       }

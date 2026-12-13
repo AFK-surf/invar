@@ -7,26 +7,28 @@ import "pixels"
 
 ///|
 /// A shape: its outlines (each its points x0 y0 x1 y1 …, from the top left of the box it is drawn in, and whether it
-/// is closed), filled in `fill` (RRGGBBAA, 0: not filled) by the nonzero rule, or the even-odd one (`even_odd`), and
-/// stroked in `stroke` (0: not stroked) `width` wide. A fill closes every outline.
+/// is closed), filled in `fill_gradient` when given or `fill` (RRGGBBAA, 0: not filled) by the nonzero rule, or the
+/// even-odd one (`even_odd`), and stroked in `stroke` (0: not stroked) `width` wide. A fill closes every outline.
 
 #derive(Eq)
 pub struct Shape {
   pub outlines : Array[(Array[Double], Bool)]
   pub fill : Int64
+  pub fill_gradient : Option[LinearGradient]
   pub even_odd : Bool
   pub stroke : Int64
   pub width : Double
 }
 ///|
 /// A shape (see `Shape`).
-pub fn shape_of(outlines : Array[(Array[Double], Bool)], fill? : Int64, even_odd? : Bool, stroke? : Int64, width? : Double) -> Shape {
+pub fn shape_of(outlines : Array[(Array[Double], Bool)], fill? : Int64, fill_gradient? : Option[LinearGradient], even_odd? : Bool, stroke? : Int64, width? : Double) -> Shape {
   let fill = fill.unwrap_or(0L)
+  let fill_gradient = match fill_gradient { Some(v) => v, None => Option::None }
   let even_odd = even_odd.unwrap_or(false)
   let stroke = stroke.unwrap_or(0L)
   let width = width.unwrap_or(0.0)
 
-  Shape::{ outlines: outlines, fill: fill, even_odd: even_odd, stroke: stroke, width: width }
+  Shape::{ outlines: outlines, fill: fill, fill_gradient: fill_gradient, even_odd: even_odd, stroke: stroke, width: width }
 }
 
 ///|
