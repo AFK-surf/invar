@@ -7527,9 +7527,7 @@ fn view_wheel(
     Option::None => old_wheel_none_there
   }
   guard unlaid else { return tree.wheel_at(x, y, dx, dy, mods, at, old~, there~) }
-  let took = signals::ref_new(false)
-  tree.moves_unlaid(fn() { took.v = tree.wheel_at(x, y, dx, dy, mods, at, old~, there~) })
-  took.v
+  tree.wheel_at_unlaid(x, y, dx, dy, mods, at, old~, there~)
 }
 
 ///|
@@ -7949,9 +7947,11 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
         _ => false
       })
       if !brings || defer_scroll_drag {
-        let took = signals::ref_new(false)
-        tree.moves_unlaid(fn() { took.v = view_pointer_now(tree, kind, x, y, button, mods, false, more) })
-        took.v
+        // (taken unlaid as Tree::moves_unlaid takes it, nothing made for it)
+        let was = tree.unlaid_begin()
+        let took = view_pointer_now(tree, kind, x, y, button, mods, false, more)
+        tree.unlaid_end(was)
+        took
       } else {
         view_pointer_now(tree, kind, x, y, button, mods, true, more)
       }
@@ -9280,10 +9280,14 @@ pub fn tree_cause() -> Option[Double] {
 /// The moment of the event being handled (taken once, as it began: view_event), else the host's event time.
 fn view_moment() -> Double {
   match view_app.v {
-    Some(t) =>
-    match t.moment() {
-      Some(m) => m
-      Option::None => h_event_time()
+    Some(t) => {
+      // (Tree::moment, nothing made to say it)
+      let m = t.moment_at()
+      if m >= 0.0 {
+        m
+      } else {
+        h_event_time()
+      }
     }
     Option::None => h_event_time()
   }

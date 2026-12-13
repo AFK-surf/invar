@@ -9821,132 +9821,202 @@ pub struct WheelLast {
 
 ///|
 pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, at : Double, old? : (NodeId) -> Bool, there? : (NodeId) -> Bool) -> Bool {
-  let old = match old { Some(v) => v, None => fn(_) { false } }
-  let there = match there { Some(v) => v, None => fn(_) { true } }
+  let old = match old { Some(v) => v, None => wheel_no_old }
+  let there = match there { Some(v) => v, None => wheel_any_there }
 
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
   if self.cause_at < 0.0 {
     self.bring_to(t)
   }
-  let theirs = signals::ref_new(false)
   wheel_last.found_at = -1
   wheel_last.took_at = -1
-  self.event(t, fn() {
-    // (where things are as of then, what the change under way set before it counted: Tree::asked_at's; a sample of a
-    // wheel burst taken unlaid finds things where the last frame laid them, as a scrolling hold's move does)
-    if !self.moves_unlaid {
-      self.laid_now(via=7)
+  // (in an event already, as every sample of a wheel burst is (ui's on_wheel): what Tree::event does there done in
+  // place, Tree::event_said and the in-an-event branch of Tree::event_said_once step for step, nothing made for it;
+  // untracked as Tree::event takes it, by the raw subscriber where tracking is off already: `untracked_depth` above 0
+  // either way, all a read reported untracked asks of it)
+  if self.cause_at >= 0.0 {
+    self.events_open += 1
+    self.hits_batch_next()
+    signals::start_batch()
+    let theirs = if signals::untracked_depth() > 0 {
+      let was_sub = signals::push_untracked()
+      let r = self.wheel_at_body(x, y, dx, dy, mods, t, old, there)
+      signals::pop_untracked(was_sub)
+      r
+    } else {
+      signals::untracked(fn() { self.wheel_at_body(x, y, dx, dy, mods, t, old, there) })
     }
-    // (a sample of a burst at the point the last walk found: what took that one asked again first, no walk made)
-    let declined = match self.wheel_hit_fast(x, y, dx, dy, mods, t) {
-      WheelFast::Took => {
-        theirs.v = true
-        return
-      }
-      WheelFast::Declined(id) => {
-        theirs.v = true
-        id
-      }
-      WheelFast::Walk => NodeId::{ at: -1, gen: 0 }
+    signals::end_batch()
+    self.hits_batch_next()
+    self.events_open -= 1
+    self.acted_done()
+    self.gone_again()
+    return theirs
+  }
+  let theirs = signals::ref_new(false)
+  self.event(t, fn() { theirs.v = self.wheel_at_body(x, y, dx, dy, mods, t, old, there) })
+  theirs.v
+}
+
+///|
+/// A wheel sample as an unlaid move takes it (Tree::moves_unlaid): Tree::wheel_at with the tree taken where the last
+/// frame laid it, what it was before put back after (nested in another unlaid move, still so), nothing made for it.
+pub fn Tree::wheel_at_unlaid(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, at : Double, old? : (NodeId) -> Bool, there? : (NodeId) -> Bool) -> Bool {
+  let was = self.moves_unlaid
+  self.moves_unlaid = true
+  let r = self.wheel_at(x, y, dx, dy, mods, at, old?=old, there?=there)
+  self.moves_unlaid = was
+  r
+}
+
+///|
+/// No old view hosted takes a wheel (Tree::wheel_at's default `old`).
+fn wheel_no_old(id : NodeId) -> Bool {
+  ignore(id)
+  false
+}
+
+///|
+/// Whatever is hosted is there for a wheel (Tree::wheel_at's default `there`).
+fn wheel_any_there(id : NodeId) -> Bool {
+  ignore(id)
+  true
+}
+
+///|
+/// A node's `on_wheel` asked of a wheel, untracked: by the raw subscriber where tracking is off already (inside an event,
+/// as every wheel is), nothing made for it; else as signals::untracked takes it.
+fn wheel_asked(f : (Wheel) -> Bool, w : Wheel) -> Bool {
+  if signals::untracked_depth() > 0 {
+    let was_sub = signals::push_untracked()
+    let r = f(w)
+    signals::pop_untracked(was_sub)
+    r
+  } else {
+    signals::untracked(fn() { f(w) })
+  }
+}
+
+///|
+/// What Tree::wheel_at does as of `t`, in its event: true where the wheel was the tree's.
+fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, t : Double, old : (NodeId) -> Bool, there : (NodeId) -> Bool) -> Bool {
+  let mut theirs = false
+  // (where things are as of then, what the change under way set before it counted: Tree::asked_at's; a sample of a
+  // wheel burst taken unlaid finds things where the last frame laid them, as a scrolling hold's move does)
+  if !self.moves_unlaid {
+    self.laid_now(via=7)
+  }
+  // (a sample of a burst at the point the last walk found: what took that one asked again first, no walk made)
+  let declined = match self.wheel_hit_fast(x, y, dx, dy, mods, t) {
+    WheelFast::Took => return true
+    WheelFast::Declined(id) => {
+      theirs = true
+      id
     }
-    // (all that takes it there, in the order drawn: the last the topmost)
-    let hits : Array[NodeId] = []
-    let now = self.logic_said()
-    self.wheel_walks += 1
-    // only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
-    // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
-    self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, _, s, _, _) {
-      let n0 = self.nodes[node_at]
-      let cid = n0.drawn_id()
-      let cw = n0.drawn_w()
-      let ch = n0.drawn_h()
-      if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false, wheel=true) {
-        let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-        if n.input.on_wheel is Some(_) ||
-        n.input.on_drag is Some(_) ||
-        n.input.on_press is Some(_) ||
-        n.input.bit(input_top_row) ||
-        (n.hosted && signals::untracked(fn() { there(cid) })) {
-          hits.push(cid)
-        }
+    WheelFast::Walk => NodeId::{ at: -1, gen: 0 }
+  }
+  // (all that takes it there, in the order drawn: the last the topmost)
+  let hits : Array[NodeId] = []
+  let now = self.logic_said()
+  self.wheel_walks += 1
+  // only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
+  // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
+  self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, _, s, _, _) {
+    let n0 = self.nodes[node_at]
+    let cid = n0.drawn_id()
+    let cw = n0.drawn_w()
+    let ch = n0.drawn_h()
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false, wheel=true) {
+      let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
+      if n.input.on_wheel is Some(_) ||
+      n.input.on_drag is Some(_) ||
+      n.input.on_press is Some(_) ||
+      n.input.bit(input_top_row) ||
+      (n.hosted && signals::untracked(fn() { there(cid) })) {
+        hits.push(cid)
       }
-      false
-    }, x, y, wheels=true)
-    let found_top = match collections::arr_last(hits) {
-      Some(f) => {
-        wheel_last.found_at = f.at
-        wheel_last.found_gen = f.gen
-        f
-      }
-      Option::None => NodeId::{ at: -1, gen: 0 }
     }
-    self.wheel_hit_valid = false
-    guard self.nodes[0].live else { return }
-    // (what let it through, none of what it holds asked again)
-    let passed : Array[NodeId] = []
-    let mut k = hits.length() - 1
-    while k >= 0 {
-      let hit = hits[k]
-      k = k - 1
+    false
+  }, x, y, wheels=true)
+  let found_top = match collections::arr_last(hits) {
+    Some(f) => {
+      wheel_last.found_at = f.at
+      wheel_last.found_gen = f.gen
+      f
+    }
+    Option::None => NodeId::{ at: -1, gen: 0 }
+  }
+  self.wheel_hit_valid = false
+  guard self.nodes[0].live else { return theirs }
+  // (what let it through, none of what it holds asked again)
+  let passed : Array[NodeId] = []
+  let mut k = hits.length() - 1
+  while k >= 0 {
+    let hit = hits[k]
+    k = k - 1
+    guard self.nodes[0].live else { break }
+    let h = self.nodes[hit.at]
+    guard h.live && h.gen == hit.gen else { continue }
+    let mut held = false
+    for p in passed {
+      if self.holds(p, hit) {
+        held = true
+        break
+      }
+    }
+    if held {
+      continue
+    }
+    // (from it up through what holds it as of then, the innermost first, as far as what lets a wheel through: each
+    // node, whether it hosted an old view, and how many times what a wheel does to it was said then)
+    let chain : Array[(NodeId, Bool, Int)] = []
+    let mut through : Option[NodeId] = Option::None
+    let mut i = hit.at
+    while i >= 0 {
+      let n = self.nodes[i]
+      chain.push((NodeId::{ at: i, gen: n.gen }, n.hosted, n.input.wheel_said))
+      if n.input.bit(input_wheel_passes) {
+        through = Some(NodeId::{ at: i, gen: n.gen })
+        break
+      }
+      i = n.parent
+    }
+    let mut took = false
+    for e in chain {
+      let (id, hosted, said) = e
       guard self.nodes[0].live else { break }
-      let h = self.nodes[hit.at]
-      guard h.live && h.gen == hit.gen else { continue }
-      if collections::arr_iter(passed).any(fn(p) { self.holds(p, hit) }) {
-        continue
-      }
-      // (from it up through what holds it as of then, the innermost first, as far as what lets a wheel through: each
-      // node, whether it hosted an old view, and how many times what a wheel does to it was said then)
-      let chain : Array[(NodeId, Bool, Int)] = []
-      let mut through : Option[NodeId] = Option::None
-      let mut i = hit.at
-      while i >= 0 {
-        let n = self.nodes[i]
-        chain.push((NodeId::{ at: i, gen: n.gen }, n.hosted, n.input.wheel_said))
-        if n.input.bit(input_wheel_passes) {
-          through = Some(NodeId::{ at: i, gen: n.gen })
-          break
-        }
-        i = n.parent
-      }
-      let mut took = false
-      for e in chain {
-        let (id, hosted, said) = e
-        guard self.nodes[0].live else { break }
-        let n = self.nodes[id.at]
-        guard n.live && n.gen == id.gen && !self.wheelless_at(id.at) else { continue }
-        if hosted && n.hosted {
-          theirs.v = true
-          if signals::untracked(fn() { old(id) }) {
-            wheel_last.took_at = id.at
-            wheel_last.took_gen = id.gen
-            took = true
-            break
-          }
-        }
-        guard n.input.wheel_said == said && n.input.on_wheel is Some(f) else { continue }
-        theirs.v = true
-        // (what declined this wheel already, asked first: Tree::wheel_hit_fast)
-        if id == declined {
-          continue
-        }
-        let (nx, ny, ns) = self.placed(id.at)
-        if signals::untracked(fn() {
-          f(Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height })
-        }) {
+      let n = self.nodes[id.at]
+      guard n.live && n.gen == id.gen && !self.wheelless_at(id.at) else { continue }
+      if hosted && n.hosted {
+        theirs = true
+        if signals::untracked(fn() { old(id) }) {
           wheel_last.took_at = id.at
           wheel_last.took_gen = id.gen
           took = true
-          if self.nodes[0].live && hit == found_top {
-            self.wheel_hit_keep(x, y, hits, hit, id)
-          }
           break
         }
       }
-      guard !took && through is Some(p) else { break }
-      passed.push(p)
+      guard n.input.wheel_said == said && n.input.on_wheel is Some(f) else { continue }
+      theirs = true
+      // (what declined this wheel already, asked first: Tree::wheel_hit_fast)
+      if id == declined {
+        continue
+      }
+      let (nx, ny, ns) = self.placed(id.at)
+      if wheel_asked(f, Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height }) {
+        wheel_last.took_at = id.at
+        wheel_last.took_gen = id.gen
+        took = true
+        if self.nodes[0].live && hit == found_top {
+          self.wheel_hit_keep(x, y, hits, hit, id)
+        }
+        break
+      }
     }
-  })
-  theirs.v
+    guard !took && through is Some(p) else { break }
+    passed.push(p)
+  }
+  theirs
 }
 
 ///|
@@ -10005,9 +10075,7 @@ fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : D
     self.wheel_hit_valid = false
     return WheelFast::Walk
   }
-  if signals::untracked(fn() {
-    f(Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height })
-  }) {
+  if wheel_asked(f, Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height }) {
     let found = if self.alive_id(self.wheel_hit_found) { self.wheel_hit_found } else { took }
     wheel_last.found_at = found.at
     wheel_last.found_gen = found.gen
@@ -10030,7 +10098,14 @@ fn Tree::wheel_hit_keep(self : Tree, x : Double, y : Double, hits : Array[NodeId
   let n = self.nodes[took.at]
   guard !n.hosted && n.input.on_wheel is Some(_) else { return }
   guard found == took || self.holds_at(took.at, found.at) else { return }
-  guard collections::arr_iter(hits).any(fn(h) { h == took }) else { return }
+  let mut among = false
+  for h in hits {
+    if h == took {
+      among = true
+      break
+    }
+  }
+  guard among else { return }
   guard self.wheel_plain_under(took) else { return }
   self.wheel_hit_valid = true
   self.wheel_hit_x = x
@@ -10739,6 +10814,20 @@ pub fn Tree::moves_unlaid(self : Tree, f : () -> Unit) -> Unit {
   let was = self.moves_unlaid
   self.moves_unlaid = true
   f()
+  self.moves_unlaid = was
+}
+
+///|
+/// An unlaid move begins (Tree::moves_unlaid without a closure): what it was before, for Tree::unlaid_end to put back.
+pub fn Tree::unlaid_begin(self : Tree) -> Bool {
+  let was = self.moves_unlaid
+  self.moves_unlaid = true
+  was
+}
+
+///|
+/// The unlaid move Tree::unlaid_begin began ends: what it was before (`was`) put back.
+pub fn Tree::unlaid_end(self : Tree, was : Bool) -> Unit {
   self.moves_unlaid = was
 }
 
@@ -16004,6 +16093,12 @@ pub fn Tree::moment(self : Tree) -> Option[Double] {
 }
 
 ///|
+/// The moment of the event being handled (Tree::moment), below 0 where none is: nothing made to say it.
+pub fn Tree::moment_at(self : Tree) -> Double {
+  self.cause_at
+}
+
+///|
 /// The time now, as a change is told (the host's, else the clock's).
 fn Tree::time_now(self : Tree) -> Double {
   match self.time {
@@ -16016,7 +16111,13 @@ fn Tree::time_now(self : Tree) -> Double {
 /// An event from outside handled at `at` (its own time) by `f`: what had ended by then settled first, `f` run outside
 /// any tracking as one change with `at` as its cause's moment (what it shows or lets go, it does as of then).
 pub fn Tree::event(self : Tree, at : Double, f : () -> Unit) -> Unit {
-  self.event_said(at, fn() { }, f)
+  self.event_said(at, view_noop, f)
+}
+
+///|
+/// Nothing (what an event says of itself where it says nothing: Tree::event, Tree::input).
+fn view_noop() -> Unit {
+  ()
 }
 
 ///|
@@ -16024,7 +16125,7 @@ pub fn Tree::event(self : Tree, at : Double, f : () -> Unit) -> Unit {
 /// tree brought to its moment first outside its batch (Tree::event_said's `brings`): what `f` reaches is where the frame
 /// of that moment draws it.
 pub fn Tree::input(self : Tree, at : Double, f : () -> Unit) -> Unit {
-  self.event_said(at, fn() { }, f, brings=true)
+  self.event_said(at, view_noop, f, brings=true)
 }
 
 ///|

@@ -1,0 +1,303 @@
+// ---------------------------------------------------------------------------------------------------------------
+// A wheel taken with nothing made for it: Tree::moment_at says what Tree::moment says; Tree::wheel_at_unlaid is
+// Tree::moves_unlaid around Tree::wheel_at; Tree::wheel_at inside an event (every sample of a burst, ui's on_wheel) does
+// in place what Tree::event did around its walk. Each checked against the way it was taken before on a twin tree: what
+// scrolls, what the wheel found and what took it (wheel_last), the walks made, what counts events open, and where
+// the tree's unlaid flag and moment stand after.
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+// A column of rows over a column holding a short column (row 20) that a burst can run to its end: what declines a
+// wheel there passes it to the outer one.
+fn wfa_tree(outer : Scroll, inner : Scroll, nested~ : Bool = true) -> Tree {
+  Tree::new(
+    fn(root : View) {
+      root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      root.box(fn(col : View) {
+        let _ = col.width(Is(Some(300.0))).height(Is(Some(300.0)))
+        .scrolls(outer, fn(held : View) {
+          for i in 0..<40 {
+            held.box(fn(r : View) {
+              r.height(Is(Some(30.0))).row(Is(true)).on_press(fn() { () })
+              r.box(fn(c : View) { let _ = c.width(Is(Some(200.0))).height(Is(Some(20.0))) })
+              if i == 20 && nested {
+                r.height(Is(Some(120.0)))
+                let _ = r.box(fn(c2 : View) {
+                  let _ = c2.width(Is(Some(200.0))).height(Is(Some(100.0)))
+                  .scrolls(inner, fn(h2 : View) {
+                    for j in 0..<8 {
+                      h2.box(fn(r2 : View) {
+                        r2.height(Is(Some(20.0))).on_press(fn() { () })
+                        let _ = j
+                      })
+                    }
+                  })
+                })
+              }
+            })
+          }
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+}
+
+///|
+// Tree::wheel_at as it was before (its walk inside Tree::event, what it found put in a Ref): the reference each new
+// way is checked against.
+fn wfa_ref_wheel(t : Tree, x : Double, y : Double, dx : Double, dy : Double, at : Double) -> Bool {
+  let tt = if t.cause_at >= 0.0 { t.cause_at } else { at }
+  if t.cause_at < 0.0 {
+    t.bring_to(tt)
+  }
+  let theirs = signals::ref_new(false)
+  wheel_last.found_at = -1
+  wheel_last.took_at = -1
+  t.event(tt, fn() { theirs.v = t.wheel_at_body(x, y, dx, dy, 0, tt, wheel_no_old, wheel_any_there) })
+  theirs.v
+}
+
+///|
+// What a wheel leaves of a tree, to compare twins by.
+fn wfa_state(t : Tree, outer : Scroll, inner : Scroll, took : Bool) -> String {
+  "took=\{took} outer=\{outer.at(t)} inner=\{inner.at(t)} found=\{wheel_last.found_at}/\{wheel_last.found_gen} " +
+  "by=\{wheel_last.took_at}/\{wheel_last.took_gen} walks=\{t.wheel_walks} open=\{t.events_open} in=\{t.in_events} " +
+  "unlaid=\{t.moves_unlaid} cause=\{t.cause_at} kept=\{t.wheel_hit_valid} acts=\{t.acts is Some(_)} " +
+  "depth=\{signals::untracked_depth()}"
+}
+
+///|
+// One sample on each twin as ui's on_wheel takes it: `a` the new way (Tree::wheel_at_unlaid, or Tree::wheel_at), `b`
+// as before (Tree::moves_unlaid around the reference); in an event of its own, or (`event` false) outside any.
+fn wfa_both(
+  a : Tree,
+  ao : Scroll,
+  ai : Scroll,
+  b : Tree,
+  bo : Scroll,
+  bi : Scroll,
+  x : Double,
+  y : Double,
+  dy : Double,
+  at : Double,
+  unlaid~ : Bool = true,
+  event~ : Bool = true,
+) -> String {
+  let ra = signals::ref_new(false)
+  let rb = signals::ref_new(false)
+  let go_a = fn() {
+    ra.v = if unlaid { a.wheel_at_unlaid(x, y, 0.0, dy, 0, at) } else { a.wheel_at(x, y, 0.0, dy, 0, at) }
+  }
+  let go_b = fn() {
+    if unlaid {
+      b.moves_unlaid(fn() { rb.v = wfa_ref_wheel(b, x, y, 0.0, dy, at) })
+    } else {
+      rb.v = wfa_ref_wheel(b, x, y, 0.0, dy, at)
+    }
+  }
+  if event {
+    a.event(at, go_a)
+  } else {
+    go_a()
+  }
+  let sa = wfa_state(a, ao, ai, ra.v)
+  if event {
+    b.event(at, go_b)
+  } else {
+    go_b()
+  }
+  let sb = wfa_state(b, bo, bi, rb.v)
+  debug_assert(sa == sb, "new: \{sa}\nold: \{sb}")
+  sa
+}
+
+test "moment_at says what moment says: outside an event, in one, in one inside another" {
+  let t = wfa_tree(Scroll::new(), Scroll::new(), nested=false)
+  t.frame(400.0, 400.0, now=0.0)
+  debug_assert(t.moment() is None && t.moment_at() < 0.0, "outside an event: none, below 0")
+  let seen : Array[(Double, Option[Double])] = []
+  t.event(12.5, fn() {
+    seen.push((t.moment_at(), t.moment()))
+    t.event(40.0, fn() { seen.push((t.moment_at(), t.moment())) })
+    t.input(41.0, fn() { seen.push((t.moment_at(), t.moment())) })
+    seen.push((t.moment_at(), t.moment()))
+  })
+  t.input(20.0, fn() { seen.push((t.moment_at(), t.moment())) })
+  debug_assert(seen.length() == 5, "five moments seen")
+  for p in seen {
+    debug_assert(p.1 == Some(p.0), "moment_at \{p.0} is what moment says")
+  }
+  // (inside another event, its moment: the outer one's)
+  debug_assert(seen[0].0 == 12.5 && seen[1].0 == 12.5 && seen[2].0 == 12.5 && seen[3].0 == 12.5, "the outer's moment")
+  debug_assert(seen[4].0 == 20.0, "an input's own moment")
+  debug_assert(t.moment() is None && t.moment_at() < 0.0, "after: none again")
+  t.dispose()
+}
+
+test "unlaid_begin and unlaid_end put back what moves_unlaid puts back, nested too" {
+  let t = wfa_tree(Scroll::new(), Scroll::new(), nested=false)
+  debug_assert(!t.moves_unlaid, "not unlaid to begin with")
+  let w0 = t.unlaid_begin()
+  debug_assert(!w0 && t.moves_unlaid, "begun")
+  let w1 = t.unlaid_begin()
+  debug_assert(w1 && t.moves_unlaid, "nested")
+  t.unlaid_end(w1)
+  debug_assert(t.moves_unlaid, "the inner end leaves the outer's")
+  t.unlaid_end(w0)
+  debug_assert(!t.moves_unlaid, "the outer end puts back what was")
+  t.dispose()
+}
+
+test "a burst taken by wheel_at_unlaid in events is what moves_unlaid around the old wheel_at did, sample by sample" {
+  let ao = Scroll::new()
+  let ai = Scroll::new()
+  let bo = Scroll::new()
+  let bi = Scroll::new()
+  let a = wfa_tree(ao, ai, nested=false)
+  let b = wfa_tree(bo, bi, nested=false)
+  a.frame(400.0, 400.0, now=0.0)
+  b.frame(400.0, 400.0, now=0.0)
+  // (the first sample outside any event: brought to its moment, walked)
+  wfa_both(a, ao, ai, b, bo, bi, 100.0, 100.0, 10.0, 10.0, unlaid=false, event=false) |> ignore
+  // (samples going on with it at its point, each in an event of its own: what took the first asked first, no walk)
+  let walks = a.wheel_walks
+  for k in 1..=6 {
+    wfa_both(a, ao, ai, b, bo, bi, 100.0, 100.0, 10.0, 10.0 + 4.0 * k.to_double()) |> ignore
+  }
+  debug_assert(a.wheel_walks == walks && ao.at(a) > 0.0, "the burst made no walk and scrolled")
+  // (another point: walked again, then kept there)
+  wfa_both(a, ao, ai, b, bo, bi, 120.0, 140.0, 10.0, 40.0) |> ignore
+  wfa_both(a, ao, ai, b, bo, bi, 120.0, 140.0, 10.0, 44.0) |> ignore
+  debug_assert(a.wheel_walks == walks + 1, "another point walked once")
+  // (a frame between, then laid as a sample not going on with the burst)
+  a.frame(400.0, 400.0, now=60.0)
+  b.frame(400.0, 400.0, now=60.0)
+  wfa_both(a, ao, ai, b, bo, bi, 120.0, 140.0, 10.0, 64.0, unlaid=false) |> ignore
+  wfa_both(a, ao, ai, b, bo, bi, 120.0, 140.0, -30.0, 68.0, unlaid=false, event=false) |> ignore
+  a.frame(400.0, 400.0, now=80.0)
+  b.frame(400.0, 400.0, now=80.0)
+  debug_assert(ao.at(a) == bo.at(b), "after the frame, as far as before")
+  a.dispose()
+  b.dispose()
+}
+
+test "a sample asked first that declines at its end is walked, passed to what holds it, as before" {
+  let ao = Scroll::new()
+  let ai = Scroll::new()
+  let bo = Scroll::new()
+  let bi = Scroll::new()
+  let a = wfa_tree(ao, ai)
+  let b = wfa_tree(bo, bi)
+  a.frame(400.0, 400.0, now=0.0)
+  b.frame(400.0, 400.0, now=0.0)
+  // (the inner column brought under the point)
+  wfa_both(a, ao, ai, b, bo, bi, 100.0, 100.0, 600.0, 10.0, unlaid=false, event=false) |> ignore
+  a.frame(400.0, 400.0, now=1000.0)
+  b.frame(400.0, 400.0, now=1000.0)
+  let px = 250.0
+  let py = 600.0 - ao.at(a) + 50.0
+  debug_assert(py > 0.0 && py < 300.0, "the inner column under the window: \{py}")
+  // (the inner taking the first sample, kept; then the burst runs it to its end, declines, the outer takes it)
+  wfa_both(a, ao, ai, b, bo, bi, px, py, 0.0, 10.0, unlaid=false, event=false) |> ignore
+  wfa_both(a, ao, ai, b, bo, bi, px, py, 10.0, 1010.0, unlaid=false, event=false) |> ignore
+  let inner_id = (wheel_last.took_at, wheel_last.took_gen)
+  let o_before = ao.at(a)
+  let walks = a.wheel_walks
+  wfa_both(a, ao, ai, b, bo, bi, px, py, 10.0, 1014.0) |> ignore
+  debug_assert(a.wheel_walks == walks && (wheel_last.took_at, wheel_last.took_gen) == inner_id, "asked first, taken")
+  wfa_both(a, ao, ai, b, bo, bi, px, py, 1000.0, 1018.0) |> ignore
+  wfa_both(a, ao, ai, b, bo, bi, px, py, 10.0, 1022.0) |> ignore
+  debug_assert(a.wheel_walks > walks, "declined, walked")
+  debug_assert((wheel_last.took_at, wheel_last.took_gen) != inner_id && ao.at(a) > o_before, "the outer took it")
+  // (more of the burst: the outer holds a column taking a wheel, walked each sample)
+  for k in 1..=4 {
+    wfa_both(a, ao, ai, b, bo, bi, px, py, 10.0, 1022.0 + 4.0 * k.to_double()) |> ignore
+  }
+  a.dispose()
+  b.dispose()
+}
+
+test "wheel_at_unlaid puts back the unlaid flag it found, nested in another unlaid move or not" {
+  let ao = Scroll::new()
+  let ai = Scroll::new()
+  let bo = Scroll::new()
+  let bi = Scroll::new()
+  let a = wfa_tree(ao, ai, nested=false)
+  let b = wfa_tree(bo, bi, nested=false)
+  a.frame(400.0, 400.0, now=0.0)
+  b.frame(400.0, 400.0, now=0.0)
+  a.wheel_at(100.0, 100.0, 0.0, 10.0, 0, 10.0) |> ignore
+  b.wheel_at(100.0, 100.0, 0.0, 10.0, 0, 10.0) |> ignore
+  // (outside any unlaid move: false after)
+  let ra = signals::ref_new(false)
+  let rb = signals::ref_new(false)
+  a.event(14.0, fn() { ra.v = a.wheel_at_unlaid(100.0, 100.0, 0.0, 10.0, 0, 14.0) })
+  b.event(14.0, fn() { b.moves_unlaid(fn() { rb.v = b.wheel_at(100.0, 100.0, 0.0, 10.0, 0, 14.0) }) })
+  debug_assert(!a.moves_unlaid && !b.moves_unlaid, "put back to false")
+  debug_assert(wfa_state(a, ao, ai, ra.v) == wfa_state(b, bo, bi, rb.v), "the same sample")
+  // (inside another unlaid move: still unlaid after, as the outer one has it)
+  let seen_a = signals::ref_new(false)
+  let seen_b = signals::ref_new(false)
+  a.event(18.0, fn() {
+    a.moves_unlaid(fn() {
+      ra.v = a.wheel_at_unlaid(100.0, 100.0, 0.0, 10.0, 0, 18.0)
+      seen_a.v = a.moves_unlaid
+    })
+  })
+  b.event(18.0, fn() {
+    b.moves_unlaid(fn() {
+      b.moves_unlaid(fn() { rb.v = b.wheel_at(100.0, 100.0, 0.0, 10.0, 0, 18.0) })
+      seen_b.v = b.moves_unlaid
+    })
+  })
+  debug_assert(seen_a.v && seen_b.v, "the outer unlaid move still unlaid after the inner")
+  debug_assert(!a.moves_unlaid && !b.moves_unlaid, "all put back")
+  debug_assert(wfa_state(a, ao, ai, ra.v) == wfa_state(b, bo, bi, rb.v), "the same nested sample")
+  a.dispose()
+  b.dispose()
+}
+
+test "a wheel at a moment set outside any untracked run is what Tree::event made of it" {
+  let ao = Scroll::new()
+  let ai = Scroll::new()
+  let bo = Scroll::new()
+  let bi = Scroll::new()
+  let a = wfa_tree(ao, ai, nested=false)
+  let b = wfa_tree(bo, bi, nested=false)
+  a.frame(400.0, 400.0, now=0.0)
+  b.frame(400.0, 400.0, now=0.0)
+  let depth = signals::untracked_depth()
+  debug_assert(depth == 0, "a test runs tracked")
+  // (the moment set, no event around it: the in-an-event way, by signals::untracked as Tree::event's)
+  a.cause_at = 30.0
+  b.cause_at = 30.0
+  wfa_both(a, ao, ai, b, bo, bi, 100.0, 100.0, 10.0, 30.0, unlaid=false, event=false) |> ignore
+  wfa_both(a, ao, ai, b, bo, bi, 100.0, 100.0, 10.0, 30.0, event=false) |> ignore
+  a.cause_at = -1.0
+  b.cause_at = -1.0
+  debug_assert(signals::untracked_depth() == depth, "untracked depth put back")
+  debug_assert(a.events_open == 0 && b.events_open == 0, "no event left open")
+  a.dispose()
+  b.dispose()
+}
+
+test "a wheel inside an event reads nothing tracked into what runs around it" {
+  let t = wfa_tree(Scroll::new(), Scroll::new(), nested=false)
+  t.frame(400.0, 400.0, now=0.0)
+  let s = signals::signal(0)
+  let runs = signals::ref_new(0)
+  // (an effect that takes a wheel inside an event: what the walk and the on_wheel read tracks nothing in it)
+  let stop = signals::effect(fn() {
+    runs.v = runs.v + 1
+    let _ = s.get()
+    t.event(10.0, fn() { t.wheel_at_unlaid(100.0, 100.0, 0.0, 1.0, 0, 10.0) |> ignore })
+  })
+  let first = runs.v
+  t.frame(400.0, 400.0, now=20.0)
+  debug_assert(runs.v == first, "nothing the wheel read ran the effect again")
+  s.set(1)
+  debug_assert(runs.v == first + 1, "what the effect itself read still runs it")
+  stop()
+  t.dispose()
+}
