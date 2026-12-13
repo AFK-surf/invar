@@ -75,6 +75,9 @@ struct RideKept {
   moves_union : Int
   clips_match_e : Bool
   mut round_clip : Int
+  // (a row's: the list kept as one whose instances hold it by a header naming its group, as that list ended
+  // (Ctx::list_ride_end); let go with the row, ride_let_go)
+  mut held_by : Option[view::NodeId]
 }
 
 ///|
@@ -375,17 +378,78 @@ fn ride_keep(id : view::NodeId, k : RideKept) -> Unit {
 }
 
 ///|
-/// What row `id` kept let go, its group with it.
+/// What row `id` kept let go, its group with it; the list kept as one holding it by a header naming that group let go
+/// as well (RideKept's `held_by`): what holds a header holds the group it names, here as in the host's table (groups.h),
+/// so no list is drawn again by its header, nor drawn out (ride_put_out), with a row's group gone from it.
 fn ride_let_go(id : view::NodeId) -> Unit {
   match ride_kept.get(id) {
     Option::Some(k) => {
+      ride_kept.remove(id)
       if k.group >= 0 {
         ride_groups.remove(k.group)
         ride_groups_gone.push(k.group)
+        match k.held_by {
+          Some(lid) if lid != id =>
+          match ride_kept.get(lid) {
+            Option::Some(l) if ride_heads_name(l, k.group) => ride_let_go(lid)
+            _ => ()
+          }
+          _ => ()
+        }
       }
-      ride_kept.remove(id)
     }
     Option::None => ()
+  }
+}
+
+///|
+/// Whether list kept `k` holds a header naming group `g` among its instances (Ctx::list_ride_end's `heads`).
+fn ride_heads_name(k : RideKept, g : Int) -> Bool {
+  guard k.heads else { return false }
+  let a = k.inst
+  let m = a.length() / inst_size
+  let gf = g.to_float()
+  for i in 0..<m {
+    let b = i * inst_size
+    if a[b + 5] == 13.0f && a[b + 12] == gf {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether every header among list kept `k`'s instances names a group still kept (ride_groups): none where it holds
+/// none. A list holding a header whose group was let go is never drawn again by its own header nor drawn out (the host
+/// would draw nothing where that row was; drawn out here, ride_put_out halts): it is drawn anew.
+fn ride_heads_live(k : RideKept) -> Bool {
+  guard k.heads else { return true }
+  let a = k.inst
+  let m = a.length() / inst_size
+  for i in 0..<m {
+    let b = i * inst_size
+    if a[b + 5] == 13.0f && !ride_groups.contains(a[b + 12].to_double().to_int()) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The rows list kept `k` (of list `id`) holds by their headers told so (RideKept's `held_by`): each let go lets the
+/// list go with it (ride_let_go).
+fn ride_heads_held(k : RideKept, id : view::NodeId) -> Unit {
+  guard k.heads else { return }
+  let a = k.inst
+  let m = a.length() / inst_size
+  for i in 0..<m {
+    let b = i * inst_size
+    if a[b + 5] == 13.0f {
+      match ride_groups.get(a[b + 12].to_double().to_int()) {
+        Option::Some(r) => r.held_by = Some(id)
+        Option::None => ()
+      }
+    }
   }
 }
 
@@ -1106,6 +1170,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     moves_union: moves_union,
     clips_match_e: true,
     round_clip: -1,
+    held_by: None,
   }
   ride_keep(r.id, kept)
   if group >= 0 {
@@ -1214,6 +1279,10 @@ fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
 fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hosted : Bool, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double) -> Option[RideKept] {
   guard view_blocks_enabled.v && clip_out_top() < 0 else { return Option::None }
   guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
+  // (a list kept as one, holding its rows by their headers: drawn again by its own header alone (list_kept_for_at),
+  // never as a row: copied into the list being drawn whole as one anew, its old group's header would be in the new
+  // one as that let the old go)
+  guard !k.heads else { return Option::None }
   let dx = x - k.x
   let dy = y - k.y
   // (an old view hosted: only where it was, nothing it read as it was painted changed since, nor built anew, nothing
@@ -2575,7 +2644,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // (the group it was kept as before, where it drew the same (its instances, their moves): read where they are against
   // that one's, none of them copied, its own kept again as they were; else, or where none was kept, gathered anew)
   let was = match ride_kept.get(l.id) {
-    Option::Some(k) if k.group >= 0 && k.moves.length() == m && k.inst.length() == m * inst_size && list_ride_same(src, list_ride_at, k.inst, k.moves, k.clip, e) => Some(k)
+    Option::Some(k) if k.group >= 0 && k.moves.length() == m && k.inst.length() == m * inst_size && ride_heads_live(k) && list_ride_same(src, list_ride_at, k.inst, k.moves, k.clip, e) => Some(k)
     _ => None
   }
   let (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, clips_match_e, round_clip) = match was {
@@ -2747,6 +2816,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     moves_union: moves_union,
     clips_match_e: clips_match_e,
     round_clip: round_clip,
+    held_by: None,
   }
   if was is Some(_) {
     ride_kept.put(l.id, kept)
@@ -2756,6 +2826,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     hostapi::group_set(group, inst, collections::fixed_array_makei(m, fn(i) { moves[i].to_double() }), m)
   }
   ride_groups.set(group, kept)
+  ride_heads_held(kept, l.id)
   let s = self.inst
   ride_head_blank.blit_to(s, len=inst_size, dst_offset=l.k0 * inst_size)
   // (its rows' headers in it stood for by its own now)
@@ -3030,7 +3101,8 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   ride_whole(x - k.x, self.scale) &&
   ride_whole(y - k.y, self.scale) &&
   (sdx - k.ax).abs() <= 1024.0 &&
-  (sdy - k.ay).abs() <= 1024.0
+  (sdy - k.ay).abs() <= 1024.0 &&
+  ride_heads_live(k)
   // (its pictures drawing what they drew: Ctx::list_pictures_same)
   if fits && (k.pictures.is_empty() || self.list_pictures_same(k)) {
     Some(k)

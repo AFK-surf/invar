@@ -2337,7 +2337,7 @@ test "flat_from_and_raise_ranges_flatten_overlapping_span_and_prune_list_heads" 
       inside_x: true, inside_y: true, nodes: 1, kept: empty_ride_kept,
       group: gid, heads: false, out: count, anew: false, pictures: empty_ride_spots,
       scrims: 0, band_ats: [], glass_ats: [], has_outer_clip: false,
-      moves_union: 0, clips_match_e: true, round_clip: 0,
+      moves_union: 0, clips_match_e: true, round_clip: 0, held_by: None,
     }
   }
   let k1 = mk_kept(0, 3, 9991)
