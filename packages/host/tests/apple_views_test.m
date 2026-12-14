@@ -15,9 +15,11 @@
 //     -o target/apple_views_test && target/apple_views_test
 #import <JavaScriptCore/JavaScriptCore.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -1071,10 +1073,26 @@ static void *dl_serve(void *arg) {
   (void)arg;
   for (;;) {
     int c = accept(dl_server_fd, NULL, NULL);
-    if (c < 0) return NULL;
+    if (c < 0) {
+      // (a connection let go of before it was taken, a signal: the next one still served)
+      if (errno == EINTR || errno == ECONNABORTED) continue;
+      return NULL;
+    }
+    // (a web view lets go of a download it turned down while the reply is written: a write that fails, not a SIGPIPE
+    // that ends the test; a connection it opened ahead and sent nothing on (a preconnect) let go of after a second, not
+    // waited on for good with every load after it)
+    int one = 1;
+    (void)setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    struct timeval rt = {.tv_sec = 1, .tv_usec = 0};
+    (void)setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rt, sizeof rt);
     char req[4096];
     ssize_t n = read(c, req, sizeof req - 1);
-    req[n > 0 ? n : 0] = 0;
+    if (n <= 0) {
+      // (closed, or nothing asked within the second: no reply to a connection nobody reads)
+      close(c);
+      continue;
+    }
+    req[n] = 0;
     char path[512] = "";
     sscanf(req, "GET %511s", path);
     char extra[512], body[2048];
@@ -1127,6 +1145,7 @@ static void *dl_serve(void *arg) {
 static int dl_server(void) {
   static int port;
   if (port) return port;
+  signal(SIGPIPE, SIG_IGN);
   dl_server_fd = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a = {0};
   a.sin_family = AF_INET;
