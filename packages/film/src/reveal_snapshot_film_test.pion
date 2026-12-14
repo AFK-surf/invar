@@ -1,0 +1,350 @@
+// A change of theme spreading from where it was asked (ui::reveal_from), drawn on a real GPU (Metal on macOS, Mesa
+// GLES3 on Linux): the window as it was kept as a picture on the GPU, drawn over the window as it is with a circle cut
+// out of it. Checked by its pixels: the new theme inside the circle, the old outside it, the old frame upright (a band
+// along the top and a block at the bottom right told apart), the circle's edge smoothed; and, asked again half way, the
+// frame as it showed then (the first circle's new theme inside it, the old outside) kept outside the new circle.
+// Outside the circle the frame is the one shown before, pixel for pixel: its adaptive glass as the window's state had it
+// (the picture drawn with it, read only), and a translucent scrim over all of the page there once, never under the
+// picture again. `INVAR_REVEAL_FILM_OUT=<dir>` keeps the pictures there.
+
+import "host"
+import "hostapi"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// A window 300 by 200 in the light theme or the dark: its ground, a band along its top, a block at its bottom right,
+/// words, a glass pill over the middle and an adaptive one across the band's edge at the right, each its own colour in
+/// each theme; and over all of the page, a scrim of half black along the left half of its foot.
+fn rsf_tree(dark : signals::Signal[Bool]) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.fill().ground(view::Live::By(fn() { if dark.get() { ui::rgba(20, 24, 40, 255) } else { ui::rgba(240, 240, 240, 255) } }))
+    root.box(fn(band : view::View) {
+      band
+      .over_xy(0.0, 0.0)
+      .width(300.0)
+      .height(30.0)
+      .ground(view::Live::By(fn() { if dark.get() { ui::rgba(0, 150, 200, 255) } else { ui::rgba(220, 40, 40, 255) } }))
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(block : view::View) {
+      block
+      .over_xy(200.0, 160.0)
+      .width(90.0)
+      .height(35.0)
+      .ground(view::Live::By(fn() { if dark.get() { ui::rgba(230, 190, 30, 255) } else { ui::rgba(40, 170, 80, 255) } }))
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(label : view::View) {
+      label
+      .over_xy(20.0, 120.0)
+      .words("Theme Aa")
+      .ink(view::Live::By(fn() { if dark.get() { ui::rgba(240, 240, 240, 255) } else { ui::rgba(20, 20, 20, 255) } }))
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(pill : view::View) {
+      pill.over_xy(90.0, 70.0).width(120.0).height(40.0).radius(20.0).glass(paint::Glass::clear(blur=6.0)) |> ignore
+    })
+    |> ignore
+    root.box(fn(pill : view::View) {
+      pill.over_xy(210.0, 10.0).width(80.0).height(40.0).radius(20.0).glass(paint::Glass::clear(blur=6.0, adaptive=true))
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(scrim : view::View) {
+      scrim.over(true).over_all(true).over_xy(0.0, 150.0).width(150.0).height(50.0).ground(ui::rgba(0, 0, 0, 128))
+      |> ignore
+    })
+    |> ignore
+  }
+}
+
+///|
+fn rsf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("reveal_snapshot_film_test: " + msg)
+  }
+}
+
+///|
+/// The circle cut out of the picture in the frame drawn last (its centre and reach), and whether that picture is drawn:
+/// the last instance, a picture of the GPU's layers, its cut out shape's rect (40-43) the circle's.
+fn rsf_circle(t : ui::Tester) -> (Bool, Double, Double, Double) {
+  let sc = t.scene()
+  if sc.ninst == 0 {
+    return (false, 0.0, 0.0, 0.0)
+  }
+  let a = sc.inst
+  let b = (sc.ninst - 1) * inst_size
+  let is_pic = (a[b + 5] - 4.0f).abs() < 0.01f && a[b + 20] > hostapi::layer_tex_base.to_float() && a[b + 44] < 0.0f
+  let x0 = a[b + 40].to_double()
+  let y0 = a[b + 41].to_double()
+  let x1 = a[b + 42].to_double()
+  let y1 = a[b + 43].to_double()
+  (is_pic, (x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0)
+}
+
+///|
+/// Where the pictures go: `INVAR_REVEAL_FILM_OUT` (kept), else this run's own directory (removed).
+fn rsf_path(out : String, name : String) -> String {
+  if out != "" { out + "/" + name } else { film_test_tmp(name) }
+}
+
+///|
+/// The colour at (`x`, `y`) points of a picture 600 by 400 (scale 2), the middle of its two by two pixels.
+fn rsf_at(px : FixedArray[Byte], x : Double, y : Double) -> (Int, Int, Int) {
+  let ix = (x * 2.0).to_int()
+  let iy = (y * 2.0).to_int()
+  let idx = (iy * 600 + ix) * 4
+  (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+}
+
+///|
+fn rsf_near(c : (Int, Int, Int), want : (Int, Int, Int), tol : Int) -> Bool {
+  (c.0 - want.0).abs() <= tol && (c.1 - want.1).abs() <= tol && (c.2 - want.2).abs() <= tol
+}
+
+///|
+fn rsf_said(c : (Int, Int, Int)) -> String {
+  "(\{c.0},\{c.1},\{c.2})"
+}
+
+///|
+fn rsf_frames(t : ui::Tester, n : Int) -> Unit {
+  for _ in 0..<n {
+    t.frame(ms=16.0)
+  }
+}
+
+let rsf_light_ground : (Int, Int, Int) = (240, 240, 240)
+
+let rsf_dark_ground : (Int, Int, Int) = (20, 24, 40)
+
+let rsf_light_band : (Int, Int, Int) = (220, 40, 40)
+
+let rsf_dark_band : (Int, Int, Int) = (0, 150, 200)
+
+let rsf_light_block : (Int, Int, Int) = (40, 170, 80)
+
+let rsf_dark_block : (Int, Int, Int) = (230, 190, 30)
+
+test "film: reveal_from spreads the new theme in a circle over a GPU picture of the old frame, upright, and asked again keeps the frame as it showed" {
+  if !is_supported() {
+    return
+  }
+  host::install()
+  let out = hostapi::env("INVAR_REVEAL_FILM_OUT")
+  let w = 300.0
+  let h = 200.0
+  let scale = 2.0
+  rsf_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+
+  // 1. one pick at (30, 30), about 100 ms on
+  let dark = signals::signal(false)
+  let t = native_tester(rsf_tree(dark), w, h, scale, Option::None, false, -1, false, false, 0.0)
+  rsf_frames(t, 3)
+  let before_path = rsf_path(out, "reveal_before.png")
+  rsf_check(snapshot_tester(t, w, h, scale, false, before_path, false, false), "the window before must render")
+  ui::reveal_from(30.0, 30.0, dark=fn() { dark.untracked() })
+  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept as it is asked")
+  dark.set(true)
+  // (as a change of the window's theme is: built whole)
+  t.stepped()
+  t.frame(ms=16.0)
+  rsf_check(ui::reveal_spreading(), "spreading at once: \{ui::snapshot_live_count()} \{rsf_circle(t).0}")
+  rsf_frames(t, 6)
+  rsf_check(ui::reveal_spreading(), "spreading")
+  let (pic1, cx1, cy1, r1) = rsf_circle(t)
+  rsf_check(pic1 && (cx1 - 30.0).abs() < 0.01 && (cy1 - 30.0).abs() < 0.01 && r1 > 60.0 && r1 < 200.0, "the picture last, cut by the circle: \{pic1} \{cx1} \{cy1} \{r1}")
+  let one_path = rsf_path(out, "reveal_single_100ms.png")
+  rsf_check(snapshot_tester(t, w, h, scale, true, one_path, false, false), "the single reveal must render")
+  rsf_frames(t, 10)
+  let (_, _, _, r_late) = rsf_circle(t)
+  let one_late_path = rsf_path(out, "reveal_single_260ms.png")
+  rsf_check(snapshot_tester(t, w, h, scale, true, one_late_path, false, false), "the single reveal later must render")
+  rsf_frames(t, 40)
+  rsf_check(!ui::reveal_spreading() && ui::snapshot_live_count() == 0, "over and let go: \{ui::snapshot_live_count()}")
+  let after_path = rsf_path(out, "reveal_after.png")
+  rsf_check(snapshot_tester(t, w, h, scale, true, after_path, false, false), "the window after must render")
+  dispose_keeping_atlas(t, scale)
+
+  // 1b. the same pick, the host keeping no pictures (the old frame's instances drawn again under the tree cut to the
+  // circle): the same frame at the same moment, to compare with
+  let dark3 = signals::signal(false)
+  let t3 = native_tester(rsf_tree(dark3), w, h, scale, Option::None, false, -1, false, false, 0.0)
+  rsf_frames(t3, 3)
+  // (what the host says asked only as the reveal is: put back before anything is checked)
+  let ext = hostapi::host_ext()
+  let layers_were = ext.layer_supported
+  ext.layer_supported = fn() { false }
+  ui::reveal_from(30.0, 30.0, dark=fn() { dark3.untracked() })
+  ext.layer_supported = layers_were
+  rsf_check(ui::snapshot_live_count() == 0, "no GPU picture kept where the host keeps none")
+  dark3.set(true)
+  t3.stepped()
+  rsf_frames(t3, 7)
+  rsf_check(ui::reveal_spreading(), "the old frame drawn again spreading")
+  let replay_path = rsf_path(out, "reveal_single_100ms_replay.png")
+  rsf_check(snapshot_tester(t3, w, h, scale, true, replay_path, false, false), "the replayed reveal must render")
+  dispose_keeping_atlas(t3, scale)
+
+  // 2. a pick at (30, 30) to dark, about 200 ms on another at (270, 170) back to light, about 100 ms on
+  let dark2 = signals::signal(false)
+  let t2 = native_tester(rsf_tree(dark2), w, h, scale, Option::None, false, -1, false, false, 0.0)
+  rsf_frames(t2, 3)
+  ui::reveal_from(30.0, 30.0, dark=fn() { dark2.untracked() })
+  dark2.set(true)
+  t2.stepped()
+  rsf_frames(t2, 13)
+  rsf_check(ui::reveal_spreading(), "the first spreading")
+  let (_, _, _, ra) = rsf_circle(t2)
+  let mid_path = rsf_path(out, "reveal_first_200ms.png")
+  rsf_check(snapshot_tester(t2, w, h, scale, true, mid_path, false, false), "the first reveal half way must render")
+  ui::reveal_from(270.0, 170.0, dark=fn() { dark2.untracked() })
+  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept as it is asked again: \{ui::snapshot_live_count()}")
+  dark2.set(false)
+  t2.stepped()
+  rsf_frames(t2, 7)
+  rsf_check(ui::reveal_spreading(), "the second spreading at once")
+  let (pic2, cx2, cy2, rb) = rsf_circle(t2)
+  rsf_check(pic2 && (cx2 - 270.0).abs() < 0.01 && (cy2 - 170.0).abs() < 0.01, "the second circle from where it was asked: \{cx2} \{cy2}")
+  let again_path = rsf_path(out, "reveal_again_100ms.png")
+  rsf_check(snapshot_tester(t2, w, h, scale, false, again_path, false, false), "the second reveal must render")
+  rsf_frames(t2, 50)
+  rsf_check(!ui::reveal_spreading() && ui::snapshot_live_count() == 0, "over and let go: \{ui::snapshot_live_count()}")
+  dispose_keeping_atlas(t2, scale)
+
+  // pixels, the pictures written
+  let px1 = decode_png_rgba(one_path, 600, 400)
+  let px2 = decode_png_rgba(again_path, 600, 400)
+  let px0 = decode_png_rgba(before_path, 600, 400)
+  let px1late = decode_png_rgba(one_late_path, 600, 400)
+  let dist = fn(x : Double, y : Double, cx : Double, cy : Double) { ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt() }
+  // the same as the old frame drawn again, but for the circle's edge (cut by the picture's cut out shape there, by a
+  // clip of the tree there) and the glass the circle holds
+  let px1r = decode_png_rgba(replay_path, 600, 400)
+  let mut differ = 0
+  let mut differ_off_edge = 0
+  for yy in 0..<400 {
+    for xx in 0..<600 {
+      let k = (yy * 600 + xx) * 4
+      let mut most = 0
+      for c in 0..<3 {
+        let d = (px1[k + c].to_int() - px1r[k + c].to_int()).abs()
+        if d > most {
+          most = d
+        }
+      }
+      if most > 8 {
+        differ += 1
+        let (xp, yp) = (xx.to_double() / 2.0 + 0.25, yy.to_double() / 2.0 + 0.25)
+        let dd = dist(xp, yp, 30.0, 30.0) - r1
+        // (the glass pill, inside the circle: drawn whole in the new theme over the new frame alone, its blur and
+        // refraction no longer taking in the old frame drawn under the circle's edge)
+        let on_glass = xp >= 86.0 && xp <= 214.0 && yp >= 66.0 && yp <= 114.0
+        if dd.abs() > 2.0 && !on_glass {
+          differ_off_edge += 1
+        }
+      }
+    }
+  }
+  say("reveal_snapshot_film_test: picture vs drawn again: \{differ} of 240000 pixels differ by more than 8, \{differ_off_edge} off the edge and the glass")
+  rsf_check(differ_off_edge == 0, "the picture's frame the same as the old drawn again off the circle's edge and the glass: \{differ_off_edge}")
+  // outside the circle, the frame shown before it, pixel for pixel: its adaptive glass as the window had it, the scrim
+  // over the page there once
+  let mut outside_differ = 0
+  let mut outside_most = 0
+  for yy in 0..<400 {
+    for xx in 0..<600 {
+      let (xp, yp) = (xx.to_double() / 2.0 + 0.25, yy.to_double() / 2.0 + 0.25)
+      if dist(xp, yp, 30.0, 30.0) <= r1 + 2.0 {
+        continue
+      }
+      let k = (yy * 600 + xx) * 4
+      for c in 0..<3 {
+        let d = (px1[k + c].to_int() - px0[k + c].to_int()).abs()
+        if d > outside_most {
+          outside_most = d
+        }
+        if d > 3 {
+          outside_differ += 1
+        }
+      }
+    }
+  }
+  say("reveal_snapshot_film_test: outside the circle vs the frame before: \{outside_differ} channels differ by more than 3, the most \{outside_most}")
+  rsf_check(outside_differ == 0, "outside the circle the frame before, its adaptive glass and scrim as they were: \{outside_differ}, the most \{outside_most}")
+  // the scrim once: under the picture outside the circle (the light ground half black, not a quarter), and inside it
+  // over the new frame once
+  let scrim_out = rsf_at(px1, 120.0, 190.0)
+  rsf_check(dist(120.0, 190.0, 30.0, 30.0) > r1 + 4.0 && rsf_near(scrim_out, (120, 120, 120), 6), "the light ground under the scrim once outside: \{rsf_said(scrim_out)}")
+  let scrim_in = rsf_at(px1late, 40.0, 190.0)
+  rsf_check(dist(40.0, 190.0, 30.0, 30.0) < r_late - 4.0 && rsf_near(scrim_in, (10, 12, 20), 6), "the dark ground under the scrim once inside: \{rsf_said(scrim_in)}")
+  // inside the circle: the new (dark) theme
+  let c_in = rsf_at(px1, 45.0, 50.0)
+  rsf_check(rsf_near(c_in, rsf_dark_ground, 6), "inside the circle the dark ground: \{rsf_said(c_in)}")
+  rsf_check(dist(70.0, 15.0, 30.0, 30.0) < r1 - 4.0, "the band's point inside")
+  let band_in = rsf_at(px1, 70.0, 15.0)
+  rsf_check(rsf_near(band_in, rsf_dark_band, 6), "the band inside the circle dark: \{rsf_said(band_in)}")
+  // outside: the old (light) frame, upright: the band along the top, the block at the bottom right
+  rsf_check(dist(285.0, 15.0, 30.0, 30.0) > r1 + 4.0 && dist(270.0, 180.0, 30.0, 30.0) > r1 + 4.0, "the corners' points outside")
+  let band_out = rsf_at(px1, 285.0, 15.0)
+  rsf_check(rsf_near(band_out, rsf_light_band, 6), "the old band upright at the top right: \{rsf_said(band_out)}")
+  let block_out = rsf_at(px1, 270.0, 180.0)
+  rsf_check(rsf_near(block_out, rsf_light_block, 6), "the old block upright at the bottom right: \{rsf_said(block_out)}")
+  let ground_tr = rsf_at(px1, 285.0, 45.0)
+  rsf_check(rsf_near(ground_tr, rsf_light_ground, 6), "the old ground under the band: \{rsf_said(ground_tr)}")
+  let ground_bl = rsf_at(px1, 180.0, 190.0)
+  rsf_check(rsf_near(ground_bl, rsf_light_ground, 6), "the old ground at the bottom, between the scrim and the block: \{rsf_said(ground_bl)}")
+  // the circle's edge, along y = 60 (the ground there in both): dark inside, light outside, between on the edge
+  let edge_y = 60.0
+  let edge_x = 30.0 + (r1 * r1 - 30.0 * 30.0).sqrt()
+  let e_in = rsf_at(px1, edge_x - 2.0, edge_y)
+  let e_out = rsf_at(px1, edge_x + 2.0, edge_y)
+  rsf_check(rsf_near(e_in, rsf_dark_ground, 8) && rsf_near(e_out, rsf_light_ground, 8), "either side of the edge: \{rsf_said(e_in)} \{rsf_said(e_out)}")
+  let iy = (edge_y * 2.0).to_int()
+  let mut steps = 0
+  let mut most_jump = 0
+  let mut x = ((edge_x - 2.0) * 2.0).to_int()
+  let x_end = ((edge_x + 2.0) * 2.0).to_int()
+  let mut last = px1[(iy * 600 + x) * 4].to_int()
+  while x < x_end {
+    x += 1
+    let v = px1[(iy * 600 + x) * 4].to_int()
+    if v != last {
+      steps += 1
+    }
+    if (v - last).abs() > most_jump {
+      most_jump = (v - last).abs()
+    }
+    last = v
+  }
+  rsf_check(steps >= 2 && most_jump < 200, "the edge smoothed over pixels: \{steps} steps, the most \{most_jump}")
+
+  // asked again half way: inside the second circle the light theme; outside it, the frame as it showed (the first
+  // circle's dark inside it, light outside), upright
+  rsf_check(dist(285.0, 180.0, 270.0, 170.0) < rb - 4.0, "the second's point inside: \{rb}")
+  let a_in = rsf_at(px2, 285.0, 150.0)
+  rsf_check(rsf_near(a_in, rsf_light_ground, 6), "inside the second circle the light ground: \{rsf_said(a_in)}")
+  let a_block = rsf_at(px2, 260.0, 180.0)
+  rsf_check(dist(260.0, 180.0, 270.0, 170.0) < rb - 4.0 && rsf_near(a_block, rsf_light_block, 6), "the block inside the second circle light: \{rsf_said(a_block)}")
+  rsf_check(dist(60.0, 50.0, 270.0, 170.0) > rb + 4.0 && dist(60.0, 50.0, 30.0, 30.0) < ra - 4.0, "a point outside the second, inside the first: \{ra} \{rb}")
+  let a_mid = rsf_at(px2, 60.0, 50.0)
+  rsf_check(rsf_near(a_mid, rsf_dark_ground, 6), "outside the second circle the first's dark kept: \{rsf_said(a_mid)}")
+  rsf_check(dist(40.0, 15.0, 270.0, 170.0) > rb + 4.0 && dist(40.0, 15.0, 30.0, 30.0) < ra - 4.0, "the band's point")
+  let a_band = rsf_at(px2, 40.0, 15.0)
+  rsf_check(rsf_near(a_band, rsf_dark_band, 6), "the first's dark band upright at the top left: \{rsf_said(a_band)}")
+  rsf_check(dist(295.0, 3.0, 30.0, 30.0) > ra + 4.0 && dist(295.0, 3.0, 270.0, 170.0) > rb + 4.0, "a point outside both: \{ra} \{rb}")
+  let a_old = rsf_at(px2, 295.0, 3.0)
+  rsf_check(rsf_near(a_old, rsf_light_band, 6), "outside both the light band it was before the first, upright: \{rsf_said(a_old)}")
+  if out == "" {
+    for p in [before_path, one_path, one_late_path, after_path, replay_path, mid_path, again_path] {
+      remove_file(p) |> ignore
+    }
+  }
+}

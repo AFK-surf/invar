@@ -178,6 +178,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   wheel_back.v = wheel_back_fresh()
   reset_glass()
   reveal_reset(g().reveal)
+  window_clear_ids.clear()
   clear_shapes()
   // (the paragraphs laid out of those shapes with them: their glyphs' keys the run before's, which a run whose host
   // gave others (a Tester over another kept text) would draw as its own; text_cache.generation, put back below, does

@@ -203,12 +203,13 @@ test "ui: capture_frame_snapshot double-capture isolation, noop fallback, and di
   allow_layer.set(false)
   snap_check(capture_frame_snapshot() is Option::None, "capture must return None when layer_render declines")
   snap_check(snapshot_live_count() == 1, "failed capture must not leak snapshot entries")
+  snap_check(destroy_ids.length() == 2, "failed capture must let go of whatever the host made under its layer id")
 
   // Tester::dispose() destroys any remaining unreleased snapshot layers cleanly.
   t.dispose()
   snap_check(snapshot_live_count() == 0, "dispose must clear all remaining snapshots")
   snap_check(!s2.is_live(), "s2 must report not live after dispose")
-  snap_check(destroy_ids.length() == 2 && destroy_ids[1] == s2.layer_id(), "dispose must call layer_destroy on s2")
+  snap_check(destroy_ids.length() == 3 && destroy_ids[2] == s2.layer_id(), "dispose must call layer_destroy on s2")
 }
 
 test "ui: capture_frame_snapshot works out of the box on default Tester FakeHost and bind(dead_view) releases immediately" {

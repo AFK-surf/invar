@@ -1182,6 +1182,8 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     evict_window_instance(live_gen)
   }
   snapshot_clear_window(wid)
+  window_clear_ids.remove(wid)
+  hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
   shader_clear_window(wid)
   mic_clear_window(wid)

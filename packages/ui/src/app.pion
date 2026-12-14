@@ -1234,6 +1234,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     }
     // (what is over everything, the layers over the page too)
     c.paint_over_layers()
+    // (and over all of it, the window as it was kept as a picture while a change of theme spreads: reveal.pion)
+    c.reveal_snapshot_paint()
   })
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.pion)
   hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
