@@ -357,6 +357,8 @@ pub struct Node {
   priv mut place_due : Bool
   priv mut placed : Bool
   priv mut unwalked_from : Int
+  // (the layout (@flex.Node::laid_out_at) what it holds was last placed by, Tree::walk)
+  priv mut walked_gen : Int
   priv mut out : Bool
   priv mut lx : Double
   priv mut ly : Double
@@ -1541,6 +1543,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.place_due = false
       n.placed = false
       n.unwalked_from = -1
+      n.walked_gen = -1
       self.out_set(n, false)
       n.lx = 0.0
       n.ly = 0.0
@@ -1583,6 +1586,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         place_due: false,
         placed: false,
         unwalked_from: -1,
+        walked_gen: -1,
         out: false,
         lx: 0.0,
         ly: 0.0,
@@ -13031,6 +13035,15 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
           }
           j = jn.parent
         }
+      } else {
+        // (laid out alone from what holds it, or above that: what it holds laid out then too, not placed by it yet)
+        let mut p = self.at
+        while p >= 0 && p != a.0 {
+          p = self.tree.nodes[p].parent
+        }
+        if p == a.0 && (m.unwalked_from < 0 || a.1 < m.unwalked_from) {
+          m.unwalked_from = a.1
+        }
       }
     }
   }
@@ -17609,6 +17622,16 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         }
       }
     }
+    // (what was laid out alone and not placed by that layout yet, what holds it placed by another: placed by it now)
+    for a in self.alone_laid {
+      let an = self.nodes[a.0]
+      if an.live && !an.slot && self.held_from_root(a.0) {
+        let alg = an.flex.laid_out_at()
+        if alg >= 0 && alg != an.walked_gen {
+          self.walk(a.0, gen, true)
+        }
+      }
+    }
     self.alone_laid.clear()
   }
   self.part_ended("tree layout", t_laid)
@@ -18149,8 +18172,11 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
     }
     return
   }
-  // (laid out by this compute, or one before it not yet placed by: Tree::measured_now)
-  let laid = n.flex.laid_out_at() >= gen
+  // (laid out by this compute, or one before it not yet placed by: Tree::measured_now; or laid out since what it holds
+  // was last placed by it, as where it was parked before anything was placed by that layout and its layout kept where
+  // it is taken in)
+  let lg = n.flex.laid_out_at()
+  let laid = lg >= gen || (lg >= 0 && lg != n.walked_gen)
   if laid {
     self.work.laid = self.work.laid + 1
     // (laid out anew: what it holds may be laid out otherwise, the middle of what it draws with it)
@@ -18171,6 +18197,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   }
   self.place(at)
   if laid {
+    n.walked_gen = lg
     for k in n.kids() {
       self.walk(k, gen, laid)
     }
