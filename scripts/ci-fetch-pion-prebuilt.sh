@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fetch and SHA-256-verify the official prebuilt AFK-surf/pion toolchain tarball
-# from ci-toolchains-<first-hex-char> releases into .pion/{out,runtime}.
+# from ci-toolchains-<first-hex-char> releases into .pion/{out,runtime,std} (std beside out/ is where pionc
+# finds the standard library: <pionc dir>/../std).
 # Always fails open (hit=false, exit 0) on missing release, network error, or checksum
 # mismatch so CI falls back seamlessly to source bootstrap.
 #
@@ -105,6 +106,7 @@ REQUIRED=(
   "lib/libpionrt_simd.a"
   "share/pion/pion_wasm_rt.mjs"
   "share/pion/pion_wasm_rt_web.mjs"
+  "share/pion/std/json/pion.toml"
 )
 for rel in "${REQUIRED[@]}"; do
   if [ ! -f "$ROOT/$rel" ]; then
@@ -114,8 +116,8 @@ for rel in "${REQUIRED[@]}"; do
 done
 
 fail_install() {
-  echo "pion-prebuilt: $1; cleaning partial .pion/{out,runtime} and falling back to bootstrap" >&2
-  rm -rf .pion/out .pion/runtime
+  echo "pion-prebuilt: $1; cleaning partial .pion/{out,runtime,std} and falling back to bootstrap" >&2
+  rm -rf .pion/out .pion/runtime .pion/std
   finish false
 }
 
@@ -127,6 +129,8 @@ cp -f "$ROOT/lib/libpionrt.a" .pion/out/libpionrt.a || fail_install "copy libpio
 cp -f "$ROOT/lib/libpionrt_simd.a" .pion/out/libpionrt_simd.a || fail_install "copy libpionrt_simd.a failed"
 cp -f "$ROOT/share/pion/pion_wasm_rt.mjs" .pion/runtime/pion_wasm_rt.mjs || fail_install "copy pion_wasm_rt.mjs failed"
 cp -f "$ROOT/share/pion/pion_wasm_rt_web.mjs" .pion/runtime/pion_wasm_rt_web.mjs || fail_install "copy pion_wasm_rt_web.mjs failed"
+rm -rf .pion/std || fail_install "remove stale .pion/std failed"
+cp -R "$ROOT/share/pion/std" .pion/std || fail_install "copy std failed"
 
 INSTALLED=(
   ".pion/out/pionc2"
@@ -135,6 +139,7 @@ INSTALLED=(
   ".pion/out/libpionrt_simd.a"
   ".pion/runtime/pion_wasm_rt.mjs"
   ".pion/runtime/pion_wasm_rt_web.mjs"
+  ".pion/std/json/pion.toml"
 )
 for dst in "${INSTALLED[@]}"; do
   if [ ! -s "$dst" ]; then

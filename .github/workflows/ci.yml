@@ -152,7 +152,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -164,7 +164,8 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
-          key: pion-v6-macos-arm64-${{ env.PION_SHA }}
+            .pion/std
+          key: pion-v7-macos-arm64-${{ env.PION_SHA }}
 
       - name: Try official prebuilt pion toolchain (ci-toolchains-*)
         id: pion-prebuilt
@@ -190,9 +191,9 @@ jobs:
           TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | shasum -a 256 | awk '{print $1}')
           echo "key=pion-qbe-rt-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
-          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:std HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | shasum -a 256 | awk '{print $1}')
-          echo "pion_tree_key=pion-tree-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+          echo "pion_tree_key=pion-tree-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
@@ -206,6 +207,7 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
@@ -305,6 +307,7 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
@@ -318,7 +321,8 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
-          key: pion-v6-macos-arm64-${{ env.PION_SHA }}
+            .pion/std
+          key: pion-v7-macos-arm64-${{ env.PION_SHA }}
 
       - name: Configure pion toolchain env
         id: pion-env
@@ -742,7 +746,7 @@ jobs:
 
       - name: Prune older main caches (keep newest 2 per prefix)
         # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
-        # of the repo's 10 GB Actions cache and evicted the pion-v6 toolchain and apt caches. Keep the newest 2 per
+        # of the repo's 10 GB Actions cache and evicted the pion-v7 toolchain and apt caches. Keep the newest 2 per
         # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
         # toolchain and apt caches are left alone (the native host cache rolls under its prefix too, and is pruned
         # like the others). Pull requests only list (dry run) so the script runs on this runner OS on every PR.
@@ -892,7 +896,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
         if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
         # The same paths and key as macos-arm64, which restored or built and saved this entry.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -904,7 +908,8 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
-          key: pion-v6-macos-arm64-${{ env.PION_SHA }}
+            .pion/std
+          key: pion-v7-macos-arm64-${{ env.PION_SHA }}
           fail-on-cache-miss: true
 
       - name: Restore pion CAS cache
@@ -1198,7 +1203,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1210,7 +1215,8 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
-          key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
+            .pion/std
+          key: pion-v7-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Try official prebuilt pion toolchain (ci-toolchains-*)
         id: pion-prebuilt
@@ -1236,9 +1242,9 @@ jobs:
           TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | sha256sum | awk '{print $1}')
           echo "key=pion-qbe-rt-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
-          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:std HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | sha256sum | awk '{print $1}')
-          echo "pion_tree_key=pion-tree-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+          echo "pion_tree_key=pion-tree-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
@@ -1252,6 +1258,7 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
@@ -1297,6 +1304,7 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
@@ -1310,7 +1318,8 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
-          key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
+            .pion/std
+          key: pion-v7-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Configure pion toolchain env
         id: pion-env
@@ -1826,7 +1835,7 @@ jobs:
 
       - name: Prune older main caches (keep newest 2 per prefix)
         # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
-        # of the repo's 10 GB Actions cache and evicted the pion-v6 toolchain and apt caches. Keep the newest 2 per
+        # of the repo's 10 GB Actions cache and evicted the pion-v7 toolchain and apt caches. Keep the newest 2 per
         # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
         # toolchain, apt and native-host caches are left alone. Pull requests only list (dry run) so the script runs
         # on this runner OS on every PR. Best effort, about a second, stopping 6s before the 180s cap.
@@ -1960,7 +1969,7 @@ jobs:
           tar -xzf .pion/release/pion.tar.gz -C .pion/release
           rm -f .pion/release/pion.tar.gz
 
-      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1972,7 +1981,8 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
-          key: pion-v6-linux-x86_64-${{ env.PION_SHA }}
+            .pion/std
+          key: pion-v7-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Try official prebuilt pion toolchain (ci-toolchains-*)
         id: pion-prebuilt
@@ -1998,9 +2008,9 @@ jobs:
           TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | sha256sum | awk '{print $1}')
           echo "key=pion-qbe-rt-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
-          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:std HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | sha256sum | awk '{print $1}')
-          echo "pion_tree_key=pion-tree-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+          echo "pion_tree_key=pion-tree-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
@@ -2014,6 +2024,7 @@ jobs:
             .pion/out/libpionrt_simd.a
             .pion/runtime/pion_wasm_rt.mjs
             .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)

@@ -497,3 +497,37 @@ test "sign-manifest feeds verify under their channel, and platform payloads with
   )
   let _ = updater_sys::rm_rf(root)
 }
+
+test "sign-manifest refuses integers it cannot sign exactly, and leaves numeric strings alone" {
+  let seed = codec::from_hex(SEED_HEX)
+  let with_field = fn(v : String) -> String { "{\"kind\":\"k\",\"version\":\"1.0.0\",\"serial\":" + v + "}" }
+  // Outside Int64: `std/json` would read these as rounded binary64 numbers.
+  for v in ["18446744073709551615", "9223372036854775808", "-9223372036854775809", "[1,{\"a\":100000000000000000000}]"] {
+    match sign_release_payload(seed, with_field(v)) {
+      Ok(_) => debug_assert(false, "signed out-of-range integer: " + v)
+      Err(e) => debug_assert(e.contains("outside Int64 range"), "range error for " + v + ": " + e)
+    }
+  }
+  // Inside Int64 but past 2^53: the canonical form writes the nearest binary64, which reads back as another number.
+  for v in ["9007199254740993", "9223372036854775807", "-9223372036854775808"] {
+    match sign_release_payload(seed, with_field(v)) {
+      Ok(_) => debug_assert(false, "signed an integer it rounds: " + v)
+      Err(e) => debug_assert(e.contains("does not read back"), "read-back error for " + v + ": " + e)
+    }
+  }
+  // Exact integers, decimals and the same digits inside strings (escaped quotes included) sign.
+  for v in [
+    "9007199254740991",
+    "-9007199254740991",
+    "0",
+    "1.5",
+    "\"18446744073709551615\"",
+    "\"a\\\" 18446744073709551615 \\\\\"",
+    "{\"18446744073709551615\":1}",
+  ] {
+    match sign_release_payload(seed, with_field(v)) {
+      Ok(_) => ()
+      Err(e) => debug_assert(false, "refused " + v + ": " + e)
+    }
+  }
+}

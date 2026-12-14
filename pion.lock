@@ -44,13 +44,6 @@ rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/jpeg"
 
 [[package]]
-name = "json"
-git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:updater-v0.1.2"
-rev = "570b394f4f828fb05b4db8e9ae7d2a666d1e7dd8"
-subdir = "packages/json"
-
-[[package]]
 name = "ordered_collections"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:ordered_collections-v0.1.1"
@@ -74,8 +67,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "updater"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:updater-v0.1.2"
-rev = "570b394f4f828fb05b4db8e9ae7d2a666d1e7dd8"
+ref = "tag:updater-v0.2.0"
+rev = "60fd94d6a49dbc894dc1cfcf52851af7a46b54fe"
 subdir = "packages/updater"
 
 [[package]]
