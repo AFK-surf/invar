@@ -22,26 +22,125 @@ fn list_uniform_clean(v : Double, none : Double) -> Double {
 }
 
 ///|
-/// The rows `[first, last]` that meet what shows (`x` down what is held, `vh` tall, the rows from `top` down) of `n`
-/// rows each `rh` tall `stride` apart, `over` more on each side: `(0, -1)` where none does.
-fn list_uniform_window(n : Int, rh : Double, stride : Double, top : Double, x : Double, vh : Double, over : Int) -> (Int, Int) {
-  guard n > 0 && vh > 0.0 && stride > 0.0 else { return (0, -1) }
-  let y0 = x - top
-  let y1 = y0 + vh
-  let f = if y0 <= 0.0 { 0 } else { (y0 / stride).floor().to_int() }
-  // (the last row whose top is over what shows' foot)
-  let l = if y1 <= 0.0 { -1 } else { (y1 / stride).ceil().to_int() - 1 }
-  let f = collections::int_min(collections::int_max(f, 0), n - 1)
-  let l = collections::int_min(collections::int_max(l, f - 1), n - 1)
-  // (a row past `rh` of its stride lies in the gap: the one after it is the first)
-  let f = if f < n - 1 && y0 >= f.to_double() * stride + rh { f + 1 } else { f }
-  let first = collections::int_max(0, f - over)
-  let last = collections::int_min(n - 1, collections::int_max(l, f - 1) + over)
-  if last < first {
-    (0, -1)
+/// How long `n` rows each `rh` tall `rg` apart are.
+fn list_uniform_items(n : Int, rh : Double, rg : Double) -> Double {
+  if n <= 0 {
+    0.0
   } else {
-    (first, last)
+    n.to_double() * rh + (n - 1).to_double() * rg
   }
+}
+
+///|
+/// The rows a uniform list should have made, with what they were worked out of: `n` rows each `rh` tall `rg` apart
+/// under a head `hh` tall, over a foot `fh` tall, those `[first, last]` made (`(0, -1)` where none is). What its
+/// reaction reads, one made for each read (not a tuple of what it worked it out from, nor one of the window as well).
+#derive(Eq)
+struct UniformWindow {
+  n : Int
+  rh : Double
+  rg : Double
+  first : Int
+  last : Int
+  hh : Double
+  fh : Double
+}
+
+///|
+/// The rows `[first, last]` that meet what shows (`x` down what is held, its place clamped to how far it can go, `vh`
+/// tall) of `n` rows each `rh` tall `rg` apart from under a head `hh` tall, over a foot `fh` tall, `over` more on each
+/// side: `(0, -1)` where none does.
+fn list_uniform_want(n : Int, rh : Double, rg : Double, hh : Double, fh : Double, x : Double, vh : Double, over : Int) -> UniformWindow {
+  let whole = hh + list_uniform_items(n, rh, rg) + fh
+  let x = dclamp(x, 0.0, dmax(0.0, whole - vh))
+  let stride = rh + rg
+  let mut first = 0
+  let mut last = -1
+  if n > 0 && vh > 0.0 && stride > 0.0 {
+    let y0 = x - hh
+    let y1 = y0 + vh
+    let f = if y0 <= 0.0 { 0 } else { (y0 / stride).floor().to_int() }
+    // (the last row whose top is over what shows' foot)
+    let l = if y1 <= 0.0 { -1 } else { (y1 / stride).ceil().to_int() - 1 }
+    let f = collections::int_min(collections::int_max(f, 0), n - 1)
+    let l = collections::int_min(collections::int_max(l, f - 1), n - 1)
+    // (a row past `rh` of its stride lies in the gap: the one after it is the first)
+    let f = if f < n - 1 && y0 >= f.to_double() * stride + rh { f + 1 } else { f }
+    let a = collections::int_max(0, f - over)
+    let b = collections::int_min(n - 1, collections::int_max(l, f - 1) + over)
+    if b >= a {
+      first = a
+      last = b
+    }
+  }
+  UniformWindow::{ n, rh, rg, first, last, hh, fh }
+}
+
+///|
+/// What a uniform list keeps from one setting out of its rows to the next: what each works in, emptied as it begins
+/// (`placed`: for each row wanted, which of those made has it, -1 none; `free`: those made for none; `next`: the rows
+/// in their order; `told_ats`, `told_js`, `wakes`: the rows told another number, as an answer, and what wakes those put
+/// by), and what its rows and head and foot were last laid out as. One setting out begun inside another (what it
+/// tells settled, read anew, setting them out again) works in its own.
+struct UniformKept {
+  placed : Array[Int]
+  free : Array[(View, signals::Signal[Int])]
+  next : Array[(View, signals::Signal[Int])]
+  told_ats : Array[Int]
+  told_js : Array[Int]
+  wakes : Array[() -> Unit]
+  mut woke_from : Int
+  mut busy : Bool
+  mut laid_set : Bool
+  mut laid_n : Int
+  mut laid_rh : Double
+  mut laid_rg : Double
+  mut laid_hh : Double
+  mut laid_fh : Double
+}
+
+///|
+fn UniformKept::new() -> UniformKept {
+  UniformKept::{
+    placed: [],
+    free: [],
+    next: [],
+    told_ats: [],
+    told_js: [],
+    wakes: [],
+    woke_from: -1,
+    busy: false,
+    laid_set: false,
+    laid_n: 0,
+    laid_rh: 0.0,
+    laid_rg: 0.0,
+    laid_hh: 0.0,
+    laid_fh: 0.0,
+  }
+}
+
+///|
+/// The rows `told_js` of `next` (the `first`'s on) told their numbers in one answer, those of them from `woke_from`
+/// on (where it is not -1) woken (`wakes`) as each is told: each held as one an answer is told within is
+/// (answering_hold_many), what it marks settled once as all of it ends. Never with a row being made: one made is no
+/// answer.
+fn UniformKept::tell(self : UniformKept, tree : Tree, first : Int) -> Unit {
+  guard self.told_js.length() > 0 else { return }
+  let woke_from = if self.woke_from < 0 { self.told_js.length() } else { self.woke_from }
+  self.woke_from = -1
+  answering_hold_many(tree, self.told_ats)
+  answering_begin()
+  for k in 0..<self.told_js.length() {
+    let j = self.told_js[k]
+    self.next[j].1.set(first + j)
+    if k >= woke_from {
+      (self.wakes[k - woke_from])()
+    }
+  }
+  answering_end()
+  self.told_ats.clear()
+  self.told_js.clear()
+  self.wakes.clear()
 }
 
 ///|
@@ -115,13 +214,6 @@ pub fn View::list_uniform(
       0.0
     }
   }
-  let items_of = fn(n : Int, rh : Double, rg : Double) {
-    if n <= 0 {
-      0.0
-    } else {
-      n.to_double() * rh + (n - 1).to_double() * rg
-    }
-  }
   // (its head's and foot's heights as its fill last measured them, on the host's pixels)
   let head_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
   let foot_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
@@ -138,35 +230,17 @@ pub fn View::list_uniform(
   let slots_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   // (how tall what shows was last given by its fill: where nothing has said how big it shows yet)
   let vh_given : signals::Ref[Double] = signals::ref_new(0.0)
-  // (what its rows and head and foot were last laid out as: another of them, its keys changed, Scroll::keys_changed)
-  let laid_as : signals::Ref[Option[(Int, Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  // (what it works in as it sets its rows out, kept from one time to the next, and what its rows and head and foot
+  // were last laid out as: another of them, its keys changed, Scroll::keys_changed)
+  let kept = UniformKept::new()
   let whole_now = fn() {
-    signals::untracked(fn() { head_h.get() + items_of(rows_now(), rh_now(), rg_now()) + foot_h.get() })
+    signals::untracked(fn() { head_h.get() + list_uniform_items(rows_now(), rh_now(), rg_now()) + foot_h.get() })
   }
   let vh_now = fn() {
     match s.seen.get() {
       Some((_, h)) if h > 0.0 => h
       _ => vh_given.v
     }
-  }
-  // (the rows that should be made, with where it is and how tall it shows: its place clamped to how far it can go)
-  let want = fn(n : Int, rh : Double, rg : Double, hh : Double, fh : Double, x : Double, vh : Double) {
-    let whole = hh + items_of(n, rh, rg) + fh
-    let x = dclamp(x, 0.0, dmax(0.0, whole - vh))
-    list_uniform_window(n, rh, rh + rg, hh, x, vh, over)
-  }
-  // (a row's node given another number: what the hand, the pointer and the focus had in it let go first, so none of it
-  // is carried to the row it now shows; the number told as an answer, nothing in it making its way)
-  let rebind = fn(v : View, idx : signals::Signal[Int], i : Int) {
-    guard idx.untracked() != i else { return }
-    if v.alive() {
-      if tree.pointed_within_at(v.at) {
-        tree.pointed_to(tree.pointed_fallback_above(v.at))
-      }
-      tree.hold_lost_in(v.at)
-      tree.focus_lost_in(v.at)
-    }
-    answering(within=v, fn() { idx.set(i) })
   }
   let made_row = fn(box : View, i : Int) -> (View, signals::Signal[Int]) {
     let idx : signals::Signal[Int] = signals::signal(i, same=fn(a, b) { a == b })
@@ -191,60 +265,98 @@ pub fn View::list_uniform(
   // (the rows `[first, last]` made, in their order: those already made for one of them kept as they are, those for none
   // given to the others, then those put by, then new ones; any left put by or let go; the spacers as tall as the rows
   // over and under them)
-  let apply = fn(n : Int, rh : Double, rg : Double, first : Int, last : Int, hh : Double, fh : Double) {
+  let apply = fn(w : UniformWindow) {
     guard self.alive() && slots_v.v is Some(box) && box.alive() else { return }
+    let n = w.n
+    let rh = w.rh
+    let rg = w.rg
+    let first = w.first
+    let last = w.last
     let stride = rh + rg
     // (how tall a row and a gap are, told before any row is made or taken: each bound at that height first)
     rh_s.set(rh)
     rg_s.set(rg)
     let want_n = if last >= first { last - first + 1 } else { 0 }
-    let placed : Array[Option[(View, signals::Signal[Int])]] = Array::make(want_n, Option::None)
-    let free : Array[(View, signals::Signal[Int])] = []
-    for r in slots {
+    // (what it works in: its own, where this is begun inside another setting out still working in the kept ones)
+    let k = if kept.busy { UniformKept::new() } else { kept }
+    k.busy = true
+    let placed = k.placed
+    let free = k.free
+    let next = k.next
+    placed.clear()
+    free.clear()
+    next.clear()
+    for _ in 0..<want_n {
+      placed.push(-1)
+    }
+    for q in 0..<slots.length() {
+      let r = slots[q]
       let i = r.1.untracked()
-      if i >= first && i <= last && r.0.alive() && placed[i - first] is Option::None {
-        placed[i - first] = Some(r)
+      if i >= first && i <= last && r.0.alive() && placed[i - first] < 0 {
+        placed[i - first] = q
       } else if r.0.alive() {
         free.push(r)
       }
     }
-    let next : Array[(View, signals::Signal[Int])] = []
+    // (the rows told another number, in their order: those given another's first, then those put by and taken again;
+    // all of them told in one answer (UniformKept::tell) before any row is made)
     for j in 0..<want_n {
       let i = first + j
-      match placed[j] {
-        Some(r) => next.push(r)
-        Option::None =>
-        match free.pop() {
-          Some(r) => {
-            rebind(r.0, r.1, i)
-            next.push(r)
-          }
-          Option::None => {
-            // (one put by and alive still, those gone dropped: its number told before it wakes, in one answer, so
-            // nothing in it woken reads the number it was put by with, which may be past the count now)
-            let mut taken : Option[(View, signals::Signal[Int], () -> Unit)] = Option::None
-            while taken is Option::None {
-              match spare.pop() {
-                Some(r) if r.0.alive() => taken = Some(r)
-                Some(_) => ()
-                Option::None => break
+      let q = placed[j]
+      if q >= 0 {
+        next.push(slots[q])
+        continue
+      }
+      match free.pop() {
+        Some(r) => {
+          // (a row's node given another number: what the hand, the pointer and the focus had in it let go first, so
+          // none of it is carried to the row it now shows; the number told as an answer, nothing in it making its way)
+          let (v, idx) = r
+          if idx.untracked() != i {
+            if v.alive() {
+              if tree.pointed_within_at(v.at) {
+                tree.pointed_to(tree.pointed_fallback_above(v.at))
               }
+              tree.hold_lost_in(v.at)
+              tree.focus_lost_in(v.at)
             }
-            match taken {
-              Some((v, idx, wake)) => {
-                box.take_in(v)
-                answering(within=v, fn() {
-                  idx.set(i)
-                  wake()
-                })
-                next.push((v, idx))
+            k.told_ats.push(v.at)
+            k.told_js.push(next.length())
+          }
+          next.push(r)
+        }
+        Option::None => {
+          // (one put by and alive still, those gone dropped: its number told before it wakes, in one answer, so
+          // nothing in it woken reads the number it was put by with, which may be past the count now)
+          let mut taken : Option[(View, signals::Signal[Int], () -> Unit)] = Option::None
+          while taken is Option::None {
+            match spare.pop() {
+              Some(r) if r.0.alive() => taken = Some(r)
+              Some(_) => ()
+              Option::None => break
+            }
+          }
+          match taken {
+            Some((v, idx, wake)) => {
+              box.take_in(v)
+              if k.woke_from < 0 {
+                k.woke_from = k.told_js.length()
               }
-              Option::None => next.push(made_row(box, i))
+              k.told_ats.push(v.at)
+              k.told_js.push(next.length())
+              k.wakes.push(wake)
+              next.push((v, idx))
+            }
+            Option::None => {
+              // (none given nor put by left: those told are told now, as a row made is no answer)
+              k.tell(tree, first)
+              next.push(made_row(box, i))
             }
           }
         }
       }
     }
+    k.tell(tree, first)
     for r in free {
       if spare.length() < spare_most {
         let wake = box.park(r.0)
@@ -255,6 +367,7 @@ pub fn View::list_uniform(
         box.drop(r.0)
       }
     }
+    free.clear()
     slots.clear()
     slots.extend(next)
     // (its rows' nodes in their order, where they are not so already)
@@ -262,8 +375,8 @@ pub fn View::list_uniform(
       Some(sn) => {
         let kids = sn.kids()
         let mut moved = kids.length() != next.length()
-        for k = 0; !moved && k < next.length(); k = k + 1 {
-          moved = kids[k] != next[k].0.at
+        for c = 0; !moved && c < next.length(); c = c + 1 {
+          moved = kids[c] != next[c].0.at
         }
         if moved {
           let kids = sn.kids_mut()
@@ -278,20 +391,28 @@ pub fn View::list_uniform(
       }
       Option::None => ()
     }
-    let items = items_of(n, rh, rg)
+    next.clear()
+    k.busy = false
+    let items = list_uniform_items(n, rh, rg)
     let top = if want_n > 0 { first.to_double() * stride } else { 0.0 }
     let vis = if want_n > 0 { want_n.to_double() * rh + (want_n - 1).to_double() * rg } else { 0.0 }
     top_h.set(top)
     bot_h.set(dmax(0.0, items - top - vis))
     // (its rows another count or height, or its head or foot another height: what it holds another length)
-    let now = Some((n, rh, rg, hh, fh))
-    if laid_as.v != now {
-      if laid_as.v is Some(_) {
+    let hh = w.hh
+    let fh = w.fh
+    if !kept.laid_set || kept.laid_n != n || kept.laid_rh != rh || kept.laid_rg != rg || kept.laid_hh != hh || kept.laid_fh != fh {
+      if kept.laid_set {
         s.keys_changed()
         // (what it holds laid out again: not its own node, which may be laying it out now, Tree::in_room)
         tree.layout_marked_at(box.at)
       }
-      laid_as.v = now
+      kept.laid_set = true
+      kept.laid_n = n
+      kept.laid_rh = rh
+      kept.laid_rg = rg
+      kept.laid_hh = hh
+      kept.laid_fh = fh
     }
   }
   // (its fill, as it is laid out: its head and foot measured at the width it is laid out at, the rows that show made)
@@ -316,9 +437,12 @@ pub fn View::list_uniform(
       _ => ()
     }
     signals::untracked(fn() {
-      let (n, rh, rg, hh, fh) = (rows_now(), rh_now(), rg_now(), head_h.get(), foot_h.get())
-      let (first, last) = want(n, rh, rg, hh, fh, s.drawn(tree), vh_now())
-      apply(n, rh, rg, first, last, hh, fh)
+      let n = rows_now()
+      let rh = rh_now()
+      let rg = rg_now()
+      let hh = head_h.get()
+      let fh = foot_h.get()
+      apply(list_uniform_want(n, rh, rg, hh, fh, s.drawn(tree), vh_now(), over))
     })
   }
   s.whole = Some(whole_now)
@@ -363,13 +487,13 @@ pub fn View::list_uniform(
   // (the rows that should be made, worked out again as its rows, where it is or how tall it shows change: only a change
   // of which rows those are makes or moves any)
   self.reacts(fn() {
-    let (n, rh, rg, hh, fh) = (rows_now(), rh_now(), rg_now(), head_h.get(), foot_h.get())
-    let (first, last) = want(n, rh, rg, hh, fh, s.drawn(tree), vh_now())
-    (n, rh, rg, first, last, hh, fh)
-  }, fn(r) {
-    let (n, rh, rg, first, last, hh, fh) = r
-    apply(n, rh, rg, first, last, hh, fh)
-  })
+    let n = rows_now()
+    let rh = rh_now()
+    let rg = rg_now()
+    let hh = head_h.get()
+    let fh = foot_h.get()
+    list_uniform_want(n, rh, rg, hh, fh, s.drawn(tree), vh_now(), over)
+  }, fn(w) { apply(w) })
   self.owns(fn() {
     for r in spare {
       r.0.let_go()

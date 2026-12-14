@@ -647,6 +647,14 @@ fn atlas_now() -> Int {
 }
 
 ///|
+/// What h_present works out which instances to skip the steps of and which alone moved in, kept from one frame to the
+/// next (emptied as each is presented): the render thread's alone, nothing read of either once it is presented.
+// invar-process-global: render-thread scratch, emptied before each use and never held past h_present
+let present_step_skip_buf : Array[Int] = []
+// invar-process-global: render-thread scratch, emptied before each use and never held past h_present
+let present_moved_at_buf : Array[Int] = []
+
+///|
 fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) -> Unit {
   let c = g()
   let (r, gg, b) = c.clear
@@ -662,8 +670,10 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   // Exclude explicitly-paced NodeLook instances (`pace_hz > 0.0`) from `Damage::step` so their
   // declared cadence (`looks_own.node_pace_hz`) does not inflate `pace_by_clock(t)` for coexisting
   // slower ambient cycles.
+  // (in an array kept from frame to frame, emptied first: Damage only reads it as it is called)
   let step_skip : Option[Array[Int]] = if track_step && !node_looks.is_empty() {
-    let arr : Array[Int] = []
+    let arr = present_step_skip_buf
+    arr.clear()
     for h in node_looks {
       if h.pace_hz > 0.0 {
         arr.push(h.at)
@@ -675,19 +685,21 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   }
   // (a frame of its looks alone with only list headers and/or single-rect NodeLooks written anew among the last
   // frame's instances (looks_frame): those units compared alone)
-  let moved_at : Array[Int] = if looks_heads_only.v {
-    let arr : Array[Int] = []
+  // (in an array kept from frame to frame, emptied first: Damage::moved and Damage::occlude_moved only read it)
+  let moved_at = present_moved_at_buf
+  moved_at.clear()
+  if looks_heads_only.v {
     for h in list_heads {
-      if !arr.contains(h.at) {
-        arr.push(h.at)
+      if !moved_at.contains(h.at) {
+        moved_at.push(h.at)
       }
     }
     for h in node_looks {
       if h.at >= 0 && h.at < count {
         let b = h.at * inst_size
         let k = buf[b + 5]
-        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !arr.contains(h.at) {
-          arr.push(h.at)
+        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !moved_at.contains(h.at) {
+          moved_at.push(h.at)
         }
       }
     }
@@ -695,14 +707,11 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
       if h.at >= 0 && h.at < count {
         let b = h.at * inst_size
         let k = buf[b + 5]
-        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !arr.contains(h.at) {
-          arr.push(h.at)
+        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !moved_at.contains(h.at) {
+          moved_at.push(h.at)
         }
       }
     }
-    arr
-  } else {
-    []
   }
   let moved = if looks_heads_only.v {
     presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, moved_at, known=damage_known, light_angle=la, track_step=track_step, shift_ok=true, step_skip?=step_skip)
