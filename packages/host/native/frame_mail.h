@@ -314,6 +314,8 @@ static void fm_keep(handed_frame *got, int shown) {
   fbuf = got->f;
   fcap = got->cap;
   kept_count = got->count;
+  // (its layers' pictures sampled the right way up, as gl_present turns them on one thread: each frame taken once)
+  flip_layer_uvs(fbuf, kept_count);
   kept_r = got->r;
   kept_g = got->g;
   kept_b = got->b;

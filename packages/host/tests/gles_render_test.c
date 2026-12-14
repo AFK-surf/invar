@@ -6671,6 +6671,121 @@ int main(void) {
         }
       }
 
+      // A layer's picture drawn by the drawing thread of two (frame_mail.h fm_keep, as Android's frames are), the right
+      // way up as gl_present draws it on one: a layer red over green shown, its frame drawn again (draw_kept) unturned,
+      // and a layer drawn of a frame showing the first (a picture of a picture) shown the same way.
+      {
+        int f0 = failed;
+        const int L1 = 2097160, L2 = 2097161;
+        float tb[2 * MB_INST];
+        rect_at(tb, 0.0, 0.0, 80.0, 30.0, 0, 1.0, 0.0, 0.0, 0, 80.0, 60.0);
+        rect_at(tb + MB_INST, 0.0, 30.0, 80.0, 30.0, 0, 0.0, 1.0, 0.0, 0, 80.0, 60.0);
+        glass_forget(); canvas_lost();
+        CHECK(gl_layer_render(L1, 160, 120, 2.0, tb, 2) == 1);
+        float q1[MB_INST], q2[MB_INST];
+        rect_at(q1, 0.0, 0.0, 80.0, 60.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + L1), 150.0, 300.0);
+        q1[12] = 0.0; q1[13] = 0.0; q1[14] = 1.0; q1[15] = 1.0;
+        memcpy(q2, q1, sizeof q2);
+        q2[20] = (float)(MB_LAYER_TEX + L2);
+        int tops[3], foots[3], k = 0;
+        for (int pass = 0; pass < 2; pass++) {
+          if (pass == 1) CHECK(gl_layer_render(L2, 160, 120, 2.0, q1, 1) == 1);
+          handed_frame got;
+          float *f = fm_present(gl_frame_floats(1), 1, 0.0, 0.0, 0.0, 150.0, 300.0, 2.0);
+          fm_made.count = mb_groups_floats(f, pass == 0 ? q1 : q2, 1);
+          CHECK(fm_publish());
+          CHECK(fm_take(&got));
+          fm_keep(&got, 1);
+          gl_present_kept(kept_count, 0.0, 0.0, 0.0);
+          for (int again = 0; again < (pass == 0 ? 2 : 1); again++) {
+            if (again) draw_kept();
+            unsigned char *pk = pixels_of_fb(test_fb);
+            const unsigned char *top = pk + ((size_t)(fb_h - 1 - 20) * (size_t)fb_w + 80) * 4u;
+            const unsigned char *foot = pk + ((size_t)(fb_h - 1 - 100) * (size_t)fb_w + 80) * 4u;
+            CHECK(top[0] > 220 && top[1] < 30 && foot[1] > 220 && foot[0] < 30);
+            tops[k] = top[0];
+            foots[k] = foot[1];
+            k++;
+            free(pk);
+          }
+        }
+        gl_layer_destroy(L1);
+        gl_layer_destroy(L2);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: frame_mail_layer_upright ok (top R=%d/%d/%d foot G=%d/%d/%d)\n", tops[0], tops[1], tops[2],
+                 foots[0], foots[1], foots[2]);
+        }
+      }
+
+      // A picture of the window's frame shown (ui's reveal: an id of MB_FRAME_SNAP_ID_MIN..MAX) at its size and scale
+      // drawn with the window's adaptive glass and bare words as their state has them, read only: the picture the
+      // frame shown, pixel for pixel, and no state moved on by it; a picture of a subtree of the very same size drawn
+      // stateless, the window's state never taken.
+      {
+        int f0 = failed;
+        const int L_FRAME = MB_FRAME_SNAP_ID_MIN, L_SUBTREE = MB_FRAME_SNAP_ID_MAX + 1;
+        float wsc[4 * MB_INST];
+        rect_at(wsc, 0.0, 0.0, 150.0, 300.0, 0, 0.05, 0.05, 0.06, 0, 150.0, 300.0);
+        rect_at(wsc + MB_INST, 0.0, 0.0, 150.0, 100.0, 0, 0.95, 0.95, 0.95, 0, 150.0, 300.0);
+        liquid_at(wsc + 2 * MB_INST, 20.0, 40.0, 110.0, 50.0, 25.0, -1, 150.0, 300.0, 0);
+        // (bare adaptive words over the band's edge, their own state's)
+        float *bw = wsc + 3 * MB_INST;
+        rect_at(bw, 40.0, 92.0, 40.0, 12.0, 7, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+        bw[6] = 7.0f;
+        bw[21] = 60.0f;
+        bw[22] = 98.0f;
+        bw[23] = -3.0f;
+        glass_forget(); canvas_lost();
+        gl_adaptive_reset();
+        double saved_dt = ad_fixed_dt;
+        gl_set_fixed_dt(1.0 / 60.0);
+        // (settled over the light band, then the band moved off them: caught as their states ease to the dark)
+        float drawn[4 * MB_INST];
+        for (int i = 0; i < 64; i++) {
+          if (i == 60) wsc[MB_INST + 1] = 200.0f;
+          memcpy(drawn, wsc, sizeof drawn);
+          gl_dirty_add(0, 0, 150, 300);
+          gl_present(drawn, 4, 0.0, 0.0, 0.0);
+        }
+        unsigned char *shown = pixels_of_fb(test_fb);
+        int veil_held = 0;
+        for (int k = 0; k < MB_VEIL_MAX; k++) veil_held += veil_slots[k].who == 7.0f;
+        CHECK(veil_held == 1);
+        mb_ad_slot slots_was[MB_ADAPTIVE_MAX];
+        mb_veil_slot veils_was[MB_VEIL_MAX];
+        memcpy(slots_was, ad_slots, sizeof slots_was);
+        memcpy(veils_was, veil_slots, sizeof veils_was);
+        CHECK(gl_layer_render(L_FRAME, fb_w, fb_h, cur_scale, wsc, 4) == 1);
+        // (drawn with the window's adaptive states (their boxes bound), none of them moved on)
+        int frame_ad_n = gad_n;
+        CHECK(frame_ad_n > 0);
+        CHECK(memcmp(slots_was, ad_slots, sizeof slots_was) == 0);
+        CHECK(memcmp(veils_was, veil_slots, sizeof veils_was) == 0);
+        // (a subtree's picture the very same size and scale: stateless, the window's state untouched)
+        CHECK(gl_layer_render(L_SUBTREE, fb_w, fb_h, cur_scale, wsc, 4) == 1);
+        CHECK(gad_n == 0);
+        CHECK(memcmp(slots_was, ad_slots, sizeof slots_was) == 0);
+        CHECK(memcmp(veils_was, veil_slots, sizeof veils_was) == 0);
+        float wq[MB_INST];
+        rect_at(wq, 0.0, 0.0, 150.0, 300.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + L_FRAME), 150.0, 300.0);
+        wq[12] = 0.0; wq[13] = 0.0; wq[14] = 1.0; wq[15] = 1.0;
+        gl_present(wq, 1, 0.0, 0.0, 0.0);
+        unsigned char *pic = pixels_of_fb(test_fb);
+        int md = max_pixel_diff(shown, pic, (size_t)fb_w * (size_t)fb_h * 4u);
+        CHECK(md <= 2);
+        free(shown);
+        free(pic);
+        gl_layer_destroy(L_FRAME);
+        gl_layer_destroy(L_SUBTREE);
+        gl_set_fixed_dt(saved_dt);
+        glass_forget(); canvas_lost();
+        gl_adaptive_reset();
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) printf("gles_render: frame_picture_layer_adaptive_read_only ok (max diff %d, states %d)\n", md, frame_ad_n);
+        else fprintf(stderr, "frame_picture_layer_adaptive_read_only: max diff %d, states %d\n", md, frame_ad_n);
+      }
+
       // Custom fragment shader + RGBA16F ping-pong + top-left UV + self-aliasing & invalid-shader guards.
       {
         int f0 = failed;
