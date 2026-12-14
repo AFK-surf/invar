@@ -507,6 +507,19 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
   pango_font_description_free(d);
 }
 
+// The font's cap height (how far over the baseline its capitals' flat tops stand), in points at this size: an H's ink
+// top over its baseline, as Pango lays it out (a Pango font's metrics carry no cap height). -1 where it draws no H.
+// Asked once a font by ui (text.pion's all_metrics keeps it).
+double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
+  init();
+  PangoLayout *l = make_layout("H", 1, size, weight, style);
+  PangoRectangle ink;
+  pango_layout_get_extents(l, &ink, NULL);
+  double cap = metric(pango_layout_get_baseline(l) - ink.y);
+  g_object_unref(l);
+  return ink.height > 0 && cap > 0 ? cap : -1.0;
+}
+
 // ---- the clusters' keys ----
 
 static uint32_t hash(const uint16_t *s, int len, double size, int weight, int style, int fg) {

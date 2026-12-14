@@ -11608,6 +11608,24 @@ void main() {
     // lines as asked, not on whole pixels
     out[5] = 0;
   };
+  // The font's cap height (an H's ink top over its baseline, as the canvas measures it), kept with its metrics; -1
+  // where the canvas does not say (no actualBoundingBoxAscent).
+  const capScratch = new Float64Array(6);
+  H.fontCapHeight = (size, weight, style) => {
+    const f = font(size, weight, style);
+    let c = fontMetricsCache.get(f);
+    if (c === undefined) {
+      H.fontMetrics(size, weight, style, capScratch);
+      c = fontMetricsCache.get(f);
+      if (c === undefined) return -1;
+    }
+    if (c[3] === undefined) {
+      setMFont(f);
+      const a = mctx.measureText('H').actualBoundingBoxAscent;
+      c[3] = Number.isFinite(a) && a > 0 ? a : -1;
+    }
+    return c[3];
+  };
 
   const getStyleKeys = (size, weight, style) => {
     const f = faceOf(style);

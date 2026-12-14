@@ -1,0 +1,325 @@
+// Real cap heights (hostapi::font_cap_height kept with a font's metrics, an estimate where a host says none),
+// View::words_trim (one line measured and drawn in its cap height's box, CJK as Latin) and View::words_optical_ink
+// (one line centred by its glyphs' drawn pictures, by whole pixels), with the window's looks checked against a whole
+// build each frame (check_looks).
+
+import "halt"
+import "hostapi"
+import "signals"
+import "view"
+
+fn wti_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_words_trim_ink_test: " + msg, loc="zz_words_trim_ink_test.pion")
+  }
+}
+
+fn wti_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+// (the box the glyphs drawn inside (x0, y0, x1, y1) make together)
+fn wti_ink(t : Tester, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> (Double, Double, Double, Double) {
+  let mut a = 1.0e18
+  let mut b = 1.0e18
+  let mut c = -1.0e18
+  let mut d = -1.0e18
+  for g in t.glyphs_shown() {
+    let (gx0, gy0, gx1, gy1) = g
+    if gx0 >= x0 - 8.0 && gx1 <= x1 + 8.0 && gy0 >= y0 - 15.0 && gy1 <= y1 + 15.0 {
+      a = if gx0 < a { gx0 } else { a }
+      b = if gy0 < b { gy0 } else { b }
+      c = if gx1 > c { gx1 } else { c }
+      d = if gy1 > d { gy1 } else { d }
+    }
+  }
+  (a, b, c, d)
+}
+
+test "cap_height: a host's own figure kept with its font's metrics, asked once; 0.715 em where it says none or nothing likely" {
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b : view::View) { b.words("H") |> ignore }) |> ignore }, w=200.0, h=100.0)
+  // (the fake says none: the estimate words were centred on before)
+  wti_check(wti_near(cap_height(13.0, 400), 0.715 * 13.0, 1.0e-9), "fake: \{cap_height(13.0, 400)}")
+  wti_check(wti_near(ink_middle("Open", 13.0), 0.715 * 13.0 * 0.5, 1.0e-9), "ink_middle by the estimate")
+  let asked : Array[(Double, Int, Int)] = []
+  let h = hostapi::host()
+  let was = h.font_cap_height
+  h.font_cap_height = Some(fn(size, weight, style) {
+    asked.push((size, weight, style))
+    if size > 50.0 { size * 2.0 } else { size * 0.7 }
+  })
+  wti_check(wti_near(cap_height(17.5, 600), 0.7 * 17.5, 1.0e-9), "said: \{cap_height(17.5, 600)}")
+  wti_check(wti_near(cap_height(17.5, 600), 0.7 * 17.5, 1.0e-9), "again")
+  wti_check(asked.length() == 1 && asked[0] == (17.5, 600, 0), "asked once a font: \{asked.length()}")
+  wti_check(wti_near(ink_middle("Open", 17.5, weight=600), 0.35 * 17.5, 1.0e-9), "ink_middle by the font's own")
+  wti_check(wti_near(ink_middle("通知", 17.5, weight=600), 0.38 * 17.5, 1.0e-9), "CJK by its em box still")
+  // (taller than its size: not likely, the estimate)
+  wti_check(wti_near(cap_height(60.0, 400), 0.715 * 60.0, 1.0e-9), "unlikely: \{cap_height(60.0, 400)}")
+  h.font_cap_height = was
+  t.dispose()
+}
+
+test "words_trim: one line laid out as tall as its cap height, CJK and Latin alike, its baseline on the box's foot" {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).gap(40.0) |> ignore
+    root.box(fn(b : view::View) {
+      vs.push(b)
+      b.words("Open", look=view::WordsLook::of(14.0, wrap=false), trim=true) |> ignore
+    }) |> ignore
+    root.box(fn(b : view::View) {
+      vs.push(b)
+      b.words("确定", look=view::WordsLook::of(14.0, wrap=false), trim=true) |> ignore
+    }) |> ignore
+    root.box(fn(b : view::View) {
+      vs.push(b)
+      b.words("Open", look=view::WordsLook::of(14.0, wrap=false)) |> ignore
+    }) |> ignore
+    root.box(fn(b : view::View) {
+      vs.push(b)
+      // (words that wrap: by their lines, as ever)
+      b.words("Open the door", look=view::WordsLook::of(14.0), trim=true).width(30.0) |> ignore
+    }) |> ignore
+  }, w=200.0, h=300.0)
+  t.check_looks(true)
+  t.frame()
+  let (_, _, _, h_latin) = vs[0].rect()
+  let (_, _, _, h_cjk) = vs[1].rect()
+  let (_, _, _, h_plain) = vs[2].rect()
+  let (_, _, _, h_wrap) = vs[3].rect()
+  wti_check(wti_near(h_latin, cap_height(14.0, 400), 1.0e-6), "Latin trimmed to its cap height: \{h_latin}")
+  wti_check(wti_near(h_cjk, h_latin, 1.0e-9), "CJK trimmed as tall as Latin of its size: \{h_cjk} vs \{h_latin}")
+  wti_check(h_plain > h_latin + 4.0, "untrimmed: its line \{h_plain}")
+  wti_check(h_wrap > 2.0 * h_latin, "wrapped: its lines \{h_wrap}")
+  // (its baseline on its box's foot: the words' baseline as the line's is, its top a cap height over it)
+  let (box, base) = words_trim_box(14.0)
+  wti_check(wti_near(box, base, 1.0e-9) && wti_near(box, cap_height(14.0, 400), 1.0e-9), "its baseline at the box's foot, a cap height under its top")
+  // (its glyphs drawn where its line's baseline falls on the box's foot: the fake's glyph sits on the baseline by its
+  // own offset, the same for both, so trimmed words stand that much higher in their box than their line's)
+  let (x0, y0, w0, _) = vs[0].rect()
+  let (_, gy0, _, _) = wti_ink(t, x0, y0, x0 + w0, y0 + h_latin)
+  let (x2, y2, w2, _) = vs[2].rect()
+  let (_, gy2, _, _) = wti_ink(t, x2, y2, x2 + w2, y2 + h_plain)
+  let ascent_drop = (gy2 - y2) - (gy0 - y0)
+  wti_check(ascent_drop > 0.0, "trimmed glyphs higher in their box by the room over the cap height: \{ascent_drop}")
+  t.dispose()
+}
+
+test "words_optical_ink: a centred badge's glyphs centred in it by their drawn pictures, by whole pixels, looks checked" {
+  let vs : Array[view::View] = []
+  let ink = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).gap(40.0) |> ignore
+    for s in ["1", "99+", "×"] {
+      root.box(fn(b : view::View) {
+        vs.push(b)
+        b
+        .width(if s == "99+" { 28.0 } else { 16.0 })
+        .height(16.0)
+        .radius(8.0)
+        .ground(0xFF3B30FFL)
+        .words(s, look=view::WordsLook::of(11.0, weight=600, wrap=false), trim=true)
+        .words_centered(true)
+        .words_middle(true)
+        .words_optical_ink(ink)
+        |> ignore
+      }) |> ignore
+    }
+  }, w=200.0, h=200.0, scale=3.0)
+  t.check_looks(true)
+  t.frame()
+  let before : Array[(Double, Double)] = []
+  for v in vs {
+    let (x, y, w, h) = v.rect()
+    let (a, b, c, d) = wti_ink(t, x, y, x + w, y + h)
+    before.push(((a + c) / 2.0 - (x + w / 2.0), (b + d) / 2.0 - (y + h / 2.0)))
+  }
+  ink.set(true)
+  t.frame()
+  for i, v in vs {
+    let (x, y, w, h) = v.rect()
+    let (a, b, c, d) = wti_ink(t, x, y, x + w, y + h)
+    let ex = (a + c) / 2.0 - (x + w / 2.0)
+    let ey = (b + d) / 2.0 - (y + h / 2.0)
+    // (within half a pixel of its middle each way, at 3 pixels a point)
+    wti_check(ex.abs() <= 0.5 / 3.0 + 1.0e-6 && ey.abs() <= 0.5 / 3.0 + 1.0e-6, "badge \{i}: ink off its middle by \{ex}, \{ey} (before \{before[i].0}, \{before[i].1})")
+    // (moved by whole pixels)
+    let mx = (ex - before[i].0) * 3.0
+    let my = (ey - before[i].1) * 3.0
+    wti_check(wti_near(mx, mx.round(), 1.0e-3) && wti_near(my, my.round(), 1.0e-3), "badge \{i}: moved \{mx}, \{my} px")
+  }
+  // (paint alone: laid out as before)
+  wti_check(t.scroll_faults().length() == 0, "no scroll faults")
+  ink.set(false)
+  t.frame()
+  for i, v in vs {
+    let (x, y, w, h) = v.rect()
+    let (a, b, c, d) = wti_ink(t, x, y, x + w, y + h)
+    wti_check(wti_near((a + c) / 2.0 - (x + w / 2.0), before[i].0, 1.0e-6) && wti_near((b + d) / 2.0 - (y + h / 2.0), before[i].1, 1.0e-6), "badge \{i}: back where it was")
+  }
+  t.dispose()
+}
+
+test "words_optical_ink: left- and right-set words keep their start across, centred up and down alone" {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).gap(40.0) |> ignore
+    for on in [false, true] {
+      root.box(fn(b : view::View) {
+        vs.push(b)
+        b.width(80.0).height(24.0).words("Cancel", look=view::WordsLook::of(13.0, wrap=false)).words_middle(true).words_optical_ink(on) |> ignore
+      }) |> ignore
+    }
+  }, w=200.0, h=200.0, scale=2.0)
+  t.check_looks(true)
+  t.frame()
+  let (x0, y0, w0, h0) = vs[0].rect()
+  let (a0, _, _, _) = wti_ink(t, x0, y0, x0 + w0, y0 + h0)
+  let (x1, y1, w1, h1) = vs[1].rect()
+  let (a1, b1, _, d1) = wti_ink(t, x1, y1, x1 + w1, y1 + h1)
+  wti_check(wti_near(a1 - x1, a0 - x0, 1.0e-6), "its start across kept: \{a1 - x1} vs \{a0 - x0}")
+  wti_check(((b1 + d1) / 2.0 - (y1 + h1 / 2.0)).abs() <= 0.25 + 1.0e-6, "centred up and down: \{(b1 + d1) / 2.0} vs \{y1 + h1 / 2.0}")
+  t.dispose()
+}
+
+test "ink_middle_y: weighed by ink areas, lower-case and descenders pull it down, high marks and a small dot hardly move it" {
+  // (at 3 px a point, 15 pt, its baseline at 0, down positive: a picture's room 2 px a side, 0.67 pt)
+  let pad = 2.0 / 3.0
+  let glyph = fn(top : Double, bottom : Double, w : Double) { (top - pad, bottom - top + 2.0 * pad, w + 2.0 * pad) }
+  let cap = glyph(-10.5, 0.0, 8.0)
+  let round_cap = glyph(-10.65, 0.15, 9.0)
+  let x = glyph(-7.9, 0.0, 7.0)
+  let round_x = glyph(-8.05, 0.15, 7.0)
+  let desc = glyph(-7.9, 3.0, 7.0)
+  let ascender = glyph(-11.0, 0.0, 2.5)
+  let apostrophe = glyph(-10.8, -7.3, 1.5)
+  let dot = glyph(-4.5, -2.9, 1.6)
+  let hyphen = glyph(-4.6, -3.2, 4.0)
+  let degree = glyph(-10.8, -6.5, 4.0)
+  let digit = glyph(-10.5, 0.0, 8.0)
+  let cap_mid = -10.5 / 2.0
+  let near = fn(a : Double, b : Double, eps : Double) { (a - b).abs() <= eps }
+  let open = ink_middle_y([round_cap, desc, round_x, x], 3.0)
+  let open_plain = ink_middle_y([round_cap, x, round_x, x], 3.0)
+  let cancel = ink_middle_y([round_cap, round_x, x, round_x, round_x, ascender], 3.0)
+  let sign_in = ink_middle_y([round_cap, x, desc, x, hyphen, x, x], 3.0)
+  // (a word's lower-case letters and descenders pull it below its capitals' middle, and below where its box has it)
+  wti_check(open > cap_mid + 0.8 && open > open_plain, "Open: \{open}, its capitals' middle \{cap_mid}, without p \{open_plain}")
+  wti_check(cancel > cap_mid + 0.5, "Cancel: \{cancel}")
+  wti_check(sign_in > cap_mid + 0.8, "Sign-in: \{sign_in}")
+  // (a mark standing high, a small dot, a degree sign: hardly moved by them)
+  let dont = ink_middle_y([round_cap, round_x, x, apostrophe, ascender], 3.0)
+  let dont_bare = ink_middle_y([round_cap, round_x, x, ascender], 3.0)
+  wti_check(near(dont, dont_bare, 0.35), "Don't \{dont} vs Dont \{dont_bare}")
+  let deg = ink_middle_y([digit, digit, degree, round_cap], 3.0)
+  let deg_bare = ink_middle_y([digit, digit, round_cap], 3.0)
+  wti_check(near(deg, deg_bare, 0.6), "10°C \{deg} vs 10C \{deg_bare}")
+  let dotted = ink_middle_y([digit, dot, digit], 3.0)
+  wti_check(near(dotted, cap_mid, 0.15), "3 · 4: \{dotted}")
+  // (glyphs alike, or one alone: where the box they make has it)
+  wti_check(near(ink_middle_y([digit], 3.0), cap_mid, 1.0e-9), "1")
+  wti_check(near(ink_middle_y([digit, digit], 3.0), cap_mid, 1.0e-9), "99")
+  wti_check(near(ink_middle_y([desc], 3.0), (-7.9 + 3.0) / 2.0, 1.0e-9), "g alone")
+  let times = glyph(-8.2, -1.6, 6.6)
+  wti_check(near(ink_middle_y([times], 3.0), (-8.2 - 1.6) / 2.0, 1.0e-9), "× alone")
+  let han = glyph(-12.4, 1.6, 14.0)
+  wti_check(near(ink_middle_y([han, han], 3.0), (-12.4 + 1.6) / 2.0, 1.0e-9), "通知")
+  wti_check(ink_middle_y([], 3.0) == 0.0, "nothing")
+}
+
+test "words_optical_ink: drawn larger than the host makes glyphs (View::scale over 1), still centred by its ink" {
+  let vs : Array[view::View] = []
+  let ink = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).pad(40.0).gap(40.0) |> ignore
+    for s in ["1", "99+"] {
+      root.box(fn(b : view::View) {
+        vs.push(b)
+        b
+        .width(if s == "99+" { 28.0 } else { 16.0 })
+        .height(16.0)
+        .radius(8.0)
+        .ground(0xFF3B30FFL)
+        .scale(1.5)
+        .words(s, look=view::WordsLook::of(11.0, weight=600, wrap=false), trim=true)
+        .words_centered(true)
+        .words_middle(true)
+        .words_optical_ink(ink)
+        |> ignore
+      }) |> ignore
+    }
+  }, w=200.0, h=300.0, scale=3.0)
+  t.check_looks(true)
+  t.frame()
+  let before : Array[(Double, Double)] = []
+  for v in vs {
+    let (x, y, w, h) = v.rect()
+    let (a, b, c, d) = wti_ink(t, x, y, x + w, y + h)
+    before.push(((a + c) / 2.0 - (x + w / 2.0), (b + d) / 2.0 - (y + h / 2.0)))
+  }
+  // (off its middle by more than a screen pixel before: what is moved is seen)
+  wti_check(before[1].0.abs() > 1.0 / 3.0, "99+ off its middle before: \{before[1].0}")
+  ink.set(true)
+  t.frame()
+  for i, v in vs {
+    let (x, y, w, h) = v.rect()
+    let (a, b, c, d) = wti_ink(t, x, y, x + w, y + h)
+    let ex = (a + c) / 2.0 - (x + w / 2.0)
+    let ey = (b + d) / 2.0 - (y + h / 2.0)
+    // (within a screen pixel each way: half of one where its glyphs are made, more pixels a point than the screen's, and
+    // half of one where the block is set on the screen's)
+    wti_check(ex.abs() <= 1.0 / 3.0 + 1.0e-6 && ey.abs() <= 1.0 / 3.0 + 1.0e-6, "scaled badge \{i}: ink off its middle by \{ex}, \{ey} (before \{before[i].0}, \{before[i].1})")
+  }
+  t.dispose()
+}
+
+test "words_optical_ink with optical: the ink's shift alone, no optical shift added under it" {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).gap(40.0) |> ignore
+    for optical in [false, true] {
+      root.box(fn(b : view::View) {
+        vs.push(b)
+        // (set at the top of a box far taller: the ink's shift held to 0.35 em, all of it)
+        b.width(80.0).height(60.0).words("Cancel", look=view::WordsLook::of(13.0, wrap=false), optical=optical, optical_ink=true) |> ignore
+      }) |> ignore
+    }
+  }, w=200.0, h=200.0, scale=2.0)
+  t.check_looks(true)
+  t.frame()
+  let (x0, y0, w0, h0) = vs[0].rect()
+  let (a0, b0, _, _) = wti_ink(t, x0, y0, x0 + w0, y0 + h0)
+  let (x1, y1, w1, h1) = vs[1].rect()
+  let (a1, b1, _, _) = wti_ink(t, x1, y1, x1 + w1, y1 + h1)
+  wti_check(wti_near(a1 - x1, a0 - x0, 1.0e-6) && wti_near(b1 - y1, b0 - y0, 1.0e-6), "the same either way: \{b1 - y1} vs \{b0 - y0}")
+  t.dispose()
+}
+
+test "words_trim: a row lining up by baselines puts trimmed words' baseline on the others'" {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row : view::View) {
+      row.row(true).lines_up_baseline(true).gap(20.0) |> ignore
+      for trim in [false, true] {
+        row.box(fn(b : view::View) {
+          vs.push(b)
+          b.words("Open", look=view::WordsLook::of(14.0, wrap=false), trim=trim) |> ignore
+        }) |> ignore
+      }
+      row.box(fn(b : view::View) {
+        vs.push(b)
+        b.words("Large", look=view::WordsLook::of(24.0, wrap=false)) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, scale=2.0)
+  t.check_looks(true)
+  t.frame()
+  let (x0, y0, w0, h0) = vs[0].rect()
+  let (_, b0, _, d0) = wti_ink(t, x0, y0, x0 + w0, y0 + h0)
+  let (x1, y1, w1, h1) = vs[1].rect()
+  let (_, b1, _, d1) = wti_ink(t, x1, y1, x1 + w1, y1 + h1)
+  wti_check(h1 < h0 - 2.0, "trimmed box shorter: \{h1} vs \{h0}")
+  // (the same glyphs at the same size: on the same baseline, their pictures on the same rows)
+  wti_check(wti_near(b1, b0, 0.5 / 2.0 + 1.0e-6) && wti_near(d1, d0, 0.5 / 2.0 + 1.0e-6), "baselines lined up: \{b1}..\{d1} vs \{b0}..\{d0}")
+  t.dispose()
+}

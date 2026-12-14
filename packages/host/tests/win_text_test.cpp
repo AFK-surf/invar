@@ -2534,6 +2534,19 @@ static void test_glyph_put_refused(void) {
   printf("win_text: glyph put refused ok\n");
 }
 
+// mb_host_font_cap_height: Segoe UI's own cap height (0.7 em), below its ascent, twice as high at twice the size.
+static void test_cap_height(void) {
+  double m[6];
+  mb_host_font_metrics(16.0, 400, 0, m);
+  double cap = mb_host_font_cap_height(16.0, 400, 0);
+  CHECK(cap > 0.6 * 16.0 && cap < 0.8 * 16.0);
+  CHECK(cap < m[0]);
+  double cap32 = mb_host_font_cap_height(32.0, 400, 0);
+  CHECK(fabs(cap32 - 2.0 * cap) < 0.01);
+  double semi = mb_host_font_cap_height(11.0, 600, 0);
+  CHECK(semi > 0.6 * 11.0 && semi < 0.8 * 11.0);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -2548,6 +2561,7 @@ int main(void) {
   test_lazy_target_and_failure_zero();
   test_cross_phase_bounds_reuse();
   test_diagonal_fractions();
+  test_cap_height();
   test_face_slots_32_and_ligatures();
   test_shape_cache_parity();
   test_perf70_ab_bench();

@@ -1480,6 +1480,36 @@ static void smoothed_cover(void) {
   if (failed == f0) printf("smoothed_cover: ok\n");
 }
 
+// mb_host_font_cap_height: the font's own cap height (Core Text's, to the bit), as high as an H's ink reaches over the
+// baseline, kept with its font (asked again: the same number, the font not made again), at every size, weight and
+// style asked; and asked again once the fonts' table is cleared (a face changed), the same.
+static void cap_heights(void) {
+  int f0 = failed;
+  static const double sz[5] = {11, 14, 16, 17, 32};
+  static const int wt[5] = {600, 400, 400, 700, 400}, st[5] = {0, 0, 0, 0, 2};
+  for (int round_ = 0; round_ < 2; round_++) {
+    for (int i = 0; i < 5; i++) {
+      double cap = mb_host_font_cap_height(sz[i], wt[i], st[i]);
+      CTFontRef f = font_for(sz[i], wt[i], st[i]);
+      double want = CTFontGetCapHeight(f);
+      CHECK(cap == want, "%gpt w%d s%d: cap height %a, Core Text's %a", sz[i], wt[i], st[i], cap, want);
+      CHECK(cap > 0.6 * sz[i] && cap < 0.8 * sz[i], "%gpt w%d s%d: cap height %g not 0.6..0.8 em", sz[i], wt[i], st[i],
+            cap);
+      UniChar h = 'H';
+      CGGlyph g = 0;
+      CHECK(CTFontGetGlyphsForCharacters(f, &h, &g, 1), "%gpt: no H", sz[i]);
+      CGRect b = CTFontGetBoundingRectsForGlyphs(f, kCTFontOrientationHorizontal, &g, NULL, 1);
+      double top = b.origin.y + b.size.height;
+      CHECK(fabs(top - cap) < 0.03 * sz[i], "%gpt w%d s%d: H's ink top %g, cap height %g", sz[i], wt[i], st[i], top, cap);
+      int n = n_fonts;
+      CHECK(mb_host_font_cap_height(sz[i], wt[i], st[i]) == cap && n_fonts == n, "%gpt: asked again, made again",
+            sz[i]);
+    }
+    font_cache_clear();
+  }
+  if (failed == f0) printf("cap_heights: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1503,6 +1533,7 @@ int main(void) {
     font_table();
     han_weight();
     smoothed_cover();
+    cap_heights();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");

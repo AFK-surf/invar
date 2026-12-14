@@ -175,6 +175,21 @@ test "coretext_real_font_metrics_shaping_and_families" {
   assert(families.length() > 20, "macOS must report local font families")
 }
 
+test "native font_cap_height: the font's own cap height, below its ascent, growing with its size and cached alike" {
+  install()
+  let metrics = FixedArray::make(6, 0.0)
+  hostapi::font_metrics(16.0, 400, 0, metrics)
+  let cap16 = hostapi::font_cap_height(16.0, 400, 0)
+  // (San Francisco, Segoe UI, Noto/DejaVu Sans, Roboto: capitals 0.66..0.75 em high)
+  assert(cap16 > 0.6 * 16.0 && cap16 < 0.8 * 16.0, "16pt cap height \{cap16} must be 0.6..0.8 em")
+  assert(cap16 < metrics[0], "cap height \{cap16} must stand below the ascent \{metrics[0]}")
+  let cap32 = hostapi::font_cap_height(32.0, 400, 0)
+  assert((cap32 - 2.0 * cap16).abs() < 0.5, "cap height scales with size: 32pt \{cap32} vs 2 x 16pt \{cap16}")
+  assert(hostapi::font_cap_height(16.0, 400, 0) == cap16, "asked again: the same cap height")
+  let semibold = hostapi::font_cap_height(11.0, 600, 0)
+  assert(semibold > 0.6 * 11.0 && semibold < 0.8 * 11.0, "11pt semibold cap height \{semibold} must be 0.6..0.8 em")
+}
+
 test "apple_metal_offscreen_render_and_pixel_readback" {
   install()
   let w_pt = 160.0

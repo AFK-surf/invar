@@ -60,6 +60,8 @@ fn dp_drawn_eq(a : Drawn, b : Drawn) -> Bool {
   a.words_center == b.words_center &&
   a.words_breaks == b.words_breaks &&
   a.words_optical == b.words_optical &&
+  a.words_trim == b.words_trim &&
+  a.words_optical_ink == b.words_optical_ink &&
   dp_opt_eq(a.words_tabular, b.words_tabular) &&
   a.words_face == b.words_face &&
   a.glyphs_said == b.glyphs_said &&
@@ -449,6 +451,8 @@ fn dp_verify_paint_nodes(t : Tree, ids : Array[NodeId], label : String) -> Unit 
     dp_assert(pw.words_center == c.words_center, label + ": pw.words_center")
     dp_assert(pw.words_breaks == c.words_breaks, label + ": pw.words_breaks")
     dp_assert(pw.words_optical == c.words_optical, label + ": pw.words_optical")
+    dp_assert(pw.words_trim == c.words_trim, label + ": pw.words_trim")
+    dp_assert(pw.words_optical_ink == c.words_optical_ink, label + ": pw.words_optical_ink")
     dp_assert(pw.words_tabular == c.words_tabular, label + ": pw.words_tabular")
     dp_assert(pw.words_face == c.words_face, label + ": pw.words_face")
     dp_assert(pw.ellipsis_past == c.ellipsis_past, label + ": pw.ellipsis_past")
@@ -523,6 +527,8 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
       .words_centered(Is(true))
       .words_breaks(Is(true))
       .words_optical(Is(true))
+      .words_trim(Is(true))
+      .words_optical_ink(Is(true))
       .words_tabular(Is(Some(true)))
       .ellipsis_past(Is(true))
       .rects(Is([paint::rect(0.0, 0.0, 10.0, 10.0, color=0xFF0000FFL)]))

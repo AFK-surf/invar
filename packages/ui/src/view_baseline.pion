@@ -12,6 +12,13 @@ fn view_words_first_told(tl : TextLayout) -> Unit {
 }
 
 ///|
+/// A node's one line of words trimmed to the box of its ink (View::words_trim), `h` tall, its baseline `base` under its
+/// top: its first line's, told.
+fn view_trimmed_first_told(base : Double, h : Double) -> Unit {
+  flex::first_line_told(base, h / 2.0)
+}
+
+///|
 /// A node's words in pieces laid out as `lay` (view_runs_measure_set, as they are drawn): their first line's, told;
 /// none where they come to no line.
 fn view_runs_first_told(lay : RichLayout) -> Unit {

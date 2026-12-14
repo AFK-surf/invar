@@ -524,6 +524,11 @@ fn h_wake_after(ms : Double) -> Unit {
 }
 
 ///|
+fn h_font_cap_height(size : Double, weight : Int, style : Int) -> Double {
+  hostapi::font_cap_height(size, weight, style)
+}
+
+///|
 fn h_font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   hostapi::font_metrics(size, weight, style, out)
   rec_metrics(size, weight, style, out)

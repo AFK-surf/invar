@@ -413,6 +413,12 @@ pub fn capture_subtree_snapshot(
       Option::None => 0
     }
   }
+  let measuring_trim = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_trim()
+      Option::None => false
+    }
+  }
   let measuring_ox = fn() {
     match made.v {
       Some(tree) => tree.measuring_origin_x()
@@ -444,7 +450,7 @@ pub fn capture_subtree_snapshot(
       },
       measure=fn(words, look, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-          view_words_measure(words, look, width, s, tabular=measuring_tab(), face=measuring_face())
+          view_words_measure(words, look, width, s, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
         })
       },
       measure_runs=fn(runs, look, set, width, s) {
@@ -454,7 +460,7 @@ pub fn capture_subtree_snapshot(
       },
       measure_kept=fn(words, look, width, s) {
         with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-          view_words_measure_kept(words, look, width, s, tabular=measuring_tab(), face=measuring_face())
+          view_words_measure_kept(words, look, width, s, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
         })
       },
       measure_runs_kept=fn(runs, look, set, width, s) {

@@ -59,7 +59,7 @@ static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
 static jmethodID m_posted;
 static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard_result, m_log, m_bench,
-    m_exit, m_metrics, m_shape, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
+    m_exit, m_metrics, m_cap_height, m_shape, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
     m_pk_end, m_pk_read, m_pk_release, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
@@ -173,6 +173,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_sh_in = (*env)->GetStaticMethodID(env, shares_cls, "sharedIn", "()Ljava/lang/String;");
   m_sh_file = (*env)->GetStaticMethodID(env, shares_cls, "sharedFile", "(I)[B");
   m_metrics = (*env)->GetStaticMethodID(env, text_cls, "fontMetrics", "(DII[D)V");
+  m_cap_height = (*env)->GetStaticMethodID(env, text_cls, "fontCapHeight", "(DII)D");
   m_shape = (*env)->GetStaticMethodID(env, text_cls, "shape", "(Ljava/lang/String;DII[D)I");
   m_glyph = (*env)->GetStaticMethodID(env, text_cls, "glyph", "(I[D)V");
   m_glyph_put = (*env)->GetStaticMethodID(env, text_cls, "glyphPut", "(III)V");
@@ -1581,6 +1582,18 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, text_cls, m_metrics, size, weight, style, small_buf);
   (*env)->GetDoubleArrayRegion(env, small_buf, 0, 6, out);
+}
+
+// The font's cap height in points (MBText.fontCapHeight: an H's outline top over its baseline); -1 where it says none.
+double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
+  JNIEnv *env = env_();
+  if (!env || !m_cap_height) return -1.0;
+  double cap = (*env)->CallStaticDoubleMethod(env, text_cls, m_cap_height, size, weight, style);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return -1.0;
+  }
+  return cap;
 }
 
 int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out) {

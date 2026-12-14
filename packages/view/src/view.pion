@@ -146,6 +146,9 @@ pub struct Content {
   pub words_rtl : Bool
   pub words_breaks : Bool
   pub words_optical : Bool
+  // (its one line of words trimmed to their ink's box and centred by their ink: View::words_trim, View::words_optical_ink)
+  pub words_trim : Bool
+  pub words_optical_ink : Bool
   pub words_tabular : Option[Bool]
   pub words_face : Int
   pub glyphs_said : Int
@@ -254,6 +257,9 @@ pub struct Drawn {
   pub words_rtl : Bool
   pub words_breaks : Bool
   pub words_optical : Bool
+  // (its one line of words trimmed to their ink's box and centred by their ink: View::words_trim, View::words_optical_ink)
+  pub words_trim : Bool
+  pub words_optical_ink : Bool
   pub words_tabular : Option[Bool]
   pub words_face : Int
   pub glyphs_said : Int
@@ -385,6 +391,7 @@ pub struct Tree {
   mut flush_cause_at : Double
   mut measuring_tabular : Option[Bool]
   mut measuring_face : Int
+  mut measuring_trim : Bool
   mut measuring_origin_x : Double
   mut measuring_origin_known : Bool
   sources : Bool
@@ -1086,6 +1093,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     },
     measuring_tabular: Option::None,
     measuring_face: 0,
+    measuring_trim: false,
     measuring_origin_x: 0.0,
     measuring_origin_known: false,
     sources: sources,
@@ -4476,6 +4484,8 @@ enum Prop {
   TakesUnseen
   Rects
   WordsOptical
+  WordsTrim // View::words_trim
+  WordsOpticalInk // View::words_optical_ink
   WordsMiddle
   Dir // View::dir
   WordsDir // the way its words run, as its direction says (View::dir)
@@ -4620,6 +4630,8 @@ pub fn Prop::to_string(self : Prop) -> String {
       .TakesUnseen => "TakesUnseen"
       .Rects => "Rects"
       .WordsOptical => "WordsOptical"
+      .WordsTrim => "WordsTrim"
+      .WordsOpticalInk => "WordsOpticalInk"
       .WordsMiddle => "WordsMiddle"
       .WordsTabular => "WordsTabular"
       .WordsFace => "WordsFace"
@@ -4699,6 +4711,8 @@ fn Prop::affects_sel(self : Prop) -> Bool {
     | .WordsTabular
     | .WordsFace
     | .WordsOptical
+    | .WordsTrim
+    | .WordsOpticalInk
     | .Modal
     | .OverAll
     | .Stacked
@@ -4848,6 +4862,8 @@ fn Prop::ord(self : Prop) -> Int {
     .WordsDir => 130 // its words' direction (View::dir)
     .BoxDir => 131 // its box's direction (View::dir)
     .WordsFace => 132 // View::words_face's, on what has words (past the masks too)
+    .WordsTrim => 133 // View::words_trim
+    .WordsOpticalInk => 134 // View::words_optical_ink
   }
 }
 
@@ -9470,13 +9486,16 @@ fn View::apply_words(self : View, s : String) -> Unit {
 ///|
 /// The words it shows: layout's (their size) and paint's, in `ink` (View::ink as it changes), set as `look` says.
 /// `one_line=true` forces `{ ..look, wrap: false }`; `optical=true` enables single-line vertical optical centering
-/// (`View::words_optical`).
+/// (`View::words_optical`); `trim=true` trims one line to its ink's box (`View::words_trim`); `optical_ink=true`
+/// centres one line by its glyphs' own ink (`View::words_optical_ink`).
 
-pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? : WordsLook, one_line? : Bool, optical? : Bool, loc~ : String = "") -> View {
+pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? : WordsLook, one_line? : Bool, optical? : Bool, trim? : Bool, optical_ink? : Bool, loc~ : String = "") -> View {
   let ink = match ink { Some(v) => v, None => ink_theme }
   let look = match look { Some(v) => v, None => words_plain }
   let one_line = one_line.unwrap_or(false)
   let optical = optical.unwrap_or(false)
+  let trim = trim.unwrap_or(false)
+  let optical_ink = optical_ink.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   n.set_look_ink(ink)
@@ -9487,6 +9506,12 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
   }
   if optical {
     n.set_look_words_optical(true)
+  }
+  if trim {
+    n.set_look_words_trim(true)
+  }
+  if optical_ink {
+    n.set_look_words_optical_ink(true)
   }
   let tree = self.tree
   let at = self.at
@@ -18398,11 +18423,14 @@ fn Tree::with_measuring_words[T](self : Tree, at : Int, f : () -> T) -> T {
   let look = self.nodes[at].look
   let prev_tabular = self.measuring_tabular
   let prev_face = self.measuring_face
+  let prev_trim = self.measuring_trim
   self.measuring_tabular = look.words_tabular()
   self.measuring_face = look.words_face()
+  self.measuring_trim = look.words_trim()
   let r = f()
   self.measuring_tabular = prev_tabular
   self.measuring_face = prev_face
+  self.measuring_trim = prev_trim
   r
 }
 
@@ -20937,6 +20965,8 @@ fn unfolded_with_turn(
     words_rtl: c.words_rtl,
     words_breaks: c.words_breaks,
     words_optical: c.words_optical,
+    words_trim: c.words_trim,
+    words_optical_ink: c.words_optical_ink,
     words_tabular: c.words_tabular,
     words_face: c.words_face,
     glyphs_said: c.glyphs_said,
@@ -21051,6 +21081,8 @@ fn node_unfolded_with_turn(
         words_rtl: look.words_rtl(),
         words_breaks: look.words_breaks(),
         words_optical: look.words_optical(),
+        words_trim: look.words_trim(),
+        words_optical_ink: look.words_optical_ink(),
         words_tabular: look.words_tabular(),
         words_face: look.words_face(),
         glyphs_said: ext.glyphs_said,
@@ -25077,6 +25109,9 @@ let look_words_optical : Int64 = 16L
 let look_words_middle : Int64 = 32L
 let look_words_inset : Int64 = 64L
 let look_words_rtl : Int64 = 128L
+// (Look::words_trim and Look::words_optical_ink: bits 10 and 11, over words_tabular's 8..9, under words_face's 32..63)
+let look_words_trim : Int64 = 1024L
+let look_words_optical_ink : Int64 = 2048L
 
 // (Look::words_tabular, in bits 8..9 of its `bits`: 0 none, 1 Some(false), 2 Some(true))
 let look_tabular_shift : Int = 8
@@ -25292,6 +25327,29 @@ pub fn Look::words_middle(self : Look) -> Bool {
 ///|
 pub fn Look::set_words_middle(self : Look, value : Bool) -> Unit {
   self.set_bit(look_words_middle, value)
+}
+
+///|
+/// Whether its one line of words is trimmed to its font's cap height (View::words_trim), whatever script it holds:
+/// measured and drawn in that box, not its line.
+pub fn Look::words_trim(self : Look) -> Bool {
+  (self.bits & look_words_trim) != 0L
+}
+
+///|
+pub fn Look::set_words_trim(self : Look, value : Bool) -> Unit {
+  self.set_bit(look_words_trim, value)
+}
+
+///|
+/// Whether its one line of words is centred by its glyphs' own ink (View::words_optical_ink).
+pub fn Look::words_optical_ink(self : Look) -> Bool {
+  (self.bits & look_words_optical_ink) != 0L
+}
+
+///|
+pub fn Look::set_words_optical_ink(self : Look, value : Bool) -> Unit {
+  self.set_bit(look_words_optical_ink, value)
 }
 
 ///|
