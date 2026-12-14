@@ -24,19 +24,21 @@ import "view"
 /// colours (Ctx::own_colours). `track`: the owners kept on every frame a Tester draws, and nothing else of `on`'s (its
 /// frame drawn as measured, each loop at its start, no row kept): what words lie over whose (words_over.pion).
 struct InstOwners {
+  // (the switches: one for the run, whichever window is in place as a test turns them)
   mut on : Bool
   mut track : Bool
+  // (the rest each window's own, put in place with it: window_kept.pion's InstOwners::window_put)
   mut painting : Int
-  owner : Array[Int]
-  cell_x0 : Array[Double]
-  cell_x1 : Array[Double]
-  tree_at : Array[Int]
-  tree_gen : Array[Int]
+  mut owner : Array[Int]
+  mut cell_x0 : Array[Double]
+  mut cell_x1 : Array[Double]
+  mut tree_at : Array[Int]
+  mut tree_gen : Array[Int]
   mut tree_painting_at : Int
   mut tree_painting_gen : Int
-  tree_words : collections::OrderedMap[view::NodeId, String]
-  mark : Array[Int]
-  own_colours : collections::OrderedSet[Int]
+  mut tree_words : collections::OrderedMap[view::NodeId, String]
+  mut mark : Array[Int]
+  mut own_colours : collections::OrderedSet[Int]
 }
 
 fn InstOwners::len(self : InstOwners) -> Int {

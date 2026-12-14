@@ -1,0 +1,205 @@
+// Who drew each instance of a frame (contrast.pion's inst_owners) is each window's own: a window beside the first
+// drawn after it in the same frame keeps its owners apart, so what the first window's frame is read as (words over
+// words, contrast) names its own nodes, never the other's or none; and the switches a test turns on (`on`, `track`)
+// stay one for the run, whichever window is in place as they are turned.
+
+import "collections"
+import "signals"
+import "view"
+
+///|
+/// Two words, the second laid 6 points down over the first when `over` (a window's root stacks what it holds: a pair
+/// of words over words of its own), 80 points down and apart otherwise.
+fn wio_tree(root : view::View, a : String, b : String, over : Bool) -> Unit {
+  root.box(fn(t : view::View) { t.words(a) |> ignore }) |> ignore
+  root.box(fn(t : view::View) { t.over_xy(4.0, if over { 6.0 } else { 80.0 }).words(b) |> ignore }) |> ignore
+}
+
+///|
+fn wio_s(a : Array[String]) -> String {
+  "[" + a.join(" | ") + "]"
+}
+
+///|
+fn wio_has(over : Array[String], s : String) -> Bool {
+  collections::arr_any(over, fn(o) { o.contains(s) })
+}
+
+///|
+fn wio_none_of(over : Array[String], words : Array[String], what : String) -> Unit {
+  for o in over {
+    debug_assert(!o.contains("「」"), "\{what}: a pair with no owner's words: \{o}")
+    for w in words {
+      debug_assert(!o.contains(w), "\{what}: another window's words \{w} in \{o}")
+    }
+  }
+}
+
+test "window inst owners: the first window's words over words name its own nodes, never the window beside's" {
+  let t = Tester::tree(fn(root : view::View) { wio_tree(root, "Main alpha", "Main beta", true) }, w=480.0, h=320.0, windows_beside=true, words_over_held=false)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { wio_tree(root, "Side gamma", "Side delta", false) }
+  })
+  t.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  t.draw()
+  let main_over = t.words_over_now()
+  debug_assert(wio_has(main_over, "Main alpha") && wio_has(main_over, "Main beta"), "the first window's own pair found: \{wio_s(main_over)}")
+  wio_none_of(main_over, ["Side"], "first window")
+  let mut side_over : Array[String] = []
+  t.in_window(wid, fn() { side_over = t.words_over_now() })
+  debug_assert(side_over.is_empty(), "the window beside lays no words over words: \{wio_s(side_over)}")
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "window inst owners: the window beside's words over words are its own, the first's apart" {
+  let t = Tester::tree(fn(root : view::View) { wio_tree(root, "Main alpha", "Main beta", false) }, w=480.0, h=320.0, windows_beside=true, words_over_held=false)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { wio_tree(root, "Side gamma", "Side delta", true) }
+  })
+  t.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  t.draw()
+  let main_over = t.words_over_now()
+  debug_assert(main_over.is_empty(), "the first window lays no words over words: \{wio_s(main_over)}")
+  let mut side_over : Array[String] = []
+  t.in_window(wid, fn() { side_over = t.words_over_now() })
+  debug_assert(wio_has(side_over, "Side gamma") && wio_has(side_over, "Side delta"), "the window beside's own pair found: \{wio_s(side_over)}")
+  wio_none_of(side_over, ["Main"], "window beside")
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "window inst owners: switches turned on after the window beside opened hold in both, owners kept apart" {
+  let t = Tester::tree(fn(root : view::View) { wio_tree(root, "Main alpha", "Main beta", true) }, w=480.0, h=320.0, windows_beside=true, words_over_held=false)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { wio_tree(root, "Side gamma", "Side delta", true) }
+  })
+  t.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  // (turned off, then on again with the window beside in place: one switch for the run)
+  inst_owners.track = false
+  t.draw()
+  t.in_window(wid, fn() { inst_owners.track = true })
+  debug_assert(inst_owners.track, "track turned on in the window beside holds in the first")
+  t.in_window(wid, fn() { debug_assert(inst_owners.track, "and in the window beside") })
+  t.draw()
+  // (each window's owners and words its own)
+  let main_over = t.words_over_now()
+  debug_assert(wio_has(main_over, "Main alpha") && wio_has(main_over, "Main beta"), "the first window's own pair: \{wio_s(main_over)}")
+  wio_none_of(main_over, ["Side"], "first window")
+  let main_words = inst_owners.tree_words.values()
+  debug_assert(collections::arr_any(main_words, fn(w) { w.contains("Main") }), "the first window's owners know its words: \{wio_s(main_words)}")
+  debug_assert(!collections::arr_any(main_words, fn(w) { w.contains("Side") }), "the first window's owners know none of the other's: \{wio_s(main_words)}")
+  t.in_window(wid, fn() {
+    let side_words = inst_owners.tree_words.values()
+    debug_assert(collections::arr_any(side_words, fn(w) { w.contains("Side") }), "the window beside's owners know its words: \{wio_s(side_words)}")
+    debug_assert(!collections::arr_any(side_words, fn(w) { w.contains("Main") }), "the window beside's owners know none of the first's: \{wio_s(side_words)}")
+    let side_over = t.words_over_now()
+    debug_assert(wio_has(side_over, "Side gamma") && wio_has(side_over, "Side delta"), "the window beside's own pair: \{wio_s(side_over)}")
+    wio_none_of(side_over, ["Main"], "window beside")
+  })
+  // (contrast asked of the first, then of the window beside: `on` back off in both after, each's owners its own)
+  t.contrast_faults() |> ignore
+  debug_assert(!inst_owners.on, "contrast's switch off after it in the first")
+  t.in_window(wid, fn() {
+    t.contrast_faults() |> ignore
+    debug_assert(!inst_owners.on, "contrast's switch off after it in the window beside")
+  })
+  t.in_window(wid, fn() { debug_assert(!inst_owners.on, "and off in the window beside") })
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "window inst owners: frames drawn by turns in both windows keep each one's words over words steady" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      wio_tree(root, "Main alpha", "Main beta", true)
+      root.box(fn(b : view::View) { b.over_xy(0.0, 160.0).words(view::Live::By(fn() { "Main tick \{tick.get()}" })) |> ignore }) |> ignore
+    },
+    w=480.0,
+    h=320.0,
+    windows_beside=true,
+    words_over_held=false,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      wio_tree(root, "Side gamma", "Side delta", true)
+      root.box(fn(b : view::View) { b.over_xy(0.0, 160.0).words(view::Live::By(fn() { "Side tick \{tick.get()}" })) |> ignore }) |> ignore
+    }
+  })
+  t.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "the window beside opened")
+  t.draw()
+  let mut first_main : Array[String] = []
+  let mut first_side : Array[String] = []
+  for round in 0..<12 {
+    tick.set(round)
+    t.draw()
+    // (the window beside drawn once more alone, between the first's frames)
+    if round % 3 == 1 {
+      debug_assert(window_frame(wid, 480.0, 720.0, t.fake.scale, t.time() + 1.0), "the window beside drew")
+    }
+    let main_over = t.words_over_now()
+    let mut side_over : Array[String] = []
+    t.in_window(wid, fn() { side_over = t.words_over_now() })
+    wio_none_of(main_over, ["Side"], "first window, round \{round}")
+    wio_none_of(side_over, ["Main"], "window beside, round \{round}")
+    if round == 0 {
+      first_main = main_over
+      first_side = side_over
+      debug_assert(!first_main.is_empty() && !first_side.is_empty(), "each window's own pair found: \{wio_s(first_main)} / \{wio_s(first_side)}")
+    } else {
+      debug_assert(main_over == first_main, "the first window's pairs steady at round \{round}: \{wio_s(main_over)} vs \{wio_s(first_main)}")
+      debug_assert(side_over == first_side, "the window beside's pairs steady at round \{round}: \{wio_s(side_over)} vs \{wio_s(first_side)}")
+    }
+  }
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "window inst owners: a first tree let go of while another is built in its place keeps its own colours" {
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
+  let mut seen_own = false
+  let mut seen_other = true
+  set_view_app(fn(root : view::View) {
+    inst_owners.own_colours.insert(56789)
+    root.owns(fn() {
+      seen_own = inst_owners.own_colours.contains(56789)
+      seen_other = inst_owners.own_colours.contains(67890)
+      inst_owners.own_colours.clear()
+    })
+    set_view_app(fn(_ : view::View) { inst_owners.own_colours.insert(67890) })
+  })
+  debug_assert(seen_own, "the tree let go of saw its own colours")
+  debug_assert(!seen_other, "the tree let go of saw the colours of the tree built in its place")
+  debug_assert(inst_owners.own_colours.contains(67890), "letting the first go changed the colours of the one in its place")
+  t.dispose()
+}
+
+test "window inst owners: a first tree let go of while another is built in its place never reads its words" {
+  let t = Tester::tree(fn(root : view::View) { wio_tree(root, "First alpha", "First beta", false) }, windows_beside=true)
+  t.export_frames()
+  let mut stale = ""
+  set_view_app(fn(root : view::View) {
+    root.owns(fn() { stale = t.frame_export().join(" ") })
+    set_view_app(fn(r : view::View) { wio_tree(r, "Replacement gamma", "Replacement delta", false) })
+    t.draw()
+  })
+  debug_assert(t.frame_export().join(" ").contains("Replacement gamma"), "the tree in its place drawn")
+  debug_assert(!stale.contains("Replacement"), "the tree let go of read the words of the one in its place: \{stale}")
+  t.dispose()
+}
