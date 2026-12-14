@@ -1,4 +1,4 @@
-// How an embedded surface (win.h / apple.h mb_embed_attach_ex, mb_embed_set_flags) takes the pointer and the focus,
+// How an embedded surface (win.h / mac_embed.h mb_embed_attach_ex, mb_embed_set_flags) takes the pointer and the focus,
 // decided here as mac_app.m and win_app.c ask it, so each platform's CI tests one copy of it (embed_flags_test.c):
 //   MB_EMBED_NON_ACTIVATING  a press on the surface is the app's as any, but the surface never takes the keys (the
 //                            Mac's first responder, Windows' focus) nor activates the window it is in: what had the
@@ -122,6 +122,184 @@ static inline int mb_embed_views_drop(int wid, int *hovered, int hovered_wid, in
   if (h) *hovered = 0;
   if (c) *captured = 0;
   return c;
+}
+
+// ---- Presenting a hidden embedded surface at once, its bounds and its root window's cloak ----
+// (mac_embed.h / win.h mb_embed_present_now_ex, mb_embed_clear_visual, mb_embed_set_bounds, mb_embed_set_root_cloaked;
+// decided here so that both platforms' CI test one copy: embed_flags_test.c)
+//
+// mb_embed_present_now_ex's flags:
+//   MB_EMBED_PRESENT_NO_DWM_FLUSH  Windows: the frame's GPU work finished and its composition committed, the
+//                                  compositor's next composition not waited for (DwmFlush); macOS: nothing (no-op)
+//   MB_EMBED_PRESENT_SYNC_PARENT   before the frame is drawn, the surface takes its parent's whole size (Windows: the
+//                                  child window set to the parent window's client rect, at 0,0; macOS: the box set to
+//                                  its superview's bounds), hidden or not, nothing shown or activated; a parent of no
+//                                  size (0 wide or high) leaves the surface as it is
+// Bits beyond MB_EMBED_PRESENT_FLAGS_MASK are dropped (ignored).
+//
+// Invariants:
+//  1. mb_embed_present_now_ex(wid, 0) is exactly mb_embed_present_now(wid).
+//  2. A present asked inside another (a frame, a tick or an app's frame on the stack) returns 0 and touches nothing:
+//     the outer one's frame and its commit are left as they are.
+//  3. mb_embed_set_bounds never shows, hides, activates nor re-orders the surface; called inside a frame it only sets
+//     the size (the WM_SIZE / frame change it sends back draws nothing there: drawn by the next frame).
+//  4. A root window cloaked by mb_embed_set_root_cloaked is uncloaked once no embedded surface of it asks it any more:
+//     turned off, detached, or closed (its slot freed), whichever comes first; an uncloak that fails is kept owed and
+//     called again (asked again, at the next ask or detach, at every tick and on a timer of its own backing off)
+//     until it succeeds or the window is gone. A root never cloaked without the entry that keeps it owed.
+//     Never left cloaked by Invar.
+#ifndef MB_EMBED_PRESENT_NO_DWM_FLUSH
+#define MB_EMBED_PRESENT_NO_DWM_FLUSH 1u
+#endif
+#define MB_EMBED_PRESENT_SYNC_PARENT 2u
+#define MB_EMBED_PRESENT_FLAGS_MASK (MB_EMBED_PRESENT_NO_DWM_FLUSH | MB_EMBED_PRESENT_SYNC_PARENT)
+
+// The present flags kept: those known, the rest dropped.
+static inline uint32_t mb_embed_present_flags_sanitize(uint32_t flags) { return flags & MB_EMBED_PRESENT_FLAGS_MASK; }
+
+// Whether a present with `flags` waits for the compositor's next composition (Windows' DwmFlush) after its commit.
+static inline int mb_embed_present_waits_compositor(uint32_t flags) {
+  return (mb_embed_present_flags_sanitize(flags) & MB_EMBED_PRESENT_NO_DWM_FLUSH) == 0;
+}
+
+// Whether a present with `flags` first sizes the surface to its parent, the parent `parent_w` x `parent_h` (Windows:
+// its client rect's pixels; macOS: its bounds' points): only asked, and only to a parent of some size.
+static inline int mb_embed_present_syncs_parent(uint32_t flags, double parent_w, double parent_h) {
+  return (mb_embed_present_flags_sanitize(flags) & MB_EMBED_PRESENT_SYNC_PARENT) != 0 && parent_w > 0.0 &&
+         parent_h > 0.0;
+}
+
+// mb_embed_set_bounds' units: Windows, the parent window's client coordinates in the DPI awareness of the host's
+// thread (physical pixels where it is per-monitor v2 aware); macOS, points of the parent NSView's coordinates.
+// Whether mb_embed_set_bounds(wid, x, y, w, h)'s size is taken: none negative (0 wide or high is, a surface of no
+// size, drawn by nothing). Where it is placed (x, y) is the host's, any value.
+static inline int mb_embed_bounds_ok(int32_t w, int32_t h) { return w >= 0 && h >= 0; }
+
+// Whether a present asked now may draw (invariant 2): none of a frame (`frame_depth`), a draw (`draw_depth`), a tick
+// (`in_tick`) or another present (`present_depth`) on the stack.
+static inline int mb_embed_present_may_enter(int frame_depth, int draw_depth, int in_tick, int present_depth) {
+  return frame_depth <= 0 && draw_depth <= 0 && !in_tick && present_depth <= 0;
+}
+
+// What each embedded surface asked of its root window's cloak (Windows: DWMWA_CLOAK on GetAncestor(child, GA_ROOT)).
+// `slots`, one entry a slot: `root` the window it cloaked (0 none), `on` whether it asks it cloaked now; an entry with
+// a root and `on` 0 owes that root's uncloak (asked off, the uncloak failed: asked off again, it is called again).
+// `roots`, `roots_n` entries: every root window Invar has cloaked and not yet seen uncloaked, whoever asks it (0: a
+// free entry). A root takes its entry before it is cloaked, and keeps it till its uncloak succeeds or its window is
+// gone: moving a surface to another root or dropping it never needs a new entry, so no uncloak owed is ever lost; a
+// new root asked while every entry is taken is refused (not cloaked). A root no slot asks (`on`) is owed its uncloak,
+// retried (mb_embed_root_cloak_retry) until it succeeds (invariant 4).
+typedef struct {
+  uintptr_t root;
+  int on;
+} MbEmbedRootCloak;
+
+typedef struct {
+  MbEmbedRootCloak *slots;
+  int n;
+  uintptr_t *roots;
+  int roots_n;
+} MbEmbedCloakBook;
+
+// The platform's call: cloak (`on`) or uncloak `root`, 1 when done. An uncloak of a window that no longer exists is
+// done (1): nothing is left to uncloak.
+typedef int (*mb_embed_cloak_fn)(uintptr_t root, int on, void *ctx);
+
+// Whether a slot other than `except` asks root window `root` cloaked.
+static inline int mb_embed_root_cloak_held(const MbEmbedCloakBook *b, int except, uintptr_t root) {
+  if (!b || !b->slots || !root) return 0;
+  for (int k = 0; k < b->n; k++)
+    if (k != except && b->slots[k].on && b->slots[k].root == root) return 1;
+  return 0;
+}
+
+// `root`'s entry in the book (0: a free one; -1: none).
+static inline int mb_embed_root_cloak_find(const MbEmbedCloakBook *b, uintptr_t root) {
+  for (int k = 0; b && b->roots && k < b->roots_n; k++)
+    if (b->roots[k] == root) return k;
+  return -1;
+}
+
+// Whether any uncloak is owed: a root cloaked by Invar that no slot asks. A retry has something to do.
+static inline int mb_embed_root_cloak_owed(const MbEmbedCloakBook *b) {
+  for (int k = 0; b && b->roots && k < b->roots_n; k++)
+    if (b->roots[k] && !mb_embed_root_cloak_held(b, -1, b->roots[k])) return 1;
+  return 0;
+}
+
+// `root` uncloaked (or gone): its entry freed, nothing owes it any more.
+static inline void mb_embed_root_cloak_forget(MbEmbedCloakBook *b, uintptr_t root) {
+  if (!root) return;
+  int at = mb_embed_root_cloak_find(b, root);
+  if (at >= 0) b->roots[at] = 0;
+  for (int k = 0; b->slots && k < b->n; k++)
+    if (!b->slots[k].on && b->slots[k].root == root) b->slots[k].root = 0;
+}
+
+// Every owed uncloak tried again: done, forgotten; failed, kept. A slot's debt of a root another slot asks again is
+// that slot's now: let go of.
+static inline void mb_embed_root_cloak_retry(MbEmbedCloakBook *b, mb_embed_cloak_fn fn, void *ctx) {
+  if (!b || !b->slots || !fn) return;
+  for (int k = 0; b->roots && k < b->roots_n; k++) {
+    uintptr_t r = b->roots[k];
+    if (!r) continue;
+    if (mb_embed_root_cloak_held(b, -1, r)) {
+      for (int s = 0; s < b->n; s++)
+        if (!b->slots[s].on && b->slots[s].root == r) b->slots[s].root = 0;
+    } else if (fn(r, 0, ctx)) {
+      mb_embed_root_cloak_forget(b, r);
+    }
+  }
+}
+
+// Slot `wid` asking root window `root` cloaked (`on` nonzero, `root` nonzero) or not, the platform's calls made
+// through `fn`; what is owed retried first.
+// On: `root` given its entry (refused, 0, nothing changed, when it has none and every entry is taken) and cloaked
+// (refused, 0, nothing changed); then the root the slot had before, another one (the surface moved), uncloaked if no
+// other slot asks it. 1 once `root` is cloaked and the slot's: the old root's uncloak refused leaves it owed (its
+// entry kept, retried), not this call's failure.
+// Off: the root it had cloaked (not the one it is in now) uncloaked if no other slot asks it. 1 when done or nothing
+// needed doing (it asked nothing, or another slot still asks it); 0 when refused: the slot still owes it, and asking
+// off again calls it again.
+static inline int mb_embed_root_cloak_set(MbEmbedCloakBook *b, int wid, uintptr_t root, int on, mb_embed_cloak_fn fn,
+                                          void *ctx) {
+  if (!b || !b->slots || !b->roots || !fn || wid < 0 || wid >= b->n || (on && !root)) return 0;
+  mb_embed_root_cloak_retry(b, fn, ctx);
+  MbEmbedRootCloak *s = &b->slots[wid];
+  uintptr_t had = s->root;
+  uintptr_t want = on ? root : 0;
+  uintptr_t uncloak = had && had != want && !mb_embed_root_cloak_held(b, wid, had) ? had : 0;
+  if (on) {
+    int at = mb_embed_root_cloak_find(b, root);
+    if (at < 0) at = mb_embed_root_cloak_find(b, 0);  // (a free entry)
+    if (at < 0) return 0;
+    if (!fn(root, 1, ctx)) return 0;
+    b->roots[at] = root;
+    s->root = root;
+    s->on = 1;
+    if (uncloak && fn(uncloak, 0, ctx)) mb_embed_root_cloak_forget(b, uncloak);
+    return 1;
+  }
+  s->on = 0;
+  if (!uncloak) {
+    s->root = 0;
+    return 1;
+  }
+  if (!fn(uncloak, 0, ctx)) return 0;  // (s->root still `had`: owed)
+  mb_embed_root_cloak_forget(b, uncloak);
+  s->root = 0;
+  return 1;
+}
+
+// Slot `wid` gone (detached, closed): what it asked or owed let go of, its root uncloaked if no other slot asks it,
+// owed (its entry kept, retried) if that is refused; what is owed retried first.
+static inline void mb_embed_root_cloak_drop(MbEmbedCloakBook *b, int wid, mb_embed_cloak_fn fn, void *ctx) {
+  if (!b || !b->slots || !fn || wid < 0 || wid >= b->n) return;
+  mb_embed_root_cloak_retry(b, fn, ctx);
+  uintptr_t had = b->slots[wid].root;
+  b->slots[wid].root = 0;
+  b->slots[wid].on = 0;
+  if (had && !mb_embed_root_cloak_held(b, wid, had) && fn(had, 0, ctx)) mb_embed_root_cloak_forget(b, had);
 }
 
 #endif
