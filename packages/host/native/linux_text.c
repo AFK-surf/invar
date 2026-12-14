@@ -4,15 +4,25 @@
 // atlas.pion). Unhinted, positions not rounded to pixels, plain coverage: as Core Text and DirectWrite draw them for the
 // other hosts. The words' face is the system's (GTK's gtk-font-name, told by linux_app.c), else fontconfig's
 // sans-serif.
+//
+// Text is shaped on the frames' thread (mb_host_shape) and, for paragraphs laid out ahead (ui::RichPrewarmer), on any
+// other (mb_host_shape_detached): the same steps in a Pango context of the thread's own, keyed in the one table of
+// glyph keys every thread shares, to the bit the same clusters, advances and keys.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE  // (glibc's writer-first rwlock: fc_lock)
+#endif
 #include <cairo.h>
 #include "glyph_trim.h"
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <limits.h>
 #include <math.h>
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,34 +37,89 @@ static char face_ui[128], face_mono[128];
 static const int MAX_PX = 1024;         // largest cluster picture, in pixels a side
 
 typedef struct {
-  int off, len;  // the cluster's text in pool
+  int off, len;  // the cluster's text in the pool's pages (pool_at), or (past POOL_PAGE_SIZE) in `big`: entry_text
+  uint16_t *big;  // (a text longer than a pool page: its own, let go of by keys_sweep with the entry's page)
   double size;
   int weight;
   int style;  // 1 italic, 2 the code face, … (style.pion)
   int fg;     // per-slot face generation (for preview slots >= MB_FACE_TRY)
-  double w, h, ox, oy;
+  double w, h, ox, oy;  // (the frames' thread's alone, as it draws the glyph: rasterize)
   int color;
 } glyph_entry;
 
-static PangoFontMap *fontmap;
+static PangoFontMap *fontmap;  // (the frames' thread's; a thread shaping off it has its own: linux_shape_ctx)
 static PangoContext *ctx;
 static double text_scale = 1;
-static glyph_entry *entries;
-static int n_entries, cap_entries;
-static uint16_t *pool;
-static size_t pool_len, pool_cap;
-static int *table;  // open addressing: entry index + 1, 0 is empty
+
+// ---- what the frames' thread shares with the threads shaping off it (mb_host_shape_detached) ----
+//
+// The glyph keys' entries and their texts are kept in fixed pages (KEY_PAGE_SIZE entries, POOL_PAGE_SIZE UTF-16 units
+// each, at most KEY_PAGES / POOL_PAGES of them: KEYS_CAP keys, past which none is made), a page never moved once made:
+// the frames' thread reads an entry below n_entries (and its text) with no lock while another thread makes one, the
+// entry and its text written before n_entries is moved past it (release).
+//
+// key_lock holds the keys' dictionary (table), the making of an entry, its text and their pages, keys_sweep's letting
+// go of them all, and what the faces are (faces[], face_gen[], family_ui, face_ui, face_mono, keys_stale): never held
+// round Pango, fontconfig or cairo. The pages are let go of only on the frames' thread (keys_sweep), outside the lock:
+// a thread shaping off it reads them (same, table_put) only under key_lock, and keeps no more than integer keys after.
+//
+// fc_lock holds fontconfig's current configuration: written by face_take alone (FcConfigAppFontAddFile, the frames'
+// thread), read by a thread shaping off it round all it asks Pango and fontconfig; never taken with key_lock held, and
+// key_lock never taken with it held. (The frames' thread is the only writer, so it asks Pango with no lock.)
+#define KEY_PAGE_SHIFT 10
+#define KEY_PAGE_SIZE (1 << KEY_PAGE_SHIFT)
+#define KEY_PAGES 256
+#define KEYS_CAP (KEY_PAGE_SIZE * KEY_PAGES)
+#define POOL_PAGE_SHIFT 16
+#define POOL_PAGE_SIZE (1 << POOL_PAGE_SHIFT)
+#define POOL_PAGES 256
+static pthread_mutex_t key_lock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
+// (writer first: the frames' thread adding a font is never kept waiting by a stream of shapes off it)
+static pthread_rwlock_t fc_lock = PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP;
+#else
+static pthread_rwlock_t fc_lock = PTHREAD_RWLOCK_INITIALIZER;
+#endif
+static glyph_entry *entries_pages[KEY_PAGES];
+static uint16_t *pool_pages[POOL_PAGES];
+static _Atomic int n_entries;
+static size_t pool_len;  // (key_lock) where the next text goes, across the pages (pool_at)
+static size_t big_used;  // (key_lock) the units of the texts kept on their own (glyph_entry.big)
+// (any thread's) pool_len + big_used as last said, and whether a key could not be made for want of room (KEYS_CAP, the pool's
+// pages): keys_sweep lets every key go as the next frame starts past half the pool, or once one could not be made
+static _Atomic size_t pool_used;
+static _Atomic int keys_full;
+static int *table;       // (key_lock) open addressing: entry index + 1, 0 is empty
 static size_t table_cap;
+// (the frames' thread's) the generation; (any thread's) published_gen, the same, moved on with it wherever it moves;
+// sweep_epoch moves on as keys_sweep lets every key go, face_epoch as any face (or the words' family) changes
 static int generation;
+static _Atomic int32_t published_gen;
+static _Atomic int sweep_epoch;
+static _Atomic int face_epoch;
+
+static inline void gen_moved(void) {
+  generation++;
+  atomic_store_explicit(&published_gen, generation, memory_order_release);
+}
+
+// (the frames' thread's, with no lock; another's under key_lock) the keys made so far, and entry / text at `k`
+static inline int entries_n(void) { return atomic_load_explicit(&n_entries, memory_order_acquire); }
+static inline glyph_entry *entry_at(int k) { return &entries_pages[k >> KEY_PAGE_SHIFT][k & (KEY_PAGE_SIZE - 1)]; }
+static inline uint16_t *pool_at(int off) { return &pool_pages[off >> POOL_PAGE_SHIFT][off & (POOL_PAGE_SIZE - 1)]; }
+static inline const uint16_t *entry_text(const glyph_entry *e) { return e->big ? e->big : pool_at(e->off); }
 // the glyph drawn last (mb_host_glyph), its picture until it is put in its atlas (mb_host_glyph_put)
 static int held_key = -1, held_w, held_h, held_colour;
 static uint8_t *held_px;
 
 void mb_text_set_family(const char *family) {
   if (!family || !*family || strlen(family) >= sizeof family_ui) return;
+  pthread_mutex_lock(&key_lock);
   strcpy(family_ui, family);
   face_ui[0] = 0;
-  generation++;
+  atomic_fetch_add_explicit(&face_epoch, 1, memory_order_release);
+  gen_moved();
+  pthread_mutex_unlock(&key_lock);
 }
 
 // The family fontconfig gives `name` (an alias: sans-serif, monospace, GTK's "Sans"; or a family installed) for Latin
@@ -77,20 +142,35 @@ static void latin_family(const char *name, char *out, size_t cap) {
   FcPatternDestroy(p);
 }
 
-static void init(void) {
-  if (!face_ui[0]) latin_family(family_ui, face_ui, sizeof face_ui);
-  if (!face_mono[0]) latin_family(MONO, face_mono, sizeof face_mono);
-  if (ctx) return;
-  fontmap = pango_cairo_font_map_new();
-  ctx = pango_font_map_create_context(fontmap);
-  pango_context_set_language(ctx, pango_language_from_string("zh-cn"));
-  pango_context_set_round_glyph_positions(ctx, FALSE);
+// A Pango context of map `fm` as every thread's is set: zh-cn, positions not rounded, plain coverage, unhinted.
+static PangoContext *context_new(PangoFontMap *fm) {
+  PangoContext *c = pango_font_map_create_context(fm);
+  pango_context_set_language(c, pango_language_from_string("zh-cn"));
+  pango_context_set_round_glyph_positions(c, FALSE);
   cairo_font_options_t *o = cairo_font_options_create();
   cairo_font_options_set_antialias(o, CAIRO_ANTIALIAS_GRAY);
   cairo_font_options_set_hint_style(o, CAIRO_HINT_STYLE_NONE);
   cairo_font_options_set_hint_metrics(o, CAIRO_HINT_METRICS_OFF);
-  pango_cairo_context_set_font_options(ctx, o);
+  pango_cairo_context_set_font_options(c, o);
   cairo_font_options_destroy(o);
+  return c;
+}
+
+// (the frames' thread's) the words' and the code's Latin faces asked of fontconfig (outside key_lock) and kept (in
+// it: a thread shaping off this one reads them there), and the Pango context made
+static void init(void) {
+  if (!face_ui[0] || !face_mono[0]) {
+    char ui[128] = "", mono[128] = "";
+    if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
+    if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
+    pthread_mutex_lock(&key_lock);
+    if (ui[0]) strcpy(face_ui, ui);
+    if (mono[0]) strcpy(face_mono, mono);
+    pthread_mutex_unlock(&key_lock);
+  }
+  if (ctx) return;
+  fontmap = pango_cairo_font_map_new();
+  ctx = context_new(fontmap);
 }
 
 // ---- UTF-16 (MoonBit's) to UTF-8 (Pango's), each UTF-8 byte's place in the UTF-16 kept ----
@@ -101,8 +181,14 @@ typedef struct {
   int *at;      // at[byte]: the UTF-16 index the byte's character starts at; at[n]: the UTF-16 length
 } utf8_text;
 
+// (t.s NULL where there is no memory for it)
 static utf8_text to_utf8(const uint16_t *u, int len) {
   utf8_text t = {malloc((size_t)len * 3 + 1), 0, malloc(((size_t)len * 3 + 1) * sizeof(int))};
+  if (!t.s || !t.at) {
+    free(t.s);
+    free(t.at);
+    return (utf8_text){NULL, 0, NULL};
+  }
   for (int i = 0; i < len;) {
     int start = i;
     uint32_t c = u[i++];
@@ -148,7 +234,21 @@ static int face_id(int style) {
 #define MB_FACE_TRY 7
 static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
-static void face_changed(int f) {
+// A face changed: said under key_lock with the change, so a thread shaping off the frames' one sees it as it next
+// makes a key (face_epoch) and makes none in the faces it began with (a face tried, f >= MB_FACE_TRY: its keys made
+// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts). Then
+// (face_changed_after, the lock let go) the frames' thread's Pango font map made anew.
+static void face_changed_locked(int f) {
+  atomic_fetch_add_explicit(&face_epoch, 1, memory_order_release);
+  if (f >= MB_FACE_TRY && f < MB_FACES) {
+    face_gen[f]++;
+    return;
+  }
+  keys_stale = 1;
+  gen_moved();
+}
+
+static void face_changed_after(void) {
   // (Pango's font map made anew where there is one: before the first text (init) there is none yet, and the faces'
   // state alone changes, the map made with it as text first asks for it)
   if (fontmap && ctx) {
@@ -160,32 +260,35 @@ static void face_changed(int f) {
     init();
     g_object_unref(fm);
   }
-  if (f >= MB_FACE_TRY && f < MB_FACES) {
-    face_gen[f]++;
-    return;
-  }
-  keys_stale = 1;
-  generation++;
 }
 
-// The file at `path` (fontconfig reads it) made part of face `f`: its family's name kept.
+// The file at `path` (fontconfig reads it) made part of face `f`: its family's name kept. (fontconfig's configuration
+// changed under fc_lock written, no thread shaping off this one asking it meanwhile; the face under key_lock after.)
 static int face_take(int f, const char *path) {
   init();
   if (f <= 0 || f >= MB_FACES) return 0;
   int count = 0;
   FcPattern *p = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count);
   FcChar8 *family = NULL;
-  int ok = p && FcPatternGetString(p, FC_FAMILY, 0, &family) == FcResultMatch && strlen((char *)family) < 128 &&
-           FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path);
+  int ok = p && FcPatternGetString(p, FC_FAMILY, 0, &family) == FcResultMatch && strlen((char *)family) < 128;
   if (ok) {
+    pthread_rwlock_wrlock(&fc_lock);
+    ok = FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path);
+    pthread_rwlock_unlock(&fc_lock);
+  }
+  if (ok) {
+    pthread_mutex_lock(&key_lock);
     strcpy(faces[f].family, (char *)family);
     faces[f].has = 1;
+    face_changed_locked(f);
+    pthread_mutex_unlock(&key_lock);
   }
   if (p) FcPatternDestroy(p);
-  if (ok) face_changed(f);
+  if (ok) face_changed_after();
   return ok;
 }
 
+// (NULL where there is no memory for it)
 static char *utf8_of(moonbit_string_t s) {
   utf8_text t = to_utf8((const uint16_t *)s, Moonbit_array_length(s));
   free(t.at);
@@ -195,7 +298,7 @@ static char *utf8_of(moonbit_string_t s) {
 int32_t mb_host_face_add(int32_t f, moonbit_string_t path, int32_t weight) {
   (void)weight;  // the files' own weights say which is which (a variable file: its named instances)
   char *p = utf8_of(path);
-  int ok = face_take(f, p);
+  int ok = p && face_take(f, p);
   free(p);
   return ok;
 }
@@ -205,6 +308,8 @@ int32_t mb_host_face_add(int32_t f, moonbit_string_t path, int32_t weight) {
 static char **font_files;
 static int n_font_files;
 static void font_files_remove(void) {
+  // (no thread shaping off the frames' one opening them meanwhile: fc_lock written)
+  pthread_rwlock_wrlock(&fc_lock);
   for (int i = 0; i < n_font_files; i++) {
     g_unlink(font_files[i]);
     g_free(font_files[i]);
@@ -212,6 +317,7 @@ static void font_files_remove(void) {
   free(font_files);
   font_files = NULL;
   n_font_files = 0;
+  pthread_rwlock_unlock(&fc_lock);
 }
 
 // A font as bytes: written to a file of this run's (fontconfig reads files), then as a file.
@@ -237,18 +343,24 @@ int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32_t weight) 
 
 void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
+  pthread_mutex_lock(&key_lock);
   faces[f].no_lig = 0;
-  if (!faces[f].has) return;
+  int had = faces[f].has;
   faces[f].has = 0;
-  face_changed(f);
+  if (had) face_changed_locked(f);
+  pthread_mutex_unlock(&key_lock);
+  if (had) face_changed_after();
 }
 
 void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   if (f <= 0 || f >= MB_FACES) return;
   int no_lig = on ? 0 : 1;
   if (faces[f].no_lig == no_lig) return;
+  pthread_mutex_lock(&key_lock);
   faces[f].no_lig = no_lig;
-  face_changed(f);
+  face_changed_locked(f);
+  pthread_mutex_unlock(&key_lock);
+  face_changed_after();
 }
 
 void mb_host_set_host_autospace(int32_t on) { (void)on; }
@@ -265,11 +377,14 @@ static int family_installed(const char *name) {
 
 int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   char *name = utf8_of(family);
-  int ok = f > 0 && f < MB_FACES && strlen(name) > 0 && strlen(name) < 128 && family_installed(name);
+  int ok = name && f > 0 && f < MB_FACES && strlen(name) > 0 && strlen(name) < 128 && family_installed(name);
   if (ok) {
+    pthread_mutex_lock(&key_lock);
     strcpy(faces[f].family, name);
     faces[f].has = 1;
-    face_changed(f);
+    face_changed_locked(f);
+    pthread_mutex_unlock(&key_lock);
+    face_changed_after();
   }
   free(name);
   return ok;
@@ -346,6 +461,8 @@ static gint ptr_str_order(gconstpointer a, gconstpointer b) {
   return c != 0 ? c : strcmp(sa, sb);
 }
 
+// (fontconfig asked in a configuration of its own, not the current one face_take adds to: no fc_lock, so a scan of every
+// font, slow on a cold cache, never keeps the frames' thread waiting to add a face)
 static void *local_font_info_worker(void *arg) {
   (void)arg;
   FcConfig *cfg = FcInitLoadConfigAndFonts();
@@ -445,10 +562,26 @@ moonbit_string_t mb_host_local_font_info(void) {
 
 // ---- a style's font and layouts ----
 
-static PangoFontDescription *desc_for(double size, int weight, int style) {
+// The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
+// where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
+// whether its ligatures are off, and its generation (face_gen: a try face's keys apart).
+typedef struct {
+  char family[128];
+  char latin_of[128];
+  int no_lig, fg;
+} face_pick;
+static void pick_face(int style, face_pick *p) {
   int face = face_id(style);
-  PangoFontDescription *d = pango_font_description_new();
   const char *family = face ? faces[face].family : (style & 2) ? face_mono : (style & 4) ? SERIF : face_ui;
+  snprintf(p->family, sizeof p->family, "%s", family);
+  p->latin_of[0] = 0;
+  if (!p->family[0] && !face) snprintf(p->latin_of, sizeof p->latin_of, "%s", (style & 2) ? MONO : family_ui);
+  p->no_lig = face > 0 && faces[face].no_lig;
+  p->fg = face_gen[face];
+}
+
+static PangoFontDescription *desc_with(const char *family, double size, int weight, int style) {
+  PangoFontDescription *d = pango_font_description_new();
   pango_font_description_set_family(d, family);
   pango_font_description_set_weight(d, (PangoWeight)weight);
   pango_font_description_set_style(d, (style & 1) ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
@@ -456,16 +589,24 @@ static PangoFontDescription *desc_for(double size, int weight, int style) {
   return d;
 }
 
+// (the frames' thread's: the faces as they are now)
+static PangoFontDescription *desc_for(double size, int weight, int style) {
+  face_pick p;
+  pick_face(style, &p);
+  return desc_with(p.family, size, weight, style);
+}
+
 // style & 8: no ligatures (words with letter spacing, each cluster spaced on its own); style & 32: digits all one
 // width (style.pion style_tabular); style & 64: a CJK face's marks narrow among Latin letters (style_proportional);
 // style & 128: fractions set diagonally (hostapi style_diagonal_fractions)
-static PangoLayout *make_layout(const char *s, int n, double size, int weight, int style) {
-  PangoLayout *l = pango_layout_new(ctx);
-  PangoFontDescription *d = desc_for(size, weight, style);
+// (in context `pc`, the face `fp`: any thread's)
+static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const char *s, int n, double size, int weight,
+                                int style) {
+  PangoLayout *l = pango_layout_new(pc);
+  PangoFontDescription *d = desc_with(fp->family, size, weight, style);
   pango_layout_set_font_description(l, d);
   pango_font_description_free(d);
-  int face = face_id(style);
-  int no_lig = face > 0 && faces[face].no_lig;
+  int no_lig = fp->no_lig;
   if ((style & (8 | 32 | 64 | 128)) || no_lig) {
     PangoAttrList *a = pango_attr_list_new();
     char f[64] = "";
@@ -481,6 +622,13 @@ static PangoLayout *make_layout(const char *s, int n, double size, int weight, i
   }
   pango_layout_set_text(l, s, n);
   return l;
+}
+
+// (the frames' thread's: its context, the faces as they are now)
+static PangoLayout *make_layout(const char *s, int n, double size, int weight, int style) {
+  face_pick p;
+  pick_face(style, &p);
+  return layout_with(ctx, &p, s, n, size, weight, style);
 }
 
 static double metric(int v) { return v / (double)PANGO_SCALE; }
@@ -549,101 +697,302 @@ static uint32_t hash(const uint16_t *s, int len, double size, int weight, int st
   return (h ^ (uint32_t)weight) * 16777619u;
 }
 
+// (under key_lock, or the frames' thread's) whether entry `e` is of these
 static int same(const glyph_entry *e, const uint16_t *s, int len, double size, int weight, int style, int fg) {
   return e->len == len && e->size == size && e->weight == weight && e->style == style && e->fg == fg &&
-         memcmp(pool + e->off, s, (size_t)len * sizeof(uint16_t)) == 0;
+         memcmp(entry_text(e), s, (size_t)len * sizeof(uint16_t)) == 0;
 }
 
+// (key_lock)
 static void table_put(int id) {
-  glyph_entry *e = &entries[id];
-  size_t i = hash(pool + e->off, e->len, e->size, e->weight, e->style, e->fg) & (table_cap - 1);
+  glyph_entry *e = entry_at(id);
+  size_t i = hash(entry_text(e), e->len, e->size, e->weight, e->style, e->fg) & (table_cap - 1);
   while (table[i]) i = (i + 1) & (table_cap - 1);
   table[i] = id + 1;
 }
 
-static int intern(const uint16_t *s, int len, double size, int weight, int style) {
-  int fg = face_gen[face_id(style)];
-  if (table_cap) {
-    size_t i = hash(s, len, size, weight, style, fg) & (table_cap - 1);
-    for (; table[i]; i = (i + 1) & (table_cap - 1))
-      if (same(&entries[table[i] - 1], s, len, size, weight, style, fg)) return table[i] - 1;
-  }
-  if (n_entries == cap_entries) {
-    cap_entries = cap_entries ? cap_entries * 2 : 1024;
-    entries = realloc(entries, sizeof(glyph_entry) * (size_t)cap_entries);
-  }
-  if (pool_len + (size_t)len > pool_cap) {
-    pool_cap = (pool_len + len) * 2 + 4096;
-    pool = realloc(pool, pool_cap * sizeof(uint16_t));
-  }
-  memcpy(pool + pool_len, s, (size_t)len * sizeof(uint16_t));
-  int id = n_entries++;
-  entries[id] = (glyph_entry){(int)pool_len, len, size, weight, style, fg, 0, 0, 0, 0, 0};
-  pool_len += len;
-  if ((size_t)n_entries * 2 > table_cap) {
-    free(table);
-    table_cap = table_cap ? table_cap * 2 : 4096;
-    table = calloc(table_cap, sizeof(int));
-    for (int j = 0; j < n_entries; j++) table_put(j);
-  } else {
-    table_put(id);
-  }
-  return id;
+// What a thread shaping off the frames' one checks the faces and keys by (mb_host_shape_detached): the generation it
+// was asked in and the epochs as it began; while all three hold, what it makes is of the table it began with.
+typedef struct {
+  int32_t gen;
+  int face_epoch, sweep_epoch;
+} shape_guard;
+
+// (under key_lock, or as the last word on them) whether `g` still holds
+static inline int guard_holds(const shape_guard *g) {
+  return atomic_load_explicit(&published_gen, memory_order_acquire) == g->gen &&
+         atomic_load_explicit(&face_epoch, memory_order_acquire) == g->face_epoch &&
+         atomic_load_explicit(&sweep_epoch, memory_order_acquire) == g->sweep_epoch;
 }
 
-// ---- shaping: the layout's clusters in the text's order, each its bytes and its advance ----
+// A key a thread found or made, with its own copy of what it is of (its text in the thread's pool): found again with
+// no lock, never read from the shared pages (which may be let go of under a thread shaping off the frames' one).
+typedef struct {
+  uint32_t h;
+  int id, len, weight, style, fg;
+  size_t off;
+  double size;
+} local_key;
 
 typedef struct {
   int start, end;  // bytes
   double adv;
 } cluster;
 
-static int by_start(const void *a, const void *b) { return ((const cluster *)a)->start - ((const cluster *)b)->start; }
+// A thread's own Pango context, scratch and keys found (shape_core): the frames' thread's is main_ctx (its Pango
+// context the global ctx, made by init); a thread shaping off it has its own (shape_ctx_mine), its context made anew
+// where the faces changed since it last shaped and its keys emptied where they or the faces did (its cached epochs),
+// let go of as the thread ends.
+typedef struct linux_shape_ctx {
+  PangoFontMap *fontmap;  // (off the frames' thread) its own map and context
+  PangoContext *pctx;
+  cluster *cs;
+  int n_cs, cs_cap;
+  local_key *lk;
+  int n_lk, lk_cap;
+  int *lk_slots;  // open addressing: lk index + 1, 0 is empty
+  size_t slot_cap;
+  uint16_t *lk_pool;
+  size_t lk_pool_len, lk_pool_cap;
+  // (off the frames' thread) what it shapes under, NULL on the frames' thread; aborted where a key asked under it
+  // found it no longer held
+  const shape_guard *guard;
+  int aborted;
+  int cached_face_epoch, cached_sweep_epoch;
+} linux_shape_ctx;
+static linux_shape_ctx main_ctx;
 
-static cluster *cs;
-static int n_cs, cs_cap;
+// What intern_key answers where the guard it was asked under no longer holds: nothing made (never a key).
+#define KEY_STALE INT_MIN
+// The most keys a thread shaping off the frames' one keeps of its own (local_key), all let go past it; the frames'
+// thread keeps all it finds until keys_sweep, which the shared table's bound, KEYS_MOST, moves on
+#define LOCAL_KEYS_MOST 4096
+// (the frames' thread's) how many times intern_key took key_lock: a test's count of keys found again without it
+static long key_lock_main_takes;
+
+static void local_clear(linux_shape_ctx *c) {
+  c->n_lk = 0;
+  c->lk_pool_len = 0;
+  if (c->lk_slots) memset(c->lk_slots, 0, c->slot_cap * sizeof(int));
+}
+
+static void local_free(linux_shape_ctx *c) {
+  free(c->lk);
+  free(c->lk_slots);
+  free(c->lk_pool);
+  c->lk = NULL;
+  c->lk_slots = NULL;
+  c->lk_pool = NULL;
+  c->n_lk = c->lk_cap = 0;
+  c->slot_cap = 0;
+  c->lk_pool_len = c->lk_pool_cap = 0;
+}
+
+static int local_find(const linux_shape_ctx *c, uint32_t h, const uint16_t *s, int len, double size, int weight,
+                      int style, int fg) {
+  if (!c->slot_cap) return -1;
+  for (size_t i = h & (c->slot_cap - 1); c->lk_slots[i]; i = (i + 1) & (c->slot_cap - 1)) {
+    const local_key *k = &c->lk[c->lk_slots[i] - 1];
+    if (k->h == h && k->len == len && k->size == size && k->weight == weight && k->style == style && k->fg == fg &&
+        memcmp(c->lk_pool + k->off, s, (size_t)len * sizeof(uint16_t)) == 0)
+      return k->id;
+  }
+  return -1;
+}
+
+static void local_slot_put(linux_shape_ctx *c, int j) {
+  size_t i = c->lk[j].h & (c->slot_cap - 1);
+  while (c->lk_slots[i]) i = (i + 1) & (c->slot_cap - 1);
+  c->lk_slots[i] = j + 1;
+}
+
+// (kept where there is memory for it; else only not found again with no lock. A text longer than a pool page, a word
+// drawn whole and never a cluster shaped, is not kept twice: found again under key_lock)
+static void local_add(linux_shape_ctx *c, uint32_t h, const uint16_t *s, int len, double size, int weight, int style,
+                      int fg, int id) {
+  if (len > POOL_PAGE_SIZE) return;
+  if (c->lk_pool_len > SIZE_MAX / 4 - (size_t)len) return;
+  if (c->n_lk == c->lk_cap) {
+    int cap = c->lk_cap ? c->lk_cap * 2 : 256;
+    local_key *lk = realloc(c->lk, sizeof *lk * (size_t)cap);
+    if (!lk) return;
+    c->lk = lk;
+    c->lk_cap = cap;
+  }
+  if (c->lk_pool_len + (size_t)len > c->lk_pool_cap) {
+    size_t cap = (c->lk_pool_len + (size_t)len) * 2 + 1024;
+    uint16_t *pool = realloc(c->lk_pool, cap * sizeof(uint16_t));
+    if (!pool) return;
+    c->lk_pool = pool;
+    c->lk_pool_cap = cap;
+  }
+  if ((size_t)(c->n_lk + 1) * 2 > c->slot_cap) {
+    size_t cap = c->slot_cap ? c->slot_cap * 2 : 512;
+    int *slots = calloc(cap, sizeof(int));
+    if (!slots) return;
+    free(c->lk_slots);
+    c->lk_slots = slots;
+    c->slot_cap = cap;
+    for (int j = 0; j < c->n_lk; j++) local_slot_put(c, j);
+  }
+  if (len) memcpy(c->lk_pool + c->lk_pool_len, s, (size_t)len * sizeof(uint16_t));
+  c->lk[c->n_lk] = (local_key){h, id, len, weight, style, fg, c->lk_pool_len, size};
+  c->lk_pool_len += (size_t)len;
+  local_slot_put(c, c->n_lk++);
+}
+
+// (intern_key's: the key in the table every thread shares, found or made under key_lock: an entry and its text put in
+// their pages before n_entries is moved past it). -1 where there is no room (KEYS_CAP, the pool's pages, memory:
+// nothing drawn of it; the keys let go of as the next frame starts where it was for want of room), KEY_STALE in its
+// place off the frames' thread; KEY_STALE, nothing made, where `g` no longer
+// holds once the lock is taken.
+static int intern_shared(uint32_t h, const uint16_t *s, int len, double size, int weight, int style, int fg,
+                         const shape_guard *g) {
+  pthread_mutex_lock(&key_lock);
+  if (!g) key_lock_main_takes++;
+  if (g && !guard_holds(g)) {
+    pthread_mutex_unlock(&key_lock);
+    return KEY_STALE;
+  }
+  int none = g ? KEY_STALE : -1;
+  if (table_cap) {
+    for (size_t i = h & (table_cap - 1); table[i]; i = (i + 1) & (table_cap - 1)) {
+      if (same(entry_at(table[i] - 1), s, len, size, weight, style, fg)) {
+        int got = table[i] - 1;
+        pthread_mutex_unlock(&key_lock);
+        return got;
+      }
+    }
+  }
+  int id = atomic_load_explicit(&n_entries, memory_order_relaxed);
+  int big = len > POOL_PAGE_SIZE;  // (a text longer than a page: kept on its own, not in the pool)
+  size_t at = pool_len;
+  if (!big && (at & (POOL_PAGE_SIZE - 1)) + (size_t)len > POOL_PAGE_SIZE)
+    at = ((at >> POOL_PAGE_SHIFT) + 1) << POOL_PAGE_SHIFT;  // (a text never across two pages)
+  int pp = (int)(at >> POOL_PAGE_SHIFT), ep = id >> KEY_PAGE_SHIFT;
+  if (id >= KEYS_CAP || (!big && pp >= POOL_PAGES) || (big && big_used > SIZE_MAX / 2 - (size_t)len)) {
+    // (no room: every key let go of as the next frame starts, keys_sweep, and made again)
+    atomic_store_explicit(&keys_full, 1, memory_order_relaxed);
+    pthread_mutex_unlock(&key_lock);
+    return none;
+  }
+  // (the pages made first, each kept once made; the table grown last, so no failure leaves it made and let go)
+  if (!big && !pool_pages[pp]) pool_pages[pp] = malloc(sizeof(uint16_t) * POOL_PAGE_SIZE);
+  if (!entries_pages[ep]) entries_pages[ep] = malloc(sizeof(glyph_entry) * KEY_PAGE_SIZE);
+  uint16_t *own = big ? malloc(sizeof(uint16_t) * (size_t)len) : NULL;
+  if ((!big && !pool_pages[pp]) || !entries_pages[ep] || (big && !own)) {
+    free(own);
+    pthread_mutex_unlock(&key_lock);
+    return none;
+  }
+  size_t want = table_cap;
+  while ((size_t)(id + 1) * 2 > want) want = want ? want * 2 : 4096;
+  int *grown = NULL;
+  if (want != table_cap && !(grown = calloc(want, sizeof(int)))) {
+    free(own);
+    pthread_mutex_unlock(&key_lock);
+    return none;
+  }
+  if (big) {
+    memcpy(own, s, (size_t)len * sizeof(uint16_t));
+    big_used += (size_t)len;
+    *entry_at(id) = (glyph_entry){0, len, own, size, weight, style, fg, 0, 0, 0, 0, 0};
+  } else {
+    if (len) memcpy(pool_at((int)at), s, (size_t)len * sizeof(uint16_t));
+    pool_len = at + (size_t)len;
+    *entry_at(id) = (glyph_entry){(int)at, len, NULL, size, weight, style, fg, 0, 0, 0, 0, 0};
+  }
+  // (the long texts kept on their own counted with the pool's: keys_sweep lets them all go past POOL_MOST)
+  atomic_store_explicit(&pool_used, pool_len + big_used, memory_order_relaxed);
+  if (grown) {
+    free(table);
+    table = grown;
+    table_cap = want;
+    for (int j = 0; j <= id; j++) table_put(j);
+  } else {
+    table_put(id);
+  }
+  atomic_store_explicit(&n_entries, id + 1, memory_order_release);
+  pthread_mutex_unlock(&key_lock);
+  return id;
+}
+
+// The key of `s` at this size, weight and style, in its face's generation `fg`, for the thread of `c`: found again in
+// its own keys with no lock, else found or made in the shared table (intern_shared: -1 where there is no room; off the
+// frames' thread KEY_STALE, nothing made, where its guard no longer holds), then kept in its own.
+static int intern_key(linux_shape_ctx *c, const uint16_t *s, int len, double size, int weight, int style, int fg) {
+  uint32_t h = hash(s, len, size, weight, style, fg);
+  int got = local_find(c, h, s, len, size, weight, style, fg);
+  if (got >= 0) return got;
+  got = intern_shared(h, s, len, size, weight, style, fg, c->guard);
+  if (got >= 0) {
+    if (c->guard && c->n_lk >= LOCAL_KEYS_MOST) local_clear(c);
+    local_add(c, h, s, len, size, weight, style, fg, got);
+  }
+  return got;
+}
+
+// (the frames' thread's: the faces as they are now)
+static int intern(const uint16_t *s, int len, double size, int weight, int style) {
+  return intern_key(&main_ctx, s, len, size, weight, style, face_gen[face_id(style)]);
+}
+
+// ---- shaping: the layout's clusters in the text's order, each its bytes and its advance ----
+
+static int by_start(const void *a, const void *b) { return ((const cluster *)a)->start - ((const cluster *)b)->start; }
 
 // A run's clusters: its glyphs grouped by the character each began from (log_clusters; in a right-to-left run the
 // glyphs go the other way), each as wide as its glyphs, as long as up to the next one's start (or the run's end).
-static void run_clusters(PangoGlyphItem *run) {
+// 0 where there is no memory for them.
+static int run_clusters(linux_shape_ctx *c, PangoGlyphItem *run) {
   PangoItem *item = run->item;
   PangoGlyphString *g = run->glyphs;
-  int first = n_cs;
+  int first = c->n_cs;
   for (int i = 0; i < g->num_glyphs; i++) {
     int at = item->offset + g->log_clusters[i];
-    int k = n_cs - 1;
-    while (k >= first && cs[k].start != at) k--;
+    int k = c->n_cs - 1;
+    while (k >= first && c->cs[k].start != at) k--;
     if (k < first) {
-      if (n_cs == cs_cap) {
-        cs_cap = cs_cap ? cs_cap * 2 : 1024;
-        cs = realloc(cs, sizeof *cs * (size_t)cs_cap);
+      if (c->n_cs == c->cs_cap) {
+        int cap = c->cs_cap ? c->cs_cap * 2 : 1024;
+        cluster *cs = realloc(c->cs, sizeof *cs * (size_t)cap);
+        if (!cs) return 0;
+        c->cs = cs;
+        c->cs_cap = cap;
       }
-      cs[n_cs++] = (cluster){at, 0, 0};
-      k = n_cs - 1;
+      c->cs[c->n_cs++] = (cluster){at, 0, 0};
+      k = c->n_cs - 1;
     }
-    cs[k].adv += metric(g->glyphs[i].geometry.width);
+    c->cs[k].adv += metric(g->glyphs[i].geometry.width);
   }
-  qsort(cs + first, (size_t)(n_cs - first), sizeof *cs, by_start);
-  for (int k = first; k < n_cs; k++) cs[k].end = k + 1 < n_cs ? cs[k + 1].start : item->offset + item->length;
+  qsort(c->cs + first, (size_t)(c->n_cs - first), sizeof *c->cs, by_start);
+  for (int k = first; k < c->n_cs; k++)
+    c->cs[k].end = k + 1 < c->n_cs ? c->cs[k + 1].start : item->offset + item->length;
+  return 1;
 }
 
-int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out) {
-  init();
-  int32_t len = Moonbit_array_length(text);
-  int32_t cap = Moonbit_array_length(out) / 4;
-  const uint16_t *s = (const uint16_t *)text;
-  if (len == 0) return 0;
-  utf8_text t = to_utf8(s, len);
-  PangoLayout *l = make_layout(t.s, t.n, size, weight, style);
-  n_cs = 0;
-  for (GSList *line = pango_layout_get_lines_readonly(l); line; line = line->next)
-    for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r; r = r->next) run_clusters(r->data);
+// The clusters of `t` laid out in context `pc` in face `fp` (c->cs, in the text's order): Pango's part, asked with
+// no key made (off the frames' thread, under fc_lock read). 0 where there is no memory for them.
+static int shape_clusters(linux_shape_ctx *c, PangoContext *pc, const face_pick *fp, const utf8_text *t, double size,
+                          int weight, int style) {
+  PangoLayout *l = layout_with(pc, fp, t->s, t->n, size, weight, style);
+  int ok = 1;
+  c->n_cs = 0;
+  for (GSList *line = pango_layout_get_lines_readonly(l); line && ok; line = line->next)
+    for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r && ok; r = r->next) ok = run_clusters(c, r->data);
   g_object_unref(l);
-  qsort(cs, (size_t)n_cs, sizeof *cs, by_start);
-  // each cluster with its UTF-16 span from its bytes'; what lies in none (a line break, a control) as its own, 0 wide
+  if (ok) qsort(c->cs, (size_t)c->n_cs, sizeof *c->cs, by_start);
+  return ok;
+}
+
+// The clusters (c->cs) put in `out`, at most `cap` of them, each with its UTF-16 span from its bytes', its advance and
+// its key (fg its face's generation); what lies in none (a line break, a control) as its own, 0 wide. -1 where a key
+// asked under c's guard found it no longer held (c->aborted).
+static int32_t clusters_out(linux_shape_ctx *c, const utf8_text *t, const uint16_t *s, int32_t len, double size,
+                            int weight, int style, int fg, double *out, int32_t cap) {
   int32_t k = 0, pos = 0;
-  for (int i = 0; i <= n_cs && k < cap; i++) {
-    int from = i < n_cs ? t.at[cs[i].start] : len;
+  for (int i = 0; i <= c->n_cs && k < cap; i++) {
+    int from = i < c->n_cs ? t->at[c->cs[i].start] : len;
     while (pos < from && k < cap) {
       out[k * 4] = pos;
       out[k * 4 + 1] = 1;
@@ -652,18 +1001,39 @@ int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_
       k++;
       pos++;
     }
-    if (i == n_cs || k >= cap) break;
-    int to = t.at[cs[i].end];
+    if (i == c->n_cs || k >= cap) break;
+    int to = t->at[c->cs[i].end];
     if (to <= pos) continue;
-    uint16_t c = s[pos];
-    int blank = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    uint16_t ch = s[pos];
+    int blank = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+    int key = blank ? -1 : intern_key(c, s + pos, to - pos, size, weight, style, fg);
+    if (key == KEY_STALE) {
+      c->aborted = 1;
+      return -1;
+    }
     out[k * 4] = pos;
     out[k * 4 + 1] = to - pos;
-    out[k * 4 + 2] = c == '\n' || c == '\r' ? 0 : cs[i].adv < 0 ? 0 : cs[i].adv;
-    out[k * 4 + 3] = blank ? -1 : intern(s + pos, to - pos, size, weight, style);
+    out[k * 4 + 2] = ch == '\n' || ch == '\r' ? 0 : c->cs[i].adv < 0 ? 0 : c->cs[i].adv;
+    out[k * 4 + 3] = key;
     k++;
     pos = to;
   }
+  return k;
+}
+
+int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out) {
+  init();
+  int32_t len = Moonbit_array_length(text);
+  int32_t cap = Moonbit_array_length(out) / 4;
+  const uint16_t *s = (const uint16_t *)text;
+  if (len == 0) return 0;
+  face_pick fp;
+  pick_face(style, &fp);
+  utf8_text t = to_utf8(s, len);
+  if (!t.s) return 0;
+  int32_t k = shape_clusters(&main_ctx, ctx, &fp, &t, size, weight, style)
+                  ? clusters_out(&main_ctx, &t, s, len, size, weight, style, fp.fg, out, cap)
+                  : 0;
   utf8_free(&t);
   return k;
 }
@@ -680,26 +1050,46 @@ int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int
 // sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph).
 #define KEYS_MOST 65536
+// (and past half the pool's room for their texts, those kept on their own counted with it: long words drawn whole fill
+// it sooner than KEYS_MOST keys)
+#define POOL_MOST ((size_t)(POOL_PAGES / 2) * POOL_PAGE_SIZE)
 static void keys_sweep(void) {
-  if (!keys_stale && n_entries <= KEYS_MOST) return;
+  if (!keys_stale && entries_n() <= KEYS_MOST && atomic_load_explicit(&pool_used, memory_order_relaxed) <= POOL_MOST &&
+      !atomic_load_explicit(&keys_full, memory_order_relaxed))
+    return;
   keys_stale = 0;
-  n_entries = 0;
-  pool_len = 0;
-  if (cap_entries > 1024) {
-    free(entries);
-    entries = NULL;
-    cap_entries = 0;
-    free(pool);
-    pool = NULL;
-    pool_cap = 0;
-  }
-  free(table);
+  // (under key_lock, the epochs and the generation moved on before the table is emptied, so a thread shaping off the
+  // frames' one never finds the new table under the epochs it began in; the old pages let go of outside it, read by no
+  // other thread once the lock is let go: another reads them only under it)
+  glyph_entry *old_entries[KEY_PAGES];
+  uint16_t *old_pool[POOL_PAGES];
+  int *old_table;
+  int old_n;
+  pthread_mutex_lock(&key_lock);
+  atomic_fetch_add_explicit(&sweep_epoch, 1, memory_order_release);
+  gen_moved();
+  memcpy(old_entries, entries_pages, sizeof old_entries);
+  memcpy(old_pool, pool_pages, sizeof old_pool);
+  memset(entries_pages, 0, sizeof entries_pages);
+  memset(pool_pages, 0, sizeof pool_pages);
+  old_table = table;
   table = NULL;
   table_cap = 0;
+  pool_len = 0;
+  big_used = 0;
+  atomic_store_explicit(&pool_used, 0, memory_order_relaxed);
+  atomic_store_explicit(&keys_full, 0, memory_order_relaxed);
+  old_n = atomic_load_explicit(&n_entries, memory_order_relaxed);
+  atomic_store_explicit(&n_entries, 0, memory_order_release);
+  pthread_mutex_unlock(&key_lock);
+  for (int i = 0; i < old_n; i++) free(old_entries[i >> KEY_PAGE_SHIFT][i & (KEY_PAGE_SIZE - 1)].big);
+  for (int p = 0; p < KEY_PAGES; p++) free(old_entries[p]);
+  for (int p = 0; p < POOL_PAGES; p++) free(old_pool[p]);
+  free(old_table);
+  local_clear(&main_ctx);
   free(held_px);
   held_px = NULL;
   held_key = -1;
-  generation++;
 }
 
 int32_t mb_host_atlas_generation(void) {
@@ -709,7 +1099,7 @@ int32_t mb_host_atlas_generation(void) {
 
 // What the atlases held is gone (linux_render.c: a context made anew, pages there was no memory for): every glyph
 // drawn again.
-void mb_text_atlas_lost(void) { generation++; }
+void mb_text_atlas_lost(void) { gen_moved(); }
 
 int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
 
@@ -724,7 +1114,7 @@ static mb_text_refusals own_refusals;
 static mb_text_refusals *refusals = &own_refusals;
 void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
 static void put_refused(void) {
-  generation++;
+  gen_moved();
   refusals->in_frame++;
   if (refusals->asked) return;
   refusals->asked = 1;
@@ -741,7 +1131,7 @@ void mb_text_set_scale(double scale) {
   frame_begins();
   if (scale == text_scale) return;
   text_scale = scale;
-  generation++;
+  gen_moved();
 }
 
 // ---- a cluster drawn: in white, a pixel round its ink, its picture held for mb_host_glyph_put ----
@@ -760,15 +1150,19 @@ static double sub_dx(int sub) {
 // Glyph `full_key` (its cluster's key and its phase) drawn, its ink moved right by its phase and the picture's edges on
 // whole pixels round it so moved.
 static void rasterize(int full_key) {
+  // (the frames' thread's context and faces made: a key may have been made off it, mb_host_shape_detached, before
+  // this thread shaped anything, or the words' family set since)
+  init();
   int key = full_key & 0x03FFFFFF;
   int sub = (full_key >> 26) & 7;
   double dx_px = sub < 4 ? sub_dx(sub) : 0.0;
-  glyph_entry *e = &entries[key];
+  glyph_entry *e = entry_at(key);
   free(held_px);
   held_px = NULL;
   held_key = -1;
   e->w = e->h = 0;
-  utf8_text t = to_utf8(pool + e->off, e->len);
+  utf8_text t = to_utf8(entry_text(e), e->len);
+  if (!t.s) return;
   PangoLayout *l = make_layout(t.s, t.n, e->size, e->weight, e->style);
   utf8_free(&t);
   PangoRectangle ink, logical;
@@ -861,12 +1255,12 @@ void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
 
 void mb_host_glyph(int32_t key, double *out) {
   int base = key >= 0 ? (key & 0x03FFFFFF) : key;
-  if (base < 0 || base >= n_entries) {
+  if (base < 0 || base >= entries_n()) {
     for (int i = 0; i < 7; i++) out[i] = 0;
     return;
   }
   rasterize(key);
-  glyph_entry *e = &entries[base];
+  glyph_entry *e = entry_at(base);
   out[0] = 0;
   out[1] = 0;
   out[2] = e->w;
@@ -929,7 +1323,7 @@ static cairo_t *ref_cr;
 static void ref_path(moonbit_string_t name, char *out, size_t cap) {
   const char *dir = getenv("MBUI_SHOT_DIR");
   char *n = utf8_of(name);
-  snprintf(out, cap, "%s/%s.png", dir ? dir : ".", n);
+  snprintf(out, cap, "%s/%s.png", dir ? dir : ".", n ? n : "");
   free(n);
 }
 
@@ -953,6 +1347,7 @@ void mb_host_ref_text(moonbit_string_t text, double size, int32_t weight, int32_
   for (int i = 0; i < 5; i++) out[i] = 0;
   if (!ref_cr) return;
   utf8_text t = to_utf8((const uint16_t *)text, Moonbit_array_length(text));
+  if (!t.s) return;
   PangoLayout *l = make_layout(t.s, t.n, size, weight, style);
   utf8_free(&t);
   PangoRectangle logical;
@@ -984,16 +1379,122 @@ int32_t mb_host_ref_frame(moonbit_string_t name) {
 }
 
 
-// Text shaped off the UI thread (hostapi::shape_detached): not on this host yet (shaped on the UI thread alone).
-int32_t mb_host_shape_detached_able(void) { return 0; }
+// ---- text shaped off the frames' thread (hostapi::shape_detached: a ui::Worker's, ui::RichPrewarmer) ----
+
+// (fc_lock read) a thread's own Pango map and context let go of
+static void shape_ctx_pango_free(linux_shape_ctx *c) {
+  if (c->pctx) g_object_unref(c->pctx);
+  if (c->fontmap) g_object_unref(c->fontmap);
+  c->pctx = NULL;
+  c->fontmap = NULL;
+}
+
+static void shape_ctx_free(linux_shape_ctx *c) {
+  if (c->pctx || c->fontmap) {
+    pthread_rwlock_rdlock(&fc_lock);
+    shape_ctx_pango_free(c);
+    pthread_rwlock_unlock(&fc_lock);
+  }
+  free(c->cs);
+  local_free(c);
+  memset(c, 0, sizeof *c);
+}
+
+// Each thread's own (shape_ctx_mine), let go of as the thread ends.
+static pthread_key_t shape_ctx_key;
+static pthread_once_t shape_ctx_once = PTHREAD_ONCE_INIT;
+static int shape_ctx_key_made;
+static _Atomic int shape_ctx_live;  // (made and not let go of yet: a test's count)
+
+static void shape_ctx_end(void *p) {
+  linux_shape_ctx *c = p;
+  if (!c) return;
+  shape_ctx_free(c);
+  free(c);
+  atomic_fetch_sub_explicit(&shape_ctx_live, 1, memory_order_relaxed);
+}
+
+static void shape_ctx_make_key(void) { shape_ctx_key_made = pthread_key_create(&shape_ctx_key, shape_ctx_end) == 0; }
+
+// This thread's own, made as it first shapes; NULL where there is no memory for it.
+static linux_shape_ctx *shape_ctx_mine(void) {
+  pthread_once(&shape_ctx_once, shape_ctx_make_key);
+  if (!shape_ctx_key_made) return NULL;
+  linux_shape_ctx *c = pthread_getspecific(shape_ctx_key);
+  if (c) return c;
+  c = calloc(1, sizeof *c);
+  if (!c) return NULL;
+  // (none shaped yet: made anew, nothing in it, as it first begins)
+  c->cached_face_epoch = -1;
+  c->cached_sweep_epoch = -1;
+  if (pthread_setspecific(shape_ctx_key, c) != 0) {
+    free(c);
+    return NULL;
+  }
+  atomic_fetch_add_explicit(&shape_ctx_live, 1, memory_order_relaxed);
+  return c;
+}
+
+// Whether text can be shaped off the UI thread (@hostapi.shape_detached_able).
+int32_t mb_host_shape_detached_able(void) { return 1; }
+
+// Text shaped on any thread but the frames' one (@hostapi.shape_detached), as mb_host_shape shapes it there (the same
+// steps in this thread's own Pango context, keyed in the shared table): its clusters (start, length, advance, key) in
+// `out`, `out_cap` doubles (at most out_cap / 4 clusters); 0 for no text; -1 where `out` holds no cluster, or the
+// glyphs' generation is not `expected_gen` as it begins, or the faces, the keys or the generation moved on before it
+// ended (no key of the faces or table it began with is put in a table the frames' thread made since).
 int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
                                int32_t out_cap, int32_t expected_gen) {
-  (void)text;
-  (void)size;
-  (void)weight;
-  (void)style;
-  (void)out;
-  (void)out_cap;
-  (void)expected_gen;
-  return -1;
+  if (!out || out_cap < 4) return -1;
+  int32_t len = text ? Moonbit_array_length(text) : 0;
+  if (len <= 0) return 0;
+  shape_guard g;
+  g.gen = atomic_load_explicit(&published_gen, memory_order_acquire);
+  g.face_epoch = atomic_load_explicit(&face_epoch, memory_order_acquire);
+  g.sweep_epoch = atomic_load_explicit(&sweep_epoch, memory_order_acquire);
+  if (g.gen != expected_gen) return -1;
+  linux_shape_ctx *c = shape_ctx_mine();
+  if (!c) return -1;
+  // (the face as it is under the guard: copied under key_lock, no Pango asked there)
+  face_pick fp;
+  pthread_mutex_lock(&key_lock);
+  int holds = guard_holds(&g);
+  if (holds) pick_face(style, &fp);
+  pthread_mutex_unlock(&key_lock);
+  if (!holds) return -1;
+  const uint16_t *s = (const uint16_t *)text;
+  utf8_text t = to_utf8(s, len);
+  if (!t.s) return -1;
+  // (Pango and fontconfig asked under fc_lock read, key_lock not held: the context made anew where the faces changed
+  // since this thread last shaped, so a face given or the words' family set is shaped in as the frames' thread does)
+  pthread_rwlock_rdlock(&fc_lock);
+  if (c->cached_face_epoch != g.face_epoch) {
+    shape_ctx_pango_free(c);
+    local_clear(c);
+    c->cached_face_epoch = g.face_epoch;
+  }
+  if (fp.latin_of[0]) latin_family(fp.latin_of, fp.family, sizeof fp.family);
+  if (!c->pctx) {
+    c->fontmap = pango_cairo_font_map_new();
+    c->pctx = c->fontmap ? context_new(c->fontmap) : NULL;
+  }
+  int shaped = c->pctx && shape_clusters(c, c->pctx, &fp, &t, size, weight, style);
+  pthread_rwlock_unlock(&fc_lock);
+  if (c->cached_sweep_epoch != g.sweep_epoch) {
+    local_clear(c);
+    c->cached_sweep_epoch = g.sweep_epoch;
+  }
+  int32_t k = -1;
+  if (shaped) {
+    c->guard = &g;
+    c->aborted = 0;
+    k = clusters_out(c, &t, s, len, size, weight, style, fp.fg, out, out_cap / 4);
+    c->guard = NULL;
+  }
+  utf8_free(&t);
+  if (k < 0 || c->aborted) {
+    c->aborted = 0;
+    return -1;
+  }
+  return guard_holds(&g) ? k : -1;
 }
