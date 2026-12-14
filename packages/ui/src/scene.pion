@@ -2278,8 +2278,8 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
     let a = self.inst
     let b = i * inst_size
     if first < 0 {
-      // (what every glyph of the line has alike: square, unbordered, unblurred, its clip and its outer's, no picture,
-      // notch, turn or fade: push_inst's)
+      // (what every glyph of the line has alike: square, unbordered, unblurred, its clip and its outer's, its rounded
+      // shapes' rects (60-63 and 40-51) among them, no picture, notch, turn or fade: push_inst's)
       for j in 0..<inst_size {
         a[b + j] = 0.0f
       }
@@ -2291,6 +2291,9 @@ fn Ctx::emit_text_line(self : Ctx, tl : TextLayout, keys : Array[Int], ox : Doub
       }
       for j in 0..<12 {
         a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
+      }
+      for j in 0..<4 {
+        a[b + 60 + j] = clip_stack[k + 24 + j].to_float()
       }
       first = b
     } else {
