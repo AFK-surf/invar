@@ -86,7 +86,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
     let b = self.nodes[i]
     let p = b.parent
     // (what is drawn off its place on purpose, by its own offset or as a layer, is not its parent's to fit)
-    if p < 0 || p >= n || self.squeeze_aside_at(i) || b.opacity <= 0.01 || ext[i * 4] > ext[i * 4 + 2] {
+    if p < 0 || p >= n || self.squeeze_aside_at(i) || self.squeeze_opacity(i) <= 0.01 || ext[i * 4] > ext[i * 4 + 2] {
       continue
     }
     let a = self.nodes[p]
@@ -127,7 +127,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
     if p >= 0 && p < n {
       let a = self.nodes[p]
       cut[i] = cut[p] || a.squeeze_cuts()
-      seen[i] = seen[p] && b.opacity > 0.01
+      seen[i] = seen[p] && self.squeeze_opacity(i) > 0.01
       // (what scrolls across shows what it holds as it is scrolled; what is drawn at another size than it is laid out at
       // clips its words where they are drawn, not laid out: as `room` below)
       if a.sideways || self.squeeze_scaled(p) {
@@ -162,7 +162,7 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
         room[i * 2 + 1] = room[p * 2 + 1]
       }
     } else {
-      seen[i] = b.opacity > 0.01
+      seen[i] = self.squeeze_opacity(i) > 0.01
       moved[i] = self.squeeze_aside_at(i)
       sight[i * 4] = -1.0e9
       sight[i * 4 + 1] = -1.0e9
@@ -291,7 +291,8 @@ fn Ctx::squeeze_said(self : Ctx) -> Array[(Int, String)] {
     let mut k = b.first
     while k >= 0 {
       let ch = self.nodes[k]
-      if !self.squeeze_aside_at(k) && ext[k * 4] <= ext[k * 4 + 2] {
+      // (nor what is not seen, itself or its group: Ctx::squeeze_opacity)
+      if !self.squeeze_aside_at(k) && self.squeeze_opacity(k) > 0.01 && ext[k * 4] <= ext[k * 4 + 2] {
         kids.push(k)
       }
       k = ch.next
@@ -324,7 +325,7 @@ fn Ctx::squeeze_words_visible(self : Ctx, i : Int) -> Bool {
   let mut alpha = 1.0
   let mut p = i
   while p >= 0 {
-    alpha = alpha * self.nodes[p].opacity
+    alpha = alpha * self.squeeze_opacity(p)
     match self.drawn_entry(p) {
       Some(e) => alpha = alpha * e.look_now().alpha
       Option::None => ()
@@ -342,9 +343,23 @@ fn Ctx::squeeze_seen(self : Ctx) -> Array[Bool] {
   for i in 0..<n {
     let b = self.nodes[i]
     let p = b.parent
-    seen[i] = (p < 0 || p >= n || seen[p]) && b.opacity > 0.01
+    seen[i] = (p < 0 || p >= n || seen[p]) && self.squeeze_opacity(i) > 0.01
   }
   seen
+}
+
+///|
+/// How opaque node `i` of the last frame is of its own: its opacity, and where it is the window tree's
+/// (Ctx::with_tree_nodes) its group's (View::group_alpha), drawn as one layer at that opacity.
+fn Ctx::squeeze_opacity(self : Ctx, i : Int) -> Double {
+  let o = self.nodes[i].opacity
+  if tree_frame_ids.length() == 0 {
+    return o
+  }
+  match (view_app.v, tree_frame_ids.get(i)) {
+    (Some(tree), Some(id)) => o * tree.group_alpha_of(id)
+    _ => o
+  }
 }
 
 ///|
@@ -467,7 +482,9 @@ fn Node::squeeze_shows(self : Node) -> Bool {
 /// a ground or words too, its picture, drawing, glass or shadow among it, as Content::draws says (tree_draws_at).
 fn Ctx::squeeze_shows_at(self : Ctx, i : Int) -> Bool {
   let b = self.nodes[i]
-  b.squeeze_shows() || (tree_draws_at.contains(i) && b.fw > 0.0 && b.fh > 0.0 && b.opacity > 0.01)
+  // (its group's opacity too, where it is the window tree's: Ctx::squeeze_opacity)
+  self.squeeze_opacity(i) > 0.01 &&
+  (b.squeeze_shows() || (tree_draws_at.contains(i) && b.fw > 0.0 && b.fh > 0.0 && b.opacity > 0.01))
 }
 
 ///|
@@ -647,7 +664,7 @@ fn Ctx::gives_beside(self : Ctx, i : Int) -> Option[Int] {
 /// short, nothing on their way keeping its width (`keep`, `Px`).
 fn Ctx::squeeze_gives(self : Ctx, k : Int) -> Bool {
   let b = self.nodes[k]
-  if b.keep || b.w is Size::Px(_) || self.squeeze_aside_at(k) || b.opacity <= 0.01 || b.fw <= squeeze_slack {
+  if b.keep || b.w is Size::Px(_) || self.squeeze_aside_at(k) || self.squeeze_opacity(k) <= 0.01 || b.fw <= squeeze_slack {
     return false
   }
   if b.kind == kind_text {
@@ -672,7 +689,7 @@ fn Ctx::shows_after(self : Ctx, k : Int) -> Bool {
   let mut ch = self.nodes[k].next
   while ch >= 0 {
     let cn = self.nodes[ch]
-    if !self.squeeze_aside_at(ch) && cn.fw > squeeze_slack && cn.opacity > 0.01 && (cn.first >= 0 || self.squeeze_shows_at(ch)) &&
+    if !self.squeeze_aside_at(ch) && cn.fw > squeeze_slack && self.squeeze_opacity(ch) > 0.01 && (cn.first >= 0 || self.squeeze_shows_at(ch)) &&
     !(shared && cn.w is Size::Fill(_)) {
       return true
     }
@@ -706,7 +723,7 @@ fn Ctx::sub_lines_beside(self : Ctx, i : Int) -> Bool {
       let mut ch = words.next
       while ch >= 0 {
         let cn = self.nodes[ch]
-        if !self.squeeze_aside_at(ch) && cn.fw > squeeze_slack && cn.opacity > 0.01 && (cn.first >= 0 || self.squeeze_shows_at(ch)) {
+        if !self.squeeze_aside_at(ch) && cn.fw > squeeze_slack && self.squeeze_opacity(ch) > 0.01 && (cn.first >= 0 || self.squeeze_shows_at(ch)) {
           // (what gives way too, or stands at neither the middle of the words nor that of their first line: as before)
           let cn_mid = cn.y + cn.fh / 2.0
           let across = (cn_mid - middle).abs() <= squeeze_slack ||
@@ -737,7 +754,7 @@ fn Ctx::sub_lines_beside(self : Ctx, i : Int) -> Bool {
 /// order), drawn, not apart from the flow: where what stands beside a title is put on its line (@sf.switch_row).
 fn Ctx::first_words_middle(self : Ctx, k : Int) -> Option[Double] {
   let b = self.nodes[k]
-  if self.squeeze_aside_at(k) || b.opacity <= 0.01 || b.fw <= squeeze_slack || b.fh <= squeeze_slack {
+  if self.squeeze_aside_at(k) || self.squeeze_opacity(k) <= 0.01 || b.fw <= squeeze_slack || b.fh <= squeeze_slack {
     return Option::None
   }
   if b.kind == kind_text || b.kind == kind_rich {
@@ -764,7 +781,7 @@ fn Ctx::first_words_middle(self : Ctx, k : Int) -> Option[Double] {
 /// Whether node `k` shows words: words of its own or in what it holds, drawn, not apart from the flow.
 fn Ctx::shows_words(self : Ctx, k : Int) -> Bool {
   let b = self.nodes[k]
-  if self.squeeze_aside_at(k) || b.opacity <= 0.01 || b.fw <= squeeze_slack || b.fh <= squeeze_slack {
+  if self.squeeze_aside_at(k) || self.squeeze_opacity(k) <= 0.01 || b.fw <= squeeze_slack || b.fh <= squeeze_slack {
     return false
   }
   if b.kind == kind_text {

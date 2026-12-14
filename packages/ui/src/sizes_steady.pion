@@ -1048,7 +1048,17 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       }
       ya[i] = pa * la
       yb[i] = pa * lb + pb
-      al[i] = palpha * n.opacity * lalpha
+      // (and its group's opacity (View::group_alpha): drawn as one layer at that opacity, what is in it seen no more
+      // than that; at 0.002 and under view_host draws none of it)
+      let ga = if has_fid {
+        match tree {
+          Some(tr) => tr.group_alpha_of(fid)
+          Option::None => 1.0
+        }
+      } else {
+        1.0
+      }
+      al[i] = palpha * n.opacity * lalpha * (if ga <= 0.002 { 0.0 } else { ga })
       by_scroll[i] = (p >= 0 && p < k && by_scroll[p]) ||
       (if has_fid {
         match tree {
