@@ -571,7 +571,8 @@ pub fn View::pointer_here(self : View) -> Option[(Double, Double)] {
 /// Where the pointer is in node `at`'s own terms as it was last placed (its holders' place and scale with it); None
 /// where it is nowhere.
 fn Tree::pointer_in(self : Tree, at : Int) -> Option[(Double, Double)] {
-  let (px, py) = self.pointer_xy
+  let px = self.pointer_x
+  let py = self.pointer_y
   if px < 0.0 || py < 0.0 || self.nodes.length() == 0 || self.last_w <= 0.0 {
     return Option::None
   }

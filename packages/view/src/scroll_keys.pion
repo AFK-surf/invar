@@ -186,8 +186,8 @@ pub fn Tree::on_old_scroll(self : Tree, f : () -> Bool, there? : (NodeId, Double
 /// Where the pointer is in the window as the tree was last told (Tree::point_at; (-1, -1) none): where an old view's
 /// list under it is found as a key comes (ui's), the tree taking the pointer's events.
 pub fn Tree::pointer_said(self : Tree) -> (Double, Double) {
-  if self.pointer_xy.0 >= 0.0 {
-    self.pointer_xy
+  if self.pointer_x >= 0.0 {
+    (self.pointer_x, self.pointer_y)
   } else {
     self.key_point
   }

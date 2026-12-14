@@ -1,0 +1,707 @@
+// Tree::drawn_one and Tree::drawn_one_into (one walk up its holders, nothing made: no map of where each holder is
+// drawn, no tuple of each, no box of the answer), Tree::bar_near_at with them, what follows the point (Tree's
+// `pointer_x`/`pointer_y`, `point_at_*`, `point_found_*` and the one `point_at_cb`) and Tree::queued's untracked
+// `then`, each against the way it was before, kept here word for word as the reference (`pdz_*_ref`).
+
+import "signals"
+
+///|
+/// Tree::drawn_one as it was before (a map of where each holder is drawn, made each call): the reference.
+fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double, Double, Double, Double, Double, Double, Int)] {
+  guard self.alive_id(id) && id.at < self.order_of.length() else { return Option::None }
+  let i = self.order_of[id.at]
+  guard i >= 0 && i < self.order.length() else { return Option::None }
+  guard self.nodes[id.at].peek_content() is Some(c) else { return Option::None }
+  // (where each of the path is drawn, by its place in the order: what a mark in it is carried by, Tree::mark_on_flight)
+  let path_drawn : collections::OrderedMap[Int, (Double, Double, Double)] = collections::ordered_map_new()
+  let path = self.drawn_path
+  path.clear()
+  let mut j = i
+  while j >= 0 {
+    path.push(j)
+    j = self.order_holder[j]
+  }
+  let g = self.pixel_grid
+  let mut rows_kids = false
+  let mut row_put = 0.0
+  let mut cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut a = 1.0
+  let mut s = 1.0
+  let mut ux = 0.0
+  let mut uy = 0.0
+  for let mut k = path.length() - 1; k >= 0; k = k - 1 {
+    let n = self.nodes[self.order[path[k]]]
+    if n.out || n.draw_flag(node_spare_hidden) {
+      return Option::None
+    }
+    // (each as Tree::each_drawn_in_order works it out: written the same, the same numbers)
+    let mut ox = n.look.extra_part.drawn_off.0
+    let mut oy = n.look.extra_part.drawn_off.1
+    if g > 0.0 && !n.look.extra_part.drawn_exact && (ox != 0.0 || oy != 0.0) {
+      ox = (ox * g).round() / g
+      oy = (oy * g).round() / g
+    }
+    let mut nx = n.lx + ox + (1.0 - n.ls) * n.lpx
+    let mut ny = n.ly + oy + (1.0 - n.ls) * n.lpy
+    let mut na = n.la
+    let mut ns = n.ls
+    let mut lx = n.lx
+    let mut ly = n.ly
+    if n.scroll_off is Some(_) {
+      let (sx, sy) = self.scroll_off_now(n)
+      nx = nx + sx
+      ny = ny + sy
+      lx = lx + sx
+      ly = ly + sy
+    }
+    if k < path.length() - 1 {
+      nx = x + s * nx
+      ny = y + s * ny
+      na = a * na * (if self.flights.length() > 0 { self.held_a(self.order[path[k + 1]]) } else { 1.0 })
+      if self.flights.length() > 0 && self.apart_hidden(self.order[path[k]]) {
+        na = 0.0
+      }
+      ns = s * ns
+      lx = ux + lx
+      ly = uy + ly
+      // (a mark over what flies, as the walk has it: Tree::mark_on_flight)
+      if n.motion.flight_mark {
+        match self.mark_on_flight(self.order[path[k]], fn(o) { collections::ordered_map_get_mapkey(path_drawn, o).unwrap_or((0.0, 0.0, 1.0)) }) {
+          Some((mx, my, ms, ma)) => {
+            nx = mx
+            ny = my
+            ns = ms
+            na = na * ma
+          }
+          Option::None => ()
+        }
+      }
+      if rows_kids && ns == 1.0 {
+        let was = ny
+        ny = row_on_grid(ny, self.rows_grid)
+        ly = row_on_grid(ly, self.rows_grid)
+        row_put = ny - was - n.life.near_rest
+        cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+      } else if rows_kids {
+        row_put = 0.0
+        cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+      } else {
+        let fi = n.motion.flip_in
+        if fi.2 != 1.0 || (fi.1 > 0.0 && self.grown_cut_at(self.order[path[k]]) > 0.0) {
+          // (as Tree::each_drawn_in_order: its row's put on the grid taken back, never over what cuts it)
+          ny = dmax(ny - row_put, dmin(ny, cut_y))
+        }
+      }
+      if n.look.clips() && ny > cut_y {
+        cut_y = ny
+      }
+    }
+    // (what it holds a page's list's rows on the grid, as the walk finds them (a slot is in no order: what it holds is
+    // its holder's))
+    rows_kids = n.input.bit(input_list_rows) && self.rows_grid > 0.0
+    x = nx
+    y = ny
+    a = na
+    s = ns
+    ux = lx
+    uy = ly
+    match n.motion.lift {
+      Some(l) => {
+        let (fx, fy, fa, fs) = self.lifted_place(n, l)
+        x = fx
+        y = fy
+        a = fa
+        s = fs
+        ux = fx
+        uy = fy
+      }
+      Option::None => if n.motion.share_stays && self.stays_hidden(n) { a = 0.0 }
+    }
+    // (held at a top, as the walk has it: View::sticky / View::sticky_section)
+    if !self.stickies.is_empty() || !self.section_stickies.is_empty() {
+      let dy = self.sticky_dy_at(path[k], self.order[path[k]], n, y, s, fn(o) { collections::opt_map_or(collections::ordered_map_get_mapkey(path_drawn, o), 0.0, fn(p) { p.1 }) }, fn(o) { collections::opt_map_or(collections::ordered_map_get_mapkey(path_drawn, o), 1.0, fn(p) { p.2 }) })
+      if dy != 0.0 {
+        y = y + dy
+        uy = uy + dy
+      }
+    }
+    // (what reveals what it holds not yet begun: none of it seen, as the walk has it: View::spatial_reveal)
+    if !self.reveals.is_empty() && self.reveal_waits(self.order[path[k]], n.gen) {
+      a = 0.0
+    }
+    path_drawn.set(path[k], (x, y, s))
+  }
+  Some((c, x, y, a, s, ux, uy, i))
+}
+
+///|
+/// Tree::bar_near_at as it was before (Tree::drawn_one's answer, Tree::input_bounds' and Tree::placed's tuples):
+/// the reference.
+fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
+  let px = self.pointer_x
+  let py = self.pointer_y
+  guard px >= 0.0 && self.nodes.length() > 0 else { return Option::None }
+  // (of the columns whose bars come out so, the last drawn the pointer is in, found there within what holds it and
+  // taking input: the innermost of those holding one another, the upper of those over one another; nothing else drawn
+  // counts, its bar's own room over it none of it. Vertical and horizontal (bar_across) scrollers track independently so
+  // a full-width horizontal scroller inside a vertical list never shadows the list's right edge while the pointer is
+  // off the horizontal scroller's foot.)
+  let mut top_v = -1
+  let mut top_v_ord = -1
+  let mut top_h = -1
+  let mut top_h_ord = -1
+  for e in self.bar_cols {
+    let (at, gen) = e
+    guard at >= 0 && at < self.nodes.length() else { continue }
+    let n = self.nodes[at]
+    guard n.live && n.gen == gen && n.input.bar_near > 0.0 && n.input.bar_near_cell is Some(_) && !self.pressless_at(at) else {
+      continue
+    }
+    match self.pdz_drawn_one_ref(NodeId::{ at: at, gen: gen }) {
+      Some((c, cx, cy, _, s, _, _, ord)) if px >= cx && py >= cy && px < cx + c.w * s && py < cy + c.h * s => {
+        let best = if n.input.bit(input_bar_across) { top_h_ord } else { top_v_ord }
+        if ord > best {
+          let (bx0, by0, bx1, by1) = self.input_bounds(NodeId::{ at: at, gen: gen })
+          if px >= bx0 && py >= by0 && px < bx1 && py < by1 {
+            if n.input.bit(input_bar_across) {
+              top_h = at
+              top_h_ord = ord
+            } else {
+              top_v = at
+              top_v_ord = ord
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let near_h = if top_h >= 0 {
+    let n = self.nodes[top_h]
+    let (_, y, sc) = self.placed(top_h)
+    let foot = y + n.flex.height * sc
+    py >= foot - n.input.bar_near && py < foot
+  } else {
+    false
+  }
+  let near_v = if top_v >= 0 {
+    let n = self.nodes[top_v]
+    let (x, _, sc) = self.placed(top_v)
+    // (along its end: its right, its left where it runs right to left, as its bar is drawn there)
+    let rtl = if signals::untracked_depth() > 0 {
+      // (untracked by the raw subscriber where tracking is off already, as every pointer move is: nothing made for it)
+      let was_sub = signals::push_untracked()
+      let r = View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl()
+      signals::pop_untracked(was_sub)
+      r
+    } else {
+      signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl() })
+    }
+    if rtl {
+      px >= x && px < x + n.input.bar_near
+    } else {
+      let right = x + n.flex.width * sc
+      px >= right - n.input.bar_near && px < right
+    }
+  } else {
+    false
+  }
+  if near_h && near_v {
+    Some(if top_h_ord > top_v_ord { top_h } else { top_v })
+  } else if near_h && top_h_ord > top_v_ord {
+    Some(top_h)
+  } else if near_v && (top_h < 0 || top_v_ord > top_h_ord || self.is_descendant_of(top_h, top_v)) {
+    Some(top_v)
+  } else {
+    Option::None
+  }
+}
+
+///|
+fn pdz_bits_eq(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+///|
+/// Every node of `t`: Tree::drawn_one, Tree::drawn_one_into and the reference agree, field for field, bit for bit.
+/// How many were drawn.
+fn pdz_drawn_all_same(t : Tree, label : String) -> Int {
+  let mut drawn = 0
+  for at in 0..<t.nodes.length() {
+    let n = t.nodes[at]
+    let id = NodeId::{ at: at, gen: n.gen }
+    let want = t.pdz_drawn_one_ref(id)
+    let got = t.drawn_one(id)
+    let into = t.drawn_one_into(id)
+    match (want, got) {
+      (Some((wc, wx, wy, wa, ws, wux, wuy, wi)), Some((gc, gx, gy, ga, gs, gux, guy, gi))) => {
+        drawn = drawn + 1
+        debug_assert(
+          wc.id == gc.id &&
+          pdz_bits_eq(wc.w, gc.w) &&
+          pdz_bits_eq(wc.h, gc.h) &&
+          pdz_bits_eq(wx, gx) &&
+          pdz_bits_eq(wy, gy) &&
+          pdz_bits_eq(wa, ga) &&
+          pdz_bits_eq(ws, gs) &&
+          pdz_bits_eq(wux, gux) &&
+          pdz_bits_eq(wuy, guy) &&
+          wi == gi,
+          "\{label}: drawn_one at \{at}: (\{wx}, \{wy}, \{wa}, \{ws}, \{wux}, \{wuy}, \{wi}) vs (\{gx}, \{gy}, \{ga}, \{gs}, \{gux}, \{guy}, \{gi})",
+        )
+        debug_assert(into, "\{label}: drawn_one_into at \{at} drawn")
+        debug_assert(
+          pdz_bits_eq(t.drawn_w, wc.w) &&
+          pdz_bits_eq(t.drawn_h, wc.h) &&
+          pdz_bits_eq(t.drawn_x, wx) &&
+          pdz_bits_eq(t.drawn_y, wy) &&
+          pdz_bits_eq(t.drawn_a, wa) &&
+          pdz_bits_eq(t.drawn_s, ws) &&
+          pdz_bits_eq(t.drawn_ux, wux) &&
+          pdz_bits_eq(t.drawn_uy, wuy) &&
+          t.drawn_i == wi,
+          "\{label}: drawn_one_into at \{at} as drawn_one",
+        )
+      }
+      (Option::None, Option::None) => debug_assert(!into, "\{label}: drawn_one_into at \{at}: none drawn")
+      _ => debug_assert(false, "\{label}: drawn_one at \{at}: one drawn, the other not")
+    }
+  }
+  drawn
+}
+
+///|
+/// Plain nested holders: offsets, scales, a pivot, fades, a list scrolled, a row hidden.
+fn pdz_plain_tree(scroll : Scroll, hidden : signals::Signal[Bool]) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(Is(Some(360.0))).height(Is(Some(400.0)))
+      root.box(fn(col : View) {
+        col.height(Is(Some(300.0))).offset(Is((3.0, 5.0)))
+        col.scrolls(scroll, fn(held : View) {
+          for r in 0..<12 {
+            held.box(fn(row : View) {
+              row.height(Is(Some(40.0))).row(Is(true)).gap(Is(4.0)).ground(Is(0xFF203040L))
+              if r % 3 == 1 {
+                row.scale(Is(0.9)).alpha(Is(0.8)).drawn_off(Is((1.3, -2.7))) |> ignore
+              }
+              row.box(fn(k : View) {
+                k.width(Is(Some(60.0))).height(Is(Some(20.0))).words(Is("r\{r}"))
+                k.box(fn(kk : View) { kk.width(Is(Some(10.0))).height(Is(Some(10.0))).ground(Is(0xFF00FF00L)) |> ignore })
+                |> ignore
+              })
+              |> ignore
+              if r == 4 {
+                row.show(fn() { !hidden.get() }, fn(h : View) {
+                  h.width(Is(Some(30.0))).height(Is(Some(30.0))).ground(Is(0xFF0000FFL)) |> ignore
+                }, at_once=true)
+              }
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(360.0, 400.0, now=0.0)
+  t
+}
+
+///|
+test "drawn_one_into: plain nested holders, scrolled, scaled and faded, as the map it made before had them" {
+  let scroll = Scroll::new()
+  let hidden = signals::signal(false)
+  let t = pdz_plain_tree(scroll, hidden)
+  debug_assert(pdz_drawn_all_same(t, "plain") > 30, "plain: most drawn")
+  scroll.put(57.25)
+  t.frame(360.0, 400.0, now=16.0)
+  debug_assert(pdz_drawn_all_same(t, "plain scrolled") > 30, "plain scrolled: most drawn")
+  hidden.set(true)
+  t.frame(360.0, 400.0, now=32.0)
+  pdz_drawn_all_same(t, "plain hidden") |> ignore
+  // (asked of what is gone, of one not in the order: none, either way)
+  debug_assert(t.drawn_one(NodeId::{ at: t.nodes.length() + 5, gen: 0 }) is Option::None, "past the nodes: none")
+  debug_assert(!t.drawn_one_into(NodeId::{ at: t.nodes.length() + 5, gen: 0 }), "past the nodes: none drawn")
+  t.dispose()
+}
+
+///|
+test "drawn_one_into: rows held at a top (View::sticky) as they scroll, as the map it made before had them" {
+  let scroll = Scroll::list()
+  let sticky0 : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.width(Is(Some(360.0))).height(Is(Some(300.0)))
+      root.scrolls(scroll, fn(rows : View) {
+        for r in 0..<10 {
+          rows.box(fn(row : View) {
+            row.width(Is(Some(340.0))).height(Is(Some(60.0))).ground(Is(0xFF112233L))
+            if r == 0 {
+              sticky0.v = Some(row.id())
+            }
+            if r == 0 || r == 4 {
+              row.sticky(Is(Some(if r == 0 { 0.0 } else { 8.0 }))) |> ignore
+            }
+            row.box(fn(k : View) { k.width(Is(Some(100.0))).height(Is(Some(16.0))).words(Is("k\{r}")) |> ignore }) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(360.0, 300.0, now=0.0)
+  debug_assert(!t.stickies.is_empty(), "sticky: said")
+  let mut now = 16.0
+  for at in [0.0, 30.5, 90.0, 245.75, 330.0] {
+    scroll.put(at)
+    t.frame(360.0, 300.0, now=now)
+    now = now + 16.0
+    debug_assert(pdz_drawn_all_same(t, "sticky at \{at}") > 10, "sticky at \{at}: drawn")
+    // (the first row held at the top as the rows scroll past it)
+    match sticky0.v {
+      Some(id) =>
+      match t.drawn_one(id) {
+        Some((_, _, y, _, _, _, _, _)) => debug_assert(y == 0.0, "sticky at \{at}: held at the top (\{y})")
+        Option::None => debug_assert(false, "sticky at \{at}: drawn")
+      }
+      Option::None => debug_assert(false, "sticky: made")
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "drawn_one_into: a list's section headings stacked (View::sticky_section), as the map it made before had them" {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(220.0)))
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k == 0 || k == 5 {
+              b.sticky_section() |> ignore
+            }
+            b.height(Is(Some(36.0)))
+            b.words(Is("grow\{k}")) |> ignore
+          })
+          |> ignore
+        },
+        est=36.0,
+        gap=8.0,
+        place=place,
+        at_once=true,
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  place.set_sections(fn(k) { k == 0 || k == 5 }, rows=fn() { (1, 0) })
+  t.frame(300.0, 220.0, now=0.0)
+  debug_assert(!t.section_stickies.is_empty(), "section sticky: said")
+  let mut now = 16.0
+  for at in [0.0, 90.0, 180.0, 212.5] {
+    sc.put(at)
+    t.frame(300.0, 220.0, now=now)
+    t.frame(300.0, 220.0, now=now + 8.0)
+    now = now + 16.0
+    debug_assert(pdz_drawn_all_same(t, "section at \{at}") > 3, "section at \{at}: drawn")
+  }
+  t.dispose()
+}
+
+///|
+test "drawn_one_into: a mark carried over what flies (View::flight_mark), as the map it made before had it" {
+  let linear = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) {
+    (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+  } }
+  let open = signals::signal(false)
+  let mark_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(thumb : View) {
+      thumb.over(Is(true)).offset(Is((10.0, 10.0))).width(Is(Some(60.0))).height(Is(Some(60.0))).shared(Is("pic"), linear, stays=true)
+      |> ignore
+    })
+    |> ignore
+    root.show(fn() { open.get() }, fn(v : View) {
+      v.over(Is(true)).offset(Is((50.0, 50.0))).width(Is(Some(200.0))).height(Is(Some(100.0))).ground(Is(0xFF334455L))
+      .shared(Is("pic"), linear, with_stays=true)
+      |> ignore
+      v.box(fn(m : View) {
+        mark_id.v = Some(m.id())
+        m.over(Is(true)).offset(Is((150.0, 70.0))).width(Is(Some(40.0))).height(Is(Some(20.0))).words(Is("0:42")).flight_mark()
+        |> ignore
+      })
+      |> ignore
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  open.set(true)
+  tree.frame(400.0, 300.0, now=0.0)
+  let mut marked = 0
+  for now in [40.0, 100.0, 150.0, 199.0] {
+    tree.frame(400.0, 300.0, now=now)
+    debug_assert(!tree.flights.is_empty(), "flight at \{now}: flying")
+    pdz_drawn_all_same(tree, "flight at \{now}") |> ignore
+    match mark_id.v {
+      Some(id) => if tree.drawn_one(id) is Some(_) { marked = marked + 1 }
+      None => ()
+    }
+  }
+  debug_assert(marked > 0, "the mark drawn on the flight's way")
+  tree.frame(400.0, 300.0, now=400.0)
+  pdz_drawn_all_same(tree, "flight landed") |> ignore
+  tree.dispose()
+}
+
+///|
+/// Every point over the window, along a grid: Tree::bar_near_at and the reference agree.
+fn pdz_bar_all_same(t : Tree, w : Double, h : Double, label : String) -> Int {
+  let mut near = 0
+  let mut y = 0.5
+  while y < h {
+    let mut x = 0.5
+    while x < w {
+      t.pointer_is(x, y)
+      let want = t.pdz_bar_near_at_ref()
+      let got = t.bar_near_at()
+      debug_assert(want == got, "\{label}: bar_near_at at (\{x}, \{y})")
+      if got is Some(_) {
+        near = near + 1
+      }
+      x = x + 3.0
+    }
+    y = y + 3.0
+  }
+  near
+}
+
+///|
+test "bar_near_at: nested, overlapping, pressless, across and cut by what bounds input, as before at every point" {
+  let show_overlay = signals::signal(false)
+  let overlay_presses = signals::signal(true)
+  let rtl = signals::signal(false)
+  let sink = ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(240.0)))
+    root.dir(Live::By(fn() { Some(if rtl.get() { Direction::Rtl } else { Direction::Ltr }) })) |> ignore
+    root.box(fn(outer : View) {
+      outer.over_at(Is((Some(0.0), Some(0.0), None, None))).width(Is(Some(200.0))).height(Is(Some(200.0)))
+      outer.reacts(fn() { outer.bar_near(16.0) }, fn(v : Bool) { if v { sink.v = sink.v + 1 } })
+      outer.box(fn(inner : View) {
+        inner.width(Is(Some(120.0))).height(Is(Some(100.0)))
+        inner.reacts(fn() { inner.bar_near(16.0) }, fn(v : Bool) { if v { sink.v = sink.v + 1 } })
+        inner.box(fn(across : View) {
+          across.width(Is(Some(120.0))).height(Is(Some(60.0)))
+          across.reacts(fn() { across.bar_near(12.0, across=true) }, fn(v : Bool) { if v { sink.v = sink.v + 1 } })
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.show(
+      fn() { show_overlay.get() },
+      fn(ov : View) {
+        ov.over_at(Is((Some(100.0), Some(20.0), None, None))).width(Is(Some(160.0))).height(Is(Some(160.0)))
+        ov.presses(By(fn() { overlay_presses.get() }))
+        ov.reacts(fn() { ov.bar_near(20.0) }, fn(v : Bool) { if v { sink.v = sink.v + 1 } })
+      },
+      at_once=true,
+    )
+    root.box(fn(clip : View) {
+      clip.over_at(Is((Some(280.0), Some(0.0), None, None))).width(Is(Some(60.0))).height(Is(Some(100.0)))
+      clip.bounds_input(Is(true))
+      clip.box(fn(b : View) {
+        b.over_at(Is((Some(0.0), Some(10.0), None, None))).width(Is(Some(100.0))).height(Is(Some(120.0))).scale(Is(0.9))
+        b.reacts(fn() { b.bar_near(50.0) }, fn(v : Bool) { if v { sink.v = sink.v + 1 } })
+        b.reacts(fn() { b.bar_near(30.0, across=true) }, fn(v : Bool) { if v { sink.v = sink.v + 1 } })
+      })
+      |> ignore
+    })
+    |> ignore
+  }, time=fn() { 0.0 })
+  t.frame(400.0, 240.0, now=0.0)
+  debug_assert(t.bar_cols.length() >= 4, "columns read (\{t.bar_cols.length()})")
+  let mut now = 16.0
+  for case in [(false, true, false), (true, true, false), (true, false, false), (false, true, true), (true, true, true)] {
+    let (shown, presses, right_to_left) = case
+    show_overlay.set(shown)
+    overlay_presses.set(presses)
+    rtl.set(right_to_left)
+    t.frame(400.0, 240.0, now=now)
+    now = now + 16.0
+    let label = "overlay \{shown}, presses \{presses}, rtl \{right_to_left}"
+    debug_assert(pdz_bar_all_same(t, 400.0, 240.0, label) > 0, "\{label}: some point along a bar")
+  }
+  t.dispose()
+}
+
+///|
+test "bar_near_at: what is tucked out of sight over the top of what scrolls it (Scroll::tucks), as before at every point" {
+  let s = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(300.0))).height(Is(Some(300.0)))
+    root.box(fn(col : View) {
+      col.height(Is(Some(300.0))).scrolls(s, fn(held : View) {
+        held.box(fn(search : View) {
+          search.height(Is(Some(80.0)))
+          s.tucks(search, fn() { 30.0 })
+          search.box(fn(b : View) {
+            b.width(Is(Some(300.0))).height(Is(Some(80.0)))
+            b.reacts(fn() { b.bar_near(40.0) }, fn(_) { () })
+          })
+          |> ignore
+        })
+        |> ignore
+        for r in 0..<20 {
+          held.box(fn(row : View) { row.height(Is(Some(30.0))).words(Is("r\{r}")) |> ignore }) |> ignore
+        }
+      })
+      |> ignore
+      col.reacts(fn() { col.bar_near(16.0) }, fn(_) { () })
+    })
+    |> ignore
+  }, time=fn() { 0.0 })
+  t.frame(300.0, 300.0, now=0.0)
+  t.frame(300.0, 300.0, now=16.0)
+  let mut tucked = 0
+  for n in t.nodes {
+    if n.live && n.input.tucked_under is Some(_) {
+      tucked = tucked + 1
+    }
+  }
+  debug_assert(tucked == 1, "tucked: one tucked (\{tucked})")
+  debug_assert(pdz_bar_all_same(t, 300.0, 300.0, "tucked") > 0, "tucked: some point along a bar")
+  s.put(20.0)
+  t.frame(300.0, 300.0, now=32.0)
+  pdz_bar_all_same(t, 300.0, 300.0, "tucked, scrolled") |> ignore
+  t.dispose()
+}
+
+///|
+test "point_at: whom it tells made once, the same every move, let go with the tree; no signal leaked" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let last = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(400.0)))
+    for i in 0..<10 {
+      root.box(fn(r : View) {
+        r.height(Is(Some(40.0))).on_press(fn() { () })
+        r.reacts(fn() { r.pointed() }, fn(on) { if on { last.v = i } })
+      })
+      |> ignore
+    }
+  }, time=fn() { 0.0 })
+  t.frame(200.0, 400.0, now=0.0)
+  debug_assert(t.point_at_cb is Option::None, "none made before the pointer moves")
+  t.point_at(10.0, 15.0)
+  let cb = match t.point_at_cb {
+    Some(cb) => cb
+    Option::None => abort("made as the pointer first moves")
+  }
+  debug_assert(last.v == 0 && t.point_at_x == 10.0 && t.point_at_y == 15.0, "over the first row")
+  for k in 0..<30 {
+    t.point_at(10.0 + k.to_double(), 15.0 + 40.0 * (k % 10).to_double())
+    debug_assert(last.v == k % 10, "over row \{k % 10}")
+    match t.point_at_cb {
+      Some(c) => debug_assert(physical_equal(c, cb), "the same one at move \{k}")
+      Option::None => debug_assert(false, "kept at move \{k}")
+    }
+    debug_assert(t.pointer_x == 10.0 + k.to_double() && t.pointer_y == 15.0 + 40.0 * (k % 10).to_double(), "where the pointer is")
+  }
+  // (followed again, nothing moved: what it found told again, kept as it was found)
+  t.point_at(39.0, 375.0)
+  debug_assert(t.point_found_ok && t.point_found_hits == t.hits, "what it found kept")
+  t.points_anew()
+  debug_assert(!t.point_found_ok && t.point_found_target == Target::Nothing && t.point_found_hover is Option::None, "found anew: nothing kept")
+  // (gone: none pointed, the pointer nowhere)
+  t.point_at(-1.0, -1.0)
+  debug_assert(t.pointer_x == -1.0 && t.pointer_y == -1.0 && t.pointed_now() is Option::None, "the pointer gone")
+  t.point_at(12.0, 55.0)
+  debug_assert(last.v == 1, "back over row 1")
+  t.dispose()
+  debug_assert(t.point_at_cb is Option::None, "let go with the tree")
+  debug_assert(!t.point_found_ok && t.point_found_hover is Option::None, "nothing found kept")
+  // (told the pointer moved once let go: nothing made, nothing kept)
+  t.point_at(20.0, 20.0)
+  debug_assert(t.point_at_cb is Option::None, "nothing kept once let go")
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+///|
+test "queued: then runs untracked under a live subscriber and gives it back as it was, the room the tree's" {
+  let t = Tree::new(fn(root : View) { root.width(Is(Some(100.0))).height(Is(Some(100.0))) |> ignore }, time=fn() { 0.0 })
+  t.frame(100.0, 100.0, now=0.0)
+  let s = signals::signal(1)
+  let other = signals::signal(0)
+  let seen_sub : Array[Bool] = []
+  let seen_room : Array[Bool] = []
+  let held : signals::Ref[Option[Bound]] = ref_new(None)
+  let stop = t.queued(fn() { s.get() }, fn(_v) {
+    seen_sub.push(signals::active_sub() is Option::None)
+    seen_room.push(
+      match current_tree_room_ref.v {
+        Some(r) => physical_equal(r, t.room)
+        Option::None => false
+      },
+    )
+    // (read here, followed by nothing: not the binding's, not the one outside it)
+    other.get() |> ignore
+  }, bound=fn(b) { held.v = Some(b) })
+  let outer_runs = ref_new(0)
+  let outer = signals::watch(fn() { outer_runs.v = outer_runs.v + 1 })
+  let b = match held.v {
+    Some(b) => b
+    Option::None => abort("bound")
+  }
+  let before = ref_new(-2)
+  let after = ref_new(-3)
+  outer.read(fn() {
+    before.v = signals::push_untracked()
+    signals::pop_untracked(before.v)
+    for _ in 0..<3 {
+      (b.run)()
+    }
+    after.v = signals::push_untracked()
+    signals::pop_untracked(after.v)
+  })
+  debug_assert(before.v >= 0 && after.v == before.v, "the subscriber outside given back as it was (\{before.v}, \{after.v})")
+  debug_assert(seen_sub.length() == 4 && !seen_sub.contains(false), "then: untracked each run (\{seen_sub.length()})")
+  debug_assert(!seen_room.contains(false), "then: in the tree's room")
+  debug_assert(physical_equal(b.moved, empty_transition_scopes), "ran: the shared empty one")
+  // (what `then` read, followed by neither)
+  other.set(5)
+  debug_assert(outer_runs.v == 0, "the subscriber outside not told of what then read")
+  t.frame(100.0, 100.0, now=16.0)
+  debug_assert(seen_sub.length() == 4, "the binding not told of what then read")
+  // (marked in a transition: run in it, its scopes kept apart from the shared empty one)
+  let in_transition : Array[Bool] = []
+  let w = signals::signal(10.0)
+  let stop2 = t.queued(fn() { w.get() }, fn(_v) { in_transition.push(transition_now()) }, at=0)
+  t.event(32.0, fn() { transition(fn() { w.set(30.0) }) })
+  t.frame(100.0, 100.0, now=48.0)
+  debug_assert(empty_transition_scopes.is_empty(), "the shared one never added to")
+  debug_assert(in_transition.length() >= 2 && in_transition[in_transition.length() - 1], "run within the transition that marked it")
+  s.set(2)
+  t.frame(100.0, 100.0, now=64.0)
+  debug_assert(seen_sub.length() == 5 && seen_sub[4], "run again by a frame: untracked")
+  stop()
+  stop2()
+  t.dispose()
+}
