@@ -361,6 +361,7 @@
     picks.clear();
     heldFiles.clear();
     dropsUnread.clear();
+    dropHoldOver = HOLD_OVER;
   }
   // a file held (Picked.held) taken by whoever sends it up: its File, let go here
   H.heldFile = (h) => { const f = heldFiles.get(h); heldFiles.delete(h); return f || null; };
@@ -372,11 +373,20 @@
   // it). Read only once the app first asks how it goes (H.pickState: dropped_pick, as a box takes them as files,
   // Ctx::on_files), as macOS's and Windows' hosts do: one nothing takes is let go (H.pickEnd: forget_dropped) with
   // nothing of it read. Folders are left out (the browser gives a folder's entry, not its files, and reading it fails);
-  // a file empty of bytes is kept. At most DROP_MOST files of a drop; one over HOLD_OVER, or once DROP_INLINE_MOST of a
-  // drop's bytes are read, held here as a pick's with hold (Picked.held, H.heldFile): the page's memory never asked
-  // for more than that by a drop. At most DROP_UNREAD drops wait unread (a page whose app never takes `mbui.drop`):
+  // a file empty of bytes is kept. At most DROP_MOST files of a drop; one over HOLD_OVER (or the app's own limit:
+  // H.setDropInlineLimit), or once DROP_INLINE_MOST of a drop's bytes are read, held here as a pick's with hold
+  // (Picked.held, H.heldFile): the page's memory never asked for more than that by a drop. At most DROP_UNREAD drops wait unread (a page whose app never takes `mbui.drop`):
   // the oldest let go as another comes, as win_files.h's pool does.
   const DROP_MOST = 50, DROP_INLINE_MOST = 256 * 1024 * 1024, DROP_UNREAD = 32;
+  // H.setDropInlineLimit(bytes) (hostapi::set_drop_inline_limit): how big a dropped file is read whole, past which it is
+  // held (HOLD_OVER till told; below 0, or not a number: HOLD_OVER again; 0: every file held, one empty of bytes too; at most DROP_INLINE_MOST).
+  // A drop's alone: H.pickStart's hold stays at HOLD_OVER. Back to HOLD_OVER as the app stops (H.stop).
+  let dropHoldOver = HOLD_OVER;
+  H.setDropInlineLimit = (bytes) => {
+    const n = Number(bytes);
+    dropHoldOver = !Number.isFinite(n) || n < 0 ? HOLD_OVER : Math.min(Math.floor(n), DROP_INLINE_MOST);
+  };
+  H.dropInlineLimit = () => dropHoldOver;
   const dropsUnread = new Set();
   const dropList = (dt) => {
     const out = [];
@@ -439,7 +449,7 @@
       list[i] = null;
       const name = String(f.name || '');
       const size = Number(f.size) || 0;
-      if (size > HOLD_OVER || inline + size > DROP_INLINE_MOST) { hold(f, name); continue; }
+      if (dropHoldOver === 0 || size > dropHoldOver || inline + size > DROP_INLINE_MOST) { hold(f, name); continue; }
       try {
         const bytes = new Uint8Array(await f.arrayBuffer());
         if (pick.cancelled || stopped) break;

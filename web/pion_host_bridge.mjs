@@ -2200,6 +2200,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.pickRelease) H.pickRelease(file | 0);
     },
+    mb_web_set_drop_inline_limit(bytes) {
+      const H = host();
+      if (H && H.setDropInlineLimit) H.setDropInlineLimit(bytes | 0);
+    },
 
     // Keep / download / save & share
     mb_web_kp_begin(namePtr, nameLen, mimePtr, mimeLen, way) {

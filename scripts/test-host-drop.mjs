@@ -3,7 +3,8 @@
 // a minimal fake DOM: said on `mbui.drop` as the desktop hosts say them (packages/ui/src/drop.pion): `over` where on
 // the canvas they are, `left` only once the last of nested dragenter/dragleave goes (or the window blurs), and a
 // `drop` naming a pick made in the drop's own event; that pick read only as the app asks (H.pickState), folders left
-// out, a file empty of bytes kept, at most 50 files, one over 16 MiB held, never read once let go (H.pickEnd).
+// out, a file empty of bytes kept, at most 50 files, one over 16 MiB (or the app's own limit: H.setDropInlineLimit)
+// held, never read once let go (H.pickEnd).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -152,6 +153,7 @@ class FakeElement extends FakeTarget {
   }
   setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; }
   setPointerCapture() {}
+  click() {}
   releasePointerCapture() {}
   getBoundingClientRect() { return this.rect || { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 }; }
   getContext(kind) { return kind === "webgl2" ? fakeGL(this) : null; }
@@ -448,6 +450,80 @@ assert.equal(H.pickState(waiting[0]), -1, "the oldest unread drop let go");
 assert.equal(H.pickState(waiting[1]), 0, "the next still waits");
 for (const w of waiting) H.pickEnd(w);
 
+// 10a. the app's own limit for a dropped file read whole (H.setDropInlineLimit: hostapi::set_drop_inline_limit); a
+// pick's hold (H.pickStart with 16) keeps 16 MiB whatever it is
+const MiB = 1024 * 1024;
+const sized = (name, size) => ({ name, size, arrayBuffer: async () => { reads++; return new ArrayBuffer(size); } });
+const neverRead = (name, size) => ({ name, size, arrayBuffer: async () => { throw new Error(`${name} is held, never read whole`); } });
+// what a drop of these files gives once read: per file, [held?, bytes read]
+const dropped = async (...files) => {
+  const did = H.dropFiles({ items: files.map(fileItem) });
+  H.pickState(did);
+  await settle();
+  assert.equal(H.pickState(did), 1, "the drop read");
+  const got = files.map((_, i) => {
+    const h = Number(H.pickInfo(did, i).split("\t")[0]);
+    if (h > 0) H.heldFile(h);
+    return [h > 0, H.pickBytes(did, i).length];
+  });
+  H.pickEnd(did);
+  return got;
+};
+assert.equal(H.dropInlineLimit(), 16 * MiB, "16 MiB till told");
+assert.deepEqual(await dropped(neverRead("17m", 17 * MiB), sized("16m", 16 * MiB)), [[true, 0], [false, 16 * MiB]],
+  "by default: one over 16 MiB held, one of 16 MiB read");
+H.setDropInlineLimit(25 * MiB);
+assert.equal(H.dropInlineLimit(), 25 * MiB);
+assert.deepEqual(await dropped(sized("20m", 20 * MiB), neverRead("26m", 26 * MiB)), [[false, 20 * MiB], [true, 0]],
+  "at 25 MiB: 20 MiB read whole, 26 MiB still held");
+{
+  const inputs = [];
+  const make = doc.createElement;
+  doc.createElement = (tag) => { const el = make(tag); if (tag === "input") inputs.push(el); return el; };
+  const pid = H.pickStart(2 + 16);
+  doc.createElement = make;
+  assert.ok(pid > 0 && inputs.length === 1, "a pick of files with hold opened");
+  const picked = neverRead("picked17m", 17 * MiB);
+  inputs[0].files = [picked];
+  inputs[0].dispatch("change");
+  await settle();
+  assert.equal(H.pickState(pid), 1);
+  const ph = Number(H.pickInfo(pid, 0).split("\t")[0]);
+  assert.ok(ph > 0, "a picked file over 16 MiB is held whatever the drops' limit");
+  assert.equal(H.heldFile(ph), picked);
+  H.pickEnd(pid);
+}
+H.setDropInlineLimit(0);
+assert.equal(H.dropInlineLimit(), 0);
+{
+  reads = 0;
+  const one = file("one", [1]), none = file("none", []);
+  const zid = H.dropFiles({ items: [fileItem(none), fileItem(one)] });
+  assert.equal(H.pickState(zid), 1, "all held: answered at once");
+  const zh = [0, 1].map((i) => Number(H.pickInfo(zid, i).split("\t")[0]));
+  assert.ok(zh[0] > 0 && zh[1] > 0, "at 0: every file held, the empty one and one of one byte");
+  assert.equal(H.heldFile(zh[0]), none, "the empty file handed over as is");
+  assert.equal(H.heldFile(zh[1]), one, "the one-byte file handed over as is");
+  H.pickEnd(zid);
+  await settle();
+  assert.equal(reads, 0, "at 0: nothing read whole");
+}
+H.setDropInlineLimit(-1);
+assert.equal(H.dropInlineLimit(), 16 * MiB, "below 0: 16 MiB again");
+assert.deepEqual(await dropped(neverRead("17m", 17 * MiB)), [[true, 0]]);
+H.setDropInlineLimit(Number.NaN);
+assert.equal(H.dropInlineLimit(), 16 * MiB, "not a number: 16 MiB");
+H.setDropInlineLimit(3.9);
+assert.equal(H.dropInlineLimit(), 3, "whole bytes");
+H.setDropInlineLimit(512 * MiB);
+assert.equal(H.dropInlineLimit(), 256 * MiB, "capped at what one drop reads whole");
+assert.deepEqual(
+  await dropped(neverRead("300m", 300 * MiB), sized("150m", 150 * MiB), neverRead("120m", 120 * MiB), sized("50m", 50 * MiB)),
+  [[true, 0], [false, 150 * MiB], [true, 0], [false, 50 * MiB]],
+  "over 256 MiB held; past 256 MiB read in the drop, the rest held");
+// (left set past the default, below the 17 MiB files held below, for the stop to put back)
+H.setDropInlineLimit(16 * MiB + 1);
+
 // 11. the app stopped (H.stop): every drop let go, what it read and held with it; none taken after
 id = H.dropFiles({ items: [fileItem(file("kept", [1, 2]))] });
 H.pickState(id);
@@ -465,7 +541,8 @@ assert.equal(H.pickState(heldDrop), -1);
 assert.equal(H.heldFile(heldStop), null, "what it held let go on stop");
 assert.equal(H.pickState(unread), -1, "an unread drop let go on stop");
 assert.equal(H.dropFiles({ items: [fileItem(file("late", [1]))] }), 0, "no drop taken after stop");
+assert.equal(H.dropInlineLimit(), 16 * MiB, "the drops' limit back to 16 MiB on stop");
 await settle();
 assert.deepEqual(outside, [], "nothing told after stop");
 
-console.log("PASS: test-host-drop.mjs (13 checks)");
+console.log("PASS: test-host-drop.mjs (14 checks)");

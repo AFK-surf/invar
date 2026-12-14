@@ -324,6 +324,7 @@ extern "C" fn mb_web_pk_name(id : Int, i : Int) -> Ptr = "mb_web_pk_name"
 extern "C" fn mb_web_pk_bytes(id : Int, i : Int) -> Ptr = "mb_web_pk_bytes"
 extern "C" fn mb_web_pk_info(id : Int, i : Int) -> Ptr = "mb_web_pk_info"
 extern "C" fn mb_web_pk_end(id : Int) -> Unit = "mb_web_pk_end"
+extern "C" fn mb_web_set_drop_inline_limit(bytes : Int) -> Unit = "mb_web_set_drop_inline_limit"
 
 // Keep / download / save & share
 extern "C" fn mb_web_kp_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64, way : Int) -> Int = "mb_web_kp_begin"
@@ -775,6 +776,7 @@ pub fn web_host() -> hostapi::Host {
   h.pk_bytes = fn(id : Int, i : Int) -> Bytes { take_raw_bytes(mb_web_pk_bytes(id, i)) }
   h.pk_info = fn(id : Int, i : Int) -> String { take_c_str(mb_web_pk_info(id, i)) }
   h.pk_end = fn(id : Int) -> Unit { mb_web_pk_end(id) }
+  h.set_drop_inline_limit = fn(bytes : Int) -> Unit { mb_web_set_drop_inline_limit(bytes) }
 
   h.kp_begin = fn(name : String, mime : String, way : Int) -> Int {
     mb_web_kp_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64(), way)

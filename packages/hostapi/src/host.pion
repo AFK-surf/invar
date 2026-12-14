@@ -247,6 +247,7 @@ pub struct Host {
   pub mut pk_bytes : (Int, Int) -> Bytes
   pub mut pk_info : (Int, Int) -> String
   pub mut pk_end : (Int) -> Unit
+  pub mut set_drop_inline_limit : (Int) -> Unit
   pub mut kp_begin : (String, String, Int) -> Int
   pub mut kp_append : (Int, Bytes) -> Int
   pub mut kp_finish : (Int) -> Unit
@@ -616,6 +617,7 @@ pub fn Host::noop() -> Host {
     pk_bytes: fn(_, _) { "".to_bytes() },
     pk_info: fn(_, _) { "" },
     pk_end: fn(_) { () },
+    set_drop_inline_limit: fn(_) { () },
     kp_begin: fn(_, _, _) { 0 },
     kp_append: fn(_, _) { 0 },
     kp_finish: fn(_) { () },

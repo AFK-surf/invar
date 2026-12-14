@@ -131,6 +131,18 @@ pub fn forget_dropped(id : Int) -> Unit {
 }
 
 ///|
+/// How big a file let go on the window may be to be read whole into `Picked.bytes` (`dropped_pick`), in bytes: one
+/// bigger is held instead (`Picked.held`, read as it goes up). Only the Web host's drops have a limit to set (16 MiB,
+/// `16 * 1024 * 1024`, till set); desktop and mobile hosts read a drop by its path or lazily, and ignore it.
+/// - `bytes < 0`: back to the 16 MiB default.
+/// - `bytes == 0`: every dropped file held, one empty of bytes too.
+/// - Above 0: at most 256 MiB, what one drop reads whole in all (past it the rest are held whatever their size).
+/// `pick(..., hold=true)` is untouched: it still holds files over 16 MiB. The limit is the page's until its app stops.
+pub fn set_drop_inline_limit(bytes : Int) -> Unit {
+  (current.v.set_drop_inline_limit)(bytes)
+}
+
+///|
 /// Reads up to 16 MiB of byte range `[start, end)` from a host-held picked file (`Picked.held > 0`) in O(chunk)
 /// memory. `Send`-clean and safe to call from background `ui::Worker` threads on iOS, Android, and Linux (dispatches
 /// through the lock-free C bridge `set_native_picked` without touching `!Send` host globals, falling back to the
