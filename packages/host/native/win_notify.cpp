@@ -29,6 +29,7 @@
 #include <roapi.h>
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
+#include <windows.applicationmodel.h>
 #include <windows.ui.notifications.h>
 #include <windows.data.xml.dom.h>
 #if defined(__has_include)
@@ -43,6 +44,7 @@
 #include <string>
 #include <vector>
 #include "win.h"
+#include "tray_hide.h"
 #include "win_badge_sched.h"
 #include "win_launch_queue.h"
 #include "win_notify_activator.h"
@@ -993,6 +995,206 @@ int32_t mb_win_reveal_file(const wchar_t *path) {
   if (!w->queue.enqueue(mb::WinLaunchOpKind::RevealFile, std::wstring(path))) return 0;
   SetEvent(w->wake_ev);
   return 1;
+}
+
+}  // extern "C"
+
+// ---- MSIX packaged-app login auto-launch (Windows.ApplicationModel.StartupTask) ----
+
+namespace {
+
+using ABI::Windows::ApplicationModel::IStartupTask;
+using ABI::Windows::ApplicationModel::IStartupTaskStatics;
+using ABI::Windows::ApplicationModel::StartupTask;
+using ABI::Windows::ApplicationModel::StartupTaskState;
+using ABI::Windows::Foundation::AsyncStatus;
+using ABI::Windows::Foundation::IAsyncOperation;
+using ABI::Windows::Foundation::IAsyncOperationCompletedHandler;
+using ABI::Windows::Foundation::Collections::IVectorView;
+
+struct StartupTaskCall {
+  std::wstring task_id;
+  bool do_set = false;
+  bool enable = false;
+  int32_t result = 0;
+  HANDLE done_ev = NULL;
+  volatile LONG refs = 2;
+
+  void release() {
+    if (InterlockedDecrement(&refs) == 0) {
+      if (done_ev) CloseHandle(done_ev);
+      delete this;
+    }
+  }
+};
+
+struct WinRtWaitState {
+  HANDLE ev = NULL;
+  volatile LONG status = (LONG)AsyncStatus::Started;
+  volatile LONG refs = 2;
+
+  void release() {
+    if (InterlockedDecrement(&refs) == 0) {
+      if (ev) CloseHandle(ev);
+      delete this;
+    }
+  }
+};
+
+template <typename TResult>
+bool wait_winrt_op(IAsyncOperation<TResult> *op, DWORD timeout_ms) {
+  if (!op) return false;
+  WinRtWaitState *ws = new (std::nothrow) WinRtWaitState();
+  if (!ws) return false;
+  ws->ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!ws->ev) {
+    delete ws;
+    return false;
+  }
+  auto handler = Callback<IAsyncOperationCompletedHandler<TResult>>(
+      [ws](IAsyncOperation<TResult> *, AsyncStatus status) -> HRESULT {
+        InterlockedExchange(&ws->status, (LONG)status);
+        SetEvent(ws->ev);
+        ws->release();
+        return S_OK;
+      });
+  if (!handler || FAILED(op->put_Completed(handler.Get()))) {
+    ws->release();
+    ws->release();
+    return false;
+  }
+  DWORD wr = WaitForSingleObject(ws->ev, timeout_ms);
+  bool ok = wr == WAIT_OBJECT_0 &&
+            (AsyncStatus)InterlockedCompareExchange(&ws->status, 0, 0) == AsyncStatus::Completed;
+  ws->release();
+  return ok;
+}
+
+int32_t run_startup_task_mta(const std::wstring &task_id, bool do_set, bool enable) {
+  HRESULT ro_hr = RoInitialize(RO_INIT_MULTITHREADED);
+  bool need_uninit = SUCCEEDED(ro_hr);
+  if (FAILED(ro_hr) && ro_hr != RPC_E_CHANGED_MODE) return 0;
+
+  int32_t result = 0;
+  {
+    HSTRING_HEADER cls_hdr;
+    HSTRING cls_str = NULL;
+    const wchar_t kClass[] = L"Windows.ApplicationModel.StartupTask";
+    ComPtr<IStartupTaskStatics> statics;
+    if (SUCCEEDED(WindowsCreateStringReference(kClass, (UINT32)(sizeof(kClass) / sizeof(kClass[0]) - 1), &cls_hdr,
+                                               &cls_str)) &&
+        SUCCEEDED(::Windows::Foundation::GetActivationFactory(cls_str, &statics)) && statics) {
+      ComPtr<IStartupTask> task;
+      if (!task_id.empty()) {
+        HSTRING_HEADER id_hdr;
+        HSTRING id_str = NULL;
+        ComPtr<IAsyncOperation<StartupTask *>> get_op;
+        if (SUCCEEDED(WindowsCreateStringReference(task_id.c_str(), (UINT32)task_id.size(), &id_hdr, &id_str)) &&
+            SUCCEEDED(statics->GetAsync(id_str, &get_op)) && wait_winrt_op(get_op.Get(), 4000)) {
+          (void)get_op->GetResults(&task);
+        }
+      } else {
+        ComPtr<IAsyncOperation<IVectorView<StartupTask *> *>> list_op;
+        if (SUCCEEDED(statics->GetForCurrentPackageAsync(&list_op)) && wait_winrt_op(list_op.Get(), 4000)) {
+          ComPtr<IVectorView<StartupTask *>> list;
+          UINT32 count = 0;
+          if (SUCCEEDED(list_op->GetResults(&list)) && list && SUCCEEDED(list->get_Size(&count)) && count > 0) {
+            (void)list->GetAt(0, &task);
+          }
+        }
+      }
+
+      if (task) {
+        StartupTaskState st = ABI::Windows::ApplicationModel::StartupTaskState_Disabled;
+        if (do_set) {
+          if (enable) {
+            ComPtr<IAsyncOperation<StartupTaskState>> req_op;
+            if (SUCCEEDED(task->RequestEnableAsync(&req_op)) && wait_winrt_op(req_op.Get(), 4000) &&
+                SUCCEEDED(req_op->GetResults(&st))) {
+              result = mb_win_startup_task_set_ok(1, (int)st);
+            }
+          } else {
+            if (SUCCEEDED(task->Disable()) && SUCCEEDED(task->get_State(&st))) {
+              result = mb_win_startup_task_set_ok(0, (int)st);
+            }
+          }
+        } else {
+          if (SUCCEEDED(task->get_State(&st))) {
+            result = mb_win_startup_task_state_enabled((int)st);
+          }
+        }
+      }
+    }
+  }
+
+  if (need_uninit) RoUninitialize();
+  return result;
+}
+
+DWORD WINAPI startup_task_thread_proc(LPVOID param) {
+  StartupTaskCall *call = static_cast<StartupTaskCall *>(param);
+  call->result = run_startup_task_mta(call->task_id, call->do_set, call->enable);
+  if (call->done_ev) SetEvent(call->done_ev);
+  call->release();
+  return 0;
+}
+
+int32_t dispatch_startup_task(const wchar_t *task_id, bool do_set, bool enable) {
+  StartupTaskCall *call = new (std::nothrow) StartupTaskCall();
+  if (!call) return 0;
+  if (task_id && *task_id) call->task_id.assign(task_id);
+  call->do_set = do_set;
+  call->enable = enable;
+  call->done_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!call->done_ev) {
+    delete call;
+    return 0;
+  }
+  HANDLE th = CreateThread(NULL, 0, startup_task_thread_proc, call, 0, NULL);
+  if (!th) {
+    CloseHandle(call->done_ev);
+    delete call;
+    return 0;
+  }
+  CloseHandle(th);
+  int32_t res = 0;
+  if (WaitForSingleObject(call->done_ev, 5000) == WAIT_OBJECT_0) {
+    res = call->result;
+  }
+  call->release();
+  return res;
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t mb_win_has_package_identity(void) {
+  static volatile LONG cached = -1;
+  LONG prev = InterlockedCompareExchange(&cached, -1, -1);
+  if (prev >= 0) return (int32_t)prev;
+  int32_t has = 0;
+  HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+  if (k32) {
+    typedef LONG(WINAPI * GetCurrentPackageFullNameFn)(UINT32 *, PWSTR);
+    GetCurrentPackageFullNameFn fn =
+        reinterpret_cast<GetCurrentPackageFullNameFn>(GetProcAddress(k32, "GetCurrentPackageFullName"));
+    if (fn) {
+      UINT32 len = 0;
+      LONG rc = fn(&len, NULL);
+      has = mb_win_package_identity_from_query((long)rc, (uint32_t)len);
+    }
+  }
+  InterlockedExchange(&cached, (LONG)has);
+  return has;
+}
+
+int32_t mb_win_startup_task_get(const wchar_t *task_id) {
+  return dispatch_startup_task(task_id, false, false);
+}
+
+int32_t mb_win_startup_task_set(const wchar_t *task_id, int32_t enabled) {
+  return dispatch_startup_task(task_id, true, enabled != 0);
 }
 
 }  // extern "C"

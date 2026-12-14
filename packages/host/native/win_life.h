@@ -1866,6 +1866,9 @@ static const WCHAR k_startup_approved_run_key[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
 int32_t mb_host_auto_launch(void) {
+  if (mb_win_has_package_identity()) {
+    return mb_win_startup_task_get(app_env(L"MBUI_STARTUP_TASK_ID"));
+  }
   WCHAR name[256];
   auto_launch_value_name(name, 256);
   HKEY key = NULL;
@@ -1904,6 +1907,9 @@ int32_t mb_host_auto_launch(void) {
 }
 
 int32_t mb_host_set_auto_launch(int32_t enabled) {
+  if (mb_win_has_package_identity()) {
+    return mb_win_startup_task_set(app_env(L"MBUI_STARTUP_TASK_ID"), enabled);
+  }
   WCHAR name[256];
   auto_launch_value_name(name, 256);
   HKEY key = NULL;
@@ -1956,7 +1962,7 @@ static int contains_releases_segment_w(const WCHAR *s) {
 // Self-heal an existing Run entry that still points directly into `\releases\<build>\` so login auto-launch
 // routes through the root stub launcher and never breaks after old-slot GC.
 static void auto_launch_heal(void) {
-  if (window_run()) return;
+  if (window_run() || mb_win_has_package_identity()) return;
   WCHAR resolved[MAX_PATH * 2];
   if (!launcher_exe_path(resolved, MAX_PATH * 2) || contains_releases_segment_w(resolved)) return;
   WCHAR name[256];

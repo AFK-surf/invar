@@ -135,4 +135,28 @@ static inline int mb_win_startup_approved_enabled(
   return (data[0] & 1u) == 0u ? 1 : 0;
 }
 
+// ABI::Windows::ApplicationModel::StartupTaskState values (windows.applicationmodel.h).
+enum {
+  MB_WIN_STARTUP_TASK_DISABLED = 0,
+  MB_WIN_STARTUP_TASK_DISABLED_BY_USER = 1,
+  MB_WIN_STARTUP_TASK_ENABLED = 2,
+  MB_WIN_STARTUP_TASK_DISABLED_BY_POLICY = 3,
+  MB_WIN_STARTUP_TASK_ENABLED_BY_POLICY = 4,
+};
+
+static inline int mb_win_startup_task_state_enabled(int state) {
+  return (state == MB_WIN_STARTUP_TASK_ENABLED || state == MB_WIN_STARTUP_TASK_ENABLED_BY_POLICY) ? 1 : 0;
+}
+
+static inline int mb_win_startup_task_set_ok(int want_enabled, int resulting_state) {
+  int is_enabled = mb_win_startup_task_state_enabled(resulting_state);
+  return (want_enabled ? is_enabled : !is_enabled) ? 1 : 0;
+}
+
+// GetCurrentPackageFullName(&len, NULL) returns ERROR_INSUFFICIENT_BUFFER (122) for packaged MSIX processes,
+// ERROR_SUCCESS (0) with len > 0 if a buffer succeeded, or APPMODEL_ERROR_NO_PACKAGE (15700) when unpackaged.
+static inline int mb_win_package_identity_from_query(long rc, uint32_t len) {
+  return (rc == 122L || (rc == 0L && len > 0u)) ? 1 : 0;
+}
+
 #endif

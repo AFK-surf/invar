@@ -308,6 +308,10 @@ int mb_win_notice_claim(void);
 // words hold `text`: 1 found
 void mb_win_notify_start(void);
 void mb_win_notify_refresh(void);
+// MSIX packaged-app login auto-launch (Windows.ApplicationModel.StartupTask, win_notify.cpp).
+int32_t mb_win_has_package_identity(void);
+int32_t mb_win_startup_task_get(const wchar_t *task_id);
+int32_t mb_win_startup_task_set(const wchar_t *task_id, int32_t enabled);
 int32_t mb_notice_drive(int32_t tap, const wchar_t *text);
 // whether someone stands for this run (win_app.c looked_at_run: scripted, driven…): a notification's words on the log
 int mb_win_looked_at_run(void);
