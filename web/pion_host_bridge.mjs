@@ -1338,6 +1338,50 @@ export function attachHostBridge(rt, perfHooks = {}) {
       return 0n;
     },
     invar_hostapi_test_shape_reset() {},
+    // No prewarm shaper thread in a page (`hostapi::prewarm_open()` is 0: ui::RichPrewarmer::new asks nothing).
+    invar_hostapi_prewarm_open() {
+      return 0;
+    },
+    invar_hostapi_prewarm_submit() {
+      return 0;
+    },
+    invar_hostapi_prewarm_cancel() {},
+    invar_hostapi_prewarm_close() {},
+    invar_hostapi_prewarm_ready() {
+      return 0;
+    },
+    invar_hostapi_prewarm_peek() {
+      return 0;
+    },
+    invar_hostapi_prewarm_take() {
+      return -1;
+    },
+    invar_hostapi_prewarm_skip() {
+      return 0;
+    },
+    invar_hostapi_prewarm_bytes() {
+      return 0n;
+    },
+    invar_hostapi_prewarm_wakes() {
+      return 0n;
+    },
+    invar_hostapi_prewarm_wakes_reset() {},
+    invar_hostapi_prewarm_started() {
+      return 0;
+    },
+    invar_hostapi_prewarm_slots() {
+      return 0;
+    },
+    invar_hostapi_prewarm_shaped() {
+      return 0n;
+    },
+    invar_hostapi_prewarm_wait_idle() {
+      return 1;
+    },
+    invar_hostapi_prewarm_test_hold() {},
+    invar_hostapi_prewarm_test_wait_held() {
+      return 0;
+    },
     // A page has no process environment: `hostapi::process_env(name)` is "" (its query parameters are `env`'s).
     invar_hostapi_env_get() {
       return -1n;

@@ -2775,8 +2775,9 @@ fn Node::rich_layout(self : Node, max_w : Double) -> Option[RichLayout] {
 ///|
 /// A paragraph cut after its `max_lines`th line in `w` (cut_to_lines's, for runs): the last line has what follows of
 /// it up to what fits with an ellipsis after it, the ellipsis in the style of the run the cut is in (a link's no
-/// link). The lines before stay as they were. Its runs, to be laid out and drawn.
-fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
+/// link). The lines before stay as they were. Its runs, to be laid out and drawn. `settle` false: the first cut tried,
+/// before it is laid out to see it fits (nothing shaped but the ellipsis).
+fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Rich {
   let count = lay.starts.length()
   let a = lay.line_start[r.max_lines - 1]
   // the run the line's words end in, by the last of it that fits
@@ -2851,7 +2852,9 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
     Rich::{ ..r, runs }
   }
   let mut out = cut_at(end, dots)
-  if !dots {
+  // (`settle` false: its first cut as it is, nothing laid out to try it: what a cut asks of the host first,
+  // RichPrewarmer's)
+  if !dots || !settle {
     return out
   }
   // (its last line wider with the dots than it was measured (a full-width mark set closer before what followed it

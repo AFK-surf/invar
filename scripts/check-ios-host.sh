@@ -234,6 +234,14 @@ REQUIRED_SYMS=(
   _invar_hostapi_call_native_idle
   _invar_hostapi_set_native_shape
   _invar_hostapi_call_native_shape
+  _invar_hostapi_prewarm_open
+  _invar_hostapi_prewarm_submit
+  _invar_hostapi_prewarm_cancel
+  _invar_hostapi_prewarm_close
+  _invar_hostapi_prewarm_ready
+  _invar_hostapi_prewarm_peek
+  _invar_hostapi_prewarm_take
+  _invar_hostapi_prewarm_skip
   _invar_hostapi_env_get
   _pion_host_run
   _pion_host_present

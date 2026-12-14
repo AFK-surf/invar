@@ -319,6 +319,14 @@ if [ -n "$NDK_CC" ]; then
     invar_hostapi_call_native_idle
     invar_hostapi_set_native_shape
     invar_hostapi_call_native_shape
+    invar_hostapi_prewarm_open
+    invar_hostapi_prewarm_submit
+    invar_hostapi_prewarm_cancel
+    invar_hostapi_prewarm_close
+    invar_hostapi_prewarm_ready
+    invar_hostapi_prewarm_peek
+    invar_hostapi_prewarm_take
+    invar_hostapi_prewarm_skip
     invar_hostapi_env_get
     pion_host_run
     pion_host_present

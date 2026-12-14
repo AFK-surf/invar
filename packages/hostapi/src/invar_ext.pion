@@ -119,6 +119,32 @@ extern "C" fn c_test_shape_cb_ptr() -> Ptr = "invar_hostapi_test_shape_cb_ptr"
 extern "C" fn c_test_shape_set_gen(g : Int) -> Unit = "invar_hostapi_test_shape_set_gen"
 extern "C" fn c_test_shape_hits() -> Int64 = "invar_hostapi_test_shape_hits"
 extern "C" fn c_test_shape_reset() -> Unit = "invar_hostapi_test_shape_reset"
+extern "C" fn c_prewarm_open() -> Int = "invar_hostapi_prewarm_open"
+extern "C" fn c_prewarm_submit(
+  h : Int,
+  seq : Int,
+  gen : Int,
+  n : Int,
+  utf8 : Ptr,
+  utf8_len : Int64,
+  meta : Ptr,
+  sizes : Ptr,
+) -> Int = "invar_hostapi_prewarm_submit"
+extern "C" fn c_prewarm_cancel(h : Int, floor : Int) -> Unit = "invar_hostapi_prewarm_cancel"
+extern "C" fn c_prewarm_close(h : Int) -> Unit = "invar_hostapi_prewarm_close"
+extern "C" fn c_prewarm_ready(h : Int) -> Int = "invar_hostapi_prewarm_ready"
+extern "C" fn c_prewarm_peek(h : Int, max_words : Int, max_doubles : Int, out : Ptr) -> Int = "invar_hostapi_prewarm_peek"
+extern "C" fn c_prewarm_take(h : Int, seq : Int, at : Int, m : Int, ns : Ptr, data : Ptr, data_cap : Int) -> Int = "invar_hostapi_prewarm_take"
+extern "C" fn c_prewarm_skip(h : Int, seq : Int) -> Int = "invar_hostapi_prewarm_skip"
+extern "C" fn c_prewarm_bytes(h : Int) -> Int64 = "invar_hostapi_prewarm_bytes"
+extern "C" fn c_prewarm_wakes() -> Int64 = "invar_hostapi_prewarm_wakes"
+extern "C" fn c_prewarm_wakes_reset() -> Unit = "invar_hostapi_prewarm_wakes_reset"
+extern "C" fn c_prewarm_started() -> Int = "invar_hostapi_prewarm_started"
+extern "C" fn c_prewarm_slots() -> Int = "invar_hostapi_prewarm_slots"
+extern "C" fn c_prewarm_shaped() -> Int64 = "invar_hostapi_prewarm_shaped"
+extern "C" fn c_prewarm_wait_idle(h : Int, ms : Int64) -> Int = "invar_hostapi_prewarm_wait_idle"
+extern "C" fn c_prewarm_test_hold(on : Int) -> Unit = "invar_hostapi_prewarm_test_hold"
+extern "C" fn c_prewarm_test_wait_held(ms : Int64) -> Int = "invar_hostapi_prewarm_test_wait_held"
 extern "C" fn c_env_get(name : Ptr, name_len : Int64, out : Ptr, cap : Int64) -> Int64 = "invar_hostapi_env_get"
 
 struct SavedNativeBridges {
@@ -1129,6 +1155,161 @@ pub fn test_shape_detached_reset() -> Unit {
   c_test_shape_reset()
 }
 
+/// A shape asked of the host's prewarm thread (`prewarm_submit`): words, size, weight, style (`shape_detached`'s).
+pub struct PrewarmWord {
+  pub text : String
+  pub size : Double
+  pub weight : Int
+  pub style : Int
+}
+
+/// A piece of a batch the host's prewarm thread answered (`prewarm_take`): the batch's number and glyph generation,
+/// the first word of the piece (`at`) and the batch's answers in all (`total`: fewer than its words where it was given
+/// up as it was shaped), and for each word of the piece, in order, its clusters' count (-1: none, a generation gone,
+/// the shaper gone or past what the handle may hold) with its clusters (4 doubles each, as `shape_detached` writes
+/// them) one word's after another in `data`. `last`: the batch's last piece (the batch let go with it).
+pub struct PrewarmAnswer {
+  pub seq : Int
+  pub gen : Int
+  pub at : Int
+  pub total : Int
+  pub ns : FixedArray[Int]
+  pub data : FixedArray[Double]
+  pub last : Bool
+}
+
+/// A handle on the host's own prewarm shaper thread (> 0; 0 where none can be had: wasm32, whose bridge has none).
+/// Main-thread API (not `Send`). Opening starts no thread: the first `prewarm_submit` does, one for the whole process,
+/// asleep while nothing waits. Words are shaped there with `shape_detached`'s shaper (`set_native_shape`), no `World`,
+/// no `scope`, no Pion closure; its answer wakes the frames once (`wake_now`'s native wake, counted by `wake_count`)
+/// till `prewarm_take` empties it. Close it with `prewarm_close`.
+pub fn prewarm_open() -> Int {
+  c_prewarm_open()
+}
+
+/// Batch `seq` of handle `h` (numbered upward), its `words` shaped off the frames' thread in glyph generation `gen`:
+/// copied, nothing of them kept here. Returns 1 when queued; 0 for a handle closed or unknown or a batch cancelled
+/// already (`prewarm_cancel`); -1 where it is past what a handle may hold (64 MB of words waiting and answers not
+/// taken, all it allocated counted), or none could be queued. No words: 0. A batch queued is always answered (unless
+/// cancelled or its handle closed).
+pub fn prewarm_submit(h : Int, seq : Int, gen : Int, words : Array[PrewarmWord]) -> Int {
+  let n = words.length()
+  if n == 0 || h <= 0 {
+    return 0
+  }
+  let sb = StringBuilder()
+  let meta : FixedArray[Int] = FixedArray::make(4 * n, 0)
+  let sizes : FixedArray[Double] = FixedArray::make(n, 0.0)
+  let mut off = 0
+  for i in 0..<n {
+    let w = words[i]
+    sb.write_string(w.text)
+    meta[4 * i] = off
+    meta[4 * i + 1] = w.text.length()
+    meta[4 * i + 2] = w.weight
+    meta[4 * i + 3] = w.style
+    sizes[i] = w.size
+    off = off + w.text.length()
+  }
+  let utf8 = sb.to_string()
+  c_prewarm_submit(h, seq, gen, n, str_data_ptr(utf8), utf8.length().to_int64(), array_data_ptr(meta), array_data_ptr(sizes))
+}
+
+/// Every batch of handle `h` numbered `floor` or less dropped: waiting, being shaped (given up before its next word)
+/// or answered and not taken; a later submit of one of them refused.
+pub fn prewarm_cancel(h : Int, floor : Int) -> Unit {
+  if h > 0 {
+    c_prewarm_cancel(h, floor)
+  }
+}
+
+/// Handle `h` closed: every batch of it let go (one being shaped, by the thread as it ends it), the handle with them.
+pub fn prewarm_close(h : Int) -> Unit {
+  if h > 0 {
+    c_prewarm_close(h)
+  }
+}
+
+/// How many batches of handle `h` the thread answered that are not taken yet.
+pub fn prewarm_ready(h : Int) -> Int {
+  if h > 0 {
+    c_prewarm_ready(h)
+  } else {
+    0
+  }
+}
+
+/// The next piece of the first batch of handle `h` answered, at most `max_words` words of it and `max_doubles` doubles
+/// of their clusters (one word at least, however long), taken (the batch let go of there with its last piece), or
+/// none: a bounded piece of work however big the batch or long its words.
+pub fn prewarm_take(h : Int, max_words~ : Int = 64, max_doubles~ : Int = 4096) -> Option[PrewarmAnswer] {
+  if h <= 0 {
+    return None
+  }
+  let head : FixedArray[Int] = FixedArray::make(6, 0)
+  if c_prewarm_peek(h, max_words, max_doubles, array_data_ptr(head)) == 0 {
+    return None
+  }
+  let ns : FixedArray[Int] = FixedArray::make(head[3], 0)
+  let data : FixedArray[Double] = FixedArray::make(head[4], 0.0)
+  let got = c_prewarm_take(h, head[0], head[2], head[3], array_data_ptr(ns), array_data_ptr(data), head[4])
+  if got < 0 {
+    return None
+  }
+  Some(PrewarmAnswer::{ seq: head[0], gen: head[1], at: head[2], total: head[5], ns, data, last: head[2] + head[3] >= head[5] })
+}
+
+/// The first batch of handle `h` answered, batch `seq`, let go untaken (what is left of it): true where it was.
+pub fn prewarm_skip(h : Int, seq : Int) -> Bool {
+  h > 0 && c_prewarm_skip(h, seq) != 0
+}
+
+/// The bytes handle `h` holds, all it allocated: words waiting or being shaped, answers not taken.
+pub fn prewarm_bytes(h : Int) -> Int64 {
+  if h > 0 {
+    c_prewarm_bytes(h)
+  } else {
+    0L
+  }
+}
+
+/// Whether the prewarm thread was started (by a first `prewarm_submit`).
+pub fn prewarm_started() -> Bool {
+  c_prewarm_started() != 0
+}
+
+/// How many prewarm handles are held: open, or closed with a batch of theirs still being shaped.
+pub fn prewarm_slots() -> Int {
+  c_prewarm_slots()
+}
+
+/// How many batches the prewarm thread went through, in all (shaped, given up or let go of).
+pub fn prewarm_batches_done() -> Int {
+  c_prewarm_shaped().to_int()
+}
+
+/// How many times the prewarm thread woke the frames, in all (`wake_count` adds them).
+pub fn prewarm_wakes() -> Int {
+  c_prewarm_wakes().to_int()
+}
+
+/// Waits at most `ms` till handle `h` has no batch waiting or being shaped, its wake given (`h` 0: none has); true once
+/// so. For tests
+/// and harnesses (it blocks the calling thread): never on the frames' thread of an app.
+pub fn prewarm_wait_idle(h : Int, ms : Int) -> Bool {
+  c_prewarm_wait_idle(h, ms.to_int64()) != 0
+}
+
+/// Tests: the prewarm thread held before each word while `on` (a batch caught being shaped).
+pub fn prewarm_test_hold(on : Bool) -> Unit {
+  c_prewarm_test_hold(if on { 1 } else { 0 })
+}
+
+/// Tests: waits at most `ms` till the prewarm thread is held before a word (`prewarm_test_hold`); true once so.
+pub fn prewarm_test_wait_held(ms : Int) -> Bool {
+  c_prewarm_test_wait_held(ms.to_int64()) != 0
+}
+
 /// The seconds since the last keyboard or pointing input anywhere on the system (not only in this app's windows), or
 /// -1.0 when the host cannot tell: iOS, Android and the Web never can, nor a desktop whose system does not say (a
 /// Linux session where no reading works), nor a test host. Read from any OS thread, never tied to frames: call it
@@ -1328,14 +1509,16 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   current_host_ext.ext = ext
 }
 
-/// Returns the total number of `wake_now()` calls recorded across all threads.
+/// Returns the total number of `wake_now()` calls recorded across all threads, and of the wakes of the host's prewarm
+/// thread (`prewarm_wakes`).
 pub fn wake_count() -> Int {
-  wake_seq.load()
+  wake_seq.load() + c_prewarm_wakes().to_int()
 }
 
 /// Resets the cross-thread `wake_now()` counter (for tests and stress harnesses).
 pub fn reset_wake_count() -> Unit {
   wake_seq.store(0)
+  c_prewarm_wakes_reset()
 }
 
 /// Thread-safe, lock-free frame wake-up callable from any background OS thread (`Send`-clean).
