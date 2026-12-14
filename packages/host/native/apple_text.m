@@ -7,8 +7,10 @@
 #include "glyph_trim.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,11 +32,41 @@ typedef struct {
   uint8_t fg_queued;
 } glyph_entry;
 
+// The glyphs' keys, each a cluster of a size, weight and style shaped (intern_at): its entry and its text in fixed
+// pages (KEY_PAGE_SIZE each, at most KEY_PAGES of them: KEYS_CAP keys, past which none is made), a page never moved
+// once made, so the frames' thread reads an entry below n_entries with no lock while a thread shaping off it
+// (mb_host_shape_detached) makes another. key_lock holds `keys`, the making of an entry and of its page (the entry and
+// its text written before n_entries is moved on past it, with release), keys_sweep's letting go of them all, and what
+// the faces are (face_descs, face_weights, face_no_lig, face_gen, autospace_override): never held round Core Text or
+// ahead_forget (ahead_lock). The pages are let go of only on the frames' thread (keys_sweep), outside the lock.
+#define KEY_PAGE_SHIFT 10
+#define KEY_PAGE_SIZE (1 << KEY_PAGE_SHIFT)
+#define KEY_PAGES 256
+#define KEYS_CAP (KEY_PAGE_SIZE * KEY_PAGES)
+static pthread_mutex_t key_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary<NSString *, NSNumber *> *keys;
-static NSMutableArray<NSString *> *texts;
-static glyph_entry *entries;
-static int n_entries, cap_entries;
+static glyph_entry *entries_pages[KEY_PAGES];
+static CFStringRef *texts_pages[KEY_PAGES];
+static _Atomic int n_entries;
+// (the frames' thread's) what the generation is, and (any thread's) what it was last said to be with the atlas's pages
+// lost (published_gen: generation + last_atlas_bumps, as mb_host_atlas_generation answers it), moved on with it;
+// sweep_epoch moves on as keys_sweep lets every key go, face_epoch as any face (or the autospacing) changes
 static int generation;
+static int32_t last_atlas_bumps;
+static _Atomic int32_t published_gen;
+static _Atomic int sweep_epoch;
+static _Atomic int face_epoch;
+
+static inline void publish_gen(void) {
+  atomic_store_explicit(&published_gen, generation + last_atlas_bumps, memory_order_release);
+}
+
+// (the frames' thread's) the keys made so far, and entry / text `k` of one of them
+static inline int entries_n(void) { return atomic_load_explicit(&n_entries, memory_order_acquire); }
+static inline glyph_entry *entry_at(int k) { return &entries_pages[k >> KEY_PAGE_SHIFT][k & (KEY_PAGE_SIZE - 1)]; }
+static inline NSString *text_at(int k) {
+  return (__bridge NSString *)texts_pages[k >> KEY_PAGE_SHIFT][k & (KEY_PAGE_SIZE - 1)];
+}
 
 moonbit_string_t mb_string_from_ns(NSString *s) {
   NSUInteger n = s.length;
@@ -152,9 +184,10 @@ static CTFontDescriptorRef han_fallback(double size, int weight, bool mono) {
 // all one width where `tabular`, its marks narrow where `proportional`, its fractions diagonal where `fractions`; Han
 // it lacks drawn as the system's font draws it at the weight its Latin is drawn at (han_fallback; monospaced where
 // `mono`), unless not `cascade` (what it fell back to before, its ascent and descent kept as lines' metrics).
-static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions, bool mono,
-                           bool cascade) {
-  NSArray<NSNumber *> *ws = face_weights[face];
+// (`descs`, `ws` and `no_lig`: face `face`'s, as face_descs, face_weights and face_no_lig say it, or a copy taken of
+// them under key_lock off the frames' thread: font_snap)
+static CTFontRef face_font_of(int face, NSArray *descs, NSArray<NSNumber *> *ws, bool no_lig, double size, int weight,
+                              bool tabular, bool proportional, bool fractions, bool mono, bool cascade) {
   NSUInteger best = 0;
   int bestd = INT_MAX;
   for (NSUInteger i = 0; i < ws.count; i++) {
@@ -165,7 +198,7 @@ static CTFontRef face_font(int face, double size, int weight, bool tabular, bool
       best = i;
     }
   }
-  CTFontDescriptorRef d = (__bridge CTFontDescriptorRef)face_descs[face][best];
+  CTFontDescriptorRef d = (__bridge CTFontDescriptorRef)descs[best];
   CTFontDescriptorRef at = NULL;
   if (ws[best].intValue == 0) {
     // 'wght': the variable file at this weight
@@ -179,7 +212,7 @@ static CTFontRef face_font(int face, double size, int weight, bool tabular, bool
     [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"cv11", (__bridge id)kCTFontOpenTypeFeatureValue : @1}];
     [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"ss01", (__bridge id)kCTFontOpenTypeFeatureValue : @1}];
   }
-  if (face_no_lig[face]) {
+  if (no_lig) {
     [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"calt", (__bridge id)kCTFontOpenTypeFeatureValue : @0}];
     [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"liga", (__bridge id)kCTFontOpenTypeFeatureValue : @0}];
     [fs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"clig", (__bridge id)kCTFontOpenTypeFeatureValue : @0}];
@@ -200,6 +233,13 @@ static CTFontRef face_font(int face, double size, int weight, bool tabular, bool
   return f;
 }
 
+// (the frames' thread's) face_font_of in face `face` as it is now
+static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions,
+                           bool mono, bool cascade) {
+  return face_font_of(face, face_descs[face], face_weights[face], face_no_lig[face], size, weight, tabular,
+                      proportional, fractions, mono, cascade);
+}
+
 // what is asked to be drawn ahead (below), let go
 static void ahead_forget(void);
 
@@ -212,15 +252,19 @@ static int keys_stale;  // the keys made before forgotten as the next frame star
 // attributes a line is shaped and drawn with in it (line_attrs_for), by flags (1: no ligatures, 2: said to be English),
 // each built once. At most FONT_CACHE_CAP of them (far more than a screen's sizes: a scale between its ends asked of
 // every size would otherwise keep each passing size's font and its Core Text tables for good), the one used longest ago
-// let go to make room for another. Only the frames' thread's; an entry's pointer is not kept past the next call (the
-// table grows by realloc, an entry is let go and its slot taken), its font and attributes are where retained (Core
-// Foundation's, on the heap: what is drawn ahead holds its attributes itself, MBAhead's attrs).
+// let go to make room for another. A thread's own (shape_ctx: the frames' thread's main_ctx, each thread shaping off it
+// its own); an entry's pointer is not kept past the next call (the table grows by realloc, an entry is let go and its
+// slot taken), its font and attributes are where retained (Core Foundation's, on the heap: what is drawn ahead holds
+// its attributes itself, MBAhead's attrs).
 #define FONT_CACHE_CAP 256
 typedef struct {
   double size;
   int weight, style;
   uint64_t used;  // when last asked (font_tick, 64 bits: never wraps): the least recently used let go first
   CTFontRef font;
+  // what the font was made in, as the faces were then (font_snap): the face it is set in, its line flags (line_flags)
+  // and the face's generation (face_gen)
+  int face, lflags, fg;
   double metrics[6];
   uint8_t metrics_ready;  // 1: its own metrics measured (metrics[0..2, 5]); 2: Han's fallback's (metrics[3..4])
   // (its cap height, mb_host_font_cap_height, once asked)
@@ -228,10 +272,56 @@ typedef struct {
   double cap_height;
   CFDictionaryRef line_attrs[4];
 } font_entry;
-static font_entry *font_cache;
-static int n_fonts, cap_fonts, last_font_idx = -1;
-static uint64_t font_tick;
-static int fonts_made;  // fonts made (make_font) since the start: a test's count of what was made again
+
+typedef struct bmp_keys bmp_keys;
+
+// What a thread shaping off the frames' thread checks the faces and keys by (mb_host_shape_detached): the generation it
+// was asked in and the epochs as it began; while all three hold, what it makes is of the table it began with.
+typedef struct {
+  int32_t gen;
+  int face_epoch, sweep_epoch;
+} shape_guard;
+
+// (under key_lock, or as the frames' thread's last word on them) whether `g` still holds
+static inline bool guard_holds(const shape_guard *g) {
+  return atomic_load_explicit(&published_gen, memory_order_acquire) == g->gen &&
+         atomic_load_explicit(&face_epoch, memory_order_acquire) == g->face_epoch &&
+         atomic_load_explicit(&sweep_epoch, memory_order_acquire) == g->sweep_epoch;
+}
+
+// A thread's own tables and scratch for shaping (shape_line_ctx): the frames' thread's is main_ctx, kept as the faces
+// change (face_changed); a thread shaping off it has its own (shape_ctx_mine), emptied as it begins where the faces or
+// keys changed since it last shaped (its cached epochs), let go of as the thread ends.
+typedef struct shape_ctx {
+  font_entry *font_cache;
+  int n_fonts, cap_fonts, last_font_idx;
+  uint64_t font_tick;
+  bmp_keys *bmp_cache;
+  int n_bmp, cap_bmp, last_bmp;
+  uint64_t bmp_tick;
+  // shape_line's scratch
+  uint8_t *from, *simple, *glyph_ok;
+  double *glyph_adv, *glyph_x, *run_end_x;
+  size_t char_cap;
+  CFIndex *idx;
+  CGPoint *pos;
+  CGGlyph *glyphs;
+  size_t glyph_cap;
+  CGSize *base_adv;
+  size_t base_cap;
+  // (off the frames' thread) what it shapes under, NULL on the frames' thread; set where a key or font asked under it
+  // found it no longer held
+  const shape_guard *guard;
+  int aborted;
+  int cached_face_epoch, cached_sweep_epoch;
+  // the keys this thread found or made, by their strings (intern_key: an NSMutableDictionary retained, found again
+  // with no lock), emptied with the table they are of (keys_sweep, shape_ctx_clear) and, off the frames' thread, past
+  // LOCAL_KEYS_MOST
+  void *local_keys;
+} shape_ctx;
+static shape_ctx main_ctx = {.last_font_idx = -1, .last_bmp = -1};
+// fonts made on the frames' thread (make_font) since the start: a test's count of what was made again
+static int fonts_made;
 
 // an entry's font and attributes let go of (it is then empty)
 static void font_entry_release(font_entry *e) {
@@ -243,38 +333,50 @@ static void font_entry_release(font_entry *e) {
   e->font = NULL;
 }
 
-static void font_cache_clear(void) {
-  for (int i = 0; i < n_fonts; i++) font_entry_release(&font_cache[i]);
-  n_fonts = 0;
-  last_font_idx = -1;
-  font_tick = 0;
+static void ctx_font_cache_clear(shape_ctx *c) {
+  for (int i = 0; i < c->n_fonts; i++) font_entry_release(&c->font_cache[i]);
+  c->n_fonts = 0;
+  c->last_font_idx = -1;
+  c->font_tick = 0;
 }
 
-// the table and its room let go of (no window shown: mb_text_trim)
-static void font_cache_free(void) {
-  font_cache_clear();
-  free(font_cache);
-  font_cache = NULL;
-  cap_fonts = 0;
+// the table and its room let go of
+static void ctx_font_cache_free(shape_ctx *c) {
+  ctx_font_cache_clear(c);
+  free(c->font_cache);
+  c->font_cache = NULL;
+  c->cap_fonts = 0;
 }
+
+static void font_cache_clear(void) { ctx_font_cache_clear(&main_ctx); }
+// (no window shown: mb_text_trim)
+static void font_cache_free(void) { ctx_font_cache_free(&main_ctx); }
 static void bmp_forget_face(int32_t face);
 static void bmp_invalidate_ascii_nom(void);
 
-static void face_changed(int32_t face) {
+// A face changed (or the autospacing): said under key_lock, so a thread shaping off the frames' one sees it as it next
+// makes a font or a key (face_epoch) and makes neither in the faces it began with (a face tried, face >= MB_FACE_TRY,
+// its keys made anew with its face_gen; any other, the generation moved on and every key let go as the next frame
+// starts). Then (face_changed_after, the lock let go) what the frames' thread kept of the faces before.
+static void face_changed_locked(int32_t face) {
+  atomic_fetch_add_explicit(&face_epoch, 1, memory_order_release);
+  if (face >= MB_FACE_TRY && face < MB_FACES) {
+    face_gen[face]++;
+    return;
+  }
+  generation++;
+  publish_gen();
+  keys_stale = 1;
+}
+
+static void face_changed_after(int32_t face) {
   font_cache_clear();
   ahead_forget();
   if (face >= MB_FACE_TRY && face < MB_FACES) {
-    face_gen[face]++;
     bmp_forget_face(face);
     return;
   }
   bmp_invalidate_ascii_nom();
-  generation++;
-  keys_stale = 1;
-}
-
-static void faces_changed(void) {
-  face_changed(0);
 }
 
 void mb_host_request_frame(void);
@@ -290,6 +392,7 @@ static mb_text_refusals *refusals = &own_refusals;
 void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
 static void put_refused(void) {
   generation++;
+  publish_gen();
   refusals->in_frame++;
   if (refusals->asked) return;
   refusals->asked = 1;
@@ -310,6 +413,7 @@ void mb_text_set_scale(double scale) {
   text_scale = scale;
   ahead_forget();
   generation++;
+  publish_gen();
 }
 
 int32_t mb_host_face_add(int32_t face, moonbit_string_t path, int32_t weight) {
@@ -320,14 +424,17 @@ int32_t mb_host_face_add(int32_t face, moonbit_string_t path, int32_t weight) {
     if (ds) CFRelease(ds);
     return 0;
   }
+  pthread_mutex_lock(&key_lock);
   if (!face_descs[face]) {
     face_descs[face] = [NSMutableArray new];
     face_weights[face] = [NSMutableArray new];
   }
   [face_descs[face] addObject:(__bridge id)CFArrayGetValueAtIndex(ds, 0)];
   [face_weights[face] addObject:@(weight)];
+  face_changed_locked(face);
+  pthread_mutex_unlock(&key_lock);
   CFRelease(ds);
-  face_changed(face);
+  face_changed_after(face);
   return 1;
 }
 
@@ -337,13 +444,16 @@ int32_t mb_host_face_add_bytes(int32_t face, moonbit_bytes_t data, int32_t weigh
   CTFontDescriptorRef desc = CTFontManagerCreateFontDescriptorFromData(d);
   CFRelease(d);
   if (!desc) return 0;
+  pthread_mutex_lock(&key_lock);
   if (!face_descs[face]) {
     face_descs[face] = [NSMutableArray new];
     face_weights[face] = [NSMutableArray new];
   }
   [face_descs[face] addObject:(__bridge_transfer id)desc];
   [face_weights[face] addObject:@(weight)];
-  face_changed(face);
+  face_changed_locked(face);
+  pthread_mutex_unlock(&key_lock);
+  face_changed_after(face);
   return 1;
 }
 
@@ -378,9 +488,18 @@ int32_t mb_host_face_add_family(int32_t face, moonbit_string_t family) {
   }
   CFRelease(ds);
   if (descs.count == 0) return 0;
+  // (the arrays they were in let go of outside the lock)
+  NSMutableArray *old_descs, *old_weights;
+  pthread_mutex_lock(&key_lock);
+  old_descs = face_descs[face];
+  old_weights = face_weights[face];
   face_descs[face] = descs;
   face_weights[face] = weights;
-  face_changed(face);
+  face_changed_locked(face);
+  pthread_mutex_unlock(&key_lock);
+  (void)old_descs;  // (let go of here, the lock let go of)
+  (void)old_weights;
+  face_changed_after(face);
   return 1;
 }
 
@@ -409,19 +528,27 @@ moonbit_string_t mb_host_local_font_families(void) {
 
 void mb_host_face_clear(int32_t face) {
   if (face <= 0 || face >= MB_FACES) return;
+  pthread_mutex_lock(&key_lock);
   face_no_lig[face] = false;
-  if (!face_descs[face].count) return;
-  [face_descs[face] removeAllObjects];
-  [face_weights[face] removeAllObjects];
-  face_changed(face);
+  bool had = face_descs[face].count > 0;
+  if (had) {
+    [face_descs[face] removeAllObjects];
+    [face_weights[face] removeAllObjects];
+    face_changed_locked(face);
+  }
+  pthread_mutex_unlock(&key_lock);
+  if (had) face_changed_after(face);
 }
 
 void mb_host_face_set_ligatures(int32_t face, int32_t on) {
   if (face <= 0 || face >= MB_FACES) return;
   bool no_lig = !on;
   if (face_no_lig[face] == no_lig) return;
+  pthread_mutex_lock(&key_lock);
   face_no_lig[face] = no_lig;
-  face_changed(face);
+  face_changed_locked(face);
+  pthread_mutex_unlock(&key_lock);
+  face_changed_after(face);
 }
 
 void mb_host_request_frame(void);
@@ -521,10 +648,11 @@ static bool same_size(double a, double b) { return memcmp(&a, &b, sizeof a) == 0
 // style & 1 its italic. A face without one (and what the cascade draws a
 // cluster in, PingFang's Han) is slanted 12° as it is rasterized, as
 // browsers synthesize an oblique.
-static CTFontRef make_font(double size, int weight, int style) {
-  int face = face_id(style);
-  CTFontRef base = face ? face_font(face, size, weight, (style & 32) != 0, (style & 64) != 0, (style & 128) != 0,
-                                    (style & 2) != 0, true)
+// (`face`, `descs`, `ws`, `no_lig`: the face the style is set in and what it is, font_snap)
+static CTFontRef make_font_of(double size, int weight, int style, int face, NSArray *descs, NSArray<NSNumber *> *ws,
+                              bool no_lig) {
+  CTFontRef base = face ? face_font_of(face, descs, ws, no_lig, size, weight, (style & 32) != 0, (style & 64) != 0,
+                                       (style & 128) != 0, (style & 2) != 0, true)
                         : NULL;
   if (!base && (style & 32) && !(style & (1 | 2 | 4 | 64 | 128))) {
     // the upright system face with its digits all one width, as the platform gives it (monospacedDigitSystemFont): the
@@ -562,49 +690,107 @@ static CTFontRef make_font(double size, int weight, int style) {
   return base;
 }
 
-static font_entry *font_entry_for(double size, int weight, int style) {
-  if (last_font_idx >= 0) {
-    font_entry *e = &font_cache[last_font_idx];
+static int unspaced(void);
+
+// What a font of `style` is made in, as the faces are now (the frames' thread's; else under key_lock): the face it is
+// set in, that face's files and weights (copies: kept by the font's maker past the lock), whether it takes no
+// ligatures, the line flags (line_flags) and the face's generation.
+typedef struct {
+  int face, lflags, fg;
+  bool no_lig;
+} font_snap;
+static font_snap font_snap_of(int style, NSArray *__strong *descs, NSArray<NSNumber *> *__strong *ws, bool copy) {
+  font_snap fs;
+  fs.face = face_id(style);
+  fs.no_lig = fs.face > 0 && face_no_lig[fs.face];
+  fs.lflags = ((style & 8) || fs.no_lig ? 1 : 0) | (unspaced() ? 2 : 0);
+  fs.fg = face_gen[fs.face];
+  if (fs.face > 0) {
+    *descs = copy ? [face_descs[fs.face] copy] : face_descs[fs.face];
+    *ws = copy ? [face_weights[fs.face] copy] : face_weights[fs.face];
+  }
+  return fs;
+}
+
+// (the frames' thread's) the font of `style` in the faces as they are now
+static CTFontRef make_font(double size, int weight, int style) {
+  NSArray *descs = nil;
+  NSArray<NSNumber *> *ws = nil;
+  font_snap fs = font_snap_of(style, &descs, &ws, false);
+  return make_font_of(size, weight, style, fs.face, descs, ws, fs.no_lig);
+}
+
+static font_entry *ctx_font_entry_for(shape_ctx *c, double size, int weight, int style) {
+  if (c->last_font_idx >= 0) {
+    font_entry *e = &c->font_cache[c->last_font_idx];
     if (same_size(e->size, size) && e->weight == weight && e->style == style) {
-      e->used = ++font_tick;
+      e->used = ++c->font_tick;
       return e;
     }
   }
-  for (int i = 0; i < n_fonts; i++) {
-    font_entry *e = &font_cache[i];
+  for (int i = 0; i < c->n_fonts; i++) {
+    font_entry *e = &c->font_cache[i];
     if (same_size(e->size, size) && e->weight == weight && e->style == style) {
-      last_font_idx = i;
-      e->used = ++font_tick;
+      c->last_font_idx = i;
+      e->used = ++c->font_tick;
       return e;
     }
   }
+  // (made from the faces as they are: off the frames' thread, copied under key_lock while the faces are still those
+  // its shape began in, the font made once the lock is let go)
+  NSArray *descs = nil;
+  NSArray<NSNumber *> *ws = nil;
+  font_snap fs;
+  if (c->guard) {
+    pthread_mutex_lock(&key_lock);
+    bool held = guard_holds(c->guard);
+    if (held) fs = font_snap_of(style, &descs, &ws, true);
+    pthread_mutex_unlock(&key_lock);
+    if (!held) {
+      c->aborted = 1;
+      return NULL;
+    }
+  } else {
+    fs = font_snap_of(style, &descs, &ws, false);
+  }
+  CTFontRef font = make_font_of(size, weight, style, fs.face, descs, ws, fs.no_lig);
   int at;
-  if (n_fonts < FONT_CACHE_CAP) {
-    if (n_fonts == cap_fonts) {
-      int ncap = cap_fonts ? cap_fonts * 2 : 32;
+  if (c->n_fonts < FONT_CACHE_CAP) {
+    if (c->n_fonts == c->cap_fonts) {
+      int ncap = c->cap_fonts ? c->cap_fonts * 2 : 32;
       if (ncap > FONT_CACHE_CAP) ncap = FONT_CACHE_CAP;
-      font_cache = realloc(font_cache, sizeof(font_entry) * (size_t)ncap);
-      cap_fonts = ncap;
+      font_entry *grown = realloc(c->font_cache, sizeof(font_entry) * (size_t)ncap);
+      if (!grown) abort();
+      c->font_cache = grown;
+      c->cap_fonts = ncap;
     }
-    at = n_fonts++;
+    at = c->n_fonts++;
   } else {
     // (full: the one used longest ago let go, its slot taken; a scan only where a font is made, dearer by far)
     at = 0;
-    for (int i = 1; i < n_fonts; i++) {
-      if (font_cache[i].used < font_cache[at].used) at = i;
+    for (int i = 1; i < c->n_fonts; i++) {
+      if (c->font_cache[i].used < c->font_cache[at].used) at = i;
     }
-    font_entry_release(&font_cache[at]);
+    font_entry_release(&c->font_cache[at]);
   }
-  font_entry *e = &font_cache[at];
+  font_entry *e = &c->font_cache[at];
   memset(e, 0, sizeof *e);
   e->size = size;
   e->weight = weight;
   e->style = style;
-  e->used = ++font_tick;
-  e->font = make_font(size, weight, style);
-  fonts_made++;
-  last_font_idx = at;
+  e->used = ++c->font_tick;
+  e->font = font;
+  e->face = fs.face;
+  e->lflags = fs.lflags;
+  e->fg = fs.fg;
+  if (c == &main_ctx) fonts_made++;
+  c->last_font_idx = at;
   return e;
+}
+
+// (the frames' thread's)
+static font_entry *font_entry_for(double size, int weight, int style) {
+  return ctx_font_entry_for(&main_ctx, size, weight, style);
 }
 
 static CTFontRef font_for(double size, int weight, int style) {
@@ -682,13 +868,17 @@ double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
 // no room between Han and a Latin letter and sets no full-width mark closer, its letters kerned as before.
 static int autospace_override = 1;  // 0: off, 1: on (default)
 
+static int env_said = -1;  // -1: unset, 0: forced on, 1: forced off
+static pthread_once_t env_said_once = PTHREAD_ONCE_INIT;
+static void env_said_read(void) {
+  const char *v = getenv("MBUI_AUTOSPACE");
+  if (!v || !*v) env_said = -1;
+  else env_said = (strcmp(v, "off") == 0 || strcmp(v, "mbui") == 0) ? 1 : 0;
+}
+
+// (the frames' thread's; else under key_lock)
 static int unspaced(void) {
-  static int env_said = -2;  // -2: unread, -1: unset, 0: forced on, 1: forced off
-  if (env_said == -2) {
-    const char *v = getenv("MBUI_AUTOSPACE");
-    if (!v || !*v) env_said = -1;
-    else env_said = (strcmp(v, "off") == 0 || strcmp(v, "mbui") == 0) ? 1 : 0;
-  }
+  pthread_once(&env_said_once, env_said_read);
   if (env_said >= 0) return env_said;
   return autospace_override == 0 ? 1 : 0;
 }
@@ -696,8 +886,11 @@ static int unspaced(void) {
 void mb_host_set_host_autospace(int32_t on) {
   int next = on ? 1 : 0;
   if (autospace_override == next) return;
+  pthread_mutex_lock(&key_lock);
   autospace_override = next;
-  faces_changed();
+  face_changed_locked(0);
+  pthread_mutex_unlock(&key_lock);
+  face_changed_after(0);
 }
 
 static bool style_no_ligatures(int style) {
@@ -745,26 +938,97 @@ static CTLineRef make_line(NSString *s, CTFontRef f, int style) {
   return make_line_with(s, f, style_no_ligatures(style), unspaced() != 0);
 }
 
-static int intern_at(NSString *cluster, double size, int weight, int style, double dx) {
-  if (!keys) {
-    keys = [NSMutableDictionary new];
-    texts = [NSMutableArray new];
+// What intern_key answers where the guard it was asked under no longer holds: nothing made (never a key).
+#define KEY_STALE INT_MIN
+
+// The most keys a thread shaping off the frames' one keeps of its own (shape_ctx's local_keys), all let go past it
+#define LOCAL_KEYS_MOST 4096
+// (the frames' thread's) how many times intern_key took key_lock: a test's count of keys found again without it
+static long key_lock_main_takes;
+
+static void local_keys_clear(shape_ctx *c) {
+  if (c->local_keys) [(__bridge NSMutableDictionary *)c->local_keys removeAllObjects];
+}
+
+static void local_keys_free(shape_ctx *c) {
+  if (c->local_keys) CFRelease(c->local_keys);
+  c->local_keys = NULL;
+}
+
+// (intern_key's: the key of string `k` in the table every thread shares, found or made under key_lock)
+static int intern_shared(NSString *k, NSString *cluster, double size, int weight, int style, double dx,
+                         const shape_guard *g) {
+  pthread_mutex_lock(&key_lock);
+  if (!g) key_lock_main_takes++;
+  if (g && !guard_holds(g)) {
+    pthread_mutex_unlock(&key_lock);
+    return KEY_STALE;
   }
-  int fg = face_gen[face_id(style)];
+  if (!keys) keys = [NSMutableDictionary new];
+  NSNumber *n = keys[k];
+  if (n) {
+    int got = n.intValue;
+    pthread_mutex_unlock(&key_lock);
+    return got;
+  }
+  int id_ = atomic_load_explicit(&n_entries, memory_order_relaxed);
+  int p = id_ >> KEY_PAGE_SHIFT, o = id_ & (KEY_PAGE_SIZE - 1);
+  if (id_ >= KEYS_CAP) {
+    pthread_mutex_unlock(&key_lock);
+    return g ? KEY_STALE : -1;
+  }
+  if (!entries_pages[p]) {
+    glyph_entry *ep = malloc(sizeof(glyph_entry) * KEY_PAGE_SIZE);
+    CFStringRef *tp = malloc(sizeof(CFStringRef) * KEY_PAGE_SIZE);
+    if (!ep || !tp) {
+      free(ep);
+      free(tp);
+      pthread_mutex_unlock(&key_lock);
+      return g ? KEY_STALE : -1;
+    }
+    entries_pages[p] = ep;
+    texts_pages[p] = tp;
+  }
+  entries_pages[p][o] = (glyph_entry){size, weight, style, 0, 0, 0, 0, 0, dx, 0, 0};
+  texts_pages[p][o] = (CFStringRef)CFBridgingRetain([cluster copy]);
+  keys[k] = @(id_);
+  atomic_store_explicit(&n_entries, id_ + 1, memory_order_release);
+  pthread_mutex_unlock(&key_lock);
+  return id_;
+}
+
+
+// The key of `cluster` at this size, weight and style, set `dx` closer in its line, in its face's generation `fg`:
+// found, or made (an entry and its text put in its page before n_entries is moved past it). -1 where the table is full
+// (KEYS_CAP: nothing drawn of it); KEY_STALE, nothing made, where `g` (a thread shaping off the frames' one) no longer
+// holds once the lock is taken: never a key of the faces or table it began with put in another's. A key `c` found or
+// made before, in the table it keeps them for, is found again in its own (local_keys) with no lock taken.
+static int intern_key(shape_ctx *c, NSString *cluster, double size, int weight, int style, double dx, int fg,
+                      const shape_guard *g) {
   NSString *k = (dx == 0 && fg == 0)
                     ? [NSString stringWithFormat:@"%@\x01%g\x01%d\x01%d", cluster, size, weight, style]
                     : [NSString stringWithFormat:@"%@\x01%g\x01%d\x01%d\x01%.3f\x01%d", cluster, size, weight, style, dx, fg];
-  NSNumber *n = keys[k];
-  if (n) return n.intValue;
-  if (n_entries == cap_entries) {
-    cap_entries = cap_entries ? cap_entries * 2 : 1024;
-    entries = realloc(entries, sizeof(glyph_entry) * cap_entries);
+  NSMutableDictionary<NSString *, NSNumber *> *local = (__bridge NSMutableDictionary *)c->local_keys;
+  NSNumber *mine = local[k];
+  if (mine) return mine.intValue;
+  int got = intern_shared(k, cluster, size, weight, style, dx, g);
+  if (got >= 0) {
+    if (!local) {
+      local = [NSMutableDictionary new];
+      c->local_keys = (__bridge_retained void *)local;
+    } else if (g && local.count >= LOCAL_KEYS_MOST) {
+      // (a thread shaping off the frames' one keeps at most so many; the frames' thread all it found until keys_sweep,
+      // which the shared table's own bound, KEYS_MOST, moves on)
+      [local removeAllObjects];
+    }
+    local[k] = @(got);
   }
-  int id_ = n_entries++;
-  entries[id_] = (glyph_entry){size, weight, style, 0, 0, 0, 0, 0, dx, 0, 0};
-  [texts addObject:cluster];
-  keys[k] = @(id_);
-  return id_;
+  return got;
+}
+
+// (the frames' thread's: the faces as they are now)
+static int intern_at(NSString *cluster, double size, int weight, int style, double dx) {
+  return intern_key(&main_ctx, cluster, size, weight, style, dx, face_gen[face_id(style)], NULL);
 }
 
 static int intern(NSString *cluster, double size, int weight, int style) {
@@ -789,26 +1053,21 @@ static const int8_t tab_num_slots[128] = {
 };
 // `c`'s place in TAB_NUM_CHARS, -1 where it is none of them
 static inline int tab_num_slot(unichar c) { return c < 128 ? tab_num_slots[c] - 1 : -1; }
-typedef struct {
+struct bmp_keys {
   double size;
   int weight, style;
   uint64_t used;  // when last asked (bmp_tick)
   int *pages[256];
   uint8_t ascii_nom_ready;
-  uint8_t kern_mode;         // 0: unprobed, 1: half-kern split, 2: next_x, 3: fallback
+  uint8_t kern_mode;         // 0: unprobed, 1: half-kern split, 2: next_x, 3: Core Text's own (probe_kern_mode)
   uint8_t mono_ascii_state;  // 0: unprobed, 1: verified uniform mono ASCII, 2: rejected
-  uint8_t shape_calls;       // saturating counter for lazy mono probe gating (>= 6)
   double mono_adv;           // verified uniform advance for printable ASCII 0x20..0x7E
   uint8_t tab_num_state;     // 0: unprobed, 1: verified tabular numerics (probe_tab_num), 2: rejected
-  uint8_t tab_calls;         // saturating counter for lazy tabular probe gating (>= 2)
   CGGlyph tab_glyph[TAB_NUM_COUNT];  // each TAB_NUM_CHARS character's glyph as shaped in this font
   double tab_adv[TAB_NUM_COUNT];     // and its advance
   CGGlyph ascii_glyph[128];
   double ascii_nom[128];
-} bmp_keys;
-static bmp_keys *bmp_cache;
-static int n_bmp, cap_bmp, last_bmp = -1;
-static uint64_t bmp_tick;
+};
 
 static void bmp_entry_release(bmp_keys *b) {
   for (int p = 0; p < 256; p++) {
@@ -818,46 +1077,39 @@ static void bmp_entry_release(bmp_keys *b) {
 }
 
 // every font's paged keys let go of, and the table's room
-static void bmp_cache_free(void) {
-  for (int i = 0; i < n_bmp; i++) bmp_entry_release(&bmp_cache[i]);
-  free(bmp_cache);
-  bmp_cache = NULL;
-  n_bmp = 0;
-  cap_bmp = 0;
-  last_bmp = -1;
-  bmp_tick = 0;
+static void ctx_bmp_cache_free(shape_ctx *c) {
+  for (int i = 0; i < c->n_bmp; i++) bmp_entry_release(&c->bmp_cache[i]);
+  free(c->bmp_cache);
+  c->bmp_cache = NULL;
+  c->n_bmp = 0;
+  c->cap_bmp = 0;
+  c->last_bmp = -1;
+  c->bmp_tick = 0;
+}
+static void bmp_cache_free(void) { ctx_bmp_cache_free(&main_ctx); }
+
+// (what is learned of a font's shaping, forgotten)
+static void bmp_forget_learned(bmp_keys *b) {
+  b->ascii_nom_ready = 0;
+  b->kern_mode = 0;
+  b->mono_ascii_state = 0;
+  b->mono_adv = 0.0;
+  b->tab_num_state = 0;
+  memset(b->tab_glyph, 0, sizeof(b->tab_glyph));
+  memset(b->tab_adv, 0, sizeof(b->tab_adv));
 }
 
+// (the frames' thread's: a thread shaping off it empties its own as it begins, shape_ctx_mine)
 static void bmp_invalidate_ascii_nom(void) {
-  for (int i = 0; i < n_bmp; i++) {
-    bmp_cache[i].ascii_nom_ready = 0;
-    bmp_cache[i].kern_mode = 0;
-    bmp_cache[i].mono_ascii_state = 0;
-    bmp_cache[i].shape_calls = 0;
-    bmp_cache[i].mono_adv = 0.0;
-    bmp_cache[i].tab_num_state = 0;
-    bmp_cache[i].tab_calls = 0;
-    memset(bmp_cache[i].tab_glyph, 0, sizeof(bmp_cache[i].tab_glyph));
-    memset(bmp_cache[i].tab_adv, 0, sizeof(bmp_cache[i].tab_adv));
-  }
+  for (int i = 0; i < main_ctx.n_bmp; i++) bmp_forget_learned(&main_ctx.bmp_cache[i]);
 }
 
 static void bmp_forget_face(int32_t face) {
-  for (int i = 0; i < n_bmp; i++) {
-    if (((bmp_cache[i].style >> 8) & 31) == face) {
-      for (int p = 0; p < 256; p++) {
-        free(bmp_cache[i].pages[p]);
-        bmp_cache[i].pages[p] = NULL;
-      }
-      bmp_cache[i].ascii_nom_ready = 0;
-      bmp_cache[i].kern_mode = 0;
-      bmp_cache[i].mono_ascii_state = 0;
-      bmp_cache[i].shape_calls = 0;
-      bmp_cache[i].mono_adv = 0.0;
-      bmp_cache[i].tab_num_state = 0;
-      bmp_cache[i].tab_calls = 0;
-      memset(bmp_cache[i].tab_glyph, 0, sizeof(bmp_cache[i].tab_glyph));
-      memset(bmp_cache[i].tab_adv, 0, sizeof(bmp_cache[i].tab_adv));
+  for (int i = 0; i < main_ctx.n_bmp; i++) {
+    bmp_keys *b = &main_ctx.bmp_cache[i];
+    if (((b->style >> 8) & 31) == face) {
+      bmp_entry_release(b);
+      bmp_forget_learned(b);
     }
   }
 }
@@ -885,67 +1137,76 @@ static const double *bmp_ascii_nom(bmp_keys *bk, CTFontRef f) {
   }
   return bk->ascii_nom;
 }
-static bmp_keys *bmp_for(double size, int weight, int style) {
-  if (last_bmp >= 0) {
-    bmp_keys *b = &bmp_cache[last_bmp];
+static bmp_keys *ctx_bmp_for(shape_ctx *c, double size, int weight, int style) {
+  if (c->last_bmp >= 0) {
+    bmp_keys *b = &c->bmp_cache[c->last_bmp];
     if (b->size == size && b->weight == weight && b->style == style) {
-      b->used = ++bmp_tick;
+      b->used = ++c->bmp_tick;
       return b;
     }
   }
-  for (int i = 0; i < n_bmp; i++) {
-    if (bmp_cache[i].size == size && bmp_cache[i].weight == weight && bmp_cache[i].style == style) {
-      last_bmp = i;
-      bmp_cache[i].used = ++bmp_tick;
-      return &bmp_cache[i];
+  for (int i = 0; i < c->n_bmp; i++) {
+    if (c->bmp_cache[i].size == size && c->bmp_cache[i].weight == weight && c->bmp_cache[i].style == style) {
+      c->last_bmp = i;
+      c->bmp_cache[i].used = ++c->bmp_tick;
+      return &c->bmp_cache[i];
     }
   }
   int at;
-  if (n_bmp < BMP_CACHE_CAP) {
-    if (n_bmp == cap_bmp) {
-      int ncap = cap_bmp ? cap_bmp * 2 : 16;
+  if (c->n_bmp < BMP_CACHE_CAP) {
+    if (c->n_bmp == c->cap_bmp) {
+      int ncap = c->cap_bmp ? c->cap_bmp * 2 : 16;
       if (ncap > BMP_CACHE_CAP) ncap = BMP_CACHE_CAP;
-      bmp_cache = realloc(bmp_cache, sizeof(bmp_keys) * (size_t)ncap);
-      cap_bmp = ncap;
+      bmp_keys *grown = realloc(c->bmp_cache, sizeof(bmp_keys) * (size_t)ncap);
+      if (!grown) abort();
+      c->bmp_cache = grown;
+      c->cap_bmp = ncap;
     }
-    at = n_bmp++;
+    at = c->n_bmp++;
   } else {
     at = 0;
-    for (int i = 1; i < n_bmp; i++) {
-      if (bmp_cache[i].used < bmp_cache[at].used) at = i;
+    for (int i = 1; i < c->n_bmp; i++) {
+      if (c->bmp_cache[i].used < c->bmp_cache[at].used) at = i;
     }
-    bmp_entry_release(&bmp_cache[at]);
+    bmp_entry_release(&c->bmp_cache[at]);
   }
-  bmp_keys *b = &bmp_cache[at];
-  b->used = ++bmp_tick;
+  bmp_keys *b = &c->bmp_cache[at];
+  b->used = ++c->bmp_tick;
   b->size = size;
   b->weight = weight;
   b->style = style;
   memset(b->pages, 0, sizeof(b->pages));
-  b->ascii_nom_ready = 0;
-  b->kern_mode = 0;
-  b->mono_ascii_state = 0;
-  b->shape_calls = 0;
-  b->mono_adv = 0.0;
-  b->tab_num_state = 0;
-  b->tab_calls = 0;
-  memset(b->tab_glyph, 0, sizeof(b->tab_glyph));
-  memset(b->tab_adv, 0, sizeof(b->tab_adv));
-  last_bmp = at;
+  bmp_forget_learned(b);
+  c->last_bmp = at;
   return b;
 }
 
-// The key of a single-unit BMP cluster (dx == 0) in this font.
-static int bmp_key(bmp_keys *bk, unichar c, double size, int weight, int style) {
-  int hi = c >> 8, lo = c & 0xFF;
+// (the frames' thread's)
+static bmp_keys *bmp_for(double size, int weight, int style) { return ctx_bmp_for(&main_ctx, size, weight, style); }
+
+// The key of a single-unit BMP cluster (dx == 0) in this font (`fe`'s: its face's generation). Off the frames' thread a
+// key its guard no longer holds for is none: -1, `c` aborted, nothing kept.
+static int ctx_bmp_key(shape_ctx *c, bmp_keys *bk, const font_entry *fe, unichar ch, double size, int weight,
+                       int style) {
+  int hi = ch >> 8, lo = ch & 0xFF;
   int *page = bk->pages[hi];
+  if (page && page[lo] >= 0) return page[lo];
   if (!page) {
     page = malloc(sizeof(int) * 256);
+    if (!page) {
+      if (c->guard) c->aborted = 1;
+      return -1;
+    }
     for (int i = 0; i < 256; i++) page[i] = -1;
     bk->pages[hi] = page;
   }
-  if (page[lo] < 0) page[lo] = intern([NSString stringWithCharacters:&c length:1], size, weight, style);
-  return page[lo];
+  int k = intern_key(c, [NSString stringWithCharacters:&ch length:1], size, weight, style, 0, fe->fg, c->guard);
+  if (k == KEY_STALE) {
+    c->aborted = 1;
+    return -1;
+  }
+  page[lo] = k;
+  return k;
 }
 
 // Whether `c` takes no room and draws nothing (zero width space, joiners, word joiner, the byte order mark). Where one
@@ -1038,27 +1299,15 @@ static double offset_at(CTLineRef line, const unichar *u, NSUInteger len, NSUInt
   return CTLineGetOffsetForStringIndex(line, (CFIndex)i, NULL);
 }
 
-// Frames'-thread scratch buffers for shape_line (never shared with the background rasterizer queues).
-static uint8_t *shape_from;
-static uint8_t *shape_simple;
-static uint8_t *shape_glyph_ok;
-static double *shape_glyph_adv;
-static double *shape_glyph_x;
-static double *shape_run_end_x;
-static size_t shape_char_cap;
-static CFIndex *shape_idx;
-static CGPoint *shape_pos;
-static CGGlyph *shape_glyphs;
-static size_t shape_glyph_cap;
-
-static void ensure_shape_glyph_cap(size_t need) {
-  if (need <= shape_glyph_cap) return;
-  size_t nc = shape_glyph_cap ? shape_glyph_cap : 256;
+static void ensure_shape_glyph_cap(shape_ctx *c, size_t need) {
+  if (need <= c->glyph_cap) return;
+  size_t nc = c->glyph_cap ? c->glyph_cap : 256;
   while (nc < need) nc *= 2;
-  shape_idx = realloc(shape_idx, sizeof(CFIndex) * nc);
-  shape_pos = realloc(shape_pos, sizeof(CGPoint) * nc);
-  shape_glyphs = realloc(shape_glyphs, sizeof(CGGlyph) * nc);
-  shape_glyph_cap = nc;
+  c->idx = realloc(c->idx, sizeof(CFIndex) * nc);
+  c->pos = realloc(c->pos, sizeof(CGPoint) * nc);
+  c->glyphs = realloc(c->glyphs, sizeof(CGGlyph) * nc);
+  if (!c->idx || !c->pos || !c->glyphs) abort();
+  c->glyph_cap = nc;
 }
 
 // Each character's share of the line's width (`adv[0..len)`, summing to it): its glyphs' base advances
@@ -1066,10 +1315,8 @@ static void ensure_shape_glyph_cap(size_t need) {
 // (CTRunGetPositions) has its offset in it: a mark (an Arabic letter's dots, a vowel sign, a tanween, Hebrew points)
 // is set off its letter and listed before it as the line is seen, so the step from one glyph's place to the next is
 // no glyph's room (Noto Sans Arabic's فتح الدرج: a mark's 4.1pt offset taken from the letter before it and given to the
-// word after the space, the space itself lost). The frames' thread's (shape_line's scratch).
-static CGSize *shape_base_adv;
-static size_t shape_base_cap;
-static void line_char_advances(CTLineRef line, CFIndex len, double *adv) {
+// word after the space, the space itself lost). (shape_line's scratch, `c`'s.)
+static void line_char_advances(shape_ctx *c, CTLineRef line, CFIndex len, double *adv) {
   memset(adv, 0, sizeof(double) * (size_t)(len + 1));
   CFArrayRef runs = CTLineGetGlyphRuns(line);
   CFIndex n_runs = CFArrayGetCount(runs);
@@ -1077,30 +1324,32 @@ static void line_char_advances(CTLineRef line, CFIndex len, double *adv) {
     CTRunRef run = CFArrayGetValueAtIndex(runs, r);
     CFIndex gc = CTRunGetGlyphCount(run);
     if (gc <= 0) continue;
-    ensure_shape_glyph_cap((size_t)gc);
-    if (shape_base_cap < shape_glyph_cap) {
-      CGSize *nb = realloc(shape_base_adv, sizeof(CGSize) * shape_glyph_cap);
+    ensure_shape_glyph_cap(c, (size_t)gc);
+    if (c->base_cap < c->glyph_cap) {
+      CGSize *nb = realloc(c->base_adv, sizeof(CGSize) * c->glyph_cap);
       if (!nb) return;
-      shape_base_adv = nb;
-      shape_base_cap = shape_glyph_cap;
+      c->base_adv = nb;
+      c->base_cap = c->glyph_cap;
     }
     const CFIndex *idx = CTRunGetStringIndicesPtr(run);
     if (!idx) {
-      CTRunGetStringIndices(run, CFRangeMake(0, 0), shape_idx);
-      idx = shape_idx;
+      CTRunGetStringIndices(run, CFRangeMake(0, 0), c->idx);
+      idx = c->idx;
     }
-    CTRunGetBaseAdvancesAndOrigins(run, CFRangeMake(0, 0), shape_base_adv, NULL);
+    CTRunGetBaseAdvancesAndOrigins(run, CFRangeMake(0, 0), c->base_adv, NULL);
     for (CFIndex g = 0; g < gc; g++) {
       CFIndex ci = idx[g];
-      if (ci >= 0 && ci < len) adv[ci] += shape_base_adv[g].width;
+      if (ci >= 0 && ci < len) adv[ci] += c->base_adv[g].width;
     }
   }
 }
 
 
 // make_line's line in fe's font, its attributes built once (line_attrs_for).
+// (its line flags fe's own, as the faces were as it was made: font_snap)
 static CTLineRef make_line_cached_entry(CFStringRef s, font_entry *fe, int style) {
-  return make_line_attrs_of((__bridge NSString *)s, line_attrs_for(fe, line_flags(style)));
+  (void)style;
+  return make_line_attrs_of((__bridge NSString *)s, line_attrs_for(fe, fe->lflags));
 }
 
 // Lazily verifies that a code face (`style & 2`) has uniform fixed-width ASCII advances with zero kerning, zero
@@ -1264,6 +1513,54 @@ static int probe_tab_num(bmp_keys *bk, font_entry *fe, int style) {
   return 0;
 }
 
+// How Core Text puts the caret between two kerned ASCII letters of this font (kern_mode), proven once as the font is
+// first shaped in from a line of kerned pairs, never learned from the words that happen to come first: 1 halfway into
+// the kerning (the first letter's nominal advance split with the next's place), 2 at the next letter's glyph, 3 neither
+// (each such caret asked of Core Text). The first pair of the line whose two rules disagree by more than 1e-4 decides
+// it; a font that kerns none of them, or sets the line otherwise than one run of its own glyphs, takes 3.
+#define KERN_PROBE "AVATAR To Wa Yo Te Vo LT Ty P. F, fail hover wave"
+static void probe_kern_mode(bmp_keys *bk, font_entry *fe, int style) {
+  enum { KP_LEN = (int)sizeof(KERN_PROBE) - 1 };
+  unichar pu[KP_LEN];
+  for (int i = 0; i < KP_LEN; i++) pu[i] = (unichar)KERN_PROBE[i];
+  CTFontRef f = fe->font;
+  const double *nom = bk->ascii_nom;
+  uint8_t mode = 3;
+  CFStringRef pcf = CFStringCreateWithCharactersNoCopy(NULL, pu, KP_LEN, kCFAllocatorNull);
+  CTLineRef line = make_line_cached_entry(pcf, fe, style);
+  CFArrayRef runs = CTLineGetGlyphRuns(line);
+  if (CFArrayGetCount(runs) == 1) {
+    CTRunRef run = CFArrayGetValueAtIndex(runs, 0);
+    CTRunStatus st = CTRunGetStatus(run);
+    CFIndex gc = CTRunGetGlyphCount(run);
+    CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+    if (!(st & (kCTRunStatusRightToLeft | kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix))
+        && gc == KP_LEN && (rf == f || (rf && CFEqual(rf, f)))) {
+      CFIndex pidx[KP_LEN];
+      CGPoint ppos[KP_LEN];
+      CGGlyph pgs[KP_LEN];
+      CTRunGetStringIndices(run, CFRangeMake(0, KP_LEN), pidx);
+      CTRunGetPositions(run, CFRangeMake(0, KP_LEN), ppos);
+      CTRunGetGlyphs(run, CFRangeMake(0, KP_LEN), pgs);
+      for (int g = 0; g + 1 < KP_LEN; g++) {
+        unichar c = pu[g];
+        if (pidx[g] != g || pidx[g + 1] != g + 1) break;
+        if (pgs[g] == 0 || pgs[g] != bk->ascii_glyph[c] || isnan(nom[c])) continue;
+        double step = ppos[g + 1].x - ppos[g].x;
+        if (fabs(step - nom[c]) < 1e-6 || !(step > 0)) continue;
+        double half = 0.5 * (ppos[g].x + ppos[g + 1].x + nom[c]);
+        if (fabs(half - ppos[g + 1].x) <= 1e-4) continue;
+        double x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)(g + 1), NULL);
+        mode = fabs(x1 - half) < 1e-5 ? 1 : fabs(x1 - ppos[g + 1].x) < 1e-5 ? 2 : 3;
+        break;
+      }
+    }
+  }
+  CFRelease(line);
+  CFRelease(pcf);
+  bk->kern_mode = mode;
+}
+
 // Every proportional string is shaped by Core Text as a whole line. A fast path for printable ASCII in proportional
 // faces (each character's advance and each pair's kerning learned once) was given up: Core Text kerns a letter by what
 // is on both sides of it (macOS 27's system font: the "a" of "fail" 0.09 narrower than of "ail", the "v" of "hover"
@@ -1271,22 +1568,24 @@ static int probe_tab_num(bmp_keys *bk, font_entry *fe, int style) {
 // and words that were cut with an ellipsis (no longer ASCII) were laid out the other way: their letters shifted the
 // moment they were cut. Verified uniform monospaced faces (`style & 2`, `probe_mono_ascii`) have zero kerning and
 // zero ligatures across all printable ASCII, so they take the O(len) fast path directly.
-static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32_t weight, int32_t style,
-                          double *out, int32_t cap) {
+//
+// The frames' thread shapes with main_ctx (shape_line), a thread shaping off it with its own under its guard
+// (mb_host_shape_detached): the same steps, so the same clusters, advances and keys of the same words where their
+// tables learned the same of the font. -1 where the guard stopped holding as a font or key was made (nothing of it
+// kept).
+static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, double size, int32_t weight, int32_t style,
+                              double *out, int32_t cap) {
   if (len <= 0 || cap <= 0) return 0;
-  const unichar *u = (const unichar *)text;
   int flags = scan_line_flags(u, len);
-  bmp_keys *bk = bmp_for(size, weight, style);
-  font_entry *fe = font_entry_for(size, weight, style);
+  bmp_keys *bk = ctx_bmp_for(cx, size, weight, style);
+  font_entry *fe = ctx_font_entry_for(cx, size, weight, style);
+  if (!fe) return -1;
   CTFontRef f = fe->font;
+  // (each font's probes made as it is first shaped in, never after some calls: a line comes out the same to the bit
+  // whatever was shaped before it, on whichever thread, so a thread shaping off the frames' one, its tables new, gives
+  // what the frames' thread does with its tables long kept)
   if ((flags & SCAN_MONO_ASCII) && (style & 2) && !(style & 128)) {
-    if (bk->mono_ascii_state == 0) {
-      if (bk->shape_calls < 6) {
-        bk->shape_calls++;
-      } else {
-        probe_mono_ascii(bk, fe, style);
-      }
-    }
+    if (bk->mono_ascii_state == 0) probe_mono_ascii(bk, fe, style);
     if (bk->mono_ascii_state == 1) {
       int32_t limit = len < cap ? len : cap;
       double w = bk->mono_adv;
@@ -1302,7 +1601,8 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
           out[i * 4 + 3] = -1;
         } else {
           out[i * 4 + 2] = w;
-          out[i * 4 + 3] = bmp_key(bk, c, size, weight, style);
+          out[i * 4 + 3] = ctx_bmp_key(cx, bk, fe, c, size, weight, style);
+          if (cx->aborted) return -1;
         }
       }
       return limit;
@@ -1310,14 +1610,10 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   }
   // numbers set with tabular digits (TAB_NUM_CHARS and '\n' alone), once probe_tab_num proved the font sets each at
   // its nominal advance whatever is beside it (diagonal fractions, style & 128, join digits into one glyph)
+  // (proven or refused as the font is first shaped in, whatever its words: mixed lines take its digits' carets from
+  // the shaped glyphs once proven, tab_ok)
+  if ((style & 32) && !(style & (2 | 128)) && bk->tab_num_state == 0) probe_tab_num(bk, fe, style);
   if ((flags & SCAN_TAB_NUM) && (style & 32) && !(style & (2 | 128))) {
-    if (bk->tab_num_state == 0) {
-      if (bk->tab_calls < 2) {
-        bk->tab_calls++;
-      } else {
-        probe_tab_num(bk, fe, style);
-      }
-    }
     if (bk->tab_num_state == 1) {
       int32_t limit = len < cap ? len : cap;
       for (int32_t i = 0; i < limit; i++) {
@@ -1329,7 +1625,8 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
           out[i * 4 + 3] = -1;
         } else {
           out[i * 4 + 2] = bk->tab_adv[tab_num_slot(c)];
-          out[i * 4 + 3] = bmp_key(bk, c, size, weight, style);
+          out[i * 4 + 3] = ctx_bmp_key(cx, bk, fe, c, size, weight, style);
+          if (cx->aborted) return -1;
         }
       }
       return limit;
@@ -1340,7 +1637,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   CFStringRef cf_s = CFStringCreateWithCharactersNoCopy(NULL, u, len, kCFAllocatorNull);
   NSString *s = (__bridge NSString *)cf_s;
   CTLineRef line = make_line_cached_entry(cf_s, fe, style);
-  // Reusable frames'-thread scratch buffers:
+  // Reusable scratch buffers (cx's):
   // - from[j]: whether any glyph came from character j (0 = part of a preceding ligature -> key -2)
   // - simple[j]: 0 = not 1-to-1 monotonic identity-matrix LTR, 1 = simple (non-ASCII/fallback/run>=254),
   //              2..255 = simple in primary-font run r = tag - 2
@@ -1349,23 +1646,24 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   // - glyph_x[j]: leftmost glyph x position for character j (NAN: none)
   // - run_end_x[j]: exact pen x after the final glyph of a 1-to-1 or single-glyph LTR run ending at j (NAN: interior)
   size_t need_chars = (size_t)len + 1;
-  if (need_chars > shape_char_cap) {
-    size_t nc = shape_char_cap ? shape_char_cap : 256;
+  if (need_chars > cx->char_cap) {
+    size_t nc = cx->char_cap ? cx->char_cap : 256;
     while (nc < need_chars) nc *= 2;
-    shape_from = realloc(shape_from, nc);
-    shape_simple = realloc(shape_simple, nc);
-    shape_glyph_ok = realloc(shape_glyph_ok, nc);
-    shape_glyph_adv = realloc(shape_glyph_adv, sizeof(double) * nc);
-    shape_glyph_x = realloc(shape_glyph_x, sizeof(double) * nc);
-    shape_run_end_x = realloc(shape_run_end_x, sizeof(double) * nc);
-    shape_char_cap = nc;
+    cx->from = realloc(cx->from, nc);
+    cx->simple = realloc(cx->simple, nc);
+    cx->glyph_ok = realloc(cx->glyph_ok, nc);
+    cx->glyph_adv = realloc(cx->glyph_adv, sizeof(double) * nc);
+    cx->glyph_x = realloc(cx->glyph_x, sizeof(double) * nc);
+    cx->run_end_x = realloc(cx->run_end_x, sizeof(double) * nc);
+    if (!cx->from || !cx->simple || !cx->glyph_ok || !cx->glyph_adv || !cx->glyph_x || !cx->run_end_x) abort();
+    cx->char_cap = nc;
   }
-  uint8_t *from = shape_from;
-  uint8_t *simple = shape_simple;
-  uint8_t *glyph_ok = shape_glyph_ok;
-  double *glyph_adv = shape_glyph_adv;
-  double *glyph_x = shape_glyph_x;
-  double *run_end_x = shape_run_end_x;
+  uint8_t *from = cx->from;
+  uint8_t *simple = cx->simple;
+  uint8_t *glyph_ok = cx->glyph_ok;
+  double *glyph_adv = cx->glyph_adv;
+  double *glyph_x = cx->glyph_x;
+  double *run_end_x = cx->run_end_x;
   memset(from, 0, need_chars);
   memset(simple, 0, need_chars);
   memset(glyph_ok, 0, need_chars);
@@ -1376,8 +1674,9 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   // Only the system monospaced face (face_id == 0) is guaranteed fixed-width without kerning; a user-configured face
   // slot with style & 2 may be proportional, so it goes through the nominal-advance + kern_mode path.
   // Keep diagonal fractions (style & 128) off the ASCII nominal-advance path so fraction ligatures stay intact.
-  int mono = (style & 2) != 0 && face_id(style) == 0;
+  int mono = (style & 2) != 0 && fe->face == 0;
   const double *nom = (!has_no_room && !mono && !(style & 128)) ? bmp_ascii_nom(bk, f) : NULL;
+  if (nom && bk->kern_mode == 0) probe_kern_mode(bk, fe, style);
   // TAB_NUM_CHARS in a font probe_tab_num proved: their shaped glyphs and advances are its, not the cmap's nominal ones
   // (the proportional digits' glyphs a tabular font does not draw)
   int tab_ok = (style & 32) && bk->tab_num_state == 1;
@@ -1399,14 +1698,14 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     const CFIndex *idx = CTRunGetStringIndicesPtr(run);
     const CGPoint *pos = CTRunGetPositionsPtr(run);
     if (!idx || !pos) {
-      ensure_shape_glyph_cap((size_t)gc);
+      ensure_shape_glyph_cap(cx, (size_t)gc);
       if (!idx) {
-        CTRunGetStringIndices(run, CFRangeMake(0, 0), shape_idx);
-        idx = shape_idx;
+        CTRunGetStringIndices(run, CFRangeMake(0, 0), cx->idx);
+        idx = cx->idx;
       }
       if (!pos) {
-        CTRunGetPositions(run, CFRangeMake(0, 0), shape_pos);
-        pos = shape_pos;
+        CTRunGetPositions(run, CFRangeMake(0, 0), cx->pos);
+        pos = cx->pos;
       }
     }
     if (!seen_glyph_run) {
@@ -1458,9 +1757,9 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
           if (nom) {
             const CGGlyph *gs = CTRunGetGlyphsPtr(run);
             if (!gs) {
-              ensure_shape_glyph_cap((size_t)gc);
-              CTRunGetGlyphs(run, CFRangeMake(0, gc), shape_glyphs);
-              gs = shape_glyphs;
+              ensure_shape_glyph_cap(cx, (size_t)gc);
+              CTRunGetGlyphs(run, CFRangeMake(0, gc), cx->glyphs);
+              gs = cx->glyphs;
             }
             for (CFIndex g = 0; g < gc; g++) {
               unichar uc = u[rr.location + g];
@@ -1497,7 +1796,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     }
   }
   if (expect_loc != len) runs_contig = 0;
-  if (any_rtl) line_char_advances(line, len, glyph_adv);
+  if (any_rtl) line_char_advances(cx, line, len, glyph_adv);
   int32_t k = 0;
   NSUInteger i = 0;
   int fast_caret = !has_no_room && !any_rtl && !any_nonpos && n_runs > 0;
@@ -1578,14 +1877,6 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
                   x1 = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom_c);
                 } else if (bk->kern_mode == 2) {
                   x1 = glyph_x[next_i];
-                } else if (bk->kern_mode == 0) {
-                  x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
-                  double half = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom_c);
-                  if (fabs(half - glyph_x[next_i]) > 1e-4) {
-                    if (fabs(x1 - half) < 1e-5) bk->kern_mode = 1;
-                    else if (fabs(x1 - glyph_x[next_i]) < 1e-5) bk->kern_mode = 2;
-                    else bk->kern_mode = 3;
-                  }
                 } else {
                   x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
                 }
@@ -1646,9 +1937,17 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
       if (!drawn && k > 0)
         key = -2;
       else if (r.length == 1 && (dx == 0 || (c < 128 && !after_wide)))
-        key = bmp_key(bk, c, size, weight, style);
-      else
-        key = intern_at([NSString stringWithCharacters:u + r.location length:r.length], size, weight, style, dx);
+        key = ctx_bmp_key(cx, bk, fe, c, size, weight, style);
+      else {
+        key = intern_key(cx, [NSString stringWithCharacters:u + r.location length:r.length], size, weight, style, dx,
+                         fe->fg, cx->guard);
+        if (key == KEY_STALE) cx->aborted = 1;
+      }
+      if (cx->aborted) {
+        CFRelease(line);
+        CFRelease(cf_s);
+        return -1;
+      }
     }
     out[k * 4] = r.location;
     out[k * 4 + 1] = r.length;
@@ -1660,6 +1959,12 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   CFRelease(line);
   CFRelease(cf_s);
   return k;
+}
+
+// (the frames' thread's)
+static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32_t weight, int32_t style, double *out,
+                          int32_t cap) {
+  return shape_line_ctx(&main_ctx, (const unichar *)text, len, size, weight, style, out, cap);
 }
 
 // The key of a piece of text drawn whole (a word of a joining script, a ligature): host_native.pion's text_key.
@@ -1899,7 +2204,7 @@ static MBDrawn *held;
 // held for mb_host_glyph_put (where it goes in its atlas is MoonBit's: hostapi's atlas.pion). Its left is the bitmap's,
 // a whole pixel: where the shaper set it and its phase are in the picture (draw_cluster).
 static void place(int full_key, MBDrawn *d) {
-  glyph_entry *e = &entries[key_base(full_key)];
+  glyph_entry *e = entry_at(key_base(full_key));
   held = nil;
   held_key = -1;
   e->w = e->h = 0;
@@ -2016,16 +2321,17 @@ static BOOL drop_oldest_drawn(void) {
   }
   pthread_mutex_unlock(&ahead_lock);
   if (!idle) return NO;
-  if (a.key >= 0 && a.key < n_entries) entries[a.key].subs_queued &= (uint8_t)~left;
+  if (a.key >= 0 && a.key < entries_n()) entry_at(a.key)->subs_queued &= (uint8_t)~left;
   ahead_let_go(a);
   return YES;
 }
 
 // Everything asked for let go: the faces or the scale changed, and what is drawn in them with it.
 static void ahead_forget(void) {
-  for (int i = 0; i < n_entries; i++) {
-    entries[i].subs_queued = 0;
-    entries[i].fg_queued = 0;
+  for (int i = 0, n = entries_n(); i < n; i++) {
+    glyph_entry *e = entry_at(i);
+    e->subs_queued = 0;
+    e->fg_queued = 0;
   }
   n_fg_pending = 0;
   if (!ahead_order.count) return;
@@ -2050,16 +2356,32 @@ static void ahead_forget(void) {
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph).
 #define KEYS_MOST 65536
 static void keys_sweep(void) {
-  if (!keys_stale && n_entries <= KEYS_MOST) return;
+  if (!keys_stale && entries_n() <= KEYS_MOST) return;
   keys_stale = 0;
+  // (under key_lock, the epochs and the generation moved on before the table is emptied, so a thread shaping off the
+  // frames' one never finds the new table under the epochs it began in; what is let go of, let go outside it)
+  glyph_entry *old_entries[KEY_PAGES];
+  CFStringRef *old_texts[KEY_PAGES];
+  NSMutableDictionary *old_keys;
+  pthread_mutex_lock(&key_lock);
+  atomic_fetch_add_explicit(&sweep_epoch, 1, memory_order_release);
+  generation++;
+  publish_gen();
+  int old_n = atomic_load_explicit(&n_entries, memory_order_relaxed);
+  old_keys = keys;
+  keys = nil;
+  memcpy(old_entries, entries_pages, sizeof old_entries);
+  memcpy(old_texts, texts_pages, sizeof old_texts);
+  memset(entries_pages, 0, sizeof entries_pages);
+  memset(texts_pages, 0, sizeof texts_pages);
+  atomic_store_explicit(&n_entries, 0, memory_order_release);
+  pthread_mutex_unlock(&key_lock);
   ahead_forget();
-  [keys removeAllObjects];
-  [texts removeAllObjects];
-  n_entries = 0;
-  if (cap_entries > 1024) {
-    free(entries);
-    entries = NULL;
-    cap_entries = 0;
+  (void)old_keys;  // (let go of as this ends, the lock let go of)
+  for (int i = 0; i < old_n; i++) CFRelease(old_texts[i >> KEY_PAGE_SHIFT][i & (KEY_PAGE_SIZE - 1)]);
+  for (int p = 0; p < KEY_PAGES; p++) {
+    free(old_entries[p]);
+    free(old_texts[p]);
   }
   if (cap_fg_pending > 1024) {
     free(fg_pending);
@@ -2068,11 +2390,11 @@ static void keys_sweep(void) {
   }
   n_fg_pending = 0;
   bmp_cache_free();
+  local_keys_clear(&main_ctx);
   // (the fonts too: each passing size's Core Text tables let go with the keys shaped in it; made again as asked)
   font_cache_clear();
   held = nil;
   held_key = -1;
-  generation++;
 }
 
 // No window shown (mac_app.m tell_state, after the app was told): the glyphs' keys and tables let go of now, not as the
@@ -2083,7 +2405,7 @@ void mb_text_trim(void) {
   // (the fonts and their Core Text tables let go of whatever was asked: no key is made of them, the generation as it is)
   font_cache_free();
   // (none made since it was last let go of: the generation as it is, nothing the app placed dropped again)
-  if (n_entries == 0 && n_bmp == 0) return;
+  if (entries_n() == 0 && main_ctx.n_bmp == 0) return;
   keys_stale = 1;
   keys_sweep();
 }
@@ -2093,10 +2415,14 @@ int32_t mb_render_atlas_lost_bumps(void);
 
 static int32_t last_atlas_generation;
 
+// (what the threads shaping off the frames' one are held to, published_gen, said again with the atlas's pages lost:
+// mb_render_atlas_lost_bumps is the frames' thread's alone)
 int32_t mb_host_atlas_generation(void) {
   keys_sweep();
   mb_text_flush_ahead();
-  int32_t g = generation + mb_render_atlas_lost_bumps();
+  last_atlas_bumps = mb_render_atlas_lost_bumps();
+  publish_gen();
+  int32_t g = generation + last_atlas_bumps;
   if (g != last_atlas_generation) {
     last_atlas_generation = g;
     mb_render_atlas_reset();
@@ -2108,13 +2434,13 @@ int32_t mb_host_atlas_generation(void) {
 // its entry's subs_queued); the asked put in `asked` for the queues. False where it is not (asked
 // already and not all taken, or too many asked).
 static BOOL ahead_ask(int k, uint8_t want, uint8_t first, NSMutableArray<MBAhead *> *asked) {
-  if (k < 0 || k >= n_entries || want == 0 || ahead_of[@(k)]) return NO;
+  if (k < 0 || k >= entries_n() || want == 0 || ahead_of[@(k)]) return NO;
   if (ahead_order.count >= AHEAD_MOST && !drop_oldest_drawn()) return NO;
-  glyph_entry *e = &entries[k];
+  glyph_entry *e = entry_at(k);
   e->subs_queued |= want;
   MBAhead *a = [MBAhead new];
   a.key = k;
-  a.cluster = texts[k];
+  a.cluster = text_at(k);
   a.attrs = (__bridge NSDictionary *)line_attrs_for(font_entry_for(e->size, e->weight, e->style), line_flags(e->style));
   a.style = e->style;
   a.dx = e->dx;
@@ -2180,12 +2506,13 @@ void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
   @autoreleasepool {
     ahead_ensure();
     ahead_batch++;
+    int n_now = entries_n();
     NSMutableArray<MBAhead *> *asked = [NSMutableArray new];
     NSMutableArray<MBAhead *> *firsts = [NSMutableArray new];
     for (int32_t i = 0; i < n; i++) {
       if (keys[i] < 0) continue;
       int k = key_base(keys[i]);
-      if (k >= n_entries) continue;
+      if (k >= n_now) continue;
       uint8_t bit = (uint8_t)(1 << key_sub(keys[i]));
       MBAhead *a = ahead_of[@(k)];
       if (a) {
@@ -2214,7 +2541,7 @@ void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
           ahead_let_go(a);
         } else {
           if (add_first) {
-            entries[k].subs_queued |= bit;
+            entry_at(k)->subs_queued |= bit;
             if (a.batch != ahead_batch) {
               [firsts addObject:a];
               [ahead_order removeObject:a];
@@ -2224,7 +2551,7 @@ void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
           continue;
         }
       }
-      uint8_t want = (uint8_t)(bit | (SUB_ALL & ~entries[k].subs_queued));
+      uint8_t want = (uint8_t)(bit | (SUB_ALL & ~entry_at(k)->subs_queued));
       if (!ahead_ask(k, want, (uint8_t)(want & bit), asked)) continue;
     }
     ahead_go(asked, firsts);
@@ -2242,9 +2569,9 @@ void mb_text_flush_ahead(void) {
     NSMutableArray<MBAhead *> *asked = [NSMutableArray new];
     for (int i = 0; i < n_fg_pending; i++) {
       int k = fg_pending[i];
-      if (k < 0 || k >= n_entries) continue;
-      entries[k].fg_queued = 0;
-      uint8_t rest = (uint8_t)(SUB_ALL & ~entries[k].subs_queued);
+      if (k < 0 || k >= entries_n()) continue;
+      entry_at(k)->fg_queued = 0;
+      uint8_t rest = (uint8_t)(SUB_ALL & ~entry_at(k)->subs_queued);
       // (if an empty skipped MBAhead still sits in ahead_of[@(k)], wait until reclaimed by drop_oldest_drawn)
       if (rest && !ahead_of[@(k)]) {
         ahead_ask(k, rest, 0, asked);
@@ -2299,10 +2626,10 @@ static MBDrawn *drawn_ahead(int key, int sub) {
 // keeping subsequent horizontal motion frames warm.
 static void rasterize(int full_key) {
   int key = key_base(full_key), sub = key_sub(full_key);
-  glyph_entry *e = &entries[key];
+  glyph_entry *e = entry_at(key);
   MBDrawn *d = drawn_ahead(key, sub);
   if (!d) {
-    d = draw_cluster_cached(texts[key], e->size, e->weight, e->style, e->dx, sub_dx(sub), text_scale);
+    d = draw_cluster_cached(text_at(key), e->size, e->weight, e->style, e->dx, sub_dx(sub), text_scale);
   }
   e->subs_queued |= (uint8_t)(1 << sub);
   uint8_t rest = (uint8_t)(SUB_ALL & ~e->subs_queued);
@@ -2326,12 +2653,12 @@ static void rasterize(int full_key) {
 void mb_host_glyph(int32_t key, double *out) {
   @autoreleasepool {
     int base = key_base(key);
-    if (base < 0 || base >= n_entries) {
+    if (base < 0 || base >= entries_n()) {
       for (int i = 0; i < 7; i++) out[i] = 0;
       return;
     }
     rasterize(key);
-    glyph_entry *e = &entries[base];
+    glyph_entry *e = entry_at(base);
     out[0] = 0;
     out[1] = 0;
     out[2] = e->w;
@@ -2549,16 +2876,105 @@ double mb_host_word_at(moonbit_string_t text, int32_t off) {
 }
 
 
-// Text shaped off the UI thread (hostapi::shape_detached): not on this host yet (shaped on the UI thread alone).
-int32_t mb_host_shape_detached_able(void) { return 0; }
+// ---- text shaped off the frames' thread (hostapi::shape_detached: a ui::Worker's, ui::RichPrewarmer) ----
+
+// A shaping table's fonts, keys and scratch let go of (it is then empty, as made)
+static void shape_ctx_clear(shape_ctx *c) {
+  ctx_font_cache_free(c);
+  ctx_bmp_cache_free(c);
+  local_keys_clear(c);
+}
+
+static void shape_ctx_free(shape_ctx *c) {
+  shape_ctx_clear(c);
+  free(c->from);
+  free(c->simple);
+  free(c->glyph_ok);
+  free(c->glyph_adv);
+  free(c->glyph_x);
+  free(c->run_end_x);
+  free(c->idx);
+  free(c->pos);
+  free(c->glyphs);
+  free(c->base_adv);
+  local_keys_free(c);
+  memset(c, 0, sizeof *c);
+}
+
+// Each thread's own (shape_ctx_mine), let go of as the thread ends.
+static pthread_key_t shape_ctx_key;
+static pthread_once_t shape_ctx_once = PTHREAD_ONCE_INIT;
+static int shape_ctx_key_made;
+static _Atomic int shape_ctx_live;  // (made and not let go of yet: a test's count)
+
+static void shape_ctx_end(void *p) {
+  shape_ctx *c = p;
+  if (!c) return;
+  @autoreleasepool {
+    shape_ctx_free(c);
+  }
+  free(c);
+  atomic_fetch_sub_explicit(&shape_ctx_live, 1, memory_order_relaxed);
+}
+
+static void shape_ctx_make_key(void) { shape_ctx_key_made = pthread_key_create(&shape_ctx_key, shape_ctx_end) == 0; }
+
+// This thread's own tables, made as it first shapes; NULL where there is no memory for them.
+static shape_ctx *shape_ctx_mine(void) {
+  pthread_once(&shape_ctx_once, shape_ctx_make_key);
+  if (!shape_ctx_key_made) return NULL;
+  shape_ctx *c = pthread_getspecific(shape_ctx_key);
+  if (c) return c;
+  c = calloc(1, sizeof *c);
+  if (!c) return NULL;
+  c->last_font_idx = -1;
+  c->last_bmp = -1;
+  // (none shaped yet: emptied, nothing in it, as it first begins)
+  c->cached_face_epoch = -1;
+  c->cached_sweep_epoch = -1;
+  if (pthread_setspecific(shape_ctx_key, c) != 0) {
+    free(c);
+    return NULL;
+  }
+  atomic_fetch_add_explicit(&shape_ctx_live, 1, memory_order_relaxed);
+  return c;
+}
+
+// Whether text can be shaped off the UI thread (@hostapi.shape_detached_able).
+int32_t mb_host_shape_detached_able(void) { return 1; }
+
+// Text shaped on any thread but the frames' one (@hostapi.shape_detached), as mb_host_shape shapes it there
+// (shape_line_ctx, in this thread's own tables): its clusters (start, length, advance, key) in `out`, `out_cap` doubles
+// (at most out_cap / 4 clusters); 0 for no text; -1 where `out` holds no cluster, or the glyphs' generation is not
+// `expected_gen` as it begins, or the faces, the keys or the generation moved on before it ended (no key it made is in
+// a table the frames' thread made since).
 int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
                                int32_t out_cap, int32_t expected_gen) {
-  (void)text;
-  (void)size;
-  (void)weight;
-  (void)style;
-  (void)out;
-  (void)out_cap;
-  (void)expected_gen;
-  return -1;
+  if (!out || out_cap < 4) return -1;
+  int32_t len = text ? Moonbit_array_length(text) : 0;
+  if (len <= 0) return 0;
+  shape_guard g;
+  g.gen = atomic_load_explicit(&published_gen, memory_order_acquire);
+  g.face_epoch = atomic_load_explicit(&face_epoch, memory_order_acquire);
+  g.sweep_epoch = atomic_load_explicit(&sweep_epoch, memory_order_acquire);
+  if (g.gen != expected_gen) return -1;
+  shape_ctx *c = shape_ctx_mine();
+  if (!c) return -1;
+  int32_t k;
+  @autoreleasepool {
+    if (c->cached_face_epoch != g.face_epoch || c->cached_sweep_epoch != g.sweep_epoch) {
+      shape_ctx_clear(c);
+      c->cached_face_epoch = g.face_epoch;
+      c->cached_sweep_epoch = g.sweep_epoch;
+    }
+    c->guard = &g;
+    c->aborted = 0;
+    k = shape_line_ctx(c, (const unichar *)text, len, size, weight, style, out, out_cap / 4);
+    c->guard = NULL;
+  }
+  if (k < 0 || c->aborted) {
+    c->aborted = 0;
+    return -1;
+  }
+  return guard_holds(&g) ? k : -1;
 }
