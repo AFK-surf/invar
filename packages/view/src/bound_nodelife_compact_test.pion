@@ -42,6 +42,8 @@ test "bound nodelife compact: Bound and NodeLife are seven fields each (a litera
   let l : NodeLife = NodeLife::{
     meta: pack_i32_pair(1, -1),
     prop0_stop: bound_once_stop,
+    drop0_key: -1,
+    drop0_fn: come_off_none,
     drops: no_life_callbacks,
     props: no_life_callbacks,
     prop_mask_lo: 0L,

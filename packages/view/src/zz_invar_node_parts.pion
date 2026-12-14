@@ -103,13 +103,24 @@ let node_runs_pick_owed : Int64 = 1L << 55
 // (what of its words in pieces is picked bound by a picker that follows nothing while nothing is picked, let go once
 // nothing is: Tree::runs_pickers_again; bit 56)
 let node_runs_pick_auto : Int64 = 1L << 56
+// (its words set in less than its box by a padding, Look::words_inset, kept here as long as it has no Look of its own:
+// a box padded and nothing else, as most that lay others out are, makes none; written into its Look as one is made,
+// Node::look_mut; bit 57)
+let node_words_inset : Int64 = 1L << 57
+// (seen by what marks its way up laid out again (Tree::layout_marked_at) and by what seeks its said ancestor
+// (Tree::marked_up) since either was last let go, each kept in a list of those marked to be wiped (PerfAux's
+// layout_mark_list and kids_seek_list): no stamp per index kept beside the node; never held nor content's, wiped as its
+// slot is let go and made again; bits 58 and 59)
+let node_layout_seen : Int64 = 1L << 58
+let node_kids_seek_seen : Int64 = 1L << 59
 // (it lives: made and not let go of yet, Node::is_live; bit 63, the word's sign, read as one compare with 0; never one
 // of the held flags, written only as it is made and as it dies)
 let node_live : Int64 = 1L << 63
 let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
 node_no_box | node_spare_hidden | node_structure_over | node_shrink_said_mask | node_min_w_said_mask |
-node_max_w_said_mask | node_paint_map_mask | node_fades_said | node_runs_pick_owed | node_runs_pick_auto
+node_max_w_said_mask | node_paint_map_mask | node_fades_said | node_runs_pick_owed | node_runs_pick_auto |
+node_words_inset | node_layout_seen | node_kids_seek_seen
 let content_flags : Int64 = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3L << content_clips_way_shift) | content_cached
 
@@ -1002,7 +1013,9 @@ fn Look::fresh() -> Look {
 /// Its own look to write into (how it is drawn), made from `default_look` the first time it is written.
 fn Node::look_mut(self : Node) -> Look {
   if !self.look.owned() {
-    let l = Look::{ ..default_look, bits: default_look.bits | look_owned }
+    // (its padding's mark, kept in its flags while it had no Look of its own, taken into the one made)
+    let inset = if self.draw_flag(node_words_inset) { look_words_inset } else { 0L }
+    let l = Look::{ ..default_look, bits: default_look.bits | look_owned | inset }
     self.look = l
     l
   } else {
@@ -1539,8 +1552,8 @@ fn Node::max_w_said_has_value(self : Node) -> Bool {
 
 ///|
 /// What a node owns and runs as it is let go, and what it keeps from one life to the next in its slot: made as first
-/// written, kept as its slot is made again. Seven words (an 80 B slab): what most nodes with a life hold (one bound
-/// property, a drop or two) is kept here; what few hold is in its extra part, shared (no_node_life_extra) till written.
+/// written, kept as its slot is made again. Nine words (a 96 B slab): what most nodes with a life hold (one bound
+/// property, one drop) is kept here; what few hold is in its extra part, shared (no_node_life_extra) till written.
 struct NodeLife {
   // low half: bit 0 whether it is a node's own (false only in `no_node_life`, read as the defaults of every node
   // without one), bits 1..31 the key of the next drop (drop_next); high half: the property its first binding is of
@@ -1548,6 +1561,12 @@ struct NodeLife {
   mut meta : Int64
   // what stops its first property's binding, kept here rather than in `props` (bound_once_stop where none)
   mut prop0_stop : () -> Unit
+  // its first drop (View::owns), kept here rather than in `drops`: its key (-1 where none) and what it runs (come_off_none
+  // where none). Its key is less than every key in `drops` (a drop goes here only while `drops` is empty), so run first
+  // they run in the order kept (NodeLife::drops_run)
+  mut drop0_key : Int
+  mut drop0_fn : () -> Unit
+  // the drops after its first: made only once a second is kept while the first is
   mut drops : Array[(Int, () -> Unit)]
   // the bindings of its other properties: made only once a second property is bound at once
   mut props : Array[(Int, () -> Unit)]
@@ -1607,6 +1626,8 @@ fn NodeLife::new() -> NodeLife {
   NodeLife::{
     meta: node_life_meta_new,
     prop0_stop: bound_once_stop,
+    drop0_key: -1,
+    drop0_fn: come_off_none,
     drops: no_life_callbacks,
     props: no_life_callbacks,
     prop_mask_lo: 0L,
@@ -1693,6 +1714,51 @@ fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
   } else {
     l.drops
   }
+}
+
+///|
+/// `f` kept by `key` (above every key kept: NodeLife::drop_next) as one it lets go of as it goes: in its first drop
+/// where that is free and none is kept after it (so they run in the order kept), else after the rest.
+fn Node::drop_push(self : Node, key : Int, f : () -> Unit) -> Unit {
+  let l = self.life_mut()
+  if l.drop0_key < 0 && l.drops.is_empty() {
+    l.drop0_key = key
+    l.drop0_fn = f
+  } else {
+    self.drops_mut().push((key, f))
+  }
+}
+
+///|
+/// The drop kept by `key` let go of (none run): whether one was.
+fn NodeLife::drop_remove(self : NodeLife, key : Int) -> Bool {
+  if self.drop0_key == key && key >= 0 {
+    self.drop0_key = -1
+    self.drop0_fn = come_off_none
+    return true
+  }
+  match collections::arr_search_by(self.drops, fn(d) { d.0 == key }) {
+    Some(i) => {
+      collections::arr_remove(self.drops, i) |> ignore
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// How many drops it keeps (its first and the rest).
+fn NodeLife::drops_count(self : NodeLife) -> Int {
+  self.drops.length() + (if self.drop0_key >= 0 { 1 } else { 0 })
+}
+
+///|
+/// Its drops run in the order kept (its first, then the rest); the life is let go of by then (Node::let_go_life).
+fn NodeLife::drops_run(self : NodeLife) -> Unit {
+  if self.drop0_key >= 0 {
+    (self.drop0_fn)()
+  }
+  for d in self.drops { (d.1)() }
 }
 
 fn Node::leavings_mut(self : Node) -> Array[(Int, () -> Unit)] {
@@ -1865,6 +1931,8 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
 ///|
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
+  self.drop0_key == -1 &&
+  physical_equal(self.drop0_fn, come_off_none) &&
   self.drops.length() == 0 &&
   self.drop_next() == 0 &&
   self.prop0_ord() == -1 &&
@@ -3357,11 +3425,22 @@ fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_words_inset(self : Node, v : Bool) -> Unit {
-  if self.look.words_inset() == v {
+  if self.draw_flag(node_words_inset) == v {
     return
   }
   self.preserve_content()
-  self.look_mut().set_words_inset(v)
+  // (kept in its flags, no Look made for it: written into its own Look only where it has one, Node::look_mut)
+  self.set_draw_flag(node_words_inset, v)
+  if self.look.owned() {
+    self.look.set_words_inset(v)
+  }
+}
+
+///|
+/// Whether its own words are set anywhere but its whole box (Look::words_framed): a padding (node_words_inset, kept in
+/// its flags whether or not it has a Look of its own) or its words in the middle.
+fn Node::words_framed(self : Node) -> Bool {
+  self.draw_flag(node_words_inset) || self.look.words_framed()
 }
 
 ///|
@@ -3719,6 +3798,8 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
 fn NodeLife::mend_from(self : NodeLife, d : NodeLife) -> Unit {
   self.meta = d.meta
   self.prop0_stop = d.prop0_stop
+  self.drop0_key = d.drop0_key
+  self.drop0_fn = d.drop0_fn
   self.drops = d.drops
   self.props = d.props
   self.prop_mask_lo = d.prop_mask_lo

@@ -147,7 +147,7 @@ pub fn Tree::words_over_padding_faults_with(self : Tree, check_across : (Content
       continue
     }
     let n = self.nodes[at]
-    if !n.is_live() || !n.look.words_framed() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+    if !n.is_live() || !n.words_framed() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
       dead.push(at)
       continue
     }
