@@ -171,6 +171,8 @@
     pending = false;
     pendingRaf = 0;
     if (typeof H.micStop === 'function') H.micStop();
+    // (what the pickers and drops still hold: let go, none of it read or told after)
+    picksAllEnd();
     if (shotAt >= 0 && window.__shot === undefined) {
       const fail = 'app stopped after fatal error';
       const t = buildingFor >= 0 ? buildingFor : clock;
@@ -282,7 +284,7 @@
       pick.files = files;
       pick.heldIds = heldIds;
       pick.state = 1;
-      tell(OUTSIDE_PICK, id, 1);
+      tellPick(id, pick);
       H.requestFrame();
     };
     input.addEventListener('cancel', () => done([]));
@@ -305,7 +307,13 @@
     input.click();
     return id;
   };
-  H.pickState = (id) => { const p = picks.get(id); return p ? p.state : -1; };
+  H.pickState = (id) => {
+    const p = picks.get(id);
+    if (!p) return -1;
+    // (a drop's files, asked for: read from now, H.dropFiles)
+    if (p.drop) dropRead(id, p);
+    return p.state;
+  };
   H.pickCount = (id) => picks.get(id)?.files.length || 0;
   H.pickName = (id, i) => picks.get(id)?.files[i]?.name || '';
   H.pickBytes = (id, i) => picks.get(id)?.files[i]?.bytes || new Uint8Array(0);
@@ -319,15 +327,137 @@
     const p = picks.get(id);
     if (p) {
       p.cancelled = true;
+      p.drop = null;
+      dropsUnread.delete(id);
       if (!p.taken) {
         for (const h of p.heldIds) heldFiles.delete(h);
       }
+      // (what a drop being read has read so far, let go now, not as its read under way ends)
+      if (p.reading) p.reading.length = 0;
+      if (p.list) { p.list.length = 0; p.list = null; }
+      if (!p.taken) p.files = [];
     }
     picks.delete(id);
   };
+  // A pick answered, told to the app (outside kind 3) once the event loop comes back to it: not where it was let go
+  // meanwhile (H.pickEnd: taken at once, as a drop whose files are all held is, or forgotten). Each pick is answered
+  // once (its state set to 1 once), so nothing is kept to tell it twice (tell's `told` grows by each id it is given).
+  function tellPick(id, pick) {
+    if (!outside) return;
+    queueMicrotask(() => {
+      if (stopped || !outside || pick.cancelled || picks.get(id) !== pick) return;
+      outside(OUTSIDE_PICK, id, 1);
+    });
+  }
+  // The page's app stopped (H.stop): every pick and drop let go, what they read or held with them.
+  function picksAllEnd() {
+    for (const p of picks.values()) {
+      p.cancelled = true;
+      p.drop = null;
+      p.files = [];
+      if (p.reading) p.reading.length = 0;
+      if (p.list) { p.list.length = 0; p.list = null; }
+    }
+    picks.clear();
+    heldFiles.clear();
+    dropsUnread.clear();
+  }
   // a file held (Picked.held) taken by whoever sends it up: its File, let go here
   H.heldFile = (h) => { const f = heldFiles.get(h); heldFiles.delete(h); return f || null; };
   H.pickRelease = (h) => { heldFiles.delete(h); };
+
+  // ---- files let go on a window from outside (packages/ui/src/drop.pion's `mbui.drop`, hostapi::dropped_pick) ----
+  // H.dropFiles(dataTransfer): the files of a drop as a pick of its own, made at once, in the drop's event (so the
+  // `mbui.drop` naming it goes in the same turn, and what is under the drop is what takes it), its id (0: no file in
+  // it). Read only once the app first asks how it goes (H.pickState: dropped_pick, as a box takes them as files,
+  // Ctx::on_files), as macOS's and Windows' hosts do: one nothing takes is let go (H.pickEnd: forget_dropped) with
+  // nothing of it read. Folders are left out (the browser gives a folder's entry, not its files, and reading it fails);
+  // a file empty of bytes is kept. At most DROP_MOST files of a drop; one over HOLD_OVER, or once DROP_INLINE_MOST of a
+  // drop's bytes are read, held here as a pick's with hold (Picked.held, H.heldFile): the page's memory never asked
+  // for more than that by a drop. At most DROP_UNREAD drops wait unread (a page whose app never takes `mbui.drop`):
+  // the oldest let go as another comes, as win_files.h's pool does.
+  const DROP_MOST = 50, DROP_INLINE_MOST = 256 * 1024 * 1024, DROP_UNREAD = 32;
+  const dropsUnread = new Set();
+  const dropList = (dt) => {
+    const out = [];
+    if (!dt) return out;
+    const items = dt.items ? Array.from(dt.items) : [];
+    const entryOf = (it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry()
+      : typeof it.getAsEntry === 'function' ? it.getAsEntry() : undefined);
+    const byEntry = items.length > 0 && items.every((it) => it.kind !== 'file' ||
+      typeof it.webkitGetAsEntry === 'function' || typeof it.getAsEntry === 'function');
+    if (byEntry) {
+      for (const it of items) {
+        if (out.length >= DROP_MOST) break;
+        if (it.kind !== 'file') continue;
+        let entry = null;
+        try { entry = entryOf(it); } catch (e) { entry = null; }
+        if (entry && entry.isDirectory === true) continue;
+        let f = null;
+        try { f = typeof it.getAsFile === 'function' ? it.getAsFile() : null; } catch (e) { f = null; }
+        if (f) out.push(f);
+      }
+      return out;
+    }
+    // (no entries to tell a folder by: the drop's files as the browser lists them, a folder among them failing to
+    // be read and so left out as dropRead reads it)
+    for (const f of Array.from(dt.files || [])) {
+      if (out.length >= DROP_MOST) break;
+      if (f) out.push(f);
+    }
+    return out;
+  };
+  H.dropFiles = (dt) => {
+    if (stopped) return 0;
+    const list = dropList(dt);
+    if (list.length === 0) return 0;
+    while (dropsUnread.size >= DROP_UNREAD) H.pickEnd(dropsUnread.values().next().value);
+    const id = nextPick++;
+    picks.set(id, { state: 0, files: [], heldIds: [], taken: false, cancelled: false, drop: list });
+    dropsUnread.add(id);
+    return id;
+  };
+  const dropRead = async (id, pick) => {
+    // (the files still to read kept on the pick too, each let go of as it is taken up: letting the pick go mid-read
+    // (H.pickEnd, H.stop) empties it, so none waiting behind the one being read is kept by this read)
+    const list = pick.list = pick.drop;
+    pick.drop = null;
+    dropsUnread.delete(id);
+    // (what is read and held so far kept on the pick itself, so that letting it go mid-read (H.pickEnd, H.stop) lets
+    // all of it go at once)
+    const out = pick.reading = [], heldIds = pick.heldIds;
+    let inline = 0;
+    const hold = (f, name) => {
+      const h = nextHeld++;
+      heldFiles.set(h, f);
+      heldIds.push(h);
+      out.push({ name, bytes: new Uint8Array(0), info: `${h}\t${f.size}\t` });
+    };
+    for (let i = 0; i < list.length; i++) {
+      if (pick.cancelled || stopped) break;
+      const f = list[i];
+      list[i] = null;
+      const name = String(f.name || '');
+      const size = Number(f.size) || 0;
+      if (size > HOLD_OVER || inline + size > DROP_INLINE_MOST) { hold(f, name); continue; }
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        if (pick.cancelled || stopped) break;
+        inline += bytes.length;
+        out.push({ name, bytes, info: `0\t${bytes.length}\t` });
+      } catch (e) { /* unreadable (a folder without entries to say so): left out */ }
+    }
+    pick.reading = null;
+    pick.list = null;
+    if (pick.cancelled || stopped || picks.get(id) !== pick) {
+      for (const h of heldIds) heldFiles.delete(h);
+      return;
+    }
+    pick.files = out;
+    pick.state = 1;
+    tellPick(id, pick);
+    H.requestFrame();
+  };
 
   // ---- files kept on the device (src/hostapi/keep.mbt): the browser's download ----
   // All three ways (1 Downloads, 2 Choose, 3 Photos) are the browser's download: where it goes, and whether it asks,
@@ -12906,6 +13036,74 @@ void main() {
       }
     });
     on(win, 'blur', resetKeys);
+    // Files dragged in from outside (the system's file manager) over this window and let go on it, said on `mbui.drop`
+    // as the desktop hosts say them (packages/ui/src/drop.pion): {"type":"over","x","y","wid"} as they move (where, as
+    // a pointer's is: pos), {"type":"left","wid"} as they leave it (dragenter / dragleave come for each element they
+    // cross: counted, the last leave the one that says so; the window losing focus or a drop ends it too), and once
+    // let go {"type":"drop","x","y","pick","paths":[],"wid"}, their pick made in the drop's own event (H.dropFiles),
+    // read as the app takes them; let go with no file in them (folders only), {"type":"left"}. Only a drag carrying
+    // files is taken (its default, the browser opening the file, kept from it); words dragged in are the browser's.
+    let dragDepth = 0, dragIn = false, dragX = NaN, dragY = NaN, dragOver = null;
+    const dragFiles = (e) => {
+      const ts = e.dataTransfer && e.dataTransfer.types;
+      if (!ts) return false;
+      if (typeof ts.contains === 'function' && !Array.isArray(ts)) return ts.contains('Files');
+      return Array.from(ts).includes('Files');
+    };
+    const dropSay = (o) => { o.wid = wid; H.post('mbui.drop', JSON.stringify(o), null); };
+    const dragAt = (e) => {
+      dragIn = true;
+      const [x, y] = pos(e);
+      if (x === dragX && y === dragY) return;
+      dragX = x;
+      dragY = y;
+      const json = JSON.stringify({ type: 'over', x, y, wid });
+      // (moves said before the app took the last one: only the latest kept)
+      if (dragOver && posted.length > 0 && posted[posted.length - 1] === dragOver) {
+        dragOver[1] = json;
+        dragOver[3] = postUtf8Len('mbui.drop') + postUtf8Len(json);
+        return;
+      }
+      const n = posted.length;
+      H.post('mbui.drop', json, null);
+      dragOver = posted.length === n + 1 ? posted[n] : null;
+    };
+    const dragEnd = (say) => {
+      const was = dragIn;
+      dragDepth = 0;
+      dragIn = false;
+      dragX = NaN;
+      dragY = NaN;
+      dragOver = null;
+      if (was && say) dropSay({ type: 'left' });
+    };
+    on(win, 'dragenter', (e) => {
+      if (!dragFiles(e)) return;
+      e.preventDefault();
+      dragDepth++;
+      dragAt(e);
+    });
+    on(win, 'dragover', (e) => {
+      if (!dragFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) { try { e.dataTransfer.dropEffect = 'copy'; } catch (err) { /* read-only here */ } }
+      dragAt(e);
+    });
+    on(win, 'dragleave', (e) => {
+      if (!dragIn) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dragEnd(true);
+    });
+    on(win, 'drop', (e) => {
+      if (!dragFiles(e)) { dragEnd(true); return; }
+      e.preventDefault();
+      dragEnd(false);
+      const [x, y] = pos(e);
+      const id = H.dropFiles(e.dataTransfer);
+      if (id > 0) dropSay({ type: 'drop', x, y, pick: id, paths: [] });
+      else dropSay({ type: 'left' });
+    });
+    on(win, 'blur', () => dragEnd(true));
     on(win, 'pagehide', () => { physNonModKeys.clear(); nonModKeysByWin.delete(wid); });
     on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
     const command = (e) => keysCmd() === 8 ? e.metaKey : e.ctrlKey;

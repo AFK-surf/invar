@@ -405,17 +405,24 @@ function makeHostEnv(query = "") {
       readUtf8: () => "",
     });
     hb.bridge.mb_web_run(0, 0);
+    const told = [];
+    env.H.setOutside((kind, id, state) => told.push([kind, id, state]));
     let resolveBytes;
-    const drop = new Event("drop", { cancelable: true });
-    drop.dataTransfer = { files: [{ name: "late.bin", size: 2, arrayBuffer: () => new Promise((r) => { resolveBytes = r; }) }] };
-    win.dispatchEvent(drop);
-    assert.equal(typeof resolveBytes, "function", "drop listener started reading file");
+    const pick = env.H.dropFiles({ files: [{ name: "late.bin", size: 2, arrayBuffer: () => new Promise((r) => { resolveBytes = r; }) }] });
+    assert.ok(pick > 0, "drop made its pick");
+    assert.equal(env.H.pickState(pick), 0, "the app asked: reading");
+    assert.equal(typeof resolveBytes, "function", "drop pick started reading file");
     env.H.wakeAfter(1);
     hb.enter(() => { throw new Error("stop while async drop & timer pending"); });
     resolveBytes(new ArrayBuffer(2));
     await Promise.resolve();
     await Promise.resolve();
-    assert.equal(env.H.postTake(), 0, "late file drop discarded on stopped host");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(env.H.pickState(pick), -1, "late file drop let go on stopped host");
+    assert.deepEqual(told.filter((t) => t[0] === 3), [], "late file drop never told on stopped host");
+    assert.equal(env.H.dropFiles({ files: [{ name: "after.bin", size: 1, arrayBuffer: async () => new ArrayBuffer(1) }] }), 0,
+      "no drop taken on stopped host");
+    assert.equal(env.H.postTake(), 0, "nothing posted on stopped host");
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(env.rafs.size, 0, "pending wakeAfter timer must not request RAF after stop");
   } finally {

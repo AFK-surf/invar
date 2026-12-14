@@ -5,8 +5,8 @@ import "view"
 
 // Files dragged in from outside the app (Finder, Explorer, a file manager) and let go on its window: the host says where
 // they are held as they move and, once let go, the pick their reading is (macOS's MBView, Windows' drop target in
-// win_files.h, Linux's GTK drop target in linux_app.c: their
-// `ui.drop` messages, {"type":"over","x","y"},
+// win_files.h, Linux's GTK drop target in linux_app.c, a browser page's drag events in web/host.js: their
+// `mbui.drop` messages, {"type":"over","x","y"},
 // {"type":"left"}, {"type":"drop","x","y","pick"}; each with "wid", the window of the run it is over where it is one
 // beside the first: window_slots.pion). A box follows them as the host says them, outside any build
 // (Ctx::on_files): told where they are held over it, and taking them as they are let go on it, their files read as a
@@ -30,10 +30,12 @@ import "view"
 
 ///|
 /// Whether files can be dragged in from outside and let go on the window here: the hosts that say so (macOS's,
-/// Windows' and Linux's: `ui.drop`), what a setting of how they are taken is shown for.
+/// Windows', Linux's and a browser's: `mbui.drop`), what a setting of how they are taken is shown for. A browser says
+/// no paths (`"paths":[]`): its files are taken only as files (Ctx::on_files, View::files_into), read as a box takes
+/// them, a folder left out, one over 16 MiB held (`Picked.held`, read through the page as a held pick's is).
 pub fn takes_drops() -> Bool {
   let p = platform()
-  p == 0 || p == 3 || p == 5
+  p == 0 || p == 3 || p == 4 || p == 5
 }
 
 ///|
@@ -177,6 +179,14 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
                 take(fs)
               } else {
                 as_window(wid_at, fn() { take(fs) })
+              }
+            } else {
+              // (its box gone as they were read: nothing takes them, and what the host held of them was handed over
+              // with them (Pick::files): let go here, or it is held for good)
+              for f in fs {
+                if f.held > 0 {
+                  hostapi::picked_release(f.held)
+                }
               }
             }
           }
