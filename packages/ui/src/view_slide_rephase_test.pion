@@ -1,0 +1,475 @@
+import "signals"
+
+// A column whose width springs a device pixel a frame at scale 1.5 (a side panel opening beside it) moves the words it
+// centres by half a pixel a frame: each block of them is drawn from the glyphs it has while it slides, no glyph drawn
+// by the host for it, and taken at its exact phase once it comes to rest (Ctx::view_glyph_phase_ok).
+
+fn slide_glyph_count() -> Int {
+  let mut n = 0
+  text_cache.glyphs.each(fn(_k, _g) { n = n + 1 })
+  n
+}
+
+fn slide_blocks_with_glyphs() -> Array[ViewBlock] {
+  let out : Array[ViewBlock] = []
+  for id in view_blocks.keys() {
+    match view_blocks.get(id) {
+      Some(b) if !b.glyphs.is_empty() => out.push(b)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn slide_pending() -> Int {
+  let mut n = 0
+  for b in slide_blocks_with_glyphs() {
+    if b.rephase_pending {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
+/// The leftmost glyph's x of each line of glyphs drawn, top to bottom.
+fn slide_row_xs(t : Tester) -> Array[Double] {
+  let ys : Array[Double] = []
+  let xs : Array[Double] = []
+  for gl in t.drawn_glyphs() {
+    let mut at = -1
+    for i in 0..<ys.length() {
+      if (ys[i] - gl.1).abs() < 4.0 {
+        at = i
+      }
+    }
+    if at < 0 {
+      let mut k = ys.length()
+      while k > 0 && ys[k - 1] > gl.1 {
+        k = k - 1
+      }
+      ys.insert(k, gl.1)
+      xs.insert(k, gl.0)
+    } else if gl.0 < xs[at] {
+      xs[at] = gl.0
+    }
+  }
+  debug_assert(xs.length() > 0, "expected drawn glyphs")
+  xs
+}
+
+///|
+/// `moving`: while it holds, something reads the window's tree's clock as it is placed (a spring driving the column's
+/// width, as a panel opening beside it does): frames after this one are owed, the words not at rest.
+fn slide_app(w : signals::Signal[Double], texts : Array[String], off? : Double, shown? : signals::Signal[Bool], moving? : signals::Signal[Bool]) -> Unit {
+  let off = off.unwrap_or(0.0)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      match moving {
+        Some(mv) => {
+          let _ = p.box(fn(clock) {
+            let _ = clock.width(fn() {
+              if mv.get() {
+                let _ = clock.drawn_while(fn(_) { true })
+              }
+              Some(1.0)
+            })
+          })
+        }
+        Option::None => ()
+      }
+      let _ = p.width(fn() { Some(w.get()) }).align_items(view::Along::Middle)
+      for s in texts {
+        match shown {
+          Some(vis) => p.show(at_once=true, fn() { vis.get() }, fn(v) { let _ = v.words(s, look=view::words_plain) })
+          Option::None => {
+            let _ = p.box(fn(v) {
+              let _ = v.words(s, look=view::words_plain)
+              if off != 0.0 {
+                let _ = v.drawn_off((off, 0.0))
+              }
+            })
+          }
+        }
+      }
+    })
+  })
+}
+
+fn slide_unique(i : Int, n : Int) -> String {
+  let mut s = ""
+  for j in 0..<n {
+    s = s + (0x4E00 + i * n + j).unsafe_to_char().to_string()
+  }
+  s
+}
+
+// A device pixel (2/3 pt at scale 1.5) of width a frame: what it centres moves by half a pixel.
+let slide_px : Double = 1.0 / 1.5
+
+///|
+/// Slides `texts` by `steps` half pixels (`dir` +1 or -1) from a column 300 pt wide, then lets it rest: each frame no
+/// glyph drawn by the host, every line moved by the same whole pixels, one way, within half a pixel of where it is laid
+/// out; at rest every block at its exact phase, the glyphs those of the same words drawn fresh where they ended, and
+/// nothing owed after. `looks`: each frame checked against the frame built whole (Tester::check_looks).
+fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, off? : Double) -> Unit {
+  let off = off.unwrap_or(0.0)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let mv = signals::signal(true)
+  slide_app(w, texts, off=off, moving=mv)
+  t.draw()
+  t.check_looks(looks)
+  t.frame(ms=16.0)
+  let glyphs0 = slide_glyph_count()
+  let d0 = view_slide_deferrals.v
+  let x0 = slide_row_xs(t)
+  let mut last = x0
+  for i in 1..=steps {
+    w.set(300.0 + dir * i.to_double() * slide_px)
+    t.frame(ms=16.0)
+    debug_assert(slide_glyph_count() == glyphs0, "frame \{i}: expected no glyph drawn by the host while sliding, \{slide_glyph_count() - glyphs0} drawn")
+    let xs = slide_row_xs(t)
+    debug_assert(xs.length() == x0.length(), "frame \{i}: expected every line drawn")
+    let px0 = (xs[0] - x0[0]) * 1.5
+    for r in 0..<xs.length() {
+      let px = (xs[r] - x0[r]) * 1.5
+      // (on whole device pixels, never between them, every line as far as the others, moving one way, within half a
+      // pixel of where it is laid out)
+      debug_assert((px - px.round()).abs() < 1.0e-3, "frame \{i} line \{r}: expected whole pixels, got \{px} px")
+      debug_assert((px - px0).abs() < 1.0e-3, "frame \{i} line \{r}: moved \{px} px, line 0 \{px0} px")
+      debug_assert(dir * (xs[r] - last[r]) >= -1.0e-3, "frame \{i} line \{r}: expected never to move back, \{last[r]} -> \{xs[r]}")
+      debug_assert((px - dir * i.to_double() * 0.5).abs() <= 0.5 + 1.0e-3, "frame \{i} line \{r}: expected within half a pixel of \{dir * i.to_double() * 0.5} px, got \{px} px")
+    }
+    last = xs
+  }
+  debug_assert(view_slide_deferrals.v - d0 >= steps / 2, "expected the off-phase frames drawn from the glyphs kept, got \{view_slide_deferrals.v - d0}")
+  if steps % 2 == 1 {
+    debug_assert(slide_pending() > 0, "expected blocks owed their phase after the slide")
+    // (a wake asked for at once: the next frame paints them at their phase)
+    debug_assert(g().wake_at >= 0.0 && g().wake_at <= g().clock, "expected a wake owed to settle the slid words")
+    // (as a wake: never a paint said changed, which takes the display's next frame for one painted alone)
+    debug_assert(!paint_left(), "expected no paint said owed for the slid words: \{paint_said.v}")
+  }
+  // (the spring at rest: nothing reads the clock from here)
+  mv.set(false)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 0, "expected every block at its exact phase once at rest, \{slide_pending()} left")
+  for b in slide_blocks_with_glyphs() {
+    debug_assert(b.ux == b.want_ux || ride_whole(b.want_ux - b.ux, 1.5), "expected the block at the phase it was asked for")
+  }
+  let settled = t.drawn_glyphs()
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest after the words settled: \{t.rest_why()}")
+  debug_assert(!t.frame_requested(), "expected no frame asked for after the words settled")
+  let d_after = view_slide_deferrals.v
+  t.frame(ms=16.0)
+  debug_assert(view_slide_deferrals.v == d_after, "expected no block drawn off its phase at rest")
+  // The same words laid out where they ended, drawn whole from nothing: the settled glyphs to the bit.
+  let t2 = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=1.5)
+  let w2 = signals::signal(300.0 + dir * steps.to_double() * slide_px)
+  slide_app(w2, texts, off=off)
+  t2.draw()
+  let fresh = t2.drawn_glyphs()
+  debug_assert(fresh.length() == settled.length(), "expected as many glyphs as drawn fresh")
+  for i in 0..<fresh.length() {
+    debug_assert((fresh[i].0 - settled[i].0).abs() < 1.0e-4 && (fresh[i].1 - settled[i].1).abs() < 1.0e-4, "glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
+  }
+}
+
+test "sliding centred words at scale 1.5 draw no glyph on the host, settle at their exact phase, then rest" {
+  // 11 frames of half a pixel each: the 5.5 px it ends at is off the phase it was made at.
+  slide_case(["Sliding words beside a panel"], 11, 1.0, false)
+}
+
+test "sliding words checked against the frame built whole each frame" {
+  slide_case(["Sliding words beside a panel"], 11, 1.0, true)
+}
+
+test "lines of one column at different x step together by the same whole pixels, either way" {
+  // (centred lines of other widths: their origins far apart, the half pixel worked out from each the same)
+  let texts = ["AB", "A much longer line of words here", "Mid width words"]
+  slide_case(texts, 11, 1.0, false)
+  slide_case(texts, 11, -1.0, false)
+  slide_case(texts, 9, -1.0, true)
+}
+
+test "words drawn off where they are laid out slide and settle as laid out ones do" {
+  slide_case(["Drawn off words"], 11, 1.0, false, off=2.0)
+}
+
+///|
+/// Fifty blocks of their own glyphs (none taken at the new phase by another first) moved half a pixel, then left to
+/// rest: spread over frames, at most the frame's share drawn by the host each.
+fn slide_fifty(looks : Bool) -> Unit {
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=1400.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let texts : Array[String] = []
+  for i in 0..<50 {
+    texts.push(slide_unique(i, 12))
+  }
+  let mv = signals::signal(true)
+  slide_app(w, texts, moving=mv)
+  t.draw()
+  t.check_looks(looks)
+  t.frame(ms=16.0)
+  let blocks = slide_blocks_with_glyphs().length()
+  debug_assert(blocks >= 50, "expected 50 blocks of words, got \{blocks}")
+  let g0 = slide_glyph_count()
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_glyph_count() == g0, "expected none drawn by the host as they moved")
+  debug_assert(slide_pending() >= 50, "expected all 50 owed their phase, got \{slide_pending()}")
+  mv.set(false)
+  let mut frames = 0
+  let mut most = 0
+  while slide_pending() > 0 && frames < 100 {
+    let before = slide_glyph_count()
+    t.frame(ms=16.0)
+    let drawn = slide_glyph_count() - before
+    if drawn > most {
+      most = drawn
+    }
+    frames = frames + 1
+  }
+  debug_assert(slide_pending() == 0, "expected every block settled, \{slide_pending()} left after \{frames} frames")
+  debug_assert(frames > 1, "expected the settling spread over frames, got \{frames}")
+  debug_assert(most <= view_slide_budget, "expected at most \{view_slide_budget} glyphs drawn a frame, got \{most}")
+  debug_assert(slide_glyph_count() - g0 >= 50 * 12 - 12, "expected the new phase of all of them drawn in the end")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest once all settled: \{t.rest_why()}")
+}
+
+test "fifty blocks coming to rest at once take their new phase over frames within the frame's share" {
+  slide_fifty(false)
+}
+
+test "fifty blocks settling over frames checked against the frame built whole each frame" {
+  slide_fifty(true)
+}
+
+test "a block of more glyphs than the frame's share is taken at its phase in the first frame at rest" {
+  let t = Tester::new(fn(_c) { () }, w=1200.0, h=200.0, scale=1.5)
+  let w = signals::signal(1100.0)
+  let mv = signals::signal(true)
+  slide_app(w, [slide_unique(0, 60)], moving=mv)
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let g0 = slide_glyph_count()
+  w.set(1100.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 1, "expected the block owed its phase")
+  mv.set(false)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 0, "expected a block past the share taken alone in the first frame at rest")
+  debug_assert(slide_glyph_count() - g0 >= 60, "expected all 60 at the new phase, got \{slide_glyph_count() - g0}")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+}
+
+test "a block hidden while owed its phase leaves nothing owed" {
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let vis = signals::signal(true)
+  let mv = signals::signal(true)
+  slide_app(w, ["Hidden while it slid"], shown=vis, moving=mv)
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 1, "expected the block owed its phase")
+  let d0 = view_slide_deferrals.v
+  vis.set(false)
+  mv.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest with the block gone: \{t.rest_why()}")
+  debug_assert(!t.frame_requested(), "expected no frame asked for with the block gone")
+  debug_assert(view_slide_deferrals.v == d0, "expected nothing drawn off its phase once hidden")
+}
+
+test "on a host drawing ahead nothing is asked while words slide, and blocks waiting their turn ask in one batch a frame" {
+  let asked : Array[Int] = []
+  let prev_ahead = fake_ahead.v
+  fake_ahead.v = Some(asked)
+  paint_ahead_clear()
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=1400.0, scale=1.5, platform=3)
+  let w = signals::signal(300.0)
+  let texts : Array[String] = []
+  for i in 0..<50 {
+    texts.push(slide_unique(i, 12))
+  }
+  let mv = signals::signal(true)
+  slide_app(w, texts, moving=mv)
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  // (sliding, the column laid out again each frame: no glyph of a phase it passes through asked ahead)
+  let paint0 = fake_ahead_paint_count.v
+  // (the frame's visible glyphs looked through ahead, as any glyph placed elsewhere in the frame before has it)
+  paint_ahead_reset_scan()
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(fake_ahead_paint_count.v == paint0, "expected nothing asked ahead for sliding blocks, got \{fake_ahead_paint_count.v - paint0}")
+  debug_assert(slide_pending() >= 50, "expected all 50 owed their phase")
+  mv.set(false)
+  // (at rest: those past the frame's share ask for their glyphs in one batch as the paint ends)
+  let mut frames = 0
+  let mut waited = 0
+  while slide_pending() > 0 && frames < 100 {
+    let b0 = view_slide_ahead_batches.v
+    t.frame(ms=16.0)
+    let batches = view_slide_ahead_batches.v - b0
+    debug_assert(batches <= 1, "frame \{frames}: expected at most one batch asked ahead, got \{batches}")
+    waited = waited + batches
+    frames = frames + 1
+  }
+  debug_assert(slide_pending() == 0, "expected every block settled")
+  debug_assert(waited >= 1, "expected the blocks waiting their turn asked ahead")
+  fake_ahead.v = prev_ahead
+  paint_ahead_clear()
+}
+
+test "a shot draws sliding words at their exact phase at once" {
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+  let w = signals::signal(300.0)
+  slide_app(w, ["Shot words"])
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let d0 = view_slide_deferrals.v
+  let prev = shooting.v
+  shooting.v = true
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  shooting.v = prev
+  debug_assert(view_slide_deferrals.v == d0, "expected no block drawn off its phase in a shot")
+  debug_assert(slide_pending() == 0, "expected no block owed its phase after a shot")
+  for b in slide_blocks_with_glyphs() {
+    debug_assert(b.ux == b.want_ux, "expected the block taken at its phase in a shot")
+  }
+}
+
+test "half a pixel worked out from far apart origins rounds the same way" {
+  // (at 1.5 a point, 120 and 150 points less a third of a point: one a hair under half a pixel, one a hair over)
+  let a = (120.0 + 1.0 / 3.0) - 120.0
+  let b = (150.0 + 1.0 / 3.0) - 150.0
+  debug_assert(slide_whole_px(a, 1.5) == slide_whole_px(b, 1.5), "expected one whole pixel count for both: \{a} \{b}")
+  debug_assert(slide_whole_px(-a, 1.5) == slide_whole_px(-b, 1.5), "expected one whole pixel count for both backwards")
+}
+
+test "a sheet slid by a closed-form way in its layout keeps sliding every frame while its words are drawn off their phase" {
+  // (a sheet set going by a way read as it is laid out (View::drawn_while, a place's offset): each frame laid out and
+  // placed at its moment. Words drawn at their last phase owe the next frame a paint, as a wake: never as what the
+  // paint read changed, which would take that frame for one painted alone, the sheet left where its last layout put it)
+  let t = Tester::new(fn(_c) { () }, w=900.0, h=640.0, scale=1.5)
+  let go_at = signals::signal(-1.0)
+  let ms = 400.0
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(card) {
+        let _ = card
+        .width(300.0)
+        .offset(fn() {
+          let at0 = go_at.get()
+          if at0 < 0.0 {
+            (-310.0, 0.0)
+          } else {
+            let now = card.drawn_while(fn(at) { at < at0 + ms })
+            let k = if now >= at0 + ms { 1.0 } else { dmax(0.0, (now - at0) / ms) }
+            let e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+            (-310.0 + 320.0 * e, 0.0)
+          }
+        })
+        let _ = card.box(fn(h) { let _ = h.words("Sheet title words", look=view::words_plain) })
+      })
+    })
+  })
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let d0 = view_slide_deferrals.v
+  go_at.set(t.time())
+  let xs : Array[Double] = []
+  for _ in 0..<30 {
+    t.frame(ms=1000.0 / 60.0)
+    xs.push(slide_row_xs(t)[0])
+  }
+  debug_assert(view_slide_deferrals.v > d0, "expected words drawn off their phase as the sheet slid")
+  // (eased out: each frame's step no larger than the one before, by more than the half pixel a glyph may lag)
+  for i in 2..<xs.length() {
+    let step = xs[i] - xs[i - 1]
+    let before = xs[i - 1] - xs[i - 2]
+    debug_assert(step <= before + 1.0 / 1.5 + 1.0e-3, "frame \{i}: the sheet jumped \{step} pt after \{before} pt")
+  }
+  t.run_for(500.0)
+  debug_assert(slide_pending() == 0, "expected the words at their phase once the sheet rests")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+}
+
+test "words moved in a frame nothing moves on from take their phase in that frame, no frame owed after it" {
+  // (the frame a way ends on, a column set once to another width: nothing reads the clock nor holds the pointer after
+  // it, so it is where the words rest; one frame more for their phase would show what ended it twice)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+  let w = signals::signal(300.0)
+  slide_app(w, ["Set once to its width"])
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let d0 = view_slide_deferrals.v
+  let g0 = slide_glyph_count()
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(view_slide_deferrals.v == d0, "expected nothing drawn off its phase where nothing moves on")
+  debug_assert(slide_pending() == 0, "expected the block at its phase at once")
+  debug_assert(slide_glyph_count() > g0, "expected the new phase drawn in that frame")
+  debug_assert(t.at_rest() && !t.frame_requested() && g().wake_at < 0.0, "expected no frame owed after it: \{t.rest_why()}")
+}
+
+test "words a drag slides draw no glyph on the host while the pointer is held, and take their phase as it lets go" {
+  // (a handle dragged across (View::on_drag, the tree's own hold: view_holds), the column beside it as wide as the drag
+  // says: each point the pointer moves half a pixel of its centred words; nothing reads the clock, the pointer held is
+  // what moves on)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let x0 = 100.0
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(handle) {
+        let _ = handle
+        .width(600.0)
+        .height(60.0)
+        .on_drag(fn(d) { w.set(300.0 + (d.wx - x0) * 2.0 / 3.0) }, captures=true)
+      })
+      let _ = p.box(fn(col) {
+        let _ = col.width(fn() { Some(w.get()) }).align_items(view::Along::Middle)
+        let _ = col.box(fn(v) { let _ = v.words("Dragged beside a handle", look=view::words_plain) })
+      })
+    })
+  })
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let g0 = slide_glyph_count()
+  let d0 = view_slide_deferrals.v
+  t.press_at(x0, 30.0)
+  // (past the slop first: the drag set going, the column where it began)
+  t.hold_move(x0 + 20.0, 30.0)
+  t.hold_move(x0, 30.0)
+  let g1 = slide_glyph_count()
+  for i in 1..=11 {
+    t.hold_move(x0 + i.to_double(), 30.0)
+    debug_assert(slide_glyph_count() == g1, "move \{i}: expected no glyph drawn by the host while dragged, \{slide_glyph_count() - g1} drawn")
+  }
+  debug_assert(view_slide_deferrals.v > d0, "expected words drawn off their phase while dragged")
+  debug_assert(slide_pending() == 1, "expected the block owed its phase while held")
+  t.release(x0 + 11.0, 30.0)
+  debug_assert(slide_pending() == 0, "expected the words at their phase in the frame the pointer let go")
+  debug_assert(slide_glyph_count() > g0, "expected the new phase drawn as it let go")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest once let go: \{t.rest_why()}")
+}

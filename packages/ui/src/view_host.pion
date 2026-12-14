@@ -359,6 +359,10 @@ struct ViewBlock {
   glyphs : UnplacedGlyphs
   glyph_color_locked : Array[Int]
   mut kept : KeptGlyphs
+  // (where its words were last asked to be drawn from (their origin, `ux` less what is carried), and whether they are
+  // drawn still at the phase of `ux` since: Ctx::view_glyph_phase_ok, a block sliding drawn from the glyphs it has)
+  mut want_ux : Double
+  mut rephase_pending : Bool
 }
 
 ///|
@@ -1958,6 +1962,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
+  view_slide_spent.v = 0
+  view_slide_moving.v = tree.clock_read() || self.down || view_holds()
   if paint_phase.v == 1 && !shooting.v && !rec_whole.v && dr.mode == 0 && paint_ahead_able() {
     // Runs on structural/scroll/scale/glyph-move/layout-ahead changes; purely clock-driven motion (`moved_place`,
     // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text` so steady-state
@@ -4055,6 +4061,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   tree_over_scrim.clear()
   tree_over_scrim_cut.clear()
   dr.targets_said = false
+  view_slide_ahead_flush()
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)
 }
 
@@ -4223,12 +4230,16 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   let mut content_cache : Option[view::Content] = pre_content
   if draws_any {
     let has_picture = p.has_picture
+    let slide_ok = s == 1.0 && turn == 0.0
+    view_slide_deferred.v = false
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase_at(b, origin_x, glyph_scale, glyph_zoom))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed && (!inst_owners_kept() || b.owned()) => {
+      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && b.edge_after == edge_after && b.edge_dashed == edge_dashed && (!inst_owners_kept() || b.owned()) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, prev_scale, plain_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
       _ => {
+        // (a block let through at its last phase by a test after it failed: made anew, drawn as made)
+        view_slide_deferred.v = false
         // (made where it is its own, cut by nothing it is drawn in: what cuts it is the clip it is composed in, as each
         // frame composes it, view_blit; its words never left out for where a clip once was)
         push_unclipped()
@@ -4283,7 +4294,16 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     } else {
       y + block.drawn_mid_y * s
     }
-    self.view_blit(cid, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
+    // (drawn at the phase it keeps while it slides (view_slide_defer): its glyphs set on the columns of where they were
+    // taken (`ux` less how far it moved), then moved by the whole pixels nearest that, crisp, never drawn between pixels)
+    let (glyph_lx, glyph_dx) = if view_slide_deferred.v {
+      view_slide_deferred.v = false
+      let d = view_slide_d.v
+      (ux - d, slide_whole_px(d, prev_scale) - d)
+    } else {
+      (ux, 0.0)
+    }
+    self.view_blit(cid, block, x, y, a, glyph_lx, uy, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip, glyph_dx=glyph_dx)
     drawn_mid_x = block.drawn_mid_x
     drawn_mid_y = block.drawn_mid_y
     ring_at = block.ring_at
@@ -6365,6 +6385,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     scale: self.scale,
     zoom: words_zoom.v,
     ux: glyph_origin_x.v - glyphs_carried[0],
+    want_ux: glyph_origin_x.v - glyphs_carried[0],
+    rephase_pending: false,
     drawn_mid_x: drawn_mid_x,
     drawn_mid_y: drawn_mid_y,
     ground_n: ground_n,
@@ -6517,6 +6539,11 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
     match view_blocks.get_at(cid.at, cid.gen) {
       Some(b) if b.scale == draw_scale && (b.zoom - zoom * dmax(1.0, s)).abs() < 1.0e-6 => {
         if b.glyphs.is_empty() || ride_whole(origin_x - b.ux, sc) {
+          return false
+        }
+        // (a block sliding, drawn at the phase it keeps till it comes to rest (Ctx::view_glyph_phase_ok): nothing asked
+        // ahead for the phase it passes through, only for the one it rests at)
+        if s == 1.0 && origin_x != b.want_ux {
           return false
         }
         let gn = b.glyphs.length()
@@ -6729,6 +6756,8 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
         b.kept = a
       }
       b.ux = origin_x
+      b.want_ux = origin_x
+      b.rephase_pending = false
     }
     return ok
   }
@@ -6747,8 +6776,167 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
   if ok {
     b.kept = next
     b.ux = origin_x
+    b.want_ux = origin_x
+    b.rephase_pending = false
   }
   ok
+}
+
+///|
+/// Glyphs a frame may take at a new phase, not yet in the atlas, for blocks come to rest (Ctx::view_glyph_phase_ok):
+/// past it a block waits for a later frame, drawn at its last phase, so a whole screen of words coming to rest at once
+/// is spread over frames rather than drawn in one.
+let view_slide_budget : Int = 32
+
+///|
+/// How many of block `b`'s glyphs taken at origin `origin_x` would be at a phase it does not keep and not yet in the
+/// atlas (each one a glyph the host would draw now). Nothing looked up for those at the phase it keeps.
+fn view_rephase_missing(b : ViewBlock, origin_x : Double, sc : Double, zoom : Double) -> Int {
+  let n = b.glyphs.length()
+  let g_meta = b.glyphs.meta
+  let g_vals = b.glyphs.vals
+  let k_key = b.kept.key
+  let gsc = sc / zoom
+  let mut missing = 0
+  for i in 0..<n {
+    let vp = i * 7
+    let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+    if key == k_key[i] {
+      continue
+    }
+    match text_cache.glyphs.get(key) {
+      Some(g) if !glyph_other_scale(g, gsc) => ()
+      _ => missing = missing + 1
+    }
+  }
+  missing
+}
+
+///|
+/// Block `b`'s glyphs asked of the host ahead at origin `origin_x` (paint_ahead_push), where it draws them off the
+/// frames' thread: for a block that waits its turn to be taken at its phase.
+fn view_rephase_ask_ahead(b : ViewBlock, origin_x : Double, sc : Double) -> Unit {
+  let n = b.glyphs.length()
+  let g_meta = b.glyphs.meta
+  let g_vals = b.glyphs.vals
+  let k_key = b.kept.key
+  for i in 0..<n {
+    let vp = i * 7
+    let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+    if key != k_key[i] && !text_cache.glyphs.contains(key) {
+      view_slide_ahead.push(key)
+    }
+  }
+}
+
+///|
+/// The glyphs blocks waiting their turn asked ahead (view_rephase_ask_ahead) handed the host in one batch, as the paint
+/// of the tree ends: not one batch a block.
+fn view_slide_ahead_flush() -> Unit {
+  if view_slide_ahead.is_empty() {
+    return
+  }
+  if paint_ahead_able() {
+    for key in view_slide_ahead {
+      paint_ahead_push(key)
+    }
+    if !paint_ahead_buf.is_empty() {
+      view_slide_ahead_batches.v = view_slide_ahead_batches.v + 1
+      paint_ahead_flush(min_batch=1)
+    }
+  }
+  view_slide_ahead.clear()
+}
+
+///|
+/// `d` points on the device's whole pixels (`sc` of them a point), half way up: as glyph_qf has it, a hair past the
+/// half so a move of half a pixel worked out from one origin or another rounds the same way.
+fn slide_whole_px(d : Double, sc : Double) -> Double {
+  (d * sc + 0.5 + 1.0e-9).floor() / sc
+}
+
+///|
+/// Block `b` drawn this frame at the phase it keeps (`b.ux`), its words' origin `origin_x` now: Ctx::view_drawn_at
+/// composes its glyphs moved by whole pixels from there (view_slide_deferred), its row and the list it is in drawn anew
+/// (what they drew is not to be kept), and a frame owed in which it is taken at its phase.
+fn view_slide_defer(b : ViewBlock, origin_x : Double) -> Unit {
+  view_slide_deferred.v = true
+  view_slide_d.v = origin_x - b.ux
+  view_slide_deferrals.v = view_slide_deferrals.v + 1
+  b.rephase_pending = true
+  ride_spoil()
+  list_drawn_anew()
+  // (owed as a moment the paint waits for, now (looks_wake's paint_base.wake): painted at the next frame that comes, a
+  // frame asked for where none would; never what the paint read told changed (paint_said), which would take the frame
+  // after for one painted alone and leave a layout the clock moves (a sheet sliding by a closed-form way) not laid out)
+  let c = g()
+  c.wake_at_time(c.clock, later=true, loc="view_host.pion@view_slide_defer")
+}
+
+///|
+/// Whether block `b`'s glyphs may be drawn with its words' origin at `origin_x` (`base_sc` pixels a point; `sc`, `zoom`
+/// what its glyphs are drawn at): moved by whole pixels, the same; else taken at their new phase (view_rephase_at). While
+/// the block slides (`slide`: drawn as big as laid out, unturned, in a frame that is not a shot nor recorded whole; its
+/// origin moved since the frame before while something still moves on after this frame, view_slide_moving: the tree's
+/// clock followed or the pointer held, view_holds) and a glyph of the new phase is not in the atlas yet, none is drawn by the host
+/// now: the block is drawn at the phase it
+/// has, moved by whole pixels (view_slide_defer), and taken at its phase once it comes to rest, as many such glyphs a
+/// frame as view_slide_budget lets (the rest asked ahead and taken in the frames after).
+fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_sc : Double, plain : Bool, sc : Double, zoom : Double, slide : Bool) -> Bool {
+  if ride_whole(origin_x - b.ux, base_sc) {
+    b.want_ux = origin_x
+    b.rephase_pending = false
+    return true
+  }
+  if !plain {
+    return false
+  }
+  // (the Tester's reference paint of the same frame (looks_ref_pass): drawn as the frame's own paint drew it, nothing of
+  // the block's state, the frame's share or what is owed touched)
+  if looks_ref_pass.v {
+    if b.rephase_pending && b.want_ux == origin_x {
+      view_slide_deferred.v = true
+      view_slide_d.v = origin_x - b.ux
+      ride_spoil()
+      list_drawn_anew()
+      // (the wake the frame's own paint asked for, asked again: this paint puts the paint's wakes back first)
+      let c = g()
+      c.wake_at_time(c.clock, later=true, loc="view_host.pion@view_slide_defer")
+      return true
+    }
+    return self.view_rephase_at(b, origin_x, sc, zoom)
+  }
+  if !slide || shooting.v || rec_whole.v || dry_run_glyphs.v || b.kept.length() != b.glyphs.length() {
+    return self.view_rephase_at(b, origin_x, sc, zoom)
+  }
+  let missing = view_rephase_missing(b, origin_x, sc, zoom)
+  if missing == 0 {
+    return self.view_rephase_at(b, origin_x, sc, zoom)
+  }
+  // (its glyphs gone from where it keeps them: made anew, nothing said of it)
+  if !glyphs_still(b.kept, base_sc) {
+    return false
+  }
+  if origin_x != b.want_ux && view_slide_moving.v {
+    // (sliding: drawn as it is, nothing drawn by the host for it now)
+    b.want_ux = origin_x
+    view_slide_defer(b, origin_x)
+    return true
+  }
+  // (at rest: since the last frame, or here, nothing moving on by the clock or the hand after this frame (the frame a
+  // way ends on, a drag let go), so no frame is owed for its phase alone: taken at its phase where the frame's share
+  // allows, else its turn waited for)
+  b.want_ux = origin_x
+  let spent = view_slide_spent.v
+  if spent == 0 || spent + missing <= view_slide_budget {
+    view_slide_spent.v = spent + missing
+    return self.view_rephase_at(b, origin_x, sc, zoom)
+  }
+  if paint_phase.v == 1 && paint_ahead_able() {
+    view_rephase_ask_ahead(b, origin_x, sc)
+  }
+  view_slide_defer(b, origin_x)
+  true
 }
 
 ///|
@@ -6780,7 +6968,7 @@ fn clip_tier(ck : Int) -> Int {
 ///|
 /// A content's instances (`block`, where it is its own) into the frame, composed where the scene draws it: moved to
 /// (x, y), as opaque as `a` (each instance: as the old view fades what it paints), cut by the clip painted in now.
-fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground~ : view::GroundShape = view::ground_as_laid, adaptive_ink~ : Bool = false, post_s~ : Double = 1.0, post_x~ : Double = 0.0, post_y~ : Double = 0.0, post_r~ : Double = 0.0, post_px~ : Double = 0.0, post_py~ : Double = 0.0, post_unclip~ : Bool = false) -> Unit {
+fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground~ : view::GroundShape = view::ground_as_laid, adaptive_ink~ : Bool = false, post_s~ : Double = 1.0, post_x~ : Double = 0.0, post_y~ : Double = 0.0, post_r~ : Double = 0.0, post_px~ : Double = 0.0, post_py~ : Double = 0.0, post_unclip~ : Bool = false, glyph_dx~ : Double = 0.0) -> Unit {
 
   let block = made.inst
   let n = (block.length() / inst_size)
@@ -7126,7 +7314,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           } else {
             on_pixels(x + gl_x, sc)
           }
-          let nx = (col + last_ox_div + g_vals[vp + 4]).to_float()
+          let nx = (col + last_ox_div + g_vals[vp + 4] + glyph_dx).to_float()
           s[b] = nx
           let mut row_changed = false
           if !has_base || gl_base != last_base {
@@ -7176,7 +7364,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             }
             col + last_ox_div
           }
-          let nx = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]).to_float()
+          let nx = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4] + glyph_dx).to_float()
           s[b] = nx
           let mut row_changed = false
           if !has_base || gl_base != last_base {

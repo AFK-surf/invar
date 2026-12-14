@@ -653,11 +653,11 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     let atlas_due = text_atlas_due()
     // Like the atlas timer, allocator trim maintenance is a host wake and leaves frame-rest state alone.
     if !c.down && !c.page_in_hand && trim_due >= 0.0 &&
-    (c.wake_at <= 0.0 || trim_due < c.wake_at) &&
+    (c.wake_at < 0.0 || trim_due < c.wake_at) &&
     (atlas_due < 0.0 || trim_due < atlas_due) {
       prev_frame_wake.v = "runtime trim"
       h_wake_after(dmax(trim_due - t, 1.0))
-    } else if c.wake_at > 0.0 {
+    } else if c.wake_at >= 0.0 {
       prev_frame_wake.v = (if wake_at_loc.v != "" {
         "wake at " + wake_at_loc.v
       } else {
