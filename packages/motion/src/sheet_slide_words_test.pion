@@ -1,0 +1,61 @@
+import "signals"
+import "ui"
+import "view"
+
+// A sheet slid in by a way read as it is placed (NodeWay::shown in its offset), its words drawn at a scale where each
+// frame moves them by part of a pixel: their glyphs drawn at the phase they keep while they slide (ui's
+// view_glyph_phase_ok), and taken at it in a frame of its own once the sheet rests, leave every frame of the slide
+// laid out and placed at its moment, as with none of that, and ask no frame after the one its way ends on: the
+// Tester's sizes_steady holds each frame's edges to a steady motion at each display rate. Its way goes from 0 to 1, as
+// a drawer's progress does, by a spring whose rest threshold (half a unit) is meant for points: it ends halfway, the
+// sheet stepping to rest in one frame, which no frame after it shows the Tester as long as nothing asks for one.
+
+fn sheet_slide_tester(fps : Double) -> (ui::Tester, signals::Signal[Bool]) {
+  let open = signals::signal(false)
+  let travel = 330.0
+  let t = ui::Tester::new(fn(_c) { () }, w=900.0, h=640.0, scale=1.5, platform=0)
+  t.set_frame_period(1000.0 / fps)
+  ui::set_view_app(fn(root) {
+    root.box(fn(page) {
+      page.grow(1.0) |> ignore
+      page.box(fn(w) { w.words("Body words", look=view::words_plain) |> ignore }) |> ignore
+      page.show(fn() { open.get() }, leave=ui::move_ms(travel), fn(layer) {
+        let slide = NodeWay::new(1.0)
+        layer.reacts(fn() { layer.leaving() }, fn(going) {
+          slide.go(layer, if going { 1.0 } else { 0.0 }, move_damped)
+        })
+        layer.over(true).row(true) |> ignore
+        layer.box(fn(card) {
+          card
+          .width(320.0)
+          .height(600.0)
+          .margin((10.0, 10.0, 10.0, 10.0))
+          .offset(fn() { (-travel * slide.shown(card), 0.0) })
+          |> ignore
+          card.box(fn(h) { h.words("Sheet title words", look=view::words_plain) |> ignore }) |> ignore
+        }) |> ignore
+      })
+    }) |> ignore
+  })
+  t.draw()
+  (t, open)
+}
+
+test "a sheet slid in by a way placed each frame slides steadily while its words wait for their phase, at 60/120/24/7 fps" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let (t, open) = sheet_slide_tester(fps)
+    open.set(true)
+    t.run_for(ui::move_ms(330.0) * 0.35)
+    t.run_for(1500.0)
+    t.frame(ms=16.0)
+    if !t.at_rest() {
+      panic("fps=\{fps}: expected rest: \{t.rest_why()}")
+    }
+    open.set(false)
+    t.run_for(1500.0)
+    t.frame(ms=16.0)
+    if !t.at_rest() {
+      panic("fps=\{fps}: expected rest after it left: \{t.rest_why()}")
+    }
+  }
+}

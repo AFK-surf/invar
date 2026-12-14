@@ -243,6 +243,8 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
     glyphs: UnplacedGlyphs::new(),
     glyph_color_locked: [],
     kept: KeptGlyphs::new(),
+    want_ux: 0.0,
+    rephase_pending: false,
   }
   let c = Ctx::new()
   let prev_ink_r = glass_paint.ink_r

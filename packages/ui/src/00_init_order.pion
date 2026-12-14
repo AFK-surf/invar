@@ -2528,6 +2528,32 @@ let look_surface : signals::Ref[(Double, Int)] = signals::ref_new((1.0, -1))
 // invar-process-global: process-wide shared runtime state
 let paint_culled : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: per-frame paint scratch (Ctx::view_glyph_phase_ok): glyphs not yet in the atlas taken at
+// their new phase this frame by blocks come to rest, put back as each paint of the tree begins (Ctx::view_paint)
+let view_slide_spent : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: per-node paint scratch: the block just let through drawn at its last phase (Ctx::view_drawn_at
+// reads it at once), and how far its words' origin moved since then (points)
+let view_slide_deferred : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: per-node paint scratch (see view_slide_deferred)
+let view_slide_d : signals::Ref[Double] = signals::ref_new(0.0)
+
+// invar-process-global: per-paint scratch (Ctx::view_paint): whether anything still moves as the frame is painted
+// (the window's tree's clock followed, or a pointer held: an old view's or the tree's own, view_holds), so a block whose words moved since the frame before may yet
+// move on; else this frame is where it rests
+let view_slide_moving : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: diagnostic counter: blocks drawn at their last phase while they slid or waited their turn
+let view_slide_deferrals : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: per-paint scratch: keys of blocks waiting their turn at rest, asked of the host ahead in one
+// batch as the paint of the tree ends (view_slide_ahead_flush), emptied then
+let view_slide_ahead : Array[Int] = []
+
+// invar-process-global: diagnostic counter: batches view_slide_ahead_flush handed the host
+let view_slide_ahead_batches : signals::Ref[Int] = signals::ref_new(0)
+
 // invar-process-global: FakeHost / Tester / benchmark harness state
 let rec_whole : signals::Ref[Bool] = signals::ref_new(false)
 
