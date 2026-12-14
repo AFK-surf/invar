@@ -550,6 +550,29 @@ jobs:
             $p = [System.Diagnostics.Process]::new()
             $p.StartInfo = $psi
             [void]$p.Start()
+            if ($spec.ContainsKey('Priority')) {
+              try { $p.PriorityClass = $spec.Priority } catch { Write-Host "win-shaders: $($spec.Name) keeps its priority: $_" }
+            }
+            # A test with a Live pattern copies its stdout to a file in the background (never holding the test on a
+            # full pipe), which this thread reads on (Read-LiveLines, each pass of the loop below): the lines matching
+            # the pattern are shown at once, so a test killed by the job's timeout still leaves them (win_player_test's
+            # hang stacks). All of its output is shown with the rest when it ends.
+            $live = if ($spec.ContainsKey('Live')) { $spec.Live } else { $null }
+            $copy = $null; $sink = $null; $tail = $null; $logPath = $null
+            if ($live) {
+              try {
+                $logPath = "$root\build_win_shaders\$($spec.Name).stdout.log"
+                $sink = [System.IO.FileStream]::new($logPath, 'Create', 'Write', 'ReadWrite', 1)
+                $tail = [System.IO.StreamReader]::new([System.IO.FileStream]::new($logPath, 'Open', 'Read', 'ReadWrite'))
+                $copy = $p.StandardOutput.BaseStream.CopyToAsync($sink)
+              } catch {
+                # No file to copy to: its output is read to the end as any other test's, shown only when it ends.
+                Write-Host "win-shaders: $($spec.Name) output not shown live: $_"
+                if ($tail) { $tail.Dispose() }
+                if ($sink) { $sink.Dispose() }
+                $live = $null; $copy = $null; $sink = $null; $tail = $null
+              }
+            }
             return [PSCustomObject]@{
               Kind = 'test'
               Name = $spec.Name
@@ -557,13 +580,52 @@ jobs:
               Sw = $sw
               Started = $stepSw.Elapsed.TotalSeconds
               Ended = 0.0
-              OutTask = $p.StandardOutput.ReadToEndAsync()
+              Live = $live
+              LogPath = $logPath
+              CopyTask = $copy
+              Sink = $sink
+              Tail = $tail
+              Partial = ''
+              CopyFailed = $false
+              OutTask = if ($live) { $null } else { $p.StandardOutput.ReadToEndAsync() }
               ErrTask = $p.StandardError.ReadToEndAsync()
             }
           }
 
+          function Read-LiveLines($r) {
+            $text = $r.Partial + $r.Tail.ReadToEnd()
+            $cut = $text.LastIndexOf("`n")
+            if ($cut -lt 0) { $r.Partial = $text; return }
+            $r.Partial = $text.Substring($cut + 1)
+            foreach ($line in $text.Substring(0, $cut).Split("`n")) {
+              if ($line -match $r.Live) {
+                Write-Host "[$($r.Name) +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s] $($line.TrimEnd())"
+              }
+            }
+          }
+
+          # A copy that failed (the disk) stops draining the pipe: the test would block on its next write until the job's
+          # timeout. It is stopped at once and fails.
+          function Stop-FaultedCopy($r) {
+            if (-not $r.Live -or -not $r.CopyTask.IsFaulted -or $r.CopyFailed) { return }
+            $r.CopyFailed = $true
+            Write-Host "win-shaders: $($r.Name) output copy failed, stopping it: $($r.CopyTask.Exception.GetBaseException().Message)"
+            try { $r.Proc.Kill($true) } catch { Write-Host "win-shaders: $($r.Name) could not be stopped: $_" }
+          }
+
           function Write-TestResult($r, $context = '') {
-            $out = $r.OutTask.GetAwaiter().GetResult()
+            if ($r.Live) {
+              try {
+                try { $r.CopyTask.GetAwaiter().GetResult() } catch { $r.CopyFailed = $true }
+              } finally {
+                $r.Sink.Dispose()
+                $r.Tail.Dispose()
+              }
+              $out = [System.IO.File]::ReadAllText($r.LogPath)
+              if ($r.CopyFailed) { $out += "`n(output copy failed: the lines above may end early)" }
+            } else {
+              $out = $r.OutTask.GetAwaiter().GetResult()
+            }
             $err = $r.ErrTask.GetAwaiter().GetResult()
             Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s{5}) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended, $context)
             if ($out) { Write-Host $out.TrimEnd() }
@@ -574,13 +636,18 @@ jobs:
           # win_views_cookie_test 43 s, win_vbuf_test 32 s, pass2_baked_atlas1024 19 s, pass2_baked_default 16 s,
           # the entry-point check 14 s, win_text_test 11 s, the rest under 3 s each), so all of them finish within
           # pass1_warp_smoke: a long test started late (win_player_test from +35 s) ends the step long after it.
+          # The runner has 2 cores (4 logical) for 4 CPU-bound processes at once, and win_player_test alone measures
+          # against a media clock: beside them its Media Foundation and UI threads went 4-18 s without a step while
+          # that clock ran on (a 1 s clip played for 16 s; 3.9-7.2 s picture gaps), unseen by its AboveNormal watch
+          # thread. It runs AboveNormal too: it mostly sleeps on that clock, so it takes no more CPU than before, only
+          # gets it when a frame is due. pass1_warp_smoke stays Normal: it is the critical path, lowering it lengthens it.
           $specs = @(
             @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Env = @{
               MBUI_NO_WARM = '1'
               INVAR_IGNORE_BAKED = '1'
               MBUI_SHADERS = "$root\build_win_shaders\gen_cso"
             }},
-            @{ Name = 'win_player_test'; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{} },
+            @{ Name = 'win_player_test'; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' },
             @{ Name = 'win_views_cookie_test'; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }},
             @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
             @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
@@ -660,6 +727,12 @@ jobs:
               $pending.RemoveAt($j)
               if ($desk) { $desktopBusy = $true }
             }
+            foreach ($r in $running) {
+              if ($r.Live) {
+                Read-LiveLines $r
+                Stop-FaultedCopy $r
+              }
+            }
             $exited = $false
             for ($i = $running.Count - 1; $i -ge 0; $i--) {
               if ($running[$i].Proc.HasExited) {
@@ -667,7 +740,7 @@ jobs:
                 $r.Sw.Stop()
                 $r.Ended = $stepSw.Elapsed.TotalSeconds
                 Write-TestResult $r
-                if ($r.Proc.ExitCode -ne 0) { $failed = $true }
+                if ($r.Proc.ExitCode -ne 0 -or $r.CopyFailed) { $failed = $true }
                 $running.RemoveAt($i)
                 $exited = $true
               }
