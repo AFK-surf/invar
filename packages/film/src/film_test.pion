@@ -1160,6 +1160,55 @@ test "film_picture_skips_effect_in_view_held_while_tester_tree_keeps_default" {
   t_default.dispose()
 }
 
+test "film_picture_skips_untracked_read_held_while_tester_tree_keeps_default" {
+  // A box made in an app's file (not a test's) reading a signal bare as it is made: a test's Tester stops on it
+  // ([STRICT_READ_UNTRACKED]), a picture of the app draws it as the app shows it.
+  let count = signals::signal(3)
+  let made = ui::ref_new(0)
+  let make_tree = fn(root : view::View) -> Unit {
+    let _ = root.box(loc="sample_widget.pion:40:1", fn(card : view::View) -> Unit {
+      made.v = made.v + 1
+      let n = count.get()
+      let _ = card
+        .width(view::Live::Is(Some(32.0 * n.to_double())))
+        .height(view::Live::Is(Some(64.0)))
+        .ground(view::Live::Is(ui::rgba(60, 140, 220, 255)))
+    })
+  }
+  match picture_bytes(make_tree, w=120.0, h=80.0, scale=1.0) {
+    Some(b) => debug_assert(is_png_header(b), "rendered output (None theme) must be a valid PNG")
+    None => debug_assert(false, "film::picture_bytes (None theme) must draw a tree that reads a signal untracked")
+  }
+  match picture_bytes(make_tree, w=120.0, h=80.0, scale=1.0, theme=fn() -> ui::Theme { ui::Theme::light() }) {
+    Some(b) => debug_assert(is_png_header(b), "rendered output (Some theme) must be a valid PNG")
+    None => debug_assert(false, "film::picture_bytes (Some theme) must draw a tree that reads a signal untracked")
+  }
+  debug_assert(made.v >= 2, "the box was made for both pictures: \{made.v}")
+
+  // ui::Tester::tree still finds it, its default untracked_read_held=true kept (here not held, to read the fault).
+  let prev_stop = view::faults_stop.v
+  view::faults_stop.v = false
+  let t_audit = ui::Tester::tree(make_tree, w=120.0, h=80.0, untracked_read_held=false)
+  let faults = t_audit.untracked_read_faults()
+  debug_assert(
+    faults.length() > 0 && faults[0].contains("STRICT_READ_UNTRACKED"),
+    "ui::Tester::tree must still find a bare read while a box is made: \{faults.length()}",
+  )
+  t_audit.dispose()
+  view::faults_stop.v = prev_stop
+  let t_default = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+      })
+    },
+    w=120.0,
+    h=80.0,
+  )
+  debug_assert(t_default.untracked_read_faults().length() == 0, "a clean tree has no untracked read faults")
+  t_default.dispose()
+}
+
 test "film_cut_across_disjoint_and_touching_clip_paints_zero_seam_pixels" {
   // Disjoint or boundary-touching cut_across under rounded or square ancestor clips must
   // emit an inverted square clip (zero corner radii) and paint 0 red seam pixels at x=60.

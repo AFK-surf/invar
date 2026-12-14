@@ -229,6 +229,7 @@ fn native_tester(
         unnamed_press_held=false,
         unseen_press_held=false,
         effect_in_view_held=false,
+        untracked_read_held=false,
         list_motion_overlap_allowed=list_motion_overlap_allowed,
         fanout_limit=0,
         keep_glyph_atlas=keep,
@@ -249,6 +250,7 @@ fn native_tester(
         unnamed_press_held=false,
         unseen_press_held=false,
         effect_in_view_held=false,
+        untracked_read_held=false,
         list_motion_overlap_allowed=list_motion_overlap_allowed,
         fanout_limit=0,
         keep_glyph_atlas=keep,
@@ -451,6 +453,9 @@ pub fn picture(
     say("picture: offscreen renderer initialization failed")
     return false
   }
+  // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; put back once the Tester is gone)
+  let stop = view::faults_stop.v
+  view::faults_stop.v = false
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
@@ -502,6 +507,7 @@ pub fn picture(
   }
   let saved = if gates_ok { snapshot_tester(t, w, h, scale, dark, path, transparent, async_write) } else { false }
   dispose_keeping_atlas(t, scale)
+  view::faults_stop.v = stop
   if solid_glass {
     ui::set_glass_solid(None)
   }
@@ -667,6 +673,9 @@ pub fn film(
     say("film: offscreen renderer initialization failed")
     return false
   }
+  // (drawn as the app runs, as picture's)
+  let stop = view::faults_stop.v
+  view::faults_stop.v = false
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed)
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
@@ -675,11 +684,13 @@ pub fn film(
       log_drive_failures(setup)
       say("film: preparation did not pass")
       dispose_keeping_atlas(t, scale)
+      view::faults_stop.v = stop
       return false
     }
   }
   if !film_open(out, pw, ph, fps) {
     dispose_keeping_atlas(t, scale)
+    view::faults_stop.v = stop
     return false
   }
   let written = ui::ref_new(0)
@@ -765,6 +776,7 @@ pub fn film(
   let closed = film_close(written.v)
   let published = film_finish(ok_corners && ok_last && closed)
   dispose_keeping_atlas(t, scale)
+  view::faults_stop.v = stop
   ok_corners && ok_last && closed && published
 }
 

@@ -132,29 +132,64 @@ fn Ctx::words_over_words(self : Ctx, i : Int) -> String {
 }
 
 ///|
-/// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass.
-fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Bool {
+/// How much of what is drawn under it instance `j` hides at (`px`, `py`), 0 to 1: none where it does not lie there, all
+/// for a picture or glass, else its fill's opacity there (a fade towards a cut included).
+fn words_over_cover(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Double {
   let gval = ground_kind(a, j, px, py)
   if gval == -1.0 {
-    return false
-  }
-  if gval < -1.5 {
-    return true
+    return 0.0
   }
   let b = j * inst_size
-  a[b + 5] == 5.0f || a[b + 5] == 6.0f || gval * inst_fade_at(a, b, px, py) >= 0.9
+  if gval < -1.5 || a[b + 5] == 5.0f || a[b + 5] == 6.0f {
+    return 1.0
+  }
+  let cov = gval * inst_fade_at(a, b, px, py)
+  // (NaN: hides nothing, as before)
+  if cov > 0.0 { dclamp(cov, 0.0, 1.0) } else { 0.0 }
+}
+
+// moved to 00_init_order.pion: words_over_hides_least (the cover at which what lies under is taken as hidden: 0.9,
+// less a Float32's rounding of it, an opacity of 0.9 being kept as 0.89999998; far below an 8-bit alpha's step, 1/255)
+
+///|
+/// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass.
+fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Bool {
+  words_over_cover(a, j, px, py) >= words_over_hides_least
 }
 
 ///|
 /// Whether both glyphs `k1` and `k2` (`k1` drawn first) are seen at (`px`, `py`): each there within what cuts it, its
 /// clip's rounded corners too (in_inst_clip: words in a frame cut round, a theme's circle opening, are none past its
-/// curve), and nothing that hides drawn between them there, nor over both.
+/// curve), and what is drawn between them there and over both lets through more than a tenth of `k1`. Covers stack
+/// as light through them does (Porter-Duff over: what passes is the product of each one's 1 - cover), so a 0.86 scrim
+/// under a 0.40 card hides (1 - 0.14 × 0.60 = 0.916) though neither alone does. Only `k1`'s needs counting: all that
+/// lies over `k2` lies over `k1` too, so `k1` is never seen more than `k2`.
 fn Ctx::words_over_both_seen(self : Ctx, k1 : Int, k2 : Int, px : Double, py : Double) -> Bool {
   if !in_inst_clip(self.inst, k1 * inst_size, px, py) || !in_inst_clip(self.inst, k2 * inst_size, px, py) {
     return false
   }
-  for j in (k1 + 1)..<self.ninst {
-    if j != k2 && words_over_hides(self.inst, j, px, py) {
+  words_over_seen_through(self.inst, self.ninst, k1, k2, px, py)
+}
+
+///|
+/// Whether instances `k1 + 1` to `n` (`k2` aside) together let through more than a tenth of what `k1` draws at
+/// (`px`, `py`): what passes is the product of each one's 1 - cover (words_over_cover), any one hiding alone ending it.
+fn words_over_seen_through(a : FixedArray[Float], n : Int, k1 : Int, k2 : Int, px : Double, py : Double) -> Bool {
+  let through_least = 1.0 - words_over_hides_least
+  let mut through = 1.0
+  for j in (k1 + 1)..<n {
+    if j == k2 {
+      continue
+    }
+    let cov = words_over_cover(a, j, px, py)
+    if cov <= 0.0 {
+      continue
+    }
+    if cov >= words_over_hides_least {
+      return false
+    }
+    through = through * (1.0 - cov)
+    if through <= through_least {
       return false
     }
   }
