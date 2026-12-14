@@ -470,7 +470,7 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/build_cas.ready" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
@@ -502,17 +502,23 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; cpu_s; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
             # linux-x86_64 runs all ~58 workspace packages (`invar test --json` + `--only-ws-test-json`).
-            # On 3-core macos-arm64, run Stage 1 (`lg`) first to warm shared CAS (`flex`/`view`/`ui`/`host`/`lg`)
-            # and immediately release `native_cas.ready` for downstream Apple/Metal gates, then run the remaining
-            # macOS-linked + core packages in parallel reusing Stage 1 CAS.
-            STAGE1_PKG="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            # On 3-core macos-arm64, run Stage 1 (`lg` and `host`, two workers) first: `lg` warms the shared CAS
+            # (`flex`/`view`/`ui`/`hostapi`/`lg`) and `host`, which `lg` does not depend on, compiles host's Apple
+            # C/ObjC stubs once. Then release `native_cas.ready` for downstream Apple/Metal gates and run the remaining
+            # macOS-linked + core packages reusing Stage 1 CAS.
+            STAGE1_OUT="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            STAGE1_ARGS=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] && STAGE1_ARGS+=(--pkg "$pkg")
+            done <<< "$STAGE1_OUT"
+            [ "${#STAGE1_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 1 package list" >&2; exit 1; }
             STAGE1_T0=$SECONDS
-            python3 scripts/invar test --pkg "$STAGE1_PKG" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+            python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
             echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
             touch "$CI_JSON_DIR/native_cas.ready"
-            progress "done ws-test-stage1 ($STAGE1_PKG, $(( SECONDS - STAGE1_T0 ))s); released native_cas.ready"
+            progress "done ws-test-stage1 (${STAGE1_OUT//$'\n'/ }, $(( SECONDS - STAGE1_T0 ))s); released native_cas.ready"
             REST_OUT="$(python3 scripts/ci-macos-pkgs.py --rest)"
             REST_ARGS=()
             while IFS= read -r pkg; do
@@ -520,7 +526,9 @@ jobs:
             done <<< "$REST_OUT"
             [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
             STAGE2_T0=$SECONDS
-            python3 scripts/invar test "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
+            # --jobs 2: two test-mode compiles next to the non-test builds below (jsx-build, then cli-macos-native's
+            # step 11 and embed-host at one compile job each), so the 3-core / 7 GB runner is never oversubscribed.
+            python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
             echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
@@ -538,7 +546,11 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-macos-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
-            INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
+            # Step 6 runs at once; step 11 (Metal invar shot) waits for build_cas.ready so it reuses the non-test CAS
+            # jsx-build just warmed instead of cold-compiling the same hostapi/view/ui/lg objects alongside it, and
+            # builds with one compile job (pionc build otherwise starts 16, whatever the core count).
+            INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/build_cas.ready" \
+              INVAR_PION_BUILD_JOBS=1 \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
               bash scripts/test-invar-cli.sh --only-macos-native
           ) > "${{ runner.temp }}/ci-logs/cli-macos-native.log" 2>&1 &
@@ -546,14 +558,16 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/build_cas.ready" || true; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
             WAIT_START=$SECONDS
-            # examples/jsx_app is a workspace member and reuses ws-test's warm CAS in ~1s.
+            # examples/jsx_app is a workspace member and reuses ws-test's warm CAS (host's C/ObjC stubs included). It
+            # is the first non-test build: its EXIT trap touches build_cas.ready (on pass or fail) for cli-macos-native's
+            # step 11 and embed-host. --jobs 2: pionc build otherwise starts 16 compile jobs, whatever the core count.
             while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
               sleep 0.2
             done
             echo "jsx-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            "$PIONC" build -o "${{ runner.temp }}/jsx_app" examples/jsx_app
+            "$PIONC" build --jobs 2 -o "${{ runner.temp }}/jsx_app" examples/jsx_app
             rm -f "${{ runner.temp }}/jsx_app"
           ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
           PID_JSX=$!; track_pid "$PID_JSX"
@@ -562,14 +576,15 @@ jobs:
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
             # Precompile host.m at low priority while ws-test warms the Pion CAS, then run_smoke.sh reuses the binary
-            # and builds only the guest cdylib once native_cas.ready lands (in parallel with jsx-build).
+            # and builds only the guest cdylib once build_cas.ready lands, with one compile job: the cdylib's -fPIC
+            # objects cannot reuse the other builds' C stubs, and pionc build otherwise starts 16 clangs at once.
             nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host"
             WAIT_START=$SECONDS
-            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
+            while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
               sleep 0.2
             done
             echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
+            INVAR_PION_BUILD_JOBS=1 INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
           ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
           PID_EMBED=$!; track_pid "$PID_EMBED"
 
@@ -907,8 +922,13 @@ jobs:
             set -euo pipefail
             CHILD=""
             trap '[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null || true; exit 143' TERM INT
-            STAGE1_PKG="$(python3 scripts/ci-macos-pkgs.py --stage1)"
-            python3 scripts/invar test --pkg "$STAGE1_PKG" --json > "$RUNNER_TEMP/seed_stage1.json" 2> "$RUNNER_TEMP/seed.err" &
+            STAGE1_OUT="$(python3 scripts/ci-macos-pkgs.py --stage1)"
+            STAGE1_ARGS=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] && STAGE1_ARGS+=(--pkg "$pkg")
+            done <<< "$STAGE1_OUT"
+            [ "${#STAGE1_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 1 package list" >&2; exit 1; }
+            python3 scripts/invar test --jobs 2 "${STAGE1_ARGS[@]}" --json > "$RUNNER_TEMP/seed_stage1.json" 2> "$RUNNER_TEMP/seed.err" &
             CHILD=$!
             wait "$CHILD"
             CHILD=""
@@ -918,7 +938,7 @@ jobs:
               [ -n "$pkg" ] && REST_ARGS+=(--pkg "$pkg")
             done <<< "$REST_OUT"
             [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS Stage 2 package list" >&2; exit 1; }
-            python3 scripts/invar test "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
+            python3 scripts/invar test --jobs 2 "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
             CHILD=$!
             wait "$CHILD"
             CHILD=""
