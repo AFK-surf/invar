@@ -46,8 +46,8 @@ subdir = "packages/jpeg"
 [[package]]
 name = "ordered_collections"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:ordered_collections-v0.1.0"
-rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+ref = "tag:ordered_collections-v0.1.1"
+rev = "450d8483d4e79cfeed8cf9601558ab3d37904eef"
 subdir = "packages/ordered_collections"
 
 [[package]]
