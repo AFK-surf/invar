@@ -975,9 +975,9 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
       return false
     }
     if !physical_equal(x, y) && (x.text != y.text || x.weight != y.weight ||
-    x.italic != y.italic || x.code != y.code || x.mono != y.mono || x.serif != y.serif ||
-    x.scale != y.scale || x.leads() != y.leads() || x.face != y.face || x.ground != y.ground ||
-    x.drawing != y.drawing || x.drawing_strokes != y.drawing_strokes || x.tabular != y.tabular || x.diagonal_fractions != y.diagonal_fractions) {
+      x.italic != y.italic || x.code != y.code || x.mono != y.mono || x.serif != y.serif ||
+      x.scale != y.scale || x.leads() != y.leads() || x.face != y.face || x.ground != y.ground ||
+      x.drawing != y.drawing || x.drawing_strokes != y.drawing_strokes || x.tabular != y.tabular || x.diagonal_fractions != y.diagonal_fractions) {
       return false
     }
   }
@@ -1125,17 +1125,17 @@ fn rich_forget_face(face : Int) -> Unit {
 /// Whether run `run` of paragraph `r` (in `style`, its r.run_style) is words that an eighth of an em parts from the
 /// words of the run beside it where a Han character or kana meets a Latin letter or a digit, as words_spaced_in parts
 /// them within one run: not a drawing, not code or on a ground of its own (its room round it parts it already), not in
-/// the code face (a grid), and not where nobody spaces words (@hostapi.words_spaced_none). Where the host's shaper
-/// spaces them (@hostapi.words_spaced_by_host) it does so only within what it is given, one run.
-fn rich_spaced_run(r : Rich, run : text::Run, style : Int) -> Bool {
+/// the code face (a grid); and only where somebody spaces words (spaced_now() not @hostapi.words_spaced_none), which
+/// is asked of the host where two runs' edges would be parted or set closer, not here: asking may load a CJK face.
+/// Where the host's shaper spaces them (@hostapi.words_spaced_by_host) it does so only within what it is given, one run.
+fn rich_spaced_run_eligible(r : Rich, run : text::Run, style : Int) -> Bool {
   run.drawing is Option::None &&
   !run.code &&
   run.ground is Option::None &&
   r.run_bg(run) == 0L &&
   (style & hostapi::style_mono) == 0 &&
   hostapi::face_of_style(style) != hostapi::face_code &&
-  cjk_autospace_on.v &&
-  spaced_now() != hostapi::words_spaced_none
+  cjk_autospace_on.v
 }
 
 ///|
@@ -1150,7 +1150,8 @@ fn rich_stop_context(r : Rich, k : Int) -> String {
         break
       }
       if utf16::len(next.text) > 0 {
-        if rich_spaced_run(r, next, r.run_style(next)) {
+        if rich_spaced_run_eligible(r, next, r.run_style(next)) &&
+        spaced_now() != hostapi::words_spaced_none {
           let end = stop_context_units(next.text, 0)
           if end > 0 {
             return text + utf16::substr(next.text, start=0, end=end)
@@ -1165,19 +1166,19 @@ fn rich_stop_context(r : Rich, k : Int) -> String {
 
 ///|
 /// Whether run `run` of paragraph `r` is code on no ground of its own (a table's): a grid that nothing parts within, but
-/// that an eighth of an em parts from the words of the run beside it (rich_spaced_run's) where a Han character or kana
-/// meets a Latin letter or a digit at its edge, as one word of them, the eighth of the words' size.
-fn rich_bare_code(r : Rich, run : text::Run) -> Bool {
+/// that an eighth of an em parts from the words of the run beside it (rich_spaced_run_eligible's) where a Han character
+/// or kana meets a Latin letter or a digit at its edge, as one word of them, the eighth of the words' size (where
+/// somebody spaces words: spaced_now(), asked only there).
+fn rich_bare_code_eligible(r : Rich, run : text::Run) -> Bool {
   run.code &&
   run.drawing is Option::None &&
   run.ground is Option::None &&
   r.run_bg(run) == 0L &&
-  cjk_autospace_on.v &&
-  spaced_now() != hostapi::words_spaced_none
+  cjk_autospace_on.v
 }
 
 ///|
-/// Where the runs of words before and after meet (rich_spaced_run's both), full-width marks set closer as
+/// Where the runs of words before and after meet (rich_spaced_run_eligible's both), full-width marks set closer as
 /// words_spaced_in sets them within one run, the way the room a line's edge leaves out of each says (RichPrep's trail
 /// and lead: a mark still a whole em wide): `c` the last cluster of the run before (its first code unit `ca`), `d` the
 /// first of this one (`cb`). A closing mark before an ASCII stop, or before any mark where its own second half is
@@ -1363,7 +1364,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   // 1-slot per-run metrics cache for push_single: (size, weight, style, ov, run_cjk, a, d, lasc, ldesc, rx_val)
   let mut last_metrics : Option[(Double, Int, Int, Option[view::CjkOverride], Bool, Double, Double, Double, Double, Double)] = Option::None
   // the last cluster of the run of words before (its index, its first code unit, the run's size, whether it is code
-  // on no ground), where an eighth of an em may part it from this run's first (rich_spaced_run, rich_bare_code), or
+  // on no ground), where an eighth of an em may part it from this run's first (rich_spaced_run_eligible,
+  // rich_bare_code_eligible; whether somebody spaces words asked only where they meet so), or
   // marks meeting there be set closer (rich_marks_meet): each run is shaped on its own, so neither the host's shaper
   // nor words_spaced_in sees where two runs meet
   let mut spaced_before : Option[(Int, Int, Double, Bool)] = Option::None
@@ -1376,7 +1378,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let weight = r.run_weight(run)
     let style = r.run_style(run)
     let ov = r.run_cjk_override(run, style)
-    let spaced = rich_spaced_run(r, run, style)
+    let spaced = rich_spaced_run_eligible(r, run, style)
     let sample = if spaced { rich_stop_context(r, k) } else { run.text }
     let s = shape(sample, size, weight, style=style, spacing=r.spacing, cjk_override=ov)
     if !s.simple {
@@ -1415,7 +1417,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let n = if count > 0 && s.starts[count - 1] == utf16::len(run.text) { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
     let (left_room, right_room) = r.run_pill_edges(k, size)
-    let bare_code = !spaced && rich_bare_code(r, run)
+    let bare_code = !spaced && rich_bare_code_eligible(r, run)
     let d = starts.length()
     let off_now : Int = off
     for i in 0..<n {
@@ -1459,11 +1461,16 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
       match spaced_before {
         Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) =>
         if spaced_pair(before, s.cu[0]) {
-          // (code keeps its grid: the eighth after it, of the words' size)
-          let gap = (if before_code { size } else { before_size }) * 0.125
-          adv[c] = adv[c] + gap
-          sparse_put(trail, c, gap)
-        } else if spaced && !before_code {
+          if spaced_now() != hostapi::words_spaced_none {
+            // (code keeps its grid: the eighth after it, of the words' size)
+            let gap = (if before_code { size } else { before_size }) * 0.125
+            adv[c] = adv[c] + gap
+            sparse_put(trail, c, gap)
+          }
+        } else if spaced &&
+        !before_code &&
+        spaced_mark(before) != 0 &&
+        spaced_now() != hostapi::words_spaced_none {
           rich_marks_meet(adv, pre, trail, lead, c, before, d, s.cu[0])
         }
         _ => ()
@@ -1516,9 +1523,9 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         let (left_room, right_room) = r.run_pill_edges(k, size)
         let starts_pill = run.ground is Some(_) && r.run_bg(run) != 0L && (k == 0 || !r.same_pill(r.runs[k - 1], run))
         if utf16::len(run.text) == 0 &&
-          starts.length() > 0 &&
-          !starts_pill &&
-          (run.link == "" || (k > 0 && r.runs[k - 1].link == run.link)) {
+        starts.length() > 0 &&
+        !starts_pill &&
+        (run.link == "" || (k > 0 && r.runs[k - 1].link == run.link)) {
           if run_trails.is_empty() {
             for _ in 0..<total_runs {
               run_trails.push(false)
@@ -2363,8 +2370,8 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
   let mut c = 0
   // (a mark trailing what is before it (a link's ↗) stays before a caret at its offset)
   while c < n &&
-        (self.starts[c] < off ||
-        (self.starts[c] == off && rich_trails(self.run_trails, self.run_of, c))) {
+  (self.starts[c] < off ||
+    (self.starts[c] == off && rich_trails(self.run_trails, self.run_of, c))) {
     c = c + 1
   }
   if c >= n {
@@ -2791,8 +2798,8 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
   let trim_end = fn(e : Int) -> Int {
     let mut e = e
     while e > a &&
-          (lay.cu[e - 1] == 32 ||
-          (lay.lens[e - 1] == 0 && lay.drawings[lay.run_of[e - 1]] is Some(_))) {
+    (lay.cu[e - 1] == 32 ||
+      (lay.lens[e - 1] == 0 && lay.drawings[lay.run_of[e - 1]] is Some(_))) {
       e = e - 1
     }
     e
@@ -2803,15 +2810,15 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double) -> Rich {
   let place = fn(e : Int) -> (Int, Bool) {
     match rich_pill_span(r, lay, e) {
       Some((c0, c1)) =>
-        if c0 > a {
-          let mut e = c0
-          while e > a && lay.cu[e - 1] == 32 {
-            e = e - 1
-          }
-          (e, true)
-        } else {
-          (c1, false)
+      if c0 > a {
+        let mut e = c0
+        while e > a && lay.cu[e - 1] == 32 {
+          e = e - 1
         }
+        (e, true)
+      } else {
+        (c1, false)
+      }
       Option::None => (e, true)
     }
   }
@@ -3599,9 +3606,9 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
         Option::None =>
         match saved_ink {
           Some(ink) => ink
-        Option::None => colors[lay.run_of[c]]
+          Option::None => colors[lay.run_of[c]]
+        }
       }
-    }
     }
     if has_custom_color {
       ink_now.v = None

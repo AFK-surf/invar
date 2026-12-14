@@ -466,14 +466,18 @@ fn prewarm_plan_shape(text : String, size : Double, weight : Int, style : Int, s
     }
     return
   }
-  let space_prose = (style & hostapi::style_mono) == 0 &&
+  // (whether somebody spaces words asked of the host only at a full stop that would keep its context, as shape asks it)
+  let stop_prose = (style & hostapi::style_mono) == 0 &&
   hostapi::face_of_style(style) != hostapi::face_code &&
-  spaced_now() != hostapi::words_spaced_none
-  let keep_stops = space_prose && cjk_autospace_on.v
+  cjk_autospace_on.v
   let n = utf16::len(text)
   for seg in segs {
     let (sa, sb, is_c) = seg
-    let extra = if is_c && keep_stops && sb < n && utf16::code_unit_at(text, sb - 1) == 0x3002 {
+    let extra = if is_c &&
+    stop_prose &&
+    sb < n &&
+    utf16::code_unit_at(text, sb - 1) == 0x3002 &&
+    spaced_now() != hostapi::words_spaced_none {
       stop_context_units(text, sb)
     } else {
       0
@@ -519,7 +523,7 @@ fn prewarm_plan_rich(r : Rich, out : Array[RichPrewarmReq]) -> Unit {
         continue
       }
     }
-    let sample = if rich_spaced_run(r, run, style) { rich_stop_context(r, k) } else { run.text }
+    let sample = if rich_spaced_run_eligible(r, run, style) { rich_stop_context(r, k) } else { run.text }
     prewarm_plan_shape(sample, size, weight, style, r.spacing, ov, false, out)
     k = k + 1
   }
