@@ -1,0 +1,199 @@
+// WordsLook values are interned in a bounded 2-way table of 128 sets (words.pion: words_look_intern).
+
+fn wl_same(a : WordsLook, b : WordsLook) -> Bool {
+  physical_equal(a, b)
+}
+
+test "words look intern: same fields give the same instance" {
+  let a = WordsLook::of(17.0, weight=600, line=22.0)
+  let b = WordsLook::of(17.0, weight=600, line=22.0)
+  debug_assert(wl_same(a, b), "of with equal fields shares one instance")
+  debug_assert(wl_same(a.one_line(), b.one_line()), "one_line of equal looks shares one instance")
+  debug_assert(!a.one_line().wrap && a.one_line().size == 17.0 && a.one_line().weight == 600, "one_line keeps fields")
+  debug_assert(wl_same(a.with_weight(700), b.with_weight(700)), "with_weight shares")
+  debug_assert(wl_same(a.with_size(13.0), b.with_size(13.0)), "with_size shares")
+  debug_assert(wl_same(a.with_size(13.0, line=18.0), WordsLook::of(13.0, weight=600, line=18.0)), "with_size + line shares with of")
+  debug_assert(wl_same(a.with_line(30.0), b.with_line(30.0)), "with_line shares")
+  debug_assert(wl_same(a.with_max_lines(2), b.with_max_lines(2)), "with_max_lines shares")
+  debug_assert(a.with_max_lines(2).max_lines == 2 && a.with_max_lines(2).wrap, "with_max_lines wraps and clamps")
+  debug_assert(wl_same(a.one_line().with_max_lines(2), a.with_max_lines(2)), "with_max_lines forces wrap")
+  debug_assert(a == WordsLook::{ size: 17.0, weight: 600, line: 22.0, wrap: true, tracking: letters_own, balance: false, max_lines: 0, tabular: None, diagonal_fractions: false }, "of keeps its defaults")
+}
+
+test "words look intern: no-op derivations return self" {
+  let a = WordsLook::of(19.0, weight=500, line=24.0, max_lines=3)
+  let o = a.one_line()
+  debug_assert(wl_same(o.one_line(), o), "one_line of a one-line look is itself")
+  debug_assert(wl_same(a.with_weight(500), a), "with_weight(same)")
+  debug_assert(wl_same(a.with_size(19.0), a), "with_size(same)")
+  debug_assert(wl_same(a.with_size(19.0, line=24.0), a), "with_size(same, same line)")
+  debug_assert(wl_same(a.with_line(24.0), a), "with_line(same)")
+  debug_assert(wl_same(a.with_max_lines(3), a), "with_max_lines(same) on a wrapped look")
+  debug_assert(!wl_same(o.with_max_lines(3), o) && o.with_max_lines(3).wrap, "with_max_lines on a one-line look rewraps")
+  let lit = WordsLook::{ ..a, weight: 300 }
+  debug_assert(wl_same(lit.with_weight(300), lit), "a look made by hand is kept as itself on a no-op")
+}
+
+test "words look intern: bits tell apart signed zeros, spacing kinds, tabular and fractions" {
+  let pz = 0.0
+  let nz = -0.0
+  debug_assert(pz == nz && pz.to_bits() != nz.to_bits(), "signed zeros compare equal but differ in bits")
+  let sp = WordsLook::of(pz)
+  let sn = WordsLook::of(nz)
+  debug_assert(!wl_same(sp, sn) && sn.size.to_bits() == nz.to_bits() && sp.size.to_bits() == pz.to_bits(), "size -0.0 vs +0.0")
+  let lp = WordsLook::of(14.0, line=pz)
+  let ln = WordsLook::of(14.0, line=nz)
+  debug_assert(!wl_same(lp, ln) && ln.line.to_bits() == nz.to_bits() && lp.line.to_bits() == pz.to_bits(), "line -0.0 vs +0.0")
+  debug_assert(wl_same(lp.with_line(nz).with_line(pz), lp) || lp.with_line(nz).with_line(pz).line.to_bits() == pz.to_bits(), "with_line round trip keeps bits")
+  debug_assert(lp.with_line(nz).line.to_bits() == nz.to_bits(), "with_line(-0.0) is not a no-op on +0.0")
+  debug_assert(sp.with_size(nz).size.to_bits() == nz.to_bits(), "with_size(-0.0) is not a no-op on +0.0")
+  let kinds : Array[(Spacing, Spacing)] = [
+    (Spacing::Ems(pz), Spacing::Ems(nz)),
+    (Spacing::Points(pz), Spacing::Points(nz)),
+    (Spacing::ScaledPoints(pz), Spacing::ScaledPoints(nz)),
+  ]
+  for k in kinds {
+    let (p, n) = k
+    let a = WordsLook::of(12.0, tracking=p)
+    let b = WordsLook::of(12.0, tracking=n)
+    debug_assert(!wl_same(a, b), "tracking -0.0 vs +0.0 within one kind")
+    debug_assert(spacing_bits(a.tracking) == pz.to_bits() && spacing_bits(b.tracking) == nz.to_bits(), "tracking bits kept")
+    debug_assert(wl_same(a, WordsLook::of(12.0, tracking=p)), "same tracking hits")
+  }
+  let e = WordsLook::of(12.0, tracking=Spacing::Ems(0.5))
+  let p = WordsLook::of(12.0, tracking=Spacing::Points(0.5))
+  let s = WordsLook::of(12.0, tracking=Spacing::ScaledPoints(0.5))
+  debug_assert(!wl_same(e, p) && !wl_same(p, s) && !wl_same(e, s), "spacing kinds never share")
+  debug_assert(e.tracking == Spacing::Ems(0.5) && p.tracking == Spacing::Points(0.5) && s.tracking == Spacing::ScaledPoints(0.5), "spacing kinds kept")
+  let t0 = WordsLook::of(12.0)
+  let t1 = WordsLook::of(12.0, tabular=Some(false))
+  let t2 = WordsLook::of(12.0, tabular=Some(true))
+  debug_assert(!wl_same(t0, t1) && !wl_same(t1, t2) && !wl_same(t0, t2), "tabular None / Some(false) / Some(true) never share")
+  debug_assert(t0.tabular is None && t1.tabular == Some(false) && t2.tabular == Some(true), "tabular kept")
+  let d = WordsLook::of(12.0, diagonal_fractions=true)
+  debug_assert(!wl_same(d, t0) && d.diagonal_fractions && !t0.diagonal_fractions, "diagonal_fractions never shares")
+  let bal = WordsLook::of(12.0, balance=true)
+  debug_assert(!wl_same(bal, t0) && bal.balance, "balance never shares")
+}
+
+test "words look intern: the table stays 256 slots and common looks always hit" {
+  for i in 0..<1200 {
+    let size = 8.0 + i.to_double() * 0.125
+    let l = WordsLook::of(size, weight=400 + (i % 5) * 100)
+    debug_assert(l.size == size, "a fresh size is kept whatever slot it takes")
+  }
+  debug_assert(words_look_cache.length() == 256, "the table never grows")
+  // Eight common sizes (semibold, 1.2 lines), wrapped and on one line: sixteen looks, no set holding more than its
+  // two ways of them.
+  let sizes = [11.0, 12.0, 13.0, 15.0, 17.0, 20.0, 22.0, 28.0]
+  let held = FixedArray::make(128, 0)
+  for s in sizes {
+    for wrap in [true, false] {
+      let set = words_look_hash(s, 600, s * 1.2, wrap, letters_own, false, 0, None, false)
+      held[set] = held[set] + 1
+      debug_assert(held[set] <= 2, "no set holds more of the common looks than its ways")
+    }
+  }
+  let firsts : Array[WordsLook] = []
+  let firsts_one : Array[WordsLook] = []
+  for s in sizes {
+    let l = WordsLook::of(s, weight=600, line=s * 1.2)
+    firsts.push(l)
+    firsts_one.push(l.one_line())
+  }
+  for _ in 0..<3000 {
+    for j in 0..<sizes.length() {
+      let s = sizes[j]
+      let l = WordsLook::of(s, weight=600, line=s * 1.2)
+      debug_assert(wl_same(l, firsts[j]), "a common look always hits")
+      debug_assert(wl_same(l.one_line(), firsts_one[j]), "its one-line look always hits")
+    }
+  }
+  debug_assert(words_look_cache.length() == 256, "the table never grows")
+}
+
+test "words look intern: two looks of one set both stay" {
+  // (two sizes whose looks fall in one set: found by walking sizes from a first one)
+  let first = 14.0
+  let set = words_look_hash(first, 400, 0.0, true, letters_own, false, 0, None, false)
+  let mut other = first
+  let mut i = 1
+  while other == first {
+    let s = first + i.to_double() * 0.25
+    if words_look_hash(s, 400, 0.0, true, letters_own, false, 0, None, false) == set {
+      other = s
+    }
+    i = i + 1
+  }
+  let a = WordsLook::of(first)
+  let b = WordsLook::of(other)
+  debug_assert(!physical_equal(a, b) && a.size == first && b.size == other, "two looks of one set")
+  for _ in 0..<100 {
+    debug_assert(wl_same(WordsLook::of(first), a), "the first stays in its way")
+    debug_assert(wl_same(WordsLook::of(other), b), "the second stays in the other way")
+  }
+  // a third look of the set puts out the least recent (a), keeping the most recent (b)
+  let mut third = other
+  while third == other {
+    let s = first + i.to_double() * 0.25
+    if words_look_hash(s, 400, 0.0, true, letters_own, false, 0, None, false) == set {
+      third = s
+    }
+    i = i + 1
+  }
+  let _ = WordsLook::of(third)
+  debug_assert(wl_same(WordsLook::of(third), WordsLook::of(third)), "the third is kept")
+  debug_assert(!wl_same(WordsLook::of(first), a), "the least recent was put out")
+  debug_assert(words_look_cache.length() == 256, "the table never grows")
+}
+
+test "words look intern: View::words one_line and words_cut keep behaviour and share looks" {
+  let look = WordsLook::of(16.0, weight=500, line=20.0, max_lines=2)
+  let seen : Array[WordsLook] = []
+  let views : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(60.0)))
+    let _ = root.box(fn(v : View) {
+      views.push(v)
+      let _ = v.words(Is("one two three four five six seven eight nine ten"), look=look)
+    })
+    let _ = root.box(fn(v : View) {
+      views.push(v)
+      let _ = v.words(Is("single"), look=look, one_line=true)
+    })
+  }, measure=fn(w, l, width, scale) {
+    seen.push(l)
+    // (as hosts measure them: no more lines than max_lines says)
+    let (mw, mh) = words_measure(w, l, width, scale)
+    let one = words_measure("x", l, -1.0, scale).1
+    if l.max_lines > 0 && mh > one * l.max_lines.to_double() { (mw, one * l.max_lines.to_double()) } else { (mw, mh) }
+  })
+  tree.frame(60.0, 400.0, now=0.0)
+  let wrapped = tree.nodes[views[0].id().at].look.words_look
+  let single = tree.nodes[views[1].id().at].look.words_look
+  debug_assert(wl_same(wrapped, look), "the look said is the one kept")
+  debug_assert(!single.wrap && single.max_lines == 2 && single.size == 16.0 && single.weight == 500 && single.line == 20.0, "one_line=true keeps every other field")
+  debug_assert(wl_same(single, look.one_line()), "one_line=true shares the interned one-line look")
+  seen.clear()
+  debug_assert(views[0].words_cut_now(), "two of many wrapped lines show cut")
+  let full : Array[WordsLook] = []
+  for l in seen {
+    if l.max_lines == 0 {
+      full.push(l)
+    }
+  }
+  debug_assert(full.length() > 0, "words_cut measures every line")
+  for l in full {
+    debug_assert(l.wrap && l.size == 16.0 && l.weight == 500 && l.line == 20.0, "words_cut keeps wrap and every other field")
+    debug_assert(wl_same(l, full[0]), "words_cut shares one look across measures")
+  }
+  debug_assert(wl_same(full[0], WordsLook::of(16.0, weight=500, line=20.0)), "words_cut's look is the interned one")
+  seen.clear()
+  debug_assert(!views[1].words_cut_now(), "one short line is not cut")
+  debug_assert(seen.length() > 0, "words_cut measures the one-line words")
+  for l in seen {
+    debug_assert(!l.wrap && l.max_lines == 0 && l.size == 16.0, "words_cut keeps wrap false on a one-line look")
+    debug_assert(wl_same(l, WordsLook::of(16.0, weight=500, line=20.0, wrap=false)), "and shares the interned look")
+  }
+  tree.dispose()
+}
