@@ -1151,16 +1151,15 @@ void mb_app_window_keep_cloaked(int wid, int on) {
 }
 
 // window center, hide, show-from-hidden, and close callback
+static int win_fit_center(WinSlot *w, HMONITOR mon, double cw, double ch);
+// (centred on the monitor it is on, its size held to that monitor's work area: win_role_size.h win_fit_center)
 static void center_hwnd(HWND h) {
   if (!h) return;
-  HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-  MONITORINFO mi = {sizeof mi};
-  RECT rc;
-  if (!GetMonitorInfoW(mon, &mi) || !GetWindowRect(h, &rc)) return;
-  int w = rc.right - rc.left, hh = rc.bottom - rc.top;
-  int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2;
-  int y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - hh) / 2;
-  SetWindowPos(h, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  for (int k = 0; k < MB_WINS; k++)
+    if (win_slots[k].h == h) {
+      win_fit_center(&win_slots[k], NULL, 0, 0);
+      return;
+    }
 }
 
 void mb_host_window_hold(void) { window_held = 1; }
@@ -3292,11 +3291,13 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // left; a run nobody looks at where the system puts it, as ever)
   int start_x = CW_USEDEFAULT, start_y = CW_USEDEFAULT;
   int on_pointer = !looked_at_run();
+  HMONITOR start_mon = NULL;
   if (on_pointer) {
     MONITORINFO mi = {0};
     mi.cbSize = sizeof mi;
-    if (GetMonitorInfoW(win_monitor_at_cursor(), &mi)) start_x = mi.rcWork.left, start_y = mi.rcWork.top;
-    else on_pointer = 0;
+    start_mon = win_monitor_at_cursor();
+    if (start_mon && GetMonitorInfoW(start_mon, &mi)) start_x = mi.rcWork.left, start_y = mi.rcWork.top;
+    else on_pointer = 0, start_mon = NULL;
   }
   hwnd = CreateWindowExW(ex, cls, t, style, start_x, start_y, (int)ww, (int)wh, NULL, NULL,
                          wc.hInstance, NULL);
@@ -3319,7 +3320,13 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (where it was last left, an app's: win_life.h place_put_back)
   int show = place_put_back();
   // apply deferred window centering and hidden startup state
-  if (window_center_pending || (on_pointer && !place_put_back_done)) {
+  // (none kept to put back: centred on the pointer's monitor as first chosen, at its scale, held to its work area in
+  // one move, never another monitor picked by the frame grown past a small one: win_fit_center)
+  if (on_pointer && !place_put_back_done) {
+    window_center_pending = 0;
+    if (!win_fit_center(ws, start_mon, ww, wh)) center_hwnd(hwnd);
+    ws->scale = win_scale(hwnd);
+  } else if (window_center_pending) {
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
@@ -4872,11 +4879,12 @@ static int win_place_anchor_ok(int k) {
   return k == 0 ? !window_hidden && !(window_held && !window_shown) : !s->hidden_by_app;
 }
 
-// The window a new one opens beside (window_place.h mb_place_pick_anchor): the one the app acts from (in place, else
-// the active or foreground one of its own, else the first, else another), shown, while the app is in the foreground.
+// The window a new one opens beside (window_place.h mb_place_pick_anchor_from): the one the app acts from (the one it
+// names, `from_wid`, else in place, else the active or foreground one of its own, else the first, else another), shown,
+// while the app is in the foreground.
 // None in the background (a notification, a hot key, a tray), so the window opens on the pointer's monitor rather than
 // over a hidden or distant window. A run nobody looks at anchors as though it were in front.
-static HWND win_place_anchor(void) {
+static HWND win_place_anchor(int from_wid) {
   HWND fg = GetForegroundWindow();
   DWORD pid = 0;
   int front = looked_at_run() || (fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId());
@@ -4887,7 +4895,7 @@ static HWND win_place_anchor(void) {
     ok[k] = (unsigned char)win_place_anchor_ok(k);
     if (key < 0 && win_slots[k].h && (win_slots[k].h == active || win_slots[k].h == fg)) key = k;
   }
-  int at = mb_place_pick_anchor(front, ok, MB_WINS, win_active, key);
+  int at = mb_place_pick_anchor_from(front, 0, from_wid, ok, MB_WINS, win_active, key);
   return at >= 0 ? win_slots[at].h : NULL;
 }
 
@@ -4981,10 +4989,12 @@ static int win_open(moonbit_string_t what) {
   // pointer's, or none to act from) the pointer's (window_place.h)
   const jv *at_cursor_v = jget(&spec, "atCursor");
   int at_cursor = at_cursor_v && at_cursor_v->kind == 't';
+  const jv *from_v = jget(&spec, "fromWindow");
+  int from_wid = from_v && from_v->kind == 'n' ? mb_place_from_wid(jnum(&spec, "fromWindow", -1.0)) : -1;
   HWND anchor = NULL;
   HMONITOR target = NULL;
   if (!has_x && !has_y) {
-    anchor = at_cursor ? NULL : win_place_anchor();
+    anchor = at_cursor ? NULL : win_place_anchor(from_wid);
     target = anchor ? MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST)
                     : (at_cursor ? win_monitor_at_cursor() : win_place_fallback_monitor());
     if (target) dpi = (UINT)lround(monitor_scale(target) * 96);

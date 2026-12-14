@@ -165,7 +165,10 @@ pub fn window_open_here(what : String) -> Int {
 /// host draws it; negative or not finite counts as 0), `keep_warm` whether a hidden window keeps its drawing surfaces
 /// rather than giving them back (a panel shown and hidden often comes back at once), `at_cursor` whether it opens on
 /// the screen under the pointer rather than beside the window the app acts from (a notification's or a hot key's
-/// window, whose app may have been made active first).
+/// window, whose app may have been made active first), `from_window` the window the app acts from as it asks (where
+/// it is shown and the app active, the new window opens on its screen rather than the one in place or the key one: an
+/// open deferred to a later frame of the first window still opens beside the window it was asked from; `at_cursor` and
+/// a given place come first).
 
 #derive(Eq)
 pub struct WindowSpec {
@@ -183,10 +186,11 @@ pub struct WindowSpec {
   pub corner_radius : Double
   pub keep_warm : Bool
   pub at_cursor : Bool
+  pub from_window : Option[Int]
 }
 
 ///|
-pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Double, h? : Double, min_w? : Double, min_h? : Double, inset? : Option[Bool], panel? : Bool, borderless? : Bool, clear? : Bool, corner_radius? : Double, keep_warm? : Bool, at_cursor? : Bool) -> WindowSpec {
+pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Double, h? : Double, min_w? : Double, min_h? : Double, inset? : Option[Bool], panel? : Bool, borderless? : Bool, clear? : Bool, corner_radius? : Double, keep_warm? : Bool, at_cursor? : Bool, from_window? : Int) -> WindowSpec {
   let what = match what { Some(v) => v, None => "" }
   let role = match role { Some(v) => v, None => "" }
   let title = match title { Some(v) => v, None => "" }
@@ -201,14 +205,16 @@ pub fn WindowSpec::new(what? : String, role? : String, title? : String, w? : Dou
   let corner_radius = corner_radius.unwrap_or(0.0)
   let keep_warm = keep_warm.unwrap_or(false)
   let at_cursor = at_cursor.unwrap_or(false)
+  let from_window : Option[Int] = match from_window { Some(id) => if id >= 0 { Some(id) } else { Option::None }, None => Option::None }
 
-  WindowSpec::{ role: role, title: title, w: w, h: h, min_w: min_w, min_h: min_h, inset: inset, what: what, panel: panel, borderless: borderless, clear: clear, corner_radius: corner_radius, keep_warm: keep_warm, at_cursor: at_cursor }
+  WindowSpec::{ role: role, title: title, w: w, h: h, min_w: min_w, min_h: min_h, inset: inset, what: what, panel: panel, borderless: borderless, clear: clear, corner_radius: corner_radius, keep_warm: keep_warm, at_cursor: at_cursor, from_window: from_window }
 }
 
 ///|
 /// As the host is told it (@hostapi.window_open_id): a JSON object of what is said, nothing for what is left as the
 /// host has it ("role", "title", "w", "h", "minW", "minH", "inset", "what", "cornerRadius" only where above 0,
-/// "panel", "borderless", "clear", "keepWarm" and "atCursor" only where true).
+/// "panel", "borderless", "clear", "keepWarm" and "atCursor" only where true, "fromWindow" only where it names a
+/// window, 0 or more).
 pub fn WindowSpec::to_json_string(self : WindowSpec) -> String {
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if self.role != "" {
@@ -253,6 +259,10 @@ pub fn WindowSpec::to_json_string(self : WindowSpec) -> String {
   }
   if self.at_cursor {
     m.set("atCursor", codec::Json::boolean(true))
+  }
+  match self.from_window {
+    Some(id) => if id >= 0 { m.set("fromWindow", codec::Json::number(id.to_double())) }
+    Option::None => ()
   }
   codec::Json::object(m).stringify()
 }

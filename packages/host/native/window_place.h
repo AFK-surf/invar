@@ -88,6 +88,21 @@ static inline int mb_place_pick_anchor(int front, const unsigned char *ok, int n
   return -1;
 }
 
+// A spec's "fromWindow" number as a window id: a whole number from 0, else -1 (none: NaN, negative, fractional).
+static inline int mb_place_from_wid(double v) {
+  return v >= 0 && v < 1e9 && (double)(int)v == v ? (int)v : -1;
+}
+
+// The same, where the app names the window it acts from (a spec's "fromWindow": `from`, -1 for none): that one, where it
+// is one of the `n` and shown, before the one in place (a deferred open runs in the first window's frame, not the one
+// it was asked from), else as mb_place_pick_anchor. None where the window is to open at the pointer (`at_cursor`).
+static inline int mb_place_pick_anchor_from(int front, int at_cursor, int from, const unsigned char *ok, int n,
+                                            int in_place, int key) {
+  if (at_cursor) return -1;
+  int acts = ok && from >= 0 && from < n && ok[from] ? from : in_place;
+  return mb_place_pick_anchor(front, ok, n, acts, key);
+}
+
 // A window's least client size (points) held so that, with its frame (`frame_px` pixels) at `scale`, it fits a work
 // area `work_px` pixels across: the minimum the system enforces (WM_GETMINMAXINFO, GTK's size request) and the one
 // placement holds the window to are then the same, never one wider than the screen.
