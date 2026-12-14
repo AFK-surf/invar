@@ -62,24 +62,26 @@ fn page_square(side : Int) -> Int {
 fn atlas_of_side(colour : Bool, side : Int, before : () -> Unit) -> (Atlas, Int, Int) {
   let square = page_square(side)
   let a = Atlas::new(square)
-  // Fill the host's initial physical page-0 sub-square before spilling outside it, keeping
-  // plot coordinates fixed and preserving row-major order within both partitions.
+  // Fill page 0 in concentric rings doubling from the host's initial square (init_side, 2 × init_side, ... up to the
+  // page's side), as the host's texture grows a step at a time: each ring before the next, row-major within it, every
+  // plot where it was. A plot lies in the first ring whose square holds it whole.
   let init_side = atlas_initial_size(colour)
   if square == side && a.plot > 0 && init_side >= a.plot && init_side < side {
-    let inside : Array[Plot] = []
-    let outside : Array[Plot] = []
-    for p in a.plots {
-      if p.x + a.plot <= init_side && p.y + a.plot <= init_side {
-        inside.push(p)
-      } else {
-        outside.push(p)
+    let ordered : Array[Plot] = []
+    let mut prev = 0
+    let mut bound = init_side
+    while prev < side {
+      for p in a.plots {
+        let far = (if p.x > p.y { p.x } else { p.y }) + a.plot
+        if far <= bound && far > prev {
+          ordered.push(p)
+        }
       }
+      prev = bound
+      bound = if bound >= side / 2 { side } else { bound * 2 }
     }
     a.plots.clear()
-    for p in inside {
-      a.plots.push(p)
-    }
-    for p in outside {
+    for p in ordered {
       a.plots.push(p)
     }
   }
