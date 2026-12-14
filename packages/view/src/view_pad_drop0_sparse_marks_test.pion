@@ -61,14 +61,16 @@ test "pad drop0 sparse: a box padded and nothing else makes no Look, its words f
   held[0].words(Is("hi"))
   debug_assert(!n0.look.owned() && physical_equal(n0.look, theme_ink_look) && t.words_framed(held[0].id()), "words: no Look")
   held[0].words(Is("hi"), ink=0x000000FFL)
-  debug_assert(n0.look.owned() && n0.look.words_framed() && n0.look.words_inset(), "words: framed in its Look")
+  debug_assert(!n0.look.owned() && n0.look.ink == 0x000000FFL && !n0.look.words_inset() && n0.words_framed(), "words: a shared Look, framed by its node")
+  debug_assert(n0.look_mut().owned() && n0.look.words_framed() && n0.look.words_inset(), "words: framed in its Look made its own")
   let n1 = t.nodes[held[1].at]
   held[1].ground(Is(0xFF0000FFL))
-  debug_assert(n1.look.owned() && n1.look.words_framed(), "ground: framed in its Look")
+  debug_assert(!n1.look.owned() && !n1.look.words_framed() && n1.words_framed(), "ground: a shared Look, framed by its node")
   held[3].ground(Is(0xFF0000FFL))
   held[3].padding(Is((1.0, 2.0, 3.0, 4.0)))
   let n3 = t.nodes[held[3].at]
-  debug_assert(n3.look.bits == n1.look.bits, "the same Look whichever came first (\{n3.look.bits} vs \{n1.look.bits})")
+  debug_assert(physical_equal(n3.look, n1.look), "the same shared Look whichever came first (\{n3.look.bits} vs \{n1.look.bits})")
+  debug_assert(n1.look_mut().owned() && n1.look.words_framed() && !n3.look.words_framed(), "ground: framed in its Look made its own, the other's still shared")
   // (unpadded after: both unframed)
   held[1].padding(Is((0.0, 0.0, 0.0, 0.0)))
   debug_assert(!n1.look.words_framed() && !n1.draw_flag(node_words_inset) && !t.words_framed(held[1].id()), "unpadded")
@@ -349,6 +351,7 @@ test "pad drop0 sparse: the three marks are held, none of content's, of the pain
   n.draw_flags = n.draw_flags | node_layout_seen | node_kids_seek_seen
   debug_assert(n.is_live() && (n.draw_flags & mine.lnot()) == before, "the rest of its flags as they were")
   n.draw_flags = n.draw_flags & (node_layout_seen | node_kids_seek_seen).lnot()
-  debug_assert(n.draw_flag(node_words_inset) && n.look.words_inset(), "its padding's mark kept")
+  debug_assert(n.draw_flag(node_words_inset) && n.words_framed() && !n.look.owned(), "its padding's mark kept")
+  debug_assert(n.look_mut().words_inset(), "and taken into its Look made its own")
   t.dispose()
 }

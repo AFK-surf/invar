@@ -46,8 +46,8 @@ test "node words inline: words with an ink or a look of their own write its Look
   })
   let a = t.nodes[held[0].at]
   let b = t.nodes[held[1].at]
-  inline_check(a.look.owned() && a.look.ink == 0x112233FFL && a.words == "inked", "ink in its Look, words beside it")
-  inline_check(b.look.owned() && b.look.words_look == look && b.words == "sized", "look in its Look, words beside it")
+  inline_check(!a.look.owned() && a.look.ink == 0x112233FFL && a.words == "inked", "ink in its shared Look, words beside it")
+  inline_check(!b.look.owned() && b.look.words_look == look && b.words == "sized", "look in its shared Look, words beside it")
   inline_check(a.read_content().words == "inked" && a.read_content().ink == 0x112233FFL, "content reads both")
   inline_check(b.read_content().words == "sized" && b.read_content().words_look == look, "content reads both")
   inline_check(default_look == Look::fresh() && shared_defaults_untouched(), "nothing shared written")
@@ -173,7 +173,8 @@ test "node words inline: the theme's ink and none move between the two shared lo
   inline_check(physical_equal(n.look, default_look), "none again: default_look")
   n.set_look_ink(ink_theme)
   n.set_look_ground(0x00FF00FFL)
-  inline_check(n.look.owned() && n.look.ink == ink_theme && n.look.ground == 0x00FF00FFL, "its own made from the shared one it read")
+  inline_check(!n.look.owned() && n.look.ink == ink_theme && n.look.ground == 0x00FF00FFL, "a shared one made from the shared one it read")
+  inline_check(!physical_equal(n.look, theme_ink_look) && theme_ink_look.ground == 0L, "the theme's untouched")
   held[0].let_go()
   inline_check(physical_equal(n.look, default_look), "let go: default_look")
   // (the shared theme look written: found and put back)

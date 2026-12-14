@@ -1,0 +1,260 @@
+// A look that says only its own fields (ground, ink, words' look, edge, marks, radius, alpha: none of its extra part)
+// is shared (look_intern): one never written, read by every node that says the same, bit for bit; a node writes its
+// own (Node::look_mut) as it says anything more, the shared one and every other node reading it untouched.
+
+import "signals"
+
+fn intern_tree(build : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    build(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+///|
+/// Whether every look in the intern table is one never written: not its own, no padding's mark, no extra part.
+fn intern_cache_clean() -> Bool {
+  for i in 0..<look_intern_cache.length() {
+    let l = look_intern_cache[i]
+    if l.owned() || (l.bits & look_words_inset) != 0L || !physical_equal(l.extra_part, default_look_extra) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// How many looks, each counted once, the tree's live nodes read.
+fn intern_distinct_looks(t : Tree) -> Int {
+  let seen : Array[Look] = []
+  for at in 0..<t.nodes.length() {
+    let n = t.nodes[at]
+    if !n.is_live() {
+      continue
+    }
+    let mut found = false
+    for l in seen {
+      if physical_equal(l, n.look) {
+        found = true
+        break
+      }
+    }
+    if !found {
+      seen.push(n.look)
+    }
+  }
+  seen.length()
+}
+
+test "look intern: siblings said alike share one look, never their own" {
+  let words : Array[View] = []
+  let boxes : Array[View] = []
+  let wl = WordsLook::of(13.0, weight=500)
+  let t = intern_tree(fn(root : View) {
+    for i in 0..<500 {
+      root.box(fn(v : View) { words.push(v.words(Is("row " + i.to_string()), look=wl, ink=0x112233FFL)) }) |> ignore
+      root.box(fn(v : View) {
+        boxes.push(v.ground(Is(0x223344FFL)).edge(Is((1.0, 0x556677FFL))).radius(Is(6.0)).pad(Is(4.0)))
+      })
+      |> ignore
+    }
+  })
+  let w0 = t.nodes[words[0].at]
+  let b0 = t.nodes[boxes[0].at]
+  for v in words {
+    let n = t.nodes[v.at]
+    debug_assert(!n.look.owned() && physical_equal(n.look, w0.look), "words said alike: one shared look")
+  }
+  for v in boxes {
+    let n = t.nodes[v.at]
+    debug_assert(!n.look.owned() && physical_equal(n.look, b0.look) && n.words_framed(), "boxes said alike: one shared look")
+  }
+  debug_assert(w0.look.ink == 0x112233FFL && w0.look.words_look == wl, "the words' ink and look read back")
+  debug_assert(
+    b0.look.ground == 0x223344FFL && b0.look.edge == (1.0, 0x556677FFL) && b0.look.radius == 6.0 && !b0.look.words_inset(),
+    "the boxes' ground, edge and radius read back, the padding its node's",
+  )
+  let distinct = intern_distinct_looks(t)
+  debug_assert(distinct <= 5, "few looks for a thousand nodes (\{distinct})")
+  debug_assert(intern_cache_clean(), "the table holds only shared looks")
+  t.dispose()
+}
+
+test "look intern: a node writing more makes its own, its sibling and the shared one untouched" {
+  let held : Array[View] = []
+  let t = intern_tree(fn(root : View) {
+    for _i in 0..<3 {
+      root.box(fn(v : View) { held.push(v.ground(Is(0x0A0B0CFFL)).radius(Is(4.0)).words(Is("x"), ink=0x101010FFL)) })
+      |> ignore
+    }
+  })
+  let a = t.nodes[held[0].at]
+  let b = t.nodes[held[1].at]
+  let c = t.nodes[held[2].at]
+  let shared = b.look
+  debug_assert(physical_equal(a.look, shared) && physical_equal(c.look, shared) && !shared.owned(), "one shared look")
+  // (an extra part written: its own made, the rest read as before)
+  a.set_look_dx(3.0)
+  debug_assert(a.look.owned() && !physical_equal(a.look, shared) && a.look.dx() == 3.0, "its own, with its offset")
+  debug_assert(a.look.ground == 0x0A0B0CFFL && a.look.ink == 0x101010FFL && a.look.radius == 4.0, "what it read, kept")
+  // (its own fields written in place: the shared one untouched)
+  c.look_mut().ground = 0xFF0000FFL
+  c.look_mut().ink = 0x00FF00FFL
+  debug_assert(c.look.owned() && c.look.ground == 0xFF0000FFL && c.look.ink == 0x00FF00FFL, "the other's own")
+  debug_assert(physical_equal(b.look, shared) && !shared.owned(), "the sibling still reads the shared one")
+  debug_assert(
+    shared.ground == 0x0A0B0CFFL && shared.ink == 0x101010FFL && shared.radius == 4.0 && shared.dx() == 0.0,
+    "the shared one as made",
+  )
+  debug_assert(physical_equal(shared.extra_part, default_look_extra), "the shared one makes no extra part")
+  debug_assert(intern_cache_clean(), "no slot written")
+  // (said again alike: the very one, still in its set)
+  let again = look_intern(0x0A0B0CFFL, 0x101010FFL, shared.words_look, shared.edge, shared.bits, 4.0, 1.0)
+  debug_assert(physical_equal(again, shared), "found again")
+  t.dispose()
+}
+
+test "look intern: -0.0 and +0.0 are told apart, bit for bit" {
+  let held : Array[View] = []
+  let t = intern_tree(fn(root : View) {
+    for i in 0..<4 {
+      root.box(fn(v : View) {
+        held.push(v.ground(Is(0x123456FFL)))
+        match i {
+          1 => v.radius(Is(-0.0)) |> ignore
+          2 => v.edge(Is((-0.0, 0L))) |> ignore
+          3 => v.alpha(Is(-0.0)) |> ignore
+          _ => ()
+        }
+      })
+      |> ignore
+    }
+  })
+  let looks : Array[Look] = []
+  for v in held {
+    looks.push(t.nodes[v.at].look)
+  }
+  for i in 0..<4 {
+    debug_assert(!looks[i].owned(), "\{i}: shared")
+    for j in 0..<4 {
+      if i != j {
+        debug_assert(!physical_equal(looks[i], looks[j]), "\{i} and \{j}: not one look")
+      }
+    }
+  }
+  debug_assert(same_bits(looks[1].radius, -0.0) && same_bits(looks[0].radius, 0.0), "radius kept bit for bit")
+  debug_assert(same_bits(looks[2].edge.0, -0.0) && same_bits(looks[0].edge.0, 0.0), "edge kept bit for bit")
+  debug_assert(same_bits(looks[3].alpha, -0.0) && same_bits(looks[0].alpha, 1.0), "alpha kept bit for bit")
+  // (+0.0 written over a shared -0.0: a look of +0.0 again)
+  let n1 = t.nodes[held[1].at]
+  n1.set_look_radius(0.0)
+  debug_assert(physical_equal(n1.look, looks[0]), "back to +0.0: the one of +0.0")
+  debug_assert(same_bits(looks[1].radius, -0.0), "the -0.0 one untouched")
+  t.dispose()
+}
+
+test "look intern: a padded box and an unpadded one share a look, the padding each node's own" {
+  let held : Array[View] = []
+  let t = intern_tree(fn(root : View) {
+    root.box(fn(v : View) { held.push(v.ground(Is(0x445566FFL)).pad(Is(4.0))) }) |> ignore
+    root.box(fn(v : View) { held.push(v.ground(Is(0x445566FFL))) }) |> ignore
+  })
+  let a = t.nodes[held[0].at]
+  let b = t.nodes[held[1].at]
+  let shared = b.look
+  debug_assert(physical_equal(a.look, shared) && !shared.words_inset(), "one shared look, no padding in it")
+  debug_assert(a.words_framed() && !b.words_framed(), "framed by its node's padding alone")
+  let own = a.look_mut()
+  debug_assert(own.owned() && own.words_inset() && own.words_framed(), "made its own: its padding taken into it")
+  debug_assert(physical_equal(b.look, shared) && !b.look.words_inset() && !b.words_framed(), "the other untouched")
+  debug_assert(intern_cache_clean(), "no slot written")
+  t.dispose()
+}
+
+test "look intern: a still alpha is shared; one that keeps changing makes its own and is written in place" {
+  let a = signals::signal(0.5)
+  let held : Array[View] = []
+  let t = intern_tree(fn(root : View) {
+    root.box(fn(v : View) { held.push(v.ground(Is(0x778899FFL)).alpha(fn() { a.get() })) }) |> ignore
+    root.box(fn(v : View) { held.push(v.ground(Is(0x778899FFL)).alpha(Is(0.5))) }) |> ignore
+  })
+  let n = t.nodes[held[0].at]
+  let still = t.nodes[held[1].at]
+  let shared = still.look
+  debug_assert(!n.look.owned() && physical_equal(n.look, shared) && shared.alpha == 0.5, "half opaque, still: shared")
+  a.set(0.4)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.look.owned() && n.look.alpha == 0.4, "changing on from half: its own")
+  let own = n.look
+  a.set(0.3)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(physical_equal(n.look, own) && n.look.alpha == 0.3, "written in place")
+  debug_assert(physical_equal(still.look, shared) && shared.alpha == 0.5, "the still one and the shared untouched")
+  // (a node opaque again, or first made part opaque, shares)
+  still.set_look_alpha(1.0)
+  debug_assert(!still.look.owned() && still.look.alpha == 1.0 && shared.alpha == 0.5, "opaque again: shared")
+  still.set_look_alpha(0.25)
+  debug_assert(!still.look.owned() && still.look.alpha == 0.25, "made part opaque from opaque: shared")
+  debug_assert(intern_cache_clean(), "no slot written")
+  t.dispose()
+}
+
+test "look intern: two trees share a look; one written or let go leaves the other as it was" {
+  let h1 : Array[View] = []
+  let h2 : Array[View] = []
+  let make = fn(held : Array[View]) {
+    fn(root : View) {
+      root.box(fn(v : View) { held.push(v.ground(Is(0x31415AFFL)).edge(Is((2.0, 0x27182FFFL))).radius(Is(9.0))) })
+      |> ignore
+    }
+  }
+  let t1 = intern_tree(make(h1))
+  let t2 = intern_tree(make(h2))
+  let n1 = t1.nodes[h1[0].at]
+  let n2 = t2.nodes[h2[0].at]
+  let shared = n2.look
+  debug_assert(physical_equal(n1.look, shared) && !shared.owned(), "one look across trees")
+  n1.set_look_ground_over(0x01020304L)
+  n1.set_look_ground(0x0L)
+  debug_assert(n1.look.owned() && n1.look.ground == 0L, "the first tree's own")
+  t1.dispose()
+  debug_assert(physical_equal(n2.look, shared), "the second tree's still the shared one")
+  debug_assert(
+    shared.ground == 0x31415AFFL && shared.edge == (2.0, 0x27182FFFL) && shared.radius == 9.0 && shared.ground_over() == 0L,
+    "as made",
+  )
+  t2.frame(400.0, 300.0, now=16.0)
+  debug_assert(n2.read_content().ground == 0x31415AFFL, "drawn as said")
+  debug_assert(intern_cache_clean(), "no slot written")
+  t2.dispose()
+}
+
+test "look intern: the table and the shared defaults stay as made, warm" {
+  let t = intern_tree(fn(root : View) {
+    for i in 0..<600 {
+      root.box(fn(v : View) {
+        // (more looks than the table holds: sets put out their least recent)
+        let k = i.to_int64()
+        v.ground(Is(0x10000000L + k)).radius(Is((i % 7).to_double())).words(Is("w"), ink=0x20000000L + k % 13L)
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  debug_assert(shared_defaults_intact(), "the shared defaults intact")
+  debug_assert(shared_defaults_mended() == "", "none to put back")
+  debug_assert(intern_cache_clean(), "every slot a shared look, never written")
+  for i in 0..<look_intern_cache.length() {
+    debug_assert(!look_intern_cache[i].owned(), "slot \{i} not its own")
+  }
+  // (what fell out of the table: still read as said by the nodes that hold it)
+  for at in 0..<t.nodes.length() {
+    let n = t.nodes[at]
+    if n.is_live() && n.words == "w" {
+      debug_assert(!n.look.owned() && (n.look.ground & 0xF0000000L) == 0x10000000L, "read as said")
+    }
+  }
+  t.dispose()
+}
