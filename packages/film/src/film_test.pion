@@ -1665,22 +1665,24 @@ test "film_picture_renders_ride_group_cached_list_rows" {
             .on_press(fn() -> Unit { pulse.set(1) })
           let _ = btn.words(view::Live::Is("Pulse"))
         })
-        let _ = c.list_reused(
-          fn() -> Array[Int] { [0, 1, 2, 3, 4] },
-          fn(row : view::View, _k : () -> Int) -> Unit {
-            let _ = row
-              .width(view::Live::Is(Some(140.0)))
-              .height(view::Live::Is(Some(24.0)))
-              .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
-            let _ = row.box(fn(card : view::View) -> Unit {
-              let _ = card
-                .width(view::Live::Is(Some(120.0)))
-                .height(view::Live::Is(Some(18.0)))
-                .ground(view::Live::Is(ui::rgba(220, 40, 40, 255)))
-            })
-          },
-          est=24.0,
-        ).width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(150.0)))
+        let _ = c.box(fn(list : view::View) {
+          let _ = list.list_reused(
+            fn() -> Array[Int] { [0, 1, 2, 3, 4] },
+            fn(row : view::View, _k : () -> Int) -> Unit {
+              let _ = row
+                .width(view::Live::Is(Some(140.0)))
+                .height(view::Live::Is(Some(24.0)))
+                .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
+              let _ = row.box(fn(card : view::View) -> Unit {
+                let _ = card
+                  .width(view::Live::Is(Some(120.0)))
+                  .height(view::Live::Is(Some(18.0)))
+                  .ground(view::Live::Is(ui::rgba(220, 40, 40, 255)))
+              })
+            },
+            est=24.0,
+          ).width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(150.0)))
+        })
       })
     }
   }
@@ -3865,4 +3867,44 @@ test "custom shader ordinary samples stay at level zero under minification" {
   out.destroy()
   fill.destroy()
   probe.destroy()
+}
+
+test "offscreen scroll faults block publication unless explicitly allowed" {
+  let tree = fn(root : view::View) {
+    let _ = root.box(fn(header : view::View) { let _ = header.height(20.0) })
+    let _ = root.scrolls(view::Scroll::new(), fn(body : view::View) {
+      let _ = body.box(fn(row : view::View) {
+        let _ = row.height(240.0).ground(ui::rgba(120, 80, 40, 255))
+      })
+    })
+  }
+  let png = film_test_tmp("scroll_gate.png")
+  let mp4 = film_test_tmp("scroll_gate.mp4")
+  debug_assert(!picture_tree(tree, path=png, w=120.0, h=80.0), "invalid picture rejected")
+  debug_assert(!film_tree(tree, script="wait 60\nexit", out=mp4, w=120.0, h=80.0, scale=1.0, fps=30), "invalid recording rejected")
+  debug_assert(read_file_bytes(png) is None && read_file_bytes(mp4) is None, "rejected captures stay unpublished")
+  let unbounded = fn(root : view::View) {
+    let _ = ui::scroll_box(root, fn(outer : view::View) {
+      let _ = outer.box(fn(port : view::View) {
+        let _ = port.scrolls(view::Scroll::new(), fn(body : view::View) {
+          let _ = body.box(fn(tall : view::View) { let _ = tall.height(1200.0) })
+        })
+      })
+    })
+  }
+  debug_assert(!picture_tree(unbounded, path=png, w=120.0, h=80.0), "a visible unbounded scroller blocks the picture")
+  debug_assert(read_file_bytes(png) is None, "the unbounded scroller picture stays unpublished")
+  debug_assert(picture_bytes(tree, w=120.0, h=80.0) is None, "scroll faults also block PNG bytes")
+  let bytes = picture_bytes(tree, w=120.0, h=80.0, scrolls_held=false)
+  debug_assert(bytes is Some(b) && is_png_header(b), "byte capture opt-out returns a PNG")
+  debug_assert(picture_tree(tree, path=png, w=120.0, h=80.0, scrolls_held=false), "picture opt-out")
+  debug_assert(read_file_bytes(png) is Some(b) && is_png_header(b), "picture opt-out writes a PNG")
+  debug_assert(film_tree(tree, script="wait 60\nexit", out=mp4, w=120.0, h=80.0, scale=1.0, fps=30, scrolls_held=false), "recording opt-out")
+  let valid_mp4 = match read_file_bytes(mp4) {
+    Some(b) => b.length() > 512 && read_be32(b, 4) == 0x66747970
+    None => false
+  }
+  debug_assert(valid_mp4, "recording has an MP4 file type box")
+  let _ = remove_file(png)
+  let _ = remove_file(mp4)
 }
