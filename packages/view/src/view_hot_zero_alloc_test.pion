@@ -641,7 +641,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
   let in_column = p >= 0 && !((match t.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
   let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
-  let said = match n.motion.max_w_said {
+  let said = match n.max_w_said() {
     Some(Some(w)) => Some(w)
     _ => None
   }
@@ -663,7 +663,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
 // words: what is said, else none).
 fn vhz_ref_give_way(t : Tree, at : Int) -> flex::Dim {
   let n = t.nodes[at]
-  match n.motion.min_w_said {
+  match n.min_w_said() {
     Some(Some(w)) => if n.motion.min_w_within { .Within(w) } else { .Pt(w) }
     _ => .Auto
   }

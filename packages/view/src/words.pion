@@ -922,7 +922,7 @@ pub fn View::max_width(self : View, into w : Live[Option[Double]], within? : Boo
   }
   self.bind(loc=loc, .MaxWidth, w, .Layout, fn(w) {
     // (said: as said, or, one line of words in a column, within the column's width: Tree::capped_applied)
-    self.tree.nodes[self.at].motion_mut().max_w_said = Some(w)
+    self.tree.nodes[self.at].set_max_w_said(Some(w))
     self.tree.capped_applied(self.at)
   })
   self
@@ -1120,9 +1120,9 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
       p = self.nodes[p].parent
     }
     let in_row = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
-    let max_said = n.motion.max_w_said is Some(Some(_)) || n.motion.max_w_within
+    let max_said = n.max_w_said_has_value() || n.motion.max_w_within
     // (giving way or growing along its row: the words' own say alone)
-    let along = in_row && ((match n.motion.shrink_said { Some(s) => s > 0.0; Option::None => false }) || style.grow > 0.0)
+    let along = in_row && (n.shrink_said_pos() || style.grow > 0.0)
     if (own && (n.input.bit(input_allow_ellipsis) || along || style.width_kind() == flex::LEN_PCT)) || n.input.bit(input_cut) || max_said {
       return true
     }
@@ -1136,7 +1136,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
 
 fn View::apply_shrink(self : View, s : Double) -> Unit {
   if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.set_bit(input_cut, false) }
-  self.tree.nodes[self.at].motion_mut().shrink_said = Some(s)
+  self.tree.nodes[self.at].set_shrink_said(Some(s))
   self.tree.give_way_applied(self.at)
   // (no longer held to its column's width as cut short: Tree::capped_applied)
   self.tree.capped_applied(self.at)
@@ -1181,11 +1181,11 @@ pub fn View::cuts(self : View, into on : Live[Bool], loc~ : String = "") -> View
     n.set_cut(c)
     if c {
       // (how it gives way its row's: Tree::cut_applied)
-      if n.motion.owned { n.motion.shrink_said = Option::None }
+      n.set_shrink_said(Option::None)
       self.tree.cut_applied(self.at)
     } else {
       // (said not to give way: so, whatever else would have it give way, View::shorter's; nothing of it kept as cut)
-      n.motion_mut().shrink_said = Some(0.0)
+      n.set_shrink_said(Some(0.0))
       if n.flex.style.cut_least() == n.flex.style.cut_least() {
         n.flex.style.set_cut_least(0.0 / 0.0)
         self.tree.layout_marked_at(self.at)
@@ -1324,7 +1324,7 @@ pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bo
 }
 
 fn View::apply_min_width(self : View, w : Option[Double]) -> Unit {
-  self.tree.nodes[self.at].motion_mut().min_w_said = Some(w)
+  self.tree.nodes[self.at].set_min_w_said(Some(w))
   self.tree.give_way_applied(self.at)
 }
 

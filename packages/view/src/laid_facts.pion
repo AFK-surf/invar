@@ -46,7 +46,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
   guard self.alive_id(id) else { return Option::None }
   let n = self.nodes[id.at]
   let st = n.flex.style
-  let max_w = match n.motion.max_w_said {
+  let max_w = match n.max_w_said() {
     Some(Some(w)) => w
     _ => Double::from_bits(0x7ff0000000000000L)
   }
@@ -79,7 +79,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     grow: st.grow,
     shrink: st.shrink,
     keeps: st.min_held(),
-    min_w: match n.motion.min_w_said {
+    min_w: match n.min_w_said() {
       Some(Some(w)) => w
       _ => Double::from_bits(0x7ff8000000000000L)
     },
