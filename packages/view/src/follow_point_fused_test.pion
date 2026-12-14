@@ -422,7 +422,7 @@ test "follow point reuse: a point followed, unfollowed or the tree let go as wha
   })
   debug_assert(told.length() == 3, "both told (\{told.length()})")
   debug_assert(t.bindings_held() == base + 1, "one binding left following (\{t.bindings_held() - base})")
-  debug_assert(t.point_at == (10.0, 70.0), "the inner point followed")
+  debug_assert(t.point_at_x == 10.0 && t.point_at_y == 70.0, "the inner point followed")
   // (the inner one followed on as what it reads changes)
   t.follow_point(10.0, 10.0, fn(tg) { told.push(tg) })
   enabled.set(false)
@@ -516,7 +516,7 @@ test "follow point reuse: a point followed inside the View::takes its walk asks"
   debug_assert(inner_told.v == 1, "the inner point told (\{inner_told.v})")
   debug_assert(told.length() == 2 && told[1] is Pressed(_), "the outer told what it found (\{told.length()})")
   debug_assert(t.bindings_held() == base + 1, "one binding left following (\{t.bindings_held() - base})")
-  debug_assert(t.point_at == (10.0, 70.0), "the inner point is followed")
+  debug_assert(t.point_at_x == 10.0 && t.point_at_y == 70.0, "the inner point is followed")
   debug_assert(
     match t.point_bound {
       Some(b) => !physical_equal(b, outer) && !outer.live

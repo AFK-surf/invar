@@ -447,7 +447,8 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
       None => return stay()
     }
   }
-  let (px, py) = self.pointer_xy
+  let px = self.pointer_x
+  let py = self.pointer_y
   let rect = if b.at_pointer && px >= ax && py >= ay && px < ax + aw && py < ay + ah {
     (px, py, 0.0, 0.0)
   } else {
@@ -1161,7 +1162,8 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
       return unseen()
     }
   }
-  let (px, py) = self_cap.pointer_xy
+  let px = self_cap.pointer_x
+  let py = self_cap.pointer_y
   // (the pointer gone off it: by the point of it the pointer was last at, as the anchor is now, never jumping to all of
   // it; never on it (shown by the keyboard's focus), beside all of it)
   let rect = if b.at_pointer && px >= ax && py >= ay && px < ax + aw && py < ay + ah {

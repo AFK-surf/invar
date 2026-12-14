@@ -519,7 +519,8 @@ test "Tree::withins_told: a row told first that scrolls the column its group is 
   t.frame(200.0, 100.0, now=0.0)
   tree_ref.v = Some(t)
   // (one pass, nothing else run: the rows told after the one that scrolls are told where they are now)
-  t.pointer_xy = (50.0, 30.0)
+  t.pointer_x = 50.0
+  t.pointer_y = 30.0
   t.withins_told()
   debug_assert(moved.untracked(), "the row under the pointer scrolled its column")
   debug_assert(stale.length() == 0, "told from where it was before the column moved: " + stale.join(", "))
