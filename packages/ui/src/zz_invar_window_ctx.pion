@@ -272,11 +272,12 @@ fn invar_ui_ctx_restore(snap : InvarUiCtxSnap) -> Unit {
 }
 
 fn host_said_detached_clone[T](src : HostSaid[T]) -> HostSaid[T] {
-  HostSaid::{
-    said: signals::signal_ref(src.said.untracked()),
-    ask: src.ask,
-    told: src.told,
+  // (read by nothing yet: kept so, asked of the host only where something reads it, as the window's own: host_said.pion)
+  let said = match src.said {
+    Some(sig) => Some(signals::signal_ref(sig.untracked()))
+    Option::None => Option::None
   }
+  HostSaid::{ said: said, first: src.first, ask: src.ask, told: src.told }
 }
 
 fn ensure_windows_kept_init() -> Unit {

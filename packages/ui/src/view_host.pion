@@ -1358,21 +1358,72 @@ fn view_words_rescaled_for_face(face : Int) -> Unit {
 /// A resize can mount a branch immediately. Publish the grid, scale, window and
 /// keyboard together so layout and before-frame hooks see the same dimensions.
 fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Double, h : Double, scale : Double, z : Double) -> Unit {
+  // (each compared untracked first: a frame like the last makes no pair, no Some, no batch, sets nothing)
+  let need_zoom = tree_window_zoom.v.untracked() != z
+  let need_scale = c.scale_sig.untracked() != scale
+  let ime = c.dev.ime_inset
+  let need_ime = ime_said.untracked() != ime
+  let (sw, sh) = tree_window_size_sig.v.untracked()
+  let need_size = sw != w || sh != h
+  let mut need_tree = false
+  let mut theme = Option::None
+  let mut corner = 0.0
+  let mut inset = false
+  let mut need_theme = false
+  let mut need_corner = false
+  let mut need_inset = false
+  if initial_tree is Some(tree) {
+    let th = c.theme_for(w)
+    need_theme = match tree_theme_said.v.untracked() {
+      Some(prev) => !(physical_equal(prev, th) || prev == th)
+      Option::None => true
+    }
+    if need_theme {
+      theme = Some(th)
+    }
+    corner = window_corner()
+    need_corner = tree_window_corner.v.untracked() != corner
+    inset = window_inset()
+    need_inset = match tree_inset_said.v.untracked() {
+      Some(prev) => prev != inset
+      Option::None => true
+    }
+    // (the tree's own: its rows' grid, its room; where either changes, set with the rest in one batch)
+    need_tree = tree.rows_grid != c.rows_grid_of(scale) || tree.last_w != w || tree.last_h != h
+  }
+  if !(need_zoom || need_scale || need_ime || need_size || need_theme || need_corner || need_inset || need_tree) {
+    if initial_tree is Some(tree) {
+      tree.set_rows_grid(c.rows_grid_of(scale))
+      tree.room_of(w, h, now=view_logic_at.v)
+      view_clear_of_bars(tree)
+    }
+    return
+  }
   signals::batch(fn() {
-    if tree_window_zoom.v.untracked() != z {
+    if need_zoom {
       tree_window_zoom.v.set(z)
     }
-    if c.scale_sig.untracked() != scale {
+    if need_scale {
       c.scale_sig.set(scale)
     }
-    ime_said.set(c.dev.ime_inset)
-    tree_window_size_sig.v.set((w, h))
+    if need_ime {
+      ime_said.set(ime)
+    }
+    if need_size {
+      tree_window_size_sig.v.set((w, h))
+    }
     if initial_tree is Some(tree) {
       // The row grid also has subscribers. Update it before any size-dependent branch runs.
       tree.set_rows_grid(c.rows_grid_of(scale))
-      tree_theme_said.v.set(Some(c.theme_for(w)))
-      tree_window_corner.v.set(window_corner())
-      tree_inset_said.v.set(Some(window_inset()))
+      if need_theme {
+        tree_theme_said.v.set(theme)
+      }
+      if need_corner {
+        tree_window_corner.v.set(corner)
+      }
+      if need_inset {
+        tree_inset_said.v.set(Some(inset))
+      }
       tree.room_of(w, h, now=view_logic_at.v)
       view_clear_of_bars(tree)
     }
@@ -1755,7 +1806,10 @@ fn view_old_building() -> Unit {
 ///|
 /// Where the old views are laid out, said as the frame begins (host_said.pion frame_settings_arrive).
 fn old_laid_arrive() -> Unit {
-  old_laid.v.set(view_island_said())
+  let s = view_island_said()
+  if old_laid.v.untracked() != s {
+    old_laid.v.set(s)
+  }
 }
 
 ///|
@@ -3393,8 +3447,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if has_glass || adaptive_ink || glass_paint.ink_r > 0.0 {
       if has_glass {
         let c = tree.paint_content_at(node_at)
-        match collections::opt_map(c.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
-          Some(gl) if gl.liquid && gl.adaptive && gl.strength > 0.001 && !glass_paint.solid && bones == 0L => {
+        match collections::opt_map(c.glass, fn(gl) { material_glass(gl, paint_glass_material()) }) {
+          Some(gl) if gl.liquid && gl.adaptive && gl.strength > 0.001 && !paint_glass_solid() && bones == 0L => {
             ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
             rare_open.v = rare_open.v | rm_ink
             let gx = x + ground_drawn.dx * s
@@ -3406,8 +3460,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             glass_paint.ink_r = dmax(dmin(gw, gh) / 2.0, 1.0)
             glass_paint.ink_bare = false
           }
-          _ if adaptive_ink && glass_paint.ink_r > 0.0 && !glass_paint.ink_bare && !glass_paint.solid && bones == 0L => ()
-          _ if adaptive_ink && !glass_paint.solid && bones == 0L => {
+          _ if adaptive_ink && glass_paint.ink_r > 0.0 && !glass_paint.ink_bare && !paint_glass_solid() && bones == 0L => ()
+          _ if adaptive_ink && !paint_glass_solid() && bones == 0L => {
             ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
             rare_open.v = rare_open.v | rm_ink
             let gx = x + ground_drawn.dx * s
@@ -3434,9 +3488,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             }
           }
         }
-      } else if adaptive_ink && glass_paint.ink_r > 0.0 && !glass_paint.ink_bare && !glass_paint.solid && bones == 0L {
+      } else if adaptive_ink && glass_paint.ink_r > 0.0 && !glass_paint.ink_bare && !paint_glass_solid() && bones == 0L {
         ()
-      } else if adaptive_ink && !glass_paint.solid && bones == 0L {
+      } else if adaptive_ink && !paint_glass_solid() && bones == 0L {
         ink_stack.push((cid, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
         rare_open.v = rare_open.v | rm_ink
         let gx = x + ground_drawn.dx * s
@@ -4337,7 +4391,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     let slide_ok = s == 1.0 && turn == 0.0
     view_slide_deferred.v = false
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (!has_picture || b.scale == self.scale) && b.edge_after == edge_after && b.edge_dashed == edge_dashed && (!inst_owners_kept() || b.owned()) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, prev_scale, plain_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid == glass_drawn_solid_at(tree, node_at, true) && b.glass_material == paint_glass_material() && b.glass_contrast == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && b.edge_after == edge_after && b.edge_dashed == edge_dashed && (!inst_owners_kept() || b.owned()) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, prev_scale, plain_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -5625,8 +5679,11 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
 /// Whether node `at`'s glass (`has_glass`) is drawn solid in the frame being painted (glass_drawn_solid): its content
 /// read only in a frame whose progressive scroll edges are drawn otherwise than its other glass.
 fn glass_drawn_solid_at(tree : view::Tree, at : Int, has_glass : Bool) -> Bool {
-  if !has_glass || glass_paint.solid == glass_paint.edge_solid {
-    glass_paint.solid
+  // (no glass: none drawn, its settings not read: glass_paint_ensure)
+  if !has_glass {
+    false
+  } else if paint_glass_solid() == paint_glass_edge_solid() {
+    paint_glass_solid()
   } else {
     glass_drawn_solid(tree.paint_content_at(at).glass)
   }
@@ -5719,8 +5776,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // (its glass under its ground, its capture told as it is composed (Ctx::view_blit); its solid ground where glass is
   // drawn solid)
   let solid = glass_drawn_solid_at(tree, p.at, p.has_glass)
-  let glass_material = glass_paint.material
-  let glass_contrast = glass_paint.contrast
+  // (read where it has glass, compared only so: none read in a paint with no glass)
+  let glass_material = if p.has_glass { paint_glass_material() } else { Liquid }
+  let glass_contrast = p.has_glass && paint_glass_contrast()
   let mut glass_at = -1
   let mut glass_layer = 0
   let mut glass_merge = 0.0
@@ -5781,7 +5839,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     nf = notch.2
   }
   let eff_glass = match (if bones != 0L { Option::None } else { raw_glass }) {
-    Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, glass_paint.material))
+    Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, paint_glass_material()))
     _ => Option::None
   }
   match eff_glass {
@@ -7332,7 +7390,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     let ink_r = glass_paint.ink_r
     let k_tier = clip_tier(k)
-    let need_frost = made.glass_at >= 0 && !glass_paint.solid && glass_frost_said.v.untracked() > 0.0001
+    let need_frost = made.glass_at >= 0 && !paint_glass_solid() && glass_frost_said.v.untracked() > 0.0001
     let xf = x.to_float()
     let yf = y.to_float()
     if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 0 {
@@ -7523,7 +7581,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         if need_frost && i == made.glass_at && (kind == 5.0f || kind == 6.0f) {
           match made.raw_glass {
             Some(raw_gl) => {
-              let eff = effective_glass(material_glass(raw_gl, glass_paint.material), glass_paint.contrast)
+              let eff = effective_glass(material_glass(raw_gl, paint_glass_material()), paint_glass_contrast())
               if kind == 6.0f {
                 s[b + 7] = if eff.contained { -eff.blur.to_float() } else if eff.blur > 0.0 { eff.blur.to_float() } else { s[b + 7] }
                 s[b + 21] = dmax(0.0, eff.refraction).to_float()

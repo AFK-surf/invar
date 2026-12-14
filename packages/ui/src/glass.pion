@@ -60,6 +60,8 @@ struct GlassPaint {
   mut edge_solid : Bool
   mut material : GlassMaterial
   mut contrast : Bool
+  // (whether solid, edge_solid, material and contrast are this paint's yet: glass_paint_ensure)
+  mut resolved : Bool
   mut forced : Int
   mut in_group : Int
   mut ink_x : Double
@@ -143,6 +145,7 @@ fn reset_glass() -> Unit {
   glass_paint.edge_solid = false
   glass_paint.material = Liquid
   glass_paint.contrast = false
+  glass_paint.resolved = false
   // preserve explicit set_glass_solid() override across Tester::tree reset_globals()
   glass_paint.forced = glass_forced_said.v.untracked()
   signals::untracked(fn() { glass_light_angle_said.v.set(0.0) })
@@ -187,8 +190,8 @@ pub fn glass_edge_solid() -> Bool {
 /// (blurred on in a window drawn flat that keeps it), any other as Ctx::glass_solid.
 fn glass_drawn_solid(gl : Option[paint::Glass]) -> Bool {
   match gl {
-    Some(g) if !g.liquid && g.progressive => glass_paint.edge_solid
-    _ => glass_paint.solid
+    Some(g) if !g.liquid && g.progressive => paint_glass_edge_solid()
+    _ => paint_glass_solid()
   }
 }
 
@@ -268,6 +271,25 @@ fn Ctx::glass_frame(self : Ctx) -> Unit {
   glass_paint.ink_r = 0.0
   glass_paint.ink_bare = false
   glass_paint.ink_line = false
+  // (solid or not, its material, more contrast: read as the first glass of the paint asks (glass_paint_ensure), none
+  // read in a paint with no glass, nor asked of the host; read at once where the paint before had glass, as ever, so
+  // what follows them stays the paint's own)
+  let was = glass_paint.resolved
+  glass_paint.resolved = false
+  if was {
+    glass_paint_ensure()
+  }
+}
+
+///|
+/// The paint's glass settings (solid, edge_solid, material, contrast) as the frame has them, read once a paint, where
+/// its first glass is painted or compared (Ctx::glass_frame read them where the paint before had glass): followed by
+/// what paints, so it paints again as they change.
+fn glass_paint_ensure() -> Unit {
+  if glass_paint.resolved {
+    return
+  }
+  glass_paint.resolved = true
   let mat = glass_material_said.v.get()
   glass_paint.material = mat
   glass_paint.contrast = more_contrast()
@@ -287,6 +309,34 @@ fn Ctx::glass_frame(self : Ctx) -> Unit {
   }
   glass_paint.solid = solid
   glass_paint.edge_solid = edge_solid
+}
+
+///|
+/// Whether glass is drawn solid in the paint (glass_paint_ensure).
+fn paint_glass_solid() -> Bool {
+  glass_paint_ensure()
+  glass_paint.solid
+}
+
+///|
+/// Whether progressive scroll edges are drawn solid in the paint (glass_paint_ensure).
+fn paint_glass_edge_solid() -> Bool {
+  glass_paint_ensure()
+  glass_paint.edge_solid
+}
+
+///|
+/// The window's material as the paint has it (glass_paint_ensure).
+fn paint_glass_material() -> GlassMaterial {
+  glass_paint_ensure()
+  glass_paint.material
+}
+
+///|
+/// Whether the paint's glass is drawn with more contrast (glass_paint_ensure).
+fn paint_glass_contrast() -> Bool {
+  glass_paint_ensure()
+  glass_paint.contrast
 }
 
 ///|
@@ -325,7 +375,7 @@ fn frosted_ring(gl : paint::Glass) -> Int64 {
 /// Whether glass `gl` was liquid glass the window's material made frosted (material_glass gave `made`): ringed by
 /// frosted_ring.
 fn frosted_made(gl : paint::Glass, made : paint::Glass) -> Bool {
-  gl.liquid && !made.liquid && !glass_paint.solid && made.strength > 0.001
+  gl.liquid && !made.liquid && !paint_glass_solid() && made.strength > 0.001
 }
 
 ///|
@@ -365,9 +415,9 @@ fn material_glass(gl : paint::Glass, material : GlassMaterial) -> paint::Glass {
 /// window's glass keeps: liquid glass all of it, frosted glass its defocus alone (bending nothing, as its glass bends
 /// nothing: material_glass), solid glass none (what it holds drawn as it is: its own alpha its own).
 fn material_lens(l : paint::ContentLens) -> paint::ContentLens {
-  if glass_paint.solid {
+  if paint_glass_solid() {
     paint::ContentLens::none()
-  } else if glass_paint.material == Frosted {
+  } else if paint_glass_material() == Frosted {
     paint::ContentLens::{ ..l, refraction: 0.0, bezel: 0.0 }
   } else {
     l
@@ -451,7 +501,7 @@ fn Ctx::emit_glass(self : Ctx, n : Node, gl : paint::Glass, alpha : Double) -> U
 /// A glass instance at (x, y), `w` by `h`, corners `radius` round, as `gl` says, at `alpha`: its capture not yet told
 /// (Ctx::glass_capture, as it goes into the frame).
 fn Ctx::glass_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, radius : Double, gl : paint::Glass, alpha : Double) -> Unit {
-  let gl = effective_glass(gl, glass_paint.contrast)
+  let gl = effective_glass(gl, paint_glass_contrast())
   let kind = if gl.liquid { 6.0 } else { 5.0 }
   let blur_slot = if !gl.liquid {
     if gl.contained { -gl.blur } else { gl.blur }
@@ -639,7 +689,7 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
   let is_single_liquid = liquid && a[b + 23] <= 0.0f
   let is_progressive = !liquid && a[b + 22].to_double() < -0.5
   if shares && !liquid && !is_progressive && glass_paint.frost_run != 0 {
-    if glass_paint.material == Frosted {
+    if paint_glass_material() == Frosted {
       if eff_blur >= 0.0 &&
       glass_paint.frost_blur == eff_blur &&
       glass_paint.frost_first >= 0 {
@@ -784,7 +834,7 @@ fn Ctx::emit_group_glass(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     let alpha = alpha_in * n.opacity
     if alpha > 0.002 {
       if n.bones == 0L {
-        match collections::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
+        match collections::opt_map(n.glass, fn(gl) { material_glass(gl, paint_glass_material()) }) {
           Some(gl) if gl.liquid => self.emit_glass(n, gl, alpha)
           _ => ()
         }

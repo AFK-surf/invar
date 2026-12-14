@@ -1,0 +1,446 @@
+// The host's settings are asked of the host only once something reads them (host_said.pion): a UI that never reads a
+// screen reader's state, a decoder's, more contrast or the window's maximize button asks the host none of them, its
+// first frame's or any after; the first read in a frame asks once and sets no signal, later frames ask once each as
+// they begin; a Tester's run forgets what the run before it read. And a frame like the last publishes its window's
+// environment without setting anything (publish_frame_environment, frame_settings_arrive, Tree::clear_of).
+
+import "hostapi"
+import "paint"
+import "signals"
+import "view"
+
+struct LazyAsks {
+  mut counting : Bool
+  mut h264 : Int
+  mut feeds : Int
+  mut layers : Int
+  mut reader : Int
+  mut motion : Int
+  mut contrast : Int
+  mut pointer : Int
+  mut hover : Int
+  mut zoomed : Int
+  mut snap : Int
+  mut transparency : Int
+  mut thermal : Int
+}
+
+fn LazyAsks::said(self : LazyAsks) -> String {
+  "h264 \{self.h264}, feeds \{self.feeds}, layers \{self.layers}, reader \{self.reader}, motion \{self.motion}, contrast \{self.contrast}, pointer \{self.pointer}, hover \{self.hover}, zoomed \{self.zoomed}, snap \{self.snap}, transparency \{self.transparency}, thermal \{self.thermal}"
+}
+
+/// All the process's settings asked (the window's own, maximized and its maximize button, are kept asked each frame:
+/// host_said_kept); more contrast, reduced transparency and the device's heat with them, read by the paint only where
+/// it has glass (glass_paint_ensure).
+fn LazyAsks::total(self : LazyAsks) -> Int {
+  self.h264 + self.feeds + self.layers + self.reader + self.motion + self.contrast + self.pointer + self.hover + self.transparency + self.thermal
+}
+
+fn LazyAsks::zero(self : LazyAsks) -> Unit {
+  self.h264 = 0
+  self.feeds = 0
+  self.layers = 0
+  self.reader = 0
+  self.motion = 0
+  self.contrast = 0
+  self.pointer = 0
+  self.hover = 0
+  self.zoomed = 0
+  self.snap = 0
+  self.transparency = 0
+  self.thermal = 0
+}
+
+/// Count each of the host's settings asked of the host in place (a Tester's fake, until it is disposed), once however
+/// often it is said (a Tester's `before` is run again as it begins its frames).
+fn count_lazy_asks(asks : LazyAsks) -> Unit {
+  if asks.counting {
+    return
+  }
+  asks.counting = true
+  let h = hostapi::host()
+  let h264 = h.st_h264_here
+  let feeds = h.st_feeds
+  let layers = h.st_layers
+  let reader = h.screen_reader_on
+  let motion = h.reduce_motion
+  let contrast = h.increase_contrast
+  let pointer = h.pointer_kinds
+  let hover = h.hover_kinds
+  let zoomed = h.window_zoomed
+  let snap = h.window_snap_state
+  let transparency = h.reduce_transparency
+  let thermal = h.thermal_throttled
+  h.reduce_transparency = fn() {
+    asks.transparency = asks.transparency + 1
+    transparency()
+  }
+  h.thermal_throttled = fn() {
+    asks.thermal = asks.thermal + 1
+    thermal()
+  }
+  h.st_h264_here = fn() {
+    asks.h264 = asks.h264 + 1
+    h264()
+  }
+  h.st_feeds = fn() {
+    asks.feeds = asks.feeds + 1
+    feeds()
+  }
+  h.st_layers = fn() {
+    asks.layers = asks.layers + 1
+    layers()
+  }
+  h.screen_reader_on = fn() {
+    asks.reader = asks.reader + 1
+    reader()
+  }
+  h.reduce_motion = fn() {
+    asks.motion = asks.motion + 1
+    motion()
+  }
+  h.increase_contrast = fn() {
+    asks.contrast = asks.contrast + 1
+    contrast()
+  }
+  h.pointer_kinds = fn() {
+    asks.pointer = asks.pointer + 1
+    pointer()
+  }
+  h.hover_kinds = fn() {
+    asks.hover = asks.hover + 1
+    hover()
+  }
+  h.window_zoomed = fn() {
+    asks.zoomed = asks.zoomed + 1
+    zoomed()
+  }
+  h.window_snap_state = fn() {
+    asks.snap = asks.snap + 1
+    snap()
+  }
+}
+
+fn lazy_asks() -> LazyAsks {
+  LazyAsks::{ counting: false, h264: 0, feeds: 0, layers: 0, reader: 0, motion: 0, contrast: 0, pointer: 0, hover: 0, zoomed: 0, snap: 0, transparency: 0, thermal: 0 }
+}
+
+/// A plain page: boxes and words, reading none of the host's settings.
+fn plain_page(root : view::View, tick : signals::Signal[Int]) -> Unit {
+  let mut i = 0
+  while i < 12 {
+    let idx = i
+    root.box(fn(row : view::View) {
+      row.offset(view::Live::By(fn() { (tick.get().to_double(), idx.to_double() * 20.0) })).width(160.0).height(18.0).bg(0xF4F6FAFFL)
+      row.words("row \{idx}") |> ignore
+    })
+    |> ignore
+    i += 1
+  }
+}
+
+fn lazy_frame(t : Tester) -> Unit {
+  t.fake.wants = true
+  t.frame(ms=16.0)
+}
+
+test "host_said_lazy: a UI that reads none of the host's settings asks the host none of them, first frame or after" {
+  let asks = lazy_asks()
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { plain_page(root, tick) }, w=400.0, h=600.0, scale=1.0, before=fn() {
+    count_lazy_asks(asks)
+  })
+  lazy_frame(t)
+  let mut k = 1
+  while k <= 10 {
+    tick.set(k)
+    lazy_frame(t)
+    k += 1
+  }
+  debug_assert(asks.total() == 0, "asked: \{asks.said()}")
+  t.dispose()
+}
+
+test "host_said_lazy: read first in a frame, asked once and set nothing; later frames ask once as they begin" {
+  let asks = lazy_asks()
+  let shown = signals::signal(false)
+  let reads : signals::Ref[Int] = ref_new(0)
+  let seen : signals::Ref[String] = ref_new("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { shown.get() }, fn(v : view::View) {
+        let mut i = 0
+        while i < 6 {
+          v.box(fn(b : view::View) {
+            b.width(view::Live::By(fn() {
+              reads.v = reads.v + 1
+              let r = screen_reader_on()
+              let d = h264_here()
+              let c = more_contrast()
+              seen.v = "\{r} \{d} \{c}"
+              Some(if r { 30.0 } else { 10.0 } + if d { 3.0 } else { 0.0 } + if c { 1.0 } else { 0.0 })
+            }))
+            |> ignore
+          })
+          |> ignore
+          i += 1
+        }
+      })
+    },
+    w=400.0,
+    h=600.0,
+    scale=1.0,
+    before=fn() { count_lazy_asks(asks) },
+  )
+  lazy_frame(t)
+  lazy_frame(t)
+  debug_assert(asks.total() == 0, "nothing read yet, nothing asked: \{asks.said()}")
+  // The host says so before anything reads it; the readers mounted as the frame begins (a hook of the frame's, in
+  // the frame): the first read in the frame asks it, once for all six readers.
+  t.fake.screen_reader = true
+  t.fake.h264 = true
+  debug_assert(screen_reader_said.said is None && h264_said.said is None, "not made before read")
+  let hook = on_before_frame(fn() {
+    if frame_running.v && !shown.untracked() {
+      shown.set(true)
+    }
+  })
+  lazy_frame(t)
+  remove_before_frame(hook)
+  debug_assert(shown.untracked(), "mounted in the frame")
+  debug_assert(reads.v >= 6, "six readers read, got \{reads.v}")
+  debug_assert(asks.reader == 1 && asks.h264 == 1, "asked once each in the frame: \{asks.said()}")
+  debug_assert(seen.v == "true true false", "the host's as it is now: \{seen.v}")
+  debug_assert(screen_reader_said.said is Some(_) && h264_said.said is Some(_) && contrast_said.said is Some(_), "made as read")
+  // A frame with nothing changed: each read setting asked once as it begins, none read again.
+  asks.zero()
+  let reads_quiet = reads.v
+  lazy_frame(t)
+  debug_assert(asks.reader == 1 && asks.h264 == 1, "asked once each as the frame began: \{asks.said()}")
+  debug_assert(reads.v == reads_quiet, "nothing read again where nothing changed")
+  // The host changes between frames, nothing reading it between them: the next frame tells what read it.
+  asks.zero()
+  t.fake.screen_reader = false
+  t.fake.increase_contrast = true
+  lazy_frame(t)
+  debug_assert(asks.reader == 1 && asks.h264 == 1, "asked once each: \{asks.said()}")
+  debug_assert(seen.v == "false true true", "the change drawn by the next frame: \{seen.v}")
+  debug_assert(reads.v > reads_quiet, "read again as it changed")
+  t.dispose()
+}
+
+test "host_said_lazy: the first read makes the signal and sets none" {
+  let t = Tester::tree(fn(root : view::View) { root.width(10.0) |> ignore }, w=100.0, h=100.0, scale=1.0)
+  t.fake.screen_reader = true
+  debug_assert(screen_reader_said.said is None, "not made before read")
+  let before = signals::sets_said()
+  let r = screen_reader_on()
+  debug_assert(r, "the host's")
+  debug_assert(signals::sets_said() == before, "made with the host's, never set")
+  // Between frames each read asks the host again (and sets where it changed).
+  t.fake.screen_reader = false
+  debug_assert(!screen_reader_on(), "asked again between frames")
+  t.dispose()
+}
+
+test "host_said_lazy: a Tester's run asks the host only what it reads itself" {
+  let first = Tester::tree(fn(root : view::View) {
+    root.width(view::Live::By(fn() { Some(if screen_reader_on() || h264_here() || window_zoomed() { 20.0 } else { 10.0 }) }))
+    |> ignore
+  }, w=100.0, h=100.0, scale=1.0)
+  lazy_frame(first)
+  lazy_frame(first)
+  debug_assert(screen_reader_said.said is Some(_) && h264_said.said is Some(_), "read by the first run")
+  first.dispose()
+  let asks = lazy_asks()
+  let tick = signals::signal(0)
+  let second = Tester::tree(fn(root : view::View) { plain_page(root, tick) }, w=400.0, h=600.0, scale=1.0, before=fn() {
+    count_lazy_asks(asks)
+  })
+  debug_assert(screen_reader_said.said is None && h264_said.said is None, "forgotten as the next run began")
+  let mut k = 1
+  while k <= 5 {
+    tick.set(k)
+    lazy_frame(second)
+    k += 1
+  }
+  debug_assert(asks.total() == 0, "the second run reads none, asks none: \{asks.said()}")
+  second.dispose()
+}
+
+test "host_said_lazy: a frame like the last publishes nothing; what changes is published at once" {
+  let size_runs : signals::Ref[Int] = ref_new(0)
+  let clear_runs : signals::Ref[Int] = ref_new(0)
+  let inset_runs : signals::Ref[Int] = ref_new(0)
+  let last_size : signals::Ref[(Double, Double)] = ref_new((0.0, 0.0))
+  let last_clear : signals::Ref[Double] = ref_new(-1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(view::Live::By(fn() {
+        size_runs.v = size_runs.v + 1
+        last_size.v = window_size.v.get()
+        Some(10.0)
+      }))
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(b : view::View) {
+      b.height(view::Live::By(fn() {
+        clear_runs.v = clear_runs.v + 1
+        let (top, _, _, _) = b.tree.clear.get()
+        last_clear.v = top
+        Some(10.0)
+      }))
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(b : view::View) {
+      b.alpha(view::Live::By(fn() {
+        inset_runs.v = inset_runs.v + 1
+        match tree_inset_said.v.get() {
+          Some(true) => 0.5
+          _ => 1.0
+        }
+      }))
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=600.0, scale=2.0)
+  lazy_frame(t)
+  lazy_frame(t)
+  let s0 = size_runs.v
+  let c0 = clear_runs.v
+  let i0 = inset_runs.v
+  let mut k = 0
+  while k < 5 {
+    lazy_frame(t)
+    k += 1
+  }
+  debug_assert(size_runs.v == s0 && clear_runs.v == c0 && inset_runs.v == i0, "nothing read again in frames like the last")
+  debug_assert(last_size.v == (400.0, 600.0), "the window's size: \{last_size.v.0} \{last_size.v.1}")
+  // Resized: the size read again, exactly as said.
+  t.resize(500.0, 300.0)
+  lazy_frame(t)
+  debug_assert(last_size.v == (500.0, 300.0), "resized: \{last_size.v.0} \{last_size.v.1}")
+  match view_tree() {
+    Some(tree) => {
+      let (rw, rh) = tree.room.untracked()
+      debug_assert(rw == 500.0 && rh == 300.0, "the tree's room resized: \{rw} \{rh}")
+    }
+    None => debug_assert(false, "a tree")
+  }
+  // The system's bars, as the host's channel tells them: the tree's clearance read again by the next frame.
+  system_bars_now.set(SystemBars::{ top: 40.0, bottom: 20.0, left: 0.0, right: 0.0 })
+  lazy_frame(t)
+  debug_assert(last_clear.v == 40.0, "the bars' top: \{last_clear.v}")
+  let c1 = clear_runs.v
+  lazy_frame(t)
+  lazy_frame(t)
+  debug_assert(clear_runs.v == c1, "the bars where they were: not read again")
+  // The keyboard: its inset published, the bars' foot cleared above it.
+  t.set_ime_inset(120.0)
+  lazy_frame(t)
+  debug_assert(ime_said.untracked() == 120.0, "the ime inset: \{ime_said.untracked()}")
+  match view_tree() {
+    Some(tree) => {
+      let (_, _, foot, _) = tree.clear.untracked()
+      debug_assert(foot == clear_foot_above_ime(20.0, 120.0), "the foot above the keyboard: \{foot}")
+    }
+    None => debug_assert(false, "a tree")
+  }
+  t.set_ime_inset(0.0)
+  lazy_frame(t)
+  debug_assert(ime_said.untracked() == 0.0, "the keyboard gone")
+  // The window's buttons in the top row: told at once.
+  let i1 = inset_runs.v
+  t.fake.inset = true
+  lazy_frame(t)
+  debug_assert(tree_inset_said.v.untracked() == Some(true), "the inset as the host says")
+  debug_assert(inset_runs.v > i1, "what read it read again")
+  // A narrow theme below a width: the tree's theme follows the window across it.
+  g().set_theme(Theme::light(), narrow=Theme::narrow_light(), narrow_below=450.0)
+  lazy_frame(t)
+  match tree_theme_said.v.untracked() {
+    Some(th) => debug_assert(th == g().theme_for(500.0), "the wide theme at 500")
+    None => debug_assert(false, "a theme told")
+  }
+  t.resize(420.0, 300.0)
+  lazy_frame(t)
+  match tree_theme_said.v.untracked() {
+    Some(th) => debug_assert(th == g().theme_for(420.0) && th != g().theme_for(500.0), "the narrow theme at 420")
+    None => debug_assert(false, "a theme told")
+  }
+  // Zoomed: published as the frame begins.
+  window_zoom_wanted.v.set(2.0)
+  lazy_frame(t)
+  debug_assert(tree_window_zoom.v.untracked() == 2.0, "the zoom: \{tree_window_zoom.v.untracked()}")
+  window_zoom_wanted.v.set(1.0)
+  lazy_frame(t)
+  debug_assert(tree_window_zoom.v.untracked() == 1.0, "the zoom back")
+  // Frames like the last again: nothing read again.
+  let s1 = size_runs.v
+  let c2 = clear_runs.v
+  let i2 = inset_runs.v
+  lazy_frame(t)
+  lazy_frame(t)
+  debug_assert(size_runs.v == s1 && clear_runs.v == c2 && inset_runs.v == i2, "steady again, nothing read again")
+  t.dispose()
+}
+
+test "host_said_lazy: glass's settings read by the paint only once it has glass, followed from then on" {
+  set_glass_solid(None)
+  let asks = lazy_asks()
+  let shown = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) { b.width(120.0).height(20.0).bg(0xF4F6FAFFL) |> ignore }) |> ignore
+      root.show(fn() { shown.get() }, fn(v : view::View) {
+        v.box(fn(g : view::View) {
+          g.width(80.0).height(30.0).glass(paint::Glass::liquid(blur=3.0, rim=0.5, solid=0x223344FFL, layer=1)) |> ignore
+        })
+        |> ignore
+      })
+    },
+    w=400.0,
+    h=600.0,
+    scale=1.0,
+    before=fn() { count_lazy_asks(asks) },
+  )
+  lazy_frame(t)
+  lazy_frame(t)
+  debug_assert(asks.contrast == 0 && asks.transparency == 0 && asks.thermal == 0, "no glass, none asked: \{asks.said()}")
+  debug_assert(!glass_paint.resolved, "nothing resolved")
+  // Glass mounted: asked in that frame, drawn as glass.
+  shown.set(true)
+  lazy_frame(t)
+  debug_assert(asks.contrast >= 1 && asks.transparency >= 1, "asked as glass is painted: \{asks.said()}")
+  debug_assert(t.drawn_glass().length() > 0, "drawn as glass")
+  // The system's less transparency: drawn solid by the next frame.
+  t.fake.reduce_transparency = true
+  lazy_frame(t)
+  debug_assert(t.drawn_glass().length() == 0, "drawn solid as the system says")
+  t.fake.reduce_transparency = false
+  lazy_frame(t)
+  debug_assert(t.drawn_glass().length() > 0, "glass again")
+  // More contrast: the paint's contrast follows.
+  t.fake.increase_contrast = true
+  lazy_frame(t)
+  debug_assert(glass_paint.contrast, "more contrast painted")
+  t.fake.increase_contrast = false
+  lazy_frame(t)
+  debug_assert(!glass_paint.contrast, "contrast back")
+  // The app's own: solid, then the window's material.
+  set_glass_solid(Some(true))
+  lazy_frame(t)
+  debug_assert(t.drawn_glass().length() == 0, "solid as the app says")
+  set_glass_solid(None)
+  lazy_frame(t)
+  debug_assert(t.drawn_glass().length() > 0, "glass as the system says")
+  set_glass_material(Frosted)
+  lazy_frame(t)
+  debug_assert(glass_paint.material == Frosted, "frosted as the app says")
+  set_glass_material(Liquid)
+  lazy_frame(t)
+  debug_assert(glass_paint.material == Liquid, "liquid again")
+  t.dispose()
+}

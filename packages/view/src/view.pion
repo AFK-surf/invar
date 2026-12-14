@@ -5792,7 +5792,8 @@ pub fn Tree::room_of(self : Tree, w : Double, h : Double, now? : Double) -> Unit
   }
   let w_changed = self.room_w.untracked() != w
   let h_changed = self.room_h.untracked() != h
-  let pair_changed = self.room.untracked() != (w, h)
+  let (rw, rh) = self.room.untracked()
+  let pair_changed = rw != w || rh != h
   if !w_changed && !h_changed && !pair_changed {
     return
   }
@@ -5814,11 +5815,12 @@ pub fn Tree::room_of(self : Tree, w : Double, h : Double, now? : Double) -> Unit
 /// its frames give the window's size): what goes beside another placed again by it, what reads it (View::clear) made
 /// again.
 pub fn Tree::clear_of(self : Tree, top : Double, right : Double, foot : Double, left : Double) -> Unit {
-  let now = (top, right, foot, left)
-  if self.clear.untracked() == now {
+  // (compared before set: the bars where they were make no tuple, set nothing)
+  let (ct, cr, cf, cl) = self.clear.untracked()
+  if ct == top && cr == right && cf == foot && cl == left {
     return
   }
-  self.clear.set(now)
+  self.clear.set((top, right, foot, left))
   if self.nodes.length() > 0 && self.nodes[0].live {
     self.layout_marked_at(0)
   }
