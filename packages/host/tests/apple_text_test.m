@@ -1303,7 +1303,11 @@ static void font_table(void) {
     CHECK([fam isEqual:@"Times New Roman"] || [fam isEqual:@"Helvetica"], "font in the given face: %s", fam.UTF8String);
     double m[6], want[6];
     mb_host_font_metrics(14, 400, 0, m);
-    metrics_of(f, 14, want);
+    // (its Han's ascent and descent those of what it fell back to before its Han was drawn as the system's)
+    CTFontRef plain = face_font(1, 14, 400, false, false, false, false, false);
+    metrics_of(plain, 14, want);
+    want[0] = CTFontGetAscent(f), want[1] = CTFontGetDescent(f);
+    CFRelease(plain);
     CHECK(memcmp(m, want, sizeof m) == 0 && m[0] != sys[0], "metrics in the given face %a (its own %a, system's %a)",
           m[0], want[0], sys[0]);
     mb_host_face_clear(1);
@@ -1335,6 +1339,147 @@ static void font_table(void) {
   if (failed == f0) printf("font_table: ok\n");
 }
 
+// A face given that has no Han (a variable one: New York, or $MB_TEST_VARIABLE_FACE, e.g. InterVariable) draws its
+// Chinese in the face the system's font draws it in at the same weight, at that weight itself where that face varies
+// by weight (400 / 450 / 500 / 600 / 700: Core Text's own fallback was PingFang SC's static files, Regular at 450,
+// Semibold at 700), its own words as before; its lines measured as before (the Han's ascent and descent of what it
+// fell back to then); the fonts made let go of (no retains kept).
+static void han_weight(void) {
+  int f0 = failed;
+  const char *env = getenv("MB_TEST_VARIABLE_FACE");
+  NSString *path = env && *env ? [NSString stringWithUTF8String:env] : @"/System/Library/Fonts/NewYork.ttf";
+  if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+    printf("han_weight: skipped (no %s)\n", path.UTF8String);
+    return;
+  }
+  uint32_t mem[2 + 1024] = {0};
+  NSUInteger n = path.length < 2048 ? path.length : 2048;
+  mem[0] = (uint32_t)n;
+  [path getCharacters:(unichar *)(mem + 2) range:NSMakeRange(0, n)];
+  CHECK(mb_host_face_add(1, (moonbit_string_t)(mem + 2), 0), "variable face at %s", path.UTF8String);
+  static const int ws[5] = {400, 450, 500, 600, 700};
+  for (int i = 0; i < 5; i++) {
+    int w = ws[i];
+    CTFontRef f = font_for(15, w, 0);
+    CTFontRef got = CTFontCreateForString(f, CFSTR("国"), CFRangeMake(0, 1));
+    CTFontRef sys = mb_platform_font(15, w, 0);
+    CTFontRef want = CTFontCreateForString(sys, CFSTR("国"), CFRangeMake(0, 1));
+    NSString *gf = CFBridgingRelease(CTFontCopyFamilyName(got)), *wf = CFBridgingRelease(CTFontCopyFamilyName(want));
+    CHECK([gf isEqual:wf], "w=%d: Han in %s, the system's font in %s", w, gf.UTF8String, wf.UTF8String);
+    NSArray *axes = CFBridgingRelease(CTFontCopyVariationAxes(want));
+    BOOL varies = NO;
+    for (NSDictionary *ax in axes)
+      if ([ax[(__bridge id)kCTFontVariationAxisIdentifierKey] longValue] == 0x77676874) varies = YES;
+    NSDictionary *gv = CFBridgingRelease(CTFontCopyVariation(got));
+    NSNumber *gw = gv[@(0x77676874)];
+    if (varies) {
+      CHECK(gw && fabs(gw.doubleValue - w) < 0.5, "w=%d: Han at wght %s", w, gw.description.UTF8String);
+    } else {
+      NSDictionary *wt = CFBridgingRelease(CTFontCopyTraits(want)), *gt = CFBridgingRelease(CTFontCopyTraits(got));
+      CHECK([wt[(__bridge id)kCTFontWeightTrait] isEqual:gt[(__bridge id)kCTFontWeightTrait]],
+            "w=%d: Han's weight trait", w);
+    }
+    // its own words in itself, at the weight asked
+    CTFontRef lat = CTFontCreateForString(f, CFSTR("a"), CFRangeMake(0, 1));
+    NSDictionary *lv = CFBridgingRelease(CTFontCopyVariation(lat));
+    NSString *lf = CFBridgingRelease(CTFontCopyFamilyName(lat)), *ff = CFBridgingRelease(CTFontCopyFamilyName(f));
+    NSNumber *lw = lv[@(0x77676874)];
+    CHECK([lf isEqual:ff] && (lw ? fabs(lw.doubleValue - w) < 0.5 : w == 400), "w=%d: Latin in %s at %s", w,
+          lf.UTF8String, lw.description.UTF8String);
+    // lines as tall as before
+    double m[6];
+    mb_host_font_metrics(15, w, 0, m);
+    CTFontRef plain = face_font(1, 15, w, false, false, false, false, false);
+    CTFontRef old = CTFontCreateForString(plain, CFSTR("国"), CFRangeMake(0, 1));
+    CHECK(m[3] == CTFontGetAscent(old) && m[4] == CTFontGetDescent(old), "w=%d: Han metrics %g %g, before %g %g", w,
+          m[3], m[4], CTFontGetAscent(old), CTFontGetDescent(old));
+    // the font made alone held by its maker only
+    CTFontRef fresh = face_font(1, 15, w, true, false, false, false, true);
+    CHECK(CFGetRetainCount(fresh) == 1, "w=%d: face_font's font retained %ld times", w, (long)CFGetRetainCount(fresh));
+    CFRelease(fresh);
+    CFRelease(old);
+    CFRelease(plain);
+    CFRelease(lat);
+    CFRelease(want);
+    CFRelease(sys);
+    CFRelease(got);
+  }
+  // the code face (monospaced) falls back as the system's monospaced font does
+  CHECK(mb_host_face_add(3, (moonbit_string_t)(mem + 2), 0), "variable code face");
+  {
+    CTFontRef f = font_for(13, 450, 2);
+    CTFontRef got = CTFontCreateForString(f, CFSTR("国"), CFRangeMake(0, 1));
+    CTFontRef sys = mb_platform_font(13, 450, 1);
+    CTFontRef want = CTFontCreateForString(sys, CFSTR("国"), CFRangeMake(0, 1));
+    NSString *gf = CFBridgingRelease(CTFontCopyFamilyName(got)), *wf = CFBridgingRelease(CTFontCopyFamilyName(want));
+    CHECK([gf isEqual:wf], "code face: Han in %s, the system's monospaced font in %s", gf.UTF8String, wf.UTF8String);
+    CFRelease(want);
+    CFRelease(sys);
+    CFRelease(got);
+  }
+  mb_host_face_clear(3);
+  mb_host_face_clear(1);
+  if (failed == f0) printf("han_weight: ok\n");
+}
+
+// On the Mac a glyph's cover is drawn with the system's font smoothing (its stems widened as AppKit draws them): more
+// ink than its bare cover, the same picture drawn again, none of it at the bitmap's edge (the pixel of room around it
+// holds); a color glyph as before.
+static void smoothed_cover(void) {
+  int f0 = failed;
+  if (!mac_smooths_fonts()) {
+    printf("smoothed_cover: skipped (smoothing off)\n");
+    return;
+  }
+  static const double sizes[4] = {11, 15, 28, 64};
+  for (int q = 0; q < 8; q++)
+  for (int k = 0; k < 3; k++) {
+    NSString *c = k == 2 ? @"W" : k ? @"国" : @"a";
+    double size = sizes[q % 4];
+    int weight = q < 4 ? 400 : 700;
+    for (double sc = 1; sc <= 3; sc++) {
+      CTFontRef f = font_for(size, weight, 0);
+      MBDrawn *d = draw_cluster(c, f, 0, 0, 0, sc), *again = draw_cluster(c, f, 0, 0, 0, sc);
+      CHECK(d.px && !d.color, "%s at %gx: no cover", c.UTF8String, sc);
+      if (!d.px) continue;
+      CHECK(again.pw == d.pw && again.ph == d.ph && memcmp(again.px, d.px, (size_t)d.pw * d.ph) == 0,
+            "%s at %gx: drawn again unlike", c.UTF8String, sc);
+      double ink = 0, edge = 0;
+      for (int y = 0; y < d.ph; y++)
+        for (int x = 0; x < d.pw; x++) {
+          double a = d.px[y * d.pw + x] / 255.0;
+          ink += a;
+          if (x == 0 || y == 0 || x == d.pw - 1 || y == d.ph - 1) edge += a;
+        }
+      // the bare cover: white on nothing, no smoothing, the same placement
+      uint8_t *raw = calloc((size_t)d.pw * d.ph * 4, 1);
+      CGContextRef ctx = CGBitmapContextCreate(raw, d.pw, d.ph, 8, (size_t)d.pw * 4, device_rgb_cs(),
+                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+      CGContextScaleCTM(ctx, sc, sc);
+      CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+      CGContextSetShouldSmoothFonts(ctx, false);
+      CGContextSetShouldSubpixelPositionFonts(ctx, true);
+      CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+      CGContextSetTextPosition(ctx, -d.b.origin.x, -d.b.origin.y);
+      CTLineRef line = make_line_attrs_of(c, line_attrs_for(font_entry_for(size, weight, 0), line_flags(0)));
+      CTLineDraw(line, ctx);
+      CFRelease(line);
+      CGContextRelease(ctx);
+      double bare = 0;
+      for (int i = 0; i < d.pw * d.ph; i++) bare += raw[i * 4 + 3] / 255.0;
+      free(raw);
+      CHECK(ink > bare * 1.02 && ink < bare * 1.6, "%s %g/%d at %gx: ink %.1f, bare %.1f", c.UTF8String, size, weight,
+            sc, ink, bare);
+      CHECK(edge == 0, "%s %g/%d at %gx: %.2f of ink at the bitmap's edge", c.UTF8String, size, weight, sc, edge);
+      if (getenv("MB_TEST_SMOOTH_VERBOSE"))
+        printf("  %s %g/%d @%gx ink/bare %.3f\n", c.UTF8String, size, weight, sc, ink / bare);
+    }
+  }
+  MBDrawn *e = draw_cluster(@"😀", font_for(15, 400, 0), 0, 0, 0, 2);
+  CHECK(e.color, "emoji not drawn in color");
+  if (failed == f0) printf("smoothed_cover: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1356,6 +1501,8 @@ int main(void) {
     rtl_marks();
     atlas_put_and_picture();
     font_table();
+    han_weight();
+    smoothed_cover();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");

@@ -113,9 +113,46 @@ static NSArray *proportional_widths(void) {
   ];
 }
 
+// The face the system's own font (monospaced where `mono`) draws a Han ideograph in at this size, at `weight` itself
+// where that face varies by weight (macOS and iOS 27: .PingFangUITextSC, 100..900), else at the system's nearest:
+// what a face given falls back to for Chinese and Japanese (face_font). Core Text's own fallback from a face given is
+// PingFang SC's static files, a weight it has at or below the one asked (InterVariable at 450: PingFang SC Regular; at
+// 700: Semibold), so Chinese beside the face's Latin was set lighter than the Latin, and lighter than the same words in
+// the system's font.
+static CTFontDescriptorRef han_fallback(double size, int weight, bool mono) {
+  CTFontRef sys = mb_platform_font(size, weight, mono);
+  if (!sys) return NULL;
+  CTFontRef han = CTFontCreateForString(sys, CFSTR("\u56FD"), CFRangeMake(0, 1));
+  CFRelease(sys);
+  if (!han) return NULL;
+  CTFontDescriptorRef d = CTFontCopyFontDescriptor(han);
+  CFArrayRef axes = CTFontCopyVariationAxes(han);
+  bool wght = false;
+  for (CFIndex i = 0; axes && i < CFArrayGetCount(axes); i++) {
+    CFDictionaryRef ax = CFArrayGetValueAtIndex(axes, i);
+    CFNumberRef id = CFDictionaryGetValue(ax, kCTFontVariationAxisIdentifierKey);
+    long v = 0;
+    if (id && CFNumberGetValue(id, kCFNumberLongType, &v) && v == 0x77676874) wght = true;
+  }
+  if (axes) CFRelease(axes);
+  CFRelease(han);
+  if (d && wght) {
+    CTFontDescriptorRef at =
+        CTFontDescriptorCreateCopyWithVariation(d, (__bridge CFNumberRef)@(0x77676874), (CGFloat)weight);
+    if (at) {
+      CFRelease(d);
+      d = at;
+    }
+  }
+  return d;
+}
+
 // Face `face` at this size and weight: its file for the nearest weight, a variable one at the weight itself; its digits
-// all one width where `tabular`, its marks narrow where `proportional`, its fractions diagonal where `fractions`.
-static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions) {
+// all one width where `tabular`, its marks narrow where `proportional`, its fractions diagonal where `fractions`; Han
+// it lacks drawn as the system's font draws it at the weight its Latin is drawn at (han_fallback; monospaced where
+// `mono`), unless not `cascade` (what it fell back to before, its ascent and descent kept as lines' metrics).
+static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions, bool mono,
+                           bool cascade) {
   NSArray<NSNumber *> *ws = face_weights[face];
   NSUInteger best = 0;
   int bestd = INT_MAX;
@@ -149,10 +186,13 @@ static CTFontRef face_font(int face, double size, int weight, bool tabular, bool
   if (tabular) [fs addObjectsFromArray:tabular_figures()];
   if (proportional) [fs addObjectsFromArray:proportional_widths()];
   if (fractions) [fs addObjectsFromArray:diagonal_fractions()];
-  if (fs.count) {
-    feat = CTFontDescriptorCreateCopyWithAttributes(at ? at : d,
-                                                    (__bridge CFDictionaryRef)@{(__bridge id)kCTFontFeatureSettingsAttribute : fs});
+  NSMutableDictionary *extra = [NSMutableDictionary new];
+  if (fs.count) extra[(__bridge id)kCTFontFeatureSettingsAttribute] = fs;
+  if (cascade) {
+    CTFontDescriptorRef han = han_fallback(size, ws[best].intValue ? ws[best].intValue : weight, mono);
+    if (han) extra[(__bridge id)kCTFontCascadeListAttribute] = @[ CFBridgingRelease(han) ];
   }
+  if (extra.count) feat = CTFontDescriptorCreateCopyWithAttributes(at ? at : d, (__bridge CFDictionaryRef)extra);
   CTFontRef f = CTFontCreateWithFontDescriptor(feat ? feat : at ? at : d, size, NULL);
   if (feat) CFRelease(feat);
   if (at) CFRelease(at);
@@ -458,8 +498,9 @@ static bool same_size(double a, double b) { return memcmp(&a, &b, sizeof a) == 0
 // browsers synthesize an oblique.
 static CTFontRef make_font(double size, int weight, int style) {
   int face = face_id(style);
-  CTFontRef base =
-      face ? face_font(face, size, weight, (style & 32) != 0, (style & 64) != 0, (style & 128) != 0) : NULL;
+  CTFontRef base = face ? face_font(face, size, weight, (style & 32) != 0, (style & 64) != 0, (style & 128) != 0,
+                                    (style & 2) != 0, true)
+                        : NULL;
   if (!base) {
     base = (style & 4) && !(style & 2) ? serif_font(size, weight) : mb_platform_font(size, weight, (style & 2) != 0);
     if (style & (32 | 64 | 128)) {
@@ -529,8 +570,13 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
     m[1] = CTFontGetDescent(f);
     m[2] = round(size * 1.42);
     // the font a Han ideograph falls back to: a line with Chinese in it is measured by the taller of the two (the
-    // system font's is .PingFangUITextSC, made to the San Francisco's ascent and descent: the same numbers, macOS 26)
-    CTFontRef han = CTFontCreateForString(f, CFSTR("\u56FD"), CFRangeMake(0, 1));
+    // system font's is .PingFangUITextSC, made to the San Francisco's ascent and descent: the same numbers, macOS 26).
+    // A face given is measured by what it fell back to before its Han was drawn as the system's (face_font's
+    // `cascade`): its lines as tall as they were.
+    int face = face_id(fe->style);
+    CTFontRef plain = face ? face_font(face, size, weight, false, false, false, (fe->style & 2) != 0, false) : NULL;
+    CTFontRef han = CTFontCreateForString(plain ? plain : f, CFSTR("\u56FD"), CFRangeMake(0, 1));
+    if (plain) CFRelease(plain);
     m[3] = han ? CTFontGetAscent(han) : m[0];
     m[4] = han ? CTFontGetDescent(han) : m[1];
     if (han) CFRelease(han);
@@ -1389,6 +1435,28 @@ static CGColorSpaceRef device_rgb_cs(void) {
   return cs;
 }
 
+// Whether words are drawn with the Mac's font smoothing (draw_cluster_with_attrs): the system's way, unless its user
+// turned it off (AppleFontSmoothing 0) or MBUI_FONT_SMOOTHING=0 asks for the bare cover; never on iOS.
+static bool mac_smooths_fonts(void) {
+#if TARGET_OS_OSX
+  static bool on;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    const char *env = getenv("MBUI_FONT_SMOOTHING");
+    if (env && *env) {
+      on = strcmp(env, "0") != 0;
+    } else {
+      Boolean set = false;
+      CFIndex v = CFPreferencesGetAppIntegerValue(CFSTR("AppleFontSmoothing"), kCFPreferencesAnyApplication, &set);
+      on = !set || v != 0;
+    }
+  });
+  return on;
+#else
+  return false;
+#endif
+}
+
 // `cluster`'s picture, set with `attrs` (line_attrs_for; their font is what it is drawn from).
 static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs, int style, double e_dx, double sub_px,
                                         double sc) {
@@ -1440,9 +1508,12 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   // so glyphs placed on the same rounded baseline line up (rounding each
   // glyph's own fractional top made them wander up and down a pixel). Across,
   // round the ink where it is drawn, moved by `shift`.
-  int x0 = (int)floor((b.origin.x + shift) * sc) - 1, y0 = (int)floor(b.origin.y * sc) - 1;
-  int x1 = (int)ceil((b.origin.x + b.size.width + shift) * sc) + 1;
-  int y1 = (int)ceil((b.origin.y + b.size.height) * sc) + 1;
+  // (smoothed, the stems widened past the outline by under a pixel at any size and scale: a pixel more room)
+  bool smooth = !color && mac_smooths_fonts();
+  int pad = smooth ? 2 : 1;
+  int x0 = (int)floor((b.origin.x + shift) * sc) - pad, y0 = (int)floor(b.origin.y * sc) - pad;
+  int x1 = (int)ceil((b.origin.x + b.size.width + shift) * sc) + pad;
+  int y1 = (int)ceil((b.origin.y + b.size.height) * sc) + pad;
   b = CGRectMake(x0 / sc, y0 / sc, (x1 - x0) / sc, (y1 - y0) / sc);
   int pw = x1 - x0, ph = y1 - y0;
   if (pw <= 0 || ph <= 0 || pw > 512 || ph > 512) {
@@ -1453,9 +1524,20 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   uint8_t *px = calloc(bpr * ph, 1);
   CGContextRef ctx =
       CGBitmapContextCreate(px, pw, ph, 8, bpr, device_rgb_cs(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  // On the Mac, words are drawn as AppKit, Safari and Chrome draw them there: with the system's font smoothing (its
+  // stems widened, about a fifth more ink, for dark words on light and light on dark alike, macOS 27), unless its
+  // user turned that off. Its cover is taken as black words on white, (255 - red). iOS smooths no fonts: the cover is
+  // the words' own, drawn in white on nothing.
   CGContextScaleCTM(ctx, sc, sc);
-  CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
-  CGContextSetShouldSmoothFonts(ctx, false);
+  if (smooth) {
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+    CGContextFillRect(ctx, CGRectMake(0, 0, pw / sc, ph / sc));
+    CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+  } else {
+    CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+  }
+  CGContextSetAllowsFontSmoothing(ctx, smooth);
+  CGContextSetShouldSmoothFonts(ctx, smooth);
   // (its glyphs at their own places: by default Core Text puts a glyph on the nearest half pixel, so a quarter
   // pixel's phase drew as none or as half a pixel, scripts/apple_text_test.m)
   CGContextSetShouldSubpixelPositionFonts(ctx, true);
@@ -1466,7 +1548,11 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   if (!color) {
     // (drawn in white: its cover alone is kept, the words' atlas's byte a texel)
     uint8_t *a = malloc((size_t)pw * ph);
-    for (size_t i = 0; i < (size_t)pw * ph; i++) a[i] = px[i * 4 + 3];
+    if (smooth) {
+      for (size_t i = 0; i < (size_t)pw * ph; i++) a[i] = (uint8_t)(255 - px[i * 4]);
+    } else {
+      for (size_t i = 0; i < (size_t)pw * ph; i++) a[i] = px[i * 4 + 3];
+    }
     free(px);
     px = a;
   }
@@ -2021,7 +2107,9 @@ void mb_host_ref_begin(double w, double h, double scale, int32_t bg) {
   CGContextSetRGBFillColor(ref_ctx, ((bg >> 16) & 255) / 255.0, ((bg >> 8) & 255) / 255.0, (bg & 255) / 255.0, 1);
   CGContextFillRect(ref_ctx, CGRectMake(0, 0, pw, ph));
   CGContextScaleCTM(ref_ctx, scale, scale);
-  CGContextSetShouldSmoothFonts(ref_ctx, false);
+  // (smoothed as the words' atlas is: draw_cluster_with_attrs)
+  CGContextSetAllowsFontSmoothing(ref_ctx, mac_smooths_fonts());
+  CGContextSetShouldSmoothFonts(ref_ctx, mac_smooths_fonts());
   ref_h = h;
   ref_sc = scale;
 }
