@@ -26,6 +26,7 @@
 #include "frame_late.h"
 #include "frame_pace.h"
 #include "embed_receipt.h"
+#include "embed_flags.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
 #include "win_fg_take.h"
@@ -281,6 +282,12 @@ typedef struct WinSlot {
   double resize_max_pace_ms;
   // Per-surface embedded child state (distinct from top-level windows opened via win_open in the same process).
   int is_embedded_child;
+  // an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0
+  // for every window of the app's own (mb_embed_attach_ex, mb_embed_set_flags; win_slot_fresh clears them)
+  int embed_flags;
+  // the buttons (embed_flags.h MB_EMBED_BTN_*) whose press, the canvas's or a web view's, click-through turned on
+  // cancelled: their up swallowed, whenever it comes, before it reaches either (wndproc_here's entry)
+  int embed_up_suppress;
   int ready_for_sync_resize;
   double embed_resize_reconcile_at;
   // Synchronous single-surface present requested by mb_embed_present_now().
@@ -1955,6 +1962,9 @@ static int touch_at(UINT32 id) {
     if (ws->touch_taken[i] == id) return i;
   return -1;
 }
+// Whether a press on window `s` gives it the focus (SetFocus): not a non-activating embedded one (embed_flags.h).
+static int win_may_focus(const WinSlot *s) { return mb_embed_should_focus(s->is_embedded_child, s->embed_flags); }
+
 // 1: taken (the system makes no mouse of it)
 static int touch(HWND h, UINT msg, WPARAM wp) {
   UINT32 id = GET_POINTERID_WPARAM(wp);
@@ -1988,7 +1998,7 @@ static int touch(HWND h, UINT msg, WPARAM wp) {
     }
     if (!ws->touch_first) {
       ws->touch_first = id;
-      SetFocus(h);
+      if (win_may_focus(ws)) SetFocus(h);
     }
     kind = 10;
   } else {
@@ -2291,8 +2301,22 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   } else if (ws->right_down && msg == WM_MOUSELEAVE) {
     win_reconcile_right_down(win_logical_rbutton_down());
   }
+  // a button on the surface, before it goes to a web view or the canvas: a press makes its up its own again; the up of
+  // a press click-through cancelled (the canvas's or a web view's, mb_embed_set_flags) swallowed, handed to neither
+  if ((msg >= WM_LBUTTONDOWN && msg <= WM_MBUTTONDBLCLK) || (msg >= WM_XBUTTONDOWN && msg <= WM_XBUTTONDBLCLK)) {
+    int bit = mb_views_button_of(msg, wp);
+    if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP) {
+      // (its capture let go as the press was cancelled: a capture held now is a newer press's, a web view's or the
+      // canvas's, and kept)
+      if (mb_embed_suppress_on_up(&ws->embed_up_suppress, bit)) return 0;
+    } else {
+      mb_embed_suppress_on_down(&ws->embed_up_suppress, bit);
+    }
+  }
   // the mouse over a web view (win_views.cpp) is its page's, except while the canvas owns an active drag
+  // (a click-through embedded surface's: none, the pointer the windows' under it; a press held from before only)
   if (mb_win_route_should_try_views(ws->mouse_captured_mask, ws->right_down) &&
+      !mb_embed_is_click_through(ws->is_embedded_child, ws->embed_flags) &&
       ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || msg == WM_MOUSELEAVE) && mb_views_input(msg, wp, lp)) {
     int is_move = (msg == WM_MOUSEMOVE);
     int is_down = (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN);
@@ -2417,6 +2441,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     // button (the app's, window_snap: the system's Snap Layouts over it as the pointer rests there); the rest of the
     // top row the app's (it drags the window where it says: mb_host_window_drag)
     case WM_NCHITTEST:
+      // (a click-through embedded surface: the pointer the window's under it in the same thread, embed_flags.h)
+      if (mb_embed_is_click_through(ws->is_embedded_child, ws->embed_flags)) return HTTRANSPARENT;
       if (ws->inset && !ws->full_screen) {
         LRESULT hit = DefWindowProcW(h, msg, wp, lp);
         if (hit != HTCLIENT) return hit;
@@ -2433,6 +2459,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return HTCLIENT;
       }
       break;
+    // a press on a non-activating embedded surface: its root window not activated, the focus where it was (the press
+    // itself the app's as any)
+    case WM_MOUSEACTIVATE: {
+      int ma = mb_embed_win_mouse_activate(ws->is_embedded_child, ws->embed_flags);
+      if (ma != MB_EMBED_MA_DEFAULT) return ma;
+      break;
+    }
     // the pointer on the app's maximize button, which is the system's for it (HTMAXBUTTON): its Snap Layouts opened by
     // the system's own handling of its hover; its press and its letting go the host's (not the system's, which would
     // draw a button of its own there)
@@ -2817,7 +2850,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 1;
       SetCapture(h);
-      SetFocus(h);
+      if (win_may_focus(ws)) SetFocus(h);
       pointer(0, lp);
       return 0;
     case WM_MOUSEMOVE:
@@ -2838,7 +2871,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_RBUTTONDOWN:
       ws->canvas_hovered = 1;
-      SetFocus(h);
+      if (win_may_focus(ws)) SetFocus(h);
       ws->right_down = 1;
       pointer_button(0, lp, 2);
       return 0;
@@ -2853,18 +2886,22 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 2;
       SetCapture(h);
-      SetFocus(h);
+      if (win_may_focus(ws)) SetFocus(h);
       pointer_button(0, lp, 3);
       return 0;
-    case WM_MBUTTONUP:
+    case WM_MBUTTONUP: {
+      int held = (ws->mouse_captured_mask & 2) != 0;
       ws->mouse_captured_mask &= ~2;
       if (!ws->mouse_captured_mask && !(wp & (MK_LBUTTON | MK_RBUTTON)) && GetCapture() == h) {
         ReleaseCapture();
       }
-      pointer_button(2, lp, 3);
+      if (mb_embed_canvas_takes_up(ws->is_embedded_child, ws->embed_flags, held)) {
+        pointer_button(2, lp, 3);
+      }
       win_canvas_sync_after_up(h, wp, lp);
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
+    }
     case WM_INPUT:
       if (lock_win >= 0) lock_input(h, lp);
       win_hit_rects_refresh_all();
@@ -2899,13 +2936,17 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
-    case WM_LBUTTONUP:
+    case WM_LBUTTONUP: {
+      // (a click-through surface's canvas: only the up of a down it holds, none without its down; one of a press
+      // click-through cancelled never reaches here, wndproc_here's entry swallows it)
+      int held = (ws->mouse_captured_mask & 1) != 0;
       ws->mouse_captured_mask &= ~1;
       if (!ws->mouse_captured_mask && GetCapture() == h) ReleaseCapture();
-      pointer(2, lp);
+      if (mb_embed_canvas_takes_up(ws->is_embedded_child, ws->embed_flags, held)) pointer(2, lp);
       win_canvas_sync_after_up(h, wp, lp);
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
       return 0;
+    }
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
@@ -3782,7 +3823,14 @@ void mb_embed_set_host_pump(int active) {
   }
 }
 
+// (embed_flags.h answers WM_MOUSEACTIVATE with winuser.h's value)
+typedef char mb_embed_ma_noactivate_is_winuser[(MB_EMBED_MA_NOACTIVATE == MA_NOACTIVATE) ? 1 : -1];
+
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
+  return mb_embed_attach_ex(parent_hwnd, clear_bg, 0);
+}
+
+int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags) {
   if (!embed_mode || !render_ready || !*win_class || !embed_msg_hwnd) return -1;
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
@@ -3804,6 +3852,8 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
   WinSlot *w = &win_slots[wid];
   win_slot_fresh(w);
   w->is_embedded_child = 1;
+  // (before the child is made: the messages it is sent as it is made, WM_NCHITTEST's among them, already see them)
+  w->embed_flags = mb_embed_flags_sanitize(flags);
   w->clear = clear_bg != 0;
   w->inset = 0;
 
@@ -3839,6 +3889,57 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg) {
     return -1;
   }
   return wid;
+}
+
+void mb_embed_set_flags(int32_t wid, int32_t flags) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  WinSlot *w = &win_slots[wid];
+  if (!w->is_embedded_child || w->closing) return;
+  flags = mb_embed_flags_sanitize(flags);
+  int before = w->embed_flags;
+  if (flags == before) return;
+  w->embed_flags = flags;
+  if (!w->h) return;  // (a texture surface: its input the host's to inject, nothing of a window's to change)
+  HWND saved_h = w->h;
+  uint64_t saved_gen = w->live_gen;
+  // Non-activating turned on while the child, or a window in it (a web view's), has the focus: its root window given
+  // it (the host's to give it to what it wants), so that a surface that should not hold the keys never keeps them. Off
+  // again, nothing is taken back.
+  HWND focus = GetFocus();
+  if (mb_embed_should_resign_focus(before, flags) && focus && (focus == w->h || IsChild(w->h, focus))) {
+    HWND root = GetAncestor(w->h, GA_ROOT);
+    SetFocus(root && root != w->h ? root : NULL);
+    // (the focus moved told at once, WM_KILLFOCUS: the app may have closed the surface meanwhile)
+    if (!win_slot_live(w) || w->h != saved_h || w->live_gen != saved_gen || !w->is_embedded_child) return;
+  }
+  // Click-through turned on: no press reaches the surface any more, so whatever of one it holds is dropped now, never
+  // let go later (an up without its down): its web views told the pointer left and their capture let go, a press of
+  // the canvas cancelled for the app (its up swallowed whenever it comes) and its capture let go, then the canvas told
+  // the pointer left. The slot's own state is all settled first: what the app is told after (each on the UI thread,
+  // at once) may close the surface or open another in its number, and nothing is told past that.
+  MbEmbedPointerDrop d = mb_embed_click_through_drop(before, flags, w->mouse_captured_mask, w->right_down);
+  if (!d.views) return;
+  int prev = win_active;
+  int hovered = w->canvas_hovered;
+  int leave = mb_win_route_on_canvas_mouse_leave(&hovered, 0, 0);
+  int views_held = mb_views_clear_pointer(wid);
+  mb_embed_suppress_after_drop(&w->embed_up_suppress, d, views_held);
+  w->mouse_captured_mask = 0;
+  w->right_down = 0;
+  w->canvas_hovered = 0;
+  if (d.release && GetCapture() == saved_h) ReleaseCapture();
+  int told[4] = {d.primary, d.middle, d.secondary, leave};
+  for (int k = 0; k < 4; k++) {
+    if (!told[k]) continue;
+    WinSlot *s = &win_slots[wid];
+    if (!win_slot_live(s) || s->h != saved_h || s->live_gen != saved_gen || !s->is_embedded_child) break;
+    win_use(wid);
+    if (k == 0) pointer_by(0, 3, -1, -1, 0);
+    else if (k == 1) pointer_by(0, 3, -1, -1, 3);
+    else if (k == 2) pointer_by(0, 3, -1, -1, 2);
+    else pointer_by(0, 7, -1, -1, 0);
+  }
+  win_put_back(prev);
 }
 
 static int embed_detaching_wid;
@@ -4173,6 +4274,7 @@ void mb_app_sync_canvas_hover(int wid) {
 
 void *mb_app_hwnd(void) { return hwnd; }
 int mb_app_wid(void) { return win_active; }
+int mb_app_may_focus(void) { return win_may_focus(ws); }
 void *mb_app_hwnd_now(void) { return ws->h; }
 void *mb_app_hwnd_of(int wid) { return wid >= 0 && wid < MB_WINS ? win_slots[wid].h : NULL; }
 

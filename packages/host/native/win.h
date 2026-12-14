@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include <wchar.h>
+#include "embed_flags.h"
 #ifndef MB_NO_MOONBIT_H
 #include "moonbit.h"
 #else
@@ -64,7 +65,17 @@ int32_t mb_host_non_mod_key_down_seq(void);
 
 // Embedded host mode (win_app.c): host-owned Win32 message loop + child HWNDs (no mb_host_run)
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
+// mb_embed_attach_ex(parent, clear_bg, 0).
 int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg);
+// An embedded child window with `flags` (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH; others
+// dropped): non-activating, a press neither activates the root window (WM_MOUSEACTIVATE: MA_NOACTIVATE) nor gives the
+// child the focus (no SetFocus); click-through, the child's WM_NCHITTEST HTTRANSPARENT, the press the window's under it
+// in the same thread (a window of another thread, and a web view's own child window, are not reached through it).
+int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags);
+// Surface `wid`'s flags now (mb_embed_attach_ex's), on the UI thread; nothing for a wid not an embedded surface (a
+// texture surface keeps them, its input the host's to inject). Non-activating turned on while the child has the
+// focus: given to its root window, the host's to give to what it wants.
+void mb_embed_set_flags(int32_t wid, int32_t flags);
 void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
@@ -362,6 +373,15 @@ int mb_views_pass_through(double x, double y);
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);
 // window capture lost externally (WM_CAPTURECHANGED): clear any native view drag capture
 void mb_views_capture_lost(void);
+// window `wid`'s web views given up the pointer (an embedded surface turned click-through): the hovered one and the one
+// a button went down on told it left, the capture let go
+// (the return: the buttons, embed_flags.h MB_EMBED_BTN_*, its press on a web view of `wid` held, now dropped)
+int mb_views_clear_pointer(int wid);
+// the button (embed_flags.h MB_EMBED_BTN_*) a mouse message's press or release is of, 0 none
+int mb_views_button_of(unsigned msg, uintptr_t wp);
+// whether a press on the window in place gives it the keys (not a non-activating embedded surface's, embed_flags.h):
+// a web view's press moves the keys to its page only where it does
+int mb_app_may_focus(void);
 // notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
 // can be reconciled asynchronously outside frame callbacks
 void mb_app_sync_canvas_hover(int wid);

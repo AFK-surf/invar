@@ -9,6 +9,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <CoreText/CoreText.h>
 #include "moonbit.h"
+#include "embed_flags.h"
 
 typedef void (*mb_frame_fn)(int32_t, double, double, double, double);
 typedef void (*mb_pointer_fn)(int32_t, int32_t, double, double, int32_t);
@@ -235,7 +236,17 @@ void mb_host_outside_frame(void);
 // virtual sentinel so closing the first surface never disrupts remaining surfaces).
 typedef void (*mb_unhandled_key_fn)(int32_t wid, int32_t keycode, int32_t mods);
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
+// mb_embed_attach_ex(parent, clear_bg, 0).
 int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
+// An embedded surface with `flags` (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH; others dropped):
+// non-activating, its view never the first responder (a press neither takes the keys from what the host's window
+// gave them to nor needs one to activate the window first); click-through, its box and everything in it (the app's
+// canvas, its native views) hit by no press (hitTest: nil), the press the views' under it.
+int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags);
+// Surface `wid`'s flags now (mb_embed_attach_ex's), on the main thread; nothing for a wid not an embedded surface.
+// Non-activating turned on while its view is its window's first responder: the window made it (makeFirstResponder:
+// nil), the host's to give the keys to what it wants.
+void mb_embed_set_flags(int32_t wid, int32_t flags);
 void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);

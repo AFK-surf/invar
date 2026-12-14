@@ -277,6 +277,8 @@ extern void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn
 extern void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
                            mb_key_fn key, mb_text_fn text);
 extern int32_t mb_embed_attach(void *parent_view, int32_t clear_bg);
+extern int32_t mb_embed_attach_ex(void *parent_view, int32_t clear_bg, int32_t flags);
+extern void mb_embed_set_flags(int32_t wid, int32_t flags);
 extern void mb_embed_detach(int32_t wid);
 extern void *mb_embed_view(int32_t wid);
 extern void *mb_embed_container(int32_t wid);
@@ -675,6 +677,24 @@ int32_t pion_host_embed_attach(void *parent_view, int32_t clear_bg) {
 #else
   (void)parent_view; (void)clear_bg;
   return -1;
+#endif
+}
+
+// (embed_flags.h's flags; no embedded surface on any other host: -1, and nothing to change)
+int32_t pion_host_embed_attach_ex(void *parent_view, int32_t clear_bg, int32_t flags) {
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
+  return mb_embed_attach_ex(parent_view, clear_bg, flags);
+#else
+  (void)parent_view; (void)clear_bg; (void)flags;
+  return -1;
+#endif
+}
+
+void pion_host_embed_set_flags(int32_t wid, int32_t flags) {
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
+  mb_embed_set_flags(wid, flags);
+#else
+  (void)wid; (void)flags;
 #endif
 }
 

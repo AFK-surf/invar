@@ -56,6 +56,8 @@ pub struct Host {
   pub mut run : (String, (Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit
   pub mut embed_start : Option[((Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit]
   pub mut embed_attach : Option[(Ptr, Int) -> Int]
+  pub mut embed_attach_ex : Option[(Ptr, Int, Int) -> Int]
+  pub mut embed_set_flags : Option[(Int, Int) -> Unit]
   pub mut embed_attach_texture : Option[(Int, Int, Double, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
   pub mut embed_view : Option[(Int) -> Ptr]
@@ -424,6 +426,8 @@ pub fn Host::noop() -> Host {
     run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:373:33") },
     embed_start: Option::None,
     embed_attach: Option::None,
+    embed_attach_ex: Option::None,
+    embed_set_flags: Option::None,
     embed_attach_texture: Option::None,
     embed_detach: Option::None,
     embed_view: Option::None,
@@ -1448,6 +1452,38 @@ pub fn embed_attach(parent_view : Ptr, clear_bg : Bool, opaque_fallback~ : Bool 
   match current.v.embed_attach {
     Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 })
     None => -1
+  }
+}
+
+///|
+/// `embed_attach_ex` / `embed_set_flags`: a press on the surface is the app's, but the surface never takes the keys
+/// (macOS: its view never the first responder; Windows: no focus) nor activates the window it is in, so what had the
+/// keys in the embedding host keeps them.
+pub let embed_non_activating : Int = 1
+
+///|
+/// `embed_attach_ex` / `embed_set_flags`: the pointer goes through the surface to what is under it (macOS: `hitTest:`
+/// nil; Windows: `HTTRANSPARENT`, reaching a window of the same thread), the app seeing none of it.
+pub let embed_click_through : Int = 2
+
+///|
+/// `embed_attach` with `flags` (`embed_non_activating`, `embed_click_through`, or'ed; others dropped): returns
+/// `wid >= 1` or `-1` (`-1` too on every host with no embedded surface: iOS, Android, Linux, a browser, a Tester).
+pub fn embed_attach_ex(parent_view : Ptr, clear_bg : Bool, flags : Int, opaque_fallback~ : Bool = false) -> Int {
+  match current.v.embed_attach_ex {
+    Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 }, flags & (embed_non_activating | embed_click_through))
+    None => -1
+  }
+}
+
+///|
+/// Embedded surface `wid`'s flags now (`embed_attach_ex`'s), say to let presses through while a popup is folded away;
+/// nothing for a `wid` not an embedded surface or on a host with none. Non-activating turned on while the surface has
+/// the keys: its window takes them, the host's to give to what it wants.
+pub fn embed_set_flags(wid : Int, flags : Int) -> Unit {
+  match current.v.embed_set_flags {
+    Some(f) => f(wid, flags & (embed_non_activating | embed_click_through))
+    None => ()
   }
 }
 

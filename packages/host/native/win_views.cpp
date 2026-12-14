@@ -372,6 +372,7 @@ static std::deque<std::pair<int, int>> grabs;  // (id, state) of pages grabbed, 
 static std::deque<int> stoods;  // the views whose standing changed, for the app (mb_views_tell)
 static int captured;   // the view a button went down on, until it is up
 static int hovered;    // the view the pointer was last in
+static int captured_buttons;  // the buttons (embed_flags.h MB_EMBED_BTN_*) down on the captured view
 
 // A page's or a site's word for the app (`said`, taken as a frame begins: mb_host_view_site_next), counted as it comes.
 static void said_push(View *v, std::wstring e) {
@@ -4624,6 +4625,18 @@ static View *view_at_in(int wid, double x, double y) {
 
 static View *view_at(double x, double y) { return view_at_in(mb_app_wid(), x, y); }
 
+// The button (embed_flags.h MB_EMBED_BTN_*) a mouse message's press or release is of, 0 none.
+extern "C" int mb_views_button_of(unsigned msg, uintptr_t wp) {
+  switch (msg) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: return MB_EMBED_BTN_L;
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: return MB_EMBED_BTN_R;
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK: return MB_EMBED_BTN_M;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
+      return GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? MB_EMBED_BTN_X2 : MB_EMBED_BTN_X1;
+    default: return 0;
+  }
+}
+
 extern "C" int mb_views_pass_through(double x, double y) { return view_at(x, y) != NULL; }
 
 // A mouse message of the window's, handed to the web view under it (or the one its button went down on): 1 when it
@@ -4679,18 +4692,44 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
   v->comp->SendMouseInput(kind, (COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS)GET_KEYSTATE_WPARAM(wp), data, q);
   if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN) {
     // its keys: the page's until the canvas is clicked again
-    if (!captured) SetCapture((HWND)mb_app_hwnd_now());
+    if (!captured) {
+      SetCapture((HWND)mb_app_hwnd_now());
+      captured_buttons = 0;
+    }
     captured = v->vid;
-    v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-  } else if (captured && (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP) &&
-             !(GET_KEYSTATE_WPARAM(wp) & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2))) {
-    captured = 0;
-    ReleaseCapture();
+    captured_buttons |= mb_views_button_of(msg, wp);
+    // (not on a non-activating embedded surface: the press the page's, the keys left where the host has them)
+    if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+  } else if (captured && (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP)) {
+    captured_buttons &= ~mb_views_button_of(msg, wp);
+    if (!(GET_KEYSTATE_WPARAM(wp) & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2))) {
+      captured = 0;
+      captured_buttons = 0;
+      ReleaseCapture();
+    }
   }
   return 1;
 }
 
-extern "C" void mb_views_capture_lost(void) { captured = 0; }
+extern "C" void mb_views_capture_lost(void) {
+  captured = 0;
+  captured_buttons = 0;
+}
+
+// Window `wid`'s web views given up the pointer (an embedded surface turned click-through, embed_flags.h): the one
+// hovered and the one a button went down on told it left, the capture that press took let go.
+extern "C" int mb_views_clear_pointer(int wid) {
+  View *h = find(hovered), *c = find(captured);
+  int lh = 0, lc = 0;
+  int release = mb_embed_views_drop(wid, &hovered, h ? h->wid : -1, &captured, c ? c->wid : -1, &lh, &lc);
+  int held = release ? captured_buttons : 0;
+  if (release) captured_buttons = 0;
+  if (lh && h->comp) h->comp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, 0, POINT{0, 0});
+  if (lc && c->comp) c->comp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, 0, POINT{0, 0});
+  HWND w = (HWND)mb_app_hwnd_of(wid);
+  if (release && w && GetCapture() == w) ReleaseCapture();
+  return held;
+}
 
 // The pointer's shape over a web view (its page's), or NULL over the canvas.
 extern "C" void *mb_views_cursor(double x, double y) {
