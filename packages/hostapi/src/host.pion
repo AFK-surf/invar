@@ -2613,9 +2613,10 @@ pub fn drawn_pixels_of(inst : FixedArray[Float], count : Int, r : Double, g : Do
 /// What a site (a view of kind 3) has to say, oldest first: a JSON text, "" when nothing waits. `{"req":n,"method",
 /// "path","headers":[[k,v]…],"page":true|false}` a request of its own host the app answers (`view_site_head`, then
 /// `view_site_chunk`s, then `view_site_end`); `{"gone":n}` a request the page let go of (nothing more of it is taken);
-/// `{"leave":url}` a link to elsewhere tapped (not followed); `{"late":n}` a request with no head after `head_wait_ms`
-/// (view_tell 3; it waits on); `{"slow":n}` an answer more of which waits than `backlog` (the host takes no more of
-/// it, and fails its body once what waits is read: the app ends it). Of a page's or a site's, `{"said":text}`: what
+/// `{"leave":url,"gesture":bool}` a link to elsewhere (not followed; of a page's too; never about:, data:, blob:,
+/// javascript:, file: nor one of its own; `gesture` whether a person set it off, as its host says it); `{"late":n}` a
+/// request with no head after `head_wait_ms` (view_tell 3; it waits on); `{"slow":n}` an answer more of which waits
+/// than `backlog` (the host takes no more of it, and fails its body once what waits is read: the app ends it). Of a page's or a site's, `{"said":text}`: what
 /// its page's scripts said to the app (`mbuiHost.post(text)`), in the order said.
 pub fn view_site_next(id : Int) -> String {
   (current.v.view_site_next)(id)
@@ -2675,9 +2676,9 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 ///|
 /// A native view of `kind`: 1 a video (and audio) player, its bytes read through the app (`view_read_next`), `arg`
 /// its MIME type ("video/mp4"); 2 a web page of `arg`'s HTML, its scripts on, nothing of the device's files or the
-/// app's reachable, its links not followed; 3 a site served by the app: a web view at `arg` (a path) of a host of its
-/// own, each of whose requests the app answers (`view_site_next`); 5 a browser of the open web at `arg` (an http(s)
-/// address; any other refused: 0), nothing of the app's in its page, where it is said as a site's is (`view_site_state`,
+/// app's reachable, its links not followed (said as a site's are, `{"leave":…,"gesture":…}`); 3 a site served by the
+/// app: a web view at `arg` (a path) of a host of its own, each of whose requests the app answers (`view_site_next`);
+/// 5 a browser of the open web at `arg` (an http(s) address; any other refused: 0), nothing of the app's in its page, where it is said as a site's is (`view_site_state`,
 /// with `error`: why its last page did not load), driven as a site's (`view_control` 5, 6, 7; `view_site_load` an
 /// address), a link it may not follow said as `{"leave":…,"gesture":…}` (`view_site_next`; `gesture` whether a
 /// person's click, tap or key set it off, not its page's script alone). A browser's `arg` may go on past its address

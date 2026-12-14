@@ -602,6 +602,22 @@ static void leave_by(View *v, const wchar_t *u, bool gesture) {
   mb_host_request_frame();
 }
 
+// A page's or a site's main frame not let go to `u` (a link, a script, a new window): said to the app (leave) with
+// whether a person's gesture set it off, as WebView2 says it (IsUserInitiated), where mb_url_leave_ok lets it be told:
+// never about:, data:, blob:, javascript:, file:, an address with a control character in it, nor one of its own host
+// (kPage, kSite); its address not logged.
+static void page_left_by(View *v, const wchar_t *u, bool gesture) {
+  if (!u) return;
+  std::string a = utf8(u), own = utf8(v->kind == 3 ? kSite : kPage);
+  if (!mb_url_leave_ok(a.c_str(), own.c_str())) return;
+  std::wstring e = L"{\"leave\":";
+  jstr(e, u);
+  e += gesture ? L",\"gesture\":true}" : L",\"gesture\":false}";
+  said_push(v, e);
+  vlog("view %d: %s left by a link%s", v->vid, v->kind == 3 ? "site" : "page", gesture ? " (gesture)" : "");
+  mb_host_request_frame();
+}
+
 static void tell(View *v, int state) {
   if (v->told && state > 0) return;
   v->told = state > 0;
@@ -1226,22 +1242,35 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     else v->error.clear();
   } else if (v->kind == 3) {
     ok = about || !path_of(u.c_str(), kSite).empty();
-    bool quiet = _wcsnicmp(u.c_str(), L"data:", 5) == 0 || _wcsnicmp(u.c_str(), L"blob:", 5) == 0 ||
-                 _wcsnicmp(u.c_str(), L"javascript:", 11) == 0;
-    if (!ok && !quiet) {
-      // a link elsewhere: said to the app, not followed
-      std::wstring e = L"{\"leave\":";
-      jstr(e, u.c_str());
-      e += L'}';
-      said_push(v, e);
+    // a link elsewhere: said to the app, not followed (page_left_by: data:, blob:, javascript:, file: quietly), with
+    // whether a person's gesture set it off as a browser's is (a redirect's that of the navigation it redirects)
+    BOOL user = FALSE, redirected = FALSE;
+    UINT64 nav = 0;
+    a->get_IsUserInitiated(&user);
+    a->get_IsRedirected(&redirected);
+    bool have_nav = SUCCEEDED(a->get_NavigationId(&nav));
+    bool gesture = false;
+    if (redirected) {
+      auto it = have_nav ? v->nav_gestures.find(nav) : v->nav_gestures.end();
+      gesture = it != v->nav_gestures.end() && it->second;
+    } else {
+      gesture = user != FALSE;
+      if (have_nav) v->nav_gestures[nav] = gesture;
+    }
+    if (!ok) {
+      if (have_nav) v->nav_gestures.erase(nav);
+      page_left_by(v, u.c_str(), gesture);
     }
   } else {
-    // only the page given: no link followed, nothing else loaded
+    // only the page given: no link followed, nothing else loaded; a link elsewhere said to the app (leave)
     ok = about || !path_of(u.c_str(), kPage).empty();
     if (!ok) {
       // (its scheme and host alone: a link in the page may carry a code or a token)
       char said[320];
       vlog("view %d: navigation to %s cancelled", v->vid, mb_url_said(utf8(u.c_str()).c_str(), said, sizeof said));
+      BOOL user = FALSE;
+      a->get_IsUserInitiated(&user);
+      page_left_by(v, u.c_str(), user != FALSE);
     }
   }
   if (!ok) a->put_Cancel(TRUE);
@@ -1748,12 +1777,20 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               } else if (rule == 'l') {
                 leave_by(v, uri, user != FALSE);
               }
-            } else if (v && v->kind == 3 && uri) {
-              std::wstring e = L"{\"leave\":";
-              jstr(e, uri);
-              e += L'}';
-              said_push(v, e);
-              mb_host_request_frame();
+            } else if (v && (v->kind == 2 || v->kind == 3) && uri && v->web) {
+              // (a page's or a site's: none made. A site's own host's address goes there in this view, as a link of
+              // its followed (as Android's WebView, with no window of another, Apple's and Linux's do; WebView2 says
+              // no method, as a browser's above); a page's own and about: nothing; any other said to the app (leave),
+              // page_left_by's)
+              BOOL user = FALSE;
+              a->get_IsUserInitiated(&user);
+              bool own = !path_of(uri, v->kind == 3 ? kSite : kPage).empty();
+              if (own && v->kind == 3) {
+                resume_view(v);
+                v->web->Navigate(uri);
+              } else if (!own && _wcsnicmp(uri, L"about:", 6) != 0) {
+                page_left_by(v, uri, user != FALSE);
+              }
             }
             CoTaskMemFree(uri);
             return S_OK;

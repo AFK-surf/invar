@@ -1758,6 +1758,93 @@ static void run_native_view_backing(void) {
 }
 @end
 
+// A navigation as WebKit would decide it in a frame of the page (not its main frame).
+@interface MBFakeFrameNavAction : MBFakeNavAction
+@property(nonatomic, strong) MBFakeFrame *fakeFrame;
+@end
+@implementation MBFakeFrameNavAction
+- (WKFrameInfo *)targetFrame {
+  return (WKFrameInfo *)self.fakeFrame;
+}
+@end
+
+// What view `v` (a page's or a site's) said to the app on its main frame going to `url` (a navigation decided: allowed
+// or not, `*allowed`), or a new window's to it (`window`, a GET): the leave said, nil where none.
+static NSDictionary *left_by(MBNative *v, NSString *url, BOOL window, BOOL *allowed) {
+  [v.said removeAllObjects];
+  if (window) new_window(v, url, @"GET");
+  else {
+    BOOL ok = decide_nav(v, url, WKNavigationTypeLinkActivated);
+    if (allowed) *allowed = ok;
+  }
+  NSDictionary *e = last_said(v);
+  return e[@"leave"] ? e : nil;
+}
+
+// A page's (kind 2) and a site's (kind 3) links left by: told to the app (leave, gesture never: WebKit gives no word
+// of a person's), a new window's too (target="_blank", window.open), none about:, data:, blob:, javascript:, file:
+// (any case) nor a site's own; a frame's not; a site's own new window followed in its view, not told.
+static void run_page_site_leave(void) {
+  // (as a host of the app reads them: url_parts.h)
+  CHECK(mb_url_leave_ok("https://example.com/", NULL) && !mb_url_leave_ok("FILE:///etc/passwd", NULL));
+  CHECK(!mb_url_leave_ok("mbui-preview://svc/x", "mbui-preview:"));
+  int32_t page = mb_host_view_open(2, u16(@"<a href=\"https://example.com/\" target=\"_blank\">x</a>"));
+  int32_t site = mb_host_view_open(3, u16(@"/"));
+  CHECK(page > 0 && site > 0);
+  MBNative *vp = views[@(page)], *vs = views[@(site)];
+  // (its UI delegate: a script's window.open is handed to it alone, asked of no navigation policy)
+  CHECK(vp.web.UIDelegate == vp && vs.web.UIDelegate == vs);
+  // a real web view's script opening a window, as WebKit hands it over: told as a link left by, none opened
+  int32_t opener = mb_host_view_open(2, u16(@"<script>window.open('https://example.com/wo?x=1')</script>"));
+  CHECK(opener > 0);
+  MBNative *vo = views[@(opener)];
+  NSDictionary *opened = nil;
+  for (int i = 0; i < 200 && !opened; i++) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    for (NSString *said in vo.said) {
+      NSDictionary *e = [NSJSONSerialization JSONObjectWithData:[said dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+      if (e[@"leave"]) opened = e;
+    }
+  }
+  CHECK([opened[@"leave"] isEqualToString:@"https://example.com/wo?x=1"] && ![opened[@"gesture"] boolValue]);
+  mb_host_view_close(opener);
+  NSArray<NSString *> *refused = @[
+    @"file:///etc/passwd", @"FILE:///etc/passwd", @"javascript:alert(1)", @"JavaScript:alert(1)", @"data:text/html,x",
+    @"DATA:,x", @"blob:https://example.com/1", @"about:blank", @"ABOUT:srcdoc"
+  ];
+  for (MBNative *v in @[ vp, vs ]) {
+    BOOL ok = YES;
+    NSDictionary *e = left_by(v, @"https://example.com/a?b=1", NO, &ok);
+    CHECK(!ok && [e[@"leave"] isEqualToString:@"https://example.com/a?b=1"] && e[@"gesture"] && ![e[@"gesture"] boolValue]);
+    e = left_by(v, @"mailto:a@example.com", NO, &ok);
+    CHECK(!ok && [e[@"leave"] isEqualToString:@"mailto:a@example.com"]);
+    for (NSString *u in refused) CHECK(left_by(v, u, NO, NULL) == nil);
+    // (a new window's, as WebKit hands it to the UI delegate where its policy let it through)
+    e = left_by(v, @"https://example.com/new", YES, NULL);
+    CHECK([e[@"leave"] isEqualToString:@"https://example.com/new"] && ![e[@"gesture"] boolValue]);
+    for (NSString *u in refused) CHECK(left_by(v, u, YES, NULL) == nil);
+    // (a frame's own navigation: never told)
+    MBFakeFrameNavAction *a = [MBFakeFrameNavAction new];
+    a.fakeFrame = [MBFakeFrame new];
+    a.fakeFrame.mainFrame = NO;
+    a.fakeRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/frame"]];
+    a.fakeType = WKNavigationTypeLinkActivated;
+    [v.said removeAllObjects];
+    [v webView:v.web decidePolicyForNavigationAction:a decisionHandler:^(WKNavigationActionPolicy p) { (void)p; }];
+    CHECK(last_said(v)[@"leave"] == nil);
+  }
+  // a page's about:blank stays; a site's own scheme goes, any case, and is never told (its new window's neither)
+  BOOL ok = NO;
+  CHECK(left_by(vp, @"about:blank", NO, &ok) == nil && ok);
+  NSString *own = [kSiteScheme stringByAppendingString:@"://svc/next"];
+  CHECK(left_by(vs, own, NO, &ok) == nil && ok);
+  CHECK(left_by(vs, own.uppercaseString, NO, &ok) == nil && ok);
+  CHECK(left_by(vs, own, YES, NULL) == nil);
+  CHECK(left_by(vs, [kSiteScheme stringByAppendingString:@"://other/"], YES, NULL) == nil);
+  mb_host_view_close(page);
+  mb_host_view_close(site);
+}
+
 // Site `v` asked for `type` capture from `protocol://host:port`: the decision WebKit had now (-1 none yet), its
 // handler kept in `*handler`'s place for a later one (decided writes to the int `*out`).
 static NSInteger site_media_port;  // (the next request's origin's port: 0 none)
@@ -2017,6 +2104,7 @@ int main(void) {
     run_browser_set_cookies();
     run_native_view_backing();
     run_site_media_and_input();
+    run_page_site_leave();
     run_keep_save_path();
     fflush(stdout);
     dup2(out, 1);

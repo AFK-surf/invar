@@ -228,4 +228,47 @@ final class UrlParts {
         }
         return false;
     }
+
+    /**
+     * Whether the address `u` may be told to the app as a page's or a site's link left by, not followed (url_parts.h
+     * mb_url_leave_ok): one with a scheme (an ASCII letter, then ASCII letters, digits, + - .) and no control character
+     * (below U+0020, or U+007F) in it; never about:, data:, blob:, javascript: nor file: (in any case), and never one of
+     * `own` (null or "": none): a scheme with its colon (any address of it, in any case) or an http(s) origin (any http
+     * or https address of its host as httpHost has it: any case, user, port or final dot; one whose host httpHost cannot
+     * read none either, fail-closed).
+     */
+    static boolean leaveOk(String u, String own) {
+        if (u == null || u.isEmpty() || !asciiLetter(u.charAt(0))) return false;
+        int sl = 0;
+        while (sl < u.length() && u.charAt(sl) != ':') {
+            char c = u.charAt(sl);
+            if (!(asciiLetter(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) return false;
+            sl++;
+        }
+        if (sl == u.length()) return false;
+        for (int i = 0; i < u.length(); i++) {
+            char c = u.charAt(i);
+            if (c < 0x20 || c == 0x7f) return false;
+        }
+        String sc = u.substring(0, sl).toLowerCase(java.util.Locale.ROOT);
+        if (sc.equals("about") || sc.equals("data") || sc.equals("blob") || sc.equals("javascript") || sc.equals("file"))
+            return false;
+        if (own != null && !own.isEmpty()) {
+            if (own.charAt(own.length() - 1) == ':') {
+                if (own.length() == sl + 1 && u.regionMatches(true, 0, own, 0, sl)) return false;
+            } else if (sc.equals("http") || sc.equals("https")) {
+                String oh = httpHost(own);
+                if (oh != null) {
+                    String uh = httpHost(u);
+                    if (uh == null || uh.equals(oh)) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether `c` is an ASCII letter (no other letter folds into one here, as Character.toLowerCase would fold one). */
+    private static boolean asciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
 }
