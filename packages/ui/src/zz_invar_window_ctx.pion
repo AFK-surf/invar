@@ -808,6 +808,8 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
 
 fn dispose_secondary_window_runtime() -> Unit {
   desk_orphan_pasting()
+  // (files let go on it that its build never took: let go unread)
+  drops_let_go()
   set_tree_theme_provider(None)
   made_forget()
   targets_forget()

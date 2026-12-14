@@ -586,6 +586,8 @@ fn window_gone(wid : Int) -> Unit {
   if window_slots.contains(wid) || back == wid {
     window_put_in(wid)
     desk_orphan_pasting()
+    // (files let go on it that its build never took: let go unread)
+    drops_let_go()
     run_let_go()
     the_ctx.v.let_go()
     window_put_in(0)
