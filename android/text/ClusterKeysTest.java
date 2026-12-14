@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -233,6 +234,94 @@ public final class ClusterKeysTest {
         check(u.size() == distinct.size(), "each cluster added once: " + u.size() + " vs " + distinct.size());
     }
 
+    /** The keys of a table's epoch as the clearing thread hands them over: made in {@link #epoch}, `PER` of them. */
+    static final class Minted {
+        final int epoch;
+
+        Minted(int epoch) {
+            this.epoch = epoch;
+        }
+    }
+
+    /**
+     * Readers looking keys up with no lock, tight against a thread clearing the table and adding keys again (as
+     * keysSweep and the shapers do, under the lock): a key of an epoch looked up and found missing or another's says
+     * the epoch moved on as it is read after, never the epoch it was made in (KeyTable.clear moves the epoch first).
+     */
+    static void tight() throws Exception {
+        final int readers = 6, sweeps = 400000, per = 64;
+        Object lock = new Object();
+        KeyTable<E> t = new KeyTable<>(lock);
+        AtomicReference<Minted> minted = new AtomicReference<>();
+        synchronized (lock) {
+            for (int i = 0; i < per; i++) t.append(new E("k", 15f, t.epoch(), i));
+            minted.set(new Minted(t.epoch()));
+        }
+        AtomicInteger wrong = new AtomicInteger();
+        AtomicLong missed = new AtomicLong();
+        AtomicLong looks = new AtomicLong();
+        AtomicBoolean done = new AtomicBoolean();
+        CountDownLatch start = new CountDownLatch(1);
+        List<Thread> ts = new ArrayList<>();
+        for (int n = 0; n < readers; n++) {
+            final int me = n;
+            Thread th = new Thread(() -> {
+                try {
+                    start.await();
+                    int k = me;
+                    long mine = 0;
+                    while (!done.get()) {
+                        Minted m = minted.get();
+                        k = (k + 7) % per;
+                        E e = t.get(k);
+                        // (an entry made in the epoch it is of, its key its style)
+                        boolean right = e != null && e.weight == m.epoch && e.style == k;
+                        if (!right) {
+                            missed.incrementAndGet();
+                            if (t.epoch() == m.epoch) wrong.incrementAndGet();
+                        }
+                        mine++;
+                    }
+                    looks.addAndGet(mine);
+                } catch (Throwable x) {
+                    x.printStackTrace();
+                    wrong.incrementAndGet();
+                }
+            });
+            ts.add(th);
+            th.start();
+        }
+        Thread app = new Thread(() -> {
+            try {
+                start.await();
+                for (int s = 0; s < sweeps; s++) {
+                    synchronized (lock) {
+                        t.clear();
+                        for (int i = 0; i < per; i++) t.append(new E("k", 15f, t.epoch(), i));
+                        minted.set(new Minted(t.epoch()));
+                    }
+                }
+            } catch (Throwable x) {
+                x.printStackTrace();
+                wrong.incrementAndGet();
+            } finally {
+                done.set(true);
+            }
+        });
+        app.start();
+        start.countDown();
+        app.join(60000);
+        done.set(true);
+        for (Thread th : ts) th.join(30000);
+        boolean alive = app.isAlive();
+        for (Thread th : ts) alive |= th.isAlive();
+        check(!alive, "every thread ended");
+        check(wrong.get() == 0, "a key missing or another's only once the epoch moved on: " + wrong.get());
+        check(looks.get() > 0, "keys looked up: " + looks.get());
+        System.out.println("  tight: " + looks.get() + " looks, " + missed.get() + " missed across " + sweeps
+                + " sweeps (each with the epoch moved on), epoch " + t.epoch());
+    }
+
     static ClusterKeys.Font[] newFonts(KeyTable<E> t) {
         ClusterKeys.Font[] fs = new ClusterKeys.Font[3];
         for (int i = 0; i < fs.length; i++) fs[i] = new ClusterKeys.Font(t.epoch());
@@ -243,6 +332,7 @@ public final class ClusterKeysTest {
         single();
         full();
         concurrent();
+        tight();
         if (failed > 0) {
             System.err.println("ClusterKeysTest: " + failed + " failed");
             System.exit(1);

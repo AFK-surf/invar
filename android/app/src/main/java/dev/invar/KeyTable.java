@@ -73,11 +73,17 @@ final class KeyTable<E> extends AbstractList<E> {
         return n;
     }
 
-    /** Forgets every key, under the lock: a new table of pages (readers of the old one see what they saw), the epoch moved on. */
+    /**
+     * Forgets every key, under the lock: the epoch moved on, then a new table of pages (readers of the old one see what
+     * they saw). The epoch first: a reader with no lock that reads the new count or the new pages (volatile, after the
+     * epoch's volatile write in the one order of them) reads the new epoch as it looks after, so a key of the epoch
+     * before found missing or another's is never taken for one of the epoch it reads; the epoch moved on last, a reader
+     * could find the new empty pages with the old count and still read the old epoch.
+     */
     @Override
     public void clear() {
-        pages = new Object[PAGES][];
-        count = 0;
         epoch = epoch + 1;
+        count = 0;
+        pages = new Object[PAGES][];
     }
 }
