@@ -6158,6 +6158,11 @@ def cmd_shot(args):
             build_cmd = [pionc["path"], "build"]
             if getattr(args, "release", False):
                 build_cmd.append("--release")
+            # INVAR_PION_BUILD_JOBS caps pionc build's own compile workers (CI on small runners); anything but a
+            # positive integer is ignored and pionc picks its default.
+            build_jobs = os.environ.get("INVAR_PION_BUILD_JOBS", "").strip()
+            if re.fullmatch(r"[0-9]+", build_jobs) and int(build_jobs) > 0:
+                build_cmd += ["--jobs", str(int(build_jobs))]
             build_cmd += [pkg_dir, "-o", bin_path]
             rc, out, err, build_ms = run_cmd(build_cmd, cwd=INVAR_ROOT, env=env)
             if rc != 0:

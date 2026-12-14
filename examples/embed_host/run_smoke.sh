@@ -5,7 +5,13 @@ PIONC="${PIONC:-pionc}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-"$PIONC" build --no-main --emit-cdylib "$TMP/libembed_guest.dylib" "$ROOT/examples/embed_host/guest"
+# INVAR_PION_BUILD_JOBS caps pionc build's compile workers (CI on small runners); anything but a positive integer is ignored.
+JOBS_ARGS=()
+case "${INVAR_PION_BUILD_JOBS:-}" in
+  ''|*[!0-9]*) ;;
+  *) if [ "$((10#$INVAR_PION_BUILD_JOBS))" -gt 0 ]; then JOBS_ARGS=(--jobs "$((10#$INVAR_PION_BUILD_JOBS))"); fi ;;
+esac
+"$PIONC" build ${JOBS_ARGS[@]+"${JOBS_ARGS[@]}"} --no-main --emit-cdylib "$TMP/libembed_guest.dylib" "$ROOT/examples/embed_host/guest"
 if [ -n "${INVAR_EMBED_HOST_BIN:-}" ]; then
   if [ ! -x "$INVAR_EMBED_HOST_BIN" ]; then
     echo "INVAR_EMBED_HOST_BIN is not executable: $INVAR_EMBED_HOST_BIN" >&2
