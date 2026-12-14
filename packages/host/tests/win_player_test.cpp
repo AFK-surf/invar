@@ -153,6 +153,8 @@ int mb_app_call(void (*fn)(void *), void *arg) {
 }
 }
 
+#include "win_stack.h"
+
 #define MB_WIN_PLAYER_TEST
 static void win_player_test_tick(View *, HRESULT, LONGLONG, bool, bool);
 static HRESULT win_player_test_before_present(View *, ID3D11Texture2D *);
@@ -290,20 +292,108 @@ static void win_player_test_presented(View *v) {
 
 // What the test's UI thread is doing: a single step of 250 ms or more is logged with its name, whatever the test
 // (a Media Foundation call that holds the UI thread starves every player at once).
-static const char *g_ui_step = "";
-static int g_ui_step_vid = 0, g_ui_step_arg = 0;
+static const char *volatile g_ui_step = "";
+static volatile LONG g_ui_step_vid = 0, g_ui_step_arg = 0;
+static volatile LONG64 g_ui_step_since = 0;  // GetTickCount64() when the running step began, 0 between steps
+static volatile LONG g_ui_step_serial = 0;
 
 static void ui_step(const char *step, int vid = 0, int arg = 0) {
   g_ui_step = step;
   g_ui_step_vid = vid;
   g_ui_step_arg = arg;
+  InterlockedIncrement(&g_ui_step_serial);
+  InterlockedExchange64(&g_ui_step_since, (LONG64)GetTickCount64());
 }
 
 static void ui_step_done(ULONGLONG started) {
+  InterlockedExchange64(&g_ui_step_since, 0);
   ULONGLONG took = GetTickCount64() - started;
   if (took >= 250)
-    vlog("ui step %s (view %d, arg %d) took %llu ms", g_ui_step, g_ui_step_vid, g_ui_step_arg,
+    vlog("ui step %s (view %d, arg %d) took %llu ms", g_ui_step, (int)g_ui_step_vid, (int)g_ui_step_arg,
          (unsigned long long)took);
+}
+
+static ULONGLONG thread_cpu_ms(HANDLE thread) {
+  FILETIME created, exited, kernel, user;
+  if (!GetThreadTimes(thread, &created, &exited, &kernel, &user)) return 0;
+  ULARGE_INTEGER k, u;
+  k.LowPart = kernel.dwLowDateTime;
+  k.HighPart = kernel.dwHighDateTime;
+  u.LowPart = user.dwLowDateTime;
+  u.HighPart = user.dwHighDateTime;
+  return (k.QuadPart + u.QuadPart) / 10000;
+}
+
+// A step that holds the UI thread for a second or more is sampled from this thread, at 1, 4 and 10 s: its stack (a
+// wait inside Media Foundation, or code that runs) and the CPU the UI thread used meanwhile (none: it waited for a
+// lock or for a core). This thread runs at the UI thread's priority, so it is starved when the UI thread is.
+struct UiHangWatch {
+  HANDLE thread = NULL, stop = NULL, ui = NULL;
+  DWORD ui_tid = 0;
+  static DWORD WINAPI run(LPVOID arg) {
+    UiHangWatch *w = (UiHangWatch *)arg;
+    static const ULONGLONG marks[] = {1000, 4000, 10000};
+    LONG serial = 0;
+    int taken = 0, sample = 0;
+    ULONGLONG cpu_at_start = 0;
+    static char line[4096];
+    while (WaitForSingleObject(w->stop, 100) == WAIT_TIMEOUT) {
+      LONG64 since = InterlockedCompareExchange64(&g_ui_step_since, 0, 0);
+      LONG now_serial = InterlockedCompareExchange(&g_ui_step_serial, 0, 0);
+      if (!since) continue;
+      if (now_serial != serial) {
+        serial = now_serial;
+        taken = 0;
+        cpu_at_start = thread_cpu_ms(w->ui);
+      }
+      ULONGLONG held = GetTickCount64() - (ULONGLONG)since;
+      if (taken >= 3 || held < marks[taken]) continue;
+      // The step's name before the stack, both checked against the serial: the UI thread is resumed before the
+      // stack is unwound, and may have gone on to the next step by then.
+      const char *step = g_ui_step;
+      int vid = (int)g_ui_step_vid, step_arg = (int)g_ui_step_arg;
+      if (InterlockedCompareExchange(&g_ui_step_serial, 0, 0) != serial) continue;
+      ++taken;
+      ULONGLONG cpu = thread_cpu_ms(w->ui) - cpu_at_start;
+      int n = win_stack_sample(w->ui_tid, ++sample, line, sizeof line);
+      bool moved = InterlockedCompareExchange(&g_ui_step_serial, 0, 0) != serial ||
+                   InterlockedCompareExchange64(&g_ui_step_since, 0, 0) != since;
+      printf("ui step %s (view %d, arg %d) still running after %llu ms, UI thread CPU %llu ms since the watch saw "
+             "it%s: %s\n",
+             step, vid, step_arg, (unsigned long long)held, (unsigned long long)cpu,
+             moved ? " (step advanced during unwind: the stack may be the next step's)" : "",
+             n > 0 ? line : "(no stack)");
+      fflush(stdout);
+    }
+    return 0;
+  }
+  void start() {
+    ui_tid = GetCurrentThreadId();
+    ui = OpenThread(THREAD_QUERY_INFORMATION, FALSE, ui_tid);
+    char header[512];
+    if (win_stack_header(ui_tid, header, sizeof header) > 0) vlog("%s", header);
+    stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    thread = stop ? CreateThread(NULL, 0, run, this, 0, NULL) : NULL;
+  }
+  ~UiHangWatch() {
+    if (stop) SetEvent(stop);
+    if (thread) {
+      WaitForSingleObject(thread, INFINITE);
+      CloseHandle(thread);
+    }
+    if (stop) CloseHandle(stop);
+    if (ui) CloseHandle(ui);
+  }
+};
+
+// Sleep on the test's UI thread, saying when it overslept by 250 ms or more: the thread was not scheduled (with no
+// UI step running, the hang watch has nothing to sample).
+static void ui_sleep(DWORD ms) {
+  ULONGLONG before = GetTickCount64();
+  Sleep(ms);
+  ULONGLONG slept = GetTickCount64() - before;
+  if (slept >= ms + 250ull)
+    vlog("test thread overslept: Sleep(%lu) took %llu ms", (unsigned long)ms, (unsigned long long)slept);
 }
 
 static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double total_override, int max_chunk) {
@@ -794,9 +884,11 @@ static int red_px(View *v, int x, int y) {
 template<class Done>
 static bool await_player(View *v, const std::vector<uint8_t> &bytes, const char *stage, Done done) {
   ULONGLONG start = GetTickCount64();
-  while (!done() && !v->failed && GetTickCount64() - start < 15000) {
-    pump_ui(v, &bytes, (double)bytes.size(), 512);
-    Sleep(5);
+  while (!done() && !v->failed) {
+    bool last = GetTickCount64() - start >= 15000;
+    pump_ui(v, &bytes, (double)bytes.size(), 512);  // the last one takes what came during the last sleep
+    if (last) break;
+    ui_sleep(5);
   }
   trace_player(v, stage);
   bool ok = !v->failed && done();
@@ -1661,13 +1753,36 @@ static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   win_player_control(v, 4, 0.5);
   win_player_control(v, 10, 0.25);
   win_player_control(v, 1, 0);
+  ULONGLONG before_seek = GetTickCount64();
   win_player_control(v, 3, 400);
   int gen = p->gen;
   ComPtr<IMFMediaEngineEx> old = p->engine_ex;
   v->sample_pts = v->first_present_pts = -1;
+  // MF may finish the seek at once (no SEEKED), and the old engine then plays on from it until it fails: the new one
+  // resumes where the old one stood then, never before it nor past what it could play since. The seek is exact
+  // (SetCurrentTime: the clock reads 0.4 at once, as the paused 0.3 seek below reads 0.3), so the clock stood at
+  // 400 ms or after it by what the elapsed time allows. The player holds the old clock to the clip's length, which
+  // MF's clock may pass a little at the end: the resume bounds are held to it too. A seek still running has no
+  // position yet: the new engine goes to its target. The tick count moves in ~15.6 ms steps: each span counts one more.
+  bool seek_running = p->seeking;
+  ULONGLONG stood_at = GetTickCount64();
+  double stood_ms = p->engine->GetCurrentTime() * 1000.0;
+  double stood_rate = p->engine->GetPlaybackRate();
+  ULONGLONG read_at = GetTickCount64();
   event_ui(v, MF_MEDIA_ENGINE_EVENT_ERROR, (DWORD)MF_E_NO_AUDIO_PLAYBACK_DEVICE);
+  ULONGLONG failed_at = GetTickCount64();
+  double dur_ms = v->dur;
+  double stood_hi = 400.0 + stood_rate * (double)(read_at - before_seek + 16) + 1.0;
+  double resume_lo = (std::min)(stood_ms, dur_ms);
+  double resume_hi = (std::min)(dur_ms, stood_ms + stood_rate * (double)(failed_at - stood_at + 16) + 1.0);
+  vlog("muted resume from %s seek: stood %.3f ms (399..%.3f) at rate %.2f, resumes at %.3f ms (%.3f..%.3f)",
+       seek_running ? "a running" : "a finished", stood_ms, stood_hi, stood_rate, p->pending_seek_ms, resume_lo,
+       resume_hi);
   REQUIRE(p->gen != gen && p->muted_headless && p->want_play && !p->seeking && !v->ready);
-  REQUIRE(p->has_pending_seek && p->pending_seek_ms == 400 && !win_player_pacer_thread);
+  REQUIRE(p->has_pending_seek && !win_player_pacer_thread);
+  if (seek_running) REQUIRE(p->pending_seek_ms == 400);
+  else REQUIRE(dur_ms > 400 && stood_rate > 0 && stood_rate <= 1 && isfinite(stood_ms) && stood_ms >= 399.0 &&
+               stood_ms <= stood_hi && p->pending_seek_ms >= resume_lo && p->pending_seek_ms <= resume_hi);
   win_player_on_mf_event_ui(new WinMfEventMsg{v->vid, gen, MF_MEDIA_ENGINE_EVENT_ERROR, 0, 0, 0});
   if (!await_player(v, mp4, "muted resume", [&] {
         return v->ready && v->drawn && !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking() &&
@@ -1709,9 +1824,11 @@ static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   // Play to end (op 1)
   win_player_control(v, 1, 0.0);
   ULONGLONG t0 = GetTickCount64();
-  while (!v->ended && !v->failed && GetTickCount64() - t0 < 15000) {
-    pump_ui(v, &mp4, (double)mp4.size(), 512);
-    Sleep(10);
+  while (!v->ended && !v->failed) {
+    bool last = GetTickCount64() - t0 >= 15000;
+    pump_ui(v, &mp4, (double)mp4.size(), 512);  // the last one takes what came during the last sleep
+    if (last) break;
+    ui_sleep(10);
   }
   trace_player(v, "play to end");
   REQUIRE(v->ended == 1 && !v->failed);
@@ -3918,8 +4035,10 @@ struct ThrottledFeed {
 };
 
 // While the players play, a thread of its own asks for 2 ms sleeps and keeps its longest oversleep: a picture gap
-// this thread saw too was the host's scheduling (every thread of the process frozen at once); one it did not see was
-// the process's own (see the ui step lines). Read the result only after finish().
+// this thread saw too was the host's scheduling (no core for the process's threads); one it did not see was the
+// process's own (see the ui step lines and their hang stacks). It runs at the UI thread's priority: above it, it is
+// scheduled while threads at that priority wait for a core, and a starved gap looks like the process's own.
+// Read the result only after finish().
 struct StallWatch {
   HANDLE thread = NULL, stop = NULL;
   ULONGLONG t0 = 0;
@@ -3942,7 +4061,6 @@ struct StallWatch {
     t0 = origin;
     stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     thread = stop ? CreateThread(NULL, 0, run, this, 0, NULL) : NULL;
-    if (thread) SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
   }
   ~StallWatch() { finish(); }
   void finish() {
@@ -4093,6 +4211,8 @@ int main(void) {
   InitializeCriticalSection(&g_call_mu);
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(co));
+  UiHangWatch hang_watch;
+  hang_watch.start();
 
   std::vector<uint8_t> mp4;
   CHECK(load_file("packages/host/tests/fixtures/playcheck.mp4", mp4));
