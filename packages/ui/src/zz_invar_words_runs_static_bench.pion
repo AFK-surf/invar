@@ -1,0 +1,48 @@
+// What mounting and letting go of a page of words in pieces that never change costs where their words are picked with
+// the pointer (words_picked) and nothing is picked: 200 rows of four paragraphs (View::words_runs and View::runs_look
+// given `Is`), as a long chat's history scrolls in and out.
+
+import "signals"
+import "text"
+import "view"
+
+///|
+fn wrs_page(on : signals::Signal[Bool]) -> Tester {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=600.0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(600.0)
+      words_picked(page)
+      page.show(fn() { on.get() }, fn(b) {
+        for i in 0..<200 {
+          b.box(fn(row) {
+            for k in 0..<4 {
+              row.box(fn(p) {
+                p.words_runs(.Is([text::plain("row \{i} para \{k} "), text::plain("payload")]), ink=0x333333FFL, look=view::words_plain)
+                .runs_look(.Is(view::runs_plain))
+                |> ignore
+              })
+              |> ignore
+            }
+          })
+          |> ignore
+        }
+      })
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  t
+}
+
+bench "words_runs static: 200 rows x 4 paragraphs mounted and let go, nothing picked" {
+  let on = signals::signal(false)
+  let t = wrs_page(on)
+  bench_loop {
+    on.set(true)
+    t.draw()
+    on.set(false)
+    t.draw()
+  }
+  t.dispose()
+}

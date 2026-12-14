@@ -95,10 +95,16 @@ let node_paint_map_mask : Int64 = 0xFFFFL << node_paint_map_shift
 // (its maker said View::fades itself, whatever it said, (0, 0, 0, 0) included: View::scrolls then leaves it as said,
 // no edge fade of its own put over it; bit 54, past the paint-map marks)
 let node_fades_said : Int64 = 1L << 54
+// (its words in pieces owed what of them is picked: what lends it its picking (View::runs_picker) answered none and
+// nothing was bound, asked again as its tree says (Tree::runs_pickers_again) and as it is held again; bit 55)
+let node_runs_pick_owed : Int64 = 1L << 55
+// (what of its words in pieces is picked bound by a picker that follows nothing while nothing is picked, let go once
+// nothing is: Tree::runs_pickers_again; bit 56)
+let node_runs_pick_auto : Int64 = 1L << 56
 let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
 node_no_box | node_spare_hidden | node_structure_over | node_shrink_said_mask | node_min_w_said_mask |
-node_max_w_said_mask | node_paint_map_mask | node_fades_said
+node_max_w_said_mask | node_paint_map_mask | node_fades_said | node_runs_pick_owed | node_runs_pick_auto
 let content_flags : Int64 = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3L << content_clips_way_shift) | content_cached
 

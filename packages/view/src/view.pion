@@ -398,6 +398,10 @@ pub struct Tree {
   // per-node combobox-scope revision & removable key delegate map (zero cost when unused)
   priv mut combobox_scope_lenders : Int
   priv mut combobox_scope_reparented : Bool
+  // (nodes owed their picking asked again as they are held again: Tree::runs_pickers_again)
+  priv mut runs_pickers_on : Bool
+  // (what the picker asked now said of itself, View::runs_pick_defers: 0 nothing, 1 bound till nothing is picked, 2 defers)
+  priv mut runs_pick_said : Int
   priv combobox_scope_revs : collections::OrderedMap[Int, signals::Signal[Int]]
   priv key_delegates : collections::OrderedMap[Int, (Int, Option[(Key) -> Bool], Array[(Int, (Key) -> Bool)])]
   priv mut next_key_delegate : Int
@@ -1105,6 +1109,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     sources: sources,
     combobox_scope_lenders: 0,
     combobox_scope_reparented: false,
+    runs_pickers_on: false,
+    runs_pick_said: 0,
     combobox_scope_revs: collections::ordered_map_new(),
     key_delegates: collections::ordered_map_new(),
     next_key_delegate: 0,
@@ -5069,7 +5075,8 @@ fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
           }
           return 1
         }
-        if g.gone(ord) || n.prop_has(ord) {
+        // (what is picked of its words in pieces owed it (View::runs_pick_ask): its picker's, bound or not, so taken)
+        if g.gone(ord) || n.prop_has(ord) || (prop is Prop::RunsPicked && n.draw_flag(node_runs_pick_owed)) {
           return 0
         }
       }
@@ -9544,8 +9551,34 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
   let optical_ink = optical_ink.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
+  self.words_setup(n, ink, if one_line { look.one_line() } else { look }, optical, trim, optical_ink)
+  match words {
+    Live::Is(s) => {
+      let mode = self.bind_is_begin(.Words, loc)
+      if mode != 0 {
+        self.apply_words(s)
+        self.bind_is_finish(.Words, .Both, mode)
+      }
+    }
+    Live::By(_) =>
+    self.bind(loc=loc, .Words, words, .Both, fn(s) {
+      self.apply_words(s)
+    })
+  }
+  // (in the face for words the nearest of what holds it says, where one does: View::words_face; nothing called where
+  // nothing in its tree says one)
+  if !self.tree.words_faces.is_empty() {
+    self.words_face_followed(loc)
+  }
+  self
+}
+
+///|
+/// What View::words and View::words_runs both say of a node before its words: its ink, how its words look, its
+/// direction, optical centring and trim, what of them is cut short, how it is measured, and that its flow changed.
+fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optical : Bool, trim : Bool, optical_ink : Bool) -> Unit {
   n.set_look_ink(ink)
-  n.set_look_words_look(if one_line { look.one_line() } else { look })
+  n.set_look_words_look(look)
   // (read right to left where its direction says so: View::dir)
   if self.tree.dir_said_n > 0 {
     self.words_dir_follow()
@@ -9568,25 +9601,6 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
   if !tree.flow_held_whole {
     tree.flow_held_changed(at)
   }
-  match words {
-    Live::Is(s) => {
-      let mode = self.bind_is_begin(.Words, loc)
-      if mode != 0 {
-        self.apply_words(s)
-        self.bind_is_finish(.Words, .Both, mode)
-      }
-    }
-    Live::By(_) =>
-    self.bind(loc=loc, .Words, words, .Both, fn(s) {
-      self.apply_words(s)
-    })
-  }
-  // (in the face for words the nearest of what holds it says, where one does: View::words_face; nothing called where
-  // nothing in its tree says one)
-  if !self.tree.words_faces.is_empty() {
-    self.words_face_followed(loc)
-  }
-  self
 }
 
 ///|
@@ -9742,33 +9756,177 @@ pub fn View::words_runs(self : View, into runs : Live[Array[text::Run]], ink? : 
   let ink = match ink { Some(v) => v, None => ink_theme }
   let look = match look { Some(v) => v, None => words_plain }
 
+  guard self.live() is Some(n) else { return self }
+  self.words_setup(n, ink, look, false, false, false)
+  // (in the face for words the nearest of what holds it says, where one does: View::words_face)
+  if !self.tree.words_faces.is_empty() {
+    self.words_face_followed(loc)
+  }
+  match runs {
+    // (pieces that never change: set once, nothing bound, nothing followed)
+    Live::Is(rs) => {
+      let mode = self.bind_is_begin(.Words, loc)
+      if mode != 0 {
+        self.apply_runs(rs)
+        self.bind_is_finish(.Words, .Both, mode)
+      }
+    }
+    Live::By(_) => self.bind(loc=loc, .Words, runs, .Both, fn(rs) { self.apply_runs(rs) })
+  }
+  // (what of them is picked with the pointer, where what holds it says so: View::runs_picker's)
+  self.runs_pick_ask(loc=loc)
+  self
+}
+
+///|
+/// What lends it how what of its words in pieces is picked (View::runs_picker) asked, and what it answers bound
+/// (View::runs_picked), whatever it answers. A picker that follows nothing while nothing is picked says so as it is asked
+/// (View::runs_pick_defers): deferring now, nothing is bound (what was, let go, and none drawn picked) and the node is
+/// owed its picking (node_runs_pick_owed), asked again as its tree says (Tree::runs_pickers_again) and as it is held again
+/// while that holds; not deferring, what it answers is bound and let go again once nothing is picked
+/// (node_runs_pick_auto). A picker that says neither is bound as ever, asked once.
+fn View::runs_pick_ask(self : View, loc~ : String = "") -> Unit {
+  guard self.lent(runs_picker) is Some(f) else { return }
+  guard self.live() is Some(_) else { return }
+  let tree = self.tree
+  let was = tree.runs_pick_said
+  tree.runs_pick_said = 0
+  let span = f(self)
+  let said = tree.runs_pick_said
+  tree.runs_pick_said = was
+  // (the picker may have let it go)
+  guard self.live() is Some(n) else { return }
+  if said == 2 {
+    self.runs_pick_owe(n)
+    return
+  }
+  self.runs_picked(loc=loc, span) |> ignore
+  if said == 1 {
+    n.set_draw_flag(node_runs_pick_auto, true)
+  }
+}
+
+///|
+/// The picker answering for it as it is asked now (View::runs_pick_ask) follows nothing while nothing is picked: `now`,
+/// it defers this time (it answers none, and the node is owed its picking); else what it answers is bound till nothing is
+/// picked in its tree (Tree::runs_pickers_again). Said by the picker alone, as it answers.
+pub fn View::runs_pick_defers(self : View, now : Bool) -> Unit {
+  self.tree.runs_pick_said = if now { 2 } else { 1 }
+}
+
+///|
+/// Owed its picking (View::runs_pick_ask): what of it was bound let go, none of it drawn picked, nothing followed.
+fn View::runs_pick_owe(self : View, n : Node) -> Unit {
+  let ord = Prop::RunsPicked.ord()
+  if n.prop_has(ord) && !self.prop_replace(n, ord) {
+    return
+  }
+  if n.look.extra_part.runs_picked != (0, 0) {
+    n.set_look_runs_picked((0, 0))
+    self.tree.bound_marked(self.at, .Paint, moves_hits=false)
+  }
+  n.set_draw_flag(node_runs_pick_auto, false)
+  n.set_draw_flag(node_runs_pick_owed, true)
+}
+
+///|
+/// Whether a node's picker (View::runs_picker) wants asking again of the nodes owed their picking (View::runs_pick_ask):
+/// said `true` (something is picked now), each such node the window's tree holds asked again at once, and each held again
+/// (View::take_in) asked as it is, while it holds; `false` (nothing is picked), what a deferring picker had bound let go
+/// of every node of the tree, held or put by, each owed its picking again, and none asked again.
+pub fn Tree::runs_pickers_again(self : Tree, on : Bool) -> Unit {
+  self.runs_pickers_on = on
+  signals::detached(fn() {
+    let mut at = 0
+    while at < self.nodes.length() {
+      let n = self.nodes[at]
+      if n.live {
+        if on {
+          if n.draw_flag(node_runs_pick_owed) && !n.prop_has(Prop::RunsPicked.ord()) && self.attached(at) {
+            self.handle(at).runs_pick_ask()
+          }
+        } else if n.draw_flag(node_runs_pick_auto) {
+          self.handle(at).runs_pick_owe(n)
+        }
+      }
+      at = at + 1
+    }
+  })
+}
+
+///|
+/// Whether a node's picker is asked again of the nodes owed their picking (Tree::runs_pickers_again).
+pub fn Tree::runs_pickers_asked(self : Tree) -> Bool {
+  self.runs_pickers_on
+}
+
+///|
+/// Whether its tree's pickers are asked again of the nodes owed their picking (Tree::runs_pickers_again): what a
+/// picker reads to answer none while nothing is picked in its tree.
+pub fn View::runs_pickers_asked(self : View) -> Bool {
+  self.tree.runs_pickers_on
+}
+
+///|
+/// Whether its words in pieces are owed what of them is picked (View::runs_pick_ask): for a test.
+pub fn View::runs_pick_owed(self : View) -> Bool {
+  match self.live() {
+    Some(n) => n.draw_flag(node_runs_pick_owed)
+    Option::None => false
+  }
+}
+
+///|
+/// The nodes owed their picking in what node `at` holds (it with them), held again: their picker asked again, where the
+/// window's tree holds them now (Tree::runs_pickers_again).
+fn Tree::runs_pick_owed_in(self : Tree, at : Int) -> Unit {
+  guard self.attached(at) else { return }
+  let stack = [at]
+  signals::detached(fn() {
+    while stack.pop() is Some(i) {
+      let n = self.nodes[i]
+      if !n.live {
+        continue
+      }
+      if n.draw_flag(node_runs_pick_owed) && !n.prop_has(Prop::RunsPicked.ord()) {
+        self.handle(i).runs_pick_ask()
+      }
+      for k in self.nodes[i].kids() {
+        stack.push(k)
+      }
+    }
+  })
+}
+
+///|
+/// Its words in pieces `rs` set (View::words_runs): their words one after another, the pieces, and what follows them told.
+fn View::apply_runs(self : View, rs : Array[text::Run]) -> Unit {
   let tree = self.tree
   let at = self.at
-  self.words(loc=loc, Live::Is(""), ink=ink, look=look)
-  self.bind(loc=loc, .Words, runs, .Both, fn(rs) {
-    let words = StringBuilder()
-    for r in rs {
-      words.write_string(r.text)
+  let nd = tree.nodes[at]
+  let words = match rs.length() {
+    0 => ""
+    1 => rs[0].text
+    _ => {
+      let sb = StringBuilder()
+      for r in rs {
+        sb.write_string(r.text)
+      }
+      sb.to_string()
     }
-    tree.nodes[at].set_look_words(words.to_string())
-    tree.nodes[at].set_look_runs(rs)
-    if tree.nodes[at].look.words_framed() && !rs.is_empty() {
-      tree.words_padded_track(at)
-    }
-    tree.capped_applied(at)
-    // (in pieces: its shorter words hold of words alone, how it gives way without them, as now)
-    if tree.nodes[at].motion.shorter.length() > 0 {
-      tree.give_way_applied(at)
-    }
-    // (how its words are set said: what follows it told, once this is)
-    self.words_told()
-  })
-  // (what of them is picked with the pointer, where what holds it says so: View::runs_picker's)
-  match self.lent(runs_picker) {
-    Some(f) => self.runs_picked(loc=loc, f(self)) |> ignore
-    None => ()
   }
-  self
+  nd.set_look_words(words)
+  nd.set_look_runs(rs)
+  if nd.look.words_framed() && !rs.is_empty() {
+    tree.words_padded_track(at)
+  }
+  tree.capped_applied(at)
+  // (in pieces: its shorter words hold of words alone, how it gives way without them, as now)
+  if nd.motion.shorter.length() > 0 {
+    tree.give_way_applied(at)
+  }
+  // (how its words are set said: what follows it told, once this is)
+  self.words_told()
 }
 
 ///|
@@ -13758,6 +13916,10 @@ fn View::take_in(self : View, v : View) -> Unit {
   self.tree.touched(v.at, kids=true, state=true)
   self.tree.said_marked(self.at, holds=true)
   self.tree.modals_told(within=v.at)
+  // (what in it was owed its picking asked again, held again where it is asked for: Tree::runs_pickers_again)
+  if self.tree.runs_pickers_on {
+    self.tree.runs_pick_owed_in(v.at)
+  }
 }
 
 ///|

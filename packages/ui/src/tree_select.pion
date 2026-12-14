@@ -365,8 +365,10 @@ fn row_picked_reader(row_v : view::View, list : view::NodeId, number : () -> Int
 /// is picked, words_picked_span), each paragraph whose span changed alone, at once.
 fn picked_told() -> Unit {
   let active_rows : collections::OrderedSet[(Int, view::NodeId, Int)] = collections::ordered_set_from_array_triple([])
+  let any = signals::ref_new(picked.all is Some(_))
   picked.spans.each(fn(k, s) {
     if s.a < s.b {
+      any.v = true
       match k {
         SelKey::Words(t, r_at, r_gen, Some(first_row), _) =>
         active_rows.insert((t, view::NodeId::{ at: r_at, gen: r_gen }, first_row))
@@ -374,6 +376,12 @@ fn picked_told() -> Unit {
       }
     }
   })
+  // (something picked now where nothing was: each paragraph that was made while nothing was, and so follows nothing,
+  // asked what of it is picked, and each held again while something is (words_picked_span); nothing picked, none asked)
+  match view_app.v {
+    Some(tree) if any.v && !tree.runs_pickers_asked() => tree.runs_pickers_again(true)
+    _ => ()
+  }
   signals::start_batch()
   let unread : Array[SelKey] = []
   picked_spans_said.each(fn(k, entry) {
@@ -395,13 +403,28 @@ fn picked_told() -> Unit {
   picked_now_tell()
   cmd_sel_underline_update()
   signals::end_batch()
+  // (nothing picked now where something was: what each paragraph's picker bound let go, each owed its picking again,
+  // and every span and row said that none reads any more with it, each (0, 0) now: words_picked_span)
+  let let_go = match view_app.v {
+    Some(tree) if !any.v && tree.runs_pickers_asked() => {
+      tree.runs_pickers_again(false)
+      true
+    }
+    _ => false
+  }
+  if let_go {
+    unread.clear()
+    picked_spans_said.each(fn(k, entry) { if !entry.0.watched() { unread.push(k) } })
+    unread_rows.clear()
+    picked_row_said.each(fn(rk, entry) { if !entry.0.watched() { unread_rows.push(rk) } })
+  }
   // (what no node reads any more let go)
-  if picked_spans_said.length() > 64 {
+  if picked_spans_said.length() > 64 || let_go {
     for k in unread {
       picked_spans_said.remove(k)
     }
   }
-  if picked_row_said.length() > 64 {
+  if picked_row_said.length() > 64 || let_go {
     for rk in unread_rows {
       picked_row_said.remove(rk)
     }
@@ -418,6 +441,14 @@ fn tree_key(v : view::View) -> SelKey {
 ///|
 /// What of node `v`'s words is picked with the pointer, followed as that changes (picked_told): View::runs_picker's.
 fn words_picked_span(v : view::View) -> view::Live[(Int, Int)] {
+  // (nothing picked in its tree: none, nothing followed, made or kept for it; owed it, and asked again once something is
+  // picked there or as it is held again while something is: picked_told, view's Tree::runs_pickers_again)
+  if !v.runs_pickers_asked() {
+    v.runs_pick_defers(true)
+    return .Is((0, 0))
+  }
+  // (bound till nothing is picked in its tree: let go then, owed again, picked_told)
+  v.runs_pick_defers(false)
   // (what it is of, for a document picked whole: the document it is in, else its scope, picked_all_in)
   let v_scope = match v.lent(select_all_docs) {
     Some(d) => d
