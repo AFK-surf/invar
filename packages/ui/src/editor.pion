@@ -4077,6 +4077,27 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
 }
 
 ///|
+/// Tells the host the words selected now as copy takes them (@hostapi.selected_text, app.pion's ⌘C), said again only
+/// when they change: the focused field's words picked (none of a secret field's), else those picked with the pointer.
+/// Each frame, painted or not (a selection an app moves need not paint): what the system's Services take is never
+/// behind what is selected by more than the frame it changed in.
+fn Ctx::sync_selected_text(self : Ctx) -> Unit {
+  let words = selected_words()
+  let text = match self.editors.get(self.focus_allowed()) {
+    Some(st) => {
+      let (a, b) = st.sel()
+      if a == b { words } else if st.secret { "" } else { utf16::clamped_view(st.text, start=a, end=b) }
+    }
+    Option::None => words
+  }
+  if text == self.selected_text_told {
+    return
+  }
+  self.selected_text_told = text
+  h_selected_text(text)
+}
+
+///|
 /// Tells the host whether the floating text menu is up and over what (Android's: a field's picked words, or its caret
 /// when its handle was tapped): offering cut and copy over words picked (not a secret's), paste always, select all
 /// unless all is picked; each frame, said again only when it changed.

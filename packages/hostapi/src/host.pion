@@ -102,6 +102,7 @@ pub struct Host {
   pub mut text_menu : (Bool, Double, Double, Double, Double, Int) -> Unit
   pub mut text_menu_own : (String) -> Unit
   pub mut edit_can : (Int) -> Unit
+  pub mut selected_text : (String) -> Unit
   pub mut clipboard_set : (String) -> Unit
   pub mut clipboard_set_then : Option[(String, (Bool) -> Unit) -> Unit]
   pub mut clipboard_set_html : Option[(String, String) -> Unit]
@@ -461,6 +462,7 @@ pub fn Host::noop() -> Host {
     text_menu: fn(_, _, _, _, _, _) { () },
     text_menu_own: fn(_) { () },
     edit_can: fn(_) { () },
+    selected_text: fn(_) { () },
     clipboard_set: fn(_) { () },
     clipboard_set_then: Option::None,
     clipboard_set_html: Option::None,
@@ -1900,6 +1902,14 @@ pub fn text_menu_own(words : String) -> Unit {
 /// host with no menu bar does nothing with it.
 pub fn edit_can(can : Int) -> Unit {
   (current.v.edit_can)(can)
+}
+
+///|
+/// The words selected now as copy takes them (the focused field's picked words, else the words picked with the
+/// pointer; "" none, a caret's and a secret field's too), said as they change: what the system's services are handed
+/// of the app's (a Mac's Services, as an NSServicesMenuRequestor's selection). A host with none does nothing with it.
+pub fn selected_text(text : String) -> Unit {
+  (current.v.selected_text)(text)
 }
 
 ///|

@@ -40,7 +40,12 @@ import "view"
 // nodes it controls and whose focus it stands for; empty none), `clip` (the box what it scrolls shows: x,y,w,h), its
 // `role_description` (ARIA's `aria-roledescription`; empty: its role's own), `current` (ARIA's `aria-current`:
 // `page`, `step`, `location`, `date`, `time` or `true`; empty none) and `haspopup` (ARIA's `aria-haspopup`: `menu`,
-// `listbox`, `tree`, `grid`, `dialog` or `true`; empty none).
+// `listbox`, `tree`, `grid`, `dialog` or `true`; empty none), then `selection` and `selected`: what is selected, told
+// with one node at a time (A11yTold::sel_node; the view itself where no node of its own holds it): where in the node's
+// words (its value, else its label) as `at,len` in UTF-16 code units (empty: where is not known, as for words picked
+// across what no node says) and the words selected (`\\` `\n` `\r` `\u001f` for a backslash, a line's end, a return and
+// U+001F; empty for a caret, and for a secret field's), both said only while it has a selection (a focused field's
+// caret: `at,0`). A host that reads no `selection` sees none, as before it was told.
 //
 // A node is told whole whenever anything of it changed, what it holds too: the host keeps what it was told and replaces
 // it. One no longer in what any node told holds, nor in what this update's hold, is gone with all it holds
@@ -75,6 +80,9 @@ pub struct A11yNode {
   priv role_description : String
   priv current : String
   priv haspopup : String
+  /// what is selected, where it is told with this node (the file's head): where in its words (UTF-16; -1 not known),
+  /// how much, the words
+  priv sel : Option[(Int, Int, String)]
 }
 
 ///|
@@ -251,8 +259,11 @@ fn a11y_write_refs(
   role_description : String,
   current : String,
   haspopup : String,
+  sel? : Option[(Int, Int, String)],
 ) -> Unit {
-  let named = role_description != "" || current != "" || haspopup != ""
+  let sel = sel.unwrap_or(Option::None)
+  // (a selection said: every field before it said too, empty where none)
+  let named = role_description != "" || current != "" || haspopup != "" || sel is Some(_)
   if controls > 0 || active_descendant > 0 || clip is Some(_) || named {
     sb.write_char(a11y_sep_char)
     if controls > 0 {
@@ -279,16 +290,89 @@ fn a11y_write_refs(
       sb.write_char(a11y_sep_char)
       sb.write_string(role_description)
       // (a line ends at its last said field: `current` and `haspopup` only where they or one after is said)
-      if current != "" || haspopup != "" {
+      if current != "" || haspopup != "" || sel is Some(_) {
         sb.write_char(a11y_sep_char)
         sb.write_string(current)
       }
-      if haspopup != "" {
+      if haspopup != "" || sel is Some(_) {
         sb.write_char(a11y_sep_char)
         sb.write_string(haspopup)
       }
+      match sel {
+        Some((at, len, words)) => {
+          sb.write_char(a11y_sep_char)
+          if at >= 0 {
+            a11y_write_int(sb, at)
+            sb.write_char(',')
+            a11y_write_int(sb, len)
+          }
+          sb.write_char(a11y_sep_char)
+          a11y_sel_escape(sb, words)
+        }
+        Option::None => ()
+      }
     }
   }
+}
+
+///|
+/// The words selected as `selected` holds them (the file's head): a backslash, a line's end, a return and U+001F
+/// escaped, the rest as they are.
+fn a11y_sel_escape(sb : StringBuilder, s : String) -> Unit {
+  if !s.contains("\\") && !s.contains("\n") && !s.contains("\r") && !s.contains(a11y_sep) {
+    sb.write_string(s)
+    return
+  }
+  { let text_1 = s; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos_1) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos_1; let ch = cp_1;
+    if ch == '\\' {
+      sb.write_string("\\\\")
+    } else if ch == '\n' {
+      sb.write_string("\\n")
+    } else if ch == '\r' {
+      sb.write_string("\\r")
+    } else if ch == '\u{1F}' {
+      sb.write_string("\\u001f")
+    } else {
+      sb.write_char(ch)
+    }
+  } }
+}
+
+///|
+/// The words selected read back from `selected` (a11y_sel_escape's).
+fn a11y_sel_unescape(s : String) -> String {
+  if !s.contains("\\") {
+    return s
+  }
+  let cs = utf16::scalars(s)
+  let sb = StringBuilder()
+  let mut i = 0
+  while i < cs.length() {
+    let ch = cs[i]
+    if ch == '\\' && i + 1 < cs.length() {
+      let nx = cs[i + 1]
+      if nx == '\\' {
+        sb.write_char('\\')
+        i = i + 2
+        continue
+      } else if nx == 'n' {
+        sb.write_char('\n')
+        i = i + 2
+        continue
+      } else if nx == 'r' {
+        sb.write_char('\r')
+        i = i + 2
+        continue
+      } else if nx == 'u' && i + 5 < cs.length() && cs[i + 2] == '0' && cs[i + 3] == '0' && cs[i + 4] == '1' && (cs[i + 5] == 'f' || cs[i + 5] == 'F') {
+        sb.write_char('\u{1F}')
+        i = i + 6
+        continue
+      }
+    }
+    sb.write_char(ch)
+    i = i + 1
+  }
+  sb.to_string()
 }
 
 ///|
@@ -346,7 +430,7 @@ fn A11yNode::write_line(self : A11yNode, sb : StringBuilder) -> Unit {
     }
     a11y_write_int(sb, k)
   }
-  a11y_write_refs(sb, self.controls, self.active_descendant, self.clip, self.role_description, self.current, self.haspopup)
+  a11y_write_refs(sb, self.controls, self.active_descendant, self.clip, self.role_description, self.current, self.haspopup, sel=self.sel)
 }
 
 ///|
@@ -413,6 +497,16 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       role_description: if f.length() > 20 { f[20] } else { "" },
       current: if f.length() > 21 { f[21] } else { "" },
       haspopup: if f.length() > 22 { f[22] } else { "" },
+      sel: if f.length() > 24 {
+        let r = collections::arr_map(f[23].split(","), fn(v) { v })
+        if r.length() == 2 {
+          Some((num(r[0]), num(r[1]), a11y_sel_unescape(f[24])))
+        } else {
+          Some((-1, 0, a11y_sel_unescape(f[24])))
+        }
+      } else {
+        Option::None
+      },
     })
   }
   Some((head[1] == "1", num(head[2]), told))
@@ -431,11 +525,13 @@ pub struct A11yTold {
   priv named : collections::OrderedMap[Int, Int]
   priv refs : collections::OrderedMap[Int, Bool]
   priv mut passes : Int
+  /// the node what is selected was last told with (-1 none)
+  priv mut sel_node : Int
 }
 
 ///|
 fn A11yTold::new() -> A11yTold {
-  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: collections::ordered_map_new(), refs: collections::ordered_map_new(), passes: 0 }
+  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: collections::ordered_map_new(), refs: collections::ordered_map_new(), passes: 0, sel_node: -1 }
 }
 
 /// Resolve an optional target `view::NodeId` (e.g., `controls` or `active_descendant`) to its live a11y wire id (`0` if unmounted, hidden, or modal-occluded).
@@ -547,6 +643,7 @@ fn a11y_olds(old : Array[SemNode], ks : Array[Int], top : Int, named : Int, top_
       role_description: "",
       current: "",
       haspopup: "",
+      sel: Option::None,
     }
     num.set(k, n)
     place.set(k, (ax, ay))
@@ -794,6 +891,8 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
     Some(tree) => self.a11y_tree_pass(tree, full, nodes)
     Option::None => self.a11y_old_pass(nodes)
   }
+  // (what is selected told with one node: those told otherwise told again, Ctx::a11y_selection)
+  self.a11y_sel_put(focus, nodes, full)
   let changed = if full {
     nodes
   } else {
@@ -836,6 +935,129 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
 }
 
 ///|
+/// What is selected put with the node it is told with among `nodes` (this pass's, `focus` its focus's number): that one
+/// with it, every other without; where that node, or the one last told with it, is not among them (a pass that found
+/// nothing of it changed), it as the host has it, put among them with it or without.
+fn Ctx::a11y_sel_put(self : Ctx, focus : Int, nodes : Array[A11yNode], full : Bool) -> Unit {
+  let told = self.a11y
+  let sel = self.a11y_selection(focus, nodes)
+  let (sel_node, want) = match sel {
+    Some((n, at, len, words)) => (n, Some((at, len, words)))
+    Option::None => (-1, Option::None)
+  }
+  let mut has_sel = false
+  let mut has_was = false
+  for i, n in nodes {
+    let here = if n.id == sel_node { want } else { Option::None }
+    if n.id == sel_node {
+      has_sel = true
+    }
+    if n.id == told.sel_node {
+      has_was = true
+    }
+    if n.sel != here {
+      nodes[i] = A11yNode::{ ..n, sel: here }
+    }
+  }
+  if !full {
+    if sel_node >= 0 && !has_sel {
+      match told.mirror.nodes.get(sel_node) {
+        Some(prev) if prev.sel != want => nodes.push(A11yNode::{ ..prev, sel: want })
+        _ => ()
+      }
+    }
+    if told.sel_node >= 0 && told.sel_node != sel_node && !has_was {
+      match told.mirror.nodes.get(told.sel_node) {
+        Some(prev) if prev.sel is Some(_) => nodes.push(A11yNode::{ ..prev, sel: Option::None })
+        _ => ()
+      }
+    }
+  }
+  told.sel_node = sel_node
+}
+
+///|
+/// What is selected as the system's accessibility is told it, as copy takes it (app.pion's ⌘C): the focused field's
+/// words picked (its node: the focus, `focus`; where in its words), else the words picked with the pointer (the node
+/// nearest the first paragraph of them of those told, else the view itself: 0; where in its words where they are found
+/// there, -1 not), else the focused field's caret. Its node, where (UTF-16), how much and the words; a secret field's
+/// words none. None nothing.
+fn Ctx::a11y_selection(self : Ctx, focus : Int, nodes : Array[A11yNode]) -> Option[(Int, Int, Int, String)] {
+  let field = if focus != 0 { self.editors.get(self.focus_allowed()) } else { Option::None }
+  match field {
+    Some(st) => {
+      let (a, b) = st.sel()
+      if a != b {
+        return Some((focus, a, b - a, if st.secret { "" } else { utf16::clamped_view(st.text, start=a, end=b) }))
+      }
+    }
+    Option::None => ()
+  }
+  let words = selected_words()
+  if words != "" {
+    return Some(self.a11y_words_sel(words, nodes))
+  }
+  match field {
+    Some(st) => {
+      let (a, _) = st.sel()
+      Some((focus, a, 0, ""))
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Words picked with the pointer (`words`, as copy takes them) as they are told: with the node nearest the first
+/// paragraph of them that a host shows (`nodes` this pass's, else as the host has it; one of no use of its own, flags
+/// `v`, not), where in its words they are found (the first paragraph's words before them and its first line of them),
+/// else with the view itself, where not known.
+fn Ctx::a11y_words_sel(self : Ctx, words : String, nodes : Array[A11yNode]) -> (Int, Int, Int, String) {
+  ignore(self)
+  let none = (0, -1, 0, words)
+  guard view_app.v is Some(tree) else { return none }
+  guard signals::untracked(picked_now) is Some(p) else { return none }
+  guard p.first_in is Some(first) else { return none }
+  let told = self.a11y
+  let node_of = fn(n : Int) -> Option[A11yNode] {
+    for o in nodes {
+      if o.id == n {
+        return Some(o)
+      }
+    }
+    told.mirror.nodes.get(n)
+  }
+  let mut v = tree.view_of(first)
+  while v is Some(at) {
+    match tree_said_of.get(at.id()) {
+      Some(k) => {
+        let n = 0x20000000 | ((k - -2_000_000_000) & 0x1FFFFFFF)
+        match node_of(n) {
+          Some(o) if !o.flags.contains("v") => {
+            let own = if o.value != "" { o.value } else { o.label }
+            let line = match utf16::find(words, "\n") {
+              Some(i) => utf16::substr(words, end=i)
+              Option::None => words
+            }
+            return match utf16::find(own, p.first_before + line) {
+              Some(i) => {
+                let from = i + p.first_at
+                let most = utf16::len(own) - from
+                (n, from, if utf16::len(line) < most { utf16::len(line) } else { most }, words)
+              }
+              Option::None => (n, -1, 0, words)
+            }
+          }
+          _ => ()
+        }
+      }
+      Option::None => ()
+    }
+    v = at.parent()
+  }
+  none
+}
+
+///|
 /// What the window says where it is all an old view (no window's tree): all of it, each node in `out`, the view's own
 /// first. The number of the node with the focus (0 none).
 fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
@@ -862,6 +1084,7 @@ fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
     role_description: "",
     current: "",
     haspopup: "",
+    sel: Option::None,
   }
   out.push(root)
   let ks = collections::arr_makei(old.length(), fn(k) { k })
@@ -1009,6 +1232,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     role_description: "",
     current: "",
     haspopup: "",
+    sel: Option::None,
   }
   out.push(root)
   let put : Array[Bool] = if has_old { Array::make(old.length(), false) } else { [] }
@@ -1106,6 +1330,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           role_description: a11y_clean(s.role_description),
           current: a11y_current(s.current),
           haspopup: a11y_haspopup(s.haspopup),
+          sel: Option::None,
         }
       }
       None => {
@@ -1131,6 +1356,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           role_description: "",
           current: "",
           haspopup: "",
+          sel: Option::None,
         }
       }
     }
@@ -1520,4 +1746,25 @@ fn a11y_mirror_dump_put(sb_cap_2 : StringBuilder, self_cap_3 : A11yMirror, k : I
   for c in n.kids {
     a11y_mirror_dump_put(sb_cap_2, self_cap_3, c, if own { depth + 1 } else { depth })
   }
+}
+
+///|
+/// What is selected as the host's accessibility was told it (the file's head: `selection`, `selected`): the node told
+/// with it (its role and its label quoted; the view itself: `view`), where (`?` not known), how much and the words
+/// quoted; "" none.
+pub fn Tester::a11y_selection(self : Tester) -> String {
+  let m = self.fake.a11y_told
+  let mut out = ""
+  { let iter_1 = collections::ordered_map_iter_lazy(m.nodes); while true { match (iter_1.next)() { Some((k, n)) => {
+    match n.sel {
+      Some((at, len, words)) => {
+        let who = if k == 0 { "view" } else { "\{n.role} \{utf16::escape(n.label)}" }
+        let where_ = if at >= 0 { at.to_string() } else { "?" }
+        // (more than one: each, split by " | ", which the file's head says is never so)
+        out = (if out == "" { "" } else { out + " | " }) + "\{who} at=\{where_} len=\{len} text=\{utf16::escape(words)}"
+      }
+      Option::None => ()
+    }
+  }, None => break } } }
+  out
 }

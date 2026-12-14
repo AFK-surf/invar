@@ -1422,6 +1422,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     text_menu: (false, 0.0, 0.0, 0.0, 0.0, 0),
     text_menu_own: "",
     edit_can: -1,
+    selected_text: "",
     ime_rect: (0.0, 0.0, 0.0, 0.0),
     clipboard: "",
     badge: 0,

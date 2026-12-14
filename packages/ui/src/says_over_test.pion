@@ -151,6 +151,7 @@ test "ui: a11y update with haspopup reads back as written" {
     role_description: "",
     current: "",
     haspopup: "menu",
+    sel: Option::None,
   }
   let text = a11y_update_text(false, 9, [node])
   so_check(text.contains("\u{1F}12\u{1F}\u{1F}\u{1F}\u{1F}\u{1F}menu\n"), "written: " + text)

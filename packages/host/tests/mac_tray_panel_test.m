@@ -1415,6 +1415,99 @@ static void test_relaunch(void) {
   CHECK(strstr(script, "exec /usr/bin/open \"$0\" --args \"$@\"") != NULL);
 }
 
+// 10b. What is selected (a11y.pion's `selection` / `selected` fields, @hostapi.selected_text): the focused element's
+// AXSelectedText / range / character count, words picked away from the focus handed out as the focused element, the
+// app's words selected before the widgets are told, and the system's Services handed them.
+static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  NSString *saved_sel = s0.selectedText;
+  embed_mode = NO;
+  a11y_asked = NO;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+
+  // 1. Nothing told yet: the focused element asked for tells the app something reads (a frame asked for) and hands
+  // out the app's words selected; the Services take them as words, nothing given back.
+  mb_host_selected_text(mb_string_from_ns(@"picked words"));
+  CHECK([s0.selectedText isEqualToString:@"picked words"]);
+  v0.wantFrame = NO;
+  id early = [v0 accessibilityFocusedUIElement];
+  CHECK(a11y_asked == YES);
+  CHECK(early != v0 && [early respondsToSelector:@selector(accessibilitySelectedText)]);
+  CHECK([[early accessibilitySelectedText] isEqualToString:@"picked words"]);
+  CHECK([early accessibilityNumberOfCharacters] == 12);
+  CHECK([v0 validRequestorForSendType:NSPasteboardTypeString returnType:nil] == v0);
+  CHECK([v0 validRequestorForSendType:NSPasteboardTypeString returnType:NSPasteboardTypeString] != v0);
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  CHECK([v0 writeSelectionToPasteboard:pb types:@[ NSPasteboardTypeString ]] == YES);
+  CHECK([[pb stringForType:NSPasteboardTypeString] isEqualToString:@"picked words"]);
+  [pb releaseGlobally];
+
+  // 2. A focused field told with its words picked (UTF-16: the emoji two units): its element is the focused one.
+  NSString *wire =
+      @"T\x1f" "1\x1f" "5\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "5\n"
+      @"N\x1f" "5\x1f" "TextField\x1f" "\x1f" "10\x1f" "10\x1f" "200\x1f" "24\x1f" "Name\x1f" "a\U0001F600bc\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "taf\x1f" "505\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "1,2\x1f" "\U0001F600";
+  mb_host_selected_text(mb_string_from_ns(@"\U0001F600"));
+  mb_host_a11y_tree(mb_string_from_ns(wire));
+  MBA11yElement *fieldEl = [v0 accessibilityFocusedUIElement];
+  CHECK([fieldEl isKindOfClass:MBA11yElement.class] && fieldEl.nid == 5);
+  CHECK([fieldEl.accessibilitySelectedText isEqualToString:@"\U0001F600"]);
+  CHECK(NSEqualRanges(fieldEl.accessibilitySelectedTextRange, NSMakeRange(1, 2)));
+  CHECK(fieldEl.accessibilityNumberOfCharacters == 5);
+  CHECK(NSEqualRanges(fieldEl.accessibilityVisibleCharacterRange, NSMakeRange(0, 5)));
+  CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedText)] == YES);
+
+  // 3. Words picked on the page while the field keeps the focus (told with the view itself, where not known, a line's
+  // end escaped): the field no longer has them, the view's element is handed out as the focused one.
+  NSString *moved =
+      @"T\x1f" "0\x1f" "5\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "5\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "one\\ntwo\n"
+      @"N\x1f" "5\x1f" "TextField\x1f" "\x1f" "10\x1f" "10\x1f" "200\x1f" "24\x1f" "Name\x1f" "a\U0001F600bc\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "taf\x1f" "505\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "3,0\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(moved));
+  CHECK(fieldEl.accessibilitySelectedText.length == 0);
+  CHECK(NSEqualRanges(fieldEl.accessibilitySelectedTextRange, NSMakeRange(3, 0)));
+  MBA11yElement *viewEl = [v0 accessibilityFocusedUIElement];
+  CHECK([viewEl isKindOfClass:MBA11yElement.class] && viewEl.nid == 0);
+  CHECK([viewEl.accessibilitySelectedText isEqualToString:@"one\ntwo"]);
+  CHECK(viewEl.accessibilitySelectedTextRange.location == NSNotFound);
+
+  // 3b. The same words with nothing focused: the view's element still handed out as the focused one.
+  NSString *unfocused =
+      @"T\x1f" "0\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "5\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "one\\ntwo\n"
+      @"N\x1f" "5\x1f" "TextField\x1f" "\x1f" "10\x1f" "10\x1f" "200\x1f" "24\x1f" "Name\x1f" "a\U0001F600bc\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "taf\x1f" "505\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(unfocused));
+  MBA11yElement *viewEl2 = [v0 accessibilityFocusedUIElement];
+  CHECK([viewEl2 isKindOfClass:MBA11yElement.class] && viewEl2.nid == 0);
+  CHECK([viewEl2.accessibilitySelectedText isEqualToString:@"one\ntwo"]);
+  CHECK(fieldEl.accessibilitySelectedText == nil);
+
+  // 4. Nothing selected: nothing of it said, the focus the focused element, nothing for the Services.
+  NSString *none =
+      @"T\x1f" "0\x1f" "5\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "5\n"
+      @"N\x1f" "5\x1f" "TextField\x1f" "\x1f" "10\x1f" "10\x1f" "200\x1f" "24\x1f" "Name\x1f" "a\U0001F600bc\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "taf\x1f" "505\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(none));
+  mb_host_selected_text(mb_string_from_ns(@""));
+  MBA11yElement *focusEl = [v0 accessibilityFocusedUIElement];
+  CHECK([focusEl isKindOfClass:MBA11yElement.class] && focusEl.nid == 5);
+  CHECK(focusEl.accessibilitySelectedText == nil);
+  CHECK([focusEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedText)] == NO);
+  CHECK([v0 validRequestorForSendType:NSPasteboardTypeString returnType:nil] != v0);
+
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+  s0.selectedText = saved_sel;
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
+}
+
 // 10. Non-embedded tray MBPanel AX tree stays isolated per wid, requests a frame when queried empty even after
 // primary window already set a11y_asked, routes actions with panel wid, and invalidates stale elements on close.
 static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
@@ -7273,6 +7366,7 @@ int main(int argc, char **argv) {
       test_window_act(s0);
       test_relaunch();
       test_panel_a11y_isolation(v0, s0);
+      test_mac_a11y_selection(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
       test_double_tap_hotkeys();
       test_desktop_dock_and_permissions();
