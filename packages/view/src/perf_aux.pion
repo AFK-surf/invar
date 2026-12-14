@@ -702,10 +702,10 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
       return true
     }
     let s = self.nodes[k]
-    if !s.live || s.out {
+    if !s.live || s.out() {
       continue
     }
-    if s.slot {
+    if s.slot() {
       if self.estimate_row_before_fast(s.kids(), target, gap_col) {
         return true
       }
@@ -715,9 +715,9 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
     if st.position is flex::Absolute || st.display is flex::DisplayNone {
       continue
     }
-    let w_known = s.placed || st.width_kind() == flex::LEN_PT
+    let w_known = s.placed() || st.width_kind() == flex::LEN_PT
     if w_known {
-      let w = if s.placed { s.lw } else { st.width_value() }
+      let w = if s.placed() { s.lw } else { st.width_value() }
       if est_row_count.v > 0 {
         est_row_acc.v = est_row_acc.v + gap_col
       }
@@ -734,7 +734,7 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
 fn Tree::ox_eval_placed(self : Tree, aux : PerfAux, epoch : Int, start : Int) -> Double {
   let len = self.nodes.length()
   let mut cur = start
-  while cur >= 0 && cur < len && self.nodes[cur].slot {
+  while cur >= 0 && cur < len && self.nodes[cur].slot() {
     cur = self.nodes[cur].parent
   }
   if cur < 0 || cur >= len {
@@ -776,7 +776,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     return aux.ox_unplaced_val[at]
   }
   let n = self.nodes[at]
-  if n.placed {
+  if n.placed() {
     let mut self_x = n.lx
     let mut cacheable = true
     if n.scroll_off is Some(_) {
@@ -803,7 +803,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     0.0
   }
   let mut cur = n.parent
-  while cur >= 0 && cur < len && self.nodes[cur].slot {
+  while cur >= 0 && cur < len && self.nodes[cur].slot() {
     cur = self.nodes[cur].parent
   }
   if cur < 0 || cur >= len {
@@ -1015,7 +1015,7 @@ fn Tree::node_paint_flags_fast(
   let is_scroll_rows_box = (map_bits & paint_map_scroll_rows) != 0
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
-      if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
+      if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
     } else if !is_scroll_rows_box && holder_at < paint_bits_len {
@@ -1025,7 +1025,7 @@ fn Tree::node_paint_flags_fast(
       } else if (hb & paint_map_scroll_held) != 0 {
         let nodes = self.nodes
         let s = nodes[holder_at].parent
-        if s >= 0 && nodes[s].scroll_held == holder_at {
+        if s >= 0 && nodes[s].scroll_held() == holder_at {
           flags = flags | PAINT_RIDES_SCROLL
         }
       }
@@ -1034,14 +1034,14 @@ fn Tree::node_paint_flags_fast(
   }
   let mut p = n.parent
   if p == 0 {
-    if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
+    if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
       flags = flags | PAINT_ROOT_STACK
     }
   } else if p > 0 {
     let nodes = self.nodes
     let mut pn = nodes[p]
-    if pn.slot {
-      while pn.slot {
+    if pn.slot() {
+      while pn.slot() {
         p = pn.parent
         if p < 0 {
           break
@@ -1049,7 +1049,7 @@ fn Tree::node_paint_flags_fast(
         pn = nodes[p]
       }
       if p == 0 {
-        if at > 0 && !n.slot && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
+        if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
       } else if !is_scroll_rows_box && p > 0 && p < paint_bits_len {
@@ -1058,7 +1058,7 @@ fn Tree::node_paint_flags_fast(
           flags = flags | PAINT_RIDES_SCROLL
         } else if (hpb & paint_map_scroll_held) != 0 {
           let s = pn.parent
-          if s >= 0 && nodes[s].scroll_held == p {
+          if s >= 0 && nodes[s].scroll_held() == p {
             flags = flags | PAINT_RIDES_SCROLL
           }
         }
@@ -1069,7 +1069,7 @@ fn Tree::node_paint_flags_fast(
         flags = flags | PAINT_RIDES_SCROLL
       } else if (hpb & paint_map_scroll_held) != 0 {
         let s = pn.parent
-        if s >= 0 && nodes[s].scroll_held == p {
+        if s >= 0 && nodes[s].scroll_held() == p {
           flags = flags | PAINT_RIDES_SCROLL
         }
       }

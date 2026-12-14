@@ -375,7 +375,7 @@ fn Tree::laid_window_at(self : Tree, at : Int, seen : Array[Int]) -> (Double, Do
       Option::None => ()
     }
     // (a slot lays out nothing of its own: what it holds is placed in the one that holds it)
-    if !m.slot {
+    if !m.slot() {
       let (dx, dy) = self.off_now(m)
       x = x + m.flex.left + dx
       y = y + m.flex.top + dy
@@ -514,7 +514,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     let n = self.nodes[at]
     n.set_beside_unplaced(unplaced)
     let out = n.flex.left_out() || unplaced
-    if out != n.out {
+    if out != n.out() {
       // counted (zz_invar_hit_hot.pion)
       self.out_set(n, out)
       self.outs_changed = true

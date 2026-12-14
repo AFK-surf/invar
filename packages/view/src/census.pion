@@ -75,7 +75,7 @@ fn tree_styled_walk(out_cap : Array[Styled], self_cap : Tree, at : Int) -> Unit 
     words_scale: if words { self_cap.words_scale_at(at) } else { 1.0 },
     weights: weights,
     inks: inks,
-    spaces: if n.slot {
+    spaces: if n.slot() {
       []
     } else {
       [

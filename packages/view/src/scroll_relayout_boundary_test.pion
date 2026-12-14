@@ -623,7 +623,7 @@ test "scroll boundary: DisplayNone hidden page lays out new subtree on show and 
   // Reveal page again: newly mounted child must be laid out and placed (not 0x0 never placed):
   hidden.set(false)
   t.frame(320.0, 400.0, now=32.0)
-  srb_check(item_at.v >= 0 && t.nodes[item_at.v].placed, "newly mounted child must be placed after DisplayNone -> Flex")
+  srb_check(item_at.v >= 0 && t.nodes[item_at.v].placed(), "newly mounted child must be placed after DisplayNone -> Flex")
   srb_check(t.nodes[item_at.v].flex.height == 40.0, "newly mounted child height must be 40.0, got \{t.nodes[item_at.v].flex.height}")
   // Also verify an outside measured_height_of on an alone_due scroller does not clear dirty or skip relayout:
   let show_item2 = signals::signal(false)
@@ -648,7 +648,7 @@ test "scroll boundary: DisplayNone hidden page lays out new subtree on show and 
   show_item2.set(true)
   t2.measured_height_of(t2.nodes[sc2_at.v].flex, 320.0) |> ignore
   t2.frame(320.0, 400.0, now=16.0)
-  srb_check(item2_at.v >= 0 && t2.nodes[item2_at.v].placed, "child must be placed after outside measured_height_of on alone_due scroller")
+  srb_check(item2_at.v >= 0 && t2.nodes[item2_at.v].placed(), "child must be placed after outside measured_height_of on alone_due scroller")
   srb_check(t2.nodes[item2_at.v].flex.height == 48.0, "child height must be 48.0, got \{t2.nodes[item2_at.v].flex.height}")
   srb_as_cold(t, 320.0, 400.0, 48.0, "DisplayNone hidden page show")
   srb_as_cold(t2, 320.0, 400.0, 32.0, "outside measured_height_of on alone_due scroller")

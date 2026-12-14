@@ -505,10 +505,15 @@ fn Tree::inputs_told_each(self : Tree) -> Unit {
   // (where only what changed and what it holds may take input otherwise (Tree::modals_told's `within`): those alone)
   if !self.inputs_whole {
     if self.inputs_in.is_empty() { return }
+    // (none reads whether it takes input: what changed dropped in place, nothing copied)
+    if self.inputs_at.is_empty() {
+      self.inputs_in_bits_clear(self.inputs_in)
+      self.inputs_in.clear()
+      return
+    }
     let todo = self.inputs_in.copy()
     self.inputs_in.clear()
     self.inputs_in_bits_clear(todo)
-    if self.inputs_at.is_empty() { return }
     // (no modal layer, the old frame's or the tree's: whether each takes input is what holds it says, worked out once
     // for each change's node and carried down what it holds, not asked again of each all the way up)
     let plain = self.modals.is_empty() && self.held_under_now() == -2
@@ -542,7 +547,7 @@ fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
   let n = self.nodes[at]
   guard n.live else { return }
   self.work.inputs_walked += 1
-  let off = above || n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L
+  let off = above || n.left_at >= 0.0 || n.inert() || n.out() || n.input.bones != 0L
   match n.input.input_cell {
     Some(s) => s.set(!off)
     Option::None => ()
@@ -893,8 +898,8 @@ fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) ->
   if !n.live {
     return
   }
-  if (n.hosted || (n.input.bit(input_focusable) && n.input.bit(input_focus_tab))) && self_cap.keys_at(at) {
-    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted, keys: n.input.focus_keys })
+  if (n.hosted() || (n.input.bit(input_focusable) && n.input.bit(input_focus_tab))) && self_cap.keys_at(at) {
+    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted(), keys: n.input.focus_keys })
   }
   for k in self_cap.kids_in_order(at) {
     tree_focus_order_walk(out_cap, self_cap, k)

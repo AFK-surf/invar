@@ -13,9 +13,9 @@ fn park_mid_assert(ok : Bool, msg : String) -> Unit {
 /// Each node of what `at` holds (with it, slots gone through) placed as it is laid out: `at`'s name and what is not.
 fn park_mid_misplaced(t : Tree, at : Int, into : Array[String]) -> Unit {
   let n = t.nodes[at]
-  if !n.slot {
+  if !n.slot() {
     let near = fn(a : Double, b : Double) { (a - b).abs() <= placed_fault_tolerance }
-    if !n.placed {
+    if !n.placed() {
       into.push("\{at} unplaced")
     } else if !near(n.lw, n.flex.width) || !near(n.lh, n.flex.height) || !near(n.lx, n.flex.left) || !near(n.ly, n.flex.top) {
       into.push("\{at} placed \{n.lx},\{n.ly} \{n.lw}x\{n.lh}, laid out \{n.flex.left},\{n.flex.top} \{n.flex.width}x\{n.flex.height}")

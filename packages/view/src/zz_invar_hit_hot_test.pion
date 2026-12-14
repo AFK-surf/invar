@@ -94,7 +94,7 @@ fn hot_pressless_ref(t : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     let n = t.nodes[i]
-    if n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L {
+    if n.left_at >= 0.0 || n.inert() || n.out() || n.input.bones != 0L {
       return true
     }
     i = n.parent
@@ -435,7 +435,7 @@ test "a wheel over a node taking only a wheel, inside nothing taking input, stil
   t.frame(400.0, 400.0, now=0.0)
   t.wheel_at(40.0, 315.0, 0.0, 0.0, 0, 0.0)
   debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].input.on_wheel is Some(_), "the wheel-only node was found")
-  debug_assert(t.nodes[wheel_last.found_at].inputs_in == 0, "it takes no other input")
+  debug_assert(t.nodes[wheel_last.found_at].inputs_in() == 0, "it takes no other input")
   t.dispose()
 }
 

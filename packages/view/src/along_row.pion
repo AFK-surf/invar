@@ -37,7 +37,7 @@ fn View::along_row_said(slot : View, along_row : Bool, at_once : Bool, kind : St
 fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   let s = n.parent
-  guard s >= 0 && self.nodes[s].slot && self.nodes[s].input.bit(input_along_row) else { return false }
+  guard s >= 0 && self.nodes[s].slot() && self.nodes[s].input.bit(input_along_row) else { return false }
   if n.flex.style.position == flex::PositionType::Absolute || n.flex.style.grow > 0.0 {
     return false
   }
@@ -75,7 +75,7 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
   while steps < 16 {
     steps = steps + 1
     let mut p = self.nodes[cur].parent
-    while p >= 0 && self.nodes[p].slot {
+    while p >= 0 && self.nodes[p].slot() {
       p = self.nodes[p].parent
     }
     guard p >= 0 else { return false }
@@ -120,7 +120,7 @@ fn Tree::makes_way(self : Tree, at : Int) -> Bool {
 /// its width along a row it makes its way along, else its height.
 fn Tree::along_now(self : Tree, at : Int, at_ms : Double) -> Double {
   let n = self.nodes[at]
-  match (n.coming, flex::come_state(n.flex.style, at_ms)) {
+  match (n.coming(), flex::come_state(n.flex.style, at_ms)) {
     (true, Some((h, _))) => h
     _ => if self.along_row_at(at) { n.flex.width } else { n.flex.height }
   }

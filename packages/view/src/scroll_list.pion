@@ -146,7 +146,7 @@ fn Scroll::ease_drawn_end(self : Scroll, x0 : Double, total : Double, v0 : Doubl
   guard self.host is Some(v) && v.alive() && bound > 0.0 else { return bound }
   let tree = v.tree
   // (what it holds, drawn off as it scrolls: Scroll::held_dy's node)
-  let at = tree.nodes[v.at].scroll_held
+  let at = tree.nodes[v.at].scroll_held()
   guard at >= 0 else { return bound }
   let n = tree.nodes[at]
   guard (tree.rows_grid > 0.0 && n.input.bit(input_list_rows)) || tree.pixel_grid > 0.0 else { return bound }

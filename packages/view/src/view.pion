@@ -328,9 +328,8 @@ pub struct NodeLook {
 }
 
 ///|
-/// A node of the pool.
-// state_rev is never read: Tree::said_pass does not go through a node again for its state
-
+/// A node of the pool: one 256-byte slab object, its one-bit marks in `draw_flags` (Node::slot and the others) and its
+/// counts two to a word (Node::inputs_in and the others: zz_invar_node_parts.pion).
 pub struct Node {
   priv mut gen : Int
   priv mut live : Bool
@@ -339,27 +338,14 @@ pub struct Node {
   priv mut parent : Int
   priv mut kids_raw : Array[Int]
   priv mut owner : Option[signals::ReactiveNode]
-  priv mut leave_told : Bool
-  priv mut drag_said : Int
-  priv mut inputs_in : Int
-  priv mut scroll_held : Int
-  priv mut drawn_rev : Int
-  priv mut said_rev : Int
-  priv mut words_rev : Int
-  priv mut kids_rev : Int
-  priv mut own_rev : Int
-  priv mut state_rev : Int
+  // (two 32-bit counts to a word each, low then high: pack_i32_pair)
+  priv mut inputs_scroll : Int64
+  priv mut unwalked_drag : Int64
+  priv mut revs_ds : Int64
+  priv mut revs_wk : Int64
+  // (the layout (@flex.Node::laid_out_at) what it holds was last placed by, Tree::walk; and its own said revision)
+  priv mut walked_own : Int64
   priv mut scroll_off : Option[ScrollOff]
-  priv mut slot : Bool
-  priv mut boxes_due : Bool
-  priv mut hosted : Bool
-  priv mut look_due : Bool
-  priv mut place_due : Bool
-  priv mut placed : Bool
-  priv mut unwalked_from : Int
-  // (the layout (@flex.Node::laid_out_at) what it holds was last placed by, Tree::walk)
-  priv mut walked_gen : Int
-  priv mut out : Bool
   priv mut lx : Double
   priv mut ly : Double
   priv mut la : Double
@@ -369,12 +355,10 @@ pub struct Node {
   priv mut lpx : Double
   priv mut lpy : Double
   priv mut drawn_box : (Double, Double, Double, Double)
-  priv mut draw_flags : Int
+  priv mut draw_flags : Int64
   priv mut draw_id : NodeId
   priv mut content : Option[Content]
   priv mut left_at : Double
-  priv mut coming : Bool
-  priv mut inert : Bool
   // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads
   priv mut input : NodeInput
@@ -1521,18 +1505,17 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.live = true
       n.draw_flags = draw_box_stale
       n.parent = parent
-      n.slot = false
-      n.boxes_due = false
+      n.set_slot(false)
+      n.set_boxes_due(false)
       self.drawn_clear_set(n, Option::None)
-      n.inputs_in = 0
+      n.set_inputs_in(0)
       self.perf.inputs_rev = self.perf.inputs_rev + 1
-      n.scroll_held = -1
-      n.drawn_rev = 0
-      n.said_rev = 0
-      n.words_rev = 0
-      n.kids_rev = 0
-      n.own_rev = 0
-      n.state_rev = 0
+      n.set_scroll_held(-1)
+      n.set_drawn_rev(0)
+      n.set_said_rev(0)
+      n.set_words_rev(0)
+      n.set_kids_rev(0)
+      n.set_own_rev(0)
       n.scroll_off = Option::None
       if self.node_looks_n > 0 {
         self.node_looks.remove(i)
@@ -1542,11 +1525,11 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         self.turn_fast_nodes.remove(i)
         self.turn_fast_n = self.turn_fast_nodes.length()
       }
-      n.look_due = false
-      n.place_due = false
-      n.placed = false
-      n.unwalked_from = -1
-      n.walked_gen = -1
+      n.set_look_due(false)
+      n.set_place_due(false)
+      n.set_placed(false)
+      n.set_unwalked_from(-1)
+      n.set_walked_gen(-1)
       self.out_set(n, false)
       n.lx = 0.0
       n.ly = 0.0
@@ -1560,8 +1543,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       self.draws_rev = self.draws_rev + 1
       self.draws_any_rev = self.draws_any_rev + 1
       self.left_at_set(n, -1.0)
-      n.leave_told = false
-      n.coming = false
+      n.set_leave_told(false)
+      n.set_coming(false)
       self.inert_set(n, false)
       i
     }
@@ -1573,24 +1556,13 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         look: default_look,
         parent: parent,
         kids_raw: no_kids,
-        boxes_due: false,
-        inputs_in: 0,
-        scroll_held: -1,
-        drawn_rev: 0,
-        said_rev: 0,
-        words_rev: 0,
-        kids_rev: 0,
-        own_rev: 0,
-        state_rev: 0,
+        owner: Option::None,
+        inputs_scroll: pack_i32_pair(0, -1),
+        unwalked_drag: pack_i32_pair(-1, 0),
+        revs_ds: 0L,
+        revs_wk: 0L,
+        walked_own: pack_i32_pair(-1, 0),
         scroll_off: Option::None,
-        slot: false,
-        hosted: false,
-        look_due: false,
-        place_due: false,
-        placed: false,
-        unwalked_from: -1,
-        walked_gen: -1,
-        out: false,
         lx: 0.0,
         ly: 0.0,
         la: 1.0,
@@ -1604,11 +1576,6 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         draw_id: NodeId::{ at: self.nodes.length(), gen: 0 },
         content: Option::None,
         left_at: -1.0,
-        coming: false,
-        inert: false,
-        owner: Option::None,
-        leave_told: false,
-        drag_said: 0,
         input: no_node_input,
         motion: no_node_motion,
         life: no_node_life,
@@ -2099,7 +2066,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
     if nd.motion.lift is Some(_) {
       lifted = true
     }
-    if !nd.slot {
+    if !nd.slot() {
       chain.push(i)
     }
     i = nd.parent
@@ -2137,7 +2104,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
       Some(qn) => collections::ordered_map_contains_mapkey(qn, idx)
       Option::None => false
     }
-    if m.out || is_quiet {
+    if m.out() || is_quiet {
       return false
     }
     if sticks {
@@ -2208,7 +2175,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
     }
   }
   let n = self.nodes[at]
-  if layout_bounds && n.placed && (n.lw > 0.0 || n.lh > 0.0) {
+  if layout_bounds && n.placed() && (n.lw > 0.0 || n.lh > 0.0) {
     // Generous pad keeps scaled/shadowed/overhanging marks animating right up to the clip edge.
     let pad = 32.0 * s
     let nx0 = x - pad
@@ -2285,7 +2252,7 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       let mut h = p
       let mut hidden = false
       while h >= 0 {
-        if self.nodes[self.order[h]].out {
+        if self.nodes[self.order[h]].out() {
           hidden = true
           break
         }
@@ -2298,7 +2265,7 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       let end = self.order_end[p]
       while i < end && i < len {
         let n = self.nodes[self.order[i]]
-        if n.out {
+        if n.out() {
           i = self.order_end[i]
           continue
         }
@@ -2877,7 +2844,7 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
   }
   self.box_appended(v.at)
   // A structure runs its slot maker through box as a structural callback.
-  let diag_mode = if self.tree.sources { if !n.slot { 1 } else { 2 } } else { 0 }
+  let diag_mode = if self.tree.sources { if !n.slot() { 1 } else { 2 } } else { 0 }
   v.owning_view(make, diag_mode)
   v
 }
@@ -2897,7 +2864,7 @@ pub fn View::contents(self : View, make : (View) -> Unit, loc~ : String = "") ->
   // (one of no box made by hand: what a box has said of it refused, as it is not of a slot `show`, `pick` or `each`
   // hold what comes and goes in, which what they hold may hang handlers on as before)
   self.tree.nodes[v.at].set_draw_flag(node_no_box, true)
-  let diag_mode = if self.tree.sources { if !n.slot { 1 } else { 2 } } else { 0 }
+  let diag_mode = if self.tree.sources { if !n.slot() { 1 } else { 2 } } else { 0 }
   v.owning_view(make, diag_mode)
   v
 }
@@ -3034,7 +3001,7 @@ pub fn View::drawn_at(self : View) -> Double {
 pub fn View::rect(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) && self.tree.held_from_root(self.at) else { return (0.0, 0.0, 0.0, 0.0) }
   // (one with no box of its own (View::contents, a slot): where what it holds stands, all of it; nowhere where none)
-  if n.slot {
+  if n.slot() {
     return self.tree.held_span(self.at)
   }
   let (x, y, s) = self.tree.placed(self.at)
@@ -3054,7 +3021,7 @@ fn Tree::held_span(self : Tree, at : Int) -> (Double, Double, Double, Double) {
     if !n.live {
       continue
     }
-    let (x, y, w, h) = if n.slot {
+    let (x, y, w, h) = if n.slot() {
       self.held_span(k)
     } else {
       let (x, y, s) = self.placed(k)
@@ -3189,11 +3156,11 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
       while p >= 0 {
         top = p
         let pn = self.nodes[p]
-        if !pn.slot && pn.flex.style.display == flex::DisplayNone {
+        if !pn.slot() && pn.flex.style.display == flex::DisplayNone {
           nowhere = true
           break
         }
-        if !pn.slot && pn.flex.dirty {
+        if !pn.slot() && pn.flex.dirty {
           highest_dirty = p
         }
         p = pn.parent
@@ -3203,7 +3170,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
         let mut i = n.parent
         while i >= 0 && (!nowhere || i != p) {
           let m = self.nodes[i]
-          if !m.slot {
+          if !m.slot() {
             m.flex.dirty = true
           }
           i = m.parent
@@ -3229,7 +3196,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
             let mut i = n.parent
             while i >= 0 {
               let m = self.nodes[i]
-              if !m.slot {
+              if !m.slot() {
                 m.flex.dirty = true
                 if m.input.bit(input_alone) && m.flex.laid_given() {
                   // (once, however many it holds ask it in this pass)
@@ -3252,7 +3219,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
             past_dirty = true
           }
           let m = self.nodes[i]
-          if !m.slot {
+          if !m.slot() {
             m.flex.dirty = true
             if m.input.bit(input_alone) && m.flex.laid_given() && past_dirty {
               self.alone_due_push(self.perf_aux(), i)
@@ -3297,8 +3264,8 @@ fn Tree::drawn_stale_from(self : Tree, at : Int) -> Unit {
 fn Tree::look_marked_at(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   self.touched(at)
-  if !n.look_due {
-    n.look_due = true
+  if !n.look_due() {
+    n.set_look_due(true)
     self.looks_due.push(at)
     self.marked()
   }
@@ -3323,8 +3290,8 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true) -> Unit {
   }
   let n = self.nodes[at]
   self.touched(at, words=false)
-  if !n.place_due {
-    n.place_due = true
+  if !n.place_due() {
+    n.set_place_due(true)
     self.places_due.push(at)
     self.hits_bump()
     self.marked()
@@ -3401,7 +3368,7 @@ fn Tree::in_order(self : Tree, at : Int) -> Bool {
 /// that is): none where none of it is.
 fn Tree::order_run_end(self : Tree, at : Int) -> Option[Int] {
   let n = self.nodes[at]
-  if !n.slot {
+  if !n.slot() {
     return if self.in_order(at) { Some(self.order_end[self.order_of[at]]) } else { Option::None }
   }
   let mut i = n.kids().length() - 1
@@ -3464,7 +3431,7 @@ fn Tree::order_spliced(self : Tree) -> Bool {
     }
     for i = 2; i < self.order_outs.length(); i = i + 3 {
       let mut h = self.order_outs[i]
-      while h > 0 && self.nodes[h].slot {
+      while h > 0 && self.nodes[h].slot() {
         h = self.nodes[h].parent
       }
       if collections::ordered_map_contains_mapkey(self.section_lists, h) {
@@ -3475,7 +3442,7 @@ fn Tree::order_spliced(self : Tree) -> Bool {
   // (each made held by what is in the order, or by one made before it in this change: none by the root)
   for k, o in self.order_ins {
     let (at, _) = o
-    guard self.nodes[at].live && !self.nodes[at].slot else { continue }
+    guard self.nodes[at].live && !self.nodes[at].slot() else { continue }
     let h = self.box_holder(at)
     let held_by_one_made = collections::arr_iter(collections::array_slice_clamp(self.order_ins, 0, k)).any(fn(e) { e.0 == h })
     guard h > 0 && (self.in_order(h) || held_by_one_made) else { return false }
@@ -3518,7 +3485,7 @@ fn Tree::order_spliced(self : Tree) -> Bool {
   // (then put in, each where it goes as what it is among is now; one made with another put in already with its run)
   for o in self.order_ins {
     let (at, _) = o
-    guard self.nodes[at].live && !self.nodes[at].slot else { continue }
+    guard self.nodes[at].live && !self.nodes[at].slot() else { continue }
     if self.in_order(at) {
       continue
     }
@@ -3661,7 +3628,7 @@ fn Tree::order_holders(self : Tree) -> Option[Array[Int]] {
     }
     let mut h = r
     let mut already = false
-    while h > 0 && (nodes[h].slot || h >= of_len || order_of[h] < 0) {
+    while h > 0 && (nodes[h].slot() || h >= of_len || order_of[h] < 0) {
       if order_changed[h] == stamp {
         already = true
         break
@@ -5314,7 +5281,7 @@ fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Doub
   self.tree.soft_min_applied(self.at)
   // (its own words drawn where its padding now leaves them, though its box and its content's width stay as they were:
   // the left and right padding traded in a box of a fixed width)
-  if moved && n.placed && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+  if moved && n.placed() && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
     self.tree.look_marked_at(self.at)
   }
 }
@@ -5471,7 +5438,7 @@ pub fn View::in_row(self : View) -> Bool {
 fn Tree::row_of_holder(self : Tree, h : Int) -> Bool {
   if h < 0 {
     false
-  } else if self.nodes[h].slot {
+  } else if self.nodes[h].slot() {
     self.slot_row(h).get()
   } else {
     self.box_row(h)
@@ -5892,7 +5859,7 @@ fn View::apply_clips(self : View, on : Bool, down : Bool) -> Unit {
   let n = self.tree.nodes[self.at]
   n.set_clips_said(on)
   n.set_clips_down(down)
-  n.set_look_clips(on || (n.coming && !n.motion.come_uncut))
+  n.set_look_clips(on || (n.coming() && !n.motion.come_uncut))
   self.tree.soft_min_applied(self.at)
 }
 
@@ -5969,7 +5936,7 @@ fn Tree::fades_past_now(self : Tree, at : Int) -> Double {
   while i >= 0 && i != w.at {
     let m = self.nodes[i]
     // (a slot lays out nothing of its own: what it holds is placed in the one that holds it)
-    if !m.slot {
+    if !m.slot() {
       y = y + m.flex.top
     }
     i = m.parent
@@ -6131,12 +6098,12 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
           if (takes_own && (n.input.on_drag is Some(_) || n.input.on_press is Some(_))) ||
           n.input.bit(input_top_row) ||
           n.input.claims is Some(_) ||
-          (n.hosted && signals::untracked(fn() { there(cid) })) {
+          (n.hosted() && signals::untracked(fn() { there(cid) })) {
             found.v = Some((cid, o, (cx, cy, cx + cw * s, cy + ch * s)))
           } else if takes_own && self.covers_at(cid, a, x, y) {
             covered.v = o
             match found.v {
-              Some((prev, _, _)) if !self.nodes[prev.at].hosted && self.covers_over(prev, cid) => found.v = Option::None
+              Some((prev, _, _)) if !self.nodes[prev.at].hosted() && self.covers_over(prev, cid) => found.v = Option::None
               _ => ()
             }
             collections::arr_retain(near, fn(k) {
@@ -6155,7 +6122,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
       match found.v {
         Some((id, o, box)) => {
           let n = self.nodes[id.at]
-          let top = if n.hosted {
+          let top = if n.hosted() {
             Hosted(id)
           } else if n.input.on_drag is Some(_) && !n.input.bit(input_points) {
             Dragged(id)
@@ -7510,7 +7477,7 @@ fn Tree::pivot_held_side(self : Tree, at : Int, x0 : Double, x1 : Double) -> Dou
     // (a row: where along it is what is beside it, no side)
     guard (match h.flex.style.direction { .Column | .ColumnReverse => true, _ => false }) else { return mid }
     // (what scrolls: what it holds is laid where it is scrolled, no side of what shows)
-    guard h.scroll_held < 0 else { break }
+    guard h.scroll_held() < 0 else { break }
     let c = self.nodes[cur]
     let (inset_l, inset_r) = self.insets_across(hi)
     let in_w = h.flex.width - inset_l - inset_r
@@ -7594,7 +7561,7 @@ fn Tree::drawn_room_of(self : Tree, at : Int) -> (Double, Double) {
   let mut cw = self.nodes[at].flex.width
   while true {
     let n = self.nodes[cur]
-    if !n.live || n.slot || draws_of(n) {
+    if !n.live || n.slot() || draws_of(n) {
       break
     }
     let (il, ir) = self.insets_across(cur)
@@ -7693,7 +7660,7 @@ fn draws_of(n : Node) -> Bool {
   !l.extra_part.shapes.is_empty() ||
   !l.extra_part.lines.is_empty() ||
   l.extra_part.picture is Some(_) ||
-  n.hosted
+  n.hosted()
 }
 
 ///|
@@ -7708,7 +7675,7 @@ fn words_alone(n : Node) -> Bool {
   l.extra_part.shapes.is_empty() &&
   l.extra_part.lines.is_empty() &&
   l.extra_part.picture is Option::None &&
-  !n.hosted
+  !n.hosted()
 }
 
 ///|
@@ -7747,7 +7714,7 @@ fn Tree::drawn_box_of(self : Tree, at : Int, lines? : Bool, words? : signals::Re
   let row_end = signals::ref_new(false)
   // (`p`: the first holding `i` that is no slot, -1 none; `side`: how what holds it is laid, 0 none yet)
   let box_cap = box; let end_laid_cap = end_laid; let lines_cap = lines; let row_end_cap = row_end; let row_start_cap = row_start; let self_cap_2 = self; let spans_cap = spans; let widest_cap = widest; ()
-  tree_drawn_box_of_take(box_cap, end_laid_cap, lines_cap, row_end_cap, row_start_cap, self_cap_2, spans_cap, widest_cap, at, 0.0, 0.0, if self.nodes[at].slot { self.box_holder(at) } else { -1 }, 0)
+  tree_drawn_box_of_take(box_cap, end_laid_cap, lines_cap, row_end_cap, row_start_cap, self_cap_2, spans_cap, widest_cap, at, 0.0, 0.0, if self.nodes[at].slot() { self.box_holder(at) } else { -1 }, 0)
   words.v = 0
   guard lines && box[2] >= box[0] else { return (box[0], box[1], box[2], box[3]) }
   let w = self.nodes[at].flex.width
@@ -8107,7 +8074,7 @@ fn Tree::rows_list_nested_said(self : Tree, at : Int) -> Option[String] {
       let list_of = fn(i : Int) { if self.nodes[i].parent >= 0 { self.nodes[i].parent } else { i } }
       return Some("a page's list made in a row of another page's list (View::scrolls_window in a row of one): the outer's rows after it would not be put on its host's grid; the inner made at \{place(list_of(at))}, in the row made at \{place(row)}, of the list made at \{place(list_of(p))}",)
     }
-    if !self.nodes[p].slot {
+    if !self.nodes[p].slot() {
       row = p
     }
     p = self.nodes[p].parent
@@ -8120,7 +8087,7 @@ fn Tree::rows_list_nested_said(self : Tree, at : Int) -> Option[String] {
 fn Tree::first_row(self : Tree, at : Int) -> Int {
   for k in self.nodes[at].kids() {
     let m = self.nodes[k]
-    if m.slot {
+    if m.slot() {
       let r = self.first_row(k)
       if r >= 0 {
         return r
@@ -8140,9 +8107,9 @@ fn Tree::rows_laid_y(self : Tree, at : Int) -> Double {
   let mut i = at
   while i >= 0 {
     let m = self.nodes[i]
-    if !m.slot {
+    if !m.slot() {
       y = y + m.flex.top
-      if m.parent >= 0 && self.nodes[m.parent].scroll_held == i {
+      if m.parent >= 0 && self.nodes[m.parent].scroll_held() == i {
         y = y + m.look.dy + self.scroll_off_y_now(m)
       }
     }
@@ -8239,7 +8206,7 @@ pub fn View::placed_window_now(self : View) -> (Double, Double, Double, Double) 
   let mut i = self.at
   while i >= 0 {
     let m = self.tree.nodes[i]
-    if !m.slot {
+    if !m.slot() {
       x = x + m.lx
       y = y + m.ly
       // (and as far as a column scrolled it as it was placed (Node's scroll_shown): what it was placed by, not what the
@@ -8274,7 +8241,7 @@ pub fn View::placed_window_base_now(self : View) -> (Double, Double, Double, Dou
   let mut i = self.at
   while i >= 0 {
     let m = self.tree.nodes[i]
-    if !m.slot {
+    if !m.slot() {
       x = x + m.lx - m.motion.placed_overlay_dx
       y = y + m.ly - m.motion.placed_overlay_dy
       if m.scroll_off is Some(_) {
@@ -8299,7 +8266,7 @@ pub fn Tree::placed_against_laid(self : Tree, id : NodeId) -> Option[(Bool, Doub
   guard id.at >= 0 && id.at < self.nodes.length() else { return Option::None }
   let n = self.nodes[id.at]
   guard n.live && n.gen == id.gen else { return Option::None }
-  Some((n.placed, n.lw, n.lh, n.flex.width, n.flex.height))
+  Some((n.placed(), n.lw, n.lh, n.flex.width, n.flex.height))
 }
 
 ///|
@@ -8369,7 +8336,7 @@ fn Tree::after_bindings_run(self : Tree) -> Unit {
 /// (none of what is made for that change, or since the last was placed).
 pub fn View::was_placed(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  n.placed
+  n.placed()
 }
 
 ///|
@@ -8721,7 +8688,7 @@ fn Tree::top_of(self : Tree, at : Int) -> Int {
   let mut i = at
   let mut top = -1
   while i > 0 {
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       top = i
     }
     i = self.nodes[i].parent
@@ -9548,7 +9515,7 @@ pub fn View::fit_keeps(self : View, into w : Live[Option[Double]], loc~ : String
 pub fn View::left_out(self : View) -> Bool {
   self.tree.outs_said.get()
   match self.live() {
-    Some(n) => n.out
+    Some(n) => n.out()
     Option::None => false
   }
 }
@@ -9764,7 +9731,7 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
           Option::None => ()
         }
       }
-      if n.hosted || n.input.bit(input_modal) {
+      if n.hosted() || n.input.bit(input_modal) {
         break
       }
       i = n.parent
@@ -10012,7 +9979,7 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
       n.input.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.bit(input_top_row) ||
-      (n.hosted && signals::untracked(fn() { there(cid) })) {
+      (n.hosted() && signals::untracked(fn() { there(cid) })) {
         hits.push(cid)
       }
     }
@@ -10054,7 +10021,7 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
     let mut i = hit.at
     while i >= 0 {
       let n = self.nodes[i]
-      chain.push((NodeId::{ at: i, gen: n.gen }, n.hosted, n.input.wheel_said))
+      chain.push((NodeId::{ at: i, gen: n.gen }, n.hosted(), n.input.wheel_said))
       if n.input.bit(input_wheel_passes) {
         through = Some(NodeId::{ at: i, gen: n.gen })
         break
@@ -10067,7 +10034,7 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
       guard self.nodes[0].live else { break }
       let n = self.nodes[id.at]
       guard n.live && n.gen == id.gen && !self.wheelless_at(id.at) else { continue }
-      if hosted && n.hosted {
+      if hosted && n.hosted() {
         theirs = true
         if signals::untracked(fn() { old(id) }) {
           wheel_last.took_at = id.at
@@ -10144,7 +10111,7 @@ fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : D
     return WheelFast::Walk
   }
   let n = self.nodes[took.at]
-  guard !n.hosted && n.input.wheel_said == self.wheel_hit_took_said && n.input.on_wheel is Some(f) else {
+  guard !n.hosted() && n.input.wheel_said == self.wheel_hit_took_said && n.input.on_wheel is Some(f) else {
     self.wheel_hit_valid = false
     return WheelFast::Walk
   }
@@ -10176,7 +10143,7 @@ fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : D
 fn Tree::wheel_hit_keep(self : Tree, x : Double, y : Double, hits : Array[NodeId], found : NodeId, took : NodeId) -> Unit {
   guard !hit_walk_whole.v && !self.flies_now() && self.alive_id(took) && self.alive_id(found) else { return }
   let n = self.nodes[took.at]
-  guard !n.hosted && n.input.on_wheel is Some(_) else { return }
+  guard !n.hosted() && n.input.on_wheel is Some(_) else { return }
   guard found == took || self.holds_at(took.at, found.at) else { return }
   let mut among = false
   for h in hits {
@@ -10245,7 +10212,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     stack.truncate(stack.length() - 1)
     let m = self.nodes[at]
     guard m.live else { continue }
-    if m.hosted ||
+    if m.hosted() ||
     m.input.on_wheel is Some(_) ||
     m.input.bit(input_wheel_passes) ||
     m.input.bit(input_top_row) {
@@ -10476,7 +10443,7 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
       let ch = n0.drawn_h()
       if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false) {
         let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-        if takes(cid.at) || n.input.on_drag is Some(_) || n.input.on_press is Some(_) || n.input.bit(input_top_row) || n.hosted {
+        if takes(cid.at) || n.input.on_drag is Some(_) || n.input.on_press is Some(_) || n.input.bit(input_top_row) || n.hosted() {
           found.v = Some(cid)
         }
       }
@@ -10497,7 +10464,7 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
         then(n, (x - nx) / ns, (y - ny) / ns, t)
         break
       }
-      if n.hosted || n.input.bit(input_modal) {
+      if n.hosted() || n.input.bit(input_modal) {
         break
       }
       i = n.parent
@@ -10657,7 +10624,7 @@ pub fn View::on_drag(self : View, f : (Drag) -> Unit, fingers? : Int, whole? : B
   n.set_fingers(if fingers < 1 { 1 } else { fingers })
   n.set_drags_whole(whole)
   n.set_drag_captures(captures)
-  n.drag_said = n.drag_said + 1
+  n.set_drag_said(n.drag_said() + 1)
   // (a raw on_drag, or a gesture said anew: answering a hold alone only where the gesture says so after it)
   if n.input.owned { n.input.hold_only = Option::None }
   self.drag_ended()
@@ -10743,7 +10710,7 @@ pub fn View::takes(self : View, areas : (Double, Double, Double) -> Array[(Doubl
 /// drawing under it its own targets.
 pub fn View::hosted_takes(self : View, f : (Double, Double, Double) -> Bool) -> View {
   // (a node of the tree's own says where it takes one as rects, View::takes: what a host under it is told the same)
-  if self.live() is Some(n) && !n.hosted {
+  if self.live() is Some(n) && !n.hosted() {
     halt::saying("hosted_takes of a node hosting nothing: View::takes", loc="ui/src/view/view.pion:8825:5")
   }
   self.takes_so(Takes::AsHosted(f))
@@ -10859,7 +10826,7 @@ pub fn Tree::hold_lost_in(self : Tree, at : Int) -> Unit {
     Some(f) => {
       let t = self.cause_now()
       let fingers = self.fingers_off()
-      let said = n.drag_said
+      let said = n.drag_said()
       signals::untracked(fn() {
         for g in fingers {
           // (each told only while the node and this on_drag are still its: what one told let go of hears no more)
@@ -11020,7 +10987,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
         }
         // (called off, all of it: the hold and the fingers let go of first, then each finger down told so while the node
         // and this on_drag are still its: what one told let go of hears no more)
-        let said = n.drag_said
+        let said = n.drag_said()
         let off = fn() {
           self.held_to(Option::None)
           let fingers = self.fingers_off()
@@ -11117,7 +11084,7 @@ fn Tree::tracked(self : Tree, finger : Int, down : Bool, track : Array[(Double, 
 /// Whether node `n` is still `id` and its on_drag still the saying `said` (not let go, not said anew: even with the same
 /// function, a saying of its own).
 fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
-  n.live && n.gen == id.gen && n.input.on_drag is Some(_) && n.drag_said == said
+  n.live && n.gen == id.gen && n.input.on_drag is Some(_) && n.drag_said() == said
 }
 
 ///|
@@ -11423,8 +11390,8 @@ fn Tree::tell_life(self : Tree, at : Int, notice : LifeNotice) -> Unit {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
   let n = self.nodes[at]
   let leaving = notice is LifeNotice::Leaving
-  if n.leave_told != leaving {
-    n.leave_told = leaving
+  if n.leave_told() != leaving {
+    n.set_leave_told(leaving)
     let callbacks = if leaving { n.life.leavings } else { n.life.backs }
     if !callbacks.is_empty() {
       let fs = callbacks.copy()
@@ -12279,8 +12246,8 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if !in_subtree {
     if parent >= 0 {
       self.nodes[parent].remove_kid(at)
-      if n.inputs_in != 0 {
-        self.inputs_count(parent, -n.inputs_in)
+      if n.inputs_in() != 0 {
+        self.inputs_count(parent, -n.inputs_in())
       }
       self.marked_up(parent, true, true, false, false, true)
       // (what reads where its siblings are, Tree::track_order_of, told: one fewer before those after it)
@@ -12298,7 +12265,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
-  if n.slot {
+  if n.slot() {
     self.slot_order_revs.remove(at)
   }
   // invalidate reused_root and comes caches on detach
@@ -12310,8 +12277,8 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       self.holder_let_go(at)
     }
   }
-  if n.inputs_in != 0 {
-    n.inputs_in = 0
+  if n.inputs_in() != 0 {
+    n.set_inputs_in(0)
     self.perf.inputs_rev = self.perf.inputs_rev + 1
   }
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
@@ -12377,7 +12344,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     if n.input.owned { n.input.takes_ver = Option::None }
   }
   n.let_go_life()
-  n.leave_told = false
+  n.set_leave_told(false)
   self.buttons_clear_at(at)
   // (a back gesture it held: let go of with it, nothing more told it)
   match self.backing {
@@ -12388,7 +12355,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     Some((f, _)) if f.at == at && f.gen == gen => self.forwarding = Option::None
     _ => ()
   }
-  if n.input.said is Some(_) || n.hosted || n.scroll_held >= 0 {
+  if n.input.said is Some(_) || n.hosted() || n.scroll_held() >= 0 {
     self.kids_seek_invalidate()
   }
   if n.look.pivot.drawn() { self.drawn_pivots_add(-1) }
@@ -12400,7 +12367,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.input.bones != 0L { self.bones_set -= 1 }
   self.drawn_clear_set(n, Option::None)
   self.drag_ended_at(at)
-  n.drag_said = n.drag_said + 1
+  n.set_drag_said(n.drag_said() + 1)
   // (held: let go of with it, nothing more told it, nothing of it handed to what is made in its place)
   match self.held {
     Some(h) if h.at == at && h.gen == gen => self.held_to(Option::None)
@@ -12478,8 +12445,8 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   if parent >= 0 && self.nodes[parent].live {
     let p = self.nodes[parent]
     p.remove_kid(at)
-    if n.inputs_in != 0 {
-      self.inputs_count(parent, -n.inputs_in)
+    if n.inputs_in() != 0 {
+      self.inputs_count(parent, -n.inputs_in())
     }
   }
   n.parent = -1
@@ -12492,8 +12459,8 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
       self.holder_let_go(at)
     }
   }
-  if n.inputs_in != 0 {
-    n.inputs_in = 0
+  if n.inputs_in() != 0 {
+    n.set_inputs_in(0)
     self.perf.inputs_rev = self.perf.inputs_rev + 1
   }
   if n.kids().length() == 1 {
@@ -12557,7 +12524,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     Some((f, _)) if f.at == at && f.gen == gen => self.forwarding = Option::None
     _ => ()
   }
-  if n.input.said is Some(_) || n.hosted || n.scroll_held >= 0 {
+  if n.input.said is Some(_) || n.hosted() || n.scroll_held() >= 0 {
     self.kids_seek_invalidate()
   }
   if n.look.pivot.drawn() {
@@ -12625,7 +12592,7 @@ pub fn View::lays_out_alone(self : View) -> View {
 fn View::slot(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
   let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), has_loc=true, loc=loc)
-  self.tree.nodes[v.at].slot = true
+  self.tree.nodes[v.at].set_slot(true)
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
   // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
@@ -12649,7 +12616,7 @@ fn Tree::boxes(self : Tree, at : Int, into : Array[flex::Node]) -> Unit {
   self.work.boxes_walked += 1
   let n = self.nodes[at]
   guard n.live else { return }
-  if n.slot {
+  if n.slot() {
     for k in n.kids() {
       self.boxes(k, into)
     }
@@ -12669,7 +12636,7 @@ fn View::box_appended(self : View, child : Int) -> Unit {
     return
   }
   let mut at = self.at
-  while self.tree.nodes[at].slot && self.tree.nodes[at].parent >= 0 {
+  while self.tree.nodes[at].slot() && self.tree.nodes[at].parent >= 0 {
     let parent = self.tree.nodes[at].parent
     let siblings = self.tree.nodes[parent].kids()
     if parent == 0 || siblings.length() == 0 || siblings[siblings.length() - 1] != at {
@@ -12710,14 +12677,14 @@ fn View::box_appended(self : View, child : Int) -> Unit {
 /// slot holding it) put again in order, it marked to be laid out, the order to be made again.
 fn View::boxes_again(self : View) -> Unit {
   let mut at = self.at
-  while self.tree.nodes[at].slot && self.tree.nodes[at].parent >= 0 {
+  while self.tree.nodes[at].slot() && self.tree.nodes[at].parent >= 0 {
     at = self.tree.nodes[at].parent
   }
   if self.tree.boxes_held > 0 {
     // (a change making many at once, each_inner's: put again once as it ends, not once for each, n² for n rows)
     let n = self.tree.nodes[at]
-    if !n.boxes_due {
-      n.boxes_due = true
+    if !n.boxes_due() {
+      n.set_boxes_due(true)
       self.tree.boxes_held_at.push(at)
     }
     return
@@ -12786,7 +12753,7 @@ fn Tree::boxes_flushed(self : Tree) -> Unit {
     let at = self.boxes_held_at[i]
     i = i + 1
     let n = self.nodes[at]
-    n.boxes_due = false
+    n.set_boxes_due(false)
     if n.live {
       self.boxes_put(at)
     }
@@ -12799,7 +12766,7 @@ fn Tree::boxes_flushed(self : Tree) -> Unit {
 /// out): none where it lays out none (an empty slot).
 fn Tree::last_box(self : Tree, at : Int) -> Option[flex::Node] {
   let n = self.nodes[at]
-  if !n.slot {
+  if !n.slot() {
     return Some(n.flex)
   }
   let mut i = n.kids().length() - 1
@@ -12833,7 +12800,7 @@ fn Tree::box_before(self : Tree, at : Int) -> Option[flex::Node] {
       }
       j = j - 1
     }
-    if !self.nodes[p].slot {
+    if !self.nodes[p].slot() {
       return Option::None
     }
     c = p
@@ -12861,7 +12828,7 @@ pub fn View::box_holder(self : View) -> Option[View] {
 /// The node that lays out node `at`'s box: the first not a slot holding it; none where none does.
 fn Tree::box_holder(self : Tree, at : Int) -> Int {
   let mut h = self.nodes[at].parent
-  while h >= 0 && self.nodes[h].slot {
+  while h >= 0 && self.nodes[h].slot() {
     h = self.nodes[h].parent
   }
   h
@@ -12887,9 +12854,9 @@ fn Tree::box_one_more(self : Tree) -> Bool {
 /// put again whole anyway, nor where the box before it is not among its holder's (all put again then).
 fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  guard !n.slot && n.parent >= 0 else { return false }
+  guard !n.slot() && n.parent >= 0 else { return false }
   let h = self.box_holder(at)
-  guard h > 0 && !self.nodes[h].boxes_due else { return false }
+  guard h > 0 && !self.nodes[h].boxes_due() else { return false }
   let children = self.nodes[h].flex.children
   let pos = match self.box_before(at) {
     Option::None => 0
@@ -12921,7 +12888,7 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
 /// be laid out, the order to be made again there. Whether it was: not where `h` is due to be put again whole anyway or
 /// does not hold it.
 fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
-  guard h > 0 && h < self.nodes.length() && self.nodes[h].live && !self.nodes[h].boxes_due else { return false }
+  guard h > 0 && h < self.nodes.length() && self.nodes[h].live && !self.nodes[h].boxes_due() else { return false }
   let children = self.nodes[h].flex.children
   let i = match collections::arr_search_by(children, fn(c) { physical_equal(c, b) }) {
     Some(i) => i
@@ -12960,7 +12927,7 @@ fn View::drop(self : View, v : View) -> Unit {
   }
   // (its box, as it laid one out: taken out of its holder's by itself below, not all of them put again)
   let own = match v.live() {
-    Some(m) if !m.slot => Some(m.flex)
+    Some(m) if !m.slot() => Some(m.flex)
     _ => None
   }
   let said = if self.tree.boxes_kept { self.tree.leave_quiet_taken(v.at) } else { Option::None }
@@ -12969,7 +12936,7 @@ fn View::drop(self : View, v : View) -> Unit {
   v.let_go()
   guard self.live() is Some(n) else { return }
   n.remove_kid(v.at)
-  let h = if n.slot { self.tree.box_holder(self.at) } else { self.at }
+  let h = if n.slot() { self.tree.box_holder(self.at) } else { self.at }
   let was = (self.tree.quiet_said, self.tree.room_said)
   self.tree.quiet_said = said
   self.tree.room_said = Some(room)
@@ -13019,12 +12986,12 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   }
   n.remove_kid(v.at)
   // (what takes a point in it held by what held it no more)
-  if m.inputs_in != 0 {
-    self.tree.inputs_count(self.at, -m.inputs_in)
+  if m.inputs_in() != 0 {
+    self.tree.inputs_count(self.at, -m.inputs_in())
   }
   if self.tree.walk_from >= 0 {
-    if m.unwalked_from < 0 || self.tree.walk_from < m.unwalked_from {
-      m.unwalked_from = self.tree.walk_from
+    if m.unwalked_from() < 0 || self.tree.walk_from < m.unwalked_from() {
+      m.set_unwalked_from(self.tree.walk_from)
     }
   }
   for a in self.tree.alone_laid {
@@ -13034,13 +13001,13 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
         k = self.tree.nodes[k].parent
       }
       if k == v.at {
-        if m.unwalked_from < 0 || a.1 < m.unwalked_from {
-          m.unwalked_from = a.1
+        if m.unwalked_from() < 0 || a.1 < m.unwalked_from() {
+          m.set_unwalked_from(a.1)
         }
         let mut j = self.tree.nodes[a.0].parent
         while j >= 0 && j != v.at {
           let jn = self.tree.nodes[j]
-          if !jn.slot {
+          if !jn.slot() {
             jn.flex.dirty = true
           }
           j = jn.parent
@@ -13051,8 +13018,8 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
         while p >= 0 && p != a.0 {
           p = self.tree.nodes[p].parent
         }
-        if p == a.0 && (m.unwalked_from < 0 || a.1 < m.unwalked_from) {
-          m.unwalked_from = a.1
+        if p == a.0 && (m.unwalked_from() < 0 || a.1 < m.unwalked_from()) {
+          m.set_unwalked_from(a.1)
         }
       }
     }
@@ -13071,8 +13038,8 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
-  let h = if n.slot { self.tree.box_holder(self.at) } else { self.at }
-  let own = if !m.slot { Some(m.flex) } else { None }
+  let h = if n.slot() { self.tree.box_holder(self.at) } else { self.at }
+  let own = if !m.slot() { Some(m.flex) } else { None }
   match own {
     Some(b) if self.tree.box_taken_out(h, b) => ()
     _ => self.boxes_again()
@@ -13553,10 +13520,10 @@ fn View::take_in(self : View, v : View) -> Unit {
   } else {
     self.tree.combobox_scope_reparented = true
   }
-  if m.inputs_in != 0 {
-    self.tree.inputs_count(self.at, m.inputs_in)
+  if m.inputs_in() != 0 {
+    self.tree.inputs_count(self.at, m.inputs_in())
   }
-  if m.slot {
+  if m.slot() {
     self.boxes_again()
   } else {
     self.box_appended(v.at)
@@ -13900,7 +13867,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
           Some((was, v)) => {
             // (one over what holds it, or along a row it makes no way along, took none of the column's room)
             let (tall, fill) = if v.live() is Some(n) && slot.tree.makes_way(v.at) {
-              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming && n.flex.style.come_fill())
+              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming() && n.flex.style.come_fill())
             } else {
               (0.0, false)
             }
@@ -14466,7 +14433,7 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
       for let mut mi = 0; mi < made.length(); mi = mi + 1 {
         let v = made[mi]
         let m = tree.nodes[v]
-        if !(!m.slot && tree.box_taken_out(h, m.flex) && tree.box_put_in(v)) {
+        if !(!m.slot() && tree.box_taken_out(h, m.flex) && tree.box_put_in(v)) {
           one_by_one = false
           break
         }
@@ -14728,7 +14695,7 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
   // (a modal layer back: over what is held again)
   self.tree.modals_told(within=v.at)
   // (closing its way: what it binds woken, its way made again from as tall as it is)
-  if n.coming {
+  if n.coming() {
     match n.motion.come_wake {
       Some(wake) => {
         if n.motion.owned { n.motion.come_wake = Option::None }
@@ -14787,7 +14754,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   // way a cause set it on, turned back by an answer (a show's shown again as it closes), turns back on that way as
   // it would for a cause: that way is the cause's still, and stopped dead or done at once it jumps)
   // (and where only a transition moves it, told outside one: at once, transition.pion)
-  ((n.coming && n.flex.style.come_to() <= 0.0 && to > 0.0) ||
+  ((n.coming() && n.flex.style.come_to() <= 0.0 && to > 0.0) ||
     (!answered.v && !tree.answer_holds(v.at) && tree.transition_gate(v.at))) else {
     // (made or let go at once as an answer told it, or outside a transition: marked so, for what judges how what moves
     // goes)
@@ -14827,14 +14794,14 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     }
     _ => {
       st.set_come_curtain(Option::None)
-      let anew = anew && n.coming && come.come_at == at
-      let (from, speed) = match (n.coming, flex::come_state(st, at)) {
+      let anew = anew && n.coming() && come.come_at == at
+      let (from, speed) = match (n.coming(), flex::come_state(st, at)) {
         (true, Some((tall, speed))) if !anew => (tall, speed)
         _ => (from, 0.0)
       }
       // (from nothing or to nothing, or turned back on such a way: what a box taking no room holding nothing opens or
       // closes its padding by (flex's come_fill, Style's gone_empty); not one in another's place, from as tall as that was)
-      come.come_fill = to <= 0.0 || from <= 0.0 || (n.coming && come.come_fill && !anew) || fill
+      come.come_fill = to <= 0.0 || from <= 0.0 || (n.coming() && come.come_fill && !anew) || fill
       // (a structure's way a Move, whatever a height change declared said before; a height change declared its own; a list
       // key's its page said, which leads its group's: View::scrolls_window `comes_way` / `goes_way`)
       let spec = match (spec, collections::ordered_map_get_mapkey(tree.come_ways_said, v.at)) {
@@ -14845,7 +14812,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
           Some(w)
         }
         // (said again in the same change, from elsewhere (as a send sets it out from what is given back): still its page's)
-        (None, None) if n.coming && come.come_at == at =>
+        (None, None) if n.coming() && come.come_at == at =>
         match collections::ordered_map_get_mapkey(tree.come_ways_lead, v.at) {
           Some(w) => Some(w)
           Option::None => if n.input.bit(input_list_key_way) { come.come_spec } else { spec }
@@ -14892,7 +14859,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     Some((true, _)) if !come.come_across && list != own => tree.rows_grid
     _ => 0.0
   }
-  n.coming = true
+  n.set_coming(true)
   if n.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
@@ -14920,7 +14887,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     let owner_depth = signals::push_owner(Option::None)
     let stop = tree.queued(fn() {
       said.get()
-      if tree.nodes[vat].coming {
+      if tree.nodes[vat].coming() {
         Some(tree.drawn_at())
       } else {
         None
@@ -14949,7 +14916,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       tree.layout_marked_at(vat)
       // (how it is cut told again only as that changes: as tall as it is laid out at each step of its way, it is made
       // again where it is placed, Tree::place)
-      let clips = m.motion.clips_said || (m.coming && !m.motion.come_uncut)
+      let clips = m.motion.clips_said || (m.coming() && !m.motion.come_uncut)
       if clips != m.look.clips() {
         m.set_look_clips(clips)
         tree.look_marked_at(vat)
@@ -14972,7 +14939,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   if to >= 1.0 {
     // (there as its way, as long as a Move as far as it is laid out first, ends: Style's come_ends)
     signals::after_flush(fn() {
-      guard v.live() is Some(m) && m.coming && st.come_at() == at && st.come_to() >= 1.0 else { return }
+      guard v.live() is Some(m) && m.coming() && st.come_at() == at && st.come_to() >= 1.0 else { return }
       tree.measured_now()
       if m.motion.come_uncut || m.motion.come_open_top {
         match m.motion.come_said {
@@ -15013,7 +14980,7 @@ fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -
     match collections::ordered_map_get_mapkey(self.list_inner, list) {
       Some((joins, inner)) if list != own => {
         // (those let go or come to their way's end forgotten as one more is kept)
-        let kept = collections::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming && w.at != v.at })
+        let kept = collections::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming() && w.at != v.at })
         inner.clear()
         inner.extend(kept)
         inner.push(v)
@@ -15089,7 +15056,7 @@ fn View::list_keeps_inner(self : View, at : Int, joins : Bool) -> Unit {
 /// on its way: none where it keeps none (Tree's list_inner).
 fn Tree::list_inner_at(self : Tree, at : Int, at_ms : Double) -> Array[View] {
   match collections::ordered_map_get_mapkey(self.list_inner, at) {
-    Some((_, inner)) => collections::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming && m.flex.style.come_at() == at_ms })
+    Some((_, inner)) => collections::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at_ms })
     Option::None => []
   }
 }
@@ -15114,7 +15081,7 @@ fn style_in_flow(st : flex::Style) -> Bool {
 /// there (Tree::column_items), never as its own box of none; what is DisplayNone or PositionType::Absolute is none.
 fn Tree::column_tall(self : Tree, at : Int) -> Double {
   let n = self.nodes[at]
-  if !n.slot {
+  if !n.slot() {
     return if style_in_flow(n.flex.style) { self.measured_height_of(n.flex, n.flex.width) } else { 0.0 }
   }
   let mut h = 0.0
@@ -15138,7 +15105,7 @@ fn Tree::y_in_held(self : Tree, held_at : Int, target_at : Int, width : Double) 
   }
   let held = self.nodes[held_at]
   let target = self.nodes[target_at]
-  if !held.live || !target.live || held.slot || target.slot {
+  if !held.live || !target.live || held.slot() || target.slot() {
     return Option::None
   }
   if held_at == target_at {
@@ -15151,7 +15118,7 @@ fn Tree::y_in_held(self : Tree, held_at : Int, target_at : Int, width : Double) 
     if !n.live {
       return Option::None
     }
-    if !n.slot {
+    if !n.slot() {
       rev.push(n.flex)
     }
     if i == held_at {
@@ -15178,7 +15145,7 @@ fn Tree::y_in_held(self : Tree, held_at : Int, target_at : Int, width : Double) 
 /// never frees, kept with the tree on every call)
 fn Tree::column_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {
   for k in self.nodes[at].kids() {
-    if self.nodes[k].slot {
+    if self.nodes[k].slot() {
       self.column_items_into(k, out)
     } else {
       out.push(k)
@@ -15201,7 +15168,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   let at = g.at
   // (set off at its moment and not let go or set off again since: still of it)
   let live = collections::arr_filter(views, fn(w) {
-    w.live() is Some(m) && m.coming && m.flex.style.come_at() == at
+    w.live() is Some(m) && m.coming() && m.flex.style.come_at() == at
   })
   // (what comes measured at the group's moment, how tall it goes to known: come_height's; in the middle of a layout,
   // none is, and the group waits for it)
@@ -15256,7 +15223,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       return
     }
     let m = self.nodes[k]
-    guard m.live && m.coming else { return }
+    guard m.live && m.coming() else { return }
     let ms = m.flex.style
     if ms.come_at() < at && at < ms.come_ends() {
       under_way.push(k)
@@ -15269,7 +15236,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     Some((true, inner)) => {
       let kept = collections::arr_filter(inner, fn(w) {
         w.live() is Some(m) &&
-        m.coming &&
+        m.coming() &&
         !(m.flex.style.come_ends() == m.flex.style.come_ends() && m.flex.style.come_ends() <= at)
       })
       inner.clear()
@@ -15430,13 +15397,13 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   let st = m.flex.style
   // (its way made longer since this moment was asked for (a group it went on in set out later, on a way said: Tree's
   // come_group_settle, a list's send set-out): at rest at the end it has now, not before)
-  if m.coming && st.come_ends() == st.come_ends() && st.come_ends() > tree.cause_now() + 0.001 {
+  if m.coming() && st.come_ends() == st.come_ends() && st.come_ends() > tree.cause_now() + 0.001 {
     (m.motion.come_off)()
     m.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(tree, v, m) })
     tree.hand_at_end(st.come_ends())
     return
   }
-  m.coming = false
+  m.set_coming(false)
   if m.draw_flag(node_structure_box) {
     tree.structure_row_sync_one(v.at)
   }
@@ -15480,7 +15447,7 @@ fn Tree::nowhere_at(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let pn = self.nodes[p]
-    if !pn.slot && pn.flex.style.display == flex::DisplayNone {
+    if !pn.slot() && pn.flex.style.display == flex::DisplayNone {
       return true
     }
     p = pn.parent
@@ -15618,7 +15585,7 @@ struct Swap {
 /// The node laying out node `at` (past the slots holding it).
 fn Tree::column_of(self : Tree, at : Int) -> Int {
   let mut p = self.nodes[at].parent
-  while p >= 0 && self.nodes[p].slot {
+  while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
   p
@@ -15683,7 +15650,7 @@ fn Tree::takes_room(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   if !n.live {
     false
-  } else if n.slot {
+  } else if n.slot() {
     for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
       if self.takes_room(n.kids()[ki]) {
         return true
@@ -15730,7 +15697,7 @@ fn Tree::in_column(self : Tree, at : Int) -> Bool {
     return false
   }
   let mut p = n.parent
-  while p >= 0 && self.nodes[p].slot {
+  while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
   p >= 0 && self.nodes[p].flex.style.direction == flex::FlexDirection::Column
@@ -15870,7 +15837,7 @@ fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     // (in its bones: not there yet, View::bones)
-    if self.nodes[i].left_at >= 0.0 || self.nodes[i].inert || self.nodes[i].out || self.nodes[i].input.bones != 0L {
+    if self.nodes[i].left_at >= 0.0 || self.nodes[i].inert() || self.nodes[i].out() || self.nodes[i].input.bones != 0L {
       return true
     }
     i = self.nodes[i].parent
@@ -15898,7 +15865,7 @@ fn Tree::held_from_root(self : Tree, at : Int) -> Bool {
 fn Tree::out_at(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
-    if self.nodes[i].out {
+    if self.nodes[i].out() {
       return true
     }
     i = self.nodes[i].parent
@@ -15934,7 +15901,7 @@ pub fn Tree::list_motion_row_of(self : Tree, id : NodeId) -> Option[(NodeId, Int
   let mut cur = id.at
   while cur >= 0 {
     let m = self.nodes[cur]
-    if !m.live || m.out {
+    if !m.live || m.out() {
       return Option::None
     }
     ga = ga * m.look.extra_part.group_alpha
@@ -15951,7 +15918,7 @@ pub fn Tree::list_motion_row_of(self : Tree, id : NodeId) -> Option[(NodeId, Int
   if slot_at < 0 || slot_at >= self.nodes.length() || !self.nodes[slot_at].live {
     return Option::None
   }
-  Some((NodeId::{ at: row_at, gen: row.gen }, slot_at, row.coming || row.left_at >= 0.0, ga))
+  Some((NodeId::{ at: row_at, gen: row.gen }, slot_at, row.coming() || row.left_at >= 0.0, ga))
 }
 
 ///|
@@ -16485,12 +16452,12 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     if n.gen != gen || n.live {
       continue
     }
-    n.leave_told = false
+    n.set_leave_told(false)
     self.buttons_clear_at(at)
     // clear quiet_cycles side-table entry on drain_parked_garbage
     self.quiet_cycles_clear_node(at)
     self.drawn_clear_set(n, Option::None)
-    n.drag_said = n.drag_said + 1
+    n.set_drag_said(n.drag_said() + 1)
     self.key_delegates.remove(at)
     self.combobox_scope_revs.remove(at)
     if self.node_looks_n > 0 {
@@ -17640,9 +17607,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     // (what was laid out alone and not placed by that layout yet, what holds it placed by another: placed by it now)
     for a in self.alone_laid {
       let an = self.nodes[a.0]
-      if an.live && !an.slot && self.held_from_root(a.0) {
+      if an.live && !an.slot() && self.held_from_root(a.0) {
         let alg = an.flex.laid_out_at()
-        if alg >= 0 && alg != an.walked_gen {
+        if alg >= 0 && alg != an.walked_gen() {
           self.walk(a.0, gen, true)
         }
       }
@@ -17661,7 +17628,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // (placed or faded by its own: it alone composed again)
   for at in self.places_due {
     let n = self.nodes[at]
-    if n.live && n.place_due {
+    if n.live && n.place_due() {
       self.work.visited = self.work.visited + 1
       self.place(at)
     }
@@ -17691,7 +17658,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   }
   for at in self.looks_due {
     let n = self.nodes[at]
-    if n.live && n.look_due {
+    if n.live && n.look_due() {
       self.work.visited = self.work.visited + 1
       self.made_again(at)
     }
@@ -17901,8 +17868,8 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
 /// that moved what it holds under the pointer.
 fn Tree::scroll_shown_list(self : Tree, at : Int, t : Double) -> Bool {
   let n = self.nodes[at]
-  guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { return false }
-  let h = self.nodes[n.scroll_held]
+  guard n.live && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() else { return false }
+  let h = self.nodes[n.scroll_held()]
   let mut under_pointer = false
   match h.scroll_off {
     Some(o) if h.live => {
@@ -18053,7 +18020,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
     while i >= 0 {
       let n = self.nodes[i]
       match n.input.shows {
-        Some(_) if n.scroll_held >= 0 && came != n.scroll_held => ()
+        Some(_) if n.scroll_held() >= 0 && came != n.scroll_held() => ()
         Some(f) => {
           let (vx, vy, vs) = self.placed(i)
           if n.input.bit(input_shows_across) {
@@ -18067,7 +18034,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
             // (brought for the focus by a column down which it scrolls: kept in sight by it as its room changes, from
             // the room it is in now: Tree::holds_now)
             match (holds, n.input.shows_room) {
-              (Some(still), Some(room)) if n.scroll_held >= 0 =>
+              (Some(still), Some(room)) if n.scroll_held() >= 0 =>
               self.focus_holds.set(i, (id, within, still, signals::ref_new(signals::untracked(room))))
               _ => ()
             }
@@ -18120,7 +18087,7 @@ fn Tree::outs_told(self : Tree) -> Unit {
   self.hits_bump()
   signals::start_batch()
   for at in gone {
-    if self.nodes[at].live && self.nodes[at].out {
+    if self.nodes[at].live && self.nodes[at].out() {
       match self.focused {
         Some(f) => {
           let mut q = f.at
@@ -18171,15 +18138,15 @@ fn Tree::outs_told(self : Tree) -> Unit {
 /// it is the same).
 fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   let n = self.nodes[at]
-  let gen = if n.unwalked_from >= 0 {
-    let u = n.unwalked_from
-    n.unwalked_from = -1
+  let gen = if n.unwalked_from() >= 0 {
+    let u = n.unwalked_from()
+    n.set_unwalked_from(-1)
     if u < gen { u } else { gen }
   } else {
     gen
   }
   self.work.visited = self.work.visited + 1
-  if n.slot {
+  if n.slot() {
     if holder_laid {
       for k in n.kids() {
         self.walk(k, gen, holder_laid)
@@ -18191,7 +18158,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   // was last placed by it, as where it was parked before anything was placed by that layout and its layout kept where
   // it is taken in)
   let lg = n.flex.laid_out_at()
-  let laid = lg >= gen || (lg >= 0 && lg != n.walked_gen)
+  let laid = lg >= gen || (lg >= 0 && lg != n.walked_gen())
   if laid {
     self.work.laid = self.work.laid + 1
     // (laid out anew: what it holds may be laid out otherwise, the middle of what it draws with it)
@@ -18212,7 +18179,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   }
   self.place(at)
   if laid {
-    n.walked_gen = lg
+    n.set_walked_gen(lg)
     for k in n.kids() {
       self.walk(k, gen, laid)
     }
@@ -18230,7 +18197,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.live else { return }
   let mut p = n.parent
-  while p >= 0 && self.nodes[p].slot {
+  while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
   let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
@@ -18283,7 +18250,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   guard n.live else { return }
   let shorter = n.motion.shorter.length() > 0 && n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap
   let mut p = n.parent
-  while p >= 0 && self.nodes[p].slot {
+  while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
   let along = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
@@ -18333,16 +18300,16 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   guard n.live else { return }
   let st = n.flex.style
   let p = self.box_holder(at)
-  let ineligible = n.slot ||
+  let ineligible = n.slot() ||
   st.position == flex::PositionType::Absolute ||
   n.motion.min_w_within ||
   st.drop != 0 ||
   self.presses_said(at) ||
   n.input.bit(input_focusable) ||
-  n.hosted ||
+  n.hosted() ||
   (p >= 0 && (self.presses_said(p) || self.nodes[p].input.bit(input_focusable))) ||
   n.motion.clips_said ||
-  n.scroll_held >= 0 ||
+  n.scroll_held() >= 0 ||
   st.overflow != flex::Overflow::Visible ||
   (p >= 0 && self.nodes[p].motion.scroll_across) ||
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
@@ -18423,7 +18390,7 @@ fn Tree::flex_kids(self : Tree, at : Int, out : Array[Int]) -> Unit {
     if !nk.live {
       continue
     }
-    if nk.slot {
+    if nk.slot() {
       self.flex_kids(k, out)
     } else {
       out.push(k)
@@ -18435,7 +18402,7 @@ fn Tree::flex_kids(self : Tree, at : Int, out : Array[Int]) -> Unit {
 /// Whether `at` is an unstyled, non-animating structure callback box wrapping a single direct flex child.
 fn Tree::is_bare_single_structure(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  if !n.live || !n.draw_flag(node_structure_box) || n.draw_flag(node_structure_own) || n.coming {
+  if !n.live || !n.draw_flag(node_structure_box) || n.draw_flag(node_structure_own) || n.coming() {
     return false
   }
   self.single_flex_kid(at) >= 0
@@ -18452,11 +18419,11 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   self.structure_over_sync(x) |> ignore
   let xs = nx.flex.style
   let mut holder = nx.parent
-  while holder >= 0 && (self.nodes[holder].slot || self.is_bare_single_structure(holder)) {
+  while holder >= 0 && (self.nodes[holder].slot() || self.is_bare_single_structure(holder)) {
     holder = self.nodes[holder].parent
   }
   let ci = if !nx.draw_flag(node_structure_own | node_structure_over) &&
-  !nx.coming &&
+  !nx.coming() &&
   holder >= 0 &&
   ((match self.nodes[holder].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })) {
     self.single_flex_kid(x)
@@ -18833,7 +18800,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
 /// changed.
 fn Tree::place(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  n.place_due = false
+  n.set_place_due(false)
   // (what draws its ground by where the boxes beside this one are drawn: drawn again, View::ground_by_placed)
   if self.placed_followers.length() > 0 {
     self.placed_told(at)
@@ -18894,11 +18861,11 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   // (left out of its row: laid out nowhere; told once all of it is laid out, View::left_out; or an overlay beside an
   // anchor that has never been placeable yet: Tree::besides_placed)
   let out = n.flex.left_out() || n.input.bit(input_beside_unplaced)
-  let went = !n.placed || x != n.lx || y != n.ly || a != n.la || s != n.ls || px != n.lpx || py != n.lpy || out != n.out
+  let went = !n.placed() || x != n.lx || y != n.ly || a != n.la || s != n.ls || px != n.lpx || py != n.lpy || out != n.out()
   // (first placed, or left out of its row or back in it: what holds it reads out another set, what it holds takes presses
   // otherwise: Tree::said_marked)
-  let came = !n.placed || out != n.out
-  if out != n.out {
+  let came = !n.placed() || out != n.out()
+  if out != n.out() {
     // counted (zz_invar_hit_hot.pion)
     self.out_set(n, out)
     self.outs_changed = true
@@ -18909,11 +18876,11 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   }
   // (what a node that scrolls holds, moved from where it was placed: scrolled, Tree::take_scrolled; not one it moves
   // by its offset alone, which is drawn as it was wherever it is scrolled to: Node's scroll_off)
-  if n.placed &&
+  if n.placed() &&
   (x != n.lx || y != n.ly) &&
   n.scroll_off is Option::None &&
   n.parent >= 0 &&
-  self.nodes[n.parent].scroll_held == at {
+  self.nodes[n.parent].scroll_held() == at {
     self.scrolled_now = true
     let p = self.nodes[n.parent]
     let id = NodeId::{ at: n.parent, gen: p.gen }
@@ -18921,13 +18888,13 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
       self.scrolled_ats.push(id)
     }
   }
-  let sized = !n.placed || w != n.lw || h != n.lh
+  let sized = !n.placed() || w != n.lw || h != n.lh
   // (moved alone within what holds it: placed before, as big, opaque, scaled about the same pivot, neither come nor
   // gone, its overlay offset (morph_overlay) where it was: what it draws is what it drew, moved with it; what holds it
   // drawn otherwise, it itself not (Tree::drawn_rev), what keeps it as drawn moving it whole: ui's ride_kept_for_at)
   let overlay_moved = n.motion.overlay_dx != n.motion.placed_overlay_dx ||
   n.motion.overlay_dy != n.motion.placed_overlay_dy
-  let pure_place_shift = n.placed &&
+  let pure_place_shift = n.placed() &&
   !sized &&
   !came &&
   !overlay_moved &&
@@ -18936,7 +18903,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   px == n.lpx &&
   py == n.lpy &&
   n.parent >= 0
-  n.placed = true
+  n.set_placed(true)
   n.lx = x
   n.ly = y
   n.record_placed_overlay(n.motion.overlay_dx, n.motion.overlay_dy, w, h, px, py)
@@ -18954,7 +18921,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     self.work.composed = self.work.composed + 1
     self.composed.push(n.draw_id)
   }
-  if sized || n.look_due {
+  if sized || n.look_due() {
     self.made_again_inner(at, (went || sized) && came)
   }
 }
@@ -18971,19 +18938,19 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   if !already_touched {
     self.touched(at)
   }
-  n.look_due = false
+  n.set_look_due(false)
   let id = n.draw_id
   self.work.instances = self.work.instances + 1
   self.draws_rev = self.draws_rev + 1
   let focused = n.look.extra_part.focus_ring is Some(_) && self.focused == Some(id) && self.focus_visible
   let ring = if focused { n.look.extra_part.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
   // a gradient or inset shadows over a box draw even where it has no ground of its own
-  let draws = look_draws_any(n.look, n.hosted, ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
+  let draws = look_draws_any(n.look, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
   let clips_way = if n.motion.clips_said {
     if n.motion.clips_down { 1 } else { 0 }
     // clip horizontally (way=2) for any active come_across resize as well as along_row slots
-  } else if (n.coming && n.flex.style.come_across()) || self.along_row_at(at) {
+  } else if (n.coming() && n.flex.style.come_across()) || self.along_row_at(at) {
     2
   } else if n.motion.come_open_top {
     3
@@ -18991,10 +18958,10 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     1
   }
   n.clear_content()
-  n.draw_flags = n.draw_flags | content_ready | (clips_way << content_clips_way_shift)
+  n.draw_flags = n.draw_flags | content_ready | (clips_way.to_int64() << content_clips_way_shift)
   n.set_draw_flag(content_draws_any, draws)
   n.set_draw_flag(content_focused, focused)
-  n.set_draw_flag(content_clips_self, n.look.clips() && n.coming && !n.motion.come_uncut)
+  n.set_draw_flag(content_clips_self, n.look.clips() && n.coming() && !n.motion.come_uncut)
 
   // Flight geometry and inherited bones depend on other nodes. Capture them while committing this content.
   let bones = self.bones_of_at(at)
@@ -19038,7 +19005,7 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
     _ => ()
   }
   self.lifting = false
-  if n.slot {
+  if n.slot() {
     self.tops[at] = top
     for k in n.kids() {
       self.ordered(k, holder, top)
@@ -19109,7 +19076,7 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
 /// moved: a row brought to another slot, those round it, as they were.
 fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int, e : Int) -> Unit {
   let n = self.nodes[at]
-  if n.slot {
+  if n.slot() {
     self.tops[at] = top
     for k in n.kids() {
       self.order_kept_or_made(k, holder, top, p, e)
@@ -19149,7 +19116,7 @@ fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int
 /// nothing it holds changed since and it is the node that was there, else made again.
 fn Tree::order_kept_or_made(self : Tree, k : Int, holder : Int, top : Int, p : Int, e : Int) -> Unit {
   let n = self.nodes[k]
-  if !n.slot && self.deferring_sections >= 0 && self.paint_map_has(k, paint_map_section_slot) {
+  if !n.slot() && self.deferring_sections >= 0 && self.paint_map_has(k, paint_map_section_slot) {
     match collections::ordered_map_get_mapkey(self.section_slots, k) {
       Some((gen, held_at, _)) if gen == n.gen && held_at == self.deferring_sections => {
         self.section_defer.push(k)
@@ -19159,7 +19126,7 @@ fn Tree::order_kept_or_made(self : Tree, k : Int, holder : Int, top : Int, p : I
     }
   }
   let w = self.order_was[k]
-  if !n.slot &&
+  if !n.slot() &&
   self.order_changed[k] != self.order_stamp &&
   w >= p &&
   w < e &&
@@ -19335,23 +19302,20 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
   let r = self.drawn_revs
   let sr = self.said_revs
   let me = self.nodes[at]
-  me.own_rev = sr
+  me.set_own_rev(sr)
   // (`at` itself left as drawn where `drawn_self` is false: the way up never stops at it, each that holds it marked)
   let skip_me = drawn && !drawn_self
-  if state {
-    me.state_rev = sr
-  }
   // (the nearest that is read out, or the root, marked as what of it is read out changed: none yet where none is)
   let mut seek = kids || holds
   let mut i = if holds { at } else { me.parent }
   if kids && !holds {
     // (it itself marked as below, the way up from what holds it)
-    me.said_rev = sr
+    me.set_said_rev(sr)
     if words {
-      me.words_rev = sr
+      me.set_words_rev(sr)
     }
     if drawn && drawn_self {
-      me.drawn_rev = r
+      me.set_drawn_rev(r)
     }
   } else {
     i = at
@@ -19364,7 +19328,7 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
       let n = self.nodes[i]
       if seek {
         if i == 0 || self.said_entry_at(i) {
-          n.kids_rev = sr
+          n.set_kids_rev(sr)
           seek = false
           ensure_int_slot(ks_seen, i)
           { ks_seen[i] = ks_ep }
@@ -19378,17 +19342,17 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
       let mine = skip_me && i == at
       if !seek &&
       !mine &&
-      n.said_rev == sr &&
-      (!words || n.words_rev == sr) &&
-      (!drawn || n.drawn_rev == r) {
+      n.said_rev() == sr &&
+      (!words || n.words_rev() == sr) &&
+      (!drawn || n.drawn_rev() == r) {
         break
       }
-      n.said_rev = sr
+      n.set_said_rev(sr)
       if words {
-        n.words_rev = sr
+        n.set_words_rev(sr)
       }
       if drawn && !mine {
-        n.drawn_rev = r
+        n.set_drawn_rev(r)
       }
       i = n.parent
     }
@@ -19398,17 +19362,17 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
     let n = self.nodes[i]
     let mine = skip_me && i == at
     if !mine &&
-    n.said_rev == sr &&
-    (!words || n.words_rev == sr) &&
-    (!drawn || n.drawn_rev == r) {
+    n.said_rev() == sr &&
+    (!words || n.words_rev() == sr) &&
+    (!drawn || n.drawn_rev() == r) {
       break
     }
-    n.said_rev = sr
+    n.set_said_rev(sr)
     if words {
-      n.words_rev = sr
+      n.set_words_rev(sr)
     }
     if drawn && !mine {
-      n.drawn_rev = r
+      n.set_drawn_rev(r)
     }
     i = n.parent
   }
@@ -19420,7 +19384,7 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
 /// drew then, moved with it.
 pub fn Tree::drawn_rev(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return -1 }
-  self.nodes[id.at].drawn_rev
+  self.nodes[id.at].drawn_rev()
 }
 
 ///|
@@ -19491,12 +19455,12 @@ pub fn Tree::rides_scroll(self : Tree, id : NodeId) -> Bool {
     return false
   }
   let mut p = self.nodes[id.at].parent
-  while p >= 0 && self.nodes[p].slot {
+  while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
   p >= 0 && (self.paint_map_has(p, paint_map_scroll_rows) || {
     let s = self.nodes[p].parent
-    s >= 0 && self.nodes[s].scroll_held == p
+    s >= 0 && self.nodes[s].scroll_held() == p
   })
 }
 
@@ -19526,15 +19490,15 @@ pub fn Tree::each_drawn_placed_fault(
   let mut i = 0
   while i < cur_len {
     let n = nodes[order[i]]
-    if !n.live || n.out {
+    if !n.live || n.out() {
       i = order_end[i]
       continue
     }
     if n.content_ready() {
       let fw = n.flex.width
       let fh = n.flex.height
-      if !n.placed || (n.lw - fw).abs() > placed_fault_tolerance || (n.lh - fh).abs() > placed_fault_tolerance {
-        f(n.draw_id, n.placed, n.lw, n.lh, fw, fh)
+      if !n.placed() || (n.lw - fw).abs() > placed_fault_tolerance || (n.lh - fh).abs() > placed_fault_tolerance {
+        f(n.draw_id, n.placed(), n.lw, n.lh, fw, fh)
         let o_len = self.order.length()
         if o_len < cur_len {
           cur_len = o_len
@@ -19750,7 +19714,7 @@ fn Tree::each_drawn_walk_dispatch(
         // including while `order_due == true` (e.g. a parked interactive node whose former holder now has `inputs_in == 0`).
         for j in 0..<len {
           let h = order_holder[j]
-          { arr[j] = if nodes[order[j]].inputs_in > 0 && (h < 0 || arr[h] == 1) { 1 } else { 0 } }
+          { arr[j] = if nodes[order[j]].inputs_in() > 0 && (h < 0 || arr[h] == 1) { 1 } else { 0 } }
         }
         let mut next = len
         for let mut j = len - 1; j >= 0; j = j - 1 {
@@ -19931,14 +19895,14 @@ fn Tree::each_drawn_walk_fast(
     }
     let node_at = order[i]
     let n = nodes[node_at]
-    if !n.live || n.out || (inputs_only && n.inputs_in == 0 && !wheel_marked(wmarks, wepoch, node_at)) {
+    if !n.live || n.out() || (inputs_only && n.inputs_in() == 0 && !wheel_marked(wmarks, wepoch, node_at)) {
       i = order_end[i]
       continue
     }
     let mut ox = 0.0
     let mut oy = 0.0
-    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0 {
-      if (n.draw_flags & node_spare_hidden) != 0 {
+    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0L {
+      if (n.draw_flags & node_spare_hidden) != 0L {
         i = order_end[i]
         continue
       }
@@ -20143,7 +20107,7 @@ fn Tree::each_drawn_walk_full(
     let node_at = order[i]
     let n = nodes[node_at]
     // (left out: it and all it holds, the order's run of them passed over at once)
-    if !n.live || n.out || (inputs_only && n.inputs_in == 0 && !wheel_marked(wmarks, wepoch, node_at)) {
+    if !n.live || n.out() || (inputs_only && n.inputs_in() == 0 && !wheel_marked(wmarks, wepoch, node_at)) {
       i = order_end[i]
       continue
     }
@@ -20153,8 +20117,8 @@ fn Tree::each_drawn_walk_full(
     // far as said where it says so: View::drawn_off)
     let mut ox = 0.0
     let mut oy = 0.0
-    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0 {
-      if (n.draw_flags & node_spare_hidden) != 0 {
+    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0L {
+      if (n.draw_flags & node_spare_hidden) != 0L {
         i = order_end[i]
         continue
       }
@@ -20405,7 +20369,7 @@ fn Tree::drawn_one_into(self : Tree, id : NodeId) -> Bool {
   let mut uy = 0.0
   for let mut k = path.length() - 1; k >= 0; k = k - 1 {
     let n = self.nodes[self.order[path[k]]]
-    if n.out || n.draw_flag(node_spare_hidden) {
+    if n.out() || n.draw_flag(node_spare_hidden) {
       self.drawn_one_busy = busy
       return false
     }
@@ -20744,10 +20708,10 @@ fn node_unfolded_with_turn(
         runs_marks: ext.runs_marks,
         shadow: ext.shadow,
         halo: ext.halo,
-        hosted: n.hosted,
+        hosted: n.hosted(),
         clips: look.clips(),
         clips_self: n.draw_flag(content_clips_self),
-        clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
+        clips_way: ((n.draw_flags >> content_clips_way_shift) & 3L).to_int(),
         words_center: look.words_center(),
         words_rtl: look.words_rtl(),
         words_breaks: look.words_breaks(),
@@ -20822,7 +20786,7 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
 /// corner container of an old view's box said `Inner` in it), so it is one field read, and a row that starts to leave
 /// stays that box's container all the way out, its corner not worked out against another halfway.
 fn Tree::presses_said(self : Tree, at : Int) -> Bool {
-  self.nodes[at].input.on_press is Some(_) && !self.nodes[at].inert
+  self.nodes[at].input.on_press is Some(_) && !self.nodes[at].inert()
 }
 
 ///|
@@ -21017,7 +20981,7 @@ pub fn Tree::each_drawn_held_box(
           id, holder, self.presses_said(id.at),
           x, y, n.lw * s, dh, a, s,
           blend_ground(look.ground, look.ground_over), look.edge.0, look.edge.1, look.radius * s, corners,
-          ext.glass, look.clips(), n.hosted,
+          ext.glass, look.clips(), n.hosted(),
           look.words, look.words_look, look.words_breaks(), look.ink,
         )
       }
@@ -21041,7 +21005,7 @@ pub fn Tree::each_drawn_scaled_box(
       let n = nodes[node_at]
       match n.content {
         Some(c) => f(c.id, x, y, c.w, c.h, a, s, c.hosted)
-        None => f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted)
+        None => f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted())
       }
       false
     },
@@ -21106,7 +21070,7 @@ pub fn Tree::each_drawn_audit_box(
       None => {
         let look = n.look
         let has_text = (look.words != "" && text_has_non_blank(look.words)) || (!look.extra_part.runs.is_empty() && runs_have_non_blank(look.extra_part.runs))
-        f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted, has_text)
+        f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted(), has_text)
       }
     }
     false
@@ -21171,7 +21135,7 @@ pub fn Tree::each_drawn_id_hosted(
       let n = nodes[node_at]
       match n.content {
         Some(c) => f(c.id, a, c.hosted)
-        None => f(n.draw_id, a, n.hosted)
+        None => f(n.draw_id, a, n.hosted())
       }
     },
     draws_at?=draws_at,
@@ -21367,7 +21331,7 @@ pub fn Tree::laid_held_hosted(self : Tree) -> Array[(Drawn, Int, Bool)] {
 pub fn Tree::laid_held_hosted_fresh(self : Tree) -> Array[(Drawn, Int, Bool)] {
   self.laid_held_toward_at(fn(at) {
     let n = self.nodes[at]
-    n.live && n.content_ready() && n.hosted
+    n.live && n.content_ready() && n.hosted()
   })
 }
 
@@ -21386,7 +21350,7 @@ pub fn Tree::holds_drawn(self : Tree, id : NodeId) -> Bool {
   let kids = self.nodes[id.at].kids()
   for i in 0..<kids.length() {
     let k = self.nodes[kids[i]]
-    if k.live && !k.out {
+    if k.live && !k.out() {
       return true
     }
   }
@@ -21493,7 +21457,7 @@ pub fn Tree::scroll_viewport_bounds(self : Tree, id : NodeId) -> Option[(Double,
   let n = self.nodes[id.at]
   guard n.live && n.gen == id.gen && n.parent >= 0 && n.parent < self.nodes.length() else { return Option::None }
   let p = self.nodes[n.parent]
-  guard p.live && p.scroll_held == id.at else { return Option::None }
+  guard p.live && p.scroll_held() == id.at else { return Option::None }
   self.drawn_bounds(NodeId::{ at: n.parent, gen: p.gen }, drawn=true)
 }
 
@@ -21526,7 +21490,7 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
   let mut s = 1.0
   let mut i = at
   while i >= 0 {
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       if memo && i != at && proj_memo_has(aux, i) {
         let v = aux.proj_memo_v
         x = v[i * 4]
@@ -21662,7 +21626,7 @@ pub fn Tree::laid_origin(self : Tree, id : NodeId) -> Option[(Double, Double)] {
   let mut i = id.at
   while i >= 0 {
     let n = self.nodes[i]
-    if !n.slot {
+    if !n.slot() {
       x = x + n.flex.left
       y = y + n.flex.top
     }
@@ -21817,7 +21781,7 @@ fn Tree::areas_of(self : Tree, n : Node, x : Double, y : Double, w : Double, h :
         .collect())
     }
     Some(Takes::AsHosted(_)) => FingerAreas::AsItHosts
-    Option::None => if n.hosted { FingerAreas::AsItHosts } else { FingerAreas::InWindow([(x, y, x + w * s, y + h * s)]) }
+    Option::None => if n.hosted() { FingerAreas::AsItHosts } else { FingerAreas::InWindow([(x, y, x + w * s, y + h * s)]) }
   }
 }
 
@@ -21841,7 +21805,7 @@ pub fn Tree::taken_over(self : Tree, id : NodeId) -> Array[(Double, Double, Doub
       return false
     }
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-    if n.hosted || (n.input.on_press is Option::None && n.input.on_drag is Option::None && !n.input.bit(input_top_row)) {
+    if n.hosted() || (n.input.on_press is Option::None && n.input.on_drag is Option::None && !n.input.bit(input_top_row)) {
       return false
     }
     match self.areas_of(n, cx, cy, n0.drawn_w(), n0.drawn_h(), s) {
@@ -21869,7 +21833,7 @@ fn Tree::inputs_own_said(self : Tree, at : Int) -> Unit {
   }
   let own = n.input.on_press is Some(_) ||
   n.input.on_drag is Some(_) ||
-  n.hosted ||
+  n.hosted() ||
   n.input.bit(input_top_row) ||
   n.input.bit(input_points) ||
   n.input.pointed_cell is Some(_) ||
@@ -21901,7 +21865,7 @@ fn Node::points_alone(self : Node) -> Bool {
     self.input.pointed_cell is Some(_) &&
     self.input.on_press is Option::None &&
     self.input.on_drag is Option::None &&
-    !self.hosted &&
+    !self.hosted() &&
     !self.input.bit(input_top_row) &&
     self.input.claims is Option::None
   )
@@ -21913,7 +21877,7 @@ fn Tree::inputs_count(self : Tree, at : Int, d : Int) -> Unit {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    n.inputs_in = n.inputs_in + d
+    n.set_inputs_in(n.inputs_in() + d)
     i = n.parent
   }
   self.perf.inputs_rev = self.perf.inputs_rev + 1
@@ -22065,7 +22029,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
         self.points_walk = Some(cid)
       } else if (n.input.on_drag is Some(_) && n.input.claims is Option::None && n.input.hold_only is Option::None) ||
       n.input.on_press is Some(_) ||
-      n.hosted ||
+      n.hosted() ||
       n.input.bit(input_top_row) {
         self.points_walk = Option::None
       } else {
@@ -22088,7 +22052,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
         Dragged(cid)
       } else if n.input.on_press is Some(_) {
         Pressed(cid)
-      } else if n.hosted {
+      } else if n.hosted() {
         Hosted(cid)
       } else if n.input.bit(input_top_row) {
         TopRow(cid)
@@ -22254,7 +22218,7 @@ fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
         found.v = Some(cid)
       } else if (n.input.on_drag is Some(_) && n.input.claims is Option::None && n.input.hold_only is Option::None) ||
       n.input.on_press is Some(_) ||
-      n.hosted ||
+      n.hosted() ||
       n.input.bit(input_top_row) {
         found.v = Option::None
       } else if self.covers_at(cid, a, x, y) {
@@ -22774,7 +22738,7 @@ pub fn Tree::reads_out(self : Tree, id : NodeId) -> Bool {
   let mut top = -1
   let mut in_modal = false
   while i >= 0 {
-    if self.nodes[i].out || self.nodes[i].input.bit(input_said_hidden) || self.nodes[i].left_at >= 0.0 || self.nodes[i].input.bones != 0L {
+    if self.nodes[i].out() || self.nodes[i].input.bit(input_said_hidden) || self.nodes[i].left_at >= 0.0 || self.nodes[i].input.bones != 0L {
       return false
     }
     if i == modal_at {
@@ -22783,7 +22747,7 @@ pub fn Tree::reads_out(self : Tree, id : NodeId) -> Bool {
     if i == 0 {
       break
     }
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       top = i
     }
     i = self.nodes[i].parent
@@ -23286,7 +23250,7 @@ fn Tree::pointed_fallback_above(self : Tree, at : Int) -> Option[NodeId] {
   let mut p = self.nodes[at].parent
   while p > 0 {
     let m = self.nodes[p]
-    if m.live && !m.slot && !self.letting.contains(p) {
+    if m.live && !m.slot() && !self.letting.contains(p) {
       let alone = m.points_alone()
       let takes = alone ||
       (m.input.on_drag is Some(_) && m.input.claims is Option::None && m.input.hold_only is Option::None) ||
@@ -23628,9 +23592,9 @@ fn Tree::within_in_pass(self : Tree, at : Int, n : Node, aux : PerfAux, simple :
   let px = self.pointer_x
   let py = self.pointer_y
   if px < 0.0 || py < 0.0 || self.last_w <= 0.0 { return false }
-  if simple && !n.slot && n.scroll_off is Option::None && n.motion.lift is Option::None {
+  if simple && !n.slot() && n.scroll_off is Option::None && n.motion.lift is Option::None {
     let mut p = n.parent
-    while p >= 0 && self.nodes[p].slot {
+    while p >= 0 && self.nodes[p].slot() {
       p = self.nodes[p].parent
     }
     if p >= 0 && proj_memo_has(aux, p) {
@@ -24170,7 +24134,7 @@ pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
     let pn = self.nodes[p]
     if p == 0 {
       self.places_read()
-    } else if pn.slot {
+    } else if pn.slot() {
       let sig = match self.slot_order_revs.get(p) {
         Some(s) => s
         Option::None => {
@@ -24205,7 +24169,7 @@ pub fn Tree::visual_ranks(self : Tree, ids : Array[NodeId]) -> Array[Int] {
         out[i] = -1
         continue
       }
-      if self.nodes[id.at].slot {
+      if self.nodes[id.at].slot() {
         fast_ok = false
         break
       }
@@ -24582,7 +24546,7 @@ fn Tree::old_waits_run(self : Tree, settled : Bool) -> Unit {
 fn Tree::holds_hosted(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
   let n = self.nodes[at]
-  if n.hosted {
+  if n.hosted() {
     return true
   }
   for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
@@ -24601,7 +24565,7 @@ fn Tree::holds_hosted(self : Tree, at : Int) -> Bool {
 fn Tree::holds_unlaid_hosted(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
   let n = self.nodes[at]
-  if n.hosted && n.flex.style.height_kind() == flex::LEN_AUTO {
+  if n.hosted() && n.flex.style.height_kind() == flex::LEN_AUTO {
     return true
   }
   for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
@@ -24643,7 +24607,7 @@ fn tree_only_laid_see(many_cap : signals::Ref[Bool], one_cap : signals::Ref[Int]
     if !c.live {
       continue
     }
-    if c.slot {
+    if c.slot() {
       tree_only_laid_see(many_cap, one_cap, self_cap_1, k)
     } else if c.flex.style.position is .Absolute {
       many_cap.v = true
@@ -24661,7 +24625,7 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
   if !m.live {
     return
   }
-  let side = if lines_cap && side == 0 && p >= 0 && !m.slot { self_cap_2.laid_side(p, i) } else { side }
+  let side = if lines_cap && side == 0 && p >= 0 && !m.slot() { self_cap_2.laid_side(p, i) } else { side }
   let draws = draws_of(m)
   m.set_draw_flag(draw_box_own, draws)
   m.set_drawn_off((m.look.dx + m.motion.moved.0 + m.motion.flip_across.0, m.look.dy + m.motion.moved.1 + m.motion.flip_in.0, m.look.extra_part.sx, m.look.extra_part.sy))
@@ -24699,11 +24663,11 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
     box_cap[2] = if x1 > box_cap[2] { x1 } else { box_cap[2] }
     box_cap[3] = if oy + m.flex.height > box_cap[3] { oy + m.flex.height } else { box_cap[3] }
   }
-  let q = if m.slot { p } else { i }
+  let q = if m.slot() { p } else { i }
   for k in m.kids() {
     let c = self_cap_2.nodes[k]
     // (a slot lays out nothing of its own: what it holds is placed in this one, as Tree::place places it)
-    if c.slot {
+    if c.slot() {
       tree_drawn_box_of_take(box_cap, end_laid_cap, lines_cap, row_end_cap, row_start_cap, self_cap_2, spans_cap, widest_cap, k, ox, oy, q, side)
     } else {
       tree_drawn_box_of_take(box_cap, end_laid_cap, lines_cap, row_end_cap, row_start_cap, self_cap_2, spans_cap, widest_cap, k, ox + c.flex.left + off_x(c), oy + c.flex.top + off_y(c), q, side)
@@ -24717,7 +24681,7 @@ fn tree_cut_soft_of_reach(foot_cap : signals::Ref[Double], self_cap_3 : Tree, to
     if !c.live {
       continue
     }
-    if c.slot {
+    if c.slot() {
       tree_cut_soft_of_reach(foot_cap, self_cap_3, top_cap_1, k, oy)
     } else {
       let y = oy + c.flex.top
@@ -24733,7 +24697,7 @@ fn tree_cut_soft_of_reach(foot_cap : signals::Ref[Double], self_cap_3 : Tree, to
 
 fn tree_root_layers_flat(self_cap_4 : Tree, tops_cap : Array[Int], k : Int) -> Unit {
   let n = self_cap_4.nodes[k]
-  if n.slot {
+  if n.slot() {
     for c in n.kids() {
       tree_root_layers_flat(self_cap_4, tops_cap, c)
     }

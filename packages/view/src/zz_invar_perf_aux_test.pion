@@ -73,7 +73,7 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
     tree.said_revs = tree.said_revs + 1
     let want_rev = tree.said_revs
     tree.marked_up(at, false, false, false, true, false)
-    debug_assert(tree.nodes[0].kids_rev == want_rev, "root semantic ancestor kids_rev must update to \{want_rev}, got \{tree.nodes[0].kids_rev}")
+    debug_assert(tree.nodes[0].kids_rev() == want_rev, "root semantic ancestor kids_rev must update to \{want_rev}, got \{tree.nodes[0].kids_rev()}")
   }
 
   tree.dispose()

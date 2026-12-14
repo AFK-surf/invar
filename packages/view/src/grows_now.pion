@@ -148,7 +148,7 @@ fn Tree::coming_under(self : Tree, k : Int, coming : Array[(Int, Double)]) -> Un
   let m = self.nodes[k]
   guard m.live else { return }
   let st = m.flex.style
-  if m.coming && st.come_now() == st.come_now() {
+  if m.coming() && st.come_now() == st.come_now() {
     coming.push((k, st.come_now()))
   }
   for c in m.kids() {

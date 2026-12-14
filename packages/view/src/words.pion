@@ -1116,7 +1116,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
     let own = at == id.at
     // (what lays it out: what holds it, past any slot or bare single-child structure box; how it gives way or grows is across only in a row)
     let mut p = n.parent
-    while p >= 0 && (self.nodes[p].slot || self.is_bare_single_structure(p)) {
+    while p >= 0 && (self.nodes[p].slot() || self.is_bare_single_structure(p)) {
       p = self.nodes[p].parent
     }
     let in_row = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
@@ -1212,7 +1212,7 @@ fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   }
   // (what lays it out: what holds it, past any slot, which lays what it holds out in its own place)
   let mut p = n.parent
-  while p >= 0 && self.nodes[p].slot {
+  while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
   let along = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
@@ -1252,7 +1252,7 @@ fn Tree::cuts_under(self : Tree, at : Int) -> Unit {
       self.cuts_under(k)
       self.structure_row_sync_one(k)
     }
-    if self.nodes[k].slot {
+    if self.nodes[k].slot() {
       self.cuts_under(k)
     }
   }
@@ -1394,7 +1394,7 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
     // (what lays it out told it holds such: the first not a slot holding it, its boxes', Tree::boxes_put)
     if on {
       let mut at = self.tree.nodes[self.at].parent
-      while at >= 0 && self.tree.nodes[at].slot && self.tree.nodes[at].parent >= 0 {
+      while at >= 0 && self.tree.nodes[at].slot() && self.tree.nodes[at].parent >= 0 {
         at = self.tree.nodes[at].parent
       }
       if at >= 0 {

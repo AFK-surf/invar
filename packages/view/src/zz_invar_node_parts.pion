@@ -24,50 +24,251 @@ let zero4 : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
 let flip_none : (Double, Double, Double, Double) = (0.0, 0.0, 1.0, 1.0)
 let come_off_none : () -> Unit = fn() { }
 
-let draw_box_stale : Int = 1
-let draw_box_own : Int = 2
+let draw_box_stale : Int64 = 1L
+let draw_box_own : Int64 = 2L
 
-let content_ready : Int = 4
-let content_draws_any : Int = 8
-let content_seen : Int = 16
-let content_focused : Int = 32
-let content_clips_self : Int = 64
+let content_ready : Int64 = 4L
+let content_draws_any : Int64 = 8L
+let content_seen : Int64 = 16L
+let content_focused : Int64 = 32L
+let content_clips_self : Int64 = 64L
 let content_clips_way_shift : Int = 7
-let content_cached : Int = 1 << 9
-let draw_has_off : Int = 1 << 10
-let node_words_as_said : Int = 1 << 11
-let node_structure_box : Int = 1 << 12
-let node_structure_own : Int = 1 << 13
-let node_structure_synced : Int = 1 << 14
-let node_each_row : Int = 1 << 15
+let content_cached : Int64 = 1L << 9
+let draw_has_off : Int64 = 1L << 10
+let node_words_as_said : Int64 = 1L << 11
+let node_structure_box : Int64 = 1L << 12
+let node_structure_own : Int64 = 1L << 13
+let node_structure_synced : Int64 = 1L << 14
+let node_each_row : Int64 = 1L << 15
 // (its View::grow said by its maker: no layout of a room's sets it then, room.pion; a flag of its own, no input part made
 // for it)
-let node_grow_said : Int = 1 << 16
+let node_grow_said : Int64 = 1L << 16
 // (its corners circular arcs, CSS's border-radius, not the smooth corners drawn by default: View::circular_corners;
 // what is made in it takes it from it as it is made)
-let node_corners_round : Int = 1 << 17
+let node_corners_round : Int64 = 1L << 17
 // (it said View::circular_corners itself: what it takes from where its context comes from (View::inherit_context_from)
 // leaves it as it said)
-let node_corners_said : Int = 1 << 18
+let node_corners_said : Int64 = 1L << 18
 // (it has no box of its own: a slot, View::slot and View::contents; beside `slot` so what a box's property marks
 // reads one word for both it and node_structure_box)
-let node_no_box : Int = 1 << 19
+let node_no_box : Int64 = 1L << 19
 // A spare omitted from drawing and input. Attached spares draw again while their list's fill is pending.
-let node_spare_hidden : Int = 1 << 20
+let node_spare_hidden : Int64 = 1L << 20
 // (a structure's bare box holding only what is laid over it, laid over what holds it filling it: structure_over.pion)
-let node_structure_over : Int = 1 << 21
-let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
+let node_structure_over : Int64 = 1L << 21
+// A node's marks of one bit each, kept in `draw_flags` beside what it draws by (Node::slot and the others): each is
+// written as it was a field of its own, none of them content's or held (node_held_flags, content_flags). Bit 31 is
+// past a 32-bit Int's sign: every one of these is an Int64 shifted as one.
+// (it was told it is leaving, View::on_leaving)
+let node_leave_told : Int64 = 1L << 22
+// (a slot: no box of its own, View::slot)
+let node_slot : Int64 = 1L << 23
+let node_boxes_due : Int64 = 1L << 24
+// (it hosts an old view: View::hosted)
+let node_hosted : Int64 = 1L << 25
+let node_look_due : Int64 = 1L << 26
+let node_place_due : Int64 = 1L << 27
+let node_placed : Int64 = 1L << 28
+// (left out of its row, laid out nowhere: Tree::out_set)
+let node_out : Int64 = 1L << 29
+let node_coming : Int64 = 1L << 30
+// (said to take no press: Tree::inert_set)
+let node_inert : Int64 = 1L << 31
+let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
 node_no_box | node_spare_hidden | node_structure_over
-let content_flags : Int = content_ready | content_draws_any | content_seen |
-content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
+let content_flags : Int64 = content_ready | content_draws_any | content_seen |
+content_focused | content_clips_self | (3L << content_clips_way_shift) | content_cached
 
-fn Node::draw_flag(self : Node, flag : Int) -> Bool {
-  (self.draw_flags & flag) != 0
+fn Node::draw_flag(self : Node, flag : Int64) -> Bool {
+  (self.draw_flags & flag) != 0L
 }
 
-fn Node::set_draw_flag(self : Node, flag : Int, value : Bool) -> Unit {
+fn Node::set_draw_flag(self : Node, flag : Int64, value : Bool) -> Unit {
   self.draw_flags = if value { self.draw_flags | flag } else { self.draw_flags & flag.lnot() }
+}
+
+///|
+/// Two 32-bit Ints in one word: `lo` in its low half, `hi` in its high half, each read back exactly (unpack_lo,
+/// unpack_hi), negative ones too.
+fn pack_i32_pair(lo : Int, hi : Int) -> Int64 {
+  (hi.to_int64() << 32) | (lo.to_int64() & 0xFFFFFFFFL)
+}
+
+fn unpack_lo(p : Int64) -> Int {
+  p.to_int()
+}
+
+fn unpack_hi(p : Int64) -> Int {
+  (p >> 32).to_int()
+}
+
+fn pack_set_lo(p : Int64, lo : Int) -> Int64 {
+  (p & 0xFFFFFFFF00000000L) | (lo.to_int64() & 0xFFFFFFFFL)
+}
+
+fn pack_set_hi(p : Int64, hi : Int) -> Int64 {
+  (hi.to_int64() << 32) | (p & 0xFFFFFFFFL)
+}
+
+fn Node::walked_gen(self : Node) -> Int {
+  unpack_lo(self.walked_own)
+}
+
+fn Node::set_walked_gen(self : Node, v : Int) -> Unit {
+  self.walked_own = pack_set_lo(self.walked_own, v)
+}
+
+fn Node::own_rev(self : Node) -> Int {
+  unpack_hi(self.walked_own)
+}
+
+fn Node::set_own_rev(self : Node, v : Int) -> Unit {
+  self.walked_own = pack_set_hi(self.walked_own, v)
+}
+
+fn Node::inputs_in(self : Node) -> Int {
+  unpack_lo(self.inputs_scroll)
+}
+
+fn Node::set_inputs_in(self : Node, v : Int) -> Unit {
+  self.inputs_scroll = pack_set_lo(self.inputs_scroll, v)
+}
+
+fn Node::scroll_held(self : Node) -> Int {
+  unpack_hi(self.inputs_scroll)
+}
+
+fn Node::set_scroll_held(self : Node, v : Int) -> Unit {
+  self.inputs_scroll = pack_set_hi(self.inputs_scroll, v)
+}
+
+fn Node::unwalked_from(self : Node) -> Int {
+  unpack_lo(self.unwalked_drag)
+}
+
+fn Node::set_unwalked_from(self : Node, v : Int) -> Unit {
+  self.unwalked_drag = pack_set_lo(self.unwalked_drag, v)
+}
+
+fn Node::drag_said(self : Node) -> Int {
+  unpack_hi(self.unwalked_drag)
+}
+
+fn Node::set_drag_said(self : Node, v : Int) -> Unit {
+  self.unwalked_drag = pack_set_hi(self.unwalked_drag, v)
+}
+
+fn Node::drawn_rev(self : Node) -> Int {
+  unpack_lo(self.revs_ds)
+}
+
+fn Node::set_drawn_rev(self : Node, v : Int) -> Unit {
+  self.revs_ds = pack_set_lo(self.revs_ds, v)
+}
+
+fn Node::said_rev(self : Node) -> Int {
+  unpack_hi(self.revs_ds)
+}
+
+fn Node::set_said_rev(self : Node, v : Int) -> Unit {
+  self.revs_ds = pack_set_hi(self.revs_ds, v)
+}
+
+fn Node::words_rev(self : Node) -> Int {
+  unpack_lo(self.revs_wk)
+}
+
+fn Node::set_words_rev(self : Node, v : Int) -> Unit {
+  self.revs_wk = pack_set_lo(self.revs_wk, v)
+}
+
+fn Node::kids_rev(self : Node) -> Int {
+  unpack_hi(self.revs_wk)
+}
+
+fn Node::set_kids_rev(self : Node, v : Int) -> Unit {
+  self.revs_wk = pack_set_hi(self.revs_wk, v)
+}
+
+fn Node::leave_told(self : Node) -> Bool {
+  self.draw_flag(node_leave_told)
+}
+
+fn Node::set_leave_told(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_leave_told, v)
+}
+
+fn Node::slot(self : Node) -> Bool {
+  self.draw_flag(node_slot)
+}
+
+fn Node::set_slot(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_slot, v)
+}
+
+fn Node::boxes_due(self : Node) -> Bool {
+  self.draw_flag(node_boxes_due)
+}
+
+fn Node::set_boxes_due(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_boxes_due, v)
+}
+
+fn Node::hosted(self : Node) -> Bool {
+  self.draw_flag(node_hosted)
+}
+
+fn Node::set_hosted(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_hosted, v)
+}
+
+fn Node::look_due(self : Node) -> Bool {
+  self.draw_flag(node_look_due)
+}
+
+fn Node::set_look_due(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_look_due, v)
+}
+
+fn Node::place_due(self : Node) -> Bool {
+  self.draw_flag(node_place_due)
+}
+
+fn Node::set_place_due(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_place_due, v)
+}
+
+fn Node::placed(self : Node) -> Bool {
+  self.draw_flag(node_placed)
+}
+
+fn Node::set_placed(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_placed, v)
+}
+
+fn Node::out(self : Node) -> Bool {
+  self.draw_flag(node_out)
+}
+
+fn Node::set_out(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_out, v)
+}
+
+fn Node::coming(self : Node) -> Bool {
+  self.draw_flag(node_coming)
+}
+
+fn Node::set_coming(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_coming, v)
+}
+
+fn Node::inert(self : Node) -> Bool {
+  self.draw_flag(node_inert)
+}
+
+fn Node::set_inert(self : Node, v : Bool) -> Unit {
+  self.set_draw_flag(node_inert, v)
 }
 
 fn Node::is_each_row(self : Node) -> Bool {
@@ -80,8 +281,8 @@ fn Node::content_ready(self : Node) -> Bool {
 
 fn Node::clear_content(self : Node) -> Unit {
   let flags = self.draw_flags
-  if (flags & content_cached) != 0 { self.content = Option::None }
-  if (flags & content_flags) != 0 { self.draw_flags = flags & content_flags.lnot() }
+  if (flags & content_cached) != 0L { self.content = Option::None }
+  if (flags & content_flags) != 0L { self.draw_flags = flags & content_flags.lnot() }
 }
 
 fn Node::cache_content(self : Node, content : Content) -> Unit {
@@ -172,10 +373,10 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     runs_marks: n.look.extra_part.runs_marks,
     shadow: n.look.extra_part.shadow,
     halo: n.look.extra_part.halo,
-    hosted: n.hosted,
+    hosted: n.hosted(),
     clips: n.look.clips(),
     clips_self: n.draw_flag(content_clips_self),
-    clips_way: (n.draw_flags >> content_clips_way_shift) & 3,
+    clips_way: ((n.draw_flags >> content_clips_way_shift) & 3L).to_int(),
     words_center: n.look.words_center(),
     words_rtl: n.look.words_rtl(),
     words_breaks: n.look.words_breaks(),

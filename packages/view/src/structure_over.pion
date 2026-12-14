@@ -17,7 +17,7 @@
 /// nothing said of itself and not on its way in: to be laid over what holds it, filling it.
 fn Tree::structure_over_due(self : Tree, x : Int) -> Bool {
   let n = self.nodes[x]
-  if !n.live || !n.draw_flag(node_structure_box) || n.draw_flag(node_structure_own | node_no_box) || n.coming {
+  if !n.live || !n.draw_flag(node_structure_box) || n.draw_flag(node_structure_own | node_no_box) || n.coming() {
     return false
   }
   self.held_over_only(x) == 1
@@ -30,10 +30,10 @@ fn Tree::held_over_only(self : Tree, at : Int) -> Int {
   for k in self.nodes[at].kids() {
     let nk = self.nodes[k]
     // (one laid out nowhere (View::laid_nowhere) or a spare kept unseen: in no flow, of none)
-    if !nk.live || nk.draw_flag(node_spare_hidden) || (!nk.slot && nk.flex.style.display == flex::DisplayNone) {
+    if !nk.live || nk.draw_flag(node_spare_hidden) || (!nk.slot() && nk.flex.style.display == flex::DisplayNone) {
       continue
     }
-    if nk.slot {
+    if nk.slot() {
       match self.held_over_only(k) {
         2 => return 2
         1 => res = 1

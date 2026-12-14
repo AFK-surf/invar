@@ -75,7 +75,7 @@ fn Tree::through_found(self : Tree, id : NodeId, x : Double, y : Double, t : Dou
   let (under, token) = self.target_under(id, x, y)
   match under {
     Target::Dragged(u) =>
-    self.through = Some(Through::{ cover: id, under: under, token: token, said: self.nodes[u.at].drag_said, finger: finger, down_at: t, x0: x, y0: y })
+    self.through = Some(Through::{ cover: id, under: under, token: token, said: self.nodes[u.at].drag_said(), finger: finger, down_at: t, x0: x, y0: y })
     Target::Hosted(_) if token is Some(_) =>
     self.through = Some(Through::{ cover: id, under: under, token: token, said: 0, finger: finger, down_at: t, x0: x, y0: y })
     _ => ()
@@ -104,7 +104,7 @@ fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Targ
         found.push(Target::Dragged(cid))
       } else if n.input.on_press is Some(_) {
         found.push(Target::Pressed(cid))
-      } else if n.hosted {
+      } else if n.hosted() {
         found.push(Target::Hosted(cid))
       } else if n.input.bit(input_top_row) {
         found.push(Target::TopRow(cid))
@@ -136,8 +136,8 @@ fn Tree::through_takes(self : Tree, th : Through, x : Double, y : Double) -> Boo
   let at = self.logic_said()
   guard signals::untracked(fn() { self.takes_here(n, x - d.x, y - d.y, d.w, d.h, at) }) else { return false }
   match th.under {
-    Target::Dragged(_) => n.input.on_drag is Some(_) && n.drag_said == th.said
-    Target::Hosted(_) => n.hosted && th.token is Some(_) && (self.by_host.hosts_at)(u, x, y) == th.token
+    Target::Dragged(_) => n.input.on_drag is Some(_) && n.drag_said() == th.said
+    Target::Hosted(_) => n.hosted() && th.token is Some(_) && (self.by_host.hosts_at)(u, x, y) == th.token
     _ => false
   }
 }
@@ -211,7 +211,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
         Handed::Held => (x, y)
         Handed::Moved(x0, y0) => (x0, y0)
       }
-      let said = n.drag_said
+      let said = n.drag_said()
       // (the finger's own events from where it went down, by their own times, as the one that held it first counted
       // them: how fast it goes as it is handed on, the move that handed it counted as it is told)
       let down_speed = match collections::ordered_map_get_mapkey(self.held_tracks, th.finger) {

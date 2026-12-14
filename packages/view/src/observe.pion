@@ -71,7 +71,7 @@ pub fn View::layout_parent(self : View) -> Option[View] {
   let mut i = n.parent
   while i >= 0 {
     let m = self.tree.nodes[i]
-    if !m.slot && !m.draw_flag(node_no_box) {
+    if !m.slot() && !m.draw_flag(node_no_box) {
       return Some(self.tree.handle(i))
     }
     i = m.parent
@@ -179,7 +179,7 @@ fn Tree::observed_marked(self : Tree) -> Unit {
 fn Tree::observed_rect(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double)] {
   guard self.alive_id(id) else { return Option::None }
   let n = self.nodes[id.at]
-  guard (n.placed || n.slot) && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
+  guard (n.placed() || n.slot()) && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
   Some(self.handle(id.at).rect())
 }
 
@@ -192,7 +192,7 @@ fn Tree::observed_part(self : Tree, id : NodeId, r : (Double, Double, Double, Do
   // (what holds it that clips it, its layer, the window: each that far further out)
   let (bx0, by0, bx1, by1) = self.seen_bounds(id)
   let top = self.top_node_of(id.at)
-  let (lx, ly, lw, lh) = if self.nodes[top].slot { (0.0, 0.0, ww, wh) } else { self.placed_window(top) }
+  let (lx, ly, lw, lh) = if self.nodes[top].slot() { (0.0, 0.0, ww, wh) } else { self.placed_window(top) }
   let x0 = dmax(dmax(dmax(x, bx0 - margin), lx - margin), -margin)
   let y0 = dmax(dmax(dmax(y, by0 - margin), ly - margin), -margin)
   let x1 = dmin(dmin(dmin(x + w, bx1 + margin), lx + lw + margin), ww + margin)
@@ -253,7 +253,7 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
       guard w.on && self.alive_id(w.id) else { continue }
       let n = self.nodes[w.id.at]
       // (not laid out yet, and never told: nothing to say of it yet)
-      if !w.said && !n.placed && !n.slot {
+      if !w.said && !n.placed() && !n.slot() {
         continue
       }
       let part = match self.observed_rect(w.id) {

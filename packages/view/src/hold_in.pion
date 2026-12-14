@@ -66,7 +66,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
         Option::None =>
         if (!n.input.bit(input_points) && n.input.on_drag is Some(_) && n.input.claims is Option::None) ||
         n.input.on_press is Some(_) ||
-        n.hosted ||
+        n.hosted() ||
         n.input.bit(input_top_row) {
           taker.v = o
           taker_box.v = (cx, cy, cx + cw * s, cy + ch * s)
@@ -174,7 +174,7 @@ fn Tree::hold_in_due(self : Tree) -> Unit {
     cover: h.node,
     under: Target::Dragged(h.node),
     token: Option::None,
-    said: n.drag_said,
+    said: n.drag_said(),
     finger: h.finger,
     down_at: h.down_at,
     x0: h.x0,
