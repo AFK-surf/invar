@@ -327,6 +327,7 @@ pub struct Ctx {
   mut last_tap : (Int, Double, Double, Double)
   mut menu_sig : String
   mut edit_can_told : Int
+  mut selected_text_told : String
   mut handle_dy : Double
   lists : collections::OrderedMap[Int, ListState]
   editors : collections::OrderedMap[Int, EditorState]
@@ -587,6 +588,7 @@ fn Ctx::new() -> Ctx {
     last_tap: (0, -1.0e9, 0.0, 0.0),
     menu_sig: "",
     edit_can_told: -1,
+    selected_text_told: "",
     handle_dy: 0.0,
     lists: collections::ordered_map_new(),
     editors: collections::ordered_map_new(),

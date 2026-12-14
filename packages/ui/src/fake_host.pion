@@ -1450,6 +1450,11 @@ fn FakeHost::edit_can(self : FakeHost, can : Int) -> Unit {
 }
 
 ///|
+fn FakeHost::selected_text(self : FakeHost, text : String) -> Unit {
+  self.selected_text = text
+}
+
+///|
 fn FakeHost::clipboard_changed(self : FakeHost) -> Unit {
   self.dev.clip_gen += 1L
   self.dev.clip_files = []
@@ -4765,6 +4770,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.text_menu = fn(a0, a1, a2, a3, a4, a5) { self.text_menu(a0, a1, a2, a3, a4, a5) }
   h.text_menu_own = fn(a0) { self.text_menu_own(a0) }
   h.edit_can = fn(a0) { self.edit_can(a0) }
+  h.selected_text = fn(a0) { self.selected_text(a0) }
   h.clipboard_set = fn(a0) { self.clipboard_set(a0) }
   h.clipboard_set_then = Some(fn(a0, a1) { self.clipboard_set_then(a0, a1) })
   h.clipboard_set_html = Some(fn(a0, a1) { self.clipboard_set_html(a0, a1) })

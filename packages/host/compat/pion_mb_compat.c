@@ -331,6 +331,7 @@ void mb_host_set_win_text_tuning(int32_t on) { (void)on; }
 #endif
 
 extern void mb_host_text_menu_own(moonbit_string_t words);
+extern void mb_host_selected_text(moonbit_string_t text);
 extern void mb_host_set_ime(int32_t active, double x, double y, double w, double h,
                             moonbit_string_t text, int32_t a, int32_t b);
 extern void mb_host_clipboard_set(moonbit_string_t s);
@@ -910,6 +911,12 @@ void *pion_host_local_font_info(void) {
 void pion_host_text_menu_own(const char *words, int64_t len) {
   moonbit_string_t ms = pion_mb_str_from_utf8(words, len);
   mb_host_text_menu_own(ms);
+  moonbit_decref(ms);
+}
+
+void pion_host_selected_text(const char *text, int64_t len) {
+  moonbit_string_t ms = pion_mb_str_from_utf8(text, len);
+  mb_host_selected_text(ms);
   moonbit_decref(ms);
 }
 

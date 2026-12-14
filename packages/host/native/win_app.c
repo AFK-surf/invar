@@ -5423,6 +5423,7 @@ void mb_host_text_menu_own(moonbit_string_t words) { (void)words; }
 
 // no menu bar of the app's here
 void mb_host_edit_can(int32_t can) { (void)can; }
+void mb_host_selected_text(moonbit_string_t text) { (void)text; }
 
 // a DWORD put on the open clipboard in the format named so; 1 put there, 0 not
 static int clipboard_dword(const WCHAR *format, DWORD v) {

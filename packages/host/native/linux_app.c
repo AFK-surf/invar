@@ -2957,6 +2957,7 @@ void mb_host_text_menu_own(moonbit_string_t words) { (void)words; }
 
 // no menu bar of the app's here
 void mb_host_edit_can(int32_t can) { (void)can; }
+void mb_host_selected_text(moonbit_string_t text) { (void)text; }
 
 // whether the clipboard's words are the last secret this app copied, to be taken off (while the clipboard is the
 // app's still: gdk_clipboard_is_local)

@@ -243,6 +243,7 @@ extern "C" fn c_midi_poll(out : Ptr, max_len : Int) -> Int = "mb_host_midi_poll"
 extern "C" fn c_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit = "mb_host_text_menu"
 extern "C" fn c_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "pion_host_text_menu_own"
 extern "C" fn c_edit_can(can : Int) -> Unit = "mb_host_edit_can"
+extern "C" fn c_selected_text(text : Ptr, text_len : Int64) -> Unit = "pion_host_selected_text"
 extern "C" fn c_set_ime(
   active : Int,
   x : Double,
@@ -1083,6 +1084,10 @@ fn text_menu_own(words : String) -> Unit {
 }
 
 fn edit_can(can : Int) -> Unit { c_edit_can(can) }
+
+fn selected_text(text : String) -> Unit {
+  c_selected_text(str_data_ptr(text), text.length().to_int64())
+}
 
 // Only the host thread touches callbacks. Retire the previous request after installing
 // its replacement so a callback can itself copy again.

@@ -121,6 +121,7 @@ test "ui: a11y update with role_description and current reads back as written" {
     role_description: "day",
     current: "date",
     haspopup: "",
+    sel: Option::None,
   }
   let text = a11y_update_text(false, 7, [node])
   match a11y_update_read(text) {
@@ -204,6 +205,7 @@ test "ui: a line ends at its last said field: a role description alone leaves no
     role_description: "carousel",
     current: "",
     haspopup: "",
+    sel: Option::None,
   }
   let text = a11y_update_text(false, 0, [node])
   rtg_check(text.contains("\u{1F}carousel\n"), "ends at the role description: " + text)

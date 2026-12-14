@@ -547,6 +547,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     text_menu: (false, 0.0, 0.0, 0.0, 0.0, 0),
     text_menu_own: "",
     edit_can: -1,
+    selected_text: "",
     ime_rect: (0.0, 0.0, 0.0, 0.0),
     clipboard: "",
     badge: 0,
@@ -2031,6 +2032,12 @@ pub fn Tester::text_menu_own(self : Tester) -> Array[String] {
 /// What the menu bar's editing items can do as the host was last told it (@hostapi.edit_can: text_menu_*; -1 not told).
 pub fn Tester::edit_can(self : Tester) -> Int {
   self.fake.edit_can
+}
+
+///|
+/// The words selected as the host was last told them (@hostapi.selected_text; "" none).
+pub fn Tester::selected_text_told(self : Tester) -> String {
+  self.fake.selected_text
 }
 
 ///|

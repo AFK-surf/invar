@@ -142,6 +142,7 @@ pub fn native_host() -> hostapi::Host {
   h.text_menu = text_menu
   h.text_menu_own = text_menu_own
   h.edit_can = edit_can
+  h.selected_text = selected_text
   h.clipboard_set = clipboard_set
   h.clipboard_set_then = Some(clipboard_set_then)
   h.clipboard_set_html = Some(clipboard_set_html)

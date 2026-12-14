@@ -37,6 +37,7 @@ pub struct FakeHost {
   priv mut text_menu : (Bool, Double, Double, Double, Double, Int)
   priv mut text_menu_own : String
   priv mut edit_can : Int
+  priv mut selected_text : String
   priv mut clipboard : String
   priv mut clipboard_secret : Double
   priv mut clipboard_image : Int
@@ -858,6 +859,11 @@ fn h_text_menu(shown : Bool, x : Double, y : Double, w : Double, h : Double, can
 ///|
 fn h_edit_can(can : Int) -> Unit {
   hostapi::edit_can(can)
+}
+
+///|
+fn h_selected_text(text : String) -> Unit {
+  hostapi::selected_text(text)
 }
 
 ///|

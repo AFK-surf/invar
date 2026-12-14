@@ -1,0 +1,237 @@
+// What is selected, told to the system's accessibility (a11y.pion's head: `selection` and `selected`, a node's last
+// two fields) and to the host for its services (@hostapi.selected_text): words picked with the pointer, a focused
+// field's picked words or caret; one node at a time, UTF-16 offsets.
+
+import "text"
+import "view"
+
+struct SelRig {
+  t : Tester
+  a : Field
+  b : Field
+}
+
+// Words that can be picked at (20, 20), 240 wide (the first line 24 high); field A at (20, 100), field B at (20, 140).
+fn sel_rig(words : String, said_text? : Bool) -> SelRig {
+  let said_text = said_text.unwrap_or(false)
+  let a = Field::new(text="a😀bc")
+  let b = Field::new(text="xyz")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(txt) {
+        if said_text {
+          txt.says(view::Live::Is(Some(view::said(view::Role::Text, label=words)))) |> ignore
+        }
+        txt
+        .over_xy(20.0, 20.0)
+        .width(view::Live::Is(Some(240.0)))
+        .words_runs(view::Live::Is([text::plain(words)]), ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(v) {
+        v.over_xy(20.0, 100.0).width(view::Live::Is(Some(200.0)))
+        field(v, a, max_lines=1, label="A") |> ignore
+      })
+      |> ignore
+      root.box(fn(v) {
+        v.over_xy(20.0, 140.0).width(view::Live::Is(Some(200.0)))
+        field(v, b, max_lines=1, label="B") |> ignore
+      })
+      |> ignore
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  t.check_looks(false)
+  t.set_a11y(true)
+  t.draw()
+  SelRig::{ t, a, b }
+}
+
+fn sel_want(what : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("\{what}: got \{utf16::escape(got)}, want \{utf16::escape(want)}")
+  }
+}
+
+test "a11y selection: nothing selected, nothing told" {
+  let r = sel_rig("Hello 😀 world text")
+  sel_want("selection", r.t.a11y_selection(), "")
+  sel_want("host's selected text", r.t.selected_text_told(), "")
+  r.t.dispose()
+}
+
+test "a11y selection: words picked with the pointer told with the view, as copy takes them, and let go" {
+  let r = sel_rig("Hello 😀 world text")
+  r.t.drag(30.0, 32.0, 140.0, 32.0, steps=4)
+  r.t.draw()
+  let words = selected_words()
+  if words == "" || !words.contains("😀") {
+    panic("the drag must pick words across the emoji, got \{utf16::escape(words)}")
+  }
+  // (no node of its own says the words: told with the view itself, where in it not known)
+  sel_want("selection", r.t.a11y_selection(), "view at=? len=0 text=\{utf16::escape(words)}")
+  sel_want("host's selected text", r.t.selected_text_told(), words)
+  let update = r.t.a11y_update()
+  if !update.contains("\u{1F}\u{1F}" + words + "\n") {
+    panic("the update must end the view's line with the words selected, got:\n" + update)
+  }
+  r.t.press_at(300.0, 180.0)
+  r.t.draw()
+  sel_want("selection let go", r.t.a11y_selection(), "")
+  sel_want("host's selected text let go", r.t.selected_text_told(), "")
+  r.t.dispose()
+}
+
+test "a11y selection: words of a node that says them told with it, at their UTF-16 offsets" {
+  let r = sel_rig("Hello 😀 world text", said_text=true)
+  r.t.drag(30.0, 32.0, 140.0, 32.0, steps=4)
+  r.t.draw()
+  let words = selected_words()
+  let at = match utf16::find("Hello 😀 world text", words) {
+    Some(i) => i
+    None => panic("picked words not in the paragraph: \{utf16::escape(words)}")
+  }
+  sel_want(
+    "selection",
+    r.t.a11y_selection(),
+    "Text \"Hello 😀 world text\" at=\{at} len=\{utf16::len(words)} text=\{utf16::escape(words)}",
+  )
+  r.t.dispose()
+}
+
+test "a11y selection: a focused field's picked words and caret, UTF-16 across an emoji" {
+  let r = sel_rig("Hello world")
+  r.a.focus()
+  r.a.set_selection(1, 3)
+  r.t.draw()
+  // (the emoji is two UTF-16 units: 1..3 is it alone)
+  sel_want("field's picked words", r.t.a11y_selection(), "TextField \"A\" at=1 len=2 text=\"😀\"")
+  sel_want("host's selected text", r.t.selected_text_told(), "😀")
+  r.a.set_selection(4, 4)
+  r.t.draw()
+  sel_want("field's caret", r.t.a11y_selection(), "TextField \"A\" at=4 len=0 text=\"\"")
+  sel_want("host's selected text, a caret", r.t.selected_text_told(), "")
+  r.t.dispose()
+}
+
+test "a11y selection: focus moved to another field moves the selection with it, one node at a time" {
+  let r = sel_rig("Hello world")
+  r.a.focus()
+  r.a.set_selection(0, 5)
+  r.t.draw()
+  sel_want("field A", r.t.a11y_selection(), "TextField \"A\" at=0 len=5 text=\"a😀bc\"")
+  r.b.focus()
+  r.b.set_selection(1, 2)
+  r.t.draw()
+  sel_want("field B", r.t.a11y_selection(), "TextField \"B\" at=1 len=1 text=\"y\"")
+  sel_want("host's selected text", r.t.selected_text_told(), "y")
+  r.t.dispose()
+}
+
+test "a11y selection: a focused field's own picked words before the page's, as copy takes them" {
+  let r = sel_rig("Hello world")
+  r.a.focus()
+  r.t.draw()
+  r.t.drag(30.0, 32.0, 120.0, 32.0, steps=4)
+  r.t.draw()
+  // (the field kept the focus, its caret only: the page's words are what is selected)
+  let words = selected_words()
+  sel_want("page's words", r.t.a11y_selection(), "view at=? len=0 text=\{utf16::escape(words)}")
+  r.a.set_selection(0, 1)
+  r.t.draw()
+  sel_want("field's own", r.t.a11y_selection(), "TextField \"A\" at=0 len=1 text=\"a\"")
+  r.t.dispose()
+}
+
+test "a11y selection: a secret field tells where, never its words" {
+  let s = Field::new(text="hunter2")
+  let t = Tester::tree(fn(root : view::View) { field(root, s, max_lines=1, label="Password", secret=true) |> ignore }, w=300.0, h=100.0)
+  t.set_a11y(true)
+  s.focus()
+  s.set_selection(0, 4)
+  t.draw()
+  sel_want("secret field", t.a11y_selection(), "TextField \"Password\" at=0 len=4 text=\"\"")
+  sel_want("host's selected text", t.selected_text_told(), "")
+  t.dispose()
+}
+
+test "a11y selection: the field read back as a host reads an update keeps words with line ends and separators" {
+  let n = A11yNode::{
+    id: 7,
+    role: "Text",
+    flags: "",
+    x: 0.0,
+    y: 0.0,
+    w: 1.0,
+    h: 1.0,
+    label: "l",
+    value: "",
+    description: "",
+    range: Option::None,
+    actions: "",
+    widget: 0,
+    kids: [],
+    controls: 0,
+    active_descendant: 0,
+    clip: Option::None,
+    role_description: "",
+    current: "",
+    haspopup: "",
+    sel: Some((-1, 0, "one\ntwo\u{1F}three\\four")),
+  }
+  let text = a11y_update_text(false, 0, [n])
+  match a11y_update_read(text) {
+    Some((_, _, told)) =>
+    if told.length() != 1 || told[0] != n {
+      panic("read back otherwise than told:\n" + text)
+    }
+    None => panic("not read back:\n" + text)
+  }
+  if text.contains("\n" + "two") {
+    panic("a line end in the words must not end the node's line:\n" + text)
+  }
+}
+
+test "a11y selection: words picked across paragraphs told whole, a line between them" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(p1) {
+        p1.over_xy(20.0, 20.0).width(view::Live::Is(Some(240.0)))
+        .words_runs(view::Live::Is([text::plain("First line")]), ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        |> ignore
+      }) |> ignore
+      root.box(fn(p2) {
+        p2.over_xy(20.0, 60.0).width(view::Live::Is(Some(240.0)))
+        .words_runs(view::Live::Is([text::plain("Second line")]), ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        |> ignore
+      }) |> ignore
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  t.check_looks(false)
+  t.set_a11y(true)
+  t.draw()
+  t.drag(22.0, 32.0, 120.0, 72.0, steps=4)
+  t.draw()
+  let words = selected_words()
+  if !words.contains("\n") {
+    panic("the drag must pick across both paragraphs, got \{utf16::escape(words)}")
+  }
+  sel_want("selection", t.a11y_selection(), "view at=? len=0 text=\{utf16::escape(words)}")
+  sel_want("host's selected text", t.selected_text_told(), words)
+  if !t.a11y_update().contains(utf16::str_replace_all(words, "\n", "\\n")) {
+    panic("the update must hold the words with their line end escaped:\n" + t.a11y_update())
+  }
+  t.dispose()
+}

@@ -561,6 +561,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   if !frame_unseen.v {
     c.a11y_after_paint()
   }
+  // (the words selected, for the system's Services: Ctx::sync_selected_text)
+  c.sync_selected_text()
   // a scripted run's steps due now (drive.pion), where a device's input comes: the frame presented and all of its own
   // work done (the old frame's modal layer told the window's tree, view_frame_end: what takes input as a step's input
   // meets it is as this frame left it, as for the next input). What a step gives the app asks for the frames after it
