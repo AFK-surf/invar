@@ -2213,7 +2213,19 @@ static void test_enc_state_tracking(void) {
   glass_free();
   mb_render_adaptive_reset();
   mb_render_init_offscreen(W, H, sc);
+  // (every kind's own pipeline asked for and made, as a frame drawing each would leave them: one not asked for yet
+  // drawn by the pipeline for any kind meanwhile, as the frames before it are; kinds of none of their own never made)
+  for (int k = 0; k < MB_KINDS; k++) {
+    int st = atomic_load(&kpipe_state[k]);
+    id<MTLRenderPipelineState> kp = kind_pipe(mpipe, k);
+    if (!has_own_pipe(k)) CHECK(kp == mpipe && atomic_load(&kpipe_state[k]) == 0);
+    else if (st == 0) CHECK(kp == mpipe && atomic_load(&kpipe_state[k]) >= 1);
+  }
   dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
+  for (int k = 0; k < MB_KINDS; k++)
+    if (has_own_pipe(k))
+      CHECK(atomic_load(&kpipe_state[k]) == 2 && kpipe[k] != nil && kind_pipe(mpipe, k) == kpipe[k] &&
+            kind_pipe(fpipe, k) == fpipe);
   ad_rb_force_off = 1;
   int tw = (int)off_target.width, th = (int)off_target.height;
   at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
@@ -3299,6 +3311,9 @@ int main(void) {
     }
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
+    // (no kind's own pipeline made before a frame draws a run of it: kind_pipe asks for each as it is first drawn)
+    for (int k = 0; k < MB_KINDS; k++) CHECK(atomic_load(&kpipe_state[k]) == 0 && kpipe[k] == nil);
+    CHECK(shader_lib != nil);
     // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
     // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 1500ms).
     layer.allowsNextDrawableTimeout = NO;
