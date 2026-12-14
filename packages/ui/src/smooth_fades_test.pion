@@ -7,12 +7,12 @@ test "smooth fades keep the winning curve per edge through nesting and transform
   inst_fade_across(a, 0, 2.0, 40.0, 102.0, 40.0, false)
   inst_fade_across(a, 0, 4.0, 40.0, 102.0, 10.0, true)
   debug_assert(a[53] == -40.0f && a[55] == 40.0f && a[57] == -40.0f && a[59] == 40.0f, "retain either sign by reach")
-  debug_assert(inst_fade_at(a, 0, 14.0, 34.0) == 0.15625 * 0.84375, "smooth each edge before multiplying")
+  debug_assert(inst_fade_at(a, 0, 14.0, 34.0) == 0.26171875 * 0.94921875, "smooth each edge before multiplying")
   debug_assert(inst_fade_at(a, 0, 92.0, 90.0) == 0.0625, "linear right and bottom")
   inst_fade_moved(a, 0, 4.0, 2.0, 6.0)
   inst_fade_moved_across(a, 0, 4.0, 0.5, 2.0)
   debug_assert(a[52] == 10.0f && a[53] == -80.0f && a[56] == 6.0f && a[57] == -20.0f, "move lengths with origins")
-  debug_assert(inst_fade_at(a, 0, 11.0, 70.0) == 0.15625 * 0.84375, "same sample after transform")
+  debug_assert(inst_fade_at(a, 0, 11.0, 70.0) == 0.26171875 * 0.94921875, "same sample after transform")
   a[5] = 17.0f
   inst_fade(a, 0, 0.0, 200.0, 0.0, 0.0, true)
   inst_fade_moved_across(a, 0, 0.0, 2.0, 1.0)
@@ -54,9 +54,19 @@ test "smooth fades use the same curve for the window and ink audits" {
   let rect = (0.0, 0.0, 100.0, 100.0)
   let outer = wk_fade_apply(wk_fade_none(), rect, (0.0, 40.0, 0.0, 0.0), true)
   let both = wk_fade_apply(outer, rect, (40.0, 20.0, 0.0, 0.0), false)
-  debug_assert(wk_fade_min(both, 10.0, 10.0, 30.0, 30.0) == 0.25 * 0.15625, "outer top and inner left")
-  debug_assert(wk_fade_min(outer, 0.0, 30.0, 100.0, 100.0) == 0.84375, "smooth opaque end")
-  debug_assert((fade_inset(-40.0, 0.15625) - 10.0).abs() < 1.0e-6, "ink threshold inverts smoothstep")
+  debug_assert(wk_fade_min(both, 10.0, 10.0, 30.0, 30.0) == 0.25 * 0.26171875, "outer top and inner left")
+  debug_assert(wk_fade_min(outer, 0.0, 30.0, 100.0, 100.0) == 0.94921875, "smooth opaque end")
+  debug_assert((fade_inset(-40.0, 0.26171875) - 10.0).abs() < 1.0e-6, "ink threshold inverts the smooth curve")
+  // The inset is where the shader's own curve first reaches `least`, both ends and between, never dividing by zero.
+  // Whole is reached a hair before the end (flat to C2 there: 1 - 4u^3 rounds to 1 within ~3e-6 of it).
+  debug_assert(fade_inset(-40.0, 0.0).abs() < 1.0e-9 && fade_edge_at(fade_inset(-40.0, 1.0), -40.0) > 1.0 - 1.0e-12, "ends")
+  debug_assert(fade_inset(-40.0, -1.0).abs() < 1.0e-9 && (fade_inset(-40.0, 2.0) - 40.0).abs() < 1.0e-3, "clamped")
+  debug_assert(fade_inset(40.0, 0.25) == 10.0, "linear stays linear")
+  for i in 1..<64 {
+    let least = i.to_double() / 64.0
+    let back = fade_edge_at(fade_inset(-40.0, least), -40.0)
+    debug_assert((back - least).abs() < 1.0e-9, "round trip \{least} -> \{back}")
+  }
 }
 
 test "smooth fades have identical fast and slow retained movement masks" {
@@ -93,9 +103,12 @@ test "smooth fades rebind on a transparent root without dropping linear descenda
     debug_assert(found == 1, "one descendant drawn")
   }
   check(-40.0f)
-  roots[0].fades((0.0, 40.0, 0.0, 0.0))
+  roots[0].fades((0.0, 40.0, 0.0, 0.0), smooth=false)
   t.frame()
   check(40.0f)
+  roots[0].fades((0.0, 40.0, 0.0, 0.0))
+  t.frame()
+  check(-40.0f)
   roots[0].fades((0.0, 0.0, 0.0, 0.0))
   t.frame()
   check(0.0f)

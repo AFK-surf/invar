@@ -26,6 +26,8 @@
 #define MB_VIEWS_UNDER 1
 static GLuint test_under_white_tex;
 static GLuint test_pic_tex;
+// (a plain white picture, image id 41: a picture's smooth fade drawn byte for byte as a white box's)
+static GLuint test_white_pic_tex;
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
 // (view_parts_pixels: a native view's picture, its id, and the part of its content it holds: top, height)
@@ -36,6 +38,7 @@ static GLuint mb_layer_gl_tex(int id);
 static GLuint image_tex(int id) {
   if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
   if (id == 1 && test_pic_tex) return test_pic_tex;
+  if (id == 41 && test_white_pic_tex) return test_white_pic_tex;
   if (test_view_tid && id == test_view_tid) return test_view_tex;
   if (id > MB_VIEW_TEX && id <= MB_LAYER_TEX && view_under(id)) {
     if (!test_under_white_tex) {
@@ -9834,10 +9837,58 @@ int main(void) {
              linear[q1], linear[q3], part[q1], part[q3], part[corner], sw, sh, diff);
       CHECK(sw > 0 && sw < PW && sh > 0 && sh < PH && diff == 0);
       CHECK(abs(linear[q1] - 64) <= 1 && abs(linear[q3] - 191) <= 1);
-      CHECK(abs(part[q1] - 40) <= 1 && abs(part[q3] - 215) <= 1 && abs(part[corner] - 10) <= 1);
+      // 1 - u^3 (4 - 3u), u = 1 - t: 255 * 0.26171875 = 66.7 at a quarter, 255 * 0.94921875 = 242.1 at three
+      // quarters, and the linear left's quarter times the smooth top's in the corner (16.7)
+      CHECK(abs(part[q1] - 67) <= 1 && abs(part[q3] - 242) <= 1 && abs(part[corner] - 17) <= 1);
       free(linear);
       free(part);
       free(cold);
+    }
+
+    // A picture (kind 4) fades smoothly on the same curve as a box, dithered alike: a white picture is byte for byte
+    // the white box, its levels spread across a 16px row at a quarter and never moved where the fade is whole.
+    {
+      if (!test_white_pic_tex) {
+        static const uint8_t white_px[4] = {255, 255, 255, 255};
+        glGenTextures(1, &test_white_pic_tex);
+        glBindTexture(GL_TEXTURE_2D, test_white_pic_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white_px);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      }
+      float box[MB_INST], pic[MB_INST];
+      rect_at(box, 0, 0, 80, 72, 0, 1, 1, 1, 0, W, H);
+      rect_at(pic, 0, 0, 80, 72, 4, 1, 1, 1, 41, W, H);
+      pic[14] = pic[15] = 1.0f;
+      box[53] = pic[53] = -15.0f;
+      gl_adaptive_reset();
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(box, 1, 0, 0, 0);
+      unsigned char *bpx = pixels_of_fb(own_fb);
+      canvas_lost();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(pic, 1, 0, 0, 0);
+      unsigned char *ppx = pixels_of_fb(own_fb);
+      // inside the picture, away from its own anti-aliased edges (2 px), over the fade and past it
+      int diff = 0, lo = 255, hi = 0, sum = 0, whole = 1;
+      for (int y = 0; y < 60; y++)
+        for (int x = 2; x < 158; x++) {
+          int i = 4 * ((PH - 1 - y) * PW + x);
+          int d = abs((int)ppx[i] - (int)bpx[i]);
+          if (d > diff) diff = d;
+          if (y >= 30 && ppx[i] != 255) whole = 0;
+        }
+      for (int x = 32; x < 48; x++) {
+        int v = ppx[4 * ((PH - 1 - 7) * PW + x)];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+        sum += v;
+      }
+      printf("smooth picture fade: box_diff=%d quarter=%d..%d sum=%d whole=%d\n", diff, lo, hi, sum, whole);
+      CHECK(diff == 0 && whole && lo < hi && lo >= 65 && hi <= 68 && abs(sum * 256 - 255 * 67 * 16) <= 2 * 256);
+      free(bpx);
+      free(ppx);
     }
 
     // Build the 320x230 @2x scene matching the Metal overlay damage test.
@@ -10537,6 +10588,7 @@ int main(void) {
   glDeleteTextures(1, &test_tex);
   if (test_under_white_tex) glDeleteTextures(1, &test_under_white_tex);
   if (test_pic_tex) glDeleteTextures(1, &test_pic_tex);
+  if (test_white_pic_tex) glDeleteTextures(1, &test_white_pic_tex);
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglDestroyContext(dpy, ctx);
   sim_discarded_n = 0;

@@ -412,9 +412,10 @@ test "over_scrim 06: lifted child from fade ancestor shifts fade fy0/fy1 by +dy"
   debug_assert(idx >= 0, "lifted fade child emitted")
   let b = idx * inst_size
   debug_assert((sc.inst[b + 52] - 140.0).abs() < 0.5, "lifted fade top fy0 == 180 - 40 == 140")
-  debug_assert((sc.inst[b + 53] - 12.0).abs() < 0.5, "lifted fade top soft == 12")
+  // (View::fades is smooth by default: its lengths are kept negative)
+  debug_assert((sc.inst[b + 53] + 12.0).abs() < 0.5, "lifted fade top soft == -12 (smooth)")
   debug_assert((sc.inst[b + 54] - 220.0).abs() < 0.5, "lifted fade foot fy1 == 260 - 40 == 220")
-  debug_assert((sc.inst[b + 55] - 16.0).abs() < 0.5, "lifted fade foot soft == 16")
+  debug_assert((sc.inst[b + 55] + 16.0).abs() < 0.5, "lifted fade foot soft == -16 (smooth)")
   remove_over_scrim_floor(tok_ref.v)
   t.dispose()
 }

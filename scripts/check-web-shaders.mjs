@@ -637,7 +637,7 @@ function buildHtmlPage(programs) {
           centers.push([a16[ci], a16[ci + 1], a16[ci + 2], a16[ci + 3]]);
         }
         const errs = drainErr();
-        const nonTrivial = centers[0][2] > 200 && Math.abs(centers[1][3] - 40) <= 1 && centers[2][1] > 150 && centers[3][0] > 150;
+        const nonTrivial = centers[0][2] > 200 && Math.abs(centers[1][3] - 67) <= 1 && centers[2][1] > 150 && centers[3][0] > 150;
         const ok = errs.length === 0 && maxDiff === 0 && nonTrivial;
         if (ok) drawPassed++;
         drawChecks.push({ name: 'draw:FS(ONE_KIND=16,kind0)==FS(0)', ok, centers, maxDiff, glErrors: errs });
@@ -726,7 +726,7 @@ function buildHtmlPage(programs) {
           canvas.width = W * scale;
           canvas.height = H * scale;
           gl.viewport(0, 0, canvas.width, canvas.height);
-          // A six-pixel ramp sampled 1.5 pixels in gives 1 / 4 linear or 5 / 32 eased.
+          // A six-pixel ramp sampled 1.5 pixels in gives 1 / 4 linear or 67 / 256 eased (1 - u^3 (4 - 3u), u = 3 / 4).
           // Check each edge in isolation and the product where adjacent edges meet.
           const w = W * scale, h = H * scale;
           for (let mask = 0; mask < 16; mask++) {
@@ -741,7 +741,7 @@ function buildHtmlPage(programs) {
             const alpha = (x, y) => fixed[((h - 1 - y) * w + x) * 4 + 3];
             const samples = [alpha(1, h / 2), alpha(w / 2, 1), alpha(w - 2, h / 2), alpha(w / 2, h - 2),
               alpha(1, 1), alpha(w - 2, 1), alpha(w - 2, h - 2), alpha(1, h - 2)];
-            const edges = flags.map(eased => eased ? 5 / 32 : 1 / 4);
+            const edges = flags.map(eased => eased ? 67 / 256 : 1 / 4);
             const expected = edges.concat(edges.map((a, i) => a * edges[(i + 1) % 4])).map(a => Math.round(a * 255));
 
             // The same flags must survive the adaptive vertex rewrite. Negative
@@ -3580,10 +3580,49 @@ function buildHtmlPage(programs) {
             const fadeOk = fadeErrors.length === 0 && diffPixels === 0 && leftUnchanged && levels.size > 1 &&
               scissor[2] > 0 && scissor[2] < cw && scissor[3] > 0 && scissor[3] < ch &&
               Math.abs(linear[0] - 64) <= 1 && Math.abs(linear[1] - 191) <= 1 &&
-              Math.abs(smooth[0] - 40) <= 1 && Math.abs(smooth[1] - 215) <= 1 && Math.abs(corner - 10) <= 1;
+              Math.abs(smooth[0] - 67) <= 1 && Math.abs(smooth[1] - 242) <= 1 && Math.abs(corner - 17) <= 1;
             if (fadeOk) hostPassed++;
             hostChecks.push({ name: 'host:smooth_fades_partial', ok: fadeOk, linear, smooth, corner,
                               scissor, diffPixels, leftUnchanged, levels: [...levels], glErrors: fadeErrors });
+
+            // A picture (kind 4, its own ONE_KIND=4 program) fades on the same curve as a box, dithered alike: a white
+            // picture is byte for byte the white box, its levels spread across a 16px row at a quarter.
+            {
+              const white = new Float64Array(INST);
+              setRect(white, 0, 0, 0, 8, 8, 1, 1, 1, 1);
+              const ready = H.layerRender(40, 8, 8, 1, white, 1);
+              const box = new Float64Array(INST);
+              setRect(box, 0, 0, 0, 52 / dpr, 52 / dpr, 1, 1, 1, 1);
+              const pic = new Float64Array(INST);
+              setLayerImage(pic, 0, 0, 0, 52 / dpr, 52 / dpr, 40, 0, 0, 1, 1);
+              box[53] = pic[53] = -30 / dpr;
+              const drawWhole = (f) => {
+                H.renderDirty(0, 0, -1, -1);
+                H.present(f, 1, 0, 0, 0);
+                return readFrame();
+              };
+              const boxPx = drawWhole(box);
+              const picPx = drawWhole(pic);
+              let picDiff = 0, picWhole = true;
+              for (let y = 0; y < 48; y++) {
+                for (let x = 2; x < 50; x++) {
+                  const a = pxAt(boxPx, cw, x, ch - 1 - y)[0], b = pxAt(picPx, cw, x, ch - 1 - y)[0];
+                  picDiff = Math.max(picDiff, Math.abs(a - b));
+                  if (y >= 30 && b !== 255) picWhole = false;
+                }
+              }
+              const picLevels = [];
+              for (let x = 32; x < 48; x++) picLevels.push(pxAt(picPx, cw, x, ch - 8)[0]);
+              const picSum = picLevels.reduce((s, v) => s + v, 0);
+              const picErrors = drainHostErr();
+              H.layerDestroy(40);
+              const picOk = ready === 1 && picErrors.length === 0 && picDiff === 0 && picWhole &&
+                Math.min(...picLevels) >= 65 && Math.max(...picLevels) <= 68 &&
+                Math.min(...picLevels) < Math.max(...picLevels) && Math.abs(picSum * 256 - 255 * 67 * 16) <= 2 * 256;
+              if (picOk) hostPassed++;
+              hostChecks.push({ name: 'host:smooth_fades_picture', ok: picOk, picDiff, picWhole, picLevels, picSum,
+                                glErrors: picErrors });
+            }
 
             // Keep a glyph run intact across a rounded intersection and an exclusion on a partial frame.
             const glyphs = new Float64Array(4 * INST);
@@ -3631,7 +3670,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 13,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 14,
       passed,
       total: programs.length,
       attribPassed,

@@ -1530,9 +1530,9 @@ test "23 View::fades encodes slots 52..55 on descendants and skips drawn_clear_o
       found_faded = true
       let foot = sc.inst[b + 54]
       let foot_soft = sc.inst[b + 55]
-      // mask starts at y = 20.0, height = 128.0 => foot = 148.0, foot_soft = 64.0
+      // mask starts at y = 20.0, height = 128.0 => foot = 148.0, foot_soft = -64.0 (smooth by default: negative)
       debug_assert((foot - 148.0).abs() < 0.01, "slot 54 (foot) must equal mask.y + mask.h (148.0)")
-      debug_assert((foot_soft - 64.0).abs() < 0.01, "slot 55 (foot_soft) must equal 64.0")
+      debug_assert((foot_soft + 64.0).abs() < 0.01, "slot 55 (foot_soft) must equal -64.0")
     }
     if kind.abs() < 0.01 && r == 0x44 && g == 0x55 && bl == 0x66 {
       found_clear = true
@@ -2298,8 +2298,9 @@ test "54 progressive frosted glass slot 22 == -1.0, isolated capture, fades 52..
   debug_assert(frosted[1][20] != frosted[0][20], "progressive does not merge with preceding regular")
   debug_assert(frosted[2][20] != frosted[1][20], "following regular does not merge with progressive")
   debug_assert(frosted[3][20] == frosted[2][20] && frosted[3][20] != frosted[1][20], "shares_capture reuses regular, not progressive")
-  // Fade slots 54..55 preserved on progressive frosted (bottom=110, soft=24)
-  debug_assert((frosted[1][54] - 110.0).abs() < 0.5 && (frosted[1][55] - 24.0).abs() < 0.5, "progressive frosted preserves fade slots 54..55")
+  // Fade slots 54..55 preserved on progressive frosted (bottom=110, soft=-24: smooth by default, the glass keeps its
+  // own curve)
+  debug_assert((frosted[1][54] - 110.0).abs() < 0.5 && (frosted[1][55] + 24.0).abs() < 0.5, "progressive frosted preserves fade slots 54..55")
   t.dispose()
 
   // Under set_glass_solid(Some(true)), progressive degrades to kind 0 preserving fade slots
@@ -2313,7 +2314,7 @@ test "54 progressive frosted glass slot 22 == -1.0, isolated capture, fades 52..
       if (row[5] - 5.0).abs() < 1.0e-5 {
         kind5_count += 1
       }
-      if row[5].abs() < 1.0e-5 && (row[54] - 110.0).abs() < 0.5 && (row[55] - 24.0).abs() < 0.5 {
+      if row[5].abs() < 1.0e-5 && (row[54] - 110.0).abs() < 0.5 && (row[55] + 24.0).abs() < 0.5 {
         solid_faded = true
       }
     }
