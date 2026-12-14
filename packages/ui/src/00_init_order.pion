@@ -365,6 +365,13 @@ let cycle_frame : collections::OrderedMap[Int, CycleLook] = collections::ordered
 
 let cycle_pass : signals::Ref[CyclePass] = signals::ref_new(CyclePass::{ last: 0 })
 
+// The marks the compositor turns (cycle_look.pion's cycle_spin): the frame's said (spin_looks), and whether each
+// window's last frame had any (its wid's: one to let go of where the next has none).
+// invar-process-global: render-thread state, emptied as each frame's looks are applied
+let spin_frame : SpinFrame = SpinFrame::{ begun: false, keys: [] }
+// invar-process-global: render-thread state, by window
+let spin_had : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
 /// Escape's key code, as hosts send it (Tester::key, view::Key's code).
 pub let key_escape : Int = 17
 

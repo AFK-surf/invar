@@ -1,0 +1,54 @@
+import "hostapi"
+
+// A Tester's host and the marks turned by the system's compositor (@hostapi.spin_layers_*, cycle_look.pion's
+// cycle_spin): none unless the test says the host turns them (Tester::set_spin_layers_able); then each frame's said
+// as a host keeps them, the last frame said's shown.
+
+///|
+fn FakeHost::spin_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
+  ext.spin_layers_able = fn() -> Bool { self.spin_able }
+  ext.spin_layers_begin = fn() -> Unit { self.spin_said = [] }
+  ext.spin_layers_put = fn(l : hostapi::SpinLayer, _inst : FixedArray[Float], count : Int) -> Bool {
+    if !self.spin_able || !self.spin_put_ok || count <= 0 {
+      return false
+    }
+    self.spin_said.push(l)
+    true
+  }
+  ext.spin_layers_end = fn() -> Unit {
+    self.spin_shown = self.spin_said
+    self.spin_said = []
+    self.spin_ends += 1
+  }
+}
+
+///|
+/// Whether the test's host turns marks in the system's compositor (@hostapi.spin_layers_able: as Apple's windows do);
+/// none by default. What it turned let go of when it is said not to (as a window that stops turning them).
+pub fn Tester::set_spin_layers_able(self : Tester, on : Bool) -> Unit {
+  self.fake.spin_able = on
+  if !on {
+    self.fake.spin_shown = []
+  }
+  self.fake.wants = true
+}
+
+///|
+/// Whether the test's host takes the marks put (@hostapi.spin_layers_put): false, as one whose picture of a mark
+/// could not be made.
+pub fn Tester::set_spin_layers_put_ok(self : Tester, ok : Bool) -> Unit {
+  self.fake.spin_put_ok = ok
+  self.fake.wants = true
+}
+
+///|
+/// The marks the host turns now, as the last frame that said them left them (key, rect, pivot, clip, period).
+pub fn Tester::spin_layers(self : Tester) -> Array[hostapi::SpinLayer] {
+  self.fake.spin_shown.copy()
+}
+
+///|
+/// How many frames have said the marks the host turns (@hostapi.spin_layers_end): none where no frame had any to say.
+pub fn Tester::spin_layer_frames(self : Tester) -> Int {
+  self.fake.spin_ends
+}

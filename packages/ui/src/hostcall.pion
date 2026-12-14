@@ -220,6 +220,14 @@ pub struct FakeHost {
   // a site's (kind 3) media capture requests, as its host keeps them (`media_ask`: tester_browser.pion's site_media_*)
   priv site_medias : collections::OrderedMap[Int, FakeSiteMedia]
   priv browser_drops : Array[String]
+  // marks turned by the compositor (@hostapi.spin_layers_*): whether this host says it turns them, whether it takes
+  // one put, those of the frame being said, those shown since the last frame said them, and how many frames said
+  // them (Tester::set_spin_layers_able, Tester::spin_layers)
+  priv mut spin_able : Bool
+  priv mut spin_put_ok : Bool
+  priv mut spin_said : Array[hostapi::SpinLayer]
+  priv mut spin_shown : Array[hostapi::SpinLayer]
+  priv mut spin_ends : Int
   // the partitions whose browsers' data is kept on the device (`persistent`), as a host keeps a store of them; those
   // deleted from it, in the order they were (Tester::browser_kept, Tester::browser_deleted)
   priv browser_kept : Array[String]

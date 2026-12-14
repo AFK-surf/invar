@@ -651,7 +651,8 @@ fn looks_apply(c : Ctx) -> Bool {
   list_looks(c)
   let node_mutated = node_looks_apply(c)
   let turn_mutated = turn_looks_apply(c)
-  c.cycle_looks()
+  // (the window's spinners the compositor may turn: cycle_spin.pion)
+  c.cycle_looks(spin=true)
   // (the window's tree's endless decorations on the resident clock (View::cycle_resident): its next step woken for,
   // said later, as a look's here is: nothing built for it; a step nobody can see waits)
   if view_resident_read() {

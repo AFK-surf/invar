@@ -1,0 +1,535 @@
+import "collections"
+import "hostapi"
+
+// Spinners turned by the system's compositor (cycle_spin, cycle_look.pion): where the host turns marks
+// (hostapi::spin_layers_able: Apple's windows, a CALayer turned by a CABasicAnimation), a spinner nothing is drawn
+// over is handed to it as a picture made once, the instances that drew it drawn as nothing here: no frame is asked for
+// it, so a page whose only motion is its spinners draws none at all (and the GPU lets go of what its drawing kept,
+// which it does only after some seconds of none). It is drawn here again, at the phase the clock gives, as soon as it
+// cannot be handed over: anything drawn over where it can turn (a sheet, a menu, a tooltip, a scrim, glass that
+// samples it), a clip with rounded corners or soft edges, a blur layer it is in, a fade over it, a shot or a picture of
+// the window being taken, motion reduced, or the host not taking it. Each frame of the window that has or had them says
+// which it turns (spin_layers_begin, _put, _end): the host lets go of the rest. Its key is its node's slot, so a mark
+// moved (a list scrolled) is the same layer moved, turning on; the phase is the host clock's, `now / period` as
+// cycle_turn's, so a mark handed over or taken back does not jump.
+
+///|
+/// The frame's spinners said to the host so far (cycle_looks with `spin`): whether it was told the frame's begin, the
+/// keys put.
+struct SpinFrame {
+  mut begun : Bool
+  keys : Array[Int]
+}
+
+///|
+/// The largest picture handed (points, either side): a spinner, not a page.
+let spin_most_side : Double = 256.0
+
+///|
+/// Whether this frame's spinners may be handed to the compositor at all.
+fn spin_looks_able() -> Bool {
+  !shooting.v && dr.mode != mode_hits && !inst_owners.on && app_visible() && hostapi::spin_layers_able()
+}
+
+///|
+/// The frame's spinners said: the host told which it turns, where this frame or the window's last had any.
+fn spin_looks_end() -> Unit {
+  let wid = current_window_id()
+  let had = spin_had.get(wid) == Some(true)
+  if !spin_frame.begun && !had {
+    return
+  }
+  if !spin_frame.begun {
+    hostapi::spin_layers_begin()
+  }
+  hostapi::spin_layers_end()
+  if spin_frame.keys.is_empty() {
+    spin_had.remove(wid)
+  } else {
+    spin_had.set(wid, true)
+  }
+  spin_frame.begun = false
+  spin_frame.keys.clear()
+}
+
+///|
+/// Spinner `tag` (cycle `cy`, its instances at `qs` of the frame's, together `bounds`, its look now `l`) handed to the
+/// compositor: whether it took it (then nothing of it is drawn here, nor a frame asked for it).
+fn Ctx::spin_look(self : Ctx, tag : Int, cy : CycleLook, bounds : CycleBounds, l : Look, qs : Array[Int], cands : collections::OrderedMap[Int, (Double, Double, Double)]) -> Bool {
+  guard cy.node is Some(node) && node.alive() else { return false }
+  let key = node.id().at
+  if spin_frame.keys.contains(key) || qs.is_empty() || !(self.scale > 0.0) {
+    return false
+  }
+  let a = self.inst
+  if !spin_self_ok(a, qs) {
+    return false
+  }
+  let b0 = qs[0] * inst_size
+  // turned about the point the look turns it about, its picture its unturned drawing on whole pixels (so its words and
+  // shapes are drawn on the same sub-pixel phase), as far as it reaches turned the most it is anywhere
+  let (px, py, r) = spin_reach(bounds, l)
+  if !(r > 0.0) || 2.0 * r > spin_most_side {
+    return false
+  }
+  let s = self.scale
+  let ix0 = ((bounds.x0 - bounds.pad) * s).floor()
+  let iy0 = ((bounds.y0 - bounds.pad) * s).floor()
+  let ix1 = ((bounds.x1 + bounds.pad) * s).ceil()
+  let iy1 = ((bounds.y1 + bounds.pad) * s).ceil()
+  if !(ix1 > ix0) || !(iy1 > iy0) {
+    return false
+  }
+  let ox = ix0 / s
+  let oy = iy0 / s
+  // what cuts it: its square cut, within the window's
+  let clipped = a[b0 + 16] != 0.0f || a[b0 + 17] != 0.0f || a[b0 + 18] != 0.0f || a[b0 + 19] != 0.0f
+  let cx0 = if clipped { dmax(0.0, a[b0 + 16].to_double()) } else { 0.0 }
+  let cy0 = if clipped { dmax(0.0, a[b0 + 17].to_double()) } else { 0.0 }
+  let cx1 = if clipped { dmin(self.width, a[b0 + 18].to_double()) } else { self.width }
+  let cy1 = if clipped { dmin(self.height, a[b0 + 19].to_double()) } else { self.height }
+  // where it can show, turned any way
+  let vx0 = dmax(px - r, cx0)
+  let vy0 = dmax(py - r, cy0)
+  let vx1 = dmin(px + r, cx1)
+  let vy1 = dmin(py + r, cy1)
+  if !(vx1 > vx0) || !(vy1 > vy0) {
+    return false
+  }
+  // no soft edge fades it there (a list's edge, draw.pion's cut_to_top/bottom `soft`): whole wherever it can show
+  for q in qs {
+    let b = q * inst_size
+    if (a[b + 53] != 0.0f && vy0 < a[b + 52].to_double() + a[b + 53].to_double().abs()) ||
+    (a[b + 55] != 0.0f && vy1 > a[b + 54].to_double() - a[b + 55].to_double().abs()) ||
+    (a[b + 57] != 0.0f && vx0 < a[b + 56].to_double() + a[b + 57].to_double().abs()) ||
+    (a[b + 59] != 0.0f && vx1 > a[b + 58].to_double() - a[b + 59].to_double().abs()) {
+      return false
+    }
+  }
+  // nothing drawn after it may reach there: what is over it would be under the compositor's layer
+  let mut q = qs[0] + 1
+  while q < self.ninst {
+    let b = q * inst_size
+    q = inst_after(a, q)
+    let other = cycle_tag_of(a, b)
+    if other == tag || a[b + 5] == 12.0f {
+      continue
+    }
+    // (another spinner not yet drawn with its look: as far as it reaches turned any way)
+    match cands.get(other) {
+      Some((sx, sy, sr)) => if sx + sr > vx0 && sx - sr < vx1 && sy + sr > vy0 && sy - sr < vy1 {
+        return false
+      }
+      None => ()
+    }
+    // (and where it reads and draws as it is now, its own look or none yet: whatever is over it)
+    if inst_reaches(a, b, vx0, vy0, vx1, vy1, vx0, vy0, vx1, vy1, 0) {
+      return false
+    }
+  }
+  // nor what a capture taken after it reads: glass's capture grown to the bare ink drawn after it (a merged grab)
+  if self.spin_captures_reach(qs[0], vx0, vy0, vx1, vy1) {
+    return false
+  }
+  // its picture's instances: drawn from the picture's top left, cut by nothing (the layer cuts it: a cut that holds
+  // everything, as a snapshot's ground has), its tag let go
+  let n = qs.length()
+  let pic = FixedArray::make(n * inst_size, 0.0f)
+  for i in 0..<n {
+    let src = qs[i] * inst_size
+    let d = i * inst_size
+    a.blit_to(pic, len=inst_size, src_offset=src, dst_offset=d)
+    pic[d] = (pic[d].to_double() - ox).to_float()
+    pic[d + 1] = (pic[d + 1].to_double() - oy).to_float()
+    pic[d + 16] = -1.0e9f
+    pic[d + 17] = -1.0e9f
+    pic[d + 18] = 1.0e9f
+    pic[d + 19] = 1.0e9f
+    pic[d + 20] = 0.0f
+    for j in 52..<60 {
+      pic[d + j] = 0.0f
+    }
+  }
+  let pw = ix1 - ix0
+  let ph = iy1 - iy0
+  let mut h = 0xcbf29ce484222325L
+  for i in 0..<(n * inst_size) {
+    h = (h ^ pic[i].to_bits().to_int64()) * fnv_prime
+  }
+  h = (h ^ s.to_bits()) * fnv_prime
+  h = (h ^ pw.to_bits()) * fnv_prime
+  h = (h ^ ph.to_bits()) * fnv_prime
+  let layer = hostapi::SpinLayer::{
+    key,
+    hash: h,
+    x: ox,
+    y: oy,
+    w: pw / s,
+    h: ph / s,
+    px,
+    py,
+    cx0,
+    cy0,
+    cx1,
+    cy1,
+    period_ms: cy.period,
+    clockwise: cy.spin_dir > 0,
+    scale: s,
+  }
+  if !spin_frame.begun {
+    hostapi::spin_layers_begin()
+    spin_frame.begun = true
+  }
+  if !hostapi::spin_layers_put(layer, pic, n) {
+    return false
+  }
+  spin_frame.keys.push(key)
+  true
+}
+
+///|
+/// Whether instance `b` of `a` takes its ink from what is drawn under it (the renderer's adaptive ink, slot 23: a line
+/// or shape inked by what is behind it, a box by what its glass captured; a bubble's tail is not): a picture drawn
+/// alone has nothing under it to read.
+fn inst_inked_by_under(a : FixedArray[Float], b : Int) -> Bool {
+  let kind = a[b + 5]
+  let ink = a[b + 23]
+  if kind == 10.0f || kind == 11.0f || kind == 18.0f {
+    return ink != 0.0f
+  }
+  if kind == 2.0f {
+    return ink < 0.0f
+  }
+  if kind == 0.0f && ink < 0.0f {
+    let tail = ink < -0.5f && ink > -2.5f && a[b + 21] == 0.0f && a[b + 22] == 0.0f
+    return !tail
+  }
+  kind == 7.0f
+}
+
+///|
+/// A capture of glass as the renderer gathers it (glass_damage.h's mb_damage_uncached_groups): the glass of one id and
+/// the bare ink drawn after it, together; how far its blur, refraction and rim reach past them; whether any of it is
+/// drawn after the spinner (its capture then taken with the spinner under it).
+struct SpinCapture {
+  mut x0 : Double
+  mut y0 : Double
+  mut x1 : Double
+  mut y1 : Double
+  mut blur : Double
+  mut refract : Double
+  mut rim : Double
+  mut after : Bool
+}
+
+///|
+/// Whether a capture any of which is drawn after instance `first` (the spinner's first) reads (x0, y0, x1, y1): each
+/// capture's glass and the bare ink gathered into it, as the renderer gathers them, grown by its reach (and 10pt more),
+/// kept rows' as their headers draw them out.
+fn Ctx::spin_captures_reach(self : Ctx, first : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let caps : collections::OrderedMap[Int, SpinCapture] = collections::ordered_map_new()
+  let cur : Array[Int] = [0]
+  let mut q = 0
+  while q < self.ninst {
+    let at = q
+    q = inst_after(self.inst, q)
+    spin_capture_gather(self.inst, at * inst_size, 0.0, 0.0, at > first, caps, cur, 0)
+  }
+  let grow = 2.0 / (if self.scale > 0.0 { self.scale } else { 1.0 })
+  let mut hit = false
+  { let it = collections::ordered_map_iter_lazy(caps); while true { match (it.next)() { Some((_, c)) => {
+    let m = 3.0 * c.blur + c.refract + 2.0 * c.rim + 2.0 + grow + 10.0
+    if c.after && c.x1 + m > x0 && c.x0 - m < x1 && c.y1 + m > y0 && c.y0 - m < y1 {
+      hit = true
+    }
+  }, None => break } } }
+  hit
+}
+
+///|
+/// Instance `b` of `a`, moved by (dx, dy), gathered into the captures (`cur[0]`: the glass id bare ink drawn now joins,
+/// 0 none); a header's group gathered as it draws it out.
+fn spin_capture_gather(a : FixedArray[Float], b : Int, dx : Double, dy : Double, after : Bool, caps : collections::OrderedMap[Int, SpinCapture], cur : Array[Int], depth : Int) -> Unit {
+  let kind = a[b + 5]
+  if kind == 13.0f && depth < 8 {
+    match ride_groups.get(a[b + 12].to_double().to_int()) {
+      Some(k) => {
+        let g = k.inst
+        let m = g.length() / inst_size
+        let (i0, i1) = if k.heads { (0, m) } else {
+          let f = a[b + 13].to_double().to_int()
+          (f, f + a[b + 14].to_double().to_int())
+        }
+        let mut i = if i0 < 0 { 0 } else { i0 }
+        let end = if i1 > m { m } else { i1 }
+        while i < end {
+          spin_capture_gather(g, i * inst_size, dx + a[b].to_double(), dy + a[b + 1].to_double(), after, caps, cur, depth + 1)
+          i += 1
+        }
+      }
+      None => ()
+    }
+    return
+  }
+  let x = a[b].to_double() + dx
+  let y = a[b + 1].to_double() + dy
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  let (rx0, ry0, rx1, ry1) = (dmin(x, x + w), dmin(y, y + h), dmax(x, x + w), dmax(y, y + h))
+  if a[b + 20] < 0.0f && (kind == 5.0f || kind == 6.0f) {
+    let id = a[b + 20].to_bits()
+    let b7 = a[b + 7].to_double()
+    let b11 = a[b + 11].to_double()
+    let mut blur = if (kind == 5.0f && b7 < 0.0) || (kind == 5.0f && a[b + 22] < -0.5f) || (kind == 6.0f && b7 < 0.0) { 0.0 } else { b7.abs() }
+    if kind == 6.0f && b7 >= -0.001 && b7 < 0.1 && b11 > 0.01 && b11 < 0.12 {
+      blur = 1.2
+    }
+    let clear = if kind == 6.0f && b7.abs() < 0.01 && b11 > 0.005 && b11 < 0.31 { 2.2 } else { 1.0 }
+    let refract = if kind == 6.0f { dmax(0.0, a[b + 21].to_double() * clear * (1.0 + a[b + 22].to_double().abs())) } else { 0.0 }
+    let rim = if kind == 6.0f { if a[b + 23] < -0.5f { 8.0 } else { dmax(a[b + 23].to_double(), 0.0) } } else { 0.0 }
+    // (a bubble's tail and a turned glass reach a little and anywhere further: their rect grown, unclipped)
+    let pad = 9.0 + (if a[b + 32] != 0.0f { dmax(w.abs(), h.abs()) } else { 0.0 })
+    match caps.get(id) {
+      Some(c) => {
+        c.x0 = dmin(c.x0, rx0 - pad)
+        c.y0 = dmin(c.y0, ry0 - pad)
+        c.x1 = dmax(c.x1, rx1 + pad)
+        c.y1 = dmax(c.y1, ry1 + pad)
+        c.blur = dmax(c.blur, blur)
+        c.refract = dmax(c.refract, refract)
+        c.rim = dmax(c.rim, rim)
+        c.after = c.after || after
+      }
+      None => caps.set(id, SpinCapture::{ x0: rx0 - pad, y0: ry0 - pad, x1: rx1 + pad, y1: ry1 + pad, blur, refract, rim, after })
+    }
+    cur[0] = id
+    return
+  }
+  if cur[0] != 0 && a[b + 23] < 0.0f && (kind == 2.0f || kind == 7.0f || kind == 10.0f || kind == 11.0f || kind == 18.0f) {
+    // (bare ink joins the capture of the glass drawn last: what it reads, its box (mb_bare_text_box) or its middle's)
+    let ink = -a[b + 23].to_double()
+    let (cx, cy, hx, hy) = if kind == 2.0f || kind == 7.0f {
+      let hw = (ink / 4096.0).floor()
+      (a[b + 21].to_double() + dx, a[b + 22].to_double() + dy, dmax(hw, 1.0), dmax(ink - hw * 4096.0, 1.0))
+    } else if kind == 10.0f {
+      (x + w / 2.0, y + h / 2.0, dmax(ink * 0.5, 1.0), dmax(ink * 0.5, 1.0))
+    } else {
+      (x + w / 2.0 + a[b + 6].to_double(), y + h / 2.0 + a[b + 7].to_double(), dmax(ink * 0.5, 1.0), dmax(ink * 0.5, 1.0))
+    }
+    match caps.get(cur[0]) {
+      Some(c) => {
+        c.x0 = dmin(c.x0, dmin(cx - hx, rx0))
+        c.y0 = dmin(c.y0, dmin(cy - hy, ry0))
+        c.x1 = dmax(c.x1, dmax(cx + hx, rx1))
+        c.y1 = dmax(c.y1, dmax(cy + hy, ry1))
+        c.after = c.after || after
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+/// Whether a spinner's instances (at `qs` of `a`) can be drawn alone into a picture and turned by the compositor: marks
+/// of their own (no picture, glass or what reads what is under it), unturned, cut square alone and all to the same
+/// square (or none).
+fn spin_self_ok(a : FixedArray[Float], qs : Array[Int]) -> Bool {
+  if qs.is_empty() {
+    return false
+  }
+  let b0 = qs[0] * inst_size
+  for q in qs {
+    let b = q * inst_size
+    let kind = a[b + 5]
+    if !(kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 10.0f || kind == 11.0f || kind == 16.0f) {
+      return false
+    }
+    if a[b + 32] != 0.0f || inst_inked_by_under(a, b) {
+      return false
+    }
+    for j in 24..<28 {
+      if a[b + j] != 0.0f || a[b + 20 + j] != 0.0f {
+        return false
+      }
+    }
+    for j in 16..<20 {
+      if a[b + j] != a[b0 + j] {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Where a spinner of bounds `bounds` turns about with look `l`, and how far it reaches from there turned any way.
+fn spin_reach(bounds : CycleBounds, l : Look) -> (Double, Double, Double) {
+  let px = bounds.x0 + l.ox * (bounds.x1 - bounds.x0) + l.dx
+  let py = bounds.y0 + l.oy * (bounds.y1 - bounds.y0) + l.dy
+  let rx = dmax((bounds.x0 - px).abs(), (bounds.x1 - px).abs()) + bounds.pad
+  let ry = dmax((bounds.y0 - py).abs(), (bounds.y1 - py).abs()) + bounds.pad
+  (px, py, (rx * rx + ry * ry).sqrt())
+}
+
+///|
+/// Whether instance `b` of `a` reads what is drawn under it anywhere in (x0, y0, x1, y1): apple_render.m's readers of
+/// the backdrop, each where its shader samples it (2pt more), none cut by what cuts what it draws. Glass (5, 6): its
+/// rect grown by glass_reach_of. Bare words, and bare words' veil (7, 2 with slot 23 below 0): their box, mb_bare_text_box
+/// (21, 22 its middle; 23 their half width and height packed). Words in glass (7) and lines and shapes inked by what is
+/// under them (10, 11, 18, slot 23 above 0): mb_adaptive_ink_at's fallback, 21, 22 ± 23 / 2. Bare lines and shapes
+/// (slot 23 below 0): mb_bare_adaptive_ink_at round their middle (a shape's offset 6, 7) ± -23 / 2. A box inked by its
+/// glass (0, slot 23 below 0, not a bubble's tail): ad_sample_ink at 21, 22 ± -23 / 2. No other kind reads it (a content
+/// lens, 8, is everywhere: inst_reaches). One of them turned reads anywhere.
+fn backdrop_read_reaches(a : FixedArray[Float], b : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let kind = a[b + 5]
+  let ink = a[b + 23].to_double()
+  let reads = kind == 5.0f || kind == 6.0f || kind == 7.0f || ((kind == 2.0f || kind == 0.0f) && ink < 0.0) ||
+  ((kind == 10.0f || kind == 11.0f || kind == 18.0f) && ink != 0.0)
+  // (one turned reads round where it is turned to: anywhere)
+  if reads && a[b + 32] != 0.0f && kind != 17.0f {
+    return true
+  }
+  let meets = fn(cx : Double, cy : Double, hx : Double, hy : Double) -> Bool {
+    cx + hx + 2.0 > x0 && cx - hx - 2.0 < x1 && cy + hy + 2.0 > y0 && cy - hy - 2.0 < y1
+  }
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  if kind == 5.0f || kind == 6.0f {
+    let r = glass_reach(a, b)
+    return meets(x + w / 2.0, y + h / 2.0, w.abs() / 2.0 + r, h.abs() / 2.0 + r)
+  }
+  if (kind == 7.0f || kind == 2.0f) && ink < 0.0 {
+    let v = -ink
+    let hw = (v / 4096.0).floor()
+    return meets(a[b + 21].to_double(), a[b + 22].to_double(), dmax(hw, 1.0), dmax(v - hw * 4096.0, 1.0))
+  }
+  if kind == 7.0f || ((kind == 10.0f || kind == 11.0f || kind == 18.0f) && ink > 0.0) {
+    let r = dmax(ink * 0.5, 1.0)
+    return meets(a[b + 21].to_double(), a[b + 22].to_double(), r, r)
+  }
+  if (kind == 10.0f || kind == 11.0f || kind == 18.0f) && ink < 0.0 {
+    let r = dmax(-ink * 0.5, 1.0)
+    let (ox, oy) = if kind == 10.0f { (0.0, 0.0) } else { (a[b + 6].to_double(), a[b + 7].to_double()) }
+    return meets(x + w / 2.0 + ox, y + h / 2.0 + oy, r, r)
+  }
+  if kind == 0.0f && ink < 0.0 && !(ink < -0.5 && ink > -2.5 && a[b + 21] == 0.0f && a[b + 22] == 0.0f) {
+    let r = dmax(-ink * 0.5, 1.0)
+    return meets(a[b + 21].to_double(), a[b + 22].to_double(), r, r) || meets(x + w / 2.0, y + h / 2.0, r, r)
+  }
+  false
+}
+
+///|
+/// How far past its rect glass instance `b` of `a` (kind 5 or 6) reads what is under it: apple_render.m's
+/// glass_reach_of (three sigmas of its blur; a liquid one's refraction, its group's reach and a tail's), to the point.
+fn glass_reach(a : FixedArray[Float], b : Int) -> Double {
+  let kind = a[b + 5]
+  let b7 = a[b + 7].to_double()
+  let b11 = a[b + 11].to_double()
+  let raw = if kind == 6.0f && b7 < 0.0 { 0.0 } else { b7.abs() }
+  let clear_liquid = kind == 6.0f && b7 >= -0.001 && b7 <= 0.1 && b11 < 0.12
+  let blur = if clear_liquid && b11 > 0.01 && raw < 0.1 { 1.2 } else { raw }
+  if kind != 6.0f {
+    return 3.0 * blur
+  }
+  let refract = if b7.abs() < 0.01 && b11 > 0.005 && b11 < 0.31 { 2.2 } else { 1.0 }
+  let b23 = a[b + 23].to_double()
+  3.0 * blur + a[b + 21].to_double().abs() * refract * (1.0 + a[b + 22].to_double().abs()) + dmax(b23, 0.0) +
+  (if b23 < -0.5 { 9.0 } else { 0.0 })
+}
+
+///|
+/// Whether instance `b` of `a` reads what is drawn under it anywhere in (rx0, ry0, rx1, ry1), or, as it is drawn (its
+/// reach past its rect, turned, cut), may reach (x0, y0, x1, y1): the same box at the top; within a header's group, the
+/// read box as it is (what cuts what a header draws cuts no reading), the draw box cut to the header's. A header's
+/// (kind 13) is its group's, as it draws it out (view_ride.pion's ride_put_out); what is not known reaches everywhere.
+fn inst_reaches(a : FixedArray[Float], b : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, depth : Int) -> Bool {
+  let kind = a[b + 5]
+  if kind == 12.0f {
+    return false
+  }
+  // (a blur layer: what it holds drawn again, blurred, over its rect grown by its blur's reach, as the renderer's
+  // `reaches` grows it; one with no rect said, everywhere)
+  if depth > 8 || ((kind == 14.0f || kind == 15.0f) && !(a[b + 2] > 0.0f && a[b + 3] > 0.0f)) {
+    return true
+  }
+  // (a kind the renderer does not draw as one of those below, or a content lens refracting what is under it: everywhere)
+  if !(kind >= 0.0f && kind <= 18.0f && kind == kind.to_double().floor().to_float()) || kind == 8.0f {
+    return true
+  }
+  // (where it reads what is drawn under it: whatever cuts what it draws, that is where it reads)
+  if backdrop_read_reaches(a, b, rx0, ry0, rx1, ry1) {
+    return true
+  }
+  // what cuts it
+  let angle = if kind == 17.0f { 0.0 } else { a[b + 32].to_double() }
+  let clipped = (angle == 0.0 || a[b + 35] > 0.5f) &&
+  (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
+  let (mx0, my0, mx1, my1) = if clipped {
+    (dmax(x0, a[b + 16].to_double() - 1.0), dmax(y0, a[b + 17].to_double() - 1.0), dmin(x1, a[b + 18].to_double() + 1.0), dmin(y1, a[b + 19].to_double() + 1.0))
+  } else {
+    (x0, y0, x1, y1)
+  }
+  if kind == 13.0f {
+    let dx = a[b].to_double()
+    let dy = a[b + 1].to_double()
+    return match ride_groups.get(a[b + 12].to_double().to_int()) {
+      Some(k) => {
+        let g = k.inst
+        let m = g.length() / inst_size
+        let (i0, i1) = if k.heads { (0, m) } else {
+          let first = a[b + 13].to_double().to_int()
+          (first, first + a[b + 14].to_double().to_int())
+        }
+        let mut i = if i0 < 0 { 0 } else { i0 }
+        let end = if i1 > m { m } else { i1 }
+        while i < end {
+          if inst_reaches(g, i * inst_size, rx0 - dx, ry0 - dy, rx1 - dx, ry1 - dy, mx0 - dx, my0 - dy, mx1 - dx, my1 - dy, depth + 1) {
+            return true
+          }
+          i += 1
+        }
+        false
+      }
+      None => true
+    }
+  }
+  if !(mx1 > mx0) || !(my1 > my0) {
+    return false
+  }
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  // how far past its rect it draws: a blur layer's or a shadow's blur, a shadow's offset, a box's border or tail
+  let pad = if kind == 14.0f || kind == 15.0f {
+    3.0 * a[b + 7].to_double().abs() + 3.0
+  } else if kind == 2.0f {
+    3.0 * a[b + 7].to_double().abs() + 2.0 + dmax(a[b + 13].to_double().abs(), dmax(a[b + 14].to_double().abs(), a[b + 15].to_double().abs()))
+  } else if kind == 0.0f || kind == 16.0f {
+    1.0 + dmax(0.0, a[b + 6].to_double()) + inst_tail_pad(a, b)
+  } else if kind == 1.0f || kind == 3.0f || kind == 7.0f || kind == 10.0f || kind == 11.0f || kind == 18.0f || kind == 17.0f {
+    2.0 + dmax(0.0, a[b + 4].to_double())
+  } else {
+    // (a picture, glass, a native view's hole: as far as their own edge's antialiasing; what glass reads is above)
+    2.0
+  }
+  let mut rx0 = dmin(x, x + w) - pad
+  let mut ry0 = dmin(y, y + h) - pad
+  let mut rx1 = dmax(x, x + w) + pad
+  let mut ry1 = dmax(y, y + h) + pad
+  if angle != 0.0 {
+    let cx = a[b + 33].to_double()
+    let cy = a[b + 34].to_double()
+    let ex = dmax((rx0 - cx).abs(), (rx1 - cx).abs())
+    let ey = dmax((ry0 - cy).abs(), (ry1 - cy).abs())
+    let rr = (ex * ex + ey * ey).sqrt()
+    rx0 = cx - rr
+    ry0 = cy - rr
+    rx1 = cx + rr
+    ry1 = cy + rr
+  }
+  rx1 > mx0 && rx0 < mx1 && ry1 > my0 && ry0 < my1
+}

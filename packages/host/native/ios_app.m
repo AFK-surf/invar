@@ -33,6 +33,7 @@
 #include "post.h"
 #include "frame_late.h"
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
+#import "apple_spin.h"      // spinners turned by the compositor (@hostapi.spin_layers_*)
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 
@@ -2241,6 +2242,39 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   mb_render_present(buf, count, r, g, b);
 }
 
+// Spinners turned by the compositor (apple_spin.h): over the one view's layer, on the main thread (else none: the app
+// draws them). Not in a scripted or driven run, nor one taking shots (what it reads back is the renderer's alone), nor
+// where MBUI_SPIN_LAYERS=0.
+int32_t mb_host_spin_layers_able(void) {
+  static int off = -1;
+  if (off < 0) {
+    const char *e = getenv("MBUI_SPIN_LAYERS");
+    off = (e && e[0] == '0') || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
+                  getenv("MBUI_SHOT_DIR") || getenv("MBUI_RECORD")
+              ? 1
+              : 0;
+  }
+  return !off && [NSThread isMainThread] && the_view.layer ? 1 : 0;
+}
+
+void mb_host_spin_layers_begin(void) {
+  if ([NSThread isMainThread]) mb_spin_begin(mb_spin_set(0, nil));
+}
+
+int32_t mb_host_spin_layers_put(int32_t key, int64_t hash, const double *geo, int32_t clockwise, const float *inst,
+                                int32_t count) {
+  if (![NSThread isMainThread] || !the_view.layer) return 0;
+  // (untagged, as the Metal layer's pixels are: sRGB)
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  int32_t ok = mb_spin_put(mb_spin_set(0, the_view.layer), key, hash, geo, clockwise, inst, count, cs);
+  CGColorSpaceRelease(cs);
+  return ok;
+}
+
+void mb_host_spin_layers_end(void) {
+  if ([NSThread isMainThread]) mb_spin_end(mb_spin_set(0, nil));
+}
+
 static void ime_resign_if_idle(void) { mb_ime_resign_if_idle(the_view); }
 
 void mb_host_ime_let_go(void) { mb_ime_let_go(the_view); }
@@ -2554,6 +2588,7 @@ static void watch_shown(void) {
     mb_perf_note("ios: memory warning");
     if (app_in_background()) mb_render_background();
     mb_render_memory_warning();
+    mb_spin_pics_trim();
     say_system(@{@"memory_warning" : @YES});
   }];
   [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue
