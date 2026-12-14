@@ -319,6 +319,7 @@ static void win_scrub_preview_ui(void *arg) {
         m->width > 0 && m->height > 0 && m->bgra.size() == (size_t)m->width * (size_t)m->height * 4u) {
       if (win_player_present_bgra(v, m->width, m->height, m->bgra.data())) {
         p->scrub_served = true;
+        p->scrub_owed_ms = -1.0;  // the release lands where this shows
         p->scrub_shown_ms = p->scrub_last_ms >= 0.0 ? p->scrub_last_ms : m->frame_ms;
         v->pos = p->scrub_shown_ms;
         v->ended = 0;
@@ -361,6 +362,10 @@ static void win_scrub_window_ui(void *arg) {
           p->scrub_want_dir = 0;
           win_scrub_schedule(v, want, dir);
         }
+        // No window holds the target and none is decoding it (no frame there, the reader failed, a decode could not
+        // start): the engine is taken there after all.
+        if (p->scrubbing && !p->scrub_decoding && p->scrub_owed_ms >= 0.0)
+          win_player_seek_to(v, p->scrub_owed_ms, false);
       }
     }
   }
@@ -699,6 +704,7 @@ static void win_scrub_reset(WinPlayer *p) {
   p->scrub_shown_ms = -1.0;
   p->scrub_want_ms = -1.0;
   p->scrub_want_dir = 0;
+  p->scrub_owed_ms = -1.0;
   if (p->scrub_cancel) p->scrub_cancel->bump();
   p->scrub_frames.reset();
 }
@@ -712,6 +718,7 @@ static bool win_scrub_show(View *v, double ms) {
   if (frame.size() != (size_t)p->scrub_frames->width * (size_t)p->scrub_frames->height * 4u) return false;
   if (!win_player_present_bgra(v, p->scrub_frames->width, p->scrub_frames->height, frame.data())) return false;
   p->scrub_served = true;
+  p->scrub_owed_ms = -1.0;
   p->scrub_shown_ms = ms;
   mb_host_request_frame();
   return true;
@@ -804,6 +811,9 @@ static void win_scrub_on(View *v, bool on, bool land_on_release) {
     if (p->engine && !p->recovering && !p->seek_drive) p->engine->SetMuted(TRUE);
     return;
   }
+  // Land where the scrub showed last or, when its last target was never shown, there (the engine was not asked).
+  double final_ms = p->scrub_served ? p->scrub_shown_ms : p->scrub_owed_ms;
+  p->scrub_owed_ms = -1.0;
   p->scrubbing = false;
   p->scrub_last_ms = -1.0;
   p->scrub_decoding = false;
@@ -812,17 +822,14 @@ static void win_scrub_on(View *v, bool on, bool land_on_release) {
   if (p->scrub_cancel) p->scrub_cancel->bump();
   p->scrub_frames.reset();
   if (p->engine && !p->recovering && !p->seek_drive) p->engine->SetMuted(p->muted_headless ? TRUE : FALSE);
-  if (p->scrub_served) {
-    double final_ms = p->scrub_shown_ms;
-    p->scrub_served = false;
-    p->scrub_shown_ms = -1.0;
-    if (land_on_release && final_ms >= 0.0 && p->engine && v->ready && !p->recovering) {
-      p->scrub_landing = true;
-      p->has_pending_seek = true;
-      p->pending_seek_ms = final_ms;
-      p->pending_seek_near = false;
-      if (!p->seeking) win_player_do_seek(v);
-    }
+  p->scrub_served = false;
+  p->scrub_shown_ms = -1.0;
+  if (land_on_release && final_ms >= 0.0 && p->engine && v->ready && !p->recovering) {
+    p->scrub_landing = true;
+    p->has_pending_seek = true;
+    p->pending_seek_ms = final_ms;
+    p->pending_seek_near = false;
+    if (!p->seeking) win_player_do_seek(v);
   }
   if (p->stream && p->cache) {
     bool notify_pf = false;

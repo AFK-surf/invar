@@ -1136,7 +1136,9 @@ static void check_seek_samples() {
       p.visible = true;
       CHECK(sample(true) && v.sample_pts == 2000000);
     } else {
-      // Every SEEKED lands an empty queue again: 2 retries more, 500 and 1000 ms after their landings.
+      // Every SEEKED lands an empty queue again: one retry more 500 ms after its landing. The next one would come
+      // 1000 ms after the second landing, with 100 ms of the deadline left: less than any ask has ever needed, and
+      // the deadline's Pause would follow its Play at once, so it is never made.
       engine.seeking = false;
       p.land_seek(engine.target);
       CHECK(!win_player_seek_frame(&v, &engine, 400, false) && engine.seeks == seeks + 1);
@@ -1145,11 +1147,11 @@ static void check_seek_samples() {
       engine.seeking = false;
       p.land_seek(engine.target);
       CHECK(!win_player_seek_frame(&v, &engine, 1000, false) && engine.seeks == seeks + 2);
-      CHECK(!win_player_seek_frame(&v, &engine, 1000 + 4 * retry, false) && landed_again(3));
-      engine.seeking = false;
-      p.land_seek(engine.target);
+      CHECK(!win_player_seek_frame(&v, &engine, 1000 + 4 * retry, false));
+      CHECK(engine.seeks == seeks + 2 && engine.plays == plays + 2 && engine.pauses == pauses + 2 &&
+            p.seek_retries == 2 && p.seek_drive_running && !engine.paused);
       for (int i = 0; i < 60; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2099, false));
-      CHECK(engine.seeks == seeks + 3 && p.seek_retries == WinPlayer::kSeekRetries);
+      CHECK(engine.seeks == seeks + 2 && engine.pauses == pauses + 2 && p.seek_retries == 2);
       CHECK(win_player_seek_frame(&v, &engine, 2100, false) && v.pos == 1500 && !p.frame_current);
     }
     p.seek_drive_running = false;
@@ -1187,6 +1189,110 @@ static void check_seek_samples() {
     p.land_seek(engine.target);
     CHECK(win_player_seek_frame(&v, &engine, 2001, true) && p.frame_current && v.pos == 200);
   }
+  // CI ("scrub before landed play", 0.2 s -> 0.4 s with a scrub window decoding): the third ask, never answered,
+  // went out some 220 ms before the 2 s deadline, whose Pause then came right after its Play. A retry is made only
+  // with at least the first wait (kSeekRetryMs) left before the deadline; with exactly that much it still is. (The
+  // engine rebuild for a seek still busy at the deadline is spent here, so the request settles as before: below.)
+  p.seek_rebuilds = WinPlayer::kSeekRebuilds;
+  for (ULONGLONG left : {retry - 1, retry}) {
+    hidden_seek();
+    p.picture = WinPlayer::Picture::Normal;  // no SEEKED
+    p.seek_drive_running = engine.seeking = true;
+    engine.sample = 15000000;
+    count();
+    ULONGLONG asked = 2100 - left - retry;
+    CHECK(!win_player_seek_frame(&v, &engine, asked, false) && p.seek_asked_ms == asked);
+    CHECK(!win_player_seek_frame(&v, &engine, asked + retry, false));
+    if (left < retry) {
+      CHECK(engine.seeks == seeks && engine.plays == plays && engine.pauses == pauses && p.notify->seek_id == ids);
+      CHECK(p.seek_retries == 0 && p.seek_drive_running && !p.has_seek_sample());
+    } else {
+      CHECK(restarted(1) && p.picture == WinPlayer::Picture::Preroll && p.seek_deadline == 2100);
+    }
+    for (ULONGLONG now = asked + retry + 1; now < 2100; ++now) CHECK(!win_player_seek_frame(&v, &engine, now, false));
+    CHECK(engine.seeks == seeks + (left < retry ? 0 : 1));
+    CHECK(win_player_seek_frame(&v, &engine, 2100, false) && !p.seeking && !p.seek_deadline && !p.frame_current);
+  }
+
+  // With room in the budget the cap still holds: kSeekRetries asks, each wait twice the last, then none.
+  hidden_seek();
+  p.picture = WinPlayer::Picture::Normal;
+  p.seek_drive_running = engine.seeking = true;
+  engine.sample = 15000000;
+  p.seek_deadline = 100000;
+  count();
+  ULONGLONG at = 101;
+  for (int n = 1; n <= WinPlayer::kSeekRetries + 1; ++n) {
+    CHECK(!win_player_seek_frame(&v, &engine, at, false) && p.seek_asked_ms == at);
+    ULONGLONG wait = retry << (n - 1);
+    CHECK(!win_player_seek_frame(&v, &engine, at + wait - 1, false) && engine.seeks == seeks + n - 1);
+    CHECK(!win_player_seek_frame(&v, &engine, at + wait, false));
+    if (n <= WinPlayer::kSeekRetries) CHECK(restarted(n) && p.seek_deadline == 100000);
+    else CHECK(engine.seeks == seeks + WinPlayer::kSeekRetries && p.seek_retries == WinPlayer::kSeekRetries);
+    at += wait + 1;
+  }
+  CHECK(win_player_seek_frame(&v, &engine, 100000, false) && !p.seeking && !p.seek_deadline);
+
+  // CI ("scrub before landed play", 13 s more after its deadline): the deadline's Pause leaves an engine MF never
+  // finished the ask on seeking for good. Still busy then, every retry spent, it is built again at the target by a
+  // queued call (never inside the tick) and only paused meanwhile; at most kSeekRebuilds times until a paused seek
+  // lands with its picture.
+  auto queued_rebuild = [&]() -> bool {  // take this player's queued rebuild out (nothing here runs it)
+    bool found = false;
+    EnterCriticalSection(&g_call_mu);
+    for (auto it = g_calls.begin(); it != g_calls.end(); ++it) {
+      auto *r = (WinVideoRetry *)it->arg;
+      if (it->fn != win_player_retry_ui || r->vid != v.vid || r->gen != p.gen) continue;
+      delete r;
+      g_calls.erase(it);
+      found = true;
+      break;
+    }
+    LeaveCriticalSection(&g_call_mu);
+    return found;
+  };
+  auto calls = [&] {
+    EnterCriticalSection(&g_call_mu);
+    size_t n = g_calls.size();
+    LeaveCriticalSection(&g_call_mu);
+    return n;
+  };
+  auto wedge = [&] {
+    hidden_seek();
+    p.picture = WinPlayer::Picture::Normal;  // no SEEKED
+    p.seek_drive_running = engine.seeking = true;
+    engine.sample = 15000000;
+    for (ULONGLONG now = 101; now < 2100; now += 7) CHECK(!win_player_seek_frame(&v, &engine, now, false));
+    CHECK(engine.seeking && p.seeking && !p.has_seek_sample() && p.seek_retries > 0);
+  };
+  p.seek_rebuilds = 0;
+  size_t queued = calls();
+  wedge();
+  pauses = engine.pauses;
+  CHECK(!win_player_seek_frame(&v, &engine, 2100, false));
+  CHECK(p.recovering && p.seek_rebuilds == 1 && engine.paused && engine.pauses == pauses + 1);
+  CHECK(p.has_pending_seek && p.pending_seek_ms == 200 && !p.pending_seek_near && v.pos == 200);
+  CHECK(!p.seeking && !p.seek_deadline && p.picture == WinPlayer::Picture::Normal);
+  CHECK(calls() == queued + 1 && queued_rebuild() && calls() == queued);
+  CHECK(!win_player_seek_frame(&v, &engine, 2200, false) && calls() == queued);  // nothing more while it rebuilds
+  // The new engine's ask is lost too: spent, the request settles as before, the old picture kept.
+  p.recovering = p.has_pending_seek = false;
+  wedge();
+  CHECK(win_player_seek_frame(&v, &engine, 2100, false) && !p.recovering && !p.has_pending_seek);
+  CHECK(calls() == queued && p.seek_rebuilds == 1 && v.pos == 1500 && !p.frame_current);
+  // Not for a seek with a picture in hand, nor without the paused drive: those are slow, not wedged.
+  p.seek_rebuilds = 0;
+  wedge();
+  p.seek_drive = false;
+  CHECK(win_player_seek_frame(&v, &engine, 2100, false) && !p.recovering && calls() == queued);
+  p.seek_drive = true;
+  // A paused seek landing with its picture gives the rebuild back.
+  p.seek_rebuilds = WinPlayer::kSeekRebuilds;
+  hidden_seek();
+  engine.seeking = false;
+  engine.sample = 2000000;
+  CHECK(win_player_seek_frame(&v, &engine, 200, true) && p.frame_current && p.seek_rebuilds == 0);
+
   p.seek_drive_running = false;
   engine.seeking = false;
   p.notify.Reset();
@@ -1886,13 +1992,25 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
         return v->ready && v->drawn && !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
       })) return;
 
-  // Enter scrub mode and request initial target at 200 ms; wait for the scrub window cache to populate.
+  // Enter scrub mode and request initial target at 200 ms; wait for the scrub window cache to populate. The miss
+  // waits for its window: the engine, which would read the same bytes at the same time, is not asked for it.
+  LONG sid_miss = p->notify->seek_id;
   win_player_control(v, 9, 1.0);
   win_player_control(v, 3, 200.0);
+  REQUIRE(!p->seeking && p->scrub_decoding && p->scrub_owed_ms == 200.0 && fabs(v->pos - 200.0) < 1.0);
+  // While owed, the engine (still at its old time) neither moves the position back nor ends it nor draws: every
+  // event that reads it waits for the scrub.
+  int owed_commits = g_commits;
+  for (DWORD ev : {MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, MF_MEDIA_ENGINE_EVENT_PROGRESS, MF_MEDIA_ENGINE_EVENT_ENDED}) {
+    event_ui(v, ev);
+    REQUIRE(fabs(v->pos - 200.0) < 1.0 && !v->ended && p->scrub_owed_ms == 200.0 && !p->scrub_served);
+  }
+  REQUIRE(g_commits == owed_commits);
   if (!await_player(v, bytes, "realtime scrub window", [&] {
         return p->scrub_frames != nullptr && p->scrub_served && !p->seeking && !p->has_pending_seek &&
                !p->engine->IsSeeking();
       })) return;
+  REQUIRE(p->notify->seek_id == sid_miss && p->scrub_owed_ms < 0.0);
 
   REQUIRE(p->scrub_frames->width == 32 && p->scrub_frames->height == 18);
   REQUIRE(p->chain_w == 32 && p->chain_h == 18);
@@ -1967,12 +2085,15 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   REQUIRE(red_at(v, 60, 12) > 185);
 
   // Regression: op 9 (0) + op 1 (play) colliding with Picture::Landed must not leave has_pending_seek stuck.
+  // CI: the engine's own seek to 400 ms beside the window's decode never finished. The miss no longer asks it.
+  LONG sid_before_play = p->notify->seek_id;
   win_player_control(v, 9, 1.0);
   win_player_control(v, 3, 400.0);
   if (!await_player(v, bytes, "scrub before landed play", [&] {
         return p->scrub_frames != nullptr && p->scrub_served && !p->seeking && !p->has_pending_seek &&
                !p->engine->IsSeeking();
       })) return;
+  REQUIRE(p->notify->seek_id == sid_before_play);
   win_player_control(v, 3, 600.0);
   REQUIRE(p->scrub_served);
   // Simulate an active Picture::Landed seek drive before op 9 (0) so op 9 leaves has_pending_seek=true

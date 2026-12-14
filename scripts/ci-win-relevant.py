@@ -24,6 +24,7 @@ INPUTS = {
     # Include the shared C tests and the media files win_player_test reads at run time.
     "shaders": BOTH + (
         "packages/host/tools/bake_win_shaders.c",
+        "scripts/ci-win-pe-entry-check.ps1",
         "packages/host/tests/**",
         "packages/film/native/film_bridge.*",
         "packages/film/tests/win_*",
@@ -83,7 +84,8 @@ CASES = {
         "packages/updater_sys/native/updater_sys_test.c",
     ),
     ("shaders",): (
-        "packages/host/tools/bake_win_shaders.c", "packages/host/tests/win_render_test.cpp",
+        "packages/host/tools/bake_win_shaders.c", "scripts/ci-win-pe-entry-check.ps1",
+        "packages/host/tests/win_render_test.cpp",
         "packages/host/tests/win_idle_test.c", "packages/host/tests/win_clipboard_files_test.h",
         "packages/host/tests/fixtures/playcheck-hold.mp4", "packages/host/tests/first_window_test.c",
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
