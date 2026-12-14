@@ -1510,6 +1510,124 @@ static void cap_heights(void) {
   if (failed == f0) printf("cap_heights: ok\n");
 }
 
+// A glyph's picture trimmed to its ink (glyph_trim.h): exactly a pixel of room on each side however Core Text's
+// rounding and smoothing left it, so its middle is its ink's (ui's View::words_optical_ink: "1" in a badge was a pixel
+// off); none of its ink lost and none moved: the same cluster drawn again with room to spare, where the trimmed
+// picture says it is, has the same bytes there and nothing round them. A cluster with no ink has no picture. A color
+// glyph (its picture made round its typographic bounds, which its art can reach past: cut there as before) is trimmed
+// by its alpha, a pixel of room added where its art reached the edge: the same bytes inside that room.
+static void trimmed_room(void) {
+  int f0 = failed;
+  NSArray<NSString *> *clusters = @[ @"1", @"7", @"周", @"显示", @"g", @"W", @"—", @"·", @"😀" ];
+  static const double sizes[7] = {9.8, 11, 12.2, 13, 16, 17, 24};
+  static const int weights[2] = {400, 600};
+  bool smooth = mac_smooths_fonts();
+  int n = 0;
+  for (NSString *c in clusters)
+    for (int si = 0; si < 7; si++)
+      for (int wi = 0; wi < 2; wi++)
+        for (double sc = 2; sc <= 3; sc++)
+          for (int sub = 0; sub < 4; sub++) {
+            double size = sizes[si];
+            int weight = weights[wi];
+            MBDrawn *d = draw_cluster_cached(c, size, weight, 0, 0, sub_dx(sub), sc);
+            CHECK(d.px && d.pw > 2 && d.ph > 2, "%s %g/%d @%gx phase %d: no picture", c.UTF8String, size, weight, sc,
+                  sub);
+            if (!d.px || d.pw <= 2 || d.ph <= 2) continue;
+            int bpp = d.color ? 4 : 1, ao = d.color ? 3 : 0, w = d.pw, h = d.ph;
+#define TR_A(x, y) d.px[((size_t)(y) * w + (x)) * bpp + ao]
+            int edge = 0, top = 0, bot = 0, lft = 0, rgt = 0;
+            for (int x = 0; x < w; x++) {
+              edge += TR_A(x, 0) + TR_A(x, h - 1);
+              top |= TR_A(x, 1), bot |= TR_A(x, h - 2);
+            }
+            for (int y = 0; y < h; y++) {
+              edge += TR_A(0, y) + TR_A(w - 1, y);
+              lft |= TR_A(1, y), rgt |= TR_A(w - 2, y);
+            }
+#undef TR_A
+            CHECK(edge == 0 && top && bot && lft && rgt,
+                  "%s %g/%d @%gx phase %d: room not a pixel each side (edge %d, ink at top %d bottom %d left %d right %d)",
+                  c.UTF8String, size, weight, sc, sub, edge, top, bot, lft, rgt);
+            // drawn again as draw_cluster_with_attrs draws it, 6 pixels more room each side, its corner where the
+            // trimmed picture's is less those 6
+            const int m = 6;
+            int rw = w + 2 * m, rh = h + 2 * m;
+            uint8_t *ref = calloc((size_t)rw * rh * 4, 1);
+            CGContextRef ctx = CGBitmapContextCreate(ref, rw, rh, 8, (size_t)rw * 4, device_rgb_cs(),
+                                                     (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+            CGContextScaleCTM(ctx, sc, sc);
+            bool sm = smooth && !d.color;
+            CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+            if (sm) {
+              CGContextFillRect(ctx, CGRectMake(0, 0, rw / sc, rh / sc));
+              CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+            }
+            CGContextSetAllowsFontSmoothing(ctx, sm);
+            CGContextSetShouldSmoothFonts(ctx, sm);
+            CGContextSetShouldSubpixelPositionFonts(ctx, true);
+            CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+            CGContextSetTextPosition(ctx, -(d.b.origin.x - m / sc) + sub_dx(sub) / sc, -(d.b.origin.y - m / sc));
+            CTLineRef line = make_line_attrs_of(c, line_attrs_for(font_entry_for(size, weight, 0), line_flags(0)));
+            CTLineDraw(line, ctx);
+            CFRelease(line);
+            CGContextRelease(ctx);
+            int lost = 0, unlike = 0;
+            for (int y = 0; y < rh; y++)
+              for (int x = 0; x < rw; x++) {
+                const uint8_t *q = ref + ((size_t)y * rw + x) * 4;
+                int a = d.color ? q[3] : sm ? 255 - q[0] : q[3];
+                int ix = x - m, iy = y - m;
+                if (d.color && (ix < 1 || iy < 1 || ix >= w - 1 || iy >= h - 1)) {
+                  // (its art past its typographic bounds, cut as it always was)
+                } else if (ix < 0 || iy < 0 || ix >= w || iy >= h) {
+                  if (a) lost++;
+                } else if (d.color ? memcmp(q, d.px + ((size_t)iy * w + ix) * 4, 4) != 0
+                                   : a != d.px[(size_t)iy * w + ix]) {
+                  unlike++;
+                }
+              }
+            free(ref);
+            CHECK(lost == 0 && unlike == 0, "%s %g/%d @%gx phase %d: %d pixels of ink outside its picture, %d unlike",
+                  c.UTF8String, size, weight, sc, sub, lost, unlike);
+            n++;
+          }
+  MBDrawn *space = draw_cluster_cached(@" ", 13, 400, 0, 0, 0, 3);
+  CHECK(!space.px && space.pw == 0 && space.ph == 0, "a space: a picture %dx%d", space.pw, space.ph);
+  // glyph_trim.h itself: what is not empty kept where it was; ink at the edge kept whole; none, no ink
+  uint8_t *a = calloc(7 * 5, 1);
+  a[2 * 7 + 3] = 9, a[3 * 7 + 4] = 1;
+  int pw = 7, ph = 5, dx = -1, dy = -1;
+  CHECK(mb_glyph_trim(&a, &pw, &ph, 1, 0, 512, &dx, &dy) == 1 && pw == 4 && ph == 4 && dx == 2 && dy == 1 &&
+            a[1 * 4 + 1] == 9 && a[2 * 4 + 2] == 1,
+        "trim: %dx%d at %d,%d", pw, ph, dx, dy);
+  free(a);
+  a = calloc(3 * 3, 1);
+  a[0] = 5;
+  pw = ph = 3;
+  CHECK(mb_glyph_trim(&a, &pw, &ph, 1, 0, 512, &dx, &dy) == 1 && pw == 3 && ph == 3 && dx == -1 && dy == -1 &&
+            a[1 * 3 + 1] == 5 && a[0] + a[1] + a[2] + a[3] + a[5] + a[6] + a[7] + a[8] == 0,
+        "ink at the edge: %dx%d at %d,%d", pw, ph, dx, dy);
+  free(a);
+  // (ink along a whole side and across: a pixel of room added each side, larger than it was; kept whole past `max`)
+  a = calloc(4 * 2, 4);
+  for (int i = 0; i < 8; i++) a[i * 4 + 3] = (uint8_t)(10 + i);
+  pw = 4, ph = 2;
+  CHECK(mb_glyph_trim(&a, &pw, &ph, 4, 3, 512, &dx, &dy) == 1 && pw == 6 && ph == 4 && dx == -1 && dy == -1 &&
+            a[(1 * 6 + 1) * 4 + 3] == 10 && a[(2 * 6 + 4) * 4 + 3] == 17,
+        "ink to every edge: %dx%d at %d,%d", pw, ph, dx, dy);
+  free(a);
+  a = calloc(4 * 2, 1);
+  memset(a, 1, 8);
+  pw = 4, ph = 2;
+  CHECK(mb_glyph_trim(&a, &pw, &ph, 1, 0, 5, &dx, &dy) == 1 && pw == 4 && ph == 2 && dx == 0 && dy == 0,
+        "past max: %dx%d", pw, ph);
+  memset(a, 0, 8);
+  CHECK(mb_glyph_trim(&a, &pw, &ph, 1, 0, 512, &dx, &dy) == 0 && pw == 4 && ph == 2, "no ink: a picture");
+  free(a);
+  if (failed == f0) printf("trimmed_room: ok (%d pictures)\n", n);
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1533,6 +1651,7 @@ int main(void) {
     font_table();
     han_weight();
     smoothed_cover();
+    trimmed_room();
     cap_heights();
   }
   if (failed) return 1;

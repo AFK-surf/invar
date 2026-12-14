@@ -5551,12 +5551,13 @@ fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, c
 
 ///|
 /// Where the ink of a line of glyphs whose pictures are `boxes` (top, height, width each, drawn at `sc` pixels a point)
-/// weighs most up and down: each picture's middle weighed by its ink's area, the room a host leaves round its ink (two
-/// pixels a side at most) taken off each side first. A word's lower-case letters, most of its ink, and its descenders
+/// weighs most up and down: each picture's middle weighed by its ink's area, the room a host leaves round its ink (a
+/// pixel a side: each host trims a glyph's picture to its ink with a pixel of room, glyph_trim.h) taken off each side
+/// first. A word's lower-case letters, most of its ink, and its descenders
 /// pull it below its capitals' middle; a mark standing high ("'", "°") or a small "·" hardly moves it; glyphs alike
 /// ("1", "99", "通知") have it where the box they make together has it.
 fn ink_middle_y(boxes : Array[(Double, Double, Double)], sc : Double) -> Double {
-  let pad = if sc > 0.0 { 2.0 / sc } else { 0.0 }
+  let pad = if sc > 0.0 { 1.0 / sc } else { 0.0 }
   let least = if sc > 0.0 { 1.0 / sc } else { 0.0 }
   let mut weight = 0.0
   let mut sum = 0.0

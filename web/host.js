@@ -12271,13 +12271,15 @@ void main() {
     }
     const shiftPx = e.tabShift * sc + (sub < 4 ? subDx(sub) : 0);
     // whole pixels each way from the baseline, so every glyph's baseline is
-    // on a pixel row of its bitmap and glyphs on one line line up
-    const pad = 1;
+    // on a pixel row of its bitmap and glyphs on one line line up (two pixels of room: a canvas's antialiasing reaches
+    // past the ink's bounds it says; the picture is trimmed to a pixel round its ink once drawn, glyphTrim)
+    const pad = 2;
     const x0 = Math.floor(-e.bl * sc + shiftPx) - pad, x1 = Math.ceil(e.br * sc + shiftPx) + pad;
     const a = Math.ceil(e.ba * sc), d = Math.ceil(e.bd * sc);
     const pw = x1 - x0, ph = a + d + 2 * pad;
     e.w = 0;
-    if (pw <= 2 || ph <= 2 || pw > 512 || ph > 512) return;
+    // (larger than 512 a side once trimmed: none, glyphTrim's; a picture of 512 drawn with its room before then)
+    if (pw <= 2 * pad || ph <= 2 * pad || pw > 512 + 2 * (pad - 1) || ph > 512 + 2 * (pad - 1)) return;
     if (pw > rc.width || ph > rc.height) {
       // (grown by 64 px steps, to the largest glyph yet: a canvas sized anew forgets its state, set again here)
       rc.width = Math.max(rc.width, Math.ceil(pw / 64) * 64);
@@ -12293,7 +12295,8 @@ void main() {
     const rf = font(e.size * sc, e.weight, e.style);
     if (rf !== rctxFont) { rctx.font = rf; rctxFont = rf; }
     rctx.fillText(e.c, -x0 + shiftPx, pad + a);
-    let img = null;
+    // (read back always: its picture trimmed to its ink, glyphTrim, and put in the atlas as read)
+    const img = rctx.getImageData(0, 0, pw, ph);
     let color = 0;
     let needScan = mayBeColour(e.c);
     let colorFace = 0, colorBit = 0;
@@ -12308,7 +12311,6 @@ void main() {
       }
     }
     if (needScan) {
-      img = rctx.getImageData(0, 0, pw, ph);
       // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
       // emoji's
       const data = img.data;
@@ -12323,12 +12325,45 @@ void main() {
         faceColorState.set(colorFace, prev | colorBit | (color ? 4 : 0));
       }
     }
-    held = { key: fullKey, img, pw, ph, color };
-    e.w = pw / sc;
-    e.h = ph / sc;
-    e.ox = x0 / sc;
-    e.oy = -(a + pad) / sc;
+    const t = glyphTrim(img);
+    if (!t || t.img.width > 512 || t.img.height > 512) return;
+    held = { key: fullKey, img: t.img, pw: t.img.width, ph: t.img.height, color };
+    e.w = t.img.width / sc;
+    e.h = t.img.height / sc;
+    e.ox = (x0 + t.dx) / sc;
+    e.oy = (t.dy - a - pad) / sc;
     e.color = color;
+  }
+
+  // A glyph's picture `img` trimmed to its ink with a pixel of room round it (packages/host/native/glyph_trim.h, the
+  // native hosts' the same): its middle its ink's, however unevenly the canvas's bounds and antialiasing left room
+  // round it (ui's View::words_optical_ink centres words by their glyphs' pictures); what is drawn the same, moved by
+  // whole pixels. The picture and where its left and top are from the old (-1 where its ink reached that edge: a pixel
+  // of room added there); null where it has no ink.
+  function glyphTrim(img) {
+    const w = img.width, h = img.height, d = img.data;
+    let top = h, bot = -1, lft = w, rgt = -1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w * 4 + 3;
+      let x = 0;
+      while (x < w && d[row + x * 4] === 0) x++;
+      if (x === w) continue;
+      let x1 = w - 1;
+      while (d[row + x1 * 4] === 0) x1--;
+      if (top === h) top = y;
+      bot = y;
+      if (x < lft) lft = x;
+      if (x1 > rgt) rgt = x1;
+    }
+    if (bot < 0) return null;
+    const iw = rgt - lft + 1, ih = bot - top + 1, nw = iw + 2, nh = ih + 2;
+    if (nw === w && nh === h && lft === 1 && top === 1) return { img, dx: 0, dy: 0 };
+    const out = new ImageData(nw, nh);
+    for (let y = 0; y < ih; y++) {
+      const from = ((y + top) * w + lft) * 4;
+      out.data.set(d.subarray(from, from + iw * 4), ((y + 1) * nw + 1) * 4);
+    }
+    return { img: out, dx: lft - 1, dy: top - 1 };
   }
 
   H.glyph = (key, out) => {
@@ -12417,15 +12452,13 @@ void main() {
       held = null;
       return false;
     }
-    let popSrc = held.img;
-    const getPopSrc = () => (popSrc || (popSrc = rctx.getImageData(0, 0, held.pw, held.ph)));
     // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
-    let ok = putGlyph(gl, atlasTex, x, y, winActive === 0 ? (held.img || rc) : getPopSrc());
+    let ok = putGlyph(gl, atlasTex, x, y, held.img);
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
         if (i !== winActive && s && !s.closed && s.gl) {
-          if (!putGlyph(s.gl, s.atlasTex, x, y, i === 0 ? (held.img || rc) : getPopSrc())) ok = false;
+          if (!putGlyph(s.gl, s.atlasTex, x, y, held.img)) ok = false;
         }
       }
     }
@@ -12453,7 +12486,7 @@ void main() {
     if (!held || held.key !== key) return false;
     const n = held.pw * held.ph;
     if (out.length < n * 4) return false;
-    const d = (held.img || rctx.getImageData(0, 0, held.pw, held.ph)).data;
+    const d = held.img.data;
     for (let i = 0; i < n * 4; i += 4) {
       const a = d[i + 3];
       if (held.color) {
