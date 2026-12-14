@@ -313,7 +313,7 @@ fn wpm_plain_walked(t : Tree, took : NodeId) -> Bool {
     stack.truncate(stack.length() - 1)
     let m = t.nodes[at]
     guard m.is_live() else { continue }
-    if m.hosted() || m.input.on_wheel is Some(_) || m.input.bit(input_wheel_passes) || m.input.bit(input_top_row) {
+    if m.hosted() || m.input.extra.on_wheel is Some(_) || m.input.bit(input_wheel_passes) || m.input.bit(input_top_row) {
       return false
     }
     for k in m.kids() {

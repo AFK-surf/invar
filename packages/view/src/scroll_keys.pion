@@ -72,8 +72,8 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
     let ch = n0.drawn_h()
     if self.finger_on_at(cid, cw, ch, cx, cy, s, px, py, now, tracked=false) {
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-      if n.input.on_wheel is Some(_) ||
-      n.input.on_drag is Some(_) ||
+      if n.input.extra.on_wheel is Some(_) ||
+      n.input.extra.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.bit(input_top_row) ||
       (n.hosted() && signals::untracked(fn() { (self.by_host.old_there)(cid, px, py) })) {

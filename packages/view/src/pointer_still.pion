@@ -48,7 +48,7 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
       Some(cell) => (Some(self.within(at)), Some(cell.untracked()))
       Option::None => (Option::None, None)
     }
-    let (piece, last_piece) = match n.input.piece_cell {
+    let (piece, last_piece) = match n.input.extra.piece_cell {
       Some((cell, f)) => (Some(self.piece_in(at, f)), Some(cell.untracked()))
       Option::None => (Option::None, None)
     }
@@ -64,11 +64,11 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
     if !n.is_live() || n.gen() != gen {
       continue
     }
-    guard n.input.bar_near_cell is Some(cell) else { continue }
+    guard n.input.extra.bar_near_cell is Some(cell) else { continue }
     bars.push((
       self.pointer_box(at),
       self.input_bounds(NodeId::{ at: at, gen: gen, }),
-      n.input.bar_near,
+      n.input.extra.bar_near,
       n.input.bit(input_bar_across),
       cell.untracked(),
       bar_at == Some(at),

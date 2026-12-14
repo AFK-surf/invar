@@ -85,7 +85,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
   n.prop_stop(Prop::Cursor.ord())
   let set = fn(c : Option[Cursor]) {
     guard self.live() is Some(n) else { return }
-    if n.input.cursor != c {
+    if n.input.cursor() != c {
       n.set_cursor(c)
       // (a still pointer over it shown it anew at once, what hosts the tree told (Tree::on_cursor: ui's
       // view_cursor_tell): nothing drawn for a shape, no frame asked; what the host reads to tell it follows nothing
@@ -122,7 +122,7 @@ fn role_is_interactive(role : Role) -> Bool {
 pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
   guard self.alive_id(id) else { return Cursor::Arrow }
   let n = self.nodes[id.at]
-  match n.input.cursor {
+  match n.input.cursor() {
     Some(c) => c
     Option::None => {
       let interactive_role = match n.input.said {

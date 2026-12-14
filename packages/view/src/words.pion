@@ -761,11 +761,11 @@ pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int 
   if n.draw_flag(node_no_box) && self.no_box_refused("View::pointer_piece") {
     return -1
   }
-  let cell = match n.input.piece_cell {
+  let cell = match n.input.extra.piece_cell {
     Some((c, _)) => c
     Option::None => {
       let c = signals::signal(signals::untracked(fn() { self.tree.piece_in(self.at, piece) }), same=fn(a, b) { a == b })
-      n.input_mut().piece_cell = Some((c, piece))
+      n.input_extra_mut().piece_cell = Some((c, piece))
       if n.input.within_cell is Option::None {
         self.tree.withins_at.push(self.at)
         self.tree.withins_at.push(n.gen())
@@ -791,11 +791,11 @@ fn Tree::piece_in(self : Tree, at : Int, piece : (Double, Double) -> Int) -> Int
 /// they are laid out read again as that is said, at that moment, whether or not how big it is changes.
 pub fn View::words_said(self : View) -> Int {
   guard self.live() is Some(n) else { return 0 }
-  let cell = match n.input.said_cell {
+  let cell = match n.input.extra.said_cell {
     Some(c) => c
     Option::None => {
       let c = signals::signal(0)
-      n.input_mut().said_cell = Some(c)
+      n.input_extra_mut().said_cell = Some(c)
       c
     }
   }
@@ -806,7 +806,7 @@ pub fn View::words_said(self : View) -> Int {
 /// How its words are set said again (words_said), told what follows it.
 fn View::words_told(self : View) -> Unit {
   match self.live() {
-    Option::Some(payload) if (match payload.input.said_cell { Some(c) => true, _ => false }) => match payload.input.said_cell { Some(c) => c.set(c.untracked() + 1), _ => panic("unreachable") }
+    Option::Some(payload) if (match payload.input.extra.said_cell { Some(c) => true, _ => false }) => match payload.input.extra.said_cell { Some(c) => c.set(c.untracked() + 1), _ => panic("unreachable") }
     _ => ()
   }
 }
@@ -1254,7 +1254,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
 }
 
 fn View::apply_shrink(self : View, s : Double) -> Unit {
-  if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.set_bit(input_cut, false) }
+  if self.tree.nodes[self.at].input.is_owned() { self.tree.nodes[self.at].input.set_bit(input_cut, false) }
   self.tree.nodes[self.at].set_shrink_said(Some(s))
   self.tree.give_way_applied(self.at)
   // (no longer held to its column's width as cut short: Tree::capped_applied)

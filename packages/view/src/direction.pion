@@ -500,7 +500,7 @@ fn Tree::dir_is_rtl_at(self : Tree, at : Int, gen : Int) -> Bool {
 /// Whether it lays what it holds across, followed (what reads it worked out again as View::row says otherwise).
 fn View::row_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  let s = match n.input.row_cell {
+  let s = match n.input.extra.row_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal(
@@ -512,7 +512,7 @@ fn View::row_now(self : View) -> Bool {
       )
       // (read by all it holds that line up by it: a subtree's, told once, a broadcast)
       s.set_broadcast(true)
-      n.input_mut().row_cell = Some(s)
+      n.input_extra_mut().row_cell = Some(s)
       s
     }
   }

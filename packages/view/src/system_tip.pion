@@ -23,7 +23,7 @@ pub fn View::system_tip(self : View, into text : Live[Option[String]], loc~ : St
       Some(w) if w.length() == 0 => Option::None
       _ => t
     }
-    if n.input.system_tip != t {
+    if n.input.extra.system_tip != t {
       n.set_system_tip(t)
       if t is Some(_) {
         self.tree.tips_said = true
@@ -48,7 +48,7 @@ pub fn View::system_tip(self : View, into text : Live[Option[String]], loc~ : St
 /// The system tip node `id` says itself (View::system_tip), none where it says none or is gone.
 pub fn Tree::system_tip_of(self : Tree, id : NodeId) -> Option[String] {
   guard self.alive_id(id) else { return Option::None }
-  self.nodes[id.at].input.system_tip
+  self.nodes[id.at].input.extra.system_tip
 }
 
 ///|
@@ -79,14 +79,14 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
         return false
       }
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-      if n.input.hold_only is Some(_) || self.pressless_own_at(cid.at) {
+      if n.input.extra.hold_only is Some(_) || self.pressless_own_at(cid.at) {
         return false
       }
       if n.hosted() ||
       self.node_draws_at(node_at) ||
       n.input.on_press is Some(_) ||
-      n.input.on_drag is Some(_) ||
-      n.input.system_tip is Some(_) {
+      n.input.extra.on_drag is Some(_) ||
+      n.input.extra.system_tip is Some(_) {
         let (bx0, by0, bx1, by1) = self.draw_clip_bounds(cid)
         if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
           return false
@@ -103,7 +103,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
   while at >= 0 && at < self.nodes.length() {
     let n = self.nodes[at]
     guard n.is_live() else { return Option::None }
-    match n.input.system_tip {
+    match n.input.extra.system_tip {
       Some(t) => {
         let (bx, by, _, s) = self.projected(at)
         return Some((t, bx, by, n.drawn_w() * s, n.drawn_h() * s))

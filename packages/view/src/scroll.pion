@@ -765,7 +765,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
 
   guard self.host is Some(host) && v.alive() else { return }
   // (what of it lies under what covers its top is out of sight: found by no finger nor pointer, Tree::tucked_bound)
-  v.tree.nodes[v.at].input_mut().tucked_under = Some((host.at, cover))
+  v.tree.nodes[v.at].input_extra_mut().tucked_under = Some((host.at, cover))
   v.tree.hits = v.tree.hits + 1
   self.tuck_kept = kept
   v.reacts(fn() { v.laid_size_told() is Some(_) }, fn(laid) {

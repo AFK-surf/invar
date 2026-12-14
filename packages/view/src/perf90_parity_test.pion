@@ -132,7 +132,7 @@ test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grid
   }
 
   // Mode 2: pixel_grid > 0 without list_rows.
-  if tree.nodes[at].input.owned { tree.nodes[at].input.set_bit(input_list_rows, false) }
+  if tree.nodes[at].input.is_owned() { tree.nodes[at].input.set_bit(input_list_rows, false) }
   tree.rows_grid = 0.0
   tree.pixel_grid = 2.75
   let by_px = sc.drawn_by(tree, at)

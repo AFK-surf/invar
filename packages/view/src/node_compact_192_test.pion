@@ -125,7 +125,7 @@ test "node compact 192: defaults written back make no motion part; any other val
   let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
   t.frame(100.0, 100.0, now=0.0)
   let n = t.nodes[t.nodes[0].kids_raw[0]]
-  c192_check(!n.motion.is_owned() && !n.input.owned, "plain: no parts of its own")
+  c192_check(!n.motion.is_owned() && !n.input.is_owned(), "plain: no parts of its own")
   c192_check(n.ls() == 1.0 && n.lpx() == 0.0 && n.lpy() == 0.0 && n.drawn_box() == zero4, "defaults read")
   c192_check(n.left_at() == -1.0 && n.motion.scroll_off is None, "not leaving, no scroll offset")
   n.set_ls(1.0)
@@ -135,7 +135,7 @@ test "node compact 192: defaults written back make no motion part; any other val
   n.set_left_at(-1.0)
   n.set_scroll_off(Option::None)
   t.left_at_set(n, -1.0)
-  c192_check(!n.motion.is_owned() && !n.input.owned, "defaults written back: still no part of its own")
+  c192_check(!n.motion.is_owned() && !n.input.is_owned(), "defaults written back: still no part of its own")
   c192_check(physical_equal(n.motion, no_node_motion), "the shared motion part read")
   let writes : Array[(String, (Node) -> Unit, (Node) -> Bool)] = [
     ("ls", fn(m) { m.set_ls(0.5) }, fn(m) { m.ls() == 0.5 }),
@@ -158,7 +158,7 @@ test "node compact 192: defaults written back make no motion part; any other val
     c192_check(!m.motion.is_owned(), w.0 + ": none before")
     (w.1)(m)
     c192_check(m.motion.is_owned() && (w.2)(m), w.0 + ": made and read back")
-    c192_check(!m.input.owned, w.0 + ": no input part made for it")
+    c192_check(!m.input.is_owned(), w.0 + ": no input part made for it")
     c192_check(no_node_motion.holds_defaults() && !no_node_motion.is_owned(), w.0 + ": shared one untouched")
     u.dispose()
   }

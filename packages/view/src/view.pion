@@ -694,6 +694,9 @@ pub struct Tree {
   priv words_faces : collections::OrderedMap[Int, (Int, WordsFaceSlot)]
   priv words_face_memos : collections::OrderedMap[Int, (Int, signals::Computed[Option[Int]])]
   priv mut root_words_face_rev : Option[signals::Signal[Int]]
+  // (what reads where a node holding no extra input part takes a finger follows (Tree::takes_said): told as any node
+  // says where it takes one, none made for each such node; None till the first is read)
+  priv mut takes_unsaid_ver : Option[signals::Signal[Int]]
   priv parent_revs : collections::OrderedMap[Int, (Int, signals::Signal[Int])]
   // (the direction each node said one for says, by its place: its generation and what it says now, None as what holds
   // it says; empty, every node's is left to right and nothing is looked up: View::dir)
@@ -1344,6 +1347,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     words_faces: collections::ordered_map_new(),
     words_face_memos: collections::ordered_map_new(),
     root_words_face_rev: Option::None,
+    takes_unsaid_ver: Option::None,
     parent_revs: collections::ordered_map_new(),
     dirs: collections::ordered_map_new(),
     dir_explicit: collections::ordered_map_new(),
@@ -2800,6 +2804,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.words_face_memos.each(fn(_, e) { e.1.dispose() })
   self.words_face_memos.clear()
   self.root_words_face_rev = Option::None
+  self.takes_unsaid_ver = Option::None
   self.parent_revs.clear()
   self.dirs.clear()
   self.dir_explicit.clear()
@@ -5481,7 +5486,7 @@ fn View::apply_row(self : View, a : Bool) -> Unit {
     self.dir_box_now()
   }
   // (what reads whether what it holds is in a row told: View::in_row)
-  match n.input.row_cell {
+  match n.input.extra.row_cell {
     Some(s) => s.set(a)
     Option::None => ()
   }
@@ -5547,12 +5552,12 @@ fn Tree::row_of_holder(self : Tree, h : Int) -> Bool {
 /// holds that line up by it, a subtree's, told once, a broadcast).
 fn Tree::box_row(self : Tree, h : Int) -> Bool {
   let hn = self.nodes[h]
-  let s = match hn.input.row_cell {
+  let s = match hn.input.extra.row_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal((match hn.flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }), same=fn(a, b) { a == b })
       s.set_broadcast(true)
-      hn.input_mut().row_cell = Some(s)
+      hn.input_extra_mut().row_cell = Some(s)
       s
     }
   }
@@ -6144,12 +6149,12 @@ pub fn View::claims(self : View, f : (Double, Double) -> Bool, scrolls? : Bool, 
   if n.draw_flag(node_no_box) && self.no_box_refused("View::claims") {
     return self
   }
-  n.input_mut().claims = Some(f)
+  n.input_extra_mut().claims = Some(f)
   self.tree.inputs_own_said(self.at)
   n.set_claims_from(from)
   n.set_claims_scroll(scrolls)
   n.set_claims_for(for_in)
-  n.set_claims_said(n.input.claims_said + 1)
+  n.set_claims_said(n.input.extra.claims_said + 1)
   self.tree.hits_bump()
   self
 }
@@ -6193,10 +6198,10 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
         let ch = n0.drawn_h()
         let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
         if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=false) {
-          let takes_own = !(n.points_only() || n.input.hold_only is Some(_))
-          if (takes_own && (n.input.on_drag is Some(_) || n.input.on_press is Some(_))) ||
+          let takes_own = !(n.points_only() || n.input.extra.hold_only is Some(_))
+          if (takes_own && (n.input.extra.on_drag is Some(_) || n.input.on_press is Some(_))) ||
           n.input.bit(input_top_row) ||
-          n.input.claims is Some(_) ||
+          n.input.extra.claims is Some(_) ||
           (n.hosted() && signals::untracked(fn() { there(cid) })) {
             found.v = Some((cid, o, (cx, cy, cx + cw * s, cy + ch * s)))
           } else if takes_own && self.covers_at(cid, a, x, y) {
@@ -6223,7 +6228,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
           let n = self.nodes[id.at]
           let top = if n.hosted() {
             Hosted(id)
-          } else if n.input.on_drag is Some(_) && !n.input.bit(input_points) {
+          } else if n.input.extra.on_drag is Some(_) && !n.input.bit(input_points) {
             Dragged(id)
           } else {
             Pressed(id)
@@ -6246,15 +6251,15 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
   while i >= 0 {
     let n = self.nodes[i]
     // (one taking over only holds that went down where it says: asked where this one went down, in its terms)
-    let there = match n.input.claims_from {
+    let there = match n.input.extra.claims_from {
       Some(f) => {
         let (nx, ny, _, s) = self.projected(i)
         signals::untracked(fn() { f((x - nx) / dmax(s, 1.0e-6), (y - ny) / dmax(s, 1.0e-6)) })
       }
       Option::None => true
     }
-    if n.input.claims is Some(_) && there {
-      out.push((NodeId::{ at: i, gen: n.gen() }, n.input.claims_said))
+    if n.input.extra.claims is Some(_) && there {
+      out.push((NodeId::{ at: i, gen: n.gen() }, n.input.extra.claims_said))
     }
     i = n.parent()
   }
@@ -6274,7 +6279,7 @@ pub fn Tree::claims_scroll(self : Tree, id : NodeId) -> Bool {
 /// field outside it (View::leaves_typing, with no modal layer taking typing between) and `focus` is outside that layer.
 pub fn Tree::scroll_keeps_typing(self : Tree, id : NodeId, focus : Option[NodeId]) -> Bool {
   guard self.alive_id(id) && self.nodes[id.at].input.bit(input_claims_scroll) else { return false }
-  match (self.nodes[id.at].input.claims_for, focus) {
+  match (self.nodes[id.at].input.extra.claims_for, focus) {
     (Some(scope_), Some(f)) if self.holds(scope_, f) => return true
     _ => ()
   }
@@ -6310,8 +6315,8 @@ pub fn Tree::claimer_of(self : Tree, chain : Array[(NodeId, Int)], dx : Double, 
     guard self.nodes.length() > 0 && self.nodes[0].is_live() else { return Option::None }
     guard self.alive_id(id) && !self.pressless_at(id.at) else { continue }
     let n = self.nodes[id.at]
-    match n.input.claims {
-      Some(f) if n.input.claims_said == said && signals::untracked(fn() { f(dx, dy) }) => return Some(id)
+    match n.input.extra.claims {
+      Some(f) if n.input.extra.claims_said == said && signals::untracked(fn() { f(dx, dy) }) => return Some(id)
       _ => ()
     }
   }
@@ -6344,7 +6349,7 @@ pub fn Tree::drawn_clear_of(self : Tree, id : NodeId, by : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let mut i = id.at
   while i >= 0 && i != by.at {
-    if self.nodes[i].input.drawn_clear == Some(by) {
+    if self.nodes[i].input.extra.drawn_clear == Some(by) {
       return true
     }
     i = self.nodes[i].parent()
@@ -6361,7 +6366,7 @@ pub fn Tree::input_bounds(self : Tree, id : NodeId) -> (Double, Double, Double, 
   let m = self.nodes[id.at]
   // (tucked out of sight over the top of what scrolls it, it or what holds it: found below what covers that alone,
   // Scroll::tucks)
-  if m.input.tucked_under is Some(t) {
+  if m.input.extra.tucked_under is Some(t) {
     b = self.tucked_bound(t, b)
   }
   if !self.section_slots.is_empty() {
@@ -6374,7 +6379,7 @@ pub fn Tree::input_bounds(self : Tree, id : NodeId) -> (Double, Double, Double, 
   let mut i = if m.motion.lift is Some(_) { -1 } else { m.parent() }
   while i >= 0 {
     let n = self.nodes[i]
-    if n.input.tucked_under is Some(t) {
+    if n.input.extra.tucked_under is Some(t) {
       b = self.tucked_bound(t, b)
     }
     if n.input.bit(input_bounds_input) {
@@ -6401,7 +6406,7 @@ fn Tree::point_in_input_bounds(self : Tree, id : NodeId, px : Double, py : Doubl
     return px >= bx0 && py >= by0 && px < bx1 && py < by1
   }
   let m = self.nodes[id.at]
-  if m.input.tucked_under is Some((host, cover)) {
+  if m.input.extra.tucked_under is Some((host, cover)) {
     let (_, hy, _) = self.placed(host, drawn=true)
     by0 = dmax(by0, hy + signals::untracked(cover))
   }
@@ -6419,7 +6424,7 @@ fn Tree::point_in_input_bounds(self : Tree, id : NodeId, px : Double, py : Doubl
   let mut i = if m.motion.lift is Some(_) { -1 } else { m.parent() }
   while i >= 0 {
     let n = self.nodes[i]
-    if n.input.tucked_under is Some((host, cover)) {
+    if n.input.extra.tucked_under is Some((host, cover)) {
       let (_, hy, _) = self.placed(host, drawn=true)
       by0 = dmax(by0, hy + signals::untracked(cover))
     }
@@ -6446,7 +6451,7 @@ pub fn Tree::draw_clip_bounds(self : Tree, id : NodeId) -> (Double, Double, Doub
   let mut b = (-1.0e9, -1.0e9, 1.0e9, 1.0e9)
   guard self.alive_id(id) else { return b }
   let m = self.nodes[id.at]
-  if m.input.tucked_under is Some(t) {
+  if m.input.extra.tucked_under is Some(t) {
     b = self.tucked_bound(t, b)
   }
   if !self.section_slots.is_empty() {
@@ -6458,7 +6463,7 @@ pub fn Tree::draw_clip_bounds(self : Tree, id : NodeId) -> (Double, Double, Doub
   let mut i = if m.motion.lift is Some(_) { -1 } else { m.parent() }
   while i >= 0 {
     let n = self.nodes[i]
-    if n.input.tucked_under is Some(t) {
+    if n.input.extra.tucked_under is Some(t) {
       b = self.tucked_bound(t, b)
     }
     if n.look.clips() {
@@ -6730,7 +6735,7 @@ fn Tree::ground_reads(self : Tree, what : Int) -> Unit {
 pub fn Tree::ground_read(self : Tree, id : NodeId) -> Int {
   if self.alive_id(id) {
     let n = self.nodes[id.at]
-    n.input.ground_read | n.input.ground_over_read
+    n.input.extra.ground_read | n.input.extra.ground_over_read
   } else {
     0
   }
@@ -6748,11 +6753,11 @@ pub fn Tree::lit_row_state(self : Tree, id : NodeId) -> (Bool, Bool, Bool) {
   let has_ground_bind = n.prop_has(Ground.ord()) || n.prop_has(GroundOver.ord())
   let watches_hand = n.input.pointed_cell is Some(_) ||
   n.input.pressed_cell is Some(_) ||
-  n.input.pointed_in_cell is Some(_) ||
+  n.input.extra.pointed_in_cell is Some(_) ||
   self.press_shown_watched(id)
-  let lights = ((n.input.ground_read | n.input.ground_over_read) & (ground_read_hand | ground_read_focus)) != 0 ||
+  let lights = ((n.input.extra.ground_read | n.input.extra.ground_over_read) & (ground_read_hand | ground_read_focus)) != 0 ||
   (has_ground_bind && watches_hand)
-  let chooses = n.input.on_pointer_moved is Some(_)
+  let chooses = n.input.extra.on_pointer_moved is Some(_)
   let hand_on = self.pointed == Some(id) ||
   self.pressing == Some(id) ||
   self.press_shown_id() == Some(id) ||
@@ -7262,7 +7267,7 @@ pub fn View::alpha(self : View, into a : Live[Double], loc~ : String = "") -> Vi
 
 pub fn View::offset(self : View, into d : Live[(Double, Double)], loc~ : String = "") -> View {
   if self.live() is Some(n) && n.input.bit(input_offset_snap) {
-    if n.input.owned { n.input.set_bit(input_offset_snap, false) }
+    if n.input.is_owned() { n.input.set_bit(input_offset_snap, false) }
     self.tree.place_marked_at(self.at)
   }
   self.bind(loc=loc, .Offset, d, .Place, fn(d) {
@@ -9953,7 +9958,7 @@ pub fn View::on_menu(self : View, f : (Menu) -> Unit) -> View {
     return self
   }
   guard self.live() is Some(n) else { return self }
-  n.input_mut().on_menu = Some(f)
+  n.input_extra_mut().on_menu = Some(f)
   self
 }
 
@@ -9981,8 +9986,8 @@ fn Tree::menu_at_handed(
   handed : Option[signals::Ref[Option[NodeId]]],
 ) -> Bool {
   let took = signals::ref_new(-1)
-  self.asked_at(x, y, at, fn(n) { n.input.on_menu is Some(_) }, fn(n, lx, ly, t) {
-    match n.input.on_menu {
+  self.asked_at(x, y, at, fn(n) { n.input.extra.on_menu is Some(_) }, fn(n, lx, ly, t) {
+    match n.input.extra.on_menu {
       Some(f) => {
         let menu = Menu::{ x: lx, y: ly, wx: x, wy: y, at: t, by }
         if took.v >= 0 {
@@ -10021,7 +10026,7 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
     while i >= 0 {
       let n = self.nodes[i]
       if !self.pressless_at(i) {
-        match n.input.on_menu {
+        match n.input.extra.on_menu {
           Some(f) => {
             asked.v = true
             let anchor = if self.nodes[id.at].flex.width > 0.0 && self.nodes[id.at].flex.height > 0.0 {
@@ -10119,11 +10124,11 @@ pub fn View::on_wheel(self : View, f : (Wheel) -> Unit) -> View {
   if self.no_box_refused("View::on_wheel") {
     return self
   }
-  n.input_mut().on_wheel = Some(fn(w) {
+  n.input_extra_mut().on_wheel = Some(fn(w) {
     f(w)
     true
   })
-  n.set_wheel_said(n.input.wheel_said + 1)
+  n.set_wheel_said(n.input.extra.wheel_said + 1)
   // known to a wheel's walk (Tree::wheel_marks_now)
   self.tree.wheel_node_said(self.id())
   self
@@ -10138,8 +10143,8 @@ pub fn View::on_wheel_moves(self : View, f : (Wheel) -> Bool) -> View {
     return self
   }
   guard self.live() is Some(n) else { return self }
-  n.input_mut().on_wheel = Some(f)
-  n.set_wheel_said(n.input.wheel_said + 1)
+  n.input_extra_mut().on_wheel = Some(f)
+  n.set_wheel_said(n.input.extra.wheel_said + 1)
   // known to a wheel's walk (Tree::wheel_marks_now)
   self.tree.wheel_node_said(self.id())
   self
@@ -10296,8 +10301,8 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
     let ch = n0.drawn_h()
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false, wheel=true) {
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-      if n.input.on_wheel is Some(_) ||
-      n.input.on_drag is Some(_) ||
+      if n.input.extra.on_wheel is Some(_) ||
+      n.input.extra.on_drag is Some(_) ||
       n.input.on_press is Some(_) ||
       n.input.bit(input_top_row) ||
       (n.hosted() && signals::untracked(fn() { there(cid) })) {
@@ -10342,7 +10347,7 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
     let mut i = hit.at
     while i >= 0 {
       let n = self.nodes[i]
-      chain.push((NodeId::{ at: i, gen: n.gen() }, n.hosted(), n.input.wheel_said))
+      chain.push((NodeId::{ at: i, gen: n.gen() }, n.hosted(), n.input.extra.wheel_said))
       if n.input.bit(input_wheel_passes) {
         through = Some(NodeId::{ at: i, gen: n.gen() })
         break
@@ -10364,7 +10369,7 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
           break
         }
       }
-      guard n.input.wheel_said == said && n.input.on_wheel is Some(f) else { continue }
+      guard n.input.extra.wheel_said == said && n.input.extra.on_wheel is Some(f) else { continue }
       theirs = true
       // (what declined this wheel already, asked first: Tree::wheel_hit_fast)
       if id == declined {
@@ -10432,7 +10437,7 @@ fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : D
     return WheelFast::Walk
   }
   let n = self.nodes[took.at]
-  guard !n.hosted() && n.input.wheel_said == self.wheel_hit_took_said && n.input.on_wheel is Some(f) else {
+  guard !n.hosted() && n.input.extra.wheel_said == self.wheel_hit_took_said && n.input.extra.on_wheel is Some(f) else {
     self.wheel_hit_valid = false
     return WheelFast::Walk
   }
@@ -10464,7 +10469,7 @@ fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : D
 fn Tree::wheel_hit_keep(self : Tree, x : Double, y : Double, hits : Array[NodeId], found : NodeId, took : NodeId) -> Unit {
   guard !hit_walk_whole.v && !self.flies_now() && self.alive_id(took) && self.alive_id(found) else { return }
   let n = self.nodes[took.at]
-  guard !n.hosted() && n.input.on_wheel is Some(_) else { return }
+  guard !n.hosted() && n.input.extra.on_wheel is Some(_) else { return }
   guard found == took || self.holds_at(took.at, found.at) else { return }
   let mut among = false
   for h in hits {
@@ -10480,7 +10485,7 @@ fn Tree::wheel_hit_keep(self : Tree, x : Double, y : Double, hits : Array[NodeId
   self.wheel_hit_y = y
   self.wheel_hit_found = found
   self.wheel_hit_took = took
-  self.wheel_hit_took_said = n.input.wheel_said
+  self.wheel_hit_took_said = n.input.extra.wheel_said
   let (tx, ty, ts) = self.placed(took.at)
   self.wheel_hit_took_x = tx
   self.wheel_hit_took_y = ty
@@ -10515,7 +10520,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     let ws = aux.wheel_nodes
     for k in 0..<ws.length() {
       let w = ws[k]
-      if w != took && self.alive_id(w) && self.nodes[w.at].input.on_wheel is Some(_) && self.holds_at(took.at, w.at) {
+      if w != took && self.alive_id(w) && self.nodes[w.at].input.extra.on_wheel is Some(_) && self.holds_at(took.at, w.at) {
         plain = false
         break
       }
@@ -10534,7 +10539,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     let m = self.nodes[at]
     guard m.is_live() else { continue }
     if m.hosted() ||
-    m.input.on_wheel is Some(_) ||
+    m.input.extra.on_wheel is Some(_) ||
     m.input.bit(input_wheel_passes) ||
     m.input.bit(input_top_row) {
       plain = false
@@ -10578,7 +10583,7 @@ pub fn View::on_key(self : View, f : (Key) -> Bool) -> View {
   self.tree.key_delegates.remove(self.at)
   n.input_mut().on_key = Some(f)
   // regular on_key clears prior on_key_first priority
-  if n.input.owned { n.input.set_bit(input_key_first, false) }
+  if n.input.is_owned() { n.input.set_bit(input_key_first, false) }
   n.set_key_said(n.input.key_said + 1)
   self
 }
@@ -10764,7 +10769,7 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
       let ch = n0.drawn_h()
       if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false) {
         let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-        if takes(cid.at) || n.input.on_drag is Some(_) || n.input.on_press is Some(_) || n.input.bit(input_top_row) || n.hosted() {
+        if takes(cid.at) || n.input.extra.on_drag is Some(_) || n.input.on_press is Some(_) || n.input.bit(input_top_row) || n.hosted() {
           found.v = Some(cid)
         }
       }
@@ -10947,14 +10952,14 @@ pub fn View::on_drag(self : View, f : (Drag) -> Unit, fingers? : Int, whole? : B
   n.set_drag_captures(captures)
   n.set_drag_said(n.drag_said() + 1)
   // (a raw on_drag, or a gesture said anew: answering a hold alone only where the gesture says so after it)
-  if n.input.owned { n.input.hold_only = Option::None }
+  if n.input.extra_owned() { n.input.extra.hold_only = Option::None }
   self.drag_ended()
   // (said anew: a finger held on it now is the one before's, ended)
   match self.tree.held {
     Some(h) if h.at == self.at && h.gen == self.gen => self.tree.held_to(Option::None)
     _ => ()
   }
-  n.input_mut().on_drag = Some(f)
+  n.input_extra_mut().on_drag = Some(f)
   self.tree.inputs_own_said(self.at)
   self.tree.hits_bump()
   self
@@ -10972,7 +10977,7 @@ pub enum Takes {
 /// it says nothing).
 fn Tree::takes_here(self : Tree, n : Node, x : Double, y : Double, w : Double, h : Double, at : Double) -> Bool {
   self.takes_said(n)
-  match n.input.takes {
+  match n.input.extra.takes {
     Some(Takes::Areas(_)) => collections::arr_iter(self.takes_rects(n, w, h, at)).any(fn(r) { x >= r.0 && y >= r.1 && x < r.2 && y < r.3 })
     Some(Takes::AsHosted(f)) => f(x, y, at)
     Option::None => true
@@ -10987,13 +10992,13 @@ fn Tree::takes_here(self : Tree, n : Node, x : Double, y : Double, w : Double, h
 /// read: one node's let go lets go of what that read alone. What asks following nothing, read as it is.
 fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double) -> Array[(Double, Double, Double, Double)] {
   ignore(self)
-  guard n.input.takes is Some(Takes::Areas(f)) else { return [] }
+  guard n.input.extra.takes is Some(Takes::Areas(f)) else { return [] }
   if !signals::has_active_sub() {
     return f(w, h, at)
   }
   // (those nothing follows let go of, what they read with them; the one of this size and moment, else one made)
   let unit : signals::Ref[Option[signals::Computed[Array[(Double, Double, Double, Double)]]]] = signals::ref_new(Option::None)
-  n.input_mut().takes_units = collections::arr_filter(n.input.takes_units, fn(e) {
+  n.input_extra_mut().takes_units = collections::arr_filter(n.input.extra.takes_units, fn(e) {
     let (u, uw, uh, uat) = e
     if uw == w && uh == h && uat == at {
       unit.v = Some(u)
@@ -11009,7 +11014,7 @@ fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double)
     Some(u) => u
     Option::None => {
       let u = signals::detached(fn() { signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.pion:8801:15") })
-      n.input_mut().takes_units.push((u, w, h, at))
+      n.input_extra_mut().takes_units.push((u, w, h, at))
       u
     }
   }
@@ -11041,7 +11046,7 @@ pub fn View::hosted_takes(self : View, f : (Double, Double, Double) -> Bool) -> 
 fn View::takes_so(self : View, t : Takes) -> View {
   guard self.live() is Some(n) else { return self }
   // (said, then what read the one said before let go of and what asked told, one change: told, it asks the new)
-  n.input_mut().takes = Some(t)
+  n.input_extra_mut().takes = Some(t)
   self.tree.takes_off(n)
   self
 }
@@ -11051,15 +11056,28 @@ fn View::takes_so(self : View, t : Takes) -> View {
 /// it is said (takes_ver: said anew, whichever way, from none on; let go), at every way of saying it: all of it where it
 /// says none, as it hosts, by rects (theirs to read by the node's reading: Tree::takes_rects).
 fn Tree::takes_said(self : Tree, n : Node) -> Unit {
-  ignore(self)
   if !signals::has_active_sub() {
     return
   }
-  let v = match n.input.takes_ver {
+  // (a node holding no extra input part says none: what reads it follows the one every such node shares, told as any
+  // says one (Tree::takes_off), no part made for it)
+  if !n.input.extra_owned() {
+    let v = match self.takes_unsaid_ver {
+      Some(v) => v
+      Option::None => {
+        let v = signals::signal(0, same=fn(a, b) { a == b })
+        self.takes_unsaid_ver = Some(v)
+        v
+      }
+    }
+    v.get() |> ignore
+    return
+  }
+  let v = match n.input.extra.takes_ver {
     Some(v) => v
     Option::None => {
       let v = signals::signal(0, same=fn(a, b) { a == b })
-      n.input_mut().takes_ver = Some(v)
+      n.input_extra_mut().takes_ver = Some(v)
       v
     }
   }
@@ -11070,12 +11088,17 @@ fn Tree::takes_said(self : Tree, n : Node) -> Unit {
 /// Where node `n` takes a finger said anew, or it let go: its reading of it let go (what that read followed no more, at
 /// once), what asked told (takes_ver), what is pointed at worked out again.
 fn Tree::takes_off(self : Tree, n : Node) -> Unit {
-  for e in n.input.takes_units {
+  for e in n.input.extra.takes_units {
     e.0.dispose()
   }
-  if n.input.owned { n.input.takes_units = [] }
+  if n.input.extra_owned() { n.input.extra.takes_units = [] }
   self.hits_bump()
-  match n.input.takes_ver {
+  match n.input.extra.takes_ver {
+    Some(v) => v.set(v.untracked() + 1)
+    Option::None => ()
+  }
+  // (what read it as one holding no extra part, saying none, told too)
+  match self.takes_unsaid_ver {
     Some(v) => v.set(v.untracked() + 1)
     Option::None => ()
   }
@@ -11085,10 +11108,10 @@ fn Tree::takes_off(self : Tree, n : Node) -> Unit {
 /// What its on_drag set going ended (said anew, let go): a hold on it its own again (Tree::yields), whatever said it.
 fn Tree::drag_ended_at(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  if n.input.owned { n.input.set_bit(input_yields, false) }
-  match n.input.drag_end {
+  if n.input.is_owned() { n.input.set_bit(input_yields, false) }
+  match n.input.extra.drag_end {
     Some(end) => {
-      if n.input.owned { n.input.drag_end = Option::None }
+      if n.input.extra_owned() { n.input.extra.drag_end = Option::None }
       end()
     }
     Option::None => ()
@@ -11143,7 +11166,7 @@ pub fn Tree::hold_lost_in(self : Tree, at : Int) -> Unit {
   if !n.is_live() || n.gen() != h.gen {
     return
   }
-  match n.input.on_drag {
+  match n.input.extra.on_drag {
     Some(f) => {
       let t = self.cause_now()
       let fingers = self.fingers_off()
@@ -11282,7 +11305,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
       self.held_to(Option::None)
       return
     }
-    match n.input.on_drag {
+    match n.input.extra.on_drag {
       Option::None => self.held_to(Option::None)
       Some(f) => {
         let (nx, ny, ns) = self.placed(id.at)
@@ -11405,7 +11428,7 @@ fn Tree::tracked(self : Tree, finger : Int, down : Bool, track : Array[(Double, 
 /// Whether node `n` is still `id` and its on_drag still the saying `said` (not let go, not said anew: even with the same
 /// function, a saying of its own).
 fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
-  n.is_live() && n.gen() == id.gen && n.input.on_drag is Some(_) && n.drag_said() == said
+  n.is_live() && n.gen() == id.gen && n.input.extra.on_drag is Some(_) && n.drag_said() == said
 }
 
 ///|
@@ -11654,13 +11677,13 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
   if n.draw_flag(node_no_box) && self.no_box_refused("View::gesture") {
     return self
   }
-  n.input_mut().drag_end = Some(fn() {
+  n.input_extra_mut().drag_end = Some(fn() {
     dead.v = true
     over()
   })
   // (a hold alone, nothing else: a press or a drag on it the first's out from it that takes one, held long its own)
   if hold is Some((ms, _)) && press is Option::None && tap is Option::None && drag is Option::None && through is Option::None && held_first is Option::None {
-    n.input_mut().hold_only = Some((ms, slop))
+    n.input_extra_mut().hold_only = Some((ms, slop))
   }
   self
 }
@@ -12525,7 +12548,7 @@ fn Node::let_go_held(self : Node) -> Unit {
   self.draw_flags = self.draw_flags & node_held_flags.lnot()
   if self.look.owned() { self.look = default_look }
   if self.motion.is_owned() { self.motion = no_node_motion }
-  if self.input.owned { self.input = no_node_input }
+  if self.input.is_owned() { self.input = no_node_input }
   if self.life.owned() { self.life = no_node_life }
   self.kids_raw = no_kids
   let box = self.flex
@@ -12638,7 +12661,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   // invalidate reused_root and comes caches on detach
   self.reparent_invalidate()
-  if n.input.owned {
+  if n.input.is_owned() {
     n.input.set_bit(input_inputs_own, false)
     // (one drawing between or joining what it lays out: let go of what it says; a node holding no input part, none)
     if n.input.bit(input_holder) {
@@ -12676,13 +12699,13 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     let_go_kids_at.truncate(base)
     let_go_kids_gen.truncate(base)
   }
-  if n.input.on_back is Some(_) || n.input.on_back_step is Some(_) {
+  if n.input.extra.on_back is Some(_) || n.input.extra.on_back_step is Some(_) {
     match collections::arr_search(self.backs, at) {
       Option::Some(i) => collections::arr_remove(self.backs, i) |> ignore
       Option::None => ()
     }
   }
-  if n.input.on_forward is Some(_) || n.input.on_forward_step is Some(_) {
+  if n.input.extra.on_forward is Some(_) || n.input.extra.on_forward_step is Some(_) {
     match collections::arr_search(self.forwards, at) {
       Option::Some(i) => collections::arr_remove(self.forwards, i) |> ignore
       Option::None => ()
@@ -12706,10 +12729,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     Option::None => ()
   }
   // (where it takes a finger let go of with it: what read it told at once, following what it read no more)
-  if n.input.owned { n.input.takes = Option::None }
-  if (n.input.takes_units.length() > 0) || n.input.takes_ver is Some(_) {
+  if n.input.extra_owned() { n.input.extra.takes = Option::None }
+  if (n.input.extra.takes_units.length() > 0) || n.input.extra.takes_ver is Some(_) {
     self.takes_off(n)
-    if n.input.owned { n.input.takes_ver = Option::None }
+    if n.input.extra_owned() { n.input.extra.takes_ver = Option::None }
   }
   n.let_go_life()
   n.set_leave_told(false)
@@ -12732,7 +12755,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // clear quiet_cycles side-table entry on let_go_at
   self.quiet_cycles_clear_node(at)
   if n.input.bit(input_default_press) { self.defaults_set -= 1 }
-  if n.input.bones != 0L { self.bones_set -= 1 }
+  if n.input.extra.bones != 0L { self.bones_set -= 1 }
   self.drawn_clear_set(n, Option::None)
   self.drag_ended_at(at)
   n.set_drag_said(n.drag_said() + 1)
@@ -12820,7 +12843,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.set_parent(-1)
   // invalidate reused_root and comes caches on parked detach
   self.reparent_invalidate()
-  if n.input.owned {
+  if n.input.is_owned() {
     n.input.set_bit(input_inputs_own, false)
     // (one drawing between or joining what it lays out: let go of what it says; a node holding no input part, none)
     if n.input.bit(input_holder) {
@@ -12850,13 +12873,13 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     let_go_kids_at.truncate(base)
     let_go_kids_gen.truncate(base)
   }
-  if n.input.on_back is Some(_) || n.input.on_back_step is Some(_) {
+  if n.input.extra.on_back is Some(_) || n.input.extra.on_back_step is Some(_) {
     match collections::arr_search(self.backs, at) {
       Option::Some(i) => collections::arr_remove(self.backs, i) |> ignore
       Option::None => ()
     }
   }
-  if n.input.on_forward is Some(_) || n.input.on_forward_step is Some(_) {
+  if n.input.extra.on_forward is Some(_) || n.input.extra.on_forward_step is Some(_) {
     match collections::arr_search(self.forwards, at) {
       Option::Some(i) => collections::arr_remove(self.forwards, i) |> ignore
       Option::None => ()
@@ -12878,10 +12901,10 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     }
     Option::None => ()
   }
-  if n.input.owned { n.input.takes = Option::None }
-  if (n.input.takes_units.length() > 0) || n.input.takes_ver is Some(_) {
+  if n.input.extra_owned() { n.input.extra.takes = Option::None }
+  if (n.input.extra.takes_units.length() > 0) || n.input.extra.takes_ver is Some(_) {
     self.takes_off(n)
-    if n.input.owned { n.input.takes_ver = Option::None }
+    if n.input.extra_owned() { n.input.extra.takes_ver = Option::None }
   }
   n.let_go_life()
   match self.backing {
@@ -12905,7 +12928,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.input.bit(input_transitions_only) {
     self.transitions_only_set -= 1
   }
-  if n.input.owned {
+  if n.input.is_owned() {
     n.input.set_bit(input_transitions_only, false)
     n.input.set_bit(input_behind, false)
   }
@@ -12920,11 +12943,11 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.input.bit(input_default_press) {
     self.defaults_set -= 1
   }
-  if n.input.owned { n.input.set_bit(input_default_press, false) }
-  if n.input.bones != 0L {
+  if n.input.is_owned() { n.input.set_bit(input_default_press, false) }
+  if n.input.extra.bones != 0L {
     self.bones_set -= 1
   }
-  if n.input.owned { n.input.bones = 0L }
+  if n.input.extra_owned() { n.input.extra.bones = 0L }
   self.drag_ended_at(at)
   match self.held {
     Some(h) if h.at == at && h.gen == gen => self.held_to(Option::None)
@@ -13336,7 +13359,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   let wake = if rest { self.tree.rest_begin(v.at, drop_holds=true) } else { fn() { } }
   // (laid out nowhere while held by nothing: no size told, as one just made, till it is laid out where it is held next;
   // so what reads it there reads that one, not the one it had here)
-  match m.input.size_cell {
+  match m.input.extra.size_cell {
     Some(c) => c.set(Option::None)
     Option::None => ()
   }
@@ -13896,7 +13919,7 @@ fn View::take_in(self : View, v : View) -> Unit {
   } else {
     self.box_appended(v.at)
   }
-  if m.input.size_cell is Some(_) {
+  if m.input.extra.size_cell is Some(_) {
     self.tree.sizes_due = true
   }
   self.tree.layout_marked_at(v.at)
@@ -15061,7 +15084,7 @@ fn View::come_back(self : View, v : View, spec? : (Double, (Double) -> Double), 
   self.tree.said_marked(v.at, state=true, kids=true)
   told_going(n)
   // (beside its anchor again, where that is now: View::beside)
-  if n.input.beside is Some(_) {
+  if n.input.extra.beside is Some(_) {
     self.tree.place_marked_at(v.at)
   }
   // (a modal layer back: over what is held again)
@@ -15194,7 +15217,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
           spec
         }
         _ => {
-          if n.input.owned { n.input.set_bit(input_list_key_way, false) }
+          if n.input.is_owned() { n.input.set_bit(input_list_key_way, false) }
           spec
         }
       }
@@ -15784,7 +15807,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
     m.motion.come_uncut = false
     m.motion.come_open_top = false
   }
-  if m.input.owned { m.input.set_bit(input_list_key_way, false) }
+  if m.input.is_owned() { m.input.set_bit(input_list_key_way, false) }
   let come = st.come_mut()
   come.come_grid = 0.0
   come.come_foot = false
@@ -16209,7 +16232,7 @@ fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     // (in its bones: not there yet, View::bones)
-    if self.nodes[i].left_at() >= 0.0 || self.nodes[i].inert() || self.nodes[i].out() || self.nodes[i].input.bones != 0L {
+    if self.nodes[i].left_at() >= 0.0 || self.nodes[i].inert() || self.nodes[i].out() || self.nodes[i].input.extra.bones != 0L {
       return true
     }
     i = self.nodes[i].parent()
@@ -18288,7 +18311,7 @@ fn Tree::sizes_told(self : Tree) -> Bool {
   signals::start_batch()
   for at in self.sized {
     let n = self.nodes[at]
-    guard n.is_live() && n.input.size_cell is Some(_) else { continue }
+    guard n.is_live() && n.input.extra.size_cell is Some(_) else { continue }
     if !n.input.bit(input_size_seen) {
       n.input_mut().set_bit(input_size_seen, true)
       keep.push(at)
@@ -18298,7 +18321,7 @@ fn Tree::sizes_told(self : Tree) -> Bool {
       if !self.held_from_root(at) || self.out_at(at) {
         continue
       }
-      match n.input.size_cell {
+      match n.input.extra.size_cell {
         Some(cell) => {
           let size = Some((n.flex.width, n.flex.height))
           if cell.untracked() != size {
@@ -18311,7 +18334,7 @@ fn Tree::sizes_told(self : Tree) -> Bool {
     }
   }
   for at in keep {
-    if self.nodes[at].input.owned { self.nodes[at].input.set_bit(input_size_seen, false) }
+    if self.nodes[at].input.is_owned() { self.nodes[at].input.set_bit(input_size_seen, false) }
   }
   // (what was first asked as what was told was read: a node made as it was, its size followed from then on, told the
   // next time all is laid out, not forgotten)
@@ -18358,8 +18381,8 @@ fn Tree::holds_now(self : Tree) -> Bool {
     guard n.is_live() &&
     self.alive_id(part) &&
     signals::untracked(still) &&
-    n.input.shows is Some(f) &&
-    n.input.shows_room is Some(r) else {
+    n.input.extra.shows is Some(f) &&
+    n.input.extra.shows_room is Some(r) else {
       self.focus_holds.remove(col)
       continue
     }
@@ -18414,7 +18437,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
     let mut came = id.at
     while i >= 0 {
       let n = self.nodes[i]
-      match n.input.shows {
+      match n.input.extra.shows {
         Some(_) if n.scroll_held() >= 0 && came != n.scroll_held() => ()
         Some(f) => {
           let (vx, vy, vs) = self.placed(i)
@@ -18428,7 +18451,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
             y1 = y1 - moved * vs
             // (brought for the focus by a column down which it scrolls: kept in sight by it as its room changes, from
             // the room it is in now: Tree::holds_now)
-            match (holds, n.input.shows_room) {
+            match (holds, n.input.extra.shows_room) {
               (Some(still), Some(room)) if n.scroll_held() >= 0 =>
               self.focus_holds.set(i, (id, within, still, signals::ref_new(signals::untracked(room))))
               _ => ()
@@ -18456,11 +18479,11 @@ pub fn View::laid_size_told(self : View) -> Option[(Double, Double)] {
   if n.draw_flag(node_no_box) && self.no_box_refused("View::laid_size_told") {
     return Option::None
   }
-  let cell = match n.input.size_cell {
+  let cell = match n.input.extra.size_cell {
     Some(c) => c
     Option::None => {
       let c : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
-      n.input_mut().size_cell = Some(c)
+      n.input_extra_mut().size_cell = Some(c)
       self.tree.sized.push(self.at)
       self.tree.sizes_due = true
       self.tree.marked()
@@ -22234,7 +22257,7 @@ pub fn Tree::went_over(self : Tree, id : NodeId) -> Option[Side] {
   let mut i = id.at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.input.beside is Some(_) {
+    if n.input.extra.beside is Some(_) {
       return n.motion.went
     }
     i = n.parent()
@@ -22327,7 +22350,7 @@ pub fn Tree::alone(self : Tree, id : NodeId) -> Bool {
   self.each_drawn(fn(c, _, _, _) {
     if c.id != id && c.id.at != 0 {
       let n = self.nodes[c.id.at]
-      if c.draws() || n.input.on_press is Some(_) || n.input.on_drag is Some(_) || n.input.bit(input_top_row) {
+      if c.draws() || n.input.on_press is Some(_) || n.input.extra.on_drag is Some(_) || n.input.bit(input_top_row) {
         alone = false
       }
     }
@@ -22390,7 +22413,7 @@ pub fn Tree::finger_areas(self : Tree, id : NodeId) -> FingerAreas {
 /// (Node `n`, `w` by `h` in its own terms, drawn at (x, y) in the window `s` as big: where it takes a finger there.)
 fn Tree::areas_of(self : Tree, n : Node, x : Double, y : Double, w : Double, h : Double, s : Double) -> FingerAreas {
   self.takes_said(n)
-  match n.input.takes {
+  match n.input.extra.takes {
     Some(Takes::Areas(_)) => {
       // (read by what the node owns for it: Tree::takes_rects)
       let rs = self.takes_rects(n, w, h, self.logic_said())
@@ -22434,7 +22457,7 @@ pub fn Tree::taken_over(self : Tree, id : NodeId) -> Array[(Double, Double, Doub
       return false
     }
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-    if n.hosted() || (n.input.on_press is Option::None && n.input.on_drag is Option::None && !n.input.bit(input_top_row)) {
+    if n.hosted() || (n.input.on_press is Option::None && n.input.extra.on_drag is Option::None && !n.input.bit(input_top_row)) {
       return false
     }
     match self.areas_of(n, cx, cy, n0.drawn_w(), n0.drawn_h(), s) {
@@ -22461,12 +22484,12 @@ fn Tree::inputs_own_said(self : Tree, at : Int) -> Unit {
     return
   }
   let own = n.input.on_press is Some(_) ||
-  n.input.on_drag is Some(_) ||
+  n.input.extra.on_drag is Some(_) ||
   n.hosted() ||
   n.input.bit(input_top_row) ||
   n.input.bit(input_points) ||
   n.input.pointed_cell is Some(_) ||
-  n.input.claims is Some(_)
+  n.input.extra.claims is Some(_)
   if own != n.input.bit(input_inputs_own) {
     n.set_inputs_own(own)
     self.inputs_count(at, if own { 1 } else { -1 })
@@ -22493,10 +22516,10 @@ fn Node::points_alone(self : Node) -> Bool {
     !self.input.bit(input_points_said) &&
     self.input.pointed_cell is Some(_) &&
     self.input.on_press is Option::None &&
-    self.input.on_drag is Option::None &&
+    self.input.extra.on_drag is Option::None &&
     !self.hosted() &&
     !self.input.bit(input_top_row) &&
-    self.input.claims is Option::None
+    self.input.extra.claims is Option::None
   )
 }
 
@@ -22536,12 +22559,12 @@ fn Tree::takes_here_mode(
   at : Double,
   tracked~ : Bool,
 ) -> Bool {
-  if !tracked && n.input.takes is Option::None {
+  if !tracked && n.input.extra.takes is Option::None {
     return true
   }
   // (what a View::takes says may change with what it reads: a finding that asked one is kept for none (Tree::target_at,
   // Tree::follow_point); one that only follows whether the node says one (takes_said's count) is told by that count)
-  if n.input.takes is Some(_) {
+  if n.input.extra.takes is Some(_) {
     self.hit_takes_asked = true
   }
   if tracked {
@@ -22572,7 +22595,7 @@ fn Tree::finger_on_at(self : Tree, id : NodeId, cw : Double, ch : Double, cx : D
     return false
   }
   let n = self.nodes[id.at]
-  if !tracked && n.input.takes is Option::None {
+  if !tracked && n.input.extra.takes is Option::None {
     return true
   }
   let lx = (x - cx) / s
@@ -22645,7 +22668,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     }
     // (a gesture answering a hold alone, or one only pointed at that takes no press of its own, takes no press nor
     // drag: what is under it does, as were it not there (Node::points_only))
-    let takes_none = n.input.hold_only is Some(_) || n.points_only()
+    let takes_none = n.input.extra.hold_only is Some(_) || n.points_only()
     if takes_none && !with_points {
       return false
     }
@@ -22656,7 +22679,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     if with_points && on {
       if n.points_alone() {
         self.points_walk = Some(cid)
-      } else if (n.input.on_drag is Some(_) && n.input.claims is Option::None && n.input.hold_only is Option::None) ||
+      } else if (n.input.extra.on_drag is Some(_) && n.input.extra.claims is Option::None && n.input.extra.hold_only is Option::None) ||
       n.input.on_press is Some(_) ||
       n.hosted() ||
       n.input.bit(input_top_row) {
@@ -22677,7 +22700,7 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     if on {
       // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves; one said to
       // point takes only its press: Node::points_only)
-      let t = if n.input.on_drag is Some(_) && n.input.claims is Option::None && !n.input.bit(input_points) {
+      let t = if n.input.extra.on_drag is Some(_) && n.input.extra.claims is Option::None && !n.input.bit(input_points) {
         Dragged(cid)
       } else if n.input.on_press is Some(_) {
         Pressed(cid)
@@ -22845,7 +22868,7 @@ fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=true) {
       if n.points_alone() {
         found.v = Some(cid)
-      } else if (n.input.on_drag is Some(_) && n.input.claims is Option::None && n.input.hold_only is Option::None) ||
+      } else if (n.input.extra.on_drag is Some(_) && n.input.extra.claims is Option::None && n.input.extra.hold_only is Option::None) ||
       n.input.on_press is Some(_) ||
       n.hosted() ||
       n.input.bit(input_top_row) {
@@ -22953,7 +22976,7 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
     let bs = self.besides_at.copy()
     for b in bs {
       if b >= 0 && b < self.nodes.length() {
-        match self.nodes[b].input.beside {
+        match self.nodes[b].input.extra.beside {
           Some(s) if self.nodes[b].is_live() && self.alive_id(s.anchor) && self.holds_at(at, s.anchor.at) =>
           self.place_marked_at(b)
           _ => ()
@@ -23321,7 +23344,7 @@ pub fn View::on_step(self : View, f : (Int) -> Unit) -> View {
     return self
   }
   guard self.live() is Some(n) else { return self }
-  n.input_mut().on_step = Some(f)
+  n.input_extra_mut().on_step = Some(f)
   self.tree.said_marked(self.at, words=false, state=true)
   self
 }
@@ -23341,7 +23364,7 @@ pub fn Tree::step_at(self : Tree, id : NodeId, by : Int, at : Double) -> Bool {
     said_disabled(self.nodes[id.at].input.said) {
       return
     }
-    match self.nodes[id.at].input.on_step {
+    match self.nodes[id.at].input.extra.on_step {
       Some(f) => {
         stepped.v = true
         f(by)
@@ -23377,7 +23400,7 @@ pub fn Tree::reads_out(self : Tree, id : NodeId) -> Bool {
   let mut top = -1
   let mut in_modal = false
   while i >= 0 {
-    if self.nodes[i].out() || self.nodes[i].input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].input.bones != 0L {
+    if self.nodes[i].out() || self.nodes[i].input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].input.extra.bones != 0L {
       return false
     }
     if i == modal_at {
@@ -23423,7 +23446,7 @@ fn Tree::said_now(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     // (nor leaving, nor in its bones: View::bones)
-    if self.nodes[i].input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].input.bones != 0L {
+    if self.nodes[i].input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].input.extra.bones != 0L {
       return false
     }
     i = self.nodes[i].parent()
@@ -23459,7 +23482,7 @@ pub fn Tree::run_press_at(self : Tree, id : NodeId, at : Double, place? : (Doubl
       Some((wx, wy)) => self.pressed_twice(id, at, wx, wy)
       Option::None => false
     }
-    match (second, n.input.on_double_press, n.input.on_press) {
+    match (second, n.input.extra.on_double_press, n.input.on_press) {
       (true, Some(f), _) | (false, _, Some(f)) | (true, None, Some(f)) => {
         pressed.v = true
         // (let go somewhere, the pointer's or a finger's; else asked, by code or a screen reader)
@@ -23846,11 +23869,11 @@ pub fn View::pointed(self : View) -> Bool {
 pub fn View::pointed_in(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
   self.tree.ground_reads(ground_read_hand)
-  let s = match n.input.pointed_in_cell {
+  let s = match n.input.extra.pointed_in_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal(self.tree.lit_every || self.tree.pointed_within_at(self.at), same=fn(a, b) { a == b })
-      n.input_mut().pointed_in_cell = Some(s)
+      n.input_extra_mut().pointed_in_cell = Some(s)
       s
     }
   }
@@ -23892,7 +23915,7 @@ fn Tree::pointed_fallback_above(self : Tree, at : Int) -> Option[NodeId] {
     if m.is_live() && !m.slot() && !self.letting.contains(p) {
       let alone = m.points_alone()
       let takes = alone ||
-      (m.input.on_drag is Some(_) && m.input.claims is Option::None && m.input.hold_only is Option::None) ||
+      (m.input.extra.on_drag is Some(_) && m.input.extra.claims is Option::None && m.input.extra.hold_only is Option::None) ||
       m.input.on_press is Some(_)
       if takes && m.peek_content() is Some(c) {
         let (cx, cy, _, s) = self.projected(p)
@@ -23951,7 +23974,7 @@ pub fn View::on_pointer_moved(self : View, f : () -> Unit) -> View {
     return self
   }
   guard self.live() is Some(n) else { return self }
-  n.input_mut().on_pointer_moved = Some(f)
+  n.input_extra_mut().on_pointer_moved = Some(f)
   self
 }
 
@@ -23991,7 +24014,7 @@ fn Tree::point_tell(self : Tree, f : PointFollow, t : Target) -> Unit {
     // takes a press or a hold there, Tree::pointed_of)
     match self.pointed_of(t) {
       Some(id) if self.alive_id(id) =>
-      match self.nodes[id.at].input.on_pointer_moved {
+      match self.nodes[id.at].input.extra.on_pointer_moved {
         Some(g) => signals::untracked(g)
         Option::None => ()
       }
@@ -24173,7 +24196,7 @@ fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Unit {
     let bs = self.besides_at.copy()
     for at in bs {
       if at >= 0 && at < self.nodes.length() {
-        match self.nodes[at].input.beside {
+        match self.nodes[at].input.extra.beside {
           Some(b) if b.at_pointer && self.nodes[at].is_live() => self.place_marked_at(at)
           _ => ()
         }
@@ -24202,7 +24225,7 @@ pub fn View::pointer_within(self : View) -> Bool {
       input.set_bit(input_within_last, within)
       input.within_cell = Some(s)
       // (once for it and which piece of it the pointer is over: View::pointer_piece)
-      if n.input.piece_cell is Option::None {
+      if n.input.extra.piece_cell is Option::None {
         self.tree.withins_at.push(self.at)
         self.tree.withins_at.push(n.gen())
       }
@@ -24316,7 +24339,7 @@ fn Tree::withins_told(self : Tree) -> Bool {
       }
     }
     if !n.is_live() || n.gen() != gen { continue }
-    match n.input.piece_cell {
+    match n.input.extra.piece_cell {
       Some((cell, piece)) => {
         let now = self.piece_in(at, piece)
         if cell.untracked() != now {
@@ -24332,7 +24355,7 @@ fn Tree::withins_told(self : Tree) -> Bool {
       Option::None => ()
     }
     // Slots reuse the same Node object with a new generation. Disposal marks it dead before shrinking the array.
-    if n.is_live() && n.gen() == gen && (n.input.within_cell is Some(_) || n.input.piece_cell is Some(_)) {
+    if n.is_live() && n.gen() == gen && (n.input.within_cell is Some(_) || n.input.extra.piece_cell is Some(_)) {
       keep.push(at)
       keep.push(gen)
     }
@@ -24346,7 +24369,7 @@ fn Tree::withins_told(self : Tree) -> Bool {
       let gen = added[k + 1]
       if at >= 0 && at < self.nodes.length() {
         let na = self.nodes[at]
-        if na.is_live() && na.gen() == gen && (na.input.within_cell is Some(_) || na.input.piece_cell is Some(_)) && !has_at_gen(keep, at, gen) {
+        if na.is_live() && na.gen() == gen && (na.input.within_cell is Some(_) || na.input.extra.piece_cell is Some(_)) && !has_at_gen(keep, at, gen) {
           keep.push(at)
           keep.push(gen)
         }
@@ -24378,13 +24401,13 @@ fn Tree::withins_first_told(self : Tree, aux : PerfAux, simple : Bool) -> Int {
     if self.pointer_within_still(at, gen) {
       continue
     }
-    if n.input.within_cell is Option::None && n.input.piece_cell is Option::None {
+    if n.input.within_cell is Option::None && n.input.extra.piece_cell is Option::None {
       return w
     }
     if n.input.within_cell is Some(_) && n.input.bit(input_within_last) != self.within_in_pass(at, n, aux, simple) {
       return w
     }
-    match n.input.piece_cell {
+    match n.input.extra.piece_cell {
       Some((cell, piece)) => if cell.untracked() != self.piece_in(at, piece) { return w }
       Option::None => ()
     }
@@ -24419,17 +24442,17 @@ pub fn View::bar_near(self : View, near : Double, across? : Bool) -> Bool {
     return false
   }
   // (said anew, none where it has no bar now (nothing to scroll: 0): which one the pointer is along told anew too)
-  if n.input.bar_near != near || n.input.bit(input_bar_across) != across {
+  if n.input.extra.bar_near != near || n.input.bit(input_bar_across) != across {
     n.set_bar_near(near)
     n.set_bar_across(across)
     self.tree.bars_due = true
     self.tree.marked()
   }
-  let cell = match n.input.bar_near_cell {
+  let cell = match n.input.extra.bar_near_cell {
     Some(c) => c
     Option::None => {
       let c = signals::signal(self.tree.bar_near_at() == Some(self.at), same=fn(a, b) { a == b })
-      n.input_mut().bar_near_cell = Some(c)
+      n.input_extra_mut().bar_near_cell = Some(c)
       self.tree.bar_cols.push((self.at, self.gen))
       c
     }
@@ -24457,7 +24480,7 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
-    guard n.is_live() && n.gen() == gen && n.input.bar_near > 0.0 && n.input.bar_near_cell is Some(_) && !self.pressless_at(at) else {
+    guard n.is_live() && n.gen() == gen && n.input.extra.bar_near > 0.0 && n.input.extra.bar_near_cell is Some(_) && !self.pressless_at(at) else {
       continue
     }
     // (where it is drawn read as it is found, nothing made for it: Tree::drawn_one_into)
@@ -24483,7 +24506,7 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
     let n = self.nodes[top_h]
     let (_, y, sc) = self.placed(top_h)
     let foot = y + n.flex.height * sc
-    py >= foot - n.input.bar_near && py < foot
+    py >= foot - n.input.extra.bar_near && py < foot
   } else {
     false
   }
@@ -24496,10 +24519,10 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
     let rtl = self.dir_is_rtl_at(top_v, n.gen())
     signals::end_untracked(was)
     if rtl {
-      px >= x && px < x + n.input.bar_near
+      px >= x && px < x + n.input.extra.bar_near
     } else {
       let right = x + n.flex.width * sc
-      px >= right - n.input.bar_near && px < right
+      px >= right - n.input.extra.bar_near && px < right
     }
   } else {
     false
@@ -24549,7 +24572,7 @@ fn Tree::bars_near_told(self : Tree) -> Bool {
       continue
     }
     let n = self.nodes[i]
-    match n.input.bar_near_cell {
+    match n.input.extra.bar_near_cell {
       Some(cell) if n.is_live() && n.gen() == gen => {
         if self.pointer_bar_still(i, gen) {
           keep.push(e)
@@ -24561,7 +24584,7 @@ fn Tree::bars_near_told(self : Tree) -> Bool {
           cell.set(now)
         }
         let n2 = self.nodes[i]
-        if n2.is_live() && n2.gen() == gen && n2.input.bar_near_cell is Some(_) {
+        if n2.is_live() && n2.gen() == gen && n2.input.extra.bar_near_cell is Some(_) {
           keep.push(e)
         }
       }
@@ -24573,7 +24596,7 @@ fn Tree::bars_near_told(self : Tree) -> Bool {
       let (i, gen) = added
       if i >= 0 && i < self.nodes.length() {
         let na = self.nodes[i]
-        if na.is_live() && na.gen() == gen && na.input.bar_near_cell is Some(_) && !has_node_gen(keep, i, gen) {
+        if na.is_live() && na.gen() == gen && na.input.extra.bar_near_cell is Some(_) && !has_node_gen(keep, i, gen) {
           keep.push(added)
         }
       }
@@ -24594,7 +24617,7 @@ fn Tree::bars_near_any_told(self : Tree, at : Option[Int]) -> Bool {
       return true
     }
     let n = self.nodes[i]
-    match n.input.bar_near_cell {
+    match n.input.extra.bar_near_cell {
       Some(cell) if n.is_live() && n.gen() == gen => {
         if self.pointer_bar_still(i, gen) {
           continue
@@ -24695,7 +24718,7 @@ fn Tree::pointed_in_told(self : Tree, id : Option[NodeId]) -> Unit {
   guard id is Some(i) && self.alive_id(i) else { return }
   let mut at = i.at
   while at >= 0 {
-    match self.nodes[at].input.pointed_in_cell {
+    match self.nodes[at].input.extra.pointed_in_cell {
       Some(c) => c.set(self.lit_every || self.pointed_within_at(at))
       Option::None => ()
     }

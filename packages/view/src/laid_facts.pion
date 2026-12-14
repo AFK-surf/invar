@@ -52,7 +52,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
   }
   let apart = if st.position() != flex::PositionType::Absolute {
     0
-  } else if n.input.beside is Some(_) {
+  } else if n.input.extra.beside is Some(_) {
     2
   } else if st.inset_left_kind() == flex::LEN_PT &&
   st.inset_left_value() == 0.0 &&

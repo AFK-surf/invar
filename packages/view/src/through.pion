@@ -100,7 +100,7 @@ fn Tree::target_under(self : Tree, id : NodeId, x : Double, y : Double) -> (Targ
     let ch = n0.drawn_h()
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, at, tracked=false) {
       let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
-      if n.input.on_drag is Some(_) {
+      if n.input.extra.on_drag is Some(_) {
         found.push(Target::Dragged(cid))
       } else if n.input.on_press is Some(_) {
         found.push(Target::Pressed(cid))
@@ -136,7 +136,7 @@ fn Tree::through_takes(self : Tree, th : Through, x : Double, y : Double) -> Boo
   let at = self.logic_said()
   guard signals::untracked(fn() { self.takes_here(n, x - d.x, y - d.y, d.w, d.h, at) }) else { return false }
   match th.under {
-    Target::Dragged(_) => n.input.on_drag is Some(_) && n.drag_said() == th.said
+    Target::Dragged(_) => n.input.extra.on_drag is Some(_) && n.drag_said() == th.said
     Target::Hosted(_) => n.hosted() && th.token is Some(_) && (self.by_host.hosts_at)(u, x, y) == th.token
     _ => false
   }
@@ -201,7 +201,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
   match th.under {
     Target::Dragged(u) => {
       let n = self.nodes[u.at]
-      guard n.input.on_drag is Some(f) else { return }
+      guard n.input.extra.on_drag is Some(f) else { return }
       self.held_to(Some(u), immediate=true)
       self.downs.clear()
       self.downs.push(th.finger)

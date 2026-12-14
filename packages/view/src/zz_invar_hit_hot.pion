@@ -61,8 +61,8 @@ fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
 ///|
 /// Node `n`'s `drawn_clear` (what it is drawn clear of, View::drawn_clear_of), counted.
 fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
-  let old = n.input.drawn_clear
-  if v is Some(_) || n.input.owned {
+  let old = n.input.extra.drawn_clear
+  if v is Some(_) || n.input.is_owned() {
     n.set_drawn_clear(v)
   }
   if n.is_live() && old != v {
@@ -153,10 +153,10 @@ fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
   guard n.is_live() else { return }
   self.pressless_marks_add(-n.pressless_marks())
   self.wheel_block_marks_add(-n.wheel_block_marks())
-  if n.input.drawn_clear is Some(_) {
-    drawn_clear_count(self.perf_aux(), n.input.drawn_clear, -1)
+  if n.input.extra.drawn_clear is Some(_) {
+    drawn_clear_count(self.perf_aux(), n.input.extra.drawn_clear, -1)
   }
-  if n.input.on_wheel is Some(_) {
+  if n.input.extra.on_wheel is Some(_) {
     self.wheel_node_dead(n.draw_id)
   }
 }
@@ -169,8 +169,8 @@ fn Node::hot_marks_reborn(self : Node) -> Unit {
   self.set_inert(false)
   self.set_out(false)
   self.set_hosted(false)
-  if self.input.owned {
-    self.input.drawn_clear = Option::None
+  if self.input.is_owned() {
+    if self.input.extra_owned() { self.input.extra.drawn_clear = Option::None }
     self.input.set_bit(input_wheel_passes, false)
     self.input.set_bit(input_top_row, false)
   }
@@ -259,7 +259,7 @@ fn Tree::wheel_marks_now(self : Tree) -> Int {
   let mut w = 0
   for k in 0..<ws.length() {
     let id = ws[k]
-    guard self.alive_id(id) && self.nodes[id.at].input.on_wheel is Some(_) else { continue }
+    guard self.alive_id(id) && self.nodes[id.at].input.extra.on_wheel is Some(_) else { continue }
     { ws[w] = id }
     w = w + 1
     let mut i = id.at

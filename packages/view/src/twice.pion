@@ -47,7 +47,7 @@ pub fn View::on_double_press(self : View, f : () -> Unit) -> View {
     self.slot_said("View::on_double_press", "")
     return self
   }
-  n.input_mut().on_double_press = Some(f)
+  n.input_extra_mut().on_double_press = Some(f)
   if n.input.on_press is Option::None {
     // (what a press of it does: nothing of its own, the first of two; its own said after this one replaces it)
     self.on_press(fn() { }) |> ignore

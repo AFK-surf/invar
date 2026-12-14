@@ -1246,25 +1246,25 @@ pub fn Tree::bones_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::press_or_drag_of(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  if n.hosted() || (n.points_only() && n.input.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
+  if n.hosted() || (n.points_only() && n.input.extra.hold_only.is_none()) || n.input.bit(input_as_ground) || self.pressless_at(id.at) {
     return false
   }
-  n.input.on_press.is_some() || (n.input.on_drag.is_some() && n.input.claims.is_none()) || n.input.hold_only.is_some()
+  n.input.on_press.is_some() || (n.input.extra.on_drag.is_some() && n.input.extra.claims.is_none()) || n.input.extra.hold_only.is_some()
 }
 
 /// Whether node `id` has a step handler (`View::on_step`).
 pub fn Tree::steps_do(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].input.on_step.is_some()
+  self.alive_id(id) && self.nodes[id.at].input.extra.on_step.is_some()
 }
 
 fn Tree::first_focusable_walk(self : Tree, at : Int, takes : Option[(Said) -> Bool]) -> Option[NodeId] {
   let n = self.nodes[at]
-  if !n.is_live() || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bit(input_behind) || n.input.bones != 0L {
+  if !n.is_live() || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bit(input_behind) || n.input.extra.bones != 0L {
     return None
   }
   for c in self.kids_in_order(at) {
     let cn = self.nodes[c]
-    if !cn.is_live() || cn.left_at() >= 0.0 || cn.inert() || cn.out() || cn.input.bit(input_behind) || cn.input.bones != 0L {
+    if !cn.is_live() || cn.left_at() >= 0.0 || cn.inert() || cn.out() || cn.input.bit(input_behind) || cn.input.extra.bones != 0L {
       continue
     }
     let cid = NodeId::{ at: c, gen: cn.gen() }
