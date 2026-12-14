@@ -23,6 +23,7 @@
 
 int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int32_t ph, double scale, uint8_t *bgra);
 uint64_t mb_render_spin_atlas_epoch(void);
+int32_t mb_render_spin_ready(const float *inst, int32_t count);
 
 // The most pictures kept, and the longest side of one (pixels).
 #define MB_SPIN_KEPT 64
@@ -74,7 +75,8 @@ static void mb_spin_pics_trim(void) {
 }
 
 // What the atlases held as `count` instances of `inst` were drawn: 0 for marks of their own (rects, shadows, lines,
-// gradients), which no glyph put anew changes; else the renderer's atlas epoch (glyphs and shapes, kinds 1, 3, 11, read
+// gradients) and pictures (kind 4: a decoded image's texture, never written again nor its id given again, is in the
+// hash as its id), which no glyph put anew changes; else the renderer's atlas epoch (glyphs and shapes, kinds 1, 3, 11, read
 // their cells).
 static uint64_t mb_spin_epoch_of(const float *inst, int32_t count) {
   for (int32_t i = 0; i < count; i++) {
@@ -198,6 +200,17 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
   int32_t pw = (int32_t)lround(w * scale), ph = (int32_t)lround(h * scale);
   NSNumber *k = @(key);
   MBSpinMark *m = set.marks[k];
+  // (a picture's texture let go of, or not decoded: neither the mark showing it nor a picture kept of it shown again)
+  if (!mb_render_spin_ready(inst, count)) {
+    if (m) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      [m.clip removeFromSuperlayer];
+      [CATransaction commit];
+      [set.marks removeObjectForKey:k];
+    }
+    return 0;
+  }
   CGImageRef img = NULL;
   uint64_t epoch = mb_spin_epoch_of(inst, count);
   // (drawn anew where what it draws, the atlases it read, or the colour space of the screen it is on changed)

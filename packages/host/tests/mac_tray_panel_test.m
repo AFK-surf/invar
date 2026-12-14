@@ -324,6 +324,10 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
   return 0;
 }
 uint64_t mb_render_spin_atlas_epoch(void) { return 0; }
+int32_t mb_render_spin_ready(const float *inst, int32_t count) {
+  (void)inst, (void)count;
+  return 1;
+}
 void mb_render_trim(void) {
   if (trim_wid >= 0 && trim_wid < MB_WINS) trims_by_window[trim_wid]++;
   trim_log_add('R');

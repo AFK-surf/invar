@@ -9615,6 +9615,20 @@ uint64_t mb_render_spin_atlas_epoch(void) {
          atomic_load_explicit(&spin_atlas_gone, memory_order_relaxed);
 }
 
+// Whether `count` instances of `inst` can be drawn into a spinner's picture now (apple_spin.h): every picture's (kind 4)
+// texture a decoded image's (not a stream's, a native view's or a layer's), there now, not let go of. 1, else 0: none
+// drawn, nor a picture kept of them shown again (the mark showing it, or one found by its hash), the app drawing it till
+// it is.
+int32_t mb_render_spin_ready(const float *inst, int32_t count) {
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = inst + (size_t)i * MB_INST;
+    if (b[5] != 4.0f) continue;
+    int tid = (int)b[20];
+    if (tid <= 0 || tid >= MB_STREAM_TEX || !mb_image_texture(tid)) return 0;
+  }
+  return 1;
+}
+
 // A spinner's picture (apple_spin.h, @ui.cycle_spin): `count` instances drawn at `scale` into a `pw` by `ph` texture of
 // its own, read back as premultiplied BGRA into `bgra` (pw * ph * 4 bytes, rows from the top), the texture let go of at
 // once: none kept on the GPU for it, the compositor turning the picture. As mb_host_layer_render draws a layer (the
@@ -9623,6 +9637,8 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
   if (!inst || !bgra || count <= 0 || pw <= 0 || ph <= 0 || pw > 1024 || ph > 1024 || !(scale > 0.0)) return 0;
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev || !queue || !rpipe_off) return 0;
+  // (a picture's texture not decoded yet or let go of: none drawn, never an empty picture kept for it)
+  if (!mb_render_spin_ready(inst, count)) return 0;
   int32_t ok = 0;
   @autoreleasepool {
     present_drain();

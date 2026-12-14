@@ -178,6 +178,7 @@ REQUIRED_SYMS=(
   _mb_host_layer_read_rgba
   _mb_render_spin_pixels
   _mb_render_spin_atlas_epoch
+  _mb_render_spin_ready
   _mb_host_spin_layers_able
   _mb_host_spin_layers_begin
   _mb_host_spin_layers_put

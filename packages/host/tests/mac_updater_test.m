@@ -217,6 +217,10 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
   return 0;
 }
 uint64_t mb_render_spin_atlas_epoch(void) { return 0; }
+int32_t mb_render_spin_ready(const float *inst, int32_t count) {
+  (void)inst, (void)count;
+  return 1;
+}
 void mb_render_trim(void) {}
 void mb_render_trim_window(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }

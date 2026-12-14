@@ -7,7 +7,8 @@
 // phase; moved without its animation begun again; let go of where a frame does not say it, or the window drops it.
 // Drawn by Core Animation's own renderer (CARenderer) at chosen moments: upright, where the app put it, turned
 // clockwise on the screen by a positive turn, under a flipped view's layer (as AppKit makes a flipped view's) and an
-// unflipped one alike.
+// unflipped one alike. A picture's mark (kind 4) drawn from its decoded texture (plain and template-tinted), none drawn
+// (nor kept) for a texture not decoded yet, a stream's or a layer's.
 #include <stdio.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -16,7 +17,9 @@
 #pragma clang diagnostic pop
 #import "apple_spin.h"
 
-id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
+// The test's decoded pictures, by id (1..7): nil, not decoded (yet).
+static id<MTLTexture> test_images[8];
+id<MTLTexture> mb_image_texture(int iid) { return iid > 0 && iid < 8 ? test_images[iid] : nil; }
 id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
 int mb_views_take_moved(void) { return 0; }
 int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
@@ -51,6 +54,43 @@ static void marker(float *d) {
   d[17] = -1e9f;
   d[18] = 1e9f;
   d[19] = 1e9f;
+}
+
+// A picture as apple_image.m decodes one: `side` by `side`, premultiplied RGBA, each pixel `rgba`.
+static id<MTLTexture> picture(id<MTLDevice> d, int side, const uint8_t rgba[4]) {
+  MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                width:(NSUInteger)side
+                                                                               height:(NSUInteger)side
+                                                                            mipmapped:NO];
+  td.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> t = [d newTextureWithDescriptor:td];
+  uint8_t *px = malloc((size_t)side * side * 4);
+  for (int i = 0; i < side * side; i++) memcpy(px + i * 4, rgba, 4);
+  [t replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)side, (NSUInteger)side) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)side * 4];
+  free(px);
+  return t;
+}
+
+// Picture `tid` drawn at (x, y), w by h, whole, tinted by (r, g, b) (`tmpl`: as a template, its alpha the tint's mask).
+static void picture_mark(float *d, int tid, float x, float y, float w, float h, float r, float g, float b, int tmpl) {
+  memset(d, 0, MB_INST * sizeof(float));
+  d[0] = x;
+  d[1] = y;
+  d[2] = w;
+  d[3] = h;
+  d[5] = 4;
+  d[8] = r;
+  d[9] = g;
+  d[10] = b;
+  d[11] = 1;
+  d[14] = 1;
+  d[15] = 1;
+  d[16] = -1e9f;
+  d[17] = -1e9f;
+  d[18] = 1e9f;
+  d[19] = 1e9f;
+  d[20] = (float)tid;
+  if (tmpl) d[22] = -1;
 }
 
 // Root `root` (its parent's bounds 100 by 100) drawn by Core Animation at media time `t` into `px` (100 by 100 BGRA,
@@ -105,7 +145,7 @@ static int mid_alpha(MBSpinSet *set, int k, int side) {
   return a;
 }
 
-static void turns_on_screen(id<MTLDevice> d, int flipped) {
+static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int64_t hash) {
   CALayer *top = [CALayer layer];
   top.frame = CGRectMake(0, 0, 100, 100);
   top.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
@@ -116,11 +156,10 @@ static void turns_on_screen(id<MTLDevice> d, int flipped) {
   const int wid = 7 + flipped;
   MBSpinSet *set = mb_spin_set(wid, view);
   CHECK(set != nil);
-  float inst[MB_INST];
-  marker(inst);
   // its picture at (30, 20), 20 by 20, its pivot (40, 30), a period of 800 ms, clockwise
   const double geo[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 100, 800, 2};
-  CHECK(mb_spin_put(set, 1, 0x5157, geo, 1, inst, 1, NULL) == 1);
+  CHECK(mb_spin_put(set, 1, hash, geo, 1, inst, 1, NULL) == 1);
+  CHECK(mb_spin_npics > 0 && mb_spin_pics[0].hash == hash);
   CABasicAnimation *a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   double t0 = a.beginTime;
   uint8_t px[100 * 100 * 4];
@@ -137,13 +176,13 @@ static void turns_on_screen(id<MTLDevice> d, int flipped) {
   CHECK(red_at(px, 40, 38));
   // counter-clockwise: a quarter on, the left middle
   const double geo2[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 100, 800, 2};
-  CHECK(mb_spin_put(set, 1, 0x5157, geo2, 0, inst, 1, NULL) == 1);
+  CHECK(mb_spin_put(set, 1, hash, geo2, 0, inst, 1, NULL) == 1);
   a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   ca_draw(d, top, a.beginTime + 0.2, px);
   CHECK(red_at(px, 32, 30));
   // cut to its clip (none of it shown past y 24)
   const double cut[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 24, 800, 2};
-  CHECK(mb_spin_put(set, 1, 0x5157, cut, 0, inst, 1, NULL) == 1);
+  CHECK(mb_spin_put(set, 1, hash, cut, 0, inst, 1, NULL) == 1);
   a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   ca_draw(d, top, a.beginTime + 0.0001, px);
   CHECK(red_at(px, 40, 22));
@@ -289,8 +328,76 @@ int main(void) {
     }
 
     // As Core Animation draws them, under a flipped view's layer and an unflipped one.
-    turns_on_screen(d, 1);
-    turns_on_screen(d, 0);
+    turns_on_screen(d, 1, inst, 0x5157);
+    turns_on_screen(d, 0, inst, 0x5157);
+
+    // A picture's mark (kind 4): drawn from its decoded texture, plain (its pixels times white) and as a template (the
+    // tint where it is opaque); not decoded yet, a stream's or a layer's: none drawn, nothing kept, the app draws it.
+    {
+      const uint8_t green[4] = {0, 255, 0, 255};
+      const uint8_t white[4] = {255, 255, 255, 255};
+      float pm[MB_INST];
+      // (a stream's or a layer's, and a picture not decoded: nothing written that can be shown)
+      for (int k = 0; k < 4; k++) {
+        const int tids[4] = {1, MB_STREAM_TEX + 1, MB_LAYER_TEX + 1, 0};
+        picture_mark(pm, tids[k], 2, 2, 16, 16, 1, 1, 1, 0);
+        CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 0);
+      }
+      CALayer *host = [CALayer layer];
+      host.frame = CGRectMake(0, 0, 100, 100);
+      MBSpinSet *ps = mb_spin_set(9, host);
+      CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      const double pb[12] = {0, 0, 20, 20, 10, 10, 0, 0, 100, 100, 800, 2};
+      int drawn = mb_spin_drawn, kept = mb_spin_npics;
+      picture_mark(pm, 1, 2, 2, 16, 16, 1, 1, 1, 0);
+      mb_spin_begin(ps);
+      CHECK(mb_spin_put(ps, 1, 0x4401, pb, 1, pm, 1, srgb) == 0);
+      CHECK(ps.marks[@1] == nil && mb_spin_drawn == drawn && mb_spin_npics == kept);
+      // decoded since: drawn, opaque green where it is, clear past its edge
+      test_images[1] = picture(d, 8, green);
+      CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 1);
+      const uint8_t *pmid = bgra + (20 * 40 + 20) * 4;
+      CHECK(pmid[0] == 0 && pmid[1] == 255 && pmid[2] == 0 && pmid[3] == 255);
+      const uint8_t *pout = bgra + (1 * 40 + 1) * 4;
+      CHECK(pout[3] == 0);
+      CHECK(mb_spin_put(ps, 1, 0x4401, pb, 1, pm, 1, srgb) == 1);
+      CHECK(mb_spin_drawn == drawn + 1);
+      {
+        CGImageRef im = (__bridge CGImageRef)ps.marks[@1].turn.contents;
+        CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(im));
+        const uint8_t *c = CFDataGetBytePtr(data) + (20 * 40 + 20) * 4;
+        // (the layer's picture: the renderer's pixels as drawn)
+        CHECK(c[0] == pmid[0] && c[1] == pmid[1] && c[2] == pmid[2] && c[3] == pmid[3]);
+        CFRelease(data);
+      }
+      // a white picture as a template, tinted red: red where it is opaque
+      test_images[2] = picture(d, 8, white);
+      picture_mark(pm, 2, 2, 2, 16, 16, 1, 0, 0, 1);
+      CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 1);
+      CHECK(pmid[0] == 0 && pmid[1] == 0 && pmid[2] == 255 && pmid[3] == 255);
+      CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb) == 1);
+      CHECK(mid_alpha(ps, 2, 40) == 255 && mb_spin_drawn == drawn + 2);
+      // its texture let go of (the picture freed): the mark that would be drawn anew is not, nor kept
+      test_images[2] = nil;
+      CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 0);
+      // (neither the mark showing it, its key and hash as they were, nor another finding its picture kept)
+      CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb) == 0);
+      CHECK(ps.marks[@2] == nil);
+      CHECK(mb_spin_put(ps, 3, 0x4402, pb, 1, pm, 1, srgb) == 0);
+      CHECK(ps.marks[@3] == nil && mb_spin_drawn == drawn + 2);
+      picture_mark(pm, 2, 2, 2, 16, 16, 0, 0, 1, 1);
+      CHECK(mb_spin_put(ps, 2, 0x4403, pb, 1, pm, 1, srgb) == 0);
+      CHECK(ps.marks[@2] == nil && mb_spin_drawn == drawn + 2);
+      mb_spin_end(ps);
+      CGColorSpaceRelease(srgb);
+      mb_spin_drop(9);
+      // As Core Animation turns it: a red picture at the top middle, as the marker.
+      const uint8_t red[4] = {255, 0, 0, 255};
+      test_images[3] = picture(d, 4, red);
+      picture_mark(pm, 3, 8, 0, 4, 4, 1, 1, 1, 0);
+      turns_on_screen(d, 1, pm, 0x4404);
+      turns_on_screen(d, 0, pm, 0x4404);
+    }
   }
   if (failed) {
     fprintf(stderr, "apple_spin_test: %d failed\n", failed);

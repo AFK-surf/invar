@@ -1160,9 +1160,35 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
 }
 
 pub fn Tester::drawn(self : Tester) -> Array[view::Drawn] {
-  let _ = self
   match view_tree() {
-    Some(tr) => tr.drawn()
+    Some(tr) => {
+      let ds = tr.drawn()
+      // (a node a cycle look turns (cycle_turn, cycle_spin) that drew what it turns in the last frame painted (its
+      // tags', cycle_frame: none for glass or a native view alone): its turn now added, at the phase its look is drawn
+      // at (CycleLook::at): the last frame's where the app draws it, the host clock's now where the compositor turns
+      // it, frame or none)
+      let looks : collections::OrderedMap[Int, CycleLook] = collections::ordered_map_new()
+      { let it = collections::ordered_map_iter_lazy(cycle_frame); while true { match (it.next)() { Some((_, cy)) => match cy.node {
+        Some(v) if v.alive() && v.tree_id() == tr.phys_id() => looks.set(v.id().at, cy)
+        _ => ()
+      }, None => break } } }
+      if looks.is_empty() {
+        return ds
+      }
+      let clock = g().clock
+      let shown = self.fake.spin_shown
+      collections::arr_map(ds, fn(d) {
+        match looks.get(d.id.at) {
+          Some(cy) if cy.node is Some(v) && v.id().gen == d.id.gen => {
+            let handed = collections::arr_iter(shown).any(fn(l) { l.key == d.id.at })
+            let (f, _) = cy.at(if handed { self.fake.time } else { clock })
+            let rot = (cy.look)(f).rot
+            if rot == 0.0 { d } else { view::Drawn::{ ..d, turn: d.turn + rot } }
+          }
+          _ => d
+        }
+      })
+    }
     None => []
   }
 }
@@ -1612,6 +1638,9 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     spin_said: [],
     spin_shown: [],
     spin_ends: 0,
+    spin_said_pics: [],
+    spin_shown_pics: [],
+    spin_gone: collections::ordered_map_new(),
     browser_kept: [],
     browser_deleted: [],
     browser_deleting: [],
