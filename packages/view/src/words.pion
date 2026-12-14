@@ -225,36 +225,55 @@ pub struct RunsLook {
 /// (code's share, a person's words' face, local CJK override) laid out again, their inks drawn again alone.
 
 pub fn View::runs_look(self : View, into look : Live[RunsLook], loc~ : String = "") -> View {
-  let tree = self.tree
-  let at = self.at
-  let (set, ink) = match look {
-    Live::Is(l) =>
-    (Is((l.code_scale, l.words, l.code_ground != 0L, l.cjk, l.code_cjk)), Is((l.link, l.pressed, l.code_ink, l.code_ground)))
-    Live::By(f) =>
-    (By(fn() {
-      let l = f()
-      (l.code_scale, l.words, l.code_ground != 0L, l.cjk, l.code_cjk)
-    }), By(fn() {
-      let l = f()
-      (l.link, l.pressed, l.code_ink, l.code_ground)
-    }))
-  }
-  self.bind(loc=loc, .RunsSet, set, .Both, fn(s) {
-    let l = tree.nodes[at].look.extra_part.runs_look
-    tree.nodes[at].set_look_runs_look(RunsLook::{ ..l, code_scale: s.0, words: s.1, cjk: s.3, code_cjk: s.4 })
-    // (how its words are set said: what follows it told, once this is)
-    self.words_told()
-  })
-  self.bind(loc=loc, .RunsInk, ink, .Paint, fn(k) {
-    let l = tree.nodes[at].look.extra_part.runs_look
-    tree.nodes[at].set_look_runs_look(RunsLook::{ ..l, link: k.0, pressed: k.1, code_ink: k.2, code_ground: k.3 })
-    // (code's ground come or gone is its sizes' too (RunsSet's, told before this is written): told again once it is,
-    // what follows it reading both as they are now; another colour alone, nothing of how they are laid out)
-    if (l.code_ground != 0L) != (k.3 != 0L) {
-      self.words_told()
+  match look {
+    // (a look that never changes: set once, nothing bound, nothing followed)
+    Live::Is(l) => {
+      let mode = self.bind_is_begin(.RunsSet, loc)
+      if mode != 0 {
+        self.runs_set_apply(l.code_scale, l.words, l.cjk, l.code_cjk)
+        self.bind_is_finish(.RunsSet, .Both, mode)
+      }
+      let mode = self.bind_is_begin(.RunsInk, loc)
+      if mode != 0 {
+        self.runs_ink_apply(l.link, l.pressed, l.code_ink, l.code_ground)
+        self.bind_is_finish(.RunsInk, .Paint, mode)
+      }
     }
-  })
+    Live::By(f) => {
+      self.bind(loc=loc, .RunsSet, By(fn() {
+        let l = f()
+        (l.code_scale, l.words, l.code_ground != 0L, l.cjk, l.code_cjk)
+      }), .Both, fn(s) { self.runs_set_apply(s.0, s.1, s.3, s.4) })
+      self.bind(loc=loc, .RunsInk, By(fn() {
+        let l = f()
+        (l.link, l.pressed, l.code_ink, l.code_ground)
+      }), .Paint, fn(k) { self.runs_ink_apply(k.0, k.1, k.2, k.3) })
+    }
+  }
   self
+}
+
+///|
+/// How its words in pieces are sized where a piece says nothing (RunsLook's sizes: View::runs_look's RunsSet) set.
+fn View::runs_set_apply(self : View, code_scale : Double, words : Bool, cjk : Option[CjkOverride], code_cjk : Option[CjkOverride]) -> Unit {
+  let n = self.tree.nodes[self.at]
+  let l = n.look.extra_part.runs_look
+  n.set_look_runs_look(RunsLook::{ ..l, code_scale, words, cjk, code_cjk })
+  // (how its words are set said: what follows it told, once this is)
+  self.words_told()
+}
+
+///|
+/// Its words in pieces' inks where a piece says nothing (RunsLook's inks: View::runs_look's RunsInk) set.
+fn View::runs_ink_apply(self : View, link : Int64, pressed : Int64, code_ink : Int64, code_ground : Int64) -> Unit {
+  let n = self.tree.nodes[self.at]
+  let l = n.look.extra_part.runs_look
+  n.set_look_runs_look(RunsLook::{ ..l, link, pressed, code_ink, code_ground })
+  // (code's ground come or gone is its sizes' too (RunsSet's, told before this is written): told again once it is,
+  // what follows it reading both as they are now; another colour alone, nothing of how they are laid out)
+  if (l.code_ground != 0L) != (code_ground != 0L) {
+    self.words_told()
+  }
 }
 
 ///|
@@ -262,9 +281,21 @@ pub fn View::runs_look(self : View, into look : Live[RunsLook], loc~ : String = 
 /// pressed ground (RunsLook's `pressed`) drawn under that link alone.
 
 pub fn View::runs_pressed(self : View, into k : Live[Int], loc~ : String = "") -> View {
-  let tree = self.tree
-  let at = self.at
-  self.bind(loc=loc, .RunsPressed, k, .Paint, fn(k) { tree.nodes[at].set_look_runs_pressed(k) })
+  match k {
+    // (said once, never changing: set, nothing bound)
+    Live::Is(v) => {
+      let mode = self.bind_is_begin(.RunsPressed, loc)
+      if mode != 0 {
+        self.tree.nodes[self.at].set_look_runs_pressed(v)
+        self.bind_is_finish(.RunsPressed, .Paint, mode)
+      }
+    }
+    Live::By(_) => {
+      let tree = self.tree
+      let at = self.at
+      self.bind(loc=loc, .RunsPressed, k, .Paint, fn(v) { tree.nodes[at].set_look_runs_pressed(v) })
+    }
+  }
   self
 }
 
@@ -273,9 +304,29 @@ pub fn View::runs_pressed(self : View, into k : Live[Int], loc~ : String = "") -
 /// it changes: drawn picked under them alone (what picks them says it: ui's selection).
 
 pub fn View::runs_picked(self : View, into span : Live[(Int, Int)], loc~ : String = "") -> View {
-  let tree = self.tree
-  let at = self.at
-  self.bind(loc=loc, .RunsPicked, span, .Paint, fn(s) { tree.nodes[at].set_look_runs_picked(s) })
+  // (taken over by what is said of it: what lends it its picking (View::runs_picker) asked of it no more, nor let go of
+  // as nothing is picked, View::runs_pick_ask; only as it is taken, not where it is refused, View::sets_together)
+  match span {
+    // (said once, never changing: set, nothing bound)
+    Live::Is(v) => {
+      let mode = self.bind_is_begin(.RunsPicked, loc)
+      if mode != 0 {
+        let n = self.tree.nodes[self.at]
+        n.set_draw_flag(node_runs_pick_owed | node_runs_pick_auto, false)
+        n.set_look_runs_picked(v)
+        self.bind_is_finish(.RunsPicked, .Paint, mode)
+      }
+    }
+    Live::By(_) => {
+      let tree = self.tree
+      let at = self.at
+      self.bind(loc=loc, .RunsPicked, span, .Paint, fn(v) { tree.nodes[at].set_look_runs_picked(v) })
+      match self.live() {
+        Some(n) if n.prop_has(Prop::RunsPicked.ord()) => n.set_draw_flag(node_runs_pick_owed | node_runs_pick_auto, false)
+        _ => ()
+      }
+    }
+  }
   self
 }
 
@@ -284,9 +335,21 @@ pub fn View::runs_picked(self : View, into span : Live[(Int, Int)], loc~ : Strin
 /// highlight/underline (`ui::words_cmd_pick`). `0L` uses the window's default selection colour and scope accent.
 
 pub fn View::runs_picked_ink(self : View, into ink : Live[Int64], loc~ : String = "") -> View {
-  let tree = self.tree
-  let at = self.at
-  self.bind(loc=loc, .RunsPickedInk, ink, .Paint, fn(c) { tree.nodes[at].set_look_runs_picked_ink(c) })
+  match ink {
+    // (said once, never changing: set, nothing bound)
+    Live::Is(v) => {
+      let mode = self.bind_is_begin(.RunsPickedInk, loc)
+      if mode != 0 {
+        self.tree.nodes[self.at].set_look_runs_picked_ink(v)
+        self.bind_is_finish(.RunsPickedInk, .Paint, mode)
+      }
+    }
+    Live::By(_) => {
+      let tree = self.tree
+      let at = self.at
+      self.bind(loc=loc, .RunsPickedInk, ink, .Paint, fn(v) { tree.nodes[at].set_look_runs_picked_ink(v) })
+    }
+  }
   self
 }
 
@@ -314,9 +377,21 @@ pub struct RunsMark {
 /// taking no press, picking and copying them as ever.
 
 pub fn View::runs_marks(self : View, into marks : Live[Array[RunsMark]], loc~ : String = "") -> View {
-  let tree = self.tree
-  let at = self.at
-  self.bind(loc=loc, .RunsMarks, marks, .Paint, fn(m) { tree.nodes[at].set_look_runs_marks(m) })
+  match marks {
+    // (said once, never changing: set, nothing bound)
+    Live::Is(v) => {
+      let mode = self.bind_is_begin(.RunsMarks, loc)
+      if mode != 0 {
+        self.tree.nodes[self.at].set_look_runs_marks(v)
+        self.bind_is_finish(.RunsMarks, .Paint, mode)
+      }
+    }
+    Live::By(_) => {
+      let tree = self.tree
+      let at = self.at
+      self.bind(loc=loc, .RunsMarks, marks, .Paint, fn(v) { tree.nodes[at].set_look_runs_marks(v) })
+    }
+  }
   self
 }
 

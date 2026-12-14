@@ -1,0 +1,602 @@
+// Words in pieces that never change (View::words_runs / View::runs_look given `Is`) where their words are picked with
+// the pointer (words_picked): made while nothing is picked, each binds and follows nothing (its picker answers none and
+// it is owed its picking: View::runs_pick_ask); picked then (a drag, ⌘A), each asked again at once, or as it is held
+// again (a list's block taken again), and drawn picked as ever.
+
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+///|
+fn wzs_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("words_runs_zero_sub_test: " + msg)
+  }
+}
+
+///|
+fn wzs_tree() -> view::Tree {
+  match view_app.v {
+    Some(t) => t
+    Option::None => panic("words_runs_zero_sub_test: no tree")
+  }
+}
+
+///|
+fn wzs_look() -> view::WordsLook {
+  view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: false }
+}
+
+///|
+/// What one mount of `n` static paragraphs (words, look) in a page whose words are picked adds: bindings the tree holds,
+/// reactive nodes and links alive, and how many of them are owed their picking.
+fn wzs_mount_cost(n : Int) -> (Int, Int, Int, Int) {
+  let on = signals::signal(false)
+  let made : Array[view::View] = []
+  let t = Tester::new(fn(_c) { }, w=400.0, h=600.0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(600.0)
+      words_picked(page)
+      page.show(fn() { on.get() }, fn(b) {
+        for i in 0..<n {
+          b.box(fn(p) {
+            p.words_runs(.Is([text::plain("para \{i} "), text::plain("payload")]), ink=0x333333FFL, look=wzs_look())
+            .runs_look(.Is(view::runs_plain))
+            made.push(p)
+          })
+          |> ignore
+        }
+      })
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  let tree = wzs_tree()
+  let b0 = tree.bindings_held()
+  let s0 = signals::live_node_count()
+  let l0 = signals::live_link_count()
+  on.set(true)
+  t.draw()
+  let mut owed = 0
+  for v in made {
+    if v.runs_pick_owed() {
+      owed += 1
+    }
+  }
+  let out = (tree.bindings_held() - b0, signals::live_node_count() - s0, signals::live_link_count() - l0, owed)
+  t.dispose()
+  out
+}
+
+///|
+test "words_runs zero-sub 01: 100 static paragraphs in words_picked bind and follow nothing while nothing is picked" {
+  // (one paragraph against a hundred: what a page of them costs once, whatever their number, cancels out)
+  let (b0, s0, l0, _) = wzs_mount_cost(1)
+  let (b100, s100, l100, owed) = wzs_mount_cost(101)
+  wzs_check(b100 == b0, "bindings per 100 more static paragraphs: \{b100 - b0} (want 0)")
+  wzs_check(s100 == s0, "reactive nodes per 100 more static paragraphs: \{s100 - s0} (want 0)")
+  wzs_check(l100 == l0, "reactive links per 100 more static paragraphs: \{l100 - l0} (want 0)")
+  wzs_check(owed == 101, "each owed its picking: \{owed}")
+  wzs_check(picked_spans_said.length() == 0 && picked_row_said.length() == 0, "no span signals made")
+}
+
+///|
+/// Paragraphs `n` in a page whose words are picked, each its own row (static words), and a separate scope beside it.
+fn wzs_page(root : view::View, n : Int, nodes : collections::OrderedMap[Int, view::View]) -> Unit {
+  root.box(fn(page) {
+    page.width(400.0).height(400.0)
+    words_picked(page)
+    for i in 0..<n {
+      page.box(fn(p) {
+        p.height(24.0)
+        p.words_runs(.Is([text::plain("row \{i} payload")]), ink=0x333333FFL, look=wzs_look()).runs_look(.Is(view::runs_plain))
+        nodes.set(i, p)
+      })
+      |> ignore
+    }
+  })
+  |> ignore
+}
+
+///|
+test "words_runs zero-sub 02: drag over paragraphs bound nothing picks, lights and copies them; a press lets go" {
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let t = Tester::new(fn(_c) { }, w=400.0, h=400.0, platform=0, tree=fn(root) { wzs_page(root, 8, nodes) })
+  t.check_looks(false)
+  t.draw()
+  let tree = wzs_tree()
+  nodes.each(fn(i, v) { wzs_check(v.runs_pick_owed() && v.runs_picked_now() == (0, 0), "row \{i} owed before") })
+  let held0 = tree.bindings_held()
+  let d1 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(1)).id()))
+  let d4 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(4)).id()))
+  t.drag(d1.x + 2.0, d1.y + d1.h / 2.0, d4.x + 60.0, d4.y + d4.h / 2.0)
+  t.draw()
+  wzs_check(tree.runs_pickers_asked(), "pickers asked once something is picked")
+  for i in 0..<8 {
+    let v = collections::opt_unwrap(nodes.get(i))
+    let (a, b) = v.runs_picked_now()
+    if i >= 1 && i <= 4 {
+      wzs_check(a < b, "row \{i} lit by the drag: (\{a}, \{b})")
+    } else {
+      wzs_check(a == b, "row \{i} not lit: (\{a}, \{b})")
+    }
+    wzs_check(!v.runs_pick_owed(), "row \{i} asked again")
+  }
+  wzs_check(tree.bindings_held() > held0, "what is picked followed once something is")
+  t.key(key_code_copy, mods=mod_cmd)
+  let copied = t.clipboard()
+  wzs_check(copied.contains("row 2 payload") && copied.contains("row 3 payload") && !copied.contains("row 6"), "copied: \{copied}")
+  // (a press elsewhere lets go: none lit, none asked again)
+  let d7 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(7)).id()))
+  t.tap(d7.x + 200.0, d7.y + d7.h / 2.0)
+  t.draw()
+  nodes.each(fn(i, v) { wzs_check(v.runs_picked_now().0 == v.runs_picked_now().1, "row \{i} let go") })
+  wzs_check(!tree.runs_pickers_asked(), "pickers not asked once nothing is picked")
+  t.key(key_escape)
+  t.draw()
+  wzs_check(t.ctx().selected_text() == "", "nothing picked after Escape")
+}
+
+///|
+test "words_runs zero-sub 03: Cmd+A over a reused list lights blocks taken again, streams, and new rows after Escape bind nothing" {
+  let n = 300
+  let keys : Array[Int] = []
+  let lines : Array[String] = []
+  for i in 0..<n {
+    keys.push(i)
+    lines.push("line \{i} payload")
+  }
+  let whole = lines.join("\n")
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let stream = signals::signal("stream")
+  let stream_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(200.0)
+      words_picked(page)
+      words_select_all(page, fn() { (whole, "") })
+      page.box(fn(s) {
+        s.height(24.0)
+        s.words_runs(.By(fn() { [text::plain(stream.get())] }), look=wzs_look())
+        stream_v.v = Some(s)
+      })
+      |> ignore
+      page.box(fn(lst) {
+        lst.fill()
+        lst.list_reused(fn() { keys }, place=place, est=24.0, fn(row, k) {
+          row.height(24.0)
+          row.box(fn(b) {
+            b.words_runs(.By(fn() { [text::plain("line \{k()} payload")] }), look=wzs_look())
+            nodes.set(b.id().at, b)
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  let sv = collections::opt_unwrap(stream_v.v)
+  wzs_check(sv.runs_pick_owed(), "streaming paragraph owed while nothing is picked")
+  // (scrolled while nothing is picked: blocks taken again stay owed, binding nothing)
+  place.bring(40)
+  t.draw()
+  nodes.each(fn(_, v) { if v.alive() { wzs_check(v.runs_pick_owed(), "block owed while nothing is picked") } })
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wzs_check(picked_is_all(), "picked whole")
+  let lit = signals::ref_new(0)
+  nodes.each(fn(_, v) {
+    if v.alive() && !v.shown_nowhere() {
+      wzs_check(v.runs_picked_now().0 < v.runs_picked_now().1, "shown block lit after Cmd+A")
+      lit.v = lit.v + 1
+    }
+  })
+  wzs_check(lit.v > 0, "some blocks shown")
+  // (blocks taken again for keys further down while all is picked: lit as they are held again)
+  place.bring(200)
+  t.draw()
+  place.bring(120)
+  t.draw()
+  nodes.each(fn(_, v) {
+    if v.alive() && !v.shown_nowhere() {
+      wzs_check(v.runs_picked_now().0 < v.runs_picked_now().1, "block taken again lit")
+    }
+  })
+  // (words streaming in while all is picked: all of them lit)
+  stream.set("stream grows much longer now")
+  t.draw()
+  let (sa, sb) = sv.runs_picked_now()
+  wzs_check(sa == 0 && sb >= "stream grows much longer now".length(), "streamed words lit whole: (\{sa}, \{sb})")
+  t.key(key_code_copy, mods=mod_cmd)
+  wzs_check(t.clipboard() == whole, "copies all of it")
+  t.key(key_escape)
+  t.draw()
+  wzs_check(!picked_is_all() && !wzs_tree().runs_pickers_asked(), "let go")
+  nodes.each(fn(_, v) { if v.alive() && !v.shown_nowhere() { wzs_check(v.runs_picked_now() == (0, 0), "block let go") } })
+}
+
+///|
+test "words_runs zero-sub 04: a scope's own picker and a block lent another picker keep their own" {
+  let quote : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let mine : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let asked = signals::ref_new(0)
+  let quote_asked = signals::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=300.0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(300.0)
+      words_picked(page)
+      words_select_all(page, fn() { ("a\nb", "") })
+      page.box(fn(q) {
+        q.lends(view::runs_picker, fn(_v : view::View) {
+          quote_asked.v = quote_asked.v + 1
+          view::Live::Is((0, 0))
+        })
+        q.box(fn(p) {
+          p.words_runs(.Is([text::plain("quoted")]), look=wzs_look())
+          quote.v = Some(p)
+        })
+        |> ignore
+      })
+      |> ignore
+      page.box(fn(q) {
+        q.lends(view::runs_picker, fn(_v : view::View) {
+          asked.v = asked.v + 1
+          view::Live::Is((1, 3))
+        })
+        q.box(fn(p) {
+          p.words_runs(.Is([text::plain("custom")]), look=wzs_look())
+          mine.v = Some(p)
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  let m = collections::opt_unwrap(mine.v)
+  wzs_check(asked.v == 1 && m.runs_picked_now() == (1, 3) && !m.runs_pick_owed(), "custom picker bound as it answers")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  let qv = collections::opt_unwrap(quote.v)
+  wzs_check(qv.runs_picked_now() == (0, 0), "a block lent another picker never lit")
+  wzs_check(m.runs_picked_now() == (1, 3), "custom picker's answer stands")
+  // (a picker of its own, whatever it answers, is bound as it answers, asked once: never owed)
+  wzs_check(!qv.runs_pick_owed() && !m.runs_pick_owed(), "pickers of their own leave nothing owed")
+  wzs_check(quote_asked.v == 1, "picker answering none asked once: \{quote_asked.v}")
+  t.key(key_escape)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  t.key(key_escape)
+  t.draw()
+  wzs_check(quote_asked.v == 1, "not asked again by Cmd+A and Escape: \{quote_asked.v}")
+  wzs_check(asked.v == 1, "a picker bound is never asked again: \{asked.v}")
+  wzs_check(m.runs_picked_now() == (1, 3), "its answer stands Escape")
+}
+
+///|
+test "words_runs zero-sub 07: a picker of its own answering none then more is bound as it first answers, over what was said" {
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let asked = signals::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=300.0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(300.0)
+      words_picked(page)
+      words_select_all(page, fn() { ("a", "") })
+      page.box(fn(q) {
+        q.lends(view::runs_picker, fn(_v : view::View) {
+          asked.v = asked.v + 1
+          if asked.v == 1 {
+            view::Live::Is((0, 0))
+          } else {
+            view::Live::Is((3, 5))
+          }
+        })
+        q.box(fn(p) {
+          p.runs_picked(.Is((1, 4))).words_runs(.Is([text::plain("state machine")]), look=wzs_look()) |> ignore
+          node.v = Some(p)
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  let p = collections::opt_unwrap(node.v)
+  wzs_check(p.runs_picked_now() == (0, 0), "its picker's none over what was said: \{p.runs_picked_now().0},\{p.runs_picked_now().1}")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wzs_check(p.runs_picked_now() == (0, 0), "not asked again by Cmd+A: \{p.runs_picked_now().0},\{p.runs_picked_now().1}")
+  wzs_check(asked.v == 1, "asked once: \{asked.v}")
+}
+
+///|
+test "words_runs zero-sub 08: what words picked bound is let go once nothing is, again and again; what its maker said stays" {
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let fixed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let followed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let span = signals::signal((2, 5))
+  let t = Tester::new(fn(_c) { }, w=400.0, h=3000.0, platform=0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(3000.0)
+      words_picked(page)
+      words_select_all(page, fn() { ("all", "") })
+      page.box(fn(p) {
+        p.height(24.0)
+        p.words_runs(.Is([text::plain("fixed span here")]), look=wzs_look()).runs_picked(.Is((1, 4)))
+        fixed.v = Some(p)
+      })
+      |> ignore
+      page.box(fn(p) {
+        p.height(24.0)
+        p.words_runs(.Is([text::plain("followed span here")]), look=wzs_look()).runs_picked(.By(fn() { span.get() }))
+        followed.v = Some(p)
+      })
+      |> ignore
+      for i in 0..<100 {
+        page.box(fn(p) {
+          p.height(24.0)
+          p.words_runs(.Is([text::plain("row \{i} payload")]), look=wzs_look())
+          nodes.set(i, p)
+        })
+        |> ignore
+      }
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  let tree = wzs_tree()
+  let f = collections::opt_unwrap(fixed.v)
+  let g = collections::opt_unwrap(followed.v)
+  let drag_all = fn() {
+    // (well apart from the press before: a drag of its own, not a second click)
+    t.advance(1000.0)
+    let d0 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(0)).id()))
+    let d99 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(99)).id()))
+    t.drag(d0.x + 1.0, d0.y + d0.h / 2.0, d99.x + 150.0, d99.y + d99.h / 2.0)
+  }
+  // (a first drag leaves what a drag keeps for the next, words picked or not: one binding of the tree's own, as before
+  // this change; done once before counting)
+  drag_all()
+  t.draw()
+  t.key(key_escape)
+  t.draw()
+  let b0 = tree.bindings_held()
+  let s0 = signals::live_node_count()
+  let l0 = signals::live_link_count()
+  let lit = fn() {
+    let mut k = 0
+    nodes.each(fn(_, v) {
+      if v.runs_picked_now().0 < v.runs_picked_now().1 {
+        k += 1
+      }
+    })
+    k
+  }
+  for round in 0..<4 {
+    if round % 2 == 0 {
+      t.key(key_code_select_all, mods=mod_cmd)
+    } else {
+      drag_all()
+    }
+    t.draw()
+    let lit_n = lit()
+    wzs_check(lit_n == 100, "round \{round}: all 100 lit: \{lit_n}")
+    let bound = tree.bindings_held() - b0
+    wzs_check(bound == 100, "round \{round}: one binding each while picked: \{bound}")
+    wzs_check(f.runs_picked_now() == (1, 4) && g.runs_picked_now() == (2, 5), "round \{round}: what its maker said stands")
+    t.key(key_escape)
+    t.draw()
+    wzs_check(lit() == 0, "round \{round}: none lit after Escape")
+    let bound = tree.bindings_held() - b0
+    let made = signals::live_node_count() - s0
+    let links = signals::live_link_count() - l0
+    wzs_check(bound == 0 && made == 0 && links == 0, "round \{round}: all let go after Escape: bindings \{bound} nodes \{made} links \{links}")
+    nodes.each(fn(i, v) { wzs_check(v.runs_pick_owed(), "round \{round}: row \{i} owed again") })
+    wzs_check(f.runs_picked_now() == (1, 4) && !f.runs_pick_owed(), "round \{round}: fixed span stays after Escape")
+    wzs_check(g.runs_picked_now() == (2, 5) && !g.runs_pick_owed(), "round \{round}: followed span stays after Escape")
+  }
+  span.set((4, 7))
+  t.draw()
+  wzs_check(g.runs_picked_now() == (4, 7), "its own binding still follows")
+}
+
+///|
+test "words_runs zero-sub 06: what its maker says is picked, said after its words, stands as words are picked" {
+  let fixed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let followed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let span = signals::signal((2, 5))
+  let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let t = Tester::new(fn(_c) { }, w=400.0, h=400.0, platform=0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(400.0)
+      words_picked(page)
+      words_select_all(page, fn() { ("all", "") })
+      page.box(fn(p) {
+        p.height(24.0)
+        p.words_runs(.Is([text::plain("fixed span here")]), look=wzs_look()).runs_picked(.Is((1, 4)))
+        fixed.v = Some(p)
+      })
+      |> ignore
+      page.box(fn(p) {
+        p.height(24.0)
+        p.words_runs(.Is([text::plain("followed span here")]), look=wzs_look()).runs_picked(.By(fn() { span.get() }))
+        followed.v = Some(p)
+      })
+      |> ignore
+      for i in 0..<3 {
+        page.box(fn(p) {
+          p.height(24.0)
+          p.words_runs(.Is([text::plain("row \{i} payload")]), look=wzs_look())
+          nodes.set(i, p)
+        })
+        |> ignore
+      }
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  let f = collections::opt_unwrap(fixed.v)
+  let g = collections::opt_unwrap(followed.v)
+  wzs_check(!f.runs_pick_owed() && !g.runs_pick_owed(), "said by its maker: owed nothing")
+  wzs_check(f.runs_picked_now() == (1, 4) && g.runs_picked_now() == (2, 5), "as said")
+  // (a drag over other words, then Cmd+A: what its maker said stands)
+  let tree = wzs_tree()
+  let d0 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(0)).id()))
+  let d2 = collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(nodes.get(2)).id()))
+  t.drag(d0.x + 2.0, d0.y + d0.h / 2.0, d2.x + 40.0, d2.y + d2.h / 2.0)
+  t.draw()
+  wzs_check(tree.runs_pickers_asked(), "something picked")
+  wzs_check(f.runs_picked_now() == (1, 4), "fixed span stands a drag: \{f.runs_picked_now().0},\{f.runs_picked_now().1}")
+  wzs_check(g.runs_picked_now() == (2, 5), "followed span stands a drag: \{g.runs_picked_now().0},\{g.runs_picked_now().1}")
+  t.key(key_escape)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  span.set((3, 6))
+  t.draw()
+  wzs_check(f.runs_picked_now() == (1, 4), "fixed span stands Cmd+A: \{f.runs_picked_now().0},\{f.runs_picked_now().1}")
+  wzs_check(g.runs_picked_now() == (3, 6), "followed span follows its own: \{g.runs_picked_now().0},\{g.runs_picked_now().1}")
+}
+
+///|
+test "words_runs zero-sub 05: each window's tree asks its own pickers" {
+  let a_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let b_nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+  let t = Tester::tree(fn(root : view::View) { wzs_page(root, 4, a_nodes) }, w=400.0, h=400.0, platform=0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(root : view::View) { wzs_page(root, 4, b_nodes) } })
+  t.check_looks(false)
+  t.draw()
+  let tree_a = wzs_tree()
+  let d1 = collections::opt_unwrap(tree_a.drawn_of(collections::opt_unwrap(a_nodes.get(0)).id()))
+  let d2 = collections::opt_unwrap(tree_a.drawn_of(collections::opt_unwrap(a_nodes.get(2)).id()))
+  t.drag(d1.x + 2.0, d1.y + d1.h / 2.0, d2.x + 40.0, d2.y + d2.h / 2.0)
+  t.draw()
+  wzs_check(tree_a.runs_pickers_asked(), "window A asks its pickers")
+  let wid = window_open_here("beside")
+  wzs_check(wid > 0, "the window beside opened")
+  t.draw()
+  wzs_check(window_frame(wid, 400.0, 400.0, 1.0, t.time() + 1.0), "the window beside drew")
+  wzs_check(b_nodes.length() == 4, "window B made its rows: \{b_nodes.length()}")
+  as_window(wid, fn() { wzs_check(!wzs_tree().runs_pickers_asked(), "window B asks none: nothing picked in it") })
+  b_nodes.each(fn(i, v) {
+    wzs_check(v.runs_pick_owed() && v.runs_picked_now() == (0, 0), "window B row \{i} owed, unlit, though A has words picked")
+  })
+  a_nodes.each(fn(i, v) { if i <= 2 { wzs_check(v.runs_picked_now().0 < v.runs_picked_now().1, "window A row \{i} still lit") } })
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+///|
+/// A paragraph whose maker says what of it is picked late, set with its width (View::sets_together): `(1, 3)` once
+/// `later`, `by` following, else said once.
+fn wzs_grouped(later : signals::Signal[Bool], by : Bool, nodes : Array[view::View]) -> Tester {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(300.0)
+      words_picked(page)
+      words_select_all(page, fn() { ("abcdef", "") })
+      page.box(fn(p) {
+        p.words_runs(.Is([text::plain("abcdef")]))
+        p.sets_together(fn() { later.get() }, fn(on) {
+          p.width(200.0)
+          if on {
+            if by {
+              p.runs_picked(.By(fn() { if later.get() { (1, 3) } else { (0, 0) } })) |> ignore
+            } else {
+              p.runs_picked(.Is((1, 3))) |> ignore
+            }
+          }
+        })
+        nodes.push(p)
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0, platform=0)
+  t.check_looks(false)
+  t.draw()
+  t
+}
+
+///|
+test "words_runs zero-sub 09: said late with what is set together, what is picked is its picker's while picked or not" {
+  // (while something is picked: refused, its picker's bound; let go once nothing is)
+  let later = signals::signal(false)
+  let nodes : Array[view::View] = []
+  let t = wzs_grouped(later, false, nodes)
+  let tree = wzs_tree()
+  let p = nodes[0]
+  let idle = tree.bindings_held()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  later.set(true)
+  t.draw()
+  let active = p.runs_picked_now()
+  wzs_check(active.0 == 0 && active.1 >= 6, "picked whole, its picker's: \{active.0},\{active.1}")
+  t.key(key_escape)
+  t.draw()
+  wzs_check(tree.bindings_held() == idle, "let go: \{tree.bindings_held()} != \{idle}")
+  wzs_check(p.runs_pick_owed() && p.runs_picked_now() == (0, 0), "owed again, none lit")
+  t.dispose()
+  // (while nothing is picked: refused too, owed as it was; picked whole as Cmd+A picks, let go after)
+  let later = signals::signal(false)
+  let nodes : Array[view::View] = []
+  let t = wzs_grouped(later, false, nodes)
+  let tree = wzs_tree()
+  let p = nodes[0]
+  let idle = tree.bindings_held()
+  later.set(true)
+  t.draw()
+  wzs_check(p.runs_picked_now() == (0, 0) && p.runs_pick_owed(), "refused while nothing is picked: \{p.runs_picked_now().0},\{p.runs_picked_now().1}")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  let active = p.runs_picked_now()
+  wzs_check(active.0 == 0 && active.1 >= 6, "picked whole: \{active.0},\{active.1}")
+  t.key(key_escape)
+  t.draw()
+  wzs_check(tree.bindings_held() == idle && p.runs_pick_owed(), "let go and owed: \{tree.bindings_held()} != \{idle}")
+  t.dispose()
+}
+
+///|
+test "words_runs zero-sub 10: followed late with what is set together, it takes what is picked over, and keeps it" {
+  for picked_first in [false, true] {
+    let later = signals::signal(false)
+    let nodes : Array[view::View] = []
+    let t = wzs_grouped(later, true, nodes)
+    let tree = wzs_tree()
+    let p = nodes[0]
+    let idle = tree.bindings_held()
+    if picked_first {
+      t.key(key_code_select_all, mods=mod_cmd)
+      t.draw()
+    }
+    later.set(true)
+    t.draw()
+    if !picked_first {
+      t.key(key_code_select_all, mods=mod_cmd)
+      t.draw()
+    }
+    wzs_check(p.runs_picked_now() == (1, 3) && !p.runs_pick_owed(), "\{picked_first}: its own followed")
+    t.key(key_escape)
+    t.draw()
+    wzs_check(p.runs_picked_now() == (1, 3) && !p.runs_pick_owed(), "\{picked_first}: kept after Escape")
+    wzs_check(tree.bindings_held() == idle + 1, "\{picked_first}: its own binding alone stays: \{tree.bindings_held()} vs \{idle}")
+    t.dispose()
+  }
+}
