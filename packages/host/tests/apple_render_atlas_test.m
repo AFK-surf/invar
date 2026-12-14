@@ -196,6 +196,65 @@ static void check_growth(enum Growth mode) {
   present_drain();
 }
 
+// The colour glyphs' atlas made only as the first colour glyph is put in or its pages are asked for: given back, words
+// put in and drawn make the words' alone, a colour glyph drawn from none yet draws what an empty page would (nothing,
+// the clear stand-in), and the first colour glyph put in makes it at its first size, drawn as any frame reads it.
+static void check_lazy_colour_atlas(void) {
+  present_drain();
+  atlas_give_back();
+  CHECK(!atlas && !catlas);
+  CHECK(stand_catlas && stand_catlas.textureType == MTLTextureType2DArray && stand_catlas.width == 1 &&
+        stand_catlas.arrayLength == 1);
+  mb_render_use(1);
+  uint8_t white[16 * 16], red[16 * 16 * 4] = {0};
+  memset(white, 255, sizeof white);
+  for (int i = 0; i < 16 * 16; i++) red[4 * i] = red[4 * i + 3] = 255;
+  float g[2 * MB_INST];
+  glyph_at(g, 20, 20, 16, 16, 0, 0, 16, 16, 1, 1, 1);
+  glyph_at(g + MB_INST, 40, 20, 16, 16, MB_ATLAS_COLOR_U, 0, 16, 16, 1, 1, 1);
+  g[MB_INST + 5] = 3;
+  double ms[2];
+  int w = 0, h = 0, w2 = 0, h2 = 0, fw = 0, fh = 0;
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, white));
+  mb_render_draw_timed(g, 1, 0, 0, 0, ms);
+  CHECK(atlas != nil && catlas == nil && mb_render_atlas_pages_held(1) == 0);
+  uint8_t *words = read_texture(off_target, &w, &h);
+  mb_render_draw_timed(g, 2, 0, 0, 0, ms);
+  CHECK(catlas == nil);
+  uint8_t *none = read_texture(off_target, &w2, &h2);
+  CHECK(words && none && w == 200 && h == 200 && w2 == w && h2 == h && !memcmp(words, none, (size_t)w * h * 4));
+  const uint8_t lit[4] = {255, 255, 255, 255}, black[4] = {0, 0, 0, 255}, bgra_red[4] = {0, 0, 255, 255};
+  if (none && w2 == 200 && h2 == 200)
+    CHECK(!memcmp(none + (28 * w2 + 32) * 4, lit, 4) && !memcmp(none + (28 * w2 + 52) * 4, black, 4));
+  free(words);
+  free(none);
+  CHECK(mb_atlas_upload(1, 0, 0, 16, 16, red));
+  CHECK(catlas == nil);
+  mb_render_draw_timed(g, 2, 0, 0, 0, ms);
+  CHECK(catlas != nil && (int)catlas.width == mb_host_atlas_initial_size(1) && catlas.arrayLength == 1);
+  CHECK(mb_render_atlas_pages_held(1) == 1);
+  uint8_t *drawn = read_texture(off_target, &w, &h);
+  uint8_t *full = mb_render_read(g, 2, 0, 0, 0, &fw, &fh);
+  CHECK(drawn && full && w == 200 && h == 200 && fw == w && fh == h && !memcmp(drawn, full, (size_t)w * h * 4));
+  if (drawn && w == 200 && h == 200)
+    CHECK(!memcmp(drawn + (28 * w + 32) * 4, lit, 4) && !memcmp(drawn + (28 * w + 52) * 4, bgra_red, 4));
+  free(drawn);
+  free(full);
+  // (its pages asked for before any colour glyph: made at once as the queue puts them in)
+  if (mb_host_atlas_pages_most(1) >= 2) {
+    present_drain();
+    atlas_give_back();
+    CHECK(!catlas);
+    CHECK(mb_host_atlas_pages(1, 2));
+    CHECK(atlas_flush(UINT64_MAX, 0));
+    CHECK(catlas != nil && catlas.arrayLength == 2 && (int)catlas.width == MB_ATLAS_COLOR_SIDE);
+    CHECK(mb_host_atlas_pages(1, 1));
+    CHECK(atlas_flush(UINT64_MAX, 0));
+    present_drain();
+  }
+  mb_render_use(0);
+}
+
 static void check_kind11_linear_gradient(void) {
   uint8_t a8[32 * 32];
   memset(a8, 255, sizeof a8);
@@ -261,6 +320,20 @@ int main(void) {
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
     mb_render_set_size(200.0, 200.0, 1.0);
+    // 0. No colour glyph put in yet: no colour atlas, the clear stand-in in its slot.
+    CHECK(atlas != nil && catlas == nil && stand_catlas != nil && mb_render_atlas_pages_held(1) == 0);
+    // No kind's own pipeline made before a run of it is drawn; a picture read back waits for those it draws (read_of:
+    // the same bytes whenever it is read), the rest still not made.
+    for (int k = 0; k < MB_KINDS; k++) CHECK(atomic_load(&kpipe_state[k]) == 0 && kpipe[k] == nil);
+    {
+      float one[MB_INST];
+      glyph_at(one, 20.0f, 20.0f, 16.0f, 16.0f, 0.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 1.0f);
+      int rw0 = 0, rh0 = 0;
+      free(mb_render_read(one, 1, 0.0, 0.0, 0.0, &rw0, &rh0));
+      CHECK(rw0 == 200 && rh0 == 200);
+      CHECK(atomic_load(&kpipe_state[1]) == 2 && kpipe[1] != nil && kind_pipe(mpipe, 1) == kpipe[1]);
+      CHECK(atomic_load(&kpipe_state[4]) == 0 && kpipe[4] == nil);
+    }
     // Keep drawable acquisition and atlas-overwrite drain deterministic without an attached window
     // under heavily loaded virtualized CI runners (production defaults remain 500ms / 1500ms).
     layer.allowsNextDrawableTimeout = NO;
@@ -599,6 +672,9 @@ int main(void) {
 
     // 10. kind 11 GPU linear gradient fill (opaque red->blue, blue->transparent fade, solid regression).
     check_kind11_linear_gradient();
+
+    // 11. The colour glyphs' atlas made only as a colour glyph is put in or its pages are asked for.
+    check_lazy_colour_atlas();
 
     if (failed) {
       fprintf(stderr, "apple_render_atlas_test: %d failed\n", failed);

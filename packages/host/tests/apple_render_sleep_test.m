@@ -1304,7 +1304,15 @@ int main(void) {
       mb_render_set_size(200, 120, 2.0);
       mb_atlas_upload(0, 40, 8, 24, 24, mono);
       mb_atlas_upload(0, 8, MB_ATLAS_SIDE + 16, 24, 24, mono2);
+      // (the words put in and drawn alone make the words' atlas, not the colour glyphs': that waits for one of its own)
+      shown_ok = 0;
+      mb_host_render_dirty(0, 0, 200, 120);
+      mb_render_present(gi, 3, gbg[0], gbg[1], gbg[2]);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(atlas != nil && atlas.arrayLength == 2 && catlas == nil && mb_render_atlas_pages_held(1) == 0);
       mb_atlas_upload(1, 32, 32, 24, 24, col);
+      CHECK(catlas == nil);
       shown_ok = 0;
       mb_host_render_dirty(0, 0, 200, 120);
       mb_render_present(gi, 3, gbg[0], gbg[1], gbg[2]);

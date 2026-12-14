@@ -43,8 +43,9 @@ static NSMutableDictionary<NSNumber *, id<MTLTexture>> *layer_texs;
 @end
 static NSMutableDictionary<NSNumber *, MBCustomShader *> *custom_shaders;
 // the words' glyphs (R8) and colour glyphs (RGBA), arrays of square pages (apple.h, atlas_pages.h); what stands in a
-// texture2d slot nothing is bound to (an instance with no picture): 1 texel, clear
-static id<MTLTexture> atlas, catlas, stand_tex;
+// texture2d slot nothing is bound to (an instance with no picture): 1 texel, clear; and in the colour glyphs' slot
+// until the first colour glyph is put in (catlas made then, not before: most apps draw none), a page of 1 texel, clear
+static id<MTLTexture> atlas, catlas, stand_tex, stand_catlas;
 static id<MTLBuffer> bufs[3];
 static size_t buf_cap[3];
 static int buf_i;
@@ -2825,22 +2826,51 @@ static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat f
 // same to the byte; the draws one for each run of a kind instead of each run of an image, which cost next to nothing
 // (a hundred more, 0.01 ms). Rounded rects, glyphs,
 // shadows, colour glyphs, images, lines, shapes' bands: what else there is (glass, a native view's hole) the pipeline
-// for any kind draws. Made after the rest, on their own (kinds_made): until they are, that one draws every kind, the
-// same pixels.
+// for any kind draws. Each is made on its own (kinds_made) the first time a run of its kind is drawn, not before: a kind
+// an app never draws costs no compile and no memory (some 50 to 270 KB of footprint each, 1 MB for all twelve: M5 Pro,
+// 2026-12-14). Until it is made, the pipeline for any kind draws that kind (the same pixels, to a step: kind_pipe), so no
+// frame waits for it.
 #define MB_KIND_LIQUID_SINGLE 13
 #define MB_KINDS 14
 static int has_own_pipe(int kind) {
   return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE;
 }
 static id<MTLRenderPipelineState> kpipe[MB_KINDS];
+// (each kind's: 0 not asked for, 1 being made, 2 made; kpipe[k] written before 2 is stored, read after it is loaded)
+static _Atomic int kpipe_state[MB_KINDS];
 static dispatch_group_t kinds_made;
-static int kinds_ready;
+// The shaders compiled, kept for the pipelines made as they are first needed (kind_pipe): some 240 KB of heap, no
+// footprint of its own (M5 Pro, 2026-12-14).
+static id<MTLLibrary> shader_lib;
+static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt, BOOL blend, NSString *frag, int kind);
 
-// The pipeline that draws a run of instances of `kind` where `p` would draw them all.
+// `kind`'s own pipeline asked for: made on a queue of its own, once, whatever thread asks.
+static void kind_pipe_ask(int kind) {
+  int none = 0;
+  if (!shader_lib || !atomic_compare_exchange_strong(&kpipe_state[kind], &none, 1)) return;
+  id<MTLLibrary> lib = shader_lib;
+  dispatch_group_async(kinds_made, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    kpipe[kind] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", kind);
+    atomic_store_explicit(&kpipe_state[kind], 2, memory_order_release);
+  });
+}
+
+// Whether what is drawn waits for each kind's own pipeline (read_of: a picture read back, drawn as a frame drawn once
+// they are all made would be, whenever it is read; the main thread's, after present_drain). A frame never waits.
+static atomic_int kinds_waited;
+
+// The pipeline that draws a run of instances of `kind` where `p` would draw them all (`p` itself until `kind`'s own is
+// made, which this asks for). The two may differ by a step of 1/255 in a channel at some pixels: compiled for one kind,
+// the shader's arithmetic is not always ordered as for any (M5 Pro, 2026-12-14: images, kind 4, under a pressed lens),
+// so a frame drawn while the kind's own is made is as close as one drawn before the kinds were made at start was.
 static id<MTLRenderPipelineState> kind_pipe(id<MTLRenderPipelineState> p, int kind) {
   if (p != mpipe || !has_own_pipe(kind)) return p;
-  if (!kinds_ready) kinds_ready = dispatch_group_wait(kinds_made, DISPATCH_TIME_NOW) == 0;
-  return kinds_ready && kpipe[kind] ? kpipe[kind] : p;
+  int st = atomic_load_explicit(&kpipe_state[kind], memory_order_acquire);
+  if (st == 2) return kpipe[kind] ? kpipe[kind] : p;
+  if (st == 0) kind_pipe_ask(kind);
+  if (!atomic_load_explicit(&kinds_waited, memory_order_relaxed)) return p;
+  dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
+  return atomic_load_explicit(&kpipe_state[kind], memory_order_acquire) == 2 && kpipe[kind] ? kpipe[kind] : p;
 }
 
 // Bounded timeouts (ms) for `inflight` semaphore waits so a wedged or saturated GPU never
@@ -2939,6 +2969,7 @@ static void prepare_gpu(void) {
   NSError *err = nil;
   id<MTLLibrary> lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
   if (!lib) NSLog(@"shader: %@", err);
+  shader_lib = lib;
   mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1);
   hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1);
   fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1);
@@ -2991,7 +3022,6 @@ static void prepare_gpu(void) {
   veilpipe = [dev newRenderPipelineStateWithDescriptor:vd error:&err];
   if (!veilpipe) NSLog(@"veil pipeline: %@", err);
   atlas = atlas_initial(0);
-  catlas = atlas_initial(1);
   MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                 width:1
                                                                                height:1
@@ -3001,10 +3031,10 @@ static void prepare_gpu(void) {
   static const uint32_t clear_texel = 0;
   if (stand_tex)
     [stand_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&clear_texel bytesPerRow:4];
-  dispatch_group_async(kinds_made, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    for (int k = 0; k < MB_KINDS; k++)
-      if (has_own_pipe(k)) kpipe[k] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", k);
-  });
+  stand_catlas = atlas_texture(1, 1, 1);
+  if (stand_catlas)
+    [stand_catlas replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 slice:0 withBytes:&clear_texel bytesPerRow:4
+                  bytesPerImage:0];
 }
 
 static void ps_settle_all(void);
@@ -3250,11 +3280,15 @@ static void atlas_pages_put(int color, id<MTLTexture> t) {
   atomic_store(&atlas_held[color], (int)t.arrayLength);
 }
 
-// The atlases given back (atlas_give_back: no window shown) made again as the first glyph is put in or drawn from them
-// after: as many pages as they had, empty, the app placing its glyphs anew (the generation moved on:
-// mb_render_atlas_lost_bumps). The thread that draws, or the main thread once the queue has drawn what it holds.
+// The words' atlas given back (atlas_give_back: no window shown) made again as the first glyph is put in or drawn from
+// it after: as many pages as it had, empty, the app placing its glyphs anew (the generation moved on:
+// mb_render_atlas_lost_bumps). The colour glyphs' is made only as the first colour glyph is put in (catlas_ensure) or
+// its pages are asked for (atlas_resize): drawn from before, the clear stand-in (stand_catlas) is, the same pixels as
+// an empty page. The thread that draws, or the main thread once the queue has drawn what it holds.
 static void atlas_ensure(void) {
   if (!atlas) atlas = atlas_initial(0);
+}
+static void catlas_ensure(void) {
   if (!catlas) catlas = atlas_initial(1);
 }
 
@@ -3340,7 +3374,8 @@ static int atlas_flush_budget(uint64_t upto, int held_permits, int wait_ms) {
       os_unfair_lock_unlock(&present_mu);
       continue;
     }
-    atlas_ensure();
+    if (p.color) catlas_ensure();
+    else atlas_ensure();
     id<MTLTexture> t = p.color ? catlas : atlas;
     int side = (int)t.height, page = side > 0 ? p.y / side : 0;
     if (t && page < (int)t.arrayLength && p.x + p.w <= (int)t.width && p.y - page * side + p.h <= side)
@@ -5737,7 +5772,7 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   [enc setFragmentTexture:atlas atIndex:0];
   // (the image slot given the clear stand-in once a pass: a run of no image of its own, most, sets nothing)
   [enc setFragmentTexture:stand_tex atIndex:1];
-  [enc setFragmentTexture:catlas atIndex:3];
+  [enc setFragmentTexture:(catlas ?: stand_catlas) atIndex:3];
   [enc setVertexTexture:(gtex ?: stand_tex) atIndex:2];
   [enc setFragmentTexture:(gtex ?: stand_tex) atIndex:2];
   id<MTLTexture> adt = (at_win && at_win->ad_tex[at_win->ad_cur]) ? at_win->ad_tex[at_win->ad_cur] : stand_tex;
@@ -8606,7 +8641,9 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
     at_win = NULL;
     return NULL;
   }
+  atomic_store_explicit(&kinds_waited, 1, memory_order_relaxed);
   encode(cb, tex, rpipe_off, buf, count, bg[0], bg[1], bg[2], alpha, NULL, ad_dt, ad_serial);
+  atomic_store_explicit(&kinds_waited, 0, memory_order_relaxed);
   if (ad_mode > 0 && at_win) ad_finalize_frame(at_win, 1, ad_serial);
   ad_rb_finish(cb, nil, at_win, ad_serial);
   at_win = NULL;
