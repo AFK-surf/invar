@@ -172,6 +172,28 @@ pub fn bar_track_of(at : Double, len : Double, size : Double, content : Double, 
 }
 
 ///|
+/// How far in from an end a bar is asked to keep: what is no number, less than nothing or past all reckoning, none.
+fn bar_clear_sane(x : Double) -> Double {
+  if x > 0.0 && x < 1.0e12 { x } else { 0.0 }
+}
+
+///|
+/// How far in from its start and its end a bar across `len` long runs, asked `start` and `end` in: each no less than
+/// nothing (no number, or past all reckoning: none), and where they leave it less than twice `least` between them,
+/// each given back in step until they leave that (none where `len` is shorter): kept in from both ends alike, as far
+/// in from either as leaves it its least twice, as a bar `bar_in` in from either end always was.
+fn bar_across_ends(len : Double, start : Double, end : Double, least : Double) -> (Double, Double) {
+  let (s, e) = (bar_clear_sane(start), bar_clear_sane(end))
+  let keep = dmax(0.0, len - least * 2.0)
+  if s + e <= keep {
+    (s, e)
+  } else {
+    let k = keep / (s + e)
+    (s * k, e * k)
+  }
+}
+
+///|
 /// A paged column's bar reckoned in items rather than points (View::scrolls' `bar_metric`): `total` how many items it
 /// holds in all, those not loaded yet among them, and how long one is reckoned to be (its nominal step, in points),
 /// read where the thumb's length is worked out alone (never as it scrolls); `at` how many items lie before a point `y`
@@ -317,8 +339,9 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
 
 ///|
 /// The bar of column `v` (View::scrolls'), scrolled by `s`, as `b` says: a thumb along its right, its edge's strip
-/// bringing it out where the pointer is along it. Across (Scroll::across): along its foot, `bar_in` in from either end,
-/// the pointer along its foot bringing it out. `bar_extra`: what more it is reckoned to hold past what is loaded, read
+/// bringing it out where the pointer is along it. Across (Scroll::across): along its foot, `bar_in` in from either end
+/// and what `bar_clear` keeps clear of its start and its end as it is now (its right and its left right to left), the
+/// most of those at each (bar_across_ends), the pointer along its foot bringing it out. `bar_extra`: what more it is reckoned to hold past what is loaded, read
 /// into its track alone (View::scrolls'). `bar_metric`: what it holds reckoned in items (BarMetric), its thumb's length
 /// and where it stands read from that instead, where it says a count and a step within reckoning.
 fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_in? : Double, bar_clear? : () -> (Double, Double), bar_extra? : () -> Double, bar_metric? : BarMetric) -> Unit {
@@ -327,9 +350,10 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
 
   let across = s.across
   // (where its thumb runs and how long, how far the column goes for a point it moves: ui's bar_track over all of its
-  // right, nothing over it kept clear; across, along its foot from `bar_in` to as far from its end)
-  // (across, as an old view's foot_bar along the view it is for: `bar_in` in from either side, no more than leaves it
-  // its least twice, what scrolls and what it holds as wide less that)
+  // right, nothing over it kept clear; across, along its foot from as far in from its start as it is kept to as far
+  // from its end)
+  // (across, as an old view's foot_bar along the view it is for: in from either side, no more than leaves it its least
+  // twice, what scrolls and what it holds as wide less that)
   // (what it runs along as its thumb was last placed and sized by it, as what those read changed: how far it is
   // scrolled at each moment it is drawn (its scroll_off) read along that, not worked out again each time)
   let box_size = fn() -> Option[(Double, Double)] {
@@ -346,13 +370,13 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       Option::None => Option::None
     }
   }
-  let along = signals::ref_new((0.0, 0.0, 0.0, 0.0, 0.0))
+  let along = signals::ref_new((0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
   // (reckoned in items: how many in all as the thumb was last sized (None: in points), read as it scrolls, never asked
   // of `bar_metric` then)
   let metric_count : signals::Ref[Option[Double]] = signals::ref_new(None)
   let track_along = fn(x : Double) {
-    let (vh, ends, content, start, end) = along.v
-    bar_track_of(ends, vh - 2.0 * ends, vh - 2.0 * ends, content - 2.0 * ends, x, start, end, b.least, b.inset)
+    let (vh, s_in, e_in, content, start, end) = along.v
+    bar_track_of(s_in, vh - s_in - e_in, vh - s_in - e_in, content - s_in - e_in, x, start, end, b.least, b.inset)
   }
   let track = fn(x : Double) {
     // (clear of the round corners of what cuts it where its edge runs through them, as ui's bar_track has its clip's:
@@ -361,14 +385,23 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       Some(_) => self.corner_clear(across)
       Option::None => (0.0, 0.0)
     }
-    let (vh, ends) = match box_size() {
+    // (across: from its start and its end, `bar_in` or what `bar_clear` keeps clear there or its corner, the most; its
+    // start the right right to left, View::corner_clear's its left and its right as on the screen)
+    let (vh, s_in, e_in) = match box_size() {
       Some((bw, bh)) =>
       if across {
-        (bw, dclamp(dmax(bar_in, dmax(c0, c1)), 0.0, dmax(0.0, bw / 2.0 - b.least)))
+        let (cs, ce) = bar_clear()
+        let (k0, k1) = if self.dir_is_rtl() { (c1, c0) } else { (c0, c1) }
+        // (each read sane alone first: one past all reckoning never drowns the others)
+        let bi = bar_clear_sane(bar_in)
+        let s_want = dmax(bi, dmax(bar_clear_sane(cs), bar_clear_sane(k0)))
+        let e_want = dmax(bi, dmax(bar_clear_sane(ce), bar_clear_sane(k1)))
+        let (s_in, e_in) = bar_across_ends(bw, s_want, e_want, b.least)
+        (bw, s_in, e_in)
       } else {
-        (bh, 0.0)
+        (bh, 0.0, 0.0)
       }
-      Option::None => (0.0, 0.0)
+      Option::None => (0.0, 0.0, 0.0)
     }
     // (and what more it is reckoned to hold, not loaded yet: `bar_extra`, none where it says less than nothing or
     // what is no number or past all reckoning; asked only where the bar reckons in points)
@@ -420,7 +453,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       let (t, f) = bar_clear()
       (dmax(t, c0), dmax(f, c1))
     }
-    along.v = (vh, ends, content, start, end)
+    along.v = (vh, s_in, e_in, content, start, end)
     track_along(x)
   }
   // (whether it has a bar at all: what it holds more than a point past what shows, as ui's bar_drawn has it; drawn,
