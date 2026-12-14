@@ -3698,7 +3698,8 @@ pub fn Tester::images_kept(self : Tester) -> Int {
 
 ///|
 /// Every instance drawn in the last frame in the order drawn, each its numbers whole (scene.pion's layout: its rect 0-3,
-/// its kind 5, its clip 16-19 and 24-31, its outer 40-51…): what is cut where, read as the renderers read it.
+/// its kind 5, its clip 16-19, its first rounded shape 24-31 with its rect 60-63, its outer 40-51…): what is cut where,
+/// read as the renderers read it.
 pub fn Tester::drawn_instances(self : Tester) -> Array[Array[Double]] {
   self.reads_own()
   ignore(self)
@@ -3723,7 +3724,8 @@ pub fn Tester::drawn_order(self : Tester) -> Array[(Int, Double, Double, Double,
 
 ///|
 /// Every instance drawn in the last frame in the order drawn, with what cuts it: its kind, x, y, w, h, and the rect it
-/// is cut to (x0, y0, x1, y1: scene.pion 16-19); what of it lies outside that is not seen.
+/// is cut to (x0, y0, x1, y1: what its clip leaves seen, inst_seen_clip: its square cut 16-19 met with its rounded shapes'
+/// rects 60-63 and 40-43); what of it lies outside that is not seen.
 pub fn Tester::drawn_cut(self : Tester) -> Array[(Int, Double, Double, Double, Double, (Double, Double, Double, Double))] {
   self.reads_own()
   ignore(self)

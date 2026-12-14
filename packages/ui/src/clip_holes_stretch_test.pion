@@ -1,0 +1,407 @@
+// What a rounded shape does as what it cuts moves after it was painted. A native view's hole moved after its paint
+// (Ctx::follow_holes) has the view's seen rect cut by what its hole's clip leaves seen (inst_seen_clip: its rounded
+// shapes' rects, not its square cut alone, grown by clip_aa_room round them). And Android's stretch past a list's end
+// (Ctx::stretch_insts) maps a rounded shape of the list's rows with them, unclamped (kept whole: #995), while a shape
+// of what holds the list (its card's corners) stays where it is.
+
+import "view"
+
+fn chs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("clip_holes_stretch_test: " + msg, loc="clip_holes_stretch_test.pion")
+  }
+}
+
+fn chs_show(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}, \{r.3})"
+}
+
+fn chs_all_card(rs : Array[(Double, Double, Double, Double)]) -> Bool {
+  for r in rs {
+    if r != (0.0, 0.0, 300.0, 400.0) {
+      return false
+    }
+  }
+  true
+}
+
+fn chs_show_all(rs : Array[(Double, Double, Double, Double)]) -> String {
+  let parts : Array[String] = []
+  for r in rs {
+    parts.push(chs_show(r))
+  }
+  parts.join(" ")
+}
+
+// (a hole at `b` of `c`'s instances: 100 by 100 at (50, 50), its square cut its rounded clip's rect (40, 40, 160, 160)
+// grown by clip_aa_room, its first rounded shape that rect rounded by 12)
+fn chs_hole(c : Ctx, b : Int, id : Int) -> Unit {
+  let a = c.inst
+  a[b] = 50.0f
+  a[b + 1] = 50.0f
+  a[b + 2] = 100.0f
+  a[b + 3] = 100.0f
+  a[b + 5] = 9.0f
+  a[b + 16] = 39.0f
+  a[b + 17] = 39.0f
+  a[b + 18] = 161.0f
+  a[b + 19] = 161.0f
+  a[b + 20] = (hostapi::view_tex_base + id).to_float()
+  for j in 0..<4 {
+    a[b + 24 + j] = 12.0f
+  }
+  a[b + 60] = 40.0f
+  a[b + 61] = 40.0f
+  a[b + 62] = 160.0f
+  a[b + 63] = 160.0f
+}
+
+// (a view painted at its hole's place, then its hole moved: where the view's seen rect ends up)
+fn chs_followed(c : Ctx, v : NativeView, at0 : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  v.closed = false
+  v.hole[0] = 0.0
+  v.hole[1] = 0.0
+  v.hole[2] = 100.0
+  v.hole[3] = 100.0
+  // (painted at (0, 0), the whole view seen there; its hole drawn at (50, 50): moved by (50, 50))
+  v.at[0] = 0.0
+  v.at[1] = 0.0
+  v.at[2] = 100.0
+  v.at[3] = 100.0
+  v.at[4] = at0.0
+  v.at[5] = at0.1
+  v.at[6] = at0.2
+  v.at[7] = at0.3
+  let holes : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  holes.set(v.id, 0)
+  c.follow_holes(holes)
+  (v.at[4], v.at[5], v.at[6], v.at[7])
+}
+
+test "follow_holes: a moved hole's view is seen within its rounded clip's rect, not its square cut grown round it" {
+  let t = Tester::tree(fn(_root : view::View) { () }, w=300.0, h=300.0, scale=1.0)
+  let v = NativeView::page("<p>hole</p>")
+  let c = Ctx::new()
+  c.inst = FixedArray::make(inst_size, 0.0f)
+  c.ninst = 1
+  chs_hole(c, 0, v.id)
+  // a move: the whole view (0..100 painted, 50..150 where it went) spills past the rounded rect's 40..160 nowhere,
+  // so seen as moved; then a view painted wider than its hole's rounded clip lets show
+  let moved = chs_followed(c, v, (0.0, 0.0, 100.0, 100.0))
+  chs_check(moved == (50.0, 50.0, 150.0, 150.0), "moved within: \{chs_show(moved)}")
+  let spill = chs_followed(c, v, (-20.0, -20.0, 120.0, 120.0))
+  chs_check(spill == (40.0, 40.0, 160.0, 160.0), "cut by the rounded rect (40..160), not the square cut (39..161): \{chs_show(spill)}")
+  // a second rounded shape cutting in (40-43, its radii positive) narrows it further
+  let a = c.inst
+  a[44] = 6.0f
+  a[45] = 6.0f
+  a[46] = 6.0f
+  a[47] = 6.0f
+  a[40] = 45.0f
+  a[41] = 30.0f
+  a[42] = 155.0f
+  a[43] = 158.0f
+  let second = chs_followed(c, v, (-20.0, -20.0, 120.0, 120.0))
+  chs_check(second == (45.0, 40.0, 155.0, 158.0), "cut by both rounded rects: \{chs_show(second)}")
+  // a rounded rect cut out of it (clip_out, negative radii) leaves the seen rect as the first shape cuts it
+  for j in 0..<4 {
+    a[44 + j] = -6.0f
+  }
+  let out = chs_followed(c, v, (-20.0, -20.0, 120.0, 120.0))
+  chs_check(out == (40.0, 40.0, 160.0, 160.0), "a cut-out narrows nothing: \{chs_show(out)}")
+  for j in 40..<52 {
+    a[j] = 0.0f
+  }
+  // a hole grown half again (kx = ky = 1.5): the view's seen rect scaled with it about its move, then cut by the
+  // rounded rect, not the square cut grown round it
+  a[2] = 150.0f
+  a[3] = 150.0f
+  let grown = chs_followed(c, v, (0.0, 0.0, 100.0, 100.0))
+  chs_check(grown == (50.0, 50.0, 160.0, 160.0), "scaled 1.5 and cut by the rounded rect: \{chs_show(grown)}")
+  a[2] = 50.0f
+  a[3] = 50.0f
+  let shrunk = chs_followed(c, v, (-40.0, -40.0, 140.0, 140.0))
+  chs_check(shrunk == (40.0, 40.0, 120.0, 120.0), "scaled 0.5: \{chs_show(shrunk)}")
+  // its rounded rect meeting its square cut in nothing (a rounded clip moved off where the hole went): nothing seen,
+  // where the square cut alone would show it
+  a[2] = 100.0f
+  a[3] = 100.0f
+  a[60] = 200.0f
+  a[61] = 200.0f
+  a[62] = 260.0f
+  a[63] = 260.0f
+  let none = chs_followed(c, v, (0.0, 0.0, 100.0, 100.0))
+  chs_check(none.2 <= none.0 && none.3 <= none.1, "nothing seen: \{chs_show(none)}")
+  t.dispose()
+}
+
+// (a card rounded by 40 at (0, 0), 300 by 400, holding a column (`ov` its stretch) 10 in from its edges; its rows 60
+// high, each with an avatar rounded by 14, 44 square, its fill wider than it)
+fn chs_stretch_tree(ov : signals::Signal[Double]) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(300.0).height(500.0)
+      root.box(fn(card : view::View) {
+        card.width(300.0).height(400.0).radius(40.0).clips(true).ground(0xFFFFFFFFL).pad(10.0)
+        card.box(fn(col : view::View) {
+          col.as_col().fill().clips(true).stretches(fn() { ov.get() })
+          for i in 0..<5 {
+            col.box(fn(row : view::View) {
+              row.as_row().height(60.0).ground(if i % 2 == 0 { 0xF7F9FCFFL } else { 0xEEF1F6FFL })
+              row.box(fn(av : view::View) {
+                av.width(44.0).height(44.0).radius(14.0).clips(true)
+                av.box(fn(f : view::View) { f.width(60.0).height(60.0).ground(0x3366CCFFL) |> ignore }) |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=500.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  t
+}
+
+// (each avatar fill's rounded rect (60-63: its corners 14), in the order drawn)
+fn chs_avatar_shapes() -> Array[(Double, Double, Double, Double)] {
+  let c = g()
+  let a = c.inst
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if a[b + 5] == 0.0f && a[b + 24] == 14.0f && a[b + 2] == 60.0f {
+      out.push((a[b + 60].to_double(), a[b + 61].to_double(), a[b + 62].to_double(), a[b + 63].to_double()))
+    }
+  }
+  out
+}
+
+// (every rect of a rounded shape of 40 (the card's) a row's ground (280 across) or an avatar's fill (60) has, first or
+// second: drawn in the list, cut by the card's corners)
+fn chs_card_shapes() -> Array[(Double, Double, Double, Double)] {
+  let c = g()
+  let a = c.inst
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if a[b + 24] == 40.0f && (a[b + 2] == 280.0f || a[b + 2] == 60.0f) {
+      out.push((a[b + 60].to_double(), a[b + 61].to_double(), a[b + 62].to_double(), a[b + 63].to_double()))
+    }
+    if a[b + 44] == 40.0f && (a[b + 2] == 280.0f || a[b + 2] == 60.0f) {
+      out.push((a[b + 40].to_double(), a[b + 41].to_double(), a[b + 42].to_double(), a[b + 43].to_double()))
+    }
+  }
+  out
+}
+
+test "stretch_insts: a row's own rounded shape is stretched with it, its list's card's corners stay put" {
+  let ov = signals::signal(0.0)
+  let t = chs_stretch_tree(ov)
+  t.draw()
+  let still = chs_avatar_shapes()
+  let card_still = chs_card_shapes()
+  chs_check(still.length() == 5, "five avatars drawn: \{still.length()}")
+  chs_check(card_still.length() > 0, "rows drawn in the card's corners: \{card_still.length()}")
+  chs_check(chs_all_card(card_still), "the card's shape where it is: \{chs_show_all(card_still)}")
+  ov.set(0.3)
+  t.draw()
+  // the column: 10 in, 380 high
+  let (top, h) = (10.0, 380.0)
+  let map = fn(y : Double) { top + h * view::stretch_map(0.3, (y - top) / h) }
+  let got = chs_avatar_shapes()
+  chs_check(got.length() == 5, "five avatars stretched: \{got.length()}")
+  for i in 0..<5 {
+    let (x0, y0, x1, y1) = still[i]
+    let want = (x0, map(y0).to_float().to_double(), x1, map(y1).to_float().to_double())
+    chs_check(got[i] == want, "avatar \{i}'s rounded rect stretched with its row: \{chs_show(got[i])} vs \{chs_show(want)} (was \{chs_show(still[i])})")
+    chs_check(got[i].1 > y0 || y0 == top, "avatar \{i} moved down: \{got[i].1} vs \{y0}")
+  }
+  // the card holding the list is not the list's to stretch: its rect, past the list's foot, kept
+  let card = chs_card_shapes()
+  chs_check(card.length() == card_still.length(), "the card's shapes all kept: \{card.length()} vs \{card_still.length()}")
+  chs_check(chs_all_card(card), "the card's shape not stretched: \{chs_show_all(card)}")
+  t.dispose()
+}
+
+test "stretch_insts: a cut-out pushed by what holds the list stays put, one pushed inside it is stretched" {
+  let c = Ctx::new()
+  push_clip(0.0, 0.0, 300.0, 400.0)
+  push_clip_out(20.0, 300.0, 120.0, 420.0, 10.0, 0.0)
+  let outs = clip_out_depths.length()
+  c.inst = FixedArray::make(inst_size * 2, 0.0f)
+  c.ninst = 2
+  let a = c.inst
+  for k in 0..<2 {
+    let b = k * inst_size
+    a[b + 1] = 100.0f
+    a[b + 2] = 50.0f
+    a[b + 3] = 50.0f
+    a[b + 16] = 0.0f
+    a[b + 17] = 0.0f
+    a[b + 18] = 300.0f
+    a[b + 19] = 400.0f
+  }
+  // (the first cut by the holder's cut-out, the second by one of its own: a row's, pushed and popped by now)
+  clip_out_put_inst(a, 0, 0)
+  for j in 0..<12 {
+    a[inst_size + 40 + j] = a[40 + j]
+  }
+  a[inst_size + 41] = 120.0f
+  a[inst_size + 43] = 160.0f
+  let (ov, top, h) = (0.3, 0.0, 400.0)
+  let map = fn(y : Double) { (top + h * view::stretch_map(ov, (y - top) / h)).to_float() }
+  c.stretch_insts(0, 2, ov, top, h, 0.0, 400.0, clip_top(), outs, clip_out_top())
+  chs_check(a[41] == 300.0f && a[43] == 420.0f, "the holder's cut-out kept: \{a[41]} \{a[43]}")
+  chs_check(a[inst_size + 41] == map(120.0) && a[inst_size + 43] == map(160.0), "the row's own cut-out stretched: \{a[inst_size + 41]} \{a[inst_size + 43]}")
+  pop_clip_out()
+  pop_clip()
+}
+
+// (a card rounded by 40, 300 by 400, holding a column 500 tall (`ov` its stretch) that it cuts, its rows 60 high; a
+// native view 60 high in row `at`, 100 in; and in row `avatar_at` an avatar rounded by 14 at its left)
+fn chs_card_list(ov : signals::Signal[Double], view_at : Int, avatar_at : Int, nv : signals::Ref[Option[NativeView]]) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(300.0).height(600.0)
+      root.box(fn(card : view::View) {
+        card.width(300.0).height(400.0).radius(40.0).clips(true).ground(0xFFFFFFFFL)
+        card.box(fn(col : view::View) {
+          col.as_col().width(300.0).height(500.0).clips(true).stretches(fn() { ov.get() })
+          for i in 0..<8 {
+            col.box(fn(row : view::View) {
+              row.as_row().height(60.0).ground(if i % 2 == 0 { 0xF7F9FCFFL } else { 0xEEF1F6FFL })
+              if i == avatar_at {
+                row.box(fn(av : view::View) {
+                  av.width(44.0).height(44.0).radius(14.0).clips(true)
+                  av.box(fn(f : view::View) { f.width(60.0).height(60.0).ground(0x3366CCFFL) |> ignore }) |> ignore
+                })
+                |> ignore
+              }
+              if i == view_at {
+                row.box(fn(sp : view::View) { sp.width(100.0).height(10.0) |> ignore }) |> ignore
+                let v = NativeView::page("<p>hole</p>")
+                nv.v = Some(v)
+                native(row, v).width(60.0).height(60.0) |> ignore
+              }
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=600.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  t
+}
+
+test "follow_holes: a view stretched past its rounded card's foot is seen no lower than the card's rounded rect" {
+  let ov = signals::signal(0.0)
+  let nv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = chs_card_list(ov, 6, -1, nv)
+  t.draw()
+  let v = collections::opt_unwrap(nv.v)
+  let still = (v.at[4], v.at[5], v.at[6], v.at[7])
+  // (row 6 at 360: the view 360..420, seen to the card's foot)
+  chs_check(still == (100.0, 360.0, 160.0, 400.0), "seen at rest to the card's foot: \{chs_show(still)}")
+  ov.set(0.3)
+  t.draw()
+  // its hole moved down and grown by the stretch (follow_holes not the same as it was painted), its seen rect cut where
+  // the card's rounded rect ends (400), not its square cut grown round it (401)
+  let seen = (v.at[4], v.at[5], v.at[6], v.at[7])
+  chs_check(seen.1 > 360.0, "moved by the stretch: \{chs_show(seen)}")
+  chs_check(seen.3 == 400.0, "cut at the card's rounded rect's foot (400): \{chs_show(seen)}")
+  match t.view_stands(v) {
+    Some((_, _, _, y1, _)) => chs_check(y1 <= 400.0, "told the host no lower than 400: \{y1}")
+    None => chs_check(false, "placed")
+  }
+  t.dispose()
+}
+
+test "stretch_insts: a row's own clip stretched into its card's corner takes that corner" {
+  let ov = signals::signal(0.0)
+  let nv : signals::Ref[Option[NativeView]] = ref_new(None)
+  // (row 5 at 300: its avatar 300..344, clear of the card's corner (below 360), so cut by none of it)
+  let t = chs_card_list(ov, -1, 5, nv)
+  t.draw()
+  let fill_of = fn() -> Int {
+    let c = g()
+    let mut at = -1
+    for k in 0..<c.ninst {
+      let b = k * inst_size
+      if c.inst[b + 5] == 0.0f && (c.inst[b + 24] == 14.0f || c.inst[b + 44] == 14.0f) && c.inst[b + 2] == 60.0f {
+        at = b
+      }
+    }
+    at
+  }
+  let b0 = fill_of()
+  chs_check(b0 >= 0 && g().inst[b0 + 44] == 0.0f, "at rest the avatar is cut by none of the card's corners")
+  // (stretched by 0.1: the avatar to about 337..385, its foot in the card's corner, which starts at 360)
+  ov.set(0.1)
+  t.draw()
+  let b = fill_of()
+  let a = g().inst
+  let mut dump = ""
+  for j in [1, 3, 16, 17, 18, 19, 24, 25, 40, 41, 42, 43, 44, 45, 60, 61, 62, 63] {
+    dump = dump + " \{j}=\{a[b + j]}"
+  }
+  // (its own rounded rect first or second, wherever the card's corner put it)
+  let foot = if a[b + 24] == 14.0f { a[b + 63] } else { a[b + 43] }
+  chs_check(b >= 0 && foot > 360.0f && foot < 400.0f, "stretched into the card's corner:\{dump}")
+  let card_first = a[b + 24] == 40.0f && a[b + 60] == 0.0f && a[b + 63] == 400.0f
+  let card_second = a[b + 44] == 40.0f && a[b + 40] == 0.0f && a[b + 43] == 400.0f
+  chs_check(card_first || card_second, "cut by the card's corner as well as its own:\{dump}")
+  t.dispose()
+}
+
+test "stretch_insts: what is stretched into the cut-out what holds the list is cut by takes it" {
+  let c = Ctx::new()
+  push_clip(0.0, 0.0, 300.0, 400.0)
+  push_clip_out(0.0, 380.0, 300.0, 400.0, 6.0, 0.0)
+  c.inst = FixedArray::make(inst_size, 0.0f)
+  c.ninst = 1
+  let a = c.inst
+  // (a rect 300..340, clear of the cut-out at rest, in the list's clip)
+  a[1] = 300.0f
+  a[2] = 50.0f
+  a[3] = 40.0f
+  a[18] = 300.0f
+  a[19] = 400.0f
+  c.stretch_insts(0, 1, 0.3, 0.0, 400.0, 0.0, 400.0, clip_top(), clip_out_depths.length(), clip_out_top())
+  chs_check(a[1] > 340.0f, "stretched into the cut-out: \{a[1]}")
+  chs_check(a[44] < 0.0f && a[41] == 380.0f && a[43] == 400.0f, "cut by it there: \{a[41]} \{a[43]} r \{a[44]}")
+  pop_clip_out()
+  pop_clip()
+}
+
+test "Scene: a slot of a scene cleared and drawn again keeps none of the rounded shape copied in before" {
+  let sc = Scene::new()
+  sc.clear(200.0, 200.0, 1.0)
+  sc.ensure_inst_len(inst_size * 2)
+  // (an instance copied in with a rounded shape (24-27, 60-63) and a second (40-47)), then the scene cleared
+  for j in 0..<4 {
+    sc.inst[24 + j] = 12.0f
+    sc.inst[44 + j] = 6.0f
+    sc.inst[inst_size + 24 + j] = 12.0f
+  }
+  sc.inst[62] = 50.0f
+  sc.inst[63] = 50.0f
+  sc.ninst = 2
+  sc.clear(200.0, 200.0, 1.0)
+  let k = sc.push_inst(10.0, 10.0, 100.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0xFF0000FFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  chs_check(k == 0 && sc.inst[24] == 0.0f && sc.inst[44] == 0.0f && sc.inst[62] == 0.0f, "push_inst: no rounded shape left (\{sc.inst[24]}, \{sc.inst[44]}, \{sc.inst[62]})")
+  sc.emit_quad_bezier(20.0, 100.0, 120.0, 0.0, 180.0, 100.0, 4.0, 0x3366CCFFL)
+  chs_check(sc.ninst == 2 && sc.inst[inst_size + 24] == 0.0f, "emit_quad_bezier: no rounded shape left (\{sc.inst[inst_size + 24]})")
+}

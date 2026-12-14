@@ -171,7 +171,7 @@ test "perspective quad: stretch_insts maps its corners' y, leaves their x, weigh
   c.ninst = 2
   let before = pq_corners(c.inst, inst_size)
   let (ov, top, h) = (0.2, 0.0, 300.0)
-  c.stretch_insts(1, 2, ov, top, h, 0.0, 300.0)
+  c.stretch_insts(1, 2, ov, top, h, 0.0, 300.0, -1, 0, -1)
   let map = fn(y : Double) { top + h * view::stretch_map(ov, (y - top) / h) }
   let want = collections::arr_makei(8, fn(j) { if j % 2 == 0 { before[j] } else { map(before[j].to_double()).to_float() } })
   pq_corners_are(c.inst, inst_size, want, "stretch")

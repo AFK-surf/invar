@@ -421,20 +421,26 @@ fn ListState::over_offset(self : ListState) -> Double {
 
 ///|
 /// The list's rows (instances `from` on, drawn in the view from `top`, `h`
-/// high, clipped to `c0`-`c1`) as Android's stretch shows them.
+/// high, clipped to `c0`-`c1`, the clip it is in the top of `clip_stack`) as Android's stretch shows them.
 fn Ctx::stretch_rows(self : Ctx, st : ListState, from : Int, top : Double, h : Double, c0 : Double, c1 : Double) -> Unit {
   if scroll_kind() != 2 || st.over <= 0.0 || st.over_edge == 0 {
     return
   }
-  self.stretch_insts(from, self.ninst, view::stretch_amount(st.over) * st.over_edge.to_double(), top, h, c0, c1)
+  self.stretch_insts(from, self.ninst, view::stretch_amount(st.over) * st.over_edge.to_double(), top, h, c0, c1, clip_top(), clip_out_depths.length(), clip_out_top())
 }
 
 ///|
 /// Instances `from` to `till` of the frame (what a list holds, drawn in it from `top`, `h` high, cut to `c0`-`c1`) as
 /// Android's stretch `ov` shows them (from the top positive: @view.stretch_map), what cuts them inside the list and what
 /// they fade towards with them: an old view's list's (Ctx::stretch_rows) and a column of the window's tree's that
-/// scrolls as a page's list (View::stretches).
-fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Double, h : Double, c0 : Double, c1 : Double) -> Unit {
+/// scrolls as a page's list (View::stretches). The rounded shapes of the clip at `held` in `clip_stack` (the list's own
+/// clip, or the one it is in where it cuts nothing: what holds what is stretched, -1 none) and the first `outs_held`
+/// cut-outs of `clip_out_stack` (pushed by then) are what holds the list, not its to stretch; any other an instance has
+/// is one inside the list (a row's avatar), stretched with what it cuts. Where that moves what cuts an instance, it is
+/// cut into the clip at `held` again (a row's own clip stretched into its card's corner takes that corner, which it did
+/// not cut where it was painted); and each, wherever it is stretched to, is cut by the cut-out at `co_held` in
+/// `clip_out_stack` (-1 none: the one active where what holds it was painted) where it comes into it.
+fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Double, h : Double, c0 : Double, c1 : Double, held : Int, outs_held : Int, co_held : Int) -> Unit {
   if ov == 0.0 || h <= 0.0 {
     return
   }
@@ -442,6 +448,7 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
   let a = self.inst
   let c0_eps = (c0 + 0.001).to_float()
   let c1_eps = (c1 - 0.001).to_float()
+  let held_shaped = held >= 0 && (clip_has_round(held) || clip_has_outer(held))
   for k in from..<till {
     let b = k * inst_size
     let ay = a[b + 1].to_double()
@@ -461,11 +468,58 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
       a[b + 34] = map(a[b + 34].to_double()).to_float()
     }
     // clips inside the list's stretch with it, no further than the list's
+    let mut moved = false
     if a[b + 17] > c0_eps {
       a[b + 17] = dclamp(map(a[b + 17].to_double()), c0, c1).to_float()
+      moved = true
     }
     if a[b + 19] < c1_eps {
       a[b + 19] = dclamp(map(a[b + 19].to_double()), c0, c1).to_float()
+      moved = true
+    }
+    // (and its rounded shapes from inside the list, whole: a rounded rect is the content's shape, not a cut at the
+    // list's edge, so mapped as its content is and never clamped, its corners kept round across the list's edge
+    // (#995: clamped, its arcs would be pressed into the list's edge); the list's square cut above still keeps
+    // whatever is drawn within the list. What holds the list, its card's corners, stays where it is)
+    if inst_has_round(a, b) && !stretch_shape_held(a, b + 60, b + 24, b + 28, held) {
+      a[b + 61] = map(a[b + 61].to_double()).to_float()
+      a[b + 63] = map(a[b + 63].to_double()).to_float()
+      moved = true
+    }
+    if inst_has_outer_in(a, b) && !stretch_shape_held(a, b + 40, b + 44, b + 48, held) {
+      a[b + 41] = map(a[b + 41].to_double()).to_float()
+      a[b + 43] = map(a[b + 43].to_double()).to_float()
+      moved = true
+    } else if inst_has_outer_out(a, b) && !stretch_out_held(a, b, outs_held) {
+      a[b + 41] = map(a[b + 41].to_double()).to_float()
+      a[b + 43] = map(a[b + 43].to_double()).to_float()
+      moved = true
+    }
+    // (what cuts it moved: cut into what holds the list again, as a clip moved is where it is drawn (transform_insts),
+    // a corner of the card it was painted clear of, and dropped then, taken where it is stretched into it; a cut-out
+    // it already has kept: inst_clip_into)
+    if moved && held_shaped {
+      inst_clip_into(a, b, held)
+    }
+    // (the cut-out what holds the list is cut by, where it is stretched into it: clip_out_apply_inst, as it is drawn)
+    if co_held >= 0 && !inst_has_outer_out(a, b) {
+      clip_out_apply_inst(
+        a,
+        b,
+        co_held,
+        a[b].to_double(),
+        a[b + 1].to_double(),
+        a[b + 2].to_double(),
+        a[b + 3].to_double(),
+        a[b + 4].to_double(),
+        a[b + 5].to_double(),
+        a[b + 6].to_double(),
+        a[b + 7].to_double(),
+        a[b + 16].to_double(),
+        a[b + 17].to_double(),
+        a[b + 18].to_double(),
+        a[b + 19].to_double(),
+      )
     }
     // (and what it fades towards)
     if a[b + 5] == 17.0f { continue }
@@ -482,6 +536,27 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
       a[b + 55] = fade_length(f1 - f0, a[b + 55] < 0.0f).to_float()
     }
   }
+}
+
+///|
+/// Whether a rounded shape of an instance in `a` (rect at `rect`, radii at `rad`, smoothness at `sm`) is one of the
+/// clip at `held`'s in `clip_stack` (-1 none), to the bit: what holds what is stretched (Ctx::stretch_insts). A row's
+/// own shape is pushed inside that clip, so is never one of its (only a shape the same to the bit as what holds it,
+/// which then cuts as that does).
+fn stretch_shape_held(a : FixedArray[Float], rect : Int, rad : Int, sm : Int, held : Int) -> Bool {
+  held >= 0 && inst_shape_of_level(a, rect, rad, sm, held)
+}
+
+///|
+/// Whether instance `b`'s cut-out (`View::clip_out`, in 40-51) is one of the first `outs_held` of `clip_out_stack`: one
+/// what holds what is stretched pushed (Ctx::stretch_insts).
+fn stretch_out_held(a : FixedArray[Float], b : Int, outs_held : Int) -> Bool {
+  for i in 0..<imin(outs_held, clip_out_depths.length()) {
+    if inst_outer_is_clip_out(a, b, i * 12) {
+      return true
+    }
+  }
+  false
 }
 
 ///|
