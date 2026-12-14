@@ -184,6 +184,8 @@ test "perf87: Ctx::view_blit clip_tier 0/1/2 and hoisted glyph placement match r
     kept: KeptGlyphs::new(),
     want_ux: 0.0,
     rephase_pending: false,
+    want_at: -1.0,
+    rephase_waits: false,
   }
   let prev_ink_r = glass_paint.ink_r
   glass_paint.ink_r = 0.0

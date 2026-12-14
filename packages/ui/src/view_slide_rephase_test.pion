@@ -146,8 +146,10 @@ fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, of
   debug_assert(view_slide_deferrals.v - d0 >= steps / 2, "expected the off-phase frames drawn from the glyphs kept, got \{view_slide_deferrals.v - d0}")
   if steps % 2 == 1 {
     debug_assert(slide_pending() > 0, "expected blocks owed their phase after the slide")
-    // (a wake asked for at once: the next frame paints them at their phase)
-    debug_assert(g().wake_at >= 0.0 && g().wake_at <= g().clock, "expected a wake owed to settle the slid words")
+    // (the next frame's paint owed, a moment its paint waits for come: it paints them at their phase)
+    debug_assert(paint_base.wake >= 0.0 && paint_base.wake <= g().clock, "expected the next frame's paint owed to settle the slid words")
+    // (never a wake of the frame's own at a moment past: it would stand before the tree's next one)
+    debug_assert(g().wake_at < 0.0 || g().wake_at > g().clock, "expected no wake at a moment already past, got \{g().wake_at} at \{g().clock}")
     // (as a wake: never a paint said changed, which takes the display's next frame for one painted alone)
     debug_assert(!paint_left(), "expected no paint said owed for the slid words: \{paint_said.v}")
   }
@@ -472,4 +474,212 @@ test "words a drag slides draw no glyph on the host while the pointer is held, a
   debug_assert(slide_glyph_count() > g0, "expected the new phase drawn as it let go")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest once let go: \{t.rest_why()}")
+}
+
+///|
+/// A column of `text` centred in a width `w` (as slide_app's, the clock read while `moving` holds), its root kept in
+/// `root_at` for what a test asks of the tree at a moment, and `ink` a colour of a box beside it nothing of the words reads.
+fn slide_app_rooted(w : signals::Signal[Double], text : String, moving : signals::Signal[Bool], root_at : signals::Ref[Option[view::View]], ink : signals::Signal[Int64]) -> Unit {
+  set_view_app(fn(root) {
+    root_at.v = Some(root)
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(clock) {
+        let _ = clock.width(fn() {
+          if moving.get() {
+            let _ = clock.drawn_while(fn(_) { true })
+          }
+          Some(1.0)
+        })
+      })
+      let _ = p.box(fn(other) {
+        let _ = other.width(10.0).height(10.0).ground(fn() { ink.get() })
+      })
+      let _ = p.width(fn() { Some(w.get()) }).align_items(view::Along::Middle)
+      let _ = p.box(fn(v) { let _ = v.words(text, look=view::words_plain) })
+    })
+  })
+}
+
+test "words drawn off their phase as they slide hide none of the tree's moments: a step it waits for comes at its moment" {
+  // (a block drawn at its last phase owes the next frame's paint; a wake of the frame's own at its moment, already past
+  // once the frame ends, would stand before the tree's next step (Tree::wake, taken only where sooner) and a run would
+  // pass over it to its end)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let mv = signals::signal(true)
+  let root_at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let ink = signals::signal(0x000000FFL)
+  slide_app_rooted(w, "Sliding past a step", mv, root_at, ink)
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  let step_at = t.time() + 16.0 + 40.0
+  let came : Array[Double] = []
+  match root_at.v {
+    Some(r) => {
+      let _ = r.at_moment(step_at, fn() { came.push(t.time()) })
+    }
+    None => debug_assert(false, "expected the root")
+  }
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 1, "expected the block drawn off its phase as it slid")
+  debug_assert(g().wake_at < 0.0 || g().wake_at > g().clock, "expected no wake at a moment already past, got \{g().wake_at} at \{g().clock}")
+  t.run_for(100.0)
+  debug_assert(came.length() == 1, "expected the step to come once, came \{came.length()} times")
+  debug_assert((came[0] - step_at).abs() < 1.0e-6, "expected the step at \{step_at}, came at \{came[0]}")
+}
+
+test "words drawn off their phase as they slide, painted again at the same moment, are drawn as that moment's paint drew them" {
+  // (an event's frame at the moment of the frame before, or a frame owed drawn at once: what one moment draws never
+  // hangs on how many times it is painted; still sliding, the block is not taken as come to rest)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let mv = signals::signal(true)
+  let root_at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let ink = signals::signal(0x000000FFL)
+  slide_app_rooted(w, "Painted twice at one moment", mv, root_at, ink)
+  t.draw()
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 1, "expected the block drawn off its phase as it slid")
+  let at = t.time()
+  let xs = slide_row_xs(t)
+  let g0 = slide_glyph_count()
+  let d0 = view_slide_deferrals.v
+  ink.set(0x102030FFL)
+  t.draw()
+  debug_assert(t.time() == at, "expected the same moment painted again")
+  debug_assert(slide_pending() == 1, "expected the block still drawn off its phase at the same moment, not taken as come to rest")
+  debug_assert(view_slide_deferrals.v > d0, "expected the block painted again")
+  debug_assert(slide_glyph_count() == g0, "expected no glyph drawn by the host at the same moment, \{slide_glyph_count() - g0} drawn")
+  let xs2 = slide_row_xs(t)
+  debug_assert(xs2.length() == xs.length() && (xs2[0] - xs[0]).abs() < 1.0e-6, "expected the words where that moment's paint drew them: \{xs[0]} then \{xs2[0]}")
+  // (and come to rest as before: the clock let go, the next frame takes the phase)
+  mv.set(false)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 0, "expected the words at their phase once at rest")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+}
+
+///|
+/// A handle dragged across beside a column `w` wide (as wide as the drag says), its centred words, and a button above it
+/// (`pressed` counting its presses): the drag's words test's app.
+fn slide_drag_app(w : signals::Signal[Double], x0 : Double, text : String) -> Unit {
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(button) {
+        let _ = button.width(600.0).height(40.0).on_press(fn() { () })
+      })
+      let _ = p.box(fn(handle) {
+        let _ = handle
+        .width(600.0)
+        .height(60.0)
+        .on_drag(fn(d) { w.set(300.0 + (d.wx - x0) * 2.0 / 3.0) }, captures=true)
+      })
+      let _ = p.box(fn(col) {
+        let _ = col.width(fn() { Some(w.get()) }).align_items(view::Along::Middle)
+        let _ = col.box(fn(v) { let _ = v.words(text, look=view::words_plain) })
+      })
+    })
+  })
+}
+
+test "words a drag slid ask a frame for their phase however the hold ends, the host asked for none of its own" {
+  // (raw pointer events, no frame drawn after them by the test: a host draws only what is asked of it)
+  for ending in ["up", "cancel", "lost"] {
+    let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+    let w = signals::signal(300.0)
+    let x0 = 100.0
+    slide_drag_app(w, x0, "Dragged then let go")
+    t.draw()
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    t.press_at(x0, 70.0)
+    t.hold_move(x0 + 20.0, 70.0)
+    t.hold_move(x0, 70.0)
+    t.hold_move(x0 + 1.0, 70.0)
+    debug_assert(slide_pending() == 1, "\{ending}: expected the block drawn off its phase while dragged")
+    t.set_frame_requested(false)
+    match ending {
+      "up" => finger(2, x0 + 1.0, 70.0)
+      "cancel" => finger(3, x0 + 1.0, 70.0)
+      _ => view_hold_lost()
+    }
+    debug_assert(t.frame_requested(), "\{ending}: expected a frame asked for the words' phase as the drag ended")
+    t.frame(ms=16.0)
+    debug_assert(slide_pending() == 0, "\{ending}: expected the words at their phase in that frame")
+    if ending == "lost" {
+      finger(3, x0 + 1.0, 70.0)
+    }
+    t.frame(ms=16.0)
+    debug_assert(t.at_rest(), "\{ending}: expected rest: \{t.rest_why()}")
+  }
+}
+
+test "words moved while a press is held, or a hold called off, are not sliding: taken at their phase at once" {
+  // (a press held on a node, or a hold of nothing's (Nowhere), moves nothing on: words moved meanwhile by something else
+  // rest where they are; drawn off their phase they would wait for a frame its letting go never asks for)
+  for held in ["press", "nowhere"] {
+    let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
+    let w = signals::signal(300.0)
+    let x0 = 100.0
+    slide_drag_app(w, x0, "Moved under a held press")
+    t.draw()
+    t.check_looks(false)
+    t.frame(ms=16.0)
+    if held == "press" {
+      t.press_at(x0, 20.0)
+      debug_assert(view_held.v is Some(ViewHeld::Node(_)), "expected the press held on the button")
+    } else {
+      t.press_at(x0, 70.0)
+      t.hold_move(x0 + 20.0, 70.0)
+      view_hold_lost()
+      debug_assert(view_held.v is Some(Nowhere), "expected the drag called off")
+    }
+    let d0 = view_slide_deferrals.v
+    w.set(300.0 + 3.0 * slide_px)
+    t.frame(ms=16.0)
+    debug_assert(view_slide_deferrals.v == d0, "\{held}: expected nothing drawn off its phase")
+    debug_assert(slide_pending() == 0, "\{held}: expected the words at their phase at once")
+    t.set_frame_requested(false)
+    finger(2, x0, if held == "press" { 20.0 } else { 70.0 })
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    debug_assert(t.at_rest(), "\{held}: expected rest: \{t.rest_why()}")
+  }
+}
+
+test "blocks waiting their turn at rest while the clock still goes ask a frame each, checked against the frame built whole" {
+  // (moved in one frame, then still while something else reads the clock: at rest, past the frame's share they wait
+  // their turn; the reference paint of each frame owes them as the frame's own did, a frame asked)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=1400.0, scale=1.5)
+  let w = signals::signal(300.0)
+  let texts : Array[String] = []
+  for i in 0..<50 {
+    texts.push(slide_unique(i, 12))
+  }
+  let mv = signals::signal(true)
+  slide_app(w, texts, moving=mv)
+  t.draw()
+  t.check_looks(true)
+  t.frame(ms=16.0)
+  w.set(300.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() >= 50, "expected all 50 drawn off their phase as they moved")
+  let mut frames = 0
+  while slide_pending() > 0 && frames < 100 {
+    t.set_frame_requested(false)
+    t.frame(ms=16.0)
+    frames = frames + 1
+    if slide_pending() > 0 {
+      debug_assert(t.frame_requested(), "frame \{frames}: expected a frame asked for the \{slide_pending()} blocks waiting their turn")
+    }
+  }
+  debug_assert(slide_pending() == 0, "expected every block settled with the clock still going")
+  debug_assert(frames > 1, "expected the settling spread over frames")
+  mv.set(false)
 }
