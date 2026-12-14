@@ -44,7 +44,7 @@ MBUI_WIN=390x844 "$1" area-held
 MBUI_WIN=390x844 "$1" area-min
 GDK_SCALE=2 MBUI_WIN=390x460 "$1" area-inset
 GDK_SCALE=2 MBUI_WIN=390x460 "$1" area-min
-"$1" area-inset
+MBUI_APP_ID=dev.invar.AreaSetup "$1" area-inset
 # Composited, GTK draws its decorations' shadow outside the window, and its own title bar where asked (GTK_CSD=1)
 if command -v xcompmgr >/dev/null; then
   xcompmgr >/dev/null 2>&1 &
@@ -79,6 +79,21 @@ if [[ -n $wm ]]; then
   MBUI_WIN=390x844 "$1" area-inset
   MBUI_WIN=390x844 "$1" area-framed
   GTK_CSD=1 MBUI_WIN=390x844 "$1" area-min
+  places="$XDG_STATE_HOME/dev.invar.PlaceTest/window-places"
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-save
+  test -s "$places"
+  [[ -f $places && ! -L $places && $(stat -c %a "$places") == 600 ]]
+  places_leftovers=("$places".*)
+  (( ${#places_leftovers[@]} == 0 ))
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-reopen
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-reopen
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-set-frame
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-max-save
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-max-reopen
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-max-reopen-held
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" place-max-reopen-hidden
+  printf broken > "$places"
+  MBUI_APP_ID=dev.invar.PlaceTest "$1" default
 else
   echo 'linux_role_size_test: SKIP WM transitions (no openbox)'
 fi

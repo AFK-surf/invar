@@ -133,6 +133,9 @@ static int first_hidden_bare;  // the first hidden as it closed while another wa
 static int window_hidden;
 // what is on its way to hide the first again, called off as it is brought back (linux_app.c first_hides_called_off)
 static void (*life_before_bring_back)(void);
+// optional primary-window placement hooks supplied by linux_app.c
+static void (*life_before_present)(void);
+static void (*life_before_put_away)(void);
 // the first hidden to the icon as it was minimized (@hostapi.set_hide_to_tray, linux_app.c linux_minimize_to_tray):
 // brought back should the icon go (on_watcher_gone)
 static int tray_hidden;
@@ -149,6 +152,7 @@ static void bring_back(void) {
     g_clear_pointer(&activation_token, g_free);
   }
   gtk_widget_set_visible(win_slots[0].win, TRUE);
+  if (life_before_present) life_before_present();
   gtk_window_present(GTK_WINDOW(win_slots[0].win));
   window_hidden = 0;
   tray_hidden = 0;
@@ -187,6 +191,7 @@ static int put_away(void) {
     if (!beside) return 0;
     fprintf(stdout, "linux: closed, hidden while a window beside it is open\n");
     fflush(stdout);
+    if (life_before_put_away) life_before_put_away();
     first_hidden_bare = 1;
     gtk_widget_set_visible(win_slots[0].win, FALSE);
     app_state();
@@ -194,6 +199,7 @@ static int put_away(void) {
   }
   fprintf(stdout, "linux: put away, to its icon\n");
   fflush(stdout);
+  if (life_before_put_away) life_before_put_away();
   // (put away before it goes, so what its going tells already says it: op 8's | 4)
   if (put_away_at < 0) put_away_at = boot_ms();
   gtk_widget_set_visible(win_slots[0].win, FALSE);

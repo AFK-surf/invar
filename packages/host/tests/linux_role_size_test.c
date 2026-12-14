@@ -1,6 +1,7 @@
 // Run each phase in a fresh GTK process under a private X server and state directory.
 #include <gtk/gtk.h>
 #include <gdk/x11/gdkx.h>
+#include <X11/Xlib.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,8 @@ extern void mb_host_run(moonbit_string_t, mb_frame_fn, mb_pointer_fn, mb_wheel_f
 extern int32_t mb_host_windows(int32_t, int32_t, moonbit_string_t);
 extern void mb_host_window_set_level(int32_t, int32_t);
 extern void mb_host_window_set_visible(int32_t, int32_t);
+extern void mb_host_window_set_frame(int32_t, double, double, double, double);
+extern void mb_host_window_hide(void);
 extern int32_t mb_host_set_outside(mb_outside_fn);
 extern void mb_host_exit(int32_t);
 extern void mb_host_present(float *, int32_t, double, double, double);
@@ -462,7 +465,158 @@ static void area_begin(void) {
   if (!strcmp(phase, "area-held")) g_timeout_add(300, area_show, NULL);
 }
 
+static void x11_root_pos(GtkWindow *win, int *out_x, int *out_y) {
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(win));
+  assert(surf && GDK_IS_X11_SURFACE(surf));
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *dpy = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surf));
+  Window xid = gdk_x11_surface_get_xid(surf);
+  Window root = gdk_x11_display_get_xrootwindow(gdk_surface_get_display(surf));
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  Window child = 0;
+  int rx = 0, ry = 0;
+  assert(XTranslateCoordinates(dpy, xid, root, 0, 0, &rx, &ry, &child));
+  *out_x = rx;
+  *out_y = ry;
+}
+
+static void x11_move_resize(GtkWindow *win, int x, int y, int w, int h) {
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(win));
+  assert(surf && GDK_IS_X11_SURFACE(surf));
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *dpy = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surf));
+  Window xid = gdk_x11_surface_get_xid(surf);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  XMoveResizeWindow(dpy, xid, x, y, (unsigned int)w, (unsigned int)h);
+  XSync(dpy, False);
+}
+
+static GtkWindow *primary_window(void) {
+  GListModel *list = gtk_window_get_toplevels();
+  assert(g_list_model_get_n_items(list) >= 1);
+  GtkWindow *win = g_list_model_get_item(list, 0);
+  g_object_unref(win);
+  return win;
+}
+
+static int place_step;
+static GtkWindow *place_primary, *place_role;
+
+static gboolean place_tick(gpointer unused) {
+  (void)unused;
+  if (!strcmp(phase, "place-save")) {
+    if (place_step == 0) {
+      place_primary = primary_window();
+      place_role = open_role("placed", "", 340, 260);
+      place_step = 1;
+      return G_SOURCE_CONTINUE;
+    }
+    if (place_step == 1) {
+      x11_move_resize(place_primary, 200, 120, 1040, 620);
+      x11_move_resize(place_role, 380, 260, 520, 340);
+      place_step = 2;
+      return G_SOURCE_CONTINUE;
+    }
+    if (place_step == 2) {
+      int px = 0, py = 0, rx = 0, ry = 0;
+      x11_root_pos(place_primary, &px, &py);
+      x11_root_pos(place_role, &rx, &ry);
+      fprintf(stderr, "place-save: primary=(%d,%d) role=(%d,%d)\n", px, py, rx, ry);
+      check_size(place_primary, 1040, 620);
+      check_size(place_role, 520, 340);
+      gtk_window_close(place_role);
+      place_step = 3;
+      return G_SOURCE_CONTINUE;
+    }
+    mb_host_exit(0);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(phase, "place-reopen")) {
+    if (place_step == 0) {
+      place_primary = primary_window();
+      place_role = open_role("placed", "", 520, 340);
+      place_step = 1;
+      return G_SOURCE_CONTINUE;
+    }
+    int px = 0, py = 0, rx = 0, ry = 0;
+    x11_root_pos(place_primary, &px, &py);
+    x11_root_pos(place_role, &rx, &ry);
+    fprintf(stderr, "place-reopen: primary=(%d,%d) role=(%d,%d)\n", px, py, rx, ry);
+    check_size(place_primary, 1040, 620);
+    check_size(place_role, 520, 340);
+    assert(px >= 198 && px <= 210 && py >= 120 && py <= 160);
+    assert(rx >= 378 && rx <= 390 && ry >= 258 && ry <= 290);
+    mb_host_exit(0);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(phase, "place-set-frame")) {
+    if (place_step == 0) {
+      place_primary = primary_window();
+      mb_host_window_set_frame(0, 60, 80, 700, 420);
+      mb_host_window_show();
+      mb_host_request_frame();
+      place_step = 1;
+      return G_SOURCE_CONTINUE;
+    }
+    if (!gtk_widget_get_mapped(GTK_WIDGET(place_primary))) return G_SOURCE_CONTINUE;
+    if (place_step == 1) {
+      place_step = 2;
+      return G_SOURCE_CONTINUE;
+    }
+    int px = 0, py = 0;
+    x11_root_pos(place_primary, &px, &py);
+    fprintf(stderr, "place-set-frame: primary=(%d,%d)\n", px, py);
+    assert(px >= 58 && px <= 70 && py >= 80 && py <= 115);
+    mb_host_exit(0);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(phase, "place-max-save")) {
+    if (place_step == 0) {
+      place_primary = primary_window();
+      // Keep a secondary window open so close-request on the primary routes through
+      // linux_life.h on_close -> put_away() instead of exiting immediately.
+      place_role = open_role("", "", 340, 260);
+      gtk_window_maximize(place_primary);
+      place_step = 1;
+      return G_SOURCE_CONTINUE;
+    }
+    if (place_step == 1) {
+      if (!gtk_window_is_maximized(place_primary) || !gtk_widget_get_mapped(GTK_WIDGET(place_role)))
+        return G_SOURCE_CONTINUE;
+      gtk_window_close(place_primary);
+      place_step = 2;
+      return G_SOURCE_CONTINUE;
+    }
+    assert(!gtk_widget_get_visible(GTK_WIDGET(place_primary)));
+    mb_host_exit(0);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(phase, "place-max-reopen") ||
+      !strcmp(phase, "place-max-reopen-held") ||
+      !strcmp(phase, "place-max-reopen-hidden")) {
+    place_primary = primary_window();
+    if (place_step == 0 && (!strcmp(phase, "place-max-reopen-held") || !strcmp(phase, "place-max-reopen-hidden"))) {
+      mb_host_window_show();
+      mb_host_request_frame();
+      place_step = 1;
+      return G_SOURCE_CONTINUE;
+    }
+    if (!gtk_window_is_maximized(place_primary)) {
+      if (++place_step < 25) return G_SOURCE_CONTINUE;
+    }
+    fprintf(stderr, "%s: maximized=%d\n", phase, gtk_window_is_maximized(place_primary));
+    assert(gtk_window_is_maximized(place_primary));
+    mb_host_exit(0);
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_REMOVE;
+}
+
 static gboolean exercise(gpointer unused) {
+  if (!strncmp(phase, "place-", 6)) {
+    g_timeout_add(150, place_tick, NULL);
+    return G_SOURCE_REMOVE;
+  }
   if (!strncmp(phase, "area-", 5)) {
     area_begin();
     return G_SOURCE_REMOVE;
@@ -564,6 +718,10 @@ int main(int argc, char **argv) {
     if (!strcmp(phase, "area-min")) area_min_w = 300, area_min_h = 400;
     mb_host_window_setup(area_min_w, area_min_h, 640, 480, inset);
     if (!strcmp(phase, "area-held")) mb_host_window_hold();
+  } else if (!strcmp(phase, "place-max-reopen-held") || !strcmp(phase, "place-set-frame")) {
+    mb_host_window_hold();
+  } else if (!strcmp(phase, "place-max-reopen-hidden")) {
+    mb_host_window_hide();
   }
   g_idle_add(exercise, NULL);
   mb_host_run(pion_mb_str_from_utf8("Primary", 7), frame, pointer, wheel, key, text);
