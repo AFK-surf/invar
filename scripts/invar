@@ -1938,10 +1938,12 @@ def _sole_framework_signals(payload):
 
 def _workspace_dep_fields(pkg_toml, name):
     """The `[workspace.dependencies]` entry `name` a member's `{ workspace = true }` inherits, as
-    (workspace root dir, {field: value}) from the nearest pion.toml above `pkg_toml` declaring
-    `[workspace]`; None when there is no such root or entry. Raises OSError / UnicodeDecodeError /
-    _TomlError when a manifest on the way cannot be read with certainty."""
-    cur = os.path.dirname(os.path.dirname(os.path.realpath(pkg_toml)))
+    (workspace root dir, {field: value}) from the nearest pion.toml declaring `[workspace]`, starting
+    at `pkg_toml` itself (a root package that is also its own workspace root) and going up; None when
+    there is no such root, or the nearest one lacks the entry (an outer workspace is never consulted).
+    Raises OSError / UnicodeDecodeError / _TomlError when a manifest on the way cannot be read with
+    certainty."""
+    cur = os.path.dirname(os.path.realpath(pkg_toml))
     while True:
         ws_toml = os.path.join(cur, "pion.toml")
         if os.path.isfile(ws_toml):

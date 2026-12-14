@@ -1413,6 +1413,50 @@ def check_e008_lookalike_signals_pkg():
     )
     return ["[PASS] e008_pure_signals_pkg: errors=0", "[PASS] e008_lookalike_signals_pkg: code=INVAR_E008_REACTIVE_MUT_CAPTURE"]
 
+def check_e008_self_root_workspace_signals():
+    # The usual one-repository layout: the root pion.toml is both the app's [package] and the [workspace]
+    # root, and its own `signals = { workspace = true }` inherits its own [workspace.dependencies] entry.
+    # A struct read only through its `signals::Signal` field is clean; the same entry renaming `signals`
+    # (`package = "mysig"`, a mutable look-alike) stays E008.
+    signals_dir = os.path.join(root_dir, "packages", "signals")
+    view_dir = os.path.join(root_dir, "packages", "view")
+
+    def write_app(name, ws_signals):
+        app = os.path.join(tmp_dir, name)
+        os.makedirs(os.path.join(app, "src"))
+        with open(os.path.join(app, "pion.toml"), "w") as f:
+            f.write(f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n[workspace]\nmembers = []\n\n'
+                    f'[workspace.dependencies]\nsignals = {ws_signals}\n\n[dependencies]\n'
+                    f'signals = {{ workspace = true }}\nview = {{ path = "{view_dir}" }}\n')
+        with open(os.path.join(app, "src", "m.pion"), "w") as f:
+            f.write('import "signals"\nimport "view"\n\npub struct RootWsModel {\n  s : signals::Signal[Int]\n}\n\n'
+                    'pub fn root_ws(root : view::View, k : RootWsModel) -> Unit {\n'
+                    '  let _ = root.words(view::Live::By(fn() -> String { k.s.get().to_string() }), look=view::words_plain)\n}\n')
+        return app
+
+    clean = write_app("self_root_ws", f'{{ path = "{signals_dir}" }}')
+    renamed = write_app("self_root_ws_renamed", '{ path = "mysig", package = "mysig" }')
+    os.makedirs(os.path.join(renamed, "mysig", "src"))
+    with open(os.path.join(renamed, "mysig", "pion.toml"), "w") as f:
+        f.write('[package]\nname = "mysig"\nversion = "0.1.0"\n')
+    with open(os.path.join(renamed, "mysig", "src", "s.pion"), "w") as f:
+        f.write("pub struct Signal[T] {\n  mut v : T\n}\n\npub fn Signal::get[T](self : Signal[T]) -> T {\n  self.v\n}\n")
+    crc, cdata = run_audit(clean, ["--require-reactive"])
+    cra = cdata.get("reactive_audit", {})
+    cerr = [d for d in cdata.get("diagnostics", []) if d.get("severity") == "error"]
+    assert cra.get("ran") is True and cra.get("closures_checked", 0) >= 1, (
+        f"self_root_ws: reactive audit did not check the closure: {cra}"
+    )
+    assert crc == 0 and cerr == [], f"self_root_ws: expected 0 errors, got {cerr}"
+    rc, data = run_audit(renamed, ["--require-reactive"])
+    assert data.get("reactive_audit", {}).get("ran") is True, f"self_root_ws_renamed: reactive audit did not run: {data}"
+    e008 = [d for d in data.get("diagnostics", []) if d.get("code") == "INVAR_E008_REACTIVE_MUT_CAPTURE"]
+    assert rc != 0 and len(e008) == 1 and "RootWsModel" in e008[0].get("message", ""), (
+        f"self_root_ws_renamed: expected 1 E008 on RootWsModel, got {data.get('diagnostics')}"
+    )
+    return ["[PASS] e008_self_root_workspace_signals: errors=0",
+            "[PASS] e008_self_root_workspace_signals_renamed: code=INVAR_E008_REACTIVE_MUT_CAPTURE"]
+
 def check_linux_vmhwm_header_parity():
     p1 = os.path.join(root_dir, "packages", "bench", "compat", "linux_vmhwm.h")
     p2 = os.path.join(root_dir, "packages", "bench_gpu", "compat", "linux_vmhwm.h")
@@ -1428,6 +1472,7 @@ tasks = [
     ("linux_vmhwm_header_parity", check_linux_vmhwm_header_parity),
     ("worker_non_send_spawn_rejected", check_worker_non_send_spawn_rejected),
     ("e008_lookalike_signals_pkg", check_e008_lookalike_signals_pkg),
+    ("e008_self_root_workspace_signals", check_e008_self_root_workspace_signals),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
     ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc)),
     ("require_reactive_no_reactive", lambda: check_degraded("require_reactive_no_reactive", ["--no-reactive", "--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED")),

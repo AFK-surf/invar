@@ -450,6 +450,38 @@ class GlassGate(unittest.TestCase):
         os.remove(os.path.join(root, "pion.toml"))
         self.assertTrue(CLI._app_uses_glass(member))
 
+    def test_self_root_workspace_dependency(self):
+        # the app's own pion.toml is both its [package] and the [workspace] root: its own
+        # `{ workspace = true }` entries inherit its own [workspace.dependencies], paths against itself
+        def root_toml(ws_deps, deps="wrapped = { workspace = true }\n"):
+            self.app.write("pion.toml", '[package]\nname = "desk"\nversion = "0.1.0"\n\n[workspace]\nmembers = []\n\n'
+                           f'[workspace.dependencies]\n{ws_deps}\n[dependencies]\n{deps}')
+
+        root_toml('wrapped = { path = "../wrapped" }\n')
+        self.write_pkg("wrapped")
+        self.assertFalse(self.uses())
+        self.write_pkg("wrapped", 'lg = { path = "../lg_somewhere" }\n')
+        self.assertTrue(self.uses())
+        # a cycle back into the app itself (and through itself again) ends, clean or glass
+        self.write_pkg("wrapped", 'desk = { path = "../sample_app" }\n')
+        self.assertFalse(self.uses())
+        root_toml('wrapped = { path = "../wrapped" }\nmore = { path = "../more" }\n',
+                  'wrapped = { workspace = true }\nmore = { workspace = true }\n')
+        self.write_pkg("more", 'lg = { path = "../lg_somewhere" }\n')
+        self.assertTrue(self.uses())
+        self.write_pkg("more", 'wrapped = { path = "../wrapped" }\n')
+        self.assertFalse(self.uses())
+        # the nearest [workspace] decides: an entry it lacks is not looked up in an outer workspace
+        with open(os.path.join(self._td.name, "pion.toml"), "w") as f:
+            f.write('[workspace]\nmembers = ["sample_app"]\n\n[workspace.dependencies]\n'
+                    'wrapped = { path = "wrapped" }\nmore = { path = "more" }\n')
+        root_toml('other = { path = "../wrapped" }\n', 'wrapped = { workspace = true }\n')
+        self.assertTrue(self.uses())
+        self.assertIsNone(CLI._workspace_dep_fields(self.app.path("pion.toml"), "wrapped"))
+        root_toml('wrapped = { path = "../wrapped" }\n', 'wrapped = { workspace = true }\n')
+        self.assertEqual(CLI._workspace_dep_fields(self.app.path("pion.toml"), "wrapped"),
+                         (os.path.realpath(self.app.root), {"path": "../wrapped"}))
+
     def test_duplicate_keys_fail_closed(self):
         self.app.write("pion.toml", '[package]\nname = "sample_app"\n\n[dependencies]\n'
                        'x = { path = "../a" }\nx = { path = "../b" }\n')
@@ -545,6 +577,19 @@ class GlassGate(unittest.TestCase):
                     f.write(text)
             ws_member = App.__new__(App)
             ws_member.root = os.path.join(ws, "desk")
+            # the app's own pion.toml is also the workspace root its `{ workspace = true }` entries inherit from
+            lg_dir = os.path.join(CLI.INVAR_ROOT, "packages", "lg")
+            for name, wrapped_deps in (("self_root_clean", ""), ("self_root_glass", f'lg = {{ path = "{lg_dir}" }}\n')):
+                a = App(os.path.join(td, name))
+                a.write("pion.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n[workspace]\nmembers = []\n\n'
+                        '[workspace.dependencies]\nwrapped = { path = "../wrapped" }\n\n'
+                        '[dependencies]\nwrapped = { workspace = true }\n')
+                a.write("src/main.pion", 'pub fn n() -> Int { 1 }\n')
+                a.write("../wrapped/pion.toml", f'[package]\nname = "wrapped"\nversion = "0.1.0"\n\n[dependencies]\n{wrapped_deps}')
+                if name == "self_root_clean":
+                    self_root_clean = a
+                else:
+                    self_root_glass = a
             dup = App(os.path.join(td, "dup"))
             dup.write("pion.toml", '[package]\nname = "dup"\n\n[dependencies]\nx = { path = "../a" }\nx = { path = "../b" }\n')
             thirdparty = App(os.path.join(td, "thirdparty"))
@@ -559,7 +604,8 @@ class GlassGate(unittest.TestCase):
             base = [sys.executable, INVAR_CLI, "audit", "--no-reactive", "--json"]
             runs = [("plain", base, plain), ("glassy", base, glassy), ("desk", base, desk), ("dup", base, dup),
                     ("locked", base, locked), ("thirdparty", base, thirdparty), ("inline_dup", base, inline_dup),
-                    ("ws_member", base, ws_member),
+                    ("ws_member", base, ws_member), ("self_root_clean", base, self_root_clean),
+                    ("self_root_glass", base, self_root_glass),
                     ("desk_pionc", [sys.executable, INVAR_CLI, "audit", "--json"], desk)]
             procs = {k: subprocess.Popen(argv + [a.root], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                      for k, argv, a in runs}
@@ -578,7 +624,9 @@ class GlassGate(unittest.TestCase):
         scroll = "App tests missing `scroll_faults` / `assert_scrollable` audit gate"
         nested = "App tests missing `lg::assert_no_nested_glass` audit gate"
         self.assertEqual(w006(out["plain"]), [scroll])
-        for k in ("glassy", "desk", "desk_pionc", "dup", "locked", "thirdparty", "inline_dup", "ws_member"):
+        self.assertEqual(w006(out["self_root_clean"]), [scroll])
+        for k in ("glassy", "desk", "desk_pionc", "dup", "locked", "thirdparty", "inline_dup", "ws_member",
+                  "self_root_glass"):
             self.assertEqual(w006(out[k]), sorted([nested, scroll]), k)
         if locked_unreadable:
             self.assertFalse(out["locked"]["ok"])
@@ -611,6 +659,16 @@ class StructSignalsDep(unittest.TestCase):
                                                  '[workspace]\nmembers = ["app"]\n\n[workspace.dependencies]\n'
                                                  'signals = { path = "s", package = "mysig" }\n'})))
         self.assertFalse(self.check(dict(src, **{"ws/app/pion.toml": ws_dep})))
+        # the package's own pion.toml is the workspace root: its own entry decides, renamed or missing
+        self_root = '[package]\nname = "app"\n\n[workspace]\nmembers = []\n\n[workspace.dependencies]\n{}\n[dependencies]\n'
+        outer = {"ws/pion.toml": '[workspace]\nmembers = ["app"]\n\n[workspace.dependencies]\nsignals = { path = "s" }\n'}
+        for ws_entry, ok in (('signals = { path = "s" }\n', True),
+                             ('signals = { path = "s", package = "mysig" }\n', False),
+                             ('signals.path = "s"\nsignals.package = "mysig"\n', False),
+                             ('other = { path = "s" }\n', False)):
+            toml = self_root.format(ws_entry) + "signals = { workspace = true }\n"
+            self.assertEqual(self.check(dict(src, **{"ws/app/pion.toml": toml})), ok, ws_entry)
+            self.assertEqual(self.check(dict(src, **outer, **{"ws/app/pion.toml": toml})), ok, ws_entry)
 
 
 class Cli(unittest.TestCase):
