@@ -17,8 +17,8 @@
 //    and restarts in software on a rejected GPU transfer.
 // 7. Progressive streaming: playback stops only when pictures starve and restarts with 2 s of media after the playhead
 //    in every track; read-ahead keeps 2 MB pieces in flight per window and a short seek keeps them; 4 KB answers
-//    tell the view at most every 100 ms; real Media Foundation plays multi-MB MP4s fed at 2x, 0.45x and (moov at
-//    the end) 2x their bitrate to the end, logging the measured gaps, stops and restarts.
+//    tell the view at most every 100 ms; real Media Foundation plays multi-MB MP4s fed at 2x, 0.75x, 0.45x and
+//    (moov at the end) 2x their bitrate to the end, logging the measured gaps, stops and restarts.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -3174,6 +3174,134 @@ static void check_rebuffer() {
   }
 }
 
+// Answers every read asked for with zeros, then checks again, until playback restarts or nothing more is asked.
+static int feed_until_resumed(ReadTest &t, RebufferEngine &engine, uint64_t total, uint64_t &fed) {
+  std::vector<uint8_t> zeros(WinMediaCache::kMaxChunk, 0);
+  int rounds = 0;
+  for (; rounds < 40 && t.player.io_paused; ++rounds) {
+    win_player_io_buffering_on(&t.v, &engine);
+    int asked = 0;
+    for (int rid = t.next(); rid != 0; rid = t.next()) {
+      if (rid < 0) continue;
+      size_t n = (size_t)t.request[1];
+      if (n > zeros.size()) return -1;
+      win_player_read_answer(&t.v, rid, zeros.data(), (int32_t)n, (double)total, 0);
+      fed += n;
+      ++asked;
+    }
+    if (!asked && t.player.io_paused) break;
+  }
+  return rounds;
+}
+
+static uint64_t cached_end_at(WinMediaCache *c, uint64_t off) {
+  EnterCriticalSection(&c->mu);
+  uint64_t end = c->cached_end_locked(off);
+  LeaveCriticalSection(&c->mu);
+  return end;
+}
+
+// A restart waits for a whole read-ahead window cached from each playhead: read-ahead must bring in exactly that, even
+// when the playhead is just after the demuxer's position.
+static void check_play_windows() {
+  const uint64_t MB = 1024u * 1024u;
+  // 80 Mbit/s faststart: the demuxer stopped at the end of a 16 KB moov, the first sample 8 bytes later. 2 s of media
+  // (20 MB) is more than read-ahead brings in, so only a full window from the first sample lets it play.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    const uint64_t first = 16392, big = 10 * MB, total = first + 10 * big;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    engine.paused = true;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.timing.chunks = one_second_chunks(first, big, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)total;
+    s->pos = 16384;
+    s->allow_prefetch = true;
+    LeaveCriticalSection(&t.cache->mu);
+    uint64_t fed = 0;
+    int rounds = feed_until_resumed(t, engine, total, fed);
+    uint64_t end = cached_end_at(t.cache, first);
+    vlog("80 Mbit/s faststart start: %d rounds, %llu bytes fed, cached to %llu, paused %d", rounds,
+         (unsigned long long)fed, (unsigned long long)end, (int)p.io_paused);
+    CHECK(rounds >= 0 && end >= first + WinMediaCache::kReadAhead);
+    CHECK(!p.io_paused && engine.plays == 1);
+  }
+  // 20 Mbit/s with a 3.8 MB moov first: the first sample is under half a window past the demuxer's position, and the
+  // window from the position alone leaves 4.2 MB (1.7 s) after it.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    const uint64_t first = 3984588, sec = 5 * MB / 2, total = first + 10 * sec;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    engine.paused = true;
+    p.video = p.visible = p.want_play = p.io_paused = true;
+    p.timing.chunks = one_second_chunks(first, sec, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)total;
+    s->pos = 0;
+    s->allow_prefetch = true;
+    LeaveCriticalSection(&t.cache->mu);
+    uint64_t fed = 0;
+    int rounds = feed_until_resumed(t, engine, total, fed);
+    uint64_t end = cached_end_at(t.cache, first);
+    vlog("20 Mbit/s 3.8 MB moov start: %d rounds, %llu bytes fed, cached to %llu, paused %d", rounds,
+         (unsigned long long)fed, (unsigned long long)end, (int)p.io_paused);
+    CHECK(rounds >= 0 && end >= first + 2 * sec);
+    CHECK(!p.io_paused && engine.plays == 1);
+  }
+  // Play pressed while paused (or a seek landing while playing) at 3 s with 256 KB after it cached: it waits for
+  // 2 s of media like the first play, with read-ahead going even where a scrub left it off, then plays.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    const uint64_t total = 10 * MB;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    v.pos = 3000.0;
+    engine.paused = true;
+    engine.now_s = 3.0;
+    p.video = p.visible = p.want_play = true;
+    p.timing.chunks = one_second_chunks(0, MB, 10, 900.0);
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)total;
+    s->pos = 3 * MB;
+    s->allow_prefetch = false;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 3 * MB + 256 * 1024);
+    CHECK(win_player_start_waits(&v));
+    CHECK(s->allow_prefetch);
+    EnterCriticalSection(&t.cache->mu);
+    bool asked = !t.cache->active_reads.empty();
+    LeaveCriticalSection(&t.cache->mu);
+    CHECK(asked);
+    win_player_enter_start_wait(&v);
+    CHECK(p.io_paused && p.io_start_waits == 1 && p.io_pause_anchor == 3 * MB && engine.plays == 0);
+    uint64_t fed = 0;
+    int rounds = feed_until_resumed(t, engine, total, fed);
+    vlog("paused play at 3 s: %d rounds, %llu bytes fed, paused %d", rounds, (unsigned long long)fed, (int)p.io_paused);
+    CHECK(rounds >= 0 && !p.io_paused && engine.plays == 1 && cached_end_at(t.cache, 3 * MB) >= 5 * MB);
+    // 3 s cached after the playhead, or the very end: no wait.
+    set_cached(t.cache, 0, 6 * MB);
+    CHECK(!win_player_start_waits(&v));
+    set_cached(t.cache, 0, 3 * MB);
+    v.pos = 9980.0;
+    CHECK(!win_player_start_waits(&v));
+  }
+}
+
 static void check_stream_windows() {
   const uint64_t SC = WinMediaCache::kStreamChunk;
   // Read-ahead left behind by a demuxer that moved without cancelling (old windows) is dropped once the playhead's
@@ -3960,6 +4088,7 @@ int main(void) {
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bframes_mp4));
     if (!bframes_mp4.empty()) check_streaming(bframes_mp4);
     check_rebuffer();
+    check_play_windows();
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
     if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);

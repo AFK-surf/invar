@@ -1076,12 +1076,14 @@ inline bool WinMediaCache::prefetch_ahead_locked(WinByteStream *owner, uint64_t 
 
 // (under mu) read ahead of everything playback will need next: the demuxer's position and, once known, the samples at
 // the video and audio playheads (a file that stores audio apart from video needs both, and a moov at the end leaves
-// the demuxer's position there until it asks for the first sample).
+// the demuxer's position there until it asks for the first sample). Each playhead gets its own whole window, even
+// just after the demuxer's position: a restart waits for kReadAhead cached from the playhead itself (the window
+// read on from the position alone stops short of that), and reads already cached or in flight are only joined.
 inline bool WinMediaCache::prefetch_play_locked(WinByteStream *owner) {
   if (!owner) return false;
   bool notify = prefetch_ahead_locked(owner, owner->pos);
   for (uint64_t off : owner->play_off) {
-    if (off == UINT64_MAX || (off >= owner->pos && off < owner->pos + kReadAhead / 2)) continue;
+    if (off == UINT64_MAX || off == owner->pos) continue;
     if (prefetch_ahead_locked(owner, off)) notify = true;
   }
   return notify;
@@ -2743,10 +2745,17 @@ static void win_player_fail(View *v, const char *why, HRESULT hr) {
   win_player_update_timer();
 }
 
+static bool win_player_start_waits(View *v);
+static void win_player_enter_start_wait(View *v);
+
 static void win_player_resume_if_paused(View *v) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !p->engine || !v->ready || v->failed || v->closed || p->recovering || !p->want_play || p->io_paused ||
       p->scrubbing || p->seeking || p->has_pending_seek || p->engine->IsEnded() || !p->engine->IsPaused()) {
+    return;
+  }
+  if (win_player_start_waits(v)) {  // a seek landed short of 2 s of media: wait for it like the first play
+    win_player_enter_start_wait(v);
     return;
   }
   if (!p->seek_drive) p->engine->SetPlaybackRate(p->rate);
@@ -3412,22 +3421,46 @@ static bool win_player_seek_complete(View *v, Engine *engine, DWORD ev) {
                                fabs(engine->GetCurrentTime() - p->seek_seconds) <= 1e-7);
 }
 
-// Whether playback about to start for the first time should first wait for bytes: progressive bytes with a sample
-// table, nothing to seek, and win_player_resume_ready_locked (the test of any restart) saying not yet.
+// Whether playback about to start from a stop (the first play, a play pressed while paused, a seek landing while
+// playing) should first wait for bytes: progressive bytes with a sample table, nothing to seek, and
+// win_player_resume_ready_locked (the test of any restart) saying not yet. Saying so, it has read-ahead going.
 static bool win_player_start_waits(View *v) {
   WinPlayer *p = v->player;
   if (p->all_bytes || !p->cache || !p->stream || p->scrubbing || p->seeking || p->has_pending_seek || v->dur <= 0.0 ||
-      (p->timing.chunks.empty() && p->timing.audio_chunks.empty()) || v->pos >= v->dur - 50.0)
+      (p->timing.chunks.empty() && p->timing.audio_chunks.empty()))
     return false;
+  double pos = (std::max)(isfinite(v->pos) ? v->pos : 0.0,
+                          p->engine ? win_player_position_ms(p->engine->GetCurrentTime(), v->dur) : 0.0);
+  if (!isfinite(pos)) pos = 0.0;
+  if (pos >= v->dur - 50.0) return false;
   ULONGLONG blocked_ms = 0;
   uint64_t blocked_off = 0, blocked_end = 0;
   bool io_blocked = p->cache->stream_blocked_io(p->stream.Get(), &blocked_ms, &blocked_off, &blocked_end);
   bool notify = false;
   EnterCriticalSection(&p->cache->mu);
-  bool ready = win_player_resume_ready_locked(v, v->pos, io_blocked, blocked_off, blocked_end, GetTickCount64(), notify);
+  p->stream->allow_prefetch = true;  // not scrubbing: ready while a scrub ran left it off
+  bool ready = win_player_resume_ready_locked(v, pos, io_blocked, blocked_off, blocked_end, GetTickCount64(), notify);
   LeaveCriticalSection(&p->cache->mu);
   if (notify) p->cache->schedule_notify();
   return !ready;  // the same test as any restart
+}
+
+// Hold playback that win_player_start_waits stopped like any stop for bytes: the check plays once they are cached.
+static void win_player_enter_start_wait(View *v) {
+  WinPlayer *p = v->player;
+  ULONGLONG now = GetTickCount64();
+  p->io_paused = true;
+  ++p->io_start_waits;
+  p->io_pause_since = now;
+  EnterCriticalSection(&p->cache->mu);
+  p->io_pause_anchor = p->io_pause_need_end = p->stream ? p->stream->pos : 0;
+  p->io_pause_given = p->cache->given;
+  LeaveCriticalSection(&p->cache->mu);
+  vlog("view %d: waits for %.0f ms of media before playing (%.0f ms cached)", v->vid, WinPlayer::kIoResumePlayMs,
+       v->ahead);
+  win_player_refresh_state(v);
+  win_player_update_timer();
+  stood(v);
 }
 
 static void win_player_on_mf_event_ui(void *arg) {
@@ -3509,17 +3542,7 @@ static void win_player_on_mf_event_ui(void *arg) {
         }
         if (p->want_play && win_player_start_waits(v)) {
           // Not enough of the start yet: wait for it like any restart, instead of playing two frames and stopping.
-          ULONGLONG now = GetTickCount64();
-          p->io_paused = true;
-          ++p->io_start_waits;
-          p->io_pause_since = now;
-          EnterCriticalSection(&p->cache->mu);
-          p->io_pause_anchor = p->io_pause_need_end = p->stream ? p->stream->pos : 0;
-          p->io_pause_given = p->cache->given;
-          LeaveCriticalSection(&p->cache->mu);
-          vlog("view %d: waits for %.0f ms of media before playing (%.0f ms cached)", v->vid,
-               WinPlayer::kIoResumePlayMs, v->ahead);
-          win_player_refresh_state(v);
+          win_player_enter_start_wait(v);
         } else if (p->want_play) {
           p->engine->SetPlaybackRate(p->rate);
           HRESULT hr = p->engine->Play();
@@ -3916,6 +3939,11 @@ static void win_player_control(View *v, int op, double value) {
           win_player_do_seek(v);
           if (v->failed || p->recovering) return;
         }
+        // Paused short of 2 s of media: wait for it like the first play, instead of playing and stopping again (a
+        // seek just made that landed at once waits already).
+        if (!p->io_paused && !p->seeking && !p->has_pending_seek && p->engine->IsPaused() && win_player_start_waits(v))
+          win_player_enter_start_wait(v);
+        if (p->io_paused) break;
         if (!p->seek_drive) p->engine->SetPlaybackRate(p->rate);
         hr = p->engine->Play();
         if (FAILED(hr)) return win_player_fail(v, "the player cannot resume", hr);
