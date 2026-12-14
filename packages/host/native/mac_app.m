@@ -3947,6 +3947,9 @@ double mb_host_window_corner_at(int k) {
   return mb_host_window_corner();
 }
 
+// The display's corner `k` where the window reaches it (@hostapi.display_corner_at): the window's frame's.
+double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
+
 // The press under way drags the window (the app's top row: @hostapi.window_drag); the second of a double click there
 // (the first the window's too), what the system's title bar does on a double click, as AppKit's frame does it for its
 // own (fill, zoom, minimize or nothing, as set in the system's settings; the press's modifiers as there); where the

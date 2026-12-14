@@ -4017,6 +4017,8 @@ void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
 // bar.
 double mb_host_window_corner(void) { return 0; }
 double mb_host_window_corner_at(int k) { (void)k; return 0; }
+// The display's corner `k` where the window reaches it (@hostapi.display_corner_at): the window's.
+double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
 int32_t mb_host_window_backdrop_supported(void) { return 0; }
 int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 

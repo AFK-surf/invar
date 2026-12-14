@@ -1,0 +1,32 @@
+///|
+test "display_corner_at: a Tester's display corners, apart from the window's" {
+  let t = Tester::tree(fn(r) { r.width(100.0).height(100.0) |> ignore }, w=100.0, h=100.0, display_corners=[
+    40.0, 41.0, 42.0, 43.0,
+  ])
+  t.frame()
+  debug_assert(window_corner_at(0) == 0.0, "the window's corner left square")
+  debug_assert(window_corner() == 0.0, "the corner rule's root left square")
+  debug_assert(display_corner_at(0) == 40.0, "top left")
+  debug_assert(display_corner_at(1) == 41.0, "top right")
+  debug_assert(display_corner_at(2) == 42.0, "bottom right")
+  debug_assert(display_corner_at(3) == 43.0, "bottom left")
+  debug_assert(display_corner_at(6) == 42.0, "k & 3")
+  t.dispose()
+}
+
+///|
+test "display_corner_at: one display corner for all four, else the window's" {
+  let t = Tester::tree(fn(r) { r.width(100.0).height(100.0) |> ignore }, w=100.0, h=100.0, display_corner=48.0)
+  t.frame()
+  for k in 0..<4 {
+    debug_assert(display_corner_at(k) == 48.0, "display_corner at all four")
+  }
+  t.dispose()
+  let u = Tester::tree(fn(r) { r.width(100.0).height(100.0) |> ignore }, w=100.0, h=100.0, window_corners=[
+    8.0, 16.0, 16.0, 8.0,
+  ])
+  u.frame()
+  debug_assert(display_corner_at(0) == 8.0, "none said: the window's corner 0")
+  debug_assert(display_corner_at(1) == 16.0, "none said: the window's corner 1")
+  u.dispose()
+}

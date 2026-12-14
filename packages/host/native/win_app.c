@@ -6453,6 +6453,9 @@ double mb_host_window_corner_at(int k) {
   return mb_host_window_corner();
 }
 
+// The display's corner `k` where the window reaches it (@hostapi.display_corner_at): the window's frame's.
+double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
+
 // The press under way moves the window (the app's top row), as the title bar's would (Windows' own move, its snapping
 // at the screen's edges among it); the second press of a double click there, the first one the window's too, what the
 // title bar's double click does: maximized, or back as it was.
