@@ -1731,6 +1731,7 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
     if taping() {
       input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
     }
+    view_slide_hand_settle()
     return
   }
   // (what the pointer is over, the tree brought to the event's moment for it: once a batch of moves, at its last, what
@@ -1776,6 +1777,8 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
   if kind == 0 || kind == 4 || kind == 15 {
     downs_made.v = downs_made.v + 1
   }
+  // (words drawn at their last phase as the hand moved them, the hand let go now: a frame owed for their phase)
+  view_slide_hand_settle()
 }
 
 ///|

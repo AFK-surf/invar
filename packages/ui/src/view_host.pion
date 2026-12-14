@@ -363,6 +363,11 @@ struct ViewBlock {
   // drawn still at the phase of `ux` since: Ctx::view_glyph_phase_ok, a block sliding drawn from the glyphs it has)
   mut want_ux : Double
   mut rephase_pending : Bool
+  // (the moment its words were first drawn from `want_ux` while it slid: a paint of the same moment again draws them as
+  // that one did, Ctx::view_glyph_phase_ok)
+  mut want_at : Double
+  // (drawn at its last phase as it waits its turn at rest, not as it slides: a frame asked for it, view_slide_owe)
+  mut rephase_waits : Bool
 }
 
 ///|
@@ -1963,7 +1968,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
   view_slide_spent.v = 0
-  view_slide_moving.v = tree.clock_read() || self.down || view_holds()
+  view_slide_clock.v = tree.clock_read()
+  view_slide_moving.v = view_slide_clock.v || self.down || view_dragging()
+  // (a paint drawn again to count what it would draw (dry_run_glyphs) leaves what the frame's own owed)
+  if !dry_run_glyphs.v {
+    view_slide_hand_owed.v = false
+  }
   if paint_phase.v == 1 && !shooting.v && !rec_whole.v && dr.mode == 0 && paint_ahead_able() {
     // Runs on structural/scroll/scale/glyph-move/layout-ahead changes; purely clock-driven motion (`moved_place`,
     // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text` so steady-state
@@ -6387,6 +6397,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     ux: glyph_origin_x.v - glyphs_carried[0],
     want_ux: glyph_origin_x.v - glyphs_carried[0],
     rephase_pending: false,
+    want_at: -1.0,
+    rephase_waits: false,
     drawn_mid_x: drawn_mid_x,
     drawn_mid_y: drawn_mid_y,
     ground_n: ground_n,
@@ -6543,7 +6555,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         }
         // (a block sliding, drawn at the phase it keeps till it comes to rest (Ctx::view_glyph_phase_ok): nothing asked
         // ahead for the phase it passes through, only for the one it rests at)
-        if s == 1.0 && origin_x != b.want_ux {
+        if s == 1.0 && (origin_x != b.want_ux || (view_slide_moving.v && b.rephase_pending && !b.rephase_waits && b.want_at == self.clock)) {
           return false
         }
         let gn = b.glyphs.length()
@@ -6758,6 +6770,7 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
       b.ux = origin_x
       b.want_ux = origin_x
       b.rephase_pending = false
+      b.rephase_waits = false
     }
     return ok
   }
@@ -6778,6 +6791,7 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
     b.ux = origin_x
     b.want_ux = origin_x
     b.rephase_pending = false
+    b.rephase_waits = false
   }
   ok
 }
@@ -6858,19 +6872,55 @@ fn slide_whole_px(d : Double, sc : Double) -> Double {
 ///|
 /// Block `b` drawn this frame at the phase it keeps (`b.ux`), its words' origin `origin_x` now: Ctx::view_drawn_at
 /// composes its glyphs moved by whole pixels from there (view_slide_deferred), its row and the list it is in drawn anew
-/// (what they drew is not to be kept), and a frame owed in which it is taken at its phase.
-fn view_slide_defer(b : ViewBlock, origin_x : Double) -> Unit {
-  view_slide_deferred.v = true
-  view_slide_d.v = origin_x - b.ux
+/// (what they drew is not to be kept), and the next frame's paint owed to it (view_slide_owe).
+fn view_slide_defer(b : ViewBlock, origin_x : Double, waits~ : Bool) -> Unit {
   view_slide_deferrals.v = view_slide_deferrals.v + 1
   b.rephase_pending = true
+  b.rephase_waits = waits
+  view_slide_owe(b, origin_x, waits~)
+}
+
+///|
+/// Block `b` drawn at the phase it keeps with its words' origin at `origin_x` (view_slide_defer), and what that owes:
+/// the next frame that comes painted (paint_base.wake, now: what its paint waits for has come), never a wake of the
+/// frame's own at a moment already past (Ctx::wake_at_time), which stands before every later one (the tree's next step,
+/// a motion's end: Tree::wake is taken only where sooner) and has a host draw a frame at once for it alone; nor what the
+/// paint read told changed (paint_said), which would take that frame for one painted alone and leave a layout the clock
+/// moves (a sheet sliding by a closed-form way) not laid out. While the clock is followed that frame comes of itself;
+/// while only the hand moves on (a drag, an old view's pointer down) it comes with the hand's next event, and as the hand
+/// lets go one is asked for (view_slide_hand_settle); a block waiting its turn at rest (`waits`) asks for it.
+fn view_slide_owe(b : ViewBlock, origin_x : Double, waits~ : Bool) -> Unit {
+  view_slide_deferred.v = true
+  view_slide_d.v = origin_x - b.ux
   ride_spoil()
   list_drawn_anew()
-  // (owed as a moment the paint waits for, now (looks_wake's paint_base.wake): painted at the next frame that comes, a
-  // frame asked for where none would; never what the paint read told changed (paint_said), which would take the frame
-  // after for one painted alone and leave a layout the clock moves (a sheet sliding by a closed-form way) not laid out)
   let c = g()
-  c.wake_at_time(c.clock, later=true, loc="view_host.pion@view_slide_defer")
+  if paint_base.wake < 0.0 || c.clock < paint_base.wake {
+    paint_base.wake = c.clock
+  }
+  if waits {
+    c.request_frame(loc="view_host.pion@view_slide_owe")
+  } else if !view_slide_clock.v {
+    view_slide_hand_owed.v = true
+  }
+}
+
+///|
+/// Whether a drag of the tree's own holds the pointer (on_drag, a scroll): what moves on with the hand. A press held on a
+/// node, or a hold called off (Nowhere: a second finger past what it takes, the window left), moves nothing on.
+fn view_dragging() -> Bool {
+  view_held.v is Some(Dragging(_))
+}
+
+///|
+/// As the hand's event is taken (pointer_event_now, view_hold_lost): where blocks were drawn at their last phase as only
+/// the hand moved on (view_slide_owe) and it moves on no more (let go, called off, the drag become a hold of nothing's),
+/// a frame owed, in which they are taken at their phase: none of the ways a hold ends need ask for one of its own.
+fn view_slide_hand_settle() -> Unit {
+  if view_slide_hand_owed.v && !g().down && !view_dragging() {
+    view_slide_hand_owed.v = false
+    h_frame_owed()
+  }
 }
 
 ///|
@@ -6878,7 +6928,7 @@ fn view_slide_defer(b : ViewBlock, origin_x : Double) -> Unit {
 /// what its glyphs are drawn at): moved by whole pixels, the same; else taken at their new phase (view_rephase_at). While
 /// the block slides (`slide`: drawn as big as laid out, unturned, in a frame that is not a shot nor recorded whole; its
 /// origin moved since the frame before while something still moves on after this frame, view_slide_moving: the tree's
-/// clock followed or the pointer held, view_holds) and a glyph of the new phase is not in the atlas yet, none is drawn by the host
+/// clock followed or the hand moving on, view_dragging) and a glyph of the new phase is not in the atlas yet, none is drawn by the host
 /// now: the block is drawn at the phase it
 /// has, moved by whole pixels (view_slide_defer), and taken at its phase once it comes to rest, as many such glyphs a
 /// frame as view_slide_budget lets (the rest asked ahead and taken in the frames after).
@@ -6886,6 +6936,7 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_s
   if ride_whole(origin_x - b.ux, base_sc) {
     b.want_ux = origin_x
     b.rephase_pending = false
+    b.rephase_waits = false
     return true
   }
   if !plain {
@@ -6895,13 +6946,8 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_s
   // the block's state, the frame's share or what is owed touched)
   if looks_ref_pass.v {
     if b.rephase_pending && b.want_ux == origin_x {
-      view_slide_deferred.v = true
-      view_slide_d.v = origin_x - b.ux
-      ride_spoil()
-      list_drawn_anew()
-      // (the wake the frame's own paint asked for, asked again: this paint puts the paint's wakes back first)
-      let c = g()
-      c.wake_at_time(c.clock, later=true, loc="view_host.pion@view_slide_defer")
+      // (what the frame's own paint owed, owed again as it owed it: this paint puts the paint's wakes back first)
+      view_slide_owe(b, origin_x, waits=b.rephase_waits)
       return true
     }
     return self.view_rephase_at(b, origin_x, sc, zoom)
@@ -6917,10 +6963,15 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_s
   if !glyphs_still(b.kept, base_sc) {
     return false
   }
-  if origin_x != b.want_ux && view_slide_moving.v {
-    // (sliding: drawn as it is, nothing drawn by the host for it now)
-    b.want_ux = origin_x
-    view_slide_defer(b, origin_x)
+  // (sliding: drawn as it is, nothing drawn by the host for it now. Painted again at the moment it was first drawn so
+  // (an event's frame at the moment of the frame before, a frame drawn again where it was owed): drawn as that paint
+  // drew it, not taken as come to rest, or what is drawn at one moment would hang on how many times it was painted)
+  if view_slide_moving.v && (origin_x != b.want_ux || (b.rephase_pending && b.want_at == self.clock)) {
+    if origin_x != b.want_ux {
+      b.want_ux = origin_x
+      b.want_at = self.clock
+    }
+    view_slide_defer(b, origin_x, waits=false)
     return true
   }
   // (at rest: since the last frame, or here, nothing moving on by the clock or the hand after this frame (the frame a
@@ -6935,7 +6986,7 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_s
   if paint_phase.v == 1 && paint_ahead_able() {
     view_rephase_ask_ahead(b, origin_x, sc)
   }
-  view_slide_defer(b, origin_x)
+  view_slide_defer(b, origin_x, waits=true)
   true
 }
 
@@ -9437,6 +9488,7 @@ fn view_hold_lost() -> Unit {
       tree.event(view_moment(), fn() { tree.hold_lost_in(0) })
       // (the shape of what the pointer is over now, the hold's no more)
       view_cursor_tell()
+      view_slide_hand_settle()
     }
     _ => ()
   }

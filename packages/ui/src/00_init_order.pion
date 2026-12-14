@@ -2540,9 +2540,17 @@ let view_slide_deferred : signals::Ref[Bool] = signals::ref_new(false)
 let view_slide_d : signals::Ref[Double] = signals::ref_new(0.0)
 
 // invar-process-global: per-paint scratch (Ctx::view_paint): whether anything still moves as the frame is painted
-// (the window's tree's clock followed, or a pointer held: an old view's or the tree's own, view_holds), so a block whose words moved since the frame before may yet
-// move on; else this frame is where it rests
+// (the window's tree's clock followed, or the hand: an old view's pointer down or a drag of the tree's, view_dragging),
+// so a block whose words moved since the frame before may yet move on; else this frame is where it rests
 let view_slide_moving : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: per-paint scratch (Ctx::view_paint): whether the window's tree's clock was followed as the
+// frame was painted (view_slide_moving's part the frames come of themselves for)
+let view_slide_clock : signals::Ref[Bool] = signals::ref_new(false)
+
+// a window's (window_kept.pion, beside view_held): blocks drawn at their last phase as only the hand moved on, owed a
+// frame as it lets go (view_slide_hand_settle); put back as each paint of the tree begins
+let view_slide_hand_owed : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: diagnostic counter: blocks drawn at their last phase while they slid or waited their turn
 let view_slide_deferrals : signals::Ref[Int] = signals::ref_new(0)
