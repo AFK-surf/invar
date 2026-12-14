@@ -13,6 +13,7 @@ WORKFLOW = ".github/workflows/win-shaders.yml"
 BOTH = (
     WORKFLOW,
     "scripts/ci-win-relevant.py",
+    "scripts/ci-main-reuse.py",
     "packages/host/pion.toml",
     "packages/host/compat/**",
     "packages/host/native/**",
@@ -71,7 +72,7 @@ def relevant(job, path):
 # Expected jobs for each path, including changes outside the cache keys.
 CASES = {
     ("shaders", "embed"): (
-        WORKFLOW, "scripts/ci-win-relevant.py", "packages/host/pion.toml",
+        WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py", "packages/host/pion.toml",
         "packages/host/native/win_render.cpp", "packages/host/native/win_app.c",
         "packages/host/native/win_shaders_baked.h", "packages/host/native/win.h",
         "packages/host/native/film_none.c", "packages/host/native/first_window.h",

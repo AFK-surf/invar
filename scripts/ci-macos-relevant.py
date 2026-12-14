@@ -103,6 +103,7 @@ SELF_TEST = {
     "scripts/invar": False,
     "examples/embed_host/run_smoke.sh": True,
     "scripts/ci-trim-cas.py": True,
+    "scripts/ci-main-reuse.py": True,
     "scripts/ci-install-linux-deps.sh": False,
     ".github/workflows/ci.yml": True,
     ".github/workflows/win-shaders.yml": False,
