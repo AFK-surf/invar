@@ -44,6 +44,13 @@ rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
 subdir = "packages/jpeg"
 
 [[package]]
+name = "json"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:updater-v0.1.2"
+rev = "570b394f4f828fb05b4db8e9ae7d2a666d1e7dd8"
+subdir = "packages/json"
+
+[[package]]
 name = "ordered_collections"
 git = "https://github.com/AFK-surf/pion-packages.git"
 ref = "tag:ordered_collections-v0.1.0"

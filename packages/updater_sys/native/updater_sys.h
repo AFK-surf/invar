@@ -38,6 +38,9 @@ int32_t up_lock_release(int64_t handle);
 // Returns 1 if path exists (without following final symlink if symlink_ok != 0), 0 otherwise.
 int32_t up_exists(const char *path);
 int32_t up_is_dir(const char *path);
+// Kind of `path` itself, never following a final symlink / reparse point:
+// 0 missing, 1 regular file, 2 directory, 3 symlink or reparse point, 4 anything else.
+int32_t up_path_kind(const char *path);
 int32_t up_is_exec(const char *path);
 int32_t up_set_exec(const char *path);
 int32_t up_is_writable_dir(const char *dir_path);

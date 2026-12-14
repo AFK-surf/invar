@@ -54,6 +54,7 @@ pub fn cmd_verify_manifest(args : Array[String]) -> Int {
   let allow_downgrade = has_flag(args, "--allow-downgrade")
   let require_expiry = !has_flag(args, "--no-require-expiry")
   let platform_opt = parse_flag(args, "--platform")
+  let channel = parse_flag(args, "--channel").unwrap_or("")
 
   let bad_builds : Array[Int64] = match parse_flag(args, "--state-dir") {
     Some(sd) => match load_state_strict(sd) {
@@ -85,6 +86,7 @@ pub fn cmd_verify_manifest(args : Array[String]) -> Int {
         kind,
         current_version,
         current_build=current_build,
+        expected_channel=channel,
         target=platform,
         current_os=current_os,
         now_unix=now_unix,
@@ -123,6 +125,7 @@ pub fn cmd_verify_manifest(args : Array[String]) -> Int {
         kind,
         current_version,
         current_build=current_build,
+        expected_channel=channel,
         current_os=current_os,
         now_unix=now_unix,
         require_expiry=require_expiry,
@@ -196,6 +199,7 @@ pub fn cmd_stage(args : Array[String]) -> Int {
   let allow_downgrade = has_flag(args, "--allow-downgrade")
   let require_expiry = !has_flag(args, "--no-require-expiry")
   let explicit_current = parse_i64_flag(args, "--current-build", 0L)
+  let channel = parse_flag(args, "--channel").unwrap_or("")
 
   let ring = match build_key_ring(args) {
     Ok(r) => r
@@ -249,6 +253,7 @@ pub fn cmd_stage(args : Array[String]) -> Int {
     kind,
     "0.1." + current_build.to_string(),
     current_build=current_build,
+    expected_channel=channel,
     current_os=current_os,
     now_unix=now_unix,
     require_expiry=require_expiry,

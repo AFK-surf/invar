@@ -541,6 +541,15 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    build_one update_delta_test "$OUT_DIR/update_delta_test" \
+      cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/update_delta_test.c \
+      -o "$OUT_DIR/update_delta_test"
+    run_t "$OUT_DIR/update_delta_test"
+  ) > "$TEST_LOG_DIR/update-delta.log" 2>&1 &
+  PID_UPDATE_DELTA=$!
+
+  (
+    set -euo pipefail
     build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_tray_panel_test.m \
@@ -621,6 +630,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_BANDS" || AN_FAIL=1
   wait "$PID_EMBED_RECEIPT" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
+  wait "$PID_UPDATE_DELTA" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
   wait "$PID_APPLE_MIDI" || AN_FAIL=1
@@ -630,7 +640,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \

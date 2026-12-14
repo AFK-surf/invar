@@ -12,6 +12,15 @@ test "updater_sys basic filesystem, atomic write, sha256, lock, and env roundtri
   debug_assert(exists(f), "file exists")
   debug_assert(file_size(f) == 11L, "file_size matches")
   debug_assert(read_file_text(f).unwrap_or("") == "hello invar", "read_file_text matches")
+  debug_assert(path_kind(f) == PathKind::File, "path_kind file")
+  debug_assert(path_kind(tmp) == PathKind::Dir, "path_kind dir")
+  debug_assert(path_kind(tmp + "/no-such-entry") == PathKind::Missing, "path_kind missing")
+  if os_name() != "windows" {
+    let link = tmp + "/hello.link"
+    debug_assert(spawn_wait("/bin/ln", ["ln", "-s", f, link], timeout_ms=5000L) == Ok(0), "ln -s ran")
+    debug_assert(path_kind(link) == PathKind::Link, "path_kind does not follow a symlink")
+    debug_assert(is_dir(tmp), "is_dir still follows")
+  }
 
   // SHA-256("hello invar")
   let sha = file_sha256(f).unwrap_or("")

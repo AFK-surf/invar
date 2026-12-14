@@ -94,6 +94,13 @@ int main(int argc, char **argv) {
   char *got = up_read_file(fpath, &rlen);
   check(got != NULL && rlen == (int64_t)strlen(payload) && strcmp(got, payload) == 0, "read_file matches");
   up_free(got);
+  check(up_path_kind(root) == 2, "path_kind dir");
+  check(up_path_kind(fpath) == 1, "path_kind file");
+  {
+    char missing[640];
+    snprintf(missing, sizeof missing, "%s/no-such-entry", root);
+    check(up_path_kind(missing) == 0, "path_kind missing");
+  }
 
   // Known SHA-256 of "abc"
   char abc_path[600];
