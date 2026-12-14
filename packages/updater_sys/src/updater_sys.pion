@@ -21,6 +21,7 @@ extern "C" fn up_lock_release(handle : Int64) -> Int
 
 extern "C" fn up_exists(path : Ptr) -> Int
 extern "C" fn up_is_dir(path : Ptr) -> Int
+extern "C" fn up_path_kind(path : Ptr) -> Int
 extern "C" fn up_is_exec(path : Ptr) -> Int
 extern "C" fn up_set_exec(path : Ptr) -> Int
 extern "C" fn up_is_writable_dir(dir_path : Ptr) -> Int
@@ -260,6 +261,32 @@ pub fn is_dir(path : String) -> Bool {
   let r = up_is_dir(path.as_cstr())
   let _ = path.length()
   r != 0
+}
+
+/// What `path` itself is, never following a final symlink (or, on Windows, reparse point).
+#derive(Eq)
+pub enum PathKind {
+  Missing
+  File
+  Dir
+  Link
+  Other
+}
+
+pub fn path_kind(path : String) -> PathKind {
+  let r = up_path_kind(path.as_cstr())
+  let _ = path.length()
+  if r == 1 {
+    PathKind::File
+  } else if r == 2 {
+    PathKind::Dir
+  } else if r == 3 {
+    PathKind::Link
+  } else if r == 4 {
+    PathKind::Other
+  } else {
+    PathKind::Missing
+  }
 }
 
 pub fn is_exec(path : String) -> Bool {

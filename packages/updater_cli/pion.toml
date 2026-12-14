@@ -7,5 +7,8 @@ license = "MIT"
 collections = { path = "../collections" }
 codec = { path = "../codec" }
 zip = { path = "../zip" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.1", subdir = "packages/crypto" }
 updater_sys = { path = "../updater_sys" }
 updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.2", subdir = "packages/updater" }
+# The JSON package `updater_pkg` itself is built with (same tag): `sign_canonical_payload` takes its `Json`.
+updater_json = { package = "json", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.1.2", subdir = "packages/json" }

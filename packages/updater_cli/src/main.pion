@@ -7,6 +7,9 @@
 // - `launch-slot`: Windows/Linux immutable versioned slots + thin stub launcher with trial health-gate & auto-rollback
 // - `commit-health`: writes atomic health receipt `{build, pid, nonce}` and commits healthy trial
 // - `recover`: idempotent, identity-verified crash recovery from interrupted WAL transaction state
+// - `make-delta`: `SFDELTA1` delta from an installed tree (or one old file) to a release's raw package, applied back
+//   before it is written
+// - `sign-manifest`: Ed25519-signs a release payload into the feed `verify-manifest` accepts (`--print-pubkey`)
 
 import "updater_sys"
 
@@ -40,6 +43,10 @@ fn main() -> Unit {
     cmd_commit_health(sub)
   } else if cmd == "recover" {
     cmd_recover(sub)
+  } else if cmd == "make-delta" {
+    cmd_make_delta(sub)
+  } else if cmd == "sign-manifest" {
+    cmd_sign_manifest(sub)
   } else {
     updater_sys::write_stderr("unknown command: " + cmd + "\n" + usage_line() + "\n")
     2

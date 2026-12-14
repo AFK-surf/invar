@@ -197,6 +197,19 @@ int32_t up_is_dir(const char *path) {
   return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
 }
 
+int32_t up_path_kind(const char *path) {
+  if (!path || !*path) return 0;
+  wchar_t *w = utf8_to_wide(path);
+  if (!w) return 0;
+  DWORD a = GetFileAttributesW(w);
+  free(w);
+  if (a == INVALID_FILE_ATTRIBUTES) return 0;
+  if (a & FILE_ATTRIBUTE_REPARSE_POINT) return 3;
+  if (a & FILE_ATTRIBUTE_DIRECTORY) return 2;
+  if (a & FILE_ATTRIBUTE_DEVICE) return 4;
+  return 1;
+}
+
 int32_t up_is_exec(const char *path) {
   wchar_t *w = utf8_to_wide(path);
   if (!w) return 0;

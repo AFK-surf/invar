@@ -1,0 +1,617 @@
+// Release-side subcommands for `invar-updater`, the counterparts of what the desktop hosts verify and apply:
+// - `make-delta`: an `SFDELTA1` delta from an installed tree (or one old file) to the next release's raw package,
+//   checked by applying it before it is written.
+// - `sign-manifest`: a release payload signed with an Ed25519 seed into the feed `verify-manifest` accepts.
+// Both are thin layers over `updater_pkg` (`encode_delta_bytes` / `apply_delta_bytes`, `sign_canonical_payload` /
+// `verify_envelope`): the wire formats live there, never here.
+
+import "codec"
+import "collections"
+import "crypto"
+import "updater_json"
+import "updater_pkg"
+import "updater_sys"
+
+let MAX_WALK_DEPTH : Int = 64
+let MAX_SEED_FILE_BYTES : Int64 = 4096L
+
+// The limits `updater_pkg` parses signed payloads with: a payload they refuse is refused here before it is signed.
+fn release_json_limits() -> updater_json::JsonLimits {
+  updater_json::JsonLimits::{
+    max_depth: 32,
+    max_bytes: 1048576,
+    max_elements: 16384,
+    max_string_bytes: 262144,
+    duplicate_keys: updater_json::DuplicateKeyPolicy::Reject,
+  }
+}
+
+fn emit_json(v : updater_json::Json) -> Unit {
+  match updater_json::stringify(v) {
+    Ok(s) => updater_sys::write_stdout(s + "\n")
+    Err(_) => updater_sys::write_stderr("internal error: output JSON\n")
+  }
+}
+
+// Byte-wise (UTF-8) order, the same on every host.
+fn cmp_utf8(a : String, b : String) -> Int {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  let n = if x.length() < y.length() { x.length() } else { y.length() }
+  for i in 0..<n {
+    let p = x[i].to_int() & 0xFF
+    let q = y[i].to_int() & 0xFF
+    if p != q {
+      return if p < q { -1 } else { 1 }
+    }
+  }
+  if x.length() < y.length() {
+    -1
+  } else if x.length() > y.length() {
+    1
+  } else {
+    0
+  }
+}
+
+// `text` cut at every `sep`, each piece as it is (nothing trimmed, empty pieces kept): at least one piece.
+fn split_raw(text : String, sep : Int) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  for i in 0..=text.length() {
+    if i == text.length() || (text.code_unit_at(i) & 0xFF) == sep {
+      out.push(text.slice(start, i))
+      start = i + 1
+    }
+  }
+  out
+}
+
+fn split_list(text : String, sep : Int) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  for i in 0..=text.length() {
+    if i == text.length() || (text.code_unit_at(i) & 0xFF) == sep {
+      let item = updater_pkg::trim_ascii(text.slice(start, i))
+      if item.length() > 0 {
+        out.push(item)
+      }
+      start = i + 1
+    }
+  }
+  out
+}
+
+// A relative path a delta may name and an applier will read: `check_delta_path`'s rules, every directory on the way a
+// real directory (no symlink) and the file itself a regular file.
+fn check_tree_file(root : String, rel : String) -> Result[Unit, String] {
+  match updater_pkg::check_delta_path(rel) {
+    Ok(_) => ()
+    Err(e) => return Err(e.to_string())
+  }
+  let mut at = root
+  let parts = split_raw(rel, 47)
+  for i in 0..<parts.length() {
+    at = join_path(at, parts[i])
+    let kind = updater_sys::path_kind(at)
+    if i + 1 < parts.length() {
+      if kind != updater_sys::PathKind::Dir {
+        return Err("not a plain directory on the way to " + rel)
+      }
+    } else if kind != updater_sys::PathKind::File {
+      return Err("not a regular file: " + rel)
+    }
+  }
+  Ok(())
+}
+
+// Every regular file under `dir`, as `/`-separated paths relative to `root`; symlinks and special files are passed
+// over (an applier never reads them), a name no delta may carry is an error.
+fn walk_tree(
+  root : String,
+  rel : String,
+  depth : Int,
+  files : Array[String],
+  skipped : Array[String],
+) -> Result[Unit, String] {
+  if depth > MAX_WALK_DEPTH {
+    return Err("directory tree deeper than " + MAX_WALK_DEPTH.to_string() + " levels at " + rel)
+  }
+  let dir = if rel.length() == 0 { root } else { join_path(root, rel) }
+  let names = updater_sys::list_dir(dir)
+  for i in 0..<names.length() {
+    let child = if rel.length() == 0 { names[i] } else { rel + "/" + names[i] }
+    match updater_pkg::check_delta_path(child) {
+      Ok(_) => ()
+      Err(e) => return Err(e.to_string())
+    }
+    match updater_sys::path_kind(join_path(root, child)) {
+      updater_sys::PathKind::Dir => walk_tree(root, child, depth + 1, files, skipped)?
+      updater_sys::PathKind::File => files.push(child)
+      _ => skipped.push(child)
+    }
+  }
+  Ok(())
+}
+
+fn concat_bytes(parts : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for i in 0..<parts.length() {
+    total = total + parts[i].length()
+  }
+  let out = Bytes::new(total)
+  let mut at = 0
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    for j in 0..<p.length() {
+      out[at + j] = p[j]
+    }
+    at = at + p.length()
+  }
+  out
+}
+
+/// What `make-delta` read and wrote.
+pub struct DeltaMade {
+  pub files : Array[String]
+  pub old_size : Int64
+  pub new_size : Int64
+  pub delta_size : Int64
+  pub old_sha256 : String
+  pub new_sha256 : String
+  pub delta_sha256 : String
+}
+
+/// The old tree's files a delta is made from, in the order its blob is laid out: `listed` as given (each checked), or,
+/// when empty, every regular file under `old_dir` in UTF-8 byte order. The second array holds what was passed over.
+pub fn delta_tree_files(old_dir : String, listed : Array[String]) -> Result[(Array[String], Array[String]), String] {
+  if !updater_sys::is_dir(old_dir) {
+    return Err("not a directory: " + old_dir)
+  }
+  let files : Array[String] = []
+  let skipped : Array[String] = []
+  if listed.length() > 0 {
+    for i in 0..<listed.length() {
+      check_tree_file(old_dir, listed[i])?
+      for j in 0..<files.length() {
+        if files[j] == listed[i] {
+          return Err("listed twice: " + listed[i])
+        }
+      }
+      files.push(listed[i])
+    }
+  } else {
+    walk_tree(old_dir, "", 0, files, skipped)?
+    collections::arr_sort_by(files, cmp_utf8)
+    collections::arr_sort_by(skipped, cmp_utf8)
+  }
+  if files.length() == 0 {
+    return Err("no regular files in " + old_dir + " (a desktop host cannot apply a delta of no files)")
+  }
+  if files.length() > updater_pkg::MAX_DELTA_FILES {
+    return Err("more than " + updater_pkg::MAX_DELTA_FILES.to_string() + " files")
+  }
+  Ok((files, skipped))
+}
+
+/// Encodes the delta from `old` (the old files laid end to end, named by `files`) to `new_data`, applies it back to be
+/// sure it makes `new_data`, and writes it to `out` atomically.
+pub fn make_delta_bytes(
+  old : Bytes,
+  new_data : Bytes,
+  files : Array[String],
+  out : String,
+  chunk_size~ : Int = updater_pkg::DEFAULT_DELTA_CHUNK,
+  level~ : Int = 6,
+) -> Result[DeltaMade, String] {
+  let delta = match updater_pkg::encode_delta_bytes(old, new_data, files=files, chunk_size=chunk_size, level=level) {
+    Ok(d) => d
+    Err(e) => return Err(e.to_string())
+  }
+  let new_sha = crypto::sha256_hex(new_data)
+  match updater_pkg::apply_delta_bytes(
+    old,
+    delta,
+    expected_made_size=new_data.length().to_int64(),
+    expected_made_sha256=new_sha,
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("the delta made does not apply back: " + e.to_string())
+  }
+  if !updater_sys::write_file_atomic(out, delta) {
+    return Err("cannot write " + out)
+  }
+  Ok(DeltaMade::{
+    files: files,
+    old_size: old.length().to_int64(),
+    new_size: new_data.length().to_int64(),
+    delta_size: delta.length().to_int64(),
+    old_sha256: crypto::sha256_hex(old),
+    new_sha256: new_sha,
+    delta_sha256: crypto::sha256_hex(delta),
+  })
+}
+
+fn read_listed(args : Array[String]) -> Result[Array[String], String] {
+  let csv = parse_flag(args, "--files")
+  let from = parse_flag(args, "--files-from")
+  match (csv, from) {
+    (Some(_), Some(_)) => Err("--files and --files-from are mutually exclusive")
+    (Some(c), None) => {
+      let l = split_list(c, 44)
+      if l.length() == 0 { Err("--files lists no file") } else { Ok(l) }
+    }
+    (None, Some(p)) =>
+    match updater_sys::read_file_text(p) {
+      Some(t) => {
+        let l = split_list(t, 10)
+        if l.length() == 0 { Err("--files-from lists no file") } else { Ok(l) }
+      }
+      None => Err("cannot read " + p)
+    }
+    (None, None) => Ok([])
+  }
+}
+
+fn parse_int_flag(args : Array[String], name : String, fallback : Int, lo : Int, hi : Int) -> Result[Int, String] {
+  match parse_flag(args, name) {
+    None => Ok(fallback)
+    Some(s) =>
+    match parse_nonneg_i64(s) {
+      Some(n) =>
+      if n >= lo.to_int64() && n <= hi.to_int64() {
+        Ok(n.to_int())
+      } else {
+        Err(name + " must be in " + lo.to_string() + ".." + hi.to_string())
+      }
+      None => Err(name + " must be a number")
+    }
+  }
+}
+
+// ---- Command: make-delta ----
+
+pub fn cmd_make_delta(args : Array[String]) -> Int {
+  let fail = fn(code : Int, msg : String) -> Int {
+    updater_sys::write_stderr("make-delta: " + msg + "\n")
+    code
+  }
+  let new_file = match parse_flag(args, "--new-file") {
+    Some(p) => p
+    None => return fail(2, "missing --new-file")
+  }
+  let out = match parse_flag(args, "--out") {
+    Some(p) => p
+    None => return fail(2, "missing --out")
+  }
+  let old_dir = parse_flag(args, "--old-dir")
+  let old_file = parse_flag(args, "--old-file")
+  let chunk_size = match parse_int_flag(args, "--chunk-size", updater_pkg::DEFAULT_DELTA_CHUNK, 1, updater_pkg::DELTA_CHUNK) {
+    Ok(n) => n
+    Err(e) => return fail(2, e)
+  }
+  let level = match parse_int_flag(args, "--level", 6, 0, 9) {
+    Ok(n) => n
+    Err(e) => return fail(2, e)
+  }
+  let listed = match read_listed(args) {
+    Ok(l) => l
+    Err(e) => return fail(2, e)
+  }
+  let (old, files, skipped) = match (old_dir, old_file) {
+    (Some(_), Some(_)) => return fail(2, "--old-dir and --old-file are mutually exclusive")
+    (None, None) => return fail(2, "requires --old-dir <dir> or --old-file <file>")
+    (None, Some(f)) => {
+      if listed.length() > 0 {
+        return fail(2, "--files / --files-from need --old-dir")
+      }
+      match updater_sys::read_file_bytes(f) {
+        Some(b) => (b, [], [])
+        None => return fail(1, "cannot read " + f)
+      }
+    }
+    (Some(d), None) => {
+      let (files, skipped) = match delta_tree_files(d, listed) {
+        Ok(r) => r
+        Err(e) => return fail(1, e)
+      }
+      let parts : Array[Bytes] = []
+      for i in 0..<files.length() {
+        match updater_sys::read_file_bytes(join_path(d, files[i])) {
+          Some(b) => parts.push(b)
+          None => return fail(1, "cannot read " + files[i])
+        }
+      }
+      (concat_bytes(parts), files, skipped)
+    }
+  }
+  let new_data = match updater_sys::read_file_bytes(new_file) {
+    Some(b) => b
+    None => return fail(1, "cannot read " + new_file)
+  }
+  match make_delta_bytes(old, new_data, files, out, chunk_size=chunk_size, level=level) {
+    Ok(m) => {
+      let names : Array[updater_json::Json] = []
+      for i in 0..<m.files.length() {
+        names.push(updater_json::Json::str(m.files[i]))
+      }
+      let passed : Array[updater_json::Json] = []
+      for i in 0..<skipped.length() {
+        passed.push(updater_json::Json::str(skipped[i]))
+      }
+      emit_json(
+        updater_json::Json::obj([
+          ("ok", updater_json::Json::bool(true)),
+          ("out", updater_json::Json::str(out)),
+          ("files", updater_json::Json::arr(names)),
+          ("skipped", updater_json::Json::arr(passed)),
+          ("old_size", updater_json::Json::int(m.old_size)),
+          ("new_size", updater_json::Json::int(m.new_size)),
+          ("delta_size", updater_json::Json::int(m.delta_size)),
+          ("old_sha256", updater_json::Json::str(m.old_sha256)),
+          ("new_sha256", updater_json::Json::str(m.new_sha256)),
+          ("delta_sha256", updater_json::Json::str(m.delta_sha256)),
+        ]),
+      )
+      0
+    }
+    Err(e) => fail(1, e)
+  }
+}
+
+// ---- Command: sign-manifest ----
+
+fn hex_value(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+fn wipe(b : Bytes) -> Unit {
+  for i in 0..<b.length() {
+    b[i] = (0).to_byte()
+  }
+}
+
+/// A 32-byte Ed25519 seed from what a seed file or variable holds: the 32 bytes themselves, or (ASCII white space
+/// around it passed over) 64 hex digits, or the standard base64 of 32 bytes (padded or not). Errors never quote it.
+pub fn decode_seed(raw : Bytes) -> Result[Bytes, String] {
+  if raw.length() == 32 {
+    let out = Bytes::new(32)
+    for i in 0..<32 {
+      out[i] = raw[i]
+    }
+    return Ok(out)
+  }
+  let mut lo = 0
+  let mut hi = raw.length()
+  while lo < hi && is_ascii_space(raw[lo].to_int() & 0xFF) {
+    lo = lo + 1
+  }
+  while hi > lo && is_ascii_space(raw[hi - 1].to_int() & 0xFF) {
+    hi = hi - 1
+  }
+  let n = hi - lo
+  if n == 64 {
+    let out = Bytes::new(32)
+    for i in 0..<32 {
+      let a = hex_value(raw[lo + 2 * i].to_int() & 0xFF)
+      let b = hex_value(raw[lo + 2 * i + 1].to_int() & 0xFF)
+      if a < 0 || b < 0 {
+        wipe(out)
+        return Err("seed is 64 characters but not hex")
+      }
+      out[i] = (a * 16 + b).to_byte()
+    }
+    return Ok(out)
+  }
+  // base64 of 32 bytes: 43 digits and an optional "=", canonical (what `codec::base64` gives back).
+  if n != 43 && n != 44 {
+    return Err("seed must be 32 raw bytes, 64 hex digits, or base64 of 32 bytes")
+  }
+  let text = raw.slice(lo, hi).to_string()
+  let padded = if n == 43 { text + "=" } else { text }
+  match codec::from_base64_exact(padded) {
+    Some(out) =>
+    if out.length() == 32 && codec::base64(out) == padded {
+      Ok(out)
+    } else {
+      wipe(out)
+      Err("seed is not the canonical base64 of 32 bytes")
+    }
+    None => Err("seed is not standard base64")
+  }
+}
+
+fn is_ascii_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn load_seed(args : Array[String]) -> Result[Bytes, String] {
+  let file = parse_flag(args, "--seed-file")
+  let env = parse_flag(args, "--seed-env")
+  let raw = match (file, env) {
+    (Some(_), Some(_)) => return Err("--seed-file and --seed-env are mutually exclusive")
+    (None, None) => return Err("requires --seed-file <path> or --seed-env <NAME>")
+    (Some(p), None) => {
+      if updater_sys::path_kind(p) != updater_sys::PathKind::File {
+        return Err("seed file is not a regular file: " + p)
+      }
+      if updater_sys::file_size(p) > MAX_SEED_FILE_BYTES {
+        return Err("seed file is too large: " + p)
+      }
+      match updater_sys::read_file_bytes(p) {
+        Some(b) => b
+        None => return Err("cannot read seed file: " + p)
+      }
+    }
+    (None, Some(name)) =>
+    match updater_sys::getenv(name) {
+      Some(v) => if v.length() > 0 { v.to_bytes() } else { return Err("seed variable is empty: " + name) }
+      None => return Err("seed variable is not set: " + name)
+    }
+  }
+  let seed = decode_seed(raw)
+  wipe(raw)
+  seed
+}
+
+/// The public half of a seed: `(key_id, standard base64 of the 32-byte public key)`, what `--keys` takes.
+pub fn seed_public_key(seed : Bytes) -> Result[(String, String), String] {
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(p) => p
+    Err(_) => return Err("cannot derive the public key")
+  }
+  match updater_pkg::compute_key_id(pk) {
+    Ok(kid) => Ok((kid, codec::base64(pk)))
+    Err(e) => Err(e.to_string())
+  }
+}
+
+// Outer feed fields copied from the signed payload, which `verify_desktop_manifest` / `verify_platform_feed` check
+// against it: older readers of the outer fields see the same values.
+let MIRRORED_FIELDS : Array[String] = ["version", "build", "channel", "file", "sha256", "size"]
+
+/// Signs a release payload (a JSON object with at least `kind` and `version`) into a feed:
+/// `{<mirrored fields>, "signed": {"key", "release", "signature"}}`, the envelope `verify-manifest` reads. The
+/// signature is checked with the seed's own public key before the feed is returned.
+pub fn sign_release_payload(seed : Bytes, payload_text : String) -> Result[(String, String), String] {
+  let payload = match updater_json::parse_with_limits(payload_text, release_json_limits()) {
+    Ok(j) => j
+    Err(e) => return Err("release payload JSON error: " + e.message)
+  }
+  if payload.as_obj().is_none() {
+    return Err("release payload must be a JSON object")
+  }
+  if payload.get("signed").is_some() {
+    return Err("release payload already carries \"signed\": pass the unsigned payload")
+  }
+  for field in ["kind", "version"] {
+    match payload.get_str(field) {
+      Some(s) => if updater_pkg::trim_ascii(s).length() == 0 { return Err("release payload has an empty " + field) }
+      None => return Err("release payload has no string " + field)
+    }
+  }
+  let env = match updater_pkg::sign_canonical_payload(seed, payload) {
+    Ok(e) => e
+    Err(e) => return Err(e.to_string())
+  }
+  if env.release_b64.length() > updater_pkg::MAX_ENVELOPE_B64_LEN {
+    return Err("signed release payload is larger than verifiers accept")
+  }
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(p) => p
+    Err(_) => return Err("cannot derive the public key")
+  }
+  let ring = match updater_pkg::KeyRing::from_raw_keys([pk]) {
+    Ok(r) => r
+    Err(e) => return Err(e.to_string())
+  }
+  match updater_pkg::verify_envelope(env, ring) {
+    Ok((back, _)) =>
+    if !updater_json::json_eq(back, payload) {
+      return Err("signed release payload does not read back as the payload")
+    }
+    Err(e) => return Err("signed envelope does not verify: " + e.to_string())
+  }
+  let pairs : Array[(String, updater_json::Json)] = []
+  for i in 0..<MIRRORED_FIELDS.length() {
+    let k = MIRRORED_FIELDS[i]
+    match payload.get(k) {
+      Some(v) =>
+      match v {
+        updater_json::Json::Null | updater_json::Json::Array(_) | updater_json::Json::Object(_) => ()
+        _ => pairs.push((k, v))
+      }
+      None => ()
+    }
+  }
+  pairs.push(
+    (
+      "signed",
+      updater_json::Json::obj([
+        ("key", updater_json::Json::str(env.key_id)),
+        ("release", updater_json::Json::str(env.release_b64)),
+        ("signature", updater_json::Json::str(env.signature_b64)),
+      ]),
+    ),
+  )
+  match updater_json::stringify(updater_json::Json::obj(pairs)) {
+    Ok(s) => Ok((s, env.key_id))
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn cmd_sign_manifest(args : Array[String]) -> Int {
+  let fail = fn(code : Int, msg : String) -> Int {
+    updater_sys::write_stderr("sign-manifest: " + msg + "\n")
+    code
+  }
+  let print_pubkey = has_flag(args, "--print-pubkey")
+  let in_path = parse_flag(args, "--in")
+  if print_pubkey && (in_path.is_some() || parse_flag(args, "--out").is_some()) {
+    return fail(2, "--print-pubkey takes no --in or --out")
+  }
+  if !print_pubkey && in_path == None {
+    return fail(2, "missing --in")
+  }
+  let seed = match load_seed(args) {
+    Ok(s) => s
+    Err(e) => return fail(2, e)
+  }
+  let (kid, pk_b64) = match seed_public_key(seed) {
+    Ok(r) => r
+    Err(e) => {
+      wipe(seed)
+      return fail(1, e)
+    }
+  }
+  if print_pubkey {
+    wipe(seed)
+    emit_json(
+      updater_json::Json::obj([
+        ("ok", updater_json::Json::bool(true)),
+        ("key_id", updater_json::Json::str(kid)),
+        ("public_key", updater_json::Json::str(pk_b64)),
+      ]),
+    )
+    return 0
+  }
+  let path = in_path.unwrap_or("")
+  let text = match updater_sys::read_file_text(path) {
+    Some(t) => t
+    None => {
+      wipe(seed)
+      return fail(1, "cannot read " + path)
+    }
+  }
+  let signed = sign_release_payload(seed, text)
+  wipe(seed)
+  let (feed, _) = match signed {
+    Ok(r) => r
+    Err(e) => return fail(1, e)
+  }
+  match parse_flag(args, "--out") {
+    Some(out) => {
+      if !updater_sys::write_text_atomic(out, feed + "\n") {
+        return fail(1, "cannot write " + out)
+      }
+      emit_json(
+        updater_json::Json::obj([
+          ("ok", updater_json::Json::bool(true)),
+          ("out", updater_json::Json::str(out)),
+          ("key_id", updater_json::Json::str(kid)),
+          ("public_key", updater_json::Json::str(pk_b64)),
+        ]),
+      )
+    }
+    None => updater_sys::write_stdout(feed + "\n")
+  }
+  0
+}

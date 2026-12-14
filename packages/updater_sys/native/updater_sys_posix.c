@@ -184,6 +184,16 @@ int32_t up_is_dir(const char *path) {
   return (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
 }
 
+int32_t up_path_kind(const char *path) {
+  if (!path || !*path) return 0;
+  struct stat st;
+  if (lstat(path, &st) != 0) return 0;
+  if (S_ISLNK(st.st_mode)) return 3;
+  if (S_ISREG(st.st_mode)) return 1;
+  if (S_ISDIR(st.st_mode)) return 2;
+  return 4;
+}
+
 int32_t up_is_exec(const char *path) {
   if (!path || !*path) return 0;
   struct stat st;

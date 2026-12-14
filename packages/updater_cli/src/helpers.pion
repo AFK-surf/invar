@@ -11,11 +11,11 @@ pub let ENV_RELEASE_KEYS : String = "INVAR_RELEASE_KEYS"
 pub let BUILD_ID_FILE : String = ".invar-build-id"
 
 pub fn version_line() -> String {
-  "invar-updater 0.1.0 commands:verify-manifest,stage,stage-slot,apply-mac,apply-win,launch-slot,commit-health,recover"
+  "invar-updater 0.1.0 commands:verify-manifest,stage,stage-slot,apply-mac,apply-win,launch-slot,commit-health,recover,make-delta,sign-manifest"
 }
 
 pub fn usage_line() -> String {
-  "usage: invar-updater --version | verify-manifest ... | stage ... | stage-slot ... | apply-mac ... | apply-win ... | launch-slot ... | commit-health ... | recover ..."
+  "usage: invar-updater --version | verify-manifest ... | stage ... | stage-slot ... | apply-mac ... | apply-win ... | launch-slot ... | commit-health ... | recover ... | make-delta ... | sign-manifest ..."
 }
 
 pub fn join_path(a : String, b : String) -> String {
