@@ -58,6 +58,7 @@ fn Tree::structure_over_sync(self : Tree, x : Int) -> Bool {
   let due = self.structure_over_due(x)
   let was = nx.draw_flag(node_structure_over)
   guard due != was else { return false }
+  self.over_flip_kept(x, was)
   // (back in the flow where something is said of it since (View::mark_structure_own): what is said, View::over too, is
   // said of it after this, as it is of any box)
   nx.set_draw_flag(node_structure_over, due)
@@ -101,6 +102,7 @@ fn Tree::structure_over_held_moved(self : Tree, at : Int) -> Unit {
 fn Tree::structure_over_taken(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.live && n.draw_flag(node_structure_over) else { return }
+  self.over_flip_kept(at, true)
   n.set_draw_flag(node_structure_over, false)
   n.set_draw_flag(node_structure_own, true)
   let s = n.flex.style

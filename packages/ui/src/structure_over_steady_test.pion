@@ -1,0 +1,186 @@
+import "signals"
+import "view"
+
+// A box laid over a card (View::over) as the card is grown or shrunk at once (a structure said at once, as
+// at_once_marked_test.pion's): it stands where flex puts it in the card as big as it is now, held by the card itself
+// or through a structure's bare box of it alone (structure_over.pion), with no jolt said; a transition's change said as
+// ever (what flex's place puts it at: view's boxes_changed_over_test.pion).
+
+///|
+/// A 24 by 24 badge laid over `b` by `edges`.
+fn so_badge(b : view::View, edges : (Option[Double], Option[Double], Option[Double], Option[Double])) -> Unit {
+  b.box(fn(x : view::View) { x.over(true, edges~).width(24.0).height(24.0).ground(0x2244CCFFL) |> ignore }) |> ignore
+}
+
+///|
+/// Whether a fault the steady-sizes judge found since its Tester was made is of the node called `label`.
+fn so_said(label : String) -> Bool {
+  for x in sizes_steady.found.to_array() {
+    if x.contains("\"" + label + "\"") {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// By the card's left edge and foot.
+let so_foot : (Option[Double], Option[Double], Option[Double], Option[Double]) = (Some(8.0), None, None, Some(0.0))
+
+///|
+/// `n` rows in the card, held by it or in a box of its own (`nested`).
+fn so_rows(c : view::View, n : signals::Signal[Int], nested : Bool) -> Unit {
+  if nested {
+    c.box(fn(inner : view::View) { inner.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) }) }) |> ignore
+  } else {
+    c.switch_by(fn() { n.get() }, fn(v, k) { at_once_rows(v, k) })
+  }
+}
+
+///|
+/// How many faults the card going from `from` rows to `to` shows, the badge `badge` makes held as `held` makes it
+/// (straight in the card, through one show, through two).
+fn so_case(from : Int, to : Int, nested : Bool, held : Int, badge : (view::View) -> Unit, judged? : Bool, in_transition? : Bool) -> Int {
+  let n = signals::signal(from)
+  let (_, found) = at_once_case(fn() { n.set(to) }, fn(c : view::View) {
+    so_rows(c, n, nested)
+    match held {
+      0 => badge(c)
+      1 => c.show(fn() { true }, fn(s) { badge(s) })
+      _ => c.show(fn() { true }, fn(s) { s.show(fn() { true }, fn(s2) { badge(s2) }) })
+    }
+  }, judged=judged.unwrap_or(true), in_transition=in_transition.unwrap_or(false))
+  found
+}
+
+test "structure_over: a badge over a card's foot steps with the card grown at once" {
+  for nested in [false, true] {
+    for held in [0, 1, 2] {
+      let found = so_case(1, 2, nested, held, fn(b) { so_badge(b, so_foot) })
+      debug_assert(found == 0, "grown (what it holds: \{nested}, through \{held} shows): \{found} faults")
+    }
+  }
+}
+
+test "structure_over: a badge over a card's foot steps with the card shrunk at once" {
+  for nested in [false, true] {
+    for held in [0, 1, 2] {
+      let found = so_case(3, 1, nested, held, fn(b) { so_badge(b, so_foot) })
+      debug_assert(found == 0, "shrunk (what it holds: \{nested}, through \{held} shows): \{found} faults")
+    }
+  }
+}
+
+test "structure_over: a badge by a row's right edge steps with the row widened at once" {
+  for held in [0, 1] {
+    let n = signals::signal(1)
+    let (_, found) = at_once_case(fn() { n.set(3) }, fn(c : view::View) {
+      c.lines_up(Some(view::Along::Start)) |> ignore
+      c.box(fn(r : view::View) {
+        r.row(true) |> ignore
+        r.switch_by(fn() { n.get() }, fn(v, k) {
+          for _ in 0..<k {
+            v.box(fn(x : view::View) { x.width(60.0).height(40.0).ground(0x00AA00FFL) |> ignore }) |> ignore
+          }
+        })
+        let edges = (None, Some(0.0), Some(0.0), None)
+        if held == 0 {
+          so_badge(r, edges)
+        } else {
+          r.show(fn() { true }, fn(s) { so_badge(s, edges) })
+        }
+      })
+      |> ignore
+    })
+    debug_assert(found == 0, "widened (through \{held} shows): \{found} faults")
+  }
+}
+
+test "structure_over: a show's box laid over the card as what it held in the flow goes at once" {
+  let on = signals::signal(true)
+  let (_, found) = at_once_case(fn() { on.set(false) }, fn(c : view::View) {
+    at_once_rows(c, 1)
+    c.show(fn() { true }, fn(s) {
+      so_badge(s, so_foot)
+      s.show(fn() { on.get() }, fn(f) { f.box(fn(x : view::View) { x.height(30.0).ground(0xAAAA00FFL) |> ignore }) |> ignore }, at_once=true)
+    })
+  })
+  debug_assert(found == 0, "laid over as it goes: \{found} faults")
+}
+
+test "structure_over: a show's box back in the flow as what it holds there comes again at once" {
+  let on = signals::signal(false)
+  let (_, found) = at_once_case(fn() { on.set(true) }, fn(c : view::View) {
+    at_once_rows(c, 1)
+    c.show(fn() { true }, fn(s) {
+      so_badge(s, so_foot)
+      s.show(fn() { on.get() }, fn(f) { f.box(fn(x : view::View) { x.height(30.0).ground(0xAAAA00FFL) |> ignore }) |> ignore }, at_once=true)
+    })
+  })
+  debug_assert(found == 0, "back in the flow as it comes: \{found} faults")
+}
+
+test "structure_over: a badge over a card's foot grown in a transition is said" {
+  for held in [0, 1] {
+    let found = so_case(1, 2, true, held, fn(b) { so_badge(b, so_foot) }, judged=false, in_transition=true)
+    debug_assert(found > 0, "in a transition (through \{held} shows): said")
+  }
+}
+
+test "structure_over: a show's box in the flow pushed down by a jump above it is said" {
+  // (no box laid over anywhere: the show's box filling the card, a row put in under it at once, and a box of nothing
+  // drawn above it made 60 tall in a transition within it alone, in the same frame: what the show holds goes down 60
+  // for no change at once of the card's)
+  let n = signals::signal(0)
+  let tall = signals::signal(false)
+  let jumper : Array[view::View] = []
+  let (_, found) = at_once_case(fn() {
+    n.set(1)
+    view::transition(fn() { tall.set(true) }, within=jumper[0])
+  }, fn(c : view::View) {
+    jumper.push(c.box(fn(x : view::View) { x.height(fn() { Some(if tall.get() { 60.0 } else { 0.0 }) }) |> ignore }))
+    c.show(fn() { true }, fn(s) {
+      s.box(fn(x : view::View) {
+        x.height(30.0).ground(0xAAAA00FFL) |> ignore
+        x.words("Pushed", look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    so_rows(c, n, false)
+  }, judged=false)
+  debug_assert(found > 0 && so_said("Pushed"), "pushed down 60: said")
+}
+
+test "structure_over: a badge's own jump beside the card grown at once is said" {
+  // (by the card's foot, a box of nothing drawn holding the badge at its top and a box made 80 tall in a transition
+  // within it alone, as the card grows at once: the badge goes up 80 past where the card's foot takes it)
+  for held in [0, 1] {
+    let n = signals::signal(1)
+    let tall = signals::signal(false)
+    let jumper : Array[view::View] = []
+    let (_, found) = at_once_case(fn() {
+      n.set(2)
+      view::transition(fn() { tall.set(true) }, within=jumper[0])
+    }, fn(c : view::View) {
+      so_rows(c, n, true)
+      let wrapper = fn(b : view::View) {
+        b.box(fn(w : view::View) {
+          w.over(true, edges=so_foot) |> ignore
+          w.box(fn(x : view::View) {
+            x.width(24.0).height(24.0).ground(0x2244CCFFL) |> ignore
+            x.words("Badge", look=view::words_plain) |> ignore
+          })
+          |> ignore
+          jumper.push(w.box(fn(x : view::View) { x.height(fn() { Some(if tall.get() { 80.0 } else { 0.0 }) }) |> ignore }))
+        })
+        |> ignore
+      }
+      if held == 0 {
+        wrapper(c)
+      } else {
+        c.show(fn() { true }, fn(s) { wrapper(s) })
+      }
+    }, judged=false)
+    debug_assert(found > 0 && so_said("Badge"), "its own jump (through \{held} shows): said")
+  }
+}
