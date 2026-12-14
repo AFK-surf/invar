@@ -54,7 +54,7 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, instBuf, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, quadBuf, instTex, instTexRows = 0, blCompTex, glBound = null, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   // the contexts a glyph was put in since their errors were last read (H.glyphPut: read as the frame ends, glyphsOwed)
@@ -91,10 +91,10 @@
   let sizeDirty = true, sizeObserver = null;
   // the numbers of an instance (src/ui/scene.mbt)
   const INST = 64;
-  // What the GPU reads of an instance through its attributes 0..14: its first 60 numbers, a buffer of them a stride of
-  // 240 bytes (WebGL's stride is 255 at most: the 256 of all 64 are not); its rounded rect's rect (60..63, attribute 15)
-  // after them, 16 bytes each (instUpload).
-  const INST_GPU = 60;
+  // What the GPU reads of an instance: its 64 numbers 16 RGBA32F texels of instTex, 64 instances to a row of
+  // INST_TEX_W (frameUpload), fetched by the vertex shader (u_inst, unit 6): WebGL2 promises 16 vertex attributes, so
+  // the main programs take one, the quad's corner and vertex (quadBuf).
+  const INST_TEX_W = 1024;
   let f32 = new Float32Array(INST * 4096);
   let pending = false, pendingRaf = 0;
   window.__logs = [];
@@ -606,22 +606,11 @@
 ${makeVSBody('', '')}`;
   function makeVSBody(adDecls, adBlock) {
     const dynamicKind = 'int kind = int(a_p.y + 0.5);';
-    return `  layout(location=0) in vec4 a_rect;
-  layout(location=1) in vec4 a_p;
-  layout(location=2) in vec4 a_color;
-  layout(location=3) in vec4 a_c2;
-  layout(location=4) in vec4 a_clip;
-  layout(location=5) in vec4 a_pad;
-  layout(location=6) in vec4 a_rc;
-  layout(location=7) in vec4 a_rs;
-  layout(location=8) in vec4 a_rot;
-  layout(location=9) in vec4 a_rr;
-  layout(location=10) in vec4 a_oclip;
-  layout(location=11) in vec4 a_orc;
-  layout(location=12) in vec4 a_ors;
-  layout(location=13) in vec4 a_fade;
-  layout(location=14) in vec4 a_fadex;
-  layout(location=15) in vec4 a_rclip;
+    return `  layout(location=0) in vec3 a_quad;
+  // (an instance's 16 vec4 a row of 16 texels of u_inst, 64 instances to a row: one attribute, well within WebGL2's 16)
+  uniform highp sampler2D u_inst;
+  uniform int u_base_inst;
+  vec4 a_rect, a_p, a_color, a_c2, a_clip, a_pad, a_rc, a_rs, a_rot, a_rr, a_oclip, a_orc, a_ors, a_fade, a_fadex, a_rclip;
   uniform vec2 u_vp;
   uniform float u_scale;
   uniform vec2 u_origin;
@@ -636,8 +625,26 @@ ${makeVSBody('', '')}`;
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
   void main() {
-    int vid = gl_VertexID;
-    vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
+    int inst_i = u_base_inst + gl_InstanceID;
+    ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);
+    a_rect = texelFetch(u_inst, inst_at, 0);
+    a_p = texelFetch(u_inst, inst_at + ivec2(1, 0), 0);
+    a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);
+    a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);
+    a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);
+    a_pad = texelFetch(u_inst, inst_at + ivec2(5, 0), 0);
+    a_rc = texelFetch(u_inst, inst_at + ivec2(6, 0), 0);
+    a_rs = texelFetch(u_inst, inst_at + ivec2(7, 0), 0);
+    a_rot = texelFetch(u_inst, inst_at + ivec2(8, 0), 0);
+    a_rr = texelFetch(u_inst, inst_at + ivec2(9, 0), 0);
+    a_oclip = texelFetch(u_inst, inst_at + ivec2(10, 0), 0);
+    a_orc = texelFetch(u_inst, inst_at + ivec2(11, 0), 0);
+    a_ors = texelFetch(u_inst, inst_at + ivec2(12, 0), 0);
+    a_fade = texelFetch(u_inst, inst_at + ivec2(13, 0), 0);
+    a_fadex = texelFetch(u_inst, inst_at + ivec2(14, 0), 0);
+    a_rclip = texelFetch(u_inst, inst_at + ivec2(15, 0), 0);
+    int vid = int(a_quad.z + 0.5);
+    vec2 corner = a_quad.xy;
     ${adBlock ? `#ifdef MB_VERTEX_KIND
     const int kind = MB_VERTEX_KIND;
     #else
@@ -3895,7 +3902,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
       u[n] = gl.getUniformLocation(p, n);
     }
-    gl.useProgram(p);
+    useGl(p);
     progNow = p;
     if (u.u_atlas) gl.uniform1i(u.u_atlas, 0);
     if (u.u_img) gl.uniform1i(u.u_img, 1);
@@ -3911,7 +3918,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!p) return null;
     const u = {};
     for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) u[n] = gl.getUniformLocation(p, n);
-    gl.useProgram(p);
+    useGl(p);
     progNow = p;
     if (u.u_src) gl.uniform1i(u.u_src, 0);
     if (u.u_lv1) gl.uniform1i(u.u_lv1, 1);
@@ -4505,7 +4512,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const program = post ? getPostMode(pend.postMode) : getProg(pend.idx, vertexOnly);
       if (gl.isContextLost()) return false;
       try {
-        if (program && blCompVao && blCompBuf && standTex &&
+        if (program && vao && blCompTex && standTex &&
             drawFirstUse(pend, program, post, vertexOnly) && !gl.isContextLost()) {
           const fence = issueFence();
           if (!fence.failed) {
@@ -4536,8 +4543,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, standTex);
       }
-      gl.bindVertexArray(blCompVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
+      gl.bindVertexArray(vao);
       gl.disable(gl.SCISSOR_TEST);
       if (post) {
         gl.disable(gl.BLEND);
@@ -4551,13 +4557,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const inst = new Float32Array(INST);
       inst.set([0, 0, 1, 1, 0, isLiquidSpecKind(pend.kind) ? 6 : pend.kind, 0, 1, 1, 1, 1, 1]);
       inst.set([0, 0, 1, 1], 16);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst);
       // Another pass may have run since the vertex draw. Keep the generation
       // stale so the first real draw sends the complete frame uniforms.
       if (progNow !== program.p) {
-        gl.useProgram(program.p);
+        useGl(program.p);
         progNow = program.p;
       }
+      compInst(inst);
       const u = program.u;
       gl.uniform2f(u.u_vp, 1, 1);
       gl.uniform1f(u.u_scale, 1);
@@ -4568,6 +4574,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
       } finally {
         if (vertexOnly) gl.disable(gl.RASTERIZER_DISCARD);
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D, instTex || standTex);
       }
       return true;
     } finally {
@@ -4742,7 +4750,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (progNow === k.p && !needAll && !needAdCur) return;
     if (progNow !== k.p) {
       progNow = k.p;
-      gl.useProgram(k.p);
+      useGl(k.p);
     }
     if (!needAll) {
       if (needAdCur) {
@@ -4827,31 +4835,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     progGen++;
     progNow = null;
     glassLost();
+    glBound = null;
+    maxTex2d = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0 || 2048;
     vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    instBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-    // instance layout: rect, p, color, c2, its square cut, pad, its rounded rect's corners' radii, how smooth, how it is
-    // turned, a box's corners' radii, the second rounded rect's rect, corners' radii and how smooth, how it fades down and
-    // across (vec4 each, attributes 0..14, INST_GPU numbers an instance); its rounded rect's rect (attribute 15) apart
-    for (let i = 0; i < INST / 4; i++) {
-      gl.enableVertexAttribArray(i);
-      gl.vertexAttribDivisor(i, 1);
-    }
-    instAttribs(0, 0);
-    blCompVao = gl.createVertexArray();
-    gl.bindVertexArray(blCompVao);
-    blCompBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, INST * 4, gl.STREAM_DRAW);
-    // (one instance: its 64 numbers as they are, its first 60 then its rounded rect's rect, the 16 bytes after them)
-    for (let i = 0; i < INST / 4; i++) {
-      gl.enableVertexAttribArray(i);
-      gl.vertexAttribDivisor(i, 1);
-    }
-    instAttribs(0, INST_GPU * 4);
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+    // the quad's six vertices, the two triangles each instance is drawn as: corner x, y and the vertex's number
+    quadBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0, 1, 0, 1, 0, 1, 2, 0, 1, 3, 1, 0, 4, 1, 1, 5]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.vertexAttribDivisor(0, 0);
+    // (instances: instance layout rect, p, color, c2, its square cut, pad, its rounded rect's corners' radii, how
+    // smooth, how it is turned, a box's corners' radii, the second rounded rect's rect, corners' radii and how smooth,
+    // how it fades down and across, its rounded rect's rect: a texel each, instTex made as the first frame is uploaded;
+    // a blur layer's composite one instance of blCompTex, so instTex is written once a frame)
+    instTex = null;
+    instTexRows = 0;
+    blCompTex = instTexMake(16, 1);
+    gl.activeTexture(gl.TEXTURE0);
     atlasTex = atlasMake(gl, atlasPagesN);
     // (what stands in a sampler2D unit nothing is bound to: an instance with no picture, 1 texel, clear as WebGL
     // makes a texture's storage)
@@ -4872,7 +4874,50 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const BLUR_LAYERS = 4;
   let blTex = [null, null, null, null], blFb = [null, null, null, null], blW = 0, blH = 0;
   let blPy = null, blPyW = 0, blPyH = 0;
-  let blCompVao = null, blCompBuf = null;
+  let maxTex2d = 2048;
+  // A texture of RGBA32F texels w x h fetched exactly (NEAREST, one level), made on unit 6 and left bound there.
+  function instTexMake(w, h) {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, w, h);
+    return t;
+  }
+  // the program bound (useGl), and each main program's u_base_inst and what it was last set to (setBaseInst)
+  const instLocs = new WeakMap();
+  function useGl(p) {
+    gl.useProgram(p);
+    glBound = p;
+  }
+  // The first instance the draws that follow begin at, set on the program bound whichever it is (drawBanded binds
+  // progFlat leaving progNow as it was): WebGL2 has no base instance. A program first drawn with has u_inst set too.
+  function setBaseInst(first) {
+    const p = glBound;
+    if (!p) return;
+    let e = instLocs.get(p);
+    if (!e) {
+      const ui = gl.getUniformLocation(p, 'u_inst');
+      if (ui) gl.uniform1i(ui, 6);
+      e = { loc: gl.getUniformLocation(p, 'u_base_inst'), sent: -1 };
+      instLocs.set(p, e);
+    }
+    if (e.loc && e.sent !== first) {
+      gl.uniform1i(e.loc, first);
+      e.sent = first;
+    }
+  }
+  // One instance `inst` (INST numbers) to be drawn alone: written into blCompTex, bound on unit 6 in instTex's place
+  // (put back by the caller once drawn), the program bound drawing from its start.
+  function compInst(inst) {
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, blCompTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 16, 1, gl.RGBA, gl.FLOAT, inst, 0);
+    setBaseInst(0);
+  }
   const blComp = new Float32Array(INST);
   function ensureBlurPy(w, h) {
     if (blPy && blPyW >= w && blPyH >= h) return;
@@ -5068,7 +5113,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         gl.bindFramebuffer(gl.FRAMEBUFFER, veil.fb[1 - veil.cur]);
         gl.viewport(0, 0, VEIL_MAX, 1);
         gl.enable(gl.SCISSOR_TEST);
-        gl.useProgram(veil.prog);
+        useGl(veil.prog);
         progNow = veil.prog;
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, bdTex);
@@ -5324,7 +5369,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.bindFramebuffer(gl.FRAMEBUFFER, adPeakFb);
       gl.viewport(0, 0, AD_PEAK_W, AD_MAX);
       gl.enable(gl.SCISSOR_TEST);
-      gl.useProgram(adPeakProg);
+      useGl(adPeakProg);
       progNow = adPeakProg;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, bdTex);
@@ -5346,7 +5391,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.bindFramebuffer(gl.FRAMEBUFFER, adFb[nxt]);
     gl.viewport(0, 0, AD_MAX, 1);
     gl.enable(gl.SCISSOR_TEST);
-    gl.useProgram(adProg);
+    useGl(adProg);
     progNow = adProg;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, bdTex);
@@ -5597,7 +5642,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!pm) return false;
     if (progNow !== pm.p) {
       progNow = pm.p;
-      gl.useProgram(pm.p);
+      useGl(pm.p);
     }
     const u = pm.u;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
@@ -6738,7 +6783,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     gl.enable(gl.BLEND);
     gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, instTex || standTex);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
     gl.activeTexture(gl.TEXTURE2);
@@ -7029,15 +7075,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return found;
   }
 
-  // The instance attributes (of the bound VAO, from the buffer bound) at instance `first` of what instUpload wrote,
-  // its rounded rects' rects `rAt` bytes in.
-  function instAttribs(first, rAt) {
-    for (let i = 0; i < INST_GPU / 4; i++) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, INST_GPU * 4, first * INST_GPU * 4 + i * 16);
-    gl.vertexAttribPointer(INST_GPU / 4, 4, gl.FLOAT, false, 16, rAt + first * 16);
-  }
-
+  // Instances first to first + count of what frameUpload wrote drawn.
   function drawRun(first, count) {
-    instAttribs(first, (uploadedFor + 1) * INST_GPU * 4);
+    setBaseInst(first);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
   }
 
@@ -7088,14 +7128,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         // (a band's inside in the flat colour's program, linked as it is first drawn with)
         const flat = !!(bandOut[o + 4] && ensureProgFlat());
         if (k === 0 || flat !== prevFlat) {
-          gl.useProgram(flat ? progFlat : progNow);
+          useGl(flat ? progFlat : progNow);
           if (flat) gl.uniform2f(ufVp, W / sc, Hh / sc);
           prevFlat = flat;
         }
         gl.scissor(bandOut[o], Hh - bandOut[o + 3], bandOut[o + 2] - bandOut[o], bandOut[o + 3] - bandOut[o + 1]);
         drawRun(i, 1);
       }
-      if (prevFlat) gl.useProgram(progNow);
+      if (prevFlat) useGl(progNow);
       if (cutOn) gl.scissor(cut[0], cut[1], cut[2], cut[3]);
       else gl.disable(gl.SCISSOR_TEST);
       s = i + 1;
@@ -7459,7 +7499,7 @@ void main() {
     gl.viewport(0, 0, physW, physH);
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
-    gl.useProgram(sh.prog);
+    useGl(sh.prog);
     if (sh.uRes) gl.uniform2f(sh.uRes, physW, physH);
     if (sh.uData) gl.uniform4fv(sh.uData, shaderUBuf);
     if (sh.uFlip) gl.uniform4fv(sh.uFlip, shaderFlipBuf);
@@ -7480,7 +7520,7 @@ void main() {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(null);
-    gl.useProgram(null);
+    useGl(null);
     gl.enable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     progNow = null;
@@ -7654,7 +7694,7 @@ void main() {
     }
     if (nCmds > 0 && nVerts > 0 && nIndices > 0 && verts && indices) {
       gl.enable(gl.BLEND);
-      gl.useProgram(meshProg);
+      useGl(meshProg);
       gl.bindVertexArray(meshVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
       gl.bufferData(gl.ARRAY_BUFFER, verts.subarray(0, nVerts * 4), gl.STREAM_DRAW);
@@ -7723,7 +7763,7 @@ void main() {
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
-      gl.useProgram(null);
+      useGl(null);
     }
     gl.colorMask(true, true, true, true);
     gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
@@ -8955,27 +8995,31 @@ void main() {
   // once a frame (H.present), each part drawn from them.
   // uploadedFor: the count of the frame the GPU holds, -1 where f32 has been written since (another frame, a layer's).
   let uploadedFor = -1;
-  // (the frame as the GPU takes it: instUpload's, kept across frames)
-  let upF32 = new Float32Array(0), upRclip = new Float32Array(0);
-  // The `m` instances of `src` (INST numbers each) as the GPU reads them (instAttribs): the first INST_GPU numbers of
-  // each, then the rounded rects' rects (60..63), four each. (Copied whole, then each instance's first numbers moved
-  // down over the rects taken out first: the fastest of the ways tried, about 0.35 ms for 17k instances.)
-  function instUpload(src, m) {
-    if (upF32.length < m * INST) upF32 = new Float32Array(m * INST * 2);
-    if (upRclip.length < m * 4) upRclip = new Float32Array(m * 8);
-    const up = upF32, rc = upRclip;
-    for (let k = 0, s = 60, r = 0; k < m; k++, s += INST, r += 4) {
-      rc[r] = src[s]; rc[r + 1] = src[s + 1]; rc[r + 2] = src[s + 2]; rc[r + 3] = src[s + 3];
-    }
-    up.set(src.subarray(0, m * INST), 0);
-    for (let k = 1; k < m; k++) up.copyWithin(k * INST_GPU, k * INST, k * INST + INST_GPU);
-    up.set(rc.subarray(0, m * 4), m * INST_GPU);
-    return up.subarray(0, m * INST);
-  }
+  // The frame's n instances and its ground after them, straight from f32 (nothing copied): its whole rows of 64 at
+  // once, then the rest of a row. instTex made taller (twice, to GL_MAX_TEXTURE_SIZE rows) where it cannot hold them.
   function frameUpload(n) {
     if (uploadedFor === n) return;
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, instUpload(f32, n + 1), gl.STREAM_DRAW);
+    const m = n + 1;
+    let rows = Math.max(1, Math.ceil(m / 64));
+    if (rows > maxTex2d) {
+      // (more instances than one texture holds: those past it not drawn as they are)
+      console.warn('invar: instances past ' + maxTex2d * 64 + ' not drawn: ' + m);
+      rows = maxTex2d;
+    }
+    if (!instTex || rows > instTexRows) {
+      let want = instTexRows || 16;
+      while (want < rows) want *= 2;
+      if (want > maxTex2d) want = rows;
+      if (instTex) gl.deleteTexture(instTex);
+      instTex = instTexMake(INST_TEX_W, want);
+      instTexRows = want;
+    }
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, instTex);
+    const k = Math.min(m, rows * 64), full = k >> 6, rem = k & 63;
+    if (full > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, INST_TEX_W, full, gl.RGBA, gl.FLOAT, f32, 0);
+    if (rem > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rem * 16, 1, gl.RGBA, gl.FLOAT, f32, full * 64 * INST);
+    gl.activeTexture(gl.TEXTURE0);
     // (atlas-sampled shapes: no trailing kind 12 segment upload)
     uploadedFor = n;
   }
@@ -9046,7 +9090,6 @@ void main() {
     adCurMask = 0;
     adFillUniforms();
     gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     if (uploadedFor !== n) frameUpload(n);
     mainState();
     let pieces = n;
@@ -9057,7 +9100,7 @@ void main() {
     const donors = new Map();
     donorPinnedSlots.clear();
     // one draw per run of instances showing the same image (slot 20) of one kind (its program: useProg), or sharing
-    // one capture of glass (negative); WebGL has no base instance, so the attributes start at the run instead
+    // one capture of glass (negative); WebGL has no base instance, so u_base_inst says where the run starts
     // (and per run of holes, kind 9: written transparent with no blending, where a native view shows)
     let start = 0, bound = 0, shows = false, levelsSized = false;
     if (clearA >= 1 && sc > 0) {
@@ -9200,14 +9243,11 @@ void main() {
         setImgMips(1);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, passthrough ? blTex[depth] : blPy[k].t);
-        gl.bindVertexArray(blCompVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, blCompBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, blComp);
+        compInst(blComp);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+        gl.bindTexture(gl.TEXTURE_2D, instTex || standTex);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, standTex);
-        gl.bindVertexArray(vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
         start++;
         continue;
       }
@@ -9458,7 +9498,7 @@ void main() {
       };
       if (simple) {
         progNow = progRect;
-        gl.useProgram(progRect);
+        useGl(progRect);
         gl.uniform2f(urVp, tw / sc, th / sc);
         gl.uniform1f(urScale, sc);
         gl.uniform1f(urTop, th);
@@ -10470,8 +10510,12 @@ void main() {
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      try {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+      } finally {
+        // (back off whatever the upload did: left on, the instances' float texels written after it come out premultiplied)
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      }
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -14077,7 +14121,7 @@ void main() {
   const rolesKept = new Map();
   function winSave(s) {
     Object.assign(s, {
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
@@ -14088,7 +14132,7 @@ void main() {
   }
   function winLoad(s) {
     ({
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
@@ -14313,10 +14357,10 @@ void main() {
         if (s.adPeakFb) sg.deleteFramebuffer(s.adPeakFb);
         if (s.adPeakTex) sg.deleteTexture(s.adPeakTex);
         if (s.cv) { sg.deleteTexture(s.cv.t); sg.deleteFramebuffer(s.cv.fb); }
-        if (s.instBuf) sg.deleteBuffer(s.instBuf);
+        if (s.quadBuf) sg.deleteBuffer(s.quadBuf);
         if (s.vao) sg.deleteVertexArray(s.vao);
-        if (s.blCompBuf) sg.deleteBuffer(s.blCompBuf);
-        if (s.blCompVao) sg.deleteVertexArray(s.blCompVao);
+        if (s.instTex) sg.deleteTexture(s.instTex);
+        if (s.blCompTex) sg.deleteTexture(s.blCompTex);
         for (const kp of s.progs || []) if (kp && kp.p) sg.deleteProgram(kp.p);
         for (const pm of s.postProgs || []) if (pm && pm.p) sg.deleteProgram(pm.p);
         for (const pend of s.pendingProgs || []) dropPending(pend, sg);
@@ -14347,7 +14391,7 @@ void main() {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
-      progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null,
+      progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
@@ -14472,7 +14516,7 @@ void main() {
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
-      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
+      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,

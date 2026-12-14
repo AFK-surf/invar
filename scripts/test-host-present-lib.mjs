@@ -5,26 +5,16 @@ import vm from 'node:vm';
 
 export const INST = 64;
 
-// An upload of host.js's instUpload (each of `m` instances' first 60 numbers, then their rounded rects' rects, 4 each)
-// as the instances it packed, 64 numbers each.
-function unpacked(d) {
-  if (d.length % INST !== 0) return Float32Array.from(d);
-  const m = d.length / INST, out = new Float32Array(d.length);
-  for (let k = 0; k < m; k++) {
-    out.set(d.subarray(k * 60, k * 60 + 60), k * INST);
-    out.set(d.subarray(m * 60 + k * 4, m * 60 + k * 4 + 4), k * INST + 60);
-  }
-  return out;
-}
-
 // A WebGL2 context that draws nothing and counts what a frame hands it: bytes given to bufferData / bufferSubData and
-// texSubImage2D (by target), the draws, the copies (blitFramebuffer) and every call, in order, as [name, ...args].
-// `shadow`: what it would hold kept too, as it is given: the last instance buffer given whole (`inst`) and the float
-// texture of the shapes' pieces (`segs`, its rows as uploaded).
+// texSubImage2D (by target: the instances' texture, unit 6, apart as `inst`, and one instance drawn alone as `instOne`),
+// the draws, the copies (blitFramebuffer) and every call, in order, as [name, ...args].
+// `shadow`: what it would hold kept too, as it is given: the last frame's instances written (`inst`, from its first
+// texel on) and the float texture of the shapes' pieces (`segs`, its rows as uploaded).
 export function makeGl(source, shadow = false) {
   const held = { inst: null, segs: new Float32Array(0) };
   let nextId = 1;
-  const stats = { bufferData: 0, bufferSubData: 0, texSub: 0, texSubCalls: 0, segsRows: 0, draws: 0, blits: 0, calls: 0 };
+  const stats = { bufferData: 0, bufferSubData: 0, inst: 0, instOne: 0, texSub: 0, texSubCalls: 0, segsRows: 0, draws: 0, blits: 0, calls: 0 };
+  let unit = 0;
   const ops = [];
   let record = false;
   const consts = {
@@ -50,12 +40,30 @@ export function makeGl(source, shadow = false) {
     getContextAttributes: () => ({ alpha: true }),
     bufferData: (t, d) => {
       stats.bufferData += bytesOf(d);
-      // (what host.js's instUpload packed, each instance's first 60 numbers then their rounded rects' rects, unpacked)
-      if (shadow && Object.prototype.toString.call(d) === '[object Float32Array]' && d.length > INST) held.inst = unpacked(d);
       if (record) ops.push(['bufferData', bytesOf(d)]);
     },
+    activeTexture: (u) => { unit = u; if (record) ops.push(['activeTexture', u]); },
     bufferSubData: (t, off, d) => { stats.bufferSubData += bytesOf(d); if (record) ops.push(['bufferSubData', off, bytesOf(d)]); },
     texSubImage2D: (t, lvl, x, y, w, h, fmt, type, data, srcOff = 0) => {
+      if (type === consts.FLOAT && unit === gl.TEXTURE6) {
+        // (the instances: one drawn alone, its 64 numbers; a frame's from its first texel, whole rows then the rest)
+        if (data.length === INST) stats.instOne += w * h * 16;
+        else {
+          stats.inst += w * h * 16;
+          if (shadow) {
+            const got = Float32Array.from(data.subarray(srcOff, srcOff + w * h * 4));
+            if (x === 0 && y === 0) held.inst = got;
+            else {
+              const joined = new Float32Array(held.inst.length + got.length);
+              joined.set(held.inst);
+              joined.set(got, held.inst.length);
+              held.inst = joined;
+            }
+          }
+        }
+        if (record) ops.push(['texSubImage2D', x, y, w, h, type, data, srcOff]);
+        return;
+      }
       // (a float texture's rows: the shapes' pieces, u_segs)
       const bytes = type === consts.FLOAT ? w * h * 16 : 0;
       stats.texSub += bytes;

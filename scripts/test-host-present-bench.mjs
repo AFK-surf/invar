@@ -59,7 +59,7 @@ function run(size, scenario) {
     const dt = performance.now() - t0;
     if (f < 10) continue;
     times.push(dt);
-    bd += gl.stats.bufferData + gl.stats.bufferSubData;
+    bd += gl.stats.bufferData + gl.stats.bufferSubData + gl.stats.inst + gl.stats.instOne;
     ts += gl.stats.texSub;
     blits += gl.stats.blits;
     draws += gl.stats.draws;

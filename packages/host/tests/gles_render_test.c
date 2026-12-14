@@ -1,5 +1,5 @@
 // Headless EGL/GLES3 regression tests for packages/host/native/gles_render.h:
-// verifies lookahead glass batching, direct-to-slot blur, VBO trailing kind-12 trimming,
+// verifies lookahead glass batching, direct-to-slot blur, instance-texture trailing kind-12 trimming,
 // exact kind-12 shape-segment slicing with zero-copy fast-reject slot matching,
 // conservative blocking rules, slot-pinning budget, and partial multi-rect redraws; what is under an opaque ground left
 // out of a capture (under_floor), a slot shown where its glass and all under it have moved (nav_exit_slide_profile),
@@ -28,10 +28,15 @@ static GLuint test_under_white_tex;
 static GLuint test_pic_tex;
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
+// (view_parts_pixels: a native view's picture, its id, and the part of its content it holds: top, height)
+static GLuint test_view_tex;
+static int test_view_tid;
+static float test_view_top, test_view_height = 1.0f;
 static GLuint mb_layer_gl_tex(int id);
 static GLuint image_tex(int id) {
   if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
   if (id == 1 && test_pic_tex) return test_pic_tex;
+  if (test_view_tid && id == test_view_tid) return test_view_tex;
   if (id > MB_VIEW_TEX && id <= MB_LAYER_TEX && view_under(id)) {
     if (!test_under_white_tex) {
       static const uint8_t white[4] = {255, 255, 255, 255};
@@ -45,7 +50,7 @@ static GLuint image_tex(int id) {
   }
   return 0;
 }
-static void view_parts_in(int tid, int32_t start, int32_t end) { (void)tid, (void)start, (void)end; }
+static void view_parts_in(int tid, int32_t start, int32_t end);
 
 // Detect texture-FBO feedback loops that strict GLES3 drivers reject even if llvmpipe allows them.
 static int feedback_loops;
@@ -82,8 +87,12 @@ static void feedback_seen(void) {
   glActiveTexture((GLenum)unit_was);
 }
 
-static int vbo_uploads;
-static size_t vbo_upload_bytes;
+// (the frame's instances written into inst_tex (gles_render.h): frames written, each from its first texel, and the
+// bytes; a blur layer's composite, bl_comp_tex, not among them)
+static GLuint inst_tex;
+static int sim_inst_storage_fail;
+static int inst_uploads;
+static size_t inst_upload_bytes;
 
 // How each render pass (a draw framebuffer bound in place of another) begins, by what kind of framebuffer it is: a
 // tiler (TBDR) loads what the attachment held into its tiles unless the pass begins with a discard
@@ -122,11 +131,20 @@ static int target_fb_resolves;
 static GLuint tracked_target_fb;
 
 static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
-  if (target == GL_ARRAY_BUFFER) {
-    vbo_uploads++;
-    vbo_upload_bytes += (size_t)size;
-  }
   epoxy_glBufferData(target, size, data, usage);
+}
+
+static void checked_tex_sub_image_2d(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
+                                     GLenum type, const void *data) {
+  if (inst_tex && target == GL_TEXTURE_2D && format == GL_RGBA && type == GL_FLOAT) {
+    GLint bound = 0;
+    epoxy_glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    if ((GLuint)bound == inst_tex) {
+      if (x == 0 && y == 0) inst_uploads++;
+      inst_upload_bytes += (size_t)w * (size_t)h * 16;
+    }
+  }
+  epoxy_glTexSubImage2D(target, level, x, y, w, h, format, type, data);
 }
 
 // (each glBindFramebuffer as it was called, target and framebuffer, while bind_log_on: gpu_stages)
@@ -303,6 +321,11 @@ static void tex_poison_2d(GLenum target, GLsizei levels, GLenum internalformat, 
   } else if (internalformat == GL_R8) {
     format = GL_RED; type = GL_UNSIGNED_BYTE; bpp = 1;
     texel[0] = 0xA5;
+  } else if (internalformat == GL_RGBA32F) {
+    // (an instance's texels never written read as these: a rect far off, a kind none draws, a colour past white)
+    const float v[4] = {-31337.0f, 4.0e6f, 777.5f, -12345.25f};
+    format = GL_RGBA; type = GL_FLOAT; bpp = 16;
+    memcpy(texel, v, 16);
   } else {
     return;
   }
@@ -345,6 +368,14 @@ static void tex_poison_2d(GLenum target, GLsizei levels, GLenum internalformat, 
 }
 
 static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+  if (internalformat == GL_RGBA32F) {
+    // (the instances' textures: not among the storage the failure simulations count; sim_inst_storage_fail: none made,
+    // as a driver out of memory leaves it)
+    if (sim_inst_storage_fail) return;
+    epoxy_glTexStorage2D(target, levels, internalformat, width, height);
+    tex_poison_2d(target, levels, internalformat, width, height);
+    return;
+  }
   if (internalformat == GL_RGBA16F) {
     sim_f16_2d_calls++;
     if (sim_f16_2d_err != GL_NO_ERROR) {
@@ -520,6 +551,8 @@ static void checked_clear(GLbitfield mask) {
 
 #undef glBufferData
 #define glBufferData checked_buffer_data
+#undef glTexSubImage2D
+#define glTexSubImage2D checked_tex_sub_image_2d
 #undef glBindFramebuffer
 #define glBindFramebuffer checked_bind_fb
 #undef glBlitFramebuffer
@@ -654,6 +687,18 @@ static void progs_ahead_start(unsigned gen) {
 #endif
 #include "frame_mail.h"
 
+// The test's native view (test_view_tid) as Android's host shows a tall page's (android_host.c view_parts_in): each
+// instance's c2 made the part of its picture where it shows, as drawn (inst_patch_c2), fbuf left as it is.
+static void view_parts_in(int tid, int32_t start, int32_t end) {
+  if (!test_view_tid || tid != test_view_tid) return;
+  if ((test_view_top == 0.0f && test_view_height == 1.0f) || test_view_height <= 0.0f) return;
+  for (int32_t i = start; i < end; i++) {
+    const float *c2 = fbuf + (size_t)i * MB_INST + 12;
+    float in[4] = {c2[0], (c2[1] - test_view_top) / test_view_height, c2[2], c2[3] / test_view_height};
+    inst_patch_c2(i, in);
+  }
+}
+
 static void *test_gs_proc(const char *name) { return (void *)eglGetProcAddress(name); }
 // (a driver whose timer has no bits: glGetQueryivEXT says 0)
 static void test_gs_no_bits(GLenum target, GLenum pname, GLint *v) {
@@ -780,8 +825,8 @@ static int surface_as_fresh(GLuint surface) {
 }
 
 static void reset_counters(GLuint fb) {
-  vbo_uploads = 0;
-  vbo_upload_bytes = 0;
+  inst_uploads = 0;
+  inst_upload_bytes = 0;
   fb_blits = 0;
   fb_binds = 0;
   target_fb_resolves = 0;
@@ -3509,6 +3554,161 @@ static void glass_topdown_height_invariant_test(void) {
   if (failed == f0) printf("gles_render: glass_topdown_height_invariant ok\n");
 }
 
+// Every program the renderer draws with links, and asks for no more vertex attributes than GLES 3.0 / WebGL2 promise
+// (GL_MAX_VERTEX_ATTRIBS 16, gl_VertexID and gl_InstanceID counted against it by some drivers): held to half of
+// that, each attribute below location 14; the main programs to the quad's one, their instances fetched from inst_tex.
+static void vertex_attrib_budget_test(GLuint fb) {
+  int f0 = failed;
+  for (int g = 0; g < MB_PROGS; g++)
+    if (!progs[g].p) progs[g] = make_prog(g);
+  ensure_prog_flat();
+  ensure_prog_rect_impl(0);
+  ensure_post_impl(0);
+  ensure_ad_prog();
+  ensure_ad_peak_prog();
+  ensure_veil_prog();
+  GLint most = 0;
+  epoxy_glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &most);
+  CHECK(most >= 16);
+  int mains = 0;
+  for (int slot = 0; slot < MB_SLOTS; slot++) {
+    char fs_head[MB_FS_HEAD];
+    prog_src src = prog_src_of(slot, fs_head, sizeof fs_head);
+    GLuint p = slot < MB_PROGS ? progs[slot].p
+               : slot == MB_SLOT_FLAT ? prog_flat
+               : slot == MB_SLOT_RECT ? prog_rect
+               : slot == MB_SLOT_POST ? post
+               : slot == MB_SLOT_ADAPTIVE ? ad_prog
+               : slot == MB_SLOT_AD_PEAK ? ad_peak_prog
+               : slot == MB_SLOT_VEIL ? veil_prog : 0;
+    GLint linked = 0, listed = 0;
+    if (p) glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    CHECK(p != 0 && linked == GL_TRUE);
+    if (!p || linked != GL_TRUE) {
+      fprintf(stderr, "gles_render_test: program %s not linked\n", src.tag);
+      continue;
+    }
+    glGetProgramiv(p, GL_ACTIVE_ATTRIBUTES, &listed);
+    int active = 0, max_loc = -1;
+    for (GLint i = 0; i < listed; i++) {
+      char name[64];
+      GLint size = 0;
+      GLenum type = 0;
+      glGetActiveAttrib(p, (GLuint)i, sizeof name, NULL, &size, &type, name);
+      if (strncmp(name, "gl_", 3) == 0) continue;
+      active++;
+      GLint loc = glGetAttribLocation(p, name);
+      if (loc > max_loc) max_loc = loc;
+    }
+    int vid = strstr(src.vs_body, "gl_VertexID") != NULL;
+    int iid = strstr(src.vs_body, "gl_InstanceID") != NULL;
+    int total = active + vid + iid;
+    if (src.vs_body == VS) {
+      mains++;
+      CHECK(active == 1 && max_loc == 0 && !vid);
+    }
+    CHECK(total <= 16 && total <= 8 && max_loc < 14);
+    printf("gles_render: attribs %s active=%d vertex_id=%d instance_id=%d total=%d max_loc=%d\n", src.tag, active,
+           vid, iid, total, max_loc);
+  }
+  CHECK(mains == MB_PROGS + 2);
+  gl_use(0);
+  prog_now = 0;
+  prog_cur = NULL;
+  // the instances' texture not made (out of memory): nothing drawn from texels never written, the failure told without
+  // a glGetError, made again by the next frame
+  {
+    float one[MB_INST];
+    memset(one, 0, sizeof one);
+    one[2] = 64.0f; one[3] = 64.0f;
+    one[8] = 0.2f; one[9] = 0.6f; one[10] = 0.9f; one[11] = 1.0f;
+    one[16] = -1e9f; one[17] = -1e9f; one[18] = 1e9f; one[19] = 1e9f;
+    GLuint was_fb = target_fb;
+    int was_w = fb_w, was_h = fb_h;
+    double was_cw = cur_w, was_ch = cur_h, was_sc = cur_scale;
+    target_fb = fb;
+    fb_w = 300;
+    fb_h = 600;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    mb_render_trim();
+    gl_present(one, 1, 0.0, 0.0, 0.0);
+    (void)mb_render_take_gpu_error();
+    mb_render_trim();
+    int err0 = gl_error_checks;
+    // (the frame kept drawn again: draw_into, which writes the instances first)
+    sim_inst_storage_fail = 1;
+    draw_kept();
+    sim_inst_storage_fail = 0;
+    CHECK(inst_tex == 0 && inst_tex_rows == 0);
+    // (its failure's path alone reads GL's errors, and leaves none queued)
+    CHECK(gl_error_checks > err0);
+    CHECK(mb_render_take_gpu_error() & 1);
+    CHECK(epoxy_glGetError() == GL_NO_ERROR);
+    // (made healthy, cold: no glGetError)
+    err0 = gl_error_checks;
+    draw_kept();
+    CHECK(gl_error_checks == err0);
+    if (!inst_tex) printf("gles_render_test: inst_oom kept_count=%d encode_missing=%d fb=%u\n", kept_count, encode_missing, fb);
+    CHECK(inst_tex != 0 && inst_tex_rows >= 1);
+    CHECK(mb_render_take_gpu_error() == 0);
+    CHECK(epoxy_glGetError() == GL_NO_ERROR);
+
+    // a native view's picture of a part of its content (a tall page's, view_parts_in): its c2 made that part as drawn,
+    // in the instances' texture; where the part is outside the picture, nothing drawn. The view a 64 x 64 point rect
+    // over a ground: drawn whole, then holding the content's lower half (top 0.5, height 0.5): its upper half not drawn.
+    {
+      static const uint8_t pic[8] = {230, 40, 30, 255, 30, 60, 220, 255};
+      glGenTextures(1, &test_view_tex);
+      glBindTexture(GL_TEXTURE_2D, test_view_tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      test_view_tid = MB_VIEW_TEX + 5;
+      float sc[2 * MB_INST];
+      rect_at(sc, 0, 0, 150, 300, 0, 0.0, 0.0, 0.0, 0, 150.0, 300.0);
+      rect_at(sc + MB_INST, 10, 10, 64, 64, 9, 1.0, 1.0, 1.0, test_view_tid, 150.0, 300.0);
+      sc[MB_INST + 12] = 0.0f; sc[MB_INST + 13] = 0.0f; sc[MB_INST + 14] = 1.0f; sc[MB_INST + 15] = 1.0f;
+      float kept[2 * MB_INST];
+      memcpy(kept, sc, sizeof sc);
+      int drawn[2] = {0, 0};
+      for (int pass = 0; pass < 2; pass++) {
+        test_view_top = pass ? 0.5f : 0.0f;
+        test_view_height = pass ? 0.5f : 1.0f;
+        gl_present(sc, 2, 0.0, 0.0, 0.0);
+        draw_kept();
+        unsigned char *px = pixels_of_fb(fb);
+        // (the view's pixels, 20..148 across and down at scale 2, a margin in from its edges)
+        for (int y = 24; y < 144; y++)
+          for (int x = 24; x < 144; x++) {
+            const unsigned char *q = px + ((size_t)(fb_h - 1 - y) * fb_w + x) * 4;
+            if (q[0] + q[2] > 120) drawn[pass]++;
+          }
+        free(px);
+      }
+      printf("gles_render: view_parts drawn whole=%d lower_half=%d\n", drawn[0], drawn[1]);
+      CHECK(drawn[0] == 120 * 120);
+      CHECK(drawn[1] > 120 * 120 * 4 / 10 && drawn[1] < 120 * 120 * 6 / 10);
+      // (the frame's own instances untouched: only what was drawn changed)
+      CHECK(memcmp(fbuf, kept, sizeof kept) == 0);
+      CHECK(epoxy_glGetError() == GL_NO_ERROR && feedback_loops == 0);
+      test_view_tid = 0;
+      test_view_top = 0.0f;
+      test_view_height = 1.0f;
+      glDeleteTextures(1, &test_view_tex);
+      test_view_tex = 0;
+    }
+    target_fb = was_fb;
+    fb_w = was_w;
+    fb_h = was_h;
+    cur_w = was_cw;
+    cur_h = was_ch;
+    cur_scale = was_sc;
+  }
+  if (failed == f0) printf("gles_render: vertex_attrib_budget ok\n");
+}
+
 int main(void) {
   surface_thread_test();
   if (failed) return 1;
@@ -3564,7 +3764,7 @@ int main(void) {
   size_t px_bytes = (size_t)fb_w * (size_t)fb_h * 4;
 
   // 1) 5-capture scene (non-overlapping float + bottom scrim + overlapping composer + top scrim + top bar)
-  //    with trailing kind-12 shape segments: verify byte-exact parity, lookahead batching, VBO trim, and blit/resolve reduction.
+  //    with trailing kind-12 shape segments: verify byte-exact parity, lookahead batching, instance upload trim, and blit/resolve reduction.
   {
     float scene[64 * MB_INST];
     int n = 0;
@@ -3682,11 +3882,12 @@ int main(void) {
     CHECK(memcmp(px_ref, px_opt, px_bytes) == 0);
     CHECK(lookahead_batched == 2);
     CHECK(opt_resolves < ref_resolves);
-    CHECK(vbo_upload_bytes == (size_t)drawn_pieces * MB_INST * sizeof(float));
+    CHECK(inst_uploads == 1);
+    CHECK(inst_upload_bytes == (size_t)drawn_pieces * MB_INST * sizeof(float));
     // Direct-to-slot blur: 5 target_fb->lv[0] blits + 3 ad_fb blits = 8 total blits (zero slot_fill blits).
     CHECK(opt_blits == 8);
-    printf("gles_render_test: 5-glass scene max_diff=%d resolves=%d->%d blits=%d->%d fb_binds=%d->%d vbo_bytes=%zu (full=%zu)\n",
-           md, ref_resolves, opt_resolves, ref_blits, opt_blits, ref_binds, opt_binds, vbo_upload_bytes,
+    printf("gles_render_test: 5-glass scene max_diff=%d resolves=%d->%d blits=%d->%d fb_binds=%d->%d inst_bytes=%zu (full=%zu)\n",
+           md, ref_resolves, opt_resolves, ref_blits, opt_blits, ref_binds, opt_binds, inst_upload_bytes,
            (size_t)n * MB_INST * sizeof(float));
     // The chain on: the composer over the bottom scrim and the top bar over the top scrim captured off target_fb too,
     // the scrims drawn under them in lv[0]: target_fb resolved once, the frame the same to the byte.
@@ -5518,7 +5719,7 @@ int main(void) {
     gl_dirty_add(8, 148, 24, 24);
     gl_dirty_add(98, 248, 24, 24);
     gl_present(sc, n, 1.0, 1.0, 1.0);
-    CHECK(vbo_uploads == 1);
+    CHECK(inst_uploads == 1);
     CHECK(surface_as_fresh(test_fb));
     {
       int r1[4] = {0, 0, 10, 10}, r2[2][4] = {{0, 0, 10, 10}, {200, 300, 10, 10}};
@@ -7988,22 +8189,17 @@ int main(void) {
     mb_render_trim();
     CHECK(canvas_fb == 0 && canvas_tex == 0 && canvas_ok == 0);
     CHECK(lv[0].t == 0 && read_fb == 0);
-    GLint vbo_sz = -1;
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &vbo_sz);
-    CHECK(vbo_sz == 0);
+    CHECK(inst_tex == 0 && inst_tex_rows == 0 && bl_comp_tex == 0);
     CHECK(epoxy_glGetError() == GL_NO_ERROR);
     offscreen = saved_off;
-    // Verify subsequent frame rebuilds VBO & renders cleanly after trim.
+    // Verify subsequent frame rebuilds the instances' texture & renders cleanly after trim.
     float post_trim[MB_INST];
     memset(post_trim, 0, sizeof post_trim);
     post_trim[0] = 0.0f; post_trim[1] = 0.0f; post_trim[2] = 64.0f; post_trim[3] = 64.0f;
     post_trim[8] = 0.2f; post_trim[9] = 0.6f; post_trim[10] = 0.9f; post_trim[11] = 1.0f;
     post_trim[16] = -1e9f; post_trim[17] = -1e9f; post_trim[18] = 1e9f; post_trim[19] = 1e9f;
     gl_present(post_trim, 1, 0.0, 0.0, 0.0);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &vbo_sz);
-    CHECK(vbo_sz > 0);
+    CHECK(inst_tex != 0 && inst_tex_rows >= 1);
     CHECK(epoxy_glGetError() == GL_NO_ERROR);
     int err_before = gl_error_checks;
     CHECK(mb_render_take_gpu_error() == 0);
@@ -10335,6 +10531,7 @@ int main(void) {
   scroll_density_test(2, 1);
   scroll_density_test(3, 1);
   scroll_density_test(3.6, 1);
+  vertex_attrib_budget_test(test_fb);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);

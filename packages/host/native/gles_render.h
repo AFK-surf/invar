@@ -4,7 +4,8 @@
 // GLES 3's functions declared (Android's <GLES3/gl3.h>, Linux's epoxy) and, before it:
 //   LOG(...)                          a line of the host's log, printf's way
 //   static GLuint image_tex(int id);  the texture an instance's image (slot 20) is drawn from; 0: none (yet)
-//   static void view_parts_in(int tid, int32_t start, int32_t end);  a native view's picture's run (draw_kept below)
+//   static void view_parts_in(int tid, int32_t start, int32_t end);  a native view's picture's run (draw_kept below);
+//                                     it may change an instance's c2 as drawn with inst_patch_c2
 //   MB_VIEW_TEX                       the first of a native view picture's image ids (packages/hostapi/src/host.pion)
 //   MB_VIEWS_UNDER (optional)         the host keeps its native views under the surface (Linux's pages), not drawn in it
 //                                     (Android's; Linux's players): a view's run for which the host's
@@ -150,22 +151,12 @@ static void gs_lost(void);
 
 static const char *VS =
     "#version 300 es\n"
-    "layout(location=0) in vec4 a_rect;\n"
-    "layout(location=1) in vec4 a_p;\n"
-    "layout(location=2) in vec4 a_color;\n"
-    "layout(location=3) in vec4 a_c2;\n"
-    "layout(location=4) in vec4 a_clip;\n"
-    "layout(location=5) in vec4 a_pad;\n"
-    "layout(location=6) in vec4 a_rc;\n"
-    "layout(location=7) in vec4 a_rs;\n"
-    "layout(location=8) in vec4 a_rot;\n"
-    "layout(location=9) in vec4 a_rr;\n"
-    "layout(location=10) in vec4 a_oclip;\n"
-    "layout(location=11) in vec4 a_orc;\n"
-    "layout(location=12) in vec4 a_ors;\n"
-    "layout(location=13) in vec4 a_fade;\n"
-    "layout(location=14) in vec4 a_fadex;\n"
-    "layout(location=15) in vec4 a_rclip;\n"
+    "// (an instance's 16 vec4 a row of 16 texels of u_inst, 64 instances to a row, fetched as each vertex starts: the\n"
+    "// one attribute the quad's corner and vertex, well within the 16 GLES 3.0 and WebGL2 promise)\n"
+    "layout(location=0) in vec3 a_quad;\n"
+    "uniform highp sampler2D u_inst;\n"
+    "uniform int u_base_inst;\n"
+    "vec4 a_rect, a_p, a_color, a_c2, a_clip, a_pad, a_rc, a_rs, a_rot, a_rr, a_oclip, a_orc, a_ors, a_fade, a_fadex, a_rclip;\n"
     "uniform vec2 u_vp;\n"
     "uniform float u_scale;\n"
     "uniform vec2 u_origin;\n"
@@ -338,9 +329,27 @@ static const char *VS =
     "// out where it is drawn at its corners and taken across it as it goes straight\n"
     "out vec4 v_ramp;\n"
     "void main() {\n"
+    "  int inst_i = u_base_inst + gl_InstanceID;\n"
+    "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
+    "  a_rect = texelFetch(u_inst, inst_at, 0);\n"
+    "  a_p = texelFetch(u_inst, inst_at + ivec2(1, 0), 0);\n"
+    "  a_color = texelFetch(u_inst, inst_at + ivec2(2, 0), 0);\n"
+    "  a_c2 = texelFetch(u_inst, inst_at + ivec2(3, 0), 0);\n"
+    "  a_clip = texelFetch(u_inst, inst_at + ivec2(4, 0), 0);\n"
+    "  a_pad = texelFetch(u_inst, inst_at + ivec2(5, 0), 0);\n"
+    "  a_rc = texelFetch(u_inst, inst_at + ivec2(6, 0), 0);\n"
+    "  a_rs = texelFetch(u_inst, inst_at + ivec2(7, 0), 0);\n"
+    "  a_rot = texelFetch(u_inst, inst_at + ivec2(8, 0), 0);\n"
+    "  a_rr = texelFetch(u_inst, inst_at + ivec2(9, 0), 0);\n"
+    "  a_oclip = texelFetch(u_inst, inst_at + ivec2(10, 0), 0);\n"
+    "  a_orc = texelFetch(u_inst, inst_at + ivec2(11, 0), 0);\n"
+    "  a_ors = texelFetch(u_inst, inst_at + ivec2(12, 0), 0);\n"
+    "  a_fade = texelFetch(u_inst, inst_at + ivec2(13, 0), 0);\n"
+    "  a_fadex = texelFetch(u_inst, inst_at + ivec2(14, 0), 0);\n"
+    "  a_rclip = texelFetch(u_inst, inst_at + ivec2(15, 0), 0);\n"
     "  vec4 v_p = a_p;\n"
-    "  int vid = gl_VertexID;\n"
-    "  vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
+    "  int vid = int(a_quad.z + 0.5);\n"
+    "  vec2 corner = a_quad.xy;\n"
     "  int kind = int(a_p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && a_pad.w > 0.0;\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;\n"
@@ -2641,7 +2650,15 @@ static const char *VEIL_FS =
     "  o = vec4(now, 0.0, 1.0);\n"
     "}\n";
 
-static GLuint vao, vbo, atlas, catlas, post, ad_prog, ad_peak_prog, veil_prog;
+// The main programs' one attribute, the quad's six vertices (corner x, y and the vertex's number: quad_vbo); their
+// instances 16 RGBA32F texels each, 64 to a row of inst_tex (MB_INST_TEX_W wide, inst_tex_rows tall, on unit 7); a
+// blur layer's composite drawn from bl_comp_tex (one instance) so inst_tex is written once a frame.
+#define MB_INST_TEX_W 1024
+_Static_assert(MB_INST == 64, "an instance is 16 texels of inst_tex");
+static GLuint quad_vbo, inst_tex, bl_comp_tex;
+static int inst_tex_rows;
+static GLint gl_max_2d = 2048;
+static GLuint vao, atlas, catlas, post, ad_prog, ad_peak_prog, veil_prog;
 // (the bare words' state, ping-pong: veil_cur the one now)
 static GLuint veil_tex[2], veil_fb[2];
 static int veil_cur;
@@ -2660,9 +2677,9 @@ static inline int gl_atlas_side_for(int colour) {
 }
 // a ground's flat middle (bands.h mb_pieces), and where its window's size goes
 static GLuint prog_flat;
-static GLint uf_vp;
+static GLint uf_vp, uf_base_inst = -1;
 static GLuint prog_rect;
-static GLint ur_vp = -1, ur_scale = -1, ur_top = -1, ur_fc = -1;
+static GLint ur_vp = -1, ur_scale = -1, ur_top = -1, ur_fc = -1, ur_base_inst = -1;
 static GLint pu_src, pu_lv1, pu_lv2, pu_lv3, pu_a, pu_b, pu_c;
 static GLint adu_bd, adu_prev, adu_peak, adu_map, adu_uvc, adu_box, adu_param;
 static GLint adpu_bd, adpu_map, adpu_uvc, adpu_box;
@@ -2778,7 +2795,7 @@ static int image_mips(int id) {
 
 typedef struct {
   GLuint p;
-  GLint vp, origin, scale, top, fc, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, ad_cur, img_mips;
+  GLint vp, origin, scale, top, fc, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, ad_cur, img_mips, base_inst;
   unsigned gen;
   uint32_t ad_cur_sent;
 } kprog;
@@ -2789,6 +2806,151 @@ static int gl_batch_split_kinds;
 static kprog *prog_cur;
 static unsigned prog_gen;
 static GLuint prog_now;
+// (the program bound, as gl_use bound it; where its u_base_inst is, and what it was last set to: set_base_inst)
+static GLuint gl_bound;
+static GLuint base_loc_of_prog;
+static GLint base_loc = -1;
+static int32_t base_sent;
+static int base_known;
+
+static void gl_use(GLuint p) {
+  glUseProgram(p);
+  gl_bound = p;
+  base_loc_of_prog = 0;
+  base_known = 0;
+}
+
+// The first instance the draws that follow begin at, set on the program bound whichever it is (draw_banded binds
+// prog_flat leaving prog_now as it was): GLES 3.0 has no base instance.
+static void set_base_inst(int32_t first) {
+  if (!gl_bound) return;
+  if (base_loc_of_prog != gl_bound) {
+    GLint loc = -2;
+    if (gl_bound == prog_flat) loc = uf_base_inst;
+    else if (gl_bound == prog_rect) loc = ur_base_inst;
+    else
+      for (int i = 0; i < MB_PROGS; i++)
+        if (progs[i].p == gl_bound) {
+          loc = progs[i].base_inst;
+          break;
+        }
+    if (loc == -2) loc = glGetUniformLocation(gl_bound, "u_base_inst");
+    base_loc = loc;
+    base_loc_of_prog = gl_bound;
+    base_known = 0;
+  }
+  if (base_loc < 0 || (base_known && base_sent == first)) return;
+  glUniform1i(base_loc, first);
+  base_sent = first;
+  base_known = 1;
+}
+
+// Program `p`'s u_inst on unit 7 (the program bound put back).
+static void gl_inst_unit(GLuint p) {
+  GLint loc = glGetUniformLocation(p, "u_inst");
+  if (loc < 0) return;
+  GLuint was = gl_bound;
+  gl_use(p);
+  glUniform1i(loc, 7);
+  if (was != p) gl_use(was);
+}
+
+static void inst_tex_free(void) {
+  if (inst_tex) glDeleteTextures(1, &inst_tex);
+  if (bl_comp_tex) glDeleteTextures(1, &bl_comp_tex);
+  inst_tex = bl_comp_tex = 0;
+  inst_tex_rows = 0;
+}
+
+static void gl_record_oom(void);
+static void gl_drain_errors(void);
+
+// A texture of RGBA32F texels w x h fetched exactly (no filtering, one level: complete in GLES 3.0), made on unit 7 and
+// left bound there; 0 where it cannot be made (taken as out of memory: recorded). Whether its storage was made is read
+// back as its state (GL_TEXTURE_IMMUTABLE_FORMAT), not with glGetError: a frame made cold syncs with the driver for none.
+static GLuint inst_tex_make(int w, int h) {
+  GLuint t = 0;
+  glGenTextures(1, &t);
+  glActiveTexture(GL_TEXTURE7);
+  glBindTexture(GL_TEXTURE_2D, t);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, w, h);
+  GLint made = 0;
+  glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_IMMUTABLE_FORMAT, &made);
+  if (!made) {
+    // (a failure's path alone reads GL's errors, and empties them: gl_drain_errors)
+    gl_drain_errors();
+    gl_record_oom();
+    glDeleteTextures(1, &t);
+    glActiveTexture(GL_TEXTURE0);
+    return 0;
+  }
+  return t;
+}
+
+// inst_tex made able to hold `need` instances (rows of 64, twice as many as it had when it has to grow); 0 where it
+// cannot be (taller than GL_MAX_TEXTURE_SIZE, or out of memory: recorded), inst_tex then none.
+static int inst_tex_ensure(int32_t need) {
+  int rows = (int)((need + 63) / 64);
+  if (rows < 1) rows = 1;
+  if (inst_tex && rows <= inst_tex_rows) return 1;
+  if (rows > gl_max_2d) {
+    // (none left holding a frame it cannot hold all of)
+    if (inst_tex) glDeleteTextures(1, &inst_tex);
+    inst_tex = 0;
+    inst_tex_rows = 0;
+    gl_record_oom();
+    return 0;
+  }
+  int want = inst_tex_rows > 0 ? inst_tex_rows : 16;
+  while (want < rows) want *= 2;
+  if (want > gl_max_2d) want = rows;
+  if (inst_tex) glDeleteTextures(1, &inst_tex);
+  inst_tex = 0;
+  inst_tex_rows = 0;
+  GLuint t = inst_tex_make(MB_INST_TEX_W, want);
+  if (!t) return 0;
+  inst_tex = t;
+  inst_tex_rows = want;
+  return 1;
+}
+
+// The frame's instances 0 to `pieces` written into inst_tex (with the ground of a frame drawn in part, `gr`, after
+// them): its whole rows of 64 at once, then the rest of a row. 0 where inst_tex cannot hold them.
+static int inst_upload(const float *f, int32_t pieces, const float *gr) {
+  if (!inst_tex_ensure(pieces + (gr ? 1 : 0))) return 0;
+  glActiveTexture(GL_TEXTURE7);
+  glBindTexture(GL_TEXTURE_2D, inst_tex);
+  // (rows read as they lie: nothing of a host's own uploads left set)
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  int32_t full = pieces >> 6, rem = pieces & 63;
+  if (full > 0) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, MB_INST_TEX_W, full, GL_RGBA, GL_FLOAT, f);
+  if (rem > 0)
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, full, rem * 16, 1, GL_RGBA, GL_FLOAT, f + (size_t)full * 64 * MB_INST);
+  if (gr) glTexSubImage2D(GL_TEXTURE_2D, 0, rem * 16, full, 16, 1, GL_RGBA, GL_FLOAT, gr);
+  glActiveTexture(GL_TEXTURE0);
+  return 1;
+}
+
+// Instance `i`'s c2 (its numbers 12..15, texel 3 of its 16) as the frame's runs after now draw it made `in`, fbuf left
+// as it is: a native view's part of its content (android_host.c view_parts_in).
+static void inst_patch_c2(int32_t i, const float in[4]) {
+  if (!inst_tex || i < 0 || (i >> 6) >= inst_tex_rows) return;
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  glActiveTexture(GL_TEXTURE7);
+  glBindTexture(GL_TEXTURE_2D, inst_tex);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, ((i & 63) << 4) + 3, i >> 6, 1, 1, GL_RGBA, GL_FLOAT, in);
+  glActiveTexture(GL_TEXTURE0);
+}
 
 static void set_img_mips(int mips) {
   if (prog_cur && prog_cur->img_mips >= 0) glUniform1i(prog_cur->img_mips, mips > 0 ? mips : 1);
@@ -3521,11 +3683,12 @@ static kprog make_prog_impl(int slot, int cache_only) {
   k.ad_n = glGetUniformLocation(k.p, "u_ad_n");
   k.ad_cur = glGetUniformLocation(k.p, "u_ad_cur");
   k.img_mips = glGetUniformLocation(k.p, "u_img_mips");
+  k.base_inst = glGetUniformLocation(k.p, "u_base_inst");
   // (its uniforms set as it is first used: use_prog)
   k.gen = prog_gen - 1;
   k.ad_cur_sent = ~0u;
   prog_now = k.p;
-  glUseProgram(k.p);
+  gl_use(k.p);
   GLint loc;
   if ((loc = glGetUniformLocation(k.p, "u_atlas")) >= 0) glUniform1i(loc, 0);
   if ((loc = glGetUniformLocation(k.p, "u_img")) >= 0) glUniform1i(loc, 1);
@@ -3533,6 +3696,7 @@ static kprog make_prog_impl(int slot, int cache_only) {
   if ((loc = glGetUniformLocation(k.p, "u_catlas")) >= 0) glUniform1i(loc, 4);
   if ((loc = glGetUniformLocation(k.p, "u_ad")) >= 0) glUniform1i(loc, 5);
   if ((loc = glGetUniformLocation(k.p, "u_veil")) >= 0) glUniform1i(loc, 6);
+  if ((loc = glGetUniformLocation(k.p, "u_inst")) >= 0) glUniform1i(loc, 7);
   if (k.img_mips >= 0) glUniform1i(k.img_mips, 1);
   return k;
 }
@@ -3545,6 +3709,8 @@ static void ensure_prog_flat_impl(int cache_only) {
   if (!p) return;
   prog_flat = p;
   uf_vp = glGetUniformLocation(prog_flat, "u_vp");
+  uf_base_inst = glGetUniformLocation(prog_flat, "u_base_inst");
+  gl_inst_unit(prog_flat);
 }
 
 static void ensure_prog_flat(void) { ensure_prog_flat_impl(0); }
@@ -3558,6 +3724,8 @@ static void ensure_prog_rect_impl(int cache_only) {
   ur_scale = glGetUniformLocation(prog_rect, "u_scale");
   ur_top = glGetUniformLocation(prog_rect, "u_top");
   ur_fc = glGetUniformLocation(prog_rect, "u_fc");
+  ur_base_inst = glGetUniformLocation(prog_rect, "u_base_inst");
+  gl_inst_unit(prog_rect);
 }
 
 // Cold-start Android splash frames emit 6 instances (1 ground + 5 mascot SDF rects; Starting->Stacked emits 8 before
@@ -3726,7 +3894,7 @@ static void gl_preload_cached_progs(void) {
   ensure_veil_prog_impl(1);
   prog_now = 0;
   prog_cur = NULL;
-  glUseProgram(0);
+  gl_use(0);
 }
 
 // An atlas of `pages` pages of `side` texels square (`colour`: colour glyphs', RGBA; else the words', a byte a texel):
@@ -3878,21 +4046,29 @@ static void gl_setup(void) {
   gl_oom_trim_pending = 0;
   glass_lost();
   canvas_lost();
+  // (a context made anew: its textures gone with the old one, made again as a frame needs them)
+  inst_tex = bl_comp_tex = 0;
+  inst_tex_rows = 0;
+  uf_base_inst = ur_base_inst = -1;
+  gl_bound = base_loc_of_prog = 0;
+  base_known = 0;
   glGenVertexArrays(1, &vao);
   glBindVertexArray(vao);
-  glGenBuffers(1, &vbo);
-  glBindBuffer(GL_ARRAY_BUFFER, vbo);
-  for (int i = 0; i < MB_INST / 4; i++) {
-    glEnableVertexAttribArray(i);
-    glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(i * 16));
-    glVertexAttribDivisor(i, 1);
-  }
+  // the quad's six vertices, the two triangles each instance is drawn as: corner x, y and the vertex's number
+  static const float quad[6][3] = {{0, 0, 0}, {1, 0, 1}, {0, 1, 2}, {0, 1, 3}, {1, 0, 4}, {1, 1, 5}};
+  glGenBuffers(1, &quad_vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, quad_vbo);
+  glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
+  glVertexAttribDivisor(0, 0);
   // the words' atlas a byte a texel, colour glyphs' four (MB_ATLAS above): a context made anew has them of one page,
   // stepped down automatically when GL_MAX_TEXTURE_SIZE or a driver's 3D/array storage cap rejects 4096.
   GLint layers = 0, max_2d = 0, max_3d = 0;
   glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_2d);
   glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &max_3d);
+  gl_max_2d = max_2d >= 2048 ? max_2d : 2048;
   gl_atlas_layers_most = layers > 0 ? layers : 256;
   atlas = gl_atlas_make_init(0, max_2d, max_3d);
   catlas = gl_atlas_make_init(1, max_2d, max_3d);
@@ -4957,7 +5133,7 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       if (prog_now != prog_rect) {
         prog_now = prog_rect;
         prog_cur = NULL;
-        glUseProgram(prog_rect);
+        gl_use(prog_rect);
       }
       glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
       glUniform1f(ur_scale, (float)cur_scale);
@@ -5120,7 +5296,7 @@ static int blur_into(const Grab *m, level *out) {
     glBlitFramebuffer(0, 0, w, h, 0, 0, lw[sk], lh[sk], GL_COLOR_BUFFER_BIT, GL_NEAREST);
     return 1;
   }
-  glUseProgram(post);
+  gl_use(post);
   prog_now = post;
   prog_cur = NULL;
   unbind_post_extra();
@@ -5748,7 +5924,7 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
       gl_bind_fb(GL_FRAMEBUFFER, ad_peak_fb);
       glViewport(0, 0, MB_AD_PEAK_W, MB_ADAPTIVE_MAX);
       glEnable(GL_SCISSOR_TEST);
-      glUseProgram(ad_peak_prog);
+      gl_use(ad_peak_prog);
       prog_now = ad_peak_prog;
       prog_cur = NULL;
       glActiveTexture(GL_TEXTURE0);
@@ -5796,7 +5972,7 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
   gl_bind_fb(GL_FRAMEBUFFER, ad_fb[nxt]);
   glViewport(0, 0, MB_ADAPTIVE_MAX, 1);
   glEnable(GL_SCISSOR_TEST);
-  glUseProgram(ad_prog);
+  gl_use(ad_prog);
   prog_now = ad_prog;
   prog_cur = NULL;
   glActiveTexture(GL_TEXTURE1);
@@ -6037,7 +6213,7 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
       gl_bind_fb(GL_FRAMEBUFFER, veil_fb[1 - veil_cur]);
       glViewport(0, 0, MB_VEIL_MAX, 1);
       glEnable(GL_SCISSOR_TEST);
-      glUseProgram(veil_prog);
+      gl_use(veil_prog);
       prog_now = veil_prog;
       prog_cur = NULL;
       // (the state now drawn into off unit 6, where the main programs take it: a feedback loop to a strict driver)
@@ -8472,7 +8648,7 @@ static int use_prog(int group) {
   if (prog_now == k->p && !need_all && !need_ad_cur) return 1;
   if (prog_now != k->p) {
     prog_now = k->p;
-    glUseProgram(k->p);
+    gl_use(k->p);
   }
   if (!need_all) {
     if (need_ad_cur) {
@@ -8526,7 +8702,8 @@ static void main_state(void) {
 static void main_bindings(void) {
   glEnable(GL_BLEND);
   glBindVertexArray(vao);
-  glBindBuffer(GL_ARRAY_BUFFER, vbo);
+  glActiveTexture(GL_TEXTURE7);
+  glBindTexture(GL_TEXTURE_2D, inst_tex ? inst_tex : stand_tex);
   glActiveTexture(GL_TEXTURE5);
   glBindTexture(GL_TEXTURE_2D, ad_tex[ad_cur] ? ad_tex[ad_cur] : stand_tex);
   glActiveTexture(GL_TEXTURE6);
@@ -8542,7 +8719,7 @@ static void main_bindings(void) {
   prog_gen++;
   prog_cur = NULL;
   prog_now = 0;
-  glUseProgram(0);
+  gl_use(0);
 }
 
 // The frame presented last, kept (in fbuf): its instances and its ground, drawn again as a native view's picture
@@ -9130,7 +9307,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   glViewport(0, 0, pw, ph);
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_BLEND);
-  glUseProgram(sh->prog);
+  gl_use(sh->prog);
   if (sh->u_res >= 0) glUniform2f(sh->u_res, (float)pw, (float)ph);
   if (sh->u_data >= 0) glUniform4fv(sh->u_data, 16, udata);
   if (sh->u_flip >= 0) glUniform4fv(sh->u_flip, 1, flip);
@@ -9151,7 +9328,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   }
   glActiveTexture(GL_TEXTURE0);
   glBindVertexArray(0);
-  glUseProgram(0);
+  gl_use(0);
   glEnable(GL_BLEND);
   glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
@@ -9349,7 +9526,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
   }
   if (n_cmds > 0 && n_verts > 0 && n_indices > 0) {
     glEnable(GL_BLEND);
-    glUseProgram(gl_mesh_prog);
+    gl_use(gl_mesh_prog);
     glBindVertexArray(gl_mesh_vao);
     glBindBuffer(GL_ARRAY_BUFFER, gl_mesh_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_verts * 4 * sizeof(float)), verts, GL_STREAM_DRAW);
@@ -9425,7 +9602,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-    glUseProgram(0);
+    gl_use(0);
   }
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
@@ -10600,6 +10777,7 @@ static void gl_finish_oom_trim(void) {
   gl_oom_trim_pending = 0;
   glass_free();
   blur_layers_free();
+  inst_tex_free();
   glass_idle_frames = 0;
   if (canvas_fb2) {
     glDeleteFramebuffers(1, &canvas_fb2);
@@ -10685,10 +10863,7 @@ void mb_render_trim(void) {
     canvas_invalidate();
     dirty_told = dirty_whole = dirty_n = 0;
   }
-  if (vbo) {
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, 0, NULL, GL_STREAM_DRAW);
-  }
+  inst_tex_free();
   glFlush();
 }
 
@@ -10786,12 +10961,33 @@ static void draw_kept(void) {
 // The frame kept drawn into framebuffer `fb` (the surface's size): `part` 1, only the part `cut` over what it holds
 // (the frame's ground there first), else all of it, cleared to the ground. Whether a picture was missing in
 // encode_missing.
-// Instances first to first + n drawn (GLES has no base instance: the attributes start at the first).
+// Instances first to first + n drawn (GLES has no base instance: u_base_inst says where they start in inst_tex).
 static void draw_run(int32_t first, int32_t n) {
   gs_cover(first, n, 0);
-  for (int i = 0; i < MB_INST / 4; i++)
-    glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(first * MB_INST * 4 + i * 16));
+  set_base_inst(first);
   glDrawArraysInstanced(GL_TRIANGLES, 0, 6, n);
+}
+
+// A blur layer's composite, one instance `comp`, drawn from bl_comp_tex on unit 7 (inst_tex, the frame's, put back
+// after): inst_tex never written while the frame draws from it. (gs_first: the instance its pixels are counted as)
+static void draw_comp(const float *comp, int32_t gs_first) {
+  if (!bl_comp_tex) {
+    bl_comp_tex = inst_tex_make(16, 1);
+    if (!bl_comp_tex) {
+      // (the layer not drawn back: the frame not kept as whole)
+      encode_missing = 1;
+      glActiveTexture(GL_TEXTURE7);
+      glBindTexture(GL_TEXTURE_2D, inst_tex ? inst_tex : stand_tex);
+      return;
+    }
+  }
+  glActiveTexture(GL_TEXTURE7);
+  glBindTexture(GL_TEXTURE_2D, bl_comp_tex);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 16, 1, GL_RGBA, GL_FLOAT, comp);
+  gs_cover(gs_first, 1, 0);
+  set_base_inst(0);
+  glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+  glBindTexture(GL_TEXTURE_2D, inst_tex ? inst_tex : stand_tex);
 }
 
 // Instances start to end drawn, each that pays for it in strips (bands.h), the
@@ -10822,7 +11018,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
     gs.banding = 1;
     for (int k = 0; k < n; k++) {
       if (k == 0 || st[k].flat != st[k - 1].flat) {
-        glUseProgram(st[k].flat ? prog_flat : prog_now);
+        gl_use(st[k].flat ? prog_flat : prog_now);
         if (st[k].flat) glUniform2f(uf_vp, (float)cur_w, (float)cur_h);
       }
       if (band_lv_on) {
@@ -10842,7 +11038,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
       draw_run(i, 1);
     }
     gs.banding = 0;
-    if (n > 0 && st[n - 1].flat) glUseProgram(prog_now);
+    if (n > 0 && st[n - 1].flat) gl_use(prog_now);
     if (band_lv_on) glScissor(band_lv_sx0, band_lv_sy0, band_lv_sx1 - band_lv_sx0, band_lv_sy1 - band_lv_sy0);
     else if (cut_on) glScissor(cut[0], cut[1], cut[2], cut[3]);
     else glDisable(GL_SCISSOR_TEST);
@@ -10961,7 +11157,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // Pre-scan glass captures once a frame (all the rectangles drawn in, when in part) before binding target_fb: size
   // blur levels once, record group grabs for lookahead batching, and batch adaptive updates for blur-cache-hit liquid
   // glass groups into a single pass.
-  int levels_sized = 0, has_blur_layer = 0;
+  int levels_sized = 0;
   gl_glass_group groups[MB_GLASS_GROUPS_MAX];
   int groups_n = 0;
   gl_pre_hit pre_hits[MB_GLASS_GROUPS_MAX];
@@ -10972,7 +11168,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     for (int32_t s0 = 0; s0 < pieces;) {
       int sk = (int)(fbuf[s0 * MB_INST + 5] + 0.5f);
       if (sk == 14) { scan_bd++; s0++; continue; }
-      if (sk == 15) { has_blur_layer = 1; if (scan_bd > 0) scan_bd--; s0++; continue; }
+      if (sk == 15) { if (scan_bd > 0) scan_bd--; s0++; continue; }
       if (sk == 8) {
         int32_t cn = (int32_t)(fbuf[s0 * MB_INST + 12] + 0.5f);
         if (cn < 0) cn = 0;
@@ -11094,23 +11290,23 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     target_fb = was;
     return;
   }
-  size_t n = (size_t)pieces * MB_INST;
   glBindVertexArray(vao);
-  glBindBuffer(GL_ARRAY_BUFFER, vbo);
-  if (!is_partial && !has_blur_layer) {
-    glBufferData(GL_ARRAY_BUFFER, n * sizeof(float), fbuf, GL_STREAM_DRAW);
-  } else {
-    glBufferData(GL_ARRAY_BUFFER, (n + 2 * MB_INST) * sizeof(float), NULL, GL_STREAM_DRAW);
-    if (n > 0) glBufferSubData(GL_ARRAY_BUFFER, 0, n * sizeof(float), fbuf);
+  {
+    // the frame's instances into inst_tex once (the ground of a frame drawn in part after them, instance `pieces`)
+    float gr[MB_INST];
     if (is_partial) {
-      float gr[MB_INST];
       memset(gr, 0, sizeof gr);
       gr[0] = -16.0f; gr[1] = -16.0f; gr[2] = (float)cur_w + 32.0f; gr[3] = (float)cur_h + 32.0f;
       if (!over_other) {
         gr[8] = (float)r; gr[9] = (float)g; gr[10] = (float)b; gr[11] = 1.0f;
       }
       gr[16] = -1e9f; gr[17] = -1e9f; gr[18] = 1e9f; gr[19] = 1e9f;
-      glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(n * sizeof(float)), sizeof gr, gr);
+    }
+    if ((pieces > 0 || is_partial) && !inst_upload(fbuf, pieces, is_partial ? gr : NULL)) {
+      // (no room for them: nothing drawn from a texture not written, the frame drawn again once memory is given back)
+      encode_missing = 1;
+      target_fb = was;
+      return;
     }
   }
   unsigned frame_clock = slots_clock;
@@ -11172,8 +11368,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         }
         continue;
       }
-      for (int i = 0; i < MB_INST / 4; i++)
-        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
+      set_base_inst(pieces);
       glDisable(GL_BLEND);
       for (int ri = 0; ri < parts_n; ri++) {
         if (sync) cut_to_part(ri);
@@ -11183,7 +11378,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     }
     // one draw per run of instances showing the same image (slot 20; 0: none, the atlas stands in; a native view's
     // picture where it shows, kind 9: nothing until it has one) of one kind (its program: use_prog), or sharing one
-    // capture of glass (negative); GLES has no base instance, so the attributes start at the run instead
+    // capture of glass (negative); GLES has no base instance, so u_base_inst says where the run starts
     typedef struct {
       int px0, pb0, w, h, top, active;
       float sigma, full_w, full_h;
@@ -11313,11 +11508,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_lv[bdepth].t);
-          glBindBuffer(GL_ARRAY_BUFFER, vbo);
-          glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
-                          MB_INST * sizeof(float), comp);
           gs_cover_inst(comp, 0);
-          draw_run(pieces + 1, 1);
+          draw_comp(comp, pieces + 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
         } else {
@@ -11342,7 +11534,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             lw[j] = (lw[j - 1] + 1) / 2;
             lh[j] = (lh[j - 1] + 1) / 2;
           }
-          glUseProgram(post);
+          gl_use(post);
           prog_now = post;
           prog_cur = NULL;
           // (its other units let go of what a run left bound there, which a level may be: a feedback loop)
@@ -11389,11 +11581,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_py[k].t);
-          glBindBuffer(GL_ARRAY_BUFFER, vbo);
-          glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)((size_t)(pieces + 1) * MB_INST * sizeof(float)),
-                          MB_INST * sizeof(float), comp);
           gs_cover_inst(comp, 0);
-          draw_run(pieces + 1, 1);
+          draw_comp(comp, pieces + 1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, stand_tex);
         }
@@ -11583,7 +11772,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));
         if (sp > 0.25f && ensure_post()) {
           glDisable(GL_BLEND);
-          glUseProgram(post);
+          gl_use(post);
           prog_now = post;
           prog_cur = NULL;
           unbind_post_extra();
@@ -11726,8 +11915,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
           if (!use_prog(glass_run_prog(fbuf, start, end))) { start = end; continue; }
-          for (int i = 0; i < MB_INST / 4; i++)
-            glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
+          set_base_inst(start);
           // (a merged group drawn as one: its pieces' rects, what it covers; into each part drawn at once)
           for (int ri = 0; ri < parts_n; ri++) {
             if (sync) cut_to_part(ri);
@@ -11779,7 +11967,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             if (prog_now != prog_rect) {
               prog_now = prog_rect;
               prog_cur = NULL;
-              glUseProgram(prog_rect);
+              gl_use(prog_rect);
             }
             glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
             glUniform1f(ur_scale, (float)cur_scale);

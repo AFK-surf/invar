@@ -44,7 +44,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
     TEXTURE_2D: 0x0de1,
     TEXTURE_2D_ARRAY: 0x8c1a,
     TEXTURE0: 0x84c0, TEXTURE1: 0x84c1, TEXTURE2: 0x84c2,
-    TEXTURE3: 0x84c3, TEXTURE4: 0x84c4, TEXTURE5: 0x84c5,
+    TEXTURE3: 0x84c3, TEXTURE4: 0x84c4, TEXTURE5: 0x84c5, TEXTURE6: 0x84c6, RGBA32F: 0x8814,
     RGB10_A2: 0x8059,
     RASTERIZER_DISCARD: 0x8c89,
     RGBA8: 0x8058,
@@ -349,17 +349,6 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
 }
 
 const INST = 64;
-// What host.js's instUpload uploaded (each instance's first 60 numbers, then their rounded rects' rects, 4 each) as the
-// frame's instances, 64 numbers each, as they were presented.
-function unpackedUpload(data) {
-  if (!ArrayBuffer.isView(data) || data.BYTES_PER_ELEMENT !== 4 || data.length % INST !== 0) return data.slice();
-  const m = data.length / INST, out = new Float32Array(data.length);
-  for (let k = 0; k < m; k++) {
-    out.set(data.subarray(k * 60, k * 60 + 60), k * INST);
-    out.set(data.subarray(m * 60 + k * 4, m * 60 + k * 4 + 4), k * INST + 60);
-  }
-  return out;
-}
 function makeInst(kind, padW = 0, tex = 0) {
   const buf = new Float32Array(INST);
   buf[0] = 10; buf[1] = 10; buf[2] = 60; buf[3] = 40;
@@ -631,10 +620,23 @@ function traceFirstUse(b) {
   watch('framebufferTexture2D', (_, a, t, tex) => attachments.set(state.fb, tex));
   watch('viewport', (x, y, w, h) => { state.viewport = [w, h]; });
   watch('uniform2f', (loc, w, h) => { if (loc.u === 'u_vp') state.vp = [w, h]; });
-  watch('bufferData', (_, data) => uploads.push([state.buf, unpackedUpload(data)]));
-  watch('bufferSubData', (_, offset, data) => instances.push([state.buf, data.slice()]));
+  // (the instances' texture unit, 6: one instance drawn alone written whole, 64 numbers; a frame's from its first
+  // texel, its whole rows of 64 instances then the rest, one upload)
+  watch('texSubImage2D', (target, level, x, y, w, h, format, type, data, srcOff = 0) => {
+    if (state.unit !== g.TEXTURE6 || type !== g.FLOAT) return;
+    const tex = textures.get(state.unit), got = Float32Array.from(data.subarray(srcOff, srcOff + w * h * 4));
+    if (data.length === INST) instances.push([tex, got]);
+    else if (x === 0 && y === 0) uploads.push([tex, got]);
+    else {
+      const last = uploads.at(-1), joined = new Float32Array(last[1].length + got.length);
+      joined.set(last[1]);
+      joined.set(got, last[1].length);
+      last[1] = joined;
+    }
+  });
   for (const op of ['drawArrays', 'drawArraysInstanced']) {
-    watch(op, () => draws.push({ ...state, op, feedback: [...textures.values()].includes(attachments.get(state.fb)) }));
+    watch(op, () => draws.push({ ...state, op, inst: textures.get(g.TEXTURE6),
+      feedback: [...textures.values()].includes(attachments.get(state.fb)) }));
   }
   for (const op of ['scissor', 'texStorage2D', 'deleteFramebuffer', 'deleteTexture', 'readPixels', 'finish', 'clientWaitSync']) {
     watch(op, (...args) => b.gl.ops.push([op, ...args]));
@@ -1057,16 +1059,15 @@ test('first use isolates the draw target, instance buffer, samplers and frame un
   assert.deepEqual(draws[0].viewport, [1, 1]);
   assert.deepEqual(draws[0].vp, [1, 1]);
   assert.equal(state.fb, null);
-  const { vao, buf } = state;
-  assert.notEqual(draws[0].vao, vao);
-  assert.notEqual(instances[0][0], buf);
+  assert.equal(draws[0].inst, instances[0][0], 'drawn from the one instance written for it');
   assert.equal(b.gl.count('deleteFramebuffer'), 1);
   assert.equal(b.gl.count('deleteTexture'), 1);
   assert.ok(b.runNextRaf());
   assert.equal(uploads.length, 1);
-  assert.equal(uploads[0][0], buf);
+  assert.notEqual(uploads[0][0], instances[0][0], 'the frame in a texture of its own');
   assert.deepEqual(Array.from(uploads[0][1].subarray(0, INST)), Array.from(frame));
-  assert.equal(draws[1].vao, vao);
+  assert.equal(draws[1].inst, uploads[0][0]);
+  assert.equal(draws[1].vao, draws[0].vao);
   assert.ok(draws[1].fb && draws[1].fb !== draws[0].fb);
   assert.deepEqual(draws[1].viewport, [b.canvas.width, b.canvas.height]);
   assert.deepEqual(draws[1].vp, [200, 150]);
@@ -1774,7 +1775,14 @@ test('failed temporary targets and draws clean up and draw the whole frame, but 
     b.H.setOnFirstPresented(() => first++);
     if (fault === 'texture') g.createTexture = () => null;
     if (fault === 'framebuffer') g.createFramebuffer = () => null;
-    if (fault === 'storage') g.texStorage2D = () => { throw new Error('out of memory'); };
+    if (fault === 'storage') {
+      // (a temporary target's storage: the frame's instances' texture is the frame's own, made as it is uploaded)
+      const store = g.texStorage2D;
+      g.texStorage2D = (t, l, format, ...rest) => {
+        if (format === g.RGBA32F) return store(t, l, format, ...rest);
+        throw new Error('out of memory');
+      };
+    }
     if (fault === 'incomplete') g.checkFramebufferStatus = () => g.FRAMEBUFFER_UNSUPPORTED;
     if (fault === 'draw') {
       const draw = g.drawArraysInstanced;

@@ -29,13 +29,13 @@ test('a frame told unchanged copies, uploads, draws and shows nothing; the next 
   gl.reset();
   for (let i = 0; i < 3; i++) presentQuiet(H, frame);
   assert.equal(gl.stats.calls, 0, 'not a call to the context');
-  assert.equal(gl.stats.bufferData + gl.stats.bufferSubData, 0, 'no instance bytes');
+  assert.equal(gl.stats.bufferData + gl.stats.bufferSubData + gl.stats.inst, 0, 'no instance bytes');
   assert.equal(gl.stats.texSub, 0, 'no pieces');
   const tinted = small({ tint: 27 });
   gl.reset();
   presentDamaged(H, tinted, [cardRect(27)]);
   assert.ok(gl.stats.draws > 0, 'the changed part drawn');
-  assert.equal(gl.stats.bufferData, (tinted.n + 1) * INST * 4, 'the frame and its ground uploaded once');
+  assert.equal(gl.stats.inst, (tinted.n + 1) * INST * 4, 'the frame and its ground uploaded once');
   assert.deepEqual(gl.held.inst.subarray(0, tinted.n * INST), asF32(tinted), 'the GPU holds the new frame');
   // (told unchanged again: what was told before it is not carried over)
   gl.reset();
@@ -48,7 +48,7 @@ test('a frame told unchanged is drawn where the picture is not kept whole', () =
   // (the first frame: no partial canvas yet)
   const first = makeHost({ shadow: true });
   presentQuiet(first.H, frame);
-  assert.ok(first.gl.stats.draws > 0 && first.gl.stats.bufferData > 0, 'the first frame drawn');
+  assert.ok(first.gl.stats.draws > 0 && first.gl.stats.inst > 0, 'the first frame drawn');
   // (the canvas resized: the partial canvas made again)
   const resized = settled(frame);
   resized.canvas.width += 2;
@@ -104,7 +104,7 @@ test('adaptive glass easing draws the frame kept again without copying or upload
   for (let i = 0; i < 4 && rafs.length; i++) {
     gl.reset();
     rafs.shift()();
-    assert.equal(gl.stats.bufferData + gl.stats.bufferSubData, 0, 'the instances not uploaded again');
+    assert.equal(gl.stats.bufferData + gl.stats.bufferSubData + gl.stats.inst, 0, 'the instances not uploaded again');
     assert.equal(gl.stats.texSub, 0, 'the pieces not uploaded again');
     if (gl.stats.draws > 0) eased++;
   }
