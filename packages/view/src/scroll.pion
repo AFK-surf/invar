@@ -1342,6 +1342,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       _ => 0.0
     }
   }
+  // (the room kept under what it holds for what was pressed in it, press_stays.pion: below)
+  let press_room : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
   // (how big what it holds comes to, its natural height without tucked header/padding, and how big it shows it, given
   // `w` by `h` so)
   let sizes = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> (Double, Double, Double) {
@@ -1366,8 +1368,12 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
       // without the tucked header; add it back only then for total scrollable `whole`)
       let tuck_margin = if s.tuck_margin_sub { tuck } else { 0.0 }
-      let whole = held_h + along + tuck_margin
-      let natural = dmax(0.0, whole - s.tuck_room.untracked() - tuck)
+      // (the room kept under it for what was pressed (press_stays.pion) is no margin of `held`: flex sizes adaptive
+      // containers by what it holds alone, the room counted here for how far it can go)
+      let whole = held_h + along + tuck_margin + press_room.untracked()
+      // (less the room kept under it for what was pressed (press_stays.pion): adaptive containers (`AtMost` /
+      // `Undefined`) size to what it holds, never to that room)
+      let natural = dmax(0.0, whole - s.tuck_room.untracked() - tuck - press_room.untracked())
       (whole, natural, if hm is .Undefined { natural } else if hm is .AtMost { dmin(natural, h) } else { h })
     }
   }
@@ -1380,7 +1386,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let press_put = signals::ref_new(0.0)
   let press_ends = signals::ref_new(false)
   let press_unpin : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let press_room : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  // (each pin set counted, and whether the last was asked by the app's code (View::hold_position): what a press
+  // set off says once its handler ran never undoes what the handler held itself, as a page's list's)
+  let press_gen = signals::ref_new(0)
+  let press_explicit = signals::ref_new(false)
   // (a node of no box over it, or the slot a show, pick or each holds its branch in, as tall as the boxes it lays out
   // in the column: Tree::column_tall)
   let over_h = fn(over : Array[View]) {
@@ -1417,19 +1426,21 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           over_h(over)
         }
         let want = dmax(0.0, x0 + now_y - was)
-        press_room.set(dmax(0.0, want - (base - shown)))
+        // (at its top no room is ever asked: what shows under what it holds there is its own, as a page's list's)
+        press_room.set(if want <= 0.0 { 0.0 } else { dmax(0.0, want - (base - shown)) })
+        // (where it is put said first: nothing that reads the scroll takes it for the hand's)
+        press_put.v = want
         if want != x {
           s.x.set(want)
           s.offset_said()
         }
-        press_put.v = want
         if press_ends.v {
           press_ends.v = false
           press_pin.v = Option::None
         }
       }
       Option::None => {
-        let left = dmax(0.0, x + shown - base)
+        let left = if x <= 0.0 { 0.0 } else { dmax(0.0, x + shown - base) }
         if left < press_room.untracked() {
           press_room.set(left)
         }
@@ -1438,7 +1449,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     press_room.untracked() != room_was
   }
   if !across && s.whole is Option::None {
-    s.pressed_said = fn(v, _) {
+    s.pressed_said = fn(v, explicit) {
       guard inner.v is Some(held) && held.alive() else { return fn() { } }
       let over : Array[View] = []
       let mut i = v.at
@@ -1462,8 +1473,15 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         Option::None => (over_h(over), false)
       }
       let x0 = s.x.untracked()
+      let gen_then = press_gen.v
       fn() {
+        // (the press's handler held what it chose itself after this was said: that hold stands)
+        if !explicit && press_gen.v != gen_then && press_explicit.v && press_pin.v is Some(_) {
+          return
+        }
         (press_unpin.v)()
+        press_gen.v = press_gen.v + 1
+        press_explicit.v = explicit
         press_pin.v = Some((v, over, was, x0, used_y))
         press_put.v = x0
         press_ends.v = false
@@ -1473,6 +1491,45 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         })
       }
     }
+    // (the room under what it holds no more than still shows of it as it is scrolled back down once scrolled up off it,
+    // as a page's list's: read only while there is any, nothing followed once it is gone; not while what was pressed
+    // holds it, unless the hand moved it since. Taken down to what shows of it where it is turned back, so where it is
+    // stays within how far it can go, nothing it shows moving)
+    let room_x : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+    self.reacts(fn() {
+      guard press_room.get() > 0.0 else { return None }
+      Some(s.drawn(tree))
+    }, fn(x) {
+      guard x is Some(x) else {
+        room_x.v = Option::None
+        return
+      }
+      let was = room_x.v
+      room_x.v = if s.at_foot() { Option::None } else { Some(x) }
+      // (moved by the hand any way since it was put for what was pressed: held no more, whichever way it went)
+      if press_pin.v is Some(_) && s.x.untracked() != press_put.v {
+        press_pin.v = Option::None
+        (press_unpin.v)()
+        press_unpin.v = fn() { }
+      }
+      // (come to its top, held by nothing: no room is ever asked there, gone at once)
+      if press_pin.v is Option::None && x <= 0.000001 {
+        press_room.set(0.0)
+        tree.layout_marked_at(me, within=true)
+        return
+      }
+      guard was is Some(w) && x > w + 0.000001 else { return }
+      if press_pin.v is Some(_) {
+        return
+      }
+      guard reach.untracked() is Some(r) else { return }
+      let room = press_room.untracked()
+      let left = if w <= 0.0 { 0.0 } else { dmax(0.0, w - (r - room)) }
+      if left < room {
+        press_room.set(left)
+        tree.layout_marked_at(me, within=true)
+      }
+    })
   }
   let measure_reach = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> Bool {
     let (whole, natural, shown) = {
@@ -1642,11 +1699,11 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       }))
       |> ignore
     }
-    // (down a column: room under what it holds for what was pressed in it (press_stays.pion) and for a tucked header
-    // on short lists (`tuck_room`), less `tucked_h` so adaptive containers (`AtMost`/`Undefined`) size to the visible
-    // content without the tucked header)
+    // (down a column: room under what it holds for a tucked header on short lists (`tuck_room`), less `tucked_h` so
+    // adaptive containers (`AtMost`/`Undefined`) size to the visible content without the tucked header; the room for
+    // what was pressed in it (press_stays.pion) is counted in how far it can go alone, `sizes`)
     if !across && s.whole is Option::None {
-      held.margin(Live::By(fn() { (0.0, 0.0, 0.0, press_room.get() + s.tuck_room.get() - tucked_h()) })) |> ignore
+      held.margin(Live::By(fn() { (0.0, 0.0, 0.0, s.tuck_room.get() - tucked_h()) })) |> ignore
     }
     build(held)
   })

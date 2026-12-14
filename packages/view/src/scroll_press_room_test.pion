@@ -1,0 +1,395 @@
+import "signals"
+
+// The room a plain column (View::scrolls) keeps under what it holds for what was pressed in it (press_stays.pion):
+// gone as it is scrolled off, never over a hold the press's handler chose itself, never in how tall an adaptive
+// column comes to.
+
+///|
+fn spr_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+///|
+fn spr_top(v : View) -> Double {
+  let (_, y, _, _) = v.rect()
+  y
+}
+
+///|
+/// A 300x200 column: a 600pt head, a 40pt disclosure that shuts the 120pt body under it, then a 20pt tail; scrolled
+/// to its foot (580), the disclosure 20pt from the top. Pressed, the body shuts and 120pt of room is kept under the
+/// tail so the disclosure stays where it was pressed.
+fn spr_pressed() -> (Tree, Scroll, View, View) {
+  let sc = Scroll::new()
+  let body = signals::signal(120.0)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      held.box(fn(v : View) { v.height(600.0) })
+      refs.push(held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+        b.on_press(fn() { body.set(0.0) })
+      }))
+      held.box(fn(v : View) { v.height(fn() { Some(body.get()) }) })
+      refs.push(held.box(fn(v : View) { v.height(20.0) }))
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  sc.put(580.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  let b = refs[0]
+  let tail = refs[1]
+  spr_check(spr_top(b) == 20.0, "disclosure before the press: \{spr_top(b)}")
+  b.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  spr_check(spr_top(b) == 20.0, "disclosure moved by its press: \{spr_top(b)}")
+  // (all it set off ended: the room still shows, so it is kept)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  tree.frame(300.0, 200.0, now=1016.0)
+  spr_check(spr_top(b) == 20.0, "disclosure moved once the hold ended: \{spr_top(b)}")
+  spr_check(sc.most() == 580.0, "room kept under the tail while it shows: \{sc.most()}")
+  (tree, sc, b, tail)
+}
+
+///|
+test "plain scroll press room is gone once scrolled off and back down to the foot" {
+  let (tree, sc, b, tail) = spr_pressed()
+  // (up past all of the room: what shows moves with the scroll alone)
+  sc.put(300.0)
+  tree.frame(300.0, 200.0, now=1032.0)
+  spr_check(spr_top(b) == 300.0, "scrolled up: disclosure at \{spr_top(b)}")
+  // (back down: the room scrolled off is gone, nothing that shows moving for it)
+  sc.put(400.0)
+  tree.frame(300.0, 200.0, now=1048.0)
+  spr_check(sc.at(tree) == 400.0, "where it is moved by the room going: \{sc.at(tree)}")
+  spr_check(spr_top(b) == 200.0, "disclosure jumped as the room went: \{spr_top(b)}")
+  spr_check(sc.most() == 460.0, "room left under the tail after scrolling it off: most \{sc.most()}")
+  // (to the foot: the tail's foot at the column's, no room under it)
+  sc.put(10000.0)
+  tree.frame(300.0, 200.0, now=1064.0)
+  tree.frame(300.0, 200.0, now=1080.0)
+  spr_check(sc.at(tree) == 460.0, "foot past what it holds: \{sc.at(tree)}")
+  let (_, ty, _, th) = tail.rect()
+  spr_check(ty + th == 200.0, "blank room under the tail at the foot: tail ends at \{ty + th}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room goes as dragged off, then nothing of it is followed" {
+  let (tree, sc, b, tail) = spr_pressed()
+  let id = tree.root().id()
+  // (up by less than the room, then back down: the foot where it was turned back, with what still showed of the
+  // room there, nothing that shows moving)
+  tree.drag_at(id, Down, 150.0, 100.0, 1032.0)
+  tree.drag_at(id, Moved, 150.0, 150.0, 1048.0)
+  tree.frame(300.0, 200.0, now=1048.0)
+  let up = sc.at(tree)
+  spr_check(up < 580.0 && up > 460.0, "the drag did not scroll up within the room: \{up}")
+  let b_up = spr_top(b)
+  tree.drag_at(id, Moved, 150.0, 140.0, 1064.0)
+  tree.frame(300.0, 200.0, now=1064.0)
+  spr_check(sc.at(tree) == up && spr_top(b) == b_up, "moved past where it turned back: \{up} -> \{sc.at(tree)}, \{b_up} -> \{spr_top(b)}")
+  spr_check(sc.most() == up, "room kept past what still showed: most \{sc.most()} at \{up}")
+  // (the hand on from there: up at once, no dead stretch for the room gone)
+  tree.drag_at(id, Moved, 150.0, 145.0, 1072.0)
+  tree.frame(300.0, 200.0, now=1072.0)
+  spr_check(sc.at(tree) == up - 5.0 && spr_top(b) == b_up + 5.0, "not up by the hand's 5: \{up} -> \{sc.at(tree)}")
+  // (up off all of it and back down: none left, nothing followed for it)
+  tree.drag_at(id, Moved, 150.0, 400.0, 1080.0)
+  tree.frame(300.0, 200.0, now=1080.0)
+  tree.drag_at(id, Moved, 150.0, 380.0, 1096.0)
+  tree.frame(300.0, 200.0, now=1096.0)
+  tree.drag_at(id, Up, 150.0, 380.0, 1112.0)
+  tree.advance(3000.0)
+  tree.frame(300.0, 200.0, now=3000.0)
+  tree.frame(300.0, 200.0, now=3016.0)
+  spr_check(sc.most() == 460.0, "room left after it was dragged off: most \{sc.most()}")
+  // (what the drag itself leaves aside: nothing more followed as it scrolls on with no room)
+  let links_none = signals::live_link_count()
+  let x = sc.at(tree)
+  sc.put(x + 10.0)
+  tree.frame(300.0, 200.0, now=3032.0)
+  spr_check(signals::live_link_count() == links_none, "scrolling with no room followed more: \{signals::live_link_count()}")
+  sc.put(10000.0)
+  tree.frame(300.0, 200.0, now=3048.0)
+  let (_, ty, _, th) = tail.rect()
+  spr_check(ty + th == 200.0, "blank room under the tail at the foot: tail ends at \{ty + th}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll hold_position in a disclosure's handler is not undone by its press" {
+  let sc = Scroll::new()
+  let mid = signals::signal(200.0)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      held.box(fn(v : View) { v.height(300.0) })
+      let b = held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+      })
+      held.box(fn(v : View) { v.height(fn() { Some(mid.get()) }) })
+      let target = held.box(fn(v : View) { v.height(100.0) })
+      held.box(fn(v : View) { v.height(400.0) })
+      // (the handler holds the target, under what it shuts, not the disclosure)
+      b.on_press(fn() { target.hold_position(fn() { mid.set(40.0) }) })
+      refs.push(b)
+      refs.push(target)
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  sc.put(500.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  let b = refs[0]
+  let target = refs[1]
+  spr_check(spr_top(target) == 40.0, "target before the press: \{spr_top(target)}")
+  b.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  spr_check(spr_top(target) == 40.0, "the press's own hold undid the handler's: target at \{spr_top(target)}")
+  spr_check(sc.at(tree) == 340.0, "scrolled to \{sc.at(tree)}")
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  spr_check(spr_top(target) == 40.0, "target moved once the hold ended: \{spr_top(target)}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room does not make an adaptive column taller" {
+  let sc = Scroll::new()
+  let body = signals::signal(120.0)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      refs.push(p)
+      p.max_height(200.0).scrolls(sc, fn(held : View) {
+        held.box(fn(v : View) { v.height(100.0) })
+        refs.push(held.box(fn(b : View) {
+          b.height(40.0)
+          b.says(said(Role::Button, label="details", expanded=true))
+          b.on_press(fn() { body.set(0.0) })
+        }))
+        held.box(fn(v : View) { v.height(fn() { Some(body.get()) }) })
+        held.box(fn(v : View) { v.height(20.0) })
+      })
+    })
+  })
+  tree.frame(300.0, 480.0, now=0.0)
+  sc.put(80.0)
+  tree.frame(300.0, 480.0, now=16.0)
+  let p = refs[0]
+  let b = refs[1]
+  let (_, _, _, ph0) = p.rect()
+  spr_check(ph0 == 200.0, "column before the press: \{ph0}")
+  spr_check(spr_top(b) == 20.0, "disclosure before the press: \{spr_top(b)}")
+  b.press()
+  tree.frame(300.0, 480.0, now=32.0)
+  tree.frame(300.0, 480.0, now=48.0)
+  // (what it holds is 160pt now: the column as tall as that, not as that and the room kept under it)
+  let (_, _, _, ph1) = p.rect()
+  spr_check(ph1 == 160.0, "adaptive column made taller by the press room: \{ph1}")
+  spr_check(spr_top(b) == 20.0, "disclosure moved by its press: \{spr_top(b)}")
+  tree.advance(1000.0)
+  tree.frame(300.0, 480.0, now=1000.0)
+  tree.frame(300.0, 480.0, now=1016.0)
+  let (_, _, _, ph2) = p.rect()
+  spr_check(ph2 == 160.0, "adaptive column made taller once the hold ended: \{ph2}")
+  // (scrolled off the room and back: none left, the column as tall as what it holds)
+  sc.put(0.0)
+  tree.frame(300.0, 480.0, now=1032.0)
+  sc.put(10.0)
+  tree.frame(300.0, 480.0, now=1048.0)
+  tree.frame(300.0, 480.0, now=1064.0)
+  let (_, _, _, ph3) = p.rect()
+  spr_check(sc.most() == 0.0 && ph3 == 160.0, "room left in the adaptive column: most \{sc.most()}, \{ph3} tall")
+  tree.dispose()
+}
+
+///|
+/// The column of spr_pressed, pressed at its foot, its hold not yet ended: put up to `up` and back to the foot (580)
+/// within the hold, then the hold ends. The hand moved it, so the hold is let go: the room no more than showed where
+/// it turned back.
+fn spr_round_trip(up : Double, most : Double) -> Unit {
+  let sc = Scroll::new()
+  let body = signals::signal(120.0)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      held.box(fn(v : View) { v.height(600.0) })
+      refs.push(held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+        b.on_press(fn() { body.set(0.0) })
+      }))
+      held.box(fn(v : View) { v.height(fn() { Some(body.get()) }) })
+      refs.push(held.box(fn(v : View) { v.height(20.0) }))
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  sc.put(580.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  refs[0].press()
+  tree.frame(300.0, 200.0, now=32.0)
+  spr_check(sc.most() == 580.0 && sc.at(tree) == 580.0, "not held at the foot: \{sc.at(tree)} of \{sc.most()}")
+  sc.put(up)
+  tree.frame(300.0, 200.0, now=48.0)
+  sc.put(580.0)
+  tree.frame(300.0, 200.0, now=64.0)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  tree.frame(300.0, 200.0, now=1016.0)
+  spr_check(sc.most() == most, "580 -> \{up} -> 580 in the hold: most \{sc.most()}, want \{most}")
+  spr_check(sc.at(tree) == most, "580 -> \{up} -> 580 in the hold: not at the foot: \{sc.at(tree)}")
+  let (_, ty, _, th) = refs[1].rect()
+  spr_check(ty + th + (most - 460.0) == 200.0, "580 -> \{up} -> 580: tail ends at \{ty + th}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room is let go by a round trip within the hold" {
+  spr_round_trip(300.0, 460.0)
+  spr_round_trip(540.0, 540.0)
+}
+
+///|
+test "plain scroll press at no offset keeps no room, nothing followed" {
+  let sc = Scroll::new()
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      refs.push(held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+        b.on_press(fn() { () })
+      }))
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  let links = signals::live_link_count()
+  spr_check(sc.most() == 0.0, "short column scrolls before the press: \{sc.most()}")
+  refs[0].press()
+  tree.frame(300.0, 200.0, now=32.0)
+  spr_check(sc.most() == 0.0, "short column given room by the press: \{sc.most()}")
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  tree.frame(300.0, 200.0, now=1016.0)
+  spr_check(sc.most() == 0.0, "short column given room once the hold ended: \{sc.most()}")
+  spr_check(signals::live_link_count() == links, "the press left more followed: \{links} -> \{signals::live_link_count()}")
+  tree.dispose()
+}
+
+///|
+/// A 300x200 column of 100pt, a 40pt disclosure shutting 120pt under it, 20pt: scrolled to its foot (80), pressed;
+/// what it holds is 160pt then, held where it was pressed by 120pt of room, 80 down.
+fn spr_short() -> (Tree, Scroll, View, signals::Signal[Double]) {
+  let sc = Scroll::new()
+  let body = signals::signal(120.0)
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      held.box(fn(v : View) { v.height(100.0) })
+      refs.push(held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+        b.on_press(fn() { body.set(0.0) })
+      }))
+      held.box(fn(v : View) { v.height(fn() { Some(body.get()) }) })
+      held.box(fn(v : View) { v.height(20.0) })
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  (tree, sc, refs[0], body)
+}
+
+///|
+fn spr_short_press(tree : Tree, sc : Scroll, b : View, body : signals::Signal[Double], t0 : Double) -> Unit {
+  body.set(120.0)
+  tree.frame(300.0, 200.0, now=t0)
+  sc.put(80.0)
+  tree.frame(300.0, 200.0, now=t0 + 16.0)
+  spr_check(spr_top(b) == 20.0, "disclosure before the press: \{spr_top(b)}")
+  b.press()
+  tree.frame(300.0, 200.0, now=t0 + 32.0)
+  tree.advance(t0 + 1000.0)
+  tree.frame(300.0, 200.0, now=t0 + 1000.0)
+  tree.frame(300.0, 200.0, now=t0 + 1016.0)
+  spr_check(spr_top(b) == 20.0, "disclosure moved by its press: \{spr_top(b)}")
+  spr_check(sc.most() == 80.0, "room under 160pt in 200: most \{sc.most()}")
+}
+
+///|
+test "plain scroll press room under a column shorter than it shows goes at its top" {
+  let (tree, sc, b, body) = spr_short()
+  spr_short_press(tree, sc, b, body, 1000.0)
+  let links_room = signals::live_link_count()
+  // (put at its top alone: the room gone in that frame, none scrolled down into after)
+  sc.put(0.0)
+  tree.frame(300.0, 200.0, now=2032.0)
+  spr_check(sc.most() == 0.0 && sc.at(tree) == 0.0, "room left at its top: \{sc.at(tree)} of \{sc.most()}")
+  spr_check(spr_top(b) == 100.0, "disclosure not where it lies: \{spr_top(b)}")
+  let links_none = signals::live_link_count()
+  spr_check(links_none < links_room, "the scroll still followed with no room: \{links_room} -> \{links_none}")
+  sc.put(10.0)
+  tree.frame(300.0, 200.0, now=2048.0)
+  spr_check(sc.most() == 0.0 && sc.at(tree) == 0.0, "scrolled into room gone: \{sc.at(tree)} of \{sc.most()}")
+  spr_check(signals::live_link_count() == links_none, "scrolling with no room followed more: \{signals::live_link_count()}")
+  // (pressed and let go again and again: nothing more followed each time)
+  for i in 0..<3 {
+    let t0 = 3000.0 + i.to_double() * 2000.0
+    spr_short_press(tree, sc, b, body, t0)
+    sc.put(0.0)
+    tree.frame(300.0, 200.0, now=t0 + 1032.0)
+    spr_check(sc.most() == 0.0, "room left at its top, round \{i}: \{sc.most()}")
+    spr_check(signals::live_link_count() == links_none, "round \{i} left more followed: \{links_none} -> \{signals::live_link_count()}")
+  }
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room goes as a wheel's notch turns back, nothing stepping" {
+  let (tree, sc, b, _) = spr_pressed()
+  let host = tree.root()
+  let tail_top = fn() { spr_top(b) + 40.0 }
+  let mut now = 1032.0
+  // (a notch up 40, come to rest at 540)
+  spr_check(sc.notched(host, now, -40.0), "notch up not taken")
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 200.0, now=now)
+  }
+  spr_check(sc.at(tree) == 540.0, "notch up not at rest at 540: \{sc.at(tree)}")
+  // (one back down: the foot where it turned back, nothing that shows going back on the way)
+  let mut last = tail_top()
+  spr_check(sc.notched(host, now, 40.0), "notch down not taken")
+  for _ in 0..<40 {
+    now = now + 16.0
+    tree.frame(300.0, 200.0, now=now)
+    let at = tail_top()
+    spr_check(at <= last + 0.01, "stepped back at \{now}: \{last} -> \{at}")
+    last = at
+  }
+  spr_check(sc.most() == 540.0 && sc.at(tree) == 540.0, "notch turned back: \{sc.at(tree)} of \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room goes as it is brought past its edge back to the foot" {
+  let (tree, sc, _, tail) = spr_pressed()
+  sc.put(300.0)
+  tree.frame(300.0, 200.0, now=1032.0)
+  sc.edge_toward(2.0)
+  let mut now = 1032.0
+  for _ in 0..<60 {
+    now = now + 16.0
+    tree.frame(300.0, 200.0, now=now)
+  }
+  spr_check(sc.most() == 460.0 && sc.at(tree) == 460.0, "brought to the foot past the room gone: \{sc.at(tree)} of \{sc.most()}")
+  let (_, ty, _, th) = tail.rect()
+  spr_check(ty + th == 200.0, "blank room under the tail at the foot: tail ends at \{ty + th}")
+  tree.dispose()
+}
