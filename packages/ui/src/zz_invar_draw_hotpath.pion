@@ -96,10 +96,8 @@ fn tree_draw_detach(id : view::NodeId) -> Unit {
 
 fn tree_draw_put[V](registry : ByNode[V], id : view::NodeId, value : V) -> Unit {
   if !registry.contains(id) {
-    if id.at >= 0 && id.at < registry.gens.length() {
-      let previous = registry.gens[id.at]
-      if previous >= 0 { tree_draw_detach_gen(id.at, previous) }
-    }
+    let previous = registry.gen_at(id.at)
+    if previous >= 0 { tree_draw_detach_gen(id.at, previous) }
     tree_draw_attach(id)
   }
   registry.put(id, value)

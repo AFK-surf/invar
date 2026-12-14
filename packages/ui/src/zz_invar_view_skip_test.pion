@@ -237,7 +237,7 @@ test "view_skip: with 3,000 rows a frame goes through what is in sight, not the 
 /// Whether node `id` of the tree painted last is kept measured (may be passed over).
 fn skip_kept(id : view::NodeId) -> Bool {
   let kept = view_skip_now.v
-  id.at >= 0 && id.at < kept.gen.length() && kept.gen[id.at] == id.gen
+  id.at >= 0 && id.at < kept.slot_of.length() && kept.slot_of[id.at] >= 0 && kept.gen[kept.slot_of[id.at]] == id.gen
 }
 
 test "view_skip: a group drawn at another scale than what holds it keeps that holder unmeasured, skip on or off alike" {

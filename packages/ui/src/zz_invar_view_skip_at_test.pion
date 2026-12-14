@@ -101,7 +101,7 @@ test "view skip at: ride history grows, isolates windows and clears on view forg
   debug_assert(ride_walked_by(high, 10, 9, 2.0, 3.0, 1.0) == 0, "first visit")
   debug_assert(ride_walked_by(high, 11, 9, 2.0, 3.0, 1.0) == 1, "same geometry and drawing")
   in_window(203, fn() {
-    debug_assert(ride_walked.v.gen.is_empty(), "a new window starts empty")
+    debug_assert(ride_walked.v.is_empty(), "a new window starts empty")
     debug_assert(ride_walked_by(high, 2, 1, 4.0, 5.0, 0.5) == 0, "same slot in another window")
   })
   debug_assert(ride_walked_by(high, 12, 9, 2.0, 3.0, 1.0) == 2, "primary history restored")
@@ -111,7 +111,7 @@ test "view skip at: ride history grows, isolates windows and clears on view forg
   let reused = view::NodeId::{ at: high.at, gen: 5 }
   debug_assert(ride_walked_by(reused, 13, 9, 2.0, 3.0, 1.0) == 0, "slot reuse clears the streak")
   t.dispose()
-  debug_assert(ride_walked.v.gen.is_empty() && ride_walked.v.a.is_empty(), "view forget releases the table")
+  debug_assert(ride_walked.v.is_empty(), "view forget releases the table")
 }
 
 test "view skip at: mount and keyed reorder leave over 38000 offscreen leaves out of snapshot admission" {
