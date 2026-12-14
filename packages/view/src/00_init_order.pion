@@ -41,6 +41,11 @@ pub let silent_hold_ms : Double = 150.0
 
 pub let long_hold_ms : Double = 500.0
 
+///|
+/// The ms a frame may have spent (from Tree::begin_frame_budget on its clock) before a list prefetches a row out of
+/// sight in it, unless said otherwise (Tree::set_prefetch_budget_ms: list_mount_perf.pion).
+pub let prefetch_budget_default_ms : Double = 2.5
+
 // wrap in Ref so inner Array stays thread-local and push never freezes View/Tree
 let hold_gates : signals::Ref[Array[HoldCollection]] = signals::ref_new([])
 

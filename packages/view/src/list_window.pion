@@ -4057,8 +4057,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let prefetch_warm_gen = signals::ref_new(-1)
   let prefetch_warm_dir = signals::ref_new(0)
   let prefetch_warm_cap = signals::ref_new(0)
+  // (with no frame work budget a prefetch is asked of the frame's end, its visible work done (Tree::frame_lists_done,
+  // Tree::prefetch_at_frame_end): there it is told to look again (`prefetch_retry`) though the scroll did not move, the
+  // cap it was asked with kept (`prefetch_retry_cap`: a fast drag's 3); only while a row is there to prefetch, so a list
+  // at rest asks no frame)
+  let prefetch_retry : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+  let prefetch_retry_seen = signals::ref_new(0)
+  let prefetch_retry_cap = signals::ref_new(0)
+  // (frame ends in a row the prefetch was put off at with nothing mounted by any list, the frame past its prefetch
+  // budget, the scroll at rest: past `prefetch_retry_most` no frame is asked for it (a frame always past its budget
+  // would ask every frame); one put off as others mounted rows counts none. The next scroll or prefetch counts anew)
+  let prefetch_defer_streak = signals::ref_new(0)
+  let prefetch_retry_most = 4
   let bump_prefetch_frontier = fn() { prefetch_frontier_gen.v = prefetch_frontier_gen.v + 1 }
   let clear_prefetch = fn() {
+    prefetch_defer_streak.v = 0
+    prefetch_retry_cap.v = 0
     guard !prefetch_keys.is_empty() else { return }
     let old = prefetch_keys.copy()
     prefetch_keys.clear()
@@ -5346,7 +5360,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let x = at()
     let _ = made.get()
     let all_col = laid.get()
+    let retry = prefetch_retry.get()
     signals::untracked(fn() {
+      let retrying = retry != prefetch_retry_seen.v
+      prefetch_retry_seen.v = retry
       guard self.tree.rooming != self.at &&
       !self.tree.nowhere_at(self.at) &&
       !yielded_this_frame() &&
@@ -5369,9 +5386,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let abs_delta = delta.abs()
       if abs_delta <= 0.000001 {
-        return (0, -1, 0, 0)
+        // (a prefetch put off asked again, the scroll where it was: the next row its way, if one is still there)
+        guard retrying && prefetch_armed.v && prefetch_dir.v != 0 && past_made.untracked() is Option::None else {
+          return (0, -1, 0, 0)
+        }
+        let cap = collections::int_max(prefetch_max, prefetch_retry_cap.v)
+        let cand = pick_prefetch_cand(places(all_col), prefetch_dir.v, false, cap)
+        guard cand is Some(c) else { return (0, -1, 0, 0) }
+        prefetch_action_seq.v = prefetch_action_seq.v + 1
+        return (prefetch_dir.v, c, cap, prefetch_action_seq.v)
       }
+      // (the scroll moved: a prefetch put off may ask frames again)
+      prefetch_defer_streak.v = 0
       if abs_delta > vh {
+        prefetch_retry_cap.v = 0
         prefetch_dir.v = 0
         prefetch_streak.v = 0
         prefetch_armed.v = false
@@ -5466,16 +5494,52 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     !collections::ordered_map_contains_mapkey(showing, cand) else {
       return
     }
+    // (with a frame work budget, its deadline and the units of work it admitted; between such frames, none. With none:
+    // what comes into sight mounted whole in its frame (no half frame of it), a row out of sight only at the frame's
+    // end, its visible work done, where no list mounted a row since the last end and the frame is not past its prefetch
+    // budget, else at the next frame's end (a tree no frame was begun on, as a test drives it, prefetching as it comes))
+    let unbudgeted = !self.tree.frame_budget_active() && !self.tree.frame_budget_configured()
     let budget_ok = if self.tree.frame_budget_active() {
       !self.tree.frame_hydration_blocked(self.at) &&
       !self.tree.frame_budget_exceeded() &&
       self.tree.frame_rows_mounted() == 0
+    } else if !unbudgeted {
+      false
+    } else if self.tree.frame_seq() == 0 {
+      true
+    } else if self.tree.prefetch_turn() {
+      self.tree.list_rows_mounted() == 0 && !self.tree.prefetch_budget_exceeded()
     } else {
-      !self.tree.frame_budget_configured()
+      false
     }
-    guard budget_ok else { return }
+    guard budget_ok else {
+      if unbudgeted {
+        prefetch_retry_cap.v = collections::int_max(prefetch_retry_cap.v, cap)
+        let again = fn() { prefetch_retry.set(prefetch_retry.untracked() + 1, loc="view/src/list_window.pion:prefetch_retry") }
+        if !self.tree.prefetch_turn() {
+          // (asked before the frame's end: looked at there, its visible work done)
+          self.tree.prefetch_at_frame_end(self.id(), again)
+        } else {
+          self.tree.note_prefetch_deferred()
+          // (nothing mounted by any list and still past the budget: the frame itself slow, counted against the limit)
+          let stalled = self.tree.list_rows_mounted() == 0
+          if !stalled {
+            // (the tree moved on: the frames stalled in a row counted anew)
+            prefetch_defer_streak.v = 0
+          }
+          if !stalled || prefetch_defer_streak.v < prefetch_retry_most {
+            if stalled {
+              prefetch_defer_streak.v = prefetch_defer_streak.v + 1
+            }
+            self.tree.prefetch_at_frame_end(self.id(), again)
+          }
+        }
+      }
+      return
+    }
     if slot_keys.untracked().contains(cand) && collections::ordered_map_get_mapkey(shown, cand) is Some(c) {
       prefetch_keys.push(cand)
+      prefetch_defer_streak.v = 0
       bump_prefetch_frontier()
       signals::start_batch()
       c.set(true, loc="view/src/list_window.pion:prefetch_on")
@@ -6330,7 +6394,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           continue
         }
         measured.set(k, true)
+        let mark = self.tree.list_mount_opened()
         let bh = self.tree.height_in(v.at, self.at, w)
+        self.tree.list_mount_closed(mark, 0, true)
         if collections::ordered_map_get_mapkey(heights, k) != Some(bh) {
           let first = collections::ordered_map_get_mapkey(heights, k) is Option::None
           heights.set(k, bh)
@@ -9304,6 +9370,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             guard slot.alive() else { return }
             match (on, mine.v) {
               (true, None) => {
+                // (a row mounted, made or taken again: counted and timed, ListMountPerf)
+                let mark = self.tree.list_mount_opened()
+                let ahead = prefetch_keys.contains(k)
                 slot.tree.work.structure = slot.tree.work.structure + 1
                 // (its own if it was put by (gone and come again at once, the window told twice): where it was, as it
                 // was; else the last put by)
@@ -9371,6 +9440,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     mine.v = Some((v, key))
                   }
                 }
+                self.tree.list_mount_closed(mark, 1, !ahead)
               }
               (false, Some((v, key))) => {
                 slot.tree.work.structure = slot.tree.work.structure + 1
@@ -9567,7 +9637,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         _ =>
         // (a block made or let go as it comes to show or leaves it as the list scrolls: there at once, no way of its
         // own; what it holds makes its way in it as anywhere)
-        slot.show(shows, fn(v) { block(v, fn() { k }, fn(v) { make(v, k) }) }, at_once=true)
+        slot.show(
+          shows,
+          fn(v) {
+            // (a row mounted: counted and timed, ListMountPerf)
+            let mark = self.tree.list_mount_opened()
+            let ahead = prefetch_keys.contains(k)
+            block(v, fn() { k }, fn(v) { make(v, k) })
+            self.tree.list_mount_closed(mark, 1, !ahead)
+          },
+          at_once=true,
+        )
       }
     })
     // (under the slots, as tall as the blocks under them are counted)

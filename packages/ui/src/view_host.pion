@@ -1467,7 +1467,7 @@ fn view_owes(tree : view::Tree) -> Bool {
 ///|
 fn view_deferred_fills() -> Bool {
   match view_app.v {
-    Some(tree) => tree.has_deferred_fills()
+    Some(tree) => tree.has_deferred_fills() || tree.has_prefetch_retries()
     Option::None => false
   }
 }
@@ -1483,6 +1483,23 @@ fn view_arrived() -> Unit {
       view_pointed_again()
     }
     _ => ()
+  }
+}
+
+///|
+/// The window's tree's visible work for the frame done (what came as it began brought, the hand told), before what is
+/// drawn is built and painted: its lists' turn to prefetch a row out of sight (view::Tree::frame_lists_done: where the
+/// frame mounted none and is not past its prefetch budget), what that made laid out with the rest so the frame draws it
+/// as it is, then what they mounted (that layout and its words included) sealed as this frame's (its PERF line,
+/// on_frame_stats, Tester::list_mount_perf).
+fn view_lists_done() -> Unit {
+  match view_app.v {
+    Some(tree) => {
+      tree.frame_lists_done(seal=false)
+      view_arrived()
+      tree.seal_list_mount_perf()
+    }
+    Option::None => ()
   }
 }
 

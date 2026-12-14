@@ -1,0 +1,370 @@
+import "collections"
+import "signals"
+
+// With no frame work budget, what comes into sight is mounted whole as it comes; a row out of sight is prefetched only
+// in a frame where no list mounted a row since the frame before ended and that spent less than its prefetch budget
+// (Tree::set_prefetch_budget_ms) of its clock, else put off to the next frame (list_mount_perf.pion). Each frame here
+// is begun as a host begins it (Tree::begin_frame_budget with no deadline) on a clock the test moves; a scroll put
+// between frames is the input handled before the next.
+
+///|
+struct LpbList {
+  tree : Tree
+  sc : Scroll
+  live : collections::OrderedMap[Int, Bool]
+  clk : signals::Ref[Double]
+  row_cost : signals::Ref[Double]
+  now : signals::Ref[Double]
+}
+
+///|
+fn lpb_list(n : Int) -> LpbList {
+  let ks = collections::arr_makei(n, fn(i) { i })
+  let sc = Scroll::list()
+  let live : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let clk = signals::ref_new(0.0)
+  let row_cost = signals::ref_new(0.0)
+  let label = signals::signal("prow")
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          // (each row made costs the clock `row_cost`)
+          clk.v = clk.v + row_cost.v
+          live.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live.remove(k) })
+            b.height(Is(Some(40.0)))
+            b.words(Live::By(fn() { label.get() + k.to_string() })) |> ignore
+          }) |> ignore
+        },
+        est=40.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+  LpbList::{ tree, sc, live, clk, row_cost, now: signals::ref_new(0.0) }
+}
+
+///|
+/// A frame as a host begins it with no work deadline: `spent` ms of the clock gone before the tree is framed, the
+/// scroll put at `x` in it (as a fling moves it as the frame begins) where given.
+fn LpbList::frame(self : LpbList, spent? : Double, x? : Double) -> ListMountPerf {
+  self.now.v = self.now.v + 8.0
+  self.tree.begin_frame_budget(-1.0, fn() { self.clk.v })
+  self.clk.v = self.clk.v + spent.unwrap_or(0.0)
+  match x {
+    Some(x) => self.sc.put(x)
+    Option::None => ()
+  }
+  self.tree.frame(300.0, 200.0, now=self.now.v) |> ignore
+  self.tree.end_frame_budget()
+  self.tree.list_mount_perf()
+}
+
+///|
+fn LpbList::has(self : LpbList, k : Int) -> Bool {
+  collections::ordered_map_contains_mapkey(self.live, k)
+}
+
+///|
+fn LpbList::rows(self : LpbList) -> String {
+  collections::ordered_map_keys_iter(self.live).fold(init="", fn(acc, k) { acc + " " + k.to_string() })
+}
+
+///|
+fn lpb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "list prefetch budget: a frame mounting a row into sight prefetches none; the next idle frame one; then at rest" {
+  let l = lpb_list(60)
+  let _ = l.frame()
+  // Scrolled down 3 frames (list_window's `prefetch_arm_frames`), the prefetch armed by the 4th, which spent 3 ms of
+  // its clock first (budget 2.5): row 6 put off to the next frame.
+  for x in [5.0, 8.0, 11.0] {
+    let _ = l.frame(x~)
+  }
+  let late = l.frame(spent=3.0, x=14.0)
+  lpb_assert(late.prefetch_rows == 0 && late.prefetch_deferred == 1 && !l.has(6), "put off past the budget: pre=\{late.prefetch_rows} def=\{late.prefetch_deferred} rows:\{l.rows()}")
+  lpb_assert(l.tree.has_prefetch_retries(), "a put off prefetch asks the next frame")
+  // That frame scrolls row 6 into sight: mounted, all that shows with it at once, and no row prefetched beside it.
+  let heavy = l.frame(x=45.0)
+  for k in 1..<7 {
+    lpb_assert(l.has(k), "row \{k} in sight must be mounted in the frame it comes in, rows:\{l.rows()}")
+  }
+  lpb_assert(heavy.visible_rows == 1, "one row mounted into sight, got \{heavy.visible_rows}")
+  lpb_assert(heavy.prefetch_rows == 0 && !l.has(7), "no prefetch in a frame that mounted a row into sight: pre=\{heavy.prefetch_rows} rows:\{l.rows()}")
+  lpb_assert(heavy.prefetch_deferred >= 1, "the prefetch put off again, got \{heavy.prefetch_deferred}")
+  lpb_assert(l.tree.has_prefetch_retries(), "put off again: the next frame asked")
+  // The next frame, the scroll at rest, nothing mounted into sight, well under the budget: row 7 prefetched, one row.
+  let idle = l.frame()
+  lpb_assert(idle.visible_rows == 0 && idle.prefetch_rows == 1 && idle.prefetch_deferred == 0, "idle frame prefetches one row: vis=\{idle.visible_rows} pre=\{idle.prefetch_rows} def=\{idle.prefetch_deferred}")
+  lpb_assert(l.has(7) && !l.has(8), "row 7 prefetched alone, rows:\{l.rows()}")
+  lpb_assert(!l.tree.has_prefetch_retries() && !l.tree.has_deferred_fills(), "nothing more owed: the list rests")
+  // At rest: no frame asked, none mounting anything.
+  let rest = l.frame()
+  lpb_assert(rest.visible_rows == 0 && rest.prefetch_rows == 0 && rest.prefetch_deferred == 0 && rest.make_ms == 0.0 && rest.nodes_delta == 0 && rest.links_delta == 0, "a frame at rest mounts nothing")
+  lpb_assert(!l.tree.has_prefetch_retries() && !l.tree.has_deferred_fills(), "a list at rest asks no frame")
+  l.tree.dispose()
+}
+
+///|
+test "list prefetch budget: a frame past its prefetch budget prefetches none; the next under it one" {
+  let l = lpb_list(60)
+  let _ = l.frame()
+  for x in [5.0, 8.0, 11.0] {
+    l.sc.put(x)
+    let _ = l.frame()
+  }
+  lpb_assert(!l.has(6), "not armed yet")
+  // Armed by this scroll (between frames: asked of the frame's end), the frame 3 ms spent already (budget 2.5): put off.
+  l.sc.put(14.0)
+  let late = l.frame(spent=3.0)
+  lpb_assert(late.visible_rows == 0, "no row into sight, got \{late.visible_rows}")
+  lpb_assert(late.prefetch_rows == 0 && !l.has(6), "no prefetch past the budget, rows:\{l.rows()}")
+  lpb_assert(late.prefetch_deferred == 1, "put off at the late frame's end, got \{late.prefetch_deferred}")
+  // The next frame 0.5 ms in: row 6 prefetched.
+  let early = l.frame(spent=0.5)
+  lpb_assert(early.prefetch_rows == 1 && early.prefetch_deferred == 0 && l.has(6) && !l.has(7), "row 6 prefetched alone under the budget: pre=\{early.prefetch_rows} def=\{early.prefetch_deferred} rows:\{l.rows()}")
+  // A budget of 0: no limit of time, only a frame's own mounts hold it back.
+  l.tree.set_prefetch_budget_ms(0.0)
+  l.sc.put(17.0)
+  let unlimited = l.frame(spent=50.0)
+  lpb_assert(unlimited.prefetch_rows == 1 && l.has(7), "no limit of time: row 7 prefetched, pre=\{unlimited.prefetch_rows} rows:\{l.rows()}")
+  l.tree.dispose()
+}
+
+///|
+test "list prefetch budget: ListMountPerf counts and times the rows mounted on the frame's clock" {
+  let l = lpb_list(60)
+  l.row_cost.v = 1.0
+  let first = l.frame()
+  // 5 rows of 40 show in 200: each made costs 1 ms of the clock, nothing else moves it.
+  lpb_assert(first.visible_rows == 5 && first.prefetch_rows == 0 && first.prefetch_deferred == 0, "5 rows in sight: vis=\{first.visible_rows} pre=\{first.prefetch_rows}")
+  lpb_assert(first.make_ms == 5.0, "make_ms is the rows' 5 ms, got \{first.make_ms}")
+  lpb_assert(first.flex_ms == 0.0 && first.rich_ms == 0.0, "measuring moved no clock: flex=\{first.flex_ms} rich=\{first.rich_ms}")
+  lpb_assert(first.nodes_delta > 0 && first.links_delta > 0, "rows reading a signal leave nodes and links: nodes=\{first.nodes_delta} links=\{first.links_delta}")
+  // A row into sight from a scroll between frames is the next frame's.
+  l.sc.put(5.0)
+  let next = l.frame()
+  lpb_assert(next.visible_rows == 1 && next.make_ms == 1.0, "row 5 into sight: vis=\{next.visible_rows} make=\{next.make_ms}")
+  lpb_assert(next.nodes_delta > 0, "row 5 left nodes, got \{next.nodes_delta}")
+  // Read back till the next frame ends: the same.
+  lpb_assert(l.tree.list_mount_perf() == next, "kept till the next frame ends")
+  // A tree no frame was begun on counts nothing.
+  let bare = lpb_list(10)
+  bare.tree.frame(300.0, 200.0, now=0.0) |> ignore
+  lpb_assert(bare.tree.list_mount_perf().visible_rows == 0 && bare.tree.list_mount_perf_now().visible_rows == 0, "nothing counted with no frame begun")
+  bare.tree.dispose()
+  l.tree.dispose()
+}
+
+///|
+test "list prefetch budget: frames always past the budget at rest stop asking after a few; the next scroll prefetches" {
+  let l = lpb_list(60)
+  let _ = l.frame()
+  for x in [5.0, 8.0, 11.0] {
+    let _ = l.frame(x~)
+  }
+  // Armed, put off: the scroll stops, and every frame spends 3 ms before the list's turn (budget 2.5).
+  let _ = l.frame(spent=3.0, x=14.0)
+  let mut asked = 0
+  for _ in 0..<5 {
+    if l.tree.has_prefetch_retries() {
+      asked += 1
+    }
+    let m = l.frame(spent=3.0)
+    lpb_assert(m.prefetch_rows == 0 && !l.has(6), "nothing prefetched past the budget, rows:\{l.rows()}")
+  }
+  lpb_assert(asked == 4, "4 frames asked in a row at most, got \{asked}")
+  lpb_assert(!l.tree.has_prefetch_retries() && !l.tree.has_deferred_fills(), "no frame asked past the limit: the list rests")
+  let rest = l.frame(spent=3.0)
+  lpb_assert(rest.prefetch_deferred == 0 && !l.tree.has_prefetch_retries(), "at rest: nothing tried, no frame asked")
+  // The next scroll, under the budget: row 6 prefetched.
+  let moved = l.frame(x=17.0)
+  lpb_assert(moved.prefetch_rows == 1 && l.has(6), "the next scroll prefetches: pre=\{moved.prefetch_rows} rows:\{l.rows()}")
+  l.tree.dispose()
+}
+
+///|
+test "list prefetch budget: a prefetch waits for the frame's end, after visible work framed again in it" {
+  let l = lpb_list(60)
+  let _ = l.frame()
+  for x in [5.0, 8.0, 11.0] {
+    let _ = l.frame(x~)
+  }
+  // Armed in a frame (a fling's step as it begins) framed twice (as a message it takes brings it again), the second
+  // scrolling rows into sight: no row prefetched before them, none beside them.
+  l.now.v = l.now.v + 8.0
+  l.tree.begin_frame_budget(-1.0, fn() { l.clk.v })
+  l.sc.put(14.0)
+  l.tree.frame(300.0, 200.0, now=l.now.v) |> ignore
+  lpb_assert(!l.has(6), "no prefetch before the frame's end")
+  l.sc.put(150.0)
+  l.tree.frame(300.0, 200.0, now=l.now.v) |> ignore
+  l.tree.end_frame_budget()
+  let m = l.tree.list_mount_perf()
+  lpb_assert(m.visible_rows > 0 && m.prefetch_rows == 0, "visible work first, no prefetch beside it: vis=\{m.visible_rows} pre=\{m.prefetch_rows}")
+  // The next frame, at rest: one row prefetched at its end.
+  let idle = l.frame()
+  lpb_assert(idle.visible_rows == 0 && idle.prefetch_rows == 1, "idle frame prefetches one: vis=\{idle.visible_rows} pre=\{idle.prefetch_rows}")
+  l.tree.dispose()
+}
+
+///|
+test "list prefetch budget: lists of one tree take turns, one row a frame, none given up while others progress" {
+  let scs = collections::arr_makei(7, fn(_) { Scroll::list() })
+  let keys = collections::arr_makei(60, fn(i) { i })
+  let tree = Tree::new(fn(root : View) {
+    for sc in scs {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+        p.scrolls_window(sc, fn() { keys }, fn(row : View, _) { row.height(Is(Some(40.0))) |> ignore }, est=40.0, at_once=true) |> ignore
+      }) |> ignore
+    }
+  })
+  let frame = fn() {
+    tree.begin_frame_budget(-1.0, fn() { 0.0 })
+    tree.frame(300.0, 1400.0, now=0.0) |> ignore
+    tree.end_frame_budget()
+    tree.list_mount_perf()
+  }
+  let _ = frame()
+  for x in [5.0, 8.0, 11.0] {
+    for sc in scs {
+      sc.put(x)
+    }
+    let _ = frame()
+  }
+  for sc in scs {
+    sc.put(14.0)
+  }
+  let mut pre = 0
+  for _ in 0..<10 {
+    let m = frame()
+    lpb_assert(m.prefetch_rows <= 1, "one row a frame for the whole tree, got \{m.prefetch_rows}")
+    pre += m.prefetch_rows
+  }
+  lpb_assert(pre == 7, "each of the 7 lists prefetched its row, got \{pre}")
+  lpb_assert(!tree.has_prefetch_retries(), "all done: no frame asked")
+  tree.dispose()
+}
+
+///|
+test "list prefetch budget: a fast drag's third row asked of the frame's end keeps the cap of 3" {
+  let ks = collections::arr_makei(20, fn(i) { i })
+  let sc = Scroll::list()
+  let live : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let host : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(410.0)))
+      p.scrolls_window(
+        sc,
+        fn() { ks },
+        fn(slot : View, k : Int) {
+          live.set(k, true)
+          slot.box(fn(b : View) {
+            b.owns(fn() { live.remove(k) })
+            b.height(Is(Some(100.0)))
+            b.words(Is("prow\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=100.0,
+        at_once=true,
+      ) |> ignore
+      host.v = Some(p.id())
+    }) |> ignore
+  })
+  let frame = fn(now : Double) {
+    t.begin_frame_budget(-1.0, fn() { 0.0 })
+    t.frame(300.0, 410.0, now~) |> ignore
+    t.end_frame_budget()
+  }
+  frame(0.0)
+  guard host.v is Some(id) else { panic("no host") }
+  lpb_assert(collections::ordered_map_contains_mapkey(live, 4) && !collections::ordered_map_contains_mapkey(live, 5), "rows 0..4 at first")
+  // Dragged 20 a frame (fast, in the hand): rows 5, 6 and 7 prefetched, one a frame.
+  t.drag_at(id, Down, 150.0, 300.0, 16.0)
+  t.drag_at(id, Moved, 150.0, 280.0, 16.0)
+  frame(16.0)
+  lpb_assert(collections::ordered_map_contains_mapkey(live, 5) && !collections::ordered_map_contains_mapkey(live, 6), "row 5 prefetched alone")
+  t.drag_at(id, Moved, 150.0, 260.0, 32.0)
+  frame(32.0)
+  lpb_assert(collections::ordered_map_contains_mapkey(live, 6) && !collections::ordered_map_contains_mapkey(live, 7), "row 6 next")
+  t.drag_at(id, Moved, 150.0, 240.0, 48.0)
+  frame(48.0)
+  lpb_assert(collections::ordered_map_contains_mapkey(live, 7), "row 7, the third of a fast drag, prefetched")
+  lpb_assert(!t.has_prefetch_retries(), "no frame owed")
+  t.dispose()
+}
+
+///|
+test "list prefetch budget: mounts timed inside another count their rows and the outer's time and nodes" {
+  let t = Tree::new(fn(_) { () })
+  let clk = signals::ref_new(0.0)
+  t.begin_frame_budget(-1.0, fn() { clk.v })
+  let a = t.list_mount_opened()
+  clk.v = 1.0
+  let b = t.list_mount_opened()
+  let sig = signals::signal(1)
+  let doubled = signals::computed(fn(_) { sig.get() * 2 })
+  let _ = doubled.get()
+  clk.v = 4.0
+  t.list_mount_closed(b, 1, true)
+  t.list_mount_closed(a, 1, true)
+  t.end_frame_budget()
+  let m = t.list_mount_perf()
+  lpb_assert(m.make_ms == 4.0 && m.visible_rows == 2 && m.nodes_delta >= 1 && t.list_mount.depth == 0 && sig.untracked() == 1, "nested: make=\{m.make_ms} vis=\{m.visible_rows} nodes=\{m.nodes_delta} depth=\{t.list_mount.depth}")
+  t.dispose()
+}
+
+///|
+test "list prefetch budget: slow frames apart, another list mounting between them, never give a prefetch up" {
+  let scs = collections::arr_makei(2, fn(_) { Scroll::list() })
+  let keys = collections::arr_makei(60, fn(i) { i })
+  let clock = signals::ref_new(0.0)
+  let t = Tree::new(fn(root : View) {
+    for sc in scs {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(200.0)))
+        p.scrolls_window(sc, fn() { keys }, fn(row : View, _) { row.height(Is(Some(40.0))) |> ignore }, est=40.0, at_once=true) |> ignore
+      }) |> ignore
+    }
+  })
+  let frame = fn(spent : Double) {
+    t.begin_frame_budget(-1.0, fn() { clock.v })
+    clock.v += spent
+    t.frame(300.0, 400.0, now=0.0) |> ignore
+    t.end_frame_budget()
+    t.list_mount_perf()
+  }
+  let _ = frame(0.0)
+  for x in [5.0, 8.0, 11.0] {
+    scs[0].put(x)
+    let _ = frame(0.0)
+  }
+  scs[0].put(14.0)
+  // 4 rounds: a frame past the budget with nothing mounted, then the other list scrolling rows into sight.
+  for x in [240.0, 0.0, 240.0, 0.0] {
+    let slow = frame(3.0)
+    lpb_assert(slow.visible_rows == 0 && slow.prefetch_rows == 0 && t.has_prefetch_retries(), "a slow frame puts it off")
+    scs[1].put(x)
+    let busy = frame(0.0)
+    lpb_assert(busy.visible_rows > 0 && busy.prefetch_rows == 0 && t.has_prefetch_retries(), "the other list's mounts put it off")
+  }
+  let slow = frame(3.0)
+  lpb_assert(slow.prefetch_rows == 0 && t.has_prefetch_retries(), "one slow frame alone still asks the next")
+  // A frame under the budget with nothing else mounted: the row prefetched.
+  let recovery = frame(0.0)
+  lpb_assert(recovery.prefetch_rows == 1, "prefetched once a frame has room, got \{recovery.prefetch_rows}")
+  lpb_assert(!t.has_prefetch_retries(), "then at rest")
+  t.dispose()
+}

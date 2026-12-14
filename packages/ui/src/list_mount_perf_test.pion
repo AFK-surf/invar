@@ -1,0 +1,182 @@
+import "collections"
+import "signals"
+import "view"
+
+// What the window's lists mounted, as a host's frames count it (view::ListMountPerf): Tester::list_mount_perf and
+// last_list_mount_perf read the last frame's; the work clock times it (set_work_clock: a clock that moves each read,
+// so measuring words inside a row's mount takes time on it).
+
+///|
+test "list mount perf: a Tester's frames count rows into sight, the prefetch and the words measured in them" {
+  let ticks = signals::ref_new(0.0)
+  set_work_clock(Some(fn() {
+    ticks.v = ticks.v + 0.001
+    ticks.v
+  }))
+  let s = view::Scroll::list()
+  let keys = collections::arr_makei(60, fn(i) { i })
+  let label = signals::signal("Row ")
+  let t = Tester::tree(w=240.0, h=200.0, fn(root : view::View) {
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : view::View, k : Int) {
+        // (as tall as its words come out: measured as it comes)
+        row.words(fn() { label.get() + k.to_string() })
+      },
+      est=40.0,
+      at_once=true,
+    )
+  })
+  t.draw()
+  // A row scrolled into sight between frames: the next frame's, as its own frame stats hooks (and PERF line) read it.
+  let in_hook : signals::Ref[Option[view::ListMountPerf]] = signals::ref_new(Option::None)
+  let hook = on_frame_stats(fn(_) { in_hook.v = Some(last_list_mount_perf()) })
+  s.put(30.0)
+  t.frame(ms=8.0)
+  remove_frame_stats(hook)
+  let first = t.list_mount_perf()
+  match in_hook.v {
+    Some(m) if m.visible_rows >= 1 && m.visible_rows == first.visible_rows => ()
+    Some(m) => abort("the frame's own hooks read its rows into sight: hook vis=\{m.visible_rows}, after vis=\{first.visible_rows}")
+    Option::None => abort("no frame stats")
+  }
+  if list_mount_said() == "" || !list_mount_said().contains("lm_vis=\{first.visible_rows} ") {
+    abort("the PERF line's part says the frame's rows: '\{list_mount_said()}'")
+  }
+  if first.visible_rows < 1 || first.prefetch_rows != 0 {
+    abort("rows into sight, none prefetched: vis=\{first.visible_rows} pre=\{first.prefetch_rows}")
+  }
+  if !(first.make_ms > 0.0) || !(first.rich_ms > 0.0) || first.rich_ms > first.make_ms + first.flex_ms {
+    abort("the row made and its words measured on the work clock, words a part of it: make=\{first.make_ms} flex=\{first.flex_ms} rich=\{first.rich_ms}")
+  }
+  if first.nodes_delta <= 0 || first.links_delta <= 0 {
+    abort("a row reading a signal leaves reactive nodes and links: nodes=\{first.nodes_delta} links=\{first.links_delta}")
+  }
+  if last_list_mount_perf() != first {
+    abort("last_list_mount_perf is the Tester's")
+  }
+  // Scrolled down a frame at a time: armed by the 4th, a row prefetched in a frame that mounted none into sight.
+  let mut prefetched = 0
+  let mut deferred = 0
+  for x in [33.0, 36.0, 39.0, 42.0, 45.0] {
+    s.put(x)
+    t.frame(ms=8.0)
+    let m = t.list_mount_perf()
+    if m.prefetch_rows > 0 && m.visible_rows > 0 {
+      abort("a frame mounting a row into sight prefetched beside it at \{x}")
+    }
+    // (a row prefetched at the frame's end laid out and its words measured in that frame, counted in it)
+    if m.prefetch_rows == 1 && m.visible_rows == 0 && (!(m.flex_ms > 0.0) || !(m.rich_ms > 0.0)) {
+      abort("the prefetched row's layout and words counted in its frame at \{x}: flex=\{m.flex_ms} rich=\{m.rich_ms}")
+    }
+    prefetched += m.prefetch_rows
+    deferred += m.prefetch_deferred
+  }
+  // (the work clock moves only as it is read: no frame past its budget, none put off)
+  if prefetched < 1 || deferred != 0 {
+    abort("the scroll's prefetch done at a frame's end: pre=\{prefetched} def=\{deferred}")
+  }
+  // At rest: nothing mounted, no frame owed for it.
+  t.frame(ms=8.0)
+  t.frame(ms=8.0)
+  let rest = t.list_mount_perf()
+  if rest.flex_ms != 0.0 || rest.rich_ms != 0.0 {
+    abort("nothing of a prefetch left to a frame at rest: flex=\{rest.flex_ms} rich=\{rest.rich_ms}")
+  }
+  if rest.visible_rows != 0 || rest.prefetch_rows != 0 || rest.prefetch_deferred != 0 {
+    abort("a frame at rest mounts nothing: vis=\{rest.visible_rows} pre=\{rest.prefetch_rows} def=\{rest.prefetch_deferred}")
+  }
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  if tree.has_prefetch_retries() {
+    abort("a list at rest asks no frame")
+  }
+  // The frame's own perf is as it was (FramePerf, none of its fields changed).
+  let p : FramePerf = t.frame_perf()
+  ignore(FramePerf::{ ..p })
+  t.dispose()
+  set_work_clock(Option::None)
+}
+
+///|
+test "list mount perf: the prefetch budget set is the tree's from the next frame on, put back as a run begins" {
+  if prefetch_budget_ms() != view::prefetch_budget_default_ms {
+    abort("2.5 ms by default, got \{prefetch_budget_ms()}")
+  }
+  let t = Tester::tree(w=240.0, h=200.0, fn(root : view::View) { root.words("x") })
+  set_prefetch_budget_ms(4.0)
+  t.frame(ms=8.0)
+  guard view_tree() is Some(tree) else { abort("no tree") }
+  if tree.prefetch_budget_ms() != 4.0 {
+    abort("the tree's budget from the next frame: \{tree.prefetch_budget_ms()}")
+  }
+  t.dispose()
+  let t2 = Tester::tree(w=240.0, h=200.0, fn(root : view::View) { root.words("y") })
+  if prefetch_budget_ms() != view::prefetch_budget_default_ms {
+    abort("put back as a run begins, got \{prefetch_budget_ms()}")
+  }
+  t2.dispose()
+}
+
+///|
+test "list mount perf: what the frame's hooks set going is the next frame's, the frame read the same before and after" {
+  let ticks = signals::ref_new(0.0)
+  set_work_clock(Some(fn() {
+    ticks.v = ticks.v + 0.001
+    ticks.v
+  }))
+  let s = view::Scroll::list()
+  let keys = collections::arr_makei(60, fn(i) { i })
+  let label = signals::signal("Row ")
+  let t = Tester::tree(w=240.0, h=200.0, fn(root : view::View) {
+    root.scrolls_window(s, fn() { keys }, fn(row : view::View, k : Int) { row.words(fn() { label.get() + k.to_string() }) }, est=40.0, at_once=true)
+  })
+  t.draw()
+  let seen : signals::Ref[Option[view::ListMountPerf]] = signals::ref_new(Option::None)
+  let h = on_frame_stats(fn(_) {
+    seen.v = Some(last_list_mount_perf())
+    // (rows brought into sight by the hook: mounted after the frame's end)
+    s.put(110.0)
+  })
+  t.frame(ms=8.0)
+  remove_frame_stats(h)
+  let after = t.list_mount_perf()
+  if seen.v != Some(after) {
+    abort("the hook and the Tester read the same frame: hook=\{match seen.v { Some(m) => m.visible_rows; None => -1 }} tester=\{after.visible_rows}")
+  }
+  t.frame(ms=8.0)
+  if t.list_mount_perf().visible_rows < 1 {
+    abort("what the hook brought into sight counted in the next frame")
+  }
+  t.dispose()
+  set_work_clock(Option::None)
+}
+
+///|
+test "list mount perf: message caps alone, replay and recording keep the tree with no deadline; no prefetch limit of time taping" {
+  let t = Tester::tree(w=200.0, h=200.0, fn(root : view::View) { root.words("test") })
+  t.draw()
+  guard view_tree() is Some(tree) else { abort("missing tree") }
+  set_frame_work_budget(0.0, max_msgs=1)
+  t.frame(ms=8.0)
+  if !frame_budget_enabled() || tree.frame_budget_configured() || tree.prefetch_budget_ms() != 2.5 {
+    abort("message caps alone: no deadline, the prefetch budget as set")
+  }
+  set_frame_work_budget(1.0)
+  t.frame(ms=8.0)
+  if !tree.frame_budget_configured() {
+    abort("a deadline with ms")
+  }
+  set_replay_mode(true)
+  t.frame(ms=8.0)
+  if tree.prefetch_budget_ms() != 0.0 || tree.frame_budget_configured() {
+    abort("replaying: no deadline, no prefetch limit of time")
+  }
+  set_replay_mode(false)
+  t.start_tape()
+  t.frame(ms=8.0)
+  if tree.prefetch_budget_ms() != 0.0 || tree.frame_budget_configured() {
+    abort("recording: no deadline, no prefetch limit of time")
+  }
+  t.dispose()
+}

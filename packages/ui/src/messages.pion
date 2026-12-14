@@ -241,6 +241,22 @@ pub fn set_frame_work_budget(ms : Double, max_msgs? : Int, max_bytes? : Int) -> 
 }
 
 ///|
+/// The ms of its clock a frame with no work budget may have spent before a list prefetches a row out of sight in it
+/// (view::Tree::set_prefetch_budget_ms; 2.5 by default): a frame that mounted a row coming into sight prefetches none,
+/// whatever this is, the list asking the next frame for it instead. `ms <= 0.0`: no limit of time. Recording or
+/// replaying (taping, replay_mode), no limit of time either, so what is prefetched is the same each run. From the next
+/// frame on.
+pub fn set_prefetch_budget_ms(ms : Double) -> Unit {
+  prefetch_budget_now.v = ms
+}
+
+///|
+/// The ms a frame may have spent before a list prefetches a row out of sight in it (set_prefetch_budget_ms).
+pub fn prefetch_budget_ms() -> Double {
+  prefetch_budget_now.v
+}
+
+///|
 /// `f` run under the per-frame work budget `ms` (and caps, as set_frame_work_budget takes them), the budget in force
 /// before put back as it returns (the frame's deadline with it, where a frame runs): nested, each scope gives back
 /// its outer one's.
@@ -632,7 +648,10 @@ fn frame_budget_begin(tw : Double) -> Unit {
   let deadline = frame_budget_deadline_for(tw)
   frame_budget_deadline_ms.v = deadline
   match view_app.v {
-    Some(tree) => tree.begin_frame_budget(deadline, work_now)
+    Some(tree) => {
+      tree.set_prefetch_budget_ms(if taping() || replay_mode.v { 0.0 } else { prefetch_budget_now.v })
+      tree.begin_frame_budget(deadline, work_now)
+    }
     Option::None => ()
   }
 }
@@ -694,6 +713,7 @@ fn messages_reset() -> Unit {
   messages_budgeted_ord_tail.v = false
   messages_planned_clear()
   frame_work_budget_now.v = frame_work_budget_off
+  prefetch_budget_now.v = view::prefetch_budget_default_ms
   frame_budget_start_ms.v = -1.0
   frame_budget_deadline_ms.v = -1.0
   frame_msgs_popped.v = 0
