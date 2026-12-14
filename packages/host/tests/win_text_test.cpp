@@ -22,6 +22,14 @@
 //    float-buffer one.
 // 10. A put the atlas refuses (no atlas or device) says so: mb_host_atlas_put 0; mb_host_glyph_put moves the generation
 //    on and asks one frame, none more while each frame refuses, each window its own (mb_text_window).
+// 11. Words shaped off the frames' thread (mb_host_shape_detached): a new process's first text shaped there is drawn on
+//    the frames' thread (detached_first); the same clusters, advances, keys and full-width marks set solid to the bit
+//    as mb_host_shape's, off it first and here first, cold and warm (detached_parity); nothing made and -1 where asked
+//    wrongly or in a generation, faces or keys gone (detached_edges) or out of memory (detached_oom); keys found again
+//    taking no lock on the frames' thread, a thread off it keeping at most LOCAL_KEYS_MOST of its own
+//    (detached_local_keys); the pool's room, a text past a page keyed on its own (detached_pool_room); short-lived
+//    threads at once against this one shaping, drawing, changing faces and sweeping: no key torn, every thread's
+//    tables let go of as it ends (detached_stress).
 // The threads ahead are not started (MB_WIN_AHEAD_NO_THREADS): the queues are read and drained here.
 #define MB_WIN_AHEAD_NO_THREADS 1
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -75,6 +83,10 @@ static int test_text_oom = 0;
 #define MB_TEXT_REALLOC(p, n) (test_text_oom ? NULL : realloc((p), (n)))
 #define MB_TEXT_CALLOC(n, sz) (test_text_oom ? NULL : calloc((n), (sz)))
 #define MB_TEXT_MALLOC(n) (test_text_oom ? NULL : malloc((n)))
+// DirectWrite's factory refused on purpose (its first `test_dwrite_fail` asks)
+static int test_dwrite_fail = 0;
+#define MB_TEXT_CREATE_DWRITE(type, iid, out) \
+  (test_dwrite_fail > 0 ? (test_dwrite_fail--, E_FAIL) : DWriteCreateFactory((type), (iid), (out)))
 #include "win_text.cpp"
 
 static int failed = 0;
@@ -433,7 +445,7 @@ static void test_ahead_single_phase_and_nonblocking(void) {
   // 1. First mb_host_glyphs_ahead queues ONLY the requested phase (sub = 0), nothing in ahead_rest.
   int32_t keys1[1] = {k1 | (0 << 26)};
   mb_host_glyphs_ahead(keys1, 1);
-  CHECK(entries[k1].subs_queued == 0x01);
+  CHECK(entry_at(k1)->subs_queued == 0x01);
   Ahead *a1 = k1 < ahead_of_cap ? ahead_of[k1] : NULL;
   CHECK(a1 != NULL);
   if (!a1) return;
@@ -444,14 +456,14 @@ static void test_ahead_single_phase_and_nonblocking(void) {
 
   // 2. Requesting the same phase again still does NOT enqueue phases 1..3.
   mb_host_glyphs_ahead(keys1, 1);
-  CHECK(entries[k1].subs_queued == 0x01);
+  CHECK(entry_at(k1)->subs_queued == 0x01);
   CHECK(a1->want_mask == 0x01);
   CHECK(ahead_rest.n == 0);
 
   // 3. Requesting a 2nd distinct phase (sub = 2) enqueues remaining phases {1, 2, 3}, with sub = 2 in first_mask.
   int32_t keys2[1] = {k1 | (2 << 26)};
   mb_host_glyphs_ahead(keys2, 1);
-  CHECK(entries[k1].subs_queued == 0x0F);
+  CHECK(entry_at(k1)->subs_queued == 0x0F);
   CHECK(a1->want_mask == 0x0F);
   CHECK(a1->first_mask == (uint8_t)((1 << 0) | (1 << 2)));
   CHECK(ahead_first.n == 2);
@@ -491,7 +503,7 @@ static void test_ahead_single_phase_and_nonblocking(void) {
   int k2 = text_key(L"B", 16.0, 400, 0);
   CHECK(k2 >= 0);
   rasterize(k2 | (1 << 26));
-  CHECK(entries[k2].subs_queued == (1 << 1));
+  CHECK(entry_at(k2)->subs_queued == (1 << 1));
   CHECK(k2 >= ahead_of_cap || ahead_of[k2] == NULL);
   CHECK(ahead_rest.n == rest_before);
 
@@ -499,7 +511,7 @@ static void test_ahead_single_phase_and_nonblocking(void) {
   //    ahead_rest mid-paint and sets ahead_in_paint; mb_text_flush_ahead() enqueues {0, 2} into ahead_rest and clears
   //    ahead_in_paint.
   rasterize(k2 | (3 << 26));
-  CHECK(entries[k2].subs_queued == (uint8_t)((1 << 1) | (1 << 3)));
+  CHECK(entry_at(k2)->subs_queued == (uint8_t)((1 << 1) | (1 << 3)));
   CHECK(ahead_in_paint_local);
   CHECK(ahead_in_paint);
   CHECK(n_fg_pending == 1);
@@ -508,7 +520,7 @@ static void test_ahead_single_phase_and_nonblocking(void) {
   CHECK(!ahead_in_paint_local);
   CHECK(!ahead_in_paint);
   CHECK(n_fg_pending == 0);
-  CHECK(entries[k2].subs_queued == 0x0F);
+  CHECK(entry_at(k2)->subs_queued == 0x0F);
   Ahead *a2 = k2 < ahead_of_cap ? ahead_of[k2] : NULL;
   CHECK(a2 != NULL);
   if (a2) {
@@ -691,9 +703,9 @@ static void test_cross_phase_bounds_reuse(void) {
   CHECK(k >= 0);
   if (k < 0) return;
 
-  // 1. Worker finishes phase 0 and produces Drawn::bounds; rasterize() backfills entries[k].bounds from d.bounds.
-  entries[k].bounds = {};
-  entries[k].subs_queued = 0;
+  // 1. Worker finishes phase 0 and produces Drawn::bounds; rasterize() backfills entry_at(k)->bounds from d.bounds.
+  entry_at(k)->bounds = {};
+  entry_at(k)->subs_queued = 0;
   int32_t keys0[1] = {k | (0 << 26)};
   mb_host_glyphs_ahead(keys0, 1);
   Ahead *a = k < ahead_of_cap ? ahead_of[k] : NULL;
@@ -720,13 +732,13 @@ static void test_cross_phase_bounds_reuse(void) {
   ahead_finish_phase(a, 0, true, wd);
   wl->Release();
 
-  CHECK(!entries[k].bounds.valid);
+  CHECK(!entry_at(k)->bounds.valid);
   rasterize(k | (0 << 26));
-  CHECK(entries[k].bounds.valid);
-  CHECK(entries[k].bounds.box_w == wcb.box_w && entries[k].bounds.box_h == wcb.box_h);
-  CHECK(entries[k].bounds.x0 == wcb.x0 && entries[k].bounds.y0 == wcb.y0);
-  CHECK(entries[k].bounds.x1 == wcb.x1 && entries[k].bounds.y1 == wcb.y1);
-  CHECK(entries[k].bounds.base == wcb.base && entries[k].bounds.static_weight == wcb.static_weight);
+  CHECK(entry_at(k)->bounds.valid);
+  CHECK(entry_at(k)->bounds.box_w == wcb.box_w && entry_at(k)->bounds.box_h == wcb.box_h);
+  CHECK(entry_at(k)->bounds.x0 == wcb.x0 && entry_at(k)->bounds.y0 == wcb.y0);
+  CHECK(entry_at(k)->bounds.x1 == wcb.x1 && entry_at(k)->bounds.y1 == wcb.y1);
+  CHECK(entry_at(k)->bounds.base == wcb.base && entry_at(k)->bounds.static_weight == wcb.static_weight);
 
   // 2. Next ahead_enqueue_one copies valid e->bounds into a2->bounds by value.
   int32_t keys1[1] = {k | (1 << 26)};
@@ -743,12 +755,12 @@ static void test_cross_phase_bounds_reuse(void) {
   t_ref.d2d = d2d;
   t_ref.wic = wic;
   for (int s = 0; s < SUB_COUNT; s++) {
-    IDWriteTextLayout *l_ref = layout_with(entries[k].len ? pool + entries[k].off : L"", entries[k].len,
-                                           format_for(entries[k].size, entries[k].weight, entries[k].style),
-                                           typography_for(entries[k].style));
-    IDWriteTextLayout *l_reuse = layout_with(entries[k].len ? pool + entries[k].off : L"", entries[k].len,
-                                             format_for(entries[k].size, entries[k].weight, entries[k].style),
-                                             typography_for(entries[k].style));
+    IDWriteTextLayout *l_ref = layout_with(entry_at(k)->len ? entry_text(entry_at(k)) : L"", entry_at(k)->len,
+                                           format_for(entry_at(k)->size, entry_at(k)->weight, entry_at(k)->style),
+                                           typography_for(entry_at(k)->style));
+    IDWriteTextLayout *l_reuse = layout_with(entry_at(k)->len ? entry_text(entry_at(k)) : L"", entry_at(k)->len,
+                                             format_for(entry_at(k)->size, entry_at(k)->weight, entry_at(k)->style),
+                                             typography_for(entry_at(k)->style));
     CHECK(l_ref != NULL && l_reuse != NULL);
     if (!l_ref || !l_reuse) {
       if (l_ref) l_ref->Release();
@@ -756,13 +768,13 @@ static void test_cross_phase_bounds_reuse(void) {
       continue;
     }
     ClusterBounds cb_ref = {};
-    measure_bounds(l_ref, entries[k].weight, &cb_ref);
-    ClusterBounds cb_reuse = entries[k].bounds;
-    measure_bounds(l_reuse, entries[k].weight, &cb_reuse);
+    measure_bounds(l_ref, entry_at(k)->weight, &cb_ref);
+    ClusterBounds cb_reuse = entry_at(k)->bounds;
+    measure_bounds(l_reuse, entry_at(k)->weight, &cb_reuse);
     CHECK(l_reuse->GetMaxWidth() == (FLOAT)cb_reuse.box_w && l_reuse->GetMaxHeight() == (FLOAT)cb_reuse.box_h);
     Drawn d_ref = {}, d_reuse = {};
-    draw_cluster(l_ref, &cb_ref, text_scale, sub_dx(s) / text_scale, entries[k].size, entries[k].weight, &t_ref, &d_ref);
-    draw_cluster(l_reuse, &cb_reuse, text_scale, sub_dx(s) / text_scale, entries[k].size, entries[k].weight, &wt,
+    draw_cluster(l_ref, &cb_ref, text_scale, sub_dx(s) / text_scale, entry_at(k)->size, entry_at(k)->weight, &t_ref, &d_ref);
+    draw_cluster(l_reuse, &cb_reuse, text_scale, sub_dx(s) / text_scale, entry_at(k)->size, entry_at(k)->weight, &wt,
                  &d_reuse);
     CHECK(d_ref.pw == d_reuse.pw && d_ref.ph == d_reuse.ph);
     CHECK(d_ref.w == d_reuse.w && d_ref.h == d_reuse.h && d_ref.ox == d_reuse.ox && d_ref.oy == d_reuse.oy);
@@ -796,7 +808,7 @@ static void test_ahead_reenqueue_after_eviction(void) {
   // 1. Enqueue phase 0, consume & free Ahead (ahead_of[k] == NULL), then re-request phase 0: must re-enqueue and keep subs_queued.
   int32_t k_sub0[1] = {k | (0 << 26)};
   mb_host_glyphs_ahead(k_sub0, 1);
-  CHECK(entries[k].subs_queued == 0x01);
+  CHECK(entry_at(k)->subs_queued == 0x01);
   Ahead *a = k < ahead_of_cap ? ahead_of[k] : NULL;
   CHECK(a != NULL);
   if (!a) return;
@@ -815,12 +827,12 @@ static void test_ahead_reenqueue_after_eviction(void) {
   CHECK(drawn_ahead(k, 0, &taken));
   free(taken.px);
   CHECK(ahead_of[k] == NULL);
-  CHECK(entries[k].subs_queued == 0x01);
+  CHECK(entry_at(k)->subs_queued == 0x01);
 
   mb_host_glyphs_ahead(k_sub0, 1);
   Ahead *a2 = k < ahead_of_cap ? ahead_of[k] : NULL;
   CHECK(a2 != NULL);
-  CHECK(entries[k].subs_queued == 0x01);
+  CHECK(entry_at(k)->subs_queued == 0x01);
   if (a2) {
     CHECK(a2->want_mask == 0x01);
     CHECK(a2->first_mask == 0x01);
@@ -829,7 +841,7 @@ static void test_ahead_reenqueue_after_eviction(void) {
   // 2. Same Ahead with multiple phases: take phase 0 while other phases remain, then re-request phase 0.
   int32_t k_sub2[1] = {k | (2 << 26)};
   mb_host_glyphs_ahead(k_sub2, 1);
-  CHECK(entries[k].subs_queued == 0x0F);
+  CHECK(entry_at(k)->subs_queued == 0x0F);
   CHECK(ahead_of[k] == a2);
   if (a2) {
     Drawn wd0 = {};
@@ -931,9 +943,9 @@ static void test_ahead_reenqueue_after_eviction(void) {
   // 4. After ahead_forget(), re-requesting phase 0 starts cleanly again.
   ahead_forget();
   drain_ahead_queues_test();
-  CHECK(entries[k].subs_queued == 0);
+  CHECK(entry_at(k)->subs_queued == 0);
   mb_host_glyphs_ahead(k_sub0, 1);
-  CHECK(entries[k].subs_queued == 0x01);
+  CHECK(entry_at(k)->subs_queued == 0x01);
   CHECK(ahead_of[k] != NULL && ahead_of[k]->want_mask == 0x01 && ahead_of[k]->first_mask == 0x01);
 
   ahead_forget();
@@ -1147,10 +1159,10 @@ static void test_ahead_lookahead_pop_and_fg_flush(void) {
   CHECK(n_fg_pending == 1);
   rasterize(kt | (2 << 26));
   CHECK(n_fg_pending == 2);
-  CHECK(entries[kt].subs_queued == 0x07);
+  CHECK(entry_at(kt)->subs_queued == 0x07);
   mb_text_flush_ahead();
   CHECK(!ahead_in_paint_local && !ahead_in_paint && n_fg_pending == 0);
-  CHECK(entries[kt].subs_queued == 0x0F);
+  CHECK(entry_at(kt)->subs_queued == 0x0F);
   Ahead *at = kt < ahead_of_cap ? ahead_of[kt] : NULL;
   CHECK(at != NULL);
   if (at) {
@@ -1166,7 +1178,7 @@ static void test_ahead_lookahead_pop_and_fg_flush(void) {
   CHECK(ahead_in_paint_local && n_fg_pending == 1);
   (void)mb_host_atlas_generation();
   CHECK(!ahead_in_paint_local && !ahead_in_paint && n_fg_pending == 0);
-  CHECK(entries[kg].subs_queued == 0x0F);
+  CHECK(entry_at(kg)->subs_queued == 0x0F);
 
   // 4. ahead_finish_phase_ex propagates d.bounds into a->bounds and supports fused unref.
   if (at) {
@@ -1643,7 +1655,7 @@ static bool rasterize_baseline_bench(int full_key) {
   held_key = -1;
   Drawn d = {};
   uint8_t bit = (uint8_t)(1 << sub);
-  glyph_entry *e = &entries[key];
+  glyph_entry *e = entry_at(key);
   bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
   bool hit = drawn_ahead(key, sub, &d);
   if (!hit) {
@@ -1671,7 +1683,7 @@ static bool rasterize_perf70_bench(int full_key) {
   held_key = -1;
   Drawn d = {};
   uint8_t bit = (uint8_t)(1 << sub);
-  glyph_entry *e = &entries[key];
+  glyph_entry *e = entry_at(key);
   bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
   bool hit = drawn_ahead(key, sub, &d);
   if (!hit) {
@@ -1774,8 +1786,8 @@ static void test_perf70_ab_bench(void) {
       drain_ahead_queues_test();
       layout_cache_clear();
       for (int i = 0; i < N; i++) {
-        entries[keys[i]].bounds = {};
-        entries[keys[i]].subs_queued = 0;
+        entry_at(keys[i])->bounds = {};
+        entry_at(keys[i])->subs_queued = 0;
       }
       HANDLE th[4] = {};
       start_bench_workers(th, n_workers, opt);
@@ -1816,8 +1828,8 @@ static void test_perf70_ab_bench(void) {
       drain_ahead_queues_test();
       layout_cache_clear();
       for (int i = 0; i < TOTAL; i++) {
-        entries[keys[i]].bounds = {};
-        entries[keys[i]].subs_queued = 0;
+        entry_at(keys[i])->bounds = {};
+        entry_at(keys[i])->subs_queued = 0;
       }
       HANDLE th[4] = {};
       start_bench_workers(th, n_workers, opt);
@@ -1864,9 +1876,9 @@ static void test_perf70_ab_bench(void) {
       drain_ahead_queues_test();
       layout_cache_clear();
       for (int i = 0; i < M; i++) {
-        entries[keys[i]].bounds = {};
+        entry_at(keys[i])->bounds = {};
         // Simulate phase already drawn previously so phase 2 triggers `moved == true`.
-        entries[keys[i]].subs_queued = (uint8_t)(1 << (i & 3));
+        entry_at(keys[i])->subs_queued = (uint8_t)(1 << (i & 3));
       }
       HANDLE th[4] = {};
       start_bench_workers(th, n_workers, opt);
@@ -2110,30 +2122,45 @@ static void test_shape_cache_parity(void) {
 // Memory out: intern gives no key (-1) and leaves every key given before as it was; a glyph drawn with no room for
 // its pixels gives an empty picture (the fine path falls back to the target); queue_push holds nothing it has no room
 // for; ahead_enqueue_one asks nothing; then, with memory again, all as before.
+// (keys made until the next asks for a new page of entries: memory then asked, refused while test_text_oom is set)
+static int oom_fill_n;
+static void fill_to_key_page_end(void) {
+  while (entries_n() % KEY_PAGE_SIZE != 0) {
+    WCHAR f[2] = {(WCHAR)(0xE000 + (oom_fill_n & 0x7FF)), (WCHAR)(0xE800 + ((oom_fill_n >> 11) & 0x7FF))};
+    oom_fill_n++;
+    if (intern(f, 2, 13.5, 400, 0) < 0) break;
+  }
+}
+
 static void test_text_oom_paths(void) {
   if (!dw) return;
   const WCHAR a[] = {L'O', L'o', L'm'};
   int k0 = intern(a, 1, 13.0, 400, 0);
   CHECK(k0 >= 0);
-  int n0 = n_entries;
+  // (an entry not seen yet, its page made: refused)
+  fill_to_key_page_end();
+  int n0 = entries_n();
   size_t pool0 = pool_len;
-  // (an entry not seen yet, its arrays made to grow)
-  int was_cap = cap_entries;
-  cap_entries = n_entries;  // (the next one grows entries: refused)
   test_text_oom = 1;
   CHECK(intern(a + 1, 2, 13.0, 400, 0) == -1);
   test_text_oom = 0;
-  cap_entries = was_cap;
-  CHECK(n_entries == n0 && pool_len == pool0);
+  CHECK(entries_n() == n0 && pool_len == pool0);
   CHECK(intern(a, 1, 13.0, 400, 0) == k0);  // (still found, the table as it was)
-  // pool growth refused
-  size_t was_pool_cap = pool_cap;
-  pool_cap = pool_len;
+  // a page of the pool refused (the text of the next entry past the one it is in), the entry's page made
+  {
+    size_t room = POOL_PAGE_SIZE - (pool_len & (POOL_PAGE_SIZE - 1));
+    WCHAR *fill = (WCHAR *)malloc(sizeof(WCHAR) * room);
+    for (size_t i = 0; i < room; i++) fill[i] = (WCHAR)(0x4E00 + (i * 7 + 3) % 20000);
+    CHECK(intern(fill, (int)room, 13.0, 400, 0) >= 0);
+    free(fill);
+    CHECK((pool_len & (POOL_PAGE_SIZE - 1)) == 0);
+  }
+  n0 = entries_n();
+  pool0 = pool_len;
   test_text_oom = 1;
   CHECK(intern(a + 1, 2, 13.0, 400, 0) == -1);
   test_text_oom = 0;
-  pool_cap = was_pool_cap;
-  CHECK(n_entries == n0 && pool_len == pool0);
+  CHECK(entries_n() == n0 && pool_len == pool0);
   int k1 = intern(a + 1, 2, 13.0, 400, 0);
   CHECK(k1 == n0 && intern(a, 1, 13.0, 400, 0) == k0 && intern(a + 1, 2, 13.0, 400, 0) == k1);
   // a piece shaped while intern has no room: not kept with a key of none, kept with real keys once memory is back
@@ -2143,12 +2170,10 @@ static void test_text_oom_paths(void) {
     DWRITE_CLUSTER_METRICS *cm = NULL;
     UINT32 cm_cap = 0;
     if (sf) {
-      int was_cap_e = cap_entries;
-      cap_entries = n_entries;
+      fill_to_key_page_end();
       test_text_oom = 1;
       CHECK(piece_cache_fill(sf, qz, 2, &cm, &cm_cap) == NULL);
       test_text_oom = 0;
-      cap_entries = was_cap_e;
       CHECK(piece_cache_find(sf, qz, 2) == NULL);
       const WinShapePiece *p = piece_cache_fill(sf, qz, 2, &cm, &cm_cap);
       CHECK(p != NULL && p->keys[0] >= 0 && p->keys[1] >= 0);
@@ -2174,11 +2199,11 @@ static void test_text_oom_paths(void) {
 
   // ahead_enqueue_one with no room for its Ahead: not asked, the glyph's queued phases untouched
   if (k1 >= 0 && (k1 >= ahead_of_cap || !ahead_of[k1])) {
-    uint8_t subs = entries[k1].subs_queued;
+    uint8_t subs = entry_at(k1)->subs_queued;
     test_text_oom = 1;
     CHECK(!ahead_enqueue_one(k1, 1, 1));
     test_text_oom = 0;
-    CHECK(entries[k1].subs_queued == subs);
+    CHECK(entry_at(k1)->subs_queued == subs);
     CHECK(k1 >= ahead_of_cap || ahead_of[k1] == NULL);
   }
 
@@ -2562,7 +2587,844 @@ static void test_metrics_base(void) {
   }
 }
 
+// ---- text shaped off the frames' thread (mb_host_shape_detached) ----
+
+// A MoonBit string of `text` and a MoonBit array of `n` doubles (their lengths in the header Moonbit_array_length
+// reads), let go of by mfree.
+static moonbit_string_t mstr(const wchar_t *text) {
+  int32_t len = (int32_t)wcslen(text);
+  moonbit_string_t s = moonbit_make_string_raw(len);
+  memcpy(s, text, sizeof(wchar_t) * (size_t)len);
+  return s;
+}
+static double *marr(int32_t n) {
+  uint32_t *p = (uint32_t *)calloc(1, 8 + sizeof(double) * (size_t)n);
+  if (!p) abort();
+  p[0] = (uint32_t)n;
+  p[1] = 1;
+  return (double *)(p + 2);
+}
+static void mfree(void *p) {
+  if (p) free((uint32_t *)p - 2);
+}
+
+static double now_s(void) {
+  LARGE_INTEGER f, t;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t);
+  return (double)t.QuadPart / (double)f.QuadPart;
+}
+
+// `fn(arg)` on a thread of its own, waited for (its fiber-local tables let go of as it ends).
+static void on_thread(LPTHREAD_START_ROUTINE fn, void *arg) {
+  HANDLE h = CreateThread(NULL, 0, fn, arg, 0, NULL);
+  CHECK(h != NULL);
+  if (!h) return;
+  WaitForSingleObject(h, INFINITE);
+  CloseHandle(h);
+}
+
+// A family installed here for faces 1, 5 and 7, other than the words' own.
+static const wchar_t *detached_family(void) {
+  static const wchar_t *const fams[] = {L"Georgia", L"Times New Roman", L"Cambria", L"Calibri", L"Consolas"};
+  init();
+  for (int i = 0; i < (int)(sizeof fams / sizeof fams[0]); i++)
+    if (system_family(fams[i])) return fams[i];
+  return NULL;
+}
+
+// The words, sizes and styles held to the same shapes on and off the frames' thread: Latin kerned and with ligatures,
+// Han, full-width marks two in a row (set solid), Han beside Latin, emoji (a skin tone, a flag, a joined one, a keycap),
+// right to left and both ways, code, digits, fractions, marks over letters, line breaks, a tab and spaces alone; in the
+// code face (2), the serif face (4), slanted (1), bold, no ligatures (8), the words' second face (16), tabular digits
+// (32), narrow CJK marks (64), diagonal fractions (128), a face given (face 1) and a face tried (face 7).
+struct detached_case {
+  const wchar_t *s;
+  double size;
+  int weight, style;
+};
+#define DETACHED_MOST 256
+#define DETACHED_UNITS 128
+static int detached_cases(detached_case *out, int cap) {
+  static const wchar_t *const named[] = {L"fail hover AVATAR To Wa",
+                                         L"office fifty ffi fl",
+                                         L"中文字体测试",
+                                         L"「测试」，（中文）",
+                                         L"“「中文」”，（测试）。、：；",
+                                         L"你是Owner，好的",
+                                         L"emoji 👍🏽 ok 🇯🇵 👩‍💻 1️⃣ ❤️‍🔥",
+                                         L"שלום עולם مرحبا",
+                                         L"abc שלום 123 def",
+                                         L"let x = a->b; // ok != 3",
+                                         L"$84,611.20+3.88%-#10217",
+                                         L"1/2 3/4 7/8",
+                                         L"Àe\x0301 n\x0303 c\x0327 Ａ全角",
+                                         L"line\nbreak\there\r\n",
+                                         L"   "};
+  static const int styles[] = {0, 2, 4, 1, 8, 16, 32, 64, 128, 1 << 8, 7 << 8, 2 | 32, 1 | 8, (7 << 8) | 8};
+  int n = 0;
+  for (size_t w = 0; w < sizeof named / sizeof named[0]; w++) {
+    for (size_t si = 0; si < sizeof styles / sizeof styles[0] && n < cap; si++) {
+      detached_case c = {named[w], si % 2 ? 13.0 : 17.0, si % 5 == 3 ? 700 : 400, styles[si]};
+      out[n++] = c;
+    }
+  }
+  return n;
+}
+
+struct detached_run {
+  const detached_case *cases;
+  int n, rounds;
+  int32_t gen;
+  int32_t k[DETACHED_MOST];
+  double out[DETACHED_MOST][4 * DETACHED_UNITS];
+};
+
+// (a thread of its own: each case shaped `rounds` times, the last kept)
+static DWORD WINAPI detached_thread(LPVOID p) {
+  detached_run *r = (detached_run *)p;
+  for (int round = 0; round < r->rounds; round++) {
+    for (int i = 0; i < r->n; i++) {
+      moonbit_string_t s = mstr(r->cases[i].s);
+      r->k[i] = mb_host_shape_detached(s, r->cases[i].size, r->cases[i].weight, r->cases[i].style, r->out[i],
+                                       4 * DETACHED_UNITS, r->gen);
+      mfree(s);
+    }
+  }
+  return 0;
+}
+
+// Whether key `key` is of the text of `s` from `at`, `n` long, at this size, weight and style (the shared table's).
+static bool key_of(int key, const WCHAR *s, int at, int n, double size, int weight, int style) {
+  if (key < 0 || key >= entries_n()) return false;
+  glyph_entry *e = entry_at(key);
+  return e->len == n && e->size == size && e->weight == weight && e->style == style &&
+         memcmp(entry_text(e), s + at, (size_t)n * sizeof(WCHAR)) == 0;
+}
+
+// Case `i` of `r` shaped here (mb_host_shape) and held to what the thread gave: every cluster, advance and key the
+// same to the bit; each key of the cluster it is given for, drawn here (mb_host_glyph). Whether it was.
+static bool detached_same_here(const detached_run *r, int i, double *here, int *drawn) {
+  const detached_case *dc = &r->cases[i];
+  moonbit_string_t s = mstr(dc->s);
+  int32_t k = mb_host_shape(s, dc->size, dc->weight, dc->style, here);
+  bool same = r->k[i] == k && k > 0 && memcmp(r->out[i], here, sizeof(double) * 4 * (size_t)k) == 0;
+  if (!same) {
+    printf("detached: \"%ls\" (size %g, weight %d, style %d): %d clusters off the frames' thread, %d on it\n", dc->s,
+           dc->size, dc->weight, dc->style, r->k[i], k);
+    for (int c = 0; c < k && c < r->k[i]; c++)
+      if (memcmp(&r->out[i][c * 4], &here[c * 4], sizeof(double) * 4) != 0)
+        printf("  cluster %d: (%g %g %.17g %g) off it, (%g %g %.17g %g) on it\n", c, r->out[i][c * 4],
+               r->out[i][c * 4 + 1], r->out[i][c * 4 + 2], r->out[i][c * 4 + 3], here[c * 4], here[c * 4 + 1],
+               here[c * 4 + 2], here[c * 4 + 3]);
+    failed = 1;
+  }
+  for (int c = 0; same && c < k; c++) {
+    int key = (int)here[c * 4 + 3];
+    if (key < 0) continue;
+    if (!key_of(key, (const WCHAR *)s, (int)here[c * 4], (int)here[c * 4 + 1], dc->size, dc->weight, dc->style)) {
+      printf("detached: \"%ls\": key %d not of cluster %d\n", dc->s, key, c);
+      failed = 1;
+      same = false;
+      break;
+    }
+    if ((c & 3) == 0) {
+      double g[7];
+      mb_host_glyph(key, g);
+      CHECK(held_key == key || (g[2] == 0 && g[3] == 0));
+      (*drawn)++;
+    }
+  }
+  mfree(s);
+  return same;
+}
+
+// A new process's first text shaped off the frames' thread: DirectWrite made there (init_once); the frames' thread,
+// which has made nothing of its own (no Direct2D, WIC or target), draws the key it was given (mb_host_glyph): ink, not
+// a crash. First of all the tests, so nothing was made before it.
+static DWORD WINAPI first_shape_thread(LPVOID p) {
+  int32_t *res = (int32_t *)p;
+  moonbit_string_t s = mstr(L"A");
+  double out[4 * 4];
+  res[1] = mb_host_shape_detached(s, 24.0, 400, 0, out, 4 * 4, res[0]);
+  res[2] = res[1] == 1 ? (int32_t)out[3] : -1;
+  mfree(s);
+  return 0;
+}
+
+static void test_detached_first(void) {
+  CHECK(!dw_made() && !main_made && d2d == NULL && wic == NULL);
+  int32_t res[3] = {mb_host_atlas_generation(), 0, -1};
+  int live0 = shape_ctx_live.load();
+  // (DirectWrite refused as the thread first asks: -1, nothing made or kept as made; refused again as this thread asks
+  // for a font's metrics: its defaults, no crash; made at last by a thread off this one, which shapes)
+  test_dwrite_fail = 2;
+  on_thread(first_shape_thread, res);
+  CHECK(res[1] == -1 && test_dwrite_fail == 1);
+  CHECK(!dw_made() && dw == NULL && fallback == NULL && params == NULL);
+  double m[6] = {-1, -1, -1, -1, -1, -1};
+  mb_host_font_metrics(15.0, 400, 0, m);
+  CHECK(test_dwrite_fail == 0 && !dw_made() && dw == NULL);
+  CHECK(m[0] > 0 && m[1] > 0 && m[2] > 0 && m[3] > 0 && m[4] > 0);
+  res[1] = 0;
+  on_thread(first_shape_thread, res);
+  CHECK(dw_made() && dw != NULL && fallback != NULL && params_gray != NULL);
+  CHECK(shape_ctx_live.load() == live0);
+  CHECK(res[1] == 1 && res[2] >= 0);
+  double g[7] = {0};
+  if (res[2] >= 0) mb_host_glyph(res[2], g);
+  CHECK(g[2] > 0 && g[3] > 0 && held_key == res[2]);
+  printf("detached_first: %s (key %d drawn %gx%g on the frames' thread)\n", failed ? "FAILED" : "ok", res[2], g[2],
+         g[3]);
+}
+
+// Every case shaped on a thread of its own (mb_host_shape_detached) and here (mb_host_shape): off it first (its keys
+// made and its marks' ink worked out there, found here; then each ink worked out again here) and here first (made
+// here, found there), cold and warm (the frames' thread's quicker ways taken once its fonts are probed): every cluster,
+// advance and key the same to the bit; the thread's tables let go of as it ends.
+static void test_detached_parity(void) {
+  int before = failed;
+  failed = 0;
+  CHECK(mb_host_shape_detached_able() == 1);
+  const wchar_t *fam = detached_family();
+  CHECK(fam != NULL);
+  if (!fam) return;
+  moonbit_string_t mf = mstr(fam);
+  CHECK(mb_host_face_add_family(1, mf) && mb_host_face_add_family(7, mf));
+  mfree(mf);
+  mb_host_face_set_ligatures(7, 0);
+  static detached_case cases[DETACHED_MOST];
+  int n = detached_cases(cases, DETACHED_MOST);
+  static detached_run run;
+  double *here = marr(4 * DETACHED_UNITS);
+  int same = 0, total = 0, drawn = 0;
+  for (int order = 0; order < 2; order++) {
+    keys_stale = 1;  // (a table of nothing: the keys made anew by whichever shapes first)
+    mb_host_atlas_generation();
+    run.cases = cases;
+    run.n = n;
+    run.rounds = 2;
+    run.gen = mb_host_atlas_generation();
+    int live0 = shape_ctx_live.load();
+    if (order == 1)
+      for (int i = 0; i < n; i++) {
+        moonbit_string_t s = mstr(cases[i].s);
+        mb_host_shape(s, cases[i].size, cases[i].weight, cases[i].style, here);
+        mfree(s);
+      }
+    on_thread(detached_thread, &run);
+    CHECK(shape_ctx_live.load() == live0);
+    // (here three rounds and more: cold, then the fonts probed and their quicker ways taken)
+    for (int round = 0; round < 3; round++)
+      for (int i = 0; i < n; i++) {
+        total++;
+        same += detached_same_here(&run, i, here, &drawn) ? 1 : 0;
+      }
+    if (order == 0) {
+      // (each mark's ink the frames' thread's own again, not the one the thread kept: the same figures)
+      for (int i = 0, ne = entries_n(); i < ne; i++) InterlockedExchange(&entry_at(i)->ink_known, 0);
+      for (int i = 0; i < n; i++) {
+        total++;
+        same += detached_same_here(&run, i, here, &drawn) ? 1 : 0;
+      }
+    }
+  }
+  CHECK(same == total);
+  mfree(here);
+  mb_host_face_set_ligatures(7, 1);
+  mb_host_face_clear(7);
+  mb_host_face_clear(1);
+  mb_host_atlas_generation();
+  printf("detached_parity: %s (%d of %d shapes the same to the bit on and off the frames' thread, %d keys drawn here)\n",
+         failed ? "FAILED" : "ok", same, total, drawn);
+  failed |= before;
+}
+
+// What is asked wrongly, or in what is gone: nothing made (no key), -1; no text, 0; `out` filled no further than it is.
+static DWORD WINAPI detached_edges_thread(LPVOID p) {
+  int32_t *res = (int32_t *)p;
+  moonbit_string_t s = mstr(L"edge words 中文");
+  double out[4 * 32];
+  int32_t g = res[0];
+  AcquireSRWLockShared(&key_lock);
+  int n0 = entries_n();
+  size_t pool0 = pool_len;
+  ReleaseSRWLockShared(&key_lock);
+  res[1] = mb_host_shape_detached(s, 15.5, 400, 0, out, 4 * 32, g + 1);
+  AcquireSRWLockShared(&key_lock);
+  res[2] = entries_n() == n0 && pool_len == pool0;
+  ReleaseSRWLockShared(&key_lock);
+  res[3] = mb_host_shape_detached(s, 15.5, 400, 0, out, 3, g);
+  res[4] = mb_host_shape_detached(s, 15.5, 400, 0, NULL, 4 * 32, g);
+  moonbit_string_t e = mstr(L"");
+  res[5] = mb_host_shape_detached(e, 15.5, 400, 0, out, 4 * 32, g);
+  res[8] = mb_host_shape_detached(NULL, 15.5, 400, 0, out, 4 * 32, g);
+  // (nine doubles: two clusters, the ninth never written)
+  for (int i = 0; i < 32 * 4; i++) out[i] = -7.0;
+  res[6] = mb_host_shape_detached(s, 15.5, 400, 0, out, 9, g);
+  res[7] = out[8] == -7.0 && out[9] == -7.0 && out[7] != -7.0;
+  // (spaces alone: clusters with no key, as mb_host_shape gives them)
+  moonbit_string_t sp = mstr(L"  ");
+  res[9] = mb_host_shape_detached(sp, 15.5, 400, 0, out, 4 * 32, g);
+  res[10] = res[9] == 2 && out[3] == -1 && out[7] == -1 && out[2] > 0;
+  mfree(sp);
+  mfree(e);
+  mfree(s);
+  return 0;
+}
+
+// (as mb_host_shape_detached shapes, on this thread under guard `g` in a thread's own tables `c`, in a format made
+// under it beforehand `cf`)
+static int32_t shape_guarded(ShapeCtx *c, const shape_guard *g, const CtxFormat *cf, moonbit_string_t text, double size,
+                             int weight, int style, double *out, int32_t cap) {
+  c->guard = g;
+  c->aborted = 0;
+  int32_t k = shape_detached_ctx(c, cf, (const WCHAR *)text, Moonbit_array_length(text), size, weight, style, out, cap);
+  c->guard = NULL;
+  return k;
+}
+
+// (ink_of_fn) a mark's ink not to be had, the pair left; given up; the ink of a closing mark's first half
+static int ink_none(void *, int, WCHAR, double *, double *) { return 0; }
+static int ink_give_up(void *, int, WCHAR, double *, double *) { return -1; }
+static int ink_first_half(void *, int, WCHAR, double *ink_l, double *ink_r) {
+  *ink_l = 1.0;
+  *ink_r = 7.0;
+  return 1;
+}
+
+static void test_detached_edges(void) {
+  int before = failed;
+  failed = 0;
+  int32_t res[11] = {mb_host_atlas_generation()};
+  on_thread(detached_edges_thread, res);
+  CHECK(res[1] == -1);  // (a generation gone)
+  CHECK(res[2]);        // (and no key made)
+  CHECK(res[3] == -1);  // (out_cap 3)
+  CHECK(res[4] == -1);  // (no out)
+  CHECK(res[5] == 0 && res[8] == 0);  // (no text; NULL)
+  CHECK(res[6] == 2 && res[7]);       // (out_cap 9: two clusters, nothing past them)
+  CHECK(res[10]);                     // (spaces alone)
+  // (no layout: no ink figures, none kept; a pair whose mark has none left as it is)
+  {
+    double il = -5, ir = -5;
+    CHECK(!layout_ink(NULL, &il, &ir) && il == -5 && ir == -5);
+    const WCHAR pair[] = {0x300D, 0xFF0C};
+    double o[8] = {0, 1, 16.0, 0, 1, 1, 16.0, 0};
+    CHECK(punct_solid_by(pair, 16.0, o, 2, ink_none, NULL) && o[2] == 16.0);
+    CHECK(!punct_solid_by(pair, 16.0, o, 2, ink_give_up, NULL) && o[2] == 16.0);
+    CHECK(punct_solid_by(pair, 16.0, o, 2, ink_first_half, NULL) && o[2] == 8.0);
+  }
+
+  // Each thing that moves the generation, the faces or the keys on while a shape is under way: what it shapes next
+  // makes no key and answers -1; a format asked after it is not made.
+  const wchar_t *fam = detached_family();
+  moonbit_string_t mf = mstr(fam ? fam : L"Segoe UI");
+  CHECK(mb_host_face_add_family(7, mf));
+  ShapeCtx c = {};
+  moonbit_string_t w = mstr(L"Quixotic zephyr 测试，（好）");
+  double out[4 * 64];
+  static const char *const what_names[] = {"a try face's ligatures", "the scale",       "the keys swept",
+                                           "a face given",           "the atlas lost",  "a glyph refused",
+                                           "text tuning"};
+  for (int what = 0; what < 7; what++) {
+    shape_guard g = {mb_host_atlas_generation(), face_epoch.load(), sweep_epoch.load()};
+    const CtxFormat *cf = ctx_format(&c, &g, 15.0, 400, 7 << 8);
+    int32_t k = cf ? shape_guarded(&c, &g, cf, w, 15.0, 400, 7 << 8, out, 64) : -9;
+    if (!(k > 0 && !c.aborted)) printf("detached_edges (%s): under a guard that holds: %d\n", what_names[what], k);
+    CHECK(k > 0 && !c.aborted);
+    // (new words at a new size, its format made while the guard holds: every key made anew)
+    double fresh = 21.5 + what;
+    const CtxFormat *cf2 = ctx_format(&c, &g, fresh, 400, 7 << 8);
+    CHECK(cf2 != NULL);
+    switch (what) {
+      case 0: mb_host_face_set_ligatures(7, 0); break;
+      case 1: mb_text_set_scale(text_scale + 1.0); break;
+      case 2:
+        keys_stale = 1;
+        keys_sweep();
+        break;
+      case 3: CHECK(mb_host_face_add_family(5, mf)); break;
+      case 4: mb_atlas_lost(); break;
+      case 5: put_refused(); break;
+      default: mb_host_set_win_text_tuning(1); break;
+    }
+    int n0 = entries_n();
+    k = cf2 ? shape_guarded(&c, &g, cf2, w, fresh, 400, 7 << 8, out, 64) : -9;
+    if (!(k == -1 && c.aborted)) printf("detached_edges (%s): a guard no longer holding shaped %d\n", what_names[what], k);
+    CHECK(k == -1 && c.aborted);
+    CHECK(entries_n() == n0);
+    CHECK(ctx_format(&c, &g, fresh + 0.25, 400, 7 << 8) == NULL);
+    if (what == 0) mb_host_face_set_ligatures(7, 1);
+    if (what == 1) mb_text_set_scale(text_scale - 1.0);
+    if (what == 3) mb_host_face_clear(5);
+    if (what == 5) {
+      mb_text_set_scale(text_scale);
+      mb_text_set_scale(text_scale);
+    }
+    if (what == 6) mb_host_set_win_text_tuning(0);
+    ctx_formats_free(&c);
+    local_clear(&c);
+  }
+  // (and a whole shape off the frames' thread asked after the faces moved on: -1, nothing made)
+  {
+    int32_t r[11] = {mb_host_atlas_generation()};
+    mb_host_face_set_ligatures(1, 0);  // (a face not tried: the generation moves on too)
+    r[0] = r[0] - 1;                   // (the thread asks in r[0] + 1: the generation before)
+    on_thread(detached_edges_thread, r);
+    CHECK(r[1] == -1 && r[2]);
+    mb_host_face_set_ligatures(1, 1);
+  }
+  shape_ctx_free(&c);
+  mfree(w);
+  mfree(mf);
+  mb_host_face_clear(7);
+  mb_host_atlas_generation();
+  printf("detached_edges: %s\n", failed ? "FAILED" : "ok");
+  failed |= before;
+}
+
+// Out of memory off the frames' thread: no tables of its own made, -1; a key whose entries' page there is no memory
+// for, -1 with nothing made; with memory again, shaped. (test_text_oom set while this thread alone runs.)
+static DWORD WINAPI detached_oom_thread(LPVOID p) {
+  int32_t *res = (int32_t *)p;
+  double out[4 * 32];
+  moonbit_string_t warm = mstr(L"warm");
+  moonbit_string_t s = mstr(L"Oom Zq");
+  if (res[1]) {
+    // (no tables of its own: nothing made, -1)
+    test_text_oom = 1;
+    res[2] = mb_host_shape_detached(s, 13.75, 400, 0, out, 4 * 32, res[0]);
+    res[3] = FlsGetValue(shape_ctx_slot) == NULL;
+    test_text_oom = 0;
+  } else {
+    res[2] = mb_host_shape_detached(warm, 13.75, 400, 0, out, 4 * 32, res[0]);
+    fill_to_key_page_end();
+    int n0 = entries_n();
+    size_t pool0 = pool_len;
+    test_text_oom = 1;
+    res[3] = mb_host_shape_detached(s, 13.75, 400, 0, out, 4 * 32, res[0]);
+    test_text_oom = 0;
+    res[4] = entries_n() == n0 && pool_len == pool0;
+    res[5] = mb_host_shape_detached(s, 13.75, 400, 0, out, 4 * 32, res[0]);
+  }
+  mfree(warm);
+  mfree(s);
+  return 0;
+}
+
+static void test_detached_oom(void) {
+  int before = failed;
+  failed = 0;
+  int live0 = shape_ctx_live.load();
+  int32_t r0[6] = {mb_host_atlas_generation(), 1};
+  on_thread(detached_oom_thread, r0);
+  CHECK(r0[2] == -1 && r0[3]);
+  CHECK(shape_ctx_live.load() == live0);
+  int32_t r1[6] = {mb_host_atlas_generation(), 0};
+  on_thread(detached_oom_thread, r1);
+  CHECK(r1[2] == 4 && r1[3] == -1 && r1[4] && r1[5] == 6);
+  CHECK(shape_ctx_live.load() == live0);
+  printf("detached_oom: %s\n", failed ? "FAILED" : "ok");
+  failed |= before;
+}
+
+// Keys found again on the frames' thread take no lock (main_ctx's own keys): words shaped once and then a hundred
+// times more take key_lock not once; nor do 5 200 clusters (Han ideographs) keyed again, past what a thread off it
+// keeps; a sweep empties them with the table. A thread off it keeps at most LOCAL_KEYS_MOST of its own, its keys those
+// of the frames' thread.
+#define MARKED_MOST 5200
+struct marked_run {
+  moonbit_string_t *marked;
+  int n;
+  int32_t gen;
+  int32_t keys[2][MARKED_MOST];
+  int most_kept, kept_end;
+};
+
+static DWORD WINAPI marked_thread(LPVOID p) {
+  marked_run *r = (marked_run *)p;
+  double out[4 * 4];
+  for (int round = 0; round < 2; round++) {
+    for (int i = 0; i < r->n; i++) {
+      int32_t k = mb_host_shape_detached(r->marked[i], 15.0, 400, 0, out, 4 * 4, r->gen);
+      r->keys[round][i] = k == 1 ? (int32_t)out[3] : -100 - k;
+      ShapeCtx *c = shape_ctx_mine();
+      if (c && c->n_lk > r->most_kept) r->most_kept = c->n_lk;
+    }
+  }
+  ShapeCtx *c = shape_ctx_mine();
+  r->kept_end = c ? c->n_lk : -1;
+  return 0;
+}
+
+static void test_detached_local_keys(void) {
+  int before = failed;
+  failed = 0;
+  mb_host_atlas_generation();
+  static const wchar_t *const words[] = {L"ABC", L"😀", L"é", L"👩‍💻", L"“「中文」”，（测试）", L"fail hover"};
+  const int nw = (int)(sizeof words / sizeof words[0]);
+  moonbit_string_t ws[8];
+  for (int i = 0; i < nw; i++) ws[i] = mstr(words[i]);
+  double *out = marr(4 * 64);
+  for (int i = 0; i < nw; i++) mb_host_shape(ws[i], 15, 400, 0, out);
+  long takes = key_lock_main_takes;
+  int n0 = entries_n();
+  for (int round = 0; round < 100; round++)
+    for (int i = 0; i < nw; i++) mb_host_shape(ws[i], 15, 400, 0, out);
+  CHECK(key_lock_main_takes == takes);
+  CHECK(entries_n() == n0);
+
+  // (a working set past what a thread off the frames' one keeps: the frames' thread keeps all of it until the keys are
+  // swept, no lock taken for any of it again; shaped, and keyed whole as a word is)
+  static moonbit_string_t marked[MARKED_MOST];
+  const int nm = MARKED_MOST;
+  for (int i = 0; i < nm; i++) {
+    marked[i] = moonbit_make_string_raw(1);
+    ((uint16_t *)marked[i])[0] = (uint16_t)(0x4E00 + i);
+  }
+  CHECK(nm > LOCAL_KEYS_MOST + 1000);
+  double *one = marr(4 * 4);
+  int32_t *main_keys = (int32_t *)calloc((size_t)nm, sizeof(int32_t));
+  for (int round = 0; round < 3; round++) {
+    long t0 = key_lock_main_takes;
+    int e0 = entries_n();
+    for (int i = 0; i < nm; i++) {
+      int32_t k = mb_host_shape(marked[i], 15, 400, 0, one);
+      int32_t key = k == 1 ? (int32_t)one[3] : -100 - k;
+      int32_t whole = mb_host_text_key(marked[i], 15, 400, 0);
+      if (round == 0) main_keys[i] = key;
+      else CHECK(key == main_keys[i]);
+      CHECK(whole == key);
+    }
+    if (round > 0) {
+      if (key_lock_main_takes != t0 || entries_n() != e0)
+        printf("detached_local_keys: round %d of %d clusters: %ld locks, %d keys made\n", round, nm,
+               key_lock_main_takes - t0, entries_n() - e0);
+      CHECK(key_lock_main_takes == t0 && entries_n() == e0);
+    }
+  }
+  // (a thread off it: its own kept no more than LOCAL_KEYS_MOST, let go of past it and made again; each key the frames'
+  // thread's)
+  static marked_run mr;
+  memset(&mr, 0, sizeof mr);
+  mr.marked = marked;
+  mr.n = nm;
+  mr.gen = mb_host_atlas_generation();
+  int live0 = shape_ctx_live.load();
+  on_thread(marked_thread, &mr);
+  CHECK(shape_ctx_live.load() == live0);
+  CHECK(mr.most_kept <= LOCAL_KEYS_MOST && mr.most_kept > LOCAL_KEYS_MOST / 2);
+  CHECK(mr.kept_end < nm);
+  int differ = 0;
+  for (int round = 0; round < 2; round++)
+    for (int i = 0; i < nm; i++) differ += mr.keys[round][i] != main_keys[i] ? 1 : 0;
+  CHECK(differ == 0);
+
+  // (a sweep empties them with the table: the words' keys made anew, the lock taken for them)
+  keys_stale = 1;
+  mb_host_atlas_generation();
+  CHECK(main_ctx.n_lk == 0);
+  takes = key_lock_main_takes;
+  for (int i = 0; i < nw; i++) mb_host_shape(ws[i], 15, 400, 0, out);
+  CHECK(key_lock_main_takes > takes);
+  CHECK(main_ctx.n_lk > 0 && main_ctx.n_lk < 64);
+  for (int i = 0; i < nm; i++) mfree(marked[i]);
+  for (int i = 0; i < nw; i++) mfree(ws[i]);
+  free(main_keys);
+  mfree(one);
+  mfree(out);
+  mb_host_atlas_generation();
+  printf("detached_local_keys: %s (0 locks in %d lookups of known words and in 2 rounds of %d ideographs; a thread off "
+         "it kept at most %d)\n",
+         failed ? "FAILED" : "ok", 100 * nw, nm, mr.most_kept);
+  failed |= before;
+}
+
+// The pool of the keys' texts: past half of it (long words drawn whole) the keys are let go of as the next frame starts,
+// though fewer than KEYS_MOST; a key that could not be made for want of room lets them go too, and is made again after;
+// a text longer than a pool page is keyed on its own, found again, not kept a second time in the frames' thread's own
+// keys, and let go of with the rest.
+static void test_detached_pool_room(void) {
+  int before = failed;
+  failed = 0;
+  mb_host_atlas_generation();
+  keys_stale = 1;
+  int g0 = mb_host_atlas_generation();
+  // (a text past a page: 70 000 units)
+  const int big_n = POOL_PAGE_SIZE + 4464;
+  moonbit_string_t big = moonbit_make_string_raw(big_n);
+  for (int i = 0; i < big_n; i++) ((uint16_t *)big)[i] = (uint16_t)(0x4E00 + i % 5000);
+  size_t lk_pool0 = main_ctx.lk_pool_len;
+  int32_t kb = mb_host_text_key(big, 15.0, 400, 0);
+  CHECK(kb >= 0 && entry_at(kb)->big != NULL && entry_at(kb)->len == big_n);
+  CHECK(mb_host_text_key(big, 15.0, 400, 0) == kb);
+  CHECK(key_of(kb, (const WCHAR *)big, 0, big_n, 15.0, 400, 0));
+  CHECK(main_ctx.lk_pool_len == lk_pool0);
+  CHECK(mb_host_atlas_generation() == g0);
+  // (long words to past half the pool: let go of as the next frame starts, at fewer than KEYS_MOST keys)
+  const int word_n = POOL_PAGE_SIZE / 2;
+  moonbit_string_t w = moonbit_make_string_raw(word_n);
+  int made = 0;
+  for (; pool_used.load() <= POOL_MOST && made < 1000; made++) {
+    for (int i = 0; i < word_n; i++) ((uint16_t *)w)[i] = (uint16_t)(0x4E00 + (i + made * 7) % 20000);
+    if (mb_host_text_key(w, 15.0, 400, 0) < 0) break;
+  }
+  CHECK(pool_used.load() > POOL_MOST && entries_n() < KEYS_MOST);
+  int g1 = mb_host_atlas_generation();
+  CHECK(g1 != g0 && entries_n() == 0 && pool_used.load() == 0 && main_ctx.n_lk == 0);
+  // (no room at all: the key not made, the keys let go of as the next frame starts, then made)
+  AcquireSRWLockExclusive(&key_lock);
+  pool_len = (size_t)POOL_PAGES * POOL_PAGE_SIZE - 3;
+  ReleaseSRWLockExclusive(&key_lock);
+  moonbit_string_t s = mstr(L"room");
+  CHECK(mb_host_text_key(s, 15.0, 400, 0) == -1);
+  CHECK(keys_full.load() != 0);
+  int g2 = mb_host_atlas_generation();
+  CHECK(g2 != g1 && keys_full.load() == 0 && pool_len == 0);
+  int32_t kr = mb_host_text_key(s, 15.0, 400, 0);
+  CHECK(kr >= 0 && key_of(kr, (const WCHAR *)s, 0, 4, 15.0, 400, 0));
+  double *out = marr(4 * 8);
+  CHECK(mb_host_shape(s, 15.0, 400, 0, out) == 4);
+  mfree(out);
+  // (texts each longer than a page, kept on their own, counted with the pool: 128 of 70 000 units past half of it let
+  // the keys go as the next frame starts, and none kept a second time in the frames' thread's own keys)
+  int g3 = mb_host_atlas_generation();
+  lk_pool0 = main_ctx.lk_pool_len;
+  int n_lk0 = main_ctx.n_lk;
+  int bigs = 0;
+  for (; bigs < 128; bigs++) {
+    for (int i = 0; i < big_n; i++) ((uint16_t *)big)[i] = (uint16_t)(0x4E00 + (i + bigs * 13) % 20000);
+    if (mb_host_text_key(big, 15.0, 400, 0) < 0) break;
+  }
+  CHECK(bigs == 128 && pool_used.load() > POOL_MOST);
+  CHECK(main_ctx.lk_pool_len == lk_pool0 && main_ctx.n_lk == n_lk0);
+  int g4 = mb_host_atlas_generation();
+  CHECK(g4 != g3 && entries_n() == 0 && pool_used.load() == 0 && big_used == 0);
+  mfree(s);
+  mfree(w);
+  mfree(big);
+  keys_stale = 1;
+  mb_host_atlas_generation();
+  printf("detached_pool_room: %s (%d long words to past half the pool, a text of %d units on its own, %d of them past "
+         "it)\n",
+         failed ? "FAILED" : "ok", made, big_n, bigs);
+  failed |= before;
+}
+
+// Many threads shaping off the frames' one at once, each short-lived, while this thread shapes, draws, changes faces
+// (ligatures of a given and a tried face, a face given and cleared), the scale and text tuning, loses the atlas, sweeps
+// the keys and reads the generation: no crash or stall; every shape answered in a generation still current here has
+// each of its keys of its own cluster (none torn or of a table let go), drawn here; the same words in the same
+// generation and faces have the same keys on every thread; and every thread's tables let go of as it ends.
+#define STRESS_THREADS 6
+#define STRESS_SLOTS 4096
+#define STRESS_ANS 64
+static std::atomic<int32_t> stress_gen;
+static std::atomic<int> stress_stop;
+static std::atomic<long> stress_shaped, stress_refused, stress_mismatch, stress_threads_done;
+static SRWLOCK stress_mu = SRWLOCK_INIT;
+struct stress_slot {
+  int used;
+  int32_t gen;
+  int face_epoch, kase, k;
+  int32_t keys[DETACHED_UNITS];
+};
+static stress_slot stress_slots[STRESS_SLOTS];
+struct stress_ans {
+  int32_t gen;
+  int kase, k;
+  double out[4 * DETACHED_UNITS];
+};
+static stress_ans stress_answers[STRESS_ANS];
+static int stress_n_ans;
+static detached_case stress_cases[DETACHED_MOST + 16];
+static int stress_n_cases;
+
+static DWORD WINAPI stress_thread(LPVOID p) {
+  unsigned seed = (unsigned)(uintptr_t)p * 2654435761u;
+  double *out = (double *)malloc(sizeof(double) * 4 * DETACHED_UNITS);
+  for (int it = 0; it < 40 && !stress_stop.load(); it++) {
+    seed = seed * 1103515245u + 12345u;
+    int kase = (int)((seed >> 8) % (unsigned)stress_n_cases);
+    const detached_case *dc = &stress_cases[kase];
+    moonbit_string_t s = mstr(dc->s);
+    int32_t g = stress_gen.load();
+    int fe0 = face_epoch.load();
+    int32_t k = mb_host_shape_detached(s, dc->size, dc->weight, dc->style, out, 4 * DETACHED_UNITS, g);
+    int fe1 = face_epoch.load();
+    mfree(s);
+    if (k < 0) {
+      stress_refused++;
+      continue;
+    }
+    stress_shaped++;
+    AcquireSRWLockExclusive(&stress_mu);
+    if (fe0 == fe1) {
+      stress_slot *sl = &stress_slots[(((unsigned)g * 31u + (unsigned)fe0) * 131u + (unsigned)kase) % STRESS_SLOTS];
+      if (sl->used && sl->gen == g && sl->face_epoch == fe0 && sl->kase == kase) {
+        bool same = sl->k == k;
+        for (int c = 0; same && c < k; c++) same = sl->keys[c] == (int32_t)out[c * 4 + 3];
+        if (!same) stress_mismatch++;
+      } else {
+        sl->used = 1;
+        sl->gen = g;
+        sl->face_epoch = fe0;
+        sl->kase = kase;
+        sl->k = k;
+        for (int c = 0; c < k; c++) sl->keys[c] = (int32_t)out[c * 4 + 3];
+      }
+    }
+    if (stress_n_ans < STRESS_ANS) {
+      stress_ans *a = &stress_answers[stress_n_ans++];
+      a->gen = g;
+      a->kase = kase;
+      a->k = k;
+      memcpy(a->out, out, sizeof(double) * 4 * (size_t)k);
+    }
+    ReleaseSRWLockExclusive(&stress_mu);
+  }
+  free(out);
+  stress_threads_done++;
+  return 0;
+}
+
+static void test_detached_stress_round(int round, double secs, const wchar_t *fam) {
+  int before = failed;
+  failed = 0;
+  moonbit_string_t mf = mstr(fam);
+  CHECK(mb_host_face_add_family(1, mf) && mb_host_face_add_family(7, mf));
+  stress_n_cases = detached_cases(stress_cases, DETACHED_MOST);
+  // (and the words in face 5, the one given and cleared while the threads shape)
+  for (int i = 0; i < 12 && stress_n_cases < DETACHED_MOST + 16; i++) {
+    detached_case c5 = {stress_cases[i * 14].s, 15.0, 400, 5 << 8};
+    stress_cases[stress_n_cases++] = c5;
+  }
+  memset(stress_slots, 0, sizeof stress_slots);
+  stress_n_ans = 0;
+  stress_stop = 0;
+  stress_shaped = 0;
+  stress_refused = 0;
+  stress_mismatch = 0;
+  stress_threads_done = 0;
+  stress_gen = mb_host_atlas_generation();
+  int live0 = shape_ctx_live.load();
+  double scale0 = text_scale;
+  HANDLE th[STRESS_THREADS];
+  int spawned = 0, checked = 0, drawn = 0, torn = 0, steps = 0;
+  // (only threads made waited for: one not made counted as done, and said)
+  DWORD n_th = 0;
+  for (int i = 0; i < STRESS_THREADS; i++) {
+    HANDLE h = CreateThread(NULL, 0, stress_thread, (LPVOID)(uintptr_t)(++spawned), 0, NULL);
+    CHECK(h != NULL);
+    if (h) th[n_th++] = h;
+    else stress_threads_done++;
+  }
+  double *here = marr(4 * DETACHED_UNITS);
+  static stress_ans got[STRESS_ANS];
+  double until = now_s() + secs;
+  for (int step = 0; now_s() < until; step++, steps++) {
+    // (a frame: the scale said, the generation read, words shaped and drawn)
+    mb_text_set_scale(text_scale);
+    stress_gen = mb_host_atlas_generation();
+    const detached_case *dc = &stress_cases[step % stress_n_cases];
+    moonbit_string_t s = mstr(dc->s);
+    int32_t k = mb_host_shape(s, dc->size, dc->weight, dc->style, here);
+    for (int c = 0; c < k; c += 3) {
+      int key = (int)here[c * 4 + 3];
+      if (key < 0) continue;
+      double g[7];
+      mb_host_glyph(key | ((c & 3) << 26), g);
+    }
+    mfree(s);
+    // (what the threads shaped, checked in the generation it is still)
+    AcquireSRWLockExclusive(&stress_mu);
+    int n_got = stress_n_ans;
+    memcpy(got, stress_answers, sizeof(stress_ans) * (size_t)n_got);
+    stress_n_ans = 0;
+    ReleaseSRWLockExclusive(&stress_mu);
+    for (int i = 0; i < n_got; i++) {
+      if (got[i].gen != generation) continue;
+      checked++;
+      const detached_case *gc = &stress_cases[got[i].kase];
+      for (int c = 0; c < got[i].k; c++) {
+        int key = (int)got[i].out[c * 4 + 3];
+        if (key < 0) continue;
+        if (!key_of(key, gc->s, (int)got[i].out[c * 4], (int)got[i].out[c * 4 + 1], gc->size, gc->weight,
+                    gc->style)) {
+          torn++;
+          continue;
+        }
+        if ((c & 7) == 0) {
+          double g[7];
+          mb_host_glyph(key, g);
+          drawn++;
+        }
+      }
+    }
+    // (the faces, the scale, text tuning, the atlas and the keys changing under the threads)
+    switch (step % 29) {
+      case 3: mb_host_face_set_ligatures(7, step & 1); break;
+      case 7: mb_text_set_scale(step & 1 ? scale0 * 2 : scale0); break;
+      case 11: keys_stale = 1; break;
+      case 13: mb_host_set_win_text_tuning(step & 1); break;
+      case 17: mb_atlas_lost(); break;
+      case 19: mb_host_face_set_ligatures(1, step & 1); break;
+      case 23: mb_host_face_add_family(5, mf); break;
+      case 27: mb_host_face_clear(5); break;
+      default: break;
+    }
+    // (threads short-lived: once all have ended, as many again)
+    if (stress_threads_done.load() >= STRESS_THREADS) {
+      if (n_th) CHECK(WaitForMultipleObjects(n_th, th, TRUE, INFINITE) < WAIT_OBJECT_0 + n_th);
+      for (DWORD i = 0; i < n_th; i++) CloseHandle(th[i]);
+      n_th = 0;
+      stress_threads_done = 0;
+      for (int i = 0; i < STRESS_THREADS; i++) {
+        HANDLE h = CreateThread(NULL, 0, stress_thread, (LPVOID)(uintptr_t)(++spawned), 0, NULL);
+        CHECK(h != NULL);
+        if (h) th[n_th++] = h;
+        else stress_threads_done++;
+      }
+    }
+  }
+  stress_stop = 1;
+  if (n_th) CHECK(WaitForMultipleObjects(n_th, th, TRUE, INFINITE) < WAIT_OBJECT_0 + n_th);
+  for (DWORD i = 0; i < n_th; i++) CloseHandle(th[i]);
+  CHECK(torn == 0);
+  CHECK(stress_mismatch.load() == 0);
+  CHECK(stress_shaped.load() > 0);
+  CHECK(checked > 0);
+  CHECK(shape_ctx_live.load() == live0);
+  mfree(here);
+  mb_text_set_scale(scale0);
+  mb_host_set_win_text_tuning(0);
+  mb_host_face_set_ligatures(7, 1);
+  mb_host_face_set_ligatures(1, 1);
+  mb_host_face_clear(5);
+  mb_host_face_clear(7);
+  mb_host_face_clear(1);
+  mb_text_set_scale(text_scale);
+  mb_text_set_scale(text_scale);
+  mb_host_atlas_generation();
+  mfree(mf);
+  printf("detached_stress round %d: %s (%d threads, %d frames, %ld shaped, %ld refused as the faces or keys moved, %d "
+         "checked, %d keys drawn, %d torn)\n",
+         round, failed ? "FAILED" : "ok", spawned, steps, stress_shaped.load(), stress_refused.load(), checked, drawn,
+         torn);
+  failed |= before;
+}
+
+static void test_detached_stress(void) {
+  const wchar_t *fam = detached_family();
+  CHECK(fam != NULL);
+  for (int i = 0; fam && i < 2; i++) test_detached_stress_round(i, 0.5, fam);
+}
+
+
 int main(void) {
+  // (first: a new process's first text shaped off the frames' thread, nothing made here before it)
+  test_detached_first();
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
   bench_fine_downsample_grow();
@@ -2586,6 +3448,12 @@ int main(void) {
   test_win_text_tuning();
   test_atlas_put_a8();
   test_glyph_put_refused();
+  test_detached_parity();
+  test_detached_edges();
+  test_detached_oom();
+  test_detached_local_keys();
+  test_detached_pool_room();
+  test_detached_stress();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;
