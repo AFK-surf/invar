@@ -462,8 +462,9 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   compute(list, round=false, reuse=true, grid=3.0)
   // (the same counts as the code before this had)
   pf_check(counters[0] - sizes == 9 && counters[1] - hits == 19, "measured: \{counters[0] - sizes}, \{counters[1] - hits}")
-  // measured for its basis (in place), then across at the width it came to (size_node)
-  pf_check(leaf.cache_used() == 16, "two entries: \{leaf.cache_used()}")
+  // measured for its basis (in place); laid out given both sizes, kept on it (p_*), not as a second entry
+  pf_check(leaf.cache_used() == 8 && leaf.cache.length() == 8, "one entry: \{leaf.cache_used()}")
+  pf_check(leaf.p_ok() && leaf.p_kw == 5.0 && leaf.p_kh == 12.0, "its layout kept on it")
   pf_check(!known(leaf.cache[0]) && leaf.cache[1] == 12.0 && leaf.cache[6] == 5.0 && leaf.cache[7] == 12.0, "its basis")
   pf_check(leaf.p_content_sized(), "sized by what it holds")
   pf_check(leaf.cache_gen == generation.v, "touched in this compute")
@@ -482,7 +483,7 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   }
   pf_check(tw == c[6] && twin.p_content_sized(), "twin as wide, sized by what it holds")
   let kept_cache = []
-  for k in 0..<16 {
+  for k in 0..<8 {
     kept_cache.push(c[k])
   }
   // reused again: its measure found kept, laid out as it was
@@ -492,8 +493,8 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   list.dirty = true
   compute(list, round=false, reuse=true, grid=3.0)
   pf_check(counters[1] - hits2 == 18 && counters[0] - sizes2 == 3, "found kept: \{counters[1] - hits2}, \{counters[0] - sizes2}")
-  pf_check(leaf.cache_used() == 16 && leaf.width == 5.0, "as it was")
-  for k in 0..<16 {
+  pf_check(leaf.cache_used() == 8 && leaf.width == 5.0, "as it was")
+  for k in 0..<8 {
     let same_slot = leaf.cache[k] == kept_cache[k] || (!known(leaf.cache[k]) && !known(kept_cache[k]))
     pf_check(same_slot, "kept slot \{k}")
   }
@@ -503,7 +504,7 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   row2.dirty = true
   list.dirty = true
   compute(list, round=false, reuse=true, grid=3.0)
-  pf_check(leaf.cache_used() == 16 && leaf.width == 9.0 && leaf.p_content_sized(), "measured again: \{leaf.width}")
+  pf_check(leaf.cache_used() == 8 && leaf.width == 9.0 && leaf.p_content_sized(), "measured again: \{leaf.width}")
   pf_check(!known(leaf.cache[0]) && leaf.cache[6] == 9.0, "its basis again")
   let (fresh, _) = pf_list(6)
   let fl = Node::new()

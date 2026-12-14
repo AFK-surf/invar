@@ -1001,6 +1001,32 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       }
       k = k + 8
     }
+    // its last layout, kept on it (p_*), is the size it was laid out at, given both: the entry size_node would keep of
+    // it, as found there (with old_k known, reusable reads no space available). Kept only while what it keeps is good:
+    // in a compute that reuses, or one that laid it out (a compute that does not forgets what it kept, its caches, at
+    // its first visit; measured from outside, its last layout may be one of an earlier compute)
+    if node.p_ok() &&
+    (reusing.v || node.cache_gen == generation.v) &&
+    known(kw) &&
+    known(kh) &&
+    known(node.p_kw) &&
+    known(node.p_kh) {
+      let kinds = node.style.dim_kinds
+      if (
+        (same(node.p_cbw, cb_w) && same(node.p_cbh, cb_h)) ||
+        (
+          (!box_uses_cb_width(kinds) || same(node.p_cbw, cb_w)) &&
+          (!box_uses_cb_height(kinds) || same(node.p_cbh, cb_h)) &&
+          (leaf || (same(node.p_kw, kw) && same(node.p_kh, kh)))
+        )
+      ) &&
+      reusable(kw, aw, node.p_kw, undef, node.p_w) &&
+      reusable(kh, ah, node.p_kh, undef, node.p_h) {
+        counters[1] = counters[1] + 1
+        out_h.v = node.p_h
+        return node.p_w
+      }
+    }
   }
   counters[0] = counters[0] + 1
   let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
@@ -1016,8 +1042,10 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     node.gens = (node.gens & HI32) | (generation.v.to_int64() & LO32)
     // (the size it was laid out at is looked for again only by a compute
     // that reuses: in one that does not, nothing measures it after its
-    // layout, and the next forgets its sizes first)
-    if !reusing.v {
+    // layout, and the next forgets its sizes first. Given both sizes, what
+    // it was laid out at is found on it (p_*), as the entry would be: no
+    // entry kept for it)
+    if !reusing.v || (known(kw) && known(kh)) {
       out_h.v = h
       return w
     }
@@ -1032,12 +1060,10 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   }
   let mut c = node.cache
   if n + 8 > c.length() {
-    // Start a cold leaf with one entry, also in a compute that reuses (a
-    // leaf of a list's thousands of rows is mostly asked one size: a second
-    // grows it). Containers are commonly sized both for their basis and
-    // their cross axis during the first layout.
-    let first = if node.children.length() > 0 || node.room { 16 } else { 8 }
-    let more = FixedArray::make(if n == 0 { first } else { n * 2 }, 0.0)
+    // Start cold with one entry, also in a compute that reuses: a layout
+    // given both sizes keeps none (p_*), and most nodes of a list's
+    // thousands of rows are measured at one size; a second grows it.
+    let more = FixedArray::make(if n == 0 { 8 } else { n * 2 }, 0.0)
     for i in 0..<n {
       more[i] = c[i]
     }

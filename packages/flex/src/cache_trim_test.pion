@@ -1,0 +1,290 @@
+// A layout given both sizes keeps no cache entry: what it was laid out at is found on the node (p_*), as the entry
+// would have been (size_node). Caches start at one entry and grow only for a second size measured.
+
+fn ct_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("cache_trim_test: " + msg)
+  }
+}
+
+fn ct_bits(a : Double, b : Double, msg : String) -> Unit {
+  ct_check(a.to_bits() == b.to_bits(), msg + " (got \{a} bits \{a.to_bits()}, expected \{b} bits \{b.to_bits()})")
+}
+
+/// Measured (perform=false) as asked: (width, height, sizes worked out, sizes found kept).
+fn ct_ask(n : Node, kw : Double, kh : Double, aw : Double, ah : Double, cbw : Double, cbh : Double) -> (Double, Double, Int, Int) {
+  let s0 = counters[0]
+  let h0 = counters[1]
+  let w = size_node(n, kw, kh, aw, ah, cbw, cbh, false)
+  let h = out_h.v
+  (w, h, counters[0] - s0, counters[1] - h0)
+}
+
+/// A node with nothing kept, styled by `style`, measured as asked: the size worked out afresh.
+fn ct_fresh(style : (Node) -> Unit, kw : Double, kh : Double, aw : Double, ah : Double, cbw : Double, cbh : Double) -> (Double, Double) {
+  let twin = Node::new()
+  style(twin)
+  let w = size_node(twin, kw, kh, aw, ah, cbw, cbh, false)
+  (w, out_h.v)
+}
+
+/// A row 300 × 100 holding `child` (and nothing else), laid out with reuse.
+fn ct_row(child : Node) -> Node {
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_width_pt(300.0)
+  row.style.set_height_pt(100.0)
+  row.add(child)
+  row
+}
+
+fn ct_badge(n : Node) -> Unit {
+  n.style.set_width_pt(20.0)
+  n.style.set_height_pt(20.0)
+}
+
+test "cache trim: a node laid out only at its given size keeps no entry, measured again found on it" {
+  let badge = Node::new()
+  ct_badge(badge)
+  let row = ct_row(badge)
+  compute(row, round=false, reuse=true)
+  ct_check(badge.p_ok() && badge.p_kw == 20.0 && badge.p_kh == 20.0, "laid out at its size")
+  ct_check(badge.cache.length() == 0 && badge.cache_used() == 0, "no entry: \{badge.cache.length()}, \{badge.cache_used()}")
+  ct_check(row.cache.length() == 0 && row.cache_used() == 0, "the root given both keeps none either")
+  // measured again as laid out: found on it, nothing worked out
+  let (w, h, sizes, hits) = ct_ask(badge, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
+  ct_check(sizes == 0 && hits == 1, "found kept: \{sizes} worked out, \{hits} found")
+  let (fw, fh) = ct_fresh(ct_badge, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
+  ct_bits(w, fw, "width as worked out afresh")
+  ct_bits(h, fh, "height as worked out afresh")
+  ct_check(badge.cache.length() == 0, "finding it kept allocates nothing")
+  // laid out again with reuse: stands, nothing kept added
+  compute(row, round=false, reuse=true)
+  ct_check(badge.cache.length() == 0 && badge.cache_used() == 0 && badge.width == 20.0, "laid out again")
+}
+
+test "cache trim: found in another containing block only when its box takes nothing from it" {
+  // no percentages: any containing block
+  let plain = Node::new()
+  ct_badge(plain)
+  let row = ct_row(plain)
+  compute(row, round=false, reuse=true)
+  let (w, h, sizes, hits) = ct_ask(plain, 20.0, 20.0, 20.0, 20.0, 120.0, 40.0)
+  ct_check(sizes == 0 && hits == 1, "plain: found in another block (\{sizes}, \{hits})")
+  ct_bits(w, 20.0, "plain width")
+  ct_bits(h, 20.0, "plain height")
+  // each percentage of the box: a containing block changed is asked again, as worked out afresh
+  let styles : Array[(String, (Node) -> Unit)] = [
+    ("width", fn(n : Node) { n.style.set_width(Dim::Pct(40.0)) ; n.style.set_height_pt(20.0) }),
+    ("height", fn(n : Node) { n.style.set_width_pt(20.0) ; n.style.set_height(Dim::Pct(40.0)) }),
+    ("min width", fn(n : Node) { ct_badge(n) ; n.style.set_min_width(Dim::Pct(30.0)) }),
+    ("max width", fn(n : Node) { ct_badge(n) ; n.style.set_max_width(Dim::Pct(5.0)) }),
+    ("min height", fn(n : Node) { ct_badge(n) ; n.style.set_min_height(Dim::Pct(50.0)) }),
+    ("max height", fn(n : Node) { ct_badge(n) ; n.style.set_max_height(Dim::Pct(10.0)) }),
+    ("padding", fn(n : Node) { ct_badge(n) ; n.style.set_padding_left(Dim::Pct(20.0)) }),
+    ("margin", fn(n : Node) { ct_badge(n) ; n.style.set_margin_left(Dim::Pct(10.0)) }),
+  ]
+  for entry in styles {
+    let (name, style) = entry
+    let n = Node::new()
+    style(n)
+    let r = ct_row(n)
+    compute(r, round=false, reuse=true)
+    ct_check(n.p_ok() && known(n.p_kw) && known(n.p_kh), name + ": laid out given both")
+    ct_check(n.cache.length() == 0, name + ": no entry kept")
+    let kw = n.p_kw
+    let kh = n.p_kh
+    // in the block it was laid out in: found
+    let (w0, h0, s0, k0) = ct_ask(n, kw, kh, kw, kh, n.p_cbw, n.p_cbh)
+    ct_check(s0 == 0 && k0 == 1, name + ": found in its own block (\{s0}, \{k0})")
+    ct_bits(w0, n.p_w, name + ": width kept")
+    ct_bits(h0, n.p_h, name + ": height kept")
+    // in another (narrower and shorter): worked out again
+    let (w1, h1, s1, _) = ct_ask(n, kw, kh, kw, kh, 60.0, 30.0)
+    ct_check(s1 == 1, name + ": not found in another block (\{s1})")
+    let (fw, fh) = ct_fresh(style, kw, kh, kw, kh, 60.0, 30.0)
+    ct_bits(w1, fw, name + ": width as afresh")
+    ct_bits(h1, fh, name + ": height as afresh")
+  }
+}
+
+test "cache trim: NaN, signed zeros and sizes it came out at" {
+  // laid out at 0 × 0
+  let z = Node::new()
+  z.style.set_width_pt(0.0)
+  z.style.set_height_pt(0.0)
+  let row = ct_row(z)
+  compute(row, round=false, reuse=true)
+  ct_check(z.p_ok() && z.p_kw == 0.0 && z.cache.length() == 0, "zero laid out, nothing kept")
+  // -0.0 asked: the same size (as an entry would answer), found
+  let (w, h, sizes, hits) = ct_ask(z, -0.0, -0.0, -0.0, -0.0, 300.0, 100.0)
+  ct_check(sizes == 0 && hits == 1, "-0.0 found (\{sizes}, \{hits})")
+  ct_bits(w, z.p_w, "-0.0: width kept")
+  ct_bits(h, z.p_h, "-0.0: height kept")
+  // a size unknown asked: never found on it (an entry with old_k known answers no unknown size)
+  let (w2, h2, sizes2, _) = ct_ask(z, undef, 0.0, 300.0, 100.0, 300.0, 100.0)
+  ct_check(sizes2 == 1, "unknown width worked out")
+  let (fw2, fh2) = ct_fresh(
+    fn(n : Node) {
+      n.style.set_width_pt(0.0)
+      n.style.set_height_pt(0.0)
+    },
+    undef,
+    0.0,
+    300.0,
+    100.0,
+    300.0,
+    100.0,
+  )
+  ct_bits(w2, fw2, "unknown width as afresh")
+  ct_bits(h2, fh2, "unknown width: height as afresh")
+  let (_, _, sizes3, _) = ct_ask(z, 0.0, undef, 300.0, 100.0, 300.0, 100.0)
+  ct_check(sizes3 == 1, "unknown height worked out")
+  // clamped by its min width: laid out at 50 it came out 60; asked 60 (the size it came out at), found
+  let m = Node::new()
+  m.style.set_min_width(Dim::Pt(60.0))
+  m.style.set_height_pt(10.0)
+  let leaf_parent = Node::new()
+  leaf_parent.style.set_width_pt(300.0)
+  leaf_parent.style.set_height_pt(100.0)
+  leaf_parent.style.set_align_items(Align::FlexStart)
+  leaf_parent.add(m)
+  compute(leaf_parent, round=false, reuse=true)
+  // (re-laid out at a known 50 × 10 by hand, as a parent would ask it)
+  generation.v = generation.v + 1
+  layout_ticket.v = generation.v
+  reusing.v = true
+  let mw = size_node(m, 50.0, 10.0, 50.0, 10.0, 300.0, 100.0, true)
+  ct_check(mw == 60.0 && m.p_kw == 50.0 && m.p_w == 60.0, "clamped up: \{mw}")
+  let (w4, _, sizes4, hits4) = ct_ask(m, 60.0, 10.0, 60.0, 10.0, 300.0, 100.0)
+  ct_check(sizes4 == 0 && hits4 == 1 && w4 == 60.0, "asked the size it came out at: found (\{sizes4}, \{hits4})")
+  // 59.99995 asked: within the tolerance of what it came out at, as an entry answers
+  let (w5, _, sizes5, hits5) = ct_ask(m, 59.99995, 10.0, 59.99995, 10.0, 300.0, 100.0)
+  ct_check(sizes5 == 0 && hits5 == 1, "within tolerance: found (\{sizes5}, \{hits5})")
+  ct_bits(w5, 60.0, "within tolerance: as kept")
+  // 55 asked: neither what it was asked nor what it came out at
+  let (w6, _, sizes6, _) = ct_ask(m, 55.0, 10.0, 55.0, 10.0, 300.0, 100.0)
+  ct_check(sizes6 == 1 && w6 == 60.0, "55 worked out: \{w6}")
+}
+
+test "cache trim: orders of layout and measure, a compute without reuse, dirtied" {
+  // laid out, then measured at once: found
+  let a = Node::new()
+  ct_badge(a)
+  let ra = ct_row(a)
+  compute(ra, round=false, reuse=true)
+  let (_, _, sa, ka) = ct_ask(a, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
+  ct_check(sa == 0 && ka == 1, "layout then measure: found")
+  // measured first (an unknown width), then laid out: one entry, the layout on it
+  let b = Node::new()
+  b.style.set_height_pt(20.0)
+  b.set_measure(fn(_w, _wm, _h, _hm) { (33.0, 20.0) })
+  let rb = ct_row(b)
+  compute(rb, round=false, reuse=true)
+  ct_check(b.cache.length() == 8 && b.cache_used() == 8, "measured once, laid out: one entry (\{b.cache.length()}, \{b.cache_used()})")
+  ct_check(b.p_ok() && b.p_kw == 33.0 && b.p_w == 33.0, "laid out at what it measured")
+  let (bw, _, sb, kb) = ct_ask(b, 33.0, 20.0, 33.0, 20.0, 300.0, 100.0)
+  ct_check(sb == 0 && kb == 1 && bw == 33.0, "measure after: found (\{sb}, \{kb})")
+  let (bw2, _, sb2, kb2) = ct_ask(b, undef, 20.0, 300.0, 100.0, 300.0, 100.0)
+  ct_check(sb2 == 0 && kb2 == 1 && bw2 == 33.0, "its basis again: the entry (\{sb2}, \{kb2})")
+  // a compute without reuse: laid out, then measured in it: found (laid out in this compute)
+  let c = Node::new()
+  ct_badge(c)
+  let rc = ct_row(c)
+  compute(rc, round=false)
+  ct_check(c.cache.length() == 0, "no reuse: nothing kept")
+  let (_, _, sc, kc) = ct_ask(c, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
+  ct_check(sc == 0 && kc == 1, "no reuse, the same compute: found")
+  // its style changed after (a compute without reuse needs no dirty), another compute without reuse run elsewhere:
+  // measured from outside, what it was laid out at in an earlier compute is not found
+  c.style.set_min_width(Dim::Pt(45.0))
+  compute(ct_row(Node::new()), round=false)
+  measuring_outside.v = true
+  let (cw, _, sc2, kc2) = ct_ask(c, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
+  measuring_outside.v = false
+  ct_check(sc2 == 1 && kc2 == 0, "an earlier compute's layout not found (\{sc2}, \{kc2})")
+  ct_bits(cw, 45.0, "worked out by its style now")
+  // measured from outside through its container: the same
+  let d = Node::new()
+  d.style.set_height_pt(20.0)
+  let col = Node::new()
+  col.style.set_width_pt(100.0)
+  col.add(d)
+  compute(col, round=false)
+  ct_check(d.p_ok() && d.p_kw == 100.0 && d.p_kh == 20.0, "column child laid out given both")
+  d.style.set_height_pt(35.0)
+  compute(ct_row(Node::new()), round=false)
+  ct_bits(measured_height(col, 100.0), 35.0, "measured from outside: by its style now")
+  // dirtied in a compute that reuses: laid out again, as a fresh layout
+  let e = Node::new()
+  ct_badge(e)
+  let re = ct_row(e)
+  compute(re, round=false, reuse=true)
+  e.style.set_width_pt(70.0)
+  e.dirty = true
+  re.dirty = true
+  compute(re, round=false, reuse=true)
+  ct_bits(e.width, 70.0, "dirtied: laid out again")
+  let (ew, _, se, ke) = ct_ask(e, 70.0, 20.0, 70.0, 20.0, 300.0, 100.0)
+  ct_check(se == 0 && ke == 1 && ew == 70.0, "dirtied: its new layout found")
+  let (_, _, se2, _) = ct_ask(e, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
+  ct_bits(out_h.v, 20.0, "the old size asked: worked out")
+  ct_check(se2 == 1, "the old size asked: not found")
+  let fresh = Node::new()
+  fresh.style.set_width_pt(70.0)
+  fresh.style.set_height_pt(20.0)
+  let rf = ct_row(fresh)
+  compute(rf, round=false)
+  ct_bits(fresh.width, e.width, "as a fresh layout: width")
+  ct_bits(fresh.height, e.height, "as a fresh layout: height")
+}
+
+test "cache trim: one entry for a size measured once, a second size grows it" {
+  // a leaf and a container measured once each, then laid out with reuse: one entry, never grown for the layout
+  let leaf = Node::new()
+  leaf.style.set_height_pt(20.0)
+  leaf.set_measure(fn(_w, _wm, _h, _hm) { (40.0, 20.0) })
+  let box = Node::new()
+  box.style.set_direction(FlexDirection::Row)
+  let inner = Node::new()
+  inner.style.set_width_pt(25.0)
+  inner.style.set_height_pt(10.0)
+  box.add(inner)
+  let row = ct_row(leaf)
+  row.add(box)
+  compute(row, round=false, reuse=true)
+  ct_check(leaf.cache.length() == 8 && leaf.cache_used() == 8, "leaf: one entry (\{leaf.cache.length()}, \{leaf.cache_used()})")
+  ct_check(box.cache.length() == 8 && box.cache_used() == 8, "container: one entry (\{box.cache.length()}, \{box.cache_used()})")
+  compute(row, round=false, reuse=true)
+  ct_check(leaf.cache.length() == 8 && box.cache.length() == 8, "laid out again: still one")
+  // a container measured at two unknown sizes: grown to two entries, both found
+  let c = Node::new()
+  let k = Node::new()
+  k.style.set_width_pt(30.0)
+  k.style.set_height_pt(12.0)
+  c.add(k)
+  let r = ct_row(c)
+  compute(r, round=false, reuse=true)
+  let used = c.cache_used()
+  let (w1, h1, s1, _) = ct_ask(c, undef, undef, 300.0, 100.0, 300.0, 100.0)
+  let (w2, h2, s2, _) = ct_ask(c, 50.0, undef, 50.0, 100.0, 300.0, 100.0)
+  ct_check(s1 + s2 >= 1, "worked out at least once")
+  ct_check(c.cache_used() >= used && c.cache_used() <= c.cache.length(), "kept: \{c.cache_used()}")
+  let fresh = Node::new()
+  let fk = Node::new()
+  fk.style.set_width_pt(30.0)
+  fk.style.set_height_pt(12.0)
+  fresh.add(fk)
+  fresh.cache_gen = generation.v
+  let (_, _, f1, _) = ct_ask(fresh, undef, undef, 300.0, 100.0, 300.0, 100.0)
+  let (_, _, f2, _) = ct_ask(fresh, 50.0, undef, 50.0, 100.0, 300.0, 100.0)
+  ct_check(f1 == 1 && f2 == 1, "fresh: two sizes worked out")
+  ct_check(fresh.cache.length() == 16 && fresh.cache_used() == 16, "fresh: grown to two (\{fresh.cache.length()})")
+  let (gw1, gh1, g1, j1) = ct_ask(fresh, undef, undef, 300.0, 100.0, 300.0, 100.0)
+  let (gw2, gh2, g2, j2) = ct_ask(fresh, 50.0, undef, 50.0, 100.0, 300.0, 100.0)
+  ct_check(g1 == 0 && j1 == 1 && g2 == 0 && j2 == 1, "both found")
+  ct_bits(gw1, w1, "first width")
+  ct_bits(gh1, h1, "first height")
+  ct_bits(gw2, w2, "second width")
+  ct_bits(gh2, h2, "second height")
+}
