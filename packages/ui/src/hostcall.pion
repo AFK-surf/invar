@@ -544,6 +544,17 @@ fn h_font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Dou
 }
 
 ///|
+/// font_metrics without the Han fallback's (hostapi::font_metrics_base); all of them while text is recorded, so a kept
+/// text says them as ever (its first word on a font the one kept).
+fn h_font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
+  if text_recording() {
+    h_font_metrics(size, weight, style, out)
+  } else {
+    hostapi::font_metrics_base(size, weight, style, out)
+  }
+}
+
+///|
 fn h_shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
   // (shaped ahead off this thread: a RichPrewarmer's, taken once, as shape keeps what it makes of it)
   if prewarm_shapes.length() > 0 {

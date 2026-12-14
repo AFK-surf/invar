@@ -909,6 +909,17 @@ fn FakeHost::font_cap_height(self : FakeHost, size : Double, weight : Int, style
 }
 
 ///|
+/// Its fonts' metrics without the Han fallback's: a live host's (Tester::new's `live`). Only a fake with a live host
+/// answers it (as_host): the fake's own and a kept text's are font_metrics', what a test that puts its own font_metrics
+/// in the host is asked in its place.
+fn FakeHost::font_metrics_base(self : FakeHost, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
+  match self.live {
+    Some(l) => l.host.font_metrics_base(size, weight, style, out)
+    Option::None => self.font_metrics(size, weight, style, out)
+  }
+}
+
+///|
 /// Its text: a live host's (Tester::new's `live`); else a host's kept text where it has it (text_table); else its own
 /// deterministic metrics.
 fn FakeHost::font_metrics(self : FakeHost, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
@@ -4755,6 +4766,9 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.frames_paced = Some(fn(a0) { self.frames_paced(a0) })
   h.wake_after = fn(a0) { self.wake_after(a0) }
   h.font_metrics = fn(a0, a1, a2, a3) { self.font_metrics(a0, a1, a2, a3) }
+  if self.live is Some(_) {
+    h.font_metrics_base = Some(fn(a0, a1, a2, a3) { self.font_metrics_base(a0, a1, a2, a3) })
+  }
   h.font_cap_height = Some(fn(a0, a1, a2) { self.font_cap_height(a0, a1, a2) })
   h.words_spaced = Some(fn() { self.words_spaced() })
   h.shape = fn(a0, a1, a2, a3, a4) { self.shape(a0, a1, a2, a3, a4) }

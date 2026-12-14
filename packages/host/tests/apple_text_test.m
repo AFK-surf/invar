@@ -1924,6 +1924,59 @@ static void bounded_tables(void) {
   if (failed == f0) printf("bounded_tables: ok\n");
 }
 
+// mb_host_font_metrics_base: the font's own metrics without its Han fallback's (that font not loaded: PingFang's
+// tables, CTFontCreateForString), -1 for its ascent and descent until mb_host_font_metrics measures them; the rest to
+// the bit as mb_host_font_metrics', both kept in the one entry (no font made again); after that, _base answers all six
+// as mb_host_font_metrics does; a face or the autospacing changing, and mb_text_trim, forget the Han fallback's too.
+static void lazy_han_metrics(void) {
+  int f0 = failed;
+  static const double sz[3] = {17, 17, 12.5};
+  static const int wt[3] = {500, 700, 400}, st[3] = {0, 1, 2};
+  mb_text_trim();
+  for (int i = 0; i < 3; i++) {
+    int made = fonts_made;
+    double b[6], f[6], b2[6], want[6];
+    mb_host_font_metrics_base(sz[i], wt[i], st[i], b);
+    CHECK(fonts_made == made + 1, "style %d: _base made %d fonts", i, fonts_made - made);
+    font_entry *fe = font_entry_for(sz[i], wt[i], st[i]);
+    CHECK(fe->metrics_ready == 1, "style %d: _base measured Han (%d)", i, fe->metrics_ready);
+    CHECK(b[3] == -1.0 && b[4] == -1.0, "style %d: _base said Han's %a %a", i, b[3], b[4]);
+    mb_host_font_metrics(sz[i], wt[i], st[i], f);
+    CHECK(fonts_made == made + 1, "style %d: font made again for Han (%d)", i, fonts_made - made);
+    fe = font_entry_for(sz[i], wt[i], st[i]);
+    CHECK(fe->metrics_ready == 3, "style %d: Han not kept (%d)", i, fe->metrics_ready);
+    CHECK(memcmp(b, f, 3 * sizeof(double)) == 0 && memcmp(&b[5], &f[5], sizeof(double)) == 0,
+          "style %d: _base's own metrics otherwise (%a %a %a, %a %a %a)", i, b[0], b[1], b[2], f[0], f[1], f[2]);
+    metrics_of(fe->font, sz[i], want);
+    CHECK(memcmp(f, want, sizeof f) == 0, "style %d: metrics not to the bit after _base (%a %a, want %a %a)", i, f[3],
+          f[4], want[3], want[4]);
+    mb_host_font_metrics_base(sz[i], wt[i], st[i], b2);
+    CHECK(memcmp(b2, f, sizeof f) == 0, "style %d: _base after Han measured otherwise", i);
+    CHECK(fonts_made == made + 1, "style %d: %d fonts made", i, fonts_made - made);
+  }
+  // the autospacing changed (as a face does: face_changed): the Han fallback's forgotten with its font
+  mb_host_set_host_autospace(0);
+  mb_host_set_host_autospace(1);
+  CHECK(n_fonts == 0, "autospace left %d fonts", n_fonts);
+  double b[6], f[6];
+  mb_host_font_metrics_base(17, 500, 0, b);
+  CHECK(b[3] == -1.0 && b[4] == -1.0 && font_entry_for(17, 500, 0)->metrics_ready == 1,
+        "after the faces changed: Han's said %a %a", b[3], b[4]);
+  mb_host_font_metrics(17, 500, 0, f);
+  CHECK(f[3] > 0 && f[4] > 0 && memcmp(b, f, 3 * sizeof(double)) == 0, "after the faces changed: metrics otherwise");
+  // no window shown (mb_text_trim): the same
+  mb_text_trim();
+  mb_host_font_metrics_base(17, 500, 0, b);
+  CHECK(b[3] == -1.0 && b[4] == -1.0 && font_entry_for(17, 500, 0)->metrics_ready == 1,
+        "after mb_text_trim: Han's said %a %a", b[3], b[4]);
+  double f2[6];
+  mb_host_font_metrics(17, 500, 0, f2);
+  CHECK(memcmp(f, f2, sizeof f) == 0, "after mb_text_trim: metrics otherwise");
+  mb_text_trim();
+  mb_host_atlas_generation();
+  if (failed == f0) printf("lazy_han_metrics: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1946,6 +1999,7 @@ int main(void) {
     rtl_marks();
     atlas_put_and_picture();
     font_table();
+    lazy_han_metrics();
     han_weight();
     smoothed_cover();
     trimmed_room();

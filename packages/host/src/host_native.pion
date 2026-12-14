@@ -155,6 +155,7 @@ extern "C" fn c_frames_paced(hz : Double) -> Unit = "mb_host_frames_paced"
 extern "C" fn c_wake_after(ms : Double) -> Unit = "mb_host_wake_after"
 
 extern "C" fn c_font_metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics"
+extern "C" fn c_font_metrics_base(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics_base"
 extern "C" fn c_font_cap_height(size : Double, weight : Int, style : Int) -> Double = "mb_host_font_cap_height"
 extern "C" fn c_shape(
   text : Ptr,
@@ -819,6 +820,10 @@ fn wake_after(ms : Double) -> Unit { c_wake_after(ms) }
 
 fn font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   c_font_metrics(size, weight, style, array_data_ptr(out))
+}
+
+fn font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
+  c_font_metrics_base(size, weight, style, array_data_ptr(out))
 }
 
 fn font_cap_height(size : Double, weight : Int, style : Int) -> Double {

@@ -194,8 +194,11 @@ struct FontMetrics {
   asc : Double
   desc : Double
   line : Double
-  cjk_asc : Double
-  cjk_desc : Double
+  // (the Han fallback's ascent and descent, asked of the host only once Han is measured: ensure_cjk_metrics; the
+  // font's own until then)
+  mut cjk_asc : Double
+  mut cjk_desc : Double
+  mut cjk_ready : Bool
   whole_px : Bool
   // (how far over its baseline its capitals' flat tops stand, as the host says the font's (hostapi::font_cap_height);
   // where it says none, or nothing likely, 0.715 em: San Francisco's, Segoe UI's, Roboto's 0.70..0.73)
@@ -751,6 +754,7 @@ fn font_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Doubl
 /// YaHei): taller than most Latin faces. A host that does not say (a kept text from before) answers the font's own.
 fn han_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Double) {
   let m = all_metrics(size, weight, style)
+  ensure_cjk_metrics(m, size, weight, style)
   (m.cjk_asc, m.cjk_desc)
 }
 
@@ -813,6 +817,7 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style~ : Int = 0, cjk_o
   if web_lines.v {
     (a.round(), d.round())
   } else if cjk {
+    ensure_cjk_metrics(m, size, weight, style)
     (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
   } else {
     (a, d)
@@ -877,20 +882,36 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
     Some(m) => m
     Option::None => {
       let o = FixedArray::make(6, -1.0)
-      h_font_metrics(size, weight, style, o)
+      // (the Han fallback's not asked for: the host loads its font only once Han is measured, ensure_cjk_metrics)
+      h_font_metrics_base(size, weight, style, o)
       // (-1: not said)
+      let cjk_ready = o[3] >= 0.0 && o[4] >= 0.0
       let m = FontMetrics::{
         asc: o[0],
         desc: o[1],
         line: o[2],
-        cjk_asc: if o[3] < 0.0 { o[0] } else { o[3] },
-        cjk_desc: if o[4] < 0.0 { o[1] } else { o[4] },
+        cjk_asc: if cjk_ready { o[3] } else { o[0] },
+        cjk_desc: if cjk_ready { o[4] } else { o[1] },
+        cjk_ready,
         whole_px: o[5] == 1.0,
         cap_height: cap_or_estimate(h_font_cap_height(size, weight, style), size),
       }
       text_cache.metrics.set(key, m)
       m
     }
+  }
+}
+
+///|
+/// The Han fallback's ascent and descent put in `m` (all_metrics' of this size, weight and style), asked of the host
+/// the first time Chinese is measured in it: the font's own where the host says none (a kept text from before).
+fn ensure_cjk_metrics(m : FontMetrics, size : Double, weight : Int, style : Int) -> Unit {
+  if !m.cjk_ready {
+    let o = FixedArray::make(6, -1.0)
+    h_font_metrics(size, weight, style & hostapi::style_tabular.lnot(), o)
+    m.cjk_asc = if o[3] < 0.0 { m.asc } else { o[3] }
+    m.cjk_desc = if o[4] < 0.0 { m.desc } else { o[4] }
+    m.cjk_ready = true
   }
 }
 
@@ -4055,6 +4076,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
       asc = asc.round()
       desc = desc.round()
     } else if cjk {
+      ensure_cjk_metrics(mb, size, weight, base_style)
       asc = dmax(asc, mb.cjk_asc)
       desc = dmax(desc, mb.cjk_desc)
     }
