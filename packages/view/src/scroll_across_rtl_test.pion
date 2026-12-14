@@ -516,3 +516,166 @@ test "scroll across rtl: flung by the hand toward its end, the left right to lef
     tree.dispose()
   }
 }
+
+///|
+/// A 300pt-wide sideways scroller holding 10 chips of 100pt (700pt to scroll), said to go `dir`, its bar `bar_in` in
+/// from either end and keeping clear of what `bar_clear` says at its start and its end.
+fn clear_across_tree(dir : signals::Signal[Direction], bar_in? : Double, bar_clear? : () -> (Double, Double)) -> (Tree, Scroll) {
+  let s = Scroll::across()
+  let tree = Tree::new(fn(root : View) {
+    root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
+    root.box(fn(v : View) {
+      v.width(Some(300.0)).height(Some(44.0)).rigid() |> ignore
+      v.scrolls(s, fn(body : View) {
+        body.row(true) |> ignore
+        for _ in 0..<10 {
+          body.box(fn(c : View) { c.width(Some(100.0)).height(Some(36.0)).rigid() |> ignore }) |> ignore
+        }
+      }, bar=rtl_test_bar(), bar_in?=bar_in, bar_clear?=bar_clear)
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  (tree, s)
+}
+
+///|
+/// Its thumb's ink, left to right on the screen (the thumb less what a press takes round it).
+fn clear_ink(tree : Tree) -> (Double, Double) {
+  let (t0, t1) = rtl_thumb(tree)
+  let grab = rtl_test_bar().grab
+  (t0 + grab, t1 - grab)
+}
+
+///|
+/// Where its ink runs at its start and at its end of a 300pt scroller (inset 2pt): its first and its last place.
+fn clear_ends(tree : Tree, s : Scroll, now : Double) -> (Double, Double, Double, Double) {
+  s.put(0.0)
+  tree.frame(300.0, 200.0, now=now)
+  let first = clear_ink(tree)
+  s.put(s.most())
+  tree.frame(300.0, 200.0, now=now + 16.0)
+  let last = clear_ink(tree)
+  s.put(0.0)
+  tree.frame(300.0, 200.0, now=now + 32.0)
+  (first.0, first.1, last.0, last.1)
+}
+
+test "scroll across bar_clear: its bar's track from its start's clear to its end's, either direction" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s) = clear_across_tree(dir, bar_clear=fn() { (120.0, 40.0) })
+    let (a0, a1, b0, b1) = clear_ends(tree, s, 16.0)
+    if rtl {
+      // (its start at the right: 120 clear there, 40 at the left)
+      debug_assert(rtl_near(a1, 300.0 - 120.0 - 2.0), "rtl: from its start's clear: \{a0}..\{a1}")
+      debug_assert(rtl_near(b0, 40.0 + 2.0), "rtl: to its end's clear: \{b0}..\{b1}")
+    } else {
+      debug_assert(rtl_near(a0, 120.0 + 2.0), "ltr: from its start's clear: \{a0}..\{a1}")
+      debug_assert(rtl_near(b1, 300.0 - 40.0 - 2.0), "ltr: to its end's clear: \{b0}..\{b1}")
+    }
+    // (as long as its 140 track for 140 of 840 in sight, less its insets)
+    let long = a1 - a0
+    debug_assert(rtl_near(long, 140.0 * 140.0 / 840.0 - 4.0), "rtl=\{rtl}: as long as its track says: \{long}")
+    debug_assert(rtl_near(b1 - b0, long), "rtl=\{rtl}: as long at its end: \{b0}..\{b1}")
+    tree.dispose()
+  }
+}
+
+test "scroll across bar_clear: its thumb dragged along its track runs what scrolls from its start to its end" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s) = clear_across_tree(dir, bar_clear=fn() { (120.0, 40.0) })
+    let (a0, a1, b0, b1) = clear_ends(tree, s, 16.0)
+    // (the room it runs: from where it stands at its start to where at its end)
+    let room = if rtl { a0 - b0 } else { b0 - a0 }
+    let th = tree.thumbs_now()[0]
+    let gx = (a0 + a1) / 2.0
+    let (_, gy, _) = tree.placed(th.at)
+    let on = if rtl { -1.0 } else { 1.0 }
+    tree.point_at(gx, gy + 2.0)
+    tree.frame(300.0, 200.0, now=64.0)
+    tree.drag_at(th, Down, gx, gy + 2.0, 100.0) |> ignore
+    tree.drag_at(th, Moved, gx + on * room / 2.0, gy + 2.0, 110.0) |> ignore
+    tree.frame(300.0, 200.0, now=110.0)
+    debug_assert(rtl_near(s.at(tree), 350.0), "rtl=\{rtl}: half its room half of what scrolls: \{s.at(tree)} (room \{room})")
+    tree.drag_at(th, Moved, gx + on * room, gy + 2.0, 120.0) |> ignore
+    tree.frame(300.0, 200.0, now=120.0)
+    debug_assert(rtl_near(s.at(tree), 700.0), "rtl=\{rtl}: all its room all of what scrolls: \{s.at(tree)}")
+    let (c0, c1) = clear_ink(tree)
+    debug_assert(rtl_near(c0, b0) && rtl_near(c1, b1), "rtl=\{rtl}: where it stands at its end: \{c0}..\{c1}")
+    tree.drag_at(th, Up, gx + on * room, gy + 2.0, 130.0) |> ignore
+    tree.dispose()
+  }
+}
+
+test "scroll across bar_clear: what it keeps clear said anew moves its track as it is drawn next" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let start = signals::signal(120.0)
+    let end = signals::signal(40.0)
+    let (tree, s) = clear_across_tree(dir, bar_clear=fn() { (start.get(), end.get()) })
+    let (a0, a1, _, _) = clear_ends(tree, s, 16.0)
+    debug_assert(rtl_near(if rtl { a1 } else { a0 }, if rtl { 178.0 } else { 122.0 }), "rtl=\{rtl}: first: \{a0}..\{a1}")
+    // (what is beside it opened or the window made narrower: other clears)
+    start.set(60.0)
+    end.set(100.0)
+    tree.frame(300.0, 200.0, now=100.0)
+    let (n0, n1) = clear_ink(tree)
+    debug_assert(rtl_near(if rtl { n1 } else { n0 }, if rtl { 238.0 } else { 62.0 }), "rtl=\{rtl}: from its new start's clear: \{n0}..\{n1}")
+    debug_assert(rtl_near(n1 - n0, 140.0 * 140.0 / 840.0 - 4.0), "rtl=\{rtl}: as long for its new track: \{n0}..\{n1}")
+    let (_, _, e0, e1) = clear_ends(tree, s, 200.0)
+    debug_assert(rtl_near(if rtl { e0 } else { e1 }, if rtl { 102.0 } else { 198.0 }), "rtl=\{rtl}: to its new end's clear: \{e0}..\{e1}")
+    tree.dispose()
+  }
+}
+
+test "scroll across bar_clear: more kept clear than leaves its track its least twice, each end given back in step" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s) = clear_across_tree(dir, bar_clear=fn() { (200.0, 150.0) })
+    let (a0, a1, b0, b1) = clear_ends(tree, s, 16.0)
+    // (260 of 350 asked kept: 40 left, its least twice)
+    let s_in = 200.0 * 260.0 / 350.0
+    let e_in = 150.0 * 260.0 / 350.0
+    for x in [a0, a1, b0, b1] {
+      debug_assert(x == x && x >= 0.0 && x <= 300.0, "rtl=\{rtl}: on the scroller: \{a0}..\{a1} \{b0}..\{b1}")
+    }
+    debug_assert(a1 >= a0 && b1 >= b0, "rtl=\{rtl}: never less than nothing: \{a0}..\{a1} \{b0}..\{b1}")
+    if rtl {
+      debug_assert(rtl_near(a1, 300.0 - s_in - 2.0) && rtl_near(b0, e_in + 2.0), "rtl: given back in step: \{a0}..\{a1} \{b0}..\{b1}")
+    } else {
+      debug_assert(rtl_near(a0, s_in + 2.0) && rtl_near(b1, 300.0 - e_in - 2.0), "ltr: given back in step: \{a0}..\{a1} \{b0}..\{b1}")
+    }
+    tree.dispose()
+    // (asked past all reckoning at one end, less than nothing at the other: no number lost)
+    let (tree, s) = clear_across_tree(dir, bar_clear=fn() { (1.0e300, -5.0) })
+    let (c0, c1, _, _) = clear_ends(tree, s, 16.0)
+    debug_assert(c0 == c0 && c1 == c1 && c1 >= c0 && c0 >= 0.0 && c1 <= 300.0, "rtl=\{rtl}: past all reckoning: \{c0}..\{c1}")
+    tree.dispose()
+  }
+}
+
+test "scroll across bar_clear: `bar_in` alone as before, in from either end and no more than leaves its least twice" {
+  for rtl in [false, true] {
+    let dir = signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr })
+    let (tree, s) = clear_across_tree(dir, bar_in=30.0)
+    let (a0, a1, b0, b1) = clear_ends(tree, s, 16.0)
+    debug_assert(rtl_near(if rtl { a1 } else { a0 }, if rtl { 268.0 } else { 32.0 }), "rtl=\{rtl}: 30 in at its start: \{a0}..\{a1}")
+    debug_assert(rtl_near(if rtl { b0 } else { b1 }, if rtl { 32.0 } else { 268.0 }), "rtl=\{rtl}: 30 in at its end: \{b0}..\{b1}")
+    tree.dispose()
+    let (tree, s) = clear_across_tree(dir, bar_in=200.0)
+    let (c0, c1, d0, d1) = clear_ends(tree, s, 16.0)
+    // (130 in from either end: 40 left)
+    debug_assert(rtl_near(if rtl { c1 } else { c0 }, if rtl { 168.0 } else { 132.0 }), "rtl=\{rtl}: 130 in at its start: \{c0}..\{c1}")
+    debug_assert(rtl_near(if rtl { d0 } else { d1 }, if rtl { 132.0 } else { 168.0 }), "rtl=\{rtl}: 130 in at its end: \{d0}..\{d1}")
+    tree.dispose()
+    // (what `bar_clear` says past all reckoning or less than nothing: `bar_in` kept at both ends all the same)
+    let (tree, s) = clear_across_tree(dir, bar_in=30.0, bar_clear=fn() { (1.0e300, -5.0) })
+    let (f0, f1, g0, g1) = clear_ends(tree, s, 16.0)
+    debug_assert(rtl_near(if rtl { f1 } else { f0 }, if rtl { 268.0 } else { 32.0 }), "rtl=\{rtl}: 30 in at its start still: \{f0}..\{f1}")
+    debug_assert(rtl_near(if rtl { g0 } else { g1 }, if rtl { 32.0 } else { 268.0 }), "rtl=\{rtl}: 30 in at its end still: \{g0}..\{g1}")
+    tree.dispose()
+  }
+}

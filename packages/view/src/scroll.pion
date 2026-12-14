@@ -1215,8 +1215,11 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// overlay scrollbars should neither reserve layout space nor disappear entirely). Every bar keeps clear of the round corners of what cuts
 /// it (View::corner_clear). `top_covered`: down a column, how tall what lies over its top is now (the
 /// bar a page's list runs under: its room), a live value its page says once (Scroll::top_covered); what is brought into
-/// sight comes to rest under it. `bar_clear`: down a column, how much of its top and its foot its bar keeps clear of,
-/// as it is now (by default what covers its top), as an old view's list's bar does. `bar_here`: whether this one has
+/// sight comes to rest under it. `bar_clear`: how much of its two ends its bar keeps clear of, as it is now (read
+/// again as that changes): down a column its top and its foot (by default what covers its top), as an old view's
+/// list's bar does; across (Scroll::across) its start and its end (its right and its left right to left; by default
+/// none), each the more of that and `bar_in`, so a bar can stand under a column of what it holds that is in further
+/// from one side than the other, or as far as the window's width says. `bar_here`: whether this one has
 /// its bar now, as that changes (one of several scrolled beside each other as one, Scroll::beside: the last of a long
 /// table's pieces, its bar under its last row alone): the bar drawn only while it says so; a hand
 /// on any of them shows it (Scroll's `peers_scrolled`). `bar_by_hand`: its bar woken only by the user (the pointer
@@ -1259,7 +1262,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   let bar_clear = match bar_clear {
     Some(f) => f
-    Option::None => fn() { (top_covered(), 0.0) }
+    Option::None => if s.across { fn() { (0.0, 0.0) } } else { fn() { (top_covered(), 0.0) } }
   }
   s.top_cover = if s.across { fn() { 0.0 } } else { top_covered }
   // (a page's list's as its platform's is as it is held: what hosts the tree may say it after it is made)
