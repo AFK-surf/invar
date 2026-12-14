@@ -6,7 +6,7 @@ import "collections"
 // as it was, what holds it (and each above) told it draws otherwise. Anything else about it changed tells both.
 
 fn pps_id(t : Tree, at : Int) -> NodeId {
-  NodeId::{ at, gen: t.nodes[at].gen }
+  NodeId::{ at, gen: t.nodes[at].gen() }
 }
 
 // (the list's rows' nodes, each with the number it shows, in the order their holder has them; and that holder)
@@ -14,9 +14,9 @@ fn pps_rows(t : Tree, list : NodeId) -> (Int, Array[(Int, Int)]) {
   let by_at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let mut holder = -1
   t.rows_named.each(fn(at, r) {
-    guard r.0 == list && t.nodes[at].live && t.nodes[at].parent >= 0 else { return }
+    guard r.0 == list && t.nodes[at].is_live() && t.nodes[at].parent() >= 0 else { return }
     by_at.set(at, (r.2)())
-    holder = t.nodes[at].parent
+    holder = t.nodes[at].parent()
   })
   let out : Array[(Int, Int)] = []
   guard holder >= 0 else { return (holder, out) }

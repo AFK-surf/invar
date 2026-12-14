@@ -220,9 +220,9 @@ test "measured_now: its root let go as it lays out, it is measuring no more" {
   })
   t.frame(300.0, 300.0, now=10.0)
   w.set(160.0)
-  t.nodes[0].live = false
+  t.nodes[0].set_live(false)
   t.measured_now()
   debug_assert(!t.measuring && !t.measuring_bound, "measuring left \{t.measuring}, bound \{t.measuring_bound}")
-  t.nodes[0].live = true
+  t.nodes[0].set_live(true)
   t.dispose()
 }

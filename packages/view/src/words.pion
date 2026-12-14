@@ -440,11 +440,11 @@ pub fn View::row_place(self : View) -> (NodeId, Array[Int]) {
   let mut at = self.at
   while !collections::ordered_map_contains_mapkey(tree.rows_named, at) {
     let n = tree.nodes[at]
-    if n.parent < 0 {
-      return (NodeId::{ at: at, gen: n.gen }, collections::arr_rev(up))
+    if n.parent() < 0 {
+      return (NodeId::{ at: at, gen: n.gen() }, collections::arr_rev(up))
     }
-    up.push(node_kid_index(tree.nodes[n.parent], at))
-    at = n.parent
+    up.push(node_kid_index(tree.nodes[n.parent()], at))
+    at = n.parent()
   }
   // (a page's list's row, or the block made in it (marked as an each's row is): known by its key's number in that list,
   // whatever node it is made in, read as its key is (a block taken for another key is that key's row from then))
@@ -455,7 +455,7 @@ pub fn View::row_place(self : View) -> (NodeId, Array[Int]) {
     }
     Option::None => {
       let n = tree.nodes[at]
-      (NodeId::{ at: at, gen: n.gen }, collections::arr_rev(up))
+      (NodeId::{ at: at, gen: n.gen() }, collections::arr_rev(up))
     }
   }
 }
@@ -488,11 +488,11 @@ pub fn View::row_place_with(self : View, list : NodeId, row_num : Int) -> (NodeI
   let mut at = self.at
   while !collections::ordered_map_contains_mapkey(tree.rows_named, at) {
     let n = tree.nodes[at]
-    if n.parent < 0 {
+    if n.parent() < 0 {
       break
     }
-    up.push(node_kid_index(tree.nodes[n.parent], at))
-    at = n.parent
+    up.push(node_kid_index(tree.nodes[n.parent()], at))
+    at = n.parent()
   }
   up.push(row_num)
   (list, collections::arr_rev(up))
@@ -509,7 +509,7 @@ pub fn View::sel_place(self : View) -> (Array[Int], Int) {
   let mut at = self.at
   while true {
     let n = tree.nodes[at]
-    if n.parent < 0 {
+    if n.parent() < 0 {
       break
     }
     let idx = if n.is_each_row() {
@@ -520,13 +520,13 @@ pub fn View::sel_place(self : View) -> (Array[Int], Int) {
           }
           (r.2)()
         }
-        Option::None => node_kid_index(tree.nodes[n.parent], at)
+        Option::None => node_kid_index(tree.nodes[n.parent()], at)
       }
     } else {
-      node_kid_index(tree.nodes[n.parent], at)
+      node_kid_index(tree.nodes[n.parent()], at)
     }
     up.push(idx)
-    at = n.parent
+    at = n.parent()
   }
   let row_depth = if row_from_bottom >= 0 { up.length() - 1 - row_from_bottom } else { -1 }
   (collections::arr_rev(up), row_depth)
@@ -602,12 +602,12 @@ fn SelPlaceMemo::place_at(self : SelPlaceMemo, start : Int) -> (Array[Int], Int)
       Option::None => ()
     }
     let n = self.tree.nodes[cur]
-    if n.parent < 0 {
+    if n.parent() < 0 {
       collections::ordered_map_set_mapkey(self.places, cur, (base_path, -1))
       break
     }
     chain.push(cur)
-    cur = n.parent
+    cur = n.parent()
   }
   let mut path = base_path
   let mut row_depth = base_row_depth
@@ -621,10 +621,10 @@ fn SelPlaceMemo::place_at(self : SelPlaceMemo, start : Int) -> (Array[Int], Int)
           row_depth = path.length()
           (r.2)()
         }
-        Option::None => self.kid_index(n.parent, node_at)
+        Option::None => self.kid_index(n.parent(), node_at)
       }
     } else {
-      self.kid_index(n.parent, node_at)
+      self.kid_index(n.parent(), node_at)
     }
     path = arr_append_copy(path, idx)
     if k > 0 {
@@ -642,7 +642,7 @@ fn SelPlaceMemo::row_place_at(self : SelPlaceMemo, start : Int) -> (NodeId, Arra
   }
   let chain : Array[Int] = []
   let mut cur = start
-  let mut base_owner = NodeId::{ at: start, gen: self.tree.nodes[start].gen }
+  let mut base_owner = NodeId::{ at: start, gen: self.tree.nodes[start].gen() }
   let mut base_path : Array[Int] = []
   while true {
     match collections::ordered_map_get_mapkey(self.rows, cur) {
@@ -663,21 +663,21 @@ fn SelPlaceMemo::row_place_at(self : SelPlaceMemo, start : Int) -> (NodeId, Arra
       Option::None => ()
     }
     let n = self.tree.nodes[cur]
-    if n.parent < 0 {
-      base_owner = NodeId::{ at: cur, gen: n.gen }
+    if n.parent() < 0 {
+      base_owner = NodeId::{ at: cur, gen: n.gen() }
       base_path = []
       collections::ordered_map_set_mapkey(self.rows, cur, (base_owner, base_path))
       break
     }
     chain.push(cur)
-    cur = n.parent
+    cur = n.parent()
   }
   let mut path = base_path
   let mut k = chain.length() - 1
   while k >= 0 {
     let node_at = chain[k]
     let n = self.tree.nodes[node_at]
-    let idx = self.kid_index(n.parent, node_at)
+    let idx = self.kid_index(n.parent(), node_at)
     path = arr_append_copy(path, idx)
     if k > 0 {
       collections::ordered_map_set_mapkey(self.rows, node_at, (base_owner, path))
@@ -768,7 +768,7 @@ pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int 
       n.input_mut().piece_cell = Some((c, piece))
       if n.input.within_cell is Option::None {
         self.tree.withins_at.push(self.at)
-        self.tree.withins_at.push(n.gen)
+        self.tree.withins_at.push(n.gen())
       }
       c
     }
@@ -889,7 +889,7 @@ pub fn Tree::words_ink_again(self : Tree) -> Unit {
     return
   }
   for at, n in self.nodes {
-    if n.live && n.look.ink < 0L && (n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn() is Some(_)) {
+    if n.is_live() && n.look.ink < 0L && (n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn() is Some(_)) {
       self.look_marked_at(at)
     }
   }
@@ -935,7 +935,7 @@ pub fn View::words_halo(self : View, into halo : Live[(Double, Int64)], loc~ : S
 
 pub fn View::words_edge(self : View, into edge : Live[(Double, Int64)], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
-  let (m, at, gen) = (self.tree.words_edges, self.at, n.gen)
+  let (m, at, gen) = (self.tree.words_edges, self.at, n.gen())
   // (let go of with this making of the node: Tree::words_edge_of reads none of another)
   self.owns(fn() {
     match collections::ordered_map_get_mapkey(m, at) {
@@ -1234,12 +1234,12 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
     let style = n.flex.style
     let own = at == id.at
     // (what lays it out: what holds it, past any slot or bare single-child structure box; how it gives way or grows is across only in a row)
-    let mut p = n.parent
+    let mut p = n.parent()
     while p >= 0 && (self.nodes[p].slot() || self.is_bare_single_structure(p)) {
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
     let in_row = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
-    let max_said = n.max_w_said_has_value() || n.motion.max_w_within
+    let max_said = n.max_w_said_has_value() || n.motion.max_w_within()
     // (giving way or growing along its row: the words' own say alone)
     let along = in_row && (n.shrink_said_pos() || style.grow > 0.0)
     if (own && (n.input.bit(input_allow_ellipsis) || along || style.width_kind() == flex::LEN_PCT)) || n.input.bit(input_cut) || max_said {
@@ -1248,7 +1248,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
     if style.width_kind() == flex::LEN_PT {
       return false
     }
-    at = n.parent
+    at = n.parent()
   }
   false
 }
@@ -1326,13 +1326,13 @@ pub fn View::cuts(self : View, into on : Live[Bool], loc~ : String = "") -> View
 /// measured anew (Tree::words_again) and as its words are said (View::words).
 fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  if !n.live || !n.input.bit(input_cut) {
+  if !n.is_live() || !n.input.bit(input_cut) {
     return
   }
   // (what lays it out: what holds it, past any slot, which lays what it holds out in its own place)
-  let mut p = n.parent
+  let mut p = n.parent()
   while p >= 0 && self.nodes[p].slot() {
-    p = self.nodes[p].parent
+    p = self.nodes[p].parent()
   }
   let along = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
   let s = if along { 1.0 } else { 0.0 }
@@ -1512,9 +1512,9 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
     self.tree.nodes[self.at].flex.style.set_gone_empty(on)
     // (what lays it out told it holds such: the first not a slot holding it, its boxes', Tree::boxes_put)
     if on {
-      let mut at = self.tree.nodes[self.at].parent
-      while at >= 0 && self.tree.nodes[at].slot() && self.tree.nodes[at].parent >= 0 {
-        at = self.tree.nodes[at].parent
+      let mut at = self.tree.nodes[self.at].parent()
+      while at >= 0 && self.tree.nodes[at].slot() && self.tree.nodes[at].parent() >= 0 {
+        at = self.tree.nodes[at].parent()
       }
       if at >= 0 {
         self.tree.nodes[at].flex.holds_gone = true
@@ -1739,7 +1739,7 @@ pub fn Tree::takes_points(self : Tree, id : NodeId) -> Bool {
     return false
   }
   let n = self.nodes[id.at]
-  if !n.live || n.gen != id.gen {
+  if !n.is_live() || n.gen() != id.gen {
     return false
   }
   let mut i = id.at
@@ -1748,7 +1748,7 @@ pub fn Tree::takes_points(self : Tree, id : NodeId) -> Bool {
     if m.input.bit(input_points_said) && !m.input.bit(input_points) {
       return false
     }
-    i = m.parent
+    i = m.parent()
   }
   true
 }
@@ -1922,7 +1922,7 @@ pub fn View::glyphs_clear(self : View) -> View {
     n.set_look_glyphs_said(n.look.extra_part.glyphs_said + 1)
   }
   n.prop_stop(Prop::GlyphsBy.ord())
-  if cleared && n.live && n.gen == self.gen {
+  if cleared && n.is_live() && n.gen() == self.gen {
     self.tree.look_marked_at(self.at)
   }
   self

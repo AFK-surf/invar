@@ -295,7 +295,7 @@ fn wpm_recount(t : Tree) -> Int {
   let mut n = 0
   for i in 0..<t.nodes.length() {
     let m = t.nodes[i]
-    if m.live {
+    if m.is_live() {
       n = n + m.wheel_block_marks()
     }
   }
@@ -312,7 +312,7 @@ fn wpm_plain_walked(t : Tree, took : NodeId) -> Bool {
     let at = stack[stack.length() - 1]
     stack.truncate(stack.length() - 1)
     let m = t.nodes[at]
-    guard m.live else { continue }
+    guard m.is_live() else { continue }
     if m.hosted() || m.input.on_wheel is Some(_) || m.input.bit(input_wheel_passes) || m.input.bit(input_top_row) {
       return false
     }

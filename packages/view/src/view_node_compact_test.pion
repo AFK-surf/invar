@@ -192,20 +192,20 @@ test "view node compact: the marks are counted where they were (out, inert, host
   n.set_own_rev(4)
   shown.set(false)
   t.frame(200.0, 200.0, now=16.0)
-  compact_check(!n.live, "let go")
+  compact_check(!n.is_live(), "let go")
   compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "its marks uncounted as it died")
   shown.set(true)
   t.frame(200.0, 200.0, now=32.0)
   let again = ids[ids.length() - 1]
   compact_check(again.at == id.at && again.gen != id.gen && n.draw_id == again, "the same slot made again")
   compact_check(!n.out() && !n.inert() && !n.hosted() && !n.leave_told() && !n.coming() && !n.slot(), "marks wiped")
-  compact_check(!n.boxes_due() && !n.look_due() && n.left_at < 0.0, "due marks wiped")
+  compact_check(!n.boxes_due() && !n.look_due() && n.left_at() < 0.0, "due marks wiped")
   compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1, "counts as made")
-  compact_check(n.content is None && n.scroll_off is None && n.drawn_box == zero4 && n.owner is None, "nothing of the old node")
+  compact_check(n.content is None && n.motion.scroll_off is None && n.drawn_box() == zero4 && n.owner is None, "nothing of the old node")
   compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "nothing counted for the new one")
   t.dispose()
   for k in t.nodes {
-    compact_check(!k.live && k.owner is None && k.content is None, "a tree let go holds no scope and no content")
+    compact_check(!k.is_live() && k.owner is None && k.content is None, "a tree let go holds no scope and no content")
   }
   compact_check(shared_defaults_untouched(), "nothing shared written")
 }

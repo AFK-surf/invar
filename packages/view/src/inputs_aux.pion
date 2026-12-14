@@ -83,12 +83,12 @@ fn Tree::inputs_mark_within(self : Tree, within : Int) -> Unit {
   if rest_bit_has(aux.in_bits, within) {
     return
   }
-  let mut p = self.nodes[within].parent
+  let mut p = self.nodes[within].parent()
   while p >= 0 {
     if rest_bit_has(aux.in_bits, p) {
       return
     }
-    p = self.nodes[p].parent
+    p = self.nodes[p].parent()
   }
   rest_bit_set(aux.in_bits, within)
   self.inputs_in.push(within)
@@ -122,7 +122,7 @@ fn Tree::inputs_at_prune(self : Tree) -> Unit {
   let aux_opt = self.inputs_aux_opt()
   let live : Array[Int] = []
   for at in self.inputs_at {
-    if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].input.input_cell is Some(_) {
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].input.input_cell is Some(_) {
       live.push(at)
     } else {
       match aux_opt {
@@ -142,7 +142,7 @@ fn Tree::single_flex_kid_in(self : Tree, at : Int, found : Int) -> Int {
   let mut res = found
   for k in self.nodes[at].kids() {
     let nk = self.nodes[k]
-    if !nk.live {
+    if !nk.is_live() {
       continue
     }
     if nk.slot() {

@@ -271,7 +271,7 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
   let first = signals::ref_new(true)
   let set = fn(s : String) {
     let n = tree.nodes[at]
-    guard n.live && n.gen == gen else { return }
+    guard n.is_live() && n.gen() == gen else { return }
     match n.motion.share {
       Some(was) if was == s => return
       Some(was) => tree.share_counted(at, was, -1)
@@ -279,7 +279,7 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
     }
     // ("": shared by nothing while it says so, made or let go of as any node is)
     if s == "" {
-      if n.motion.owned { n.motion.share = Option::None }
+      if n.motion.is_owned() { n.motion.share = Option::None }
       first.v = false
       return
     }
@@ -328,7 +328,7 @@ struct SharedHow {
 /// How node `at` flies as the one made of a pair (SharedHow), none said: as a whole, grown, one way.
 fn Tree::shared_how_of(self : Tree, at : Int) -> Option[SharedHow] {
   match collections::ordered_map_get_mapkey(self.motion_aux().shared_how, at) {
-    Some(h) if h.gen == self.nodes[at].gen && self.nodes[at].live => Some(h)
+    Some(h) if h.gen == self.nodes[at].gen() && self.nodes[at].is_live() => Some(h)
     _ => Option::None
   }
 }
@@ -508,10 +508,10 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
   let in_list = in_list.unwrap_or(false)
 
   let (cx, cy) = (from.0 + from.2 / 2.0, from.1 + from.3 / 2.0)
-  let mut i = self.nodes[at].parent
+  let mut i = self.nodes[at].parent()
   while i > 0 {
     let n = self.nodes[i]
-    let holds = n.live &&
+    let holds = n.is_live() &&
     !n.slot() &&
     (
       n.motion.flights_within ||
@@ -530,7 +530,7 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
         return (i, -1)
       }
     }
-    i = n.parent
+    i = n.parent()
   }
   (-1, -1)
 }
@@ -544,12 +544,12 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
 fn Tree::flight_host(self : Tree, chain : Array[NodeId], to : Int) -> (Int, Int) {
   // (the branch of `to` under each that holds it, as far as it meets the chain)
   let mut below = to
-  let mut i = self.nodes[to].parent
+  let mut i = self.nodes[to].parent()
   while i > 0 {
     let n = self.nodes[i]
-    let ci = collections::arr_search_by(chain, fn(c) { c.at == i && c.gen == n.gen })
+    let ci = collections::arr_search_by(chain, fn(c) { c.at == i && c.gen == n.gen() })
     match ci {
-      Some(ci) if n.live && !n.slot() && ci > 0 => {
+      Some(ci) if n.is_live() && !n.slot() && ci > 0 => {
         // (the one end's branch under it, the other's, by their places in the order it draws what it holds)
         let kids = self.kids_in_order(i)
         let a = collections::arr_search(kids, below).unwrap_or(-1)
@@ -561,7 +561,7 @@ fn Tree::flight_host(self : Tree, chain : Array[NodeId], to : Int) -> (Int, Int)
       _ => ()
     }
     below = i
-    i = n.parent
+    i = n.parent()
   }
   (-1, -1)
 }
@@ -572,8 +572,8 @@ fn Tree::held_chain(self : Tree, at : Int) -> Array[NodeId] {
   let chain : Array[NodeId] = []
   let mut i = at
   while i >= 0 {
-    chain.push(NodeId::{ at: i, gen: self.nodes[i].gen })
-    i = self.nodes[i].parent
+    chain.push(NodeId::{ at: i, gen: self.nodes[i].gen() })
+    i = self.nodes[i].parent()
   }
   chain
 }
@@ -590,7 +590,7 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
   let walk : Array[Int] = if n.look.clips() { [] } else { n.kids().copy() }
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
-    guard m.live && !m.out() else { continue }
+    guard m.is_live() && !m.out() else { continue }
     if !m.slot() && m.lw > 0.0 && m.lh > 0.0 {
       let (kx, ky, _, ks) = self.projected(k, drawn=true)
       hang = (dmax(hang.0, x - kx), dmax(hang.1, y - ky), dmax(hang.2, kx + m.lw * ks - x1), dmax(hang.3, ky + m.lh * ks - y1))
@@ -610,15 +610,15 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let n = self.nodes[p]
-    if n.live && n.coming() && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.bit(input_list_key_way) && n.flex.style.come_spec() is Some(_))) {
+    if n.is_live() && n.coming() && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.bit(input_list_key_way) && n.flex.style.come_spec() is Some(_))) {
       return true
     }
     // (or a page's list's block on its one way (`flips`, Tree's flip_rows): drawn off where it is laid out as that way
     // goes, a later change moving it on while the flight goes; the flight goes with it)
-    if n.live && p != at && (collections::ordered_map_contains_mapkey(self.flip_rows, p) || collections::ordered_map_contains_mapkey(self.motion_aux().flip_rows, p)) {
+    if n.is_live() && p != at && (collections::ordered_map_contains_mapkey(self.flip_rows, p) || collections::ordered_map_contains_mapkey(self.motion_aux().flip_rows, p)) {
       return true
     }
-    p = n.parent
+    p = n.parent()
   }
   false
 }
@@ -666,12 +666,12 @@ pub fn Tree::in_particle_flight(self : Tree, id : NodeId) -> Bool {
   let mut i = id.at
   while i >= 0 {
     let n = self.nodes[i]
-    guard n.live else { break }
+    guard n.is_live() else { break }
     match n.motion.lift {
       Some(l) if l.particle => return true
       _ => ()
     }
-    i = n.parent
+    i = n.parent()
   }
   false
 }
@@ -692,11 +692,11 @@ pub fn Tree::same_scroll_foot_split(self : Tree, a : NodeId, b : NodeId) -> Bool
       if i == anc {
         return true
       }
-      i = self.nodes[i].parent
+      i = self.nodes[i].parent()
     }
     false
   }
-  let mut i = self.nodes[a.at].parent
+  let mut i = self.nodes[a.at].parent()
   while i >= 0 {
     match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       Some(sc) if !sc.across && sc.foot_at >= 0 && self.nodes[i].scroll_held() >= 0 => {
@@ -713,7 +713,7 @@ pub fn Tree::same_scroll_foot_split(self : Tree, a : NodeId, b : NodeId) -> Bool
       }
       _ => ()
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   false
 }
@@ -732,7 +732,7 @@ pub fn Tree::lift_particle_of(self : Tree, id : NodeId) -> Option[LiftParticle] 
     Some((tl, tr, br, bl)) => dmax(dmax(tl, tr), dmax(br, bl))
     Option::None => dst.look.radius
   }
-  let follow_gen = dst.gen
+  let follow_gen = dst.gen()
   let seed_mul = 0x9E3779B1U.reinterpret_as_int()
   Some(LiftParticle::{
     from_x: fx,
@@ -935,10 +935,10 @@ fn Tree::flights_within_of(self : Tree, at : Int) -> Option[NodeId] {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.live && n.motion.flights_within {
-      return Some(NodeId::{ at: i, gen: n.gen })
+    if n.is_live() && n.motion.flights_within {
+      return Some(NodeId::{ at: i, gen: n.gen() })
     }
-    i = n.parent
+    i = n.parent()
   }
   Option::None
 }
@@ -1056,7 +1056,7 @@ fn Tree::stays_marked(self : Tree, id : String) -> Unit {
   match collections::ordered_map_get_mapkey(self.shared_stays, id) {
     Some(all) =>
     { for at in all {
-      if self.nodes[at].live {
+      if self.nodes[at].is_live() {
         self.lift_marked(at)
       }
     } }
@@ -1072,7 +1072,7 @@ fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
   guard collections::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return Option::None }
   for at in all {
     let n = self.nodes[at]
-    guard n.live && n.placed() && self.attached(at) else { continue }
+    guard n.is_live() && n.placed() && self.attached(at) else { continue }
     let (x, y, _, s) = self.projected(at, drawn=true)
     let (w, h) = (n.lw * s, n.lh * s)
     let (bx0, by0, bx1, by1) = self.stays_bounds(at)
@@ -1093,10 +1093,10 @@ fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
 /// (Scroll::top_covered, a page's list's foot: the bar it runs under, its composer), as they are said now.
 fn Tree::stays_bounds(self : Tree, at : Int) -> (Double, Double, Double, Double) {
   let n = self.nodes[at]
-  let (bx0, by0, bx1, by1) = self.seen_bounds(NodeId::{ at: at, gen: n.gen })
+  let (bx0, by0, bx1, by1) = self.seen_bounds(NodeId::{ at: at, gen: n.gen() })
   let mut top = by0
   let mut foot = by1
-  let mut i = n.parent
+  let mut i = n.parent()
   while i >= 0 {
     match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       // (not where it is in that foot itself: a composer's own picture is not under its composer)
@@ -1110,7 +1110,7 @@ fn Tree::stays_bounds(self : Tree, at : Int) -> (Double, Double, Double, Double)
       }
       _ => ()
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   (bx0, top, bx1, foot)
 }
@@ -1120,7 +1120,7 @@ fn Tree::stays_bounds(self : Tree, at : Int) -> (Double, Double, Double, Double)
 /// it, its foot less what is pinned over it (Scroll::top_covered, a page's list's foot), as they are said now; none
 /// where nothing scrolls it, or nothing covers either end of it.
 fn Tree::stays_clear(self : Tree, at : Int) -> Option[(Double, Double)] {
-  let mut i = self.nodes[at].parent
+  let mut i = self.nodes[at].parent()
   while i >= 0 {
     match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       // (none for one in that foot itself: nothing pinned over it there)
@@ -1134,7 +1134,7 @@ fn Tree::stays_clear(self : Tree, at : Int) -> Option[(Double, Double)] {
       }
       _ => ()
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   Option::None
 }
@@ -1148,7 +1148,7 @@ fn Tree::in_scroll_foot(self : Tree, at : Int, sc : Scroll) -> Bool {
     if i == sc.foot_at {
       return true
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   false
 }
@@ -1159,14 +1159,14 @@ fn Tree::in_scroll_foot(self : Tree, at : Int, sc : Scroll) -> Bool {
 /// it that holds a node it moves; -1 where none does, or where it is in that column's foot itself (a composer's own
 /// picture is under nothing of it).
 fn Tree::stays_scroll_of(self : Tree, at : Int) -> Int {
-  let mut i = self.nodes[at].parent
+  let mut i = self.nodes[at].parent()
   while i >= 0 {
     match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       Some(sc) if !sc.across && self.in_scroll_foot(at, sc) => return -1
       Some(sc) if !sc.across && self.nodes[i].scroll_held() >= 0 => return i
       _ => ()
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   -1
 }
@@ -1179,15 +1179,15 @@ fn Tree::stays_scroll_of(self : Tree, at : Int) -> Int {
 /// nothing now, after all that column holds (over the round buttons there, under its bar); where the foot holds only that
 /// one, just after what the column scrolls. (-1, -1) where that column is gone or scrolls nothing.
 fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
-  guard scroll_at >= 0 && scroll_at < self.nodes.length() && self.nodes[scroll_at].live else { return (-1, -1) }
+  guard scroll_at >= 0 && scroll_at < self.nodes.length() && self.nodes[scroll_at].is_live() else { return (-1, -1) }
   let held = self.nodes[scroll_at].scroll_held()
   guard held >= 0 && collections::ordered_map_get_mapkey(self.scrolls_at, scroll_at) is Some(sc) else { return (-1, -1) }
-  if sc.foot_at >= 0 && sc.foot_at < self.nodes.length() && self.nodes[sc.foot_at].live {
+  if sc.foot_at >= 0 && sc.foot_at < self.nodes.length() && self.nodes[sc.foot_at].is_live() {
     let hides = signals::untracked(fn() { sc.foot_hides_now() })
     if hides > 0.5 {
       // (what the page builds in it is in its one fill, View::scrolls_window's `foot`)
       let fill = match self.nodes[sc.foot_at].kids() {
-        arr_1 => if arr_1.length() == 1 { let elem = arr_1[0]; match (match elem { k => if (self.nodes[k].live) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { _ => sc.foot_at } } } else { match arr_1 { _ => sc.foot_at } }
+        arr_1 => if arr_1.length() == 1 { let elem = arr_1[0]; match (match elem { k => if (self.nodes[k].is_live()) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(found_1) => found_1, Option::None => match arr_1 { _ => sc.foot_at } } } else { match arr_1 { _ => sc.foot_at } }
       }
       let kids = self.nodes[fill].kids()
       if kids.length() >= 2 {
@@ -1223,7 +1223,7 @@ pub fn Tree::stays_seen(self : Tree, id : String) -> Bool {
 fn Tree::stays_of(self : Tree, at : Int, at_start : Bool) -> StaysEnd {
   let n = self.nodes[at]
   let (bx0, by0, bx1, by1) = self.stays_bounds(at)
-  let held_cut = self.seen_bounds(NodeId::{ at: at, gen: n.gen })
+  let held_cut = self.seen_bounds(NodeId::{ at: at, gen: n.gen() })
   // (the corners the clip of what holds it rounds where they are that room's, as push_box_clip rounds them at rest; its
   // top or foot cut further by what covers its column, square there)
   let (_, clip_b, clip_r) = self.resting_in_clip(at)
@@ -1308,13 +1308,13 @@ fn Tree::placed_window(self : Tree, at : Int) -> (Double, Double, Double, Double
     if !m.slot() {
       x = x + m.lx
       y = y + m.ly
-      if m.scroll_off is Some(_) {
+      if m.motion.scroll_off is Some(_) {
         let (sx, sy) = self.scroll_off_now(m)
         x = x + sx
         y = y + sy
       }
     }
-    i = m.parent
+    i = m.parent()
   }
   (x, y, self.nodes[at].lw, self.nodes[at].lh)
 }
@@ -1376,11 +1376,11 @@ fn Tree::mark_on_flight(self : Tree, at : Int, drawn : (Int) -> (Double, Double,
   // (what flies that holds it, and where it lies in that one, as laid out)
   let mut rx = n.lx
   let mut ry = n.ly
-  let mut p = n.parent
+  let mut p = n.parent()
   while p >= 0 && self.nodes[p].motion.lift is Option::None {
     rx = rx + self.nodes[p].lx
     ry = ry + self.nodes[p].ly
-    p = self.nodes[p].parent
+    p = self.nodes[p].parent()
   }
   guard p >= 0 && p < self.order_of.length() && self.order_of[p] >= 0 else { return Option::None }
   let holder = self.nodes[p]
@@ -1396,7 +1396,7 @@ fn Tree::mark_on_flight(self : Tree, at : Int, drawn : (Int) -> (Double, Double,
     Some(_) => l.from_stays_end()
     Option::None => l.k
   }
-  Some((x, y, b0 * n.ls, dmax(0.0, 1.0 - 2.0 * away)))
+  Some((x, y, b0 * n.ls(), dmax(0.0, 1.0 - 2.0 * away)))
 }
 
 ///|
@@ -1445,7 +1445,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
     if !self.nodes[i].slot() {
       chain.push(i)
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   let mut x = 0.0
   let mut y = 0.0
@@ -1472,13 +1472,13 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
     let idx = chain[k]
     let m = self.nodes[idx]
     if sticks {
-      if m.scroll_off is Some(_) {
+      if m.motion.scroll_off is Some(_) {
         room_y = y
         room_s = s
         extra = 0.0
       }
       match collections::ordered_map_get_mapkey(self.sticky_extra, idx) {
-        Some((g, e)) if g == m.gen => extra = e
+        Some((g, e)) if g == m.gen() => extra = e
         _ => ()
       }
       held_y = y
@@ -1487,9 +1487,9 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
     }
     let (sx, sy) = self.scroll_off_now(m)
     let (ox, oy) = m.look.extra_part.drawn_off
-    x = x + s * (m.lx + sx + ox + (1.0 - m.ls) * m.lpx)
-    y = y + s * (m.ly + sy + oy + (1.0 - m.ls) * m.lpy)
-    s = s * m.ls
+    x = x + s * (m.lx + sx + ox + (1.0 - m.ls()) * m.lpx())
+    y = y + s * (m.ly + sy + oy + (1.0 - m.ls()) * m.lpy())
+    s = s * m.ls()
     if idx != at {
       match m.motion.lift {
         Some(l) => {
@@ -1523,7 +1523,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       } else {
         1
       }
-      let grown_cut = self.grown_cut_of(NodeId::{ at: idx, gen: m.gen })
+      let grown_cut = self.grown_cut_of(NodeId::{ at: idx, gen: m.gen() })
       let ch0 = if clips_self {
         dmax(0.0, m.flex.height - grown_cut)
       } else {
@@ -1693,7 +1693,7 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
 /// node: taken out of what holds it (View::park) and kept till the change is committed whole, then let go of, or kept
 /// as the copy of what flies (Tree::pairs_now). Whether it was so kept.
 fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
-  guard self.sharing() && self.in_change() && holder.live() is Some(_) && v.live() is Some(n) && n.parent == holder.at && n.left_at < 0.0 else {
+  guard self.sharing() && self.in_change() && holder.live() is Some(_) && v.live() is Some(n) && n.parent() == holder.at && n.left_at() < 0.0 else {
     return false
   }
   let found = self.departs_of(v)
@@ -1704,7 +1704,7 @@ fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
     return false
   }
   holder.park(v)
-  if v.alive() && self.nodes[v.at].parent < 0 {
+  if v.alive() && self.nodes[v.at].parent() < 0 {
     true
   } else {
     let held_id = v.id()
@@ -1750,7 +1750,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
     // (told once a change: one leaving with what holds it as that leaves too (a row of a show said to pop out of the
     // flow with it, pop_leave.pion) is one departure, not two)
     // (told already, as much a departure kept for as one told now)
-    guard !collections::arr_iter(self.departures).any(fn(d) { d.node.at == at && d.node.gen == n.gen }) else {
+    guard !collections::arr_iter(self.departures).any(fn(d) { d.node.at == at && d.node.gen == n.gen() }) else {
       any = true
       continue
     }
@@ -1779,7 +1779,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
     let hang = if n.motion.lift is Option::None { self.hang_of(at) } else { (0.0, 0.0, 0.0, 0.0) }
     self.departures.push(Departure::{
       id: id,
-      node: NodeId::{ at: at, gen: n.gen },
+      node: NodeId::{ at: at, gen: n.gen() },
       from: from,
       from_s: from_s,
       look: look,
@@ -2024,7 +2024,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
 fn Tree::attached(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i > 0 {
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   i == 0
 }
@@ -2038,7 +2038,7 @@ fn Tree::top_node_of(self : Tree, at : Int) -> Int {
     if !self.nodes[i].slot() {
       top = i
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   top
 }
@@ -2058,7 +2058,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     self.left_at_set(h, -1.0)
     // invalidate come_set_out_in cache on left_at reset
     self.comes_invalidate()
-    if h.motion.owned { h.motion.back_at = -1.0 }
+    if h.motion.is_owned() { h.motion.back_at = -1.0 }
     told_going(h)
     collections::arr_retain(self.timeline, fn(e) {
       match e {
@@ -2066,14 +2066,14 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
         _ => true
       }
     })
-    if h.parent >= 0 {
-      self.handle(h.parent).park(self.handle(held)) |> ignore
+    if h.parent() >= 0 {
+      self.handle(h.parent()).park(self.handle(held)) |> ignore
     }
   }
   // (its old copy alone kept: taken out of what it was let go of with, the rest of that let go of)
   if ghost != held {
     let g = self.nodes[ghost]
-    let p = g.parent
+    let p = g.parent()
     if p >= 0 {
       match collections::arr_search(self.nodes[p].kids(), ghost) {
         Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
@@ -2083,7 +2083,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
         self.inputs_count(p, -g.inputs_in())
       }
     }
-    g.parent = -1
+    g.set_parent(-1)
     self.reparent_invalidate()
     if !held_go.contains(d.held) {
       held_go.push(d.held)
@@ -2099,7 +2099,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   match g.motion.share {
     Some(id) => {
       self.share_counted(ghost, id, -1)
-      if g.motion.owned { g.motion.share = Option::None }
+      if g.motion.is_owned() { g.motion.share = Option::None }
     }
     Option::None => ()
   }
@@ -2153,7 +2153,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   }
   let f : Flying = Flying::{
     node: to,
-    ghost: Some(NodeId::{ at: ghost, gen: g.gen }),
+    ghost: Some(NodeId::{ at: ghost, gen: g.gen() }),
     late: late,
     fades: true,
     from_fn: Option::None,
@@ -2236,7 +2236,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     unkeep()
   }
   self.flight_told(to.at)
-  Some(NodeId::{ at: ghost, gen: g.gen })
+  Some(NodeId::{ at: ghost, gen: g.gen() })
 }
 
 ///|
@@ -2258,9 +2258,9 @@ fn Tree::from_stays(self : Tree, st : Int, to : NodeId) -> Unit {
 /// node's own root layer when flying across root layers, falling back to the staying node's layer if `l.top` is gone.
 fn Tree::lift_bounds(self : Tree, l : Lift) -> (Double, Double, Double, Double) {
   let st_top = self.top_node_of(l.follow)
-  if l.top >= 0 && l.top < self.nodes.length() && self.nodes[l.top].live {
+  if l.top >= 0 && l.top < self.nodes.length() && self.nodes[l.top].is_live() {
     let (wx, wy, ww, wh) = self.placed_window(l.top)
-    if l.top == st_top || st_top < 0 || st_top >= self.nodes.length() || !self.nodes[st_top].live {
+    if l.top == st_top || st_top < 0 || st_top >= self.nodes.length() || !self.nodes[st_top].is_live() {
       (wx, wy, wx + ww, wy + wh)
     } else {
       let (sx, sy, sw, sh) = self.placed_window(st_top)
@@ -2275,7 +2275,7 @@ fn Tree::lift_bounds(self : Tree, l : Lift) -> (Double, Double, Double, Double) 
 ///|
 /// Whether `at` is a live root layer currently present in `self.root_layers()`.
 fn Tree::root_layer_alive(self : Tree, at : Int) -> Bool {
-  at > 0 && at < self.nodes.length() && self.nodes[at].live && self.root_layers().contains(at)
+  at > 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.root_layers().contains(at)
 }
 
 ///|
@@ -2329,7 +2329,7 @@ fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
     if f.host != 0 || f.after <= 0 {
       continue
     }
-    if f.after < self.nodes.length() && self.nodes[f.after].live && layers.contains(f.after) {
+    if f.after < self.nodes.length() && self.nodes[f.after].is_live() && layers.contains(f.after) {
       continue
     }
     guard self.alive_id(f.node) else { continue }
@@ -2364,7 +2364,7 @@ fn Tree::repair_lifted_root_hosts(self : Tree, layers : Array[Int]) -> Unit {
 /// `d`'s was let go of with let go of as it would have been, its node drawn no more. Whether it flies.
 fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   guard self.alive_id(d.node) && self.alive_id(d.held) else { return false }
-  let to : NodeId = NodeId::{ at: st, gen: self.nodes[st].gen }
+  let to : NodeId = NodeId::{ at: st, gen: self.nodes[st].gen() }
   let e = self.stays_of(st, false)
   e.route = self.nodes[d.node.at].motion.share_route
   // When returning from a higher stacked root layer to a lower root layer, anchor the flight on root right after the
@@ -2379,7 +2379,7 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   let at = d.node.at
   if at != d.held.at {
     let g = self.nodes[at]
-    let p = g.parent
+    let p = g.parent()
     if p >= 0 {
       match collections::arr_search(self.nodes[p].kids(), at) {
         Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
@@ -2389,7 +2389,7 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
         self.inputs_count(p, -g.inputs_in())
       }
     }
-    g.parent = -1
+    g.set_parent(-1)
     self.reparent_invalidate()
     self.handle(at).let_go()
     false
@@ -2865,8 +2865,8 @@ fn Tree::kids_marked(self : Tree, at : Int) -> Unit {
   let walk : Array[Int] = self.nodes[at].kids().copy()
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
-    guard m.live else { continue }
-    self.composed.push(NodeId::{ at: k, gen: m.gen })
+    guard m.is_live() else { continue }
+    self.composed.push(NodeId::{ at: k, gen: m.gen() })
     self.look_marked_at(k, words=true, state=true)
     for c in m.kids() {
       walk.push(c)
@@ -2890,7 +2890,7 @@ fn Tree::lift_marked(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   self.look_marked_at(at, words=true, state=true)
   self.fillers_marked(at)
-  self.composed.push(NodeId::{ at: at, gen: n.gen })
+  self.composed.push(NodeId::{ at: at, gen: n.gen() })
   self.places_rev = self.places_rev + 1
   self.hits_bump()
 }
@@ -2903,22 +2903,22 @@ fn Tree::adapt_lifted_filler(self : Tree, at : Int, filler : Node) -> Unit {
   while cur >= 0 && cur < self.nodes.length() {
     let n = self.nodes[cur]
     guard n.lx.abs() < 0.5 && n.ly.abs() < 0.5 else { return }
-    let mut p = n.parent
+    let mut p = n.parent()
     while p >= 0 && p < self.nodes.length() && self.nodes[p].slot() {
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
     guard p >= 0 && p < self.nodes.length() else { return }
     let h = self.nodes[p]
-    guard h.live && h.lw > 0.0 && h.lh > 0.0 && (n.lw - h.lw).abs() < 0.5 && (n.lh - h.lh).abs() < 0.5 else { return }
+    guard h.is_live() && h.lw > 0.0 && h.lh > 0.0 && (n.lw - h.lw).abs() < 0.5 && (n.lh - h.lh).abs() < 0.5 else { return }
     match h.motion.lift {
       Some(l) => {
         if l.box || (l.particle && l.t_lin > 0.001 && l.t_lin < 0.999) { return }
-        let gen = filler.gen
+        let gen = filler.gen()
         let base = filler.read_content()
         // Keep the base version visible to callbacks until the flight's size is known.
         filler.cache_content(base)
         let (_, _, w, hh) = self.lift_rect(l)
-        guard filler.live && filler.gen == gen else { return }
+        guard filler.is_live() && filler.gen() == gen else { return }
         let s = lift_scale(h, l, w)
         if s > 0.0 {
           filler.cache_content(lifted_filler_content(filler, base, w / s, hh / s))
@@ -2971,7 +2971,7 @@ fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> U
     let c = self.nodes[k]
     if c.slot() {
       self.fillers_marked_in(k, lw, lh)
-    } else if c.live &&
+    } else if c.is_live() &&
     c.motion.lift is Option::None &&
     c.lx.abs() < 0.5 &&
     c.ly.abs() < 0.5 &&
@@ -2998,7 +2998,7 @@ fn Tree::flight_over(self : Tree, f : Flying) -> Unit {
       Option::None => false
     }
     self.flight_told(f.node.at)
-    if self.nodes[f.node.at].motion.owned { self.nodes[f.node.at].motion.lift = Option::None }
+    if self.nodes[f.node.at].motion.is_owned() { self.nodes[f.node.at].motion.lift = Option::None }
     self.places_rev = self.places_rev + 1
     self.look_marked_at(f.node.at, words=true, state=true)
     if !was_box {
@@ -3121,8 +3121,8 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
 ///|
 fn Tree::mark_pick_fader(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  if n.live {
-    self.motion_aux().pick_faders.set(at, n.gen)
+  if n.is_live() {
+    self.motion_aux().pick_faders.set(at, n.gen())
   }
 }
 
@@ -3130,13 +3130,13 @@ fn Tree::mark_pick_fader(self : Tree, at : Int) -> Unit {
 /// Node `at` said, as it is now, to open in sight at a page's list's foot (View::opens_in_sight).
 fn Tree::opens_in_sight(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  n.live && collections::ordered_map_get_mapkey(self.motion_aux().opens_in_sight, at) == Some(n.gen)
+  n.is_live() && collections::ordered_map_get_mapkey(self.motion_aux().opens_in_sight, at) == Some(n.gen())
 }
 
 ///|
 fn Tree::is_pick_fader(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  n.live && collections::ordered_map_get_mapkey(self.motion_aux().pick_faders, at) == Some(n.gen)
+  n.is_live() && collections::ordered_map_get_mapkey(self.motion_aux().pick_faders, at) == Some(n.gen())
 }
 
 ///|
@@ -3145,7 +3145,7 @@ fn Tree::is_pick_fader(self : Tree, at : Int) -> Bool {
 fn Tree::flight_told(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   match collections::ordered_map_get_mapkey(self.motion_aux().flight_cells, at) {
-    Some((gen, c)) if gen == n.gen => c.set(c.untracked() + 1)
+    Some((gen, c)) if gen == n.gen() => c.set(c.untracked() + 1)
     _ => ()
   }
 }
@@ -3157,10 +3157,10 @@ fn View::flight_read(self : View) -> Option[Flying] {
   guard self.live() is Some(n) else { return Option::None }
   let cells = self.tree.motion_aux().flight_cells
   let cell = match collections::ordered_map_get_mapkey(cells, self.at) {
-    Some((gen, c)) if gen == n.gen => c
+    Some((gen, c)) if gen == n.gen() => c
     _ => {
       let c = signals::signal(0)
-      cells.set(self.at, (n.gen, c))
+      cells.set(self.at, (n.gen(), c))
       c
     }
   }
@@ -3260,7 +3260,7 @@ fn Tree::lower_cleared_flight(self : Tree, f : Flying, l : Lift) -> Unit {
   guard f.after == -1 && !f.in_list && f.host >= 0 && f.host < self.nodes.length() else { return }
   let host = self.nodes[f.host]
   let held = host.scroll_held()
-  guard host.live && held >= 0 && self.holds_at(held, f.node.at) &&
+  guard host.is_live() && held >= 0 && self.holds_at(held, f.node.at) &&
   collections::ordered_map_get_mapkey(self.scrolls_at, f.host) is Some(sc) && !sc.across && sc.foot_at >= 0 else { return }
   if signals::untracked(fn() { sc.at_foot_now() || sc.glides_to_foot() }) {
     guard !l.particle && l.t_lin > 0.0 else { return }
@@ -3353,11 +3353,11 @@ fn Tree::share_let_go(self : Tree, at : Int) -> Unit {
   match n.motion.share {
     Some(id) => {
       self.share_counted(at, id, -1)
-      if n.motion.owned { n.motion.share = Option::None }
+      if n.motion.is_owned() { n.motion.share = Option::None }
     }
     Option::None => ()
   }
-  if n.motion.owned {
+  if n.motion.is_owned() {
     n.motion.share_stays = false
     n.motion.share_with_stays = false
     n.motion.share_told = Option::None
@@ -3370,7 +3370,7 @@ fn Tree::share_let_go(self : Tree, at : Int) -> Unit {
       how.remove(at)
     }
   }
-  if n.motion.owned {
+  if n.motion.is_owned() {
     n.motion.share_flight = Option::None
     n.motion.in_flight = Option::None
   }
@@ -3379,7 +3379,7 @@ fn Tree::share_let_go(self : Tree, at : Int) -> Unit {
       Some(f) => self.flight_over(f)
       Option::None => ()
     }
-    if n.motion.owned { n.motion.lift = Option::None }
+    if n.motion.is_owned() { n.motion.lift = Option::None }
     self.places_rev = self.places_rev + 1
   }
 }
@@ -3466,7 +3466,7 @@ fn Tree::carried(self : Tree, at : Int, from : (Double, Double, Double, Double),
 ///|
 /// Whether row `p`'s key comes by data in the change committed now (Tree's carried_rows: one carried by a flight).
 fn Tree::carried_row_now(self : Tree, p : Int) -> Bool {
-  collections::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].live && self.nodes[p].flex.style.come_at() == self.cause_now()
+  collections::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].is_live() && self.nodes[p].flex.style.come_at() == self.cause_now()
 }
 
 ///|
@@ -3479,7 +3479,7 @@ fn Tree::carried_row(self : Tree, at : Int) -> Int {
     if self.carried_row_now(p) || collections::ordered_map_contains_mapkey(flip_rows, p) || collections::ordered_map_contains_mapkey(self.flip_rows, p) {
       return p
     }
-    p = self.nodes[p].parent
+    p = self.nodes[p].parent()
   }
   -1
 }
@@ -3502,20 +3502,20 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   { let iter_1 = collections::ordered_map_iter_lazy(self.list_feet); while true { match (iter_1.next)() { Some((foot, held)) => {
     let mut p = slot
     while p >= 0 && p != held {
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
-    if p >= 0 && self.nodes[foot].live {
+    if p >= 0 && self.nodes[foot].is_live() {
       feet.push(foot)
     }
   }, None => break } } }
   guard feet.length() > 0 else { return }
   { let iter_2 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (iter_2.next)() { Some((at, t)) => {
-    guard t == cause && self.nodes[at].live && self.nodes[at].coming() else { continue }
+    guard t == cause && self.nodes[at].is_live() && self.nodes[at].coming() else { continue }
     let st = self.nodes[at].flex.style
     guard st.come_at() == t else { continue }
     let mut p = at
     while p >= 0 && !feet.contains(p) {
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
     guard p >= 0 else { continue }
     let keep = match (collections::ordered_map_get_mapkey(self.come_ways_lead, at), collections::ordered_map_get_mapkey(aux.feet_lead, at)) {
@@ -3556,7 +3556,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
 /// Row `at` of a page's list, its key coming by data, carried by a flight (Tree::carried): its way and its group's on
 /// `way`, said at its cause's moment still, before any frame draws it (flex's ComeGroup `spec`).
 fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> Unit {
-  guard self.nodes[at].live else { return }
+  guard self.nodes[at].is_live() else { return }
   let n = self.nodes[at]
   let st = n.flex.style
   n.input_mut().set_bit(input_list_key_way, true)
@@ -3583,12 +3583,12 @@ fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> 
 fn Tree::held_off(self : Tree, at : Int) -> (Double, Double) {
   let mut x = 0.0
   let mut y = 0.0
-  let mut i = self.nodes[at].parent
+  let mut i = self.nodes[at].parent()
   while i >= 0 {
     let (a, b) = self.nodes[i].look.extra_part.drawn_off
     x = x + a
     y = y + b
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   (x, y)
 }
@@ -3597,7 +3597,7 @@ fn Tree::held_off(self : Tree, at : Int) -> (Double, Double) {
 /// Whether node `at` is drawn on a flight's way now (the new one or the old one's copy): placed in the window's terms,
 /// whatever holds it among the rest (a Tester's judges measure it so, in no row).
 pub fn Tree::lifted_at(self : Tree, at : Int) -> Bool {
-  at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].motion.lift is Some(_)
+  at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].motion.lift is Some(_)
 }
 
 ///|
@@ -3629,7 +3629,7 @@ pub fn View::flies_apart(self : View, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
   let at = self.at
-  let gen = n.gen
+  let gen = n.gen()
   tree.motion_aux().apart.set(at, gen)
   self.owns(fn() {
     let apart = tree.motion_aux().apart
@@ -3650,7 +3650,7 @@ pub fn View::flies_fade(self : View, loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
   let at = self.at
-  let gen = n.gen
+  let gen = n.gen()
   tree.motion_aux().fade_out.set(at, gen)
   self.owns(fn() {
     let fade_out = tree.motion_aux().fade_out
@@ -3675,14 +3675,14 @@ pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
 fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
   guard tree_motion_auxs.v.length() > 0 else { return false }
   let apart = self.motion_aux().apart
-  guard !apart.is_empty() && collections::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen) else { return false }
-  let mut i = self.nodes[at].parent
+  guard !apart.is_empty() && collections::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen()) else { return false }
+  let mut i = self.nodes[at].parent()
   while i >= 0 {
     match self.nodes[i].motion.lift {
       Some(l) if l.box && l.old => return true
       _ => ()
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   false
 }

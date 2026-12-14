@@ -109,14 +109,14 @@ fn each_kept_take_meta(slot : View, pool : NestedPool, wakes_out : Array[() -> U
 ///|
 fn each_kept_park_immediate(slot : View, v : View, row_id : Int) -> Option[ParkedMeta] {
   let wake = slot.park(v)
-  guard v.alive() && slot.tree.nodes[v.at].parent < 0 else { return Option::None }
+  guard v.alive() && slot.tree.nodes[v.at].parent() < 0 else { return Option::None }
   Some(ParkedMeta::{ v: v, row_id: row_id, wakes: [wake], holding: false })
 }
 
 ///|
 fn each_kept_park_holding(slot : View, pool : NestedPool, v : View, row_id : Int, still_kept : () -> Bool) -> Option[ParkedMeta] {
   slot.park(v, rest=false)
-  guard v.alive() && slot.tree.nodes[v.at].parent < 0 else { return Option::None }
+  guard v.alive() && slot.tree.nodes[v.at].parent() < 0 else { return Option::None }
   let m = ParkedMeta::{ v: v, row_id: row_id, wakes: [], holding: true }
   pool.add_holding(v)
   slot.tree.after_bindings.push(fn() {

@@ -162,7 +162,7 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
       Option::None => ()
     }
   }
-  let p = self.nodes[at].parent
+  let p = self.nodes[at].parent()
   if p < 0 || p >= self.nodes.length() {
     ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, at)
     { aux.reused_root_seen[at] = ep }
@@ -214,7 +214,7 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
       }
     }
     path.push(i)
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   for idx in path {
     ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, idx)
@@ -236,7 +236,7 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
 /// sizes_steady.pion).
 // zero-map-lookup O(1) hit path reading cached epoch directly from PerfAux
 pub fn Tree::reused_epoch_of(self : Tree, at : Int) -> Option[Int] {
-  guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return Option::None }
+  guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return Option::None }
   let aux = self.perf_aux()
   if at < aux.reused_root_seen.length() && aux.reused_root_seen[at] == aux.reused_root_epoch {
     let enc = aux.reused_epoch_val[at]
@@ -256,7 +256,7 @@ fn Tree::reused_path(self : Tree, root : Int, at : Int) -> String {
   let steps : Array[Int] = []
   let mut i = at
   while i != root && i >= 0 && i < self.nodes.length() {
-    let p = self.nodes[i].parent
+    let p = self.nodes[i].parent()
     guard p >= 0 else { break }
     steps.push(collections::arr_search(self.nodes[p].kids(), i).unwrap_or(-1))
     i = p

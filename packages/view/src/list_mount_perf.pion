@@ -304,7 +304,7 @@ pub fn Tree::frame_lists_done(self : Tree, seal? : Bool) -> Unit {
         let (id, seq, again) = e
         if seq > self.frame_seq_num {
           self.prefetch_retries.push(e)
-        } else if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].live && self.nodes[id.at].gen == id.gen {
+        } else if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].is_live() && self.nodes[id.at].gen() == id.gen {
           due.push(again)
         }
       }

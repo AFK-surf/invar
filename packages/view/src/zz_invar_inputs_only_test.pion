@@ -71,7 +71,7 @@ fn inputs_miscounted(t : Tree) -> Array[String] {
   let mut i = 0
   while i < t.nodes.length() {
     let n = t.nodes[i]
-    if n.live && (n.parent >= 0 || i == 0) {
+    if n.is_live() && (n.parent() >= 0 || i == 0) {
       let want = count_inputs_in(t, i)
       if n.inputs_in() != want {
         out.push("node \{i}: \{n.inputs_in()} against \{want}")
@@ -87,7 +87,7 @@ fn assert_no_dup_free(t : Tree) -> Unit {
   for f in t.free {
     debug_assert(!seen.contains(f), "duplicate free index \{f}")
     seen.set(f, true)
-    debug_assert(!t.nodes[f].live, "free index \{f} still marked live")
+    debug_assert(!t.nodes[f].is_live(), "free index \{f} still marked live")
   }
 }
 

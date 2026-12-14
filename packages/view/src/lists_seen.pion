@@ -39,30 +39,30 @@ pub fn Tree::lists_seen(self : Tree) -> Array[ListSeen] {
   let ats = collections::ordered_map_keys_iter(self.lists_asked).to_array()
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
-    guard self.nodes[at].live && self.held_from_root(at) && collections::ordered_map_get_mapkey(self.lists_asked, at) is Some(a) else { return Option::None }
-    let list : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen }
+    guard self.nodes[at].is_live() && self.held_from_root(at) && collections::ordered_map_get_mapkey(self.lists_asked, at) is Some(a) else { return Option::None }
+    let list : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen() }
     guard self.drawn_of(list, drawn=true) is Some(ld) else { return Option::None }
     // (each row's outermost node named for it, drawn within where the list shows)
     let found : Array[(Int, NodeId, (Double, Double, Double, Double))] = []
     let named : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
     self.rows_named.each(fn(k, r) {
-      guard r.0 == list && self.nodes[k].live else { return }
+      guard r.0 == list && self.nodes[k].is_live() else { return }
       named.set(k, (r.2)())
     })
     named.each(fn(k, order) {
       guard order >= 0 else { return }
       // (one held by another named for the same row: that one's)
-      let mut p = self.nodes[k].parent
+      let mut p = self.nodes[k].parent()
       while p >= 0 && p != at {
         if collections::ordered_map_get_mapkey(named, p) == Some(order) {
           return
         }
-        p = self.nodes[p].parent
+        p = self.nodes[p].parent()
       }
       if p != at {
         return
       }
-      match self.drawn_of(NodeId::{ at: k, gen: self.nodes[k].gen }, drawn=true) {
+      match self.drawn_of(NodeId::{ at: k, gen: self.nodes[k].gen() }, drawn=true) {
         Some(d) if d.y < ld.y + ld.h && d.y + d.h > ld.y && d.h > 0.0 => found.push((order, d.id, (d.x, d.y, d.w, d.h)))
         _ => ()
       }
@@ -179,7 +179,7 @@ fn Tree::holds_node_at(self : Tree, root : Int, k : Int) -> Bool {
     if p == root {
       return true
     }
-    p = self.nodes[p].parent
+    p = self.nodes[p].parent()
   }
   false
 }
@@ -187,7 +187,7 @@ fn Tree::holds_node_at(self : Tree, root : Int, k : Int) -> Bool {
 ///|
 // memoized come_set_out_in (with subtree `left` flag) backed by PerfAux epoch cache
 fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, now : Double) -> (Double, Bool) {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return (-1.0e9, false) }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return (-1.0e9, false) }
   if at < aux.come_set_out_seen.length() && aux.come_set_out_seen[at] == ep {
     return (aux.come_set_out_val[at], aux.come_set_out_left[at])
   }
@@ -198,13 +198,13 @@ fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, 
   }
   let mut out = if ca == ca && ca <= now { ca } else { -1.0e9 }
   let mut left = false
-  if n.left_at >= 0.0 {
-    if n.left_at > now {
+  if n.left_at() >= 0.0 {
+    if n.left_at() > now {
       aux.come_set_out_has_future = true
     } else {
       left = true
-      if n.left_at > out {
-        out = n.left_at
+      if n.left_at() > out {
+        out = n.left_at()
       }
     }
   }
@@ -250,11 +250,11 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
   for let mut ai = 0; ai < ats.length(); ai = ai + 1 {
     let at = ats[ai]
 
-    guard at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.held_from_root(at) && !self.out_at(at) &&
+    guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.held_from_root(at) && !self.out_at(at) &&
     lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       continue
     }
-    let list_id : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen }
+    let list_id : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen() }
     let (_, ly, la, ls) = self.projected(at, drawn=true)
     let lw = self.nodes[at].lw * ls
     let lh = self.nodes[at].lh * ls
@@ -307,7 +307,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     // Tree::on_way_at reads a way beside a node)
     let mut q = at
     while q >= 0 && q < self.nodes.length() {
-      let p = self.nodes[q].parent
+      let p = self.nodes[q].parent()
       if p >= 0 && p < self.nodes.length() {
         let pkids = self.nodes[p].kids()
         if pkids.length() > 1 {
@@ -348,7 +348,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     let seen_end = ly + lh - under
     let named_orders : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
     for k in row_ks {
-      if k >= 0 && k < self.nodes.length() && self.nodes[k].live && collections::ordered_map_get_mapkey(self.rows_named, k) is Some(r) && r.0 == list_id {
+      if k >= 0 && k < self.nodes.length() && self.nodes[k].is_live() && collections::ordered_map_get_mapkey(self.rows_named, k) is Some(r) && r.0 == list_id {
         named_orders.set(k, (r.2)())
       }
     }
@@ -359,7 +359,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     .any(fn(k) {
       let m = self.nodes[k]
       let ca = m.flex.style.come_at()
-      (ca == ca && ca <= now && ca >= s.keys_at) || (m.left_at >= 0.0 && m.left_at >= s.keys_at && m.left_at <= now)
+      (ca == ca && ca <= now && ca >= s.keys_at) || (m.left_at() >= 0.0 && m.left_at() >= s.keys_at && m.left_at() <= now)
     })
     let rows : Array[(Int, Int, Double, Double, Bool, Bool, Bool)] = []
     for k in row_ks {
@@ -367,13 +367,13 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       // (a row of this list's own, in it now: one put by (View::park: held by nothing, its key the one it had) or held in
       // another row is none of its rows here, drawn nowhere it is laid out)
       let mut outer = true
-      let mut p = self.nodes[k].parent
+      let mut p = self.nodes[k].parent()
       while p >= 0 && p != at {
         if collections::ordered_map_contains_mapkey(named_orders, p) {
           outer = false
           break
         }
-        p = self.nodes[p].parent
+        p = self.nodes[p].parent()
       }
       if !outer || p != at || self.out_at(k) {
         continue
@@ -391,7 +391,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       let anew = dh < 1.0 ||
       (m.coming() && now - m.flex.style.come_at() < 0.5 * period) ||
       (collections::ordered_map_contains_mapkey(flip_new, k) && set_out >= 0.0 && now - set_out < 0.5 * period)
-      let faint = dh < 1.0 || da < 0.5 || m.left_at >= 0.0
+      let faint = dh < 1.0 || da < 0.5 || m.left_at() >= 0.0
       rows.push((order, num, y, dh, shows, anew, faint))
     }
     collections::arr_sort_by(rows, fn(a, b) {
@@ -402,7 +402,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     // the list, the rows it makes and lets go round that found anew: no step of the list's own (a page's list in a
     // a scrolling settings page))
     let mut outer_free = true
-    let mut p = self.nodes[at].parent
+    let mut p = self.nodes[at].parent()
     while p >= 0 && p < self.nodes.length() {
       match collections::ordered_map_get_mapkey(self.scrolls_at, p) {
         Some(o) =>
@@ -415,7 +415,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
         !(o.wheel_at > before || now - o.wheel_at <= 1.5 * period)
         Option::None => ()
       }
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
     let free = outer_free &&
     !s.hand_on.untracked() &&
@@ -444,7 +444,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
         Some(w) => laids.push((anc, w))
         Option::None => ()
       }
-      anc = self.nodes[anc].parent
+      anc = self.nodes[anc].parent()
     }
     // Keep the signed range: spare space above bottom-aligned rows absorbs a growing head.
     let reach = signals::untracked(fn() { (s.room)().unwrap_or(0.0) })
@@ -452,7 +452,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     let scrolled = s.at(self)
     out.push(TreeListSteady::{
       id: -(at + 1),
-      gen: self.nodes[at].gen,
+      gen: self.nodes[at].gen(),
       named: named,
       free: free,
       set_out: set_out,

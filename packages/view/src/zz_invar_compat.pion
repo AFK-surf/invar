@@ -483,7 +483,7 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
   for at in ats {
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
-    guard n.live else { continue }
+    guard n.is_live() else { continue }
     if n.motion.scroll_had_siblings > 0 {
       out.push(
         "View::scrolls called on container node \{at} that already had \{n.motion.scroll_had_siblings} sibling children; wrap the scrollable area in a child box or use ui::scroll_box / View::scroll_box instead",
@@ -493,8 +493,8 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
     guard self.held_from_root(at) && !self.out_at(at) else { continue }
     guard n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() else { continue }
     let held = self.nodes[n.scroll_held()]
-    guard held.live else { continue }
-    if n.motion.scroll_across {
+    guard held.is_live() else { continue }
+    if n.motion.scroll_across() {
       if self.last_w > 0.0 && n.flex.width > self.last_w + 1.0 && held.flex.width - n.flex.width <= 0.5 {
         out.push(
           "unbounded horizontal scroller at node \{at}: scroller width (\{n.flex.width}) exceeds window (\{self.last_w}) with reach<=0; add .fill() or .min_width(Is(Some(0.0))) on its flex ancestors",
@@ -539,8 +539,8 @@ pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -
   let ord = Prop::GroupAlpha.ord()
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    if n.live && n.prop_has(ord) {
-      let id = NodeId::{ at: at, gen: n.gen }
+    if n.is_live() && n.prop_has(ord) {
+      let id = NodeId::{ at: at, gen: n.gen() }
       if self.group_alpha_bound(id) {
         f(id, n.look.extra_part.group_alpha)
       }
@@ -554,7 +554,7 @@ pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -
 pub fn Tree::group_alpha_bound(self : Tree, id : NodeId) -> Bool {
   guard id.at >= 0 && id.at < self.nodes.length() else { return false }
   let n = self.nodes[id.at]
-  guard n.live && n.gen == id.gen else { return false }
+  guard n.is_live() && n.gen() == id.gen else { return false }
   let ord = Prop::GroupAlpha.ord()
   if !n.prop_has(ord) {
     return false
@@ -572,9 +572,9 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
   let nodes = self.nodes
   guard at >= 0 && at < nodes.length() else { return false }
   let root = nodes[at]
-  guard root.live && root.gen == id.gen else { return false }
+  guard root.is_live() && root.gen() == id.gen else { return false }
   let node_has = fn(n : Node) -> Bool {
-    if !n.live || n.out() {
+    if !n.is_live() || n.out() {
       return false
     }
     let ext = n.look.extra_part
@@ -604,7 +604,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
       if node_has(n) {
         return true
       }
-      if n.live && !n.out() {
+      if n.is_live() && !n.out() {
         for k in n.kids() {
           stack.push(k)
         }
@@ -619,7 +619,7 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::ring_gap_color_of(self : Tree, id : NodeId) -> Int64 {
   guard id.at >= 0 && id.at < self.nodes.length() else { return 0L }
   let n = self.nodes[id.at]
-  if n.live && n.gen == id.gen { n.look.extra_part.ring_gap_color } else { 0L }
+  if n.is_live() && n.gen() == id.gen { n.look.extra_part.ring_gap_color } else { 0L }
 }
 
 ///|
@@ -627,7 +627,7 @@ pub fn Tree::ring_gap_color_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::ring_inset_of(self : Tree, id : NodeId) -> Bool {
   guard id.at >= 0 && id.at < self.nodes.length() else { return false }
   let n = self.nodes[id.at]
-  if n.live && n.gen == id.gen { n.look.extra_part.ring_inset } else { false }
+  if n.is_live() && n.gen() == id.gen { n.look.extra_part.ring_inset } else { false }
 }
 
 ///|
@@ -635,7 +635,7 @@ pub fn Tree::ring_inset_of(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
   guard id.at >= 0 && id.at < self.nodes.length() else { return 1.0 }
   let n = self.nodes[id.at]
-  if n.live && n.gen == id.gen { n.look.extra_part.group_alpha } else { 1.0 }
+  if n.is_live() && n.gen() == id.gen { n.look.extra_part.group_alpha } else { 1.0 }
 }
 
 /// Priority key handler queried before keymap bindings, focused fields, and regular `View::on_key`.
@@ -684,7 +684,7 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
   let gen = self.gen
   fn() {
     let m = tree.nodes[at]
-    if m.gen == gen {
+    if m.gen() == gen {
       match array_search_by(m.life.extra.leavings, fn(d) { d.0 == key }) {
         Some(i) => { let _ = array_remove(m.leavings_mut(), i) }
         None => ()
@@ -708,7 +708,7 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
   let gen = self.gen
   fn() {
     let m = tree.nodes[at]
-    if m.gen == gen {
+    if m.gen() == gen {
       match array_search_by(m.life.extra.backs, fn(d) { d.0 == key }) {
         Some(i) => { let _ = array_remove(m.backs_mut(), i) }
         None => ()
@@ -832,7 +832,7 @@ fn Tree::drop_context_origin_at(self : Tree, at : Int) -> Unit {
 /// Maintaining acyclicity of this union graph guarantees that clearing any subset of logical
 /// links (explicitly or on anchor unmount) can never expose a cycle.
 fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> Bool {
-  if start_at < 0 || start_at >= self.nodes.length() || !self.nodes[start_at].live {
+  if start_at < 0 || start_at >= self.nodes.length() || !self.nodes[start_at].is_live() {
     return false
   }
   let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -853,16 +853,16 @@ fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> 
       continue
     }
     let un = self.nodes[u]
-    if !un.live {
+    if !un.is_live() {
       continue
     }
-    let phys = un.parent
-    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].live && visited.get(phys) is Option::None {
+    let phys = un.parent()
+    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].is_live() && visited.get(phys) is Option::None {
       stack.push(phys)
     }
     if !self.context_origins.is_empty() {
       match self.context_origins.get(u) {
-        Some((entry_gen, sig, _)) if entry_gen == un.gen =>
+        Some((entry_gen, sig, _)) if entry_gen == un.gen() =>
         match sig.untracked() {
           Some(anchor_id) if self.alive_id(anchor_id) && visited.get(anchor_id.at) is Option::None =>
           stack.push(anchor_id.at)
@@ -877,11 +877,11 @@ fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> 
 
 fn Tree::in_physical_subtree(self : Tree, node_at : Int, root_at : Int) -> Bool {
   let mut cur = node_at
-  while cur >= 0 && cur < self.nodes.length() && self.nodes[cur].live {
+  while cur >= 0 && cur < self.nodes.length() && self.nodes[cur].is_live() {
     if cur == root_at {
       return true
     }
-    cur = self.nodes[cur].parent
+    cur = self.nodes[cur].parent()
   }
   false
 }
@@ -899,12 +899,12 @@ fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : 
   }
   let mut fast = host_at
   let mut hit_link = false
-  while fast >= 0 && fast < self.nodes.length() && self.nodes[fast].live {
+  while fast >= 0 && fast < self.nodes.length() && self.nodes[fast].is_live() {
     if self.context_origins.get(fast) is Some(_) {
       hit_link = true
       break
     }
-    fast = self.nodes[fast].parent
+    fast = self.nodes[fast].parent()
   }
   if !hit_link {
     return []
@@ -925,15 +925,15 @@ fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : 
       continue
     }
     let un = self.nodes[u]
-    if !un.live {
+    if !un.is_live() {
       continue
     }
-    let phys = un.parent
-    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].live && visited.get(phys) is Option::None {
+    let phys = un.parent()
+    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].is_live() && visited.get(phys) is Option::None {
       stack.push(phys)
     }
     match self.context_origins.get(u) {
-      Some((entry_gen, sig, _)) if entry_gen == un.gen =>
+      Some((entry_gen, sig, _)) if entry_gen == un.gen() =>
       match sig.untracked() {
         Some(target_id) if self.alive_id(target_id) =>
         if self.in_physical_subtree(target_id.at, parked_at) {
@@ -976,11 +976,11 @@ fn Tree::bump_parent_rev(self : Tree, at : Int, gen : Int) -> Unit {
 }
 
 fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else {
     self.drop_context_origin_at(at)
     return
   }
-  let gen = self.nodes[at].gen
+  let gen = self.nodes[at].gen()
   match self.context_origins.get(at) {
     Some((entry_gen, sig, disarm)) if entry_gen == gen => {
       (disarm.v)()
@@ -1086,7 +1086,7 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
   let self_gen = self.gen
   let tree = self.tree
   disarm_ref.v = anchor.owns_while(fn() {
-    if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].live && tree.nodes[self_at].gen == self_gen {
+    if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].is_live() && tree.nodes[self_at].gen() == self_gen {
       if sig.untracked() == Some(target_id) {
         sig.set(Option::None)
       }
@@ -1259,15 +1259,15 @@ pub fn Tree::steps_do(self : Tree, id : NodeId) -> Bool {
 
 fn Tree::first_focusable_walk(self : Tree, at : Int, takes : Option[(Said) -> Bool]) -> Option[NodeId] {
   let n = self.nodes[at]
-  if !n.live || n.left_at >= 0.0 || n.inert() || n.out() || n.input.bit(input_behind) || n.input.bones != 0L {
+  if !n.is_live() || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bit(input_behind) || n.input.bones != 0L {
     return None
   }
   for c in self.kids_in_order(at) {
     let cn = self.nodes[c]
-    if !cn.live || cn.left_at >= 0.0 || cn.inert() || cn.out() || cn.input.bit(input_behind) || cn.input.bones != 0L {
+    if !cn.is_live() || cn.left_at() >= 0.0 || cn.inert() || cn.out() || cn.input.bit(input_behind) || cn.input.bones != 0L {
       continue
     }
-    let cid = NodeId::{ at: c, gen: cn.gen }
+    let cid = NodeId::{ at: c, gen: cn.gen() }
     if cn.input.bit(input_focusable) && cn.input.bit(input_focus_tab) {
       let ok = match takes {
         Some(p) => match self.said_of(cid) {
@@ -1331,7 +1331,7 @@ fn morph_overlay_bind[T](
   match live {
     Is(v) => {
       let n = tree.nodes[at]
-      if n.live && n.gen == gen {
+      if n.is_live() && n.gen() == gen {
         apply(n, v)
         tree.place_marked_at(at)
       }
@@ -1350,7 +1350,7 @@ fn morph_overlay_bind[T](
         wrapped,
         fn(v) {
           let n = tree.nodes[at]
-          if !n.live || n.gen != gen {
+          if !n.is_live() || n.gen() != gen {
             return
           }
           match last.v {
@@ -1502,7 +1502,7 @@ pub fn View::morph_overlay(
   match ground_drawn_fn {
     Some(gf) => {
       let n = tree.nodes[at]
-      if n.live && n.gen == gen {
+      if n.is_live() && n.gen() == gen {
         slot.ground_drawn_fn = Some(gf)
         n.recompute_morph_overlays()
         tree.place_marked_at(at)
@@ -1531,7 +1531,7 @@ pub fn View::morph_overlay(
       i += 1
     }
     let n = tree.nodes[at]
-    if n.live && n.gen == gen {
+    if n.is_live() && n.gen() == gen {
       let len = n.motion.overlay_slots.length()
       let mut idx = -1
       let mut j = 0
@@ -1908,7 +1908,7 @@ pub let PAINT_CORNERS_ROUND : Int = 8192
 pub fn Tree::corners_circular_at(self : Tree, at : Int, gen : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() else { return false }
   let n = self.nodes[at]
-  n.live && n.gen == gen && n.draw_flag(node_corners_round)
+  n.is_live() && n.gen() == gen && n.draw_flag(node_corners_round)
 }
 
 ///|
@@ -1920,7 +1920,7 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
     return 0
   }
   let n = nodes[at]
-  if !n.live || n.gen != id.gen {
+  if !n.is_live() || n.gen() != id.gen {
     return 0
   }
   self.node_paint_flags(at, n, n.look)
@@ -1932,7 +1932,7 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
 pub fn Tree::drawn_rev_at(self : Tree, at : Int, gen : Int) -> Int {
   guard at >= 0 && at < self.nodes.length() else { return -1 }
   let n = self.nodes[at]
-  if n.live && n.gen == gen { n.drawn_rev() } else { -1 }
+  if n.is_live() && n.gen() == gen { n.drawn_rev() } else { -1 }
 }
 
 ///|
@@ -1942,7 +1942,7 @@ pub fn Tree::holds_in_order_at(self : Tree, outer_at : Int, outer_gen : Int, inn
   inner_at >= 0 && inner_at < self.nodes.length() else { return false }
   let outer = self.nodes[outer_at]
   let inner = self.nodes[inner_at]
-  guard outer.live && outer.gen == outer_gen && inner.live && inner.gen == inner_gen else { return false }
+  guard outer.is_live() && outer.gen() == outer_gen && inner.is_live() && inner.gen() == inner_gen else { return false }
   if !self.order_due && outer_at < self.order_of.length() && inner_at < self.order_of.length() {
     let o = self.order_of[outer_at]
     let i = self.order_of[inner_at]
@@ -1961,7 +1961,7 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
     return false
   }
   let n = self.nodes[at]
-  if !n.live || n.gen != gen || !n.content_ready() || n.draw_flag(content_cached | content_focused | content_clips_self) ||
+  if !n.is_live() || n.gen() != gen || !n.content_ready() || n.draw_flag(content_cached | content_focused | content_clips_self) ||
   !n.kids().is_empty() || n.hosted() || n.look.clips() ||
   (!clip_outs.is_empty() && self.paint_map_has(at, paint_map_clip_out)) {
     return false
@@ -2571,7 +2571,7 @@ fn Tree::quiet_cycles_at(self : Tree, at : Int) -> Bool {
         if collections::ordered_map_contains_mapkey(nodes, i) {
           return true
         }
-        i = self.nodes[i].parent
+        i = self.nodes[i].parent()
       }
       false
     }
@@ -2675,7 +2675,7 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
     if m.input.bit(input_points_said) && !m.input.bit(input_points) {
       return true
     }
-    i = m.parent
+    i = m.parent()
   }
   false
 }

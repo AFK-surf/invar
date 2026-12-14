@@ -88,7 +88,7 @@ test "list_motion: each forwards uncut, come_way, and go_way with exact custom d
   let n2 = tree.nodes[v2.at]
   lmu_check(v2.alive(), "leaving row must remain alive during go_way")
   lmu_check(n2.coming(), "leaving row must have coming=true")
-  lmu_check(n2.left_at >= 0.0, "leaving row must have left_at >= 0 (leaving=true)")
+  lmu_check(n2.left_at() >= 0.0, "leaving row must have left_at >= 0 (leaving=true)")
   lmu_check(n2.motion.come_uncut, "leaving row must have come_uncut=true")
   lmu_check(!n2.look.clips(), "leaving row with uncut=true must not clip")
   lmu_check((n2.flex.style.come_ends() - 540.0).abs() < 1.0e-3, "leaving row must end at 300 + 240 = 540, got \{n2.flex.style.come_ends()}")
@@ -132,7 +132,7 @@ test "list_motion: each_of forwards uncut, come_way, and go_way and handles inte
   let vb = lmu_get(row_views, 2)
   items.set([a])
   tree.frame(320.0, 420.0, now=100.0)
-  lmu_check(tree.nodes[vb.at].left_at >= 0.0, "each_of leaving row must be leaving")
+  lmu_check(tree.nodes[vb.at].left_at() >= 0.0, "each_of leaving row must be leaving")
   lmu_check(!tree.nodes[vb.at].look.clips(), "each_of leaving row must not clip when uncut=true")
   lmu_check((tree.nodes[vb.at].flex.style.come_ends() - 320.0).abs() < 1.0e-3, "each_of go_way must end at 100+220=320")
 
@@ -141,7 +141,7 @@ test "list_motion: each_of forwards uncut, come_way, and go_way and handles inte
   items.set([a, b])
   tree.frame(320.0, 420.0, now=180.0)
   lmu_check(vb.alive(), "re-added each_of row must reuse live node")
-  lmu_check(tree.nodes[vb.at].left_at < 0.0, "re-added row must clear leaving state")
+  lmu_check(tree.nodes[vb.at].left_at() < 0.0, "re-added row must clear leaving state")
   lmu_check(tree.nodes[vb.at].coming(), "re-added row must reverse into coming state")
   lmu_check(!tree.nodes[vb.at].look.clips(), "reversed row must remain uncut")
   lmu_check((tree.nodes[vb.at].flex.style.come_ends() - 340.0).abs() < 1.0e-3, "reversed row must use come_way 180+160=340, got \{tree.nodes[vb.at].flex.style.come_ends()}")
@@ -215,7 +215,7 @@ fn lmu_find_coming_at(tree : Tree, start : Int) -> Int {
     if tree.nodes[p].coming() {
       return p
     }
-    p = tree.nodes[p].parent
+    p = tree.nodes[p].parent()
   }
   start
 }
@@ -264,7 +264,7 @@ test "list_motion: scrolls_window and scrolls_reused forward goes_way and uncut 
   keys1.set([1, 3, 4])
   tree1.frame(300.0, 400.0, now=320.0)
   let check2_at = lmu_find_coming_at(tree1, r2.at)
-  lmu_check(tree1.nodes[check2_at].coming() && tree1.nodes[check2_at].left_at >= 0.0, "scrolls_window leaving row must be coming+leaving")
+  lmu_check(tree1.nodes[check2_at].coming() && tree1.nodes[check2_at].left_at() >= 0.0, "scrolls_window leaving row must be coming+leaving")
   lmu_check(tree1.nodes[check2_at].motion.come_uncut, "scrolls_window leaving row must have come_uncut=true")
   lmu_check(!tree1.nodes[check2_at].look.clips(), "scrolls_window leaving row must not clip")
   lmu_check((tree1.nodes[check2_at].flex.style.come_ends() - 550.0).abs() < 1.0e-3, "scrolls_window goes_way must end at 320+230=550, got \{tree1.nodes[check2_at].flex.style.come_ends()}")
@@ -301,7 +301,7 @@ test "list_motion: scrolls_window and scrolls_reused forward goes_way and uncut 
   keys2.set([10, 30])
   tree2.frame(300.0, 400.0, now=116.0)
   let check20_at = lmu_find_coming_at(tree2, r20.at)
-  lmu_check(tree2.nodes[check20_at].coming() && tree2.nodes[check20_at].left_at >= 0.0, "scrolls_reused leaving row must be coming+leaving")
+  lmu_check(tree2.nodes[check20_at].coming() && tree2.nodes[check20_at].left_at() >= 0.0, "scrolls_reused leaving row must be coming+leaving")
   lmu_check(tree2.nodes[check20_at].motion.come_uncut, "scrolls_reused leaving row must have come_uncut=true")
   lmu_check(!tree2.nodes[check20_at].look.clips(), "scrolls_reused leaving row must not clip")
   lmu_check((tree2.nodes[check20_at].flex.style.come_ends() - 326.0).abs() < 1.0e-3, "scrolls_reused goes_way must end at 116+210=326, got \{tree2.nodes[check20_at].flex.style.come_ends()}")
@@ -345,7 +345,7 @@ test "list_motion: transitions_only gates snapshot updates outside vs inside vie
   transition(fn() { items.set([1]) })
   tree.frame(320.0, 420.0, now=100.0)
   lmu_check(v2.alive(), "inside view::transition must stay alive during go_way")
-  lmu_check(tree.nodes[v2.at].coming() && tree.nodes[v2.at].left_at >= 0.0, "inside view::transition must animate leaving")
+  lmu_check(tree.nodes[v2.at].coming() && tree.nodes[v2.at].left_at() >= 0.0, "inside view::transition must animate leaving")
   lmu_check(!tree.nodes[v2.at].look.clips(), "inside view::transition must stay uncut")
   lmu_check((tree.nodes[v2.at].flex.style.come_ends() - 320.0).abs() < 1.0e-3, "inside view::transition go_way must end at 100+220=320")
   tree.dispose()

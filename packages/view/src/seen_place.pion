@@ -31,7 +31,7 @@ pub fn View::seen_place(self : View) -> Option[SeenPlace] {
   // (cut by what holds it and its layer alone, as the old frame's rect_of had it: what lies over the top of what scrolls
   // it and is pinned over its foot covers it, drawn over it, but cuts nothing of it (that is `clear`'s): a picture half
   // under the bar is seen whole, the bar over it, and flies from all of it)
-  let (bx0, by0, bx1, by1) = self.tree.seen_bounds(NodeId::{ at: self.at, gen: n.gen })
+  let (bx0, by0, bx1, by1) = self.tree.seen_bounds(NodeId::{ at: self.at, gen: n.gen() })
   // (its layer: the top box holding it; one of no box held by none, as one held by the root alone is, the window)
   let top = self.tree.top_node_of(self.at)
   let (lx, ly, lw, lh) = if self.tree.nodes[top].slot() { (0.0, 0.0, ww, wh) } else { self.tree.placed_window(top) }
@@ -40,7 +40,7 @@ pub fn View::seen_place(self : View) -> Option[SeenPlace] {
   let seen = if x1 > x0 && y1 > y0 { Some((x0, y0, x1 - x0, y1 - y0)) } else { None }
   // (the nearest column that scrolls it: what covers its top, what is pinned over its foot)
   let mut clear = None
-  let mut i = n.parent
+  let mut i = n.parent()
   while i >= 0 && clear is None {
     match collections::ordered_map_get_mapkey(self.tree.scrolls_at, i) {
       Some(sc) if !sc.across => {
@@ -51,7 +51,7 @@ pub fn View::seen_place(self : View) -> Option[SeenPlace] {
       }
       _ => ()
     }
-    i = self.tree.nodes[i].parent
+    i = self.tree.nodes[i].parent()
   }
   Some(SeenPlace::{ box: (x, y, w, h), seen: seen, clear: clear })
 }

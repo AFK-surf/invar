@@ -43,7 +43,7 @@ pub fn View::shows_words_now(self : View, said : String) -> Bool {
 /// Whether node `at`, or what it holds that is laid out, shows `said` as its words (View::shows_words_now).
 fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
   let n = self.nodes[at]
-  if !n.live || n.out() || n.flex.style.display() == flex::DisplayNone {
+  if !n.is_live() || n.out() || n.flex.style.display() == flex::DisplayNone {
     return false
   }
   if n.look.words == said {
@@ -62,7 +62,7 @@ fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
 /// (View::words_cut_now).
 fn Tree::words_cut_in(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  if !n.live || n.out() || n.flex.style.display() == flex::DisplayNone {
+  if !n.is_live() || n.out() || n.flex.style.display() == flex::DisplayNone {
     return false
   }
   if self.words_cut_at(at) {
@@ -122,7 +122,7 @@ fn Tree::cut_read_said(self : Tree) -> Option[String] {
   guard at >= 0 && at < self.nodes.length() else { return Option::None }
   let n = self.nodes[at]
   guard n.life.extra.source is Some(_) else { return Option::None }
-  let made = match collections::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen }), 0) {
+  let made = match collections::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen() }), 0) {
     Some(s) => s.made
     Option::None => "?"
   }

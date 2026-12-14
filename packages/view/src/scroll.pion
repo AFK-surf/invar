@@ -1196,7 +1196,7 @@ pub fn View::scroll_holding(self : View, across? : Bool) -> Option[Scroll] {
       Some(s) if s.across == across && (s.host is Some(h) && h.alive()) => return Some(s)
       _ => ()
     }
-    at = self.tree.nodes[at].parent
+    at = self.tree.nodes[at].parent()
   }
   Option::None
 }
@@ -1471,7 +1471,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       let over : Array[View] = []
       let mut i = v.at
       while i >= 0 && i != held.at {
-        let up = tree.nodes[i].parent
+        let up = tree.nodes[i].parent()
         // (whether what lays it out is a column: a node of no box lays out nothing, its box holder does)
         let lays = if up >= 0 && tree.nodes[up].slot() { tree.box_holder(up) } else { up }
         if lays >= 0 && tree.nodes[lays].flex.style.direction() is .Column {
@@ -1699,7 +1699,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       hn.set_scroll_by(self.at)
       let tree = self.tree
       let at = held.at
-      hn.scroll_off = Some(ScrollOff::{ by: fn(t) { s.held_dy(tree, at, if s.goes_on() { t } else { 0.0 }) }, across: false })
+      hn.set_scroll_off(Some(ScrollOff::{ by: fn(t) { s.held_dy(tree, at, if s.goes_on() { t } else { 0.0 }) }, across: false }))
       held.shrink(0.0) |> ignore
     } else {
       held
@@ -2293,7 +2293,7 @@ pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Doubl
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
+    guard n.is_live() && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some((self.nodes[n.scroll_held()].flex.height, n.flex.height, s.at(self), s.corrected))
@@ -2308,7 +2308,7 @@ pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
+    guard n.is_live() && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some(s.at_foot_now())
@@ -2327,7 +2327,7 @@ pub fn Tree::is_scroller(self : Tree, id : NodeId) -> Bool {
 /// scroller can go now: not what stands beside it in the scroller (its bar, a page's list's pinned foot), which stays.
 pub fn Tree::is_scroll_held(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
-  let p = self.nodes[id.at].parent
+  let p = self.nodes[id.at].parent()
   p >= 0 && self.nodes[p].scroll_held() == id.at
 }
 
@@ -2338,9 +2338,9 @@ pub fn Tree::scrolls_now(self : Tree, id : NodeId) -> Bool {
   let n = self.nodes[id.at]
   n.scroll_held() >= 0 &&
   n.scroll_held() < self.nodes.length() &&
-  self.nodes[n.scroll_held()].live &&
+  self.nodes[n.scroll_held()].is_live() &&
   // (the way it scrolls alone: up and down, or across, Scroll::across)
-  (if n.motion.scroll_across {
+  (if n.motion.scroll_across() {
     self.nodes[n.scroll_held()].flex.width - n.flex.width
   } else {
     self.nodes[n.scroll_held()].flex.height - n.flex.height
@@ -2355,13 +2355,13 @@ pub fn Tree::scrolls_now(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let mut child = id.at
-  let mut i = self.nodes[id.at].parent
+  let mut i = self.nodes[id.at].parent()
   while i >= 0 {
     if self.nodes[i].scroll_held() == child {
       return true
     }
     child = i
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   false
 }
@@ -2371,7 +2371,7 @@ pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
 /// The motion checks use it for the column's rows and its bar's thumb. Returns -1e9 if it never moved this way
 /// or the node scrolls nothing.
 pub fn Tree::scroll_put_at(self : Tree, at : Int) -> Double {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0e9 }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return -1.0e9 }
   match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
     Some(s) => s.put_at
     Option::None => -1.0e9
@@ -2394,7 +2394,7 @@ pub fn Scroll::keys_changed(self : Scroll) -> Unit {
 /// its bar's thumb, moved by its offset alone, does in the frame that takes it is the change's (the Tester's judges:
 /// ui's sizes_steady.pion, as Tree::scroll_put_at); -1e9 where they never did, or it scrolls nothing.
 pub fn Tree::scroll_keys_at(self : Tree, at : Int) -> Double {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0e9 }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return -1.0e9 }
   match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
     Some(s) => s.keys_at
     Option::None => -1.0e9

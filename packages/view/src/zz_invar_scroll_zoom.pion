@@ -203,17 +203,17 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, tree : Tree, slop : Double) -> Boo
 /// handed to that list with both, what had it called off (Off). Whether it was.
 fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Double, t : Double) -> Bool {
   guard !scroll_zooms.v.is_empty() && self.downs.length() == 1 && self.nodes[id.at].input.bit(input_yields) else { return false }
-  let mut at = self.nodes[id.at].parent
+  let mut at = self.nodes[id.at].parent()
   let mut to : Option[NodeId] = Option::None
   while at >= 0 && at < self.nodes.length() {
     match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
-      Some(s) if collections::ordered_map_contains_mapkey(scroll_zooms.v, s.serial) && self.nodes[at].live && !self.pressless_own_at(at) => {
-        to = Some(NodeId::{ at: at, gen: self.nodes[at].gen })
+      Some(s) if collections::ordered_map_contains_mapkey(scroll_zooms.v, s.serial) && self.nodes[at].is_live() && !self.pressless_own_at(at) => {
+        to = Some(NodeId::{ at: at, gen: self.nodes[at].gen() })
         break
       }
       _ => ()
     }
-    at = self.nodes[at].parent
+    at = self.nodes[at].parent()
   }
   guard to is Some(list) else { return false }
   // (the second finger on what that list holds too: one on what is beside it, as a page's notes are, pinches nothing)
@@ -295,7 +295,7 @@ fn Tree::on_list(self : Tree, x : Double, y : Double, serial : Int) -> Bool {
       Some(s) if s.serial == serial => return true
       _ => ()
     }
-    at = self.nodes[at].parent
+    at = self.nodes[at].parent()
   }
   false
 }

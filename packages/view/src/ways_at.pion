@@ -139,7 +139,7 @@ fn WaysAt::here(self : WaysAt, q : Int) -> Option[Bool] {
   if !nq.slot() && nq.flex.style.position() == flex::PositionType::Absolute {
     return Option::None
   }
-  let p = nq.parent
+  let p = nq.parent()
   if p >= 0 && p < tree.nodes.length() && tree.nodes[p].kids().length() > 1 && self.siblings_flowing(p, q) {
     return Some(true)
   }
@@ -154,7 +154,7 @@ fn WaysAt::next(self : WaysAt, q : Int) -> Int {
   if !nq.slot() && nq.flex.style.position() == flex::PositionType::Absolute {
     tree.over_holder(q, self.within)
   } else {
-    nq.parent
+    nq.parent()
   }
 }
 

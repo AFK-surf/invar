@@ -87,7 +87,7 @@ pub fn Tree::sources_of(self : Tree, id : NodeId) -> Array[SourceStep] {
           ((p).to_string(), source_place(l))
         })
         out.push(SourceStep::{
-          id: NodeId::{ at: at, gen: n.gen },
+          id: NodeId::{ at: at, gen: n.gen() },
           made: source_place(s.made),
           made_for: match s.made_for {
             Some(l) => source_place(l)
@@ -98,7 +98,7 @@ pub fn Tree::sources_of(self : Tree, id : NodeId) -> Array[SourceStep] {
       }
       _ => ()
     }
-    at = n.parent
+    at = n.parent()
   }
   out
 }
@@ -262,9 +262,9 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     index.set(f.0.at, k)
   }
   collections::arr_map(found, fn(f) {
-    let mut h = self.nodes[f.0.at].parent
+    let mut h = self.nodes[f.0.at].parent()
     while h >= 0 && !collections::ordered_map_contains_mapkey(index, h) {
-      h = self.nodes[h].parent
+      h = self.nodes[h].parent()
     }
     (f.0, f.1, collections::ordered_map_get_mapkey(index, h).unwrap_or(-1), self.top_of(f.0.at))
   })
@@ -283,7 +283,7 @@ pub fn Tree::source_of(self : Tree, id : NodeId) -> (String, String) {
       Option::Some(payload) if (match payload.made_for { Some(l) => true, _ => false }) => match payload.made_for { Some(l) => return (source_place(s.made), source_place(l)), _ => panic("unreachable") }
       _ => ()
     }
-    at = n.parent
+    at = n.parent()
   }
   (source_place(s.made), "")
 }

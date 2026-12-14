@@ -86,7 +86,7 @@ fn Scroll::drawn_off(self : Scroll, tree : Tree, at : Int, x : Double, past : Do
     let g = tree.rows_grid
     let first = tree.first_row(at)
     guard first >= 0 else { return d }
-    let up = tree.rows_laid_y(n.parent)
+    let up = tree.rows_laid_y(n.parent())
     let ftop = tree.nodes[first].flex.top
     // (Tree::rows_placed, its sums in its order)
     let y = n.flex.top + off_y(n)
@@ -114,7 +114,7 @@ fn Scroll::drawn_by(self : Scroll, tree : Tree, at : Int) -> (Double) -> Double 
     let g = tree.rows_grid
     let first = tree.first_row(at)
     guard first >= 0 else { return fn(d) { d } }
-    let up = tree.rows_laid_y(n.parent)
+    let up = tree.rows_laid_y(n.parent())
     let ftop = tree.nodes[first].flex.top
     // (Tree::rows_placed, its sums in its order)
     let y = n.flex.top + off_y(n)

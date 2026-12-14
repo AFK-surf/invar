@@ -37,7 +37,7 @@ pub fn Tree::keep_boxes_changed(self : Tree, on : Bool) -> Unit {
 /// before: kept for the judge where box changes are kept, once a node until it reads them, how it was first.
 fn Tree::over_flip_kept(self : Tree, at : Int, was : Bool) -> Unit {
   guard self.boxes_kept else { return }
-  let id = NodeId::{ at, gen: self.nodes[at].gen }
+  let id = NodeId::{ at, gen: self.nodes[at].gen() }
   for f in self.over_flips {
     if f.0 == id {
       return
@@ -75,12 +75,12 @@ fn Tree::boxes_snapshot_prev(self : Tree) -> Unit {
   }
   for i in 0..<n {
     let nd = self.nodes[i]
-    if nd.live {
+    if nd.is_live() {
       self.boxes_prev_x[i] = nd.flex.left
       self.boxes_prev_y[i] = nd.flex.top
       self.boxes_prev_w[i] = nd.flex.width
       self.boxes_prev_h[i] = nd.flex.height
-      self.boxes_prev_gen[i] = nd.gen
+      self.boxes_prev_gen[i] = nd.gen()
     } else {
       self.boxes_prev_gen[i] = -1
     }
@@ -97,13 +97,13 @@ fn Tree::box_change_kept(self : Tree, h : Int) -> Bool {
   self.nodes[0].flex.laid_out_at() >= 0 &&
   h >= 0 &&
   h < self.nodes.length() &&
-  self.nodes[h].live &&
+  self.nodes[h].is_live() &&
   self.nodes[h].flex.laid_out_at() >= 0 else {
     return false
   }
   // (what a page's list holds of its blocks, made and let go as they come to show and go as it is scrolled: what its keys
   // change of it is told by the list, Tree::list_keys_changed, not each block)
-  let p = self.nodes[h].parent
+  let p = self.nodes[h].parent()
   !(p >= 0 && self.nodes[p].scroll_held() == h && collections::ordered_map_contains_mapkey(self.lists_asked, p))
 }
 
@@ -113,7 +113,7 @@ fn Tree::box_change_kept(self : Tree, h : Int) -> Bool {
 /// Tree::quiet_said; else Tree::answer_quiet as it is now), once for `h` at that moment.
 fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
   let kid = match kid {
-    Some(k) if k >= 0 && k < self.nodes.length() => NodeId::{ at: k, gen: self.nodes[k].gen }
+    Some(k) if k >= 0 && k < self.nodes.length() => NodeId::{ at: k, gen: self.nodes[k].gen() }
     _ => NodeId::{ at: -1, gen: 0 }
   }
   let quiet = match self.quiet_said {
@@ -122,7 +122,7 @@ fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
   }
   guard quiet else { return }
   let t = self.cause_now()
-  let id = NodeId::{ at: h, gen: self.nodes[h].gen }
+  let id = NodeId::{ at: h, gen: self.nodes[h].gen() }
   let all = self.boxes_changed
   let last = all.length() - 1
   if last >= 0 && all[last].id == id && all[last].at == t && all[last].kid.at < 0 {
@@ -142,7 +142,7 @@ fn Tree::box_changed(self : Tree, h : Int, kid? : Int) -> Unit {
 ///|
 /// Node `at` starting to leave over a time: whether that is quiet as it is told, kept for its end.
 fn Tree::leave_quiet_said(self : Tree, at : Int) -> Unit {
-  self.leave_quiet.set(at, (self.nodes[at].gen, self.answer_quiet(at)))
+  self.leave_quiet.set(at, (self.nodes[at].gen(), self.answer_quiet(at)))
 }
 
 ///|
@@ -151,7 +151,7 @@ fn Tree::leave_quiet_taken(self : Tree, at : Int) -> Option[Bool] {
   match self.leave_quiet.get(at) {
     Some((gen, q)) => {
       self.leave_quiet.remove(at)
-      if gen == self.nodes[at].gen { Some(q) } else { Option::None }
+      if gen == self.nodes[at].gen() { Some(q) } else { Option::None }
     }
     Option::None => Option::None
   }
@@ -286,7 +286,7 @@ pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> Boxes
   let bs : Array[Int] = []
   let columns : Array[Int] = []
   for b in boxes {
-    guard b >= 0 && b < self.nodes.length() && self.nodes[b].live && !self.way_in_box(b, now) else { continue }
+    guard b >= 0 && b < self.nodes.length() && self.nodes[b].is_live() && !self.way_in_box(b, now) else { continue }
     let bi = bs.length()
     bs.push(b)
     let mut q = b
@@ -316,7 +316,7 @@ pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> Boxes
 fn Tree::laid_box_children_rec(self : Tree, k : Int, out : Array[Int]) -> Unit {
   guard k >= 0 && k < self.nodes.length() else { return }
   let n = self.nodes[k]
-  guard n.live && !n.out() else { return }
+  guard n.is_live() && !n.out() else { return }
   if n.slot() {
     for c in n.kids() {
       self.laid_box_children_rec(c, out)
@@ -377,9 +377,9 @@ fn BoxesReach::through(self : BoxesReach, tree : Tree, at : Int) -> Bool {
 ///|
 /// What lays node `at` out as its steps are told: what holds it, past what is seen through (BoxesReach::through).
 fn BoxesReach::holder(self : BoxesReach, tree : Tree, at : Int) -> Int {
-  let mut h = tree.nodes[at].parent
+  let mut h = tree.nodes[at].parent()
   while h >= 0 && self.through(tree, h) {
-    h = tree.nodes[h].parent
+    h = tree.nodes[h].parent()
   }
   h
 }
@@ -434,7 +434,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
         let k = kids[idx]
         if self.on_chain(tree, k) {
           let kn = tree.nodes[k]
-          let dh = if k < tree.boxes_prev_gen.length() && tree.boxes_prev_gen[k] == kn.gen {
+          let dh = if k < tree.boxes_prev_gen.length() && tree.boxes_prev_gen[k] == kn.gen() {
             kn.flex.height - tree.boxes_prev_h[k]
           } else {
             kn.flex.height
@@ -452,7 +452,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
             let kn = tree.nodes[k]
             if (kn.flex.style.grow > 0.0 || kn.flex.style.shrink > 0.0) &&
             k < tree.boxes_prev_gen.length() &&
-            tree.boxes_prev_gen[k] == kn.gen {
+            tree.boxes_prev_gen[k] == kn.gen() {
               let dh = kn.flex.height - tree.boxes_prev_h[k]
               if dh * rc_total < 0.0 && dh.abs() <= rc_total.abs() + 0.01 {
                 rc_before = rc_before + dh
@@ -479,7 +479,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
         let k = kids[idx]
         if self.on_chain(tree, k) {
           let kn = tree.nodes[k]
-          let dw = if k < tree.boxes_prev_gen.length() && tree.boxes_prev_gen[k] == kn.gen {
+          let dw = if k < tree.boxes_prev_gen.length() && tree.boxes_prev_gen[k] == kn.gen() {
             kn.flex.width - tree.boxes_prev_w[k]
           } else {
             kn.flex.width
@@ -497,7 +497,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
             let kn = tree.nodes[k]
             if (kn.flex.style.grow > 0.0 || kn.flex.style.shrink > 0.0) &&
             k < tree.boxes_prev_gen.length() &&
-            tree.boxes_prev_gen[k] == kn.gen {
+            tree.boxes_prev_gen[k] == kn.gen() {
               let dw = kn.flex.width - tree.boxes_prev_w[k]
               if dw * rc_total < 0.0 && dw.abs() <= rc_total.abs() + 0.01 {
                 rc_before = rc_before + dw
@@ -523,7 +523,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
     let mut bad_y = false
     for k in kids {
       let kn = tree.nodes[k]
-      let has_prev = k < tree.boxes_prev_gen.length() && tree.boxes_prev_gen[k] == kn.gen
+      let has_prev = k < tree.boxes_prev_gen.length() && tree.boxes_prev_gen[k] == kn.gen()
       let dw = if has_prev { kn.flex.width - tree.boxes_prev_w[k] } else { kn.flex.width }
       let dh = if has_prev { kn.flex.height - tree.boxes_prev_h[k] } else { kn.flex.height }
       if self.on_chain(tree, k) {
@@ -553,7 +553,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
         if kn.flex.style.grow == 0.0 &&
         kn.flex.style.shrink == 0.0 &&
         k < tree.boxes_prev_gen.length() &&
-        tree.boxes_prev_gen[k] == kn.gen {
+        tree.boxes_prev_gen[k] == kn.gen() {
           let dh = kn.flex.height - tree.boxes_prev_h[k]
           if dh.abs() > 0.01 {
             bad_before = bad_before + dh
@@ -572,7 +572,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
         if kn.flex.style.grow == 0.0 &&
         kn.flex.style.shrink == 0.0 &&
         k < tree.boxes_prev_gen.length() &&
-        tree.boxes_prev_gen[k] == kn.gen {
+        tree.boxes_prev_gen[k] == kn.gen() {
           let dw = kn.flex.width - tree.boxes_prev_w[k]
           if dw.abs() > 0.01 {
             bad_before = bad_before + dw
@@ -588,7 +588,7 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
       if kn.flex.style.grow == 0.0 &&
       kn.flex.style.shrink == 0.0 &&
       k < tree.boxes_prev_gen.length() &&
-      tree.boxes_prev_gen[k] == kn.gen {
+      tree.boxes_prev_gen[k] == kn.gen() {
         if (kn.flex.width - tree.boxes_prev_w[k]).abs() > 0.01 ||
         (kn.flex.height - tree.boxes_prev_h[k]).abs() > 0.01 {
           return Option::None
@@ -698,7 +698,7 @@ fn over_static_share(a : flex::Align, reverse : Bool) -> Double {
 /// it changed. None where its parent is new since then, not positioned, or a length of it no number.
 fn Tree::over_step(self : Tree, q : Int) -> Option[(Double, Double)] {
   let h = self.box_holder(q)
-  guard h >= 0 && h < self.boxes_prev_gen.length() && self.boxes_prev_gen[h] == self.nodes[h].gen else {
+  guard h >= 0 && h < self.boxes_prev_gen.length() && self.boxes_prev_gen[h] == self.nodes[h].gen() else {
     return Option::None
   }
   let hs = self.nodes[h].flex.style
@@ -735,7 +735,7 @@ fn Tree::over_step(self : Tree, q : Int) -> Option[(Double, Double)] {
 /// How far box `hang` moved in its layout because of `boxes_changed` (`dx`, `dy`), where a layout ran after the
 /// change was kept; `(0.0, 0.0)` where none ran; None where `hang` or an ancestor of it is new since then.
 pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Option[(Double, Double)] {
-  guard hang >= 0 && hang < tree.nodes.length() && tree.nodes[hang].live else { return Option::None }
+  guard hang >= 0 && hang < tree.nodes.length() && tree.nodes[hang].is_live() else { return Option::None }
   if !self.had_prev {
     return Some((0.0, 0.0))
   }
@@ -744,13 +744,13 @@ pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Opti
   let mut i = hang
   while i >= 0 {
     let n = tree.nodes[i]
-    if i >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[i] != n.gen {
+    if i >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[i] != n.gen() {
       return Option::None
     }
     if !self.through(tree, i) {
       let p = self.holder(tree, i)
       if self.on_chain(tree, p) {
-        if p >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[p] != tree.nodes[p].gen {
+        if p >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[p] != tree.nodes[p].gen() {
           return Option::None
         }
         match self.rel_step_explained(tree, p, i) {
@@ -762,7 +762,7 @@ pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Opti
         }
       }
     }
-    i = n.parent
+    i = n.parent()
   }
   Some((ex, ey))
 }
@@ -796,7 +796,7 @@ pub fn BoxesReach::of(self : BoxesReach, tree : Tree, at : Int) -> Option[(Int, 
         break
       }
       path.push(x)
-      x = tree.nodes[x].parent
+      x = tree.nodes[x].parent()
     }
     // (the box straight under `c` on the way: the last walked not seen through (BoxesReach::through), where none was
     // found above)
@@ -871,7 +871,7 @@ fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
 /// View::laid_nowhere) and not left out of its row (Tree::out_at). What does not moves nothing beside it. One walk up to
 /// the root asks all that holds it (Tree::held_from_root, Tree::nowhere_at, Tree::out_at as one).
 fn Tree::room_now(self : Tree, at : Int) -> Bool {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return false }
   let n = self.nodes[at]
   if !n.slot() && n.flex.style.position() == flex::PositionType::Absolute {
     return false
@@ -883,7 +883,7 @@ fn Tree::room_now(self : Tree, at : Int) -> Bool {
     if pn.out() || (!pn.slot() && pn.flex.style.display() == flex::DisplayNone) {
       return false
     }
-    p = pn.parent
+    p = pn.parent()
     if p >= 0 && !self.nodes[p].slot() {
       boxed = true
     }

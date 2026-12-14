@@ -109,11 +109,11 @@ pub fn Tree::passes_said(self : Tree, at? : Double, events? : Bool) -> Array[Str
       "own"
     }
     let place = fn(at : Int) -> String {
-      if at < 0 || at >= self.nodes.length() || !self.nodes[at].live {
+      if at < 0 || at >= self.nodes.length() || !self.nodes[at].is_live() {
         return ""
       }
       let n = self.nodes[at]
-      let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen })
+      let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen() })
       if part != "" {
         "\{made} (in \{part})"
       } else {

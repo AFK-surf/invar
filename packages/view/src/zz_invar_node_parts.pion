@@ -101,6 +101,9 @@ let node_runs_pick_owed : Int64 = 1L << 55
 // (what of its words in pieces is picked bound by a picker that follows nothing while nothing is picked, let go once
 // nothing is: Tree::runs_pickers_again; bit 56)
 let node_runs_pick_auto : Int64 = 1L << 56
+// (it lives: made and not let go of yet, Node::is_live; bit 63, the word's sign, read as one compare with 0; never one
+// of the held flags, written only as it is made and as it dies)
+let node_live : Int64 = 1L << 63
 let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
 node_no_box | node_spare_hidden | node_structure_over | node_shrink_said_mask | node_min_w_said_mask |
@@ -158,6 +161,140 @@ fn pack_set_lo(p : Int64, lo : Int) -> Int64 {
 
 fn pack_set_hi(p : Int64, hi : Int) -> Int64 {
   (hi.to_int64() << 32) | (p & 0xFFFFFFFFL)
+}
+
+///|
+/// Its generation: counted up each time its index is made again (Tree::made), what a handle to it is checked by.
+fn Node::gen(self : Node) -> Int {
+  unpack_hi(self.gen_parent)
+}
+
+fn Node::set_gen(self : Node, v : Int) -> Unit {
+  self.gen_parent = pack_set_hi(self.gen_parent, v)
+}
+
+///|
+/// The index of what holds it (-1: none, the root or one let go of).
+fn Node::parent(self : Node) -> Int {
+  unpack_lo(self.gen_parent)
+}
+
+fn Node::set_parent(self : Node, v : Int) -> Unit {
+  self.gen_parent = pack_set_lo(self.gen_parent, v)
+}
+
+///|
+/// Whether it lives: made and not let go of yet (node_live in its marks).
+fn Node::is_live(self : Node) -> Bool {
+  self.draw_flags < 0L
+}
+
+fn Node::set_live(self : Node, v : Bool) -> Unit {
+  self.draw_flags = if v { self.draw_flags | node_live } else { self.draw_flags & node_live.lnot() }
+}
+
+///|
+/// How much it was drawn bigger or smaller as last placed (1: as laid out), kept in its motion part: one not its own
+/// reads 1, and 1 written to it makes none.
+fn Node::ls(self : Node) -> Double {
+  self.motion.ls
+}
+
+fn Node::set_ls(self : Node, v : Double) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.ls = v
+  } else if v.to_bits() != motion_one_bits {
+    self.motion_mut().ls = v
+  }
+}
+
+///|
+/// Where it was drawn bigger or smaller about as last placed, across (0 where it is as laid out and its motion part not
+/// its own: every reader takes `1 - ls` of it).
+fn Node::lpx(self : Node) -> Double {
+  self.motion.lpx
+}
+
+fn Node::set_lpx(self : Node, v : Double) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.lpx = v
+  } else if v.to_bits() != 0L {
+    self.motion_mut().lpx = v
+  }
+}
+
+///|
+/// Where it was drawn bigger or smaller about as last placed, down (Node::lpx).
+fn Node::lpy(self : Node) -> Double {
+  self.motion.lpy
+}
+
+fn Node::set_lpy(self : Node, v : Double) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.lpy = v
+  } else if v.to_bits() != 0L {
+    self.motion_mut().lpy = v
+  }
+}
+
+///|
+/// How much it is drawn bigger or smaller and about where, as it is placed (Tree::place): Node::set_ls, Node::set_lpx and
+/// Node::set_lpy at once, its motion part looked at once (none made for 1 about (0, 0)).
+fn Node::set_scaled_about(self : Node, s : Double, px : Double, py : Double) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.ls = s
+    self.motion.lpx = px
+    self.motion.lpy = py
+  } else if s.to_bits() != motion_one_bits || px.to_bits() != 0L || py.to_bits() != 0L {
+    let m = self.motion_mut()
+    m.ls = s
+    m.lpx = px
+    m.lpy = py
+  }
+}
+
+///|
+/// The box what it and what it holds draw in, as last asked for a pivot of what it draws (Tree::pivot_of).
+fn Node::drawn_box(self : Node) -> (Double, Double, Double, Double) {
+  self.motion.drawn_box
+}
+
+fn Node::set_drawn_box(self : Node, v : (Double, Double, Double, Double)) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.drawn_box = v
+  } else if !physical_equal(v, zero4) &&
+  (v.0.to_bits() != 0L || v.1.to_bits() != 0L || v.2.to_bits() != 0L || v.3.to_bits() != 0L) {
+    self.motion_mut().drawn_box = v
+  }
+}
+
+///|
+/// Since when it is leaving (-1: it is not), kept in its motion part (Tree::left_at_set counts it).
+fn Node::left_at(self : Node) -> Double {
+  self.motion.left_at
+}
+
+fn Node::set_left_at(self : Node, v : Double) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.left_at = v
+  } else if v.to_bits() != motion_left_at_none_bits {
+    self.motion_mut().left_at = v
+  }
+}
+
+///|
+/// How its offset is drawn as it scrolls (only what a scroll holds and a bar's thumb say one), kept in its motion part
+/// beside its scroll_by.
+fn Node::scroll_off(self : Node) -> Option[ScrollOff] {
+  self.motion.scroll_off
+}
+
+fn Node::set_scroll_off(self : Node, v : Option[ScrollOff]) -> Unit {
+  if self.motion.is_owned() {
+    self.motion.scroll_off = v
+  } else if v is Some(_) {
+    self.motion_mut().scroll_off = v
+  }
 }
 
 fn Node::walked_gen(self : Node) -> Int {
@@ -484,7 +621,7 @@ fn Node::walk_scroll_offsets(
   offsets_at : Option[(Int, Int) -> Bool],
 ) -> Bool {
   guard self.content_ready() else { return true }
-  if offsets_at is Some(check) { return check(at, self.gen) }
+  if offsets_at is Some(check) { return check(at, self.gen()) }
   if offsets is Some(check) { return check(self.read_content()) }
   true
 }
@@ -495,9 +632,9 @@ fn Node::skip_draw(
   ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double,
 ) -> Bool {
   if self.draw_flag(content_cached) && self.content is Some(c) {
-    return skip(ord, flags, at, self.gen, x, y, c.w, c.h, a, s)
+    return skip(ord, flags, at, self.gen(), x, y, c.w, c.h, a, s)
   }
-  skip(ord, flags, at, self.gen, x, y, self.lw, self.lh, a, s)
+  skip(ord, flags, at, self.gen(), x, y, self.lw, self.lh, a, s)
 }
 
 fn Node::content_size(self : Node) -> (Double, Double) {
@@ -1023,19 +1160,16 @@ fn Node::input_mut(self : Node) -> NodeInput {
 /// How a node moves, comes and goes, flies and is laid out past the common (offsets, flips, flights, overlays,
 /// scrolling, sizes said): made as first written.
 struct NodeMotion {
-  // (whether it is a node's own: false only in `no_node_motion`, read as the defaults of every node without one)
-  owned : Bool
+  // (its marks of one bit each, motion_*: whether it is a node's own (motion_owned: unset only in `no_node_motion`,
+  // read as the defaults of every node without one), and the four said of it as it is laid out and drawn)
+  mut motion_flags : Int
   mut drawn_words : Int
   mut went : Option[Side]
-  mut alpha_animating : Bool
   mut line_gap : Option[Double]
   mut shorter : Array[String]
   mut shrink_said : Option[Double]
   mut min_w_said : Option[Option[Double]]
   mut max_w_said : Option[Option[Double]]
-  mut min_w_within : Bool
-  mut max_w_within : Bool
-  mut scroll_across : Bool
   // track pre-existing siblings when View::scrolls is called for Tree::scroll_faults
   mut scroll_had_siblings : Int
   mut scroll_shown : Option[(Double, Double)]
@@ -1085,23 +1219,68 @@ struct NodeMotion {
   mut overlay_ground_drawn_fn : Option[(Double, Double, Double, Double) -> GroundShape]
   mut overlay_slots : Array[MorphOverlaySlot]
   mut overlay_next : Int
+  // (what was the node's own as it was last placed and drawn: Node::ls, Node::lpx, Node::lpy, Node::drawn_box,
+  // Node::left_at)
+  mut ls : Double
+  mut lpx : Double
+  mut lpy : Double
+  mut drawn_box : (Double, Double, Double, Double)
+  mut left_at : Double
+  // (how its offset is drawn as it scrolls, said only of what a scroll holds and of a bar's thumb, each with its
+  // scroll_by in this part already: Node::scroll_off)
+  mut scroll_off : Option[ScrollOff]
+}
+
+// NodeMotion's marks (motion_flags)
+let motion_owned : Int = 1
+let motion_alpha_animating : Int = 2
+let motion_min_w_within : Int = 4
+let motion_max_w_within : Int = 8
+let motion_scroll_across : Int = 16
+let motion_one_bits : Int64 = (1.0).to_bits()
+let motion_left_at_none_bits : Int64 = (-1.0).to_bits()
+
+///|
+/// Whether it is a node's own (not the shared `no_node_motion`).
+fn NodeMotion::is_owned(self : NodeMotion) -> Bool {
+  (self.motion_flags & motion_owned) != 0
+}
+
+fn NodeMotion::flag(self : NodeMotion, f : Int) -> Bool {
+  (self.motion_flags & f) != 0
+}
+
+fn NodeMotion::set_flag(self : NodeMotion, f : Int, v : Bool) -> Unit {
+  self.motion_flags = if v { self.motion_flags | f } else { self.motion_flags & f.lnot() }
+}
+
+fn NodeMotion::alpha_animating(self : NodeMotion) -> Bool {
+  self.flag(motion_alpha_animating)
+}
+
+fn NodeMotion::min_w_within(self : NodeMotion) -> Bool {
+  self.flag(motion_min_w_within)
+}
+
+fn NodeMotion::max_w_within(self : NodeMotion) -> Bool {
+  self.flag(motion_max_w_within)
+}
+
+fn NodeMotion::scroll_across(self : NodeMotion) -> Bool {
+  self.flag(motion_scroll_across)
 }
 
 ///|
 fn NodeMotion::new() -> NodeMotion {
   NodeMotion::{
-    owned: true,
+    motion_flags: motion_owned,
     drawn_words: 0,
     went: Option::None,
-    alpha_animating: false,
     line_gap: Option::None,
     shorter: [],
     shrink_said: Option::None,
     min_w_said: Option::None,
     max_w_said: Option::None,
-    min_w_within: false,
-    max_w_within: false,
-    scroll_across: false,
     scroll_had_siblings: 0,
     scroll_shown: Option::None,
     scroll_by: -1,
@@ -1148,16 +1327,22 @@ fn NodeMotion::new() -> NodeMotion {
     overlay_ground_drawn_fn: Option::None,
     overlay_slots: [],
     overlay_next: 0,
+    ls: 1.0,
+    lpx: 0.0,
+    lpy: 0.0,
+    drawn_box: zero4,
+    left_at: -1.0,
+    scroll_off: Option::None,
   }
 }
 
 // kept across runs: read as the defaults of every node without its own (never written: Node::motion_mut makes one)
-let no_node_motion : NodeMotion = NodeMotion::{ ..NodeMotion::new(), owned: false }
+let no_node_motion : NodeMotion = NodeMotion::{ ..NodeMotion::new(), motion_flags: 0 }
 
 ///|
 /// Its own motion part to write into, made (from the defaults) the first time it is written.
 fn Node::motion_mut(self : Node) -> NodeMotion {
-  if !self.motion.owned {
+  if !self.motion.is_owned() {
     let p = NodeMotion::new()
     self.motion = p
     p
@@ -1193,7 +1378,7 @@ fn Node::set_shrink_said(self : Node, v : Option[Double]) -> Unit {
   }
   if mode == 3 {
     self.motion_mut().shrink_said = v
-  } else if self.motion.owned {
+  } else if self.motion.is_owned() {
     self.motion.shrink_said = Option::None
   }
   self.set_said_mode(node_shrink_said_shift, mode)
@@ -1247,7 +1432,7 @@ fn Node::set_min_w_said(self : Node, v : Option[Option[Double]]) -> Unit {
   let mode = said_w_mode(v)
   if mode == 3 {
     self.motion_mut().min_w_said = v
-  } else if self.motion.owned {
+  } else if self.motion.is_owned() {
     self.motion.min_w_said = Option::None
   }
   self.set_said_mode(node_min_w_said_shift, mode)
@@ -1270,7 +1455,7 @@ fn Node::set_max_w_said(self : Node, v : Option[Option[Double]]) -> Unit {
   let mode = said_w_mode(v)
   if mode == 3 {
     self.motion_mut().max_w_said = v
-  } else if self.motion.owned {
+  } else if self.motion.is_owned() {
     self.motion.max_w_said = Option::None
   }
   self.set_said_mode(node_max_w_said_shift, mode)
@@ -1583,16 +1768,13 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.drawn_words == 0 &&
+  (self.motion_flags & motion_owned.lnot()) == 0 &&
   self.went is Option::None &&
-  self.alpha_animating == false &&
   self.line_gap is Option::None &&
   self.shorter.length() == 0 &&
   self.shrink_said is Option::None &&
   self.min_w_said is Option::None &&
   self.max_w_said is Option::None &&
-  self.min_w_within == false &&
-  self.max_w_within == false &&
-  self.scroll_across == false &&
   self.scroll_had_siblings == 0 &&
   self.scroll_shown is Option::None &&
   self.scroll_by == -1 &&
@@ -1638,7 +1820,16 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.overlay_ground_drawn is Option::None &&
   self.overlay_ground_drawn_fn is Option::None &&
   self.overlay_slots.length() == 0 &&
-  self.overlay_next == 0
+  self.overlay_next == 0 &&
+  self.ls.to_bits() == motion_one_bits &&
+  self.lpx.to_bits() == 0L &&
+  self.lpy.to_bits() == 0L &&
+  self.drawn_box.0.to_bits() == 0L &&
+  self.drawn_box.1.to_bits() == 0L &&
+  self.drawn_box.2.to_bits() == 0L &&
+  self.drawn_box.3.to_bits() == 0L &&
+  self.left_at.to_bits() == motion_left_at_none_bits &&
+  self.scroll_off is Option::None
 }
 
 ///|
@@ -1773,7 +1964,7 @@ fn shared_defaults_intact() -> Bool {
   dead_flex_untouched() &&
   !no_node_input.owned &&
   no_node_input.holds_defaults() &&
-  !no_node_motion.owned &&
+  !no_node_motion.is_owned() &&
   no_node_motion.holds_defaults() &&
   !no_node_life.owned() &&
   no_node_life.holds_defaults() &&
@@ -1810,8 +2001,8 @@ fn shared_defaults_mended() -> String {
     no_node_input.mend_from(NodeInput::new())
     out.push("input")
   }
-  if no_node_motion.owned || !no_node_motion.holds_defaults() {
-    no_node_motion.mend_from(NodeMotion::new())
+  if no_node_motion.is_owned() || !no_node_motion.holds_defaults() {
+    no_node_motion.mend_from(NodeMotion::{ ..NodeMotion::new(), motion_flags: 0 })
     out.push("motion")
   }
   if no_node_life.owned() ||
@@ -2192,7 +2383,7 @@ fn Node::set_over_all(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_drawn_words(self : Node, v : Int) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.drawn_words = v
   } else if v != 0 {
     self.motion_mut().drawn_words = v
@@ -2201,16 +2392,16 @@ fn Node::set_drawn_words(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_alpha_animating(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
-    self.motion.alpha_animating = v
+  if self.motion.is_owned() {
+    self.motion.set_flag(motion_alpha_animating, v)
   } else if v != false {
-    self.motion_mut().alpha_animating = v
+    self.motion_mut().set_flag(motion_alpha_animating, v)
   }
 }
 
 ///|
 fn Node::set_line_gap(self : Node, v : Option[Double]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.line_gap = v
   } else if v is Some(_) {
     self.motion_mut().line_gap = v
@@ -2219,7 +2410,7 @@ fn Node::set_line_gap(self : Node, v : Option[Double]) -> Unit {
 
 ///|
 fn Node::set_shorter(self : Node, v : Array[String]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.shorter = v
   } else if v.length() > 0 {
     self.motion_mut().shorter = v
@@ -2228,34 +2419,34 @@ fn Node::set_shorter(self : Node, v : Array[String]) -> Unit {
 
 ///|
 fn Node::set_min_w_within(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
-    self.motion.min_w_within = v
+  if self.motion.is_owned() {
+    self.motion.set_flag(motion_min_w_within, v)
   } else if v != false {
-    self.motion_mut().min_w_within = v
+    self.motion_mut().set_flag(motion_min_w_within, v)
   }
 }
 
 ///|
 fn Node::set_max_w_within(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
-    self.motion.max_w_within = v
+  if self.motion.is_owned() {
+    self.motion.set_flag(motion_max_w_within, v)
   } else if v != false {
-    self.motion_mut().max_w_within = v
+    self.motion_mut().set_flag(motion_max_w_within, v)
   }
 }
 
 ///|
 fn Node::set_scroll_across(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
-    self.motion.scroll_across = v
+  if self.motion.is_owned() {
+    self.motion.set_flag(motion_scroll_across, v)
   } else if v != false {
-    self.motion_mut().scroll_across = v
+    self.motion_mut().set_flag(motion_scroll_across, v)
   }
 }
 
 ///|
 fn Node::set_scroll_had_siblings(self : Node, v : Int) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.scroll_had_siblings = v
   } else if v != 0 {
     self.motion_mut().scroll_had_siblings = v
@@ -2264,7 +2455,7 @@ fn Node::set_scroll_had_siblings(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_scroll_by(self : Node, v : Int) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.scroll_by = v
   } else if v != -1 {
     self.motion_mut().scroll_by = v
@@ -2273,7 +2464,7 @@ fn Node::set_scroll_by(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_drawn_off(self : Node, v : (Double, Double, Double, Double)) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.drawn_off = v
   } else if v != (0.0, 0.0, 0.0, 0.0) {
     self.motion_mut().drawn_off = v
@@ -2282,7 +2473,7 @@ fn Node::set_drawn_off(self : Node, v : (Double, Double, Double, Double)) -> Uni
 
 ///|
 fn Node::set_moved(self : Node, v : (Double, Double)) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.moved = v
   } else if v != (0.0, 0.0) {
     self.motion_mut().moved = v
@@ -2291,7 +2482,7 @@ fn Node::set_moved(self : Node, v : (Double, Double)) -> Unit {
 
 ///|
 fn Node::set_flip_in(self : Node, v : (Double, Double, Double, Double)) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.flip_in = v
   } else if v != (0.0, 0.0, 1.0, 1.0) {
     self.motion_mut().flip_in = v
@@ -2300,7 +2491,7 @@ fn Node::set_flip_in(self : Node, v : (Double, Double, Double, Double)) -> Unit 
 
 ///|
 fn Node::set_flip_across(self : Node, v : (Double, Double)) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.flip_across = v
   } else if v != (0.0, 0.0) {
     self.motion_mut().flip_across = v
@@ -2309,7 +2500,7 @@ fn Node::set_flip_across(self : Node, v : (Double, Double)) -> Unit {
 
 ///|
 fn Node::set_flip_round(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.flip_round = v
   } else if v is Some(_) {
     self.motion_mut().flip_round = v
@@ -2318,7 +2509,7 @@ fn Node::set_flip_round(self : Node, v : Option[(Double, Double, Double, Double)
 
 ///|
 fn Node::set_moved_holds(self : Node, v : Option[(Double, Double) -> Double]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.moved_holds = v
   } else if v is Some(_) {
     self.motion_mut().moved_holds = v
@@ -2327,7 +2518,7 @@ fn Node::set_moved_holds(self : Node, v : Option[(Double, Double) -> Double]) ->
 
 ///|
 fn Node::set_span(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.span = v
   } else if v != 0.0 {
     self.motion_mut().span = v
@@ -2336,7 +2527,7 @@ fn Node::set_span(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_back_at(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.back_at = v
   } else if v != -1.0 {
     self.motion_mut().back_at = v
@@ -2345,7 +2536,7 @@ fn Node::set_back_at(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_back_from(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.back_from = v
   } else if v != 0.0 {
     self.motion_mut().back_from = v
@@ -2354,7 +2545,7 @@ fn Node::set_back_from(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_clips_said(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.clips_said = v
   } else if v != false {
     self.motion_mut().clips_said = v
@@ -2363,7 +2554,7 @@ fn Node::set_clips_said(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_clips_down(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.clips_down = v
   } else if v != false {
     self.motion_mut().clips_down = v
@@ -2372,7 +2563,7 @@ fn Node::set_clips_down(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_come_open_top(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.come_open_top = v
   } else if v != false {
     self.motion_mut().come_open_top = v
@@ -2381,7 +2572,7 @@ fn Node::set_come_open_top(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_stack(self : Node, v : Int) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.stack = v
   } else if v != -1 {
     self.motion_mut().stack = v
@@ -2390,7 +2581,7 @@ fn Node::set_stack(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_share_route(self : Node, v : Option[FlightRoute]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.share_route = v
   } else if v is Some(_) {
     self.motion_mut().share_route = v
@@ -2399,7 +2590,7 @@ fn Node::set_share_route(self : Node, v : Option[FlightRoute]) -> Unit {
 
 ///|
 fn Node::set_share_stays(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.share_stays = v
   } else if v != false {
     self.motion_mut().share_stays = v
@@ -2408,7 +2599,7 @@ fn Node::set_share_stays(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_share_with_stays(self : Node, v : Bool) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.share_with_stays = v
   } else if v != false {
     self.motion_mut().share_with_stays = v
@@ -2417,7 +2608,7 @@ fn Node::set_share_with_stays(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_share_told(self : Node, v : Option[(Double, Double, (Double) -> Double) -> Unit]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.share_told = v
   } else if v is Some(_) {
     self.motion_mut().share_told = v
@@ -2426,7 +2617,7 @@ fn Node::set_share_told(self : Node, v : Option[(Double, Double, (Double) -> Dou
 
 ///|
 fn Node::set_overlay_alpha(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_alpha = v
   } else if v != 1.0 {
     self.motion_mut().overlay_alpha = v
@@ -2435,7 +2626,7 @@ fn Node::set_overlay_alpha(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_overlay_dx(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_dx = v
   } else if v != 0.0 {
     self.motion_mut().overlay_dx = v
@@ -2444,7 +2635,7 @@ fn Node::set_overlay_dx(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_overlay_dy(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_dy = v
   } else if v != 0.0 {
     self.motion_mut().overlay_dy = v
@@ -2469,7 +2660,7 @@ fn Node::record_placed_overlay(
   (!has_bs || self.motion.placed_beside_ls == bs) {
     return
   }
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.placed_overlay_dx = dx
     self.motion.placed_overlay_dy = dy
     self.motion.placed_beside_ls = bs
@@ -2485,7 +2676,7 @@ fn Node::record_placed_overlay(
 
 ///|
 fn Node::set_overlay_scale(self : Node, v : Double) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_scale = v
   } else if v != 1.0 {
     self.motion_mut().overlay_scale = v
@@ -2494,7 +2685,7 @@ fn Node::set_overlay_scale(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_overlay_ground_drawn(self : Node, v : Option[GroundShape]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_ground_drawn = v
   } else if v is Some(_) {
     self.motion_mut().overlay_ground_drawn = v
@@ -2503,7 +2694,7 @@ fn Node::set_overlay_ground_drawn(self : Node, v : Option[GroundShape]) -> Unit 
 
 ///|
 fn Node::set_overlay_ground_drawn_fn(self : Node, v : Option[(Double, Double, Double, Double) -> GroundShape]) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_ground_drawn_fn = v
   } else if v is Some(_) {
     self.motion_mut().overlay_ground_drawn_fn = v
@@ -2512,7 +2703,7 @@ fn Node::set_overlay_ground_drawn_fn(self : Node, v : Option[(Double, Double, Do
 
 ///|
 fn Node::set_overlay_next(self : Node, v : Int) -> Unit {
-  if self.motion.owned {
+  if self.motion.is_owned() {
     self.motion.overlay_next = v
   } else if v != 0 {
     self.motion_mut().overlay_next = v
@@ -3383,16 +3574,13 @@ fn NodeInput::mend_from(self : NodeInput, d : NodeInput) -> Unit {
 ///|
 fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
   self.drawn_words = d.drawn_words
+  self.motion_flags = d.motion_flags
   self.went = d.went
-  self.alpha_animating = d.alpha_animating
   self.line_gap = d.line_gap
   self.shorter = d.shorter
   self.shrink_said = d.shrink_said
   self.min_w_said = d.min_w_said
   self.max_w_said = d.max_w_said
-  self.min_w_within = d.min_w_within
-  self.max_w_within = d.max_w_within
-  self.scroll_across = d.scroll_across
   self.scroll_had_siblings = d.scroll_had_siblings
   self.scroll_shown = d.scroll_shown
   self.scroll_by = d.scroll_by
@@ -3439,6 +3627,12 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
   self.overlay_ground_drawn_fn = d.overlay_ground_drawn_fn
   self.overlay_slots = d.overlay_slots
   self.overlay_next = d.overlay_next
+  self.ls = d.ls
+  self.lpx = d.lpx
+  self.lpy = d.lpy
+  self.drawn_box = d.drawn_box
+  self.left_at = d.left_at
+  self.scroll_off = d.scroll_off
 }
 
 ///|

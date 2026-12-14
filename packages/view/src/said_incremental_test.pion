@@ -584,7 +584,7 @@ fn said_scroll_check(named : Bool) -> Unit {
     let (t, sc, held, button) = said_scroll_doc(named)
     let c = SaidCheck::new(t)
     let what = if named { "group scrolled" } else { "held scrolled" }
-    let rel_was = match c.mirror.get(NodeId::{ at: button, gen: t.nodes[button].gen }) {
+    let rel_was = match c.mirror.get(NodeId::{ at: button, gen: t.nodes[button].gen() }) {
       Some(k) => k.rel
       None => abort("\{what}: the button never told")
     }
@@ -596,7 +596,7 @@ fn said_scroll_check(named : Bool) -> Unit {
       Some(e) => debug_assert(e.rect.1 == -40.0, "\{what}: what it scrolls read out at \{e.rect.1}")
       None => ()
     }
-    match c.mirror.get(NodeId::{ at: button, gen: t.nodes[button].gen }) {
+    match c.mirror.get(NodeId::{ at: button, gen: t.nodes[button].gen() }) {
       Some(k) => debug_assert(k.rel == rel_was, "\{what}: the button moved in what scrolls it")
       None => abort("\{what}: the button let go of")
     }

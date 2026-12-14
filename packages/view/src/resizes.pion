@@ -179,16 +179,16 @@ pub fn Tree::ground_follows_placed(self : Tree, id : NodeId, holder : NodeId) ->
 /// Node `at` placed: what draws its ground by where the boxes beside it are drawn (View::ground_by_placed, of the box
 /// that lays it out, past any slot) drawn again, its ground alone, no place of it moved (as Tree::flip_in_by's ground).
 fn Tree::placed_told(self : Tree, at : Int) -> Unit {
-  let mut h = self.nodes[at].parent
+  let mut h = self.nodes[at].parent()
   while h >= 0 && self.nodes[h].slot() {
-    h = self.nodes[h].parent
+    h = self.nodes[h].parent()
   }
   guard h >= 0 && collections::ordered_map_get_mapkey(self.placed_followers, h) is Some(fs) else { return }
   for f in fs {
-    if f != at && self.nodes[f].live {
+    if f != at && self.nodes[f].is_live() {
       self.places_rev = self.places_rev + 1
       self.touched(f, words=false, said=false)
-      self.composed.push(NodeId::{ at: f, gen: self.nodes[f].gen })
+      self.composed.push(NodeId::{ at: f, gen: self.nodes[f].gen() })
     }
   }
 }
@@ -231,9 +231,9 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
   } else if across && st.width_kind() != flex::LEN_AUTO {
     "it has a width said, not as wide as what it holds comes out"
   } else {
-    let mut p = n.parent
+    let mut p = n.parent()
     while p >= 0 && self.nodes[p].slot() {
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
     if p < 0 {
       "it is held by nothing that lays it out"
@@ -243,7 +243,7 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
       "what lays it out is a row, which it makes no way along (no structure of the row said so: View::comes)"
     }
   }
-  let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen })
+  let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen() })
   let made_said = if made == "" {
     ""
   } else if part != "" {
@@ -304,7 +304,7 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
     if !cn.slot() {
       rel_y = rel_y + cn.flex.top
     }
-    cur = cn.parent
+    cur = cn.parent()
   }
   if !found || it.flex.height <= 0.5 {
     return 1.0

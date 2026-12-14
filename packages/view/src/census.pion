@@ -41,7 +41,7 @@ fn styled_pt(kind : Int, num : Double) -> Double {
 
 fn tree_styled_walk(out_cap : Array[Styled], self_cap : Tree, at : Int) -> Unit {
   let n = self_cap.nodes[at]
-  if !n.live {
+  if !n.is_live() {
     return
   }
   let l = n.look

@@ -324,7 +324,7 @@ fn Tree::combobox_scope_bump_subtree(self : Tree, root : Int) -> Unit {
       continue
     }
     let n = self.nodes[at]
-    if !n.live {
+    if !n.is_live() {
       continue
     }
     self.combobox_scope_bump(at)
@@ -395,14 +395,14 @@ pub fn View::combobox_scope(self : View) -> Option[ComboboxScope] {
   let nlen = nodes.length()
   if self.live() is Some(first_n) {
     tree.combobox_scope_watch(self.at)
-    let mut cur = first_n.parent
+    let mut cur = first_n.parent()
     while cur >= 0 && cur < nlen {
       let n = nodes[cur]
-      if !n.live {
+      if !n.is_live() {
         break
       }
       tree.combobox_scope_watch(cur)
-      cur = n.parent
+      cur = n.parent()
     }
   }
   self.lent(combobox_scope_key)
@@ -694,7 +694,7 @@ fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
   if n.hosted() || at == 0 {
     return false
   }
-  n.input.said is Some(_) || (n.parent >= 0 && self.nodes[n.parent].scroll_held() == at)
+  n.input.said is Some(_) || (n.parent() >= 0 && self.nodes[n.parent()].scroll_held() == at)
 }
 
 ///|
@@ -719,21 +719,21 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   if sticks_any || !self.said_sticky_dy.is_empty() {
     let cur_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
     if !self.stickies.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
-      if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == e.0 {
+      if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
         let (_, py, _, _) = self.projected(at)
-        let mut sh = self.nodes[at].parent
+        let mut sh = self.nodes[at].parent()
         while sh >= 0 && sh < self.nodes.length() {
-          if self.nodes[sh].scroll_off is Some(_) {
+          if self.nodes[sh].motion.scroll_off is Some(_) {
             break
           }
-          sh = self.nodes[sh].parent
+          sh = self.nodes[sh].parent()
         }
         let hy = if sh >= 0 { self.projected(sh).1 } else { 0.0 }
         cur_dy.set(at, py - hy)
       }
     }, None => break } } }
     if !self.section_stickies.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
-      if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == g {
+      if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == g {
         let dy = self.section_sticky_dy(at)
         if dy != 0.0 || collections::ordered_map_contains_mapkey(self.said_sticky_dy, at) {
           cur_dy.set(at, dy)
@@ -748,7 +748,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
         }
       }, None => break } } }
       if !self.said_sticky_dy.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (iter_4.next)() { Some((at, _)) => {
-        if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].live {
+        if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() {
           self.said_marked(at, words=false, state=true)
         }
       }, None => break } } }
@@ -763,7 +763,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   self.said_revs = self.said_revs + 1
   self.kids_seek_invalidate()
   let entries : Array[SaidEntry] = []
-  guard self.nodes.length() > 0 && self.nodes[0].live else { return SaidPass::{ entries: entries, root: Some([]) } }
+  guard self.nodes.length() > 0 && self.nodes[0].is_live() else { return SaidPass::{ entries: entries, root: Some([]) } }
   let modal = match self.modal_top() {
     Some(m) => (m.at, m.gen)
     Option::None => (-1, -1)
@@ -792,7 +792,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   // (one read out: what it says, what it is called and what it holds where `words`, `kids`)
   let entry = fn(at : Int, parent : Option[NodeId], x : Double, y : Double, s : Double, words : Bool, kids : Bool) {
     let n = self.nodes[at]
-    let id = NodeId::{ at: at, gen: n.gen }
+    let id = NodeId::{ at: at, gen: n.gen() }
     visited.set(at, true)
     let crossed = signals::ref_new(false)
     let label = match n.input.said {
@@ -819,13 +819,13 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     }
     // (what names it or what it holds an old view's: worked out again each pass; neither, not while both were)
     if crossed.v {
-      self.said_again.set(at, n.gen)
+      self.said_again.set(at, n.gen())
     } else if words && kids {
       self.said_again.remove(at)
     }
     // (what a column scrolls, whether it says what it is or not: where it was read out kept, to be read out again where
     // it is scrolled elsewhere, what it holds where it is in it as it was)
-    if n.parent >= 0 && self.nodes[n.parent].scroll_held() == at {
+    if n.parent() >= 0 && self.nodes[n.parent()].scroll_held() == at {
       self.said_helds.set(at, self.said_held_seen(id, parent))
     }
     let rect = if n.content_ready() {
@@ -852,26 +852,26 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   // (what was not gone through: where what names it or what it holds is an old view's, and what moves as a column
   // scrolls, as it is now; those no more read out let be)
   let shown = fn(at : Int, gen : Int) {
-    if at <= 0 || at >= self.nodes.length() || self.nodes[at].gen != gen || !read(at) || !known(NodeId::{ at: at, gen: gen }) {
+    if at <= 0 || at >= self.nodes.length() || self.nodes[at].gen() != gen || !read(at) || !known(NodeId::{ at: at, gen: gen }) {
       return false
     }
     let mut i = at
     while i >= 0 {
       let m = self.nodes[i]
-      if !m.live || m.out() || m.input.bit(input_said_hidden) || m.left_at >= 0.0 || m.input.bones != 0L {
+      if !m.is_live() || m.out() || m.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.input.bones != 0L {
         return false
       }
-      i = m.parent
+      i = m.parent()
     }
     true
   }
   let parent_of = fn(at : Int) -> Option[NodeId] {
-    let mut i = self.nodes[at].parent
+    let mut i = self.nodes[at].parent()
     while i > 0 {
       if read(i) {
-        return Some(NodeId::{ at: i, gen: self.nodes[i].gen })
+        return Some(NodeId::{ at: i, gen: self.nodes[i].gen() })
       }
-      i = self.nodes[i].parent
+      i = self.nodes[i].parent()
     }
     Option::None
   }
@@ -903,7 +903,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       continue
     }
     let n = self.nodes[at]
-    if !shown(at, gen) || n.parent < 0 || self.nodes[n.parent].scroll_held() != at {
+    if !shown(at, gen) || n.parent() < 0 || self.nodes[n.parent()].scroll_held() != at {
       self.said_helds.remove(at)
       continue
     }
@@ -931,7 +931,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       }
     }
     if crossed.v {
-      self.said_again.set(0, self.nodes[0].gen)
+      self.said_again.set(0, self.nodes[0].gen())
     } else {
       self.said_again.remove(0)
     }
@@ -975,12 +975,12 @@ fn said_order_walk_fast(
   // (left out of its row: none of it read out, Tree::out_at; nor where it is said to be laid out nowhere now
   // (View::laid_nowhere), as what it says is as of now, before the layout that leaves it out: never what it says now
   // where it was laid out before)
-  if !n.live || n.out() || n.flex.style.display() == flex::DisplayNone {
+  if !n.is_live() || n.out() || n.flex.style.display() == flex::DisplayNone {
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)
-  let hid = hid || n.input.bit(input_said_hidden) || n.left_at >= 0.0 || n.input.bones != 0L
-  let cur_pressless_own = pressless_own || n.left_at >= 0.0 || n.inert() || n.input.bones != 0L
+  let hid = hid || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.bones != 0L
+  let cur_pressless_own = pressless_own || n.left_at() >= 0.0 || n.inert() || n.input.bones != 0L
   let cur_in_modal = in_modal || at == modal_at
   let cur_fast = fast_proj && n.motion.lift is Option::None
   let mut cur_x = px
@@ -989,10 +989,10 @@ fn said_order_walk_fast(
   let mut cur_dy = pdy
   let mut cur_s = ps
   if cur_fast && !n.slot() {
-    let (sx, sy) = if n.scroll_off is Some(_) { self.scroll_off_now(n) } else { (0.0, 0.0) }
-    let ms = n.ls
-    let bdx = n.lx + sx + (1.0 - ms) * n.lpx
-    let bdy = n.ly + sy + (1.0 - ms) * n.lpy
+    let (sx, sy) = if n.motion.scroll_off is Some(_) { self.scroll_off_now(n) } else { (0.0, 0.0) }
+    let ms = n.ls()
+    let bdx = n.lx + sx + (1.0 - ms) * n.lpx()
+    let bdy = n.ly + sy + (1.0 - ms) * n.lpy()
     cur_x = px + ps * bdx
     cur_y = py + ps * bdy
     cur_dx = pdx + ps * (bdx + n.look.extra_part.drawn_off.0)
@@ -1002,7 +1002,7 @@ fn said_order_walk_fast(
   let mut next_parent = parent
   let mut next_depth = depth
   if n.input.said is Some(_) || n.hosted() {
-    let id = NodeId::{ at: at, gen: n.gen }
+    let id = NodeId::{ at: at, gen: n.gen() }
     let rect = if anc_out {
       (0.0, 0.0, 0.0, 0.0)
     } else {
@@ -1046,10 +1046,10 @@ fn said_order_walk_fast(
     for k in layers {
       let kn = self.nodes[k]
       let k_stack = if kn.input.bit(input_over_all) { 2147483647 } else { kn.motion.stack }
-      let (k_pressless, k_anc_out) = if kn.parent == 0 {
+      let (k_pressless, k_anc_out) = if kn.parent() == 0 {
         (cur_pressless_own, anc_out)
       } else {
-        (cur_pressless_own || self.pressless_own_at(kn.parent), anc_out || self.out_at(kn.parent))
+        (cur_pressless_own || self.pressless_own_at(kn.parent()), anc_out || self.out_at(kn.parent()))
       }
       said_order_walk_fast(
         out,
@@ -1115,7 +1115,7 @@ fn words_within_walk_fast(
   can_draw : Bool,
 ) -> Unit {
   let n = self.nodes[at]
-  if can_draw && n.live && n.content_ready() {
+  if can_draw && n.is_live() && n.content_ready() {
     // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
     match n.content {
       Some(c) => put(if c.words_breaks { c.words } else { set(c.words, c.words_look) })
@@ -1124,17 +1124,17 @@ fn words_within_walk_fast(
   }
   for k in self.kids_in_order(at) {
     let kn = self.nodes[k]
-    if !kn.live || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at >= 0.0 || kn.input.bones != 0L {
+    if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.bones != 0L {
       continue
     }
     match kn.input.said {
       Some(s) if s.label != "" => put(s.label)
       _ =>
       if kn.hosted() {
-        put(hosted(NodeId::{ at: k, gen: kn.gen }))
+        put(hosted(NodeId::{ at: k, gen: kn.gen() }))
       } else {
-        let k_can_draw = if at == 0 && kn.parent != 0 {
-          can_draw && !self.out_at(kn.parent)
+        let k_can_draw = if at == 0 && kn.parent() != 0 {
+          can_draw && !self.out_at(kn.parent())
         } else {
           can_draw
         }
@@ -1146,10 +1146,10 @@ fn words_within_walk_fast(
 
 fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
   let kn = self_cap_1.nodes[k]
-  if !kn.live || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at >= 0.0 || kn.input.bones != 0L {
+  if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.bones != 0L {
     return
   }
-  let id = NodeId::{ at: k, gen: kn.gen }
+  let id = NodeId::{ at: k, gen: kn.gen() }
   if kn.hosted() {
     out.push(SaidKid::Hosts(id))
     crossed.v = true
@@ -1164,7 +1164,7 @@ fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : 
 
 fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, known_cap : (NodeId) -> Bool, read_cap_2 : (Int) -> Bool, seen_cap : Int, self_cap_2 : Tree, sticks_any_cap : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
   let n = self_cap_2.nodes[at]
-  if !n.live || n.out() || n.input.bit(input_said_hidden) || n.left_at >= 0.0 || n.input.bones != 0L {
+  if !n.is_live() || n.out() || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)
@@ -1182,20 +1182,20 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
     (px, py, ps, held_y, held_s, held_lh)
   } else {
     if sticks_any_cap {
-      if n.scroll_off is Some(_) {
+      if n.motion.scroll_off is Some(_) {
         ry = py
         rs = ps
         ex = 0.0
       }
       match collections::ordered_map_get_mapkey(self_cap_2.sticky_extra, at) {
-        Some((g, e)) if g == n.gen => ex = e
+        Some((g, e)) if g == n.gen() => ex = e
         _ => ()
       }
     }
     let (sx, sy) = self_cap_2.scroll_off_now(n)
-    let nx = px + ps * (n.lx + sx + (1.0 - n.ls) * n.lpx)
-    let mut ny = py + ps * (n.ly + sy + (1.0 - n.ls) * n.lpy)
-    let ns = ps * n.ls
+    let nx = px + ps * (n.lx + sx + (1.0 - n.ls()) * n.lpx())
+    let mut ny = py + ps * (n.ly + sy + (1.0 - n.ls()) * n.lpy())
+    let ns = ps * n.ls()
     if sticks_any_cap && at != 0 {
       let dy = self_cap_2.sticky_offset_for(at, n, ny, ns, ry, rs, held_y, held_s, held_lh, ex)
       if dy != 0.0 {
@@ -1207,11 +1207,11 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
   let mut up = parent
   let mut all = all
   if read_cap_2(at) {
-    let id = NodeId::{ at: at, gen: n.gen }
+    let id = NodeId::{ at: at, gen: n.gen() }
     // (new to what is told: all of it)
     let fresh = all || !known_cap(id)
     all = fresh
-    let again = collections::ordered_map_get_mapkey(self_cap_2.said_again, at) == Some(n.gen)
+    let again = collections::ordered_map_get_mapkey(self_cap_2.said_again, at) == Some(n.gen())
     entry_cap(at, parent, x, y, s, fresh || n.words_rev() > seen_cap || again, fresh || n.kids_rev() > seen_cap || again)
     up = Some(id)
   }
@@ -1222,7 +1222,7 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
 
 fn tree_said_pass_says_any(self_cap_3 : Tree, k : Int) -> Bool {
   let n = self_cap_3.nodes[k]
-  if !n.live || n.out() {
+  if !n.is_live() || n.out() {
     return false
   }
   if n.input.said is Some(_) || n.hosted() {

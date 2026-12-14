@@ -56,7 +56,7 @@ fn Tree::in_use_at(self : Tree, at : Int) -> Bool {
     if self.nodes[i].input.bit(input_behind) {
       return false
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   true
 }

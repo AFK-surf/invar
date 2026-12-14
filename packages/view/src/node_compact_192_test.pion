@@ -1,0 +1,243 @@
+// view::Node in one 192-byte slab object (21 words): its generation and what holds it in one word (`gen_parent`),
+// whether it lives one of its marks (`node_live`), and what few nodes have (where it was scaled about and how much, its
+// drawn box, since when it is leaving, how its offset scrolls) in its motion part, made only as a value other than the
+// default is written.
+
+import "signals"
+
+let c192_ints : Array[Int] = [-1, -2, 0, 1, 7, 2147483647, -2147483648]
+
+fn c192_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+// A root holding `rows` rows of a label each, and a list scrolling down with `rows` rows of its own.
+fn c192_tree(rows : Int, held_at : signals::Ref[Int], list_at : signals::Ref[Int], sc : Scroll) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(300.0).height(600.0)
+    for i in 0..<rows {
+      root.box(fn(r : View) { r.height(20.0).box(fn(l : View) { l.words("row \{i}") |> ignore }) |> ignore })
+    }
+    root.box(fn(col : View) {
+      list_at.v = col.at
+      col.height(100.0).scrolls(sc, fn(held : View) {
+        held_at.v = held.at
+        for i in 0..<rows {
+          held.box(fn(r : View) { r.height(20.0).words("item \{i}") |> ignore })
+        }
+      })
+      |> ignore
+    })
+  })
+  t.frame(300.0, 600.0, now=0.0)
+  t
+}
+
+///|
+test "node compact 192: gen and parent share one word, each written alone, -1 and negatives read back exactly" {
+  let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
+  let root = t.nodes[0]
+  c192_check(root.parent() == -1 && root.gen() == 0, "root: held by none, generation 0")
+  let kid = t.nodes[root.kids_raw[0]]
+  c192_check(kid.parent() == 0 && kid.gen() == 0, "kid held by the root")
+  for g in c192_ints {
+    for p in c192_ints {
+      kid.set_gen(g)
+      kid.set_parent(p)
+      c192_check(kid.gen() == g && kid.parent() == p, "gen \{g} parent \{p}: \{kid.gen()} \{kid.parent()}")
+      kid.set_gen(g + 1)
+      c192_check(kid.gen() == g + 1 && kid.parent() == p, "gen counted up beside parent \{p}")
+      kid.set_parent(-1)
+      c192_check(kid.gen() == g + 1 && kid.parent() == -1, "parent -1 beside gen \{g + 1}")
+    }
+  }
+  kid.set_gen(0)
+  kid.set_parent(0)
+  t.dispose()
+}
+
+///|
+test "node compact 192: a slot made again counts its generation up and takes its new parent, nothing else of the old" {
+  let shown = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(a : View) {
+      a.show(fn() { shown.get() }, fn(s : View) { s.box(fn(b : View) { ids.push(b.id()) }) |> ignore })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let first = ids[ids.length() - 1]
+  let n = t.nodes[first.at]
+  let parent = n.parent()
+  c192_check(n.is_live() && parent >= 0 && n.gen() == first.gen, "made")
+  for round in 1..=3 {
+    shown.set(false)
+    t.frame(200.0, 200.0, now=round.to_double() * 32.0)
+    c192_check(!n.is_live() && n.parent() == -1, "round \{round}: let go, held by none")
+    shown.set(true)
+    t.frame(200.0, 200.0, now=round.to_double() * 32.0 + 16.0)
+    let again = ids[ids.length() - 1]
+    c192_check(again.at == first.at, "round \{round}: the same slot")
+    c192_check(n.is_live() && n.gen() == first.gen + round && again.gen == n.gen(), "round \{round}: generation counted up")
+    c192_check(n.parent() == parent && n.draw_id == again, "round \{round}: held where it was made, its id its own")
+    c192_check(!n.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "round \{round}: no motion part made")
+  }
+  t.dispose()
+}
+
+///|
+test "node compact 192: live is a mark of its own, kept apart from every other mark and from what clears them" {
+  let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
+  let n = t.nodes[t.nodes[0].kids_raw[0]]
+  c192_check(n.is_live() && n.draw_flag(node_live), "made live")
+  c192_check((node_held_flags & node_live) == 0L && (content_flags & node_live) == 0L, "not one of the held or content flags")
+  let was = n.draw_flags
+  for i in 0..<64 {
+    let m = 1L << i
+    if m == node_live {
+      continue
+    }
+    let had = n.draw_flag(m)
+    n.set_draw_flag(m, !had)
+    c192_check(n.is_live(), "mark \{i} flipped: still live")
+    n.set_draw_flag(m, had)
+  }
+  c192_check(n.draw_flags == was, "every mark put back")
+  n.set_live(false)
+  c192_check(!n.is_live() && n.draw_flags == (was & node_live.lnot()), "set dead: only the live mark changed")
+  n.set_live(true)
+  c192_check(n.draw_flags == was, "set live again: as it was")
+  // (what clears content's marks and a dead slot's held marks keeps it)
+  n.draw_flags = n.draw_flags | content_flags | node_held_flags
+  n.clear_content()
+  c192_check(n.is_live(), "content cleared: still live")
+  n.draw_flags = n.draw_flags & node_held_flags.lnot()
+  c192_check(n.is_live(), "held marks cleared: still live")
+  n.draw_flags = was
+  t.dispose()
+  c192_check(!n.is_live(), "a tree let go: none live")
+}
+
+///|
+test "node compact 192: defaults written back make no motion part; any other value makes one and reads back" {
+  let t = Tree::new(fn(root : View) { root.box(fn(_) { }) |> ignore })
+  t.frame(100.0, 100.0, now=0.0)
+  let n = t.nodes[t.nodes[0].kids_raw[0]]
+  c192_check(!n.motion.is_owned() && !n.input.owned, "plain: no parts of its own")
+  c192_check(n.ls() == 1.0 && n.lpx() == 0.0 && n.lpy() == 0.0 && n.drawn_box() == zero4, "defaults read")
+  c192_check(n.left_at() == -1.0 && n.motion.scroll_off is None, "not leaving, no scroll offset")
+  n.set_ls(1.0)
+  n.set_lpx(0.0)
+  n.set_lpy(0.0)
+  n.set_drawn_box((0.0, 0.0, 0.0, 0.0))
+  n.set_left_at(-1.0)
+  n.set_scroll_off(Option::None)
+  t.left_at_set(n, -1.0)
+  c192_check(!n.motion.is_owned() && !n.input.owned, "defaults written back: still no part of its own")
+  c192_check(physical_equal(n.motion, no_node_motion), "the shared motion part read")
+  let writes : Array[(String, (Node) -> Unit, (Node) -> Bool)] = [
+    ("ls", fn(m) { m.set_ls(0.5) }, fn(m) { m.ls() == 0.5 }),
+    ("lpx", fn(m) { m.set_lpx(12.0) }, fn(m) { m.lpx() == 12.0 }),
+    ("lpx -0", fn(m) { m.set_lpx(-0.0) }, fn(m) { m.lpx().to_bits() == (-0.0).to_bits() }),
+    ("lpy", fn(m) { m.set_lpy(-3.0) }, fn(m) { m.lpy() == -3.0 }),
+    ("drawn_box", fn(m) { m.set_drawn_box((1.0, 2.0, 3.0, 4.0)) }, fn(m) { m.drawn_box() == (1.0, 2.0, 3.0, 4.0) }),
+    ("left_at", fn(m) { m.set_left_at(40.0) }, fn(m) { m.left_at() == 40.0 }),
+    (
+      "scroll_off",
+      fn(m) { m.set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { 5.0 } })) },
+      fn(m) { m.motion.scroll_off is Some(_) },
+    ),
+  ]
+  for w in writes {
+    let held : Array[View] = []
+    let u = Tree::new(fn(root : View) { root.box(fn(b : View) { held.push(b) }) |> ignore })
+    u.frame(100.0, 100.0, now=0.0)
+    let m = u.nodes[held[0].at]
+    c192_check(!m.motion.is_owned(), w.0 + ": none before")
+    (w.1)(m)
+    c192_check(m.motion.is_owned() && (w.2)(m), w.0 + ": made and read back")
+    c192_check(!m.input.owned, w.0 + ": no input part made for it")
+    c192_check(no_node_motion.holds_defaults() && !no_node_motion.is_owned(), w.0 + ": shared one untouched")
+    u.dispose()
+  }
+  t.dispose()
+  c192_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node compact 192: leaving counted once; its motion part let go with it, the slot made again reads the defaults" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) { root.box(fn(b : View) { held.push(b) }) |> ignore })
+  t.frame(100.0, 100.0, now=0.0)
+  let n = t.nodes[held[0].at]
+  let marks = t.perf_aux().pressless_marks
+  t.left_at_set(n, 10.0)
+  c192_check(n.left_at() == 10.0 && n.motion.is_owned(), "leaving: kept in its motion part")
+  c192_check(t.perf_aux().pressless_marks == marks + 1, "counted once")
+  t.left_at_set(n, 20.0)
+  c192_check(t.perf_aux().pressless_marks == marks + 1, "leaving again: not counted twice")
+  t.left_at_set(n, -1.0)
+  c192_check(n.left_at() == -1.0 && t.perf_aux().pressless_marks == marks, "back: uncounted")
+  n.let_go_held()
+  c192_check(!n.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "let go: the shared defaults read")
+  t.dispose()
+  c192_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node compact 192: a scroll list's held keeps its offset in the motion part it has; plain rows make no part" {
+  let held_at = signals::ref_new(-1)
+  let list_at = signals::ref_new(-1)
+  let sc = Scroll::list()
+  let t = c192_tree(30, held_at, list_at, sc)
+  let h = t.nodes[held_at.v]
+  c192_check(h.motion.scroll_off is Some(_) && h.motion.is_owned() && h.motion.scroll_by == list_at.v, "held: offset beside scroll_by")
+  let mut plain = 0
+  for i in 0..<t.nodes.length() {
+    let n = t.nodes[i]
+    if i == held_at.v || i == list_at.v || !n.is_live() {
+      continue
+    }
+    plain = plain + 1
+    c192_check(n.motion.scroll_off is None, "node \{i}: no scroll offset")
+    c192_check(!n.motion.is_owned(), "node \{i}: no motion part")
+    c192_check(n.ls() == 1.0 && n.lpx() == 0.0 && n.lpy() == 0.0 && n.left_at() == -1.0, "node \{i}: defaults read")
+  }
+  c192_check(plain >= 60, "rows and labels walked: \{plain}")
+  // (scrolled: the offset read as it is drawn, still no part made for any row)
+  sc.put(200.0)
+  t.frame(300.0, 600.0, now=16.0)
+  for i in 0..<t.nodes.length() {
+    if i != held_at.v && i != list_at.v && t.nodes[i].is_live() {
+      c192_check(!t.nodes[i].motion.is_owned(), "scrolled: node \{i} no motion part")
+    }
+  }
+  t.dispose()
+  c192_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node compact 192: scaled about its middle keeps where and how much; back to 1 keeps its part, drawn the same" {
+  let scale = signals::signal(1.0)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(100.0).height(40.0).scale(fn() { scale.get() }) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=0.0)
+  let n = t.nodes[held[0].at]
+  c192_check(!n.motion.is_owned() && n.lpx() == 0.0 && n.lpy() == 0.0, "as big as laid out: its pivot kept as none")
+  scale.set(0.5)
+  t.frame(300.0, 300.0, now=16.0)
+  c192_check(n.motion.is_owned() && n.ls() == 0.5, "scaled: \{n.ls()}")
+  c192_check(n.lpx() == 50.0 && n.lpy() == 20.0, "about its middle: \{n.lpx()} \{n.lpy()}")
+  scale.set(1.0)
+  t.frame(300.0, 300.0, now=32.0)
+  c192_check(n.ls() == 1.0 && n.lpx() == 50.0 && n.lpy() == 20.0, "back: its own part keeps the pivot")
+  t.dispose()
+}

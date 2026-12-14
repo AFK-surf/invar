@@ -334,7 +334,7 @@ test "bars_near_told: a column let go of dropped; one mounted as another is told
   t.frame(400.0, 200.0, now=48.0)
   for e in t.bar_cols {
     let n = t.nodes[e.0]
-    debug_assert(n.live && n.gen == e.1, "only live columns kept (\{vhz_pairs(t.bar_cols)})")
+    debug_assert(n.is_live() && n.gen() == e.1, "only live columns kept (\{vhz_pairs(t.bar_cols)})")
   }
   debug_assert(t.bar_cols.length() == 1, "b dropped (\{vhz_pairs(t.bar_cols)})")
   // (back off a's edge: b mounted again as a is told, kept)
@@ -634,9 +634,9 @@ test "inset_across_raw says what inset_across said of the Dim, every kind, NaN o
 // Tree::capped_applied's most width as it was said with Dims (before), of node `at` as it stands.
 fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
   let n = t.nodes[at]
-  let mut p = n.parent
+  let mut p = n.parent()
   while p >= 0 && t.nodes[p].slot() {
-    p = t.nodes[p].parent
+    p = t.nodes[p].parent()
   }
   let in_column = p >= 0 && !((match t.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
@@ -645,7 +645,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
     Some(Some(w)) => Some(w)
     _ => None
   }
-  if ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within {
+  if ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within() {
     match said {
       Some(w) => .Within(w)
       None => .Pct(100.0)
@@ -664,7 +664,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
 fn vhz_ref_give_way(t : Tree, at : Int) -> flex::Dim {
   let n = t.nodes[at]
   match n.min_w_said() {
-    Some(Some(w)) => if n.motion.min_w_within { .Within(w) } else { .Pt(w) }
+    Some(Some(w)) => if n.motion.min_w_within() { .Within(w) } else { .Pt(w) }
     _ => .Auto
   }
 }

@@ -78,16 +78,16 @@ pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
       return Some(value)
     }
     guard self.live() is Some(first_n) else { return Option::None }
-    let mut cur = first_n.parent
+    let mut cur = first_n.parent()
     while cur >= 0 && cur < nlen {
       let n = nodes[cur]
-      if !n.live {
+      if !n.is_live() {
         return Option::None
       }
-      if cur == lat && n.gen == lgen {
+      if cur == lat && n.gen() == lgen {
         return Some(value)
       }
-      cur = n.parent
+      cur = n.parent()
     }
     return Option::None
   }
@@ -98,20 +98,20 @@ pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
     }
   }
   guard self.live() is Some(first_n) else { return Option::None }
-  let mut cur = first_n.parent
+  let mut cur = first_n.parent()
   while cur >= 0 && cur < nlen {
     let n = nodes[cur]
-    if !n.live {
+    if !n.is_live() {
       return Option::None
     }
-    let gen = n.gen
+    let gen = n.gen()
     for j in 0..<n_lenders {
       let (lender, value) = lenders[j]
       if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
         return Some(value)
       }
     }
-    cur = n.parent
+    cur = n.parent()
   }
   Option::None
 }
@@ -177,7 +177,7 @@ pub fn Tree::seen_bounds(self : Tree, id : NodeId) -> (Double, Double, Double, D
   if id.at < 0 || id.at >= self.nodes.length() {
     return b
   }
-  let mut i = self.nodes[id.at].parent
+  let mut i = self.nodes[id.at].parent()
   while i >= 0 {
     let n = self.nodes[i]
     if n.look.clips() {
@@ -185,7 +185,7 @@ pub fn Tree::seen_bounds(self : Tree, id : NodeId) -> (Double, Double, Double, D
       let (x1, y1) = (x + n.flex.width * sc, y + n.flex.height * sc)
       b = (dmax(b.0, x), dmax(b.1, y), dmin(b.2, x1), dmin(b.3, y1))
     }
-    i = n.parent
+    i = n.parent()
   }
   b
 }
@@ -217,7 +217,7 @@ pub fn View::shown_nowhere(self : View) -> Bool {
 fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : signals::Ref[Double], left_cap : Double, lo_cap : signals::Ref[Double], right_cap : Double, self_cap : View, top_cap_1 : Double, at : Int) -> Unit {
   let v = self_cap.tree.handle(at)
   let n = self_cap.tree.nodes[at]
-  if !n.live || n.out() || n.look.alpha <= 0.0 {
+  if !n.is_live() || n.out() || n.look.alpha <= 0.0 {
     return
   }
   match but_cap {

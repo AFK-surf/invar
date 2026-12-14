@@ -37,12 +37,12 @@ fn Tree::on_own_way(self : Tree, q : Int, t : Double) -> Bool {
 /// What Tree::on_way_at looks at after node `q`, laid over what holds it (View::over): the box it is placed by, past
 /// the slots between, but no further than `within`; never pushed by what flows beside it or beside them.
 fn Tree::over_holder(self : Tree, q : Int, within : Int) -> Int {
-  let mut p = self.nodes[q].parent
+  let mut p = self.nodes[q].parent()
   while p >= 0 && p < self.nodes.length() && self.nodes[p].slot() {
     if p == within {
       break
     }
-    p = self.nodes[p].parent
+    p = self.nodes[p].parent()
   }
   p
 }
@@ -70,7 +70,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
     if q == within {
       return false
     }
-    let mut p = n.parent
+    let mut p = n.parent()
     if !n.slot() && n.flex.style.position() == flex::PositionType::Absolute {
       p = self.over_holder(q, within)
     } else if p >= 0 && p < self.nodes.length() {
@@ -136,7 +136,7 @@ fn Tree::comes_end_flow(self : Tree, at : Int) -> Double {
 fn View::carried_by(self : View, ends : () -> Double) -> Unit {
   guard self.live() is Some(n) else { return }
   let m = self.tree.carried
-  let gen = n.gen
+  let gen = n.gen()
   let said = match collections::ordered_map_get_mapkey(m, self.at) {
     Some((g, _)) => g == gen
     Option::None => false
@@ -157,7 +157,7 @@ fn View::carried_by(self : View, ends : () -> Double) -> Unit {
 /// When the way carrying node `at` as it is now is over (Tree::on_way_at): none where none was said of this making of it.
 fn Tree::carried_ends(self : Tree, at : Int) -> Option[() -> Double] {
   match collections::ordered_map_get_mapkey(self.carried, at) {
-    Some((g, ends)) if at < self.nodes.length() && self.nodes[at].gen == g => Some(ends)
+    Some((g, ends)) if at < self.nodes.length() && self.nodes[at].gen() == g => Some(ends)
     _ => Option::None
   }
 }

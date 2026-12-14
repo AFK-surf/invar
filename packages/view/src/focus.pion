@@ -114,7 +114,7 @@ fn Tree::is_focus_within(self : Tree, at : Int) -> Bool {
         if i == at {
           return true
         }
-        i = self.nodes[i].parent
+        i = self.nodes[i].parent()
       }
       false
     }
@@ -128,11 +128,11 @@ fn Tree::collect_focus_chain(self : Tree, target : Option[NodeId], out : Array[N
       let mut i = to.at
       while i >= 0 && i < self.nodes.length() {
         let m = self.nodes[i]
-        if !m.live {
+        if !m.is_live() {
           break
         }
-        out.push(NodeId::{ at: i, gen: m.gen })
-        i = m.parent
+        out.push(NodeId::{ at: i, gen: m.gen() })
+        i = m.parent()
       }
     }
     _ => ()
@@ -258,7 +258,7 @@ fn Tree::focus_lost_in(self : Tree, at : Int) -> Unit {
       under = true
       break
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   if !under {
     return
@@ -316,7 +316,7 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : (
         while i >= 0 && self.focus_row_list is Option::None {
           match collections::ordered_map_get_mapkey(self.rows_named, i) {
             Some(r) => self.focus_row_list = Some(r.0)
-            Option::None => i = self.nodes[i].parent
+            Option::None => i = self.nodes[i].parent()
           }
         }
         if self.focus_row_list is Some(_) {
@@ -518,9 +518,9 @@ fn Tree::inputs_told_each(self : Tree) -> Unit {
     // for each change's node and carried down what it holds, not asked again of each all the way up)
     let plain = self.modals.is_empty() && self.held_under_now() == -2
     for at in todo {
-      guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { continue }
+      guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { continue }
       if plain {
-        let p = self.nodes[at].parent
+        let p = self.nodes[at].parent()
         self.inputs_down(at, p >= 0 && self.pressless_own_at(p))
       } else {
         self.inputs_each(at)
@@ -545,9 +545,9 @@ fn Tree::inputs_told_each(self : Tree) -> Unit {
 /// holds it takes no press (`above`: leaving, said to take none, left out, in its bones), else as it says itself.
 fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
   let n = self.nodes[at]
-  guard n.live else { return }
+  guard n.is_live() else { return }
   self.work.inputs_walked += 1
-  let off = above || n.left_at >= 0.0 || n.inert() || n.out() || n.input.bones != 0L
+  let off = above || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bones != 0L
   match n.input.input_cell {
     Some(s) => s.set(!off)
     Option::None => ()
@@ -563,7 +563,7 @@ fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
 /// of the modal layers.
 fn Tree::inputs_each(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  guard n.live else { return }
+  guard n.is_live() else { return }
   self.work.inputs_walked += 1
   match n.input.input_cell {
     Some(s) => s.set(!self.pressless_at(at))
@@ -667,11 +667,11 @@ pub fn Tree::opener_of(self : Tree, layer : NodeId) -> Option[Opener] {
   guard self.alive_id(layer) else { return Option::None }
   let mut i = layer.at
   while i >= 0 {
-    match self.layer_openers.get(NodeId::{ at: i, gen: self.nodes[i].gen }) {
+    match self.layer_openers.get(NodeId::{ at: i, gen: self.nodes[i].gen() }) {
       Some(o) => return Some(o)
       Option::None => ()
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   Option::None
 }
@@ -895,11 +895,11 @@ pub fn Tree::focus_park(self : Tree, id : NodeId, visible : Bool) -> Unit {
 }
 fn tree_focus_order_walk(out_cap : Array[FocusAt], self_cap : Tree, at : Int) -> Unit {
   let n = self_cap.nodes[at]
-  if !n.live {
+  if !n.is_live() {
     return
   }
   if (n.hosted() || (n.input.bit(input_focusable) && n.input.bit(input_focus_tab))) && self_cap.keys_at(at) {
-    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen }, hosted: n.hosted(), keys: n.input.focus_keys })
+    out_cap.push(FocusAt::{ id: NodeId::{ at: at, gen: n.gen() }, hosted: n.hosted(), keys: n.input.focus_keys })
   }
   for k in self_cap.kids_in_order(at) {
     tree_focus_order_walk(out_cap, self_cap, k)
