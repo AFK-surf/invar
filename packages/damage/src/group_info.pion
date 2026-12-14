@@ -861,22 +861,33 @@ fn LayerWalk::met(self : LayerWalk, kind : Int, at : Int, more : Int) -> Unit {
   }
 }
 
-/// What header `h` draws from instance `at` on, `room` at most, gone through as groups.h draws it: how many it draws.
-fn Damage::layers_walk(self : Damage, w : LayerWalk, h : GroupAt, at : Int, room : Int, depth : Int) -> Int {
-  let mut n = if h.n < 1 { 1 } else { h.n }
+/// What header `id` (its `first` and `span`, its 12 to 14) draws from instance `at` on, `room` at most, gone through as
+/// groups.h draws it: how many it draws. No group known holding a layer (`groups_layers_n`), nor this one holding a
+/// header or a layer: none met, its count all it tells.
+fn Damage::layers_walk(
+  self : Damage,
+  w : LayerWalk,
+  id : Int,
+  first : Int,
+  span : Int,
+  at : Int,
+  room : Int,
+  depth : Int,
+) -> Int {
+  let mut n = if span < 1 { 1 } else { span }
   if n > room {
     n = room
   }
-  if depth >= group_depth {
+  if depth >= group_depth || self.groups_layers_n == 0 {
     return n
   }
-  match self.groups.get(h.id) {
+  match self.groups.get(id) {
     Some(g) => {
-      if g.heads.length() == 0 && (h.first < 0 || h.first + n > g.n) {
+      if g.heads.is_empty() && (g.layers.is_empty() || first < 0 || first + n > g.n) {
         return n
       }
       // (one holding headers is drawn from its start)
-      let from = if g.heads.length() == 0 { h.first } else { 0 }
+      let from = if g.heads.is_empty() { first } else { 0 }
       // how many more than its own instances the headers in it have drawn
       let mut extra = 0
       for it in g.items {
@@ -888,7 +899,7 @@ fn Damage::layers_walk(self : Damage, w : LayerWalk, h : GroupAt, at : Int, room
           break
         }
         match it.head {
-          Some(inner) => extra += self.layers_walk(w, inner, at + d, n - d, depth + 1) - 1
+          Some(inner) => extra += self.layers_walk(w, inner.id, inner.first, inner.n, at + d, n - d, depth + 1) - 1
           None => w.met(it.kind, at + d, it.more)
         }
       }

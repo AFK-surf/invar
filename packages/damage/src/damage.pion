@@ -990,20 +990,151 @@ fn Damage::reach_of(self : Damage, a : FixedArray[Float], k : Int, into : Rect, 
     reach(a, k, into)
     return
   }
-  self.each_group(group_at(a, k), old, [], fn(g : Option[GroupInfo], at : GroupAt) {
-    match g {
-      Some(g) => {
-        at.add(g.own, into)
-        if !g.local_rot.empty() {
-          at.add(g.local_rot, into, cut=false)
-        }
-        for fr in g.fixed_rot {
-          at.add_fixed_rot(fr, into)
+  // (as Damage::each_group walks it, from the header's own numbers: no header, rect, path nor closure made for it)
+  let o = k * inst_size
+  let cx0 = a[o + 16].to_double()
+  let cy0 = a[o + 17].to_double()
+  let cx1 = a[o + 18].to_double()
+  let cy1 = a[o + 19].to_double()
+  let cut = !(cx0 == 0.0 && cy0 == 0.0 && cx1 == 0.0 && cy1 == 0.0)
+  self.reach_walk(a[o + 12].to_int(), span_of(a, k), a[o].to_double(), a[o + 1].to_double(), cut, cx0, cy0, cx1, cy1, 0, into, old)
+}
+
+// kept across runs: non-reentrant ids of the groups Damage::reach_walk is in, as Damage::each_group's path
+let reach_path : FixedArray[Int] = FixedArray::make(group_depth, 0)
+
+/// Damage::reach_of of a header of group `id` drawing `n`, moved by `dx` `dy` and, where `cut`, cut to `cx0` `cy0`
+/// `cx1` `cy1`, `depth` groups in (their ids in `reach_path`): each group it draws walked as Damage::each_group walks
+/// it and added as Damage::reach_of adds it, its header as GroupAt::inner makes it.
+fn Damage::reach_walk(
+  self : Damage,
+  id : Int,
+  n : Int,
+  dx : Double,
+  dy : Double,
+  cut : Bool,
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+  depth : Int,
+  into : Rect,
+  old : Bool,
+) -> Unit {
+  let mut over = depth >= group_depth
+  if !over {
+    for i in 0..<depth {
+      if reach_path[i] == id {
+        over = true
+        break
+      }
+    }
+  }
+  match self.info(id, old) {
+    Some(g) => {
+      if over {
+        into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+        return
+      }
+      add_moved(g.own, dx, dy, cut, cx0, cy0, cx1, cy1, into)
+      if !g.local_rot.empty() {
+        add_moved(g.local_rot, dx, dy, false, cx0, cy0, cx1, cy1, into)
+      }
+      for fr in g.fixed_rot {
+        add_fixed_rot_moved(fr, dx, dy, cut, cx0, cy0, cx1, cy1, into)
+      }
+      if g.heads.length() > 0 {
+        reach_path[depth] = id
+        let mut extra = 0
+        for it in g.items {
+          match it.head {
+            Some(h) => {
+              let room = n - it.at - extra
+              if room <= 0 {
+                break
+              }
+              let hn = if h.n > room { room } else { h.n }
+              let hc = h.clip
+              if cut && h.cut {
+                self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, true, dmax(hc.x0, cx0), dmax(hc.y0, cy0), dmin(hc.x1, cx1), dmin(hc.y1, cy1), depth + 1, into, old)
+              } else if cut {
+                self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, true, cx0, cy0, cx1, cy1, depth + 1, into, old)
+              } else {
+                self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, h.cut, hc.x0, hc.y0, hc.x1, hc.y1, depth + 1, into, old)
+              }
+              extra += hn - 1
+            }
+            None => ()
+          }
         }
       }
-      None => into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
     }
-  })
+    None => into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+  }
+}
+
+/// Rect `r` moved by `dx`, `dy` and, where `cut`, cut to the clip `cx0` `cy0` `cx1` `cy1`, added to `into`: as
+/// GroupAt::add of a header so moved and cut, with no rect made.
+fn add_moved(
+  r : Rect,
+  dx : Double,
+  dy : Double,
+  cut : Bool,
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+  into : Rect,
+) -> Unit {
+  if r.empty() {
+    return
+  }
+  let mut x0 = r.x0 + dx
+  let mut y0 = r.y0 + dy
+  let mut x1 = r.x1 + dx
+  let mut y1 = r.y1 + dy
+  if cut {
+    x0 = dmax(x0, cx0 - reach_pad)
+    y0 = dmax(y0, cy0 - reach_pad)
+    x1 = dmin(x1, cx1 + reach_pad)
+    y1 = dmin(y1, cy1 + reach_pad)
+  }
+  into.add(x0, y0, x1, y1)
+}
+
+/// GroupAt::add_fixed_rot of a header moved by `dx`, `dy` and, where `cut`, cut to `cx0` `cy0` `cx1` `cy1`, with no
+/// rect made.
+fn add_fixed_rot_moved(
+  fr : FixedPivotRot,
+  dx : Double,
+  dy : Double,
+  cut : Bool,
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+  into : Rect,
+) -> Unit {
+  let bx0 = fr.x0 + dx
+  let by0 = fr.y0 + dy
+  let bx1 = fr.x1 + dx
+  let by1 = fr.y1 + dy
+  let rdx = dmax((bx0 - fr.px).abs(), (bx1 - fr.px).abs())
+  let rdy = dmax((by0 - fr.py).abs(), (by1 - fr.py).abs())
+  let rr = (rdx * rdx + rdy * rdy).sqrt()
+  let mut x0 = fr.px - rr
+  let mut y0 = fr.py - rr
+  let mut x1 = fr.px + rr
+  let mut y1 = fr.py + rr
+  if fr.screen_clip && cut {
+    x0 = dmax(x0, cx0 - reach_pad)
+    y0 = dmax(y0, cy0 - reach_pad)
+    x1 = dmin(x1, cx1 + reach_pad)
+    y1 = dmin(y1, cy1 + reach_pad)
+  }
+  if !(x1 <= x0 || y1 <= y0) {
+    into.add(x0, y0, x1, y1)
+  }
 }
 
 /// Why the last frame was drawn whole: 0 no, 1 none before it, 3 frame changed, 5 > half window.
@@ -3072,7 +3203,8 @@ fn Damage::clone_state(self : Damage) -> Damage {
     occ_last: self.occ_last,
     occ_hid: self.occ_hid,
     cover_unit: self.cover_unit,
-    cover_log: self.cover_log,
+    // (copied: Damage::occlude clears it in place, as the state taken is drawn on)
+    cover_log: if self.cover_log.is_empty() { [] } else { self.cover_log.copy() },
     replay: self.replay,
     shown_at: self.shown_at,
     occ_shown: self.occ_shown,
