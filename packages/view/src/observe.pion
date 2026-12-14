@@ -1,0 +1,276 @@
+import "collections"
+import "signals"
+
+// Where a node is laid out and whether it is seen, followed by what asks (View::on_layout, View::on_visibility), and
+// the box that lays it out through those of no box (View::layout_parent).
+//
+// Told once all of the tree is laid out and placed (Tree::laid_out, the outermost pass, outside a change), each frame
+// it lays out, as the window is resized and as what scrolls it moves (where it is drawn off by a column read at the
+// clock's moment, as View::rect reads it): each told only where what it follows came out otherwise than last told,
+// untracked and in one batch, what that told laid out again in the same pass. Nothing kept, nothing looked at, where
+// nothing follows (the tree's `observe`, None till the first is asked).
+
+///|
+/// One following where a node is laid out (View::on_layout): what is told, and what was told last (None: nothing yet,
+/// or since it was laid out nowhere).
+struct LayoutWatch {
+  id : NodeId
+  key : Int
+  told : (Double, Double, Double, Double) -> Unit
+  mut last : Option[(Double, Double, Double, Double)]
+  mut on : Bool
+}
+
+///|
+/// One following whether a node is seen (View::on_visibility): what is told, how far out of sight it counts as seen,
+/// whether each change of the part seen is told, and what was told last.
+struct SightWatch {
+  id : NodeId
+  key : Int
+  told : (Bool, Option[(Double, Double, Double, Double)]) -> Unit
+  margin : Double
+  every_rect : Bool
+  mut said : Bool
+  mut seen : Bool
+  mut part : Option[(Double, Double, Double, Double)]
+  mut on : Bool
+}
+
+///|
+/// What follows where the tree's nodes are laid out and whether they are seen (the tree's `observe`).
+struct ObserveBook {
+  layouts : Array[LayoutWatch]
+  sights : Array[SightWatch]
+  mut next : Int
+  mut telling : Bool
+}
+
+///|
+fn ObserveBook::any(self : ObserveBook) -> Bool {
+  self.layouts.length() > 0 || self.sights.length() > 0
+}
+
+///|
+fn Tree::observe_book(self : Tree) -> ObserveBook {
+  match self.observe {
+    Some(b) => b
+    Option::None => {
+      let b = ObserveBook::{ layouts: [], sights: [], next: 0, telling: false }
+      self.observe = Some(b)
+      b
+    }
+  }
+}
+
+///|
+/// The box that lays it out: what holds it, past those of no box of their own (the slots `show`, `pick` and `each`
+/// hold what comes and goes in, View::contents, `contents=true` rows) to the first that is a box (a structure's own
+/// box, View::show's without `contents`, is one). None for the root, one held by none (put by: View::park) or let go.
+pub fn View::layout_parent(self : View) -> Option[View] {
+  guard self.live() is Some(n) else { return Option::None }
+  let mut i = n.parent
+  while i >= 0 {
+    let m = self.tree.nodes[i]
+    if !m.slot && !m.draw_flag(node_no_box) {
+      return Some(self.tree.handle(i))
+    }
+    i = m.parent
+  }
+  Option::None
+}
+
+///|
+/// `cb` told where it is laid out, in the window (x, y, width, height, as View::rect has it: where it is drawn, what
+/// holds it drawn off with it and what scrolls it moved), once all of the tree is laid out and placed: first as it is
+/// first laid out, then each time any of it comes out otherwise (moved by its layout, the window's size or what scrolls
+/// it), never twice the same. Laid out nowhere (put by, left out of its row: View::shown_nowhere) it is told nothing,
+/// and told again where it is once laid out somewhere again, the same as before or not. One of no box (View::contents,
+/// a slot) is told where what it holds stands, all of it (View::rect's). Told untracked, in one batch: what it sets
+/// is laid out in the same pass, what it lets go of (this or another following, nodes) let go of at once. What stops
+/// following, called once or more; let go of with it, told nothing after.
+pub fn View::on_layout(self : View, cb : (Double, Double, Double, Double) -> Unit) -> () -> Unit {
+  guard self.live() is Some(_) else { return fn() { } }
+  let book = self.tree.observe_book()
+  let key = book.next
+  book.next = book.next + 1
+  let w = LayoutWatch::{ id: self.id(), key: key, told: cb, last: Option::None, on: true }
+  book.layouts.push(w)
+  let tree = self.tree
+  let stop = fn() {
+    guard w.on else { return }
+    w.on = false
+    match tree.observe {
+      Some(b) =>
+      match collections::arr_search_by(b.layouts, fn(x) { x.key == key }) {
+        Some(i) => collections::arr_remove(b.layouts, i) |> ignore
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let unown = self.owns_while(stop)
+  self.tree.observed_marked()
+  fn() {
+    unown()
+    stop()
+  }
+}
+
+///|
+/// `cb` told whether it is seen in the window (`visible`) and the part of it seen (x, y, width, height in the window;
+/// None where none is): the part of its box (View::rect) within the window, its layer and each box holding it that
+/// clips it (View::clips: a column that scrolls it), as View::seen_place's `seen` has it; what lies over it (another
+/// layer, what covers a column's top) hides none of it. `margin`: each of those bounds taken that far further out on
+/// all four sides (200.0: told it is seen 200 before it scrolls into sight, to load what it shows ahead of it), the
+/// part told then the part within the bounds so taken, so `visible` is whether that part is any. One of no size is
+/// never seen. Told once all of the tree is laid out and placed: first as it is first laid out, whether seen or not;
+/// then, `every_rect` false, only where `visible` turns (never each step of a scroll); `every_rect`, also each time the
+/// part seen comes out otherwise. Laid out nowhere (put by, left out of its row, its branch shown no more but kept)
+/// it is not seen: told (false, None) where it was told seen. Told untracked, in one batch, as View::on_layout is. What
+/// stops following, called once or more; let go of with it, told nothing after.
+pub fn View::on_visibility(self : View, cb : (Bool, Option[(Double, Double, Double, Double)]) -> Unit, margin~ : Double = 0.0, every_rect~ : Bool = false) -> () -> Unit {
+  guard self.live() is Some(_) else { return fn() { } }
+  let book = self.tree.observe_book()
+  let key = book.next
+  book.next = book.next + 1
+  let w = SightWatch::{
+    id: self.id(),
+    key: key,
+    told: cb,
+    margin: if margin > 0.0 { margin } else { 0.0 },
+    every_rect: every_rect,
+    said: false,
+    seen: false,
+    part: Option::None,
+    on: true,
+  }
+  book.sights.push(w)
+  let tree = self.tree
+  let stop = fn() {
+    guard w.on else { return }
+    w.on = false
+    match tree.observe {
+      Some(b) =>
+      match collections::arr_search_by(b.sights, fn(x) { x.key == key }) {
+        Some(i) => collections::arr_remove(b.sights, i) |> ignore
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let unown = self.owns_while(stop)
+  self.tree.observed_marked()
+  fn() {
+    unown()
+    stop()
+  }
+}
+
+///|
+/// A following newly asked: a frame to tell it in.
+fn Tree::observed_marked(self : Tree) -> Unit {
+  if !self.gone {
+    self.marked()
+  }
+}
+
+///|
+/// Where node `id` is laid out in the window (View::rect), None where it is laid out nowhere, not yet laid out or let go.
+fn Tree::observed_rect(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double)] {
+  guard self.alive_id(id) else { return Option::None }
+  let n = self.nodes[id.at]
+  guard (n.placed || n.slot) && self.held_from_root(id.at) && !self.out_at(id.at) else { return Option::None }
+  Some(self.handle(id.at).rect())
+}
+
+///|
+/// The part of node `id`'s box `r` seen (View::on_visibility's), each bound taken `margin` further out: None where none.
+fn Tree::observed_part(self : Tree, id : NodeId, r : (Double, Double, Double, Double), margin : Double) -> Option[(Double, Double, Double, Double)] {
+  let (x, y, w, h) = r
+  guard w > 0.0 && h > 0.0 else { return Option::None }
+  let (ww, wh) = (self.room_w.untracked(), self.room_h.untracked())
+  // (what holds it that clips it, its layer, the window: each that far further out)
+  let (bx0, by0, bx1, by1) = self.seen_bounds(id)
+  let top = self.top_node_of(id.at)
+  let (lx, ly, lw, lh) = if self.nodes[top].slot { (0.0, 0.0, ww, wh) } else { self.placed_window(top) }
+  let x0 = dmax(dmax(dmax(x, bx0 - margin), lx - margin), -margin)
+  let y0 = dmax(dmax(dmax(y, by0 - margin), ly - margin), -margin)
+  let x1 = dmin(dmin(dmin(x + w, bx1 + margin), lx + lw + margin), ww + margin)
+  let y1 = dmin(dmin(dmin(y + h, by1 + margin), ly + lh + margin), wh + margin)
+  if x1 > x0 && y1 > y0 {
+    Some((x0, y0, x1 - x0, y1 - y0))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// What follows where nodes are laid out and whether they are seen told what came out otherwise (Tree::laid_out, the
+/// outermost pass, all of it laid out and placed), and what that told laid out in this same pass, again till nothing
+/// is told otherwise or the passes run out (Tree's `laid_passes`, laid_passes_most).
+fn Tree::observed_told(self : Tree, upto : Double) -> Unit {
+  guard self.observe is Some(book) && book.any() && !book.telling && !self.gone && !self.in_change() && !self.measuring_bound else {
+    return
+  }
+  book.telling = true
+  while true {
+    let told = signals::untracked(fn() {
+      signals::batch(fn() { self.observed_tell_once(book) })
+    })
+    if !(told && self.due && self.laid_passes < laid_passes_most && !self.gone) {
+      break
+    }
+    self.laid_passes = self.laid_passes + 1
+    self.again_said(3)
+    self.laid_out(upto)
+  }
+  book.telling = false
+}
+
+///|
+/// Each following told once where what it follows came out otherwise: whether any was. Those taken as they stand
+/// first: one let go of or stopped by what another is told is passed by, one asked by it told next time.
+fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
+  let mut told = false
+  if book.layouts.length() > 0 {
+    for w in book.layouts.copy() {
+      guard w.on && self.alive_id(w.id) else { continue }
+      match self.observed_rect(w.id) {
+        Some(r) =>
+        if w.last != Some(r) {
+          w.last = Some(r)
+          told = true
+          let (x, y, rw, rh) = r
+          (w.told)(x, y, rw, rh)
+        }
+        // (laid out nowhere: told nothing, and told where it is once it is laid out again)
+        Option::None => w.last = Option::None
+      }
+    }
+  }
+  if book.sights.length() > 0 {
+    for w in book.sights.copy() {
+      guard w.on && self.alive_id(w.id) else { continue }
+      let n = self.nodes[w.id.at]
+      // (not laid out yet, and never told: nothing to say of it yet)
+      if !w.said && !n.placed && !n.slot {
+        continue
+      }
+      let part = match self.observed_rect(w.id) {
+        Some(r) => self.observed_part(w.id, r, w.margin)
+        Option::None => Option::None
+      }
+      let seen = part is Some(_)
+      if !w.said || seen != w.seen || (w.every_rect && part != w.part) {
+        w.said = true
+        w.seen = seen
+        w.part = part
+        told = true
+        (w.told)(seen, part)
+      } else {
+        w.part = part
+      }
+    }
+  }
+  told
+}

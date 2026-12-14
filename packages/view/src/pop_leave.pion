@@ -47,6 +47,9 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   }
   let rel_x = was_x - px0
   let rel_y = was_y - py0
+  // (its own from here (a structure's box laid over what holds it no more: structure_over.pion), before it is put out
+  // of the flow where it stands, not after)
+  v.mark_structure_own() |> ignore
   let st = n.flex.style
   st.position = flex::PositionType::Absolute
   if !tree.flow_held_whole {

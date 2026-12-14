@@ -1,0 +1,77 @@
+import "signals"
+import "view"
+
+// View::on_layout and View::on_visibility as a host runs them (Tester's frames, a finger's drag and fling, the wheel,
+// the window resized): told as each comes out otherwise, never once a step of a scroll where only `visible` is asked.
+
+fn obh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("observe_hosted_test: " + msg)
+  }
+}
+
+/// The column's row 30 followed, frames as a host draws them (`looks`: the Tester's whole build after a frame of looks
+/// alone, Tester::check_looks; off: the frames a host draws, looks alone between layouts).
+fn obh_run(looks : Bool) -> Unit {
+  let sights : Array[Bool] = []
+  let places = signals::ref_new(0)
+  let rects = signals::ref_new(0)
+  let t = Tester::tree(fn(window : view::View) {
+    window.box(fn(root : view::View) {
+      root.fill() |> ignore
+      scroll_box(root, fn(col : view::View) {
+        for i in 0..<60 {
+          let row = col.box(fn(r : view::View) { r.height(40.0) |> ignore })
+          if i == 30 {
+            row.on_visibility(fn(v, _) { sights.push(v) }) |> ignore
+            row.on_visibility(fn(_, _) { rects.v = rects.v + 1 }, every_rect=true) |> ignore
+            row.on_layout(fn(_, _, _, _) { places.v = places.v + 1 }) |> ignore
+          }
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=320.0, h=400.0)
+  t.check_looks(looks)
+  t.frame()
+  obh_check(sights == [false] && places.v == 1, "first: \{sights.length()} \{places.v}")
+  // (a finger dragging the column up 900 and letting go: on by itself after)
+  t.drag(160.0, 380.0, 160.0, 20.0, steps=12)
+  for _ in 0..<120 {
+    t.frame()
+  }
+  obh_check(sights.length() >= 2 && sights[1], "brought into sight: \{sights.length()}")
+  obh_check(sights.length() <= 3, "told only as it turns: \{sights.length()}")
+  obh_check(places.v > 3, "its place each frame it moved: \{places.v}")
+  obh_check(rects.v > 3, "every_rect: each part seen: \{rects.v}")
+  let before = (sights.length(), places.v)
+  for _ in 0..<10 {
+    t.frame()
+  }
+  obh_check(sights.length() == before.0 && places.v == before.1, "at rest: nothing told")
+  // (the wheel back to the top: out of sight)
+  for _ in 0..<20 {
+    t.wheel(160.0, 200.0, -400.0)
+    t.frame()
+  }
+  for _ in 0..<120 {
+    t.frame()
+  }
+  obh_check(!sights[sights.length() - 1], "out of sight again")
+  // (the window resized: its width told)
+  let p = places.v
+  t.resize(500.0, 400.0)
+  t.frame()
+  t.frame()
+  obh_check(places.v > p, "the window's width: \{places.v} after \{p}")
+  t.dispose()
+}
+
+test "observe hosted: a fling and the wheel tell a row in sight once each way, its place each frame it moves" {
+  obh_run(true)
+}
+
+test "observe hosted: the same as a host draws it, looks alone between layouts" {
+  obh_run(false)
+}

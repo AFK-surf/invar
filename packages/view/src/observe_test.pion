@@ -1,0 +1,629 @@
+import "collections"
+import "flex"
+import "signals"
+
+// View::layout_parent, View::on_layout, View::on_visibility (observe.pion), and what a structure's bare box holding only
+// what is laid over it does (structure_over.pion).
+
+fn ob_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("observe_test: " + msg)
+  }
+}
+
+fn ob_o(r : Option[(Double, Double, Double, Double)]) -> String {
+  match r {
+    Some(x) => ob_r(x)
+    None => "None"
+  }
+}
+
+fn ob_kept(t : Tree) -> Int {
+  match t.observe {
+    Some(b) => b.layouts.length() + b.sights.length()
+    None => -1
+  }
+}
+
+fn ob_r(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}, \{r.3})"
+}
+
+// ---- layout_parent
+
+test "layout_parent: through show, pick, each(contents=true) and contents, one in another, to the box" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      got.push(p)
+      p.show(fn() { true }, fn(s : View) {
+        s.pick(fn() { 1 }, fn(k : View, _ : Int) {
+          k.each(fn() { [1] }, fn(i) { i }, fn(row, _) {
+            row.contents(fn(c : View) {
+              got.push(c.box(fn(_ : View) { () }))
+              got.push(c)
+            })
+            |> ignore
+          }, contents=true)
+        }, contents=true)
+      }, contents=true)
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let (p, leaf, slot) = (got[0], got[1], got[2])
+  ob_check(leaf.parent() is Some(x) && x.id() == slot.id(), "parent() is the slot")
+  ob_check(leaf.layout_parent() is Some(x) && x.id() == p.id(), "layout_parent() is the box holding the structures")
+  ob_check(slot.layout_parent() is Some(x) && x.id() == p.id(), "a slot's layout_parent() is the box too")
+  ob_check(tree.root().layout_parent() is None, "the root has none")
+}
+
+test "layout_parent: stops at a box, a structure's own box among them" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.box(fn(inner : View) {
+        got.push(inner)
+        inner.show(fn() { true }, fn(s : View) {
+          got.push(s)
+          got.push(s.box(fn(_ : View) { () }))
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let (inner, sbox, leaf) = (got[0], got[1], got[2])
+  ob_check(leaf.layout_parent() is Some(x) && x.id() == sbox.id(), "the show's own box (no contents) is a box")
+  ob_check(sbox.layout_parent() is Some(x) && x.id() == inner.id(), "the show's box laid out by the box holding the show")
+}
+
+test "layout_parent: let go of, none" {
+  let on = signals::signal(true)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) { got.push(s.box(fn(_ : View) { () })) })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(got[0].layout_parent() is Some(_), "held, some")
+  on.set(false)
+  tree.frame(200.0, 200.0, now=16.0)
+  ob_check(got[0].layout_parent() is None, "let go of, none")
+}
+
+// ---- on_layout
+
+test "on_layout: told first as laid out, again only as it comes out otherwise, in View::rect's terms" {
+  let w = signals::signal(100.0)
+  let told : Array[(Double, Double, Double, Double)] = []
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.pad(10.0) |> ignore
+      let b = p.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(20.0)) |> ignore })
+      got.push(b)
+      b.on_layout(fn(x, y, ww, hh) { told.push((x, y, ww, hh)) }) |> ignore
+    })
+    |> ignore
+  })
+  ob_check(told.length() == 0, "nothing before it is laid out")
+  tree.frame(300.0, 200.0, now=0.0)
+  ob_check(told.length() == 1, "told once: \{told.length()}")
+  ob_check(told[0] == got[0].rect(), "as View::rect: \{ob_r(told[0])} vs \{ob_r(got[0].rect())}")
+  ob_check(told[0] == (10.0, 10.0, 100.0, 20.0), "where: \{ob_r(told[0])}")
+  // (frames with nothing changed, the window's size the same: nothing told)
+  tree.frame(300.0, 200.0, now=16.0)
+  tree.frame(300.0, 200.0, now=32.0)
+  ob_check(told.length() == 1, "never twice the same: \{told.length()}")
+  w.set(150.0)
+  tree.frame(300.0, 200.0, now=48.0)
+  ob_check(told.length() == 2 && told[1] == (10.0, 10.0, 150.0, 20.0), "its width: \{told.length()} \{ob_r(told[told.length() - 1])}")
+  // (the same size set again: nothing)
+  w.set(150.0)
+  tree.frame(300.0, 200.0, now=64.0)
+  ob_check(told.length() == 2, "the same again, nothing: \{told.length()}")
+}
+
+test "on_layout: moved by the window's size and by what scrolls it" {
+  let sc = Scroll::plain()
+  let told : Array[(Double, Double, Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(200.0).height(100.0).scrolls(sc, fn(held : View) {
+        held.width(200.0) |> ignore
+        held.box(fn(b : View) { b.height(Some(300.0)) |> ignore }) |> ignore
+        let t = held.box(fn(b : View) { b.height(Some(40.0)) |> ignore })
+        t.on_layout(fn(x, y, ww, hh) { told.push((x, y, ww, hh)) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  ob_check(told.length() == 1 && told[0].1 == 300.0, "first: \{ob_r(told[0])}")
+  sc.put(220.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  ob_check(told.length() == 2 && told[1].1 == 80.0, "scrolled 220: \{told.length()} \{ob_r(told[told.length() - 1])}")
+}
+
+test "on_layout: what stops it, called inside a telling or twice, and let go of with the node" {
+  let on = signals::signal(true)
+  let w = signals::signal(10.0)
+  let a_told = signals::ref_new(0)
+  let b_told = signals::ref_new(0)
+  let stops : Array[() -> Unit] = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) {
+      let a = s.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+      let b = s.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+      // (a's telling stops b's following and its own: neither told again, b's not even this once if it comes after)
+      stops.push(a.on_layout(fn(_, _, _, _) {
+        a_told.v = a_told.v + 1
+        if a_told.v == 2 {
+          stops[1]()
+          stops[0]()
+        }
+      }))
+      stops.push(b.on_layout(fn(_, _, _, _) { b_told.v = b_told.v + 1 }))
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(a_told.v == 1 && b_told.v == 1, "first: \{a_told.v} \{b_told.v}")
+  w.set(20.0)
+  tree.frame(200.0, 200.0, now=16.0)
+  ob_check(a_told.v == 2 && b_told.v == 1, "a stopped b before it was told: \{a_told.v} \{b_told.v}")
+  w.set(30.0)
+  tree.frame(200.0, 200.0, now=32.0)
+  ob_check(a_told.v == 2 && b_told.v == 1, "neither told after: \{a_told.v} \{b_told.v}")
+  stops[0]()
+  stops[1]()
+  ob_check(tree.observe is Some(bk) && bk.layouts.length() == 0, "none kept")
+  // (let go of with the node: kept none after)
+  let c_told = signals::ref_new(0)
+  let lv : Array[View] = []
+  let tree2 = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) {
+      let c = s.box(fn(b : View) { b.height(Some(10.0)) |> ignore })
+      lv.push(c)
+      c.on_layout(fn(_, _, _, _) { c_told.v = c_told.v + 1 }) |> ignore
+    }, at_once=true)
+  })
+  tree2.frame(200.0, 200.0, now=0.0)
+  ob_check(c_told.v == 1 && tree2.observe is Some(bk) && bk.layouts.length() == 1, "one kept")
+  on.set(false)
+  tree2.frame(200.0, 200.0, now=16.0)
+  ob_check(c_told.v == 1 && tree2.observe is Some(bk) && bk.layouts.length() == 0, "let go of with it, told nothing: \{c_told.v} \{ob_kept(tree2)} alive \{lv[0].alive()}")
+}
+
+test "on_layout: what it sets laid out in the same pass, told again there" {
+  let w = signals::signal(10.0)
+  let told : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+    .on_layout(fn(_, _, ww, _) {
+      told.push(ww)
+      if ww < 30.0 {
+        w.set(ww + 10.0)
+      }
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(told == [10.0, 20.0, 30.0], "laid out again in the frame: \{told.length()}")
+}
+
+test "on_layout: laid out nowhere told nothing, and told again as it is laid out again" {
+  let which = signals::signal(0)
+  let told : Array[(Double, Double, Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    root.pick(fn() { which.get() }, fn(k : View, i : Int) {
+      if i == 0 {
+        k.box(fn(b : View) { b.width(Some(50.0)).height(Some(10.0)) |> ignore }).on_layout(fn(x, y, ww, hh) { told.push((x, y, ww, hh)) }) |> ignore
+      } else {
+        k.box(fn(b : View) { b.width(Some(10.0)).height(Some(10.0)) |> ignore }) |> ignore
+      }
+    }, keeps=true, at_once=true)
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(told.length() == 1, "first: \{told.length()}")
+  which.set(1)
+  tree.frame(200.0, 200.0, now=16.0)
+  ob_check(told.length() == 1, "put by: nothing told: \{told.length()}")
+  which.set(0)
+  tree.frame(200.0, 200.0, now=32.0)
+  ob_check(told.length() == 2 && told[1] == told[0], "taken in again: told where it is, the same as before: \{told.length()}")
+}
+
+// ---- on_visibility
+
+/// A column 100 tall at 0, 0 holding a 300-tall spacer and then a 40-tall box `t` at 300, followed with `opts`.
+fn ob_sight(every_rect : Bool, margin : Double, told : Array[(Bool, Option[(Double, Double, Double, Double)])]) -> (Tree, Scroll) {
+  let sc = Scroll::plain()
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(200.0).height(100.0).scrolls(sc, fn(held : View) {
+        held.width(200.0) |> ignore
+        held.box(fn(b : View) { b.height(Some(300.0)) |> ignore }) |> ignore
+        held.box(fn(b : View) { b.height(Some(40.0)) |> ignore }).on_visibility(fn(v, r) { told.push((v, r)) }, margin~, every_rect~) |> ignore
+        held.box(fn(b : View) { b.height(Some(300.0)) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  (tree, sc)
+}
+
+test "on_visibility: told first, then only as it turns, not each step of a scroll" {
+  let told = []
+  let (tree, sc) = ob_sight(false, 0.0, told)
+  ob_check(told.length() == 1 && told[0] == (false, None), "first, out of sight: \{told.length()}")
+  let mut now = 16.0
+  for y in [100.0, 150.0, 190.0, 210.0, 220.0, 230.0, 250.0, 300.0] {
+    sc.put(y)
+    tree.frame(300.0, 400.0, now~)
+    now = now + 16.0
+  }
+  ob_check(told.length() == 2, "in sight once, each step after told nothing: \{told.length()}")
+  // (210: 300 - 210 = 90 down, 10 of it seen, told as it came in; not the more seen after)
+  ob_check(told[1] == (true, Some((0.0, 90.0, 200.0, 10.0))), "in sight at 210: \{ob_o(told[1].1)}")
+  sc.put(400.0)
+  tree.frame(300.0, 400.0, now~)
+  ob_check(told.length() == 3 && told[2] == (false, None), "out over the top: \{told.length()}")
+}
+
+test "on_visibility: the part seen, each change of it told with every_rect" {
+  let told = []
+  let (tree, sc) = ob_sight(true, 0.0, told)
+  sc.put(210.0)
+  tree.frame(300.0, 400.0, now=16.0)
+  ob_check(told.length() == 2 && told[1] == (true, Some((0.0, 90.0, 200.0, 10.0))), "10 of it seen: \{told.length()} \{ob_o(told[told.length() - 1].1)}")
+  sc.put(230.0)
+  tree.frame(300.0, 400.0, now=32.0)
+  ob_check(told.length() == 3 && told[2] == (true, Some((0.0, 70.0, 200.0, 30.0))), "30 of it: \{ob_o(told[told.length() - 1].1)}")
+  tree.frame(300.0, 400.0, now=48.0)
+  ob_check(told.length() == 3, "nothing moved, nothing told: \{told.length()}")
+}
+
+test "on_visibility: a margin counts it seen that far before it scrolls into sight" {
+  let told = []
+  let (tree, sc) = ob_sight(false, 50.0, told)
+  ob_check(told.length() == 1 && !told[0].0, "300 down, 200 past the foot: not seen")
+  sc.put(160.0)
+  tree.frame(300.0, 400.0, now=16.0)
+  // (140 down in a column 100 tall: 40 past its foot, within 50 of it)
+  ob_check(told.length() == 2 && told[1] == (true, Some((0.0, 140.0, 200.0, 10.0))), "within the margin: \{told.length()} \{ob_o(told[told.length() - 1].1)}")
+  // (the same without one: not seen yet)
+  let told0 = []
+  let (tree0, sc0) = ob_sight(false, 0.0, told0)
+  sc0.put(160.0)
+  tree0.frame(300.0, 400.0, now=16.0)
+  ob_check(told0.length() == 1, "no margin, not seen: \{told0.length()}")
+}
+
+test "on_visibility: put by, told not seen; let go of, told nothing" {
+  let which = signals::signal(0)
+  let on = signals::signal(true)
+  let told = []
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) {
+      s.pick(fn() { which.get() }, fn(k : View, i : Int) {
+        if i == 0 {
+          k.box(fn(b : View) { b.width(Some(50.0)).height(Some(10.0)) |> ignore }).on_visibility(fn(v, r) { told.push((v, r)) }) |> ignore
+        } else {
+          k.box(fn(b : View) { b.width(Some(10.0)).height(Some(10.0)) |> ignore }) |> ignore
+        }
+      }, keeps=true, at_once=true)
+    }, at_once=true)
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(told.length() == 1 && told[0] == (true, Some((0.0, 0.0, 50.0, 10.0))), "seen: \{told.length()}")
+  which.set(1)
+  tree.frame(200.0, 200.0, now=16.0)
+  ob_check(told.length() == 2 && told[1] == (false, None), "put by: not seen: \{told.length()}")
+  which.set(0)
+  tree.frame(200.0, 200.0, now=32.0)
+  ob_check(told.length() == 3 && told[2].0, "taken in again: seen: \{told.length()}")
+  on.set(false)
+  tree.frame(200.0, 200.0, now=48.0)
+  ob_check(told.length() == 3 && tree.observe is Some(bk) && bk.sights.length() == 0, "let go of: told nothing, kept none")
+}
+
+test "on_visibility: the window's size, its stop" {
+  let told = []
+  let stop = signals::ref_new(fn() { })
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.box(fn(b : View) { b.height(Some(300.0)) |> ignore }) |> ignore
+      stop.v = p.box(fn(b : View) { b.height(Some(20.0)) |> ignore }).on_visibility(fn(v, r) { told.push((v, r)) })
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(told.length() == 1 && !told[0].0, "under the window's foot")
+  tree.frame(200.0, 400.0, now=16.0)
+  ob_check(told.length() == 2 && told[1] == (true, Some((0.0, 300.0, 200.0, 20.0))), "a taller window: seen: \{told.length()}")
+  (stop.v)()
+  (stop.v)()
+  tree.frame(200.0, 200.0, now=32.0)
+  ob_check(told.length() == 2, "stopped: told nothing: \{told.length()}")
+}
+
+test "observe: nothing followed, nothing kept" {
+  let tree = Tree::new(fn(root : View) { root.box(fn(_ : View) { () }) |> ignore })
+  tree.frame(200.0, 200.0, now=0.0)
+  ob_check(tree.observe is None, "no book made")
+}
+
+// ---- each and over
+
+/// A 200 x 100 box at 0, 0 holding an `each` of one row (`contents` or not) holding three laid over it: one 10 from its
+/// left and 20 from its top, one 10 from its right and foot, both 30 x 30, one filling it. Their rects and the row's.
+fn ob_each_over(contents : Bool, pad : Double) -> Array[(Double, Double, Double, Double)] {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)).pad(pad) |> ignore
+      p.each(fn() { [1] }, fn(i) { i }, fn(row, _item) {
+        got.push(row.box(fn(c : View) { c.over(true, edges=(Some(10.0), Some(20.0), None, None)).width(Some(30.0)).height(Some(30.0)) |> ignore }))
+        got.push(row.box(fn(c : View) { c.over(true, edges=(None, None, Some(10.0), Some(10.0))).width(Some(30.0)).height(Some(30.0)) |> ignore }))
+        got.push(row.box(fn(c : View) { c.over(true) |> ignore }))
+        got.push(row)
+      }, contents~)
+      got.push(p)
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  collections::arr_map(got, fn(v) { v.rect() })
+}
+
+test "each and over: what a row holds laid over the box holding the each, contents or not" {
+  for contents in [true, false] {
+    let r = ob_each_over(contents, 0.0)
+    ob_check(r[0] == (10.0, 20.0, 30.0, 30.0), "contents=\{contents}: by its left and top \{ob_r(r[0])}")
+    ob_check(r[1] == (160.0, 60.0, 30.0, 30.0), "contents=\{contents}: by its right and foot \{ob_r(r[1])}")
+    ob_check(r[2] == (0.0, 0.0, 200.0, 100.0), "contents=\{contents}: filling it \{ob_r(r[2])}")
+  }
+}
+
+test "each and over: as laid over the holding box itself, its padding as well" {
+  // (said of the box itself, by hand: where the row's should come out)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)).pad(7.0) |> ignore
+      got.push(p.box(fn(c : View) { c.over(true, edges=(Some(10.0), Some(20.0), None, None)).width(Some(30.0)).height(Some(30.0)) |> ignore }))
+      got.push(p.box(fn(c : View) { c.over(true, edges=(None, None, Some(10.0), Some(10.0))).width(Some(30.0)).height(Some(30.0)) |> ignore }))
+      got.push(p.box(fn(c : View) { c.over(true) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  for contents in [true, false] {
+    let r = ob_each_over(contents, 7.0)
+    for i in 0..<3 {
+      ob_check(r[i] == got[i].rect(), "contents=\{contents} #\{i}: \{ob_r(r[i])} vs by hand \{ob_r(got[i].rect())}")
+    }
+  }
+}
+
+test "each and over: a row holding one in its flow stays in the flow, those over it laid over the row" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)) |> ignore
+      p.each(fn() { [1, 2] }, fn(i) { i }, fn(row, _item) {
+        row.box(fn(c : View) { c.height(Some(30.0)) |> ignore }) |> ignore
+        got.push(row.box(fn(c : View) { c.over(true, edges=(None, None, Some(0.0), Some(0.0))).width(Some(5.0)).height(Some(5.0)) |> ignore }))
+        got.push(row)
+      })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  ob_check(got[1].rect() == (0.0, 0.0, 200.0, 30.0) && got[3].rect() == (0.0, 30.0, 200.0, 30.0), "rows in the flow: \{ob_r(got[1].rect())} \{ob_r(got[3].rect())}")
+  ob_check(got[0].rect() == (195.0, 25.0, 5.0, 5.0) && got[2].rect() == (195.0, 55.0, 5.0, 5.0), "over each row's corner: \{ob_r(got[0].rect())} \{ob_r(got[2].rect())}")
+}
+
+test "each and over: one turned over and back, a row in the flow again; one said of the row keeps it its own" {
+  let over = signals::signal(true)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)) |> ignore
+      p.each(fn() { [1] }, fn(i) { i }, fn(row, _item) {
+        got.push(row.box(fn(c : View) { c.over(over, edges=(None, None, Some(0.0), Some(0.0))).width(Some(30.0)).height(Some(30.0)) |> ignore }))
+        got.push(row)
+      })
+      // (a row said a height of its own: its own box, what it holds laid over it)
+      p.each(fn() { [1] }, fn(i) { i }, fn(row, _item) {
+        row.height(Some(50.0)) |> ignore
+        got.push(row.box(fn(c : View) { c.over(true, edges=(None, None, Some(0.0), Some(0.0))).width(Some(10.0)).height(Some(10.0)) |> ignore }))
+        got.push(row)
+      })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  ob_check(got[0].rect() == (170.0, 70.0, 30.0, 30.0), "over the holding box's corner: \{ob_r(got[0].rect())}")
+  ob_check(got[3].rect() == (0.0, 0.0, 200.0, 50.0) && got[2].rect() == (190.0, 40.0, 10.0, 10.0), "a row of its own height stays: \{ob_r(got[3].rect())} \{ob_r(got[2].rect())}")
+  over.set(false)
+  tree.frame(400.0, 300.0, now=16.0)
+  ob_check(got[1].rect() == (0.0, 0.0, 200.0, 30.0) && got[0].rect() == (0.0, 0.0, 30.0, 30.0), "in the flow again: \{ob_r(got[1].rect())} \{ob_r(got[0].rect())}")
+  ob_check(got[3].rect() == (0.0, 30.0, 200.0, 50.0), "the second row under it: \{ob_r(got[3].rect())}")
+  over.set(true)
+  tree.frame(400.0, 300.0, now=32.0)
+  ob_check(got[0].rect() == (170.0, 70.0, 30.0, 30.0) && got[3].rect() == (0.0, 0.0, 200.0, 50.0), "over again: \{ob_r(got[0].rect())} \{ob_r(got[3].rect())}")
+}
+
+test "each and over: a show of no contents in a row, all over, laid over the holding box" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)) |> ignore
+      p.each(fn() { [1] }, fn(i) { i }, fn(row, _item) {
+        row.show(fn() { true }, fn(s : View) {
+          got.push(s.box(fn(c : View) { c.over(true) |> ignore }))
+        })
+      })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  ob_check(got[0].rect() == (0.0, 0.0, 200.0, 100.0), "two bare boxes in turn, filling: \{ob_r(got[0].rect())}")
+}
+
+// ---- review round 1
+
+test "on_layout: one telling what moves it back and forth settles at the passes' bound, the frame ends" {
+  let w = signals::signal(100.0)
+  let told = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+    .on_layout(fn(_, _, ww, _) {
+      told.v = told.v + 1
+      w.set(if ww == 100.0 { 200.0 } else { 100.0 })
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  ob_check(told.v > 1 && told.v <= laid_passes_most + 1, "bounded in one frame: \{told.v}")
+  let first = told.v
+  tree.frame(300.0, 200.0, now=16.0)
+  ob_check(told.v - first <= laid_passes_most + 1, "and in the next: \{told.v - first}")
+}
+
+test "observe: laid out to be read with the clock set back (Tree::laid_as_now) tells nothing, the next frame does" {
+  let w = signals::signal(100.0)
+  let told : Array[Double] = []
+  let seen = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b : View) { b.width(fn() { Some(w.get()) }).height(Some(10.0)) |> ignore })
+    b.on_layout(fn(_, _, ww, _) { told.push(ww) }) |> ignore
+    b.on_visibility(fn(_, _) { seen.v = seen.v + 1 }, every_rect=true) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  ob_check(told.length() == 1 && seen.v == 1, "first: \{told.length()} \{seen.v}")
+  w.set(150.0)
+  tree.laid_as_now()
+  ob_check(told.length() == 1 && seen.v == 1, "read as of now: nothing told: \{told.length()} \{seen.v}")
+  tree.frame(300.0, 200.0, now=16.0)
+  ob_check(told.length() == 2 && told[1] == 150.0 && seen.v == 2, "the frame tells it: \{told.length()} \{seen.v}")
+}
+
+/// A 200 x 100 box holding an `each` of one row: what `row` makes in it. The row and what `got` gathers, as `on` goes.
+fn ob_row_toggle(row : (View, Array[View]) -> Unit) -> (Tree, Array[View]) {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)) |> ignore
+      p.each(fn() { [1] }, fn(i) { i }, fn(r, _item) {
+        got.push(r)
+        row(r, got)
+      })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  (tree, got)
+}
+
+test "each and over: one in the flow shown and hidden beside one over it, the row over and back (show, pick kept)" {
+  let on = signals::signal(true)
+  let (tree, got) = ob_row_toggle(fn(r, got) {
+    got.push(r.box(fn(c : View) { c.over(true, edges=(None, None, Some(0.0), Some(0.0))).width(Some(10.0)).height(Some(10.0)) |> ignore }))
+    r.show(fn() { on.get() }, fn(s : View) { s.box(fn(c : View) { c.height(Some(30.0)) |> ignore }) |> ignore }, at_once=true)
+  })
+  ob_check(got[0].rect() == (0.0, 0.0, 200.0, 30.0) && got[1].rect() == (190.0, 20.0, 10.0, 10.0), "in the flow: \{ob_r(got[0].rect())} \{ob_r(got[1].rect())}")
+  on.set(false)
+  tree.frame(400.0, 300.0, now=16.0)
+  ob_check(got[1].rect() == (190.0, 90.0, 10.0, 10.0), "only over: over the holding box: \{ob_r(got[1].rect())}")
+  on.set(true)
+  tree.frame(400.0, 300.0, now=32.0)
+  ob_check(got[0].rect() == (0.0, 0.0, 200.0, 30.0) && got[1].rect() == (190.0, 20.0, 10.0, 10.0), "in the flow again: \{ob_r(got[0].rect())} \{ob_r(got[1].rect())}")
+  // (pick kept, its branches of no box: the one in the flow put by (View::park), not let go; the other holds nothing)
+  let which = signals::signal(0)
+  let (tree2, got2) = ob_row_toggle(fn(r, got) {
+    got.push(r.box(fn(c : View) { c.over(true, edges=(None, None, Some(0.0), Some(0.0))).width(Some(10.0)).height(Some(10.0)) |> ignore }))
+    r.pick(fn() { which.get() }, fn(k : View, i : Int) {
+      if i == 0 {
+        k.box(fn(c : View) { c.height(Some(30.0)) |> ignore }) |> ignore
+      }
+    }, keeps=true, at_once=true, contents=true)
+  })
+  ob_check(got2[1].rect() == (190.0, 20.0, 10.0, 10.0), "kept pick in the flow: \{ob_r(got2[1].rect())}")
+  which.set(1)
+  tree2.frame(400.0, 300.0, now=16.0)
+  ob_check(got2[1].rect() == (190.0, 90.0, 10.0, 10.0), "kept pick put by: over the holding box: \{ob_r(got2[1].rect())}")
+  which.set(0)
+  tree2.frame(400.0, 300.0, now=32.0)
+  ob_check(got2[1].rect() == (190.0, 20.0, 10.0, 10.0), "kept pick taken in again: \{ob_r(got2[1].rect())}")
+}
+
+test "each and over: the one over it hidden, a row of nothing in the flow again" {
+  let on = signals::signal(true)
+  let (tree, got) = ob_row_toggle(fn(r, got) {
+    r.show(fn() { on.get() }, fn(s : View) {
+      got.push(s.box(fn(c : View) { c.over(true) |> ignore }))
+    }, at_once=true)
+  })
+  ob_check(got[0].rect() == (0.0, 0.0, 200.0, 100.0), "over, filling: \{ob_r(got[0].rect())}")
+  on.set(false)
+  tree.frame(400.0, 300.0, now=16.0)
+  let n = tree.nodes[got[0].at]
+  ob_check(!n.draw_flag(node_structure_over) && n.flex.style.position == flex::PositionType::Relative, "holding nothing: in the flow")
+  ob_check(got[0].rect() == (0.0, 0.0, 200.0, 0.0), "of no height: \{ob_r(got[0].rect())}")
+}
+
+test "each and over: one laid out nowhere is in no flow" {
+  let (_, got) = ob_row_toggle(fn(r, got) {
+    r.box(fn(c : View) { c.height(Some(30.0)).laid_nowhere(true) |> ignore }) |> ignore
+    got.push(r.box(fn(c : View) { c.over(true) |> ignore }))
+  })
+  ob_check(got[1].rect() == (0.0, 0.0, 200.0, 100.0), "filling the holding box: \{ob_r(got[1].rect())}")
+}
+
+test "each and over: a branch over its holder popped out as it leaves, where it stood, out of the flow" {
+  let on = signals::signal(true)
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)) |> ignore
+      p.show(fn() { on.get() }, fn(s : View) {
+        got.push(s)
+        s.box(fn(c : View) { c.over(true) |> ignore }) |> ignore
+      }, leave=200.0, pop_leave=true)
+      got.push(p.box(fn(c : View) { c.height(Some(20.0)) |> ignore }))
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  ob_check(got[1].rect().1 == 0.0, "the one after it at the top: \{ob_r(got[1].rect())}")
+  on.set(false)
+  tree.frame(400.0, 300.0, now=16.0)
+  ob_check(got[0].alive() && tree.nodes[got[0].at].flex.style.position == flex::PositionType::Absolute, "leaving, out of the flow")
+  ob_check(got[1].rect().1 == 0.0, "the one after it still at the top: \{ob_r(got[1].rect())}")
+}
+
+test "each and over: a branch put beside an anchor is its anchor's, not laid over its holder" {
+  let got : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(200.0)).height(Some(100.0)) |> ignore
+      let a = p.box(fn(c : View) { c.width(Some(20.0)).height(Some(20.0)) |> ignore })
+      p.show(fn() { true }, fn(s : View) {
+        got.push(s)
+        s.beside(a.id(), side=Side::Bottom, offset=0.0) |> ignore
+        s.box(fn(c : View) { c.over(true) |> ignore }) |> ignore
+      })
+    })
+    |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let n = tree.nodes[got[0].at]
+  ob_check(!n.draw_flag(node_structure_over), "not laid over its holder")
+  ob_check(n.flex.style.inset_right_kind() != flex::LEN_PT && n.flex.style.inset_bottom_kind() != flex::LEN_PT, "its right and foot left as beside said")
+}
