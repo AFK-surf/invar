@@ -1,0 +1,333 @@
+import "signals"
+
+// A list scrolled to its foot, its content switched (same keys, `heights_version` told, what was measured out of sight
+// forgotten), then put back at its top by its caller (Scroll::put(0.0)): at 0, head and all, however much taller the
+// blocks forgotten are counted now than they were measured.
+
+///|
+struct LwepList {
+  tree : Tree
+  sc : Scroll
+  place : ListPlace[Int]
+  rev : signals::Signal[Int]
+  short : signals::Signal[Bool]
+  follows : signals::Signal[Bool]
+  follows_at_foot : Bool
+}
+
+///|
+fn lwep_list(n : Int, follows~ : Bool = false, put_on_rev? : Bool) -> LwepList {
+  let put_on_rev = put_on_rev.unwrap_or(false)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let rev = signals::signal(0)
+  // (rows 0 and 1 measure 22pt till the content is switched, counted 44pt)
+  let short = signals::signal(true)
+  let keys : Array[Int] = []
+  for i in 0..<n {
+    keys.push(i)
+  }
+  // (following its foot only once taken there: its first rows measured at its top before)
+  let follow = signals::signal(false)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(400.0)
+    let list = root.scrolls_window(
+      sc,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        if k <= 1 {
+          row.height(fn() { Some(if short.get() { 22.0 } else { 44.0 }) })
+        } else {
+          row.height(44.0)
+        }
+      },
+      est_by=fn() { 44.0 },
+      heights_version=fn() { rev.get() },
+      place=place,
+      at_once=true,
+      top_covered=fn() { 50.0 },
+      end_room=fn() { 16.0 },
+      follows=fn() { follow.get() },
+      head=fn(h : View) { h.height(30.0) },
+    )
+    if put_on_rev {
+      list.reacts(fn() { rev.get() }, fn(r) {
+        if r > 0 {
+          sc.put(0.0)
+        }
+      })
+    }
+  })
+  tree.frame(300.0, 400.0, now=0.0)
+  tree.frame(300.0, 400.0, now=16.0)
+  LwepList::{ tree, sc, place, rev, short, follows: follow, follows_at_foot: follows }
+}
+
+///|
+fn lwep_frames(l : LwepList, from : Double, count : Int) -> Unit {
+  for f in 0..<count {
+    l.tree.frame(300.0, 400.0, now=from + 16.0 * f.to_double())
+  }
+}
+
+///|
+fn lwep_to_foot(l : LwepList, n : Int) -> Unit {
+  debug_assert(l.sc.at(l.tree).abs() <= 0.001, "not at its top first: \{l.sc.at(l.tree)}")
+  l.place.bring(n - 1, glide=false)
+  lwep_frames(l, 32.0, 6)
+  if l.follows_at_foot {
+    l.follows.set(true)
+    lwep_frames(l, 140.0, 2)
+    debug_assert(l.sc.at_foot_now(), "not following its foot")
+  }
+  debug_assert(l.sc.at(l.tree) > 1000.0, "not at its foot: \{l.sc.at(l.tree)}")
+}
+
+///|
+fn lwep_switch(l : LwepList, grows~ : Bool) -> Unit {
+  if grows {
+    l.short.set(false)
+  }
+  l.rev.set(l.rev.untracked() + 1)
+}
+
+///|
+fn lwep_at_top(l : LwepList, what : String) -> Unit {
+  let at = l.sc.at(l.tree)
+  debug_assert(at.abs() <= 0.001, "\{what}: put(0.0) left it at \{at}")
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: same frame (A), rows grown" {
+  for n in [200, 12000] {
+    let l = lwep_list(n)
+    lwep_to_foot(l, n)
+    lwep_switch(l, grows=true)
+    l.sc.put(0.0)
+    lwep_frames(l, 200.0, 4)
+    lwep_at_top(l, "A n=\{n} grown")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: same frame (A), rows as measured" {
+  for n in [200, 12000] {
+    let l = lwep_list(n)
+    lwep_to_foot(l, n)
+    lwep_switch(l, grows=false)
+    l.sc.put(0.0)
+    lwep_frames(l, 200.0, 4)
+    lwep_at_top(l, "A n=\{n} kept")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: in a reaction to the switch (A'), rows grown" {
+  let l = lwep_list(200, put_on_rev=true)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=true)
+  lwep_frames(l, 200.0, 4)
+  lwep_at_top(l, "A' grown")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: in a reaction to the switch (A'), rows as measured" {
+  let l = lwep_list(200, put_on_rev=true)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=false)
+  lwep_frames(l, 200.0, 4)
+  lwep_at_top(l, "A' kept")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: the next frame (B), rows grown" {
+  let l = lwep_list(200)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=true)
+  lwep_frames(l, 200.0, 1)
+  l.sc.put(0.0)
+  lwep_frames(l, 300.0, 4)
+  lwep_at_top(l, "B grown")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: the next frame (B), rows as measured" {
+  let l = lwep_list(200)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=false)
+  lwep_frames(l, 200.0, 1)
+  l.sc.put(0.0)
+  lwep_frames(l, 300.0, 4)
+  lwep_at_top(l, "B kept")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: brought to its first then put (C), rows grown" {
+  let l = lwep_list(200)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=true)
+  l.place.bring(0, glide=false)
+  lwep_frames(l, 200.0, 1)
+  l.sc.put(0.0)
+  lwep_frames(l, 300.0, 4)
+  lwep_at_top(l, "C grown")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: brought to its first then put (C), rows as measured" {
+  let l = lwep_list(200)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=false)
+  l.place.bring(0, glide=false)
+  lwep_frames(l, 200.0, 1)
+  l.sc.put(0.0)
+  lwep_frames(l, 300.0, 4)
+  lwep_at_top(l, "C kept")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(0.0) after a switch at its foot: following its foot, same frame (D), rows grown" {
+  let l = lwep_list(200, follows=true)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=true)
+  l.sc.put(0.0)
+  lwep_frames(l, 200.0, 4)
+  lwep_at_top(l, "D grown")
+  l.tree.dispose()
+}
+///|
+test "explicit put(0.0) after a switch at its foot: following its foot, same frame (D), rows as measured" {
+  let l = lwep_list(200, follows=true)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=false)
+  l.sc.put(0.0)
+  lwep_frames(l, 200.0, 4)
+  lwep_at_top(l, "D kept")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put(300.0) after a switch at its foot lands at 300, not where its old anchor drifted" {
+  for grows in [true, false] {
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    lwep_switch(l, grows~)
+    l.sc.put(300.0)
+    lwep_frames(l, 200.0, 4)
+    let at = l.sc.at(l.tree)
+    debug_assert((at - 300.0).abs() <= 0.001, "grows=\{grows}: put(300.0) left it at \{at}")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "explicit put(0.0) before a switch at its foot in the same frame (E)" {
+  for grows in [true, false] {
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    l.sc.put(0.0)
+    lwep_switch(l, grows~)
+    lwep_frames(l, 200.0, 4)
+    lwep_at_top(l, "E grows=\{grows}")
+    l.tree.dispose()
+  }
+}
+
+///|
+fn lwep_at(l : LwepList, want : Double, what : String) -> Unit {
+  let at = l.sc.at(l.tree)
+  debug_assert((at - want).abs() <= 0.001, "\{what}: want \{want}, got \{at}")
+}
+
+///|
+test "explicit put(300.0) before a switch at its foot, alone or in one batch with it, lands at 300" {
+  for grows in [true, false] {
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    l.sc.put(300.0)
+    lwep_switch(l, grows~)
+    lwep_frames(l, 220.0, 6)
+    lwep_at(l, 300.0, "put then switch, grows=\{grows}")
+    l.tree.dispose()
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    signals::batch(fn() {
+      l.sc.put(300.0)
+      lwep_switch(l, grows~)
+    })
+    lwep_frames(l, 220.0, 6)
+    lwep_at(l, 300.0, "batch put then switch, grows=\{grows}")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "explicit put after a switch in one batch with it lands where it was put" {
+  for to in [0.0, 300.0] {
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    signals::batch(fn() {
+      lwep_switch(l, grows=true)
+      l.sc.put(to)
+    })
+    lwep_frames(l, 220.0, 6)
+    lwep_at(l, to, "batch switch then put")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "explicit put through a scroll beside the list's lands where it was put" {
+  for to in [0.0, 300.0] {
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    let peer = l.sc.beside()
+    lwep_switch(l, grows=true)
+    peer.put(to)
+    lwep_frames(l, 220.0, 6)
+    lwep_at(l, to, "beside put")
+    l.tree.dispose()
+  }
+}
+
+///|
+test "explicit put then a wheel move after a switch lands as far as the wheel moved it from there" {
+  let l = lwep_list(200)
+  lwep_to_foot(l, 200)
+  lwep_switch(l, grows=true)
+  l.sc.put(270.0)
+  l.sc.moved(200.0, 30.0) |> ignore
+  lwep_frames(l, 220.0, 6)
+  lwep_at(l, 300.0, "put then wheel")
+  l.tree.dispose()
+}
+
+///|
+test "explicit put: the latest of two, a switch between, and over a hold at its foot" {
+  for grows in [true, false] {
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    l.sc.put(700.0)
+    lwep_switch(l, grows~)
+    l.sc.put(300.0)
+    lwep_frames(l, 220.0, 6)
+    lwep_at(l, 300.0, "latest, grows=\{grows}")
+    l.tree.dispose()
+    let l = lwep_list(200)
+    lwep_to_foot(l, 200)
+    l.sc.holds_here()
+    lwep_switch(l, grows~)
+    l.sc.put(300.0)
+    lwep_frames(l, 220.0, 6)
+    lwep_at(l, 300.0, "held, grows=\{grows}")
+    l.tree.dispose()
+  }
+}
