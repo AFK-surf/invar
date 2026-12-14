@@ -74,9 +74,23 @@ let node_out : Int64 = 1L << 29
 let node_coming : Int64 = 1L << 30
 // (said to take no press: Tree::inert_set)
 let node_inert : Int64 = 1L << 31
+// Three said widths' common values, two bits each past the marks (bits 32..37), so a node saying only these makes no
+// motion part of its own (View::fill's shrink 1 and min_width Some(0), View::cuts' shrink 0): 0 none said, 1 and 2 the
+// field's two common values (exactly, bit for bit: -0.0 is not 0.0), 3 the value kept in its motion part
+// (Node::shrink_said and the others). Held: let go with the motion part it may point at (Node::let_go_held).
+// (shrink_said: 1 Some(0.0), 2 Some(1.0))
+let node_shrink_said_shift : Int = 32
+let node_shrink_said_mask : Int64 = 3L << node_shrink_said_shift
+// (min_w_said: 1 Some(None), 2 Some(Some(0.0)))
+let node_min_w_said_shift : Int = 34
+let node_min_w_said_mask : Int64 = 3L << node_min_w_said_shift
+// (max_w_said: 1 Some(None), 2 Some(Some(0.0)))
+let node_max_w_said_shift : Int = 36
+let node_max_w_said_mask : Int64 = 3L << node_max_w_said_shift
 let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
-node_no_box | node_spare_hidden | node_structure_over
+node_no_box | node_spare_hidden | node_structure_over | node_shrink_said_mask | node_min_w_said_mask |
+node_max_w_said_mask
 let content_flags : Int64 = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3L << content_clips_way_shift) | content_cached
 
@@ -1084,6 +1098,126 @@ fn Node::motion_mut(self : Node) -> NodeMotion {
     p
   } else {
     self.motion
+  }
+}
+
+fn Node::said_mode(self : Node, shift : Int) -> Int {
+  ((self.draw_flags >> shift) & 3L).to_int()
+}
+
+fn Node::set_said_mode(self : Node, shift : Int, mode : Int) -> Unit {
+  self.draw_flags = (self.draw_flags & (3L << shift).lnot()) | (mode.to_int64() << shift)
+}
+
+///|
+/// How much it gives way as said (View::shrink, View::cuts): none said, 0 and 1 in its marks, any other in its motion
+/// part.
+fn Node::shrink_said(self : Node) -> Option[Double] {
+  match self.said_mode(node_shrink_said_shift) {
+    0 => Option::None
+    1 => said_shrink_zero
+    2 => said_shrink_one
+    _ => self.motion.shrink_said
+  }
+}
+
+fn Node::set_shrink_said(self : Node, v : Option[Double]) -> Unit {
+  let mode = match v {
+    Option::None => 0
+    Some(s) => if s.to_bits() == 0L { 1 } else if s.to_bits() == (1.0).to_bits() { 2 } else { 3 }
+  }
+  if mode == 3 {
+    self.motion_mut().shrink_said = v
+  } else if self.motion.owned {
+    self.motion.shrink_said = Option::None
+  }
+  self.set_said_mode(node_shrink_said_shift, mode)
+}
+
+///|
+/// Whether it said it gives way (a shrink said above 0), nothing boxed.
+fn Node::shrink_said_pos(self : Node) -> Bool {
+  match self.said_mode(node_shrink_said_shift) {
+    2 => true
+    0 | 1 => false
+    _ =>
+    match self.motion.shrink_said {
+      Some(s) => s > 0.0
+      Option::None => false
+    }
+  }
+}
+
+// (the common values read back from the marks, made once: Node::shrink_said and the others box nothing)
+let said_shrink_zero : Option[Double] = Some(0.0)
+let said_shrink_one : Option[Double] = Some(1.0)
+let said_w_none : Option[Option[Double]] = Some(Option::None)
+let said_w_zero : Option[Option[Double]] = Some(Some(0.0))
+
+fn said_w_mode(v : Option[Option[Double]]) -> Int {
+  match v {
+    Option::None => 0
+    Some(Option::None) => 1
+    Some(Some(w)) => if w.to_bits() == 0L { 2 } else { 3 }
+  }
+}
+
+fn said_w_of(mode : Int, kept : Option[Option[Double]]) -> Option[Option[Double]] {
+  match mode {
+    0 => Option::None
+    1 => said_w_none
+    2 => said_w_zero
+    _ => kept
+  }
+}
+
+///|
+/// How wide it is at least as said (View::min_width): none said, None and Some(0) in its marks, any other in its
+/// motion part.
+fn Node::min_w_said(self : Node) -> Option[Option[Double]] {
+  said_w_of(self.said_mode(node_min_w_said_shift), self.motion.min_w_said)
+}
+
+fn Node::set_min_w_said(self : Node, v : Option[Option[Double]]) -> Unit {
+  let mode = said_w_mode(v)
+  if mode == 3 {
+    self.motion_mut().min_w_said = v
+  } else if self.motion.owned {
+    self.motion.min_w_said = Option::None
+  }
+  self.set_said_mode(node_min_w_said_shift, mode)
+}
+
+///|
+/// Whether no least width was said, nothing boxed.
+fn Node::min_w_said_is_none(self : Node) -> Bool {
+  self.said_mode(node_min_w_said_shift) == 0
+}
+
+///|
+/// How wide it is at most as said (View::max_width): none said, None and Some(0) in its marks, any other in its
+/// motion part.
+fn Node::max_w_said(self : Node) -> Option[Option[Double]] {
+  said_w_of(self.said_mode(node_max_w_said_shift), self.motion.max_w_said)
+}
+
+fn Node::set_max_w_said(self : Node, v : Option[Option[Double]]) -> Unit {
+  let mode = said_w_mode(v)
+  if mode == 3 {
+    self.motion_mut().max_w_said = v
+  } else if self.motion.owned {
+    self.motion.max_w_said = Option::None
+  }
+  self.set_said_mode(node_max_w_said_shift, mode)
+}
+
+///|
+/// Whether a most width was said (Some(Some(_))), nothing boxed.
+fn Node::max_w_said_has_value(self : Node) -> Bool {
+  match self.said_mode(node_max_w_said_shift) {
+    2 => true
+    0 | 1 => false
+    _ => self.motion.max_w_said is Some(Some(_))
   }
 }
 

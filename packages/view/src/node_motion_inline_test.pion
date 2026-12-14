@@ -1,0 +1,186 @@
+// A said shrink, least width and most width of their common values kept in a node's marks (draw_flags bits 32..37,
+// zz_invar_node_parts.pion), no motion part made for them; any other value kept in its motion part, each read back
+// bit for bit.
+
+import "signals"
+
+fn nmi_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+fn nmi_same(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+fn nmi_same_w(a : Option[Option[Double]], b : Option[Option[Double]]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(Option::None), Some(Option::None)) => true
+    (Some(Some(x)), Some(Some(y))) => nmi_same(x, y)
+    _ => false
+  }
+}
+
+fn nmi_same_s(a : Option[Double], b : Option[Double]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => nmi_same(x, y)
+    _ => false
+  }
+}
+
+fn nmi_unowned(n : Node) -> Bool {
+  !n.motion.owned && physical_equal(n.motion, no_node_motion)
+}
+
+fn nmi_node(make : (View) -> Unit) -> (Tree, Node) {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    held.push(root.box(fn(v) { make(v) }))
+  })
+  (t, t.nodes[held[0].at])
+}
+
+let nmi_nan : Double = 0.0 / 0.0
+
+let nmi_odd : Array[Double] = [-0.0, nmi_nan, 0.5, 200.0]
+
+///|
+test "node motion inline: the bit layout is past the marks, held, and apart from every other flag" {
+  nmi_check(node_shrink_said_mask == 3L << 32 && node_min_w_said_mask == 3L << 34 && node_max_w_said_mask == 3L << 36, "bits 32..37")
+  let said = node_shrink_said_mask | node_min_w_said_mask | node_max_w_said_mask
+  nmi_check((node_held_flags & said) == said, "held: let go with the motion part")
+  nmi_check((said & (content_flags | draw_box_stale | draw_box_own)) == 0L, "no content flag")
+  let marks = [
+    node_leave_told, node_slot, node_boxes_due, node_hosted, node_look_due, node_place_due, node_placed, node_out,
+    node_coming, node_inert,
+  ]
+  for m in marks {
+    nmi_check((m & said) == 0L, "no mark of bits 22..31")
+  }
+}
+
+///|
+test "node motion inline: fill, shrink 0 and 1, cuts false, min and most widths of None and 0 make no motion part" {
+  let cases : Array[(String, (View) -> Unit)] = [
+    ("fill", fn(v) { v.fill() |> ignore }),
+    ("shrink 0", fn(v) { v.shrink(Is(0.0)) |> ignore }),
+    ("shrink 1", fn(v) { v.shrink(Is(1.0)) |> ignore }),
+    ("cuts false", fn(v) { v.cuts(Is(false)) |> ignore }),
+    ("min_width None", fn(v) { v.min_width(Is(None)) |> ignore }),
+    ("min_width 0", fn(v) { v.min_width(Is(Some(0.0))) |> ignore }),
+    ("max_width None", fn(v) { v.max_width(Is(None)) |> ignore }),
+    ("max_width 0", fn(v) { v.max_width(Is(Some(0.0))) |> ignore }),
+  ]
+  let shrinks : Array[Option[Double]] = [Some(1.0), Some(0.0), Some(1.0), Some(0.0), None, None, None, None]
+  let mins : Array[Option[Option[Double]]] = [Some(Some(0.0)), None, None, None, Some(None), Some(Some(0.0)), None, None]
+  let maxs : Array[Option[Option[Double]]] = [None, None, None, None, None, None, Some(None), Some(Some(0.0))]
+  for i in 0..<cases.length() {
+    let (label, make) = cases[i]
+    let (t, n) = nmi_node(make)
+    t.frame(200.0, 200.0, now=0.0)
+    nmi_check(nmi_unowned(n), "\{label}: no motion part of its own")
+    nmi_check(nmi_same_s(n.shrink_said(), shrinks[i]), "\{label}: shrink read back")
+    nmi_check(nmi_same_w(n.min_w_said(), mins[i]), "\{label}: least width read back")
+    nmi_check(nmi_same_w(n.max_w_said(), maxs[i]), "\{label}: most width read back")
+    nmi_check(n.min_w_said_is_none() == (mins[i] is None), "\{label}: least width none")
+    nmi_check(n.max_w_said_has_value() == (maxs[i] is Some(Some(_))), "\{label}: most width said")
+    nmi_check(n.shrink_said_pos() == (match shrinks[i] { Some(s) => s > 0.0; None => false }), "\{label}: gives way")
+    t.dispose()
+  }
+}
+
+///|
+test "node motion inline: -0.0, NaN and any other value go to the motion part, read back bit for bit" {
+  let (t, n) = nmi_node(fn(_) { })
+  nmi_check(nmi_unowned(n), "made with none")
+  // (+0.0 and 1.0 in the marks)
+  n.set_shrink_said(Some(0.0))
+  n.set_min_w_said(Some(Some(0.0)))
+  n.set_max_w_said(Some(Some(0.0)))
+  nmi_check(nmi_unowned(n), "+0.0 in the marks")
+  n.set_shrink_said(Some(1.0))
+  nmi_check(nmi_unowned(n) && n.shrink_said_pos(), "1.0 in the marks")
+  for v in nmi_odd {
+    n.set_shrink_said(Some(v))
+    nmi_check(n.motion.owned && n.said_mode(node_shrink_said_shift) == 3, "shrink \{v}: kept in the motion part")
+    nmi_check(nmi_same_s(n.shrink_said(), Some(v)), "shrink \{v} bit for bit")
+    nmi_check(n.shrink_said_pos() == (v > 0.0), "shrink \{v} gives way")
+    n.set_min_w_said(Some(Some(v)))
+    nmi_check(n.said_mode(node_min_w_said_shift) == 3, "least \{v}: kept in the motion part")
+    nmi_check(nmi_same_w(n.min_w_said(), Some(Some(v))) && !n.min_w_said_is_none(), "least \{v} bit for bit")
+    n.set_max_w_said(Some(Some(v)))
+    nmi_check(n.said_mode(node_max_w_said_shift) == 3, "most \{v}: kept in the motion part")
+    nmi_check(nmi_same_w(n.max_w_said(), Some(Some(v))) && n.max_w_said_has_value(), "most \{v} bit for bit")
+  }
+  // (-0.0 is not +0.0)
+  n.set_shrink_said(Some(-0.0))
+  nmi_check(!nmi_same_s(n.shrink_said(), Some(0.0)), "-0.0 not read as +0.0")
+  // (back to a common value: nothing stale left in the motion part)
+  let inline_shrinks : Array[Option[Double]] = [Some(0.0), Some(1.0), None]
+  let inline_ws : Array[Option[Option[Double]]] = [Some(Some(0.0)), Some(None), None]
+  for i in 0..<3 {
+    n.set_shrink_said(Some(200.0))
+    n.set_min_w_said(Some(Some(-0.0)))
+    n.set_max_w_said(Some(Some(nmi_nan)))
+    n.set_shrink_said(inline_shrinks[i])
+    n.set_min_w_said(inline_ws[i])
+    n.set_max_w_said(inline_ws[i])
+    nmi_check(n.motion.shrink_said is None && n.motion.min_w_said is None && n.motion.max_w_said is None, "\{i}: motion part cleared")
+    nmi_check(nmi_same_s(n.shrink_said(), inline_shrinks[i]), "\{i}: shrink back")
+    nmi_check(nmi_same_w(n.min_w_said(), inline_ws[i]) && nmi_same_w(n.max_w_said(), inline_ws[i]), "\{i}: widths back")
+  }
+  nmi_check(n.motion.owned && n.motion.holds_defaults(), "the motion part holds the defaults again")
+  t.dispose()
+}
+
+///|
+test "node motion inline: a slot let go and made again says nothing of them" {
+  let shown = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.show(fn() { shown.get() }, fn(v : View) {
+      v.height(Is(Some(16.0)))
+      ids.push(v.id())
+    }, at_once=true)
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let id = ids[0]
+  let n = t.nodes[id.at]
+  n.set_shrink_said(Some(1.0))
+  n.set_min_w_said(Some(None))
+  n.set_max_w_said(Some(Some(0.0)))
+  nmi_check(nmi_unowned(n) && ((n.draw_flags >> 32) & 63L) == 38L, "said in the marks")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  nmi_check(!n.live, "let go")
+  nmi_check(((n.draw_flags >> 32) & 63L) == 0L, "let go: bits 32..37 cleared")
+  shown.set(true)
+  t.frame(200.0, 200.0, now=32.0)
+  let again = ids[ids.length() - 1]
+  nmi_check(again.at == id.at && again.gen != id.gen, "the same slot made again")
+  nmi_check(((n.draw_flags >> 32) & 63L) == 0L, "made again: bits 32..37 clear")
+  nmi_check(n.shrink_said() is None && n.min_w_said() is None && n.max_w_said() is None, "read back none")
+  // (and of a value kept in the motion part: the motion part let go, its mode with it)
+  n.set_shrink_said(Some(0.5))
+  shown.set(false)
+  t.frame(200.0, 200.0, now=48.0)
+  shown.set(true)
+  t.frame(200.0, 200.0, now=64.0)
+  nmi_check(t.nodes[id.at].shrink_said() is None && nmi_unowned(t.nodes[id.at]), "overflow let go")
+  t.dispose()
+}
+
+///|
+test "node motion inline: dropping the held flags (Node::let_go_held's) clears the said bits alone" {
+  let (t, n) = nmi_node(fn(_) { })
+  n.set_shrink_said(Some(0.0))
+  n.set_min_w_said(Some(Some(0.0)))
+  n.set_max_w_said(Some(None))
+  n.set_inert(true)
+  n.draw_flags = n.draw_flags & node_held_flags.lnot()
+  nmi_check(n.shrink_said() is None && n.min_w_said() is None && n.max_w_said() is None && n.inert(), "said bits gone, mark kept")
+  n.set_inert(false)
+  t.dispose()
+}

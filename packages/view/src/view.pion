@@ -18207,7 +18207,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   let within = ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within
   let mut max_k = flex::LEN_AUTO
   let mut max_v = 0.0
-  match n.motion.max_w_said {
+  match n.max_w_said() {
     Some(Some(w)) => {
       max_k = if within { flex::LEN_WITHIN } else { flex::LEN_PT }
       max_v = w
@@ -18256,7 +18256,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   let along = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
   let st = n.flex.style
   if !n.input.bit(input_cut) {
-    let s = match n.motion.shrink_said {
+    let s = match n.shrink_said() {
       Some(s) => s
       Option::None => if shorter && along { 1.0 } else { 0.0 }
     }
@@ -18268,7 +18268,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   // (its kind and number, as a Style keeps them: nothing boxed)
   let mut min_k = flex::LEN_AUTO
   let mut min_v = 0.0
-  match n.motion.min_w_said {
+  match n.min_w_said() {
     Some(Some(w)) => {
       min_k = if n.motion.min_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
       min_v = w
@@ -18324,7 +18324,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
     st.padding_right_value() +
     st.border_left_value() +
     st.border_right_value()
-    let said_min = match n.motion.min_w_said {
+    let said_min = match n.min_w_said() {
       Some(Some(w)) => w
       _ => 0.0
     }
@@ -18334,7 +18334,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
       let ci = self.single_flex_kid(at)
       if ci >= 0 {
         let c = self.nodes[ci]
-        if !c.input.bit(input_cut) && c.motion.shorter.length() > 0 && c.look.extra_part.runs.is_empty() && !c.look.words_look.wrap && c.motion.min_w_said is Option::None {
+        if !c.input.bit(input_cut) && c.motion.shorter.length() > 0 && c.look.extra_part.runs.is_empty() && !c.look.words_look.wrap && c.min_w_said_is_none() {
           st.padding_left_value() + st.padding_right_value() + st.border_left_value() + st.border_right_value()
         } else {
           -1.0
@@ -18446,7 +18446,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         min_k = cs.min_width_kind()
         min_v = cs.min_width_value()
       } else if c.input.bit(input_cut) {
-        match c.motion.min_w_said {
+        match c.min_w_said() {
           Some(Some(w)) => {
             min_k = if c.motion.min_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
             min_v = w
@@ -18454,7 +18454,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
           _ => ()
         }
       } else {
-        match c.motion.min_w_said {
+        match c.min_w_said() {
           Some(Some(w)) => {
             min_k = if c.motion.min_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
             min_v = w
@@ -18478,7 +18478,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         max_k = cs.max_width_kind()
         max_v = cs.max_width_value()
       } else {
-        match c.motion.max_w_said {
+        match c.max_w_said() {
           Some(Some(w)) => {
             max_k = if c.motion.max_w_within { flex::LEN_WITHIN } else { flex::LEN_PT }
             max_v = w
