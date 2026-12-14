@@ -3,6 +3,7 @@
 // strict per-item String payload integrity, and clean `scope` exit after `worker.close()`.
 
 import "hostapi"
+import "text"
 import "ui"
 
 extern "C" fn c_test_wake_cb_ptr() -> Ptr = "invar_hostapi_test_wake_cb_ptr"
@@ -132,9 +133,63 @@ pub fn main(world : World) -> Int {
     return 1
   }
 
+  let prewarm = rich_prewarm_stress(world)
+  if prewarm < 0 {
+    return 1
+  }
+
   io_println(
     world,
-    "OK rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=0 wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string(),
+    "OK rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=0 wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " prewarm_laid=" + prewarm.to_string(),
   )
   0
+}
+
+// A RichPrewarmer's worker on a real OS thread shaping batch after batch (hostapi's test shaper off the frames' thread)
+// while the frames' thread submits, cancels and drains: no deadlock, no crash, every batch not cancelled laid out and
+// kept, and `close` ends the worker's loop so the scope returns. Returns the paragraphs laid out (-1: failed).
+fn rich_prewarm_stress(world : World) -> Int {
+  let t = ui::Tester::new(fn(_) { () }, w=400.0, h=400.0)
+  t.detached_shaper(true)
+  t.frame()
+  let (pw, pctx) : (ui::RichPrewarmer, ui::RichPrewarmCtx) = ui::RichPrewarmer::pair()
+  let batches = 60
+  let mut cancelled_at = -1
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      pctx.run()
+    })
+    let mut b = 0
+    while b < batches {
+      let specs : Array[ui::RichPrewarmSpec] = []
+      let mut j = 0
+      while j < 6 {
+        let words = "batch " + b.to_string() + " row " + j.to_string() + " 滚入历史消息 with some words to wrap 😀"
+        specs.push(ui::RichPrewarmSpec::new([text::plain(words)], max_w=90.0 + j.to_double() * 7.0))
+        j += 1
+      }
+      pw.submit(specs) |> ignore
+      if b == batches / 2 {
+        pw.cancel_pending()
+        cancelled_at = b
+      }
+      pw.drain(max_items=3) |> ignore
+      b += 1
+    }
+    while pw.pending() > 0 {
+      pw.drain(max_items=64) |> ignore
+    }
+    pw.close()
+  })
+  let st = pw.stats()
+  let off_thread = hostapi::test_shape_detached_calls()
+  t.detached_shaper(false)
+  if cancelled_at < 0 || st.laid <= 0 || st.shapes_kept <= 0 || off_thread <= 0 || st.submitted != batches * 6 {
+    io_println(
+      world,
+      "FAIL prewarm laid=" + st.laid.to_string() + " kept=" + st.shapes_kept.to_string() + " off_thread=" + off_thread.to_string() + " submitted=" + st.submitted.to_string(),
+    )
+    return -1
+  }
+  st.laid
 }

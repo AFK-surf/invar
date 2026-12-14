@@ -72,6 +72,22 @@ extern "C" fn c_call_native_pk_release(file : Int) -> Int = "invar_hostapi_call_
 extern "C" fn c_set_native_idle(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_idle"
 extern "C" fn c_get_native_idle() -> Ptr = "invar_hostapi_get_native_idle"
 extern "C" fn c_call_native_idle() -> Double = "invar_hostapi_call_native_idle"
+extern "C" fn c_set_native_shape(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_shape"
+extern "C" fn c_get_native_shape() -> Ptr = "invar_hostapi_get_native_shape"
+extern "C" fn c_call_native_shape(
+  utf8 : Ptr,
+  len : Int64,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : Ptr,
+  out_cap : Int,
+  expected_gen : Int,
+) -> Int = "invar_hostapi_call_native_shape"
+extern "C" fn c_test_shape_cb_ptr() -> Ptr = "invar_hostapi_test_shape_cb_ptr"
+extern "C" fn c_test_shape_set_gen(g : Int) -> Unit = "invar_hostapi_test_shape_set_gen"
+extern "C" fn c_test_shape_hits() -> Int64 = "invar_hostapi_test_shape_hits"
+extern "C" fn c_test_shape_reset() -> Unit = "invar_hostapi_test_shape_reset"
 extern "C" fn c_env_get(name : Ptr, name_len : Int64, out : Ptr, cap : Int64) -> Int64 = "invar_hostapi_env_get"
 
 struct SavedNativeBridges {
@@ -81,6 +97,7 @@ struct SavedNativeBridges {
   mut pk_read : Ptr
   mut pk_release : Ptr
   mut idle : Ptr
+  mut shape : Ptr
   mut log_capture : Int
 }
 
@@ -274,6 +291,7 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   pk_read: ptr_null(),
   pk_release: ptr_null(),
   idle: ptr_null(),
+  shape: ptr_null(),
   log_capture: 0,
 }
 let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
@@ -941,6 +959,7 @@ fn enable_native_bridge_hooks() -> Unit {
     saved_native_bridges.pk_read = c_get_native_pk_read()
     saved_native_bridges.pk_release = c_get_native_pk_release()
     saved_native_bridges.idle = c_get_native_idle()
+    saved_native_bridges.shape = c_get_native_shape()
   }
   native_bridge_hooks.restore_bridges = fn() -> Unit {
     c_set_native_wake(saved_native_bridges.wake)
@@ -954,12 +973,14 @@ fn enable_native_bridge_hooks() -> Unit {
     }
     c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
     c_set_native_idle(saved_native_bridges.idle)
+    c_set_native_shape(saved_native_bridges.shape)
   }
   native_bridge_hooks.clear_bridges = fn() -> Unit {
     c_set_native_wake(ptr_null())
     c_set_native_log(ptr_null())
     c_set_native_picked(ptr_null(), ptr_null())
     c_set_native_idle(ptr_null())
+    c_set_native_shape(ptr_null())
   }
 }
 
@@ -1006,6 +1027,75 @@ pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
 pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_idle(fn_ptr)
+}
+
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
+/// Installs a lock-free C function pointer `int32_t (*)(const char *utf8, int64_t len, double size, int32_t weight,
+/// int32_t style, double *out, int32_t out_cap, int32_t expected_gen)` called by `shape_detached()` from any OS thread
+/// without touching Pion closures or biased RC: the host's shaping off its UI thread (a host that has none installs
+/// none). Pass `ptr_null()` to clear.
+pub fn set_native_shape(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
+  c_set_native_shape(fn_ptr)
+}
+
+/// Whether the host shapes text off its UI thread (`shape_detached()`; `Send`-clean, callable from any OS thread):
+/// Android (MBText's shapeDetached) and any host or test that installed a shaper with `set_native_shape`; none
+/// elsewhere yet (macOS, iOS, Linux, Windows and the Web shape on the UI thread only).
+pub fn shape_detached_able() -> Bool {
+  c_get_native_shape() != ptr_null()
+}
+
+/// `text` shaped off the UI thread (`Send`-clean: a `ui::Worker`'s, never touching the `!Send` host table), as
+/// `shape` would shape it on the UI thread now: the same clusters (start, length, advance, key: 4 doubles each, in
+/// `out`) and so the same glyph keys. Returns the clusters written (`>= 0`), or -1 where the host shapes nothing off its
+/// UI thread (`shape_detached_able()` false) or the shape is of glyphs gone: `atlas_generation()` was not
+/// `expected_gen` as it began or ended, or the host's faces changed meanwhile. A -1 leaves nothing behind: no key of it
+/// is ever drawn, and the UI thread shapes the text itself as ever.
+pub fn shape_detached(
+  text : String,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : FixedArray[Double],
+  expected_gen : Int,
+) -> Int {
+  if out.length() < 4 {
+    return -1
+  }
+  c_call_native_shape(
+    str_data_ptr(text),
+    text.length().to_int64(),
+    size,
+    weight,
+    style,
+    array_data_ptr(out),
+    out.length(),
+    expected_gen,
+  )
+}
+
+/// A deterministic test shaper for `set_native_shape` (tests and stress harnesses, never a real host): a cluster a
+/// code point (its start and length in UTF-16 units), half an em wide below U+2E80 and a whole em from there, a blank's
+/// or a line end's key -1, else its code point; -1 where `expected_gen` is not the one `test_shape_detached_set_gen`
+/// last set. Thread-safe: its counters and generation are atomics.
+pub fn test_shape_detached_ptr() -> Ptr {
+  c_test_shape_cb_ptr()
+}
+
+/// The glyph generation the test shaper takes as now (`test_shape_detached_ptr`), as a host's moves on.
+pub fn test_shape_detached_set_gen(g : Int) -> Unit {
+  c_test_shape_set_gen(g)
+}
+
+/// How many times the test shaper was called (on any thread) since `test_shape_detached_reset`.
+pub fn test_shape_detached_calls() -> Int {
+  c_test_shape_hits().to_int()
+}
+
+/// The test shaper's count and generation put back to 0.
+pub fn test_shape_detached_reset() -> Unit {
+  c_test_shape_reset()
 }
 
 /// The seconds since the last keyboard or pointing input anywhere on the system (not only in this app's windows), or

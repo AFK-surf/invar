@@ -61,7 +61,7 @@ static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
 static jmethodID m_posted;
 static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_set_ime, m_clipboard_result, m_log, m_bench,
-    m_exit, m_metrics, m_cap_height, m_shape, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
+    m_exit, m_metrics, m_cap_height, m_shape, m_shape_detached, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
     m_pk_end, m_pk_read, m_pk_release, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
@@ -177,6 +177,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_metrics = (*env)->GetStaticMethodID(env, text_cls, "fontMetrics", "(DII[D)V");
   m_cap_height = (*env)->GetStaticMethodID(env, text_cls, "fontCapHeight", "(DII)D");
   m_shape = (*env)->GetStaticMethodID(env, text_cls, "shape", "(Ljava/lang/String;DII[D)I");
+  m_shape_detached = (*env)->GetStaticMethodID(env, text_cls, "shapeDetached", "(Ljava/lang/String;DII[DI)I");
   m_glyph = (*env)->GetStaticMethodID(env, text_cls, "glyph", "(I[D)V");
   m_glyph_put = (*env)->GetStaticMethodID(env, text_cls, "glyphPut", "(III)V");
   m_glyph_picture = (*env)->GetStaticMethodID(env, text_cls, "glyphPicture", "(I[B)Z");
@@ -1373,8 +1374,11 @@ void mb_host_request_frame(void) {
 // made and let go each time, under the VM's locks: 0.3-1.5 ms a post on a phone). One the VM knew stays as it was.
 static pthread_key_t post_attached;
 static pthread_once_t post_attached_once = PTHREAD_ONCE_INIT;
+static void shape_buf_let_go(JNIEnv *env);
 static void post_detach(void *unused) {
   (void)unused;
+  JNIEnv *env = NULL;
+  if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) shape_buf_let_go(env);
   (*vm)->DetachCurrentThread(vm);
 }
 static void post_attached_key(void) { pthread_key_create(&post_attached, post_detach); }
@@ -1643,6 +1647,113 @@ int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_
   return n;
 }
 
+// (read by threads shaping off the app's, mb_host_shape_detached: the generation they were asked in is this plus MBText's)
+static _Atomic int atlas_lost_bumps;
+
+// Each thread's own buffer for text shaped off the app's thread (mb_host_shape_detached): never the app's shape_buf,
+// let go of as the thread ends (or as post_detach lets it go of the VM, whichever is first).
+typedef struct {
+  jdoubleArray arr;
+  jsize len;
+} shape_buf_t;
+static pthread_key_t shape_buf_key;
+static pthread_once_t shape_buf_once = PTHREAD_ONCE_INIT;
+static atomic_int shape_buf_made;
+
+static void shape_buf_let_go(JNIEnv *env) {
+  if (!atomic_load(&shape_buf_made)) return;
+  shape_buf_t *b = pthread_getspecific(shape_buf_key);
+  if (!b) return;
+  pthread_setspecific(shape_buf_key, NULL);
+  if (b->arr && env) (*env)->DeleteGlobalRef(env, b->arr);
+  free(b);
+}
+
+static void shape_buf_end(void *p) {
+  shape_buf_t *b = p;
+  if (!b) return;
+  JNIEnv *env = NULL;
+  if (b->arr && vm) {
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) {
+      (*env)->DeleteGlobalRef(env, b->arr);
+    } else {
+      JavaVMAttachArgs args = {JNI_VERSION_1_6, "mbui shape end", NULL};
+      if ((*vm)->AttachCurrentThread(vm, &env, &args) == JNI_OK) {
+        (*env)->DeleteGlobalRef(env, b->arr);
+        (*vm)->DetachCurrentThread(vm);
+      }
+    }
+  }
+  free(b);
+}
+
+static void shape_buf_make_key(void) {
+  if (pthread_key_create(&shape_buf_key, shape_buf_end) == 0) atomic_store(&shape_buf_made, 1);
+}
+
+// Whether text can be shaped off the app's thread (@hostapi.shape_detached_able): MBText's shapeDetached.
+int32_t mb_host_shape_detached_able(void) { return 1; }
+
+// Text shaped on any thread but the app's (@hostapi.shape_detached, a ui::Worker's), as mb_host_shape shapes it now:
+// MBText.shapeDetached, with this thread's own buffer; -1 where the glyphs' generation is not `expected_gen` (its pages
+// lost since included) as it begins or ends, or the shape is of what is gone (no key of it is ever drawn).
+int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
+                               int32_t out_cap, int32_t expected_gen) {
+  if (!vm || !text_cls || !m_shape_detached || !out || out_cap < 4) return -1;
+  int32_t n16 = Moonbit_array_length(text);
+  if (n16 == 0) return 0;
+  JNIEnv *env = post_env();
+  if (!env) return -1;
+  int bumps = atomic_load(&atlas_lost_bumps);
+  pthread_once(&shape_buf_once, shape_buf_make_key);
+  if (!atomic_load(&shape_buf_made)) return -1;
+  shape_buf_t *b = pthread_getspecific(shape_buf_key);
+  if (!b) {
+    b = calloc(1, sizeof *b);
+    if (!b) return -1;
+    if (pthread_setspecific(shape_buf_key, b) != 0) {
+      free(b);
+      return -1;
+    }
+  }
+  // (as many clusters as the text has units, at most what `out` holds)
+  jsize want = 4 * (n16 < out_cap / 4 ? n16 : out_cap / 4);
+  if (!b->arr || b->len < want) {
+    if (b->arr) (*env)->DeleteGlobalRef(env, b->arr);
+    b->arr = NULL;
+    b->len = 0;
+    jsize len = want < 1024 ? 1024 : want;
+    jdoubleArray local = (*env)->NewDoubleArray(env, len);
+    if (!local) {
+      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+      return -1;
+    }
+    b->arr = (*env)->NewGlobalRef(env, local);
+    (*env)->DeleteLocalRef(env, local);
+    if (!b->arr) {
+      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+      return -1;
+    }
+    b->len = want < 1024 ? 1024 : want;
+  }
+  jstring s = jstr(env, text);
+  if (!s) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return -1;
+  }
+  jint n = (*env)->CallStaticIntMethod(env, text_cls, m_shape_detached, s, size, weight, style, b->arr,
+                                       expected_gen - bumps);
+  (*env)->DeleteLocalRef(env, s);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return -1;
+  }
+  if (n < 0 || atomic_load(&atlas_lost_bumps) != bumps) return -1;
+  if (n > want / 4) n = want / 4;
+  if (n > 0) (*env)->GetDoubleArrayRegion(env, b->arr, 0, n * 4, out);
+  return n;
+}
+
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style) {
   JNIEnv *env = env_();
   jstring s = jstr(env, text);
@@ -1740,7 +1851,6 @@ void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
 }
 
 static void atlas_told_sync(void);
-static int atlas_lost_bumps;
 
 int32_t mb_host_atlas_generation(void) {
   JNIEnv *env = env_();

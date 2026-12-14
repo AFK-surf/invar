@@ -2100,3 +2100,26 @@ test "set_drop_inline_limit forwards every value to the host and is a no-op by d
   ha_assert(calls[2] == -1, "below zero forwarded (the host's default again)")
   ha_assert(calls[3] == 512 * 1024 * 1024, "past the drop budget forwarded (the host caps it)")
 }
+
+test "shape_detached: no shaper says -1, the native shaper answers off any thread, a generation gone says -1, cleared on set_host_ext" {
+  set_host_ext(HostExt::noop())
+  test_shape_detached_reset()
+  let out = FixedArray::make(64, 0.0)
+  debug_assert(!shape_detached_able(), "no shaper installed: not able")
+  debug_assert(shape_detached("ab", 10.0, 400, 0, out, 0) == -1, "no shaper: -1")
+  set_native_shape(test_shape_detached_ptr())
+  debug_assert(shape_detached_able(), "a shaper installed: able")
+  test_shape_detached_set_gen(7)
+  let k = shape_detached("a 国\n", 10.0, 400, 0, out, 7)
+  debug_assert(k == 4, "4 clusters, got \{k}")
+  debug_assert(out[0] == 0.0 && out[1] == 1.0 && out[2] == 5.0 && out[3] == 97.0, "a: start 0, half an em, its key")
+  debug_assert(out[7] == -1.0, "a blank's key -1")
+  debug_assert(out[8] == 2.0 && out[10] == 10.0 && out[11] == 0x56FD.to_double(), "国: a whole em, its key")
+  debug_assert(out[14] == 0.0 && out[15] == -1.0, "a line end: no advance, key -1")
+  debug_assert(shape_detached("a", 10.0, 400, 0, out, 6) == -1, "a generation gone: -1")
+  debug_assert(shape_detached("a", 10.0, 400, 0, FixedArray::make(3, 0.0), 7) == -1, "no room for a cluster: -1")
+  debug_assert(test_shape_detached_calls() == 2, "the shaper asked twice (never with no room)")
+  set_host_ext(HostExt::noop())
+  debug_assert(!shape_detached_able(), "cleared by set_host_ext")
+  test_shape_detached_reset()
+}

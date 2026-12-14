@@ -200,6 +200,11 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   halos.refused_frame = -1
   halos.ever_put = false
   text_cache.generation = -1
+  if fake_detached_shaper.v {
+    fake_detached_shaper.v = false
+    hostapi::set_native_shape(ptr_null())
+  }
+  prewarm_shapes.clear()
   text_cache.frame = 0
   text_cache.thinned = -1
   text_cache.seg_thinned = -1
@@ -3889,6 +3894,25 @@ pub fn Tester::ui_face_wider(self : Tester, em : Double) -> Unit {
 /// loaded after it was asked for), its scale changes or its atlas is lost: seen as the next frame begins.
 pub fn Tester::glyphs_moved_on(self : Tester) -> Unit {
   self.fake.generation = self.fake.generation + 1
+  if fake_detached_shaper.v {
+    hostapi::test_shape_detached_set_gen(self.fake.generation)
+  }
+}
+
+///|
+/// The fake host shapes off its UI thread too (`on`: @hostapi.shape_detached_able, a RichPrewarmer's worker shaping
+/// there): with hostapi's deterministic test shaper (hostapi::test_shape_detached_ptr), which its own shaping on the UI
+/// thread then is too, so what is shaped off it and on it is the same, as a host's shaper is the same on every thread.
+/// Its glyph generation the fake host's (glyphs_moved_on). Off as the next Tester begins.
+pub fn Tester::detached_shaper(self : Tester, on : Bool) -> Unit {
+  fake_detached_shaper.v = on
+  if on {
+    hostapi::test_shape_detached_reset()
+    hostapi::test_shape_detached_set_gen(self.fake.generation)
+    hostapi::set_native_shape(hostapi::test_shape_detached_ptr())
+  } else {
+    hostapi::set_native_shape(ptr_null())
+  }
 }
 
 ///|

@@ -156,25 +156,34 @@ final class MBText {
      * with no string made and none hashed. Also caches exact Minikin layout-piece advances via {@link TextPieces}. Made
      * anew as the generation of the face slot its style names moves on ({@code slotGen}: a face tried out changed).
      */
-    static final class Clusters {
+    static final class Clusters extends ClusterKeys.Font {
         final int slotGen;
-        final HashMap<String, Integer> map = new HashMap<>();
-        final int[][] units = new int[256][];
+        // (the app's thread's alone: a thread shaping off it keeps piece advances of its own, ShapeScratch)
         final TextPieces.FontCache pieces = new TextPieces.FontCache();
 
-        Clusters(int slotGen) {
+        Clusters(int slotGen, int epoch) {
+            super(epoch);
             this.slotGen = slotGen;
         }
     }
 
+    /** What makes a cluster's entry (ClusterKeys' Make). */
+    static final ClusterKeys.Make<Entry> MAKE = Entry::new;
+
     static final class PaintMeasurer implements TextPieces.Measurer {
         Paint paint;
         boolean paused;
+        // (a thread shaping off the app's never holds the threads ahead up: only the app's thread's shaping does)
+        final boolean pausesAhead;
+
+        PaintMeasurer(boolean pausesAhead) {
+            this.pausesAhead = pausesAhead;
+        }
 
         @Override
         public void measure(char[] text, int start, int count, float[] outAdv, int outOffset) {
             // Pause once on the first cache miss. Cached pieces never take the queue lock.
-            if (!paused) {
+            if (pausesAhead && !paused) {
                 paused = true;
                 ahead.beginShape();
             }
@@ -194,7 +203,7 @@ final class MBText {
      * Measure {@code chars[start..end)} with {@code Paint.getTextRunAdvances}, splitting before any
      * {@link TextPieces#isStickyBreakAt} boundary so Minikin resets to the primary font and advances match {@link #draw}.
      */
-    static void measureRunNoSticky(Paint p, char[] chars, int start, int end, boolean isRtl) {
+    static void measureRunNoSticky(Paint p, char[] chars, int start, int end, boolean isRtl, float[] adv) {
         int segStart = start;
         for (int i = start + 1; i < end; i++) {
             if (TextPieces.isStickyBreakAt(chars, segStart, i)) {
@@ -210,18 +219,27 @@ final class MBText {
     }
 
     static final TextPieces textPieces = new TextPieces();
-    static final PaintMeasurer paintMeasurer = new PaintMeasurer();
+    static final PaintMeasurer paintMeasurer = new PaintMeasurer(true);
 
-    // each font's clusters (fontKey: its size, weight and style)
-    static final HashMap<Long, Clusters> keys = new HashMap<>();
-    static final ArrayList<Entry> entries = new ArrayList<>();
+    /**
+     * The glyph keys' lock: taken to add a key (a cluster not seen before in its font, on any thread that shapes) and
+     * to forget them all (keysSweep), never to find one. Lock order: {@code MBText.class -> KEY_LOCK -> ahead.lock};
+     * never make a typeface or paint ({@link #typeface}, {@link #paintIn}) holding it.
+     */
+    static final Object KEY_LOCK = new Object();
+    // each font's clusters (fontKey: its size, weight and style), found by any thread that shapes, made under KEY_LOCK
+    static final ConcurrentHashMap<Long, Clusters> keys = new ConcurrentHashMap<>();
+    static final KeyTable<Entry> entries = new KeyTable<>(KEY_LOCK);
     static final HashMap<Long, Paint> paints = new HashMap<>();
     static long lastPaintKey;
     static Paint lastPaint;
     static long lastClustersKey;
     static Clusters lastClusters;
     static final ArrayList<Placed> placed = new ArrayList<>();
-    static int generation;
+    // (read by the threads shaping off the app's: what they shaped in a generation gone is dropped, shapeDetached)
+    static volatile int generation;
+    /** Moves on as any face changes, a face tried out included (what a thread shaping off the app's made in it, dropped). */
+    static volatile int faceEpoch;
     // the glyph drawn last (glyph), its picture until it is put in its atlas (glyphPut), and whether it is in colours
     static int heldKey = -1;
     static Bitmap held;
@@ -231,9 +249,39 @@ final class MBText {
     // moves on as the faces change: what was drawn in them before is drawn again (read by the threads ahead too:
     // typeface)
     static volatile int faces;
-    static float[] adv = new float[1024];
-    static char[] chars = new char[1024];
-    static final BreakIterator graphemes = BreakIterator.getCharacterInstance();
+    /**
+     * What shaping takes each time, kept by each thread that shapes: the app's ({@link #uiShape}) and each thread shaping
+     * off it (its own, {@link #detachedScratch}: its paints, its piece advances, its grapheme iterator and buffers; only
+     * the glyph keys are shared, {@link #entries} and {@link #keys}).
+     */
+    static final class ShapeScratch {
+        float[] adv = new float[1024];
+        char[] chars = new char[1024];
+        final BreakIterator graphemes = BreakIterator.getCharacterInstance();
+        final TextPieces pieces;
+        final PaintMeasurer measurer;
+        final boolean detached;
+        // (a detached thread's own: its paints and each font's piece advances, made anew as the faces or keys change)
+        final HashMap<Long, Paint> paints = new HashMap<>();
+        final HashMap<Long, TextPieces.FontCache> fonts = new HashMap<>();
+        int madeFaceEpoch = -1;
+        int madeKeyEpoch = -1;
+        // (a key of a table forgotten since this shape began: shapeIn says -1)
+        boolean stale;
+        float madeScale = -1;
+
+        ShapeScratch(TextPieces pieces, PaintMeasurer measurer, boolean detached) {
+            this.pieces = pieces;
+            this.measurer = measurer;
+            this.detached = detached;
+        }
+    }
+
+    static final ShapeScratch uiShape = new ShapeScratch(textPieces, paintMeasurer, false);
+    /** A detached thread's piece tables: no more than this many fonts' (each 1024 slots). */
+    static final int DETACHED_PIECE_TABLES = 16;
+    static final ThreadLocal<ShapeScratch> detachedScratch = ThreadLocal.withInitial(
+            () -> new ShapeScratch(new TextPieces(DETACHED_PIECE_TABLES), new PaintMeasurer(false), true));
 
     /**
      * What drawing a glyph takes each time (draw), kept by each thread that draws (the app's: `mine`; each thread ahead
@@ -431,6 +479,7 @@ final class MBText {
         } catch (Exception e) {
             return false;
         }
+        facesChanging();
         if (faceFiles[f] == null) {
             faceFiles[f] = new ArrayList<>();
             faceWeights[f] = new ArrayList<>();
@@ -456,6 +505,7 @@ final class MBText {
         if (!TextFaces.isSlot(f)) return;
         faceNoLig[f] = false;
         if (!given(f)) return;
+        facesChanging();
         faceFiles[f].clear();
         faceWeights[f].clear();
         faceChanged(f);
@@ -466,6 +516,7 @@ final class MBText {
         if (!TextFaces.isSlot(f)) return;
         boolean noLig = !on;
         if (faceNoLig[f] == noLig) return;
+        facesChanging();
         faceNoLig[f] = noLig;
         faceChanged(f);
     }
@@ -481,12 +532,14 @@ final class MBText {
      * {@code ahead.lock}.
      */
     static void faceChanged(int f) {
+        facesChanging();
         TextFaces.forget(f, paints, typefaces);
         if (TextFaces.isTry(f)) {
             // (only its own paints, typefaces and clusters: those of every other face kept)
             if (lastPaint != null && TextFaces.fontKeySlot(lastPaintKey) == f) lastPaint = null;
             if (lastClusters != null && TextFaces.fontKeySlot(lastClustersKey) == f) lastClusters = null;
             faceGen[f]++;
+            facesChanged_();
             return;
         }
         lastPaint = null;
@@ -497,10 +550,24 @@ final class MBText {
         ahead.forget(entries);
         reset();
         keysStale = true;
+        facesChanged_();
     }
 
     static void facesChanged() {
         faceChanged(0);
+    }
+
+    /**
+     * The faces begin to change ({@link #faceEpoch} odd till {@link #facesChanged_}): a thread shaping off the app's
+     * that sees it odd as it begins, or moved on as it ends, drops what it shaped (shapeDetached). On the app's thread,
+     * under MBText's lock where a face's files change.
+     */
+    static void facesChanging() {
+        if ((faceEpoch & 1) == 0) faceEpoch = faceEpoch + 1;
+    }
+
+    static void facesChanged_() {
+        faceEpoch = faceEpoch + ((faceEpoch & 1) != 0 ? 1 : 2);
     }
 
     static Paint paint(float size, int weight, int style) {
@@ -566,13 +633,15 @@ final class MBText {
         fgPending.clear();
         aheadPaintActive = false;
         ahead.forget(entries);
-        keys.clear();
+        synchronized (KEY_LOCK) {
+            // (first: a thread shaping off the app's sees the generation moved on as it ends, whatever it added)
+            generation++;
+            keys.clear();
+            entries.clear();
+        }
         textPieces.clearAll();
         lastClusters = null;
-        entries.clear();
-        entries.trimToSize();
         dropHeld();
-        generation++;
     }
 
     /** Pixels a point: text is measured at the size it is drawn in on the screen. */
@@ -581,7 +650,7 @@ final class MBText {
     }
 
     /** Offscreen renderer's: the text at a draw list's scale, not the screen's (android_host.c mb_render_init_offscreen). */
-    static float scale;
+    static volatile float scale;
 
     static void setScale(float s) {
         scale = s;
@@ -641,39 +710,53 @@ final class MBText {
     static final int SCAN_TAB = TextPieces.SCAN_TAB;
 
     static int shape(String text, double size, int weight, int style, double[] out) {
+        int k = shapeIn(uiShape, text, size, weight, style, out);
+        return k < 0 ? 0 : k;
+    }
+
+    /**
+     * Text shaped as {@link #shape} shapes it, on any thread, with `sc` its own (the app's thread's: uiShape; a thread
+     * off it: its detachedScratch): the same clusters, advances and keys from the same code. -1 where a key it would
+     * give is of a table forgotten since it began (a thread off the app's alone: keysSweep on the app's).
+     */
+    static int shapeIn(ShapeScratch sc, String text, double size, int weight, int style, double[] out) {
         // measured in pixels, as the screen has them (at the size in points the font's hinting rounds each
         // advance to a whole point: a long word came out a few points wider than the system draws it)
         int n = text.length();
         if (n == 0) return 0;
         float d = density();
         float fsize = (float) size;
-        if (adv.length < n) adv = new float[n * 2];
-        if (MBText.chars.length < n) MBText.chars = new char[n * 2];
-        char[] chars = MBText.chars;
+        if (sc.adv.length < n) sc.adv = new float[n * 2];
+        if (sc.chars.length < n) sc.chars = new char[n * 2];
+        float[] adv = sc.adv;
+        char[] chars = sc.chars;
         text.getChars(0, n, chars, 0);
-        Clusters font = clusters(fsize, weight, style);
+        Clusters font = sc.detached ? clustersDetached(fsize, weight, style) : clusters(fsize, weight, style);
+        if (font == null) return -1;
+        TextPieces.FontCache fc = piecesOf(sc, font, fsize, weight, style, d);
+        sc.stale = false;
         int flags = TextPieces.scanChars(chars, n);
         boolean units = (flags & SCAN_UNITS) != 0;
         int cap = out.length / 4;
         // Verified uniform monospaced ASCII fast path (zero JNI calls for both cold and warm code blocks once lazily
         // verified after 6 calls on a style & 2 font without diagonal fractions).
         if ((flags & SCAN_MONO_ASCII) != 0 && (style & 2) != 0 && (style & 128) == 0) {
-            textPieces.ensureFresh(font.pieces, d, faces);
-            if (font.pieces.monoAsciiState == 0) {
-                if (font.pieces.shapeCalls < 6) {
-                    font.pieces.shapeCalls++;
+            sc.pieces.ensureFresh(fc, d, faces);
+            if (fc.monoAsciiState == 0) {
+                if (fc.shapeCalls < 6) {
+                    fc.shapeCalls++;
                 } else {
-                    paintMeasurer.paint = paint(fsize * d, weight, style);
+                    sc.measurer.paint = paintOf(sc, fsize * d, weight, style);
                     try {
-                        textPieces.probeMonoAscii(paintMeasurer, font.pieces);
+                        sc.pieces.probeMonoAscii(sc.measurer, fc);
                     } finally {
-                        paintMeasurer.end();
+                        sc.measurer.end();
                     }
                 }
             }
-            if (font.pieces.monoAsciiState == 1) {
-                float advPt = font.pieces.monoAdv / d;
-                float nlAdvPt = font.pieces.monoNlAdv / d;
+            if (fc.monoAsciiState == 1) {
+                float advPt = fc.monoAdv / d;
+                float nlAdvPt = fc.monoNlAdv / d;
                 int limit = Math.min(n, cap);
                 for (int i = 0; i < limit; i++) {
                     char c = chars[i];
@@ -691,33 +774,33 @@ final class MBText {
                     } else {
                         adv[i] = advPt;
                         out[base + 2] = advPt;
-                        out[base + 3] = unitKey(font, c, fsize, weight, style);
+                        out[base + 3] = uk(sc, font, c, fsize, weight, style);
                     }
                 }
                 for (int i = limit; i < n; i++) {
                     adv[i] = chars[i] == '\n' ? nlAdvPt : advPt;
                 }
-                return limit;
+                return sc.stale ? -1 : limit;
             }
         }
-        Paint p = paint(fsize * d, weight, style);
+        Paint p = paintOf(sc, fsize * d, weight, style);
         // a run at a time in its own direction (shaped left to right, Arabic came out in letters that do not join,
         // wider than the system draws the word); any pure LTR run reuses cached Minikin layout-piece advances
         // (isolated 1-char pieces and multi-char words) even when non-unit clusters (emoji, combining marks) appear
         // elsewhere in the run
         if (!units && Bidi.requiresBidi(chars, 0, n)) {
-            ahead.beginShape();
+            if (!sc.detached) ahead.beginShape();
             try {
                 Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
                 for (int r = 0; r < b.getRunCount(); r++) {
                     int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
-                    measureRunNoSticky(p, chars, rs, rs + rl, (b.getRunLevel(r) & 1) != 0);
+                    measureRunNoSticky(p, chars, rs, rs + rl, (b.getRunLevel(r) & 1) != 0, adv);
                 }
             } finally {
-                ahead.endShape();
+                if (!sc.detached) ahead.endShape();
             }
         } else {
-            measurePieces(p, font, chars, n, d, units);
+            measurePieces(sc, p, fc, chars, n, d, units);
         }
         // tabs to the next stop, as android.text.Layout puts them (every 20 pixels from the line's start)
         if ((flags & SCAN_TAB) != 0) {
@@ -743,7 +826,7 @@ final class MBText {
                 } else if (a == 0 && i > 0 && prevKey != -1) {
                     key = -2;
                 } else {
-                    key = unitKey(font, c, fsize, weight, style);
+                    key = uk(sc, font, c, fsize, weight, style);
                 }
                 int base = i * 4;
                 out[base] = i;
@@ -752,7 +835,7 @@ final class MBText {
                 out[base + 3] = key;
                 prevKey = key;
             }
-            return limit;
+            return sc.stale ? -1 : limit;
         }
         // Emit safe standalone unit clusters directly in O(1), and only invoke ICU BreakIterator on contiguous
         // non-unit spans bounded on both sides by unconditional (unitChar, unitChar) UAX #29 boundaries.
@@ -771,7 +854,7 @@ final class MBText {
                 } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
                     key = -2;
                 } else {
-                    key = unitKey(font, c, fsize, weight, style);
+                    key = uk(sc, font, c, fsize, weight, style);
                 }
                 int base = k * 4;
                 out[base] = i;
@@ -788,10 +871,10 @@ final class MBText {
                 segEnd++;
             }
             String sub = (segStart == 0 && segEnd == n) ? text : text.substring(segStart, segEnd);
-            graphemes.setText(sub);
-            int start = graphemes.first();
-            for (int end = graphemes.next(); end != BreakIterator.DONE && k < cap;
-                    start = end, end = graphemes.next()) {
+            sc.graphemes.setText(sub);
+            int start = sc.graphemes.first();
+            for (int end = sc.graphemes.next(); end != BreakIterator.DONE && k < cap;
+                    start = end, end = sc.graphemes.next()) {
                 int gs = segStart + start;
                 int ge = segStart + end;
                 double a = 0;
@@ -808,9 +891,9 @@ final class MBText {
                     // whose whole advance Paint puts on its first letter; the UI layer draws the ligature from that one
                     key = -2;
                 } else if (ge - gs == 1) {
-                    key = unitKey(font, c, fsize, weight, style);
+                    key = uk(sc, font, c, fsize, weight, style);
                 } else {
-                    key = intern(font.map, text.substring(gs, ge), fsize, weight, style);
+                    key = ik(sc, font, text.substring(gs, ge), fsize, weight, style);
                 }
                 int base = k * 4;
                 out[base] = gs;
@@ -821,15 +904,16 @@ final class MBText {
             }
             i = segEnd;
         }
-        return k;
+        return sc.stale ? -1 : k;
     }
 
-    static void measurePieces(Paint p, Clusters font, char[] text, int n, float scale, boolean units) {
-        paintMeasurer.paint = p;
+    static void measurePieces(ShapeScratch sc, Paint p, TextPieces.FontCache fc, char[] text, int n, float scale,
+            boolean units) {
+        sc.measurer.paint = p;
         try {
-            textPieces.measurePieces(paintMeasurer, font.pieces, text, n, adv, scale, faces, units);
+            sc.pieces.measurePieces(sc.measurer, fc, text, n, sc.adv, scale, faces, units);
         } finally {
-            paintMeasurer.end();
+            sc.measurer.end();
         }
     }
 
@@ -837,7 +921,7 @@ final class MBText {
         return TextPieces.unitClusters(chars, n);
     }
 
-    /** A font's clusters and their keys. */
+    /** A font's clusters and their keys (the app's thread's: made anew as its face slot's generation moves on). */
     static Clusters clusters(float size, int weight, int style) {
         int gen = slotGen(style);
         long k = fontKey(size, weight, style);
@@ -845,43 +929,124 @@ final class MBText {
         if (m != null && lastClustersKey == k && m.slotGen == gen) return m;
         m = keys.get(k);
         if (m == null || m.slotGen != gen) {
+            Clusters old = m;
+            synchronized (KEY_LOCK) {
+                // (made meanwhile by a thread shaping off this one, in the slot's generation of now: those keys)
+                Clusters made = keys.get(k);
+                if (made != null && made.slotGen == gen && made != old) {
+                    m = made;
+                } else {
+                    m = new Clusters(gen, entries.epoch());
+                    keys.put(k, m);
+                }
+            }
             // (a face tried out changed since: the old clusters' piece table let go now, not when evicted)
-            if (m != null) textPieces.drop(m.pieces);
-            m = new Clusters(gen);
-            keys.put(k, m);
+            if (old != null) textPieces.drop(old.pieces);
         }
         lastClustersKey = k;
         lastClusters = m;
         return m;
     }
 
-    /** The key of the cluster of the one unit `c` in `font`, from its page once it has one (as intern gives it). */
-    static int unitKey(Clusters font, char c, float size, int weight, int style) {
-        int[] page = font.units[c >>> 8];
-        if (page == null) {
-            page = new int[256];
-            Arrays.fill(page, -1);
-            font.units[c >>> 8] = page;
+    /**
+     * A font's clusters as a thread off the app's finds them (made under KEY_LOCK where none is yet), or null where
+     * its face slot's generation moved on since they were made (the app's thread makes them anew: the shape dropped).
+     */
+    static Clusters clustersDetached(float size, int weight, int style) {
+        int gen = slotGen(style);
+        long k = fontKey(size, weight, style);
+        Clusters m = keys.get(k);
+        if (m != null) return m.slotGen == gen ? m : null;
+        synchronized (KEY_LOCK) {
+            m = keys.get(k);
+            if (m == null) {
+                m = new Clusters(gen, entries.epoch());
+                keys.put(k, m);
+            }
         }
-        int key = page[c & 255];
-        if (key < 0) {
-            key = intern(font.map, String.valueOf(c), size, weight, style);
-            page[c & 255] = key;
+        return m.slotGen == gen ? m : null;
+    }
+
+    /** The piece advances `sc` keeps of a font: the app's thread's in its clusters; a detached thread's, its own. */
+    static TextPieces.FontCache piecesOf(ShapeScratch sc, Clusters font, float size, int weight, int style, float d) {
+        if (!sc.detached) return font.pieces;
+        int fe = faceEpoch, ke = entries.epoch();
+        if (sc.madeFaceEpoch != fe || sc.madeKeyEpoch != ke || sc.madeScale != d || sc.fonts.size() > 4 * DETACHED_PIECE_TABLES) {
+            sc.fonts.clear();
+            sc.paints.clear();
+            sc.pieces.clearAll();
+            sc.madeFaceEpoch = fe;
+            sc.madeKeyEpoch = ke;
+            sc.madeScale = d;
+        }
+        long k = fontKey(size, weight, style);
+        TextPieces.FontCache fc = sc.fonts.get(k);
+        if (fc == null) {
+            fc = new TextPieces.FontCache();
+            sc.fonts.put(k, fc);
+        }
+        return fc;
+    }
+
+    /** The paint `sc` measures a font in: the app's thread's (paint); a detached thread's own (paintIn). */
+    static Paint paintOf(ShapeScratch sc, float size, int weight, int style) {
+        return sc.detached ? paintIn(sc.paints, size, weight, style) : paint(size, weight, style);
+    }
+
+    /** unitKey for `sc`: a key of a table forgotten since marks the shape stale (drawn as nothing on the app's thread). */
+    static int uk(ShapeScratch sc, Clusters font, char c, float size, int weight, int style) {
+        int key = ClusterKeys.unitKey(entries, font, c, size, weight, style, MAKE);
+        if (key == ClusterKeys.STALE) {
+            sc.stale = true;
+            return -1;
         }
         return key;
     }
 
-    static int intern(HashMap<String, Integer> font, String cluster, float size, int weight, int style) {
-        Integer id = font.get(cluster);
-        if (id != null) return id;
-        entries.add(new Entry(cluster, size, weight, style));
-        font.put(cluster, entries.size() - 1);
-        return entries.size() - 1;
+    static int ik(ShapeScratch sc, Clusters font, String cluster, float size, int weight, int style) {
+        int key = ClusterKeys.intern(entries, font, cluster, size, weight, style, MAKE);
+        if (key == ClusterKeys.STALE) {
+            sc.stale = true;
+            return -1;
+        }
+        return key;
+    }
+
+    /** The key of the cluster of the one unit `c` in `font`, from its page once it has one (as intern gives it). */
+    static int unitKey(Clusters font, char c, float size, int weight, int style) {
+        int key = ClusterKeys.unitKey(entries, font, c, size, weight, style, MAKE);
+        return key == ClusterKeys.STALE ? -1 : key;
+    }
+
+    static int intern(Clusters font, String cluster, float size, int weight, int style) {
+        int key = ClusterKeys.intern(entries, font, cluster, size, weight, style, MAKE);
+        return key == ClusterKeys.STALE ? -1 : key;
     }
 
     /** The key of a piece of text drawn whole (a word of a joining script, a ligature). */
     static int textKey(String text, double size, int weight, int style) {
-        return intern(clusters((float) size, weight, style).map, text, (float) size, weight, style);
+        return intern(clusters((float) size, weight, style), text, (float) size, weight, style);
+    }
+
+    /**
+     * Text shaped off the app's thread (android_host.c mb_host_shape_detached: a ui::Worker's), as {@link #shape} would
+     * shape it now: the same clusters, advances and keys. -1 where it is shaped in what is gone (the glyphs' generation
+     * not {@code expectedGen} as it begins or ends, the faces changing or changed, the keys forgotten): nothing kept of
+     * it, no key of it ever drawn.
+     */
+    static int shapeDetached(String text, double size, int weight, int style, double[] out, int expectedGen) {
+        if (generation != expectedGen) return -1;
+        int fe = faceEpoch;
+        if ((fe & 1) != 0) return -1;
+        if (text.isEmpty()) return 0;
+        int k;
+        try {
+            k = shapeIn(detachedScratch.get(), text, size, weight, style, out);
+        } catch (RuntimeException e) {
+            return -1;
+        }
+        if (k < 0 || generation != expectedGen || faceEpoch != fe) return -1;
+        return k;
     }
 
     /**
@@ -914,6 +1079,7 @@ final class MBText {
         int sub = glyphSub(fullKey);
         if (key < 0 || key >= entries.size()) return;
         Entry e = entries.get(key);
+        if (e == null) return;
         float sc = density();
         int sg = slotGen(e.style);
         Drawn d = ahead.takeDrawn(e, sub, sc, faces, sg);

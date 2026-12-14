@@ -167,6 +167,8 @@ REQUIRED_SYMS=(
   _mb_host_run
   _mb_host_present
   _mb_host_shape
+  _mb_host_shape_detached
+  _mb_host_shape_detached_able
   _mb_host_pointer_kinds
   _mb_host_hover_kinds
   _mb_host_glass_light_angle
@@ -221,6 +223,8 @@ REQUIRED_SYMS=(
   _invar_hostapi_call_native_pk_release
   _invar_hostapi_set_native_idle
   _invar_hostapi_call_native_idle
+  _invar_hostapi_set_native_shape
+  _invar_hostapi_call_native_shape
   _invar_hostapi_env_get
   _pion_host_run
   _pion_host_present

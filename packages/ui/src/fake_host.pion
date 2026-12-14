@@ -961,6 +961,12 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
   if kept_shape(text, size, weight, style, out) is Some(k) {
     return k
   }
+  // (shaped as a thread off this one shapes it: Tester::detached_shaper, the same shaper on both)
+  if fake_detached_shaper.v {
+    hostapi::test_shape_detached_set_gen(self.generation)
+    let k = hostapi::shape_detached(text, size, weight, style, out, self.generation)
+    return if k < 0 { 0 } else { k }
+  }
   let n = utf16::len(text)
   let cap = out.length() / 4
   let mut i = 0
@@ -1161,6 +1167,9 @@ fn FakeHost::face_add(self : FakeHost, face : Int, path : String, weight : Int) 
       let ok = !self.unreadable_fonts.contains(path)
       if ok && self.generation_on_face_add.v {
         self.generation += 1
+        if fake_detached_shaper.v {
+          hostapi::test_shape_detached_set_gen(self.generation)
+        }
       }
       ok
     }
