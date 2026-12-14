@@ -1,0 +1,462 @@
+// What a walk of the scene keeps as it goes (Walk): a walk with nothing flying (Tree::each_drawn_walk_fast) keeps only
+// what holds the node it is at, 64 deep to start with and doubled past that, and no place for each in the order; a place
+// for each is made only for a walk that has something fly or move shared (Tree::each_drawn_walk_full), what next draws
+// anything only for a walk whose `drawing` is not kept in the tree's own. Each walk's numbers bit for bit those of the
+// full walk (forced by an unrelated shared-motion entry, as perf93_parity_test does): deep trees, a list's rows on its
+// host's grid with what cuts grown rows, sticky sections drawn after their list's rows, `inputs_only`, nested walks.
+
+import "signals"
+
+fn was_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("walk_ancestor_stack_test: " + msg)
+  }
+}
+
+struct WasSample {
+  ord : Int
+  pflags : Int
+  at : Int
+  xb : Int64
+  yb : Int64
+  ab : Int64
+  sb : Int64
+  uxb : Int64
+  uyb : Int64
+}
+
+fn was_sample(ord : Int, pflags : Int, at : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double) -> WasSample {
+  WasSample::{
+    ord,
+    pflags,
+    at,
+    xb: x.to_bits(),
+    yb: y.to_bits(),
+    ab: a.to_bits(),
+    sb: s.to_bits(),
+    uxb: ux.to_bits(),
+    uyb: uy.to_bits(),
+  }
+}
+
+fn was_force_full(tree : Tree, full : Bool) -> Unit {
+  if full {
+    tree.shared_moving.set("__was_full", 0)
+  } else {
+    tree.shared_moving.remove("__was_full")
+  }
+}
+
+fn was_collect(tree : Tree, full~ : Bool = false, draws? : (Content) -> Bool, draws_rev? : Int, offsets? : (Content) -> Bool) -> Array[WasSample] {
+  let out : Array[WasSample] = []
+  was_force_full(tree, full)
+  tree.each_drawn_paint_ord(
+    fn(ord, pflags, c, x, y, a, s, ux, uy) {
+      out.push(was_sample(ord, pflags, c.id.at, x, y, a, s, ux, uy))
+      false
+    },
+    draws?=draws,
+    draws_rev?=draws_rev,
+    offsets?=offsets,
+  )
+  was_force_full(tree, false)
+  out
+}
+
+fn was_collect_nodes(tree : Tree, full~ : Bool = false, inputs_only~ : Bool = false) -> Array[WasSample] {
+  let out : Array[WasSample] = []
+  was_force_full(tree, full)
+  tree.each_drawn_nodes_in_order(
+    fn(ord, pflags, at, x, y, a, s, ux, uy) {
+      out.push(was_sample(ord, pflags, at, x, y, a, s, ux, uy))
+      false
+    },
+    inputs_only~,
+  )
+  was_force_full(tree, false)
+  out
+}
+
+fn was_assert_same(a : Array[WasSample], b : Array[WasSample], label : String) -> Unit {
+  was_check(a.length() == b.length(), label + ": " + a.length().to_string() + " walked against " + b.length().to_string())
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    was_check(
+      x.ord == y.ord &&
+      x.pflags == y.pflags &&
+      x.at == y.at &&
+      x.xb == y.xb &&
+      x.yb == y.yb &&
+      x.ab == y.ab &&
+      x.sb == y.sb &&
+      x.uxb == y.uxb &&
+      x.uyb == y.uyb,
+      label + ": sample " + i.to_string() + " differs (at " + x.at.to_string() + " against " + y.at.to_string() + ")",
+    )
+  }
+}
+
+fn was_find(samples : Array[WasSample], at : Int) -> WasSample {
+  for s in samples {
+    if s.at == at {
+      return s
+    }
+  }
+  panic("walk_ancestor_stack_test: node " + at.to_string() + " not walked")
+}
+
+///|
+/// Box `v` holding a leaf and then the next of `depth` boxes each in the last, each drawn off, scaled and faded a
+/// little; the deepest put in `deepest`.
+fn was_nest(v : View, d : Int, depth : Int, deepest : signals::Ref[NodeId]) -> Unit {
+  v.box(fn(leaf) {
+    leaf.width(Is(Some(4.0))).height(Is(Some(3.0))).ground(Is(0xFF102030L)) |> ignore
+  })
+  |> ignore
+  v.box(fn(b) {
+    b
+    .width(Is(Some(300.0)))
+    .height(Is(Some(600.0)))
+    .ground(Is(0xFF203040L))
+    .drawn_off(Is((0.37 + d.to_double() * 0.01, 0.53)), exact=d % 2 == 0)
+    .scale(Is(if d % 3 == 0 { 0.995 } else { 1.0 }))
+    .alpha(Is(if d % 4 == 0 { 0.99 } else { 1.0 }))
+    |> ignore
+    if d + 1 < depth {
+      was_nest(b, d + 1, depth, deepest)
+    } else {
+      deepest.v = b.id()
+    }
+  })
+  |> ignore
+}
+
+///|
+/// `depth` boxes each in the last (was_nest) in a tree laid out.
+fn was_deep_tree(depth : Int) -> (Tree, NodeId) {
+  let deepest = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(400.0))).height(Is(Some(800.0)))
+    was_nest(root, 0, depth, deepest)
+  })
+  tree.set_pixel_grid(3.0)
+  tree.at(0.0)
+  tree.laid_out(400.0)
+  (tree, deepest.v)
+}
+
+test "walk ancestor stack: a walk with nothing flying keeps 64 that hold it and no place for each in the order" {
+  let (tree, _) = was_deep_tree(12)
+  let len = tree.order.length()
+  was_check(len > 24, "the tree is in the order")
+  let draws = fn(c : Content) -> Bool { c.ground != 0L }
+  let fast = was_collect(tree, draws~, draws_rev=3)
+  let w = tree.walks[0]
+  was_check(w.x.length() == 0 && w.y.length() == 0 && w.a.length() == 0, "no place for each in the order")
+  was_check(w.s.length() == 0 && w.ux.length() == 0 && w.uy.length() == 0, "no place for each in the order (scale, laid)")
+  was_check(w.next_drawn.length() == 0, "what next draws is kept in the tree's own (cached `draws_rev`)")
+  was_check(w.stk_ord.length() == 64 && w.stk_place.length() == 64 * 6, "64 kept to start with, 3.5 KB")
+  // (what next draws, not kept in the tree's: made for this walk, the room for each in the order still not)
+  let uncached = was_collect(tree, draws~)
+  was_assert_same(fast, uncached, "drawing cached or not")
+  was_check(tree.walks[0].next_drawn.length() >= len, "what next draws made for a walk not cached")
+  was_check(tree.walks[0].x.length() == 0, "still no place for each in the order")
+  // (a walk with something moving shared: a place for each in the order, made then)
+  let full = was_collect(tree, full=true, draws~, draws_rev=3)
+  was_assert_same(fast, full, "fast against full")
+  was_check(tree.walks[0].x.length() >= len && tree.walks[0].uy.length() >= len, "the full walk made its places")
+  tree.dispose()
+}
+
+test "walk ancestor stack: deeper than 64 doubles what it keeps, each number as the full walk's" {
+  let (tree, deepest) = was_deep_tree(100)
+  let fast = was_collect(tree)
+  was_check(tree.walks[0].stk_ord.length() == 128 && tree.walks[0].stk_place.length() == 128 * 6, "doubled once, to 128")
+  let full = was_collect(tree, full=true)
+  was_assert_same(fast, full, "100 deep")
+  was_check(fast.length() == 201, "each box and leaf walked: " + fast.length().to_string())
+  // (the deepest drawn off by all 100 that hold it, faded by every fourth)
+  let d = was_find(fast, deepest.at)
+  let a = Double::from_bits(d.ab)
+  was_check(a < 0.8 && a > 0.7, "faded by those that hold it: " + a.to_string())
+  // (as Tree::drawn_one works it out alone, top down)
+  match tree.drawn_one(deepest) {
+    Some((_, dx, dy, da, ds, dux, duy, dord)) =>
+    was_check(
+      d.ord == dord &&
+      d.xb == dx.to_bits() &&
+      d.yb == dy.to_bits() &&
+      d.ab == da.to_bits() &&
+      d.sb == ds.to_bits() &&
+      d.uxb == dux.to_bits() &&
+      d.uyb == duy.to_bits(),
+      "drawn_one as the walk",
+    )
+    None => was_check(false, "the deepest is drawn")
+  }
+  // (kept for the next walk: no more made)
+  let again = was_collect(tree)
+  was_assert_same(fast, again, "walked again")
+  was_check(tree.walks[0].stk_ord.length() == 128, "kept as it was")
+  tree.dispose()
+}
+
+test "walk ancestor stack: a list's rows on the grid, grown rows' put taken back under what cuts them, as the full walk" {
+  let scroll = Scroll::list()
+  let flip_a = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let flip_b = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let flip_c = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let row1 = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let row2 = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(360.0))).height(Is(Some(600.0)))
+    root.scrolls(scroll, fn(rows) {
+      for r in 0..<10 {
+        rows.box(fn(row) {
+          row.width(Is(Some(340.0))).height(Is(Some(90.0))).ground(Is(0xFF223344L))
+          if r == 1 {
+            row1.v = row.id()
+            row.drawn_off(Is((0.0, 0.23)), exact=true) |> ignore
+            // (what cuts, inside the row and inside that, each drawn off: the lowest top of them all cuts the grown)
+            row.box(fn(cut1) {
+              cut1
+              .width(Is(Some(300.0)))
+              .height(Is(Some(70.0)))
+              .clips(Is(true))
+              .ground(Is(0xFF334455L))
+              .drawn_off(Is((0.0, 1.37)), exact=true)
+              cut1.box(fn(k) {
+                flip_a.v = k.id()
+                k.width(Is(Some(100.0))).height(Is(Some(16.0))).ground(Is(0xFF445566L)) |> ignore
+              })
+              |> ignore
+              cut1.box(fn(cut2) {
+                cut2
+                .width(Is(Some(200.0)))
+                .height(Is(Some(40.0)))
+                .clips(Is(true))
+                .ground(Is(0xFF556677L))
+                .drawn_off(Is((0.0, -0.61)), exact=true)
+                cut2.box(fn(plain) {
+                  plain.width(Is(Some(150.0))).height(Is(Some(30.0)))
+                  plain.box(fn(k) {
+                    flip_b.v = k.id()
+                    k.width(Is(Some(100.0))).height(Is(Some(16.0))).words(Is("grown")) |> ignore
+                  })
+                  |> ignore
+                })
+                |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          } else if r == 2 {
+            row2.v = row.id()
+            row.box(fn(k) {
+              flip_c.v = k.id()
+              k.width(Is(Some(100.0))).height(Is(Some(16.0))).ground(Is(0xFF667788L)) |> ignore
+            })
+            |> ignore
+          }
+        })
+      }
+    })
+    |> ignore
+  })
+  tree.set_pixel_grid(2.0)
+  tree.set_rows_grid(2.0)
+  tree.at(50.0)
+  tree.laid_out(360.0)
+  scroll.put(17.35)
+  tree.at(50.0)
+  tree.nodes[flip_a.v.at].set_flip_in((0.0, 0.0, 0.5, 0.0))
+  tree.nodes[flip_b.v.at].set_flip_in((0.0, 6.0, 1.0, 0.0))
+  tree.nodes[flip_c.v.at].set_flip_in((0.0, 0.0, 0.25, 0.0))
+  was_check(tree.grown_cut_at(flip_b.v.at) > 0.0, "the grown leaf is cut as tall as its way has it")
+  let offsets = fn(_ : Content) -> Bool { true }
+  let fast = was_collect(tree, offsets~)
+  let full = was_collect(tree, full=true, offsets~)
+  was_assert_same(fast, full, "rows on the grid")
+  let put = tree.nodes[row1.v.at].life.extra.grid_put
+  was_check(put.abs() > 0.1, "row 1 put on the grid: " + put.to_string())
+  // (each grown one's row put taken back: drawn elsewhere than were it not grown; the one cut as tall as its words
+  // are, its words' size as the host measures them, only as the full walk has it)
+  let flips = [flip_a.v, flip_b.v, flip_c.v]
+  let rows_of = [row1.v, row1.v, row2.v]
+  let ways : Array[(Double, Double, Double, Double)] = []
+  for id in flips {
+    ways.push(tree.nodes[id.at].motion.flip_in)
+    tree.nodes[id.at].set_flip_in((0.0, 0.0, 1.0, 0.0))
+  }
+  let still = was_collect(tree, offsets~)
+  for k in 0..<flips.length() {
+    tree.nodes[flips[k].at].set_flip_in(ways[k])
+    let grown = was_find(fast, flips[k].at)
+    let not = was_find(still, flips[k].at)
+    was_check(
+      grown.xb == not.xb && (k == 1 || tree.nodes[rows_of[k].at].life.extra.grid_put == 0.0 || grown.yb != not.yb),
+      "grown one at " + flips[k].at.to_string() + ": " + Double::from_bits(grown.yb).to_string() + " against " + Double::from_bits(not.yb).to_string(),
+    )
+  }
+  was_assert_same(was_collect(tree, offsets~), fast, "grown again")
+  // (scrolled on: each frame the same)
+  for k in 0..<6 {
+    scroll.put(17.35 + k.to_double() * 3.17)
+    tree.at(50.0 + k.to_double() * 16.0)
+    tree.laid_out(360.0)
+    was_assert_same(was_collect(tree, offsets~), was_collect(tree, full=true, offsets~), "scrolled " + k.to_string())
+  }
+  tree.dispose()
+}
+
+test "walk ancestor stack: sticky sections drawn after their list's rows, on the grid, as the full walk" {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(220.0)))
+      p.scrolls_window(
+        sc,
+        fn() { keys.get() },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            if k == 0 || k == 5 {
+              b.sticky_section() |> ignore
+            }
+            b.height(Is(Some(36.0))).clips(Is(true)).drawn_off(Is((0.0, 0.13)), exact=true)
+            b.box(fn(inner) {
+              inner.height(Is(Some(20.0))).words(Is("grow\{k}")) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        },
+        est=36.0,
+        gap=8.0,
+        place=place,
+        at_once=true,
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+  place.set_sections(fn(k) { k == 0 || k == 5 }, rows=fn() { (1, 0) })
+  t.set_pixel_grid(3.0)
+  t.set_rows_grid(3.0)
+  t.frame(300.0, 220.0, now=0.0)
+  was_check(!t.section_slots.is_empty() && !t.section_lists.is_empty(), "sections said")
+  let offsets = fn(_ : Content) -> Bool { true }
+  let pinned = signals::ref_new(false)
+  let mut now = 16.0
+  for x in [0.0, 37.3, 90.0, 171.7, 222.2, 260.0] {
+    sc.put(x)
+    t.frame(300.0, 220.0, now~)
+    now = now + 16.0
+    t.frame(300.0, 220.0, now~)
+    now = now + 16.0
+    let fast = was_collect(t, offsets~)
+    was_assert_same(fast, was_collect(t, full=true, offsets~), "scrolled to " + x.to_string())
+    was_assert_same(was_collect_nodes(t), was_collect_nodes(t, full=true), "nodes scrolled to " + x.to_string())
+    was_check(t.walks[0].x.length() > 0, "the full walk made its places")
+    if place.section_state(0) == SectionState::Active || place.section_state(5) == SectionState::Active {
+      pinned.v = true
+    }
+  }
+  was_check(pinned.v, "a section pinned on the way")
+  t.dispose()
+}
+
+test "walk ancestor stack: inputs_only passes over runs taking nothing and comes back to what holds them" {
+  let pressed : Array[NodeId] = []
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(390.0))).height(Is(Some(844.0)))
+    for r in 0..<6 {
+      root.box(fn(row) {
+        row.width(Is(Some(380.0))).height(Is(Some(120.0))).drawn_off(Is((1.5, 0.25)), exact=true).scale(Is(0.98))
+        // (a run taking nothing, deep)
+        row.box(fn(quiet) {
+          quiet.width(Is(Some(300.0))).height(Is(Some(40.0)))
+          for _ in 0..<5 {
+            quiet.box(fn(q) {
+              q.width(Is(Some(50.0))).height(Is(Some(10.0))).ground(Is(0xFF111111L))
+              q.box(fn(qq) { qq.width(Is(Some(5.0))).height(Is(Some(5.0))).ground(Is(0xFF222222L)) |> ignore }) |> ignore
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+        // (then one that does, inside what holds the run)
+        row.box(fn(wrap) {
+          wrap.width(Is(Some(200.0))).height(Is(Some(40.0))).drawn_off(Is((0.0, 2.5)), exact=true)
+          wrap.box(fn(b) {
+            pressed.push(b.id())
+            b.width(Is(Some(60.0))).height(Is(Some(30.0))).ground(Is(0xFF333333L)).on_press(fn() { () }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        if r % 2 == 0 {
+          row.box(fn(b) {
+            pressed.push(b.id())
+            b.width(Is(Some(60.0))).height(Is(Some(30.0))).ground(Is(0xFF444444L)).on_press(fn() { () }) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }
+  })
+  tree.set_pixel_grid(2.0)
+  tree.at(0.0)
+  tree.laid_out(390.0)
+  let fast = was_collect_nodes(tree, inputs_only=true)
+  let full = was_collect_nodes(tree, full=true, inputs_only=true)
+  was_assert_same(fast, full, "inputs only")
+  let all = was_collect_nodes(tree)
+  for id in pressed {
+    let s = was_find(fast, id.at)
+    let a = was_find(all, id.at)
+    was_check(s.xb == a.xb && s.yb == a.yb && s.sb == a.sb, "a pressed one where the whole walk has it")
+  }
+  was_check(fast.length() < all.length(), "runs taking nothing passed over")
+  // (once more: the next-interactive table now kept)
+  was_assert_same(was_collect_nodes(tree, inputs_only=true), fast, "inputs only again")
+  tree.dispose()
+}
+
+test "walk ancestor stack: a walk inside another's visitor keeps its own, made as it needs" {
+  let (tree, deepest) = was_deep_tree(20)
+  let draws = fn(c : Content) -> Bool { c.ground != 0L }
+  let alone = was_collect(tree, draws~, draws_rev=5)
+  let outer : Array[WasSample] = []
+  let inner : Array[WasSample] = []
+  tree.each_drawn_paint_ord(
+    fn(ord, pflags, c, x, y, a, s, ux, uy) {
+      outer.push(was_sample(ord, pflags, c.id.at, x, y, a, s, ux, uy))
+      if c.id.at == deepest.at {
+        // (a walk inside: its `drawing` not kept in the tree's, the second walk's own)
+        tree.each_drawn_paint_ord(
+          fn(ord2, pflags2, c2, x2, y2, a2, s2, ux2, uy2) {
+            inner.push(was_sample(ord2, pflags2, c2.id.at, x2, y2, a2, s2, ux2, uy2))
+            false
+          },
+          draws~,
+          draws_rev=5,
+        )
+      }
+      false
+    },
+    draws~,
+    draws_rev=5,
+  )
+  was_assert_same(outer, alone, "outer")
+  was_assert_same(inner, alone, "inner")
+  was_check(tree.walks.length() == 2, "a walk for each deep")
+  was_check(tree.walks[0].next_drawn.length() == 0, "the outer's drawing kept in the tree's own")
+  was_check(tree.walks[1].next_drawn.length() >= tree.order.length(), "the inner's made for it")
+  was_check(tree.walks[0].x.length() == 0 && tree.walks[1].x.length() == 0, "neither has a place for each in the order")
+  was_check(tree.walks[1].stk_ord.length() == 64, "the inner keeps its own")
+  tree.dispose()
+}

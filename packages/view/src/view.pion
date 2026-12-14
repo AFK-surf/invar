@@ -8202,6 +8202,43 @@ fn Tree::grid_row_of(self : Tree, at : Int, rows_at : Int, wy : FixedArray[Doubl
 }
 
 ///|
+/// Tree::grid_row_of in a walk that keeps only what holds the node it is at (Tree::each_drawn_walk_fast): the tops of
+/// what cuts it read from the `top` it keeps (Walk's `stk_ord` and `stk_place`), looked for from the deepest up as the
+/// way up comes to each (what holds a node in the order is the nearest in the order that holds it, so each is found a
+/// step or so above the last; a section's heading drawn after its list's rows is held by that list, its row found at it
+/// before any that is not). One that cuts not kept there (only where the order is not as the tree holds it: a node
+/// moved since the order was made, or by the walk's `f`) cuts nothing.
+fn Tree::grid_row_of_stack(
+  self : Tree,
+  at : Int,
+  rows_at : Int,
+  sk_ord : FixedArray[Int],
+  sk_place : FixedArray[Double],
+  top : Int,
+) -> (Int, Double) {
+  let mut cut = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+  let mut sp = top
+  let mut i = self.nodes[at].parent
+  while i >= 0 {
+    let o = self.order_of[i]
+    if o >= 0 && self.nodes[i].look.clips() {
+      let p = walk_stack_find(sk_ord, sp, o)
+      if p >= 0 {
+        sp = p
+        if sk_place[p * 6 + 1] > cut {
+          cut = sk_place[p * 6 + 1]
+        }
+      }
+    }
+    if o >= 0 && self.order_holder[o] == rows_at {
+      return (i, cut)
+    }
+    i = self.nodes[i].parent
+  }
+  (-1, cut)
+}
+
+///|
 /// Node `at` placed `y` down in what holds it, as a page's list's rows are (Tree::set_rows_grid): such a list moved less
 /// than a pixel so its first row's top is on the grid, that row where it is laid out, the list where it is scrolled to
 /// (ui's Ctx::rows_on_pixels); else where it is.
@@ -19749,23 +19786,16 @@ fn Tree::each_drawn_walk_dispatch(
     wmarks = self.perf.wheel_marks
   }
 
-  // (where each in the order is drawn, how opaque, how big, and where it would be were nothing grown, shrunk or drawn
-  // off: kept for the next walk, one for each walk inside another's `f`; each place written
-  // before what it holds reads it)
+  // (where each that holds the node the walk is at is drawn, how opaque, how big, and where it would be were nothing
+  // grown, shrunk or drawn off, and where each in the order is only where something flies: Walk; kept for the next
+  // walk, one for each walk inside another's `f`; each written before what it holds reads it)
   let len = self.order.length()
   // (none kept past what the tree let go of: Tree::dispose, even from inside a walk)
   while self.walks.length() <= self.walking {
     self.walks.push(Walk::new())
   }
   let w = self.walks[self.walking]
-  w.fit(len)
   self.walking = self.walking + 1
-  let wx = w.x
-  let wy = w.y
-  let wa = w.a
-  let ws = w.s
-  let ux = w.ux
-  let uy = w.uy
   // (`drawing`: whether a node draws anything, as the walker draws it: what holds nothing that does (a list's rows not
   // made, only as tall as they were) passed over whole, none of it given to `f`, but what the window holds itself (a
   // layer: what is under it painted first, as where it is in the window's stack says))
@@ -19779,7 +19809,10 @@ fn Tree::each_drawn_walk_dispatch(
   if cache && self.drawn_next.length() < len {
     self.drawn_next = FixedArray::make(len * 2, 0)
   }
-  let nd = if cache { self.drawn_next } else { w.next_drawn }
+  if passing && !cache {
+    w.fit_next_drawn(len)
+  }
+  let nd = if cache { self.drawn_next } else if passing { w.next_drawn } else { empty_fixed_int }
   if passing && !kept {
     let mut next = len
     let nodes = self.nodes
@@ -19864,14 +19897,16 @@ fn Tree::each_drawn_walk_dispatch(
   let paint_bits_len = paint_bits.length()
   if !flying && !has_shared_moving {
     self.each_drawn_walk_fast(
-      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w, nd, passing, inputs_only, want_flags,
       has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch, has_point, px, py,
       use_inext, inext, inext_rev,
     )
   } else {
+    // (where any in the order is drawn read, a mark over what flies carried by any: a place for each in the order)
+    w.fit_dense(len)
     self.each_drawn_walk_full(
-      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w.x, w.y, w.a, w.s, w.ux, w.uy, nd, passing, inputs_only, want_flags,
       flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch,
       use_inext, inext, inext_rev,
@@ -19899,6 +19934,68 @@ fn Tree::each_drawn_row_grid_adjust(
   } else {
     y
   }
+}
+
+///|
+// Tree::each_drawn_row_grid_adjust for Tree::each_drawn_walk_fast: the tops of what cuts it read from what the walk
+// keeps of what holds it (Tree::grid_row_of_stack).
+fn Tree::each_drawn_row_grid_adjust_stack(
+  self : Tree,
+  node_at : Int,
+  rows_at : Int,
+  y : Double,
+  sk_ord : FixedArray[Int],
+  sk_place : FixedArray[Double],
+  top : Int,
+) -> Double {
+  let (r, cut) = self.grid_row_of_stack(node_at, rows_at, sk_ord, sk_place, top)
+  if r >= 0 {
+    dmax(y - self.nodes[r].life.extra.grid_put, dmin(y, cut))
+  } else {
+    y
+  }
+}
+
+///|
+// Cold sticky/reveal helper for Tree::each_drawn_walk_fast: Tree::each_drawn_apply_map_checks, where what holds it is
+// drawn read from the `top` the walk keeps of what holds it.
+fn Tree::each_drawn_apply_map_checks_stack(
+  self : Tree,
+  i : Int,
+  node_at : Int,
+  n : Node,
+  y0 : Double,
+  ly0 : Double,
+  a0 : Double,
+  s : Double,
+  map_bits : Int,
+  sk_ord : FixedArray[Int],
+  sk_place : FixedArray[Double],
+  top : Int,
+  has_stickies : Bool,
+  has_sec_stickies : Bool,
+  has_reveals : Bool,
+) -> (Double, Double, Double) {
+  let mut y = y0
+  let mut ly = ly0
+  let mut a = a0
+  if has_stickies && (map_bits & paint_map_sticky) != 0 && collections::ordered_map_contains_mapkey(self.stickies, node_at) {
+    let dy = self.sticky_dy_plain_stack(i, node_at, n, y, s, sk_ord, sk_place, top)
+    if dy != 0.0 {
+      y = y + dy
+      ly = ly + dy
+    }
+  } else if has_sec_stickies && (map_bits & paint_map_sec_sticky) != 0 && collections::ordered_map_contains_mapkey(self.section_stickies, node_at) {
+    let dy = self.sticky_dy_section_stack(node_at, n, y, s, sk_ord, sk_place, top)
+    if dy != 0.0 {
+      y = y + dy
+      ly = ly + dy
+    }
+  }
+  if has_reveals && (map_bits & paint_map_reveal) != 0 && self.reveal_waits(node_at, n.gen) {
+    a = 0.0
+  }
+  (y, ly, a)
 }
 
 ///|
@@ -19956,12 +20053,7 @@ fn Tree::each_drawn_walk_fast(
   offsets : Option[(Content) -> Bool],
   offsets_at : Option[(Int, Int) -> Bool],
   skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool],
-  wx : FixedArray[Double],
-  wy : FixedArray[Double],
-  wa : FixedArray[Double],
-  ws : FixedArray[Double],
-  ux : FixedArray[Double],
-  uy : FixedArray[Double],
+  w : Walk,
   nd : FixedArray[Int],
   passing : Bool,
   inputs_only : Bool,
@@ -19988,6 +20080,12 @@ fn Tree::each_drawn_walk_fast(
   let order = self.order
   let order_holder = self.order_holder
   let order_end = self.order_end
+  // (what holds the node the walk is at, from the root down, each that holds anything as it was worked out: read here
+  // in place of a place for each in the order, as all this walk reads of any but the node it is at is what holds it;
+  // `top` of them, each whose run the walk has left let go of as it comes to the next)
+  let mut sk_ord = w.stk_ord
+  let mut sk_place = w.stk_place
+  let mut top = 0
   let mut rows_at = -1
   let mut i = 0
   let mut cur_len = len
@@ -20050,19 +20148,30 @@ fn Tree::each_drawn_walk_fast(
         ly = ly + sy
       }
     }
-    if h >= 0 {
-      let bs = ws[h]
-      if bs != 1.0 {
-        x = wx[h] + bs * x
-        y = wy[h] + bs * y
-        s = bs * s
-      } else {
-        x = wx[h] + x
-        y = wy[h] + y
+    // (what holds it kept, the deepest it holds of those kept or itself: every one in the order is after what holds
+    // it and within its run, Tree::ordered, and what holds it was come to before it (what is passed over is passed
+    // over with all it holds) and holds anything, so kept; those kept after it, whose runs within its end before
+    // this, let go of. The one before held by the same: found at once)
+    if h < 0 {
+      top = 0
+    } else {
+      let p = if top > 0 && sk_ord[top - 1] == h { top - 1 } else { walk_stack_find(sk_ord, top, h) }
+      if p >= 0 {
+        top = p + 1
+        let q = p * 6
+        let bs = sk_place[q + 3]
+        if bs != 1.0 {
+          x = sk_place[q] + bs * x
+          y = sk_place[q + 1] + bs * y
+          s = bs * s
+        } else {
+          x = sk_place[q] + x
+          y = sk_place[q + 1] + y
+        }
+        a = sk_place[q + 2] * a
+        lx = sk_place[q + 4] + lx
+        ly = sk_place[q + 5] + ly
       }
-      a = wa[h] * a
-      lx = ux[h] + lx
-      ly = uy[h] + ly
       if rows_at >= 0 {
         if h == rows_at {
           if s == 1.0 {
@@ -20085,7 +20194,7 @@ fn Tree::each_drawn_walk_fast(
             }
           }
           if need_grid_adj || (check_grown_cut && self.grown_cut_at(node_at) > 0.0) {
-            y = self.each_drawn_row_grid_adjust(node_at, rows_at, y, wy)
+            y = self.each_drawn_row_grid_adjust_stack(node_at, rows_at, y, sk_ord, sk_place, top)
           }
         }
       }
@@ -20096,8 +20205,8 @@ fn Tree::each_drawn_walk_fast(
         map_bits = paint_bits[node_at]
       }
       if has_map_checks && (map_bits & paint_map_walk_checks) != 0 {
-        let (ny, nly, na) = self.each_drawn_apply_map_checks(
-          i, node_at, n, y, ly, a, s, map_bits, wy, ws,
+        let (ny, nly, na) = self.each_drawn_apply_map_checks_stack(
+          i, node_at, n, y, ly, a, s, map_bits, sk_ord, sk_place, top,
           has_stickies, has_sec_stickies, has_reveals,
         )
         y = ny
@@ -20105,12 +20214,24 @@ fn Tree::each_drawn_walk_fast(
         a = na
       }
     }
-    { wx[i] = x }
-    { wy[i] = y }
-    { wa[i] = a }
-    { ws[i] = s }
-    { ux[i] = lx }
-    { uy[i] = ly }
+    // (kept for what it holds, where it holds anything: none of it for one that holds nothing, most of them)
+    let end = order_end[i]
+    if end > i + 1 {
+      if top >= sk_ord.length() {
+        w.grow_stack(top)
+        sk_ord = w.stk_ord
+        sk_place = w.stk_place
+      }
+      { sk_ord[top] = i }
+      let q = top * 6
+      { sk_place[q] = x }
+      { sk_place[q + 1] = y }
+      { sk_place[q + 2] = a }
+      { sk_place[q + 3] = s }
+      { sk_place[q + 4] = lx }
+      { sk_place[q + 5] = ly }
+      top = top + 1
+    }
     if n.content_ready() {
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
@@ -20620,7 +20741,14 @@ fn drawn_path_at(path : Array[Int], wx : Array[Double], wy : Array[Double], ws :
 }
 
 ///|
-/// What a walk of the scene keeps of each in the order as it goes (Tree::each_drawn_in_order), kept for the next.
+/// What a walk of the scene keeps as it goes (Tree::each_drawn_in_order), kept for the next. A walk with nothing flying
+/// or moving shared (Tree::each_drawn_walk_fast) reads only what holds the node it is at: for each of those, down from
+/// the root, that holds anything, its place in the order (`stk_ord`), where it is drawn, how opaque, how big and where
+/// it would be were nothing grown, shrunk or drawn off (`stk_place`: x, y, a, s, ux, uy, six each), as deep as the tree
+/// is, not as long as the order. A place for each in the order (`x`..`uy`) is
+/// made only for a walk that reads where any of them is drawn (Tree::each_drawn_walk_full: a mark over what flies),
+/// and what next draws anything (`next_drawn`) only for a walk whose `drawing` is not kept in the tree's own
+/// (Tree::drawn_next).
 struct Walk {
   mut x : FixedArray[Double]
   mut y : FixedArray[Double]
@@ -20629,16 +20757,32 @@ struct Walk {
   mut ux : FixedArray[Double]
   mut uy : FixedArray[Double]
   mut next_drawn : FixedArray[Int]
+  mut stk_ord : FixedArray[Int]
+  mut stk_place : FixedArray[Double]
 }
 
 ///|
+/// (room for 64 that hold the node the walk is at to start with, 3.5 KB: deeper than any tree draws, else doubled as
+/// it goes, Walk::grow_stack)
 fn Walk::new() -> Walk {
-  Walk::{ x: [], y: [], a: [], s: [], ux: [], uy: [], next_drawn: [] }
+  Walk::{
+    x: [],
+    y: [],
+    a: [],
+    s: [],
+    ux: [],
+    uy: [],
+    next_drawn: [],
+    stk_ord: FixedArray::make(64, 0),
+    stk_place: FixedArray::make(64 * 6, 0.0),
+  }
 }
 
 ///|
-/// Room for `len` in the order, at least (grown by half again past it: the order grows a little at a time).
-fn Walk::fit(self : Walk, len : Int) -> Unit {
+///|
+/// Room for `len` in the order, at least, in the places kept for each in it (grown by half again past it: the order
+/// grows a little at a time): made only for a walk that reads where any in the order is drawn.
+fn Walk::fit_dense(self : Walk, len : Int) -> Unit {
   if self.x.length() >= len {
     return
   }
@@ -20649,7 +20793,43 @@ fn Walk::fit(self : Walk, len : Int) -> Unit {
   self.s = FixedArray::make(room, 1.0)
   self.ux = FixedArray::make(room, 0.0)
   self.uy = FixedArray::make(room, 0.0)
-  self.next_drawn = FixedArray::make(room, 0)
+}
+
+///|
+/// Room for `len` in the order, at least, in what next draws anything: made only for a walk whose `drawing` is not
+/// kept in the tree's own (Tree::drawn_next).
+fn Walk::fit_next_drawn(self : Walk, len : Int) -> Unit {
+  if self.next_drawn.length() >= len {
+    return
+  }
+  self.next_drawn = FixedArray::make(len + len / 2 + 16, 0)
+}
+
+///|
+/// Room for twice as many that hold the node a walk is at, the `top` it has kept so far kept.
+fn Walk::grow_stack(self : Walk, top : Int) -> Unit {
+  let ord = FixedArray::make(self.stk_ord.length() * 2, 0)
+  let place = FixedArray::make(self.stk_place.length() * 2, 0.0)
+  for k in 0..<top {
+    ord[k] = self.stk_ord[k]
+  }
+  for k in 0..<(top * 6) {
+    place[k] = self.stk_place[k]
+  }
+  self.stk_ord = ord
+  self.stk_place = place
+}
+
+///|
+/// Where among the `top` a walk keeps of what holds the node it is at (Tree::each_drawn_walk_fast; `stk_ord`) the one
+/// at `o` in the order is, looked for from the deepest up: the deepest
+/// itself for what holds the node, a step or two up for what holds that; -1 where none of them is it.
+fn walk_stack_find(stk_ord : FixedArray[Int], top : Int, o : Int) -> Int {
+  let mut p = top - 1
+  while p >= 0 && stk_ord[p] != o {
+    p = p - 1
+  }
+  p
 }
 
 ///|
