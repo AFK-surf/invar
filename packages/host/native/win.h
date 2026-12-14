@@ -106,13 +106,43 @@ void mb_embed_cancel_presented(int32_t wid, uint64_t ticket);
 // 0 otherwise (not in embed mode, renderer not ready, invalid/non-embedded wid, re-entrant
 // inside a frame or tick, iconic/zero-sized window, render suspended, or present failed).
 int32_t mb_embed_present_now(int32_t wid);
-// mb_embed_present_now_ex's flags. MB_EMBED_PRESENT_NO_DWM_FLUSH: the frame is still drawn, its GPU work finished and
-// its composition committed before the call returns, but the call does not then wait for the compositor's next
-// composition (DwmFlush: up to a whole refresh period, 4.2 ms at 240 Hz, 16.7 ms at 60 Hz). For a surface about to be shown
-// by the host in the same composition its own commit is in.
-#define MB_EMBED_PRESENT_NO_DWM_FLUSH 1u
-// mb_embed_present_now with flags (0: exactly mb_embed_present_now). Same results.
+// mb_embed_present_now with flags (0: exactly mb_embed_present_now; embed_flags.h MB_EMBED_PRESENT_*, others ignored).
+// Same results. MB_EMBED_PRESENT_NO_DWM_FLUSH: the frame is still drawn, its GPU work finished and its composition
+// committed before the call returns, but the call does not then wait for the compositor's next composition (DwmFlush:
+// up to a whole refresh period, 4.2 ms at 240 Hz, 16.7 ms at 60 Hz). For a surface about to be shown by the host in
+// the same composition its own commit is in. MB_EMBED_PRESENT_SYNC_PARENT: before drawing, the child window set to its
+// parent's whole client rect (SetWindowPos at 0,0, its size; no show, hide, activation nor z-order change), hidden or
+// not, the parent hidden too; a parent of no size leaves it as it is; a parent whose client rect cannot be read, the
+// resize refused, or the surface not at that size after it (or closed by what its WM_SIZE told): 0, nothing drawn. Asked inside another present, a frame or a tick
+// (an app's frame calling it), 0, nothing touched.
 int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags);
+// Places embedded child surface `wid` at (x, y), `w` x `h`, in its parent window's client coordinates as SetWindowPos
+// takes them on the calling thread: in the DPI awareness of the host's thread and process (physical pixels where it is
+// per-monitor (v2) DPI aware, as an embedding host should be; scaled by the system otherwise), shown or hidden as it was: never shown, hidden,
+// activated nor re-ordered. Hidden, its client rect is the new one at once, so that mb_embed_present_now_ex right
+// after draws its first frame at that size before the host shows it. Inside a frame or a present (an app's frame or a
+// receipt calling it), the size is set and the WM_SIZE it sends back draws nothing there (the next frame does). 1
+// when set; 0 otherwise (not in embed mode, invalid/non-embedded wid (a texture surface's is
+// mb_embed_resize_texture), w or h negative, or SetWindowPos failed).
+int32_t mb_embed_set_bounds(int32_t wid, int32_t x, int32_t y, int32_t w, int32_t h);
+// Cloaks (`cloaked` nonzero) or uncloaks embedded child surface `wid`'s root window (GetAncestor(child, GA_ROOT),
+// DWMWA_CLOAK): the window composed by nothing while cloaked, laid out, sized and drawn as when it is seen. For a
+// host that shows a window of surfaces only once their first frames are presented, without DWM calls of its own.
+// Kept by surface: a root window cloaked for several of its surfaces is uncloaked once none asks it any more, and
+// a surface detached (mb_embed_detach) or closed with its window lets go of what it asked, so that Invar never
+// leaves a root window cloaked. Uncloaking uncloaks the root it cloaked, wherever the surface is now. An uncloak DWM
+// refuses is kept owed and called again: by the same call asked again (which then returns 1 once it succeeds), and at
+// every later call of this, detach, tick (mb_embed_tick and the library's own) and a retry timer of its own backing
+// off (250 ms to 8 s), until it succeeds or the window is destroyed. Every root window cloaked keeps one of a fixed
+// number of entries (32) till it is seen uncloaked, so that none owed is ever lost: a new root asked while all are
+// taken is refused. Returns:
+//   cloaked = 1: 1 once the surface's root window is cloaked and asked by it (a surface moved from another root
+//     window: that one's uncloak, refused, is owed and retried, not this call's failure); 0 otherwise (not in embed
+//     mode, invalid/non-embedded wid, no root window apart from the child, every entry taken, or DWM refused the
+//     cloak), nothing changed.
+//   cloaked = 0: 1 once the root it cloaked is uncloaked, or none needed to be (it asked nothing, or another surface
+//     still asks it); 0 otherwise (not in embed mode, invalid/non-embedded wid, or DWM refused the uncloak: owed).
+int32_t mb_embed_set_root_cloaked(int32_t wid, int32_t cloaked);
 // Takes embedded child surface `wid`'s last frame off its composition visual (committed at once), so that when the
 // surface is shown again nothing of what it showed before is seen: it shows nothing until its next frame is presented,
 // which puts the visual's content back in the same commit as that frame (mb_embed_present_now_ex draws one at once).

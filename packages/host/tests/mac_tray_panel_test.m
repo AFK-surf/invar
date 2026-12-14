@@ -298,10 +298,12 @@ void mb_render_present(const float *inst, int32_t count, double r, double g, dou
 void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
 // (the receipt the frame last presented carried: mac_app.m's mb_host_present)
 static uint64_t render_last_receipt;
+// (nonzero: the renderer fails the next presents, none counted as presented)
+static int render_present_fail;
 int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt) {
   render_last_receipt = receipt;
   mb_render_present(inst, count, r, g, b);
-  return 1;
+  return render_present_fail ? 0 : 1;
 }
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
 void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
@@ -3959,6 +3961,213 @@ static void test_mac_deferred_detach(void) {
   mb_cb = saved_mb;
   app_cb = saved_app;
   outside_cb = saved_outside;
+  win_use(saved_active);
+}
+
+// A warm-hidden embedded surface presented before it is shown (mac_embed.h mb_embed_set_bounds, mb_embed_present_now_ex,
+// mb_embed_clear_visual, mb_embed_set_root_cloaked), on real AppKit views in a window never ordered in: its bounds set
+// while hidden and the next present drawn at that size, nothing shown; SYNC_PARENT sizing it to its superview first;
+// a cleared canvas hidden at once and shown again only by a present that succeeds (a failed one, or a frame the app
+// presents nothing in, leaves it hidden); inside the app's frame, a present and a clear refused (0) and a bounds set
+// taken; a frame change inside a present drawing no second frame; the root cloak nothing on macOS; a detached surface
+// refused.
+static int pp_frames, pp_mode, pp_present;
+static BOOL pp_tick_wanted;
+static double pp_w, pp_h;
+static int32_t pp_wid, pp_nested_present = -1, pp_nested_bounds = -1, pp_nested_clear = -1;
+static void pp_frame(int32_t wid, double w, double h, double scale, double begins) {
+  (void)scale, (void)begins;
+  pp_frames++;
+  pp_w = w;
+  pp_h = h;
+  if (pp_mode == 1 && wid == pp_wid) {
+    pp_nested_present = mb_embed_present_now_ex(wid, 0);
+    pp_nested_clear = mb_embed_clear_visual(wid);
+    pp_nested_bounds = mb_embed_set_bounds(wid, 0, 0, 150, 100);
+  }
+  // (3: the present's frame asks the next and the view's link ticks inside it, the frame itself presenting nothing)
+  if (pp_mode == 3 && wid == pp_wid) {
+    pp_mode = 0;
+    MBView *pv = win_slot_of(wid).view;
+    [pv requestFrame];
+    pp_tick_wanted = pv.wantFrame;
+    if (pv.link) [pv tick:pv.link];
+    return;
+  }
+  if (pp_present) mb_host_present(NULL, 0, 0, 0, 0);
+}
+
+static void test_mac_embed_prepresent(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  BOOL saved_embed = embed_mode;
+  embed_mode = YES;
+  win_use(0);
+  mb_cb = (mb_callbacks){pp_frame, win_pointer, win_wheel, win_key, win_text};
+  pp_present = 1;
+  pp_mode = 0;
+  render_present_fail = 0;
+
+  NSRect r = NSMakeRect(0, 0, 300, 200);
+  MockStateWindow *hw = [[MockStateWindow alloc] initWithContentRect:r
+                                                           styleMask:NSWindowStyleMaskBorderless
+                                                             backing:NSBackingStoreBuffered
+                                                               defer:NO];
+  hw.releasedWhenClosed = NO;
+  hw.mockVisible = NO;  // (ordered out: a warm-hidden popup's window)
+  NSView *content = [[NSView alloc] initWithFrame:r];
+  hw.contentView = content;
+  NSView *parent = [[NSView alloc] initWithFrame:r];
+  [content addSubview:parent];
+
+  int32_t wid = mb_embed_attach_ex((__bridge void *)parent, 0, 0);
+  CHECK(wid > 0 && wid < MB_WINS);
+  MBWinSlot *slot = wid > 0 ? win_slot_of(wid) : nil;
+  MBView *v = slot.view;
+  NSView *box = slot.box;
+  CHECK(slot && v && box && v.window == hw && !hw.isVisible);
+  pp_wid = wid;
+
+  // 0. what is no embedded surface, or a size not taken: refused
+  CHECK(mb_embed_present_now_ex(0, 0) == 0 && mb_embed_present_now_ex(-1, MB_EMBED_PRESENT_SYNC_PARENT) == 0 &&
+        mb_embed_present_now_ex(999, 0) == 0);
+  CHECK(mb_embed_clear_visual(0) == 0 && mb_embed_clear_visual(999) == 0);
+  CHECK(mb_embed_set_bounds(0, 0, 0, 10, 10) == 0 && mb_embed_set_bounds(999, 0, 0, 10, 10) == 0);
+  CHECK(mb_embed_set_bounds(wid, 0, 0, -1, 10) == 0 && mb_embed_set_bounds(wid, 0, 0, 10, -1) == 0);
+  CHECK(NSEqualRects(box.frame, r));
+
+  // 1. bounds set while hidden: the box and the view at once, nothing shown
+  CHECK(mb_embed_set_bounds(wid, 10, 20, 120, 80) == 1);
+  CHECK(NSEqualRects(box.frame, NSMakeRect(10, 20, 120, 80)));
+  CHECK(v.bounds.size.width == 120 && v.bounds.size.height == 80);
+  CHECK(!hw.isVisible && !box.hidden && !v.hidden);
+
+  // 2. presented at that size before it is shown; NO_DWM_FLUSH nothing here; unknown bits ignored
+  pp_frames = 0;
+  render_present_calls = 0;
+  CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_NO_DWM_FLUSH | 0x100u) == 1);
+  CHECK(pp_frames == 1 && render_present_calls == 1 && pp_w == 120 && pp_h == 80);
+  CHECK(!hw.isVisible && !slot.presentNow);
+  CHECK(mb_embed_present_now(wid) == 1 && pp_frames == 2);
+
+  // 3. SYNC_PARENT: sized to its superview first, then drawn at that size
+  pp_frames = 0;
+  CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT) == 1);
+  CHECK(NSEqualRects(box.frame, parent.bounds) && pp_frames == 1 && pp_w == 300 && pp_h == 200);
+  CHECK(!hw.isVisible);
+  // (a superview of no size: left as it is)
+  CHECK(mb_embed_set_bounds(wid, 0, 0, 200, 100) == 1);
+  parent.autoresizesSubviews = NO;
+  [parent setFrameSize:NSMakeSize(0, 0)];
+  (void)mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT);
+  CHECK(NSEqualRects(box.frame, NSMakeRect(0, 0, 200, 100)));
+  [parent setFrameSize:r.size];
+  parent.autoresizesSubviews = YES;
+
+  // 4. cleared: the canvas hidden at once
+  CHECK(mb_embed_clear_visual(wid) == 1);
+  CHECK(v.layer.hidden && slot.visualCleared);
+  CHECK(!v.hidden);  // (the view itself as it was: only its drawn layer)
+
+  // 5. a present that fails, or a frame the app presents nothing in, leaves it hidden
+  render_present_fail = 1;
+  CHECK(mb_embed_present_now_ex(wid, 0) == 0);
+  CHECK(v.layer.hidden && slot.visualCleared);
+  render_present_fail = 0;
+  pp_present = 0;
+  CHECK(mb_embed_present_now_ex(wid, 0) == 0);
+  CHECK(v.layer.hidden && slot.visualCleared);
+  pp_present = 1;
+
+  // 6. the next present that succeeds shows it again, with that frame
+  pp_frames = 0;
+  CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT | MB_EMBED_PRESENT_NO_DWM_FLUSH) == 1);
+  CHECK(pp_frames == 1 && !v.layer.hidden && !slot.visualCleared);
+
+  // 6b. cleared, then a frame of its own (not a present): shown again with it too, that frame presented with its
+  // transaction
+  CHECK(mb_embed_clear_visual(wid) == 1 && v.layer.hidden);
+  [v drawFrame];  // (its window ordered out: not presented, still hidden)
+  CHECK(v.layer.hidden && slot.visualCleared);
+  hw.mockVisible = YES;
+  CAMetalLayer *ml = (CAMetalLayer *)v.layer;
+  CHECK(!ml.presentsWithTransaction);
+  [v drawFrame];
+  CHECK(!v.layer.hidden && !slot.visualCleared && !ml.presentsWithTransaction);
+  hw.mockVisible = NO;
+
+  // 7. inside the app's frame: a present and a clear refused, a bounds set taken; the outer present's own result kept
+  pp_mode = 1;
+  pp_frames = 0;
+  CHECK(mb_embed_present_now_ex(wid, 0) == 1);
+  pp_mode = 0;
+  CHECK(pp_frames == 1);
+  CHECK(pp_nested_present == 0 && pp_nested_clear == 0 && pp_nested_bounds == 1);
+  CHECK(NSEqualRects(box.frame, NSMakeRect(0, 0, 150, 100)) && !v.layer.hidden && !slot.presentNow);
+
+  // 8. a window shown: the frame change SYNC_PARENT makes draws no frame of its own inside the present
+  hw.mockVisible = YES;
+  pp_frames = 0;
+  CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT) == 1);
+  CHECK(NSEqualRects(box.frame, parent.bounds) && pp_frames == 1);
+  // 8b. its link asked a frame long ago (the 0.25 s watchdog past): the frame change inside the present still draws
+  // no frame of its own, the app's frame built once
+  CHECK(mb_embed_set_bounds(wid, 0, 0, 100, 60) == 1);
+  v.linkAskedAt = MB_HOST_MEDIA_TIME() - 1.0;
+  CHECK(v.link != nil);
+  pp_frames = 0;
+  CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT) == 1);
+  CHECK(NSEqualRects(box.frame, parent.bounds) && pp_frames == 1);
+  // 8c. an input method's frame owed, drawn before a key (frameBeforeKey) by what the frame change tells, inside the
+  // present: none drawn of its own there, the app's frame built once
+  CHECK(mb_embed_set_bounds(wid, 0, 0, 100, 60) == 1);
+  v.imeOwed = YES;
+  [v requestFrame];
+  CHECK(v.wantFrame);
+  __block int pp_keys = 0;
+  id pp_obs = [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification
+                                                              object:box
+                                                               queue:nil
+                                                          usingBlock:^(NSNotification *n) {
+                                                            (void)n;
+                                                            pp_keys++;
+                                                            [v frameBeforeKey];
+                                                          }];
+  pp_frames = 0;
+  CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT) == 1);
+  CHECK(pp_keys >= 1 && NSEqualRects(box.frame, parent.bounds) && pp_frames == 1);
+  [NSNotificationCenter.defaultCenter removeObserver:pp_obs];
+  v.imeOwed = NO;
+  // 8d. the present's frame asks the next and a tick: of the same view runs inside it, the present's frame itself
+  // presenting nothing: that tick draws nothing there (one app frame), the present not counted as presented (0), the
+  // next frame still asked
+  CHECK(v.link != nil);
+  pp_mode = 3;
+  pp_frames = 0;
+  render_present_calls = 0;
+  pp_tick_wanted = NO;
+  CHECK(mb_embed_present_now_ex(wid, 0) == 0);
+  CHECK(pp_tick_wanted && pp_frames == 1 && render_present_calls == 0 && v.wantFrame && !slot.presentNow);
+  pp_mode = 0;
+  // (outside a present, the same change draws with the window, as before)
+  pp_frames = 0;
+  CHECK(mb_embed_set_bounds(wid, 0, 0, 160, 120) == 1);
+  CHECK(pp_frames == 1);
+  hw.mockVisible = NO;
+
+  // 9. the root cloak: nothing on macOS
+  CHECK(mb_embed_set_root_cloaked(wid, 1) == 0 && mb_embed_set_root_cloaked(wid, 0) == 0);
+  CHECK(mb_embed_set_root_cloaked(0, 1) == 0);
+
+  // 10. detached: refused
+  mb_embed_detach(wid);
+  CHECK(mb_embed_present_now_ex(wid, 0) == 0 && mb_embed_clear_visual(wid) == 0);
+  CHECK(mb_embed_set_bounds(wid, 0, 0, 10, 10) == 0);
+
+  [hw close];
+  render_present_fail = 0;
+  embed_mode = saved_embed;
+  mb_cb = saved_mb;
   win_use(saved_active);
 }
 
@@ -7757,6 +7966,7 @@ int main(int argc, char **argv) {
       test_mac_deferred_detach();
       test_mac_embed_presented_receipt();
       test_mac_embed_flags();
+      test_mac_embed_prepresent();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);

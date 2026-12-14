@@ -1,4 +1,4 @@
-// The host's receipt of an embedded surface's next frame presented (win.h / apple.h mb_embed_request_presented),
+// The host's receipt of an embedded surface's next frame presented (win.h / mac_embed.h mb_embed_request_presented),
 // one surface's, as win_app.c and mac_app.m keep it in the surface's slot (made fresh with it: a surface detached, or
 // another in its slot, has none of the old one's):
 //   want    the ticket asked (0: none); asked again, the newer takes its place; withdrawn (cancel), none

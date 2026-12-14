@@ -4,6 +4,7 @@
 //     packages/host/tests/embed_flags_test.c -o target/embed_flags_test && target/embed_flags_test
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "embed_flags.h"
 
@@ -56,6 +57,356 @@ static void surf_set(Surf *f, int32_t flags) {
   f->cancels += d.primary + d.middle + d.secondary;
   f->canvas_mask = 0;
   f->right_down = 0;
+}
+
+// mb_embed_present_now_ex as both platforms enter it (embed_flags.h invariants 2 and 3), modelled: a present draws a
+// frame (the app's), which may call back into the ABI (`nest`: 1 a present, 2 a bounds set, 3 both); a bounds set
+// inside a frame or a present records the size and its frame change (WM_SIZE, the Mac's setFrameSize:) draws nothing
+// there; outside, on a shown surface, that change draws one frame of its own.
+typedef struct {
+  int frame_depth, draw_depth, in_tick, present_depth;
+  int shown, nest;
+  int frames, presents_ok, nested_present, nested_bounds;
+  int32_t w, h, drawn_w, drawn_h;
+  int32_t parent_w, parent_h;
+} PresentModel;
+static void pm_frame(PresentModel *m);
+static int32_t pm_set_bounds(PresentModel *m, int32_t w, int32_t h) {
+  if (!mb_embed_bounds_ok(w, h)) return 0;
+  m->w = w;
+  m->h = h;
+  // (the frame change sent back: drawn at once only where nothing is on the stack and the surface is shown)
+  if (m->shown && mb_embed_present_may_enter(m->frame_depth, m->draw_depth, m->in_tick, m->present_depth)) {
+    m->in_tick = 1;
+    pm_frame(m);
+    m->in_tick = 0;
+  }
+  return 1;
+}
+static int32_t pm_present(PresentModel *m, uint32_t flags) {
+  if (!mb_embed_present_may_enter(m->frame_depth, m->draw_depth, m->in_tick, m->present_depth)) return 0;
+  m->present_depth++;
+  m->in_tick = 1;
+  if (mb_embed_present_syncs_parent(flags, m->parent_w, m->parent_h)) (void)pm_set_bounds(m, m->parent_w, m->parent_h);
+  int ok = 0;
+  if (m->w > 0 && m->h > 0) {
+    pm_frame(m);
+    ok = 1;
+  }
+  m->in_tick = 0;
+  m->present_depth--;
+  if (ok) m->presents_ok++;
+  return ok;
+}
+static void pm_frame(PresentModel *m) {
+  m->frame_depth++;
+  m->frames++;
+  m->drawn_w = m->w;
+  m->drawn_h = m->h;
+  int nest = m->nest;
+  m->nest = 0;
+  if (nest & 1) m->nested_present = pm_present(m, MB_EMBED_PRESENT_SYNC_PARENT);
+  if (nest & 2) m->nested_bounds = pm_set_bounds(m, 33, 44);
+  m->frame_depth--;
+}
+
+static void test_present_flags(void) {
+  // The values the C ABI shares on both platforms (win.h kept them: MB_EMBED_PRESENT_NO_DWM_FLUSH was 1 there first).
+  CHECK(MB_EMBED_PRESENT_NO_DWM_FLUSH == 1u);
+  CHECK(MB_EMBED_PRESENT_SYNC_PARENT == 2u);
+  CHECK(MB_EMBED_PRESENT_FLAGS_MASK == 3u);
+  CHECK(mb_embed_present_flags_sanitize(0u) == 0u);
+  CHECK(mb_embed_present_flags_sanitize(0xFFFFFFFFu) == 3u);
+  CHECK(mb_embed_present_flags_sanitize(0x80000004u) == 0u);
+  CHECK(mb_embed_present_flags_sanitize(0x80000006u) == MB_EMBED_PRESENT_SYNC_PARENT);
+  // The compositor waited for unless NO_DWM_FLUSH, whatever else comes with it (0: mb_embed_present_now's wait).
+  for (uint32_t f = 0; f < 16u; f++) {
+    for (int hi = 0; hi <= 1; hi++) {
+      uint32_t flags = f | (hi ? 0x80000000u : 0u);
+      CHECK(mb_embed_present_waits_compositor(flags) == ((f & 1u) ? 0 : 1));
+      // sized to a parent only when asked, and only to one of some size
+      CHECK(mb_embed_present_syncs_parent(flags, 300.0, 200.0) == ((f & 2u) ? 1 : 0));
+      CHECK(mb_embed_present_syncs_parent(flags, 0.0, 200.0) == 0);
+      CHECK(mb_embed_present_syncs_parent(flags, 300.0, 0.0) == 0);
+      CHECK(mb_embed_present_syncs_parent(flags, -1.0, -1.0) == 0);
+    }
+  }
+  CHECK(mb_embed_present_syncs_parent(MB_EMBED_PRESENT_SYNC_PARENT, 0.5, 0.5) == 1);  // (points: a fraction is a size)
+}
+
+static void test_bounds_and_reentry(void) {
+  // A bounds set: no size negative; 0 is a size (a surface of none); where it is placed is the host's.
+  CHECK(mb_embed_bounds_ok(0, 0) && mb_embed_bounds_ok(1, 0) && mb_embed_bounds_ok(INT32_MAX, INT32_MAX));
+  CHECK(!mb_embed_bounds_ok(-1, 0) && !mb_embed_bounds_ok(0, -1) && !mb_embed_bounds_ok(INT32_MIN, 5));
+
+  // Entry: only with nothing on the stack.
+  CHECK(mb_embed_present_may_enter(0, 0, 0, 0));
+  CHECK(!mb_embed_present_may_enter(1, 0, 0, 0) && !mb_embed_present_may_enter(0, 1, 0, 0));
+  CHECK(!mb_embed_present_may_enter(0, 0, 1, 0) && !mb_embed_present_may_enter(0, 0, 0, 1));
+
+  // 1. hidden: bounds set, then presented at that size before it is shown; nothing drawn by the set itself
+  PresentModel m;
+  memset(&m, 0, sizeof m);
+  m.parent_w = 300, m.parent_h = 200;
+  CHECK(pm_set_bounds(&m, -1, 5) == 0 && m.w == 0);
+  CHECK(pm_set_bounds(&m, 120, 80) == 1 && m.frames == 0);
+  CHECK(pm_present(&m, MB_EMBED_PRESENT_NO_DWM_FLUSH) == 1 && m.frames == 1 && m.drawn_w == 120 && m.drawn_h == 80);
+  // 2. SYNC_PARENT: sized to the parent first, one frame, at that size (its frame change drawing none inside)
+  CHECK(pm_present(&m, MB_EMBED_PRESENT_SYNC_PARENT) == 1 && m.frames == 2 && m.drawn_w == 300 && m.drawn_h == 200);
+  m.shown = 1;
+  CHECK(pm_set_bounds(&m, 100, 50) == 1 && m.frames == 3);  // (shown, outside: its change draws, as before)
+  CHECK(pm_present(&m, MB_EMBED_PRESENT_SYNC_PARENT) == 1 && m.frames == 4 && m.drawn_w == 300);
+  // 3. a present asked inside its own frame: 0, the outer one's result and frame kept
+  m.nest = 1;
+  CHECK(pm_present(&m, 0) == 1);
+  CHECK(m.nested_present == 0 && m.frames == 5 && m.presents_ok == 4);
+  // 4. a bounds set inside the frame: taken, its change drawing nothing there (drawn at the old size, the new kept)
+  m.nest = 2;
+  CHECK(pm_present(&m, 0) == 1);
+  CHECK(m.nested_bounds == 1 && m.frames == 6 && m.drawn_w == 300 && m.w == 33 && m.h == 44);
+  // 5. both, the depths back to 0 after: the next present enters
+  m.nest = 3;
+  m.nested_present = -1;
+  CHECK(pm_present(&m, MB_EMBED_PRESENT_SYNC_PARENT) == 1 && m.nested_present == 0 && m.frames == 7);
+  CHECK(m.frame_depth == 0 && m.in_tick == 0 && m.present_depth == 0);
+  CHECK(pm_present(&m, 0) == 1 && m.frames == 8 && m.drawn_w == 33);
+  // 6. a surface of no size: nothing drawn, 0
+  CHECK(pm_set_bounds(&m, 0, 10) == 1);
+  m.shown = 0;
+  CHECK(pm_present(&m, 0) == 0);
+  m.parent_w = 0;
+  CHECK(pm_present(&m, MB_EMBED_PRESENT_SYNC_PARENT) == 0 && m.w == 0);
+}
+
+// The root window cloak by surface (embed_flags.h MbEmbedCloakBook), against a modelled DWM whose calls can fail
+// and whose windows can be destroyed: cloaked while any surface asks it, uncloaked as the last lets it go (off,
+// detached, closed), each root on its own; an uncloak that fails kept owed and called again (the same ask again, any
+// later ask, a detach, a retry) until it succeeds or the window is gone; a cloak that fails changing nothing.
+#define CLK_N 8
+#define CLK_P 4
+#define CLK_ROOTS 8
+static MbEmbedRootCloak clk_slots[CLK_N];
+static uintptr_t clk_pend[CLK_P];
+static MbEmbedCloakBook clk = {clk_slots, CLK_N, clk_pend, CLK_P};
+static int dwm_cloaked[CLK_ROOTS], dwm_fail_on[CLK_ROOTS], dwm_fail_off[CLK_ROOTS], dwm_gone[CLK_ROOTS];
+static int dwm_calls;
+static int dwm(uintptr_t root, int on, void *ctx) {
+  (void)ctx;
+  dwm_calls++;
+  if (root == 0 || root >= CLK_ROOTS) return 0;
+  if (dwm_gone[root]) return on ? 0 : 1;
+  if (on ? dwm_fail_on[root] : dwm_fail_off[root]) return 0;
+  dwm_cloaked[root] = on ? 1 : 0;
+  return 1;
+}
+static void clk_reset(void) {
+  memset(clk_slots, 0, sizeof clk_slots);
+  memset(clk_pend, 0, sizeof clk_pend);
+  memset(dwm_cloaked, 0, sizeof dwm_cloaked);
+  memset(dwm_fail_on, 0, sizeof dwm_fail_on);
+  memset(dwm_fail_off, 0, sizeof dwm_fail_off);
+  memset(dwm_gone, 0, sizeof dwm_gone);
+  dwm_calls = 0;
+}
+static int clk_set(int wid, uintptr_t root, int on) { return mb_embed_root_cloak_set(&clk, wid, root, on, dwm, NULL); }
+static void clk_drop(int wid) { mb_embed_root_cloak_drop(&clk, wid, dwm, NULL); }
+// (with no call failing: every root a surface asks cloaked, none other, nothing owed)
+static int clk_settled(void) {
+  for (uintptr_t r = 1; r < CLK_ROOTS; r++)
+    if (!dwm_gone[r] && dwm_cloaked[r] != mb_embed_root_cloak_held(&clk, -1, r)) return 0;
+  return !mb_embed_root_cloak_owed(&clk);
+}
+
+static void test_root_cloak(void) {
+  clk_reset();
+  // 1. one surface: on, off; off again with nothing asked calls nothing
+  CHECK(clk_set(1, 1, 1) == 1 && dwm_cloaked[1] && clk_slots[1].on && clk_slots[1].root == 1 && clk_settled());
+  CHECK(clk_set(1, 0, 0) == 1 && !dwm_cloaked[1] && !clk_slots[1].on && clk_slots[1].root == 0 && clk_settled());
+  dwm_calls = 0;
+  CHECK(clk_set(1, 0, 0) == 1 && dwm_calls == 0);
+  CHECK(clk_set(1, 0, 1) == 0);  // (on with no root)
+
+  // 2. two surfaces of one root: the first off keeps it cloaked (no call), the second off uncloaks it
+  CHECK(clk_set(1, 1, 1) && clk_set(2, 1, 1));
+  dwm_calls = 0;
+  CHECK(clk_set(1, 0, 0) == 1 && dwm_calls == 0 && dwm_cloaked[1] && clk_settled());
+  CHECK(clk_set(2, 0, 0) == 1 && !dwm_cloaked[1] && clk_settled());
+
+  // 3. detached while asking: uncloaked only as the last one goes, whichever order
+  CHECK(clk_set(1, 1, 1) && clk_set(2, 1, 1) && clk_set(3, 2, 1));
+  clk_drop(5);  // (a slot that asked nothing)
+  clk_drop(2);
+  CHECK(dwm_cloaked[1] && dwm_cloaked[2] && clk_settled());
+  clk_drop(3);
+  CHECK(dwm_cloaked[1] && !dwm_cloaked[2] && clk_settled());
+  clk_drop(1);
+  CHECK(!dwm_cloaked[1] && clk_settled());
+  clk_drop(1);  // (dropped twice: nothing)
+  CHECK(clk_settled());
+
+  // 4. a surface moved to another root while asking: the new one cloaked, the old let go (only if no other asks it)
+  CHECK(clk_set(1, 1, 1) && clk_set(1, 2, 1));
+  CHECK(!dwm_cloaked[1] && dwm_cloaked[2] && clk_settled());
+  CHECK(clk_set(4, 2, 1) && clk_set(1, 3, 1));
+  CHECK(dwm_cloaked[2] && dwm_cloaked[3] && clk_settled());  // (4 still asks root 2)
+  CHECK(clk_set(1, 0, 0) == 1 && !dwm_cloaked[3] && dwm_cloaked[2] && clk_settled());
+  clk_drop(4);
+  CHECK(!dwm_cloaked[2] && clk_settled());
+
+  // 5. a cloak refused: 0, nothing changed (what it asked before kept)
+  clk_reset();
+  dwm_fail_on[3] = 1;
+  CHECK(clk_set(6, 3, 1) == 0 && !clk_slots[6].on && clk_slots[6].root == 0 && clk_settled());
+  CHECK(clk_set(6, 1, 1) == 1);
+  CHECK(clk_set(6, 3, 1) == 0 && clk_slots[6].on && clk_slots[6].root == 1 && dwm_cloaked[1] && clk_settled());
+  dwm_fail_on[3] = 0;
+  clk_drop(6);
+  CHECK(clk_settled());
+
+  // 6. an uncloak refused as it is asked off: 0, owed; asked again it is called again (1 once it succeeds)
+  clk_reset();
+  CHECK(clk_set(1, 1, 1));
+  dwm_fail_off[1] = 1;
+  CHECK(clk_set(1, 0, 0) == 0 && dwm_cloaked[1] && !clk_slots[1].on && clk_slots[1].root == 1);
+  CHECK(mb_embed_root_cloak_owed(&clk));
+  dwm_calls = 0;
+  CHECK(clk_set(1, 0, 0) == 0 && dwm_calls >= 1 && dwm_cloaked[1]);  // (still refused: called, still owed)
+  dwm_fail_off[1] = 0;
+  CHECK(clk_set(1, 0, 0) == 1 && !dwm_cloaked[1] && clk_settled());
+  // 6b. owed, then asked on again for the same root: it is the slot's again, nothing owed
+  CHECK(clk_set(1, 1, 1));
+  dwm_fail_off[1] = 1;
+  CHECK(clk_set(1, 0, 0) == 0);
+  CHECK(clk_set(1, 1, 1) == 1 && clk_slots[1].on && dwm_cloaked[1]);
+  dwm_fail_off[1] = 0;
+  CHECK(clk_settled());
+  // 6c. owed, then detached: the book keeps it, a retry uncloaks it
+  dwm_fail_off[1] = 1;
+  CHECK(clk_set(1, 0, 0) == 0);
+  clk_drop(1);
+  CHECK(clk_slots[1].root == 0 && dwm_cloaked[1] && mb_embed_root_cloak_owed(&clk));
+  mb_embed_root_cloak_retry(&clk, dwm, NULL);
+  CHECK(dwm_cloaked[1] && mb_embed_root_cloak_owed(&clk));  // (still refused)
+  dwm_fail_off[1] = 0;
+  mb_embed_root_cloak_retry(&clk, dwm, NULL);
+  CHECK(!dwm_cloaked[1] && clk_settled());
+
+  // 7. moved to another root whose old one's uncloak is refused: the new one the slot's, the old kept in the book;
+  // the retry made by the next ask uncloaks it
+  clk_reset();
+  CHECK(clk_set(1, 1, 1));
+  dwm_fail_off[1] = 1;
+  CHECK(clk_set(1, 2, 1) == 1 && clk_slots[1].root == 2 && dwm_cloaked[1] && dwm_cloaked[2]);
+  CHECK(mb_embed_root_cloak_owed(&clk));
+  dwm_fail_off[1] = 0;
+  CHECK(clk_set(2, 0, 0) == 1);  // (another slot's ask, nothing of its own: the owed one retried)
+  CHECK(!dwm_cloaked[1] && dwm_cloaked[2] && clk_settled());
+  // 7b. moved, the new root's cloak refused: nothing changed, the old one still the slot's
+  dwm_fail_on[3] = 1;
+  CHECK(clk_set(1, 3, 1) == 0 && clk_slots[1].root == 2 && clk_slots[1].on && dwm_cloaked[2] && clk_settled());
+  dwm_fail_on[3] = 0;
+
+  // 8. detached while asking, its uncloak refused: kept in the book; a slot asking that root again takes it over
+  clk_reset();
+  CHECK(clk_set(1, 1, 1));
+  dwm_fail_off[1] = 1;
+  clk_drop(1);
+  CHECK(dwm_cloaked[1] && mb_embed_root_cloak_find(&clk, 1) >= 0 && mb_embed_root_cloak_owed(&clk));
+  CHECK(clk_set(2, 1, 1) == 1 && clk_slots[2].on);
+  CHECK(!mb_embed_root_cloak_owed(&clk) && mb_embed_root_cloak_find(&clk, 1) >= 0);
+  dwm_fail_off[1] = 0;
+  clk_drop(2);
+  CHECK(!dwm_cloaked[1] && clk_settled());
+
+  // 9. owed by a window since destroyed: done (nothing left to uncloak), forgotten
+  clk_reset();
+  CHECK(clk_set(1, 4, 1));
+  dwm_fail_off[4] = 1;
+  clk_drop(1);
+  CHECK(mb_embed_root_cloak_owed(&clk));
+  dwm_gone[4] = 1;
+  mb_embed_root_cloak_retry(&clk, dwm, NULL);
+  CHECK(!mb_embed_root_cloak_owed(&clk));
+  dwm_gone[4] = 0, dwm_fail_off[4] = 0;
+  dwm_cloaked[4] = 0;
+
+  // 10. one root owed twice (a slot's and the book's): one success forgets both
+  clk_reset();
+  CHECK(clk_set(1, 1, 1) && clk_set(2, 1, 1));
+  dwm_fail_off[1] = 1;
+  clk_drop(2);                    // (1 still asks it: nothing owed)
+  CHECK(!mb_embed_root_cloak_owed(&clk));
+  CHECK(clk_set(1, 0, 0) == 0);   // (owed by slot 1)
+  CHECK(clk_set(3, 1, 1) == 1);   // (slot 3 asks it: slot 1's debt let go at the next retry)
+  mb_embed_root_cloak_retry(&clk, dwm, NULL);
+  CHECK(clk_slots[1].root == 0 && dwm_cloaked[1]);
+  dwm_fail_off[1] = 0;
+  clk_drop(3);
+  CHECK(!dwm_cloaked[1] && clk_settled());
+
+  // 10b. every root Invar cloaked has its entry before it is cloaked, kept till it is seen uncloaked: the book full,
+  // a new root refused (0, not cloaked, the slot as it was); moving and dropping never lose one (one slot over every
+  // root, its old roots' uncloaks refused all along)
+  clk_reset();
+  for (uintptr_t r = 1; r < CLK_ROOTS; r++) dwm_fail_off[r] = 1;
+  for (uintptr_t r = 1; r <= CLK_P; r++) CHECK(clk_set(1, r, 1) == 1 && clk_slots[1].root == r);
+  for (uintptr_t r = 1; r <= CLK_P; r++) CHECK(dwm_cloaked[r] && mb_embed_root_cloak_find(&clk, r) >= 0);
+  dwm_calls = 0;
+  CHECK(clk_set(1, CLK_P + 1, 1) == 0 && !dwm_cloaked[CLK_P + 1] && clk_slots[1].root == CLK_P && clk_slots[1].on);
+  CHECK(clk_set(2, CLK_P + 2, 1) == 0 && !dwm_cloaked[CLK_P + 2] && !clk_slots[2].on);
+  CHECK(clk_set(2, 2, 1) == 1 && clk_slots[2].on);  // (a root with its entry already: taken)
+  clk_drop(1);
+  clk_drop(2);
+  for (uintptr_t r = 1; r <= CLK_P; r++) CHECK(dwm_cloaked[r] && mb_embed_root_cloak_find(&clk, r) >= 0);
+  CHECK(mb_embed_root_cloak_owed(&clk));
+  memset(dwm_fail_off, 0, sizeof dwm_fail_off);
+  mb_embed_root_cloak_retry(&clk, dwm, NULL);
+  for (uintptr_t r = 1; r < CLK_ROOTS; r++) CHECK(!dwm_cloaked[r]);
+  CHECK(clk_settled());
+  for (int k = 0; k < CLK_P; k++) CHECK(clk_pend[k] == 0);
+  // (entries free again: a new root taken)
+  CHECK(clk_set(1, CLK_P + 1, 1) == 1);
+  clk_drop(1);
+  CHECK(clk_settled());
+
+  // 11. out of range or no book: nothing
+  CHECK(mb_embed_root_cloak_set(&clk, -1, 1, 1, dwm, NULL) == 0 && mb_embed_root_cloak_set(&clk, CLK_N, 1, 1, dwm, NULL) == 0);
+  CHECK(mb_embed_root_cloak_set(NULL, 1, 1, 1, dwm, NULL) == 0 && mb_embed_root_cloak_set(&clk, 1, 1, 1, NULL, NULL) == 0);
+  mb_embed_root_cloak_drop(&clk, CLK_N, dwm, NULL);
+  mb_embed_root_cloak_drop(NULL, 1, dwm, NULL);
+  mb_embed_root_cloak_retry(NULL, dwm, NULL);
+  CHECK(!mb_embed_root_cloak_owed(NULL) && !mb_embed_root_cloak_held(NULL, -1, 1) && clk_settled());
+
+  // 12. a run of asks, drops and retries by 3 surfaces over 3 roots with calls failing at random: once nothing fails
+  // and every surface is dropped and the owed retried, no root is left cloaked and nothing owed
+  clk_reset();
+  unsigned seed = 12345u;
+  for (int i = 0; i < 4000; i++) {
+    seed = seed * 1103515245u + 12345u;
+    int wid = 1 + (int)((seed >> 16) % 3u);
+    uintptr_t root = 1 + (uintptr_t)((seed >> 20) % 3u);
+    int op = (int)((seed >> 24) % 4u);
+    for (uintptr_t r = 1; r <= 3; r++) {
+      dwm_fail_off[r] = ((seed >> (8 + r)) & 3u) == 0;
+      dwm_fail_on[r] = ((seed >> (12 + r)) & 7u) == 0;
+    }
+    if (op == 2) clk_drop(wid);
+    else if (op == 3) mb_embed_root_cloak_retry(&clk, dwm, NULL);
+    else (void)clk_set(wid, root, op);
+    // (whatever failed: a root some surface asks is cloaked)
+    for (uintptr_t r = 1; r <= 3; r++) {
+      int asked_not_cloaked = mb_embed_root_cloak_held(&clk, -1, r) && !dwm_cloaked[r];
+      // (and none cloaked without its entry: no uncloak ever lost)
+      int cloaked_untracked = dwm_cloaked[r] && mb_embed_root_cloak_find(&clk, r) < 0;
+      CHECK(!asked_not_cloaked && !cloaked_untracked);
+      if (asked_not_cloaked || cloaked_untracked) i = 4000;
+    }
+  }
+  memset(dwm_fail_off, 0, sizeof dwm_fail_off);
+  memset(dwm_fail_on, 0, sizeof dwm_fail_on);
+  for (int wid = 1; wid <= 3; wid++) clk_drop(wid);
+  mb_embed_root_cloak_retry(&clk, dwm, NULL);
+  CHECK(!dwm_cloaked[1] && !dwm_cloaked[2] && !dwm_cloaked[3] && clk_settled());
 }
 
 int main(void) {
@@ -247,6 +598,10 @@ int main(void) {
     rel = mb_embed_views_drop(4, &hov, -1, &cap, -1, &lh, &lc);
     CHECK(hov == 0 && cap == 0 && lh == 0 && lc == 0 && rel == 0);
   }
+
+  test_present_flags();
+  test_bounds_and_reentry();
+  test_root_cloak();
 
   if (failed) return 1;
   printf("embed_flags_test: ok\n");

@@ -43,4 +43,6 @@ flags = [
   "-Wl,/EXPORT:mb_embed_present_now",
   "-Wl,/EXPORT:mb_embed_present_now_ex",
   "-Wl,/EXPORT:mb_embed_clear_visual",
+  "-Wl,/EXPORT:mb_embed_set_bounds",
+  "-Wl,/EXPORT:mb_embed_set_root_cloaked",
 ]

@@ -1059,6 +1059,49 @@ static void win_front_top_level(HWND h) {
 static int cloak(HWND h, BOOL on) { return SUCCEEDED(DwmSetWindowAttribute(h, DWMWA_CLOAK, &on, sizeof on)); }
 static int cloak_v(void *h, int on) { return cloak((HWND)h, on ? TRUE : FALSE); }
 
+// What each embedded surface asked of its root window's cloak, and every root Invar cloaked and has not seen
+// uncloaked (embed_flags.h MbEmbedCloakBook, win.h mb_embed_set_root_cloaked): let go of as a surface is detached or
+// closed (win_closed); an owed uncloak retried at every ask, detach and tick, and by a timer of the embed message
+// window of its own, backing off, while any is owed (a host that drives no tick, its last surface closed), so that no
+// root window is left cloaked by Invar.
+#define EMBED_CLOAK_ROOTS 32
+#define MB_CLOAK_RETRY_TIMER_ID 4
+#define EMBED_CLOAK_RETRY_MIN_MS 250u
+#define EMBED_CLOAK_RETRY_MAX_MS 8000u
+static MbEmbedRootCloak embed_cloak_slots[MB_WINS];
+static uintptr_t embed_cloak_roots[EMBED_CLOAK_ROOTS];
+static MbEmbedCloakBook embed_cloak_book = {embed_cloak_slots, MB_WINS, embed_cloak_roots, EMBED_CLOAK_ROOTS};
+static UINT embed_cloak_retry_ms;  // (the retry timer's period now: 0 none set)
+// (embed_flags.h mb_embed_cloak_fn: a window gone is uncloaked, nothing left of it; never cloaked)
+static int embed_cloak_call(uintptr_t root, int on, void *ctx) {
+  (void)ctx;
+  HWND h = (HWND)root;
+  if (!IsWindow(h)) return on ? 0 : 1;
+  return cloak(h, on ? TRUE : FALSE);
+}
+// The retry timer as what is owed has it: set (its period doubled each time it is set again, up to the most) while
+// an uncloak is owed, killed once none is.
+static void embed_cloak_timer(void) {
+  if (!embed_msg_hwnd) return;
+  if (!mb_embed_root_cloak_owed(&embed_cloak_book)) {
+    if (embed_cloak_retry_ms) KillTimer(embed_msg_hwnd, MB_CLOAK_RETRY_TIMER_ID);
+    embed_cloak_retry_ms = 0;
+    return;
+  }
+  UINT ms = embed_cloak_retry_ms ? embed_cloak_retry_ms * 2u : EMBED_CLOAK_RETRY_MIN_MS;
+  if (ms > EMBED_CLOAK_RETRY_MAX_MS) ms = EMBED_CLOAK_RETRY_MAX_MS;
+  if (ms != embed_cloak_retry_ms && SetTimer(embed_msg_hwnd, MB_CLOAK_RETRY_TIMER_ID, ms, NULL)) embed_cloak_retry_ms = ms;
+}
+// What is owed tried again (a tick, the retry timer), the timer then as it has it.
+static void embed_cloak_retry(void) {
+  if (!mb_embed_root_cloak_owed(&embed_cloak_book)) {
+    if (embed_cloak_retry_ms) embed_cloak_timer();
+    return;
+  }
+  mb_embed_root_cloak_retry(&embed_cloak_book, embed_cloak_call, NULL);
+  embed_cloak_timer();
+}
+
 // The windows whose swap chains a trim just took to 16x16, as the renderer says (`trimmed`, one bit a window; hidden
 // or minimized alike): their buffers gone, win_reveal.h mb_win_buffer_lost.
 static void win_note_trimmed(uint32_t trimmed) {
@@ -2121,6 +2164,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           presented_tell();
           return 0;
         }
+        if (wp == MB_CLOAK_RETRY_TIMER_ID) {
+          embed_cloak_retry();
+          return 0;
+        }
         break;
       case WM_MB_POSTED:
         told_between(MB_OUTSIDE_POSTED, 0);
@@ -2151,6 +2198,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       case WM_DESTROY:
         KillTimer(h, MB_EMBED_TIMER_ID);
         KillTimer(h, MB_PRESENTED_TIMER_ID);
+        KillTimer(h, MB_CLOAK_RETRY_TIMER_ID);
+        embed_cloak_retry_ms = 0;
         presented_posted = 0;
         presented_deferred = 0;
         presented_retry_at = 0.0;
@@ -3564,7 +3613,10 @@ static void embed_sync_timer(int force_rearm) {
 static int embed_drain_deferred_releases(void);
 
 static void embed_tick_internal(int from_host) {
-  if (!embed_mode || !render_ready) return;
+  if (!embed_mode) return;
+  // (an uncloak a root window still owes (mb_embed_set_root_cloaked) tried again, whoever drives the tick)
+  embed_cloak_retry();
+  if (!render_ready) return;
   if (!mb_win_embed_tick_enter(&embed_sched)) return;
   // Re-sync app_visible / per-window visibility on tick entry: showing or hiding
   // an ancestor HWND does not always send WM_SHOWWINDOW to WS_CHILD surfaces.
@@ -3744,19 +3796,41 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
   if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || win_render_suspended()) return 0;
   WinSlot *w = &win_slots[wid];
   if (!win_slot_live(w) || w->closing || !w->is_embedded_child || !w->h || IsIconic(w->h)) return 0;
-  RECT rc;
-  if (!GetClientRect(w->h, &rc) || rc.right <= 0 || rc.bottom <= 0) return 0;
   // (never inside a tick, a frame or a draw; a tick of its own: a WM_SIZE its frame sends back (an embedder sizing its
   // child from the app's frame or what it is told first) draws nothing inside it, its want_frame drawn by the timer
   // armed as it ends)
   if (!mb_win_embed_sync_draw_enter(&embed_sched, draw_depth, frame_depth)) return 0;
-  int ok = embed_present_now_drawn(wid);
+  // (sized to its parent first where asked (embed_flags.h): inside the tick, so the WM_SIZE that sends draws nothing,
+  // the frame below drawn at the new size; nothing shown, hidden or activated)
+  // (the surface as it was asked: what its WM_SIZE tells may close it or open another in its slot)
+  HWND h = w->h;
+  uint64_t gen = w->live_gen;
+  int sized = 1, want_w = 0, want_h = 0;
+  if (mb_embed_present_flags_sanitize(flags) & MB_EMBED_PRESENT_SYNC_PARENT) {
+    // (a parent whose size cannot be read: nothing drawn, rather than a frame at a size not asked; one of no size
+    // leaves the surface as it is, embed_flags.h)
+    HWND parent = GetParent(h);
+    RECT prc;
+    if (!parent || !GetClientRect(parent, &prc)) {
+      sized = 0;
+    } else if (mb_embed_present_syncs_parent(flags, (double)prc.right, (double)prc.bottom)) {
+      want_w = prc.right;
+      want_h = prc.bottom;
+      sized = SetWindowPos(h, NULL, 0, 0, want_w, want_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW) != 0;
+    }
+  }
+  RECT rc;
+  int ok = 0;
+  if (sized && win_slot_live(w) && !w->closing && w->h == h && w->live_gen == gen && GetClientRect(h, &rc) &&
+      rc.right > 0 && rc.bottom > 0 && (!want_w || (rc.right == want_w && rc.bottom == want_h))) {
+    ok = embed_present_now_drawn(wid);
+  }
   mb_win_embed_tick_leave(&embed_sched);
   if (ok) {
     // (its GPU work done and its composition committed with its Present either way; the compositor's next composition
-    // waited for only where asked: win_embed_sched.h)
+    // waited for only where asked: embed_flags.h)
     mb_render_finish();
-    if (mb_win_embed_present_now_flushes(flags)) (void)DwmFlush();
+    if (mb_embed_present_waits_compositor(flags)) (void)DwmFlush();
   }
   // (a receipt that came while it drew, and a frame asked meanwhile (deferred by the tick, never posted): as a tick's
   // end has them)
@@ -3767,6 +3841,29 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
 
 // (win.h: mb_embed_present_now_ex with no flags, the compositor's next composition waited for)
 MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) { return mb_embed_present_now_ex(wid, 0); }
+
+// (win.h mb_embed_set_bounds: the child window placed, as it was otherwise; its WM_SIZE, sent back inside, draws
+// nothing inside a frame, a draw or a tick (win_size_sync, the WM_SIZE's own sync draw), nor while it is hidden)
+MB_EMBED_RECEIPT_API int32_t mb_embed_set_bounds(int32_t wid, int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !mb_embed_bounds_ok(w, h)) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!win_slot_live(s) || s->closing || !s->is_embedded_child || s->is_embedded_texture || !s->h) return 0;
+  return SetWindowPos(s->h, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW) ? 1 : 0;
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_set_root_cloaked(int32_t wid, int32_t cloaked) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!win_slot_live(s) || s->closing || !s->is_embedded_child || s->is_embedded_texture || !s->h) return 0;
+  HWND root = NULL;
+  if (cloaked) {
+    root = GetAncestor(s->h, GA_ROOT);
+    if (!root || root == s->h) return 0;
+  }
+  int ok = mb_embed_root_cloak_set(&embed_cloak_book, wid, (uintptr_t)root, cloaked != 0, embed_cloak_call, NULL);
+  embed_cloak_timer();
+  return ok ? 1 : 0;
+}
 
 static int presented_post_message(void *ctx) {
   (void)ctx;
@@ -4337,6 +4434,9 @@ static int win_front_panel(WinSlot *s, int keep_fg) {
 // A secondary window was destroyed by the system or the app.
 static void win_closed(int wid) {
   if (wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
+  // (its root window's cloak let go of: never left cloaked by a surface gone)
+  mb_embed_root_cloak_drop(&embed_cloak_book, wid, embed_cloak_call, NULL);
+  embed_cloak_timer();
   if (win_slots[wid].embed_resize_reconcile_at >= 0.0) {
     win_slots[wid].embed_resize_reconcile_at = -1.0;
     mb_render_set_window_resizing(wid, 0);

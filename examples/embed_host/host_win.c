@@ -35,6 +35,20 @@ typedef int32_t (*present_now_fn)(int32_t wid);
 typedef int32_t (*present_now_ex_fn)(int32_t wid, uint32_t flags);
 typedef int32_t (*clear_visual_fn)(int32_t wid);
 #define EMBED_PRESENT_NO_DWM_FLUSH 1u
+// win.h mb_embed_set_bounds / mb_embed_set_root_cloaked; embed_flags.h MB_EMBED_PRESENT_SYNC_PARENT
+typedef int32_t (*set_bounds_fn)(int32_t wid, int32_t x, int32_t y, int32_t w, int32_t h);
+typedef int32_t (*set_root_cloaked_fn)(int32_t wid, int32_t cloaked);
+#define EMBED_PRESENT_SYNC_PARENT 2u
+// dwmapi's DwmGetWindowAttribute, loaded by name (the host links user32 and gdi32 only); DWMWA_CLOAKED's value
+typedef HRESULT(WINAPI *dwm_get_attr_fn)(HWND h, DWORD attr, PVOID out, DWORD size);
+#define HOST_DWMWA_CLOAKED 14
+static dwm_get_attr_fn dwm_get_attr;
+// whether window `h` is cloaked now (-1: not known, which no check takes for either)
+static int host_cloaked(HWND h) {
+  DWORD v = 0;
+  if (!dwm_get_attr || FAILED(dwm_get_attr(h, HOST_DWMWA_CLOAKED, &v, sizeof v))) return -1;
+  return v != 0 ? 1 : 0;
+}
 
 // What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
 // (none of the calls the gate makes runs a loop, so none may: the receipt comes from the embed message window's own
@@ -168,10 +182,17 @@ int main(int argc, const char **argv) {
   present_now_fn present_now = (present_now_fn)GetProcAddress(lib, "mb_embed_present_now");
   present_now_ex_fn present_now_ex = (present_now_ex_fn)GetProcAddress(lib, "mb_embed_present_now_ex");
   clear_visual_fn clear_visual = (clear_visual_fn)GetProcAddress(lib, "mb_embed_clear_visual");
+  set_bounds_fn set_bounds = (set_bounds_fn)GetProcAddress(lib, "mb_embed_set_bounds");
+  set_root_cloaked_fn set_root_cloaked = (set_root_cloaked_fn)GetProcAddress(lib, "mb_embed_set_root_cloaked");
   if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
-      !present_now_ex || !clear_visual) {
-    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented/present_now(_ex)/clear_visual exports\n");
+      !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented/present_now(_ex)/clear_visual/"
+                    "set_bounds/set_root_cloaked exports\n");
     return 1;
+  }
+  {
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    dwm_get_attr = dwm ? (dwm_get_attr_fn)GetProcAddress(dwm, "DwmGetWindowAttribute") : NULL;
   }
   if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
@@ -1060,6 +1081,86 @@ int main(int argc, const char **argv) {
     printf("Gate 11b clear_visual + present_now_ex ok (hidden NO_DWM_FLUSH -> 1 [%d->%d] %.2f ms, shown flags 0 -> 1 "
            "[%d->%d] %.2f ms)\n",
            fQ0, fQ1, no_flush_ms, fQ2, fQ3, flush_ms);
+  }
+  // Gate 11c: a warm-hidden popup surface placed and presented before it is shown (mb_embed_set_bounds, then
+  // mb_embed_present_now_ex, MB_EMBED_PRESENT_SYNC_PARENT sizing it to its parent first), nothing shown by either;
+  // its root window cloaked meanwhile by the library (mb_embed_set_root_cloaked), uncloaked as it is asked and as the
+  // surface is detached while still asking it.
+  {
+    if (set_bounds(0, 0, 0, 10, 10) != 0 || set_bounds(-1, 0, 0, 10, 10) != 0 || set_bounds(999, 0, 0, 10, 10) != 0 ||
+        set_root_cloaked(0, 1) != 0 || set_root_cloaked(999, 1) != 0) {
+      fprintf(stderr, "FAIL: Gate 11c invalid wids must return 0\n");
+      return 1;
+    }
+    HWND winR = CreateWindowExW(0, wc.lpszClassName, L"Host R", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                160, 160, 320, 260, NULL, NULL, wc.hInstance, NULL);
+    int widR = winR ? guest_attach((void *)winR, "Prepresent", 1) : -1;
+    HWND childR = widR > 0 ? (HWND)guest_view(widR) : NULL;
+    if (widR <= 0 || !childR || pump_until_frame(guest_frames, widR, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 11c attach/initial frame failed (widR=%d)\n", widR);
+      return 1;
+    }
+    ShowWindow(childR, SW_HIDE);
+    pump_ms(60);
+    if (set_bounds(widR, 0, 0, -1, 10) != 0 || set_bounds(widR, 0, 0, 10, -1) != 0) {
+      fprintf(stderr, "FAIL: Gate 11c negative sizes must return 0\n");
+      return 1;
+    }
+    RECT rc = {0, 0, 0, 0};
+    int sb = set_bounds(widR, 4, 6, 120, 90);
+    if (sb != 1 || !GetClientRect(childR, &rc) || rc.right != 120 || rc.bottom != 90 || IsWindowVisible(childR)) {
+      fprintf(stderr, "FAIL: Gate 11c set_bounds while hidden (ret=%d client %ldx%ld visible=%d)\n", sb, rc.right,
+              rc.bottom, IsWindowVisible(childR) ? 1 : 0);
+      return 1;
+    }
+    guest_poke(widR);
+    int fR0 = guest_frames(widR);
+    int32_t pr0 = present_now_ex(widR, EMBED_PRESENT_NO_DWM_FLUSH);
+    int fR1 = guest_frames(widR);
+    if (pr0 != 1 || fR1 <= fR0 || IsWindowVisible(childR)) {
+      fprintf(stderr, "FAIL: Gate 11c present at the set size while hidden (ret=%d frames %d -> %d)\n", pr0, fR0, fR1);
+      return 1;
+    }
+    RECT prc = {0, 0, 0, 0};
+    GetClientRect(winR, &prc);
+    guest_poke(widR);
+    int32_t pr1 = present_now_ex(widR, EMBED_PRESENT_SYNC_PARENT | EMBED_PRESENT_NO_DWM_FLUSH);
+    int fR2 = guest_frames(widR);
+    if (pr1 != 1 || fR2 <= fR1 || !GetClientRect(childR, &rc) || rc.right != prc.right || rc.bottom != prc.bottom ||
+        IsWindowVisible(childR)) {
+      fprintf(stderr, "FAIL: Gate 11c SYNC_PARENT (ret=%d frames %d -> %d client %ldx%ld parent %ldx%ld)\n", pr1, fR1,
+              fR2, rc.right, rc.bottom, prc.right, prc.bottom);
+      return 1;
+    }
+    int c_on = set_root_cloaked(widR, 1);
+    int c_seen = host_cloaked(winR);
+    if (c_on != 1 || c_seen != 1) {
+      fprintf(stderr, "FAIL: Gate 11c set_root_cloaked(1) (ret=%d cloaked=%d)\n", c_on, c_seen);
+      return 1;
+    }
+    ShowWindow(childR, SW_SHOWNA);
+    int c_off = set_root_cloaked(widR, 0);
+    int c_seen_off = host_cloaked(winR);
+    if (c_off != 1 || c_seen_off != 0) {
+      fprintf(stderr, "FAIL: Gate 11c set_root_cloaked(0) (ret=%d cloaked=%d)\n", c_off, c_seen_off);
+      return 1;
+    }
+    if (set_root_cloaked(widR, 1) != 1) {
+      fprintf(stderr, "FAIL: Gate 11c set_root_cloaked(1) again\n");
+      return 1;
+    }
+    guest_detach(widR);
+    pump_ms(60);
+    int c_after = host_cloaked(winR);
+    if (c_after != 0 || set_root_cloaked(widR, 0) != 0 || set_bounds(widR, 0, 0, 10, 10) != 0) {
+      fprintf(stderr, "FAIL: Gate 11c detach must uncloak the root and refuse the wid (cloaked=%d)\n", c_after);
+      return 1;
+    }
+    DestroyWindow(winR);
+    pump_ms(60);
+    printf("Gate 11c set_bounds + present_now_ex(SYNC_PARENT) + set_root_cloaked ok (hidden 120x90 [%d->%d], parent "
+           "%ldx%ld [%d->%d], cloak seen %d/%d/%d)\n",
+           fR0, fR1, prc.right, prc.bottom, fR1, fR2, c_seen, c_seen_off, c_after);
   }
   DestroyWindow(winA);
   DestroyWindow(winB);

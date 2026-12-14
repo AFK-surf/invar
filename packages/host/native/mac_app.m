@@ -28,6 +28,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #import <mach/mach.h>
 #include <pwd.h>
 #import "apple.h"
+#include "mac_embed.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
 #include <stdatomic.h>
@@ -233,6 +234,12 @@ static NSView *the_box;
 // Synchronous single-surface present requested by mb_embed_present_now(); isolated from DisplayLink frames.
 @property(nonatomic) BOOL presentNow;
 @property(nonatomic) BOOL presentNowOk;
+// mb_embed_present_now_ex's own drawFrame let in once (its first frame only, taken as that frame begins): any other
+// asked while the present is under way, a tick: of the same view inside it included, asked for later (drawFrame)
+@property(nonatomic) BOOL presentNowEntry;
+// The canvas's layer hidden by mb_embed_clear_visual: shown again with the next frame presented, in its transaction
+// (mb_host_present), that frame presented with its transaction (drawFrame) so the layer never shows the frame before.
+@property(nonatomic) BOOL visualCleared;
 @property(nonatomic) int backdrop;
 @property(nonatomic, strong) NSVisualEffectView *backdropView;
 @property(nonatomic, strong) NSColor *savedBgColor;
@@ -943,6 +950,9 @@ static double settle_clock;        // ms, the frames' clock
 static double settle_wake = -1;    // when the app asked to be woken, on that clock (-1: not)
 static BOOL app_wants;             // the app (or the host for it) asked for a frame since the last one began
 static BOOL in_app_frame;          // the app's frame is being built (what it asks for there, its frame's end says)
+// (a present under way (mb_embed_present_now_ex): one asked inside it, from what its frame tells or calls, draws
+// nothing, nor does a frame change inside it (drawWithWindow): the present's own frame is the one drawn)
+static int present_now_depth;
 static BOOL presented_deferred;    // an embedded view's receipt presented as the app's frame was built: told after it
 static void presented_tell_soon(void);
 // A frame from outside asked while the app's frame was being built (a nested run loop's: a sheet the frame ran), with no
@@ -1442,7 +1452,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // all links in the process (so their shared CA::Display::DisplayLink drops to zero) and draw the waiting frame now.
   // Only arm/check the 0.25s watchdog while THIS window is shown: macOS legitimately stops ticking occluded windows, so
   // leaving linkAskedAt armed across occlusion would either thrash rebind_all_links() every 250ms or fire on uncover.
-  if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame) {
+  // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn)
+  if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0) {
     rebind_all_links();
     frame_late = 0;
     self.lastTick = -1.0;
@@ -1504,7 +1515,18 @@ static double record_t0 = -1;
   int back = win_active;
   BOOL first = self.held;
   MBWinSlot *slot = win_slot_of(self.wid);
-  BOOL sync_present = first || (slot && slot.presentNow);
+  // (inside a present (mb_embed_present_now_ex) only its own frame is drawn, let in once: any other drawn at once
+  // meanwhile (a frame change's, a key's, the link watchdog's, what a notification of them calls, a tick: of the same
+  // view run inside the present's frame) asked for later instead, never counted as the present's)
+  if (present_now_depth > 0) {
+    if (slot && slot.view == self && slot.presentNowEntry) {
+      slot.presentNowEntry = NO;
+    } else {
+      [self requestFrame];
+      return;
+    }
+  }
+  BOOL sync_present = first || (slot && (slot.presentNow || slot.visualCleared));
   CAMetalLayer *l = (CAMetalLayer *)self.layer;
   BOOL was = l.presentsWithTransaction;
   if (sync_present) l.presentsWithTransaction = YES;
@@ -1616,7 +1638,7 @@ static double record_t0 = -1;
 // window is shown: a frame asked for, as before.
 - (void)drawWithWindow {
   MB_VIEW_IN();
-  if (settle || record_dir || in_app_frame || !self.window.visible) {
+  if (settle || record_dir || in_app_frame || present_now_depth > 0 || !self.window.visible) {
     [self requestFrame];
     return;
   }
@@ -2320,7 +2342,9 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 // frame owed drawn before the key, as a resize draws its own (drawWithWindow); a frame owed for anything else, a
 // motion under way, is the display's next as ever, no key drawing one.
 - (void)frameBeforeKey {
-  if (!self.imeOwed || !self.wantFrame || in_app_frame || settle || record_dir || !view_window_shown(self)) return;
+  if (!self.imeOwed || !self.wantFrame || in_app_frame || present_now_depth > 0 || settle || record_dir ||
+      !view_window_shown(self))
+    return;
   frame_late = 0;
   self.lastTick = -1.0;
   [self drawFrame];
@@ -6147,7 +6171,7 @@ void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn) {
   embed_unhandled_key_cb = fn;
 }
 
-// The host's receipts of an embedded view's next frame presented (apple.h mb_embed_request_presented): asked by ticket,
+// The host's receipts of an embedded view's next frame presented (mac_embed.h mb_embed_request_presented): asked by ticket,
 // snapshot as a frame begins (drawFrameHere), carried by the frame presented to the presenting queue (apple_render.m
 // mb_render_present_receipt: never handed on to the frame that takes its place before it is drawn), said back on the
 // main queue once it had a drawable, was not degraded and its commands completed, its window still in its slot (forget
@@ -6175,20 +6199,33 @@ MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket
   if (slot) mb_receipt_cancel(&slot->receipt, ticket);
 }
 
-MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) {
-  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || in_app_frame || settle || record_dir ||
-      displays_off()) {
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || in_app_frame || present_now_depth > 0 || settle ||
+      record_dir || displays_off()) {
     return 0;
   }
   MBWinSlot *slot = win_slot_of(wid);
   MBView *v = slot ? slot.view : nil;
-  if (!slot || !slot.embedded || !v || !v.window || v.window.isMiniaturized ||
-      v.bounds.size.width <= 0 || v.bounds.size.height <= 0) {
+  if (!slot || !slot.embedded || !v || !v.window || v.window.isMiniaturized) return 0;
+  present_now_depth++;
+  // (sized to its superview first where asked (embed_flags.h), hidden or not: the view follows the box (autoresizing),
+  // its frame below drawn at that size; the frame change's own draw (drawWithWindow) not done in an ordered-out window)
+  NSView *box = slot.box;
+  NSView *sup = box.superview;
+  if (sup && mb_embed_present_syncs_parent(flags, sup.bounds.size.width, sup.bounds.size.height) &&
+      !NSEqualRects(box.frame, sup.bounds)) {
+    box.frame = sup.bounds;
+  }
+  if (win_slot_of(wid) != slot || v.bounds.size.width <= 0 || v.bounds.size.height <= 0) {
+    present_now_depth--;
     return 0;
   }
   slot.presentNow = YES;
   slot.presentNowOk = NO;
+  slot.presentNowEntry = YES;
   [v drawFrame];
+  slot.presentNowEntry = NO;
+  present_now_depth--;
   BOOL ok = NO;
   if (win_slot_of(wid) == slot) {
     ok = slot.presentNowOk;
@@ -6200,6 +6237,40 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) {
   }
   if (ok) [CATransaction flush];
   return ok ? 1 : 0;
+}
+
+// (mac_embed.h: mb_embed_present_now_ex with no flags)
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) { return mb_embed_present_now_ex(wid, 0); }
+
+// (mac_embed.h mb_embed_clear_visual: the canvas's layer hidden at once, shown again by the next frame presented)
+MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || in_app_frame || present_now_depth > 0) return 0;
+  MBWinSlot *slot = win_slot_of(wid);
+  MBView *v = slot ? slot.view : nil;
+  if (!slot || !slot.embedded || !v || !v.layer) return 0;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  v.layer.hidden = YES;
+  [CATransaction commit];
+  [CATransaction flush];
+  slot.visualCleared = YES;
+  return 1;
+}
+
+// (mac_embed.h mb_embed_set_bounds: the box placed, shown or not as it was; the view follows it)
+MB_EMBED_RECEIPT_API int32_t mb_embed_set_bounds(int32_t wid, int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || !mb_embed_bounds_ok(w, h)) return 0;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot || !slot.embedded || !slot.view || !slot.box) return 0;
+  NSRect r = NSMakeRect(x, y, w, h);
+  if (!NSEqualRects(slot.box.frame, r)) slot.box.frame = r;
+  return 1;
+}
+
+// (mac_embed.h: Windows' root window cloak, nothing here)
+MB_EMBED_RECEIPT_API int32_t mb_embed_set_root_cloaked(int32_t wid, int32_t cloaked) {
+  (void)wid, (void)cloaked;
+  return 0;
 }
 
 static void presented_tell(void) {
@@ -7053,6 +7124,15 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
                          : 0;
   int presented = mb_render_present_receipt(buf, count, r, g, b, receipt);
   if (slot && slot.presentNow) slot.presentNowOk = (presented != 0);
+  // (a canvas cleared (mb_embed_clear_visual) shown again with the frame that replaces what it showed: in the frame's
+  // transaction (drawFrame presents it with its transaction); one not presented leaves it hidden)
+  if (presented && slot && slot.visualCleared && slot.view == v) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    v.layer.hidden = NO;
+    [CATransaction commit];
+    slot.visualCleared = NO;
+  }
 }
 
 // What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the

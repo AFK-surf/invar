@@ -21,7 +21,7 @@ typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
 typedef void (*poke_fn)(int wid);
-// the host's receipt of a surface's next frame presented (apple.h mb_embed_request_presented), the library's own calls
+// the host's receipt of a surface's next frame presented (mac_embed.h mb_embed_request_presented), the library's own calls
 typedef void (*presented_fn)(int32_t wid, uint64_t ticket);
 typedef void (*set_presented_fn)(presented_fn fn);
 typedef uint64_t (*request_presented_fn)(int32_t wid);
