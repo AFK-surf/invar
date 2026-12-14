@@ -3202,14 +3202,13 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit
   self.marked()
   let aux = self.perf_aux()
   aux.ox_rev = aux.ox_rev + 1
-  let ep = aux.layout_mark_epoch
-  let seen = aux.layout_mark_seen
+  let marks = aux.layout_mark_list
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
     guard n.is_live() else { return }
     let stop_alone = (i != at || within) && n.input.bit(input_alone) && n.flex.laid_given()
-    if !stop_alone && i < seen.length() && seen[i] == ep {
+    if !stop_alone && (n.draw_flags & node_layout_seen) != 0L {
       return
     }
     n.flex.set_dirty(true)
@@ -3221,8 +3220,8 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit
       self.alone_due_push(aux, i)
       return
     }
-    ensure_int_slot(seen, i)
-    { seen[i] = ep }
+    n.draw_flags = n.draw_flags | node_layout_seen
+    marks.push(i)
     i = n.parent()
   }
 }
@@ -6563,7 +6562,7 @@ fn Tree::lined_up_by_first_line(self : Tree, at : Int) -> Bool {
 /// Whether node `id`'s own words are set anywhere but its whole box (Look::words_framed): where not, Tree::words_frame
 /// says (0, 0, 0, 0, false), and what reads them may take its whole box without asking it.
 pub fn Tree::words_framed(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].look.words_framed()
+  self.alive_id(id) && self.nodes[id.at].words_framed()
 }
 
 ///|
@@ -6575,7 +6574,7 @@ pub fn Tree::words_frame(self : Tree, id : NodeId) -> (Double, Double, Double, D
   guard self.alive_id(id) else { return (0.0, 0.0, 0.0, 0.0, false) }
   let n = self.nodes[id.at]
   // (no padding, no words_middle: its whole box, Look::words_framed)
-  if !n.look.words_framed() {
+  if !n.words_framed() {
     return (0.0, 0.0, 0.0, 0.0, false)
   }
   let p = n.parent()
@@ -9514,7 +9513,7 @@ fn View::apply_words(self : View, s : String) -> Unit {
   let at = self.at
   let nd = tree.nodes[at]
   nd.set_look_words(s)
-  if nd.look.words_framed() && s != "" {
+  if nd.words_framed() && s != "" {
     tree.words_padded_track(at)
   }
   if !nd.look.extra_part.runs.is_empty() {
@@ -9911,7 +9910,7 @@ fn View::apply_runs(self : View, rs : Array[text::Run]) -> Unit {
   }
   nd.set_look_words(words)
   nd.set_look_runs(rs)
-  if nd.look.words_framed() && !rs.is_empty() {
+  if nd.words_framed() && !rs.is_empty() {
     tree.words_padded_track(at)
   }
   tree.capped_applied(at)
@@ -11942,7 +11941,7 @@ fn Node::prop_has(self : Node, ord : Int) -> Bool {
 /// `f` run once as it is let go (what it holds that is no effect: a computed to dispose, a resource to close).
 pub fn View::owns(self : View, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  n.drops_mut().push((n.life.drop_next(), f))
+  n.drop_push(n.life.drop_next(), f)
   n.set_drop_next(n.life.drop_next() + 1)
   self
 }
@@ -12516,17 +12515,14 @@ pub fn View::owns_while(self : View, stop : () -> Unit) -> () -> Unit {
   guard self.live() is Some(n) else { return fn() { } }
   let key = n.life.drop_next()
   n.set_drop_next(n.life.drop_next() + 1)
-  n.drops_mut().push((key, stop))
+  n.drop_push(key, stop)
   let tree = self.tree
   let at = self.at
   let gen = self.gen
   fn() {
     let m = tree.nodes[at]
     if m.gen() == gen {
-      match collections::arr_search_by(m.life.drops, fn(d) { d.0 == key }) {
-        Some(i) => collections::arr_remove(m.drops_mut(), i) |> ignore
-        None => ()
-      }
+      m.life.drop_remove(key) |> ignore
     }
   }
 }
@@ -12535,7 +12531,7 @@ pub fn View::owns_while(self : View, stop : () -> Unit) -> () -> Unit {
 /// How many things it lets go of as it goes are kept now (View::owns, a moment's work said, a stretch of steps).
 pub fn View::owned_count(self : View) -> Int {
   match self.live() {
-    Some(n) => n.life.drops.length()
+    Some(n) => n.life.drops_count()
     Option::None => 0
   }
 }
@@ -12571,7 +12567,7 @@ fn Node::let_go_life(self : Node) -> Unit {
       s0()
     }
     for p in life.props { (p.1)() }
-    for d in life.drops { (d.1)() }
+    life.drops_run()
   }
 }
 
@@ -19115,7 +19111,7 @@ fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
 fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   // (the width its words are set in: its content box's, Tree::words_frame)
-  let w = if n.look.words_framed() {
+  let w = if n.words_framed() {
     let (l, _, r, _, _) = self.words_frame(NodeId::{ at: at, gen: n.gen() })
     n.flex.width - l - r
   } else {
@@ -19833,21 +19829,22 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
   }
   if seek {
     let aux = self.perf_aux()
-    let ks_ep = aux.kids_seek_epoch
-    let ks_seen = aux.kids_seek_seen
     while i >= 0 && i < self.nodes.length() {
       let n = self.nodes[i]
       if seek {
+        let seen = (n.draw_flags & node_kids_seek_seen) != 0L
         if i == 0 || self.said_entry_at(i) {
           n.set_kids_rev(sr)
           seek = false
-          ensure_int_slot(ks_seen, i)
-          { ks_seen[i] = ks_ep }
-        } else if i < ks_seen.length() && ks_seen[i] == ks_ep {
+          if !seen {
+            n.draw_flags = n.draw_flags | node_kids_seek_seen
+            aux.kids_seek_list.push(i)
+          }
+        } else if seen {
           seek = false
         } else {
-          ensure_int_slot(ks_seen, i)
-          { ks_seen[i] = ks_ep }
+          n.draw_flags = n.draw_flags | node_kids_seek_seen
+          aux.kids_seek_list.push(i)
         }
       }
       let mine = skip_me && i == at

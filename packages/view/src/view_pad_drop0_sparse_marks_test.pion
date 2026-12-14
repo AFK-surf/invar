@@ -1,0 +1,351 @@
+// A box padded and nothing else makes no Look of its own (node_words_inset, in its flags); a node's first drop is kept
+// in its life (NodeLife's drop0_key and drop0_fn), no array made for it; what marks its way up laid out again and what
+// seeks its said ancestor keep their seen marks in the node's flags (node_layout_seen, node_kids_seek_seen), wiped by
+// a list of those marked, no stamp per index kept.
+
+import "signals"
+
+fn pds_tree(build : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    build(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+test "pad drop0 sparse: a box padded and nothing else makes no Look, its words framed all the same" {
+  let held : Array[View] = []
+  let roots : Array[View] = []
+  let p = signals::signal(2.0)
+  let t = pds_tree(fn(root : View) {
+    roots.push(root)
+    root.box(fn(b : View) {
+      held.push(b)
+      b.pad(fn() { p.get() }).height(Is(Some(20.0)))
+    })
+    root.box(fn(b : View) {
+      held.push(b)
+      b.padding(Is((1.0, 2.0, 3.0, 4.0))).height(Is(Some(20.0)))
+    })
+    root.box(fn(b : View) {
+      held.push(b)
+      b.sides(Is((3.0, 0.0))).height(Is(Some(20.0)))
+    })
+    root.box(fn(b : View) {
+      held.push(b)
+      b.height(Is(Some(20.0)))
+    })
+  })
+  for k in [0, 1, 2] {
+    let v = held[k]
+    let n = t.nodes[v.at]
+    debug_assert(!n.look.owned(), "padded box \{k} makes no Look")
+    debug_assert(n.draw_flag(node_words_inset) && t.words_framed(v.id()), "padded box \{k} framed")
+  }
+  let plain = t.nodes[held[3].at]
+  debug_assert(!plain.look.owned() && !plain.draw_flag(node_words_inset) && !t.words_framed(held[3].id()), "unpadded")
+  let (l, tp, r, b, mid) = t.words_frame(held[1].id())
+  debug_assert(l == 1.0 && tp == 2.0 && r == 3.0 && b == 4.0 && !mid, "its frame its padding (\{l} \{tp} \{r} \{b})")
+  debug_assert(default_look.bits == Look::fresh().bits, "the shared Look untouched")
+  // (the padding followed: 0 unframes it, again frames it, still no Look)
+  p.set(0.0)
+  t.frame(400.0, 300.0, now=16.0)
+  let n0 = t.nodes[held[0].at]
+  debug_assert(!n0.draw_flag(node_words_inset) && !t.words_framed(held[0].id()) && !n0.look.owned(), "pad 0")
+  p.set(2.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(n0.draw_flag(node_words_inset) && t.words_framed(held[0].id()) && !n0.look.owned(), "pad 2")
+  // (a Look made after takes its padding's mark: bit for bit as one padded with its Look made first)
+  held[0].words(Is("hi"))
+  debug_assert(n0.look.owned() && n0.look.words_framed() && n0.look.words_inset(), "words: framed in its Look")
+  let n1 = t.nodes[held[1].at]
+  held[1].ground(Is(0xFF0000FFL))
+  debug_assert(n1.look.owned() && n1.look.words_framed(), "ground: framed in its Look")
+  held[3].ground(Is(0xFF0000FFL))
+  held[3].padding(Is((1.0, 2.0, 3.0, 4.0)))
+  let n3 = t.nodes[held[3].at]
+  debug_assert(n3.look.bits == n1.look.bits, "the same Look whichever came first (\{n3.look.bits} vs \{n1.look.bits})")
+  // (unpadded after: both unframed)
+  held[1].padding(Is((0.0, 0.0, 0.0, 0.0)))
+  debug_assert(!n1.look.words_framed() && !n1.draw_flag(node_words_inset) && !t.words_framed(held[1].id()), "unpadded")
+  held[1].pad(Is(5.0))
+  debug_assert(n1.look.words_framed() && n1.words_framed(), "padded again")
+  held[1].pad(Is(0.0))
+  debug_assert(!n1.look.words_framed() && !n1.words_framed(), "pad 0 again")
+  debug_assert(default_look.bits == Look::fresh().bits && default_look.words == "", "the shared Look still untouched")
+  // (its slot made again starts unpadded)
+  let v2 = held[2]
+  v2.let_go()
+  roots[0].box(fn(b : View) {
+    held.push(b)
+    b.height(Is(Some(10.0)))
+  })
+  let w = held[held.length() - 1]
+  debug_assert(w.at == v2.at, "the slot made again (\{w.at} vs \{v2.at})")
+  let m = t.nodes[w.at]
+  debug_assert(!m.draw_flag(node_words_inset) && !t.words_framed(w.id()) && !m.look.owned(), "made again unpadded")
+  t.dispose()
+  debug_assert(shared_defaults_intact(), "nothing shared written")
+}
+
+test "pad drop0 sparse: one drop is kept in the life, no array made; more run in the order kept" {
+  let held : Array[View] = []
+  let roots : Array[View] = []
+  let t = pds_tree(fn(root : View) {
+    roots.push(root)
+    for _k in [0, 1, 2, 3, 4, 5] {
+      root.box(fn(b : View) {
+        held.push(b)
+        b.height(Is(Some(10.0)))
+      })
+    }
+  })
+  let ran : Array[String] = []
+  // (one: inline)
+  let v = held[0]
+  let n = t.nodes[v.at]
+  v.owns(fn() { ran.push("a") })
+  debug_assert(n.life.drop0_key >= 0 && physical_equal(n.life.drops, no_life_callbacks), "one drop inline")
+  debug_assert(v.owned_count() == 1 && v.lifecycle_callback_count() == 1, "counted")
+  v.let_go()
+  debug_assert(ran.join(",") == "a", "run once (\{ran.join(",")})")
+  debug_assert(!n.life.owned(), "its life let go of")
+  // (three: the first inline, the rest after it, run in the order kept)
+  ran.clear()
+  let v1 = held[1]
+  let n1 = t.nodes[v1.at]
+  v1.owns(fn() { ran.push("a") })
+  v1.owns(fn() { ran.push("b") })
+  v1.owns(fn() { ran.push("c") })
+  debug_assert(n1.life.drop0_key >= 0 && n1.life.drops.length() == 2 && v1.owned_count() == 3, "first inline, two after")
+  v1.let_go()
+  debug_assert(ran.join(",") == "a,b,c", "in order (\{ran.join(",")})")
+  // (its first let go of while none after it: the next one kept inline again, no array made)
+  ran.clear()
+  let v2 = held[2]
+  let n2 = t.nodes[v2.at]
+  let s0 = v2.owns_while(fn() { ran.push("a") })
+  s0()
+  debug_assert(n2.life.drop0_key == -1 && physical_equal(n2.life.drop0_fn, come_off_none), "first let go of")
+  debug_assert(v2.owned_count() == 0, "none kept")
+  v2.owns(fn() { ran.push("b") })
+  debug_assert(n2.life.drop0_key >= 0 && physical_equal(n2.life.drops, no_life_callbacks), "kept inline again")
+  v2.let_go()
+  debug_assert(ran.join(",") == "b", "only the one kept run (\{ran.join(",")})")
+  // (its first let go of with more after it: the next one kept after them, the order kept)
+  ran.clear()
+  let v3 = held[3]
+  let n3 = t.nodes[v3.at]
+  let t0 = v3.owns_while(fn() { ran.push("a") })
+  v3.owns(fn() { ran.push("b") })
+  t0()
+  v3.owns(fn() { ran.push("c") })
+  debug_assert(n3.life.drop0_key == -1 && n3.life.drops.length() == 2 && v3.owned_count() == 2, "after the rest")
+  v3.let_go()
+  debug_assert(ran.join(",") == "b,c", "in the order kept (\{ran.join(",")})")
+  // (let go of in reverse order, one added after: the order kept)
+  ran.clear()
+  let v4 = held[4]
+  let u0 = v4.owns_while(fn() { ran.push("a") })
+  let u1 = v4.owns_while(fn() { ran.push("b") })
+  let u2 = v4.owns_while(fn() { ran.push("c") })
+  u2()
+  u1()
+  v4.owns(fn() { ran.push("d") })
+  u1()
+  debug_assert(v4.owned_count() == 2, "two kept (\{v4.owned_count()})")
+  v4.let_go()
+  debug_assert(ran.join(",") == "a,d", "in the order kept (\{ran.join(",")})")
+  u0()
+  debug_assert(ran.join(",") == "a,d", "a stop after it is gone does nothing")
+  // (a drop that lets go of another, of itself, or keeps a new one as it runs: each kept one run once, in order)
+  ran.clear()
+  let v5 = held[5]
+  let stops : Array[() -> Unit] = []
+  stops.push(v5.owns_while(fn() {
+    ran.push("a")
+    stops[0]()
+    stops[1]()
+    v5.owns(fn() { ran.push("late") })
+  }))
+  stops.push(v5.owns_while(fn() { ran.push("b") }))
+  v5.owns(fn() { ran.push("c") })
+  let at5 = v5.at
+  v5.let_go()
+  debug_assert(ran.join(",") == "a,b,c", "each kept run once, in order (\{ran.join(",")})")
+  roots[0].box(fn(b : View) {
+    held.push(b)
+    b.height(Is(Some(10.0)))
+  })
+  // (slots made again start with no drop)
+  let w = held[6]
+  let m = t.nodes[w.at]
+  debug_assert(m.life.drop0_key == -1 && m.life.drops_count() == 0, "made again with no drop (\{w.at} \{at5})")
+  t.dispose()
+  debug_assert(shared_defaults_intact(), "nothing shared written")
+}
+
+test "pad drop0 sparse: a written shared life's first drop is found and put back" {
+  let mends = shared_mends.v
+  no_node_life.drop0_key = 7
+  debug_assert(!no_node_life.holds_defaults() && !shared_defaults_intact(), "its key found")
+  let said = shared_defaults_mended()
+  debug_assert(said == "life" && no_node_life.holds_defaults() && shared_defaults_intact(), "put back (\{said})")
+  no_node_life.drop0_fn = fn() { () }
+  debug_assert(!no_node_life.holds_defaults() && !shared_defaults_intact(), "its callback found")
+  let said2 = shared_defaults_mended()
+  debug_assert(said2 == "life" && no_node_life.holds_defaults() && !no_node_life.owned(), "put back unowned")
+  debug_assert(NodeLife::new().holds_defaults() && NodeLife::new().drop0_key == -1, "a life made after starts empty")
+  shared_mends.v = mends
+}
+
+test "pad drop0 sparse: seen marks are kept in the node, as few as its depth, wiped by their list" {
+  let rows = 3000
+  let leaf : Array[Int] = []
+  let mid : Array[Int] = []
+  let roots : Array[View] = []
+  let t = pds_tree(fn(root : View) {
+    roots.push(root)
+    root.box(fn(col : View) {
+      for _k in 0..<rows {
+        col.box(fn(row : View) {
+          mid.push(row.at)
+          row.pad(Is(1.0))
+          // (thirteen in each row, as many as a row of a three-thousand-row list: some 42 000 nodes)
+          for j in 0..<13 {
+            row.box(fn(c : View) {
+              if j == 0 { leaf.push(c.at) }
+              c.width(Is(Some(10.0))).height(Is(Some(1.0)))
+            })
+          }
+        })
+      }
+    })
+  })
+  let aux = t.perf_aux()
+  t.layout_marks_invalidate()
+  t.kids_seek_invalidate()
+  debug_assert(aux.layout_mark_list.length() == 0 && aux.kids_seek_list.length() == 0, "lists empty")
+  let at = leaf[2999]
+  debug_assert(at > 40000, "a deep index (\{at})")
+  t.layout_marked_at(at)
+  let marked = aux.layout_mark_list.length()
+  debug_assert(marked > 0 && marked <= 4, "marked as far as its depth (\{marked})")
+  for i in aux.layout_mark_list {
+    debug_assert(t.nodes[i].draw_flag(node_layout_seen), "a listed node marked")
+  }
+  // (marked again: stopped at once by the mark, nothing listed again)
+  t.layout_marked_at(at)
+  debug_assert(aux.layout_mark_list.length() == marked, "not listed twice")
+  // (a sibling's way up stops where it meets the marked)
+  t.layout_marked_at(leaf[100])
+  debug_assert(aux.layout_mark_list.length() == marked + 2, "two more (\{aux.layout_mark_list.length()})")
+  t.layout_marks_invalidate()
+  debug_assert(aux.layout_mark_list.length() == 0, "list emptied")
+  let mut any = 0
+  for n in t.nodes {
+    if n.draw_flag(node_layout_seen) { any += 1 }
+  }
+  debug_assert(any == 0, "every mark wiped (\{any})")
+  // (marked from the root down again after the wipe)
+  t.nodes[0].flex.set_dirty(false)
+  t.layout_marked_at(at)
+  debug_assert(t.nodes[0].flex.dirty(), "the root marked again")
+  t.frame(400.0, 300.0, now=16.0)
+  // (a list past marks_list_keep_most has its backing let go; one under it is kept)
+  t.layout_marks_invalidate()
+  let small = aux.layout_mark_list
+  t.layout_marked_at(at)
+  t.layout_marks_invalidate()
+  debug_assert(physical_equal(aux.layout_mark_list, small), "a short list kept")
+  for k in 0..<2000 {
+    let i = leaf[k]
+    t.nodes[i].draw_flags = t.nodes[i].draw_flags | node_layout_seen
+    aux.layout_mark_list.push(i)
+  }
+  let big = aux.layout_mark_list
+  t.layout_marks_invalidate()
+  debug_assert(!physical_equal(aux.layout_mark_list, big) && aux.layout_mark_list.length() == 0, "a long list let go")
+  for k in 0..<2000 {
+    debug_assert(!t.nodes[leaf[k]].draw_flag(node_layout_seen), "each wiped")
+  }
+  // (an index past the nodes is passed over)
+  aux.layout_mark_list.push(t.nodes.length() + 5)
+  t.layout_marks_invalidate()
+  debug_assert(aux.layout_mark_list.length() == 0, "passed over")
+  // (the said ancestor's seek: marked as far as it goes, wiped by its list)
+  t.said_revs = t.said_revs + 1
+  t.marked_up(at, false, false, false, true, false)
+  let seeks = aux.kids_seek_list.length()
+  debug_assert(seeks > 0 && seeks <= 4, "seek marked as far as its depth (\{seeks})")
+  for i in aux.kids_seek_list {
+    debug_assert(t.nodes[i].draw_flag(node_kids_seek_seen), "a listed node seek marked")
+  }
+  t.said_revs = t.said_revs + 1
+  t.marked_up(leaf[100], false, false, false, true, false)
+  debug_assert(t.nodes[0].kids_rev() != t.said_revs || aux.kids_seek_list.length() > seeks, "a sibling's seek")
+  t.kids_seek_invalidate()
+  let mut ks = 0
+  for n in t.nodes {
+    if n.draw_flag(node_kids_seek_seen) { ks += 1 }
+  }
+  debug_assert(aux.kids_seek_list.length() == 0 && ks == 0, "every seek mark wiped (\{ks})")
+  // (marked, let go and made again in its slot: the slot made again holds no mark of its last life, so it is walked)
+  t.layout_marked_at(leaf[5])
+  t.said_revs = t.said_revs + 1
+  t.marked_up(leaf[5], false, false, false, true, false)
+  let row5 = mid[5]
+  debug_assert(t.nodes[row5].draw_flag(node_layout_seen) && t.nodes[row5].draw_flag(node_kids_seek_seen), "row marked")
+  let parent = t.nodes[row5].parent()
+  t.let_go_at(row5, t.nodes[row5].gen())
+  debug_assert(!t.nodes[row5].draw_flag(node_layout_seen) && !t.nodes[row5].draw_flag(node_kids_seek_seen), "let go")
+  // (a stale mark written on the dead slot by hand: wiped as the slot is made again, Tree::perf_slot_recycled)
+  let next = t.free[t.free.length() - 1]
+  t.nodes[next].draw_flags = t.nodes[next].draw_flags | node_layout_seen | node_kids_seek_seen
+  t.layout_marks_invalidate()
+  t.kids_seek_invalidate()
+  let made = t.made(parent)
+  debug_assert(made.at == next, "the slot made again (\{made.at} vs \{next})")
+  let m = t.nodes[made.at]
+  // (what marks it as it is made marks it anew, listed: no mark of its last life left unlisted)
+  debug_assert(!m.draw_flag(node_layout_seen) || aux.layout_mark_list.contains(made.at), "made again: no stale mark")
+  debug_assert(!m.draw_flag(node_kids_seek_seen) || aux.kids_seek_list.contains(made.at), "nor a stale seek mark")
+  t.layout_marks_invalidate()
+  m.flex.set_dirty(false)
+  t.layout_marked_at(made.at)
+  debug_assert(m.flex.dirty() && m.draw_flag(node_layout_seen), "walked and marked anew")
+  t.frame(400.0, 300.0, now=32.0)
+  t.dispose()
+  let mut left = 0
+  for n in t.nodes {
+    if n.draw_flag(node_layout_seen) || n.draw_flag(node_kids_seek_seen) { left += 1 }
+  }
+  debug_assert(left == 0, "none left as the tree is let go (\{left})")
+}
+
+test "pad drop0 sparse: the three marks are held, none of content's, of the paint map's or the live bit" {
+  let mine = node_words_inset | node_layout_seen | node_kids_seek_seen
+  debug_assert(node_words_inset == 1L << 57 && node_layout_seen == 1L << 58 && node_kids_seek_seen == 1L << 59, "bits")
+  debug_assert((node_held_flags & mine) == mine, "held: let go with the node")
+  debug_assert((content_flags & mine) == 0L, "none of content's")
+  debug_assert((node_live & mine) == 0L && (node_paint_map_mask & mine) == 0L, "nor live nor paint map")
+  let others = node_fades_said | node_runs_pick_owed | node_runs_pick_auto | node_shrink_said_mask | node_min_w_said_mask |
+  node_max_w_said_mask | node_leave_told | node_slot | node_boxes_due | node_hosted | node_look_due | node_place_due |
+  node_placed | node_out | node_coming | node_inert | draw_box_stale | draw_box_own
+  debug_assert((others & mine) == 0L, "no other mark shares them")
+  let held : Array[View] = []
+  let t = pds_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.pad(Is(3.0)).ground(Is(0x00FF00FFL)).height(Is(Some(20.0)))
+    })
+  })
+  let n = t.nodes[held[0].at]
+  let before = n.draw_flags & mine.lnot()
+  n.draw_flags = n.draw_flags | node_layout_seen | node_kids_seek_seen
+  debug_assert(n.is_live() && (n.draw_flags & mine.lnot()) == before, "the rest of its flags as they were")
+  n.draw_flags = n.draw_flags & (node_layout_seen | node_kids_seek_seen).lnot()
+  debug_assert(n.draw_flag(node_words_inset) && n.look.words_inset(), "its padding's mark kept")
+  t.dispose()
+}

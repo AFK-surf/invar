@@ -1,7 +1,7 @@
 import "signals"
 // Regression tests for PerfAux epoch rollover safety (epoch 0 reserved for unset stamps).
 
-test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs" {
+test "perf_aux epoch rollover avoids 0 and clears stamp arrays, and seen marks are wiped by their lists" {
   let mid_at = signals::ref_new(-1)
   let child_at = signals::ref_new(-1)
   let tree = Tree::new(fn(root : View) {
@@ -20,20 +20,18 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
   debug_assert(mid > 0 && at > mid, "expected mid and child node indices > 0")
   let aux = tree.perf_aux()
 
-  // 1. layout_mark_epoch rollover from INT_MAX and -1 -> 1 (never 0) and root dirty propagation
-  for start_ep in [2147483647, -1] {
-    ensure_int_slot(aux.layout_mark_seen, at)
-    aux.layout_mark_seen[at] = 1
-    aux.layout_mark_epoch = start_ep
+  // 1. layout marks kept in node flags (node_layout_seen) wiped by their list and root dirty propagation
+  for _r in [0, 1] {
+    tree.nodes[at].draw_flags = tree.nodes[at].draw_flags | node_layout_seen
+    aux.layout_mark_list.push(at)
     tree.layout_marks_invalidate()
-    debug_assert(aux.layout_mark_epoch == 1, "layout_mark_epoch must roll over to 1, got \{aux.layout_mark_epoch}")
-    debug_assert(aux.layout_mark_seen[at] == 0, "layout_mark_seen must be cleared on rollover")
+    debug_assert(aux.layout_mark_list.length() == 0, "layout_mark_list must be emptied")
+    debug_assert(!tree.nodes[at].draw_flag(node_layout_seen), "node_layout_seen must be wiped")
     tree.nodes[0].flex.set_dirty(false)
     tree.nodes[at].flex.set_dirty(false)
     tree.layout_marked_at(at)
-    debug_assert(tree.nodes[0].flex.dirty(), "root flex must be marked dirty after layout_mark_epoch rollover")
+    debug_assert(tree.nodes[0].flex.dirty(), "root flex must be marked dirty after the layout marks are wiped")
   }
-
   // 2. alone_epoch rollover from INT_MAX and -1 -> 1 (never 0) and alone_due_push enqueues node
   for start_ep in [2147483647, -1] {
     ensure_int_slot(aux.alone_queued_epoch, at)
@@ -58,14 +56,13 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
     debug_assert((ox - 17.0).abs() < 1.0e-5, "estimate_origin_x_with_aux expected 17.0 after rollover, got \{ox}")
   }
 
-  // 4. kids_seek_epoch rollover from INT_MAX and -1 -> 1 (never 0) and semantic ancestor kids_rev updates
-  for start_ep in [2147483647, -1] {
-    ensure_int_slot(aux.kids_seek_seen, mid)
-    aux.kids_seek_seen[mid] = 1
-    aux.kids_seek_epoch = start_ep
+  // 4. kids seek marks kept in node flags (node_kids_seek_seen) wiped by their list and semantic ancestor kids_rev updates
+  for _r in [0, 1] {
+    tree.nodes[mid].draw_flags = tree.nodes[mid].draw_flags | node_kids_seek_seen
+    aux.kids_seek_list.push(mid)
     tree.kids_seek_invalidate()
-    debug_assert(aux.kids_seek_epoch == 1, "kids_seek_epoch must roll over to 1, got \{aux.kids_seek_epoch}")
-    debug_assert(aux.kids_seek_seen[mid] == 0, "kids_seek_seen must be cleared on rollover")
+    debug_assert(aux.kids_seek_list.length() == 0, "kids_seek_list must be emptied")
+    debug_assert(!tree.nodes[mid].draw_flag(node_kids_seek_seen), "node_kids_seek_seen must be wiped")
     tree.said_revs = tree.said_revs + 1
     let want_rev = tree.said_revs
     tree.marked_up(at, false, false, false, true, false)

@@ -145,6 +145,9 @@ test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife la
   let _ = b.owns(fn() { drop_ran[0] += 1 })
   let stop_leave = b.on_leaving_while(fn() { () })
   let stop_back = b.on_back_while(fn() { () })
+  // (its one drop kept inline in its life: no drops array made, the sentinel left as it is)
+  debug_assert(nb.life.drop0_key >= 0 && physical_equal(nb.life.drops, no_life_callbacks), "first drop kept inline")
+  let _ = b.owns(fn() { drop_ran[0] += 1 })
   debug_assert(!physical_equal(nb.life.drops, no_life_callbacks), "drops_mut detaches from sentinel")
   debug_assert(!physical_equal(nb.life.extra.leavings, no_life_callbacks), "leavings_mut detaches from sentinel")
   debug_assert(!physical_equal(nb.life.extra.backs, no_life_callbacks), "backs_mut detaches from sentinel")
@@ -154,7 +157,7 @@ test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife la
 
   let flex_b = nb.flex
   t.dispose()
-  debug_assert(drop_ran[0] == 1, "owns callback ran on dispose")
+  debug_assert(drop_ran[0] == 2, "owns callback ran on dispose")
   debug_assert(!flex_b.has_measure(), "dispose cleared flex measure_ctx")
   debug_assert(t.words_measure_opt is None && t.owner_maker_opt is None && t.owning_depth == 0, "Tree::dispose cleared cached closures and cursor")
   debug_assert(no_life_callbacks.is_empty(), "sentinel empty after dispose")

@@ -48,13 +48,14 @@ fn TargetScratch::clear(self : TargetScratch) -> Unit {
 
 ///|
 struct PerfAux {
-  mut layout_mark_epoch : Int
-  layout_mark_seen : Array[Int]
+  // the nodes marked seen by Tree::layout_marked_at since its marks were last let go (node_layout_seen, in each node's
+  // flags): wiped by Tree::layout_marks_wipe, its backing let go past marks_list_keep_most
+  mut layout_mark_list : Array[Int]
   mut alone_epoch : Int
   alone_queued_epoch : Array[Int]
   mut drawn_pivots : Int
-  mut kids_seek_epoch : Int
-  kids_seek_seen : Array[Int]
+  // the nodes marked seen by Tree::marked_up's seek of the said ancestor (node_kids_seek_seen), as layout_mark_list
+  mut kids_seek_list : Array[Int]
   mut measuring_at : Int
   mut measuring_ox_ready : Bool
   mut ox_rev : Int
@@ -153,13 +154,11 @@ struct PerfAux {
 ///|
 fn perf_aux_new() -> PerfAux {
   PerfAux::{
-    layout_mark_epoch: 1,
-    layout_mark_seen: [],
+    layout_mark_list: [],
     alone_epoch: 1,
     alone_queued_epoch: [],
     drawn_pivots: 0,
-    kids_seek_epoch: 1,
-    kids_seek_seen: [],
+    kids_seek_list: [],
     measuring_at: -1,
     measuring_ox_ready: false,
     ox_rev: 1,
@@ -231,13 +230,11 @@ fn perf_aux_new() -> PerfAux {
 ///|
 /// Back to as it was made, everything it kept let go.
 fn PerfAux::reset(self : PerfAux) -> Unit {
-  self.layout_mark_epoch = 1
-  self.layout_mark_seen.clear()
+  self.layout_mark_list = []
   self.alone_epoch = 1
   self.alone_queued_epoch.clear()
   self.drawn_pivots = 0
-  self.kids_seek_epoch = 1
-  self.kids_seek_seen.clear()
+  self.kids_seek_list = []
   self.measuring_at = -1
   self.measuring_ox_ready = false
   self.ox_rev = 1
@@ -338,6 +335,9 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
 
 ///|
 fn Tree::perf_aux_clear(self : Tree) -> Unit {
+  // (the seen marks kept in its nodes wiped by their lists, before the lists are let go)
+  self.layout_marks_wipe(self.perf)
+  self.kids_seek_wipe(self.perf)
   self.perf.reset()
   // (the paint-map marks kept in its nodes let go with the rest: none read of a tree let go of)
   for n in self.nodes {
@@ -543,7 +543,7 @@ fn Tree::ox_invalidate(self : Tree) -> Unit {
 }
 
 ///|
-/// Run `@flex.measured_height` and invalidate `layout_mark_epoch` because `size_node -> touch`
+/// Run `@flex.measured_height` and let go of the layout marks (Tree::layout_marks_wipe) because `size_node -> touch`
 /// clears `dirty = false` outside `@flex.compute` without advancing `@flex.computes()`.
 fn Tree::measured_height_of(self : Tree, node : flex::Node, width : Double, outside? : Bool) -> Double {
   let h = flex::measured_height(outside?=outside, node, width)
@@ -552,7 +552,7 @@ fn Tree::measured_height_of(self : Tree, node : flex::Node, width : Double, outs
 }
 
 ///|
-/// Run `@flex.measured_width` and invalidate `layout_mark_epoch` for the same reason as `measured_height_of`.
+/// Run `@flex.measured_width` and let go of the layout marks for the same reason as `measured_height_of`.
 fn Tree::measured_width_of(self : Tree, node : flex::Node, height : Double, outside? : Bool) -> Double {
   let w = flex::measured_width(outside?=outside, node, height)
   self.layout_marks_invalidate()
@@ -589,11 +589,57 @@ fn next_epoch_pair(cur : Int, stamps_a : FixedArray[Int], stamps_b : FixedArray[
   }
 }
 
+// (the most nodes a list of seen marks keeps the backing of as it is wiped: past it, let go and made anew as needed)
+let marks_list_keep_most : Int = 1024
+
+///|
+/// The mark `keep` leaves out wiped from every node in `list` still in `nodes` (one let go and made again since only
+/// loses a mark it may hold anew: a mark only spares a walk).
+fn seen_marks_clear(nodes : Array[Node], list : Array[Int], keep : Int64) -> Unit {
+  let n_len = nodes.length()
+  for i in list {
+    if i >= 0 && i < n_len {
+      nodes[i].draw_flags = nodes[i].draw_flags & keep
+    }
+  }
+}
+
+///|
+/// The layout marks (node_layout_seen) wiped by their list, the list emptied: its backing let go where it grew past
+/// marks_list_keep_most.
+fn Tree::layout_marks_wipe(self : Tree, aux : PerfAux) -> Unit {
+  let len = aux.layout_mark_list.length()
+  if len == 0 {
+    return
+  }
+  seen_marks_clear(self.nodes, aux.layout_mark_list, node_layout_seen.lnot())
+  if len > marks_list_keep_most {
+    aux.layout_mark_list = []
+  } else {
+    aux.layout_mark_list.clear()
+  }
+}
+
+///|
+/// The seek marks (node_kids_seek_seen) wiped by their list, as Tree::layout_marks_wipe.
+fn Tree::kids_seek_wipe(self : Tree, aux : PerfAux) -> Unit {
+  let len = aux.kids_seek_list.length()
+  if len == 0 {
+    return
+  }
+  seen_marks_clear(self.nodes, aux.kids_seek_list, node_kids_seek_seen.lnot())
+  if len > marks_list_keep_most {
+    aux.kids_seek_list = []
+  } else {
+    aux.kids_seek_list.clear()
+  }
+}
+
 ///|
 fn Tree::layout_marks_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
+      self.layout_marks_wipe(aux)
       aux.ox_rev = aux.ox_rev + 1
       aux.comes_rev = aux.comes_rev + 1
     }
@@ -606,7 +652,7 @@ fn Tree::alone_marks_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
       aux.alone_epoch = next_epoch(aux.alone_epoch, aux.alone_queued_epoch)
-      aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
+      self.layout_marks_wipe(aux)
       aux.ox_rev = aux.ox_rev + 1
       aux.comes_rev = aux.comes_rev + 1
     }
@@ -617,7 +663,7 @@ fn Tree::alone_marks_invalidate(self : Tree) -> Unit {
 ///|
 fn Tree::kids_seek_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
-    Some(aux) => aux.kids_seek_epoch = next_epoch(aux.kids_seek_epoch, aux.kids_seek_seen)
+    Some(aux) => self.kids_seek_wipe(aux)
     Option::None => ()
   }
 }
@@ -626,8 +672,8 @@ fn Tree::kids_seek_invalidate(self : Tree) -> Unit {
 fn Tree::reparent_invalidate(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
-      aux.kids_seek_epoch = next_epoch(aux.kids_seek_epoch, aux.kids_seek_seen)
+      self.layout_marks_wipe(aux)
+      self.kids_seek_wipe(aux)
       aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
       aux.ox_rev = aux.ox_rev + 1
       aux.comes_rev = aux.comes_rev + 1
@@ -640,14 +686,14 @@ fn Tree::reparent_invalidate(self : Tree) -> Unit {
 fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      if at < aux.layout_mark_seen.length() {
-        { aux.layout_mark_seen[at] = 0 }
+      // (its seen marks wiped, a slot made again never skipped by a mark of its last life; its index left in the lists,
+      // wiped again with them, a mark it takes anew pushed again)
+      if at < self.nodes.length() {
+        let n = self.nodes[at]
+        n.draw_flags = n.draw_flags & (node_layout_seen | node_kids_seek_seen).lnot()
       }
       if at < aux.alone_queued_epoch.length() {
         { aux.alone_queued_epoch[at] = 0 }
-      }
-      if at < aux.kids_seek_seen.length() {
-        { aux.kids_seek_seen[at] = 0 }
       }
       if at < aux.is_reused_slot.length() {
         { aux.is_reused_slot[at] = false }

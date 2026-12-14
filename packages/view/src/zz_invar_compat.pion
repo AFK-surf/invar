@@ -1621,7 +1621,7 @@ pub fn View::scroll_box(
 /// Total lifecycle callbacks currently registered on this node (`drops + leavings + backs`).
 pub fn View::lifecycle_callback_count(self : View) -> Int {
   match self.live() {
-    Some(n) => n.life.drops.length() + n.life.extra.leavings.length() + n.life.extra.backs.length()
+    Some(n) => n.life.drops_count() + n.life.extra.leavings.length() + n.life.extra.backs.length()
     None => 0
   }
 }
@@ -2191,7 +2191,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.edge_color = c.edge.1
       p.has_extra_draw = !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()
       p.has_words_drawn = c.words_drawn is Some(_)
-      p.words_framed = n.look.words_framed()
+      p.words_framed = n.words_framed()
       false
     }
     Option::None => {
@@ -2211,7 +2211,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
       p.edge_w = l.edge.0
       p.edge_color = l.edge.1
       p.has_words_drawn = l.words_drawn() is Some(_)
-      p.words_framed = l.words_framed()
+      p.words_framed = n.words_framed()
       let ext = l.extra_part
       if physical_equal(ext, default_look_extra) {
         if !p_plain {
