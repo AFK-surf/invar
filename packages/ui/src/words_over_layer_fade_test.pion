@@ -1,9 +1,11 @@
 // Words over words while it moves passes a whole layer of the window's stack fading in or out over another as one: a
 // `View::group_alpha` going in or out, drawn above the words under, holding a ground that hides them inside it before
-// its own words (words_over_opaque_layer_fade_ok), each meeting of glyphs on its own. At rest the same frame is words
+// its own words (Ctx::words_over_opaque_layer_fade), each meeting of glyphs on its own. At rest the same frame is words
 // over words still; a ground seen through or under part of the words only, a fade of a node's own opacity (with a blur
 // or not), a group opacity held still while something else moves, a layer within the same layer of the stack, or a
-// ground drawn after the words over them are words over words while it moves too.
+// ground drawn after the words over them are words over words while it moves too. A group first drawn between its
+// ends (shown as its fade begins) is told by the frame after: drawn there at another opacity it was fading, at the
+// same it was held still, and what was over the words under on its first frame is words over words.
 
 import "view"
 
@@ -234,7 +236,7 @@ test "words over layer fade: a group opacity held still while something else mov
     }, nav=true),
     "group_alpha By(fn() { 0.4 }) while pages are pushed",
   )
-  // (a still group shown first while pages are pushed: no frame before it to tell it from a fade)
+  // (a group said once, shown first while pages are pushed: no fade, found on the frame it is shown)
   let first = wolf_run(true, fn(v : view::View) {
     v.group_alpha_is(0.4).ground(0xFFFFFFFFL) |> ignore
     v.box(fn(w : view::View) {
@@ -334,11 +336,13 @@ test "words over layer fade: a group opacity stepped by a signal from whole, fra
 }
 
 ///|
-test "words over layer fade: a group first drawn between its ends has no frame to have moved from" {
+test "words over layer fade: a group shown as its fade begins passes from its first frame drawn" {
   if test_at_a_rate() {
     return
   }
-  wolf_fails(wolf_run(true, wolf_layer(0.7, 0.0, 0xFFFFFFFFL), nav=true, late=true), "shown at 0.7 fading by the clock")
+  // (View::show mounting it with its way begun: first drawn at 0.25, then 0.5, 0.75, whole)
+  wolf_passes(wolf_run(true, wolf_layer(0.0, 1.0, 0xFFFFFFFFL), nav=true, late=true), "shown fading in by the clock")
+  wolf_passes(wolf_run(true, wolf_layer(0.7, 0.0, 0xFFFFFFFFL), nav=true, late=true), "shown at 0.7 fading out by the clock")
 }
 
 ///|
@@ -347,12 +351,18 @@ test "words over layer fade: a still signal's group opacity shown first while pa
     return
   }
   let held = signals::signal(0.4)
-  let r = wolf_run(true, fn(v : view::View) {
+  let top = fn(v : view::View) {
     v.group_alpha(view::Live::By(fn() { held.get() })).ground(0xFFFFFFFFL) |> ignore
     v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords") |> ignore }) |> ignore
-  }, nav=true, frames=2, late=true)
+  }
+  // (its first frame the run's last: none after it to tell it by)
+  let r = wolf_run(true, top, nav=true, frames=2, late=true)
   wolf_check(r.layered == 1 && r.found_now == 1, "shown with the pages pushed, over the words under on one frame while they move")
-  wolf_check(r.said is Some(_), "a signal held at 0.4 first shown while pages are pushed: words over words")
+  wolf_check(r.said is None, "first drawn on the run's last frame: told by none")
+  let r = wolf_run(true, top, nav=true, frames=3, late=true)
+  wolf_check(r.layered >= 1 && r.found_now == r.layered, "shown with the pages pushed, over the words under")
+  let said = r.said.unwrap_or("")
+  wolf_check(said.contains("held there on the frame after"), "a signal held at 0.4 first shown while pages are pushed: words over words, said=\{said}")
 }
 
 ///|
@@ -451,9 +461,9 @@ test "words over layer fade: a clock's way still at 0.4 on its first frame drawn
       let elapsed = v.drawn_while(fn(t) { t < start + 1200.0 }) - start
       0.4 + 0.4 * dclamp((elapsed - 1000.0) / 200.0, 0.0, 1.0)
     })).ground(0xFFFFFFFFL).words("OverWords") |> ignore
-  }, nav=true, frames=2, late=true)
-  wolf_check(r.layered == 1 && r.found_now == 1, "shown with the pages pushed, over the words under on one frame while they move")
-  wolf_check(r.said is Some(_), "a way read by the clock but still at 0.4 on its first frame: words over words")
+  }, nav=true, frames=3, late=true)
+  wolf_check(r.layered >= 1 && r.found_now == r.layered, "shown with the pages pushed, over the words under while they move")
+  wolf_check(r.said is Some(_), "a way read by the clock but still at 0.4 on its first frame and the next: words over words")
 }
 
 ///|
@@ -524,5 +534,322 @@ test "words over layer fade: a window beside keeps the group opacities it drew, 
     wolf_check(p == Some(0.4) && n == Some(0.6), "side history previous=\{p.unwrap_or(-1.0)} current=\{n.unwrap_or(-1.0)} track=\{inst_owners.track}")
   })
   window_close_here(wid)
+  t.dispose()
+}
+
+///|
+test "words over layer fade: a group said once, or on no whole ground, first drawn is found on its own frame" {
+  if test_at_a_rate() {
+    return
+  }
+  // (each first drawn on the run's last frame: found there, no frame after it waited for)
+  let is_once = wolf_run(true, fn(v : view::View) {
+    v.group_alpha_is(0.4).ground(0xFFFFFFFFL) |> ignore
+    v.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords") |> ignore }) |> ignore
+  }, nav=true, frames=2, late=true)
+  wolf_check(is_once.layered == 1, "group_alpha_is(0.4) drawn in its layer once while pages are pushed, got \{is_once.layered}")
+  wolf_fails(is_once, "group_alpha_is(0.4) first drawn")
+  wolf_fails(wolf_run(true, wolf_layer(0.0, 1.0, 0L), nav=true, frames=2, late=true), "shown fading in with no ground")
+  wolf_fails(wolf_run(true, wolf_layer(0.0, 1.0, 0xFFFFFF80L), nav=true, frames=2, late=true), "shown fading in on a half ground")
+  wolf_fails(
+    wolf_run(true, fn(v : view::View) {
+      v.group_alpha(wolf_way(v, 0.0, 1.0)) |> ignore
+      v.box(fn(g : view::View) { g.over(true).width(20.0).height(40.0).ground(0xFFFFFFFFL) |> ignore }) |> ignore
+      v.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    }, nav=true, frames=2, late=true),
+    "shown fading in on a 20 pt ground under the first words",
+  )
+}
+
+///|
+test "words over layer fade: a group first drawn is told by a step a Float32 tells apart on the frame after" {
+  if test_at_a_rate() {
+    return
+  }
+  let sig = signals::signal(0.25)
+  let top = fn(v : view::View) {
+    v.group_alpha(view::Live::By(fn() { sig.get() })).ground(0xFFFFFFFFL).words("OverWords") |> ignore
+  }
+  // (shown on the second frame, i 1)
+  let moved = [0.25, 0.25, 0.250005, 0.35, 0.5, 0.7]
+  wolf_passes(wolf_run(true, top, nav=true, late=true, each=fn(i) { sig.set(moved[i]) }), "first drawn at 0.25, then 0.250005")
+  let held = [0.25, 0.25, 0.250000001, 0.35, 0.5, 0.7]
+  let r = wolf_run(true, top, nav=true, late=true, each=fn(i) { sig.set(held[i]) })
+  let said = r.said.unwrap_or("")
+  wolf_check(said.contains("held there on the frame after"), "first drawn at 0.25, then 0.250000001 (one Float32): said=\{said}")
+}
+
+///|
+/// A Tester with words under and, over them in the layer above, a group on a whole ground whose opacity `ga` is bound
+/// to, shown when `shown` is, pages pushed beside it (`pages`).
+fn wolf_shown_tester(ga : signals::Signal[Double], shown : signals::Signal[Bool], pages : Nav[String]) -> Tester {
+  wolf_shown(fn(b : view::View) {
+    b.group_alpha(view::Live::By(fn() { ga.get() })).ground(0xFFFFFFFFL) |> ignore
+    b.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+  }, shown, pages)
+}
+
+///|
+/// A Tester with words under and, over them in the layer above, what `top` builds in a box as large, shown when
+/// `shown` is, pages pushed beside it (`pages`); where `top2`, what it builds in the layer above that, shown when
+/// `shown2` is.
+fn wolf_shown(
+  top : (view::View) -> Unit,
+  shown : signals::Signal[Bool],
+  pages : Nav[String],
+  top2? : (view::View) -> Unit,
+  shown2? : signals::Signal[Bool],
+) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(stage : view::View) {
+      stage.width(300.0).height(200.0) |> ignore
+      stage.box(fn(u : view::View) { u.width(300.0).height(40.0).words("UnderWords UnderWords") |> ignore }) |> ignore
+    }) |> ignore
+    root.box(fn(nb : view::View) {
+      nb.width(300.0).height(300.0) |> ignore
+      nav_view(nb, pages, fn(_c : Ctx, _p : String) { }) |> ignore
+    }) |> ignore
+    root.box(fn(over : view::View) {
+      over.stacked(1).over(true).width(300.0).height(40.0) |> ignore
+      over.show(fn() { shown.get() }, fn(slot : view::View) {
+        slot.box(fn(b : view::View) {
+          b.width(300.0).height(40.0) |> ignore
+          top(b)
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+    match (top2, shown2) {
+      (Some(top2), Some(shown2)) =>
+      root.box(fn(over : view::View) {
+        over.stacked(2).over(true).width(300.0).height(40.0) |> ignore
+        over.show(fn() { shown2.get() }, fn(slot : view::View) {
+          slot.box(fn(b : view::View) {
+            b.width(300.0).height(40.0) |> ignore
+            top2(b)
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+      _ => ()
+    }
+  }, words_over_held=false, windows_beside=true)
+}
+
+///|
+/// How many frames of 16 ms a page pushed beside (wolf_shown) moves for, the last of them included.
+fn wolf_push_frames() -> Int {
+  let shown = signals::signal(false)
+  let pages = Nav::new("home")
+  let t = wolf_shown(fn(_b : view::View) { }, shown, pages)
+  pages.push("detail")
+  let mut frames = 0
+  while frames < 200 {
+    t.frame(ms=16.0)
+    if !(g().motion_left || g().page_in_hand) {
+      break
+    }
+    frames += 1
+  }
+  t.dispose()
+  wolf_check(frames >= 2 && frames < 200, "the push moves for some frames and comes to rest, got \{frames}")
+  frames
+}
+
+///|
+test "words over layer fade: a group first drawn is told by its own window's next frame, asked again on its own or not" {
+  if test_at_a_rate() {
+    return
+  }
+  for fading in [false, true] {
+    let ga = signals::signal(0.4)
+    let shown = signals::signal(false)
+    let pages = Nav::new("home")
+    let t = wolf_shown_tester(ga, shown, pages)
+    set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(300.0).height(40.0).group_alpha(view::Live::By(fn() { 0.5 })).ground(0xFFFFFFFFL) |> ignore
+      }) |> ignore
+    } })
+    let wid = window_open_here("side")
+    wolf_check(wid > 0, "a window beside opened")
+    wolf_check(window_frame(wid, 300.0, 300.0, 2.0, t.time() + 1.0), "the window beside drew its first frame")
+    t.frame(ms=16.0)
+    wolf_check(t.words_over_now().is_empty(), "nothing over the words under yet: \{t.words_over_now().join(" / ")}")
+    pages.push("detail")
+    shown.set(true)
+    t.frame(ms=16.0)
+    wolf_check(g().motion_left || g().page_in_hand, "pages pushed: it moves")
+    let now = t.words_over_now()
+    wolf_check(!now.is_empty(), "first drawn over the words under")
+    // (asked twice on its first frame: waits both times, once)
+    wolf_check(t.hold_words_over_said() is None && t.hold_words_over_said() is None, "first drawn: waits for the frame after")
+    let waits : Array[String] = []
+    for p in words_over.layer_ga_pending {
+      waits.push(p.pair + " on frame " + p.frame.to_string())
+    }
+    wolf_check(waits.length() == now.length(), "each pair waits once: \{waits.join(" / ")}; over: \{now.join(" / ")}")
+    // (the window beside draws its frames between: told by none of them)
+    let t0 = t.time()
+    for delay in [4.0, 8.0] {
+      wolf_check(window_frame(wid, 300.0, 300.0, 2.0, t0 + delay), "the window beside drew its frame")
+    }
+    wolf_check(words_over.layer_ga_pending.length() == waits.length() && words_over.layer_ga_confirmed.is_empty(), "the window beside told nothing of this one's")
+    if fading {
+      ga.set(0.6)
+    }
+    t.frame(ms=16.0)
+    let said = t.hold_words_over_said()
+    if fading {
+      wolf_check(said is None, "drawn at 0.6 on the frame after: a fade, said=\{said.unwrap_or("")}")
+    } else {
+      wolf_check(said is Some(_), "drawn at 0.4 again on the frame after: words over words")
+    }
+    window_close_here(wid)
+    t.dispose()
+  }
+}
+
+///|
+test "words over layer fade: a group first drawn on a frame that moves is told on the next, though it moves no more" {
+  if test_at_a_rate() {
+    return
+  }
+  let ga = signals::signal(0.4)
+  let push_frames = wolf_push_frames()
+  let shown = signals::signal(false)
+  let pages = Nav::new("home")
+  let t = wolf_shown_tester(ga, shown, pages)
+  pages.push("detail")
+  // (the pushed page's last frame that moves: the group shown on it)
+  for i in 0..<push_frames {
+    if i == push_frames - 1 {
+      shown.set(true)
+    }
+    t.frame(ms=16.0)
+  }
+  wolf_check(g().motion_left || g().page_in_hand, "the group shown on the push's last frame that moves")
+  wolf_check(!t.words_over_now().is_empty() && t.hold_words_over_said() is None, "first drawn over the words under: waits")
+  t.frame(ms=16.0)
+  wolf_check(!(g().motion_left || g().page_in_hand), "the frame after: nothing moves")
+  let said = t.hold_words_over_said().unwrap_or("")
+  wolf_check(said.contains("held there on the frame after"), "held at 0.4 on the frame after, at rest: said=\{said}")
+  t.dispose()
+}
+
+///|
+test "words over layer fade: nested groups first drawn on whole grounds, either fading on the frame after, pass" {
+  if test_at_a_rate() {
+    return
+  }
+  for outer_moves in [true, false] {
+    let outer = signals::signal(0.55)
+    let inner = signals::signal(0.65)
+    let shown = signals::signal(false)
+    let pages = Nav::new("home")
+    let t = wolf_shown(fn(b : view::View) {
+      b.group_alpha(view::Live::By(fn() { outer.get() })).ground(0xFFFFFFFFL) |> ignore
+      b.box(fn(i : view::View) {
+        i.width(300.0).height(40.0).group_alpha(view::Live::By(fn() { inner.get() })).ground(0xFFFFFFFFL) |> ignore
+        i.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+      }) |> ignore
+    }, shown, pages)
+    t.frame(ms=16.0)
+    pages.push("detail")
+    shown.set(true)
+    t.frame(ms=16.0)
+    wolf_check(!t.words_over_now().is_empty() && t.hold_words_over_said() is None, "both first drawn over the words under: waits")
+    wolf_check(
+      collections::arr_iter(words_over.layer_ga_pending).any(fn(p) { p.candidates.length() == 2 }),
+      "waits on both groups",
+    )
+    if outer_moves {
+      outer.set(0.7)
+    }
+    t.frame(ms=16.0)
+    wolf_check(g().motion_left || g().page_in_hand, "the frame after moves")
+    let said = t.hold_words_over_said()
+    if outer_moves {
+      wolf_check(said is None, "the outer 0.55 to 0.7, the inner held at 0.65: a fade, said=\{said.unwrap_or("")}")
+    } else {
+      wolf_check(said.unwrap_or("").contains("held there on the frame after"), "both held: words over words")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "words over layer fade: a group first drawn bound, said once at the same opacity on the frame after, is held" {
+  if test_at_a_rate() {
+    return
+  }
+  let push_frames = wolf_push_frames()
+  // (the frame after moving still, or come to rest)
+  for at_rest in [false, true] {
+    let refs : Array[view::View] = []
+    let held = signals::signal(0.4)
+    let shown = signals::signal(false)
+    let pages = Nav::new("home")
+    let t = wolf_shown(fn(b : view::View) {
+      refs.push(b)
+      b.group_alpha(view::Live::By(fn() { held.get() })).ground(0xFFFFFFFFL) |> ignore
+      b.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+    }, shown, pages)
+    pages.push("detail")
+    let k = if at_rest { push_frames - 1 } else { 1 }
+    for i in 0..<(k + 1) {
+      if i == k {
+        shown.set(true)
+      }
+      t.frame(ms=16.0)
+    }
+    wolf_check(g().motion_left || g().page_in_hand, "shown while the push moves")
+    wolf_check(!t.words_over_now().is_empty() && t.hold_words_over_said() is None, "first drawn bound: waits")
+    refs[refs.length() - 1].group_alpha_is(0.4) |> ignore
+    t.frame(ms=16.0)
+    wolf_check((g().motion_left || g().page_in_hand) != at_rest, "the frame after: at rest \{at_rest}")
+    let said = t.hold_words_over_said().unwrap_or("")
+    wolf_check(said.contains("held there on the frame after"), "said once at 0.4 on the frame after (at rest \{at_rest}): words over words as of its first frame, said=\{said}")
+    t.dispose()
+  }
+}
+
+///|
+test "words over layer fade: a group first drawn on the frame another is told on waits for its own next frame" {
+  if test_at_a_rate() {
+    return
+  }
+  let shown_a = signals::signal(false)
+  let shown_b = signals::signal(false)
+  let pages = Nav::new("home")
+  let held = signals::signal(0.4)
+  let t = wolf_shown(
+    fn(b : view::View) {
+      b.group_alpha(view::Live::By(fn() { held.get() })).ground(0xFFFFFFFFL) |> ignore
+      b.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverA OverA") |> ignore }) |> ignore
+    },
+    shown_a,
+    pages,
+    top2=fn(b : view::View) {
+      b.group_alpha(view::Live::By(fn() { held.get() })).ground(0xFFFFFFFFL) |> ignore
+      b.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverB OverB") |> ignore }) |> ignore
+    },
+    shown2=shown_b,
+  )
+  t.frame(ms=16.0)
+  pages.push("detail")
+  shown_a.set(true)
+  t.frame(ms=16.0)
+  wolf_check(t.hold_words_over_said() is None, "A first drawn: waits")
+  shown_b.set(true)
+  t.frame(ms=16.0)
+  wolf_check(g().motion_left || g().page_in_hand, "B shown while the push moves")
+  let said_a = t.hold_words_over_said().unwrap_or("")
+  wolf_check(said_a.contains("OverA") && said_a.contains("held there on the frame after"), "A held: said=\{said_a}")
+  let fid = frame_serial.v
+  wolf_check(collections::arr_iter(words_over.layer_ga_pending).any(fn(p) { p.frame == fid && p.pair.contains("OverB") }), "B waits, though A was said on its frame")
+  t.frame(ms=16.0)
+  let said_b = t.hold_words_over_said().unwrap_or("")
+  wolf_check(said_b.contains("OverB") && said_b.contains("held there on the frame after"), "B held: said=\{said_b}")
   t.dispose()
 }
