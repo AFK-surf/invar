@@ -959,14 +959,16 @@ fn Ctx::a11y_sel_put(self : Ctx, focus : Int, nodes : Array[A11yNode], full : Bo
       nodes[i] = A11yNode::{ ..n, sel: here }
     }
   }
+  // (one not among them told again as the host has it only while it is still read out: told again with what it held,
+  // a node gone would keep that held, A11yMirror::apply)
   if !full {
-    if sel_node >= 0 && !has_sel {
+    if sel_node >= 0 && !has_sel && self.a11y_still_told(sel_node) {
       match told.mirror.nodes.get(sel_node) {
         Some(prev) if prev.sel != want => nodes.push(A11yNode::{ ..prev, sel: want })
         _ => ()
       }
     }
-    if told.sel_node >= 0 && told.sel_node != sel_node && !has_was {
+    if told.sel_node >= 0 && told.sel_node != sel_node && !has_was && self.a11y_still_told(told.sel_node) {
       match told.mirror.nodes.get(told.sel_node) {
         Some(prev) if prev.sel is Some(_) => nodes.push(A11yNode::{ ..prev, sel: Option::None })
         _ => ()
@@ -974,6 +976,27 @@ fn Ctx::a11y_sel_put(self : Ctx, focus : Int, nodes : Array[A11yNode], full : Bo
     }
   }
   told.sel_node = sel_node
+}
+
+///|
+/// Whether a node of `role` is static text to a host (mac_app.m: StaticText; its words its label first).
+fn a11y_static_role(role : String) -> Bool {
+  role == "Text" || role == "Status" || role == "Timer" || role == "Option"
+}
+
+///|
+/// Whether node `n` (a number told) is still read out as this pass leaves it: the view itself; one of the window's
+/// tree's living, read out and over the old frame's modal layer (as `controls` are held to it); none of an old view's,
+/// all of which each pass tells again.
+fn Ctx::a11y_still_told(self : Ctx, n : Int) -> Bool {
+  if n == 0 {
+    return true
+  }
+  guard (n & 0x20000000) != 0 && view_app.v is Some(tree) else { return false }
+  match tree_said_ids.get((n & 0x1FFFFFFF) + -2_000_000_000) {
+    Some(nid) => tree.lives(nid) && tree.reads_out(nid) && tree.stack_of(nid) > self.old_modal_stack()
+    Option::None => false
+  }
 }
 
 ///|
@@ -1009,10 +1032,9 @@ fn Ctx::a11y_selection(self : Ctx, focus : Int, nodes : Array[A11yNode]) -> Opti
 ///|
 /// Words picked with the pointer (`words`, as copy takes them) as they are told: with the node nearest the first
 /// paragraph of them that a host shows (`nodes` this pass's, else as the host has it; one of no use of its own, flags
-/// `v`, not), where in its words they are found (the first paragraph's words before them and its first line of them),
-/// else with the view itself, where not known.
+/// `v`, not), where in its words they are found whole (after the first paragraph's words before them; not found, as for
+/// words across paragraphs it does not hold together: where not known), else with the view itself, where not known.
 fn Ctx::a11y_words_sel(self : Ctx, words : String, nodes : Array[A11yNode]) -> (Int, Int, Int, String) {
-  ignore(self)
   let none = (0, -1, 0, words)
   guard view_app.v is Some(tree) else { return none }
   guard signals::untracked(picked_now) is Some(p) else { return none }
@@ -1032,18 +1054,18 @@ fn Ctx::a11y_words_sel(self : Ctx, words : String, nodes : Array[A11yNode]) -> (
       Some(k) => {
         let n = 0x20000000 | ((k - -2_000_000_000) & 0x1FFFFFFF)
         match node_of(n) {
-          Some(o) if !o.flags.contains("v") => {
-            let own = if o.value != "" { o.value } else { o.label }
-            let line = match utf16::find(words, "\n") {
-              Some(i) => utf16::substr(words, end=i)
-              Option::None => words
-            }
-            return match utf16::find(own, p.first_before + line) {
-              Some(i) => {
-                let from = i + p.first_at
-                let most = utf16::len(own) - from
-                (n, from, if utf16::len(line) < most { utf16::len(line) } else { most }, words)
+          Some(o) if !o.flags.contains("v") && self.a11y_still_told(n) => {
+            // (its words as a host reads them: a static text's label first, else its value first, mac_app.m's
+            // a11y_words; where, only where all the words picked are found there together)
+            let own = if a11y_static_role(o.role) {
+              if o.label != "" { o.label } else { o.value }
+            } else if o.value != "" {
+              o.value
+            } else {
+              o.label
               }
+            return match utf16::find(own, p.first_before + words) {
+              Some(i) => (n, i + p.first_at, utf16::len(words), words)
               Option::None => (n, -1, 0, words)
             }
           }
