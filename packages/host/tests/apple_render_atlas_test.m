@@ -585,6 +585,12 @@ int main(void) {
       int rw0 = 0, rh0 = 0;
       free(mb_render_read(one, 1, 0.0, 0.0, 0.0, &rw0, &rh0));
       CHECK(rw0 == 200 && rh0 == 200);
+      // (a plain glyph drawn by rpipe_ui, made with the rest at start: the glyphs' own pipeline not asked for yet; a
+      // gradient glyph is drawn by it, and the picture read back waits for it)
+      CHECK(rpipe_ui != nil && atomic_load(&kpipe_state[1]) == 0 && kpipe[1] == nil);
+      one[4] = 1.0f;
+      one[39] = 1.0f;
+      free(mb_render_read(one, 1, 0.0, 0.0, 0.0, &rw0, &rh0));
       CHECK(atomic_load(&kpipe_state[1]) == 2 && kpipe[1] != nil && kind_pipe(mpipe, 1) == kpipe[1]);
       CHECK(atomic_load(&kpipe_state[4]) == 0 && kpipe[4] == nil);
     }

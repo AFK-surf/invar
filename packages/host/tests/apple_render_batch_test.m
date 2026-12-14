@@ -2303,8 +2303,10 @@ static void test_enc_state_tracking(void) {
   uint8_t *pp = enc_frame(&s, off_target, 0, &whole, 1, &pc);
   CHECK(runs >= 170);
   CHECK(kc.tex1 == 0 && pc.tex1 == runs);
-  CHECK(kc.banded == banded_runs && banded_runs == 1 + 35 * 3 && pc.banded == runs);
-  CHECK(kc.pipe < pc.pipe);  // (rect, glyph and rect pipelines take turns here; the strips' flat one counted too)
+  // (the rects and words one run on rpipe_ui: looked over for strips once, not once a rect run)
+  CHECK(banded_runs == 1 + 35 * 3 && pc.banded == runs);
+  CHECK(kc.banded >= 1 && kc.banded < banded_runs);
+  CHECK(kc.pipe < pc.pipe && kc.pipe <= 10);  // (rpipe_ui and the strips' flat one, not rect, glyph, rect in turn)
   CHECK(memcmp(kp, pp, bytes) == 0);
   printf("apple_render_batch_test: enc list: runs=%d tex1 %ld/%ld pipe %ld/%ld banded %ld/%ld (kept/plain) diff=0\n",
          runs, kc.tex1, pc.tex1, kc.pipe, pc.pipe, kc.banded, pc.banded);
@@ -2463,6 +2465,299 @@ static void test_enc_state_tracking(void) {
   free(b.d);
   free(b0.d);
   printf("apple_render_batch_test: enc_state_tracking %s\n", failed == f0 ? "ok" : "FAILED");
+}
+
+// 42. A list's rects (any corners, a border) and words of the words' atlas drawn in one run on rpipe_ui (is_fast_ui_inst):
+// the same bytes as each drawn by its own kind's pipeline (the plain frame), at a scale its glyphs sit on pixels and
+// one they do not; whatever it leaves to the kinds' own pipelines left to them; a part's instances that cannot reach
+// its scissor left out before a run is cut, the same bytes; MBUI_FAST_RECT=0: none of it, the same bytes.
+static id<MTLTexture> fui_atlas(int side) {
+  MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+  td.textureType = MTLTextureType2DArray;
+  td.pixelFormat = MTLPixelFormatR8Unorm;
+  td.width = td.height = (NSUInteger)side;
+  td.arrayLength = 2;
+  td.usage = MTLTextureUsageShaderRead;
+  td.storageMode = MTLStorageModeShared;
+  id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+  uint8_t *px = malloc((size_t)side * side);
+  for (int layer = 0; layer < 2; layer++) {
+    for (int y = 0; y < side; y++)
+      for (int x = 0; x < side; x++)
+        px[(size_t)y * side + x] = (uint8_t)((x * 37 + y * 11 + layer * 97 + ((x ^ y) & 7) * 19) & 0xff);
+    [t replaceRegion:MTLRegionMake3D(0, 0, 0, side, side, 1) mipmapLevel:0 slice:(NSUInteger)layer withBytes:px
+         bytesPerRow:(NSUInteger)side bytesPerImage:(NSUInteger)side * side];
+  }
+  free(px);
+  return t;
+}
+
+// a glyph of the words' atlas at (x, y), w x h points, its cell at (ax, ay) tw x th texels (ay past the side: page 1)
+static float *fui_glyph(Scene *s, double x, double y, double w, double h, double ax, double ay, double tw, double th,
+                        double v) {
+  float *d = add(s, x, y, w, h, 1, v, v, v + 0.02, 0);
+  d[12] = ax; d[13] = ay; d[14] = tw; d[15] = th;
+  return d;
+}
+
+static float *fui_rr(float *d, double r) {
+  d[36] = d[37] = d[38] = d[39] = r;
+  return d;
+}
+
+// rows of every shape of rect rpipe_ui draws taking turns with words on both pages, the glyphs on pixels at `sc` (or
+// not: `aligned` 0)
+static void fui_rows(Scene *s, int rows, double sc, int aligned, int side) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.93, 0.94, 0.95, 0);
+  double off = aligned ? 0.0 : 0.37;
+  for (int i = 0; i < rows; i++) {
+    double y = 10 + i * 26;
+    fui_rr(add(s, 8, y, s->W - 16, 24, 0, 0.99, 0.99, 1.0, 0), 10);
+    for (int j = 0; j < 4; j++) {
+      double tw = 7 * sc, th = 12 * sc;
+      fui_glyph(s, 18 + j * 9 + off, y + 6 + off, aligned ? 7 : 7.3, aligned ? 12 : 11.6, j * 20, 0, tw, th, 0.1);
+    }
+    fui_rr(add(s, 60, y + 5, 30, 14, 0, 0.2, 0.5, 0.95, 0), 7);  // (a capsule)
+    for (int j = 0; j < 3; j++)
+      fui_glyph(s, 64 + j * 8 + off, y + 6, 6, 12, j * 16, side + 10, 6 * sc, 12 * sc, 0.97);
+    fui_rr(add(s, 100, y + 4, 26, 16, 0, 0.9, 0.3, 0.3, 0), -6);  // (circular corners)
+    float *ring = fui_rr(add(s, 132, y + 4, 40, 16, 0, 0.98, 0.98, 0.98, 0), i % 2 ? 0 : 4);
+    ring[6] = 1.5; ring[12] = 0.2; ring[13] = 0.3; ring[14] = 0.4; ring[15] = 0.8;  // (a border)
+    for (int j = 0; j < 2; j++) fui_glyph(s, 180 + j * 8.5, y + 6 + off, 6.5, 12, 100 + j * 14, 40, 6.5 * sc, 12 * sc, 0.2);
+    add(s, 18, y + 24.5, s->W - 36, 0.5, 0, 0.8, 0.8, 0.82, 0);  // (sharp: frect's in the plain frame)
+  }
+}
+
+static void fui_setup(double W, double H, double sc, int *tw, int *th) {
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_init_offscreen(W, H, sc);
+  dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
+  *tw = (int)off_target.width;
+  *th = (int)off_target.height;
+  at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+  ensure_canvas(rw, *tw, *th);
+}
+
+// whole, kept and plain: the same bytes
+static int fui_whole_same(const Scene *s, EncCounts *kc, EncCounts *pc, int tw, int th) {
+  MBDirty whole = {.told = 1, .whole = 1};
+  uint8_t *kp = enc_frame(s, off_target, 0, &whole, 0, kc);
+  uint8_t *pp = enc_frame(s, off_target, 0, &whole, 1, pc);
+  int same = memcmp(kp, pp, (size_t)tw * th * 4) == 0;
+  free(kp);
+  free(pp);
+  return same;
+}
+
+static void test_fast_ui_coalesce_parity(void) {
+  int f0 = failed;
+  const double W = 390.0, H = 844.0;
+  const int side = 256;
+  int saved_no_glass = at_frame_no_glass, saved_no_veil = at_frame_no_veil;
+  id<MTLTexture> saved_atlas = atlas;
+  ad_rb_force_off = 1;
+  at_frame_no_glass = 1; at_frame_no_veil = 1;
+  int tw = 0, th = 0;
+  EncCounts kc, pc;
+
+  // 1. the list at 2 and 3 pixels a point, its glyphs on pixels and not: one run, the same bytes as the plain frame
+  double scales[3] = {2.0, 3.0, 2.0};
+  for (int v = 0; v < 3; v++) {
+    double sc = scales[v];
+    int aligned = v < 2;
+    fui_setup(W, H, sc, &tw, &th);
+    CHECK(rpipe_ui != nil && rpipe_ui_off == rpipe_ui);
+    atlas = fui_atlas(side);
+    Scene s = {.W = W, .H = H};
+    fui_rows(&s, 30, sc, aligned, side);
+    int fast = 0;
+    for (int i = 0; i < s.n; i++) fast += is_fast_ui_inst(s.d, i);
+    CHECK(fast == s.n);
+    CHECK(fui_whole_same(&s, &kc, &pc, tw, th));
+    CHECK(kc.tex1 == 0 && kc.pipe <= 10 && pc.pipe >= 40 && kc.banded >= 1 && kc.banded < pc.banded);
+    printf("apple_render_batch_test: fast_ui list @%gx%s: n=%d pipe %ld/%ld tex1 %ld/%ld banded %ld/%ld (kept/plain) "
+           "diff=0\n",
+           sc, aligned ? "" : " unaligned", s.n, kc.pipe, pc.pipe, kc.tex1, pc.tex1, kc.banded, pc.banded);
+    // (the glyphs alone: one run on rpipe_ui, not looked over for strips)
+    Scene g = {.W = W, .H = H};
+    add(&g, 0, 0, W, H, 0, 0.96, 0.96, 0.97, 0);  // (the clear colour: left out)
+    for (int j = 0; j < 40; j++) fui_glyph(&g, 10 + (j % 20) * 9, 30 + (j / 20) * 16, 7, 12, j * 3, j % 2 ? side + 5 : 5, 7 * sc, 12 * sc, 0.1);
+    CHECK(fui_whole_same(&g, &kc, &pc, tw, th));
+    CHECK(kc.banded == 0 && kc.pipe <= 2);
+    free(g.d);
+    free(s.d);
+  }
+
+  // 2. what rpipe_ui does not draw the same: left to the kinds' own pipelines, the same bytes
+  {
+    double sc = 2.0;
+    fui_setup(W, H, sc, &tw, &th);
+    atlas = fui_atlas(side);
+    const char *names[] = {"rim punch", "bubble tail", "notch", "turned", "edge fade", "edge fade x",
+                           "gradient words", "colour glyph", "rounded clip corner", "orc cut out", "NaN orc",
+                           "NaN width", "NaN cell", "NaN gradient", "NaN border alpha", "image", "kind 2"};
+    int ncase = (int)(sizeof names / sizeof names[0]);
+    catlas_ensure();
+    for (int c = 0; c < ncase; c++) {
+      Scene s = {.W = W, .H = H};
+      fui_rows(&s, 6, sc, 1, side);
+      float *d;
+      double x = 60, y = 300;
+      switch (c) {
+        case 0: d = fui_rr(add(&s, x, y, 80, 30, 0, 0.9, 0.9, 0.9, 0), 8); d[6] = 3; d[12] = 1; d[13] = 1; d[14] = 1; d[15] = -0.6; break;
+        case 1: d = fui_rr(add(&s, x, y, 80, 30, 0, 0.2, 0.6, 0.9, 0), 12); d[23] = -1.0; break;
+        case 2: d = add(&s, x, y, 120, 40, 0, 0.3, 0.3, 0.3, 0); d[21] = 4; d[22] = 10; break;
+        case 3: d = add(&s, x, y, 80, 30, 0, 0.5, 0.2, 0.7, 0); d[32] = 0.3f; d[33] = x + 40; d[34] = y + 15; break;
+        case 4: d = add(&s, x, y, 80, 60, 0, 0.5, 0.7, 0.2, 0); d[52] = y; d[53] = 20; break;
+        case 5: d = fui_glyph(&s, x, y, 7, 12, 4, 4, 14, 24, 0.1); d[56] = x; d[57] = 4; break;
+        case 6: d = fui_glyph(&s, x, y, 7, 12, 4, 4, 14, 24, 0.1); d[4] = 1; d[36] = 0.9f; d[37] = 0.1f; d[38] = 0.1f; d[39] = 1; break;
+        case 7: d = fui_glyph(&s, x, y, 7, 12, 16384 + 4, 4, 14, 24, 1.0); break;
+        case 8:
+          d = add(&s, x + 1, y + 1, 30, 20, 0, 0.1, 0.8, 0.4, 0);
+          d[60] = x; d[61] = y; d[62] = x + 120; d[63] = y + 80;
+          d[24] = d[25] = d[26] = d[27] = 16; d[28] = d[29] = d[30] = d[31] = 1;
+          break;
+        case 9:
+          d = add(&s, x, y, 80, 40, 0, 0.8, 0.4, 0.1, 0);
+          d[40] = x + 20; d[41] = y + 10; d[42] = x + 50; d[43] = y + 30;
+          d[44] = d[45] = d[46] = d[47] = -6; d[48] = d[49] = d[50] = d[51] = 1;
+          break;
+        case 10: d = add(&s, x, y, 80, 40, 0, 0.8, 0.4, 0.1, 0); d[44] = NAN; break;
+        case 11: d = add(&s, x, y, 80, 40, 0, 0.8, 0.4, 0.1, 0); d[2] = NAN; break;
+        case 12: d = fui_glyph(&s, x, y, 7, 12, 4, 4, 14, 24, 0.1); d[12] = NAN; break;
+        case 13: d = fui_glyph(&s, x, y, 7, 12, 4, 4, 14, 24, 0.1); d[4] = NAN; break;
+        case 14: d = fui_rr(add(&s, x, y, 80, 30, 0, 0.9, 0.9, 0.9, 0), 8); d[6] = 2; d[15] = NAN; break;
+        case 15: d = enc_image(&s, x, y, 40, 40, 1); break;
+        default: d = add(&s, x, y, 80, 30, 2, 0, 0, 0, 0); d[7] = 4; d[11] = 0.3; break;
+      }
+      int at = (int)((d - s.d) / MB_INST);
+      // (more of the list after it, so it falls between runs of rpipe_ui)
+      fui_glyph(&s, x + 100, y, 7, 12, 4, 4, 14, 24, 0.1);
+      fui_rr(add(&s, x + 110, y, 40, 20, 0, 0.3, 0.6, 0.3, 0), 6);
+      CHECK(is_fast_ui_inst(s.d, at) == 0);
+      CHECK(is_fast_ui_inst(s.d, s.n - 1) == 1 && is_fast_ui_inst(s.d, s.n - 2) == 1);
+      CHECK(fui_whole_same(&s, &kc, &pc, tw, th));
+      if (failed != f0) printf("apple_render_batch_test: fast_ui fallback %s FAILED\n", names[c]);
+      free(s.d);
+    }
+    // (what does: a rounded clip's middle, an outer clip's, a border of alpha 0)
+    Scene s = {.W = W, .H = H};
+    fui_rows(&s, 6, sc, 1, side);
+    float *d = add(&s, 100, 300, 30, 20, 0, 0.1, 0.8, 0.4, 0);
+    d[60] = 60; d[61] = 260; d[62] = 220; d[63] = 380;
+    d[24] = d[25] = d[26] = d[27] = 16; d[28] = d[29] = d[30] = d[31] = 1;
+    int in_clip = (int)((d - s.d) / MB_INST);
+    d = fui_glyph(&s, 110, 330, 7, 12, 4, 4, 14, 24, 0.1);
+    d[40] = 60; d[41] = 260; d[42] = 220; d[43] = 380;
+    d[44] = d[45] = d[46] = d[47] = 12; d[48] = d[49] = d[50] = d[51] = 0.5;
+    int in_outer = (int)((d - s.d) / MB_INST);
+    d = fui_rr(add(&s, 140, 300, 40, 20, 0, 0.9, 0.9, 0.9, 0), 6);
+    d[6] = 1; d[12] = 0.5; d[15] = 0.0;
+    int clear_border = (int)((d - s.d) / MB_INST);
+    CHECK(is_fast_ui_inst(s.d, in_clip) && is_fast_ui_inst(s.d, in_outer) && is_fast_ui_inst(s.d, clear_border));
+    CHECK(fui_whole_same(&s, &kc, &pc, tw, th));
+    printf("apple_render_batch_test: fast_ui fallbacks: %d left to their own pipelines, 3 clipped kept on it, diff=0\n",
+           ncase);
+    free(s.d);
+  }
+
+  // 3. parts: instances that cannot reach a part's scissor left out first; runs met by several parts, by none, a blur
+  // layer, a lens, a hole and pictures between them: the same bytes kept, plain and whole
+  {
+    double sc = 3.0;
+    fui_setup(W, H, sc, &tw, &th);
+    atlas = fui_atlas(side);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:4
+                                                                                 height:4
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> red = [dev newTextureWithDescriptor:td];
+    uint32_t rpx[16];
+    for (int i = 0; i < 16; i++) rpx[i] = 0xff0000ffu;
+    [red replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:rpx bytesPerRow:16];
+    at_texs = @{@1: red};
+    Scene b0 = {.W = W, .H = H}, b1 = {.W = W, .H = H};
+    for (int tick = 0; tick <= 1; tick++) {
+      Scene *t = tick ? &b1 : &b0;
+      fui_rows(t, 28, sc, 1, side);
+      enc_image(t, 300, 14, 16, 16, 1);
+      fui_glyph(t, 320, 16, 7, 12, 4, 4, 21, 36, 0.1);
+      add(t, 20, 760, 60, 30, 9, 0, 0, 0, 0)[4] = 6;
+      float *bl = add(t, 220, 750, 80, 40, 14, 0, 0, 0, 0);
+      bl[7] = 3;
+      fui_rr(add(t, 230, 760, 30, 14, 0, 0.9, 0.2, 0.2, 0), 4);
+      fui_glyph(t, 262, 760, 7, 12, 30, 4, 21, 36, 0.1);
+      add(t, 0, 0, 0, 0, 15, 0, 0, 0, 0);
+      float *lens = add(t, 300, 750, 70, 40, 8, 1, 1, 1, 0);
+      lens[4] = 20; lens[7] = 1; lens[11] = 1; lens[12] = 2; lens[14] = 3;
+      enc_image(t, 306, 756, 20, 20, 1);
+      fui_rr(add(t, 330, 760, 30, 12, 0, 0.2, 0.4, 0.8, 0), 4);
+      for (int j = 0; j < 6; j++) fui_glyph(t, 20 + j * 9, 800, 7, 12, j * 21, side + 2, 21, 36, 0.15);
+      // what changes: a capsule in row 3, a glyph in row 12, a ring in row 20, the words at the foot
+      t->d[(size_t)(1 + 3 * 14 + 5) * MB_INST + 8] = tick ? 0.95f : 0.2f;
+      t->d[(size_t)(1 + 12 * 14 + 2) * MB_INST + 9] = tick ? 0.8f : 0.1f;
+      t->d[(size_t)(1 + 20 * 14 + 10) * MB_INST + 12] = tick ? 0.9f : 0.2f;
+      t->d[(size_t)(t->n - 1) * MB_INST + 8] = tick ? 0.7f : 0.15f;
+    }
+    for (int i = 0; i < b1.n; i++) CHECK(is_fast_ui_inst(b1.d, i) == is_fast_ui_inst(b0.d, i));
+    MBDirty part = {.told = 1, .n = 6};
+    double rects[6][4] = {{55, 10 + 3 * 26 + 2, 40, 20},  {10, 10 + 12 * 26, 380, 30}, {120, 10 + 20 * 26, 80, 30},
+                          {0, 740, 390, 80},              {-40, -40, 10, 10},          {200, 300, 0, 10}};
+    memcpy(part.r, rects, sizeof rects);
+    CHECK(enc_parity(&b0, &b1, &part, &kc, &pc, tw, th));
+    CHECK(kc.pipe < pc.pipe && kc.tex1 < pc.tex1);
+    printf("apple_render_batch_test: fast_ui 6 parts: pipe %ld/%ld tex1 %ld/%ld banded %ld/%ld enc %ld/%ld (kept/plain) "
+           "diff=0\n",
+           kc.pipe, pc.pipe, kc.tex1, pc.tex1, kc.banded, pc.banded, kc.enc, pc.enc);
+    // (one part across many rows of one run, the ring in row 20 changed in it alone; one that meets none of it)
+    Scene r0 = {.W = W, .H = H, .n = b1.n, .cap = b1.n};
+    r0.d = malloc((size_t)b1.n * MB_INST * sizeof(float));
+    floats_of(&b1, r0.d);
+    r0.d[(size_t)(1 + 20 * 14 + 10) * MB_INST + 12] = 0.2f;
+    MBDirty two = {.told = 1, .n = 2};
+    double r2[2][4] = {{125, 40, 55, 600}, {385, 5, 4, 4}};
+    memcpy(two.r, r2, sizeof r2);
+    CHECK(enc_parity(&r0, &b1, &two, &kc, &pc, tw, th));
+    CHECK(kc.pipe < pc.pipe);
+    printf("apple_render_batch_test: fast_ui 2 parts: pipe %ld/%ld banded %ld/%ld (kept/plain) diff=0\n", kc.pipe,
+           pc.pipe, kc.banded, pc.banded);
+    free(r0.d);
+    at_texs = nil;
+    free(b0.d);
+    free(b1.d);
+  }
+
+  // 4. MBUI_FAST_RECT=0: no rpipe_ui (nor frect), each kind on its own pipeline, the same bytes
+  {
+    double sc = 2.0;
+    fui_setup(W, H, sc, &tw, &th);
+    atlas = fui_atlas(side);
+    Scene s = {.W = W, .H = H};
+    fui_rows(&s, 20, sc, 1, side);
+    EncCounts on_c;
+    CHECK(fui_whole_same(&s, &on_c, &pc, tw, th));
+    int saved = fast_rect_enabled;
+    fast_rect_enabled = 0;
+    CHECK(fui_whole_same(&s, &kc, &pc, tw, th));
+    CHECK(kc.pipe > on_c.pipe && kc.pipe >= 40);
+    MBDirty whole = {.told = 1, .whole = 1};
+    uint8_t *off_px = enc_frame(&s, off_target, 0, &whole, 0, NULL);
+    fast_rect_enabled = saved;
+    uint8_t *on_px = enc_frame(&s, off_target, 0, &whole, 0, NULL);
+    CHECK(memcmp(off_px, on_px, (size_t)tw * th * 4) == 0);
+    printf("apple_render_batch_test: fast_ui off: pipe %ld (on %ld) diff=0\n", kc.pipe, on_c.pipe);
+    free(off_px);
+    free(on_px);
+    free(s.d);
+  }
+
+  atlas = saved_atlas;
+  at_frame_no_glass = saved_no_glass;
+  at_frame_no_veil = saved_no_veil;
+  printf("apple_render_batch_test: fast_ui_coalesce_parity %s\n", failed == f0 ? "ok" : "FAILED");
 }
 
 static void test_copy_rect_render_discard_load_action(void) {
@@ -3406,6 +3701,7 @@ int main(void) {
     test_glass_overlay_damage();
     test_partial_encode_rects_cull_and_parity();
     test_enc_state_tracking();
+    test_fast_ui_coalesce_parity();
     test_copy_rect_render_discard_load_action();
     test_frame_texs_and_scan_fast_paths();
     test_next_room_geometric();
