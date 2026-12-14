@@ -24,21 +24,87 @@ import "signals"
 import "view"
 
 ///|
-/// What is kept per node of one tree measured (its slot, by its place `at`: -1 none): its generation (-1: nothing
-/// kept), the paint's count of changes it was measured as of (kept while the node's own is no more than it, as
-/// Ctx::ride_kept_for keeps a row), and (5 numbers each) the union relative to where it is drawn (x0, y0, x1, y1) and how
-/// big it was drawn. Only what was measured takes a slot: a few thousand containers of a tree of tens of thousands of
-/// nodes keep a few thousand slots.
+/// What is kept per node of one tree measured (its slot, by its place `at`): its generation (-1: nothing kept;
+/// `view_skip_spoiled(gen)`: measured holding something never passed over), the paint's count of changes it was
+/// measured as of (kept while the node's own is no more than it, as Ctx::ride_kept_for keeps a row), and (5 numbers
+/// each) the union relative to where it is drawn (x0, y0, x1, y1) and how big it was drawn. Only what was measured takes
+/// a slot: a few thousand containers of a tree of tens of thousands of nodes keep a few thousand slots. Each slot is
+/// found by its node's place in pages of 256 places (`slot_pages[at >> 8]`, `view_skip_no_page` where none of a page's
+/// places was measured): a tree measured only at a few high places keeps a page or two, not a slot number for every
+/// place below them.
 struct ViewSkipKept {
-  slot_of : Array[Int]
+  slot_pages : Array[FixedArray[Int]]
   gen : Array[Int]
   rev : Array[Int]
   box : Array[Double]
 }
 
 ///|
+/// The page of a `ViewSkipKept` none of whose places was measured, shared (never written).
+// invar-process-global: empty, never written, shared by every tree's kept measures
+let view_skip_no_page : FixedArray[Int] = []
+
+///|
 fn ViewSkipKept::new() -> ViewSkipKept {
-  ViewSkipKept::{ slot_of: [], gen: [], rev: [], box: [] }
+  ViewSkipKept::{ slot_pages: [], gen: [], rev: [], box: [] }
+}
+
+///|
+/// The slot of place `at` (-1: none).
+fn ViewSkipKept::slot_at(self : ViewSkipKept, at : Int) -> Int {
+  if at < 0 {
+    return -1
+  }
+  let pi = at >> by_node_page_shift
+  if pi >= self.slot_pages.length() {
+    return -1
+  }
+  // (read through the page list, no page held: no count of its holders taken and given back for each node looked up)
+  if self.slot_pages[pi].length() == 0 {
+    -1
+  } else {
+    self.slot_pages[pi][at & by_node_page_mask]
+  }
+}
+
+///|
+/// The slot of place `at` (`at >= 0`), made (nothing kept in it) where it had none.
+fn ViewSkipKept::slot_made_at(self : ViewSkipKept, at : Int) -> Int {
+  let pi = at >> by_node_page_shift
+  while self.slot_pages.length() <= pi {
+    self.slot_pages.push(view_skip_no_page)
+  }
+  let mut page = self.slot_pages[pi]
+  if page.length() == 0 {
+    page = FixedArray::make(by_node_page_size, -1)
+    self.slot_pages[pi] = page
+  }
+  let i = at & by_node_page_mask
+  let had = page[i]
+  if had >= 0 {
+    return had
+  }
+  let slot = self.gen.length()
+  page[i] = slot
+  self.gen.push(-1)
+  self.rev.push(0)
+  for _ in 0..<5 {
+    self.box.push(0.0)
+  }
+  slot
+}
+
+///|
+/// Whether nothing is kept for any node (no slot, no page).
+fn ViewSkipKept::is_empty(self : ViewSkipKept) -> Bool {
+  self.gen.is_empty() && self.slot_pages.is_empty()
+}
+
+///|
+/// The generation a slot keeps for a node of generation `gen` measured holding something never passed over: never
+/// `gen` itself (nor -1), so never passed over, yet known as measured so.
+fn view_skip_spoiled(gen : Int) -> Int {
+  -2 - gen
 }
 
 ///|
@@ -73,7 +139,7 @@ let view_skip_paint_rev : signals::Ref[Int] = signals::ref_new(-1)
 ///|
 /// The nodes being measured, the innermost last: each one's id, and (8 numbers each)
 /// where it is drawn (x, y), how big (s), the union so far in the window (x0, y0, x1, y1), and whether anything in it
-/// may not be passed over (1.0).
+/// may not be passed over (1.0; 2.0 taken so as it began, view_skip_enter_at).
 // invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
 let view_skip_ids : Array[view::NodeId] = []
 
@@ -174,46 +240,31 @@ fn view_skip_close() -> Unit {
   let y0 = m[b + 4]
   let x1 = m[b + 5]
   let y1 = m[b + 6]
-  let special = m[b + 7]
+  // (2.0: taken as holding something never passed over as it began, nothing such found in it: kept as any other)
+  let special = m[b + 7] == 1.0
   let at = id.at
   if at >= 0 {
     let kept = view_skip_now.v
-    if special == 0.0 {
-      while kept.slot_of.length() <= at {
-        kept.slot_of.push(-1)
-      }
-      let mut slot = kept.slot_of[at]
-      if slot < 0 {
-        slot = kept.gen.length()
-        kept.slot_of[at] = slot
-        kept.gen.push(id.gen)
-        kept.rev.push(rev)
-        kept.box.push(x0 - x)
-        kept.box.push(y0 - y)
-        kept.box.push(x1 - x)
-        kept.box.push(y1 - y)
-        kept.box.push(s)
-      } else {
-        kept.gen[slot] = id.gen
-        kept.rev[slot] = rev
-        let kb = slot * 5
-        kept.box[kb] = x0 - x
-        kept.box[kb + 1] = y0 - y
-        kept.box[kb + 2] = x1 - x
-        kept.box[kb + 3] = y1 - y
-        kept.box[kb + 4] = s
-      }
-    } else if at < kept.slot_of.length() {
-      let slot = kept.slot_of[at]
-      if slot >= 0 {
-        kept.gen[slot] = -1
-      }
+    let slot = kept.slot_made_at(at)
+    kept.rev[slot] = rev
+    if special {
+      // (kept as measured holding what is never passed over: never passed over itself, what it holds measured on its
+      // own next time while nothing of it changed, view_skip_enter_at)
+      kept.gen[slot] = view_skip_spoiled(id.gen)
+    } else {
+      kept.gen[slot] = id.gen
+      let kb = slot * 5
+      kept.box[kb] = x0 - x
+      kept.box[kb + 1] = y0 - y
+      kept.box[kb + 2] = x1 - x
+      kept.box[kb + 3] = y1 - y
+      kept.box[kb + 4] = s
     }
   }
   view_skip_ids.pop()
   m.truncate(b)
   if n > 0 {
-    view_skip_union(x0, y0, x1, y1, special)
+    view_skip_union(x0, y0, x1, y1, if special { 1.0 } else { 0.0 })
   }
 }
 
@@ -271,11 +322,11 @@ fn view_skip_spoil() -> Unit {
 /// passed over (drawn at (x, y) as big as `s`, its measure kept and standing, wholly past the clip `k` and its prefetch
 /// margin). Passed over, its extent is taken into what holds it being measured.
 fn view_skip_try_at(tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, s : Double, k : Int) -> Bool {
-  let kept = view_skip_now.v
-  if k < 0 || at < 0 || at >= kept.slot_of.length() {
+  if k < 0 {
     return false
   }
-  let slot = kept.slot_of[at]
+  let kept = view_skip_now.v
+  let slot = kept.slot_at(at)
   if slot < 0 || kept.gen[slot] != gen {
     return false
   }
@@ -350,7 +401,13 @@ fn view_skip_special_at(tree : view::Tree, p : view::PaintNode, pflags : Int, sc
 ///|
 /// Called by the walk at node `p` it goes through (drawn at (x, y) as big as `s`, its paint flags `pflags`):
 /// taken into what is being measured; itself measured from here where its box lies past the clip `k` and its prefetch
-/// margin, it holds anything and nothing of it changed since the paint before (what may be passed over next time).
+/// margin, it holds anything and nothing of it changed since the paint before (what may be passed over next time), but
+/// only where what holds it is not being measured too or holds something never passed over: what lies within a node
+/// measured whole is passed over with it, its own measure never asked for (were it, as where that node now lies near
+/// the clip, it is measured then, what holds it no longer measured). A node measured and kept as of a count of changes
+/// it still stands at but gone through again (kept holding something never passed over, or not passed over now) is
+/// taken to hold something never passed over as it begins (2.0): what it holds measured on its own (a container far
+/// below with one glass node in it: its plain rows measured the next frame, passed over the one after).
 fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool) -> Unit {
   view_skip_box_of_at(p, x, y, s)
   let sb = view_skip_scratch
@@ -360,10 +417,13 @@ fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Do
   let y1 = sb[3]
   let open = view_skip_ids.length()
   let cid = p.id
-  let far = k >= 0 &&
-  !view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) &&
-  tree.held_count(cid) > 0 &&
-  tree.drawn_rev(cid) < view_skip_paint_rev.v
+  let mut drawn = -1
+  let far = if k >= 0 && !view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) && tree.held_count(cid) > 0 {
+    drawn = tree.drawn_rev(cid)
+    drawn < view_skip_paint_rev.v
+  } else {
+    false
+  }
   if open == 0 && !far {
     return
   }
@@ -372,8 +432,22 @@ fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Do
   if open > 0 {
     let apart = view_skip_meas[(open - 1) * 8 + 2] != s
     view_skip_union(x0, y0, x1, y1, if apart { 1.0 } else { sp })
+    if view_skip_meas[(open - 1) * 8 + 7] == 0.0 {
+      return
+    }
   }
   if far {
+    let mut flag = sp
+    if !special {
+      let kept = view_skip_now.v
+      let slot = kept.slot_at(cid.at)
+      if slot >= 0 && drawn <= kept.rev[slot] {
+        let g = kept.gen[slot]
+        if g == cid.gen || g == view_skip_spoiled(cid.gen) {
+          flag = 2.0
+        }
+      }
+    }
     view_skip_ids.push(cid)
     let m = view_skip_meas
     m.push(x)
@@ -383,7 +457,7 @@ fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Do
     m.push(y0)
     m.push(x1)
     m.push(y1)
-    m.push(sp)
+    m.push(flag)
   }
 }
 
