@@ -42,6 +42,39 @@ struct WordsOver {
   mut layer_ga_now : collections::OrderedMap[view::NodeId, Double]
   mut layer_ga_prev : collections::OrderedMap[view::NodeId, Double]
   mut layer_ga_frame : Int
+  // (words over words found on a frame where only a group first drawn on it, between its ends, lies over them on a
+  // ground that hides them: told by the next frame drawn, words_over_settle_first_drawn; those it found held still,
+  // to be said by the motion gate)
+  mut layer_ga_pending : Array[WordsOverFirst]
+  mut layer_ga_confirmed : Array[WordsOverFirst]
+}
+
+///|
+/// Words over words the motion gate found on frame `frame` (Tester::hold_words_over_said), where each group whose
+/// layer lies over the words under on a ground that hides them was first drawn there, between its ends (`candidates`,
+/// each node and its opacity as a Float32, the renderers' own): whether one of them was a fade is told by the next
+/// frame drawn. As the gate would have said it on that frame: the pair, where they meet, when, how large the frame,
+/// where each was made.
+struct WordsOverFirst {
+  candidates : Array[(view::NodeId, Float)]
+  frame : Int
+  pair : String
+  x : Double
+  y : Double
+  at : Double
+  size : String
+  under_made : String
+  over_made : String
+}
+
+///|
+/// What a layer's group opacity does on the frame just drawn (words_over_layer_fading): goes in or out (`Moving`), is
+/// first drawn between its ends, its node and opacity (`First`, told by the next frame; of a meeting of glyphs, each
+/// such group over it whose ground hides the words under), or neither (`Still`).
+enum WordsOverFade {
+  Moving
+  First(Array[(view::NodeId, Double)])
+  Still
 }
 
 ///|
@@ -111,6 +144,8 @@ fn words_over_begin(loc : String, held : Bool, list_motion_allowed? : Bool) -> U
   words_over.layer_ga_now.clear()
   words_over.layer_ga_prev.clear()
   words_over.layer_ga_frame = -1
+  words_over.layer_ga_pending = []
+  words_over.layer_ga_confirmed = []
   words_over.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -357,8 +392,10 @@ fn Ctx::words_over_above(self : Ctx, under : InstBy, over : InstBy) -> Bool {
 ///|
 /// The group opacity of each node whose `View::group_alpha` is bound to what changes (Tree::group_alpha_bound_each),
 /// whatever it is, 0 and 1 too, on the frame just drawn, what was the frame before kept as the last before it: whether
-/// a layer's group opacity moves from frame to frame (words_over_layer_fading). Once a frame (`frame_serial`), on every
-/// frame a Tester draws, in any of its windows, moving or not, whoever drew what kept or not.
+/// a layer's group opacity moves from frame to frame (words_over_layer_fading), and what a group first drawn on the
+/// frame before was (words_over_settle_first_drawn). Once a frame (`frame_serial`), on every frame a Tester draws, in
+/// any of its windows (each its own: `words_over` is kept a window at a time), moving or not, whoever drew what kept
+/// or not.
 fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
   ignore(c)
   let fid = frame_serial.v
@@ -370,9 +407,52 @@ fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
   words_over.layer_ga_prev = words_over.layer_ga_now
   words_over.layer_ga_now = was
   words_over.layer_ga_now.clear()
-  guard view_app.v is Some(tree) else { return }
-  let now = words_over.layer_ga_now
-  tree.group_alpha_bound_each(fn(id, ga) { now.set(id, ga) })
+  match view_app.v {
+    Some(tree) => {
+      let now = words_over.layer_ga_now
+      tree.group_alpha_bound_each(fn(id, ga) { now.set(id, ga) })
+    }
+    Option::None => ()
+  }
+  words_over_settle_first_drawn(fid)
+}
+
+///|
+/// Whether every group a meeting of glyphs waited on (WordsOverFirst's `candidates`) is drawn on the frame just drawn
+/// at the very opacity it was first drawn at, as a Float32: bound or said once now, all the same (a group gone is
+/// whole, 1).
+fn words_over_first_held(p : WordsOverFirst) -> Bool {
+  guard view_app.v is Some(tree) else { return false }
+  for c in p.candidates {
+    if Float::from_double(tree.group_alpha_of(c.0)) != c.1 {
+      return false
+    }
+  }
+  !p.candidates.is_empty()
+}
+
+///|
+/// Words over words found over a group first drawn between its ends (WordsOverFirst), told on the next frame drawn
+/// (`fid`, the first after theirs): where every group it waited on is drawn again at the very opacity it was first
+/// drawn at (as a Float32, as the renderers take it, bound still or said once now), each was held still there, no
+/// fade, and what was found is words over words, kept to be said (`layer_ga_confirmed`); where any is drawn at another
+/// opacity, its whole 0 or 1 too, or gone, that one was going in or out over the words under, and what was found is
+/// let go. One found on this very frame waits for the next.
+fn words_over_settle_first_drawn(fid : Int) -> Unit {
+  if words_over.layer_ga_pending.is_empty() {
+    return
+  }
+  let waiting : Array[WordsOverFirst] = []
+  for p in words_over.layer_ga_pending {
+    if p.frame >= fid {
+      waiting.push(p)
+      continue
+    }
+    if words_over_first_held(p) {
+      words_over.layer_ga_confirmed.push(p)
+    }
+  }
+  words_over.layer_ga_pending = waiting
 }
 
 ///|
@@ -381,17 +461,19 @@ fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
 /// to what changes (not said once), and drawn at another opacity than on the frame before, as the renderers take it
 /// (a Float32's), its whole 0 or 1 there included. A fade begins at one of its ends, where it lies over no words seen
 /// through it, so the frame before it is always kept; a group first drawn between its ends has no frame to have moved
-/// from, and one held still while something else moves, or in what is leaving, is no fade.
-fn words_over_layer_fading(layers : InstLayers, l : Int) -> Bool {
-  guard view_app.v is Some(tree) else { return false }
-  guard inst_layer_owner(layers.push[l]) is Some(id) else { return false }
+/// from: what it is is told by the next frame drawn (`First`, words_over_settle_first_drawn), a group shown as a fade
+/// begins (`View::show` mounting it as its opacity is already on its way) moving on from it, one shown held still
+/// drawn there again. One held still while something else moves, or in what is leaving, is no fade.
+fn words_over_layer_fading(layers : InstLayers, l : Int) -> WordsOverFade {
+  guard view_app.v is Some(tree) else { return Still }
+  guard inst_layer_owner(layers.push[l]) is Some(id) else { return Still }
   let ga = tree.group_alpha_of(id)
   if !(ga > 0.0 && ga < 0.9999) || !tree.group_alpha_bound(id) {
-    return false
+    return Still
   }
   match words_over.layer_ga_prev.get(id) {
-    Some(was) => Float::from_double(ga) != Float::from_double(was)
-    Option::None => false
+    Some(was) => if Float::from_double(ga) != Float::from_double(was) { Moving } else { Still }
+    Option::None => First([(id, ga)])
   }
 }
 
@@ -402,11 +484,14 @@ fn words_over_layer_fading(layers : InstLayers, l : Int) -> Bool {
 /// out (words_over_layer_fading), a ground drawn in that layer before `k_over` that hides what is under it there
 /// (words_over_hides_least, what lies in layers nested in it composited as words_over_seen_through does, at their pops'
 /// opacity). Such a layer's words are over the words under no more than its ground is: both fade as one, the words
-/// under seen through the layer as a whole, never through its ground. Asked of each meeting of two glyphs, by the
-/// motion gate alone (Ctx::words_over_details' `skip_opaque_layer_fade`): at rest the words are words over words still
-/// (Tester::words_over_now), and a ground the words lie over only in part, a fade of each node's own opacity, a group
-/// opacity held still, or one within the same layer of the stack is none.
-fn Ctx::words_over_opaque_layer_fade_ok(
+/// under seen through the layer as a whole, never through its ground (`Moving`). Where no layer so is, one whose group
+/// is first drawn on this frame between its ends is told by the next (`First`, each such, nested in one another, its
+/// node and opacity: any of them moving on the next frame lays the words under as a whole); else `Still`,
+/// words over words. Asked of each meeting of two glyphs, by the motion gate alone (Ctx::words_over_details'
+/// `skip_opaque_layer_fade`): at rest the words are words over words still (Tester::words_over_now), and a ground the
+/// words lie over only in part, a fade of each node's own opacity, a group opacity held still or said once (`Live::Is`),
+/// or one within the same layer of the stack is none, on the frame itself.
+fn Ctx::words_over_opaque_layer_fade(
   self : Ctx,
   under : InstBy,
   over : InstBy,
@@ -415,20 +500,29 @@ fn Ctx::words_over_opaque_layer_fade_ok(
   px : Double,
   py : Double,
   layers : InstLayers,
-) -> Bool {
+) -> WordsOverFade {
   if k_under < 0 || k_over <= k_under || k_over >= layers.of.length() || !self.words_over_above(under, over) {
-    return false
+    return Still
   }
   let mut l = layers.of[k_over]
+  let first : Array[(view::NodeId, Double)] = []
   // (a layer pushed before k_under holds it too: it and those round it are no layer laid over it)
   while l >= 0 && layers.push[l] > k_under {
     let al = layers.alpha[l]
-    if al > 0.0 && al < 1.0 && words_over_layer_fading(layers, l) && words_over_layer_ground_hides(self.inst, layers, l, k_over, px, py) {
-      return true
+    if al > 0.0 && al < 1.0 {
+      match words_over_layer_fading(layers, l) {
+        Moving if words_over_layer_ground_hides(self.inst, layers, l, k_over, px, py) => return Moving
+        First(c) if words_over_layer_ground_hides(self.inst, layers, l, k_over, px, py) => {
+          for x in c {
+            first.push(x)
+          }
+        }
+        _ => ()
+      }
     }
     l = layers.up[l]
   }
-  false
+  if first.is_empty() { Still } else { First(first) }
 }
 
 ///|
@@ -493,11 +587,14 @@ fn words_over_layer_ground_hides(a : FixedArray[Float], layers : InstLayers, l :
 /// The pairs of nodes' words the frame just drawn shows one over the other, each once: their words, where they meet,
 /// owners, and effective glyph alphas at the overlap midpoint. Where `skip_opaque_layer_fade` (the motion gate's only),
 /// a meeting of two glyphs where a solid layer fades over the words under as a whole
-/// (words_over_opaque_layer_fade_ok) is passed over, each meeting on its own: what of the same pair lies past the ground
-/// is still found.
+/// (Ctx::words_over_opaque_layer_fade) is passed over, each meeting on its own: what of the same pair lies past the
+/// ground is still found; one where the layer's group is first drawn on this frame is put in `first_drawn` instead,
+/// with those groups' nodes and opacities, for the next frame to tell (words_over_settle_first_drawn), the pair not yet
+/// found for it.
 fn Ctx::words_over_details(
   self : Ctx,
   skip_opaque_layer_fade? : Bool,
+  first_drawn? : Array[((String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double), Array[(view::NodeId, Double)])],
 ) -> Array[(String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double)] {
   let skip_opaque_layer_fade = skip_opaque_layer_fade.unwrap_or(false)
   self.flat_from(0)
@@ -650,13 +747,17 @@ fn Ctx::words_over_details(
           }
           let under = who.get(os[p]).unwrap_or(Nobody)
           let over = who.get(os[q]).unwrap_or(Nobody)
-          if skip_opaque_layer_fade && self.words_over_opaque_layer_fade_ok(under, over, ks[p], ks[q], px, py, layers) {
+          let fade = if skip_opaque_layer_fade {
+            self.words_over_opaque_layer_fade(under, over, ks[p], ks[q], px, py, layers)
+          } else {
+            Still
+          }
+          if fade is Moving {
             continue
           }
-          pairs.insert(os[p] * 65536 + os[q])
           let alpha_u = alphas[p] * inst_fade_at(a, ks[p] * inst_size, px, py)
           let alpha_o = alphas[q] * inst_fade_at(a, ks[q] * inst_size, px, py)
-          out.push((
+          let found = (
             self.by_said(under),
             self.by_said(over),
             px,
@@ -668,7 +769,17 @@ fn Ctx::words_over_details(
             over,
             alpha_u,
             alpha_o,
-          ))
+          )
+          match (fade, first_drawn) {
+            (First(c), Some(fd)) => {
+              // (not found yet: another meeting of the pair, past that ground, is still looked at)
+              fd.push((found, c))
+              continue
+            }
+            _ => ()
+          }
+          pairs.insert(os[p] * 65536 + os[q])
+          out.push(found)
         }
         here.push(q)
       }
@@ -792,15 +903,22 @@ fn words_over_list_motion_ok(
 
 ///|
 /// The rule held on the frame just drawn, where something on it moves: returns the failure message if a pair past its
-/// file's bar violates the rule, else `None`.
+/// file's bar violates the rule, else `None`. What is found on this frame over groups first drawn here waits for the
+/// next, put by before anything is said: a run that ends on it says none of it (no frame after it to tell a fade begun
+/// from a group held still). Then what was found on the frame before over groups first drawn there, each drawn again
+/// at the same opacity on this one (words_over_settle_first_drawn), is said, as of its own frame, moving on this one or
+/// not; then what this one shows.
 fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
   let c = g()
   words_over_record_list_motion_frame(c)
   words_over_record_layer_fade_frame(c)
-  if !(c.motion_left || c.page_in_hand) {
-    return Option::None
-  }
-  for f in c.words_over_details(skip_opaque_layer_fade=true) {
+  let moving = c.motion_left || c.page_in_hand
+  let first_drawn = []
+  let found = if moving { c.words_over_details(skip_opaque_layer_fade=true, first_drawn=first_drawn) } else { [] }
+  // (what this frame waits on first: whatever is said below, it is told by the next)
+  let fid = frame_serial.v
+  for d in first_drawn {
+    let (f, cs) = d
     let (under, over, x, y, leaving, under_made, over_made, under_by, over_by, alpha_u, alpha_o) = f
     if words_over_expected_closing(words_over.file, under, over, leaving) {
       continue
@@ -809,21 +927,101 @@ fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
       continue
     }
     let pair = "「\{under}」 under 「\{over}」"
-    if words_over.pairs.contains(pair) {
+    let candidates : Array[(view::NodeId, Float)] = []
+    for x in cs {
+      candidates.push((x.0, Float::from_double(x.1)))
+    }
+    // (once a pair and the groups it waits on a frame, asked again on it or not)
+    if words_over.pairs.contains(pair) ||
+    collections::arr_iter(words_over.layer_ga_pending).any(fn(p) { p.frame == fid && p.pair == pair && p.candidates == candidates }) {
       continue
     }
-    words_over.pairs.insert(pair)
-    let bar = words_over_bars.get(words_over.file).unwrap_or(0)
-    motion_known_said("words_over", words_over.file, words_over.pairs.length(), bar, pair)
-    if self.motion == MotionJudged::Count {
-      tester_diag_emit(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{self.fake.time.to_string()} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
+    words_over.layer_ga_pending.push(WordsOverFirst::{
+      candidates,
+      frame: fid,
+      pair,
+      x,
+      y,
+      at: self.fake.time,
+      size: "\{self.w.to_string()}×\{self.h.to_string()}",
+      under_made,
+      over_made,
+    })
+  }
+  // (what the frame before found over groups held still since, said as of its own frame, before this one's)
+  while !words_over.layer_ga_confirmed.is_empty() {
+    let p = words_over.layer_ga_confirmed.remove(0)
+    let said = self.words_over_found(
+      p.pair,
+      p.x,
+      p.y,
+      p.at,
+      p.size,
+      p.under_made,
+      p.over_made,
+      " (a group first drawn at \{p.candidates[0].1.to_double().to_string()} under them, held there on the frame after)",
+    )
+    if said is Some(_) {
+      return said
+    }
+  }
+  if !moving {
+    return Option::None
+  }
+  for f in found {
+    let (under, over, x, y, leaving, under_made, over_made, under_by, over_by, alpha_u, alpha_o) = f
+    if words_over_expected_closing(words_over.file, under, over, leaving) {
       continue
     }
-    if words_over.pairs.length() > bar {
-      let said = "words over words while it moves (words_over.pion), on a frame drawn \{self.w.to_string()}×\{self.h.to_string()} at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}: " +
-      "\{pair} at (\{x.round().to_string()}, \{y.round().to_string()}); \{words_over.pairs.length()} pairs now, \{bar} known in \{words_over.file}"
-      return Some(said)
+    if words_over_list_motion_ok(under_by, over_by, alpha_u, alpha_o) {
+      continue
     }
+    let said = self.words_over_found(
+      "「\{under}」 under 「\{over}」",
+      x,
+      y,
+      self.fake.time,
+      "\{self.w.to_string()}×\{self.h.to_string()}",
+      under_made,
+      over_made,
+      "",
+    )
+    if said is Some(_) {
+      return said
+    }
+  }
+  Option::None
+}
+
+///|
+/// A pair of words over words found on a frame drawn at `at`, `size` large, where they meet at (`x`, `y`): found once
+/// a Tester, counted against its file's bar, said where the run counts them, or the failure message past the bar.
+fn Tester::words_over_found(
+  self : Tester,
+  pair : String,
+  x : Double,
+  y : Double,
+  at : Double,
+  size : String,
+  under_made : String,
+  over_made : String,
+  why : String,
+) -> Option[String] {
+  if words_over.pairs.contains(pair) {
+    return Option::None
+  }
+  words_over.pairs.insert(pair)
+  let bar = words_over_bars.get(words_over.file).unwrap_or(0)
+  motion_known_said("words_over", words_over.file, words_over.pairs.length(), bar, pair)
+  if self.motion == MotionJudged::Count {
+    tester_diag_emit(("MOTION words_over \{words_over.file}: \{pair} at (\{x.round().to_string()}, \{y.round().to_string()}) at \{at.to_string()}\{why} (under: \{under_made}; over: \{over_made}) (the Tester made at \{looks_made_at.v})").to_string())
+    return Option::None
+  }
+  if words_over.pairs.length() > bar {
+    return Some(
+      "words over words while it moves (words_over.pion), on a frame drawn \{size} at \{at.to_string()}, the Tester made at \{looks_made_at.v}: " +
+      "\{pair} at (\{x.round().to_string()}, \{y.round().to_string()})\{why}; \{words_over.pairs.length()} pairs now, \{bar} known in \{words_over.file}",
+    )
   }
   Option::None
 }
