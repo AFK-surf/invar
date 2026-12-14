@@ -655,3 +655,153 @@ test "a chat reference's @ stays on the line of its title, a plain @ or one endi
     "an @ ending another link breaks before the next link somewhere",
   )
 }
+
+///|
+/// A paragraph of `runs` at `size` in a face with Noto Sans CJK's figures, as Android's: an ascent of 1.16 em, a
+/// descent of 0.288 em, lines 1.448 em high; a cap height of 0.7 em at 400, 0.75 em at 700. `check` is given it drawn.
+fn rk_noto(runs : Array[text::Run], size : Double, check : (Tester) -> Unit) -> Unit {
+  let on = signals::ref_new(false)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if on.v {
+        c.column(w=Size::Px(400.0), fn() {
+          c.rich(runs, size=size) |> ignore
+        }) |> ignore
+      }
+    },
+    w=450.0,
+    h=300.0,
+  )
+  let host = hostapi::host()
+  let metrics_was = host.font_metrics
+  let cap_was = host.font_cap_height
+  host.font_metrics = fn(sz, _, _, out) {
+    out[0] = sz * 1.16
+    out[1] = sz * 0.288
+    out[2] = sz * 1.448
+    out[3] = sz * 1.16
+    out[4] = sz * 0.288
+    out[5] = 0.0
+  }
+  host.font_cap_height = Some(fn(sz, weight, _) { if weight >= 700 { sz * 0.75 } else { sz * 0.7 } })
+  words_forgotten()
+  on.v = true
+  t.frame()
+  check(t)
+  host.font_metrics = metrics_was
+  host.font_cap_height = cap_was
+  words_forgotten()
+  t.dispose()
+}
+
+///|
+/// The middle of the one ground of a paragraph starting `first`, its run `k`'s line's baseline, and whether the ground
+/// is within that line.
+fn rk_ground_at(t : Tester, first : String, k : Int) -> (Double, Double, Bool) {
+  let rl = rk_rich(t, first)
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "\{first}: one ground, got \{grounds.length()}")
+  let (_, gy, _, gh, _) = grounds[0]
+  let l = rl.line_of[rl.run_c0[k]]
+  let top = rl.line_y[l]
+  (gy + gh / 2.0, top + rl.line_base[l], gh > 0.0 && gy >= top - 0.01 && gy + gh <= top + rl.line_h[l] + 0.01)
+}
+
+///|
+test "a ground of one run is centred on its words' ink middle as one of many runs is, within its line, in a tall face" {
+  let href = "https://example.com/u/lin"
+  for title in ["@中文标题", "@sample"] {
+    for size in [17.0, 22.0] {
+      let mut one_mid = 0.0
+      rk_noto([text::plain("see "), text::span(title, link=href, bg=0x224488FFL, ground=rk_pill())], size, fn(t) {
+        let (mid, base, within) = rk_ground_at(t, "see", 1)
+        let want = base - ink_middle(title, size)
+        rk_check((mid - want).abs() < 0.01, "\{title} at \{size}, one run: centre \{mid}, ink middle \{want}")
+        rk_check(within, "\{title} at \{size}, one run: its ground within its line")
+        one_mid = mid - base
+      })
+      rk_noto(
+        [
+          text::plain("see "),
+          text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+          text::span(title, link=href, bg=0x224488FFL, ground=rk_pill()),
+        ],
+        size,
+        fn(t) {
+          let (mid, base, within) = rk_ground_at(t, "see", 2)
+          rk_check((mid - base - one_mid).abs() < 0.01, "\{title} at \{size}: many runs' centre \{mid - base} as one's \{one_mid}")
+          rk_check(within, "\{title} at \{size}, many runs: its ground within its line")
+        },
+      )
+    }
+  }
+}
+
+///|
+test "a ground is centred by its words' own weight's cap height, of one run and of many" {
+  let href = "https://example.com/u/lin"
+  for weight in [400, 700] {
+    let want_mid = if weight >= 700 { 0.375 * 22.0 } else { 0.35 * 22.0 }
+    rk_noto([text::plain("see "), text::span("@sample", weight=weight, link=href, bg=0x224488FFL, ground=rk_pill())], 22.0, fn(t) {
+      let (mid, base, within) = rk_ground_at(t, "see", 1)
+      rk_check((base - mid - want_mid).abs() < 0.01, "one run at \{weight}: \{base - mid}, want \{want_mid}")
+      rk_check(within, "one run at \{weight}: within its line")
+    })
+    rk_noto(
+      [
+        text::plain("see "),
+        text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+        text::span("@sample", weight=weight, link=href, bg=0x224488FFL, ground=rk_pill()),
+        text::span(":80", scale=0.8, link=href, bg=0x224488FFL, ground=rk_pill()),
+      ],
+      22.0,
+      fn(t) {
+        let (mid, base, _) = rk_ground_at(t, "see", 2)
+        rk_check((base - mid - want_mid).abs() < 0.01, "many runs at \{weight}: \{base - mid}, want \{want_mid}")
+      },
+    )
+  }
+}
+
+///|
+/// A solid square 1 em a side, its middle on its run's baseline.
+fn rk_square() -> text::InlineDrawing {
+  text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.5, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]], words: [] }
+}
+
+///|
+/// The middle of what the paragraph draws in `ink` (its drawings' shapes).
+fn rk_drawn_mid(t : Tester, ink : Int64) -> Double {
+  let mut y0 = 1.0e18
+  let mut y1 = -1.0e18
+  for sh in t.drawn_shapes() {
+    let (_, y, _, h, _, c) = sh
+    if c == ink {
+      y0 = dmin(y0, y)
+      y1 = dmax(y1, y + h)
+    }
+  }
+  rk_check(y1 > y0, "a drawing drawn in \{ink}")
+  (y0 + y1) / 2.0
+}
+
+///|
+test "a ground of drawings alone is centred on what they draw, of one run and of many, within its line" {
+  let href = "https://example.com/x"
+  let ink = 0xAA2233FFL
+  let one = [text::plain("see "), text::span("", drawing=Some(rk_square()), color=ink, link=href, bg=0x224488FFL, ground=rk_pill())]
+  let two = [
+    text::plain("see "),
+    text::span("", drawing=Some(rk_square()), color=ink, link=href, bg=0x224488FFL, ground=rk_pill()),
+    text::span("", drawing=Some(rk_square()), color=ink, link=href, bg=0x224488FFL, ground=rk_pill()),
+  ]
+  for runs in [one, two] {
+    rk_noto(runs, 22.0, fn(t) {
+      let (mid, base, within) = rk_ground_at(t, "see", 1)
+      let drawn = rk_drawn_mid(t, ink)
+      rk_check((mid - drawn).abs() < 0.5, "\{runs.length() - 1} drawings: ground's middle \{mid}, drawn \{drawn}")
+      rk_check((mid - base).abs() < 0.01, "\{runs.length() - 1} drawings: on the baseline as the square's middle is: \{mid - base}")
+      rk_check(within, "\{runs.length() - 1} drawings: within its line")
+    })
+  }
+}

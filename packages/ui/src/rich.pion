@@ -281,7 +281,37 @@ fn Rich::pill_ref(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -
 /// size of the run it is centred on, Rich::pill_ref), as words in a button or a tag are centred.
 fn Rich::pill_mid(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -> Double {
   let j = self.pill_ref(run_size, k, k_end)
-  ink_middle(self.runs[j].text, run_size[j])
+  match self.drawing_mid(j, run_size) {
+    Some(mid) => mid
+    Option::None => self.run_ink_middle(j, run_size)
+  }
+}
+
+///|
+/// The middle over its baseline of what run `j` draws, where it is a drawing: its box's (its own `baseline` and
+/// `height`, at the size `run_size` says), as a capsule of drawings alone is centred on.
+fn Rich::drawing_mid(self : Rich, j : Int, run_size : Array[Double]) -> Option[Double] {
+  match self.runs[j].drawing {
+    Some(d) => Some((d.baseline - d.height / 2.0) * run_size[j])
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Run `j`'s ink middle over its baseline at the size `run_size` says (ink_middle, by its own text, weight and style;
+/// a drawing's as one with no words: its marks are drawn about that).
+fn Rich::run_ink_middle(self : Rich, j : Int, run_size : Array[Double]) -> Double {
+  let run = self.runs[j]
+  ink_middle(if run.drawing is Option::None { run.text } else { "" }, run_size[j], weight=self.run_weight(run), style=self.run_style(run))
+}
+
+///|
+/// A capsule's ground (`g`, as high as its `ref_size` says) on a line from `top`, `line_h` high, its middle at `mid_y`:
+/// (y, height, corner). Within its line, every line as high as words alone make it: as much less above and below its
+/// middle as the nearer of the line's edges asks, as a round mark's ground is (mark_round_rect).
+fn pill_ground_rect(g : text::Ground, ref_size : Double, mid_y : Double, top : Double, line_h : Double) -> (Double, Double, Double) {
+  let half = dmax(0.0, dmin(g.height * ref_size / 2.0, dmin(mid_y - top, top + line_h - mid_y)))
+  (mid_y - half, 2.0 * half, dmin(g.corner * ref_size, half))
 }
 
 ///|
@@ -299,8 +329,10 @@ fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
     let k_end = r.pill_end(k)
     if k_end > k {
       let mid = r.pill_mid(run_size, k, k_end)
+      // (in a capsule of drawings alone, each by its own box's middle, as the capsule is centred)
+      let drawings_only = r.runs[r.pill_ref(run_size, k, k_end)].drawing is Some(_)
       for j in k..=k_end {
-        let own = ink_middle(if r.runs[j].drawing is Option::None { r.runs[j].text } else { "" }, run_size[j])
+        let own = if drawings_only { r.drawing_mid(j, run_size).unwrap_or(0.0) } else { r.run_ink_middle(j, run_size) }
         let rise = mid - own
         if rise != 0.0 {
           if out.is_empty() {
@@ -2875,6 +2907,8 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           }
         }
         let tail_after = r.run_room(r.runs[k_end], lay.run_size[k_end]).1
+        // (its middle over each line's baseline, once for all its lines)
+        let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.run_size, k, k_end) } else { 0.0 }
         let mut c = c_start
         while c < c_end {
           let l = lay.line_of[c]
@@ -2892,14 +2926,8 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           let on = lay.line_of[c_end - 1] != l
           let (by, bh, corner) = match run.ground {
             Option::None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
-            Some(g) => {
-              // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its
-              // line, every line as high as words alone make it: as much less above and below its middle as the
-              // nearer of the line's edges asks, as a round mark's ground is (mark_round_rect))
-              let mid_y = base - r.pill_mid(lay.run_size, k, k_end)
-              let half = dmax(0.0, dmin(g.height * ref_size / 2.0, dmin(mid_y - top, top + lay.line_h[l] - mid_y)))
-              (mid_y - half, 2.0 * half, dmin(g.corner * ref_size, half))
-            }
+            // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its line)
+            Some(g) => pill_ground_rect(g, ref_size, base - pill_mid, top, lay.line_h[l])
           }
           if from || on {
             let tooth = torn_tooth(bh)
@@ -2931,6 +2959,8 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
       k = k + 1
       continue
     }
+    // (its middle over each line's baseline, once for all its lines)
+    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.run_size, k, k) } else { 0.0 }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
@@ -2953,13 +2983,11 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         } else {
           (x0, x1)
         }
-        // a code run's: its ink and a pixel either way; a label's centred on its ink
+        // a code run's: its ink and a pixel either way; a label's centred on its ink middle within its line, as a
+        // capsule of many runs is (pill_ground_rect)
         let (by, bh, corner) = match run.ground {
           Option::None => (base - a - 1.0, a + d + 2.0, dmin(3.0, (a + d) / 2.0))
-          Some(g) => {
-            let h = g.height * lay.run_size[k]
-            (base - (a - d) / 2.0 - h / 2.0, h, dmin(g.corner * lay.run_size[k], h / 2.0))
-          }
+          Some(g) => pill_ground_rect(g, lay.run_size[k], base - pill_mid, top, lay.line_h[l])
         }
         if (from || on) && !(pressed && r.run_bg(run) == 0L) {
           let tooth = torn_tooth(bh)
