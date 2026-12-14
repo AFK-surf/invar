@@ -228,6 +228,11 @@ pub struct FakeHost {
   priv mut spin_said : Array[hostapi::SpinLayer]
   priv mut spin_shown : Array[hostapi::SpinLayer]
   priv mut spin_ends : Int
+  // the instances of each mark said and shown (as spin_said, spin_shown), and the pictures whose texture this host
+  // has not (or no longer: Tester::set_spin_image_gone), as Apple's renderer finds none for an image not decoded
+  priv mut spin_said_pics : Array[FixedArray[Float]]
+  priv mut spin_shown_pics : Array[FixedArray[Float]]
+  priv spin_gone : collections::OrderedMap[Int, Bool]
   // the partitions whose browsers' data is kept on the device (`persistent`), as a host keeps a store of them; those
   // deleted from it, in the order they were (Tester::browser_kept, Tester::browser_deleted)
   priv browser_kept : Array[String]

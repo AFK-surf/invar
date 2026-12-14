@@ -7,17 +7,39 @@ import "hostapi"
 ///|
 fn FakeHost::spin_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
   ext.spin_layers_able = fn() -> Bool { self.spin_able }
-  ext.spin_layers_begin = fn() -> Unit { self.spin_said = [] }
-  ext.spin_layers_put = fn(l : hostapi::SpinLayer, _inst : FixedArray[Float], count : Int) -> Bool {
+  ext.spin_layers_begin = fn() -> Unit {
+    self.spin_said = []
+    self.spin_said_pics = []
+  }
+  ext.spin_layers_put = fn(l : hostapi::SpinLayer, inst : FixedArray[Float], count : Int) -> Bool {
     if !self.spin_able || !self.spin_put_ok || count <= 0 {
       return false
     }
+    // (a picture whose texture it has not, decoded or kept: none drawn, as Apple's mb_render_spin_pixels draws none)
+    for i in 0..<count {
+      let b = i * inst_size
+      if inst[b + 5] == 4.0f {
+        let tid = inst[b + 20].to_int()
+        let ready = match self.images.get(tid) {
+          Some(im) => im.state == 1
+          None => false
+        }
+        if tid <= 0 || tid >= hostapi::stream_tex_base || !ready || self.spin_gone.contains(tid) {
+          return false
+        }
+      }
+    }
     self.spin_said.push(l)
+    let pic = FixedArray::make(count * inst_size, 0.0f)
+    inst.blit_to(pic, len=count * inst_size, src_offset=0, dst_offset=0)
+    self.spin_said_pics.push(pic)
     true
   }
   ext.spin_layers_end = fn() -> Unit {
     self.spin_shown = self.spin_said
+    self.spin_shown_pics = self.spin_said_pics
     self.spin_said = []
+    self.spin_said_pics = []
     self.spin_ends += 1
   }
 }
@@ -29,6 +51,7 @@ pub fn Tester::set_spin_layers_able(self : Tester, on : Bool) -> Unit {
   self.fake.spin_able = on
   if !on {
     self.fake.spin_shown = []
+    self.fake.spin_shown_pics = []
   }
   self.fake.wants = true
 }
@@ -51,4 +74,22 @@ pub fn Tester::spin_layers(self : Tester) -> Array[hostapi::SpinLayer] {
 /// How many frames have said the marks the host turns (@hostapi.spin_layers_end): none where no frame had any to say.
 pub fn Tester::spin_layer_frames(self : Tester) -> Int {
   self.fake.spin_ends
+}
+
+///|
+/// The instances of each mark the host turns now (as Tester::spin_layers, in its order): what its picture is drawn of.
+pub fn Tester::spin_layer_pics(self : Tester) -> Array[FixedArray[Float]] {
+  self.fake.spin_shown_pics.copy()
+}
+
+///|
+/// Whether the test's host has lost picture `id`'s texture (`gone`: as a renderer whose image is not decoded yet or was
+/// let go of finds none): a mark drawing it is not taken (@hostapi.spin_layers_put false), the app drawing it instead.
+pub fn Tester::set_spin_image_gone(self : Tester, id : Int, gone : Bool) -> Unit {
+  if gone {
+    self.fake.spin_gone.set(id, true)
+  } else {
+    self.fake.spin_gone.remove(id)
+  }
+  self.fake.wants = true
 }

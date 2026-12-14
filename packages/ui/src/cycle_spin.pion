@@ -145,7 +145,8 @@ fn Ctx::spin_look(self : Ctx, tag : Int, cy : CycleLook, bounds : CycleBounds, l
     pic[d + 17] = -1.0e9f
     pic[d + 18] = 1.0e9f
     pic[d + 19] = 1.0e9f
-    pic[d + 20] = 0.0f
+    // (its tag let go: a picture's texture, in its slot 20, kept, so what it names is part of what the picture is)
+    pic[d + cycle_tag_slot(pic[d + 5])] = 0.0f
     for j in 52..<60 {
       pic[d + j] = 0.0f
     }
@@ -331,8 +332,9 @@ fn spin_capture_gather(a : FixedArray[Float], b : Int, dx : Double, dy : Double,
 
 ///|
 /// Whether a spinner's instances (at `qs` of `a`) can be drawn alone into a picture and turned by the compositor: marks
-/// of their own (no picture, glass or what reads what is under it), unturned, cut square alone and all to the same
-/// square (or none).
+/// of their own or decoded pictures (an image's texture, kind 4: not a stream's, a native view's or a layer's, which
+/// change with no instance of theirs changing), no glass or what reads what is under it, unturned, cut square alone and
+/// all to the same square (or none).
 fn spin_self_ok(a : FixedArray[Float], qs : Array[Int]) -> Bool {
   if qs.is_empty() {
     return false
@@ -341,7 +343,12 @@ fn spin_self_ok(a : FixedArray[Float], qs : Array[Int]) -> Bool {
   for q in qs {
     let b = q * inst_size
     let kind = a[b + 5]
-    if !(kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 10.0f || kind == 11.0f || kind == 16.0f) {
+    if kind == 4.0f {
+      let tid = a[b + 20]
+      if !(tid >= 1.0f && tid < hostapi::stream_tex_base.to_float()) {
+        return false
+      }
+    } else if !(kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 10.0f || kind == 11.0f || kind == 16.0f) {
       return false
     }
     if a[b + 32] != 0.0f || inst_inked_by_under(a, b) {

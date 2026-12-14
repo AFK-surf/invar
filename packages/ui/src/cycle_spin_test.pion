@@ -1,4 +1,5 @@
 import "collections"
+import "hostapi"
 import "paint"
 import "signals"
 import "view"
@@ -460,5 +461,296 @@ test "cycle spin: a capture gathered after it reads it, glass and bare ink toget
   t.set_spin_layers_able(true)
   t.frame_at(800.0)
   debug_assert(t.spin_layers().is_empty(), "a spinning reader over it: both drawn here")
+  t.dispose()
+}
+
+// Pictures (kind 4): an SVG icon, as ui_svg::svg_node draws one, turned by cycle_spin.
+
+fn spin_svg_bytes(id : String) -> Bytes {
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" id=\"\{id}\"/>".to_bytes()
+}
+
+// (opaque white pixels for any SVG, at the size asked)
+fn spin_svg_raster() -> Unit {
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) })
+  })
+}
+
+// The frame's picture instance (kind 4) as the renderer gets it: its offset in the frame's instances, -1 none.
+fn spin_pic_at(t : Tester) -> Int {
+  let c = t.ctx()
+  for i in 0..<c.ninst {
+    if c.inst[i * inst_size + 5] == 4.0f {
+      return i * inst_size
+    }
+  }
+  -1
+}
+
+// A 24pt icon at (40, 20), its source and tint (0: none) by signal, spinning once a second.
+fn spin_icon_tester(src : signals::Signal[String], tint : signals::Signal[Int64], over : signals::Signal[Bool]) -> Tester {
+  spin_svg_raster()
+  add_image("mem:spin-a", spin_svg_bytes("a"))
+  add_image("mem:spin-b", spin_svg_bytes("b"))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(icon : view::View) {
+      icon.width(24.0).height(24.0).offset(fn() { (40.0, 20.0) })
+      .image(view::Live::By(fn() { Some((src.get(), "", 256)) }))
+      .tint(view::Live::By(fn() { tint.get() }))
+      cycle_spin(icon, 1000.0, loc="icon")
+    })
+    root.show(fn() { over.get() }, fn(sheet) {
+      sheet.box(fn(s) { s.size(120.0, 80.0).ground(0x000000aaL).offset(fn() { (0.0, 0.0) }) })
+    })
+  }, w=200.0, h=100.0, scale=2.0, time=0.0)
+  t.frame_at(16.0)
+  t.finish_all()
+  t.frame_at(32.0)
+  t.finish_all()
+  t.frame_at(2000.0)
+  t
+}
+
+test "cycle spin: a picture (kind 4) turns where the app draws it, its texture kept" {
+  for tinted in [false, true] {
+    let src = signals::signal("mem:spin-a")
+    let tint = signals::signal(if tinted { 0x0a84ffffL } else { 0L })
+    let over = signals::signal(false)
+    let t = spin_icon_tester(src, tint, over)
+    t.frame_at(2250.0)
+    let b = spin_pic_at(t)
+    debug_assert(b >= 0, "a picture drawn")
+    let a = t.ctx().inst
+    debug_assert(a[b + 20] > 0.0f && a[b + 20].to_int() < hostapi::stream_tex_base, "its texture kept: \{a[b + 20]}")
+    debug_assert(a[b + 7] == 0.0f, "its tag let go")
+    debug_assert((a[b + 32].to_double() - 3.141592653589793 / 2.0).abs() < 1.0e-6, "a quarter turn at 250 of 1000 ms: \{a[b + 32]}")
+    debug_assert(a[b + 33] == 52.0f && a[b + 34] == 32.0f, "about its middle: \{a[b + 33]}, \{a[b + 34]}")
+    debug_assert(a[b + 11] == 1.0f && (a[b + 22] == -1.0f) == tinted, "drawn whole, tinted as it was")
+    debug_assert(t.wanted_after() == 0.0 && t.spin_layers().is_empty(), "each frame, nothing said to a host that turns none")
+    t.dispose()
+  }
+}
+
+test "cycle spin: a picture (kind 4) is handed to the compositor, its texture in its picture, no frame asked" {
+  for tinted in [false, true] {
+    let src = signals::signal("mem:spin-a")
+    let tint = signals::signal(if tinted { 0x0a84ffffL } else { 0L })
+    let over = signals::signal(false)
+    let t = spin_icon_tester(src, tint, over)
+    let tid = t.ctx().inst[spin_pic_at(t) + 20]
+    t.set_spin_layers_able(true)
+    t.frame_at(2100.0)
+    let layers = t.spin_layers()
+    debug_assert(layers.length() == 1, "handed: \{layers.length()}")
+    let l = layers[0]
+    debug_assert(l.px == 52.0 && l.py == 32.0 && l.period_ms == 1000.0 && l.clockwise, "about its middle, its period")
+    // (its picture holds its edge's antialiasing too: a picture's grows 1pt, as the renderers' do)
+    debug_assert(l.x <= 39.0 && l.y <= 19.0 && l.x + l.w >= 65.0 && l.y + l.h >= 45.0, "its picture holds it: \{l.x} \{l.y} \{l.w} \{l.h}")
+    let pic = t.spin_layer_pics()[0]
+    debug_assert(pic.length() == inst_size && pic[5] == 4.0f, "its picture of the one picture instance")
+    debug_assert(pic[20] == tid && pic[7] == 0.0f, "its texture in it, no tag: \{pic[20]} \{pic[7]}")
+    debug_assert((pic[22] == -1.0f) == tinted && pic[32] == 0.0f, "tinted as drawn, unturned")
+    let b = spin_pic_at(t)
+    let a = t.ctx().inst
+    debug_assert(a[b + 11] == 0.0f && a[b + 32] == 0.0f && a[b + 20] == tid && a[b + 7] == 0.0f, "drawn as nothing here, its texture kept")
+    debug_assert(t.wanted_after() == spin_inf(), "no frame asked: \{t.wanted_after()}")
+    let frames = t.frames_on()
+    t.run_as_host(2000.0, skip_unasked=true)
+    debug_assert(t.frames_on() == frames && t.spin_layers().length() == 1, "two idle seconds: no frame")
+    // under a sheet: drawn here again, turned at the clock's phase
+    over.set(true)
+    t.frame_at(4350.0)
+    let b = spin_pic_at(t)
+    let a = t.ctx().inst
+    debug_assert(t.spin_layers().is_empty() && a[b + 11] == 1.0f && a[b + 20] == tid, "under a sheet: drawn here")
+    debug_assert((a[b + 32].to_double() - 3.141592653589793 * 0.7).abs() < 1.0e-6 && t.wanted_after() == 0.0, "at the clock's phase, each frame")
+    t.dispose()
+  }
+}
+
+test "cycle spin: a picture (kind 4) another texture or tint is another picture" {
+  let src = signals::signal("mem:spin-a")
+  let tint = signals::signal(0x0a84ffffL)
+  let over = signals::signal(false)
+  let t = spin_icon_tester(src, tint, over)
+  t.set_spin_layers_able(true)
+  t.frame_at(2100.0)
+  let first = t.spin_layers()[0]
+  let tid_a = t.spin_layer_pics()[0][20]
+  t.fake.wants = true
+  t.frame_at(2116.0)
+  debug_assert(t.spin_layers()[0].hash == first.hash, "the same: the same picture")
+  tint.set(0xff3b30ffL)
+  t.frame_at(2132.0)
+  let recoloured = t.spin_layers()
+  debug_assert(recoloured.length() == 1 && recoloured[0].key == first.key && recoloured[0].hash != first.hash, "tinted anew: another picture")
+  src.set("mem:spin-b")
+  t.frame_at(2148.0)
+  t.finish_all()
+  t.frame_at(2164.0)
+  t.finish_all()
+  t.frame_at(3000.0)
+  let other = t.spin_layers()
+  let tid_b = t.spin_layer_pics()[0][20]
+  debug_assert(other.length() == 1 && tid_b != tid_a && tid_b > 0.0f, "its other texture in its picture: \{tid_a} \{tid_b}")
+  debug_assert(other[0].hash != recoloured[0].hash && other[0].hash != first.hash, "another picture")
+  t.dispose()
+}
+
+test "cycle spin: a picture (kind 4) the host has no texture for stays drawn here, each frame, till it has" {
+  let src = signals::signal("mem:spin-a")
+  let tint = signals::signal(0L)
+  let over = signals::signal(false)
+  let t = spin_icon_tester(src, tint, over)
+  let tid = t.ctx().inst[spin_pic_at(t) + 20]
+  t.set_spin_layers_able(true)
+  t.set_spin_image_gone(tid.to_int(), true)
+  t.frame_at(2250.0)
+  let b = spin_pic_at(t)
+  let a = t.ctx().inst
+  debug_assert(t.spin_layers().is_empty(), "not taken")
+  debug_assert(a[b + 11] == 1.0f && a[b + 20] == tid && (a[b + 32].to_double() - 3.141592653589793 / 2.0).abs() < 1.0e-6, "drawn here, turned, not hidden")
+  debug_assert(t.wanted_after() == 0.0, "each frame, asking again")
+  t.set_spin_image_gone(tid.to_int(), false)
+  t.frame_at(2266.0)
+  debug_assert(t.spin_layers().length() == 1 && t.ctx().inst[spin_pic_at(t) + 11] == 0.0f, "taken once it has it")
+  t.dispose()
+}
+
+test "cycle spin: only a decoded picture's texture is handed over; a stream's, a view's or a layer's turns here" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[2] = 24.0f
+  a[3] = 24.0f
+  a[5] = 4.0f
+  a[11] = 1.0f
+  a[14] = 1.0f
+  a[15] = 1.0f
+  for tid in [1, hostapi::stream_tex_base - 1] {
+    a[20] = tid.to_float()
+    debug_assert(spin_self_ok(a, [0]), "a picture's: \{tid}")
+  }
+  for tid in [0, -3, hostapi::stream_tex_base, hostapi::stream_tex_base + 1, hostapi::view_tex_base + 1, hostapi::layer_tex_base + 1] {
+    a[20] = tid.to_float()
+    debug_assert(!spin_self_ok(a, [0]), "not a picture's: \{tid}")
+  }
+  // (any of them tagged and turned here, their texture kept: the tag where a picture has none)
+  a[20] = (hostapi::stream_tex_base + 7).to_float()
+  let cy = CycleLook::{ period: 1000.0, resident: false, held: false, same_box: false, pure_turn: true, node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) }, loc: "", spin_dir: 1 }
+  debug_assert(cycle_tag(a, 0, 1, cy), "tagged")
+  debug_assert(a[20] == (hostapi::stream_tex_base + 7).to_float() && a[7] < 0.0f && cycle_tag_of(a, 0) > 0, "in slot 7, its texture kept")
+  // (a picture with a blur of its own, were there one: not tagged over it)
+  let c = FixedArray::make(inst_size, 0.0f)
+  c[5] = 4.0f
+  c[7] = 2.0f
+  c[20] = 3.0f
+  debug_assert(!cycle_tag(c, 0, 1, cy) && c[7] == 2.0f && cycle_tag_of(c, 0) == 0, "untagged")
+}
+
+test "cycle spin: Tester::drawn says a picture's turn by its cycle look, as drawn" {
+  let t = spin_icon_tester(signals::signal("mem:spin-a"), signals::signal(0L), signals::signal(false))
+  // drawn by the app, then turned by the compositor: the same turn now, a quarter at 250 of 1000 ms
+  for handed in [false, true] {
+    t.set_spin_layers_able(handed)
+    t.frame_at(if handed { 3250.0 } else { 2250.0 })
+    debug_assert(t.spin_layers().length() == (if handed { 1 } else { 0 }), "handed: \{handed}")
+    let mut seen = false
+    for d in t.drawn() {
+      if d.image is Some(_) {
+        seen = true
+        debug_assert((d.turn - spin_pi / 2.0).abs() < 1.0e-6, "drawn turn=\{d.turn}, handed=\{handed}")
+      } else {
+        debug_assert(d.turn == 0.0, "nothing else turned")
+      }
+    }
+    debug_assert(seen, "the picture drawn")
+  }
+  // handed over, the clock on with no frame drawn: the compositor's turn now (its phase the host clock's), not the
+  // last frame's
+  t.frame_at(4000.0)
+  debug_assert(t.spin_layers().length() == 1 && t.wanted_after() == spin_inf(), "handed, asleep")
+  let frames = t.frames_on()
+  t.run_as_host(250.0, skip_unasked=true)
+  debug_assert(t.frames_on() == frames, "no frame drawn")
+  for d in t.drawn() {
+    if d.image is Some(_) {
+      debug_assert((d.turn - spin_pi / 2.0).abs() < 1.0e-6, "the compositor's turn: \{d.turn}")
+    }
+  }
+  t.dispose()
+}
+
+test "cycle spin: a picture's tag survives its recording drawn scaled (transform_insts_raw)" {
+  let t = spin_icon_tester(signals::signal("mem:spin-a"), signals::signal(0L), signals::signal(false))
+  let c = t.ctx()
+  let b = spin_pic_at(t)
+  let q = b / inst_size
+  let cy = CycleLook::{ period: 1000.0, resident: false, held: false, same_box: false, pure_turn: true, node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) }, loc: "", spin_dir: 1 }
+  debug_assert(cycle_tag(c.inst, q, q+1, cy), "tagged")
+  let tag = cycle_tag_of(c.inst, b)
+  c.transform_insts_raw(q, q+1, 0.0, 0.0, 2.0, 2.0, 0.0, 0.0, -1)
+  debug_assert(cycle_tag_of(c.inst, b) == tag, "before=\{tag} after=\{cycle_tag_of(c.inst,b)}")
+  t.dispose()
+}
+
+// The spinning icon inside a parent scaled 2x, or itself turned by a cycle look.
+fn spin_parent_tester(scaled : Bool, src : signals::Signal[String], tint : signals::Signal[Int64], over : signals::Signal[Bool]) -> Tester {
+  spin_svg_raster()
+  add_image("mem:spin-a", spin_svg_bytes("a"))
+  add_image("mem:spin-b", spin_svg_bytes("b"))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(parent : view::View) {
+      parent.size(90.0,45.0)
+      if scaled { parent.scale(2.0) |> ignore } else { cycle_look(parent, 1000.0, fn(_) { look(rot=0.125) }) }
+      parent.box(fn(icon : view::View) {
+        icon.width(24.0).height(24.0).offset(fn() { (40.0, 20.0) })
+        .image(view::Live::By(fn() { Some((src.get(), "", 256)) }))
+        .tint(view::Live::By(fn() { tint.get() }))
+        cycle_spin(icon, 1000.0, loc="icon")
+      })
+    })
+    root.show(fn() { over.get() }, fn(sheet) {
+      sheet.box(fn(s) { s.size(120.0, 80.0).ground(0x000000aaL).offset(fn() { (0.0, 0.0) }) })
+    })
+  }, w=200.0, h=100.0, scale=2.0, time=0.0)
+  t.frame_at(16.0)
+  t.finish_all()
+  t.frame_at(32.0)
+  t.finish_all()
+  t.frame_at(2000.0)
+  t
+}
+
+test "cycle spin: a picture inside a scaled or cycle-looked parent turns at its own phase" {
+  for scaled in [false, true] {
+    let t = spin_parent_tester(scaled, signals::signal("mem:spin-a"), signals::signal(0L), signals::signal(false))
+    t.frame_at(2250.0)
+    let b = spin_pic_at(t)
+    debug_assert(b >= 0, "visible")
+    let a = t.ctx().inst
+    debug_assert((a[b+32].to_double() - spin_pi/2.0).abs() < 1.0e-6, "scaled=\{scaled} turn=\{a[b+32]} slot7=\{a[b+7]}")
+    t.dispose()
+  }
+}
+
+test "cycle spin: Tester::drawn adds no turn to a node whose cycle look tags nothing (glass alone)" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(gl : view::View) {
+      gl.over_xy(20.0, 20.0).size(90.0, 40.0).glass(view::Live::Is(Some(paint::Glass::frosted(blur=4.0, tint=0L, solid=0xffL))))
+      cycle_spin(gl, 1000.0)
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.frame_at(250.0)
+  let mut count = 0
+  for r in t.drawn_instances() {
+    debug_assert(r[32] == 0.0, "instance turned")
+    if r[5] == 5.0 { count += 1 }
+  }
+  debug_assert(count > 0 && t.spin_layers().is_empty(), "glass drawn locally")
+  for d in t.drawn() {
+    if d.glass is Some(_) {
+      debug_assert(d.turn == 0.0, "glass turn=\{d.turn}, all GPU turns=0")
+    }
+  }
   t.dispose()
 }

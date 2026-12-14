@@ -10,11 +10,11 @@ import "view"
 // its whole sidebar, 10 ms each.)
 //
 // What its node draws is tagged as it is painted (instance slot 20, the picture's: none for what it tags, rects,
-// glyphs, shadows, lines and shapes), and the tag goes wherever the instances go: moved, put in a clip, put over
-// everything. As the frame's paint ends, each tagged instance takes the look its cycle gives now, its tag let go: its
-// opacity times the look's, scaled and turned about the middle of what the node drew (all its instances' rects
-// together, as it is drawn there), moved by the look's offset. Pictures, glass and native views in it are drawn as
-// they are.
+// glyphs, shadows, lines and shapes; a picture's, kind 4, in slot 7, its blur's, none for a picture, its slot 20 its
+// texture's), and the tag goes wherever the instances go: moved, put in a clip, put over everything. As the frame's
+// paint ends, each tagged instance takes the look its cycle gives now, its tag let go: its opacity times the look's,
+// scaled and turned about the middle of what the node drew (all its instances' rects together, as it is drawn there),
+// moved by the look's offset. Glass and native views in it are drawn as they are.
 // A frame where nothing but these looks changed is of them alone: the last frame's instances, each look applied at its
 // time, nothing built, laid out or painted (frame_watch.pion).
 
@@ -67,7 +67,7 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
 ///|
 /// Animate the node's own rects, glyphs, shadows and vector marks about their combined
 /// bounds. The callback maps phase [0, 1) to opacity, rotation, scale and translation.
-/// Pictures, glass, child nodes and hit targets keep their own transforms. A resident
+/// Glass, child nodes and hit targets keep their own transforms. A resident
 /// mark steps every 100 ms; wake_from is the first changing millisecond of its period.
 /// A held mark stays at phase zero while motion is reduced. The phase mapping
 /// must be pure: a clipped resident mark may check other steps before sleeping.
@@ -162,10 +162,17 @@ fn cycle_looks_begin() -> Unit {
 }
 
 ///|
-/// Whether an instance of `kind` takes a tag: what it is drawn of is its rect, its colour and its corners (no picture,
-/// glass or native view, whose slot 20 is theirs).
+/// Whether an instance of `kind` takes a tag: what it is drawn of is its rect, its colour and its corners, or a
+/// picture's texture (kind 4; no glass or native view, whose slot 20 is theirs).
 fn cycle_takes(kind : Double) -> Bool {
-  kind == 0.0 || kind == 1.0 || kind == 2.0 || kind == 3.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 16.0
+  kind == 0.0 || kind == 1.0 || kind == 2.0 || kind == 3.0 || kind == 4.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 16.0
+}
+
+///|
+/// Where an instance of `kind` holds its tag: slot 20, none's for the marks of their own; a picture's (kind 4), whose
+/// slot 20 is its texture's, slot 7 (its blur's, none for a picture, read by no renderer for it).
+fn cycle_tag_slot(kind : Float) -> Int {
+  if kind == 4.0f { 7 } else { 20 }
 }
 
 ///|
@@ -178,10 +185,11 @@ fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool 
   let mut used = false
   for q in i0..<i1 {
     let b = q * inst_size
-    if cycle_takes(a[b + 5].to_double()) && !is_gradient_shape_inst(a, b) && a[b + 20] == 0.0f {
+    let s = b + cycle_tag_slot(a[b + 5])
+    if cycle_takes(a[b + 5].to_double()) && !is_gradient_shape_inst(a, b) && a[s] == 0.0f {
       used = true
       // Use the bits of a finite normal float, including for adjacent IDs above 2^24.
-      a[b + 20] = -Float::from_bits(0x3f800000 + tag)
+      a[s] = -Float::from_bits(0x3f800000 + tag)
     }
   }
   if used || cy.node is None {
@@ -193,8 +201,9 @@ fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool 
 ///|
 /// The tag instance `b` of `a` has (0: none).
 fn cycle_tag_of(a : FixedArray[Float], b : Int) -> Int {
-  if a[b + 20] < 0.0f && cycle_takes(a[b + 5].to_double()) && !is_gradient_shape_inst(a, b) {
-    (-a[b + 20]).to_bits() - 0x3f800000
+  let s = b + cycle_tag_slot(a[b + 5])
+  if a[s] < 0.0f && cycle_takes(a[b + 5].to_double()) && !is_gradient_shape_inst(a, b) {
+    (-a[s]).to_bits() - 0x3f800000
   } else {
     0
   }
@@ -371,7 +380,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
     let kind = a[b + 5]
     let mut pad = if kind == 2.0f { 3.0 * a[b + 7].to_double().abs() + 2.0 }
     else if kind == 0.0f { 1.0 + inst_tail_pad(a, b) }
-    else if kind == 16.0f { 1.0 }
+    else if kind == 16.0f || kind == 4.0f { 1.0 }
     else { 0.0 } // Line and shape instances already include the stroke.
     // (a perspective quad's 32 is its first corner's x, not a turn: its corners are where it is drawn already)
     let angle = if kind == 17.0f { 0.0 } else { a[b + 32].to_double() }
@@ -476,7 +485,7 @@ fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, Cycle
     if tag == 0 || cands.contains(tag) != of_cands {
       continue
     }
-    a[b + 20] = 0.0f
+    a[b + cycle_tag_slot(a[b + 5])] = 0.0f
     if turned.contains(tag) {
       // (drawn by the compositor, over all of it: nothing of it here, where it is, as it was)
       look_inst(a, b, look(alpha=0.0), 0.0, 0.0)
@@ -541,7 +550,8 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
       }
     }
     // These slots carry glyph sampling parameters or the kind-10 line/curve flag.
-    if kind != 1.0 && kind != 3.0 && kind != 7.0 && kind != 10.0 && kind != 16.0 {
+    // (a picture's 6 and 7 are none: its tag's, while it has one)
+    if kind != 1.0 && kind != 3.0 && kind != 4.0 && kind != 7.0 && kind != 10.0 && kind != 16.0 {
       a[b + 6] = (a[b + 6].to_double() * sm).to_float()
       a[b + 7] = (a[b + 7].to_double() * sm).to_float()
     }

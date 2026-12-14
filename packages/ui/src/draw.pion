@@ -1375,8 +1375,9 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
           a[b + 39] = a[b + 39] * smf
         }
       }
-      // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow
-      if kind != 5.0f && kind != 6.0f && kind != 17.0f {
+      // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow; a picture (kind 4)
+      // has neither (its 7 its cycle look's tag, while it has one: cycle_tag_slot)
+      if kind != 4.0f && kind != 5.0f && kind != 6.0f && kind != 17.0f {
         a[b + 6] = a[b + 6] * smf
         a[b + 7] = a[b + 7] * smf
       }
@@ -1957,7 +1958,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   for j in 0..<count {
     let b = base + j * inst_size
     if !live_tags && cycle_tag_of(a, b) > 0 {
-      a[b + 20] = 0.0f
+      a[b + cycle_tag_slot(a[b + 5])] = 0.0f
     }
     a[b] = a[b] + nxf
     a[b + 1] = a[b + 1] + nyf
