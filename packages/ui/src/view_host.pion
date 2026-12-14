@@ -1186,7 +1186,14 @@ fn view_words_style(tabular~ : Option[Bool] = Option::None, look? : view::WordsL
 /// breaks kept where `kept` (View::words_breaks).
 fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular? : Option[Bool], rtl~ : Bool = false, face~ : Int = 0) -> Rich {
   let tabular = match tabular { Some(v) => v, None => Option::None }
+  view_rich_in(runs, look, set, scale, kept, tabular, rtl, face, words_shaped_in.get())
+}
 
+///|
+/// view_rich's paragraph, what it is shaped in (`shaped_in`, words_shaped_in) given: the one way a node's words in
+/// pieces are made a paragraph, for the node (view_rich, read as it is laid out) and for what lays them out ahead of it
+/// (RichPrewarmSpec::of_words, read untracked).
+fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular : Option[Bool], rtl : Bool, face : Int, shaped_in : Int) -> Rich {
   // (in the face the nearest of what holds it says for words (View::words_face), each piece that says nothing of its
   // face, nor is code or `mono`: those kept as they say)
   let runs = words_face_runs(runs, face)
@@ -1220,7 +1227,7 @@ fn view_rich(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLo
     select: false,
     max_lines: look.max_lines,
     faces: if set.words { faces_style(true, 0) } else { view_words_style(tabular=tabular, look=look) },
-    shaped_in: words_shaped_in.get(),
+    shaped_in,
     cjk_override: set.cjk,
     code_cjk_override: set.code_cjk,
     rtl: rtl,
@@ -1254,7 +1261,14 @@ fn view_runs_laid(runs : Array[text::Run], look : view::WordsLook, set : view::R
   let tabular = match tabular { Some(v) => v, None => Option::None }
 
   let r = view_rich(runs, look, set, scale, kept, tabular=tabular, rtl=rtl.unwrap_or(false), face=face)
-  let lay = layout_rich(r, if r.wrap { w } else { 1.0e9 })
+  view_runs_cut(r, layout_rich(r, if r.wrap { w } else { 1.0e9 }), w)
+}
+
+///|
+/// A node's paragraph `r` laid out as `lay` (in `w`, or on one line where it does not wrap: view_runs_laid's) as it is
+/// drawn `w` wide: cut to it where one line is wider, after its last line where it is on more than it says, else as it
+/// is (and whether it was cut).
+fn view_runs_cut(r : Rich, lay : RichLayout, w : Double) -> (Rich, RichLayout, Bool) {
   if runs_over(r, lay, w) {
     let cut_r = cut_rich(Rich::{ ..r, max_lines: 1 }, lay, w)
     (cut_r, layout_rich(cut_r, 1.0e9), true)

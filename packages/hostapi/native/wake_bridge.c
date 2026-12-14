@@ -2,6 +2,10 @@
 // (runloop wake, host log, host-held picked file read/release, the system's idle seconds, and text shaped off the
 // app's thread).
 // Compatible with C11 (Clang/GCC on macOS, iOS, Linux, Android) and MSVC (Windows).
+// (POSIX's clocks and threads named under a strict -std=c11, for the prewarm shaper thread below)
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -498,4 +502,699 @@ int64_t invar_hostapi_env_get(const char *name, int64_t name_len, char *out, int
   size_t n = strlen(v);
   if ((int64_t)n <= cap && out && n > 0) memcpy(out, v, n);
   return (int64_t)n;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The host's own prewarm shaper thread (hostapi::prewarm_*, ui::RichPrewarmer::new): words shaped ahead off the frames'
+// thread with no World, no scope and no Pion closure. One background thread for the whole process, started by the
+// first batch submitted (none before: nothing to pay where nothing is shaped ahead) and asleep on a condition variable
+// whenever no batch waits (no CPU). It only reads and writes the plain C queues below and calls the installed
+// shaper (invar_hostapi_call_native_shape) into its own reused scratch; it wakes the frames
+// (invar_hostapi_call_native_wake) once per handle until the frames' thread takes what it answered.
+//
+// Each RichPrewarmer owns a handle (open > 0). A batch is (seq, gen, n words): the words copied in at submit, the
+// clusters copied out at take. cancel(h, floor) drops every batch numbered floor or less, waiting, being shaped (given
+// up between two words) or answered; close(h) drops all of them and the handle (one being shaped is let go by the
+// thread as it ends it). A handle holds at most PW_BYTES_MOST bytes, all it has allocated counted: words waiting or
+// being shaped, each batch's answer counts, and the clusters answered as allocated. A submit past it is refused (the
+// words are shaped on the frames' thread as ever); a word whose clusters would take it past it is answered -1. A batch
+// accepted is always answered (its counts allocated as it is accepted), unless cancelled or closed. Answers are taken
+// a bounded piece at a time (peek/take: at most so many words), so the frames' thread takes no more than it can afford.
+// ---------------------------------------------------------------------------------------------------------------------
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
+static INIT_ONCE g_pw_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_pw_mu;
+static CONDITION_VARIABLE g_pw_work;
+static CONDITION_VARIABLE g_pw_idle;
+static BOOL CALLBACK pw_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  InitializeCriticalSection(&g_pw_mu);
+  InitializeConditionVariable(&g_pw_work);
+  InitializeConditionVariable(&g_pw_idle);
+  return TRUE;
+}
+static void pw_lock(void) {
+  InitOnceExecuteOnce(&g_pw_once, pw_init_cb, NULL, NULL);
+  EnterCriticalSection(&g_pw_mu);
+}
+static void pw_unlock(void) { LeaveCriticalSection(&g_pw_mu); }
+static void pw_wait_work(void) { SleepConditionVariableCS(&g_pw_work, &g_pw_mu, INFINITE); }
+static void pw_signal_work(void) { WakeAllConditionVariable(&g_pw_work); }
+static void pw_signal_idle(void) { WakeAllConditionVariable(&g_pw_idle); }
+// (waits on the idle condition at most `ms`; returns 0 once the time is up)
+static int pw_wait_idle_ms(int64_t ms) {
+  return SleepConditionVariableCS(&g_pw_idle, &g_pw_mu, ms < 0 ? 0 : (DWORD)ms) ? 1 : 0;
+}
+static int64_t pw_now_ms(void) { return (int64_t)GetTickCount64(); }
+static void pw_run(void);
+static unsigned __stdcall pw_thread_main(void *arg) {
+  (void)arg;
+  pw_run();
+  return 0;
+}
+static int pw_thread_start(void) {
+  uintptr_t th = _beginthreadex(NULL, 0, pw_thread_main, NULL, 0, NULL);
+  if (th == 0) return 0;
+  CloseHandle((HANDLE)th);
+  return 1;
+}
+#else
+#include <errno.h>
+#include <pthread.h>
+#include <time.h>
+static pthread_mutex_t g_pw_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_pw_work = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_pw_idle = PTHREAD_COND_INITIALIZER;
+static void pw_lock(void) { pthread_mutex_lock(&g_pw_mu); }
+static void pw_unlock(void) { pthread_mutex_unlock(&g_pw_mu); }
+static void pw_wait_work(void) { pthread_cond_wait(&g_pw_work, &g_pw_mu); }
+static void pw_signal_work(void) { pthread_cond_broadcast(&g_pw_work); }
+static void pw_signal_idle(void) { pthread_cond_broadcast(&g_pw_idle); }
+static int pw_wait_idle_ms(int64_t ms) {
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  if (ms < 0) ms = 0;
+  ts.tv_sec += (time_t)(ms / 1000);
+  ts.tv_nsec += (long)((ms % 1000) * 1000000L);
+  if (ts.tv_nsec >= 1000000000L) {
+    ts.tv_sec += 1;
+    ts.tv_nsec -= 1000000000L;
+  }
+  return pthread_cond_timedwait(&g_pw_idle, &g_pw_mu, &ts) == ETIMEDOUT ? 0 : 1;
+}
+static int64_t pw_now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+}
+static void pw_run(void);
+static void *pw_thread_main(void *arg) {
+  (void)arg;
+  pw_run();
+  return NULL;
+}
+static int pw_thread_start(void) {
+  pthread_attr_t attr;
+  pthread_t th;
+  if (pthread_attr_init(&attr) != 0) return 0;
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int ok = pthread_create(&th, &attr, pw_thread_main, NULL) == 0;
+  pthread_attr_destroy(&attr);
+  return ok;
+}
+#endif
+
+// (what a handle may hold, all it has allocated counted)
+#define PW_BYTES_MOST ((int64_t)64 * 1024 * 1024)
+// (the most words in one batch, and in one word: as the Pion side asks, never more)
+#define PW_BATCH_MOST (1 << 20)
+#define PW_WORD_MOST (1 << 20)
+
+typedef struct pw_req {
+  int32_t off, len, weight, style;
+  double size;
+} pw_req;
+
+typedef struct pw_batch {
+  struct pw_batch *next;
+  int32_t seq, gen, n;
+  char *utf8;
+  pw_req *reqs;
+  // (the words' bytes as allocated: let go once shaped)
+  int64_t in_bytes;
+  // (all of it counted in its handle's bytes now)
+  int64_t held;
+  int32_t n_ans;
+  int32_t *ns;
+  double *data;
+  int64_t n_doubles, data_cap;
+  // (how far the frames' thread took it: words, doubles)
+  int32_t take_at;
+  int64_t take_d;
+} pw_batch;
+
+typedef struct pw_handle {
+  struct pw_handle *next;
+  int32_t id;
+  int closed, busy, wake_pending;
+  int32_t cancel_floor;
+  pw_batch *pend_head, *pend_tail;
+  pw_batch *done_head, *done_tail;
+  int32_t pend_n, done_n;
+  int64_t bytes;
+} pw_handle;
+
+static pw_handle *g_pw_handles = NULL;
+static int32_t g_pw_next_id = 0;
+static int g_pw_started = 0;
+static int32_t g_pw_slots = 0;
+static int64_t g_pw_wakes = 0;
+static int64_t g_pw_shaped = 0;
+static int g_pw_hold = 0, g_pw_held = 0;
+
+static void pw_batch_free(pw_batch *b) {
+  if (!b) return;
+  free(b->utf8);
+  free(b->reqs);
+  free(b->ns);
+  free(b->data);
+  free(b);
+}
+
+// (batch `b` of `h` let go, what it held given back, under the lock)
+static void pw_batch_let_go(pw_handle *h, pw_batch *b) {
+  h->bytes -= b->held;
+  pw_batch_free(b);
+}
+
+static pw_handle *pw_find(int32_t id) {
+  if (id <= 0) return NULL;
+  for (pw_handle *h = g_pw_handles; h; h = h->next) {
+    if (h->id == id) return h;
+  }
+  return NULL;
+}
+
+static void pw_unlink(pw_handle *h) {
+  pw_handle **p = &g_pw_handles;
+  while (*p && *p != h) p = &(*p)->next;
+  if (*p) *p = h->next;
+  h->next = NULL;
+}
+
+// (the handle's waiting and answered batches numbered `floor` or less let go, under the lock)
+static void pw_drop_upto(pw_handle *h, int32_t floor) {
+  pw_batch **p = &h->pend_head;
+  pw_batch *last = NULL;
+  while (*p) {
+    pw_batch *b = *p;
+    if (b->seq <= floor) {
+      *p = b->next;
+      h->pend_n -= 1;
+      pw_batch_let_go(h, b);
+    } else {
+      last = b;
+      p = &b->next;
+    }
+  }
+  h->pend_tail = last;
+  p = &h->done_head;
+  last = NULL;
+  while (*p) {
+    pw_batch *b = *p;
+    if (b->seq <= floor) {
+      *p = b->next;
+      h->done_n -= 1;
+      pw_batch_let_go(h, b);
+    } else {
+      last = b;
+      p = &b->next;
+    }
+  }
+  h->done_tail = last;
+  if (!h->done_head) h->wake_pending = 0;
+}
+
+// (the first handle with a batch waiting, moved to the end so handles take turns)
+static pw_handle *pw_pick(void) {
+  pw_handle **p = &g_pw_handles;
+  while (*p && ((*p)->closed || !(*p)->pend_head)) p = &(*p)->next;
+  pw_handle *h = *p;
+  if (!h) return NULL;
+  if (h->next) {
+    *p = h->next;
+    pw_handle **t = &g_pw_handles;
+    while (*t) t = &(*t)->next;
+    *t = h;
+    h->next = NULL;
+  }
+  return h;
+}
+
+// (the thread's own scratch grown to `need` doubles)
+static int pw_grow_scratch(double **buf, int64_t *cap, int64_t need) {
+  if (need <= *cap) return 1;
+  int64_t c = *cap < 256 ? 256 : *cap;
+  while (c < need) c *= 2;
+  double *nb = (double *)realloc(*buf, (size_t)c * sizeof(double));
+  if (!nb) return 0;
+  *buf = nb;
+  *cap = c;
+  return 1;
+}
+
+// (batch `b`'s answers grown to hold `need` doubles, the growth counted in its handle's bytes first: 0 where it would
+// take the handle past PW_BYTES_MOST, the answers past INT32_MAX doubles, or memory ran out)
+static int pw_reserve(pw_handle *h, pw_batch *b, int64_t need) {
+  if (need <= b->data_cap) return 1;
+  if (need > INT32_MAX) return 0;
+  int64_t c = b->data_cap < 256 ? 256 : b->data_cap;
+  while (c < need) c *= 2;
+  if (c > INT32_MAX) c = INT32_MAX;
+  pw_lock();
+  // (doubled where that fits within what the handle may hold, else just what is needed)
+  if (h->bytes + (c - b->data_cap) * (int64_t)sizeof(double) > PW_BYTES_MOST) c = need;
+  int64_t delta = (c - b->data_cap) * (int64_t)sizeof(double);
+  int ok = h->bytes + delta <= PW_BYTES_MOST;
+  if (ok) {
+    h->bytes += delta;
+    b->held += delta;
+  }
+  pw_unlock();
+  if (!ok) return 0;
+  double *nb = (double *)realloc(b->data, (size_t)c * sizeof(double));
+  if (!nb) {
+    pw_lock();
+    h->bytes -= delta;
+    b->held -= delta;
+    pw_unlock();
+    return 0;
+  }
+  b->data = nb;
+  b->data_cap = c;
+  return 1;
+}
+
+static void pw_run(void) {
+  double *scratch = NULL;
+  int64_t scratch_cap = 0;
+  pw_lock();
+  for (;;) {
+    pw_handle *h = pw_pick();
+    if (!h) {
+      pw_signal_idle();
+      pw_wait_work();
+      continue;
+    }
+    pw_batch *b = h->pend_head;
+    h->pend_head = b->next;
+    if (!h->pend_head) h->pend_tail = NULL;
+    b->next = NULL;
+    h->pend_n -= 1;
+    h->busy = 1;
+    pw_unlock();
+    for (int32_t i = 0; i < b->n; i++) {
+      pw_lock();
+      while (g_pw_hold) {
+        g_pw_held = 1;
+        pw_signal_idle();
+        pw_wait_work();
+      }
+      g_pw_held = 0;
+      int stop = h->closed || b->seq <= h->cancel_floor;
+      pw_unlock();
+      if (stop) break;
+      pw_req *q = &b->reqs[i];
+      int64_t need = 4 * ((int64_t)q->len + 1);
+      int32_t k = -1;
+      if (pw_grow_scratch(&scratch, &scratch_cap, need)) {
+        k = invar_hostapi_call_native_shape(b->utf8 + q->off, (int64_t)q->len, q->size, q->weight, q->style, scratch,
+                                            (int32_t)need, b->gen);
+        if (k < 0 || (int64_t)k * 4 > need) k = -1;
+      }
+      if (k > 0 && !pw_reserve(h, b, b->n_doubles + (int64_t)k * 4)) k = -1;
+      if (k > 0) {
+        memcpy(b->data + b->n_doubles, scratch, (size_t)k * 4 * sizeof(double));
+        b->n_doubles += (int64_t)k * 4;
+      }
+      b->ns[i] = k;
+      b->n_ans = i + 1;
+    }
+    free(b->utf8);
+    b->utf8 = NULL;
+    free(b->reqs);
+    b->reqs = NULL;
+    int wake = 0;
+    pw_lock();
+    g_pw_shaped += 1;
+    h->bytes -= b->in_bytes;
+    b->held -= b->in_bytes;
+    b->in_bytes = 0;
+    if (h->closed || b->seq <= h->cancel_floor) {
+      pw_batch_let_go(h, b);
+    } else {
+      if (h->done_tail) {
+        h->done_tail->next = b;
+      } else {
+        h->done_head = b;
+      }
+      h->done_tail = b;
+      h->done_n += 1;
+      if (!h->wake_pending) {
+        h->wake_pending = 1;
+        wake = 1;
+        g_pw_wakes += 1;
+      }
+    }
+    // (the wake given before the handle is at rest: waiting for it to rest is waiting for its wake too; never under
+    // the lock)
+    if (wake) {
+      pw_unlock();
+      invar_hostapi_call_native_wake();
+      pw_lock();
+    }
+    h->busy = 0;
+    if (h->closed) {
+      pw_unlink(h);
+      free(h);
+      g_pw_slots -= 1;
+    }
+    pw_signal_idle();
+  }
+}
+
+// A new handle (> 0); 0 where none can be made. No thread is started (the first submit starts it).
+int32_t invar_hostapi_prewarm_open(void) {
+  pw_handle *h = (pw_handle *)calloc(1, sizeof(pw_handle));
+  if (!h) return 0;
+  pw_lock();
+  if (g_pw_next_id == INT32_MAX) {
+    pw_unlock();
+    free(h);
+    return 0;
+  }
+  g_pw_next_id += 1;
+  h->id = g_pw_next_id;
+  h->cancel_floor = INT32_MIN;
+  h->next = g_pw_handles;
+  g_pw_handles = h;
+  g_pw_slots += 1;
+  pw_unlock();
+  return h->id;
+}
+
+// Batch `seq` of handle `h`: `n` words, word i the bytes [meta[4i], meta[4i] + meta[4i+1]) of `utf8` in weight
+// meta[4i+2], style meta[4i+3] and size sizes[i], shaped in glyph generation `gen`. All of it copied, and its answer
+// counts allocated now: a batch accepted is answered. Returns 1 when queued; 0 for a handle unknown or closed, or a
+// batch cancelled already; -1 where it is past what a handle may hold, the words are malformed, or memory or the
+// thread could not be had.
+int32_t invar_hostapi_prewarm_submit(int32_t hid, int32_t seq, int32_t gen, int32_t n, const char *utf8,
+                                     int64_t utf8_len, const int32_t *meta, const double *sizes) {
+  if (n <= 0 || n > PW_BATCH_MOST || utf8_len < 0 || utf8_len > PW_BYTES_MOST || !meta || !sizes ||
+      (utf8_len > 0 && !utf8))
+    return -1;
+  for (int32_t i = 0; i < n; i++) {
+    int64_t off = meta[4 * i], len = meta[4 * i + 1];
+    if (off < 0 || len < 0 || len > PW_WORD_MOST || off + len > utf8_len) return -1;
+  }
+  int64_t in_bytes = (utf8_len > 0 ? utf8_len : 1) + (int64_t)n * (int64_t)sizeof(pw_req);
+  // (the batch itself counted too: many small batches held to the same bound)
+  int64_t held = in_bytes + (int64_t)n * (int64_t)sizeof(int32_t) + (int64_t)sizeof(pw_batch);
+  if (held > PW_BYTES_MOST) return -1;
+  pw_lock();
+  pw_handle *h0 = pw_find(hid);
+  int32_t early = (!h0 || h0->closed || seq <= h0->cancel_floor) ? 0 : (h0->bytes + held > PW_BYTES_MOST ? -1 : 1);
+  pw_unlock();
+  if (early != 1) return early;
+  pw_batch *b = (pw_batch *)calloc(1, sizeof(pw_batch));
+  if (!b) return -1;
+  b->utf8 = (char *)malloc((size_t)(utf8_len > 0 ? utf8_len : 1));
+  b->reqs = (pw_req *)malloc((size_t)n * sizeof(pw_req));
+  b->ns = (int32_t *)calloc((size_t)n, sizeof(int32_t));
+  if (!b->utf8 || !b->reqs || !b->ns) {
+    pw_batch_free(b);
+    return -1;
+  }
+  if (utf8_len > 0) memcpy(b->utf8, utf8, (size_t)utf8_len);
+  for (int32_t i = 0; i < n; i++) {
+    b->reqs[i].off = meta[4 * i];
+    b->reqs[i].len = meta[4 * i + 1];
+    b->reqs[i].weight = meta[4 * i + 2];
+    b->reqs[i].style = meta[4 * i + 3];
+    b->reqs[i].size = sizes[i];
+  }
+  b->seq = seq;
+  b->gen = gen;
+  b->n = n;
+  b->in_bytes = in_bytes;
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  if (!h || h->closed || seq <= h->cancel_floor) {
+    pw_unlock();
+    pw_batch_free(b);
+    return 0;
+  }
+  if (h->bytes + held > PW_BYTES_MOST) {
+    pw_unlock();
+    pw_batch_free(b);
+    return -1;
+  }
+  if (!g_pw_started) {
+    if (!pw_thread_start()) {
+      pw_unlock();
+      pw_batch_free(b);
+      return -1;
+    }
+    g_pw_started = 1;
+  }
+  b->held = held;
+  h->bytes += held;
+  if (h->pend_tail) {
+    h->pend_tail->next = b;
+  } else {
+    h->pend_head = b;
+  }
+  h->pend_tail = b;
+  h->pend_n += 1;
+  pw_signal_work();
+  pw_unlock();
+  return 1;
+}
+
+// Every batch of handle `h` numbered `floor` or less dropped: waiting, being shaped (given up before its next word) or
+// answered and not taken (wholly or in part).
+void invar_hostapi_prewarm_cancel(int32_t hid, int32_t floor) {
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  if (h && !h->closed) {
+    if (floor > h->cancel_floor) h->cancel_floor = floor;
+    pw_drop_upto(h, h->cancel_floor);
+  }
+  pw_unlock();
+}
+
+// Handle `h` closed: every batch of it let go, and the handle (at once, or by the thread as it ends the batch of it
+// it is shaping). A handle unknown or closed already: nothing.
+void invar_hostapi_prewarm_close(int32_t hid) {
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  if (h && !h->closed) {
+    h->closed = 1;
+    pw_drop_upto(h, INT32_MAX);
+    h->wake_pending = 0;
+    if (!h->busy) {
+      pw_unlink(h);
+      free(h);
+      g_pw_slots -= 1;
+    }
+  }
+  pw_signal_idle();
+  pw_unlock();
+}
+
+// How many batches of handle `h` are answered and not wholly taken.
+int32_t invar_hostapi_prewarm_ready(int32_t hid) {
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  int32_t n = (h && !h->closed) ? h->done_n : 0;
+  pw_unlock();
+  return n;
+}
+
+// (the doubles the answers of words [at, at + m) of `b` take)
+static int64_t pw_piece_doubles(const pw_batch *b, int32_t at, int32_t m) {
+  int64_t d = 0;
+  for (int32_t i = at; i < at + m; i++) {
+    if (b->ns[i] > 0) d += (int64_t)b->ns[i] * 4;
+  }
+  return d;
+}
+
+// The next piece of the first batch of handle `h` answered and not wholly taken, of at most `max_words` words and
+// `max_doubles` doubles of clusters (one word at least, however long): out[0] its number, out[1] its generation, out[2] the first word of the piece, out[3] the piece's words,
+// out[4] their clusters' doubles, out[5] the batch's answers in all (fewer than its words: given up as it was shaped).
+// Returns 1, or 0 where none is.
+int32_t invar_hostapi_prewarm_peek(int32_t hid, int32_t max_words, int32_t max_doubles, int32_t *out) {
+  if (!out) return 0;
+  if (max_words < 1) max_words = 1;
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  pw_batch *b = (h && !h->closed) ? h->done_head : NULL;
+  if (b) {
+    int32_t left = b->n_ans - b->take_at;
+    int32_t m = 0;
+    int64_t d = 0;
+    while (m < left && m < max_words) {
+      int32_t k = b->ns[b->take_at + m];
+      int64_t wd = k > 0 ? (int64_t)k * 4 : 0;
+      if (m > 0 && d + wd > max_doubles) break;
+      d += wd;
+      m += 1;
+    }
+    out[0] = b->seq;
+    out[1] = b->gen;
+    out[2] = b->take_at;
+    out[3] = m;
+    out[4] = (int32_t)d;
+    out[5] = b->n_ans;
+  }
+  pw_unlock();
+  return b ? 1 : 0;
+}
+
+// The piece peek told of taken: words [at, at + m) of the first batch of handle `h` (it must be batch `seq`, taken as
+// far as `at`): each word's clusters' count (-1: none) to `ns`, their clusters one after another to `data` (room for
+// `data_cap`). The batch let go once its last piece is taken, and the frames' wake with it once nothing answered is
+// left, so the next answer wakes them again. Returns the words taken, or -1 (nothing taken).
+int32_t invar_hostapi_prewarm_take(int32_t hid, int32_t seq, int32_t at, int32_t m, int32_t *ns, double *data,
+                                   int32_t data_cap) {
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  pw_batch *b = (h && !h->closed) ? h->done_head : NULL;
+  if (!b || b->seq != seq || b->take_at != at || at < 0 || at > b->n_ans || m < 0 || m > b->n_ans - at ||
+      (m > 0 && !ns)) {
+    pw_unlock();
+    return -1;
+  }
+  int64_t d = pw_piece_doubles(b, at, m);
+  if (d > data_cap || (d > 0 && !data)) {
+    pw_unlock();
+    return -1;
+  }
+  if (m > 0) memcpy(ns, b->ns + at, (size_t)m * sizeof(int32_t));
+  if (d > 0) memcpy(data, b->data + b->take_d, (size_t)d * sizeof(double));
+  b->take_at += m;
+  b->take_d += d;
+  if (b->take_at >= b->n_ans) {
+    h->done_head = b->next;
+    if (!h->done_head) {
+      h->done_tail = NULL;
+      h->wake_pending = 0;
+    }
+    h->done_n -= 1;
+    pw_batch_let_go(h, b);
+  }
+  pw_unlock();
+  return m;
+}
+
+// The first batch of handle `h` answered (batch `seq`) let go untaken (its paragraphs gone). Returns 1, or 0 where it
+// is not the first.
+int32_t invar_hostapi_prewarm_skip(int32_t hid, int32_t seq) {
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  pw_batch *b = (h && !h->closed) ? h->done_head : NULL;
+  int32_t ok = b && b->seq == seq;
+  if (ok) {
+    h->done_head = b->next;
+    if (!h->done_head) {
+      h->done_tail = NULL;
+      h->wake_pending = 0;
+    }
+    h->done_n -= 1;
+    pw_batch_let_go(h, b);
+  }
+  pw_unlock();
+  return ok;
+}
+
+// The bytes handle `h` holds: all it allocated (words waiting or being shaped, answers not taken).
+int64_t invar_hostapi_prewarm_bytes(int32_t hid) {
+  pw_lock();
+  pw_handle *h = pw_find(hid);
+  int64_t n = h ? h->bytes : 0;
+  pw_unlock();
+  return n;
+}
+
+// How many times the thread woke the frames (in all, hostapi::wake_count adds it), and that count put back to 0.
+int64_t invar_hostapi_prewarm_wakes(void) {
+  pw_lock();
+  int64_t n = g_pw_wakes;
+  pw_unlock();
+  return n;
+}
+void invar_hostapi_prewarm_wakes_reset(void) {
+  pw_lock();
+  g_pw_wakes = 0;
+  pw_unlock();
+}
+
+// Whether the thread was started (1), and how many handles are held (open, or closed and being let go of).
+int32_t invar_hostapi_prewarm_started(void) {
+  pw_lock();
+  int32_t n = g_pw_started;
+  pw_unlock();
+  return n;
+}
+int32_t invar_hostapi_prewarm_slots(void) {
+  pw_lock();
+  int32_t n = g_pw_slots;
+  pw_unlock();
+  return n;
+}
+// How many batches the thread went through (shaped, given up or let go of), in all.
+int64_t invar_hostapi_prewarm_shaped(void) {
+  pw_lock();
+  int64_t n = g_pw_shaped;
+  pw_unlock();
+  return n;
+}
+
+// Waits at most `ms` till handle `h` has no batch waiting or being shaped, its wake given (h <= 0: no handle has);
+// returns 1 once so.
+int32_t invar_hostapi_prewarm_wait_idle(int32_t hid, int64_t ms) {
+  int64_t end = pw_now_ms() + ms;
+  pw_lock();
+  for (;;) {
+    int idle;
+    if (hid > 0) {
+      pw_handle *h = pw_find(hid);
+      idle = !h || (!h->pend_head && !h->busy);
+    } else {
+      idle = 1;
+      for (pw_handle *h = g_pw_handles; h; h = h->next) {
+        if (h->pend_head || h->busy) idle = 0;
+      }
+    }
+    if (idle) {
+      pw_unlock();
+      return 1;
+    }
+    int64_t left = end - pw_now_ms();
+    if (left <= 0) {
+      pw_unlock();
+      return 0;
+    }
+    pw_wait_idle_ms(left);
+  }
+}
+
+// (tests: the thread held before each word while `on`, and a wait of at most `ms` till it is held so)
+void invar_hostapi_prewarm_test_hold(int32_t on) {
+  pw_lock();
+  g_pw_hold = on ? 1 : 0;
+  if (!g_pw_hold) g_pw_held = 0;
+  pw_signal_work();
+  pw_unlock();
+}
+int32_t invar_hostapi_prewarm_test_wait_held(int64_t ms) {
+  int64_t end = pw_now_ms() + ms;
+  pw_lock();
+  while (!g_pw_held) {
+    int64_t left = end - pw_now_ms();
+    if (left <= 0) break;
+    pw_wait_idle_ms(left);
+  }
+  int32_t held = g_pw_held;
+  pw_unlock();
+  return held;
 }

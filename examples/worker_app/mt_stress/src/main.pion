@@ -137,10 +137,14 @@ pub fn main(world : World) -> Int {
   if prewarm < 0 {
     return 1
   }
+  let hosted = rich_prewarm_host_stress(world)
+  if hosted < 0 {
+    return 1
+  }
 
   io_println(
     world,
-    "OK rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=0 wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " prewarm_laid=" + prewarm.to_string(),
+    "OK rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=0 wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " prewarm_laid=" + prewarm.to_string() + " hosted_laid=" + hosted.to_string(),
   )
   0
 }
@@ -188,6 +192,52 @@ fn rich_prewarm_stress(world : World) -> Int {
     io_println(
       world,
       "FAIL prewarm laid=" + st.laid.to_string() + " kept=" + st.shapes_kept.to_string() + " off_thread=" + off_thread.to_string() + " submitted=" + st.submitted.to_string(),
+    )
+    return -1
+  }
+  st.laid
+}
+
+// `ui::RichPrewarmer::new()`: the same batches shaped on the host's own prewarm thread (no `scope`, no thread of the
+// app's) while the frames' thread submits, cancels and drains: no deadlock, every batch not cancelled laid out, and
+// `close` lets its handle go. Returns the paragraphs laid out (-1: failed).
+fn rich_prewarm_host_stress(world : World) -> Int {
+  let t = ui::Tester::new(fn(_) { () }, w=400.0, h=400.0)
+  t.detached_shaper(true)
+  t.frame()
+  let slots0 = hostapi::prewarm_slots()
+  let pw = ui::RichPrewarmer::new()
+  let batches = 60
+  let mut b = 0
+  while b < batches {
+    let specs : Array[ui::RichPrewarmSpec] = []
+    let mut j = 0
+    while j < 6 {
+      let words = "hosted " + b.to_string() + " row " + j.to_string() + " 滚入历史消息 with some words to wrap 😀"
+      specs.push(ui::RichPrewarmSpec::of_words([text::plain(words)], max_w=90.0 + j.to_double() * 7.0))
+      j += 1
+    }
+    pw.submit(specs) |> ignore
+    if b == batches / 2 {
+      pw.cancel_pending()
+    }
+    pw.drain(max_items=3) |> ignore
+    b += 1
+  }
+  let mut rounds = 0
+  while pw.pending() > 0 && rounds < 100000 {
+    hostapi::prewarm_wait_idle(0, 1000) |> ignore
+    pw.drain(max_items=64) |> ignore
+    rounds += 1
+  }
+  let left = pw.pending()
+  pw.close()
+  let st = pw.stats()
+  t.detached_shaper(false)
+  if left != 0 || st.laid <= 0 || st.shapes_kept <= 0 || hostapi::prewarm_slots() != slots0 || st.submitted != batches * 6 {
+    io_println(
+      world,
+      "FAIL hosted prewarm laid=" + st.laid.to_string() + " kept=" + st.shapes_kept.to_string() + " left=" + left.to_string() + " slots=" + hostapi::prewarm_slots().to_string(),
     )
     return -1
   }

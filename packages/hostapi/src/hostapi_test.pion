@@ -2123,3 +2123,332 @@ test "shape_detached: no shaper says -1, the native shaper answers off any threa
   debug_assert(!shape_detached_able(), "cleared by set_host_ext")
   test_shape_detached_reset()
 }
+
+fn pwt_words(texts : Array[String]) -> Array[PrewarmWord] {
+  let out : Array[PrewarmWord] = []
+  for t in texts {
+    out.push(PrewarmWord::{ text: t, size: 10.0, weight: 400, style: 0 })
+  }
+  out
+}
+
+fn pwt_seq(a : Option[PrewarmAnswer]) -> Option[Int] {
+  match a {
+    Some(x) => Some(x.seq)
+    None => None
+  }
+}
+
+fn pwt_begin() -> Unit {
+  set_host_ext(HostExt::noop())
+  reset_wake_count()
+  c_test_wake_reset_hostapi()
+  set_native_wake(c_test_wake_cb_ptr_hostapi())
+  test_shape_detached_reset()
+  set_native_shape(test_shape_detached_ptr())
+  test_shape_detached_set_gen(7)
+}
+
+fn pwt_end() -> Unit {
+  prewarm_test_hold(false)
+  set_host_ext(HostExt::noop())
+  test_shape_detached_reset()
+  reset_wake_count()
+  c_test_wake_reset_hostapi()
+}
+
+test "prewarm thread: open starts nothing, answers come back in order, one wake till taken, a generation gone says -1" {
+  pwt_begin()
+  let slots0 = prewarm_slots()
+  let started0 = prewarm_started()
+  let a = prewarm_open()
+  let b = prewarm_open()
+  debug_assert(a > 0 && b > 0 && a != b, "two handles: \{a} \{b}")
+  debug_assert(prewarm_slots() == slots0 + 2, "two slots held")
+  debug_assert(prewarm_started() == started0, "opening starts no thread")
+  debug_assert(prewarm_ready(a) == 0 && prewarm_take(a) is None, "nothing answered yet")
+  debug_assert(prewarm_submit(a, 1, 7, []) == 0, "no words: nothing queued")
+  debug_assert(prewarm_submit(a, 1, 7, pwt_words(["a 国\n", "xy"])) == 1, "batch 1 queued")
+  debug_assert(prewarm_submit(a, 2, 7, pwt_words(["z"])) == 1, "batch 2 queued")
+  debug_assert(prewarm_started(), "the first submit started the thread")
+  debug_assert(prewarm_wait_idle(a, 10000), "a shaped")
+  debug_assert(prewarm_ready(a) == 2 && prewarm_ready(b) == 0, "two answered for a, none for b")
+  debug_assert(c_test_wake_hits_hostapi() == 1L, "two answers, one native wake: \{c_test_wake_hits_hostapi()}")
+  debug_assert(wake_count() == 1, "counted by wake_count: \{wake_count()}")
+  debug_assert(prewarm_bytes(a) > 0L, "answers held")
+  match prewarm_take(a) {
+    Some(ans) => {
+      debug_assert(ans.seq == 1 && ans.gen == 7, "batch 1 first")
+      debug_assert(ans.ns.length() == 2 && ans.ns[0] == 4 && ans.ns[1] == 2, "4 and 2 clusters")
+      debug_assert(ans.data.length() == 24, "6 clusters' doubles: \{ans.data.length()}")
+      let d = ans.data
+      debug_assert(d[0] == 0.0 && d[1] == 1.0 && d[2] == 5.0 && d[3] == 97.0, "a: start 0, half an em, its key")
+      debug_assert(d[7] == -1.0, "a blank's key -1")
+      debug_assert(d[8] == 2.0 && d[10] == 10.0 && d[11] == 0x56FD.to_double(), "国: a whole em, its key")
+      debug_assert(d[14] == 0.0 && d[15] == -1.0, "a line end: no advance, key -1")
+      debug_assert(d[16] == 0.0 && d[19] == 120.0 && d[20] == 1.0 && d[23] == 121.0, "the second word's after it")
+    }
+    None => debug_assert(false, "batch 1 answered")
+  }
+  debug_assert(c_test_wake_hits_hostapi() == 1L, "still one wake while answers are left")
+  match prewarm_take(a) {
+    Some(ans) => debug_assert(ans.seq == 2 && ans.ns.length() == 1 && ans.ns[0] == 1, "batch 2 next")
+    None => debug_assert(false, "batch 2 answered")
+  }
+  debug_assert(prewarm_ready(a) == 0 && prewarm_bytes(a) == 0L, "all taken, nothing held")
+  // (taken empty: the next answer wakes the frames again)
+  debug_assert(prewarm_submit(a, 3, 7, pwt_words(["q"])) == 1, "batch 3 queued")
+  debug_assert(prewarm_wait_idle(a, 10000), "a shaped again")
+  debug_assert(c_test_wake_hits_hostapi() == 2L, "the next answer woke again")
+  // (asked in a generation gone: none of it)
+  debug_assert(prewarm_submit(a, 4, 6, pwt_words(["gone"])) == 1, "batch 4 queued")
+  debug_assert(prewarm_wait_idle(a, 10000), "a shaped batch 4")
+  debug_assert(pwt_seq(prewarm_take(a)) == Some(3), "batch 3")
+  match prewarm_take(a) {
+    Some(ans) => debug_assert(ans.seq == 4 && ans.ns.length() == 1 && ans.ns[0] == -1 && ans.data.length() == 0, "a generation gone: -1")
+    None => debug_assert(false, "batch 4 answered")
+  }
+  prewarm_close(a)
+  prewarm_close(b)
+  prewarm_close(b)
+  debug_assert(prewarm_slots() == slots0, "both let go")
+  debug_assert(prewarm_submit(a, 9, 7, pwt_words(["x"])) == 0 && prewarm_ready(a) == 0, "a closed handle takes nothing")
+  pwt_end()
+}
+
+test "prewarm thread: cancel gives up the batch being shaped and drops what waits, handles kept apart, close while shaping" {
+  pwt_begin()
+  let slots0 = prewarm_slots()
+  let a = prewarm_open()
+  let b = prewarm_open()
+  let calls0 = test_shape_detached_calls()
+  prewarm_test_hold(true)
+  debug_assert(prewarm_submit(a, 1, 7, pwt_words(["one", "two", "three"])) == 1, "a 1 queued")
+  debug_assert(prewarm_submit(a, 2, 7, pwt_words(["four"])) == 1, "a 2 queued")
+  debug_assert(prewarm_submit(a, 3, 7, pwt_words(["five"])) == 1, "a 3 queued")
+  debug_assert(prewarm_submit(b, 1, 7, pwt_words(["bee"])) == 1, "b 1 queued")
+  debug_assert(prewarm_test_wait_held(10000), "the thread caught before a word")
+  debug_assert(prewarm_bytes(a) > 0L, "a's waiting words held")
+  // (a's batch 1 is the one being shaped, or b's: a turn each; either way a 1 and 2 are dropped, a 3 and b kept)
+  prewarm_cancel(a, 2)
+  debug_assert(prewarm_submit(a, 2, 7, pwt_words(["again"])) == 0, "a batch cancelled already is refused")
+  prewarm_test_hold(false)
+  debug_assert(prewarm_wait_idle(0, 10000), "all shaped")
+  debug_assert(prewarm_ready(a) == 1 && prewarm_ready(b) == 1, "a 3 and b 1 answered alone")
+  debug_assert(pwt_seq(prewarm_take(a)) == Some(3), "a 3")
+  debug_assert(pwt_seq(prewarm_take(b)) == Some(1), "b 1: a's cancel did not reach b")
+  debug_assert(test_shape_detached_calls() - calls0 <= 3, "a cancelled batch given up: \{test_shape_detached_calls() - calls0} shapes")
+  // (closed while the thread shapes a batch of it: let go by the thread as it ends it, never woken for)
+  let wakes0 = c_test_wake_hits_hostapi()
+  prewarm_test_hold(true)
+  debug_assert(prewarm_submit(b, 2, 7, pwt_words(["b two", "b three"])) == 1, "b 2 queued")
+  debug_assert(prewarm_test_wait_held(10000), "held in b 2")
+  prewarm_close(b)
+  debug_assert(prewarm_slots() == slots0 + 2, "b held by the thread till it ends its batch")
+  prewarm_test_hold(false)
+  debug_assert(prewarm_wait_idle(0, 10000), "the thread at rest")
+  debug_assert(prewarm_slots() == slots0 + 1, "b let go by the thread")
+  debug_assert(c_test_wake_hits_hostapi() == wakes0, "no wake for a handle closed")
+  // (answers not taken let go at close)
+  debug_assert(prewarm_submit(a, 4, 7, pwt_words(["left"])) == 1, "a 4 queued")
+  debug_assert(prewarm_wait_idle(a, 10000), "a 4 shaped")
+  debug_assert(prewarm_ready(a) == 1, "a 4 answered")
+  prewarm_cancel(a, 4)
+  debug_assert(prewarm_ready(a) == 0 && prewarm_bytes(a) == 0L, "cancel drops what was answered")
+  debug_assert(prewarm_submit(a, 5, 7, pwt_words(["kept"])) == 1, "a 5 queued")
+  debug_assert(prewarm_wait_idle(a, 10000), "a 5 shaped")
+  prewarm_close(a)
+  debug_assert(prewarm_slots() == slots0, "all let go")
+  pwt_end()
+}
+
+test "prewarm thread: batches submitted and cancelled as it shapes, on three handles: no deadlock, nothing left" {
+  pwt_begin()
+  let slots0 = prewarm_slots()
+  let hs = [prewarm_open(), prewarm_open(), prewarm_open()]
+  let mut queued = 0
+  for i in 0..<300 {
+    let h = hs[i % 3]
+    let seq = i / 3 + 1
+    let words : Array[String] = []
+    for j in 0..<8 {
+      words.push("batch \{i} word \{j} 滚入 😀")
+    }
+    if prewarm_submit(h, seq, 7, pwt_words(words)) == 1 {
+      queued = queued + 1
+    }
+    if i % 7 == 0 {
+      prewarm_cancel(h, seq - 1)
+    }
+    if i % 5 == 0 {
+      while prewarm_take(hs[(i + 1) % 3]) is Some(_) {
+        ()
+      }
+    }
+    if i == 200 {
+      prewarm_close(hs[2])
+    }
+  }
+  debug_assert(queued >= 266, "every batch of an open handle queued: \{queued}")
+  debug_assert(prewarm_wait_idle(0, 20000), "all of it shaped")
+  let mut taken = 0
+  for h in [hs[0], hs[1]] {
+    while true {
+      match prewarm_take(h) {
+        Some(ans) => {
+          debug_assert(ans.ns.length() == 8, "each answer whole")
+          taken = taken + 1
+        }
+        None => break
+      }
+    }
+    debug_assert(prewarm_bytes(h) == 0L, "nothing held once taken")
+  }
+  debug_assert(taken > 0, "answers taken: \{taken}")
+  prewarm_close(hs[0])
+  prewarm_close(hs[1])
+  debug_assert(prewarm_slots() == slots0, "every handle let go")
+  pwt_end()
+}
+
+test "prewarm thread: a big batch taken a bounded piece at a time, its wake kept till the last, its bytes given back" {
+  pwt_begin()
+  let h = prewarm_open()
+  let words : Array[String] = []
+  for i in 0..<200 {
+    words.push("w\{i}")
+  }
+  debug_assert(prewarm_submit(h, 1, 7, pwt_words(words)) == 1, "200 words queued")
+  debug_assert(prewarm_wait_idle(h, 10000), "shaped")
+  let hits0 = c_test_wake_hits_hostapi()
+  let ats : Array[Int] = []
+  let mut words_taken = 0
+  let mut lasts = 0
+  while true {
+    match prewarm_take(h, max_words=64) {
+      Some(a) => {
+        debug_assert(a.seq == 1 && a.total == 200, "batch 1, 200 answers")
+        debug_assert(a.ns.length() <= 64, "a piece of 64 words at most: \{a.ns.length()}")
+        let mut d = 0
+        for k in a.ns {
+          d = d + k * 4
+        }
+        debug_assert(a.data.length() == d, "the piece's clusters: \{a.data.length()} vs \{d}")
+        ats.push(a.at)
+        words_taken = words_taken + a.ns.length()
+        if a.last {
+          lasts = lasts + 1
+        } else {
+          debug_assert(prewarm_ready(h) == 1, "the batch kept till its last piece")
+        }
+      }
+      None => break
+    }
+  }
+  debug_assert(ats == [0, 64, 128, 192], "taken from where the last piece ended: \{ats.length()}")
+  debug_assert(words_taken == 200 && lasts == 1, "every word once, one last piece")
+  debug_assert(prewarm_ready(h) == 0 && prewarm_bytes(h) == 0L, "let go with its last piece: \{prewarm_bytes(h)} bytes")
+  // (taken empty: the next answer wakes again)
+  debug_assert(prewarm_submit(h, 2, 7, pwt_words(["again"])) == 1, "batch 2 queued")
+  debug_assert(prewarm_wait_idle(h, 10000), "shaped")
+  debug_assert(c_test_wake_hits_hostapi() == hits0 + 1L, "woken again")
+  // (skipped untaken: let go, nothing held)
+  debug_assert(prewarm_submit(h, 3, 7, pwt_words(["skipped"])) == 1, "batch 3 queued")
+  debug_assert(prewarm_wait_idle(h, 10000), "shaped")
+  debug_assert(!prewarm_skip(h, 3), "batch 2 is first")
+  debug_assert(prewarm_skip(h, 2) && prewarm_skip(h, 3), "both let go untaken")
+  debug_assert(prewarm_ready(h) == 0 && prewarm_bytes(h) == 0L, "nothing held")
+  prewarm_close(h)
+  pwt_end()
+}
+
+test "prewarm thread: what a handle holds is bounded, words past it answered -1, a batch past it refused, all given back" {
+  pwt_begin()
+  let h = prewarm_open()
+  let sb = StringBuilder()
+  for _ in 0..<(1024 * 1024) {
+    sb.write_string("a")
+  }
+  let mega = sb.to_string()
+  // (each word's clusters take 32 MiB: the first kept, those after it past 64 MiB answered -1)
+  debug_assert(prewarm_submit(h, 1, 7, pwt_words([mega, mega, mega])) == 1, "three 1 MiB words queued")
+  debug_assert(prewarm_wait_idle(h, 20000), "shaped")
+  debug_assert(prewarm_bytes(h) <= 64L * 1024L * 1024L, "within 64 MiB: \{prewarm_bytes(h)}")
+  let ns : Array[Int] = []
+  while true {
+    match prewarm_take(h) {
+      Some(a) => {
+        for k in a.ns {
+          ns.push(k)
+        }
+      }
+      None => break
+    }
+  }
+  debug_assert(ns.length() == 3 && ns[0] == 1024 * 1024 && ns[1] == -1 && ns[2] == -1, "the first word's clusters, the rest -1")
+  debug_assert(prewarm_bytes(h) == 0L, "given back as taken")
+  // (words waiting count too: a batch past what is left refused, then all given back as cancelled)
+  let big : Array[String] = []
+  for _ in 0..<40 {
+    big.push(mega)
+  }
+  prewarm_test_hold(true)
+  debug_assert(prewarm_submit(h, 2, 7, pwt_words(big)) == 1, "40 MiB of words queued")
+  debug_assert(prewarm_bytes(h) > 40L * 1024L * 1024L, "counted as queued")
+  debug_assert(prewarm_submit(h, 3, 7, pwt_words(big)) == -1, "another 40 MiB refused")
+  debug_assert(prewarm_test_wait_held(10000), "held as it shapes")
+  prewarm_cancel(h, 3)
+  prewarm_test_hold(false)
+  debug_assert(prewarm_wait_idle(h, 20000), "the thread at rest")
+  debug_assert(prewarm_bytes(h) == 0L && prewarm_ready(h) == 0, "all given back: \{prewarm_bytes(h)}")
+  prewarm_close(h)
+  pwt_end()
+}
+
+test "prewarm thread: wait_idle returns only once the wake was given, batch after batch" {
+  pwt_begin()
+  let h = prewarm_open()
+  for i in 0..<200 {
+    let hits = c_test_wake_hits_hostapi()
+    debug_assert(prewarm_submit(h, i + 1, 7, pwt_words(["round \{i}"])) == 1, "queued")
+    debug_assert(prewarm_wait_idle(h, 10000), "shaped")
+    debug_assert(c_test_wake_hits_hostapi() == hits + 1L, "round \{i}: woken before at rest")
+    debug_assert(prewarm_take(h) is Some(_), "taken")
+  }
+  prewarm_close(h)
+  pwt_end()
+}
+
+test "prewarm thread: a piece bounded by its clusters' doubles too (a long word alone), a batch's own size held" {
+  pwt_begin()
+  let h = prewarm_open()
+  let sb = StringBuilder()
+  for _ in 0..<2000 {
+    sb.write_string("y")
+  }
+  let long = sb.to_string()
+  debug_assert(prewarm_submit(h, 1, 7, pwt_words([long, long, "a", "b", long])) == 1, "queued")
+  debug_assert(prewarm_wait_idle(h, 10000), "shaped")
+  let pieces : Array[Int] = []
+  while true {
+    match prewarm_take(h, max_words=64, max_doubles=4096) {
+      Some(a) => {
+        debug_assert(a.data.length() <= 4096 || a.ns.length() == 1, "within 4096 doubles, or one word alone")
+        pieces.push(a.ns.length())
+      }
+      None => break
+    }
+  }
+  debug_assert(pieces == [1, 1, 2, 1], "a long word each, the short ones together: \{pieces.length()}")
+  debug_assert(prewarm_bytes(h) == 0L, "given back")
+  // (a batch of one short word holds its own size besides its words)
+  prewarm_test_hold(true)
+  debug_assert(prewarm_submit(h, 2, 7, pwt_words(["c"])) == 1, "queued")
+  debug_assert(prewarm_bytes(h) >= 128L, "the batch itself counted: \{prewarm_bytes(h)}")
+  prewarm_cancel(h, 2)
+  prewarm_test_hold(false)
+  debug_assert(prewarm_wait_idle(h, 10000), "at rest")
+  debug_assert(prewarm_bytes(h) == 0L, "all given back")
+  prewarm_close(h)
+  pwt_end()
+}
