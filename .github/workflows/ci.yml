@@ -17,15 +17,17 @@ env:
 
 jobs:
   macos-gate:
-    # Whether macos-arm64 runs: every push to main; on a pull request, when it is labelled ci:macos (its author adds
-    # the label with `Ready for main:`, see MERGING.md, and the macos-ready workflow re-runs this job then), or when it
-    # touches a file only macOS can judge (scripts/ci-macos-relevant.py). The organisation has five hosted macOS
-    # runners in all; every other push of every pull request took one. Labels and files are read here, not from the
-    # event: a re-run sees the label added since. Any error reading them runs macOS.
+    # Whether macos-arm64 runs: on push to main, runs unless an identical-tree same-repo PR run already passed
+    # macos-arm64 and main's rolling caches are fresh (scripts/ci-main-reuse.py); on a pull request, when it is
+    # labelled ci:macos (its author adds the label with `Ready for main:`, see MERGING.md, and the macos-ready
+    # workflow re-runs this job then), or when it touches a file only macOS can judge (scripts/ci-macos-relevant.py).
+    # The organisation has five hosted macOS runners in all; every other push of every pull request took one. Labels
+    # and files are read here, not from the event: a re-run sees the label added since. Any error runs macOS.
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
@@ -37,7 +39,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci-macos-relevant.py
+          sparse-checkout: |
+            scripts/ci-macos-relevant.py
+            scripts/ci-main-reuse.py
           sparse-checkout-cone-mode: false
       - name: Decide
         id: decide
@@ -46,9 +50,23 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
         run: |
           python3 scripts/ci-macos-relevant.py --self-test
+          python3 scripts/ci-main-reuse.py --self-test
           decide() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "macos-arm64: $1 ($2)"; }
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if res=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" --jobs macos-arm64=run); then
+              val=$(printf '%s\n' "$res" | awk -F= '$1=="run"{print $2; exit}')
+              if [ "$val" = false ]; then
+                decide false "reused identical tree from same-repo PR run (main caches fresh)"
+                exit 0
+              fi
+            fi
+            decide true "push:main"
+            exit 0
+          fi
           if [ "$EVENT" != pull_request ]; then decide true "$EVENT"; exit 0; fi
           if ! labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then decide true "labels unreadable"; exit 0; fi
           if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
@@ -1024,7 +1042,71 @@ jobs:
             echo "::warning title=CI duration > 60s::macos-cas-seed took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
 
+  main-gate:
+    # Push-to-main reuse gate for Linux jobs. Skipped on pull_request so PR Linux jobs start with zero delay, and
+    # kept separate from macos-gate so macos-ready.yml re-running macos-gate never re-runs Linux jobs.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      linux_x86_64: ${{ steps.decide.outputs.linux_x86_64 }}
+      linux_web_android: ${{ steps.decide.outputs.linux_web_android }}
+      linux_static_js_java: ${{ steps.decide.outputs.linux_static_js_java }}
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout main reuse gate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-main-reuse.py
+          sparse-checkout-cone-mode: false
+
+      - name: Decide which Linux jobs to run on main
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          python3 scripts/ci-main-reuse.py --self-test
+          linux_x86_64=true
+          linux_web_android=true
+          linux_static_js_java=true
+          if out=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" \
+            --jobs linux-x86_64=linux_x86_64 linux-web-android=linux_web_android linux-static-js-java=linux_static_js_java); then
+            while IFS='=' read -r k v; do
+              case "$k" in
+                linux_x86_64) [ "$v" = false ] && linux_x86_64=false ;;
+                linux_web_android) [ "$v" = false ] && linux_web_android=false ;;
+                linux_static_js_java) [ "$v" = false ] && linux_static_js_java=false ;;
+              esac
+            done <<< "$out"
+          fi
+          {
+            echo "linux_x86_64=$linux_x86_64"
+            echo "linux_web_android=$linux_web_android"
+            echo "linux_static_js_java=$linux_static_js_java"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job main-gate duration: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::main-gate took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
+          fi
+
   linux-x86_64:
+    needs: [main-gate]
+    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_x86_64 == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -1815,6 +1897,8 @@ jobs:
           fi
 
   linux-web-android:
+    needs: [main-gate]
+    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_web_android == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -2175,6 +2259,8 @@ jobs:
           fi
 
   linux-static-js-java:
+    needs: [main-gate]
+    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_static_js_java == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:

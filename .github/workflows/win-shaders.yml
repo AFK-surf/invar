@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 1
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     outputs:
       shaders: ${{ steps.decide.outputs.shaders }}
@@ -34,6 +35,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             scripts/ci-win-relevant.py
+            scripts/ci-main-reuse.py
             .github/workflows/win-shaders.yml
 
       - name: Decide which Windows jobs to run
@@ -49,6 +51,7 @@ jobs:
         shell: bash
         run: |
           python3 scripts/ci-win-relevant.py --self-test
+          python3 scripts/ci-main-reuse.py --self-test
           run_both() {
             echo "Running both Windows jobs ($1)"
             printf 'shaders=true\nembed=true\n' >> "$GITHUB_OUTPUT"
@@ -81,10 +84,23 @@ jobs:
             run_both "$EVENT"
           fi
           [[ -s "$files" ]] || run_both "empty or incomplete comparison"
-          for job in shaders embed; do
-            run=$(python3 scripts/ci-win-relevant.py --job "$job" < "$files")
-            echo "$job=$run" | tee -a "$GITHUB_OUTPUT"
-          done
+          shaders=$(python3 scripts/ci-win-relevant.py --job shaders < "$files")
+          embed=$(python3 scripts/ci-win-relevant.py --job embed < "$files")
+          if [[ "$EVENT" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            reuse_args=()
+            [[ "$shaders" == true ]] && reuse_args+=(win-shaders=shaders)
+            [[ "$embed" == true ]] && reuse_args+=(win-embed-smoke=embed)
+            if [[ "${#reuse_args[@]}" -gt 0 ]]; then
+              if reuse_out=$(python3 scripts/ci-main-reuse.py --workflow win-shaders.yml --before "$BEFORE" --head "$HEAD" --jobs "${reuse_args[@]}"); then
+                while IFS='=' read -r k v; do
+                  [[ "$k" == shaders && "$v" == false ]] && shaders=false
+                  [[ "$k" == embed && "$v" == false ]] && embed=false
+                done <<< "$reuse_out"
+              fi
+            fi
+          fi
+          echo "shaders=$shaders" | tee -a "$GITHUB_OUTPUT"
+          echo "embed=$embed" | tee -a "$GITHUB_OUTPUT"
 
       - name: Check 60s duration target
         if: always()
