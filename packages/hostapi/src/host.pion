@@ -83,6 +83,9 @@ pub struct Host {
   pub mut render_composed : Option[(Int) -> Bool]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
+  // (font_metrics without the font a Han ideograph falls back to: -1 for its ascent and descent unless known already;
+  // none where the host has no cheaper way, font_metrics answering)
+  pub mut font_metrics_base : Option[(Double, Int, Int, FixedArray[Double]) -> Unit]
   // (the font's cap height at a size, weight and style, in points: font_cap_height; none where the host says nothing)
   pub mut font_cap_height : Option[(Double, Int, Int) -> Double]
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
@@ -454,6 +457,7 @@ pub fn Host::noop() -> Host {
     render_composed: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
+    font_metrics_base: Option::None,
     font_cap_height: Option::None,
     shape: fn(_, _, _, _, _) { 0 },
     text_key: fn(_, _, _, _) { 0 },
@@ -1000,7 +1004,7 @@ pub fn Host::lines_on_pixels(self : Host) -> Bool {
     Some(f) => f()
     Option::None => {
       let o = FixedArray::make(6, -1.0)
-      (self.font_metrics)(15.0, 400, 0, o)
+      self.font_metrics_base(15.0, 400, 0, o)
       o[5] == 1.0
     }
   }
@@ -1720,6 +1724,23 @@ pub fn wake_after(ms : Double) -> Unit {
 /// where not (six numbers in `out`).
 pub fn font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   (current.v.font_metrics)(size, weight, style, out)
+}
+
+///|
+/// font_metrics without loading the font a Han ideograph falls back to: the same ascent, descent, line height and
+/// sixth number, but -1 for the fallback's ascent and descent unless the host knows them already (so a caller asks
+/// font_metrics for them only once Han is measured). A host with no cheaper way answers font_metrics.
+pub fn font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
+  current.v.font_metrics_base(size, weight, style, out)
+}
+
+///|
+/// This host's font_metrics_base: its font_metrics where it says none.
+pub fn Host::font_metrics_base(self : Host, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
+  match self.font_metrics_base {
+    Some(f) => f(size, weight, style, out)
+    Option::None => (self.font_metrics)(size, weight, style, out)
+  }
 }
 
 ///|

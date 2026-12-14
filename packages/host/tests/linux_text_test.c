@@ -398,6 +398,22 @@ static void cap_height(void) {
   check(semi > 0.6 * 11.0 && semi < 0.8 * 11.0, "11pt semibold cap height %g not 0.6..0.8 em", semi);
 }
 
+// mb_host_font_metrics_base: the font's own ascent, descent, line and sixth number as mb_host_font_metrics says
+// them, to the bit, without the face Han falls back to (no zh-cn fontset loaded): its ascent and descent -1.
+static void metrics_base(void) {
+  static const double sz[3] = {15.0, 17.0, 12.5};
+  static const int wt[3] = {400, 600, 400}, st[3] = {0, 1, 2};
+  for (int i = 0; i < 3; i++) {
+    double b[6], m[6];
+    mb_host_font_metrics_base(sz[i], wt[i], st[i], b);
+    mb_host_font_metrics(sz[i], wt[i], st[i], m);
+    check(b[0] == m[0] && b[1] == m[1] && b[2] == m[2] && b[5] == m[5], "style %d: _base %g %g %g %g, full %g %g %g %g",
+          i, b[0], b[1], b[2], b[5], m[0], m[1], m[2], m[5]);
+    check(b[3] == -1.0 && b[4] == -1.0, "style %d: _base said Han's %g %g", i, b[3], b[4]);
+    check(m[3] > 0 && m[4] > 0, "style %d: full Han's %g %g", i, m[3], m[4]);
+  }
+}
+
 int main(void) {
   ligatures_before_init();
   face_slots();
@@ -405,6 +421,7 @@ int main(void) {
   atlas_put_and_picture();
   local_fonts();
   cap_height();
+  metrics_base();
   if (failures) {
     fprintf(stderr, "linux_text_test: %d failure(s)\n", failures);
     return 1;

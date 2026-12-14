@@ -678,6 +678,24 @@ final class MBText {
         return r.top < 0f ? -r.top / d : -1.0;
     }
 
+    /**
+     * {@link #fontMetrics} without the font a Han ideograph is drawn in (android_host.c mb_host_font_metrics_base):
+     * its ascent and descent -1, asked of fontMetrics once Han is measured, so a start with no Chinese on it measures
+     * no Noto Sans CJK run (nor builds a StaticLayout below API 34).
+     */
+    static void fontMetricsBase(double size, int weight, int style, double[] out) {
+        float d = density();
+        Paint p = paint((float) size * d, weight, style);
+        Paint.FontMetricsInt m = p.getFontMetricsInt();
+        out[0] = -m.ascent / d;
+        out[1] = m.descent / d;
+        out[2] = Math.round(size * 1.42);
+        out[3] = -1;
+        out[4] = -1;
+        // lines set on whole pixels, as StaticLayout sets them
+        out[5] = 1;
+    }
+
     static void fontMetrics(double size, int weight, int style, double[] out) {
         // in whole pixels, as android.text.StaticLayout (and so Compose) sets a line by them
         float d = density();

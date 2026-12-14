@@ -847,16 +847,18 @@ extern "C" double mb_host_font_cap_height(double size, int32_t weight, int32_t s
   return size > 0 && cap > 0 && m.designUnitsPerEm > 0 ? size * cap / m.designUnitsPerEm : -1.0;
 }
 
-extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
+// The face's own line (ascent, descent, line height: out[0..2]) and its design metrics in `mo`, whether it has Han in
+// `han` (mb_host_font_metrics and its _base).
+static void own_metrics(double size, int32_t weight, int32_t style, double *out, DWRITE_FONT_METRICS *mo, bool *han) {
   init();
   DWRITE_FONT_METRICS m = {};
   m.designUnitsPerEm = 2048;
   m.ascent = 2210;
   m.descent = 514;
   int face = face_id(style);
-  bool han = false;
-  if (face) family_metrics(faces[face].family, weight, style, &m, faces[face].fc, &han);
-  else family_metrics((style & 2) ? MONO : (style & 4) ? SERIF : FAMILY, weight, style, &m, NULL, &han);
+  *han = false;
+  if (face) family_metrics(faces[face].family, weight, style, &m, faces[face].fc, han);
+  else family_metrics((style & 2) ? MONO : (style & 4) ? SERIF : FAMILY, weight, style, &m, NULL, han);
   // (centred on its capitals' ink, H's; on the face's cap height where it has no H)
   double em = m.designUnitsPerEm, a = m.ascent, d = m.descent, above = m.capHeight, below = 0.0;
   const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : FAMILY;
@@ -865,6 +867,15 @@ extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style,
   out[0] = size * a / em;
   out[1] = size * d / em;
   out[2] = round(size * 1.42);
+  *mo = m;
+}
+
+extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
+  DWRITE_FONT_METRICS m = {};
+  bool han = false;
+  own_metrics(size, weight, style, out, &m, &han);
+  int face = face_id(style);
+  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : FAMILY;
   // the face a Han ideograph is drawn in: a line with Chinese in it is measured by the taller of the two (as
   // apple_text.m asks Core Text for 国's): the face's own where it has Han (Noto Sans SC, LXGW WenKai, SimSun), else
   // the one Han falls back to (Chinese Windows' UI font)
@@ -876,6 +887,17 @@ extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style,
   centred_line(h.ascent, h.descent, habove, hbelow, &ha, &hd);
   out[3] = size * ha / h.designUnitsPerEm;
   out[4] = size * hd / h.designUnitsPerEm;
+  out[5] = 0;  // lines as asked, not on whole pixels
+}
+
+// mb_host_font_metrics without the face Han is drawn in (Microsoft YaHei UI not opened, no ideograph's ink measured):
+// its ascent and descent -1, asked of mb_host_font_metrics once Han is measured.
+extern "C" void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
+  DWRITE_FONT_METRICS m = {};
+  bool han = false;
+  own_metrics(size, weight, style, out, &m, &han);
+  out[3] = -1.0;
+  out[4] = -1.0;
   out[5] = 0;  // lines as asked, not on whole pixels
 }
 

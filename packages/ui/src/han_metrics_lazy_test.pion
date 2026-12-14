@@ -1,0 +1,232 @@
+// The font a Han ideograph falls back to measured only once Han is (hostapi::font_metrics_base, ensure_cjk_metrics): a
+// start with no Chinese on it asks the host's font_metrics nothing (its CJK fallback font never loaded: PingFang, Noto
+// Sans CJK, Microsoft YaHei UI), only font_metrics_base; Chinese asks it once a font, and is set to the bit as when
+// every font's Han fallback was measured with it; lines set as a browser sets them ask it nothing; a host that says no
+// font_metrics_base is asked font_metrics, as before.
+
+///|
+fn hml_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("han_metrics_lazy_test: " + msg)
+  }
+}
+
+///|
+/// A host's metrics where every number differs by size, weight and style, its Han fallback taller than its own font.
+fn hml_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
+  let st = (style % 13).to_double() * 0.031 + (weight / 100).to_double() * 0.013
+  out[0] = size * (0.913 + st)
+  out[1] = size * (0.237 + st / 2.0)
+  out[2] = size * 1.173 + st
+  out[3] = size * (1.119 + st)
+  out[4] = size * (0.311 + st)
+  out[5] = 0.0
+}
+
+///|
+/// The calls a host was asked: font_metrics' (full) and font_metrics_base's (base), and the sizes font_metrics was
+/// asked of.
+struct HmlCalls {
+  mut full : Int
+  mut base : Int
+  full_sizes : Array[Double]
+}
+
+///|
+/// The Tester's host given hml_metrics as font_metrics and, where `lazy`, font_metrics_base (its Han fallback's -1),
+/// each counted; what it had before given back by the function returned.
+fn hml_host(calls : HmlCalls, lazy : Bool) -> () -> Unit {
+  let host = hostapi::host()
+  let metrics_was = host.font_metrics
+  let base_was = host.font_metrics_base
+  host.font_metrics = fn(size, weight, style, out) {
+    calls.full = calls.full + 1
+    calls.full_sizes.push(size)
+    hml_metrics(size, weight, style, out)
+  }
+  host.font_metrics_base = if lazy {
+    Some(fn(size, weight, style, out) {
+      calls.base = calls.base + 1
+      hml_metrics(size, weight, style, out)
+      out[3] = -1.0
+      out[4] = -1.0
+    })
+  } else {
+    Option::None
+  }
+  words_forgotten()
+  fn() {
+    host.font_metrics = metrics_was
+    host.font_metrics_base = base_was
+    words_forgotten()
+  }
+}
+
+///|
+fn hml_calls() -> HmlCalls {
+  HmlCalls::{ full: 0, base: 0, full_sizes: [] }
+}
+
+///|
+/// A layout's line height, ascent and height, as bits.
+fn hml_layout(text : String, size : Double, style : Int) -> (Int64, Int64, Int64) {
+  let tl = layout_text(text, size, 400, 1000.0, true, style=style)
+  (tl.line_h.to_bits(), tl.ascent.to_bits(), tl.h.to_bits())
+}
+
+///|
+/// What Chinese words are measured by, with the host's font_metrics_base (`lazy`) and without: their layouts in two
+/// styles, line_metrics and han_metrics of two fonts, rich_line_metrics of a third.
+fn hml_cjk_numbers(lazy : Bool) -> (Array[Int64], Int) {
+  let calls = hml_calls()
+  let done = hml_host(calls, lazy)
+  let out : Array[Int64] = []
+  let (a, b, c) = hml_layout("ab\u{4E2D}\u{6587}", 15.0, 0)
+  out.push(a)
+  out.push(b)
+  out.push(c)
+  let (a, b, c) = hml_layout("\u{4E2D}\u{6587} 12", 13.0, hostapi::style_mono | hostapi::style_tabular)
+  out.push(a)
+  out.push(b)
+  out.push(c)
+  let (la, ld) = line_metrics(17.0, 600, true, style=hostapi::style_italic)
+  out.push(la.to_bits())
+  out.push(ld.to_bits())
+  let (ha, hd) = han_metrics(17.0, 600, style=hostapi::style_italic)
+  out.push(ha.to_bits())
+  out.push(hd.to_bits())
+  let (ha, hd) = han_metrics(21.0, 400)
+  out.push(ha.to_bits())
+  out.push(hd.to_bits())
+  let (ra, rd) = rich_line_metrics(all_metrics(19.0, 700, 0), 19.0, 700, true, 0, Option::None)
+  out.push(ra.to_bits())
+  out.push(rd.to_bits())
+  let full = calls.full
+  done()
+  (out, full)
+}
+
+///|
+/// A Tester showing `runs` (a paragraph at `size`), its host counted.
+fn hml_rich(runs : Array[text::Run], size : Double, calls : HmlCalls) -> Unit {
+  let on = signals::ref_new(false)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if on.v {
+        c.column(w=Size::Px(400.0), fn() {
+          c.rich(runs, size=size) |> ignore
+        }) |> ignore
+      }
+    },
+    w=450.0,
+    h=300.0,
+  )
+  let done = hml_host(calls, true)
+  on.v = true
+  t.frame()
+  done()
+  t.dispose()
+}
+
+test "han metrics lazy: Latin words ask the host's font_metrics nothing, only font_metrics_base" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  set_web_lines(false)
+  let calls = hml_calls()
+  let done = hml_host(calls, true)
+  let _ = layout_text("Settings and more", 15.0, 400, 1000.0, true)
+  let _ = layout_text("let x = 12;", 13.0, 400, 1000.0, true, style=hostapi::style_mono | hostapi::style_tabular)
+  let (a, d) = line_metrics(17.0, 600, false)
+  let (fa, fd, _) = font_metrics(17.0, 600)
+  hml_check(a == fa && d == fd, "line_metrics(false): the font's own")
+  let cap = cap_height(15.0, 400)
+  hml_check(cap > 0.0, "cap_height \{cap}")
+  hml_check(!whole_pixel_lines(15.0, 400), "whole_pixel_lines")
+  hml_check(!hostapi::host().lines_on_pixels(), "lines_on_pixels")
+  hml_check(calls.full == 0, "Latin asked font_metrics \{calls.full} times")
+  hml_check(calls.base > 0, "font_metrics_base never asked")
+  done()
+  t.dispose()
+  // a paragraph of Latin runs, drawn
+  let calls = hml_calls()
+  hml_rich([text::plain("open "), text::span("the settings", weight=700)], 15.0, calls)
+  hml_check(calls.full == 0, "a Latin paragraph asked font_metrics \{calls.full} times")
+  hml_check(calls.base > 0, "a Latin paragraph: font_metrics_base never asked")
+}
+
+test "han metrics lazy: Chinese asks font_metrics once a font, its numbers to the bit as measured eagerly" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
+  set_web_lines(false)
+  let (lazy, lazy_full) = hml_cjk_numbers(true)
+  let (eager, _) = hml_cjk_numbers(false)
+  hml_check(lazy.length() == eager.length(), "as many numbers")
+  for i in 0..<lazy.length() {
+    hml_check(lazy[i] == eager[i], "number \{i}: \{lazy[i]} lazily, \{eager[i]} eagerly")
+  }
+  // (15/0, 13/mono, 17/600 italic, 21/400, 19/700: five fonts, each asked once however often its Han is measured)
+  hml_check(lazy_full == 5, "font_metrics asked \{lazy_full} times for five fonts")
+  // asked again: nothing more
+  let calls = hml_calls()
+  let done = hml_host(calls, true)
+  let _ = layout_text("\u{4E2D}\u{6587}", 15.0, 400, 1000.0, true)
+  let _ = han_metrics(15.0, 400)
+  let _ = line_metrics(15.0, 400, true)
+  let _ = layout_text("\u{56FD}\u{5BB6} more", 15.0, 400, 1000.0, true)
+  hml_check(calls.full == 1, "one font's Han asked \{calls.full} times")
+  // the metrics forgotten (words_forgotten, as a face changes): asked again, once
+  words_forgotten()
+  let _ = layout_text("\u{4E2D}\u{6587}", 15.0, 400, 1000.0, true)
+  let _ = han_metrics(15.0, 400)
+  hml_check(calls.full == 2, "forgotten: asked \{calls.full} times in all")
+  done()
+  t.dispose()
+  // a paragraph with Chinese in it, drawn: its font's Han asked once
+  let calls = hml_calls()
+  hml_rich([text::plain("see "), text::plain("\u{8BBE}\u{7F6E}")], 23.0, calls)
+  let mut n23 = 0
+  for s in calls.full_sizes {
+    if s == 23.0 {
+      n23 = n23 + 1
+    }
+  }
+  hml_check(n23 == 1, "a paragraph with Chinese asked its font's Han \{n23} times")
+}
+
+test "han metrics lazy: lines set as a browser sets them ask font_metrics nothing, Chinese and all" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
+  set_web_lines(true)
+  let calls = hml_calls()
+  let done = hml_host(calls, true)
+  let _ = layout_text("ab\u{4E2D}\u{6587}", 15.0, 400, 1000.0, true)
+  let _ = line_metrics(17.0, 600, true)
+  hml_check(calls.full == 0, "web lines asked font_metrics \{calls.full} times")
+  set_web_lines(false)
+  done()
+  t.dispose()
+}
+
+test "han metrics lazy: a host with no font_metrics_base is asked font_metrics, as before" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  set_web_lines(false)
+  let calls = hml_calls()
+  let done = hml_host(calls, false)
+  let _ = layout_text("Settings", 15.0, 400, 1000.0, true)
+  hml_check(calls.full == 1 && calls.base == 0, "font_metrics \{calls.full}, base \{calls.base}")
+  // (its Han's known already: not asked again)
+  let _ = layout_text("\u{4E2D}\u{6587}", 15.0, 400, 1000.0, true)
+  let _ = han_metrics(15.0, 400)
+  hml_check(calls.full == 1, "Han asked again: \{calls.full}")
+  let o = FixedArray::make(6, 0.0)
+  let want = FixedArray::make(6, 0.0)
+  hml_metrics(15.0, 400, 0, want)
+  hostapi::font_metrics_base(15.0, 400, 0, o)
+  hml_check(calls.full == 2 && o[3] == want[3] && o[4] == want[4], "hostapi::font_metrics_base fell back: \{calls.full} \{o[3]}")
+  hml_check(hostapi::Host::noop().font_metrics_base is Option::None, "Host::noop says no font_metrics_base")
+  done()
+  t.dispose()
+}

@@ -109,6 +109,7 @@ pub fn native_host() -> hostapi::Host {
   h.render_composed = Some(fn(wid : Int) -> Bool { platform() != 3 || windows(17, wid, "") != 0 })
   h.wake_after = wake_after
   h.font_metrics = font_metrics
+  h.font_metrics_base = Some(font_metrics_base)
   h.font_cap_height = Some(font_cap_height)
   h.shape = shape
   h.text_key = text_key

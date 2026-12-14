@@ -2547,6 +2547,21 @@ static void test_cap_height(void) {
   CHECK(semi > 0.6 * 11.0 && semi < 0.8 * 11.0);
 }
 
+// mb_host_font_metrics_base: the face's own ascent, descent, line and sixth number as mb_host_font_metrics says them,
+// to the bit, without the face Han is drawn in (Microsoft YaHei UI not opened): its ascent and descent -1.
+static void test_metrics_base(void) {
+  static const double sz[3] = {15.0, 17.0, 12.5};
+  static const int wt[3] = {400, 600, 400}, st[3] = {0, 1, 2};
+  for (int i = 0; i < 3; i++) {
+    double b[6], m[6];
+    mb_host_font_metrics_base(sz[i], wt[i], st[i], b);
+    mb_host_font_metrics(sz[i], wt[i], st[i], m);
+    CHECK(b[0] == m[0] && b[1] == m[1] && b[2] == m[2] && b[5] == m[5]);
+    CHECK(b[3] == -1.0 && b[4] == -1.0);
+    CHECK(m[3] > 0 && m[4] > 0);
+  }
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -2562,6 +2577,7 @@ int main(void) {
   test_cross_phase_bounds_reuse();
   test_diagonal_fractions();
   test_cap_height();
+  test_metrics_base();
   test_face_slots_32_and_ligatures();
   test_shape_cache_parity();
   test_perf70_ab_bench();

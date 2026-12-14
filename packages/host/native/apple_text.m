@@ -222,7 +222,7 @@ typedef struct {
   uint64_t used;  // when last asked (font_tick, 64 bits: never wraps): the least recently used let go first
   CTFontRef font;
   double metrics[6];
-  uint8_t metrics_ready;
+  uint8_t metrics_ready;  // 1: its own metrics measured (metrics[0..2, 5]); 2: Han's fallback's (metrics[3..4])
   // (its cap height, mb_host_font_cap_height, once asked)
   uint8_t cap_ready;
   double cap_height;
@@ -611,29 +611,58 @@ static CTFontRef font_for(double size, int weight, int style) {
   return font_entry_for(size, weight, style)->font;
 }
 
-void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
-  font_entry *fe = font_entry_for(size, weight, style);
-  if (!fe->metrics_ready) {
+// An entry's own metrics (its ascent, descent, line and whether lines are on whole pixels: metrics_ready bit 1),
+// measured once; the font Han falls back to not asked (bit 2: font_entry_han_metrics).
+static void font_entry_base_metrics(font_entry *fe) {
+  if (!(fe->metrics_ready & 1)) {
     CTFontRef f = fe->font;
     double *m = fe->metrics;
     m[0] = CTFontGetAscent(f);
     m[1] = CTFontGetDescent(f);
-    m[2] = round(size * 1.42);
-    // the font a Han ideograph falls back to: a line with Chinese in it is measured by the taller of the two (the
-    // system font's is .PingFangUITextSC, made to the San Francisco's ascent and descent: the same numbers, macOS 26).
-    // A face given is measured by what it fell back to before its Han was drawn as the system's (face_font's
-    // `cascade`): its lines as tall as they were.
+    m[2] = round(fe->size * 1.42);
+    m[5] = 0;  // lines as asked, not on whole pixels
+    fe->metrics_ready |= 1;
+  }
+}
+
+// The ascent and descent of the font a Han ideograph falls back to (metrics_ready bit 2), measured once: a line with
+// Chinese in it is measured by the taller of the two (the system font's is .PingFangUITextSC, made to the San
+// Francisco's ascent and descent: the same numbers, macOS 26). A face given is measured by what it fell back to
+// before its Han was drawn as the system's (face_font's `cascade`): its lines as tall as they were. Loading that font
+// is dear (PingFang's tables), so it is asked only once Han is measured (mb_host_font_metrics, not _base).
+static void font_entry_han_metrics(font_entry *fe) {
+  if (!(fe->metrics_ready & 2)) {
+    CTFontRef f = fe->font;
+    double *m = fe->metrics;
     int face = face_id(fe->style);
-    CTFontRef plain = face ? face_font(face, size, weight, false, false, false, (fe->style & 2) != 0, false) : NULL;
+    CTFontRef plain = face ? face_font(face, fe->size, fe->weight, false, false, false, (fe->style & 2) != 0, false) : NULL;
     CTFontRef han = CTFontCreateForString(plain ? plain : f, CFSTR("\u56FD"), CFRangeMake(0, 1));
     if (plain) CFRelease(plain);
     m[3] = han ? CTFontGetAscent(han) : m[0];
     m[4] = han ? CTFontGetDescent(han) : m[1];
     if (han) CFRelease(han);
-    m[5] = 0;  // lines as asked, not on whole pixels
-    fe->metrics_ready = 1;
+    fe->metrics_ready |= 2;
   }
+}
+
+void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
+  font_entry *fe = font_entry_for(size, weight, style);
+  font_entry_base_metrics(fe);
+  font_entry_han_metrics(fe);
   memcpy(out, fe->metrics, sizeof(fe->metrics));
+}
+
+// mb_host_font_metrics without the font Han falls back to: its ascent and descent -1 unless measured already.
+void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
+  font_entry *fe = font_entry_for(size, weight, style);
+  font_entry_base_metrics(fe);
+  const double *m = fe->metrics;
+  out[0] = m[0];
+  out[1] = m[1];
+  out[2] = m[2];
+  out[3] = (fe->metrics_ready & 2) ? m[3] : -1.0;
+  out[4] = (fe->metrics_ready & 2) ? m[4] : -1.0;
+  out[5] = m[5];
 }
 
 // The font's cap height (how far over the baseline its capitals' flat tops stand, as the font says it), in points:

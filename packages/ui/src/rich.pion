@@ -1275,6 +1275,7 @@ fn rich_line_metrics(m : FontMetrics, size : Double, weight : Int, cjk : Bool, s
   if web_lines.v {
     (a.round(), d.round())
   } else if cjk {
+    ensure_cjk_metrics(m, size, weight, style)
     (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
   } else {
     (a, d)

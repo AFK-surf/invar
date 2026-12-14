@@ -485,14 +485,21 @@ static PangoLayout *make_layout(const char *s, int n, double size, int weight, i
 
 static double metric(int v) { return v / (double)PANGO_SCALE; }
 
-void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
-  init();
-  PangoFontDescription *d = desc_for(size, weight, style);
+// The font's own line (ascent, descent, line height: out[0..2]) of description `d`.
+static void own_metrics(PangoFontDescription *d, double size, double *out) {
   PangoFont *f = pango_context_load_font(ctx, d);
   PangoFontMetrics *m = f ? pango_font_get_metrics(f, NULL) : NULL;
   out[0] = m ? metric(pango_font_metrics_get_ascent(m)) : size * 0.93;
   out[1] = m ? metric(pango_font_metrics_get_descent(m)) : size * 0.24;
   out[2] = round(size * 1.42);
+  if (m) pango_font_metrics_unref(m);
+  if (f) g_object_unref(f);
+}
+
+void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
+  init();
+  PangoFontDescription *d = desc_for(size, weight, style);
+  own_metrics(d, size, out);
   // the face a Han ideograph falls back to: a line with Chinese in it is measured by the taller
   PangoFontset *fs = pango_context_load_fontset(ctx, d, pango_language_from_string("zh-cn"));
   PangoFont *han = fs ? pango_fontset_get_font(fs, 0x56FD) : NULL;
@@ -503,8 +510,18 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
   if (hm) pango_font_metrics_unref(hm);
   if (han) g_object_unref(han);
   if (fs) g_object_unref(fs);
-  if (m) pango_font_metrics_unref(m);
-  if (f) g_object_unref(f);
+  pango_font_description_free(d);
+}
+
+// mb_host_font_metrics without the face Han falls back to (no zh-cn fontset loaded): its ascent and descent -1, asked
+// of mb_host_font_metrics once Han is measured.
+void mb_host_font_metrics_base(double size, int32_t weight, int32_t style, double *out) {
+  init();
+  PangoFontDescription *d = desc_for(size, weight, style);
+  own_metrics(d, size, out);
+  out[3] = -1.0;
+  out[4] = -1.0;
+  out[5] = 0;  // lines as asked, not on whole pixels
   pango_font_description_free(d);
 }
 
