@@ -42,6 +42,9 @@ struct WordsOver {
   mut layer_ga_now : collections::OrderedMap[view::NodeId, Double]
   mut layer_ga_prev : collections::OrderedMap[view::NodeId, Double]
   mut layer_ga_frame : Int
+  // (the clock of the frame `layer_ga_now` was last moved on at: a frame drawn again at the same moment moves nothing,
+  // NaN before the first)
+  mut layer_ga_time : Double
   // (words over words found on a frame where only a group first drawn on it, between its ends, lies over them on a
   // ground that hides them: told by the next frame drawn, words_over_settle_first_drawn; those it found held still,
   // to be said by the motion gate)
@@ -144,6 +147,7 @@ fn words_over_begin(loc : String, held : Bool, list_motion_allowed? : Bool) -> U
   words_over.layer_ga_now.clear()
   words_over.layer_ga_prev.clear()
   words_over.layer_ga_frame = -1
+  words_over.layer_ga_time = 0.0 / 0.0
   words_over.layer_ga_pending = []
   words_over.layer_ga_confirmed = []
   words_over.file = match utf16::find(loc, ":") {
@@ -395,17 +399,25 @@ fn Ctx::words_over_above(self : Ctx, under : InstBy, over : InstBy) -> Bool {
 /// a layer's group opacity moves from frame to frame (words_over_layer_fading), and what a group first drawn on the
 /// frame before was (words_over_settle_first_drawn). Once a frame (`frame_serial`), on every frame a Tester draws, in
 /// any of its windows (each its own: `words_over` is kept a window at a time), moving or not, whoever drew what kept
-/// or not.
+/// or not. A frame drawn again at the moment of the one before (`Ctx::clock` not moved on: a test looking at it again,
+/// an image settled and painted again) is no frame after it: what a clock's way reads is where it was, no group moved
+/// from frame to frame, none first drawn told by it; it only says again what is drawn now, the frame before kept, and
+/// lets go what waits on a group drawn again at another opacity, or gone, within the moment.
 fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
-  ignore(c)
   let fid = frame_serial.v
   if words_over.layer_ga_frame == fid {
     return
   }
   words_over.layer_ga_frame = fid
-  let was = words_over.layer_ga_prev
-  words_over.layer_ga_prev = words_over.layer_ga_now
-  words_over.layer_ga_now = was
+  let at = c.clock
+  // (NaN before the first frame: never the same moment)
+  let moved_on = words_over.layer_ga_time != at
+  if moved_on {
+    words_over.layer_ga_time = at
+    let was = words_over.layer_ga_prev
+    words_over.layer_ga_prev = words_over.layer_ga_now
+    words_over.layer_ga_now = was
+  }
   words_over.layer_ga_now.clear()
   match view_app.v {
     Some(tree) => {
@@ -414,7 +426,19 @@ fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
     }
     Option::None => ()
   }
-  words_over_settle_first_drawn(fid)
+  if moved_on {
+    words_over_settle_first_drawn(fid)
+  } else if !words_over.layer_ga_pending.is_empty() {
+    // (drawn again at the moment what waits was first drawn at: one whose groups are drawn at another opacity now, or
+    // gone, moved on from it within that moment, let go; the rest wait on, told by the next moment's frame)
+    let held : Array[WordsOverFirst] = []
+    for p in words_over.layer_ga_pending {
+      if words_over_first_held(p) {
+        held.push(p)
+      }
+    }
+    words_over.layer_ga_pending = held
+  }
 }
 
 ///|
@@ -931,9 +955,10 @@ fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
     for x in cs {
       candidates.push((x.0, Float::from_double(x.1)))
     }
-    // (once a pair and the groups it waits on a frame, asked again on it or not)
+    // (once a pair and the groups it waits on a moment, asked again on its frame or not, or on a frame drawn again at
+    // its moment: all that waits is of frames at this moment, the frame before one moved on from told and let go)
     if words_over.pairs.contains(pair) ||
-    collections::arr_iter(words_over.layer_ga_pending).any(fn(p) { p.frame == fid && p.pair == pair && p.candidates == candidates }) {
+    collections::arr_iter(words_over.layer_ga_pending).any(fn(p) { p.pair == pair && p.candidates == candidates }) {
       continue
     }
     words_over.layer_ga_pending.push(WordsOverFirst::{

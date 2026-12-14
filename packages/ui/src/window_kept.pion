@@ -421,7 +421,7 @@ fn window_kept_ui_10() -> Array[WindowKept] {
 fn window_kept_ui_11() -> Array[WindowKept] {
   [kept_struct(fn() { let kept = WordsOver::{ ..words_over }; fn() { words_over.window_put(kept) } }, fn() {
     let (held, file, allowed) = (words_over.held, words_over.file, words_over.list_motion_allowed)
-    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1, layer_ga_now: collections::ordered_map_new(), layer_ga_prev: collections::ordered_map_new(), layer_ga_frame: -1, layer_ga_pending: [], layer_ga_confirmed: [] })
+    words_over.window_put(WordsOver::{ held: true, file: "", pairs: collections::ordered_set_from_array([]), frames: [], list_motion_allowed: false, list_motion_pairs: collections::ordered_map_new(), list_motion_last_frame: -1, layer_ga_now: collections::ordered_map_new(), layer_ga_prev: collections::ordered_map_new(), layer_ga_frame: -1, layer_ga_time: 0.0 / 0.0, layer_ga_pending: [], layer_ga_confirmed: [] })
     words_over.held = held
     words_over.file = file
     words_over.list_motion_allowed = allowed
@@ -768,6 +768,7 @@ fn WordsOver::window_put(self : WordsOver, o : WordsOver) -> Unit {
   self.layer_ga_now = o.layer_ga_now
   self.layer_ga_prev = o.layer_ga_prev
   self.layer_ga_frame = o.layer_ga_frame
+  self.layer_ga_time = o.layer_ga_time
   self.layer_ga_pending = o.layer_ga_pending
   self.layer_ga_confirmed = o.layer_ga_confirmed
 }
