@@ -58,8 +58,10 @@ int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags);
 // shown again nothing of what it showed before is seen: it shows nothing until its next frame is presented, which
 // shows the canvas again in the same Core Animation transaction as that frame (a frame not presented leaves it
 // hidden). For an embedded popup surface hidden now and shown again later with other content: mb_embed_clear_visual,
-// then mb_embed_present_now_ex as it is about to be shown. 1 when cleared; 0 otherwise (not in embed mode,
-// invalid/non-embedded wid, inside the app's frame or a present).
+// then mb_embed_present_now_ex as it is about to be shown. What drawing the surface alone holds (its canvas, its
+// drawable, its own adaptive textures) is given back with it; the next frame draws it whole at its size again, before
+// it is seen. 1 when cleared; 0 otherwise (not in embed mode, invalid/non-embedded wid, inside the app's frame or a
+// present).
 int32_t mb_embed_clear_visual(int32_t wid);
 // Places embedded surface `wid`'s box at (x, y), `w` x `h`, in points of its parent NSView's coordinates (flipped or
 // not, as that view is), its window ordered out or not, never shown, hidden nor activated: a present right after draws

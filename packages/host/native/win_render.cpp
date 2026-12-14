@@ -5293,11 +5293,80 @@ static void win_visual_reattach(HRESULT hr) {
   commit_after_present = true;
 }
 
+static void ensure_canvas(int tw, int th);
+
+// What a surface whose visual was just taken off (mb_render_clear_visual) alone holds, given back at once: its canvas,
+// its vertex buffer, its present retry and fences, and its swap chain's buffers taken to 16x16 (cleared and presented,
+// so the composition lets go of the full-size one: nothing of it is seen, its visual has no content). What surfaces
+// share (glass's levels, the layer buffers) is left for those still shown. Its next frame sizes the chain back
+// (mb_render_set_size) and is drawn whole before the visual gets its content back (win_visual_reattach). The pipeline's
+// targets and views unbound and the context flushed whatever else is shown, or D3D11 kept the buffers till the next
+// frame drew (a host closing a popup over a still window: about 21 MiB held). 0 where the device was lost on the way.
+static int win_clear_visual_trim(void) {
+  if (!target_hwnd || !dev || !ctx) return 1;
+  ID3D11Buffer *null_vb[1] = {NULL};
+  UINT zero_stride[1] = {0}, zero_off[1] = {0};
+  ID3D11ShaderResourceView *null_srvs[8] = {};
+  ctx->IASetVertexBuffers(0, 1, null_vb, zero_stride, zero_off);
+  ctx->PSSetShaderResources(0, 8, null_srvs);
+  ctx->VSSetShaderResources(0, 8, null_srvs);
+  ctx->OMSetRenderTargets(0, NULL, NULL);
+  ensure_canvas(0, 0);
+  if (vbuf) vbuf->Release(), vbuf = NULL;
+  vbuf_cap = 0;
+  win_present_retry_reset(rw);
+  win_fence_free_win(rw);
+  if (chain && (fb_w > 16 || fb_h > 16 || chain_w > 16 || chain_h > 16)) {
+    if (rtv) rtv->Release(), rtv = NULL;
+    HRESULT hr = chain->ResizeBuffers(0, 16, 16, DXGI_FORMAT_UNKNOWN, 0);
+    if (is_device_lost_hr(hr)) return 0;
+    // (a resize refused otherwise: its size left as it was, so its next frame sizes it again (mb_render_set_size, no
+    // rtv: never taken as the size it has))
+    if (FAILED(hr)) {
+      ctx->Flush();
+      return 1;
+    }
+    fb_w = fb_h = chain_w = chain_h = 16;
+    ID3D11Texture2D *back_tex = NULL;
+    hr = chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back_tex);
+    if (is_device_lost_hr(hr)) return 0;
+    if (SUCCEEDED(hr)) {
+      hr = dev->CreateRenderTargetView(back_tex, NULL, &rtv);
+      back_tex->Release();
+      if (is_device_lost_hr(hr)) return 0;
+    }
+    if (rtv) {
+      float clear[4] = {0, 0, 0, 0};
+      ctx->ClearRenderTargetView(rtv, clear);
+      if (is_device_lost_hr(chain->Present(0, 0))) return 0;
+    }
+    ctx->OMSetRenderTargets(0, NULL, NULL);
+  }
+  ctx->Flush();
+  return 1;
+}
+
+// The times IDXGIDevice3::Trim() was called (mb_render_trim*, mb_render_clear_visual): counted for the tests.
+static uint32_t dxgi3_trim_count = 0;
+
+// Whether a window of the run other than `wid` is on screen now (shown, not minimized, its visual not taken off).
+static int win_other_visible(int wid) {
+  RenderWin *back = rw;
+  int any = 0;
+  for (int k = 0; k < MB_WINS && !any; k++) {
+    rw = &render_wins[k];
+    // (a surface whose visual is off shows nothing, whatever its window)
+    any = k != wid && target_hwnd && !rw->visual_cleared && IsWindowVisible(target_hwnd) && !IsIconic(target_hwnd);
+  }
+  rw = back;
+  return any;
+}
+
 int mb_render_clear_visual(int wid) {
   if (wid < 0 || wid >= MB_WINS || !dcomp) return 0;
   RenderWin *back = rw;
   rw = &render_wins[wid];
-  int ok = 0;
+  int ok = 0, lost = 0;
   if (dcanvas && dtarget && chain && !rw->external_tex && SUCCEEDED(dcanvas->SetContent(NULL))) {
     rw->visual_cleared = 1;
     // (its next frame drawn whole and presented even if it is the one shown: nothing of it is on screen now)
@@ -5308,13 +5377,28 @@ int mb_render_clear_visual(int wid) {
     // (an own chain kept on screen as it came back to its composed one: shown no more either)
     if (rw->own_held) win_own_held_release(rw);
     ok = 1;
+    // (the content taken off committed first: the composition lets go of the chain before its buffers are resized
+    // and presented, never composing them meanwhile)
+    mb_render_commit();
+    lost = !win_clear_visual_trim();
   }
   rw = back;
-  if (ok) mb_render_commit();
+  if (lost) {
+    win_handle_device_lost();
+    return ok;
+  }
+  // (the device's own caches given back too only where nothing else is on screen: Trim() under a window still shown
+  // makes its next frames build them again, a hitch for nothing; the surface's buffers above are gone either way)
+  if (ok && dev && !win_other_visible(wid)) {
+    IDXGIDevice3 *dxgi3 = NULL;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void **)&dxgi3)) && dxgi3) {
+      dxgi3->Trim();
+      dxgi3_trim_count++;
+      dxgi3->Release();
+    }
+  }
   return ok;
 }
-
-static void ensure_canvas(int tw, int th);
 
 void mb_render_set_size(int pw, int ph, double w, double h, double scale) {
   vw = w;
@@ -6570,8 +6654,6 @@ static void win_layers_release(void) {
     if (win_mesh_blend[i]) { win_mesh_blend[i]->Release(); win_mesh_blend[i] = NULL; }
   }
 }
-
-static uint32_t dxgi3_trim_count = 0;
 
 // What drawing holds beyond the frames given back (a window minimized or hidden: win_app.c): glass's levels,
 // transient shape-segment & layer vertex buffers, every hidden/minimized window's canvas/vbuf/swapchain, and

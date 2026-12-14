@@ -5822,6 +5822,8 @@ int main(void) {
         int resize_calls = 0;
         int last_w = 0, last_h = 0;
         int present_calls = 0;
+        int commits_at_present = -1;  // (the composition's commits as the last Present came)
+        HRESULT resize_hr = S_OK;     // (the next ResizeBuffers' result, once)
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **) override { return E_NOINTERFACE; }
         ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
         ULONG STDMETHODCALLTYPE Release() override { return 1; }
@@ -5830,7 +5832,11 @@ int main(void) {
         HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override { return E_NOTIMPL; }
         HRESULT STDMETHODCALLTYPE GetParent(REFIID, void **) override { return E_NOTIMPL; }
         HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void **) override { return E_NOTIMPL; }
-        HRESULT STDMETHODCALLTYPE Present(UINT, UINT) override { present_calls++; return S_OK; }
+        HRESULT STDMETHODCALLTYPE Present(UINT, UINT) override {
+          present_calls++;
+          commits_at_present = dcomp_commit_calls;
+          return S_OK;
+        }
         HRESULT STDMETHODCALLTYPE GetBuffer(UINT, REFIID, void **pp) override {
           if (!tex) return E_FAIL;
           tex->AddRef();
@@ -5842,6 +5848,9 @@ int main(void) {
         HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC *) override { return E_NOTIMPL; }
         HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT w, UINT h, DXGI_FORMAT, UINT) override {
           resize_calls++;
+          HRESULT hr = resize_hr;
+          resize_hr = S_OK;
+          if (FAILED(hr)) return hr;
           last_w = (int)w;
           last_h = (int)h;
           return S_OK;
@@ -6022,6 +6031,139 @@ int main(void) {
         mb_render_set_keep_warm(-1, 1);
         mb_render_set_keep_warm(MB_WINS, 1);
         if (failed == 0) printf("win_vbuf: keepWarm trims ok\n");
+      }
+
+      // 24f. An embedded surface's visual cleared (mb_render_clear_visual: a popup hidden warm, to be shown again with
+      //      other content): what it alone holds given back at once, without a frame of its own or of any other
+      //      window after it (its canvas and vertex buffer, its chain's buffers taken to 16x16, cleared and presented,
+      //      the pipeline unbound and flushed); the window beside it still shown keeps all of its own and the device
+      //      is not trimmed under it; its next frame sizes the chain back whole; cleared with nothing else shown, the
+      //      device trimmed too.
+      {
+        struct ClearVisual : public IDCompositionVisual {
+          IUnknown *content = (IUnknown *)(uintptr_t)1;
+          HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **ppv) override {
+            if (ppv) *ppv = NULL;
+            return E_NOINTERFACE;
+          }
+          ULONG STDMETHODCALLTYPE AddRef(void) override { return 1; }
+          ULONG STDMETHODCALLTYPE Release(void) override { return 1; }
+          HRESULT STDMETHODCALLTYPE SetOffsetX(float) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetOffsetX(IDCompositionAnimation *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetOffsetY(float) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetOffsetY(IDCompositionAnimation *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetTransform(const D2D_MATRIX_3X2_F &) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetTransform(IDCompositionTransform *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetTransformParent(IDCompositionVisual *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetEffect(IDCompositionEffect *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE) override {
+            return S_OK;
+          }
+          HRESULT STDMETHODCALLTYPE SetBorderMode(DCOMPOSITION_BORDER_MODE) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetClip(const D2D_RECT_F &) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetClip(IDCompositionClip *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetContent(IUnknown *c) override {
+            content = c;
+            return S_OK;
+          }
+          HRESULT STDMETHODCALLTYPE AddVisual(IDCompositionVisual *, BOOL, IDCompositionVisual *) override {
+            return S_OK;
+          }
+          HRESULT STDMETHODCALLTYPE RemoveVisual(IDCompositionVisual *) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE RemoveAllVisuals(void) override { return S_OK; }
+          HRESULT STDMETHODCALLTYPE SetCompositeMode(DCOMPOSITION_COMPOSITE_MODE) override { return S_OK; }
+        };
+        ClearVisual cvis;
+        IDCompositionDevice *saved_dc = dcomp;
+        dcomp = (IDCompositionDevice *)1;  // (its commits counted: MB_WIN_DCOMP_COMMIT)
+        ShowWindow(h0, SW_SHOWNOACTIVATE);
+        ShowWindow(h1, SW_SHOWNOACTIVATE);
+        ID3D11Buffer *vc0 = NULL, *vc1 = NULL;
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vc0)) && vc0 != NULL);
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vc1)) && vc1 != NULL);
+        rw = &render_wins[0];
+        vbuf = vc0;
+        vbuf_cap = 256;
+        fb_w = chain_w = 128;
+        fb_h = chain_h = 128;
+        rw = &render_wins[1];
+        vbuf = vc1;
+        vbuf_cap = 256;
+        fb_w = chain_w = 128;
+        fb_h = chain_h = 128;
+        dtarget = (IDCompositionTarget *)1;
+        dcanvas = &cvis;
+        ensure_canvas(128, 128);
+        CHECK(canvas != NULL);
+        int rs0 = c0.resize_calls, rs1 = c1.resize_calls, ps1 = c1.present_calls;
+        int commits0 = dcomp_commit_calls;
+        uint32_t trims0 = dxgi3_trim_count;
+        rw = &render_wins[0];
+        CHECK(mb_render_clear_visual(1) == 1);
+        CHECK(rw == &render_wins[0]);
+        CHECK(vbuf == vc0 && fb_w == 128 && chain_w == 128 && c0.resize_calls == rs0);
+        rw = &render_wins[1];
+        CHECK(cvis.content == NULL && rw->visual_cleared == 1 && rw->swap_needs_full == 1 && rw->shown_ok == 0);
+        CHECK(canvas == NULL && vbuf == NULL && vbuf_cap == 0);
+        CHECK(fb_w == 16 && fb_h == 16 && chain_w == 16 && chain_h == 16 && rtv != NULL);
+        CHECK(c1.resize_calls == rs1 + 1 && c1.last_w == 16 && c1.last_h == 16 && c1.present_calls == ps1 + 1);
+        CHECK(dcomp_commit_calls == commits0 + 1);
+        CHECK(c1.commits_at_present == commits0 + 1);  // (the content's removal committed before that Present)
+        CHECK(dxgi3_trim_count == trims0);  // (h0 still shown: the device's caches kept for it)
+        // its next frame sizes it back whole, the visual still off till that frame is presented
+        mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
+        CHECK(fb_w == 128 && chain_w == 128 && chain_h == 128 && c1.last_w == 128 && rtv != NULL);
+        CHECK(rw->visual_cleared == 1 && cvis.content == NULL);
+        // cleared again with nothing else shown: the device trimmed with it
+        ShowWindow(h0, SW_HIDE);
+        CHECK(mb_render_clear_visual(1) == 1 && fb_w == 16 && c1.resize_calls == rs1 + 3);
+        CHECK(dxgi3_trim_count == trims0 + (win_other_visible(1) ? 0u : 1u));
+        // a resize refused (not the device lost): its size left as it was, no buffer view, nothing presented; its next
+        // frame sizes it again
+        mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
+        CHECK(fb_w == 128 && chain_w == 128 && rtv != NULL);
+        ID3D11Buffer *vc2 = NULL;
+        CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &vc2)) && vc2 != NULL);
+        vbuf = vc2;
+        vbuf_cap = 256;
+        int ps2 = c1.present_calls, rs2 = c1.resize_calls;
+        c1.resize_hr = E_FAIL;
+        CHECK(mb_render_clear_visual(1) == 1 && rw == &render_wins[1]);
+        CHECK(c1.resize_calls == rs2 + 1 && c1.present_calls == ps2);
+        CHECK(fb_w == 128 && fb_h == 128 && chain_w == 128 && chain_h == 128 && rtv == NULL && vbuf == NULL);
+        mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
+        CHECK(c1.resize_calls == rs2 + 2 && c1.last_w == 128 && rtv != NULL);
+        // a window beside it shown but its own visual off too (two warm popups hidden): it does not hold the device's
+        // trim back
+        ShowWindow(h0, SW_SHOWNOACTIVATE);
+        CHECK(win_other_visible(1) == 1);
+        render_wins[0].visual_cleared = 1;
+        auto others_seen = [&]() {
+          RenderWin *b = rw;
+          int any = 0;
+          for (int k = 2; k < MB_WINS && !any; k++) {
+            rw = &render_wins[k];
+            any = target_hwnd && !rw->visual_cleared && IsWindowVisible(target_hwnd) && !IsIconic(target_hwnd);
+          }
+          rw = b;
+          return any;
+        };
+        CHECK(win_other_visible(1) == others_seen());
+        uint32_t trims1 = dxgi3_trim_count;
+        CHECK(mb_render_clear_visual(1) == 1);
+        CHECK(dxgi3_trim_count == trims1 + (others_seen() ? 0u : 1u));
+        render_wins[0].visual_cleared = 0;
+        dcanvas = NULL;
+        dtarget = NULL;
+        rw->visual_cleared = 0;
+        rw->present_unskipped = 0;
+        commit_after_present = false;
+        rw->commit_owed = 0;
+        dcomp = saved_dc;
+        rw = &render_wins[0];
+        if (vbuf) vbuf->Release(), vbuf = NULL;
+        vbuf_cap = 0;
+        if (failed == 0) printf("win_vbuf: clear_visual trims its surface ok\n");
       }
 
       // Clean up temporary HWNDs and restore offscreen render_wins[0..1] state.
