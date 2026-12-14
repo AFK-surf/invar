@@ -485,6 +485,120 @@ static void test_present_now_flush_flags(void) {
   assert(mb_win_embed_present_now_flushes(0xFFFFFFFEu) == 1);
 }
 
+// A frame drawn at once outside the tick (mb_embed_present_now_ex, an embedded child's WM_SIZE), modelled as win_app.c
+// draws it: entered with mb_win_embed_sync_draw_enter, left once on every way out. An embedder's SetWindowPos from
+// inside the frame sends its WM_SIZE back synchronously: that WM_SIZE never draws inside it.
+typedef struct SyncDrawModel {
+  MbWinEmbedSched s;
+  int draw_depth;
+  int frame_depth;
+  int draws;           // draw_frame() calls
+  int max_draw_depth;  // deepest draw_frame() nesting seen
+  int want_frame;      // the WM_SIZE's frame left to the next beat
+} SyncDrawModel;
+
+static void model_draw_frame(SyncDrawModel *m, int resize_in_frame);
+
+// win_app.c WM_SIZE, an embedded child ready for its synchronous resize: 1 when it drew at once.
+static int model_wm_size(SyncDrawModel *m) {
+  m->want_frame = 1;  // (mb_win_restore_frame_on_show before the guard)
+  if (!mb_win_embed_sync_draw_enter(&m->s, m->draw_depth, m->frame_depth)) return 0;
+  model_draw_frame(m, 0);
+  m->want_frame = 0;
+  mb_win_embed_tick_leave(&m->s);
+  return 1;
+}
+
+// draw_frame(): draw_depth counted, the app's frame (frame_depth) inside; an embedder sizing its child from what it is
+// told first (outside_cb, before the app's frame) or from the app's frame sends a WM_SIZE back.
+static void model_draw_frame(SyncDrawModel *m, int resize_in_frame) {
+  m->draw_depth++;
+  m->draws++;
+  if (m->draw_depth > m->max_draw_depth) m->max_draw_depth = m->draw_depth;
+  if (resize_in_frame == 1) assert(model_wm_size(m) == 0);  // (told outside, before the app's frame)
+  m->frame_depth++;
+  if (resize_in_frame == 2) assert(model_wm_size(m) == 0);  // (the app's frame)
+  m->frame_depth--;
+  m->draw_depth--;
+}
+
+// mb_embed_present_now_ex: `gone_after_tell` is the window closed, reopened in its slot or minimized by what
+// tell_state() told (the early way out); returns 1 when drawn.
+static int model_present_now(SyncDrawModel *m, int gone_after_tell, int resize_in_frame) {
+  if (!mb_win_embed_sync_draw_enter(&m->s, m->draw_depth, m->frame_depth)) return 0;
+  int drew = 0;
+  if (!gone_after_tell) {
+    model_draw_frame(m, resize_in_frame);
+    drew = 1;
+  }
+  mb_win_embed_tick_leave(&m->s);
+  return drew;
+}
+
+static void sync_draw_model_reset(SyncDrawModel *m) {
+  memset(m, 0, sizeof *m);
+  mb_win_embed_sched_reset(&m->s);
+}
+
+static void test_sync_draw_reentry(void) {
+  SyncDrawModel m;
+
+  // The guard alone: entered only outside a tick, a draw and the app's frame; entered, it is the tick.
+  sync_draw_model_reset(&m);
+  assert(mb_win_embed_sync_draw_enter(&m.s, 1, 0) == 0);  // inside draw_frame, before the app's frame: no tick yet
+  assert(m.s.in_tick == 0);
+  assert(mb_win_embed_sync_draw_enter(&m.s, 0, 1) == 0);
+  assert(mb_win_embed_sync_draw_enter(&m.s, 1, 1) == 0);
+  assert(m.s.in_tick == 0);
+  assert(mb_win_embed_sync_draw_enter(&m.s, 0, 0) == 1);
+  assert(m.s.in_tick == 1);
+  assert(mb_win_embed_sync_draw_enter(&m.s, 0, 0) == 0);  // (inside it: nothing more)
+  assert(mb_win_embed_should_post_wake(&m.s, 1) == 0);    // (a frame asked inside it: the timer's, as a tick's)
+  mb_win_embed_tick_leave(&m.s);
+  assert(m.s.in_tick == 0);
+
+  // present_now whose frame sizes the child (from what it tells first, or from the app's frame): one draw, never
+  // nested; the WM_SIZE's frame left to the next beat; the tick left.
+  for (int where = 1; where <= 2; where++) {
+    sync_draw_model_reset(&m);
+    assert(model_present_now(&m, 0, where) == 1);
+    assert(m.draws == 1);
+    assert(m.max_draw_depth == 1);
+    assert(m.want_frame == 1);
+    assert(m.s.in_tick == 0);
+    assert(m.draw_depth == 0 && m.frame_depth == 0);
+    // (a later WM_SIZE, outside any frame: drawn at once as before)
+    assert(model_wm_size(&m) == 1);
+    assert(m.draws == 2);
+    assert(m.max_draw_depth == 1);
+    assert(m.want_frame == 0);
+    assert(m.s.in_tick == 0);
+  }
+
+  // present_now's early way out (the window gone or minimized by what it told): nothing drawn, the tick left.
+  sync_draw_model_reset(&m);
+  assert(model_present_now(&m, 1, 0) == 0);
+  assert(m.draws == 0);
+  assert(m.s.in_tick == 0);
+  assert(model_present_now(&m, 0, 0) == 1);  // (and the next one draws)
+  assert(m.s.in_tick == 0);
+
+  // A WM_SIZE whose own frame sizes the child again: drawn once, never nested.
+  sync_draw_model_reset(&m);
+  assert(mb_win_embed_sync_draw_enter(&m.s, 0, 0) == 1);
+  model_draw_frame(&m, 2);
+  mb_win_embed_tick_leave(&m.s);
+  assert(m.draws == 1 && m.max_draw_depth == 1 && m.want_frame == 1 && m.s.in_tick == 0);
+
+  // Inside draw_frame with no tick (what draw_frame tells outside before the app's frame, where in_tick may be 0): a
+  // WM_SIZE there and a present_now there draw nothing.
+  sync_draw_model_reset(&m);
+  m.draw_depth = 1;
+  assert(model_wm_size(&m) == 0);
+  assert(model_present_now(&m, 0, 0) == 0);
+  assert(m.draws == 0 && m.s.in_tick == 0);
+}
+
 int main(void) {
   test_views_said_new();
   test_burst_coalescing();
@@ -497,6 +611,7 @@ int main(void) {
   test_embed_bucketed_swapchain_resize();
   test_embed_paced_skip_policy();
   test_present_now_flush_flags();
-  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile, paced skip policy, present_now flush flags)\n");
+  test_sync_draw_reentry();
+  printf("win_embed_sched_test: PASS (burst coalesce, in-tick timer pacing, op6 target/fallback, smart idle timer, dual-surface pump, refresh cadence/trim, host VSync single-clock, bucketed resize + settle reconcile, paced skip policy, present_now flush flags, sync draw reentry)\n");
   return 0;
 }
