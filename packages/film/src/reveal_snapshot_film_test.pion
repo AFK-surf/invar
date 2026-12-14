@@ -348,3 +348,132 @@ test "film: reveal_from spreads the new theme in a circle over a GPU picture of 
     }
   }
 }
+
+///|
+/// Whether the frame drawn last ends with the picture kept over all of the window, nothing cut out of it (no negative
+/// corner on its cut out shape): a reveal asked that waits for the theme to change.
+fn rsf_whole(t : ui::Tester) -> Bool {
+  let sc = t.scene()
+  if sc.ninst == 0 {
+    return false
+  }
+  let a = sc.inst
+  let b = (sc.ninst - 1) * inst_size
+  let mut cut = false
+  for k in 44..<48 {
+    if a[b + k] < 0.0f {
+      cut = true
+    }
+  }
+  (a[b + 5] - 4.0f).abs() < 0.01f && a[b + 20] > hostapi::layer_tex_base.to_float() && !cut
+}
+
+test "film: reveal_from asked again while it spreads, the frames that wait for the theme show the frame as it was, never the theme the first went to" {
+  if !is_supported() {
+    return
+  }
+  host::install()
+  let out = hostapi::env("INVAR_REVEAL_FILM_OUT")
+  let w = 300.0
+  let h = 200.0
+  let scale = 2.0
+  rsf_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+  // a pick at (30, 30) to dark, about 200 ms on
+  let dark = signals::signal(false)
+  let t = native_tester(rsf_tree(dark), w, h, scale, Option::None, false, -1, false, false, 0.0)
+  rsf_frames(t, 3)
+  ui::reveal_from(30.0, 30.0, dark=fn() { dark.untracked() })
+  dark.set(true)
+  t.stepped()
+  rsf_frames(t, 13)
+  rsf_check(ui::reveal_spreading(), "the first spreading")
+  let (_, _, _, ra) = rsf_circle(t)
+  let mid_path = rsf_path(out, "reveal_wait_mid.png")
+  rsf_check(snapshot_tester(t, w, h, scale, true, mid_path, false, false), "the first half way must render")
+  // asked again at (270, 170), the theme not changed yet (it goes through the app's settings first): the frames till it
+  // does are the frame as it showed, the picture of it whole over the window, which is all in the first's dark
+  ui::reveal_from(270.0, 170.0, dark=fn() { dark.untracked() })
+  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept as it is asked again: \{ui::snapshot_live_count()}")
+  t.stepped()
+  t.frame(ms=16.0)
+  rsf_check(!ui::reveal_spreading() && rsf_whole(t), "waits for the theme, the picture whole over it")
+  let wait_path = rsf_path(out, "reveal_wait_frame.png")
+  rsf_check(snapshot_tester(t, w, h, scale, true, wait_path, false, false), "the frame that waits must render")
+  rsf_frames(t, 2)
+  rsf_check(!ui::reveal_spreading() && rsf_whole(t), "still waits, the picture whole over it")
+  let wait_late_path = rsf_path(out, "reveal_wait_frame_late.png")
+  rsf_check(snapshot_tester(t, w, h, scale, true, wait_late_path, false, false), "the frame that waits later must render")
+  // the theme changed: a circle from the new point, growing smoothly
+  dark.set(false)
+  t.stepped()
+  t.frame(ms=16.0)
+  rsf_check(ui::reveal_spreading(), "the second spreading at once")
+  let (pic0, cx0, cy0, r0) = rsf_circle(t)
+  rsf_check(pic0 && (cx0 - 270.0).abs() < 0.01 && (cy0 - 170.0).abs() < 0.01 && r0 < 2.0, "the second sets out from where it was asked: \{cx0} \{cy0} \{r0}")
+  let mut r_was = r0
+  let mut most_step = 0.0
+  for i in 0..<6 {
+    t.frame(ms=16.0)
+    let (pic, _, _, r) = rsf_circle(t)
+    rsf_check(pic && r > r_was, "the circle grows, frame \{i}: \{r_was} then \{r}")
+    if r - r_was > most_step {
+      most_step = r - r_was
+    }
+    r_was = r
+  }
+  // (reveal_ms easing out over a window whose furthest corner is about 325 points away: no more than 40 a frame)
+  rsf_check(most_step < 40.0, "no jump in the circle: the most \{most_step} a frame")
+  let (_, _, _, rb) = rsf_circle(t)
+  let again_path = rsf_path(out, "reveal_wait_again_100ms.png")
+  rsf_check(snapshot_tester(t, w, h, scale, false, again_path, false, false), "the second spreading must render")
+  rsf_frames(t, 50)
+  rsf_check(!ui::reveal_spreading() && ui::snapshot_live_count() == 0, "over and let go: \{ui::snapshot_live_count()}")
+  dispose_keeping_atlas(t, scale)
+
+  let px_mid = decode_png_rgba(mid_path, 600, 400)
+  let px_wait = decode_png_rgba(wait_path, 600, 400)
+  let px_wait_late = decode_png_rgba(wait_late_path, 600, 400)
+  let px_again = decode_png_rgba(again_path, 600, 400)
+  let dist = fn(x : Double, y : Double, cx : Double, cy : Double) { ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt() }
+  // the frames that wait: the frame as it showed, pixel for pixel, inside the first circle and outside it
+  for px in [px_wait, px_wait_late] {
+    let mut differ = 0
+    let mut most = 0
+    for k in 0..<(600 * 400) {
+      for c in 0..<3 {
+        let d = (px[k * 4 + c].to_int() - px_mid[k * 4 + c].to_int()).abs()
+        if d > most {
+          most = d
+        }
+        if d > 3 {
+          differ += 1
+        }
+      }
+    }
+    say("reveal_snapshot_film_test: the frame that waits vs as it showed: \{differ} channels differ by more than 3, the most \{most}")
+    rsf_check(differ == 0, "the frame that waits the frame as it showed: \{differ}, the most \{most}")
+  }
+  rsf_check(dist(60.0, 50.0, 30.0, 30.0) < ra - 4.0, "a point inside the first circle: \{ra}")
+  let in_first = rsf_at(px_wait, 60.0, 50.0)
+  rsf_check(rsf_near(in_first, rsf_dark_ground, 6), "inside the first circle its dark: \{rsf_said(in_first)}")
+  rsf_check(dist(295.0, 3.0, 30.0, 30.0) > ra + 4.0, "a point outside the first circle: \{ra}")
+  let out_first = rsf_at(px_wait, 295.0, 3.0)
+  rsf_check(rsf_near(out_first, rsf_light_band, 6), "outside the first circle the light band, not the dark the first went to: \{rsf_said(out_first)}")
+  let block = rsf_at(px_wait, 270.0, 180.0)
+  rsf_check(dist(270.0, 180.0, 30.0, 30.0) > ra + 4.0 && rsf_near(block, rsf_light_block, 6), "the light block at the bottom right: \{rsf_said(block)}")
+  // the second spreading: light inside its circle, the frame as it showed outside it. (205, 125), inside both circles:
+  // the first's dark as it waits, the light the second goes to once it holds it
+  rsf_check(dist(205.0, 125.0, 30.0, 30.0) < ra - 4.0 && dist(205.0, 125.0, 270.0, 170.0) < rb - 4.0, "a point inside both circles: \{ra} \{rb}")
+  let both_wait = rsf_at(px_wait, 205.0, 125.0)
+  rsf_check(rsf_near(both_wait, rsf_dark_ground, 6), "inside both, the first's dark as it waits: \{rsf_said(both_wait)}")
+  let b_in = rsf_at(px_again, 205.0, 125.0)
+  rsf_check(rsf_near(b_in, rsf_light_ground, 6), "inside both, the light ground once the second holds it: \{rsf_said(b_in)}")
+  rsf_check(dist(60.0, 50.0, 270.0, 170.0) > rb + 4.0, "the first's point outside the second")
+  let b_mid = rsf_at(px_again, 60.0, 50.0)
+  rsf_check(rsf_near(b_mid, rsf_dark_ground, 6), "outside the second circle the first's dark kept: \{rsf_said(b_mid)}")
+  if out == "" {
+    for p in [mid_path, wait_path, wait_late_path, again_path] {
+      remove_file(p) |> ignore
+    }
+  }
+}

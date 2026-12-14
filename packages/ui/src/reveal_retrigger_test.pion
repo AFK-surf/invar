@@ -473,6 +473,45 @@ fn rr_last_is_snap(snap : FrameSnapshot) -> Bool {
 }
 
 ///|
+/// Whether the frame's last instance is the picture kept (`snap`) over all of the window, nothing cut out of it (no
+/// negative corner on its cut out shape): a reveal asked that waits for the theme to change.
+fn rr_last_is_snap_whole(snap : FrameSnapshot) -> Bool {
+  let n = g().ninst
+  if n == 0 {
+    return false
+  }
+  let a = g().inst
+  let b = (n - 1) * inst_size
+  let mut cut = false
+  for k in 44..<48 {
+    if a[b + k] < 0.0f {
+      cut = true
+    }
+  }
+  a[b + 5] == 4.0f &&
+  a[b + 20] == (hostapi::layer_tex_base + snap.layer_id()).to_float() &&
+  !cut &&
+  a[b] == 0.0f &&
+  a[b + 1] == 0.0f &&
+  a[b + 2] == 300.0f &&
+  a[b + 3] == 200.0f
+}
+
+///|
+/// How many of the frame's instances are pictures kept on the GPU (kind 4).
+fn rr_pictures() -> Int {
+  let n = g().ninst
+  let a = g().inst
+  let mut k = 0
+  for i in 0..<n {
+    if a[i * inst_size + 5] == 4.0f {
+      k = k + 1
+    }
+  }
+  k
+}
+
+///|
 fn rr_snap() -> FrameSnapshot {
   match g().reveal.snap {
     Some(s) => s
@@ -552,6 +591,70 @@ test "rr_snap: ten picks while it spreads each set out again from a picture of t
   t.dispose()
 }
 
+test "rr_snap: picked again while it spreads, the frames that wait for the theme draw the new picture whole over the window" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  // asked first, the theme not yet changed: the frame that waits draws the picture over all of it, nothing cut out
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  let first = rr_snap()
+  rr_check(g().reveal.w == 300.0 && g().reveal.h == 200.0, "the picture's size kept as it is asked")
+  t.stepped()
+  t.frame_at(32.0)
+  rr_check(g().reveal.on && !reveal_spreading(), "waits for the theme")
+  rr_check(rr_ninst() == n1 + 1 && rr_pictures() == 1 && rr_last_is_snap_whole(first), "the picture whole over it")
+  rr_check(rr_runs() == g1, "the glass captured once: \{rr_runs()} vs \{g1}")
+  dark.v = !dark.v
+  t.stepped()
+  t.frame_at(48.0)
+  rr_check(reveal_spreading() && rr_last_is_snap(first), "set out, a circle cut out of it")
+  t.frame_at(48.0 + 150.0)
+  // picked again part way: the frame as it showed (half the one theme, half the other) a new picture; the window under
+  // it still drawn in the theme the first went to, which would show alone, all of it, were the picture not drawn
+  reveal_from(200.0, 120.0, dark=fn() { dark.v })
+  let second = rr_snap()
+  rr_check(second.layer_id() != first.layer_id() && !first.is_live() && snapshot_live_count() == 1, "one new picture")
+  rr_check(log[log.length() - 2] == "r\{second.layer_id()}:\{n1 + 2}", "of the frame as it showed (its ground, the window, the picture before): \{rr_said(log)}")
+  t.stepped()
+  let mut at = 48.0 + 166.0
+  for i in 0..<3 {
+    t.frame_at(at)
+    rr_check(g().reveal.on && g().reveal.start < 0.0, "waits for the theme, frame \{i}")
+    rr_check(
+      rr_ninst() == n1 + 1 && rr_pictures() == 1 && rr_last_is_snap_whole(second),
+      "the new picture whole over it, frame \{i}: \{rr_ninst()} vs \{n1} + 1",
+    )
+    rr_check(rr_runs() == g1, "the glass captured once, frame \{i}")
+    at = at + 16.0
+  }
+  // the theme changed: from the new point, a circle growing out of the new picture
+  dark.v = !dark.v
+  t.stepped()
+  t.frame_at(at)
+  rr_check(reveal_spreading() && rr_last_is_snap(second), "set out from the new point")
+  let r0 = reveal_reach(g().reveal, at)
+  t.frame_at(at + 100.0)
+  let r1 = reveal_reach(g().reveal, at + 100.0)
+  rr_check(r0 <= 1.0 && r1 > r0 && rr_last_is_snap(second), "the circle grows from nothing: \{r0} then \{r1}")
+  t.frame_at(at + reveal_ms + 1.0)
+  rr_check(!g().reveal.on && rr_ninst() == n1 && rr_pictures() == 0 && snapshot_live_count() == 0, "let go once over")
+  // picked again with the theme kept: the picture whole while it waits, let go once it waited too long, none drawn
+  at = at + reveal_ms + 17.0
+  reveal_from(60.0, 60.0, dark=fn() { dark.v })
+  let kept = rr_snap()
+  t.stepped()
+  t.frame_at(at)
+  rr_check(rr_ninst() == n1 + 1 && rr_last_is_snap_whole(kept), "waits under its picture whole")
+  t.frame_at(at + reveal_wait_most + 20.0)
+  rr_check(!g().reveal.on && !kept.is_live() && snapshot_live_count() == 0, "let go once it waited too long")
+  rr_check(rr_ninst() == n1 && rr_pictures() == 0, "the window alone, no picture drawn: \{rr_ninst()}")
+  rr_check(log[log.length() - 1] == "d\{kept.layer_id()}", "let go on the host: \{rr_said(log)}")
+  t.dispose()
+}
+
 test "rr_snap: picked again in the same frame keeps the picture drawn, drawing none more" {
   let dark = signals::ref_new(false)
   let (t, log) = rr_snap_tester(dark)
@@ -576,7 +679,10 @@ test "rr_snap: picked again in the same frame keeps the picture drawn, drawing n
   reveal_from(20.0, 20.0, dark=fn() { dark.v })
   t.stepped()
   t.frame_at(32.0 + reveal_ms + 17.0)
-  rr_check(g().reveal.on && !reveal_spreading() && rr_ninst() == n1, "asked, not set out, the window alone")
+  rr_check(
+    g().reveal.on && !reveal_spreading() && rr_ninst() == n1 + 1 && rr_last_is_snap_whole(rr_snap()),
+    "asked, not set out, the window under its picture whole",
+  )
   let kept = rr_snap()
   reveal_from(40.0, 40.0, dark=fn() { dark.v })
   rr_check(rr_snap().layer_id() != kept.layer_id() && !kept.is_live() && snapshot_live_count() == 1, "the frame since drawn anew, one kept")
@@ -695,7 +801,10 @@ test "rr_snap: asked in a window at rest with the theme kept, a frame comes at o
   let first = t.wanted_next()
   rr_check(first <= 400.0 + 17.0, "the frame asked for at once: \{first}")
   t.frame_at(first)
-  rr_check(g().reveal.on && !reveal_spreading() && rr_ninst() == n1, "asked, not set out, the window alone")
+  rr_check(
+    g().reveal.on && !reveal_spreading() && rr_ninst() == n1 + 1 && rr_last_is_snap_whole(snap),
+    "asked, not set out, the window under its picture whole",
+  )
   // (only what the app asks for from here: its wake to let the reveal go)
   let wake = t.wanted_next()
   rr_check(wake > first && wake <= 400.0 + reveal_wait_most + 20.0, "a wake asked for as it would wait too long: \{wake}")
@@ -725,6 +834,90 @@ test "rr_snap: a host that fails to draw the picture lets its layer go and the o
   t.frame_at(32.0)
   t.frame_at(332.0)
   rr_check(reveal_spreading() && rr_ninst() == 2 * n1, "drawn again under the new: \{rr_ninst()}")
+  t.dispose()
+}
+
+test "rr_snap: picked again while it waits under its picture, a host that fails to draw the new one keeps nothing of the one let go" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  let snap = rr_snap()
+  let tid = (hostapi::layer_tex_base + snap.layer_id()).to_float()
+  t.stepped()
+  t.frame_at(32.0)
+  rr_check(g().reveal.start < 0.0 && rr_last_is_snap_whole(snap), "waits, its picture whole over the frame painted")
+  // the host fails to draw the next picture: the frame painted last (the picture in it) is not kept as instances
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, count) {
+    log.push("r\{id}:\{count}")
+    false
+  }
+  reveal_from(200.0, 120.0, dark=fn() { dark.v })
+  rr_check(!snap.is_live() && snapshot_live_count() == 0, "the picture before let go: \{rr_said(log)}")
+  rr_check(!g().reveal.on && g().reveal.floats == 0 && g().reveal.snap is Option::None, "nothing kept to be drawn again")
+  let holds = fn() {
+    let a = g().inst
+    let mut k = 0
+    for i in 0..<g().ninst {
+      if a[i * inst_size + 5] == 4.0f && a[i * inst_size + 20] == tid {
+        k = k + 1
+      }
+    }
+    k
+  }
+  dark.v = !dark.v
+  t.stepped()
+  let mut at = 48.0
+  for i in 0..<4 {
+    t.frame_at(at)
+    rr_check(holds() == 0 && rr_pictures() == 0, "no instance holds the picture let go, frame \{i}")
+    rr_check(rr_ninst() == n1 && !reveal_spreading(), "the window as it is, whole, frame \{i}: \{rr_ninst()}")
+    at = at + 100.0
+  }
+  t.dispose()
+}
+
+test "rr_snap: picked again after a frame drew its picture, then under a backdrop before the next, keeps nothing of either" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.set_window_backdrop_supported(true)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  let a = rr_snap()
+  let tid = (hostapi::layer_tex_base + a.layer_id()).to_float()
+  t.stepped()
+  t.frame_at(32.0)
+  rr_check(g().reveal.start < 0.0 && rr_last_is_snap_whole(a), "waits, its picture whole over the frame painted")
+  // a new picture of that frame, the one in it let go; then, before a frame, a backdrop taken and asked again
+  reveal_from(200.0, 120.0, dark=fn() { dark.v })
+  let b = rr_snap()
+  rr_check(b.layer_id() != a.layer_id() && !a.is_live() && snapshot_live_count() == 1, "a new picture: \{rr_said(log)}")
+  rr_check(hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow), "the backdrop taken")
+  reveal_from(60.0, 60.0, dark=fn() { dark.v })
+  rr_check(!b.is_live() && snapshot_live_count() == 0, "the new picture let go: \{rr_said(log)}")
+  rr_check(!g().reveal.on && g().reveal.floats == 0, "nothing kept of the frame that held the first: \{g().reveal.floats}")
+  dark.v = !dark.v
+  t.stepped()
+  let mut at = 48.0
+  for i in 0..<4 {
+    t.frame_at(at)
+    let ia = g().inst
+    let mut held = 0
+    for k in 0..<g().ninst {
+      if ia[k * inst_size + 5] == 4.0f && ia[k * inst_size + 20] == tid {
+        held = held + 1
+      }
+    }
+    rr_check(held == 0 && rr_pictures() == 0, "no instance holds the first picture, frame \{i}")
+    rr_check(rr_ninst() == n1 && !reveal_spreading(), "the window as it is, whole, frame \{i}: \{rr_ninst()}")
+    at = at + 100.0
+  }
+  hostapi::set_window_backdrop(hostapi::WindowBackdrop::None) |> ignore
   t.dispose()
 }
 

@@ -20,7 +20,8 @@ import "hostapi"
 /// their shapes), where it spreads from, the theme it was drawn in and how to tell the one it is drawn in now, when it
 /// was asked and when it set out (-1: not yet), what moves it; while it spreads, the frame's two layers (the window as
 /// it was, as it is: -1 none) and the window's size, the circle's reach worked out from it as it is painted
-/// (reveal_reach); whether the frame painted last drew the window as it was again (reveal_from: that frame is two).
+/// (reveal_reach); whether the frame painted last drew the window as it was again, or its picture (reveal_from: that
+/// frame is two).
 struct Reveal {
   mut on : Bool
   mut insts : FixedArray[Float]
@@ -142,9 +143,9 @@ fn RevealRun::as_moving(self : RevealRun) -> Moving {
 /// now) is drawn into a new picture before the one before is let go, and a new circle sets out from there over it: one
 /// picture kept and one instance drawn of it however often it is asked. Elsewhere (no such host, or none drawn), the
 /// last frame's instances are kept to be drawn again; asked again while one spreads (or the last frame painted still
-/// drew the window as it was under it), that one is let go and none set out: the next frame is the window as it is,
-/// whole, once; a reveal kept of a frame that was two would draw both again, each ask doubling what it draws and the
-/// glass it captures.
+/// drew the window as it was under it, or its picture over it, the picture not drawn anew), that one is let go and none
+/// set out: the next frame is the window as it is, whole, once; a reveal kept of a frame that was two would draw both
+/// again, each ask doubling what it draws and the glass it captures.
 pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
   let self = g()
   let reveal = self.reveal
@@ -196,7 +197,11 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
         reveal.dark_now = dark_now
         reveal.asked = now
         reveal.start = -1.0
-        reveal.replayed = false
+        // (replayed left as the frame painted last has it: that frame, the picture let go in it, is what would be kept
+        // again were it asked again before the next is painted; the picture's size the window's, painted over the
+        // frames that wait for the theme too)
+        reveal.w = snap.width()
+        reveal.h = snap.height()
         // (built again at once, whether or not the pick changes anything: the reveal set out from the picture of the
         // frame as it showed, or let go once it has waited for its theme too long, its picture with it)
         frame_watch_of().touch()
@@ -206,6 +211,8 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
       Option::None => ()
     }
   }
+  // (the frame painted last drew the window as it was: its instances again, or the picture kept, over all of it while
+  // it waited for the theme, which instances kept of it would hold once it is let go here)
   if reveal_spreading_in(reveal) || reveal.replayed {
     reveal_drop(reveal)
     // (the window as it is, whole, drawn at once: built again whether or not the pick changes anything else)
@@ -265,6 +272,8 @@ fn Ctx::revealed(self : Ctx, w : Double, h : Double, view : () -> Unit) -> Unit 
         view()
         return
       }
+      reveal.w = w
+      reveal.h = h
       view()
       if reveal.start < 0.0 && (reveal.dark_now)() != reveal.dark {
         reveal.start = self.clock
@@ -275,8 +284,6 @@ fn Ctx::revealed(self : Ctx, w : Double, h : Double, view : () -> Unit) -> Unit 
         self.wake_at_time(reveal.asked + reveal_wait_most + 1.0)
       } else {
         self.wake_at_time(reveal.start + reveal_ms)
-        reveal.w = w
-        reveal.h = h
       }
       return
     }
@@ -347,11 +354,13 @@ fn reveal_layers(c : Ctx) -> Option[(Int, Int, Double, Double, Double)] {
 ///|
 /// The picture kept of the window as it was, while a reveal spreads from it, painted over all of the frame as it ends
 /// (frame_paint, after what is over everything): the window as it is under it whole, what lies over the page in it
-/// once, as the frame painted last showed it. None where the frame is not drawn (hits, shots), nor once it is let go,
-/// nor where the window is no longer the picture's size.
+/// once, as the frame painted last showed it. Painted whole, nothing cut out, while it waits for the theme to change:
+/// asked again while one spreads, the window as it is under it is still drawn in the theme the last one went to, and
+/// would show alone for those frames where the picture shows the circle part way. None where the frame is not drawn
+/// (hits, shots), nor once it is let go, nor where the window is no longer the picture's size.
 fn Ctx::reveal_snapshot_paint(self : Ctx) -> Unit {
   let reveal = self.reveal
-  if !reveal.on || reveal.start < 0.0 || shooting.v || dr.mode == mode_hits {
+  if !reveal.on || shooting.v || dr.mode == mode_hits {
     return
   }
   match reveal.snap {
@@ -359,7 +368,10 @@ fn Ctx::reveal_snapshot_paint(self : Ctx) -> Unit {
     if snap.is_live() &&
     (reveal.w - snap.width()).abs() <= 0.5 &&
     (reveal.h - snap.height()).abs() <= 0.5 {
-      self.emit_reveal_snapshot_quad(snap, reveal.w, reveal.h, reveal.x, reveal.y, reveal_reach(reveal, self.now()))
+      let r = if reveal.start < 0.0 { 0.0 } else { reveal_reach(reveal, self.now()) }
+      // (the frame drew the window as it was: asked again and the picture not drawn anew, it is not kept as instances)
+      reveal.replayed = true
+      self.emit_reveal_snapshot_quad(snap, reveal.w, reveal.h, reveal.x, reveal.y, r)
     }
     Option::None => ()
   }
@@ -367,8 +379,8 @@ fn Ctx::reveal_snapshot_paint(self : Ctx) -> Unit {
 
 ///|
 /// The picture kept of the window as it was (`snap`, the window `w` by `h`) drawn over all of it, a circle about (`cx`,
-/// `cy`) `r` across cut out of it: one instance, its texture the picture's, within the window's clip, as nothing that
-/// holds it would fade or round it.
+/// `cy`) `r` across cut out of it (none where `r` is not above 0: the picture whole): one instance, its texture the
+/// picture's, within the window's clip, as nothing that holds it would fade or round it.
 fn Ctx::emit_reveal_snapshot_quad(
   self : Ctx,
   snap : FrameSnapshot,
@@ -387,10 +399,15 @@ fn Ctx::emit_reveal_snapshot_quad(
   words_alpha.v = 1.0
   self.corners_round = false
   push_clip(0.0, 0.0, w, h)
-  push_clip_out(cx - r, cy - r, cx + r, cy + r, r, 0.0)
+  let cut = r > 0.0
+  if cut {
+    push_clip_out(cx - r, cy - r, cx + r, cy + r, r, 0.0)
+  }
   self.push_inst(0.0, 0.0, w, h, 0.0, 4.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, 0.0, 0.0, 1.0, 1.0)
   self.inst[(self.ninst - 1) * inst_size + 20] = tid.to_float()
-  pop_clip_out()
+  if cut {
+    pop_clip_out()
+  }
   pop_clip()
   words_alpha.v = alpha_was
   self.corners_round = round_was
