@@ -353,6 +353,95 @@ static void test_circular_corners_pieces(void) {
   check(flat_area > mb_strip_area(whole) * 5 / 10, "circular box should render >50% area flat");
 }
 
+// The rows of `out` (n strips) that a hole left: at row y the columns no strip covers between x0 and x1, the widest run.
+static int widest_gap(const MBStrip *out, int n, int y, int x0, int x1, int *g0, int *g1) {
+  int best = 0, run = 0;
+  for (int x = x0; x < x1; x++) {
+    int covered = 0;
+    for (int k = 0; k < n && !covered; k++)
+      covered = out[k].y0 <= y && y < out[k].y1 && out[k].x0 <= x && x < out[k].x1;
+    if (covered) {
+      run = 0;
+      continue;
+    }
+    run++;
+    if (run > best) {
+      best = run;
+      *g1 = x + 1;
+      *g0 = x + 1 - run;
+    }
+  }
+  return best;
+}
+
+// A card's shadow (kind 2, outside and under it) right before the card, opaque, with a border not opaque (a cutout,
+// 15 below 0, or translucent): the shadow is drawn in a ring round the card's inside less its border (there the card
+// writes (col.rgb, 1) whatever its border), never inside the border itself; drawn whole where the border leaves no
+// inside, where the card has an outer clip of either sign, or is cut by a turned ancestor's clip (35).
+static void test_shadow_under_box_with_border_not_opaque(void) {
+  float pair[2 * MB_BAND_INST];
+  MBStrip to = mb_strip(0, 0, 2000, 2000);
+  MBStrip out[MB_STRIPS];
+  const float scale = 2.0f;
+  float bas[2] = {-1.0f, 0.4f};
+  for (int bi = 0; bi < 2; bi++) {
+    float bw = bas[bi] < 0.0f ? 1.0f : 3.0f;
+    init_inst(pair, 40.0f, 40.0f, 320.0f, 240.0f, 2.0f);
+    pair[7] = 12.0f;
+    pair[12] = 0.0f;
+    float *b = pair + MB_BAND_INST;
+    init_inst(b, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
+    b[6] = bw;
+    b[12] = 0.1f; b[13] = 0.1f; b[14] = 0.1f; b[15] = bas[bi];
+    int n = mb_bands(pair, 0, 2, scale, to, out);
+    check(n > 0, bi == 0 ? "shadow under opaque card with cutout border (15 < 0) should band"
+                         : "shadow under opaque card with translucent border (15 = 0.4) should band");
+    if (n <= 0) continue;
+    MBStrip whole = mb_whole(pair, 2, scale, to);
+    long area = 0;
+    for (int k = 0; k < n; k++) {
+      area += mb_strip_area(out[k]);
+      check(out[k].x0 >= whole.x0 && out[k].x1 <= whole.x1 && out[k].y0 >= whole.y0 && out[k].y1 <= whole.y1,
+            "shadow strip within its whole quad");
+    }
+    // (the card's inside left out: the ring, its blur 12 reaching 38 pt round the card, under half its whole quad)
+    check(area * 2 < mb_strip_area(whole), "shadow ring under bordered card under half its whole quad");
+    // the middle row: the hole starts past the border and the margin on both sides
+    int y = (int)((40.0f + 120.0f) * scale), g0 = 0, g1 = 0;
+    int gap = widest_gap(out, n, y, whole.x0, whole.x1, &g0, &g1);
+    check(gap > 0, "shadow under bordered card leaves its middle row's inside out");
+    check(g0 >= (int)ceilf((40.0f + bw) * scale + MB_BAND_MARGIN),
+          "hole's left edge in past the card's border by the margin");
+    check(g1 <= (int)floorf((40.0f + 320.0f - bw) * scale - MB_BAND_MARGIN),
+          "hole's right edge in past the card's border by the margin");
+    // (the same card with an opaque border: the hole is the card whole, so it reaches further out)
+    b[15] = 1.0f;
+    int no = mb_bands(pair, 0, 2, scale, to, out);
+    int og0 = 0, og1 = 0;
+    check(no > 0 && widest_gap(out, no, y, whole.x0, whole.x1, &og0, &og1) > gap,
+          "an opaque border's hole is the card whole, wider than a border not opaque leaves");
+    b[15] = bas[bi];
+
+    // a border leaving no inside (room, the half of its shorter side, no more than its width): whole
+    b[6] = 121.0f;
+    check(mb_bands(pair, 0, 2, scale, to, out) == -1, "shadow under card whose border leaves no inside draws whole");
+    b[6] = bw;
+    // an outer clip cut out (negative radii, rounded exclusion), the same on the shadow and the card: whole
+    for (int k = 0; k < 4; k++) pair[40 + k] = b[40 + k] = 0.0f;
+    pair[40] = b[40] = 100.0f; pair[41] = b[41] = 100.0f; pair[42] = b[42] = 200.0f; pair[43] = b[43] = 200.0f;
+    for (int k = 0; k < 4; k++) pair[44 + k] = b[44 + k] = -10.0f;
+    check(mb_bands(pair, 0, 2, scale, to, out) == -1, "shadow under card with an outer clip cut out draws whole");
+    for (int k = 0; k < 4; k++) pair[44 + k] = b[44 + k] = 10.0f;
+    check(mb_bands(pair, 0, 2, scale, to, out) == -1, "shadow under card with an outer rounded clip draws whole");
+    for (int k = 0; k < 8; k++) pair[40 + k] = b[40 + k] = 0.0f;
+    // cut by a turned ancestor's clip (35), the same on both: whole
+    pair[35] = b[35] = 1.0f;
+    check(mb_bands(pair, 0, 2, scale, to, out) == -1, "shadow under card cut by a turned ancestor's clip draws whole");
+    pair[35] = b[35] = 0.0f;
+    check(mb_bands(pair, 0, 2, scale, to, out) > 0, "shadow under bordered card bands again once restored");
+  }
+}
+
 int main(void) {
   test_plain_rect_pieces();
   test_tailed_bubble_pieces_and_adaptive_bypass();
@@ -361,6 +450,7 @@ int main(void) {
   test_shadow_under_tailed_bubble_and_small_rect();
   test_rounded_clip_pieces_and_clip_out();
   test_circular_corners_pieces();
+  test_shadow_under_box_with_border_not_opaque();
   if (g_failures > 0) {
     fprintf(stderr, "bands_test: %d FAILED\n", g_failures);
     return 1;

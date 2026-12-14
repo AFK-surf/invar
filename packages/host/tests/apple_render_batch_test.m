@@ -1583,6 +1583,64 @@ static void test_rounded_clip_culling_parity(void) {
     }
     mb_render_init_offscreen(400, 320, 2);
   }
+
+  // (e) a card's shadow (kind 2 under it, blur 12) right before the card, opaque, its border not opaque (a cutout, 15
+  //     below 0, or translucent): the shadow drawn in a ring round the card's inside less its border (bands.h), the
+  //     same bytes as both drawn whole (an outer clip cut out far off the target on both: neither in strips).
+  {
+    struct {
+      float bw, ba, scale;
+    } cases[4] = {{1.0f, -1.0f, 2.0f}, {3.0f, 0.4f, 2.0f}, {1.0f, -1.0f, 3.0f}, {1.5f, 0.4f, 3.0f}};
+    for (int ci = 0; ci < 4; ci++) {
+      double lw = 420.0, lh = 360.0, sc = (double)cases[ci].scale;
+      mb_render_init_offscreen(lw, lh, sc);
+      MBStrip to = mb_strip(0, 0, (int)(lw * sc + 0.5), (int)(lh * sc + 0.5));
+      Scene sf = {.W = lw, .H = lh}, sr = {.W = lw, .H = lh};
+      float *sh = add(&sf, 50, 40, 320, 260, 2, 0.0, 0.0, 0.0, 0);
+      sh[4] = 22; sh[36] = sh[37] = sh[38] = sh[39] = 22;
+      sh[7] = 12; sh[11] = 0.3f; sh[12] = 0;
+      float *card = add(&sf, 50, 40, 320, 260, 0, 0.98, 0.98, 0.97, 0);
+      card[4] = 22; card[36] = card[37] = card[38] = card[39] = 22;
+      card[6] = cases[ci].bw;
+      card[12] = 0.2f; card[13] = 0.25f; card[14] = 0.3f; card[15] = cases[ci].ba;
+      MBStrip st[MB_STRIPS];
+      int ns = mb_bands(sf.d, 0, 2, cases[ci].scale, to, st);
+      CHECK(ns > 0);
+      long ring = 0;
+      for (int k = 0; k < ns; k++) ring += mb_strip_area(st[k]);
+      long whole = mb_strip_area(mb_whole(sf.d, 2, cases[ci].scale, to));
+      CHECK(ring * 2 < whole);
+      for (int j = 0; j < 2; j++) {
+        float *q = add(&sr, 0, 0, 1, 1, 0, 0, 0, 0, 0);
+        memcpy(q, sf.d + (size_t)j * MB_INST, MB_INST * sizeof(float));
+        q[40] = (float)(lw + 500.0); q[41] = (float)(lh + 500.0);
+        q[42] = (float)(lw + 520.0); q[43] = (float)(lh + 520.0);
+        q[44] = q[45] = q[46] = q[47] = -4.0f;
+      }
+      CHECK(mb_bands(sr.d, 0, 2, cases[ci].scale, to, st) == -1);
+      CHECK(mb_bands(sr.d, 1, 2, cases[ci].scale, to, st) == -1);
+      double tm[2];
+      mb_render_draw_timed(sf.d, sf.n, 0.95, 0.95, 0.96, tm);
+      int wf = 0, hf = 0, wr = 0, hr = 0;
+      uint8_t *pf = read_texture(off_target, &wf, &hf);
+      mb_render_draw_timed(sr.d, sr.n, 0.95, 0.95, 0.96, tm);
+      uint8_t *pr = read_texture(off_target, &wr, &hr);
+      int md = 255;
+      if (wf == wr && hf == hr) {
+        md = 0;
+        for (size_t i = 0; i < (size_t)wf * (size_t)hf * 4u; i++) {
+          int d = abs((int)pf[i] - (int)pr[i]);
+          if (d > md) md = d;
+        }
+      }
+      CHECK(md == 0);
+      printf("apple_render_batch_test: shadow under bordered card (bw %.1f, border alpha %.1f, %gx): max_diff %d, "
+             "shadow shaded %ld of %ld px (-%.1f%%)\n",
+             cases[ci].bw, cases[ci].ba, sc, md, ring, whole, 100.0 * (1.0 - (double)ring / (double)whole));
+      free(pf); free(pr); free(sf.d); free(sr.d);
+    }
+    mb_render_init_offscreen(400, 320, 2);
+  }
   if (failed == f0) printf("apple_render_batch_test: rounded_clip_culling_parity ok\n");
 }
 

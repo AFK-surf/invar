@@ -9755,7 +9755,7 @@ static struct {
   // slot's, taken with its results
   double cover_g, cover_u, slot_g[MB_GS_RING], slot_u[MB_GS_RING];
   // the CPU's time working them out, all told (ns, built with MB_GS_COVER_TIMED: gles_render_test's); drawing an
-  // instance's bands (draw_banded: counted once, as a whole, not again for each strip)
+  // instance's bands (draw_banded: counted by its strips, gs_cover_strip, not again as a whole)
   double cover_ns;
   int banding;
 } gs;
@@ -9862,8 +9862,8 @@ static int gs_stage_of(GLuint fb) {
 
 // (drawing into the surface's pass, a frame being timed) the pixels an instance `b` can write there, worked out on the
 // CPU (no GL call): its rect (a shadow's with its blur round it), cut to its clip, to what of the surface the app draws
-// in and to the part drawn (cut), added to the glass's (`glass`) or the rest's. Corners, what a fragment discards, and
-// the strips a band draws in (draw_banded) not taken off: a stable over-count.
+// in and to the part drawn (cut), added to the glass's (`glass`) or the rest's. Corners and what a fragment discards
+// not taken off: a stable over-count. An instance drawn in strips is counted by its strips instead (gs_cover_strip).
 static void gs_cover_inst(const float *b, int glass) {
   if (!gs.timing || gs.banding || gs.cur != MB_GS_MAIN || !(cur_scale > 0.0)) return;
 #ifdef MB_GS_COVER_TIMED
@@ -9905,6 +9905,13 @@ static void gs_cover_inst(const float *b, int glass) {
   clock_gettime(CLOCK_MONOTONIC, &t1);
   gs.cover_ns += (t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec);
 #endif
+}
+
+// (as gs_cover_inst, the rest's) a strip an instance drawn in strips is drawn in (draw_banded), its scissor's pixels:
+// what the strip can write there, the instance's own cut already done (bands.h: to its quad, its clip and the part)
+static void gs_cover_strip(int x0, int y0, int x1, int y1) {
+  if (!gs.timing || gs.cur != MB_GS_MAIN || x1 <= x0 || y1 <= y0) return;
+  gs.cover_u += (double)(x1 - x0) * (double)(y1 - y0) / 1e6;
 }
 
 // (as gs_cover_inst) instances `first`..`first + n` of the frame kept, the frame's own alone (fbuf's first kept_count:
@@ -11015,8 +11022,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
     }
     if (i > s) draw_run(s, i - s);
     glEnable(GL_SCISSOR_TEST);
-    // (its pixels counted once, whole, not again for each strip: gs_cover)
-    gs_cover(i, 1, 0);
+    // (its pixels those of its strips, each as its scissor cuts it: gs_cover_strip, not again as a whole by draw_run)
     gs.banding = 1;
     for (int k = 0; k < n; k++) {
       if (k == 0 || st[k].flat != st[k - 1].flat) {
@@ -11034,8 +11040,10 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
         if (y1 > band_lv_sy1) y1 = band_lv_sy1;
         if (x1 <= x0 || y1 <= y0) continue;
         glScissor(x0, y0, x1 - x0, y1 - y0);
+        gs_cover_strip(x0, y0, x1, y1);
       } else {
         glScissor(st[k].x0, top - st[k].y1, st[k].x1 - st[k].x0, st[k].y1 - st[k].y0);
+        gs_cover_strip(st[k].x0, st[k].y0, st[k].x1, st[k].y1);
       }
       draw_run(i, 1);
     }

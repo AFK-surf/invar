@@ -8539,6 +8539,100 @@ int main(void) {
     }
   }
 
+  // 24b) a card's shadow (kind 2 under it, blur 12) right before the card, opaque, its border not opaque (a cutout,
+  //      15 below 0, or translucent): the shadow drawn in a ring round the card's inside less its border, the same
+  //      bytes as both drawn whole (an outer clip cut out far off the target on both: neither in strips); the timed
+  //      frame's pixels (gs_cover_strip) those of the strips drawn, well under the whole quads'.
+  {
+    int f0 = failed;
+    struct {
+      const char *name;
+      float bw, ba, scale;
+    } cases[4] = {
+        {"cutout_border", 1.0f, -1.0f, 2.0f},
+        {"translucent_border", 3.0f, 0.4f, 2.0f},
+        {"cutout_border_3x", 1.0f, -1.0f, 3.0f},
+        {"translucent_border_3x", 1.5f, 0.4f, 3.0f},
+    };
+    int save_fb_w = fb_w, save_fb_h = fb_h;
+    double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
+    GLuint save_target = target_fb;
+    for (int ci = 0; ci < 4; ci++) {
+      double sc = (double)cases[ci].scale, lw = 420.0, lh = 360.0;
+      int bw_px = (int)(lw * sc + 0.5), bh_px = (int)(lh * sc + 0.5);
+      GLuint b_tex = 0, b_fb = 0;
+      glGenTextures(1, &b_tex);
+      glBindTexture(GL_TEXTURE_2D, b_tex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, bw_px, bh_px);
+      glGenFramebuffers(1, &b_fb);
+      glBindFramebuffer(GL_FRAMEBUFFER, b_fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b_tex, 0);
+      fb_w = bw_px; fb_h = bh_px; cur_w = lw; cur_h = lh; cur_scale = sc; target_fb = b_fb;
+      size_t b_bytes = (size_t)bw_px * (size_t)bh_px * 4u;
+      MBStrip to = mb_strip(0, 0, fb_w, fb_h);
+      float a[2 * MB_INST], b[2 * MB_INST];
+      float *sh = a, *card = a + MB_INST;
+      rect_at(sh, 50, 40, 320, 260, 2, 0.0, 0.0, 0.0, 0, cur_w, cur_h);
+      sh[4] = 22.0f; sh[36] = sh[37] = sh[38] = sh[39] = 22.0f;
+      sh[7] = 12.0f; sh[11] = 0.3f; sh[12] = 0.0f;
+      rect_at(card, 50, 40, 320, 260, 0, 0.98, 0.98, 0.97, 0, cur_w, cur_h);
+      card[4] = 22.0f; card[36] = card[37] = card[38] = card[39] = 22.0f;
+      card[6] = cases[ci].bw;
+      card[12] = 0.2f; card[13] = 0.25f; card[14] = 0.3f; card[15] = cases[ci].ba;
+      MBStrip st[MB_STRIPS];
+      int ns = mb_bands(a, 0, 2, (float)cur_scale, to, st);
+      CHECK(ns > 0);
+      long want = 0;
+      for (int k = 0; k < ns; k++) want += mb_strip_area(st[k]);
+      int nc = mb_bands(a, 1, 2, (float)cur_scale, to, st);
+      CHECK(nc > 0);
+      long card_px = 0;
+      for (int k = 0; k < nc; k++) card_px += mb_strip_area(st[k]);
+      want += card_px;
+      // (an outer clip cut out, far off the target, on both: the same pixels, neither drawn in strips)
+      memcpy(b, a, sizeof b);
+      for (int j = 0; j < 2; j++) {
+        float *q = b + j * MB_INST;
+        q[40] = (float)(lw + 500.0); q[41] = (float)(lh + 500.0);
+        q[42] = (float)(lw + 520.0); q[43] = (float)(lh + 520.0);
+        q[44] = q[45] = q[46] = q[47] = -4.0f;
+      }
+      CHECK(mb_bands(b, 0, 2, (float)cur_scale, to, st) == -1 && mb_bands(b, 1, 2, (float)cur_scale, to, st) == -1);
+      gl_gpu_stages_enable(1, test_gs_proc);
+      double cov[2];
+      unsigned char *px[2];
+      for (int pass = 0; pass < 2; pass++) {
+        glFinish();
+        gs_poll();
+        gs.cover_u = -1.0;
+        gl_present(pass ? b : a, 2, 0.95, 0.95, 0.96);
+        cov[pass] = gs.cover_u;
+        px[pass] = pixels_of_fb(b_fb);
+      }
+      glFinish();
+      gs_poll();
+      double drop[22];
+      gl_gpu_stages_take(drop);
+      gl_gpu_stages_enable(0, NULL);
+      int md = max_pixel_diff(px[0], px[1], b_bytes);
+      CHECK(md == 0);
+      // (the card counted by its pieces where it is drawn in them, else as its rect: gs_cover_inst)
+      double card_whole = 320.0 * 260.0 * sc * sc / 1e6;
+      CHECK(cov[0] >= 0.0 && (fabs(cov[0] - (double)want / 1e6) < 1e-9 ||
+                              fabs(cov[0] - ((double)(want - card_px) / 1e6 + card_whole)) < 1e-9));
+      CHECK(cov[1] > 0.0 && cov[0] < cov[1] * 0.75);
+      printf("gles_render: bands_shadow_under_bordered_card %s max_diff=%d cover %.4f -> %.4f Mpx (-%.1f%%)\n",
+             cases[ci].name, md, cov[1], cov[0], 100.0 * (1.0 - cov[0] / cov[1]));
+      free(px[0]); free(px[1]);
+      glDeleteFramebuffers(1, &b_fb);
+      glDeleteTextures(1, &b_tex);
+    }
+    fb_w = save_fb_w; fb_h = save_fb_h; cur_w = save_w; cur_h = save_h; cur_scale = save_sc; target_fb = save_target;
+    glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: bands_shadow_under_bordered_card_parity ok\n");
+  }
+
   // A lens (kind 8) wholly outside the one part drawn, bare adaptive words after it (before the next glass) inside it:
   // the lens drawn all the same (it leaves its backdrop's map set, which the words read, as the frame drawn whole has
   // it: apple_render.m's guard, #824), the part the same to the byte as the frame drawn whole.
