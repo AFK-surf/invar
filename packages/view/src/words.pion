@@ -1772,15 +1772,12 @@ pub fn View::glyphs_hold(self : View, stop : () -> Unit) -> View {
   }
   if n.prop_has(ord) {
     glyphs_hold_seq.v = glyphs_hold_seq.v + 1
-    for p in n.life.props {
-      if p.0 == ord {
-        let was = p.1
-        n.prop_set(ord, fn() {
-          was()
-          stop()
-        })
-        break
-      }
+    // (its binding kept as prop0 or in props: Node::prop_stop_of)
+    if n.prop_stop_of(ord) is Some(was) {
+      n.prop_set(ord, fn() {
+        was()
+        stop()
+      })
     }
   } else if n.motion.glyphs_fn is Some(_) {
     // (set once, nothing bound: held as its binding would be, stopped as anything said in its place stops that)

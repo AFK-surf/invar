@@ -317,10 +317,10 @@ fn Tree::room_bindings_run(self : Tree) -> Unit {
   while i < self.bindings_due.length() {
     let b = self.bindings_due[i]
     i = i + 1
-    if !b.queued {
+    if !b.queued() {
       continue
     }
-    if b.at >= 0 && self.under_node(b.at, self.rooming) {
+    if b.at() >= 0 && self.under_node(b.at(), self.rooming) {
       (b.run)()
     } else {
       rest.push(b)

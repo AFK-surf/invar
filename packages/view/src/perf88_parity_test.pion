@@ -13,7 +13,10 @@ fn v88_check(cond : Bool, msg : String) -> Unit {
 
 test "perf88: compact_live_marked_bounds preserves live+marked order and drops dead/unmarked" {
   let make_b = fn(at : Int, live : Bool, marked : Bool) -> Bound {
-    Bound::{ ..bound_gone, at: at, live: live, marked: marked }
+    let b = Bound::live_at(at, false, false)
+    b.set_live(live)
+    b.set_marked(marked)
+    b
   }
   let empty : Array[Bound] = []
   compact_live_marked_bounds(empty)
@@ -29,11 +32,11 @@ test "perf88: compact_live_marked_bounds preserves live+marked order and drops d
   ]
   compact_live_marked_bounds(arr)
   v88_check(arr.length() == 3, "expected 3 kept bounds")
-  v88_check(arr[0].at == 2 && arr[1].at == 4 && arr[2].at == 6, "kept bounds order mismatch")
+  v88_check(arr[0].at() == 2 && arr[1].at() == 4 && arr[2].at() == 6, "kept bounds order mismatch")
 
   // All dropped
   for b in arr {
-    b.marked = false
+    b.set_marked(false)
   }
   compact_live_marked_bounds(arr)
   v88_check(arr.length() == 0, "all unmarked must compact to 0")

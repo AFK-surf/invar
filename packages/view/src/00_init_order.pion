@@ -264,16 +264,10 @@ let untracked_read_bars : collections::OrderedMap[String, Int] = collections::or
 pub let again_names : FixedArray[String] = ["told", "outs", "sizes", "waits", "shows", "holds", "withins", "bars"]
 
 let bound_gone : Bound = Bound::{
-  at: -1,
-  moves_hits: false,
-  may_draw: false,
-  pointer_pass: -1,
-  queued: false,
-  marked: false,
-  live: false,
+  // (at -1, pointer_pass -1: both halves all ones)
+  at_pass: -1L,
+  flags: 0,
   told_at: -1.0,
-  by_clock: false,
-  answered: false,
   answered_at: -1.0,
   moved: [],
   watch: Option::None,

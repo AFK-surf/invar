@@ -482,7 +482,7 @@ struct KidsRemoval {
 
 /// The ordered children as of this read. Interleaved tree reads and edits fall back to dense removal.
 fn Node::kids(self : Node) -> Array[Int] {
-  if self.life.kids_removing is Some(_) { self.finish_kids_removal() }
+  if self.life.extra.kids_removing is Some(_) { self.finish_kids_removal() }
   self.kids_raw
 }
 
@@ -506,13 +506,13 @@ fn Node::begin_kids_removal(self : Node) -> Unit {
   for i, at in kids {
     positions.set(at, i)
   }
-  self.life_mut().kids_removing = Some(KidsRemoval::{ positions, removed: Array::make(kids.length(), false) })
+  self.life_extra_mut().kids_removing = Some(KidsRemoval::{ positions, removed: Array::make(kids.length(), false) })
 }
 
 fn Node::finish_kids_removal(self : Node) -> Unit {
-  let life = self.life
-  guard life.kids_removing is Some(batch) else { return }
-  life.kids_removing = Option::None
+  let extra = self.life.extra
+  guard extra.kids_removing is Some(batch) else { return }
+  extra.kids_removing = Option::None
   let kids = self.kids_raw
   let mut keep = 0
   for i, k in kids {
@@ -526,7 +526,7 @@ fn Node::finish_kids_removal(self : Node) -> Unit {
 
 fn Node::remove_kid(self : Node, at : Int) -> Unit {
   let kids = self.kids_raw
-  match self.life.kids_removing {
+  match self.life.extra.kids_removing {
     Some(batch) => {
       if collections::ordered_map_get_mapkey(batch.positions, at) is Some(i) {
         batch.removed[i] = true
@@ -1251,19 +1251,31 @@ fn Node::max_w_said_has_value(self : Node) -> Bool {
 
 ///|
 /// What a node owns and runs as it is let go, and what it keeps from one life to the next in its slot: made as first
-/// written, kept as its slot is made again.
+/// written, kept as its slot is made again. Seven words (an 80 B slab): what most nodes with a life hold (one bound
+/// property, a drop or two) is kept here; what few hold is in its extra part, shared (no_node_life_extra) till written.
 struct NodeLife {
-  // (whether it is a node's own: false only in `no_node_life`, read as the defaults of every node without one)
-  owned : Bool
+  // low half: bit 0 whether it is a node's own (false only in `no_node_life`, read as the defaults of every node
+  // without one), bits 1..31 the key of the next drop (drop_next); high half: the property its first binding is of
+  // (prop0_ord, -1 where none)
+  mut meta : Int64
+  // what stops its first property's binding, kept here rather than in `props` (bound_once_stop where none)
+  mut prop0_stop : () -> Unit
   mut drops : Array[(Int, () -> Unit)]
-  mut drop_next : Int
+  // the bindings of its other properties: made only once a second property is bound at once
+  mut props : Array[(Int, () -> Unit)]
+  // O(1) bitmask mirror of the bound property ordinals (0..127, prop0's too) for Node::prop_has
+  mut prop_mask_lo : Int64
+  mut prop_mask_hi : Int64
+  mut extra : NodeLifeExtra
+}
+
+///|
+/// What few nodes' lives hold, shared by every life that holds none of it (no_node_life_extra) till written
+/// (NodeLife::extra_mut).
+struct NodeLifeExtra {
   // keyed leavings/backs so on_leaving_while/on_back_while remove entries cleanly
   mut leavings : Array[(Int, () -> Unit)]
   mut backs : Array[(Int, () -> Unit)]
-  mut props : Array[(Int, () -> Unit)]
-  // O(1) bitmask mirror of `props` ordinals (0..127) for Node::prop_has
-  mut prop_mask_lo : Int64
-  mut prop_mask_hi : Int64
   mut back_said : Int
   mut forward_said : Int
   mut fingers : Int
@@ -1278,16 +1290,10 @@ struct NodeLife {
 let no_life_callbacks : Array[(Int, () -> Unit)] = []
 
 ///|
-fn NodeLife::new() -> NodeLife {
-  NodeLife::{
-    owned: true,
-    drops: no_life_callbacks,
-    drop_next: 0,
+fn NodeLifeExtra::new() -> NodeLifeExtra {
+  NodeLifeExtra::{
     leavings: no_life_callbacks,
     backs: no_life_callbacks,
-    props: no_life_callbacks,
-    prop_mask_lo: 0L,
-    prop_mask_hi: 0L,
     back_said: 0,
     forward_said: 0,
     fingers: 1,
@@ -1300,19 +1306,94 @@ fn NodeLife::new() -> NodeLife {
   }
 }
 
+// kept across runs, never written: the extra part of every life that holds none of it (NodeLife::extra_mut makes one)
+let no_node_life_extra : NodeLifeExtra = NodeLifeExtra::new()
+
+let node_life_owned_bit : Int64 = 1L
+
+// (owned, no drop key yet, no first property)
+let node_life_meta_new : Int64 = pack_i32_pair(1, -1)
+
+///|
+fn NodeLife::new() -> NodeLife {
+  NodeLife::{
+    meta: node_life_meta_new,
+    prop0_stop: bound_once_stop,
+    drops: no_life_callbacks,
+    props: no_life_callbacks,
+    prop_mask_lo: 0L,
+    prop_mask_hi: 0L,
+    extra: no_node_life_extra,
+  }
+}
+
 // kept across runs: read as the defaults of every node without its own (never written: Node::life_mut makes one)
-let no_node_life : NodeLife = NodeLife::{ ..NodeLife::new(), owned: false }
+let no_node_life : NodeLife = NodeLife::{ ..NodeLife::new(), meta: pack_i32_pair(0, -1) }
+
+///|
+/// Whether it is a node's own (false only in `no_node_life`).
+fn NodeLife::owned(self : NodeLife) -> Bool {
+  (self.meta & node_life_owned_bit) != 0L
+}
+
+///|
+/// The key the next thing it lets go of as it goes is kept by (View::owns): never negative.
+fn NodeLife::drop_next(self : NodeLife) -> Int {
+  (unpack_lo(self.meta) >> 1) & 0x7FFFFFFF
+}
+
+fn NodeLife::set_drop_next(self : NodeLife, v : Int) -> Unit {
+  let lo = unpack_lo(self.meta)
+  self.meta = pack_set_lo(self.meta, (v << 1) | (lo & 1))
+}
+
+///|
+/// The property its first binding (prop0_stop) is of: -1 where none.
+fn NodeLife::prop0_ord(self : NodeLife) -> Int {
+  unpack_hi(self.meta)
+}
+
+fn NodeLife::set_prop0_ord(self : NodeLife, ord : Int) -> Unit {
+  self.meta = pack_set_hi(self.meta, ord)
+}
+
+///|
+/// Its first binding taken out (prop0 left free) and handed back: bound_once_stop where none.
+fn NodeLife::take_prop0(self : NodeLife) -> () -> Unit {
+  let s = self.prop0_stop
+  self.set_prop0_ord(-1)
+  self.prop0_stop = bound_once_stop
+  s
+}
+
+///|
+/// Its own extra part to write into, made (from the defaults) the first time it is written.
+fn NodeLife::extra_mut(self : NodeLife) -> NodeLifeExtra {
+  if physical_equal(self.extra, no_node_life_extra) {
+    let e = NodeLifeExtra::new()
+    self.extra = e
+    e
+  } else {
+    self.extra
+  }
+}
 
 ///|
 /// Its own life part to write into, made (from the defaults) the first time it is written.
 fn Node::life_mut(self : Node) -> NodeLife {
-  if !self.life.owned {
+  if !self.life.owned() {
     let p = NodeLife::new()
     self.life = p
     p
   } else {
     self.life
   }
+}
+
+///|
+/// Its own extra life part to write into (Node::life_mut, NodeLife::extra_mut).
+fn Node::life_extra_mut(self : Node) -> NodeLifeExtra {
+  self.life_mut().extra_mut()
 }
 
 fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
@@ -1327,7 +1408,7 @@ fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
 }
 
 fn Node::leavings_mut(self : Node) -> Array[(Int, () -> Unit)] {
-  let l = self.life_mut()
+  let l = self.life_extra_mut()
   if physical_equal(l.leavings, no_life_callbacks) {
     let a : Array[(Int, () -> Unit)] = []
     l.leavings = a
@@ -1338,7 +1419,7 @@ fn Node::leavings_mut(self : Node) -> Array[(Int, () -> Unit)] {
 }
 
 fn Node::backs_mut(self : Node) -> Array[(Int, () -> Unit)] {
-  let l = self.life_mut()
+  let l = self.life_extra_mut()
   if physical_equal(l.backs, no_life_callbacks) {
     let a : Array[(Int, () -> Unit)] = []
     l.backs = a
@@ -1527,12 +1608,20 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
   self.drops.length() == 0 &&
-  self.drop_next == 0 &&
-  self.leavings.length() == 0 &&
-  self.backs.length() == 0 &&
+  self.drop_next() == 0 &&
+  self.prop0_ord() == -1 &&
+  physical_equal(self.prop0_stop, bound_once_stop) &&
   self.props.length() == 0 &&
   self.prop_mask_lo == 0L &&
   self.prop_mask_hi == 0L &&
+  physical_equal(self.extra, no_node_life_extra)
+}
+
+///|
+/// Whether it holds only the defaults (what the shared one must always hold: never written).
+fn NodeLifeExtra::holds_defaults(self : NodeLifeExtra) -> Bool {
+  self.leavings.length() == 0 &&
+  self.backs.length() == 0 &&
   self.back_said == 0 &&
   self.forward_said == 0 &&
   self.fingers == 1 &&
@@ -1649,8 +1738,9 @@ fn shared_defaults_intact() -> Bool {
   no_node_input.holds_defaults() &&
   !no_node_motion.owned &&
   no_node_motion.holds_defaults() &&
-  !no_node_life.owned &&
+  !no_node_life.owned() &&
   no_node_life.holds_defaults() &&
+  no_node_life_extra.holds_defaults() &&
   !no_look_image.owned &&
   no_look_image.holds_defaults() &&
   default_look == pristine_look &&
@@ -1687,10 +1777,15 @@ fn shared_defaults_mended() -> String {
     no_node_motion.mend_from(NodeMotion::new())
     out.push("motion")
   }
-  if no_node_life.owned || !no_node_life.holds_defaults() || no_life_callbacks.length() != 0 {
-    // (its callback lists are one shared empty list, which a fresh part shares too: emptied first)
+  if no_node_life.owned() ||
+  !no_node_life.holds_defaults() ||
+  !no_node_life_extra.holds_defaults() ||
+  no_life_callbacks.length() != 0 {
+    // (its callback lists are one shared empty list, which a fresh part shares too: emptied first; its extra part one
+    // shared too, put back before the life that reads it)
     no_life_callbacks.truncate(0)
-    no_node_life.mend_from(NodeLife::new())
+    no_node_life_extra.mend_from(NodeLifeExtra::new())
+    no_node_life.mend_from(NodeLife::{ ..NodeLife::new(), meta: pack_i32_pair(0, -1) })
     out.push("life")
   }
   if no_look_image.owned || !no_look_image.holds_defaults() {
@@ -2389,16 +2484,16 @@ fn Node::set_overlay_next(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_drop_next(self : Node, v : Int) -> Unit {
-  if self.life.owned {
-    self.life.drop_next = v
+  if self.life.owned() {
+    self.life.set_drop_next(v)
   } else if v != 0 {
-    self.life_mut().drop_next = v
+    self.life_mut().set_drop_next(v)
   }
 }
 
 ///|
 fn Node::set_prop_mask_lo(self : Node, v : Int64) -> Unit {
-  if self.life.owned {
+  if self.life.owned() {
     self.life.prop_mask_lo = v
   } else if v != 0L {
     self.life_mut().prop_mask_lo = v
@@ -2407,7 +2502,7 @@ fn Node::set_prop_mask_lo(self : Node, v : Int64) -> Unit {
 
 ///|
 fn Node::set_prop_mask_hi(self : Node, v : Int64) -> Unit {
-  if self.life.owned {
+  if self.life.owned() {
     self.life.prop_mask_hi = v
   } else if v != 0L {
     self.life_mut().prop_mask_hi = v
@@ -2416,46 +2511,46 @@ fn Node::set_prop_mask_hi(self : Node, v : Int64) -> Unit {
 
 ///|
 fn Node::set_back_said(self : Node, v : Int) -> Unit {
-  if self.life.owned {
-    self.life.back_said = v
+  if !physical_equal(self.life.extra, no_node_life_extra) {
+    self.life.extra.back_said = v
   } else if v != 0 {
-    self.life_mut().back_said = v
+    self.life_extra_mut().back_said = v
   }
 }
 
 ///|
 fn Node::set_forward_said(self : Node, v : Int) -> Unit {
-  if self.life.owned {
-    self.life.forward_said = v
+  if !physical_equal(self.life.extra, no_node_life_extra) {
+    self.life.extra.forward_said = v
   } else if v != 0 {
-    self.life_mut().forward_said = v
+    self.life_extra_mut().forward_said = v
   }
 }
 
 ///|
 fn Node::set_fingers(self : Node, v : Int) -> Unit {
-  if self.life.owned {
-    self.life.fingers = v
+  if !physical_equal(self.life.extra, no_node_life_extra) {
+    self.life.extra.fingers = v
   } else if v != 1 {
-    self.life_mut().fingers = v
+    self.life_extra_mut().fingers = v
   }
 }
 
 ///|
 fn Node::set_grid_put(self : Node, v : Double) -> Unit {
-  if self.life.owned {
-    self.life.grid_put = v
+  if !physical_equal(self.life.extra, no_node_life_extra) {
+    self.life.extra.grid_put = v
   } else if v != 0.0 {
-    self.life_mut().grid_put = v
+    self.life_extra_mut().grid_put = v
   }
 }
 
 ///|
 fn Node::set_near_rest(self : Node, v : Double) -> Unit {
-  if self.life.owned {
-    self.life.near_rest = v
+  if !physical_equal(self.life.extra, no_node_life_extra) {
+    self.life.extra.near_rest = v
   } else if v != 0.0 {
-    self.life_mut().near_rest = v
+    self.life_extra_mut().near_rest = v
   }
 }
 
@@ -3289,13 +3384,19 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
 
 ///|
 fn NodeLife::mend_from(self : NodeLife, d : NodeLife) -> Unit {
+  self.meta = d.meta
+  self.prop0_stop = d.prop0_stop
   self.drops = d.drops
-  self.drop_next = d.drop_next
-  self.leavings = d.leavings
-  self.backs = d.backs
   self.props = d.props
   self.prop_mask_lo = d.prop_mask_lo
   self.prop_mask_hi = d.prop_mask_hi
+  self.extra = d.extra
+}
+
+///|
+fn NodeLifeExtra::mend_from(self : NodeLifeExtra, d : NodeLifeExtra) -> Unit {
+  self.leavings = d.leavings
+  self.backs = d.backs
   self.back_said = d.back_said
   self.forward_said = d.forward_said
   self.fingers = d.fingers

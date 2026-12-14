@@ -12,7 +12,7 @@ import "signals"
 /// Said at `loc` (kept where the tree keeps that, as a property bound by View::bind is: source.pion).
 pub fn View::system_tip(self : View, into text : Live[Option[String]], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
-  match n.life.source {
+  match n.life.extra.source {
     Some(s) => s.said.set(Prop::SystemTip.ord(), (Prop::SystemTip, loc))
     Option::None => ()
   }
