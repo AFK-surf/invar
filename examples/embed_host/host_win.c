@@ -119,6 +119,23 @@ static void type_keys(HWND child, const char *chars) {
   }
 }
 
+// Gate 5c's watch on a surface's child (subclassed): whether WM_CAPTURECHANGED came to it, and whether before its
+// WM_DESTROY; with cap_watch_destroy_in_it, the host destroying the child from inside that WM_CAPTURECHANGED.
+static WNDPROC cap_watch_prev;
+static int cap_watch_changed, cap_watch_destroyed, cap_watch_changed_first, cap_watch_destroy_in_it;
+static LRESULT CALLBACK cap_watch_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_CAPTURECHANGED && !cap_watch_changed) {
+    cap_watch_changed = 1;
+    cap_watch_changed_first = !cap_watch_destroyed;
+    if (cap_watch_destroy_in_it) {
+      DestroyWindow(h);
+      return 0;
+    }
+  }
+  if (msg == WM_DESTROY) cap_watch_destroyed = 1;
+  return CallWindowProcW(cap_watch_prev, h, msg, wp, lp);
+}
+
 static LRESULT CALLBACK host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(h, msg, wp, lp);
 }
@@ -672,6 +689,76 @@ int main(int argc, const char **argv) {
     fprintf(stderr, "FAIL: Gate 5b reused slot did not build fresh tree (frames=%d labelOk=%d)\n",
             fReused, reusedLabelOk);
     return 1;
+  }
+
+  // Gate 5c: a surface pressed (its child holding the mouse capture, as a context menu's does from WM_LBUTTONDOWN),
+  // then parked by the host (hidden, SetParent(child, HWND_MESSAGE)) and detached while still pressed. The capture
+  // MUST be let go before the child is destroyed (its WM_CAPTURECHANGED before its WM_DESTROY: a parked child is
+  // destroyed without one), no window of the thread left holding it, and the slot given again MUST work. Run twice:
+  // (i) the host only watching; (ii) the host destroying the child itself from inside that WM_CAPTURECHANGED (the
+  // detach then finds its slot closed already: nothing closed twice, no WM_QUIT, the slot given again works).
+  for (int pass = 0; pass < 2; pass++) {
+    int widP = guest_attach((void *)winA, "ParkedCapture", 0);
+    HWND childP = widP > 0 ? (HWND)guest_view(widP) : NULL;
+    if (!childP) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) attach failed (wid=%d)\n", pass, widP);
+      return 1;
+    }
+    pump_ms(80);
+    SendMessageW(childP, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 40));
+    if (GetCapture() != childP) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) WM_LBUTTONDOWN did not take the capture (capture=%p child=%p)\n", pass,
+              (void *)GetCapture(), (void *)childP);
+      return 1;
+    }
+    ShowWindow(childP, SW_HIDE);
+    HWND prevParent = SetParent(childP, HWND_MESSAGE);
+    if (prevParent != winA || GetCapture() != childP) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) parking: SetParent gave %p (want winA %p), capture %p (want the child %p)\n",
+              pass, (void *)prevParent, (void *)winA, (void *)GetCapture(), (void *)childP);
+      return 1;
+    }
+    cap_watch_changed = cap_watch_destroyed = cap_watch_changed_first = 0;
+    cap_watch_destroy_in_it = pass == 1;
+    cap_watch_prev = (WNDPROC)SetWindowLongPtrW(childP, GWLP_WNDPROC, (LONG_PTR)cap_watch_wndproc);
+    if (!cap_watch_prev) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) could not watch the parked child (%lu)\n", pass,
+              (unsigned long)GetLastError());
+      return 1;
+    }
+    guest_detach(widP);
+    cap_watch_destroy_in_it = 0;
+    HWND capAfter = GetCapture();
+    int alive = IsWindow(childP);
+    if (!cap_watch_changed || !cap_watch_changed_first || !cap_watch_destroyed || capAfter != NULL || alive ||
+        g_quit_seen) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) parked pressed child detached: WM_CAPTURECHANGED %d (before WM_DESTROY %d), "
+              "destroyed %d, capture after %p (want NULL), still a window %d, WM_QUIT %d\n", pass, cap_watch_changed,
+              cap_watch_changed_first, cap_watch_destroyed, (void *)capAfter, alive, g_quit_seen);
+      return 1;
+    }
+    pump_ms(60);
+    int widP2 = guest_attach((void *)winA, "AfterParkedCapture", 0);
+    if (widP2 != widP) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) expected slot reuse after the parked detach (%d, want %d)\n", pass, widP2,
+              widP);
+      return 1;
+    }
+    pump_ms(200);
+    int fP2 = guest_frames(widP2);
+    int labelP2 = guest_has_label(widP2, "AfterParkedCapture");
+    HWND childP2 = (HWND)guest_view(widP2);
+    SendMessageW(childP2, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 40));
+    int capP2 = GetCapture() == childP2;
+    SendMessageW(childP2, WM_LBUTTONUP, 0, MAKELPARAM(40, 40));
+    int relP2 = GetCapture() != childP2;
+    guest_detach(widP2);
+    if (fP2 <= 0 || !labelP2 || !capP2 || !relP2 || g_quit_seen) {
+      fprintf(stderr, "FAIL: Gate 5c(%d) reused slot after the parked detach: frames %d, label %d, press took capture "
+              "%d, up let it go %d, WM_QUIT %d\n", pass, fP2, labelP2, capP2, relP2, g_quit_seen);
+      return 1;
+    }
+    printf("Gate 5c(%d) parked pressed child detached: capture let go before destroy, slot reused\n", pass);
   }
 
   // Gate 8: real-desktop regression for opaque fallback (clear_bg=2) -> runtime switch back to DComp composed.

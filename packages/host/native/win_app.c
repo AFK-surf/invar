@@ -282,6 +282,8 @@ typedef struct WinSlot {
   double resize_max_pace_ms;
   // Per-surface embedded child state (distinct from top-level windows opened via win_open in the same process).
   int is_embedded_child;
+  // an embedded surface being detached by the host (mb_embed_detach): its close never told back to it
+  int embed_detaching;
   // an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0
   // for every window of the app's own (mb_embed_attach_ex, mb_embed_set_flags; win_slot_fresh clears them)
   int embed_flags;
@@ -4039,15 +4041,29 @@ void mb_embed_set_flags(int32_t wid, int32_t flags) {
   win_put_back(prev);
 }
 
-static int embed_detaching_wid;
-
 void mb_embed_detach(int32_t wid) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return;
-  HWND h = win_slots[wid].h;
-  embed_detaching_wid = wid;
+  WinSlot *w = &win_slots[wid];
+  HWND h = w->h;
+  // (marked first: however the slot closes from here, by win_closed below or by the host destroying the child from
+  // what this sends it, the host is not told of a close it asked for; win_closed's win_slot_fresh clears it)
+  w->embed_detaching = 1;
+  // The mouse capture the surface (or a window in it) still holds let go of while its slot is live, before it is
+  // destroyed: a child the host parked under HWND_MESSAGE is destroyed without WM_CAPTURECHANGED, and the capture
+  // would outlive it. Its pressed buttons cleared first: the app (its tree already gone) told nothing, so the
+  // WM_CAPTURECHANGED this sends at once only undoes what is the library's own (the web views' capture, hit rects).
+  HWND cap = h ? GetCapture() : NULL;
+  if (cap && (cap == h || IsChild(h, cap))) {
+    uint64_t gen = w->live_gen;
+    w->mouse_captured_mask = 0;
+    w->right_down = 0;
+    ReleaseCapture();
+    // (the host's own subclass sees it first and may destroy the child in it, or the slot be given away meanwhile:
+    // then it is closed already, and not this one's to close)
+    if (!win_slot_live(w) || w->h != h || w->live_gen != gen) return;
+  }
   win_closed(wid);
   if (h) DestroyWindow(h);
-  embed_detaching_wid = 0;
 }
 
 int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t clear_bg) {
@@ -4456,6 +4472,7 @@ static void win_closed(int wid) {
   mb_render_forget(wid);
   if (closed_h) mb_win_badge_closed(closed_h);
   int was_app_closing = win_slots[wid].closing;
+  int was_detaching = win_slots[wid].embed_detaching;
   win_slot_fresh(&win_slots[wid]);
   win_sync_fg_event_hook();
   win_sync_occ_event_hook();
@@ -4464,7 +4481,7 @@ static void win_closed(int wid) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
     // notify Pion synchronously before this wid can be reused so window_trees[wid]
     // is cleanly disposed instead of leaking into the next attach on the same slot.
-    if (wid != embed_detaching_wid && mb_win_close_should_tell(was_app_closing) && outside_cb) {
+    if (!was_detaching && mb_win_close_should_tell(was_app_closing) && outside_cb) {
       outside_cb(MB_OUTSIDE_WINDOW, wid, 0);
     }
     tell_state();
