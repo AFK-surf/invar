@@ -82,7 +82,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
         let was = ny
         ny = row_on_grid(ny, self.rows_grid)
         ly = row_on_grid(ly, self.rows_grid)
-        row_put = ny - was - n.life.near_rest
+        row_put = ny - was - n.life.extra.near_rest
         cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
       } else if rows_kids {
         row_put = 0.0

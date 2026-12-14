@@ -21,10 +21,10 @@ test "node parts: a plain box makes no part, shares its look and kids, and reads
     })
   })
   let n = t.nodes[held[0].at]
-  debug_assert(!n.input.owned && !n.motion.owned && !n.life.owned, "a plain box has no part of its own")
+  debug_assert(!n.input.owned && !n.motion.owned && !n.life.owned(), "a plain box has no part of its own")
   debug_assert(!n.look.owned() && physical_equal(n.look, default_look), "a box that draws nothing shares default_look")
   debug_assert(physical_equal(n.kids(), no_kids), "a leaf shares no_kids")
-  debug_assert(n.input.on_press is Option::None && n.motion.moved == (0.0, 0.0) && n.life.fingers == 1, "defaults read through")
+  debug_assert(n.input.on_press is Option::None && n.motion.moved == (0.0, 0.0) && n.life.extra.fingers == 1, "defaults read through")
   debug_assert(!t.nodes[0].kids().is_empty() && !physical_equal(t.nodes[0].kids(), no_kids), "a holder has kids of its own")
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
@@ -52,7 +52,7 @@ test "node parts: saying the default makes nothing, saying otherwise makes only 
   let b = t.nodes[held[1].at]
   debug_assert(b.look.owned() && b.look.ground == 0xff0000ffL, "ground makes a look of its own")
   debug_assert(b.input.owned && b.input.on_press is Some(_), "on_press makes an input part")
-  debug_assert(!b.motion.owned && !b.life.owned, "nothing else made")
+  debug_assert(!b.motion.owned && !b.life.owned(), "nothing else made")
   debug_assert(!b.look.image_part().owned, "no picture part without a picture")
   a.set_focusable(true)
   debug_assert(a.input.owned && a.input.bit(input_focusable), "setting otherwise makes it")
@@ -81,7 +81,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
   })
   let at = first[0].at
   let n = t.nodes[at]
-  debug_assert(n.look.owned() && n.look.image_part().owned && n.input.owned && n.life.owned, "the first life has its parts")
+  debug_assert(n.look.owned() && n.look.image_part().owned && n.input.owned && n.life.owned(), "the first life has its parts")
   let said = n.drag_said()
   shown.set(false)
   t.frame(400.0, 300.0, now=16.0)

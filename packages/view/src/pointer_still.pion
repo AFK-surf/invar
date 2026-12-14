@@ -164,11 +164,11 @@ fn Tree::pointer_bar_still(self : Tree, at : Int, gen : Int) -> Bool {
 /// A binding marked by the pointer may also read other inputs. A change to
 /// one of them can remove the feedback even when the box stays where it was.
 fn Tree::pointer_binding_changed(self : Tree, b : Bound) -> Unit {
-  if self.pointer_still is Some(was) && b.pointer_pass == was.pass {
+  if self.pointer_still is Some(was) && b.pointer_pass() == was.pass {
     self.pointer_still = Option::None
     self.pointer_again = true
   }
   if self.withins_passing {
-    b.pointer_pass = self.pointer_pass
+    b.set_pointer_pass(self.pointer_pass)
   }
 }

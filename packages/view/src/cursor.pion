@@ -78,7 +78,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
   if self.no_box_refused("View::cursor") {
     return self
   }
-  match n.life.source {
+  match n.life.extra.source {
     Some(s) => s.said.set(Prop::Cursor.ord(), (Prop::Cursor, loc))
     Option::None => ()
   }

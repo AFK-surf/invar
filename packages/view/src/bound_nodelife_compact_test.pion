@@ -1,0 +1,301 @@
+// A binding (Bound) and a node's life (NodeLife) are seven words each (an 80 B slab): a binding's node index and
+// pointer pass share a word and its seven yes/no states another; a life's owned bit, drop key and first property share
+// a word, its first binding is kept in the life itself (prop0: no list, no pair for a node of one binding) and what few
+// lives hold sits in a shared extra part (no_node_life_extra) till written.
+
+import "signals"
+
+let bnc_int_max : Int = 2147483647
+
+let bnc_int_min : Int = -2147483647 - 1
+
+fn bnc_tree(make : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    make(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+fn bnc_box(held : Array[View]) -> Tree {
+  bnc_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    })
+  })
+}
+
+test "bound nodelife compact: Bound and NodeLife are seven fields each (a literal naming every one)" {
+  // (a field added to either fails to build here: a literal must name every field)
+  let b : Bound = Bound::{
+    at_pass: -1L,
+    flags: 0,
+    told_at: -1.0,
+    answered_at: -1.0,
+    moved: [],
+    watch: Option::None,
+    run: fn() { },
+  }
+  debug_assert(b.at() == -1 && b.pointer_pass() == -1 && b.flags == 0, "bound literal")
+  let l : NodeLife = NodeLife::{
+    meta: pack_i32_pair(1, -1),
+    prop0_stop: bound_once_stop,
+    drops: no_life_callbacks,
+    props: no_life_callbacks,
+    prop_mask_lo: 0L,
+    prop_mask_hi: 0L,
+    extra: no_node_life_extra,
+  }
+  debug_assert(l.owned() && l.drop_next() == 0 && l.prop0_ord() == -1 && l.holds_defaults(), "life literal")
+}
+
+test "bound nodelife compact: a binding's at and pointer pass round-trip apart, its seven flags too" {
+  let ats = [-1, 0, 1, 42, 65535, bnc_int_max]
+  let passes = [-1, 0, 42, bnc_int_max, bnc_int_min]
+  for at in ats {
+    for pass in passes {
+      let b = Bound::live_at(at, true, false)
+      debug_assert(b.at() == at && b.pointer_pass() == -1, "fresh: at \{at}")
+      b.set_pointer_pass(pass)
+      debug_assert(b.at() == at && b.pointer_pass() == pass, "at \{at} pass \{pass}")
+      b.set_pointer_pass(-1)
+      debug_assert(b.at() == at && b.pointer_pass() == -1, "pass back to -1 keeps at \{at}")
+    }
+  }
+  let fresh = Bound::live_at(7, false, true)
+  debug_assert(fresh.live() && !fresh.moves_hits() && fresh.may_draw(), "made live, may draw")
+  debug_assert(!fresh.queued() && !fresh.marked() && !fresh.by_clock() && !fresh.answered(), "nothing else on")
+  let all = [
+    bound_moves_hits, bound_may_draw, bound_queued, bound_marked, bound_live, bound_by_clock, bound_answered,
+  ]
+  for i, f in all {
+    debug_assert(f == 1 << i, "flag \{i} its own bit")
+    let b = Bound::live_at(3, false, false)
+    b.flags = 0
+    b.set_flag(f, true)
+    for j, g in all {
+      debug_assert(b.flag(g) == (i == j), "only flag \{i} on (\{j})")
+    }
+    debug_assert(b.at() == 3 && b.pointer_pass() == -1, "flags leave at/pass alone")
+    b.flags = 127
+    b.set_flag(f, false)
+    for j, g in all {
+      debug_assert(b.flag(g) == (i != j), "only flag \{i} off (\{j})")
+    }
+  }
+  let b = Bound::live_at(5, true, true)
+  b.set_queued(true)
+  b.set_marked(true)
+  b.set_by_clock(true)
+  b.set_answered(true)
+  b.set_live(false)
+  debug_assert(
+    b.queued() && b.marked() && b.by_clock() && b.answered() && !b.live() && b.moves_hits() && b.may_draw(),
+    "setters",
+  )
+  debug_assert(bound_gone.at() == -1 && bound_gone.pointer_pass() == -1 && bound_gone.flags == 0, "bound_gone")
+}
+
+test "bound nodelife compact: a life's owned bit, drop key and first property round-trip apart" {
+  let ords = [-1, 0, 63, 64, 127, 200, bnc_int_max]
+  let drops = [0, 1, 2, 1000, 1073741823, bnc_int_max]
+  for owned in [true, false] {
+    for d in drops {
+      for o in ords {
+        let l = NodeLife::new()
+        if !owned {
+          l.meta = pack_i32_pair(0, -1)
+        }
+        l.set_drop_next(d)
+        l.set_prop0_ord(o)
+        debug_assert(l.owned() == owned && l.drop_next() == d && l.prop0_ord() == o, "owned \{owned} drop \{d} ord \{o}")
+        l.set_prop0_ord(-1)
+        debug_assert(l.owned() == owned && l.drop_next() == d && l.prop0_ord() == -1, "ord freed keeps the rest")
+        l.set_drop_next(0)
+        debug_assert(l.owned() == owned && l.drop_next() == 0 && l.prop0_ord() == -1, "drop reset keeps the rest")
+      }
+    }
+  }
+  debug_assert(!no_node_life.owned() && no_node_life.prop0_ord() == -1 && no_node_life.drop_next() == 0, "shared")
+}
+
+test "bound nodelife compact: one bound property makes no props list and no extra part" {
+  let held : Array[View] = []
+  let ink = signals::signal(0x112233FFL)
+  let t = bnc_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0))).ground(fn() { ink.get() })
+    })
+  })
+  let n = t.nodes[held[0].at]
+  let ord = Prop::Ground.ord()
+  debug_assert(n.life.owned() && n.prop_has(ord), "bound")
+  debug_assert(n.life.prop0_ord() == ord, "kept as prop0")
+  debug_assert(physical_equal(n.life.props, no_life_callbacks), "no props list made")
+  debug_assert(physical_equal(n.life.extra, no_node_life_extra), "no extra part made")
+  debug_assert(!n.prop_has(-1) && n.prop_stop_of(-1) is Option::None, "-1 never finds the free prop0")
+  let plain = t.nodes[0]
+  debug_assert(!plain.prop_has(-1) && plain.prop_stop_of(-1) is Option::None, "nor the shared life's")
+  ink.set(0x445566FFL)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.look.ground == 0x445566FFL, "the binding follows")
+  debug_assert(physical_equal(n.life.props, no_life_callbacks), "still no props list")
+  t.dispose()
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "bound nodelife compact: prop0 overwritten in place, a second property makes props, prop0 freed and reused" {
+  let held : Array[View] = []
+  let t = bnc_box(held)
+  let n = t.nodes[held[0].at]
+  let stops : Array[String] = []
+  let a = Prop::Ground.ord()
+  let b = Prop::Alpha.ord()
+  let c = Prop::GlyphsBy.ord()
+  let props_before = n.life.props
+  n.prop_set(a, fn() { stops.push("a1") })
+  debug_assert(n.life.prop0_ord() == a && n.prop_has(a), "first in prop0")
+  n.prop_set(a, fn() { stops.push("a2") })
+  debug_assert(n.life.prop0_ord() == a && stops.length() == 0, "overwritten, the old not run")
+  debug_assert(physical_equal(n.life.props, props_before), "no list made for one")
+  n.prop_set(b, fn() { stops.push("b") })
+  debug_assert(n.life.props.length() == 1 && n.life.props[0].0 == b && n.prop_has(b), "second in props")
+  n.prop_stop(a)
+  debug_assert(stops == ["a2"] && !n.prop_has(a) && n.life.prop0_ord() == -1, "prop0 stopped once, freed")
+  debug_assert(physical_equal(n.life.prop0_stop, bound_once_stop), "freed slot holds no stop")
+  debug_assert(n.prop_has(b), "props left")
+  n.prop_set(c, fn() { stops.push("c") })
+  debug_assert(n.life.prop0_ord() == c && n.life.props.length() == 1, "freed prop0 reused")
+  n.prop_stop(b)
+  n.prop_stop(c)
+  debug_assert(stops == ["a2", "b", "c"], "each once (\{stops.join(",")})")
+  debug_assert(!n.prop_has(a) && !n.prop_has(b) && !n.prop_has(c), "none bound")
+  debug_assert(n.life.prop_mask_lo == 0L && n.life.prop_mask_hi == 0L, "mask empty")
+  n.prop_stop(c)
+  debug_assert(stops.length() == 3, "stopping again runs nothing")
+  t.dispose()
+}
+
+test "bound nodelife compact: an ordinal past the mask kept as prop0 is found and stopped" {
+  let held : Array[View] = []
+  let t = bnc_box(held)
+  let n = t.nodes[held[0].at]
+  let ran = signals::ref_new(0)
+  n.prop_set(200, fn() { ran.v = ran.v + 1 })
+  debug_assert(n.prop_has(200) && n.life.prop0_ord() == 200 && n.life.prop_mask_hi == 0L, "found without the mask")
+  n.prop_set(300, fn() { ran.v = ran.v + 10 })
+  debug_assert(n.prop_has(300) && n.life.props.length() == 1, "the next in props")
+  n.prop_stop(200)
+  debug_assert(ran.v == 1 && !n.prop_has(200) && n.prop_has(300), "prop0 stopped")
+  n.prop_stop(300)
+  debug_assert(ran.v == 11 && !n.prop_has(300), "props stopped")
+  t.dispose()
+}
+
+test "bound nodelife compact: a stop that stops its own property again runs once" {
+  let held : Array[View] = []
+  let t = bnc_box(held)
+  let n = t.nodes[held[0].at]
+  let a = Prop::Ground.ord()
+  let ran = signals::ref_new(0)
+  let saw_bound = signals::ref_new(true)
+  n.prop_set(a, fn() {
+    ran.v = ran.v + 1
+    saw_bound.v = n.prop_has(a) || n.life.prop0_ord() == a
+    n.prop_stop(a)
+  })
+  n.prop_stop(a)
+  debug_assert(ran.v == 1, "run once (\{ran.v})")
+  debug_assert(!saw_bound.v, "taken out before it ran")
+  t.dispose()
+}
+
+test "bound nodelife compact: glyphs_hold holds a binding kept as prop0" {
+  let held : Array[View] = []
+  let t = bnc_box(held)
+  let v = held[0]
+  let n = t.nodes[v.at]
+  let ord = Prop::GlyphsBy.ord()
+  let order : Array[String] = []
+  n.prop_set(ord, fn() { order.push("bound") })
+  debug_assert(n.life.prop0_ord() == ord, "in prop0")
+  let seq = glyphs_hold_seq.v
+  v.glyphs_hold(fn() { order.push("held") })
+  debug_assert(glyphs_hold_seq.v == seq + 1 && order.length() == 0, "held, nothing run")
+  debug_assert(n.life.prop0_ord() == ord && physical_equal(n.life.props, no_life_callbacks), "still prop0")
+  n.prop_stop(ord)
+  debug_assert(order == ["bound", "held"], "both run once in order (\{order.join(",")})")
+  t.dispose()
+}
+
+test "bound nodelife compact: let go runs prop0 and props once each, the slot made again starts clean" {
+  let held : Array[View] = []
+  let roots : Array[View] = []
+  let t = bnc_tree(fn(root : View) {
+    roots.push(root)
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    })
+  })
+  let v = held[0]
+  let n = t.nodes[v.at]
+  let ran : Array[String] = []
+  n.prop_set(Prop::Ground.ord(), fn() { ran.push("p0") })
+  n.prop_set(Prop::Alpha.ord(), fn() { ran.push("p1") })
+  n.prop_set(Prop::Grow.ord(), fn() {
+    ran.push("p2")
+    // (stopping prop0 again from inside a stop runs nothing: the life is let go of first)
+    n.prop_stop(Prop::Ground.ord())
+  })
+  v.owns(fn() { ran.push("drop") })
+  v.let_go()
+  debug_assert(ran.join(",") == "p0,p1,p2,drop", "each once, prop0 first (\{ran.join(",")})")
+  debug_assert(!n.life.owned() && !n.prop_has(Prop::Ground.ord()), "its life let go of")
+  roots[0].box(fn(b : View) {
+    held.push(b)
+    b.width(Is(Some(10.0)))
+  })
+  let w = held[held.length() - 1]
+  let m = t.nodes[w.at]
+  debug_assert(w.at == v.at, "the slot made again (\{w.at} vs \{v.at})")
+  debug_assert(!m.prop_has(Prop::Ground.ord()) && m.life.prop0_ord() == -1, "made again with no prop0")
+  debug_assert(!m.prop_has(Prop::Alpha.ord()) && !m.prop_has(Prop::Grow.ord()), "nor props")
+  debug_assert(ran.length() == 4, "nothing run again")
+  t.dispose()
+  debug_assert(ran.length() == 4, "nor as the tree is let go")
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+}
+
+test "bound nodelife compact: the extra part is made only as written, the shared one mended" {
+  let held : Array[View] = []
+  let t = bnc_box(held)
+  let n = t.nodes[held[0].at]
+  n.set_fingers(1)
+  n.set_grid_put(0.0)
+  n.set_back_said(0)
+  debug_assert(!n.life.owned() && physical_equal(n.life.extra, no_node_life_extra), "defaults make nothing")
+  n.set_fingers(2)
+  debug_assert(n.life.owned() && !physical_equal(n.life.extra, no_node_life_extra), "made as written")
+  debug_assert(n.life.extra.fingers == 2 && no_node_life_extra.fingers == 1, "its own")
+  let e = n.life.extra
+  n.set_near_rest(3.0)
+  debug_assert(physical_equal(n.life.extra, e) && e.near_rest == 3.0, "written in place after")
+  debug_assert(NodeLifeExtra::new().holds_defaults() && no_node_life_extra.holds_defaults(), "defaults")
+  debug_assert(!e.holds_defaults(), "written one does not")
+  t.dispose()
+  let mends = shared_mends.v
+  no_node_life_extra.fingers = 5
+  no_node_life_extra.source = Option::None
+  debug_assert(!shared_defaults_intact(), "a written shared extra part is found")
+  let said = shared_defaults_mended()
+  debug_assert(said == "life", "put back as the life's (\{said})")
+  debug_assert(no_node_life_extra.fingers == 1 && no_node_life_extra.holds_defaults(), "mended in place")
+  debug_assert(physical_equal(no_node_life.extra, no_node_life_extra), "the shared life still reads it")
+  debug_assert(!no_node_life.owned() && no_node_life.prop0_ord() == -1, "the shared life put back unowned")
+  debug_assert(shared_defaults_intact(), "intact again")
+  shared_mends.v = mends
+}

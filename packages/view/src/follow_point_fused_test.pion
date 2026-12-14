@@ -463,7 +463,7 @@ test "follow point reuse: a point followed, unfollowed or the tree let go as wha
   // (made anew for it, the one telling never run again inside its own run)
   debug_assert(
     match t.point_bound {
-      Some(b) => !physical_equal(b, outer) && !outer.live
+      Some(b) => !physical_equal(b, outer) && !outer.live()
       Option::None => false
     },
     "a binding made anew for the point followed inside",
@@ -519,7 +519,7 @@ test "follow point reuse: a point followed inside the View::takes its walk asks"
   debug_assert(t.point_at_x == 10.0 && t.point_at_y == 70.0, "the inner point is followed")
   debug_assert(
     match t.point_bound {
-      Some(b) => !physical_equal(b, outer) && !outer.live
+      Some(b) => !physical_equal(b, outer) && !outer.live()
       Option::None => false
     },
     "the inner one followed by a binding made anew, the outer let go once it ran",

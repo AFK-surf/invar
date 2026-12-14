@@ -640,8 +640,8 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
     Some(n) => n
     None => return fn() { () }
   }
-  let key = n.life.drop_next
-  n.set_drop_next(n.life.drop_next + 1)
+  let key = n.life.drop_next()
+  n.set_drop_next(n.life.drop_next() + 1)
   self.tree.has_life_callbacks = true
   n.leavings_mut().push((key, f))
   let tree = self.tree
@@ -650,7 +650,7 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
   fn() {
     let m = tree.nodes[at]
     if m.gen == gen {
-      match array_search_by(m.life.leavings, fn(d) { d.0 == key }) {
+      match array_search_by(m.life.extra.leavings, fn(d) { d.0 == key }) {
         Some(i) => { let _ = array_remove(m.leavings_mut(), i) }
         None => ()
       }
@@ -664,8 +664,8 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
     Some(n) => n
     None => return fn() { () }
   }
-  let key = n.life.drop_next
-  n.set_drop_next(n.life.drop_next + 1)
+  let key = n.life.drop_next()
+  n.set_drop_next(n.life.drop_next() + 1)
   self.tree.has_life_callbacks = true
   n.backs_mut().push((key, f))
   let tree = self.tree
@@ -674,7 +674,7 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
   fn() {
     let m = tree.nodes[at]
     if m.gen == gen {
-      match array_search_by(m.life.backs, fn(d) { d.0 == key }) {
+      match array_search_by(m.life.extra.backs, fn(d) { d.0 == key }) {
         Some(i) => { let _ = array_remove(m.backs_mut(), i) }
         None => ()
       }
@@ -1585,7 +1585,7 @@ pub fn View::scroll_box(
 /// Total lifecycle callbacks currently registered on this node (`drops + leavings + backs`).
 pub fn View::lifecycle_callback_count(self : View) -> Int {
   match self.live() {
-    Some(n) => n.life.drops.length() + n.life.leavings.length() + n.life.backs.length()
+    Some(n) => n.life.drops.length() + n.life.extra.leavings.length() + n.life.extra.backs.length()
     None => 0
   }
 }

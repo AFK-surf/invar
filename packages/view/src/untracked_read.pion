@@ -216,7 +216,7 @@ fn View::make_with_read_diagnostics(self : View, make : (View) -> Unit) -> Unit 
   making_box.tree_id = tid
   making_box.at = self.at
   making_box.gen = self.gen
-  match self.tree.nodes[self.at].life.source {
+  match self.tree.nodes[self.at].life.extra.source {
     Some(s) => {
       making_box.made = s.made
       making_box.made_for = s.made_for.unwrap_or("")
@@ -285,7 +285,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
       }
     }
     if rows > limit {
-      let place = match n.life.source {
+      let place = match n.life.extra.source {
         Some(s) =>
         match s.made_for {
           Some(mf) => " at " + source_place(s.made) + " (for " + source_place(mf) + ")"
