@@ -1,0 +1,260 @@
+// The packed slot layouts of `system.pion`: `pack_i32_pair` halves never leak into each other, every `NodeSlot`,
+// `LinkSlot` and `WatchSlot` field reads back what was written to it alone, and `WatchSlot::set_by` shares
+// `no_watch_set_by` until it is told a cause.
+
+fn cs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+let cs_values : Array[Int] = [-1, -2, 0, 1, 2, 2147483647, -2147483648]
+
+test "compact slots: pack_i32_pair round-trips every pair of edge values, halves never touch" {
+  for lo in cs_values {
+    for hi in cs_values {
+      let p = pack_i32_pair(lo, hi)
+      cs_check(unpack_lo(p) == lo && unpack_hi(p) == hi, "pack \{lo}/\{hi} round-trips")
+      for v in cs_values {
+        let a = pack_set_lo(p, v)
+        cs_check(unpack_lo(a) == v && unpack_hi(a) == hi, "set lo \{v} on \{lo}/\{hi} keeps hi")
+        let b = pack_set_hi(p, v)
+        cs_check(unpack_lo(b) == lo && unpack_hi(b) == v, "set hi \{v} on \{lo}/\{hi} keeps lo")
+      }
+    }
+  }
+  cs_check(pack_i32_pair(-1, -1) == -1L, "both halves -1 is all ones")
+  cs_check(pack_i32_pair(0, 0) == 0L, "both halves 0 is zero")
+}
+
+test "compact slots: every NodeSlot field reads back alone" {
+  let id = alloc_node(flag_mutable | flag_dirty, kind_computed, None, -1, None)
+  let s = g.nodes[id]
+  let gen = s.gen()
+  cs_check(s.alive() && s.kind() == kind_computed && s.flags() == (flag_mutable | flag_dirty), "made as asked")
+  cs_check(s.watch_id() == -1 && s.deps() == -1 && s.deps_tail() == -1 && s.subs() == -1 && s.subs_tail() == -1,
+    "every index starts at -1")
+  cs_check(!s.holds() && !s.broadcast(), "neither holds nor broadcast")
+  s.set_watch_id(2147483647)
+  s.set_deps(-2147483648)
+  s.set_deps_tail(7)
+  s.set_subs(-1)
+  s.set_subs_tail(2147483647)
+  cs_check(s.gen() == gen && s.watch_id() == 2147483647, "watch_id leaves gen alone")
+  cs_check(s.deps() == -2147483648 && s.deps_tail() == 7, "deps and deps_tail apart")
+  cs_check(s.subs() == -1 && s.subs_tail() == 2147483647, "subs and subs_tail apart")
+  s.set_holds(true)
+  cs_check(s.holds() && !s.broadcast() && s.alive() && s.kind() == kind_computed, "holds alone")
+  s.set_broadcast(true)
+  cs_check(s.holds() && s.broadcast() && s.alive(), "broadcast alone")
+  // (every flag bit there is and more: kept to the low 16 bits, never into kind or the booleans)
+  s.set_flags(-1)
+  cs_check(s.flags() == 0xFFFF && s.kind() == kind_computed && s.holds() && s.broadcast() && s.alive(),
+    "set_flags masked to its 16 bits")
+  s.clear_flags(flag_dirty | flag_pending)
+  cs_check(s.flags() == (0xFFFF ^ (flag_dirty | flag_pending)), "clear_flags clears only those")
+  s.set_flags(flag_none)
+  s.add_flags(flag_watching)
+  s.add_flags(flag_dispose_after_update)
+  cs_check(s.flags() == (flag_watching | flag_dispose_after_update) && s.kind() == kind_computed, "add_flags")
+  s.set_holds(false)
+  s.set_broadcast(false)
+  cs_check(!s.holds() && !s.broadcast() && s.alive() && s.flags() == (flag_watching | flag_dispose_after_update),
+    "holds and broadcast cleared alone")
+  let before = live_node_count()
+  free_node(id)
+  cs_check(live_node_count() == before - 1, "freed")
+  cs_check(!s.alive() && s.gen() == gen && s.kind() == kind_computed && s.flags() == flag_none, "free keeps gen, kind")
+  cs_check(!s.holds() && !s.broadcast() && s.watch_id() == -1 && s.deps() == -1 && s.subs_tail() == -1,
+    "free clears the rest")
+  // (made again on the same slot: a new gen, nothing of the old one left)
+  let again = alloc_node(flag_none, kind_watch, None, 5, None)
+  cs_check(again == id, "the freed slot is made again")
+  cs_check(s.gen() == gen + 1 && s.alive() && s.kind() == kind_watch && s.watch_id() == 5, "made again anew")
+  cs_check(s.deps() == -1 && s.deps_tail() == -1 && s.subs() == -1 && s.subs_tail() == -1 && s.flags() == flag_none,
+    "made again with no edges")
+  free_node(again)
+}
+
+test "compact slots: every LinkSlot field reads back alone, -1 ends a list" {
+  let id = alloc_link(2147483647, 3, 4, -1, 6, -2147483648)
+  let l = g.links[id]
+  let gen = l.gen()
+  cs_check(l.alive() && l.version() == 2147483647 && l.dep() == 3 && l.sub() == 4, "made as asked")
+  cs_check(l.prev_dep() == -1 && l.next_dep() == 6 && l.prev_sub() == -2147483648 && l.next_sub() == -1, "links")
+  l.set_version(-1)
+  cs_check(l.gen() == gen && l.version() == -1, "version leaves gen alone")
+  l.set_prev_sub(9)
+  l.set_next_sub(-1)
+  cs_check(l.prev_sub() == 9 && l.next_sub() == -1, "sub links apart")
+  l.set_next_sub(10)
+  cs_check(l.prev_sub() == 9 && l.next_sub() == 10, "next_sub leaves prev_sub alone")
+  l.set_prev_dep(11)
+  l.set_next_dep(-1)
+  cs_check(l.prev_dep() == 11 && l.next_dep() == -1 && l.dep() == 3 && l.sub() == 4, "dep links apart")
+  free_link(id)
+  cs_check(!l.alive() && l.gen() == gen, "free keeps gen")
+  cs_check(l.dep() == -1 && l.sub() == -1 && l.prev_dep() == -1 && l.next_dep() == -1 && l.prev_sub() == -1 &&
+    l.next_sub() == -1, "free clears every index")
+  let again = alloc_link(1, 2, 3, 4, 5, 6)
+  cs_check(again == id && l.gen() == gen + 1 && l.alive() && l.version() == 1, "made again anew")
+  cs_check(l.dep() == 2 && l.sub() == 3 && l.prev_dep() == 4 && l.next_dep() == 5 && l.prev_sub() == 6 &&
+    l.next_sub() == -1, "made again with its own links")
+  free_link(again)
+}
+
+test "compact slots: dependency lists through -1 ends, unlinked from the middle and the ends, slots reused" {
+  let before = (live_node_count(), live_link_count())
+  let a = signal(1)
+  let b = signal(2)
+  let c = signal(3)
+  let which = signal(0)
+  let seen : Array[Int] = []
+  let stop = effect(fn() -> Unit {
+    // (reads a, b, c, then drops some of them by `which`: middle, head and tail of the dependency list)
+    let w = which.get()
+    let mut sum = 0
+    if w != 2 {
+      sum += a.get()
+    }
+    if w != 1 {
+      sum += b.get()
+    }
+    if w != 3 {
+      sum += c.get()
+    }
+    seen.push(sum)
+  })
+  cs_check(seen == [6], "first run")
+  which.set(1)
+  cs_check(seen == [6, 4], "b dropped from the middle")
+  b.set(20)
+  cs_check(seen == [6, 4], "a dropped dependency is not followed")
+  which.set(2)
+  cs_check(seen == [6, 4, 23], "a dropped from the head, b back")
+  which.set(3)
+  cs_check(seen == [6, 4, 23, 21], "c dropped from the tail")
+  c.set(30)
+  a.set(10)
+  cs_check(seen == [6, 4, 23, 21, 30], "only what is read is followed")
+  which.set(0)
+  cs_check(seen == [6, 4, 23, 21, 30, 60], "all three again on reused links")
+  stop()
+  cs_check(live_link_count() == before.1, "every link freed")
+  cs_check(live_node_count() == before.0, "every node freed, the signals' too (followed by nobody): \{live_node_count()} vs \{before.0}")
+}
+
+test "compact slots: fan-out and subscribing or unsubscribing while told keep every list whole" {
+  let src = signal(0)
+  let seen : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  for i in 0..<8 {
+    stops.push(effect(fn() -> Unit { seen.push(src.get() * 10 + i) }))
+  }
+  cs_check(seen.length() == 8, "eight followers")
+  // (one more follower subscribes, and the third unsubscribes, from inside a run)
+  let late : Array[() -> Unit] = []
+  let watcher = effect(fn() -> Unit {
+    let v = src.get()
+    if v == 1 && late.is_empty() {
+      late.push(detached(fn() { effect(fn() -> Unit { seen.push(src.get() * 10 + 9) }) }))
+      stops[2]()
+    }
+  })
+  seen.clear()
+  src.set(1)
+  // (the third had already run before it was stopped; the late one runs as it is made)
+  cs_check(seen.length() == 9 && seen.contains(10) && seen.contains(12) && seen.contains(17) && seen.contains(19),
+    "fan-out as changed")
+  seen.clear()
+  src.set(2)
+  cs_check(seen.length() == 8 && !seen.contains(22) && seen.contains(29), "the late follower and the rest, once")
+  watcher()
+  for s in stops {
+    s()
+  }
+  for s in late {
+    s()
+  }
+  seen.clear()
+  src.set(3)
+  cs_check(seen.is_empty(), "nobody left")
+}
+
+test "compact slots: a computed retired by its lexical owner as it stops, then recycled" {
+  let src = signal(2)
+  let held : Array[Computed[Int]] = []
+  let stop = effect_scope(fn() -> Unit {
+    let c = computed(fn(_) { src.get() * 3 })
+    held.push(c)
+    effect(fn() -> Unit { cs_check(c.get() % 3 == 0, "in step") }) |> ignore
+  })
+  let c = held[0]
+  let id = c.state.node_id
+  cs_check(id >= 0 && g.nodes[id].alive() && g.nodes[id].kind() == kind_computed, "a live computed node")
+  let gen = g.nodes[id].gen()
+  stop()
+  cs_check(c.state.retired, "retired as its owner stopped")
+  cs_check(c.state.node_id < 0 && (!g.nodes[id].alive() || g.nodes[id].gen() != gen), "its node let go")
+  // (read again: worked out anew, on whatever slot is free)
+  src.set(5)
+  cs_check(c.get() == 15, "a retired computed reads anew")
+}
+
+test "compact slots: a watch shares the empty set_by until told a cause, copies hand out" {
+  let w = watch(fn() { () })
+  let own = g.watches[w.watch_id]
+  cs_check(physical_equal(own.set_by, no_watch_set_by), "made sharing the empty set_by")
+  cs_check(own.stale() && !own.gone() && !own.resting(), "made stale")
+  let s = signal(0)
+  // (nothing set while it reads: the shared one kept)
+  w.read(fn() { s.get() }) |> ignore
+  cs_check(physical_equal(own.set_by, no_watch_set_by) && !own.stale(), "read with no cause keeps it shared")
+  let out = w.set_as_read()
+  cs_check(out.is_empty() && !physical_equal(out, no_watch_set_by), "an empty copy, never the shared one")
+  out.push("caller writes")
+  cs_check(no_watch_set_by.is_empty(), "writing what it handed out leaves the shared one empty")
+  // (set while it reads: the cause copied onto an array of its own)
+  w.read(fn() {
+    if s.get() == 0 {
+      s.set(1, loc="cause-a")
+    }
+  })
+  cs_check(!physical_equal(own.set_by, no_watch_set_by) && own.set_by == ["cause-a"], "told its cause")
+  cs_check(no_watch_set_by.is_empty(), "the shared one untouched")
+  let got = w.set_as_read()
+  cs_check(got == ["cause-a"] && !physical_equal(got, own.set_by), "a copy of its causes")
+  got.push("x")
+  cs_check(own.set_by == ["cause-a"], "writing the copy leaves the watch alone")
+  // (read again with no cause: its own array emptied, kept)
+  w.read(fn() { s.get() }) |> ignore
+  cs_check(own.set_by.is_empty() && !physical_equal(own.set_by, no_watch_set_by), "cleared, its own kept")
+  cs_check(w.set_as_read().is_empty(), "nothing set as read")
+  // (stopped: handed back for the shared one; made again on the same slot: still shared)
+  let wid = w.watch_id
+  let wgen = own.gen()
+  w.stop()
+  cs_check(physical_equal(own.set_by, no_watch_set_by) && own.gone(), "stopping hands it back")
+  let w2 = watch(fn() { () })
+  cs_check(w2.watch_id == wid && own.gen() == wgen + 1, "the slot made again")
+  cs_check(physical_equal(own.set_by, no_watch_set_by), "made again sharing the empty set_by")
+  cs_check(own.stale() && !own.gone() && !own.resting(), "made again stale, not gone")
+  w2.stop()
+  cs_check(no_watch_set_by.is_empty(), "the shared one still empty")
+}
+
+test "compact slots: WatchSlot gen, stale, gone and resting read back alone" {
+  let w = watch(fn() { () })
+  let o = g.watches[w.watch_id]
+  let gen = o.gen()
+  o.set_stale(false)
+  o.set_gone(true)
+  cs_check(!o.stale() && o.gone() && !o.resting() && o.gen() == gen, "gone alone")
+  o.set_resting(true)
+  o.set_gone(false)
+  cs_check(!o.stale() && !o.gone() && o.resting() && o.gen() == gen, "resting alone")
+  o.set_stale(true)
+  o.set_resting(false)
+  cs_check(o.stale() && !o.gone() && !o.resting() && o.gen() == gen, "stale alone")
+  w.stop()
+}

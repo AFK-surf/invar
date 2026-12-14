@@ -114,7 +114,7 @@ pub fn DerivedSignal::set[T](self : DerivedSignal[T], value : T, loc~ : String =
     self.value.state.cached_clean = false
     let nid = self.value.state.node_id
     if nid >= 0 {
-      g.nodes[nid].flags = g.nodes[nid].flags | flag_dirty
+      g.nodes[nid].add_flags(flag_dirty)
       tell_set(nid, loc)
     } else {
       record_set(loc)
