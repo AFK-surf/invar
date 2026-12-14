@@ -7758,6 +7758,8 @@ int32_t mb_host_keyboard(void) { return 1; }
 // aria-haspopup ("" none), said as WebKit says it: AXHasPopup, and AXPopupValue its ARIA value
 @property(nonatomic, copy) NSString *haspopup;
 @property(nonatomic) NSRect rel;
+@property(nonatomic) BOOL hasClip;
+@property(nonatomic) NSRect clipRect;
 @property(nonatomic) BOOL range;
 @property(nonatomic) double low, at, high;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *kids;
@@ -7804,12 +7806,59 @@ static BOOL a11y_has(NSString *letters, unichar c) {
   return [letters rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound;
 }
 
-// where node `n` is in the view: its holders' places and its own, each from where its holder is (a11y.pion's head)
-static NSRect a11y_rect(MBA11yNode *n) {
-  NSRect r = n.rel;
-  for (MBA11yNode *p = a11y_nodes[@(n.parent)]; p && p.nid; p = a11y_nodes[@(p.parent)])
-    r.origin.x += p.rel.origin.x, r.origin.y += p.rel.origin.y;
-  return r;
+static BOOL a11y_intersect_clip(BOOL *has_clip, NSRect *clip, NSRect r) {
+  if (!(r.size.width > 0.0 && r.size.height > 0.0)) return NO;
+  if (*has_clip) {
+    NSRect inter = NSIntersectionRect(*clip, r);
+    if (NSIsEmptyRect(inter)) return NO;
+    *clip = inter;
+    return YES;
+  }
+  *has_clip = YES;
+  *clip = r;
+  return YES;
+}
+
+// Visible rect of node `n` in view coordinates after intersecting with the window viewport (node 0) and every clipping
+// ancestor (`hasClip` or non-virtual `ScrollArea`). Returns NSZeroRect when clipped out or detached from root 0.
+static NSRect a11y_visible_rect(MBA11yNode *n) {
+  if (!n || !(n.rel.size.width > 0.0 && n.rel.size.height > 0.0)) return NSZeroRect;
+  NSUInteger max_nodes = a11y_nodes.count;
+  NSMutableArray<MBA11yNode *> *chain = [NSMutableArray arrayWithCapacity:16];
+  NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:16];
+  MBA11yNode *cur = n;
+  while (cur && chain.count < max_nodes) {
+    NSNumber *key = @(cur.nid);
+    if ([seen containsObject:key]) break;
+    [seen addObject:key];
+    [chain addObject:cur];
+    if (cur.nid == 0) break;
+    cur = a11y_nodes[@(cur.parent)];
+  }
+  if (a11y_nodes[@0] && (chain.count == 0 || chain.lastObject.nid != 0)) return NSZeroRect;
+  double ox = 0.0, oy = 0.0;
+  BOOL has_clip = NO;
+  NSRect clip = NSZeroRect;
+  for (NSInteger i = (NSInteger)chain.count - 1; i >= 0; i--) {
+    MBA11yNode *p = chain[(NSUInteger)i];
+    double px = p.nid ? ox + p.rel.origin.x : 0.0;
+    double py = p.nid ? oy + p.rel.origin.y : 0.0;
+    if (p.nid == 0) {
+      if (!a11y_intersect_clip(&has_clip, &clip, NSMakeRect(0.0, 0.0, p.rel.size.width, p.rel.size.height)))
+        return NSZeroRect;
+    }
+    if (p.hasClip) {
+      if (!a11y_intersect_clip(&has_clip, &clip, p.clipRect)) return NSZeroRect;
+    } else if (p.nid != 0 && [p.role isEqualToString:@"ScrollArea"] && !a11y_has(p.flags, 'v')) {
+      if (!a11y_intersect_clip(&has_clip, &clip, NSMakeRect(px, py, p.rel.size.width, p.rel.size.height)))
+        return NSZeroRect;
+    }
+    ox = px;
+    oy = py;
+  }
+  NSRect own = NSMakeRect(ox, oy, n.rel.size.width, n.rel.size.height);
+  if (!a11y_intersect_clip(&has_clip, &clip, own)) return NSZeroRect;
+  return clip;
 }
 
 // what node `nid` holds as elements: those of no use of their own (flags v: what a column scrolls is held in) left out,
@@ -7881,18 +7930,51 @@ static NSArray *a11y_children_of_view(void) {
   return a11y_elements_of(a11y_shown_kids(0));
 }
 
+// Reverse paint-order tree hit-test from node `nid` at view point `p`: later children in `kids` are painted in front
+// of earlier siblings, descendants in front of ancestors, and root viewport plus `hasClip` / non-virtual `ScrollArea`
+// containers clip descendants to their viewport bounds. Virtual (`v`) nodes are traversed for their children only.
+static int a11y_hit_node(int nid, double ox, double oy, NSPoint p,
+                         BOOL has_clip, NSRect clip, NSUInteger depth) {
+  if (depth >= a11y_nodes.count) return 0;
+  MBA11yNode *n = a11y_nodes[@(nid)];
+  if (!n) return 0;
+  double nx = n.nid ? ox + n.rel.origin.x : 0.0;
+  double ny = n.nid ? oy + n.rel.origin.y : 0.0;
+  double nx1 = nx + n.rel.size.width;
+  double ny1 = ny + n.rel.size.height;
+  BOOL next_clip = has_clip;
+  NSRect nclip = clip;
+  BOOL clipped = NO;
+  if (n.nid == 0) {
+    if (!a11y_intersect_clip(&next_clip, &nclip, NSMakeRect(0.0, 0.0, n.rel.size.width, n.rel.size.height)))
+      return 0;
+    clipped = YES;
+  }
+  if (n.hasClip) {
+    if (!a11y_intersect_clip(&next_clip, &nclip, n.clipRect)) return 0;
+    clipped = YES;
+  } else if (n.nid != 0 && [n.role isEqualToString:@"ScrollArea"] && !a11y_has(n.flags, 'v')) {
+    if (!a11y_intersect_clip(&next_clip, &nclip, NSMakeRect(nx, ny, n.rel.size.width, n.rel.size.height)))
+      return 0;
+    clipped = YES;
+  }
+  if (clipped && !NSPointInRect(p, nclip)) return 0;
+  for (NSInteger i = (NSInteger)n.kids.count - 1; i >= 0; i--) {
+    int hit = a11y_hit_node(n.kids[(NSUInteger)i].intValue, nx, ny, p, next_clip, nclip, depth + 1);
+    if (hit) return hit;
+  }
+  if (!n.nid || a11y_has(n.flags, 'v')) return 0;
+  if (has_clip && !NSPointInRect(p, clip)) return 0;
+  if (p.x >= nx && p.y >= ny && p.x < nx1 && p.y < ny1) return n.nid;
+  return 0;
+}
+
 static id a11y_hit(NSPoint screen) {
   if (!the_view.window) return nil;
+  if (!a11y_asked || !a11y_nodes.count) (void)a11y_children_of_view();
   NSPoint p = [the_view convertPoint:[the_view.window convertPointFromScreen:screen] fromView:nil];
-  int best = 0;
-  double area = -1;
-  for (MBA11yNode *n in a11y_nodes.allValues) {
-    if (!n.nid || a11y_has(n.flags, 'v')) continue;
-    NSRect r = a11y_rect(n);
-    if (!NSPointInRect(p, r)) continue;
-    double a = r.size.width * r.size.height;
-    if (area < 0 || a < area) area = a, best = n.nid;
-  }
+  if (!a11y_nodes[@0]) return nil;
+  int best = a11y_hit_node(0, 0.0, 0.0, p, NO, NSZeroRect, 0);
   return best ? a11y_element(best) : nil;
 }
 
@@ -8147,7 +8229,9 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
   if (!n || !the_view.window) return NSZeroRect;
-  return [the_view.window convertRectToScreen:[the_view convertRect:a11y_rect(n) toView:nil]];
+  NSRect r = a11y_visible_rect(n);
+  if (NSIsEmptyRect(r)) return NSZeroRect;
+  return [the_view.window convertRectToScreen:[the_view convertRect:r toView:nil]];
 }
 - (id)accessibilityParent {
   A11Y_USE_WIN(self.wid);
@@ -8423,6 +8507,20 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       for (NSString *k in [f[16] componentsSeparatedByString:@","]) [n.kids addObject:@(k.intValue)];
     n.controls = f.count > 17 ? f[17].intValue : 0;
     n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
+    if (f.count > 19 && f[19].length) {
+      NSArray<NSString *> *cs = [f[19] componentsSeparatedByString:@","];
+      n.hasClip = YES;
+      if (cs.count == 4) {
+        double cx = cs[0].doubleValue, cy = cs[1].doubleValue, cw = cs[2].doubleValue, ch = cs[3].doubleValue;
+        if (isfinite(cx) && isfinite(cy) && isfinite(cw) && isfinite(ch) && cw >= 0.0 && ch >= 0.0) {
+          n.clipRect = NSMakeRect(cx, cy, cw, ch);
+        } else {
+          n.clipRect = NSZeroRect;
+        }
+      } else {
+        n.clipRect = NSZeroRect;
+      }
+    }
     n.roleDescription = f.count > 20 ? a11y_unescape(f[20]) : @"";
     n.current = f.count > 21 ? f[21] : @"";
     n.haspopup = f.count > 22 ? f[22] : @"";
