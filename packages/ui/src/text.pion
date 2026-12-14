@@ -2238,7 +2238,11 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       let has_ambig = (flags & shape_flag_ambig) != 0
       let has_bidi = (flags & shape_flag_bidi) != 0
       let has_joining = (flags & shape_flag_joining) != 0
-      let space_prose = (style & hostapi::style_mono) == 0 &&
+      // (only words with a Han character, kana, a full-width or ambiguous mark, or what is not simple, are ever spaced:
+      // the others never ask the host who spaces words, which may load a CJK face only to answer)
+      let may_space = !simple || has_cjk || has_ambig
+      let space_prose = may_space &&
+      (style & hostapi::style_mono) == 0 &&
       hostapi::face_of_style(style) != hostapi::face_code &&
       spaced_now() != hostapi::words_spaced_none
       let keep_stops = space_prose && cjk_autospace_on.v
@@ -2432,7 +2436,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
           k
         }
       }
-      let need_spacing = m > 0 && space_prose && (!simple || has_cjk || has_ambig)
+      let need_spacing = m > 0 && space_prose
       let mut shift : Array[Double] = empty_shape_doubles
       let mut trail : Array[Double] = empty_shape_doubles
       let mut lead : Array[Double] = empty_shape_doubles

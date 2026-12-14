@@ -1,0 +1,207 @@
+// Who spaces Chinese and Japanese words (@hostapi.words_spaced) is asked of the host only once words that may be
+// spaced are shaped: asking may load a CJK face only to answer (a Han character and a Latin letter shaped together),
+// so words with no Han character, kana, full-width or ambiguous mark never ask, alone or in a paragraph of runs, nor
+// does planning their shapes ahead. Words that may be spaced ask once a run, and are spaced as before in each mode.
+// All checks use `halt::saying` so they run in both debug and `--release`.
+
+import "hostapi"
+import "signals"
+
+fn lazy_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("spaced_now_lazy_test: " + msg)
+  }
+}
+
+fn lazy_arr(a : Array[Double]) -> String {
+  let out : Array[String] = []
+  for v in a {
+    out.push(v.to_string())
+  }
+  "[" + out.join(", ") + "]"
+}
+
+fn lazy_eq(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if (a[i] - b[i]).abs() > 1.0e-6 {
+      return false
+    }
+  }
+  true
+}
+
+// A Tester whose host counts how often it is asked who spaces words, in `mode` (0 here, 1 by the host, 2 nobody),
+// with nothing shaped yet and nobody's answer kept.
+fn lazy_tester(mode : Int, asked : signals::Ref[Int]) -> Tester {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  t.words_spaced_here(by_host=mode == 1, none=mode == 2)
+  let h = hostapi::host()
+  let inner = h.words_spaced
+  h.words_spaced = Some(
+    fn() {
+      asked.v = asked.v + 1
+      match inner {
+        Some(f) => f()
+        Option::None => hostapi::words_spaced_of(h)
+      }
+    },
+  )
+  clear_shapes()
+  asked.v = 0
+  t
+}
+
+fn lazy_rich(runs : Array[text::Run], code_bg? : Int64) -> Rich {
+  let code_bg = match code_bg { Some(v) => v, None => 0L }
+  Rich::{
+    runs: runs,
+    size: 16.0,
+    weight: 400,
+    color: 0xFF000000L,
+    line: 0.0,
+    trim: false,
+    wrap: true,
+    link_color: 0xFF0000FFL,
+    pressed_bg: 0L,
+    code_color: 0L,
+    code_bg: code_bg,
+    code_scale: 1.0,
+    spacing: 0.0,
+    base: 0,
+    select: false,
+    max_lines: 0,
+    faces: 0,
+    shaped_in: words_shaped_in.get(),
+    cjk_override: Option::None,
+    code_cjk_override: Option::None,
+    rtl: false,
+  }
+}
+
+fn lazy_latin_rich() -> Array[Rich] {
+  [
+    lazy_rich([text::plain("Hello, "), text::bold("World"), text::plain(" and "), text::link("docs", "https://example.com"), text::plain(".")]),
+    lazy_rich([text::plain("Run "), text::code("pnpm install"), text::plain(" then "), text::code("pnpm test"), text::plain(" again.")]),
+    lazy_rich([text::bold("Order #10217"), text::plain(": "), text::plain("$84,611"), text::code("x")]),
+  ]
+}
+
+test "words that are never spaced never ask the host who spaces words, in any mode" {
+  for mode in 0..<3 {
+    let asked = signals::ref_new(0)
+    lazy_tester(mode, asked)
+    for s in ["Overview", "$84,611", "Order #10217", "Hello, World", "line one\nline two", "a\tb 12:30"] {
+      let shaped = shape(s, 16.0, 400)
+      lazy_check(shaped.trail.is_empty() && shaped.lead.is_empty(), "\{s} has no spacing in mode \{mode}")
+      shape(s, 16.0, 600, style=hostapi::style_tabular)
+      layout_text(s, 16.0, 400, 40.0, true) |> ignore
+    }
+    lazy_check(asked.v == 0, "ASCII shapes asked \{asked.v} times in mode \{mode}")
+    lazy_check(spaced_said.v is Option::None, "nothing kept of who spaces words in mode \{mode}")
+    for r in lazy_latin_rich() {
+      let plan : Array[RichPrewarmReq] = []
+      prewarm_plan_rich(r, plan)
+      lazy_check(plan.length() > 0, "a Latin paragraph plans its shapes")
+      rich_prep(r, one=false) |> ignore
+      rich_prep(r) |> ignore
+    }
+    lazy_check(asked.v == 0, "Latin paragraphs of runs asked \{asked.v} times in mode \{mode}")
+    lazy_check(spaced_said.v is Option::None, "nothing kept after Latin paragraphs in mode \{mode}")
+  }
+}
+
+test "words that may be spaced ask once a run, and are spaced as before in each mode" {
+  // what each mode gives "你好world" at 16 points: an eighth of an em after the Han where ui spaces them
+  let want_adv = [
+    [16.0, 18.0, 8.0, 8.0, 8.0, 8.0, 8.0],
+    [16.0, 16.0, 8.0, 8.0, 8.0, 8.0, 8.0],
+    [16.0, 16.0, 8.0, 8.0, 8.0, 8.0, 8.0],
+  ]
+  for mode in 0..<3 {
+    let asked = signals::ref_new(0)
+    lazy_tester(mode, asked)
+    let s = shape("你好world", 16.0, 400)
+    lazy_check(asked.v == 1, "CJK words asked \{asked.v} times in mode \{mode}")
+    lazy_check(lazy_eq(s.adv, want_adv[mode]), "你好world adv in mode \{mode}: \{lazy_arr(s.adv)}")
+    lazy_check(
+      if mode == 0 { lazy_eq(s.trail, [0.0, 2.0]) } else { s.trail.is_empty() } && s.lead.is_empty(),
+      "你好world trail in mode \{mode}: \{lazy_arr(s.trail)}",
+    )
+    for w in ["通过。PR", "（测试）", "a\u{201C}b\u{201D}", "かなkana"] {
+      shape(w, 16.0, 400) |> ignore
+    }
+    lazy_check(asked.v == 1, "kept after the first: asked \{asked.v} times in mode \{mode}")
+    // a full stop and full-width brackets keep their em, their empty halves said (trail, lead) where words are spaced
+    let stop = shape("通过。PR", 16.0, 400)
+    let paren = shape("（测试）", 16.0, 400)
+    let quoted = shape("a\u{201C}b\u{201D}", 16.0, 400)
+    lazy_check(lazy_eq(stop.adv, [16.0, 16.0, 16.0, 8.0, 8.0]), "通过。PR adv in mode \{mode}: \{lazy_arr(stop.adv)}")
+    lazy_check(lazy_eq(paren.adv, [16.0, 16.0, 16.0, 16.0]), "（测试） adv in mode \{mode}: \{lazy_arr(paren.adv)}")
+    lazy_check(lazy_eq(quoted.adv, [8.0, 8.0, 8.0, 8.0]) && quoted.trail.is_empty() && quoted.lead.is_empty(), "a“b” in mode \{mode}: \{lazy_arr(quoted.adv)}")
+    lazy_check(stop.shift.is_empty() && paren.shift.is_empty() && s.shift.is_empty(), "nothing shifted in mode \{mode}")
+    if mode == 2 {
+      lazy_check(paren.lead.is_empty() && paren.trail.is_empty() && stop.trail.is_empty(), "nothing spaced where nobody spaces")
+    } else {
+      lazy_check(lazy_eq(stop.trail, [0.0, 0.0, 8.0]), "通过。PR trail in mode \{mode}: \{lazy_arr(stop.trail)}")
+      lazy_check(lazy_eq(paren.trail, [0.0, 0.0, 0.0, 8.0]) && lazy_eq(paren.lead, [8.0]), "（测试） trail and lead in mode \{mode}")
+    }
+    // where nobody is kept, as a run starts again: the same answer, asked once more
+    clear_shapes()
+    lazy_check(spaced_said.v is Option::None, "clear_shapes forgets who spaces words")
+    let again = shape("你好world", 16.0, 400)
+    lazy_check(asked.v == 2 && lazy_eq(again.adv, want_adv[mode]), "asked again after clear_shapes in mode \{mode}")
+    lazy_check(lazy_eq(again.trail, s.trail) && lazy_eq(again.lead, s.lead) && lazy_eq(again.shift, s.shift), "same spacing after clear_shapes in mode \{mode}")
+  }
+}
+
+test "a paragraph of runs asks where a run's edge meets Han, a full stop or a full-width mark" {
+  let cases : Array[Array[text::Run]] = [
+    [text::plain("运行"), text::bold("pnpm")],
+    [text::plain("通过。"), text::plain("PR")],
+    [text::plain("「好」"), text::plain("，再")],
+    [text::plain("Run"), text::code("x"), text::plain("安装")],
+  ]
+  for mode in 0..<3 {
+    for runs in cases {
+      let asked = signals::ref_new(0)
+      lazy_tester(mode, asked)
+      let p = rich_prep(lazy_rich(runs), one=false)
+      lazy_check(asked.v == 1, "\{runs[0].text}… asked \{asked.v} times in mode \{mode}")
+      rich_prep(lazy_rich(runs), one=false) |> ignore
+      let plan : Array[RichPrewarmReq] = []
+      prewarm_plan_rich(lazy_rich(runs), plan)
+      lazy_check(asked.v == 1, "\{runs[0].text}… asked once in mode \{mode}, \{asked.v}")
+      lazy_check(p.adv.length() > 0, "laid out")
+    }
+  }
+  // planning a paragraph's shapes ahead asks where a full stop ends a run that the next run's first letter follows
+  for mode in 0..<3 {
+    let asked = signals::ref_new(0)
+    lazy_tester(mode, asked)
+    let plan : Array[RichPrewarmReq] = []
+    prewarm_plan_rich(lazy_rich([text::plain("通过。"), text::plain("PR")]), plan)
+    let want_first = if mode == 2 { "通过。" } else { "通过。P" }
+    lazy_check(asked.v == 1 && plan.length() == 2 && plan[0].text == want_first, "通过。|PR planned in mode \{mode}: \{asked.v}, \{plan[0].text}")
+  }
+  // Han meeting a Latin run: an eighth of the words' em after the Han where ui spaces them, nothing where nobody does
+  let want = [2.0, 2.0, 0.0]
+  for mode in 0..<3 {
+    let asked = signals::ref_new(0)
+    lazy_tester(mode, asked)
+    let p = rich_prep(lazy_rich([text::plain("运行"), text::bold("pnpm")]), one=false)
+    lazy_check(lazy_eq(p.adv, [16.0, 16.0 + want[mode], 8.0, 8.0, 8.0, 8.0]), "运行|pnpm adv in mode \{mode}: \{lazy_arr(p.adv)}")
+    lazy_check(if mode == 2 { p.trail.is_empty() } else { lazy_eq(p.trail, [0.0, 2.0]) }, "运行|pnpm trail in mode \{mode}")
+    // a closing mark before a full-width comma in the next run set half closer where words are spaced
+    let marks = rich_prep(lazy_rich([text::plain("「好」"), text::plain("，再")]), one=false)
+    let want_marks = if mode == 2 { [16.0, 16.0, 16.0, 16.0, 16.0] } else { [16.0, 16.0, 8.0, 16.0, 16.0] }
+    lazy_check(lazy_eq(marks.adv, want_marks), "「好」|，再 adv in mode \{mode}: \{lazy_arr(marks.adv)}")
+    // a full stop ending a run keeps the next run's first letter as context: its empty half said where words are spaced
+    let stop = rich_prep(lazy_rich([text::plain("通过。"), text::plain("PR")]), one=false)
+    lazy_check(lazy_eq(stop.adv, [16.0, 16.0, 16.0, 8.0, 8.0]), "通过。|PR adv in mode \{mode}: \{lazy_arr(stop.adv)}")
+    lazy_check(if mode == 2 { stop.trail.is_empty() } else { lazy_eq(stop.trail, [0.0, 0.0, 8.0]) }, "通过。|PR trail in mode \{mode}")
+    lazy_check(asked.v == 1, "asked once for the paragraphs in mode \{mode}: \{asked.v}")
+  }
+}
