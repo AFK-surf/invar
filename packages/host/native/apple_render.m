@@ -26,6 +26,10 @@ static id<MTLRenderPipelineState> rpipe_off;
 // fast path for simple axis-aligned, sharp-cornered, borderless rectangles (frect)
 static id<MTLRenderPipelineState> rpipe_rect;
 static id<MTLRenderPipelineState> rpipe_rect_off;
+// a list's rects and words of the words' atlas taking turns, one pipeline for both (vfast_ui + ffast_ui,
+// is_fast_ui_inst); nil where it did not compile: each drawn by its own kind's, as before
+static id<MTLRenderPipelineState> rpipe_ui;
+static id<MTLRenderPipelineState> rpipe_ui_off;
 // holes for native views (kind 9): written, not blended
 static id<MTLRenderPipelineState> hpipe;
 // a ground's flat middle (bands.h mb_pieces)
@@ -2463,6 +2467,78 @@ MB_CORNER_SL
 "  float4 col = inst[in.iid].color;\n"
 "  return float4(col.rgb, 1.0) * col.a;\n"
 "}\n"
+"// The light pipeline for a list's rects and words (rpipe_ui, is_fast_ui_inst says which): a rect (kind 0: any corners,\n"
+"// any border) or a glyph of the words' atlas (kind 1), not turned, faded, cut by a rounded clip's corner or tinted by\n"
+"// what is under it, each as fmain draws it, so runs of the two taking turns are one draw on one pipeline\n"
+"struct FastUIOut { float4 pos [[position]]; uint iid [[flat]]; uint kind [[flat]]; };\n"
+"vertex FastUIOut vfast_ui(uint vid [[vertex_id]], uint iid [[instance_id]],\n"
+"    const device Inst* inst [[buffer(0)]], constant U& u [[buffer(1)]]) {\n"
+"  Inst I = inst[iid];\n"
+"  uint kind = (int(I.p.y + 0.5) == 1) ? 1u : 0u;\n"
+"  float grow = (kind == 0u) ? 1.0 : 0.0;\n"
+"  FastUIOut o;\n"
+"  o.iid = iid;\n"
+"  o.kind = kind;\n"
+"  float2 p0 = I.rect.xy - grow;\n"
+"  float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
+"  float2 qlo = min(p0, p1);\n"
+"  float2 qhi = max(p0, p1);\n"
+"  float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
+"  if (I.clip.z < I.clip.x || I.clip.w < I.clip.y ||\n"
+"      qhi.x < I.clip.x - ep || qlo.x > I.clip.z + ep ||\n"
+"      qhi.y < I.clip.y - ep || qlo.y > I.clip.w + ep) {\n"
+"    o.pos = float4(2.0, 2.0, 2.0, 1.0);\n"
+"    return o;\n"
+"  }\n"
+"  float2 corner = float2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0,\n"
+"                         (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
+"  // (where vmain puts it, to the bit: the same pixels covered)\n"
+"  float2 rel = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow) - u.origin;\n"
+"  float2 ndc = float2(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);\n"
+"  o.pos = float4(ndc, 0.0, 1.0);\n"
+"  return o;\n"
+"}\n"
+"fragment float4 ffast_ui(FastUIOut in [[stage_in]], const device Inst* inst [[buffer(0)]],\n"
+"    constant U& u [[buffer(1)]], texture2d_array<float> atlas [[texture(0)]]) {\n"
+"  Inst I = inst[in.iid];\n"
+"  float2 p = in.pos.xy / u.scale + u.origin;\n"
+"  if (p.x < I.clip.x || p.y < I.clip.y || p.x > I.clip.z || p.y > I.clip.w) discard_fragment();\n"
+"  float4 col = I.color;\n"
+"  if (in.kind != 0u) {\n"
+"    constexpr sampler s(filter::linear);\n"
+"    float2 at = I.c2.xy;\n"
+"    float side = float(atlas.get_height());\n"
+"    float layer = max(floor(at.y / side), 0.0);\n"
+"    at.y -= layer * side;\n"
+"    float2 off = abs(I.rect.zw * u.scale - I.c2.zw);\n"
+"    float2 r0 = I.rect.xy * u.scale, r0i = floor(r0 + 0.5);\n"
+"    bool exact = max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
+"    float2 tex = exact ? floor(p * u.scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
+"    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
+"    float ta = atlas.sample(s, uv / side, uint(layer)).r;\n"
+"    return float4(col.rgb, 1.0) * (ta * col.a);\n"
+"  }\n"
+"  float2 hs = I.rect.zw * 0.5;\n"
+"  float2 c = p - (I.rect.xy + hs);\n"
+"  float rad = mb_corner_of(c, I.rr);\n"
+"  float d;\n"
+"  if (rad == 0.0) {\n"
+"    float2 q = abs(c) - hs;\n"
+"    d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
+"  } else {\n"
+"    float band = 1.0 + 2.0 / u.scale + max(I.p.z, 0.0);\n"
+"    d = mb_sd_box(c, hs, rad, band);\n"
+"  }\n"
+"  float a = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
+"  float4 fill = float4(col.rgb, 1.0) * col.a;\n"
+"  float bw = I.p.z;\n"
+"  if (bw > 0.0) {\n"
+"    float inner = clamp(0.5 - (d + bw) * u.scale, 0.0, 1.0);\n"
+"    float4 bc = float4(I.c2.rgb, 1.0) * I.c2.a;\n"
+"    fill = mix(bc, fill, inner);\n"
+"  }\n"
+"  return fill * a;\n"
+"}\n"
 "// fast path for simple axis-aligned, sharp-cornered, borderless rectangles (same AA as fmain)\n"
 "fragment float4 frect(VOut in [[stage_in]], const device Inst* inst [[buffer(0)]], constant U& u [[buffer(1)]]) {\n"
 "  Inst I = inst[in.iid];\n"
@@ -2825,6 +2901,29 @@ static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat f
   return p;
 }
 
+// What draws a list's rects and words alike (vfast_ui, ffast_ui: no kind fixed), blended as make_pipe's; nil, said, where
+// either did not compile (encode_rects then draws each by its kind's own pipeline)
+static id<MTLRenderPipelineState> make_fast_ui_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt) {
+  if (!lib) return nil;
+  MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+  d.vertexFunction = [lib newFunctionWithName:@"vfast_ui"];
+  d.fragmentFunction = [lib newFunctionWithName:@"ffast_ui"];
+  if (!d.vertexFunction || !d.fragmentFunction) {
+    NSLog(@"fast ui pipeline: vfast_ui %@, ffast_ui %@", d.vertexFunction, d.fragmentFunction);
+    return nil;
+  }
+  d.colorAttachments[0].pixelFormat = fmt;
+  d.colorAttachments[0].blendingEnabled = YES;
+  d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+  d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+  d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+  d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+  NSError *err = nil;
+  id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+  if (!p) NSLog(@"fast ui pipeline: %@", err);
+  return p;
+}
+
 // The kinds drawn by a pipeline of their own: the shader with its kind fixed (one_kind), so each is compiled to its
 // kind's branch alone and a pixel of it is shaded with the registers that branch needs, not the most any kind's does.
 // So a frame's GPU time on an M2 Max fell (2026-11-09, mbui-render's bench, after bands.h and what is covered left
@@ -2984,6 +3083,8 @@ static void prepare_gpu(void) {
   rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1);
   rpipe_off = mpipe;
   rpipe_rect_off = rpipe_rect;
+  rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm);
+  rpipe_ui_off = rpipe_ui;
   MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
   pd.vertexFunction = [lib newFunctionWithName:@"vpost"];
   pd.fragmentFunction = [lib newFunctionWithName:@"fpost"];
@@ -5935,6 +6036,35 @@ static int is_simple_rect(const float *f, int32_t i) {
   return 1;
 }
 
+// Whether instance i is drawn the same by rpipe_ui as by its kind's own pipeline (and frect): a rect (kind 0) of any
+// corners and border but no notch, bubble's tail, adaptive ink or rim cut out by its border (alpha below 0), or a glyph
+// (kind 1) of the words' atlas, not a gradient's; of no image (20), not turned (32), faded (53, 55, 57, 59) or cut out
+// by its outer clip (orc below 0), neither rounded clip's corner reaching it (as is_simple_rect); NaN anywhere it
+// looks: not.
+static int is_fast_ui_inst(const float *f, int32_t i) {
+  const float *b = f + (size_t)i * MB_INST;
+  if (b[20] != 0.0f) return 0;
+  int k = (int)(b[5] + 0.5f);
+  if (k != 0 && k != 1) return 0;
+  if (!(b[2] >= 0.0f && b[3] >= 0.0f) || b[32] != 0.0f) return 0;
+  if (b[53] != 0.0f || b[55] != 0.0f || b[57] != 0.0f || b[59] != 0.0f) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  float grow;
+  if (k == 0) {
+    if (b[21] != 0.0f || b[22] != 0.0f || b[23] != 0.0f) return 0;
+    if (b[6] > 0.0f && !(b[15] >= 0.0f)) return 0;
+    grow = 1.0f;
+  } else {
+    if (!(b[4] <= 0.5f) || !(b[12] < 16384.0f)) return 0;
+    grow = 0.0f;
+  }
+  float qx0 = b[0] - grow, qy0 = b[1] - grow, qx1 = b[0] + b[2] + grow, qy1 = b[1] + b[3] + grow;
+  float pad = 4.5f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+}
+
 static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, float cr, float cg, float cb) {
   if (w <= 0.0f || h <= 0.0f) return 0;
   const float *b = f + (size_t)i * MB_INST;
@@ -6559,6 +6689,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
   id<MTLRenderCommandEncoder> enc = begin_pass(cb, cur_target, p, buf, is_partial ? 0 : 1, r, g, b, alpha, &es);
   // (the fast rect pipeline, if on at all: the same for the whole frame)
   id<MTLRenderPipelineState> rect_pipe = fast_rect_on() ? ((p == rpipe_off) ? rpipe_rect_off : rpipe_rect) : nil;
+  // (the list's rects and words on one pipeline, if on and made; never in the plain frame the tests compare against)
+  id<MTLRenderPipelineState> ui_pipe = (fast_rect_on() && !MB_ENC_PLAIN) ? ((p == rpipe_off) ? rpipe_ui_off : rpipe_ui) : nil;
   // (whether the glass slot (2), its uniforms (gu), the adaptive (4) or the veil's (5) textures were given anything
   // since the pass was begun or last bound them as a part begins: a lens, glass or a donor's words)
   int aux_touched = 0;
@@ -6950,19 +7082,38 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       start += 1 + child_n;
       continue;
     }
+    // (a part's instance of no image that cannot reach its scissor left out before anything else is asked of it, so
+    // a run starts at one that can; what each is drawn by is the same either way, those left out drawn by none)
+    if (sc_on && bdepth == 0 && tid == 0 && !hole && !MB_ENC_PLAIN &&
+        !inst_in_px_rect(f + (size_t)start * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) {
+      start++;
+      continue;
+    }
     // (kinds without their own pipeline one run, as before)
     int own = tid >= 0 && has_own_pipe(kind);
-    int simple = (tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
     // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
     int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
+    // (a list's rects and words one run on rpipe_ui, as long as each is drawn by it the same: is_fast_ui_inst)
+    int fast_ui = (tid == 0 && run_donor == 0 && ui_pipe && (kind == 0 || kind == 1)) ? is_fast_ui_inst(f, start) : 0;
+    int fast_has_rect = fast_ui && kind == 0;
+    int simple = (!fast_ui && tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
     int32_t end = start + 1;
-    while (end < count && (int)f[end * MB_INST + 20] == tid) {
-      int k = (int)(f[end * MB_INST + 5] + 0.5f);
-      if (k == 8 || k == 14 || k == 15) break;
-      if ((k == 9) != hole || (own ? k != kind : tid >= 0 && has_own_pipe(k))) break;
-      if (tid == 0 && kind == 0 && rect_pipe && is_simple_rect(f, end) != simple) break;
-      if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
-      end++;
+    if (fast_ui) {
+      while (end < count && (int)f[end * MB_INST + 20] == 0 && !(donor_of && donor_of[end] != 0) &&
+             !(sc_on && bdepth == 0 && !inst_in_px_rect(f + (size_t)end * MB_INST, sx, sy, rx0, ry0, rx1, ry1)) &&
+             is_fast_ui_inst(f, end)) {
+        if ((int)(f[end * MB_INST + 5] + 0.5f) == 0) fast_has_rect = 1;
+        end++;
+      }
+    } else {
+      while (end < count && (int)f[end * MB_INST + 20] == tid) {
+        int k = (int)(f[end * MB_INST + 5] + 0.5f);
+        if (k == 8 || k == 14 || k == 15) break;
+        if ((k == 9) != hole || (own ? k != kind : tid >= 0 && has_own_pipe(k))) break;
+        if (tid == 0 && kind == 0 && rect_pipe && is_simple_rect(f, end) != simple) break;
+        if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
+        end++;
+      }
     }
     if (tid < 0) {
       int new_capture = (tid != bound);
@@ -7133,11 +7284,11 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         continue;
       }
     }
-    id<MTLRenderPipelineState> kp = simple ? rect_pipe : (own ? kind_pipe(p, kind) : p);
+    id<MTLRenderPipelineState> kp = fast_ui ? ui_pipe : (simple ? rect_pipe : (own ? kind_pipe(p, kind) : p));
     enc_pipe(&es, hole ? hpipe : kp);
     // (a run of one kind of its own other than rects (0) and shadows (2) has nothing drawn in strips: bands.h
-    // mb_band_kind; a hole neither)
-    int no_band = hole || (own && kind != 0 && kind != 2 && !MB_ENC_PLAIN);
+    // mb_band_kind; a hole neither, nor a run of rpipe_ui's of words alone)
+    int no_band = hole || (fast_ui && !fast_has_rect) || (own && kind != 0 && kind != 2 && !MB_ENC_PLAIN);
     // (bare words a donor serves: drawn over its capture, the one shown put back after)
     int swapped_donor = 0;
     float prev_map_d[4], prev_uvc_d[4];
