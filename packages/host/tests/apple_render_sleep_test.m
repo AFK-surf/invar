@@ -1202,6 +1202,19 @@ int main(void) {
       mb_render_trim();
       CHECK(lv_w == 0 && !ltmp && !gtex && !bufs[0] && !bufs[1] && !bufs[2] && !read_tex && slots_total_bytes() == 0);
       mb_render_set_size(400, 300, 2.0);
+      // A window trimmed alone and drawn again (mac_app.m mb_embed_clear_visual, then its next frame): its drawable
+      // back at its whole size as the frame sets it, the frame drawn whole into a canvas made again.
+      mb_render_use(1);
+      CHECK(CGSizeEqualToSize(layer1.drawableSize, CGSizeMake(1, 1)) && render_wins[1].cv == nil);
+      mb_render_set_size(400, 300, 2.0);
+      CHECK(CGSizeEqualToSize(layer1.drawableSize, CGSizeMake(800, 600)));
+      rect_at(ws, 0, 0, 400, 300, 0, 0.05, 0.05, 0.08, 0);
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(ws, 1, 0.05, 0.05, 0.08);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(render_wins[1].cv != nil && render_wins[1].cv_ok == 1);
+      mb_render_use(0);
       ad_rb_force_off = sv_rb;
       mb_render_set_fixed_dt(0.0);
       printf("apple_render_sleep_test: sibling_window_hide_keeps_adaptive_easing ok (%d eased frames, %ld bytes "

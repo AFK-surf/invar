@@ -92,6 +92,10 @@ static int go_back(int wid);
 @property(nonatomic, strong) id<MBDisplayLink> link;
 // whether `link` is the macOS 13 timer standing in for the display's (MBFallbackDisplayLink), kept as it is set
 @property(nonatomic, readonly) BOOL linkIsFallback;
+// How many frames a second what moves on by the clock in this view's window needs, as its last frame said it
+// (mb_host_frames_paced; 0: the display's every frame, as anything that asks this view for a frame has): each window's
+// own, so one window asking for a frame never takes back another's paced rate.
+@property(nonatomic) double pacedHz;
 @property(nonatomic) double linkAppliedPacedHz;
 @property(nonatomic) NSInteger linkAppliedMaxHz;
 @property(nonatomic) NSInteger cachedScreenMaxHz;
@@ -764,6 +768,10 @@ static const char *script;
 #ifndef MB_HOST_WAKE_FIRED
 #define MB_HOST_WAKE_FIRED(due) ((void)(due))
 #endif
+// (a display link's tick come for view `v`, whatever it then draws: counted by the tests)
+#ifndef MB_HOST_LINK_TICKED
+#define MB_HOST_LINK_TICKED(v) ((void)(v))
+#endif
 
 // macOS 13 fallback display link backed by a strict main-queue dispatch timer: zero wakeups while paused,
 // avoids NSTimer coalescing in background/headless runs, matches screen maximumFramesPerSecond or
@@ -1044,20 +1052,32 @@ static BOOL drag_has_words(id<NSDraggingInfo> info) {
 // how much later than its time the frame before reached the screen (mb_host_frame_late)
 static double frame_late;
 // The frame the app waits for (@hostapi.wake_after: a resident cycle's next step), by its time (ms, mb_now_ms's
-// clock), or -1; the time of the frame being built (what wake_after counts from); the display's frame (ms).
-static double wake_for = -1, building_for = -1, link_period = 1000.0 / 60.0;
+// clock), or -1; the time of the frame being built (what wake_after counts from).
+static double wake_for = -1, building_for = -1;
+// The display's own frame (ms), at its top rate, as the last tick found it: what the run's wake is woken ahead of (two
+// of them, wake_arm). Not the link's period, which is a paced link's whole step (50 ms at 20 Hz): two of those ahead
+// is more than the wait itself, so the timer fired at once and woke the link for every paced frame.
+static double display_frame_ms = 1000.0 / 60.0;
+// A wake that is no window's (mb_host_wake_after outside any window's frame where no window is in place: an embedded
+// run's, whose window 0 has no view): kept with the run's wake (wake_recount) till it is met.
+static double loose_wake = -1;
 // (the run's wake as each window asks it, and met: below, with mb_host_wake_after)
 static void wake_recount(void);
 static void wake_met(void);
 static void wake_arm(double at);
+static void wake_arm_backstop(double at, double late_ms, MBView *owner);
+static void wake_rearm(void);
 static void wake_disarm(void);
 // The time the wake's timer is armed for (wake_arm: the latest armed; -1 none): what the run's wake is armed at already.
 static double wake_armed_for = -1;
+// How long after the wake it is armed for the timer comes (wake_arm_backstop: a paced link's own tick is the wake's
+// frame, the timer there only should the link not tick); 0: two display frames before it (wake_arm).
+static double wake_armed_late;
+// When that backstop comes (mb_now_ms's clock): `late` after the wake, or sooner, ahead of the next wake of another
+// window's after it (wake_arm_backstop), so none of theirs waits on a paced link that may stop.
+static double wake_backstop_at = -1;
 // the frames the links (and a settled run) have drawn
 static int frames_drawn;
-// How many frames a second what moves on by the clock needs, as the last frame said it (mb_host_frames_paced; 0: the
-// display's every frame, as anything that asks for a frame has).
-static double paced_hz;
 
 // Desired CADisplayLink frame-rate range for a given paced rate (0 = interactive/full-rate) and screen max Hz.
 // Aligns macOS with ios_app.m (link_rate): explicitly requests (60, maxHz, maxHz) when active on >60 Hz displays
@@ -1129,10 +1149,11 @@ static void mac_invalidate_all_occ_caches(void) {
 static void apply_link_rate(MBView *v) {
   if (!v || !v.link) return;
   NSInteger maxHz = view_screen_max_hz(v);
-  if (v.linkAppliedPacedHz == paced_hz && v.linkAppliedMaxHz == maxHz) return;
-  v.linkAppliedPacedHz = paced_hz;
+  double paced = v.pacedHz;
+  if (v.linkAppliedPacedHz == paced && v.linkAppliedMaxHz == maxHz) return;
+  v.linkAppliedPacedHz = paced;
   v.linkAppliedMaxHz = maxHz;
-  v.link.preferredFrameRateRange = mb_mac_desired_frame_rate_range(paced_hz, maxHz);
+  v.link.preferredFrameRateRange = mb_mac_desired_frame_rate_range(paced, maxHz);
 }
 
 // The flags of embedded surface `v` (embed_flags.h), 0 for a view of a window of the app's own or one whose slot holds
@@ -1418,25 +1439,25 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // cleared as it is (tell_state, finish_window_hide); an embedded one's window is hidden with no word, so it is
   // always asked the long way)
   if (!settle && !embed_mode && self.wantFrame && self.link && !self.link.paused && self.linkAskedAt > 0 &&
-      paced_hz == 0 && self.linkAppliedPacedHz == 0 && self.cachedScreenMaxHz >= 0 &&
+      self.pacedHz == 0 && self.linkAppliedPacedHz == 0 && self.cachedScreenMaxHz >= 0 &&
       self.linkAppliedMaxHz == self.cachedScreenMaxHz && MB_HOST_MEDIA_TIME() - self.linkAskedAt <= 0.25 &&
       !sleep_holds_links())
     return;
   self.wantFrame = YES;
   if (settle) {
-    paced_hz = 0;
+    self.pacedHz = 0;
     app_wants = YES;
     pump_soon();
     return;
   }
   if (sleep_holds_links()) {
-    paced_hz = 0;
+    self.pacedHz = 0;
     self.link.paused = YES;
     self.linkAskedAt = 0;
     return;
   }
   BOOL shown = view_window_shown(self);
-  if (shown) paced_hz = 0;
+  if (shown) self.pacedHz = 0;
   if (!self.link && self.window) {
     rebind_all_links();
     return;
@@ -1601,15 +1622,15 @@ static double record_t0 = -1;
     self.wakeFor = -1;
     wake_recount();
   }
+  // (paced only as this frame says it again (mb_host_frames_paced): a frame that asks only a wake (a timer a minute
+  // on, as a paced cycle ends) has its link stopped as it ends, never left ticking at the cycle's rate till then)
+  self.pacedHz = 0;
   building_for = settle ? -1 : mb_now_ms();
   mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
   building_for = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet; none left,
-  // the timer stopped now rather than coming for nothing)
-  if (!settle) {
-    if (wake_for >= 0) wake_arm(wake_for);
-    else if (wake_armed_for >= 0) wake_disarm();
-  }
+  // the timer stopped now rather than coming for nothing; a paced window's wake kept a backstop: wake_rearm)
+  if (!settle) wake_rearm();
   if (wrap_tx) [CATransaction commit];
   in_app_frame = outer_in_app_frame;
   if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
@@ -1727,6 +1748,7 @@ static void pump(void) {
 // each one's frame waited for a drawable the two held till the screen's next refresh (CAMetalLayer nextDrawable), and
 // the resize with it.
 - (void)tick:(id<MBDisplayLink>)l {
+  MB_HOST_LINK_TICKED(self);
   // (a view whose window has closed: its link stopped, nothing drawn)
   if (view_wid(self) < 0) {
     [l invalidate];
@@ -1741,6 +1763,7 @@ static void pump(void) {
     self.linkAskedAt = 0;
     self.lastTick = -1.0;
     self.lastSettleMs = -1.0;
+    if (wake_armed_late > 0) wake_rearm();
     return;
   }
   // (a window nobody sees: a tick that comes for it anyway (its link running as it was hidden, or one already on its
@@ -1751,20 +1774,30 @@ static void pump(void) {
     self.linkAskedAt = 0;
     self.lastTick = -1.0;
     self.lastSettleMs = -1.0;
+    // (its link was perhaps the one the run's wake waited on: the timer ahead of the wake again)
+    if (wake_armed_late > 0) wake_rearm();
     return;
   }
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   if (self.wantFrame) self.linkAskedAt = now;
   if (now - self.drawnWithWindowAt < l.targetTimestamp - l.timestamp) return;
-  link_period = (l.targetTimestamp - l.timestamp) * 1000.0;
+  {
+    NSInteger top = view_screen_max_hz(self);
+    display_frame_ms = top > 0 ? 1000.0 / (double)top : (l.targetTimestamp - l.timestamp) * 1000.0;
+  }
   // the rate the frames want told the display link where it changed: explicit (60, maxHz, maxHz) on >60 Hz
-  // ProMotion/high-refresh displays during active motion, or paced_hz for clock-paced cycles (ios_app.m's link_rate)
+  // ProMotion/high-refresh displays during active motion, or this view's pacedHz for clock-paced cycles (ios_app.m's
+  // link_rate)
   apply_link_rate(self);
   // a frame waited for (wake_after): the first of the display's frames at or past its time (not when a timer happens
   // to fire and the link wakes after it, a step a frame or two late by as much as they fall, so a resident cycle's
   // steps unevenly apart); the ticks before it draw nothing (ios_app.m's the same)
   if (!self.wantFrame && wake_for >= 0) {
-    if (mb_now_ms() < wake_for) {
+    // (a link at a paced rate has its next tick a whole paced step on: a tick nearer the wake than half that step is
+    // the wake's, so one come a little early (the main thread late to the frame that asked for the wake) never puts
+    // the frame a whole step late)
+    double early = self.linkAppliedPacedHz > 0 ? 500.0 / self.linkAppliedPacedHz : 0;
+    if (mb_now_ms() < wake_for - early) {
       self.lastTick = -1.0;
       return;
     }
@@ -1810,7 +1843,7 @@ static void pump(void) {
   // tick is a timer standing in for the display's link (macOS 13)
   // (the screen's top rate as apply_link_rate just read it, kept per view till the screen changes)
   mb_render_frame_motion(self.wid, l.targetTimestamp - l.timestamp, (double)view_screen_max_hz(self),
-                         self.lastTick >= 0, paced_hz > 0, self.linkIsFallback);
+                         self.lastTick >= 0, self.pacedHz > 0, self.linkIsFallback);
   said_windows();
   [self drawFrame];
   self.lastTick = mb_frame_late_next(self.wantFrame, begins);
@@ -1819,6 +1852,16 @@ static void pump(void) {
   if (script) run_script_step(frames_drawn);
   BOOL still_live = !(win_slots && win_slot_of(self.wid).view != self);
   if (!still_live || (!self.wantFrame && (!view_window_shown(self) || !mb_render_adaptive_settling_of(self.wid)))) {
+    // (a paced frame drawn and the run's next wake this window's own: its link left running at the paced rate, told
+    // it now, its next tick the wake's frame, so a paced cycle is one wakeup a frame rather than the wake's timer and
+    // the link it woke; the timer kept only as a backstop, a paced step late, should the link not tick)
+    if (still_live && !self.wantFrame && self.pacedHz > 0 && self.wakeFor >= 0 && self.wakeFor == wake_for &&
+        self.link == l && view_window_shown(self) && !sleep_holds_links()) {
+      apply_link_rate(self);
+      self.linkAskedAt = 0;
+      wake_arm_backstop(wake_for, 1000.0 / self.pacedHz, self);
+      return;
+    }
     l.paused = YES;
     self.linkAskedAt = 0;
   }
@@ -4405,8 +4448,7 @@ static void win_closed(int wid) {
   mac_hit_rects_sync_monitors();
   // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
   wake_recount();
-  if (wake_for >= 0) wake_arm(wake_for);
-  else if (wake_armed_for >= 0) wake_disarm();
+  wake_rearm();
   mb_views_forget(wid);
   mb_render_forget(wid);
   if (!embed_mode && !in_bundle() && !window_run() && win_slots.count == 1 && !win_slot_of(0).win.visible) exit(0);
@@ -6353,7 +6395,10 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
 // (mac_embed.h: mb_embed_present_now_ex with no flags)
 MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) { return mb_embed_present_now_ex(wid, 0); }
 
-// (mac_embed.h mb_embed_clear_visual: the canvas's layer hidden at once, shown again by the next frame presented)
+// (mac_embed.h mb_embed_clear_visual: the canvas's layer hidden at once, shown again by the next frame presented; what
+// drawing this surface alone holds given back with it (trim_render_window: its canvas, its drawable shrunk to a pixel,
+// its own adaptive textures; the glass windows share kept for those still shown), the next frame drawn whole at the
+// surface's size again (mb_render_set_size) while the layer is still hidden, so nothing small or stale is ever seen)
 MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || in_app_frame || present_now_depth > 0) return 0;
   MBWinSlot *slot = win_slot_of(wid);
@@ -6365,6 +6410,7 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   [CATransaction commit];
   [CATransaction flush];
   slot.visualCleared = YES;
+  trim_render_window(wid);
   return 1;
 }
 
@@ -6590,8 +6636,7 @@ void mb_embed_detach(int32_t wid) {
   // (its wake gone with it, as a window closed's: the run's the earliest of those left, so a frame of a window that
   // asked for none may leave it as it is: drawFrameHere)
   wake_recount();
-  if (wake_for >= 0) wake_arm(wake_for);
-  else if (wake_armed_for >= 0) wake_disarm();
+  wake_rearm();
   if (win_active == wid) {
     win_active = 0;
     the_view = nil;
@@ -7066,8 +7111,11 @@ static void wake_view_link(MBView *v) {
 // drawing after it took back the wake the first's frame had just asked for: a timer of the first's tree (at_moment)
 // never came while a window beside it was open, the first drawing no frame for it.
 static void wake_recount(void) {
-  double at = -1;
-  if (win_slots.count == 0) at = the_view ? the_view.wakeFor : -1;
+  double at = loose_wake;
+  if (win_slots.count == 0 && the_view) {
+    double w = the_view.wakeFor;
+    if (w >= 0 && (at < 0 || w < at)) at = w;
+  }
   if (win_slot_mirror_complete()) {
     for (int k = 0; k <= win_slot_max_wid; k++) {
       MBView *v = win_slot_by_wid[k].view;
@@ -7093,14 +7141,25 @@ static dispatch_source_t wake_timer = NULL;
 
 static void wake_disarm(void) {
   wake_armed_for = -1;
+  wake_armed_late = 0;
+  wake_backstop_at = -1;
   if (wake_timer) dispatch_source_set_timer(wake_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
 }
 
 // The run's wake met (or let go of, the display asleep): every window's let go of with it, each window's frame, which
 // it asks for, saying its own again.
 static void wake_met(void) {
+  // (a wake no window's frame says again (loose_wake) kept where it is still to come, later than the one met: met only
+  // at its own time. The one met itself, come a little ahead of its time (the timer's lead, a paced tick's), never
+  // kept: armed again for a time already within the lead, the timer would fire at once, over and over)
+  double keep = loose_wake >= 0 && loose_wake > wake_for && loose_wake > mb_now_ms() ? loose_wake : -1;
   wake_for = -1;
+  loose_wake = -1;
   wake_disarm();
+  if (keep >= 0) {
+    loose_wake = wake_for = keep;
+    wake_arm(keep);
+  }
   if (the_view) the_view.wakeFor = -1;
   if (win_slot_mirror_complete()) {
     for (int k = 0; k <= win_slot_max_wid; k++) win_slot_by_wid[k].view.wakeFor = -1;
@@ -7148,10 +7207,19 @@ void mb_host_wake_after(double ms) {
   // `ms` after the frame being built's time, else after now: the frame for that time drawn (tick), the link woken a
   // little before it (two display frames) and drawing nothing until then
   double at = (building_for >= 0 ? building_for : mb_now_ms()) + ms;
-  // (the window in place's own: its frame says it again, the others' kept as it does)
+  // (the window in place's own: its frame says it again, the others' kept as it does; with no window in place (an
+  // embedded run's window 0 has no view) the run's own, kept till it is met)
   MBView *v = the_view;
-  if (v && (v.wakeFor < 0 || at < v.wakeFor)) v.wakeFor = at;
-  if (wake_for >= 0 && wake_for <= at) return;
+  if (v) {
+    if (v.wakeFor < 0 || at < v.wakeFor) v.wakeFor = at;
+  } else if (loose_wake < 0 || at < loose_wake) {
+    loose_wake = at;
+  }
+  if (wake_for >= 0 && wake_for <= at) {
+    // (a wake after the run's, whose timer is a paced link's backstop: that backstop brought ahead of this one)
+    if (wake_armed_late > 0) wake_rearm();
+    return;
+  }
   wake_for = at;
   wake_arm(at);
 }
@@ -7160,14 +7228,15 @@ void mb_host_wake_after(double ms) {
 // for that time already. A wake of one window's that was not the earliest is armed as it becomes the run's
 // (wake_recount, as the window whose wake was earlier draws without it: drawFrameHere), never lost for want of one.
 static void wake_arm(double at) {
-  if (at < 0 || at == wake_armed_for) return;
+  if (at < 0 || (at == wake_armed_for && wake_armed_late == 0)) return;
   if (!wake_timer) {
     wake_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(wake_timer, ^{
       double due = wake_armed_for;
       if (due < 0) return;
       // (a fire of a time since moved later, already on its way as it was: armed again for the wake's own)
-      double left = due - mb_now_ms() - 2.0 * link_period;
+      double left = wake_armed_late > 0 ? wake_backstop_at - mb_now_ms()
+                                        : due - mb_now_ms() - 2.0 * display_frame_ms;
       if (left > 1.0) {
         dispatch_source_set_timer(wake_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * 1e6)),
                                   DISPATCH_TIME_FOREVER, 0);
@@ -7179,9 +7248,81 @@ static void wake_arm(double at) {
     dispatch_resume(wake_timer);
   }
   wake_armed_for = at;
-  double lead = at - mb_now_ms() - 2.0 * link_period;
+  wake_armed_late = 0;
+  wake_backstop_at = -1;
+  double lead = at - mb_now_ms() - 2.0 * display_frame_ms;
   dispatch_source_set_timer(wake_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0.0) * 1e6)),
                             DISPATCH_TIME_FOREVER, 0);
+}
+
+// The run's wake at `at` armed as a backstop only, `late_ms` after it: a paced link left running ticks at the wake
+// itself (tick:), the timer coming only should it not (a link wedged across a display's wake), then waking every
+// window's link as a wake's timer does (wake_after_due).
+// The earliest wake at or after `at` asked by anything but `owner`'s paced link (another window's, the same time
+// included, or the run's own: loose_wake), or -1.
+static double wake_next_other(double at, MBView *owner) {
+  __block double next = loose_wake >= at ? loose_wake : -1;
+  void (^see)(MBView *) = ^(MBView *v) {
+    double w = v && v != owner ? v.wakeFor : -1;
+    if (w >= at && (next < 0 || w < next)) next = w;
+  };
+  if (win_slots.count == 0) see(the_view);
+  else if (win_slot_mirror_complete())
+    for (int k = 0; k <= win_slot_max_wid; k++) see(win_slot_by_wid[k].view);
+  else
+    for (NSNumber *k in win_slots) see(win_slots[k].view);
+  return next;
+}
+
+static void wake_arm_backstop(double at, double late_ms, MBView *owner) {
+  if (at < 0 || late_ms <= 0) return;
+  // (never later than the next wake another window asks at or after it is woken for, the same time included: should
+  // the paced link stop (its window hidden, with no tick to say so), a window waiting on that one is woken for it in
+  // time, not with this backstop)
+  double fire = at + late_ms, next = wake_next_other(at, owner);
+  if (next >= 0 && next - 2.0 * display_frame_ms < fire) fire = next - 2.0 * display_frame_ms;
+  if (at == wake_armed_for && late_ms == wake_armed_late && fire == wake_backstop_at) return;
+  wake_arm(at);
+  wake_armed_late = late_ms;
+  wake_backstop_at = fire;
+  double left = fire - mb_now_ms();
+  dispatch_source_set_timer(wake_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(left, 0.0) * 1e6)),
+                            DISPATCH_TIME_FOREVER, 0);
+}
+
+// The view whose paced link, left running, ticks at the run's wake itself (tick:): the wake its own, the link it has
+// running at a paced rate, its window seen; nil where none, the wake then woken by the timer.
+static MBView *wake_paced_owner(void) {
+  if (wake_for < 0 || sleep_holds_links()) return nil;
+  MBView *(^owns)(MBView *) = ^MBView *(MBView *v) {
+    return v && v.wakeFor == wake_for && v.pacedHz > 0 && v.link && !v.link.paused && view_window_shown(v) ? v : nil;
+  };
+  if (win_slots.count == 0) return owns(the_view);
+  if (win_slot_mirror_complete()) {
+    for (int k = 0; k <= win_slot_max_wid; k++) {
+      MBView *o = owns(win_slot_by_wid[k].view);
+      if (o) return o;
+    }
+    return nil;
+  }
+  for (NSNumber *k in win_slots) {
+    MBView *o = owns(win_slots[k].view);
+    if (o) return o;
+  }
+  return nil;
+}
+
+// The run's wake (wake_for) armed as it now is, whichever window's frame or close changed it: a backstop after it
+// where its owner's paced link ticks at it (a window beside it drawing never turns that back into a timer ahead of
+// it), the timer two display frames ahead of it otherwise; none, the timer stopped.
+static void wake_rearm(void) {
+  if (wake_for < 0) {
+    if (wake_armed_for >= 0) wake_disarm();
+    return;
+  }
+  MBView *o = wake_paced_owner();
+  if (o) wake_arm_backstop(wake_for, 1000.0 / o.pacedHz, o);
+  else wake_arm(wake_for);
 }
 
 // Whether this run stands for someone looking at it, wherever its window is (a CI runner's is never shown): a scripted,
@@ -7204,13 +7345,16 @@ static int looked_at_run(void) {
 // a run someone stands for (its frames are its steps', its recording's or its bench's) and where the frame asks for
 // it besides.
 void mb_host_frames_paced(double hz) {
-  double top = (double)view_screen_max_hz(the_view);
+  // (the window whose frame is being built, put in place for it (drawFrame's win_use): its own rate, the others' left
+  // as they are)
+  MBView *v = the_view;
+  double top = (double)view_screen_max_hz(v);
   double every = top > 0 && hz > 0 ? round(top / hz) : 1;
-  if (looked_at_run() || building_for < 0 || the_view.wantFrame || every <= 1) {
+  if (!v || looked_at_run() || building_for < 0 || v.wantFrame || every <= 1) {
     mb_host_request_frame();
     return;
   }
-  paced_hz = top / every;
+  v.pacedHz = top / every;
   // (half a display frame short of it: the first tick at it, whatever its time's rounding)
   mb_host_wake_after((every - 0.5) * 1000.0 / top);
 }

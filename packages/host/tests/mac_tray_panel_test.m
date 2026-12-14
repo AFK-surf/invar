@@ -109,6 +109,10 @@ static CFTimeInterval test_media_held = -1;
 static int test_wake_fires;
 static double test_wake_last_due = -1;
 #define MB_HOST_WAKE_FIRED(due) ((void)(test_wake_fires++), (void)(test_wake_last_due = (due)))
+// (the display link ticks come for one view a test watches: wakeups of a paced surface)
+static void *test_tick_view;
+static int test_ticks;
+#define MB_HOST_LINK_TICKED(v) ((void)((__bridge void *)(v) == test_tick_view ? test_ticks++ : 0))
 #import "../native/mac_app.m"
 
 @interface MockFullScreenWindow : NSWindow
@@ -320,7 +324,12 @@ void mb_render_trim(void) {
   trim_log_add('R');
 }
 static int render_trim_window_calls;
-void mb_render_trim_window(void) { render_trim_window_calls++; }
+// (the window drawing was put in place for, mb_render_use, as the last mb_render_trim_window came)
+static int render_trim_window_last_wid = -1;
+void mb_render_trim_window(void) {
+  render_trim_window_calls++;
+  render_trim_window_last_wid = trim_wid;
+}
 void mb_text_trim(void) { trim_log_add('T'); }
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) {
@@ -3032,10 +3041,10 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   CAFrameRateRange rp10 = mb_mac_desired_frame_rate_range(10.0, 120);
   CHECK(rp10.minimum == 10.0f && rp10.maximum == 10.0f && rp10.preferred == 10.0f);
 
-  // 2. Per-view apply_link_rate updates EVERY window's link when paced_hz changes (regression for old global link_hz
+  // 2. Per-view apply_link_rate updates EVERY window's link when its pacedHz changes (regression for old global link_hz
   //    that updated only the first view to tick and left secondary views stuck on the previous range).
   MBFallbackLinkProbe *probe = [MBFallbackLinkProbe new];
-  double saved_paced = paced_hz;
+  double saved_paced = v0.pacedHz;
   id<MBDisplayLink> saved_link = v0.link;
   double saved_ap = v0.linkAppliedPacedHz;
   NSInteger saved_am = v0.linkAppliedMaxHz;
@@ -3048,12 +3057,12 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   v0.linkAppliedMaxHz = -1;
   v1.linkAppliedPacedHz = -1.0;
   v1.linkAppliedMaxHz = -1;
-  paced_hz = 24.0;
+  v0.pacedHz = v1.pacedHz = 24.0;
   apply_link_rate(v0);
   apply_link_rate(v1);
   CHECK(link0.preferredFrameRateRange.preferred == 24.0f && v0.linkAppliedPacedHz == 24.0);
   CHECK(link1.preferredFrameRateRange.preferred == 24.0f && v1.linkAppliedPacedHz == 24.0);
-  paced_hz = 0.0;
+  v0.pacedHz = v1.pacedHz = 0.0;
   apply_link_rate(v0);
   apply_link_rate(v1);
   NSScreen *s0 = v0.window.screen ?: NSScreen.mainScreen;
@@ -3079,13 +3088,13 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   int saved_wake_for = wake_for;
   v0.wantFrame = NO;
   wake_for = -1;
-  paced_hz = 24.0;
+  v0.pacedHz = 24.0;
   rebind_all_links();
   CHECK(v0.link != nil);
   CHECK(v0.link.preferredFrameRateRange.preferred == 24.0f);
   CHECK(v0.linkAppliedPacedHz == 24.0);
   CHECK(v0.link.paused == YES);
-  paced_hz = 0.0;
+  v0.pacedHz = 0.0;
   rebind_all_links();
   CHECK(v0.link != nil);
   CHECK(v0.link.preferredFrameRateRange.minimum == exp0.minimum &&
@@ -3095,7 +3104,7 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   CHECK(v0.link.paused == YES);
   v0.wantFrame = saved_want;
   wake_for = saved_wake_for;
-  paced_hz = saved_paced;
+  v0.pacedHz = saved_paced;
   rebind_all_links();
 }
 
@@ -4064,10 +4073,17 @@ static void test_mac_embed_prepresent(void) {
   [parent setFrameSize:r.size];
   parent.autoresizesSubviews = YES;
 
-  // 4. cleared: the canvas hidden at once
+  // 4. cleared: the canvas hidden at once, and what drawing this surface alone holds given back with it (its drawable
+  // shrunk, its canvas: mb_render_trim_window for it, put in place for that alone and the window in place put back)
+  int trims0 = render_trim_window_calls;
+  int active0 = win_active;
   CHECK(mb_embed_clear_visual(wid) == 1);
   CHECK(v.layer.hidden && slot.visualCleared);
   CHECK(!v.hidden);  // (the view itself as it was: only its drawn layer)
+  CHECK(render_trim_window_calls == trims0 + 1 && render_trim_window_last_wid == wid);
+  CHECK(win_active == active0 && trim_wid == active0);
+  // (refused: nothing given back)
+  CHECK(mb_embed_clear_visual(999) == 0 && render_trim_window_calls == trims0 + 1);
 
   // 5. a present that fails, or a frame the app presents nothing in, leaves it hidden
   render_present_fail = 1;
@@ -4079,10 +4095,13 @@ static void test_mac_embed_prepresent(void) {
   CHECK(v.layer.hidden && slot.visualCleared);
   pp_present = 1;
 
-  // 6. the next present that succeeds shows it again, with that frame
+  // 6. the next present that succeeds shows it again, with that frame, drawn at the surface's whole size (the
+  // drawable sized again as the frame begins: mb_render_set_size)
   pp_frames = 0;
+  int sizes0 = render_set_size_calls;
   CHECK(mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_SYNC_PARENT | MB_EMBED_PRESENT_NO_DWM_FLUSH) == 1);
   CHECK(pp_frames == 1 && !v.layer.hidden && !slot.visualCleared);
+  CHECK(render_set_size_calls > sizes0 && pp_w == 300 && pp_h == 200);
 
   // 6b. cleared, then a frame of its own (not a present): shown again with it too, that frame presented with its
   // transaction
@@ -6363,7 +6382,6 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   uint64_t saved_asleep = asleep_at;
   int saved_screens = screens_asleep;
   int saved_seen = window_seen;
-  double saved_paced = paced_hz;
   asleep_at = 0;
   screens_asleep = 0;
   window_seen = 1;
@@ -6464,7 +6482,7 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   mv.link = link;
   mv.linkAppliedPacedHz = -1.0;
   mv.linkAppliedMaxHz = -1;
-  paced_hz = 0.0;
+  mv.pacedHz = 0.0;
 
   CHECK(view_screen_max_hz(mv) == 120);
   CHECK(mv.cachedScreenMaxHz == 120);
@@ -6506,7 +6524,6 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
   asleep_at = saved_asleep;
   screens_asleep = saved_screens;
   window_seen = saved_seen;
-  paced_hz = saved_paced;
 
   // 3. mb_host_notice_text(0): fast empty return and single-consumption of non-empty notice_opened.
   {
@@ -6588,6 +6605,319 @@ static void test_mac_wave5_caches_and_fast_paths(MBView *v0, MBWinSlot *s0) {
 - (int)rangeSets { return _rangeSets; }
 @end
 
+// Embedded surfaces' paced frames (mb_host_frames_paced) and the run's wake, as an embedded run has them: window 0 the
+// sentinel with no view, so between frames no view is in place (the_view nil) and one surface makes win_slots two.
+static int pw_frames[MB_WINS];
+static double pw_hz[MB_WINS];
+static void pw_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  if (wid < 0 || wid >= MB_WINS) return;
+  pw_frames[wid]++;
+  if (pw_hz[wid] > 0) mb_host_frames_paced(pw_hz[wid]);
+  if (pw_hz[wid] < 0) mb_host_wake_after(-pw_hz[wid]);  // (a wake alone, that far on: an at_moment of its tree)
+}
+static MBView *pw_surface(int wid, MockStateWindow **w, MBWinSlot **s, MockQuietLink **ql) {
+  MBView *v = rc_window(wid, w, s);
+  MockQuietLink *l = [MockQuietLink new];
+  v.link = l;
+  v.cachedScreenMaxHz = 120;  // (a ProMotion screen: 20 Hz is every 6th of its frames)
+  l.paused = YES;
+  *ql = l;
+  return v;
+}
+static void test_mac_embed_paced_wake(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  MBView *saved_view = the_view;
+  BOOL saved_embed = embed_mode;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  NSMutableDictionary<NSNumber *, MBWinSlot *> *saved_slots = win_slots;
+  win_slots = [NSMutableDictionary new];
+  win_slots_reset_mirror();
+  MBWinSlot *sentinel = [MBWinSlot new];
+  sentinel.wid = 0;
+  sentinel.embedded = YES;
+  sentinel.zoom = 1.0;
+  win_slot_set(0, sentinel);
+  win_active = 0;
+  the_view = nil;
+  embed_mode = YES;
+  asleep_at = 0;
+  screens_asleep = 0;
+  mb_cb = (mb_callbacks){pw_frame, win_pointer, win_wheel, win_key, win_text};
+  memset(pw_frames, 0, sizeof pw_frames);
+  memset(pw_hz, 0, sizeof pw_hz);
+  wake_met();
+
+  MockStateWindow *wa = nil, *wb = nil;
+  MBWinSlot *sa = nil, *sb = nil;
+  MockQuietLink *la = nil, *lb = nil;
+  MBView *a = pw_surface(3, &wa, &sa, &la);
+  CHECK(win_slots.count == 2 && the_view == nil);
+
+  // 1. One surface's frame (its link's tick) paced at 20 Hz: its own rate, its wake the run's, and its link left
+  // running at that rate, its next tick the wake's frame (the timer only a backstop after it): one wakeup a frame
+  pw_hz[3] = 20.0;
+  a.wantFrame = YES;
+  la.paused = NO;
+  [a tick:la];
+  CHECK(pw_frames[3] == 1 && the_view == nil);
+  CHECK(a.pacedHz == 20.0);
+  CHECK(a.wakeFor > 0 && wake_for == a.wakeFor);
+  CHECK(!la.isPaused && la.preferredFrameRateRange.preferred == 20.0f);
+  CHECK(wake_armed_for == wake_for && wake_armed_late > 0);
+  CHECK(display_frame_ms > 8.0 && display_frame_ms < 8.5);  // (the display's frame at 120 Hz, not the link's 50 ms)
+  // (a tick well before the wake: nothing drawn, the link left running)
+  [a tick:la];
+  CHECK(pw_frames[3] == 1 && !la.isPaused);
+  // (the wake's timer come with no view in place (the_view nil): the surface's link woken, never left asleep)
+  la.paused = YES;
+  double due = wake_for;
+  wake_after_due(due);
+  CHECK(!la.isPaused);
+  // (a tick half a paced step short of it, come a little early: the wake's frame, not one a whole step late)
+  test_media_held = (due - 20.0) / 1000.0;
+  [a tick:la];
+  CHECK(pw_frames[3] == 2 && a.pacedHz == 20.0 && a.wakeFor > due && wake_for == a.wakeFor);
+  test_media_held = -1;
+
+  // 2. A second surface asking frames of its own: the first's paced rate its own still, never taken back by them
+  MBView *b = pw_surface(4, &wb, &sb, &lb);
+  [b requestFrame];
+  CHECK(b.wantFrame && !lb.isPaused && b.pacedHz == 0.0);
+  CHECK(a.pacedHz == 20.0);
+  apply_link_rate(a);
+  CHECK(la.preferredFrameRateRange.preferred == 20.0f);
+  [b tick:lb];
+  CHECK(pw_frames[4] == 1 && a.pacedHz == 20.0 && wake_for == a.wakeFor);
+  apply_link_rate(a);
+  CHECK(la.preferredFrameRateRange.preferred == 20.0f);
+  // (and the first asking a frame: its own rate back to the display's every frame, the second's as it was)
+  pw_hz[4] = 20.0;
+  b.wantFrame = YES;
+  [b tick:lb];
+  CHECK(b.pacedHz == 20.0);
+  [a requestFrame];
+  CHECK(a.pacedHz == 0.0 && b.pacedHz == 20.0);
+  apply_link_rate(b);
+  CHECK(lb.preferredFrameRateRange.preferred == 20.0f);
+
+  // 3. A wake asked with no view in place (outside every frame): the run's own, kept as a surface's frame lets go of
+  // its own wake (wake_recount), till it is met
+  wake_met();
+  pw_hz[3] = pw_hz[4] = 0;
+  CHECK(the_view == nil);
+  mb_host_wake_after(1000);
+  double loose = wake_for;
+  CHECK(loose > 0 && wake_armed_for == loose);
+  a.wakeFor = loose - 500;
+  wake_for = a.wakeFor;
+  [a drawFrame];  // (its frame asking none: its own wake let go of, the loose one the run's again)
+  CHECK(a.wakeFor == -1 && wake_for == loose && wake_armed_for == loose);
+  // (met itself, a little ahead of its time: gone, never armed again for a time within the timer's lead)
+  test_media_held = (loose - 20.0) / 1000.0;
+  wake_met();
+  CHECK(wake_for == -1 && loose_wake == -1 && wake_armed_for == -1);
+  // (its timer come two display frames ahead of it with the displays asleep: met as let go of, nothing armed again)
+  test_media_held = 50000.0;
+  mb_host_wake_after(100);
+  double sleeper = loose_wake;
+  CHECK(sleeper == 50000100.0 && wake_for == sleeper && wake_armed_for == sleeper);
+  asleep_at = 1;
+  test_media_held = 50000.067;
+  wake_after_due(sleeper);
+  CHECK(loose_wake == -1 && wake_for == -1 && wake_armed_for == -1);
+  asleep_at = 0;
+  test_media_held = -1;
+
+  // 4. A wake no window says again, a second on, and a surface's own 100 ms on: the surface's met at its time (its
+  // link's tick drawing for it) leaves the later one the run's, armed, never lost with it
+  test_media_held = 10000.0;
+  mb_host_wake_after(1000);
+  double later = loose_wake;
+  CHECK(later == 10001000.0 && wake_for == later);
+  pw_hz[4] = -100;
+  b.wantFrame = YES;
+  [b tick:lb];
+  double earlier = b.wakeFor;
+  CHECK(earlier == 10000100.0 && wake_for == earlier && wake_armed_for == earlier);
+  pw_hz[4] = 0;
+  wake_after_due(earlier);
+  test_media_held = 10000.101;
+  [b tick:lb];
+  [a tick:la];
+  CHECK(b.wakeFor == -1 && loose_wake == later && wake_for == later && wake_armed_for == later);
+  loose_wake = -1;
+  wake_met();
+
+  // 5. A paced surface's backstop kept as a surface beside it draws a frame of its own (no wake of its own): the
+  // run's wake still the paced one's, its timer still after it, not turned back into one ahead of it
+  test_media_held = 20000.0;
+  pw_hz[3] = 20.0;
+  a.wantFrame = YES;
+  la.paused = NO;
+  [a tick:la];
+  double own = a.wakeFor;
+  CHECK(own > 0 && wake_for == own && !la.isPaused && wake_armed_for == own && wake_armed_late == 50.0);
+  pw_hz[4] = 0;
+  b.wantFrame = YES;
+  lb.paused = NO;
+  [b tick:lb];
+  CHECK(pw_frames[4] > 0 && wake_for == own && wake_armed_for == own && wake_armed_late == 50.0);
+  // (its link stopped since (hidden, a frame drawn outside a tick): the timer ahead of the wake again, as any)
+  la.paused = YES;
+  [b drawFrame];
+  CHECK(wake_armed_for == own && wake_armed_late == 0);
+  la.paused = NO;
+  wake_met();
+
+  // 5b. A paced surface's backstop (50 ms after its wake) and a wake of the surface beside it 60 ms on, asked as that
+  // one waits (no frame of it drawn after): the timer brought ahead of that wake, so should the paced link stop with
+  // no tick to say so it is not missed; the paced surface hidden as a tick of its comes: the timer ahead of its own
+  // wake again
+  test_media_held = 60000.0;
+  pw_hz[3] = 20.0;
+  a.wantFrame = YES;
+  la.paused = NO;
+  [a tick:la];
+  double paced_due = a.wakeFor;
+  CHECK(wake_for == paced_due && wake_armed_late == 50.0 && wake_backstop_at == paced_due + 50.0);
+  lb.paused = YES;
+  // (the surface beside it waiting on the very same time: the timer ahead of that time, not 50 ms after it)
+  the_view = b;
+  mb_host_wake_after(paced_due - 60000000.0);
+  the_view = nil;
+  CHECK(b.wakeFor == paced_due && wake_for == paced_due && !la.isPaused);
+  CHECK(wake_armed_for == paced_due && wake_backstop_at == paced_due - 2.0 * display_frame_ms);
+  b.wakeFor = -1;
+  wake_rearm();
+  CHECK(wake_armed_late == 50.0 && wake_backstop_at == paced_due + 50.0);
+  the_view = b;
+  mb_host_wake_after(60);
+  the_view = nil;
+  double b_due = b.wakeFor;
+  CHECK(b_due == 60000060.0 && wake_for == paced_due && !la.isPaused);
+  CHECK(wake_armed_for == paced_due && wake_armed_late == 50.0 && wake_backstop_at == b_due - 2.0 * display_frame_ms);
+  CHECK(wake_backstop_at < b_due);
+  test_media_held = 60000.045;
+  wa.mockVisible = NO;
+  [a tick:la];
+  CHECK(la.isPaused && wake_armed_for == paced_due && wake_armed_late == 0 && wake_backstop_at == -1);
+  wa.mockVisible = YES;
+  pw_hz[3] = 0;
+  wake_met();
+
+  // 6. A paced cycle ended, the frame after it asking only a wake a minute on: the surface's rate back to none and
+  // its link stopped as that frame ends, not left ticking at 20 Hz for the minute
+  test_media_held = 30000.0;
+  pw_hz[3] = 20.0;
+  a.wantFrame = YES;
+  la.paused = NO;
+  [a tick:la];
+  CHECK(a.pacedHz == 20.0 && !la.isPaused);
+  test_media_held += 0.050;
+  pw_hz[3] = -60000;
+  int f0 = pw_frames[3];
+  [a tick:la];
+  CHECK(pw_frames[3] == f0 + 1 && a.pacedHz == 0.0 && la.isPaused);
+  CHECK(wake_for == a.wakeFor && wake_armed_for == wake_for && wake_armed_late == 0);
+  test_media_held = -1;
+  pw_hz[3] = 0;
+  wake_met();
+
+  mb_embed_detach(4);
+  mb_embed_detach(3);
+  wa.releasedWhenClosed = NO;
+  wb.releasedWhenClosed = NO;
+  [wa close];
+  [wb close];
+  wake_met();
+  win_slots = saved_slots;
+  win_slots_reset_mirror();
+  win_active = saved_active;
+  the_view = saved_view;
+  embed_mode = saved_embed;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  mb_cb = saved_mb;
+}
+
+// The same on the system's own display link, a surface in a window on the screen paced at 20 Hz: one tick a frame, no
+// wake timer coming between them (before, the timer was armed two link periods (100 ms) ahead of a 42 ms wait, so it
+// came at once after every frame and woke the link again: two wakeups a frame, and early ticks dropped frames). A run
+// whose display link never ticks (no screen) is passed by.
+static int prl_wid, prl_frames;
+static void prl_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  if (wid != prl_wid) return;
+  prl_frames++;
+  mb_host_frames_paced(20.0);
+}
+static void test_mac_embed_paced_real_link(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  MBView *saved_view = the_view;
+  BOOL saved_embed = embed_mode;
+  NSMutableDictionary<NSNumber *, MBWinSlot *> *saved_slots = win_slots;
+  win_slots = [NSMutableDictionary new];
+  win_slots_reset_mirror();
+  MBWinSlot *sentinel = [MBWinSlot new];
+  sentinel.wid = 0;
+  sentinel.embedded = YES;
+  sentinel.zoom = 1.0;
+  win_slot_set(0, sentinel);
+  win_active = 0;
+  the_view = nil;
+  embed_mode = YES;
+  mb_cb = (mb_callbacks){prl_frame, win_pointer, win_wheel, win_key, win_text};
+  wake_met();
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(40, 40, 200, 160)
+                                            styleMask:NSWindowStyleMaskBorderless
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 160)];
+  w.contentView = parent;
+  [w orderFrontRegardless];
+  int32_t wid = mb_embed_attach_ex((__bridge void *)parent, 0, 0);
+  CHECK(wid > 0);
+  MBView *v = wid > 0 ? win_slot_of(wid).view : nil;
+  prl_wid = wid;
+  test_tick_view = (__bridge void *)v;
+  test_ticks = 0;
+  [v requestFrame];
+  pump_until(^BOOL { return NO; }, 0.3);
+  if (test_ticks == 0) {
+    printf("mac_tray_panel_test: paced real link passed by (no display link ticks)\n");
+  } else {
+    prl_frames = 0;
+    test_ticks = 0;
+    int fires0 = test_wake_fires;
+    pump_until(^BOOL { return NO; }, 1.0);
+    int fires = test_wake_fires - fires0;
+    printf("mac_tray_panel_test: paced real link at 20 Hz on a %ld Hz screen: %d frames, %d ticks, %d wake timers in 1 s\n",
+           (long)view_screen_max_hz(v), prl_frames, test_ticks, fires);
+    CHECK(prl_frames >= 12);
+    CHECK(test_ticks <= prl_frames + 2);
+    CHECK(fires <= 2);
+  }
+  test_tick_view = NULL;
+  wake_met();
+  if (wid > 0) mb_embed_detach(wid);
+  [w orderOut:nil];
+  [w close];
+  // (what the window server says of the window's going (its occlusion, the screens') taken while the run is still
+  // this test's, not by the windows of the tests after it)
+  pump_until(^BOOL { return NO; }, 0.3);
+  win_slots = saved_slots;
+  win_slots_reset_mirror();
+  win_active = saved_active;
+  the_view = saved_view;
+  embed_mode = saved_embed;
+  mb_cb = saved_mb;
+}
+
 // Wave 8: the run's one wake timer, moved as a wake is put off frame after frame and come once, for the last; stopped
 // by a frame that asks no wake. A frame asked again while the link already runs for it (a wheel's events, 240 a
 // second) taken at once, nothing of the window asked; the long way still where anything would change (the screen's
@@ -6599,7 +6929,7 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
   uint64_t saved_asleep = asleep_at;
   int saved_screens = screens_asleep;
   int saved_seen = window_seen;
-  double saved_paced = paced_hz;
+  double saved_paced = v0.pacedHz;
   BOOL saved_embed = embed_mode;
   MBView *saved_view = the_view;
   mb_frame_fn saved_frame = mb_cb.frame;
@@ -6680,7 +7010,7 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
     CHECK(test_wake_fires == fires0 + 1);
     CHECK(test_wake_last_due == last);
     // (not before its time: two display frames ahead of it, as the dispatch was)
-    CHECK(mb_now_ms() >= last - 2.0 * link_period - 2.0);
+    CHECK(mb_now_ms() >= last - 2.0 * display_frame_ms - 2.0);
     CHECK(wake_armed_for == -1 && wake_timer == timer);
     wake_met();
     CHECK(wake_for == -1 && wake_armed_for == -1 && mv.wakeFor == -1);
@@ -6708,7 +7038,7 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
 
   // 4. requestFrame asked again while the link already runs for it: taken at once.
   {
-    paced_hz = 0.0;
+    mv.pacedHz = 0.0;
     mv.wantFrame = NO;
     mv.linkAskedAt = 0;
     mv.linkAppliedPacedHz = -1.0;
@@ -6738,9 +7068,9 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
     CHECK(mv.cachedScreenMaxHz == 60 && mv.linkAppliedMaxHz == 60 && ql.rangeSets == rs0 + 2);
     CHECK(mv.linkAskedAt == 1000.0 && frame_calls == fc0);
     // (a paced frame's rate: the long way, back to the display's every frame)
-    paced_hz = 30.0;
+    mv.pacedHz = 30.0;
     [mv requestFrame];
-    CHECK(paced_hz == 0.0);
+    CHECK(mv.pacedHz == 0.0);
     mv.linkAppliedPacedHz = 30.0;
     [mv requestFrame];
     CHECK(mv.linkAppliedPacedHz == 0.0 && ql.rangeSets == rs0 + 3);
@@ -6779,7 +7109,7 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
   asleep_at = saved_asleep;
   screens_asleep = saved_screens;
   window_seen = saved_seen;
-  paced_hz = saved_paced;
+  v0.pacedHz = saved_paced;
   embed_mode = saved_embed;
   v0.wantFrame = saved_v0_want;
   if (saved_v0_want) [v0 requestFrame];
@@ -7967,6 +8297,7 @@ int main(int argc, char **argv) {
       test_mac_embed_presented_receipt();
       test_mac_embed_flags();
       test_mac_embed_prepresent();
+      test_mac_embed_paced_wake();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);
@@ -7980,6 +8311,9 @@ int main(int argc, char **argv) {
       test_mac_wave5_caches_and_fast_paths(v0, s0);
       test_mac_wave8_wake_timer_and_request_fast_path(v0, s0);
       test_mac_wave10_slot_mirror_and_notice_cache(v0, s0);
+      // (last: its second on the run loop would age the frames the windows of the tests before asked for past the
+      // 0.25 s watchdog, which those after it do not expect)
+      test_mac_embed_paced_real_link();
     }
   }
   crash_stage = 7;
