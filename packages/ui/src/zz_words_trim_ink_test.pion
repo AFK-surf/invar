@@ -183,8 +183,8 @@ test "words_optical_ink: left- and right-set words keep their start across, cent
 }
 
 test "ink_middle_y: weighed by ink areas, lower-case and descenders pull it down, high marks and a small dot hardly move it" {
-  // (at 3 px a point, 15 pt, its baseline at 0, down positive: a picture's room 2 px a side, 0.67 pt)
-  let pad = 2.0 / 3.0
+  // (at 3 px a point, 15 pt, its baseline at 0, down positive: a picture's room a pixel a side, 0.33 pt)
+  let pad = 1.0 / 3.0
   let glyph = fn(top : Double, bottom : Double, w : Double) { (top - pad, bottom - top + 2.0 * pad, w + 2.0 * pad) }
   let cap = glyph(-10.5, 0.0, 8.0)
   let round_cap = glyph(-10.65, 0.15, 9.0)

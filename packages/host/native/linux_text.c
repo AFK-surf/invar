@@ -5,6 +5,7 @@
 // other hosts. The words' face is the system's (GTK's gtk-font-name, told by linux_app.c), else fontconfig's
 // sans-serif.
 #include <cairo.h>
+#include "glyph_trim.h"
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -815,6 +816,14 @@ static void rasterize(int full_key) {
   }
   cairo_surface_destroy(surf);
   g_object_unref(l);
+  // (trimmed to its ink, a pixel of room round it: glyph_trim.h; none where it has no ink)
+  int cut_x, cut_y;
+  if (!mb_glyph_trim(&px, &pw, &ph, colour ? 4 : 1, colour ? 3 : 0, MAX_PX, &cut_x, &cut_y)) {
+    free(px);
+    return;
+  }
+  px0 += cut_x;
+  py0 += cut_y;
   held_key = full_key;
   held_w = pw;
   held_h = ph;

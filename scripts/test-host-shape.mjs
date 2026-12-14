@@ -6,6 +6,10 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
+// (the browser's ImageData, as host.js makes a glyph's trimmed picture: glyphTrim)
+class TestImageData {
+  constructor(w, h) { this.width = w; this.height = h; this.data = new Uint8ClampedArray(w * h * 4); }
+}
 
 // Model widths: Han/CJK punctuation = 16, ASCII = 8, space = 4, ZWNJ = 0 (joining no pair),
 // plus kerning / punctuation-trimming pairs.
@@ -35,7 +39,7 @@ function browser() {
   } };
   const document = { createElement: () => ({ ...element(), getContext: () => ctx2d }),
     getElementById: () => element(), addEventListener() {} };
-  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 }, requestAnimationFrame() {} };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -139,7 +143,7 @@ test('3-char ligature width divergence triggers exact prefix fallback and caches
   } };
   const document = { createElement: () => ({ ...element(), getContext: () => ctx2d }),
     getElementById: () => element(), addEventListener() {} };
-  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 }, requestAnimationFrame() {} };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -172,7 +176,7 @@ test('style & 8 (no ligatures) and style & 32 (tabular digits) stay isolated acr
   } };
   const document = { createElement: () => ({ ...element(), getContext: () => ctx2d }),
     getElementById: () => element(), addEventListener() {} };
-  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 }, requestAnimationFrame() {} };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -185,7 +189,7 @@ test('style & 8 (no ligatures) and style & 32 (tabular digits) stay isolated acr
   assert.ok(tabCalls - beforeDigits <= 2, `tabWidth should be cached per font, saw ${tabCalls - beforeDigits} calls`);
 });
 
-test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases, and color glyphs still scan pixels', async () => {
+test('glyphs read back once each (trimmed to their ink), cache bounds across 4 subpixel phases, and color glyphs still scan pixels', async () => {
   const element = () => ({ style: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {} });
   let measureCalls = 0, getImageDataCalls = 0;
   const uploadedCalls = [];
@@ -227,7 +231,7 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
     getElementById: (id) => id === 'c' ? mainCanvas : element(),
   };
   const win = {
-    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {},
     FontFace: class { constructor(family) { this.family = family; } load() { return Promise.resolve(this); } },
   };
@@ -237,7 +241,8 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
   H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
   const out = new Float64Array(8);
 
-  // Monochrome Han char across all 4 subpixel phases: 1 measureText, 0 getImageData, uploads rc directly via texSubImage3D
+  // Monochrome Han char across all 4 subpixel phases: 1 measureText, one read back a phase (its picture trimmed to its
+  // ink, glyphTrim), uploaded as read
   const baseKey = H.textKey('中', 16, 400, 0);
   measureCalls = 0; getImageDataCalls = 0; uploadedCalls.length = 0;
   for (let sub = 0; sub < 4; sub++) {
@@ -254,10 +259,10 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
     assert.equal(call.depth, 1);
   }
   assert.equal(measureCalls, 1, 'bounds cached across all 4 subpixel phases');
-  assert.equal(getImageDataCalls, 0, 'monochrome glyph skips getImageData');
+  assert.equal(getImageDataCalls, 4, 'each phase read back once');
   assert.equal(uploadedCalls.length, 4);
   const rc = canvases[1];
-  for (const call of uploadedCalls) assert.equal(call.src, rc, 'monochrome glyph uploads rc canvas directly');
+  for (const call of uploadedCalls) assert.ok(call.src !== rc && call.src.data, 'a glyph uploads its picture as read');
 
   // Color-capable emoji/symbols still run getImageData and detect color=1
   for (const ch of ['🔥', '©', '®', '〰', '〽', '1️⃣']) {
@@ -297,14 +302,17 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
   H.glyph(k7, out);
   assert.equal(measureCalls, mBeforeClear7 + 1, 'faceClear(7) invalidates cached glyph bounds');
 
-  // Monochrome custom face (slot 8): first alphanumeric probes once, then subsequent ASCII letters & punctuation skip getImageData
+  // Monochrome custom face (slot 8): first alphanumeric probes its colour, then subsequent ASCII letters & punctuation are
+  // taken as monochrome unscanned (a white pixel: scanned, it would say colour)
   let emitColor = false;
+  let probed8 = Infinity;
   const origGetImg = ctx2d.getImageData;
   ctx2d.getImageData = (x, y, w, h) => {
     if (emitColor) return origGetImg(x, y, w, h);
     getImageDataCalls++;
     const data = new Uint8ClampedArray(w * h * 4);
     data[3] = 255; // pure black opaque pixel (monochrome)
+    if (getImageDataCalls > probed8) data[0] = data[1] = data[2] = 255;
     return { data, width: w, height: h };
   };
   H.faceAddBytes(8, new Uint8Array(4), 400);
@@ -316,10 +324,13 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
   H.glyph(k8a, out);
   assert.equal(getImageDataCalls, gBefore8 + 1, 'first alphanumeric on monochrome custom face probes once');
   assert.equal(out[6], 0);
+  probed8 = getImageDataCalls;
   H.glyph(k8b, out);
+  assert.equal(out[6], 0, 'a subsequent ASCII letter is not scanned for colour');
   H.glyph(k8p, out);
-  assert.equal(getImageDataCalls, gBefore8 + 1, 'subsequent ASCII letters and punctuation skip getImageData');
-  assert.equal(out[6], 0);
+  assert.equal(getImageDataCalls, gBefore8 + 3, 'each glyph read back once');
+  assert.equal(out[6], 0, 'punctuation is not scanned for colour');
+  probed8 = Infinity;
 
   // Clearing slot 8 and loading a COLR face into the same slot must clear faceColorState and re-probe color=1
   H.faceClear(8);
@@ -385,7 +396,7 @@ test('unsafe combining BMP code points, CRLF, cap truncation, ideographic space 
   assert.ok(bLru.measured.calls > beforeLruRe, 'oldest font evicted past FONT_STATES_MOST');
 });
 
-test('H.glyphPut uses rc only on window 0 and ImageData on secondary popup whether winActive is 0 or 1', async () => {
+test('H.glyphPut puts the glyph\'s picture as read in every window whether winActive is 0 or 1', async () => {
   const element = () => ({
     style: {}, attributes: [],
     addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {},
@@ -410,7 +421,9 @@ test('H.glyphPut uses rc only on window 0 and ImageData on secondary popup wheth
     fillText() {},
     getImageData(x, y, w, h) {
       getImageDataCalls++;
-      return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h };
+      const data = new Uint8ClampedArray(w * h * 4);
+      data[3] = 255;
+      return { data, width: w, height: h };
     },
   };
   const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => mainGL };
@@ -438,7 +451,7 @@ test('H.glyphPut uses rc only on window 0 and ImageData on secondary popup wheth
     close() { this.closed = true; },
   };
   const win = {
-    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 },
     requestAnimationFrame() { return 1; },
     cancelAnimationFrame() {},
@@ -467,17 +480,17 @@ test('H.glyphPut uses rc only on window 0 and ImageData on secondary popup wheth
   popupUploads.length = 0;
   getImageDataCalls = 0;
 
-  // Case 1: winActive === 0 -> mainGL receives rc, popupGL receives ImageData
+  // Case 1: winActive === 0 -> both receive the picture as read
   const k0 = H.textKey('A', 16, 400, 0);
   H.glyph(k0, out);
   H.glyphPut(k0, 0, 0);
   assert.equal(mainUploads.length, 1);
   assert.equal(popupUploads.length, 1);
-  assert.equal(mainUploads[0], rc, 'winActive=0: main window uploads rc directly');
-  assert.ok(popupUploads[0] !== rc && popupUploads[0].data, 'winActive=0: popup receives ImageData');
+  assert.ok(mainUploads[0] !== rc && mainUploads[0].data, 'winActive=0: main window receives ImageData');
+  assert.equal(popupUploads[0], mainUploads[0], 'winActive=0: popup receives the same picture');
   assert.equal(getImageDataCalls, 1);
 
-  // Case 2: winActive === 1 (inside popup frame) -> popupGL receives ImageData, mainGL still receives rc
+  // Case 2: winActive === 1 (inside popup frame) -> both receive the picture as read
   mainUploads.length = 0;
   popupUploads.length = 0;
   getImageDataCalls = 0;
@@ -488,8 +501,8 @@ test('H.glyphPut uses rc only on window 0 and ImageData on secondary popup wheth
   assert.equal(ranPopupFrame, true, 'popup frame ran with winActive=1');
   assert.equal(mainUploads.length, 1);
   assert.equal(popupUploads.length, 1);
-  assert.equal(mainUploads[0], rc, 'winActive=1: main window still uploads rc directly');
-  assert.ok(popupUploads[0] !== rc && popupUploads[0].data, 'winActive=1: active popup receives ImageData, never main rc');
+  assert.ok(mainUploads[0] !== rc && mainUploads[0].data, 'winActive=1: main window receives ImageData');
+  assert.equal(popupUploads[0], mainUploads[0], 'winActive=1: active popup receives the same picture, never main rc');
   assert.equal(getImageDataCalls, 1);
 });
 
@@ -520,7 +533,7 @@ test('H.atlasPut puts a halo cover (A8) as RGBA in the atlas page, refuses one o
   const document = { ...element(), fonts: new Set(), body: element(), title: '',
     createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
     getElementById: (id) => id === 'c' ? mainCanvas : element() };
-  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {} };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -547,8 +560,10 @@ test('H.atlasPut puts a halo cover (A8) as RGBA in the atlas page, refuses one o
   const w = Math.round(out[2] * 2), h = Math.round(out[3] * 2);
   const pic = new Uint8Array(w * h * 4);
   assert.equal(H.glyphPicture(k, pic), true);
-  // (a mask: its colour its cover in all four)
-  assert.deepEqual([...pic.slice(0, 8)], [128, 128, 128, 128, 255, 255, 255, 255]);
+  // (a mask: its colour its cover in all four; its ink a pixel in from its corner, trimmed with a pixel of room)
+  assert.deepEqual([w, h], [4, 3]);
+  assert.deepEqual([...pic.slice((w + 1) * 4, (w + 3) * 4)], [128, 128, 128, 128, 255, 255, 255, 255]);
+  assert.deepEqual([...pic.slice(0, w * 4)], new Array(w * 4).fill(0));
   assert.equal(H.glyphPicture(k + 1, pic), false);
   assert.equal(H.glyphPicture(k, new Uint8Array(w * h * 4 - 1)), false);
 });
@@ -577,12 +592,12 @@ test('H.atlasPut expands A8 via reusable u32 scratch buffer across boundary valu
     font: '', fillStyle: '', textBaseline: '',
     measureText() { return { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }; },
     clearRect() {}, fillText() {},
-    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+    getImageData: (x, y, w, h) => { const data = new Uint8ClampedArray(w * h * 4); data[3] = 255; return { data, width: w, height: h }; },
   };
   const document = { ...element(), fonts: new Set(), body: element(), title: '',
     createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
     getElementById: (id) => id === 'c' ? mainCanvas : element() };
-  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {} };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -683,7 +698,7 @@ async function atlasHost({ popup = false, onFrame = () => {} } = {}) {
     font: '', fillStyle: '', textBaseline: '',
     measureText: () => ({ width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }),
     clearRect() {}, fillText() {},
-    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+    getImageData: (x, y, w, h) => { const data = new Uint8ClampedArray(w * h * 4); data[3] = 255; return { data, width: w, height: h }; },
   };
   const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => mainGl };
   const document = {
@@ -702,7 +717,7 @@ async function atlasHost({ popup = false, onFrame = () => {} } = {}) {
   };
   const rafs = [];
   const win = {
-    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 },
     requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
     cancelAnimationFrame() {},
@@ -913,4 +928,79 @@ test('H.atlasPut says false where WebGL ran out of memory, lost the context or t
   assert.equal(H.atlasPut(45, 7, 6, 4, px), false, 'an upload that throws refuses the cover');
   assert.equal(H.atlasPut(55, 7, 6, 4, px), true);
   assert.equal(rafs.length, 0, 'a cover refused asks no frame: the app asks for it again (halo.pion)');
+});
+
+test('a glyph\'s picture trimmed to its ink with a pixel of room round it (glyphTrim): placed where it was drawn, none where it has no ink', () => {
+  const element = () => ({ style: {}, addEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {} });
+  const uploads = [];
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'texSubImage3D') return (...args) => uploads.push({ w: args[5], h: args[6], src: args.at(-1) });
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => ({});
+  } });
+  const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }) };
+  // ink (drawn in black) where `inked` says, by default on columns 4..6 and rows 3..5 of the picture; the canvas's
+  // bounds as `bounds` says
+  let inked = (c, r) => c >= 4 && c <= 6 && r >= 3 && r <= 5 ? (r === 3 ? 1 : 200) : 0;
+  let bounds = { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 };
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText() { return bounds; },
+    clearRect() {}, fillText() {},
+    getImageData(x, y, w, h) {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) data[(r * w + c) * 4 + 3] = inked(c, r);
+      return { data, width: w, height: h };
+    },
+  };
+  const document = { ...element(), fonts: new Set(), body: element(), title: '',
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
+    getElementById: (id) => id === 'c' ? mainCanvas : element() };
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
+    Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {} };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  const out = new Float64Array(8);
+  // (drawn with two pixels of room: left at floor(-1 * 2) - 2 = -4, top 2 + ceil(11 * 2) = 24 above the baseline)
+  const k = H.textKey('中', 16, 400, 0);
+  H.glyph(k, out);
+  assert.deepEqual([out[2] * 2, out[3] * 2], [5, 5], 'its ink 3 by 3 (a cover of 1 its ink too), a pixel round it');
+  assert.deepEqual([out[4] * 2, out[5] * 2], [-4 + 3, -24 + 2], 'moved by the columns and rows taken off');
+  H.glyphPut(k, 0, 0);
+  const up = uploads.at(-1);
+  assert.deepEqual([up.w, up.h], [5, 5]);
+  const a = (x, y) => up.src.data[(y * 5 + x) * 4 + 3];
+  for (let i = 0; i < 5; i++) {
+    assert.equal(a(i, 0) + a(i, 4) + a(0, i) + a(4, i), 0, 'a pixel of room each side');
+  }
+  assert.deepEqual([a(1, 1), a(2, 2), a(3, 3)], [1, 200, 200], 'its ink kept where it was');
+  // ink reaching the picture's top left corner (a canvas's antialiasing past its bounds): a pixel of room added there
+  inked = (c, r) => c <= 2 && r <= 1 ? 90 : 0;
+  const ke = H.textKey('中', 18, 400, 0);
+  H.glyph(ke, out);
+  assert.deepEqual([out[2] * 2, out[3] * 2], [5, 4], 'its ink 3 by 2, a pixel round it');
+  assert.deepEqual([out[4] * 2, out[5] * 2], [-4 - 1, -24 - 1], 'moved a pixel up and left');
+  H.glyphPut(ke, 0, 0);
+  const ue = uploads.at(-1);
+  assert.deepEqual([ue.src.data[3], ue.src.data[(1 * 5 + 1) * 4 + 3], ue.src.data[(2 * 5 + 3) * 4 + 3]], [0, 90, 90]);
+  // a glyph 510 pixels wide (drawn 514 with its room): trimmed to 512, kept; one wider: none
+  bounds = { width: 255, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 255, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 };
+  inked = (c, r) => c >= 2 && c <= 511 && r >= 2 && r <= 10 ? 255 : 0;
+  const kw = H.textKey('一', 400, 400, 0);
+  H.glyph(kw, out);
+  assert.deepEqual([out[2] * 2, out[3] * 2], [512, 11], 'a glyph 510 wide kept, 512 with its room');
+  inked = (c, r) => c >= 1 && c <= 511 && r >= 2 && r <= 10 ? 255 : 0;
+  const kw2 = H.textKey('一', 401, 400, 0);
+  H.glyph(kw2, out);
+  assert.equal(out[2], 0, '511 wide: 513 with its room, none');
+  bounds = { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 };
+  inked = () => 0;
+  const kb = H.textKey('中', 17, 400, 0);
+  H.glyph(kb, out);
+  assert.equal(out[2], 0, 'no ink: no picture');
+  assert.equal(H.glyphPut(kb, 0, 0), false);
 });

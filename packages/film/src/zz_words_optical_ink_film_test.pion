@@ -1,0 +1,108 @@
+// View::words_optical_ink on the hosts' own glyphs (macOS Metal + Core Text, Linux GLES3 + Pango): a badge's words
+// centred by their drawn pictures land with as much room left as right and above as below, to the pixel where the room
+// left over is even (a "1" of 16 by 24 pixels in a 48 pixel disc: 16, 16, 12, 12). Each host trims a glyph's picture to
+// its ink with a pixel of room round it (packages/host/native/glyph_trim.h): with the room its rounding and smoothing
+// left, a picture's middle sat up to half a pixel off its ink's and the words were moved a pixel too far.
+
+import "halt"
+import "host"
+import "hostapi"
+import "view"
+
+fn woi_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_words_optical_ink_film_test: " + msg, loc="zz_words_optical_ink_film_test.pion")
+  }
+}
+
+fn woi_load(path : String) -> (Int, Int, FixedArray[Byte]) {
+  host::install()
+  let img_id = hostapi::image_load(path, 4096)
+  woi_check(img_id > 0, "image_load must succeed for " + path)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  woi_check(st == 1, "decoded PNG must reach ready state for " + path)
+  let pw = info[0].to_int()
+  let ph = info[1].to_int()
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  woi_check(hostapi::image_pixels(img_id, px), "image_pixels must succeed for " + path)
+  (pw, ph, px)
+}
+
+test "words_optical_ink: badge glyphs centred to the pixel on the host's own glyphs, 2x and 3x" {
+  if !is_supported() {
+    return
+  }
+  let texts = ["1", "7", "周"]
+  let sizes = [8.6, 9.2, 9.8, 11.0, 12.2]
+  let cell = 24.0
+  let w = cell * sizes.length().to_double() + 20.0
+  let h = cell * texts.length().to_double() + 20.0
+  for sc in [2.0, 3.0] {
+    let path = film_test_tmp("words_optical_ink_\{sc}.png")
+    let ok = picture(fn(root : view::View) -> Unit {
+      root.as_col().size(w, h).bg(0x000000FFL).pad_all(10.0) |> ignore
+      for s in texts {
+        root.box(fn(row : view::View) {
+          row.as_row().height(cell) |> ignore
+          for sz in sizes {
+            row.box(fn(c : view::View) {
+              c.width(cell).height(cell) |> ignore
+              c.box(fn(b : view::View) {
+                b
+                .over_xy(4.0, 4.0)
+                .width(16.0)
+                .height(16.0)
+                .radius(8.0)
+                .ground(0xFF0000FFL)
+                .words(s, look=view::WordsLook::of(sz, weight=600, wrap=false))
+                .ink(0xFFFFFFFFL)
+                .words_centered(true)
+                .words_middle(true)
+                .words_optical_ink(true)
+                |> ignore
+              }) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      }
+    }, path~, w~, h~, scale=sc)
+    woi_check(ok, "picture at \{sc}x")
+    let (pw, _, px) = woi_load(path)
+    let d = (16.0 * sc).to_int()
+    for r, s in texts {
+      for k, sz in sizes {
+        let ox = ((10.0 + k.to_double() * cell + 4.0) * sc).to_int()
+        let oy = ((10.0 + r.to_double() * cell + 4.0) * sc).to_int()
+        // (the words' pixels: green over a red disc on black)
+        let mut l = d
+        let mut t = d
+        let mut rr = -1
+        let mut bb = -1
+        for y in 0..<d {
+          for x in 0..<d {
+            if px[((oy + y) * pw + ox + x) * 4 + 1].to_int() > 0 {
+              l = if x < l { x } else { l }
+              rr = if x > rr { x } else { rr }
+              t = if y < t { y } else { t }
+              bb = if y > bb { y } else { bb }
+            }
+          }
+        }
+        woi_check(rr >= 0, "\{s} \{sz}pt at \{sc}x: no ink")
+        let right = d - 1 - rr
+        let below = d - 1 - bb
+        let across = (l - right).abs()
+        let down = (t - below).abs()
+        woi_check(across <= (l + right) % 2 && down <= (t + below) % 2,
+          "\{s} \{sz}pt at \{sc}x: room left \{l} right \{right} above \{t} below \{below}")
+      }
+    }
+  }
+}

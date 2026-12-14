@@ -9,6 +9,7 @@
 #include <dwrite_3.h>
 #include <d2d1.h>
 #include <wincodec.h>
+#include "glyph_trim.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -2234,6 +2235,23 @@ static bool draw_fine(IDWriteTextLayout *l, double sc, double x0, double y0, dou
   return true;
 }
 
+// `d`'s picture (drawn at `sc` pixels a point) trimmed to its ink, a pixel of room round it (glyph_trim.h): none where
+// it has no ink, its bounds kept.
+static void trim_drawn(Drawn *d, double sc) {
+  int cut_x, cut_y;
+  if (!mb_glyph_trim(&d->px, &d->pw, &d->ph, 4, 3, RT_SIZE, &cut_x, &cut_y)) {
+    free(d->px);
+    d->px = NULL;
+    d->pw = d->ph = 0;
+    d->w = d->h = 0;
+    return;
+  }
+  d->ox += cut_x / sc;
+  d->oy += cut_y / sc;
+  d->w = d->pw / sc;
+  d->h = d->ph / sc;
+}
+
 // A cluster's layout drawn in white at `sc` pixels a point (shifted horizontally by `dx` points for its
 // quarter-pixel subpixel phase), a pixel round its cached bounds `cb`, on `t`; `size` and `weight` as it was asked.
 static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double sc, double dx, double size, int weight,
@@ -2268,6 +2286,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
       d->ph = ph;
       d->px = px;
       d->bounds = *cb;
+      trim_drawn(d, sc);
       return;
     }
     free(px);
@@ -2329,6 +2348,7 @@ static void draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
     d->ph = ph;
     d->px = px;
     d->bounds = *cb;
+    trim_drawn(d, sc);
   }
   // a color font's glyph drawn in the text's colour (Segoe UI Emoji's flags are letters): a mask after all
   d->color = color == 2;

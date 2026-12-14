@@ -1100,7 +1100,71 @@ final class MBText {
         d.h = ph;
         d.x0 = x0;
         d.y0 = b.top - pad;
+        trim(d, scratch);
         return d;
+    }
+
+    /**
+     * `d`'s picture trimmed to its ink with a pixel of room round it (glyph_trim.h's, the native hosts'): its middle
+     * the ink's however unevenly the bounds' rounding and antialiasing left room round it (ui's View::words_optical_ink
+     * centres words by their glyphs' pictures), what is drawn the same, moved by whole pixels; none where it has no
+     * ink. Where the ink reaches the picture's edge a pixel of room is added there; larger than 512 a side it is kept
+     * whole.
+     */
+    static void trim(Drawn d, Scratch scratch) {
+        int w = d.w, h = d.h;
+        if (w <= 0 || h <= 0 || (d.bytes == null && d.bmp == null)) return;
+        int[] argb = null;
+        if (d.bytes == null) {
+            if (scratch.px.length < w * h) scratch.px = new int[Math.max(w * h, scratch.px.length * 2)];
+            argb = scratch.px;
+            d.bmp.getPixels(argb, 0, w, 0, 0, w, h);
+        }
+        int top = h, bot = -1, lft = w, rgt = -1;
+        for (int y = 0; y < h; y++) {
+            int row = y * w, x = 0, x1 = w - 1;
+            if (argb == null) {
+                while (x < w && d.bytes[row + x] == 0) x++;
+                if (x == w) continue;
+                while (d.bytes[row + x1] == 0) x1--;
+            } else {
+                while (x < w && (argb[row + x] >>> 24) == 0) x++;
+                if (x == w) continue;
+                while ((argb[row + x1] >>> 24) == 0) x1--;
+            }
+            if (top == h) top = y;
+            bot = y;
+            if (x < lft) lft = x;
+            if (x1 > rgt) rgt = x1;
+        }
+        if (bot < 0) {
+            d.release();
+            d.w = d.h = 0;
+            return;
+        }
+        int iw = rgt - lft + 1, ih = bot - top + 1, nw = iw + 2, nh = ih + 2;
+        if ((nw == w && nh == h && lft == 1 && top == 1) || nw > 512 || nh > 512) return;
+        if (d.bytes != null) {
+            byte[] t = new byte[nw * nh];
+            for (int y = 0; y < ih; y++) System.arraycopy(d.bytes, (y + top) * w + lft, t, (y + 1) * nw + 1, iw);
+            d.bytes = t;
+        } else {
+            // (its ink copied as it is a pixel in from the corner of a picture of nothing)
+            Bitmap t = Bitmap.createBitmap(nw, nh, d.bmp.getConfig());
+            Canvas c = scratch.canvas;
+            c.setBitmap(t);
+            try {
+                c.drawBitmap(d.bmp, new Rect(lft, top, rgt + 1, bot + 1), new Rect(1, 1, iw + 1, ih + 1), null);
+            } finally {
+                c.setBitmap(null);
+            }
+            d.bmp.recycle();
+            d.bmp = t;
+        }
+        d.w = nw;
+        d.h = nh;
+        d.x0 += lft - 1;
+        d.y0 += top - 1;
     }
 
     /**

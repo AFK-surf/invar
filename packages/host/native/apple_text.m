@@ -4,6 +4,7 @@
 // (hostapi's atlas.pion) in an atlas: the words' (their cover, a byte a texel)
 // or colour glyphs' (RGBA).
 #import "apple.h"
+#include "glyph_trim.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #include <math.h>
@@ -1523,7 +1524,8 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   // so glyphs placed on the same rounded baseline line up (rounding each
   // glyph's own fractional top made them wander up and down a pixel). Across,
   // round the ink where it is drawn, moved by `shift`.
-  // (smoothed, the stems widened past the outline by under a pixel at any size and scale: a pixel more room)
+  // (smoothed, the stems widened past the outline by under a pixel at any size and scale: a pixel more room; the room
+  // the ink leaves empty is trimmed to a pixel each side once drawn, glyph_trim.h)
   bool smooth = !color && mac_smooths_fonts();
   int pad = smooth ? 2 : 1;
   int x0 = (int)floor((b.origin.x + shift) * sc) - pad, y0 = (int)floor(b.origin.y * sc) - pad;
@@ -1571,6 +1573,17 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
     free(px);
     px = a;
   }
+  // (trimmed to its ink, a pixel of room round it: glyph_trim.h; row 0 its top, y1 in Core Text's y-up)
+  int cut_x, cut_y;
+  if (!mb_glyph_trim(&px, &pw, &ph, color ? 4 : 1, color ? 3 : 0, 512, &cut_x, &cut_y)) {
+    free(px);
+    CGContextRelease(ctx);
+    CFRelease(line);
+    return d;
+  }
+  x0 += cut_x;
+  y1 -= cut_y;
+  b = CGRectMake(x0 / sc, (y1 - ph) / sc, pw / sc, ph / sc);
   d.px = px;
   d.pw = pw;
   d.ph = ph;
