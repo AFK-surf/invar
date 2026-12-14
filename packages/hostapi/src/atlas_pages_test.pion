@@ -554,31 +554,41 @@ test "paged atlas: a page's square in use made smaller for tests keeps the host'
 }
 
 ///|
-/// Place one glyph per plot. Check the first page matches the expected stable-partition order
-/// (top-left `init_n × init_n` in row-major order, then the rest in row-major order) and the
-/// second page begins in row-major order.
-fn check_page_order(b : PagedAtlas, n : Int, init_n : Int) -> Unit {
-  let expected : Array[(Int, Int)] = []
-  if init_n > 0 && init_n < n {
-    for row in 0..<init_n {
-      for col in 0..<init_n {
-        expected.push((col, row))
-      }
-    }
+/// Page 0's plots (column, row in plots) in the order they fill, `n` a side, from an initial square `init_n` a side
+/// (0, or `n` and more: row-major): concentric rings doubling from it (init_n, 2 × init_n, ... up to n), row-major in each.
+fn ring_order(n : Int, init_n : Int) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  if init_n <= 0 || init_n >= n {
     for row in 0..<n {
       for col in 0..<n {
-        if col >= init_n || row >= init_n {
-          expected.push((col, row))
+        out.push((col, row))
+      }
+    }
+    return out
+  }
+  let mut prev = 0
+  let mut bound = init_n
+  while prev < n {
+    for row in 0..<n {
+      for col in 0..<n {
+        let far = (if col > row { col } else { row }) + 1
+        if far <= bound && far > prev {
+          out.push((col, row))
         }
       }
     }
-  } else {
-    for row in 0..<n {
-      for col in 0..<n {
-        expected.push((col, row))
-      }
-    }
+    prev = bound
+    bound = if bound >= n / 2 { n } else { bound * 2 }
   }
+  out
+}
+
+///|
+/// Place one glyph per plot. Check the first page fills in the concentric doubling rings of ring_order (for an initial
+/// square of half the page or more: the initial square row-major, then the rest row-major) and the second page begins
+/// in row-major order.
+fn check_page_order(b : PagedAtlas, n : Int, init_n : Int) -> Unit {
+  let expected = ring_order(n, init_n)
   ha_assert(expected.length() == n * n, "expected plot count")
   let seen = Array::make(n * n, false)
   b.next_frame()
@@ -660,4 +670,166 @@ test "paged atlas: mono and colour atlases read atlas_initial_size independently
   check_page_order(mono, 8, 0)
   check_page_order(colour, 4, 2)
   page_host_done()
+}
+
+///|
+/// Page 0's plots (column, row) in the order glyphs a plot each fill them, for a mono atlas `side` a page whose host
+/// starts it at `init_side`.
+fn page0_fill(init_side : Int, side : Int) -> Array[(Int, Int)] {
+  let _host = PageHost::install(2)
+  let ext = host_ext()
+  ext.atlas_initial_size = fn(_c) { init_side }
+  let h = Host::noop()
+  h.atlas_size = fn(_) { side }
+  set_host(h)
+  let b = PagedAtlas::new(false, side, fn() { () })
+  let n = side / atlas_plot
+  let out : Array[(Int, Int)] = []
+  b.next_frame()
+  for k in 0..<(n * n) {
+    guard b.place(k, atlas_plot, atlas_plot, fn(_) { panic("evicted a visible plot") }) is Some((_, x, y)) else {
+      panic("missing plot")
+    }
+    out.push((x / atlas_plot, y / atlas_plot))
+  }
+  ha_assert(b.pages() == 1, "page 0 alone")
+  page_host_done()
+  out
+}
+
+///|
+/// The side of the smallest square from the top left that holds plot (col, row) whole, in pixels.
+fn plot_reach(at : (Int, Int)) -> Int {
+  let (c, r) = at
+  ((if c > r { c } else { r }) + 1) * atlas_plot
+}
+
+///|
+/// Every plot of an `n` × `n` page once.
+fn all_once(order : Array[(Int, Int)], n : Int) -> Bool {
+  if order.length() != n * n {
+    return false
+  }
+  let seen = Array::make(n * n, false)
+  for at in order {
+    let (c, r) = at
+    if c < 0 || c >= n || r < 0 || r >= n || seen[r * n + c] {
+      return false
+    }
+    seen[r * n + c] = true
+  }
+  true
+}
+
+test "paged atlas: 1024 grown to 4096 fills 2048 whole before reaching past it" {
+  let order = page0_fill(1024, 4096)
+  ha_assert(all_once(order, 8), "64 plots, each once")
+  for i in 0..<4 {
+    ha_assert(plot_reach(order[i]) <= 1024, "plot \{i} within 1024: \{plot_reach(order[i])}")
+  }
+  // (the 7th plot no longer reaches 2048 and up: the host's texture stays 2048, 4 MB, for 16 plots)
+  for i in 4..<16 {
+    ha_assert(plot_reach(order[i]) > 1024 && plot_reach(order[i]) <= 2048, "plot \{i} in the 2048 ring: \{plot_reach(order[i])}")
+  }
+  for i in 16..<64 {
+    ha_assert(plot_reach(order[i]) > 2048, "plot \{i} past 2048: \{plot_reach(order[i])}")
+  }
+  let expected = ring_order(8, 2)
+  for i in 0..<64 {
+    let (c, r) = order[i]
+    let (ec, er) = expected[i]
+    ha_assert(c == ec && r == er, "plot \{i}: (\{c},\{r}) want (\{ec},\{er})")
+  }
+}
+
+test "paged atlas: 512 grown to 4096 fills rings of 512, 1024, 2048 and 4096 in turn" {
+  let order = page0_fill(512, 4096)
+  ha_assert(all_once(order, 8), "64 plots, each once")
+  let ends = [1, 4, 16, 64]
+  let reach = [0, 512, 1024, 2048, 4096]
+  let mut from = 0
+  for ring in 0..<4 {
+    for i in from..<ends[ring] {
+      let at = plot_reach(order[i])
+      ha_assert(at > reach[ring] && at <= reach[ring + 1], "plot \{i} in ring \{ring}: \{plot_reach(order[i])}")
+    }
+    from = ends[ring]
+  }
+}
+
+test "paged atlas: an initial side not a power of two rings 1536, 3072, 4096 with no plot twice or left out" {
+  let order = page0_fill(1536, 4096)
+  ha_assert(all_once(order, 8), "64 plots, each once")
+  let mut ring = 0
+  let bounds = [1536, 3072, 4096]
+  let counts = [0, 0, 0]
+  for i in 0..<64 {
+    let reach = plot_reach(order[i])
+    while reach > bounds[ring] {
+      ring += 1
+    }
+    counts[ring] = counts[ring] + 1
+    ha_assert(i == 0 || plot_reach(order[i - 1]) <= bounds[ring], "rings in turn at plot \{i}")
+  }
+  ha_assert(counts[0] == 9 && counts[1] == 27 && counts[2] == 28, "9, 27, 28: \{counts[0]} \{counts[1]} \{counts[2]}")
+}
+
+test "paged atlas: scrolling on a 4096 page started at 1024 stays sound and fills 2048 before reaching past it" {
+  let _host = PageHost::install(2)
+  let ext = host_ext()
+  ext.atlas_initial_size = fn(_c) { 1024 }
+  let h = Host::noop()
+  h.atlas_size = fn(_) { 4096 }
+  set_host(h)
+  let run = AtlasRun::new(4096)
+  let b = PagedAtlas::new(false, 4096, fn() { () })
+  // glyphs a plot holds a few rows of: a screen of 60 scrolled through 3000 keys reaches over many plots
+  let size = fn(k : Int) { (120 + k % 7 * 20, 100 + k % 3 * 40) }
+  let plots : Map[Int, Bool] = Map::new()
+  let mut past_2048_after = -1
+  for keys in scrolled_frames(13, 200, 60, 3000) {
+    run.frame_paged(b, keys, size)
+    for k in keys {
+      match run.placed.get(k) {
+        Some((_, x, y, w, hh)) if y < 4096 => {
+          plots.set(y / atlas_plot * 8 + x / atlas_plot, true)
+          if past_2048_after < 0 && (x + w > 2048 || y + hh > 2048) {
+            past_2048_after = plots.length() - 1
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  debug_assert(run.sound(), "overlaps=\{run.overlaps} outside=\{run.outside} gone_drawn=\{run.gone_drawn}")
+  debug_assert(run.shorts == 0, "none short: \{run.shorts}")
+  debug_assert(past_2048_after >= 16, "16 plots within 2048 before one past it: \{past_2048_after}")
+  debug_assert(b.pages() == 1, "one page: \{b.pages()}")
+  page_host_done()
+}
+
+test "paged atlas: an initial square of half the page or more keeps the two-part order (initial square, then the rest)" {
+  for nn in [(8, 4), (4, 2), (2, 1), (8, 5), (8, 7)] {
+    let (n, init_n) = nn
+    let two : Array[(Int, Int)] = []
+    for row in 0..<init_n {
+      for col in 0..<init_n {
+        two.push((col, row))
+      }
+    }
+    for row in 0..<n {
+      for col in 0..<n {
+        if col >= init_n || row >= init_n {
+          two.push((col, row))
+        }
+      }
+    }
+    let rings = ring_order(n, init_n)
+    ha_assert(rings.length() == two.length(), "\{n}/\{init_n}: count")
+    for i in 0..<two.length() {
+      let (c, r) = rings[i]
+      let (tc, tr) = two[i]
+      ha_assert(c == tc && r == tr, "\{n}/\{init_n} plot \{i}: (\{c},\{r}) want (\{tc},\{tr})")
+    }
+  }
 }
