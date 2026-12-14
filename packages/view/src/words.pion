@@ -1390,9 +1390,13 @@ pub fn View::wraps_at_least(self : View, into on : Live[Bool], loc~ : String = "
 }
 
 fn View::apply_gap(self : View, g : Double) -> Unit {
-  let n = self.tree.nodes[self.at]
-  // (between the lines of a row that wraps, as View::wraps says where it says so)
-  n.flex.style.set_gap_pt(n.motion.line_gap.unwrap_or(g), g)
+  let st = self.tree.nodes[self.at].flex.style
+  if st.wrap() != .NoWrap {
+    // (a row that wraps: between its lines as View::wraps said (a length in points), kept; only along each line)
+    st.set_gap_pt(st.gap_row_value(), g)
+  } else {
+    st.set_gap_pt(g, g)
+  }
 }
 
 ///|
@@ -1422,24 +1426,34 @@ pub fn View::gap(self : View, into g : Live[Double], loc~ : String = "") -> View
 
 pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bool, loc~ : String = "") -> View {
   let reverse = reverse.unwrap_or(false)
-
-  self.bind(loc=loc, .Wraps, lines, .Layout, fn(lines) {
-    let n = self.tree.nodes[self.at]
-    let st = n.flex.style
-    n.set_line_gap(lines)
-    match lines {
-      Some(g) => {
-        st.set_wrap(if reverse { .WrapReverse } else { .Wrap })
-        st.set_gap_row(.Pt(g))
-      }
-      Option::None => {
-        st.set_wrap(.NoWrap)
-        // (one line: its gap's, the same both ways)
-        st.set_gap_row_raw(st.gap_col_kind(), st.gap_col_value())
+  match lines {
+    Live::Is(v) => {
+      let mode = self.bind_is_begin(.Wraps, loc)
+      if mode != 0 {
+        self.apply_wraps(v, reverse)
+        self.bind_is_finish(.Wraps, .Layout, mode)
       }
     }
-  })
+    Live::By(_) => self.bind(loc=loc, .Wraps, lines, .Layout, fn(lines) { self.apply_wraps(lines, reverse) })
+  }
   self
+}
+
+// (its gap between the lines is flex's own gap_row while it wraps, what View::apply_gap keeps: no other mark of it)
+fn View::apply_wraps(self : View, lines : Option[Double], reverse : Bool) -> Unit {
+  let st = self.tree.nodes[self.at].flex.style
+  match lines {
+    Some(g) => {
+      st.set_wrap(if reverse { .WrapReverse } else { .Wrap })
+      // (Dim::Pt(g), nothing boxed)
+      st.set_gap_row_raw(flex::LEN_PT, g)
+    }
+    Option::None => {
+      st.set_wrap(.NoWrap)
+      // (one line: its gap's, the same both ways)
+      st.set_gap_row_raw(st.gap_col_kind(), st.gap_col_value())
+    }
+  }
 }
 
 fn View::apply_min_width(self : View, w : Option[Double]) -> Unit {

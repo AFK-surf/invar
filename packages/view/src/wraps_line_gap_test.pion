@@ -1,0 +1,160 @@
+// View::wraps keeps the gap between its lines only in flex's own gap_row (no NodeMotion made for it), View::gap keeping
+// that gap while the row wraps; and the empty lists every fresh NodeMotion starts on are shared, never written.
+
+import "flex"
+import "signals"
+
+// (its flex style's wrap, gap between the lines and gap along each line, as a test reads them)
+fn wlg_style(t : Tree, at : Int) -> (flex::FlexWrap, flex::Dim, flex::Dim) {
+  let st = t.nodes[at].flex.style
+  (st.wrap(), st.get_gap_row(), st.get_gap_col())
+}
+
+fn wlg_check(t : Tree, at : Int, wrap : flex::FlexWrap, row : Double, col : Double, what : String) -> Unit {
+  let (w, r, c) = wlg_style(t, at)
+  debug_assert(w == wrap, what + ": wrap")
+  debug_assert(r == flex::Dim::Pt(row), what + ": gap between the lines \{row}")
+  debug_assert(c == flex::Dim::Pt(col), what + ": gap along each line \{col}")
+  let st = t.nodes[at].flex.style
+  debug_assert(st.gap_row_value().to_bits() == row.to_bits(), what + ": gap between the lines, its sign kept")
+}
+
+// (one row said once in the order `say` says it, a tree of it alone, laid out)
+fn wlg_tree(say : (View) -> Unit) -> (Tree, Int) {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(100.0))).height(Is(Some(200.0)))
+    let _ = root.box(fn(r : View) {
+      held.push(r)
+      r.row(Is(true))
+      say(r)
+      for _ in 0..<3 {
+        let _ = r.box(fn(k : View) { let _ = k.width(Is(Some(40.0))).height(Is(Some(10.0))) })
+      }
+    })
+  })
+  t.frame(100.0, 200.0, now=0.0)
+  (t, held[0].at)
+}
+
+test "wraps and gap: every order said once comes out as before, no motion part made for the gap between the lines" {
+  let (t1, a1) = wlg_tree(fn(r) { let _ = r.gap(Is(5.0)).wraps(Is(Some(3.0))) })
+  wlg_check(t1, a1, .Wrap, 3.0, 5.0, "gap, then wraps")
+  debug_assert(!t1.nodes[a1].motion.is_owned(), "wraps made no motion part")
+  t1.dispose()
+  let (t2, a2) = wlg_tree(fn(r) { let _ = r.wraps(Is(Some(3.0))).gap(Is(5.0)) })
+  wlg_check(t2, a2, .Wrap, 3.0, 5.0, "wraps, then gap")
+  debug_assert(!t2.nodes[a2].motion.is_owned(), "wraps then gap made no motion part")
+  t2.dispose()
+  let (t3, a3) = wlg_tree(fn(r) { let _ = r.gap(Is(5.0)).wraps(Is(Some(3.0))).wraps(Is(Option::None)) })
+  wlg_check(t3, a3, .NoWrap, 5.0, 5.0, "gap, wraps, one line again")
+  t3.dispose()
+  let (t4, a4) = wlg_tree(fn(r) { let _ = r.wraps(Is(Some(3.0))).gap(Is(5.0)).wraps(Is(Option::None)) })
+  wlg_check(t4, a4, .NoWrap, 5.0, 5.0, "wraps, gap, one line again")
+  t4.dispose()
+  let (t5, a5) = wlg_tree(fn(r) { let _ = r.wraps(Is(Some(0.0))).gap(Is(5.0)) })
+  wlg_check(t5, a5, .Wrap, 0.0, 5.0, "lines no gap apart")
+  t5.dispose()
+  let (t6, a6) = wlg_tree(fn(r) { let _ = r.wraps(Is(Some(-0.0))).gap(Is(5.0)) })
+  wlg_check(t6, a6, .Wrap, -0.0, 5.0, "lines -0.0 apart")
+  t6.dispose()
+  let (t7, a7) = wlg_tree(fn(r) { let _ = r.gap(Is(5.0)).wraps(Is(Some(3.0)), reverse=true) })
+  wlg_check(t7, a7, .WrapReverse, 3.0, 5.0, "each line over the one before it")
+  t7.dispose()
+}
+
+test "wraps and gap: laid out, the lines their gap apart and the parts on each their own gap apart" {
+  let (t, at) = wlg_tree(fn(r) { let _ = r.gap(Is(5.0)).wraps(Is(Some(3.0))) })
+  let kids = t.nodes[at].kids_raw
+  debug_assert(kids.length() == 3, "three parts")
+  let k0 = t.nodes[kids[0]].flex
+  let k1 = t.nodes[kids[1]].flex
+  let k2 = t.nodes[kids[2]].flex
+  debug_assert(k0.top == 0.0 && k1.top == 0.0, "two on the first line")
+  debug_assert(k1.left == 45.0, "along the line its gap apart: \{k1.left}")
+  debug_assert(k2.left == 0.0 && k2.top == 13.0, "the next line its gap below: \{k2.left}, \{k2.top}")
+  t.dispose()
+}
+
+test "wraps and gap: as what they read changes, between wrapping and one line both ways" {
+  let lines : signals::Signal[Option[Double]] = signals::signal(Some(3.0))
+  let g = signals::signal(5.0)
+  let (t, at) = wlg_tree(fn(r) {
+    let _ = r.gap(fn() { g.get() }).wraps(Live::By(fn() { lines.get() }))
+  })
+  wlg_check(t, at, .Wrap, 3.0, 5.0, "wrapping")
+  g.set(7.0)
+  t.frame(100.0, 200.0, now=16.0)
+  wlg_check(t, at, .Wrap, 3.0, 7.0, "gap changed while wrapping: the lines' gap kept")
+  lines.set(Option::None)
+  t.frame(100.0, 200.0, now=32.0)
+  wlg_check(t, at, .NoWrap, 7.0, 7.0, "one line: its gap both ways")
+  g.set(9.0)
+  t.frame(100.0, 200.0, now=48.0)
+  wlg_check(t, at, .NoWrap, 9.0, 9.0, "gap changed on one line")
+  lines.set(Some(2.0))
+  t.frame(100.0, 200.0, now=64.0)
+  wlg_check(t, at, .Wrap, 2.0, 9.0, "wrapping again")
+  lines.set(Some(-0.0))
+  t.frame(100.0, 200.0, now=80.0)
+  wlg_check(t, at, .Wrap, -0.0, 9.0, "lines -0.0 apart")
+  g.set(4.0)
+  t.frame(100.0, 200.0, now=96.0)
+  wlg_check(t, at, .Wrap, -0.0, 4.0, "gap changed, the -0.0 kept")
+  debug_assert(!t.nodes[at].motion.is_owned(), "no motion part made through it all")
+  t.dispose()
+}
+
+test "shared motion lists: a fresh motion shares them, an overlay slot written into its own list, none written" {
+  let m = NodeMotion::new()
+  debug_assert(physical_equal(m.shorter, no_shorter), "shorter shared")
+  debug_assert(physical_equal(m.overlay_slots, no_overlay_slots), "overlay slots shared")
+  debug_assert(m.holds_defaults() && no_node_motion.holds_defaults(), "defaults")
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(100.0))).height(Is(Some(100.0)))
+    let _ = root.box(fn(b : View) {
+      held.push(b)
+      let _ = b.width(Is(Some(20.0))).height(Is(Some(20.0)))
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let b = held[0]
+  let stop1 = b.morph_overlay(alpha=Is(0.5))
+  let stop2 = b.morph_overlay(scale=Is(2.0))
+  let n = t.nodes[b.at]
+  debug_assert(n.motion.overlay_slots.length() == 2, "two slots")
+  debug_assert(!physical_equal(n.motion.overlay_slots, no_overlay_slots), "its own list")
+  debug_assert(no_overlay_slots.length() == 0 && no_shorter.length() == 0, "the shared lists not written")
+  stop1()
+  debug_assert(n.motion.overlay_slots.length() == 1, "one slot left")
+  stop2()
+  debug_assert(n.motion.overlay_slots.length() == 0, "none left")
+  t.frame(100.0, 100.0, now=16.0)
+  debug_assert(shared_defaults_intact() && shared_mends.v == 0, "intact")
+  t.dispose()
+}
+
+test "shared motion lists: one found written is emptied in place and told" {
+  let w = signals::signal(40.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    let _ = root.box(fn(b : View) { let _ = b.width(fn() { Some(w.get()) }).height(Is(Some(20.0))) })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let told : Array[String] = []
+  on_shared_mended(fn(names) { told.push(names) })
+  no_shorter.push("x")
+  no_overlay_slots.push(MorphOverlaySlot::{ id: 0, alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, ground_drawn: None, ground_drawn_fn: None })
+  debug_assert(!shared_defaults_intact(), "the writes are seen")
+  debug_assert(!no_node_motion.holds_defaults(), "the shared motion reads them")
+  w.set(50.0)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(no_shorter.length() == 0 && no_overlay_slots.length() == 0, "emptied in place")
+  debug_assert(no_node_motion.holds_defaults() && NodeMotion::new().holds_defaults(), "the motion defaults again")
+  debug_assert(told.length() == 1 && told[0] == "motion lists", "told once: " + told.join("|"))
+  debug_assert(shared_defaults_intact(), "intact again")
+  shared_mends.v = 0
+  on_shared_mended(fn(_s) { () })
+  t.dispose()
+}
