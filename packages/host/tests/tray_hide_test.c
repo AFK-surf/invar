@@ -122,6 +122,31 @@ int main(void) {
     CHECK(mb_win_startup_approved_enabled(1, MB_WIN_REG_BINARY, NULL, 12) == 1);            // NULL -> enabled
   }
 
+  // Windows MSIX package identity + StartupTaskState decoding:
+  {
+    CHECK(mb_win_package_identity_from_query(122L /* ERROR_INSUFFICIENT_BUFFER */, 0u) == 1);
+    CHECK(mb_win_package_identity_from_query(0L /* ERROR_SUCCESS */, 42u) == 1);
+    CHECK(mb_win_package_identity_from_query(0L, 0u) == 0);
+    CHECK(mb_win_package_identity_from_query(15700L /* APPMODEL_ERROR_NO_PACKAGE */, 0u) == 0);
+
+    CHECK(mb_win_startup_task_state_enabled(MB_WIN_STARTUP_TASK_DISABLED) == 0);
+    CHECK(mb_win_startup_task_state_enabled(MB_WIN_STARTUP_TASK_DISABLED_BY_USER) == 0);
+    CHECK(mb_win_startup_task_state_enabled(MB_WIN_STARTUP_TASK_ENABLED) == 1);
+    CHECK(mb_win_startup_task_state_enabled(MB_WIN_STARTUP_TASK_DISABLED_BY_POLICY) == 0);
+    CHECK(mb_win_startup_task_state_enabled(MB_WIN_STARTUP_TASK_ENABLED_BY_POLICY) == 1);
+    CHECK(mb_win_startup_task_state_enabled(-1) == 0);
+    CHECK(mb_win_startup_task_state_enabled(99) == 0);
+
+    CHECK(mb_win_startup_task_set_ok(1, MB_WIN_STARTUP_TASK_ENABLED) == 1);
+    CHECK(mb_win_startup_task_set_ok(1, MB_WIN_STARTUP_TASK_ENABLED_BY_POLICY) == 1);
+    CHECK(mb_win_startup_task_set_ok(1, MB_WIN_STARTUP_TASK_DISABLED_BY_USER) == 0);
+    CHECK(mb_win_startup_task_set_ok(1, MB_WIN_STARTUP_TASK_DISABLED_BY_POLICY) == 0);
+    CHECK(mb_win_startup_task_set_ok(0, MB_WIN_STARTUP_TASK_DISABLED) == 1);
+    CHECK(mb_win_startup_task_set_ok(0, MB_WIN_STARTUP_TASK_DISABLED_BY_USER) == 1);
+    CHECK(mb_win_startup_task_set_ok(0, MB_WIN_STARTUP_TASK_DISABLED_BY_POLICY) == 1);
+    CHECK(mb_win_startup_task_set_ok(0, MB_WIN_STARTUP_TASK_ENABLED_BY_POLICY) == 0);
+  }
+
   if (failures) return 1;
   printf("tray_hide_test: ok\n");
   return 0;
