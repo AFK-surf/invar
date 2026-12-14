@@ -425,6 +425,22 @@ fn window_kept_ui_11() -> Array[WindowKept] {
     words_over.held = held
     words_over.file = file
     words_over.list_motion_allowed = allowed
+  }), kept_struct(fn() { let kept = InstOwners::{ ..inst_owners }; fn() { inst_owners.window_put(kept) } }, fn() {
+    inst_owners.window_put(InstOwners::{
+      on: inst_owners.on,
+      track: inst_owners.track,
+      painting: -1,
+      owner: [],
+      cell_x0: [],
+      cell_x1: [],
+      tree_at: [],
+      tree_gen: [],
+      tree_painting_at: -1,
+      tree_painting_gen: 0,
+      tree_words: collections::ordered_map_new(),
+      mark: [],
+      own_colours: collections::ordered_set_from_array([]),
+    })
   }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] }), kept_ref(window_key_handler, fn() { None }), kept_ref(modal_parked_field, fn() { Option::None }), kept_ref(back_sync_pending, fn() { false }), kept_ref(pending_focus_field, fn() { Option::None }), kept_ref(finger_ends_done, fn() { false }), kept_ref(back_gesture_gen, fn() { 0 }), kept_ref(view::tree_moment_waits_kept(), fn() { [] }), kept_ref(view::active_event_tree_kept(), fn() { Option::None }), kept_ref(view::last_key_taker_id_kept(), fn() { Option::None }), kept_struct(view::scroll_zooms_window_take, view::scroll_zooms_window_fresh), kept_map(view::scroll_notch_landed_kept())]
 }
 
@@ -754,6 +770,46 @@ fn WordsOver::window_put(self : WordsOver, o : WordsOver) -> Unit {
   self.layer_ga_frame = o.layer_ga_frame
   self.layer_ga_pending = o.layer_ga_pending
   self.layer_ga_confirmed = o.layer_ga_confirmed
+}
+
+///|
+/// Who drew each instance of the window's frames and what words its tree's nodes draw (contrast.pion): each window's
+/// own, taken out and put back whole (fresh arrays for a window made anew, so what one draws never writes into what
+/// another kept); the switches a test turns (`on`, `track`) are not a window's and stay as they are.
+fn InstOwners::window_put(self : InstOwners, o : InstOwners) -> Unit {
+  self.painting = o.painting
+  self.owner = o.owner
+  self.cell_x0 = o.cell_x0
+  self.cell_x1 = o.cell_x1
+  self.tree_at = o.tree_at
+  self.tree_gen = o.tree_gen
+  self.tree_painting_at = o.tree_painting_at
+  self.tree_painting_gen = o.tree_painting_gen
+  self.tree_words = o.tree_words
+  self.mark = o.mark
+  self.own_colours = o.own_colours
+}
+
+///|
+/// Who drew each instance as it is now, held apart from what draws after (zz_invar_window_ctx.pion's
+/// snapshot_all_window_slots_detached: a window's state kept while another tree is built in its place, with no fresh
+/// containers put in between): its arrays, words and own colours copied; the switches as they are.
+fn InstOwners::detached_clone(self : InstOwners) -> InstOwners {
+  InstOwners::{
+    on: self.on,
+    track: self.track,
+    painting: self.painting,
+    owner: self.owner.copy(),
+    cell_x0: self.cell_x0.copy(),
+    cell_x1: self.cell_x1.copy(),
+    tree_at: self.tree_at.copy(),
+    tree_gen: self.tree_gen.copy(),
+    tree_painting_at: self.tree_painting_at,
+    tree_painting_gen: self.tree_painting_gen,
+    tree_words: self.tree_words.copy(),
+    mark: self.mark.copy(),
+    own_colours: collections::ordered_set_from_array(self.own_colours.iter().collect()),
+  }
 }
 
 ///|

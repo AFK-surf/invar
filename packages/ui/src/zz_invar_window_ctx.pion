@@ -322,6 +322,8 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   let saved_inset = host_said_detached_clone(inset_said.v)
   let saved_zoomed = host_said_detached_clone(zoomed_said.v)
   let saved_snap = host_said_detached_clone(snap_said.v)
+  // (who drew what copied, not shared: the tree built in its place writes into the same containers)
+  let saved_inst_owners = inst_owners.detached_clone()
   base.push(fn() {
     tree_window_size_sig.v = saved_win_size
     tree_narrow_below_sig.v = saved_narrow_below
@@ -342,6 +344,7 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
     inset_said.v = saved_inset
     zoomed_said.v = saved_zoomed
     snap_said.v = saved_snap
+    inst_owners.window_put(saved_inst_owners)
     view_app.v = None
     bump_ui_ctx_slots_rev()
   })
