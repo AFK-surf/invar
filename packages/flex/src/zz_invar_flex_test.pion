@@ -26,7 +26,7 @@ test "flex 01: column default direction stacks vertically" {
 
 test "flex 02: row direction lays out horizontally" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(100.0))
   root.style.set_height(pt(50.0))
   let a = Node::new(); a.style.set_width(pt(25.0)); root.add(a)
@@ -38,7 +38,7 @@ test "flex 02: row direction lays out horizontally" {
 
 test "flex 03: row-reverse and column-reverse" {
   let r = Node::new()
-  r.style.direction = FlexDirection::RowReverse
+  r.style.set_direction(FlexDirection::RowReverse)
   r.style.set_width(pt(100.0)); r.style.set_height(pt(40.0))
   let a = Node::new(); a.style.set_width(pt(20.0)); r.add(a)
   let b = Node::new(); b.style.set_width(pt(30.0)); r.add(b)
@@ -47,7 +47,7 @@ test "flex 03: row-reverse and column-reverse" {
   check_rect(b, 50.0, 0.0, 30.0, 40.0, "row-rev b")
 
   let c = Node::new()
-  c.style.direction = FlexDirection::ColumnReverse
+  c.style.set_direction(FlexDirection::ColumnReverse)
   c.style.set_width(pt(40.0)); c.style.set_height(pt(100.0))
   let x = Node::new(); x.style.set_height(pt(20.0)); c.add(x)
   let y = Node::new(); y.style.set_height(pt(30.0)); c.add(y)
@@ -58,7 +58,7 @@ test "flex 03: row-reverse and column-reverse" {
 
 test "flex 04: flex-grow proportional distribution" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(300.0)); root.style.set_height(pt(40.0))
   let a = Node::new(); a.style.grow = 1.0; root.add(a)
   let b = Node::new(); b.style.grow = 2.0; root.add(b)
@@ -69,7 +69,7 @@ test "flex 04: flex-grow proportional distribution" {
 
 test "flex 05: flex-shrink weighted by basis" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(40.0))
   let a = Node::new(); a.style.set_width(pt(80.0)); a.style.shrink = 1.0; root.add(a)
   let b = Node::new(); b.style.set_width(pt(80.0)); b.style.shrink = 1.0; root.add(b)
@@ -80,7 +80,7 @@ test "flex 05: flex-shrink weighted by basis" {
 
 test "flex 06: flex-basis overrides width in row" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(200.0)); root.style.set_height(pt(50.0))
   let a = Node::new(); a.style.set_width(pt(20.0)); a.style.set_basis(pt(70.0)); root.add(a)
   let b = Node::new(); b.style.set_basis(pct_d(25.0)); root.add(b)
@@ -92,8 +92,8 @@ test "flex 06: flex-basis overrides width in row" {
 test "flex 07: justify-content center, flex-end, space-between, space-around, space-evenly" {
   let mk = fn(j : Align) -> (Node, Node) {
     let root = Node::new()
-    root.style.direction = FlexDirection::Row
-    root.style.justify = j
+    root.style.set_direction(FlexDirection::Row)
+    root.style.set_justify(j)
     root.style.set_width(pt(100.0)); root.style.set_height(pt(20.0))
     let a = Node::new(); a.style.set_width(pt(20.0)); root.add(a)
     let b = Node::new(); b.style.set_width(pt(20.0)); root.add(b)
@@ -119,12 +119,12 @@ test "flex 07: justify-content center, flex-end, space-between, space-around, sp
 
 test "flex 08: align-items and align-self" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.align_items = Align::Center
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_align_items(Align::Center)
   root.style.set_width(pt(120.0)); root.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(20.0)); a.style.set_height(pt(20.0)); root.add(a)
-  let b = Node::new(); b.style.set_width(pt(20.0)); b.style.set_height(pt(20.0)); b.style.align_self = Align::FlexEnd; root.add(b)
-  let c = Node::new(); c.style.set_width(pt(20.0)); c.style.align_self = Align::Stretch; root.add(c)
+  let b = Node::new(); b.style.set_width(pt(20.0)); b.style.set_height(pt(20.0)); b.style.set_align_self(Align::FlexEnd); root.add(b)
+  let c = Node::new(); c.style.set_width(pt(20.0)); c.style.set_align_self(Align::Stretch); root.add(c)
   compute(root)
   check_rect(a, 0.0, 40.0, 20.0, 20.0, "align center")
   check_rect(b, 20.0, 80.0, 20.0, 20.0, "align-self end")
@@ -147,7 +147,7 @@ test "flex 09: padding, border, and margin" {
 
 test "flex 10: gap row and column" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_gap_col(pt(10.0))
   root.style.set_height(pt(20.0))
   let a = Node::new(); a.style.set_width(pt(30.0)); root.add(a)
@@ -163,20 +163,20 @@ test "flex 10: gap row and column" {
 test "flex 11: aspect ratio fills missing dimension" {
   let root = Node::new()
   root.style.set_width(pt(100.0))
-  root.style.aspect = 2.0
+  root.style.set_aspect(2.0)
   compute(root)
   check_rect(root, 0.0, 0.0, 100.0, 50.0, "aspect w->h")
 
   let r2 = Node::new()
   r2.style.set_height(pt(40.0))
-  r2.style.aspect = 2.5
+  r2.style.set_aspect(2.5)
   compute(r2)
   check_rect(r2, 0.0, 0.0, 100.0, 40.0, "aspect h->w")
 }
 
 test "flex 12: min and max width/height clamping" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(200.0)); root.style.set_height(pt(100.0))
   let a = Node::new(); a.style.grow = 1.0; a.style.set_basis(pt(0.0)); a.style.set_max_width(pt(60.0)); root.add(a)
   let b = Node::new(); b.style.grow = 1.0; b.style.set_basis(pt(0.0)); b.style.set_min_width(pt(150.0)); root.add(b)
@@ -189,7 +189,7 @@ test "flex 13: nested flex containers" {
   let root = Node::new()
   root.style.set_width(pt(200.0)); root.style.set_height(pt(120.0))
   let top_bar = Node::new()
-  top_bar.style.direction = FlexDirection::Row
+  top_bar.style.set_direction(FlexDirection::Row)
   top_bar.style.set_height(pt(40.0))
   let left = Node::new(); left.style.set_width(pt(50.0)); top_bar.add(left)
   let spacer = Node::new(); spacer.style.grow = 1.0; top_bar.add(spacer)
@@ -207,8 +207,8 @@ test "flex 13: nested flex containers" {
 
 test "flex 14: flex-wrap wraps into multiple lines with align-content" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::Wrap
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_wrap(FlexWrap::Wrap)
   root.style.set_width(pt(100.0))
   root.style.set_gap_row(pt(10.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); root.add(a)
@@ -221,8 +221,8 @@ test "flex 14: flex-wrap wraps into multiple lines with align-content" {
 
 test "flex 15: wrap-reverse flips cross axis" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::WrapReverse
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_wrap(FlexWrap::WrapReverse)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); root.add(a)
   let b = Node::new(); b.style.set_width(pt(60.0)); b.style.set_height(pt(30.0)); root.add(b)
@@ -235,12 +235,12 @@ test "flex 16: absolute positioning with insets and right/bottom" {
   let root = Node::new()
   root.style.set_width(pt(200.0)); root.style.set_height(pt(100.0))
   let a = Node::new()
-  a.style.position = PositionType::Absolute
+  a.style.set_position(PositionType::Absolute)
   a.style.set_inset_left(pt(10.0)); a.style.set_inset_right(pt(20.0))
   a.style.set_inset_top(pt(5.0)); a.style.set_inset_bottom(pt(15.0))
   root.add(a)
   let b = Node::new()
-  b.style.position = PositionType::Absolute
+  b.style.set_position(PositionType::Absolute)
   b.style.set_width(pt(30.0)); b.style.set_height(pt(20.0))
   b.style.set_inset_right(pt(10.0)); b.style.set_inset_bottom(pt(10.0))
   root.add(b)
@@ -251,7 +251,7 @@ test "flex 16: absolute positioning with insets and right/bottom" {
 
 test "flex 17: relative positioning offsets without affecting siblings" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(50.0))
   let a = Node::new(); a.style.set_width(pt(30.0)); a.style.set_inset_left(pt(10.0)); a.style.set_inset_top(pt(5.0)); root.add(a)
   let b = Node::new(); b.style.set_width(pt(30.0)); root.add(b)
@@ -262,10 +262,10 @@ test "flex 17: relative positioning offsets without affecting siblings" {
 
 test "flex 18: display none and display contents" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(40.0))
-  let hidden = Node::new(); hidden.style.display = Display::DisplayNone; hidden.style.set_width(pt(50.0)); root.add(hidden)
-  let wrap_c = Node::new(); wrap_c.style.display = Display::Contents
+  let hidden = Node::new(); hidden.style.set_display(Display::DisplayNone); hidden.style.set_width(pt(50.0)); root.add(hidden)
+  let wrap_c = Node::new(); wrap_c.style.set_display(Display::Contents)
   let inner = Node::new(); inner.style.set_width(pt(40.0)); wrap_c.add(inner)
   root.add(wrap_c)
   compute(root)
@@ -275,7 +275,7 @@ test "flex 18: display none and display contents" {
 
 test "flex 19: auto margins center item" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(100.0))
   let a = Node::new()
   a.style.set_width(pt(20.0)); a.style.set_height(pt(20.0))
@@ -306,8 +306,8 @@ test "flex 21: percentage dimensions and Within" {
 
 test "flex 22: leaf measure function and baseline alignment" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.align_items = Align::Baseline
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_align_items(Align::Baseline)
   root.style.set_width(pt(200.0))
   let a = Node::new()
   a.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
@@ -328,8 +328,8 @@ test "flex 22: leaf measure function and baseline alignment" {
 
 test "flex 23: pixel grid snapping (grid=2.0 and grid=3.0)" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.justify = Align::Center
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_justify(Align::Center)
   root.style.set_width(pt(101.0)); root.style.set_height(pt(40.0))
   let a = Node::new(); a.style.set_width(pt(20.0)); root.add(a)
   compute(root, round=false, grid=2.0)
@@ -361,12 +361,12 @@ test "flex 24: reuse cache skips clean subtrees" {
 
 test "flex 25: fits row drops overflow items and shows ellipsis" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.fits = true
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_fits(true)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(30.0))
   let title = Node::new(); title.style.set_width(pt(60.0)); root.add(title)
-  let btn = Node::new(); btn.style.set_width(pt(50.0)); btn.style.drop = 1; root.add(btn)
-  let more = Node::new(); more.style.set_width(pt(20.0)); more.style.drop = -1; root.add(more)
+  let btn = Node::new(); btn.style.set_width(pt(50.0)); btn.style.set_drop(1); root.add(btn)
+  let more = Node::new(); more.style.set_width(pt(20.0)); more.style.set_drop(-1); root.add(more)
   compute(root)
   debug_assert(!title.left_out(), "title kept")
   debug_assert(btn.left_out(), "btn dropped")
@@ -436,7 +436,7 @@ test "flex 27: gone_empty collapses empty container" {
   box.style.set_gone_empty(true)
   box.style.set_padding(pt(12.0))
   let hidden = Node::new()
-  hidden.style.display = Display::DisplayNone
+  hidden.style.set_display(Display::DisplayNone)
   hidden.style.set_height(pt(30.0))
   box.add(hidden)
   root.add(box)
@@ -447,8 +447,8 @@ test "flex 27: gone_empty collapses empty container" {
 test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches fresh layout" {
   let make_col = fn() -> (Node, Node, Node) {
     let col = Node::new()
-    col.style.direction = FlexDirection::Column
-    col.style.wrap = FlexWrap::NoWrap
+    col.style.set_direction(FlexDirection::Column)
+    col.style.set_wrap(FlexWrap::NoWrap)
     col.style.set_width(pt(100.0))
     col.style.set_rows_grid(1.0)
 
@@ -469,7 +469,7 @@ test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches
   // Wrap inside a root so the column is first measured at known width / unknown height,
   // then laid out at its intrinsic height (triggering the pre-pass reuse check).
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_width(pt(100.0))
   let (col, c1, c2) = make_col()
   root.add(col)
@@ -493,12 +493,12 @@ test "flex 29: layout_static_absolute handles re-entrant shrink of node.children
   root.style.set_height(pt(200.0))
 
   let first = Node::new()
-  first.style.position = PositionType::Absolute
+  first.style.set_position(PositionType::Absolute)
   first.style.set_inset_left(pt(10.0))
   first.style.set_inset_top(pt(10.0))
 
   let second = Node::new()
-  second.style.position = PositionType::Absolute
+  second.style.set_position(PositionType::Absolute)
   second.style.set_width(pt(40.0))
   second.style.set_height(pt(20.0))
 
@@ -537,7 +537,7 @@ test "a flex measurement can remove a later sibling" {
 test "flex 03b: row-reverse and column-reverse keep each margin on its own side" {
   // (row-reverse: the first item's right margin against the end; uneven, negative and auto margins)
   let r = Node::new()
-  r.style.direction = FlexDirection::RowReverse
+  r.style.set_direction(FlexDirection::RowReverse)
   r.style.set_width(pt(100.0)); r.style.set_height(pt(40.0))
   let a = Node::new(); a.style.set_width(pt(20.0)); a.style.set_margin_left(pt(5.0)); a.style.set_margin_right(pt(10.0)); r.add(a)
   let b = Node::new(); b.style.set_width(pt(30.0)); b.style.set_margin_left(pt(3.0)); b.style.set_margin_right(pt(7.0)); r.add(b)
@@ -545,14 +545,14 @@ test "flex 03b: row-reverse and column-reverse keep each margin on its own side"
   check_rect(a, 70.0, 0.0, 20.0, 40.0, "row-rev uneven a")
   check_rect(b, 28.0, 0.0, 30.0, 40.0, "row-rev uneven b")
   let n = Node::new()
-  n.style.direction = FlexDirection::RowReverse
+  n.style.set_direction(FlexDirection::RowReverse)
   n.style.set_width(pt(100.0)); n.style.set_height(pt(40.0))
   let c = Node::new(); c.style.set_width(pt(20.0)); c.style.set_margin_right(pt(-4.0)); n.add(c)
   compute(n)
   check_rect(c, 84.0, 0.0, 20.0, 40.0, "row-rev negative right margin")
   for left_auto in [true, false] {
     let m = Node::new()
-    m.style.direction = FlexDirection::RowReverse
+    m.style.set_direction(FlexDirection::RowReverse)
     m.style.set_width(pt(100.0)); m.style.set_height(pt(40.0))
     let x = Node::new(); x.style.set_width(pt(20.0)); x.style.set_margin_auto((left_auto, false, !left_auto, false)); m.add(x)
     let y = Node::new(); y.style.set_width(pt(30.0)); m.add(y)
@@ -562,7 +562,7 @@ test "flex 03b: row-reverse and column-reverse keep each margin on its own side"
     check_rect(y, 0.0, 0.0, 30.0, 40.0, "row-rev auto y \{left_auto}")
   }
   let col = Node::new()
-  col.style.direction = FlexDirection::ColumnReverse
+  col.style.set_direction(FlexDirection::ColumnReverse)
   col.style.set_width(pt(40.0)); col.style.set_height(pt(100.0))
   let p = Node::new(); p.style.set_height(pt(20.0)); p.style.set_margin_top(pt(5.0)); p.style.set_margin_bottom(pt(10.0)); col.add(p)
   let q = Node::new(); q.style.set_height(pt(30.0)); q.style.set_margin_top(pt(3.0)); q.style.set_margin_bottom(pt(7.0)); col.add(q)
@@ -573,8 +573,8 @@ test "flex 03b: row-reverse and column-reverse keep each margin on its own side"
 
 test "flex 15b: wrap-reverse keeps cross margins on their own sides, auto ones taking their side's room" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::WrapReverse
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_wrap(FlexWrap::WrapReverse)
   root.style.set_width(pt(100.0)); root.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); a.style.set_margin_top(pt(5.0)); a.style.set_margin_bottom(pt(10.0)); root.add(a)
   let b = Node::new(); b.style.set_width(pt(60.0)); b.style.set_height(pt(30.0)); root.add(b)
@@ -584,8 +584,8 @@ test "flex 15b: wrap-reverse keeps cross margins on their own sides, auto ones t
   check_rect(b, 0.0, 35.0, 60.0, 30.0, "wrap-rev b")
   for top_auto in [true, false] {
     let w = Node::new()
-    w.style.direction = FlexDirection::Row
-    w.style.wrap = FlexWrap::WrapReverse
+    w.style.set_direction(FlexDirection::Row)
+    w.style.set_wrap(FlexWrap::WrapReverse)
     w.style.set_width(pt(100.0)); w.style.set_height(pt(100.0))
     let x = Node::new(); x.style.set_width(pt(40.0)); x.style.set_height(pt(20.0)); x.style.set_margin_auto((false, top_auto, false, !top_auto)); w.add(x)
     let tall = Node::new(); tall.style.set_width(pt(40.0)); tall.style.set_height(pt(40.0)); w.add(tall)

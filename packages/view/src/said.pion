@@ -915,7 +915,7 @@ fn said_order_walk_fast(
   // (left out of its row: none of it read out, Tree::out_at; nor where it is said to be laid out nowhere now
   // (View::laid_nowhere), as what it says is as of now, before the layout that leaves it out: never what it says now
   // where it was laid out before)
-  if !n.live || n.out() || n.flex.style.display == flex::DisplayNone {
+  if !n.live || n.out() || n.flex.style.display() == flex::DisplayNone {
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)

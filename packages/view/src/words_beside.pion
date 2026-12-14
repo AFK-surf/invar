@@ -219,7 +219,7 @@ fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String]
     let mut q = at
     while q >= 0 && q < self.nodes.length() {
       let m = self.nodes[q]
-      if !m.live || m.out() || m.flex.style.display == flex::DisplayNone || m.look.alpha <= 0.0 || m.look.extra_part.group_alpha <= 0.0 {
+      if !m.live || m.out() || m.flex.style.display() == flex::DisplayNone || m.look.alpha <= 0.0 || m.look.extra_part.group_alpha <= 0.0 {
         return
       }
       q = m.parent

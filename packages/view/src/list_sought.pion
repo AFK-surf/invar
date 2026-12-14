@@ -62,13 +62,13 @@ fn Tree::width_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     let k = chain[j]
     let ps = self.nodes[holder].flex.style
     let ks = self.nodes[k].flex.style
-    let mut kw = if (match ps.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
+    let mut kw = if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
       if ks.grow > 0.0 {
         let items = collections::arr_filter(self.column_items(holder), fn(o) {
           let os = self.nodes[o].flex.style
           self.nodes[o].live &&
-          os.display != flex::Display::DisplayNone &&
-          !(os.position is flex::PositionType::Absolute)
+          os.display() != flex::Display::DisplayNone &&
+          !(os.position() is flex::PositionType::Absolute)
         })
         let mut others = 0.0
         for o in items {

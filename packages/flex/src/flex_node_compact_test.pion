@@ -103,7 +103,7 @@ test "flex node compact: measure hook states, shared ctx hook across nodes with 
   compact_check(no_measure_hook.kind == 0 && no_measure_hook.plain is None && no_measure_hook.ctx is None, "sentinel kept")
   // laid out through the shared hook
   let root = Node::new()
-  root.style.align_items = Align::FlexStart
+  root.style.set_align_items(Align::FlexStart)
   root.add(nodes[0])
   root.add(nodes[2])
   compute(root, round=false)

@@ -70,21 +70,21 @@ fn pf_pools_empty(label : String) -> Unit {
 // A page's list: `rows` rows, each four containers deep holding a label-like leaf and an icon, on a grid.
 fn pf_list(rows : Int) -> (Node, Array[Node]) {
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_rows_grid(3.0)
   root.style.set_width(Dim::Pt(320.0))
   let leaves = []
   for i in 0..<rows {
     let r = Node::new()
-    r.style.direction = FlexDirection::Row
+    r.style.set_direction(FlexDirection::Row)
     r.style.set_padding_left(Dim::Pt(4.0))
     let a = Node::new()
-    a.style.direction = FlexDirection::Column
+    a.style.set_direction(FlexDirection::Column)
     a.style.grow = 1.0
     let b = Node::new()
-    b.style.direction = FlexDirection::Row
+    b.style.set_direction(FlexDirection::Row)
     let c = Node::new()
-    c.style.direction = FlexDirection::Column
+    c.style.set_direction(FlexDirection::Column)
     let leaf = pf_leaf(40.0 + (i % 5).to_double(), 17.0 + (i % 3).to_double() * 0.25)
     c.add(leaf)
     b.add(c)
@@ -99,7 +99,7 @@ fn pf_list(rows : Int) -> (Node, Array[Node]) {
 
 test "pool flow: plain children, made again in place as flow_children has them" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   for _ in 0..<5 {
     row.add(pf_leaf(10.0, 10.0))
   }
@@ -110,18 +110,18 @@ test "pool flow: plain children, made again in place as flow_children has them" 
 
 test "pool flow: none shown left out, display: contents lifted up at any depth, zeroed as flow_children zeroes" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let a = pf_leaf(10.0, 10.0)
   let hidden = pf_leaf(10.0, 10.0)
-  hidden.style.display = Display::DisplayNone
+  hidden.style.set_display(Display::DisplayNone)
   let c1 = Node::new()
-  c1.style.display = Display::Contents
+  c1.style.set_display(Display::Contents)
   let c2 = Node::new()
-  c2.style.display = Display::Contents
+  c2.style.set_display(Display::Contents)
   let x = pf_leaf(5.0, 5.0)
   let y = pf_leaf(6.0, 6.0)
   let y_hidden = pf_leaf(6.0, 6.0)
-  y_hidden.style.display = Display::DisplayNone
+  y_hidden.style.set_display(Display::DisplayNone)
   c2.add(x)
   c2.add(y_hidden)
   c1.add(c2)
@@ -146,20 +146,20 @@ test "pool flow: none shown left out, display: contents lifted up at any depth, 
 
 test "pool flow: one taking no room holding nothing left out, beside and under display: contents" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let g = Node::new()
   g.style.set_gone_empty(true)
   let g_full = Node::new()
   g_full.style.set_gone_empty(true)
   g_full.add(pf_leaf(3.0, 3.0))
   let c1 = Node::new()
-  c1.style.display = Display::Contents
+  c1.style.set_display(Display::Contents)
   let g_in = Node::new()
   g_in.style.set_gone_empty(true)
   c1.add(g_in)
   c1.add(pf_leaf(4.0, 4.0))
   let none = pf_leaf(1.0, 1.0)
-  none.style.display = Display::DisplayNone
+  none.style.set_display(Display::DisplayNone)
   row.add(g)
   row.add(pf_leaf(10.0, 10.0))
   row.add(g_full)
@@ -174,12 +174,12 @@ test "pool flow: one taking no room holding nothing left out, beside and under d
 
 test "pool flow: an order said sorted once over all, stably, as flow_children sorts each" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let a = pf_leaf(10.0, 10.0)
   let b = pf_leaf(10.0, 10.0)
   b.style.set_order(1)
   let c1 = Node::new()
-  c1.style.display = Display::Contents
+  c1.style.set_display(Display::Contents)
   let x = pf_leaf(5.0, 5.0)
   x.style.set_order(-1)
   let y = pf_leaf(5.0, 5.0)
@@ -189,7 +189,7 @@ test "pool flow: an order said sorted once over all, stably, as flow_children so
   c1.add(x)
   c1.add(z)
   let c2 = Node::new()
-  c2.style.display = Display::Contents
+  c2.style.set_display(Display::Contents)
   c2.style.set_gone_empty(false)
   let w = pf_leaf(5.0, 5.0)
   w.style.set_order(-1)
@@ -212,7 +212,7 @@ test "pool flow: an order said sorted once over all, stably, as flow_children so
 
 test "pool flow: a measure that cuts its parent's children while laid out lays out the flow it began with" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let a = Node::new()
   let c = pf_leaf(10.0, 10.0)
   let cut = collections::cell(false)
@@ -251,7 +251,7 @@ test "pool flow: each depth its own, none of its nodes kept once laid out" {
   for i in 0..<12 {
     let n = Node::new()
     n.style.set_padding_left(Dim::Pt(1.0))
-    n.style.direction = if i % 2 == 0 { FlexDirection::Row } else { FlexDirection::Column }
+    n.style.set_direction(if i % 2 == 0 { FlexDirection::Row } else { FlexDirection::Column })
     // a sibling at every depth: the flow of each depth longer than one, read after what is nested in it is laid out
     let side = pf_leaf(2.0, 3.0)
     at.add(n)
@@ -402,7 +402,7 @@ test "reuse: a clean item laid out before taken as it was, with what size_node c
 
 test "reuse: an item a sibling's measure dirties while laid out is not taken as it was" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   // told its room as it is laid out (View::by_room): what it is told dirties its sibling, after that is touched
   let a = Node::new()
   a.room = true
@@ -410,7 +410,7 @@ test "reuse: an item a sibling's measure dirties while laid out is not taken as 
   a.style.set_height(Dim::Pt(10.0))
   let b = pf_leaf(10.0, 10.0)
   let bc = Node::new()
-  bc.style.direction = FlexDirection::Column
+  bc.style.set_direction(FlexDirection::Column)
   bc.add(b)
   let dirtying = collections::cell(false)
   let told = collections::cell(0)

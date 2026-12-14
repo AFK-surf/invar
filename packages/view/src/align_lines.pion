@@ -13,7 +13,7 @@ import "flex"
 
 pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.align_items = if on { flex::Baseline } else { flex::FlexStart }
+    self.tree.nodes[self.at].flex.style.set_align_items(if on { flex::Baseline } else { flex::FlexStart })
   })
   self
 }
@@ -27,7 +27,7 @@ pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String 
 
 pub fn View::lines_up_first_line(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.align_items = if on { flex::FirstLineCenter } else { flex::Center }
+    self.tree.nodes[self.at].flex.style.set_align_items(if on { flex::FirstLineCenter } else { flex::Center })
   })
   self
 }

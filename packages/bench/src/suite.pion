@@ -432,7 +432,7 @@ pub fn bench_flex_deep_20x2k_resize(warmup~ : Int = 5, iters~ : Int = 40) -> Ben
   let root = flex::Node::new()
   root.style.set_width(flex::Dim::Pt(1280.0))
   root.style.set_height(flex::Dim::Pt(800.0))
-  root.style.direction = flex::FlexDirection::Column
+  root.style.set_direction(flex::FlexDirection::Column)
 
   let mut cur = root
   let mut deep_leaf = root
@@ -440,7 +440,7 @@ pub fn bench_flex_deep_20x2k_resize(warmup~ : Int = 5, iters~ : Int = 40) -> Ben
 
   for depth in 0..<20 {
     let row = flex::Node::new()
-    row.style.direction = flex::FlexDirection::Row
+    row.style.set_direction(flex::FlexDirection::Row)
     row.style.grow = 0.0
     row.style.set_height(flex::Dim::Pt(24.0))
     cur.add(row)
@@ -458,7 +458,7 @@ pub fn bench_flex_deep_20x2k_resize(warmup~ : Int = 5, iters~ : Int = 40) -> Ben
     }
 
     let next_box = flex::Node::new()
-    next_box.style.direction = flex::FlexDirection::Column
+    next_box.style.set_direction(flex::FlexDirection::Column)
     next_box.style.grow = 1.0
     cur.add(next_box)
     total_nodes += 1

@@ -19,7 +19,7 @@ fn myp_sum_top(path : Array[Node]) -> Double {
 
 test "measured_y_path matches compute(round=false) across nested column/row, grow/shrink, spacing, justify, and relative inset" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_padding_top(Dim::Pt(12.0))
   root.style.set_border_top(Dim::Pt(2.0))
   root.style.set_gap_row(Dim::Pt(8.0))
@@ -31,13 +31,13 @@ test "measured_y_path matches compute(round=false) across nested column/row, gro
   root.add(head)
 
   let card = Node::new()
-  card.style.direction = FlexDirection::Column
+  card.style.set_direction(FlexDirection::Column)
   card.style.set_height(Dim::Pt(560.0))
   card.style.set_padding_top(Dim::Pt(10.0))
   card.style.set_padding_bottom(Dim::Pt(10.0))
   card.style.set_border_top(Dim::Pt(1.0))
   card.style.set_gap_row(Dim::Pt(6.0))
-  card.style.justify = Align::SpaceBetween
+  card.style.set_justify(Align::SpaceBetween)
 
   let filler = Node::new()
   filler.style.grow = 1.0
@@ -54,15 +54,15 @@ test "measured_y_path matches compute(round=false) across nested column/row, gro
   card.add(composer)
 
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   row.style.set_height(Dim::Pt(48.0))
-  row.style.align_items = Align::Center
+  row.style.set_align_items(Align::Center)
   row.style.set_padding_top(Dim::Pt(4.0))
 
   let btn = Node::new()
   btn.style.set_width(Dim::Pt(80.0))
   btn.style.set_height(Dim::Pt(24.0))
-  btn.style.position = PositionType::Relative
+  btn.style.set_position(PositionType::Relative)
   btn.style.set_inset_top(Dim::Pt(3.5))
   row.add(btn)
   card.add(row)
@@ -99,16 +99,16 @@ test "measured_y_path matches compute(round=false) across nested column/row, gro
 test "measured_y_path matches compute(round=false) with justify Center and FlexEnd" {
   for justify in [Align::Center, Align::FlexEnd] {
     let root = Node::new()
-    root.style.direction = FlexDirection::Column
+    root.style.set_direction(FlexDirection::Column)
     let box_node = Node::new()
-    box_node.style.direction = FlexDirection::Column
+    box_node.style.set_direction(FlexDirection::Column)
     box_node.style.set_height(Dim::Pt(300.0))
-    box_node.style.justify = justify
+    box_node.style.set_justify(justify)
     let a = Node::new()
     a.style.set_height(Dim::Pt(50.0))
     let b = Node::new()
     b.style.set_height(Dim::Pt(30.0))
-    b.style.position = PositionType::Relative
+    b.style.set_position(PositionType::Relative)
     b.style.set_inset_bottom(Dim::Pt(5.0))
     box_node.add(a)
     box_node.add(b)
@@ -134,23 +134,23 @@ test "measured_y_path returns None for short paths, DisplayNone, and Absolute" {
   myp_check(measured_y_path([], 200.0) is Option::None, "empty path should be None")
   myp_check(measured_y_path([root], 200.0) is Option::None, "single node path should be None")
 
-  child.style.display = Display::DisplayNone
+  child.style.set_display(Display::DisplayNone)
   myp_check(measured_y_path([root, child], 200.0) is Option::None, "DisplayNone target should be None")
 
-  child.style.display = Display::Flex
-  child.style.position = PositionType::Absolute
+  child.style.set_display(Display::Flex)
+  child.style.set_position(PositionType::Absolute)
   myp_check(measured_y_path([root, child], 200.0) is Option::None, "Absolute target should be None")
 
-  child.style.position = PositionType::Relative
-  root.style.display = Display::DisplayNone
+  child.style.set_position(PositionType::Relative)
+  root.style.set_display(Display::DisplayNone)
   myp_check(measured_y_path([root, child], 200.0) is Option::None, "DisplayNone root should be None")
 }
 
 test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_gen" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   let card = Node::new()
-  card.style.direction = FlexDirection::Column
+  card.style.set_direction(FlexDirection::Column)
   card.style.set_height(Dim::Pt(400.0))
   let sib = Node::new()
   sib.style.set_height(Dim::Pt(100.0))

@@ -147,11 +147,11 @@ test "perf90: box_of bitwise edge/size fast paths match reference across all Dim
 
 test "perf90: grows_in_unknown with explicit flex-basis vs auto basis and flow_children parity" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   root.style.set_max_width(Dim::Pt(180.0))
 
   let hidden = Node::new()
-  hidden.style.display = Display::DisplayNone
+  hidden.style.set_display(Display::DisplayNone)
   hidden.style.set_width(Dim::Pt(500.0))
 
   let grow_child = Node::new()
@@ -167,7 +167,7 @@ test "perf90: grows_in_unknown with explicit flex-basis vs auto basis and flow_c
   })
 
   let contents = Node::new()
-  contents.style.display = Display::Contents
+  contents.style.set_display(Display::Contents)
   let fixed = Node::new()
   fixed.style.set_width(Dim::Pt(60.0))
   fixed.style.set_height(Dim::Pt(20.0))
@@ -300,7 +300,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
   for room in [true, false] {
     for reuse in [false, true] {
       let root = Node::new()
-      root.style.direction = FlexDirection::Row
+      root.style.set_direction(FlexDirection::Row)
       let leaf = Node::new()
       leaf.room = room
       leaf.style.set_min_held(true)
@@ -317,8 +317,8 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
 
   // P2 regression: cold compute followed by reuse=true preserves exact 8-slot basis cache tolerance.
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.wrap = FlexWrap::Wrap
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_wrap(FlexWrap::Wrap)
   let leaf = Node::new()
   leaf.style.set_height(Dim::Pt(10.0))
   leaf.style.set_padding_left(Dim::Pct(50.0))
@@ -342,14 +342,14 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
   for fits in [false, true] {
     for reuse in [false, true] {
       let r = Node::new()
-      r.style.direction = FlexDirection::Row
-      r.style.wrap = FlexWrap::Wrap
+      r.style.set_direction(FlexDirection::Row)
+      r.style.set_wrap(FlexWrap::Wrap)
       r.style.set_wrap_least(true)
       let item = Node::new()
-      item.style.direction = FlexDirection::Row
+      item.style.set_direction(FlexDirection::Row)
       item.style.set_min_held(fits)
-      item.style.fits = fits
-      item.style.one_of = fits
+      item.style.set_fits(fits)
+      item.style.set_one_of(fits)
       item.style.shrink = if fits { 0.0 } else { 1.0 }
       let grand = Node::new()
       grand.style.shrink = 0.0
@@ -379,11 +379,11 @@ test "perf90: layout_flex empty-leaf basis/perform shortcuts match reuse=true an
     let root = Node::new()
     root.style.set_width(Dim::Pt(320.0))
     root.style.set_height(Dim::Pt(200.0))
-    root.style.direction = FlexDirection::Column
+    root.style.set_direction(FlexDirection::Column)
 
     // Row with empty leaves exercising: grow+Auto basis, padding, gone_empty, soft_min, auto margin, relative inset.
     let row = Node::new()
-    row.style.direction = FlexDirection::Row
+    row.style.set_direction(FlexDirection::Row)
     row.style.set_height(Dim::Pt(40.0))
 
     let l1 = Node::new()
@@ -411,12 +411,12 @@ test "perf90: layout_flex empty-leaf basis/perform shortcuts match reuse=true an
     let l4 = Node::new()
     l4.style.set_width(Dim::Pt(30.0))
     l4.style.set_height(Dim::Pt(20.0))
-    l4.style.soft_min = 45.0
+    l4.style.set_soft_min(45.0)
     l4.style.set_min_width(Dim::Pt(60.0))
     row.add(l4)
 
     let l5 = Node::new()
-    l5.style.aspect = 2.0
+    l5.style.set_aspect(2.0)
     l5.style.set_height(Dim::Pt(15.0))
     row.add(l5)
 

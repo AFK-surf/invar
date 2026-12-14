@@ -9,13 +9,13 @@ fn fo_check(cond : Bool, msg : String) -> Unit {
 
 test "order: what one of no box of its own holds in another such is put in order among the rest" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let a = Node::new()
   a.style.set_width(Dim::Pt(10.0))
   let c1 = Node::new()
-  c1.style.display = Display::Contents
+  c1.style.set_display(Display::Contents)
   let c2 = Node::new()
-  c2.style.display = Display::Contents
+  c2.style.set_display(Display::Contents)
   let x = Node::new()
   x.style.set_width(Dim::Pt(10.0))
   x.style.set_order(-1)
@@ -29,13 +29,13 @@ test "order: what one of no box of its own holds in another such is put in order
 
 test "order: what one of no box of its own holds beside one taking no room is put in order among the rest" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let g = Node::new()
   g.style.set_gone_empty(true)
   let a = Node::new()
   a.style.set_width(Dim::Pt(10.0))
   let c1 = Node::new()
-  c1.style.display = Display::Contents
+  c1.style.set_display(Display::Contents)
   let x = Node::new()
   x.style.set_width(Dim::Pt(10.0))
   x.style.set_order(-1)
@@ -49,7 +49,7 @@ test "order: what one of no box of its own holds beside one taking no room is pu
 
 test "order: once said, its order back to 0 lays it out as held" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let a = Node::new()
   a.style.set_width(Dim::Pt(10.0))
   let b = Node::new()

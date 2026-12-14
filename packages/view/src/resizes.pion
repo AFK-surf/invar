@@ -216,7 +216,7 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
   let n = self.nodes[at]
   let st = n.flex.style
   let dim = if across { "width" } else { "height" }
-  let why = if st.position == flex::PositionType::Absolute {
+  let why = if st.position() == flex::PositionType::Absolute {
     if across {
       "it is over what holds it (absolute), no turn of its own along a row"
     } else {

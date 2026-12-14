@@ -1312,7 +1312,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   // (what it holds laid out as tall as it is, whatever room it has: its content's own height, as CSS's overflow scroll
   // has it)
-  self.tree.nodes[self.at].flex.style.overflow = flex::Overflow::Scroll
+  self.tree.nodes[self.at].flex.style.set_overflow(flex::Overflow::Scroll)
   self.tree.soft_min_applied(self.at)
   // (a change in what it holds laid out from it, nothing above it, while what holds it gives it its size by none of what
   // it holds (flex's Node::laid_given): one as tall as what it holds (hugging it, up to a most) laid out with what holds
@@ -1386,7 +1386,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let over_h = fn(over : Array[View]) {
     let mut h = 0.0
     for o in over {
-      if o.alive() && tree.nodes[o.at].flex.style.display != flex::Display::DisplayNone {
+      if o.alive() && tree.nodes[o.at].flex.style.display() != flex::Display::DisplayNone {
         h = h + tree.column_tall(o.at)
       }
     }
@@ -1446,7 +1446,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         let up = tree.nodes[i].parent
         // (whether what lays it out is a column: a node of no box lays out nothing, its box holder does)
         let lays = if up >= 0 && tree.nodes[up].slot() { tree.box_holder(up) } else { up }
-        if lays >= 0 && tree.nodes[lays].flex.style.direction is .Column {
+        if lays >= 0 && tree.nodes[lays].flex.style.direction() is .Column {
           for c in tree.nodes[up].kids() {
             if c == i {
               break

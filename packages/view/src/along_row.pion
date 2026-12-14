@@ -23,7 +23,7 @@ fn View::along_row_said(slot : View, along_row : Bool, at_once : Bool, kind : St
     let p = slot.tree.column_of(slot.at)
     guard p >= 0 else { return }
     let st = slot.tree.nodes[p].flex.style
-    if st.direction != flex::FlexDirection::Row && st.direction != flex::FlexDirection::RowReverse {
+    if st.direction() != flex::FlexDirection::Row && st.direction() != flex::FlexDirection::RowReverse {
       slot.fault("View::\{kind} at \{loc}: along_row=true where what lays it out is no row")
     }
   })
@@ -38,13 +38,13 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   let s = n.parent
   guard s >= 0 && self.nodes[s].slot() && self.nodes[s].input.bit(input_along_row) else { return false }
-  if n.flex.style.position == flex::PositionType::Absolute || n.flex.style.grow > 0.0 {
+  if n.flex.style.position() == flex::PositionType::Absolute || n.flex.style.grow > 0.0 {
     return false
   }
   let p = self.column_of(at)
   guard p >= 0 else { return false }
   let ps = self.nodes[p].flex.style
-  guard ps.direction == flex::FlexDirection::Row && ps.wrap == flex::FlexWrap::NoWrap else { return false }
+  guard ps.direction() == flex::FlexDirection::Row && ps.wrap() == flex::FlexWrap::NoWrap else { return false }
   // (the row's own item holding it: the slot holding it there, or it)
   let mut item = at
   while item >= 0 && self.nodes[item].parent != p {
@@ -65,7 +65,7 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
 // horizontal layout resize eligibility along a non-wrapping row with siblings
 fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
-  if n.flex.style.position == flex::PositionType::Absolute ||
+  if n.flex.style.position() == flex::PositionType::Absolute ||
   n.flex.style.grow > 0.0 ||
   n.flex.style.width_kind() != flex::LEN_AUTO {
     return false
@@ -84,15 +84,15 @@ fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
     while item >= 0 && self.nodes[item].parent != p {
       item = self.nodes[item].parent
     }
-    if ps.direction == flex::FlexDirection::Row || ps.direction == flex::FlexDirection::RowReverse {
-      guard ps.wrap == flex::FlexWrap::NoWrap else { return false }
+    if ps.direction() == flex::FlexDirection::Row || ps.direction() == flex::FlexDirection::RowReverse {
+      guard ps.wrap() == flex::FlexWrap::NoWrap else { return false }
       for k in self.nodes[p].kids() {
         if k != item && self.takes_room(k) {
           return true
         }
       }
     }
-    if ps.position == flex::PositionType::Absolute ||
+    if ps.position() == flex::PositionType::Absolute ||
     ps.grow > 0.0 ||
     ps.width_kind() != flex::LEN_AUTO {
       return false

@@ -574,7 +574,7 @@ test "each and over: the one over it hidden, a row of nothing in the flow again"
   on.set(false)
   tree.frame(400.0, 300.0, now=16.0)
   let n = tree.nodes[got[0].at]
-  ob_check(!n.draw_flag(node_structure_over) && n.flex.style.position == flex::PositionType::Relative, "holding nothing: in the flow")
+  ob_check(!n.draw_flag(node_structure_over) && n.flex.style.position() == flex::PositionType::Relative, "holding nothing: in the flow")
   ob_check(got[0].rect() == (0.0, 0.0, 200.0, 0.0), "of no height: \{ob_r(got[0].rect())}")
 }
 
@@ -604,7 +604,7 @@ test "each and over: a branch over its holder popped out as it leaves, where it 
   ob_check(got[1].rect().1 == 0.0, "the one after it at the top: \{ob_r(got[1].rect())}")
   on.set(false)
   tree.frame(400.0, 300.0, now=16.0)
-  ob_check(got[0].alive() && tree.nodes[got[0].at].flex.style.position == flex::PositionType::Absolute, "leaving, out of the flow")
+  ob_check(got[0].alive() && tree.nodes[got[0].at].flex.style.position() == flex::PositionType::Absolute, "leaving, out of the flow")
   ob_check(got[1].rect().1 == 0.0, "the one after it still at the top: \{ob_r(got[1].rect())}")
 }
 

@@ -159,7 +159,7 @@ fn flex_same_order(a : Array[flex::Node], b : Array[flex::Node]) -> Bool {
 ///|
 /// Whether box `b` takes room in the flow of what lays it out.
 fn flex_takes_room(b : flex::Node) -> Bool {
-  b.style.display != flex::DisplayNone && b.style.position != flex::PositionType::Absolute
+  b.style.display() != flex::DisplayNone && b.style.position() != flex::PositionType::Absolute
 }
 
 ///|
@@ -214,7 +214,7 @@ pub fn Tree::boxes_changed_seen(self : Tree, from : Double, to : Double) -> Arra
 pub fn Tree::lies_over(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() else { return false }
   let n = self.nodes[at]
-  !n.slot() && n.flex.style.position == flex::PositionType::Absolute
+  !n.slot() && n.flex.style.position() == flex::PositionType::Absolute
 }
 
 ///|
@@ -346,12 +346,12 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
     return Option::None
   }
   let p_changed = self.boxes.contains(p)
-  let is_simple_col = st.wrap == flex::FlexWrap::NoWrap &&
-  st.justify == flex::Align::FlexStart &&
-  st.direction == flex::FlexDirection::Column
-  let is_simple_row = st.wrap == flex::FlexWrap::NoWrap &&
-  st.justify == flex::Align::FlexStart &&
-  st.direction == flex::FlexDirection::Row
+  let is_simple_col = st.wrap() == flex::FlexWrap::NoWrap &&
+  st.justify() == flex::Align::FlexStart &&
+  st.direction() == flex::FlexDirection::Column
+  let is_simple_row = st.wrap() == flex::FlexWrap::NoWrap &&
+  st.justify() == flex::Align::FlexStart &&
+  st.direction() == flex::FlexDirection::Row
   if !p_changed {
     if is_simple_col {
       let mut rc_total = 0.0
@@ -387,10 +387,10 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
           }
         }
       }
-      let ex = if (st.align_items == flex::Align::FlexStart || st.align_items == flex::Align::Stretch) &&
-      (qn.flex.style.align_self == flex::Align::Auto ||
-        qn.flex.style.align_self == flex::Align::FlexStart ||
-        qn.flex.style.align_self == flex::Align::Stretch) {
+      let ex = if (st.align_items() == flex::Align::FlexStart || st.align_items() == flex::Align::Stretch) &&
+      (qn.flex.style.align_self() == flex::Align::Auto ||
+        qn.flex.style.align_self() == flex::Align::FlexStart ||
+        qn.flex.style.align_self() == flex::Align::Stretch) {
         0.0
       } else {
         let dw_p = (pn.flex.width - tree.boxes_prev_w[p]).abs()
@@ -432,10 +432,10 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
           }
         }
       }
-      let ey = if (st.align_items == flex::Align::FlexStart || st.align_items == flex::Align::Stretch) &&
-      (qn.flex.style.align_self == flex::Align::Auto ||
-        qn.flex.style.align_self == flex::Align::FlexStart ||
-        qn.flex.style.align_self == flex::Align::Stretch) {
+      let ey = if (st.align_items() == flex::Align::FlexStart || st.align_items() == flex::Align::Stretch) &&
+      (qn.flex.style.align_self() == flex::Align::Auto ||
+        qn.flex.style.align_self() == flex::Align::FlexStart ||
+        qn.flex.style.align_self() == flex::Align::Stretch) {
         0.0
       } else {
         let dh_p = (pn.flex.height - tree.boxes_prev_h[p]).abs()
@@ -666,14 +666,14 @@ fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
 fn Tree::room_now(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
   let n = self.nodes[at]
-  if !n.slot() && n.flex.style.position == flex::PositionType::Absolute {
+  if !n.slot() && n.flex.style.position() == flex::PositionType::Absolute {
     return false
   }
   let mut boxed = false
   let mut p = at
   while p > 0 {
     let pn = self.nodes[p]
-    if pn.out() || (!pn.slot() && pn.flex.style.display == flex::DisplayNone) {
+    if pn.out() || (!pn.slot() && pn.flex.style.display() == flex::DisplayNone) {
       return false
     }
     p = pn.parent
@@ -681,5 +681,5 @@ fn Tree::room_now(self : Tree, at : Int) -> Bool {
       boxed = true
     }
   }
-  p == 0 && boxed && !self.nodes[0].out() && self.nodes[0].flex.style.display != flex::DisplayNone
+  p == 0 && boxed && !self.nodes[0].out() && self.nodes[0].flex.style.display() != flex::DisplayNone
 }

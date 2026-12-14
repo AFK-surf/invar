@@ -2,9 +2,9 @@
 
 test "direction r2: wrap reverse baseline physical sides" {
   let r = Node::new()
-  r.style.direction = FlexDirection::Row
-  r.style.wrap = FlexWrap::WrapReverse
-  r.style.align_items = Align::Baseline
+  r.style.set_direction(FlexDirection::Row)
+  r.style.set_wrap(FlexWrap::WrapReverse)
+  r.style.set_align_items(Align::Baseline)
   r.style.set_width(pt(100.0)); r.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); a.style.set_margin_top(pt(5.0)); a.style.set_margin_bottom(pt(10.0)); r.add(a)
   let b = Node::new(); b.style.set_width(pt(60.0)); b.style.set_height(pt(30.0)); r.add(b)
@@ -14,7 +14,7 @@ test "direction r2: wrap reverse baseline physical sides" {
 test "direction r2: reverse column auto" {
   for top in [true,false] {
     let r = Node::new()
-    r.style.direction = FlexDirection::ColumnReverse
+    r.style.set_direction(FlexDirection::ColumnReverse)
     r.style.set_width(pt(80.0)); r.style.set_height(pt(120.0))
     let a = Node::new(); a.style.set_height(pt(20.0)); a.style.set_margin_auto((false,top,false,!top)); r.add(a)
     let b = Node::new(); b.style.set_height(pt(30.0)); r.add(b)
@@ -25,9 +25,9 @@ test "direction r2: reverse column auto" {
 }
 test "direction r2: wrap reverse middle physical sides" {
   let r = Node::new()
-  r.style.direction = FlexDirection::Row
-  r.style.wrap = FlexWrap::WrapReverse
-  r.style.align_items = Align::FirstLineCenter
+  r.style.set_direction(FlexDirection::Row)
+  r.style.set_wrap(FlexWrap::WrapReverse)
+  r.style.set_align_items(Align::FirstLineCenter)
   r.style.set_width(pt(100.0)); r.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(60.0)); a.style.set_height(pt(20.0)); a.style.set_margin_top(pt(5.0)); a.style.set_margin_bottom(pt(10.0)); r.add(a)
   let b = Node::new(); b.style.set_width(pt(60.0)); b.style.set_height(pt(30.0)); r.add(b)

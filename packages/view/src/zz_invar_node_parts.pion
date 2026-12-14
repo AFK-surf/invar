@@ -1564,24 +1564,24 @@ fn dead_flex_untouched() -> Bool {
 /// Compare the public Flex style state to a fresh style, including NaN-valued unset fields.
 fn flex_style_has_defaults(style : flex::Style) -> Bool {
   let fresh = pristine_flex_style
-  style.display == fresh.display &&
-  style.position == fresh.position &&
-  style.direction == fresh.direction &&
-  style.wrap == fresh.wrap &&
-  style.justify == fresh.justify &&
-  style.align_items == fresh.align_items &&
-  style.align_self == fresh.align_self &&
-  style.align_content == fresh.align_content &&
+  style.display() == fresh.display() &&
+  style.position() == fresh.position() &&
+  style.direction() == fresh.direction() &&
+  style.wrap() == fresh.wrap() &&
+  style.justify() == fresh.justify() &&
+  style.align_items() == fresh.align_items() &&
+  style.align_self() == fresh.align_self() &&
+  style.align_content() == fresh.align_content() &&
   style.grow == fresh.grow &&
   style.shrink == fresh.shrink &&
-  style.aspect == fresh.aspect &&
-  style.overflow == fresh.overflow &&
-  style.drop == fresh.drop &&
-  style.fits == fresh.fits &&
-  style.one_of == fresh.one_of &&
-  style.stretch_past_max == fresh.stretch_past_max &&
-  style.fit_need.to_bits() == fresh.fit_need.to_bits() &&
-  style.soft_min.to_bits() == fresh.soft_min.to_bits() &&
+  style.aspect() == fresh.aspect() &&
+  style.overflow() == fresh.overflow() &&
+  style.drop() == fresh.drop() &&
+  style.fits() == fresh.fits() &&
+  style.one_of() == fresh.one_of() &&
+  style.stretch_past_max() == fresh.stretch_past_max() &&
+  style.fit_need().to_bits() == fresh.fit_need().to_bits() &&
+  style.soft_min().to_bits() == fresh.soft_min().to_bits() &&
   // (its 25 lengths, each as Dim's == says, nothing boxed)
   style.same_dims(fresh) &&
   style.get_box_sizing() == fresh.get_box_sizing() &&

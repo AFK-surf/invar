@@ -389,7 +389,7 @@ test "pack: a box from a Style with cold lengths set is the box the same lengths
   let root = Node::new()
   root.style.set_width(Dim::Pt(300.0))
   root.style.set_height(Dim::Pt(200.0))
-  root.style.direction = FlexDirection::Row
+  root.style.set_direction(FlexDirection::Row)
   let a = Node::new()
   a.style.set_basis(Dim::Pct(25.0))
   a.style.set_margin_left(Dim::Pt(5.0))
@@ -421,19 +421,19 @@ test "pack: Node's layout generations and marks two to a word: new, laid out, le
   debug_assert((n.marks & LO32).to_int() == -1 && (n.marks >> 32).to_int() == 0, "hidden_gen -1, line 0")
   debug_assert(n.cache_used() == 0, "no cached sizes")
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.fits = true
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_fits(true)
   let kids : Array[Node] = []
   for _ in 0..<4 {
     let c = Node::new()
     c.style.set_width(Dim::Pt(40.0))
     c.style.set_height(Dim::Pt(10.0))
-    c.style.drop = 1
+    c.style.set_drop(1)
     root.add(c)
     kids.push(c)
   }
   let hidden = Node::new()
-  hidden.style.display = Display::DisplayNone
+  hidden.style.set_display(Display::DisplayNone)
   root.add(hidden)
   compute(root, width=100.0, height=20.0)
   debug_assert(root.laid_out_at() == computes(), "root laid out in this compute")

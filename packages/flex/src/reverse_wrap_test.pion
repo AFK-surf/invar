@@ -3,8 +3,8 @@
 test "flex reverse wrap: reverse column wrap auto and non-auto" {
   for auto in [false,true] {
     let r = Node::new()
-    r.style.direction = FlexDirection::ColumnReverse
-    r.style.wrap = FlexWrap::WrapReverse
+    r.style.set_direction(FlexDirection::ColumnReverse)
+    r.style.set_wrap(FlexWrap::WrapReverse)
     r.style.set_width(pt(100.0)); r.style.set_height(pt(100.0))
     let a = Node::new(); a.style.set_width(pt(20.0)); a.style.set_height(pt(40.0)); a.style.set_margin_left(pt(5.0)); a.style.set_margin_bottom(pt(7.0))
     if auto { a.style.set_margin_auto((false,false,true,false)) } else { a.style.set_margin_right(pt(10.0)) }
@@ -19,9 +19,9 @@ test "flex reverse wrap: reverse column wrap auto and non-auto" {
 }
 test "flex reverse wrap: shared baseline same row unequal heights and margins" {
   let r = Node::new()
-  r.style.direction = FlexDirection::RowReverse
-  r.style.wrap = FlexWrap::WrapReverse
-  r.style.align_items = Align::Baseline
+  r.style.set_direction(FlexDirection::RowReverse)
+  r.style.set_wrap(FlexWrap::WrapReverse)
+  r.style.set_align_items(Align::Baseline)
   r.style.set_width(pt(100.0)); r.style.set_height(pt(100.0))
   let a = Node::new(); a.style.set_width(pt(40.0)); a.style.set_height(pt(20.0)); a.style.set_margin_top(pt(5.0)); a.style.set_margin_bottom(pt(10.0)); r.add(a)
   let b = Node::new(); b.style.set_width(pt(40.0)); b.style.set_height(pt(30.0)); r.add(b)

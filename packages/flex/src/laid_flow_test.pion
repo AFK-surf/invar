@@ -16,13 +16,13 @@ fn lf_box(w : Double) -> Node {
 
 test "laid_flow: contents lifted (read, not laid out again), none over the rest, in its order, a line each as wrapped" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
-  row.style.wrap = FlexWrap::Wrap
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_wrap(FlexWrap::Wrap)
   let a = lf_box(40.0)
   let over = lf_box(10.0)
-  over.style.position = PositionType::Absolute
+  over.style.set_position(PositionType::Absolute)
   let c = Node::new()
-  c.style.display = Display::Contents
+  c.style.set_display(Display::Contents)
   let x = lf_box(40.0)
   let y = lf_box(40.0)
   y.style.set_order(1)
@@ -41,11 +41,11 @@ test "laid_flow: contents lifted (read, not laid out again), none over the rest,
 
 test "laid_flow: what its row left out aside, back as it is laid out again" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
-  row.style.fits = true
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_fits(true)
   let a = lf_box(40.0)
   let b = lf_box(40.0)
-  b.style.drop = 1
+  b.style.set_drop(1)
   row.add(a)
   row.add(b)
   compute(row, width=60.0, height=20.0)

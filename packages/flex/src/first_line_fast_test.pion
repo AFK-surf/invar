@@ -12,8 +12,8 @@ fn fl_eq_d(a : Double, b : Double, msg : String) -> Unit {
 
 fn fl_row_of(align : Align, items : Array[Node]) -> Node {
   let root = Node::new()
-  root.style.direction = FlexDirection::Row
-  root.style.align_items = align
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_align_items(align)
   for it in items {
     root.add(it)
   }
@@ -54,15 +54,15 @@ fn fl_single_leaf_wrapper_row(
   let tag = fl_frac_words_node(nat_w * scale, 16.0 * scale, 12.4 * scale)
   tag.style.set_margin_top(Dim::Pt(mar_t))
   let wrap = Node::new()
-  wrap.style.direction = wrap_dir
-  wrap.style.align_items = wrap_align
+  wrap.style.set_direction(wrap_dir)
+  wrap.style.set_align_items(wrap_align)
   wrap.style.set_padding_top(Dim::Pt(pad_t))
   wrap.style.set_padding_bottom(Dim::Pt(1.0))
   wrap.style.set_padding_left(Dim::Pt(2.0))
   wrap.style.set_padding_right(Dim::Pt(2.0))
   wrap.style.set_border_top(Dim::Pt(bor_t))
   wrap.style.set_border_bottom(Dim::Pt(bor_t))
-  wrap.style.fits = force_slow
+  wrap.style.set_fits(force_slow)
   wrap.add(tag)
   let root = fl_row_of(row_align, [title, wrap])
   (root, title, wrap)
@@ -123,10 +123,10 @@ test "first_line_at single-leaf wrapper fast path matches slow path bit-for-bit 
 test "first_line_at falls back to slow path when a fits wrapper drops its sole child" {
   let title = fl_frac_words_node(120.0, 22.0, 18.0)
   let tag = fl_frac_words_node(80.0, 16.0, 12.0)
-  tag.style.drop = 1
+  tag.style.set_drop(1)
   let wrap = Node::new()
-  wrap.style.direction = FlexDirection::Row
-  wrap.style.fits = true
+  wrap.style.set_direction(FlexDirection::Row)
+  wrap.style.set_fits(true)
   wrap.style.set_width(Dim::Pt(40.0))
   wrap.style.set_height(Dim::Pt(20.0))
   wrap.add(tag)

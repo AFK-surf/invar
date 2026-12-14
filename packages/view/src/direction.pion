@@ -160,13 +160,13 @@ fn View::dir_box_now(self : View) -> Unit {
 fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
   guard self.live() is Some(n) else { return }
   let st = n.flex.style
-  let was_row = st.direction
-  if rtl && st.direction == flex::FlexDirection::Row {
-    st.direction = .RowReverse
-  } else if !rtl && st.direction == flex::FlexDirection::RowReverse {
-    st.direction = .Row
+  let was_row = st.direction()
+  if rtl && st.direction() == flex::FlexDirection::Row {
+    st.set_direction(.RowReverse)
+  } else if !rtl && st.direction() == flex::FlexDirection::RowReverse {
+    st.set_direction(.Row)
   }
-  if st.direction != was_row {
+  if st.direction() != was_row {
     self.tree.cuts_under(self.at)
   }
   let align = fn(a : Option[Along], none : flex::Align) -> flex::Align {
@@ -179,15 +179,15 @@ fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
   }
   match self.tree.dir_intents.get(self.at) {
     Some((g, d)) if g == self.gen => {
-      let column = !(st.direction == flex::FlexDirection::Row || st.direction == flex::FlexDirection::RowReverse)
+      let column = !(st.direction() == flex::FlexDirection::Row || st.direction() == flex::FlexDirection::RowReverse)
       match d.lines {
-        Some(a) => st.align_items = align(if rtl && column { along_mirrored(a) } else { a }, flex::Align::Stretch)
+        Some(a) => st.set_align_items(align(if rtl && column { along_mirrored(a) } else { a }, flex::Align::Stretch))
         Option::None => ()
       }
       match d.lined {
         Some(a) => {
           let in_column = !signals::untracked(fn() { self.in_row() })
-          st.align_self = align(if rtl && in_column { along_mirrored(a) } else { a }, flex::Align::Auto)
+          st.set_align_self(align(if rtl && in_column { along_mirrored(a) } else { a }, flex::Align::Auto))
         }
         Option::None => ()
       }
@@ -306,8 +306,8 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     Some((g, d)) if g == n.gen => Some(d)
     _ => Option::None
   }
-  let mut box = st.direction == flex::FlexDirection::Row ||
-  st.direction == flex::FlexDirection::RowReverse ||
+  let mut box = st.direction() == flex::FlexDirection::Row ||
+  st.direction() == flex::FlexDirection::RowReverse ||
   kept is Some(_)
   // (how it lines up said before any direction was: read back from its layout)
   let lines_kept = match kept {
@@ -315,7 +315,7 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     Option::None => false
   }
   if !lines_kept {
-    match along_of(st.align_items) {
+    match along_of(st.align_items()) {
       Some(a) => {
         v.dir_intent().lines = Some(a)
         box = true
@@ -328,7 +328,7 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     Option::None => false
   }
   if !lined_kept {
-    match along_of(st.align_self) {
+    match along_of(st.align_self()) {
       Some(a) => {
         v.dir_intent().lined = Some(a)
         box = true
@@ -504,7 +504,7 @@ fn View::row_now(self : View) -> Bool {
     Some(s) => s
     Option::None => {
       let s = signals::signal(
-        (match n.flex.style.direction {
+        (match n.flex.style.direction() {
           flex::FlexDirection::Row | .RowReverse => true
           _ => false
         }),

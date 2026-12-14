@@ -2,7 +2,7 @@
 
 test "no_gap: column skips gap before and after no_gap children while keeping exact gap between regular items" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_width(Dim::Pt(200.0))
   root.style.set_gap_row(Dim::Pt(10.0))
 
@@ -42,7 +42,7 @@ test "no_gap: column skips gap before and after no_gap children while keeping ex
 test "no_gap: active spacer participates in come_k gap scaling on both top and bottom boundaries" {
   // 1. Active top_spacer (no_gap=false) before a half-arrived slot (come_k=0.5, come_fill=true)
   let col1 = Node::new()
-  col1.style.direction = FlexDirection::Column
+  col1.style.set_direction(FlexDirection::Column)
   col1.style.set_width(Dim::Pt(100.0))
   col1.style.set_gap_row(Dim::Pt(10.0))
 
@@ -72,7 +72,7 @@ test "no_gap: active spacer participates in come_k gap scaling on both top and b
 
   // 2. Empty top_spacer (no_gap=true) + sole coming slot0 (come_k=0.5) + active bottom_spacer (no_gap=false)
   let col2 = Node::new()
-  col2.style.direction = FlexDirection::Column
+  col2.style.set_direction(FlexDirection::Column)
   col2.style.set_width(Dim::Pt(100.0))
   col2.style.set_gap_row(Dim::Pt(10.0))
 
@@ -98,8 +98,8 @@ test "no_gap: active spacer participates in come_k gap scaling on both top and b
 
 test "no_gap: wrapping row ignores gap around no_gap items" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
-  row.style.wrap = FlexWrap::Wrap
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_wrap(FlexWrap::Wrap)
   row.style.set_width(Dim::Pt(100.0))
   row.style.set_gap_col(Dim::Pt(10.0))
 
@@ -130,11 +130,11 @@ test "no_gap: wrapping row ignores gap around no_gap items" {
 test "no_gap and no_gap_before: auto-width row and intrinsic widths match layout" {
   // 1. no_gap skips gap on BOTH sides: a(20), b(20, no_gap), c(20) with gap=10 -> width=60, positions 0, 20, 40.
   let outer = Node::new()
-  outer.style.direction = FlexDirection::Row
+  outer.style.set_direction(FlexDirection::Row)
   outer.style.set_width(Dim::Pt(500.0))
-  outer.style.align_items = Align::FlexStart
+  outer.style.set_align_items(Align::FlexStart)
   let row1 = Node::new()
-  row1.style.direction = FlexDirection::Row
+  row1.style.set_direction(FlexDirection::Row)
   row1.style.set_gap_col(Dim::Pt(10.0))
   row1.style.set_min_held(true)
   let a1 = Node::new()
@@ -157,7 +157,7 @@ test "no_gap and no_gap_before: auto-width row and intrinsic widths match layout
 
   // 2. no_gap_before skips gap before b ONLY (keeps 10pt gap between b and c): width=70, positions 0, 20, 50.
   let row2 = Node::new()
-  row2.style.direction = FlexDirection::Row
+  row2.style.set_direction(FlexDirection::Row)
   row2.style.set_gap_col(Dim::Pt(10.0))
   let a2 = Node::new()
   a2.style.set_width(Dim::Pt(20.0))
@@ -173,9 +173,9 @@ test "no_gap and no_gap_before: auto-width row and intrinsic widths match layout
   row2.add(b2)
   row2.add(c2)
   let outer2 = Node::new()
-  outer2.style.direction = FlexDirection::Row
+  outer2.style.set_direction(FlexDirection::Row)
   outer2.style.set_width(Dim::Pt(500.0))
-  outer2.style.align_items = Align::FlexStart
+  outer2.style.set_align_items(Align::FlexStart)
   outer2.add(row2)
   compute(outer2, round=false)
   debug_assert(row2.width == 70.0, "no_gap_before skips only leading gap: expected width=70, got \{row2.width}")

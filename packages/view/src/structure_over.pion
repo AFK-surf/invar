@@ -30,7 +30,7 @@ fn Tree::held_over_only(self : Tree, at : Int) -> Int {
   for k in self.nodes[at].kids() {
     let nk = self.nodes[k]
     // (one laid out nowhere (View::laid_nowhere) or a spare kept unseen: in no flow, of none)
-    if !nk.live || nk.draw_flag(node_spare_hidden) || (!nk.slot() && nk.flex.style.display == flex::DisplayNone) {
+    if !nk.live || nk.draw_flag(node_spare_hidden) || (!nk.slot() && nk.flex.style.display() == flex::DisplayNone) {
       continue
     }
     if nk.slot() {
@@ -39,7 +39,7 @@ fn Tree::held_over_only(self : Tree, at : Int) -> Int {
         1 => res = 1
         _ => ()
       }
-    } else if nk.flex.style.position == flex::PositionType::Absolute {
+    } else if nk.flex.style.position() == flex::PositionType::Absolute {
       res = 1
     } else {
       return 2
@@ -63,7 +63,7 @@ fn Tree::structure_over_sync(self : Tree, x : Int) -> Bool {
   nx.set_draw_flag(node_structure_over, due)
   let s = nx.flex.style
   let d : flex::Dim = if due { .Pt(0.0) } else { .Auto }
-  s.position = if due { .Absolute } else { .Relative }
+  s.set_position(if due { .Absolute } else { .Relative })
   s.set_inset_left(d)
   s.set_inset_top(d)
   s.set_inset_right(d)

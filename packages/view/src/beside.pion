@@ -268,7 +268,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   }
   // (out of its holder's flow, as big as what it holds: where it is, its anchor's say)
   let st = n.flex.style
-  st.position = .Absolute
+  st.set_position(.Absolute)
   if !self.tree.flow_held_whole {
     self.tree.flow_held_moved(self.at)
   }

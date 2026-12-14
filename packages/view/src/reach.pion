@@ -214,7 +214,7 @@ fn Tree::covers_over(self : Tree, under : NodeId, cover : NodeId) -> Bool {
   let mut i = cover.at
   while i >= 0 && !self.holds(NodeId::{ at: i, gen: self.nodes[i].gen }, under) {
     let n = self.nodes[i]
-    if n.flex.style.position is .Absolute || n.input.bit(input_over_all) {
+    if n.flex.style.position() is .Absolute || n.input.bit(input_over_all) {
       return true
     }
     i = n.parent

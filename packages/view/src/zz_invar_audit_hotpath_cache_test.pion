@@ -117,13 +117,13 @@ test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and
   debug_assert(!tree.on_way_at(b, 300.0), "absolute sibling c does not carry flow sibling b")
 
   // Switching a to Absolute removes it from flow immediately
-  tree.nodes[a].flex.style.position = flex::PositionType::Absolute
+  tree.nodes[a].flex.style.set_position(flex::PositionType::Absolute)
   tree.comes_invalidate()
   debug_assert(tree.comes_end_flow(a) == -1.0, "a excluded once absolute")
   debug_assert(!tree.on_way_at(b, 100.0), "b no longer carried once a is absolute")
 
   // Rollover safety for comes_flow_epoch
-  tree.nodes[a].flex.style.position = flex::PositionType::Relative
+  tree.nodes[a].flex.style.set_position(flex::PositionType::Relative)
   tree.comes_invalidate()
   let aux = tree.perf_aux()
   aux.comes_flow_epoch = 2147483647
