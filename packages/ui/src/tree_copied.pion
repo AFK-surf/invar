@@ -59,15 +59,72 @@ pub struct WordsCopied {
 
 ///|
 /// Paragraphs `parts`, in their order, copied whole as a drag over all of them copies them: their words
-/// (selected_words') and their HTML (picked_html's, "" where none has a shape or a style); those with no words, as
-/// what is picked of none, left out.
+/// (selected_words') and their HTML (picked_html's, "" where none has a shape or a style); those with no words a blank
+/// line where they lie between paragraphs with words (copied_between), else left out, as what is picked of none.
 pub fn words_copied(parts : Array[WordsCopied]) -> (String, String) {
-  let parts = collections::arr_filter(parts, fn(p) { p.text != "" })
+  let parts = copied_between(parts, fn(p) { p.text != "" }, fn(p) { (p.shape, p.text) })
   let words = copied_words(collections::arr_map(parts, fn(p) { (p.shape, p.text) }))
   let html = copied_html(collections::arr_map(parts, fn(p) {
     CopiedPart::{ shape: p.shape, runs: p.runs, text: p.text, a: 0, b: utf16::len(p.text) }
   }))
   (words, html)
+}
+
+///|
+/// Of paragraphs `parts` in the page's order (`words`: what each is and its words), those copied: each with words
+/// picked (`picked`), and each with no words lying between the first and the last of those, a blank line; a table
+/// cell's only between paragraphs with words picked of that same cell (a line of the cell's), an empty cell itself
+/// none (its row's tabs keep its column: copied_words). None where none has words picked.
+fn copied_between[T](parts : Array[T], picked : (T) -> Bool, words : (T) -> (Option[WordsShape], String)) -> Array[T] {
+  let out : Array[T] = []
+  let n = parts.length()
+  // (the shape of the nearest paragraph with words picked after each: a cell's blank line kept only inside it)
+  let next_shape : Array[Option[WordsShape]] = Array::make(n, Option::None)
+  let mut first = -1
+  let mut last = -1
+  let mut after : Option[WordsShape] = Option::None
+  let mut i = n - 1
+  while i >= 0 {
+    next_shape[i] = after
+    if picked(parts[i]) {
+      after = words(parts[i]).0
+      if last < 0 {
+        last = i
+      }
+      first = i
+    }
+    i = i - 1
+  }
+  if first < 0 {
+    return out
+  }
+  let mut before : Option[WordsShape] = Option::None
+  for k in first..=last {
+    let p = parts[k]
+    if picked(p) {
+      out.push(p)
+      before = words(p).0
+      continue
+    }
+    let (shape, text) = words(p)
+    if text != "" {
+      continue
+    }
+    match shape {
+      Some(WordsShape::Cell(tid, row, col, _)) =>
+      match (before, next_shape[k]) {
+        (Some(WordsShape::Cell(bt, br, bc, _)), Some(WordsShape::Cell(at, ar, ac, _))) if bt == tid &&
+        br == row &&
+        bc == col &&
+        at == tid &&
+        ar == row &&
+        ac == col => out.push(p)
+        _ => ()
+      }
+      _ => out.push(p)
+    }
+  }
+  out
 }
 
 ///|
@@ -77,7 +134,8 @@ fn picked_html() -> String {
   if picked.all is Some((_, _, html)) {
     return html
   }
-  guard picked_in_order() is Some((spans, _)) else { return "" }
+  let spans = picked_copied_in_order()
+  guard !spans.is_empty() else { return "" }
   let parts : Array[CopiedPart] = []
   for e in spans {
     let (k, s) = e
@@ -223,6 +281,10 @@ fn copied_html(parts : Array[CopiedPart]) -> String {
     }
   }
   for p in parts {
+    // (a blank line between paragraphs: a line of a code block's words, a break in a cell's, else no block of its own)
+    if p.text == "" && !(p.shape is Some(WordsShape::Code(_))) && !(p.shape is Some(WordsShape::Cell(_, _, _, _))) {
+      continue
+    }
     let (pieces, styled) = copied_pieces(p)
     shaped = shaped || styled || p.shape is Some(_)
     match p.shape {

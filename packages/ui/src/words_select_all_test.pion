@@ -475,7 +475,9 @@ test "words_copied 09: TSV tables, HTML shapes, plain text, and UTF-16 CJK+emoji
     WordsCopied::{ shape: Some(WordsShape::Cell(1, 1, 0, false)), runs: [text::plain("c")], text: "c" },
   ]
   let (words, html) = words_copied(parts)
-  wsa_assert_eq_str(words, "Title\none\nbold end\na\tb\nc", "words_copied plain")
+  // (the empty paragraph between "one" and "bold end" a blank line, as a drag over them copies it: selected_words;
+  // no block of its own in the HTML)
+  wsa_assert_eq_str(words, "Title\none\n\nbold end\na\tb\nc", "words_copied plain")
   wsa_assert_eq_str(
     html,
     "<h1>Title</h1><ul><li>one</li></ul><p><strong>bold</strong> end</p><table><tr><th>a</th><th>b</th></tr><tr><td>c</td></tr></table>",

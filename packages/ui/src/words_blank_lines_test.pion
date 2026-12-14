@@ -1,0 +1,330 @@
+// Blank lines among paragraphs picked with the pointer: a document or a code block that shows each of its lines as a
+// paragraph of its own (words_picked) copies the empty ones lying between what is picked as the blank lines they are,
+// and none before the first paragraph with words picked or after the last.
+
+import "text"
+import "view"
+
+fn wbl_want(what : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("words_blank_lines_test: \{what}: got \{utf16::escape(got)}, want \{utf16::escape(want)}")
+  }
+}
+
+fn wbl_line_y(i : Int) -> Double {
+  20.0 + i.to_double() * 30.0
+}
+
+// Lines `lines`, one paragraph each at (20, wbl_line_y(i)), 24 high: 240 wide, or as wide as their words where
+// `natural`; with `code`, all lines of one code block; pointed at with a finger where `finger`.
+fn wbl_rig(lines : Array[String], natural? : Bool, code? : Bool, finger? : Bool) -> Tester {
+  let finger = finger.unwrap_or(false)
+  let natural = natural.unwrap_or(false)
+  let code = code.unwrap_or(false)
+  let look = view::WordsLook::of(16.0, line=24.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      let block = root.id()
+      for i, line in lines {
+        root.box(fn(p) {
+          p.over_xy(20.0, wbl_line_y(i))
+          if !natural {
+            p.width(240.0) |> ignore
+          }
+          p.words_runs([text::plain(line)], ink=0x222222FFL, look=look) |> ignore
+          if code {
+            words_shaped(p, fn() { WordsShape::Code(block) }) |> ignore
+          }
+          p
+        }) |> ignore
+      }
+    },
+    w=360.0,
+    h=260.0,
+    platform=if finger { 2 } else { 0 },
+    pointing=if finger { Pointing::Finger } else { Pointing::Mouse },
+    native=if finger { Pointing::Finger } else { Pointing::Mouse },
+  )
+  t.check_looks(false)
+  t.draw()
+  t
+}
+
+test "blank lines: a drag over one empty paragraph copies its blank line, down and up alike" {
+  let lines = ["alpha", "", "beta"]
+  let t = wbl_rig(lines)
+  t.drag(21.0, wbl_line_y(0) + 12.0, 255.0, wbl_line_y(2) + 12.0, steps=4)
+  wbl_want("down", t.ctx().selected_text(), "alpha\n\nbeta")
+  wbl_want("host told", t.selected_text_told(), "alpha\n\nbeta")
+  t.press_at(340.0, 250.0)
+  t.release(340.0, 250.0)
+  wbl_want("let go", t.ctx().selected_text(), "")
+  t.drag(255.0, wbl_line_y(2) + 12.0, 21.0, wbl_line_y(0) + 12.0, steps=4)
+  wbl_want("up", t.ctx().selected_text(), "alpha\n\nbeta")
+  t.dispose()
+}
+
+test "blank lines: a drag over two empty paragraphs copies both" {
+  let t = wbl_rig(["a", "", "", "b"])
+  t.drag(21.0, wbl_line_y(0) + 12.0, 255.0, wbl_line_y(3) + 12.0, steps=4)
+  wbl_want("two blank lines", t.ctx().selected_text(), "a\n\n\nb")
+  t.dispose()
+}
+
+test "blank lines: empty paragraphs as wide as their words (none) copy too" {
+  let t = wbl_rig(["alpha", "", "beta"], natural=true)
+  t.drag(21.0, wbl_line_y(0) + 12.0, 255.0, wbl_line_y(2) + 12.0, steps=4)
+  wbl_want("natural width", t.ctx().selected_text(), "alpha\n\nbeta")
+  t.dispose()
+}
+
+test "blank lines: a code block's empty line kept in its words and its HTML" {
+  let t = wbl_rig(["line 1", "", "line 3"], code=true)
+  t.drag(21.0, wbl_line_y(0) + 12.0, 255.0, wbl_line_y(2) + 12.0, steps=4)
+  wbl_want("code words", t.ctx().selected_text(), "line 1\n\nline 3")
+  wbl_want("code html", picked_html(), "<pre><code>line 1\n\nline 3</code></pre>")
+  t.key(key_copy)
+  wbl_want("copied", t.clipboard(), "line 1\n\nline 3")
+  t.dispose()
+}
+
+test "blank lines: none picked where only an empty paragraph is, nor after the end" {
+  let t = wbl_rig(["alpha", "", "beta"])
+  // within the empty paragraph alone
+  t.drag(21.0, wbl_line_y(1) + 12.0, 200.0, wbl_line_y(1) + 12.0, steps=4)
+  wbl_want("empty alone", t.ctx().selected_text(), "")
+  if picked_now() is Some(_) {
+    panic("words_blank_lines_test: nothing picked where an empty paragraph alone is dragged over")
+  }
+  if picked_in_order() is Some(_) {
+    panic("words_blank_lines_test: no paragraph in order where an empty paragraph alone is dragged over")
+  }
+  // to the start of the paragraph after the empty one: none of it, nor the blank line before it
+  t.drag(21.0, wbl_line_y(0) + 12.0, 20.0, wbl_line_y(2) + 12.0, steps=4)
+  wbl_want("to the start of beta", t.ctx().selected_text(), "alpha")
+  // from the empty paragraph down: the blank line before what is picked is not copied
+  t.drag(100.0, wbl_line_y(1) + 12.0, 255.0, wbl_line_y(2) + 12.0, steps=4)
+  wbl_want("from the empty paragraph", t.ctx().selected_text(), "beta")
+  // into the empty paragraph: no blank line after what is picked
+  t.drag(21.0, wbl_line_y(0) + 12.0, 100.0, wbl_line_y(1) + 12.0, steps=4)
+  wbl_want("into the empty paragraph", t.ctx().selected_text(), "alpha")
+  t.dispose()
+}
+
+test "blank lines: dragged back above the empty paragraph, its blank line goes" {
+  let t = wbl_rig(["alpha", "", "beta"])
+  t.press_at(21.0, wbl_line_y(0) + 12.0)
+  t.move_to(120.0, wbl_line_y(1) + 12.0)
+  t.move_to(255.0, wbl_line_y(2) + 12.0)
+  wbl_want("over all", t.ctx().selected_text(), "alpha\n\nbeta")
+  t.move_to(120.0, wbl_line_y(1) + 12.0)
+  t.move_to(255.0, wbl_line_y(0) + 12.0)
+  wbl_want("back on the first", t.ctx().selected_text(), "alpha")
+  t.release(255.0, wbl_line_y(0) + 12.0)
+  wbl_want("let go", t.ctx().selected_text(), "alpha")
+  t.dispose()
+}
+
+test "blank lines: a finger's hold slid over an empty paragraph copies its blank line" {
+  let t = wbl_rig(["alpha", "", "beta"], finger=true)
+  t.press_at(30.0, wbl_line_y(0) + 12.0)
+  t.run_for(long_press_ms)
+  wbl_want("held", t.ctx().selected_text(), "alpha")
+  t.move_to(120.0, wbl_line_y(1) + 12.0)
+  t.move_to(200.0, wbl_line_y(2) + 12.0)
+  t.release(200.0, wbl_line_y(2) + 12.0)
+  wbl_want("slid", t.ctx().selected_text(), "alpha\n\nbeta")
+  t.dispose()
+}
+
+fn wbl_row(i : Int) -> String {
+  if i % 3 == 1 { "" } else { "row \{i}" }
+}
+
+test "blank lines: kept as a list scrolls them away and back, gone as the drag draws back" {
+  let keys : Array[Int] = []
+  for i in 0..<40 {
+    keys.push(i)
+  }
+  let look = view::WordsLook::of(15.0, line=22.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(page) {
+        page.width(400.0).height(140.0)
+        words_picked(page, apart=true)
+        page.scrolls_window(view::Scroll::list(), fn() { keys }, est=24.0, fn(row, i) {
+          row.height(24.0)
+          row.box(fn(b) { b.words_runs([text::plain(wbl_row(i))], ink=0x333333FFL, look=look) }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  t.check_looks(false)
+  t.draw()
+  let (x0, y0, _, h0) = match t.rect_of("row 0") {
+    Some(r) => r
+    None => panic("words_blank_lines_test: row 0 not shown")
+  }
+  // rows 0..4: "row 0", "", "row 2", "row 3", ""; to row 5's end
+  t.drag(x0 + 1.0, y0 + h0 / 2.0, 390.0, y0 + 5.0 * 24.0 + h0 / 2.0, steps=6)
+  let want = "row 0\n\nrow 2\nrow 3\n\nrow 5"
+  wbl_want("drag over rows", t.ctx().selected_text(), want)
+  t.wheel(200.0, 70.0, 300.0)
+  t.draw()
+  if t.rect_of("row 0") is Some(_) {
+    panic("words_blank_lines_test: row 0 must have scrolled away")
+  }
+  wbl_want("scrolled away", t.ctx().selected_text(), want)
+  t.wheel(200.0, 70.0, -300.0)
+  t.draw()
+  wbl_want("scrolled back", t.ctx().selected_text(), want)
+  // a drag over them, scrolled away while held, then drawn back to the first row
+  let (x0, y0, _, h0) = match t.rect_of("row 0") {
+    Some(r) => r
+    None => panic("words_blank_lines_test: row 0 not shown again")
+  }
+  t.run_for(1000.0)
+  t.press_at(x0 + 1.0, y0 + h0 / 2.0)
+  t.move_to(390.0, y0 + 5.0 * 24.0 + h0 / 2.0)
+  wbl_want("held over rows", t.ctx().selected_text(), want)
+  t.wheel(200.0, 70.0, 72.0)
+  t.draw()
+  let held = t.ctx().selected_text()
+  if !held.contains("row 0\n\nrow 2") {
+    panic("words_blank_lines_test: rows scrolled away while held keep their blank lines, got \{utf16::escape(held)}")
+  }
+  t.wheel(200.0, 70.0, -72.0)
+  t.draw()
+  let (_, y0, _, h0) = match t.rect_of("row 0") {
+    Some(r) => r
+    None => panic("words_blank_lines_test: row 0 not shown again")
+  }
+  t.move_to(390.0, y0 + h0 / 2.0)
+  wbl_want("drawn back", t.ctx().selected_text(), "row 0")
+  t.release(390.0, y0 + h0 / 2.0)
+  t.dispose()
+}
+
+test "blank lines: a table's empty cell still padded by its tab, not a line of its own" {
+  let cells = [["a", "", "c"], ["d", "e", "f"]]
+  let look = view::WordsLook::of(16.0, line=24.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      for r, row in cells {
+        for c, cell in row {
+          root.box(fn(p) {
+            p.over_xy(20.0 + c.to_double() * 100.0, wbl_line_y(r)).width(90.0)
+            p.words_runs([text::plain(cell)], ink=0x222222FFL, look=look) |> ignore
+            words_shaped(p, fn() { WordsShape::Cell(7, r, c, false) })
+          }) |> ignore
+        }
+      }
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  t.check_looks(false)
+  t.draw()
+  t.drag(21.0, wbl_line_y(0) + 12.0, 305.0, wbl_line_y(1) + 12.0, steps=4)
+  wbl_want("tsv", t.ctx().selected_text(), "a\t\tc\nd\te\tf")
+  t.dispose()
+}
+
+test "blank lines: a document copied whole keeps its blank lines between paragraphs, alone none" {
+  let code = view::NodeId::{ at: -1, gen: -1 }
+  let (words, html) = words_copied([
+    WordsCopied::{ shape: Option::None, runs: [], text: "" },
+    WordsCopied::{ shape: Some(WordsShape::Code(code)), runs: [text::plain("fn a() {")], text: "fn a() {" },
+    WordsCopied::{ shape: Some(WordsShape::Code(code)), runs: [], text: "" },
+    WordsCopied::{ shape: Some(WordsShape::Code(code)), runs: [text::plain("}")], text: "}" },
+    WordsCopied::{ shape: Option::None, runs: [], text: "" },
+  ])
+  wbl_want("whole words", words, "fn a() {\n\n}")
+  wbl_want("whole html", html, "<pre><code>fn a() {\n\n}</code></pre>")
+  let (none, none_html) = words_copied([WordsCopied::{ shape: Option::None, runs: [], text: "" }])
+  wbl_want("blank alone", none, "")
+  wbl_want("blank alone html", none_html, "")
+}
+
+test "blank lines: a finger's Select All ends on paragraphs with words, an empty one at either end no end" {
+  let t = wbl_rig(["", "alpha", "", "beta", ""], natural=true, finger=true)
+  t.press_at(30.0, wbl_line_y(1) + 12.0)
+  t.run_for(long_press_ms)
+  t.release(30.0, wbl_line_y(1) + 12.0)
+  t.key(key_select_all)
+  t.draw()
+  if !(finger_ends[0] is Some(_) && finger_ends[1] is Some(_)) {
+    panic("missing handles: start=\{finger_ends[0] is Some(_)}, end=\{finger_ends[1] is Some(_)}")
+  }
+  wbl_want("all", selected_words(), "alpha\n\nbeta")
+  t.dispose()
+}
+
+test "blank lines: an empty paragraph cut away whole, by nothing seen across or at its right edge, not copied" {
+  for width in [0.0, 40.0] {
+    let t = Tester::tree(fn(root : view::View) {
+      words_picked(root)
+      let look = view::WordsLook::of(16.0, line=24.0)
+      for i, line in ["alpha", "", "beta"] {
+        root.box(fn(holder) {
+          holder.over_xy(20.0, wbl_line_y(i)).width(if i == 1 { width } else { 240.0 }).height(24.0).clips(true)
+          holder.box(fn(p) {
+            p.over_xy(if i == 1 { width } else { 0.0 }, 0.0)
+            p.words_runs([text::plain(line)], ink=0x222222FFL, look=look)
+          })
+        }) |> ignore
+      }
+    }, w=360.0, h=260.0, platform=0, pointing=Pointing::Mouse)
+    t.check_looks(false)
+    t.draw()
+    t.drag(21.0, 32.0, 250.0, 92.0, steps=4)
+    wbl_want("hidden paragraph (clip width \{width})", selected_words(), "alpha\nbeta")
+    t.dispose()
+  }
+}
+
+test "blank lines: a cell's empty paragraph between its own a blank line of the cell, also in TSV and HTML" {
+  let parts : Array[WordsCopied] = []
+  for s in ["a", "", "b"] {
+    parts.push(WordsCopied::{shape: Some(WordsShape::Cell(1,0,0,false)), text:s, runs:[text::plain(s)]})
+  }
+  let (plain, html) = words_copied(parts)
+  wbl_want("three paragraphs in one cell", plain, "a\n\nb")
+  wbl_want("one cell html", html, "<table><tr><td>a<br><br>b</td></tr></table>")
+  parts.push(WordsCopied::{ shape: Some(WordsShape::Cell(1, 0, 1, false)), text: "", runs: [] })
+  parts.push(WordsCopied::{ shape: Some(WordsShape::Cell(1, 0, 2, false)), text: "c", runs: [text::plain("c")] })
+  parts.push(WordsCopied::{ shape: Some(WordsShape::Cell(1, 1, 0, false)), text: "", runs: [] })
+  parts.push(WordsCopied::{ shape: Some(WordsShape::Cell(1, 1, 1, false)), text: "d", runs: [text::plain("d")] })
+  let (tsv, _) = words_copied(parts)
+  // (the first cell's lines quoted; the empty cells their tabs alone)
+  wbl_want("cells as tsv", tsv, "\"a\n\nb\"\t\tc\n\td")
+}
+
+test "blank lines: code blocks apart, a quote and lists among blank lines" {
+  let a = view::NodeId::{at:1,gen:1}
+  let b = view::NodeId::{at:2,gen:1}
+  let parts : Array[WordsCopied] = []
+  let add = fn(shape : Option[WordsShape], s : String) {
+    parts.push(WordsCopied::{ shape:shape, text:s, runs:[text::plain(s)]})
+  }
+  add(Some(WordsShape::Item(1,0,a)), "outer")
+  add(Some(WordsShape::Item(2,0,b)), "inner")
+  add(Some(WordsShape::Quote(a)), "q")
+  add(Some(WordsShape::Quote(a)), "")
+  add(Some(WordsShape::Code(a)), "a")
+  add(None, "")
+  add(Some(WordsShape::Code(b)), "b")
+  let (p,h) = words_copied(parts)
+  wbl_want("mixed words",p,"outer\ninner\nq\n\na\n\nb")
+  wbl_want("mixed html",h,"<ul><li>outer<ul><li>inner</li></ul></li></ul><blockquote><p>q</p></blockquote><pre><code>a</code></pre><pre><code>b</code></pre>")
+}

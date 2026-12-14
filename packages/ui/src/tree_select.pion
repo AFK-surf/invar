@@ -1,5 +1,6 @@
 import "collections"
 import "signals"
+import "text"
 import "view"
 
 // Words of the window's tree picked with the pointer, by the same selection as an old view's paragraphs (desktop.pion):
@@ -685,6 +686,8 @@ fn tree_sels_key_now(tree : view::Tree) -> Option[TreeSelsKey] {
 
 ///|
 /// Shared visible/hit-box resolution for a selectable paragraph node; returns `None` when completely clipped/empty.
+/// A paragraph with no words (`runs`' none) as wide as them (none) is seen where its line is (picked between others:
+/// a blank line, picked_copied_in_order), though nothing of it can be pointed at.
 fn sel_target_boxes(
   tree : view::Tree,
   v : view::View,
@@ -694,6 +697,7 @@ fn sel_target_boxes(
   cw : Double,
   ch : Double,
   s : Double,
+  runs : Array[text::Run],
 ) -> Option[(Double, Double, Double, Double, Double, Double, Double, Double)] {
   let (bx0, by0, bx1, by1) = tree.seen_bounds(cid)
   let x0 = dmax(x, bx0)
@@ -705,7 +709,13 @@ fn sel_target_boxes(
     None => (x0, y0, x1, y1)
   }
   if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
+    // (where what holds it shows it: its start within what is seen across, none cut away)
+    guard cw <= 0.0 && x1 == x0 && y1 > y0 && bx1 > bx0 && x >= bx0 && x < bx1 else { return Option::None }
+    for r in runs {
+      if r.text != "" {
     return Option::None
+  }
+    }
   }
   Some((x0, y0, x1, y1, hx0, hy0, hx1, hy1))
 }
@@ -784,7 +794,7 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
   if c.runs.is_empty() || a <= 0.0 {
     return (true, Option::None)
   }
-  guard sel_target_boxes(tree, v, nid, x, y, c.w, c.h, s) is Some(boxes) else {
+  guard sel_target_boxes(tree, v, nid, x, y, c.w, c.h, s, c.runs) is Some(boxes) else {
     return (true, Option::None)
   }
   let (place, row_depth) = tree_place_with_row(v)
@@ -834,10 +844,10 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
         match tree.view_of(cid) {
           // (where its words are picked, by the picker that picks them: not where a block in it was lent another)
           Some(v) if v.lent(words_picks) is Some(scope_id) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
-            guard sel_target_boxes(tree, v, cid, x, y, cw, ch, s) is Some(boxes) else {
+            let c = tree.paint_content_at(node_at)
+            guard sel_target_boxes(tree, v, cid, x, y, cw, ch, s, c.runs) is Some(boxes) else {
               return false
             }
-            let c = tree.paint_content_at(node_at)
             let (place, row_depth, row_owner, row_path) = place_memo.place_and_row(v)
             let base = sel_words_key(view_tree_made.v, row_owner, row_path)
             // (who shows it, what it is of: what is picked of it told by them, picked_now)
