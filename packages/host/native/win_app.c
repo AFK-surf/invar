@@ -2615,8 +2615,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         // swap chain for the 180 ms active resize burst, present synchronously so bounds & GPU
         // pixels stay atomic with SetWindowPos, and schedule a single post-settle reconcile back
         // to exact (pw, ph) so partial-damage Present1 dirty rects resume immediately after resize.
+        // (never inside a frame drawn already, a tick's or one drawn at once: its want_frame above drawn next beat)
         if (ws->is_embedded_child && ws->ready_for_sync_resize && render_ready && !sizing &&
-            LOWORD(lp) > 0 && HIWORD(lp) > 0 && mb_win_embed_tick_enter(&embed_sched)) {
+            LOWORD(lp) > 0 && HIWORD(lp) > 0 && mb_win_embed_sync_draw_enter(&embed_sched, draw_depth, frame_depth)) {
           double reconcile_at = mb_now_ms() + 180.0;
           ws->embed_resize_reconcile_at = reconcile_at;
           mb_render_set_window_resizing(win_active, 1);
@@ -3669,22 +3670,17 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   return mb_render_clear_visual(wid) ? 1 : 0;
 }
 
-MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags) {
-  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || frame_depth > 0 || embed_sched.in_tick ||
-      win_render_suspended()) {
-    return 0;
-  }
-  WinSlot *w = &win_slots[wid];
-  if (!win_slot_live(w) || w->closing || !w->is_embedded_child || !w->h || IsIconic(w->h)) return 0;
-  RECT rc;
-  if (!GetClientRect(w->h, &rc) || rc.right <= 0 || rc.bottom <= 0) return 0;
-  uint64_t orig_gen = w->live_gen;
+// mb_embed_present_now_ex's frame, drawn inside the tick it entered (win_embed_sched.h mb_win_embed_sync_draw_enter):
+// 1 when presented. What it tells and draws may close the window, open another in its slot or minimize it: nothing
+// drawn then.
+static int embed_present_now_drawn(int32_t wid) {
+  uint64_t orig_gen = win_slots[wid].live_gen;
   tell_state();
   if (win_slots[wid].live_gen != orig_gen || !win_slot_live(&win_slots[wid]) || win_slots[wid].closing ||
       !win_slots[wid].h || IsIconic(win_slots[wid].h)) {
     return 0;
   }
-  w = &win_slots[wid];
+  WinSlot *w = &win_slots[wid];
   w->want_frame = 1;
   w->deferred_frame = 0;
   w->present_now = 1;
@@ -3699,13 +3695,31 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
     win_slots[wid].present_now = 0;
     win_slots[wid].present_now_ok = 0;
   }
+  return ok;
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags) {
+  if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || win_render_suspended()) return 0;
+  WinSlot *w = &win_slots[wid];
+  if (!win_slot_live(w) || w->closing || !w->is_embedded_child || !w->h || IsIconic(w->h)) return 0;
+  RECT rc;
+  if (!GetClientRect(w->h, &rc) || rc.right <= 0 || rc.bottom <= 0) return 0;
+  // (never inside a tick, a frame or a draw; a tick of its own: a WM_SIZE its frame sends back (an embedder sizing its
+  // child from the app's frame or what it is told first) draws nothing inside it, its want_frame drawn by the timer
+  // armed as it ends)
+  if (!mb_win_embed_sync_draw_enter(&embed_sched, draw_depth, frame_depth)) return 0;
+  int ok = embed_present_now_drawn(wid);
+  mb_win_embed_tick_leave(&embed_sched);
   if (ok) {
     // (its GPU work done and its composition committed with its Present either way; the compositor's next composition
     // waited for only where asked: win_embed_sched.h)
     mb_render_finish();
     if (mb_win_embed_present_now_flushes(flags)) (void)DwmFlush();
   }
+  // (a receipt that came while it drew, and a frame asked meanwhile (deferred by the tick, never posted): as a tick's
+  // end has them)
   if (presented_deferred) presented_post();
+  embed_sync_timer(0);
   return ok ? 1 : 0;
 }
 

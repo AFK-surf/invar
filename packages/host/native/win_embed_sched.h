@@ -99,6 +99,16 @@ static inline void mb_win_embed_tick_leave(MbWinEmbedSched *s) {
   s->in_tick = 0;
 }
 
+// A frame drawn at once outside the tick (mb_embed_present_now_ex, an embedded child's WM_SIZE): entered as a tick of
+// its own, so whatever it draws through (the app's frame, what it tells outside first, an embedder's SetWindowPos that
+// sends a WM_SIZE back) never draws another inside it; never entered inside a tick, inside draw_frame (`draw_depth`,
+// what it tells outside before the app's frame among it) or inside the app's frame (`frame_depth`). 1 when entered:
+// the caller leaves it (mb_win_embed_tick_leave) on every way out.
+static inline int mb_win_embed_sync_draw_enter(MbWinEmbedSched *s, int draw_depth, int frame_depth) {
+  if (draw_depth > 0 || frame_depth > 0) return 0;
+  return mb_win_embed_tick_enter(s);
+}
+
 static inline int mb_win_embed_resolve_op6_target(int embed_mode, int wid, int win_active, int max_wins,
                                                   const int *slot_live) {
   int target = (wid > 0 && wid < max_wins) ? wid : win_active;
