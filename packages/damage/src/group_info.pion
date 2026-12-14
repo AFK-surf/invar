@@ -58,6 +58,17 @@ struct GroupInfo {
   band_nums : Int64
   /// What of it a pixel shift of the canvas cannot carry (scroll_shift.pion), of its own instances.
   fixed : ShiftNote
+  /// Its own instances (all but its headers) in the order it draws them, compared one by one with another frame's
+  /// (list_shift.pion's Damage::diff_own_slice): of a group holding headers (a list) a copy; of one holding none, set
+  /// frozen (Damage::group_set), the instances given themselves (more than it holds, maybe). None of a group holding
+  /// none set otherwise, holding nothing of its own, or holding a piece (kind 12), glass, a layer, a band, something
+  /// drawn from a picture that changes as its numbers stay or whose reach cannot be told.
+  own_inst : Option[FixedArray[Float]]
+  /// What of each of those moves with the header drawing it (`moves`' bits), where any is not none (of a group holding
+  /// none, set frozen: the bits given).
+  own_moves : Option[FixedArray[Int]]
+  /// How many of its headers come before each of those (of a list).
+  own_seg : Option[FixedArray[Int]]
 }
 
 /// A header (its 12 to 15), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
@@ -186,7 +197,7 @@ fn fixed_pivot_rot_of(inst : FixedArray[Float], k : Int, o : Int, kind : Int) ->
   })
 }
 
-fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> GroupInfo {
+fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], frozen~ : Bool = false) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
   }
@@ -201,6 +212,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
   let mut glass_here = false
   let mut inked_here = false
   let mut bare_here = false
+  let mut pieces_here = false
   let glass : Array[GroupGlass] = []
   let layers : Array[Rect] = []
   let bands : Array[GroupBand] = []
@@ -312,6 +324,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
       continue
     }
     if kind == 12 {
+      pieces_here = true
       o = o + inst_size
       continue
     }
@@ -372,6 +385,61 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
   }
+  // (a list's own, copied for own_diff: nothing more of a group holding no headers, as most are, nor of one whose rows
+  // or own cannot be compared one by one (list_group_diffable, own_diff))
+  let mut own_inst : Option[FixedArray[Float]] = None
+  let mut own_moves : Option[FixedArray[Int]] = None
+  let mut own_seg : Option[FixedArray[Int]] = None
+  let own_n = n - heads.length()
+  let comparable = (heads.length() > 0 || frozen) &&
+  own_n > 0 &&
+  !pieces_here &&
+  !glass_here &&
+  glass.length() == 0 &&
+  layers.length() == 0 &&
+  bands.length() == 0 &&
+  !fixed.live &&
+  !fixed.unsafe_reach
+  if comparable && heads.length() == 0 {
+    // (a group holding no headers, set frozen: its own the instances given, not copied)
+    own_inst = Some(inst)
+    own_moves = moves
+  } else if comparable {
+    let copy = FixedArray::make(own_n * inst_size, f0)
+    let segs = FixedArray::make(own_n, 0)
+    let mut bits : Option[FixedArray[Int]] = None
+    let mut j = 0
+    let mut seen = 0
+    for k in 0..<n {
+      let o = k * inst_size
+      if inst[o + 5].to_int() == 13 {
+        seen += 1
+        continue
+      }
+      blit_floats(inst, o, copy, j * inst_size, inst_size)
+      segs[j] = seen
+      match moves {
+        Some(ms) => {
+          let m = if k < ms.length() { ms[k] } else { 0 }
+          if m != 0 {
+            match bits {
+              Some(b) => b[j] = m
+              None => {
+                let b = FixedArray::make(own_n, 0)
+                b[j] = m
+                bits = Some(b)
+              }
+            }
+          }
+        }
+        None => ()
+      }
+      j += 1
+    }
+    own_inst = Some(copy)
+    own_moves = bits
+    own_seg = Some(segs)
+  }
   GroupInfo::{
     n,
     own,
@@ -387,6 +455,9 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Gr
     heads,
     band_nums,
     fixed,
+    own_inst,
+    own_moves,
+    own_seg,
   }
 }
 

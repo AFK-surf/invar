@@ -508,9 +508,19 @@ pub fn Damage::next(
 
 /// Group `id` of a host's (`n` instances in `inst`) kept, as far as it reaches wherever it is moved; `moves`: what of
 /// each instance moves with the header drawing it (the host's bits, groups.h), none known taken as nothing but where it is.
-pub fn Damage::group_set(self : Damage, id : Int, inst : FixedArray[Float], n : Int, moves? : FixedArray[Int]) -> Unit {
+/// `frozen`: the caller never writes `inst` nor `moves` again while the group is kept, nor after it is set again or let go
+/// until the next `Damage::next` is done; a group holding no headers so set keeps them (not copied) to compare with the
+/// group a row draws instead of it, instance by instance (Damage::leaf_row_diff_try).
+pub fn Damage::group_set(
+  self : Damage,
+  id : Int,
+  inst : FixedArray[Float],
+  n : Int,
+  moves? : FixedArray[Int],
+  frozen~ : Bool = false,
+) -> Unit {
   self.set_aside(id)
-  self.groups.set(id, group_info(inst, n, moves?=moves))
+  self.groups.set(id, group_info(inst, n, moves?=moves, frozen~))
   self.occ_ok = false
 }
 

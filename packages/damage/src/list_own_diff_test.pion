@@ -1,0 +1,970 @@
+// A list's own instances (all it holds but its rows' headers: a page's figures over its rows, a table's head under them)
+// compared one by one where its rows are left where they were (Damage::own_diff): only those that changed, came, went or
+// are drawn among other rows kept drawn again; the rest of the list left. Where the list is not drawn as it was (moved,
+// clipped otherwise, cut short), or something of its own is drawn from a picture that changes as its numbers stay, all
+// of its own drawn again as before. And, frame after frame of lists whose rows and own instances come, go, change and
+// move about, every point whose pixels can differ (what is drawn over it, in order) is drawn again.
+
+fn od_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("list_own_diff_test: " + msg, loc="list_own_diff_test.pion")
+  }
+}
+
+/// A box of a list's own (kind 0, or `kind`), at (x, y), w x h, its colour by `tone`.
+fn od_box(x : Double, y : Double, w : Double, h : Double, tone : Double, kind~ : Int = 0) -> FixedArray[Float] {
+  let g = FixedArray::make(64, 0.0f)
+  g[0] = x.to_float()
+  g[1] = y.to_float()
+  g[2] = w.to_float()
+  g[3] = h.to_float()
+  g[5] = Float::from_int(kind)
+  g[8] = tone.to_float()
+  g[9] = 0.25
+  g[10] = 0.5
+  g[11] = 1.0
+  g[18] = 400.0
+  g[19] = 600.0
+  g
+}
+
+/// What a list holds, in the order it draws it: a row's header (its group `row`, `y` down the list, `x` across), or an
+/// instance of its own (`row` -1) with its bits `m`.
+struct OdItem {
+  row : Int
+  x : Double
+  y : Double
+  own : FixedArray[Float]
+  m : Int
+}
+
+fn od_row(id : Int, y : Double, x~ : Double = 0.0) -> OdItem {
+  OdItem::{ row: id, x, y, own: FixedArray::make(0, 0.0f), m: 0 }
+}
+
+fn od_own(a : FixedArray[Float], m~ : Int = 15) -> OdItem {
+  OdItem::{ row: -1, x: 0.0, y: 0.0, own: a, m }
+}
+
+/// List group `id` of `items` set, each row's header standing for all its group holds (or, where its `m` is more than
+/// none, as many as that): as many as its header stands for.
+fn od_list(d : Damage, id : Int, items : Array[OdItem]) -> Int {
+  let n = items.length()
+  let g = FixedArray::make(n * 64, 0.0f)
+  let moves = FixedArray::make(n, 15)
+  let mut span = 0
+  for i, it in items {
+    let o = i * 64
+    if it.row >= 0 {
+      let held = if it.m > 0 {
+        it.m
+      } else {
+        match d.groups.get(it.row) {
+          Some(rg) => rg.n
+          None => 1
+        }
+      }
+      span += held
+      g[o] = it.x.to_float()
+      g[o + 1] = it.y.to_float()
+      g[o + 5] = 13.0
+      g[o + 12] = Float::from_int(it.row)
+      g[o + 14] = Float::from_int(held)
+    } else {
+      span += 1
+      for s in 0..<64 {
+        g[o + s] = it.own[s]
+      }
+      moves[i] = it.m
+    }
+  }
+  d.group_set(id, g, n, moves~)
+  span
+}
+
+/// A frame: a white ground, then list `id`'s header (as many `n`) at (x, y), cut to (x0, 0, x1, 600).
+fn od_frame(id : Int, n : Int, x~ : Double = 0.0, y~ : Double = 0.0, x0~ : Double = 0.0, x1~ : Double = 400.0) -> FixedArray[Float] {
+  let a = FixedArray::make((1 + n) * 64, 0.0f)
+  a[2] = 400.0
+  a[3] = 600.0
+  a[8] = 1.0
+  a[9] = 1.0
+  a[10] = 1.0
+  a[11] = 1.0
+  a[18] = 400.0
+  a[19] = 600.0
+  let o = 64
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 5] = 13.0
+  a[o + 12] = Float::from_int(id)
+  a[o + 14] = Float::from_int(n)
+  a[o + 16] = x0.to_float()
+  a[o + 18] = x1.to_float()
+  a[o + 19] = 600.0
+  a
+}
+
+fn od_next(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+}
+
+/// Rows 10 on (`n` of them), a box 368 x 60 each, set.
+fn od_rows(d : Damage, n : Int) -> Unit {
+  for i in 0..<n {
+    d.group_set(10 + i, od_box(16.0, 0.0, 368.0, 60.0, (10 + i).to_double() / 100.0), 1, moves=FixedArray::make(1, 15))
+  }
+}
+
+/// A page: four figures at the top (their tones `t`), then eight rows 70 apart from 60, then the table's head at the
+/// foot (its tone `foot`): its own reaching from the top to the foot of the window.
+fn od_page(t : Array[Double], foot~ : Double = 0.3, more~ : Array[OdItem] = []) -> Array[OdItem] {
+  let items : Array[OdItem] = []
+  for i, tone in t {
+    items.push(od_own(od_box(10.0 + 80.0 * i.to_double(), 8.0, 40.0, 16.0, tone, kind=1)))
+  }
+  for i in 0..<8 {
+    items.push(od_row(10 + i, 40.0 + 64.0 * i.to_double()))
+  }
+  for it in more {
+    items.push(it)
+  }
+  items.push(od_own(od_box(10.0, 570.0, 380.0, 20.0, foot)))
+  items
+}
+
+fn od_area(parts : Array[(Double, Double, Double, Double)]) -> Double {
+  lr_area(parts)
+}
+
+test "list own diff: four figures of a page changing draw them alone, the rows and the head under them left" {
+  let d = Damage::new()
+  od_rows(d, 8)
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4]))
+  let _ = od_next(d, od_frame(100, n))
+  for step in 1..=30 {
+    let s = step.to_double() / 100.0
+    let n = od_list(d, 100, od_page([0.1 + s, 0.2 + s, 0.3 + s, 0.4 + s]))
+    let parts = od_next(d, od_frame(100, n))
+    od_check(!lr_whole(parts), "figures alone are not the whole " + step.to_string())
+    od_check(d.why() == 0, "no reason to draw the whole: " + d.why().to_string())
+    od_check(od_area(parts) < 0.05 * 400.0 * 600.0, "under 5% of the window: " + od_area(parts).to_string())
+    for i in 0..<4 {
+      let x = 10.0 + 80.0 * i.to_double()
+      od_check(lr_holds(parts, x, 8.0, x + 40.0, 24.0), "figure " + i.to_string() + " drawn again")
+    }
+    od_check(lr_clear(parts, 0.0, 30.0, 400.0, 600.0), "the rows and the head left")
+  }
+}
+
+test "list own diff: a figure come and the head changed draw them alone, the rows left" {
+  let d = Damage::new()
+  od_rows(d, 8)
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4]))
+  let _ = od_next(d, od_frame(100, n))
+  // (a fifth figure after the fourth, the head's tone changed)
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4, 0.5], foot=0.6))
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts) && d.why() == 0, "not the whole")
+  od_check(lr_holds(parts, 330.0, 8.0, 370.0, 24.0), "the fifth drawn")
+  od_check(lr_holds(parts, 10.0, 570.0, 390.0, 590.0), "the head drawn")
+  od_check(lr_clear(parts, 0.0, 0.0, 320.0, 30.0), "the four figures left")
+  od_check(lr_clear(parts, 0.0, 30.0, 400.0, 565.0), "the rows left")
+  // (and gone again, a figure in the middle with it)
+  let items = od_page([0.1, 0.3, 0.4], foot=0.6)
+  let n = od_list(d, 100, items)
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "figures gone are not the whole")
+  od_check(lr_holds(parts, 90.0, 8.0, 130.0, 24.0), "where the second was drawn again")
+  od_check(lr_clear(parts, 0.0, 30.0, 400.0, 600.0), "the rows and the head left")
+}
+
+test "list own diff: one of its own moved, or changed past what its hash reads as others come, draws where it was" {
+  let d = Damage::new()
+  od_rows(d, 8)
+  let box = fn(x : Double, y : Double, r : Double) -> OdItem {
+    let a = od_box(x, y, 30.0, 20.0, 0.5)
+    a[24] = r.to_float()
+    od_own(a)
+  }
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4], more=[box(300.0, 300.0, 0.0), box(100.0, 200.0, 0.0)]))
+  let _ = od_next(d, od_frame(100, n))
+  // (the first moved, as many as before)
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4], more=[box(50.0, 450.0, 0.0), box(100.0, 200.0, 0.0)]))
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "not the whole")
+  od_check(lr_holds(parts, 300.0, 300.0, 330.0, 320.0) && lr_holds(parts, 50.0, 450.0, 80.0, 470.0), "where it was and is")
+  od_check(lr_clear(parts, 90.0, 190.0, 140.0, 230.0), "the other left")
+  // (a figure come at the top, the second's corner rounded: its numbers past its hash alone differ)
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4, 0.5], more=[box(50.0, 450.0, 0.0), box(100.0, 200.0, 6.0)]))
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "not the whole")
+  od_check(lr_holds(parts, 100.0, 200.0, 130.0, 220.0), "the rounded one drawn again")
+  od_check(lr_clear(parts, 40.0, 440.0, 90.0, 480.0), "the moved one left")
+  // (and one gone from the middle: where it was)
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4, 0.5], more=[box(100.0, 200.0, 6.0)]))
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts) && lr_holds(parts, 50.0, 450.0, 80.0, 470.0), "where the gone one was")
+  od_check(lr_clear(parts, 90.0, 190.0, 140.0, 230.0) && lr_clear(parts, 0.0, 0.0, 400.0, 30.0), "the rest left")
+}
+
+test "list own diff: two of its own swapped draw both again" {
+  let d = Damage::new()
+  od_rows(d, 2)
+  let a = od_own(od_box(20.0, 300.0, 60.0, 60.0, 0.2))
+  let b = od_own(od_box(50.0, 330.0, 60.0, 60.0, 0.7))
+  let n = od_list(d, 100, [od_row(10, 0.0), od_row(11, 70.0), a, b])
+  let _ = od_next(d, od_frame(100, n))
+  let n = od_list(d, 100, [od_row(10, 0.0), od_row(11, 70.0), b, a])
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "not the whole")
+  od_check(lr_holds(parts, 20.0, 300.0, 80.0, 360.0) && lr_holds(parts, 50.0, 330.0, 110.0, 390.0), "both drawn again")
+  od_check(lr_clear(parts, 0.0, 0.0, 400.0, 140.0), "the rows left")
+}
+
+test "list own diff: one of its own drawn on the other side of a row kept is drawn again" {
+  let d = Damage::new()
+  od_rows(d, 2)
+  // (A under row 10, B over it: B put under it)
+  let a = od_own(od_box(20.0, 200.0, 40.0, 40.0, 0.2))
+  let b = od_own(od_box(40.0, 20.0, 40.0, 40.0, 0.7))
+  let n = od_list(d, 100, [a, od_row(10, 0.0), b, od_row(11, 300.0)])
+  let _ = od_next(d, od_frame(100, n))
+  let n = od_list(d, 100, [a, b, od_row(10, 0.0), od_row(11, 300.0)])
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "not the whole")
+  od_check(lr_holds(parts, 40.0, 20.0, 80.0, 60.0), "B drawn again under the row")
+  od_check(lr_clear(parts, 0.0, 150.0, 400.0, 600.0), "A and the other row left")
+  // (both rows kept, nothing of the list's own changed nor moved among them: nothing)
+  let n = od_list(d, 100, [a, b, od_row(10, 0.0), od_row(11, 300.0)])
+  let parts = od_next(d, od_frame(100, n))
+  od_check(parts.length() == 0, "set again as it was: nothing")
+}
+
+test "list own diff: turned instances, fixed and moving pivots, and a shadow are drawn as far as they reach" {
+  // (bits, the list's place across and its clip's right: a pivot that stays where it is while its box moves with the
+  // list turns it about the pivot from where the box is drawn; one turned, not cut to the screen, past the list's clip)
+  for way in [(15, 0.0, 400.0), (15 + 256, 0.0, 400.0), (15, 20.0, 400.0), (15 + 256, 0.0, 230.0), (15, 0.0, 230.0)] {
+    let (bits, fx, x1) = way
+    let d = Damage::new()
+    od_rows(d, 8)
+    let turned = fn(tone : Double) -> FixedArray[Float] {
+      let t = od_box(200.0, 300.0, 40.0, 10.0, tone)
+      t[32] = 0.5
+      t[33] = 220.0
+      t[34] = 305.0
+      t
+    }
+    let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4], more=[od_own(turned(0.2), m=bits)]))
+    let _ = od_next(d, od_frame(100, n, x=fx, x1~))
+    let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4], more=[od_own(turned(0.8), m=bits)]))
+    let parts = od_next(d, od_frame(100, n, x=fx, x1~))
+    od_check(!lr_whole(parts), "a turned one alone is not the whole")
+    // (its circle about the pivot: to the far corner of its box drawn, 2 past it)
+    let rx = 22.0 + fx
+    let rr = (rx * rx + 7.0 * 7.0).sqrt()
+    od_check(lr_holds(parts, 220.0 - rr, 305.0 - rr, 220.0 + rr, 305.0 + rr), "its circle drawn, bits " + bits.to_string())
+    od_check(lr_clear(parts, 0.0, 0.0, 400.0, 250.0) && lr_clear(parts, 0.0, 360.0, 400.0, 600.0), "the rest left")
+  }
+  let d = Damage::new()
+  od_rows(d, 8)
+  let shadow = fn(tone : Double) -> FixedArray[Float] {
+    let s = od_box(100.0, 400.0, 50.0, 20.0, tone, kind=2)
+    s[7] = 6.0
+    s
+  }
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4], more=[od_own(shadow(0.2))]))
+  let _ = od_next(d, od_frame(100, n))
+  let n = od_list(d, 100, od_page([0.1, 0.2, 0.3, 0.4], more=[od_own(shadow(0.6))]))
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "a shadow alone is not the whole")
+  // (2 + 3 x 6 + 2 past its box)
+  od_check(lr_holds(parts, 78.0, 378.0, 172.0, 442.0), "its blur drawn")
+  od_check(lr_clear(parts, 0.0, 0.0, 400.0, 370.0) && lr_clear(parts, 0.0, 450.0, 400.0, 600.0), "the rest left")
+}
+
+test "list own diff: a list moved, clipped otherwise, cut short or drawing a live picture draws all its own again" {
+  // (each: frame one, then the figures changed so)
+  for way in 0..<5 {
+    let d = Damage::new()
+    od_rows(d, 8)
+    let first = od_page([0.1, 0.2, 0.3, 0.4])
+    if way == 3 {
+      // (a picture of a native view, marked as changed)
+      let p = od_box(300.0, 300.0, 40.0, 40.0, 0.5)
+      p[20] = view_tex_base.to_float()
+      first.insert(5, od_own(p))
+    }
+    let n = od_list(d, 100, first)
+    let _ = od_next(d, od_frame(100, n))
+    let items = od_page([0.5, 0.2, 0.3, 0.4])
+    if way == 3 {
+      let p = od_box(300.0, 300.0, 40.0, 40.0, 0.5)
+      p[20] = view_tex_base.to_float()
+      items.insert(5, od_own(p))
+      d.mark_tex_dirty(view_tex_base.to_int())
+    }
+    if way == 0 {
+      // (the list 10 right, its rows 10 left in it: the rows where they were, its own not)
+      let moved : Array[OdItem] = []
+      for it in items {
+        moved.push(if it.row >= 0 { od_row(it.row, it.y, x=-10.0) } else { it })
+      }
+      let n = od_list(d, 100, moved)
+      let parts = od_next(d, od_frame(100, n, x=10.0))
+      od_check(lr_whole(parts) || lr_holds(parts, 10.0, 8.0, 400.0, 590.0), "moved: all its own")
+      continue
+    }
+    let n = od_list(d, 100, items)
+    let parts = if way == 1 {
+      od_next(d, od_frame(100, n, x1=399.0))
+    } else if way == 2 {
+      od_next(d, od_frame(100, n - 1))
+    } else {
+      od_next(d, od_frame(100, n))
+    }
+    // (way 4: as it is, the one figure alone)
+    if way == 4 {
+      od_check(!lr_whole(parts) && lr_holds(parts, 10.0, 8.0, 50.0, 24.0), "as it is: the figure alone")
+      od_check(lr_clear(parts, 60.0, 0.0, 400.0, 600.0), "as it is: the rest left")
+    } else {
+      od_check(lr_whole(parts) || lr_holds(parts, 8.0, 6.0, 392.0, 592.0), "way " + way.to_string() + ": all its own")
+    }
+  }
+}
+
+test "list own diff: a page's list set again holds a copy of its own alone; rows of no headers hold none" {
+  let d = Damage::new()
+  od_rows(d, 3000)
+  for i in 0..<3000 {
+    match d.groups.get(10 + i) {
+      Some(g) => od_check(g.own_inst is None && g.own_moves is None && g.own_seg is None, "a row holds no copy")
+      None => od_check(false, "row known")
+    }
+  }
+  let items = od_page([0.1, 0.2, 0.3, 0.4])
+  let _ = od_list(d, 100, items)
+  match d.groups.get(100) {
+    Some(g) => {
+      match g.own_inst {
+        Some(c) => od_check(c.length() == 5 * 64, "five of its own copied")
+        None => od_check(false, "its own copied")
+      }
+      match g.own_seg {
+        Some(s) => od_check(s[0] == 0 && s[3] == 0 && s[4] == 8, "the head after the eight rows")
+        None => od_check(false, "their places")
+      }
+      // (all bits 15: kept)
+      od_check(g.own_moves is Some(_), "bits kept")
+    }
+    None => od_check(false, "list known")
+  }
+  // (rows' headers alone: nothing copied)
+  let rows : Array[OdItem] = []
+  for i in 0..<8 {
+    rows.push(od_row(10 + i, 70.0 * i.to_double()))
+  }
+  let _ = od_list(d, 101, rows)
+  match d.groups.get(101) {
+    Some(g) => od_check(g.own_inst is None && g.own_moves is None && g.own_seg is None, "no own, no copy")
+    None => od_check(false, "list known")
+  }
+}
+
+// ---- frame after frame, against what is drawn at each point ----
+
+struct OdRng {
+  mut s : Int64
+}
+
+fn OdRng::below(self : OdRng, n : Int) -> Int {
+  self.s = self.s * 6364136223846793005L + 1442695040888963407L
+  let v = ((self.s >> 33) & 0x7FFFFFFFL).to_int()
+  if n <= 0 { 0 } else { v % n }
+}
+
+/// What a frame of list 100 draws, in order: each instance's reach on the window and what it is (its numbers, where it
+/// is drawn), the ground first.
+fn od_drawn(items : Array[OdItem], rows : Map[Int, FixedArray[Float]]) -> Array[(Rect, Int64)] {
+  let out : Array[(Rect, Int64)] = []
+  out.push((Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }, 1L))
+  let clip = Rect::{ x0: -reach_pad, y0: -reach_pad, x1: 400.0 + reach_pad, y1: 600.0 + reach_pad }
+  for it in items {
+    let (a, dx, dy) = if it.row >= 0 {
+      match rows.get(it.row) {
+        Some(g) => (g, it.x.to_float().to_double(), it.y.to_float().to_double())
+        None => continue
+      }
+    } else {
+      (it.own, 0.0, 0.0)
+    }
+    for k in 0..<(a.length() / 64) {
+      let r = Rect::none()
+      reach(a, k, r, cut=false)
+      if r.empty() {
+        continue
+      }
+      let m = Rect::{ x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy }
+      m.cut_to(clip)
+      if m.empty() {
+        continue
+      }
+      let h = (inst_hash(a, k) ^ dx.to_float().reinterpret_as_int().to_int64()) * fnv_prime_val
+      out.push((m, (h ^ dy.to_float().reinterpret_as_int().to_int64()) * fnv_prime_val))
+    }
+  }
+  out
+}
+
+/// What is drawn over point (x, y), in order, as one number.
+fn od_over(drawn : Array[(Rect, Int64)], x : Double, y : Double) -> Int64 {
+  let mut h = fnv_offset_val
+  for e in drawn {
+    let (r, id) = e
+    if x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1 {
+      h = (h ^ id) * fnv_prime_val
+    }
+  }
+  h
+}
+
+fn od_in_parts(parts : Array[(Double, Double, Double, Double)], x : Double, y : Double) -> Bool {
+  for p in parts {
+    let (px, py, pw, ph) = p
+    if pw < 0.0 || (x >= px && x < px + pw && y >= py && y < py + ph) {
+      return true
+    }
+  }
+  false
+}
+
+fn od_rand_own(rng : OdRng) -> OdItem {
+  let kind = if rng.below(4) == 0 { 2 } else if rng.below(2) == 0 { 1 } else { 0 }
+  let a = od_box(
+    rng.below(360).to_double(),
+    rng.below(580).to_double(),
+    (8 + rng.below(60)).to_double(),
+    (6 + rng.below(30)).to_double(),
+    rng.below(100).to_double() / 100.0,
+    kind~,
+  )
+  if kind == 2 {
+    a[7] = rng.below(6).to_double().to_float()
+  }
+  od_own(a)
+}
+
+test "list own diff: frame after frame, every point drawn otherwise is drawn again" {
+  let mut whole = 0
+  let mut said = 0
+  for seed in 0..<8 {
+    let rng = OdRng::{ s: (seed * 7919 + 17).to_int64() }
+    let d = Damage::new()
+    let rows : Map[Int, FixedArray[Float]] = Map::new()
+    for i in 0..<6 {
+      let g = od_box(16.0, 0.0, 368.0, 50.0, i.to_double() / 10.0)
+      rows.set(10 + i, g)
+      d.group_set(10 + i, g, 1, moves=FixedArray::make(1, 15))
+    }
+    let items : Array[OdItem] = []
+    for i in 0..<4 {
+      items.push(od_own(od_box(10.0 + 100.0 * i.to_double(), 8.0, 40.0, 16.0, 0.1 * i.to_double(), kind=1)))
+    }
+    for i in 0..<6 {
+      items.push(od_row(10 + i, 40.0 + 80.0 * i.to_double()))
+      if i % 2 == 1 {
+        items.push(od_rand_own(rng))
+      }
+    }
+    items.push(od_own(od_box(10.0, 570.0, 380.0, 20.0, 0.3)))
+    let n = od_list(d, 100, items)
+    let _ = od_next(d, od_frame(100, n))
+    let mut was = od_drawn(items, rows)
+    for step in 0..<40 {
+      let ops = 1 + rng.below(2)
+      for _op in 0..<ops {
+        let what = rng.below(9)
+        let at = rng.below(items.length())
+        if what == 0 || what == 1 {
+          // (one of its own recoloured)
+          if items[at].row < 0 {
+            let a = items[at].own.copy()
+            // (its colour, or its corner alone: past what its hash reads)
+            if what == 0 {
+              a[8] = (rng.below(100).to_double() / 100.0).to_float()
+            } else {
+              a[24] = rng.below(8).to_double().to_float()
+            }
+            items[at] = od_own(a, m=items[at].m)
+          }
+        } else if what == 2 {
+          if items.length() < 30 {
+            items.insert(at, od_rand_own(rng))
+          }
+        } else if what == 3 {
+          if items[at].row < 0 && items.length() > 8 {
+            let _ = items.remove(at)
+          }
+        } else if what == 4 {
+          // (one moved elsewhere in the order)
+          let it = items.remove(at)
+          items.insert(rng.below(items.length() + 1), it)
+        } else if what == 5 {
+          // (a row's group set again)
+          let id = 10 + rng.below(6)
+          let g = od_box(16.0, 0.0, 368.0, 50.0, rng.below(100).to_double() / 100.0)
+          rows.set(id, g)
+          d.group_set(id, g, 1, moves=FixedArray::make(1, 15))
+        } else if what == 6 {
+          // (a row moved down the list)
+          if items[at].row >= 0 {
+            items[at] = od_row(items[at].row, rng.below(500).to_double())
+          }
+        } else if what == 7 {
+          // (two next to each other swapped)
+          if at + 1 < items.length() {
+            let t = items[at]
+            items[at] = items[at + 1]
+            items[at + 1] = t
+          }
+        } else {
+          // (one of its own moved)
+          if items[at].row < 0 {
+            let a = items[at].own.copy()
+            a[0] = rng.below(360).to_double().to_float()
+            a[1] = rng.below(580).to_double().to_float()
+            items[at] = od_own(a, m=items[at].m)
+          }
+        }
+      }
+      let n = od_list(d, 100, items)
+      let parts = od_next(d, od_frame(100, n))
+      let now = od_drawn(items, rows)
+      if lr_whole(parts) {
+        whole += 1
+      } else {
+        said += 1
+        let mut y = 1.0
+        while y < 600.0 {
+          let mut x = 1.0
+          while x < 400.0 {
+            if od_over(was, x, y) != od_over(now, x, y) {
+              od_check(
+                od_in_parts(parts, x, y),
+                "seed " + seed.to_string() + " step " + step.to_string() + ": (" + x.to_string() + ", " + y.to_string() +
+                ") drawn otherwise, not drawn again",
+              )
+            }
+            x += 2.0
+          }
+          y += 2.0
+        }
+      }
+      was = now
+    }
+  }
+  // (most frames said by their parts, not drawn whole)
+  od_check(said > whole, "said " + said.to_string() + ", whole " + whole.to_string())
+}
+
+test "list own diff: its own one by one reach as far as all of them together, no further" {
+  let rng = OdRng::{ s: 4242L }
+  let kinds = [0, 1, 2, 3, 4, 10, 16]
+  for round in 0..<300 {
+    let n_own = 1 + rng.below(8)
+    let items : Array[OdItem] = []
+    for i in 0..<n_own {
+      let kind = kinds[rng.below(kinds.length())]
+      let a = od_box(
+        rng.below(400).to_double() - 50.0,
+        rng.below(600).to_double() - 50.0,
+        rng.below(80).to_double(),
+        rng.below(60).to_double(),
+        0.5,
+        kind~,
+      )
+      a[7] = (rng.below(6).to_double() - 1.0).to_float()
+      if kind == 0 && rng.below(3) == 0 {
+        // (a tail bubble's)
+        a[23] = -1.0
+      }
+      if rng.below(2) == 0 {
+        a[32] = (rng.below(30).to_double() / 10.0 - 1.5).to_float()
+        a[33] = rng.below(400).to_double().to_float()
+        a[34] = rng.below(600).to_double().to_float()
+        a[35] = if rng.below(2) == 0 { 1.0 } else { 0.0 }
+      }
+      let m = if rng.below(2) == 0 { 15 } else { 15 + 256 }
+      items.push(od_own(a, m~))
+      if i % 3 == 0 {
+        items.push(od_row(10, 0.0))
+      }
+    }
+    let d = Damage::new()
+    d.group_set(10, od_box(0.0, 0.0, 10.0, 10.0, 0.1), 1, moves=FixedArray::make(1, 15))
+    let _ = od_list(d, 100, items)
+    let g = match d.groups.get(100) {
+      Some(g) => g
+      None => {
+        od_check(false, "list known")
+        return
+      }
+    }
+    let own = match g.own_inst {
+      Some(o) => o
+      None => {
+        od_check(false, "its own copied")
+        return
+      }
+    }
+    let cut = round % 2 == 1
+    let at = GroupAt::{
+      id: 100,
+      first: 0,
+      n: g.n,
+      dx: rng.below(40).to_double() - 20.0,
+      dy: rng.below(40).to_double() - 20.0,
+      seg_by: 0.0,
+      shift_from: None,
+      cut,
+      clip: Rect::{ x0: 30.0, y0: 40.0, x1: 330.0, y1: 520.0 },
+    }
+    let all = Rect::none()
+    own_reach(g, at, all)
+    let one = Rect::none()
+    for i in 0..<own_count(g) {
+      let r = Rect::none()
+      own_inst_reach(own, i, own_bits(g.own_moves, i), at, r)
+      od_check(r.empty() || all.holds(r), "round " + round.to_string() + ": one past all of them")
+      one.add(r.x0, r.y0, r.x1, r.y1)
+    }
+    if !cut {
+      od_check(
+        one.x0 == all.x0 && one.y0 == all.y0 && one.x1 == all.x1 && one.y1 == all.y1,
+        "round " + round.to_string() + ": one by one as far as all of them",
+      )
+    }
+  }
+}
+
+// ---- rows drawn by another group than they were (Damage::leaf_row_diff_try) ----
+
+/// Instances `boxes` (x, y, w, h, tone) as one group's, `n` of them in an array of `room` (more, unused, past them).
+fn od_many(boxes : Array[(Double, Double, Double, Double, Double)], room~ : Int = 0) -> FixedArray[Float] {
+  let n = boxes.length()
+  let a = FixedArray::make((if room > n { room } else { n }) * 64, 0.0f)
+  for i, b in boxes {
+    let one = od_box(b.0, b.1, b.2, b.3, b.4, kind=if i == 0 { 0 } else { 1 })
+    for s in 0..<64 {
+      a[i * 64 + s] = one[s]
+    }
+  }
+  a
+}
+
+/// The head of a dashboard: a panel 368 x 440 and 320 figures on it, the first four (its KPIs) of tones `t`.
+fn od_head(t : Array[Double]) -> FixedArray[Float] {
+  let boxes : Array[(Double, Double, Double, Double, Double)] = [(16.0, 0.0, 368.0, 440.0, 0.9)]
+  for i in 0..<320 {
+    let tone = if i < 4 { t[i] } else { 0.4 }
+    boxes.push((24.0 + (i % 16).to_double() * 22.0, 8.0 + (i / 16).to_double() * 21.0, 18.0, 12.0, tone))
+  }
+  od_many(boxes)
+}
+
+/// List 100: the head's row (group `head`), then eight rows of a table (groups 10 on, 15 high) under it.
+fn od_dash(d : Damage, head : Int) -> Int {
+  let items = [od_row(head, 0.0)]
+  for i in 0..<8 {
+    items.push(od_row(10 + i, 450.0 + 18.0 * i.to_double()))
+  }
+  od_list(d, 100, items)
+}
+
+fn od_table(d : Damage) -> Unit {
+  for i in 0..<8 {
+    d.group_set(10 + i, od_box(16.0, 0.0, 368.0, 15.0, (10 + i).to_double() / 100.0), 1, moves=FixedArray::make(1, 15))
+  }
+}
+
+test "list own diff: a dashboard's head drawn by another group each tick, its KPIs changed, draws them alone" {
+  let d = Damage::new()
+  od_table(d)
+  d.group_set(34, od_head([0.1, 0.2, 0.3, 0.4]), 321, moves=FixedArray::make(321, 15), frozen=true)
+  let n = od_dash(d, 34)
+  let _ = od_next(d, od_frame(100, n))
+  let mut was = 34
+  for tick in 1..=30 {
+    let s = tick.to_double() / 100.0
+    let now = if was == 34 { 36 } else { 34 }
+    d.group_set(now, od_head([0.1 + s, 0.2 + s, 0.3 + s, 0.4 + s]), 321, moves=FixedArray::make(321, 15), frozen=true)
+    let n = od_dash(d, now)
+    d.group_drop(was)
+    let parts = od_next(d, od_frame(100, n))
+    od_check(!lr_whole(parts) && d.why() == 0, "tick " + tick.to_string() + ": not the whole, why " + d.why().to_string())
+    od_check(od_area(parts) < 0.05 * 400.0 * 600.0, "under 5% of the window: " + od_area(parts).to_string())
+    for i in 0..<4 {
+      let x = 24.0 + 22.0 * i.to_double()
+      od_check(lr_holds(parts, x, 8.0, x + 18.0, 20.0), "KPI " + i.to_string() + " drawn again")
+    }
+    od_check(lr_clear(parts, 0.0, 30.0, 400.0, 600.0) && lr_clear(parts, 120.0, 0.0, 400.0, 30.0), "the rest left")
+    was = now
+  }
+}
+
+test "list own diff: a head set not frozen is drawn again whole, its caller's array written over or not" {
+  let d = Damage::new()
+  od_table(d)
+  let buf = od_head([0.1, 0.2, 0.3, 0.4])
+  d.group_set(34, buf, 321, moves=FixedArray::make(321, 15))
+  match d.groups.get(34) {
+    Some(g) => od_check(g.own_inst is None, "nothing kept of it")
+    None => od_check(false, "known")
+  }
+  let n = od_dash(d, 34)
+  let _ = od_next(d, od_frame(100, n))
+  // (the same array written over and set as another group)
+  buf[1 * 64 + 8] = 0.9
+  d.group_set(36, buf, 321, moves=FixedArray::make(321, 15))
+  let n = od_dash(d, 36)
+  d.group_drop(34)
+  let parts = od_next(d, od_frame(100, n))
+  od_check(lr_whole(parts) || lr_holds(parts, 16.0, 0.0, 384.0, 440.0), "all of it drawn again")
+}
+
+test "list own diff: rows drawn by other groups between the same rows kept, paired in order, or not" {
+  // (rows 50 and 51 between rows 10 and 11, each of a panel and three figures)
+  let row = fn(t : Double, u : Double) -> FixedArray[Float] {
+    od_many([(16.0, 0.0, 368.0, 60.0, 0.8), (24.0, 8.0, 40.0, 12.0, t), (100.0, 8.0, 40.0, 12.0, u), (200.0, 8.0, 40.0, 12.0, 0.3)])
+  }
+  let setup = fn() -> Damage {
+    let d = Damage::new()
+    od_rows(d, 2)
+    d.group_set(50, row(0.1, 0.2), 4, moves=FixedArray::make(4, 15), frozen=true)
+    d.group_set(51, row(0.1, 0.2), 4, moves=FixedArray::make(4, 15), frozen=true)
+    let n = od_list(d, 100, [od_row(10, 0.0), od_row(50, 70.0), od_row(51, 140.0), od_row(11, 210.0)])
+    let _ = od_next(d, od_frame(100, n))
+    d
+  }
+  // (both drawn by others, a figure of each changed)
+  let d = setup()
+  d.group_set(60, row(0.5, 0.2), 4, moves=FixedArray::make(4, 15), frozen=true)
+  d.group_set(61, row(0.1, 0.6), 4, moves=FixedArray::make(4, 15), frozen=true)
+  let n = od_list(d, 100, [od_row(10, 0.0), od_row(60, 70.0), od_row(61, 140.0), od_row(11, 210.0)])
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "two rows' figures: not the whole")
+  od_check(lr_holds(parts, 24.0, 78.0, 64.0, 90.0) && lr_holds(parts, 100.0, 148.0, 140.0, 160.0), "the two figures")
+  od_check(od_area(parts) < 3000.0, "little else: " + od_area(parts).to_string())
+  // (one of them gone: the gap not alike, both drawn again whole)
+  let d = setup()
+  d.group_set(60, row(0.5, 0.2), 4, moves=FixedArray::make(4, 15), frozen=true)
+  let n = od_list(d, 100, [od_row(10, 0.0), od_row(60, 70.0), od_row(11, 210.0)])
+  let parts = od_next(d, od_frame(100, n))
+  od_check(lr_holds(parts, 16.0, 70.0, 384.0, 130.0) && lr_holds(parts, 16.0, 140.0, 384.0, 200.0), "as many no more: whole")
+  // (moved, cut short, of glass, of a live picture, or of a group not frozen: drawn again whole)
+  for way in 0..<5 {
+    let d = setup()
+    let g = row(0.5, 0.2)
+    if way == 2 {
+      g[3 * 64 + 5] = 5.0
+    } else if way == 3 {
+      g[3 * 64 + 20] = view_tex_base.to_float()
+    }
+    d.group_set(60, g, 4, moves=FixedArray::make(4, 15), frozen=way != 4)
+    let r60 = if way == 0 {
+      od_row(60, 72.0)
+    } else if way == 1 {
+      OdItem::{ ..od_row(60, 70.0), m: 3 }
+    } else {
+      od_row(60, 70.0)
+    }
+    let n = od_list(d, 100, [od_row(10, 0.0), r60, od_row(51, 140.0), od_row(11, 210.0)])
+    let parts = od_next(d, od_frame(100, n))
+    od_check(lr_whole(parts) || lr_holds(parts, 16.0, 72.0, 384.0, 130.0), "way " + way.to_string() + ": whole")
+    od_check(lr_whole(parts) || lr_clear(parts, 0.0, 205.0, 400.0, 600.0), "way " + way.to_string() + ": the rest left")
+  }
+}
+
+test "list own diff: one of its own drawn on the other side of a row drawn by another group is drawn again" {
+  let row = fn(t : Double) -> FixedArray[Float] {
+    od_many([(16.0, 0.0, 368.0, 60.0, 0.8), (24.0, 8.0, 40.0, 12.0, t)])
+  }
+  let d = Damage::new()
+  od_rows(d, 2)
+  d.group_set(50, row(0.1), 2, moves=FixedArray::make(2, 15), frozen=true)
+  let b = od_own(od_box(40.0, 100.0, 40.0, 40.0, 0.7))
+  let n = od_list(d, 100, [od_row(10, 0.0), b, od_row(50, 70.0), od_row(11, 210.0)])
+  let _ = od_next(d, od_frame(100, n))
+  // (row 50 drawn by 60, alike; B now over it)
+  d.group_set(60, row(0.1), 2, moves=FixedArray::make(2, 15), frozen=true)
+  let n = od_list(d, 100, [od_row(10, 0.0), od_row(60, 70.0), b, od_row(11, 210.0)])
+  d.group_drop(50)
+  let parts = od_next(d, od_frame(100, n))
+  od_check(!lr_whole(parts), "not the whole")
+  od_check(lr_holds(parts, 40.0, 100.0, 80.0, 140.0), "B drawn again over the row")
+  od_check(lr_clear(parts, 0.0, 0.0, 400.0, 60.0) && lr_clear(parts, 0.0, 150.0, 400.0, 600.0), "the rest left")
+}
+
+test "list own diff: three thousand rows set frozen keep their arrays, copied none" {
+  let d = Damage::new()
+  let a = od_many([(16.0, 0.0, 368.0, 20.0, 0.5), (20.0, 2.0, 30.0, 10.0, 0.1)], room=5)
+  let mv = FixedArray::make(2, 15)
+  for i in 0..<3000 {
+    d.group_set(10 + i, a, 2, moves=mv, frozen=true)
+  }
+  for i in 0..<3000 {
+    match d.groups.get(10 + i) {
+      // (the array given, room and all: not a copy)
+      Some(g) => {
+        match g.own_inst {
+          Some(x) => od_check(x.length() == 5 * 64, "the array given")
+          None => od_check(false, "kept")
+        }
+        od_check(g.own_seg is None && g.own_moves is Some(_), "its bits, no headers")
+      }
+      None => od_check(false, "known")
+    }
+  }
+}
+
+test "list own diff: frame after frame of rows drawn by other groups, every point drawn otherwise is drawn again" {
+  let mut whole = 0
+  let mut said = 0
+  for seed in 0..<8 {
+    let rng = OdRng::{ s: (seed * 104729 + 3).to_int64() }
+    let d = Damage::new()
+    let rows : Map[Int, FixedArray[Float]] = Map::new()
+    let mut next_id = 10
+    let fresh = fn() -> FixedArray[Float] {
+      let boxes : Array[(Double, Double, Double, Double, Double)] = [(16.0, 0.0, 368.0, 50.0, rng.below(10).to_double() / 10.0)]
+      for _k in 0..<(1 + rng.below(5)) {
+        boxes.push((rng.below(340).to_double(), rng.below(50).to_double(), (6 + rng.below(40)).to_double(), (4 + rng.below(20)).to_double(), rng.below(10).to_double() / 10.0))
+      }
+      od_many(boxes)
+    }
+    let items : Array[OdItem] = []
+    items.push(od_own(od_box(10.0, 8.0, 40.0, 16.0, 0.1, kind=1)))
+    for i in 0..<6 {
+      let g = fresh()
+      rows.set(next_id, g)
+      d.group_set(next_id, g, g.length() / 64, moves=FixedArray::make(g.length() / 64, 15), frozen=true)
+      items.push(od_row(next_id, 40.0 + 80.0 * i.to_double()))
+      next_id += 1
+      if i % 2 == 1 {
+        items.push(od_rand_own(rng))
+      }
+    }
+    let n = od_list(d, 100, items)
+    let _ = od_next(d, od_frame(100, n))
+    let mut was = od_drawn(items, rows)
+    for step in 0..<40 {
+      let gone : Array[Int] = []
+      for _op in 0..<(1 + rng.below(2)) {
+        let at = rng.below(items.length())
+        let what = rng.below(9)
+        if what == 8 {
+          // (two next to each other swapped)
+          if at + 1 < items.length() {
+            let t = items[at]
+            items[at] = items[at + 1]
+            items[at + 1] = t
+          }
+        } else if items[at].row >= 0 && what < 5 {
+          // (its row drawn by another group: an instance of it recoloured, rounded, come, gone or swapped)
+          let old = match rows.get(items[at].row) {
+            Some(g) => g
+            None => continue
+          }
+          let k = old.length() / 64
+          let g = if what == 2 && k < 8 {
+            let more = FixedArray::make((k + 1) * 64, 0.0f)
+            old.blit_to(more, len=k * 64, src_offset=0, dst_offset=0)
+            let one = od_box(rng.below(340).to_double(), rng.below(50).to_double(), 20.0, 10.0, 0.7, kind=1)
+            one.blit_to(more, len=64, src_offset=0, dst_offset=k * 64)
+            more
+          } else if what == 3 && k > 1 {
+            let less = FixedArray::make((k - 1) * 64, 0.0f)
+            let cut = 1 + rng.below(k - 1)
+            old.blit_to(less, len=cut * 64, src_offset=0, dst_offset=0)
+            old.blit_to(less, len=(k - 1 - cut) * 64, src_offset=(cut + 1) * 64, dst_offset=cut * 64)
+            less
+          } else {
+            let c = old.copy()
+            let i = rng.below(k)
+            if what == 4 && k > 2 {
+              let j = 1 + rng.below(k - 1)
+              for s in 0..<64 {
+                let t = c[i * 64 + s]
+                c[i * 64 + s] = c[j * 64 + s]
+                c[j * 64 + s] = t
+              }
+            } else if what == 1 {
+              c[i * 64 + 24] = rng.below(6).to_double().to_float()
+            } else {
+              c[i * 64 + 8] = (rng.below(100).to_double() / 100.0).to_float()
+            }
+            c
+          }
+          gone.push(items[at].row)
+          rows.set(next_id, g)
+          d.group_set(next_id, g, g.length() / 64, moves=FixedArray::make(g.length() / 64, 15), frozen=true)
+          items[at] = od_row(next_id, items[at].y)
+          next_id += 1
+        } else if items[at].row >= 0 && what == 5 {
+          items[at] = od_row(items[at].row, rng.below(500).to_double())
+        } else if what == 6 && items.length() < 14 {
+          let g = fresh()
+          rows.set(next_id, g)
+          d.group_set(next_id, g, g.length() / 64, moves=FixedArray::make(g.length() / 64, 15), frozen=true)
+          items.insert(at, od_row(next_id, rng.below(500).to_double()))
+          next_id += 1
+        } else if what == 7 && items.length() > 4 {
+          let it = items.remove(at)
+          if it.row >= 0 {
+            gone.push(it.row)
+          }
+        } else if items[at].row < 0 {
+          let a = items[at].own.copy()
+          a[8] = (rng.below(100).to_double() / 100.0).to_float()
+          items[at] = od_own(a, m=items[at].m)
+        }
+      }
+      let n = od_list(d, 100, items)
+      for id in gone {
+        let mut held = false
+        for it in items {
+          if it.row == id {
+            held = true
+          }
+        }
+        if !held {
+          d.group_drop(id)
+        }
+      }
+      let parts = od_next(d, od_frame(100, n))
+      let now = od_drawn(items, rows)
+      if lr_whole(parts) {
+        whole += 1
+      } else {
+        said += 1
+        let mut y = 1.0
+        while y < 600.0 {
+          let mut x = 1.0
+          while x < 400.0 {
+            if od_over(was, x, y) != od_over(now, x, y) {
+              od_check(
+                od_in_parts(parts, x, y),
+                "seed " + seed.to_string() + " step " + step.to_string() + ": (" + x.to_string() + ", " + y.to_string() +
+                ") drawn otherwise, not drawn again",
+              )
+            }
+            x += 2.0
+          }
+          y += 2.0
+        }
+      }
+      was = now
+    }
+  }
+  od_check(said > whole, "said " + said.to_string() + ", whole " + whole.to_string())
+}
