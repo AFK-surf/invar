@@ -1,0 +1,461 @@
+// A capsule (a mention, a service's link: runs on one ground) centred on its glyphs' drawn pictures
+// (Ctx::rich_ink_mids, ink_middle_y as View::words_optical_ink weighs them), its ground, its glyphs and the lines through
+// or under them on one middle; ink_middle where no glyph is drawn.
+
+import "collections"
+import "halt"
+import "hostapi"
+import "signals"
+import "text"
+import "utf16"
+import "view"
+
+fn rpi_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("zz_rich_pill_ink_test: " + msg, loc="zz_rich_pill_ink_test.pion")
+  }
+}
+
+fn rpi_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+// (a glyph's picture as a real face draws it, by its character, in points: its top over the baseline (less is
+// higher) and its height; an "@" hanging under the baseline, lower-case letters an x-height high, descenders under it,
+// capitals and figures a cap height high, a Han character a little over and under its line's)
+fn rpi_box(cp : Int) -> (Double, Double) {
+  if cp == 64 {
+    (-7.4, 9.0)
+  } else if cp == 103 || cp == 112 || cp == 121 {
+    (-5.3, 7.4)
+  } else if cp >= 97 && cp <= 122 {
+    (-5.3, 5.3)
+  } else if cp == 58 {
+    (-5.3, 5.3)
+  } else if cp >= 0x2E80 {
+    (-8.4, 9.4)
+  } else {
+    (-7.2, 7.2)
+  }
+}
+
+// (the pictures the fake host draws: by their character (rpi_box), `zoom` times larger (a host asked for glyphs larger
+// than the window's: words_zoom), or none at all (`none`); the fake's own put back by rpi_unhook)
+let rpi_was : signals::Ref[Option[(Int, FixedArray[Double]) -> Unit]] = signals::ref_new(None)
+let rpi_zoom : signals::Ref[Double] = signals::ref_new(1.0)
+let rpi_none : signals::Ref[Bool] = signals::ref_new(false)
+// (the glyphs asked of the host while `Some`: each made anew)
+let rpi_asked : signals::Ref[Option[Array[Int]]] = signals::ref_new(None)
+
+fn rpi_hook() -> Unit {
+  if rpi_was.v is Some(_) {
+    return
+  }
+  let h = hostapi::host()
+  let was = h.glyph
+  rpi_was.v = Some(was)
+  h.glyph = fn(key, out) {
+    was(key, out)
+    match rpi_asked.v {
+      Some(a) => a.push(key)
+      Option::None => ()
+    }
+    let (top, height) = rpi_box(key & 0x01FFFFFF)
+    out[2] = if rpi_none.v { 0.0 } else { 6.0 * rpi_zoom.v }
+    out[3] = if rpi_none.v { 0.0 } else { height * rpi_zoom.v }
+    out[5] = top * rpi_zoom.v
+  }
+  glyphs_forget(told=false)
+}
+
+fn rpi_unhook() -> Unit {
+  match rpi_was.v {
+    Some(was) => hostapi::host().glyph = was
+    Option::None => ()
+  }
+  rpi_was.v = None
+  rpi_zoom.v = 1.0
+  rpi_none.v = false
+  glyphs_forget(told=false)
+}
+
+fn rpi_href() -> String {
+  "https://example.com/u/1"
+}
+
+fn rpi_pill() -> Option[text::Ground] {
+  Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+}
+
+// (a run of a capsule: one link on one ground)
+fn rpi_span(s : String, scale? : Double) -> text::Run {
+  text::span(s, scale=scale.unwrap_or(1.0), link=rpi_href(), bg=0x224488FFL, ground=rpi_pill())
+}
+
+fn rpi_rich(runs : Array[text::Run]) -> Rich {
+  Rich::{ ..rft_rich(runs) }
+}
+
+// (the ink middle over the baseline of glyphs `cps` drawn as rpi_box says, at `sc`: ink_middle_y's, up more)
+fn rpi_mid(cps : Array[Int], sc : Double) -> Double {
+  let boxes : Array[(Double, Double, Double)] = []
+  for cp in cps {
+    let (top, h) = rpi_box(cp)
+    boxes.push((top, h, 6.0))
+  }
+  -ink_middle_y(boxes, sc)
+}
+
+fn rpi_cps(s : String) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut p = 0
+  while p < s.length() {
+    let (ch, next) = utf16::cursor_step(s, p)
+    p = next
+    if ch != ' ' {
+      out.push(ch.to_int())
+    }
+  }
+  out
+}
+
+// (a capsule's inks' middles, its paragraph drawn from 0 across, each line from its start)
+fn rpi_mids(r : Rich, lay : RichLayout) -> Array[Double] {
+  g().rich_ink_mids(r, lay, r.run_colors(r.color), 0.0, -1.0)
+}
+
+fn rpi_tester() -> Tester {
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=400.0, scale=3.0)
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  rpi_hook()
+  t
+}
+
+fn rpi_done(t : Tester) -> Unit {
+  rpi_unhook()
+  pop_clip()
+  t.dispose()
+}
+
+test "rich_ink_mids: a capsule's middle over its baseline by its glyphs' pictures, up more, as ink_middle_y weighs them" {
+  let t = rpi_tester()
+  // capitals alone: their pictures' middle, half a cap height up (the sign: over the baseline is more)
+  let caps = rpi_rich([rpi_span("AB"), text::plain(" after")])
+  let mids = rpi_mids(caps, layout_rich(caps, 300.0))
+  rpi_check(mids.length() == 2, "one a run: \{mids.length()}")
+  rpi_check(rpi_near(mids[0], 3.6, 1.0e-9), "capitals' middle 3.6 up: \{mids[0]}")
+  // (a run on no ground: by ink_middle, as ever)
+  rpi_check(rpi_near(mids[1], ink_middle(" after", 15.0), 1.0e-9), "a plain run by ink_middle: \{mids[1]}")
+  // an "@", lower-case letters and descenders pull it down, under the capitals' middle and ink_middle's
+  for s in ["@Alice", "@alex", "@gpy", "@a"] {
+    let r = rpi_rich([rpi_span(s)])
+    let m = rpi_mids(r, layout_rich(r, 300.0))[0]
+    let want = rpi_mid(rpi_cps(s), 3.0)
+    rpi_check(rpi_near(m, want, 1.0e-9), "\{s}: \{m}, its pictures' \{want}")
+    rpi_check(m < 3.6 && m < ink_middle(s, 15.0), "\{s} under the capitals' middle: \{m}")
+    rpi_check(m > 0.0, "\{s} still over its baseline: \{m}")
+  }
+  // a Han name by its pictures, higher than an "@" alone
+  let han = rpi_rich([rpi_span("@系统通知")])
+  let hm = rpi_mids(han, layout_rich(han, 300.0))[0]
+  rpi_check(rpi_near(hm, rpi_mid(rpi_cps("@系统通知"), 3.0), 1.0e-9), "@系统通知: \{hm}")
+  // a paragraph with no capsule: none, nothing asked of its glyphs
+  let plain = rpi_rich([text::plain("@Alice "), text::span("link", link=rpi_href())])
+  rpi_check(physical_equal(rpi_mids(plain, layout_rich(plain, 300.0)), no_ink_mids), "no capsule: none")
+  rpi_done(t)
+}
+
+test "rich_ink_mids: by ink_middle where no glyph is drawn (spaces alone, a host that draws none)" {
+  let t = rpi_tester()
+  let spaces = rpi_rich([rpi_span("   ")])
+  let sm = rpi_mids(spaces, layout_rich(spaces, 300.0))
+  rpi_check(rpi_near(sm[0], ink_middle("   ", 15.0), 1.0e-9), "spaces: \{sm[0]}")
+  rpi_none.v = true
+  glyphs_forget(told=false)
+  for s in ["@Alice", "集群监控"] {
+    let r = rpi_rich([rpi_span(s), rpi_span("99", scale=0.8)])
+    let lay = layout_rich(r, 300.0)
+    let m = rpi_mids(r, lay)
+    rpi_check(rpi_near(m[0], ink_middle(s, 15.0), 1.0e-9) && rpi_near(m[1], ink_middle("99", 12.0), 1.0e-9), "\{s} by ink_middle: \{m[0]}, \{m[1]}")
+    // (raised as before: by the two rules' difference)
+    let rises = rich_pill_rises(r, lay.run_size, m)
+    rpi_check(rpi_near(rises[1], ink_middle(s, 15.0) - ink_middle("99", 12.0), 1.0e-9), "\{s}'s status raised by the rules: \{rises[1]}")
+  }
+  rpi_done(t)
+}
+
+test "rich_ink_mids: runs of one face weighed together, an @ and a name in two runs as in one, on one baseline" {
+  let t = rpi_tester()
+  for pair in [("@", "Alice"), ("@", "系统通知"), ("@", "gpy")] {
+    let (at, name) = pair
+    let one = rpi_rich([rpi_span(at + name)])
+    let one_lay = layout_rich(one, 300.0)
+    let one_mid = rpi_mids(one, one_lay)[0]
+    let two = rpi_rich([rpi_span(at), rpi_span(name)])
+    let two_lay = layout_rich(two, 300.0)
+    let m = rpi_mids(two, two_lay)
+    rpi_check(rpi_near(m[0], one_mid, 1.0e-9) && rpi_near(m[1], one_mid, 1.0e-9), "\{at}+\{name}: \{m[0]}, \{m[1]}, as one run's \{one_mid}")
+    // (none raised off the other: one baseline)
+    rpi_check(rich_pill_rises(two, two_lay.run_size, m).is_empty(), "\{at}+\{name}: none raised")
+    rpi_check(rpi_near(two.pill_mid(two_lay.run_size, 0, 1, m), one.pill_mid(one_lay.run_size, 0, 0, one_mid_arr(one_mid)), 1.0e-9), "\{at}+\{name}: the capsule's middle")
+  }
+  rpi_done(t)
+}
+
+fn one_mid_arr(m : Double) -> Array[Double] {
+  [m]
+}
+
+test "rich_ink_mids: a smaller status in its capsule raised so its ink's middle is its title's" {
+  let t = rpi_tester()
+  for pair in [("Panel", ":80"), ("集群监控", "99"), ("@alex", "Admin")] {
+    let (title, status) = pair
+    let r = rpi_rich([rpi_span(title), rpi_span(status, scale=0.8)])
+    let lay = layout_rich(r, 300.0)
+    let m = rpi_mids(r, lay)
+    rpi_check(rpi_near(m[0], rpi_mid(rpi_cps(title), 3.0), 1.0e-9), "\{title}: \{m[0]}")
+    rpi_check(rpi_near(m[1], rpi_mid(rpi_cps(status), 3.0), 1.0e-9), "\{status}: \{m[1]}")
+    let mid = r.pill_mid(lay.run_size, 0, 1, m)
+    rpi_check(rpi_near(mid, m[0], 1.0e-9), "\{title}+\{status} centred on its title: \{mid}")
+    let rises = rich_pill_rises(r, lay.run_size, m)
+    let want = m[0] - m[1]
+    rpi_check(if want == 0.0 { rises.is_empty() } else { rpi_near(rises[1], want, 1.0e-9) && rises[0] == 0.0 }, "\{status} raised by \{want}")
+  }
+  rpi_done(t)
+}
+
+test "rich_ink_mids: drawn larger than the host makes glyphs (words_zoom), by its pictures as large as the words" {
+  let t = rpi_tester()
+  let r = rpi_rich([rpi_span("@gpy"), rpi_span("99", scale=0.8)])
+  let lay = layout_rich(r, 300.0)
+  let flat = rpi_mids(r, lay)
+  let zoom_was = words_zoom.v
+  words_zoom.v = 2.0
+  rpi_zoom.v = 2.0
+  glyphs_forget(told=false)
+  let kept_was = glyphs_kept.v
+  let zoomed = rpi_mids(r, lay)
+  words_zoom.v = zoom_was
+  rpi_check(physical_equal(glyphs_kept.v, kept_was) || (glyphs_kept.v is None && kept_was is None), "glyphs_kept as it was")
+  // (pictures twice as large over the zoom: as large as the words; the room round each, a host pixel at sc / zoom, a
+  // little more)
+  rpi_check(rpi_near(zoomed[0], flat[0], 0.25) && rpi_near(zoomed[1], flat[1], 0.25), "zoomed \{zoomed[0]}, \{zoomed[1]}; flat \{flat[0]}, \{flat[1]}")
+  rpi_done(t)
+}
+
+// (a window of one paragraph: `runs`, glyphs drawn as rpi_box says, its lines twice as high as its words (`loose`,
+// a capsule's ground well within them) or as its face makes them)
+fn rpi_view(runs : Array[text::Run], loose~ : Bool = true) -> Tester {
+  Tester::new(
+    fn(c : Ctx) {
+      c.column(w=Size::Px(300.0), fn() {
+        if loose {
+          c.rich(runs, size=15.0, line_em=2.0) |> ignore
+        } else {
+          c.rich(runs, size=15.0) |> ignore
+        }
+      }) |> ignore
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+    before=fn() { rpi_hook() },
+  )
+}
+
+// (the ink middle down the window of glyph pictures drawn between x0 and x1: weighed as ink_middle_y weighs them)
+fn rpi_drawn_mid(t : Tester, x0 : Double, x1 : Double) -> Double {
+  let boxes : Array[(Double, Double, Double)] = []
+  for gl in t.glyphs_shown() {
+    let (a, b, c, d) = gl
+    if a >= x0 && c <= x1 {
+      boxes.push((b, d - b, c - a))
+    }
+  }
+  ink_middle_y(boxes, 3.0)
+}
+
+test "a capsule's ground on its glyphs' drawn ink middle: single run, @ and name apart, title and status, light and Han" {
+  for runs in [
+    [rpi_span("@Alice")],
+    [rpi_span("@"), rpi_span("Alice")],
+    [rpi_span("@gpy")],
+    [rpi_span("@系统通知")],
+    [rpi_span("Panel"), rpi_span(":80", scale=0.8)],
+    [rpi_span("集群监控"), rpi_span("99", scale=0.8)],
+  ] {
+    let t = rpi_view(runs)
+    t.frame()
+    let grounds = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == 0x224488FFL })
+    rpi_check(grounds.length() == 1, "one ground: \{grounds.length()}")
+    let (gx, gy, gw, gh, _) = grounds[0]
+    let ink = rpi_drawn_mid(t, gx - 1.0, gx + gw + 1.0)
+    // (the glyphs set on whole device pixels: within one of the ground's middle)
+    rpi_check((gy + gh / 2.0 - ink).abs() <= 1.0 / 3.0 + 1.0e-6, "\{runs[0].text}: ground's middle \{gy + gh / 2.0}, its ink's \{ink}")
+    rpi_unhook()
+    t.dispose()
+  }
+}
+
+test "a struck status in its capsule: its line raised as far as its glyphs are" {
+  let href = rpi_href()
+  let t = rpi_view([
+    text::span("Panel", link=href, bg=0x224488FFL, ground=rpi_pill()),
+    text::span(":80", scale=0.8, strike=true, underline=true, color=0x0A0B0CFFL, link=href, bg=0x224488FFL, ground=rpi_pill()),
+    text::plain(" "),
+    text::span(":80", scale=0.8, strike=true, underline=true, color=0x0D0E0FFFL),
+  ])
+  t.frame()
+  let raised = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == 0x0A0B0CFFL })
+  let flat = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == 0x0D0E0FFFL })
+  rpi_check(raised.length() == 2 && flat.length() == 2, "a strike and an underline each: \{raised.length()}, \{flat.length()}")
+  // (the glyphs of each ":80", by where their lines are across)
+  let tops = fn(x0 : Double, x1 : Double) {
+    let mut top = 1.0e18
+    for gl in t.glyphs_shown() {
+      let (a, b, c, _) = gl
+      if a >= x0 - 0.5 && c <= x1 + 0.5 && b < top {
+        top = b
+      }
+    }
+    top
+  }
+  let glyph_rise = tops(flat[0].0, flat[0].0 + flat[0].2) - tops(raised[0].0, raised[0].0 + raised[0].2)
+  rpi_check(glyph_rise.abs() > 0.3, "its glyphs raised: \{glyph_rise}")
+  for i in 0..<2 {
+    let line_rise = flat[i].1 - raised[i].1
+    rpi_check((line_rise - glyph_rise).abs() <= 1.0 / 3.0 + 1.0e-6, "line \{i} raised by \{line_rise}, its glyphs by \{glyph_rise}")
+  }
+  rpi_unhook()
+  t.dispose()
+}
+
+test "a capsule's ground on a line as high as its words: as high as ink_middle makes it, as near its ink as the line lets it" {
+  for runs in [[rpi_span("@gpy")], [rpi_span("Panel"), rpi_span(":80", scale=0.8)], [rpi_span("@系统通知")]] {
+    // (by ink_middle: a host drawing no glyph)
+    let rule = rpi_view(runs, loose=false)
+    rpi_none.v = true
+    glyphs_forget(told=false)
+    rule.frame()
+    let rg = collections::arr_filter(rule.drawn_rects(), fn(r) { r.4 == 0x224488FFL })
+    rpi_unhook()
+    rule.dispose()
+    let t = rpi_view(runs, loose=false)
+    t.frame()
+    let tg = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == 0x224488FFL })
+    rpi_check(rg.length() == 1 && tg.length() == 1, "one ground each")
+    let (_, ry, _, rh, _) = rg[0]
+    let (gx, gy, gw, gh, _) = tg[0]
+    // (no lower: every capsule of a face as high, whatever its words)
+    rpi_check((gh - rh).abs() < 0.01, "\{runs[0].text}: as high as by ink_middle: \{gh}, \{rh}")
+    // (moved toward its ink's middle, never past it)
+    let ink = rpi_drawn_mid(t, gx - 1.0, gx + gw + 1.0)
+    let was = ry + rh / 2.0
+    let now = gy + gh / 2.0
+    rpi_check((now - ink).abs() <= (was - ink).abs() + 1.0e-6, "\{runs[0].text}: \{now} no further from its ink's \{ink} than \{was}")
+    rpi_unhook()
+    t.dispose()
+  }
+}
+
+test "rich_ink_mids: a run drawn in no ink is not weighed" {
+  let t = rpi_tester()
+  let unseen = text::span("AAAAAAAAAAAAAAAA", color=0xFFFFFF00L, link=rpi_href(), bg=0x224488FFL, ground=rpi_pill())
+  let r = rpi_rich([rpi_span("g"), unseen])
+  let lay = layout_rich(r, 400.0)
+  let m = rpi_mids(r, lay)
+  let want = rpi_mid([103], 3.0)
+  rpi_check(rpi_near(m[0], want, 1.0e-9) && rpi_near(m[1], want, 1.0e-9), "by the g alone: \{m[0]}, \{m[1]}, want \{want}")
+  // (seen, its capitals would pull it up)
+  let seen = rpi_rich([rpi_span("g"), rpi_span("AAAAAAAAAAAAAAAA")])
+  rpi_check(rpi_mids(seen, layout_rich(seen, 400.0))[0] > want + 0.5, "seen, the capitals weighed")
+  rpi_done(t)
+}
+
+test "rich_ink_mids: each glyph asked for as emit_rich_glyphs draws it, none made for it alone" {
+  let t = rpi_tester()
+  let r = rpi_rich([rpi_span("@Alice gpy")])
+  let lay = layout_rich(r, 300.0)
+  let colors = r.run_colors(r.color)
+  for ox in [10.37, 10.0, 3.71] {
+    glyphs_forget(told=false)
+    rpi_asked.v = Some([])
+    let mids = g().rich_ink_mids(r, lay, colors, ox, -1.0)
+    let asked = rpi_asked.v.unwrap_or([])
+    rpi_asked.v = Some([])
+    g().emit_rich_glyphs(r, lay, ox, 20.0, colors, 1.0, -1.0e9, 1.0e9, mids=mids)
+    let after = rpi_asked.v.unwrap_or([])
+    rpi_asked.v = None
+    rpi_check(asked.length() > 0, "at \{ox}: its glyphs asked for")
+    rpi_check(after.length() == 0, "at \{ox}: \{after.length()} glyphs made again to be drawn")
+  }
+  rpi_done(t)
+}
+
+test "ink_middle_y_each: a glyph made larger beside one that is not, each by its own pixels, whatever their order" {
+  let big = (-5.3, 7.4, 6.0, 3.0)
+  let small = (-7.2, 7.2, 6.0, 1.5)
+  let a = ink_middle_y_each([big, small])
+  let b = ink_middle_y_each([small, big])
+  rpi_check(a == b, "the same either way: \{a}, \{b}")
+  let area = fn(h : Double, w : Double, sc : Double) { (w - 2.0 / sc) * (h - 2.0 / sc) }
+  let wa = area(7.4, 6.0, 3.0)
+  let wb = area(7.2, 6.0, 1.5)
+  let want = (wa * (-5.3 + 3.7) + wb * (-7.2 + 3.6)) / (wa + wb)
+  rpi_check(rpi_near(a, want, 1.0e-9), "each by its own room: \{a}, want \{want}")
+  // (one room for all, the last's: not the same either way)
+  rpi_check(ink_middle_y([(-5.3, 7.4, 6.0), (-7.2, 7.2, 6.0)], 1.5) != ink_middle_y([(-5.3, 7.4, 6.0), (-7.2, 7.2, 6.0)], 3.0), "one room for all differs by the last")
+  rpi_check(ink_middle_y_each([(-5.3, 7.4, 6.0, 3.0)]) == ink_middle_y([(-5.3, 7.4, 6.0)], 3.0), "one glyph: ink_middle_y's")
+}
+
+test "a capsule in a node's words moved to its line's middle (words_optical): its ground moved with its glyphs" {
+  let ground = Some(text::Ground::{ room: 0.5, height: 1.2, corner: 0.6, after: 0.0 })
+  let mids : Array[(Double, Double)] = []
+  for optical in [false, true] {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(b : view::View) {
+          b
+          .words_runs([text::span("@gpy", link=rpi_href(), bg=0x224488FFL, ground=ground)], look=view::WordsLook::of(15.0, line=30.0, wrap=false))
+          .words_optical(optical)
+          |> ignore
+        }) |> ignore
+      },
+      w=200.0,
+      h=100.0,
+      scale=3.0,
+      before=fn() { rpi_hook() },
+    )
+    t.frame()
+    let grounds = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == 0x224488FFL })
+    rpi_check(grounds.length() == 1, "one ground: \{grounds.length()}")
+    let (gx, gy, gw, gh, _) = grounds[0]
+    let ink = rpi_drawn_mid(t, gx - 1.0, gx + gw + 1.0)
+    rpi_check((gy + gh / 2.0 - ink).abs() <= 1.0 / 3.0 + 1.0e-6, "optical \{optical}: ground's middle \{gy + gh / 2.0}, its ink's \{ink}")
+    mids.push((gy + gh / 2.0, ink))
+    rpi_unhook()
+    t.dispose()
+  }
+  // (moved: what is checked is seen)
+  rpi_check((mids[0].1 - mids[1].1).abs() > 0.3, "its glyphs moved by words_optical: \{mids[0].1} to \{mids[1].1}")
+}
+
+test "rich_ink_mids: no zoom to draw glyphs at (words_zoom 0): by ink_middle, nothing asked, no NaN" {
+  let t = rpi_tester()
+  let r = rpi_rich([rpi_span("@gpy"), rpi_span("99", scale=0.8)])
+  let lay = layout_rich(r, 300.0)
+  let zoom_was = words_zoom.v
+  words_zoom.v = 0.0
+  rpi_asked.v = Some([])
+  let m = rpi_mids(r, lay)
+  let asked = rpi_asked.v.unwrap_or([]).length()
+  rpi_asked.v = None
+  words_zoom.v = zoom_was
+  rpi_check(physical_equal(m, no_ink_mids), "none: by ink_middle")
+  rpi_check(asked == 0, "no glyph asked: \{asked}")
+  let mid = r.pill_mid(lay.run_size, 0, 1, m)
+  rpi_check(mid == mid && rpi_near(mid, ink_middle("@gpy", 15.0), 1.0e-9), "the capsule's middle by ink_middle: \{mid}")
+  let rises = rich_pill_rises(r, lay.run_size, m)
+  rpi_check(rises.length() == 2 && rises[1] == rises[1], "rises a number: \{rises.length()}")
+  rpi_done(t)
+}

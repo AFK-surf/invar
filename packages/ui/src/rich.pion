@@ -125,6 +125,11 @@ fn link_starts(runs : Array[text::Run], k : Int) -> Bool {
 let empty_inline_strokes : Array[text::InlineStroke] = []
 
 ///|
+/// The ink middles of a paragraph with no capsule (Ctx::rich_ink_mids): none, each run's by ink_middle. Never added to.
+// invar-process-global: immutable shared empty sentinel
+let no_ink_mids : Array[Double] = []
+
+///|
 /// A paragraph laid out: its clusters (from every run, in order), its
 /// lines, and each run's metrics.
 pub struct RichLayout {
@@ -277,13 +282,14 @@ fn Rich::pill_ref(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -
 }
 
 ///|
-/// Where capsule `k`..=`k_end`'s middle is over its line's baseline: its words' ink middle (ink_middle, by the text and
-/// size of the run it is centred on, Rich::pill_ref), as words in a button or a tag are centred.
-fn Rich::pill_mid(self : Rich, run_size : Array[Double], k : Int, k_end : Int) -> Double {
+/// Where capsule `k`..=`k_end`'s middle is over its line's baseline: its words' ink middle (that of the run it is
+/// centred on, Rich::pill_ref: as its glyphs' pictures weigh it where `mids` says, Ctx::rich_ink_mids, else ink_middle
+/// by its text and size), as words in a button or a tag are centred.
+fn Rich::pill_mid(self : Rich, run_size : Array[Double], k : Int, k_end : Int, mids : Array[Double]) -> Double {
   let j = self.pill_ref(run_size, k, k_end)
   match self.drawing_mid(j, run_size) {
     Some(mid) => mid
-    Option::None => self.run_ink_middle(j, run_size)
+    Option::None => self.run_ink_middle(j, run_size, mids)
   }
 }
 
@@ -298,28 +304,149 @@ fn Rich::drawing_mid(self : Rich, j : Int, run_size : Array[Double]) -> Option[D
 }
 
 ///|
-/// Run `j`'s ink middle over its baseline at the size `run_size` says (ink_middle, by its own text, weight and style;
-/// a drawing's as one with no words: its marks are drawn about that).
-fn Rich::run_ink_middle(self : Rich, j : Int, run_size : Array[Double]) -> Double {
+/// Run `j`'s ink middle over its baseline at the size `run_size` says: as its glyphs' pictures weigh it where `mids`
+/// says one (Ctx::rich_ink_mids), else ink_middle (by its own text, weight and style; a drawing's as one with no words:
+/// its marks are drawn about that).
+fn Rich::run_ink_middle(self : Rich, j : Int, run_size : Array[Double], mids : Array[Double]) -> Double {
+  if j < mids.length() {
+    return mids[j]
+  }
+  self.run_ink_middle_rule(j, run_size)
+}
+
+///|
+/// Run `j`'s ink middle by ink_middle alone (its own text, weight and style, at the size `run_size` says; a drawing's as
+/// one with no words).
+fn Rich::run_ink_middle_rule(self : Rich, j : Int, run_size : Array[Double]) -> Double {
   let run = self.runs[j]
   ink_middle(if run.drawing is Option::None { run.text } else { "" }, run_size[j], weight=self.run_weight(run), style=self.run_style(run))
 }
 
 ///|
-/// A capsule's ground (`g`, as high as its `ref_size` says) on a line from `top`, `line_h` high, its middle at `mid_y`:
-/// (y, height, corner). Within its line, every line as high as words alone make it: as much less above and below its
-/// middle as the nearer of the line's edges asks, as a round mark's ground is (mark_round_rect).
-fn pill_ground_rect(g : text::Ground, ref_size : Double, mid_y : Double, top : Double, line_h : Double) -> (Double, Double, Double) {
-  let half = dmax(0.0, dmin(g.height * ref_size / 2.0, dmin(mid_y - top, top + line_h - mid_y)))
-  (mid_y - half, 2.0 * half, dmin(g.corner * ref_size, half))
+/// The ink middle over its baseline of each run of a capsule in paragraph `r` laid out as `lay` (a run with a ground:
+/// Rich::pill_mid, rich_pill_rises), as its glyphs' pictures at this scale weigh it (ink_middle_y, as
+/// Ctx::words_ink_shift centres a line: lower-case letters, an "@" and descenders pull it under the capitals' middle),
+/// of the glyphs already laid out (`lay`'s keys; larger where words are drawn larger than the host makes glyphs,
+/// rich_zoomed_keys), each asked for as Ctx::emit_rich_glyphs draws it from `ox0` (each line placed in `center_in` as
+/// there, so its picture's phase is the one drawn: none made only for this), none kept by this asking, those of a run
+/// drawn in no ink (`colors`: Rich::run_colors) left out. The runs of a capsule in one face (size, weight, style)
+/// weighed together, so they keep one baseline whatever script each is in (an "@" and a name in two runs as in one); a
+/// run of another size centred on it by its own. A drawing's, and a run's with no glyph drawn (spaces alone, a host
+/// that makes none, no ink), by ink_middle. None (no_ink_mids) where the paragraph has no capsule: its runs are centred
+/// on nothing, and nothing is asked of its glyphs.
+fn Ctx::rich_ink_mids(self : Ctx, r : Rich, lay : RichLayout, colors : Array[Int64], ox0 : Double, center_in : Double) -> Array[Double] {
+  let n = r.runs.length()
+  let sc = self.scale
+  // (no zoom to draw glyphs at: by ink_middle)
+  if sc <= 0.0 || words_zoom.v <= 0.0 || lay.run_c0.length() != n || lay.run_c1.length() != n || lay.run_size.length() != n {
+    return no_ink_mids
+  }
+  let mut any = false
+  for run in r.runs {
+    if run.ground is Some(_) {
+      any = true
+      break
+    }
+  }
+  if !any {
+    return no_ink_mids
+  }
+  let out : Array[Double] = []
+  for j in 0..<n {
+    out.push(r.run_ink_middle_rule(j, lay.run_size))
+  }
+  let zoom = words_zoom.v
+  let zoomed = rich_zoomed_keys(r, lay)
+  let kept_was = glyphs_kept.v
+  glyphs_kept.v = None
+  let weighed : Array[Bool] = []
+  for _ in 0..<n {
+    weighed.push(false)
+  }
+  let mut k = 0
+  while k < n {
+    let k_end = r.pill_end(k)
+    if r.runs[k].ground is Option::None {
+      k = k_end + 1
+      continue
+    }
+    for j in k..=k_end {
+      let run = r.runs[j]
+      if weighed[j] || run.drawing is Some(_) {
+        continue
+      }
+      // (the runs of the capsule in run `j`'s face, their glyphs' pictures: top over the baseline, height, width)
+      let size = lay.run_size[j]
+      let weight = r.run_weight(run)
+      let style = r.run_style(run)
+      let face : Array[Int] = []
+      let boxes : Array[(Double, Double, Double, Double)] = []
+      for i in j..=k_end {
+        let o = r.runs[i]
+        if weighed[i] || o.drawing is Some(_) || lay.run_size[i] != size || r.run_weight(o) != weight || r.run_style(o) != style {
+          continue
+        }
+        weighed[i] = true
+        face.push(i)
+        // (no ink: not seen, not weighed)
+        if i < colors.length() && (colors[i] & 0xFFL) == 0L {
+          continue
+        }
+        for c in lay.run_c0[i]..<lay.run_c1[i] {
+          let key = lay.keys[c]
+          if key < 0 {
+            continue
+          }
+          let (base_key, z) = match zoomed {
+            Some(big) if big[c] >= 0 => (big[c], zoom)
+            _ => (key, 1.0)
+          }
+          // (its pen as emit_rich_glyphs has it: its picture the one drawn)
+          let l = lay.line_of[c]
+          let ox = if l < lay.line_w.length() { ox0 + words_line_dx(center_in, lay.line_w[l]) } else { ox0 }
+          let g = glyph(glyph_sub(base_key, ox + lay.xs[c] + lay.pre[c], sc, z), sc / zoom)
+          if g.gw <= 0.0 || g.gh <= 0.0 {
+            continue
+          }
+          // (a picture's room round its ink is the host's pixels where it is made: larger where it is made larger; each
+          // its own, a glyph made larger beside one that is not)
+          let gsc = if z == zoom { sc } else { sc / zoom }
+          boxes.push((g.oy / z, g.gh / z, g.gw / z, gsc))
+        }
+      }
+      if !boxes.is_empty() {
+        // (down from the baseline is more: over it, less)
+        let mid = -ink_middle_y_each(boxes)
+        for i in face {
+          out[i] = mid
+        }
+      }
+    }
+    k = k_end + 1
+  }
+  glyphs_kept.v = kept_was
+  out
+}
+
+///|
+/// A capsule's ground (`g`, as high as its `ref_size` says) on a line from `top`, `line_h` high, its middle at `mid_y`
+/// (its glyphs' inks' middle, Ctx::rich_ink_mids): (y, height, corner). Within its line, every line as high as words
+/// alone make it: as much less above and below as the nearer of the line's edges asks of a ground about `rule_y` (its
+/// words' middle by ink_middle, as a round mark's ground is: mark_round_rect), so capsules of one face are as high
+/// whatever their words; its middle on `mid_y` as far as its line lets it go (where `mid_y` is `rule_y`, as before).
+fn pill_ground_rect(g : text::Ground, ref_size : Double, mid_y : Double, rule_y : Double, top : Double, line_h : Double) -> (Double, Double, Double) {
+  let half = dmax(0.0, dmin(g.height * ref_size / 2.0, dmin(rule_y - top, top + line_h - rule_y)))
+  let mid = dmax(top + half, dmin(top + line_h - half, mid_y))
+  (mid - half, 2.0 * half, dmin(g.corner * ref_size, half))
 }
 
 ///|
 /// How far each run's glyphs and drawings are raised off their line's baseline (empty when none is): each run of a
-/// capsule by what puts its own ink middle (ink_middle by its own text and size; a drawing's, as one with no words:
-/// its marks are drawn about that) on the capsule's (Rich::pill_mid). A status in Latin figures beside a Chinese title
-/// is raised by the two rules' difference as well as by its smaller size.
-fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
+/// capsule by what puts its own ink middle (as its glyphs' pictures weigh it where `mids` says, Ctx::rich_ink_mids, else
+/// ink_middle by its own text and size; a drawing's, as one with no words: its marks are drawn about that) on the
+/// capsule's (Rich::pill_mid). A status in Latin figures beside a Chinese title is raised by where their inks' middles
+/// stand as well as by its smaller size; runs of one face keep one baseline.
+fn rich_pill_rises(r : Rich, run_size : Array[Double], mids : Array[Double]) -> Array[Double] {
   let out : Array[Double] = []
   if run_size.length() != r.runs.length() {
     return out
@@ -328,11 +455,11 @@ fn rich_pill_rises(r : Rich, run_size : Array[Double]) -> Array[Double] {
   while k < r.runs.length() {
     let k_end = r.pill_end(k)
     if k_end > k {
-      let mid = r.pill_mid(run_size, k, k_end)
+      let mid = r.pill_mid(run_size, k, k_end, mids)
       // (in a capsule of drawings alone, each by its own box's middle, as the capsule is centred)
       let drawings_only = r.runs[r.pill_ref(run_size, k, k_end)].drawing is Some(_)
       for j in k..=k_end {
-        let own = if drawings_only { r.drawing_mid(j, run_size).unwrap_or(0.0) } else { r.run_ink_middle(j, run_size) }
+        let own = if drawings_only { r.drawing_mid(j, run_size).unwrap_or(0.0) } else { r.run_ink_middle(j, run_size, mids) }
         let rise = mid - own
         if rise != 0.0 {
           if out.is_empty() {
@@ -2827,12 +2954,14 @@ fn Ctx::paint_rich(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
   let colors = r.run_colors(n.color)
   // grounds (code, a pressed link), then the words, then the lines through or under them; links' pieces are hit
   // targets
+  // (its capsules' inks' middles, once for its grounds, words and lines alike)
+  let mids = self.rich_ink_mids(r, lay, colors, ox, -1.0)
   self.paint_run_grounds(r, lay, ox, oy, alpha, fn(k) {
     let run = r.runs[k]
     run.link != "" && self.pressed(link_id(r.base, r.runs, k))
-  }, fn(k, x0, y0, x1, y1) { self.rich_link_target(link_id(r.base, r.runs, k), x0, y0, x1, y1, cx0, cy0, cx1, cy1) })
-  self.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1)
-  self.paint_run_lines(r, lay, ox, oy, colors, alpha)
+  }, fn(k, x0, y0, x1, y1) { self.rich_link_target(link_id(r.base, r.runs, k), x0, y0, x1, y1, cx0, cy0, cx1, cy1) }, mids)
+  self.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1, mids=mids)
+  self.paint_run_lines(r, lay, ox, oy, colors, alpha, mids=mids)
 }
 
 ///|
@@ -2870,10 +2999,14 @@ fn rich_line_x(lay : RichLayout, l : Int, ox : Double, center_in : Double) -> Do
 ///|
 /// The grounds of a paragraph's runs laid out in `lay` at (ox, oy) (code's, a label's; a link's while `pressed(k)` says
 /// run `k` is held, its pressed ground), under its words; each piece of a link's line told `piece` (its run, where it
-/// is drawn: x0, y0, x1, y1), as drawn. A ground carried on to the next line, or from the last, torn there.
-fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, pressed : (Int) -> Bool, piece : (Int, Double, Double, Double, Double) -> Unit, center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double) -> Unit {
+/// is drawn: x0, y0, x1, y1), as drawn. A ground carried on to the next line, or from the last, torn there. A
+/// capsule's centred on its inks' middles `mids` (Ctx::rich_ink_mids, the caller's: as its glyphs and lines are raised
+/// by, with the inks they are drawn in).
+fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, pressed : (Int) -> Bool, piece : (Int, Double, Double, Double, Double) -> Unit, mids : Array[Double], center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double, ink_dy? : Double) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
   let bstart = block_start.unwrap_or(0)
+  // (how far its words are drawn under where they are laid out, words_optical: a capsule's ground goes with them)
+  let ink_dy = ink_dy.unwrap_or(0.0)
 
   let mut k = 0
   while k < r.runs.length() {
@@ -2908,7 +3041,8 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         }
         let tail_after = r.run_room(r.runs[k_end], lay.run_size[k_end]).1
         // (its middle over each line's baseline, once for all its lines)
-        let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.run_size, k, k_end) } else { 0.0 }
+        let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.run_size, k, k_end, mids) } else { 0.0 }
+        let rule_mid = if run.ground is Some(_) { r.pill_mid(lay.run_size, k, k_end, no_ink_mids) } else { 0.0 }
         let mut c = c_start
         while c < c_end {
           let l = lay.line_of[c]
@@ -2927,7 +3061,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           let (by, bh, corner) = match run.ground {
             Option::None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
             // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its line)
-            Some(g) => pill_ground_rect(g, ref_size, base - pill_mid, top, lay.line_h[l])
+            Some(g) => pill_ground_rect(g, ref_size, base + ink_dy - pill_mid, base - rule_mid, top, lay.line_h[l])
           }
           if from || on {
             let tooth = torn_tooth(bh)
@@ -2960,7 +3094,8 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
       continue
     }
     // (its middle over each line's baseline, once for all its lines)
-    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.run_size, k, k) } else { 0.0 }
+    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.run_size, k, k, mids) } else { 0.0 }
+    let rule_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.run_size, k, k, no_ink_mids) } else { 0.0 }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
@@ -2987,7 +3122,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         // capsule of many runs is (pill_ground_rect)
         let (by, bh, corner) = match run.ground {
           Option::None => (base - a - 1.0, a + d + 2.0, dmin(3.0, (a + d) / 2.0))
-          Some(g) => pill_ground_rect(g, lay.run_size[k], base - pill_mid, top, lay.line_h[l])
+          Some(g) => pill_ground_rect(g, lay.run_size[k], base + ink_dy - pill_mid, base - rule_mid, top, lay.line_h[l])
         }
         if (from || on) && !(pressed && r.run_bg(run) == 0L) {
           let tooth = torn_tooth(bh)
@@ -3009,12 +3144,16 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
 ///|
 /// The lines through or under a paragraph's runs laid out in `lay` at (ox, oy) (strike, underline), in their inks
 /// (`colors`), over its words: a code run's room either side, a label's after it, not under them.
-fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, center_in? : Double) -> Unit {
+fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, center_in? : Double, mids? : Array[Double]) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
 
   let sc = self.scale
-  // (a capsule's runs raised as their glyphs are: rich_pill_rises)
-  let rises = rich_pill_rises(r, lay.run_size)
+  // (a capsule's runs raised as their glyphs are: rich_pill_rises, by the same inks' middles)
+  let mids = match mids {
+    Some(m) => m
+    Option::None => self.rich_ink_mids(r, lay, colors, ox0, center_in)
+  }
+  let rises = rich_pill_rises(r, lay.run_size, mids)
   for k, run in r.runs {
     if !run.strike && !run.underline {
       continue
@@ -3086,15 +3225,20 @@ fn link_piece(c : Ctx, id : Int, x : Double, y : Double) -> (Double, Double, Dou
 /// (`colors`), as opaque as `alpha`, those of lines between `cy0` and `cy1`: set on the pixels where they are made, and
 /// each told to `unplaced` where it is before that (instance, x, the line's baseline, the glyph's own offset down), for
 /// what places it again elsewhere (a node's words, view_blit), as emit_text tells its own.
-fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : UnplacedGlyphs, center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double) -> Unit {
+fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced? : UnplacedGlyphs, center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double, mids? : Array[Double]) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
   let bstart = block_start.unwrap_or(0)
 
   let sc = self.scale
   let zoom = words_zoom.v
   let zoomed = rich_zoomed_keys(r, lay)
-  // (a capsule's words and marks raised to its middle: rich_pill_rises)
-  let rises = rich_pill_rises(r, lay.run_size)
+  // (a capsule's words and marks raised to its middle: rich_pill_rises, by its inks' middles, the caller's where its
+  // ground and lines are drawn by the same)
+  let mids = match mids {
+    Some(m) => m
+    Option::None => self.rich_ink_mids(r, lay, colors, ox, center_in)
+  }
+  let rises = rich_pill_rises(r, lay.run_size, mids)
   let ox0 = ox
   let rn = lay.starts.length()
   if paint_phase.v == 1 && rn >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {

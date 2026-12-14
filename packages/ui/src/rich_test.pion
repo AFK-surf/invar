@@ -477,7 +477,15 @@ test "a capsule's ground is centred on its words' ink middle and drawn within it
   let (_, gy, _, gh, _) = grounds[0]
   let l = rl.line_of[rl.run_c0[2]]
   let base = rl.line_y[l] + rl.line_base[l]
-  rk_check(((gy + gh / 2.0) - (base - ink_middle("Panel", 10.0))).abs() < 0.01, "centre \{gy + gh / 2.0}, base \{base}")
+  // (as high as its words' middle by ink_middle lets it be within its line, its middle on its glyphs' pictures' ink
+  // middle as far as its line lets it go, Ctx::rich_ink_mids: the fake draws each a 10 point box on its baseline, its
+  // middle 5 up; by real glyphs: zz_rich_pill_ink_test)
+  let (top, lh) = (rl.line_y[l], rl.line_h[l])
+  let rule_y = base - ink_middle("Panel", 10.0)
+  let half = dmin(8.0, dmin(rule_y - top, top + lh - rule_y))
+  let want = dmax(top + half, dmin(top + lh - half, base - 5.0))
+  rk_check((gh - 2.0 * half).abs() < 0.01, "as high as by ink_middle: \{gh}, \{2.0 * half}")
+  rk_check(((gy + gh / 2.0) - want).abs() < 0.01, "centre \{gy + gh / 2.0}, want \{want}, base \{base}")
   rk_check(gh > 0.0 && gh <= 16.0, "no taller than its ground's 1.6 em: \{gh}")
   rk_check(gy >= rl.line_y[l] - 0.01 && gy + gh <= rl.line_y[l] + rl.line_h[l] + 0.01, "ground \{gy}+\{gh} in line \{rl.line_y[l]}+\{rl.line_h[l]}")
 }
@@ -617,7 +625,9 @@ test "a struck status raised in its capsule: its line struck through where its g
   let flat = rk_grounds(t, 0x0D0E0FFFL)
   rk_check(raised.length() == 1, "one raised strike")
   rk_check(flat.length() == 1, "one flat strike")
-  let rise = ink_middle("Panel", 10.0) - ink_middle(":80", 8.0)
+  // (raised as far as its glyphs, by their pictures' ink middles, Ctx::rich_ink_mids: the fake's are alike, a 10 point
+  // box on the baseline, so none; a status's pictures raised as far as its lines: zz_rich_pill_ink_test)
+  let rise = 0.0
   rk_check(((flat[0].1 - raised[0].1) - rise).abs() < 0.51, "raised by \{flat[0].1 - raised[0].1}, its glyphs by \{rise}")
 }
 
@@ -659,7 +669,7 @@ test "a chat reference's @ stays on the line of its title, a plain @ or one endi
 ///|
 /// A paragraph of `runs` at `size` in a face with Noto Sans CJK's figures, as Android's: an ascent of 1.16 em, a
 /// descent of 0.288 em, lines 1.448 em high; a cap height of 0.7 em at 400, 0.75 em at 700. `check` is given it drawn.
-fn rk_noto(runs : Array[text::Run], size : Double, check : (Tester) -> Unit) -> Unit {
+fn rk_noto(runs : Array[text::Run], size : Double, check : (Tester) -> Unit, no_glyphs~ : Bool = false) -> Unit {
   let on = signals::ref_new(false)
   let t = Tester::new(
     fn(c : Ctx) {
@@ -685,9 +695,18 @@ fn rk_noto(runs : Array[text::Run], size : Double, check : (Tester) -> Unit) -> 
   }
   host.font_cap_height = Some(fn(sz, weight, _) { if weight >= 700 { sz * 0.75 } else { sz * 0.7 } })
   words_forgotten()
+  // (a host that draws no glyph: its words centred by ink_middle, Ctx::rich_ink_mids)
+  if no_glyphs {
+    rpi_hook()
+    rpi_none.v = true
+    glyphs_forget(told=false)
+  }
   on.v = true
   t.frame()
   check(t)
+  if no_glyphs {
+    rpi_unhook()
+  }
   host.font_metrics = metrics_was
   host.font_cap_height = cap_was
   words_forgotten()
@@ -695,16 +714,16 @@ fn rk_noto(runs : Array[text::Run], size : Double, check : (Tester) -> Unit) -> 
 }
 
 ///|
-/// The middle of the one ground of a paragraph starting `first`, its run `k`'s line's baseline, and whether the ground
-/// is within that line.
-fn rk_ground_at(t : Tester, first : String, k : Int) -> (Double, Double, Bool) {
+/// The middle of the one ground of a paragraph starting `first`, its run `k`'s line's baseline, whether the ground
+/// is within that line, and whether it is held by one of the line's edges.
+fn rk_ground_at(t : Tester, first : String, k : Int) -> (Double, Double, Bool, Bool) {
   let rl = rk_rich(t, first)
   let grounds = rk_grounds(t, 0x224488FFL)
   rk_check(grounds.length() == 1, "\{first}: one ground, got \{grounds.length()}")
   let (_, gy, _, gh, _) = grounds[0]
   let l = rl.line_of[rl.run_c0[k]]
   let top = rl.line_y[l]
-  (gy + gh / 2.0, top + rl.line_base[l], gh > 0.0 && gy >= top - 0.01 && gy + gh <= top + rl.line_h[l] + 0.01)
+  (gy + gh / 2.0, top + rl.line_base[l], gh > 0.0 && gy >= top - 0.01 && gy + gh <= top + rl.line_h[l] + 0.01, gy <= top + 0.01 || gy + gh >= top + rl.line_h[l] - 0.01)
 }
 
 ///|
@@ -714,9 +733,11 @@ test "a ground of one run is centred on its words' ink middle as one of many run
     for size in [17.0, 22.0] {
       let mut one_mid = 0.0
       rk_noto([text::plain("see "), text::span(title, link=href, bg=0x224488FFL, ground=rk_pill())], size, fn(t) {
-        let (mid, base, within) = rk_ground_at(t, "see", 1)
-        let want = base - ink_middle(title, size)
-        rk_check((mid - want).abs() < 0.01, "\{title} at \{size}, one run: centre \{mid}, ink middle \{want}")
+        let (mid, base, within, held) = rk_ground_at(t, "see", 1)
+        // (on its glyphs' pictures' ink middle, Ctx::rich_ink_mids, as far as its line lets it go: the fake draws each
+        // a 10 point box on its baseline)
+        let want = base - 5.0
+        rk_check((mid - want).abs() < 0.01 || held, "\{title} at \{size}, one run: centre \{mid}, ink middle \{want}")
         rk_check(within, "\{title} at \{size}, one run: its ground within its line")
         one_mid = mid - base
       })
@@ -728,7 +749,7 @@ test "a ground of one run is centred on its words' ink middle as one of many run
         ],
         size,
         fn(t) {
-          let (mid, base, within) = rk_ground_at(t, "see", 2)
+          let (mid, base, within, _) = rk_ground_at(t, "see", 2)
           rk_check((mid - base - one_mid).abs() < 0.01, "\{title} at \{size}: many runs' centre \{mid - base} as one's \{one_mid}")
           rk_check(within, "\{title} at \{size}, many runs: its ground within its line")
         },
@@ -738,15 +759,15 @@ test "a ground of one run is centred on its words' ink middle as one of many run
 }
 
 ///|
-test "a ground is centred by its words' own weight's cap height, of one run and of many" {
+test "a ground is centred by its words' own weight's cap height, of one run and of many, where the host draws no glyph" {
   let href = "https://example.com/u/lin"
   for weight in [400, 700] {
     let want_mid = if weight >= 700 { 0.375 * 22.0 } else { 0.35 * 22.0 }
     rk_noto([text::plain("see "), text::span("@sample", weight=weight, link=href, bg=0x224488FFL, ground=rk_pill())], 22.0, fn(t) {
-      let (mid, base, within) = rk_ground_at(t, "see", 1)
+      let (mid, base, within, _) = rk_ground_at(t, "see", 1)
       rk_check((base - mid - want_mid).abs() < 0.01, "one run at \{weight}: \{base - mid}, want \{want_mid}")
       rk_check(within, "one run at \{weight}: within its line")
-    })
+    }, no_glyphs=true)
     rk_noto(
       [
         text::plain("see "),
@@ -756,9 +777,10 @@ test "a ground is centred by its words' own weight's cap height, of one run and 
       ],
       22.0,
       fn(t) {
-        let (mid, base, _) = rk_ground_at(t, "see", 2)
+        let (mid, base, _, _) = rk_ground_at(t, "see", 2)
         rk_check((base - mid - want_mid).abs() < 0.01, "many runs at \{weight}: \{base - mid}, want \{want_mid}")
       },
+      no_glyphs=true,
     )
   }
 }
@@ -797,7 +819,7 @@ test "a ground of drawings alone is centred on what they draw, of one run and of
   ]
   for runs in [one, two] {
     rk_noto(runs, 22.0, fn(t) {
-      let (mid, base, within) = rk_ground_at(t, "see", 1)
+      let (mid, base, within, _) = rk_ground_at(t, "see", 1)
       let drawn = rk_drawn_mid(t, ink)
       rk_check((mid - drawn).abs() < 0.5, "\{runs.length() - 1} drawings: ground's middle \{mid}, drawn \{drawn}")
       rk_check((mid - base).abs() < 0.01, "\{runs.length() - 1} drawings: on the baseline as the square's middle is: \{mid - base}")
