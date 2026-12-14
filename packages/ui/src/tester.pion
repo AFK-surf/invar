@@ -3497,10 +3497,12 @@ pub fn Tester::glyphs_seen(self : Tester) -> Array[(Double, Double, Double, Doub
   ignore(self)
   let c = g()
   let a = c.inst
+  // (what is drawn in an offscreen layer hides at that layer's opacity: InstLayers)
+  let layers = inst_layers(a, c.ninst)
   let out = []
   for k in 0..<c.ninst {
     let b = k * inst_size
-    if (a[b + 5] == 1.0f || a[b + 5] == 7.0f) && a[b + 11] > 0.0f {
+    if (a[b + 5] == 1.0f || a[b + 5] == 7.0f) && a[b + 11].to_double() * layers.alpha_of(k) > 0.0 {
       if inst_owners_kept() && k < inst_owners.mark.length() && inst_owners.mark[k] == particle_inst_mark {
         continue
       }
@@ -3517,7 +3519,7 @@ pub fn Tester::glyphs_seen(self : Tester) -> Array[(Double, Double, Double, Doub
         // (none of it seen past its clip's rounded corner: in_inst_clip)
         let mut hidden = !in_inst_clip(a, b, px, py)
         for j in (k + 1)..<c.ninst {
-          if words_over_hides(a, j, px, py) {
+          if words_over_hides(a, j, px, py, layer=layers.alpha_over(j, k)) {
             hidden = true
             break
           }

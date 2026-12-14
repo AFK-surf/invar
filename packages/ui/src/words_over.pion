@@ -132,18 +132,96 @@ fn Ctx::words_over_words(self : Ctx, i : Int) -> String {
 }
 
 ///|
+/// The offscreen layers a frame's instances are drawn in (view_host's `PUSH_BLUR_LAYER` 14 and `POP_BLUR_LAYER` 15: a
+/// `View::group_alpha` below 1 or a blur given a GPU layer). What lies between a push and its pop is drawn at its
+/// opacity within the layer (reset to 1 at the push), and the layer is laid over what is under it at its pop's opacity
+/// (`a[b + 11]`), nested layers each at theirs. A group alpha drawn by multiplying instead (view_host's fallback past
+/// its GPU layers, or over a backdrop) leaves no marker and is already in each instance's own opacity. A layer paused
+/// and resumed round what is raised over a scrim is two layers here, as the renderers composite it.
+struct InstLayers {
+  // (the innermost layer each instance is drawn in, -1 none)
+  of : FixedArray[Int]
+  // (each layer's push instance)
+  push : Array[Int]
+  // (each layer's opacity laid over what is under it: its pop's, 1 where it has none)
+  alpha : Array[Double]
+  // (the layer each is in, -1 none)
+  up : Array[Int]
+}
+
+///|
+/// The layers of the first `n` instances of `a` (see InstLayers). A push with no pop counts as opacity 1 and a pop
+/// with nothing open is passed over: neither hides more than an instance's own opacity says.
+fn inst_layers(a : FixedArray[Float], n : Int) -> InstLayers {
+  let n = if n * inst_size <= a.length() { n } else { a.length() / inst_size }
+  let of = FixedArray::make(if n > 0 { n } else { 0 }, -1)
+  let push : Array[Int] = []
+  let alpha : Array[Double] = []
+  let up : Array[Int] = []
+  let mut open = -1
+  for k in 0..<n {
+    let kind = a[k * inst_size + 5]
+    if kind == 14.0f {
+      of[k] = open
+      push.push(k)
+      alpha.push(1.0)
+      up.push(open)
+      open = push.length() - 1
+    } else if kind == 15.0f {
+      if open >= 0 {
+        let v = a[k * inst_size + 11].to_double()
+        // (NaN: as opaque as before)
+        alpha[open] = if v == v { dclamp(v, 0.0, 1.0) } else { 1.0 }
+        open = up[open]
+      }
+      of[k] = open
+    } else {
+      of[k] = open
+    }
+  }
+  InstLayers::{ of, push, alpha, up }
+}
+
+///|
+/// How opaque the layers instance `k` is drawn in make it, all of them: its own opacity times this is what is seen.
+fn InstLayers::alpha_of(self : InstLayers, k : Int) -> Double {
+  let mut l = if k >= 0 && k < self.of.length() { self.of[k] } else { -1 }
+  let mut m = 1.0
+  while l >= 0 {
+    m = m * self.alpha[l]
+    l = self.up[l]
+  }
+  m
+}
+
+///|
+/// How opaque the layers instance `j` is drawn in make it over instance `under` drawn before it: those `under` is not
+/// in (pushed after it). Within a layer they share, `j` lies over `under` at its own opacity, the layer laid over both.
+fn InstLayers::alpha_over(self : InstLayers, j : Int, under : Int) -> Double {
+  let mut l = if j >= 0 && j < self.of.length() { self.of[j] } else { -1 }
+  let mut m = 1.0
+  while l >= 0 && self.push[l] > under {
+    m = m * self.alpha[l]
+    l = self.up[l]
+  }
+  m
+}
+
+///|
 /// How much of what is drawn under it instance `j` hides at (`px`, `py`), 0 to 1: none where it does not lie there, all
-/// for a picture or glass, else its fill's opacity there (a fade towards a cut included).
-fn words_over_cover(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Double {
+/// for a picture or glass, else its fill's opacity there (a fade towards a cut included); each times `layer`, how
+/// opaque the offscreen layers it is drawn in make it over what is under it (InstLayers::alpha_over, 1 none).
+fn words_over_cover(a : FixedArray[Float], j : Int, px : Double, py : Double, layer? : Double) -> Double {
+  let layer = layer.unwrap_or(1.0)
   let gval = ground_kind(a, j, px, py)
   if gval == -1.0 {
     return 0.0
   }
   let b = j * inst_size
   if gval < -1.5 || a[b + 5] == 5.0f || a[b + 5] == 6.0f {
-    return 1.0
+    return dclamp(layer, 0.0, 1.0)
   }
-  let cov = gval * inst_fade_at(a, b, px, py)
+  let cov = gval * inst_fade_at(a, b, px, py) * layer
   // (NaN: hides nothing, as before)
   if cov > 0.0 { dclamp(cov, 0.0, 1.0) } else { 0.0 }
 }
@@ -152,9 +230,10 @@ fn words_over_cover(a : FixedArray[Float], j : Int, px : Double, py : Double) ->
 // less a Float32's rounding of it, an opacity of 0.9 being kept as 0.89999998; far below an 8-bit alpha's step, 1/255)
 
 ///|
-/// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass.
-fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) -> Bool {
-  words_over_cover(a, j, px, py) >= words_over_hides_least
+/// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass (each
+/// times `layer`, as words_over_cover).
+fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double, layer? : Double) -> Bool {
+  words_over_cover(a, j, px, py, layer=layer.unwrap_or(1.0)) >= words_over_hides_least
 }
 
 ///|
@@ -162,27 +241,62 @@ fn words_over_hides(a : FixedArray[Float], j : Int, px : Double, py : Double) ->
 /// clip's rounded corners too (in_inst_clip: words in a frame cut round, a theme's circle opening, are none past its
 /// curve), and what is drawn between them there and over both lets through more than a tenth of `k1`. Covers stack
 /// as light through them does (Porter-Duff over: what passes is the product of each one's 1 - cover), so a 0.86 scrim
-/// under a 0.40 card hides (1 - 0.14 × 0.60 = 0.916) though neither alone does. Only `k1`'s needs counting: all that
-/// lies over `k2` lies over `k1` too, so `k1` is never seen more than `k2`.
-fn Ctx::words_over_both_seen(self : Ctx, k1 : Int, k2 : Int, px : Double, py : Double) -> Bool {
+/// under a 0.40 card hides (1 - 0.14 × 0.60 = 0.916) though neither alone does. Without offscreen layers only `k1`'s
+/// needs counting: all that lies over `k2` lies over `k1` too, so `k1` is never seen more than `k2`; where `k2` is in a
+/// layer `k1` is not (`layers`), `k2`'s own is counted as well.
+fn Ctx::words_over_both_seen(self : Ctx, k1 : Int, k2 : Int, px : Double, py : Double, layers : InstLayers) -> Bool {
   if !in_inst_clip(self.inst, k1 * inst_size, px, py) || !in_inst_clip(self.inst, k2 * inst_size, px, py) {
     return false
   }
-  words_over_seen_through(self.inst, self.ninst, k1, k2, px, py)
+  if !words_over_seen_through(self.inst, self.ninst, k1, k2, px, py) {
+    return false
+  }
+  // (in a layer `k1` is not in, what lies over `k2` there no longer lies over `k1` as much: `k2` hidden in its own
+  // layer by a ground drawn after it there is not seen, though `k1` is)
+  layers.alpha_over(k2, k1) >= 1.0 || words_over_seen_through(self.inst, self.ninst, k2, -1, px, py)
+}
+
+///|
+/// The opacity offscreen layer pop `j` (kind 15) lays its layer over what is under it at: its `a[b + 11]`, NaN as
+/// opaque.
+fn words_over_pop_alpha(a : FixedArray[Float], j : Int) -> Double {
+  let v = a[j * inst_size + 11].to_double()
+  if v == v { dclamp(v, 0.0, 1.0) } else { 1.0 }
 }
 
 ///|
 /// Whether instances `k1 + 1` to `n` (`k2` aside) together let through more than a tenth of what `k1` draws at
 /// (`px`, `py`): what passes is the product of each one's 1 - cover (words_over_cover), any one hiding alone ending it.
+/// An offscreen layer pushed after `k1` (kind 14 to its pop, 15) is composited as the renderers do: what lies in it
+/// stacks within it first, at most whole, and the layer then covers by that times its pop's opacity, never more than
+/// it; a layer `k1` is in ends at its pop, what follows lying over it whole; a push never popped counts as opaque.
 fn words_over_seen_through(a : FixedArray[Float], n : Int, k1 : Int, k2 : Int, px : Double, py : Double) -> Bool {
   let through_least = 1.0 - words_over_hides_least
+  let n = if n * inst_size <= a.length() { n } else { a.length() / inst_size }
   let mut through = 1.0
+  // (what passes within each layer pushed after k1 and still open, the innermost last)
+  let inner : Array[Double] = []
   for j in (k1 + 1)..<n {
-    if j == k2 {
+    let kind = a[j * inst_size + 5]
+    let cov = if kind == 14.0f {
+      inner.push(1.0)
+      continue
+    } else if kind == 15.0f {
+      match inner.pop() {
+        Some(t) => (1.0 - t) * words_over_pop_alpha(a, j)
+        Option::None => continue
+      }
+    } else if j == k2 {
+      continue
+    } else {
+      words_over_cover(a, j, px, py)
+    }
+    if cov <= 0.0 {
       continue
     }
-    let cov = words_over_cover(a, j, px, py)
-    if cov <= 0.0 {
+    if !inner.is_empty() {
+      let top = inner.length() - 1
+      inner[top] = inner[top] * (1.0 - dmin(cov, 1.0))
       continue
     }
     if cov >= words_over_hides_least {
@@ -193,7 +307,11 @@ fn words_over_seen_through(a : FixedArray[Float], n : Int, k1 : Int, k2 : Int, p
       return false
     }
   }
-  true
+  // (a push never popped: opaque, all it holds over k1 as it is)
+  for t in inner {
+    through = through * t
+  }
+  through > through_least
 }
 
 ///|
@@ -222,6 +340,8 @@ fn Ctx::words_over_leaving_layer(self : Ctx, under : InstBy, over : InstBy) -> B
 fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double)] {
   self.flat_from(0)
   let a = self.inst
+  // (the offscreen layers each is drawn in, and how opaque they are laid over what is under them: InstLayers)
+  let layers = inst_layers(a, self.ninst)
   let ks : Array[Int] = []
   let rs : Array[(Double, Double, Double, Double)] = []
   let os : Array[Int] = []
@@ -255,8 +375,10 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
       }
       continue
     }
-    let eff_alpha = if k < lens_end { a[b + 11].to_double() * lens_alpha } else { a[b + 11].to_double() }
-    if (kind != 1.0 && kind != 3.0 && kind != 7.0) || eff_alpha < words_over_seen_least {
+    let eff_alpha = (if k < lens_end { a[b + 11].to_double() * lens_alpha } else { a[b + 11].to_double() }) *
+    layers.alpha_of(k)
+    // (NaN: not seen, nothing to divide by below)
+    if (kind != 1.0 && kind != 3.0 && kind != 7.0) || !(eff_alpha >= words_over_seen_least) {
       continue
     }
     let by = inst_by(k)
@@ -286,7 +408,8 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
     // is seen by no one, though its clip, the frame's base (0 to 1e9: Ctx::in_window), says none
     let (l, r) = inst_cell_of(k)
     // (and where it fades out towards a cut, scene.pion 52-59, no more of it than is seen)
-    let least = words_over_seen_least / a[b + 11].to_double()
+    // (as seen: its lens's and its layers' opacity in it, eff_alpha being at least words_over_seen_least here)
+    let least = words_over_seen_least / eff_alpha
     let x0 = dmax(dmax(a[b].to_double() + 0.75, a[b].to_double() + a[b + 2].to_double() * l), a[b + 16].to_double())
     let x0 = if a[b + 57] != 0.0f { dmax(x0, a[b + 56].to_double() + fade_inset(a[b + 57].to_double(), least)) } else { x0 }
     let y0 = dmax(a[b + 1].to_double() + 0.75, a[b + 17].to_double())
@@ -360,7 +483,7 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
           (ls[q] >= 0 && !in_inst(a, ls[q] * inst_size, px, py)) {
             continue
           }
-          if !self.words_over_both_seen(ks[p], ks[q], px, py) {
+          if !self.words_over_both_seen(ks[p], ks[q], px, py, layers) {
             continue
           }
           pairs.insert(os[p] * 65536 + os[q])
@@ -417,35 +540,37 @@ fn words_over_record_list_motion_frame(c : Ctx) -> Unit {
     let (_, _, _, _, _, _, _, under_by, over_by, alpha_u, alpha_o) = f
     match (under_by, over_by) {
       (InstBy::Node(id_u), InstBy::Node(id_o)) =>
-        match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
-          (Some((row_u, slot_u, in_motion_u, ga_u)), Some((row_o, slot_o, in_motion_o, ga_o))) => {
-            if row_u == row_o || slot_u < 0 || slot_u != slot_o {
-              continue
-            }
-            if !in_motion_u && !in_motion_o {
-              continue
-            }
-            let au = alpha_u * ga_u
-            let ao = alpha_o * ga_o
-            let eff = if in_motion_u && in_motion_o {
-              dmin(au, ao)
-            } else if in_motion_u {
-              au
-            } else {
-              ao
-            }
-            if eff > 0.40 + 1.0e-6 {
-              continue
-            }
-            let key = words_over_list_motion_pair_key(row_u, row_o)
-            if !seen_this_frame.contains(key) {
-              seen_this_frame.insert(key)
-              let c_now = words_over.list_motion_pairs.get(key).unwrap_or(0) + 1
-              words_over.list_motion_pairs.set(key, c_now)
-            }
+      match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
+        (Some((row_u, slot_u, in_motion_u, _)), Some((row_o, slot_o, in_motion_o, _))) => {
+          if row_u == row_o || slot_u < 0 || slot_u != slot_o {
+            continue
           }
-          _ => ()
+          if !in_motion_u && !in_motion_o {
+            continue
+          }
+          // (alpha_u / alpha_o are as seen: each group alpha above already in them, its GPU layer's (InstLayers) or
+          // multiplied into the instance by view_host's fallback, never twice)
+          let au = alpha_u
+          let ao = alpha_o
+          let eff = if in_motion_u && in_motion_o {
+            dmin(au, ao)
+          } else if in_motion_u {
+            au
+          } else {
+            ao
+          }
+          if eff > 0.40 + 1.0e-6 {
+            continue
+          }
+          let key = words_over_list_motion_pair_key(row_u, row_o)
+          if !seen_this_frame.contains(key) {
+            seen_this_frame.insert(key)
+            let c_now = words_over.list_motion_pairs.get(key).unwrap_or(0) + 1
+            words_over.list_motion_pairs.set(key, c_now)
+          }
         }
+        _ => ()
+      }
       _ => ()
     }
   }
@@ -465,36 +590,37 @@ fn words_over_list_motion_ok(
   }
   match (view_app.v, under, over) {
     (Some(tree), InstBy::Node(id_u), InstBy::Node(id_o)) =>
-      match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
-        (Some((row_u, slot_u, in_motion_u, ga_u)), Some((row_o, slot_o, in_motion_o, ga_o))) => {
-          // Guardrail 1: same direct list slot, distinct rows
-          if row_u == row_o || slot_u < 0 || slot_u != slot_o {
-            return false
-          }
-          // Guardrail 2: at least one row must be in native coming/leaving state
-          if !in_motion_u && !in_motion_o {
-            return false
-          }
-          // Guardrail 3: overlapping coming/leaving row's effective drawn alpha <= 0.40
-          let au = alpha_u * ga_u
-          let ao = alpha_o * ga_o
-          let eff = if in_motion_u && in_motion_o {
-            dmin(au, ao)
-          } else if in_motion_u {
-            au
-          } else {
-            ao
-          }
-          if eff > 0.40 + 1.0e-6 {
-            return false
-          }
-          // Guardrail 4: same sibling pair cumulative overlap recorded on drawn frames is in 1..=2
-          let key = words_over_list_motion_pair_key(row_u, row_o)
-          let count = words_over.list_motion_pairs.get(key).unwrap_or(0)
-          count > 0 && count <= 2
+    match (tree.list_motion_row_of(id_u), tree.list_motion_row_of(id_o)) {
+      (Some((row_u, slot_u, in_motion_u, _)), Some((row_o, slot_o, in_motion_o, _))) => {
+        // Guardrail 1: same direct list slot, distinct rows
+        if row_u == row_o || slot_u < 0 || slot_u != slot_o {
+          return false
         }
-        _ => false
+        // Guardrail 2: at least one row must be in native coming/leaving state
+        if !in_motion_u && !in_motion_o {
+          return false
+        }
+        // Guardrail 3: overlapping coming/leaving row's effective drawn alpha <= 0.40
+        // (as seen, each group alpha above already in them: words_over_record_list_motion_frame)
+        let au = alpha_u
+        let ao = alpha_o
+        let eff = if in_motion_u && in_motion_o {
+          dmin(au, ao)
+        } else if in_motion_u {
+          au
+        } else {
+          ao
+        }
+        if eff > 0.40 + 1.0e-6 {
+          return false
+        }
+        // Guardrail 4: same sibling pair cumulative overlap recorded on drawn frames is in 1..=2
+        let key = words_over_list_motion_pair_key(row_u, row_o)
+        let count = words_over.list_motion_pairs.get(key).unwrap_or(0)
+        count > 0 && count <= 2
       }
+      _ => false
+    }
     _ => false
   }
 }

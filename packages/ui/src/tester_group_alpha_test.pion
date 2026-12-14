@@ -1,0 +1,432 @@
+// The Tester's audits see a group drawn at its `View::group_alpha` as the renderers composite it: sizes steady takes a
+// node's group opacity into how opaque it is (a jump in a group not yet seen is no jump seen), and words over words
+// reads view_host's offscreen layers (PUSH_BLUR_LAYER 14 / POP_BLUR_LAYER 15) so words and grounds in a layer count at
+// the layer's opacity, nested layers multiplied, the multiplying fallback past four GPU layers never counted twice.
+
+import "signals"
+import "view"
+
+///|
+fn tga_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tester_group_alpha_test: " + msg, loc="tester_group_alpha_test.pion")
+  }
+}
+
+///|
+fn tga_said(found : Array[String]) -> String {
+  let mut s = "\{found.length()} found"
+  for f in found {
+    s = s + "; " + f
+  }
+  s
+}
+
+///|
+/// A box in a group at opacity `ga` whose height ramps smoothly, rests, then jumps 50 -> 95 in one frame: what
+/// sizes steady finds of it.
+fn tga_sizes_found(ga : Double) -> Array[String] {
+  let h_sig = signals::signal(40.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(300.0).box(fn(wrap : view::View) {
+        wrap.width(400.0).height(200.0).group_alpha_is(ga).box(fn(b : view::View) {
+          b.width(100.0).height(fn() { Some(h_sig.get()) }).ground(0x336699FFL) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  t.motion = MotionJudged::Count
+  for v in [44.0, 47.0, 49.0, 50.0] {
+    h_sig.set(v)
+    t.frame()
+  }
+  for _ in 0..<6 {
+    t.frame()
+  }
+  h_sig.set(95.0)
+  t.frame()
+  t.frame()
+  let found : Array[String] = []
+  sizes_steady.found.each(fn(s) { found.push(s) })
+  t.dispose()
+  found
+}
+
+///|
+test "tester group_alpha: sizes steady skips a jump in a group not yet seen, and still finds it in one seen" {
+  if test_at_a_rate() {
+    return
+  }
+  // (not yet seen: the first frames of a fade in)
+  tga_check(tga_sizes_found(0.0).is_empty(), "group_alpha 0.0: a jump nobody sees must not be found")
+  tga_check(tga_sizes_found(0.01).is_empty(), "group_alpha 0.01: a jump nobody sees must not be found")
+  // (seen: the same tree, the same jump)
+  tga_check(!tga_sizes_found(1.0).is_empty(), "group_alpha 1.0: the jump must still be found")
+  tga_check(!tga_sizes_found(0.5).is_empty(), "group_alpha 0.5: the jump in a half-faded group must still be found")
+}
+
+///|
+/// Nested boxes, each at its group opacity of `gas` (outermost first), the innermost holding `words`.
+fn tga_nest(v : view::View, gas : Array[Double], at : Int, words : String, solid : Bool) -> Unit {
+  if at >= gas.length() {
+    v.words(words) |> ignore
+    return
+  }
+  v.box(fn(b : view::View) {
+    b.width(300.0).height(40.0).group_alpha_is(gas[at]) |> ignore
+    if solid && at == gas.length() - 1 {
+      b.ground(0xFFFFFFFFL) |> ignore
+    }
+    tga_nest(b, gas, at + 1, words, solid)
+  }) |> ignore
+}
+
+///|
+/// A stage `build` fills (300 x 200): the pairs words over words finds on its first frame, and how many GPU layers
+/// (kind 14) the frame pushed.
+fn tga_words_tree(build : (view::View) -> Unit) -> (Array[String], Int) {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0) |> ignore
+        build(stage)
+      }) |> ignore
+    },
+    words_over_held=false,
+  )
+  t.frame(ms=16.0)
+  let c = g()
+  let mut pushes = 0
+  for k in 0..<c.ninst {
+    if c.inst[k * inst_size + 5] == 14.0f {
+      pushes += 1
+    }
+  }
+  let found = t.words_over_now()
+  t.dispose()
+  (found, pushes)
+}
+
+///|
+/// Words under, and over them a layer of nested groups at `gas` holding words of their own (on a solid white ground in
+/// the innermost group where `solid`): the pairs words over words finds, and how many GPU layers the frame pushed.
+fn tga_words_over(gas : Array[Double], solid : Bool) -> (Array[String], Int) {
+  tga_words_tree(fn(stage : view::View) {
+    stage.box(fn(under : view::View) {
+      under.width(300.0).height(40.0).words("UnderWords") |> ignore
+    }) |> ignore
+    stage.box(fn(overlay : view::View) {
+      overlay.over(true).width(300.0).height(40.0) |> ignore
+      tga_nest(overlay, gas, 0, "OverWords", solid)
+    }) |> ignore
+  })
+}
+
+///|
+test "tester group_alpha: words over words reads a GPU layer's opacity on its words" {
+  if test_at_a_rate() {
+    return
+  }
+  let (faint, pushes) = tga_words_over([0.05], false)
+  tga_check(pushes == 1, "group_alpha 0.05 must take a GPU layer (kind 14), got \{pushes}")
+  tga_check(faint.is_empty(), "words in a 0.05 layer (0.05 < 0.12 seen) must not count as over: \{tga_said(faint)}")
+  // (the same tree, its group whole: words over words, as before)
+  let (whole, whole_pushes) = tga_words_over([1.0], false)
+  tga_check(whole_pushes == 0, "group_alpha 1.0 takes no layer, got \{whole_pushes}")
+  tga_check(whole.length() == 1, "group_alpha 1.0: words over words must be found: \{tga_said(whole)}")
+  let (seen, _) = tga_words_over([0.3], false)
+  tga_check(seen.length() == 1, "words in a 0.3 layer are seen over others: \{tga_said(seen)}")
+}
+
+///|
+test "tester group_alpha: a solid ground in a see-through GPU layer hides only as much as the layer is opaque" {
+  if test_at_a_rate() {
+    return
+  }
+  // (a white ground at 1.0 in a 0.25 layer lets 0.75 of what is under through: both words seen)
+  let (quarter, pushes) = tga_words_over([0.25], true)
+  tga_check(pushes == 1, "group_alpha 0.25 must take a GPU layer (kind 14), got \{pushes}")
+  tga_check(quarter.length() == 1, "a ground in a 0.25 layer must not hide the words under it: \{tga_said(quarter)}")
+  // (the same ground in a whole group hides them, as before)
+  let (whole, _) = tga_words_over([1.0], true)
+  tga_check(whole.is_empty(), "a solid ground at group_alpha 1.0 hides the words under it: \{tga_said(whole)}")
+  let (most, _) = tga_words_over([0.95], true)
+  tga_check(most.is_empty(), "a solid ground in a 0.95 layer (0.95 >= 0.9) hides the words under it: \{tga_said(most)}")
+}
+
+///|
+test "tester group_alpha: nested GPU layers multiply, the fallback past four is not counted twice" {
+  if test_at_a_rate() {
+    return
+  }
+  let (faint, pushes) = tga_words_over([0.5, 0.2], false)
+  tga_check(pushes == 2, "two nested layers push twice, got \{pushes}")
+  tga_check(faint.is_empty(), "0.5 x 0.2 = 0.1 < 0.12: not seen: \{tga_said(faint)}")
+  let (seen, _) = tga_words_over([0.5, 0.5], false)
+  tga_check(seen.length() == 1, "0.5 x 0.5 = 0.25: seen: \{tga_said(seen)}")
+  // (four GPU layers, the fifth multiplied into its instances by view_host's fallback: 0.9^4 x 0.3 = 0.197, seen;
+  // counted twice it would be 0.059, not)
+  let (fallback, fb_pushes) = tga_words_over([0.9, 0.9, 0.9, 0.9, 0.3], false)
+  tga_check(fb_pushes == 4, "four GPU layers at most, got \{fb_pushes}")
+  tga_check(fallback.length() == 1, "0.9^4 x 0.3 = 0.197 through the fallback: seen once: \{tga_said(fallback)}")
+  let (fallback_faint, _) = tga_words_over([0.9, 0.9, 0.9, 0.9, 0.15], false)
+  tga_check(fallback_faint.is_empty(), "0.9^4 x 0.15 = 0.098 through the fallback: not seen: \{tga_said(fallback_faint)}")
+}
+
+///|
+test "tester group_alpha: inst_layers pairs pushes with pops, nested and unpaired" {
+  let n = 9
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let set = fn(k : Int, kind : Double, alpha : Double) {
+    a[k * inst_size + 5] = kind.to_float()
+    a[k * inst_size + 11] = alpha.to_float()
+  }
+  // 0 glyph, 1 push, 2 glyph, 3 push, 4 glyph, 5 pop 0.5, 6 pop 0.25, 7 pop with nothing open, 8 push never popped
+  set(0, 1.0, 1.0)
+  set(1, 14.0, 1.0)
+  set(2, 1.0, 1.0)
+  set(3, 14.0, 1.0)
+  set(4, 1.0, 1.0)
+  set(5, 15.0, 0.5)
+  set(6, 15.0, 0.25)
+  set(7, 15.0, 0.1)
+  set(8, 14.0, 1.0)
+  let l = inst_layers(a, n)
+  tga_check(l.alpha_of(0) == 1.0, "outside every layer: 1")
+  tga_check(l.alpha_of(2) == 0.25, "in the outer layer: 0.25")
+  tga_check(l.alpha_of(4) == 0.125, "in both: 0.25 x 0.5")
+  tga_check(l.alpha_over(4, 2) == 0.5, "over what shares the outer layer: the inner alone")
+  tga_check(l.alpha_over(4, 0) == 0.125, "over what is outside both: both")
+  tga_check(l.alpha_of(7) == 1.0, "a pop with nothing open changes nothing")
+  tga_check(l.alpha_of(8) == 1.0, "a push never popped counts as opaque")
+  tga_check(l.alpha_of(99) == 1.0 && l.alpha_of(-1) == 1.0, "out of range: 1")
+  // (a frame without markers: the fallback's instances keep their own opacity alone)
+  let none = inst_layers(a, 1)
+  tga_check(none.alpha_of(0) == 1.0, "no markers: 1")
+}
+
+///|
+/// Words under, and over them a layer at `ga` holding two solid white grounds, one in the other, the words over in the
+/// inner one.
+fn tga_two_grounds(ga : Double) -> (Array[String], Int) {
+  tga_words_tree(fn(stage : view::View) {
+    stage.box(fn(under : view::View) {
+      under.width(300.0).height(40.0).words("UnderWords") |> ignore
+    }) |> ignore
+    stage.box(fn(overlay : view::View) {
+      overlay.over(true).width(300.0).height(40.0).group_alpha_is(ga).ground(0xFFFFFFFFL) |> ignore
+      overlay.box(fn(inner : view::View) {
+        inner.width(300.0).height(40.0).ground(0xFFFFFFFFL).words("OverWords") |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+}
+
+///|
+test "tester group_alpha: grounds in one GPU layer stack within it, the layer hiding no more than its opacity" {
+  if test_at_a_rate() {
+    return
+  }
+  // (two whole grounds in a 0.7 layer: 30% of what is under passes, not 0.3 x 0.3 = 9%)
+  let (seventy, pushes) = tga_two_grounds(0.7)
+  tga_check(pushes == 1, "group_alpha 0.7 must take a GPU layer (kind 14), got \{pushes}")
+  tga_check(seventy.length() == 1, "two grounds in a 0.7 layer let 0.3 through: words over words: \{tga_said(seventy)}")
+  let (most, _) = tga_two_grounds(0.95)
+  tga_check(most.is_empty(), "two grounds in a 0.95 layer hide what is under: \{tga_said(most)}")
+  let (whole, _) = tga_two_grounds(1.0)
+  tga_check(whole.is_empty(), "two grounds in a whole group hide what is under: \{tga_said(whole)}")
+}
+
+///|
+/// Words under, and over them a 0.5 layer holding words and, after them over them, a white ground where `hidden`.
+fn tga_hidden_in_layer(hidden : Bool) -> (Array[String], Int) {
+  tga_words_tree(fn(stage : view::View) {
+    stage.box(fn(under : view::View) {
+      under.width(300.0).height(40.0).words("UnderWords") |> ignore
+    }) |> ignore
+    stage.box(fn(overlay : view::View) {
+      overlay.over(true).width(300.0).height(40.0).group_alpha_is(0.5) |> ignore
+      overlay.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords") |> ignore
+      }) |> ignore
+      if hidden {
+        overlay.box(fn(cover : view::View) {
+          cover.over(true).width(300.0).height(40.0).ground(0xFFFFFFFFL) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  })
+}
+
+///|
+test "tester group_alpha: words hidden in their own GPU layer are not over what is under it" {
+  if test_at_a_rate() {
+    return
+  }
+  // (a whole ground over them in their 0.5 layer: nobody sees them, though what is under the layer shows through it)
+  let (hidden, pushes) = tga_hidden_in_layer(true)
+  tga_check(pushes == 1, "group_alpha 0.5 must take a GPU layer (kind 14), got \{pushes}")
+  tga_check(hidden.is_empty(), "words covered whole in their own layer are not seen: \{tga_said(hidden)}")
+  let (open, _) = tga_hidden_in_layer(false)
+  tga_check(open.length() == 1, "uncovered in their 0.5 layer they are seen over the words under: \{tga_said(open)}")
+}
+
+///|
+/// Words under in a 0.5 layer, then: where `inside`, a ground over them in that layer, else a ground over them past
+/// it (in the overlay, `ground` its colour, 0 none); words over them last.
+fn tga_under_in_layer(inside : Bool, ground : Int64) -> (Array[String], Int) {
+  tga_words_tree(fn(stage : view::View) {
+    stage.box(fn(layer : view::View) {
+      layer.width(300.0).height(40.0).group_alpha_is(0.5) |> ignore
+      layer.box(fn(under : view::View) {
+        under.width(300.0).height(40.0).words("UnderWords") |> ignore
+      }) |> ignore
+      if inside && ground != 0L {
+        layer.box(fn(cover : view::View) {
+          cover.over(true).width(300.0).height(40.0).ground(ground) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+    stage.box(fn(overlay : view::View) {
+      overlay.over(true).width(300.0).height(40.0) |> ignore
+      if !inside && ground != 0L {
+        overlay.ground(ground) |> ignore
+      }
+      overlay.words("OverWords") |> ignore
+    }) |> ignore
+  })
+}
+
+///|
+test "tester group_alpha: a ground over words in a layer hides as drawn, inside the layer or past it" {
+  if test_at_a_rate() {
+    return
+  }
+  // (nothing between: the words under at 0.5 are seen under the words over)
+  let (bare, pushes) = tga_under_in_layer(false, 0L)
+  tga_check(pushes == 1, "group_alpha 0.5 must take a GPU layer (kind 14), got \{pushes}")
+  tga_check(bare.length() == 1, "words in a 0.5 layer under words: seen: \{tga_said(bare)}")
+  // (push < k1 < pop < ground: a whole ground past the layer hides it)
+  let (past, _) = tga_under_in_layer(false, 0xFFFFFFFFL)
+  tga_check(past.is_empty(), "a whole ground past the layer hides the words in it: \{tga_said(past)}")
+  // (push < k1 < ground < pop: a whole ground in the same layer hides them there, the layer's opacity not taken off)
+  let (same, _) = tga_under_in_layer(true, 0xFFFFFFFFL)
+  tga_check(same.is_empty(), "a whole ground in the same layer hides the words under it: \{tga_said(same)}")
+  let (half, _) = tga_under_in_layer(true, 0xFFFFFF80L)
+  tga_check(half.length() == 1, "a half ground in the same layer lets half through: seen: \{tga_said(half)}")
+}
+
+///|
+/// The squeeze's and beside faults of two rows, a sibling in each at group opacity `ga`: one drawn over its neighbour
+/// (a gap below 0), one after words that go on in lines.
+fn tga_squeeze(ga : Double) -> (Array[String], Array[String]) {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(300.0).height(200.0) |> ignore
+      root.box(fn(row : view::View) {
+        row.as_row().width(200.0).height(30.0).gap(-30.0) |> ignore
+        row.box(fn(a : view::View) { a.width(80.0).words("Alpha") |> ignore }) |> ignore
+        row.box(fn(b : view::View) { b.width(80.0).group_alpha_is(ga).words("Beta") |> ignore }) |> ignore
+      }) |> ignore
+      root.box(fn(row : view::View) {
+        row.as_row().width(200.0).height(60.0) |> ignore
+        row.box(fn(w : view::View) {
+          w.width(60.0).words("Title words long", look=view::WordsLook::of(14.0, wrap=true)) |> ignore
+        }) |> ignore
+        row.box(fn(x : view::View) { x.width(40.0).height(20.0).group_alpha_is(ga).ground(0x112233FFL) |> ignore }) |> ignore
+      }) |> ignore
+    },
+    corners_held=false,
+  )
+  t.frame(ms=16.0)
+  let out = (t.squeeze_faults(), t.beside_faults())
+  t.dispose()
+  out
+}
+
+///|
+test "tester group_alpha: the squeeze passes over a sibling whose group is not seen" {
+  if test_at_a_rate() {
+    return
+  }
+  let (squeezed, beside) = tga_squeeze(1.0)
+  tga_check(squeezed.length() == 2, "seen: overlap and lines beside both said: \{tga_said(squeezed)}")
+  tga_check(beside.length() == 1, "seen: lines beside said: \{tga_said(beside)}")
+  let (hidden, hidden_beside) = tga_squeeze(0.0)
+  tga_check(hidden.is_empty(), "a sibling at group_alpha 0 is drawn over nothing, takes no room: \{tga_said(hidden)}")
+  tga_check(hidden_beside.is_empty(), "a sibling at group_alpha 0 breaks no words beside it: \{tga_said(hidden_beside)}")
+}
+
+///|
+/// A list leaving its first row (its group at `row_ga`) where the next comes up under it, judged on the frame they meet, inside `outer` nested groups
+/// (each 0.99, a GPU layer each: four take all view_host gives, the row's group then multiplied into its instances):
+/// whether words over words are found, list motion overlap allowed.
+fn tga_list_motion(row_ga : Double, outer : Int) -> Bool {
+  let items = signals::signal([1, 2])
+  let g_alpha = signals::signal(1.0)
+  let list = fn(col : view::View) {
+    col.width(300.0).height(300.0) |> ignore
+    col.each(
+      fn() { items.get() },
+      fn(x) { x },
+      fn(r : view::View, item : signals::Signal[Int]) {
+        let k = signals::untracked(fn() { item.get() })
+        r.box(fn(b : view::View) {
+          b.width(280.0).height(16.0).group_alpha(fn() { if k == 1 { g_alpha.get() } else { 1.0 } }) |> ignore
+          b.words(if k == 1 { "GroupOne" } else { "GroupTwo" }) |> ignore
+        }) |> ignore
+      },
+      leave=40.0,
+      uncut=true,
+      go_way=(40.0, fn(t : Double) { t }),
+    )
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      tga_list_nest(root, outer, list)
+    },
+    words_over_held=false,
+    list_motion_overlap_allowed=true,
+  )
+  view::transition(fn() {
+    g_alpha.set(row_ga)
+    items.set([2])
+  })
+  t.frame(ms=16.0)
+  // (the second frame is where the rows meet: assert they do, so the guardrail is what is judged)
+  t.frame(ms=16.0)
+  tga_check(!g().words_over_details().is_empty(), "the leaving row meets the next on the second frame (group \{row_ga}, \{outer} outer)")
+  let found = !t.words_over_now().is_empty()
+  t.dispose()
+  found
+}
+
+///|
+fn tga_list_nest(v : view::View, outer : Int, list : (view::View) -> Unit) -> Unit {
+  v.box(fn(b : view::View) {
+    if outer > 0 {
+      b.width(300.0).height(300.0).group_alpha_is(0.99) |> ignore
+      tga_list_nest(b, outer - 1, list)
+    } else {
+      list(b)
+    }
+  }) |> ignore
+}
+
+///|
+test "tester group_alpha: list motion's alpha guardrail reads the row's group once, in a GPU layer or multiplied" {
+  if test_at_a_rate() {
+    return
+  }
+  // (the row's group a GPU layer of its own)
+  tga_check(!tga_list_motion(0.225, 0), "GPU layer: 0.225 <= 0.40 allowed")
+  tga_check(tga_list_motion(0.6, 0), "GPU layer: 0.6 > 0.40 not allowed")
+  // (past four layers: the row's group multiplied into its words, 0.99^4 x 0.6 = 0.58; once more it would be 0.33)
+  tga_check(!tga_list_motion(0.3, 4), "fallback: 0.99^4 x 0.3 = 0.29 <= 0.40 allowed")
+  tga_check(tga_list_motion(0.6, 4), "fallback: 0.99^4 x 0.6 = 0.58 > 0.40 not allowed")
+}
