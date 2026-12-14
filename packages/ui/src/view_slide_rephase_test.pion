@@ -270,6 +270,70 @@ test "a block of more glyphs than the frame's share is taken at its phase in the
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
 }
 
+///|
+/// A block of 60 glyphs (past the frame's share) slid half a pixel, then left to rest, on a host that draws glyphs
+/// ahead off the frames' thread (`platform`: 3 Windows, else one that does not). Windows: the first frame at rest asks
+/// its glyphs ahead and draws none on the frames' thread, the block drawn at its last phase; the frame after takes them
+/// whether the host drew them or not (the fake host draws none ahead: each still drawn as asked for), so it comes to
+/// its phase. Elsewhere: taken in the first frame at rest, nothing asked ahead, as ever.
+fn slide_big_at_rest(platform : Int, looks : Bool) -> Unit {
+  let asked : Array[Int] = []
+  let prev_ahead = fake_ahead.v
+  fake_ahead.v = Some(asked)
+  paint_ahead_clear()
+  let t = Tester::new(fn(_c) { () }, w=1200.0, h=200.0, scale=1.5, platform=platform)
+  let w = signals::signal(1100.0)
+  let mv = signals::signal(true)
+  slide_app(w, [slide_unique(0, 60)], moving=mv)
+  t.draw()
+  t.check_looks(looks)
+  t.frame(ms=16.0)
+  w.set(1100.0 + slide_px)
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 1, "expected the block owed its phase")
+  let g0 = slide_glyph_count()
+  mv.set(false)
+  asked.clear()
+  let d0 = view_slide_deferrals.v
+  t.frame(ms=16.0)
+  if platform == 3 {
+    debug_assert(slide_pending() == 1, "expected the block waiting a frame for its glyphs asked ahead")
+    debug_assert(slide_glyph_count() == g0, "expected no glyph drawn on the frames' thread, got \{slide_glyph_count() - g0}")
+    debug_assert(paint_glyph_drawn.v == 0, "expected the paint to have the host draw none, got \{paint_glyph_drawn.v}")
+    debug_assert(view_slide_deferrals.v > d0, "expected the block drawn at its last phase")
+    debug_assert(asked.length() >= 60, "expected its 60 glyphs asked ahead, got \{asked.length()}")
+    debug_assert(!t.at_rest(), "expected the frame after owed")
+    t.frame(ms=16.0)
+    debug_assert(slide_pending() == 0, "expected the block taken at its phase in the frame after, the host done or not")
+    debug_assert(slide_glyph_count() - g0 >= 60, "expected all 60 at the new phase, got \{slide_glyph_count() - g0}")
+  } else {
+    debug_assert(slide_pending() == 0, "expected a block past the share taken alone in the first frame at rest")
+    debug_assert(slide_glyph_count() - g0 >= 60, "expected all 60 at the new phase, got \{slide_glyph_count() - g0}")
+    debug_assert(view_slide_deferrals.v == d0, "expected nothing drawn off its phase at rest")
+  }
+  let d1 = view_slide_deferrals.v
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(view_slide_deferrals.v == d1, "expected nothing drawn off its phase once taken")
+  debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  fake_ahead.v = prev_ahead
+  paint_ahead_clear()
+}
+
+test "on a host drawing ahead a block past the frame's share at rest gives the host a frame, then is taken" {
+  slide_big_at_rest(3, false)
+}
+
+test "a block past the frame's share given the host a frame, checked against the frame built whole" {
+  slide_big_at_rest(3, true)
+}
+
+test "on a host not drawing ahead a block past the frame's share is taken in the first frame at rest" {
+  slide_big_at_rest(1, false)
+  slide_big_at_rest(1, true)
+}
+
+///|
 test "a block hidden while owed its phase leaves nothing owed" {
   let t = Tester::new(fn(_c) { () }, w=600.0, h=200.0, scale=1.5)
   let w = signals::signal(300.0)

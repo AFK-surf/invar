@@ -257,6 +257,17 @@ pub struct WorstFrameWhy {
 }
 
 ///|
+/// What of the worst frame's paint the glyphs' cost came of (WorstFrame's, apart so its and WorstFrameWhy's literals
+/// stand): the blocks of what nodes draw made anew in it (view_made: not reused from the frame before, `FrameDone.made`
+/// counts the tree's nodes made, not these), and the glyphs its paint had the host draw, not in the atlas (taken from
+/// what the host drew ahead off the frame's thread or drawn on it now; those the atlas held not counted).
+#derive(Eq)
+pub struct WorstFrameGlyphs {
+  pub blocks_made : Int
+  pub glyphs_drawn : Int
+}
+
+///|
 /// The names of an app's own parts (what it gives @hostapi.work_part or work_took: a core's messages decoded, applied
 /// to its signals, its effects run) a summary may say as they are (frame_note_name), beside invar's: each a constant of
 /// the app's code, never anything made of what it shows or of a key, a place or a person's words. Said again, nothing
@@ -321,6 +332,10 @@ struct SummaryExtra {
   gpu_by_page : Array[(String, Int, Int, Int, Int, Double, Int)]
   worst_frame : Option[WorstFrame]
   worst_why : Option[WorstFrameWhy]
+  worst_glyphs : Option[WorstFrameGlyphs]
+  // (times the atlas started over, every glyph forgotten (glyphs_forget), and the window's scale changed, in the window)
+  atlas_resets : Int
+  scale_changes : Int
   present : Option[PresentStats]
   digest : PresentDigest
 }
@@ -639,6 +654,12 @@ fn journal_reset() -> Unit {
   journal_extra_ms.fill(0.0)
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
+  journal_worst_glyphs.v = Option::None
+  paint_glyph_drawn.v = 0
+  journal_blocks_made.v = view_paint_work.made
+  journal_atlas_resets.v = 0
+  journal_scale_changes.v = 0
+  journal_last_scale.v = 0.0
   summary_extras.v = []
   gpu_frames_reset()
   present_window_reset()
@@ -946,6 +967,16 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
   }
   let bindings_was = journal_bindings.v
   journal_bindings.v = bindings
+  // (the blocks made and glyphs drawn by this frame's paint, for its worst; the window's scale against the last frame's)
+  let blocks_made = journal_since(view_paint_work.made, journal_blocks_made.v)
+  journal_blocks_made.v = view_paint_work.made
+  let glyphs_drawn = paint_glyph_drawn.v
+  if c.scale > 0.0 {
+    if journal_last_scale.v > 0.0 && c.scale != journal_last_scale.v {
+      journal_scale_changes.v = journal_scale_changes.v + 1
+    }
+    journal_last_scale.v = c.scale
+  }
   let was = journal_tree_work.v
   journal_tree_work.v = now
   let passes_was = journal_passes.v
@@ -1047,6 +1078,7 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
           invol_switches: if rusage { journal_count_delta(frame_rusage_began[1], frame_rusage_ended[1]) } else { -1 },
           major_faults: if rusage { journal_count_delta(frame_rusage_began[2], frame_rusage_ended[2]) } else { -1 },
         })
+        journal_worst_glyphs.v = Some(WorstFrameGlyphs::{ blocks_made, glyphs_drawn })
       }
     }
     journal_seal(Seal::Presented, t4, gpu_slow=gslow, away=false, hidden=hidden)
@@ -1274,6 +1306,9 @@ fn journal_said_shown(at : Double) -> Unit {
     gpu_by_page: gpu_by_page,
     worst_frame: journal_worst_frame.v,
     worst_why: journal_worst_why.v,
+    worst_glyphs: journal_worst_glyphs.v,
+    atlas_resets: journal_atlas_resets.v,
+    scale_changes: journal_scale_changes.v,
     present,
     // (what the drawing side did with the frames by class, as the window's digest will say it: frame_meter.pion)
     digest: present_digest_now(present, gpu.dropped),
@@ -1303,6 +1338,9 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_extra_ms.fill(0.0)
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
+  journal_worst_glyphs.v = Option::None
+  journal_atlas_resets.v = 0
+  journal_scale_changes.v = 0
   shown_counts.fill(0)
   // (the names begun again, the one shown now first: a long run's names past the most are told apart again)
   shown_names.clear()
@@ -1531,6 +1569,27 @@ pub fn HangSummary::worst_frame_why(self : HangSummary) -> Option[WorstFrameWhy]
 }
 
 ///|
+/// What of the heaviest foreground presented frame of this summary window its glyphs' cost came of: blocks made anew
+/// in it and glyphs the host drew for it (WorstFrameGlyphs).
+pub fn HangSummary::worst_frame_glyphs(self : HangSummary) -> Option[WorstFrameGlyphs] {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_glyphs
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The times in this summary window the glyph atlas started over (every glyph forgotten, drawn again as next asked
+/// for) and the window's scale changed between kept frames: (0, 0) where none, or the summary is not one of the recent
+/// kept.
+pub fn HangSummary::glyph_resets(self : HangSummary) -> (Int, Int) {
+  match summary_extra_of(self) {
+    Some(e) => (e.atlas_resets, e.scale_changes)
+    Option::None => (0, 0)
+  }
+}
+
+///|
 /// What the screen did with the window's frames (present_stats.pion), where its host says it (None: it does not, or
 /// the summary is not one of the recent kept).
 pub fn HangSummary::present_stats(self : HangSummary) -> Option[PresentStats] {
@@ -1626,6 +1685,19 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
           o.set("worst_major_faults", codec::Json::number(w.major_faults.to_double()))
         }
         Option::None => ()
+      }
+      match e.worst_glyphs {
+        Some(wg) => {
+          o.set("worst_blocks_made", codec::Json::number(wg.blocks_made.to_double()))
+          o.set("worst_glyphs_drawn", codec::Json::number(wg.glyphs_drawn.to_double()))
+        }
+        Option::None => ()
+      }
+      if e.atlas_resets > 0 {
+        o.set("atlas_resets", codec::Json::number(e.atlas_resets.to_double()))
+      }
+      if e.scale_changes > 0 {
+        o.set("scale_changes", codec::Json::number(e.scale_changes.to_double()))
       }
     }
     Option::None => ()

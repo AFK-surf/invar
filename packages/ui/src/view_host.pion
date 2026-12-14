@@ -368,6 +368,11 @@ struct ViewBlock {
   mut want_at : Double
   // (drawn at its last phase as it waits its turn at rest, not as it slides: a frame asked for it, view_slide_owe)
   mut rephase_waits : Bool
+  // (its glyphs at the phase of `ahead_ux` asked ahead of a host that draws them off the frames' thread
+  // (paint_ahead_able) as it came to rest or waited its turn: once a frame has passed since, taken at that phase in the
+  // first frame with the share to spare, the host's work on them done or not, Ctx::view_glyph_phase_ok)
+  mut ahead_asked : Bool
+  mut ahead_ux : Double
 }
 
 ///|
@@ -6557,6 +6562,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     rephase_pending: false,
     want_at: -1.0,
     rephase_waits: false,
+    ahead_asked: false,
+    ahead_ux: 0.0,
     drawn_mid_x: drawn_mid_x,
     drawn_mid_y: drawn_mid_y,
     ground_n: ground_n,
@@ -6929,6 +6936,7 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
       b.want_ux = origin_x
       b.rephase_pending = false
       b.rephase_waits = false
+      b.ahead_asked = false
     }
     return ok
   }
@@ -6950,6 +6958,7 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
     b.want_ux = origin_x
     b.rephase_pending = false
     b.rephase_waits = false
+    b.ahead_asked = false
   }
   ok
 }
@@ -7095,6 +7104,7 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_s
     b.want_ux = origin_x
     b.rephase_pending = false
     b.rephase_waits = false
+    b.ahead_asked = false
     return true
   }
   if !plain {
@@ -7137,12 +7147,20 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, base_s
   // allows, else its turn waited for)
   b.want_ux = origin_x
   let spent = view_slide_spent.v
-  if spent == 0 || spent + missing <= view_slide_budget {
+  // (on a host that draws glyphs ahead off the frames' thread (paint_ahead_able), a block of more glyphs than a frame's
+  // share not yet asked ahead at this phase is not drawn whole on the frames' thread for being the frame's first: its
+  // glyphs asked ahead and the frame after given to them, drawn at its last phase till then; asked once, it is taken
+  // in the first frame with the share to spare, whatever the host has done by then, so it always comes to its phase)
+  let ahead = paint_phase.v == 1 && paint_ahead_able()
+  let asked = b.ahead_asked && b.ahead_ux == origin_x
+  if spent + missing <= view_slide_budget || (spent == 0 && (asked || !ahead)) {
     view_slide_spent.v = spent + missing
     return self.view_rephase_at(b, origin_x, sc, zoom)
   }
-  if paint_phase.v == 1 && paint_ahead_able() {
+  if ahead {
     view_rephase_ask_ahead(b, origin_x, sc)
+    b.ahead_asked = true
+    b.ahead_ux = origin_x
   }
   view_slide_defer(b, origin_x, waits=true)
   true
