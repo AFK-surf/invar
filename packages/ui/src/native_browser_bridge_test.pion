@@ -1,0 +1,191 @@
+import "codec"
+import "collections"
+import "signals"
+import "utf16"
+import "view"
+
+// NativeView::browser's opt-in bridge (`preload`, `said`): none unless asked; asked, a preload script told to its host
+// as base64 (no control character in its settings whatever the script holds), its page's words told to `said` with
+// the origin and main frame its host's web view gives them, and `script` run in it as in a page's.
+
+///|
+fn bridge_lines(t : Tester, prefix : String) -> Int {
+  let mut n = 0
+  for l in t.views() {
+    if l.starts_with(prefix) {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+fn bridge_has(s : String, part : String) -> Bool {
+  utf16::find(s, part) is Some(_)
+}
+
+///|
+fn bridge_repeat(s : String, n : Int) -> String {
+  let b = StringBuilder()
+  for _ in 0..<n {
+    b.write_string(s)
+  }
+  b.to_string()
+}
+
+///|
+fn bridge_settings_line(t : Tester, id : Int) -> String {
+  let mut out = ""
+  for l in t.views() {
+    if l.starts_with("browser \{id} settings ") {
+      out = l
+    }
+  }
+  out
+}
+
+test "browser bridge: none by default (no preload, no bridge, no script, nothing heard)" {
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/", partition="a")
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  debug_assert(v.here(), "opened")
+  let line = bridge_settings_line(t, v.id())
+  debug_assert(line != "" && !bridge_has(line, "bridge") && !bridge_has(line, "preload"), "nothing of a bridge asked of its host: \{line}")
+  debug_assert(!t.browser_bridged(v.id()) && t.browser_preload(v.id()) is None, "its host gave no bridge, no preload")
+  v.script("window.mbuiHost && mbuiHost.post(document.cookie)")
+  t.frame()
+  debug_assert(t.view_scripts(v.id()).length() == 0 && bridge_lines(t, "script ") == 0, "no script run")
+  // (its page has no way to say anything: the Tester's word of it refused, as its host has none)
+  t.browser_page_says(v.id(), "hello")
+  debug_assert(bridge_lines(t, "browser \{v.id()} said refused") == 1, "refused: \{t.views().join(" | ")}")
+  // (a host that somehow told one, origin and all: dropped, there is no `said`)
+  t.browser_says(v.id(), "{\"said\":\"x\",\"origin\":\"https://example.com\",\"main_frame\":true}")
+  t.frame()
+  debug_assert(t.fake.site_of.get(v.id()).unwrap_or([]).length() == 0, "taken and dropped")
+  hostapi_view_tell_direct(v.id(), "alert(2)")
+  debug_assert(bridge_lines(t, "refused script \{v.id()}") == 1, "its host refuses a script")
+  t.dispose()
+}
+
+test "browser bridge: preload and said opted in, origin and main frame as its host gives them" {
+  let heard : Array[(String, String, Bool)] = []
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let preload = "(function(){\n\tconst post = window.mbuiHost.post;\n\tdelete window.mbuiHost;\n\twindow.__said = \"é—𝄞 'q' \\\\\";\n})();"
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/sign-in?x=1", preload=preload, said=fn(m, o, main) { heard.push((m, o, main)) })
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  debug_assert(v.here() && v.page_error() == "", "opened")
+  let line = bridge_settings_line(t, v.id())
+  debug_assert(bridge_has(line, "\"bridge\":true") && bridge_has(line, "\"preload_b64\":\""), "both asked: \{line}")
+  // (its settings hold no control character, whatever the script holds: base64)
+  for i in 0..<utf16::len(line) {
+    debug_assert(utf16::code_unit_at(line, i).to_int() >= 0x20, "no control character in its settings")
+  }
+  debug_assert(t.browser_preload(v.id()) == Some(preload), "its host decoded the same script byte for byte")
+  debug_assert(t.browser_bridged(v.id()), "its host gave its page a way to the app")
+  // its main frame says something: told with its page's origin, as its host gives it
+  t.browser_page_says(v.id(), "ready")
+  t.frame()
+  debug_assert(heard.length() == 1 && heard[0] == ("ready", "https://example.com", true), "main frame: \{heard.length()}")
+  // an iframe of another origin: its own, and not the main frame
+  t.browser_page_says(v.id(), "{\"type\":\"assert\"}", origin="https://login.example.org:8443", main_frame=false, input_age_ms=12.0)
+  t.frame()
+  debug_assert(heard.length() == 2 && heard[1] == ("{\"type\":\"assert\"}", "https://login.example.org:8443", false), "iframe told apart")
+  debug_assert(v.last_input_age_ms() == 12.0, "its input age read as a page's")
+  // an opaque origin, and a host's word that is no origin: "null"; none told: ""
+  t.browser_page_says(v.id(), "a", origin="null", main_frame=false)
+  t.browser_page_says(v.id(), "b", origin="https://example.com/path")
+  t.browser_page_says(v.id(), "c", origin="javascript:alert(1)")
+  t.browser_page_says(v.id(), "d", origin="HTTPS://Example.COM:443")
+  t.browser_says(v.id(), "{\"said\":\"e\"}")
+  t.frame()
+  debug_assert(heard.length() == 7, "all heard: \{heard.length()}")
+  debug_assert(heard[2] == ("a", "null", false), "opaque")
+  debug_assert(heard[3] == ("b", "null", true), "a path is no origin")
+  debug_assert(heard[4] == ("c", "null", true), "not http(s)")
+  debug_assert(heard[5] == ("d", "https://example.com", true), "made canonical")
+  debug_assert(heard[6] == ("e", "", false), "none told")
+  // the app answers its page: `script` runs in it, as in a page's
+  v.script("window.__answer({ok:true})")
+  t.frame()
+  debug_assert(t.view_scripts(v.id()) == ["window.__answer({ok:true})"], "script run: \{t.views().join(" | ")}")
+  debug_assert(bridge_lines(t, "refused script") == 0, "none refused")
+  t.dispose()
+}
+
+test "browser bridge: preload alone runs scripts but gives the page no way to the app" {
+  let bv : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/", preload="window.__ready = 1;")
+    bv.v = Some(v)
+    let _ = native(root, v).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+  })
+  let v = collections::opt_unwrap(bv.v)
+  let line = bridge_settings_line(t, v.id())
+  debug_assert(!bridge_has(line, "bridge") && bridge_has(line, "preload_b64"), "preload alone: \{line}")
+  debug_assert(t.browser_preload(v.id()) == Some("window.__ready = 1;") && !t.browser_bridged(v.id()), "no bridge")
+  t.browser_page_says(v.id(), "x")
+  debug_assert(bridge_lines(t, "browser \{v.id()} said refused") == 1, "no way to say anything")
+  v.script("1")
+  t.frame()
+  debug_assert(t.view_scripts(v.id()) == ["1"], "its script runs")
+  t.dispose()
+}
+
+test "browser bridge: said alone, and a preload refused (NUL, over 256 KiB) opens none" {
+  let views : Array[NativeView] = []
+  let at_max = bridge_repeat("a", 262144)
+  let t = Tester::tree(fn(root : view::View) {
+    views.push(NativeView::browser("https://example.com/", said=fn(_, _, _) { () }))
+    views.push(NativeView::browser("https://example.com/", preload="a\u{0}b", said=fn(_, _, _) { () }))
+    views.push(NativeView::browser("https://example.com/", preload=at_max + "a"))
+    views.push(NativeView::browser("https://example.com/", preload=at_max))
+    views.push(NativeView::browser("https://example.com/", preload=""))
+    for v in views {
+      let _ = native(root, v).width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(24.0)))
+    }
+  })
+  let said_only = views[0]
+  debug_assert(said_only.here() && t.browser_bridged(said_only.id()) && t.browser_preload(said_only.id()) is None, "said alone")
+  for v in [views[1], views[2]] {
+    debug_assert(!v.here() && v.id() == 0, "refused, never opened")
+    debug_assert(v.page_error() == "blocked: a preload script with a NUL in it or over 256 KiB", v.page_error())
+    v.script("1")
+  }
+  debug_assert(views[3].here() && t.browser_preload(views[3].id()) == Some(at_max), "256 KiB exactly")
+  debug_assert(views[4].here() && t.browser_preload(views[4].id()) is None, "an empty preload is none")
+  debug_assert(!bridge_has(bridge_settings_line(t, views[4].id()), "preload"), "not asked")
+  views[4].script("1")
+  t.frame()
+  debug_assert(t.view_scripts(views[4].id()).length() == 0, "an empty preload bridges nothing")
+  debug_assert(browser_preload_ok("") && browser_preload_ok(at_max) && !browser_preload_ok(at_max + "a"), "preload_ok")
+  debug_assert(!browser_preload_ok("\u{0}") && browser_preload_ok("é"), "preload_ok NUL")
+  // (UTF-8 counted: 131072 two-byte characters fit, one more does not)
+  debug_assert(browser_preload_ok(bridge_repeat("é", 131072)) && !browser_preload_ok(bridge_repeat("é", 131072) + "a"), "bytes counted")
+  t.dispose()
+}
+
+test "browser bridge: a fake host refuses settings no host reads" {
+  for bad in [
+    "{\"bridge\":1}", "{\"bridge\":\"true\"}", "{\"preload_b64\":1}", "{\"preload_b64\":\"YQ\"}", "{\"preload_b64\":\"YR==\"}",
+    "{\"preload_b64\":\"AA==\"}", "{\"preload_b64\":\"/w==\"}", "{\"preload_b64\":\"7aCA\"}", "{\"preload_b64\":\"YW-x\"}",
+    "{\"preload_b64\":\"YQ==YQ==\"}", "{\"preload_b64\":\"Y Q==\"}",
+  ] {
+    debug_assert(fake_browser_settings(bad) is None, "refused: \{bad}")
+  }
+  match fake_browser_settings("{\"bridge\":true,\"preload_b64\":\"YQoJYiJjXGQNCg==\"}") {
+    Some(s) => debug_assert(s.bridge && s.preload == "a\n\tb\"c\\d\r\n", "read")
+    None => debug_assert(false, "read")
+  }
+  match fake_browser_settings("{\"preload_b64\":\"\"}") {
+    Some(s) => debug_assert(!s.bridge && s.preload == "", "empty: none")
+    None => debug_assert(false, "empty read")
+  }
+}

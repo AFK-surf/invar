@@ -2167,6 +2167,8 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       media_answers: [],
       background: set.background,
       user_agent_app: set.user_agent_app,
+      bridge: set.bridge,
+      preload: set.preload,
       progress: 0.0,
       finds: [],
       stops: 0,
@@ -2210,6 +2212,10 @@ struct FakeBrowser {
   media_answers : Array[(Int, Bool)]
   mut background : Int64
   user_agent_app : String
+  // (its page's way to the app given (`bridge`: `mbuiHost` and its handler) and its preload script ("" none), as its
+  // host was told them; either: scripts of the app's run in it)
+  bridge : Bool
+  preload : String
   mut progress : Double
   finds : Array[String]
   mut stops : Int
@@ -2270,11 +2276,85 @@ struct FakeBrowserSettings {
   media_ask : Bool
   background : Int64
   user_agent_app : String
+  bridge : Bool
+  preload : String
 }
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "" }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" }
+}
+
+///|
+/// A browser's `preload_b64` decoded as every host decodes it (browser_bridge.h's mb_browser_preload_decode): standard
+/// padded base64 alone (a length a multiple of 4, `=` only as the last one or two, the bits it leaves over zero), at
+/// most `browser_preload_max` bytes of UTF-8 with no NUL in them; None where a host refuses it.
+fn fake_preload_decode(b64 : String) -> Option[String] {
+  let n = utf16::len(b64)
+  guard n % 4 == 0 else { return None }
+  let digit = fn(c : Int) -> Int {
+    if c >= 65 && c <= 90 {
+      c - 65
+    } else if c >= 97 && c <= 122 {
+      c - 71
+    } else if c >= 48 && c <= 57 {
+      c + 4
+    } else if c == 43 {
+      62
+    } else if c == 47 {
+      63
+    } else {
+      -1
+    }
+  }
+  let at = fn(i : Int) { utf16::code_unit_at(b64, i).to_int() }
+  let pad = (if n >= 1 && at(n - 1) == 61 { 1 } else { 0 }) + (if n >= 2 && at(n - 2) == 61 { 1 } else { 0 })
+  guard n / 4 * 3 - pad <= browser_preload_max else { return None }
+  let out : Array[Byte] = []
+  let mut g = 0
+  while g < n {
+    let last = g + 4 == n
+    let d = [0, 0, 0, 0]
+    for k in 0..<4 {
+      let c = at(g + k)
+      if c == 61 && last && k >= 4 - pad {
+        continue
+      }
+      let v = digit(c)
+      if v < 0 {
+        return None
+      }
+      d[k] = v
+    }
+    if last && pad == 1 && (d[2] & 3) != 0 {
+      return None
+    }
+    if last && pad == 2 && (d[1] & 15) != 0 {
+      return None
+    }
+    let v = (d[0] << 18) | (d[1] << 12) | (d[2] << 6) | d[3]
+    let take = if last { 3 - pad } else { 3 }
+    if take >= 1 {
+      out.push(((v >> 16) & 0xFF).to_byte())
+    }
+    if take >= 2 {
+      out.push(((v >> 8) & 0xFF).to_byte())
+    }
+    if take >= 3 {
+      out.push((v & 0xFF).to_byte())
+    }
+    g += 4
+  }
+  for b in out {
+    if b.to_int() == 0 {
+      return None
+    }
+  }
+  let bytes = collections::bytes_makei(out.length(), fn(i) { out[i] })
+  match utf16::decode_utf8_strict(bytes) {
+    Ok(t) => Some(t)
+    Err(_) => None
+  }
 }
 
 ///|
@@ -2334,7 +2414,17 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     Option::Some(codec::Json::String(ua)) if browser_user_agent_app_ok(ua) => ua
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, media_ask: media_ask, background: background, user_agent_app: user_agent_app })
+  guard flag("bridge") is Some(bridge) else { return None }
+  let preload = match m.get("preload_b64") {
+    Option::None => ""
+    Option::Some(codec::Json::String(b)) =>
+    match fake_preload_decode(b) {
+      Some(t) => t
+      None => return None
+    }
+    _ => return None
+  }
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, media_ask: media_ask, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload })
 }
 
 ///|
@@ -2640,8 +2730,10 @@ fn FakeHost::view_site_next(self : FakeHost, id : Int) -> String {
 /// "settings 1 …"), a page's scripts run as a host does: once its page is there (ready and not loading, or said
 /// something since it started), in the order sent.
 fn FakeHost::view_tell(self : FakeHost, id : Int, what : Int, text : String) -> Unit {
-  // (a browser's page or an unbridged site runs nothing of the app's: refused, as its host refuses it)
-  if what == 1 && (self.view_kinds.get(id) == Some(5) || match self.site_medias.get(id) { Some(sm) => !sm.bridged, Option::None => false }) {
+  // (a browser's page not bridged (neither `bridge` nor a preload asked) or an unbridged site runs nothing of the app's:
+  // refused, as its host refuses it)
+  let browser_unbridged = self.view_kinds.get(id) == Some(5) && !(match self.browsers.get(id) { Some(b) => b.bridge || b.preload != "", Option::None => false })
+  if what == 1 && (browser_unbridged || match self.site_medias.get(id) { Some(sm) => !sm.bridged, Option::None => false }) {
     self.views.push("refused script \{id}")
     return
   }

@@ -574,3 +574,48 @@ fn fake_media_ask_said(ask : Int, url : String, main_frame : Option[Bool], kinds
   kept.push(("kinds", codec::Json::array(kinds)))
   codec::Json::object(collections::ordered_map_from_array(kept)).stringify()
 }
+
+///|
+/// The preload script browser view `id` was opened with, as its host decoded it (`NativeView::browser`'s `preload`);
+/// None where it was given none, or `id` is no browser open.
+pub fn Tester::browser_preload(self : Tester, id : Int) -> Option[String] {
+  match self.fake.browsers.get(id) {
+    Some(b) if b.preload != "" => Some(b.preload)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether browser view `id` was opened with its page's way to the app (`NativeView::browser`'s `said`: its host told
+/// `bridge`, giving the page `mbuiHost.post` and a handler of its own); false where it was not, or `id` is no browser
+/// open.
+pub fn Tester::browser_bridged(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.bridge
+    Option::None => false
+  }
+}
+
+///|
+/// Browser view `id`'s page says `text` to the app (`mbuiHost.post(text)` in one of its frames), as its host tells it:
+/// with the origin of the frame that said it (default: its page's own, `scheme://host[:port]`) and whether that frame
+/// is its main frame (default `true`), both as the host's web view gives them, and how long before a person's own input
+/// last reached the view (`input_age_ms`, ms; negative: none yet). Only a browser opened with `said` (its host told
+/// `bridge`) has a way to say anything: any other says nothing (noted "browser ID said refused", nothing told).
+pub fn Tester::browser_page_says(self : Tester, id : Int, text : String, origin? : String, main_frame? : Bool, input_age_ms? : Double) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) && b.bridge else {
+    f.views.push("browser \{id} said refused")
+    return
+  }
+  let origin = match origin {
+    Some(o) => o
+    None => {
+      let o = browser_media_origin(collections::arr_get(b.hist, b.at).unwrap_or(""))
+      if o == "" { "null" } else { o }
+    }
+  }
+  let age = match input_age_ms { Some(a) if a >= 0.0 => a, _ => -1.0 }
+  fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("said", codec::Json::string(text)), ("origin", codec::Json::string(origin)), ("main_frame", codec::Json::boolean(main_frame.unwrap_or(true))), ("input_age_ms", codec::Json::number(age))])).stringify())
+  g().wants_frame = true
+}

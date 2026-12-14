@@ -74,7 +74,9 @@ pub struct NativeView {
   priv mut scale : Double
   priv mut told_zoom : Double
   priv mut told_page_scale : Double
-  priv said : Option[(String) -> Unit]
+  // (what its page says to the app: its words, and for a bridged browser's the origin of the frame that said them and
+  // whether that frame is its main frame, as its host's web view gives them; a page's and a site's told "" and false)
+  priv said : Option[(String, String, Bool) -> Unit]
   priv bridged : Bool
   priv no_answer : String
   priv too_slow : String
@@ -249,7 +251,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -384,9 +386,19 @@ pub fn NativeView::video(type_ : String, read : (Double, Int, (Bytes, Double, Bo
 /// is the page's word, an address the app may decide to open, never one to trust.
 pub fn NativeView::page(html : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit) -> NativeView {
   if leave is Option::None && leave_gesture is Option::None {
-    NativeView::make(2, html, Option::None, said=said)
+    NativeView::make(2, html, Option::None, said=said_words(said))
   } else {
-    NativeView::make(2, html, Option::None, leave=leave_both(leave, leave_gesture), said=said)
+    NativeView::make(2, html, Option::None, leave=leave_both(leave, leave_gesture), said=said_words(said))
+  }
+}
+
+///|
+/// A page's or a site's `said` (its words alone) as a view keeps it (its words, an origin and whether its main frame
+/// said them: a bridged browser's alone).
+fn said_words(said : Option[(String) -> Unit]) -> Option[(String, String, Bool) -> Unit] {
+  match said {
+    Some(f) => Some(fn(words : String, _origin : String, _main : Bool) { f(words) })
+    Option::None => Option::None
   }
 }
 
@@ -490,7 +502,7 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
     Option::None,
     serve=Some(serve),
     leave=leave_both(leave, leave_gesture),
-    said=if bridged { said } else { Option::None },
+    said=if bridged { said_words(said) } else { Option::None },
     no_answer=no_answer,
     too_slow=too_slow,
     refused=refused,
@@ -516,8 +528,9 @@ fn site_start_ok(start : String) -> Bool {
 
 ///|
 /// A web browser's view of the open web (kind 5): the page at `url`, which must be an `http:` or `https:` address
-/// (`browser_url_allowed`), shown as the system's own web view shows it, untrusted. Nothing of the app's is in its page:
-/// no page host bridge (`post`), no `said`, and `script` runs nothing in it (a no-op, the host refusing it too). Its
+/// (`browser_url_allowed`), shown as the system's own web view shows it, untrusted. By default nothing of the app's is
+/// in its page: no page host bridge (`post`), no `said`, and `script` runs nothing in it (a no-op, the host refusing it
+/// too); `preload` and `said` (below) opt in to a bridge, explicitly and alone. Its
 /// main frame goes only to `http:` / `https:` addresses: one elsewhere (`mailto:`, `tel:`, an app's own scheme) is not
 /// followed but told to `leave`, and `file:`, `javascript:`, `data:` and `blob:` ones are stopped (`about:blank` aside).
 /// `leave_gesture` is told the same links with whether a person's click, tap or key set each off, as the system's web
@@ -615,7 +628,38 @@ fn site_start_ok(start : String) -> Bool {
 /// `"Version/18.4 Safari/605.1.15"`), appends that application identifier to the platform WebView's default User-Agent
 /// (Apple `applicationNameForUserAgent`, WebView2 `put_UserAgent`, WebKitGTK `webkit_settings_set_user_agent`,
 /// Android `WebSettings.setUserAgentString`). Invalid strings refuse the view with `page_error`.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String) -> NativeView {
+/// A bridge, opted in to explicitly (neither given: none, every host's browser exactly as above):
+/// `preload`, where given and not `""`, is a script run at the start of every document of its page and of its frames,
+/// before any script of the page's own (Apple's `WKUserScript` at document start in all frames, WebView2's
+/// `AddScriptToExecuteOnDocumentCreated`, WebKitGTK's `WebKitUserScript` at document start in all frames, AndroidX
+/// WebKit's `addDocumentStartJavaScript` for every origin), a script of its own (its first statement its own: a
+/// `"use strict"` kept); where `said` is given it runs after `window.mbuiHost` is made, so that it may keep
+/// `mbuiHost.post` for itself and delete `window.mbuiHost` before the page's scripts run. It is read-only to the page
+/// (its source never reaches it as data) and must be at most 256 KiB of UTF-8 with no NUL in it
+/// (`browser_preload_ok`), else the view is refused (`page_error` says why). Windows asks for its first page only once
+/// its document-start scripts and its message handler are in (none, `page_error` says why, where one is refused).
+/// `said`, where given, gives its page `window.mbuiHost.post(text)`: each text told to `said(text, origin, main_frame)`
+/// as a frame begins, with the origin of the frame that posted it and whether that frame is the main frame, both as
+/// the host's web view gives them, never as the page says them. An origin is `"https://example.com"` or
+/// `"https://example.com:8443"` (`scheme://host[:port]`, lower case, ports 80/443 left out), or `"null"`: an opaque
+/// one, one not http(s), or wherever the host's web view gives none that can be trusted (fail-closed):
+/// - Apple (macOS, iOS): the message's `WKFrameInfo`, its frame's `securityOrigin` and `isMainFrame`, in its main frame
+///   and its iframes.
+/// - Android: AndroidX WebKit's `WebMessageListener`, its `sourceOrigin` and `isMainFrame`, in its main frame and its
+///   iframes (text messages alone); where the system's WebView lacks it (or document-start scripts), the view is
+///   refused (`page_error` says why).
+/// - Windows (WebView2): `main_frame` as it is (its main frame's handler, or an iframe's `ICoreWebView2Frame2`), its
+///   origin always `"null"`: WebView2 gives the posting document's address alone, never its security origin (a
+///   sandboxed frame, or a document a `Content-Security-Policy` `sandbox` gave an opaque origin, has one whatever its
+///   address).
+/// - Linux (WebKitGTK 6.0): its main frame alone (`main_frame` true; a token of its view's own in its `mbuiHost.post`,
+///   so that no iframe's words are told as its main frame's: an iframe's dropped), its origin always `"null"`:
+///   WebKitGTK 6.0's script messages say neither the frame nor the origin of the document that sent them.
+/// Any script in a frame of that origin can post as well (a frame's origin is the line of trust, not its scripts).
+/// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
+/// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
+/// handler.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -623,12 +667,17 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   let persistent = persistent.unwrap_or(false)
   let background = match background { Some(c) if c >= 0L && c <= 0xFFFFFFFFL => c, _ => -1L }
   let user_agent_app = match user_agent_app { Some(v) => v, None => "" }
+  let preload = preload.unwrap_or("")
+  // (a bridge asked for explicitly alone: `said` or a preload script)
+  let bridged = said is Some(_) || preload != ""
   let refused = if !browser_url_allowed(url) {
     browser_refused(url)
   } else if !browser_partition_ok(partition) {
     "blocked: a partition with a control character in it"
   } else if !browser_user_agent_app_ok(user_agent_app) {
     "blocked: a user agent application name with an invalid character"
+  } else if !browser_preload_ok(preload) {
+    "blocked: a preload script with a NUL in it or over 256 KiB"
   } else {
     ""
   }
@@ -636,8 +685,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, media_gone=media_gone, background=background)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, media_gone=media_gone, background=background, bridged=bridged)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -648,7 +697,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
 /// What a browser's host is asked beyond its partition and zones (`browser_settings`): its partition kept on the
 /// device, its new windows told to the app, the link the pointer is over told, its downloads told (each cancelled all
 /// the same), site media capture requests delegated to the app (`media_ask`), its background (-1 none), and its
-/// optional User-Agent application suffix (`user_agent_app`, "" none).
+/// optional User-Agent application suffix (`user_agent_app`, "" none), its page's way to the app (`bridge`) and its
+/// preload script ("" none).
 struct BrowserOpts {
   persistent : Bool
   open_tab : Bool
@@ -658,6 +708,40 @@ struct BrowserOpts {
   media_ask : Bool
   background : Int64
   user_agent_app : String
+  bridge : Bool
+  preload : String
+}
+
+// moved to 00_init_order.pion: browser_preload_max
+
+///|
+/// Whether `preload` may be a browser's preload script (`NativeView::browser`'s): no NUL in it and at most 256 KiB
+/// (262144 bytes) of UTF-8; `""` (none) too.
+pub fn browser_preload_ok(preload : String) -> Bool {
+  for i in 0..<utf16::len(preload) {
+    if utf16::code_unit_at(preload, i).to_int() == 0 {
+      return false
+    }
+  }
+  preload.to_bytes().length() <= browser_preload_max
+}
+
+///|
+/// The origin a bridged browser's host told a word of its page's with (`"origin"`), as `said` is given it: an http(s)
+/// one in `scheme://host[:port]` form (browser_media_origin's), `"null"` for any other (an opaque one, a host's word
+/// that is no origin), `""` where its host told none.
+fn browser_said_origin(o : Option[codec::Json]) -> String {
+  match o {
+    Option::None => ""
+    Option::Some(String(s)) if s != "null" => {
+      let c = browser_media_origin(s)
+      // (an origin's own form alone: a path, query, fragment or user in it is no origin)
+      let rest = match utf16::find(s, "://") { Some(i) => utf16::substr(s, start=i + 3, end=utf16::len(s)), None => "/" }
+      let bare = utf16::find(rest, "/") is None && utf16::find(rest, "?") is None && utf16::find(rest, "#") is None && utf16::find(rest, "@") is None
+      if c != "" && bare { c } else { "null" }
+    }
+    _ => "null"
+  }
 }
 
 ///|
@@ -754,7 +838,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "" } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -762,7 +846,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.media_ask || opts.background >= 0L || opts.user_agent_app != ""
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.media_ask || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != ""
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -796,6 +880,14 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.user_agent_app != "" {
     fields.push(("user_agent_app", codec::Json::string(opts.user_agent_app)))
+  }
+  if opts.bridge {
+    fields.push(("bridge", codec::Json::boolean(true)))
+  }
+  // (base64 of its UTF-8: printable ASCII alone, whatever the script holds, so that no host reads a control character
+  // in the settings: browser_bridge.h)
+  if opts.preload != "" {
+    fields.push(("preload_b64", codec::Json::string(codec::base64(opts.preload.to_bytes()))))
   }
   "\n" + codec::Json::object(collections::ordered_map_from_array(fields)).stringify()
 }
@@ -1384,8 +1476,9 @@ fn browser_refused(url : String) -> String {
 /// something to the app since it started (a script sent while a page loads waits for it), in the order sent. On a
 /// run's tape as `VIEWSCRIPT view length hash`, so that a run replayed that sends another parts there.
 pub fn NativeView::script(self : NativeView, js : String) -> Unit {
-  // (a browser's page or an unbridged site: nothing of the app's runs in it)
-  if self.kind == 5 || !self.bridged {
+  // (a browser's page not bridged (no `preload` nor `said` asked: every browser's by default) or an unbridged site:
+  // nothing of the app's runs in it)
+  if !self.bridged {
     return
   }
   if self.id != 0 && !self.closed {
@@ -2566,8 +2659,8 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       }
     }
     match e {
-      // (a browser's page says nothing to the app: none of it heard)
-      .Object(m) if (v.kind == 5 || !v.bridged) && m.contains("said") => continue
+      // (a browser's page not bridged, or an unbridged site's, says nothing to the app: none of it heard)
+      .Object(m) if !v.bridged && m.contains("said") => continue
       .Object(m) if m.get("said") is Option::Some(String(words)) => {
         heard = true
         // (how long ago a person's own input reached the view, as its host saw it: set before `said` hears it, so that
@@ -2577,8 +2670,15 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           Option::Some(.Number(n, _)) if n >= 0.0 && n <= 1.0e15 => n
           _ => -1.0
         }
+        // (a bridged browser's: the origin of the frame that said it and whether it is its main frame, as its host's
+        // web view gives them, never as its page says them: an origin read again as browser_said_origin has it)
+        let (origin, main_frame) = if v.kind == 5 {
+          (browser_said_origin(m.get("origin")), m.get("main_frame") is Option::Some(.True))
+        } else {
+          ("", false)
+        }
         match v.said {
-          Some(f) => f(words)
+          Some(f) => f(words, origin, main_frame)
           Option::None => ()
         }
         continue

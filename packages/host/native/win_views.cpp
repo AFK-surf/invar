@@ -294,6 +294,10 @@ struct View {
   bool fav_watched = false;
   int media_ask_seq = 0;
   bool unbridged = false;
+  // a browser's preload script (UTF-8, mb_browser_settings_ex's; empty: none), run at each document's start; its first
+  // navigation held back till its document-start scripts are in its web view (browser_bridge.h)
+  std::string preload;
+  mb_bridge_gate gate = {};
   std::map<int, std::shared_ptr<WinDownload>> downloads;
   int download_seq = 0;
   std::map<int, MediaAsk> media_asks;
@@ -1467,6 +1471,51 @@ static void attach_frame_permission(View *v, ICoreWebView2Frame *frame) {
   }
 }
 
+// What a bridged browser's page (its main frame, `main`, or an iframe) said to the app (`mbuiHost.post(text)`): told as
+// `{"said":…}` with whether it is the main frame and origin "null" always: WebView2 gives the document's address
+// (`Source`) alone, never its security origin (a sandboxed frame, or a document a Content-Security-Policy `sandbox`
+// gave an opaque origin, has one whatever its address), and nothing that comes before its first word can say which:
+// fail-closed. The page there for the scripts that wait. Nothing where the app asked for no bridge.
+static HRESULT browser_said(View *v, ICoreWebView2WebMessageReceivedEventArgs *a, bool main) {
+  if (!v || v->closed || v->kind != 5 || !v->opts.bridge || !a) return S_OK;
+  LPWSTR text = NULL;
+  if (FAILED(a->TryGetWebMessageAsString(&text)) || !text) {
+    CoTaskMemFree(text);
+    return S_OK;
+  }
+  std::wstring e = L"{\"said\":";
+  jstr(e, text);
+  CoTaskMemFree(text);
+  e += main ? L",\"origin\":\"null\",\"main_frame\":true" : L",\"origin\":\"null\",\"main_frame\":false";
+  // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
+  double age = v->has_input ? (double)GetTickCount64() - v->last_input_ms : -1.0;
+  if (v->has_input && age < 0) age = 0;
+  e += L",\"input_age_ms\":" + std::to_wstring((long long)age);
+  e += L'}';
+  said_push(v, e);
+  v->there = true;
+  run_scripts(v);
+  mb_host_request_frame();
+  return S_OK;
+}
+
+// An iframe of a bridged browser's page given its own web message handler (ICoreWebView2Frame2), so what it posts is
+// told as an iframe's (`main_frame` false; origin "null", as every word on Windows: browser_said); one that cannot be given one says nothing (its words
+// never told as its main frame's). The handler holds the view's id alone, never the frame.
+static void attach_frame_said(View *v, ICoreWebView2Frame *frame) {
+  if (!v || v->kind != 5 || !v->opts.bridge) return;
+  ComPtr<ICoreWebView2Frame2> f2;
+  EventRegistrationToken tok = {};
+  int vid = v->vid;
+  if (!frame || FAILED(frame->QueryInterface(IID_PPV_ARGS(&f2))) || !f2 ||
+      FAILED(f2->add_WebMessageReceived(Callback<ICoreWebView2FrameWebMessageReceivedEventHandler>(
+                                            [vid](ICoreWebView2Frame *, ICoreWebView2WebMessageReceivedEventArgs *a)
+                                                -> HRESULT { return browser_said(find(vid), a, false); })
+                                            .Get(),
+                                        &tok)))
+    vlog("view %d: an iframe's words could not be heard; none told", vid);
+}
+
 static void on_frame_created(View *v, ICoreWebView2FrameCreatedEventArgs *a) {
   if (!v) return;
   ComPtr<ICoreWebView2Frame> frame;
@@ -1476,6 +1525,7 @@ static void on_frame_created(View *v, ICoreWebView2FrameCreatedEventArgs *a) {
     return;
   }
   attach_frame_permission(v, frame.Get());
+  attach_frame_said(v, frame.Get());
 }
 
 // Its iframes watched as they are made (before anything loads in it, so none is missed); not watched, every media
@@ -1519,6 +1569,38 @@ static bool view_wants_bridge(const View *v) {
   return v && v->kind != 5 && !(v->kind == 3 && v->unbridged);
 }
 
+static void first_navigate(View *v);
+
+// What view `v`'s first navigation does now its gate says `act` (browser_bridge.h): go, or load no page (an error said).
+static void gate_act(View *v, int act) {
+  if (!v || v->closed) return;
+  if (act == MB_GATE_GO) first_navigate(v);
+  else if (act == MB_GATE_FAIL) fail(v, "its page's scripts could not be given to its web view", E_FAIL);
+}
+
+// `js` run at the start of each document of view `v`'s page (WebView2's AddScriptToExecuteOnDocumentCreated), counted
+// in its gate already (mb_bridge_gate_add); its first navigation held till it is in (or refused: none then). With
+// `then_preload`, its preload asked for once this one is in, never before (the two in their order, one at a time; its
+// preload, counted already, refused with it where this one is).
+static void gate_script(View *v, const std::wstring &js, bool then_preload) {
+  int vid = v->vid;
+  HRESULT hr = v->web->AddScriptToExecuteOnDocumentCreated(
+      js.c_str(), Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                      [vid, then_preload](HRESULT r, LPCWSTR) -> HRESULT {
+                        View *v = find(vid);
+                        if (!v) return S_OK;
+                        bool ok = SUCCEEDED(r);
+                        if (ok && then_preload && !v->closed && v->web) gate_script(v, uri_wide(v->preload), false);
+                        gate_act(v, mb_bridge_gate_done(&v->gate, ok));
+                        return S_OK;
+                      })
+                      .Get());
+  if (FAILED(hr)) gate_act(v, mb_bridge_gate_done(&v->gate, 0));
+}
+
+// Whether a browser asked for a bridge (NativeView::browser's `said`: its page's `mbuiHost` and web messages heard).
+static bool browser_wants_bridge(const View *v) { return v && v->kind == 5 && v->opts.bridge; }
+
 static void configure_webview_core(View *v) {
   bool want_bridge = view_wants_bridge(v);
   ComPtr<ICoreWebView2Settings> s;
@@ -1530,7 +1612,7 @@ static void configure_webview_core(View *v) {
     s->put_AreHostObjectsAllowed(FALSE);
     // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's;
     // a browser's or an unbridged site's page none
-    s->put_IsWebMessageEnabled(want_bridge ? TRUE : FALSE);
+    s->put_IsWebMessageEnabled(want_bridge || browser_wants_bridge(v) ? TRUE : FALSE);
     if (v->kind == 5 && v->opts.user_agent_app[0]) {
       ComPtr<ICoreWebView2Settings2> s2;
       if (SUCCEEDED(s.As(&s2)) && s2) {
@@ -1590,6 +1672,33 @@ static void configure_webview_core(View *v) {
               return S_OK;
             }).Get(),
         &tok);
+  }
+  // (a browser's bridge, only where the app asked for one: `mbuiHost` (main frame and iframes, each heard by its own
+  // handler: attach_frame_said), then its preload, each a script of its own (asked for one after the other, the
+  // preload once mbuiHost's is in: it runs after mbuiHost is made, before any of its page's own, its own first
+  // statement its own, a "use strict" kept), in every document; no audio hook. Its first navigation waits till both
+  // are in its web view and its handler is added (gate_script, mb_bridge_gate), none where any is refused.)
+  if (v->kind == 5 && (v->opts.bridge || v->opts.preload)) {
+    if (v->opts.bridge) mb_bridge_gate_add(&v->gate);
+    if (v->opts.preload) mb_bridge_gate_add(&v->gate);
+    if (v->opts.bridge)
+      gate_script(v, L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};",
+                  v->opts.preload != 0);
+    else
+      gate_script(v, uri_wide(v->preload), false);
+    if (v->opts.bridge) {
+      HRESULT hr = v->web->add_WebMessageReceived(
+          Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+              [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
+                return browser_said(find(vid), a, true);
+              })
+              .Get(),
+          &tok);
+      if (FAILED(hr)) {
+        vlog("view %d: its page's words could not be heard; no page loaded", vid);
+        gate_act(v, mb_bridge_gate_fail(&v->gate));
+      }
+    }
   }
   // (a browser's requests are the web's: none of them the app's to answer; for sites/pages use ICoreWebView2_22's
   // request-source-kinds filter so sandboxed/opaque-origin iframes and workers are intercepted too)
@@ -1929,6 +2038,15 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     apply_visibility(v);
     mb_render_commit();
   }
+  vlog("view %d: web view made", vid);
+  // (its first page asked for once its document-start scripts are in: at once where it asked for none)
+  gate_act(v, mb_bridge_gate_arm(&v->gate));
+}
+
+// A view's first page asked for (its gate open: browser_bridge.h), the address it has now (an app's `load` meanwhile
+// kept as its start).
+static void first_navigate(View *v) {
+  if (!v || v->closed || v->failed || !v->web) return;
   std::wstring url = v->kind == 5   ? v->start
                     : v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
                                    : std::wstring(kPage) + L"/";
@@ -1938,7 +2056,6 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   if (v->kind == 5 && v->opts.persistent && !v->failed) {
     win_cookie_finish_drain_partition(v->partition);
   }
-  vlog("view %d: web view made", vid);
 }
 
 // What is done as view `vid`'s web view is made (or is not): made, or let go of where the view closed or its partition
@@ -2560,23 +2677,26 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   }
   // (a browser's address, and its settings past a line break: ui's browser_settings, `partition` and `leave_zones`)
   std::wstring first = kind == 5 ? wstr(arg) : std::wstring();
-  std::string partition;
+  std::string partition, preload;
   std::vector<std::string> zones;
   mb_browser_opts bopts = {};
   size_t nl = first.find(L'\n');
   if (nl != std::wstring::npos) {
     std::string json = utf8(first.c_str() + nl + 1, (int)(first.size() - nl - 1));
     first.resize(nl);
-    char *part = NULL, **zs = NULL;
-    size_t nz = 0;
+    char *part = NULL, **zs = NULL, *pre = NULL;
+    size_t nz = 0, pre_len = 0;
     // (read whole or refused: browser_settings.h; a NUL in it, which would end the C string short, refused too)
-    if (json.find('\0') != std::string::npos || !mb_browser_settings_opts(json.c_str(), &part, &zs, &nz, &bopts)) {
+    if (json.find('\0') != std::string::npos ||
+        !mb_browser_settings_ex(json.c_str(), &part, &zs, &nz, &bopts, &pre, &pre_len)) {
       vlog("view: browser refused its settings");
       return 0;
     }
     partition = part;
     for (size_t i = 0; i < nz; i++) zones.push_back(zs[i]);
     mb_browser_settings_free(part, zs, nz);
+    if (pre) preload.assign(pre, pre_len);
+    free(pre);
   }
   if (kind == 5 && !browser_addr_ok(first)) {
     vlog("view: browser refused its first address");
@@ -2606,6 +2726,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->partition = partition;
     v->zones = zones;
     v->opts = bopts;
+    v->preload = preload;
     // (a partition being deleted from the device: the run's InPrivate profile of it, never the folder being deleted)
     if (v->opts.persistent && kept_being_deleted(partition)) {
       v->opts.persistent = 0;
@@ -4320,8 +4441,8 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     return;
   }
   if (!v || v->kind < 2) return;
-  // (a browser's page runs nothing of the app's)
-  if (what == 1 && (v->kind == 5 || v->unbridged)) {
+  // (a browser's page runs nothing of the app's unless it asked for a bridge)
+  if (what == 1 && ((v->kind == 5 && !v->opts.bridge && !v->opts.preload) || v->unbridged)) {
     vlog("view %d: browser refused a script", vid);
     return;
   }
@@ -4544,7 +4665,8 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
       return;
     }
     v->error.clear();
-    if (!v->web) {
+    // (none made yet, or its first page held for its document-start scripts: asked for as its first)
+    if (!v->web || !v->gate.fired) {
       v->start = u;
       return;
     }

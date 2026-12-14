@@ -81,6 +81,39 @@ public final class BrowserSettingsTest {
                 "{\"media_ask\":true}x", "{bad", "", "null", "{\"media_ask\":true}\n{}"})
             expect("site refused: " + bad.replace("\n", "\\n"), BrowserSettings.siteSettings(bad), -1);
         expect("site null refused", BrowserSettings.siteSettings(null), -1);
+        // a browser's opt-in bridge: `bridge` true or false, `preload_b64` as browser_bridge.h decodes it (the same
+        // cases as browser_settings_test.c); neither asked, none
+        o = BrowserSettings.parse("{}");
+        expect("bridge default", o != null && !o.bridge && o.preload.isEmpty(), true);
+        o = BrowserSettings.parse("{\"bridge\":true}");
+        expect("bridge read", o != null && o.bridge && o.preload.isEmpty(), true);
+        o = BrowserSettings.parse("{\"bridge\":false,\"preload_b64\":\"YWxlcnQoMSk=\"}");
+        expect("preload read", o != null && !o.bridge && "alert(1)".equals(o.preload), true);
+        o = BrowserSettings.parse("{\"bridge\":true,\"preload_b64\":\"YQoJYiJjXGQNCg==\"}");
+        expect("preload multi-line", o != null && o.bridge && "a\n\tb\"c\\d\r\n".equals(o.preload), true);
+        o = BrowserSettings.parse("{\"preload_b64\":\"w6nigJTwnYSe\"}");
+        expect("preload UTF-8", o != null && "\u00e9\u2014\ud834\udd1e".equals(o.preload), true);
+        o = BrowserSettings.parse("{\"preload_b64\":\"Lz8\\/\"}");
+        expect("preload escaped slash", o != null && "/??".equals(o.preload), true);
+        o = BrowserSettings.parse("{\"preload_b64\":\"\"}");
+        expect("preload empty is none", o != null && o.preload.isEmpty(), true);
+        for (String bad : new String[] {"{\"bridge\":1}", "{\"bridge\":\"true\"}", "{\"bridge\":null}", "{\"bridge\":[]}",
+                "{\"preload_b64\":1}", "{\"preload_b64\":null}", "{\"preload_b64\":true}", "{\"preload_b64\":[\"YQ==\"]}",
+                "{\"preload_b64\":\"YQ\"}", "{\"preload_b64\":\"YWx\"}", "{\"preload_b64\":\"YW-x\"}",
+                "{\"preload_b64\":\"YW_x\"}", "{\"preload_b64\":\"YQ==YQ==\"}", "{\"preload_b64\":\"=YQ=\"}",
+                "{\"preload_b64\":\"Y Q==\"}", "{\"preload_b64\":\"Y===\"}", "{\"preload_b64\":\"====\"}",
+                "{\"preload_b64\":\"YQ=a\"}", "{\"preload_b64\":\"YR==\"}", "{\"preload_b64\":\"w6l=\"}",
+                "{\"preload_b64\":\"AA==\"}", "{\"preload_b64\":\"YQBi\"}", "{\"preload_b64\":\"gA==\"}",
+                "{\"preload_b64\":\"/w==\"}", "{\"preload_b64\":\"wIA=\"}", "{\"preload_b64\":\"4ICv\"}",
+                "{\"preload_b64\":\"7aCA\"}", "{\"preload_b64\":\"9JCAgA==\"}", "{\"preload_b64\":\"w6\\/igA==\"}",
+                "{\"preload_b64\":\"4oA=\"}"})
+            expect("bridge refused: " + bad, BrowserSettings.parse(bad), null);
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 87381; i++) big.append("YWFh");
+        String at = BrowserSettings.preloadDecode(big + "YQ==");
+        expect("preload 256 KiB", at != null && at.length() == BrowserSettings.PRELOAD_MAX, true);
+        expect("preload past 256 KiB", BrowserSettings.preloadDecode(big + "YWE="), null);
+        expect("preload null", BrowserSettings.preloadDecode(null), null);
         if (failures > 0) {
             System.err.println("BrowserSettingsTest: " + failures + " failed");
             System.exit(1);

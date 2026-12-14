@@ -12,6 +12,7 @@
 #import "apple.h"
 #import "apple_grab.h"
 #import "url_parts.h"
+#import "browser_bridge.h"
 #import "download_guard.h"
 #import "web_audio_hook.h"
 #import <AVFoundation/AVFoundation.h>
@@ -617,6 +618,10 @@ void mb_views_forget(int wid) {
 #endif
 @property(nonatomic) BOOL mediaAsk;
 @property(nonatomic) BOOL unbridged;
+// a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its page given `mbuiHost` and the `mbui`
+// handler (`browserBridge`), and scripts of the app's run in it (`browserBridged`: either asked); neither by default
+@property(nonatomic) BOOL browserBridge;
+@property(nonatomic) BOOL browserBridged;
 @property(nonatomic) int32_t mediaAskSeq;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
 // a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key
@@ -2095,8 +2100,25 @@ static MBNative *open_video(int32_t vid, NSString *mime) {
   return v;
 }
 
-// What a page's scripts say to the app (`mbuiHost.post(text)`, in the page and its frames): said as `{"said":…}`,
-// and the page there for the scripts that wait. (A handler the controller keeps, the view by a weak reference.)
+// A frame's security origin as a bridged browser's message is told with it (browser_bridge.h's mb_browser_origin):
+// "scheme://host[:port]" for an http(s) one (lower case, its default port left out, an IPv6 host in brackets), "null"
+// for any other (an opaque one: a sandboxed frame's, a data: one's).
+static NSString *frame_origin(WKSecurityOrigin *o) {
+  NSString *proto = o.protocol.lowercaseString, *host = o.host.lowercaseString;
+  if (!host.length || !([proto isEqual:@"http"] || [proto isEqual:@"https"])) return @"null";
+  if ([host containsString:@":"] && ![host hasPrefix:@"["]) host = [NSString stringWithFormat:@"[%@]", host];
+  NSInteger port = o.port;
+  BOOL dflt = port == 0 || ([proto isEqual:@"http"] && port == 80) || ([proto isEqual:@"https"] && port == 443);
+  NSString *u = dflt ? [NSString stringWithFormat:@"%@://%@/", proto, host]
+                     : [NSString stringWithFormat:@"%@://%@:%ld/", proto, host, (long)port];
+  // (read again as the other hosts read an address: a host of characters no host has, none)
+  char out[300];
+  return @(mb_browser_origin(u.UTF8String, out, sizeof out));
+}
+
+// What a page's scripts say to the app (`mbuiHost.post(text)`, in the page and its frames): said as `{"said":…}`
+// (a bridged browser's with the frame's origin and whether it is the main frame), and the page there for the scripts
+// that wait. (A handler the controller keeps, the view by a weak reference.)
 @interface MBPageSays : NSObject <WKScriptMessageHandler>
 @property(nonatomic, weak) MBNative *view;
 @end
@@ -2106,7 +2128,20 @@ static MBNative *open_video(int32_t vid, NSString *mime) {
   if (!v || v.closed || ![m.body isKindOfClass:NSString.class]) return;
   // (with how long ago a person's own input last reached it: none of a script's counted; -1 where none came yet)
   double age = v.hasInput ? fmax(0.0, CACurrentMediaTime() * 1000.0 - v.lastInputMs) : -1.0;
-  [v say:@{@"said" : m.body, @"input_age_ms" : @(age)}];
+  if (v.kind == 5) {
+    // (a bridged browser's: the frame that posted it as its web view has it, never as its page says it: its security
+    // origin (an opaque one, or one not http(s): "null"; ui reads it again) and whether it is the main frame)
+    if (!v.browserBridge) return;
+    WKFrameInfo *fi = m.frameInfo;
+    [v say:@{
+      @"said" : m.body,
+      @"origin" : frame_origin(fi.securityOrigin),
+      @"main_frame" : @(fi.isMainFrame),
+      @"input_age_ms" : @(age)
+    }];
+  } else {
+    [v say:@{@"said" : m.body, @"input_age_ms" : @(age)}];
+  }
   BOOL first = !v.there;
   v.there = YES;
   if (first && v.mediaSuspended && v.web) {
@@ -3218,14 +3253,16 @@ static BOOL browser_ua_app_ok(NSString *s) {
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, hasBg;
+  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, hasBg, bridge;
   uint32_t bg;
   char userAgentApp[257];
 } MBBrowserOpts;
 
-static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones, MBBrowserOpts *opts) {
+static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSString *> **zones, MBBrowserOpts *opts,
+                             NSString **preload) {
   *partition = @"";
   *zones = @[];
+  *preload = nil;
   memset(opts, 0, sizeof *opts);
   NSRange nl = [arg rangeOfString:@"\n"];
   if (nl.location == NSNotFound) return arg;
@@ -3244,6 +3281,23 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
   id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
   if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma)) return nil;
+  // (`bridge` true or false; `preload_b64` a string browser_bridge.h decodes: standard padded base64 of at most 256 KiB
+  // of UTF-8 with no NUL in it, an empty one none)
+  id br = o[@"bridge"], pb = o[@"preload_b64"];
+  if (!browser_flag_ok(br)) return nil;
+  NSString *pre = nil;
+  if (pb) {
+    if (![pb isKindOfClass:NSString.class]) return nil;
+    char *bytes = NULL;
+    size_t len = 0;
+    const char *b64 = [(NSString *)pb UTF8String];
+    if (!b64 || strlen(b64) != [(NSString *)pb lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ||
+        !mb_browser_preload_decode(b64, &bytes, &len))
+      return nil;
+    pre = len ? [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] : nil;
+    free(bytes);
+    if (len && !pre) return nil;
+  }
   if (ua && (![ua isKindOfClass:NSString.class] || !browser_ua_app_ok(ua))) return nil;
   if (bg) {
     if (![bg isKindOfClass:NSNumber.class] || bg == (id)kCFBooleanTrue || bg == (id)kCFBooleanFalse) return nil;
@@ -3268,6 +3322,8 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->download = [dl boolValue];
   opts->downloadAsk = [o[@"download_ask"] boolValue];
   opts->mediaAsk = [ma boolValue];
+  opts->bridge = [br boolValue];
+  *preload = pre;
   return [arg substringToIndex:nl.location];
 }
 
@@ -3326,7 +3382,8 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   NSString *partition = nil;
   NSArray<NSString *> *zones = nil;
   MBBrowserOpts opts;
-  NSString *url = browser_arg(arg, &partition, &zones, &opts);
+  NSString *preload = nil;
+  NSString *url = browser_arg(arg, &partition, &zones, &opts, &preload);
   if (!url) {
     vlog(@"view %d: browser refused its settings", vid);
     return nil;
@@ -3337,8 +3394,26 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
     return nil;
   }
   MBNative *v = [MBNative new];
-  // (no page_config: nothing of the app's in its page: no message handler, no script of the host's, no audio hook)
+  // (no page_config: nothing of the app's in its page by default: no message handler, no script of the host's, no
+  // audio hook; a bridge only where the app asked for one, and no audio hook even then)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+  if (opts.bridge) {
+    MBPageSays *h = [MBPageSays new];
+    h.view = v;
+    [c.userContentController addScriptMessageHandler:h name:@"mbui"];
+    [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
+                                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                               forMainFrameOnly:NO]];
+  }
+  // (its preload after the host's script, before any of its page's own, in every frame: it may keep mbuiHost.post
+  // for itself and take window.mbuiHost away)
+  if (preload.length) {
+    [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:preload
+                                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                               forMainFrameOnly:NO]];
+  }
+  v.browserBridge = opts.bridge;
+  v.browserBridged = opts.bridge || preload.length > 0;
   // (a partition being deleted from the device: the run's store of it, never the one being deleted)
   BOOL keep = opts.persistent && partition.length && !browser_being_deleted(partition);
   if (opts.persistent && !keep) vlog(@"view %d: browser kept for the run alone (its partition being deleted)", vid);
@@ -4374,8 +4449,8 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   if (!v || !is_page(v)) return;
   NSString *t = mb_ns_from_string(text);
-  // (a browser's page runs nothing of the app's)
-  if (what == 1 && (v.kind == 5 || v.unbridged)) {
+  // (a browser's page runs nothing of the app's unless it asked for a bridge)
+  if (what == 1 && ((v.kind == 5 && !v.browserBridged) || v.unbridged)) {
     vlog(@"view %d: browser refused a script", vid);
     return;
   }
