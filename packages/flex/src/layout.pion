@@ -1804,9 +1804,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let mut fit_fixed = no_fit_main
   let mut fit_no_shrink = no_fit_keep
   let flow = if (s.layout_flags & LF_ONE_OF) != 0L && row {
-    first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h)
+    first_fit(flow, s.layout_flags, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h)
   } else if (s.layout_flags & LF_FITS) != 0L && row && known(avail_main) {
-    let (kept, fixed, no_shrink) = fit_flow(flow, avail_main, gap_main, cb_w, cb_h)
+    let (kept, fixed, no_shrink) = fit_flow(flow, s.layout_flags, avail_main, gap_main, cb_w, cb_h)
     fit_fixed = fixed
     fit_no_shrink = no_shrink
     kept
@@ -1990,11 +1990,13 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       fl = fl | (alc << ALIGN_SHIFT)
       { flags[k] = fl }
       { line_of[k] = 0 }
+      // (lined up by first lines only along a row: first_line_at, after what it holds is measured; wanted while this
+      // item alone is measured, given back at the end of it, so that what is beside it lined up otherwise keeps none)
+      let item_prev = first_wanted.v
       if alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER {
         any_baseline = true
-        // (lined up by first lines only along a row: first_line_at, after what it holds is measured)
         if row {
-          first_wanted.v = wanted + 1
+          first_wanted.v = item_prev + 1
         }
       }
       let mut c_come = cs.extra_dims.come_style
@@ -2267,6 +2269,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // (counted at what it holds only to find how long its container comes to: its own flex basis kept for the line's
       // main size known, as it is laid out given that size)
       { f[i + DECLARED] = if known(declared) && (no_come || !known(c_come.come_now)) { fmax(declared, pb_main) } else { undef } }
+      first_wanted.v = item_prev
     }
     pool.count = count
     // (each item's come_k is this layout's: an item's own layout_flex, where one taking no room holding nothing says its
@@ -2515,12 +2518,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           undef
         }
         let main = f[i + MAIN]
+        let item_prev = want_first_item(row, fl)
         let cw = if row {
           size_node(flow[at[k]], main, kc, main, ac, cb_w, cb_h, false)
         } else {
           size_node(flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
         }
         let ch = out_h.v
+        first_wanted.v = item_prev
         let raw_c = if row { ch } else { cw }
         let lo = f[i + MIN_CROSS]
         let hi = f[i + MAX_CROSS]
@@ -2881,8 +2886,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         n.width = rw
         n.height = rh
       } else {
+        let item_prev = want_first_item(row, flags[k])
         let rw = size_node(n, iw, ih, iw, ih, cb_w, cb_h, true)
         let rh = out_h.v
+        first_wanted.v = item_prev
         n.width = rw
         n.height = rh
       }
@@ -3026,19 +3033,25 @@ fn one_of_has_drop(node : Node) -> Bool {
 /// - `FitRow`: nested `fits && !one_of && is_row` container whose width recomputes bottom-up as descendants step/drop
 enum FitItem {
   FitLeaf(Double, Int, collections::Cell[Bool])
-  FitOneOf(Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], collections::Cell[Int])
+  FitOneOf(Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], collections::Cell[Int], Int64, Bool)
   FitRow(Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, collections::Cell[Bool])
 }
 
 ///|
-fn fit_one_of_cand_w(cands_node : Array[Node], cands_w : Array[Double], k : Int) -> Double {
+fn fit_one_of_cand_w(cands_node : Array[Node], cands_w : Array[Double], k : Int, row_flags : Int64, outer_wants : Bool) -> Double {
   let cached = cands_w[k]
   if known(cached) {
     return cached
   }
   let node = cands_node[k]
   let kb = box_for(node, undef, undef)
+  // (measured later than it was built (fit_item_inner_width): first lines wanted then, wanted still)
+  let prev = want_first_of(row_flags, node.style.layout_flags)
+  if outer_wants && first_wanted.v == prev {
+    first_wanted.v = prev + 1
+  }
   let w = size_node(node, undef, undef, undef, undef, undef, undef, false) + kb.mar_l + kb.mar_r
+  first_wanted.v = prev
   cands_w[k] = w
   w
 }
@@ -3062,7 +3075,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       cands_drop.push(k.style.drop())
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, collections::cell(0))
+    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, collections::cell(0), cs.layout_flags, first_wanted.v > 0)
   }
   if (cs.layout_flags & LF_FITS) != 0L && (cs.layout_flags & LF_ONE_OF) == 0L && (cs.layout_flags & LF_DIR_ROW) != 0L && !known(b.w) {
     let parts = flow_children(c)
@@ -3076,7 +3089,9 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       if k.style.drop() == -1 {
         more_idx = kids.length()
       }
+      let prev = want_first_of(cs.layout_flags, k.style.layout_flags)
       kids.push(fit_item_build(k, undef, undef, undef))
+      first_wanted.v = prev
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
     return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop(), collections::cell(true))
@@ -3106,7 +3121,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
 fn fit_item_active(item : FitItem) -> Bool {
   match item {
     .FitLeaf(_, _, active) => active.v
-    .FitOneOf(_, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
+    .FitOneOf(_, _, _, _, _, cands_w, _, idx, _, _) => idx.v < cands_w.length()
     .FitRow(_, _, _, _, _, _, _, _, _, active) => active.v
   }
 }
@@ -3115,7 +3130,7 @@ fn fit_item_active(item : FitItem) -> Bool {
 fn fit_item_changed(item : FitItem) -> Bool {
   match item {
     .FitLeaf(_, drop, active) => drop != -1 && !active.v
-    .FitOneOf(_, _, _, _, _, _, _, idx) => idx.v > 0
+    .FitOneOf(_, _, _, _, _, _, _, idx, _, _) => idx.v > 0
     .FitRow(_, _, _, _, _, _, more_idx, kids, _, active) => {
       if !active.v {
         return true
@@ -3134,11 +3149,11 @@ fn fit_item_changed(item : FitItem) -> Bool {
 fn fit_item_inner_width(item : FitItem) -> Double {
   match item {
     .FitLeaf(need, _, active) => if active.v { need } else { 0.0 }
-    .FitOneOf(pb, _, min_w, max_w, cands_node, cands_w, _, idx) =>
+    .FitOneOf(pb, _, min_w, max_w, cands_node, cands_w, _, idx, row_flags, outer_wants) =>
     if idx.v >= cands_w.length() {
       0.0
     } else {
-      clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx.v), min_w, max_w)
+      clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx.v, row_flags, outer_wants), min_w, max_w)
     }
     .FitRow(pb, _, gap, min_w, max_w, hyp_cap, more_idx, kids, _, active) => {
       if !active.v {
@@ -3182,7 +3197,7 @@ fn fit_item_inner_width(item : FitItem) -> Double {
 fn fit_item_width(item : FitItem) -> Double {
   match item {
     .FitLeaf(need, _, active) => if active.v { need } else { 0.0 }
-    .FitOneOf(_, mar, _, _, _, cands_w, _, idx) =>
+    .FitOneOf(_, mar, _, _, _, cands_w, _, idx, _, _) =>
     if idx.v < cands_w.length() {
       fit_item_inner_width(item) + mar
     } else {
@@ -3209,7 +3224,7 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : collections::Ce
         best_drop.v = drop
         best_act.v = Some(fn() { active.v = false })
       }
-      .FitOneOf(_, _, _, _, _, cands_w, cands_drop, idx) =>
+      .FitOneOf(_, _, _, _, _, cands_w, cands_drop, idx, _, _) =>
       if idx.v < cands_w.length() {
         let drop = cands_drop[idx.v]
         if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
@@ -3237,7 +3252,7 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : collections::Ce
 /// in order of lowest k first (of the same k the last first), until the rest takes no more. What is put where it is
 /// said is kept, taking no room. Also returns per-kept-item exact width overrides (`fit_fixed`) and `no_shrink` flags
 /// so stepped `one_of` and nested `fits` children receive exact shrunk widths with zero dead space.
-fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h : Double) -> (Array[Node], Array[Double], Array[Bool]) {
+fn fit_flow(flow : Array[Node], row_flags : Int64, room : Double, gap : Double, cb_w : Double, cb_h : Double) -> (Array[Node], Array[Double], Array[Bool]) {
   let mut any_work = false
   for c in flow {
     if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE &&
@@ -3261,7 +3276,9 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     if c.style.drop() == -1 {
       more_idx = idx
     }
+    let prev = want_first_of(row_flags, c.style.layout_flags)
     items.push(fit_item_build(c, cb_w, cb_h, undef))
+    first_wanted.v = prev
   }
   let row_total = fn() -> Double {
     let mut sum = 0.0
@@ -3322,7 +3339,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     }
     kept.push(c)
     match item {
-      .FitOneOf(_, _, _, _, _, _, cands_drop, idx) =>
+      .FitOneOf(_, _, _, _, _, _, cands_drop, idx, _, _) =>
       if idx.v > 0 {
         fit_fixed.push(fit_item_inner_width(item))
         fit_no_shrink.push(cands_drop[idx.v] > 0)
@@ -3351,7 +3368,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
 /// Of a row's items `flow` (Style's `one_of`: ways of saying one thing, each shorter than the one before), the first
 /// that fits `room` whole (as wide as what it holds, with its margins), else the last; what is put where it is said
 /// kept too, taking no room.
-fn first_fit(flow : Array[Node], room : Double, cb_w : Double, cb_h : Double) -> Array[Node] {
+fn first_fit(flow : Array[Node], row_flags : Int64, room : Double, cb_w : Double, cb_h : Double) -> Array[Node] {
   let ways = []
   for j, c in flow {
     if (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE {
@@ -3362,7 +3379,9 @@ fn first_fit(flow : Array[Node], room : Double, cb_w : Double, cb_h : Double) ->
   for j in ways {
     let c = flow[j]
     let b = box_for(c, cb_w, cb_h)
+    let prev = want_first_of(row_flags, c.style.layout_flags)
     let w = size_node(c, undef, undef, undef, undef, cb_w, cb_h, false) + b.mar_l + b.mar_r
+    first_wanted.v = prev
     pick = j
     if w <= room + 0.01 {
       break
@@ -3425,7 +3444,10 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
     }
     let k = parts[last]
     let kb = box_for(k, undef, undef)
-    return cb.pbw() + part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef }) + kb.mar_l + kb.mar_r
+    let prev = want_first_of(c.style.layout_flags, k.style.layout_flags)
+    let least = part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
+    first_wanted.v = prev
+    return cb.pbw() + least + kb.mar_l + kb.mar_r
   }
   let mut may_leave = false
   for k in parts {
@@ -3443,11 +3465,13 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
       continue
     }
     let kb = box_for(k, undef, undef)
+    let prev = want_first_of(c.style.layout_flags, s.layout_flags)
     let least = if s.drop() == -1 {
       size_node(k, undef, undef, undef, undef, undef, undef, false)
     } else {
       part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
     }
+    first_wanted.v = prev
     w = w + least + kb.mar_l + kb.mar_r
     let kk = s.dim_kinds
     if (kk & STYLE_NO_GAP) != 0L {
@@ -3520,6 +3544,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
         continue
       }
       let kb = box_for(k, undef, undef)
+      let prev = want_first_of(s.layout_flags, ks.layout_flags)
       let sk = soft_min_of(k, kb)
       let least = (if known(sk) {
         any = true
@@ -3533,6 +3558,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
       }) +
       kb.mar_l +
       kb.mar_r
+      first_wanted.v = prev
       sum = sum + least
       let kk = ks.dim_kinds
       if (kk & STYLE_NO_GAP) != 0L {
@@ -3617,6 +3643,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
       continue
     }
     let kb = box_for(k, undef, undef)
+    let prev = want_first_of(s.layout_flags, ks.layout_flags)
     let kept = kept_of(k, undef, undef)
     // (what an old view says it keeps is its own: an resolved box says its own too, so what it holds is not summed here)
     if known(kept) && !known(ks.fit_need()) {
@@ -3629,6 +3656,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
     }) +
     kb.mar_l +
     kb.mar_r
+    first_wanted.v = prev
     sum = sum + least
     let kk = ks.dim_kinds
     if (kk & STYLE_NO_GAP) != 0L {
@@ -3692,11 +3720,13 @@ fn least_held(c : Node, cb_w : Double, cb_h : Double) -> Double {
       continue
     }
     let kb = box_for(k, undef, undef)
+    let prev = want_first_of(c.style.layout_flags, k.style.layout_flags)
     let least = if k.style.shrink == 0.0 {
       least_hyp(k, kb)
     } else {
       fmax(or_else(row_item_min(k, kb, undef, undef), 0.0), least_held(k, undef, undef))
     }
+    first_wanted.v = prev
     let outer = least + kb.mar_l + kb.mar_r
     content = if wraps { fmax(content, outer) } else { content + outer }
     let kk = k.style.dim_kinds
@@ -3752,13 +3782,17 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
         hyp
       } else {
         let least = or_else(f[i + MIN_MAIN], 0.0)
+        let item_prev = want_first_item(true, pool.flags[k])
         let fit = kept_of(flow[pool.at[k]], cb_w, cb_h)
+        first_wanted.v = item_prev
         fmin(hyp, if known(fit) { fmax(least, fit) } else { least })
       })
     } else {
       let c = flow[pool.at[k]]
       row_ks.push(k)
+      let item_prev = want_first_item(true, pool.flags[k])
       row_items.push(fit_item_build(c, cb_w, cb_h, f[i + HYP]))
+      first_wanted.v = item_prev
     }
   }
   let line_total = fn() -> Double {
@@ -4270,7 +4304,9 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
     let mut lo = f[i + SOFT_MIN]
     if lo < 0.0 {
       let c = flow[pool.at[k]]
+      let item_prev = want_first_item(true, pool.flags[k])
       lo = soft_min_of(c, box_for(c, cb_w, cb_h))
+      first_wanted.v = item_prev
       { f[i + SOFT_MIN] = lo }
     }
     if known(lo) && lo < main {
@@ -4553,6 +4589,48 @@ fn first_kept(node : Node, b : Box) -> Unit {
     return
   }
   first_kept_store(node, b)
+}
+
+///|
+/// Whether an item of flags `k_flags` in a container of flags `row_flags` is lined up by its first line: a row's item
+/// whose align-self (or, auto, the row's align-items) is Baseline or FirstLineCenter (first_line_at). Bits alone.
+fn row_child_wants_first(row_flags : Int64, k_flags : Int64) -> Bool {
+  if (row_flags & LF_DIR_ROW) == 0L {
+    return false
+  }
+  let own = k_flags & LFM_ALIGN_SELF
+  if own == ALIGN_SELF_AUTO {
+    let items = row_flags & LFM_ALIGN_ITEMS
+    items == ALIGN_ITEMS_BASELINE || items == ALIGN_ITEMS_FIRST_LINE_CENTER
+  } else {
+    own == ALIGN_SELF_BASELINE || own == ALIGN_SELF_FIRST_LINE_CENTER
+  }
+}
+
+///|
+/// first_wanted as it was, one more while item `k_flags` of a container `row_flags` that lines it up by its first line
+/// (row_child_wants_first) is measured by what looks at that container's items before (or apart from) its layout_flex:
+/// what it is measured to come to kept with its first line (first_kept), so that the layout_flex lining it up finds it
+/// there and asks its measure no more (first_line_at). Given back after: `first_wanted.v = <what it returns>`.
+fn want_first_of(row_flags : Int64, k_flags : Int64) -> Int {
+  let prev = first_wanted.v
+  if row_child_wants_first(row_flags, k_flags) {
+    first_wanted.v = prev + 1
+  }
+  prev
+}
+
+///|
+/// first_wanted as it was, one more while an item of a row's pool (its flags `fl`, ALIGN_SHIFT its alignment) lined up
+/// by its first line is measured or laid out (layout_flex, fit_line, last_resort): what is beside it, lined up otherwise,
+/// keeps no first line (no NodeExtra). Given back after: `first_wanted.v = <what it returns>`.
+fn want_first_item(row : Bool, fl : Int) -> Int {
+  let prev = first_wanted.v
+  let alc = (fl >> ALIGN_SHIFT) & 7
+  if row && (alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER) {
+    first_wanted.v = prev + 1
+  }
+  prev
 }
 
 ///|

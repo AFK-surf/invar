@@ -1,0 +1,414 @@
+// A row lining up what it holds by their first lines (Baseline / FirstLineCenter, by its align-items or their
+// align-self) whose items are measured first by what looks at them before (or apart from) its layout_flex: a `one_of`
+// row's first_fit, a `fits` row's fit_flow, and what a row holding it asks of it (fit_item_build, fit_one_of_cand_w,
+// fit_least_held, kept_of, soft_min_of, least_held). What those measure is kept with its first line (first_wanted), so
+// that first_line_at never measures it again; a row lining up nothing keeps none (no NodeExtra).
+
+/// (each test's failures gathered in its own `fails`, all told as it ends: fw_done)
+fn fw_check(fails : collections::Cell[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    fails.v = fails.v + "\n" + msg
+  }
+}
+
+fn fw_done(fails : collections::Cell[String]) -> Unit {
+  if fails.v != "" {
+    panic("first_wanted_probe_test:" + fails.v)
+  }
+}
+
+/// A word measured as `w` × `line` (as wide as it is offered where that is less), telling its baseline `base` and its
+/// first line's middle, counting each time it is measured.
+struct FwLeaf {
+  node : Node
+  calls : collections::Cell[Int]
+  base : Double
+  line : Double
+  // (the box holding it alone where it is a wrapper's: its top added)
+  holder : collections::Cell[Option[Node]]
+}
+
+fn fw_leaf(w : Double, line : Double, base : Double) -> FwLeaf {
+  let calls = collections::cell(0)
+  let n = Node::new()
+  n.set_measure(fn(width, wm, _h, _hm) {
+    calls.v = calls.v + 1
+    let fw = match wm {
+      MeasureMode::Exactly => width
+      MeasureMode::AtMost => if width < w { width } else { w }
+      MeasureMode::Undefined => w
+    }
+    first_line_told(base, line / 2.0)
+    (fw, line)
+  })
+  FwLeaf::{ node: n, calls, base, line, holder: collections::cell(None) }
+}
+
+/// How the row lines up what it holds: 0 align-items Baseline, 1 align-items FirstLineCenter, 2 each item's align-self
+/// Baseline, 3 each item's align-self FirstLineCenter, 4 none (align-items FlexStart).
+fn fw_row(mode : Int) -> Node {
+  let r = Node::new()
+  r.style.set_direction(FlexDirection::Row)
+  r.style.set_align_items(
+    match mode {
+      0 => Align::Baseline
+      1 => Align::FirstLineCenter
+      _ => Align::FlexStart
+    },
+  )
+  r
+}
+
+fn fw_add(r : Node, mode : Int, l : FwLeaf) -> Unit {
+  if mode == 2 {
+    l.node.style.set_align_self(Align::Baseline)
+  } else if mode == 3 {
+    l.node.style.set_align_self(Align::FirstLineCenter)
+  }
+  r.add(l.node)
+}
+
+fn fw_mode_name(mode : Int) -> String {
+  match mode {
+    0 => "items=Baseline"
+    1 => "items=FirstLineCenter"
+    2 => "self=Baseline"
+    3 => "self=FirstLineCenter"
+    _ => "none"
+  }
+}
+
+/// The row `r`'s words: a tall title, a short tag (Style's `drop` `tag_drop`).
+fn fw_words(r : Node, mode : Int, tag_drop : Int) -> Array[FwLeaf] {
+  let title = fw_leaf(60.0, 22.0, 17.0)
+  let tag = fw_leaf(30.0, 14.0, 11.0)
+  tag.node.style.set_drop(tag_drop)
+  fw_add(r, mode, title)
+  fw_add(r, mode, tag)
+  [title, tag]
+}
+
+/// Each scenario: its name, its root, the row lining up, the words it shows (measured), and the width it is laid out in.
+fn fw_scenario(which : Int, mode : Int) -> (String, Node, Node, Array[FwLeaf], Double) {
+  match which {
+    // (a `one_of` row: first_fit measures each way of saying it, the first too wide)
+    0 => {
+      let r = fw_row(mode)
+      r.style.set_one_of(true)
+      let wide = fw_leaf(500.0, 22.0, 17.0)
+      let short = fw_leaf(40.0, 14.0, 11.0)
+      fw_add(r, mode, wide)
+      fw_add(r, mode, short)
+      ("one_of first_fit", r, r, [short], 320.0)
+    }
+    // (a `fits` row: fit_flow measures what may leave)
+    1 => {
+      let r = fw_row(mode)
+      r.style.set_fits(true)
+      let words = fw_words(r, mode, 1)
+      ("fits fit_flow", r, r, words, 320.0)
+    }
+    // (a `fits` row in a `fits` row: the outer one's fit_item_build measures the inner one's items)
+    2 => {
+      let outer = Node::new()
+      outer.style.set_direction(FlexDirection::Row)
+      outer.style.set_fits(true)
+      let r = fw_row(mode)
+      r.style.set_fits(true)
+      let words = fw_words(r, mode, 1)
+      outer.add(r)
+      ("nested fits fit_item_build", outer, r, words, 320.0)
+    }
+    // (a `one_of` row with a way that may step down in a `fits` row: fit_one_of_cand_w measures its ways)
+    3 => {
+      let outer = Node::new()
+      outer.style.set_direction(FlexDirection::Row)
+      outer.style.set_fits(true)
+      let r = fw_row(mode)
+      r.style.set_one_of(true)
+      let long = fw_leaf(80.0, 22.0, 17.0)
+      long.node.style.set_drop(1)
+      let short = fw_leaf(40.0, 14.0, 11.0)
+      fw_add(r, mode, long)
+      fw_add(r, mode, short)
+      outer.add(r)
+      ("one_of in fits fit_one_of_cand_w", outer, r, [long], 320.0)
+    }
+    // (a `fits` row never narrower than what it holds: row_item_min's fit_least_held measures its items)
+    4 => {
+      let outer = Node::new()
+      outer.style.set_direction(FlexDirection::Row)
+      let r = fw_row(mode)
+      r.style.set_fits(true)
+      r.style.set_min_held(true)
+      let words = fw_words(r, mode, 0)
+      for l in words {
+        l.node.style.shrink = 0.0
+      }
+      outer.add(r)
+      ("min_held fits fit_least_held", outer, r, words, 320.0)
+    }
+    // (a row in a `fits` row: fit_item_build's kept_of measures what of it never gives way)
+    5 => {
+      let outer = Node::new()
+      outer.style.set_direction(FlexDirection::Row)
+      outer.style.set_fits(true)
+      let r = fw_row(mode)
+      let words = fw_words(r, mode, 0)
+      for l in words {
+        l.node.style.shrink = 0.0
+      }
+      outer.add(r)
+      r.style.shrink = 1.0
+      let more = fw_leaf(20.0, 10.0, 8.0)
+      more.node.style.set_drop(1)
+      outer.add(more.node)
+      ("row in fits kept_of", outer, r, words, 320.0)
+    }
+    // (a row giving way as a last resort in a row too narrow: soft_min_of measures what of it never gives way)
+    6 => {
+      let outer = Node::new()
+      outer.style.set_direction(FlexDirection::Row)
+      let r = fw_row(mode)
+      r.style.set_soft_min(-1.0)
+      r.style.shrink = 1.0
+      r.style.set_width(Dim::Pt(90.0))
+      r.style.set_min_width(Dim::Pt(90.0))
+      let words = fw_words(r, mode, 0)
+      for l in words {
+        l.node.style.shrink = 0.0
+      }
+      let side = Node::new()
+      side.style.set_width(Dim::Pt(120.0))
+      side.style.set_height(Dim::Pt(10.0))
+      outer.add(r)
+      outer.add(side)
+      ("overflowing row soft_min_of", outer, r, words, 150.0)
+    }
+    // (a `fits` row holding a box around words (first_line_at's single-leaf wrapper): fit_flow measures it)
+    8 => {
+      let r = fw_row(mode)
+      r.style.set_fits(true)
+      let title = fw_leaf(60.0, 22.0, 17.0)
+      let tag = fw_leaf(30.0, 14.0, 11.0)
+      let wrap = Node::new()
+      wrap.style.set_drop(1)
+      wrap.style.set_padding_top(Dim::Pt(2.0))
+      wrap.add(tag.node)
+      tag.holder.v = Some(wrap)
+      fw_add(r, mode, title)
+      if mode == 2 {
+        wrap.style.set_align_self(Align::Baseline)
+      } else if mode == 3 {
+        wrap.style.set_align_self(Align::FirstLineCenter)
+      }
+      r.add(wrap)
+      ("fits fit_flow single-leaf wrapper", r, r, [title, tag], 320.0)
+    }
+    // (a `one_of` row lining up nothing in a `fits` row lining up by first lines: its ways measured after fit_flow built
+    // it, fit_one_of_cand_w, first lines still wanted)
+    9 => {
+      let r = fw_row(mode)
+      r.style.set_fits(true)
+      let title = fw_leaf(60.0, 22.0, 17.0)
+      fw_add(r, mode, title)
+      let ways = Node::new()
+      ways.style.set_direction(FlexDirection::Row)
+      ways.style.set_align_items(Align::FlexStart)
+      ways.style.set_one_of(true)
+      let long = fw_leaf(80.0, 14.0, 11.0)
+      long.node.style.set_drop(1)
+      let short = fw_leaf(40.0, 14.0, 11.0)
+      ways.add(long.node)
+      ways.add(short.node)
+      long.holder.v = Some(ways)
+      if mode == 2 {
+        ways.style.set_align_self(Align::Baseline)
+      } else if mode == 3 {
+        ways.style.set_align_self(Align::FirstLineCenter)
+      }
+      r.add(ways)
+      ("one_of lining up nothing in fits fit_one_of_cand_w", r, r, [title, long], 320.0)
+    }
+    // (a row in a row wrapping by its items' least: least_held measures what of it never gives way)
+    _ => {
+      let outer = Node::new()
+      outer.style.set_direction(FlexDirection::Row)
+      outer.style.set_wrap(FlexWrap::Wrap)
+      outer.style.set_wrap_least(true)
+      let r = fw_row(mode)
+      let words = fw_words(r, mode, 0)
+      for l in words {
+        l.node.style.shrink = 0.0
+      }
+      r.style.shrink = 1.0
+      outer.add(r)
+      ("wrap_least row least_held", outer, r, words, 320.0)
+    }
+  }
+}
+
+test "first_wanted: items lined up by first lines measured once whatever looks at them first" {
+  let fails = collections::cell("")
+  for which in 0..<10 {
+    for mode in 0..<4 {
+      let (name, root, r, words, w) = fw_scenario(which, mode)
+      compute(root, width=w)
+      let ctx = "\{name} \{fw_mode_name(mode)}"
+      let mid = mode == 1 || mode == 3
+      let mut line_at = undef
+      for l in words {
+        fw_check(fails, l.calls.v == 1, "\{ctx}: measured \{l.calls.v} times (once wanted)")
+        // (its first line where the row lines them up: the same for each of them)
+        let held = match l.holder.v {
+          Some(h) => h.top
+          None => 0.0
+        }
+        let at = held + l.node.top + (if mid { l.line / 2.0 } else { l.base })
+        if known(line_at) {
+          fw_check(fails, at == line_at, "\{ctx}: first line at \{at}, another's at \{line_at}")
+        } else {
+          line_at = at
+        }
+        fw_check(fails, !physical_equal(l.node.extra, no_node_extra), "\{ctx}: its first line kept")
+      }
+      // (its first line where the row lines them up: the row's tallest word's, from the row's top)
+      let tallest = words[0]
+      let want = if words.length() == 1 {
+        if mid { tallest.line / 2.0 } else { tallest.base }
+      } else if mid {
+        11.0
+      } else {
+        17.0
+      }
+      fw_check(fails, line_at == want, "\{ctx}: first line at \{line_at} (want \{want})")
+      fw_check(fails, r.height > 0.0, "\{ctx}: laid out")
+    }
+  }
+  fw_done(fails)
+}
+
+test "first_wanted: a row lining up nothing keeps no first line of what those look at" {
+  let fails = collections::cell("")
+  for which in 0..<10 {
+    let (name, root, _, words, w) = fw_scenario(which, 4)
+    compute(root, width=w)
+    for l in words {
+      fw_check(fails, l.calls.v >= 1, "\{name}: measured")
+      fw_check(fails, physical_equal(l.node.extra, no_node_extra), "\{name}: no NodeExtra made")
+    }
+  }
+  fw_check(fails, first_wanted.v == 0, "first_wanted given back: \{first_wanted.v}")
+  fw_done(fails)
+}
+
+test "first_wanted: what is beside an item lined up by its first line, lined up otherwise, keeps none" {
+  let fails = collections::cell("")
+  // (rows: 0 items Baseline, 1 items FirstLineCenter, 2 items FlexStart with the item's own align-self Baseline)
+  for row_mode in 0..<3 {
+    for other in [Align::Center, Align::FlexStart] {
+      for first in [true, false] {
+        for contents in [false, true] {
+          let r = Node::new()
+          r.style.set_direction(FlexDirection::Row)
+          r.style.set_align_items(
+            match row_mode {
+              0 => Align::Baseline
+              1 => Align::FirstLineCenter
+              _ => Align::FlexStart
+            },
+          )
+          let lined = fw_leaf(60.0, 22.0, 17.0)
+          if row_mode == 2 {
+            lined.node.style.set_align_self(Align::Baseline)
+          }
+          let beside = fw_leaf(40.0, 30.0, 20.0)
+          beside.node.style.set_align_self(other)
+          // (lifted into the row from a display: contents box, as its own items)
+          let holder = if contents {
+            let h = Node::new()
+            h.style.set_display(Display::Contents)
+            r.add(h)
+            h
+          } else {
+            r
+          }
+          if first {
+            holder.add(lined.node)
+            holder.add(beside.node)
+          } else {
+            holder.add(beside.node)
+            holder.add(lined.node)
+          }
+          compute(r, width=320.0)
+          let ctx = "row=\{row_mode} beside=\{other == Align::Center} first=\{first} contents=\{contents}"
+          fw_check(fails, lined.calls.v == 1, "\{ctx}: lined measured \{lined.calls.v} times")
+          fw_check(fails, !physical_equal(lined.node.extra, no_node_extra), "\{ctx}: lined keeps its first line")
+          fw_check(fails, lined.node.top == 0.0, "\{ctx}: lined at \{lined.node.top}")
+          fw_check(fails, beside.calls.v == 1, "\{ctx}: beside measured \{beside.calls.v} times")
+          fw_check(fails, physical_equal(beside.node.extra, no_node_extra), "\{ctx}: beside made a NodeExtra")
+          fw_check(fails, first_wanted.v == 0, "\{ctx}: first_wanted given back: \{first_wanted.v}")
+        }
+      }
+    }
+  }
+  fw_done(fails)
+}
+
+test "first_wanted: a measure laying out another tree inside fits > fits > one_of gives first_wanted back" {
+  let fails = collections::cell("")
+  for mode in 0..<4 {
+    let other = Node::new()
+    other.style.set_direction(FlexDirection::Row)
+    other.style.set_align_items(Align::Baseline)
+    let other_leaf = fw_leaf(10.0, 8.0, 6.0)
+    other.add(other_leaf.node)
+    let outer = fw_row(mode)
+    outer.style.set_fits(true)
+    let title = fw_leaf(60.0, 22.0, 17.0)
+    fw_add(outer, mode, title)
+    let inner = fw_row(mode)
+    inner.style.set_fits(true)
+    let ways = Node::new()
+    ways.style.set_direction(FlexDirection::Row)
+    ways.style.set_one_of(true)
+    let calls = collections::cell(0)
+    let wanted_in = collections::cell(-1)
+    let long = Node::new()
+    long.set_measure(fn(width, wm, _h, _hm) {
+      calls.v = calls.v + 1
+      // (another tree laid out from inside this measure: its own first lines, none of this one's)
+      compute(other, width=100.0)
+      wanted_in.v = first_wanted.v
+      let fw = match wm {
+        MeasureMode::Exactly => width
+        MeasureMode::AtMost => if width < 80.0 { width } else { 80.0 }
+        MeasureMode::Undefined => 80.0
+      }
+      first_line_told(11.0, 7.0)
+      (fw, 14.0)
+    })
+    long.style.set_drop(1)
+    let short = fw_leaf(40.0, 14.0, 11.0)
+    ways.add(long)
+    ways.add(short.node)
+    if mode >= 2 {
+      ways.style.set_align_self(if mode == 2 { Align::Baseline } else { Align::FirstLineCenter })
+      inner.style.set_align_self(if mode == 2 { Align::Baseline } else { Align::FirstLineCenter })
+    }
+    inner.add(ways)
+    outer.add(inner)
+    compute(outer, width=320.0)
+    let ctx = fw_mode_name(mode)
+    let mid = mode == 1 || mode == 3
+    fw_check(fails, calls.v == 1, "\{ctx}: long measured \{calls.v} times")
+    fw_check(fails, wanted_in.v > 0, "\{ctx}: first lines wanted as it was measured: \{wanted_in.v}")
+    fw_check(fails, first_wanted.v == 0, "\{ctx}: first_wanted given back: \{first_wanted.v}")
+    fw_check(fails, !physical_equal(long.extra, no_node_extra), "\{ctx}: long keeps its first line")
+    let title_at = title.node.top + (if mid { 11.0 } else { 17.0 })
+    let long_at = inner.top + ways.top + long.top + (if mid { 7.0 } else { 11.0 })
+    fw_check(fails, title_at == long_at, "\{ctx}: first lines at \{title_at} and \{long_at}")
+    fw_check(fails, other_leaf.node.top == 0.0 && other.height == 8.0, "\{ctx}: the other tree laid out")
+  }
+  fw_done(fails)
+}
