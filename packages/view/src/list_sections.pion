@@ -1047,7 +1047,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
     Option::Some(payload) if (match payload.chrome { Some(make_chrome) => true, _ => false }) => match payload.chrome { Some(make_chrome) => {
       let ch = self.list.box(fn(host) {
         let hs = tree.nodes[host.at].flex.style
-        hs.position = flex::PositionType::Absolute
+        hs.set_position(flex::PositionType::Absolute)
         if !tree.flow_held_whole {
           tree.flow_held_moved(host.at)
         }

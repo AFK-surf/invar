@@ -476,8 +476,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   } else {
     .Column
   }
-  if s.direction != dir {
-    s.direction = dir
+  if s.direction() != dir {
+    s.set_direction(dir)
     ch = true
   }
   let pad_l = self.on_px(n.pad_l, whole)
@@ -531,12 +531,12 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   }
   // a row in lines (Ctx::box `flow`)
   let fw : flex::FlexWrap = if n.flow_reverse { .WrapReverse } else if n.flow { .Wrap } else { .NoWrap }
-  if s.wrap != fw {
-    s.wrap = fw
+  if s.wrap() != fw {
+    s.set_wrap(fw)
     ch = true
   }
-  if s.aspect != n.aspect {
-    s.aspect = n.aspect
+  if s.aspect() != n.aspect {
+    s.set_aspect(n.aspect)
     ch = true
   }
   let ai : flex::Align = match n.align {
@@ -547,8 +547,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     Align::AFirstLine => .FirstLineCenter
     Align::ABaseline => .Baseline
   }
-  if s.align_items != ai {
-    s.align_items = ai
+  if s.align_items() != ai {
+    s.set_align_items(ai)
     ch = true
   }
   let ju : flex::Align = match n.justify {
@@ -557,8 +557,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     Justify::JEnd => .FlexEnd
     Justify::JBetween => .SpaceBetween
   }
-  if s.justify != ju {
-    s.justify = ju
+  if s.justify() != ju {
+    s.set_justify(ju)
     ch = true
   }
   // 0 and 1e9: none (Auto)
@@ -686,13 +686,13 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     ch = true
   }
   // (stretched past its most by its row: Ctx::capped `past_most`)
-  if s.stretch_past_max != n.past_most {
-    s.stretch_past_max = n.past_most
+  if s.stretch_past_max() != n.past_most {
+    s.set_stretch_past_max(n.past_most)
     ch = true
   }
   let flow : flex::Overflow = if n.sideways { .Scroll } else { .Visible }
-  if s.overflow != flow {
-    s.overflow = flow
+  if s.overflow() != flow {
+    s.set_overflow(flow)
     ch = true
   }
   if (s.basis_kind() == flex::LEN_AUTO) == basis0 {
@@ -708,8 +708,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   } else {
     .Auto
   }
-  if s.align_self != als {
-    s.align_self = als
+  if s.align_self() != als {
+    s.set_align_self(als)
     ch = true
   }
   if over {
@@ -752,8 +752,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     }
   }
   let pos : flex::PositionType = if over || at { .Absolute } else { .Relative }
-  if s.position != pos {
-    s.position = pos
+  if s.position() != pos {
+    s.set_position(pos)
     ch = true
   }
   // a layer from its parent's top left; one put where it is said, from the edges said (len: on whole pixels too)
@@ -948,19 +948,19 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     }
   }
   // left out of its row where it has not the room (Ctx::box `drop`), and a row that leaves something out
-  if s.drop != n.drop {
-    s.drop = n.drop
+  if s.drop() != n.drop {
+    s.set_drop(n.drop)
     ch = true
   }
   let one_of = n.one_of && n.dir == Dir::Row && !n.flow
-  if s.one_of != one_of {
-    s.one_of = one_of
+  if s.one_of() != one_of {
+    s.set_one_of(one_of)
     ch = true
   }
   // (what it leaves out left out as a row's are: drawn, pressed and read out nowhere)
   let fits = (fits || one_of) && n.dir == Dir::Row && !n.flow
-  if s.fits != fits {
-    s.fits = fits
+  if s.fits() != fits {
+    s.set_fits(fits)
     ch = true
   }
   // the least it is laid out across in a row: what it holds needs, where it is sized by that (a box with no width of
@@ -1054,8 +1054,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   soft_least = dmin(soft_least, least)
   n.soft_least = soft_least
   let fit_need = if fit_least > least + 0.01 { fit_least } else { 0.0 / 0.0 }
-  if !(s.fit_need == fit_need || (s.fit_need.is_nan() && fit_need.is_nan())) {
-    s.fit_need = fit_need
+  if !(s.fit_need() == fit_need || (s.fit_need().is_nan() && fit_need.is_nan())) {
+    s.set_fit_need(fit_need)
     ch = true
   }
   // in a row, sized by what it holds: never narrower than that needs (CSS's min-width: auto); else as said
@@ -1087,8 +1087,7 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
   } else {
     0.0 / 0.0
   }
-  if !(s.soft_min == soft_min || (s.soft_min.is_nan() && soft_min.is_nan())) {
-    s.soft_min = soft_min
+  if s.soft_min_to(soft_min) {
     ch = true
   }
   // (said to give way to the parent's room: that much where the parent has it, all of the parent's where it has less)

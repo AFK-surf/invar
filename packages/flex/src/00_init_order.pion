@@ -241,11 +241,81 @@ let MARGIN_KIND_MASK : Int64 = 0xFFL << (2 * DIM_MARGIN_LEFT)
 let MARGIN_KIND_PT_ALL : Int64 = 0x55L << (2 * DIM_MARGIN_LEFT)
 let INSET_KIND_MASK : Int64 = 0xFFL << (2 * DIM_INSET_LEFT)
 
-// Shared defaults for rarely set dimensions and sizing options. Never written.
-let no_extra_dims : ExtraDims = ExtraDims::new()
-
 // Shared by styles that have not needed writable animation state. Never written.
 let no_come_style : ComeStyle = ComeStyle::new()
+
+// Shared defaults for rarely set dimensions and sizing options (its animation state no_come_style, made first).
+// Never written.
+let no_extra_dims : ExtraDims = ExtraDims::new()
+
+// Where each of a Style's enums, switches and soft-least mode sits in its `layout_flags` (the low 31 bits; the drop
+// is the high 32), and the word a new Style starts with: justify FlexStart (1), align-items Stretch (4),
+// align-content FlexStart (1), everything else 0.
+let LF_DISPLAY : Int = 0
+let LF_POSITION : Int = 2
+let LF_DIRECTION : Int = 4
+let LF_WRAP : Int = 6
+let LF_JUSTIFY : Int = 8
+let LF_ALIGN_ITEMS : Int = 12
+let LF_ALIGN_SELF : Int = 16
+let LF_ALIGN_CONTENT : Int = 20
+let LF_OVERFLOW : Int = 24
+let LF_FITS : Int64 = 1L << 26
+let LF_ONE_OF : Int64 = 1L << 27
+let LF_STRETCH_PAST_MAX : Int64 = 1L << 28
+let LF_SOFT_MIN : Int = 29
+let LF_DROP : Int = 32
+// The bits of -1.0, the soft least size kept as mode 1.
+let SOFT_MIN_NONE_BITS : Int64 = (-1.0).to_bits()
+let LAYOUT_FLAGS_DEFAULT : Int64 = (1L << 8) | (4L << 12) | (1L << 20)
+// Masks the layout's hot paths test `layout_flags` with in place of a call: the direction's row bit (Row, RowReverse)
+// and reverse bit (ColumnReverse, RowReverse), and the soft least size's mode (NaN 0, -1 LF_SOFT_MIN_NONE, its own number 2).
+let LF_DIR_ROW : Int64 = 1L << 4
+let LF_DIR_REVERSE : Int64 = 2L << 4
+let LF_SOFT_MIN_MASK : Int64 = 3L << 29
+let LF_SOFT_MIN_NONE : Int64 = 1L << 29
+let LF_SOFT_MIN_OWN : Int64 = 2L << 29
+let LF_SOFT_MIN_KEEP : Int64 = (3L << 29).lnot()
+
+// Each align field's four bits (layout_flags) as its Align: 10 .. 15 never written, read as the last.
+let ALIGN_OF_BITS : FixedArray[Align] = [
+  Align::Auto, Align::FlexStart, Align::Center, Align::FlexEnd, Align::Stretch, Align::Baseline,
+  Align::FirstLineCenter, Align::SpaceBetween, Align::SpaceAround, Align::SpaceEvenly, Align::SpaceEvenly,
+  Align::SpaceEvenly, Align::SpaceEvenly, Align::SpaceEvenly, Align::SpaceEvenly, Align::SpaceEvenly,
+]
+
+// Each enum field's bits in a Style's `layout_flags` (LFM_<field>) and each value it can hold there, in place (its
+// variant's place in the enum, shifted to the field): the layout tests `layout_flags & LFM_<field>` against them
+// with no call to read the enum.
+let LFM_DISPLAY : Int64 = 3L << LF_DISPLAY
+let DISPLAY_FLEX : Int64 = 0L << LF_DISPLAY
+let DISPLAY_NONE : Int64 = 1L << LF_DISPLAY
+let DISPLAY_CONTENTS : Int64 = 2L << LF_DISPLAY
+let LFM_POSITION : Int64 = 3L << LF_POSITION
+let POS_RELATIVE : Int64 = 0L << LF_POSITION
+let POS_ABSOLUTE : Int64 = 1L << LF_POSITION
+let POS_STATIC : Int64 = 2L << LF_POSITION
+let LFM_DIRECTION : Int64 = 3L << LF_DIRECTION
+let DIR_COLUMN : Int64 = 0L << LF_DIRECTION
+let DIR_ROW : Int64 = 1L << LF_DIRECTION
+let LFM_WRAP : Int64 = 3L << LF_WRAP
+let WRAP_REVERSE : Int64 = 2L << LF_WRAP
+let LFM_OVERFLOW : Int64 = 3L << LF_OVERFLOW
+let OVERFLOW_VISIBLE : Int64 = 0L << LF_OVERFLOW
+let OVERFLOW_SCROLL : Int64 = 2L << LF_OVERFLOW
+let LFM_JUSTIFY : Int64 = 15L << LF_JUSTIFY
+let JUSTIFY_FLEX_START : Int64 = 1L << LF_JUSTIFY
+let LFM_ALIGN_ITEMS : Int64 = 15L << LF_ALIGN_ITEMS
+let ALIGN_ITEMS_FLEX_START : Int64 = 1L << LF_ALIGN_ITEMS
+let ALIGN_ITEMS_STRETCH : Int64 = 4L << LF_ALIGN_ITEMS
+let ALIGN_ITEMS_BASELINE : Int64 = 5L << LF_ALIGN_ITEMS
+let LFM_ALIGN_SELF : Int64 = 15L << LF_ALIGN_SELF
+let ALIGN_SELF_AUTO : Int64 = 0L << LF_ALIGN_SELF
+let ALIGN_SELF_FLEX_START : Int64 = 1L << LF_ALIGN_SELF
+let ALIGN_SELF_STRETCH : Int64 = 4L << LF_ALIGN_SELF
+let ALIGN_SELF_BASELINE : Int64 = 5L << LF_ALIGN_SELF
+let LFM_ALIGN_CONTENT : Int64 = 15L << LF_ALIGN_CONTENT
+let ALIGN_CONTENT_STRETCH : Int64 = 4L << LF_ALIGN_CONTENT
 
 // The low 32 bits of an Int64, and its high (Node's `gens` and `marks`: two Ints each).
 let LO32 : Int64 = 0xFFFFFFFFL

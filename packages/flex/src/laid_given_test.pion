@@ -47,7 +47,7 @@ fn lg_page(rows : Array[Array[Double]], foot_h : Array[Double]) -> (Node, Node, 
   bar.style.set_height(Dim::Pt(44.0))
   root.add(bar)
   let body = lg_fill(Node::new())
-  body.style.overflow = Overflow::Scroll
+  body.style.set_overflow(Overflow::Scroll)
   root.add(body)
   let col = Node::new()
   body.add(col)
@@ -72,7 +72,7 @@ test "laid_given: a filling body is laid out as asked; one as tall as what it ho
   lg_check(!leaves[0].laid_given(), "a row, as tall as it measures, is not")
   // (in a row: its height said, its width what it holds)
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   let chip = Node::new()
   chip.style.set_height(Dim::Pt(20.0))
   chip.add(lg_leaf([10.0]))
@@ -85,7 +85,7 @@ test "laid_given: one hugging what it holds up to a most, or as tall as it, is n
   let root = Node::new()
   let sheet = Node::new()
   sheet.style.set_max_height(Dim::Pt(200.0))
-  sheet.style.overflow = Overflow::Scroll
+  sheet.style.set_overflow(Overflow::Scroll)
   sheet.add(lg_leaf([500.0]))
   root.add(sheet)
   compute(root, width=320.0, height=480.0)
@@ -93,8 +93,8 @@ test "laid_given: one hugging what it holds up to a most, or as tall as it, is n
   lg_check(!sheet.laid_given(), "as tall as what it holds, up to a most: not laid out as asked")
   // (lined up by its first line: where it is depends on what it holds)
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
-  row.style.align_items = Align::Baseline
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::Baseline)
   let a = Node::new()
   a.style.set_width(Dim::Pt(50.0))
   a.style.set_height(Dim::Pt(30.0))
@@ -189,15 +189,15 @@ test "relayout from a body laid out as asked comes out as a cold compute of the 
 test "laid_given: fits, fit_least_held, kept_of and soft_min nodes do not falsely report laid_given" {
   // (1) fits row: its children are inspected by fit_item_build before layout_flex's inline touch loop
   let fits_row = Node::new()
-  fits_row.style.direction = FlexDirection::Row
-  fits_row.style.fits = true
+  fits_row.style.set_direction(FlexDirection::Row)
+  fits_row.style.set_fits(true)
   let fit_child = Node::new()
   fit_child.style.set_width(Dim::Pt(100.0))
   fit_child.style.set_height(Dim::Pt(30.0))
   fit_child.add(lg_leaf([12.0]))
   fits_row.add(fit_child)
   let drop_child = Node::new()
-  drop_child.style.drop = 1
+  drop_child.style.set_drop(1)
   drop_child.style.set_width(Dim::Pt(80.0))
   drop_child.style.set_height(Dim::Pt(30.0))
   fits_row.add(drop_child)
@@ -205,10 +205,10 @@ test "laid_given: fits, fit_least_held, kept_of and soft_min nodes do not falsel
   lg_check(!fit_child.laid_given(), "child of a fits row: inspected by fit_item_build, not laid_given")
   // (2) fit_least_held: a fits row with min_held inside an outer row
   let outer_row = Node::new()
-  outer_row.style.direction = FlexDirection::Row
+  outer_row.style.set_direction(FlexDirection::Row)
   let nested_fits = Node::new()
-  nested_fits.style.direction = FlexDirection::Row
-  nested_fits.style.fits = true
+  nested_fits.style.set_direction(FlexDirection::Row)
+  nested_fits.style.set_fits(true)
   nested_fits.style.set_min_held(true)
   nested_fits.style.set_width(Dim::Pt(120.0))
   nested_fits.style.set_height(Dim::Pt(30.0))
@@ -221,15 +221,15 @@ test "laid_given: fits, fit_least_held, kept_of and soft_min nodes do not falsel
   lg_check(!nested_fits.laid_given(), "fits + min_held row: inspected by fit_least_held, not laid_given")
   // (3) soft_min: an overflowing row triggers soft_min_of on a container with soft_min < 0 and Overflow::Visible
   let sm_row = Node::new()
-  sm_row.style.direction = FlexDirection::Row
+  sm_row.style.set_direction(FlexDirection::Row)
   let sm_box = Node::new()
-  sm_box.style.direction = FlexDirection::Row
-  sm_box.style.soft_min = -1.0
+  sm_box.style.set_direction(FlexDirection::Row)
+  sm_box.style.set_soft_min(-1.0)
   sm_box.style.set_width(Dim::Pt(140.0))
   sm_box.style.set_height(Dim::Pt(30.0))
   sm_box.style.set_min_width(Dim::Pt(140.0))
   let sm_inner = Node::new()
-  sm_inner.style.soft_min = 40.0
+  sm_inner.style.set_soft_min(40.0)
   sm_inner.style.set_width(Dim::Pt(140.0))
   sm_inner.style.set_height(Dim::Pt(20.0))
   sm_box.add(sm_inner)
@@ -262,7 +262,7 @@ test "laid_given: gone_empty node is not laid_given and collapses box and gap wh
   compute(root, width=200.0, height=200.0)
   lg_check(!mid.laid_given(), "gone_empty node: never laid_given")
   lg_check(foot.top == 20.0 + 10.0 + 40.0 + 10.0, "foot below mid with gaps: \{foot.top}")
-  child.style.display = Display::DisplayNone
+  child.style.set_display(Display::DisplayNone)
   child.dirty = true
   mid.dirty = true
   root.dirty = true
@@ -273,8 +273,8 @@ test "laid_given: gone_empty node is not laid_given and collapses box and gap wh
 
 test "laid_given: Row(Baseline) -> Wrapper(fixed) -> Leaf(fixed) keeps Leaf not laid_given after two layouts" {
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
-  row.style.align_items = Align::Baseline
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::Baseline)
   let wrapper = Node::new()
   wrapper.style.set_width(Dim::Pt(80.0))
   wrapper.style.set_height(Dim::Pt(40.0))
@@ -307,7 +307,7 @@ test "laid_given: Row(Baseline) -> Wrapper(fixed) -> Leaf(fixed) keeps Leaf not 
 
 test "laid_given: outer measured_width does not pollute inner fixed-size laid_given node" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   let outer = Node::new()
   outer.style.set_height(Dim::Pt(100.0))
   let inner = Node::new()

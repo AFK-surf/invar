@@ -3156,7 +3156,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
       while p >= 0 {
         top = p
         let pn = self.nodes[p]
-        if !pn.slot() && pn.flex.style.display == flex::DisplayNone {
+        if !pn.slot() && pn.flex.style.display() == flex::DisplayNone {
           nowhere = true
           break
         }
@@ -5378,7 +5378,7 @@ pub fn View::sides(self : View, into lr : Live[(Double, Double)], loc~ : String 
 
 fn View::apply_row(self : View, a : Bool) -> Unit {
   let n = self.tree.nodes[self.at]
-  n.flex.style.direction = if a { flex::FlexDirection::Row } else { .Column }
+  n.flex.style.set_direction(if a { flex::FlexDirection::Row } else { .Column })
   // (from its right at once where it follows a direction that runs right to left: View::dir_box)
   if a && self.tree.dirs_touched {
     self.dir_box_now()
@@ -5453,7 +5453,7 @@ fn Tree::box_row(self : Tree, h : Int) -> Bool {
   let s = match hn.input.row_cell {
     Some(s) => s
     Option::None => {
-      let s = signals::signal((match hn.flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }), same=fn(a, b) { a == b })
+      let s = signals::signal((match hn.flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }), same=fn(a, b) { a == b })
       s.set_broadcast(true)
       hn.input_mut().row_cell = Some(s)
       s
@@ -5791,7 +5791,7 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
         _ => .Auto
       }
     }
-    s.position = if on { .Absolute } else { .Relative }
+    s.set_position(if on { .Absolute } else { .Relative })
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }
@@ -5839,7 +5839,7 @@ fn View::apply_over_at(self : View, e : (Option[Double], Option[Double], Option[
         Option::None => .Auto
       }
     }
-    s.position = .Absolute
+    s.set_position(.Absolute)
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }
@@ -5962,7 +5962,7 @@ pub fn View::holds_whole(self : View) -> View {
     self.slot_said("View::holds_whole", "")
     return self
   }
-  self.tree.nodes[self.at].flex.style.overflow = flex::Overflow::Scroll
+  self.tree.nodes[self.at].flex.style.set_overflow(flex::Overflow::Scroll)
   self.tree.soft_min_applied(self.at)
   self.tree.layout_marked_at(self.at)
   self
@@ -6447,7 +6447,7 @@ fn Tree::lined_up_by_first_line(self : Tree, at : Int) -> Bool {
   while q >= 0 && q < self.nodes.length() {
     let n = self.nodes[q]
     let p = n.parent
-    if by_first(n.flex.style.align_self) || (p >= 0 && p < self.nodes.length() && by_first(self.nodes[p].flex.style.align_items)) {
+    if by_first(n.flex.style.align_self()) || (p >= 0 && p < self.nodes.length() && by_first(self.nodes[p].flex.style.align_items())) {
       return true
     }
     q = p
@@ -7475,7 +7475,7 @@ fn Tree::pivot_held_side(self : Tree, at : Int, x0 : Double, x1 : Double) -> Dou
     let h = self.nodes[hi]
     guard h.live else { return mid }
     // (a row: where along it is what is beside it, no side)
-    guard (match h.flex.style.direction { .Column | .ColumnReverse => true, _ => false }) else { return mid }
+    guard (match h.flex.style.direction() { .Column | .ColumnReverse => true, _ => false }) else { return mid }
     // (what scrolls: what it holds is laid where it is scrolled, no side of what shows)
     guard h.scroll_held() < 0 else { break }
     let c = self.nodes[cur]
@@ -7612,7 +7612,7 @@ fn Tree::laid_side(self : Tree, p : Int, c : Int) -> Int {
   }
   let auto_l = cs.margin_left_kind() == flex::LEN_AUTO
   let auto_r = cs.margin_right_kind() == flex::LEN_AUTO
-  if cs.position is .Absolute {
+  if cs.position() is .Absolute {
     let held_l = cs.inset_left_kind() != flex::LEN_AUTO
     let held_r = cs.inset_right_kind() != flex::LEN_AUTO
     if held_r && !held_l {
@@ -7622,20 +7622,20 @@ fn Tree::laid_side(self : Tree, p : Int, c : Int) -> Int {
     } else {
       by_room()
     }
-  } else if (match ps.direction { .Column | .ColumnReverse => true, _ => false }) {
+  } else if (match ps.direction() { .Column | .ColumnReverse => true, _ => false }) {
     by_room()
-  } else if ps.direction is .RowReverse {
+  } else if ps.direction() is .RowReverse {
     // (laid from its right: its start is its end across)
-    if ps.justify is .FlexEnd {
+    if ps.justify() is .FlexEnd {
       4
-    } else if ps.justify is .Center {
+    } else if ps.justify() is .Center {
       2
     } else {
       3
     }
-  } else if (ps.justify is .FlexEnd && before > 1.0) || (auto_l && !auto_r) {
+  } else if (ps.justify() is .FlexEnd && before > 1.0) || (auto_l && !auto_r) {
     3
-  } else if ps.justify is .Center || (auto_l && auto_r) {
+  } else if ps.justify() is .Center || (auto_l && auto_r) {
     2
   } else if after <= 1.0 && before > 1.0 {
     5
@@ -7773,11 +7773,11 @@ pub fn View::opens(self : View, into share : Live[Option[Double]], from_foot? : 
     match k {
       Some(k) => {
         st.set_content_share(k)
-        st.justify = if from_foot { .FlexEnd } else { .Center }
+        st.set_justify(if from_foot { .FlexEnd } else { .Center })
       }
       Option::None => {
         st.set_content_share(0.0 / 0.0)
-        st.justify = .FlexStart
+        st.set_justify(.FlexStart)
       }
     }
   })
@@ -9444,7 +9444,7 @@ pub fn View::shorter(self : View, into alts : Live[Array[String]], loc~ : String
 
 pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View {
   self.bind(loc=loc, .Drop, k, .Layout, fn(k) {
-    self.tree.nodes[self.at].flex.style.drop = k
+    self.tree.nodes[self.at].flex.style.set_drop(k)
     self.tree.soft_min_applied(self.at)
   })
   self
@@ -9454,7 +9454,7 @@ pub fn View::drops(self : View, into k : Live[Int], loc~ : String = "") -> View 
 /// A row that leaves out of what it holds what has not the room (View::drops), as it changes. Layout's.
 
 pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Fits, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.fits = on })
+  self.bind(loc=loc, .Fits, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.set_fits(on) })
   self
 }
 
@@ -9469,13 +9469,13 @@ pub fn View::fits(self : View, into on : Live[Bool], loc~ : String = "") -> View
 pub fn View::one_of(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .OneOf, on, .Layout, fn(on) {
     let n = self.tree.nodes[self.at]
-    n.flex.style.one_of = on
+    n.flex.style.set_one_of(on)
     // (a row that fits as well, what it does not lay out left out; turned off, fits as View::fits says, none where it
     // says nothing)
     if on {
-      n.flex.style.fits = true
+      n.flex.style.set_fits(true)
     } else if !n.prop_has(Prop::Fits.ord()) {
-      n.flex.style.fits = false
+      n.flex.style.set_fits(false)
     }
   })
   self
@@ -9501,10 +9501,10 @@ pub fn View::fit_whole(self : View, into on : Live[Bool], loc~ : String = "") ->
 
 pub fn View::fit_keeps(self : View, into w : Live[Option[Double]], loc~ : String = "") -> View {
   self.bind(loc=loc, .FitKeeps, w, .Layout, fn(w) {
-    self.tree.nodes[self.at].flex.style.fit_need = match w {
+    self.tree.nodes[self.at].flex.style.set_fit_need(match w {
       Some(w) => w
       Option::None => 0.0 / 0.0
-    }
+    })
   })
   self
 }
@@ -15072,7 +15072,7 @@ fn Tree::column_items(self : Tree, col : Int) -> Array[Int] {
 ///|
 /// Whether a box style occupies normal layout flow (neither DisplayNone nor PositionType::Absolute).
 fn style_in_flow(st : flex::Style) -> Bool {
-  st.display != flex::Display::DisplayNone && st.position != flex::PositionType::Absolute
+  st.display() != flex::Display::DisplayNone && st.position() != flex::PositionType::Absolute
 }
 
 ///|
@@ -15447,7 +15447,7 @@ fn Tree::nowhere_at(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let pn = self.nodes[p]
-    if !pn.slot() && pn.flex.style.display == flex::DisplayNone {
+    if !pn.slot() && pn.flex.style.display() == flex::DisplayNone {
       return true
     }
     p = pn.parent
@@ -15658,7 +15658,7 @@ fn Tree::takes_room(self : Tree, at : Int) -> Bool {
     }
     false
   } else {
-    n.flex.style.position != flex::PositionType::Absolute
+    n.flex.style.position() != flex::PositionType::Absolute
   }
 }
 
@@ -15693,14 +15693,14 @@ fn View::arrives(self : View, v : View) -> Unit {
 fn Tree::in_column(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   // (over what holds it, or as tall as the column leaves it (grown): no way of its own to make)
-  if n.flex.style.position == flex::PositionType::Absolute || n.flex.style.grow > 0.0 {
+  if n.flex.style.position() == flex::PositionType::Absolute || n.flex.style.grow > 0.0 {
     return false
   }
   let mut p = n.parent
   while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
-  p >= 0 && self.nodes[p].flex.style.direction == flex::FlexDirection::Column
+  p >= 0 && self.nodes[p].flex.style.direction() == flex::FlexDirection::Column
 }
 
 ///|
@@ -18200,7 +18200,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
-  let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
+  let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
   let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
   // (its kind and number, as a Style keeps them: nothing boxed; what is said of it, else none)
@@ -18253,7 +18253,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
-  let along = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
+  let along = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
   let st = n.flex.style
   if !n.input.bit(input_cut) {
     let s = match n.shrink_said() {
@@ -18301,16 +18301,14 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   let st = n.flex.style
   let p = self.box_holder(at)
   let ineligible = n.slot() ||
-  st.position == flex::PositionType::Absolute ||
+  st.absolute_dropping_or_clipped() ||
   n.motion.min_w_within ||
-  st.drop != 0 ||
   self.presses_said(at) ||
   n.input.bit(input_focusable) ||
   n.hosted() ||
   (p >= 0 && (self.presses_said(p) || self.nodes[p].input.bit(input_focusable))) ||
   n.motion.clips_said ||
   n.scroll_held() >= 0 ||
-  st.overflow != flex::Overflow::Visible ||
   (p >= 0 && self.nodes[p].motion.scroll_across) ||
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
   let soft = if ineligible {
@@ -18348,9 +18346,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   } else {
     Double::from_bits(0x7ff8000000000000L)
   }
-  let was = st.soft_min
-  if !(was == soft || (was != was && soft != soft)) {
-    st.soft_min = soft
+  if st.soft_min_to(soft) {
     self.layout_marked_at(at)
   }
 }
@@ -18425,7 +18421,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   let ci = if !nx.draw_flag(node_structure_own | node_structure_over) &&
   !nx.coming() &&
   holder >= 0 &&
-  ((match self.nodes[holder].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })) {
+  ((match self.nodes[holder].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })) {
     self.single_flex_kid(x)
   } else {
     -1
@@ -24609,7 +24605,7 @@ fn tree_only_laid_see(many_cap : signals::Ref[Bool], one_cap : signals::Ref[Int]
     }
     if c.slot() {
       tree_only_laid_see(many_cap, one_cap, self_cap_1, k)
-    } else if c.flex.style.position is .Absolute {
+    } else if c.flex.style.position() is .Absolute {
       many_cap.v = true
     } else if !c.flex.left_out() {
       if one_cap.v >= 0 {

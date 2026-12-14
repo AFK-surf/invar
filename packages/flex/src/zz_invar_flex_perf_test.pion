@@ -102,18 +102,18 @@ test "come_height: nothing to go ends at once" {
   s.come_mut().come_to = 1.0
   s.come_mut().come_spec = Some((300.0, fn(x : Double) -> Double { x }))
   let _ = come_height(s, 40.0)
-  debug_assert(s.come_style.come_ends == s.come_style.come_at, "a come with nowhere to go has no length")
-  debug_assert(s.come_style.come_k == 1.0, "and is there")
+  debug_assert(s.come_style().come_ends == s.come_style().come_at, "a come with nowhere to go has no length")
+  debug_assert(s.come_style().come_k == 1.0, "and is there")
 }
 
 test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise from width minus padding_right" {
   let fixed = 540.37
   let measures = [0]
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_height(Dim::Pt(600.0))
   let child = Node::new()
-  child.style.direction = FlexDirection::Column
+  child.style.set_direction(FlexDirection::Column)
   child.style.grow = 1.0
   let leaf = Node::new()
   leaf.set_measure(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
@@ -149,10 +149,10 @@ test "reused: a fixed-width child is not laid again when width minus padding_rig
   let fixed = 333.33
   let measures = [0]
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_height(Dim::Pt(600.0))
   let child = Node::new()
-  child.style.direction = FlexDirection::Column
+  child.style.set_direction(FlexDirection::Column)
   child.style.grow = 1.0
   let leaf = Node::new()
   leaf.set_measure(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {

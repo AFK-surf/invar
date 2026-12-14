@@ -136,7 +136,7 @@ fn WaysAt::here(self : WaysAt, q : Int) -> Option[Bool] {
     return Some(false)
   }
   let nq = tree.nodes[q]
-  if !nq.slot() && nq.flex.style.position == flex::PositionType::Absolute {
+  if !nq.slot() && nq.flex.style.position() == flex::PositionType::Absolute {
     return Option::None
   }
   let p = nq.parent
@@ -151,7 +151,7 @@ fn WaysAt::here(self : WaysAt, q : Int) -> Option[Bool] {
 fn WaysAt::next(self : WaysAt, q : Int) -> Int {
   let tree = self.tree
   let nq = tree.nodes[q]
-  if !nq.slot() && nq.flex.style.position == flex::PositionType::Absolute {
+  if !nq.slot() && nq.flex.style.position() == flex::PositionType::Absolute {
     tree.over_holder(q, self.within)
   } else {
     nq.parent

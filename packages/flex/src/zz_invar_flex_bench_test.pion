@@ -1,7 +1,7 @@
 // The benchmark document of zz_invar_flex_bench.pion is the size and shape its benches say.
 
 fn dashboard_defaults(n : Node) -> Bool {
-  if !physical_equal(n.style.come_style, no_come_style) || !physical_equal(n.style.extra_dims, no_extra_dims) {
+  if !physical_equal(n.style.come_style(), no_come_style) || !physical_equal(n.style.extra_dims, no_extra_dims) {
     return false
   }
   for c in n.children {

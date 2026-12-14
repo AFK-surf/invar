@@ -712,7 +712,7 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
       continue
     }
     let st = s.flex.style
-    if st.position is flex::Absolute || st.display is flex::DisplayNone {
+    if st.position() is flex::Absolute || st.display() is flex::DisplayNone {
       continue
     }
     let w_known = s.placed() || st.width_kind() == flex::LEN_PT
@@ -821,7 +821,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
   if st.border_left_kind() == flex::LEN_PT {
     x = x + st.border_left_value()
   }
-  if st.direction is flex::Row {
+  if st.direction() is flex::Row {
     let gap_col = if st.gap_col_kind() == flex::LEN_PT { st.gap_col_value() } else { 0.0 }
     est_row_acc.v = 0.0
     est_row_count.v = 0

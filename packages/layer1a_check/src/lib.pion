@@ -23,7 +23,7 @@ fn mk_inst(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] 
 pub fn layer1a_smoke() -> Bool {
   // 1. flex: compute a 2-child row layout
   let root = flex::Node::new()
-  root.style.direction = flex::FlexDirection::Row
+  root.style.set_direction(flex::FlexDirection::Row)
   root.style.set_width(flex::Dim::Pt(200.0))
   root.style.set_height(flex::Dim::Pt(40.0))
   root.style.set_gap_col(flex::Dim::Pt(10.0))

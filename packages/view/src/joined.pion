@@ -303,7 +303,7 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
   }
   spec.told = spec.told + 1
   let h = self.nodes[at]
-  let row = match h.flex.style.direction {
+  let row = match h.flex.style.direction() {
     flex::FlexDirection::Row | flex::FlexDirection::RowReverse => true
     _ => false
   }

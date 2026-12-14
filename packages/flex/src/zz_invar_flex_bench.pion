@@ -17,16 +17,16 @@ fn bench_word(len : Int) -> Node {
 ///|
 fn bench_line(i : Int) -> Node {
   let line = Node::new()
-  line.style.direction = FlexDirection::Row
-  line.style.align_items = Align::Center
+  line.style.set_direction(FlexDirection::Row)
+  line.style.set_align_items(Align::Center)
   line.style.set_padding(Dim::Pt(2.0))
   line.style.set_gap_col(Dim::Pt(4.0))
   let gutter = bench_word(4)
   gutter.style.set_width(Dim::Pt(40.0))
   line.add(gutter)
   let run = Node::new()
-  run.style.direction = FlexDirection::Row
-  run.style.wrap = FlexWrap::Wrap
+  run.style.set_direction(FlexDirection::Row)
+  run.style.set_wrap(FlexWrap::Wrap)
   run.style.grow = 1.0
   run.style.shrink = 1.0
   run.style.set_min_width(Dim::Pt(0.0))
@@ -51,7 +51,7 @@ fn bench_doc(lines : Int) -> Node {
   root.style.set_width(Dim::Pt(1280.0))
   root.style.set_height(Dim::Pt(800.0))
   let scroller = Node::new()
-  scroller.style.overflow = Overflow::Scroll
+  scroller.style.set_overflow(Overflow::Scroll)
   scroller.style.grow = 1.0
   scroller.style.shrink = 1.0
   scroller.style.set_basis(Dim::Pt(0.0))

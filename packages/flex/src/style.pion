@@ -168,7 +168,8 @@ fn zero_bits(v : Double) -> Bool {
 }
 
 ///|
-/// Rare sizing options and the numbers of a Style's seldom-set lengths (basis, least and most sizes, margin, border, inset): one of its own made
+/// Rare sizing options (the aspect ratio, fit need, a soft least size other than NaN or -1, the animation state)
+/// and the numbers of a Style's seldom-set lengths (basis, least and most sizes, margin, border, inset): one of its own made
 /// only when a value differs from its bitwise default; till then it uses the shared
 /// no_extra_dims, never written. Their kinds stay in the Style's
 /// `dim_kinds`.
@@ -194,6 +195,10 @@ struct ExtraDims {
   mut inset_right_v : Double
   mut inset_bottom_v : Double
   mut order : Int
+  mut aspect : Double
+  mut fit_need : Double
+  mut soft_min : Double
+  mut come_style : ComeStyle
 }
 
 ///|
@@ -220,6 +225,10 @@ fn ExtraDims::new() -> ExtraDims {
     inset_right_v: 0.0,
     inset_bottom_v: 0.0,
     order: 0,
+    aspect: 0.0,
+    fit_need: 0.0 / 0.0,
+    soft_min: 0.0 / 0.0,
+    come_style: no_come_style,
   }
 }
 
@@ -246,6 +255,10 @@ fn ExtraDims::zero(self : ExtraDims) -> Unit {
   self.inset_right_v = 0.0
   self.inset_bottom_v = 0.0
   self.order = 0
+  self.aspect = 0.0
+  self.fit_need = 0.0 / 0.0
+  self.soft_min = 0.0 / 0.0
+  self.come_style = no_come_style
 }
 
 ///|
@@ -308,29 +321,16 @@ fn ComeStyle::new() -> ComeStyle {
 /// number (its points or percent: a field of its own for the width, height, padding and gaps, read in every layout; in
 /// `extra_dims` for the rest, all +0.0 while that is the shared no_extra_dims), set only with `set_<name>(Dim)` (the
 /// box sizing with `set_box_sizing`). Read them with `get_<name>()`, or `<name>_kind()` and `<name>_value()`.
-/// The native allocator fits at most 29 eight-byte fields plus its header in a 256-byte slab.
+/// The enums, the three switches, how the soft least size is kept and the drop share one word, `layout_flags` (read
+/// them with `<name>()`, write them with `set_<name>(v)`); the aspect ratio, fit need, a soft least size other than NaN
+/// or -1 and the animation state live in `extra_dims`.
+/// Thirteen eight-byte fields plus the allocator's 24-byte header fill a 128-byte slab exactly.
 pub struct Style {
-  pub mut display : Display
-  pub mut position : PositionType
-  pub mut direction : FlexDirection
-  pub mut wrap : FlexWrap
-  pub mut justify : Align
-  pub mut align_items : Align
-  pub mut align_self : Align
-  pub mut align_content : Align
+  priv mut dim_kinds : Int64
+  priv mut layout_flags : Int64
+  priv mut extra_dims : ExtraDims
   pub mut grow : Double
   pub mut shrink : Double
-  pub mut aspect : Double
-  pub mut overflow : Overflow
-  pub mut drop : Int
-  pub mut fits : Bool
-  pub mut one_of : Bool
-  pub mut fit_need : Double
-  pub mut soft_min : Double
-  pub mut stretch_past_max : Bool
-  priv mut dim_kinds : Int64
-  priv mut extra_dims : ExtraDims
-  priv mut come_style : ComeStyle
   priv mut width_v : Double
   priv mut height_v : Double
   priv mut padding_left_v : Double
@@ -344,27 +344,11 @@ pub struct Style {
 ///|
 pub fn Style::new() -> Style {
   Style::{
-    display: Display::Flex,
-    position: PositionType::Relative,
-    direction: FlexDirection::Column,
-    wrap: FlexWrap::NoWrap,
-    justify: Align::FlexStart,
-    align_items: Align::Stretch,
-    align_self: Align::Auto,
-    align_content: Align::FlexStart,
+    dim_kinds: DIM_KINDS_DEFAULT,
+    layout_flags: LAYOUT_FLAGS_DEFAULT,
+    extra_dims: no_extra_dims,
     grow: 0.0,
     shrink: 0.0,
-    aspect: 0.0,
-    overflow: Overflow::Visible,
-    drop: 0,
-    fits: false,
-    one_of: false,
-    fit_need: 0.0 / 0.0,
-    soft_min: 0.0 / 0.0,
-    stretch_past_max: false,
-    dim_kinds: DIM_KINDS_DEFAULT,
-    extra_dims: no_extra_dims,
-    come_style: no_come_style,
     width_v: 0.0,
     height_v: 0.0,
     padding_left_v: 0.0,
@@ -379,27 +363,12 @@ pub fn Style::new() -> Style {
 ///|
 /// Back to the defaults, for nodes reused from a pool.
 pub fn Style::reset(self : Style) -> Unit {
-  self.display = Display::Flex
-  self.position = PositionType::Relative
-  self.direction = FlexDirection::Column
-  self.wrap = FlexWrap::NoWrap
-  self.justify = Align::FlexStart
-  self.align_items = Align::Stretch
-  self.align_self = Align::Auto
-  self.align_content = Align::FlexStart
+  self.dim_kinds = DIM_KINDS_DEFAULT
+  self.layout_flags = LAYOUT_FLAGS_DEFAULT
   self.grow = 0.0
   self.shrink = 0.0
-  self.aspect = 0.0
-  self.overflow = Overflow::Visible
-  self.drop = 0
-  self.fits = false
-  self.one_of = false
-  self.fit_need = 0.0 / 0.0
-  self.soft_min = 0.0 / 0.0
-  self.stretch_past_max = false
-  self.dim_kinds = DIM_KINDS_DEFAULT
-  self.come_style = no_come_style
-  // (its cold lengths kept as they were made, written over with zeros: none made again for a node reused)
+  // (its cold lengths kept as they were made, written over with defaults and its animation state let go: none
+  // made again for a node reused)
   if !physical_equal(self.extra_dims, no_extra_dims) {
     self.extra_dims.zero()
   }
@@ -416,10 +385,334 @@ pub fn Style::reset(self : Style) -> Unit {
 ///|
 /// Give this style its own animation state before writing to it.
 pub fn Style::come_mut(self : Style) -> ComeStyle {
-  if physical_equal(self.come_style, no_come_style) {
-    self.come_style = ComeStyle::new()
+  let e = self.extra()
+  if physical_equal(e.come_style, no_come_style) {
+    e.come_style = ComeStyle::new()
   }
-  self.come_style
+  e.come_style
+}
+
+///|
+/// Its animation state: the shared no_come_style till `come_mut` made one of its own.
+pub fn Style::come_style(self : Style) -> ComeStyle {
+  self.extra_dims.come_style
+}
+
+///|
+/// The two- or four-bit field at `shift` of a Style's `layout_flags`.
+fn lf_at(flags : Int64, shift : Int, mask : Int64) -> Int {
+  ((flags >> shift) & mask).to_int()
+}
+
+///|
+/// `flags` with the field at `shift` holding `k` instead.
+fn lf_with(flags : Int64, shift : Int, mask : Int64, k : Int) -> Int64 {
+  (flags & (mask << shift).lnot()) | (k.to_int64() << shift)
+}
+
+///|
+fn align_bits(a : Align) -> Int {
+  match a {
+    Align::Auto => 0
+    Align::FlexStart => 1
+    Align::Center => 2
+    Align::FlexEnd => 3
+    Align::Stretch => 4
+    Align::Baseline => 5
+    Align::FirstLineCenter => 6
+    Align::SpaceBetween => 7
+    Align::SpaceAround => 8
+    Align::SpaceEvenly => 9
+  }
+}
+
+///|
+fn align_of_bits(k : Int) -> Align {
+  // (a four-bit field: 10 .. 15 never written, read as the last)
+  ALIGN_OF_BITS[k]
+}
+
+///|
+pub fn Style::display(self : Style) -> Display {
+  match lf_at(self.layout_flags, LF_DISPLAY, 3L) {
+    0 => Display::Flex
+    1 => Display::DisplayNone
+    _ => Display::Contents
+  }
+}
+
+///|
+pub fn Style::set_display(self : Style, v : Display) -> Unit {
+  let k = match v {
+    Display::Flex => 0
+    Display::DisplayNone => 1
+    Display::Contents => 2
+  }
+  self.layout_flags = lf_with(self.layout_flags, LF_DISPLAY, 3L, k)
+}
+
+///|
+pub fn Style::position(self : Style) -> PositionType {
+  match lf_at(self.layout_flags, LF_POSITION, 3L) {
+    0 => PositionType::Relative
+    1 => PositionType::Absolute
+    _ => PositionType::Static
+  }
+}
+
+///|
+pub fn Style::set_position(self : Style, v : PositionType) -> Unit {
+  let k = match v {
+    PositionType::Relative => 0
+    PositionType::Absolute => 1
+    PositionType::Static => 2
+  }
+  self.layout_flags = lf_with(self.layout_flags, LF_POSITION, 3L, k)
+}
+
+///|
+pub fn Style::direction(self : Style) -> FlexDirection {
+  match lf_at(self.layout_flags, LF_DIRECTION, 3L) {
+    0 => FlexDirection::Column
+    1 => FlexDirection::Row
+    2 => FlexDirection::ColumnReverse
+    _ => FlexDirection::RowReverse
+  }
+}
+
+///|
+pub fn Style::set_direction(self : Style, v : FlexDirection) -> Unit {
+  let k = match v {
+    FlexDirection::Column => 0
+    FlexDirection::Row => 1
+    FlexDirection::ColumnReverse => 2
+    FlexDirection::RowReverse => 3
+  }
+  self.layout_flags = lf_with(self.layout_flags, LF_DIRECTION, 3L, k)
+}
+
+///|
+pub fn Style::wrap(self : Style) -> FlexWrap {
+  match lf_at(self.layout_flags, LF_WRAP, 3L) {
+    0 => FlexWrap::NoWrap
+    1 => FlexWrap::Wrap
+    _ => FlexWrap::WrapReverse
+  }
+}
+
+///|
+pub fn Style::set_wrap(self : Style, v : FlexWrap) -> Unit {
+  let k = match v {
+    FlexWrap::NoWrap => 0
+    FlexWrap::Wrap => 1
+    FlexWrap::WrapReverse => 2
+  }
+  self.layout_flags = lf_with(self.layout_flags, LF_WRAP, 3L, k)
+}
+
+///|
+pub fn Style::justify(self : Style) -> Align {
+  align_of_bits(lf_at(self.layout_flags, LF_JUSTIFY, 15L))
+}
+
+///|
+pub fn Style::set_justify(self : Style, v : Align) -> Unit {
+  self.layout_flags = lf_with(self.layout_flags, LF_JUSTIFY, 15L, align_bits(v))
+}
+
+///|
+pub fn Style::align_items(self : Style) -> Align {
+  align_of_bits(lf_at(self.layout_flags, LF_ALIGN_ITEMS, 15L))
+}
+
+///|
+pub fn Style::set_align_items(self : Style, v : Align) -> Unit {
+  self.layout_flags = lf_with(self.layout_flags, LF_ALIGN_ITEMS, 15L, align_bits(v))
+}
+
+///|
+pub fn Style::align_self(self : Style) -> Align {
+  align_of_bits(lf_at(self.layout_flags, LF_ALIGN_SELF, 15L))
+}
+
+///|
+pub fn Style::set_align_self(self : Style, v : Align) -> Unit {
+  self.layout_flags = lf_with(self.layout_flags, LF_ALIGN_SELF, 15L, align_bits(v))
+}
+
+///|
+pub fn Style::align_content(self : Style) -> Align {
+  align_of_bits(lf_at(self.layout_flags, LF_ALIGN_CONTENT, 15L))
+}
+
+///|
+pub fn Style::set_align_content(self : Style, v : Align) -> Unit {
+  self.layout_flags = lf_with(self.layout_flags, LF_ALIGN_CONTENT, 15L, align_bits(v))
+}
+
+///|
+pub fn Style::overflow(self : Style) -> Overflow {
+  match lf_at(self.layout_flags, LF_OVERFLOW, 3L) {
+    0 => Overflow::Visible
+    1 => Overflow::Hidden
+    _ => Overflow::Scroll
+  }
+}
+
+///|
+pub fn Style::set_overflow(self : Style, v : Overflow) -> Unit {
+  let k = match v {
+    Overflow::Visible => 0
+    Overflow::Hidden => 1
+    Overflow::Scroll => 2
+  }
+  self.layout_flags = lf_with(self.layout_flags, LF_OVERFLOW, 3L, k)
+}
+
+///|
+fn Style::lf_flag(self : Style, mask : Int64) -> Bool {
+  (self.layout_flags & mask) != 0L
+}
+
+///|
+fn Style::set_lf_flag(self : Style, mask : Int64, on : Bool) -> Unit {
+  self.layout_flags = if on { self.layout_flags | mask } else { self.layout_flags & mask.lnot() }
+}
+
+///|
+pub fn Style::fits(self : Style) -> Bool {
+  self.lf_flag(LF_FITS)
+}
+
+///|
+pub fn Style::set_fits(self : Style, on : Bool) -> Unit {
+  self.set_lf_flag(LF_FITS, on)
+}
+
+///|
+pub fn Style::one_of(self : Style) -> Bool {
+  self.lf_flag(LF_ONE_OF)
+}
+
+///|
+pub fn Style::set_one_of(self : Style, on : Bool) -> Unit {
+  self.set_lf_flag(LF_ONE_OF, on)
+}
+
+///|
+pub fn Style::stretch_past_max(self : Style) -> Bool {
+  self.lf_flag(LF_STRETCH_PAST_MAX)
+}
+
+///|
+pub fn Style::set_stretch_past_max(self : Style, on : Bool) -> Unit {
+  self.set_lf_flag(LF_STRETCH_PAST_MAX, on)
+}
+
+///|
+/// The drop: a signed 32-bit Int in the high half of `layout_flags`.
+pub fn Style::drop(self : Style) -> Int {
+  (self.layout_flags >> LF_DROP).to_int()
+}
+
+///|
+pub fn Style::set_drop(self : Style, v : Int) -> Unit {
+  self.layout_flags = (v.to_int64() << LF_DROP) | (self.layout_flags & LO32)
+}
+
+///|
+pub fn Style::aspect(self : Style) -> Double {
+  self.extra_dims.aspect
+}
+
+///|
+pub fn Style::set_aspect(self : Style, v : Double) -> Unit {
+  if !physical_equal(self.extra_dims, no_extra_dims) || !zero_bits(v) {
+    self.extra().aspect = v
+  }
+}
+
+///|
+pub fn Style::fit_need(self : Style) -> Double {
+  self.extra_dims.fit_need
+}
+
+///|
+pub fn Style::set_fit_need(self : Style, v : Double) -> Unit {
+  if !physical_equal(self.extra_dims, no_extra_dims) || v.to_bits() != no_extra_dims.fit_need.to_bits() {
+    self.extra().fit_need = v
+  }
+}
+
+///|
+/// The soft least size: NaN (mode 0) and -1 (mode 1, what most of a view tree's nodes are given) kept in two bits
+/// of `layout_flags` with nothing made; anything else (mode 2) in `extra_dims`.
+pub fn Style::soft_min(self : Style) -> Double {
+  let m = lf_at(self.layout_flags, LF_SOFT_MIN, 3L)
+  if m == 0 {
+    undef
+  } else if m == 1 {
+    -1.0
+  } else {
+    self.extra_dims.soft_min
+  }
+}
+
+///|
+/// Whether it has a soft least size of zero or more (`soft_min() >= 0.0`): only one kept in `extra_dims` can be.
+pub fn Style::soft_min_given(self : Style) -> Bool {
+  (self.layout_flags & (2L << LF_SOFT_MIN)) != 0L && self.extra_dims.soft_min >= 0.0
+}
+
+///|
+/// Whether its soft least size is below zero (`soft_min() < 0.0`): -1 in `layout_flags`, or one kept in `extra_dims`.
+pub fn Style::soft_min_below_zero(self : Style) -> Bool {
+  let m = self.layout_flags & (3L << LF_SOFT_MIN)
+  m == (1L << LF_SOFT_MIN) || (m == (2L << LF_SOFT_MIN) && self.extra_dims.soft_min < 0.0)
+}
+
+///|
+/// Its soft least size made `v` unless it is that already (a NaN as any other NaN), the -1 and NaN most nodes hold
+/// compared in `layout_flags` alone: whether it changed.
+pub fn Style::soft_min_to(self : Style, v : Double) -> Bool {
+  let f = self.layout_flags
+  let m = f & LF_SOFT_MIN_MASK
+  let want = if v != v {
+    0L
+  } else if v.to_bits() == SOFT_MIN_NONE_BITS {
+    LF_SOFT_MIN_NONE
+  } else {
+    if m == LF_SOFT_MIN_OWN && self.extra_dims.soft_min == v {
+      return false
+    }
+    self.extra().soft_min = v
+    LF_SOFT_MIN_OWN
+  }
+  if want == m && want != LF_SOFT_MIN_OWN {
+    return false
+  }
+  self.layout_flags = (f & LF_SOFT_MIN_KEEP) | want
+  true
+}
+
+///|
+/// Whether it is absolutely placed, has a drop, or its overflow is other than Visible: one test of `layout_flags`
+/// (Absolute is the only position with the field's low bit set).
+pub fn Style::absolute_dropping_or_clipped(self : Style) -> Bool {
+  (self.layout_flags & (HI32 | LFM_OVERFLOW | POS_ABSOLUTE)) != 0L
+}
+
+///|
+pub fn Style::set_soft_min(self : Style, v : Double) -> Unit {
+  let m = if v != v {
+    0
+  } else if v.to_bits() == SOFT_MIN_NONE_BITS {
+    1
+  } else {
+    self.extra().soft_min = v
+    2
+  }
+  self.layout_flags = lf_with(self.layout_flags, LF_SOFT_MIN, 3L, m)
 }
 
 ///|
@@ -434,67 +727,67 @@ fn Style::set_flag(self : Style, mask : Int64, on : Bool) -> Unit {
 
 ///|
 pub fn Style::come_from(self : Style) -> Double {
-  self.come_style.come_from
+  self.extra_dims.come_style.come_from
 }
 
 ///|
 pub fn Style::come_to(self : Style) -> Double {
-  self.come_style.come_to
+  self.extra_dims.come_style.come_to
 }
 
 ///|
 pub fn Style::come_at(self : Style) -> Double {
-  self.come_style.come_at
+  self.extra_dims.come_style.come_at
 }
 
 ///|
 pub fn Style::come_now(self : Style) -> Double {
-  self.come_style.come_now
+  self.extra_dims.come_style.come_now
 }
 
 ///|
 pub fn Style::come_ends(self : Style) -> Double {
-  self.come_style.come_ends
+  self.extra_dims.come_style.come_ends
 }
 
 ///|
 pub fn Style::come_v(self : Style) -> Double {
-  self.come_style.come_v
+  self.extra_dims.come_style.come_v
 }
 
 ///|
 pub fn Style::come_goal(self : Style) -> Double {
-  self.come_style.come_goal
+  self.extra_dims.come_style.come_goal
 }
 
 ///|
 pub fn Style::come_whole(self : Style) -> Double {
-  self.come_style.come_whole
+  self.extra_dims.come_style.come_whole
 }
 
 ///|
 pub fn Style::come_group(self : Style) -> Option[ComeGroup] {
-  self.come_style.come_group
+  self.extra_dims.come_style.come_group
 }
 
 ///|
 pub fn Style::come_fill(self : Style) -> Bool {
-  self.come_style.come_fill
+  self.extra_dims.come_style.come_fill
 }
 
 ///|
 pub fn Style::come_across(self : Style) -> Bool {
-  self.come_style.come_across
+  self.extra_dims.come_style.come_across
 }
 
 ///|
 pub fn Style::come_spec(self : Style) -> Option[(Double, (Double) -> Double)] {
-  self.come_style.come_spec
+  self.extra_dims.come_style.come_spec
 }
 
 ///|
 pub fn Style::come_foot(self : Style) -> Bool {
-  self.come_style.come_foot
+  self.extra_dims.come_style.come_foot
 }
 
 ///|

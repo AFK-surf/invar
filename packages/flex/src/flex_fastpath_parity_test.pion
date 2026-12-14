@@ -145,40 +145,40 @@ test "flex_fastpath: packed Pool.flags Align bits preserve all alignments, Stret
   }
   // Multi-round flex grow + clamp + Stretch + PAST_MAX + Baseline + FirstLineCenter + Center + FlexEnd in one row
   let row = Node::new()
-  row.style.direction = FlexDirection::Row
+  row.style.set_direction(FlexDirection::Row)
   row.style.set_width(Dim::Pt(300.0))
   row.style.set_height(Dim::Pt(100.0))
-  row.style.align_items = Align::Stretch
+  row.style.set_align_items(Align::Stretch)
 
   let c_clamp = Node::new()
   c_clamp.style.grow = 1.0
   c_clamp.style.set_basis(Dim::Pt(20.0))
   c_clamp.style.set_max_width(Dim::Pt(40.0))
-  c_clamp.style.align_self = Align::Center
+  c_clamp.style.set_align_self(Align::Center)
   c_clamp.style.set_height(Dim::Pt(20.0))
 
   let c_end = Node::new()
   c_end.style.grow = 1.0
   c_end.style.set_basis(Dim::Pt(20.0))
   c_end.style.set_min_width(Dim::Pt(10.0))
-  c_end.style.align_self = Align::FlexEnd
+  c_end.style.set_align_self(Align::FlexEnd)
   c_end.style.set_height(Dim::Pt(30.0))
 
   let c_stretch = Node::new()
   c_stretch.style.grow = 2.0
   c_stretch.style.set_basis(Dim::Pt(20.0))
   c_stretch.style.set_max_height(Dim::Pt(50.0))
-  c_stretch.style.stretch_past_max = true
+  c_stretch.style.set_stretch_past_max(true)
 
   let c_base = Node::new()
-  c_base.style.align_self = Align::Baseline
+  c_base.style.set_align_self(Align::Baseline)
   c_base.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_told_base.v = 28.0
     (30.0, 40.0)
   })
 
   let c_flc = Node::new()
-  c_flc.style.align_self = Align::FirstLineCenter
+  c_flc.style.set_align_self(Align::FirstLineCenter)
   c_flc.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_told_mid.v = 10.0
     (30.0, 20.0)
@@ -205,7 +205,7 @@ test "flex_fastpath: packed Pool.flags Align bits preserve all alignments, Stret
 test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min wins, sum_factors<1, unfrozen==1, Inf)" {
   // 1. Single-round no-clamp fast exit (grow) & shrink
   let r_grow = Node::new()
-  r_grow.style.direction = FlexDirection::Row
+  r_grow.style.set_direction(FlexDirection::Row)
   r_grow.style.set_width(Dim::Pt(200.0))
   let a = Node::new()
   a.style.grow = 1.0
@@ -220,7 +220,7 @@ test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min 
 
   // 2. sum_factors < 1.0 (fractional grow only consumes sum_factors * free)
   let r_frac = Node::new()
-  r_frac.style.direction = FlexDirection::Row
+  r_frac.style.set_direction(FlexDirection::Row)
   r_frac.style.set_width(Dim::Pt(200.0))
   let f1 = Node::new()
   f1.style.grow = 0.25
@@ -236,7 +236,7 @@ test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min 
 
   // 3. lo > hi: CSS min-width wins over max-width in clamp_size
   let r_lohi = Node::new()
-  r_lohi.style.direction = FlexDirection::Row
+  r_lohi.style.set_direction(FlexDirection::Row)
   r_lohi.style.set_width(Dim::Pt(200.0))
   let c1 = Node::new()
   c1.style.grow = 1.0
@@ -253,7 +253,7 @@ test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min 
 
   // 4. unfrozen == 1 exact remaining after sibling freezes on clamp
   let r_rem = Node::new()
-  r_rem.style.direction = FlexDirection::Row
+  r_rem.style.set_direction(FlexDirection::Row)
   r_rem.style.set_width(Dim::Pt(100.0))
   let u1 = Node::new()
   u1.style.grow = 1.0
@@ -269,7 +269,7 @@ test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min 
 
   // 5. Shrink with zero basis (sum_scaled == 0) + positive margin
   let r_sh0 = Node::new()
-  r_sh0.style.direction = FlexDirection::Row
+  r_sh0.style.set_direction(FlexDirection::Row)
   r_sh0.style.set_width(Dim::Pt(50.0))
   let s1 = Node::new()
   s1.style.shrink = 1.0
@@ -288,7 +288,7 @@ test "flex_fastpath: resolve_flexible edge cases (no-clamp fast exit, lo>hi min 
 test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutation and grid=0/2/3 parity" {
   // 1. Measure callback mutates come_style mid-layout -> any_come and come_height still apply
   let col = Node::new()
-  col.style.direction = FlexDirection::Column
+  col.style.set_direction(FlexDirection::Column)
   col.style.set_width(Dim::Pt(200.0))
   col.style.set_gap_row(Dim::Pt(12.0))
 
@@ -316,7 +316,7 @@ test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutati
   // 2. Grid=0.0 vs Grid=2.0 & Grid=3.0 inline on_grid parity (with relative inset + fractional coordinates)
   for g in [0.0, 2.0, 3.0] {
     let root = Node::new()
-    root.style.direction = FlexDirection::Row
+    root.style.set_direction(FlexDirection::Row)
     root.style.set_width(Dim::Pt(100.0))
     root.style.set_height(Dim::Pt(40.0))
     for i in 0..<3 {
@@ -324,7 +324,7 @@ test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutati
       c.style.grow = 1.0
       c.style.set_basis(Dim::Pt(0.0))
       if i == 1 {
-        c.style.position = PositionType::Relative
+        c.style.set_position(PositionType::Relative)
         c.style.set_inset_top(Dim::Pt(1.333))
       }
       root.add(c)
@@ -344,7 +344,7 @@ test "flex_fastpath: cached come_style refreshes after measure/gone_empty mutati
 
 test "flex_fastpath: empty-leaf bounded min/max preserves bit-exact (c - p) + p parity with size_with_box" {
   let root = Node::new()
-  root.style.direction = FlexDirection::Column
+  root.style.set_direction(FlexDirection::Column)
   root.style.set_width(Dim::Pt(400.0))
   root.style.set_height(Dim::Pt(400.0))
   let child = Node::new()

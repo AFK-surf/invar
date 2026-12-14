@@ -71,7 +71,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
       return false
     }
     let mut p = n.parent
-    if !n.slot() && n.flex.style.position == flex::PositionType::Absolute {
+    if !n.slot() && n.flex.style.position() == flex::PositionType::Absolute {
       p = self.over_holder(q, within)
     } else if p >= 0 && p < self.nodes.length() {
       let pkids = self.nodes[p].kids()
@@ -102,7 +102,7 @@ fn Tree::comes_end_flow_cached(self : Tree, aux : PerfAux, ep : Int, at : Int) -
     return aux.comes_flow_val[at]
   }
   let n = self.nodes[at]
-  let out = if !n.slot() && n.flex.style.position == flex::PositionType::Absolute {
+  let out = if !n.slot() && n.flex.style.position() == flex::PositionType::Absolute {
     -1.0
   } else {
     let e = n.flex.style.come_ends()

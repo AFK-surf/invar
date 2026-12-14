@@ -2869,7 +2869,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let t = tree.logic_said()
     let h : collections::Cell[Double] = collections::Cell::{ v: 0.0 }
     for o in over {
-      guard o.alive() && tree.nodes[o.at].flex.style.display != flex::Display::DisplayNone else { continue }
+      guard o.alive() && tree.nodes[o.at].flex.style.display() != flex::Display::DisplayNone else { continue }
       let items = if tree.nodes[o.at].slot() { tree.column_items(o.at) } else { [o.at] }
       let on_way = collections::arr_iter(items).any(fn(k) {
         let st = tree.nodes[k].flex.style
@@ -2908,7 +2908,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let has_on_way = fn(over : Array[View]) -> Bool {
     let tree = self.tree
     for o in over {
-      guard o.alive() && tree.nodes[o.at].flex.style.display != flex::Display::DisplayNone else { continue }
+      guard o.alive() && tree.nodes[o.at].flex.style.display() != flex::Display::DisplayNone else { continue }
       let items = if tree.nodes[o.at].slot() { tree.column_items(o.at) } else { [o.at] }
       let on_way = collections::arr_iter(items).any(fn(k) {
         let st = tree.nodes[k].flex.style
@@ -3011,7 +3011,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (whether what lays it out is a column: a node of no box holding it (View::contents, a show's slot) lays out
       // nothing, its box holder does)
       let lays = if up >= 0 && self.tree.nodes[up].slot() { self.tree.box_holder(up) } else { up }
-      if found is Option::None && lays >= 0 && self.tree.nodes[lays].flex.style.direction is .Column {
+      if found is Option::None && lays >= 0 && self.tree.nodes[lays].flex.style.direction() is .Column {
         for c in self.tree.nodes[up].kids() {
           if c == i.v {
             break
@@ -9484,7 +9484,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     Some(make_foot) =>
     self.box(fn(f) {
       let fs = self.tree.nodes[f.at].flex.style
-      fs.position = flex::PositionType::Absolute
+      fs.set_position(flex::PositionType::Absolute)
       if !self.tree.flow_held_whole {
         self.tree.flow_held_moved(f.at)
       }
@@ -10053,7 +10053,7 @@ fn view_scrolls_window_ids_walk_2(laid_anew_cap : Bool, m_cap_2 : collections::O
   // (down a column, how far off where it is laid out the foot of the one before is drawn as the way sets
   // out: one come under it comes from there, not from where it rests, drawn over what is still growing
   // to it (a notice's time under its pill as the pill opens))
-  let down = self_cap_3.tree.nodes[i].flex.style.direction is .Column
+  let down = self_cap_3.tree.nodes[i].flex.style.direction() is .Column
   let mut foot_off = 0.0
   for c in self_cap_3.tree.nodes[i].kids() {
     let n = self_cap_3.tree.nodes[c]
@@ -10083,7 +10083,7 @@ fn view_scrolls_window_ids_walk_2(laid_anew_cap : Bool, m_cap_2 : collections::O
     // cancelling any ancestor flip_across/flip_in drift already compensated by its layout inset so it is
     // neither double-shifted nor dragged away from its pre-change frame; for holder-relative pop_leave
     // (b.x - x == held_x), dx == 0 so it still rides with its shrinking holder)
-    if self_cap_3.tree.handle(c).leaving_now() && n.flex.style.position == flex::PositionType::Absolute {
+    if self_cap_3.tree.handle(c).leaving_now() && n.flex.style.position() == flex::PositionType::Absolute {
       if was_c is Some(b) {
         let dx = if laid_anew_cap { 0.0 } else { (b.x - x) - held_x }
         let dy = (b.y - y) - held

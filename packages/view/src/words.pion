@@ -1119,7 +1119,7 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
     while p >= 0 && (self.nodes[p].slot() || self.is_bare_single_structure(p)) {
       p = self.nodes[p].parent
     }
-    let in_row = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
+    let in_row = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
     let max_said = n.max_w_said_has_value() || n.motion.max_w_within
     // (giving way or growing along its row: the words' own say alone)
     let along = in_row && (n.shrink_said_pos() || style.grow > 0.0)
@@ -1215,7 +1215,7 @@ fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   while p >= 0 && self.nodes[p].slot() {
     p = self.nodes[p].parent
   }
-  let along = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
+  let along = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
   let s = if along { 1.0 } else { 0.0 }
   if n.flex.style.shrink != s {
     n.flex.style.shrink = s
@@ -1310,11 +1310,11 @@ pub fn View::wraps(self : View, into lines : Live[Option[Double]], reverse? : Bo
     n.set_line_gap(lines)
     match lines {
       Some(g) => {
-        st.wrap = if reverse { .WrapReverse } else { .Wrap }
+        st.set_wrap(if reverse { .WrapReverse } else { .Wrap })
         st.set_gap_row(.Pt(g))
       }
       Option::None => {
-        st.wrap = .NoWrap
+        st.set_wrap(.NoWrap)
         // (one line: its gap's, the same both ways)
         st.set_gap_row_raw(st.gap_col_kind(), st.gap_col_value())
       }
@@ -1370,7 +1370,7 @@ pub fn View::min_height_share(self : View, into share : Live[Option[Double]], lo
 /// open worked out from the other (a picture laid out as wide as it is given, as tall as it is drawn then). Layout's.
 
 pub fn View::aspect(self : View, into wide_for_tall : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Aspect, wide_for_tall, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.aspect = a })
+  self.bind(loc=loc, .Aspect, wide_for_tall, .Layout, fn(a) { self.tree.nodes[self.at].flex.style.set_aspect(a) })
   self
 }
 
@@ -1418,7 +1418,7 @@ pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "")
     let d = if on { flex::DisplayNone } else { flex::Flex }
     // (laid out nowhere or somewhere again, once its holder is laid out: what holds it lays out another set of boxes,
     // a change of its: boxes_changed.pion)
-    if self.tree.boxes_kept && st.display != d {
+    if self.tree.boxes_kept && st.display() != d {
       let h = self.tree.box_holder(self.at)
       if h >= 0 && self.tree.box_change_kept(h) {
         if d == flex::Flex {
@@ -1428,7 +1428,7 @@ pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "")
         }
       }
     }
-    st.display = d
+    st.set_display(d)
     if !self.tree.flow_held_whole {
       self.tree.flow_held_moved(self.at)
     }
@@ -1442,12 +1442,12 @@ pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "")
 
 pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, along, .Layout, fn(a) {
-    self.tree.nodes[self.at].flex.style.align_items = match a {
+    self.tree.nodes[self.at].flex.style.set_align_items(match a {
       Option::None => flex::Align::Stretch
       Some(Along::Start) => .FlexStart
       Some(Along::Middle) => .Center
       Some(Along::End) => .FlexEnd
-    }
+    })
     // (across a column right to left, its start its right: View::dir_box)
     if self.tree.dirs_touched {
       self.dir_intent_lines(a)
@@ -1477,7 +1477,7 @@ fn along_mirrored(a : Option[Along]) -> Option[Along] {
 
 pub fn View::fills_across(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .FillsAcross, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.align_self = if on { flex::Align::Stretch } else { .Auto }
+    self.tree.nodes[self.at].flex.style.set_align_self(if on { flex::Align::Stretch } else { .Auto })
   })
   self
 }
@@ -1491,12 +1491,12 @@ pub fn View::fills_across(self : View, into on : Live[Bool], loc~ : String = "")
 /// View::fills_across say the same thing of it, so the last of them said stands. Layout's.
 pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .FillsAcross, along, .Layout, fn(a) {
-    self.tree.nodes[self.at].flex.style.align_self = match a {
+    self.tree.nodes[self.at].flex.style.set_align_self(match a {
       Option::None => flex::Align::Auto
       Some(Along::Start) => .FlexStart
       Some(Along::Middle) => .Center
       Some(Along::End) => .FlexEnd
-    }
+    })
     // (across a column right to left, its start its right: View::dir_box)
     if self.tree.dirs_touched {
       self.dir_intent_lined(a)
@@ -1542,12 +1542,12 @@ pub enum Lies {
 
 pub fn View::lies_along(self : View, into along : Live[Lies], loc~ : String = "") -> View {
   self.bind(loc=loc, .LiesAlong, along, .Layout, fn(a) {
-    self.tree.nodes[self.at].flex.style.justify = match a {
+    self.tree.nodes[self.at].flex.style.set_justify(match a {
       Lies::Start => .FlexStart
       Lies::Middle => .Center
       Lies::End => .FlexEnd
       Lies::Between => .SpaceBetween
-    }
+    })
   })
   self
 }

@@ -51,7 +51,7 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
   // of the flow where it stands, not after)
   v.mark_structure_own() |> ignore
   let st = n.flex.style
-  st.position = flex::PositionType::Absolute
+  st.set_position(flex::PositionType::Absolute)
   if !tree.flow_held_whole {
     tree.flow_held_moved(v.at)
   }

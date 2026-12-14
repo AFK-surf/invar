@@ -92,7 +92,7 @@ test "mount fastpath: Live::Is builders match sets_together ownership, reactive 
   debug_assert(n.flex.style.height_value() == 44.0, "static height stopped old Live::By")
   debug_assert(n.look.ground == 0x445566FFL, "static ground stopped old Live::By")
   debug_assert(n.look.radius == 9.0, "static radius stopped old Live::By")
-  debug_assert(n.flex.style.direction == flex::FlexDirection::Column, "static row stopped old Live::By")
+  debug_assert(n.flex.style.direction() == flex::FlexDirection::Column, "static row stopped old Live::By")
   debug_assert(n.flex.style.gap_col_value() == 12.0, "static gap stopped old Live::By")
   debug_assert(n.look.alpha == 0.5, "static alpha stopped old Live::By")
   debug_assert(!n.look.clips(), "static clips stopped old Live::By")
