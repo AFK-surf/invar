@@ -93,6 +93,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/glass_damage_test" ] \
   && [ -x "$OUT_DIR/egl_age_test" ] \
   && [ -x "$OUT_DIR/hotkey_and_single_instance_test" ] \
+  && [ -x "$OUT_DIR/window_place_test" ] \
   && [ -x "$OUT_DIR/mic_dsp_test" ] \
   && [ -x "$OUT_DIR/midi_buf_test" ] \
   && [ -x "$OUT_DIR/linux_midi_test" ] \
@@ -416,6 +417,12 @@ PID_GROUPS=$!
       -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/hotkey_and_single_instance_test"
+  echo "==> where a secondary window opens across screens (window_place.h) unit test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    cc_link "$CC" packages/host/tests/window_place_test.c "$OUT_DIR/window_place_test" \
+      -std=c99 -O2 -Wall -Wextra -Wcomment -Werror -Ipackages/host/native --
+  fi
+  run_t "$OUT_DIR/window_place_test"
   echo "==> microphone DSP (mic_dsp.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/mic_dsp_test.c "$OUT_DIR/mic_dsp_test" \

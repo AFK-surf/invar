@@ -852,6 +852,7 @@ static void place_keep(void) { place_keep_mode(0); }
 static void place_flush_on_quit(void) { place_keep_mode(1); }
 
 // The kept placement put on the window, still hidden: how to show it (SW_SHOW where none was kept).
+static int place_put_back_done;  // the first window put back where it was left (else it opens centred)
 static int place_put_back(void) {
   if (!hwnd || !place_kept()) return SW_SHOW;
   WINDOWPLACEMENT p;
@@ -864,6 +865,7 @@ static int place_put_back(void) {
   if (!mb_win_place_valid_on_screen(&p)) return SW_SHOW;
   place_last = p;
   place_last_set = 1;
+  place_put_back_done = 1;
   return mb_win_place_restore(hwnd, &p);
 }
 

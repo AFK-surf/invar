@@ -15,6 +15,7 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/x11/gdkx.h>
 #include <X11/Xutil.h>
+#include <X11/Xatom.h>
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -27,6 +28,7 @@
 #include <unistd.h>
 #include "linux.h"
 #include "role_size.h"
+#include "window_place.h"
 #include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
 #include "locale_parse.h"
@@ -114,6 +116,7 @@ typedef struct WinSlot {
   int normal_scale, shadow_w, shadow_h, pending_w, pending_h;
 #endif
   int place_has_pos;
+  int place_fw, place_fh;  // its outer frame's size as last seen normal (X11, logical): kept with its place
   int place_pos_pending;
   int place_x, place_y;
   int primary_w, primary_h;
@@ -134,6 +137,10 @@ typedef struct WinSlot {
   // so subsequent hide/show cycles never overwrite user drags or resizes).
   int frame_pending;
   int frame_has_coords;
+  int frame_move_only;  // the place chosen for it (window_place.h), not the app's: moved, never sized
+  MbPlaceRect place_work;  // the work area it was placed in (role_place_on): its frame checked against it once mapped
+  int place_check;
+  guint place_check_id;  // its check's timer (linux_place_verify), removed where the app places it itself
   int layer_blur_sent;
   double frame_x, frame_y, frame_req_w, frame_req_h;
   // mb_now_ms() of this window's next paced frame (-1: none)
@@ -1653,6 +1660,11 @@ typedef struct {
   Atom (*intern_atom)(Display *, const char *, Bool);
   Status (*send_event)(Display *, Window, Bool, long, XEvent *);
   int (*flush)(Display *);
+  int (*move)(Display *, Window, int, int);
+  int (*get_property)(Display *, Window, Atom, long, long, Bool, Atom, Atom *, int *, unsigned long *, unsigned long *,
+                      unsigned char **);
+  int (*free)(void *);
+  Bool (*translate)(Display *, Window, Window, int, int, int *, int *, Window *);
 } LinuxX11Api;
 
 static LinuxX11Api *linux_x11_api(void) {
@@ -1672,6 +1684,10 @@ static LinuxX11Api *linux_x11_api(void) {
       *(void **)&api.intern_atom = dlsym(h, "XInternAtom");
       *(void **)&api.send_event = dlsym(h, "XSendEvent");
       *(void **)&api.flush = dlsym(h, "XFlush");
+      *(void **)&api.move = dlsym(h, "XMoveWindow");
+      *(void **)&api.get_property = dlsym(h, "XGetWindowProperty");
+      *(void **)&api.free = dlsym(h, "XFree");
+      *(void **)&api.translate = dlsym(h, "XTranslateCoordinates");
     }
   }
   return &api;
@@ -1755,7 +1771,9 @@ static void linux_apply_x11_frame(int wid) {
     hints.y = py;
     x11->set_normal_hints(xdisp, xid, &hints);
   }
-  x11->move_resize(xdisp, xid, px, py, pw, ph);
+  // (placed where the app gave no place, window_place.h: moved only, its size the window's own)
+  if (o->frame_move_only && x11->move) x11->move(xdisp, xid, px, py);
+  else x11->move_resize(xdisp, xid, px, py, pw, ph);
   if (x11->flush) x11->flush(xdisp);
   // Clear once applied to a mapped window so future hide/show cycles without a new set_frame
   // preserve any user-driven drag or resize (matching macOS setFrame one-shot semantics).
@@ -1849,12 +1867,20 @@ static void linux_apply_input_region(int wid) {
 
 static void linux_apply_x11_place_pos(int wid);
 
+#ifdef GDK_WINDOWING_X11
+static gboolean linux_place_verify(gpointer data);
+#endif
 static void on_win_map(GtkWidget *w, gpointer data) {
   (void)w;
   int wid = win_of_key(data);
   if (wid < 0) return;
   linux_apply_window_frame(wid);
   linux_apply_x11_place_pos(wid);
+#ifdef GDK_WINDOWING_X11
+  // (placed where the app gave no place: its frame checked once the window manager has framed it)
+  if (win_slots[wid].place_check && !win_slots[wid].place_check_id)
+    win_slots[wid].place_check_id = g_timeout_add(120, linux_place_verify, win_key(wid));
+#endif
   linux_apply_x11_level(&win_slots[wid]);
   linux_apply_input_region(wid);
   away_back();
@@ -2317,9 +2343,34 @@ static void linux_display_watch_cleanup(void) {
 }
 
 static void roles_begin(void);
-static int primary_place_restore(void);
+static int primary_place_restore(int defer);
 static void primary_place_watch_win(GtkWidget *win);
 static void primary_place_keep(int quitting);
+// ---- where a window opens (window_place.h), X11 only: a Wayland toplevel's place is the compositor's ----
+
+// What a window opens on: the target monitor's bounds and work area (GDK's logical coordinates), the window it opens
+// beside there (`has_anchor`), and the frame around a window's default size (its decorations and shadow: margin_*).
+typedef struct {
+  MbPlaceRect bounds, work, anchor;
+  int has_anchor;
+  double margin_w, margin_h;
+} LinuxPlaceTarget;
+static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t);
+static void linux_hold_least(WinSlot *o, const MbPlaceRect *area);
+static void linux_place_track_frame(WinSlot *o);
+// The host's check of a window it placed (linux_place_verify) called off: the app places the window itself.
+static void linux_place_cancel(WinSlot *o) {
+  o->place_check = 0;
+  if (o->place_check_id) g_source_remove(o->place_check_id);
+  o->place_check_id = 0;
+}
+// Window `o` (`*w` x `*h`, its default size) placed on `t` (window_place.h): cascaded from the newest of its role on the
+// target, else its role's place this run where that was on the target, else (not a panel or borderless window)
+// cascaded from the window the app acts from, else centred; its frame held inside the work area, its default size
+// made what was held (applied before it is shown), its place moved to as it maps (linux_apply_x11_frame).
+static void role_place_on(WinSlot *o, int wid, const LinuxPlaceTarget *t, int beside_ok, const MbPlaceRect *saved,
+                          const MbPlaceRect *saved_was, int *w, int *h);
+
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn wheel_fn,
                  mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -2369,8 +2420,36 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_free(t);
   win_parts();
   g_signal_connect(ws->area, "realize", G_CALLBACK(on_realize), NULL);
-  int restored_primary = primary_place_restore();
-  if (!restored_primary) win_size_area(held_w, held_h);
+  // (a kept place put back as it was; else, X11, on the pointer's monitor, centred: at the size kept for it where only
+  // that is usable (kept on Wayland, or its place on a monitor no longer there), maximized there where it was, else at
+  // its own; its size and minimum held to that monitor's work area; a run nobody looks at where the window manager
+  // puts it, as ever)
+  LinuxPlaceTarget first_target;
+  int can_place = !looked_at_run() && linux_place_target(-1, 1, &first_target);
+  int restored_primary = primary_place_restore(can_place);
+  int first_placing = can_place && !ws->place_pos_pending;
+  if (first_placing) {
+    MbPlaceRect inner = first_target.work;
+    inner.w = MAX(1.0, inner.w - first_target.margin_w);
+    inner.h = MAX(1.0, inner.h - first_target.margin_h);
+    linux_hold_least(ws, &inner);
+  }
+  int kept_w = 0, kept_h = 0;
+  if (restored_primary) gtk_window_get_default_size(GTK_WINDOW(ws->win), &kept_w, &kept_h);
+  else win_size_area(held_w, held_h);
+  if (first_placing) {
+    int made_w = 0, made_h = 0;
+    gtk_window_get_default_size(GTK_WINDOW(ws->win), &made_w, &made_h);
+    double sw = 0, sh = 0;
+    mb_place_first_size(restored_primary, kept_w, kept_h, made_w, made_h, &sw, &sh);
+    int fw = (int)lround(sw), fh = (int)lround(sh);
+    if (fw > 0 && fh > 0) {
+      role_place_on(ws, 0, &first_target, 0, NULL, NULL, &fw, &fh);
+      if (fw != made_w || fh != made_h) gtk_window_set_default_size(GTK_WINDOW(ws->win), fw, fh);
+      // (the kept size, held once to the pointer's monitor: what the first window is kept at from now)
+      if (restored_primary) ws->primary_w = fw, ws->primary_h = fh, held_w = fw, held_h = fh;
+    }
+  }
   primary_place_watch_win(ws->win);
   mb_start_mark("window made");
   drop_start();
@@ -2676,12 +2755,250 @@ static void roles_begin(void) {
   if (pfd >= 0) {
     struct stat st;
     MbLinuxPlaces pfile;
-    if (!fstat(pfd, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)sizeof pfile &&
-        read(pfd, &pfile, sizeof pfile) == (ssize_t)sizeof pfile)
-      mb_linux_places_load(&places_kept, &pfile);
+    // (version 2, or a version 1 file of the origins alone: mb_linux_places_parse)
+    if (!fstat(pfd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= (off_t)sizeof pfile) {
+      ssize_t got = read(pfd, &pfile, (size_t)st.st_size);
+      if (got == (ssize_t)st.st_size) mb_linux_places_parse(&pfile, (size_t)got, &places_kept);
+    }
     close(pfd);
   }
 }
+
+// ---- where a window opens (window_place.h), X11 only: a Wayland toplevel's place is the compositor's ----
+
+#ifdef GDK_WINDOWING_X11
+// Window `o`'s frame on an X11 screen, in GDK's logical coordinates (its surface's top-left and size).
+static int linux_x11_window_rect(const WinSlot *o, MbPlaceRect *out) {
+  if (!o->win || !gtk_widget_get_mapped(o->win) || !GTK_IS_NATIVE(o->win)) return 0;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(o->win));
+  if (!surf || !GDK_IS_X11_SURFACE(surf)) return 0;
+  GdkDisplay *disp = gdk_surface_get_display(surf);
+  LinuxX11Api *x11 = linux_x11_api();
+  if (!disp || !GDK_IS_X11_DISPLAY(disp) || !x11->translate) return 0;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xd = gdk_x11_display_get_xdisplay(disp);
+  Window xid = gdk_x11_surface_get_xid(surf), root = gdk_x11_display_get_xrootwindow(disp);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  Window child = 0;
+  int rx = 0, ry = 0;
+  if (!xd || !xid || !root || !x11->translate(xd, xid, root, 0, 0, &rx, &ry, &child)) return 0;
+  int scale = gdk_surface_get_scale_factor(surf);
+  if (scale < 1) scale = 1;
+  out->x = rx / (double)scale, out->y = ry / (double)scale;
+  out->w = gdk_surface_get_width(surf), out->h = gdk_surface_get_height(surf);
+  return mb_place_rect_ok(*out);
+}
+
+// Window `o`'s place as places_kept keeps it (its frame's top-left, the window manager's frame included, as an X11 move
+// places it) and its surface's size: what a kept place, an anchor and a window of the same role are compared in.
+static void linux_frame_extents(const WinSlot *o, double ext[4]);
+static int linux_x11_place_rect(const WinSlot *o, MbPlaceRect *out) {
+  if (!linux_x11_window_rect(o, out)) return 0;
+  // (its whole frame: the window manager's edges around its surface, its top-left the frame's, as places_kept keeps it)
+  double ext[4];
+  linux_frame_extents(o, ext);
+  out->x -= ext[0], out->y -= ext[2];
+  out->w += ext[0] + ext[1], out->h += ext[2] + ext[3];
+  int px = 0, py = 0;
+  if (linux_x11_read_frame_pos(o->win, &px, &py)) out->x = px, out->y = py;
+  return 1;
+}
+
+// The size of window `o`'s whole frame, as it is now, kept with its place (places_kept frame_w x frame_h).
+static void linux_place_track_frame(WinSlot *o) {
+  MbPlaceRect r;
+  if (linux_x11_place_rect(o, &r)) o->place_fw = (int)lround(r.w), o->place_fh = (int)lround(r.h);
+}
+
+// Shown: mapped, visible, not minimized, not held out of sight (window_hold), not closing.
+static int linux_place_anchor_ok(int k) {
+  const WinSlot *o = &win_slots[k];
+  if (!o->win || o->closing || !gtk_widget_get_visible(o->win) || !gtk_widget_get_mapped(o->win)) return 0;
+  if (k == 0 && window_held && !window_shown) return 0;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(o->win));
+  return surf && !(GDK_IS_TOPLEVEL(surf) && (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED));
+}
+
+// The frame a window's surface adds around its default size (GTK's decorations and shadow), as window `k` has it: only
+// an ordinary decorated window's (a panel's or a borderless one's has none to lend).
+static int linux_place_margin(int k, double *mw, double *mh) {
+  const WinSlot *o = &win_slots[k];
+  if (!o->win || o->panel || o->borderless || !gtk_window_get_decorated(GTK_WINDOW(o->win))) return 0;
+  if (o->normal_scale > 0) {
+    *mw = o->shadow_w, *mh = o->shadow_h;
+    return 1;
+  }
+  MbPlaceRect r;
+  int w = 0, h = 0;
+  if (!linux_x11_window_rect(o, &r)) return 0;
+  gtk_window_get_default_size(GTK_WINDOW(o->win), &w, &h);
+  if (w <= 0 || h <= 0 || r.w < w || r.h < h) return 0;
+  *mw = r.w - w, *mh = r.h - h;
+  return 1;
+}
+
+// The margin a decorated window opens with: the window the app acts from's, else another decorated window's of the
+// app's; 0 where none is on the screen yet (checked once it maps: linux_place_verify).
+static void linux_place_margin_any(int first_try, double *mw, double *mh) {
+  *mw = *mh = 0;
+  if (first_try >= 0 && first_try < MB_WINS && linux_place_margin(first_try, mw, mh)) return;
+  for (int k = 0; k < MB_WINS; k++)
+    if (k != first_try && linux_place_margin(k, mw, mh)) return;
+  *mw = *mh = 0;
+}
+
+// The frame the window manager draws around window `o` (_NET_FRAME_EXTENTS: left, right, top, bottom), 0 where none.
+static void linux_frame_extents(const WinSlot *o, double ext[4]) {
+  ext[0] = ext[1] = ext[2] = ext[3] = 0;
+  GdkSurface *surf = o->win && GTK_IS_NATIVE(o->win) ? gtk_native_get_surface(GTK_NATIVE(o->win)) : NULL;
+  if (!surf || !GDK_IS_X11_SURFACE(surf)) return;
+  GdkDisplay *disp = gdk_surface_get_display(surf);
+  LinuxX11Api *x11 = linux_x11_api();
+  if (!disp || !GDK_IS_X11_DISPLAY(disp) || !x11->get_property) return;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xd = gdk_x11_display_get_xdisplay(disp);
+  Window xid = gdk_x11_surface_get_xid(surf);
+  Atom prop = gdk_x11_get_xatom_by_name_for_display(disp, "_NET_FRAME_EXTENTS");
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  Atom type = 0;
+  int format = 0;
+  unsigned long n = 0, after = 0;
+  unsigned char *data = NULL;
+  if (x11->get_property(xd, xid, prop, 0, 4, False, XA_CARDINAL, &type, &format, &n, &after, &data) == Success &&
+      data && type == XA_CARDINAL && format == 32 && n == 4) {
+    const long *v = (const long *)data;
+    int scale = gdk_surface_get_scale_factor(surf);
+    if (scale < 1) scale = 1;
+    for (int i = 0; i < 4; i++) ext[i] = v[i] > 0 ? v[i] / (double)scale : 0;
+  }
+  if (data && x11->free) x11->free(data);
+}
+
+// Once a window placed by role_place_on has mapped: its whole frame (its surface and the window manager's frame around
+// it) checked against the work area it was placed in, and moved and sized inside it once where it reaches out of it
+// (a frame larger than the one it was placed with); never again, so it moves freely after.
+static gboolean linux_place_verify(gpointer data) {
+  int wid = win_of_key(data);
+  if (wid < 0) return G_SOURCE_REMOVE;
+  WinSlot *o = &win_slots[wid];
+  o->place_check_id = 0;
+  if (!o->place_check) return G_SOURCE_REMOVE;
+  o->place_check = 0;
+  MbPlaceRect r;
+  if (!linux_x11_window_rect(o, &r)) return G_SOURCE_REMOVE;
+  double ext[4];
+  linux_frame_extents(o, ext);
+  MbPlaceRect outer = {r.x - ext[0], r.y - ext[2], r.w + ext[0] + ext[1], r.h + ext[2] + ext[3]};
+  MbPlaceRect held = mb_place_hold(outer, o->place_work, 0, 0);
+  if (held.x == outer.x && held.y == outer.y && held.w == outer.w && held.h == outer.h) return G_SOURCE_REMOVE;
+  // (its hard minimum first held to the room the real frame leaves, the window manager's and its own shadow taken off:
+  // else GTK and the window manager hold it at the size it was estimated at)
+  int dw = 0, dh = 0;
+  gtk_window_get_default_size(GTK_WINDOW(o->win), &dw, &dh);
+  double margin_w = dw > 0 && r.w > dw ? r.w - dw : 0, margin_h = dh > 0 && r.h > dh ? r.h - dh : 0;
+  MbPlaceRect room = mb_place_client_room(o->place_work, ext, margin_w, margin_h);
+  linux_hold_least(o, &room);
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(o->win));
+  LinuxX11Api *x11 = linux_x11_api();
+  if (!surf || !x11->move_resize) return G_SOURCE_REMOVE;
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  Display *xd = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surf));
+  Window xid = gdk_x11_surface_get_xid(surf);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  // (the window manager's own hints, read once: how it reads a position, StaticGravity or the default NorthWestGravity,
+  // and the least size it holds the window to)
+  XSizeHints hints;
+  memset(&hints, 0, sizeof hints);
+  long supplied = 0;
+  int got = x11->get_normal_hints && x11->get_normal_hints(xd, xid, &hints, &supplied) != 0;
+  int static_gravity = got && (hints.flags & PWinGravity) && hints.win_gravity == StaticGravity;
+  double move[4];
+  mb_place_x11_move(held, ext, static_gravity, move);
+  int px = 0, py = 0;
+  unsigned int pw = 1, ph = 1;
+  mb_linux_frame_to_x11_px(move[0], move[1], move[2], move[3], gdk_surface_get_scale_factor(surf), &px, &py, &pw, &ph);
+  // (its least size lowered first, on the same connection: the window manager reads the new WM_NORMAL_HINTS before the
+  // resize, never GTK's earlier, larger minimum, which follows only at its next layout; every other hint as it was)
+  if (x11->set_normal_hints &&
+      mb_place_lower_min_hints(got, (hints.flags & PMinSize) != 0, &hints.min_width, &hints.min_height, (int)pw, (int)ph))
+    x11->set_normal_hints(xd, xid, &hints);
+  int content_w = (int)lround(move[2] - margin_w), content_h = (int)lround(move[3] - margin_h);
+  if (content_w > 0 && content_h > 0) gtk_window_set_default_size(GTK_WINDOW(o->win), content_w, content_h);
+  x11->move_resize(xd, xid, px, py, pw, ph);
+  if (x11->flush) x11->flush(xd);
+  return G_SOURCE_REMOVE;
+}
+
+// Its size request (GTK's hard minimum: the canvas's) held so the window's measured minimum fits `area` (the work area
+// less its frame): a minimum wider than the screen never props the window out past it. Its minimum in points with it.
+static void linux_hold_least(WinSlot *o, const MbPlaceRect *area) {
+  if (!o->win || !o->area || (o->min_w <= 0 && o->min_h <= 0)) return;
+  o->min_w = mb_place_hold_least(o->min_w, area->w, 0, 1.0);
+  o->min_h = mb_place_hold_least(o->min_h, area->h, 0, 1.0);
+  if (!gtk_widget_get_realized(o->win)) gtk_widget_realize(o->win);
+  int mw, mh, cw, ch;
+  gtk_widget_get_size_request(o->area, &cw, &ch);
+  gtk_widget_measure(o->win, GTK_ORIENTATION_HORIZONTAL, -1, &mw, NULL, NULL, NULL);
+  gtk_widget_measure(o->win, GTK_ORIENTATION_VERTICAL, -1, &mh, NULL, NULL, NULL);
+  int nw = cw, nh = ch;
+  if (cw > 0 && mw > area->w) nw = MAX(1, cw - (mw - (int)area->w));
+  if (ch > 0 && mh > area->h) nh = MAX(1, ch - (mh - (int)area->h));
+  if (nw != cw || nh != ch) gtk_widget_set_size_request(o->area, nw, nh);
+}
+
+// The monitor a window opens on where the app gives no place (X11): the one of the window the app acts from (`back`, in
+// place as it asked, else the active one, else the first, else another: mb_place_pick_anchor) while one of the app's
+// is active, else the pointer's (`at_cursor`: always); a run nobody looks at, beside its windows as though active, else
+// on the first window's monitor (else the first monitor), never where the person running it left the pointer.
+static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t) {
+  memset(t, 0, sizeof *t);
+  GdkDisplay *disp = gdk_display_get_default();
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) return 0;
+  unsigned char ok[MB_WINS];
+  int active = -1;
+  for (int k = 0; k < MB_WINS; k++) {
+    ok[k] = (unsigned char)linux_place_anchor_ok(k);
+    if (active < 0 && win_slots[k].win && !win_slots[k].closing && gtk_window_is_active(GTK_WINDOW(win_slots[k].win)))
+      active = k;
+  }
+  int anchor = at_cursor ? -1 : mb_place_pick_anchor(active >= 0 || looked_at_run(), ok, MB_WINS, back, active);
+  if (anchor >= 0 && !linux_x11_place_rect(&win_slots[anchor], &t->anchor)) anchor = -1;
+  GdkMonitor *mon = NULL;
+  if (anchor >= 0) {
+    mon = gdk_display_get_monitor_at_surface(disp, gtk_native_get_surface(GTK_NATIVE(win_slots[anchor].win)));
+    if (mon) g_object_ref(mon);
+  }
+  double rx = 0.0, ry = 0.0;
+  if (!mon && !at_cursor && looked_at_run() && win_slots[0].win && gtk_widget_get_realized(win_slots[0].win)) {
+    mon = gdk_display_get_monitor_at_surface(disp, gtk_native_get_surface(GTK_NATIVE(win_slots[0].win)));
+    if (mon) g_object_ref(mon);
+  }
+  if (!mon && (at_cursor || !looked_at_run()) && mb_linux_x11_query_root_pointer(disp, &rx, &ry))
+    mon = mb_linux_monitor_at_point(disp, rx, ry, 1, NULL, NULL);
+  if (!mon) {
+    GListModel *ms = gdk_display_get_monitors(disp);
+    if (ms && g_list_model_get_n_items(ms) > 0) mon = GDK_MONITOR(g_list_model_get_item(ms, 0));
+  }
+  if (!mon) return 0;
+  GdkRectangle bounds, work;
+  int ok_rect = mb_linux_monitor_rect(mon, 0, &bounds) && mb_linux_monitor_rect(mon, 1, &work);
+  g_object_unref(mon);
+  if (!ok_rect) return 0;
+  t->bounds = (MbPlaceRect){bounds.x, bounds.y, bounds.width, bounds.height};
+  t->work = (MbPlaceRect){work.x, work.y, work.width, work.height};
+  t->has_anchor = anchor >= 0;
+  linux_place_margin_any(anchor >= 0 ? anchor : 0, &t->margin_w, &t->margin_h);
+  return 1;
+}
+#else
+static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t) {
+  (void)back, (void)at_cursor;
+  memset(t, 0, sizeof *t);
+  return 0;
+}
+static void linux_hold_least(WinSlot *o, const MbPlaceRect *area) { (void)o, (void)area; }
+static void linux_place_track_frame(WinSlot *o) { (void)o; }
+#endif
 
 // Match GTK's should_remember_size. In particular, tiling can affect just one edge.
 static int role_normal(const WinSlot *o, GdkSurface *surf) {
@@ -2737,6 +3054,7 @@ static gboolean role_configure(GdkDisplay *display, XEvent *e, gpointer unused) 
       o->place_x = px;
       o->place_y = py;
       o->place_has_pos = 1;
+      linux_place_track_frame(o);
     }
   }
   return FALSE;
@@ -2761,6 +3079,7 @@ static void role_layout(GdkSurface *surf, int width, int height, gpointer data) 
     o->place_x = px;
     o->place_y = py;
     o->place_has_pos = 1;
+    linux_place_track_frame(o);
   }
 }
 
@@ -2833,6 +3152,7 @@ static gboolean role_close(GtkWindow *win, gpointer data) {
         o->place_x = px;
         o->place_y = py;
         o->place_has_pos = 1;
+        linux_place_track_frame(o);
       }
     }
   }
@@ -2889,7 +3209,10 @@ static void primary_place_apply_maximize(void) {
   }
 }
 
-static int primary_place_restore(void) {
+// The first window's kept size (and place, maximized state) put on it. `defer`: where its place is not usable (none
+// kept, or on a monitor no longer there), its size left as kept, for the pointer's monitor to hold it (mb_host_run),
+// never held first to another monitor's work area.
+static int primary_place_restore(int defer) {
   if (!primary_place_enabled() || !places_kept.primary.valid) return 0;
   WinSlot *o = &win_slots[0];
   if (!o->win || !mb_role_valid(places_kept.primary.w, places_kept.primary.h)) return 0;
@@ -2905,7 +3228,7 @@ static int primary_place_restore(void) {
     o->place_x = places_kept.primary.x;
     o->place_y = places_kept.primary.y;
   } else {
-    have_area = linux_monitor_bounds(0, 1, area);
+    have_area = defer ? 0 : linux_monitor_bounds(0, 1, area);
   }
   if (have_area && area[2] > 0.0 && area[3] > 0.0) {
     if (o->min_w > 0 || o->min_h > 0) {
@@ -2947,7 +3270,8 @@ static void role_keep(const WinSlot *o, int quitting) {
     if (!quitting) role_save(0);
   }
   if (o->place_has_pos &&
-      mb_linux_places_keep_role(&places_kept, o->size_role.key, o->place_x, o->place_y) > 0) {
+      mb_linux_places_keep_role_frame(&places_kept, o->size_role.key, o->place_x, o->place_y, o->place_fw,
+                                      o->place_fh) > 0) {
     places_changed = 1;
     if (!quitting) places_save(0);
   }
@@ -2960,7 +3284,13 @@ static void roles_on_quit(void) {
   places_save(1);
 }
 
-static void role_kept(WinSlot *o, int *w, int *h) {
+static int32_t linux_monitor_bounds(int32_t wid, int work_area, double *out4);
+// The size a window of a role opens at: the newest of the role's (wherever it is), else the role's kept size; held to
+// `work` (the target monitor's work area, less the window's frame) where one is given, else the first window's
+// monitor's. Its role's kept place (places_kept: its frame's top-left, kept across runs) in `saved` where no other of
+// the role is open: role_place_on takes it again only where it was on the target monitor (window_place.h).
+static void role_kept(WinSlot *o, int *w, int *h, const MbPlaceRect *work, MbPlaceRect *saved,
+                      MbPlaceRect *saved_was) {
   const WinSlot *same = role_same(o);
   int at = same ? -1 : mb_role_index(&roles_kept, &o->size_role);
   if (same || at >= 0) {
@@ -2970,50 +3300,87 @@ static void role_kept(WinSlot *o, int *w, int *h) {
       *h = size.h;
     }
   }
-  double area[4] = {0, 0, 0, 0};
-  int have_area = 0;
-  if (!o->frame_pending) {
-    int px = 0, py = 0, found = 0;
-    if (same && same->place_has_pos) {
-      px = same->place_x;
-      py = same->place_y;
-      found = 1;
-    } else if (mb_linux_places_find_role(&places_kept, o->size_role.key, &px, &py)) {
-      found = 1;
-    }
-    if (found && linux_place_validate_pos(px, py, *w, *h, area)) {
-      have_area = 1;
-      o->place_pos_pending = 1;
-      o->place_has_pos = 1;
-      o->place_x = px;
-      o->place_y = py;
-    }
+  int px = 0, py = 0, fw = 0, fh = 0;
+  if (saved && !same && !o->frame_pending &&
+      mb_linux_places_find_role_frame(&places_kept, o->size_role.key, &px, &py, &fw, &fh)) {
+    saved->x = px, saved->y = py;
+    saved->w = *w, saved->h = *h;
+    // (its whole frame as it was, where it was kept with it: which monitor it was on, as a live window's is told)
+    if (saved_was && fw > 0 && fh > 0) saved_was->x = px, saved_was->y = py, saved_was->w = fw, saved_was->h = fh;
   }
-  if (same || at >= 0) {
-    if (!have_area) have_area = linux_monitor_bounds(same ? (int)(same - win_slots) : 0, 1, area);
-    if (have_area) {
-      // GTK enforces the canvas minimum plus theme padding even when the
-      // default fits. Reduce only a request that cannot fit this work area.
-      if (o->min_w > 0 || o->min_h > 0) {
-        gtk_widget_realize(o->win);
-        int mw, mh, cw, ch;
-        gtk_widget_get_size_request(o->area, &cw, &ch);
-        gtk_widget_measure(o->win, GTK_ORIENTATION_HORIZONTAL, -1, &mw, NULL, NULL, NULL);
-        gtk_widget_measure(o->win, GTK_ORIENTATION_VERTICAL, -1, &mh, NULL, NULL, NULL);
-        if (mw > area[2]) cw = MAX(1, cw - (mw - (int)area[2]));
-        if (mh > area[3]) ch = MAX(1, ch - (mh - (int)area[3]));
-        gtk_widget_set_size_request(o->area, cw, ch);
-        *w = MAX(*w, mw);
-        *h = MAX(*h, mh);
-      }
-      if (*w > area[2]) *w = (int)area[2];
-      if (*h > area[3]) *h = (int)area[3];
+  if (!same && at < 0) return;
+  double area[4];
+  if (work) area[0] = work->x, area[1] = work->y, area[2] = work->w, area[3] = work->h;
+  if (work || linux_monitor_bounds(same ? (int)(same - win_slots) : 0, 1, area)) {
+    // GTK enforces the canvas minimum plus theme padding even when the
+    // default fits. Reduce only a request that cannot fit this work area.
+    if (o->min_w > 0 || o->min_h > 0) {
+      gtk_widget_realize(o->win);
+      int mw, mh, cw, ch;
+      gtk_widget_get_size_request(o->area, &cw, &ch);
+      gtk_widget_measure(o->win, GTK_ORIENTATION_HORIZONTAL, -1, &mw, NULL, NULL, NULL);
+      gtk_widget_measure(o->win, GTK_ORIENTATION_VERTICAL, -1, &mh, NULL, NULL, NULL);
+      if (mw > area[2]) cw = MAX(1, cw - (mw - (int)area[2]));
+      if (mh > area[3]) ch = MAX(1, ch - (mh - (int)area[3]));
+      gtk_widget_set_size_request(o->area, cw, ch);
+      *w = MAX(*w, mw);
+      *h = MAX(*h, mh);
     }
+    if (*w > area[2]) *w = (int)area[2];
+    if (*h > area[3]) *h = (int)area[3];
   }
-  if (o->place_pos_pending && !linux_place_validate_pos(o->place_x, o->place_y, *w, *h, NULL)) {
-    o->place_pos_pending = 0;
-    o->place_has_pos = 0;
+}
+
+static void role_place_on(WinSlot *o, int wid, const LinuxPlaceTarget *t, int beside_ok, const MbPlaceRect *saved,
+                          const MbPlaceRect *saved_was, int *w, int *h) {
+  // (a panel or a borderless window: no decorations of its own, no margin)
+  int decorated = o->win && !o->panel && !o->borderless && gtk_window_get_decorated(GTK_WINDOW(o->win));
+  double margin_w = decorated ? t->margin_w : 0, margin_h = decorated ? t->margin_h : 0;
+  MbPlaceIn in;
+  memset(&in, 0, sizeof in);
+  in.bounds = t->bounds;
+  in.work = t->work;
+  in.want_w = *w + margin_w, in.want_h = *h + margin_h;
+  in.least_w = o->min_w > 0 ? o->min_w + margin_w : 0;
+  in.least_h = o->min_h > 0 ? o->min_h + margin_h : 0;
+  in.same_step = 28;
+  in.anchor_step = mb_place_anchor_step(wid, 1.0);
+#ifdef GDK_WINDOWING_X11
+  // (the newest live window of its role on the target: the one it cascades from)
+  const WinSlot *beside = NULL;
+  if (mb_role_set(&o->size_role))
+    for (int k = 1; k < MB_WINS; k++) {
+      const WinSlot *other = &win_slots[k];
+      MbPlaceRect r;
+      if (other == o || !other->win || other->closing || !mb_role_same(&o->size_role, &other->size_role)) continue;
+      if ((beside && other->opened <= beside->opened) || !linux_x11_place_rect(other, &r)) continue;
+      if (mb_place_on_target(in.bounds, r)) beside = other, in.same = r;
+    }
+  in.has_same = beside != NULL;
+#endif
+  if (saved && mb_place_rect_ok(*saved)) {
+    in.has_saved = 1;
+    in.saved = (MbPlaceRect){saved->x, saved->y, in.want_w, in.want_h};
+    // (its frame as it was kept, else, kept before frames were (version 1), its size with this window's margin)
+    in.saved_was = saved_was && mb_place_rect_ok(*saved_was)
+                       ? *saved_was
+                       : (MbPlaceRect){saved->x, saved->y, saved->w + margin_w, saved->h + margin_h};
   }
+  if (beside_ok && t->has_anchor) in.has_anchor = 1, in.anchor = t->anchor;
+  MbPlaceRect at;
+  mb_place_window(&in, &at);
+  // (its default size what its frame was held to: GTK makes the surface at it, so only its place is moved to)
+  *w = MAX(1, (int)lround(at.w - margin_w));
+  *h = MAX(1, (int)lround(at.h - margin_h));
+  o->place_work = t->work;
+  o->place_check = 1;
+  o->frame_pending = 1;
+  o->frame_has_coords = 1;
+  o->frame_move_only = 1;
+  o->frame_x = round(at.x);
+  o->frame_y = round(at.y);
+  o->frame_req_w = at.w;
+  o->frame_req_h = at.h;
 }
 
 static void win_closed(GtkWidget *w, gpointer data) {
@@ -3024,6 +3391,7 @@ static void win_closed(GtkWidget *w, gpointer data) {
   mb_views_forget(wid);
   WinSlot *o = &win_slots[wid];
   role_keep(o, 0);
+  linux_place_cancel(o);
   // (in the run's context: the first's canvas, or, the first hidden, another window's, else its own yet)
   GtkWidget *with = area_with_context(wid);
   if (!with && o->area && gtk_widget_get_realized(o->area) && gtk_gl_area_get_context(GTK_GL_AREA(o->area)))
@@ -3147,6 +3515,9 @@ static int win_open(moonbit_string_t what) {
   if (spec_w > 0) w = (int)lround(spec_w);
   if (spec_h > 0) h = (int)lround(spec_h);
   double spec_x = jnum(&spec, "x", NAN), spec_y = jnum(&spec, "y", NAN);
+  int place_given = isfinite(spec_x) || isfinite(spec_y);
+  const jv *at_cursor_v = jget(&spec, "atCursor");
+  int at_cursor = at_cursor_v && at_cursor_v->kind == 't';
   mb_role_init(&o->size_role, jtext(&spec, "role"), panel, borderless, isfinite(spec_x) || isfinite(spec_y));
   if (mb_role_set(&o->size_role)) {
     g_signal_connect(o->win, "close-request", G_CALLBACK(role_close), win_key(wid));
@@ -3172,10 +3543,21 @@ static int win_open(moonbit_string_t what) {
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), win_key(wid));
   linux_attach_focus_blur(o->win, wid);
   win_parts();
-  if (mb_role_set(&o->size_role)) {
-    role_kept(o, &w, &h);
+  // (where it opens, X11: the target monitor first, its size held to that monitor, then its place: window_place.h)
+  LinuxPlaceTarget target;
+  int placing = !place_given && linux_place_target(back, at_cursor, &target);
+  MbPlaceRect inner = {0, 0, 0, 0}, saved = {0, 0, 0, 0}, saved_was = {0, 0, 0, 0};
+  if (placing) {
+    inner = target.work;
+    inner.w = MAX(1.0, inner.w - target.margin_w);
+    inner.h = MAX(1.0, inner.h - target.margin_h);
+  }
+  if (placing) linux_hold_least(o, &inner);
+  if (mb_role_set(&o->size_role)) role_kept(o, &w, &h, placing ? &inner : NULL, &saved, &saved_was);
+  if (placing) role_place_on(o, wid, &target, !panel && !borderless, &saved, &saved_was, &w, &h);
+  if (mb_role_set(&o->size_role) || placing) {
     gtk_window_set_default_size(GTK_WINDOW(o->win), w, h);
-    o->size_role.w = w, o->size_role.h = h;
+    if (mb_role_set(&o->size_role)) o->size_role.w = w, o->size_role.h = h;
   }
   drop_start();
   if (want_visible) {
@@ -4116,8 +4498,11 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   WinSlot *o = &win_slots[wid];
   o->place_pos_pending = 0;
+  // (placed by the app now: the host's own check of where it placed it never moves it back)
+  linux_place_cancel(o);
   o->frame_pending = 1;
   o->frame_has_coords = 1;
+  o->frame_move_only = 0;
   o->frame_x = x;
   o->frame_y = y;
   o->frame_req_w = w;
@@ -4303,6 +4688,20 @@ void mb_linux_test_bind_window_slot_opts(
     g_signal_connect_after(win, "map", G_CALLBACK(on_win_map), win_key(wid));
     linux_attach_focus_blur(win, wid);
   }
+}
+
+// (a test's: window `wid`'s check of where the host placed it, armed as on_win_map arms it where `arm`; what is left of
+// it, 1 armed | 2 its timer pending)
+int32_t mb_linux_test_place_check(int32_t wid, int32_t arm) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  WinSlot *o = &win_slots[wid];
+#ifdef GDK_WINDOWING_X11
+  if (arm) {
+    o->place_check = 1;
+    if (!o->place_check_id) o->place_check_id = g_timeout_add(120, linux_place_verify, win_key(wid));
+  }
+#endif
+  return (o->place_check ? 1 : 0) | (o->place_check_id ? 2 : 0);
 }
 
 void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win) {

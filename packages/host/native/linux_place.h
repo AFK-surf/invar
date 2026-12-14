@@ -1,5 +1,6 @@
 // Primary window placement (size, maximized state, and X11 logical origin) plus secondary
-// role window X11 logical origins, persisted as a sealed cache beside window-sizes.
+// role window X11 logical origins and (version 2) outer frame sizes, persisted as a sealed cache
+// beside window-sizes. A version 1 file (origins alone) is still read.
 #ifndef MB_LINUX_PLACE_H
 #define MB_LINUX_PLACE_H
 
@@ -10,7 +11,7 @@
 #include "sha256.h"
 
 #define MB_LINUX_PLACE_MAGIC 0x4C504C43u  // "LPLC"
-#define MB_LINUX_PLACE_VERSION 1u
+#define MB_LINUX_PLACE_VERSION 2u
 #define MB_LINUX_PLACE_MIN_VISIBLE_W 120
 #define MB_LINUX_PLACE_MIN_VISIBLE_H 80
 
@@ -25,6 +26,7 @@ typedef struct {
 typedef struct {
   unsigned char key[32];
   int32_t x, y;
+  int32_t frame_w, frame_h;  // the outer frame's size (logical points, the window manager's frame included); 0: unknown
 } MbLinuxRolePlace;
 
 typedef struct {
@@ -34,6 +36,20 @@ typedef struct {
   MbLinuxRolePlace roles[16];
   unsigned char digest[32];
 } MbLinuxPlaces;
+
+// Version 1, read only: role origins without their frame sizes.
+typedef struct {
+  unsigned char key[32];
+  int32_t x, y;
+} MbLinuxRolePlaceV1;
+
+typedef struct {
+  uint32_t magic;
+  uint32_t version;
+  MbLinuxPrimaryPlace primary;
+  MbLinuxRolePlaceV1 roles[16];
+  unsigned char digest[32];
+} MbLinuxPlacesV1;
 
 static inline int mb_linux_place_pos_valid(int x, int y) {
   return x >= -32768 && x <= 32767 && y >= -32768 && y <= 32767;
@@ -53,26 +69,45 @@ static inline int mb_linux_role_place_index(const MbLinuxPlaces *all, const unsi
   return -1;
 }
 
-static inline int mb_linux_places_keep_role(MbLinuxPlaces *all, const unsigned char key[32], int x, int y) {
+// A role's place: its outer frame's origin and (frame_w x frame_h > 0) size, so which monitor it was on is told by its
+// own frame when it opens again; 0 x 0 where the size is not known.
+static inline int mb_linux_places_keep_role_frame(MbLinuxPlaces *all, const unsigned char key[32], int x, int y,
+                                                  int frame_w, int frame_h) {
   static const unsigned char empty[32] = {0};
   if (!all || !key || !memcmp(key, empty, sizeof empty) || !mb_linux_place_pos_valid(x, y)) return -1;
+  if (frame_w <= 0 || frame_h <= 0 || frame_w > 32767 || frame_h > 32767) frame_w = frame_h = 0;
   int at = mb_linux_role_place_index(all, key);
-  if (at == 0 && all->roles[0].x == x && all->roles[0].y == y) return 0;
+  if (at == 0 && all->roles[0].x == x && all->roles[0].y == y && all->roles[0].frame_w == frame_w &&
+      all->roles[0].frame_h == frame_h)
+    return 0;
   if (at < 0) at = 15;
   memmove(all->roles + 1, all->roles, (size_t)at * sizeof all->roles[0]);
   memcpy(all->roles[0].key, key, 32);
   all->roles[0].x = x;
   all->roles[0].y = y;
+  all->roles[0].frame_w = frame_w;
+  all->roles[0].frame_h = frame_h;
+  return 1;
+}
+
+static inline int mb_linux_places_keep_role(MbLinuxPlaces *all, const unsigned char key[32], int x, int y) {
+  return mb_linux_places_keep_role_frame(all, key, x, y, 0, 0);
+}
+
+static inline int mb_linux_places_find_role_frame(const MbLinuxPlaces *all, const unsigned char key[32], int *out_x,
+                                                  int *out_y, int *out_fw, int *out_fh) {
+  int at = mb_linux_role_place_index(all, key);
+  if (at < 0 || !mb_linux_place_pos_valid(all->roles[at].x, all->roles[at].y)) return 0;
+  if (out_x) *out_x = all->roles[at].x;
+  if (out_y) *out_y = all->roles[at].y;
+  if (out_fw) *out_fw = all->roles[at].frame_w;
+  if (out_fh) *out_fh = all->roles[at].frame_h;
   return 1;
 }
 
 static inline int mb_linux_places_find_role(const MbLinuxPlaces *all, const unsigned char key[32], int *out_x,
                                             int *out_y) {
-  int at = mb_linux_role_place_index(all, key);
-  if (at < 0 || !mb_linux_place_pos_valid(all->roles[at].x, all->roles[at].y)) return 0;
-  if (out_x) *out_x = all->roles[at].x;
-  if (out_y) *out_y = all->roles[at].y;
-  return 1;
+  return mb_linux_places_find_role_frame(all, key, out_x, out_y, NULL, NULL);
 }
 
 static inline int mb_linux_places_keep_primary(MbLinuxPlaces *all, int w, int h, int has_pos, int x, int y,
@@ -97,7 +132,7 @@ static inline void mb_linux_places_seal(MbLinuxPlaces *all) {
   all->magic = MB_LINUX_PLACE_MAGIC;
   all->version = MB_LINUX_PLACE_VERSION;
   size_t payload_len = (size_t)((const unsigned char *)all->digest - (const unsigned char *)all);
-  mb_sha256_2((const unsigned char *)"linux-places-v1", 15, (const unsigned char *)all, payload_len, all->digest);
+  mb_sha256_2((const unsigned char *)"linux-places-v2", 15, (const unsigned char *)all, payload_len, all->digest);
 }
 
 static inline int mb_linux_places_load(MbLinuxPlaces *out, MbLinuxPlaces *file) {
@@ -116,11 +151,43 @@ static inline int mb_linux_places_load(MbLinuxPlaces *out, MbLinuxPlaces *file) 
   for (int i = 0; i < 16; i++) {
     const MbLinuxRolePlace *p = &file->roles[i];
     if (mb_linux_role_place_set(p) &&
-        (!mb_linux_place_pos_valid(p->x, p->y) || mb_linux_role_place_index(file, p->key) != i))
+        (!mb_linux_place_pos_valid(p->x, p->y) || mb_linux_role_place_index(file, p->key) != i ||
+         p->frame_w < 0 || p->frame_h < 0 || (p->frame_w == 0) != (p->frame_h == 0)))
       return 0;
   }
   *out = *file;
   return 1;
+}
+
+// A places file of `len` bytes as version 2, a version 1 file read too (its roles' frame sizes 0): 0 where it is
+// neither, or does not hold.
+static inline int mb_linux_places_parse(const void *data, size_t len, MbLinuxPlaces *out) {
+  if (!data || !out) return 0;
+  if (len == sizeof(MbLinuxPlaces)) {
+    MbLinuxPlaces file;
+    memcpy(&file, data, sizeof file);
+    return mb_linux_places_load(out, &file);
+  }
+  if (len != sizeof(MbLinuxPlacesV1)) return 0;
+  MbLinuxPlacesV1 old;
+  memcpy(&old, data, sizeof old);
+  if (old.magic != MB_LINUX_PLACE_MAGIC || old.version != 1u) return 0;
+  unsigned char digest[32];
+  size_t payload_len = (size_t)((const unsigned char *)old.digest - (const unsigned char *)&old);
+  mb_sha256_2((const unsigned char *)"linux-places-v1", 15, (const unsigned char *)&old, payload_len, digest);
+  if (memcmp(digest, old.digest, sizeof digest) != 0) return 0;
+  MbLinuxPlaces next;
+  memset(&next, 0, sizeof next);
+  next.magic = MB_LINUX_PLACE_MAGIC;
+  next.version = MB_LINUX_PLACE_VERSION;
+  next.primary = old.primary;
+  for (int i = 0; i < 16; i++) {
+    memcpy(next.roles[i].key, old.roles[i].key, 32);
+    next.roles[i].x = old.roles[i].x;
+    next.roles[i].y = old.roles[i].y;
+  }
+  mb_linux_places_seal(&next);
+  return mb_linux_places_load(out, &next);
 }
 
 // Convert X11 root physical client origin (rx, ry), WM frame extents (frame_left, frame_top),

@@ -100,10 +100,50 @@ static void test_monitor_matching(void) {
   assert(mb_linux_place_match_monitor(-2000, 100, 1920, 700, single, 1) == -1);
 }
 
+// Version 2 keeps a role's whole frame size with its origin, so the role opens again where its own frame says it was
+// (a frame 816 wide, 8 + 8 of the window manager's around 800, from x 1516: centre 1924, right of x 1920); version 1
+// files (origins alone) are still read.
+static void test_frame_sizes_and_v1(void) {
+  MbLinuxPlaces a, b;
+  memset(&a, 0, sizeof a);
+  unsigned char k[32];
+  make_key(k, "split");
+  assert(mb_linux_places_keep_role_frame(&a, k, 1516, 100, 816, 639) == 1);
+  assert(mb_linux_places_keep_role_frame(&a, k, 1516, 100, 816, 639) == 0);
+  mb_linux_places_seal(&a);
+  MbLinuxPlaces copy = a;
+  assert(mb_linux_places_parse(&copy, sizeof copy, &b) == 1);
+  int x = 0, y = 0, fw = 0, fh = 0;
+  assert(mb_linux_places_find_role_frame(&b, k, &x, &y, &fw, &fh) && x == 1516 && fw == 816 && fh == 639);
+  assert(x + fw / 2 == 1924);
+  // A frame given in one size only is refused as a pair: none kept.
+  assert(mb_linux_places_keep_role_frame(&a, k, 1516, 100, 816, 0) == 1);
+  assert(mb_linux_places_find_role_frame(&a, k, &x, &y, &fw, &fh) && fw == 0 && fh == 0);
+  // A version 1 file: origins read, frame sizes unknown.
+  MbLinuxPlacesV1 old;
+  memset(&old, 0, sizeof old);
+  old.magic = MB_LINUX_PLACE_MAGIC;
+  old.version = 1u;
+  old.primary.valid = 1, old.primary.w = 900, old.primary.h = 700;
+  memcpy(old.roles[0].key, k, 32);
+  old.roles[0].x = 1516, old.roles[0].y = 100;
+  size_t payload = (size_t)((const unsigned char *)old.digest - (const unsigned char *)&old);
+  mb_sha256_2((const unsigned char *)"linux-places-v1", 15, (const unsigned char *)&old, payload, old.digest);
+  memset(&b, 0, sizeof b);
+  assert(mb_linux_places_parse(&old, sizeof old, &b) == 1);
+  assert(b.primary.valid == 1 && b.primary.w == 900);
+  assert(mb_linux_places_find_role_frame(&b, k, &x, &y, &fw, &fh) && x == 1516 && y == 100 && fw == 0 && fh == 0);
+  // Tampered, or neither size: refused.
+  old.roles[0].x++;
+  assert(mb_linux_places_parse(&old, sizeof old, &b) == 0);
+  assert(mb_linux_places_parse(&old, sizeof old - 1, &b) == 0);
+}
+
 int main(void) {
   test_seal_load_and_lru();
   test_frame_pos_conversion();
   test_monitor_matching();
+  test_frame_sizes_and_v1();
   fprintf(stderr, "linux_place_test: ok\n");
   return 0;
 }

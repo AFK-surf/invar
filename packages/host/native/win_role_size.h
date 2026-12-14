@@ -3,6 +3,7 @@
 #define MB_WIN_ROLE_SIZE_H
 #include "keep_stage.h"
 #include "role_size.h"
+#include "window_place.h"
 
 // The window's size for a client area of `r` (pixels, at `dpi`): the system's frame around it; an inset window's
 // without its title bar and its top border, which its client area takes (WM_NCCALCSIZE)
@@ -15,10 +16,25 @@ static void window_for_client(RECT *r, UINT dpi, int inset) {
 static WCHAR role_path[MAX_PATH], role_places_path[MAX_PATH], role_dir[MAX_PATH];
 static LONG role_stage_seq = 0;
 
+// window-places-<hash>: each kept role's frame, its top-left and (places-v2) its size in pixels as it was, so which
+// monitor it was on is told by its own frame after a restart too (window_place.h saved_was). A places-v1 file (the
+// top-left alone) is still read.
 typedef struct {
   unsigned char key[32];
   int32_t x, y;
   int32_t valid;
+} MbWinRolePlaceEntryV1;
+
+typedef struct {
+  MbWinRolePlaceEntryV1 entries[16];
+  unsigned char digest[32];
+} MbWinRolePlacesV1;
+
+typedef struct {
+  unsigned char key[32];
+  int32_t x, y;
+  int32_t valid;
+  int32_t fw, fh;  // the frame's size (pixels); 0: not known (read from places-v1)
 } MbWinRolePlaceEntry;
 
 typedef struct {
@@ -30,7 +46,7 @@ static SRWLOCK role_places_lock = SRWLOCK_INIT;
 static MbWinRolePlaces role_places_pending;
 
 static void role_places_seal(MbWinRolePlaces *p) {
-  mb_sha256_2((const unsigned char *)"places-v1", 9, (const unsigned char *)p->entries, sizeof p->entries,
+  mb_sha256_2((const unsigned char *)"places-v2", 9, (const unsigned char *)p->entries, sizeof p->entries,
               p->digest);
 }
 
@@ -40,6 +56,29 @@ static int role_places_load(MbWinRolePlaces *out, MbWinRolePlaces *file) {
   role_places_seal(file);
   if (memcmp(saved, file->digest, sizeof saved)) return 0;
   *out = *file;
+  return 1;
+}
+
+// A window-places file's `len` bytes as places-v2 (places-v1 read too, its frames' sizes 0): 0 where it is neither.
+static int role_places_parse(const void *data, size_t len, MbWinRolePlaces *out) {
+  memset(out, 0, sizeof *out);
+  if (len == sizeof(MbWinRolePlaces)) {
+    MbWinRolePlaces file;
+    memcpy(&file, data, sizeof file);
+    return role_places_load(out, &file);
+  }
+  if (len != sizeof(MbWinRolePlacesV1)) return 0;
+  MbWinRolePlacesV1 old;
+  memcpy(&old, data, sizeof old);
+  unsigned char digest[32];
+  mb_sha256_2((const unsigned char *)"places-v1", 9, (const unsigned char *)old.entries, sizeof old.entries, digest);
+  if (memcmp(digest, old.digest, sizeof digest)) return 0;
+  for (int i = 0; i < 16; i++) {
+    memcpy(out->entries[i].key, old.entries[i].key, sizeof out->entries[i].key);
+    out->entries[i].x = old.entries[i].x;
+    out->entries[i].y = old.entries[i].y;
+    out->entries[i].valid = old.entries[i].valid;
+  }
   return 1;
 }
 
@@ -79,9 +118,11 @@ static void role_write(const MbRoleSizes *sizes) {
 }
 #include "role_store.h"
 
-// Screen positions (screen coordinates) of the last 16 ordinary secondary windows, persisted in window-places-<hash>.
+// Screen positions (screen coordinates) of the last 16 ordinary secondary windows, persisted in window-places-<hash>;
+// with this run's, the frame as it was too (on its own monitor, at its scale: which monitor it was on, window_place.h).
 static struct {
   POINT origin;
+  RECT frame;
   int valid;
 } role_places[16];
 
@@ -94,10 +135,36 @@ static void role_places_snapshot(void) {
     snap.entries[i].x = (int32_t)role_places[i].origin.x;
     snap.entries[i].y = (int32_t)role_places[i].origin.y;
     snap.entries[i].valid = 1;
+    RECT f = role_places[i].frame;
+    if (f.right > f.left && f.bottom > f.top) {
+      snap.entries[i].fw = (int32_t)(f.right - f.left);
+      snap.entries[i].fh = (int32_t)(f.bottom - f.top);
+    }
   }
   AcquireSRWLockExclusive(&role_places_lock);
   role_places_pending = snap;
   ReleaseSRWLockExclusive(&role_places_lock);
+}
+
+// The places read (role_places_parse) put beside the sizes kept, by role: each one's top-left, and its frame where its
+// size was kept with it.
+static void role_places_take(const MbWinRolePlaces *loaded) {
+  for (int i = 0; i < 16; i++) {
+    if (!mb_role_set(&roles_kept.sizes[i])) continue;
+    for (int j = 0; j < 16; j++) {
+      const MbWinRolePlaceEntry *e = &loaded->entries[j];
+      if (e->valid != 1 || memcmp(roles_kept.sizes[i].key, e->key, sizeof roles_kept.sizes[i].key)) continue;
+      role_places[i].origin.x = e->x;
+      role_places[i].origin.y = e->y;
+      memset(&role_places[i].frame, 0, sizeof role_places[i].frame);
+      if (e->fw > 0 && e->fh > 0) {
+        RECT f = {e->x, e->y, e->x + e->fw, e->y + e->fh};
+        role_places[i].frame = f;
+      }
+      role_places[i].valid = 1;
+      break;
+    }
+  }
 }
 
 static void roles_begin(void) {
@@ -139,29 +206,18 @@ static void roles_begin(void) {
   if (pf != INVALID_HANDLE_VALUE) {
     LARGE_INTEGER len;
     MbWinRolePlaces pfile, loaded;
-    DWORD n;
-    if (GetFileSizeEx(pf, &len) && len.QuadPart == (LONGLONG)sizeof pfile &&
-        ReadFile(pf, &pfile, (DWORD)sizeof pfile, &n, NULL) && n == sizeof pfile &&
-        role_places_load(&loaded, &pfile)) {
-      for (int i = 0; i < 16; i++) {
-        if (!mb_role_set(&roles_kept.sizes[i])) continue;
-        for (int j = 0; j < 16; j++) {
-          if (loaded.entries[j].valid == 1 &&
-              !memcmp(roles_kept.sizes[i].key, loaded.entries[j].key, sizeof roles_kept.sizes[i].key)) {
-            role_places[i].origin.x = loaded.entries[j].x;
-            role_places[i].origin.y = loaded.entries[j].y;
-            role_places[i].valid = 1;
-            break;
-          }
-        }
-      }
-    }
+    DWORD n = 0;
+    if (GetFileSizeEx(pf, &len) && len.QuadPart <= (LONGLONG)sizeof pfile &&
+        ReadFile(pf, &pfile, (DWORD)len.QuadPart, &n, NULL) && (LONGLONG)n == len.QuadPart &&
+        role_places_parse(&pfile, (size_t)n, &loaded))
+      role_places_take(&loaded);
     CloseHandle(pf);
   }
   role_places_snapshot();
 }
 
-static int role_normal(const WinSlot *w, MbRoleSize *size, POINT *origin) {
+// The normal frame of `w` (pixels, screen coordinates) and its client size in points at its scale.
+static int role_normal_frame(const WinSlot *w, MbRoleSize *size, POINT *origin, RECT *frame_out) {
   RECT r;
   UINT dpi;
   if (w->full_screen || IsIconic(w->h) || IsZoomed(w->h) || !GetWindowRect(w->h, &r)) {
@@ -186,7 +242,12 @@ static int role_normal(const WinSlot *w, MbRoleSize *size, POINT *origin) {
   size->w = MulDiv(r.right - r.left - (frame.right - frame.left), 96, (int)dpi);
   size->h = MulDiv(r.bottom - r.top - (frame.bottom - frame.top), 96, (int)dpi);
   origin->x = r.left, origin->y = r.top;
+  if (frame_out) *frame_out = r;
   return mb_role_valid(size->w, size->h);
+}
+
+static int role_normal(const WinSlot *w, MbRoleSize *size, POINT *origin) {
+  return role_normal_frame(w, size, origin, NULL);
 }
 
 static void role_keep(const WinSlot *w, int quitting) {
@@ -195,11 +256,13 @@ static void role_keep(const WinSlot *w, int quitting) {
   if (same && (!quitting || same->opened > w->opened)) return;
   MbRoleSize size;
   POINT origin;
-  if (!role_normal(w, &size, &origin)) return;
+  RECT frame;
+  if (!role_normal_frame(w, &size, &origin, &frame)) return;
   int at = mb_role_keep(&roles_kept, &size);
   if (at < 0) return;
   memmove(role_places + 1, role_places, (size_t)at * sizeof role_places[0]);
   role_places[0].origin = origin;
+  role_places[0].frame = frame;
   role_places[0].valid = 1;
   role_places_snapshot();
   roles_changed = 1;
@@ -211,6 +274,16 @@ static void roles_on_quit(void) {
   role_save(1);
 }
 
+// The slot's minimum (points) held to `work` at `dpi`, its frame included: CreateWindowEx applies it via
+// WM_GETMINMAXINFO, so it and the size placement holds the window to stay inside the same monitor.
+static void win_hold_least(WinSlot *w, UINT dpi, RECT work, int framed) {
+  double scale = dpi / 96.0;
+  RECT frame = {0};
+  if (framed) window_for_client(&frame, dpi, w->inset);
+  w->min_w = mb_place_hold_least(w->min_w, (double)(work.right - work.left), (double)(frame.right - frame.left), scale);
+  w->min_h = mb_place_hold_least(w->min_h, (double)(work.bottom - work.top), (double)(frame.bottom - frame.top), scale);
+}
+
 static void role_fit(WinSlot *w, MbRoleSize size, UINT dpi, RECT work, POINT origin, int step,
                      int *x, int *y, int *cx, int *cy) {
   double scale = dpi / 96.0;
@@ -218,43 +291,102 @@ static void role_fit(WinSlot *w, MbRoleSize size, UINT dpi, RECT work, POINT ori
   if (!w->clear) window_for_client(&frame, dpi, w->inset);
   int dw = frame.right - frame.left, dh = frame.bottom - frame.top;
   int width = work.right - work.left, height = work.bottom - work.top;
-  // CreateWindowEx also applies the slot minimum via WM_GETMINMAXINFO.
-  // Keep both requests inside the same monitor, including its frame at the target DPI.
-  w->min_w = fmin(w->min_w, fmax(0, width - dw) / scale);
-  w->min_h = fmin(w->min_h, fmax(0, height - dh) / scale);
+  win_hold_least(w, dpi, work, !w->clear);
   *cx = (int)fmin(lround(fmax(size.w, w->min_w) * scale) + dw, width);
   *cy = (int)fmin(lround(fmax(size.h, w->min_h) * scale) + dh, height);
   *x = (int)fmax(work.left, fmin(origin.x + step, work.right - *cx));
   *y = (int)fmax(work.top, fmin(origin.y + step, work.bottom - *cy));
 }
 
-static void role_kept(WinSlot *w, int *x, int *y, int *cx, int *cy) {
-  if (!mb_role_set(&w->size_role)) return;
+static MbPlaceRect role_place_rect(RECT r) {
+  MbPlaceRect p = {(double)r.left, (double)r.top, (double)(r.right - r.left), (double)(r.bottom - r.top)};
+  return p;
+}
+
+// The newest live window of `slot`'s role on `mon`: the one a new window of the role cascades from (one on another
+// monitor lends only its size: role_same).
+static const WinSlot *role_same_on(const WinSlot *slot, HMONITOR mon) {
+  const WinSlot *same = NULL;
+  for (int k = 1; k < MB_WINS; k++) {
+    const WinSlot *other = &win_slots[k];
+    if (!other->h || other == slot || other->closing || !mb_role_same(&slot->size_role, &other->size_role)) continue;
+    if (same && other->opened <= same->opened) continue;
+    if (MonitorFromWindow(other->h, MONITOR_DEFAULTTONEAREST) == mon) same = other;
+  }
+  return same;
+}
+
+// Where a window of a role opens on `mon` (the monitor of `anchor`, the window the app acts from, else the pointer's):
+// the size of the newest of the role (wherever it is), else the role's kept size; the place cascaded from one of the
+// role on `mon`, else the kept place where its centre is on `mon`, else cascaded from `anchor` there, else centred in
+// `mon`'s work area (window_place.h). 0, nothing set, where the window has no role or none is kept.
+static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, int *x, int *y, int *cx, int *cy) {
+  if (!mb_role_set(&w->size_role)) return 0;
   const WinSlot *same = role_same(w);
   MbRoleSize size;
   POINT origin = {*x, *y};
-  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  RECT was = {0, 0, 0, 0};
+  int has_saved = 0;
   if (same) {
-    if (!role_normal(same, &size, &origin)) return;
-    mon = MonitorFromWindow(same->h, MONITOR_DEFAULTTONEAREST);
+    if (!role_normal(same, &size, &origin)) return 0;
   } else {
     int at = mb_role_index(&roles_kept, &w->size_role);
-    if (at < 0) return;
+    if (at < 0) return 0;
     size = roles_kept.sizes[at];
     if (role_places[at].valid) {
       origin = role_places[at].origin;
-      HMONITOR pt_mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
-      double est_scale = pt_mon ? monitor_scale(pt_mon) : 1.0;
-      if (est_scale < 1.0) est_scale = 1.0;
-      RECT est = {origin.x, origin.y, origin.x + (LONG)lround(size.w * est_scale),
-                  origin.y + (LONG)lround(size.h * est_scale)};
-      mon = MonitorFromRect(&est, MONITOR_DEFAULTTONEAREST);
+      was = role_places[at].frame;
+      if (was.right <= was.left || was.bottom <= was.top) {
+        // (kept by an earlier run, its origin alone: its frame as it was estimated at the scale of where it was)
+        HMONITOR pt_mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+        double est_scale = pt_mon ? monitor_scale(pt_mon) : 1.0;
+        if (est_scale < 1.0) est_scale = 1.0;
+        // (its client area at that scale, framed as the system frames it there)
+        RECT client = {0, 0, (LONG)lround(size.w * est_scale), (LONG)lround(size.h * est_scale)};
+        if (!w->clear) window_for_client(&client, (UINT)lround(est_scale * 96), w->inset);
+        RECT est = {origin.x, origin.y, origin.x + (client.right - client.left), origin.y + (client.bottom - client.top)};
+        was = est;
+      }
+      has_saved = 1;
     }
   }
+  if (!mon) mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi = {0};
   mi.cbSize = sizeof mi;
-  if (!GetMonitorInfoW(mon, &mi)) return;
+  if (!GetMonitorInfoW(mon, &mi)) return 0;
   double scale = monitor_scale(mon);
-  role_fit(w, size, (UINT)lround(scale * 96), mi.rcWork, origin, same ? (int)lround(28 * scale) : 0, x, y, cx, cy);
+  role_fit(w, size, (UINT)lround(scale * 96), mi.rcWork, origin, 0, x, y, cx, cy);
+  MbPlaceIn in = {0};
+  in.bounds = role_place_rect(mi.rcMonitor);
+  in.work = role_place_rect(mi.rcWork);
+  in.want_w = (double)*cx, in.want_h = (double)*cy;
+  // (the least client area, framed at the target's scale: what WM_GETMINMAXINFO would grow it to)
+  RECT least = {0, 0, (LONG)lround(w->min_w * scale), (LONG)lround(w->min_h * scale)};
+  if (!w->clear) window_for_client(&least, (UINT)lround(scale * 96), w->inset);
+  in.least_w = w->min_w > 0 ? (double)(least.right - least.left) : 0.0;
+  in.least_h = w->min_h > 0 ? (double)(least.bottom - least.top) : 0.0;
+  in.same_step = (double)lround(28 * scale);
+  in.anchor_step = anchor_step;
+  const WinSlot *beside = role_same_on(w, mon);
+  MbRoleSize beside_size;
+  POINT beside_at;
+  if (beside && role_normal(beside, &beside_size, &beside_at)) {
+    in.has_same = 1;
+    in.same = (MbPlaceRect){(double)beside_at.x, (double)beside_at.y, (double)*cx, (double)*cy};
+  }
+  in.has_saved = has_saved;
+  in.saved = (MbPlaceRect){(double)origin.x, (double)origin.y, (double)*cx, (double)*cy};
+  // (which monitor it was on by its own frame, at its own scale: the new size, at this monitor's, can reach another)
+  in.saved_was = role_place_rect(was);
+  RECT ar;
+  if (anchor && MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST) == mon && GetWindowRect(anchor, &ar)) {
+    in.has_anchor = 1;
+    in.anchor = role_place_rect(ar);
+  }
+  MbPlaceRect at;
+  mb_place_window(&in, &at);
+  *x = (int)lround(at.x), *y = (int)lround(at.y);
+  *cx = (int)lround(at.w), *cy = (int)lround(at.h);
+  return 1;
 }
 #endif
