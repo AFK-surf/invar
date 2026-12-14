@@ -2080,3 +2080,23 @@ test "clipboard files: noop, unsupported and malformed writes never reach the ba
   h.clipboard_set_files_then(["file"], done, expected_gen=4294967297L)
   debug_assert(generations.length() == 2 && generations[0] == -1L && generations[1] == 4294967297L, "generation")
 }
+
+test "set_drop_inline_limit forwards every value to the host and is a no-op by default" {
+  let previous = host()
+  let h = Host::noop()
+  set_host(h)
+  set_drop_inline_limit(25 * 1024 * 1024)
+  let calls : Array[Int] = []
+  h.set_drop_inline_limit = fn(bytes) { calls.push(bytes) }
+  set_drop_inline_limit(25 * 1024 * 1024)
+  set_drop_inline_limit(0)
+  set_drop_inline_limit(-1)
+  set_drop_inline_limit(512 * 1024 * 1024)
+  set_host(previous)
+  set_drop_inline_limit(1)
+  ha_assert(calls.length() == 4, "one hook call per set, none once the host is put back")
+  ha_assert(calls[0] == 25 * 1024 * 1024, "a limit forwarded as is")
+  ha_assert(calls[1] == 0, "zero forwarded (every drop held)")
+  ha_assert(calls[2] == -1, "below zero forwarded (the host's default again)")
+  ha_assert(calls[3] == 512 * 1024 * 1024, "past the drop budget forwarded (the host caps it)")
+}
