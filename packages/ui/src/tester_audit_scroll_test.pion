@@ -1,0 +1,61 @@
+// Tester::audit holds scrollers to Tester::scroll_faults, as AuditPolicy::default does: a test that runs only
+// `t.audit()` catches `.scrolls` on a box that already held children and a scroller an unbounded ancestor lets grow.
+
+import "view"
+
+fn audit_holds_all(audit : Array[String], scroll : Array[String], label : String) -> Unit {
+  debug_assert(!scroll.is_empty(), "\{label}: the scene trips scroll_faults")
+  for f in scroll {
+    debug_assert(audit.contains(f), "\{label}: Tester::audit must report \{f}, got [\{audit.join("; ")}]")
+  }
+}
+
+test "Tester::audit reports View::scrolls on a container that already holds a fixed sibling" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(hdr : view::View) { hdr.height(48.0) |> ignore }) |> ignore
+    root.scrolls(view::Scroll::new(), fn(body : view::View) {
+      body.box(fn(tall : view::View) { tall.height(900.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0)
+  t.frame()
+  let audit = t.audit()
+  audit_holds_all(audit, t.scroll_faults(), "siblings")
+  debug_assert(str_contains(audit.join("\n"), "already had 1 sibling children"), "siblings: fault names the sibling count")
+  t.dispose()
+}
+
+test "Tester::audit reports a scroller an unbounded flex ancestor lets grow" {
+  let t = Tester::tree(fn(root : view::View) {
+    scroll_box(root, fn(outer : view::View) {
+      outer.box(fn(vp : view::View) {
+        vp.scrolls(view::Scroll::new(), fn(body : view::View) {
+          body.box(fn(tall : view::View) { tall.height(1200.0) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0)
+  t.frame()
+  let audit = t.audit()
+  audit_holds_all(audit, t.scroll_faults(), "unbounded")
+  debug_assert(str_contains(audit.join("\n"), "unbounded vertical scroller"), "unbounded: fault names the scroller")
+  t.dispose()
+}
+
+test "Tester::audit is clean for a header above its own scroll_box" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(hdr : view::View) { hdr.height(48.0).rigid() |> ignore }) |> ignore
+    scroll_box(root, fn(body : view::View) {
+      body.box(fn(tall : view::View) { tall.height(900.0) |> ignore }) |> ignore
+    })
+    |> ignore
+  }, w=400.0, h=300.0)
+  t.frame()
+  debug_assert(t.scroll_faults().is_empty(), "own scroll_box: no scroll faults")
+  let audit = t.audit()
+  debug_assert(audit.is_empty(), "own scroll_box: Tester::audit clean, got [\{audit.join("; ")}]")
+  t.dispose()
+}
