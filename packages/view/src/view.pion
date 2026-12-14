@@ -5445,7 +5445,7 @@ pub fn View::row(self : View, into across : Live[Bool], loc~ : String = "") -> V
 pub fn View::in_row(self : View) -> Bool {
   guard self.live() is Some(_) else { return false }
   // (where no direction was said, or read without following: its box holder's row, as ever)
-  if !self.tree.dirs_touched || signals::active_sub() is Option::None {
+  if !self.tree.dirs_touched || !signals::has_active_sub() {
     let h = self.tree.box_holder(self.at)
     guard h >= 0 else { return false }
     return self.tree.box_row(h)
@@ -10690,7 +10690,7 @@ fn Tree::takes_here(self : Tree, n : Node, x : Double, y : Double, w : Double, h
 fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double) -> Array[(Double, Double, Double, Double)] {
   ignore(self)
   guard n.input.takes is Some(Takes::Areas(f)) else { return [] }
-  if signals::active_sub() is Option::None {
+  if !signals::has_active_sub() {
     return f(w, h, at)
   }
   // (those nothing follows let go of, what they read with them; the one of this size and moment, else one made)
@@ -10754,7 +10754,7 @@ fn View::takes_so(self : View, t : Takes) -> View {
 /// says none, as it hosts, by rects (theirs to read by the node's reading: Tree::takes_rects).
 fn Tree::takes_said(self : Tree, n : Node) -> Unit {
   ignore(self)
-  if signals::active_sub() is Option::None {
+  if !signals::has_active_sub() {
     return
   }
   let v = match n.input.takes_ver {
@@ -23845,17 +23845,10 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
     let n = self.nodes[top_v]
     let (x, _, sc) = self.placed(top_v)
     // (along its end: its right, its left where it runs right to left, as its bar is drawn there)
-    let rtl = if signals::untracked_depth() > 0 {
-      // (untracked by the raw subscriber where tracking is off already, as every pointer move is: nothing made for it)
-      let was_sub = signals::push_untracked()
-      let r = View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl()
-      signals::pop_untracked(was_sub)
-      r
-    } else {
-      // (the column read as it stands, not the one being found: nothing kept for what finds it, each call)
-      let col = top_v
-      signals::untracked(fn() { View::{ tree: self, at: col, gen: n.gen }.dir_is_rtl() })
-    }
+    // (the column read as it stands, untracked, not the one being found: nothing kept for what finds it, nothing made)
+    let was = signals::start_untracked()
+    let rtl = self.dir_is_rtl_at(top_v, n.gen)
+    signals::end_untracked(was)
     if rtl {
       px >= x && px < x + n.input.bar_near
     } else {

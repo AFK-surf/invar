@@ -467,16 +467,33 @@ pub fn View::dir_said(self : View) -> Option[Direction] {
   guard self.alive() else { return Option::None }
   // (none said anywhere and nothing following it: none, nothing made; followed, worked out, so that the first said
   // reaches it)
-  if self.tree.dir_said_n == 0 && signals::active_sub() is Option::None {
+  if self.tree.dir_none_said_now() {
     return Option::None
   }
   self.dir_memo().get()
 }
 
 ///|
+/// Whether no node of it says a direction and nothing follows what reads one now: each left to right, nothing worked
+/// out for it (View::dir_said).
+fn Tree::dir_none_said_now(self : Tree) -> Bool {
+  self.dir_said_n == 0 && !signals::has_active_sub()
+}
+
+///|
 /// Whether it runs right to left as it is said now (View::dir_now), followed.
 pub fn View::dir_is_rtl(self : View) -> Bool {
   self.dir_now() == Direction::Rtl
+}
+
+///|
+/// View::dir_is_rtl of node `at` (of `gen`), no View made to ask it where none is said and nothing follows it
+/// (Tree::bar_near_at, at each pointer move).
+fn Tree::dir_is_rtl_at(self : Tree, at : Int, gen : Int) -> Bool {
+  if self.dir_none_said_now() {
+    return false
+  }
+  View::{ tree: self, at: at, gen: gen }.dir_is_rtl()
 }
 
 ///|

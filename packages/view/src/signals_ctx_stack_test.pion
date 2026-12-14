@@ -1,0 +1,233 @@
+// The tree room a reactive context enters (zz_invar_compat's `tree_room_stack`: one stack and one leave for every
+// enter that changes the room), scroll_off_untracked's untracked scope, and Tree::bar_near_at's direction read, each
+// untracked with nothing made: the room right at every step, the stack empty after, nothing followed, nothing leaked.
+
+import "signals"
+
+///|
+fn scs_room_is(want : Option[signals::Signal[(Double, Double)]], label : String) -> Unit {
+  let ok = match (current_tree_room(), want) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    (None, None) => true
+    _ => false
+  }
+  debug_assert(ok, "\{label}: the room")
+}
+
+///|
+test "tree room stack: two trees' watches and computeds nested, without_tree_room between, room right, stack empty" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let ta = Tree::new(fn(root : View) { root.width(Is(Some(100.0))).height(Is(Some(100.0))) |> ignore }, time=fn() { 0.0 })
+  let tb = Tree::new(fn(root : View) { root.width(Is(Some(50.0))).height(Is(Some(50.0))) |> ignore }, time=fn() { 0.0 })
+  ta.frame(100.0, 100.0, now=0.0)
+  tb.frame(50.0, 50.0, now=0.0)
+  let ra = Some(ta.room)
+  let rb = Some(tb.room)
+  debug_assert(tree_room_stack.is_empty(), "empty before")
+  scs_room_is(None, "top level")
+  let s = signals::signal(1)
+  let wa = with_tree_room(ta.room, fn() { signals::watch(fn() { () }) })
+  let wb = with_tree_room(tb.room, fn() { signals::watch(fn() { () }) })
+  let wn = without_tree_room(fn() { signals::watch(fn() { () }) })
+  // (a computed made in A's room reads A's room as it works out, wherever it is asked from)
+  let in_ca : Array[Bool] = []
+  let ca = with_tree_room(ta.room, fn() {
+    signals::computed(fn(_p : Option[Int]) -> Int {
+      in_ca.push(match current_tree_room() {
+        Some(r) => physical_equal(r, ta.room)
+        None => false
+      })
+      s.get() * 2
+    })
+  })
+  let depth = signals::untracked_depth()
+  for round in 0..<3 {
+    s.set(round + 10)
+    with_tree_room(tb.room, fn() {
+      wa.read(fn() {
+        scs_room_is(ra, "B > A")
+        debug_assert(tree_room_stack.length() == 1, "B > A: one kept")
+        wn.read(fn() {
+          scs_room_is(None, "B > A > none")
+          debug_assert(tree_room_stack.length() == 2, "B > A > none: two kept")
+          without_tree_room(fn() {
+            wb.read(fn() {
+              scs_room_is(rb, "B > A > none > (without) > B")
+              debug_assert(tree_room_stack.length() == 3, "three kept")
+              // (A's computed asked from B: worked out in A, B given back)
+              debug_assert(ca.get() == (round + 10) * 2, "the computed's value")
+              scs_room_is(rb, "after the computed")
+              debug_assert(tree_room_stack.length() == 3, "after the computed: three kept")
+            })
+            scs_room_is(None, "without, after B")
+          })
+          scs_room_is(None, "B > A > none, after without")
+          debug_assert(tree_room_stack.length() == 2, "two kept again")
+        })
+        scs_room_is(ra, "B > A again")
+        debug_assert(tree_room_stack.length() == 1, "one kept again")
+      })
+      scs_room_is(rb, "B again")
+      debug_assert(tree_room_stack.is_empty(), "none kept in B")
+      // (the same room: nothing entered, nothing kept)
+      wb.read(fn() {
+        scs_room_is(rb, "B > B")
+        debug_assert(tree_room_stack.is_empty(), "B > B: nothing kept")
+      })
+    })
+    // (no room, asked with none: nothing entered)
+    wn.read(fn() {
+      scs_room_is(None, "none > none")
+      debug_assert(tree_room_stack.is_empty(), "none > none: nothing kept")
+    })
+    // (no room, asked from A: none while it reads, A given back)
+    with_tree_room(ta.room, fn() {
+      wn.read(fn() {
+        scs_room_is(None, "A > none")
+        debug_assert(tree_room_stack.length() == 1, "A > none: one kept")
+      })
+      scs_room_is(ra, "A after none")
+    })
+    scs_room_is(None, "top level after round \{round}")
+    debug_assert(tree_room_stack.is_empty(), "empty after round \{round}")
+  }
+  debug_assert(in_ca.length() == 3 && !in_ca.contains(false), "the computed worked out in A's room each round (\{in_ca.length()})")
+  debug_assert(signals::untracked_depth() == depth, "untracked depth given back")
+  wa.stop()
+  wb.stop()
+  wn.stop()
+  ta.dispose()
+  tb.dispose()
+  debug_assert(tree_room_stack.is_empty(), "empty at the end")
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+///|
+test "tree room stack: an effect's run and its cleanup in its room, the room outside given back" {
+  let ta = Tree::new(fn(root : View) { root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore }, time=fn() { 0.0 })
+  let s = signals::signal(0)
+  let seen : Array[Bool] = []
+  let stop = with_tree_room(ta.room, fn() {
+    signals::effect_cleanup(fn() {
+      s.get() |> ignore
+      seen.push(match current_tree_room() { Some(r) => physical_equal(r, ta.room); None => false })
+      fn() { seen.push(match current_tree_room() { Some(r) => physical_equal(r, ta.room); None => false }) }
+    })
+  })
+  // (run again from outside any room: in A's while it runs and cleans up, none given back)
+  s.set(1)
+  scs_room_is(None, "after the run")
+  debug_assert(tree_room_stack.is_empty(), "nothing kept after the run")
+  stop()
+  scs_room_is(None, "after the stop")
+  debug_assert(seen.length() == 4 && !seen.contains(false), "run, cleanup, run, cleanup in A's room (\{seen.length()})")
+  debug_assert(tree_room_stack.is_empty(), "nothing kept")
+  ta.dispose()
+}
+
+///|
+test "scroll_off_untracked: nested within its own read, each its own value, nothing followed, depth given back" {
+  let s = signals::signal(3.0)
+  let k = signals::signal(100.0)
+  let inner = fn(t : Double) { t + k.get() }
+  let outer = fn(t : Double) { t * 2.0 + scroll_off_untracked(inner, t + 1.0) + s.get() }
+  let told = ref_new(0)
+  let w = signals::watch(fn() { told.v = told.v + 1 })
+  let depth = signals::untracked_depth()
+  let got = w.read(fn() {
+    let a = scroll_off_untracked(outer, 5.0)
+    debug_assert(signals::has_active_sub() && signals::untracked_depth() == depth, "the watch's subscriber and depth back")
+    let b = scroll_off_untracked(inner, 7.0)
+    (a, b)
+  })
+  // (outer: 5 * 2 + (6 + 100) + 3; inner alone: 7 + 100)
+  debug_assert(got == (119.0, 107.0), "values: \{got.0}, \{got.1}")
+  debug_assert(w.reads_nothing(), "nothing read followed")
+  s.set(4.0)
+  k.set(200.0)
+  debug_assert(told.v == 0, "the watch not told of what was read untracked")
+  debug_assert(signals::untracked_depth() == depth && !signals::has_active_sub(), "depth and subscriber at the top")
+  // (at the top level too)
+  debug_assert(scroll_off_untracked(outer, 0.0) == 0.0 + 201.0 + 4.0, "top level")
+  w.stop()
+}
+
+///|
+fn scs_bar_tree(dir_said : Bool, rtl : signals::Signal[Bool]) -> Tree {
+  Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(120.0)))
+    if dir_said {
+      root.dir(Live::By(fn() { Some(if rtl.get() { Direction::Rtl } else { Direction::Ltr }) })) |> ignore
+    }
+    root.box(fn(col : View) {
+      col.width(Is(Some(160.0))).height(Is(Some(100.0)))
+      col.reacts(fn() { col.bar_near(16.0) }, fn(_v : Bool) { () })
+    })
+    |> ignore
+  }, time=fn() { 0.0 })
+}
+
+///|
+/// bar_near_at at every grid point: at depth 0, within an untracked scope and within a watch's read alike, the watch
+/// following nothing. How many points are along the bar, and on which side.
+fn scs_bar_same(t : Tree, label : String) -> (Int, Int) {
+  let w = signals::watch(fn() { () })
+  let mut left = 0
+  let mut right = 0
+  let mut y = 0.5
+  while y < 120.0 {
+    let mut x = 0.5
+    while x < 200.0 {
+      t.pointer_is(x, y)
+      let depth = signals::untracked_depth()
+      let at_top = t.bar_near_at()
+      let in_untracked = signals::untracked(fn() { t.bar_near_at() })
+      let in_read = w.read(fn() { t.bar_near_at() })
+      debug_assert(signals::untracked_depth() == depth, "\{label}: depth given back")
+      debug_assert(at_top == in_untracked && at_top == in_read, "\{label}: the same at (\{x}, \{y})")
+      if at_top is Some(_) {
+        if x < 100.0 {
+          left = left + 1
+        } else {
+          right = right + 1
+        }
+      }
+      x = x + 2.0
+    }
+    y = y + 2.0
+  }
+  debug_assert(w.reads_nothing(), "\{label}: nothing followed")
+  w.stop()
+  (left, right)
+}
+
+///|
+test "bar_near_at: right to left read the same at depth 0, above it and in a read, following nothing" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let rtl = signals::signal(false)
+  // (no direction said anywhere: its right, read with nothing made)
+  let plain = scs_bar_tree(false, rtl)
+  plain.frame(200.0, 120.0, now=0.0)
+  let (pl, pr) = scs_bar_same(plain, "none said")
+  debug_assert(pl == 0 && pr > 0, "none said: along its right (\{pl}, \{pr})")
+  plain.dispose()
+  // (said, left to right then right to left)
+  let said = scs_bar_tree(true, rtl)
+  said.frame(200.0, 120.0, now=0.0)
+  let (ll, lr) = scs_bar_same(said, "ltr")
+  debug_assert(ll == 0 && lr > 0, "ltr: along its right (\{ll}, \{lr})")
+  rtl.set(true)
+  said.frame(200.0, 120.0, now=16.0)
+  let (rl, rr) = scs_bar_same(said, "rtl")
+  debug_assert(rl > 0 && rr == 0, "rtl: along its left (\{rl}, \{rr})")
+  said.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}

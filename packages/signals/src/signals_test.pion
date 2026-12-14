@@ -146,6 +146,77 @@ test "untracked read and strict untracked detector" {
   set_on_untracked_read(None)
 }
 
+test "has_active_sub says what active_sub() is Some says: top level, effect, watch read, untracked scopes" {
+  debug_assert(!has_active_sub() && active_sub() is None, "top level: none")
+  let seen : Array[(Bool, Bool)] = []
+  let s = signal(0)
+  let stop = effect(fn() {
+    s.get() |> ignore
+    seen.push((has_active_sub(), active_sub() is Some(_)))
+    let prev = start_untracked()
+    seen.push((has_active_sub(), active_sub() is Some(_)))
+    end_untracked(prev)
+    seen.push((has_active_sub(), active_sub() is Some(_)))
+    untracked(fn() { seen.push((has_active_sub(), active_sub() is Some(_))) })
+  })
+  debug_assert(seen.length() == 4, "effect ran once (\{seen.length()})")
+  debug_assert(seen[0] == (true, true) && seen[2] == (true, true), "in the effect: one, and back after the scope")
+  debug_assert(seen[1] == (false, false) && seen[3] == (false, false), "in an untracked scope: none")
+  let w = watch(fn() { () })
+  let in_read = w.read(fn() { (has_active_sub(), active_sub() is Some(_)) })
+  debug_assert(in_read == (true, true), "in a watch's read: one")
+  debug_assert(!has_active_sub(), "after the read: none again")
+  w.stop()
+  stop()
+}
+
+test "start_untracked / end_untracked: nested as untracked(f) is, depth and subscriber given back, nothing followed" {
+  let a = signal(1)
+  let b = signal(10)
+  let c = signal(100)
+  let runs = [0]
+  let depths : Array[Int] = []
+  let untracked_hits = [0]
+  set_on_untracked_read(Some(fn(_n : ReactiveNode) -> Unit { untracked_hits[0] += 1 }))
+  let base_depth = untracked_depth()
+  let stop = effect(fn() {
+    runs[0] += 1
+    a.get() |> ignore
+    let outer = start_untracked()
+    depths.push(untracked_depth())
+    b.get() |> ignore
+    let inner = start_untracked()
+    depths.push(untracked_depth())
+    c.get() |> ignore
+    end_untracked(inner)
+    depths.push(untracked_depth())
+    debug_assert(!has_active_sub(), "still untracked between the inner end and the outer one")
+    end_untracked(outer)
+    depths.push(untracked_depth())
+    debug_assert(has_active_sub(), "the effect's subscriber given back")
+  })
+  debug_assert(runs[0] == 1, "ran once")
+  debug_assert(
+    depths.length() == 4 && depths[0] == base_depth + 1 && depths[1] == base_depth + 2 && depths[2] == base_depth + 1 &&
+    depths[3] == base_depth,
+    "depth one deeper per scope, given back innermost first",
+  )
+  debug_assert(untracked_depth() == base_depth && !has_active_sub(), "all given back at the top")
+  debug_assert(untracked_hits[0] == 0, "reads inside the scopes report no untracked read")
+  b.set(11)
+  c.set(101)
+  debug_assert(runs[0] == 1, "what was read untracked followed by nothing")
+  a.set(2)
+  debug_assert(runs[0] == 2, "what was read tracked still followed")
+  // (at the top level, as untracked(f) is: the same value, the same depth after)
+  let prev = start_untracked()
+  let v = b.get()
+  end_untracked(prev)
+  debug_assert(v == untracked(fn() { b.get() }) && untracked_hits[0] == 0 && untracked_depth() == base_depth, "top level")
+  set_on_untracked_read(None)
+  stop()
+}
+
 test "DerivedSignal and Optimistic" {
   let base = signal(10)
   let d = derived_signal(fn(_p : Option[Int]) -> Int { base.get() * 2 })

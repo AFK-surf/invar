@@ -149,7 +149,7 @@ pub fn hold_note(ready : () -> Bool, loc~ : String = "") -> Unit {
 ///|
 /// Whether this gate is waiting. A tracked binding that reads it acknowledges the wait as visible.
 pub fn HoldGate::is_pending(self : HoldGate) -> Bool {
-  if signals::active_sub() is Some(_) && self.active is Some(run) && run.sample is Some((_, sample)) {
+  if signals::has_active_sub() && self.active is Some(run) && run.sample is Some((_, sample)) {
     sample.acknowledged.v = (true)
   }
   self.holding.get()
