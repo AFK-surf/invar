@@ -741,10 +741,11 @@ pub fn Tester::scroll_glass_faults(
       let ry0 = c.inst[base + 1].to_double()
       let rx1 = rx0 + c.inst[base + 2].to_double()
       let ry1 = ry0 + c.inst[base + 3].to_double()
-      let gx0 = dmax(dmax(rx0, c.inst[base + 16].to_double()), 0.0)
-      let gy0 = dmax(dmax(ry0, c.inst[base + 17].to_double()), 0.0)
-      let gx1 = dmin(dmin(rx1, c.inst[base + 18].to_double()), self.w)
-      let gy1 = dmin(dmin(ry1, c.inst[base + 19].to_double()), self.h)
+      let (sx0, sy0, sx1, sy1) = inst_seen_clip(c.inst, base)
+      let gx0 = dmax(dmax(rx0, sx0), 0.0)
+      let gy0 = dmax(dmax(ry0, sy0), 0.0)
+      let gx1 = dmin(dmin(rx1, sx1), self.w)
+      let gy1 = dmin(dmin(ry1, sy1), self.h)
       let gw = gx1 - gx0
       let gh = gy1 - gy0
       if gw > 0.5 && gh > 0.5 && gw * gh >= vp_area * share {
@@ -762,10 +763,11 @@ pub fn Tester::scroll_glass_faults(
       let ry0 = c.inst[base + 1].to_double()
       let rx1 = rx0 + c.inst[base + 2].to_double()
       let ry1 = ry0 + c.inst[base + 3].to_double()
-      let ox0 = dmax(dmax(rx0, c.inst[base + 16].to_double()), 0.0)
-      let oy0 = dmax(dmax(ry0, c.inst[base + 17].to_double()), 0.0)
-      let ox1 = dmin(dmin(rx1, c.inst[base + 18].to_double()), self.w)
-      let oy1 = dmin(dmin(ry1, c.inst[base + 19].to_double()), self.h)
+      let (sx0, sy0, sx1, sy1) = inst_seen_clip(c.inst, base)
+      let ox0 = dmax(dmax(rx0, sx0), 0.0)
+      let oy0 = dmax(dmax(ry0, sy0), 0.0)
+      let ox1 = dmin(dmin(rx1, sx1), self.w)
+      let oy1 = dmin(dmin(ry1, sy1), self.h)
       if ox1 - ox0 > 0.5 && oy1 - oy0 > 0.5 {
         opaque_insts.push((k, ox0, oy0, ox1, oy1, inst_tree_owner(k)))
       }

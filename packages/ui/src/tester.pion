@@ -3251,11 +3251,18 @@ pub fn Tester::drawn_glass_cut(self : Tester) -> Array[(Double, Double, Double, 
     let kind = c.inst[b + 5].to_int()
     if kind == 5 || kind == 6 {
       let (x, y, w, h) = (c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double())
-      let (cx0, cy0, cx1, cy1) = (c.inst[b + 16].to_double(), c.inst[b + 17].to_double(), c.inst[b + 18].to_double(), c.inst[b + 19].to_double())
-      let x0 = if cx1 > cx0 { dmax(x, cx0) } else { x }
-      let y0 = if cy1 > cy0 { dmax(y, cy0) } else { y }
-      let x1 = if cx1 > cx0 { dmin(x + w, cx1) } else { x + w }
-      let y1 = if cy1 > cy0 { dmin(y + h, cy1) } else { y + h }
+      // (no clip at all where 16-19 are all 0; else what its square cut and rounded shapes leave, none where they meet
+      // in nothing)
+      let a = c.inst
+      let unclipped = a[b + 16] == 0.0f && a[b + 17] == 0.0f && a[b + 18] == 0.0f && a[b + 19] == 0.0f
+      let (cx0, cy0, cx1, cy1) = if unclipped { (x, y, x + w, y + h) } else { inst_seen_clip(a, b) }
+      if cx1 <= cx0 || cy1 <= cy0 {
+        continue
+      }
+      let x0 = dmax(x, cx0)
+      let y0 = dmax(y, cy0)
+      let x1 = dmin(x + w, cx1)
+      let y1 = dmin(y + h, cy1)
       if x1 > x0 && y1 > y0 {
         out.push((x0, y0, x1 - x0, y1 - y0))
       }
@@ -3436,10 +3443,11 @@ pub fn Tester::glyphs_shown(self : Tester) -> Array[(Double, Double, Double, Dou
       }
       let ax = a[b].to_double()
       let ay = a[b + 1].to_double()
-      let x0 = dmax(ax, a[b + 16].to_double())
-      let y0 = dmax(ay, a[b + 17].to_double())
-      let x1 = dmin(ax + a[b + 2].to_double(), a[b + 18].to_double())
-      let y1 = dmin(ay + a[b + 3].to_double(), a[b + 19].to_double())
+      let (cx0, cy0, cx1, cy1) = inst_seen_clip(a, b)
+      let x0 = dmax(ax, cx0)
+      let y0 = dmax(ay, cy0)
+      let x1 = dmin(ax + a[b + 2].to_double(), cx1)
+      let y1 = dmin(ay + a[b + 3].to_double(), cy1)
       if x1 > x0 && y1 > y0 {
         out.push((x0, y0, x1, y1))
       }
@@ -3467,7 +3475,7 @@ pub fn Tester::glyph_clips(self : Tester) -> Array[((Double, Double, Double, Dou
       let ay = a[b + 1].to_double()
       out.push((
         (ax, ay, ax + a[b + 2].to_double(), ay + a[b + 3].to_double()),
-        (a[b + 16].to_double(), a[b + 17].to_double(), a[b + 18].to_double(), a[b + 19].to_double()),
+        inst_seen_clip(a, b),
       ))
     }
   }
@@ -3491,10 +3499,11 @@ pub fn Tester::glyphs_seen(self : Tester) -> Array[(Double, Double, Double, Doub
       }
       let ax = a[b].to_double()
       let ay = a[b + 1].to_double()
-      let x0 = dmax(ax, a[b + 16].to_double())
-      let y0 = dmax(ay, a[b + 17].to_double())
-      let x1 = dmin(ax + a[b + 2].to_double(), a[b + 18].to_double())
-      let y1 = dmin(ay + a[b + 3].to_double(), a[b + 19].to_double())
+      let (cx0, cy0, cx1, cy1) = inst_seen_clip(a, b)
+      let x0 = dmax(ax, cx0)
+      let y0 = dmax(ay, cy0)
+      let x1 = dmin(ax + a[b + 2].to_double(), cx1)
+      let y1 = dmin(ay + a[b + 3].to_double(), cy1)
       if x1 > x0 && y1 > y0 {
         let px = (x0 + x1) / 2.0
         let py = (y0 + y1) / 2.0
@@ -3723,7 +3732,7 @@ pub fn Tester::drawn_cut(self : Tester) -> Array[(Int, Double, Double, Double, D
   for k in 0..<c.ninst {
     let b = k * inst_size
     let a = c.inst
-    out.push((a[b + 5].to_int(), a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double(), (a[b + 16].to_double(), a[b + 17].to_double(), a[b + 18].to_double(), a[b + 19].to_double())))
+    out.push((a[b + 5].to_int(), a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double(), inst_seen_clip(a, b)))
   }
   out
 }
@@ -3801,7 +3810,7 @@ pub fn Tester::drawn_image_clips(self : Tester) -> Array[((Double, Double, Doubl
     let b = k * inst_size
     if c.inst[b + 5] == 4.0f {
       out.push((
-        (c.inst[b + 16].to_double(), c.inst[b + 17].to_double(), c.inst[b + 18].to_double(), c.inst[b + 19].to_double()),
+        inst_seen_clip(c.inst, b),
         (c.inst[b + 24].to_double(), c.inst[b + 25].to_double(), c.inst[b + 26].to_double(), c.inst[b + 27].to_double()),
       ))
     }

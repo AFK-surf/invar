@@ -1,0 +1,256 @@
+// What a rounded clip leaves seen, as the Tester and the audit gates read it (inst_seen_clip): an instance's square
+// cut (16-19) is its parent's grown by clip_aa_room round a rounded shape, so what shows is that cut met with the
+// rounded shapes' rects (60-63 and a second one that cuts in, 40-43), a rounded rect cut out of it (clip_out) leaving
+// it as it is. And a list's loose instances moved by list_looks frame after frame of the looks alone keep their own
+// rounded shape (60-63) where a frame built whole has it, never moved twice.
+
+import "paint"
+import "view"
+
+fn cls_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("clip_looks_seen_test: " + msg, loc="clip_looks_seen_test.pion")
+  }
+}
+
+fn cls_same(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+  a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3
+}
+
+fn cls_show(a : (Double, Double, Double, Double)) -> String {
+  "(\{a.0}, \{a.1}, \{a.2}, \{a.3})"
+}
+
+// (a million rows of 52pt; every seventh a look cycling in it and an avatar rounded by 14 across its foot)
+fn cls_list(s : view::Scroll) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(400.0).height(600.0).ground(0xFFFFFFFFL)
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 1_000_000 }, 52.0, fn(row : view::View, i : () -> Int) {
+          row.width(400.0).height(52.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+          row.as_row()
+          row.box(fn(w : view::View) { w.words(view::Live::By(fn() { "row\{i()}" }), look=view::words_plain) |> ignore }) |> ignore
+          row.show(fn() { i() % 7 == 3 }, fn(b : view::View) {
+            b.box(fn(m : view::View) {
+              m
+              .width(20.0)
+              .height(20.0)
+              .ground(0xAA3344FFL)
+              .visual_look(alpha_only=true, pace_hz=30.0, fn(now) { (0.5 + 0.25 * (now / 1000.0).sin(), 0.0, 0.0, -1.0) })
+              |> ignore
+            })
+            |> ignore
+            b.box(fn(av : view::View) {
+              av.width(44.0).height(44.0).clips(true).radius(14.0)
+              av.box(fn(f : view::View) { f.width(60.0).height(60.0).ground(0x3366CCFFL) |> ignore }) |> ignore
+            })
+            |> ignore
+          }, at_once=true)
+        }, scroll=s)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=600.0,
+    scale=2.0,
+  )
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  t
+}
+
+// (the avatar's fill: rounded by 14 of its own, its rect 44 square)
+fn cls_avatar_rects() -> Array[(Double, Double, Double, Double)] {
+  let c = g()
+  let a = c.inst
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if a[b + 5] == 0.0f && a[b + 24] == 14.0f && a[b + 62] - a[b + 60] == 44.0f {
+      out.push((a[b + 60].to_double(), a[b + 61].to_double(), a[b + 62].to_double(), a[b + 63].to_double()))
+    }
+  }
+  out
+}
+
+test "list_looks: a loose row's own rounded shape (60-63) moved once each frame of the looks alone, as built whole" {
+  let s = view::Scroll::list()
+  let t = cls_list(s)
+  t.draw()
+  let alone0 = t.looks_alone()
+  let mut at = 16.0
+  // (a few points a frame, the row with the avatar in sight throughout: each frame of the looks alone compared with
+  // it built whole, slot by slot (looks_check), and its rect where its row is)
+  for step in 1..=8 {
+    s.put(step.to_double() * 3.0)
+    t.frame_at(at)
+    at = at + 16.0
+    let rects = cls_avatar_rects()
+    cls_check(rects.length() >= 1, "step \{step}: the avatar drawn")
+    for r in rects {
+      cls_check(r.3 - r.1 == 44.0, "step \{step}: its rect 44 tall: \{cls_show(r)}")
+    }
+  }
+  cls_check(t.looks_alone() - alone0 >= 2, "frames of the looks alone: \{t.looks_alone() - alone0}")
+  t.dispose()
+}
+
+// (a card at (20, 30) 160 by 100, rounded by 16, what it holds reaching past it on every side: words, a picture, glass)
+fn cls_card() -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(300.0).height(240.0)
+      root.box(fn(card : view::View) {
+        card.width(160.0).height(100.0).margin((20.0, 30.0, 0.0, 0.0)).clips(true).radius(16.0)
+        // (laid out one under the other, each moved back over the card and past its every edge)
+        card.box(fn(gl : view::View) {
+          gl.width(240.0).height(200.0).offset((-40.0, -50.0)).glass(Some(paint::Glass::liquid(blur=2.0, merge=0.0)))
+          |> ignore
+        })
+        |> ignore
+        card.box(fn(p : view::View) {
+          p.width(240.0).height(160.0).offset((-40.0, -250.0)).image(Some(("cls/pic.png", "", 0)))
+          |> ignore
+        })
+        |> ignore
+        card.box(fn(w : view::View) {
+          w.width(240.0).height(30.0).offset((-12.0, -370.0))
+          w.words(view::Live::Is("WWWWWWWWWWWWWWWWWWWWWWWW"), look=view::words_plain) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=240.0,
+    images=[("cls/pic.png", 240, 160)],
+  )
+  t.finish_all()
+  t.frame(ms=16.0)
+  t
+}
+
+test "inst_seen_clip: what a rounded card holds reads as cut to its rect, never its square cut grown by clip_aa_room" {
+  let t = cls_card()
+  let want = (20.0, 30.0, 180.0, 130.0)
+  // (the square cut each instance carries is the card's rect grown by 1: what the renderers cut hard)
+  let c = g()
+  let mut grown = 0
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 24] == 16.0f && c.inst[b + 16] == 19.0f && c.inst[b + 17] == 29.0f {
+      grown = grown + 1
+    }
+  }
+  cls_check(grown >= 3, "instances in the card carry its square cut grown by clip_aa_room: \{grown}")
+  // (the glyphs: cut to the card's rect, those across its edge shown to it exactly)
+  let clips = t.glyph_clips()
+  cls_check(clips.length() > 0, "glyphs drawn")
+  for gc in clips {
+    cls_check(cls_same(gc.1, want), "glyph_clips: \{cls_show(gc.1)}")
+  }
+  let shown = t.glyphs_shown()
+  cls_check(shown.length() > 0, "glyphs shown")
+  let mut sx0 = 1.0e9
+  let mut sy0 = 1.0e9
+  for r in shown {
+    cls_check(r.0 >= want.0 && r.1 >= want.1 && r.2 <= want.2 && r.3 <= want.3, "glyphs_shown within the card: \{cls_show(r)}")
+    sx0 = if r.0 < sx0 { r.0 } else { sx0 }
+    sy0 = if r.1 < sy0 { r.1 } else { sy0 }
+  }
+  cls_check(sx0 == want.0 && sy0 == want.1, "glyphs_shown up to the card's edge exactly: \{sx0}, \{sy0}")
+  for r in t.glyphs_seen() {
+    cls_check(r.0 >= want.0 && r.1 >= want.1 && r.2 <= want.2 && r.3 <= want.3, "glyphs_seen within the card: \{cls_show(r)}")
+  }
+  // (every instance the card holds: drawn_cut's clip the card's rect)
+  let mut held = 0
+  for d in t.drawn_cut() {
+    if d.0 == 1 || d.0 == 4 || d.0 == 5 || d.0 == 6 || d.0 == 7 {
+      cls_check(cls_same(d.5, want), "drawn_cut kind \{d.0}: \{cls_show(d.5)}")
+      held = held + 1
+    }
+  }
+  cls_check(held >= 3, "drawn_cut: the card's instances \{held}")
+  // (the picture and the glass: cut to the card's rect exactly)
+  let ics = t.drawn_image_clips()
+  cls_check(ics.length() == 1, "one picture: \{ics.length()}")
+  cls_check(cls_same(ics[0].0, want), "drawn_image_clips: \{cls_show(ics[0].0)}")
+  let (_, corners) = ics[0]
+  cls_check(corners.0 == 16.0, "its clip's corner 16")
+  let gcs = t.drawn_glass_cut()
+  cls_check(gcs.length() == 1, "one glass: \{gcs.length()}")
+  let gr = gcs[0]
+  cls_check(cls_same((gr.0, gr.1, gr.0 + gr.2, gr.1 + gr.3), want), "drawn_glass_cut: \{cls_show((gr.0, gr.1, gr.0 + gr.2, gr.1 + gr.3))}")
+  t.dispose()
+}
+
+test "inst_seen_clip: a second rounded shape cuts in, a clip_out leaves it as it is, nothing left reads as nothing" {
+  let c = Ctx::new()
+  // (a card rounded by 24, a square viewport in it, an avatar rounded by 15 across both: the three met)
+  push_clip(0.0, 0.0, 400.0, 400.0)
+  push_box_clip(20.0, 20.0, 260.0, 200.0, 24.0, 24.0, 24.0, 24.0)
+  push_clip_intersect(20.0, 44.0, 280.0, 220.0)
+  push_box_clip(10.0, 200.0, 36.0, 36.0, 15.0, 15.0, 15.0, 15.0)
+  c.push_inst(0.0, 190.0, 60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  for _ in 0..<4 {
+    pop_clip()
+  }
+  let a = c.inst
+  cls_check(inst_has_round(a, 0) && inst_has_outer_in(a, 0), "both shapes carried")
+  let seen = inst_seen_clip(a, 0)
+  cls_check(cls_same(seen, (20.0, 200.0, 46.0, 220.0)), "the avatar met with the card and the viewport: \{cls_show(seen)}")
+  // (a rounded box with a rounded rect cut out of it: what shows its rect, the cut out narrowing nothing)
+  let c2 = Ctx::new()
+  push_clip(0.0, 0.0, 400.0, 200.0)
+  push_box_clip(70.0, 10.0, 120.0, 80.0, 20.0, 20.0, 20.0, 20.0)
+  push_clip_out(100.0, 28.0, 160.0, 58.0, 15.0, 0.0)
+  c2.push_inst(60.0, 0.0, 140.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0xEEEEDDFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+  pop_clip_out()
+  pop_clip()
+  pop_clip()
+  let a2 = c2.inst
+  cls_check(a2[44] < 0.0f && !inst_has_outer_in(a2, 0), "the cut out carried as a negative shape")
+  let seen2 = inst_seen_clip(a2, 0)
+  cls_check(cls_same(seen2, (70.0, 10.0, 190.0, 90.0)), "a clip_out leaves the rounded rect whole: \{cls_show(seen2)}")
+  // (a square cut and a rounded shape that meet in nothing: nothing seen)
+  let a3 = FixedArray::make(inst_size, 0.0f)
+  a3[16] = 99.5f
+  a3[17] = 9.0f
+  a3[18] = 100.0f
+  a3[19] = 51.0f
+  a3[60] = 100.5f
+  a3[61] = 10.0f
+  a3[62] = 140.5f
+  a3[63] = 50.0f
+  for j in 24..<28 {
+    a3[j] = 10.0f
+  }
+  let seen3 = inst_seen_clip(a3, 0)
+  cls_check(seen3.2 <= seen3.0, "nothing seen: \{cls_show(seen3)}")
+}
+
+test "drawn_glass_cut: glass whose square cut and rounded shape meet in nothing is not read as uncut" {
+  let t = cls_card()
+  cls_check(t.drawn_glass_cut().length() == 1, "the glass seen in the card")
+  // (its rounded shape put past its square cut, as a sliver of a square cut left beside a shape just past it carries:
+  // what the renderers draw of it nothing)
+  let c = g()
+  let mut moved = 0
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 5.0f || c.inst[b + 5] == 6.0f {
+      c.inst[b + 60] = c.inst[b + 18] + 0.5f
+      c.inst[b + 62] = c.inst[b + 60] + 40.0f
+      moved = moved + 1
+    }
+  }
+  cls_check(moved == 1, "the glass instance found")
+  for r in t.drawn_glass_cut() {
+    cls_check(false, "no glass seen, got \{cls_show(r)}")
+  }
+  t.dispose()
+}

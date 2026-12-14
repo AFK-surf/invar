@@ -1516,6 +1516,30 @@ fn inst_has_outer_in(a : FixedArray[Float], b : Int) -> Bool {
 }
 
 ///|
+/// The rect instance `b` (in `a`) can show within (x0, y0, x1, y1): its square cut (16-19, grown by clip_aa_room round
+/// a rounded shape) met with the rects of the rounded shapes that cut it, its first (60-63) and a second one that cuts
+/// in (40-43); a rounded rect cut out of it (clip_out, negative radii) leaves the rect it shows within as it is.
+fn inst_seen_clip(a : FixedArray[Float], b : Int) -> (Double, Double, Double, Double) {
+  let mut x0 = a[b + 16].to_double()
+  let mut y0 = a[b + 17].to_double()
+  let mut x1 = a[b + 18].to_double()
+  let mut y1 = a[b + 19].to_double()
+  if inst_has_round(a, b) {
+    x0 = dmax(x0, a[b + 60].to_double())
+    y0 = dmax(y0, a[b + 61].to_double())
+    x1 = dmin(x1, a[b + 62].to_double())
+    y1 = dmin(y1, a[b + 63].to_double())
+  }
+  if inst_has_outer_in(a, b) {
+    x0 = dmax(x0, a[b + 40].to_double())
+    y0 = dmax(y0, a[b + 41].to_double())
+    x1 = dmin(x1, a[b + 42].to_double())
+    y1 = dmin(y1, a[b + 43].to_double())
+  }
+  (x0, y0, x1, y1)
+}
+
+///|
 /// Whether instance `b` (in `a`) has a negative-radius exclusion outer clip (`View::clip_out`).
 fn inst_has_outer_out(a : FixedArray[Float], b : Int) -> Bool {
   a[b + 44] < 0.0f || a[b + 45] < 0.0f || a[b + 46] < 0.0f || a[b + 47] < 0.0f
