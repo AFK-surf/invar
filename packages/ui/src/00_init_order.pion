@@ -3582,6 +3582,15 @@ let ride_head_blank : FixedArray[Float] = FixedArray::make(inst_size, 0.0f)
 
 let ride_holder_after : Int = 2
 
+let ride_holder_spoil_cooldown : Int = -60
+
+let ride_holder_spoiled_once : Int = 1 << 24
+
+let ride_moves_d_most : Int = 4096
+
+// invar-process-global: scratch buffer filled and consumed synchronously by hostapi::group_set
+let ride_moves_d_buf : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(0, 0.0))
+
 let old_lists_moved : signals::Ref[Bool] = signals::ref_new(false)
 
 let island_watches : ByNode[IslandWatch] = ByNode::new()
