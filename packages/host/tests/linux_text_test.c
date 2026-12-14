@@ -6,13 +6,23 @@
 // nowhere else, and clearing the face turns them on again; the atlases lost (mb_text_atlas_lost) draws every glyph
 // again; the local fonts' metadata (mb_host_local_font_info) answers "" at once and its scan off the calling thread.
 //
+// And words shaped off the frames' thread (mb_host_shape_detached): the same clusters, advances and keys to the bit as
+// mb_host_shape's (detached_parity); nothing made and -1 where asked wrongly or in a generation, faces or keys gone
+// (detached_edges); keys found again taking no lock on the frames' thread, a thread off it keeping at most
+// LOCAL_KEYS_MOST of its own (detached_local_keys); short-lived threads at once against this one shaping, drawing,
+// adding and changing faces, setting the family and sweeping the keys: no key torn and every thread's tables let go of
+// (detached_stress).
+//
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
 #include "linux_text.c"
 
 #include <limits.h>
 #include <stdarg.h>
+#include <stdbool.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 // ---- what linux_text.c takes from the rest of the host (linux_render.c, linux_app.c, pion_mb_compat.c) ----
 
@@ -414,7 +424,732 @@ static void metrics_base(void) {
   }
 }
 
+
+// ---- text shaped off the frames' thread (mb_host_shape_detached) ----
+
+static void mfree(void *p) {
+  if (p) free((uint32_t *)p - 2);
+}
+
+static double now_s(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+// A family installed here for faces 1, 5 and 7 (and a file of it for face_take), sans-serif's Latin face's first, else
+// the first listed; and the file of another for face 5 to take while threads shape.
+static char *detached_family(const char *want) {
+  char *fam = NULL;
+  FcPattern *pat = FcNameParse((const FcChar8 *)want);
+  FcConfigSubstitute(NULL, pat, FcMatchPattern);
+  FcDefaultSubstitute(pat);
+  FcResult r;
+  FcPattern *m = FcFontMatch(NULL, pat, &r);
+  FcChar8 *f = NULL;
+  if (m && FcPatternGetString(m, FC_FAMILY, 0, &f) == FcResultMatch) fam = g_strdup((const char *)f);
+  if (m) FcPatternDestroy(m);
+  FcPatternDestroy(pat);
+  return fam ? fam : some_family();
+}
+
+static char *font_file_of(const char *want) {
+  char *path = NULL;
+  FcPattern *pat = FcNameParse((const FcChar8 *)want);
+  FcConfigSubstitute(NULL, pat, FcMatchPattern);
+  FcDefaultSubstitute(pat);
+  FcResult r;
+  FcPattern *m = FcFontMatch(NULL, pat, &r);
+  FcChar8 *f = NULL;
+  if (m && FcPatternGetString(m, FC_FILE, 0, &f) == FcResultMatch) path = g_strdup((const char *)f);
+  if (m) FcPatternDestroy(m);
+  FcPatternDestroy(pat);
+  return path;
+}
+
+// The words, sizes and styles held to the same shapes on and off the frames' thread: Latin kerned and with ligatures,
+// Han, CJK marks, Han beside Latin, emoji (a skin tone, a flag, a joined one), right to left and both ways, code,
+// digits, fractions, marks over letters, a line break and a tab; in the code face (2), the serif face (4), slanted (1),
+// bold, no ligatures (8), the words' second face (16), tabular digits (32), narrow CJK marks (64), diagonal fractions
+// (128), a face given (face 1) and a face tried (face 7).
+typedef struct {
+  const char *s;
+  double size;
+  int weight, style;
+} detached_case;
+#define DETACHED_MOST 256
+#define DETACHED_UNITS 128
+static int detached_cases(detached_case *out, int cap) {
+  static const char *named[] = {"fail hover",
+                                "office fifty ffi fl",
+                                "中文字体测试",
+                                "“「中文」”，（测试）。",
+                                "你是Owner，好的",
+                                "emoji 👍🏽 ok 🇯🇵 👩‍💻",
+                                "שלום עולם مرحبا",
+                                "abc שלום 123 def",
+                                "let x = a->b; // ok != 3",
+                                "$84,611.20+3.88%-#10217",
+                                "1/2 3/4 7/8",
+                                "Àe\xcc\x81 n\xcc\x83 c\xcc\xa7 Ａ全角",
+                                "line\nbreak\there\r\n"};
+  static const int styles[] = {0, 2, 4, 1, 8, 16, 32, 64, 128, 1 << 8, 7 << 8, 2 | 32, 1 | 8, (7 << 8) | 8};
+  int n = 0;
+  for (size_t w = 0; w < sizeof named / sizeof named[0]; w++)
+    for (size_t si = 0; si < sizeof styles / sizeof styles[0] && n < cap; si++)
+      out[n++] = (detached_case){named[w], si % 2 ? 13.0 : 17.0, si % 5 == 3 ? 700 : 400, styles[si]};
+  return n;
+}
+
+typedef struct {
+  const detached_case *cases;
+  int n, rounds;
+  int32_t gen;
+  int32_t k[DETACHED_MOST];
+  double out[DETACHED_MOST][4 * DETACHED_UNITS];
+} detached_run;
+
+// (a thread of its own, short-lived: each case shaped `rounds` times, the last kept)
+static void *detached_thread(void *p) {
+  detached_run *r = p;
+  for (int round = 0; round < r->rounds; round++) {
+    for (int i = 0; i < r->n; i++) {
+      moonbit_string_t s = mstr(r->cases[i].s);
+      r->k[i] = mb_host_shape_detached(s, r->cases[i].size, r->cases[i].weight, r->cases[i].style, r->out[i],
+                                       4 * DETACHED_UNITS, r->gen);
+      mfree(s);
+    }
+  }
+  return NULL;
+}
+
+// Whether key `key` is of the text of `s` from `at`, `n` long, at this size, weight and style (the shared table's).
+static int key_of(int key, moonbit_string_t s, int at, int n, double size, int weight, int style) {
+  if (key < 0 || key >= entries_n()) return 0;
+  glyph_entry *e = entry_at(key);
+  return e->len == n && e->size == size && e->weight == weight && e->style == style &&
+         memcmp(entry_text(e), (const uint16_t *)s + at, (size_t)n * 2) == 0;
+}
+
+// Every case shaped on a thread of its own (mb_host_shape_detached) and here (mb_host_shape), off it first (its keys
+// made there, found here) and then here first (made here, found there): every cluster, advance and key the same to
+// the bit; each key of the cluster it is given for, drawn here (mb_host_glyph); the thread's tables let go of as it
+// ends.
+static void detached_parity(void) {
+  int before = failures;
+  check(mb_host_shape_detached_able() == 1, "not able to shape off the frames' thread");
+  char *fam = detached_family("serif");
+  check(fam && mb_host_face_add_family(1, mstr(fam)) && mb_host_face_add_family(7, mstr(fam)),
+        "faces 1 and 7 not taken (%s)", fam ? fam : "(none)");
+  mb_host_face_set_ligatures(7, 0);
+  static detached_case cases[DETACHED_MOST];
+  int n = detached_cases(cases, DETACHED_MOST);
+  static detached_run run;
+  double *here = test_alloc(4 * DETACHED_UNITS, sizeof(double));
+  int same = 0, drawn = 0, total = 0;
+  for (int order = 0; order < 2; order++) {
+    mb_host_atlas_generation();
+    keys_stale = 1;  // (a table of nothing: the keys made anew by whichever shapes first)
+    run.cases = cases;
+    run.n = n;
+    run.rounds = 3;
+    run.gen = mb_host_atlas_generation();
+    int live0 = atomic_load(&shape_ctx_live);
+    if (order == 1) {
+      for (int i = 0; i < n; i++) {
+        moonbit_string_t s = mstr(cases[i].s);
+        mb_host_shape(s, cases[i].size, cases[i].weight, cases[i].style, here);
+        mfree(s);
+      }
+    }
+    pthread_t t;
+    pthread_create(&t, NULL, detached_thread, &run);
+    pthread_join(t, NULL);
+    check(atomic_load(&shape_ctx_live) == live0, "a thread's tables kept past its end (%d, %d)",
+          atomic_load(&shape_ctx_live), live0);
+    for (int i = 0; i < n; i++) {
+      moonbit_string_t s = mstr(cases[i].s);
+      int32_t k = 0;
+      for (int round = 0; round < run.rounds; round++)
+        k = mb_host_shape(s, cases[i].size, cases[i].weight, cases[i].style, here);
+      total++;
+      check(run.k[i] == k, "%s (style %d): %d clusters off the frames' thread, %d on it", cases[i].s, cases[i].style,
+            run.k[i], k);
+      if (run.k[i] != k || k <= 0) {
+        mfree(s);
+        continue;
+      }
+      if (memcmp(run.out[i], here, sizeof(double) * 4 * (size_t)k) != 0) {
+        for (int c = 0; c < k; c++)
+          check(memcmp(&run.out[i][c * 4], &here[c * 4], sizeof(double) * 4) == 0,
+                "%s (style %d) cluster %d: (%g %g %.17g %g) off it, (%g %g %.17g %g) on it", cases[i].s,
+                cases[i].style, c, run.out[i][c * 4], run.out[i][c * 4 + 1], run.out[i][c * 4 + 2],
+                run.out[i][c * 4 + 3], here[c * 4], here[c * 4 + 1], here[c * 4 + 2], here[c * 4 + 3]);
+        mfree(s);
+        continue;
+      }
+      same++;
+      for (int c = 0; c < k; c++) {
+        int key = (int)here[c * 4 + 3];
+        if (key < 0) continue;
+        check(key_of(key, s, (int)here[c * 4], (int)here[c * 4 + 1], cases[i].size, cases[i].weight, cases[i].style),
+              "%s: key %d not of cluster %d", cases[i].s, key, c);
+        double g[7];
+        mb_host_glyph(key, g);
+        check(held_key == key || (g[2] == 0 && g[3] == 0), "%s: key %d not drawn here", cases[i].s, key);
+        drawn++;
+      }
+      mfree(s);
+    }
+  }
+  check(same == total, "%d of %d cases the same to the bit", same, total);
+  mfree(here);
+  mb_host_face_set_ligatures(7, 1);
+  mb_host_face_clear(7);
+  mb_host_face_clear(1);
+  mb_host_atlas_generation();
+  g_free(fam);
+  printf("detached_parity: %s (%d of %d cases the same to the bit on and off the frames' thread, %d keys drawn here)\n",
+         failures == before ? "ok" : "FAILED", same, total, drawn);
+}
+
+// What is asked wrongly, or in what is gone: nothing made (no key), -1; no text, 0; `out` filled no further than it is.
+static void *detached_edges_thread(void *p) {
+  int32_t *res = p;
+  moonbit_string_t s = mstr("edge words 中文");
+  double out[4 * 32];
+  int32_t g = res[0];
+  pthread_mutex_lock(&key_lock);
+  int n0 = entries_n();
+  size_t pool0 = pool_len;
+  pthread_mutex_unlock(&key_lock);
+  res[1] = mb_host_shape_detached(s, 15.0, 400, 0, out, 4 * 32, g + 1);
+  pthread_mutex_lock(&key_lock);
+  res[2] = entries_n() == n0 && pool_len == pool0;
+  pthread_mutex_unlock(&key_lock);
+  res[3] = mb_host_shape_detached(s, 15.0, 400, 0, out, 3, g);
+  res[4] = mb_host_shape_detached(s, 15.0, 400, 0, NULL, 4 * 32, g);
+  moonbit_string_t e = mstr("");
+  res[5] = mb_host_shape_detached(e, 15.0, 400, 0, out, 4 * 32, g);
+  res[8] = mb_host_shape_detached(NULL, 15.0, 400, 0, out, 4 * 32, g);
+  // (nine doubles: two clusters, the ninth never written)
+  for (int i = 0; i < 32 * 4; i++) out[i] = -7.0;
+  res[6] = mb_host_shape_detached(s, 15.0, 400, 0, out, 9, g);
+  res[7] = out[8] == -7.0 && out[9] == -7.0 && out[7] != -7.0;
+  mfree(e);
+  mfree(s);
+  return NULL;
+}
+
+// (as mb_host_shape_detached shapes, on this thread under guard `g`, in the frames' thread's own Pango context)
+static int32_t shape_guarded(linux_shape_ctx *c, const shape_guard *g, moonbit_string_t text, double size, int weight,
+                             int style, double *out, int32_t cap) {
+  init();
+  int32_t len = Moonbit_array_length(text);
+  face_pick fp;
+  pick_face(style, &fp);
+  utf8_text t = to_utf8((const uint16_t *)text, len);
+  shape_clusters(c, ctx, &fp, &t, size, weight, style);
+  c->guard = g;
+  c->aborted = 0;
+  int32_t k = clusters_out(c, &t, (const uint16_t *)text, len, size, weight, style, fp.fg, out, cap);
+  c->guard = NULL;
+  utf8_free(&t);
+  return k;
+}
+
+static void detached_edges(void) {
+  int before = failures;
+  int32_t res[9] = {mb_host_atlas_generation()};
+  pthread_t t;
+  pthread_create(&t, NULL, detached_edges_thread, res);
+  pthread_join(t, NULL);
+  check(res[1] == -1, "a generation gone: %d", res[1]);
+  check(res[2], "a generation gone made keys");
+  check(res[3] == -1, "out_cap 3: %d", res[3]);
+  check(res[4] == -1, "no out: %d", res[4]);
+  check(res[5] == 0 && res[8] == 0, "no text: %d, NULL: %d", res[5], res[8]);
+  check(res[6] == 2 && res[7], "out_cap 9: %d clusters, written past it %d", res[6], !res[7]);
+
+  // Each thing that moves the generation, the faces or the keys on while a shape is under way: what it shapes next
+  // makes no key and answers -1.
+  char *fam = detached_family("serif");
+  check(fam && mb_host_face_add_family(7, mstr(fam)), "face 7 not taken");
+  linux_shape_ctx c = {0};
+  moonbit_string_t w = mstr("Quixotic zephyr 测试");
+  double out[4 * 64];
+  static const char *what_names[] = {"a try face's ligatures", "the scale",   "the keys swept", "the words' family",
+                                     "the atlases lost",       "a glyph refused"};
+  for (int what = 0; what < 6; what++) {
+    shape_guard g = {mb_host_atlas_generation(), atomic_load(&face_epoch), atomic_load(&sweep_epoch)};
+    int32_t k = shape_guarded(&c, &g, w, 15.0, 400, 7 << 8, out, 64);
+    check(k > 0 && !c.aborted, "(%s) under a guard that holds: %d", what_names[what], k);
+    char old_family[128];
+    strcpy(old_family, family_ui);
+    switch (what) {
+      case 0: mb_host_face_set_ligatures(7, 0); break;
+      case 1: mb_text_set_scale(text_scale + 1.0); break;
+      case 2:
+        keys_stale = 1;
+        keys_sweep();
+        break;
+      case 3: mb_text_set_family("monospace"); break;
+      case 4: mb_text_atlas_lost(); break;
+      default: put_refused(); break;
+    }
+    int n0 = entries_n();
+    // (new words at a new size: every key made anew)
+    k = shape_guarded(&c, &g, w, 21.5 + what, 400, 7 << 8, out, 64);
+    check(k == -1 && c.aborted, "(%s) a guard no longer holding shaped %d", what_names[what], k);
+    check(entries_n() == n0, "(%s) a guard no longer holding made keys (%d -> %d)", what_names[what], n0, entries_n());
+    if (what == 0) mb_host_face_set_ligatures(7, 1);
+    if (what == 1) mb_text_set_scale(text_scale - 1.0);
+    if (what == 3) mb_text_set_family(old_family);
+    if (what == 5) {
+      mb_text_set_scale(text_scale);
+      mb_text_set_scale(text_scale);
+    }
+    local_clear(&c);
+  }
+  // (and a whole shape off the frames' thread asked after the faces moved on: -1, nothing made)
+  {
+    int32_t r[9] = {mb_host_atlas_generation()};
+    mb_host_face_set_ligatures(1, 0);  // (a primary face: the generation moves on too)
+    pthread_create(&t, NULL, detached_edges_thread, r);
+    pthread_join(t, NULL);
+    mb_host_face_set_ligatures(1, 1);
+  }
+  free(c.cs);
+  local_free(&c);
+  mfree(w);
+  mb_host_face_clear(7);
+  mb_host_atlas_generation();
+  g_free(fam);
+  printf("detached_edges: %s\n", failures == before ? "ok" : "FAILED");
+}
+
+// Keys found again on the frames' thread take no lock (main_ctx's own keys): words shaped once and then a hundred times
+// more take key_lock not once; nor do 5 200 clusters (Han ideographs) shaped again, past what a thread
+// off it keeps; a sweep empties them with the table. A thread off it keeps at most LOCAL_KEYS_MOST of its own, its keys
+// those of the frames' thread before and after it let them go.
+#define MARKED_MOST 5200
+typedef struct {
+  moonbit_string_t *marked;
+  int n;
+  int32_t gen;
+  int32_t keys[2][MARKED_MOST];
+  int most_kept, kept_end;
+} marked_run;
+
+static void *marked_thread(void *p) {
+  marked_run *r = p;
+  double out[4 * 4];
+  for (int round = 0; round < 2; round++) {
+    for (int i = 0; i < r->n; i++) {
+      int32_t k = mb_host_shape_detached(r->marked[i], 15.0, 400, 0, out, 4 * 4, r->gen);
+      r->keys[round][i] = k == 1 ? (int32_t)out[3] : -100 - k;
+      linux_shape_ctx *c = shape_ctx_mine();
+      if (c && c->n_lk > r->most_kept) r->most_kept = c->n_lk;
+    }
+  }
+  linux_shape_ctx *c = shape_ctx_mine();
+  r->kept_end = c ? c->n_lk : -1;
+  return NULL;
+}
+
+static void detached_local_keys(void) {
+  int before = failures;
+  mb_host_atlas_generation();
+  static const char *words[] = {"ABC", "😀", "é", "👩‍💻", "“「中文」”，（测试）", "fail hover"};
+  int nw = (int)(sizeof words / sizeof words[0]);
+  moonbit_string_t ws[8];
+  for (int i = 0; i < nw; i++) ws[i] = mstr(words[i]);
+  double *out = test_alloc(4 * 64, sizeof(double));
+  for (int i = 0; i < nw; i++) mb_host_shape(ws[i], 15, 400, 0, out);
+  long takes = key_lock_main_takes;
+  int n0 = entries_n();
+  for (int round = 0; round < 100; round++)
+    for (int i = 0; i < nw; i++) mb_host_shape(ws[i], 15, 400, 0, out);
+  check(key_lock_main_takes == takes, "key_lock taken %ld times by keys found again", key_lock_main_takes - takes);
+  check(entries_n() == n0, "keys made again (%d -> %d)", n0, entries_n());
+
+  // (a working set past what a thread off the frames' one keeps: the frames' thread keeps all of it until the keys
+  // are swept, no lock taken for any of it again)
+  // (as many Han ideographs, each a cluster and a key of its own)
+  static moonbit_string_t marked[MARKED_MOST];
+  int nm = 0;
+  for (; nm < MARKED_MOST; nm++) {
+    marked[nm] = moonbit_make_string_raw(1);
+    ((uint16_t *)marked[nm])[0] = (uint16_t)(0x4E00 + nm);
+  }
+  check(nm > LOCAL_KEYS_MOST + 1000, "%d clusters", nm);
+  double *one = test_alloc(4 * 4, sizeof(double));
+  int32_t *main_keys = calloc((size_t)nm, sizeof(int32_t));
+  for (int round = 0; round < 3; round++) {
+    long t0 = key_lock_main_takes;
+    int e0 = entries_n();
+    for (int i = 0; i < nm; i++) {
+      int32_t k = mb_host_shape(marked[i], 15, 400, 0, one);
+      int32_t key = k == 1 ? (int32_t)one[3] : -100 - k;
+      if (round == 0) main_keys[i] = key;
+      else check(key == main_keys[i], "round %d: cluster %d keyed %d, first %d", round, i, key, main_keys[i]);
+    }
+    if (round > 0)
+      check(key_lock_main_takes == t0 && entries_n() == e0, "round %d of %d clusters: %ld locks, %d keys made", round,
+            nm, key_lock_main_takes - t0, entries_n() - e0);
+  }
+  // (a thread off it: its own kept no more than LOCAL_KEYS_MOST, let go of past it and made again; each key the
+  // frames' thread's)
+  static marked_run mr;
+  memset(&mr, 0, sizeof mr);
+  mr.marked = marked;
+  mr.n = nm;
+  mr.gen = mb_host_atlas_generation();
+  int live0 = atomic_load(&shape_ctx_live);
+  pthread_t t;
+  pthread_create(&t, NULL, marked_thread, &mr);
+  pthread_join(t, NULL);
+  check(atomic_load(&shape_ctx_live) == live0, "the thread's tables kept past its end");
+  check(mr.most_kept <= LOCAL_KEYS_MOST && mr.most_kept > LOCAL_KEYS_MOST / 2,
+        "a thread off the frames' one kept %d keys of its own (at most %d)", mr.most_kept, LOCAL_KEYS_MOST);
+  check(mr.kept_end < nm, "a thread off the frames' one kept all %d", mr.kept_end);
+  int differ = 0;
+  for (int round = 0; round < 2; round++)
+    for (int i = 0; i < nm; i++) differ += mr.keys[round][i] != main_keys[i];
+  check(differ == 0, "%d of %d keys off the frames' thread not the frames' thread's", differ, 2 * nm);
+
+  // (a sweep empties them with the table: the words' keys made anew, the lock taken for them)
+  keys_stale = 1;
+  mb_host_atlas_generation();
+  takes = key_lock_main_takes;
+  for (int i = 0; i < nw; i++) mb_host_shape(ws[i], 15, 400, 0, out);
+  check(key_lock_main_takes > takes, "keys found in a table let go of");
+  check(main_ctx.n_lk > 0 && main_ctx.n_lk < 64, "the frames' thread kept %d keys after the sweep", main_ctx.n_lk);
+  for (int i = 0; i < nm; i++) mfree(marked[i]);
+  for (int i = 0; i < nw; i++) mfree(ws[i]);
+  free(main_keys);
+  mfree(one);
+  mfree(out);
+  mb_host_atlas_generation();
+  printf("detached_local_keys: %s (0 locks in %d lookups of known clusters and in 2 rounds of %d ideographs; a thread off "
+         "it kept at most %d)\n",
+         failures == before ? "ok" : "FAILED", 100 * nw, nm, mr.most_kept);
+}
+
+// Many threads shaping off the frames' one at once, each short-lived, while this thread shapes, draws, adds a face
+// (fontconfig's configuration written), changes faces, the family and the scale, loses the atlases, sweeps the keys and
+// reads the generation: no crash or stall; every shape answered in a generation still current here has each of its
+// keys of its own cluster (none torn or of a table let go), drawn here; the same words in the same generation and
+// faces have the same keys on every thread; and every thread's tables let go of as it ends.
+#define STRESS_THREADS 6
+#define STRESS_SLOTS 4096
+#define STRESS_ANS 64
+static _Atomic int32_t stress_gen;
+static _Atomic int stress_stop;
+static _Atomic long stress_shaped, stress_refused, stress_mismatch, stress_threads_done;
+static pthread_mutex_t stress_mu = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+  int used;
+  int32_t gen;
+  int face_epoch, kase, k;
+  int32_t keys[DETACHED_UNITS];
+} stress_slot;
+static stress_slot stress_slots[STRESS_SLOTS];
+typedef struct {
+  int32_t gen;
+  int kase, k;
+  double out[4 * DETACHED_UNITS];
+} stress_ans;
+static stress_ans stress_answers[STRESS_ANS];
+static int stress_n_ans;
+static detached_case stress_cases[DETACHED_MOST + 16];
+static int stress_n_cases;
+
+static void *stress_thread(void *p) {
+  unsigned seed = (unsigned)(uintptr_t)p * 2654435761u;
+  double *out = malloc(sizeof(double) * 4 * DETACHED_UNITS);
+  for (int it = 0; it < 40 && !atomic_load(&stress_stop); it++) {
+    seed = seed * 1103515245u + 12345u;
+    int kase = (int)((seed >> 8) % (unsigned)stress_n_cases);
+    const detached_case *dc = &stress_cases[kase];
+    moonbit_string_t s = mstr(dc->s);
+    int32_t g = atomic_load(&stress_gen);
+    int fe0 = atomic_load(&face_epoch);
+    int32_t k = mb_host_shape_detached(s, dc->size, dc->weight, dc->style, out, 4 * DETACHED_UNITS, g);
+    int fe1 = atomic_load(&face_epoch);
+    mfree(s);
+    if (k < 0) {
+      atomic_fetch_add(&stress_refused, 1);
+      continue;
+    }
+    atomic_fetch_add(&stress_shaped, 1);
+    pthread_mutex_lock(&stress_mu);
+    if (fe0 == fe1) {
+      stress_slot *sl = &stress_slots[(((unsigned)g * 31u + (unsigned)fe0) * 131u + (unsigned)kase) % STRESS_SLOTS];
+      if (sl->used && sl->gen == g && sl->face_epoch == fe0 && sl->kase == kase) {
+        bool same = sl->k == k;
+        for (int c = 0; same && c < k; c++) same = sl->keys[c] == (int32_t)out[c * 4 + 3];
+        if (!same) atomic_fetch_add(&stress_mismatch, 1);
+      } else {
+        sl->used = 1;
+        sl->gen = g;
+        sl->face_epoch = fe0;
+        sl->kase = kase;
+        sl->k = k;
+        for (int c = 0; c < k; c++) sl->keys[c] = (int32_t)out[c * 4 + 3];
+      }
+    }
+    if (stress_n_ans < STRESS_ANS) {
+      stress_ans *a = &stress_answers[stress_n_ans++];
+      a->gen = g;
+      a->kase = kase;
+      a->k = k;
+      memcpy(a->out, out, sizeof(double) * 4 * (size_t)k);
+    }
+    pthread_mutex_unlock(&stress_mu);
+  }
+  free(out);
+  atomic_fetch_add(&stress_threads_done, 1);
+  return NULL;
+}
+
+static void detached_stress_round(int round, double secs, const char *fam, const char *file) {
+  int before = failures;
+  check(mb_host_face_add_family(1, mstr(fam)) && mb_host_face_add_family(7, mstr(fam)), "faces not taken");
+  stress_n_cases = detached_cases(stress_cases, DETACHED_MOST);
+  // (and the words in face 5, the one added from a file while the threads shape)
+  for (int i = 0; i < 12 && stress_n_cases < DETACHED_MOST + 16; i++)
+    stress_cases[stress_n_cases++] = (detached_case){stress_cases[i * 14].s, 15.0, 400, 5 << 8};
+  memset(stress_slots, 0, sizeof stress_slots);
+  stress_n_ans = 0;
+  atomic_store(&stress_stop, 0);
+  atomic_store(&stress_shaped, 0);
+  atomic_store(&stress_refused, 0);
+  atomic_store(&stress_mismatch, 0);
+  atomic_store(&stress_threads_done, 0);
+  atomic_store(&stress_gen, mb_host_atlas_generation());
+  int live0 = atomic_load(&shape_ctx_live);
+  char family0[128];
+  strcpy(family0, family_ui);
+  double scale0 = text_scale;
+  pthread_t th[STRESS_THREADS];
+  int spawned = 0, checked = 0, drawn = 0, torn = 0, steps = 0, taken = 0;
+  for (int i = 0; i < STRESS_THREADS; i++) pthread_create(&th[i], NULL, stress_thread, (void *)(uintptr_t)(++spawned));
+  double *here = test_alloc(4 * DETACHED_UNITS, sizeof(double));
+  static stress_ans got[STRESS_ANS];
+  double until = now_s() + secs;
+  for (int step = 0; now_s() < until; step++, steps++) {
+    // (a frame: the scale said, the generation read, words shaped and drawn)
+    mb_text_set_scale(text_scale);
+    atomic_store(&stress_gen, mb_host_atlas_generation());
+    const detached_case *dc = &stress_cases[step % stress_n_cases];
+    moonbit_string_t s = mstr(dc->s);
+    int32_t k = mb_host_shape(s, dc->size, dc->weight, dc->style, here);
+    for (int c = 0; c < k; c += 3) {
+      int key = (int)here[c * 4 + 3];
+      if (key < 0) continue;
+      double g[7];
+      mb_host_glyph(key | ((c & 3) << 26), g);
+    }
+    mfree(s);
+    // (what the threads shaped, checked in the generation it is still)
+    int n_got;
+    pthread_mutex_lock(&stress_mu);
+    n_got = stress_n_ans;
+    memcpy(got, stress_answers, sizeof(stress_ans) * (size_t)n_got);
+    stress_n_ans = 0;
+    pthread_mutex_unlock(&stress_mu);
+    for (int i = 0; i < n_got; i++) {
+      if (got[i].gen != generation) continue;
+      checked++;
+      const detached_case *gc = &stress_cases[got[i].kase];
+      moonbit_string_t gs = mstr(gc->s);
+      for (int c = 0; c < got[i].k; c++) {
+        int key = (int)got[i].out[c * 4 + 3];
+        if (key < 0) continue;
+        if (!key_of(key, gs, (int)got[i].out[c * 4], (int)got[i].out[c * 4 + 1], gc->size, gc->weight, gc->style)) {
+          torn++;
+          continue;
+        }
+        if ((c & 7) == 0) {
+          double g[7];
+          mb_host_glyph(key, g);
+          drawn++;
+        }
+      }
+      mfree(gs);
+    }
+    // (the faces, the family, the scale, the atlases and the keys changing under the threads)
+    switch (step % 29) {
+      case 3: mb_host_face_set_ligatures(7, step & 1); break;
+      case 7: mb_text_set_scale(step & 1 ? scale0 * 2 : scale0); break;
+      case 11: keys_stale = 1; break;
+      case 13: mb_text_set_family(step & 1 ? "monospace" : family0); break;
+      case 17: mb_text_atlas_lost(); break;
+      case 19: mb_host_face_set_ligatures(1, step & 1); break;
+      case 23:
+        if (file && taken < 4 && face_take(5, file)) taken++;
+        break;
+      case 27: mb_host_face_clear(5); break;
+      default: break;
+    }
+    // (threads short-lived: once all have ended, as many again)
+    if (atomic_load(&stress_threads_done) >= STRESS_THREADS) {
+      for (int i = 0; i < STRESS_THREADS; i++) pthread_join(th[i], NULL);
+      atomic_store(&stress_threads_done, 0);
+      for (int i = 0; i < STRESS_THREADS; i++)
+        pthread_create(&th[i], NULL, stress_thread, (void *)(uintptr_t)(++spawned));
+    }
+  }
+  atomic_store(&stress_stop, 1);
+  for (int i = 0; i < STRESS_THREADS; i++) pthread_join(th[i], NULL);
+  check(torn == 0, "round %d: %d keys torn or of a table let go", round, torn);
+  check(atomic_load(&stress_mismatch) == 0, "round %d: %ld shapes with other keys in one generation and faces", round,
+        atomic_load(&stress_mismatch));
+  check(atomic_load(&stress_shaped) > 0, "round %d: nothing shaped off the frames' thread", round);
+  check(checked > 0, "round %d: no shape off the frames' thread checked in its generation", round);
+  check(atomic_load(&shape_ctx_live) == live0, "round %d: %d threads' tables kept past their end", round,
+        atomic_load(&shape_ctx_live) - live0);
+  mfree(here);
+  mb_text_set_family(family0);
+  mb_text_set_scale(scale0);
+  mb_host_face_set_ligatures(7, 1);
+  mb_host_face_set_ligatures(1, 1);
+  mb_host_face_clear(5);
+  mb_host_face_clear(7);
+  mb_host_face_clear(1);
+  mb_text_set_scale(text_scale);
+  mb_text_set_scale(text_scale);
+  mb_host_atlas_generation();
+  printf("detached_stress round %d: %s (%d threads, %d frames, %ld shaped, %ld refused as the faces or keys moved, %d "
+         "checked, %d keys drawn, %d faces added)\n",
+         round, failures == before ? "ok" : "FAILED", spawned, steps, atomic_load(&stress_shaped),
+         atomic_load(&stress_refused), checked, drawn, taken);
+}
+
+static void detached_stress(void) {
+  const char *r = getenv("LINUX_TEXT_STRESS_ROUNDS");
+  const char *t = getenv("LINUX_TEXT_STRESS_SECS");
+  int rounds = r ? atoi(r) : 2;
+  double secs = t ? atof(t) : 0.6;
+  char *fam = detached_family("serif");
+  char *file = font_file_of("sans-serif");
+  check(fam != NULL, "no family to stress faces with");
+  for (int i = 0; fam && i < rounds; i++) detached_stress_round(i, secs, fam, file);
+  g_free(fam);
+  g_free(file);
+}
+
+// A new process whose first text is shaped off the frames' thread: the frames' thread, which has shaped nothing (no
+// Pango context, no Latin faces asked), draws the key it was given (mb_host_glyph): ink, not a crash. In a child of
+// its own, so the rest begin as a new process does (ligatures_before_init: no font map yet).
+static void *first_shape_thread(void *p) {
+  int32_t *res = p;
+  moonbit_string_t s = mstr("A");
+  double out[4 * 4];
+  res[1] = mb_host_shape_detached(s, 24.0, 400, 0, out, 4 * 4, res[0]);
+  res[2] = res[1] == 1 ? (int32_t)out[3] : -1;
+  mfree(s);
+  return NULL;
+}
+
+static void detached_first(void) {
+  fflush(stdout);
+  fflush(stderr);
+  pid_t pid = fork();
+  if (pid == 0) {
+    int bad = 0;
+    if (fontmap || ctx || face_ui[0]) bad |= 1;
+    int32_t res[3] = {mb_host_atlas_generation(), 0, -1};
+    pthread_t t;
+    pthread_create(&t, NULL, first_shape_thread, res);
+    pthread_join(t, NULL);
+    if (res[1] != 1 || res[2] < 0) bad |= 2;
+    double g[7] = {0};
+    if (!bad) mb_host_glyph(res[2], g);
+    if (!(g[2] > 0 && g[3] > 0 && held_key == res[2])) bad |= 4;
+    if (bad) fprintf(stderr, "detached_first: %d (shaped %d, key %d, glyph %gx%g)\n", bad, res[1], res[2], g[2], g[3]);
+    fflush(stderr);
+    _exit(bad ? 1 : 0);
+  }
+  int st = 0;
+  check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0,
+        "a key made off the frames' thread in a new process not drawn on it (status %d)", st);
+  printf("detached_first: %s\n", pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : "FAILED");
+}
+
+// The pool of the keys' texts: past half of it (long words drawn whole) the keys are let go of as the next frame starts,
+// though fewer than KEYS_MOST; a key that could not be made for want of room lets them go too, and is made again after;
+// a text longer than a pool page is keyed on its own, found again, and let go of with the rest.
+static void pool_room(void) {
+  int before = failures;
+  mb_host_atlas_generation();
+  keys_stale = 1;
+  int g0 = mb_host_atlas_generation();
+  // (a text past a page)
+  int big_n = POOL_PAGE_SIZE + 4464;
+  moonbit_string_t big = moonbit_make_string_raw(big_n);
+  for (int i = 0; i < big_n; i++) ((uint16_t *)big)[i] = (uint16_t)(0x4E00 + i % 5000);
+  int32_t kb = mb_host_text_key(big, 15.0, 400, 0);
+  check(kb >= 0 && entry_at(kb)->big && entry_at(kb)->len == big_n, "a text of %d units not keyed (%d)", big_n, kb);
+  check(mb_host_text_key(big, 15.0, 400, 0) == kb, "a text of %d units keyed again as another", big_n);
+  check(key_of(kb, big, 0, big_n, 15.0, 400, 0), "the long text's key not of it");
+  check(mb_host_atlas_generation() == g0, "one long text let the keys go");
+  // (long words to past half the pool: let go of as the next frame starts, at fewer than KEYS_MOST keys)
+  int word_n = POOL_PAGE_SIZE / 2;
+  moonbit_string_t w = moonbit_make_string_raw(word_n);
+  int made = 0;
+  for (; atomic_load(&pool_used) <= POOL_MOST && made < 1000; made++) {
+    for (int i = 0; i < word_n; i++) ((uint16_t *)w)[i] = (uint16_t)(0x4E00 + (i + made * 7) % 20000);
+    if (mb_host_text_key(w, 15.0, 400, 0) < 0) break;
+  }
+  check(atomic_load(&pool_used) > POOL_MOST && entries_n() < KEYS_MOST, "%d long words: pool %zu, %d keys", made,
+        (size_t)atomic_load(&pool_used), entries_n());
+  int g1 = mb_host_atlas_generation();
+  check(g1 != g0 && entries_n() == 0 && atomic_load(&pool_used) == 0, "past half the pool not let go (%d keys left)",
+        entries_n());
+  // (no room at all: the key not made, the keys let go of as the next frame starts, then made)
+  pthread_mutex_lock(&key_lock);
+  pool_len = (size_t)POOL_PAGES * POOL_PAGE_SIZE - 3;
+  pthread_mutex_unlock(&key_lock);
+  moonbit_string_t s = mstr("room");
+  check(mb_host_text_key(s, 15.0, 400, 0) == -1, "a key made with no room in the pool");
+  check(atomic_load(&keys_full), "no room not said");
+  int g2 = mb_host_atlas_generation();
+  check(g2 != g1 && !atomic_load(&keys_full) && pool_len == 0, "a full pool not let go");
+  int32_t kr = mb_host_text_key(s, 15.0, 400, 0);
+  check(kr >= 0 && key_of(kr, s, 0, 4, 15.0, 400, 0), "the key not made once the pool was let go (%d)", kr);
+  double *out = test_alloc(4 * 8, sizeof(double));
+  check(mb_host_shape(s, 15.0, 400, 0, out) == 4, "words not shaped after the pool was let go");
+  mfree(out);
+  // (texts each longer than a page, kept on their own, counted with the pool: 128 of 70 000 units past half of it let
+  // the keys go as the next frame starts, and none kept a second time in the frames' thread's own keys)
+  int g3 = mb_host_atlas_generation();
+  size_t lk_pool0 = main_ctx.lk_pool_len;
+  int n_lk0 = main_ctx.n_lk;
+  int bigs = 0;
+  for (; bigs < 128; bigs++) {
+    for (int i = 0; i < big_n; i++) ((uint16_t *)big)[i] = (uint16_t)(0x4E00 + (i + bigs * 13) % 20000);
+    if (mb_host_text_key(big, 15.0, 400, 0) < 0) break;
+  }
+  check(bigs == 128 && atomic_load(&pool_used) > POOL_MOST, "%d long texts on their own: pool %zu (most %zu)", bigs,
+        (size_t)atomic_load(&pool_used), (size_t)POOL_MOST);
+  check(main_ctx.lk_pool_len == lk_pool0 && main_ctx.n_lk == n_lk0,
+        "long texts kept again in the frames' thread's own keys (%zu -> %zu units)", lk_pool0, main_ctx.lk_pool_len);
+  int g4 = mb_host_atlas_generation();
+  check(g4 != g3 && entries_n() == 0 && atomic_load(&pool_used) == 0 && big_used == 0,
+        "long texts past half the pool not let go (%d keys, pool %zu)", entries_n(), (size_t)atomic_load(&pool_used));
+  mfree(s);
+  mfree(w);
+  mfree(big);
+  keys_stale = 1;
+  mb_host_atlas_generation();
+  printf("pool_room: %s (%d long words to past half the pool, a text of %d units on its own, %d of them past it)\n",
+         failures == before ? "ok" : "FAILED", made, big_n, bigs);
+}
+
 int main(void) {
+  detached_first();
   ligatures_before_init();
   face_slots();
   atlas_lost();
@@ -422,6 +1157,11 @@ int main(void) {
   local_fonts();
   cap_height();
   metrics_base();
+  detached_parity();
+  detached_edges();
+  detached_local_keys();
+  detached_stress();
+  pool_room();
   if (failures) {
     fprintf(stderr, "linux_text_test: %d failure(s)\n", failures);
     return 1;
