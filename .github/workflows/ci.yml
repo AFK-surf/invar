@@ -723,15 +723,16 @@ jobs:
           # "Set up job" (~2s) and everything after the save (timing report, post checkout, complete job: ~5s).
           # Job 148865905448 started the save at 152s: tar (8.5s) + upload (13.5s, with a 9s stall) of a 263 MB CAS
           # ended at 174s and the job was cancelled at 182s with every test green. The trim step above now evicts the
-          # least recently used entries (the 169 MB -> 263 MB growth over a day of main pushes), and 145s leaves
-          # ~28s for the save plus ~7s setup/post (a ~170 MB archive takes ~11s) while cold runs after a PION_SHA
-          # bump that reach this step by 145s still seed the CAS. A run past the budget leaves the save to the
-          # macos-cas-seed job (see there): the next run is as cold as this one, so it would skip the save too.
-          if [ "$ELAPSED" -le 145 ]; then
+          # least recently used entries (the 169 MB -> 263 MB growth over a day of main pushes). Job 151962448515
+          # still entered the save at 145s and a 33s upload stall hit the cap with every test green, so 135s leaves
+          # ~38s for the save plus ~7s setup/post (a ~170 MB archive takes ~11s); cold runs after a PION_SHA bump that
+          # reach this step by 135s still seed the CAS. A run past the budget leaves the save to the macos-cas-seed
+          # job (see there): the next run is as cold as this one, so it would skip the save too.
+          if [ "$ELAPSED" -le 135 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; the macos-cas-seed job saves it, while toolchain/native-host/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap; the macos-cas-seed job saves it, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
