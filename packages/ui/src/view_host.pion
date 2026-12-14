@@ -3521,12 +3521,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // elsewhere than its box: turned, its words on a halo or edged (View::words_halo, words_edge), its ground drawn in a box of its
       // own (View::ground_drawn), or in what is drawn
       // stretched (Android's list at an end, moved after it is drawn). What it holds each looked at where it is.)
-      if p.has_runs && words_ahead_able() {
+      // (its words shaped ahead only where it is drawn at its own size: drawn grown or shrunk (a `.scale(...)` spring
+      // between its ends), its words are laid out at their own size of words and drawn scaled (Ctx::view_made's
+      // glyph_scale), so glyphs shaped at a passing scale's size are ones no frame draws, each a size the host keeps)
+      if p.has_runs && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() {
         let c = tree.paint_content_at(node_at)
         let (tx, _, tw, _, _) = words_box_of(tree, cid, cw, ch)
+        let words_scale = tree.words_scale_of(cid)
         for r in c.runs {
           if r.text != "" && r.face is Option::None && !r.code && !r.mono {
-            words_ahead(r.text, c.words_look, x + tx * s, s, width=tw * s, face=c.words_face) |> ignore
+            words_ahead(r.text, c.words_look, x + tx * s, words_scale, width=tw * s, face=c.words_face) |> ignore
           }
         }
       }
