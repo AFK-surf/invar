@@ -252,6 +252,7 @@ static void check_lazy_colour_atlas(void) {
     CHECK(atlas_flush(UINT64_MAX, 0));
     CHECK(catlas != nil && catlas.arrayLength == 2 && (int)catlas.width == MB_ATLAS_COLOR_SIDE);
     CHECK(mb_host_atlas_pages(1, 1));
+    present_drain();
     CHECK(atlas_flush(UINT64_MAX, 0));
     present_drain();
   }
@@ -294,6 +295,7 @@ static void check_progressive_growth(void) {
   pattern(a, 1), pattern(b, 2), pattern(c, 3), pattern(d, 4), pattern(e, 5);
   // (from a single page: given back with more, it would be made again with them)
   CHECK(mb_host_atlas_pages(0, 1));
+  present_drain();
   CHECK(atlas_flush(UINT64_MAX, 0));
   present_drain();
   atlas_give_back();
@@ -418,6 +420,7 @@ static void check_progressive_growth(void) {
     atlas_ensure();
     CHECK((int)atlas.width == full && atlas.arrayLength == 2);
     CHECK(mb_host_atlas_pages(0, 1));
+    present_drain();
     flush_ms();
     CHECK((int)atlas.width == full && atlas.arrayLength == 1 && atlas_side_at(0) == full);
     present_drain();
@@ -443,6 +446,7 @@ static void check_plot_copy(void) {
   uint8_t a[256], x4[256];
   pattern(a, 6), pattern(x4, 7);
   CHECK(mb_host_atlas_pages(0, 1));
+  present_drain();
   CHECK(atlas_flush(UINT64_MAX, 0));
   present_drain();
   atlas_give_back();
@@ -492,6 +496,7 @@ static void check_plot_copy(void) {
               slice:1];
     CHECK(!memcmp(got, x4, sizeof got));
     CHECK(mb_host_atlas_pages(0, 1));
+    present_drain();
     flush_ms();
     CHECK(atlas.arrayLength == 1 && atlas_written_plots[0][1] == 0 && atlas_written_plots[0][0] != 0);
     CHECK(texels_are(atlas, 504, 504, x4));
