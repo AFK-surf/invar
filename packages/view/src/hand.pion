@@ -29,7 +29,7 @@ pub fn Tree::lit_all(self : Tree, on : Bool) -> Unit {
       Some(s) => s.set(on || self.pressing == id)
       Option::None => ()
     }
-    match n.input.pointed_in_cell {
+    match n.input.extra.pointed_in_cell {
       Some(s) => s.set(on || self.pointed_within_at(at))
       Option::None => ()
     }

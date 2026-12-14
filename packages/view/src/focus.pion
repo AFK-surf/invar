@@ -45,7 +45,7 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
   n.prop_stop(Prop::Focusable.ord())
   // (its `tab` the last said of Tab's stop on it: View::tab_stop said before let go of)
   n.prop_stop(Prop::TabStop.ord())
-  if n.input.owned { n.input.set_bit(input_tab_by_stop, false) }
+  if n.input.is_owned() { n.input.set_bit(input_tab_by_stop, false) }
   // (`tell`: said by this call, not as what a binding read changed (Tree::structured marks the tree for that):
   // what is read out of it told by the frame then owed, where it changed)
   let set = fn(on : Bool, tell : Bool) {
@@ -151,11 +151,11 @@ pub fn View::focus_within(self : View) -> Bool {
     self.tree.focus_within_chain.clear()
     self.tree.collect_focus_chain(self.tree.focused, self.tree.focus_within_chain)
   }
-  let s = match n.input.focus_within_cell {
+  let s = match n.input.extra.focus_within_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal(self.tree.is_focus_within(self.at), same=fn(a, b) { a == b })
-      n.input_mut().focus_within_cell = Some(s)
+      n.input_extra_mut().focus_within_cell = Some(s)
       s
     }
   }
@@ -352,7 +352,7 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : (
       while oi < old_end {
         let old_id = self.focus_within_chain[oi]
         if self.alive_id(old_id) {
-          match self.nodes[old_id.at].input.focus_within_cell {
+          match self.nodes[old_id.at].input.extra.focus_within_cell {
             Some(s) => s.set(false)
             Option::None => ()
           }
@@ -367,7 +367,7 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : (
       while ni < new_end {
         let anc = new_chain[ni]
         if self.alive_id(anc) {
-          match self.nodes[anc.at].input.focus_within_cell {
+          match self.nodes[anc.at].input.extra.focus_within_cell {
             Some(s) => s.set(true)
             Option::None => ()
           }
@@ -423,7 +423,7 @@ pub fn View::shows(self : View, f : (Double, Double) -> Double, across? : Bool, 
   if n.draw_flag(node_no_box) && self.no_box_refused("View::shows") {
     return self
   }
-  n.input_mut().shows = Some(f)
+  n.input_extra_mut().shows = Some(f)
   n.set_shows_across(across)
   n.set_shows_room(room)
   self
@@ -474,11 +474,11 @@ pub fn Tree::focus_asked_takes(self : Tree, id : NodeId) -> Bool {
 /// it, once that is committed whole, whatever frames come. Its cell made as first read, let go with it.
 pub fn View::takes_input(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  let s = match n.input.input_cell {
+  let s = match n.input.extra.input_cell {
     Some(s) => s
     Option::None => {
       let s = signals::signal(!self.tree.pressless_at(self.at), same=fn(a, b) { a == b })
-      n.input_mut().input_cell = Some(s)
+      n.input_extra_mut().input_cell = Some(s)
       self.tree.inputs_at_add(self.at)
       s
     }
@@ -533,7 +533,7 @@ fn Tree::inputs_told_each(self : Tree) -> Unit {
   self.inputs_in.clear()
   self.inputs_at_prune()
   for at in self.inputs_at {
-    match self.nodes[at].input.input_cell {
+    match self.nodes[at].input.extra.input_cell {
       Some(s) => s.set(!self.pressless_at(at))
       Option::None => ()
     }
@@ -547,8 +547,8 @@ fn Tree::inputs_down(self : Tree, at : Int, above : Bool) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
   self.work.inputs_walked += 1
-  let off = above || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bones != 0L
-  match n.input.input_cell {
+  let off = above || n.left_at() >= 0.0 || n.inert() || n.out() || n.input.extra.bones != 0L
+  match n.input.extra.input_cell {
     Some(s) => s.set(!off)
     Option::None => ()
   }
@@ -565,7 +565,7 @@ fn Tree::inputs_each(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
   self.work.inputs_walked += 1
-  match n.input.input_cell {
+  match n.input.extra.input_cell {
     Some(s) => s.set(!self.pressless_at(at))
     Option::None => ()
   }
@@ -853,8 +853,8 @@ pub fn Tree::focus_blind(self : Tree) -> Array[NodeId] {
     }
     let shows = n.look.extra_part.focus_ring is Some(_) ||
     n.input.focus_shown_cell is Some(_) ||
-    (n.input.ground_read & ground_read_focus) != 0 ||
-    (n.input.ground_over_read & ground_read_focus) != 0
+    (n.input.extra.ground_read & ground_read_focus) != 0 ||
+    (n.input.extra.ground_over_read & ground_read_focus) != 0
     if !shows {
       out.push(fa.id)
     }

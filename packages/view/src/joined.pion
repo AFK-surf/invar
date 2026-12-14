@@ -254,7 +254,7 @@ fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Ar
 fn Tree::holder_let_go(self : Tree, at : Int) -> Unit {
   self.holder_specs.remove(at)
   let n = self.nodes[at]
-  if n.input.owned {
+  if n.input.is_owned() {
     n.input.set_bit(input_holder, false)
   }
   self.holders_any = !self.holder_specs.is_empty()

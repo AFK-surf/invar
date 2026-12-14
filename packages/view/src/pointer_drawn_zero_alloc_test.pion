@@ -156,7 +156,7 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
-    guard n.is_live() && n.gen() == gen && n.input.bar_near > 0.0 && n.input.bar_near_cell is Some(_) && !self.pressless_at(at) else {
+    guard n.is_live() && n.gen() == gen && n.input.extra.bar_near > 0.0 && n.input.extra.bar_near_cell is Some(_) && !self.pressless_at(at) else {
       continue
     }
     match self.pdz_drawn_one_ref(NodeId::{ at: at, gen: gen }) {
@@ -182,7 +182,7 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
     let n = self.nodes[top_h]
     let (_, y, sc) = self.placed(top_h)
     let foot = y + n.flex.height * sc
-    py >= foot - n.input.bar_near && py < foot
+    py >= foot - n.input.extra.bar_near && py < foot
   } else {
     false
   }
@@ -200,10 +200,10 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
       signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen() }.dir_is_rtl() })
     }
     if rtl {
-      px >= x && px < x + n.input.bar_near
+      px >= x && px < x + n.input.extra.bar_near
     } else {
       let right = x + n.flex.width * sc
-      px >= right - n.input.bar_near && px < right
+      px >= right - n.input.extra.bar_near && px < right
     }
   } else {
     false
@@ -578,7 +578,7 @@ test "bar_near_at: what is tucked out of sight over the top of what scrolls it (
   t.frame(300.0, 300.0, now=16.0)
   let mut tucked = 0
   for n in t.nodes {
-    if n.is_live() && n.input.tucked_under is Some(_) {
+    if n.is_live() && n.input.extra.tucked_under is Some(_) {
       tucked = tucked + 1
     }
   }

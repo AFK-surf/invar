@@ -243,7 +243,7 @@ test "view node compact: Tree::inputs_told_each drops what changed in place wher
   t.inputs_mark_within(b)
   t.inputs_told_each()
   compact_check(t.inputs_in.is_empty(), "the change told")
-  match t.nodes[b].input.input_cell {
+  match t.nodes[b].input.extra.input_cell {
     Some(s) => compact_check(!s.untracked(), "b told it takes no input")
     None => compact_check(false, "b's cell kept")
   }

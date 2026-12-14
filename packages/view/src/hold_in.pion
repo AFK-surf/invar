@@ -61,10 +61,10 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
     let ch = n0.drawn_h()
     let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
     if self.finger_on_at(cid, cw, ch, cx, cy, s, x, y, now, tracked=false) {
-      match n.input.hold_only {
+      match n.input.extra.hold_only {
         Some((ms, slop)) => hold.v = Some((o, cid, ms, slop))
         Option::None =>
-        if (!n.input.bit(input_points) && n.input.on_drag is Some(_) && n.input.claims is Option::None) ||
+        if (!n.input.bit(input_points) && n.input.extra.on_drag is Some(_) && n.input.extra.claims is Option::None) ||
         n.input.on_press is Some(_) ||
         n.hosted() ||
         n.input.bit(input_top_row) {
@@ -78,7 +78,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
           collections::arr_retain(near, fn(k) { !self.covers_over(k.1, cid) })
         }
       }
-    } else if n.input.hold_only is Some((ms, slop)) {
+    } else if n.input.extra.hold_only is Some((ms, slop)) {
       let (x0, y0, x1, y1) = (cx, cy, cx + cw * s, cy + ch * s)
       if x >= x0 - least &&
       x < x1 + least &&
@@ -161,7 +161,7 @@ fn Tree::hold_in_due(self : Tree) -> Unit {
   self.by_host.hold_in_off = fn() { }
   self.hold_in = Option::None
   self.laid_now(via=10)
-  guard self.alive_id(h.node) && self.nodes[h.node.at].input.hold_only is Some(_) else { return }
+  guard self.alive_id(h.node) && self.nodes[h.node.at].input.extra.hold_only is Some(_) else { return }
   // (what a finger held where it is holds as things are now: it, on it or in its room round it, Tree::hold_found; else
   // nothing of it its, what has the finger keeping it)
   guard self.hold_at(h.x, h.y) == Some(h.node) else { return }

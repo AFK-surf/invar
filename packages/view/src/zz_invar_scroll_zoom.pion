@@ -244,7 +244,7 @@ fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
 ///|
 /// Finger `finger` told down on node `id` at (x, y) in the window at `t`, as Tree::drag_at tells one.
 fn Tree::zoom_down(self : Tree, id : NodeId, finger : Int, x : Double, y : Double, t : Double) -> Unit {
-  guard self.alive_id(id) && self.nodes[id.at].input.on_drag is Some(f) else { return }
+  guard self.alive_id(id) && self.nodes[id.at].input.extra.on_drag is Some(f) else { return }
   let n = self.nodes[id.at]
   let (nx, ny, ns) = self.placed(id.at)
   let s = if ns > 0.0 { ns } else { 1.0 }

@@ -97,11 +97,11 @@ test "shared defaults: what says_over keeps on the input part (its source, its o
   on_shared_mended(fn(names) { told.push(names) })
   // written by hand, as a says_over that missed its node's own part would
   no_node_input.said_source = Some(Is(None))
-  no_node_input.said_overs = Some([fn(s : Said) -> Said { s }])
+  no_node_input.extra.said_overs = Some([fn(s : Said) -> Said { s }])
   debug_assert(!no_node_input.holds_defaults(), "the writes are seen")
   w.set(80.0)
   t.frame(400.0, 300.0, now=16.0)
-  debug_assert(no_node_input.said_source is None && no_node_input.said_overs is None, "both put back")
+  debug_assert(no_node_input.said_source is None && no_node_input.extra.said_overs is None, "both put back")
   debug_assert(no_node_input.holds_defaults(), "the input part holds its defaults again")
   debug_assert(told.length() == 1 && told[0] == "input", "told once, by name: " + told.join("|"))
   // the next frame finds nothing more to put back

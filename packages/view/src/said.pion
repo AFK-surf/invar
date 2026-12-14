@@ -430,14 +430,14 @@ pub struct SaidNode {
 
 pub fn View::says(self : View, into said : Live[Option[Said]], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
-  match n.input.said_overs {
+  match n.input.extra.said_overs {
     Some(overs) => {
       n.input.said_source = Some(said)
       self.says_bind(said_over_all(said, overs), loc)
     }
     Option::None => {
       // (kept for a View::says_over told later; nothing else is done for a node no one adds to)
-      if n.input.owned || said is Live::By(_) || said.eval() is Some(_) {
+      if n.input.is_owned() || said is Live::By(_) || said.eval() is Some(_) {
         n.input_mut().said_source = Some(said)
       }
       self.says_bind(said, loc)
@@ -460,11 +460,12 @@ pub fn View::says_over(self : View, f : (Said) -> Said, loc~ : String = "") -> V
     return self
   }
   let input = n.input_mut()
-  let overs = match input.said_overs {
+  let extra = input.extra_mut()
+  let overs = match extra.said_overs {
     Some(a) => a
     Option::None => {
       let a : Array[(Said) -> Said] = []
-      input.said_overs = Some(a)
+      extra.said_overs = Some(a)
       a
     }
   }
@@ -858,7 +859,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let mut i = at
     while i >= 0 {
       let m = self.nodes[i]
-      if !m.is_live() || m.out() || m.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.input.bones != 0L {
+      if !m.is_live() || m.out() || m.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.input.extra.bones != 0L {
         return false
       }
       i = m.parent()
@@ -979,8 +980,8 @@ fn said_order_walk_fast(
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)
-  let hid = hid || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.bones != 0L
-  let cur_pressless_own = pressless_own || n.left_at() >= 0.0 || n.inert() || n.input.bones != 0L
+  let hid = hid || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.extra.bones != 0L
+  let cur_pressless_own = pressless_own || n.left_at() >= 0.0 || n.inert() || n.input.extra.bones != 0L
   let cur_in_modal = in_modal || at == modal_at
   let cur_fast = fast_proj && n.motion.lift is Option::None
   let mut cur_x = px
@@ -1124,7 +1125,7 @@ fn words_within_walk_fast(
   }
   for k in self.kids_in_order(at) {
     let kn = self.nodes[k]
-    if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.bones != 0L {
+    if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.extra.bones != 0L {
       continue
     }
     match kn.input.said {
@@ -1146,7 +1147,7 @@ fn words_within_walk_fast(
 
 fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
   let kn = self_cap_1.nodes[k]
-  if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.bones != 0L {
+  if !kn.is_live() || kn.out() || kn.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.input.extra.bones != 0L {
     return
   }
   let id = NodeId::{ at: k, gen: kn.gen() }
@@ -1164,7 +1165,7 @@ fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : 
 
 fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, known_cap : (NodeId) -> Bool, read_cap_2 : (Int) -> Bool, seen_cap : Int, self_cap_2 : Tree, sticks_any_cap : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
   let n = self_cap_2.nodes[at]
-  if !n.is_live() || n.out() || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.bones != 0L {
+  if !n.is_live() || n.out() || n.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.input.extra.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)

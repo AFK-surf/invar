@@ -235,11 +235,11 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   n.set_beside_piece(piece)
   // (beside another anchor now, or as wide as what it holds: what it was made as wide as before none of its own; said
   // beside one for the first time, none kept of a node let go before at its index)
-  match n.input.beside {
+  match n.input.extra.beside {
     Some(was) => {
       // (beside another anchor: the point of the one before the pointer was last at nothing of this one's)
       if was.anchor != anchor {
-        if n.input.owned { n.input.beside_point = Option::None }
+        if n.input.extra_owned() { n.input.extra.beside_point = Option::None }
       }
       if was.anchor != anchor || width == BesideWidth::Own {
         self.tree.beside_narrowed(self.at, width == BesideWidth::Own)
@@ -247,7 +247,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
     }
     Option::None => self.tree.beside_widths.remove(self.at)
   }
-  n.input_mut().beside = Some(Beside::{
+  n.input_extra_mut().beside = Some(Beside::{
     anchor: anchor,
     side: side,
     along: along,
@@ -289,9 +289,9 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
 pub fn View::beside_lock_side(self : View, lock : () -> Bool) -> View {
   self.reacts(lock, fn(on) {
     guard self.live() is Some(n) else { return }
-    match n.input.beside {
+    match n.input.extra.beside {
       Some(b) if b.lock_side != on => {
-        n.input_mut().beside = Some(Beside::{ ..b, lock_side: on })
+        n.input_extra_mut().beside = Some(Beside::{ ..b, lock_side: on })
         self.tree.layout_marked_at(self.at)
       }
       _ => ()
@@ -306,7 +306,7 @@ pub fn View::beside_lock_side(self : View, lock : () -> Bool) -> View {
 /// `away`, `offset`, and `along_offset` without affecting any other `Beside` node.
 pub fn View::beside_slide(self : View, slide : () -> Option[(Double, Double, Double, Double, Double)]) -> View {
   guard self.live() is Some(n) else { return self }
-  n.input_mut().beside_slide = Some(slide)
+  n.input_extra_mut().beside_slide = Some(slide)
   self
 }
 
@@ -390,7 +390,7 @@ fn Tree::laid_window_at(self : Tree, at : Int, seen : Array[Int]) -> (Double, Do
 /// (BesideWidth's Anchor: what Tree::beside_widened will make it as it is placed), else its own.
 fn Tree::laid_width_of(self : Tree, at : Int) -> Double {
   let n = self.nodes[at]
-  match n.input.beside {
+  match n.input.extra.beside {
     // (none of a part put by at rest, held by no node: View::park)
     // (none of a part put by at rest, held by no node: View::park)
     Some(b) if b.width == BesideWidth::Anchor && self.alive_id(b.anchor) && self.held_from_root(at) && self.held_from_root(b.anchor.at) && !self.leaving_at(at) && !self.out_at(b.anchor.at) && !self.leaving_at(b.anchor.at) =>
@@ -409,10 +409,10 @@ fn Tree::laid_width_of(self : Tree, at : Int) -> Double {
 /// beside it yet): where its own layout has it.
 fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double, Double)] {
   let n = self.nodes[at]
-  guard n.input.beside is Some(b) else { return Option::None }
+  guard n.input.extra.beside is Some(b) else { return Option::None }
   guard !seen.contains(at) else { return Option::None }
   let stay = fn() -> Option[(Double, Double)] {
-    match n.input.beside_last {
+    match n.input.extra.beside_last {
       Some((lx, ly, _, _)) => {
         let (hx, hy) = if n.parent() >= 0 { self.laid_window_at(n.parent(), seen) } else { (0.0, 0.0) }
         Some((hx + lx, hy + ly))
@@ -442,7 +442,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
   seen.pop()
   let a = self.nodes[b.anchor.at]
   let (aw, ah) = (a.flex.width, a.flex.height)
-  let (ax, ay, aw, ah) = match n.input.beside_piece {
+  let (ax, ay, aw, ah) = match n.input.extra.beside_piece {
     Option::None => (ax, ay, aw, ah)
     Some(f) =>
     match signals::untracked(fn() { f(aw, ah) }) {
@@ -455,7 +455,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
   let rect = if b.at_pointer && px >= ax && py >= ay && px < ax + aw && py < ay + ah {
     (px, py, 0.0, 0.0)
   } else {
-    match (b.at_pointer, n.input.beside_point) {
+    match (b.at_pointer, n.input.extra.beside_point) {
       (true, Some((ox, oy))) => (ax + ox, ay + oy, 0.0, 0.0)
       _ => (ax, ay, aw, ah)
     }
@@ -497,7 +497,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
 /// elsewhere than it was composed again there. What goes beside itself or what it holds, or beside what comes round to
 /// it again (a ring of them), goes beside nothing: where it is laid out, each time. Those let go dropped.
 fn Tree::besides_placed(self : Tree) -> Unit {
-  let live = collections::arr_filter(self.besides_at, fn(at) { self.nodes[at].is_live() && self.nodes[at].input.beside is Some(_) })
+  let live = collections::arr_filter(self.besides_at, fn(at) { self.nodes[at].is_live() && self.nodes[at].input.extra.beside is Some(_) })
   // (those let go, or beside nothing now: no width kept for them)
   if live.length() != self.besides_at.length() && self.beside_widths.length() > 0 {
     for at in self.besides_at {
@@ -588,7 +588,7 @@ fn Tree::beside_widened(self : Tree, at : Int, w : Double) -> Unit {
 fn Tree::besides_widened_now(self : Tree) -> Unit {
   for at in self.besides_at {
     let n = self.nodes[at]
-    guard n.is_live() && n.input.beside is Some(b) && b.width == BesideWidth::Anchor && n.parent() >= 0 && self.held_from_root(at) else { continue }
+    guard n.is_live() && n.input.extra.beside is Some(b) && b.width == BesideWidth::Anchor && n.parent() >= 0 && self.held_from_root(at) else { continue }
     guard self.alive_id(b.anchor) && self.held_from_root(b.anchor.at) && !self.leaving_at(at) && !self.out_at(b.anchor.at) && !self.leaving_at(b.anchor.at) else {
       continue
     }
@@ -713,7 +713,7 @@ fn Node::pivot_at(self : Node, w : Double, h : Double) -> (Double, Double) {
     Pivot::Drawn => (0.5 * w, 0.5 * h)
     Pivot::DrawnSide(y) => (0.5 * w, y * h)
     Pivot::FromBeside =>
-    match self.input.beside {
+    match self.input.extra.beside {
       Option::None => (0.5 * w, 0.5 * h)
       Some(b) => {
         let across = match b.along {
@@ -1032,7 +1032,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   // draws in its own bar), where it is laid out, as before)
   // (said to be drawn only while where it goes beside is seen (View::beside's `while_seen`): beside nothing seen, laid
   // out nowhere, never where it last went; leaving, where it last went as ever, unless it was out of sight already)
-  let while_seen = n.input.beside is Some(b) && b.while_seen
+  let while_seen = n.input.extra.beside is Some(b) && b.while_seen
   let unseen = fn() {
     if self_cap.held_from_root(at) {
       set_unplaced_cap(at, true)
@@ -1044,7 +1044,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     if while_seen && (n.input.bit(input_beside_unplaced) || !self_cap.leaving_at(at)) {
       return unseen()
     }
-    match n.input.beside_last {
+    match n.input.extra.beside_last {
       Some((lx, ly, px, py)) => {
         set_unplaced_cap(at, false)
         // (as big as about the point it last went from: its max_shift kept there, View::scale)
@@ -1070,7 +1070,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     state_cap.set(at, 2)
     true
   }
-  guard n.input.beside is Some(b) && self_cap.alive_id(b.anchor) else {
+  guard n.input.extra.beside is Some(b) && self_cap.alive_id(b.anchor) else {
     // (beside nothing now, its anchor gone: on no side of it, where it last was beside it)
     if n.motion.went is Some(_) {
       self_cap.sizes_due = true
@@ -1122,7 +1122,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   for start in starts {
     let i : collections::Cell[Int] = collections::Cell::{ v: start }
     while i.v >= 0 {
-      if self_cap.nodes[i.v].input.beside is Some(_) && !tree_besides_placed_place_one(refused_cap, self_cap, set_unplaced_cap, state_cap, i.v) {
+      if self_cap.nodes[i.v].input.extra.beside is Some(_) && !tree_besides_placed_place_one(refused_cap, self_cap, set_unplaced_cap, state_cap, i.v) {
         refused_cap(at)
         return false
       }
@@ -1146,7 +1146,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     Option::None => (0.0, 0.0, 1.0)
   }
   // (where it is beside: all of its anchor as drawn now; by the pointer, the point it is at, while it is on it)
-  let (ax, ay, aw, ah) = match n.input.beside_piece {
+  let (ax, ay, aw, ah) = match n.input.extra.beside_piece {
     Option::None => (ax, ay, a.lw * ascale, a.lh * ascale)
     // (a piece of it: as it is laid out now, where it is drawn; none now, where it last was beside it)
     // (a piece of it: as it is laid out now, where it is drawn; none now, where it last was beside it)
@@ -1172,10 +1172,10 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   // (the pointer gone off it: by the point of it the pointer was last at, as the anchor is now, never jumping to all of
   // it; never on it (shown by the keyboard's focus), beside all of it)
   let rect = if b.at_pointer && px >= ax && py >= ay && px < ax + aw && py < ay + ah {
-    n.input_mut().beside_point = Some(((px - ax) / ascale, (py - ay) / ascale))
+    n.input_extra_mut().beside_point = Some(((px - ax) / ascale, (py - ay) / ascale))
     (px, py, 0.0, 0.0)
   } else {
-    match (b.at_pointer, n.input.beside_point) {
+    match (b.at_pointer, n.input.extra.beside_point) {
       (true, Some((ox, oy))) => (ax + ox * ascale, ay + oy * ascale, 0.0, 0.0)
       _ => (ax, ay, aw, ah)
     }
@@ -1212,7 +1212,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     (ct, cr, cb, cl)
   }
   let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, rtl=self_cap.beside_rtl(at, b), clear=beside_clear, away?=self_cap.away)
-  let (x, y) = match n.input.beside_slide {
+  let (x, y) = match n.input.extra.beside_slide {
     Some(f) =>
     match signals::untracked(f) {
       Some((x_from, y_from, w_to, h_to, sp)) if sp < 0.999 =>
@@ -1235,7 +1235,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   // (as big about the side it went on, its max_shift kept from there: Tree::place had the side it went on last)
   let ls = n.scaled_at(n.lw, n.lh, px, py)
   let (lx, ly) = ((x - hx) / hs, (y - hy) / hs)
-  n.input_mut().beside_last = Some((lx, ly, px, py))
+  n.input_extra_mut().beside_last = Some((lx, ly, px, py))
   set_unplaced_cap(at, false)
   n.record_placed_overlay(0.0, 0.0, n.lw, n.lh, px, py)
   // (as big as laid out with no motion part of its own: its pivot kept as none, Tree::place)

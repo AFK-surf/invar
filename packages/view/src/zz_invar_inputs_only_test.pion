@@ -15,7 +15,7 @@ fn targets_whole(t : Tree) -> Array[Target] {
       t.each_drawn_scaled(fn(c : Content, cx : Double, cy : Double, _o : Double, s : Double) {
         if t.finger_on(c, cx, cy, s, x, y, at, tracked=false) {
           let n = t.nodes[c.id.at]
-          if n.input.on_drag is Some(_) && n.input.claims is None {
+          if n.input.extra.on_drag is Some(_) && n.input.extra.claims is None {
             found.push(Target::Dragged(c.id))
           } else if n.input.on_press is Some(_) {
             found.push(Target::Pressed(c.id))
