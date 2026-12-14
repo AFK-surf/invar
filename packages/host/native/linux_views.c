@@ -866,17 +866,6 @@ static void on_said(void *ucm, void *value, gpointer data) {
   run_scripts(v);
 }
 
-// a link of a site's elsewhere said to the app (which opens it), not followed; a data:, blob: or javascript: one quietly
-static void leave(View *v, const char *u) {
-  if (!*u || !g_ascii_strncasecmp(u, "data:", 5) || !g_ascii_strncasecmp(u, "blob:", 5) ||
-      !g_ascii_strncasecmp(u, "javascript:", 11))
-    return;
-  GString *e = g_string_new("{\"leave\":");
-  jquote(e, u);
-  g_string_append_c(e, '}');
-  say(v, e);
-}
-
 // a browser's link left by (not followed), said to the app with whether a person's gesture set it off; its address
 // not logged (the open web's: a query may carry a token)
 static void leave_by(View *v, const char *u, int gesture) {
@@ -970,6 +959,23 @@ static int site_own(const char *u) {
   int own = path || (u && !g_ascii_strncasecmp(u, "about:", 6));
   g_free(path);
   return own;
+}
+
+// A page's or a site's link elsewhere said to the app (leave: which opens it), not followed, with whether a person's
+// gesture set it off as WebKit says it, where mb_url_leave_ok lets it be told: never about:, data:, blob:,
+// javascript:, file:, an address with a control character in it, nor a site's own (any of its scheme's); its address
+// not logged.
+static void page_left_by(View *v, const char *u, int gesture) {
+  if (!u || (v->kind == 3 && site_own(u))) return;
+  char *own = v->kind == 3 ? g_strconcat(SITE, ":", NULL) : NULL;
+  int ok = mb_url_leave_ok(u, own);
+  g_free(own);
+  if (!ok) return;
+  GString *e = g_string_new("{\"leave\":");
+  jquote(e, u);
+  g_string_append(e, gesture ? ",\"gesture\":true}" : ",\"gesture\":false}");
+  say(v, e);
+  vlog("view %d: %s left by a link%s", v->vid, v->kind == 3 ? "site" : "page", gesture ? " (gesture)" : "");
 }
 
 #include "linux_browser_download.h"
@@ -1125,8 +1131,14 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     wk.webkit_policy_decision_ignore(decision);
     return TRUE;
   }
+  int nav = wk.webkit_navigation_action_get_navigation_type(action);
+  int person = nav == WK_NAV_LINK || nav == WK_NAV_FORM || nav == WK_NAV_FORM_AGAIN;
+  // (a person's gesture: WebKit's own word of this navigation itself, none where it has none to say)
+  int gesture = wk_is_user_gesture ? wk_is_user_gesture(action) != 0 : 0;
   if (v->kind == 2) {
-    // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded
+    // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded. One
+    // elsewhere the person set off (a link, a form: WebKitGTK does not say whether its page's or a frame's, whose
+    // own are only about: here) and a new window's (target=_blank, window.open) said to the app (leave)
     int ok = type == WK_POLICY_NAVIGATION && !g_ascii_strncasecmp(u, "about:", 6);
     if (ok) wk.webkit_policy_decision_use(decision);
     else {
@@ -1134,15 +1146,15 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
       char said[320];
       wk.webkit_policy_decision_ignore(decision);
       vlog("view %d: navigation to %s cancelled", v->vid, mb_url_said(u, said, sizeof said));
+      if (type == WK_POLICY_NEW_WINDOW || person) page_left_by(v, u, gesture);
     }
     return TRUE;
   }
   // a site: its own pages, and any frame in it, as Apple's has it. WebKitGTK does not say whether a navigation is its
   // page's or a frame's: one elsewhere the person set off (a link, a form) is said and not followed, any other let go
   // on (a frame's loads; the page's own is stopped as it starts: on_load); a new window (target=_blank, window.open)
-  // none, said
-  int nav = wk.webkit_navigation_action_get_navigation_type(action);
-  int person = nav == WK_NAV_LINK || nav == WK_NAV_FORM || nav == WK_NAV_FORM_AGAIN;
+  // none: one of its own (a GET) goes there in this view, as a link of its followed (as Android's WebView, with no
+  // window of another, Apple's and Windows' do), one elsewhere said
   if (type == WK_POLICY_NAVIGATION && (site_own(u) || (!person && !v->opts.media_ask))) {
     wk.webkit_policy_decision_use(decision);
     return TRUE;
@@ -1154,7 +1166,14 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     wk.webkit_policy_decision_ignore(decision);
     return TRUE;
   }
-  leave(v, u);
+  if (type == WK_POLICY_NEW_WINDOW && site_own(u) && g_ascii_strncasecmp(u, "about:", 6)) {
+    const char *method =
+        wk_request_method ? wk_request_method(wk.webkit_navigation_action_get_request(action)) : NULL;
+    if (method && !g_ascii_strcasecmp(method, "GET")) wk.webkit_web_view_load_uri(v->web, u);
+    else vlog("view %d: site new window %s not followed", v->vid, method ? method : "unknown");
+  } else {
+    page_left_by(v, u, gesture);
+  }
   wk.webkit_policy_decision_ignore(decision);
   return TRUE;
 }
@@ -1277,7 +1296,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     // (a site's page going elsewhere, not set off by the person: stopped, said; the page it was stays)
     const char *u = wk.webkit_web_view_get_uri(v->web);
     if (v->kind == 3 && u && !site_own(u)) {
-      leave(v, u);
+      page_left_by(v, u, 0);
       wk.webkit_web_view_stop_loading(v->web);
       return;
     }

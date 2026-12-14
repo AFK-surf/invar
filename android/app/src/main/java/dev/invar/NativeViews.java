@@ -465,6 +465,23 @@ public final class NativeViews {
         }
 
         /**
+         * A page's or a site's main frame not let go to `request`'s address: said to the app (leave) with whether a
+         * person's gesture set it off (WebResourceRequest.hasGesture), where UrlParts.leaveOk lets it be told (never
+         * one of `own`, its own host's origin); its address not logged.
+         */
+        void leftBy(WebResourceRequest request, String own) {
+            String u = request.getUrl() == null ? null : request.getUrl().toString();
+            if (!UrlParts.leaveOk(u, own)) return;
+            boolean gesture = request.hasGesture();
+            try {
+                say(new org.json.JSONObject().put("leave", u).put("gesture", gesture).toString());
+            } catch (org.json.JSONException ignored) {
+                return;
+            }
+            Host.log("view " + id + ": left by a link" + (gesture ? " (gesture)" : ""));
+        }
+
+        /**
          * A page's and a site's: when a person's own input last reached it (SystemClock.uptimeMillis: a finger down or a
          * key pressed on it, as the window hands them to its frame, TouchFrame), never a page script's; told with each
          * `said` as its age (`input_age_ms`, -1 where none came yet).
@@ -2980,8 +2997,12 @@ public final class NativeViews {
             s.setOffscreenPreRaster(true);
             bridge(web);
             web.setWebViewClient(new WebViewClient() {
+                // no link followed; one its main frame would go to (a target=_blank's and a window.open's too: with
+                // no window of another, the WebView has them go in this one) said to the app (leave), with whether a
+                // person's gesture set it off, where UrlParts.leaveOk lets it be told (never its own host's)
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    if (request.isForMainFrame()) leftBy(request, "https://" + PAGE_HOST);
                     return true;
                 }
 
@@ -3322,16 +3343,14 @@ public final class NativeViews {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri url = request.getUrl();
-                    if (HOST.equals(url.getHost()) && ("https".equals(url.getScheme()) || "http".equals(url.getScheme()))) return false;
+                    if (url == null) return true;
+                    if (HOST.equalsIgnoreCase(url.getHost()) && ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))) return false;
                     // a frame in the page shows what it likes; the page itself stays the site
                     if (!request.isForMainFrame()) return false;
-                    if ("about".equals(url.getScheme())) return false;
-                    String sc = url.getScheme();
-                    if ("data".equals(sc) || "blob".equals(sc) || "javascript".equals(sc)) return true;
-                    try {
-                        say(new org.json.JSONObject().put("leave", url.toString()).toString());
-                    } catch (org.json.JSONException ignored) {
-                    }
+                    if ("about".equalsIgnoreCase(url.getScheme())) return false;
+                    // (a target=_blank's and a window.open's too: with no window of another, the WebView has them go
+                    // in this one; never its own host's, nor about:, data:, blob:, javascript:, file:)
+                    leftBy(request, "https://" + HOST);
                     return true;
                 }
 

@@ -61,6 +61,7 @@ pub struct NativeView {
   priv page_told : signals::Signal[Int]
   priv serve : Option[(SiteRequest, SiteReply) -> Unit]
   priv leave : (String, Bool) -> Unit
+  priv leave_heard : Bool
   priv replies : collections::OrderedMap[Int, SiteReply]
   priv mut path : String
   priv mut can_back : Bool
@@ -253,6 +254,8 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
   let serve = match serve { Some(v) => v, None => Option::None }
+  // (a page's links left by heard where it was given someone to tell them: the page's host otherwise not asked)
+  let leave_heard = leave is Some(_)
   let leave = match leave { Some(v) => v, None => fn(_, _) { } }
   let bridged = match bridged { Some(v) => v, None => kind != 5 }
   let said = if bridged { match said { Some(v) => v, None => Option::None } } else { Option::None }
@@ -297,6 +300,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     reading: collections::ordered_map_new(),
     serve: serve,
     leave: leave,
+    leave_heard: leave_heard,
     replies: collections::ordered_map_new(),
     // (a browser's address alone, its settings past it not: browser_settings)
     path: match path { Some(p) => p, None => if kind == 3 || kind == 5 { arg } else { "" } },
@@ -370,16 +374,76 @@ pub fn NativeView::video(type_ : String, read : (Double, Int, (Bytes, Double, Bo
 /// What its scripts say to the app (the page host bridge `post(text)`, in the page and its frames; in the browser's, which only
 /// tests and previews, in the page alone: none of it to be trusted, any script in the page may say anything) goes to
 /// `said`, a text at a time, in the order said, as a frame begins.
-pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
-  NativeView::make(2, html, Option::None, said=said)
+/// A link its page would go to (a link, a form, a script's `location`, a new window: `target="_blank"`,
+/// `window.open`) is never followed, but told to `leave` (its address) and `leave_gesture` (with whether a person's
+/// click, tap or key set it off, as the system's web view says it: `NativeView::browser`'s), as a site's are: never an
+/// `about:`, `data:`, `blob:`, `javascript:` or `file:` one (in any case), one with a control character in it, nor one
+/// of its own. Android's WebView and Windows' WebView2 tell its main frame's alone; Apple's WKWebView too, a gesture
+/// never (it gives no word of a person's input); Linux's WebKitGTK, which does not say whose a navigation is, those a
+/// person set off (a link, a form) and its new windows'. Any script in the page can set one off as well: what is told
+/// is the page's word, an address the app may decide to open, never one to trust.
+pub fn NativeView::page(html : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit) -> NativeView {
+  if leave is Option::None && leave_gesture is Option::None {
+    NativeView::make(2, html, Option::None, said=said)
+  } else {
+    NativeView::make(2, html, Option::None, leave=leave_both(leave, leave_gesture), said=said)
+  }
+}
+
+///|
+/// A page's or a site's `leave` and `leave_gesture` as one (either not given: nothing).
+fn leave_both(leave : Option[(String) -> Unit], leave_gesture : Option[(String, Bool) -> Unit]) -> (String, Bool) -> Unit {
+  fn(u, gesture) {
+    match leave {
+      Some(f) => f(u)
+      Option::None => ()
+    }
+    match leave_gesture {
+      Some(f) => f(u, gesture)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// Whether a page's or a site's host may tell `url` to its `leave` (the hosts' url_parts.h mb_url_leave_ok, checked
+/// again here: none of its own, which only its host knows): one with a scheme (a letter, then letters, digits, + - .),
+/// no control character in it, and none of `about:`, `data:`, `blob:`, `javascript:` or `file:` (in any case).
+fn page_leave_ok(url : String) -> Bool {
+  let n = utf16::len(url)
+  let at = fn(i : Int) { utf16::code_unit_at(url, i).to_int() }
+  let mut colon = -1
+  for i in 0..<n {
+    let c = at(i)
+    if c < 0x20 || c == 0x7F {
+      return false
+    }
+    if colon < 0 && c == 0x3A {
+      colon = i
+    }
+  }
+  if colon <= 0 {
+    return false
+  }
+  for i in 0..<colon {
+    let c = at(i) | 0x20
+    let letter = c >= 0x61 && c <= 0x7A
+    let rest = at(i) >= 0x30 && at(i) <= 0x39 || at(i) == 0x2B || at(i) == 0x2D || at(i) == 0x2E
+    if !letter && (i == 0 || !rest) {
+      return false
+    }
+  }
+  let scheme = utf16::to_lower(utf16::slice(url, 0, colon))
+  !["about", "data", "blob", "javascript", "file"].contains(scheme)
 }
 
 ///|
 /// A site served by the app: a web view of a host of
 /// its own at `start` (a path), each request its page makes of that host handed to `serve` to answer, as a browser
 /// would have it from a server (its scripts on, its cookies kept by the app as it answers); a link elsewhere is not
-/// followed but told to `leave`. Android's WebView and Windows' WebView2 (their requests intercepted), Apple's
-/// WKWebView and Linux's WebKitGTK (a scheme of its own); the browser a frame on a host of its own where its page gives one (H.siteFrame, its service
+/// followed but told to `leave` and `leave_gesture`, as a page's are (`NativeView::page`; a new window's of one of
+/// its own goes there in its own view, as a link of its followed). Android's WebView and Windows' WebView2 (their
+/// requests intercepted), Apple's WKWebView and Linux's WebKitGTK (a scheme of its own); the browser a frame on a host of its own where its page gives one (H.siteFrame, its service
 /// worker handing requests over; else none), which runs no script of the app's (`framed`). What its scripts say to the app goes to `said`, as a page's
 /// (`NativeView::page`). A request whose head has not come in `site_head_wait_ms` is answered 502 with `no_answer`;
 /// one whose page reads it so slowly that more than `site_backlog_max` of it waits is stopped with `too_slow` (the
@@ -407,8 +471,7 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.mbuiHost`, its native
 /// message handler, or its audio hook in any frame, ignores `said`, and refuses `script` (for untrusted offline
 /// previews).
-pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
-  let leave = match leave { Some(v) => v, None => fn(_) { } }
+pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
   let bridged = match bridged { Some(v) => v, None => true }
@@ -426,7 +489,7 @@ pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit
     open_arg,
     Option::None,
     serve=Some(serve),
-    leave=fn(u, _) { leave(u) },
+    leave=leave_both(leave, leave_gesture),
     said=if bridged { said } else { Option::None },
     no_answer=no_answer,
     too_slow=too_slow,
@@ -1576,9 +1639,10 @@ pub fn NativeView::page_error(self : NativeView) -> String {
 }
 
 ///|
-/// Whether what its host says is read as each frame begins (its page's: a site's, a page that says things, a browser).
+/// Whether what its host says is read as each frame begins (its page's: a site's, a page that says things or was given
+/// someone to tell its links to, a browser).
 fn NativeView::hears(self : NativeView) -> Bool {
-  self.kind == 5 || self.serve is Some(_) || self.said is Some(_)
+  self.kind == 5 || self.serve is Some(_) || self.said is Some(_) || self.leave_heard
 }
 
 ///|
@@ -2560,7 +2624,11 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     }
     match e {
       .Object(m) if m.contains("leave") => {
-        (v.leave)(str("leave"), m.get("gesture") is Option::Some(.True))
+        // (a page's or a site's: none its host may not tell, checked again here)
+        let u = str("leave")
+        if v.kind == 5 || page_leave_ok(u) {
+          (v.leave)(u, m.get("gesture") is Option::Some(.True))
+        }
         continue
       }
       // (a browser's new window, told only where the app asked for them: an address the app may open a browser at

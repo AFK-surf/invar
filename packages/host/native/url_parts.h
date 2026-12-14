@@ -7,7 +7,8 @@
 //   here alone, never its path, query or fragment (an OAuth code, a token, a share link's key may be in any of them),
 //   a user or password before an @, nor a character no host has;
 // - whether text the app sends a host holds a control character, raw or escaped in JSON (mb_text_has_control): a
-//   browser's partition never does (a C string would end at its NUL and two partitions be one).
+//   browser's partition never does (a C string would end at its NUL and two partitions be one);
+// - whether a page's or a site's link may be told to the app's `leave` (mb_url_leave_ok).
 #ifndef MB_URL_PARTS_H
 #define MB_URL_PARTS_H
 #include <stddef.h>
@@ -295,6 +296,53 @@ static inline int mb_text_has_control(const char *s) {
     p++;  // (an escaped character: past it, a backslash escaped not taken for another escape)
   }
   return 0;
+}
+
+// Whether the address `u` (as its web view says it) may be told to the app as a page's or a site's link left by, not
+// followed (NativeView::page's and ::site's `leave`): one with a scheme (a letter, then letters, digits, + - .) and no
+// control character (below U+0020, or U+007F) anywhere in it; never about:, data:, blob:, javascript: nor file: (in
+// any case: nothing of the page's own, nothing a script makes, none of the device's files), and never one of `own`
+// (NULL or "": none), the view's own pages: `own` a scheme with its colon ("mbui-preview:": any address of it, in any
+// case) or an http(s) origin ("https://page.mbui.invalid": any http or https address of its host, as mb_url_host has
+// it: any case, user, port or final dot; one whose host mb_url_host cannot read none either, fail-closed).
+static inline int mb_url_leave_ok(const char *u, const char *own) {
+  if (!u || !((u[0] >= 'a' && u[0] <= 'z') || (u[0] >= 'A' && u[0] <= 'Z'))) return 0;
+  size_t sl = 0;
+  while (u[sl] && u[sl] != ':') {
+    char c = mb_url_lower(u[sl]);
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) return 0;
+    sl++;
+  }
+  if (u[sl] != ':') return 0;
+  for (const char *p = u; *p; p++)
+    if ((unsigned char)*p < 0x20 || (unsigned char)*p == 0x7f) return 0;
+  static const char *const refused[] = {"about", "data", "blob", "javascript", "file"};
+  for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
+    size_t rn = strlen(refused[i]);
+    size_t k = 0;
+    while (k < rn && mb_url_lower(u[k]) == refused[i][k]) k++;
+    if (k == rn && sl == rn) return 0;
+  }
+  if (own && *own) {
+    size_t on = strlen(own);
+    if (own[on - 1] == ':') {
+      // (a scheme: any address of it, in any case)
+      if (on == sl + 1) {
+        size_t k = 0;
+        while (k < sl && mb_url_lower(u[k]) == mb_url_lower(own[k])) k++;
+        if (k == sl) return 0;
+      }
+    } else {
+      // (an origin: an http(s) address of its host as mb_url_host has it, http or https, any user, port, case or
+      // final dot; one whose host cannot be told apart from it, none)
+      char oh[256], uh[256];
+      char sc[6] = {0};
+      for (size_t i = 0; i < sl && i < 5; i++) sc[i] = mb_url_lower(u[i]);
+      int web = (sl == 4 && !strcmp(sc, "http")) || (sl == 5 && !strcmp(sc, "https"));
+      if (web && mb_url_host(own, oh, sizeof oh) && (!mb_url_host(u, uh, sizeof uh) || !strcmp(uh, oh))) return 0;
+    }
+  }
+  return 1;
 }
 
 // Parse a browser media capture permission answer (view_tell 10: "<ask>:1" or "<ask>:0", positive 32-bit decimal

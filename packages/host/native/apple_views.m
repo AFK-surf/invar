@@ -1358,26 +1358,39 @@ static void refuse_download(MBNative *v, WKDownload *d) {
     decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
     return;
   }
+  BOOL main = a.targetFrame == nil || a.targetFrame.isMainFrame;
   if (self.kind == 3) {
-    // a site: its own scheme, and any frame in it; a link elsewhere is said to the app, not followed
-    NSString *sc = a.request.URL.scheme;
-    BOOL main = a.targetFrame == nil || a.targetFrame.isMainFrame;
-    BOOL mine = [sc isEqualToString:kSiteScheme] || [sc isEqualToString:@"about"];
-    if (!mine && main && ![sc isEqualToString:@"data"] && ![sc isEqualToString:@"blob"] &&
-        ![sc isEqualToString:@"javascript"] && a.request.URL.absoluteString)
-      [self say:@{@"leave" : a.request.URL.absoluteString}];
+    // a site: its own scheme, and any frame in it; a link elsewhere (a new window's too: no target frame) is said to
+    // the app, not followed (mb_url_leave_ok: never about:, data:, blob:, javascript:, file: nor one of its own)
+    NSString *sc = a.request.URL.scheme.lowercaseString;
+    BOOL mine = [sc isEqualToString:kSiteScheme.lowercaseString] || [sc isEqualToString:@"about"];
+    if (!mine && main) [self leftBy:a];
     decide(mine || !main ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
     return;
   }
-  // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded
-  BOOL ok = [a.request.URL.scheme isEqualToString:@"about"];
+  // only the page given (about:blank, and its frames' about:srcdoc): no link followed, nothing else loaded; one its
+  // main frame would go to (a new window's too: no target frame) said to the app (leave), its frames' not
+  BOOL ok = [a.request.URL.scheme.lowercaseString isEqualToString:@"about"];
   if (!ok) {
     // (its scheme and host alone: a link in the page may carry a code or a token)
     char said[320];
     vlog(@"view %d: navigation to %s cancelled", self.vid,
          mb_url_said(a.request.URL.absoluteString.UTF8String, said, sizeof said));
+    if (main && self.kind == 2) [self leftBy:a];
   }
   decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+// A page's or a site's main frame not let go to `a`'s address: said to the app (leave) with whether a person's
+// gesture set it off (gestureOf: never, as a browser's), where mb_url_leave_ok lets it be told (a site's own scheme's
+// never); its address not logged.
+- (void)leftBy:(WKNavigationAction *)a {
+  NSString *u = a.request.URL.absoluteString;
+  NSString *own = self.kind == 3 ? [kSiteScheme stringByAppendingString:@":"] : nil;
+  if (!u || !mb_url_leave_ok(u.UTF8String, own.UTF8String)) return;
+  BOOL gesture = [self gestureOf:a];
+  [self say:@{@"leave" : u, @"gesture" : @(gesture)}];
+  vlog(@"view %d: %@ left by a link to %@", self.vid, self.kind == 3 ? @"site" : @"page", a.request.URL.scheme ?: @"none");
 }
 
 // ---- a browser's downloads: cancel by default ----
@@ -1537,7 +1550,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 }
 
 // A new window its page asks for (target="_blank", window.open): none made; a browser's goes there in this view, as a
-// link followed (its address through the same rule: decidePolicyForNavigationAction).
+// link followed (its address through the same rule: decidePolicyForNavigationAction); a page's and a site's below.
 - (WKWebView *)webView:(WKWebView *)wv
     createWebViewWithConfiguration:(WKWebViewConfiguration *)c
                forNavigationAction:(WKNavigationAction *)a
@@ -1567,6 +1580,20 @@ static void refuse_download(MBNative *v, WKDownload *d) {
       [wv loadRequest:a.request];
     } else if ([rule isEqualToString:@"leave"]) {
       [self leave:a.request.URL gesture:[self gestureOf:a]];
+    }
+  } else if ((self.kind == 2 || self.kind == 3) && !self.closed && a.request.URL) {
+    // a page's or a site's: none made. A link's (target="_blank") WebKit asks its main frame's policy of first (no
+    // target frame), which lets go of no address elsewhere, said there; a script's window.open it hands here alone,
+    // said here (leftBy: never one of its own). A site's own GET goes there in this view, as a link of its followed (as Android's WebView, with no
+    // window of another, Windows' and Linux's do); its own form sent to a new window not followed (its data would be
+    // lost); about: nothing.
+    NSString *sc = a.request.URL.scheme.lowercaseString;
+    NSString *method = a.request.HTTPMethod.uppercaseString ?: @"GET";
+    if (self.kind == 3 && [sc isEqualToString:kSiteScheme.lowercaseString]) {
+      if ([method isEqualToString:@"GET"]) [wv loadRequest:a.request];
+      else vlog(@"view %d: site new window %@ not followed", self.vid, method);
+    } else if (![sc isEqualToString:@"about"]) {
+      [self leftBy:a];
     }
   }
   return nil;
@@ -2135,6 +2162,9 @@ static MBNative *open_web(int32_t vid, NSString *html) {
 #endif
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
   wv.navigationDelegate = v;
+  // (its new windows (window.open, which WebKit asks of no navigation policy first) none, told to the app as links
+  // left by: createWebViewWithConfiguration; its media capture requests denied)
+  wv.UIDelegate = v;
 #if TARGET_OS_OSX
   if (@available(macOS 12.0, *)) wv.underPageBackgroundColor = NSColor.whiteColor;
 #else
@@ -3923,8 +3953,8 @@ void mb_host_view_close(int32_t vid) {
       for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];
       v.browserWatched = NO;
     }
-    // (a browser's and a site's: its delegate let go of, nothing asked of it once closed)
-    if (v.kind == 5 || v.kind == 3) v.web.UIDelegate = nil;
+    // (a browser's, a site's and a page's: its delegate let go of, nothing asked of it once closed)
+    if (v.kind == 5 || v.kind == 3 || v.kind == 2) v.web.UIDelegate = nil;
     v.web.navigationDelegate = nil;
     [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"mbui"];
     [v.web loadHTMLString:@"" baseURL:nil];

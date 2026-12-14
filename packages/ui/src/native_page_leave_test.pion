@@ -1,0 +1,96 @@
+import "view"
+
+// NativeView::page's and NativeView::site's links left by (not followed): told to `leave` and `leave_gesture` as its
+// host says them (`{"leave":url,"gesture":bool}`), none its host may not tell (about:, data:, blob:, javascript:,
+// file:, a control character, no scheme) heard even where a host says one.
+
+///|
+fn open_web_view(make : () -> NativeView) -> (Tester, NativeView) {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = make()
+    held.push(v)
+    native(root, v).width(200.0).height(120.0)
+  })
+  t.frame()
+  (t, held[0])
+}
+
+///|
+/// What a page's or a site's host says of a link left by.
+fn left_json(url : String, gesture : Bool) -> String {
+  let g = if gesture { "true" } else { "false" }
+  "{\"leave\":\"\{url}\",\"gesture\":\{g}}"
+}
+
+///|
+fn refused_links() -> Array[String] {
+  [
+    "", "about:blank", "ABOUT:srcdoc", "data:text/html,x", "DATA:,x", "blob:https://example.com/1", "javascript:alert(1)",
+    "JavaScript:alert(1)", "file:///etc/passwd", "FILE:///etc/passwd", "File:/x", "no scheme", "//example.com/",
+    ":x", "1http://x/", "ht tp://x/", "https://exa\\nmple.com/", "https://example.com/\\u0001", "https://example.com/\\u007f",
+  ]
+}
+
+test "page: leave and leave_gesture are told its links, with the gesture its host says" {
+  let left : Array[String] = []
+  let how : Array[String] = []
+  let (t, v) = open_web_view(fn() {
+    NativeView::page("<a href=\"https://example.com/\">x</a>", leave=fn(u) { left.push(u) }, leave_gesture=fn(u, g) { how.push("\{u} \{g}") })
+  })
+  let id = v.id()
+  debug_assert(id > 0, "opened")
+  t.site_host_says(id, left_json("https://example.com/a?b=1#c", true))
+  t.site_host_says(id, left_json("mailto:a@example.com", false))
+  t.site_host_says(id, "{\"leave\":\"tel:+15550100\"}")
+  t.frame()
+  debug_assert(left == ["https://example.com/a?b=1#c", "mailto:a@example.com", "tel:+15550100"], "leave: \{left.join(",")}")
+  debug_assert(how == ["https://example.com/a?b=1#c true", "mailto:a@example.com false", "tel:+15550100 false"], "leave_gesture: \{how.join(",")}")
+  t.dispose()
+}
+
+test "page: what its host must not tell is not heard, even said" {
+  let left : Array[String] = []
+  let how : Array[String] = []
+  let (t, v) = open_web_view(fn() { NativeView::page("<p>hi</p>", leave=fn(u) { left.push(u) }, leave_gesture=fn(u, _) { how.push(u) }) })
+  for u in refused_links() {
+    t.site_host_says(v.id(), left_json(u, true))
+  }
+  t.frame()
+  debug_assert(left.length() == 0 && how.length() == 0, "none heard: \{left.join(",")}")
+  t.dispose()
+}
+
+test "page: a page with neither (as before) takes a link left by quietly, said still heard" {
+  let heard : Array[String] = []
+  let (t, v) = open_web_view(fn() { NativeView::page("<p>hi</p>", said=fn(s) { heard.push(s) }) })
+  t.site_host_says(v.id(), left_json("https://example.com/", true))
+  t.view_says(v.id(), "hello")
+  t.frame()
+  debug_assert(heard == ["hello"], "said heard: \{heard.join(",")}")
+  t.dispose()
+}
+
+test "site: leave and leave_gesture are told its links elsewhere, either alone too" {
+  let left : Array[String] = []
+  let how : Array[String] = []
+  let (t, v) = open_web_view(fn() {
+    NativeView::site("/app", fn(_, _) { () }, leave=fn(u) { left.push(u) }, leave_gesture=fn(u, g) { how.push("\{u} \{g}") })
+  })
+  t.site_host_says(v.id(), left_json("https://example.com/", true))
+  t.site_host_says(v.id(), left_json("myapp://return?code=1", false))
+  for u in refused_links() {
+    t.site_host_says(v.id(), left_json(u, true))
+  }
+  t.frame()
+  debug_assert(left == ["https://example.com/", "myapp://return?code=1"], "leave: \{left.join(",")}")
+  debug_assert(how == ["https://example.com/ true", "myapp://return?code=1 false"], "leave_gesture: \{how.join(",")}")
+  t.dispose()
+  // (leave_gesture alone)
+  let only : Array[String] = []
+  let (t2, v2) = open_web_view(fn() { NativeView::site("/", fn(_, _) { () }, leave_gesture=fn(u, g) { only.push("\{u} \{g}") }) })
+  t2.site_host_says(v2.id(), left_json("https://example.com/x", false))
+  t2.frame()
+  debug_assert(only == ["https://example.com/x false"], "leave_gesture alone: \{only.join(",")}")
+  t2.dispose()
+}
