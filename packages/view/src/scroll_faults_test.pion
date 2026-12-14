@@ -1,0 +1,46 @@
+fn scroll_faults_fixture(parent : View) -> View {
+  parent.box(fn(port : View) {
+    port.height(600.0).rigid()
+    port.box(fn(header : View) { header.height(20.0) |> ignore })
+    port.scrolls(Scroll::new(), fn(body : View) { body.box(fn(row : View) { row.height(40.0) |> ignore }) |> ignore }) |> ignore
+  })
+}
+
+test "scroll_faults keeps the structural fault of a parked scroller when the window shrinks" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let port = scroll_faults_fixture(root)
+  tree.frame(300.0, 700.0)
+  let before = tree.scroll_faults()
+  debug_assert(before.length() == 1 && before[0].contains("already had 1 sibling"), "fixture has a structural fault")
+  root.park(port) |> ignore
+  tree.frame(300.0, 300.0)
+  debug_assert(!tree.held_from_root(port.at) && tree.nodes[port.at].flex.height > 300.0, "parked port keeps its old height")
+  debug_assert(tree.scroll_faults() == before, "only the structural fault applies while parked")
+  port.retire_parked()
+  tree.dispose()
+}
+
+test "scroll_faults keeps the structural fault beneath a dropped ancestor when the window shrinks" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let row = root.box(fn(v : View) { v.row(true).width(300.0).fits(true) |> ignore })
+  row.box(fn(fixed : View) { fixed.width(100.0).rigid() |> ignore })
+  let lane = row.box(fn(v : View) { v.width(100.0).height(600.0).rigid().drops(1) |> ignore })
+  let port = scroll_faults_fixture(lane)
+  tree.frame(300.0, 700.0)
+  let before = tree.scroll_faults()
+  debug_assert(before.length() == 1 && before[0].contains("already had 1 sibling"), "fixture has a structural fault")
+  let last_height = tree.nodes[port.at].flex.height
+  debug_assert(last_height > 300.0, "the previous layout exceeds the new window")
+  row.width(140.0)
+  tree.frame(140.0, 300.0)
+  debug_assert(tree.laid_out_nowhere(port.id()), "the scroller is below a dropped lane")
+  // Layout may clear a dropped box or retain its last size. Exercise the retained case explicitly.
+  tree.nodes[port.at].flex.height = last_height
+  debug_assert(tree.scroll_faults() == before, "only the structural fault applies below a dropped ancestor")
+  row.width(300.0)
+  tree.frame(300.0, 300.0)
+  debug_assert(tree.scroll_faults().length() == 2, "the scroller returning to layout is judged at the new height")
+  tree.dispose()
+}

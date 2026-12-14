@@ -489,6 +489,8 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
         "View::scrolls called on container node \{at} that already had \{n.motion.scroll_had_siblings} sibling children; wrap the scrollable area in a child box or use ui::scroll_box / View::scroll_box instead",
       )
     }
+    // A parked or dropped branch keeps geometry from its last layout.
+    guard self.held_from_root(at) && !self.out_at(at) else { continue }
     guard n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() else { continue }
     let held = self.nodes[n.scroll_held()]
     guard held.live else { continue }
