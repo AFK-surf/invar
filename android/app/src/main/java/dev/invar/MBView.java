@@ -786,6 +786,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         StreamLayer.frameEnded();
         showAt(b.shows);
         pacer.ended(more, later, b.following, pacedRate, b.externalDemand);
+        thermalFrame();
         // (the native views moved in it: their frames follow once they rest)
         NativeViews.framed(more || later);
         Script.frameDrawn();
@@ -835,6 +836,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             StreamLayer.frameEnded();
             boolean pacedBefore = pacer.isPacedActive();
             boolean pacedNow = pacer.applyRate(more, later, b.following, pacedRate, b.externalDemand);
+            thermalFrame();
             boolean pacedExit = pacer.consumePacedExit();
             // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
             // nothing asks for the next vsync, its moves late by their own shows)
@@ -1382,8 +1384,23 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 }
             };
 
+    /**
+     * A frame drawn told to Host.thermal (drawing thread, after its rate said): the display's rate as its vsyncs come,
+     * its highest, and whether the surface says that highest now, for a high-refresh display held low for heat.
+     */
+    private void thermalFrame() {
+        long period = pacer.framePeriod;
+        float top = pacer.topRate, said = pacer.rateSaid();
+        Host.thermal.frame(displayOn, period > 0 ? (float) (1e9 / period) : 0f, top, top > 0 && said >= top - 0.5f,
+                System.nanoTime());
+    }
+
+    /** The display the view is on (main thread, as it is attached or its display changes; 0 none), for thermalFrame. */
+    private volatile int displayOn;
+
     private void readFramePeriod() {
         android.view.Display d = getDisplay();
+        displayOn = d != null ? d.getDisplayId() : 0;
         if (d != null && d.getRefreshRate() > 1) pacer.framePeriod = (long) (1e9 / d.getRefreshRate());
         if (d == null) return;
         // the highest rate the display shows at the size it has now (another size is another mode, not a rate)

@@ -318,19 +318,128 @@ public class MainActivity extends Activity {
     /** The Wi-Fi multicast lock held while on screen, when the manifest asks for it (src/hostapi/system.mbt). */
     private android.net.wifi.WifiManager.MulticastLock multicast;
 
-    /**
-     * The device's thermal status, followed while the app is on screen: moderate or worse (the system slowing the CPU
-     * and GPU for the heat) draws glass solid till it cools (@hostapi.thermal_throttled), a frame asked as it changes.
-     */
-    private android.os.PowerManager.OnThermalStatusChangedListener thermal;
+    // ---- the device's heat (Host.thermal), followed while the app is on screen ----
+    // The process's, as Host.thermal and the core's flag are: begun as the first of its activities starts (started
+    // 0 -> 1) and ended as the last stops (1 -> 0), so one going over another (OverActivity) neither follows it twice
+    // nor ends it for the one left. Main thread only.
 
-    private static boolean thermalHot(int status) {
-        return status >= android.os.PowerManager.THERMAL_STATUS_MODERATE;
+    /** The application context the following was begun with (null: not followed). */
+    private static android.content.Context thermalApp;
+    /** The thermal status (moderate or worse: the system slowing the CPU and GPU for the heat). */
+    private static android.os.PowerManager.OnThermalStatusChangedListener thermal;
+    /** Battery saver (a display held low by it is no step-down for heat). */
+    private static android.content.BroadcastReceiver powerSave;
+    /** The system's peak refresh rate setting (the user limiting the display to 65 Hz or less: no step-down). */
+    private static android.database.ContentObserver peakRate;
+
+    private static final String PEAK_REFRESH_RATE = "peak_refresh_rate";
+
+    /** The setting read and told (unset: 0, the device's default; a read that throws: not followed, no step-down). */
+    private static void peakRateRead(android.content.Context app) {
+        try {
+            float peak = android.provider.Settings.System.getFloat(app.getContentResolver(), PEAK_REFRESH_RATE, 0f);
+            Host.thermal.userRateSetting(true, true, peak);
+        } catch (RuntimeException e) {
+            Host.thermal.userRateSetting(true, false, 0f);
+        }
     }
 
-    private static void thermalSaid(int status) {
-        Native.thermal(thermalHot(status));
-        Host.requestFrame();
+    /**
+     * The thermal headroom (Android 11+) asked while followed, every ThermalState.HEADROOM_EVERY_NS (one binder call
+     * each, never per frame; asked more often the system answers NaN).
+     */
+    private static final Runnable headroom = new Runnable() {
+        @Override public void run() {
+            Host.main.removeCallbacks(this);
+            android.content.Context app = thermalApp;
+            if (started == 0 || app == null || android.os.Build.VERSION.SDK_INT < 30) return;
+            android.os.PowerManager power = app.getSystemService(android.os.PowerManager.class);
+            if (power == null) return;
+            long now = System.nanoTime();
+            if (Host.thermal.headroomDue(now)) {
+                float h;
+                try {
+                    h = power.getThermalHeadroom(10);
+                } catch (RuntimeException e) {
+                    h = Float.NaN;
+                }
+                Host.thermal.headroom(h, now);
+            }
+            Host.main.postDelayed(this, ThermalState.HEADROOM_EVERY_NS / 1_000_000L);
+        }
+    };
+
+    /** The app come on screen (started 0 -> 1): its heat followed, the display's step-down verified again. */
+    private static void thermalStart(android.content.Context context) {
+        if (thermalApp != null) return;
+        android.content.Context app = context.getApplicationContext();
+        thermalApp = app;
+        Host.thermal.shown();
+        android.database.ContentObserver o = new android.database.ContentObserver(Host.main) {
+            @Override public void onChange(boolean self) {
+                if (peakRate != this) return;
+                peakRateRead(app);
+            }
+        };
+        try {
+            app.getContentResolver().registerContentObserver(
+                    android.provider.Settings.System.getUriFor(PEAK_REFRESH_RATE), false, o);
+            peakRate = o;
+        } catch (RuntimeException e) {
+            Host.log("peak refresh rate: " + e);
+            peakRate = null;
+        }
+        // (not followed: a limit the user sets could not be told from heat, so no step-down; tried again next start)
+        if (peakRate != null) peakRateRead(app);
+        else Host.thermal.userRateSetting(false, false, 0f);
+        android.os.PowerManager power = app.getSystemService(android.os.PowerManager.class);
+        if (power == null) return;
+        thermal = Host.thermal::status;
+        power.addThermalStatusListener(app.getMainExecutor(), thermal);
+        Host.thermal.status(power.getCurrentThermalStatus());
+        powerSave = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                if (powerSave != this) return;
+                android.os.PowerManager pm = app.getSystemService(android.os.PowerManager.class);
+                if (pm != null) Host.thermal.powerSave(pm.isPowerSaveMode());
+            }
+        };
+        android.content.IntentFilter f =
+                new android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            app.registerReceiver(powerSave, f, null, Host.main, android.content.Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            app.registerReceiver(powerSave, f, null, Host.main);
+        }
+        Host.thermal.powerSave(power.isPowerSaveMode());
+        headroom.run();
+    }
+
+    /** The app gone off screen (started 1 -> 0): nothing followed, headroom no longer asked. */
+    private static void thermalStop() {
+        Host.main.removeCallbacks(headroom);
+        android.content.Context app = thermalApp;
+        thermalApp = null;
+        if (app == null) return;
+        if (peakRate != null) {
+            try {
+                app.getContentResolver().unregisterContentObserver(peakRate);
+            } catch (RuntimeException ignored) {
+                // (not registered)
+            }
+            peakRate = null;
+        }
+        android.os.PowerManager power = app.getSystemService(android.os.PowerManager.class);
+        if (power != null && thermal != null) power.removeThermalStatusListener(thermal);
+        thermal = null;
+        if (powerSave != null) {
+            try {
+                app.unregisterReceiver(powerSave);
+            } catch (IllegalArgumentException ignored) {
+                // (not registered)
+            }
+            powerSave = null;
+        }
     }
 
     @Override
@@ -345,19 +454,14 @@ public class MainActivity extends Activity {
             }
         }
         if (multicast != null) multicast.acquire();
-        started++;
+        boolean cameBack = started++ == 0;
         Streams.behind(false);
         // a newer build ready stays out while the app is in sight (Updates.started)
         Updates.started();
         // the window's size classes and the device's fold, said to the app as they change (src/hostapi/system.mbt)
         folds.start();
         A11y.refresh(this);
-        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
-        if (power != null && thermal == null) {
-            thermal = MainActivity::thermalSaid;
-            power.addThermalStatusListener(getMainExecutor(), thermal);
-            thermalSaid(power.getCurrentThermalStatus());
-        }
+        if (cameBack) thermalStart(this);
         // back on screen after a while off it: said to the app (src/hostapi/system.mbt)
         if (hiddenAt != 0) {
             long away = Math.max(0, android.os.SystemClock.elapsedRealtime() - hiddenAt);
@@ -375,11 +479,9 @@ public class MainActivity extends Activity {
             // a remote screen's sound stops with its picture (Streams.behind); a video playing pauses
             Streams.behind(true);
             NativeViews.behind();
+            thermalStop();
         }
         folds.stop();
-        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
-        if (power != null && thermal != null) power.removeThermalStatusListener(thermal);
-        thermal = null;
         if (multicast != null) multicast.release();
         backActive = false;
         backEndedAtNs = 0L;
