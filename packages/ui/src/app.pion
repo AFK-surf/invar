@@ -509,6 +509,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   } else {
     hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
     presented_once.v = true
+    // (the pictures of a change of theme let go while the frame presented before drew them: this one, painted anew,
+    // draws them no more, reveal.pion)
+    c.reveal_presented(looks_drawn.v)
   }
   if perf_touch_at.v >= 0.0 {
     perf_touch_submitted(work_now())
@@ -1087,6 +1090,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.ninst = 0
   // (whether this frame draws the window as it was again, under a reveal: reveal.pion reveal_from)
   c.reveal.replayed = false
+  // (and whether it draws the picture kept of it: Ctx::reveal_snapshot_paint says so as it does)
+  c.reveal.snap_painted_serial = -1
   c.shape_tile_spans.clear()
   c.spans_cut()
   frame_failed_images.clear()

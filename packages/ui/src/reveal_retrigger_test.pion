@@ -571,15 +571,19 @@ test "rr_snap: ten picks while it spreads each set out again from a picture of t
     let after = rr_snap()
     rr_check(after.layer_id() != before.layer_id(), "a new picture at pick \{i}")
     // (the frame painted last, the picture before in it, drawn into the new one before the one before is let go)
+    // (the one before still drawn by the frame presented, which the host may not have drawn yet: kept till the next)
     rr_check(
-      log.length() == seen + 2 &&
-      log[seen] == "r\{after.layer_id()}:\{n1 + 2}" &&
-      log[seen + 1] == "d\{before.layer_id()}",
-      "drawn, then the one before let go, at pick \{i}: \{rr_said(log)}",
+      log.length() == seen + 1 && log[seen] == "r\{after.layer_id()}:\{n1 + 2}",
+      "drawn, the one before kept, at pick \{i}: \{rr_said(log)}",
     )
-    rr_check(snapshot_live_count() == 1, "one picture kept at pick \{i}: \{snapshot_live_count()}")
+    rr_check(before.is_live() && snapshot_live_count() == 2, "the one before kept at pick \{i}: \{snapshot_live_count()}")
     at = at + 16.0
     t.frame_at(at)
+    rr_check(
+      log.length() == seen + 2 && log[seen + 1] == "d\{before.layer_id()}" && !before.is_live(),
+      "the one before let go once the next frame is presented, at pick \{i}: \{rr_said(log)}",
+    )
+    rr_check(snapshot_live_count() == 1, "one picture kept at pick \{i}: \{snapshot_live_count()}")
     rr_check(reveal_spreading(), "spreading again at once after pick \{i}")
     rr_check(rr_ninst() == n1 + 1, "the window and one picture at pick \{i}: \{rr_ninst()} vs \{n1} + 1")
     rr_check(rr_runs() == g1, "the glass captured once at pick \{i}: \{rr_runs()} vs \{g1}")
@@ -616,12 +620,13 @@ test "rr_snap: picked again while it spreads, the frames that wait for the theme
   // it still drawn in the theme the first went to, which would show alone, all of it, were the picture not drawn
   reveal_from(200.0, 120.0, dark=fn() { dark.v })
   let second = rr_snap()
-  rr_check(second.layer_id() != first.layer_id() && !first.is_live() && snapshot_live_count() == 1, "one new picture")
-  rr_check(log[log.length() - 2] == "r\{second.layer_id()}:\{n1 + 2}", "of the frame as it showed (its ground, the window, the picture before): \{rr_said(log)}")
+  rr_check(second.layer_id() != first.layer_id() && first.is_live() && snapshot_live_count() == 2, "one new picture, the one before kept for the frame presented")
+  rr_check(log[log.length() - 1] == "r\{second.layer_id()}:\{n1 + 2}", "of the frame as it showed (its ground, the window, the picture before): \{rr_said(log)}")
   t.stepped()
   let mut at = 48.0 + 166.0
   for i in 0..<3 {
     t.frame_at(at)
+    rr_check(!first.is_live() && snapshot_live_count() == 1, "the one before let go once a frame is presented, frame \{i}")
     rr_check(g().reveal.on && g().reveal.start < 0.0, "waits for the theme, frame \{i}")
     rr_check(
       rr_ninst() == n1 + 1 && rr_pictures() == 1 && rr_last_is_snap_whole(second),
@@ -685,7 +690,7 @@ test "rr_snap: picked again in the same frame keeps the picture drawn, drawing n
   )
   let kept = rr_snap()
   reveal_from(40.0, 40.0, dark=fn() { dark.v })
-  rr_check(rr_snap().layer_id() != kept.layer_id() && !kept.is_live() && snapshot_live_count() == 1, "the frame since drawn anew, one kept")
+  rr_check(rr_snap().layer_id() != kept.layer_id() && kept.is_live() && snapshot_live_count() == 2, "the frame since drawn anew, the one it drew kept till the next")
   t.frame_at(32.0 + reveal_ms + reveal_wait_most + 40.0)
   rr_check(!g().reveal.on && snapshot_live_count() == 0, "let go once it waited too long")
   t.dispose()
@@ -856,7 +861,7 @@ test "rr_snap: picked again while it waits under its picture, a host that fails 
     false
   }
   reveal_from(200.0, 120.0, dark=fn() { dark.v })
-  rr_check(!snap.is_live() && snapshot_live_count() == 0, "the picture before let go: \{rr_said(log)}")
+  rr_check(snap.is_live() && snapshot_live_count() == 1, "the picture before kept for the frame presented: \{rr_said(log)}")
   rr_check(!g().reveal.on && g().reveal.floats == 0 && g().reveal.snap is Option::None, "nothing kept to be drawn again")
   let holds = fn() {
     let a = g().inst
@@ -873,6 +878,7 @@ test "rr_snap: picked again while it waits under its picture, a host that fails 
   let mut at = 48.0
   for i in 0..<4 {
     t.frame_at(at)
+    rr_check(!snap.is_live() && snapshot_live_count() == 0, "the picture before let go once a frame is presented: \{rr_said(log)}")
     rr_check(holds() == 0 && rr_pictures() == 0, "no instance holds the picture let go, frame \{i}")
     rr_check(rr_ninst() == n1 && !reveal_spreading(), "the window as it is, whole, frame \{i}: \{rr_ninst()}")
     at = at + 100.0
@@ -896,10 +902,10 @@ test "rr_snap: picked again after a frame drew its picture, then under a backdro
   // a new picture of that frame, the one in it let go; then, before a frame, a backdrop taken and asked again
   reveal_from(200.0, 120.0, dark=fn() { dark.v })
   let b = rr_snap()
-  rr_check(b.layer_id() != a.layer_id() && !a.is_live() && snapshot_live_count() == 1, "a new picture: \{rr_said(log)}")
+  rr_check(b.layer_id() != a.layer_id() && a.is_live() && snapshot_live_count() == 2, "a new picture, the one the frame presented drew kept: \{rr_said(log)}")
   rr_check(hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow), "the backdrop taken")
   reveal_from(60.0, 60.0, dark=fn() { dark.v })
-  rr_check(!b.is_live() && snapshot_live_count() == 0, "the new picture let go: \{rr_said(log)}")
+  rr_check(!b.is_live() && a.is_live() && snapshot_live_count() == 1, "the new picture, never drawn, let go at once: \{rr_said(log)}")
   rr_check(!g().reveal.on && g().reveal.floats == 0, "nothing kept of the frame that held the first: \{g().reveal.floats}")
   dark.v = !dark.v
   t.stepped()
@@ -913,6 +919,7 @@ test "rr_snap: picked again after a frame drew its picture, then under a backdro
         held = held + 1
       }
     }
+    rr_check(!a.is_live() && snapshot_live_count() == 0, "the first let go once a frame is presented, frame \{i}")
     rr_check(held == 0 && rr_pictures() == 0, "no instance holds the first picture, frame \{i}")
     rr_check(rr_ninst() == n1 && !reveal_spreading(), "the window as it is, whole, frame \{i}: \{rr_ninst()}")
     at = at + 100.0
@@ -1124,4 +1131,119 @@ test "rr_snap: a window opened over no opaque ground by its JSON, or an embedded
   embed_detach(wid_e)
   rr_check(!window_clear_ids.contains(wid_e), "forgotten as it is detached")
   t.dispose()
+}
+
+///|
+/// Whether every picture the frame presented last draws (its instances of kind 4 whose texture is a layer's) is still
+/// held by the host: none of them let go (`log`'s "d<id>").
+fn rr_presented_pictures_held(log : Array[String]) -> Bool {
+  let a = g().inst
+  for i in 0..<g().ninst {
+    let b = i * inst_size
+    let tex = a[b + 20].to_int()
+    if a[b + 5] == 4.0f && tex >= hostapi::layer_tex_base {
+      if log.contains("d\{tex - hostapi::layer_tex_base}") {
+        return false
+      }
+    }
+  }
+  true
+}
+
+test "rr_snap: picked again once a frame drawing the picture is presented, before the host draws it, keeps that picture till the next frame" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  rr_pick(t, dark, 20.0, 20.0)
+  let mut at = 32.0
+  t.frame_at(at)
+  let mut before = rr_snap()
+  for i in 0..<6 {
+    at = at + 16.0
+    t.frame_at(at)
+    rr_check(reveal_spreading() && rr_last_is_snap(before), "the picture drawn by the frame presented, pick \{i}")
+    // a press read as the frame is presented (a scripted tap after it, a touch before the host draws it): the frame
+    // presented still draws the picture, which must not be let go under it
+    rr_pick(t, dark, 40.0 + 30.0 * i.to_double(), 150.0 - 20.0 * i.to_double())
+    let after = rr_snap()
+    rr_check(rr_presented_pictures_held(log), "the frame presented draws no picture let go, pick \{i}: \{rr_said(log)}")
+    rr_check(before.is_live() && after.is_live() && snapshot_live_count() == 2, "both kept, pick \{i}")
+    at = at + 16.0
+    t.frame_at(at)
+    rr_check(rr_last_is_snap(after) && rr_presented_pictures_held(log), "the new picture drawn, pick \{i}")
+    rr_check(!before.is_live() && snapshot_live_count() == 1, "the one before let go once the next is presented, pick \{i}")
+    before = after
+  }
+  t.frame_at(at + reveal_ms + 1.0)
+  rr_check(!g().reveal.on && snapshot_live_count() == 0, "nothing kept once over: \{snapshot_live_count()}")
+  t.dispose()
+}
+
+test "rr_snap: a picture kept for the frame presented is let go with the run, none left behind" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  let first = rr_snap()
+  reveal_from(200.0, 120.0, dark=fn() { dark.v })
+  let second = rr_snap()
+  rr_check(first.is_live() && second.is_live() && g().reveal.retired_snaps.length() == 1, "the one the frame presented drew kept")
+  reveal_reset(g().reveal)
+  rr_check(!first.is_live() && !second.is_live() && snapshot_live_count() == 0, "both let go: \{rr_said(log)}")
+  rr_check(g().reveal.retired_snaps.is_empty() && g().reveal.snap_painted_serial == -1, "nothing kept to let go later")
+  // and with the Tester's end, nothing kept either
+  t.frame_at(48.0)
+  rr_pick(t, dark, 60.0, 60.0)
+  t.frame_at(64.0)
+  reveal_from(100.0, 100.0, dark=fn() { dark.v })
+  rr_check(snapshot_live_count() == 2, "two kept before the end: \{snapshot_live_count()}")
+  t.dispose()
+  rr_check(snapshot_live_count() == 0, "none left after the Tester's end: \{snapshot_live_count()}")
+}
+
+test "rr_snap: let go while the window's frames are not presented, the picture the frame presented last drew is kept till one is" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  // asked with the theme kept: the frame presented draws the picture whole over the window while it waits
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  let s = rr_snap()
+  t.stepped()
+  t.frame_at(32.0)
+  rr_check(g().reveal.on && rr_last_is_snap_whole(s), "the frame presented draws the picture")
+  // the window put away: its frames built, none presented, till the reveal has waited too long and is let go
+  let h = hostapi::host()
+  let hidden = ref_new(true)
+  h.frame_unpresented = Some(fn() { hidden.v })
+  let presents = ref_new(0)
+  let present_was = h.present
+  h.present = fn(buf, n, r, g, b) {
+    presents.v = presents.v + 1
+    present_was(buf, n, r, g, b)
+  }
+  t.frame_at(48.0)
+  t.frame_at(32.0 + reveal_wait_most + 20.0)
+  rr_check(presents.v == 0, "no frame presented while hidden: \{presents.v}")
+  rr_check(!g().reveal.on && g().reveal.snap is Option::None, "let go once it waited too long")
+  rr_check(s.is_live() && snapshot_live_count() == 1, "the picture the frame presented last drew kept: \{rr_said(log)}")
+  // asked again while hidden: the new picture drawn of the frame presented last, whose picture is still there
+  reveal_from(60.0, 60.0, dark=fn() { dark.v })
+  let s2 = rr_snap()
+  rr_check(s2.layer_id() != s.layer_id() && log[log.length() - 1] == "r\{s2.layer_id()}:\{n1 + 2}", "a new picture of that frame: \{rr_said(log)}")
+  rr_check(!log.contains("d\{s.layer_id()}") && s.is_live() && snapshot_live_count() == 2, "drawn over a picture still held: \{rr_said(log)}")
+  // shown again: the first frame presented draws neither the first picture, which goes then
+  hidden.v = false
+  t.frame_at(32.0 + reveal_wait_most + 36.0)
+  rr_check(presents.v == 1, "presented once shown: \{presents.v}")
+  rr_check(!s.is_live() && log.contains("d\{s.layer_id()}"), "the first let go once a frame is presented: \{rr_said(log)}")
+  rr_check(rr_presented_pictures_held(log) && snapshot_live_count() == 1, "the new one kept, drawn: \{snapshot_live_count()}")
+  h.frame_unpresented = None
+  h.present = present_was
+  t.dispose()
+  rr_check(snapshot_live_count() == 0, "none left after the Tester's end: \{snapshot_live_count()}")
 }
