@@ -1,0 +1,160 @@
+import "signals"
+
+// A node laid out in a pass and parked in that same pass before anything placed by it (Tree::walk), then taken in
+// elsewhere where what it holds is not laid out again (its layout kept as it was): what it holds is placed by the
+// layout it was given then, none of it left unplaced or where and how big it was before.
+
+fn park_mid_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("park_mid_layout_test: " + msg)
+  }
+}
+
+/// Each node of what `at` holds (with it, slots gone through) placed as it is laid out: `at`'s name and what is not.
+fn park_mid_misplaced(t : Tree, at : Int, into : Array[String]) -> Unit {
+  let n = t.nodes[at]
+  if !n.slot {
+    let near = fn(a : Double, b : Double) { (a - b).abs() <= placed_fault_tolerance }
+    if !n.placed {
+      into.push("\{at} unplaced")
+    } else if !near(n.lw, n.flex.width) || !near(n.lh, n.flex.height) || !near(n.lx, n.flex.left) || !near(n.ly, n.flex.top) {
+      into.push("\{at} placed \{n.lx},\{n.ly} \{n.lw}x\{n.lh}, laid out \{n.flex.left},\{n.flex.top} \{n.flex.width}x\{n.flex.height}")
+    }
+  }
+  for k in n.kids() {
+    park_mid_misplaced(t, k, into)
+  }
+}
+
+/// What is drawn placed otherwise than it is laid out, and what of `v`'s is misplaced so.
+fn park_mid_faults(t : Tree, v : View) -> String {
+  let out : Array[String] = []
+  t.each_drawn_placed_fault(fn(id, placed, lw, lh, fw, fh) { out.push("drawn \{id.at} placed=\{placed} \{lw}x\{lh} vs \{fw}x\{fh}") })
+  park_mid_misplaced(t, v.at, out)
+  out.join("; ")
+}
+
+/// `v` (a fixed-size box holding `inner`, a fixed-size column holding a leaf `tall` high and, while `more`, a second
+/// leaf) in slot `a`; slot `b` elsewhere to take it in.
+fn park_mid_held(a : View, tall : signals::Signal[Double], more : signals::Signal[Bool]) -> View {
+  a.box(fn(v : View) {
+    v.width(120.0).height(80.0).bg(0xFF2266AAL) |> ignore
+    v.box(fn(inner : View) {
+      inner.width(100.0).height(60.0).bg(0xFF44AA66L) |> ignore
+      inner.box(fn(first : View) {
+        first.width(40.0).height(fn() { Some(tall.get()) }).bg(0xFFAA4422L) |> ignore
+      })
+      |> ignore
+      inner.show(fn() { more.get() }, fn(second : View) {
+        second.width(30.0).height(12.0).bg(0xFF8844AAL) |> ignore
+      }, at_once=true)
+    })
+    |> ignore
+  })
+}
+
+test "park_mid_layout: parked by what lays out alone after it laid it out, what it holds placed where it is taken in" {
+  let tall = signals::signal(10.0)
+  let more = signals::signal(false)
+  let t = Tree::new(fn(_ : View) { () }, time=fn() { 0.0 })
+  let x = t.root().box(fn(x : View) {
+    x.width(200.0).height(100.0).bg(0xFF111111L).lays_out_alone() |> ignore
+  })
+  let a = x.slot("a")
+  let b = t.root().slot("b")
+  let v = park_mid_held(a, tall, more)
+  t.frame(300.0, 400.0)
+  park_mid_assert(park_mid_faults(t, v) == "", "first frame: \{park_mid_faults(t, v)}")
+  // (what lays out alone asked once it is laid out alone again: it parks `v` then, nothing placed by that layout yet)
+  let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let armed = signals::ref_new(true)
+  t.alone_asks.set(x.at, fn() {
+    if armed.v {
+      armed.v = false
+      wake.v = a.park(v)
+    }
+    false
+  })
+  more.set(true)
+  t.frame(300.0, 400.0)
+  park_mid_assert(!armed.v, "parked as it was laid out alone")
+  park_mid_assert(v.parent() is None, "parked")
+  b.take_in(v)
+  wake.v()
+  t.frame(300.0, 400.0)
+  park_mid_assert(park_mid_faults(t, v) == "", "taken in elsewhere: \{park_mid_faults(t, v)}")
+  t.dispose()
+}
+
+test "park_mid_layout: one placed before and laid out anew as it is parked, placed by that layout where it is taken in" {
+  let tall = signals::signal(10.0)
+  let more = signals::signal(true)
+  let t = Tree::new(fn(_ : View) { () }, time=fn() { 0.0 })
+  let x = t.root().box(fn(x : View) {
+    x.width(200.0).height(100.0).bg(0xFF111111L).lays_out_alone() |> ignore
+  })
+  let a = x.slot("a")
+  let b = t.root().slot("b")
+  let v = park_mid_held(a, tall, more)
+  t.frame(300.0, 400.0)
+  park_mid_assert(park_mid_faults(t, v) == "", "first frame: \{park_mid_faults(t, v)}")
+  let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let armed = signals::ref_new(true)
+  t.alone_asks.set(x.at, fn() {
+    if armed.v {
+      armed.v = false
+      wake.v = a.park(v)
+    }
+    false
+  })
+  // (both leaves placed already: the first grows, the second moves down by it)
+  tall.set(30.0)
+  t.frame(300.0, 400.0)
+  park_mid_assert(!armed.v, "parked as it was laid out alone")
+  b.take_in(v)
+  wake.v()
+  t.frame(300.0, 400.0)
+  park_mid_assert(park_mid_faults(t, v) == "", "taken in elsewhere: \{park_mid_faults(t, v)}")
+  t.dispose()
+}
+
+test "park_mid_layout: parked by what is made in a room as all of it is laid out, what it holds placed where it is taken in" {
+  let tall = signals::signal(10.0)
+  let more = signals::signal(false)
+  let armed = signals::signal(false)
+  let t = Tree::new(fn(_ : View) { () }, time=fn() { 0.0 })
+  let p = t.root().box(fn(p : View) {
+    p.width(200.0).height(100.0).bg(0xFF111111L) |> ignore
+  })
+  let a = p.slot("a")
+  let b = t.root().slot("b")
+  let v = park_mid_held(a, tall, more)
+  let wake : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let parked = signals::ref_new(false)
+  // (inside a fixed box after `p` in the column: made in its room as the layout comes to it, `p` and what it holds
+  // laid out by then)
+  let q = t.root().box(fn(q : View) {
+    q.width(200.0).height(100.0) |> ignore
+  })
+  q.show(fn() { armed.get() }, fn(s : View) {
+    s.by_room(fn(_ : View, _ : Room) {
+      if !parked.v {
+        parked.v = true
+        wake.v = a.park(v)
+      }
+    })
+    |> ignore
+  }, at_once=true)
+  t.frame(300.0, 400.0)
+  park_mid_assert(park_mid_faults(t, v) == "", "first frame: \{park_mid_faults(t, v)}")
+  more.set(true)
+  armed.set(true)
+  t.frame(300.0, 400.0)
+  park_mid_assert(parked.v, "parked as all of it was laid out")
+  park_mid_assert(v.parent() is None, "parked")
+  b.take_in(v)
+  wake.v()
+  t.frame(300.0, 400.0)
+  park_mid_assert(park_mid_faults(t, v) == "", "taken in elsewhere: \{park_mid_faults(t, v)}")
+  t.dispose()
+}
