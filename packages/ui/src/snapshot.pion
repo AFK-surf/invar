@@ -21,6 +21,15 @@ let snapshot_src_prefix : String = "invar://frame-snapshot/"
 let snapshot_id_min : Int = 1048576
 let snapshot_id_max : Int = 2097151
 
+// The band split in two: pictures of the window's frame shown (`capture_frame_snapshot`) take
+// `[1_048_576, 1_572_863]`, the only layers a host draws with the window's adaptive glass and bare words' state (read
+// only); pictures of a subtree (`capture_subtree_snapshot`, `capture_node_snapshot`) take `[1_572_864, 2_097_151]`,
+// drawn stateless as any other layer, at whatever size (the hosts' MB_FRAME_SNAP_ID_MIN / MB_FRAME_SNAP_ID_MAX).
+let frame_snapshot_id_min : Int = 1048576
+let frame_snapshot_id_max : Int = 1572863
+let view_snapshot_id_min : Int = 1572864
+let view_snapshot_id_max : Int = 2097151
+
 // Kept across frames until released explicitly (`FrameSnapshot::release`), on owning-view unmount
 // (`FrameSnapshot::bind`), on owning-window close (`window_gone`), or on run reset (`reset_globals` /
 // `Tester::end_run` / `images_reset`).
@@ -32,6 +41,8 @@ let snapshot_layer_ids : collections::OrderedMap[String, Int] = collections::ord
 let snapshot_window_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_next_id : signals::Ref[Int] = signals::ref_new(1048576)
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
+let view_snapshot_next_id : signals::Ref[Int] = signals::ref_new(1572864)
 let snapshot_warn_threshold : Int = 8
 
 fn is_snapshot_src(src : String) -> Bool {
@@ -48,12 +59,18 @@ fn snapshot_entry(src : String) -> Option[ImageEntry] {
   snapshot_entries.get(src)
 }
 
-fn alloc_snapshot_layer_id() -> Option[Int] {
-  let span = snapshot_id_max - snapshot_id_min + 1
+/// A layer id for a picture free in its band: of the window's frame shown (`frame`), else of a subtree.
+fn alloc_snapshot_layer_id(frame~ : Bool) -> Option[Int] {
+  let (lo, hi, next) = if frame {
+    (frame_snapshot_id_min, frame_snapshot_id_max, snapshot_next_id)
+  } else {
+    (view_snapshot_id_min, view_snapshot_id_max, view_snapshot_next_id)
+  }
+  let span = hi - lo + 1
   let mut tries = 0
   while tries < span {
-    let id = snapshot_next_id.v
-    snapshot_next_id.v = if id >= snapshot_id_max { snapshot_id_min } else { id + 1 }
+    let id = if next.v < lo || next.v > hi { lo } else { next.v }
+    next.v = if id >= hi { lo } else { id + 1 }
     let key = snapshot_src_prefix + id.to_string()
     if !snapshot_entries.contains(key) {
       return Some(id)
@@ -217,7 +234,7 @@ pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
   }
   let phys_w = dmax(1.0, (w * scale).round()).to_int()
   let phys_h = dmax(1.0, (h * scale).round()).to_int()
-  let layer_id = match alloc_snapshot_layer_id() {
+  let layer_id = match alloc_snapshot_layer_id(frame=true) {
     Some(id) => id
     Option::None => return Option::None
   }
@@ -246,6 +263,8 @@ pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
     i += 1
   }
   if !hostapi::layer_render(layer_id, phys_w, phys_h, scale, buf, total) {
+    // (what a host made of it before it failed let go: none left behind under an id no picture holds)
+    hostapi::layer_destroy(layer_id)
     return Option::None
   }
   Some(register_snapshot_layer(layer_id, w, h, phys_w, phys_h, scale))
@@ -266,7 +285,7 @@ fn snapshot_paint_tree_to_layer(
   }
   let phys_w = dmax(1.0, (w * sc).round()).to_int()
   let phys_h = dmax(1.0, (h * sc).round()).to_int()
-  let layer_id = match alloc_snapshot_layer_id() {
+  let layer_id = match alloc_snapshot_layer_id(frame=false) {
     Some(id) => id
     Option::None => return Option::None
   }
@@ -369,6 +388,8 @@ fn snapshot_paint_tree_to_layer(
   shot_waits.v = saved_shot_waits
 
   if !hostapi::layer_render(layer_id, phys_w, phys_h, sc, buf, total) {
+    // (what a host made of it before it failed let go: none left behind under an id no picture holds)
+    hostapi::layer_destroy(layer_id)
     return Option::None
   }
   Some(register_snapshot_layer(layer_id, w, h, phys_w, phys_h, sc, complete=complete))

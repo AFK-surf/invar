@@ -58,6 +58,10 @@ pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false, 
   if wid <= 0 {
     return -1
   }
+  // (over no opaque ground: what is drawn there shows what is under it)
+  if clear_bg {
+    window_clear_ids.set(wid, true)
+  }
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
@@ -80,6 +84,10 @@ pub fn embed_attach_texture(
   let wid = hostapi::embed_attach_texture(pw, ph, scale, clear_bg)
   if wid <= 0 {
     return -1
+  }
+  // (over no opaque ground: what is drawn there shows what is under it)
+  if clear_bg {
+    window_clear_ids.set(wid, true)
   }
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v

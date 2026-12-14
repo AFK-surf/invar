@@ -137,6 +137,11 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
+  // (its ground transparent, or cut round by the host, as the host was told it: what is drawn there over no opaque
+  // ground)
+  if window_open_arg_clear(open_arg) {
+    window_clear_ids.set(wid, true)
+  }
   windows_beside.set(wid, shows)
   windows_ever_beside.v = true
   window_state_opened(wid)
@@ -254,6 +259,37 @@ pub fn window_open_spec(spec : WindowSpec) -> Int {
   let shows = if spec.what != "" { spec.what } else { said }
   window_open_register(said, shows, "window_open_spec")
 }
+
+///|
+/// Whether a window opened as `open_arg` says (window_open_spec's JSON, or window_open_here's what where it is such an
+/// object) is over no opaque ground, as the hosts take it: `"clear"` where said, else a `"panel"`'s (a panel clear by
+/// default); or cut round by the host (`"cornerRadius"` above 0).
+fn window_open_arg_clear(open_arg : String) -> Bool {
+  if !open_arg.starts_with("{") {
+    return false
+  }
+  match codec::parse_json(open_arg) {
+    Ok(.Object(o)) => {
+      let clear = match o.get("clear") {
+        Some(.True) => true
+        Some(.False) => false
+        _ => o.get("panel") is Some(.True)
+      }
+      let round = match o.get("cornerRadius") {
+        Some(.Number(r, _)) => r > 0.0
+        _ => false
+      }
+      clear || round
+    }
+    _ => false
+  }
+}
+
+///|
+/// The windows beside the first opened over no opaque ground (window_open_arg_clear; an embedded surface on a clear
+/// ground, embed_attach's `clear_bg`), till they are gone (window_gone, window_close_inner) or the run is reset.
+// invar-process-global: process-wide wid -> transparent ground, kept in lockstep with windows_beside
+let window_clear_ids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
 ///|
 /// Re-export of `hostapi::WindowLevel` for desktop overlay stacking control (`window_set_level`).
@@ -555,6 +591,8 @@ fn window_gone(wid : Int) -> Unit {
   window_tree_unregister_wid(wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)
+  window_clear_ids.remove(wid)
+  hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
   shader_clear_window(wid)
   mic_clear_window(wid)

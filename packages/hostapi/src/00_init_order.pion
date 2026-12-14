@@ -106,6 +106,11 @@ pub let view_tex_base : Int = 8388608
 
 let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
+///|
+/// The windows the host took a translucent backdrop for (set_window_backdrop, said of the window the host has in place:
+/// window_current), by id: their ground not opaque. None said by a new host (set_host).
+let window_backdrop_by_id : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
 let b64url_chars : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 let op_told : Int = 15

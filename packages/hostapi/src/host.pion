@@ -1040,6 +1040,7 @@ pub fn set_host(h : Host) -> Unit {
   turnable_now.set(false)
   // (a new host has been handed nothing)
   nav_said.v = Option::None
+  window_backdrop_by_id.clear()
 }
 
 ///|
@@ -1074,7 +1075,31 @@ pub fn window_setup(min_w : Double, min_h : Double, w : Double, h : Double, inse
 /// for main-window creation; call `window_backdrop_supported()` after startup to confirm live composition support.
 /// In-window `lg` glass widgets sample only pixels painted inside the window, not the OS-composited desktop behind it.
 pub fn set_window_backdrop(material : WindowBackdrop) -> Bool {
-  current.v.set_window_backdrop(material)
+  // (the window the host puts it on: the one it has in place)
+  let wid = window_current()
+  let took = current.v.set_window_backdrop(material)
+  if took {
+    if material == WindowBackdrop::None {
+      window_backdrop_by_id.remove(wid)
+    } else {
+      window_backdrop_by_id.set(wid, true)
+    }
+  }
+  took
+}
+
+///|
+/// Whether window `wid` of this run (0 the first) shows a translucent backdrop the host took (set_window_backdrop with
+/// a material other than None, said while the host had it in place: window_current): what is drawn there over no
+/// opaque ground.
+pub fn window_backdrop_active(wid : Int) -> Bool {
+  window_backdrop_by_id.contains(wid)
+}
+
+///|
+/// Window `wid` gone: its backdrop forgotten.
+pub fn window_backdrop_forget(wid : Int) -> Unit {
+  window_backdrop_by_id.remove(wid)
 }
 
 ///|

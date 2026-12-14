@@ -1,9 +1,18 @@
+import "hostapi"
 import "paint"
 import "signals"
 import "view"
 
 // A change of theme asked again while one spreads (reveal.pion reveal_from): the window as it was is never kept of a
 // frame that already drew one under it, so what a frame draws and the glass it captures stay those of one reveal.
+// The tests up to rr_snap_* are of a host that keeps no pictures on the GPU (rr_no_layers: the old frame's instances
+// drawn again); those after, of one that does (the old frame a picture drawn over the window as it is).
+
+///|
+/// The host keeps no pictures on the GPU (hostapi::layer_supported false): the old frame drawn again, as instances.
+fn rr_no_layers() -> Unit {
+  hostapi::host_ext().layer_supported = fn() { false }
+}
 
 ///|
 fn rr_check(ok : Bool, what : String) -> Unit {
@@ -26,6 +35,13 @@ fn rr_tester(dark : signals::Ref[Bool]) -> Tester {
       let _ = c.box(w=Size::Px(120.0), h=Size::Px(40.0), radius=20.0, glass=paint::Glass::liquid(blur=4.0), fn() { () })
     })
   }, w=300.0, h=200.0, platform=0, time=0.0)
+  |> rr_without_layers
+}
+
+///|
+fn rr_without_layers(t : Tester) -> Tester {
+  rr_no_layers()
+  t
 }
 
 ///|
@@ -295,6 +311,7 @@ test "reveal_from: another window's frame between a pick let go and the next kee
       let _ = c.box(w=Size::Px(120.0), h=Size::Px(40.0), radius=20.0, glass=paint::Glass::liquid(blur=4.0), fn() { () })
     })
   }, w=300.0, h=200.0, platform=0, time=0.0, windows_beside=true)
+  rr_no_layers()
   let side_dark = signals::signal(false)
   set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
   let wid_b = window_open_here("secondary")
@@ -330,6 +347,7 @@ test "reveal_from: a reveal in one window draws nothing of it in another" {
   let dark = signals::signal(false)
   let side_dark = signals::signal(false)
   let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=0, time=0.0, windows_beside=true)
+  rr_no_layers()
   set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
   let wid_b = window_open_here("secondary")
   rr_check(wid_b > 0, "the second window opens")
@@ -371,5 +389,546 @@ test "reveal_from: a reveal in one window draws nothing of it in another" {
   rr_check(spreads_b3 && kept_b3 == b1 && b3 == 2 * b1, "the second spreads its own: \{b3}, kept \{kept_b3}")
   t.frame_at(500.0)
   rr_check(reveal_spreading() && rr_ninst() == 2 * n1 && g().reveal.floats == n1 * inst_size, "the first its own: \{rr_ninst()}")
+  t.dispose()
+}
+
+///|
+/// What the host is asked to keep and let go of on the GPU, in order: `r<id>:<count>` drawn, `d<id>` let go.
+fn rr_snap_log() -> Array[String] {
+  let log : Array[String] = []
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(id, pw, ph, sc, _inst, count) {
+    if id <= 0 || pw <= 0 || ph <= 0 || sc <= 0.0 {
+      return false
+    }
+    log.push("r\{id}:\{count}")
+    true
+  }
+  ext.layer_destroy = fn(id) { log.push("d\{id}") }
+  log
+}
+
+///|
+/// A window as rr_tester's, its host keeping pictures on the GPU (what it draws and lets go of logged).
+fn rr_snap_tester(dark : signals::Ref[Bool]) -> (Tester, Array[String]) {
+  let t = Tester::new(fn(c : Ctx) {
+    let ground = if dark.v { 0x111111FFL } else { 0xEEEEEEFFL }
+    let ink = if dark.v { 0x3355AAFFL } else { 0xAA5533FFL }
+    let _ = c.box(w=Size::Px(300.0), h=Size::Px(200.0), bg=ground, gap=6.0, glass_group=true, fn() {
+      for _ in 0..<4 {
+        let _ = c.box(w=Size::Px(80.0), h=Size::Px(24.0), bg=ink, radius=6.0, fn() { () })
+      }
+      let _ = c.box(w=Size::Px(120.0), h=Size::Px(40.0), radius=20.0, glass=paint::Glass::liquid(blur=4.0), fn() { () })
+    })
+  }, w=300.0, h=200.0, platform=0, time=0.0)
+  (t, rr_snap_log())
+}
+
+///|
+/// The clips of the frame's first `n` instances (their rects, rounded shapes and cut out shapes: 16-19, 24-31, 40-51,
+/// 60-63), each instance's in a row.
+fn rr_clips(n : Int) -> Array[Float] {
+  let out : Array[Float] = []
+  let a = g().inst
+  for i in 0..<n {
+    let b = i * inst_size
+    for k in 16..<20 {
+      out.push(a[b + k])
+    }
+    for k in 24..<32 {
+      out.push(a[b + k])
+    }
+    for k in 40..<52 {
+      out.push(a[b + k])
+    }
+    for k in 60..<64 {
+      out.push(a[b + k])
+    }
+  }
+  out
+}
+
+///|
+/// Whether the frame's last instance is the picture kept of the window as it was (`snap`): a picture the window's size,
+/// its texture the picture's, a circle cut out of it (a negative corner on its cut out shape).
+fn rr_last_is_snap(snap : FrameSnapshot) -> Bool {
+  let n = g().ninst
+  if n == 0 {
+    return false
+  }
+  let a = g().inst
+  let b = (n - 1) * inst_size
+  a[b + 5] == 4.0f &&
+  a[b + 20] == (hostapi::layer_tex_base + snap.layer_id()).to_float() &&
+  a[b + 44] < 0.0f &&
+  a[b] == 0.0f &&
+  a[b + 1] == 0.0f &&
+  a[b + 2] == 300.0f &&
+  a[b + 3] == 200.0f &&
+  a[b + 12] == 0.0f &&
+  a[b + 13] == 0.0f &&
+  a[b + 14] == 1.0f &&
+  a[b + 15] == 1.0f
+}
+
+///|
+fn rr_snap() -> FrameSnapshot {
+  match g().reveal.snap {
+    Some(s) => s
+    Option::None => abort("reveal_retrigger: a picture kept")
+  }
+}
+
+test "rr_snap: one pick draws the window whole and uncut under one picture of the old frame, then the window alone" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  rr_check(n1 > 0 && g1 > 0, "the window draws and captures glass (\{n1}, \{g1})")
+  rr_pick(t, dark, 20.0, 20.0)
+  let snap = rr_snap()
+  rr_check(log.length() == 1 && log[0] == "r\{snap.layer_id()}:\{n1 + 1}", "the frame painted last drawn once, its ground first: \{rr_said(log)}")
+  rr_check(snapshot_live_count() == 1, "one picture kept")
+  t.frame_at(32.0)
+  rr_check(reveal_spreading(), "set out in the frame drawn in the other theme")
+  rr_check(rr_ninst() == n1 + 1, "the window as it is and the picture: \{rr_ninst()} vs \{n1} + 1")
+  rr_check(rr_runs() == g1, "the glass captured once, as the window alone does: \{rr_runs()} vs \{g1}")
+  rr_check(rr_last_is_snap(snap), "the picture last, a circle cut out of it")
+  let mid_clips = rr_clips(n1)
+  t.frame_at(32.0 + 300.0)
+  rr_check(reveal_spreading() && rr_ninst() == n1 + 1 && rr_runs() == g1, "at 300 ms the same: \{rr_ninst()} / \{rr_runs()}")
+  rr_check(rr_last_is_snap(snap) && snapshot_live_count() == 1, "the same picture over it")
+  rr_check(rr_clips(n1) == mid_clips, "the window as it is cut the same as the circle grows")
+  t.frame_at(32.0 + reveal_ms + 1.0)
+  rr_check(!reveal_spreading() && !g().reveal.on, "let go once reveal_ms is over")
+  rr_check(rr_ninst() == n1 && rr_runs() == g1, "the window alone: \{rr_ninst()} / \{rr_runs()}")
+  rr_check(snapshot_live_count() == 0 && !snap.is_live(), "the picture let go")
+  rr_check(log.length() == 2 && log[1] == "d\{snap.layer_id()}", "let go on the host: \{rr_said(log)}")
+  // (the window as it is drawn whole: what it drew under the picture cut by nothing the picture brought)
+  rr_check(rr_clips(n1) == mid_clips, "the window under the picture uncut, as it is drawn alone")
+  t.dispose()
+}
+
+test "rr_snap: ten picks while it spreads each set out again from a picture of the frame as it showed, one kept" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  let mut at = 32.0
+  for i in 0..<10 {
+    at = at + 64.0
+    t.frame_at(at)
+    rr_check(reveal_spreading(), "spreading before pick \{i}")
+    let before = rr_snap()
+    let seen = log.length()
+    rr_pick(t, dark, 30.0 + 25.0 * i.to_double(), 180.0 - 15.0 * i.to_double())
+    let after = rr_snap()
+    rr_check(after.layer_id() != before.layer_id(), "a new picture at pick \{i}")
+    // (the frame painted last, the picture before in it, drawn into the new one before the one before is let go)
+    rr_check(
+      log.length() == seen + 2 &&
+      log[seen] == "r\{after.layer_id()}:\{n1 + 2}" &&
+      log[seen + 1] == "d\{before.layer_id()}",
+      "drawn, then the one before let go, at pick \{i}: \{rr_said(log)}",
+    )
+    rr_check(snapshot_live_count() == 1, "one picture kept at pick \{i}: \{snapshot_live_count()}")
+    at = at + 16.0
+    t.frame_at(at)
+    rr_check(reveal_spreading(), "spreading again at once after pick \{i}")
+    rr_check(rr_ninst() == n1 + 1, "the window and one picture at pick \{i}: \{rr_ninst()} vs \{n1} + 1")
+    rr_check(rr_runs() == g1, "the glass captured once at pick \{i}: \{rr_runs()} vs \{g1}")
+    rr_check(rr_last_is_snap(after) && snapshot_live_count() <= 1, "the new picture over it at pick \{i}")
+  }
+  t.frame_at(at + reveal_ms + 1.0)
+  rr_check(!g().reveal.on && rr_ninst() == n1 && rr_runs() == g1, "the window alone after: \{rr_ninst()}")
+  rr_check(snapshot_live_count() == 0, "nothing kept after: \{snapshot_live_count()}")
+  t.dispose()
+}
+
+test "rr_snap: picked again in the same frame keeps the picture drawn, drawing none more" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  let snap = rr_snap()
+  reveal_from(200.0, 120.0, dark=fn() { dark.v })
+  reveal_from(150.0, 60.0, dark=fn() { dark.v })
+  rr_check(log.length() == 1 && rr_snap().layer_id() == snap.layer_id(), "drawn once: \{rr_said(log)}")
+  rr_check(g().reveal.x == 150.0 && g().reveal.y == 60.0, "from where it was asked last")
+  rr_check(snapshot_live_count() == 1, "one kept")
+  dark.v = !dark.v
+  t.stepped()
+  t.frame_at(32.0)
+  rr_check(reveal_spreading() && rr_ninst() == n1 + 1 && rr_last_is_snap(snap), "spreads from it")
+  rr_check(log.length() == 1, "still drawn once: \{rr_said(log)}")
+  // asked with the theme kept, frames after it: the picture drawn anew of the frame painted last, the one before let go
+  t.frame_at(32.0 + reveal_ms + 1.0)
+  rr_check(snapshot_live_count() == 0 && log.length() == 2, "let go when over: \{rr_said(log)}")
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  t.stepped()
+  t.frame_at(32.0 + reveal_ms + 17.0)
+  rr_check(g().reveal.on && !reveal_spreading() && rr_ninst() == n1, "asked, not set out, the window alone")
+  let kept = rr_snap()
+  reveal_from(40.0, 40.0, dark=fn() { dark.v })
+  rr_check(rr_snap().layer_id() != kept.layer_id() && !kept.is_live() && snapshot_live_count() == 1, "the frame since drawn anew, one kept")
+  t.frame_at(32.0 + reveal_ms + reveal_wait_most + 40.0)
+  rr_check(!g().reveal.on && snapshot_live_count() == 0, "let go once it waited too long")
+  t.dispose()
+}
+
+test "rr_snap: the window resized while it spreads lets the picture go and draws the window alone" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(182.0)
+  let snap = rr_snap()
+  rr_check(reveal_spreading() && snapshot_live_count() == 1, "spreading")
+  t.resize(320.0, 220.0)
+  rr_check(!g().reveal.on && snapshot_live_count() == 0 && !snap.is_live(), "let go: \{snapshot_live_count()}")
+  rr_check(log[log.length() - 1] == "d\{snap.layer_id()}", "let go on the host: \{rr_said(log)}")
+  let n = g().ninst
+  let a = g().inst
+  let mut pictured = false
+  for i in 0..<n {
+    if a[i * inst_size + 5] == 4.0f {
+      pictured = true
+    }
+  }
+  rr_check(!pictured, "no picture drawn")
+  t.dispose()
+}
+
+test "rr_snap: a reveal in one window keeps its picture there alone, let go as that window closes" {
+  let dark = signals::signal(false)
+  let side_dark = signals::signal(false)
+  let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=0, time=0.0, windows_beside=true)
+  let log = rr_snap_log()
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_b = window_open_here("secondary")
+  rr_check(wid_b > 0, "the second window opens")
+  // (each frame of the Tester's draws the second window too, at the fake host's size for it)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let (b1, _, _, _) = rr_in(wid_b)
+  rr_check(n1 >= 1 && b1 >= 1, "both draw: \{n1} / \{b1}")
+  // picked in the second window
+  in_window(wid_b, fn() {
+    reveal_from(10.0, 10.0, dark=fn() { side_dark.get() })
+    side_dark.set(true)
+    test_stepped()
+  })
+  rr_check(snapshot_live_count() == 1 && log.length() == 1, "one picture, of the second window: \{rr_said(log)}")
+  t.frame_at(32.0)
+  t.frame_at(200.0)
+  let (b2, spreads_b, on_b, _) = rr_in(wid_b)
+  rr_check(spreads_b && on_b && b2 == b1 + 1, "the second spreads, its tree and the picture: \{b2} vs \{b1}")
+  rr_check(!g().reveal.on && rr_ninst() == n1 && reveal_layers(g()) is Option::None, "the first draws itself alone: \{rr_ninst()}")
+  rr_check(snapshot_live_count() == 1, "the second's kept: \{rr_said(log)}")
+  // the first window picked: its own reveal, its own picture
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  dark.set(true)
+  t.stepped()
+  t.frame_at(216.0)
+  rr_check(reveal_spreading() && rr_ninst() == n1 + 1 && snapshot_live_count() == 2, "the first its own: \{rr_ninst()} vs \{n1}, \{rr_said(log)}")
+  rr_check(reveal_layers(g()) is Option::None, "the first window's tree drawn as with none")
+  rr_check(rr_last_is_snap_in(rr_snap(), 200.0, 120.0), "the first's picture over all of its frame")
+  let (b3, spreads_b3, _, _) = rr_in(wid_b)
+  rr_check(spreads_b3 && b3 == b1 + 1, "the second spreads on, its own: \{b3}")
+  // the second window closed: its picture let go with it, the first's kept
+  window_close_here(wid_b)
+  rr_check(snapshot_live_count() == 1 && g().reveal.on, "the second's let go, the first's kept: \{snapshot_live_count()}")
+  t.frame_at(232.0)
+  rr_check(reveal_spreading() && rr_ninst() == n1 + 1, "the first spreads on")
+  t.frame_at(216.0 + reveal_ms + 1.0)
+  rr_check(snapshot_live_count() == 0 && rr_ninst() == n1, "all let go")
+  t.dispose()
+}
+
+///|
+/// rr_last_is_snap for a window `w` by `h`.
+fn rr_last_is_snap_in(snap : FrameSnapshot, w : Double, h : Double) -> Bool {
+  let n = g().ninst
+  let a = g().inst
+  let b = (n - 1) * inst_size
+  n > 0 &&
+  a[b + 5] == 4.0f &&
+  a[b + 20] == (hostapi::layer_tex_base + snap.layer_id()).to_float() &&
+  a[b + 44] < 0.0f &&
+  a[b + 2] == w.to_float() &&
+  a[b + 3] == h.to_float()
+}
+
+///|
+fn rr_said(log : Array[String]) -> String {
+  let mut s = ""
+  for e in log {
+    s = s + e + " "
+  }
+  s
+}
+
+test "rr_snap: asked in a window at rest with the theme kept, a frame comes at once and the picture is let go once it waited too long" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  // (nothing else asks for a frame: the window at rest, the theme kept)
+  t.frame_at(400.0)
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  let snap = rr_snap()
+  rr_check(snapshot_live_count() == 1, "a picture kept")
+  rr_check(frame_watch_of().is_stale(), "a frame built anew is owed at once")
+  let first = t.wanted_next()
+  rr_check(first <= 400.0 + 17.0, "the frame asked for at once: \{first}")
+  t.frame_at(first)
+  rr_check(g().reveal.on && !reveal_spreading() && rr_ninst() == n1, "asked, not set out, the window alone")
+  // (only what the app asks for from here: its wake to let the reveal go)
+  let wake = t.wanted_next()
+  rr_check(wake > first && wake <= 400.0 + reveal_wait_most + 20.0, "a wake asked for as it would wait too long: \{wake}")
+  t.frame_at(wake)
+  rr_check(!g().reveal.on && snapshot_live_count() == 0 && !snap.is_live(), "let go at that wake")
+  rr_check(log[log.length() - 1] == "d\{snap.layer_id()}", "let go on the host: \{rr_said(log)}")
+  t.dispose()
+}
+
+test "rr_snap: a host that fails to draw the picture lets its layer go and the old frame is drawn again instead" {
+  let dark = signals::ref_new(false)
+  let (t, log) = rr_snap_tester(dark)
+  let ext = hostapi::host_ext()
+  let tried : Array[Int] = []
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, count) {
+    tried.push(id)
+    log.push("r\{id}:\{count}")
+    false
+  }
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  rr_pick(t, dark, 20.0, 20.0)
+  rr_check(tried.length() == 1 && log.length() == 2 && log[1] == "d\{tried[0]}", "drawn, failed, let go: \{rr_said(log)}")
+  rr_check(snapshot_live_count() == 0 && g().reveal.snap is Option::None, "no picture kept")
+  rr_check(g().reveal.on && g().reveal.floats == n1 * inst_size, "the old frame kept to be drawn again")
+  t.frame_at(32.0)
+  t.frame_at(332.0)
+  rr_check(reveal_spreading() && rr_ninst() == 2 * n1, "drawn again under the new: \{rr_ninst()}")
+  t.dispose()
+}
+
+test "rr_snap: in a browser, a window beside the page draws the old frame again, the page's own a picture" {
+  let dark = signals::signal(false)
+  let side_dark = signals::signal(false)
+  let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=4, time=0.0, windows_beside=true)
+  let log = rr_snap_log()
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_b = window_open_here("secondary")
+  rr_check(wid_b > 0, "the second window opens")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let (b1, _, _, _) = rr_in(wid_b)
+  in_window(wid_b, fn() {
+    reveal_from(10.0, 10.0, dark=fn() { side_dark.get() })
+    side_dark.set(true)
+    test_stepped()
+  })
+  rr_check(log.length() == 0 && snapshot_live_count() == 0, "no layer drawn for the window beside: \{rr_said(log)}")
+  let (_, _, on_b, kept_b) = rr_in(wid_b)
+  rr_check(on_b && kept_b == b1, "its old frame kept to be drawn again: \{kept_b}")
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  dark.set(true)
+  t.stepped()
+  rr_check(log.length() == 1 && snapshot_live_count() == 1, "the page's own window a picture: \{rr_said(log)}")
+  t.frame_at(32.0)
+  t.frame_at(200.0)
+  rr_check(reveal_spreading() && rr_ninst() == n1 + 1, "the page's spreads over its picture: \{rr_ninst()}")
+  let (b2, spreads_b, _, _) = rr_in(wid_b)
+  rr_check(spreads_b && b2 == 2 * b1, "the window beside spreads its old frame drawn again: \{b2} vs \{b1}")
+  t.dispose()
+}
+
+test "rr_snap: what lies over all of the page (a translucent scrim over the layers) is under the picture, drawn once outside the circle" {
+  let dark = signals::ref_new(false)
+  let t = Tester::new(fn(c : Ctx) {
+    let ground = if dark.v { 0x111111FFL } else { 0xEEEEEEFFL }
+    let _ = c.box(w=Size::Px(300.0), h=Size::Px(200.0), bg=ground, fn() {
+      let _ = c.box(w=Size::Px(80.0), h=Size::Px(24.0), bg=0xAA5533FFL, radius=6.0, fn() { () })
+    })
+    // (a scrim of half black over all of it, the layers over the page too: Stratum::OverLayers, painted at the frame's
+    // end)
+    let scrim = c.layer(fn() {
+      let _ = c.box(w=Size::Px(300.0), h=Size::Px(60.0), bg=0x00000080L, fn() { () })
+    })
+    c.stratum(scrim, Stratum::OverLayers)
+  }, w=300.0, h=200.0, platform=0, time=0.0)
+  let log = rr_snap_log()
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let scrim_at = fn() {
+    let a = g().inst
+    let mut at = -1
+    for i in 0..<g().ninst {
+      let b = i * inst_size
+      if a[b + 5] == 0.0f && a[b + 3] == 60.0f && a[b + 11] < 0.6f && a[b + 11] > 0.4f {
+        at = i
+      }
+    }
+    at
+  }
+  rr_check(scrim_at() >= 0, "the scrim drawn")
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(182.0)
+  rr_check(reveal_spreading() && rr_last_is_snap(rr_snap()), "the picture last: \{rr_said(log)}")
+  let s = scrim_at()
+  rr_check(s >= 0 && s < g().ninst - 1, "the scrim under the picture (the picture holds it as it showed): \{s} of \{g().ninst}")
+  t.dispose()
+}
+
+///|
+/// A window drawn at 0 and 16, then at rest till 5000 (no frame), the theme picked then: the reveal waits for its theme
+/// from the moment it is picked, not from the frame drawn last, and sets out in the frame after.
+fn rr_after_rest(t : Tester, dark : signals::Ref[Bool]) -> Unit {
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  t.advance(5000.0 - 16.0)
+  rr_pick(t, dark, 20.0, 20.0)
+  rr_check(g().reveal.on, "asked")
+  t.frame_at(5016.0)
+  rr_check(reveal_spreading(), "set out after a rest longer than reveal_wait_most, not let go")
+}
+
+test "rr_snap: picked after the window was at rest longer than reveal_wait_most, it sets out over the picture" {
+  let dark = signals::ref_new(false)
+  let (t, _) = rr_snap_tester(dark)
+  rr_after_rest(t, dark)
+  rr_check(snapshot_live_count() == 1 && rr_last_is_snap(rr_snap()), "over its picture")
+  t.dispose()
+}
+
+test "reveal_from: picked after the window was at rest longer than reveal_wait_most, it sets out over the old frame drawn again" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  rr_after_rest(t, dark)
+  rr_check(g().reveal.snap is Option::None && g().reveal.floats > 0, "the old frame drawn again")
+  t.dispose()
+}
+
+test "rr_snap: a window over no opaque ground (transparent beside the first, or a translucent backdrop) draws the old frame again" {
+  let dark = signals::signal(false)
+  let side_dark = signals::signal(false)
+  let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=0, time=0.0, windows_beside=true)
+  let log = rr_snap_log()
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_b = window_open_spec(WindowSpec::new(what="panel", clear=true))
+  rr_check(wid_b > 0, "the transparent window opens")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let (b1, _, _, _) = rr_in(wid_b)
+  in_window(wid_b, fn() { reveal_from(10.0, 10.0, dark=fn() { side_dark.get() }) })
+  let (_, _, on_b, kept_b) = rr_in(wid_b)
+  rr_check(log.length() == 0 && on_b && kept_b == b1, "no layer for the transparent window, its old frame kept: \{rr_said(log)}")
+  // the first window under a translucent backdrop, then an opaque one again
+  t.set_window_backdrop_supported(true)
+  rr_check(hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow), "the backdrop taken")
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  rr_check(log.length() == 0 && g().reveal.on && g().reveal.snap is Option::None, "no layer under a backdrop: \{rr_said(log)}")
+  rr_check(hostapi::set_window_backdrop(hostapi::WindowBackdrop::None), "the backdrop let go")
+  t.frame_at(32.0)
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  rr_check(log.length() == 1 && g().reveal.snap is Some(_), "a picture again: \{rr_said(log)}")
+  // (closed: forgotten as transparent)
+  window_close_here(wid_b)
+  rr_check(!window_clear_ids.contains(wid_b), "forgotten as it closes")
+  t.dispose()
+}
+
+test "rr_snap: a translucent backdrop is the window's the host had in place as it was said: that one draws its old frame again" {
+  let dark = signals::signal(false)
+  let side_dark = signals::signal(false)
+  let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=0, time=0.0, windows_beside=true)
+  t.set_window_backdrop_supported(true)
+  let log = rr_snap_log()
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_b = window_open_here("secondary")
+  rr_check(wid_b > 0, "the second window opens")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  // said with the app in the second window, the host having the first in place: the first's
+  t.fake.window_at = 0
+  in_window(wid_b, fn() {
+    rr_check(hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow), "the backdrop taken")
+  })
+  rr_check(hostapi::window_backdrop_active(0) && !hostapi::window_backdrop_active(wid_b), "the host's window in place's")
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  rr_check(log.length() == 0 && g().reveal.on && g().reveal.snap is Option::None, "the first draws its old frame again: \{rr_said(log)}")
+  in_window(wid_b, fn() { reveal_from(10.0, 10.0, dark=fn() { side_dark.get() }) })
+  rr_check(log.length() == 1 && snapshot_live_count() == 1, "the second a picture: \{rr_said(log)}")
+  hostapi::set_window_backdrop(hostapi::WindowBackdrop::None) |> ignore
+  rr_check(!hostapi::window_backdrop_active(0), "let go")
+  // the host having the second in place: the second's, the first's untouched
+  t.fake.window_at = wid_b
+  hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow) |> ignore
+  t.fake.window_at = 0
+  rr_check(hostapi::window_backdrop_active(wid_b) && !hostapi::window_backdrop_active(0), "the second's alone")
+  in_window(wid_b, fn() { reveal_from(30.0, 30.0, dark=fn() { side_dark.get() }) })
+  rr_check(log.length() == 2 && log[1].starts_with("d") && snapshot_live_count() == 0, "the second draws its old frame again: \{rr_said(log)}")
+  window_close_here(wid_b)
+  rr_check(!hostapi::window_backdrop_active(wid_b), "forgotten as it closes")
+  // asked, then a backdrop taken, then asked again before a frame: the picture kept let go, the old frame drawn again
+  t.frame_at(32.0)
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  rr_check(g().reveal.snap is Some(_) && snapshot_live_count() == 1, "a picture as it is asked")
+  hostapi::set_window_backdrop(hostapi::WindowBackdrop::UnderWindow) |> ignore
+  reveal_from(40.0, 40.0, dark=fn() { dark.get() })
+  rr_check(g().reveal.on && g().reveal.snap is Option::None && snapshot_live_count() == 0, "let go, the old frame kept instead")
+  t.dispose()
+}
+
+test "rr_snap: a window opened over no opaque ground by its JSON, or an embedded surface on a clear ground, draws its old frame again" {
+  let dark = signals::signal(false)
+  let side_dark = signals::signal(false)
+  let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=0, time=0.0, windows_beside=true)
+  let log = rr_snap_log()
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_raw = window_open_here("{\"what\":\"raw\",\"clear\":true}")
+  rr_check(wid_raw > 0 && window_clear_ids.contains(wid_raw), "opened as clear by its JSON")
+  let wid_round = window_open_here("{\"what\":\"round\",\"cornerRadius\":12}")
+  rr_check(wid_round > 0 && window_clear_ids.contains(wid_round), "cut round by its JSON")
+  let wid_plain = window_open_here("{\"what\":\"plain\"}")
+  rr_check(wid_plain > 0 && !window_clear_ids.contains(wid_plain), "an opaque one not")
+  let wid_p1 = window_open_spec(WindowSpec::new(what="p1", panel=true))
+  rr_check(wid_p1 > 0 && window_clear_ids.contains(wid_p1), "a panel clear where it says nothing of it")
+  let wid_p2 = window_open_here("{\"what\":\"p2\",\"panel\":true,\"clear\":false}")
+  rr_check(wid_p2 > 0 && !window_clear_ids.contains(wid_p2), "a panel said not clear is not")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  in_window(wid_raw, fn() { reveal_from(10.0, 10.0, dark=fn() { side_dark.get() }) })
+  rr_check(log.length() == 0, "no layer for the clear window: \{rr_said(log)}")
+  in_window(wid_plain, fn() { reveal_from(10.0, 10.0, dark=fn() { side_dark.get() }) })
+  rr_check(log.length() == 1, "a picture for the opaque one: \{rr_said(log)}")
+  in_window(wid_p1, fn() { reveal_from(10.0, 10.0, dark=fn() { side_dark.get() }) })
+  rr_check(log.length() == 1, "no layer for the clear panel: \{rr_said(log)}")
+  in_window(wid_p2, fn() { reveal_from(10.0, 10.0, dark=fn() { side_dark.get() }) })
+  rr_check(log.length() == 2, "a picture for the panel said not clear: \{rr_said(log)}")
+  // an embedded surface on a clear ground
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 9 })
+  let wid_e = embed_attach(ptr_null(), "embedded", clear_bg=true)
+  rr_check(wid_e == 9 && window_clear_ids.contains(wid_e), "the embedded surface on a clear ground: \{wid_e}")
+  embed_detach(wid_e)
+  rr_check(!window_clear_ids.contains(wid_e), "forgotten as it is detached")
   t.dispose()
 }
