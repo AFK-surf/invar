@@ -869,7 +869,7 @@ fn list_looks(c : Ctx) -> Unit {
         if dx != h.applied_x || dy != h.applied_y {
           h.head.blit_to(a, len=2, dst_offset=b)
           h.head.blit_to(a, len=4, src_offset=16, dst_offset=b + 16)
-          h.head.blit_to(a, len=36, src_offset=24, dst_offset=b + 24)
+          h.head.blit_to(a, len=inst_size - 24, src_offset=24, dst_offset=b + 24)
           list_put(a, b, moves, dx, dy, clip[0], clip[1], clip[2], clip[3])
           h.applied_x = dx
           h.applied_y = dy
