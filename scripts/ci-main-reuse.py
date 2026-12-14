@@ -10,10 +10,12 @@ A push to main may skip a job only when ALL of the following hold:
      conclusion is strictly `success` (`skipped` never qualifies).
   4. `compare/{before}...{head}` is a forward (`status == "ahead"`) diff
      with non-zero `before` and `< 300` files, and neither `filename` nor
-     `previous_filename` touches the workflow, this gate script, common
-     cache/build scripts, or the job's cache-key / core CAS-warmup paths.
+     `previous_filename` touches Tier 1 immediate-reseed paths: the workflow,
+     this gate script, common toolchain/cache/build scripts, job-specific
+     host/build scripts, non-test sources of the 8 high-fan-out core Pion CAS
+     packages, or platform-matching `packages/host/native/**` files.
   5. For jobs with rolling caches (all except `linux-static-js-java`), a
-     completed `push` run on `main` within the last 4 hours (14400s)
+     completed `push` run on `main` within the last 2 hours (7200s)
      actually executed the job with `conclusion == "success"` (non-skipped),
      inspecting at most the 4 most recent main runs within that window.
 
@@ -40,10 +42,12 @@ SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 DEFAULT_TOTAL_TIMEOUT_S = 15.0
 PER_REQUEST_MAX_TIMEOUT_S = 5.0
 PR_RUN_MAX_AGE_S = 86400  # 24 hours
-MAIN_CACHE_MAX_AGE_S = 14400  # 4 hours
+MAIN_CACHE_MAX_AGE_S = 7200  # 2 hours
 MAX_MAIN_RUNS_TO_INSPECT = 4
 
 COMMON_INVALIDATE = (
+    ".pion-rev",
+    "scripts/pion-rev.sh",
     "scripts/ci-main-reuse.py",
     "scripts/invar",
     "pion.toml",
@@ -56,89 +60,78 @@ COMMON_INVALIDATE = (
     "scripts/ci-macos-pkgs.py",
 )
 
-# Core transitive dependencies of view/ui/lg whose changes invalidate shared Pion CAS caches.
+# Tier 1 high-fan-out foundation packages whose non-test sources (and pion.toml)
+# invalidate shared Pion CAS caches immediately. Leaf/mid-tier packages (ui, lg,
+# damage, text, film, etc.) and all test files use the 2h rolling freshness window.
 CORE_CAS_PACKAGES = (
-    "packages/ui/**",
-    "packages/view/**",
-    "packages/lg/**",
-    "packages/flex/**",
-    "packages/signals/**",
-    "packages/damage/**",
-    "packages/paint/**",
-    "packages/text/**",
-    "packages/skia/**",
-    "packages/collections/**",
-    "packages/codec/**",
-    "packages/dmath/**",
-    "packages/utf16/**",
-    "packages/pixels/**",
-    "packages/halt/**",
-    "packages/causal/**",
-    "packages/redacted/**",
-    "packages/ui_context/**",
-    "packages/ui_effect/**",
-    "packages/color/**",
-    "packages/motion/**",
-    "packages/icons/**",
-    "packages/headless/**",
-    "packages/headless_core/**",
-    "packages/shader_source/**",
-    "packages/zip/**",
+    "signals",
+    "collections",
+    "dmath",
+    "utf16",
+    "paint",
+    "flex",
+    "hostapi",
+    "view",
 )
+
+CORE_CAS_JOBS = frozenset({
+    "macos-arm64",
+    "linux-x86_64",
+    "linux-web-android",
+    "win-embed-smoke",
+})
+
+ALL_NATIVE_JOBS = frozenset({
+    "macos-arm64",
+    "linux-x86_64",
+    "linux-web-android",
+    "win-shaders",
+    "win-embed-smoke",
+})
+
+# Cross-platform headers under packages/host/native/ whose names share a prefix
+# with a single-platform bucket (e.g. web_audio_hook.h is included by Apple,
+# Linux, and Windows WebView hosts).
+NATIVE_SHARED_FILES = frozenset({
+    "web_audio_hook.h",
+})
 
 JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
     "macos-arm64": (
-        "packages/host/**",
-        "packages/hostapi/**",
-        "packages/film/**",
-        "packages/updater_sys/**",
-        "examples/embed_host/**",
-        "web/host.js",
         "scripts/check-ios-host.sh",
-    ) + CORE_CAS_PACKAGES,
+        "scripts/check-apple-native.sh",
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
+    ),
     "linux-x86_64": (
-        "packages/host/**",
-        "packages/hostapi/**",
-        "packages/film/**",
-        "packages/updater_sys/**",
-        "examples/embed_host/**",
         "scripts/check-linux-host.sh",
         "scripts/ci-install-linux-deps.sh",
         "scripts/ci-bootstrap-pion-linux.sh",
-    ) + CORE_CAS_PACKAGES,
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
+    ),
     "linux-web-android": (
-        "web/**",
-        "packages/host/**",
-        "packages/hostapi/**",
-        "packages/lg_web/**",
-        "packages/host_web/**",
-        "packages/lg_pages/**",
-        "website/**",
-    ) + CORE_CAS_PACKAGES,
+        "scripts/ci-bootstrap-pion-linux.sh",
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
+    ),
     "linux-static-js-java": (
         "scripts/fetch-android-compile-jars.py",
     ),
     "win-shaders": (
-        "packages/host/native/**",
         "packages/host/tools/bake_win_shaders.c",
         "packages/host/tools/fetch-webview2.sh",
         "packages/host/compat/**",
         "packages/host/pion.toml",
-        "packages/host/tests/**",
-        "packages/updater_sys/native/**",
-        "packages/film/native/**",
-        "packages/film/tests/win_film_bridge_test.c",
-        "examples/embed_host/host_win.c",
         "scripts/ci-win-relevant.py",
         "scripts/ci-win-pe-entry-check.ps1",
     ),
     "win-embed-smoke": (
-        "packages/host/**",
-        "packages/hostapi/**",
-        "packages/updater_sys/native/**",
-        "examples/embed_host/**",
+        "packages/host/tools/fetch-webview2.sh",
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
-    ) + CORE_CAS_PACKAGES,
+    ),
 }
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java"})
@@ -201,6 +194,66 @@ def normalize_path(path: str) -> str:
     return p
 
 
+def is_test_source_path(norm: str) -> bool:
+    low = norm.lower()
+    if "/tests/" in f"/{low}/":
+        return True
+    base = low.rsplit("/", 1)[-1]
+    return base.endswith(("_test.pion", "_wbtest.pion"))
+
+
+def is_core_cas_path(norm: str) -> bool:
+    low = norm.lower()
+    if low.startswith("packages/hostapi/native/"):
+        return not is_test_source_path(low)
+    for pkg in CORE_CAS_PACKAGES:
+        if low == f"packages/{pkg}/pion.toml":
+            return True
+        if low.startswith(f"packages/{pkg}/src/"):
+            return not is_test_source_path(low)
+    return False
+
+
+def native_path_jobs(norm: str) -> frozenset[str]:
+    low = norm.lower()
+    prefix = "packages/host/native/"
+    if not low.startswith(prefix):
+        return frozenset()
+    rel = low[len(prefix):]
+    if not rel:
+        return frozenset()
+    base = rel.rsplit("/", 1)[-1]
+    if base.endswith(".md"):
+        return frozenset()
+    if rel in NATIVE_SHARED_FILES:
+        return ALL_NATIVE_JOBS
+    if (
+        rel == "apple.h"
+        or rel.startswith(("apple_", "mac_", "ios_", "cocoa_", "metal_"))
+        or base.endswith((".m", ".mm", ".metal", ".swift"))
+    ):
+        return frozenset({"macos-arm64"})
+    if (
+        rel == "win.h"
+        or rel.startswith(("win_", "d3d", "dxgi", "dcomp", "webview2"))
+        or base.endswith(".hlsl")
+    ):
+        return frozenset({"win-shaders", "win-embed-smoke"})
+    if rel.startswith("gles_"):
+        return frozenset({"linux-x86_64", "linux-web-android"})
+    if rel.startswith("egl_"):
+        return frozenset({"linux-x86_64", "linux-web-android", "macos-arm64"})
+    if (
+        rel == "linux.h"
+        or rel.startswith(("linux_", "gtk_", "wayland_", "x11_"))
+    ):
+        return frozenset({"linux-x86_64"})
+    if rel.startswith(("android_", "android/", "jni_", "web_", "wasm_")):
+        return frozenset({"linux-web-android"})
+    # Cross-platform shared headers/shaders/sources fail open to all native jobs.
+    return ALL_NATIVE_JOBS
+
+
 def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
     patterns = JOB_INVALIDATE.get(job)
     if patterns is None:
@@ -208,9 +261,17 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
     all_patterns = (f".github/workflows/{workflow}",) + COMMON_INVALIDATE + patterns
     norm = normalize_path(path)
     if job in CASE_INSENSITIVE_JOBS:
-        norm = norm.lower()
-        return any(fnmatch.fnmatchcase(norm, p.lower()) for p in all_patterns)
-    return any(fnmatch.fnmatchcase(norm, p) for p in all_patterns)
+        norm_cmp = norm.lower()
+        if any(fnmatch.fnmatchcase(norm_cmp, p.lower()) for p in all_patterns):
+            return True
+    else:
+        if any(fnmatch.fnmatchcase(norm, p) for p in all_patterns):
+            return True
+    if job in CORE_CAS_JOBS and is_core_cas_path(norm):
+        return True
+    if job in native_path_jobs(norm):
+        return True
+    return False
 
 
 def make_github_fetcher(
@@ -497,7 +558,7 @@ def evaluate_reuse(
     if not need_freshness:
         return decisions
 
-    # Step 4: verify rolling main cache freshness (<= 4h) by checking up to 4 recent main runs.
+    # Step 4: verify rolling main cache freshness (<= 2h) by checking up to 4 recent main runs.
     try:
         main_runs_payload = fetcher(
             f"repos/{repo}/actions/workflows/{workflow}/runs"
@@ -574,7 +635,7 @@ def evaluate_reuse(
         unresolved = still_unresolved
 
     for job in unresolved:
-        decisions[job] = Decision(True, "no fresh (<4h) non-skipped main success for rolling cache")
+        decisions[job] = Decision(True, "no fresh (<2h) non-skipped main success for rolling cache")
 
     return decisions
 
@@ -588,7 +649,8 @@ def self_test() -> int:
     pr_head = "3" * 40
     now = 1_800_000_000.0
     iso_recent = datetime.fromtimestamp(now - 600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    iso_stale = datetime.fromtimestamp(now - 15000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_within_2h = datetime.fromtimestamp(now - 7100, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_stale = datetime.fromtimestamp(now - 7201, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     iso_pr_expired = datetime.fromtimestamp(now - 90000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def expect(name: str, got: dict[str, Decision], want: dict[str, bool]) -> None:
@@ -901,82 +963,155 @@ def self_test() -> int:
         {"macos-arm64": True, "linux-static-js-java": True},
     )
 
-    # 5. Per-job and common invalidation paths (including previous_filename on rename)
+    # 5. Per-job and common invalidation paths (Tier 1 vs Tier 2 + native platform isolation)
+    all_ci_jobs = ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"]
+    all_win_jobs = ["win-shaders", "win-embed-smoke"]
     invalidation_cases = [
-        ("ci.yml", ".github/workflows/ci.yml", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
-        ("ci.yml", "scripts/ci-main-reuse.py", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
-        ("ci.yml", "scripts/invar", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
-        ("win-shaders.yml", "scripts/invar", ["win-shaders", "win-embed-smoke"], True),
-        ("ci.yml", "pion.toml", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
-        ("ci.yml", "pion.lock", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
+        # Common toolchain / workflow / cache scripts invalidate all jobs in the workflow.
+        ("ci.yml", ".github/workflows/ci.yml", all_ci_jobs, True),
+        ("ci.yml", ".pion-rev", all_ci_jobs, True),
+        ("win-shaders.yml", ".pion-rev", all_win_jobs, True),
+        ("ci.yml", "scripts/pion-rev.sh", all_ci_jobs, True),
+        ("win-shaders.yml", "scripts/pion-rev.sh", all_win_jobs, True),
+        ("ci.yml", "scripts/ci-main-reuse.py", all_ci_jobs, True),
+        ("ci.yml", "scripts/invar", all_ci_jobs, True),
+        ("win-shaders.yml", "scripts/invar", all_win_jobs, True),
+        ("ci.yml", "pion.toml", all_ci_jobs, True),
+        ("ci.yml", "pion.lock", all_ci_jobs, True),
         ("ci.yml", "scripts/ci-prune-caches.sh", ["macos-arm64", "linux-x86_64"], True),
-        ("ci.yml", "scripts/ci-trim-cas.py", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
-        ("ci.yml", "scripts/ci-prepare-partial-cas.py", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
+        ("ci.yml", "scripts/ci-trim-cas.py", all_ci_jobs, True),
+        ("ci.yml", "scripts/ci-prepare-partial-cas.py", all_ci_jobs, True),
         ("ci.yml", "scripts/native-fingerprint.py", ["macos-arm64", "linux-x86_64"], True),
         ("ci.yml", "scripts/native-build-one.sh", ["macos-arm64", "linux-x86_64"], True),
         ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-arm64", "linux-x86_64"], True),
-        ("ci.yml", "packages/ui/src/a.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/ui/src/a.pion", ["linux-static-js-java"], False),
-        ("ci.yml", "packages/film/src/film.pion", ["macos-arm64", "linux-x86_64"], True),
-        ("ci.yml", "packages/film/src/film.pion", ["linux-web-android", "linux-static-js-java"], False),
+        # Job-specific scripts and shared host manifests/compat.
+        ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64"], True),
+        ("ci.yml", "scripts/check-ios-host.sh", ["linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "scripts/check-apple-native.sh", ["macos-arm64"], True),
+        ("ci.yml", "scripts/check-apple-native.sh", ["linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("win-shaders.yml", "scripts/check-apple-native.sh", all_win_jobs, False),
         ("ci.yml", "scripts/check-linux-host.sh", ["linux-x86_64"], True),
         ("ci.yml", "scripts/check-linux-host.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-x86_64"], True),
-        ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["linux-x86_64"], True),
-        ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64"], True),
-        ("ci.yml", "scripts/check-ios-host.sh", ["linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("ci.yml", "web/pion_host_bridge.mjs", ["linux-web-android"], True),
-        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
-        ("ci.yml", "packages/lg_web/src/main.pion", ["linux-web-android"], True),
-        ("ci.yml", "packages/lg_web/src/main.pion", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
-        ("ci.yml", "packages/host_web/src/host.pion", ["linux-web-android"], True),
-        ("ci.yml", "packages/lg_pages/src/recipes.pion", ["linux-web-android"], True),
-        ("ci.yml", "website/src/main.pion", ["linux-web-android"], True),
-        ("ci.yml", "web/host.js", ["macos-arm64", "linux-web-android"], True),
+        ("ci.yml", "scripts/ci-install-linux-deps.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "scripts/ci-bootstrap-pion-linux.sh", ["macos-arm64", "linux-static-js-java"], False),
         ("ci.yml", "scripts/fetch-android-compile-jars.py", ["linux-static-js-java"], True),
         ("ci.yml", "scripts/fetch-android-compile-jars.py", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
-        ("win-shaders.yml", ".github/workflows/win-shaders.yml", ["win-shaders", "win-embed-smoke"], True),
+        ("win-shaders.yml", ".github/workflows/win-shaders.yml", all_win_jobs, True),
         ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-shaders"], True),
-        ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/host/tools/fetch-webview2.sh", ["win-shaders", "win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/host/tests/win_render_test.cpp", ["win-shaders", "win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/film/native/film_bridge.c", ["win-shaders"], True),
-        ("win-shaders.yml", "packages/film/native/film_bridge.c", ["win-embed-smoke"], False),
-        ("win-shaders.yml", "packages/film/tests/win_film_bridge_test.c", ["win-shaders"], True),
-        ("win-shaders.yml", "examples/embed_host/host_win.c", ["win-shaders", "win-embed-smoke"], True),
+        ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-embed-smoke"], False),
+        ("ci.yml", "packages/host/tools/bake_win_shaders.c", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/host/tools/fetch-webview2.sh", all_win_jobs, True),
+        ("ci.yml", "packages/host/tools/fetch-webview2.sh", all_ci_jobs, False),
         ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders"], True),
-        ("win-shaders.yml", "packages/updater_sys/native/updater_sys_win.c", ["win-shaders", "win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/ui/src/node.pion", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/ui/src/node.pion", ["win-shaders"], False),
-        ("win-shaders.yml", "scripts/ci-win-relevant.py", ["win-shaders", "win-embed-smoke"], True),
-        # Core transitive CAS dependencies: invalidate all 4 Pion CAS jobs, but keep linux-static-js-java & win-shaders skippable.
-        ("ci.yml", "packages/flex/src/layout.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/flex/src/layout.pion", ["linux-static-js-java"], False),
-        ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-shaders"], False),
+        ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-embed-smoke"], False),
+        ("win-shaders.yml", "scripts/ci-win-relevant.py", all_win_jobs, True),
+        ("win-shaders.yml", "SCRIPTS/CI-WIN-RELEVANT.PY", all_win_jobs, True),
+        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/compat/pion_mb_compat.c", all_win_jobs, True),
+        ("ci.yml", "packages/host/pion.toml", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/pion.toml", ["linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/pion.toml", all_win_jobs, True),
+        # Tier 1 high-fan-out 8 core packages (non-test src/** and pion.toml) invalidate the 4 Pion CAS jobs.
         ("ci.yml", "packages/signals/src/signal.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/signals/src/signal.pion", ["linux-static-js-java"], False),
         ("win-shaders.yml", "packages/signals/src/signal.pion", ["win-embed-smoke"], True),
         ("win-shaders.yml", "packages/signals/src/signal.pion", ["win-shaders"], False),
-        ("ci.yml", "packages/text/src/font.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/text/src/font.pion", ["linux-static-js-java"], False),
-        ("win-shaders.yml", "packages/text/src/font.pion", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/text/src/font.pion", ["win-shaders"], False),
-        ("ci.yml", "packages/zip/src/zip.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/zip/src/zip.pion", ["linux-static-js-java"], False),
-        ("win-shaders.yml", "packages/zip/src/zip.pion", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/zip/src/zip.pion", ["win-shaders"], False),
-        ("ci.yml", "packages/shader_source/src/shader_source.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
-        ("win-shaders.yml", "packages/shader_source/src/shader_source.pion", ["win-embed-smoke"], True),
-        # Non-core packages remain skippable across all jobs.
-        ("ci.yml", "packages/bench/src/bench.pion", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("win-shaders.yml", "packages/bench/src/bench.pion", ["win-shaders", "win-embed-smoke"], False),
-        ("ci.yml", "packages/docs/src/docs.pion", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("win-shaders.yml", "packages/docs/src/docs.pion", ["win-shaders", "win-embed-smoke"], False),
-        ("ci.yml", "examples/demo/src/main.pion", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("win-shaders.yml", "examples/demo/src/main.pion", ["win-shaders", "win-embed-smoke"], False),
-        ("ci.yml", "packages/charts/src/chart.pion", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
-        ("win-shaders.yml", "packages/charts/src/chart.pion", ["win-shaders", "win-embed-smoke"], False),
+        ("ci.yml", "packages/collections/src/map.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/dmath/src/vec.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/utf16/src/utf16.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/paint/src/paint.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/flex/src/layout.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-embed-smoke"], True),
+        ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-shaders"], False),
+        ("ci.yml", "packages/hostapi/src/host.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/hostapi/native/wake_bridge.c", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("win-shaders.yml", "packages/hostapi/native/wake_bridge.c", ["win-embed-smoke"], True),
+        ("ci.yml", "packages/view/src/view.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/view/pion.toml", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("win-shaders.yml", "packages/view/pion.toml", ["win-embed-smoke"], True),
+        ("win-shaders.yml", "packages/view/pion.toml", ["win-shaders"], False),
+        # Test files inside the 8 Tier 1 packages NEVER trigger immediate re-seed.
+        ("ci.yml", "packages/signals/src/signal_test.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/signals/src/signal_test.pion", all_win_jobs, False),
+        ("ci.yml", "packages/view/src/view_wbtest.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/view/src/view_wbtest.pion", all_win_jobs, False),
+        ("ci.yml", "packages/flex/src/tests/layout_helper.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/paint/tests/paint_test.pion", all_ci_jobs, False),
+        # Native tests (packages/host/tests/**, packages/film/tests/**) NEVER trigger any job.
+        ("ci.yml", "packages/host/tests/apple_render_atlas_test.m", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/host/tests/apple_render_atlas_test.m", all_win_jobs, False),
+        ("ci.yml", "packages/host/tests/win_render_test.cpp", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/host/tests/win_render_test.cpp", all_win_jobs, False),
+        ("ci.yml", "packages/host/tests/gles_render_test.c", all_ci_jobs, False),
+        ("ci.yml", "packages/film/tests/win_film_bridge_test.c", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/film/tests/win_film_bridge_test.c", all_win_jobs, False),
+        # packages/host/native/ platform isolation.
+        ("ci.yml", "packages/host/native/apple_render.m", ["macos-arm64"], True),
+        ("ci.yml", "packages/host/native/apple_render.m", ["linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/apple_render.m", all_win_jobs, False),
+        ("ci.yml", "packages/host/native/apple_device.h", ["macos-arm64"], True),
+        ("ci.yml", "packages/host/native/apple_device.h", ["linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "packages/host/native/mac_app.m", ["macos-arm64"], True),
+        ("ci.yml", "packages/host/native/ios_app.m", ["macos-arm64"], True),
+        ("win-shaders.yml", "packages/host/native/win_app.c", all_win_jobs, True),
+        ("win-shaders.yml", "packages/host/native/win_render.h", all_win_jobs, True),
+        ("win-shaders.yml", "Packages/Host/Native/WIN_RENDER.CPP", all_win_jobs, True),
+        ("ci.yml", "packages/host/native/win_app.c", all_ci_jobs, False),
+        ("ci.yml", "packages/host/native/win_render.h", all_ci_jobs, False),
+        ("ci.yml", "packages/host/native/gles_render.h", ["linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/native/gles_render.h", ["macos-arm64", "linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/gles_render.h", all_win_jobs, False),
+        ("ci.yml", "packages/host/native/egl_age.h", ["linux-x86_64", "linux-web-android", "macos-arm64"], True),
+        ("ci.yml", "packages/host/native/egl_age.h", ["linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/egl_age.h", all_win_jobs, False),
+        ("ci.yml", "packages/host/native/linux_app.c", ["linux-x86_64"], True),
+        ("ci.yml", "packages/host/native/linux_app.c", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/linux_app.c", all_win_jobs, False),
+        ("ci.yml", "packages/host/native/android_host.c", ["linux-web-android"], True),
+        ("ci.yml", "packages/host/native/android_host.c", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/android_host.c", all_win_jobs, False),
+        ("ci.yml", "packages/host/native/web_bridge.c", ["linux-web-android"], True),
+        ("ci.yml", "packages/host/native/web_bridge.c", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/web_bridge.c", all_win_jobs, False),
+        # Cross-platform shared native headers/shaders fail open to all native jobs.
+        ("ci.yml", "packages/host/native/bands.h", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/native/bands.h", ["linux-static-js-java"], False),
+        ("win-shaders.yml", "packages/host/native/bands.h", all_win_jobs, True),
+        ("ci.yml", "packages/host/native/corner.sl", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("win-shaders.yml", "packages/host/native/corner.sl", all_win_jobs, True),
+        ("ci.yml", "packages/host/native/web_audio_hook.h", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("win-shaders.yml", "packages/host/native/web_audio_hook.h", all_win_jobs, True),
+        # Tier 2 packages use the 2h rolling freshness window (skippable when main is fresh).
+        ("ci.yml", "packages/ui/src/a.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/ui/src/a.pion", all_win_jobs, False),
+        ("ci.yml", "packages/lg/src/button.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/lg/src/button.pion", all_win_jobs, False),
+        ("ci.yml", "packages/damage/src/damage.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/damage/src/damage.pion", all_win_jobs, False),
+        ("ci.yml", "packages/text/src/font.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/text/src/font.pion", all_win_jobs, False),
+        ("ci.yml", "packages/film/src/film.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/film/native/film_bridge.c", all_win_jobs, False),
+        ("ci.yml", "packages/updater_sys/native/updater_sys_win.c", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/updater_sys/native/updater_sys_win.c", all_win_jobs, False),
+        ("ci.yml", "examples/embed_host/host_win.c", all_ci_jobs, False),
+        ("win-shaders.yml", "examples/embed_host/host_win.c", all_win_jobs, False),
+        ("ci.yml", "packages/lg_web/src/main.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/host_web/src/host.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/lg_pages/src/recipes.pion", all_ci_jobs, False),
+        ("ci.yml", "website/src/main.pion", all_ci_jobs, False),
+        ("ci.yml", "web/host.js", all_ci_jobs, False),
+        ("ci.yml", "web/pion_host_bridge.mjs", all_ci_jobs, False),
+        ("ci.yml", "packages/zip/src/zip.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/shader_source/src/shader_source.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/bench/src/bench.pion", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/bench/src/bench.pion", all_win_jobs, False),
+        ("ci.yml", "packages/docs/src/docs.pion", all_ci_jobs, False),
+        ("ci.yml", "examples/demo/src/main.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/charts/src/chart.pion", all_ci_jobs, False),
     ]
     for wf, path, job_list, want_run in invalidation_cases:
         expect(
@@ -997,9 +1132,28 @@ def self_test() -> int:
             {j: want_run for j in job_list},
         )
 
-    # Rename previous_filename must also invalidate
+    # Rename previous_filename must also invalidate for Tier 1 paths, but not Tier 2 paths.
     expect(
-        "rename-previous-filename",
+        "rename-previous-filename-tier1",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["linux-x86_64", "linux-static-js-java"],
+            fetcher=make_mock(
+                compare={
+                    "status": "ahead",
+                    "files": [{"filename": "docs/moved.txt", "previous_filename": "packages/view/src/old.pion"}],
+                }
+            ),
+            now_epoch=now,
+        ),
+        {"linux-x86_64": True, "linux-static-js-java": False},
+    )
+    expect(
+        "rename-previous-filename-tier2",
         evaluate_reuse(
             repo=repo,
             workflow="ci.yml",
@@ -1015,11 +1169,53 @@ def self_test() -> int:
             ),
             now_epoch=now,
         ),
-        {"linux-x86_64": True, "linux-static-js-java": False},
+        {"linux-x86_64": False, "linux-static-js-java": False},
     )
 
-    # 6. Rolling cache expired (>4h) forces rerun for 5 rolling jobs, but NOT linux-static-js-java.
-    # Also verify created_at takes precedence over updated_at (a stale run touched later is still stale).
+    # 6. Rolling cache boundary (2h = 7200s): Tier 2 skips within 2h, forces rerun past 7200s
+    # (for rolling jobs, but NOT linux-static-js-java). Also verify created_at takes precedence over updated_at.
+    expect(
+        "tier2-within-2h-skips",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
+            fetcher=make_mock(
+                compare={"status": "ahead", "files": [{"filename": "packages/ui/src/a.pion"}]},
+                main_runs={
+                    "workflow_runs": [
+                        {
+                            "id": 201,
+                            "event": "push",
+                            "head_branch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "created_at": iso_within_2h,
+                            "updated_at": iso_within_2h,
+                        }
+                    ]
+                },
+                main_jobs_by_id={
+                    201: {
+                        "jobs": [
+                            {"name": j, "status": "completed", "conclusion": "success", "completed_at": iso_within_2h}
+                            for j in JOB_INVALIDATE
+                        ]
+                    }
+                },
+            ),
+            now_epoch=now,
+        ),
+        {
+            "macos-arm64": False,
+            "linux-x86_64": False,
+            "linux-web-android": False,
+            "linux-static-js-java": False,
+        },
+    )
     expect(
         "stale-rolling-cache",
         evaluate_reuse(
@@ -1030,6 +1226,7 @@ def self_test() -> int:
             head_tree=tree,
             jobs=["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
             fetcher=make_mock(
+                compare={"status": "ahead", "files": [{"filename": "packages/ui/src/a.pion"}]},
                 main_runs={
                     "workflow_runs": [
                         {
@@ -1053,8 +1250,38 @@ def self_test() -> int:
             "linux-static-js-java": False,
         },
     )
+    expect(
+        "stale-rolling-cache-win",
+        evaluate_reuse(
+            repo=repo,
+            workflow="win-shaders.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["win-shaders", "win-embed-smoke"],
+            fetcher=make_mock(
+                workflow="win-shaders.yml",
+                compare={"status": "ahead", "files": [{"filename": "packages/lg/src/button.pion"}]},
+                main_runs={
+                    "workflow_runs": [
+                        {
+                            "id": 201,
+                            "event": "push",
+                            "head_branch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "created_at": iso_stale,
+                            "updated_at": iso_stale,
+                        }
+                    ]
+                },
+            ),
+            now_epoch=now,
+        ),
+        {"win-shaders": True, "win-embed-smoke": True},
+    )
 
-    # 7. Recent main run where job was skipped does NOT satisfy freshness; falls back to earlier <=4h run
+    # 7. Recent main run where job was skipped does NOT satisfy freshness; falls back to earlier <=2h run
     expect(
         "main-skipped-falls-back",
         evaluate_reuse(
@@ -1091,7 +1318,7 @@ def self_test() -> int:
         {"macos-arm64": False, "linux-x86_64": True},
     )
 
-    # 7b. Latest non-skipped main run failure/cancel must fail-open (never fall back to older <=4h green run)
+    # 7b. Latest non-skipped main run failure/cancel must fail-open (never fall back to older <=2h green run)
     expect(
         "main-failed-or-cancelled-blocks-older-green",
         evaluate_reuse(
@@ -1130,7 +1357,7 @@ def self_test() -> int:
         {"macos-arm64": True, "linux-x86_64": True, "linux-web-android": False},
     )
 
-    # 8. Bounded main run inspection (max 4 runs within 4h)
+    # 8. Bounded main run inspection (max 4 runs within 2h)
     expect(
         "main-inspect-bounded-to-4",
         evaluate_reuse(
@@ -1187,7 +1414,7 @@ def self_test() -> int:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 17} scenarios)")
+    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 20} scenarios)")
     return 0
 
 
