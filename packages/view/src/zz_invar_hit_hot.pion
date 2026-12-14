@@ -190,38 +190,13 @@ fn Tree::hot_marks_counted(self : Tree) -> (Int, Int) {
 }
 
 ///|
-// Zero-allocation untracked read of a column's offset (Tree::scroll_off_now): `signals::untracked` takes a thunk, and a
-// thunk closing over the offset and the moment is made anew at each call, for every scrolling column of every walk.
-// One thunk is made once instead, reading what it is to call from these slots, which each call fills just before and
-// the thunk empties before it calls (so nothing is kept past the call, and a call nested inside one fills its own).
-// The offset is one number along its column's way (ScrollOff), so reading it makes no pair either.
-// kept across runs: filled and emptied around each read
-let scroll_off_slot_f : signals::Ref[(Double) -> Double] = signals::ref_new(fn(_) { 0.0 })
-
-///|
-// kept across runs: filled before each read
-let scroll_off_slot_t : signals::Ref[Double] = signals::ref_new(0.0)
-
-///|
-fn scroll_off_none(_t : Double) -> Double {
-  0.0
-}
-
-///|
-// kept across runs: the one thunk, closing over nothing
-let scroll_off_thunk : () -> Double = fn() {
-  let f = scroll_off_slot_f.v
-  let t = scroll_off_slot_t.v
-  scroll_off_slot_f.v = scroll_off_none
-  f(t)
-}
-
-///|
-/// `f` read at `t`, nothing followed, nothing made to call it.
+/// `f` read at `t`, nothing followed, nothing made to call it (Tree::scroll_off_now: every scrolling column of every
+/// walk). The offset is one number along its column's way (ScrollOff), so reading it makes no pair either.
 fn scroll_off_untracked(f : (Double) -> Double, t : Double) -> Double {
-  scroll_off_slot_f.v = f
-  scroll_off_slot_t.v = t
-  signals::untracked(scroll_off_thunk)
+  let prev = signals::start_untracked()
+  let v = f(t)
+  signals::end_untracked(prev)
+  v
 }
 
 ///|

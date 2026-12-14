@@ -10,16 +10,29 @@ let current_tree_room_ref : signals::Ref[Option[signals::Signal[(Double, Double)
 let view_ctx_hook_registered : signals::Ref[Bool] = signals::ref_new(false)
 let tree_disposing_depth : signals::Ref[Int] = signals::ref_new(0)
 
+// The rooms a reactive context entered in place of (each `enter` that changed the room pushes the one it found, its
+// `leave` pops it back): every enter is left before the one outside it (callers pair them innermost first), so one stack
+// and one leave stand for the closure each enter would make.
+let tree_room_stack : Array[Option[signals::Signal[(Double, Double)]]] = []
+
+fn leave_tree_room() -> Unit {
+  // (taken off by its place, not popped: an Option of the Option it holds would be one more box each leave)
+  let n = tree_room_stack.length()
+  if n > 0 {
+    current_tree_room_ref.v = tree_room_stack.remove(n - 1)
+  }
+}
+
+fn enter_tree_room(room : Option[signals::Signal[(Double, Double)]]) -> (() -> Unit) {
+  tree_room_stack.push(current_tree_room_ref.v)
+  current_tree_room_ref.v = room
+  leave_tree_room
+}
+
 fn enter_none_tree_room() -> (() -> Unit) {
-  let prev_room = current_tree_room_ref.v
-  match prev_room {
+  match current_tree_room_ref.v {
     None => signals::reactive_context_noop_leave
-    Some(_) => {
-      current_tree_room_ref.v = None
-      fn() -> Unit {
-        current_tree_room_ref.v = prev_room
-      }
-    }
+    Some(_) => enter_tree_room(None)
   }
 }
 
@@ -33,15 +46,15 @@ fn ensure_view_ctx_hook() -> Unit {
     match captured_room {
       None => enter_none_tree_room
       Some(cap_sig) => fn() -> (() -> Unit) {
-        let prev_room = current_tree_room_ref.v
-        match prev_room {
-          Some(prev_sig) if physical_equal(prev_sig, cap_sig) => signals::reactive_context_noop_leave
-          _ => {
-            current_tree_room_ref.v = captured_room
-            fn() -> Unit {
-              current_tree_room_ref.v = prev_room
-            }
+        // (no guarded arm: one lowers through a boxed Option of what the arm gives, made each enter)
+        match current_tree_room_ref.v {
+          Some(prev_sig) =>
+          if physical_equal(prev_sig, cap_sig) {
+            signals::reactive_context_noop_leave
+          } else {
+            enter_tree_room(captured_room)
           }
+          None => enter_tree_room(captured_room)
         }
       }
     }
@@ -902,7 +915,7 @@ fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : 
 }
 
 fn Tree::track_parent_of(self : Tree, at : Int, gen : Int) -> Unit {
-  if at <= 0 || signals::active_sub() is Option::None {
+  if at <= 0 || !signals::has_active_sub() {
     return
   }
   let sig = match self.parent_revs.get(at) {

@@ -458,6 +458,11 @@ pub fn active_sub() -> Option[ReactiveNode] {
   if g.active_sub >= 0 { Some(node_handle(g.active_sub)) } else { None }
 }
 
+/// Whether a subscriber is active (what `active_sub()` says is `Some`), without boxing its handle.
+pub fn has_active_sub() -> Bool {
+  g.active_sub >= 0
+}
+
 pub fn set_active_sub(sub : Option[ReactiveNode]) -> Option[ReactiveNode] {
   let prev = active_sub()
   g.active_sub = match sub {
@@ -2237,14 +2242,17 @@ pub fn untracked_depth() -> Int {
   g.untracked_depth
 }
 
-fn start_untracked() -> Int {
+/// Enter an untracked scope as `untracked(f)` does, with no closure to make: reads until `end_untracked(prev)` follow
+/// nothing and report no untracked read. Pair each with exactly one `end_untracked` of what it returned, innermost first.
+pub fn start_untracked() -> Int {
   g.untracked_depth += 1
   let prev = g.active_sub
   g.active_sub = -1
   prev
 }
 
-fn end_untracked(prev : Int) -> Unit {
+/// Leave the untracked scope `start_untracked` entered, giving back the subscriber it returned.
+pub fn end_untracked(prev : Int) -> Unit {
   g.untracked_depth -= 1
   g.active_sub = prev
 }
