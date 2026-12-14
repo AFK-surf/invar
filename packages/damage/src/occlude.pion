@@ -24,6 +24,8 @@ let occ_cand : FixedArray[Double] = FixedArray::make(16, 0.0)
 let occ_sub : FixedArray[Double] = FixedArray::make(cover_most * 4 * 4, 0.0)
 let occ_sub_area : FixedArray[Double] = FixedArray::make(cover_most * 4, 0.0)
 let occ_glass : Rect = Rect::none()
+// kept across runs: non-reentrant layer walk, its fields set at entry of Damage::occlude
+let occ_walk : LayerWalk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false }
 
 /// Minimum visible side (points) and area (sq points) for a cover fragment kept after glass subtraction.
 let cover_frag_min_side : Double = 4.0
@@ -55,7 +57,9 @@ pub fn Damage::occlude(
   self.occ_h = h
   self.occ_hid = 0
   self.occ_last = -1
-  self.cover_log = []
+  if !self.cover_log.is_empty() {
+    self.cover_log.clear()
+  }
   let least = w * h * cover_least
   let mut units = 0
   let mut last = -1
@@ -72,7 +76,11 @@ pub fn Damage::occlude(
   // frosted donor and the liquid glass after it reaches a box grown past the window by that glass's margin. Before
   // any glass nothing reads it: what glass captures is the window's pixels)
   let mut glass_met = false
-  let walk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false }
+  let walk = occ_walk
+  walk.depth = 0
+  walk.lens_end = 0
+  walk.floor = 0
+  walk.crossed = false
   let mut k = 0
   let mut o = 0
   while k < count {
@@ -127,7 +135,7 @@ pub fn Damage::occlude(
         head_said[ho] = inst[o + 12]
         head_said[ho + 1] = inst[o + 13]
         head_said[ho + 2] = inst[o + 14]
-        let _ = self.layers_walk(walk, group_at(inst, k), k, count - k, 0)
+        let _ = self.layers_walk(walk, inst[o + 12].to_int(), inst[o + 13].to_int(), span_of(inst, k), k, count - k, 0)
         let step = dmax(inst[o + 14].to_double(), 1.0).to_int()
         k += step
         o += step * inst_size
@@ -142,7 +150,8 @@ pub fn Damage::occlude(
         while c < end && c < count {
           let ck = kind_at(inst, c)
           if ck == 13 {
-            c += self.layers_walk(walk, group_at(inst, c), c, count - c, 0)
+            let co = c * inst_size
+            c += self.layers_walk(walk, inst[co + 12].to_int(), inst[co + 13].to_int(), span_of(inst, c), c, count - c, 0)
           } else {
             walk.met(ck, c, if ck == 8 { dmax(inst[c * inst_size + 12].to_double(), 0.0).to_int() } else { 0 })
             c += 1

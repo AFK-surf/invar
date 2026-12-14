@@ -1,0 +1,749 @@
+// Damage::occlude with no layer known in any group (Damage::layers_walk told by groups_layers_n), its walk and cover
+// log kept across frames, and Damage::reach_of of a header of a group holding no headers: held, frame by frame and
+// bit by bit, to the same Damage made to walk every header (groups_layers_n raised so it is never none), to the walk
+// and reach as they were (ofz_ref_layers_walk, ofz_ref_reach_of), and to a Damage made anew for each frame.
+
+let ofz_w : Double = 390.0
+let ofz_h : Double = 844.0
+
+/// A frame being made: instances one after another (`inst_size` floats each).
+struct OfzFrame {
+  buf : Array[Float]
+}
+
+fn ofz_new() -> OfzFrame {
+  OfzFrame::{ buf: [] }
+}
+
+fn OfzFrame::count(self : OfzFrame) -> Int {
+  self.buf.length() / inst_size
+}
+
+/// An instance of `kind` at x y w h, its colour and `alpha`, its clip the window: what it is put at.
+fn OfzFrame::put(self : OfzFrame, x : Double, y : Double, w : Double, h : Double, kind : Int, alpha~ : Double = 1.0) -> Int {
+  let k = self.count()
+  for j in 0..<inst_size {
+    self.buf.push(f0)
+  }
+  let o = k * inst_size
+  self.buf[o] = x.to_float()
+  self.buf[o + 1] = y.to_float()
+  self.buf[o + 2] = w.to_float()
+  self.buf[o + 3] = h.to_float()
+  self.buf[o + 5] = Float::from_int(kind)
+  self.buf[o + 8] = 0.3
+  self.buf[o + 9] = 0.4
+  self.buf[o + 10] = 0.5
+  self.buf[o + 11] = alpha.to_float()
+  self.buf[o + 16] = 0.0
+  self.buf[o + 17] = 0.0
+  self.buf[o + 18] = ofz_w.to_float()
+  self.buf[o + 19] = ofz_h.to_float()
+  k
+}
+
+/// Slot `j` of instance `k` set to `v`.
+fn OfzFrame::set(self : OfzFrame, k : Int, j : Int, v : Double) -> Unit {
+  self.buf[k * inst_size + j] = v.to_float()
+}
+
+/// A header of group `id` (from `first`, `span` drawn) moved by dx dy, with `span - 1` slots of room after it; `clip`
+/// (x0 y0 x1 y1), where given, what cuts it.
+fn OfzFrame::head(
+  self : OfzFrame,
+  id : Int,
+  first : Int,
+  span : Int,
+  dx : Double,
+  dy : Double,
+  clip? : (Double, Double, Double, Double),
+) -> Int {
+  let k = self.put(dx, dy, 0.0, 0.0, 13)
+  self.set(k, 12, id.to_double())
+  self.set(k, 13, first.to_double())
+  self.set(k, 14, span.to_double())
+  match clip {
+    Some((x0, y0, x1, y1)) => {
+      self.set(k, 16, x0)
+      self.set(k, 17, y0)
+      self.set(k, 18, x1)
+      self.set(k, 19, y1)
+    }
+    None => {
+      for j in 16..<20 {
+        self.set(k, j, 0.0)
+      }
+    }
+  }
+  for i in 1..<span {
+    let _ = self.put(0.0, 0.0, 0.0, 0.0, 0, alpha=0.0)
+  }
+  k
+}
+
+fn OfzFrame::done(self : OfzFrame) -> FixedArray[Float] {
+  let a = make_floats(self.buf.length(), f0)
+  for i in 0..<self.buf.length() {
+    a[i] = self.buf[i]
+  }
+  a
+}
+
+/// A row: a card and a glyph run (2 instances).
+fn ofz_row() -> FixedArray[Float] {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, 366.0, 24.0, 0, alpha=0.9)
+  let _ = f.put(8.0, 4.0, 120.0, 16.0, 1)
+  f.done()
+}
+
+/// A blurred panel opened (14, blur 4) over a card, closed by what is drawn after its group (2 instances).
+fn ofz_blurred() -> FixedArray[Float] {
+  let f = ofz_new()
+  let p = f.put(0.0, 0.0, 300.0, 100.0, 14)
+  f.set(p, 7, 4.0)
+  let _ = f.put(10.0, 10.0, 50.0, 20.0, 0)
+  f.done()
+}
+
+/// The close of a blurred panel (15) at the frame's top level.
+fn OfzFrame::close(self : OfzFrame) -> Unit {
+  let q = self.put(0.0, 0.0, 300.0, 100.0, 15)
+  self.set(q, 7, 4.0)
+}
+
+/// A content lens drawing the glyph after it and what is drawn after its group (2 instances).
+fn ofz_lensed() -> FixedArray[Float] {
+  let f = ofz_new()
+  let l = f.put(0.0, 0.0, 200.0, 80.0, 8)
+  f.set(l, 12, 3.0)
+  let _ = f.put(5.0, 5.0, 30.0, 10.0, 1)
+  f.done()
+}
+
+/// A group holding its own ground and a header of `inner` (`span` drawn) at 0 10: `1 + span` drawn.
+fn ofz_holder(inner : Int, span : Int) -> FixedArray[Float] {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, 390.0, 120.0, 0, alpha=0.8)
+  let _ = f.head(inner, 0, span, 0.0, 10.0)
+  let a = f.done()
+  // (a group's instances end at the header: its room is drawn from the inner group)
+  let b = make_floats(2 * inst_size, f0)
+  blit_floats(a, 0, b, 0, 2 * inst_size)
+  b
+}
+
+/// A list: its own ground and `rows` headers of rows 200.. (2 drawn each), 36 apart: `1 + rows * 2` drawn.
+fn ofz_list(rows : Int) -> FixedArray[Float] {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, 390.0, 800.0, 0, alpha=0.5)
+  for i in 0..<rows {
+    let k = f.put(12.0, (i * 36).to_double(), 0.0, 0.0, 13)
+    f.set(k, 12, (200 + i).to_double())
+    f.set(k, 13, 0.0)
+    f.set(k, 14, 2.0)
+    for j in 16..<20 {
+      f.set(k, j, 0.0)
+    }
+  }
+  f.done()
+}
+
+/// The groups the scenes draw set on `d`: rows 200..234, list 100, and (where `layers`) a blurred panel 301 held by
+/// 300 and a lens 303 held by 302; else 301 and 303 rows too.
+fn ofz_groups(d : Damage, layers~ : Bool) -> Unit {
+  for i in 0..<35 {
+    d.group_set(200 + i, ofz_row(), 2)
+  }
+  d.group_set(100, ofz_list(35), 36)
+  if layers {
+    d.group_set(301, ofz_blurred(), 2)
+    d.group_set(303, ofz_lensed(), 2)
+  } else {
+    d.group_set(301, ofz_row(), 2)
+    d.group_set(303, ofz_row(), 2)
+  }
+  d.group_set(300, ofz_holder(301, 2), 2)
+  d.group_set(302, ofz_holder(303, 2), 2)
+}
+
+/// Scene 1, no layer anywhere: a ground, the list of 35 rows, 35 rows drawn alone (some cut), a solid panel over the
+/// window's lower part, glyphs past its edges.
+fn ofz_scene_list(shift : Double) -> (FixedArray[Float], Int) {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, ofz_w, ofz_h, 0)
+  let _ = f.head(100, 0, 71, 0.0, shift)
+  for i in 0..<35 {
+    let y = shift + 20.0 + (i * 23).to_double()
+    if i % 4 == 1 {
+      let _ = f.head(200 + i, 0, 2, 12.0, y, clip=(0.0, 0.0, 390.0, 600.0 + (i % 3).to_double()))
+    } else {
+      let _ = f.head(200 + i, 0, 2, 12.0, y)
+    }
+  }
+  let _ = f.put(0.0, 420.0, ofz_w, 424.0, 0)
+  let _ = f.put(-300.0, 10.0, 40.0, 16.0, 1)
+  let _ = f.put(ofz_w + 50.0, 300.0, 40.0, 16.0, 1)
+  let _ = f.put(30.0, 500.0, 60.0, 16.0, 1)
+  (f.done(), f.count())
+}
+
+/// Scene 2, layers held in groups: the scene 1 frame with a header of 300 (holding the blurred panel) and of 302
+/// (holding the lens) after the list, rows after them, and the panel last.
+fn ofz_scene_nested(shift : Double) -> (FixedArray[Float], Int) {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, ofz_w, ofz_h, 0)
+  let _ = f.head(100, 0, 71, 0.0, shift)
+  let _ = f.head(300, 0, 3, 0.0, 200.0 + shift)
+  let _ = f.head(302, 0, 3, 0.0, 330.0 + shift)
+  for i in 0..<34 {
+    let _ = f.head(200 + i, 0, 2, 12.0, shift + 40.0 + (i * 24).to_double())
+    if i == 20 {
+      f.close()
+    }
+  }
+  let _ = f.put(0.0, 400.0, ofz_w, 444.0, 0)
+  let _ = f.put(-200.0, -200.0, 40.0, 16.0, 1)
+  (f.done(), f.count())
+}
+
+/// Scene 3, a content lens in the frame drawing headers through it: of the group holding the blurred panel (300), of a
+/// row (204), of a group not known (999), then a glyph; rows after it under a solid panel.
+fn ofz_scene_lens(shift : Double, unknown~ : Bool = true) -> (FixedArray[Float], Int) {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, ofz_w, ofz_h, 0)
+  let l = f.put(0.0, 30.0 + shift, 300.0, 200.0, 8)
+  let _ = f.head(300, 0, 3, 0.0, 40.0 + shift)
+  let _ = f.head(204, 0, 2, 0.0, 150.0 + shift)
+  if unknown {
+    let _ = f.head(999, 0, 2, 0.0, 170.0 + shift)
+  }
+  let _ = f.put(20.0, 190.0 + shift, 80.0, 14.0, 1)
+  f.set(l, 12, (f.count() - l - 1).to_double())
+  for i in 0..<20 {
+    let _ = f.head(210 + i, 0, 2, 12.0, 240.0 + shift + (i * 26).to_double())
+    if i == 6 {
+      f.close()
+    }
+  }
+  let _ = f.put(0.0, 380.0, ofz_w, 464.0, 0)
+  (f.done(), f.count())
+}
+
+/// Scene 4, headers of groups not known among rows, under a panel.
+fn ofz_scene_unknown(shift : Double) -> (FixedArray[Float], Int) {
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, ofz_w, ofz_h, 0)
+  for i in 0..<12 {
+    let id = if i % 3 == 0 { 5000 + i } else { 200 + i }
+    let _ = f.head(id, 0, 2, 12.0, shift + 30.0 + (i * 60).to_double())
+  }
+  let _ = f.put(0.0, 300.0, ofz_w, 544.0, 0)
+  (f.done(), f.count())
+}
+
+/// What an occlude gave and kept, copied.
+struct OfzOut {
+  inst : FixedArray[Float]
+  n : Int
+  hid : Int
+  units : Int
+  layered : Array[Bool]
+  hidden : Array[Bool]
+  log : Array[Double]
+}
+
+fn ofz_keep(d : Damage, got : (FixedArray[Float], Int)) -> OfzOut {
+  let (a, n) = got
+  let inst = make_floats(n * inst_size, f0)
+  blit_floats(a, 0, inst, 0, n * inst_size)
+  let layered : Array[Bool] = []
+  let hidden : Array[Bool] = []
+  for u in 0..<d.occ_units {
+    layered.push(d.layered[u])
+    hidden.push(d.hidden[u])
+  }
+  OfzOut::{ inst, n, hid: d.occ_hid, units: d.occ_units, layered, hidden, log: d.cover_log.copy() }
+}
+
+fn ofz_occlude(d : Damage, scene : (FixedArray[Float], Int)) -> OfzOut {
+  let (a, n) = scene
+  ofz_keep(d, d.occlude(a, n, ofz_w, ofz_h))
+}
+
+/// Whether two are the same, bit by bit; else what differs, halting.
+fn ofz_same(a : OfzOut, b : OfzOut, what : String) -> Unit {
+  if a.n != b.n || a.hid != b.hid || a.units != b.units {
+    panic("\{what}: count \{a.n} vs \{b.n}, hidden \{a.hid} vs \{b.hid}, units \{a.units} vs \{b.units}")
+  }
+  for i in 0..<(a.n * inst_size) {
+    if a.inst[i].reinterpret_as_int() != b.inst[i].reinterpret_as_int() {
+      panic("\{what}: instance float \{i} differs")
+    }
+  }
+  for u in 0..<a.units {
+    if a.layered[u] != b.layered[u] {
+      panic("\{what}: layered \{u} differs")
+    }
+    if a.hidden[u] != b.hidden[u] {
+      panic("\{what}: hidden \{u} differs")
+    }
+  }
+  if a.log.length() != b.log.length() {
+    panic("\{what}: cover log \{a.log.length()} vs \{b.log.length()}")
+  }
+  for i in 0..<a.log.length() {
+    if a.log[i] != b.log[i] {
+      panic("\{what}: cover log \{i} differs")
+    }
+  }
+}
+
+fn ofz_layered_n(o : OfzOut) -> Int {
+  let mut n = 0
+  for v in o.layered {
+    if v {
+      n += 1
+    }
+  }
+  n
+}
+
+/// The walk of Damage::layers_walk as it was (a header made of each), kept to hold the one now to.
+fn Damage::ofz_ref_layers_walk(self : Damage, w : LayerWalk, h : GroupAt, at : Int, room : Int, depth : Int) -> Int {
+  let mut n = if h.n < 1 { 1 } else { h.n }
+  if n > room {
+    n = room
+  }
+  if depth >= group_depth {
+    return n
+  }
+  match self.groups.get(h.id) {
+    Some(g) => {
+      if g.heads.length() == 0 && (h.first < 0 || h.first + n > g.n) {
+        return n
+      }
+      let from = if g.heads.length() == 0 { h.first } else { 0 }
+      let mut extra = 0
+      for it in g.items {
+        if it.at < from {
+          continue
+        }
+        let d = it.at - from + extra
+        if d >= n {
+          break
+        }
+        match it.head {
+          Some(inner) => extra += self.ofz_ref_layers_walk(w, inner, at + d, n - d, depth + 1) - 1
+          None => w.met(it.kind, at + d, it.more)
+        }
+      }
+    }
+    None => ()
+  }
+  n
+}
+
+/// Damage::reach_of of a header as it was: every group walked through Damage::each_group.
+fn Damage::ofz_ref_reach_of(self : Damage, a : FixedArray[Float], k : Int, into : Rect) -> Unit {
+  self.each_group(group_at(a, k), false, [], fn(g : Option[GroupInfo], at : GroupAt) {
+    match g {
+      Some(g) => {
+        at.add(g.own, into)
+        if !g.local_rot.empty() {
+          at.add(g.local_rot, into, cut=false)
+        }
+        for fr in g.fixed_rot {
+          at.add_fixed_rot(fr, into)
+        }
+      }
+      None => into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+    }
+  })
+}
+
+fn ofz_walk_same(a : LayerWalk, b : LayerWalk) -> Bool {
+  a.depth == b.depth && a.lens_end == b.lens_end && a.floor == b.floor && a.crossed == b.crossed
+}
+
+/// Each header of `scene` walked and reached by `d` as now and as it was, from a walk part gone (depth 1, a lens open
+/// to 3, from 1 deep) and from none: the same, bit by bit.
+fn ofz_heads_same(d : Damage, scene : (FixedArray[Float], Int), what : String) -> Int {
+  let (a, n) = scene
+  let mut heads = 0
+  for k in 0..<n {
+    if kind_at(a, k) != 13 {
+      continue
+    }
+    heads += 1
+    for start in 0..<2 {
+      let w0 = LayerWalk::{ depth: start, lens_end: start * 3, floor: start, crossed: false }
+      let w1 = LayerWalk::{ depth: start, lens_end: start * 3, floor: start, crossed: false }
+      let o = k * inst_size
+      for room in [n - k, 1, 3] {
+        let got = d.layers_walk(w0, a[o + 12].to_int(), a[o + 13].to_int(), span_of(a, k), k, room, 0)
+        let want = d.ofz_ref_layers_walk(w1, group_at(a, k), k, room, 0)
+        if got != want || !ofz_walk_same(w0, w1) {
+          panic("\{what}: layers_walk of header \{k} (room \{room}) differs")
+        }
+      }
+    }
+    let r0 = Rect::none()
+    let r1 = Rect::none()
+    d.reach_of(a, k, r0)
+    d.ofz_ref_reach_of(a, k, r1)
+    if r0.x0 != r1.x0 || r0.y0 != r1.y0 || r0.x1 != r1.x1 || r0.y1 != r1.y1 {
+      panic("\{what}: reach_of of header \{k} differs")
+    }
+  }
+  heads
+}
+
+/// A Damage with the scenes' groups, and one the same that never takes no layer known for none walked.
+fn ofz_pair(layers~ : Bool) -> (Damage, Damage) {
+  let d = Damage::new()
+  ofz_groups(d, layers~)
+  let walked = Damage::new()
+  ofz_groups(walked, layers~)
+  walked.groups_layers_n += 1000
+  (d, walked)
+}
+
+test "occlude fast: no layer known, a nested list, cut rows and glyphs past the edge, the same as walked" {
+  let (d, walked) = ofz_pair(layers=false)
+  debug_assert(d.groups_layers_n == 0, "no group holds a layer")
+  for s in [0.0, 3.0, -7.5, 41.0] {
+    let scene = ofz_scene_list(s)
+    let got = ofz_occlude(d, scene)
+    let want = ofz_occlude(walked, scene)
+    ofz_same(got, want, "list scene \{s}")
+    debug_assert(got.hid > 0 && got.n < scene.1, "the panel hides rows and the edge glyphs")
+    debug_assert(ofz_layered_n(got) == 0, "nothing layered")
+    debug_assert(ofz_heads_same(d, scene, "list") == 36, "every header held to the walk as it was")
+  }
+}
+
+test "occlude fast: layers held in nested groups and a lens, the same as walked" {
+  let (d, walked) = ofz_pair(layers=true)
+  debug_assert(d.groups_layers_n == 2, "the blurred panel and the lens")
+  for s in [0.0, 5.0, -12.0] {
+    let scene = ofz_scene_nested(s)
+    let got = ofz_occlude(d, scene)
+    let want = ofz_occlude(walked, scene)
+    ofz_same(got, want, "nested scene \{s}")
+    debug_assert(ofz_layered_n(got) >= 20, "the headers opening a layer or lens, and what is drawn in them, layered")
+    debug_assert(ofz_heads_same(d, scene, "nested") == 37, "every header held to the walk as it was")
+  }
+  // (the same groups with no layer in them: none walked, nothing layered but the close drawn alone)
+  let (e, e_walked) = ofz_pair(layers=false)
+  let scene = ofz_scene_nested(0.0)
+  let got = ofz_occlude(e, scene)
+  ofz_same(got, ofz_occlude(e_walked, scene), "nested scene, no layers")
+  debug_assert(ofz_layered_n(got) == 1, "none layered but the close met with no layer open")
+  let _ = ofz_heads_same(e, scene, "nested, no layers")
+}
+
+test "occlude fast: a lens drawing headers with layers, without, and of a group not known" {
+  for layers in [true, false] {
+    for unknown in [true, false] {
+      let (d, walked) = ofz_pair(layers~)
+      for s in [0.0, 9.0] {
+        let scene = ofz_scene_lens(s, unknown~)
+        let got = ofz_occlude(d, scene)
+        let want = ofz_occlude(walked, scene)
+        ofz_same(got, want, "lens scene \{layers} \{unknown} \{s}")
+        debug_assert(got.layered[1] == layers, "the lens is layered as the panel it draws opens a layer")
+        let _ = ofz_heads_same(d, scene, "lens")
+      }
+    }
+  }
+}
+
+test "occlude fast: headers of groups not known are never hidden nor walked into" {
+  for layers in [true, false] {
+    let (d, walked) = ofz_pair(layers~)
+    let scene = ofz_scene_unknown(0.0)
+    let got = ofz_occlude(d, scene)
+    ofz_same(got, ofz_occlude(walked, scene), "unknown scene \{layers}")
+    debug_assert(got.hid > 0, "known rows under the panel hidden")
+    let (a, _) = scene
+    for u in 0..<got.units {
+      let k = d.unit_at[u]
+      if kind_at(a, k) == 13 && a[k * inst_size + 12].to_int() >= 5000 {
+        debug_assert(!got.hidden[u], "a header of a group not known is kept")
+      }
+    }
+    debug_assert(ofz_heads_same(d, scene, "unknown") == 12, "every header held to the walk as it was")
+  }
+}
+
+test "occlude fast: occlude_moved after it the same as walked and as occluded anew" {
+  for layers in [false, true] {
+    let (d, walked) = ofz_pair(layers~)
+    let (a0, n) = ofz_scene_list(0.0)
+    let _ = ofz_occlude(d, (a0, n))
+    let _ = ofz_occlude(walked, (a0, n))
+    // (two rows drawn alone moved, under the panel and above it)
+    let (a1, _) = ofz_scene_list(0.0)
+    let moved = [21, 4]
+    let ks : Array[Int] = []
+    let mut k = 0
+    let mut heads = 0
+    while k < n {
+      if kind_at(a1, k) == 13 {
+        if heads == moved[0] || heads == moved[1] {
+          ks.push(k)
+          a1[k * inst_size + 1] = a1[k * inst_size + 1] + 2.0
+        }
+        heads += 1
+        k += span_of(a1, k)
+      } else {
+        k += 1
+      }
+    }
+    let got = d.occlude_moved(a1, n, ofz_w, ofz_h, ks)
+    let want = walked.occlude_moved(a1, n, ofz_w, ofz_h, ks)
+    match (got, want) {
+      (Some(g), Some(w)) => {
+        let go = ofz_keep(d, g)
+        ofz_same(go, ofz_keep(walked, w), "occlude_moved \{layers}")
+        let fresh = Damage::new()
+        ofz_groups(fresh, layers~)
+        let anew = ofz_occlude(fresh, (a1, n))
+        debug_assert(go.n == anew.n && go.hid == anew.hid, "as occluded anew")
+        for i in 0..<(go.n * inst_size) {
+          debug_assert(go.inst[i].reinterpret_as_int() == anew.inst[i].reinterpret_as_int(), "as occluded anew, bit by bit")
+        }
+      }
+      (None, None) => ()
+      _ => panic("occlude_moved \{layers}: one asked again, one not")
+    }
+  }
+}
+
+test "occlude fast: frames with layers and without one after another leave nothing of the walk nor covers behind" {
+  let d = Damage::new()
+  ofz_groups(d, layers=true)
+  let scenes = [
+    fn(s : Double) { ofz_scene_nested(s) },
+    fn(s : Double) { ofz_scene_list(s) },
+    fn(s : Double) { ofz_scene_lens(s) },
+    fn(s : Double) { ofz_scene_unknown(s) },
+  ]
+  for i in 0..<16 {
+    let layers = i % 3 != 1
+    // (the layer groups set again with layers or without: groups_layers_n 2 or 0 from frame to frame)
+    if layers {
+      d.group_set(301, ofz_blurred(), 2)
+      d.group_set(303, ofz_lensed(), 2)
+    } else {
+      d.group_set(301, ofz_row(), 2)
+      d.group_set(303, ofz_row(), 2)
+    }
+    debug_assert(d.groups_layers_n == (if layers { 2 } else { 0 }), "groups_layers_n told by what is set")
+    let scene = scenes[i % 4]((i * 7 % 13).to_double())
+    let got = ofz_occlude(d, scene)
+    let fresh = Damage::new()
+    ofz_groups(fresh, layers~)
+    let want = ofz_occlude(fresh, scene)
+    ofz_same(got, want, "frame \{i}")
+  }
+  // (a frame that ends inside an open layer, then one with none: no depth carried into it)
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, ofz_w, ofz_h, 0)
+  let p = f.put(0.0, 0.0, 200.0, 200.0, 14)
+  f.set(p, 7, 3.0)
+  let _ = f.put(0.0, 0.0, 200.0, 200.0, 0)
+  let open = (f.done(), f.count())
+  let _ = ofz_occlude(d, open)
+  debug_assert(occ_walk.depth == 1, "left open by the frame")
+  let scene = ofz_scene_list(0.0)
+  let got = ofz_occlude(d, scene)
+  let fresh = Damage::new()
+  ofz_groups(fresh, layers=true)
+  ofz_same(got, ofz_occlude(fresh, scene), "after a frame left open")
+  debug_assert(ofz_layered_n(got) == 0, "nothing layered after it")
+}
+
+test "occlude fast: the cover log taken with a window is its own, as another frame is occluded in its place" {
+  let d = Damage::new()
+  ofz_groups(d, layers=false)
+  let a = ofz_occlude(d, ofz_scene_list(0.0))
+  debug_assert(a.log.length() > 0, "covers logged")
+  // (taken with no window made anew in between: another tree drawn in its place, on the same state)
+  let put_back = d.window_take()
+  let b = ofz_occlude(d, ofz_scene_unknown(3.0))
+  debug_assert(b.log.length() > 0, "the other frame logs its covers")
+  put_back()
+  debug_assert(d.cover_log.length() == a.log.length(), "the log taken put back whole")
+  for i in 0..<a.log.length() {
+    debug_assert(d.cover_log[i] == a.log[i], "the log taken put back as it was")
+  }
+  // (taken, a window made anew, its frame occluded, then put back)
+  let put_back2 = d.window_take()
+  d.window_fresh()
+  debug_assert(d.cover_log.length() == 0, "a fresh window logs nothing")
+  let _ = ofz_occlude(d, ofz_scene_lens(0.0))
+  put_back2()
+  for i in 0..<a.log.length() {
+    debug_assert(d.cover_log[i] == a.log[i], "put back after a fresh window")
+  }
+  // (and an empty log taken stays empty as the other draws)
+  let e = Damage::new()
+  let held = e.clone_state()
+  let _ = ofz_occlude(e, ofz_scene_list(0.0))
+  debug_assert(held.cover_log.length() == 0, "an empty log taken is not the one drawn on")
+}
+
+test "occlude fast: reach_of walks groups as each_group does: cut in cut, turned, round to itself, past the depth" {
+  let d = Damage::new()
+  // (a group holding a header of itself)
+  let me = ofz_new()
+  let _ = me.put(0.0, 0.0, 120.0, 40.0, 0)
+  let _ = me.head(400, 0, 3, 5.0, 50.0, clip=(0.0, 30.0, 200.0, 90.0))
+  d.group_set(400, me.done(), 2)
+  // (a chain of ten, each holding the next moved and cut, the last turned about a fixed pivot)
+  for i in 0..<10 {
+    let f = ofz_new()
+    let t = f.put(-20.0 * i.to_double(), -15.0 * i.to_double(), 60.0 + 50.0 * i.to_double(), 20.0 + 40.0 * i.to_double(), 0)
+    if i == 9 {
+      f.set(t, 32, 0.3)
+      f.set(t, 33, 40.0)
+      f.set(t, 34, 12.0)
+      f.set(t, 35, 1.0)
+    }
+    if i < 9 {
+      let _ = f.head(411 + i, 0, 10 - i, 1.5, 7.0, clip=(10.0 * i.to_double(), 3.0 * i.to_double(), 300.0 - 9.0 * i.to_double(), 400.0 - 5.0 * i.to_double()))
+      d.group_set(410 + i, f.done(), 2)
+    } else {
+      d.group_set(410 + i, f.done(), 1)
+    }
+  }
+  // (one turned about a fixed pivot, clipped to the screen and not, holding a cut header of a row and an uncut one)
+  let tf = ofz_new()
+  let t0 = tf.put(10.0, 10.0, 80.0, 30.0, 0)
+  tf.set(t0, 32, 0.5)
+  tf.set(t0, 33, 30.0)
+  tf.set(t0, 34, 20.0)
+  tf.set(t0, 35, 1.0)
+  let t1 = tf.put(100.0, 10.0, 40.0, 30.0, 0)
+  tf.set(t1, 32, -0.25)
+  tf.set(t1, 33, 400.0)
+  tf.set(t1, 34, 900.0)
+  let _ = tf.head(200, 0, 2, 3.0, 40.0, clip=(0.0, 0.0, 50.0, 45.0))
+  let _ = tf.head(201, 0, 2, 3.0, 70.0)
+  let ta = tf.done()
+  let tb = make_floats(4 * inst_size, f0)
+  blit_floats(ta, 0, tb, 0, 3 * inst_size)
+  blit_floats(ta, 4 * inst_size, tb, 3 * inst_size, inst_size)
+  d.group_set(420, tb, 4)
+  d.group_set(200, ofz_row(), 2)
+  d.group_set(201, ofz_row(), 2)
+  let f = ofz_new()
+  let _ = f.put(0.0, 0.0, ofz_w, ofz_h, 0)
+  let _ = f.head(400, 0, 6, 0.0, 10.0)
+  let _ = f.head(400, 0, 6, 0.0, 10.0, clip=(0.0, 0.0, 100.0, 80.0))
+  let _ = f.head(410, 0, 12, 4.0, 100.0)
+  let _ = f.head(410, 0, 12, 4.0, 100.0, clip=(2.0, 90.0, 250.0, 300.0))
+  let _ = f.head(410, 0, 4, 4.0, 100.0)
+  let _ = f.head(410, 0, 6, 4.0, 100.0, clip=(2.0, 90.0, 250.0, 300.0))
+  let _ = f.head(413, 0, 5, 0.0, 0.0, clip=(15.0, 10.0, 260.0, 380.0))
+  let _ = f.head(420, 0, 7, 9.0, 300.0)
+  let _ = f.head(420, 0, 7, 9.0, 300.0, clip=(0.0, 280.0, 120.0, 330.0))
+  let _ = f.head(420, 0, 2, 9.0, 300.0, clip=(0.0, 280.0, 120.0, 330.0))
+  let _ = f.head(777, 0, 2, 0.0, 0.0)
+  let scene = (f.done(), f.count())
+  debug_assert(ofz_heads_same(d, scene, "reach") == 11, "every header reached as it was")
+}
+
+/// A number from `seed` (a step of a linear congruential run), `0 .. m`.
+fn ofz_rand(seed : Array[Int], m : Int) -> Int {
+  seed[0] = (seed[0] * 1103515245 + 12345) & 0x7fffffff
+  (seed[0] >> 8) % m
+}
+
+test "occlude fast: reach_of and layers_walk of random nested groups the same as walked as they were" {
+  let seed = [7]
+  for round in 0..<60 {
+    let d = Damage::new()
+    let ids = 12
+    for g in 0..<ids {
+      let f = ofz_new()
+      let own = 1 + ofz_rand(seed, 3)
+      for j in 0..<own {
+        let kind = [0, 0, 1, 14, 15, 8][ofz_rand(seed, 6)]
+        let t = f.put(
+          (ofz_rand(seed, 200) - 60).to_double(),
+          (ofz_rand(seed, 300) - 60).to_double(),
+          (1 + ofz_rand(seed, 160)).to_double(),
+          (1 + ofz_rand(seed, 120)).to_double(),
+          kind,
+        )
+        if kind == 8 {
+          f.set(t, 12, ofz_rand(seed, 4).to_double())
+        }
+        if ofz_rand(seed, 4) == 0 {
+          f.set(t, 32, 0.2 + ofz_rand(seed, 5).to_double() * 0.1)
+          f.set(t, 33, ofz_rand(seed, 300).to_double())
+          f.set(t, 34, ofz_rand(seed, 300).to_double())
+          f.set(t, 35, ofz_rand(seed, 2).to_double())
+        }
+        if j == 0 && ofz_rand(seed, 2) == 0 {
+          f.set(t, 16, ofz_rand(seed, 50).to_double())
+          f.set(t, 18, 100.0 + ofz_rand(seed, 200).to_double())
+        }
+      }
+      let mut n = own
+      let heads = ofz_rand(seed, 3)
+      for h in 0..<heads {
+        let inner = 1000 * round + ofz_rand(seed, ids + 2)
+        let clip = if ofz_rand(seed, 2) == 0 {
+          None
+        } else {
+          Some(
+            (
+              (ofz_rand(seed, 80) - 20).to_double(),
+              (ofz_rand(seed, 80) - 20).to_double(),
+              (60 + ofz_rand(seed, 240)).to_double(),
+              (60 + ofz_rand(seed, 300)).to_double(),
+            ),
+          )
+        }
+        let k = f.head(inner, 0, 1, (ofz_rand(seed, 41) - 20).to_double() * 0.75, (ofz_rand(seed, 41) - 20).to_double() * 1.25, clip?=clip)
+        f.set(k, 14, (1 + ofz_rand(seed, 6)).to_double())
+        f.set(k, 13, ofz_rand(seed, 3).to_double())
+        n += 1
+        let _ = h
+      }
+      // (some turned about their own place, moving with the header: its local turn)
+      if ofz_rand(seed, 2) == 0 {
+        let moves : FixedArray[Int] = FixedArray::make(n, 0)
+        for j in 0..<n {
+          moves[j] = if ofz_rand(seed, 2) == 0 { 256 } else { 0 }
+        }
+        d.group_set(1000 * round + g, f.done(), n, moves~)
+      } else {
+        d.group_set(1000 * round + g, f.done(), n)
+      }
+    }
+    let f = ofz_new()
+    for h in 0..<16 {
+      let clip = if ofz_rand(seed, 2) == 0 {
+        None
+      } else {
+        Some(
+          (
+            (ofz_rand(seed, 100) - 30).to_double(),
+            (ofz_rand(seed, 100) - 30).to_double(),
+            (50 + ofz_rand(seed, 300)).to_double(),
+            (50 + ofz_rand(seed, 400)).to_double(),
+          ),
+        )
+      }
+      let _ = f.head(1000 * round + ofz_rand(seed, ids + 1), 0, 1 + ofz_rand(seed, 12), (ofz_rand(seed, 61) - 30).to_double() * 0.5, (ofz_rand(seed, 81) - 40).to_double() * 0.5, clip?=clip)
+      let _ = h
+    }
+    let scene = (f.done(), f.count())
+    debug_assert(ofz_heads_same(d, scene, "random \{round}") == 16, "every header held to the walk and reach as they were")
+  }
+}
