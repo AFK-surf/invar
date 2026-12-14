@@ -1,0 +1,61 @@
+// How far a box laid over what holds it steps as that grows or shrinks (boxes_changed.pion's over_axis_step), as flex's
+// place_absolute puts it: what is explained of a step, none past it.
+
+///|
+fn bco_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("boxes_changed_over_test: " + msg)
+  }
+}
+
+///|
+/// One way's step of a box with edges `lead`/`trail`, size `size`, no margins, its block 100 then 160 (across 300 both).
+fn bco_step(lead : flex::Dim, trail : flex::Dim, size : flex::Dim, k : Double) -> Option[Double] {
+  over_axis_step(lead, trail, size, .Auto, .Auto, 100.0, 160.0, 300.0, 300.0, k)
+}
+
+///|
+fn bco_is(got : Option[Double], want : Double) -> Bool {
+  match got {
+    Some(v) => (v - want).abs() < 0.0001
+    Option::None => false
+  }
+}
+
+test "over step: by its leading edge it stays; a share of the block moves by that share" {
+  bco_check(bco_is(bco_step(.Pt(8.0), .Auto, .Pt(24.0), 0.0), 0.0), "a point edge")
+  bco_check(bco_is(bco_step(.Pt(8.0), .Pt(0.0), .Auto, 0.0), 0.0), "both edges: by the leading one")
+  bco_check(bco_is(bco_step(.Pct(20.0), .Auto, .Pt(24.0), 0.0), 12.0), "20% of 60")
+  bco_check(bco_is(bco_step(.Pct(0.0), .Auto, .Pt(24.0), 0.0), 0.0), "0%")
+  bco_check(bco_is(bco_step(.Within(130.0), .Auto, .Pt(24.0), 0.0), 30.0), "within 130: 100 to 130")
+}
+
+test "over step: by its trailing edge alone it goes with it, its own size as its style makes it" {
+  bco_check(bco_is(bco_step(.Auto, .Pt(0.0), .Pt(24.0), 0.0), 60.0), "points tall: the whole step")
+  bco_check(bco_is(bco_step(.Auto, .Pt(0.0), .Auto, 0.0), 60.0), "its size its own (measured): none of it taken off")
+  bco_check(bco_is(bco_step(.Auto, .Pt(0.0), .Pct(50.0), 0.0), 30.0), "half the block tall: half taken off")
+  bco_check(bco_is(bco_step(.Auto, .Pct(25.0), .Pt(24.0), 0.0), 45.0), "a share from the foot")
+}
+
+test "over step: no edges said, at its static share of the room left" {
+  bco_check(bco_is(bco_step(.Auto, .Auto, .Pt(24.0), 0.0), 0.0), "at the start: none")
+  bco_check(bco_is(bco_step(.Auto, .Auto, .Pt(24.0), 0.5), 30.0), "in the middle: half")
+  bco_check(bco_is(bco_step(.Auto, .Auto, .Pt(24.0), 1.0), 60.0), "at the end: all")
+  bco_check(
+    over_static_share(flex::Align::FlexEnd, true) == 0.0 && over_static_share(flex::Align::Center, false) == 0.5,
+    "shares",
+  )
+}
+
+test "over step: a length that is no number explains nothing" {
+  let nan = 0.0 / 0.0
+  bco_check(bco_step(.Pt(nan), .Auto, .Pt(24.0), 0.0) is None, "NaN edge")
+  bco_check(bco_step(.Auto, .Pt(0.0), .Pct(nan), 0.0) is None, "NaN size")
+  bco_check(bco_step(.Auto, .Auto, .Pt(24.0), 0.0) is Some(_), "points: a number")
+}
+
+test "over step: a step past what is explained is not taken as explained" {
+  bco_check(over_near(60.4, 60.0) == 60.4, "within flex's rounding")
+  bco_check(over_near(-20.0, 60.0) == 60.0, "the other way: what is explained, so the rest is said")
+  bco_check(over_near(30.0, 0.0) == 0.0, "no edges said, at the start: a step across is said")
+}

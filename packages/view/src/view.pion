@@ -835,6 +835,10 @@ pub struct Tree {
   priv mut quiet_said : Option[Bool]
   priv mut room_said : Option[Bool]
   priv kids_read : Array[Int]
+  // structure boxes laid over what holds them or back in its flow since the judge last read (structure_over.pion), each
+  // with how it was before its first turn; those turned for good as it last read (Tree::boxes_changed_between)
+  priv over_flips : Array[(NodeId, Bool)]
+  priv over_turned_read : Array[Int]
   priv mut reach_stamp : Int
   priv reach_seen : Array[Int]
   priv reach_found : Array[Int]
@@ -1441,6 +1445,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     quiet_said: None,
     room_said: None,
     kids_read: [],
+    over_flips: [],
+    over_turned_read: [],
     reach_stamp: 0,
     reach_seen: [],
     reach_found: [],

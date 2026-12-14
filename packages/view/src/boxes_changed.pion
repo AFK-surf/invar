@@ -26,6 +26,32 @@ struct BoxChange {
 /// rows_steady.pion): off by default so production hosts pay one flag check; turned on by a Tester (or its tests).
 pub fn Tree::keep_boxes_changed(self : Tree, on : Bool) -> Unit {
   self.boxes_kept = on
+  if !on {
+    self.over_flips.clear()
+    self.over_turned_read.clear()
+  }
+}
+
+///|
+/// Structure box `at` laid over what holds it or back in its flow (structure_over.pion), `was` whether it was laid over
+/// before: kept for the judge where box changes are kept, once a node until it reads them, how it was first.
+fn Tree::over_flip_kept(self : Tree, at : Int, was : Bool) -> Unit {
+  guard self.boxes_kept else { return }
+  let id = NodeId::{ at, gen: self.nodes[at].gen }
+  for f in self.over_flips {
+    if f.0 == id {
+      return
+    }
+  }
+  if self.over_flips.length() >= 4096 {
+    // (kept no further than the newest half where none were read)
+    let rest = self.over_flips.copy()
+    self.over_flips.clear()
+    for i in 2048..<rest.length() {
+      self.over_flips.push(rest[i])
+    }
+  }
+  self.over_flips.push((id, was))
 }
 
 ///|
@@ -171,6 +197,14 @@ pub fn Tree::boxes_changed_between(self : Tree, from : Double, to : Double) -> A
   let all = self.boxes_changed
   let keep : Array[BoxChange] = []
   self.kids_read.clear()
+  // (the structure boxes turned since it last read, for good: laid over what holds them or back in its flow)
+  self.over_turned_read.clear()
+  for f in self.over_flips {
+    if self.alive_id(f.0) && self.nodes[f.0.at].draw_flag(node_structure_over) != f.1 {
+      self.over_turned_read.push(f.0.at)
+    }
+  }
+  self.over_flips.clear()
   for c in all {
     if c.at > to {
       keep.push(c)
@@ -226,6 +260,8 @@ pub struct BoxesReach {
   priv stamp : Int
   priv had_prev : Bool
   priv kids : collections::OrderedSet[Int]
+  // (structure boxes laid over what holds them, or back in its flow, since the judge last read: Tree::over_flip_kept)
+  priv turned : collections::OrderedSet[Int]
   priv boxes : Array[Int]
   priv columns : Array[Int]
 }
@@ -246,6 +282,7 @@ pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> Boxes
     self.reach_chain.push(0)
     self.reach_chain_at.push(-1)
   }
+  let turned = collections::ordered_set_from_array(self.over_turned_read.copy())
   let bs : Array[Int] = []
   let columns : Array[Int] = []
   for b in boxes {
@@ -258,7 +295,9 @@ pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> Boxes
         self.reach_chain[q] = stamp
         self.reach_chain_at[q] = bi
       }
-      if self.lies_over(q) {
+      // (one laid over what holds it moves nothing beside it; but a structure's bare box laid over only now has left
+      // the flow it stood in: what holds it changed with it, Tree::over_flip_kept)
+      if self.lies_over(q) && !turned.contains(q) {
         break
       }
       let p = self.box_holder(q)
@@ -269,7 +308,7 @@ pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> Boxes
     }
     columns.push(q)
   }
-  BoxesReach::{ stamp, had_prev, kids: collections::ordered_set_from_array(self.kids_read.copy()), boxes: bs, columns }
+  BoxesReach::{ stamp, had_prev, kids: collections::ordered_set_from_array(self.kids_read.copy()), turned, boxes: bs, columns }
 }
 
 ///|
@@ -323,6 +362,29 @@ fn BoxesReach::on_chain(self : BoxesReach, tree : Tree, k : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at` is seen through as what it holds steps: a slot; or a structure's bare box laid over what holds it
+/// filling it (structure_over.pion), what it holds laid over that as though held there itself, where it was so before
+/// too (turned since the judge last read none: Tree::over_flip_kept) and is on the way of no change. One laid over only
+/// now, or on the way of a change, is a box of its own, as any.
+fn BoxesReach::through(self : BoxesReach, tree : Tree, at : Int) -> Bool {
+  let n = tree.nodes[at]
+  if n.slot() {
+    return true
+  }
+  n.draw_flag(node_structure_over) && !self.on_chain(tree, at) && !self.turned.contains(at)
+}
+
+///|
+/// What lays node `at` out as its steps are told: what holds it, past what is seen through (BoxesReach::through).
+fn BoxesReach::holder(self : BoxesReach, tree : Tree, at : Int) -> Int {
+  let mut h = tree.nodes[at].parent
+  while h >= 0 && self.through(tree, h) {
+    h = tree.nodes[h].parent
+  }
+  h
+}
+
+///|
 /// Relative layout displacement `(dx, dy)` of box `q` inside its holder `p` (where `p` is on `reach_chain`) that is
 /// actually explained by `boxes_changed` rather than by an unrelated sibling's size jump or `q`'s own jump.
 fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : Int) -> Option[(Double, Double)] {
@@ -331,6 +393,18 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
   let rel_dy = qn.flex.top - tree.boxes_prev_y[q]
   if rel_dx.abs() <= 0.0001 && rel_dy.abs() <= 0.0001 {
     return Some((0.0, 0.0))
+  }
+  // (a structure's bare box laid over only now, out of the flow it stood in, or back in it from filling what holds it:
+  // its step that change's)
+  if self.turned.contains(q) {
+    return Some((rel_dx, rel_dy))
+  }
+  // (one laid over what holds it (View::over, or under a structure's bare box laid so, structure_over.pion) is in no
+  // flow: none beside it moves it, its place is where flex's place_absolute puts it in what holds it as big as it is
+  // now, its own size stepping only as its style makes it of that; its step whatever flex's on_grid rounds of that)
+  if tree.lies_over(q) {
+    guard tree.over_step(q) is Some((ex, ey)) else { return Option::None }
+    return Some((over_near(rel_dx, ex), over_near(rel_dy, ey)))
   }
   let pn = tree.nodes[p]
   let st = pn.flex.style
@@ -526,6 +600,138 @@ fn BoxesReach::rel_step_explained(self : BoxesReach, tree : Tree, p : Int, q : I
 }
 
 ///|
+/// The step `rel` a box laid over what holds it took, where it is within the rounding of flex's grid (on_grid, one pt)
+/// of the step `expected` its holder's change makes of it; else that step, so that what it went past it is said.
+fn over_near(rel : Double, expected : Double) -> Double {
+  if (rel - expected).abs() <= 1.01 {
+    rel
+  } else {
+    expected
+  }
+}
+
+///|
+/// Whether `v` is a number, not NaN nor infinite.
+fn over_finite(v : Double) -> Bool {
+  v == v && v.abs() < 1.0e300
+}
+
+///|
+/// How far a length `d` (flex's resolve_of) steps as the base it is said against goes from `prev` to `now`: none for
+/// Auto or points, a share of the base's step for a share, the step of the lesser of it and the base for Within. None
+/// where its number is not one.
+fn over_dim_step(d : flex::Dim, prev : Double, now : Double) -> Option[Double] {
+  match d {
+    .Auto => Some(0.0)
+    .Pt(v) => if over_finite(v) { Some(0.0) } else { Option::None }
+    .Pct(v) => if over_finite(v) { Some((now - prev) * v / 100.0) } else { Option::None }
+    .Within(v) => if over_finite(v) { Some(dmin(now, v) - dmin(prev, v)) } else { Option::None }
+  }
+}
+
+///|
+/// Whether a length is said (flex's resolve_of knows it): anything but Auto.
+fn over_said(d : flex::Dim) -> Bool {
+  !(d is .Auto)
+}
+
+///|
+/// How far an absolutely placed box steps along one way as flex's place_absolute puts it (from its leading edge
+/// `lead`; else back from its trailing edge `trail`; else at its static place, `k` of its parent's room left), its
+/// containing block's padding box going from `cb_prev` to `cb_now` that way and `cw_prev` to `cw_now` across (what
+/// margins are said against), its own size `size` stepping only as its style makes it of those. None where a length
+/// is no number.
+fn over_axis_step(
+  lead : flex::Dim,
+  trail : flex::Dim,
+  size : flex::Dim,
+  mar_lead : flex::Dim,
+  mar_trail : flex::Dim,
+  cb_prev : Double,
+  cb_now : Double,
+  cw_prev : Double,
+  cw_now : Double,
+  k : Double,
+) -> Option[Double] {
+  guard over_dim_step(lead, cb_prev, cb_now) is Some(dl) else { return Option::None }
+  guard over_dim_step(trail, cb_prev, cb_now) is Some(dt) else { return Option::None }
+  guard over_dim_step(mar_lead, cw_prev, cw_now) is Some(dml) else { return Option::None }
+  guard over_dim_step(mar_trail, cw_prev, cw_now) is Some(dmt) else { return Option::None }
+  let d_cb = cb_now - cb_prev
+  // (its own size: as said of the block, or stretched between both edges said; else none of the block's step)
+  let d_own = if over_said(size) {
+    guard over_dim_step(size, cb_prev, cb_now) is Some(d) else { return Option::None }
+    d
+  } else if over_said(lead) && over_said(trail) {
+    d_cb - dl - dt - dml - dmt
+  } else {
+    0.0
+  }
+  if over_said(lead) {
+    Some(dl + dml)
+  } else if over_said(trail) {
+    Some(d_cb - dt - d_own - dmt)
+  } else {
+    Some(dml + k * (d_cb - d_own - dml - dmt))
+  }
+}
+
+///|
+/// The share of its parent's room left at which flex's static_offset puts a box with no edges said: 0, a half, all;
+/// counted from the other end where `reverse`.
+fn over_static_share(a : flex::Align, reverse : Bool) -> Double {
+  let o = match a {
+    flex::Align::FlexEnd => 1.0
+    flex::Align::Center | flex::Align::SpaceAround | flex::Align::SpaceEvenly => 0.5
+    _ => 0.0
+  }
+  if reverse {
+    1.0 - o
+  } else {
+    o
+  }
+}
+
+///|
+/// How far node `q`, laid over what holds it, steps (`dx`, `dy`) as flex's place_absolute puts it in its parent (its
+/// containing block, as every box a view makes is positioned) grown or shrunk since the layout before, nothing else of
+/// it changed. None where its parent is new since then, not positioned, or a length of it no number.
+fn Tree::over_step(self : Tree, q : Int) -> Option[(Double, Double)] {
+  let h = self.box_holder(q)
+  guard h >= 0 && h < self.boxes_prev_gen.length() && self.boxes_prev_gen[h] == self.nodes[h].gen else {
+    return Option::None
+  }
+  let hs = self.nodes[h].flex.style
+  guard hs.position() != flex::PositionType::Static else { return Option::None }
+  let qs = self.nodes[q].flex.style
+  let bw = hs.border_left_value() + hs.border_right_value()
+  let bh = hs.border_top_value() + hs.border_bottom_value()
+  let cw_now = self.nodes[h].flex.width - bw
+  let ch_now = self.nodes[h].flex.height - bh
+  let cw_prev = self.boxes_prev_w[h] - bw
+  let ch_prev = self.boxes_prev_h[h] - bh
+  let item = if qs.align_self() == flex::Align::Auto { hs.align_items() } else { qs.align_self() }
+  let wrap_rev = hs.wrap() == flex::FlexWrap::WrapReverse
+  let (kx, ky) = match hs.direction() {
+    flex::FlexDirection::Row => (over_static_share(hs.justify(), false), over_static_share(item, wrap_rev))
+    .RowReverse => (over_static_share(hs.justify(), true), over_static_share(item, wrap_rev))
+    .Column => (over_static_share(item, wrap_rev), over_static_share(hs.justify(), false))
+    .ColumnReverse => (over_static_share(item, wrap_rev), over_static_share(hs.justify(), true))
+  }
+  guard over_axis_step(qs.get_inset_left(), qs.get_inset_right(), qs.get_width(), qs.get_margin_left(), qs.get_margin_right(), cw_prev, cw_now, cw_prev, cw_now, kx) is Some(
+    dx,
+  ) else {
+    return Option::None
+  }
+  guard over_axis_step(qs.get_inset_top(), qs.get_inset_bottom(), qs.get_height(), qs.get_margin_top(), qs.get_margin_bottom(), ch_prev, ch_now, cw_prev, cw_now, ky) is Some(
+    dy,
+  ) else {
+    return Option::None
+  }
+  Some((dx, dy))
+}
+
+///|
 /// How far box `hang` moved in its layout because of `boxes_changed` (`dx`, `dy`), where a layout ran after the
 /// change was kept; `(0.0, 0.0)` where none ran; None where `hang` or an ancestor of it is new since then.
 pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Option[(Double, Double)] {
@@ -541,8 +747,8 @@ pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Opti
     if i >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[i] != n.gen {
       return Option::None
     }
-    if !n.slot() {
-      let p = tree.box_holder(i)
+    if !self.through(tree, i) {
+      let p = self.holder(tree, i)
       if self.on_chain(tree, p) {
         if p >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[p] != tree.nodes[p].gen {
           return Option::None
@@ -592,10 +798,11 @@ pub fn BoxesReach::of(self : BoxesReach, tree : Tree, at : Int) -> Option[(Int, 
       path.push(x)
       x = tree.nodes[x].parent
     }
-    // (the box straight under `c` on the way: the last no slot walked, where none was found above)
+    // (the box straight under `c` on the way: the last walked not seen through (BoxesReach::through), where none was
+    // found above)
     if c >= 0 && hang < 0 {
       for n in path {
-        if !tree.nodes[n].slot() {
+        if !self.through(tree, n) {
           hang = n
         }
       }
