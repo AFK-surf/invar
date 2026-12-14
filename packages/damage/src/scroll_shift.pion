@@ -274,11 +274,76 @@ fn rounded_rect_holds(
   true
 }
 
-/// Whether box unit `j` of `a` paints all of `clip` one colour, opaque: kind 0, fill alpha 1, no shadow, image,
-/// notch, rotation or fade; any border inset away from `clip`, and box, inner clip and outer clip corners all clear
-/// of `clip` (negative clip radii such as `View::clip_out` exclusion holes always rejected).
-fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
-  let o = j * inst_size
+/// The largest rect of `clip` (cut to `[x0, y0, x1, y1]`) that rounded_rect_holds of that rounded rectangle: its
+/// corner bands above and below cut off (all its width kept: a column), or those left and right (all its height kept:
+/// a row), the larger, the first of as large; none where neither is left or a corner is below 0.
+fn rounded_rect_trim(
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  tl : Double,
+  tr : Double,
+  br : Double,
+  bl : Double,
+  pad : Double,
+  clip : Rect,
+) -> Rect {
+  if tl < 0.0 || tr < 0.0 || br < 0.0 || bl < 0.0 {
+    return Rect::none()
+  }
+  let bx0 = dmax(clip.x0, x0)
+  let by0 = dmax(clip.y0, y0)
+  let bx1 = dmin(clip.x1, x1)
+  let by1 = dmin(clip.y1, y1)
+  if bx1 <= bx0 || by1 <= by0 {
+    return Rect::none()
+  }
+  // (the same sums and strict tests as rounded_rect_holds: a corner met by the band's edge pushes the other edge to
+  // just where that corner holds)
+  let mut vy0 = by0
+  let mut vy1 = by1
+  if tl > 0.0 && bx0 < x0 + tl + pad {
+    vy0 = dmax(vy0, y0 + tl + pad)
+  }
+  if tr > 0.0 && bx1 > x1 - tr - pad {
+    vy0 = dmax(vy0, y0 + tr + pad)
+  }
+  if br > 0.0 && bx1 > x1 - br - pad {
+    vy1 = dmin(vy1, y1 - br - pad)
+  }
+  if bl > 0.0 && bx0 < x0 + bl + pad {
+    vy1 = dmin(vy1, y1 - bl - pad)
+  }
+  let mut hx0 = bx0
+  let mut hx1 = bx1
+  if tl > 0.0 && by0 < y0 + tl + pad {
+    hx0 = dmax(hx0, x0 + tl + pad)
+  }
+  if bl > 0.0 && by1 > y1 - bl - pad {
+    hx0 = dmax(hx0, x0 + bl + pad)
+  }
+  if tr > 0.0 && by0 < y0 + tr + pad {
+    hx1 = dmin(hx1, x1 - tr - pad)
+  }
+  if br > 0.0 && by1 > y1 - br - pad {
+    hx1 = dmin(hx1, x1 - br - pad)
+  }
+  let va = band_area(bx0, vy0, bx1, vy1)
+  let ha = band_area(hx0, by0, hx1, by1)
+  if va > 0.0 && va >= ha {
+    Rect::{ x0: bx0, y0: vy0, x1: bx1, y1: vy1 }
+  } else if ha > 0.0 {
+    Rect::{ x0: hx0, y0: by0, x1: hx1, y1: by1 }
+  } else {
+    Rect::none()
+  }
+}
+
+/// Whether box unit at `o` of `a` paints one colour, opaque, wherever its shape and clips hold: kind 0, fill alpha 1,
+/// no shadow, image, notch, rotation or fade, of a size, its border, its corners and its clips' corners none below 0
+/// (negative clip radii such as `View::clip_out` exclusion holes always rejected).
+fn one_colour_box(a : FixedArray[Float], o : Int) -> Bool {
   if a[o + 5] != f0 || a[o + 7] != f0 || a[o + 11] != f1 || a[o + 20] != f0 {
     return false
   }
@@ -301,87 +366,149 @@ fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
   if a[o + 6] < f0 {
     return false
   }
+  if a[o + 2].to_double() <= 0.0 || a[o + 3].to_double() <= 0.0 {
+    return false
+  }
+  if a[o + 4].to_double() < 0.0 ||
+  a[o + 36].to_double() < 0.0 ||
+  a[o + 37].to_double() < 0.0 ||
+  a[o + 38].to_double() < 0.0 ||
+  a[o + 39].to_double() < 0.0 {
+    return false
+  }
+  // All four GPU renderers only activate outer clip (40..51) when at least one of 44..47 is non-zero;
+  // negative radii encode `View::clip_out` exclusion holes and must always be rejected.
+  for c in 0..<4 {
+    if a[o + 24 + c].to_double() < 0.0 || a[o + 44 + c].to_double() < 0.0 {
+      return false
+    }
+  }
+  true
+}
+
+/// How far in from the edges of box unit at `o` of `a` its fill starts: past its border and the border's antialiasing.
+fn box_edge_inset(a : FixedArray[Float], o : Int) -> Double {
   let border = a[o + 6].to_double()
+  if border > 0.0 { border + reach_pad } else { 0.0 }
+}
+
+/// The reach of corner `c` (0 top left, 1 top right, 2 bottom right, 3 bottom left) of box unit at `o` of `a`, its
+/// border included: its own radius (36..39) where any is set, its one radius (4) else; 0 where square.
+fn box_reach_at(a : FixedArray[Float], o : Int, c : Int) -> Double {
+  let has_rr = a[o + 36] != f0 || a[o + 37] != f0 || a[o + 38] != f0 || a[o + 39] != f0
+  let r = if has_rr { a[o + 36 + c].to_double() } else { a[o + 4].to_double() }
+  if r > 0.0 {
+    box_corner_reach(r, dmin(a[o + 2].to_double(), a[o + 3].to_double()) * 0.5) + a[o + 6].to_double()
+  } else {
+    0.0
+  }
+}
+
+/// Whether a clip's corner radii at `at` of `a` (inner 24..27, outer 44..47) round it at all.
+fn clip_rounds(a : FixedArray[Float], at : Int) -> Bool {
+  a[at] > f0 || a[at + 1] > f0 || a[at + 2] > f0 || a[at + 3] > f0
+}
+
+/// Whether box unit `j` of `a` paints all of `clip` one colour, opaque (one_colour_box): any border inset away from
+/// `clip`, and box, inner clip and outer clip corners all clear of `clip`.
+fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
+  let o = j * inst_size
+  if !one_colour_box(a, o) {
+    return false
+  }
+  let e = box_edge_inset(a, o)
   let ax = a[o].to_double()
   let ay = a[o + 1].to_double()
-  let aw = a[o + 2].to_double()
-  let ah = a[o + 3].to_double()
-  if aw <= 0.0 || ah <= 0.0 {
-    return false
-  }
-  let r_base = a[o + 4].to_double()
-  let r0 = a[o + 36].to_double()
-  let r1 = a[o + 37].to_double()
-  let r2 = a[o + 38].to_double()
-  let r3 = a[o + 39].to_double()
-  if r_base < 0.0 || r0 < 0.0 || r1 < 0.0 || r2 < 0.0 || r3 < 0.0 {
-    return false
-  }
-  let has_rr = r0 != 0.0 || r1 != 0.0 || r2 != 0.0 || r3 != 0.0
-  let b0 = if has_rr { r0 } else { r_base }
-  let b1 = if has_rr { r1 } else { r_base }
-  let b2 = if has_rr { r2 } else { r_base }
-  let b3 = if has_rr { r3 } else { r_base }
-  let room = dmin(aw, ah) * 0.5
-  let edge_inset = if border > 0.0 { border + reach_pad } else { 0.0 }
-  let bt0 = if b0 > 0.0 { box_corner_reach(b0, room) + border } else { 0.0 }
-  let bt1 = if b1 > 0.0 { box_corner_reach(b1, room) + border } else { 0.0 }
-  let bt2 = if b2 > 0.0 { box_corner_reach(b2, room) + border } else { 0.0 }
-  let bt3 = if b3 > 0.0 { box_corner_reach(b3, room) + border } else { 0.0 }
-  if !rounded_rect_holds(ax + edge_inset, ay + edge_inset, ax + aw - edge_inset, ay + ah - edge_inset, bt0, bt1, bt2, bt3, reach_pad, clip) {
-    return false
-  }
-  let ic0 = a[o + 24].to_double()
-  let ic1 = a[o + 25].to_double()
-  let ic2 = a[o + 26].to_double()
-  let ic3 = a[o + 27].to_double()
-  if ic0 < 0.0 || ic1 < 0.0 || ic2 < 0.0 || ic3 < 0.0 {
+  let ax1 = ax + a[o + 2].to_double()
+  let ay1 = ay + a[o + 3].to_double()
+  if !rounded_rect_holds(ax + e, ay + e, ax1 - e, ay1 - e, box_reach_at(a, o, 0), box_reach_at(a, o, 1), box_reach_at(a, o, 2), box_reach_at(a, o, 3), reach_pad, clip) {
     return false
   }
   // (its square cut, hard; its first rounded shape, whole: 60-63, its corners 24-27)
   if !rounded_rect_holds(a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, clip) {
     return false
   }
-  if (ic0 > 0.0 || ic1 > 0.0 || ic2 > 0.0 || ic3 > 0.0) && !rounded_rect_holds(
+  if clip_rounds(a, o + 24) && !rounded_rect_holds(
     a[o + 60].to_double(),
     a[o + 61].to_double(),
     a[o + 62].to_double(),
     a[o + 63].to_double(),
-    clip_corner_reach(ic0, a[o + 28].to_double()),
-    clip_corner_reach(ic1, a[o + 29].to_double()),
-    clip_corner_reach(ic2, a[o + 30].to_double()),
-    clip_corner_reach(ic3, a[o + 31].to_double()),
+    clip_corner_reach(a[o + 24].to_double(), a[o + 28].to_double()),
+    clip_corner_reach(a[o + 25].to_double(), a[o + 29].to_double()),
+    clip_corner_reach(a[o + 26].to_double(), a[o + 30].to_double()),
+    clip_corner_reach(a[o + 27].to_double(), a[o + 31].to_double()),
     reach_pad,
     clip,
   ) {
     return false
   }
-  // All four GPU renderers only activate outer clip (40..51) when at least one of 44..47 is non-zero;
-  // negative radii encode `View::clip_out` exclusion holes and must always be rejected.
-  let oc0 = a[o + 44].to_double()
-  let oc1 = a[o + 45].to_double()
-  let oc2 = a[o + 46].to_double()
-  let oc3 = a[o + 47].to_double()
-  if oc0 < 0.0 || oc1 < 0.0 || oc2 < 0.0 || oc3 < 0.0 {
-    return false
+  !clip_rounds(a, o + 44) || rounded_rect_holds(
+    a[o + 40].to_double(),
+    a[o + 41].to_double(),
+    a[o + 42].to_double(),
+    a[o + 43].to_double(),
+    clip_corner_reach(a[o + 44].to_double(), a[o + 48].to_double()),
+    clip_corner_reach(a[o + 45].to_double(), a[o + 49].to_double()),
+    clip_corner_reach(a[o + 46].to_double(), a[o + 50].to_double()),
+    clip_corner_reach(a[o + 47].to_double(), a[o + 51].to_double()),
+    reach_pad,
+    clip,
+  )
+}
+
+/// The largest flat inside of `clip` that box unit `j` of `a` paints one colour, opaque (one_colour_box): cut clear of
+/// its border, its corners and its clips' corners (rounded_rect_trim of each in turn), so that paints_one_colour holds
+/// of all of it; none where there is none.
+fn paints_one_colour_trim(a : FixedArray[Float], j : Int, clip : Rect) -> Rect {
+  let o = j * inst_size
+  if !one_colour_box(a, o) {
+    return Rect::none()
   }
-  if oc0 > 0.0 || oc1 > 0.0 || oc2 > 0.0 || oc3 > 0.0 {
-    if !rounded_rect_holds(
+  let e = box_edge_inset(a, o)
+  let ax = a[o].to_double()
+  let ay = a[o + 1].to_double()
+  let ax1 = ax + a[o + 2].to_double()
+  let ay1 = ay + a[o + 3].to_double()
+  let mut t = rounded_rect_trim(ax + e, ay + e, ax1 - e, ay1 - e, box_reach_at(a, o, 0), box_reach_at(a, o, 1), box_reach_at(a, o, 2), box_reach_at(a, o, 3), reach_pad, clip)
+  if t.empty() {
+    return t
+  }
+  t = rounded_rect_trim(a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, t)
+  if t.empty() {
+    return t
+  }
+  if clip_rounds(a, o + 24) {
+    t = rounded_rect_trim(
+      a[o + 60].to_double(),
+      a[o + 61].to_double(),
+      a[o + 62].to_double(),
+      a[o + 63].to_double(),
+      clip_corner_reach(a[o + 24].to_double(), a[o + 28].to_double()),
+      clip_corner_reach(a[o + 25].to_double(), a[o + 29].to_double()),
+      clip_corner_reach(a[o + 26].to_double(), a[o + 30].to_double()),
+      clip_corner_reach(a[o + 27].to_double(), a[o + 31].to_double()),
+      reach_pad,
+      t,
+    )
+    if t.empty() {
+      return t
+    }
+  }
+  if clip_rounds(a, o + 44) {
+    t = rounded_rect_trim(
       a[o + 40].to_double(),
       a[o + 41].to_double(),
       a[o + 42].to_double(),
       a[o + 43].to_double(),
-      clip_corner_reach(oc0, a[o + 48].to_double()),
-      clip_corner_reach(oc1, a[o + 49].to_double()),
-      clip_corner_reach(oc2, a[o + 50].to_double()),
-      clip_corner_reach(oc3, a[o + 51].to_double()),
+      clip_corner_reach(a[o + 44].to_double(), a[o + 48].to_double()),
+      clip_corner_reach(a[o + 45].to_double(), a[o + 49].to_double()),
+      clip_corner_reach(a[o + 46].to_double(), a[o + 50].to_double()),
+      clip_corner_reach(a[o + 47].to_double(), a[o + 51].to_double()),
       reach_pad,
-      clip,
-    ) {
-      return false
-    }
+      t,
+    )
   }
-  true
+  t
 }
 
 /// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): an unshadowed, unrotated square box
@@ -683,7 +810,9 @@ fn Damage::underlay_trimmable(self : Damage, a : FixedArray[Float], j : Int, old
 /// - `-2`: unsafe (something meeting `clip` that cannot be trimmed clear of, reaches where it cannot be told, nothing
 ///   of `clip` left, or the ground or list enclosed by an offscreen blur/opacity layer or content lens)
 /// - `-1`: safe, no opaque solid ground covers `clean` (the window's clear colour there)
-/// - `j >= 0`: safe, instance `j` is an opaque single-colour box covering all of `clean` (occluding `0..<j`)
+/// - `j >= 0`: safe, instance `j` is an opaque single-colour box covering all of `clean` (occluding `0..<j`); where
+///   its rounded corners, border or clips keep it from all of `clean`, `clean` is cut to its flat inside
+///   (paints_one_colour_trim) when that is more than trimming clear of it would leave
 fn Damage::shift_ground_one_trim(self : Damage, a : FixedArray[Float], k : Int, clip : Rect, scale : Double, old : Bool) -> (Int, Rect) {
   let r = Rect::none()
   let mut clean = Rect::{ x0: clip.x0, y0: clip.y0, x1: clip.x1, y1: clip.y1 }
@@ -713,10 +842,33 @@ fn Damage::shift_ground_one_trim(self : Damage, a : FixedArray[Float], k : Int, 
       }
       // (met against all of `clip`: what cannot be trimmed clear of is refused even where `clean` has left it)
       if r.meets(clip) {
-        if closed_layer_depth > 0 || !self.underlay_trimmable(a, j, old) {
+        if closed_layer_depth > 0 {
           return (-2, clean)
         }
+        let trimmable = self.underlay_trimmable(a, j, old)
         let ri = r.within(clip)
+        // (a box of one colour kept from all of `clean` by its rounded corners, border or clips (a card, a pane): the
+        // ground where its flat inside is more than trimming clear of it leaves)
+        if kind == 0 {
+          let flat = paints_one_colour_trim(a, j, clean)
+          if !flat.empty() {
+            let ground = if trimmable {
+              let all = Rect::{ x0: dmin(intrude.x0, ri.x0), y0: dmin(intrude.y0, ri.y0), x1: dmax(intrude.x1, ri.x1), y1: dmax(intrude.y1, ri.y1) }
+              flat.area() > trim_rect_outside(clip, all).area()
+            } else {
+              true
+            }
+            if ground {
+              if layer_or_lens_open_at(a, j) {
+                return (-2, flat)
+              }
+              return (j, flat)
+            }
+          }
+        }
+        if !trimmable {
+          return (-2, clean)
+        }
         intrude.add(ri.x0, ri.y0, ri.x1, ri.y1)
         clean = trim_rect_outside(clip, intrude)
         if clean.empty() {
