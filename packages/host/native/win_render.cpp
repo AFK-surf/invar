@@ -61,6 +61,10 @@ static int video_support = 1;
 // the glyphs' atlas: a texture array of pages mb_atlas_size square (atlas_pages.h), as many as atlas_pages_n
 static ID3D11Texture2D *atlas;
 static int atlas_pages_n = 1;
+// Only page zero can be smaller than the logical page stride. With multiple pages the
+// shader uses the same reciprocal for the page number and the texel coordinates.
+static int atlas_side;
+static int atlas_initial_side(void) { return mb_atlas_size < 1024 ? mb_atlas_size : 1024; }
 // glyphs put in the atlas and not yet in its texture (mb_atlas_upload, atlas_flush)
 struct AtlasPut {
   int page, x, y, w, h;
@@ -4966,13 +4970,13 @@ static void release_pipeline(void) {
   if (vs) { vs->Release(); vs = NULL; }
 }
 
-// The glyphs' atlas made `pages` pages (each mb_atlas_size square, RGBA), and its view: a Texture2DArray's however
+// The glyphs' atlas made `pages` pages (each side square, RGBA), and its view: a Texture2DArray's however
 // many pages, as the shader takes it.
-static bool atlas_make(int pages, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv) {
+static bool atlas_make(int side, int pages, ID3D11Texture2D **tex, ID3D11ShaderResourceView **srv) {
   *tex = NULL;
   *srv = NULL;
   D3D11_TEXTURE2D_DESC td = {};
-  td.Width = td.Height = (UINT)mb_atlas_size;
+  td.Width = td.Height = (UINT)side;
   td.MipLevels = 1;
   td.ArraySize = (UINT)pages;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -5146,7 +5150,8 @@ static bool make_pipeline(void) {
     atlas_occ_drop_from(1);
     mb_atlas_lost();
   }
-  if (!atlas_make(1, &atlas, &atlas_srv)) {
+  atlas_side = atlas_initial_side();
+  if (!atlas_make(atlas_side, 1, &atlas, &atlas_srv)) {
     fprintf(stderr, "win_render: glyph atlas texture/SRV creation failed\n");
     release_pipeline();
     return false;
@@ -5574,6 +5579,26 @@ static void atlas_flush(void) {
   atlas_px_len = 0;
 }
 
+static bool atlas_replace(int side, int n) {
+  // (what is queued for the pages kept put in first: copied with them)
+  atlas_flush();
+  ID3D11Texture2D *t = NULL;
+  ID3D11ShaderResourceView *v = NULL;
+  if (!atlas_make(side, n, &t, &v)) return false;
+  int keep = n < atlas_pages_n ? n : atlas_pages_n;
+  for (int i = 0; i < keep; i++)
+    ctx->CopySubresourceRegion(t, D3D11CalcSubresource(0, (UINT)i, 1), 0, 0, 0, atlas,
+                               D3D11CalcSubresource(0, (UINT)i, 1), NULL);
+  ID3D11ShaderResourceView *none = NULL;
+  ctx->PSSetShaderResources(0, 1, &none);
+  atlas_srv->Release();
+  atlas->Release();
+  atlas = t;
+  atlas_srv = v;
+  atlas_side = side;
+  return true;
+}
+
 int mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
   // (a region outside the atlas or empty, or no atlas or device to put it in (made anew, or not yet): its occupancy
   // unknown, so every window's next frame drawn again, and refused: the caller asks again, win_text.cpp put_refused)
@@ -5582,6 +5607,14 @@ int mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
     return 0;
   }
   int page = y / mb_atlas_size, ly = y - page * mb_atlas_size;
+  if (x + w > atlas_side || ly + h > atlas_side) {
+    int side = atlas_side;
+    while (x + w > side || ly + h > side) side *= 2;
+    if (!atlas_replace(side, 1)) {
+      g_atlas_overwrite_seq++;
+      return 0;
+    }
+  }
   if (atlas_occ_mark(page, x, ly, w, h)) g_atlas_overwrite_seq++;
   size_t bytes = (size_t)w * (size_t)h * 4;
   if (bytes > SIZE_MAX - atlas_px_len) atlas_flush();
@@ -7089,8 +7122,8 @@ static void draw_capture_streams(const float *f, int first, int end, const Grab 
   const float sc = (float)vscale;
   D3D11_VIEWPORT vp = {0, 0, (float)m->w, (float)m->h, 0, 1};
   struct { float vp[2], scale, inv_atlas, origin[2], padding[2]; } u = {
-    {(float)m->w / sc, (float)m->h / sc}, sc, 1.0f / (float)mb_atlas_size,
-    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)mb_atlas_size, text_tuning}};
+    {(float)m->w / sc, (float)m->h / sc}, sc, 1.0f / (float)atlas_side,
+    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)atlas_side, text_tuning}};
   ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
   D3D11_RECT slice = {0, 0, m->w, m->h};
   ctx->RSSetViewports(1, &vp);
@@ -8238,7 +8271,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     if (count <= 0 && (!overalloc_rtv || clear_win)) return;
   }
   struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } u = {
-    {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)mb_atlas_size, {0, 0}, {(float)mb_atlas_size, text_tuning}};
+    {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)atlas_side, {0, 0}, {(float)atlas_side, text_tuning}};
   ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
   if (count <= 0) {
     // over-allocated opaque swap chain with empty instance list: fill [0..pw, 0..ph] with ground, leave margin transparent
@@ -8635,7 +8668,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         ctx->RSSetViewports(1, &lvp);
         ctx->RSSetState(raster);
         struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } lu = {
-          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)mb_atlas_size, {ox, oy}, {(float)mb_atlas_size, text_tuning}};
+          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)atlas_side, {ox, oy}, {(float)atlas_side, text_tuning}};
         ctx->UpdateSubresource(ubuf, 0, NULL, &lu, 0, 0);
         ctx->PSSetShaderResources(0, 1, &atlas_srv);
         ctx->VSSetShaderResources(2, 1, &stand_srv);
@@ -12513,7 +12546,7 @@ int32_t mb_host_atlas_pages_most(int32_t colour) {
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return colour ? 1 : atlas_pages_n; }
 
-int32_t mb_host_atlas_initial_size(int32_t colour) { return colour ? 0 : mb_atlas_size; }
+int32_t mb_host_atlas_initial_size(int32_t colour) { return colour ? 0 : atlas_initial_side(); }
 
 // How many pages the atlas's texture has (for tests).
 int32_t mb_render_atlas_pages_held(int32_t colour) {
@@ -12530,21 +12563,7 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   if (colour) return n == 1;
   if (n == atlas_pages_n) return 1;
   if (n < 1 || n > mb_host_atlas_pages_most(0) || !dev || !ctx || !atlas) return 0;
-  // (what is queued for the pages kept put in first: copied with them)
-  atlas_flush();
-  ID3D11Texture2D *t = NULL;
-  ID3D11ShaderResourceView *v = NULL;
-  if (!atlas_make(n, &t, &v)) return 0;
-  int keep = n < atlas_pages_n ? n : atlas_pages_n;
-  for (int i = 0; i < keep; i++)
-    ctx->CopySubresourceRegion(t, D3D11CalcSubresource(0, (UINT)i, 1), 0, 0, 0, atlas,
-                               D3D11CalcSubresource(0, (UINT)i, 1), NULL);
-  ID3D11ShaderResourceView *none = NULL;
-  ctx->PSSetShaderResources(0, 1, &none);
-  atlas_srv->Release();
-  atlas->Release();
-  atlas = t;
-  atlas_srv = v;
+  if (!atlas_replace(mb_atlas_size, n)) return 0;
   if (n < atlas_pages_n) {
     atlas_occ_drop_from(n);
     g_atlas_overwrite_seq++;

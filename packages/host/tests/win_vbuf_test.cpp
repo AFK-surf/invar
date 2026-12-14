@@ -3803,6 +3803,26 @@ int main(void) {
   CHECK(dev != NULL && ctx != NULL && rtv != NULL);
   if (!dev || !ctx || !rtv) return 1;
 
+  {
+    D3D11_TEXTURE2D_DESC info = {};
+    atlas->GetDesc(&info);
+    const int initial = mb_atlas_size < 1024 ? mb_atlas_size : 1024;
+    CHECK(info.Width == (UINT)initial && info.Height == info.Width && info.ArraySize == 1);
+    CHECK(mb_host_atlas_initial_size(0) == initial);
+    uint8_t ink[4] = {12, 34, 56, 255}, pixel[4] = {};
+    uint64_t seq = g_atlas_overwrite_seq;
+    CHECK(mb_atlas_upload(initial - 1, initial - 1, 1, 1, ink));
+    CHECK(atlas_side == initial);
+    for (int side = initial; side < mb_atlas_size; side *= 2) {
+      CHECK(mb_atlas_upload(0, side, 1, 1, ink));
+      atlas->GetDesc(&info);
+      CHECK(info.Width == (UINT)(side * 2) && info.Height == info.Width);
+      CHECK(atlas_texel(0, initial - 1, initial - 1, pixel) && !memcmp(ink, pixel, 4));
+      CHECK(g_atlas_overwrite_seq == seq && mb_host_atlas_initial_size(0) == initial);
+    }
+    atlas_flush();
+  }
+
   static float inst[128 * MB_INST];
   static float finst[128 * MB_INST];
   fill_rect_instances(inst, 128);
@@ -4453,7 +4473,7 @@ int main(void) {
     const int side = mb_atlas_size;
     CHECK(atlas_pages_n == 1 && mb_host_atlas_pages_now(0) == 1);
     CHECK(mb_host_atlas_pages_most(0) >= 2 && mb_host_atlas_pages_most(1) == 1);
-    CHECK(mb_host_atlas_initial_size(0) == mb_atlas_size && mb_host_atlas_initial_size(1) == 0);
+    CHECK(mb_host_atlas_initial_size(0) == atlas_initial_side() && mb_host_atlas_initial_size(1) == 0);
     CHECK(!mb_atlas_fits(0, side, 16, 16) && mb_atlas_fits(0, 0, 16, 16));
     static float pages_scene[2 * MB_INST];
     memset(pages_scene, 0, sizeof pages_scene);
