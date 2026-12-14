@@ -1,0 +1,268 @@
+// A popover's layer hung on a host outside a View::by_room, made by what the room makes as it is told (in its layout,
+// Tree::in_room) where a resize crosses its breakpoint, open and `at_once`: drawn placed on the frame that makes it.
+//
+// The way it went wrong (a page made anew as the window crossed 760, its room's first make hanging the layer on the
+// root): the layer's structure box, made in the root's layout after the root took the list of what it lays out, was
+// not laid out by that compute, while a room under it (a Segmented's, beside the trigger) was told and measured in it,
+// laying out what that room holds by that compute. The walk after it stopped at the structure box; the compute after
+// it (the spill laid out again) laid out the structure box and the room but kept what the room holds as it was, so
+// the walk stopped there too: its words drawn, never placed. Tree::walk now goes into a node laid out since it last
+// placed what it holds (Node::walked_gen), whatever compute it walks by; a structure's bare box holding only what is
+// laid over it is laid over its holder (structure_over.pion), which took the popover's own shape out of this path but
+// not one whose box holds anything in its flow (`bare` below).
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// What the room makes at its breakpoint or above: a trigger and, on `host`, the popover's layer (beside the trigger
+/// where `beside`).
+fn brl_wide(held : view::View, host : view::View, pop : headless::Popover, beside : Bool) -> Unit {
+  held.box(fn(row : view::View) {
+    row.row(true).gap(8.0)
+    pop.trigger(row, fn() { "More" }, fn(v, _) { v.width(120.0).height(30.0) }) |> ignore
+    row.box(fn(b : view::View) { b.width(40.0).height(30.0) }) |> ignore
+  })
+  |> ignore
+  pop.layer(host, fn() { "More menu" }, fn(p, trig) {
+    p.box(fn(w : view::View) { w.width(160.0).height(80.0) }) |> ignore
+    match trig {
+      Some(t) if beside => p.beside(t.id()) |> ignore
+      _ => p.over_xy(20.0, 20.0) |> ignore
+    }
+  }, at_once=true)
+}
+
+///|
+/// A trigger in `row` and, on `host`, its popover's layer open while `open` says so and the window is 760 wide or more,
+/// beside the trigger, holding words and a scroll box of a height said.
+fn brl_filters(row : view::View, host : view::View, open : signals::Signal[Bool], beside~ : Bool = true, bare~ : Bool = false) -> Unit {
+  let is_open = fn() {
+    open.get() && {
+      let w = host.window_w()
+      w <= 0.0 || w >= 760.0
+    }
+  }
+  let pop = headless::Popover::new(is_open, fn(on) { open.set(on) })
+  let trig = pop.trigger(row, fn() { "Filters" }, fn(t, _) {
+    t.row(true).height(28.0).padding((10.0, 0.0, 10.0, 0.0)) |> ignore
+    ui::Text(t, text="Filter", size=12.0) |> ignore
+  })
+  // (bare: no popover; what shows hung on `host` itself beside the trigger, with one in the flow of the structure's box)
+  if bare {
+    let tie = host.show_scoped(is_open, fn(sl : view::View) {
+      // (with one in its flow beside it: the structure's box stays in the flow of what holds it)
+      sl.box(fn(dot : view::View) { dot.width(1.0).height(1.0) |> ignore }) |> ignore
+      sl.box(fn(v : view::View) {
+        v.beside(trig.id(), side=view::Side::Bottom, along=view::Along::End, offset=6.0, padding=8.0) |> ignore
+        v.says(Some(view::said(view::Role::Dialog, label="More menu"))) |> ignore
+        Segmented(v, labels=["Include", "Exclude"], width=124.0, height=28.0, flat=true) |> ignore
+      })
+      |> ignore
+    }, at_once=true)
+    tie(trig)
+    return
+  }
+  pop.layer(host, fn() { "More menu" }, at_once=true, fn(v, opener) {
+    match opener {
+      Some(op) if beside => v.beside(op.id(), side=view::Side::Bottom, along=view::Along::End, offset=6.0, padding=8.0) |> ignore
+      _ => ()
+    }
+    Segmented(v, labels=["Include", "Exclude"], width=124.0, height=28.0, flat=true) |> ignore
+  })
+}
+
+///|
+/// The room's make: by `mode` 0 its own pick on its width; 1 the wide branch alone (the room itself made as the
+/// breakpoint is crossed, by what holds it).
+fn brl_make(host : view::View, pop : headless::Popover, mode : Int, beside : Bool) -> (view::View, view::Room) -> Unit {
+  fn(held : view::View, room : view::Room) {
+    if mode == 1 {
+      brl_wide(held, host, pop, beside)
+      return
+    }
+    held.pick(fn() { room.width() >= 750.0 }, fn(b : view::View, wide : Bool) {
+      if wide {
+        brl_wide(b, host, pop, beside)
+      } else {
+        b.box(fn(n : view::View) { n.width(60.0).height(30.0) }) |> ignore
+      }
+    })
+  }
+}
+
+///|
+/// The page: `shape` 0 the room straight in `host`; 1 in a box that lays out alone; 2 in a scroll box; 3 in a
+/// PageShell's body. `mode` 0 the room's own pick crosses the breakpoint; 1 an outer room's pick on the window's width
+/// makes the room as it crosses it; 2 a show on a signal set with the resize makes it.
+fn brl_page(open : signals::Signal[Bool], wide : signals::Signal[Bool], shape : Int, mode : Int, beside : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    let pop = headless::Popover::new(fn() { open.get() }, fn(on) { open.set(on) })
+    let build = fn(host : view::View, place : view::View, shape : Int) {
+      let room_in = fn(c : view::View) {
+        match mode {
+          0 => c.by_room(brl_make(host, pop, 0, beside)).fill() |> ignore
+          1 =>
+          c.by_room(fn(h : view::View, r : view::Room) {
+            h.pick(fn() { r.width() >= 750.0 }, fn(b : view::View, w : Bool) {
+              if w {
+                b.by_room(brl_make(host, pop, 1, beside)).fill() |> ignore
+              } else {
+                b.box(fn(n : view::View) { n.width(60.0).height(30.0) }) |> ignore
+              }
+            })
+          }).fill()
+          |> ignore
+          3 =>
+          c.by_room(fn(rv : view::View, room : view::Room) {
+            rv.switch_by(fn() {
+              let rw = room.width()
+              let ww = rv.window_w()
+              (rw <= 0.0 || rw >= 680.0, ww <= 0.0 || ww >= 760.0)
+            }, fn(slot : view::View, st : (Bool, Bool)) {
+              let (_, desk) = st
+              slot.box(fn(row : view::View) {
+                row.row(true).gap(8.0)
+                if desk {
+                  brl_filters(row, host, open)
+                } else {
+                  row.box(fn(n : view::View) { n.width(60.0).height(30.0) }) |> ignore
+                }
+              })
+              |> ignore
+            })
+          })
+          |> ignore
+          _ =>
+          c.show(fn() { wide.get() }, fn(s : view::View) {
+            s.by_room(brl_make(host, pop, 1, beside)).fill() |> ignore
+          })
+        }
+      }
+      match shape {
+        0 => room_in(place)
+        1 => place.box(fn(c : view::View) { c.fill().lays_out_alone() |> ignore; room_in(c) }) |> ignore
+        2 => ui::scroll_box(place, fn(c : view::View) { room_in(c) }) |> ignore
+        _ => page_shell_node(place, fn(c : view::View) { room_in(c) }, title=fn() { "Page" }) |> ignore
+      }
+    }
+    // (shapes 4..7: the layer on the window's root itself, the room in a page box beside it, as 0..3 otherwise)
+    if shape >= 4 {
+      root.box(fn(pg : view::View) { pg.fill() |> ignore; build(root, pg, shape - 4) }) |> ignore
+    } else {
+      root.box(fn(host : view::View) { host.fill() |> ignore; build(host, host, shape) }) |> ignore
+    }
+  }
+}
+
+///|
+fn brl_clean(t : ui::Tester, said : String) -> Unit {
+  let f = t.placed_faults()
+  debug_assert(f.is_empty(), "\{said}: drawn not as laid out: \{f.length()} \{if f.is_empty() { "" } else { f[0] }}")
+}
+
+///|
+fn brl_run(shape : Int, mode : Int, beside : Bool) -> Unit {
+  let open = signals::signal(true)
+  let wide = signals::signal(false)
+  let said = "shape \{shape} mode \{mode} beside \{beside}"
+  let t = ui::Tester::tree(brl_page(open, wide, shape, mode, beside), w=700.0, h=600.0)
+  t.frame(ms=16.0)
+  brl_clean(t, said + " at 700")
+  for round in 0..<2 {
+    wide.set(true)
+    t.resize(800.0, 600.0)
+    brl_clean(t, said + " crossed to 800 (\{round})")
+    for _ in 0..<4 {
+      t.frame_as_host() |> ignore
+      brl_clean(t, said + " as the host draws at 800 (\{round})")
+    }
+    debug_assert(t.all(view::Role::Dialog, label="More menu").length() == 1, "\{said}: its layer is up at 800 (\{round})")
+    t.frame(ms=16.0)
+    brl_clean(t, said + " a frame after 800 (\{round})")
+    wide.set(false)
+    t.resize(700.0, 600.0)
+    brl_clean(t, said + " back to 700 (\{round})")
+    t.frame(ms=16.0)
+    brl_clean(t, said + " a frame after 700 (\{round})")
+  }
+  t.dispose()
+}
+
+test "by_room: a popover layer hung outside it, open, at_once, made as a resize crosses its breakpoint is placed" {
+  for shape in 0..<8 {
+    for mode in 0..<4 {
+      brl_run(shape, mode, false)
+      brl_run(shape, mode, true)
+    }
+  }
+}
+
+///|
+/// The page made anew as the window crosses 760 (a show on the window's width on the root, as a desktop shell is), the
+/// room in it by `shape` (0 straight, 1 in a box laying out alone, 2 in a scroll box, 3 in a PageShell's body), the
+/// layer on the root.
+fn brl_shell_page(open : signals::Signal[Bool], shape : Int, beside : Bool, bare : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    let wide = fn() {
+      let w = root.window_w()
+      w <= 0.0 || w >= 760.0
+    }
+    root.box(fn(lv : view::View) {
+      lv.fill() |> ignore
+      lv.show(wide, fn(pg : view::View) {
+        pg.fill() |> ignore
+        let room_in = fn(c : view::View) {
+          c.by_room(fn(rv : view::View, room : view::Room) {
+            rv.switch_by(fn() {
+              let rw = room.width()
+              let ww = rv.window_w()
+              (rw <= 0.0 || rw >= 680.0, ww <= 0.0 || ww >= 760.0)
+            }, fn(slot : view::View, st : (Bool, Bool)) {
+              let (_, desk) = st
+              if desk {
+                brl_filters(slot, root, open, beside~, bare~)
+              }
+            })
+          })
+          |> ignore
+        }
+        match shape {
+          0 => room_in(pg)
+          1 => pg.box(fn(c : view::View) { c.fill().lays_out_alone() |> ignore; room_in(c) }) |> ignore
+          2 => ui::scroll_box(pg, fn(c : view::View) { room_in(c) }) |> ignore
+          _ => page_shell_node(pg, fn(c : view::View) { room_in(c) }, title=fn() { "Page" }) |> ignore
+        }
+      }, at_once=true)
+    })
+    |> ignore
+  }
+}
+
+test "by_room: in a page made as the window crosses its breakpoint, a popover layer it hangs on the root open is placed" {
+  for case in 0..<12 {
+    let shape = case % 4
+    let beside = case < 4 || case >= 8
+    let bare = case >= 8
+    let open = signals::signal(true)
+    let t = ui::Tester::tree(brl_shell_page(open, shape, beside, bare), w=700.0, h=600.0)
+    t.frame(ms=16.0)
+    for round in 0..<2 {
+      for size in [800.0, 700.0, 1440.0, 700.0] {
+        t.resize(size, 600.0)
+        let said = "shape \{shape} beside \{beside} bare \{bare} resized to \{size} (\{round})"
+        brl_clean(t, said)
+        if size >= 760.0 {
+          debug_assert(t.all(view::Role::Dialog, label="More menu").length() == 1, "\{said}: its layer is up")
+        }
+        for _ in 0..<4 {
+          t.frame_as_host() |> ignore
+          brl_clean(t, said + " as the host draws")
+        }
+      }
+    }
+    t.dispose()
+  }
+}

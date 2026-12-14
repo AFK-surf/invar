@@ -229,7 +229,10 @@ pub enum Action {
 /// ARIA's `aria-roledescription`: "carousel", "slide"; "" its role's; not read out on iOS), and which current one of a
 /// set it is (`current`, ARIA's `aria-current`: never read as selected). `current` is not read out on iOS and Linux:
 /// a component saying it puts that meaning in the node's label itself too (a calendar's today: "Today, ...").
-/// Whether it is disabled is what its presses say (View::presses), not said here.
+/// Whether it is disabled is what its presses say (View::presses), unless `disabled` says it is (`Some(true)`, ARIA's
+/// `aria-disabled="true"`): a control that keeps its focus and is read out as one that does nothing now (a tab, a
+/// slider, an option, a button). Said not disabled (`Some(false)`) or not said, as its presses say: a node kept from
+/// presses (inert, leaving, under a modal layer) is never said to be enabled.
 
 #derive(Eq)
 pub struct Said {
@@ -248,19 +251,29 @@ pub struct Said {
   pub role_description : String
   pub current : Option[SaidCurrent]
   pub haspopup : Option[SaidPopup]
+  pub disabled : Option[Bool]
 }
 ///|
 /// A node of `role`, what else it says as given. `current` is not read out on iOS and Linux: a component saying it puts
 /// that meaning in `label` too. `haspopup`: what it opens as it is pressed (a trigger's); Web and Windows say which, macOS
 /// says which as WebKit does, Linux and Android only that it opens one, iOS not at all.
-pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent, haspopup? : SaidPopup) -> Said {
+pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId, role_description? : String, current? : SaidCurrent, haspopup? : SaidPopup, disabled? : Bool) -> Said {
   let label = match label { Some(v) => v, None => "" }
   let description = match description { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
   let actions = match actions { Some(v) => v, None => [] }
   let role_description = match role_description { Some(v) => v, None => "" }
 
-  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current, haspopup: haspopup }
+  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant, role_description: role_description, current: current, haspopup: haspopup, disabled: disabled }
+}
+
+///|
+/// Whether what a node says says it is disabled (Said's `disabled`, `Some(true)`): never enabled by it.
+fn said_disabled(said : Option[Said]) -> Bool {
+  match said {
+    Some(s) => s.disabled is Some(true)
+    Option::None => false
+  }
 }
 
 ///|
@@ -782,7 +795,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       id: id,
       said: n.input.said,
       rect: rect,
-      disabled: self.pressless_at(at),
+      disabled: self.pressless_at(at) || said_disabled(n.input.said),
       presses: self.presses_do(id),
       focus: self.can_focus(id),
       label: label,
@@ -960,7 +973,7 @@ fn said_order_walk_fast(
       hosted: n.hosted(),
       allowed: allowed,
       hidden: hid,
-      disabled: !allowed || cur_pressless_own,
+      disabled: !allowed || cur_pressless_own || said_disabled(n.input.said),
       rect: rect,
       parent: parent,
       depth: depth,

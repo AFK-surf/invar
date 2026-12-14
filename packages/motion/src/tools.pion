@@ -10,8 +10,10 @@ import "view"
 /// fades in over `duration_ms` on `Out` when `active()` becomes true, fades out over `duration_ms` on `Out`
 /// when `active()` becomes false (or snaps to `0.0` immediately when `instant_off()` is true).
 /// Settled immediately at initial state on mount (epistemic silence).
+/// With motion reduced, at once; or, where `reduced_fade_ms` is said (`reduced_fade`), a fade that long (an opacity's:
+/// Way::go's).
 
-pub fn hover_fade(v : view::View, active : () -> Bool, duration_ms? : Double, instant_off? : () -> Bool, loc~ : String = "") -> () -> Double {
+pub fn hover_fade(v : view::View, active : () -> Bool, duration_ms? : Double, instant_off? : () -> Bool, reduced_fade_ms? : Double, loc~ : String = "") -> () -> Double {
   let duration_ms = duration_ms.unwrap_or(140.0)
   let instant_off = match instant_off { Some(v) => v, None => fn() { false } }
 
@@ -21,11 +23,11 @@ pub fn hover_fade(v : view::View, active : () -> Bool, duration_ms? : Double, in
     if view::answering_now() {
       way.put(if on { 1.0 } else { 0.0 }, loc=loc)
     } else if on {
-      way.go(v, 1.0, tween(duration_ms, ease=.Out), loc=loc)
+      way.go(v, 1.0, tween(duration_ms, ease=.Out), reduced_fade_ms?=reduced_fade_ms, loc=loc)
     } else if signals::untracked(instant_off) {
       way.put(0.0, loc=loc)
     } else {
-      way.go(v, 0.0, tween(duration_ms, ease=.Out), loc=loc)
+      way.go(v, 0.0, tween(duration_ms, ease=.Out), reduced_fade_ms?=reduced_fade_ms, loc=loc)
     }
   })
   fn() { way.shown(v) }
@@ -256,9 +258,9 @@ pub fn overlay_presence(v : view::View, enter~ : Trans, exit~ : Trans) -> (() ->
 ///|
 /// Keyed hover/active fade progress in `0..1` for reused list rows bound to node `v`:
 /// behaves like `hover_fade`, except whenever `key()` changes (row recycled for another item),
-/// snaps immediately to `active()` (`way.put`) with no frame-dependent motion.
+/// snaps immediately to `active()` (`way.put`) with no frame-dependent motion. `reduced_fade_ms` as hover_fade's.
 
-pub fn hover_fade_keyed(v : view::View, key : () -> String, active : () -> Bool, duration_ms? : Double, instant_off? : () -> Bool, loc~ : String = "") -> () -> Double {
+pub fn hover_fade_keyed(v : view::View, key : () -> String, active : () -> Bool, duration_ms? : Double, instant_off? : () -> Bool, reduced_fade_ms? : Double, loc~ : String = "") -> () -> Double {
   let duration_ms = duration_ms.unwrap_or(140.0)
   let instant_off = match instant_off { Some(v) => v, None => fn() { false } }
 
@@ -271,11 +273,11 @@ pub fn hover_fade_keyed(v : view::View, key : () -> String, active : () -> Bool,
       key_was.v = k
       way.put(if on { 1.0 } else { 0.0 }, loc=loc)
     } else if on {
-      way.go(v, 1.0, tween(duration_ms, ease=.Out), loc=loc)
+      way.go(v, 1.0, tween(duration_ms, ease=.Out), reduced_fade_ms?=reduced_fade_ms, loc=loc)
     } else if signals::untracked(instant_off) {
       way.put(0.0, loc=loc)
     } else {
-      way.go(v, 0.0, tween(duration_ms, ease=.Out), loc=loc)
+      way.go(v, 0.0, tween(duration_ms, ease=.Out), reduced_fade_ms?=reduced_fade_ms, loc=loc)
     }
   })
   fn() { way.shown(v) }

@@ -2059,14 +2059,11 @@ let messages_unseen_posted : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: process-wide host bridge/service registry
 let host_taken_legacy_rem : signals::Ref[Int] = signals::ref_new(0)
 
-// invar-process-global: process-wide shared runtime state
-let frame_work_budget_ms : signals::Ref[Double] = signals::ref_new(0.0)
+// invar-process-global: process-wide shared runtime state (one snapshot: set_frame_work_budget)
+let frame_work_budget_now : signals::Ref[FrameWorkBudget] = signals::ref_new(frame_work_budget_off)
 
-// invar-process-global: process-wide shared runtime state
-let frame_msgs_max : signals::Ref[Int] = signals::ref_new(0)
-
-// invar-process-global: process-wide shared runtime state
-let frame_msgs_max_bytes : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide shared runtime state (the running frame's start, -1.0 between frames)
+let frame_budget_start_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 
 // invar-process-global: process-wide shared runtime state
 let frame_budget_deadline_ms : signals::Ref[Double] = signals::ref_new(-1.0)

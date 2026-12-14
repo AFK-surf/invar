@@ -1,0 +1,158 @@
+import "signals"
+import "view"
+
+// A node said disabled (view::said(..., disabled=true), ARIA's aria-disabled): read out disabled while it keeps its
+// focus; said not disabled, never enabled where presses are kept from it (under a modal layer).
+
+///|
+fn sd_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("said_disabled_test: " + msg)
+  }
+}
+
+///|
+fn sd_control(parent : view::View, role : view::Role, label : String, disabled : Option[Bool], hits : signals::Ref[Int]) -> Unit {
+  parent.box(fn(b : view::View) {
+    b
+    .width(80.0)
+    .height(30.0)
+    .presses(true)
+    .focusable(true)
+    .says(Some(view::said(role, label=label, disabled?=disabled)))
+    .on_press(fn() { hits.v = hits.v + 1 })
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// The wire's (flags, actions) of the node labelled `label`.
+fn sd_wire(t : Tester, label : String) -> Option[(String, String)] {
+  match a11y_update_read(t.a11y_update()) {
+    Some((_, _, parsed)) => {
+      for n in parsed {
+        if n.label == label {
+          return Some((n.flags, n.actions))
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+test "said_disabled: said disabled reads out disabled and keeps its focus; not said, as its presses say" {
+  let hits = signals::ref_new(0)
+  let modal_open = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      sd_control(root, view::Role::Tab, "Locked", Some(true), hits)
+      sd_control(root, view::Role::Tab, "Open", None, hits)
+      sd_control(root, view::Role::Slider, "Volume", Some(false), hits)
+      root.show(fn() -> Bool { modal_open.get() }, fn(layer : view::View) {
+        layer.modal(true).says(Some(view::said(view::Role::Dialog, label="Sheet")))
+        sd_control(layer, view::Role::Button, "Inside", None, hits)
+      }, at_once=true)
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  sd_assert(t.query(view::Role::Tab, label="Locked", disabled=true) is Some(_), "Locked found disabled")
+  sd_assert(t.query(view::Role::Tab, label="Open", disabled=false) is Some(_), "Open found enabled")
+  sd_assert(t.query(view::Role::Slider, label="Volume", disabled=false) is Some(_), "Volume said not disabled: enabled")
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  match sd_wire(t, "Locked") {
+    Some((flags, actions)) => {
+      sd_assert(flags.contains("d"), "Locked's flags carry d: \{flags}")
+      sd_assert(actions.contains("f") && !actions.contains("a"), "Locked focusable, not activatable: \{actions}")
+    }
+    None => panic("said_disabled_test: Locked not on the wire")
+  }
+  match sd_wire(t, "Open") {
+    Some((flags, actions)) => {
+      sd_assert(!flags.contains("d"), "Open's flags carry no d: \{flags}")
+      sd_assert(actions.contains("a"), "Open activatable: \{actions}")
+    }
+    None => panic("said_disabled_test: Open not on the wire")
+  }
+  // (a modal layer over them: what is under it disabled, whatever it says)
+  modal_open.set(true)
+  t.frame(ms=16.0)
+  sd_assert(t.query(view::Role::Button, label="Inside", disabled=false) is Some(_), "Inside the modal enabled")
+  // (under it: gone from what is read out, and said disabled in the tree's order of what is said, whatever it says)
+  sd_assert(t.all(view::Role::Slider, label="Volume").length() == 0, "Volume not read out under the modal")
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic("said_disabled_test: no tree")
+  }
+  let mut under = 0
+  for sn in tree.said_order() {
+    match sn.said {
+      Some(sd) if sd.label == "Volume" || sd.label == "Open" => {
+        sd_assert(sn.disabled, "\{sd.label} under the modal disabled, though said not")
+        under += 1
+      }
+      Some(sd) if sd.label == "Inside" => sd_assert(!sn.disabled, "Inside the modal enabled in the order")
+      _ => ()
+    }
+  }
+  sd_assert(under == 2, "both under the modal in the order: \{under}")
+  t.dispose()
+}
+
+test "said_disabled: a screen reader's activate and step do nothing to what is said disabled" {
+  let pressed = signals::ref_new(0)
+  let stepped = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      for c in [("Locked", Some(true)), ("Open", None), ("Kept", Some(false))] {
+        let (label, disabled) = c
+        root.box(fn(b : view::View) {
+          b
+          .width(80.0)
+          .height(30.0)
+          .presses(true)
+          .focusable(true)
+          .says(Some(view::said(view::Role::Slider, label=label, disabled?=disabled)))
+          .on_press(fn() { pressed.v = pressed.v + 1 })
+          .on_step(fn(by) { stepped.v = stepped.v + by })
+          |> ignore
+        })
+        |> ignore
+      }
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic("said_disabled_test: no tree")
+  }
+  let mut asked = 0
+  for sn in tree.said_order() {
+    match sn.said {
+      Some(sd) => {
+        let before = (pressed.v, stepped.v)
+        let did_press = tree.activate_at(sn.id, t.time())
+        let did_step = tree.step_at(sn.id, 1, t.time())
+        if sd.label == "Locked" {
+          sd_assert(!did_press && !did_step && (pressed.v, stepped.v) == before, "Locked: nothing done")
+          asked += 1
+        } else if sd.label == "Open" || sd.label == "Kept" {
+          sd_assert(did_press && did_step, "\{sd.label}: pressed and stepped")
+          asked += 1
+        }
+      }
+      None => ()
+    }
+  }
+  sd_assert(asked == 3, "all three asked: \{asked}")
+  sd_assert(pressed.v == 2 && stepped.v == 2, "the two enabled ones ran: \{pressed.v} \{stepped.v}")
+  t.dispose()
+}

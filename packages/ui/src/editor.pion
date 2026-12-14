@@ -797,6 +797,8 @@ fn EditorState::typed_told(
     removed_spans: removed_spans,
   }
   signals::start_batch()
+  // (its selection where it moved without its words (the pointer's): told with the edit, one batch)
+  self.selection_told()
   signals::untracked(fn() {
     match self.on_change {
       Some(f) if changed || spans_changed => f(words)
@@ -1707,6 +1709,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
       if (match st.local_point(self.press_x, self.press_y) { Some((lx, ly)) => st.pick_word(lx, ly, self.clock); Option::None => false }) {
         self.word_drag = id
       }
+      st.selection_told()
       haptic(Haptic::LongPress)
     } else {
       self.wake_in(long_press_ms - held)
@@ -3081,6 +3084,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     said_composed: Option::None,
     said_composing: Option::None,
     said_spans: Option::None,
+    said_selection: Option::None,
     spans: [],
     last_raw_off: 0,
     pending_edit_ops: [],
@@ -3123,7 +3127,35 @@ fn EditorState::words_told(self : EditorState) -> Unit {
     Some(s) => s.set(self.spans.copy())
     Option::None => ()
   }
+  self.selection_told()
   signals::end_batch()
+}
+
+///|
+/// Its selection (anchor, caret) told where it is followed (Field::selection), as it is now: with its words where an
+/// edit changed both (EditorState::words_told), alone where only the selection moved (a key, the pointer, the app's
+/// Field::pick). Nothing where no one has read it yet (none made), nothing told where it is where it was.
+fn EditorState::selection_told(self : EditorState) -> Unit {
+  match self.said_selection {
+    Some(s) => s.set((self.anchor, self.caret))
+    Option::None => ()
+  }
+}
+
+///|
+/// Its selection followed by what reads it (a Computed, a view's By), made as it is first read: (anchor, caret) as
+/// they stand, which what follows it is told of as they change (EditorState::selection_told).
+fn EditorState::selection_said(self : EditorState) -> (Int, Int) {
+  match self.said_selection {
+    Some(s) => s.get() |> ignore
+    Option::None => {
+      let s = signals::signal((self.anchor, self.caret), same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+      self.said_selection = Some(s)
+      s.get() |> ignore
+    }
+  }
+  // (as they stand, the signal read only to be followed: never older than its words read by the app between frames)
+  (self.anchor, self.caret)
 }
 
 ///|
@@ -3250,7 +3282,7 @@ pub fn Field::on_copy(self : Field, f : (String, Array[AtomicSpan]) -> String) -
 ///|
 /// Its selection: its anchor and its caret (UTF-16, in its words; the same when nothing is selected).
 pub fn Field::selection(self : Field) -> (Int, Int) {
-  (self.st.anchor, self.st.caret)
+  self.st.selection_said()
 }
 
 ///|

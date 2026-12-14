@@ -1469,6 +1469,7 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[Word
     st.caret == w.caret &&
     st.marked == w.marked {
       place_caret_at(st, w.x, w.y, self.clock)
+      st.selection_told()
       return self.lay_out_field(st, fb)
     }
   }

@@ -17208,6 +17208,21 @@ pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () ->
 }
 
 ///|
+/// The running frame's deadline moved to `deadline_ms` (negative: none) as its budget is said anew while it runs: its
+/// count, what it mounted and the fill it hydrates kept (Tree::begin_frame_budget begins a frame anew, this does not).
+pub fn Tree::retime_frame_budget(self : Tree, deadline_ms : Double, clock : () -> Double) -> Unit {
+  self.frame_deadline_ms = deadline_ms
+  self.frame_budget_on = deadline_ms >= 0.0
+  self.frame_clock_fn = if deadline_ms >= 0.0 { Some(clock) } else { Option::None }
+  if deadline_ms >= 0.0 {
+    self.pick_hydration_owner()
+  } else {
+    // (no deadline left: no list holds the turn to hydrate, each fills as it would with none)
+    self.frame_hydration_owner = -1
+  }
+}
+
+///|
 /// End the active frame work deadline on this tree.
 pub fn Tree::end_frame_budget(self : Tree) -> Unit {
   self.frame_deadline_ms = -1.0
@@ -17249,7 +17264,8 @@ pub fn Tree::frame_hydration_blocked(self : Tree, at : Int) -> Bool {
   if self.frame_defer_hydration {
     return true
   }
-  if self.frame_hydration_owner >= 0 && self.frame_hydration_owner != at {
+  // (the turn to hydrate held only under a deadline: none, none holds it)
+  if self.frame_hydration_owner >= 0 && self.frame_hydration_owner != at && self.frame_budget_active() {
     return true
   }
   self.frame_rows_mounted > 0 && self.frame_budget_exceeded()
@@ -22665,7 +22681,12 @@ pub fn Tree::activate_at(self : Tree, id : NodeId, at : Double) -> Bool {
   self.event(at, fn() {
     // (what it says as of then: its bindings marked worked out first, Tree::pull)
     self.pull()
-    if !self.takes_presses(id) || !self.allows(id) || self.leaving_at(id.at) || !self.said_now(id.at) {
+    // (said disabled (Said's `disabled`): read out as doing nothing, so nothing done)
+    if !self.takes_presses(id) ||
+    !self.allows(id) ||
+    self.leaving_at(id.at) ||
+    !self.said_now(id.at) ||
+    said_disabled(self.nodes[id.at].input.said) {
       return
     }
     match self.nodes[id.at].input.on_press {
@@ -22699,7 +22720,12 @@ pub fn Tree::step_at(self : Tree, id : NodeId, by : Int, at : Double) -> Bool {
   let stepped = signals::ref_new(false)
   self.event(at, fn() {
     self.pull()
-    if !self.takes_presses(id) || !self.allows(id) || self.leaving_at(id.at) || !self.said_now(id.at) {
+    // (said disabled (Said's `disabled`): read out as doing nothing, so nothing done)
+    if !self.takes_presses(id) ||
+    !self.allows(id) ||
+    self.leaving_at(id.at) ||
+    !self.said_now(id.at) ||
+    said_disabled(self.nodes[id.at].input.said) {
       return
     }
     match self.nodes[id.at].input.on_step {

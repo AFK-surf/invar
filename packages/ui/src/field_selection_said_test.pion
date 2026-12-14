@@ -1,0 +1,189 @@
+import "signals"
+import "view"
+
+// A field's selection followed (Field::selection, Field::caret, Field::selection_range, Field::has_selection): made as
+// it is first read, told as keys, the pointer, the app and edits move it, in one batch with its words.
+
+///|
+fn fss_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_selection_said_test: " + msg)
+  }
+}
+
+///|
+fn fss_str(seen : Array[(String, Int, Int)]) -> String {
+  let parts : Array[String] = []
+  for e in seen {
+    let (w, a, b) = e
+    parts.push("(\{w},\{a},\{b})")
+  }
+  parts.join(" ")
+}
+
+///|
+fn fss_ints(xs : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in xs {
+    parts.push("\{x}")
+  }
+  parts.join(",")
+}
+
+///|
+/// Each (words, anchor, caret) an effect reading the field's words and selection together saw.
+fn fss_follow(f : Field, seen : Array[(String, Int, Int)]) -> () -> Unit {
+  signals::effect(fn() {
+    let w = f.text()
+    let (a, b) = f.selection()
+    seen.push((w, a, b))
+  })
+}
+
+test "field_selection_said: nothing made until read, then a reader of it is told by the app's pick and set" {
+  let f = Field::new(text="hello world")
+  fss_assert(f.st.said_selection is None, "no signal before the selection is read")
+  // (an app's own pick before anyone follows it: still nothing made)
+  f.pick(0, 5)
+  fss_assert(f.st.said_selection is None, "a pick alone makes no signal")
+  let seen : Array[(String, Int, Int)] = []
+  let stop = fss_follow(f, seen)
+  fss_assert(f.st.said_selection is Some(_), "made as first read")
+  fss_assert(seen.length() == 1 && seen[0] == ("hello world", 0, 5), "read once: \{fss_str(seen)}")
+  f.set_selection(6, 11)
+  fss_assert(seen.length() == 2 && seen[1] == ("hello world", 6, 11), "told the new pick: \{fss_str(seen)}")
+  // (the same pick again: nothing told)
+  f.set_selection(6, 11)
+  fss_assert(seen.length() == 2, "the same pick tells nothing: \{fss_str(seen)}")
+  // (its words and caret changed by the app: told once, both as one)
+  f.set("bye", caret=1)
+  fss_assert(seen.length() == 3 && seen[2] == ("bye", 1, 1), "set tells words and caret as one: \{fss_str(seen)}")
+  f.insert("XY")
+  fss_assert(seen.length() == 4 && seen[3] == ("bXYye", 3, 3), "insert tells words and caret as one: \{fss_str(seen)}")
+  stop()
+}
+
+test "field_selection_said: caret, selection_range and has_selection are followed too" {
+  let f = Field::new(text="abcdef")
+  let carets : Array[Int] = []
+  let ranges : Array[(Int, Int)] = []
+  let has : Array[Bool] = []
+  let s1 = signals::effect(fn() { carets.push(f.caret()) })
+  let s2 = signals::effect(fn() { ranges.push(f.selection_range()) })
+  let s3 = signals::effect(fn() { has.push(f.has_selection()) })
+  f.pick(4, 1)
+  fss_assert(carets == [6, 1], "caret followed: \{fss_ints(carets)}")
+  fss_assert(ranges == [(6, 6), (1, 4)], "range followed, low first: \{ranges.length()}")
+  fss_assert(has == [false, true], "has_selection followed: \{has.length()}")
+  s1()
+  s2()
+  s3()
+}
+
+test "field_selection_said: keys move it, shift widens it, typing tells words and caret in one batch" {
+  let f = Field::new(text="abcd")
+  let t = Tester::tree(fn(root : view::View) { field(root, f, max_lines=1, label="Sel") |> ignore })
+  f.focus()
+  t.frame(ms=16.0)
+  let seen : Array[(String, Int, Int)] = []
+  let stop = fss_follow(f, seen)
+  fss_assert(seen.length() == 1 && seen[0] == ("abcd", 4, 4), "caret at its end at first: \{fss_str(seen)}")
+  t.key(key_left)
+  fss_assert(seen.length() == 2 && seen[1] == ("abcd", 3, 3), "left arrow told: \{fss_str(seen)}")
+  t.key(key_left, mods=mod_shift_key)
+  fss_assert(seen.length() == 3 && seen[2] == ("abcd", 3, 2), "shift-left widens, told: \{fss_str(seen)}")
+  t.key(key_select_all, mods=0)
+  fss_assert(seen[seen.length() - 1] == ("abcd", 0, 4), "select all told: \{fss_str(seen)}")
+  let before = seen.length()
+  t.type_text("Z")
+  // (one run for the edit: never its new words with the old selection or the other way round)
+  fss_assert(seen.length() == before + 1, "one run for one typed letter: \{fss_str(seen)}")
+  fss_assert(seen[seen.length() - 1] == ("Z", 1, 1), "typed over the whole: \{fss_str(seen)}")
+  for e in seen {
+    let (w, a, b) = e
+    fss_assert(a <= w.length() && b <= w.length(), "never a selection past its words: \{fss_str([e])}")
+  }
+  t.key(key_of_char('z'), mods=mod_cmd)
+  fss_assert(seen[seen.length() - 1] == ("abcd", 0, 4), "undo puts words and selection back as one: \{fss_str(seen)}")
+  stop()
+  t.dispose()
+}
+
+test "field_selection_said: the pointer moves it, told as the event is taken" {
+  let f = Field::new(text="hello world")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(320.0)
+      field(b, f, max_lines=1, font_size=15.0, label="Ptr") |> ignore
+    })
+    |> ignore
+  })
+  f.focus()
+  f.pick(11, 11)
+  t.frame(ms=16.0)
+  let carets : Array[Int] = []
+  let stop = signals::effect(fn() { carets.push(f.caret()) })
+  fss_assert(carets == [11], "at its end at first: \{fss_ints(carets)}")
+  let (x, y, _, h) = t.rect_of("hello world").unwrap_or((0.0, 0.0, 0.0, 20.0))
+  t.tap(x + 1.0, y + h / 2.0)
+  t.frame(ms=16.0)
+  fss_assert(carets.length() >= 2 && carets[carets.length() - 1] == f.st.caret, "a tap told: \{fss_ints(carets)}")
+  fss_assert(f.st.caret < 3, "the caret near the start: \{f.st.caret}")
+  stop()
+  t.dispose()
+}
+
+test "field_selection_said: a tap while the input method composes puts it in and tells the caret moved after" {
+  let f = Field::new(text="hello world")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(320.0)
+      field(b, f, max_lines=1, font_size=15.0, label="Ime") |> ignore
+    })
+    |> ignore
+  })
+  f.focus()
+  t.frame(ms=16.0)
+  t.compose("ni")
+  t.frame(ms=16.0)
+  fss_assert(f.composing(), "composing ni")
+  let seen : Array[(String, Int, Int)] = []
+  let stop = fss_follow(f, seen)
+  let (x, y, _, h) = t.rect_of("hello world").unwrap_or((0.0, 0.0, 0.0, 20.0))
+  t.tap(x + 1.0, y + h / 2.0)
+  t.frame(ms=16.0)
+  let (w, a, b) = seen[seen.length() - 1]
+  fss_assert(w == f.st.text && a == f.st.anchor && b == f.st.caret, "the last told is as it stands: \{fss_str(seen)} vs (\{f.st.text},\{f.st.anchor},\{f.st.caret})")
+  fss_assert(f.st.caret < 3, "the caret near the start: \{f.st.caret}")
+  // (what it is followed by holds where it is now, not where the words put in left it: the next move told from here)
+  let held = match f.st.said_selection {
+    Some(sig) => sig.untracked()
+    None => (-1, -1)
+  }
+  fss_assert(held == (f.st.anchor, f.st.caret), "the followed selection as it stands: (\{held.0},\{held.1})")
+  stop()
+  t.dispose()
+}
+
+test "field_selection_said: the keyboard's trackpad moves the caret, told" {
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(320.0)
+      field(b, f, max_lines=1, font_size=15.0, label="Pad") |> ignore
+    })
+    |> ignore
+  })
+  f.focus()
+  f.set("abcdefg")
+  t.frame(ms=16.0)
+  t.draw()
+  let carets : Array[Int] = []
+  let stop = signals::effect(fn() { carets.push(f.caret()) })
+  fss_assert(carets == [7], "at its end at first: \{fss_ints(carets)}")
+  t.ime_trackpad(0, 0, -40, 0)
+  fss_assert(f.st.caret < 7, "moved back: \{f.st.caret}")
+  fss_assert(carets[carets.length() - 1] == f.st.caret, "told where it went: \{fss_ints(carets)}")
+  stop()
+  t.dispose()
+}

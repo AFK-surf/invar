@@ -309,6 +309,7 @@ test "said accessibility tree and words_within" {
         role_description: "",
         current: None,
         haspopup: None,
+        disabled: None,
       })))
     })
   })

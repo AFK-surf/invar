@@ -201,18 +201,81 @@ pub fn frame_budget_exceeded() -> Bool {
 }
 
 ///|
+/// The per-frame work budget as one snapshot (set_frame_work_budget): `ms` of foreground work a frame may spend (0.0:
+/// no deadline), and at most `max_msgs` messages and `max_bytes` bytes of them taken in one frame (0: no cap).
+#derive(Eq)
+pub struct FrameWorkBudget {
+  pub ms : Double
+  pub max_msgs : Int
+  pub max_bytes : Int
+}
+
+///|
+/// No budget (the default): no deadline, no caps.
+let frame_work_budget_off : FrameWorkBudget = FrameWorkBudget::{ ms: 0.0, max_msgs: 0, max_bytes: 0 }
+
+///|
+/// The per-frame work budget in force (set_frame_work_budget), as one snapshot.
+pub fn frame_work_budget() -> FrameWorkBudget {
+  frame_work_budget_now.v
+}
+
+///|
 /// Set the per-frame work budget (ms) and optional per-frame message count/byte caps.
 /// Passing `ms <= 0.0` (and no positive caps) disables frame budgeting (default).
 /// Budgets are automatically bypassed while recording (`taping()`) or replaying (`replay_mode`).
+/// Said while a frame runs, its deadline moves at once: `ms` from where the frame began (already past it: exceeded
+/// now), or none where `ms <= 0.0`; what the frame did so far stays counted.
 pub fn set_frame_work_budget(ms : Double, max_msgs? : Int, max_bytes? : Int) -> Unit {
-  frame_work_budget_ms.v = if ms > 0.0 { ms } else { 0.0 }
-  frame_msgs_max.v = match max_msgs {
-    Some(n) if n > 0 => n
-    _ => 0
+  frame_work_budget_put(FrameWorkBudget::{
+    ms: if ms > 0.0 { ms } else { 0.0 },
+    max_msgs: match max_msgs {
+      Some(n) if n > 0 => n
+      _ => 0
+    },
+    max_bytes: match max_bytes {
+      Some(n) if n > 0 => n
+      _ => 0
+    },
+  })
+}
+
+///|
+/// `f` run under the per-frame work budget `ms` (and caps, as set_frame_work_budget takes them), the budget in force
+/// before put back as it returns (the frame's deadline with it, where a frame runs): nested, each scope gives back
+/// its outer one's.
+pub fn with_frame_work_budget[T](ms : Double, max_msgs? : Int, max_bytes? : Int, f : () -> T) -> T {
+  let was = frame_work_budget_now.v
+  set_frame_work_budget(ms, max_msgs?=max_msgs, max_bytes?=max_bytes)
+  let r = f()
+  frame_work_budget_put(was)
+  r
+}
+
+///|
+/// `b` the budget in force, the running frame's deadline (if one runs) moved to it.
+fn frame_work_budget_put(b : FrameWorkBudget) -> Unit {
+  frame_work_budget_now.v = b
+  guard frame_budget_start_ms.v >= 0.0 else { return }
+  let deadline = frame_budget_deadline_for(frame_budget_start_ms.v)
+  if deadline == frame_budget_deadline_ms.v {
+    return
   }
-  frame_msgs_max_bytes.v = match max_bytes {
-    Some(n) if n > 0 => n
-    _ => 0
+  frame_budget_deadline_ms.v = deadline
+  match view_app.v {
+    Some(tree) => tree.retime_frame_budget(deadline, work_now)
+    Option::None => ()
+  }
+}
+
+///|
+/// The deadline of a frame begun at `tw` under the budget in force: none (-1.0) where it has no `ms` or is bypassed.
+fn frame_budget_deadline_for(tw : Double) -> Double {
+  let ms = frame_work_budget_now.v.ms
+  if frame_budget_enabled() && ms > 0.0 {
+    tw + ms
+  } else {
+    -1.0
   }
 }
 
@@ -444,7 +507,8 @@ fn messages_planned_len() -> Int {
 
 ///|
 fn frame_budget_enabled() -> Bool {
-  !taping() && !replay_mode.v && (frame_work_budget_ms.v > 0.0 || frame_msgs_max.v > 0 || frame_msgs_max_bytes.v > 0)
+  let b = frame_work_budget_now.v
+  !taping() && !replay_mode.v && (b.ms > 0.0 || b.max_msgs > 0 || b.max_bytes > 0)
 }
 
 ///|
@@ -564,11 +628,8 @@ fn frame_budget_begin(tw : Double) -> Unit {
     messages_active_skips.clear()
   }
   frame_said_declined_overrun.v = false
-  let deadline = if frame_budget_enabled() && frame_work_budget_ms.v > 0.0 {
-    tw + frame_work_budget_ms.v
-  } else {
-    -1.0
-  }
+  frame_budget_start_ms.v = tw
+  let deadline = frame_budget_deadline_for(tw)
   frame_budget_deadline_ms.v = deadline
   match view_app.v {
     Some(tree) => tree.begin_frame_budget(deadline, work_now)
@@ -605,6 +666,7 @@ fn frame_budget_end() -> Unit {
   }
   frame_said_declined_overrun.v = false
   frame_budget_deadline_ms.v = -1.0
+  frame_budget_start_ms.v = -1.0
   match view_app.v {
     Some(tree) => tree.end_frame_budget()
     Option::None => ()
@@ -631,9 +693,8 @@ fn messages_reset() -> Unit {
   messages_slow_copy_deferred.v = false
   messages_budgeted_ord_tail.v = false
   messages_planned_clear()
-  frame_work_budget_ms.v = 0.0
-  frame_msgs_max.v = 0
-  frame_msgs_max_bytes.v = 0
+  frame_work_budget_now.v = frame_work_budget_off
+  frame_budget_start_ms.v = -1.0
   frame_budget_deadline_ms.v = -1.0
   frame_msgs_popped.v = 0
   frame_msgs_bytes.v = 0
@@ -734,10 +795,11 @@ fn can_admit_next_budgeted(next_bytes : Int, extra_count~ : Int = 0, extra_bytes
   if total_work == 0 {
     return true
   }
-  if frame_msgs_max.v > 0 && used_count >= frame_msgs_max.v {
+  let b = frame_work_budget_now.v
+  if b.max_msgs > 0 && used_count >= b.max_msgs {
     return false
   }
-  if frame_msgs_max_bytes.v > 0 && frame_msgs_bytes.v + extra_bytes + next_bytes > frame_msgs_max_bytes.v {
+  if b.max_bytes > 0 && frame_msgs_bytes.v + extra_bytes + next_bytes > b.max_bytes {
     return false
   }
   if frame_budget_exceeded_now() {
@@ -771,7 +833,7 @@ fn pull_host_item_billed() -> Option[(String, String, Option[Bytes], Int, Int, I
   }
   // Legacy host without `post_peek_bytes`: when a byte cap is enabled, conservatively admit at
   // most 1 message per frame (preserving progress on oversized first items without over-copying).
-  if frame_msgs_max_bytes.v > 0 && frame_msgs_popped.v > 0 {
+  if frame_work_budget_now.v.max_bytes > 0 && frame_msgs_popped.v > 0 {
     return Option::None
   }
   if !can_admit_next_budgeted(0) {

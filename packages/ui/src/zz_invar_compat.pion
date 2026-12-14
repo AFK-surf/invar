@@ -376,15 +376,17 @@ pub enum EditAction {
 }
 
 pub fn Field::caret(self : Field) -> Int {
-  self.st.caret
+  self.st.selection_said().1
 }
 
 pub fn Field::selection_range(self : Field) -> (Int, Int) {
+  self.st.selection_said() |> ignore
   self.st.sel()
 }
 
 pub fn Field::has_selection(self : Field) -> Bool {
-  self.st.anchor != self.st.caret
+  let (a, b) = self.st.selection_said()
+  a != b
 }
 
 pub fn Field::set_selection(self : Field, from : Int, to : Int) -> Unit {
@@ -533,6 +535,7 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
         let before_caret = self.st.caret
         c.field_edit(said_id, hostapi::text_menu_copy)
         self.st.anchor = self.st.caret
+        self.st.selection_told()
         if self.st.anchor != before_anchor || self.st.caret != before_caret {
           self.st.bump_app_edit()
           sync_ime_if_focused_outside_build(self.st)
@@ -578,6 +581,7 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
       let before_caret = self.st.caret
       self.st.key(key_copy, 0, now)
       self.st.anchor = self.st.caret
+      self.st.selection_told()
       if self.st.anchor != before_anchor || self.st.caret != before_caret {
         self.st.bump_app_edit()
         sync_ime_if_focused_outside_build(self.st)
@@ -2120,7 +2124,7 @@ pub fn view_last_damage_report() -> DamageReport {
 }
 
 pub fn Field::caret_pos(self : Field) -> Int {
-  self.st.caret
+  self.st.selection_said().1
 }
 
 pub fn Field::caret_line(self : Field) -> Int {
