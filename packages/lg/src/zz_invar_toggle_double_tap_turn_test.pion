@@ -1,0 +1,47 @@
+// A switch tapped twice in quick succession: each tap's thumb stretch and spring back is its own answer to its own
+// press, never said as a shake of the first (sizes_steady's turn back within rows_turn_ms).
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The motion faults said of a switch tapped twice `apart` ms apart, by a finger or a mouse.
+fn toggle_double_tap_found(apart : Double, finger : Bool) -> Array[String] {
+  set_dark(Some(false))
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(false)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      let _ = liquid_toggle_node(p, fn() { on.get() }, fn(v : Bool) -> Unit { on.set(v) }, fn() { "Twice" })
+    },
+    finger~,
+  )
+  t.motion = ui::MotionJudged::Count
+  let d = require_drawn(t, "Twice", view::Role::Switch)
+  let cx = d.x + d.w / 2.0
+  let cy = d.y + d.h / 2.0
+  t.run_for(1000.0)
+  t.tap(cx, cy)
+  t.run_for(apart)
+  t.tap(cx, cy)
+  t.run_for(ui::move_most_ms)
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      found.push(l)
+    }
+  }
+  t.dispose()
+  found
+}
+
+test "lg_toggle_tapped_twice_quickly_turns_once_per_tap" {
+  for apart in [150.0, 300.0, 450.0] {
+    for finger in [false, true] {
+      let found = toggle_double_tap_found(apart, finger)
+      debug_assert(found.is_empty(), "toggle tapped twice \{apart} ms apart (finger=\{finger}): \{found.join("; ")}")
+    }
+  }
+}
