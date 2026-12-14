@@ -34,16 +34,20 @@ static double monitor_scale(HMONITOR mon) {
 }
 #include "win_role_size.h"
 
-static void open_window(int i, const char *role, int w, int h) {
+static void open_window_at(int i, const char *role, int x, int y, int w, int h) {
   WinSlot *s = &win_slots[i];
   s->opened = i;
   mb_role_init(&s->size_role, role, 0, 0, 0);
-  s->h = CreateWindowExW(0, L"STATIC", L"Test", WS_OVERLAPPEDWINDOW, 50, 50, w, h, NULL, NULL, NULL, NULL);
+  s->h = CreateWindowExW(0, L"STATIC", L"Test", WS_OVERLAPPEDWINDOW, x, y, w, h, NULL, NULL, NULL, NULL);
   assert(s->h);
   UINT dpi = GetDpiForWindow(s->h);
   RECT r = {0, 0, MulDiv(w, (int)dpi, 96), MulDiv(h, (int)dpi, 96)};
   window_for_client(&r, dpi, 0);
-  assert(SetWindowPos(s->h, NULL, 50, 50, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER));
+  assert(SetWindowPos(s->h, NULL, x, y, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER));
+}
+
+static void open_window(int i, const char *role, int w, int h) {
+  open_window_at(i, role, 50, 50, w, h);
 }
 
 static void check_normal(WinSlot *s, int w, int h) {
@@ -56,7 +60,7 @@ static void check_normal(WinSlot *s, int w, int h) {
 static void save_windows(void) {
   open_window(1, "one", 390, 280);
   open_window(2, "one", 440, 320);
-  open_window(3, "two", 470, 360);
+  open_window_at(3, "two", 120, 90, 470, 360);
   WinSlot *a = &win_slots[1], *b = &win_slots[2];
   hwnd = a->h;
   normal_dpi = GetDpiForWindow(b->h) == 192 ? 144 : 192;
@@ -109,11 +113,16 @@ static void save_windows(void) {
   roles_on_quit(); // "two" is still open
 }
 
-static void check_windows(void) {
+static void check_windows(int expect_places) {
   WinSlot w = {0};
   mb_role_init(&w.size_role, "one", 0, 0, 0);
   int at = mb_role_index(&roles_kept, &w.size_role);
-  assert(at >= 0 && !role_places[at].valid);
+  assert(at >= 0);
+  if (expect_places) {
+    assert(role_places[at].valid && role_places[at].origin.x == 50 && role_places[at].origin.y == 50);
+  } else {
+    assert(!role_places[at].valid);
+  }
   MbRoleSize one = roles_kept.sizes[at];
   assert(one.w == 440 && one.h == 320);
   open_window(0, "", 300, 200);
@@ -121,6 +130,7 @@ static void check_windows(void) {
   int x = 0, y = 0, cx = 0, cy = 0;
   role_kept(&w, &x, &y, &cx, &cy);
   assert(cx > 0 && cy > 0);
+  if (expect_places) assert(x == 50 && y == 50);
   RECT work = {-1100, 0, 0, 720};
   POINT origin = {4100, -25};
   RECT frame = {0, 0, 900, 640};
@@ -138,6 +148,11 @@ static void check_windows(void) {
   mb_role_init(&w.size_role, "two", 0, 0, 0);
   at = mb_role_index(&roles_kept, &w.size_role);
   assert(at >= 0 && roles_kept.sizes[at].w == 470 && roles_kept.sizes[at].h == 360);
+  if (expect_places) {
+    assert(role_places[at].valid && role_places[at].origin.x == 120 && role_places[at].origin.y == 90);
+  } else {
+    assert(!role_places[at].valid);
+  }
 }
 
 int wmain(int argc, WCHAR **argv) {
@@ -149,7 +164,8 @@ int wmain(int argc, WCHAR **argv) {
     roles_begin();
     assert(reads == 1 && *role_path);
     if (!wcscmp(argv[1], L"save")) save_windows();
-    else if (!wcscmp(argv[1], L"read")) check_windows();
+    else if (!wcscmp(argv[1], L"read")) check_windows(1);
+    else if (!wcscmp(argv[1], L"read_no_places")) check_windows(0);
     else assert(!mb_role_set(&roles_kept.sizes[0]));
     return 0;
   }
@@ -164,9 +180,13 @@ int wmain(int argc, WCHAR **argv) {
   assert(DeleteFileW(test_root) && CreateDirectoryW(test_root, NULL));
   assert(GetModuleFileNameW(NULL, exe, MAX_PATH));
   roles_begin();
-  const WCHAR *phases[] = {L"save", L"other", L"read", L"broken"};
-  for (int i = 0; i < 4; i++) {
+  const WCHAR *phases[] = {L"save", L"other", L"read", L"read_no_places", L"broken"};
+  for (int i = 0; i < 5; i++) {
     if (i == 3) {
+      HANDLE f = CreateFileW(role_places_path, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
+      assert(f != INVALID_HANDLE_VALUE);
+      CloseHandle(f);
+    } else if (i == 4) {
       HANDLE f = CreateFileW(role_path, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
       assert(f != INVALID_HANDLE_VALUE);
       CloseHandle(f);
@@ -183,7 +203,7 @@ int wmain(int argc, WCHAR **argv) {
     CloseHandle(proc.hThread);
     CloseHandle(proc.hProcess);
   }
-  assert(DeleteFileW(role_path) && RemoveDirectoryW(test_root));
+  assert(DeleteFileW(role_path) && DeleteFileW(role_places_path) && RemoveDirectoryW(test_root));
   puts("win_role_size_test: ok");
   return 0;
 }
