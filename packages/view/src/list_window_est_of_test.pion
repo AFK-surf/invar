@@ -1,0 +1,555 @@
+import "signals"
+import "collections"
+import "flex"
+
+// Contract tests for `est_of` on `View::scrolls_window` / `View::scrolls_reused`: a block never measured counted at
+// the height its key is said to be (a 25pt day heading, a 42pt title, a 66pt row), so it is measured as it first
+// shows with nothing laid out again (Tree::alone_asks), the column's tops and reach exact before any is measured; a
+// measured height first, `None` / 0 / negative / NaN / infinite falling back to `est_by` / `est`, `est_by` followed by
+// the keys `est_of` says nothing of, `slices`, and what it says changed told by `heights_version`.
+
+///|
+/// Grouped list kinds like a home screen's: a day heading, a title, then rows.
+fn lweo_h(k : Int) -> Double {
+  let m = k % 10
+  if m == 0 {
+    25.0
+  } else if m == 1 {
+    42.0
+  } else {
+    66.0
+  }
+}
+
+///|
+fn lweo_kind(k : Int) -> Int {
+  let m = k % 10
+  if m == 0 {
+    0
+  } else if m == 1 {
+    1
+  } else {
+    2
+  }
+}
+
+///|
+fn lweo_key(words : String) -> Int {
+  guard words.length() > 1 && words.code_unit_at(0) == 'e'.to_int() else { return -1 }
+  let mut k = 0
+  for i in 1..<words.length() {
+    let c = words.code_unit_at(i)
+    guard c >= '0'.to_int() && c <= '9'.to_int() else { return -1 }
+    k = k * 10 + (c - '0'.to_int())
+  }
+  k
+}
+
+///|
+/// Drawn rows `(key, y, h)` by `y`.
+fn lweo_rows(tree : Tree) -> Array[(Int, Double, Double)] {
+  let out : Array[(Int, Double, Double)] = []
+  for d in tree.drawn() {
+    let k = lweo_key(d.words)
+    if k >= 0 && d.h > 0.001 {
+      out.push((k, d.y, d.h))
+    }
+  }
+  for i in 1..<out.length() {
+    let mut j = i
+    while j > 0 && out[j - 1].1 > out[j].1 {
+      let t = out[j - 1]
+      out[j - 1] = out[j]
+      out[j] = t
+      j = j - 1
+    }
+  }
+  out
+}
+
+///|
+/// Where key `k`'s top is down a column of keys `0..<n` as tall as `lweo_h` says.
+fn lweo_top(k : Int) -> Double {
+  let mut y = 0.0
+  for i in 0..<k {
+    y = y + lweo_h(i)
+  }
+  y
+}
+
+///|
+fn lweo_total(n : Int) -> Double {
+  lweo_top(n)
+}
+
+///|
+/// The A/B numbers a test reads: `lweo_show` set true fails the test on purpose, which prints them.
+fn lweo_note(msg : String) -> Unit {
+  debug_assert(!lweo_show, msg)
+}
+
+///|
+let lweo_show : Bool = false
+
+///|
+fn lweo_close(got : Double, want : Double, msg : String) -> Unit {
+  debug_assert((got - want).abs() <= 0.05, "\{msg}: got=\{got}, want=\{want}")
+}
+
+///|
+/// Counts the alone asks that came out `true` (the list's pane laid out again): each ask a list hangs on its slots
+/// wrapped as it is first seen, after every frame.
+struct LweoAsks {
+  tree : Tree
+  wrapped : collections::OrderedMap[Int, () -> Bool]
+  mut yes : Int
+  mut asked : Int
+}
+
+///|
+fn LweoAsks::new(tree : Tree) -> LweoAsks {
+  LweoAsks::{ tree, wrapped: collections::ordered_map_new(), yes: 0, asked: 0 }
+}
+
+///|
+fn LweoAsks::wrap(self : LweoAsks) -> Unit {
+  let all = collections::ordered_map_iter_lazy(self.tree.alone_asks).to_array()
+  for e in all {
+    let (at, ask) = e
+    match collections::ordered_map_get_mapkey(self.wrapped, at) {
+      Some(w) if physical_equal(w, ask) => continue
+      _ => ()
+    }
+    let w = fn() {
+      self.asked = self.asked + 1
+      let r = ask()
+      if r {
+        self.yes = self.yes + 1
+      }
+      r
+    }
+    self.tree.alone_asks.set(at, w)
+    self.wrapped.set(at, w)
+  }
+}
+
+///|
+/// What scrolling a list `frames` frames down by `step` each cost: asks that laid its pane out again, flex computes,
+/// and its scroll's reach at the end.
+struct LweoRun {
+  yes : Int
+  asked : Int
+  computes : Int
+  alone : Int
+  laid : Int
+  measured : Int
+  ask_frames : Int
+  most_first : Double
+  most_last : Double
+}
+
+///|
+fn lweo_scroll(t : Tree, sc : Scroll, w : Double, h : Double, frames : Int, step : Double) -> (LweoRun, LweoAsks) {
+  let asks = LweoAsks::new(t)
+  t.frame(w, h, now=0.0)
+  asks.wrap()
+  let most_first = sc.most()
+  let c0 = flex::computes()
+  let (a0, l0, m0) = (t.work.computes, t.work.laid, t.work.measured)
+  let mut ask_frames = 0
+  let mut now = 16.0
+  for f in 0..<frames {
+    let y0 = asks.yes
+    sc.put((f + 1).to_double() * step)
+    t.frame(w, h, now=now)
+    asks.wrap()
+    if asks.yes > y0 {
+      ask_frames = ask_frames + 1
+    }
+    now = now + 16.0
+  }
+  (
+    LweoRun::{
+      yes: asks.yes,
+      asked: asks.asked,
+      computes: flex::computes() - c0,
+      alone: t.work.computes - a0,
+      laid: t.work.laid - l0,
+      measured: t.work.measured - m0,
+      ask_frames,
+      most_first,
+      most_last: sc.most(),
+    },
+    asks,
+  )
+}
+
+///|
+fn lweo_run_say(r : LweoRun) -> String {
+  "asks_yes=\{r.yes}/\{r.asked} ask_frames=\{r.ask_frames} flex_computes=\{r.computes} alone_relayouts=\{r.alone} laid=\{r.laid} measured=\{r.measured}"
+}
+
+///|
+fn lweo_reused_tree(sc : Scroll, n : Int, est_of : Option[(Int) -> Option[Double]], hv : signals::Signal[Int]) -> Tree {
+  let keys : Array[Int] = []
+  for i in 0..<n {
+    keys.push(i)
+  }
+  Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(390.0))).height(Is(Some(700.0)))
+      p.scrolls_reused(
+        sc,
+        fn() { keys },
+        fn(slot : View, key : () -> Int) {
+          slot.box(fn(b : View) {
+            b.height(Live::By(fn() { Some(lweo_h(key())) }))
+            b.words(Live::By(fn() { "e\{key()}" })) |> ignore
+          }) |> ignore
+        },
+        shape=lweo_kind,
+        est=66.0,
+        est_of?=est_of,
+        heights_version=fn() { hv.get() },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+}
+
+///|
+fn lweo_window_tree(sc : Scroll, n : Int, est_of : Option[(Int) -> Option[Double]]) -> Tree {
+  let keys : Array[Int] = []
+  for i in 0..<n {
+    keys.push(i)
+  }
+  Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(390.0))).height(Is(Some(700.0)))
+      p.scrolls_window(
+        sc,
+        fn() { keys },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(lweo_h(k))))
+            b.words(Is("e\{k}")) |> ignore
+          }) |> ignore
+        },
+        est=66.0,
+        est_of?=est_of,
+        reused=fn(k) { Some(lweo_kind(k)) },
+        make_reused=fn(slot : View, key : () -> Int) {
+          slot.box(fn(b : View) {
+            b.height(Live::By(fn() { Some(lweo_h(key())) }))
+            b.words(Live::By(fn() { "e\{key()}" })) |> ignore
+          }) |> ignore
+        },
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+}
+
+///|
+/// Every drawn row where a column of exact heights puts it, scrolled to `y`.
+fn lweo_assert_exact(t : Tree, y : Double, msg : String) -> Unit {
+  let rows = lweo_rows(t)
+  debug_assert(rows.length() > 0, "\{msg}: rows drawn")
+  for r in rows {
+    lweo_close(r.1, lweo_top(r.0) - y, "\{msg}: e\{r.0} top")
+    lweo_close(r.2, lweo_h(r.0), "\{msg}: e\{r.0} height")
+  }
+}
+
+test "est_of: grouped mixed heights (25/42/66pt) measured as they first show lay nothing out again; exact tops and reach" {
+  let n = 300
+  let hv = signals::signal(0)
+  // Baseline: one height for all (66pt).
+  let sc0 = Scroll::list()
+  let t0 = lweo_reused_tree(sc0, n, None, hv)
+  let (base, _) = lweo_scroll(t0, sc0, 390.0, 700.0, 60, 40.0)
+  // est_of: each key as tall as its kind.
+  let sc1 = Scroll::list()
+  let t1 = lweo_reused_tree(sc1, n, Some(fn(k) { Some(lweo_h(k)) }), hv)
+  let (with, _) = lweo_scroll(t1, sc1, 390.0, 700.0, 60, 40.0)
+  lweo_note(
+    "est_of A/B scrolls_reused 300 rows x 60 frames: base \{lweo_run_say(base)}; est_of \{lweo_run_say(with)}",
+  )
+  debug_assert(base.yes > 0, "baseline: rows not 66pt measured as they first show lay the pane out again (got \{base.yes})")
+  debug_assert(with.yes == 0, "est_of: no ask lays the pane out again (got \{with.yes})")
+  debug_assert(with.computes < base.computes, "est_of: fewer flex computes (\{with.computes} vs \{base.computes})")
+  // Its reach exact from the first frame, before any row out of sight is measured.
+  let total = lweo_total(n)
+  lweo_close(with.most_first, total - 700.0, "est_of: reach exact at first frame")
+  lweo_close(with.most_last, total - 700.0, "est_of: reach exact after scrolling")
+  debug_assert((base.most_first - (total - 700.0)).abs() > 1.0, "baseline reach is an estimate at first")
+  lweo_assert_exact(t1, 2400.0, "est_of reused scrolled 2400")
+  // Jump far down with nothing between measured: still exact.
+  sc1.put(9000.0)
+  t1.frame(390.0, 700.0, now=2000.0)
+  t1.frame(390.0, 700.0, now=2016.0)
+  lweo_assert_exact(t1, 9000.0, "est_of reused jumped 9000")
+  lweo_close(sc1.most(), total - 700.0, "est_of: reach exact after jump")
+}
+
+test "est_of: scrolls_window (reused by kind) passes est_of and lays nothing out again" {
+  let n = 300
+  let sc0 = Scroll::list()
+  let t0 = lweo_window_tree(sc0, n, None)
+  let (base, _) = lweo_scroll(t0, sc0, 390.0, 700.0, 60, 40.0)
+  let sc1 = Scroll::list()
+  let t1 = lweo_window_tree(sc1, n, Some(fn(k) { Some(lweo_h(k)) }))
+  let (with, _) = lweo_scroll(t1, sc1, 390.0, 700.0, 60, 40.0)
+  lweo_note(
+    "est_of A/B scrolls_window 300 rows x 60 frames: base \{lweo_run_say(base)}; est_of \{lweo_run_say(with)}",
+  )
+  debug_assert(base.yes > 0, "baseline lays the pane out again (got \{base.yes})")
+  debug_assert(with.yes == 0, "est_of: no ask lays the pane out again (got \{with.yes})")
+  debug_assert(with.computes < base.computes, "est_of: fewer flex computes (\{with.computes} vs \{base.computes})")
+  lweo_close(with.most_first, lweo_total(n) - 700.0, "scrolls_window est_of: reach exact at first frame")
+  lweo_assert_exact(t1, 2400.0, "scrolls_window est_of scrolled 2400")
+}
+
+///|
+/// A plain list of `n` keys each `real(k)` tall, `slop=0` (only what meets what shows is made), viewport 300x100.
+fn lweo_plain_tree(
+  sc : Scroll,
+  n : Int,
+  real : (Int) -> Double,
+  est : Double,
+  est_by : Option[() -> Double],
+  est_of : Option[(Int) -> Option[Double]],
+  hv : signals::Signal[Int],
+) -> Tree {
+  let keys : Array[Int] = []
+  for i in 0..<n {
+    keys.push(i)
+  }
+  Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(100.0)))
+      p.scrolls_window(
+        sc,
+        fn() { keys },
+        fn(slot : View, k : Int) {
+          slot.box(fn(b : View) {
+            b.height(Is(Some(real(k))))
+            b.words(Is("e\{k}")) |> ignore
+          }) |> ignore
+        },
+        est~,
+        est_by?=est_by,
+        est_of?=est_of,
+        heights_version=fn() { hv.get() },
+        slop=0.0,
+        at_once=true,
+      ) |> ignore
+    }) |> ignore
+  })
+}
+
+///|
+/// The reach a column comes to where each key made is measured `real` and every other counted at `counted`.
+fn lweo_reach(t : Tree, n : Int, real : (Int) -> Double, counted : (Int) -> Double, vh : Double) -> Double {
+  let made : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for r in lweo_rows(t) {
+    made.set(r.0, true)
+  }
+  let mut total = 0.0
+  for k in 0..<n {
+    total = total + (if collections::ordered_map_contains_mapkey(made, k) { real(k) } else { counted(k) })
+  }
+  dmax(0.0, total - vh)
+}
+
+test "est_of: a measured height comes before what est_of says" {
+  let hv = signals::signal(0)
+  let sc = Scroll::list()
+  // est_of says 100pt of every key; each is 30pt.
+  let t = lweo_plain_tree(sc, 40, fn(_) { 30.0 }, 80.0, None, Some(fn(_) { Some(100.0) }), hv)
+  t.frame(300.0, 100.0, now=0.0)
+  t.frame(300.0, 100.0, now=16.0)
+  let rows = lweo_rows(t)
+  debug_assert(rows.length() >= 4, "rows meeting 100pt made: \{rows.length()}")
+  // Those made are laid at what they measured, not at 100pt.
+  for r in rows {
+    lweo_close(r.1, r.0.to_double() * 30.0, "measured e\{r.0} top")
+    lweo_close(r.2, 30.0, "measured e\{r.0} height")
+  }
+  lweo_close(sc.most(), lweo_reach(t, 40, fn(_) { 30.0 }, fn(_) { 100.0 }, 100.0), "reach: measured 30pt + est_of 100pt")
+  // Its version told again (est_of read again for those never measured): the measured ones keep their height.
+  hv.set(1)
+  t.frame(300.0, 100.0, now=32.0)
+  for r in lweo_rows(t) {
+    lweo_close(r.1, r.0.to_double() * 30.0, "after heights_version e\{r.0} top")
+  }
+  lweo_close(sc.most(), lweo_reach(t, 40, fn(_) { 30.0 }, fn(_) { 100.0 }, 100.0), "reach after heights_version")
+}
+
+test "est_of: None, 0, negative, NaN and infinite fall back to est and est_by" {
+  let bad = fn(k : Int) -> Option[Double] {
+    match k % 5 {
+      0 => None
+      1 => Some(0.0)
+      2 => Some(-10.0)
+      3 => Some(0.0 / 0.0)
+      _ => Some(1.0 / 0.0)
+    }
+  }
+  let hv = signals::signal(0)
+  // Against `est` (50pt): the same column as a list said no est_of.
+  let sa = Scroll::list()
+  let ta = lweo_plain_tree(sa, 60, fn(_) { 30.0 }, 50.0, None, Some(bad), hv)
+  let sb = Scroll::list()
+  let tb = lweo_plain_tree(sb, 60, fn(_) { 30.0 }, 50.0, None, None, hv)
+  ta.frame(300.0, 100.0, now=0.0)
+  tb.frame(300.0, 100.0, now=0.0)
+  debug_assert(!sa.most().is_nan() && !sa.most().is_inf(), "reach finite: \{sa.most()}")
+  lweo_close(sa.most(), sb.most(), "invalid est_of reach == est-only reach")
+  lweo_close(sa.most(), lweo_reach(ta, 60, fn(_) { 30.0 }, fn(_) { 50.0 }, 100.0), "invalid est_of counted at est")
+  for y in [400.0, 1200.0, 2500.0] {
+    sa.put(y)
+    sb.put(y)
+    ta.frame(300.0, 100.0, now=y)
+    tb.frame(300.0, 100.0, now=y)
+    let ra = lweo_rows(ta)
+    let rb = lweo_rows(tb)
+    debug_assert(ra.length() == rb.length() && ra.length() > 0, "same rows drawn at \{y}: \{ra.length()} vs \{rb.length()}")
+    for i in 0..<ra.length() {
+      debug_assert(ra[i].0 == rb[i].0, "same key at \{y}")
+      lweo_close(ra[i].1, rb[i].1, "same top at \{y}")
+      debug_assert(!ra[i].1.is_nan(), "finite top")
+    }
+    lweo_close(sa.most(), sb.most(), "same reach at \{y}")
+  }
+  // Against `est_by` (40pt).
+  let e = signals::signal(40.0)
+  let sc = Scroll::list()
+  let tc = lweo_plain_tree(sc, 60, fn(_) { 30.0 }, 50.0, Some(fn() { e.get() }), Some(bad), hv)
+  tc.frame(300.0, 100.0, now=0.0)
+  lweo_close(sc.most(), lweo_reach(tc, 60, fn(_) { 30.0 }, fn(_) { 40.0 }, 100.0), "invalid est_of counted at est_by")
+}
+
+test "est_of: est_by changed, keys est_of says nothing of follow it and the rest keep their own" {
+  let hv = signals::signal(0)
+  let e = signals::signal(50.0)
+  let said = fn(k : Int) -> Option[Double] { if k % 2 == 1 { Some(20.0) } else { None } }
+  let sc = Scroll::list()
+  let t = lweo_plain_tree(sc, 60, fn(_) { 30.0 }, 70.0, Some(fn() { e.get() }), Some(said), hv)
+  t.frame(300.0, 100.0, now=0.0)
+  let counted = fn(est : Double) { fn(k : Int) { if k % 2 == 1 { 20.0 } else { est } } }
+  lweo_close(sc.most(), lweo_reach(t, 60, fn(_) { 30.0 }, counted(50.0), 100.0), "est_by 50")
+  e.set(90.0)
+  t.frame(300.0, 100.0, now=16.0)
+  lweo_close(sc.most(), lweo_reach(t, 60, fn(_) { 30.0 }, counted(90.0), 100.0), "est_by 90: None keys follow it, 20pt keys keep it")
+  // A key far down never measured, brought into sight: its top counted by those over it as said.
+  sc.put(800.0)
+  t.frame(300.0, 100.0, now=32.0)
+  t.frame(300.0, 100.0, now=48.0)
+  let rows = lweo_rows(t)
+  debug_assert(rows.length() > 0, "rows at 800")
+  for r in rows {
+    lweo_close(r.2, 30.0, "e\{r.0} measured 30pt")
+  }
+}
+
+test "est_of: slices each counted at what it says of their key" {
+  let ks : Array[Int] = []
+  for i in 0..<50 {
+    ks.push(i)
+  }
+  let mk = fn(est_of : Option[(Int) -> Option[Double]]) -> (Scroll, Tree) {
+    let sc = Scroll::list()
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(p : View) {
+        p.width(Is(Some(300.0))).height(Is(Some(220.0)))
+        p.scrolls_window(
+          sc,
+          fn() { ks },
+          fn(_slot : View, _k : Int) { () },
+          est=80.0,
+          est_of?=est_of,
+          slices=fn(k) { if k % 3 == 0 { 3 } else { 1 } },
+          make_slice=fn(slot : View, k : Int, sl : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(if k % 2 == 0 { 30.0 } else { 45.0 })))
+              b.words(Is("s\{k}_\{sl}")) |> ignore
+            }) |> ignore
+          },
+          at_once=true,
+        ) |> ignore
+      }) |> ignore
+    })
+    (sc, t)
+  }
+  let per = fn(k : Int) { if k % 2 == 0 { 30.0 } else { 45.0 } }
+  let mut total = 0.0
+  for k in ks {
+    total = total + per(k) * (if k % 3 == 0 { 3.0 } else { 1.0 })
+  }
+  let (sc, t) = mk(Some(fn(k) { Some(per(k)) }))
+  t.frame(300.0, 220.0, now=0.0)
+  lweo_close(sc.most(), total - 220.0, "sliced: reach exact before any slice out of sight is measured")
+  // Jumped down: every slice drawn where exact heights put it.
+  let top_of = fn(k : Int, sl : Int) {
+    let mut y = 0.0
+    for i in 0..<k {
+      y = y + per(i) * (if i % 3 == 0 { 3.0 } else { 1.0 })
+    }
+    y + per(k) * sl.to_double()
+  }
+  sc.put(1500.0)
+  t.frame(300.0, 220.0, now=16.0)
+  t.frame(300.0, 220.0, now=32.0)
+  let mut seen = 0
+  for d in t.drawn() {
+    if d.words.length() > 1 && d.words.code_unit_at(0) == 's'.to_int() && d.h > 0.001 {
+      let mut k = 0
+      let mut sl = 0
+      let mut second = false
+      for i in 1..<d.words.length() {
+        let c = d.words.code_unit_at(i)
+        if c == '_'.to_int() {
+          second = true
+        } else if second {
+          sl = sl * 10 + (c - '0'.to_int())
+        } else {
+          k = k * 10 + (c - '0'.to_int())
+        }
+      }
+      lweo_close(d.y, top_of(k, sl) - 1500.0, "slice s\{k}_\{sl} top")
+      seen = seen + 1
+    }
+  }
+  debug_assert(seen > 0, "slices drawn at 1500")
+  lweo_close(sc.most(), total - 220.0, "sliced: reach exact after jump")
+  // est_of said nothing: the same as est alone, nothing broken.
+  let (sb, tb) = mk(Some(fn(_) { None }))
+  tb.frame(300.0, 220.0, now=0.0)
+  let (sn, tn) = mk(None)
+  tn.frame(300.0, 220.0, now=0.0)
+  lweo_close(sb.most(), sn.most(), "sliced: est_of None == no est_of")
+}
+
+test "est_of: what it says changed, told by heights_version, counts the blocks never measured anew" {
+  let hv = signals::signal(0)
+  let said = signals::ref_new(50.0)
+  let sc = Scroll::list()
+  let t = lweo_plain_tree(sc, 60, fn(_) { 30.0 }, 80.0, None, Some(fn(_) { Some(said.v) }), hv)
+  t.frame(300.0, 100.0, now=0.0)
+  lweo_close(sc.most(), lweo_reach(t, 60, fn(_) { 30.0 }, fn(_) { 50.0 }, 100.0), "est_of 50")
+  // Changed but not told: what was counted stands.
+  said.v = 30.0
+  t.frame(300.0, 100.0, now=16.0)
+  lweo_close(sc.most(), lweo_reach(t, 60, fn(_) { 30.0 }, fn(_) { 50.0 }, 100.0), "est_of changed, untold")
+  // Told: every block never measured counted at 30pt, the column exact.
+  hv.set(1)
+  t.frame(300.0, 100.0, now=32.0)
+  lweo_close(sc.most(), 60.0 * 30.0 - 100.0, "est_of 30 told: exact reach")
+  sc.put(1000.0)
+  t.frame(300.0, 100.0, now=48.0)
+  t.frame(300.0, 100.0, now=64.0)
+  for r in lweo_rows(t) {
+    lweo_close(r.1, r.0.to_double() * 30.0 - 1000.0, "after told e\{r.0} top")
+  }
+}
