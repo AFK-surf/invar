@@ -2255,8 +2255,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // fades, the innermost last: View::fades)
   let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)] = []
   // (the nodes what they hold is drawn stretched in, as Android's list at an end, the innermost last: its stretch, where
-  // its top is drawn, how tall, and the clip it cuts what it holds to: View::stretches)
-  let stretching : Array[(view::NodeId, Double, Double, Double, Double, Double)] = []
+  // its top is drawn, how tall, the clip it cuts what it holds to, and the clip level, cut-outs and active cut-out of
+  // what holds it: View::stretches)
+  let stretching : Array[(view::NodeId, Double, Double, Double, Double, Double, Int, Int, Int)] = []
   // (the nodes what they hold is revealed in, on their way, the innermost last: @view.View::spatial_reveal, RevealAt)
   let unveiling : Array[RevealAt] = []
   // (lifted nodes currently dissolving/reassembling as particles: @view.Tree::lift_particle_of, ParticleAt)
@@ -3755,11 +3756,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // nothing drawn: nothing to stretch, as above
     if (rare_open.v & rm_stretching) != 0 && self.ninst > k0 {
       for i = stretching.length() - 1; i >= 0; i = i - 1 {
-        let (by, ov, top, h, c0, c1) = stretching[i]
+        let (by, ov, top, h, c0, c1, held, outs_held, co_held) = stretching[i]
         // (what is drawn clear of it, on its own track, none of its stretching: View::drawn_clear_of, as an old view's
         // list's bar is painted after its rows are stretched)
         if !tree.drawn_clear_of(cid, by) {
-          self.stretch_insts(k0, self.ninst, ov, top, h, c0, c1)
+          self.stretch_insts(k0, self.ninst, ov, top, h, c0, c1, held, outs_held, co_held)
         }
       }
     }
@@ -3770,7 +3771,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // (cut to its own clip, pushed by now: what is inside it is mapped with it, no further)
         let k = clip_top()
         let (c0, c1) = if clips { (clip_stack[k + 1], clip_stack[k + 3]) } else { (y, y + ch * s) }
-        stretching.push((cid, ov, y, ch * s, c0, c1))
+        // (the clip at `k` and the cut-outs pushed by now, its own among them, are what holds what it stretches: theirs
+        // not stretched, the active one cutting what is stretched into it, Ctx::stretch_insts; kept where they are in
+        // their stacks while what it holds is painted)
+        stretching.push((cid, ov, y, ch * s, c0, c1, k, clip_out_depths.length(), clip_out_top()))
         rare_open.v = rare_open.v | rm_stretching
         // (stretched otherwise than the paint before drew it: each of its instances moved where it shows, told as drawn
         // anew there, none of them compared for how far it went, as what scrolled is; stretched as it was, held still

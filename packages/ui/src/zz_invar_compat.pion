@@ -1036,6 +1036,11 @@ pub fn Scene::emit_quad_bezier(
   let b_ch = ((color >> 8) & 0xFFL).to_double() / 255.0
   let a_clamped = if alpha < 0.0 { 0.0 } else if alpha > 1.0 { 1.0 } else { alpha }
   let a = ((color & 0xFFL).to_double() / 255.0) * a_clamped
+  // (a slot of a scene cleared and drawn again holds what was there before: none of it kept, a rounded shape of an
+  // instance copied in before (24-31, 40-63) cutting this one where nothing cuts it)
+  for j in 20..<inst_size {
+    inst[db + j] = 0.0f
+  }
   inst[db] = bx.to_float()
   inst[db + 1] = by.to_float()
   inst[db + 2] = bw.to_float()
@@ -2236,6 +2241,10 @@ pub fn Scene::push_inst(
 ) -> Int {
   self.ensure_inst_len((self.ninst + 1) * inst_size)
   let base = self.ninst * inst_size
+  // (none of what a slot of a scene cleared and drawn again held kept: Scene::emit_quad_bezier)
+  for j in 21..<inst_size {
+    self.inst[base + j] = 0.0f
+  }
   self.inst[base + 0] = x.to_float()
   self.inst[base + 1] = y.to_float()
   self.inst[base + 2] = w.to_float()

@@ -2322,7 +2322,7 @@ fn Ctx::holes_drawn(self : Ctx) -> collections::OrderedMap[Int, Int] {
 /// Each view painted this frame put where its hole ended up: what was painted is moved after (a look on what holds it,
 /// as a list's rows sliding while words sent fly; a row drawn again lower), its hole with it; the view, placed where its
 /// node was laid out, stayed there, out of step with its hole. The hole's move (and scale) taken to the view's content
-/// and clip, the clip cut by where the hole's own clip was taken.
+/// and clip, the clip cut by what the hole's own clip leaves seen where it was taken (inst_seen_clip).
 fn Ctx::follow_holes(self : Ctx, at : collections::OrderedMap[Int, Int]) -> Unit {
   if at.is_empty() {
     return
@@ -2345,10 +2345,13 @@ fn Ctx::follow_holes(self : Ctx, at : collections::OrderedMap[Int, Int]) -> Unit
     v.at[1] = ky * v.at[1] + by
     v.at[2] = kx * v.at[2]
     v.at[3] = ky * v.at[3]
-    v.at[4] = dmax(kx * v.at[4] + bx, a[b + 16].to_double())
-    v.at[5] = dmax(ky * v.at[5] + by, a[b + 17].to_double())
-    v.at[6] = dmin(kx * v.at[6] + bx, a[b + 18].to_double())
-    v.at[7] = dmin(ky * v.at[7] + by, a[b + 19].to_double())
+    // (cut by what its hole can show where it was moved to, its rounded shapes' rects met with its square cut, as
+    // paint_in cut it where it was painted (clip_seen_at): the square cut alone is grown round a rounded shape)
+    let (cx0, cy0, cx1, cy1) = inst_seen_clip(a, b)
+    v.at[4] = dmax(kx * v.at[4] + bx, cx0)
+    v.at[5] = dmax(ky * v.at[5] + by, cy0)
+    v.at[6] = dmin(kx * v.at[6] + bx, cx1)
+    v.at[7] = dmin(ky * v.at[7] + by, cy1)
     for k in 8..<12 {
       v.at[k] = v.at[k] * dmin(kx, ky)
     }
