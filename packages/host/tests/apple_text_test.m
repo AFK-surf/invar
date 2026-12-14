@@ -6,7 +6,8 @@
 // carets taken from the shaped glyphs, the nominal ASCII advances) held to the line Core Text shapes: every cluster,
 // advance (< 1e-6) and key the same as its unoptimized reference's (shape_parity), the nominal advances forgotten
 // as a face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions); right-to-left
-// words whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks).
+// words whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks); numbers in
+// tabular digits from the platform's font and, once probed, in O(len), as the reference shapes them (tabular_fastpath).
 //   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
 //     -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
 //     -o target/apple_text_test && target/apple_text_test
@@ -24,7 +25,10 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
                    : weight >= 600 ? NSFontWeightSemibold
                    : weight >= 500 ? NSFontWeightMedium
                                    : NSFontWeightRegular;
-  NSFont *f = mono ? [NSFont monospacedSystemFontOfSize:size weight:w] : [NSFont systemFontOfSize:size weight:w];
+  // mono 1: the monospaced face; 2: the system face with its digits all one width (style & 32, as tnum)
+  NSFont *f = mono == 1   ? [NSFont monospacedSystemFontOfSize:size weight:w]
+              : mono == 2 ? [NSFont monospacedDigitSystemFontOfSize:size weight:w]
+                          : [NSFont systemFontOfSize:size weight:w];
   return (CTFontRef)CFBridgingRetain(f);
 }
 // (what was put last, as apple_render.m's queue would take it; the pages the words' atlas has, as it says them)
@@ -72,6 +76,14 @@ static int shape(NSString *s, double size, int style, double *out, int cap) {
   NSUInteger n = s.length < 512 ? s.length : 512;
   [s getCharacters:buf range:NSMakeRange(0, n)];
   return shape_line((moonbit_string_t)buf, (int32_t)n, size, 400, style, out, cap);
+}
+
+// `s` shaped at weight `weight` (shape: at 400).
+static int shape_at(NSString *s, double size, int weight, int style, double *out, int cap) {
+  unichar buf[64];
+  NSUInteger n = s.length < 64 ? s.length : 64;
+  [s getCharacters:buf range:NSMakeRange(0, n)];
+  return shape_line((moonbit_string_t)buf, (int32_t)n, size, weight, style, out, cap);
 }
 
 static int key_of(NSString *c, double size, int style) {
@@ -736,6 +748,225 @@ static void fractions(void) {
   printf("fractions: ok\n");
 }
 
+// The upright tabular system face as it was made before make_font asked the platform for it: the system face copied
+// with tabular_figures() set.
+static CTFontRef tab_font_before(double size, int weight) {
+  CTFontRef base = mb_platform_font(size, weight, 0);
+  CTFontDescriptorRef d = CTFontDescriptorCreateWithAttributes(
+      (__bridge CFDictionaryRef)@{(__bridge id)kCTFontFeatureSettingsAttribute : tabular_figures()});
+  CTFontRef t = CTFontCreateCopyWithAttributes(base, 0.0, NULL, d);
+  CFRelease(d);
+  if (t) {
+    CFRelease(base);
+    base = t;
+  }
+  return base;
+}
+
+// Whether `s` set in `a` and in `b` is the same line to the bit: its runs, their glyphs, places and advances, and its
+// width.
+static BOOL same_line(NSString *s, CTFontRef a, CTFontRef b, int style) {
+  CTLineRef la = make_line(s, a, style), lb = make_line(s, b, style);
+  BOOL ok = CTLineGetTypographicBounds(la, NULL, NULL, NULL) == CTLineGetTypographicBounds(lb, NULL, NULL, NULL);
+  CFArrayRef ra = CTLineGetGlyphRuns(la), rb = CTLineGetGlyphRuns(lb);
+  ok = ok && CFArrayGetCount(ra) == CFArrayGetCount(rb);
+  for (CFIndex r = 0; ok && r < CFArrayGetCount(ra); r++) {
+    CTRunRef x = CFArrayGetValueAtIndex(ra, r), y = CFArrayGetValueAtIndex(rb, r);
+    CFIndex n = CTRunGetGlyphCount(x);
+    if (n != CTRunGetGlyphCount(y)) {
+      ok = NO;
+      break;
+    }
+    for (CFIndex g = 0; ok && g < n; g++) {
+      CGGlyph gx, gy;
+      CGPoint px, py;
+      CGSize ax, ay;
+      CTRunGetGlyphs(x, CFRangeMake(g, 1), &gx);
+      CTRunGetGlyphs(y, CFRangeMake(g, 1), &gy);
+      CTRunGetPositions(x, CFRangeMake(g, 1), &px);
+      CTRunGetPositions(y, CFRangeMake(g, 1), &py);
+      CTRunGetAdvances(x, CFRangeMake(g, 1), &ax);
+      CTRunGetAdvances(y, CFRangeMake(g, 1), &ay);
+      ok = gx == gy && px.x == py.x && px.y == py.y && ax.width == ay.width && ax.height == ay.height;
+    }
+  }
+  CFRelease(la);
+  CFRelease(lb);
+  return ok;
+}
+
+// `s` shaped by shape_line as by shape_line_ref (the same clusters, advances within 1e-6, the same keys); whether so.
+static BOOL tab_parity(NSString *s, double size, int weight, int style) {
+  unichar buf[512];
+  NSUInteger n = s.length < 512 ? s.length : 512;
+  [s getCharacters:buf range:NSMakeRange(0, n)];
+  double got[4 * 512], want[4 * 512];
+  int32_t k_got = shape_line((moonbit_string_t)buf, (int32_t)n, size, weight, style, got, 512);
+  int32_t k_ref = shape_line_ref(buf, (int32_t)n, size, weight, style, want, 512);
+  BOOL ok = k_got == k_ref;
+  CHECK(ok, "tabular: %d clusters, reference %d, style=%d weight=%d in \"%s\"", k_got, k_ref, style, weight,
+        s.UTF8String);
+  for (int32_t c = 0; ok && c < k_ref; c++) {
+    int gk = (int)got[c * 4 + 3], wk = (int)want[c * 4 + 3];
+    BOOL c_ok = got[c * 4] == want[c * 4] && got[c * 4 + 1] == want[c * 4 + 1]
+             && fabs(got[c * 4 + 2] - want[c * 4 + 2]) < 1e-6
+             && (gk == wk || (gk >= 0 && wk >= 0 && [texts[gk] isEqualToString:texts[wk]]
+                              && fabs(entries[gk].dx - entries[wk].dx) < 1e-6));
+    CHECK(c_ok, "tabular: cluster %d (adv %.6f, reference %.6f; key %d, %d) style=%d weight=%d in \"%s\"", c,
+          got[c * 4 + 2], want[c * 4 + 2], gk, wk, style, weight, s.UTF8String);
+    ok = c_ok;
+  }
+  return ok;
+}
+
+// Tabular digits (style & 32) in the system face: make_font's platform font (monospacedDigitSystemFont) the same font
+// as the system face copied with tabular_figures() (metrics, glyphs, places, advances, widths to the bit, upright at
+// each size and weight: the slanted one is made as before); probe_tab_num's line holding every ordered pair of TAB_NUM_CHARS, run only on a
+// font's third pure number; once proven, every character alone, every pair and numbers as written shaped by the
+// O(len) path as by the reference; '/', ' ', ':' and words beside numbers, diagonal fractions and proportional marks
+// still as the reference shapes them, the digits of mixed lines taking their carets from the shaped glyphs; and a face
+// given or cleared forgetting what was proven.
+static void tabular_fastpath(void) {
+  static const double sizes[] = {11, 12, 13, 14, 15, 18, 24};
+  static const int weights[] = {400, 500, 600, 700};
+  NSArray<NSString *> *lines = @[
+    @"0123456789", @"$84,611.20", @"+3.88%", @"#10217", @"1:2 1/2 12:34", @"Order #10217 total", @"Hello, World 2026"
+  ];
+  int fonts = 0;
+  for (int si = 0; si < 7; si++) {
+    for (int wi = 0; wi < 4; wi++) {
+      CTFontRef was = tab_font_before(sizes[si], weights[wi]);
+      CTFontRef now = make_font(sizes[si], weights[wi], 32);
+      BOOL ok = CTFontGetAscent(was) == CTFontGetAscent(now) && CTFontGetDescent(was) == CTFontGetDescent(now)
+             && CTFontGetLeading(was) == CTFontGetLeading(now) && CTFontGetSize(was) == CTFontGetSize(now);
+      CHECK(ok, "tabular font's metrics changed: size %g weight %d", sizes[si], weights[wi]);
+      for (NSString *l in lines) {
+        BOOL same = same_line(l, was, now, 32);
+        CHECK(same, "tabular font sets \"%s\" otherwise: size %g weight %d", l.UTF8String, sizes[si], weights[wi]);
+        ok = ok && same;
+      }
+      if (ok) fonts++;
+      CFRelease(was);
+      CFRelease(now);
+    }
+  }
+  CHECK(fonts == 28, "%d of 28 tabular fonts the same as before", fonts);
+
+  // the probe: every ordered pair of TAB_NUM_CHARS once, then numbers as written
+  unichar pu[TAB_PROBE_LEN];
+  tab_probe_text(pu);
+  CHECK(TAB_PROBE_LEN == 318, "probe %d long", TAB_PROBE_LEN);
+  uint8_t seen[TAB_NUM_COUNT][TAB_NUM_COUNT] = {{0}};
+  int pairs = 0, all_tab = 1;
+  for (int i = 0; i < TAB_PROBE_LEN; i++) all_tab &= tab_num_slot(pu[i]) >= 0;
+  for (int i = 0; i + 1 < TAB_PROBE_DB; i++) {
+    int a = tab_num_slot(pu[i]), b = tab_num_slot(pu[i + 1]);
+    if (a >= 0 && b >= 0 && !seen[a][b]) seen[a][b] = 1, pairs++;
+  }
+  CHECK(all_tab && pairs == 289, "probe covers %d of 289 pairs (all of TAB_NUM_CHARS: %d)", pairs, all_tab);
+  for (unichar c = 0; c < 128; c++) {
+    const char *at = c ? strchr(TAB_NUM_CHARS, c) : NULL;
+    int want = at ? (int)(at - TAB_NUM_CHARS) : -1;
+    CHECK(tab_num_slot(c) == want, "slot of %d: %d, want %d", c, tab_num_slot(c), want);
+  }
+  CHECK(tab_num_slot(0x0660) == -1 && tab_num_slot(0xFF10) == -1, "a non-ASCII digit given a slot");
+  unichar t1[] = {'1', '2', '\n', '3'}, t2[] = {'1', ' ', '2'}, t3[] = {'1', 0x0661};
+  CHECK((scan_line_flags(t1, 4) & (SCAN_TAB_NUM | SCAN_MONO_ASCII)) == (SCAN_TAB_NUM | SCAN_MONO_ASCII)
+            && !(scan_line_flags(t2, 3) & SCAN_TAB_NUM) && (scan_line_flags(t2, 3) & SCAN_MONO_ASCII)
+            && !(scan_line_flags(t3, 2) & (SCAN_TAB_NUM | SCAN_MONO_ASCII)),
+        "scan_line_flags' SCAN_TAB_NUM");
+
+  // cold: a font's first two numbers through Core Text, its third proves it
+  double out[4 * 64];
+  int cold_style = 32;
+  shape_at(@"$84,611", 17, 400, cold_style, out, 64);
+  shape_at(@"$84,611", 17, 400, cold_style, out, 64);
+  CHECK(bmp_for(17, 400, cold_style)->tab_num_state == 0 && bmp_for(17, 400, cold_style)->tab_calls == 2,
+        "probed before the third number (state %d, calls %d)", bmp_for(17, 400, cold_style)->tab_num_state,
+        bmp_for(17, 400, cold_style)->tab_calls);
+  shape_at(@"Total 12", 17, 400, cold_style, out, 64);
+  CHECK(bmp_for(17, 400, cold_style)->tab_calls == 2, "a line not all number counted");
+  shape_at(@"$84,611", 17, 400, cold_style, out, 64);
+  CHECK(bmp_for(17, 400, cold_style)->tab_num_state == 1, "system tabular face not proven (state %d)",
+        bmp_for(17, 400, cold_style)->tab_num_state);
+
+  // proven: every character alone, every ordered pair, numbers as written, shaped as the reference does
+  static const int tab_styles[] = {32, 32 | 1, 32 | 8, 32 | 16};
+  NSMutableArray<NSString *> *nums = [NSMutableArray new];
+  for (int a = 0; a < TAB_NUM_COUNT; a++) {
+    [nums addObject:[NSString stringWithFormat:@"%c", TAB_NUM_CHARS[a]]];
+    for (int b = 0; b < TAB_NUM_COUNT; b++)
+      [nums addObject:[NSString stringWithFormat:@"%c%c", TAB_NUM_CHARS[a], TAB_NUM_CHARS[b]]];
+  }
+  [nums addObjectsFromArray:@[
+    @"$84,611", @"$1,593.80", @"#10217", @"3.88%", @"2,458", @"-0.05", @"+12.5%", @"$84,611.20+3.88%-#10217-0.05",
+    @"12\n34", @"\n", @"1\n\n2\n", @"0000000000", @"1111111111", @"-$1,000,000.00", @"#1-#2-#3"
+  ]];
+  int nums_ok = 0, nums_run = 0;
+  for (int si = 0; si < 4; si++) {
+    for (int wi = 0; wi < 2; wi++) {
+      int st = tab_styles[si], wt = wi ? 700 : 400;
+      for (int i = 0; i < 3; i++) shape_at(@"0", 13, wt, st, out, 64);
+      // (with ligatures off, style & 8, Core Text sets the line in a copy of the font, not equal to it: refused, and
+      // shaped by Core Text as before)
+      int state = bmp_for(13, wt, st)->tab_num_state;
+      CHECK(st & 8 ? state != 0 : state == 1, "style %d weight %d not proven (state %d)", st, wt, state);
+      for (NSString *n in nums) {
+        nums_ok += tab_parity(n, 13, wt, st);
+        nums_run++;
+      }
+    }
+  }
+  CHECK(nums_ok == nums_run, "%d of %d numbers shaped as the reference", nums_ok, nums_run);
+
+  // left out and mixed: the reference's still, the digits of mixed lines on the shaped glyphs' carets
+  NSArray<NSString *> *mixed = @[
+    @"12:34:56", @"1:2", @"1/2", @"01/02/2026", @"1, 2", @"1. 2", @"Order #10217", @"$12.34 USD", @"Total: $84,611.20",
+    @"v1.2.3-beta", @"12 345 678", @"25%-off", @"1 2", @"¥1,234", @"€12.50", @"12 345"
+  ];
+  static const int mixed_styles[] = {32, 32 | 128, 32 | 64, 32 | 1};
+  int mixed_ok = 0, mixed_run = 0;
+  for (int si = 0; si < 4; si++) {
+    for (int i = 0; i < 3; i++) shape_at(@"0", 13, 400, mixed_styles[si], out, 64);
+    for (NSString *m in mixed) {
+      mixed_ok += tab_parity(m, 13, 400, mixed_styles[si]);
+      mixed_run++;
+    }
+  }
+  CHECK(mixed_ok == mixed_run, "%d of %d mixed lines shaped as the reference", mixed_ok, mixed_run);
+  CHECK(bmp_for(13, 400, 32 | 128)->tab_num_state == 0, "diagonal fractions probed for tabular numbers");
+  CHECK(bmp_for(13, 400, 32 | 2)->tab_num_state == 0, "code face probed for tabular numbers");
+  shape_at(@"Order #10217", 13, 400, 32, out, 64);
+  int digits_ok = 0;
+  for (int j = 7; j < 12; j++) digits_ok += shape_glyph_ok[j] != 0;
+  CHECK(digits_ok == 5, "%d of 5 tabular digits of a mixed line on the shaped glyphs' carets", digits_ok);
+
+  // a face given: proven or refused in it, shaped as the reference; forgotten as it is cleared
+  int faces = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    int slot = pass ? 1 : 7;
+    if (!face_family(slot, @"Helvetica Neue")) continue;
+    int st = 32 | (pass ? 0 : 7 << 8);
+    for (int i = 0; i < 3; i++) shape_at(@"$84,611", 13, 400, st, out, 64);
+    CHECK(bmp_for(13, 400, st)->tab_num_state != 0, "face %d not probed", slot);
+    int fine = 0;
+    for (NSString *n in @[ @"$84,611", @"#10217", @"3.88%", @"12\n34", @"Order #10217", @"12:34" ])
+      fine += tab_parity(n, 13, 400, st);
+    CHECK(fine == 6, "face %d: %d of 6 shaped as the reference", slot, fine);
+    mb_host_face_clear(slot);
+    CHECK(bmp_for(13, 400, st)->tab_num_state == 0 && bmp_for(13, 400, st)->tab_calls == 0,
+          "face %d cleared but what was proven in it kept", slot);
+    fine = 0;
+    for (int i = 0; i < 3; i++) shape_at(@"$84,611", 13, 400, st, out, 64);
+    for (NSString *n in @[ @"$84,611", @"#10217", @"Order #10217" ]) fine += tab_parity(n, 13, 400, st);
+    CHECK(fine == 3, "face %d cleared: %d of 3 shaped as the reference", slot, fine);
+    faces++;
+  }
+  CHECK(faces == 2, "%d of 2 faces given", faces);
+  printf("tabular_fastpath: %d fonts as before, %d numbers and %d mixed lines matched reference\n", fonts, nums_ok,
+         mixed_ok);
+}
+
 // The single-unit fast path's technical, math, box-drawing, check/cross and Latin-1 symbols (is_unit_clusters): taken,
 // each unit a cluster of its own as Foundation cuts them, and shaped as shape_line_ref shapes them; ↔, ©, ®, the soft
 // hyphen and an emoji with a modifier still kept off it, and shaped as the reference too.
@@ -1203,14 +1434,6 @@ static void metrics_of(CTFontRef f, double size, double *out) {
   out[4] = han ? CTFontGetDescent(han) : out[1];
   if (han) CFRelease(han);
   out[5] = 0;
-}
-
-// `s` shaped at weight `weight` (shape: at 400).
-static int shape_at(NSString *s, double size, int weight, int style, double *out, int cap) {
-  unichar buf[64];
-  NSUInteger n = s.length < 64 ? s.length : 64;
-  [s getCharacters:buf range:NSMakeRange(0, n)];
-  return shape_line((moonbit_string_t)buf, (int32_t)n, size, weight, style, out, cap);
 }
 
 static BOOL attrs_as_flags(CFDictionaryRef a, CTFontRef f, int flags) {
@@ -1716,6 +1939,7 @@ int main(void) {
     named_face_fastpath();
     face_slots();
     fractions();
+    tabular_fastpath();
     ascii_nominal();
     atlas_reset_on_generation_change();
     word_at_parity();

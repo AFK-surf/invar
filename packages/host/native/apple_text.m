@@ -526,6 +526,13 @@ static CTFontRef make_font(double size, int weight, int style) {
   CTFontRef base = face ? face_font(face, size, weight, (style & 32) != 0, (style & 64) != 0, (style & 128) != 0,
                                     (style & 2) != 0, true)
                         : NULL;
+  if (!base && (style & 32) && !(style & (1 | 2 | 4 | 64 | 128))) {
+    // the upright system face with its digits all one width, as the platform gives it (monospacedDigitSystemFont): the
+    // same font, metrics and glyphs as tabular_figures() set on the system face (apple_text_test's tabular_fastpath),
+    // without copying it with feature settings (a third of the time on macOS 27). Not slanted: an older Core Text
+    // finds another italic for it (18 and 24pt at 500 and 600) than for the system face copied with tabular_figures()
+    base = mb_platform_font(size, weight, 2);
+  }
   if (!base) {
     base = (style & 4) && !(style & 2) ? serif_font(size, weight) : mb_platform_font(size, weight, (style & 2) != 0);
     if (style & (32 | 64 | 128)) {
@@ -741,6 +748,18 @@ static int intern(NSString *cluster, double size, int weight, int style) {
 // fonts' (the one used longest ago let go, its pages freed: what they held is in `keys` still, found again by its
 // string), the table grown by doubling. Its entries' pointers are not kept past the next bmp_for.
 #define BMP_CACHE_CAP 256
+// The characters of numbers set with tabular digits (style & 32): digits, the decimal and grouping marks, currency,
+// percent, signs and the number sign. Every ordered pair of them shapes in the system face with no kerning and no
+// contextual glyph (probe_tab_num proves it per font); '/', ' ' and ':' are left out: '/' and ' ' kern against '.'
+// and ',', and ':' between digits takes a centred glyph of its own ("1:2").
+#define TAB_NUM_CHARS "0123456789.,$%+-#"
+#define TAB_NUM_COUNT 17
+static const int8_t tab_num_slots[128] = {
+    ['0'] = 1,  ['1'] = 2,  ['2'] = 3,  ['3'] = 4,  ['4'] = 5,  ['5'] = 6,  ['6'] = 7,  ['7'] = 8,  ['8'] = 9,
+    ['9'] = 10, ['.'] = 11, [','] = 12, ['$'] = 13, ['%'] = 14, ['+'] = 15, ['-'] = 16, ['#'] = 17,
+};
+// `c`'s place in TAB_NUM_CHARS, -1 where it is none of them
+static inline int tab_num_slot(unichar c) { return c < 128 ? tab_num_slots[c] - 1 : -1; }
 typedef struct {
   double size;
   int weight, style;
@@ -751,6 +770,10 @@ typedef struct {
   uint8_t mono_ascii_state;  // 0: unprobed, 1: verified uniform mono ASCII, 2: rejected
   uint8_t shape_calls;       // saturating counter for lazy mono probe gating (>= 6)
   double mono_adv;           // verified uniform advance for printable ASCII 0x20..0x7E
+  uint8_t tab_num_state;     // 0: unprobed, 1: verified tabular numerics (probe_tab_num), 2: rejected
+  uint8_t tab_calls;         // saturating counter for lazy tabular probe gating (>= 2)
+  CGGlyph tab_glyph[TAB_NUM_COUNT];  // each TAB_NUM_CHARS character's glyph as shaped in this font
+  double tab_adv[TAB_NUM_COUNT];     // and its advance
   CGGlyph ascii_glyph[128];
   double ascii_nom[128];
 } bmp_keys;
@@ -783,6 +806,10 @@ static void bmp_invalidate_ascii_nom(void) {
     bmp_cache[i].mono_ascii_state = 0;
     bmp_cache[i].shape_calls = 0;
     bmp_cache[i].mono_adv = 0.0;
+    bmp_cache[i].tab_num_state = 0;
+    bmp_cache[i].tab_calls = 0;
+    memset(bmp_cache[i].tab_glyph, 0, sizeof(bmp_cache[i].tab_glyph));
+    memset(bmp_cache[i].tab_adv, 0, sizeof(bmp_cache[i].tab_adv));
   }
 }
 
@@ -798,6 +825,10 @@ static void bmp_forget_face(int32_t face) {
       bmp_cache[i].mono_ascii_state = 0;
       bmp_cache[i].shape_calls = 0;
       bmp_cache[i].mono_adv = 0.0;
+      bmp_cache[i].tab_num_state = 0;
+      bmp_cache[i].tab_calls = 0;
+      memset(bmp_cache[i].tab_glyph, 0, sizeof(bmp_cache[i].tab_glyph));
+      memset(bmp_cache[i].tab_adv, 0, sizeof(bmp_cache[i].tab_adv));
     }
   }
 }
@@ -867,6 +898,10 @@ static bmp_keys *bmp_for(double size, int weight, int style) {
   b->mono_ascii_state = 0;
   b->shape_calls = 0;
   b->mono_adv = 0.0;
+  b->tab_num_state = 0;
+  b->tab_calls = 0;
+  memset(b->tab_glyph, 0, sizeof(b->tab_glyph));
+  memset(b->tab_adv, 0, sizeof(b->tab_adv));
   last_bmp = at;
   return b;
 }
@@ -940,16 +975,21 @@ static inline int is_unit_char(unichar c) {
 #define SCAN_UNITS      1
 #define SCAN_MONO_ASCII 2
 #define SCAN_NO_ROOM    4
+#define SCAN_TAB_NUM    8
 
 // Single-pass scan over `u[0..len)`: tracks whether every unit is a standalone cluster (SCAN_UNITS), whether all units
-// are printable ASCII or '\n' (SCAN_MONO_ASCII), and whether any zero-width takes_no_room char appears (SCAN_NO_ROOM).
+// are printable ASCII or '\n' (SCAN_MONO_ASCII), whether all are TAB_NUM_CHARS or '\n' (SCAN_TAB_NUM), and whether
+// any zero-width takes_no_room char appears (SCAN_NO_ROOM).
 static int scan_line_flags(const unichar *u, int32_t len) {
-  int flags = SCAN_UNITS | SCAN_MONO_ASCII;
+  int flags = SCAN_UNITS | SCAN_MONO_ASCII | SCAN_TAB_NUM;
   for (int32_t i = 0; i < len; i++) {
     unichar c = u[i];
-    if (c >= 0x20 && c <= 0x7E) continue;
+    if (c >= 0x20 && c <= 0x7E) {
+      if (tab_num_slot(c) < 0) flags &= ~SCAN_TAB_NUM;
+      continue;
+    }
     if (c == '\n') continue;
-    flags &= ~SCAN_MONO_ASCII;
+    flags &= ~(SCAN_MONO_ASCII | SCAN_TAB_NUM);
     if (is_han(c)) continue;
     if (!is_unit_char(c)) {
       flags &= ~SCAN_UNITS;
@@ -1106,6 +1146,95 @@ static int probe_mono_ascii(bmp_keys *bk, font_entry *fe, int style) {
   return 0;
 }
 
+// The probe of probe_tab_num: a de Bruijn sequence of TAB_NUM_CHARS of order 2 (each of its 17 x 17 ordered pairs
+// side by side once: the Lyndon words of length 1 and 2 in order, its first character again at its end), then numbers
+// as they are written.
+#define TAB_PROBE_DB (TAB_NUM_COUNT * TAB_NUM_COUNT + 1)
+#define TAB_PROBE_TAIL "$84,611.20+3.88%-#10217-0.05"
+#define TAB_PROBE_LEN (TAB_PROBE_DB + (int)sizeof(TAB_PROBE_TAIL) - 1)
+static void tab_probe_text(unichar *pu) {
+  static const char a[] = TAB_NUM_CHARS;
+  int n = 0;
+  for (int i = 0; i < TAB_NUM_COUNT; i++) {
+    pu[n++] = (unichar)a[i];
+    for (int j = i + 1; j < TAB_NUM_COUNT; j++) {
+      pu[n++] = (unichar)a[i];
+      pu[n++] = (unichar)a[j];
+    }
+  }
+  pu[n++] = (unichar)a[0];
+  for (const char *t = TAB_PROBE_TAIL; *t; t++) pu[n++] = (unichar)*t;
+}
+
+// Lazily proves that a font with tabular digits (style & 32) shapes TAB_NUM_CHARS each as its own glyph, at its
+// nominal advance, whatever is beside it: one line of every ordered pair and of numbers as written, in one run of the
+// font itself, left to right, each glyph its character's alone, each step the glyph's nominal advance, the line's width
+// their sum. Once proven (after >= 2 calls, so a number drawn once pays nothing), numbers of those characters and '\n'
+// bypass Core Text in O(len), and their carets in mixed lines are taken from the shaped glyphs.
+static int probe_tab_num(bmp_keys *bk, font_entry *fe, int style) {
+  CTFontRef f = fe->font;
+  unichar pu[TAB_PROBE_LEN];
+  tab_probe_text(pu);
+  CFStringRef pcf = CFStringCreateWithCharactersNoCopy(NULL, pu, TAB_PROBE_LEN, kCFAllocatorNull);
+  CTLineRef pline = make_line_cached_entry(pcf, fe, style);
+  int ok = 0;
+  CGGlyph tg[TAB_NUM_COUNT] = {0};
+  CGSize nom_advs[TAB_NUM_COUNT];
+  CFArrayRef pruns = CTLineGetGlyphRuns(pline);
+  if (CFArrayGetCount(pruns) == 1) {
+    CTRunRef run = CFArrayGetValueAtIndex(pruns, 0);
+    CTRunStatus st = CTRunGetStatus(run);
+    CFIndex gc = CTRunGetGlyphCount(run);
+    CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+    if (!(st & (kCTRunStatusRightToLeft | kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix))
+        && gc == TAB_PROBE_LEN && (rf == f || (rf && CFEqual(rf, f)))) {
+      CFIndex pidx[TAB_PROBE_LEN];
+      CGPoint ppos[TAB_PROBE_LEN];
+      CGGlyph pgs[TAB_PROBE_LEN];
+      CTRunGetStringIndices(run, CFRangeMake(0, TAB_PROBE_LEN), pidx);
+      CTRunGetPositions(run, CFRangeMake(0, TAB_PROBE_LEN), ppos);
+      CTRunGetGlyphs(run, CFRangeMake(0, TAB_PROBE_LEN), pgs);
+      CGSize last_adv;
+      CTRunGetAdvances(run, CFRangeMake(TAB_PROBE_LEN - 1, 1), &last_adv);
+      ok = fabs(ppos[0].x) < 1e-6;
+      for (int g = 0; ok && g < TAB_PROBE_LEN; g++) {
+        int s = tab_num_slot(pu[g]);
+        if (pidx[g] != g || s < 0) ok = 0;
+        else if (!tg[s]) tg[s] = pgs[g];
+      }
+      for (int s = 0; ok && s < TAB_NUM_COUNT; s++) {
+        if (tg[s] == 0) ok = 0;
+      }
+      if (ok) {
+        CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, tg, nom_advs, TAB_NUM_COUNT);
+        for (int s = 0; ok && s < TAB_NUM_COUNT; s++) {
+          if (!(nom_advs[s].width > 0.0)) ok = 0;
+        }
+      }
+      double sum_adv = 0.0;
+      for (int g = 0; ok && g < TAB_PROBE_LEN; g++) {
+        int s = tab_num_slot(pu[g]);
+        double step = g + 1 < TAB_PROBE_LEN ? ppos[g + 1].x - ppos[g].x : last_adv.width;
+        if (pgs[g] != tg[s] || fabs(step - nom_advs[s].width) >= 1e-6) ok = 0;
+        sum_adv += nom_advs[s].width;
+      }
+      if (ok && fabs(CTLineGetTypographicBounds(pline, NULL, NULL, NULL) - sum_adv) >= 1e-4) ok = 0;
+    }
+  }
+  CFRelease(pline);
+  CFRelease(pcf);
+  if (ok) {
+    for (int s = 0; s < TAB_NUM_COUNT; s++) {
+      bk->tab_glyph[s] = tg[s];
+      bk->tab_adv[s] = nom_advs[s].width;
+    }
+    bk->tab_num_state = 1;
+    return 1;
+  }
+  bk->tab_num_state = 2;
+  return 0;
+}
+
 // Every proportional string is shaped by Core Text as a whole line. A fast path for printable ASCII in proportional
 // faces (each character's advance and each pair's kerning learned once) was given up: Core Text kerns a letter by what
 // is on both sides of it (macOS 27's system font: the "a" of "fail" 0.09 narrower than of "ail", the "v" of "hover"
@@ -1144,6 +1273,33 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
           out[i * 4 + 3] = -1;
         } else {
           out[i * 4 + 2] = w;
+          out[i * 4 + 3] = bmp_key(bk, c, size, weight, style);
+        }
+      }
+      return limit;
+    }
+  }
+  // numbers set with tabular digits (TAB_NUM_CHARS and '\n' alone), once probe_tab_num proved the font sets each at
+  // its nominal advance whatever is beside it (diagonal fractions, style & 128, join digits into one glyph)
+  if ((flags & SCAN_TAB_NUM) && (style & 32) && !(style & (2 | 128))) {
+    if (bk->tab_num_state == 0) {
+      if (bk->tab_calls < 2) {
+        bk->tab_calls++;
+      } else {
+        probe_tab_num(bk, fe, style);
+      }
+    }
+    if (bk->tab_num_state == 1) {
+      int32_t limit = len < cap ? len : cap;
+      for (int32_t i = 0; i < limit; i++) {
+        unichar c = u[i];
+        out[i * 4] = i;
+        out[i * 4 + 1] = 1;
+        if (c == '\n') {
+          out[i * 4 + 2] = 0.0;
+          out[i * 4 + 3] = -1;
+        } else {
+          out[i * 4 + 2] = bk->tab_adv[tab_num_slot(c)];
           out[i * 4 + 3] = bmp_key(bk, c, size, weight, style);
         }
       }
@@ -1193,6 +1349,9 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   // Keep diagonal fractions (style & 128) off the ASCII nominal-advance path so fraction ligatures stay intact.
   int mono = (style & 2) != 0 && face_id(style) == 0;
   const double *nom = (!has_no_room && !mono && !(style & 128)) ? bmp_ascii_nom(bk, f) : NULL;
+  // TAB_NUM_CHARS in a font probe_tab_num proved: their shaped glyphs and advances are its, not the cmap's nominal ones
+  // (the proportional digits' glyphs a tabular font does not draw)
+  int tab_ok = (style & 32) && bk->tab_num_state == 1;
   int any_rtl = 0;
   int any_nonpos = 0;
   int seen_glyph_run = 0;
@@ -1276,7 +1435,9 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
             }
             for (CFIndex g = 0; g < gc; g++) {
               unichar uc = u[rr.location + g];
-              if (uc >= 0x20 && uc <= 0x7E && gs[g] != 0 && gs[g] == bk->ascii_glyph[uc]) {
+              int ts = tab_ok ? tab_num_slot(uc) : -1;
+              if (uc >= 0x20 && uc <= 0x7E && gs[g] != 0
+                  && gs[g] == (ts >= 0 ? bk->tab_glyph[ts] : bk->ascii_glyph[uc])) {
                 // 2 = run-start glyph shifted by autospace (including right after leading '\n's at pos[0].x):
                 // unkerned fast path only; kerned falls back to Core Text.
                 int at_shifted_start = run_shifted && (g == 0 || (u[rr.location + g - 1] == '\n' && pos[g].x == pos[0].x));
@@ -1343,6 +1504,12 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
         x1 = run_end_x[last_i];
       } else if (r.length == 1 && isnan(run_end_x[last_i]) && simple[r.location] && simple[next_i] && !isnan(glyph_x[next_i])) {
         unichar cn = u[next_i];
+        // c's nominal advance (printable ASCII): its tabular glyph's where probe_tab_num proved them
+        double nom_c = NAN;
+        if (nom && c >= 0x20 && c <= 0x7E) {
+          int ts = tab_ok ? tab_num_slot(c) : -1;
+          nom_c = ts >= 0 ? bk->tab_adv[ts] : nom[c];
+        }
         if (c == '\n') {
           if (!isnan(glyph_x[r.location]) && fabs(glyph_x[next_i] - glyph_x[r.location]) < 1e-6) {
             x1 = glyph_x[next_i];
@@ -1353,8 +1520,8 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
           if (mono || is_han(c) || is_cjk_trailing_punct(c) || is_nonkern_symbol(c) || c == ' ') {
             x1 = glyph_x[next_i];
           } else if (c >= 0x20 && c <= 0x7E && nom && simple[r.location] >= 2
-                     && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom[c])
-                     && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom[c]) < 1e-6) {
+                     && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom_c)
+                     && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom_c) < 1e-6) {
             x1 = glyph_x[next_i];
           } else {
             x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
@@ -1365,26 +1532,26 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
             || (is_nonkern_symbol(c) && (is_nonkern_symbol(cn) || cn == ' ' || mono || is_han(cn)))
             || (is_nonkern_symbol(cn) && (mono || is_han(c)
                 || (c >= 0x20 && c <= 0x7E && nom && simple[r.location] >= 2
-                    && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom[c])
-                    && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom[c]) < 1e-6)))) {
+                    && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom_c)
+                    && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom_c) < 1e-6)))) {
           x1 = glyph_x[next_i];
         } else if (c >= 0x20 && c <= 0x7E && cn >= 0x20 && cn <= 0x7E) {
           if (mono) {
             x1 = glyph_x[next_i];
           } else if (nom && simple[r.location] >= 2 && simple[r.location] == simple[next_i]
                      && !isnan(glyph_x[r.location])) {
-            if (glyph_ok[r.location] && !isnan(nom[c])) {
+            if (glyph_ok[r.location] && !isnan(nom_c)) {
               double step = glyph_x[next_i] - glyph_x[r.location];
-              if (fabs(step - nom[c]) < 1e-6) {
+              if (fabs(step - nom_c) < 1e-6) {
                 x1 = glyph_x[next_i];
               } else if (glyph_ok[r.location] == 1 && step > 0 && !((style & 32) && c >= '0' && c <= '9')) {
                 if (bk->kern_mode == 1) {
-                  x1 = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom[c]);
+                  x1 = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom_c);
                 } else if (bk->kern_mode == 2) {
                   x1 = glyph_x[next_i];
                 } else if (bk->kern_mode == 0) {
                   x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
-                  double half = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom[c]);
+                  double half = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom_c);
                   if (fabs(half - glyph_x[next_i]) > 1e-4) {
                     if (fabs(x1 - half) < 1e-5) bk->kern_mode = 1;
                     else if (fabs(x1 - glyph_x[next_i]) < 1e-5) bk->kern_mode = 2;
