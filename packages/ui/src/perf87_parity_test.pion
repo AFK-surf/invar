@@ -383,9 +383,9 @@ test "perf87: view_paint pflags-gated clip, ring, and fade scopes close before o
     let b = i * inst_size
     if c.inst[b + 5] == 0.0 && c.inst[b + 2] == 100.0 && c.inst[b + 3] == 60.0 {
       found_child = true
-      // Child inside `scoped` receives clip x1 <= 120 and fade top == 12.0.
+      // Child inside `scoped` receives clip x1 <= 120 and fade top == -12.0 (smooth by default: negative).
       u87_check(c.inst[b + 18] <= 120.0, "child must be clipped by scoped container")
-      u87_check(c.inst[b + 53] == 12.0, "child must inherit fade top == 12.0")
+      u87_check(c.inst[b + 53] == -12.0, "child must inherit smooth fade top == -12.0")
     }
     if c.inst[b + 5] == 0.0 && c.inst[b + 2] == 200.0 && c.inst[b + 3] == 50.0 {
       found_sib = true

@@ -136,15 +136,27 @@ fn Tree::fades_ramp_at(self : Tree, id : NodeId, x : Double, y : Double) -> Doub
 }
 
 ///|
+/// The renderers' edge fade: linear, or smooth's `1 - u^3 (4 - 3u)` with `u = 1 - t` (flat to C2 where it leaves
+/// whole, steepest at `t = 1/3`, flat (C1) at the cut).
 fn fade_ramp(ratio : Double, smooth : Bool) -> Double {
   let t = dclamp(ratio, 0.0, 1.0)
-  if smooth { t * t * (3.0 - 2.0 * t) } else { t }
+  if smooth {
+    let u = 1.0 - t
+    1.0 - u * u * u * (4.0 - 3.0 * u)
+  } else {
+    t
+  }
 }
 
 ///|
 /// Match the four edges kept in a painted instance. Walking outwards, an equal reach belongs to the
-/// outer scope (paint considers it first). Keep the existing all-linear hit policy on the common path.
+/// outer scope (paint considers it first). Keep the existing all-linear hit policy on the common path. Progressive
+/// frosted glass keeps its own linear ramp, as the renderers draw it (prog_glass: no smooth curve).
 fn Tree::projected_fades_at(self : Tree, id : NodeId, x : Double, y : Double) -> Double {
+  let prog_glass = match self.nodes[id.at].look.extra_part.glass {
+    Some(g) => !g.liquid && g.progressive
+    None => false
+  }
   let mut left = 1.0
   let mut top = 1.0
   let mut right = 1.0
@@ -166,7 +178,7 @@ fn Tree::projected_fades_at(self : Tree, id : NodeId, x : Double, y : Double) ->
       None => extra.fades
     }
     if (l > 0.0 || t > 0.0 || r > 0.0 || b > 0.0) && !self.drawn_clear_of(id, by) {
-      let smooth = extra.fades_smooth && !extra.cut_soft
+      let smooth = extra.fades_smooth && !extra.cut_soft && !prog_glass
       let (ax, ay, _, s) = self.projected(p, drawn=true)
       if s > 0.0 {
         let past = if n.look.clips() && !n.draw_flag(content_clips_self) { self.clips_past_of(by) } else { 0.0 }

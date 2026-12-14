@@ -12,12 +12,12 @@ test "smooth fades rebind at equal lengths, ignore negatives and let go of old v
   lengths.set((8.0, 24.0, 0.0, 0.0))
   tree.frame(100.0, 100.0, now=1.0)
   debug_assert(tree.fades_of(id).1 == 24.0 && tree.fades_smooth_of(id), "live update keeps the curve")
-  root.fades((8.0, 24.0, 0.0, 0.0))
+  root.fades((8.0, 24.0, 0.0, 0.0), smooth=false)
   lengths.set((0.0, 72.0, 0.0, 0.0))
   tree.frame(100.0, 100.0, now=2.0)
-  debug_assert(!tree.fades_smooth_of(id) && tree.fades_of(id).1 == 24.0, "default rebind clears smooth and stops the old binding")
-  root.fades((8.0, 24.0, 0.0, 0.0), smooth=true)
-  debug_assert(tree.fades_smooth_of(id), "equal lengths can change curve alone")
+  debug_assert(!tree.fades_smooth_of(id) && tree.fades_of(id).1 == 24.0, "linear rebind clears smooth and stops the old binding")
+  root.fades((8.0, 24.0, 0.0, 0.0))
+  debug_assert(tree.fades_smooth_of(id), "equal lengths can change curve alone, smooth by default")
   tree.dispose()
   debug_assert(!tree.fades_smooth_of(id), "released node")
 }
@@ -31,7 +31,7 @@ test "smooth fades use the eased opacity at both press and coverage thresholds" 
     })
     root.box(fn(mask) {
       nodes.push(mask)
-      mask.over_xy(0.0, 0.0).size(200.0, 100.0).fades((0.0, 40.0, 0.0, 0.0))
+      mask.over_xy(0.0, 0.0).size(200.0, 100.0).fades((0.0, 40.0, 0.0, 0.0), smooth=false)
       mask.box(fn(cover) {
         nodes.push(cover)
         cover.size(200.0, 100.0).bg(0xFFFFFFFFL).points(false)
@@ -42,14 +42,15 @@ test "smooth fades use the eased opacity at both press and coverage thresholds" 
   tree.frame(200.0, 200.0, now=0.0)
   let button = nodes[0].id()
   let cover = nodes[2].id()
-  let area = (90.0, 8.0, 110.0, 12.0)
-  debug_assert(tree.target_at(100.0, 16.0) == Target::Nothing, "linear 0.4 blocks")
-  debug_assert(tree.covered_under(button, cover, area), "linear 0.25 covers")
-  nodes[1].fades((0.0, 40.0, 0.0, 0.0), smooth=true)
+  // 1 - u^3 (4 - 3u) lies under the line before t ~ 0.22 and over it after.
+  let area = (90.0, 6.0, 110.0, 10.0)
+  debug_assert(tree.target_at(100.0, 14.0) == Target::Pressed(button), "linear 0.35 passes")
+  debug_assert(tree.covered_under(button, cover, area), "linear 0.2 covers")
+  nodes[1].fades((0.0, 40.0, 0.0, 0.0))
   tree.frame(200.0, 200.0, now=1.0)
-  debug_assert(tree.target_at(100.0, 16.0) == Target::Pressed(button), "smooth 0.352 passes")
-  debug_assert(tree.target_at(100.0, 20.0) == Target::Nothing, "smooth 0.5 blocks")
-  debug_assert(!tree.covered_under(button, cover, area), "smooth 0.15625 does not cover")
+  debug_assert(tree.target_at(100.0, 14.0) == Target::Nothing, "smooth 0.4370 blocks")
+  debug_assert(tree.target_at(100.0, 12.0) == Target::Pressed(button), "smooth 0.3483 passes")
+  debug_assert(!tree.covered_under(button, cover, area), "smooth 0.1808 does not cover")
   tree.dispose()
 }
 
@@ -65,7 +66,7 @@ test "smooth fades use the furthest edge, outer on ties, and skip exempt ancesto
       outer.over_xy(0.0, 0.0).size(200.0, 100.0).fades((0.0, 40.0, 0.0, 0.0), smooth=true)
       outer.box(fn(inner) {
         nodes.push(inner)
-        inner.size(200.0, 100.0).fades((0.0, 20.0, 0.0, 0.0))
+        inner.size(200.0, 100.0).fades((0.0, 20.0, 0.0, 0.0), smooth=false)
         inner.box(fn(cover) {
           nodes.push(cover)
           cover.size(200.0, 100.0).bg(0xFFFFFFFFL).points(false)
@@ -75,16 +76,52 @@ test "smooth fades use the furthest edge, outer on ties, and skip exempt ancesto
     })
   })
   tree.frame(200.0, 200.0, now=0.0)
-  debug_assert(tree.target_at(100.0, 17.5) == Target::Nothing, "the shorter linear ramp cannot attenuate the winner")
+  // smooth 0.4370 blocks alone; times the inner linear 0.7 it would pass
+  debug_assert(tree.target_at(100.0, 14.0) == Target::Nothing, "the shorter linear ramp cannot attenuate the winner")
   let id = nodes[3].id()
-  nodes[2].fades((0.0, 40.0, 0.0, 0.0))
+  nodes[2].fades((0.0, 40.0, 0.0, 0.0), smooth=false)
   tree.frame(200.0, 200.0, now=1.0)
-  debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 0.15625, "outer wins ties")
+  debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 0.26171875, "outer wins ties")
   nodes[2].drawn_clear_of(nodes[1])
   tree.frame(200.0, 200.0, now=2.0)
   debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 0.25, "only inner fade remains")
-  nodes[2].fades((0.0, 0.0, 0.0, 0.0))
+  nodes[2].fades((0.0, 0.0, 0.0, 0.0), smooth=false)
   tree.frame(200.0, 200.0, now=3.0)
   debug_assert(tree.fades_ramp_at(id, 100.0, 10.0) == 1.0, "clear of all")
+  tree.dispose()
+}
+
+test "smooth fades are the asymmetric quartic and linear stays exact" {
+  let pts = [(0.0, 0.0), (0.25, 0.26171875), (0.5, 0.6875), (0.75, 0.94921875), (1.0, 1.0)]
+  for p in pts {
+    debug_assert(fade_ramp(p.0, true) == p.1, "smooth \{p.0} -> \{fade_ramp(p.0, true)}")
+    debug_assert(fade_ramp(p.0, false) == p.0, "linear \{p.0}")
+  }
+  debug_assert(fade_ramp(-1.0, true) == 0.0 && fade_ramp(2.0, true) == 1.0, "clamped")
+  // Flat to C2 where it leaves whole (t = 1: 1 - f ~ 4h^3), flat to C1 at the cut (t = 0: f ~ 6h^2), steepest at 1/3.
+  let h = 1.0e-4
+  debug_assert(1.0 - fade_ramp(1.0 - h, true) < 1.0e-11, "flat to C2 leaving whole")
+  debug_assert(fade_ramp(h, true) < 1.0e-7, "flat at the cut \{fade_ramp(h, true)}")
+  let slope = fn(t : Double) { (fade_ramp(t + h, true) - fade_ramp(t - h, true)) / (2.0 * h) }
+  let third = 1.0 / 3.0
+  debug_assert(slope(third) > slope(third - 0.05) && slope(third) > slope(third + 0.05), "steepest a third in")
+  debug_assert((slope(third) - 16.0 / 9.0).abs() < 1.0e-6, "peak slope 16/9 \{slope(third)}")
+  let mut last = 0.0
+  for i in 0..=64 {
+    let v = fade_ramp(i.to_double() / 64.0, true)
+    debug_assert(v >= last, "monotone at \{i}")
+    last = v
+  }
+}
+
+test "fades default to smooth and keep linear when asked" {
+  let tree = Tree::new(fn(root) {
+    root.fades((0.0, 40.0, 0.0, 0.0))
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  let id = tree.root().id()
+  debug_assert(tree.fades_smooth_of(id), "default is smooth")
+  tree.root().fades((0.0, 40.0, 0.0, 0.0), smooth=false)
+  debug_assert(!tree.fades_smooth_of(id), "smooth=false is linear")
   tree.dispose()
 }

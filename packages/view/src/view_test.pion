@@ -419,6 +419,7 @@ test "Tree::scroll_faults catches unbounded ancestor and sibling-polluted scroll
 test "View::fades hit-test passes through below 0.38 while covered_under stays at 0.2" {
   let btn_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let cover_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let host_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let tree = Tree::new(fn(root : View) {
     root.box(fn(btn : View) {
       btn_id.v = Some(btn.id())
@@ -435,6 +436,7 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
     // - y=90 -> ramp=0.25  (< 0.38: passes press through; >= 0.2: covered_under=true)
     // - y=95 -> ramp=0.125 (< 0.38: passes press through; < 0.2: covered_under=false)
     let _ = root.box(fn(host : View) {
+      host_id.v = Some(host.id())
       host
       .over(Is(true))
       .offset(Is((0.0, 0.0)))
@@ -467,6 +469,10 @@ test "View::fades hit-test passes through below 0.38 while covered_under stays a
   // In the feather tail (y=90 ramp=0.25 and y=95 ramp=0.125, both < 0.38), press passes through to button
   debug_assert(tree.target_at(100.0, 90.0) == Target::Pressed(bid), "feather tail (ramp=0.25 < 0.38) passes press through")
   debug_assert(tree.target_at(100.0, 95.0) == Target::Pressed(bid), "feather tail (ramp=0.125 < 0.38) passes press through")
+  // The fades are smooth by default, but progressive glass keeps its own linear ramp on GPU: at t=0.35 (y=86) linear
+  // 0.35 < 0.38 passes, where the smooth curve's 0.437 would block
+  debug_assert(host_id.v is Some(h) && tree.fades_smooth_of(h), "default fades are smooth")
+  debug_assert(tree.target_at(100.0, 86.0) == Target::Pressed(bid), "progressive glass stays linear (0.35 < 0.38)")
   // covered_under keeps the 0.2 threshold: ramp=0.25 at y=90 still counts as covered, while ramp=0.125 at y=95 does not
   debug_assert(tree.covered_under(bid, cid, (90.0, 88.0, 110.0, 92.0)), "covered_under stays true at ramp=0.25 (>= 0.2)")
   debug_assert(!tree.covered_under(bid, cid, (90.0, 93.0, 110.0, 97.0)), "covered_under is false at ramp=0.125 (< 0.2)")

@@ -281,7 +281,7 @@ pub fn liquid_color_picker_node(
 
         // White horizontal gradient: opaque white at S=0 (left) -> transparent at S=1 (right)
         sv_grad.box(fn(wf : view::View) -> Unit {
-          wf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, width, 0.0)))
+          wf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, 0.0, width, 0.0)), smooth=false)
           let _ = wf.box(fn(ws : view::View) -> Unit {
             let _ = ws.over(view::Live::Is(true)).ground(view::Live::Is(0xFFFFFFFFL))
           })
@@ -289,7 +289,7 @@ pub fn liquid_color_picker_node(
 
         // Black vertical gradient: transparent at V=1 (top) -> solid black at V=0 (bottom)
         sv_grad.box(fn(bf : view::View) -> Unit {
-          bf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, canvas_height, 0.0, 0.0)))
+          bf.over(view::Live::Is(true)).fades(view::Live::Is((0.0, canvas_height, 0.0, 0.0)), smooth=false)
           let _ = bf.box(fn(bs : view::View) -> Unit {
             let _ = bs.over(view::Live::Is(true)).ground(view::Live::Is(0x000000FFL))
           })
@@ -426,7 +426,7 @@ pub fn liquid_color_picker_node(
               .offset(view::Live::Is((sx, 0.0)))
               .ground(view::Live::Is(c0))
               let _ = seg.box(fn(fade : view::View) -> Unit {
-                fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((sw, 0.0, 0.0, 0.0)))
+                fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((sw, 0.0, 0.0, 0.0)), smooth=false)
                 let _ = fade.box(fn(top : view::View) -> Unit {
                   let _ = top.over(view::Live::Is(true)).points(view::Live::Is(false)).ground(view::Live::Is(c1))
                 })
@@ -502,7 +502,7 @@ pub fn liquid_color_picker_node(
             })
 
             track.box(fn(fade : view::View) -> Unit {
-              fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((width, 0.0, 0.0, 0.0)))
+              fade.over(view::Live::Is(true)).points(view::Live::Is(false)).fades(view::Live::Is((width, 0.0, 0.0, 0.0)), smooth=false)
               let _ = fade.box(fn(solid : view::View) -> Unit {
                 let _ = solid.over(view::Live::Is(true)).points(view::Live::Is(false)).ground(view::Live::By(fn() { hsva_to_rgba(hue_sig.get(), sat_sig.get(), val_sig.get(), 1.0) }))
               })

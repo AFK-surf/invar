@@ -604,10 +604,25 @@ pub fn Tester::words_over_now(self : Tester) -> Array[String] {
 }
 
 ///|
-/// Invert smoothstep to clip the visible ink at the same opacity as the fragment shader.
+/// How far in from its cut an edge fade first reaches opacity `least`, so visible ink is clipped where the fragment
+/// shader shows it. Smooth (a negative length) inverts `1 - u^3 (4 - 3u) = least`, `u = 1 - t`: as `t^2 (6 - 8t + 3t^2)`
+/// (the same curve, exact near the cut where it is flat) it rises on [0, 1] (its slope `12 t (1 - t)^2`), so 40
+/// halvings find `t` to 2^-40 with no division.
 fn fade_inset(length : Double, least : Double) -> Double {
   if length < 0.0 {
-    -length * (0.5 - dmath::sin(dmath::asin(1.0 - 2.0 * dclamp(least, 0.0, 1.0)) / 3.0))
+    let want = dclamp(least, 0.0, 1.0)
+    let mut lo = 0.0
+    let mut hi = 1.0
+    for _ in 0..<40 {
+      let mid = (lo + hi) * 0.5
+      if mid * mid * (6.0 - mid * (8.0 - 3.0 * mid)) < want {
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
+    // (hi: the nearest found that reaches it)
+    -length * hi
   } else {
     length * least
   }

@@ -1,6 +1,8 @@
 import "host"
 import "hostapi"
 import "paint"
+import "pixels"
+import "ui"
 import "view"
 
 // At 3x a 42pt fade spans 126 pixels. Pixel centers 31.5 and 94.5 are exactly a quarter and three quarters in.
@@ -44,7 +46,8 @@ test "smooth fades on GPU ease each edge once and leave progressive glass unchan
     let (x, y) = sample
     let i = (y * 384 + x) * 4
     let a = if y == 94 { if x == 31 { 48 } else { 191 } } else { 64 }
-    let b = if y == 94 { if x == 31 { 34 } else { 215 } } else { 40 }
+    // 1 - u^3 (4 - 3u): 255 * 0.26171875 = 66.7 at a quarter, 255 * 0.94921875 = 242.1 at three quarters
+    let b = if y == 94 { if x == 31 { 63 } else { 242 } } else { 67 }
     debug_assert((linear[i].to_int() - a).abs() <= 1 && (smooth[i].to_int() - b).abs() <= 1, "edge at \{x},\{y} linear \{linear[i].to_int()} smooth \{smooth[i].to_int()}")
   }
   let original = fade_picture(false, true, "progressive")
@@ -59,7 +62,7 @@ test "smooth fades distribute adjacent levels across both axes without moving en
   if !is_supported() { return }
   host::install()
   let px = fade_picture(true, false, "smooth_axes")
-  // One 16px period at t=1/4. The ideal byte is 255 * 5/32, or 637.5 summed over the period.
+  // One 16px period at t=1/4. The ideal byte is 255 * 67/256, or 1067.8 summed over the period.
   for horizontal in [true, false] {
     let mut sum = 0
     let mut low = 255
@@ -73,6 +76,56 @@ test "smooth fades distribute adjacent levels across both axes without moving en
       let edge = if horizontal { j } else { j * 384 }
       debug_assert(px[edge * 4].to_int() == 0 && px[(j * 384 + j) * 4].to_int() == 255, "fade endpoints")
     }
-    debug_assert(low == 39 && high == 41 && (sum * 2 - 1275).abs() <= 4, "fade levels horizontal=\{horizontal} min=\{low} max=\{high} sum=\{sum}")
+    debug_assert(low >= 65 && high <= 68 && high > low && (sum * 256 - 255 * 67 * 16).abs() <= 2 * 256, "fade levels horizontal=\{horizontal} min=\{low} max=\{high} sum=\{sum}")
   }
+}
+
+// The same 3x smooth fade over a white box or a white picture (kind 4), the picture as many pixels as it is drawn on
+// (384 x 288: sampled 1:1, so no filter's rounding stands in for the fade's).
+fn fade_fill_picture(picture_fill : Bool, name : String) -> FixedArray[Byte] {
+  let dir = hostapi::process_env("INVAR_FADE_SHOTS")
+  let path = if dir == "" { film_test_tmp("invar_fade_\{process_id()}_\{name}.png") } else { dir + "/" + name + ".png" }
+  let white = FixedArray::make(384 * 288 * 4, (255).to_byte())
+  let png = pixels::png(384, 288, white)
+  let key = "mem:smooth-fade-white"
+  let ok = picture(fn(root : view::View) {
+    ui::add_image(key, png)
+    root.bg(0x000000FFL)
+    root.box(fn(mask) {
+      mask.over_xy(0.0, 0.0).size(128.0, 96.0).fades((42.0, 42.0, 42.0, 42.0))
+      mask.box(fn(fill) {
+        fill.size(128.0, 96.0)
+        if picture_fill {
+          fill.image_covers(false).image_contains(false).image_fades(false).image(Some((key, "", 0))) |> ignore
+        } else {
+          fill.bg(0xFFFFFFFFL) |> ignore
+        }
+      })
+    })
+  }, path=path, w=128.0, h=96.0, scale=3.0, dark=false)
+  debug_assert(ok, "fade picture must render")
+  let (w, h, px) = png_rgba(path)
+  if dir == "" { let _ = remove_file(path) }
+  debug_assert(w == 384 && h == 288, "3x render dimensions")
+  px
+}
+
+test "smooth fades on a picture match a box byte for byte, dithered alike" {
+  if !is_supported() { return }
+  host::install()
+  let boxed = fade_fill_picture(false, "smooth_box")
+  let pic = fade_fill_picture(true, "smooth_picture")
+  for i in 0..<boxed.length() {
+    if boxed[i] != pic[i] { panic("picture differs from box at pixel \{i / 4}: \{pic[i].to_int()} vs \{boxed[i].to_int()}") }
+  }
+  // a quarter in (x = 31): adjacent levels spread over 16 rows, whole past the fade
+  let mut low = 255
+  let mut high = 0
+  for j in 128..<144 {
+    let v = pic[(j * 384 + 31) * 4].to_int()
+    if v < low { low = v }
+    if v > high { high = v }
+  }
+  debug_assert(low >= 65 && high <= 68 && low < high, "picture fade levels min=\{low} max=\{high}")
+  debug_assert(pic[(144 * 384 + 192) * 4].to_int() == 255, "whole past the fade")
 }

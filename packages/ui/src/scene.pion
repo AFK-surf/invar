@@ -2865,10 +2865,16 @@ fn fade_length(length : Double, smooth : Bool) -> Double {
 }
 
 ///|
+/// As the renderers fade an edge (mb_fade_edge): a negative length smooth, `1 - u^3 (4 - 3u)` with `u = 1 - t`.
 fn fade_edge_at(distance : Double, length : Double) -> Double {
   if length == 0.0 { return 1.0 }
   let t = dclamp(distance / length.abs(), 0.0, 1.0)
-  if length < 0.0 { t * t * (3.0 - 2.0 * t) } else { t }
+  if length < 0.0 {
+    let u = 1.0 - t
+    1.0 - u * u * u * (4.0 - 3.0 * u)
+  } else {
+    t
+  }
 }
 
 ///|

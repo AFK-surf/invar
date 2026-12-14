@@ -2606,9 +2606,54 @@ static int run_smooth_fades(void) {
   }
   int ok = parts == 1 && sw > 0 && sw < PW && sh > 0 && sh < PH && diff == 0 &&
            abs(linear[q1] - 64) <= 1 && abs(linear[q3] - 191) <= 1 &&
-           abs(part[q1] - 40) <= 1 && abs(part[q3] - 215) <= 1 && abs(part[corner] - 10) <= 1;
+           abs(part[q1] - 67) <= 1 && abs(part[q3] - 242) <= 1 && abs(part[corner] - 17) <= 1;
   printf("  [%s] smooth fades: linear=%d,%d smooth=%d,%d corner=%d scissor=%dx%d diff=%d/%d\n",
          ok ? "PASS" : "FAIL", linear[q1], linear[q3], part[q1], part[q3], part[corner], sw, sh, diff, PW * PH);
+
+  // A picture (kind 4, its own pixel shader) fades smoothly on the same curve as a box, dithered alike: a white
+  // picture is byte for byte the white box, its levels spread across a 16px row at a quarter, whole past the fade.
+  static uint8_t box_px[bytes], pic_px[bytes];
+  const int white_id = 412;
+  float white[INST_SIZE] = {};
+  white[2] = 8.0f; white[3] = 8.0f;
+  white[8] = white[9] = white[10] = white[11] = 1.0f;
+  white[18] = 8.0f; white[19] = 8.0f;
+  float box[INST_SIZE] = {}, pic[INST_SIZE] = {};
+  box[2] = pic[2] = 80.0f; box[3] = pic[3] = 72.0f;
+  box[8] = box[9] = box[10] = box[11] = 1.0f;
+  pic[8] = pic[9] = pic[10] = pic[11] = 1.0f;
+  box[18] = pic[18] = 160.0f; box[19] = pic[19] = 120.0f;
+  pic[5] = 4.0f;
+  pic[14] = pic[15] = 1.0f;
+  pic[20] = (float)(MB_LAYER_TEX + white_id);
+  box[53] = pic[53] = -15.0f;
+  auto draw_cold = [&](const float *inst, uint8_t *out) {
+    invar_win_reset_canvas_kept();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(inst, 1, 0, 0, 0);
+    return invar_win_offscreen_read_rgba(out, bytes);
+  };
+  int pic_ok = mb_host_layer_render(white_id, 16, 16, 2.0, white, 1) == 1 && draw_cold(box, box_px) &&
+               draw_cold(pic, pic_px);
+  mb_host_layer_destroy(white_id);
+  int pic_diff = 0, pic_lo = 255, pic_hi = 0, pic_whole = 1;
+  for (int y = 0; y < 60; y++) {
+    for (int x = 2; x < 158; x++) {
+      const int i = 4 * (y * PW + x);
+      const int d = abs((int)pic_px[i] - (int)box_px[i]);
+      if (d > pic_diff) pic_diff = d;
+      if (y >= 30 && pic_px[i] != 255) pic_whole = 0;
+    }
+  }
+  for (int x = 32; x < 48; x++) {
+    const int v = pic_px[4 * (7 * PW + x)];
+    if (v < pic_lo) pic_lo = v;
+    if (v > pic_hi) pic_hi = v;
+  }
+  pic_ok = pic_ok && pic_diff == 0 && pic_whole && pic_lo < pic_hi && pic_lo >= 65 && pic_hi <= 68;
+  printf("  [%s] smooth picture fade: box_diff=%d quarter=%d..%d whole=%d\n",
+         pic_ok ? "PASS" : "FAIL", pic_diff, pic_lo, pic_hi, pic_whole);
+  ok = ok && pic_ok;
 
   // Progressive glass already eases the ramp. Force both the canvas and the blur cache cold on each draw.
   int n = 0;

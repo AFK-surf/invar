@@ -941,7 +941,7 @@ ${makeVSBody('', '')}`;
     return c;
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 1 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 11 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 1 || ONE_KIND == 4 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 11 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
   // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
   // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
   // half a step either way. Without it a slope of a few steps across a wide frost is written as flat bands, an edge where
@@ -3212,14 +3212,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (!prog_glass && any(eased)) {
         // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.
         in_smooth = any(lessThan(mix(vec4(1.0), ramp, eased), vec4(1.0)));
-        ramp = mix(ramp, ramp * ramp * (3.0 - 2.0 * ramp), eased);
+        // 1 - u^3 (4 - 3u), u = 1 - t: flat to C2 where it leaves whole, steepest at t = 1/3, flat (C1) at the cut
+        vec4 rq = 1.0 - ramp;
+        ramp = mix(ramp, 1.0 - rq * rq * rq * (4.0 - 3.0 * rq), eased);
       }
       fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
       if (fade_r <= 0.0) discard;
-  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 16
-      // Plain boxes share ONE_KIND=16 with gradients. Check the actual instance.
+  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 4 || ONE_KIND == 16
+      // Plain boxes share ONE_KIND=16 with gradients. Check the actual instance: boxes and pictures, not gradients.
       // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.
-      if (in_smooth && int(v_p.y + 0.5) == 0) {
+      int dk = int(v_p.y + 0.5);
+      if (in_smooth && (dk == 0 || dk == 4)) {
         vec2 px = at_p * u_scale;
         float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);
         fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;
