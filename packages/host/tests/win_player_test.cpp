@@ -54,6 +54,7 @@ struct DeliveryProbe {
   int ticks = 0, attempts = 0, failures = 0, successes = 0;
   // Between successful presents; play: no wait for bytes (a first-play wait or a stop) in between.
   ULONGLONG last_ok_ms = 0, max_gap_ms = 0, max_play_gap_ms = 0;
+  ULONGLONG max_play_gap_end_ms = 0;  // when the longest play gap ended
   int gap_starts = 0;
   HRESULT fault = E_FAIL;
   UINT first_count = 0;
@@ -256,8 +257,10 @@ static void win_player_test_presented(View *v) {
   if (d.last_ok_ms) {
     ULONGLONG gap = now - d.last_ok_ms;
     d.max_gap_ms = (std::max)(d.max_gap_ms, gap);
-    if (v->player->io_resume_count == d.gap_starts && !v->player->io_paused)
-      d.max_play_gap_ms = (std::max)(d.max_play_gap_ms, gap);
+    if (v->player->io_resume_count == d.gap_starts && !v->player->io_paused && gap > d.max_play_gap_ms) {
+      d.max_play_gap_ms = gap;
+      d.max_play_gap_end_ms = now;
+    }
   }
   d.last_ok_ms = now;
   d.gap_starts = v->player->io_resume_count;
@@ -283,6 +286,24 @@ static void win_player_test_presented(View *v) {
   if (d.first && count > d.first_count && p->presented_pts >= (d.hold ? 25000000 : 10000000) && v->pos > d.first_ms &&
       d.r > 50 && d.r < 125 && d.g > 50 && d.g < 125 && d.b > 15 && d.b < 70)
     d.second = true;
+}
+
+// What the test's UI thread is doing: a single step of 250 ms or more is logged with its name, whatever the test
+// (a Media Foundation call that holds the UI thread starves every player at once).
+static const char *g_ui_step = "";
+static int g_ui_step_vid = 0, g_ui_step_arg = 0;
+
+static void ui_step(const char *step, int vid = 0, int arg = 0) {
+  g_ui_step = step;
+  g_ui_step_vid = vid;
+  g_ui_step_arg = arg;
+}
+
+static void ui_step_done(ULONGLONG started) {
+  ULONGLONG took = GetTickCount64() - started;
+  if (took >= 250)
+    vlog("ui step %s (view %d, arg %d) took %llu ms", g_ui_step, g_ui_step_vid, g_ui_step_arg,
+         (unsigned long long)took);
 }
 
 static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double total_override, int max_chunk) {
@@ -312,14 +333,29 @@ static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double tota
              (int)p->want_play, target->pos);
       }
     }
+    if (pc.fn == win_player_on_mf_event_ui)
+      ui_step("mf event", ((WinMfEventMsg *)pc.arg)->vid, (int)((WinMfEventMsg *)pc.arg)->event);
+    else if (pc.fn == win_player_tick_ui)
+      ui_step("player tick");
+    else if (pc.fn == WinMediaCache::io_check_ui_cb)
+      ui_step("io check", ((WinMediaCache *)pc.arg)->vid);
+    else
+      ui_step("app call");
+    ULONGLONG started = GetTickCount64();
     pc.fn(pc.arg);
+    ui_step_done(started);
   }
+  ui_step("window messages");
+  ULONGLONG started = GetTickCount64();
   MSG msg = {};
   while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
+  ui_step_done(started);
   if (v && file_bytes) {
+    ui_step("read answers", v->vid);
+    started = GetTickCount64();
     double req_out[2] = {};
     for (int rid = win_player_read_next(v, req_out); rid != 0; rid = win_player_read_next(v, req_out)) {
       if (rid < 0) continue;
@@ -340,6 +376,7 @@ static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double tota
         sent += piece;
       }
     }
+    ui_step_done(started);
   }
 }
 
@@ -775,6 +812,18 @@ static void event_ui(View *v, DWORD event, DWORD error = 0) {
 // Stop only this case on its first failure. Its caller still closes the player and runs the other fixtures.
 #define REQUIRE(c) do { if (!(c)) { vlog("line %d: FAILED: %s", __LINE__, #c); g_failed = 1; return; } } while (0)
 
+// The drive controls a fake engine must have to compile the seek retry, for fakes no paused seek ever drives.
+struct NoSeekDrive {
+  HRESULT Pause() { return E_NOTIMPL; }
+  HRESULT Play() { return E_NOTIMPL; }
+  BOOL IsPaused() { return TRUE; }
+  HRESULT SetMuted(BOOL) { return E_NOTIMPL; }
+  double GetPlaybackRate() { return 1.0; }
+  double GetDefaultPlaybackRate() { return 1.0; }
+  HRESULT SetPlaybackRate(double) { return E_NOTIMPL; }
+  HRESULT SetDefaultPlaybackRate(double) { return E_NOTIMPL; }
+};
+
 static void check_seek_samples() {
   struct Engine {
     bool seeking = false, video = true, ended = false;
@@ -783,11 +832,16 @@ static void check_seek_samples() {
     bool IsEnded() { return ended; }
     USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA; }
     double rate = 1, def = 1;
-    int plays = 0;
-    HRESULT Play() { ++plays; return S_OK; }
-    HRESULT Pause() { return S_OK; }
+    int plays = 0, pauses = 0;
+    bool paused = true;
+    HRESULT Play() { ++plays; paused = false; return S_OK; }
+    HRESULT Pause() { ++pauses; paused = true; return S_OK; }
+    BOOL IsPaused() { return paused; }
     double GetDefaultPlaybackRate() { return def; }
     double GetPlaybackRate() { return rate; }
+    HRESULT SetDefaultPlaybackRate(double r) { def = r; return S_OK; }
+    HRESULT SetPlaybackRate(double r) { rate = r; return S_OK; }
+    HRESULT SetMuted(BOOL) { return S_OK; }
     double target = 0;
     double GetCurrentTime() { return target; }
     int seeks = 0;
@@ -1038,38 +1092,104 @@ static void check_seek_samples() {
   CHECK(win_player_seek_frame(&v, &engine, 2100, false) && v.pos == 1500);
   CHECK(!p.seeking && !p.seek_deadline && !p.frame_current && !sample(true));
 
-  // MF can also acknowledge a seek it ran with the video queue emptied: every tick
-  // is then S_FALSE (CI: hidden 1.5 s -> 0.2 s, its SEEKED before any tick). Once the
-  // drive runs, ask once more for the same time after kSeekRetryMs, never before or twice.
+  // MF can also lose a paused seek. Either it acknowledges it with the video queue emptied, every tick S_FALSE
+  // after (CI: hidden 1.5 s -> 0.2 s, its SEEKED before any tick), or it never finishes it, IsSeeking stuck on the
+  // old sample with no SEEKED (CI: 0.2 s -> 0.4 s right after the previous seek's Pause). Asking for the same time
+  // on the running drive brought neither picture (CI). Once the drive runs, restart it and ask again after
+  // kSeekRetryMs, then after twice as long each time, at most kSeekRetries times, all within the one deadline.
   const ULONGLONG retry = WinPlayer::kSeekRetryMs;
+  // Each ask goes under a new token, so a late SEEKED of the lost one cannot land it.
+  p.notify.Attach(new WinEngineNotify(0, 0));
+  int seeks = 0, plays = 0, pauses = 0;
+  LONG ids = 0;
+  auto count = [&] {
+    seeks = engine.seeks;
+    plays = engine.plays;
+    pauses = engine.pauses;
+    ids = p.notify->seek_id;
+  };
+  auto restarted = [&](int n) {
+    return engine.seeks == seeks + n && engine.plays == plays + n && engine.pauses == pauses + n &&
+           p.notify->seek_id == ids + n && !engine.paused && engine.rate == 0 && engine.def == 0 && p.seek_drive &&
+           p.seek_drive_running && p.seek_retries == n && engine.target == 0.2 && p.seeking && !p.frame_current;
+  };
+  auto landed_again = [&](int n) {  // asked again after its SEEKED: waiting for the next one
+    return restarted(n) && p.seek_deadline == 2100 && p.picture == WinPlayer::Picture::Normal;
+  };
   for (bool answers : {true, false}) {
     hidden_seek();
     p.seek_drive_running = true;
-    int seeks = engine.seeks;
+    count();
     CHECK(engine.sample < 0 && !engine.seeking);
     CHECK(!win_player_seek_frame(&v, &engine, 101, false) && p.seeking && !p.frame_current);
     CHECK(!win_player_seek_frame(&v, &engine, 101 + retry - 1, false) && engine.seeks == seeks);
-    CHECK(!win_player_seek_frame(&v, &engine, 101 + retry, false) && engine.seeks == seeks + 1);
-    CHECK(engine.seeking && engine.target == 0.2 && p.seeking && p.seek_deadline == 2100);
-    CHECK(p.picture == WinPlayer::Picture::Normal && !p.frame_current);
+    CHECK(!win_player_seek_frame(&v, &engine, 101 + retry, false) && landed_again(1));
     if (answers) {
       engine.sample = 2000000;  // decoded while the repeated seek is still busy
       engine.samples_until_idle = 1;
       CHECK(!win_player_seek_frame(&v, &engine, 400, false) && !engine.seeking && p.has_seek_sample());
+      for (int i = 0; i < 60; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2000, false));
+      CHECK(engine.seeks == seeks + 1);  // a sample in hand is never asked for again
       p.land_seek(engine.target);  // its SEEKED
-      CHECK(win_player_seek_frame(&v, &engine, 401, true) && p.frame_current && v.pos == 200);
+      CHECK(win_player_seek_frame(&v, &engine, 2001, true) && p.frame_current && v.pos == 200);
       CHECK(!p.seeking && !p.seek_deadline && engine.seeks == seeks + 1);
       p.visible = true;
       CHECK(sample(true) && v.sample_pts == 2000000);
     } else {
+      // Every SEEKED lands an empty queue again: 2 retries more, 500 and 1000 ms after their landings.
+      engine.seeking = false;
+      p.land_seek(engine.target);
+      CHECK(!win_player_seek_frame(&v, &engine, 400, false) && engine.seeks == seeks + 1);
+      CHECK(!win_player_seek_frame(&v, &engine, 400 + 2 * retry - 1, false) && engine.seeks == seeks + 1);
+      CHECK(!win_player_seek_frame(&v, &engine, 400 + 2 * retry, false) && landed_again(2));
+      engine.seeking = false;
+      p.land_seek(engine.target);
+      CHECK(!win_player_seek_frame(&v, &engine, 1000, false) && engine.seeks == seeks + 2);
+      CHECK(!win_player_seek_frame(&v, &engine, 1000 + 4 * retry, false) && landed_again(3));
       engine.seeking = false;
       p.land_seek(engine.target);
       for (int i = 0; i < 60; ++i) CHECK(!win_player_seek_frame(&v, &engine, 2099, false));
-      CHECK(engine.seeks == seeks + 1);
+      CHECK(engine.seeks == seeks + 3 && p.seek_retries == WinPlayer::kSeekRetries);
       CHECK(win_player_seek_frame(&v, &engine, 2100, false) && v.pos == 1500 && !p.frame_current);
     }
     p.seek_drive_running = false;
   }
+
+  // A seek MF never finishes is asked again the same way, unacknowledged, keeping its preroll reference. Not while
+  // bytes are awaited (the seek is then only slow): its wait starts again with the first tick that has them. Never
+  // once a sample came.
+  for (bool io_blocked : {false, true}) {
+    hidden_seek();
+    p.picture = WinPlayer::Picture::Normal;  // no SEEKED
+    p.seek_drive_running = engine.seeking = true;
+    engine.sample = 15000000;  // the old picture, drained
+    count();
+    CHECK(!win_player_seek_frame(&v, &engine, 101, false, false, io_blocked) && !p.frame_current);
+    CHECK(!p.has_seek_sample() && engine.seeking && p.picture == WinPlayer::Picture::Preroll);
+    CHECK(!win_player_seek_frame(&v, &engine, 101 + retry - 1, false, false, io_blocked) && engine.seeks == seeks);
+    CHECK(!win_player_seek_frame(&v, &engine, 101 + retry, false, false, io_blocked));
+    ULONGLONG asked = 101;
+    if (io_blocked) {
+      CHECK(engine.seeks == seeks && p.seek_retries == 0 && !p.seek_asked_ms);
+      CHECK(p.seek_deadline == 101 + retry + 2000);
+      asked = 101 + 2 * retry;  // bytes are there again
+      CHECK(!win_player_seek_frame(&v, &engine, asked, false) && engine.seeks == seeks);
+      CHECK(!win_player_seek_frame(&v, &engine, asked + 1, false) && engine.seeks == seeks);
+      CHECK(!win_player_seek_frame(&v, &engine, asked + retry - 1, false) && engine.seeks == seeks);
+      CHECK(!win_player_seek_frame(&v, &engine, asked + retry, false));
+    }
+    CHECK(restarted(1) && p.picture == WinPlayer::Picture::Preroll);
+    CHECK(p.seek_deadline == (io_blocked ? 101 + retry + 2000 : 2100));
+    engine.sample = 2000000;
+    engine.samples_until_idle = 1;
+    CHECK(!win_player_seek_frame(&v, &engine, asked + retry + 50, false) && !engine.seeking && p.has_seek_sample());
+    CHECK(!win_player_seek_frame(&v, &engine, 2000, false) && engine.seeks == seeks + 1);
+    p.land_seek(engine.target);
+    CHECK(win_player_seek_frame(&v, &engine, 2001, true) && p.frame_current && v.pos == 200);
+  }
+  p.seek_drive_running = false;
+  engine.seeking = false;
+  p.notify.Reset();
 
   // The decoder worked even if all six samples were preroll. Neither
   // the seventh zero nor a burst of empty callbacks is a new picture.
@@ -1975,7 +2095,7 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
     if (stall) {
       // WARP has no DXGI decoder. Substitute only its ticks and clock;
       // the real MF engine stays installed for Pause and the queued restart.
-      struct StalledVideo {
+      struct StalledVideo : NoSeekDrive {
         double seconds = 0;
         BOOL HasVideo() { return TRUE; }
         BOOL IsSeeking() { return FALSE; }
@@ -2442,7 +2562,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
 
   // 3. Unit test: win_player_seek_frame postpones seek_deadline while io_blocked == true.
   {
-    struct MockEngine {
+    struct MockEngine : NoSeekDrive {
       BOOL HasVideo() { return TRUE; }
       BOOL IsSeeking() { return TRUE; }
       BOOL IsEnded() { return FALSE; }
@@ -3676,6 +3796,45 @@ struct ThrottledFeed {
   }
 };
 
+// While the players play, a thread of its own asks for 2 ms sleeps and keeps its longest oversleep: a picture gap
+// this thread saw too was the host's scheduling (every thread of the process frozen at once); one it did not see was
+// the process's own (see the ui step lines). Read the result only after finish().
+struct StallWatch {
+  HANDLE thread = NULL, stop = NULL;
+  ULONGLONG t0 = 0;
+  LONG64 worst_ms = 0, worst_at_ms = 0;
+  static DWORD WINAPI run(LPVOID arg) {
+    StallWatch *w = (StallWatch *)arg;
+    ULONGLONG last = GetTickCount64();
+    while (WaitForSingleObject(w->stop, 2) == WAIT_TIMEOUT) {
+      ULONGLONG now = GetTickCount64();
+      LONG64 late = (LONG64)(now - last) - 2;
+      if (late > w->worst_ms) {
+        w->worst_ms = late;
+        w->worst_at_ms = (LONG64)(now - w->t0);
+      }
+      last = now;
+    }
+    return 0;
+  }
+  void start(ULONGLONG origin) {
+    t0 = origin;
+    stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    thread = stop ? CreateThread(NULL, 0, run, this, 0, NULL) : NULL;
+    if (thread) SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
+  }
+  ~StallWatch() { finish(); }
+  void finish() {
+    if (stop) SetEvent(stop);
+    if (thread) {
+      WaitForSingleObject(thread, INFINITE);
+      CloseHandle(thread);
+    }
+    if (stop) CloseHandle(stop);
+    thread = stop = NULL;
+  }
+};
+
 static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   const size_t gop_bytes = 420 * 1024;
   struct Case {
@@ -3720,17 +3879,44 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
     v->player->cache->start_probe();
   }
   ULONGLONG t0 = GetTickCount64();
+  StallWatch watch;
+  watch.start(t0);
+  ULONGLONG pass_at = t0, worst_pass = 0, worst_pass_at = 0;
   for (;;) {
     bool all = true;
     for (auto &f : feeds) all = all && f.done();
     if (all || GetTickCount64() - t0 > 40000) break;
     pump_ui(NULL, NULL, 0.0, 0);
-    for (auto &f : feeds) f.note();
-    for (auto &f : feeds)
-      if (!f.done()) f.step();
+    for (auto &f : feeds) {
+      ui_step("feed note", f.v->vid);
+      ULONGLONG started = GetTickCount64();
+      f.note();
+      ui_step_done(started);
+    }
+    for (auto &f : feeds) {
+      if (f.done()) continue;
+      ui_step("feed step", f.v->vid);
+      ULONGLONG started = GetTickCount64();
+      f.step();
+      ui_step_done(started);
+    }
     Sleep(2);
+    ULONGLONG now = GetTickCount64();
+    if (now - pass_at > worst_pass) {
+      worst_pass = now - pass_at;
+      worst_pass_at = now - t0;
+    }
+    pass_at = now;
   }
+  watch.finish();
+  vlog("streaming stalls: the watch thread overslept at most %lld ms (at +%lld ms), the longest test loop pass took "
+       "%llu ms (at +%llu ms)", (long long)watch.worst_ms, (long long)watch.worst_at_ms,
+       (unsigned long long)worst_pass, (unsigned long long)worst_pass_at);
   for (auto &f : feeds) {
+    if (f.v->probe.max_play_gap_end_ms)
+      vlog("streaming %s: longest play gap %llu ms, ended at +%llu ms", f.name,
+           (unsigned long long)f.v->probe.max_play_gap_ms,
+           (unsigned long long)(f.v->probe.max_play_gap_end_ms - t0));
     f.report();
     WinPlayer *p = f.v->player;
     CHECK(!f.v->failed && f.v->ended == 1 && !p->software_only && !p->io_paused);
