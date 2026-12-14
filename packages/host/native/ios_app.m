@@ -164,7 +164,10 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
                    : weight >= 600 ? UIFontWeightSemibold
                    : weight >= 500 ? UIFontWeightMedium
                                    : UIFontWeightRegular;
-  UIFont *f = mono ? [UIFont monospacedSystemFontOfSize:size weight:w] : [UIFont systemFontOfSize:size weight:w];
+  // mono 1: the monospaced face; 2: the system face with its digits all one width (style & 32, as tnum)
+  UIFont *f = mono == 1   ? [UIFont monospacedSystemFontOfSize:size weight:w]
+              : mono == 2 ? [UIFont monospacedDigitSystemFontOfSize:size weight:w]
+                          : [UIFont systemFontOfSize:size weight:w];
   return (CTFontRef)CFBridgingRetain(f);
 }
 
