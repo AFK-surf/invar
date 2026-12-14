@@ -104,9 +104,8 @@ test "perf88: paint_map_sticky, paint_map_reveal, and node_paint_flags_fast matc
   })
   tree.at(50.0)
   tree.laid_out(240.0)
-  let bits = tree.paint_map_bits_arr()
-  v88_check((bits[sticky_id.v.at] & paint_map_sticky) != 0, "sticky bit must be set")
-  v88_check((bits[reveal_id.v.at] & paint_map_reveal) != 0, "reveal bit must be set")
+  v88_check(tree.paint_map_has(sticky_id.v.at, paint_map_sticky), "sticky bit must be set")
+  v88_check(tree.paint_map_has(reveal_id.v.at, paint_map_reveal), "reveal bit must be set")
 
   // Scroll down so sticky header pins at y=0 and reveal (start=100 > now=50) hides alpha to 0.
   scroll.put(80.0)
@@ -135,8 +134,7 @@ test "perf88: paint_map_sticky, paint_map_reveal, and node_paint_flags_fast matc
   sticky_on.set(Option::None)
   reveal_start.set(-1.0)
   tree.laid_out(240.0)
-  let bits2 = tree.paint_map_bits_arr()
-  v88_check((bits2[sticky_id.v.at] & paint_map_sticky) == 0, "sticky bit must clear on None")
-  v88_check((bits2[reveal_id.v.at] & paint_map_reveal) == 0, "reveal bit must clear on start < 0")
+  v88_check(!tree.paint_map_has(sticky_id.v.at, paint_map_sticky), "sticky bit must clear on None")
+  v88_check(!tree.paint_map_has(reveal_id.v.at, paint_map_reveal), "reveal bit must clear on start < 0")
   tree.dispose()
 }

@@ -505,12 +505,12 @@ pub struct Tree {
   order_of : Array[Int]
   tops : Array[Int]
   order_gen : Array[Int]
-  priv order_was : Array[Int]
-  priv order_changed : Array[Int]
+  priv mut order_was : Array[Int]
+  priv mut order_changed : Array[Int]
   priv mut order_stamp : Int
-  priv order_new : Array[Int]
-  priv order_new_holder : Array[Int]
-  priv order_new_end : Array[Int]
+  priv mut order_new : Array[Int]
+  priv mut order_new_holder : Array[Int]
+  priv mut order_new_end : Array[Int]
   priv mut walks : Array[Walk]
   priv mut walking : Int
   priv mut draws_rev : Int
@@ -663,8 +663,8 @@ pub struct Tree {
   shakes_said : collections::OrderedMap[Int, (Double) -> Bool]
   way_reversed_said : collections::OrderedMap[Int, Double]
   downs : Array[Int]
-  changed : Array[NodeId]
-  composed : Array[NodeId]
+  mut changed : Array[NodeId]
+  mut composed : Array[NodeId]
   mut scrolled_now : Bool
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
@@ -710,8 +710,8 @@ pub struct Tree {
   mut said_modal : (Int, Int, Int, Int)
   said_again : collections::OrderedMap[Int, Int]
   said_helds : collections::OrderedMap[Int, Int]
-  removed : Array[NodeId]
-  pending : Array[NodeId]
+  mut removed : Array[NodeId]
+  mut pending : Array[NodeId]
   // (whether something takes what it changed and let go of (take_changed, take_removed): only then are `pending` and
   // `removed` kept, for nothing else empties them. A tree no host takes from (a picture's, a bench's, a headless
   // one) kept a NodeId for each node made again and each let go, never let go of itself)
@@ -2824,8 +2824,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.order_whole = true
   // (a walk going on keeps what it walks with till it ends; none kept for the next, its room given back with it)
   self.walks = []
-  self.changed.clear()
-  self.composed.clear()
+  self.changed = clear_or_trim_ids(self.changed)
+  self.composed = clear_or_trim_ids(self.composed)
   self.hosting = -1
   self.modals.clear()
   self.backs.clear()
@@ -3592,6 +3592,7 @@ fn Tree::order_spliced(self : Tree) -> Bool {
       { self.order_holder[p + k] = self.order_new_holder[k] }
       { self.order_end[p + k] = self.order_new_end[k] }
     }
+    self.order_new_trim(made)
     let mut j = hi
     while j >= 0 {
       self.order_end[j] = self.order_end[j] + made
@@ -3615,10 +3616,16 @@ fn Tree::order_again(self : Tree) -> Unit {
     self.order_of.push(-1)
     self.tops.push(-2)
     self.order_gen.push(-1)
-    self.order_was.push(-1)
   }
-  while self.order_changed.length() < n {
-    self.order_changed.push(-1)
+  // (where each was in a run made again and what holds a change, by index: read only where the order is made again
+  // from where it is, Tree::order_spliced and Tree::order_from; none made for a tree's first, made whole)
+  if !self.order_whole && !self.order.is_empty() {
+    while self.order_was.length() < n {
+      self.order_was.push(-1)
+    }
+    while self.order_changed.length() < n {
+      self.order_changed.push(-1)
+    }
   }
   // (nodes made and let go by themselves, nothing else changed in it: their own runs put in and taken out, the rest as
   // it was, Tree::order_spliced; else what held each made again as any change there is)
@@ -3792,6 +3799,7 @@ fn Tree::order_from(self : Tree, h : Int) -> Unit {
     { self.order_holder[p + k] = self.order_new_holder[k] }
     { self.order_end[p + k] = self.order_new_end[k] }
   }
+  self.order_new_trim(made)
   if d != 0 {
     let mut j = holder
     while j >= 0 {
@@ -17306,8 +17314,8 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
   if shown > self.shown_ms {
     self.shown_ms = shown
   }
-  self.changed.clear()
-  self.composed.clear()
+  self.changed = clear_or_trim_ids(self.changed)
+  self.composed = clear_or_trim_ids(self.composed)
   if self.nodes.length() == 0 || !self.nodes[0].live {
     return false
   }
@@ -19362,6 +19370,34 @@ fn Tree::layer_path(self : Tree, at : Int) -> Option[Array[Int]] {
 }
 
 ///|
+/// How many a frame's lists of nodes (Tree::changed, Tree::composed) may hold and keep their room for the next frame:
+/// a list longer (a tree's first frame, all it made) is let go of whole as it is emptied, not kept that big for frames
+/// that change a few.
+let scratch_keep_max : Int = 1024
+
+///|
+/// `ids` emptied for the next frame: itself where it is no longer than scratch_keep_max, else a new one (its room let go).
+fn clear_or_trim_ids(ids : Array[NodeId]) -> Array[NodeId] {
+  if ids.length() > scratch_keep_max {
+    []
+  } else {
+    ids.clear()
+    ids
+  }
+}
+
+///|
+/// The run made again aside (`order_new`, Tree::order_from, Tree::order_spliced) let go of where it was longer than
+/// scratch_keep_max, its room kept for the next where not.
+fn Tree::order_new_trim(self : Tree, made : Int) -> Unit {
+  if made > scratch_keep_max {
+    self.order_new = []
+    self.order_new_holder = []
+    self.order_new_end = []
+  }
+}
+
+///|
 /// What the last frame made again: the nodes whose content changed.
 pub fn Tree::changed(self : Tree) -> Array[NodeId] {
   self.changed
@@ -19381,8 +19417,12 @@ pub fn Tree::changes_waiting(self : Tree) -> Bool {
 /// (a tree made without `takes_changes` keeps none before: nothing would take them).
 pub fn Tree::take_changed(self : Tree) -> Array[NodeId] {
   self.takes_changes = true
-  let out = self.pending.copy()
-  self.pending.clear()
+  if self.pending.is_empty() {
+    return []
+  }
+  // (handed over whole, none copied: the next kept in a new one)
+  let out = self.pending
+  self.pending = []
   out
 }
 
@@ -19392,8 +19432,11 @@ pub fn Tree::take_changed(self : Tree) -> Array[NodeId] {
 /// Taken once, kept from then on (a tree made without `takes_changes` keeps none before: nothing would take them).
 pub fn Tree::take_removed(self : Tree) -> Array[NodeId] {
   self.takes_changes = true
-  let out = self.removed.copy()
-  self.removed.clear()
+  if self.removed.is_empty() {
+    return []
+  }
+  let out = self.removed
+  self.removed = []
   out
 }
 
@@ -19779,7 +19822,7 @@ fn Tree::each_drawn_walk_dispatch(
   offsets_at? : (Int, Int) -> Bool,
   skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
-  let mut wmarks = empty_paint_bits
+  let mut wmarks = empty_wheel_marks
   let mut wepoch = -1
   if wheels && inputs_only {
     wepoch = self.wheel_marks_now()
@@ -19893,13 +19936,11 @@ fn Tree::each_drawn_walk_dispatch(
   let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
   let has_map_checks = has_stickies || has_sec_stickies || has_reveals
-  let paint_bits = if want_flags || has_map_checks { self.paint_map_bits_arr() } else { empty_paint_bits }
-  let paint_bits_len = paint_bits.length()
   if !flying && !has_shared_moving {
     self.each_drawn_walk_fast(
       use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w, nd, passing, inputs_only, want_flags,
       has_stickies, has_sec_stickies, has_reveals, has_map_checks,
-      paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch, has_point, px, py,
+      g, rg, len, wmarks, wepoch, has_point, px, py,
       use_inext, inext, inext_rev,
     )
   } else {
@@ -19908,12 +19949,16 @@ fn Tree::each_drawn_walk_dispatch(
     self.each_drawn_walk_full(
       use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w.x, w.y, w.a, w.s, w.ux, w.uy, nd, passing, inputs_only, want_flags,
       flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
-      paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch,
+      g, rg, len, wmarks, wepoch,
       use_inext, inext, inext_rev,
     )
   }
   self.walking = self.walking - 1
 }
+
+///|
+// (no wheel marks: a walk asked for none, Tree::each_drawn_in_order)
+let empty_wheel_marks : Array[Int] = []
 
 ///|
 // Cold row-grid undo helper extracted from Tree::each_drawn_in_order.
@@ -20062,8 +20107,6 @@ fn Tree::each_drawn_walk_fast(
   has_sec_stickies : Bool,
   has_reveals : Bool,
   has_map_checks : Bool,
-  paint_bits : Array[Int],
-  paint_bits_len : Int,
   g : Double,
   rg : Double,
   len : Int,
@@ -20201,9 +20244,7 @@ fn Tree::each_drawn_walk_fast(
     }
     let mut map_bits = 0
     if has_map_checks || want_flags {
-      if node_at < paint_bits_len {
-        map_bits = paint_bits[node_at]
-      }
+      map_bits = n.paint_map_bits()
       if has_map_checks && (map_bits & paint_map_walk_checks) != 0 {
         let (ny, nly, na) = self.each_drawn_apply_map_checks_stack(
           i, node_at, n, y, ly, a, s, map_bits, sk_ord, sk_place, top,
@@ -20235,7 +20276,7 @@ fn Tree::each_drawn_walk_fast(
     if n.content_ready() {
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
-        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, false)
+        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, false)
       } else {
         0
       }
@@ -20302,8 +20343,6 @@ fn Tree::each_drawn_walk_full(
   has_sec_stickies : Bool,
   has_reveals : Bool,
   has_map_checks : Bool,
-  paint_bits : Array[Int],
-  paint_bits_len : Int,
   g : Double,
   rg : Double,
   len : Int,
@@ -20479,9 +20518,7 @@ fn Tree::each_drawn_walk_full(
     }
     let mut map_bits = 0
     if has_map_checks || want_flags {
-      if node_at < paint_bits_len {
-        map_bits = paint_bits[node_at]
-      }
+      map_bits = n.paint_map_bits()
       if has_map_checks && (map_bits & paint_map_walk_checks) != 0 {
         let (ny, nly, na) = self.each_drawn_apply_map_checks(
           i, node_at, n, y, ly, a, s, map_bits, wy, ws,
@@ -20501,7 +20538,7 @@ fn Tree::each_drawn_walk_full(
     if n.content_ready() {
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
-        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, flying)
+        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, flying)
       } else {
         0
       }

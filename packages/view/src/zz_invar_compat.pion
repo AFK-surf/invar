@@ -1888,8 +1888,7 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   if !n.live || n.gen != id.gen {
     return 0
   }
-  let paint_bits = self.paint_map_bits_arr()
-  self.node_paint_flags(at, n, n.look, paint_bits, paint_bits.length())
+  self.node_paint_flags(at, n, n.look)
 }
 
 ///|
