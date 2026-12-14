@@ -175,7 +175,8 @@ static void skip_mask(void) {
   MBAhead *a = [MBAhead new];
   a.key = k;
   a.cluster = texts[k];
-  a.font = (__bridge id)font_for(entries[k].size, entries[k].weight, entries[k].style);
+  font_entry *fe = font_entry_for(entries[k].size, entries[k].weight, entries[k].style);
+  a.attrs = (__bridge NSDictionary *)line_attrs_for(fe, 0);
   a.style = entries[k].style;
   a.dx = entries[k].dx;
   a.scale = text_scale;
@@ -1191,6 +1192,149 @@ static void rtl_marks(void) {
   mb_host_face_clear(7);
 }
 
+// mb_host_font_metrics as it was measured before the fonts' table kept it: the font's ascent and descent, its line,
+// and its Han fallback's.
+static void metrics_of(CTFontRef f, double size, double *out) {
+  out[0] = CTFontGetAscent(f);
+  out[1] = CTFontGetDescent(f);
+  out[2] = round(size * 1.42);
+  CTFontRef han = CTFontCreateForString(f, CFSTR("国"), CFRangeMake(0, 1));
+  out[3] = han ? CTFontGetAscent(han) : out[0];
+  out[4] = han ? CTFontGetDescent(han) : out[1];
+  if (han) CFRelease(han);
+  out[5] = 0;
+}
+
+// `s` shaped at weight `weight` (shape: at 400).
+static int shape_at(NSString *s, double size, int weight, int style, double *out, int cap) {
+  unichar buf[64];
+  NSUInteger n = s.length < 64 ? s.length : 64;
+  [s getCharacters:buf range:NSMakeRange(0, n)];
+  return shape_line((moonbit_string_t)buf, (int32_t)n, size, weight, style, out, cap);
+}
+
+static BOOL attrs_as_flags(CFDictionaryRef a, CTFontRef f, int flags) {
+  NSDictionary *d = (__bridge NSDictionary *)a;
+  if (d[(__bridge id)kCTFontAttributeName] != (__bridge id)f) return NO;
+  if (![d[(__bridge id)kCTForegroundColorFromContextAttributeName] isEqual:@YES]) return NO;
+  BOOL lig = [d[(__bridge id)kCTLigatureAttributeName] isEqual:@0];
+  BOOL en = [d[(__bridge id)kCTLanguageAttributeName] isEqual:@"en"];
+  return lig == ((flags & 1) != 0) && en == ((flags & 2) != 0) && d.count == 2u + lig + en;
+}
+
+// The fonts' table (font_entry_for): styles asked in turn each find their own font, metrics and line attributes again
+// (the same pointers, the metrics to the bit as Core Text measures them), shaped and drawn as without it; a face or the
+// autospacing changing empties it, the next asked made in the new face; and mb_text_trim neither touches it nor, with
+// only fonts asked since it last ran, moves the generation.
+static void font_table(void) {
+  int f0 = failed;
+  mb_host_atlas_generation();
+  static const double sz[4] = {14, 14, 12, 11};
+  static const int wt[4] = {400, 600, 400, 400}, st[4] = {0, 0, 0, 2};
+  NSArray *labels = @[ @"Settings 设置", @"今天 Agenda", @"Invoice #2047", @"let x = f(y);" ];
+  CTFontRef fonts[4];
+  CFDictionaryRef attrs[4] = {NULL};
+  double first[4][4 * 32];
+  int first_n[4];
+  int n0 = n_fonts;
+  for (int round_ = 0; round_ < 3; round_++) {
+    for (int i = 0; i < 4; i++) {
+      CTFontRef f = font_for(sz[i], wt[i], st[i]);
+      if (round_ == 0) fonts[i] = f;
+      CHECK(f == fonts[i], "style %d: font made again (round %d)", i, round_);
+      double m[6], want[6];
+      mb_host_font_metrics(sz[i], wt[i], st[i], m);
+      metrics_of(f, sz[i], want);
+      CHECK(memcmp(m, want, sizeof m) == 0, "style %d: metrics not to the bit (%a %a %a, want %a %a %a)", i, m[0], m[1],
+            m[3], want[0], want[1], want[3]);
+      double out[4 * 32];
+      int k = shape_at(labels[i], sz[i], wt[i], st[i], out, 32);
+      font_entry *fe = font_entry_for(sz[i], wt[i], st[i]);
+      CHECK(fe->font == f && fe->metrics_ready, "style %d: entry not kept", i);
+      int fl = line_flags(st[i]);
+      if (round_ == 0) {
+        attrs[i] = fe->line_attrs[fl];
+        first_n[i] = k;
+        memcpy(first[i], out, sizeof out);
+        CHECK(attrs[i] && attrs_as_flags(attrs[i], f, fl), "style %d: line attributes unlike make_line's", i);
+      }
+      CHECK(fe->line_attrs[fl] == attrs[i], "style %d: line attributes built again (round %d)", i, round_);
+      CHECK(k == first_n[i] && memcmp(out, first[i], sizeof(double) * 4 * (size_t)k) == 0,
+            "style %d: shaped otherwise in turn (round %d)", i, round_);
+      MBDrawn *d = draw_cluster_cached(@"国", sz[i], wt[i], st[i], 0, sub_dx(round_), text_scale);
+      MBDrawn *r = draw_cluster(@"国", f, st[i], 0, sub_dx(round_), text_scale);
+      CHECK(d.px && drawn_eq(d, r), "style %d: drawn otherwise from the kept attributes (round %d)", i, round_);
+      CHECK(fe->line_attrs[fl] == attrs[i], "style %d: attributes built again to draw", i);
+    }
+  }
+  CHECK(fonts[0] != fonts[1] && fonts[0] != fonts[2] && fonts[0] != fonts[3] && fonts[2] != fonts[3],
+        "styles share a font");
+  CHECK(n_fonts <= n0 + 4, "%d fonts made for 4 styles", n_fonts - n0);
+
+  // the autospacing changed: the table emptied, the next asked made again, set with what it now says
+  // (the system's font let go as the table empties: what is compared with it later taken now)
+  double sys[6];
+  metrics_of(fonts[0], 14, sys);
+  NSString *sys_ps = CFBridgingRelease(CTFontCopyPostScriptName(fonts[0]));
+  int env_said = getenv("MBUI_AUTOSPACE") && *getenv("MBUI_AUTOSPACE");
+  mb_host_set_host_autospace(0);
+  CHECK(n_fonts == 0 && last_font_idx == -1, "autospace off left %d fonts", n_fonts);
+  for (int i = 0; i < 4; i++) {
+    double m[6], want[6];
+    mb_host_font_metrics(sz[i], wt[i], st[i], m);
+    metrics_of(font_for(sz[i], wt[i], st[i]), sz[i], want);
+    CHECK(memcmp(m, want, sizeof m) == 0, "style %d: metrics after autospace off", i);
+    double out[4 * 32];
+    shape_at(labels[i], sz[i], wt[i], st[i], out, 32);
+    font_entry *fe = font_entry_for(sz[i], wt[i], st[i]);
+    if (!env_said) CHECK(line_flags(st[i]) & 2, "autospace off: not said to be English");
+    int fl = line_flags(st[i]);
+    CHECK(fe->line_attrs[fl] && attrs_as_flags(fe->line_attrs[fl], fe->font, fl),
+          "style %d: attributes after autospace off", i);
+  }
+  mb_host_set_host_autospace(1);
+  CHECK(n_fonts == 0, "autospace on left %d fonts", n_fonts);
+
+  // a face given and taken away: the table emptied each time, the font and its metrics those of the face now
+  if (face_family(1, @"Times New Roman") || face_family(1, @"Helvetica")) {
+    CHECK(n_fonts == 0, "a face given left %d fonts", n_fonts);
+    CTFontRef f = font_for(14, 400, 0);
+    NSString *fam = CFBridgingRelease(CTFontCopyFamilyName(f));
+    CHECK([fam isEqual:@"Times New Roman"] || [fam isEqual:@"Helvetica"], "font in the given face: %s", fam.UTF8String);
+    double m[6], want[6];
+    mb_host_font_metrics(14, 400, 0, m);
+    metrics_of(f, 14, want);
+    CHECK(memcmp(m, want, sizeof m) == 0 && m[0] != sys[0], "metrics in the given face %a (its own %a, system's %a)",
+          m[0], want[0], sys[0]);
+    mb_host_face_clear(1);
+    CHECK(n_fonts == 0, "a face cleared left %d fonts", n_fonts);
+    CTFontRef g = font_for(14, 400, 0);
+    NSString *a = CFBridgingRelease(CTFontCopyPostScriptName(g));
+    CHECK([a isEqual:sys_ps], "font after the face was cleared: %s, not %s", a.UTF8String, sys_ps.UTF8String);
+    mb_host_font_metrics(14, 400, 0, m);
+    CHECK(memcmp(m, sys, sizeof m) == 0, "metrics after the face was cleared");
+  } else {
+    CHECK(0, "no face for slot 1");
+  }
+
+  // mb_text_trim: fonts asked since it last let go make nothing for it to let go (the generation as it is), and the
+  // table outlives it
+  mb_host_atlas_generation();
+  mb_text_trim();
+  int g0 = mb_host_atlas_generation();
+  for (int i = 0; i < 4; i++) {
+    double m[6];
+    mb_host_font_metrics(sz[i], wt[i], st[i], m);
+    font_for(sz[i], wt[i], st[i]);
+  }
+  int kept = n_fonts;
+  mb_text_trim();
+  CHECK(mb_host_atlas_generation() == g0, "mb_text_trim moved the generation after only fonts were asked");
+  CHECK(n_bmp == 0 && bmp_cache == NULL, "mb_text_trim: paged keys made by fonts alone (%d)", n_bmp);
+  CHECK(n_fonts == kept && kept >= 4, "mb_text_trim let go of the fonts (%d of %d)", n_fonts, kept);
+  if (failed == f0) printf("font_table: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1211,6 +1355,7 @@ int main(void) {
     word_at_parity();
     rtl_marks();
     atlas_put_and_picture();
+    font_table();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");

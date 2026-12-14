@@ -33,7 +33,6 @@ static NSMutableDictionary<NSString *, NSNumber *> *keys;
 static NSMutableArray<NSString *> *texts;
 static glyph_entry *entries;
 static int n_entries, cap_entries;
-static NSMutableDictionary<NSString *, id> *fonts;
 static int generation;
 
 moonbit_string_t mb_string_from_ns(NSString *s) {
@@ -46,14 +45,6 @@ moonbit_string_t mb_string_from_ns(NSString *s) {
 NSString *mb_ns_from_string(moonbit_string_t s) {
   return [[NSString alloc] initWithCharacters:(const unichar *)s length:Moonbit_array_length(s)];
 }
-
-// The system font (style & 2: its monospaced face) at this size and weight;
-// style & 1 its italic. A face without one (and what the cascade draws a
-// cluster in, PingFang's Han) is slanted 12° as it is rasterized, as
-// browsers synthesize an oblique.
-static double last_size = -1;
-static int last_weight = -1, last_style = -1;
-static CTFontRef last_font;
 
 // The serif face (style & 4): Songti SC (宋体, its Latin too) at the weight nearest; the system's face where there is
 // no Songti.
@@ -175,23 +166,38 @@ static void ahead_forget(void);
 #define MB_FACE_TRY 7
 static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
-// the attributes the last line was shaped with (make_line_cached), kept while its font and flags stay the same
-static CTFontRef last_attrs_font;
-static int last_attrs_style = -1;
-static CFDictionaryRef last_attrs;
+// The fonts asked for (font_entry_for), a flat table of every size, weight and style asked since the faces last changed
+// (the one asked last first: most calls): each its font, its metrics (mb_host_font_metrics) once measured, and the
+// attributes a line is shaped and drawn with in it (line_attrs_for), by flags (1: no ligatures, 2: said to be English),
+// each built once. Only the frames' thread's; an entry's pointer is not kept past the next call (the table grows by
+// realloc), its font and attributes are (Core Foundation's, on the heap).
+typedef struct {
+  double size;
+  int weight, style;
+  CTFontRef font;
+  double metrics[6];
+  uint8_t metrics_ready;
+  CFDictionaryRef line_attrs[4];
+} font_entry;
+static font_entry *font_cache;
+static int n_fonts, cap_fonts, last_font_idx = -1;
+
+static void font_cache_clear(void) {
+  for (int i = 0; i < n_fonts; i++) {
+    for (int j = 0; j < 4; j++) {
+      if (font_cache[i].line_attrs[j]) CFRelease(font_cache[i].line_attrs[j]);
+    }
+    if (font_cache[i].font) CFRelease(font_cache[i].font);
+  }
+  n_fonts = 0;
+  last_font_idx = -1;
+}
 static void bmp_forget_face(int32_t face);
 static void bmp_invalidate_ascii_nom(void);
 
 static void face_changed(int32_t face) {
-  [fonts removeAllObjects];
+  font_cache_clear();
   ahead_forget();
-  last_size = -1;
-  last_attrs_font = NULL;
-  last_attrs_style = -1;
-  if (last_attrs) {
-    CFRelease(last_attrs);
-    last_attrs = NULL;
-  }
   if (face >= MB_FACE_TRY && face < MB_FACES) {
     face_gen[face]++;
     bmp_forget_face(face);
@@ -443,65 +449,95 @@ moonbit_string_t mb_host_local_font_info(void) {
 #endif
 }
 
-static CTFontRef font_for(double size, int weight, int style) {
-  // the font asked for last, without building its key (most calls)
-  if (size == last_size && weight == last_weight && style == last_style) return last_font;
-  if (!fonts) fonts = [NSMutableDictionary new];
-  NSString *k = [NSString stringWithFormat:@"%g/%d/%d", size, weight, style];
-  id f = fonts[k];
-  if (!f) {
-    int face = face_id(style);
-    CTFontRef base = face ? face_font(face, size, weight, (style & 32) != 0, (style & 64) != 0, (style & 128) != 0)
-                           : NULL;
-    if (!base) {
-      base = (style & 4) && !(style & 2) ? serif_font(size, weight) : mb_platform_font(size, weight, (style & 2) != 0);
-      if (style & (32 | 64 | 128)) {
-        // digits all one width (style.pion style_tabular); marks narrow (style_proportional); fractions diagonal
-        // (style_diagonal_fractions)
-        NSMutableArray *fs = [NSMutableArray new];
-        if (style & 32) [fs addObjectsFromArray:tabular_figures()];
-        if (style & 64) [fs addObjectsFromArray:proportional_widths()];
-        if (style & 128) [fs addObjectsFromArray:diagonal_fractions()];
-        CTFontDescriptorRef d = CTFontDescriptorCreateWithAttributes(
-            (__bridge CFDictionaryRef)@{(__bridge id)kCTFontFeatureSettingsAttribute : fs});
-        CTFontRef t = CTFontCreateCopyWithAttributes(base, 0.0, NULL, d);
-        CFRelease(d);
-        if (t) {
-          CFRelease(base);
-          base = t;
-        }
-      }
-    }
-    if (style & 1) {
-      CTFontRef it = CTFontCreateCopyWithSymbolicTraits(base, 0, NULL, kCTFontTraitItalic, kCTFontTraitItalic);
-      if (it) {
+// (the same size to the bit: a NaN one found again, not asked anew)
+static bool same_size(double a, double b) { return memcmp(&a, &b, sizeof a) == 0; }
+
+// The system font (style & 2: its monospaced face) at this size and weight;
+// style & 1 its italic. A face without one (and what the cascade draws a
+// cluster in, PingFang's Han) is slanted 12° as it is rasterized, as
+// browsers synthesize an oblique.
+static CTFontRef make_font(double size, int weight, int style) {
+  int face = face_id(style);
+  CTFontRef base =
+      face ? face_font(face, size, weight, (style & 32) != 0, (style & 64) != 0, (style & 128) != 0) : NULL;
+  if (!base) {
+    base = (style & 4) && !(style & 2) ? serif_font(size, weight) : mb_platform_font(size, weight, (style & 2) != 0);
+    if (style & (32 | 64 | 128)) {
+      // digits all one width (style.pion style_tabular); marks narrow (style_proportional); fractions diagonal
+      // (style_diagonal_fractions)
+      NSMutableArray *fs = [NSMutableArray new];
+      if (style & 32) [fs addObjectsFromArray:tabular_figures()];
+      if (style & 64) [fs addObjectsFromArray:proportional_widths()];
+      if (style & 128) [fs addObjectsFromArray:diagonal_fractions()];
+      CTFontDescriptorRef d = CTFontDescriptorCreateWithAttributes(
+          (__bridge CFDictionaryRef)@{(__bridge id)kCTFontFeatureSettingsAttribute : fs});
+      CTFontRef t = CTFontCreateCopyWithAttributes(base, 0.0, NULL, d);
+      CFRelease(d);
+      if (t) {
         CFRelease(base);
-        base = it;
+        base = t;
       }
     }
-    f = (__bridge_transfer id)base;
-    fonts[k] = f;
   }
-  // kept alive by `fonts`
-  last_size = size;
-  last_weight = weight;
-  last_style = style;
-  last_font = (__bridge CTFontRef)f;
-  return last_font;
+  if (style & 1) {
+    CTFontRef it = CTFontCreateCopyWithSymbolicTraits(base, 0, NULL, kCTFontTraitItalic, kCTFontTraitItalic);
+    if (it) {
+      CFRelease(base);
+      base = it;
+    }
+  }
+  return base;
+}
+
+static font_entry *font_entry_for(double size, int weight, int style) {
+  if (last_font_idx >= 0) {
+    font_entry *e = &font_cache[last_font_idx];
+    if (same_size(e->size, size) && e->weight == weight && e->style == style) return e;
+  }
+  for (int i = 0; i < n_fonts; i++) {
+    font_entry *e = &font_cache[i];
+    if (same_size(e->size, size) && e->weight == weight && e->style == style) {
+      last_font_idx = i;
+      return e;
+    }
+  }
+  if (n_fonts == cap_fonts) {
+    int ncap = cap_fonts ? cap_fonts * 2 : 32;
+    font_cache = realloc(font_cache, sizeof(font_entry) * (size_t)ncap);
+    cap_fonts = ncap;
+  }
+  font_entry *e = &font_cache[n_fonts];
+  memset(e, 0, sizeof *e);
+  e->size = size;
+  e->weight = weight;
+  e->style = style;
+  e->font = make_font(size, weight, style);
+  last_font_idx = n_fonts++;
+  return e;
+}
+
+static CTFontRef font_for(double size, int weight, int style) {
+  return font_entry_for(size, weight, style)->font;
 }
 
 void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
-  CTFontRef f = font_for(size, weight, style);
-  out[0] = CTFontGetAscent(f);
-  out[1] = CTFontGetDescent(f);
-  out[2] = round(size * 1.42);
-  // the font a Han ideograph falls back to: a line with Chinese in it is measured by the taller of the two (the system
-  // font's is .PingFangUITextSC, made to the San Francisco's ascent and descent: the same numbers, macOS 26)
-  CTFontRef han = CTFontCreateForString(f, CFSTR("\u56FD"), CFRangeMake(0, 1));
-  out[3] = han ? CTFontGetAscent(han) : out[0];
-  out[4] = han ? CTFontGetDescent(han) : out[1];
-  if (han) CFRelease(han);
-  out[5] = 0;  // lines as asked, not on whole pixels
+  font_entry *fe = font_entry_for(size, weight, style);
+  if (!fe->metrics_ready) {
+    CTFontRef f = fe->font;
+    double *m = fe->metrics;
+    m[0] = CTFontGetAscent(f);
+    m[1] = CTFontGetDescent(f);
+    m[2] = round(size * 1.42);
+    // the font a Han ideograph falls back to: a line with Chinese in it is measured by the taller of the two (the
+    // system font's is .PingFangUITextSC, made to the San Francisco's ascent and descent: the same numbers, macOS 26)
+    CTFontRef han = CTFontCreateForString(f, CFSTR("\u56FD"), CFRangeMake(0, 1));
+    m[3] = han ? CTFontGetAscent(han) : m[0];
+    m[4] = han ? CTFontGetDescent(han) : m[1];
+    if (han) CFRelease(han);
+    m[5] = 0;  // lines as asked, not on whole pixels
+    fe->metrics_ready = 1;
+  }
+  memcpy(out, fe->metrics, sizeof(fe->metrics));
 }
 
 // Whether Core Text's own spacing of Chinese and Japanese words is left out (MBUI_AUTOSPACE=off or =mbui takes
@@ -533,16 +569,39 @@ static bool style_no_ligatures(int style) {
   return face > 0 && face_no_lig[face];
 }
 
-// style & 8 or per-face ligatures disabled: no ligatures
-static CTLineRef make_line_with(NSString *s, CTFontRef f, bool no_lig, bool no_autospace) {
+// The attributes a line is shaped and drawn with in font `f`: no ligatures where `no_lig` (style & 8 or per-face
+// ligatures disabled), said to be English where `no_autospace` (unspaced).
+static NSMutableDictionary *make_line_attrs(CTFontRef f, bool no_lig, bool no_autospace) {
   NSMutableDictionary *attrs = [@{
     (__bridge id)kCTFontAttributeName : (__bridge id)f,
     (__bridge id)kCTForegroundColorFromContextAttributeName : @YES,
   } mutableCopy];
   if (no_lig) attrs[(__bridge id)kCTLigatureAttributeName] = @0;
   if (no_autospace) attrs[(__bridge id)kCTLanguageAttributeName] = @"en";
-  NSAttributedString *as = [[NSAttributedString alloc] initWithString:s attributes:attrs];
+  return attrs;
+}
+
+// The line flags of `style` as things are now: 1 no ligatures, 2 said to be English.
+static int line_flags(int style) { return (style_no_ligatures(style) ? 1 : 0) | (unspaced() ? 2 : 0); }
+
+// fe's attributes for `flags` (line_flags), built once while its font stays in the table (font_cache_clear).
+static CFDictionaryRef line_attrs_for(font_entry *fe, int flags) {
+  if (!fe->line_attrs[flags]) {
+    NSMutableDictionary *attrs = make_line_attrs(fe->font, (flags & 1) != 0, (flags & 2) != 0);
+    fe->line_attrs[flags] = (__bridge_retained CFDictionaryRef)[attrs copy];
+  }
+  return fe->line_attrs[flags];
+}
+
+// `s` as a line set with `attrs`. (An NSAttributedString, not CFAttributedStringCreate: with ligatures off, macOS 27's
+// Core Text shapes a CFAttributedStringCreate string some 6x slower, 30us against 5us for a 12-letter line.)
+static CTLineRef make_line_attrs_of(NSString *s, CFDictionaryRef attrs) {
+  NSAttributedString *as = [[NSAttributedString alloc] initWithString:s attributes:(__bridge NSDictionary *)attrs];
   return CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+}
+
+static CTLineRef make_line_with(NSString *s, CTFontRef f, bool no_lig, bool no_autospace) {
+  return make_line_attrs_of(s, (__bridge CFDictionaryRef)make_line_attrs(f, no_lig, no_autospace));
 }
 
 static CTLineRef make_line(NSString *s, CTFontRef f, int style) {
@@ -826,33 +885,17 @@ static void line_char_advances(CTLineRef line, CFIndex len, double *adv) {
 }
 
 
-// make_line's line, its attributes built once while the font and flags stay those of the line before (last_attrs).
-static CTLineRef make_line_cached(CFStringRef s, CTFontRef f, int style) {
-  int flags = (style_no_ligatures(style) ? 1 : 0) | (unspaced() ? 2 : 0);
-  if (f != last_attrs_font || flags != last_attrs_style || !last_attrs) {
-    if (last_attrs) CFRelease(last_attrs);
-    NSMutableDictionary *attrs = [@{
-      (__bridge id)kCTFontAttributeName : (__bridge id)f,
-      (__bridge id)kCTForegroundColorFromContextAttributeName : @YES,
-    } mutableCopy];
-    if (flags & 1) attrs[(__bridge id)kCTLigatureAttributeName] = @0;
-    if (flags & 2) attrs[(__bridge id)kCTLanguageAttributeName] = @"en";
-    last_attrs = (__bridge_retained CFDictionaryRef)[attrs copy];
-    last_attrs_font = f;
-    last_attrs_style = flags;
-  }
-  // (an NSAttributedString, not CFAttributedStringCreate: with ligatures off, macOS 27's Core Text shapes a
-  // CFAttributedStringCreate string some 6x slower, 30us against 5us for a 12-letter line)
-  NSAttributedString *as = [[NSAttributedString alloc] initWithString:(__bridge NSString *)s
-                                                           attributes:(__bridge NSDictionary *)last_attrs];
-  return CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+// make_line's line in fe's font, its attributes built once (line_attrs_for).
+static CTLineRef make_line_cached_entry(CFStringRef s, font_entry *fe, int style) {
+  return make_line_attrs_of((__bridge NSString *)s, line_attrs_for(fe, line_flags(style)));
 }
 
 // Lazily verifies that a code face (`style & 2`) has uniform fixed-width ASCII advances with zero kerning, zero
 // ligatures, and zero contextual glyph substitutions across all 95 printable ASCII characters and common typography /
 // programming-ligature pairs. Once verified (after >= 6 calls so cold one-shot previews pay zero probe cost),
 // pure printable-ASCII + '\n' chunks bypass Core Text completely in O(len).
-static int probe_mono_ascii(bmp_keys *bk, CTFontRef f, int style) {
+static int probe_mono_ascii(bmp_keys *bk, font_entry *fe, int style) {
+  CTFontRef f = fe->font;
   if (!(CTFontGetSymbolicTraits(f) & kCTFontTraitMonoSpace)) {
     bk->mono_ascii_state = 2;
     return 0;
@@ -878,7 +921,7 @@ static int probe_mono_ascii(bmp_keys *bk, CTFontRef f, int style) {
   unichar pu[PROBE_LEN];
   for (int i = 0; i < PROBE_LEN; i++) pu[i] = (unichar)(unsigned char)probe_utf8[i];
   CFStringRef pcf = CFStringCreateWithCharactersNoCopy(NULL, pu, PROBE_LEN, kCFAllocatorNull);
-  CTLineRef pline = make_line_cached(pcf, f, style);
+  CTLineRef pline = make_line_cached_entry(pcf, fe, style);
   int ok = 0;
   CFArrayRef pruns = CTLineGetGlyphRuns(pline);
   if (CFArrayGetCount(pruns) == 1) {
@@ -932,13 +975,14 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   const unichar *u = (const unichar *)text;
   int flags = scan_line_flags(u, len);
   bmp_keys *bk = bmp_for(size, weight, style);
-  CTFontRef f = font_for(size, weight, style);
+  font_entry *fe = font_entry_for(size, weight, style);
+  CTFontRef f = fe->font;
   if ((flags & SCAN_MONO_ASCII) && (style & 2) && !(style & 128)) {
     if (bk->mono_ascii_state == 0) {
       if (bk->shape_calls < 6) {
         bk->shape_calls++;
       } else {
-        probe_mono_ascii(bk, f, style);
+        probe_mono_ascii(bk, fe, style);
       }
     }
     if (bk->mono_ascii_state == 1) {
@@ -966,7 +1010,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   int has_no_room = (flags & SCAN_NO_ROOM) != 0;
   CFStringRef cf_s = CFStringCreateWithCharactersNoCopy(NULL, u, len, kCFAllocatorNull);
   NSString *s = (__bridge NSString *)cf_s;
-  CTLineRef line = make_line_cached(cf_s, f, style);
+  CTLineRef line = make_line_cached_entry(cf_s, fe, style);
   // Reusable frames'-thread scratch buffers:
   // - from[j]: whether any glyph came from character j (0 = part of a preceding ligature -> key -2)
   // - simple[j]: 0 = not 1-to-1 monotonic identity-matrix LTR, 1 = simple (non-ASCII/fallback/run>=254),
@@ -1334,10 +1378,22 @@ static int key_sub(int full_key) {
 - (void)dealloc { free(_px); }
 @end
 
-static MBDrawn *draw_cluster_with(NSString *cluster, CTFontRef f, int style, bool no_lig, bool no_autospace,
-                                  double e_dx, double sub_px, double sc) {
+// The device RGB colour space the pictures are drawn in, made once (immutable: shared by the frames' thread and the
+// queues drawing ahead).
+static CGColorSpaceRef device_rgb_cs(void) {
+  static CGColorSpaceRef cs;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    cs = CGColorSpaceCreateDeviceRGB();
+  });
+  return cs;
+}
+
+// `cluster`'s picture, set with `attrs` (line_attrs_for; their font is what it is drawn from).
+static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs, int style, double e_dx, double sub_px,
+                                        double sc) {
   MBDrawn *d = [MBDrawn new];
-  CTLineRef line = make_line_with(cluster, f, no_lig, no_autospace);
+  CTLineRef line = make_line_attrs_of(cluster, attrs);
   // is it drawn from a color font (emoji)? slanted, from a face with no italic?
   int color = 0, oblique = 0;
   const double slant = 0.2126;  // tan 12°
@@ -1395,8 +1451,8 @@ static MBDrawn *draw_cluster_with(NSString *cluster, CTFontRef f, int style, boo
   }
   size_t bpr = (size_t)pw * 4;
   uint8_t *px = calloc(bpr * ph, 1);
-  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-  CGContextRef ctx = CGBitmapContextCreate(px, pw, ph, 8, bpr, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGContextRef ctx =
+      CGBitmapContextCreate(px, pw, ph, 8, bpr, device_rgb_cs(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
   CGContextScaleCTM(ctx, sc, sc);
   CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
   CGContextSetShouldSmoothFonts(ctx, false);
@@ -1420,13 +1476,26 @@ static MBDrawn *draw_cluster_with(NSString *cluster, CTFontRef f, int style, boo
   d.b = b;
   d.color = color;
   CGContextRelease(ctx);
-  CGColorSpaceRelease(cs);
   CFRelease(line);
   return d;
 }
 
+static MBDrawn *draw_cluster_with(NSString *cluster, CTFontRef f, int style, bool no_lig, bool no_autospace,
+                                  double e_dx, double sub_px, double sc) {
+  NSMutableDictionary *attrs = make_line_attrs(f, no_lig, no_autospace);
+  return draw_cluster_with_attrs(cluster, (__bridge CFDictionaryRef)attrs, style, e_dx, sub_px, sc);
+}
+
 static MBDrawn *draw_cluster(NSString *cluster, CTFontRef f, int style, double e_dx, double sub_px, double sc) {
   return draw_cluster_with(cluster, f, style, style_no_ligatures(style), unspaced() != 0, e_dx, sub_px, sc);
+}
+
+// `cluster`'s picture in the font of `size`, `weight` and `style`, set with that font's attributes as things are now
+// (line_attrs_for: none built again).
+static MBDrawn *draw_cluster_cached(NSString *cluster, double size, int weight, int style, double e_dx, double sub_px,
+                                    double sc) {
+  CFDictionaryRef attrs = line_attrs_for(font_entry_for(size, weight, style), line_flags(style));
+  return draw_cluster_with_attrs(cluster, attrs, style, e_dx, sub_px, sc);
 }
 
 // the glyph drawn last (mb_host_glyph), its picture until it is put in its atlas (mb_host_glyph_put): its key with its
@@ -1469,10 +1538,9 @@ static void place(int full_key, MBDrawn *d) {
 @interface MBAhead : NSObject
 @property(nonatomic) int key;
 @property(nonatomic, copy) NSString *cluster;
-@property(nonatomic, strong) id font;  // a CTFontRef
+// what it is set with (line_attrs_for: immutable, its font in it), held while it is drawn
+@property(nonatomic, strong) NSDictionary *attrs;
 @property(nonatomic) int style;
-@property(nonatomic) BOOL noLig;
-@property(nonatomic) BOOL noAutospace;
 @property(nonatomic) double dx;
 @property(nonatomic) double scale;
 @property(nonatomic) BOOL gone;
@@ -1519,7 +1587,7 @@ static void draw_ahead(MBAhead *a, BOOL first) {
   int s = __builtin_ctz(bit);
   MBDrawn *d;
   @autoreleasepool {
-    d = draw_cluster_with(a.cluster, (__bridge CTFontRef)a.font, a.style, a.noLig, a.noAutospace, a.dx, sub_dx(s), a.scale);
+    d = draw_cluster_with_attrs(a.cluster, (__bridge CFDictionaryRef)a.attrs, a.style, a.dx, sub_dx(s), a.scale);
   }
   pthread_mutex_lock(&ahead_lock);
   a.drawing = (uint8_t)(a.drawing & ~bit);
@@ -1657,10 +1725,8 @@ static BOOL ahead_ask(int k, uint8_t want, uint8_t first, NSMutableArray<MBAhead
   MBAhead *a = [MBAhead new];
   a.key = k;
   a.cluster = texts[k];
-  a.font = (__bridge id)font_for(e->size, e->weight, e->style);
+  a.attrs = (__bridge NSDictionary *)line_attrs_for(font_entry_for(e->size, e->weight, e->style), line_flags(e->style));
   a.style = e->style;
-  a.noLig = style_no_ligatures(e->style);
-  a.noAutospace = unspaced() != 0;
   a.dx = e->dx;
   a.scale = text_scale;
   a.want = want;
@@ -1846,7 +1912,7 @@ static void rasterize(int full_key) {
   glyph_entry *e = &entries[key];
   MBDrawn *d = drawn_ahead(key, sub);
   if (!d) {
-    d = draw_cluster(texts[key], font_for(e->size, e->weight, e->style), e->style, e->dx, sub_dx(sub), text_scale);
+    d = draw_cluster_cached(texts[key], e->size, e->weight, e->style, e->dx, sub_dx(sub), text_scale);
   }
   e->subs_queued |= (uint8_t)(1 << sub);
   uint8_t rest = (uint8_t)(SUB_ALL & ~e->subs_queued);
