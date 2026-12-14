@@ -105,6 +105,9 @@ pub struct Scroll {
   priv mut top_cover : () -> Double
   mut foot_at : Int
   priv mut put_at : Double
+  // (how many times its caller put it somewhere (Scroll::put), shared with those beside it: a page's list on any of them
+  // reads where it is then as it is in its column as counted then, not by its anchor)
+  priv put_rev : signals::Ref[Int]
   priv mut wheel_at : Double
   priv mut keys_at : Double
   priv mut shared : Bool
@@ -213,6 +216,7 @@ pub fn Scroll::beside(self : Scroll) -> Scroll {
     edge: self.edge,
     notch: self.notch,
     settle_off: self.settle_off,
+    put_rev: self.put_rev,
     past: self.past,
     // (scrolled by the hand in any of them: the bar of each told, wherever it is)
     peers_scrolled: self.peers_scrolled,
@@ -291,6 +295,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     top_cover: fn() { 0.0 },
     foot_at: -1,
     put_at: -1.0e9,
+    put_rev: signals::ref_new(0),
     wheel_at: -1.0e9,
     keys_at: -1.0e9,
     shared: false,
@@ -717,7 +722,19 @@ fn Scroll::stopped(self : Scroll, t : Double) -> Double {
 /// Put at `to` (down the column) at the logic's moment of the tree it scrolls in, read as far as it can go as it is
 /// laid out (a list's first place, past what is tucked over its rows; its top again): what it was on by itself stopped
 /// there, no scroll of the hand's (nothing told as scrolled: its bar). Not scrolling in a node yet, there as it comes to.
+///
+/// Where it is put is where it is in what it holds as that is counted now: a page's list (View::scrolls_window) reads
+/// it there, not as moved by as much from where its anchor was, so blocks counted otherwise since they were measured
+/// (`heights_version`) move it none (`put(0.0)`: at its top, its head and all, wherever it was).
 pub fn Scroll::put(self : Scroll, to : Double) -> Unit {
+  self.put_rev.v = self.put_rev.v + 1
+  self.put_quiet(to)
+}
+
+///|
+/// Scroll::put, by what it holds itself (its list put where its anchor says, what is tucked, its foot): not its
+/// caller's put.
+fn Scroll::put_quiet(self : Scroll, to : Double) -> Unit {
   self.caught_v = 0.0
   self.caught_at = -1.0e9
   match self.host {
@@ -759,7 +776,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
     let at = vy - hy + vh - signals::untracked(cover)
     self.tuck_owed = true
     self.tuck_at.set(Some(at))
-    self.put(at)
+    self.put_quiet(at)
   })
   // (said once for the node it scrolls in, however many times what is tucked is made in it)
   match self.tuck_in {
@@ -809,7 +826,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
       return
     }
     match now {
-      (Some(at), Some(room), true, _) if self.tuck_owed && self.at(host.tree) < at - 0.5 && room >= at - 0.5 => self.put(at)
+      (Some(at), Some(room), true, _) if self.tuck_owed && self.at(host.tree) < at - 0.5 && room >= at - 0.5 => self.put_quiet(at)
       _ => ()
     }
   })
@@ -839,7 +856,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
 /// told otherwise, till it is moved: the hand, the wheel, a fling set out from there where it is then, Scroll::stopped),
 /// what it was on by itself stopped (Scroll::put's).
 fn Scroll::to_foot(self : Scroll) -> Unit {
-  self.put(Double::from_bits(0x7ff0000000000000L))
+  self.put_quiet(Double::from_bits(0x7ff0000000000000L))
 }
 
 ///|

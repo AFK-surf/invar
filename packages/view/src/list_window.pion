@@ -2754,6 +2754,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (whether `self.reacts` observed the scroll at a different offset since the last `anchor_put`, so a round-trip scroll
   // that evicts the old anchor and returns to the exact same `anchor_x` still re-anchors onto previously visible rows)
   let scrolled_from_anchor = signals::ref_new(false)
+  // (how many times its caller had put the scroll (Scroll::put, on it or one beside it) as the anchor was last put: put
+  // since, its fill reads where it is (moved since by the hand or the wheel too) as it is in the column as counted then,
+  // not by what it moved by from where the anchor was, which blocks counted otherwise meanwhile (heights_version: what
+  // was measured out of sight forgotten) would carry; put at its top, it is at it, its head and all)
+  let put_seen = signals::ref_new(s.put_rev.v)
   // (an ask put back by the last fill as it was cut short by its foot still going down (the fill's end): not at its
   // foot meanwhile, nothing following it; and the ask so put back, which the hand lets go of)
   let ask_cut = signals::ref_new(false)
@@ -4275,6 +4280,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     anchor_x.v = Some(x)
     scrolled_from_anchor.v = false
+    // (where the caller put it taken by the anchor now)
+    put_seen.v = s.put_rev.v
     anchor_keys.v = all.col.keys
     anchor_base.v = anchor.v
     anchor_base_start.v = anchor_start.v
@@ -4439,6 +4446,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     anchor_else_h.clear()
     anchor_start.v = Option::None
     anchor_x.v = Some(signals::untracked(at))
+    put_seen.v = s.put_rev.v
     top_came.v = true
     top_rev.v = top_rev.v + 1
   }
@@ -5622,6 +5630,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if !row_holds {
       row_hand_moved.v = false
     }
+    let put_by_caller = put_seen.v != s.put_rev.v
+    put_seen.v = s.put_rev.v
     let mut held = (s.held || row_holds) && s.at_foot()
     let mut follows_foot = signals::untracked(follows) && s.at_foot() && !held
     // (the anchor as the scroll moved it since; none yet, where the scroll is)
@@ -5640,6 +5650,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       match (held_at(all), anchor_x.v) {
         // (held at its foot: where it was put, the scroll saying nothing of a move)
         // (held at its foot: where it was put, the scroll saying nothing of a move)
+        // (put by its caller since: where it is now in the column as it is counted now)
+        _ if put_by_caller => fresh()
         (Some((i, off)), Some(_)) if held => (i, off)
         (Some((i, off)), Some(was)) => (i, off + (x - was))
         _ => fresh()
@@ -7014,16 +7026,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         // (held where it is at its foot: put there once what it holds has grown under it, its foot further down now;
         // till then at its foot as it was)
         if top < dmax(0.0, whole_now() - vh) - 0.5 {
-          s.put(top)
+          s.put_quiet(top)
         }
       } else if !follows_foot && s.at_foot() {
         // (held by what was pressed, off its foot from where it was there)
-        s.put(top)
+        s.put_quiet(top)
       } else if !follows_foot && (top - x).abs() > 0.000001 {
         if s.as_list && !asked {
           s.grew_above(top - x)
         } else {
-          s.put(top)
+          s.put_quiet(top)
         }
       }
       if asked || follows_foot || to_end || s.at_foot() || prefetch_last_x.v is Option::None {
