@@ -79,27 +79,18 @@ impl collections::MapKey for NodeId {
 #derive(Eq)
 pub struct Look {
   pub mut ground : Int64
-  pub mut ground_over : Int64
   pub mut ink : Int64
   pub mut words : String
-  pub mut words_drawn : Option[String]
   pub mut words_look : WordsLook
   pub mut edge : (Double, Int64)
-  // (the picture it draws and how: View::image and the others of it, shared with every look that draws none until it
-  // is said, Look::image_mut)
-  priv mut image_part : LookImage
   // (whether it is a node's own, false only in `default_look` (Node::look_mut), and its yes-or-no looks: Look::clips
-  // and the others, one bit each, a field of its own each took a word)
-  priv mut bits : Int
+  // and the others, one bit each in bits 0..7; Look::words_tabular in bits 8..9 (0 none, 1 Some(false), 2 Some(true));
+  // Look::words_face, signed, in bits 32..63: nine words in all, one 96-byte block)
+  priv mut bits : Int64
   pub mut radius : Double
   pub mut alpha : Double
-  pub mut dx : Double
-  pub mut dy : Double
-  pub mut scale : Double
-  pub mut pivot : Pivot
-  pub mut words_tabular : Option[Bool]
-  // (the face of its words from the nearest of what holds it that said one, View::words_face: 0 none)
-  pub mut words_face : Int
+  // (what most looks leave at their defaults, Look::extra_mut: its ground over, words drawn, picture, dx, dy, scale,
+  // pivot and the rest, shared with every look that says none of them)
   priv mut extra_part : LookExtra
 }
 ///|
@@ -190,11 +181,11 @@ pub fn Content::draws(self : Content) -> Bool {
 /// runs, what is drawn of its words): Content's `draws_any`.
 fn look_draws_any(l : Look, hosted : Bool, ring : (Double, Double, Int64)) -> Bool {
   (l.ground & 0xFFL) != 0L ||
-  (l.ground_over & 0xFFL) != 0L ||
+  (l.ground_over() & 0xFFL) != 0L ||
   (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
   ring.0 < 0.0 ||
   (ring.0 > 0.0 && (ring.2 & 0xFFL) != 0L) ||
-  l.image_part.image is Some(_) ||
+  l.image_part().image is Some(_) ||
   l.words != "" ||
   !l.extra_part.rects.is_empty() ||
   !l.extra_part.shapes.is_empty() ||
@@ -206,7 +197,7 @@ fn look_draws_any(l : Look, hosted : Bool, ring : (Double, Double, Int64)) -> Bo
   l.extra_part.shadow.0 > 0.0 ||
   hosted ||
   !l.extra_part.runs.is_empty() ||
-  l.words_drawn is Some(_)
+  l.words_drawn() is Some(_)
 }
 
 ///|
@@ -3251,7 +3242,7 @@ fn Tree::drawn_stale_from(self : Tree, at : Int) -> Unit {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.look.pivot.drawn() && !n.draw_flag(draw_box_stale) {
+    if n.look.pivot().drawn() && !n.draw_flag(draw_box_stale) {
       n.set_draw_flag(draw_box_stale, true)
       self.place_marked_at(i)
     }
@@ -3298,8 +3289,8 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true) -> Unit {
   }
   // (where it is drawn off in what holds it, as it changes, whatever else of its place was told before: the middle of
   // what each that holds it draws, not its own)
-  let ox = n.look.dx + n.motion.moved.0 + n.motion.flip_across.0
-  let oy = n.look.dy + n.motion.moved.1 + n.motion.flip_in.0
+  let ox = n.look.dx() + n.motion.moved.0 + n.motion.flip_across.0
+  let oy = n.look.dy() + n.motion.moved.1 + n.motion.flip_in.0
   let sx = n.look.extra_part.sx
   let sy = n.look.extra_part.sy
   let prev = n.motion.drawn_off
@@ -7261,13 +7252,13 @@ fn Tree::moved_of(self : Tree, n : Node) -> (Double, Double) {
 /// placed): its offset, its shift by how big it is laid out, and how far what moves it by that moved it as it was
 /// placed (View::moved_by).
 fn off_x(n : Node) -> Double {
-  n.look.dx + n.look.extra_part.sx * n.flex.width + n.motion.moved.0 + n.motion.flip_across.0
+  n.look.dx() + n.look.extra_part.sx * n.flex.width + n.motion.moved.0 + n.motion.flip_across.0
 }
 
 ///|
 /// How far node `n` is drawn off where it is laid out down (off_x's other).
 fn off_y(n : Node) -> Double {
-  n.look.dy + n.look.extra_part.sy * n.flex.height + n.motion.moved.1 + n.motion.flip_in.0
+  n.look.dy() + n.look.extra_part.sy * n.flex.height + n.motion.moved.1 + n.motion.flip_in.0
 }
 
 ///|
@@ -7277,7 +7268,7 @@ fn Tree::off_now(self : Tree, n : Node) -> (Double, Double) {
   let (mx, my) = self.moved_of(n)
   // (and as far as a column scrolls it now: Node's scroll_off)
   let (sx, sy) = self.scroll_off_now(n)
-  (n.look.dx + n.look.extra_part.sx * n.flex.width + mx + sx, n.look.dy + n.look.extra_part.sy * n.flex.height + my + sy)
+  (n.look.dx() + n.look.extra_part.sx * n.flex.width + mx + sx, n.look.dy() + n.look.extra_part.sy * n.flex.height + my + sy)
 }
 
 ///|
@@ -7409,15 +7400,15 @@ pub fn Tree::fades_smooth_of(self : Tree, id : NodeId) -> Bool {
 /// Tree::pivot_held_side).
 fn Tree::pivot_of(self : Tree, at : Int, w : Double, h : Double) -> (Double, Double) {
   let n = self.nodes[at]
-  guard n.look.pivot.drawn() else { return n.pivot_at(w, h) }
+  guard n.look.pivot().drawn() else { return n.pivot_at(w, h) }
   if n.draw_flag(draw_box_stale) {
     let words = signals::ref_new(0)
-    n.drawn_box = self.drawn_box_of(at, lines=n.look.pivot is Pivot::DrawnSide(_), words=words)
+    n.drawn_box = self.drawn_box_of(at, lines=n.look.pivot() is Pivot::DrawnSide(_), words=words)
     n.set_drawn_words(words.v)
     n.set_draw_flag(draw_box_stale, false)
   }
   let (x0, y0, x1, y1) = n.drawn_box
-  match n.look.pivot {
+  match n.look.pivot() {
     // (DrawnSide: down, its share of its height, whatever is drawn)
     // (DrawnSide: down, its share of its height, whatever is drawn)
     Pivot::DrawnSide(fy) => (self.drawn_side_of_box(at, w, x0, x1, n.motion.drawn_words), fy * h)
@@ -7651,10 +7642,10 @@ fn draws_of(n : Node) -> Bool {
   let l = n.look
   // (a ground of no opacity draws nothing: ui's paint of it, an old view's box's grounded)
   (l.ground & 0xFFL) != 0L ||
-  (l.ground_over & 0xFFL) != 0L ||
+  (l.ground_over() & 0xFFL) != 0L ||
   (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
   (l.extra_part.ring.0 > 0.0 && (l.extra_part.ring.2 & 0xFFL) != 0L) ||
-  l.image_part.image is Some(_) ||
+  l.image_part().image is Some(_) ||
   l.words != "" ||
   !l.extra_part.runs.is_empty() ||
   !l.extra_part.rects.is_empty() ||
@@ -7671,7 +7662,7 @@ fn words_alone(n : Node) -> Bool {
   (l.words != "" || !l.extra_part.runs.is_empty()) &&
   (l.ground & 0xFFL) == 0L &&
   !(l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) &&
-  l.image_part.image is Option::None &&
+  l.image_part().image is Option::None &&
   l.extra_part.rects.is_empty() &&
   l.extra_part.shapes.is_empty() &&
   l.extra_part.lines.is_empty() &&
@@ -7942,7 +7933,7 @@ fn Tree::grown_cut_at(self : Tree, at : Int) -> Double {
   if less > 0.0 &&
   (utf16::len(n.look.words) > 0 ||
     n.look.extra_part.runs.length() > 0 ||
-    n.look.image_part.image is Some(_) ||
+    n.look.image_part().image is Some(_) ||
     n.look.extra_part.shapes.length() > 0) &&
   !collections::arr_iter(n.kids()).any(fn(k) { self.nodes[k].live }) {
     less
@@ -8111,7 +8102,7 @@ fn Tree::rows_laid_y(self : Tree, at : Int) -> Double {
     if !m.slot() {
       y = y + m.flex.top
       if m.parent >= 0 && self.nodes[m.parent].scroll_held() == i {
-        y = y + m.look.dy + self.scroll_off_y_now(m)
+        y = y + m.look.dy() + self.scroll_off_y_now(m)
       }
     }
     i = m.parent
@@ -8520,9 +8511,9 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
       n.set_look_scale_peak(d)
     }
     // (grown about another point: what it draws worked out afresh for the middle of it, where it says so)
-    if n.look.pivot != about {
+    if n.look.pivot() != about {
       n.set_draw_flag(draw_box_stale, true)
-      let was_drawn = n.look.pivot.drawn()
+      let was_drawn = n.look.pivot().drawn()
       let now_drawn = about.drawn()
       if was_drawn != now_drawn {
         self.tree.drawn_pivots_add(if now_drawn { 1 } else { -1 })
@@ -8921,7 +8912,7 @@ fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
-    if n.look.pivot.drawn() {
+    if n.look.pivot().drawn() {
       return true
     }
     i = n.parent
@@ -12359,7 +12350,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.input.said is Some(_) || n.hosted() || n.scroll_held() >= 0 {
     self.kids_seek_invalidate()
   }
-  if n.look.pivot.drawn() { self.drawn_pivots_add(-1) }
+  if n.look.pivot().drawn() { self.drawn_pivots_add(-1) }
   if n.input.bit(input_behind) { self.behind_set -= 1 }
   if n.input.bit(input_transitions_only) { self.transitions_only_set -= 1 }
   // clear quiet_cycles side-table entry on let_go_at
@@ -12528,9 +12519,9 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   if n.input.said is Some(_) || n.hosted() || n.scroll_held() >= 0 {
     self.kids_seek_invalidate()
   }
-  if n.look.pivot.drawn() {
+  if n.look.pivot().drawn() {
     self.drawn_pivots_add(-1)
-    if n.look.owned() { n.look.pivot = Pivot::At(0.5, 0.5) }
+    if n.look.owned() { n.look.set_pivot(Pivot::At(0.5, 0.5)) }
   }
   if n.input.bit(input_behind) {
     self.behind_set -= 1
@@ -18179,18 +18170,18 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   if laid {
     self.work.laid = self.work.laid + 1
     // (laid out anew: what it holds may be laid out otherwise, the middle of what it draws with it)
-    if n.look.pivot.drawn() {
+    if n.look.pivot().drawn() {
       n.set_draw_flag(draw_box_stale, true)
     }
   }
   // (where it says shorter words, cuts in the middle, or drew some: what it draws decided anew, its own where it says none now)
   // (one drawing between what it lays out or joining it: told where they stand now (Tree::holders_told), read with the
   // rest, a node holding none paying nothing more)
-  if laid && (n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle | input_holder) || n.look.words_drawn is Some(_) || n.look.extra_part.runs_drawn is Some(_)) {
+  if laid && (n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle | input_holder) || n.look.words_drawn() is Some(_) || n.look.extra_part.runs_drawn is Some(_)) {
     if n.input.bit(input_holder) {
       self.holder_due(at)
     }
-    if n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle) || n.look.words_drawn is Some(_) || n.look.extra_part.runs_drawn is Some(_) {
+    if n.motion.shorter.length() > 0 || n.input.bit(input_cut_middle) || n.look.words_drawn() is Some(_) || n.look.extra_part.runs_drawn is Some(_) {
       self.shorter_in(at)
     }
   }
@@ -18248,8 +18239,8 @@ fn Tree::with_measuring_words[T](self : Tree, at : Int, f : () -> T) -> T {
   let look = self.nodes[at].look
   let prev_tabular = self.measuring_tabular
   let prev_face = self.measuring_face
-  self.measuring_tabular = look.words_tabular
-  self.measuring_face = look.words_face
+  self.measuring_tabular = look.words_tabular()
+  self.measuring_face = look.words_face()
   let r = f()
   self.measuring_tabular = prev_tabular
   self.measuring_face = prev_face
@@ -18737,7 +18728,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
       shown = Some(words_middle_cut(n.look.words, fits))
     }
   }
-  if shown != n.look.words_drawn {
+  if shown != n.look.words_drawn() {
     n.set_look_words_drawn(shown)
     self.look_marked_at(at)
   }
@@ -18828,8 +18819,8 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   let w = n.flex.width
   let h = n.flex.height
   let g = self.pixel_grid
-  let mut dx = n.look.dx
-  let mut dy = n.look.dy
+  let mut dx = n.look.dx()
+  let mut dy = n.look.dy()
   if g > 0.0 && n.input.bit(input_offset_snap) && (dx != 0.0 || dy != 0.0) {
     dx = (dx * g + 0.5).floor() / g
     dy = (dy * g + 0.5).floor() / g
@@ -18857,7 +18848,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     let (x0, _, x1, _) = self.drawn_box_of(at, lines=true, words=words)
     px = self.drawn_side_of_box(at, w, x0, x1, words.v)
   } else {
-    match n.look.pivot {
+    match n.look.pivot() {
       Pivot::At(fx, fy) => {
         px = fx * w
         py = fy * h
@@ -20670,7 +20661,7 @@ fn node_unfolded_with_turn(
     None => {
       let look = n.look
       let ext = look.extra_part
-      let img = look.image_part
+      let img = look.image_part()
       let ring = if n.draw_flag(content_focused) {
         match ext.focus_ring {
           Some(r) => r
@@ -20686,7 +20677,7 @@ fn node_unfolded_with_turn(
         w: n.lw * s,
         h: h,
         alpha: a,
-        ground: blend_ground(look.ground, look.ground_over),
+        ground: blend_ground(look.ground, look.ground_over()),
         ink: look.ink,
         words: look.words,
         rects: ext.rects,
@@ -20729,8 +20720,8 @@ fn node_unfolded_with_turn(
         words_rtl: look.words_rtl(),
         words_breaks: look.words_breaks(),
         words_optical: look.words_optical(),
-        words_tabular: look.words_tabular,
-        words_face: look.words_face,
+        words_tabular: look.words_tabular(),
+        words_face: look.words_face(),
         glyphs_said: ext.glyphs_said,
         ellipsis_past: ext.ellipsis_past,
         picture: ext.picture,
@@ -20993,7 +20984,7 @@ pub fn Tree::each_drawn_held_box(
         f(
           id, holder, self.presses_said(id.at),
           x, y, n.lw * s, dh, a, s,
-          blend_ground(look.ground, look.ground_over), look.edge.0, look.edge.1, look.radius * s, corners,
+          blend_ground(look.ground, look.ground_over()), look.edge.0, look.edge.1, look.radius * s, corners,
           ext.glass, look.clips(), n.hosted(),
           look.words, look.words_look, look.words_breaks(), look.ink,
         )
@@ -24651,7 +24642,7 @@ fn tree_drawn_box_of_take(box_cap : Array[Double], end_laid_cap : signals::Ref[B
   let side = if lines_cap && side == 0 && p >= 0 && !m.slot() { self_cap_2.laid_side(p, i) } else { side }
   let draws = draws_of(m)
   m.set_draw_flag(draw_box_own, draws)
-  m.set_drawn_off((m.look.dx + m.motion.moved.0 + m.motion.flip_across.0, m.look.dy + m.motion.moved.1 + m.motion.flip_in.0, m.look.extra_part.sx, m.look.extra_part.sy))
+  m.set_drawn_off((m.look.dx() + m.motion.moved.0 + m.motion.flip_across.0, m.look.dy() + m.motion.moved.1 + m.motion.flip_in.0, m.look.extra_part.sx, m.look.extra_part.sy))
   if draws && m.flex.width > 0.0 && m.flex.height > 0.0 {
     // (lines: one that draws only words draws its lines across, not its box: as wide as the widest, at its start, in
     // its middle, or right to left at its end, as its words stand)
@@ -24747,29 +24738,162 @@ fn view_while_active_every_schedule_at(active_cap : signals::Ref[Bool], cancel_c
 }
 
 ///|
-let look_owned : Int = 1
-let look_clips : Int = 2
-let look_words_center : Int = 4
-let look_words_breaks : Int = 8
-let look_words_optical : Int = 16
-let look_words_middle : Int = 32
-let look_words_inset : Int = 64
-let look_words_rtl : Int = 128
+let look_owned : Int64 = 1L
+let look_clips : Int64 = 2L
+let look_words_center : Int64 = 4L
+let look_words_breaks : Int64 = 8L
+let look_words_optical : Int64 = 16L
+let look_words_middle : Int64 = 32L
+let look_words_inset : Int64 = 64L
+let look_words_rtl : Int64 = 128L
+
+// (Look::words_tabular, in bits 8..9 of its `bits`: 0 none, 1 Some(false), 2 Some(true))
+let look_tabular_shift : Int = 8
+let look_tabular_mask : Int64 = 0x300L
+let look_tabular_no : Option[Bool] = Some(false)
+let look_tabular_yes : Option[Bool] = Some(true)
 
 ///|
 fn Look::owned(self : Look) -> Bool {
-  (self.bits & look_owned) != 0
+  (self.bits & look_owned) != 0L
 }
 
 ///|
-fn Look::set_bit(self : Look, b : Int, value : Bool) -> Unit {
+fn Look::set_bit(self : Look, b : Int64, value : Bool) -> Unit {
   self.bits = if value { self.bits | b } else { self.bits & b.lnot() }
 }
 
 ///|
+/// Whether its words shape digits all one width (View::words_tabular): none where it says nothing of it.
+pub fn Look::words_tabular(self : Look) -> Option[Bool] {
+  let code = (self.bits & look_tabular_mask) >> look_tabular_shift
+  if code == 0L {
+    Option::None
+  } else if code == 1L {
+    look_tabular_no
+  } else {
+    look_tabular_yes
+  }
+}
+
+///|
+pub fn Look::set_words_tabular(self : Look, v : Option[Bool]) -> Unit {
+  let code = match v {
+    Some(true) => 2L
+    Some(false) => 1L
+    Option::None => 0L
+  }
+  self.bits = (self.bits & look_tabular_mask.lnot()) | (code << look_tabular_shift)
+}
+
+///|
+/// The face of its words from the nearest of what holds it that said one (View::words_face): 0 none.
+pub fn Look::words_face(self : Look) -> Int {
+  unpack_hi(self.bits)
+}
+
+///|
+pub fn Look::set_words_face(self : Look, v : Int) -> Unit {
+  self.bits = pack_set_hi(self.bits, v)
+}
+
+///|
+/// Its ground drawn over what it holds (0: none).
+pub fn Look::ground_over(self : Look) -> Int64 {
+  self.extra_part.ground_over
+}
+
+///|
+pub fn Look::set_ground_over(self : Look, v : Int64) -> Unit {
+  if v != 0L || !physical_equal(self.extra_part, default_look_extra) {
+    self.extra_mut().ground_over = v
+  }
+}
+
+///|
+/// Its words as drawn where they are cut short (none: as said).
+pub fn Look::words_drawn(self : Look) -> Option[String] {
+  self.extra_part.words_drawn
+}
+
+///|
+pub fn Look::set_words_drawn(self : Look, v : Option[String]) -> Unit {
+  if v is Some(_) || !physical_equal(self.extra_part, default_look_extra) {
+    self.extra_mut().words_drawn = v
+  }
+}
+
+///|
+/// How far it is drawn off where it is laid out, across.
+pub fn Look::dx(self : Look) -> Double {
+  self.extra_part.dx
+}
+
+///|
+pub fn Look::set_dx(self : Look, v : Double) -> Unit {
+  if v.to_bits() != 0L || !physical_equal(self.extra_part, default_look_extra) {
+    self.extra_mut().dx = v
+  }
+}
+
+///|
+/// How far it is drawn off where it is laid out, down.
+pub fn Look::dy(self : Look) -> Double {
+  self.extra_part.dy
+}
+
+///|
+pub fn Look::set_dy(self : Look, v : Double) -> Unit {
+  if v.to_bits() != 0L || !physical_equal(self.extra_part, default_look_extra) {
+    self.extra_mut().dy = v
+  }
+}
+
+///|
+/// How much bigger it is drawn than laid out, about its pivot.
+pub fn Look::scale(self : Look) -> Double {
+  self.extra_part.scale
+}
+
+///|
+pub fn Look::set_scale(self : Look, v : Double) -> Unit {
+  if v.to_bits() != look_scale_one_bits || !physical_equal(self.extra_part, default_look_extra) {
+    self.extra_mut().scale = v
+  }
+}
+
+///|
+/// Where in it it is scaled about.
+pub fn Look::pivot(self : Look) -> Pivot {
+  self.extra_part.pivot
+}
+
+///|
+pub fn Look::set_pivot(self : Look, v : Pivot) -> Unit {
+  if !pivot_is_middle(v) || !physical_equal(self.extra_part, default_look_extra) {
+    self.extra_mut().pivot = v
+  }
+}
+
+///|
+let look_scale_one_bits : Int64 = (1.0).to_bits()
+
+///|
+/// Whether it is the pivot every look has until it says one, `Pivot::At(0.5, 0.5)`, bit for bit.
+fn pivot_is_middle(v : Pivot) -> Bool {
+  match v {
+    Pivot::At(x, y) => x.to_bits() == look_half_bits && y.to_bits() == look_half_bits
+    _ => false
+  }
+}
+
+///|
+let look_half_bits : Int64 = (0.5).to_bits()
+
+///|
 /// Whether what it holds is cut to its box (View::clips).
 pub fn Look::clips(self : Look) -> Bool {
-  (self.bits & look_clips) != 0
+  (self.bits & look_clips) != 0L
 }
 
 ///|
@@ -24780,7 +24904,7 @@ pub fn Look::set_clips(self : Look, value : Bool) -> Unit {
 ///|
 /// Whether its words read as a paragraph right to left and stand at its right (View::dir).
 pub fn Look::words_rtl(self : Look) -> Bool {
-  (self.bits & look_words_rtl) != 0
+  (self.bits & look_words_rtl) != 0L
 }
 
 ///|
@@ -24791,7 +24915,7 @@ pub fn Look::set_words_rtl(self : Look, value : Bool) -> Unit {
 ///|
 /// Whether its words are centred in their lines.
 pub fn Look::words_center(self : Look) -> Bool {
-  (self.bits & look_words_center) != 0
+  (self.bits & look_words_center) != 0L
 }
 
 ///|
@@ -24802,7 +24926,7 @@ pub fn Look::set_words_center(self : Look, value : Bool) -> Unit {
 ///|
 /// Whether its words break where a line is too narrow for a word.
 pub fn Look::words_breaks(self : Look) -> Bool {
-  (self.bits & look_words_breaks) != 0
+  (self.bits & look_words_breaks) != 0L
 }
 
 ///|
@@ -24815,12 +24939,12 @@ pub fn Look::set_words_breaks(self : Look, value : Bool) -> Unit {
 /// none of 0, kept as each says it, View::apply_padding) or stands its words in the middle (View::words_middle). A box
 /// with neither has its words where they always were, read by one test of a bit (Tree::words_frame, ui's view_made).
 pub fn Look::words_framed(self : Look) -> Bool {
-  (self.bits & (look_words_inset | look_words_middle)) != 0
+  (self.bits & (look_words_inset | look_words_middle)) != 0L
 }
 
 ///|
 fn Look::words_inset(self : Look) -> Bool {
-  (self.bits & look_words_inset) != 0
+  (self.bits & look_words_inset) != 0L
 }
 
 ///|
@@ -24831,7 +24955,7 @@ fn Look::set_words_inset(self : Look, value : Bool) -> Unit {
 ///|
 /// Whether its own words stand in the middle of its content box's height (View::words_middle).
 pub fn Look::words_middle(self : Look) -> Bool {
-  (self.bits & look_words_middle) != 0
+  (self.bits & look_words_middle) != 0L
 }
 
 ///|
@@ -24842,7 +24966,7 @@ pub fn Look::set_words_middle(self : Look, value : Bool) -> Unit {
 ///|
 /// Whether its words are set optically (their side bearings trimmed).
 pub fn Look::words_optical(self : Look) -> Bool {
-  (self.bits & look_words_optical) != 0
+  (self.bits & look_words_optical) != 0L
 }
 
 ///|

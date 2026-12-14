@@ -692,7 +692,7 @@ fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double
   let (_, _, fo, _) = self.motion.flip_in
   // compose morph_overlay scale
   let ov_s = if with_overlay { self.motion.overlay_scale } else { 1.0 }
-  let s = self.look.scale * ov_s * fo
+  let s = self.look.scale() * ov_s * fo
   let most = self.look.extra_part.scale_shift
   if most > 0.0 && fo == 1.0 && s != 1.0 {
     let far = dmax(dmax(px, w - px), dmax(py, h - py))
@@ -708,7 +708,7 @@ fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double
 /// Where node `self` is drawn bigger or smaller about, in points where it is its own, laid out `w` by `h`.
 fn Node::pivot_at(self : Node, w : Double, h : Double) -> (Double, Double) {
   // (matched one after the other, no pair made: asked of every node drawn turned or scaled, each frame)
-  match self.look.pivot {
+  match self.look.pivot() {
     Pivot::At(x, y) => (x * w, y * h)
     Pivot::Drawn => (0.5 * w, 0.5 * h)
     Pivot::DrawnSide(y) => (0.5 * w, y * h)
@@ -898,7 +898,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
       continue
     }
     let rl = n.look.extra_part.runs_look
-    let mut hit = n.look.words_face == face
+    let mut hit = n.look.words_face() == face
     if !hit {
       match rl.cjk {
         Some(ov) if ov.face == face => hit = true

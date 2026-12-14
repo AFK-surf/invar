@@ -174,7 +174,7 @@ pub fn View::words_face_now(self : View) -> Option[Int] {
 /// The face its words are set in as it is now (View::words_face_now, as its words follow it): 0 none.
 pub fn View::words_face_said(self : View) -> Int {
   guard self.live() is Some(n) else { return 0 }
-  n.look.words_face
+  n.look.words_face()
 }
 
 ///|
@@ -192,7 +192,7 @@ fn View::words_face_followed(self : View, loc : String) -> Unit {
     return
   }
   self.bind(loc=loc, .WordsFace, Live::By(fn() { self.words_face_now().unwrap_or(0) }), .Both, fn(f) {
-    if self.tree.nodes[self.at].look.words_face != f {
+    if self.tree.nodes[self.at].look.words_face() != f {
       self.tree.nodes[self.at].set_look_words_face(f)
       self.words_told()
       if self.tree.nodes[self.at].motion.shorter.length() > 0 {

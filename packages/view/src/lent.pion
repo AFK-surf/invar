@@ -232,7 +232,7 @@ fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : 
   n.look.extra_part.rects.length() > 0 ||
   n.look.extra_part.shapes.length() > 0 ||
   n.look.extra_part.lines.length() > 0 ||
-  n.look.image_part.image is Some(_) ||
+  n.look.image_part().image is Some(_) ||
   n.look.extra_part.picture is Some(_)
   guard shows else { return }
   let (x, y, w, h) = v.rect()

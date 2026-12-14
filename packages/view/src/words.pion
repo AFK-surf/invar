@@ -814,7 +814,7 @@ pub fn Tree::words_ink_again(self : Tree) -> Unit {
     return
   }
   for at, n in self.nodes {
-    if n.live && n.look.ink < 0L && (n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn is Some(_)) {
+    if n.live && n.look.ink < 0L && (n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn() is Some(_)) {
       self.look_marked_at(at)
     }
   }
@@ -1042,7 +1042,7 @@ pub fn View::words_tabular(self : View, into on : Live[Option[Bool]], loc~ : Str
 /// Whether its words shape digits all one width as it is said now (View::words_tabular).
 pub fn View::words_tabular_now(self : View) -> Option[Bool] {
   guard self.live() is Some(n) else { return Option::None }
-  n.look.words_tabular
+  n.look.words_tabular()
 }
 
 ///|

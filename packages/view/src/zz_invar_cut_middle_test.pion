@@ -111,7 +111,7 @@ test "View::cut_middle: Tree::shorter_in computes middle truncation from laid-ou
 
   // Narrow layout (140px = 14 clusters): middle-truncated preserving `.png`
   t.frame(140.0, 40.0, now=10.0)
-  match t.nodes[label_at].look.words_drawn {
+  match t.nodes[label_at].look.words_drawn() {
     Some(shown) => {
       debug_assert(
         shown.starts_with("qua") && shown.contains("\u{2026}") && shown.ends_with(".png") && cluster_count(shown) <= 14,
@@ -124,7 +124,7 @@ test "View::cut_middle: Tree::shorter_in computes middle truncation from laid-ou
   // Disabling cut_middle clears words_drawn
   enable.set(false)
   t.frame(140.0, 40.0, now=20.0)
-  match t.nodes[label_at].look.words_drawn {
+  match t.nodes[label_at].look.words_drawn() {
     None => ()
     Some(s) => debug_assert(false, "disabling cut_middle must clear words_drawn, got: " + s)
   }
@@ -133,7 +133,7 @@ test "View::cut_middle: Tree::shorter_in computes middle truncation from laid-ou
   enable.set(true)
   box_w.set(400.0)
   t.frame(400.0, 40.0, now=30.0)
-  match t.nodes[label_at].look.words_drawn {
+  match t.nodes[label_at].look.words_drawn() {
     None => ()
     Some(s) => debug_assert(false, "wide layout fitting full words must not truncate, got: " + s)
   }

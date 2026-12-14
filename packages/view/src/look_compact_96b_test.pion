@@ -1,0 +1,277 @@
+// What a look holds in place: nine words (one 96-byte block), the rest in its LookExtra, shared until said.
+
+fn compact_tree(make : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    make(root)
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+fn compact_one() -> (Tree, Node) {
+  let held : Array[View] = []
+  let t = compact_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(Is(Some(10.0))).height(Is(Some(10.0)))
+    })
+  })
+  (t, t.nodes[held[0].at])
+}
+
+fn same_bits(a : Double, b : Double) -> Bool {
+  a.to_bits() == b.to_bits()
+}
+
+let compact_flag_bits : Array[Int64] = [
+  look_owned, look_clips, look_words_center, look_words_breaks, look_words_optical, look_words_middle, look_words_inset,
+  look_words_rtl,
+]
+
+test "look compact: nine words in place, every one named (a field added or taken away fails to build here)" {
+  let l = Look::{
+    ground: 0L,
+    ink: 0L,
+    words: "",
+    words_look: words_plain,
+    edge: (0.0, 0L),
+    bits: 0L,
+    radius: 0.0,
+    alpha: 1.0,
+    extra_part: default_look_extra,
+  }
+  debug_assert(l == Look::fresh() && l == pristine_look, "the nine in place are the whole look")
+  debug_assert(physical_equal(Look::fresh().extra_part, default_look_extra), "a fresh look shares the extra part")
+  debug_assert(default_look_extra.holds_defaults() && pristine_look_extra.holds_defaults(), "shared extras hold defaults")
+  debug_assert(physical_equal(default_look_extra.image_part, no_look_image), "shared extra draws no picture")
+  debug_assert(
+    l.ground_over() == 0L && l.words_drawn() is Option::None && same_bits(l.dx(), 0.0) && same_bits(l.dy(), 0.0) &&
+    same_bits(l.scale(), 1.0) &&
+    l.pivot() == Pivot::At(0.5, 0.5) &&
+    l.words_tabular() is Option::None &&
+    l.words_face() == 0,
+    "defaults read through",
+  )
+}
+
+test "look compact: words_face round-trips in the high half, never touching the flags or words_tabular" {
+  let faces = [0, -1, -2, 42, 2147483647, -2147483648, 0]
+  let tabs : Array[Option[Bool]] = [Option::None, Some(false), Some(true)]
+  for mask in 0..<256 {
+    if mask % 37 != 0 && mask != 255 {
+      continue
+    }
+    for tab in tabs {
+      let l = Look::fresh()
+      for i, b in compact_flag_bits {
+        l.set_bit(b, (mask >> i) % 2 == 1)
+      }
+      l.set_words_tabular(tab)
+      let low = l.bits & 0xFFFFFFFFL
+      for f in faces {
+        l.set_words_face(f)
+        debug_assert(l.words_face() == f, "face " + f.to_string() + " read back")
+        debug_assert((l.bits & 0xFFFFFFFFL) == low, "face " + f.to_string() + " leaves the low half as it was")
+        debug_assert(l.words_tabular() == tab, "tabular kept beside face " + f.to_string())
+        for i, b in compact_flag_bits {
+          debug_assert(((l.bits & b) != 0L) == ((mask >> i) % 2 == 1), "flag " + i.to_string() + " kept")
+        }
+      }
+      debug_assert(l.bits == low, "face 0 again: the high half all clear")
+      // (tabular written after a face: the face kept)
+      l.set_words_face(-2147483648)
+      for t2 in tabs {
+        l.set_words_tabular(t2)
+        debug_assert(l.words_tabular() == t2 && l.words_face() == -2147483648, "tabular over a face")
+      }
+      debug_assert(physical_equal(l.extra_part, default_look_extra), "none of it makes an extra part")
+    }
+  }
+}
+
+test "look compact: a plain styled node (ground, ink, words, radius, edge, alpha, face, tabular) makes no extra part" {
+  let held : Array[View] = []
+  let t = compact_tree(fn(root : View) {
+    let _ = root.words_face(Is(Some(5)))
+    for i in 0..<3 {
+      root.box(fn(b : View) {
+        held.push(b)
+        let _ = b
+          .width(Is(Some(120.0)))
+          .height(Is(Some(30.0)))
+          .ground(Is(0x112233FFL + i.to_int64()))
+          .radius(Is(6.0))
+          .edge(Is((1.0, 0x000000FFL)))
+          .alpha(Is(0.5))
+          .words(Is("row " + i.to_string()), ink=0x222222FFL)
+      })
+    }
+  })
+  for v in held {
+    let n = t.nodes[v.at]
+    debug_assert(n.look.owned() && n.look.words_face() == 5, "own look, face said")
+    debug_assert(physical_equal(n.look.extra_part, default_look_extra), "no extra part for a plain styled node")
+  }
+  // (every write at its default, straight through the node: still none)
+  let n = t.nodes[held[0].at]
+  n.set_look_ground(0x445566FFL)
+  n.set_look_ink(0x010203FFL)
+  n.set_look_words("again")
+  n.set_look_words_look(words_plain.with_size(20.0))
+  n.set_look_edge((2.0, 0xFFL))
+  n.set_look_radius(3.0)
+  n.set_look_alpha(0.25)
+  n.set_look_words_tabular(Some(true))
+  n.set_look_words_face(-7)
+  n.set_look_dx(0.0)
+  n.set_look_dy(0.0)
+  n.set_look_scale(1.0)
+  n.set_look_pivot(Pivot::At(0.5, 0.5))
+  n.set_look_ground_over(0L)
+  n.set_look_words_drawn(Option::None)
+  debug_assert(physical_equal(n.look.extra_part, default_look_extra), "defaults written: no extra part")
+  debug_assert(n.look.words_tabular() == Some(true) && n.look.words_face() == -7, "said in place")
+  // (a node whose look is not its own: default writes make neither)
+  let (t2, m) = compact_one()
+  m.set_look_dx(0.0)
+  m.set_look_dy(0.0)
+  m.set_look_scale(1.0)
+  m.set_look_pivot(Pivot::At(0.5, 0.5))
+  m.set_look_ground_over(0L)
+  m.set_look_words_drawn(Option::None)
+  m.set_look_words_face(0)
+  m.set_look_words_tabular(Option::None)
+  debug_assert(physical_equal(m.look, default_look), "no look of its own")
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+  t2.dispose()
+  t.dispose()
+}
+
+test "look compact: each moved field said makes its own extra part, read back bit for bit, the shared one untouched" {
+  let check = fn(name : String, say : (Node) -> Unit, read : (Look) -> Bool) {
+    let (t, n) = compact_one()
+    say(n)
+    debug_assert(n.look.owned() && !physical_equal(n.look.extra_part, default_look_extra), name + ": own extra part")
+    debug_assert(read(n.look), name + ": read back")
+    debug_assert(!n.look.extra_part.holds_defaults(), name + ": not the defaults")
+    debug_assert(n.look != pristine_look, name + ": a look unlike the fresh one")
+    debug_assert(default_look_extra.holds_defaults() && shared_defaults_intact(), name + ": shared kept")
+    t.dispose()
+  }
+  check("dx", fn(n) { n.set_look_dx(3.5) }, fn(l) { same_bits(l.dx(), 3.5) })
+  check("dx -0.0", fn(n) { n.set_look_dx(-0.0) }, fn(l) { same_bits(l.dx(), -0.0) })
+  check("dy", fn(n) { n.set_look_dy(-2.0) }, fn(l) { same_bits(l.dy(), -2.0) })
+  check("dy -0.0", fn(n) { n.set_look_dy(-0.0) }, fn(l) { same_bits(l.dy(), -0.0) })
+  check("scale", fn(n) { n.set_look_scale(1.25) }, fn(l) { same_bits(l.scale(), 1.25) })
+  check("pivot", fn(n) { n.set_look_pivot(Pivot::Drawn) }, fn(l) { l.pivot() == Pivot::Drawn })
+  check("pivot at", fn(n) { n.set_look_pivot(Pivot::At(0.0, 1.0)) }, fn(l) { l.pivot() == Pivot::At(0.0, 1.0) })
+  check("ground_over", fn(n) { n.set_look_ground_over(0x80808080L) }, fn(l) { l.ground_over() == 0x80808080L })
+  check("words_drawn", fn(n) { n.set_look_words_drawn(Some("ab…")) }, fn(l) { l.words_drawn() == Some("ab…") })
+  check(
+    "image",
+    fn(n) { n.look_mut().image_mut().image = Some(("p", "q", 2)) },
+    fn(l) { l.image_part().owned && l.image_part().image == Some(("p", "q", 2)) && !physical_equal(l.image_part(), no_look_image) },
+  )
+  // (-0.0 never read as +0.0 once said, and back to +0.0 written in place)
+  let (t, n) = compact_one()
+  n.set_look_dx(-0.0)
+  let e = n.look.extra_part
+  n.set_look_dx(0.0)
+  debug_assert(physical_equal(n.look.extra_part, e) && same_bits(n.look.dx(), 0.0), "+0.0 written into its own")
+  debug_assert(n.look.extra_part.holds_defaults() && n.look.extra_part == pristine_look_extra, "+0.0 again: its own part holds the defaults")
+  t.dispose()
+  debug_assert(no_look_image.holds_defaults() && !no_look_image.owned, "shared picture untouched")
+}
+
+test "look compact: its picture is kept as the extra part is made, and the extra part kept as the picture is made" {
+  // (picture first: the extra part made with it, then a move written into the same)
+  let (t, n) = compact_one()
+  n.look_mut().image_mut().image = Some(("a", "b", 1))
+  let e = n.look.extra_part
+  let p = n.look.image_part()
+  n.set_look_dx(4.0)
+  n.set_look_scale(2.0)
+  debug_assert(physical_equal(n.look.extra_part, e) && physical_equal(n.look.image_part(), p), "same parts")
+  debug_assert(n.look.image_part().image == Some(("a", "b", 1)) && same_bits(n.look.dx(), 4.0), "both kept")
+  // (move first: the picture made inside the extra part already there)
+  let (t2, m) = compact_one()
+  m.set_look_dy(5.0)
+  let e2 = m.look.extra_part
+  let p2 = m.look.image_mut()
+  p2.image_fade = true
+  debug_assert(physical_equal(m.look.extra_part, e2) && physical_equal(m.look.image_part(), p2), "picture made inside")
+  debug_assert(same_bits(m.look.dy(), 5.0) && m.look.image_part().image_fade, "both kept")
+  debug_assert(!physical_equal(p, p2) && no_look_image.holds_defaults() && default_look_extra.holds_defaults(), "apart")
+  t2.dispose()
+  t.dispose()
+}
+
+test "look compact: holds_defaults, Eq and mend_from agree on every moved field" {
+  let fresh = LookExtra::fresh()
+  debug_assert(fresh.holds_defaults() && fresh == pristine_look_extra, "fresh holds defaults")
+  let said : Array[(String, LookExtra)] = [
+    ("ground_over", LookExtra::{ ..fresh, ground_over: 1L }),
+    ("words_drawn", LookExtra::{ ..fresh, words_drawn: Some("") }),
+    ("image_part", LookExtra::{ ..fresh, image_part: LookImage::{ ..no_look_image, owned: true } }),
+    ("dx", LookExtra::{ ..fresh, dx: 1.0 }),
+    ("dy", LookExtra::{ ..fresh, dy: 1.0 }),
+    ("scale", LookExtra::{ ..fresh, scale: 0.5 }),
+    ("pivot", LookExtra::{ ..fresh, pivot: Pivot::FromBeside }),
+  ]
+  for s in said {
+    let (name, e) = s
+    debug_assert(!e.holds_defaults() && e != fresh, name + ": unlike the defaults")
+    let l = Look::{ ..Look::fresh(), extra_part: e }
+    debug_assert(l != pristine_look, name + ": the look unlike the fresh one")
+    // (mended back: the defaults again, field by field)
+    let back = LookExtra::{ ..e }
+    back.mend_from(LookExtra::fresh())
+    debug_assert(back == fresh, name + ": mended back")
+  }
+  // (a picture its own but holding the defaults: Eq tells the owned flag, holds_defaults the identity)
+  let own_pic = LookExtra::{ ..fresh, image_part: LookImage::{ ..no_look_image } }
+  debug_assert(own_pic == fresh && !own_pic.holds_defaults(), "a copy of the shared picture is not the shared one")
+  // (signed zeros: not the defaults bit for bit)
+  for z in [LookExtra::{ ..fresh, dx: -0.0 }, LookExtra::{ ..fresh, dy: -0.0 }, LookExtra::{ ..fresh, pivot: Pivot::At(-0.0, 0.5) }] {
+    debug_assert(!z.holds_defaults(), "-0.0: not the defaults bit for bit")
+  }
+  // (the shared one written and put back by the layout's mend)
+  let (t, _n) = compact_one()
+  default_look_extra.dx = -0.0
+  debug_assert(!shared_defaults_intact(), "-0.0 in the shared extra is seen")
+  debug_assert(shared_defaults_mended() == "look extra", "and put back")
+  debug_assert(same_bits(default_look_extra.dx, 0.0) && shared_defaults_intact(), "intact again")
+  shared_mends.v = 0
+  t.dispose()
+}
+
+test "look compact: content and look_same compare as before over every moved field" {
+  let held : Array[View] = []
+  let t = compact_tree(fn(root : View) {
+    for _i in 0..<2 {
+      root.box(fn(b : View) {
+        held.push(b)
+        let _ = b.width(Is(Some(50.0))).height(Is(Some(20.0))).ground(Is(0x101010FFL)).words(Is("same"))
+      })
+    }
+  })
+  let a = t.nodes[held[0].at]
+  let b = t.nodes[held[1].at]
+  debug_assert(a.look == b.look, "alike to begin with")
+  b.set_look_ground_over(0x20202020L)
+  debug_assert(a.look != b.look && b.materialize_content(0L, 0).ground != a.materialize_content(0L, 0).ground, "ground_over changes content")
+  b.set_look_ground_over(0L)
+  debug_assert(a.look == b.look, "put back: alike, though one holds an extra part")
+  b.set_look_words_drawn(Some("sa…"))
+  debug_assert(a.look != b.look && b.materialize_content(0L, 0).words_drawn == Some("sa…"), "words_drawn in content")
+  b.set_look_words_drawn(Option::None)
+  b.set_look_words_face(9)
+  debug_assert(a.look != b.look && b.materialize_content(0L, 0).words_face == 9, "words_face in content")
+  b.set_look_words_face(0)
+  b.set_look_words_tabular(Some(false))
+  debug_assert(a.look != b.look && b.materialize_content(0L, 0).words_tabular == Some(false), "words_tabular in content")
+  b.set_look_words_tabular(Option::None)
+  debug_assert(a.look == b.look, "all put back: alike")
+  t.dispose()
+}

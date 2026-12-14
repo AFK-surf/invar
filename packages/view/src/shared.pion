@@ -1259,9 +1259,9 @@ fn Tree::stays_of(self : Tree, at : Int, at_start : Bool) -> StaysEnd {
     if foot_kept { held_corners.3 } else { 0.0 },
   )
   StaysEnd::{
-    cover: n.look.image_part.image_cover,
-    cover_at: n.look.image_part.image_cover_at,
-    contain: n.look.image_part.image_contain,
+    cover: n.look.image_part().image_cover,
+    cover_at: n.look.image_part().image_cover_at,
+    contain: n.look.image_part().image_contain,
     cut: (bx0, by0, bx1, by1),
     held_cut: held_cut,
     cut_corners: cut_corners,
@@ -1600,7 +1600,7 @@ fn Tree::look_from(self : Tree, at : Int, s : Double) -> FromLook {
       let to = self.nodes[l.follow].look
       let c = corners_mix(l.from.corners, self.seen_corners(l.follow), p)
       FromLook::{
-        ground: colour_mix(l.from.ground, blend_ground(to.ground, to.ground_over), p),
+        ground: colour_mix(l.from.ground, blend_ground(to.ground, to.ground_over()), p),
         edge: (l.from.edge.0 + (to.edge.0 - l.from.edge.0) * p, colour_mix(l.from.edge.1, to.edge.1, p)),
         corners: c,
         ink: colour_mix(l.from.ink, to.ink, p),
@@ -1667,7 +1667,7 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
   } else {
     corners_mix(l.from.corners, self.seen_corners(l.follow), p)
   }
-  let ground = colour_mix(l.from.ground, blend_ground(to.ground, to.ground_over), p)
+  let ground = colour_mix(l.from.ground, blend_ground(to.ground, to.ground_over()), p)
   let edge = ((l.from.edge.0 + (to.edge.0 - l.from.edge.0) * p) / s, colour_mix(l.from.edge.1, to.edge.1, p))
   let ink = colour_mix(l.from.ink, to.ink, p)
   // (a container's old copy's own words as faint as what it holds)
