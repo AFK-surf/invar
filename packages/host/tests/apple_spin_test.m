@@ -217,6 +217,45 @@ int main(void) {
     CHECK(mb_render_spin_pixels(inst, 0, 40, 40, 2.0, bgra) == 0);
     CHECK(mb_render_spin_pixels(inst, 1, 4096, 40, 2.0, bgra) == 0);
 
+    // A window drawn at 1/8 (a pixel 8pt wide): a hollow edge 1pt wide at 8.75 and a rounded rect cut out at 0..9.75
+    // both reach the pixel at (8..16, 56..64), more than 2pt from them (cycle_spin.pion's spin_aa: half a pixel).
+    {
+      float r[MB_INST] = {0};
+      r[0] = 8.75f, r[2] = 128, r[3] = 128;
+      r[6] = 1, r[12] = 1, r[15] = 1, r[18] = r[19] = 512;
+      uint8_t out[32 * 32 * 4] = {0};
+      CHECK(mb_render_spin_pixels(r, 1, 32, 32, 0.125, out) == 1);
+      CHECK(out[(7 * 32 + 1) * 4 + 3] > 0);
+      r[0] = 0, r[6] = 0, r[8] = r[11] = 1;
+      r[40] = 0, r[41] = 0, r[42] = 9.75f, r[43] = 128, r[44] = -1;
+      CHECK(mb_render_spin_pixels(r, 1, 32, 32, 0.125, out) == 1);
+      // (the box's fill, 255 where nothing is cut out: less there)
+      uint8_t full = out[(7 * 32 + 10) * 4 + 3];
+      CHECK(full == 255 && out[(7 * 32 + 1) * 4 + 3] < full);
+    }
+
+    // A bar 80 by 10 in a card cut round, a quarter turn on about (150, 100), and a rounded rect cut out at (135..165)
+    // below it: at 2x where it turns into it, and at 1/8 within half a pixel of it (143.5 down), cut out there.
+    for (int low = 0; low < 2; low++) {
+      float row[MB_INST] = {0};
+      row[0] = 110, row[1] = 95, row[2] = 80, row[3] = 10;
+      row[8] = row[11] = 1, row[18] = 300, row[19] = 200;
+      row[24] = row[25] = row[26] = row[27] = 12;
+      row[62] = 300, row[63] = 200;
+      row[32] = (float)M_PI_2, row[33] = 150, row[34] = 100, row[35] = 1;
+      row[40] = 135, row[41] = low ? 143.5f : 113, row[42] = 165, row[43] = row[41] + 30;
+      int side = low ? 40 : 600;
+      double scale = low ? 0.125 : 2;
+      int at = low ? 17 * side + 18 : 240 * side + 300;
+      uint8_t *out = calloc((size_t)side * side, 4);
+      CHECK(mb_render_spin_pixels(row, 1, side, side, scale, out) == 1);
+      int plain = out[at * 4 + 3];
+      row[44] = row[45] = row[46] = row[47] = -2;
+      CHECK(mb_render_spin_pixels(row, 1, side, side, scale, out) == 1);
+      CHECK(plain > out[at * 4 + 3]);
+      free(out);
+    }
+
     // Twenty alike: one picture drawn, nineteen found; each its layer, turning forever, a period a turn.
     CALayer *view = [CALayer layer];
     view.frame = CGRectMake(0, 0, 400, 300);
@@ -397,6 +436,53 @@ int main(void) {
       picture_mark(pm, 3, 8, 0, 4, 4, 1, 1, 1, 0);
       turns_on_screen(d, 1, pm, 0x4404);
       turns_on_screen(d, 0, pm, 0x4404);
+    }
+
+    // A mark in a card cut round, or by a rounded rect cut out of what holds it, handed over (cycle_spin.pion): its
+    // picture's instances moved to the picture's top left. The card's rounded shapes said in the window's points would
+    // cut it there, to nothing (its picture drawn as the window's top left, far from the card); said none, as the app
+    // hands it, it is drawn as a mark cut by none, to the byte, its own and a picture's (kind 4) alike.
+    {
+      const uint8_t red[4] = {255, 0, 0, 255};
+      test_images[4] = picture(d, 4, red);
+      for (int k = 0; k < 2; k++) {
+        float plain[MB_INST], cut[MB_INST];
+        if (k == 0) {
+          marker(plain);
+        } else {
+          picture_mark(plain, 4, 8, 0, 4, 4, 1, 1, 1, 0);
+        }
+        uint8_t want[40 * 40 * 4], got[40 * 40 * 4];
+        CHECK(mb_render_spin_pixels(plain, 1, 40, 40, 2.0, want) == 1);
+        int seen = 0;
+        for (int i = 0; i < 40 * 40; i++) seen += want[i * 4 + 3] != 0;
+        CHECK(seen > 0);
+        for (int c = 0; c < 3; c++) {
+          memcpy(cut, plain, sizeof cut);
+          if (c == 0 || c == 2) {
+            // the card's: rect (300, 200, 600, 400) in the window, its corners 12, smooth
+            cut[60] = 300, cut[61] = 200, cut[62] = 600, cut[63] = 400;
+            for (int j = 0; j < 4; j++) cut[24 + j] = 12, cut[28 + j] = 1;
+          }
+          if (c == 1 || c == 2) {
+            // a rounded rect (0, 0, 30, 30) cut out of what holds it, in the window's points: over the picture's place
+            cut[40] = 0, cut[41] = 0, cut[42] = 30, cut[43] = 30;
+            for (int j = 0; j < 4; j++) cut[44 + j] = -8, cut[48 + j] = 1;
+          }
+          memset(got, 0x55, sizeof got);
+          CHECK(mb_render_spin_pixels(cut, 1, 40, 40, 2.0, got) == 1);
+          int left = 0;
+          for (int i = 0; i < 40 * 40; i++) left += got[i * 4 + 3] != 0;
+          CHECK(left < seen);
+          // (as the app hands it: its rounded shapes none)
+          memset(cut + 24, 0, 8 * sizeof(float));
+          memset(cut + 40, 0, 12 * sizeof(float));
+          memset(cut + 60, 0, 4 * sizeof(float));
+          memset(got, 0x55, sizeof got);
+          CHECK(mb_render_spin_pixels(cut, 1, 40, 40, 2.0, got) == 1);
+          CHECK(memcmp(got, want, sizeof got) == 0);
+        }
+      }
     }
   }
   if (failed) {

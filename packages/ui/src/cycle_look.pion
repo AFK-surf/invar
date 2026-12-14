@@ -177,8 +177,11 @@ fn cycle_tag_slot(kind : Float) -> Int {
 
 ///|
 /// Instances `i0` to `i1` of `a`, what a node with cycle `cy` drew, tagged with a new tag (those tagged already, by a
-/// cycle look inside it, keep theirs).
-fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool {
+/// cycle look inside it, keep theirs); drawn at `scale` (pixels a point; 0: the frame's).
+fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook, scale~ : Double = 0.0) -> Bool {
+  if cy.pure_turn {
+    cycle_turn_clip_out(a, i0, i1, if scale > 0.0 { scale } else { g().scale })
+  }
   let pass = cycle_pass.v
   pass.last += 1
   let tag = pass.last
@@ -196,6 +199,64 @@ fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook) -> Bool 
     cycle_frame.set(tag, cy)
   }
   used
+}
+
+///|
+/// Instances `i0` to `i1` of `a`, what a node turned by its cycle look drew (cycle_turn, cycle_spin): the cut-out of
+/// what holds them (View::clip_out) written into each it may meet turned any way about their middle, as far as each
+/// reaches (cycle_looks' pad) and its edge's antialiasing at `scale` (spin_aa), within what cuts it square; where it
+/// was laid out alone (clip_out_apply_inst) it misses what is turned into it, and the compositor's picture of it is cut
+/// by none.
+fn cycle_turn_clip_out(a : FixedArray[Float], i0 : Int, i1 : Int, scale : Double) -> Unit {
+  let co = clip_out_top()
+  if co < 0 || i0 >= i1 {
+    return
+  }
+  let mut x0 = 1.0e300
+  let mut y0 = 1.0e300
+  let mut x1 = -1.0e300
+  let mut y1 = -1.0e300
+  let mut pad = 0.0
+  for q in i0..<i1 {
+    let b = q * inst_size
+    let kind = a[b + 5]
+    if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f {
+      continue
+    }
+    let (x, y, w, h) = (a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double())
+    x0 = dmin(x0, dmin(x, x + w))
+    y0 = dmin(y0, dmin(y, y + h))
+    x1 = dmax(x1, dmax(x, x + w))
+    y1 = dmax(y1, dmax(y, y + h))
+    pad = dmax(pad, if kind == 2.0f { 3.0 * a[b + 7].to_double().abs() + 2.0 }
+      else if kind == 0.0f { 1.0 + dmax(0.0, a[b + 6].to_double()) + inst_tail_pad(a, b) }
+      else if kind == 10.0f || kind == 11.0f { dmax(0.0, a[b + 4].to_double()) }
+      else { 1.0 })
+  }
+  if !(x1 >= x0) || !(y1 >= y0) {
+    return
+  }
+  let hx = (x1 - x0) / 2.0
+  let hy = (y1 - y0) / 2.0
+  let r = (hx * hx + hy * hy).sqrt() + pad + spin_aa(scale)
+  let mx = x0 + hx
+  let my = y0 + hy
+  let apart = clip_is_apart(clip_top())
+  for q in i0..<i1 {
+    let b = q * inst_size
+    let kind = a[b + 5]
+    if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
+      continue
+    }
+    let clipped = a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f
+    let rx0 = if clipped { dmax(mx - r, a[b + 16].to_double()) } else { mx - r }
+    let ry0 = if clipped { dmax(my - r, a[b + 17].to_double()) } else { my - r }
+    let rx1 = if clipped { dmin(mx + r, a[b + 18].to_double()) } else { mx + r }
+    let ry1 = if clipped { dmin(my + r, a[b + 19].to_double()) } else { my + r }
+    if rx1 > rx0 && ry1 > ry0 && clip_out_hits_kept(co, rx0, ry0, rx1, ry1, apart) {
+      clip_out_put_inst(a, b, co, apart~)
+    }
+  }
 }
 
 ///|

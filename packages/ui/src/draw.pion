@@ -937,7 +937,7 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
       }
       dr.cycling = was
       self.flat_from(i0)
-      cycle_tag(self.inst, i0, self.ninst, cy)
+      cycle_tag(self.inst, i0, self.ninst, cy, scale=self.scale)
       return true
     }
     _ => ()

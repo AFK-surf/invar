@@ -754,3 +754,333 @@ test "cycle spin: Tester::drawn adds no turn to a node whose cycle look tags not
   }
   t.dispose()
 }
+
+// A card `cw` by `ch` at (20, 20), cut round to radius `r` (`circular`: its corners circular arcs), holding a spinning
+// square `ms` on a side at (`mx`, `my`) in it; over the card, as a page's frame lays them, a hollow edge of the same
+// round (`rim`) and a fill (`veil`, 0 none) filling it.
+fn spin_card_tester(cw : Double, ch : Double, r : Double, mx : Double, my : Double, ms~ : Double = 20.0, rim~ : Bool = true, veil~ : Int64 = 0L, circular~ : Bool = false, scale~ : Double = 2.0) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(page) {
+      page.size(cw, ch).offset(fn() { (20.0, 20.0) })
+      page.box(fn(card) {
+        card.size(cw, ch).radius(r).clip().ground(0xf5f5f5ffL)
+        if circular {
+          card.circular_corners(true)
+        }
+        card.box(fn(mark) {
+          mark.size(ms, ms).ground(0xff8800ffL).offset(fn() { (mx, my) })
+          cycle_spin(mark, 800.0, loc="card spin")
+        })
+      })
+      if rim {
+        page.box(fn(e) { e.over(true).radius(r).edge((0.5, 0x0000001fL)) })
+      }
+      if veil != 0L {
+        page.box(fn(v) { v.over(true).radius(r).ground(veil) })
+      }
+    })
+  }, platform=0, w=400.0, h=300.0, scale=scale, time=0.0)
+}
+
+// How many of the frame's spinners the compositor turns at 100 ms, and when the app asks for its next frame.
+fn spin_handed_at(t : Tester) -> (Int, Double) {
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  (t.spin_layers().length(), t.wanted_after())
+}
+
+test "cycle spin: in a card cut round, under its hollow edge, far from their corners: handed over, its picture cut by none" {
+  let t = spin_card_tester(300.0, 200.0, 12.0, 140.0, 90.0)
+  // (the frame's edge drawn after the spinner: a box filled with nothing, edged)
+  let mut rims = 0
+  for row in t.drawn_instances() {
+    if row[5] == 0.0 && row[11] == 0.0 && row[6] == 0.5 && row[2] == 300.0 {
+      rims += 1
+    }
+  }
+  debug_assert(rims == 1, "the hollow edge drawn over the card: \{rims}")
+  let (n, wanted) = spin_handed_at(t)
+  debug_assert(n == 1 && wanted == spin_inf(), "handed, no frame asked: \{n} \{wanted}")
+  let l = t.spin_layers()[0]
+  debug_assert(l.px == 170.0 && l.py == 120.0, "about its middle: \{l.px} \{l.py}")
+  debug_assert(l.cx0 == 20.0 && l.cy0 == 20.0 && l.cx1 == 320.0 && l.cy1 == 220.0, "cut square to the card: \{l.cx0} \{l.cy0} \{l.cx1} \{l.cy1}")
+  let pic = t.spin_layer_pics()[0]
+  debug_assert(pic.length() == inst_size, "its one mark")
+  for j in 0..<inst_size {
+    if (j >= 24 && j < 32) || (j >= 40 && j < 52) || j >= 60 {
+      debug_assert(pic[j] == 0.0f, "its picture cut round by none: slot \{j} \{pic[j]}")
+    }
+  }
+  debug_assert(pic[16] == -1.0e9f && pic[19] == 1.0e9f && pic[11] == 1.0f, "nor square; drawn whole")
+  // (the card's rounded cut as the app draws it: on the mark it hands over)
+  let mark = spin_mark_of(t)
+  debug_assert(mark[24] == 12.0 && mark[60] == 20.0 && mark[63] == 220.0, "the mark cut round by the card: \{mark[24]} \{mark[60]} \{mark[63]}")
+  t.dispose()
+}
+
+test "cycle spin: near any corner of a rounded cut, smooth, partly smooth or circular, it stays drawn here" {
+  // (smooth corners: 12 in a card with room, as far as 12 * 1.25 + 2 in; the mark turned reaches 14.1 + its pad)
+  for corner in 0..<4 {
+    let mx = if corner == 0 || corner == 3 { 8.0 } else { 272.0 }
+    let my = if corner < 2 { 8.0 } else { 172.0 }
+    let t = spin_card_tester(300.0, 200.0, 12.0, mx, my)
+    let (n, wanted) = spin_handed_at(t)
+    debug_assert(n == 0 && wanted == 0.0, "corner \{corner}: drawn here, each frame: \{n} \{wanted}")
+    t.dispose()
+  }
+  // (a capsule's ends, partly smooth (20 in a room of 24: 0.8), curve as far as 20 * 1.75 + 2 in: a 10pt mark 29 from
+  // its end, its turn 6 from its side, is in the curve; one in its middle is not)
+  for case in [(24.0, 0), (140.0, 1), (266.0, 0)] {
+    let (mx, handed) = case
+    let t = spin_card_tester(300.0, 48.0, 20.0, mx, 19.0, ms=10.0)
+    let (n, _) = spin_handed_at(t)
+    debug_assert(n == handed, "capsule at \{mx}: \{n}, \{handed} wanted")
+    t.dispose()
+  }
+  // (circular corners curve 12 + 2 in: one 4 from the corner is in it)
+  let t = spin_card_tester(300.0, 200.0, 12.0, 4.0, 4.0, circular=true)
+  debug_assert(spin_handed_at(t).0 == 0, "circular corner: drawn here")
+  t.dispose()
+  // (and at a rounded cut's straight edge, its antialiasing: drawn here; a whole point clear of it, handed)
+  let t = spin_card_tester(300.0, 200.0, 12.0, 140.0, 0.0)
+  debug_assert(spin_handed_at(t).0 == 0, "turned past the card's top edge: drawn here")
+  t.dispose()
+}
+
+// A square spinning at (x, y) of the page it is laid over.
+fn spin_mark_over(page : view::View, x : Double, y : Double) -> Unit {
+  page.box(fn(mark) {
+    mark.over(true, edges=(Some(x), Some(y), None, None)).size(20.0, 20.0).ground(0xff8800ffL)
+    cycle_spin(mark, 800.0)
+  })
+}
+
+test "cycle spin: near a hollow edge's line or corner, or under a fill, it stays drawn here" {
+  // (the edge drawn after it, not the card's cut: a card cut square, its edge round)
+  let near_edge = Tester::tree(fn(root : view::View) {
+    root.box(fn(page) {
+      page.size(300.0, 200.0).offset(fn() { (20.0, 20.0) }).ground(0xf5f5f5ffL)
+      // (across its top line; turned within its line's 0.5 and 2 more of its left; in its top left corner's curve,
+      // 12 * 1.75 + 0.5 + 2 in; in the middle; clear of the corner's curve)
+      spin_mark_over(page, 140.0, 1.0)
+      spin_mark_over(page, 6.0, 90.0)
+      spin_mark_over(page, 16.0, 16.0)
+      spin_mark_over(page, 140.0, 90.0)
+      spin_mark_over(page, 40.0, 40.0)
+      page.box(fn(e) { e.over(true).radius(12.0).edge((0.5, 0x0000001fL)) })
+    })
+  }, w=400.0, h=300.0, scale=2.0, time=0.0)
+  let (n, wanted) = spin_handed_at(near_edge)
+  let mut said = ""
+  for l in near_edge.spin_layers() {
+    said = said + " (\{l.px}, \{l.py})"
+  }
+  debug_assert(n == 2 && wanted == 0.0, "the middle one and the one clear of the corner handed: \{n} \{wanted}\{said}")
+  debug_assert(said == " (170, 120) (70, 70)", "those two: \{said}")
+  near_edge.dispose()
+  // (a fill drawn over it, however faint: drawn here)
+  let t = spin_card_tester(300.0, 200.0, 12.0, 140.0, 90.0, veil=0x00000010L)
+  let (n, wanted) = spin_handed_at(t)
+  debug_assert(n == 0 && wanted == 0.0, "under a fill: \{n} \{wanted}")
+  t.dispose()
+  // (an edge drawn so faint it is not seen, or none, over it: nothing drawn there, handed)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page) {
+      page.size(300.0, 200.0).offset(fn() { (20.0, 20.0) })
+      page.box(fn(mark) {
+        mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (2.0, 2.0) })
+        cycle_spin(mark, 800.0)
+      })
+      page.box(fn(e) { e.over(true).radius(12.0).edge((0.5, 0x00000000L)) })
+    })
+  }, w=400.0, h=300.0, scale=2.0, time=0.0)
+  debug_assert(spin_handed_at(t).0 == 1, "an edge of no colour: nothing over it")
+  t.dispose()
+}
+
+test "cycle spin: a rounded rect cut out of what holds it takes it back where it reaches it, not where it does not" {
+  for case in [(100.0, 0), (220.0, 1)] {
+    let (hole_x, handed) = case
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(card) {
+        card.size(300.0, 200.0).offset(fn() { (20.0, 20.0) }).clip().ground(0xf5f5f5ffL)
+        card.clip_out(Some((hole_x, 80.0, 40.0, 40.0, 8.0)))
+        card.box(fn(mark) {
+          mark.over(true, edges=(Some(130.0), Some(90.0), None, None)).size(20.0, 20.0).ground(0xff8800ffL)
+          cycle_spin(mark, 800.0)
+        })
+      })
+    }, w=400.0, h=300.0, scale=2.0, time=0.0)
+    let (n, wanted) = spin_handed_at(t)
+    let mark = spin_mark_of(t)
+    debug_assert((mark[44] < 0.0) == (handed == 0), "the mark carries the cutout where it meets it: \{mark[44]}")
+    debug_assert(n == handed && (wanted == 0.0) == (handed == 0), "the cutout at \{hole_x}: \{n}, \{handed} wanted")
+    t.dispose()
+  }
+}
+
+test "cycle spin: a picture (kind 4) cut round to its own frame (a matte) stays drawn here; in a rounded card, handed" {
+  for matte in [true, false] {
+    spin_svg_raster()
+    add_image("mem:spin-matte", spin_svg_bytes("matte"))
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(card) {
+        card.size(300.0, 200.0).offset(fn() { (20.0, 20.0) }).radius(12.0).clip().ground(0xf5f5f5ffL)
+        card.box(fn(icon : view::View) {
+          icon.width(24.0).height(24.0).offset(fn() { (140.0, 90.0) }).image(view::Live::Is(Some(("mem:spin-matte", "", 256))))
+          if matte {
+            icon.radius(6.0).image_in(view::Live::Is(Some(((4.0, 4.0, 16.0, 16.0), 0x203040ffL))))
+          }
+          cycle_spin(icon, 1000.0, loc="matte")
+        })
+      })
+    }, w=400.0, h=300.0, scale=2.0, time=0.0)
+    t.frame_at(16.0)
+    t.finish_all()
+    t.frame_at(32.0)
+    t.finish_all()
+    t.frame_at(2000.0)
+    let b = spin_pic_at(t)
+    debug_assert(b >= 0, "a picture drawn: matte \{matte}")
+    debug_assert((t.ctx().inst[b + 22] == 1.0f) == matte, "a matte's picture: \{t.ctx().inst[b + 22]}")
+    t.set_spin_layers_able(true)
+    t.frame_at(2100.0)
+    let n = t.spin_layers().length()
+    debug_assert(n == (if matte { 0 } else { 1 }), "matte \{matte}: \{n}")
+    t.dispose()
+  }
+}
+
+test "cycle spin: a cut-out it meets only turned takes it back, and cuts it where it is drawn turned" {
+  // (a bar 80 by 10, laid out clear of the cut-out below it, crossing it a quarter turn on)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card.size(300.0, 200.0).radius(12.0).clip().ground(0xffffffffL)
+      card.clip_out(Some((135.0, 113.0, 30.0, 30.0, 2.0)))
+      card.box(fn(mark) {
+        mark.over(true, edges=(Some(110.0), Some(95.0), None, None)).size(80.0, 10.0).ground(0xff8800ffL)
+        cycle_spin(mark, 800.0)
+      })
+    })
+  }, w=400.0, h=300.0, scale=2.0, time=0.0)
+  let bar = fn() { collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 80.0 })) }
+  let (n, wanted) = spin_handed_at(t)
+  debug_assert(n == 0 && wanted == 0.0, "drawn here: \{n} \{wanted}")
+  debug_assert(bar()[44] < 0.0 && bar()[40] == 135.0, "it carries the cut-out it may turn into: \{bar()[44]} \{bar()[40]}")
+  t.frame_at(200.0)
+  let m = bar()
+  debug_assert((m[32] - 3.141592653589793 / 2.0).abs() < 1.0e-6 && m[44] < 0.0, "a quarter turn on, cut out: \{m[32]} \{m[44]}")
+  t.dispose()
+  // (one far from any turn of it: handed, carrying none)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card.size(300.0, 200.0).radius(12.0).clip().ground(0xffffffffL)
+      card.clip_out(Some((250.0, 20.0, 30.0, 30.0, 2.0)))
+      card.box(fn(mark) {
+        mark.over(true, edges=(Some(110.0), Some(95.0), None, None)).size(80.0, 10.0).ground(0xff8800ffL)
+        cycle_spin(mark, 800.0)
+      })
+    })
+  }, w=400.0, h=300.0, scale=2.0, time=0.0)
+  let (n, _) = spin_handed_at(t)
+  debug_assert(n == 1 && collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 80.0 }))[44] == 0.0, "handed, cut by none: \{n}")
+  t.dispose()
+}
+
+test "cycle spin: rounded shapes in and out of each other, all alike or not" {
+  let a = FixedArray::make(2 * inst_size, 0.0f)
+  for lo in [0, inst_size] {
+    // (a first shape (0, 0, 110, 110), its top left corner 10, circular; an outer (0, 4, 110, 100), its bottom right 14)
+    a[lo + 24] = 10.0f
+    a[lo + 28] = -1.0f
+    a[lo + 62] = 110.0f
+    a[lo + 63] = 110.0f
+    a[lo + 41] = 4.0f
+    a[lo + 42] = 110.0f
+    a[lo + 43] = 100.0f
+    a[lo + 46] = 14.0f
+    a[lo + 50] = 0.5f
+  }
+  debug_assert(spin_self_ok(a, [0, 1]), "cut alike")
+  for s in [0.5, 1.0, 2.0, 4.0] {
+    debug_assert(spin_cuts_square(a, 0, 40.0, 40.0, 50.0, 50.0, s), "in the middle: whole at \{s}")
+    debug_assert(!spin_cuts_square(a, 0, 95.0, 85.0, 100.0, 90.0, s), "in the outer's bottom right curve at \{s}")
+    debug_assert(!spin_cuts_square(a, 0, 6.0, 6.0, 10.0, 10.0, s), "in the first's top left curve at \{s}")
+  }
+  a[inst_size + 50] = 1.0f
+  debug_assert(!spin_self_ok(a, [0, 1]), "an outer shape smooth otherwise: not cut alike")
+}
+
+test "cycle spin: a window drawn zoomed keeps it drawn here; at its own size, handed" {
+  let t = spin_card_tester(300.0, 200.0, 12.0, 140.0, 90.0)
+  set_window_zoom(0.5)
+  let (n, wanted) = spin_handed_at(t)
+  debug_assert(n == 0 && wanted == 0.0, "zoomed: drawn here: \{n} \{wanted}")
+  set_window_zoom(1.0)
+  t.fake.wants = true
+  t.frame_at(200.0)
+  debug_assert(t.spin_layers().length() == 1 && t.wanted_after() == spin_inf(), "at its own size: handed")
+  t.dispose()
+}
+
+test "cycle spin: where a pixel is wider than 4pt, what shares one with it is over it" {
+  // (scale 1/8: a hollow edge 1pt wide at 8.75, 128 by 128, a pixel (8 by 8) from it: its antialiasing there, 51/255 as
+  // Metal draws it; apple_spin_test)
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[0] = 8.75f
+  a[2] = 128.0f
+  a[3] = 128.0f
+  a[6] = 1.0f
+  a[15] = 1.0f
+  debug_assert(!inst_reaches(a, 0, 11.8, 59.0, 12.3, 61.0, 11.8, 59.0, 12.3, 61.0, 0), "past 2pt in: none at 2x")
+  debug_assert(inst_reaches(a, 0, 11.8, 59.0, 12.3, 61.0, 11.8, 59.0, 12.3, 61.0, 0, aa=spin_aa(0.125)), "its pixel at 1/8")
+  debug_assert(spin_aa(1.0) == 2.0 && spin_aa(2.0) == 2.0 && spin_aa(3.0) == 2.0 && spin_aa(0.125) == 8.5, "2pt but where a pixel is wider")
+  // (a rounded rect cut out at 0 to 9.75: the same pixel, 199/255 of it cut out)
+  a[0] = 0.0f
+  a[6] = 0.0f
+  a[42] = 9.75f
+  a[43] = 128.0f
+  a[44] = -1.0f
+  debug_assert(spin_cuts_square(a, 0, 11.8, 59.0, 12.3, 61.0, 2.0), "clear of it at 2x")
+  debug_assert(!spin_cuts_square(a, 0, 11.8, 59.0, 12.3, 61.0, 0.125), "its pixel at 1/8")
+}
+
+test "cycle spin: a cut-out it meets only turned, within a pixel wider than 4pt, takes it back" {
+  // (scale 1/8: the cut-out 143.5 down, a little past the bar's turn and 2pt: within half a pixel of it)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card.size(300.0, 200.0).radius(12.0).clip().ground(0xffffffffL)
+      card.clip_out(Some((135.0, 143.5, 30.0, 30.0, 2.0)))
+      card.box(fn(mark) {
+        mark.over(true, edges=(Some(110.0), Some(95.0), None, None)).size(80.0, 10.0).ground(0xff8800ffL)
+        cycle_spin(mark, 800.0)
+      })
+    })
+  }, w=400.0, h=300.0, scale=0.125, time=0.0)
+  let (n, wanted) = spin_handed_at(t)
+  let bar = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 80.0 }))
+  debug_assert(n == 0 && wanted == 0.0 && bar[44] < 0.0, "drawn here, cut out: \{n} \{wanted} \{bar[44]}")
+  t.dispose()
+}
+
+test "cycle spin: a spinner holding another turning on its own carries the cut-out either may turn into" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card.size(300.0, 300.0).radius(12.0).clip().ground(0xffffffffL)
+      card.clip_out(Some((141.0, 64.0, 18.0, 10.0, 2.0)))
+      card.box(fn(mark) {
+        mark.over(true, edges=(Some(110.0), Some(95.0), None, None)).size(80.0, 10.0).ground(0xff8800ffL)
+        mark.box(fn(child) {
+          child.over(true, edges=(Some(35.0), Some(120.0), None, None)).size(10.0, 10.0).ground(0xff00ffffL)
+          cycle_spin(child, 750.0)
+        })
+        cycle_spin(mark, 800.0)
+      })
+    })
+  }, w=400.0, h=350.0, scale=2.0, time=0.0)
+  let (n, _) = spin_handed_at(t)
+  let bar = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 80.0 }))
+  // (the child, clear of it, may be handed; the bar is not)
+  debug_assert(bar[44] < 0.0 && bar[11] == 1.0 && n <= 1, "the bar carries it, drawn here: \{bar[44]} \{bar[11]} \{n}")
+  t.dispose()
+}
