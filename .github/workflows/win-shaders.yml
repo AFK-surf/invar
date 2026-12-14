@@ -939,7 +939,8 @@ jobs:
             .pion/out/pionc_win_s3.exe
             .pion/out/qbe.exe
             .pion/runtime
-          key: invar-pion-windows-x64-rt-v1-${{ env.PION_SHA }}
+            .pion/std
+          key: invar-pion-windows-x64-rt-v2-${{ env.PION_SHA }}
 
       # Read-only fallback to the entry saved before the runtime joined the toolchain cache (same pin, old paths).
       - name: Restore bootstrapped Windows pionc toolchain (pre-runtime key)
@@ -986,7 +987,10 @@ jobs:
             Copy-Item -Force "$r/bin/pionc.exe" .pion/out/pionc_win_s3.exe
             Copy-Item -Force "$r/bin/qbe.exe" .pion/out/qbe.exe
             Copy-Item -Recurse -Force "$r/share/pion/runtime/*" .pion/runtime/
-            foreach ($f in '.pion/out/pionc_win_s3.exe', '.pion/out/qbe.exe', '.pion/runtime/pion_rt.c') {
+            # pionc finds the standard library at <pionc dir>/../std.
+            if (Test-Path .pion/std) { Remove-Item -Recurse -Force .pion/std }
+            Copy-Item -Recurse -Force "$r/share/pion/std" .pion/std
+            foreach ($f in '.pion/out/pionc_win_s3.exe', '.pion/out/qbe.exe', '.pion/runtime/pion_rt.c', '.pion/std/json/pion.toml') {
               if (-not (Test-Path $f -PathType Leaf)) { throw "missing $f" }
             }
             & .pion/out/pionc_win_s3.exe --version
@@ -994,7 +998,7 @@ jobs:
             $hit = 'true'
           } catch {
             Write-Host "pion-prebuilt: $($_.Exception.Message); falling back to bootstrap"
-            Remove-Item -Recurse -Force .pion/out, .pion/runtime -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force .pion/out, .pion/runtime, .pion/std -ErrorAction SilentlyContinue
           } finally {
             Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
           }
@@ -1011,18 +1015,20 @@ jobs:
           path: .pion
           persist-credentials: false
 
-      - name: Checkout pinned AFK-surf/pion runtime headers (pre-runtime cached toolchain)
+      - name: Checkout pinned AFK-surf/pion runtime headers and std (pre-runtime cached toolchain)
         if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: AFK-surf/pion
           ref: ${{ env.PION_SHA }}
           path: .pion-rt
-          sparse-checkout: runtime
+          sparse-checkout: |
+            runtime
+            std
           filter: blob:none
           persist-credentials: false
 
-      - name: Place pinned runtime beside the cached toolchain
+      - name: Place pinned runtime and std beside the cached toolchain
         if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit == 'true'
         shell: bash
         run: |
@@ -1031,6 +1037,9 @@ jobs:
           cp -R .pion-rt/runtime .pion/runtime
           test -f .pion/runtime/pion_rt.c
           test ! -e .pion/runtime/.git
+          rm -rf .pion/std
+          cp -R .pion-rt/std .pion/std
+          test -s .pion/std/json/pion.toml
 
       - name: Setup MSYS2 for pion bootstrap
         if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
@@ -1077,6 +1086,7 @@ jobs:
             .pion/out/pionc_win_s3.exe
             .pion/out/qbe.exe
             .pion/runtime
+            .pion/std
           key: ${{ steps.pion-cache.outputs.cache-primary-key }}
 
       - name: Setup MSVC Developer Environment

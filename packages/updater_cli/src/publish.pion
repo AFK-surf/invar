@@ -8,29 +8,112 @@
 import "codec"
 import "collections"
 import "crypto"
-import "updater_json"
+import "json"
 import "updater_pkg"
 import "updater_sys"
 
 let MAX_WALK_DEPTH : Int = 64
 let MAX_SEED_FILE_BYTES : Int64 = 4096L
 
-// The limits `updater_pkg` parses signed payloads with: a payload they refuse is refused here before it is signed.
-fn release_json_limits() -> updater_json::JsonLimits {
-  updater_json::JsonLimits::{
-    max_depth: 32,
-    max_bytes: 1048576,
-    max_elements: 16384,
-    max_string_bytes: 262144,
-    duplicate_keys: updater_json::DuplicateKeyPolicy::Reject,
-  }
-}
-
-fn emit_json(v : updater_json::Json) -> Unit {
-  match updater_json::stringify(v) {
+fn emit_json(v : json::JsonValue) -> Unit {
+  match updater_pkg::stringify_strict_json(v) {
     Ok(s) => updater_sys::write_stdout(s + "\n")
     Err(_) => updater_sys::write_stderr("internal error: output JSON\n")
   }
+}
+
+// Same value with object keys in any order (keys are unique: both sides come from `updater_pkg::parse_strict_json`),
+// numbers of the same kind and bits.
+fn json_same(a : json::JsonValue, b : json::JsonValue) -> Bool {
+  match (a, b) {
+    (json::JNull, json::JNull) => true
+    (json::JBool(x), json::JBool(y)) => x == y
+    (json::JInt(x), json::JInt(y)) => x == y
+    (json::JFloat(x), json::JFloat(y)) => x.reinterpret_as_uint64() == y.reinterpret_as_uint64()
+    (json::JStr(x), json::JStr(y)) => x == y
+    (json::JArr(xs), json::JArr(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !json_same(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (json::JObj(xs), json::JObj(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      let by_key : Map[String, json::JsonValue] = Map::new()
+      for i in 0..<ys.length() {
+        by_key.set(ys[i].key, ys[i].value)
+      }
+      if by_key.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        match by_key.get(xs[i].key) {
+          Some(v) => if !json_same(xs[i].value, v) { return false }
+          None => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+// The first integer literal (no `.`, `e` or `E`) of a valid JSON text outside the signed Int64 range, if any.
+// `std/json` reads such a literal as a binary64 `JFloat`, rounded: a payload carrying one would be signed with a
+// different number than it was written with, so it is refused before signing.
+fn int_literal_outside_int64(text : String) -> Option[String] {
+  let n = text.length()
+  let mut i = 0
+  while i < n {
+    let c = text.code_unit_at(i)
+    if c == 34 {
+      // A string: skip to its closing quote, past escapes.
+      i = i + 1
+      while i < n {
+        let d = text.code_unit_at(i)
+        if d == 92 {
+          i = i + 2
+        } else if d == 34 {
+          break
+        } else {
+          i = i + 1
+        }
+      }
+      i = i + 1
+    } else if c == 45 || (c >= 48 && c <= 57) {
+      let start = i
+      let mut integral = true
+      while i < n {
+        let d = text.code_unit_at(i)
+        if d == 46 || d == 101 || d == 69 {
+          integral = false
+        } else if !(d == 45 || d == 43 || (d >= 48 && d <= 57)) {
+          break
+        }
+        i = i + 1
+      }
+      if integral {
+        let lit = text.slice(start, i)
+        let neg = lit.code_unit_at(0) == 45
+        let digits = if neg { lit.slice(1, lit.length()) } else { lit }
+        let limit = if neg { "9223372036854775808" } else { "9223372036854775807" }
+        // Valid JSON integers have no leading zeros: more digits is larger, equal length compares as text.
+        if digits.length() > limit.length() || (digits.length() == limit.length() && digits > limit) {
+          return Some(lit)
+        }
+      }
+    } else {
+      i = i + 1
+    }
+  }
+  None
 }
 
 // Byte-wise (UTF-8) order, the same on every host.
@@ -331,26 +414,26 @@ pub fn cmd_make_delta(args : Array[String]) -> Int {
   }
   match make_delta_bytes(old, new_data, files, out, chunk_size=chunk_size, level=level) {
     Ok(m) => {
-      let names : Array[updater_json::Json] = []
+      let names : Array[json::JsonValue] = []
       for i in 0..<m.files.length() {
-        names.push(updater_json::Json::str(m.files[i]))
+        names.push(json::JStr(m.files[i]))
       }
-      let passed : Array[updater_json::Json] = []
+      let passed : Array[json::JsonValue] = []
       for i in 0..<skipped.length() {
-        passed.push(updater_json::Json::str(skipped[i]))
+        passed.push(json::JStr(skipped[i]))
       }
       emit_json(
-        updater_json::Json::obj([
-          ("ok", updater_json::Json::bool(true)),
-          ("out", updater_json::Json::str(out)),
-          ("files", updater_json::Json::arr(names)),
-          ("skipped", updater_json::Json::arr(passed)),
-          ("old_size", updater_json::Json::int(m.old_size)),
-          ("new_size", updater_json::Json::int(m.new_size)),
-          ("delta_size", updater_json::Json::int(m.delta_size)),
-          ("old_sha256", updater_json::Json::str(m.old_sha256)),
-          ("new_sha256", updater_json::Json::str(m.new_sha256)),
-          ("delta_sha256", updater_json::Json::str(m.delta_sha256)),
+        updater_pkg::json_obj([
+          ("ok", json::JBool(true)),
+          ("out", json::JStr(out)),
+          ("files", json::JArr(names)),
+          ("skipped", json::JArr(passed)),
+          ("old_size", json::JInt(m.old_size)),
+          ("new_size", json::JInt(m.new_size)),
+          ("delta_size", json::JInt(m.delta_size)),
+          ("old_sha256", json::JStr(m.old_sha256)),
+          ("new_sha256", json::JStr(m.new_sha256)),
+          ("delta_sha256", json::JStr(m.delta_sha256)),
         ]),
       )
       0
@@ -482,18 +565,24 @@ let MIRRORED_FIELDS : Array[String] = ["version", "build", "channel", "file", "s
 /// `{<mirrored fields>, "signed": {"key", "release", "signature"}}`, the envelope `verify-manifest` reads. The
 /// signature is checked with the seed's own public key before the feed is returned.
 pub fn sign_release_payload(seed : Bytes, payload_text : String) -> Result[(String, String), String] {
-  let payload = match updater_json::parse_with_limits(payload_text, release_json_limits()) {
+  // The strict parse `updater_pkg` reads signed payloads with: a payload it refuses is refused here before it is signed.
+  let payload = match updater_pkg::parse_strict_json(payload_text) {
     Ok(j) => j
-    Err(e) => return Err("release payload JSON error: " + e.message)
+    Err(e) => return Err("release payload JSON error: " + e)
   }
-  if payload.as_obj().is_none() {
-    return Err("release payload must be a JSON object")
+  match int_literal_outside_int64(payload_text) {
+    Some(lit) => return Err("release payload has an integer outside Int64 range: " + lit)
+    None => ()
   }
-  if payload.get("signed").is_some() {
+  match payload {
+    json::JObj(_) => ()
+    _ => return Err("release payload must be a JSON object")
+  }
+  if updater_pkg::json_get(payload, "signed").is_some() {
     return Err("release payload already carries \"signed\": pass the unsigned payload")
   }
   for field in ["kind", "version"] {
-    match payload.get_str(field) {
+    match updater_pkg::json_get_str(payload, field) {
       Some(s) => if updater_pkg::trim_ascii(s).length() == 0 { return Err("release payload has an empty " + field) }
       None => return Err("release payload has no string " + field)
     }
@@ -515,18 +604,18 @@ pub fn sign_release_payload(seed : Bytes, payload_text : String) -> Result[(Stri
   }
   match updater_pkg::verify_envelope(env, ring) {
     Ok((back, _)) =>
-    if !updater_json::json_eq(back, payload) {
+    if !json_same(back, payload) {
       return Err("signed release payload does not read back as the payload")
     }
     Err(e) => return Err("signed envelope does not verify: " + e.to_string())
   }
-  let pairs : Array[(String, updater_json::Json)] = []
+  let pairs : Array[(String, json::JsonValue)] = []
   for i in 0..<MIRRORED_FIELDS.length() {
     let k = MIRRORED_FIELDS[i]
-    match payload.get(k) {
+    match updater_pkg::json_get(payload, k) {
       Some(v) =>
       match v {
-        updater_json::Json::Null | updater_json::Json::Array(_) | updater_json::Json::Object(_) => ()
+        json::JNull | json::JArr(_) | json::JObj(_) => ()
         _ => pairs.push((k, v))
       }
       None => ()
@@ -535,16 +624,16 @@ pub fn sign_release_payload(seed : Bytes, payload_text : String) -> Result[(Stri
   pairs.push(
     (
       "signed",
-      updater_json::Json::obj([
-        ("key", updater_json::Json::str(env.key_id)),
-        ("release", updater_json::Json::str(env.release_b64)),
-        ("signature", updater_json::Json::str(env.signature_b64)),
+      updater_pkg::json_obj([
+        ("key", json::JStr(env.key_id)),
+        ("release", json::JStr(env.release_b64)),
+        ("signature", json::JStr(env.signature_b64)),
       ]),
     ),
   )
-  match updater_json::stringify(updater_json::Json::obj(pairs)) {
+  match updater_pkg::stringify_strict_json(updater_pkg::json_obj(pairs)) {
     Ok(s) => Ok((s, env.key_id))
-    Err(e) => Err(e.message)
+    Err(e) => Err(e)
   }
 }
 
@@ -575,10 +664,10 @@ pub fn cmd_sign_manifest(args : Array[String]) -> Int {
   if print_pubkey {
     wipe(seed)
     emit_json(
-      updater_json::Json::obj([
-        ("ok", updater_json::Json::bool(true)),
-        ("key_id", updater_json::Json::str(kid)),
-        ("public_key", updater_json::Json::str(pk_b64)),
+      updater_pkg::json_obj([
+        ("ok", json::JBool(true)),
+        ("key_id", json::JStr(kid)),
+        ("public_key", json::JStr(pk_b64)),
       ]),
     )
     return 0
@@ -603,11 +692,11 @@ pub fn cmd_sign_manifest(args : Array[String]) -> Int {
         return fail(1, "cannot write " + out)
       }
       emit_json(
-        updater_json::Json::obj([
-          ("ok", updater_json::Json::bool(true)),
-          ("out", updater_json::Json::str(out)),
-          ("key_id", updater_json::Json::str(kid)),
-          ("public_key", updater_json::Json::str(pk_b64)),
+        updater_pkg::json_obj([
+          ("ok", json::JBool(true)),
+          ("out", json::JStr(out)),
+          ("key_id", json::JStr(kid)),
+          ("public_key", json::JStr(pk_b64)),
         ]),
       )
     }
