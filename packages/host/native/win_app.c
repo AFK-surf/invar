@@ -3237,6 +3237,7 @@ static void run_script_step(int step) {
 // The host API MoonBit calls
 
 static void roles_begin(void);
+static HMONITOR win_monitor_at_cursor(void);
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
                  mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -3287,7 +3288,17 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   DWORD ex = (DWORD)mb_win_toplevel_ex_style(0, 0, win_supports_backdrop());
   win_slots[0].no_redir = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0 ? 1 : 0;
   win_making = 0;
-  hwnd = CreateWindowExW(ex, cls, t, style, CW_USEDEFAULT, CW_USEDEFAULT, (int)ww, (int)wh, NULL, NULL,
+  // (made on the pointer's monitor, where the person is, and centred there below unless it is put back where it was
+  // left; a run nobody looks at where the system puts it, as ever)
+  int start_x = CW_USEDEFAULT, start_y = CW_USEDEFAULT;
+  int on_pointer = !looked_at_run();
+  if (on_pointer) {
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(win_monitor_at_cursor(), &mi)) start_x = mi.rcWork.left, start_y = mi.rcWork.top;
+    else on_pointer = 0;
+  }
+  hwnd = CreateWindowExW(ex, cls, t, style, start_x, start_y, (int)ww, (int)wh, NULL, NULL,
                          wc.hInstance, NULL);
   win_making = -1;
   allow_taskbar_button_msg(hwnd);
@@ -3308,7 +3319,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (where it was last left, an app's: win_life.h place_put_back)
   int show = place_put_back();
   // apply deferred window centering and hidden startup state
-  if (window_center_pending) {
+  if (window_center_pending || (on_pointer && !place_put_back_done)) {
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
@@ -4851,6 +4862,50 @@ static void win_hit_rects_refresh_all(void) {
   }
 }
 
+static HMONITOR win_monitor_at_cursor(void);
+
+// Shown: visible, not minimized, not held out of sight (window_hold, a reveal: cloaked by DWM, IsWindowVisible yet true),
+// not hidden by the app, not closing.
+static int win_place_anchor_ok(int k) {
+  const WinSlot *s = &win_slots[k];
+  if (!s->h || s->closing || s->held || !IsWindowVisible(s->h) || IsIconic(s->h)) return 0;
+  return k == 0 ? !window_hidden && !(window_held && !window_shown) : !s->hidden_by_app;
+}
+
+// The window a new one opens beside (window_place.h mb_place_pick_anchor): the one the app acts from (in place, else
+// the active or foreground one of its own, else the first, else another), shown, while the app is in the foreground.
+// None in the background (a notification, a hot key, a tray), so the window opens on the pointer's monitor rather than
+// over a hidden or distant window. A run nobody looks at anchors as though it were in front.
+static HWND win_place_anchor(void) {
+  HWND fg = GetForegroundWindow();
+  DWORD pid = 0;
+  int front = looked_at_run() || (fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId());
+  unsigned char ok[MB_WINS];
+  int key = -1;
+  HWND active = GetActiveWindow();
+  for (int k = 0; k < MB_WINS; k++) {
+    ok[k] = (unsigned char)win_place_anchor_ok(k);
+    if (key < 0 && win_slots[k].h && (win_slots[k].h == active || win_slots[k].h == fg)) key = k;
+  }
+  int at = mb_place_pick_anchor(front, ok, MB_WINS, win_active, key);
+  return at >= 0 ? win_slots[at].h : NULL;
+}
+
+// The monitor a window opens on with nothing to open beside: the pointer's; a run nobody looks at, the first
+// window's, never where the person running it left the pointer.
+static HMONITOR win_place_fallback_monitor(void) {
+  if (looked_at_run() && hwnd) return MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+  return win_monitor_at_cursor();
+}
+
+// The frame (pixels at `dpi`) around a client area of `w` x `h` points: a window's least size where it opens.
+static void win_least_frame(const WinSlot *w, double pw, double ph, UINT dpi, int framed, double *out_w, double *out_h) {
+  RECT r = {0, 0, (LONG)lround(pw * dpi / 96.0), (LONG)lround(ph * dpi / 96.0)};
+  if (framed) window_for_client(&r, dpi, w->inset);
+  *out_w = pw > 0 ? (double)(r.right - r.left) : 0.0;
+  *out_h = ph > 0 ? (double)(r.bottom - r.top) : 0.0;
+}
+
 static int win_open(moonbit_string_t what) {
   int clear = next_win_clear;
   int no_activate = next_win_no_activate;
@@ -4921,25 +4976,62 @@ static int win_open(moonbit_string_t what) {
   }
   title[255] = 0;
   UINT dpi = GetDpiForWindow(hwnd);
+  UINT first_dpi = dpi ? dpi : 96;
+  // its monitor, where it gives no place: the window the app acts from's, else (in the background, asked for the
+  // pointer's, or none to act from) the pointer's (window_place.h)
+  const jv *at_cursor_v = jget(&spec, "atCursor");
+  int at_cursor = at_cursor_v && at_cursor_v->kind == 't';
+  HWND anchor = NULL;
+  HMONITOR target = NULL;
+  if (!has_x && !has_y) {
+    anchor = at_cursor ? NULL : win_place_anchor();
+    target = anchor ? MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST)
+                    : (at_cursor ? win_monitor_at_cursor() : win_place_fallback_monitor());
+    if (target) dpi = (UINT)lround(monitor_scale(target) * 96);
+  }
   double k = (has_x || has_y) ? panel_dip_scale(NULL, panel, spec_x, spec_y) : (dpi ? dpi / 96.0 : 1.0);
   // its size: the spec's (points, a client area at the target scale, framed as the window's: window_for_client),
-  // else the first's
+  // else the first's (at the target's scale)
   int x = fr.left + (int)lround(32 * wid * k), y = fr.top + (int)lround(32 * wid * k);
-  int cx = fr.right - fr.left, cy = fr.bottom - fr.top;
+  int cx = MulDiv(fr.right - fr.left, (int)(dpi ? dpi : 96), (int)first_dpi);
+  int cy = MulDiv(fr.bottom - fr.top, (int)(dpi ? dpi : 96), (int)first_dpi);
   double spec_w = jnum(&spec, "w", 0), spec_h = jnum(&spec, "h", 0);
   if (spec_w > 0 || spec_h > 0) {
     RECT c;
     GetClientRect(hwnd, &c);
-    RECT r = {0, 0, spec_w > 0 ? (LONG)lround(spec_w * k) : c.right - c.left,
-              spec_h > 0 ? (LONG)lround(spec_h * k) : c.bottom - c.top};
+    RECT r = {0, 0, spec_w > 0 ? (LONG)lround(spec_w * k) : MulDiv(c.right - c.left, (int)(dpi ? dpi : 96), (int)first_dpi),
+              spec_h > 0 ? (LONG)lround(spec_h * k) : MulDiv(c.bottom - c.top, (int)(dpi ? dpi : 96), (int)first_dpi)};
     if (!panel && !clear && !borderless) window_for_client(&r, dpi, w->inset);
     cx = r.right - r.left, cy = r.bottom - r.top;
   }
   if (has_x || has_y) {
     if (has_x) x = (int)lround(spec_x * k);
     if (has_y) y = (int)lround(spec_y * k);
-  } else {
-    role_kept(w, &x, &y, &cx, &cy);
+  } else if (!role_kept(w, target, anchor, mb_place_anchor_step(wid, k), &x, &y, &cx, &cy)) {
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof mi;
+    if (target && GetMonitorInfoW(target, &mi)) {
+      // (its minimum held to the target as a kept role's is, role_fit: what WM_GETMINMAXINFO enforces as it is made)
+      win_hold_least(w, dpi ? dpi : 96, mi.rcWork, 1);
+      MbPlaceIn in = {0};
+      in.bounds = role_place_rect(mi.rcMonitor);
+      in.work = role_place_rect(mi.rcWork);
+      in.want_w = (double)cx, in.want_h = (double)cy;
+      // (framed as WM_GETMINMAXINFO frames it, whatever the window's style)
+      win_least_frame(w, w->min_w, w->min_h, dpi ? dpi : 96, 1, &in.least_w, &in.least_h);
+      in.anchor_step = mb_place_anchor_step(wid, k);
+      RECT ar;
+      // (a panel or a borderless window: centred on the target, never cascaded)
+      if (anchor && !panel && !borderless && MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST) == target &&
+          GetWindowRect(anchor, &ar)) {
+        in.has_anchor = 1;
+        in.anchor = role_place_rect(ar);
+      }
+      MbPlaceRect at;
+      mb_place_window(&in, &at);
+      x = (int)lround(at.x), y = (int)lround(at.y);
+      cx = (int)lround(at.w), cy = (int)lround(at.h);
+    }
   }
   jv_free(&spec);
   free(u);

@@ -91,13 +91,13 @@ static void save_windows(void) {
   mb_role_init(&next.size_role, "one", 0, 0, 0);
   assert(role_same(&next) == b);
   int x = 0, y = 0, cx = 0, cy = 0;
-  role_kept(&next, &x, &y, &cx, &cy);
+  role_kept(&next, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), NULL, 32.0, &x, &y, &cx, &cy);
   RECT normal = b->saved_place.rcNormalPosition;
   assert(cx == normal.right - normal.left && cy == normal.bottom - normal.top);
   mb_role_init(&next.size_role, "one", 0, 0, 1);
   assert(!role_same(&next));
   x = 12, y = 34, cx = 345, cy = 234;
-  role_kept(&next, &x, &y, &cx, &cy);
+  role_kept(&next, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), NULL, 32.0, &x, &y, &cx, &cy);
   assert(x == 12 && y == 34 && cx == 345 && cy == 234);
   mb_role_init(&next.size_role, "one", 0, 0, 0);
   role_keep(a, 0);
@@ -128,7 +128,7 @@ static void check_windows(int expect_places) {
   open_window(0, "", 300, 200);
   hwnd = win_slots[0].h;
   int x = 0, y = 0, cx = 0, cy = 0;
-  role_kept(&w, &x, &y, &cx, &cy);
+  role_kept(&w, MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), NULL, 32.0, &x, &y, &cx, &cy);
   assert(cx > 0 && cy > 0);
   if (expect_places) assert(x == 50 && y == 50);
   RECT work = {-1100, 0, 0, 720};
@@ -145,6 +145,15 @@ static void check_windows(int expect_places) {
   RECT minimum = {0, 0, (LONG)lround(w.min_w * 3), (LONG)lround(w.min_h * 3)};
   window_for_client(&minimum, 288, w.inset);
   assert(minimum.right - minimum.left == cx && minimum.bottom - minimum.top == cy);
+  // A first-opened or role-less window's minimum, wider than the target, is held to it as a kept role's is (role_fit),
+  // so WM_GETMINMAXINFO enforces no more than placement allows.
+  WinSlot fresh = {0};
+  fresh.min_w = 1600, fresh.min_h = 300, fresh.inset = 1;
+  RECT lesser = {-1024, 0, 0, 728};
+  win_hold_least(&fresh, 96, lesser, 1);
+  RECT framed = {0, 0, (LONG)lround(fresh.min_w), (LONG)lround(fresh.min_h)};
+  window_for_client(&framed, 96, fresh.inset);
+  assert(framed.right - framed.left <= 1024 && fresh.min_w < 1600 && fresh.min_h == 300);
   mb_role_init(&w.size_role, "two", 0, 0, 0);
   at = mb_role_index(&roles_kept, &w.size_role);
   assert(at >= 0 && roles_kept.sizes[at].w == 470 && roles_kept.sizes[at].h == 360);
@@ -153,6 +162,50 @@ static void check_windows(int expect_places) {
   } else {
     assert(!role_places[at].valid);
   }
+}
+
+// window-places: a role's frame size kept with its top-left (places-v2), so after a restart its centre is where it was
+// (a frame 816 px wide from x 1516: centre 1924, on the screen right of x 1920), and a places-v1 file still read.
+static void check_places_file(void) {
+  MbRoleSize r;
+  mb_role_init(&r, "split", 0, 0, 0);
+  r.w = 800, r.h = 600;
+  int at = mb_role_keep(&roles_kept, &r);
+  assert(at >= 0);
+  memmove(role_places + 1, role_places, (size_t)at * sizeof role_places[0]);
+  role_places[0].origin.x = 1516, role_places[0].origin.y = 100;
+  RECT f = {1516, 100, 1516 + 816, 100 + 639};
+  role_places[0].frame = f;
+  role_places[0].valid = 1;
+  role_places_snapshot();
+  MbWinRolePlaces file = role_places_pending, loaded;
+  role_places_seal(&file);
+  memset(role_places, 0, sizeof role_places);
+  assert(role_places_parse(&file, sizeof file, &loaded));
+  role_places_take(&loaded);
+  int k = mb_role_index(&roles_kept, &r);
+  assert(k >= 0 && role_places[k].valid && role_places[k].origin.x == 1516);
+  RECT got = role_places[k].frame;
+  assert(got.left == 1516 && got.right == 2332 && (got.left + got.right) / 2 == 1924);
+  MbPlaceRect right = {1920, 0, 1920, 1080}, left = {0, 0, 1920, 1080};
+  MbPlaceRect was = role_place_rect(got);
+  assert(mb_place_on_target(right, was) && !mb_place_on_target(left, was));
+  // A tampered file is refused.
+  file.entries[0].x++;
+  assert(!role_places_parse(&file, sizeof file, &loaded));
+  // places-v1 (its top-left alone): read, its frame's size not known.
+  MbWinRolePlacesV1 old;
+  memset(&old, 0, sizeof old);
+  memcpy(old.entries[3].key, r.key, sizeof old.entries[3].key);
+  old.entries[3].x = 1516, old.entries[3].y = 100, old.entries[3].valid = 1;
+  mb_sha256_2((const unsigned char *)"places-v1", 9, (const unsigned char *)old.entries, sizeof old.entries, old.digest);
+  memset(role_places, 0, sizeof role_places);
+  assert(role_places_parse(&old, sizeof old, &loaded));
+  role_places_take(&loaded);
+  assert(role_places[k].valid && role_places[k].origin.x == 1516 && role_places[k].origin.y == 100);
+  assert(role_places[k].frame.right == 0 && role_places[k].frame.bottom == 0);
+  // Neither size: refused.
+  assert(!role_places_parse(&old, sizeof old - 1, &loaded));
 }
 
 int wmain(int argc, WCHAR **argv) {
@@ -204,6 +257,7 @@ int wmain(int argc, WCHAR **argv) {
     CloseHandle(proc.hProcess);
   }
   assert(DeleteFileW(role_path) && DeleteFileW(role_places_path) && RemoveDirectoryW(test_root));
+  check_places_file();
   puts("win_role_size_test: ok");
   return 0;
 }

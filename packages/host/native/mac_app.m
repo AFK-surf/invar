@@ -40,6 +40,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "app_calls.h"  // the app's own calls
 #include "hotkey_parse.h"
 #include "display_capture_math.h"
+#include "window_place.h"  // where a secondary window opens: the target screen's geometry
 #include "non_mod_keys.h"
 #include "late_event.h"  // an event of a window that has closed: dropped
 #include "hit_rects.h"
@@ -4268,13 +4269,19 @@ static void role_keep(MBWinSlot *slot, BOOL quitting) {
   }
 }
 
-static void role_fit(NSWindow *w, NSSize minimum) {
-  NSScreen *screen = w.screen ?: NSScreen.mainScreen;
+// The window's minimum held to `screen`'s work area: the screen it is to open on, never the one AppKit last put it on.
+static void role_least(NSWindow *w, NSSize minimum, NSScreen *screen) {
   NSRect work = screen ? screen.visibleFrame : NSZeroRect;
   if (minimum.width > 0 || minimum.height > 0) {
     NSSize limit = screen ? [w contentRectForFrameRect:work].size : minimum;
     w.contentMinSize = NSMakeSize(fmin(minimum.width, limit.width), fmin(minimum.height, limit.height));
   }
+}
+
+static void role_fit(NSWindow *w, NSSize minimum, NSScreen *screen) {
+  if (!screen) screen = w.screen ?: NSScreen.mainScreen;
+  NSRect work = screen ? screen.visibleFrame : NSZeroRect;
+  role_least(w, minimum, screen);
   if (!screen) return;
   NSRect r = w.frame;
   r.size.width = fmin(work.size.width, fmin(w.maxSize.width, fmax(w.minSize.width, r.size.width)));
@@ -4282,6 +4289,90 @@ static void role_fit(NSWindow *w, NSSize minimum) {
   r.origin.x = fmax(NSMinX(work), fmin(r.origin.x, NSMaxX(work) - r.size.width));
   r.origin.y = fmax(NSMinY(work), fmin(r.origin.y, NSMaxY(work) - r.size.height));
   if (!NSEqualRects(w.frame, r)) [w setFrame:r display:NO];
+}
+
+// The newest live window of `role` on `screen`: the one a new window of the role cascades from (one on another
+// screen lends only its size: role_same).
+static MBWinSlot *role_same_on(NSString *role, NSScreen *screen, MBWinSlot *except) {
+  if (!role.length || !screen) return nil;
+  MBWinSlot *same = nil;
+  for (MBWinSlot *other in win_slots.allValues) {
+    if (other == except || other.closing || ![other.role isEqualToString:role] || (same && other.opened <= same.opened)) continue;
+    NSRect f = NSIsEmptyRect(other.normalFrame) ? other.win.frame : other.normalFrame;
+    MbPlaceRect r = {f.origin.x, f.origin.y, f.size.width, f.size.height};
+    NSRect b = screen.frame;
+    if (mb_place_on_target((MbPlaceRect){b.origin.x, b.origin.y, b.size.width, b.size.height}, r)) same = other;
+  }
+  return same;
+}
+
+// Shown: visible, on a screen, not minimized, not held out of sight (window_hold: alpha 0 yet isVisible), not hidden by
+// the app, not closing.
+static BOOL mac_place_anchor_ok(MBWinSlot *slot) {
+  NSWindow *w = slot.win;
+  return w && w.isVisible && !w.isMiniaturized && w.screen != nil && !mac_slot_held_hidden(slot) &&
+         !slot.hiddenByApp && !slot.closing;
+}
+
+// The window a new one opens beside (window_place.h mb_place_pick_anchor): the one the app acts from (in place, else
+// the key one of its own, else the first, else another), shown, while the app is the active one. None while it is in
+// the background (a notification, a hot key, a tray), so the window opens on the pointer's screen rather than over a
+// hidden or distant window. A run nobody looks at (scripted, driven) is seldom made active: it anchors as though it
+// were.
+static NSWindow *mac_place_anchor(void) {
+  unsigned char ok[MB_WINS] = {0};
+  for (MBWinSlot *slot in win_slots.allValues)
+    if (slot.wid >= 0 && slot.wid < MB_WINS) ok[slot.wid] = mac_place_anchor_ok(slot) ? 1 : 0;
+  int k = mb_place_pick_anchor(NSApp.isActive || looked_at_run(), ok, MB_WINS, win_active, win_of(NSApp.keyWindow));
+  return k >= 0 ? win_slot_of(k).win : nil;
+}
+
+// The screen a window opens on with nothing to open beside: the pointer's; a run nobody looks at, the first window's
+// (else the main screen), never where the person running it left the pointer.
+static NSScreen *mac_place_fallback_screen(void) {
+  if (looked_at_run()) {
+    NSScreen *first = win_slot_of(0).win.screen;
+    return first ?: (NSScreen.screens.firstObject ?: NSScreen.mainScreen);
+  }
+  return mac_screen_at_cursor();
+}
+
+// The frame AppKit keeps for a role (saveFrameUsingName:'s string: the frame first, then its screen's), in Cocoa
+// coordinates. NO where there is none, or where it is a zoomed window's (a screen's whole visible frame) that old
+// autosave recorded.
+static BOOL mac_role_saved_frame(NSString *role, NSRect *out) {
+  NSString *name = [@"MBWindow_" stringByAppendingString:role];
+  NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:[@"NSWindow Frame " stringByAppendingString:name]];
+  if (!saved.length) return NO;
+  NSScanner *scan = [NSScanner scannerWithString:saved];
+  double v[8];
+  int n = 0;
+  while (n < 8 && [scan scanDouble:&v[n]]) n++;
+  if (n < 4 || !(v[2] > 0) || !(v[3] > 0)) return NO;
+  NSRect r = NSMakeRect(v[0], v[1], v[2], v[3]);
+  for (NSScreen *screen in NSScreen.screens)
+    if (NSEqualRects(r, screen.visibleFrame)) return NO;
+  *out = r;
+  return YES;
+}
+
+static MbPlaceRect mac_place_rect(NSRect r) { return (MbPlaceRect){r.origin.x, r.origin.y, r.size.width, r.size.height}; }
+
+// Centred in `screen`'s work area (never [NSWindow center], which is the main screen's).
+static void mac_center_on(NSWindow *w, NSScreen *screen) {
+  if (!w || !screen) {
+    [w center];
+    return;
+  }
+  MbPlaceIn in = {0};
+  in.bounds = mac_place_rect(screen.frame);
+  in.work = mac_place_rect(screen.visibleFrame);
+  in.want_w = w.frame.size.width, in.want_h = w.frame.size.height;
+  in.least_w = w.minSize.width, in.least_h = w.minSize.height;
+  in.y_up = 1;
+  MbPlaceRect r;
+  mb_place_window(&in, &r);
+  [w setFrame:NSMakeRect(round(r.x), round(r.y), r.w, r.h) display:NO];
 }
 
 // Window closed by the person or the app. Tell the app between frames unless it asked for the close.
@@ -4374,6 +4465,7 @@ static int win_open(NSString *what) {
   if (!(corner_radius > 0.0) || !isfinite(corner_radius)) corner_radius = 0.0;
   BOOL keep_warm = [spec[@"keepWarm"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
+  BOOL at_cursor = [spec[@"atCursor"] isEqual:@YES];
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
   BOOL inset = (panel || borderless)
@@ -4484,31 +4576,45 @@ static int win_open(NSString *what) {
   if (has_x || has_y) {
     NSRect frame_r = [w frameRectForContentRect:r];
     [w setFrame:top_left_to_cocoa(spec_x, spec_y, frame_r.size.width, frame_r.size.height) display:NO];
-  } else if (panel || borderless) {
+  } else if (!(mac_screen_at_cursor() ?: NSScreen.screens.firstObject)) {
     [w center];
-  } else if (same && !NSIsEmptyRect(same.normalFrame)) {
-    NSRect last = same.normalFrame;
-    [w setContentSize:same.normalContentSize];
-    [w setFrameTopLeftPoint:NSMakePoint(NSMinX(last) + 28, NSMaxY(last) - 28)];
-  } else if (first) {
-    [w setFrameTopLeftPoint:NSMakePoint(NSMinX(first.frame) + 32 * wid, NSMaxY(first.frame) - 32 * wid)];
   } else {
-    [w center];
+    // The screen it opens on: the window the app acts from's, else (in the background, asked for the pointer's, or
+    // none to act from) the pointer's. Nothing of another screen's but a size: mac_place_anchor, window_place.h.
+    NSWindow *anchor = at_cursor ? nil : mac_place_anchor();
+    NSScreen *target = anchor ? anchor.screen : (at_cursor ? mac_screen_at_cursor() : mac_place_fallback_screen());
+    if (role.length) role_least(w, NSMakeSize(min_w, min_h), target);
+    MbPlaceIn in = {0};
+    in.bounds = mac_place_rect(target.frame);
+    in.work = mac_place_rect(target.visibleFrame);
+    in.y_up = 1;
+    in.same_step = 28;
+    in.anchor_step = mb_place_anchor_step(wid, 1.0);
+    NSRect saved = NSZeroRect;
+    BOOL has_saved = role.length && !same && role_persistent() && mac_role_saved_frame(role, &saved);
+    if (same && !NSIsEmptyRect(same.normalFrame)) [w setContentSize:same.normalContentSize];
+    mb_place_pick_size(0, 0, 0, has_saved, saved.size.width, saved.size.height, w.frame.size.width,
+                       w.frame.size.height, &in.want_w, &in.want_h);
+    in.least_w = w.minSize.width, in.least_h = w.minSize.height;
+    MBWinSlot *near_same = (panel || borderless) ? nil : role_same_on(role, target, slot);
+    if (near_same) {
+      in.has_same = 1;
+      in.same = mac_place_rect(NSIsEmptyRect(near_same.normalFrame) ? near_same.win.frame : near_same.normalFrame);
+    }
+    in.has_saved = has_saved;
+    in.saved = mac_place_rect(saved);
+    // (a panel or a borderless window: centred on the screen, as ever, now the target's)
+    if (anchor && !panel && !borderless && anchor.screen == target) {
+      in.has_anchor = 1;
+      in.anchor = mac_place_rect(anchor.frame);
+    }
+    MbPlaceRect at;
+    mb_place_window(&in, &at);
+    [w setFrame:NSMakeRect(round(at.x), round(at.y), at.w, at.h) display:NO];
+    if (role.length) role_fit(w, NSMakeSize(min_w, min_h), target);
   }
   slot.observers = [NSMutableArray new];
   if (role.length) {
-    // Restore once. Continuous autosave would write zoomed and full-screen frames over the ordinary one.
-    if (!same && role_persistent()) {
-      NSString *name = [@"MBWindow_" stringByAppendingString:role];
-      NSRect initial = w.frame;
-      if ([w setFrameUsingName:name] && w.isZoomed) {
-        // Old autosave could record zoom itself. If AppKit adjusted a larger normal
-        // frame for this display, the saved string differs and we keep the fit.
-        NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:[@"NSWindow Frame " stringByAppendingString:name]];
-        if ([saved isEqualToString:w.stringWithSavedFrame]) [w setFrame:initial display:NO];
-      }
-    }
-    role_fit(w, NSMakeSize(min_w, min_h));
     role_snapshot(slot);
     __weak MBWinSlot *weak_slot = slot;
     for (NSNotificationName name in @[ NSWindowDidResizeNotification, NSWindowDidMoveNotification,
@@ -6571,7 +6677,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     NSWindow *w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
     w.title = mb_ns_from_string(title);
     if (setup_min_w > 0 || setup_min_h > 0) w.contentMinSize = NSMakeSize(setup_min_w, setup_min_h);
-    if (!win && setup_w > 0) [w center];
+    // (on the pointer's screen: where the person is, not the main screen's, [NSWindow center])
+    if (!win && setup_w > 0) mac_center_on(w, mac_place_fallback_screen());
     if (setup_inset) {
       // no title bar of the system's: the app's top row is it (the buttons in it, its drag: @hostapi.window_drag)
       w.titlebarAppearsTransparent = YES;
@@ -6673,7 +6780,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       w.appearance = [NSAppearance appearanceNamed:dark_pending ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     if (window_center_pending) {
       window_center_pending = 0;
-      [w center];
+      mac_center_on(w, mac_place_fallback_screen());
     }
     if (window_held && !window_shown) {
       w.alphaValue = 0;

@@ -34,3 +34,11 @@ test "WindowSpec opens a transparent rounded floating panel" {
   debug_assert(said == "{\"panel\":true,\"borderless\":true,\"clear\":true,\"cornerRadius\":12,\"keepWarm\":true}", "panel JSON: " + said)
   debug_assert(WindowSpec::new(panel=false, borderless=false, clear=false).to_json_string() == "{}", "omit false flags")
 }
+
+test "WindowSpec says atCursor only when true" {
+  debug_assert(WindowSpec::new(at_cursor=false).to_json_string() == "{}", "omit atCursor false")
+  let said = WindowSpec::new(role="viewer", at_cursor=true).to_json_string()
+  debug_assert(said == "{\"role\":\"viewer\",\"atCursor\":true}", "atCursor JSON: " + said)
+  debug_assert(WindowSpec::new(at_cursor=true).at_cursor, "at_cursor kept")
+  debug_assert(!WindowSpec::new().at_cursor, "at_cursor defaults to false")
+}

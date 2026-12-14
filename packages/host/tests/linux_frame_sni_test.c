@@ -54,6 +54,7 @@ extern int32_t mb_host_screen_full_bounds(int32_t wid, double *out4);
 extern int32_t mb_host_screen_work_area_at_cursor(double *out4);
 extern int32_t mb_host_screen_full_bounds_at_cursor(double *out4);
 extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
+extern int32_t mb_linux_test_place_check(int32_t wid, int32_t arm);
 extern void mb_host_system_tip(const char *text, int64_t len, double x, double y, double w, double h);
 extern const char *mb_linux_test_tip(int32_t wid, double *box4);
 extern void mb_linux_test_tip_canvas(int32_t wid, GtkWidget *area);
@@ -281,6 +282,12 @@ static void test_real_x11_window_frame(void) {
   GtkWidget *win = gtk_window_new();
   gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
   mb_linux_test_bind_window_slot(1, win);
+
+  // Placed by the host, then by the app (opened hidden, window_set_frame, shown): the host's pending check of its own
+  // place is called off, so it never moves the window back to the work area it chose.
+  CHECK(mb_linux_test_place_check(1, 1) == 3);
+  mb_host_window_set_frame(1, 40.0, 40.0, 260.0, 320.0);
+  CHECK(mb_linux_test_place_check(1, 0) == 0);
 
   // Case A: set_frame BEFORE realize/map -> (40, 40, 260, 320).
   mb_host_window_set_frame(1, 40.0, 40.0, 260.0, 320.0);
