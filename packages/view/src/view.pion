@@ -9015,7 +9015,9 @@ fn Tree::modals_settled(self : Tree, withins? : Bool) -> Unit {
 }
 
 ///|
-/// Whether node `at` or any ancestor has a `Drawn` / `DrawnSide` scale pivot whose placement depends on `draws_of`.
+/// Whether node `at` or any ancestor has a `Drawn` / `DrawnSide` scale pivot whose placement depends on `draws_of`:
+/// one drawn bigger or smaller now or about to be (placed so, said so, or grown inside a list's block); one as big as
+/// laid out is placed where it is whatever it draws (Tree::place), and a binding that scales it moves hits itself.
 fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
   if !self.has_drawn_pivots() {
     return false
@@ -9023,7 +9025,8 @@ fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
-    if n.look.pivot().drawn() {
+    if n.look.pivot().drawn() &&
+    (n.ls != 1.0 || n.look.scale() != 1.0 || n.motion.overlay_scale != 1.0 || n.motion.flip_in.2 != 1.0) {
       return true
     }
     i = n.parent
@@ -19012,7 +19015,14 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
         px = fx * w
         py = fy * h
       }
-      _ => {
+      _ =>
+      if n.look.pivot().drawn() && n.look.scale() == 1.0 && n.motion.overlay_scale == 1.0 {
+        // (as big as laid out: scaled about no point at all (Node::scaled_at is 1 whatever the pivot, every reader of
+        // `lpx`/`lpy` takes `1 - ls` of them), so what it draws is not walked for a pivot it would not move by; where
+        // it was is kept (`went` not by it), its drawn box left stale for when it is scaled again)
+        px = n.lpx
+        py = n.lpy
+      } else {
         let p = self.pivot_of(at, w, h)
         px = p.0
         py = p.1
