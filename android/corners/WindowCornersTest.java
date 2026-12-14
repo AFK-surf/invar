@@ -45,15 +45,53 @@ public final class WindowCornersTest {
         check(is(WindowCorners.of(new int[] {30, 60, 90, 120}, 1, 1, 1, 1, 3f), 0, 0, 0, 0), "kept in all round");
 
         // told once, again only as any changes
+        WindowCorners.Told told = new WindowCorners.Told();
         WindowCorners c = new WindowCorners();
-        check(is(c.next(new int[] {N, N, N, N}, 0, 0, 0, 0, 3f), 0, 0, 0, 0), "first: told even when all square");
-        check(c.next(new int[] {N, N, N, N}, 0, 0, 0, 0, 3f) == null, "the same: not told");
-        check(c.next(new int[] {0, -3, N, 0}, 0, 0, 0, 0, 3f) == null, "other ways of none: not told");
-        check(is(c.next(new int[] {30, 60, 90, 120}, 0, 0, 0, 0, 3f), 10, 20, 30, 40), "rounded: told");
-        check(c.next(new int[] {30, 60, 90, 120}, 0, 0, 0, 0, 3f) == null, "the same again: not told");
-        check(is(c.next(new int[] {30, 60, 93, 120}, 0, 0, 0, 0, 3f), 10, 20, 31, 40), "one corner changed: told");
-        check(is(c.next(new int[] {30, 60, 93, 120}, 0, 72, 0, 0, 3f), 0, 0, 31, 40), "bars kept out: told");
-        check(is(c.next(new int[] {30, 60, 93, 120}, 0, 0, 0, 0, 3f), 10, 20, 31, 40), "edge to edge again: told");
+        check(is(c.measured(new int[] {N, N, N, N}, 0, 0, 0, 0, 3f, true, told), 0, 0, 0, 0), "first: told even when all square");
+        check(c.measured(new int[] {N, N, N, N}, 0, 0, 0, 0, 3f, true, told) == null, "the same: not told");
+        check(c.measured(new int[] {0, -3, N, 0}, 0, 0, 0, 0, 3f, true, told) == null, "other ways of none: not told");
+        check(is(c.measured(new int[] {30, 60, 90, 120}, 0, 0, 0, 0, 3f, true, told), 10, 20, 30, 40), "rounded: told");
+        check(c.measured(new int[] {30, 60, 90, 120}, 0, 0, 0, 0, 3f, true, told) == null, "the same again: not told");
+        check(is(c.measured(new int[] {30, 60, 93, 120}, 0, 0, 0, 0, 3f, true, told), 10, 20, 31, 40), "one corner changed: told");
+        check(is(c.measured(new int[] {30, 60, 93, 120}, 0, 72, 0, 0, 3f, true, told), 0, 0, 31, 40), "bars kept out: told");
+        check(is(c.measured(new int[] {30, 60, 93, 120}, 0, 0, 0, 0, 3f, true, told), 10, 20, 31, 40), "edge to edge again: told");
+
+        // the soft keyboard up (the view's foot lifted off the screen's bottom by it) and down: top corners kept
+        WindowCorners.Told kt = new WindowCorners.Told();
+        WindowCorners kb = new WindowCorners();
+        int[] round = {120, 120, 120, 120};
+        check(is(kb.measured(round, 0, 0, 0, 0, 3f, true, kt), 40, 40, 40, 40), "keyboard down: all four");
+        check(is(kb.measured(round, 0, 0, 0, 0 + 900, 3f, true, kt), 40, 40, 0, 0), "keyboard up: bottom corners none");
+        check(is(kb.measured(round, 0, 0, 0, 0, 3f, true, kt), 40, 40, 40, 40), "keyboard down again: bottom back");
+
+        // two activities' views (the app's own, not edge to edge, and one over another app, edge to edge) handing the
+        // host back and forth: the one that is the host's tells its own, what the other said put right as it comes back
+        WindowCorners.Told shared = new WindowCorners.Told();
+        WindowCorners a = new WindowCorners(), b = new WindowCorners();
+        java.util.List<Double> seq = new java.util.ArrayList<>();
+        double[] t;
+        // A measured while the host's: bars kept out of it, all square
+        t = a.measured(round, 0, 72, 0, 48, 3f, true, shared);
+        if (t != null) seq.add(t[0]);
+        // B made the host's (resumed), measured edge to edge
+        t = b.owned(shared);
+        check(t == null, "B nothing measured yet: nothing told");
+        t = b.measured(round, 0, 0, 0, 0, 3f, true, shared);
+        if (t != null) seq.add(t[0]);
+        // A's insets again, late, while B is the host's: kept, not told
+        t = a.measured(round, 0, 72, 0, 48, 3f, false, shared);
+        check(t == null, "A behind B: its late insets tell nothing");
+        t = a.measured(round, 0, 0, 0, 0, 3f, false, shared);
+        check(t == null, "A behind B: even a change tells nothing");
+        t = a.measured(round, 0, 72, 0, 48, 3f, false, shared);
+        // A the host's again: its own told, though its last insets were the same as it measured before
+        t = a.owned(shared);
+        if (t != null) seq.add(t[0]);
+        check(seq.size() == 3 && seq.get(0) == 0.0 && seq.get(1) == 40.0 && seq.get(2) == 0.0,
+                "told in order 0, 40, 0: " + seq);
+        check(a.owned(shared) == null, "A the host's again, nothing changed: not told twice");
+        // B back as the host's: its 40 told again
+        check(is(b.owned(shared), 40, 40, 40, 40), "B again: its own told");
 
         if (failed > 0) {
             System.err.println("WindowCornersTest: " + failed + " failed");

@@ -451,8 +451,12 @@ public class MainActivity extends Activity {
                 bars.top / d, bars.bottom / d, bars.left / d, bars.right / d));
     }
 
-    /** The screen's corners last told to the C side (sayCorners). */
+    /** This view's screen corners as last measured (sayCorners), told to the C side while it is the host's. */
     private final WindowCorners corners = new WindowCorners();
+
+    /** The rounded corners' radii (px, WindowCorners.NONE for none) and the view's margins as the insets last said. */
+    private int[] cornerPx;
+    private Insets cornerKept = Insets.NONE;
 
     /** Corner positions in the corner rule's order (WindowCorners): top left, then round it. */
     private static final int[] CORNER_AT = {
@@ -474,7 +478,28 @@ public class MainActivity extends Activity {
                 if (c != null) px[k] = c.getRadius();
             }
         }
-        double[] dp = corners.next(px, kept.left, kept.top, kept.right, kept.bottom, mbView.density);
+        cornerPx = px;
+        cornerKept = kept;
+        sayCorners();
+    }
+
+    /**
+     * The corners as last measured, again: the soft keyboard over the view's foot (Host.imeBottom: the app laid out
+     * above it) keeps the view off the screen's bottom corners. Told only while this view is the host's.
+     */
+    private void sayCorners() {
+        if (cornerPx == null) return;
+        int bottom = cornerKept.bottom + Math.max(0, Host.imeBottom);
+        tellCorners(corners.measured(cornerPx, cornerKept.left, cornerKept.top, cornerKept.right, bottom,
+                mbView.density, Host.view == mbView, WindowCorners.TOLD));
+    }
+
+    /** This view the host's again: its own corners told, where another activity's view told others meanwhile. */
+    private void ownCorners() {
+        if (Host.view == mbView) tellCorners(corners.owned(WindowCorners.TOLD));
+    }
+
+    private static void tellCorners(double[] dp) {
         if (dp != null) Native.windowCorners(dp[0], dp[1], dp[2], dp[3]);
     }
 
@@ -487,7 +512,10 @@ public class MainActivity extends Activity {
         int bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
         int over = ImeRequest.imeOverPx(edge || over(), ime, bars);
         if (over != Host.imeBottom) {
+            boolean lifted = (over > 0) != (Host.imeBottom > 0);
             Host.imeBottom = over;
+            // (the keyboard come up or gone: the view's foot off the screen's bottom corners, or on them again)
+            if (lifted) sayCorners();
             // as it moves (onProgress, within the system's frame for it): drawn in this frame, as the keyboard is
             if (Host.view != null) {
                 if (imeMoving) Host.view.frameNow();
@@ -622,6 +650,7 @@ public class MainActivity extends Activity {
     /** This activity's host again before `onResume` runs (a system answer arrives ahead of `onResume`). */
     private void takeHost() {
         Host.attachView(this, mbView);
+        ownCorners();
     }
 
     /** A picker's answer (Picks: the photo picker, the documents UI, the camera). */
@@ -702,6 +731,7 @@ public class MainActivity extends Activity {
         Tilt.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
         Host.attachView(this, mbView);
+        ownCorners();
         // Re-apply effective dark state in case OverActivity called setDark or system dark changed while paused.
         Host.applyDark(this, Host.effectiveDark(this, night(getResources().getConfiguration())));
         NativeViews.moveTo(layer);

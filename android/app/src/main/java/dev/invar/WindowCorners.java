@@ -12,9 +12,6 @@ final class WindowCorners {
     /** A corner the system says no rounded corner of (getRoundedCorner's null). */
     static final int NONE = -1;
 
-    /** What was last told, in dp; NaN before anything was. */
-    private final double[] said = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
-
     /**
      * Radius {@code px} in dp at {@code density}: none (0) where there is no corner, no density, or what it comes to is not
      * a finite number above 0.
@@ -28,7 +25,8 @@ final class WindowCorners {
     /**
      * The four corners in dp from their radii {@code px} (top left, top right, bottom right, bottom left: NONE where
      * there is none), the view kept in from the window's edges by {@code left, top, right, bottom} pixels (the system
-     * bars, where the app is not edge to edge): a corner whose either edge the view does not reach is square to it.
+     * bars, where the app is not edge to edge; the soft keyboard at its foot): a corner whose either edge the view does
+     * not reach is square to it.
      */
     static double[] of(int[] px, int left, int top, int right, int bottom, float density) {
         double[] out = new double[4];
@@ -41,16 +39,46 @@ final class WindowCorners {
     }
 
     /**
-     * The four to tell now (as {@link #of}), or null where they are what was told last: nothing to cross into C for.
+     * What the C side was last told, in dp (one per process: the C side keeps one set of corners, whichever activity's
+     * view is the host's). NaN before anything was. UI thread only.
      */
-    double[] next(int[] px, int left, int top, int right, int bottom, float density) {
-        double[] v = of(px, left, top, right, bottom, density);
-        boolean same = true;
-        for (int k = 0; k < 4; k++) {
-            if (Double.compare(v[k], said[k]) != 0) same = false;
+    static final class Told {
+        private final double[] said = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
+
+        /** {@code v} to tell now, or null where it is what was told last. */
+        double[] offer(double[] v) {
+            if (v == null) return null;
+            boolean same = true;
+            for (int k = 0; k < 4; k++) {
+                if (Double.compare(v[k], said[k]) != 0) same = false;
+            }
+            if (same) return null;
+            System.arraycopy(v, 0, said, 0, 4);
+            return v.clone();
         }
-        if (same) return null;
-        System.arraycopy(v, 0, said, 0, 4);
-        return v;
+    }
+
+    /** The process's: what the C side holds now. */
+    static final Told TOLD = new Told();
+
+    /** This activity's view's corners as last measured, in dp; null before they were. */
+    private double[] mine;
+
+    /**
+     * The corners measured anew (as {@link #of}) and kept as this view's; told ({@code told}) only where this view is
+     * the host's ({@code active}: a view behind another, its insets late, tells nothing) and they differ from what was
+     * told last. Returns what to tell, or null.
+     */
+    double[] measured(int[] px, int left, int top, int right, int bottom, float density, boolean active, Told told) {
+        mine = of(px, left, top, right, bottom, density);
+        return active ? told.offer(mine) : null;
+    }
+
+    /**
+     * This view the host's again (resumed, or taken back from another activity's): its own corners, as last measured,
+     * where they differ from what another view's told. Returns what to tell, or null.
+     */
+    double[] owned(Told told) {
+        return told.offer(mine);
     }
 }
