@@ -5,6 +5,7 @@ Subcommands: doctor, check, test, audit, new, web, shot, diff, host-check, bench
 """
 
 import argparse
+import bisect
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import functools
@@ -17,6 +18,7 @@ import json
 import math
 import os
 import platform
+import posixpath
 import re
 import shutil
 import socketserver
@@ -3303,6 +3305,625 @@ def _splice_c_lines(src):
     return "".join(out), lines
 
 
+# E019-E022 + W007: red lines for a downstream app (an external project audited with `invar audit <app_dir>`), each
+# held by a ratchet: a hit is an error unless `.invar-audit-allowlist.json` at the app's root lists its
+# (code, path, symbol) or a line of it carries `invar-audit-allow: <code>`; an allowlist entry nothing hits any more
+# is W007, so the list only ever shrinks, and an allowlist that is not valid JSON or off its schema is E023 with
+# nothing waived (fail-closed).
+DOWNSTREAM_ALLOWLIST_FILE = ".invar-audit-allowlist.json"
+_DOWNSTREAM_CODES = (
+    "INVAR_E019_LEGACY_BRIDGE_OR_PRIVATE_SYMBOL",
+    "INVAR_E020_BYPASSED_NATIVE_GLUE",
+    "INVAR_E021_DUPLICATE_PACKAGE_NAME",
+    "INVAR_E022_WEB_ENV_PSEUDO_RPC",
+)
+_DOWNSTREAM_SKIP_DIRS = {
+    ".git", "target", "build", "node_modules", ".pion", "dist", "_build", ".pion_cache", "out", "__pycache__",
+}
+_E019_EXTS = (".c", ".cc", ".cpp", ".m", ".mm", ".h", ".hpp", ".pion", ".swift", ".cs")
+_E020_EXTS = (".c", ".cc", ".cpp", ".m", ".mm", ".swift", ".cs")
+_E022_EXTS = (".pion", ".js", ".mjs", ".ts", ".html")
+# (symbol, pattern): a legacy name the allowlist names by the exact word matched
+_E019_LEGACY = (
+    r"\bmoonbit_decref\b",
+    r"\bmoonbit_incref\b",
+    r"\bpion_mb_bytes_len\b",
+    r"\bpion_mb_string_\w*",
+)
+_E019_PRIVATE = (
+    "mb_win_data_root", "mb_post", "mb_app_call", "mb_render_device", "mb_render_context", "mb_host_request_frame",
+)
+_E019_RE = re.compile(
+    "|".join(f"(?P<l{i}>{p})" for i, p in enumerate(_E019_LEGACY))
+    + "|" + "|".join(f"(?P<p{i}>\\b{s}\\b)" for i, s in enumerate(_E019_PRIVATE))
+    + r"|(?P<h>\bmoonbit\.h\b)"
+)
+# `#include` / `#import` of moonbit.h under any directory, read with comments gone and strings kept
+_E019_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]*[<"](?:[^<>"\n]*[/\\])?moonbit\.h[>"]', re.M)
+_E020_APIS = (
+    ("WinHttpOpen", "std/http + std/tls"),
+    ("InternetOpenW", "std/http + std/tls"),
+    ("NSURLSession", "std/http + std/tls"),
+    ("SSL_new", "std/tls"),
+    ("AcquireCredentialsHandle", "std/tls"),
+    ("CreateNamedPipeW", "std/dial"),
+    ("CreateNamedPipeA", "std/dial"),
+    ("sqlite3_open", "pion-native/sqlite"),
+    ("sqlite3_open_v2", "pion-native/sqlite"),
+    ("SecItemAdd", "pion-native/keyring"),
+    ("SecItemCopyMatching", "pion-native/keyring"),
+    ("CryptProtectData", "pion-native/keyring"),
+)
+_E020_RE = re.compile(r"\b(" + "|".join(sorted((a for a, _ in _E020_APIS), key=len, reverse=True)) + r")\b")
+_E020_FIX = dict(_E020_APIS)
+_E022_RE = re.compile(r'\b(?:ui|hostapi)::env\(\s*"(__[^"]*)"')
+_INLINE_ALLOW_RE = re.compile(r"invar-audit-allow:\s*([A-Z0-9_ ,]+)")
+
+
+def _downstream_inline_allowed(raw_lines, first, last, code):
+    """Whether a line of the hit (1-based first..last) waives `code` with `invar-audit-allow: <code>[, ...]`, the code
+    named in full or by its short `INVAR_E0xx` prefix."""
+    for ln in range(first, last + 1):
+        raw = raw_lines[ln - 1] if 0 < ln <= len(raw_lines) else ""
+        for m in _INLINE_ALLOW_RE.finditer(raw):
+            for tok in re.split(r"[\s,]+", m.group(1).strip()):
+                if tok == code or (re.fullmatch(r"INVAR_[EW]\d{3}", tok) and code.startswith(tok + "_")):
+                    return True
+    return False
+
+
+def _blank_source(src, ext, keep_strings):
+    """`src` with its comments (and, unless keep_strings, its string and character literals) turned to spaces,
+    newlines and offsets kept, read by the lexical rules of the file's language: C/C++/Objective-C (`'` digit
+    separators), C# (verbatim `@"..."`, raw `\"\"\"`), Swift (nested block comments, `\"\"\"` strings), Pion (nested
+    block comments, `"` strings), JS/TS (`'`, `"` and template strings), HTML (`<!-- -->` only)."""
+    out = list(src)
+    n = len(src)
+
+    def blank(a, b):
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    if ext == ".html":
+        i = 0
+        while True:
+            a = src.find("<!--", i)
+            if a < 0:
+                break
+            b = src.find("-->", a + 4)
+            b = n if b < 0 else b + 3
+            blank(a, b)
+            i = b
+        return "".join(out)
+    swift = ext == ".swift"
+    pion = ext == ".pion"
+    cs = ext == ".cs"
+    js = ext in (".js", ".mjs", ".ts")
+    c_like = ext in (".c", ".cc", ".cpp", ".m", ".mm", ".h", ".hpp")
+    i = 0
+    while i < n:
+        c = src[i]
+        if c == "/" and src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+        elif c == "/" and src.startswith("/*", i):
+            j = i + 2
+            depth = 1
+            while j < n and depth:
+                if src.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                elif (swift or pion) and src.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+        elif (swift or cs) and src.startswith('"""', i):
+            j = src.find('"""', i + 3)
+            j = n if j < 0 else j + 3
+            if not keep_strings:
+                blank(i, j)
+            i = j
+        elif cs and (src.startswith('@"', i) or src.startswith('$@"', i) or src.startswith('@$"', i)):
+            j = src.index('"', i) + 1
+            while j < n:
+                if src[j] == '"':
+                    if j + 1 < n and src[j + 1] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            if not keep_strings:
+                blank(i, j)
+            i = j
+        elif c == '"' or (c == "'" and not (swift or pion)) or (c == "`" and js):
+            if c == "'" and c_like and i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"):
+                # a digit separator (`1'000`, `0xFF'FF`): the token it sits in starts with a digit
+                k = i - 1
+                while k > 0 and (src[k - 1].isalnum() or src[k - 1] in "_'"):
+                    k -= 1
+                if src[k].isdigit():
+                    i += 1
+                    continue
+            j = i + 1
+            while j < n and src[j] != c and (src[j] != "\n" or c == "`"):
+                j += 2 if src[j] == "\\" else 1
+            j = min(j + 1, n)
+            if not keep_strings:
+                blank(i, j)
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _is_invar_checkout(d):
+    """A copy of the Invar repository (its CLI and host package): never held to the downstream red lines."""
+    return os.path.isfile(os.path.join(d, "scripts", "invar")) and os.path.isdir(os.path.join(d, "packages", "host"))
+
+
+def _is_nested_checkout(d, root):
+    """A directory under the app (root already real) that is a repository of its own, such as a vendored submodule
+    or an Invar checkout: its code is not the app's, so the red lines leave it to its own audit."""
+    return d != root and (os.path.exists(os.path.join(d, ".git")) or _is_invar_checkout(d))
+
+
+def _downstream_files(root):
+    """The app's own files (sorted (abs, rel posix) pairs) under real root: no build output, nested checkouts, or
+    links that lead outside the app."""
+    out = []
+    for r_d, ds, fs in os.walk(root):
+        ds[:] = sorted(
+            d for d in ds if d not in _DOWNSTREAM_SKIP_DIRS and not _is_nested_checkout(os.path.join(r_d, d), root)
+        )
+        for fn in sorted(fs):
+            fp = os.path.join(r_d, fn)
+            if os.path.islink(fp):
+                real = os.path.realpath(fp)
+                if not real.startswith(root + os.sep) or not os.path.isfile(real):
+                    continue
+            out.append((fp, os.path.relpath(fp, root).replace(os.sep, "/")))
+    return out
+
+
+def _load_downstream_allowlist(root, add_diag):
+    """Allowlist entries (dicts, `path` normalized) or None when there is no file. Anything at that name that is not a
+    regular file of valid JSON following the schema is E023, and then nothing is waived."""
+    fp = os.path.join(root, DOWNSTREAM_ALLOWLIST_FILE)
+    if not os.path.lexists(fp):
+        return None
+
+    def bad(msg, line=1):
+        add_diag(
+            "INVAR_E023_INVALID_AUDIT_ALLOWLIST",
+            "error",
+            DOWNSTREAM_ALLOWLIST_FILE,
+            line,
+            f"Invalid `{DOWNSTREAM_ALLOWLIST_FILE}`: {msg}; nothing in it is waived",
+            '`{"version": 1, "entries": [{"code": "INVAR_E0xx_...", "path": "<file relative to the app root>", '
+            '"symbol": "...", "reason": "..."}]}`',
+        )
+        return []
+
+    if os.path.islink(fp) or not os.path.isfile(fp):
+        return bad("not a regular file")
+    try:
+        with open(fp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        return bad(f"not valid JSON ({e.msg})", e.lineno)
+    except (OSError, UnicodeDecodeError) as e:
+        return bad(f"unreadable ({e})")
+    if not isinstance(data, dict) or set(data) != {"version", "entries"}:
+        return bad("the top level must be an object with exactly `version` and `entries`")
+    if type(data["version"]) is not int or data["version"] != 1:
+        return bad("`version` must be the integer 1")
+    entries = data["entries"]
+    if not isinstance(entries, list):
+        return bad("`entries` must be a list")
+    seen = set()
+    out = []
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict) or set(e) != {"code", "path", "symbol", "reason"}:
+            return bad(f"entry {i} must have exactly `code`, `path`, `symbol` and `reason`")
+        if not all(isinstance(e[k], str) and e[k].strip() for k in ("code", "path", "symbol", "reason")):
+            return bad(f"entry {i}: `code`, `path`, `symbol` and `reason` must be non-empty strings")
+        if e["code"] not in _DOWNSTREAM_CODES:
+            return bad(f"entry {i}: `code` must be one of {', '.join(_DOWNSTREAM_CODES)}")
+        if e["symbol"] != e["symbol"].strip():
+            return bad(f"entry {i}: `symbol` has leading or trailing whitespace")
+        p = e["path"].strip().replace("\\", "/")
+        if p.startswith("/") or re.match(r"^[A-Za-z]:", p):
+            return bad(f"entry {i}: `path` must be relative to the app root")
+        p = posixpath.normpath(p)
+        if p in (".", "..") or p.startswith("../"):
+            return bad(f"entry {i}: `path` must name a file inside the app")
+        key = (e["code"], p, e["symbol"])
+        if key in seen:
+            return bad(f"entry {i} repeats ({e['code']}, {p}, {e['symbol']})")
+        seen.add(key)
+        out.append(dict(e, path=p))
+    return out
+
+
+class _TomlError(ValueError):
+    pass
+
+
+_TOML_ESC = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\", "e": "\x1b"}
+
+
+def _toml_assignments(text):
+    """The `key = value` assignments of a TOML document as (full dotted key path, value, line): strings (basic and
+    literal, single- and multi-line), inline tables (dicts), arrays (lists) and other scalars (raw text; `true` and
+    `false` as bools). Raises _TomlError on what it cannot read."""
+    n = len(text)
+    pos = [0]
+    out = []
+
+    def line_at(i):
+        return text.count("\n", 0, i) + 1
+
+    def peek(k=1):
+        return text[pos[0]:pos[0] + k]
+
+    def skip_ws(newlines=False):
+        while pos[0] < n:
+            c = text[pos[0]]
+            if c in " \t\r" or (newlines and c == "\n"):
+                pos[0] += 1
+            elif c == "#" and newlines:
+                while pos[0] < n and text[pos[0]] != "\n":
+                    pos[0] += 1
+            else:
+                break
+
+    def basic_string(multi):
+        buf = []
+        end = '"""' if multi else '"'
+        while True:
+            if pos[0] >= n:
+                raise _TomlError(f"unterminated string at line {line_at(pos[0])}")
+            if text.startswith(end, pos[0]):
+                pos[0] += len(end)
+                return "".join(buf)
+            c = text[pos[0]]
+            if c == "\n" and not multi:
+                raise _TomlError(f"newline in string at line {line_at(pos[0])}")
+            if c == "\\":
+                e = text[pos[0] + 1:pos[0] + 2]
+                if e in _TOML_ESC:
+                    buf.append(_TOML_ESC[e])
+                    pos[0] += 2
+                elif e in ("u", "U"):
+                    w = 4 if e == "u" else 8
+                    hx = text[pos[0] + 2:pos[0] + 2 + w]
+                    if not re.fullmatch(r"[0-9A-Fa-f]+", hx or "") or len(hx) != w:
+                        raise _TomlError(f"bad escape at line {line_at(pos[0])}")
+                    buf.append(chr(int(hx, 16)))
+                    pos[0] += 2 + w
+                elif multi and e in ("\n", " ", "\t", "\r"):
+                    pos[0] += 1
+                    while pos[0] < n and text[pos[0]] in " \t\r\n":
+                        pos[0] += 1
+                else:
+                    raise _TomlError(f"bad escape at line {line_at(pos[0])}")
+            else:
+                buf.append(c)
+                pos[0] += 1
+
+    def literal_string(multi):
+        end = "'''" if multi else "'"
+        j = text.find(end, pos[0])
+        if j < 0 or (not multi and "\n" in text[pos[0]:j]):
+            raise _TomlError(f"unterminated string at line {line_at(pos[0])}")
+        s = text[pos[0]:j]
+        pos[0] = j + len(end)
+        return s
+
+    def key_part():
+        c = peek()
+        if c == '"':
+            pos[0] += 1
+            return basic_string(False)
+        if c == "'":
+            pos[0] += 1
+            return literal_string(False)
+        m = re.compile(r"[A-Za-z0-9_-]+").match(text, pos[0])
+        if not m:
+            raise _TomlError(f"expected a key at line {line_at(pos[0])}")
+        pos[0] = m.end()
+        return m.group(0)
+
+    def dotted_key():
+        parts = [key_part()]
+        while True:
+            skip_ws()
+            if peek() != ".":
+                return tuple(parts)
+            pos[0] += 1
+            skip_ws()
+            parts.append(key_part())
+
+    def value():
+        if text.startswith('"""', pos[0]):
+            pos[0] += 3
+            if peek() == "\n":
+                pos[0] += 1
+            return basic_string(True)
+        if text.startswith("'''", pos[0]):
+            pos[0] += 3
+            if peek() == "\n":
+                pos[0] += 1
+            return literal_string(True)
+        c = peek()
+        if c == '"':
+            pos[0] += 1
+            return basic_string(False)
+        if c == "'":
+            pos[0] += 1
+            return literal_string(False)
+        if c == "{":
+            pos[0] += 1
+            tbl = {}
+            skip_ws(True)
+            if peek() == "}":
+                pos[0] += 1
+                return tbl
+            while True:
+                skip_ws(True)
+                k = dotted_key()
+                skip_ws()
+                if peek() != "=":
+                    raise _TomlError(f"expected `=` at line {line_at(pos[0])}")
+                pos[0] += 1
+                skip_ws()
+                v = value()
+                d = tbl
+                for p in k[:-1]:
+                    d = d.setdefault(p, {})
+                    if not isinstance(d, dict):
+                        raise _TomlError(f"key redefined at line {line_at(pos[0])}")
+                d[k[-1]] = v
+                skip_ws(True)
+                if peek() == ",":
+                    pos[0] += 1
+                    continue
+                if peek() == "}":
+                    pos[0] += 1
+                    return tbl
+                raise _TomlError(f"expected `,` or `}}` at line {line_at(pos[0])}")
+        if c == "[":
+            pos[0] += 1
+            arr = []
+            while True:
+                skip_ws(True)
+                if peek() == "]":
+                    pos[0] += 1
+                    return arr
+                arr.append(value())
+                skip_ws(True)
+                if peek() == ",":
+                    pos[0] += 1
+                elif peek() != "]":
+                    raise _TomlError(f"expected `,` or `]` at line {line_at(pos[0])}")
+        m = re.compile(r"[^\s,\]}#]+").match(text, pos[0])
+        if not m:
+            raise _TomlError(f"expected a value at line {line_at(pos[0])}")
+        pos[0] = m.end()
+        return {"true": True, "false": False}.get(m.group(0), m.group(0))
+
+    table = ()
+    while True:
+        skip_ws(True)
+        if pos[0] >= n:
+            return out
+        if text.startswith("[[", pos[0]):
+            pos[0] += 2
+            skip_ws()
+            table = dotted_key() + ("[]",)
+            skip_ws()
+            if not text.startswith("]]", pos[0]):
+                raise _TomlError(f"expected `]]` at line {line_at(pos[0])}")
+            pos[0] += 2
+        elif peek() == "[":
+            pos[0] += 1
+            skip_ws()
+            table = dotted_key()
+            skip_ws()
+            if peek() != "]":
+                raise _TomlError(f"expected `]` at line {line_at(pos[0])}")
+            pos[0] += 1
+            out.append((table, {}, line_at(pos[0])))  # the header itself: where a [dependencies.x] table starts
+        else:
+            ln = line_at(pos[0])
+            k = dotted_key()
+            skip_ws()
+            if peek() != "=":
+                raise _TomlError(f"expected `=` at line {ln}")
+            pos[0] += 1
+            skip_ws()
+            out.append((table + k, value(), ln))
+        skip_ws()
+        if pos[0] < n and text[pos[0]] == "#":
+            while pos[0] < n and text[pos[0]] != "\n":
+                pos[0] += 1
+        if pos[0] < n and text[pos[0]] != "\n":
+            raise _TomlError(f"unexpected text at line {line_at(pos[0])}")
+
+
+def _parse_dep_sources(toml_path):
+    """[dependencies] / [dev-dependencies] / [workspace.dependencies] of a pion.toml as (package name, source, line),
+    in any TOML form (inline tables, `[dependencies.x]` tables, dotted keys): the name is `package` when given, else
+    the key; the source is ("git", url, subdir), ("path", real path) or ("registry",). `workspace = true` entries
+    inherit and are left out. A file that is not TOML gives nothing (pionc refuses it on its own)."""
+    try:
+        with open(toml_path, "r", encoding="utf-8", errors="replace") as f:
+            assigns = _toml_assignments(f.read())
+    except (OSError, _TomlError):
+        return []
+    deps = {}  # (section, key) -> [fields, first line]
+    for path, val, ln in assigns:
+        if len(path) >= 2 and path[0] in ("dependencies", "dev-dependencies"):
+            sec, key, rest = path[0], path[1], path[2:]
+        elif len(path) >= 3 and path[:2] == ("workspace", "dependencies"):
+            sec, key, rest = "workspace.dependencies", path[2], path[3:]
+        else:
+            continue
+        slot = deps.setdefault((sec, key), [{}, ln])
+        if not rest:
+            if isinstance(val, dict):
+                slot[0].update(val)
+            # a bare version string: a registry dependency, no fields
+        elif len(rest) == 1:
+            slot[0][rest[0]] = val
+    toml_dir = os.path.dirname(toml_path)
+    out = []
+    for (_sec, key), (fields, ln) in deps.items():
+        if fields.get("workspace") is True:
+            continue
+        name = fields.get("package") if isinstance(fields.get("package"), str) else key
+        if isinstance(fields.get("git"), str):
+            url = fields["git"].strip().rstrip("/")
+            url = re.sub(r"^git@([^:]+):", r"https://\1/", url)
+            url = re.sub(r"^(?:ssh|git)://(?:git@)?", "https://", url)
+            url = re.sub(r"\.git$", "", url)
+            m = re.match(r"^https?://([^/]+)(.*)$", url)
+            if m:
+                url = "https://" + m.group(1).lower() + m.group(2)
+            subdir = fields.get("subdir") if isinstance(fields.get("subdir"), str) else ""
+            subdir = posixpath.normpath(subdir.strip().replace("\\", "/").strip("/")) if subdir.strip("/ ") else ""
+            src = ("git", url, "" if subdir == "." else subdir)
+        elif isinstance(fields.get("path"), str):
+            src = ("path", os.path.realpath(os.path.join(toml_dir, fields["path"])))
+        else:
+            src = ("registry",)
+        out.append((name, src, ln))
+    return out
+
+
+def _source_label(src, root):
+    if src[0] == "git":
+        return f"git {src[1]}" + (f" subdir {src[2]}" if src[2] else "")
+    if src[0] == "path":
+        p = src[1]
+        return "path " + (os.path.relpath(p, root).replace(os.sep, "/") if p == root or p.startswith(root + os.sep) else p)
+    return "registry"
+
+
+def _run_downstream_redline_audit(target_dir, add_diag):
+    """E019-E022 over a downstream app's own sources, then the allowlist ratchet (W007 for entries nothing hits)."""
+    root = os.path.realpath(target_dir)
+    hits = []  # (code, rel, line, symbol, message, fixit)
+
+    for fp, rel in _downstream_files(root):
+        ext = os.path.splitext(fp)[1].lower()
+        if ext not in _E019_EXTS and ext not in _E022_EXTS:
+            continue
+        try:
+            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        raw_lines = raw.split("\n")
+        starts = [0] + [m.end() for m in re.finditer("\n", raw)]
+
+        def line_of(off):
+            return bisect.bisect_right(starts, off)
+
+        def hit(code, m, symbol, message, fixit):
+            first, last = line_of(m.start()), line_of(max(m.end() - 1, m.start()))
+            if not _downstream_inline_allowed(raw_lines, first, last, code):
+                hits.append((code, rel, first, symbol, message, fixit))
+
+        # (Pion keeps its strings for E019 too: a Pion extern names its C symbol in one)
+        with_strings = _blank_source(raw, ext, keep_strings=True)
+        code_txt = with_strings if ext == ".pion" or ext not in _E019_EXTS else _blank_source(raw, ext, False)
+        if ext in _E019_EXTS:
+            if ext != ".pion":
+                for m in _E019_INCLUDE_RE.finditer(with_strings):
+                    hit("INVAR_E019_LEGACY_BRIDGE_OR_PRIVATE_SYMBOL", m, "moonbit.h",
+                        "Includes the retired legacy bridge header `moonbit.h`",
+                        "Remove the legacy bridge; call Pion's own C ABI (`pion_rt` / `extern \"C\"`) instead.")
+            for m in _E019_RE.finditer(code_txt):
+                g = m.lastgroup
+                if g == "h":
+                    if ext != ".pion":
+                        continue  # a C-family name of the header counts in a directive only, read above
+                    sym = "moonbit.h"
+                elif g.startswith("p"):
+                    sym = _E019_PRIVATE[int(g[1:])]
+                else:
+                    sym = m.group(0)
+                if g.startswith("p"):
+                    msg = f"Declares or uses Invar's private host C symbol `{sym}`"
+                    fix = ("Use the public Pion API of the `host` / `hostapi` / `ui` packages; private host symbols "
+                           "change without notice. Missing a public API: add it to Invar first.")
+                else:
+                    msg = f"Legacy bridge residue `{sym}`"
+                    fix = "Remove the legacy bridge; pass strings and bytes through Pion's own C ABI."
+                hit("INVAR_E019_LEGACY_BRIDGE_OR_PRIVATE_SYMBOL", m, sym, msg, fix)
+            if ext in _E020_EXTS:
+                for m in _E020_RE.finditer(code_txt):
+                    api = m.group(1)
+                    hit("INVAR_E020_BYPASSED_NATIVE_GLUE", m, api,
+                        f"Hand-rolled native glue calls `{api}`, which shared infrastructure already covers",
+                        f"Use `{_E020_FIX[api]}` instead of calling `{api}` from app glue.")
+        if ext in _E022_EXTS:
+            for m in _E022_RE.finditer(with_strings):
+                key = m.group(1)
+                hit("INVAR_E022_WEB_ENV_PSEUDO_RPC", m, key,
+                    f"`env(\"{key}\")` used as a pseudo RPC to the web host",
+                    "Use the `webpage` package for page state (location, title, history) instead of `__` env keys.")
+
+    # E021: one package name, two sources, across every pion.toml of the app
+    decls = {}  # name -> [(rel toml, line, source)]
+    for fp, rel in _downstream_files(root):
+        if os.path.basename(fp) != "pion.toml":
+            continue
+        for name, src, ln in _parse_dep_sources(fp):
+            decls.setdefault(name, []).append((rel, ln, src))
+    for name in sorted(decls):
+        srcs = sorted({d[2] for d in decls[name]})
+        if len(srcs) < 2:
+            continue
+        listed = "; ".join(_source_label(s, root) for s in srcs)
+        for rel, ln, src in decls[name]:
+            with open(os.path.join(root, rel), "r", encoding="utf-8", errors="replace") as f:
+                raw_lines = f.read().split("\n")
+            if not _downstream_inline_allowed(raw_lines, ln, ln, "INVAR_E021_DUPLICATE_PACKAGE_NAME"):
+                hits.append(("INVAR_E021_DUPLICATE_PACKAGE_NAME", rel, ln, name,
+                             f"Package `{name}` comes from {len(srcs)} different sources in this project ({listed}); "
+                             f"this one is {_source_label(src, root)}",
+                             f"Point every `{name}` dependency at one source (one git repository and subdir, or one "
+                             "path)."))
+
+    entries = _load_downstream_allowlist(root, add_diag)
+    used = set()
+    allowed = {(e["code"], e["path"], e["symbol"]): i for i, e in enumerate(entries or [])}
+    for code, rel, line, symbol, message, fixit in hits:
+        i = allowed.get((code, rel, symbol))
+        if i is not None:
+            used.add(i)
+            continue
+        add_diag(code, "error", rel, line, message, fixit)
+    for i, e in enumerate(entries or []):
+        if i not in used:
+            add_diag(
+                "INVAR_W007_STALE_AUDIT_ALLOWLIST",
+                "warning",
+                DOWNSTREAM_ALLOWLIST_FILE,
+                1,
+                f"Allowlist entry {i} ({e['code']}, {e['path']}, {e['symbol']}) matches nothing any more",
+                f"Delete entry {i} from `{DOWNSTREAM_ALLOWLIST_FILE}` so it cannot let the same thing back in.",
+            )
+
 def cmd_audit(args):
     diags = []
 
@@ -3910,6 +4531,10 @@ def _cmd_audit_body(
                 "App tests missing `scroll_faults` / `assert_scrollable` audit gate",
                 "Assert `t.scroll_faults().length() == 0` in `src/*_test.pion`.",
             )
+
+    # E019-E022 + W007: a downstream app's red lines (never a copy of the Invar repository, however it is named)
+    if is_external_app and not _is_invar_checkout(os.path.realpath(target_dir)):
+        _run_downstream_redline_audit(target_dir, add_diag)
 
     # Collect overlapped E007-E010 (reactive static audit) and E011 (legacy m2p artifact guard)
     # results and append diagnostics in deterministic order.
