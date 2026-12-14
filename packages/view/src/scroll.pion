@@ -1235,7 +1235,7 @@ pub fn View::scroll_column(self : View, body : (View) -> Unit, scroll? : Scroll,
 /// and step out of reckoning (BarMetric's total), and its bar reckons in points as without it.
 /// `for_in`: what holds the field whose choices it scrolls, its keyboard kept as a finger scrolls them (View::claims'
 /// `for_in`).
-pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric) -> View {
+pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Double, bar? : ScrollBar, bar_in? : Double, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), bar_here? : () -> Bool, for_in? : NodeId, fill? : Bool, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, fades~ : Bool = true) -> View {
   let bar_in = bar_in.unwrap_or(0.0)
   let bar_by_hand = bar_by_hand.unwrap_or(false)
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
@@ -1701,8 +1701,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // scroll_soft_most: an old view's capped's fade_to; by the time while flung, as it is drawn. Every box that scrolls in
   // what holds it so, however it moves (Scroll::new's as a page's list does too: a panel's list, a menu, a card cut
   // mid-row is cut softly, never sharply); a page's own list's not (Scroll::list), as an old view's list's is not: its
-  // ends are the window's or its bars')
-  if !s.rows_list {
+  // ends are the window's or its bars'). Not where its maker said `fades=false`, nor where it said how it fades itself
+  // (View::fades before this, (0, 0, 0, 0) included: View::fades_said), left as said
+  if fades && !s.rows_list && !self.fades_said() {
     self.fades(Live::By(fn() {
       // (where it is as drawn, the time read while what it is on by itself has an end said: Scroll::rest_now)
       let x = s.where_at(if s.rest_now() is Some(_) { self.tree.drawn_said() } else { 0.0 })

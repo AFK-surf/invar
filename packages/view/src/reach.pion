@@ -104,35 +104,21 @@ fn Node::covers(self : Node, a : Double) -> Bool {
 
 ///|
 /// Effective fade ramp multiplier in `[0.0, 1.0]` applied to node `id` at window point `(x, y)` by its ancestors'
-/// `View::fades` bands (`(left, top, right, bottom)`). Returns `1.0` when no ancestor fades at `(x, y)`.
+/// `View::fades` bands (`(left, top, right, bottom)`). Returns `1.0` when no ancestor fades. Read as it is drawn
+/// (Tree::projected_fades_at): each edge by the ancestor whose ramp reaches deepest (not the product of every ramp on
+/// it), what is drawn clear of an ancestor (View::drawn_clear_of) none of its, a node held at a top none of its
+/// column's top, each ramp linear or smooth as said, so a press finds what the renderers show.
 fn Tree::fades_ramp_at(self : Tree, id : NodeId, x : Double, y : Double) -> Double {
-  let mut r = 1.0
   let mut p = self.nodes[id.at].parent
   while p >= 0 {
     let anc = self.nodes[p]
     let (fl, ft, fr, fb) = anc.look.extra_part.fades
     if fl > 0.0 || ft > 0.0 || fr > 0.0 || fb > 0.0 {
-      if anc.look.extra_part.fades_smooth {
-        return self.projected_fades_at(id, x, y)
-      }
-      let (ax, ay, aw, ah) = self.placed_window(p)
-      if fl > 0.0 {
-        r = r * dclamp((x - ax) / fl, 0.0, 1.0)
-      }
-      if ft > 0.0 {
-        r = r * dclamp((y - ay) / ft, 0.0, 1.0)
-      }
-      if fr > 0.0 {
-        r = r * dclamp((ax + aw - x) / fr, 0.0, 1.0)
-      }
-      if fb > 0.0 {
-        r = r * dclamp((ay + ah - y) / fb, 0.0, 1.0)
-      }
-      // A smooth outer scope can override this edge even when the linear product has reached zero.
+      return self.projected_fades_at(id, x, y)
     }
     p = anc.parent
   }
-  r
+  1.0
 }
 
 ///|
@@ -177,6 +163,8 @@ fn Tree::projected_fades_at(self : Tree, id : NodeId, x : Double, y : Double) ->
       }
       None => extra.fades
     }
+    // (held at a top in it: none of its fade towards its top, as it is drawn: Tree::sticky_top_clear_of)
+    let t = if t > 0.0 && self.sticky_top_clear_of(id, by) { 0.0 } else { t }
     if (l > 0.0 || t > 0.0 || r > 0.0 || b > 0.0) && !self.drawn_clear_of(id, by) {
       let smooth = extra.fades_smooth && !extra.cut_soft && !prog_glass
       let (ax, ay, _, s) = self.projected(p, drawn=true)

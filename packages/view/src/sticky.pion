@@ -145,6 +145,52 @@ pub fn Tree::is_sticky(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
+/// The column that scrolls node `id` held at a top (View::sticky, said Some), as Tree::sticky_dy_at finds it: the node
+/// holding the nearest column above it scrolled by its offset alone (Node's scroll_off, a Scroll::new's or a page's
+/// list's), the one its `View::fades` fades what it holds out towards its top by. None where `id` is not so held (or
+/// is gone), or no such column holds it. Held flush under that top, none of that fade is its (Ctx::view_paint,
+/// Tree::projected_fades_at): what scrolls under it shows through nowhere.
+pub fn Tree::sticky_room_of(self : Tree, id : NodeId) -> Option[NodeId] {
+  guard !self.stickies.is_empty() && self.alive_id(id) else { return Option::None }
+  let n = self.nodes[id.at]
+  guard (n.paint_map_bits() & paint_map_sticky) != 0 else { return Option::None }
+  match collections::ordered_map_get_mapkey(self.stickies, id.at) {
+    Some((g, _)) if g == id.gen => ()
+    _ => return Option::None
+  }
+  let mut j = n.parent
+  while j >= 0 {
+    let jn = self.nodes[j]
+    if jn.scroll_off is Some(_) {
+      let room = jn.parent
+      guard room >= 0 && self.nodes[room].live else { return Option::None }
+      return Some(NodeId::{ at: room, gen: self.nodes[room].gen })
+    }
+    j = jn.parent
+  }
+  Option::None
+}
+
+///|
+/// Whether node `id`, or what holds it short of `by`, is held at a top in `by` (Tree::sticky_room_of): none of `by`'s
+/// fade towards its top is then its, its foot's and its sides' still are. False at once where nothing is held at a top.
+pub fn Tree::sticky_top_clear_of(self : Tree, id : NodeId, by : NodeId) -> Bool {
+  guard !self.stickies.is_empty() && self.alive_id(id) else { return false }
+  let mut i = id.at
+  while i >= 0 && i != by.at {
+    let n = self.nodes[i]
+    if (n.paint_map_bits() & paint_map_sticky) != 0 {
+      match self.sticky_room_of(NodeId::{ at: i, gen: n.gen }) {
+        Some(r) if r == by => return true
+        _ => ()
+      }
+    }
+    i = n.parent
+  }
+  false
+}
+
+///|
 /// Whether any node is held at a top now (View::sticky, said Some) or registered as a section sticky node.
 pub fn Tree::sticks_any(self : Tree) -> Bool {
   !self.stickies.is_empty() || !self.section_stickies.is_empty()

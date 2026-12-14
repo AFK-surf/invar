@@ -2281,6 +2281,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_blurring = 512
   let rm_perspectiving = 1024
   let rm_lifting = 2048
+  // (a node held at a top (View::sticky) open: what it holds none of the fade towards its column's top: sticky_rooms)
+  let rm_sticky_room = 4096
   // block ride caching while a blur, 3D perspective, or active shared-flight lift scope is open so cached rows
   // never capture unbalanced markers/layers or mix flight-unsnapped and rest-snapped vector icon positions.
   let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting
@@ -2295,6 +2297,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
   // fades, the innermost last: View::fades)
   let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double), Bool)] = []
+  // (the nodes held at a top (View::sticky) now open, each with the column it is held in (Tree::sticky_room_of), the
+  // innermost last: they and what they hold are drawn none of that column's fade towards its top, held flush under it;
+  // its foot's and every other's fades still theirs. Looked at only where something is held at a top)
+  let tree_sticks = tree.sticks_any()
+  let sticky_rooms : Array[(view::NodeId, view::NodeId)] = []
+  let sticky_top_clear = fn(by : view::NodeId) -> Bool {
+    if (rare_open.v & rm_sticky_room) == 0 {
+      return false
+    }
+    for e in sticky_rooms {
+      if e.1 == by {
+        return true
+      }
+    }
+    false
+  }
   // (the nodes what they hold is drawn stretched in, as Android's list at an end, the innermost last: its stretch, where
   // its top is drawn, how tall, the clip it cuts what it holds to, and the clip level, cut-outs and active cut-out of
   // what holds it: View::stretches)
@@ -2853,6 +2871,23 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if lifting_flights.is_empty() {
           rare_open.v = rare_open.v & rm_lifting.lnot()
         }
+      }
+      if (ro & rm_sticky_room) != 0 {
+        while sticky_rooms.length() > 0 && !tree.holds_in_order(sticky_rooms[sticky_rooms.length() - 1].0, cid) {
+          sticky_rooms.pop()
+        }
+        if sticky_rooms.is_empty() {
+          rare_open.v = rare_open.v & rm_sticky_room.lnot()
+        }
+      }
+    }
+    if tree_sticks {
+      match tree.sticky_room_of(cid) {
+        Some(room) => {
+          sticky_rooms.push((cid, room))
+          rare_open.v = rare_open.v | rm_sticky_room
+        }
+        Option::None => ()
       }
     }
     if has_raised {
@@ -3525,8 +3560,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if (rare_open.v & rm_fading) != 0 {
         for f in fading {
           if !tree.drawn_clear_of(cid, f.0) {
-            in_fade = true
-            break
+            // (by what it fades it by: held at a top in it, none of its top's: sticky_top_clear)
+            let (start, top, end, foot) = f.2
+            let top = if top > 0.0 && sticky_top_clear(f.0) { 0.0 } else { top }
+            if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
+              in_fade = true
+              break
+            }
           }
         }
       }
@@ -3749,6 +3789,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if tree.drawn_clear_of(cid, by) {
           continue
         }
+        // (held at a top in it, it and what it holds: none of its fade towards its top, its foot's still)
+        let top = if top > 0.0 && sticky_top_clear(by) { 0.0 } else { top }
         if top > 0.0 || foot > 0.0 {
           for k in k0..<self.ninst {
             inst_fade(self.inst, k * inst_size, y0, top, y1, foot, smooth)

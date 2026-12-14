@@ -1,0 +1,208 @@
+// View::scrolls leaves a fade its maker said as said (View::fades_said, `fades=false`), and a node held at a top
+// (View::sticky) is clear of the fade towards the top of the column it is held in (Tree::sticky_room_of,
+// Tree::sticky_top_clear_of) while its foot's and every other's still reach it.
+
+///|
+fn stf_check(ok : Bool, msg : String) -> Unit {
+  debug_assert(ok, "sticky top fade: " + msg)
+}
+
+///|
+/// A 200-tall column scrolled by `scroll` holding 1000 points, its own fades said by `say` before View::scrolls.
+fn stf_column(scroll : Scroll, say : (View) -> Unit, fades? : Bool) -> (Tree, NodeId) {
+  let fades = fades.unwrap_or(true)
+  let id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      id.v = col.id()
+      col.width(240.0).height(200.0)
+      say(col)
+      col.scrolls(scroll, fn(s) { s.box(fn(b) { b.width(240.0).height(1000.0) |> ignore }) |> ignore }, fades=fades)
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 200.0, now=0.0) |> ignore
+  scroll.put(80.0)
+  tree.frame(240.0, 200.0, now=16.0) |> ignore
+  (tree, id.v)
+}
+
+///|
+test "sticky top fade: View::scrolls keeps the fades said before it and none with fades=false" {
+  let (t0, c0) = stf_column(Scroll::new(), fn(_) { () })
+  stf_check(t0.fades_of(c0) == (0.0, 24.0, 0.0, 24.0), "default: its own edge fade at both ends")
+  t0.dispose()
+  let (t1, c1) = stf_column(Scroll::new(), fn(col) { col.fades((0.0, 0.0, 0.0, 0.0)) |> ignore })
+  stf_check(t1.fades_of(c1) == (0.0, 0.0, 0.0, 0.0), "said none: none")
+  t1.dispose()
+  let (t2, c2) = stf_column(Scroll::new(), fn(col) { col.fades((0.0, 12.0, 0.0, 12.0)) |> ignore })
+  stf_check(t2.fades_of(c2) == (0.0, 12.0, 0.0, 12.0), "said 12: 12")
+  t2.dispose()
+  let (t3, c3) = stf_column(Scroll::new(), fn(_) { () }, fades=false)
+  stf_check(t3.fades_of(c3) == (0.0, 0.0, 0.0, 0.0), "fades=false: none")
+  t3.dispose()
+}
+
+///|
+test "sticky top fade: Tree::sticky_room_of finds the nearest column scrolled down, past a row scrolled across" {
+  let outer = Scroll::new()
+  let across = Scroll::across()
+  let inner = Scroll::new()
+  let ids : Array[NodeId] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      ids.push(col.id()) // 0: the column scrolled down
+      col.width(240.0).height(200.0)
+      col.scrolls(outer, fn(body) {
+        body.box(fn(wide) {
+          ids.push(wide.id()) // 1: the row scrolled across
+          wide.width(240.0).height(600.0)
+          wide.scrolls(across, fn(table) {
+            table.box(fn(t) {
+              t.width(800.0)
+              for _ in 0..<10 {
+                t.box(fn(row) {
+                  ids.push(row.id()) // 2..11: rows
+                  row.height(36.0).bg(0xFFFFFFFFL) |> ignore
+                })
+                |> ignore
+              }
+              t.box(fn(head) {
+                ids.push(head.id()) // 12: the header held at the top
+                head.height(32.0).bg(0x18191BFFL).order(-1).sticky(Some(0.0))
+                head.box(fn(cell) {
+                  ids.push(cell.id()) // 13: a cell of it
+                  cell.width(100.0).height(32.0).bg(0x202124FFL) |> ignore
+                })
+                |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        body.box(fn(nest) {
+          ids.push(nest.id()) // 14: a column scrolled down inside it
+          nest.width(240.0).height(120.0)
+          nest.scrolls(inner, fn(b) {
+            b.box(fn(h) {
+              ids.push(h.id()) // 15: held at the top of the inner column
+              h.height(20.0).sticky(Some(0.0)) |> ignore
+            })
+            |> ignore
+            b.box(fn(f) { f.height(500.0) |> ignore }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 200.0, now=0.0) |> ignore
+  outer.put(80.0)
+  across.put(40.0)
+  tree.frame(240.0, 200.0, now=16.0) |> ignore
+  stf_check(tree.sticky_room_of(ids[12]) == Some(ids[0]), "the header's column is the one scrolled down")
+  stf_check(tree.sticky_room_of(ids[13]) is None, "a cell of it is not itself held")
+  stf_check(tree.sticky_room_of(ids[2]) is None, "a row is not held")
+  stf_check(tree.sticky_room_of(ids[15]) == Some(ids[14]), "nested: the nearest column")
+  stf_check(tree.sticky_top_clear_of(ids[13], ids[0]), "the cell clear of the column's top fade")
+  stf_check(tree.sticky_top_clear_of(ids[12], ids[0]), "the header clear of the column's top fade")
+  stf_check(!tree.sticky_top_clear_of(ids[13], ids[1]), "not of the row scrolled across")
+  stf_check(!tree.sticky_top_clear_of(ids[2], ids[0]), "a row not clear")
+  stf_check(!tree.sticky_top_clear_of(ids[15], ids[0]), "held in the inner column: not clear of the outer's")
+  stf_check(tree.sticky_top_clear_of(ids[15], ids[14]), "held in the inner column: clear of its")
+  // (where it is hit or seen: its top's ramp whole at the column's top, its start's still there; a row's faded)
+  let (cx, cy, _, _) = tree.placed_window(ids[0].at)
+  let y = cy + 2.0
+  stf_check(tree.fades_ramp_at(ids[13], cx + 120.0, y) == 1.0, "the cell whole at the top, mid-row")
+  stf_check(tree.fades_ramp_at(ids[13], cx + 2.0, y) < 1.0, "the cell still fades at its start")
+  stf_check(tree.fades_ramp_at(ids[12], cx + 120.0, cy + 190.0) < 1.0, "the header still fades towards the foot")
+  stf_check(tree.fades_ramp_at(ids[2], cx + 120.0, y) < 0.5, "a row under it faded at the top")
+  tree.dispose()
+}
+
+///|
+/// A column scrolled 80 down (its own fades said by `say` before View::scrolls), a header held at its top with a cell
+/// drawn clear of the column (`ids[1]`) and one not (`ids[2]`), in `wraps` boxes each fading 20 linear at its left;
+/// `ids[0]` the column.
+fn stf_held(say : (View) -> Unit, wraps : Int) -> (Tree, Array[NodeId]) {
+  let scroll = Scroll::new()
+  let ids : Array[NodeId] = [NodeId::{ at: -1, gen: 0 }, NodeId::{ at: -1, gen: 0 }, NodeId::{ at: -1, gen: 0 }]
+  let column = fn(host : View) {
+    host.box(fn(col) {
+      ids[0] = col.id()
+      col.width(240.0).height(200.0)
+      say(col)
+      col.scrolls(scroll, fn(body) {
+        body.box(fn(head) {
+          head.row(true).width(240.0).height(32.0).bg(0x18191BFFL).sticky(Some(0.0))
+          head.box(fn(clear) {
+            ids[1] = clear.id()
+            clear.width(120.0).height(32.0).bg(0x202124FFL).drawn_clear_of(col) |> ignore
+          })
+          |> ignore
+          head.box(fn(cell) {
+            ids[2] = cell.id()
+            cell.width(120.0).height(32.0).bg(0x202124FFL) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        body.box(fn(f) { f.width(240.0).height(1000.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }
+  let tree = Tree::new(fn(root) {
+    if wraps == 0 {
+      column(root)
+    } else {
+      root.box(fn(w1) {
+        w1.width(240.0).height(200.0).fades((20.0, 0.0, 0.0, 0.0), smooth=false)
+        if wraps == 1 {
+          column(w1)
+        } else {
+          w1.box(fn(w2) {
+            w2.width(240.0).height(200.0).fades((20.0, 0.0, 0.0, 0.0), smooth=false)
+            column(w2)
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }
+  })
+  tree.frame(240.0, 200.0, now=0.0) |> ignore
+  scroll.put(80.0)
+  tree.frame(240.0, 200.0, now=16.0) |> ignore
+  (tree, ids)
+}
+
+///|
+test "sticky top fade: a press reads linear fades as drawn: clear of the column, deepest edge alone" {
+  // (linear fades said on the column itself, a cell drawn clear of it: none of them; the one beside it its left alone)
+  let (t0, a) = stf_held(fn(col) { col.fades((20.0, 24.0, 20.0, 24.0), smooth=false) |> ignore }, 0)
+  stf_check(t0.fades_of(a[0]) == (20.0, 24.0, 20.0, 24.0), "the column keeps the fades said")
+  let (cx, cy, _, _) = t0.placed_window(a[0].at)
+  stf_check(t0.fades_ramp_at(a[1], cx + 2.0, cy + 2.0) == 1.0, "drawn clear of the column: whole (\{t0.fades_ramp_at(a[1], cx + 2.0, cy + 2.0)})")
+  stf_check(t0.fades_ramp_at(a[1], cx + 2.0, cy + 2.0) == t0.projected_fades_at(a[1], cx + 2.0, cy + 2.0), "as projected")
+  let r = t0.fades_ramp_at(a[2], cx + 130.0, cy + 2.0)
+  stf_check(r == 1.0, "held: no top fade, mid-row (\{r})")
+  t0.dispose()
+  // (two boxes fading the same left edge, the same far: the deepest ramp alone, as inst_fade_across keeps it, 0.5)
+  let (t2, b) = stf_held(fn(_) { () }, 2)
+  let (bx, by, _, _) = t2.placed_window(b[0].at)
+  let r2 = t2.fades_ramp_at(b[2], bx + 10.0, by + 10.0)
+  stf_check(r2 == 0.5, "two left fades at 10 of 20: 0.5, not their product (\{r2})")
+  stf_check(r2 == t2.projected_fades_at(b[2], bx + 10.0, by + 10.0), "as projected")
+  let r1 = t2.fades_ramp_at(b[1], bx + 10.0, by + 10.0)
+  stf_check(r1 == 0.5, "clear of the column only: still the boxes' left (\{r1})")
+  t2.dispose()
+}

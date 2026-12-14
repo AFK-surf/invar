@@ -7450,7 +7450,22 @@ pub fn View::fades(self : View, into f : Live[(Double, Double, Double, Double)],
     }
     Live::By(_) => self.bind(loc=loc, .Fades, f, .Place, fn(v) { self.tree.nodes[self.at].set_look_fades(v, smooth) })
   }
+  // (said by its maker: View::scrolls leaves it as said; View::fades_said)
+  match self.live() {
+    Some(n) => n.set_draw_flag(node_fades_said, true)
+    Option::None => ()
+  }
   self
+}
+
+///|
+/// Whether its maker said how it fades what it holds (View::fades, any lengths, none included): View::scrolls then puts
+/// no edge fade of its own over it.
+pub fn View::fades_said(self : View) -> Bool {
+  match self.live() {
+    Some(n) => n.draw_flag(node_fades_said)
+    Option::None => false
+  }
 }
 
 ///|
