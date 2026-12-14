@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@57380b7aa9 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@882a27585c runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 5;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -554,11 +554,27 @@ export function createPionRuntime(opts = {}) {
   }
   const pion_int_to_str = (v) => mkStr(BigInt(v).toString(10));
   const pion_uint64_to_str = (v) => mkStr(BigInt.asUintN(64, BigInt(v)).toString(10));
-  function pion_double_to_str(v) {
-    let s = fmtG(v, 15);
-    if (Number.isFinite(v) && Number(s) !== v) { s = fmtG(v, 16); if (Number(s) !== v) s = fmtG(v, 17); }
-    return mkStr(s);
+  const DEC_DOUBLE_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+  function fmtDoubleShort(v) {
+    if (Number.isNaN(v)) return "nan";
+    if (!Number.isFinite(v)) return v < 0 ? "-inf" : "inf";
+    if (v === 0) return Object.is(v, -0) ? "-0" : "0";
+    const neg = v < 0, av = neg ? -v : v;
+    let s = av.toString();
+    if ((av < 1e-5 || av >= 1e16) && !s.includes("e")) {
+      if (av >= 1e16) {
+        const exp = s.length - 1;
+        let end = s.length; while (end > 1 && s.charCodeAt(end - 1) === 48) end--;
+        s = (end === 1 ? s[0] : s[0] + "." + s.slice(1, end)) + "e+" + exp;
+      } else {
+        let k = 2; while (s.charCodeAt(k) === 48) k++;
+        const rest = s.slice(k);
+        s = (rest.length === 1 ? rest : rest[0] + "." + rest.slice(1)) + "e-" + (k - 1);
+      }
+    }
+    return neg ? "-" + s : s;
   }
+  const pion_double_to_str = (v) => mkStr(fmtDoubleShort(v));
   const pion_float_to_str = (v) => mkStr(fmtG(Math.fround(v), 7));
   function pion_str_to_int(s, ok) {
     const ps = pNum(s), op = pNum(ok); sync();
@@ -578,10 +594,19 @@ export function createPionRuntime(opts = {}) {
     }
     if (op) s32(op, 0); return 0n;
   }
-  function pion_str_to_double(s, ok) {
-    const t = readStr(s).trim(), op = pNum(ok); sync();
-    if (t.length) { const v = Number(t); if (!Number.isNaN(v)) { if (op) s32(op, 1); return v; } }
+  function parseDoubleText(t, op) {
+    if (DEC_DOUBLE_RE.test(t)) { const v = Number(t); if (!Number.isNaN(v)) { if (op) s32(op, 1); return v; } }
     if (op) s32(op, 0); return 0.0;
+  }
+  function pion_str_to_double(s, ok) {
+    const t = readStr(s), op = pNum(ok); sync();
+    return parseDoubleText(t, op);
+  }
+  function pion_str_slice_to_double(s, st, en, ok) {
+    const ps = pNum(s), op = pNum(ok); sync();
+    const len = ps ? Number(g64(ps)) : 0, a = Number(st), b = Number(en);
+    if (!ps || a < 0 || b < a || b > len) { if (op) s32(op, 0); return 0.0; }
+    return parseDoubleText(dec.decode(u8.subarray(ps + 8 + a, ps + 8 + b)), op);
   }
   function pion_str_starts_with(s, pre) {
     const ps = pNum(s), pp = pNum(pre); sync(); const ls = Number(g64(ps)), lp = Number(g64(pp));
@@ -745,6 +770,10 @@ export function createPionRuntime(opts = {}) {
   }
   function pion_strbuf_push_int(sb, v) {
     const bs = enc.encode(BigInt(v).toString(10)), p = pNum(sb); sbEnsure(p, bs.length); sync();
+    const l = Number(g64(p)); u8.set(bs, Number(g64(p + 16)) + l); s64(p, l + bs.length);
+  }
+  function pion_strbuf_push_double(sb, v) {
+    const bs = enc.encode(fmtDoubleShort(v)), p = pNum(sb); sbEnsure(p, bs.length); sync();
     const l = Number(g64(p)); u8.set(bs, Number(g64(p + 16)) + l); s64(p, l + bs.length);
   }
   const pion_strbuf_reset = (sb) => { sync(); s64(pNum(sb), 0); };
@@ -1193,6 +1222,14 @@ export function createPionRuntime(opts = {}) {
       pion_cur_tid: () => 1n, pion_alloc, pion_alloc_uninit,
       pion_rc_inc, pion_rc_dec, pion_rc_dec_slow, pion_rc_freeze, pion_rc_immortalize,
       pion_rt_trim: () => {},
+      pion_rt_trim_thread: () => {},
+      pion_rt_allocator_stats: (out, count) => {
+        const p = pNum(out);
+        const n = Number(count);
+        if (!p || n <= 0) return;
+        sync();
+        for (let i = 0; i < n; i++) s64(p + i * 8, 0n);
+      },
       pion_panic, pion_panic_oob, pion_debug_assert,
       pion_math_sqrt: Math.sqrt, pion_math_abs: Math.abs, pion_math_floor: Math.floor,
       pion_math_ceil: Math.ceil, pion_math_sin: Math.sin, pion_math_cos: Math.cos, pion_math_pow: c99Pow,
@@ -1213,13 +1250,13 @@ export function createPionRuntime(opts = {}) {
       fflush: () => 0,
       pion_str_from_cstr, pion_str_len, pion_str_byte_at, pion_str_concat, pion_str_concat_n,
       pion_str_eq, pion_str_cmp, pion_str_slice, pion_int_to_str, pion_uint64_to_str,
-      pion_double_to_str, pion_float_to_str, pion_str_to_int, pion_str_to_double,
+      pion_double_to_str, pion_float_to_str, pion_str_to_int, pion_str_to_double, pion_str_slice_to_double,
       pion_str_starts_with, pion_str_ends_with, pion_str_contains, pion_str_index_of,
       pion_str_trim, pion_str_split, pion_str_replace, pion_str_to_bytes, pion_bytes_to_str,
       pion_bytes_new, pion_bytes_len, pion_bytes_get, pion_bytes_set,
       pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_to_imm, pion_bytes_take_imm, pion_bytes_copy_to_ptr, pion_bytes_blit,
       pion_strbuf_new, pion_strbuf_push_str, pion_strbuf_push_slice, pion_strbuf_push_byte, pion_strbuf_push_char,
-      pion_strbuf_push_int, pion_strbuf_reset, pion_strbuf_to_str, pion_strbuf_to_bytes, pion_strbuf_take_bytes, pion_strbuf_push_buf,
+      pion_strbuf_push_int, pion_strbuf_push_double, pion_strbuf_reset, pion_strbuf_to_str, pion_strbuf_to_bytes, pion_strbuf_take_bytes, pion_strbuf_push_buf,
       pion_arr_new, pion_arr_len, pion_arr_push, pion_arr_push_owned, pion_arr_push_flat_grow, pion_arr_get,
       pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_take_imm, pion_arr_extend, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
       pion_arr_join, pion_arr_sort_int, pion_arr_sort_str,
