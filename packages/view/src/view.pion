@@ -871,6 +871,12 @@ pub struct Tree {
   priv mut frame_hydration_owner : Int
   priv mut hydration_rr_last : Int
   priv mut frame_clock_fn : Option[() -> Double]
+  // (when the frame running began on its clock, below 0 outside one; the ms a frame may have spent before a list
+  // prefetches a row out of sight in it, and what its lists mounted: list_mount_perf.pion)
+  priv mut frame_start_ms : Double
+  priv mut prefetch_budget_ms : Double
+  priv list_mount : ListMountAcc
+  priv prefetch_retries : Array[(NodeId, Int, () -> Unit)]
   priv deferred_fills : Array[(NodeId, Int)]
   // (the versions of content it prepares a step at a time: prepare.pion)
   priv preps : PrepBook
@@ -1480,6 +1486,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     frame_hydration_owner: -1,
     hydration_rr_last: -1,
     frame_clock_fn: Option::None,
+    frame_start_ms: -1.0,
+    prefetch_budget_ms: prefetch_budget_default_ms,
+    list_mount: ListMountAcc::new(),
+    prefetch_retries: [],
     deferred_fills: [],
     preps: PrepBook::new(),
     boxes_held: 0,
@@ -2899,6 +2909,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.flights.clear()
   self.held_kept = []
   self.frame_clock_fn = Option::None
+  self.frame_start_ms = -1.0
+  self.prefetch_retries.clear()
   // (what it is drawn by (Tree::drawn_by), its keys, what times its frames' work and what it prepares, each said by its
   // host or of its nodes: let go of)
   self.env.let_go()
@@ -3280,7 +3292,10 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           self.laids = self.laids + 1
           // (where each box was before this layout, for what judges how they move, as the layout of all of it keeps it)
           self.boxes_snapshot_prev()
+          // (a list's row laid out alone, as it comes or changes: timed, ListMountPerf's flex_ms)
+          let row_mark = if n.draw_flag(node_each_row) { self.list_mount_opened() } else { (-2.0, 0, 0) }
           flex::relayout(n.flex)
+          self.list_mount_closed(row_mark, 0, true)
           self.alone_laid.push((at, flex::computes()))
         }
         self.layout_marks_invalidate()
@@ -9410,6 +9425,8 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         let nd = tree.nodes[at]
         let look = nd.look
         let t0 = tree.part_began()
+        // (inside a list's mount or measure timed in a frame: what the words take, ListMountPerf::rich_ms)
+        let lm0 = if tree.list_mount_timing() { tree.frame_now() } else { -1.0 }
         // (at its own size of words: View::words_scale's)
         let scale = if nd.draw_flag(node_words_as_said) { 1.0 } else { (tree.env.words_scale)() }
         let prev_origin_x = tree.measuring_origin_x
@@ -9449,6 +9466,10 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
             (tree.by_host.measure_shorter)(look.words, nd.motion.shorter, look.words_look, offered, scale)
           } else {
             mw
+          }
+          // (the shorter ones measured too: the words' whole time)
+          if lm0 >= 0.0 {
+            tree.note_list_rich_ms(tree.frame_now() - lm0)
           }
           (mw, mh)
         })
@@ -17394,7 +17415,8 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
 ///|
 /// Begin a frame-owned work deadline for this tree. Increments the frame sequence counter so
 /// per-frame yield guards and next-frame deferred continuations never re-enter within the same frame.
-/// Passing `deadline_ms < 0.0` advances the frame sequence without activating a time limit.
+/// Passing `deadline_ms < 0.0` advances the frame sequence without activating a time limit; `clock` times the frame
+/// either way (its start, its lists' mounts and their prefetch budget: list_mount_perf.pion).
 pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () -> Double) -> Unit {
   self.frame_seq_num = self.frame_seq_num + 1
   self.frame_deadline_ms = deadline_ms
@@ -17402,7 +17424,10 @@ pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () ->
   self.frame_rows_mounted = 0
   self.frame_defer_hydration = false
   self.frame_hydration_owner = -1
-  self.frame_clock_fn = if deadline_ms >= 0.0 { Some(clock) } else { Option::None }
+  // (its clock kept with no deadline too, and past the frame's end: what times its lists' mounts and a prefetch's own
+  // budget reads it (list_mount_perf.pion), Tree::frame_budget_exceeded none the less only under a deadline)
+  self.frame_clock_fn = Some(clock)
+  self.frame_start_ms = clock()
   if deadline_ms >= 0.0 {
     self.pick_hydration_owner()
   }
@@ -17414,7 +17439,7 @@ pub fn Tree::begin_frame_budget(self : Tree, deadline_ms : Double, clock : () ->
 pub fn Tree::retime_frame_budget(self : Tree, deadline_ms : Double, clock : () -> Double) -> Unit {
   self.frame_deadline_ms = deadline_ms
   self.frame_budget_on = deadline_ms >= 0.0
-  self.frame_clock_fn = if deadline_ms >= 0.0 { Some(clock) } else { Option::None }
+  self.frame_clock_fn = Some(clock)
   if deadline_ms >= 0.0 {
     self.pick_hydration_owner()
   } else {
@@ -17426,11 +17451,14 @@ pub fn Tree::retime_frame_budget(self : Tree, deadline_ms : Double, clock : () -
 ///|
 /// End the active frame work deadline on this tree.
 pub fn Tree::end_frame_budget(self : Tree) -> Unit {
+  // (its lists' turn to prefetch and what they mounted sealed, where its host did not do so already: Tree::frame_lists_done)
+  self.frame_lists_done()
   self.frame_deadline_ms = -1.0
   self.frame_rows_mounted = 0
   self.frame_defer_hydration = false
   self.frame_hydration_owner = -1
-  self.frame_clock_fn = Option::None
+  // (its clock kept, what its lists mount till the next frame's end timed by it: that frame's, Tree::list_mount_perf)
+  self.frame_start_ms = -1.0
 }
 
 ///|

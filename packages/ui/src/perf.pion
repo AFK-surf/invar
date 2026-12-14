@@ -257,6 +257,50 @@ pub fn Tester::frame_perf(self : Tester) -> FramePerf {
 }
 
 ///|
+/// What the lists of the window's tree mounted for the last frame (view::ListMountPerf: the rows that came into sight,
+/// those prefetched out of sight and those put off, and the time and reactive nodes they took), sealed as the frame's
+/// visible work was done, before it was drawn (view::Tree::frame_lists_done): its PERF line, on_frame_stats and what
+/// reads it after the frame all read the same, till the next frame's; before that, in a frame, what it mounted so far;
+/// all 0 with no tree.
+pub fn last_list_mount_perf() -> view::ListMountPerf {
+  match view_app.v {
+    // (sealed as the frame's visible work was done, before it was drawn (its PERF line, on_frame_stats and what reads
+    // it after all read the same); before that, in a frame, what it mounted so far)
+    Some(tree) => if tree.in_frame() && !tree.frame_lists_were_done() { tree.list_mount_perf_now() } else { tree.list_mount_perf() }
+    Option::None => list_mount_none
+  }
+}
+
+///|
+/// What the lists of the window's tree mounted in the last frame (last_list_mount_perf).
+pub fn Tester::list_mount_perf(self : Tester) -> view::ListMountPerf {
+  self.reads_own()
+  ignore(self)
+  last_list_mount_perf()
+}
+
+///|
+let list_mount_none : view::ListMountPerf = view::ListMountPerf::{
+  visible_rows: 0,
+  prefetch_rows: 0,
+  prefetch_deferred: 0,
+  make_ms: 0.0,
+  rich_ms: 0.0,
+  flex_ms: 0.0,
+  nodes_delta: 0,
+  links_delta: 0,
+}
+
+///|
+/// The PERF line's part for what the frame's lists mounted (last_list_mount_perf), before its `why` (words to the line's
+/// end): nothing where they mounted and put off none.
+fn list_mount_said() -> String {
+  let m = last_list_mount_perf()
+  guard m.visible_rows > 0 || m.prefetch_rows > 0 || m.prefetch_deferred > 0 else { return "" }
+  " lm_vis=\{m.visible_rows} lm_pre=\{m.prefetch_rows} lm_def=\{m.prefetch_deferred} lm_make=\{m.make_ms.to_string()} lm_rich=\{m.rich_ms.to_string()} lm_flex=\{m.flex_ms.to_string()} lm_nodes=\{m.nodes_delta} lm_links=\{m.links_delta}"
+}
+
+///|
 fn frame_perf() -> FramePerf {
   let c = g()
   FramePerf::{
@@ -506,7 +550,7 @@ fn perf_log(c : Ctx, t : Double, tree : Double, work : Double, present : Double)
     return
   }
   let p = frame_perf()
-  h_log("PERF t=\{t.to_string()} work=\{work.to_string()} tree=\{tree.to_string()} tree_laid=\{p.tree_laid} build=\{c.t_build.to_string()} layout=\{c.t_layout.to_string()} paint=\{c.t_paint.to_string()} present=\{present.to_string()} gpu=\{h_gpu_ms().to_string()} nodes=\{p.nodes} laid=\{p.laid} insts=\{p.insts} looks=\{if p.looks { 1 } else { 0 }} painted=\{if p.painted { 1 } else { 0 }} share=\{presented_share.v.to_string()} passes=\{p.passes} rows=\{nodes_run.built} kept=\{nodes_run.kept} why=\{utf16::escape(built_why.v)}")
+  h_log("PERF t=\{t.to_string()} work=\{work.to_string()} tree=\{tree.to_string()} tree_laid=\{p.tree_laid} build=\{c.t_build.to_string()} layout=\{c.t_layout.to_string()} paint=\{c.t_paint.to_string()} present=\{present.to_string()} gpu=\{h_gpu_ms().to_string()} nodes=\{p.nodes} laid=\{p.laid} insts=\{p.insts} looks=\{if p.looks { 1 } else { 0 }} painted=\{if p.painted { 1 } else { 0 }} share=\{presented_share.v.to_string()} passes=\{p.passes} rows=\{nodes_run.built} kept=\{nodes_run.kept}\{list_mount_said()} why=\{utf16::escape(built_why.v)}")
 }
 
 ///|

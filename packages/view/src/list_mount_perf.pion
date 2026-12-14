@@ -1,0 +1,340 @@
+// What a frame's lists mounted (ListMountPerf), and the budget of their offscreen prefetch. With no frame work budget
+// (Tree::frame_budget_active false) what comes into sight is mounted whole as it comes (no half frame of it); a row out
+// of sight is prefetched only at the frame's end, its visible work all done (Tree::frame_lists_done: as a host has
+// brought the tree for the frame, before it builds what is drawn and paints), where no list mounted a row since the last such end (the input handled before the
+// frame is the same frame's to the screen) and the frame did not spend `prefetch_budget_ms` of its clock yet; else at
+// the next frame's end. With a work budget its deadline rules prefetch as before.
+
+import "signals"
+
+///|
+/// What the lists of a tree mounted from one frame's end to the next's (Tree::frame_lists_done, Tree::list_mount_perf):
+/// the input handled between them, then the frame itself (the same frame to the screen), its prefetch at its end
+/// included; what is mounted after that end (as the frame is drawn or told: on_frame_stats, after_frame) the next
+/// frame's.
+/// Counted on a tree frames are begun on (Tree::begin_frame_budget, as a host's frames do), none before its first:
+/// - `visible_rows`: rows mounted as they come into sight (made anew, or a block put by taken again for them).
+/// - `prefetch_rows`: rows mounted out of sight ahead of the scroll (the list's prefetch).
+/// - `prefetch_deferred`: prefetches put off to the next frame's end at this one's: a row mounted since the last end,
+///   or the frame past its prefetch budget (Tree::prefetch_budget_exceeded).
+/// - `make_ms`: the time those mounts took (the rows made or taken again and bound), on the frame's clock.
+/// - `flex_ms`: the time the lists' rows took being measured: by their fills (Tree::height_in) and laid out alone (a
+///   row's slot, as it comes or what it holds changes), on the frame's clock.
+/// - `rich_ms`: the time words were measured (the host's text layout) inside those mounts and measures: a part of
+///   `make_ms` + `flex_ms`, not beside them.
+/// - `nodes_delta` / `links_delta`: how many reactive nodes and links (signals::live_node_count, live_link_count) those
+///   mounts and measures left more (below 0: fewer, a block put by letting go more than the rows made).
+#derive(Eq)
+pub struct ListMountPerf {
+  pub visible_rows : Int
+  pub prefetch_rows : Int
+  pub prefetch_deferred : Int
+  pub make_ms : Double
+  pub rich_ms : Double
+  pub flex_ms : Double
+  pub nodes_delta : Int
+  pub links_delta : Int
+}
+
+///|
+/// What the lists mounted since the last frame ended (ListMountPerf), how deep in a mount or measure it is timed in,
+/// and what they mounted by the last frame's end (`last`).
+struct ListMountAcc {
+  mut visible_rows : Int
+  mut prefetch_rows : Int
+  mut prefetch_deferred : Int
+  mut make_ms : Double
+  mut rich_ms : Double
+  mut flex_ms : Double
+  mut nodes_delta : Int
+  mut links_delta : Int
+  mut depth : Int
+  mut last : ListMountPerf
+  // (the frame whose end was told last (Tree::frame_lists_done), and whether its lists' turn to prefetch is running)
+  mut done_seq : Int
+  mut sealed_seq : Int
+  mut turn : Bool
+}
+
+///|
+fn ListMountAcc::new() -> ListMountAcc {
+  ListMountAcc::{
+    visible_rows: 0,
+    prefetch_rows: 0,
+    prefetch_deferred: 0,
+    make_ms: 0.0,
+    rich_ms: 0.0,
+    flex_ms: 0.0,
+    nodes_delta: 0,
+    links_delta: 0,
+    depth: 0,
+    last: list_mount_none,
+    done_seq: 0,
+    sealed_seq: 0,
+    turn: false,
+  }
+}
+
+///|
+let list_mount_none : ListMountPerf = ListMountPerf::{
+  visible_rows: 0,
+  prefetch_rows: 0,
+  prefetch_deferred: 0,
+  make_ms: 0.0,
+  rich_ms: 0.0,
+  flex_ms: 0.0,
+  nodes_delta: 0,
+  links_delta: 0,
+}
+
+///|
+fn ListMountAcc::now(self : ListMountAcc) -> ListMountPerf {
+  ListMountPerf::{
+    visible_rows: self.visible_rows,
+    prefetch_rows: self.prefetch_rows,
+    prefetch_deferred: self.prefetch_deferred,
+    make_ms: self.make_ms,
+    rich_ms: self.rich_ms,
+    flex_ms: self.flex_ms,
+    nodes_delta: self.nodes_delta,
+    links_delta: self.links_delta,
+  }
+}
+
+///|
+/// A frame ended: what was mounted since the one before kept as `last`, counted anew from here.
+fn ListMountAcc::seal(self : ListMountAcc) -> Unit {
+  self.last = self.now()
+  self.visible_rows = 0
+  self.prefetch_rows = 0
+  self.prefetch_deferred = 0
+  self.make_ms = 0.0
+  self.rich_ms = 0.0
+  self.flex_ms = 0.0
+  self.nodes_delta = 0
+  self.links_delta = 0
+}
+
+///|
+fn ListMountAcc::count_rows(self : ListMountAcc, rows : Int, visible : Bool) -> Unit {
+  if rows <= 0 {
+    return
+  }
+  if visible {
+    self.visible_rows += rows
+  } else {
+    self.prefetch_rows += rows
+  }
+}
+
+///|
+/// What this tree's lists mounted for its last frame (ListMountPerf): from the end of the frame before to its own end
+/// (Tree::frame_lists_done), the same however often it is read till the next frame's end.
+pub fn Tree::list_mount_perf(self : Tree) -> ListMountPerf {
+  self.list_mount.last
+}
+
+///|
+/// What this tree's lists mounted since the last frame's end (ListMountPerf): the frame running's so far, before its
+/// own end (Tree::frame_lists_done).
+pub fn Tree::list_mount_perf_now(self : Tree) -> ListMountPerf {
+  self.list_mount.now()
+}
+
+///|
+/// Whether its lists' mounts are counted (ListMountPerf): once a frame was begun on it.
+fn Tree::list_mount_counted(self : Tree) -> Bool {
+  self.frame_seq_num > 0
+}
+
+///|
+/// Whether a frame runs on this tree (between Tree::begin_frame_budget and Tree::end_frame_budget), with or without a
+/// work deadline.
+pub fn Tree::in_frame(self : Tree) -> Bool {
+  self.frame_start_ms >= 0.0
+}
+
+///|
+/// The frames' clock now (ms: the last begun's, kept between frames), below 0 before the first.
+fn Tree::frame_now(self : Tree) -> Double {
+  match self.frame_clock_fn {
+    Some(now) => now()
+    Option::None => -1.0
+  }
+}
+
+///|
+/// The ms a frame may have spent before a list prefetches a row out of sight in it (0.0 or less: no limit of time, one
+/// row mounted in the frame alone keeping it from prefetching). From the next check on.
+pub fn Tree::set_prefetch_budget_ms(self : Tree, ms : Double) -> Unit {
+  self.prefetch_budget_ms = ms
+}
+
+///|
+/// The ms a frame may have spent before a list prefetches a row out of sight in it (Tree::set_prefetch_budget_ms).
+pub fn Tree::prefetch_budget_ms(self : Tree) -> Double {
+  self.prefetch_budget_ms
+}
+
+///|
+/// Whether the frame running already spent its prefetch budget (Tree::set_prefetch_budget_ms) on its clock: never
+/// outside a frame, or with no limit of time.
+pub fn Tree::prefetch_budget_exceeded(self : Tree) -> Bool {
+  guard self.prefetch_budget_ms > 0.0 && self.frame_start_ms >= 0.0 else { return false }
+  match self.frame_clock_fn {
+    Some(now) => now() - self.frame_start_ms >= self.prefetch_budget_ms
+    Option::None => false
+  }
+}
+
+///|
+/// How many rows this tree's lists mounted, in sight or out of it, since the last frame's end (Tree::frame_lists_done:
+/// the input before the frame running and the frame itself; 0 on a tree no frame was begun on).
+pub fn Tree::list_rows_mounted(self : Tree) -> Int {
+  self.list_mount.visible_rows + self.list_mount.prefetch_rows
+}
+
+///|
+/// A prefetch put off to the next frame (ListMountPerf::prefetch_deferred).
+fn Tree::note_prefetch_deferred(self : Tree) -> Unit {
+  if self.list_mount_counted() {
+    self.list_mount.prefetch_deferred += 1
+  }
+}
+
+///|
+/// Whether words measured now are measured inside a list's mount or measure being timed (rich_ms).
+fn Tree::list_mount_timing(self : Tree) -> Bool {
+  self.list_mount.depth > 0 && self.list_mount_counted()
+}
+
+///|
+/// Words measured inside a list's timed mount or measure took `ms` (ListMountPerf::rich_ms).
+fn Tree::note_list_rich_ms(self : Tree, ms : Double) -> Unit {
+  if ms > 0.0 {
+    self.list_mount.rich_ms += ms
+  }
+}
+
+///|
+/// A list's mount or measure begun (Tree::list_mount_closed ends it): the frame's clock now and how many reactive nodes
+/// and links live, where it is the outermost; `(-1.0, 0, 0)` inside another, and `(-2.0, 0, 0)` where nothing is counted
+/// (Tree::list_mount_counted).
+fn Tree::list_mount_opened(self : Tree) -> (Double, Int, Int) {
+  guard self.list_mount_counted() else { return (-2.0, 0, 0) }
+  let a = self.list_mount
+  a.depth += 1
+  if a.depth > 1 {
+    return (-1.0, 0, 0)
+  }
+  (dmax(0.0, self.frame_now()), signals::live_node_count(), signals::live_link_count())
+}
+
+///|
+/// The mount or measure begun at `mark` (Tree::list_mount_opened) done, counted into the frame's ListMountPerf: `rows`
+/// rows mounted (`visible` ones coming into sight, else prefetched), their time `make_ms`; none, rows measured, its time
+/// `flex_ms`. Its time and nodes counted only where it is the outermost (inside another, the outer's).
+fn Tree::list_mount_closed(self : Tree, mark : (Double, Int, Int), rows : Int, visible : Bool) -> Unit {
+  let (t0, n0, l0) = mark
+  guard t0 > -1.5 else { return }
+  let a = self.list_mount
+  a.count_rows(rows, visible)
+  if a.depth > 0 {
+    a.depth -= 1
+  }
+  guard t0 >= 0.0 else { return }
+  let dt = dmax(0.0, self.frame_now() - t0)
+  if rows > 0 {
+    a.make_ms += dt
+  } else {
+    a.flex_ms += dt
+  }
+  a.nodes_delta += signals::live_node_count() - n0
+  a.links_delta += signals::live_link_count() - l0
+}
+
+///|
+/// List `id`'s prefetch put off: `again` (telling it to look again) called at a frame's end (Tree::frame_lists_done):
+/// the running frame's, where it is not past it yet, else the next's (one call a list, the last asked; a list let go of
+/// meanwhile, none).
+fn Tree::prefetch_at_frame_end(self : Tree, id : NodeId, again : () -> Unit) -> Unit {
+  let due = if self.frame_start_ms >= 0.0 && self.list_mount.done_seq != self.frame_seq_num {
+    self.frame_seq_num
+  } else {
+    self.frame_seq_num + 1
+  }
+  for i, e in self.prefetch_retries {
+    if e.0 == id {
+      self.prefetch_retries[i] = (id, due, again)
+      return
+    }
+  }
+  self.prefetch_retries.push((id, due, again))
+}
+
+///|
+/// Whether a list asked a frame's end to look again for a row to prefetch (Tree::prefetch_at_frame_end): a frame owed,
+/// as for a fill put off (Tree::has_deferred_fills).
+pub fn Tree::has_prefetch_retries(self : Tree) -> Bool {
+  !self.prefetch_retries.is_empty()
+}
+
+///|
+/// Whether the lists' turn to prefetch at a frame's end runs (Tree::frame_lists_done).
+fn Tree::prefetch_turn(self : Tree) -> Bool {
+  self.list_mount.turn
+}
+
+///|
+/// The frame's visible work done (its host brought the tree for it, before what is drawn is built and painted; the
+/// host lays out what this makes): the prefetches asked of this end run (each list looking again, a row mounted out of
+/// sight where the frame mounted none and is not past its prefetch budget, else put off to the next frame's end), then,
+/// with `seal` (as a host that lays out what they made after does not ask), what the lists mounted since the last end
+/// sealed as this frame's (Tree::seal_list_mount_perf). Once a frame each; Tree::end_frame_budget does both where its
+/// host did not.
+pub fn Tree::frame_lists_done(self : Tree, seal? : Bool) -> Unit {
+  guard self.frame_seq_num > 0 && self.frame_start_ms >= 0.0 else { return }
+  if self.list_mount.done_seq != self.frame_seq_num {
+    self.list_mount.done_seq = self.frame_seq_num
+    if !self.prefetch_retries.is_empty() {
+      let due : Array[() -> Unit] = []
+      let queued = self.prefetch_retries.copy()
+      self.prefetch_retries.clear()
+      for e in queued {
+        let (id, seq, again) = e
+        if seq > self.frame_seq_num {
+          self.prefetch_retries.push(e)
+        } else if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].live && self.nodes[id.at].gen == id.gen {
+          due.push(again)
+        }
+      }
+      self.list_mount.turn = true
+      for again in due {
+        again()
+      }
+      self.list_mount.turn = false
+    }
+  }
+  if seal.unwrap_or(true) {
+    self.seal_list_mount_perf()
+  }
+}
+
+///|
+/// What the lists mounted since the last frame's end sealed as the running frame's (Tree::list_mount_perf), what they
+/// prefetched at its end and its layout included where its host laid that out first (Tree::frame_lists_done): once a
+/// frame, what they mount after it the next frame's.
+pub fn Tree::seal_list_mount_perf(self : Tree) -> Unit {
+  guard self.frame_seq_num > 0 && self.frame_start_ms >= 0.0 && self.list_mount.sealed_seq != self.frame_seq_num else {
+    return
+  }
+  self.list_mount.sealed_seq = self.frame_seq_num
+  self.list_mount.seal()
+}
+
+///|
+/// Whether what the lists mounted for the running frame is sealed already (Tree::seal_list_mount_perf): read then as
+/// Tree::list_mount_perf, else as Tree::list_mount_perf_now.
+pub fn Tree::frame_lists_were_done(self : Tree) -> Bool {
+  self.frame_start_ms >= 0.0 && self.list_mount.sealed_seq == self.frame_seq_num
+}

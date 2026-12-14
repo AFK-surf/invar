@@ -1286,6 +1286,8 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
   // (and what came from outside that is no signal: a part kept whatever else the frame built anew is built anew for it)
   let outside = outside_events.v != outside_seen.v
   outside_seen.v = outside_events.v
+  // (the frame's visible work come: the lists' turn to prefetch, laid out before it is drawn, view_host.pion)
+  view_lists_done()
   frame_draw_pass(c, w, h, scale, t, went_to, evented, typed_alone, outside)
 }
 
