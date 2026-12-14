@@ -1789,6 +1789,276 @@ def _is_safe_partial_handle_capture(cap_name, cap_ty, cl):
     return True
 
 
+# Field types a user struct may expose to a reactive read closure via `cap.field.get()`: only the
+# read side of the reactive core, spelled with the `signals::` package path (pionc has no
+# short-name imports, so a bare `Signal[...]` is a user type of that name and fails closed).
+REACTIVE_SAFE_STRUCT_FIELD_SIGNAL_PREFIXES = (
+    "signals::Signal[",
+    "signals::Computed[",
+    "signals::ReadSignal[",
+)
+_PION_STRUCT_FIELD_RE = re.compile(
+    r"^(?:pub\s+)?(mut\s+)?(?:pub\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\S.*)$", re.S
+)
+
+
+def _balanced_generic_tail(ty, prefix):
+    """True iff `ty` is `prefix ... ]` with the bracket opened by `prefix` closing exactly at the end."""
+    if not ty.startswith(prefix) or not ty.endswith("]"):
+        return False
+    depth = 0
+    for i, ch in enumerate(ty[len(prefix) - 1:], len(prefix) - 1):
+        if ch in "[(":
+            depth += 1
+        elif ch in "])":
+            depth -= 1
+            if depth < 0:
+                return False
+            if depth == 0 and i != len(ty) - 1:
+                return False
+    return depth == 0
+
+
+def _is_safe_struct_signal_field_ty(ty):
+    """A struct field type whose zero-arg `.get()` is a tracked read of an immutable reactive cell:
+    `signals::Signal[..]`, `signals::Computed[..]`, `signals::ReadSignal[..]`, or `Option[..]` of one."""
+    if not ty:
+        return False
+    # A `Ref` anywhere inside (`signals::Signal[signals::Ref[Int]]`) is a cell mutated without the outer
+    # signal knowing; plain value payloads (`signals::Signal[Array[Row]]`) stay snapshots read via `.get()`.
+    if re.search(r"(?<![A-Za-z0-9_])Ref\[", ty):
+        return False
+    if _balanced_generic_tail(ty, "Option["):
+        return _is_safe_struct_signal_field_ty(ty[7:-1])
+    return any(_balanced_generic_tail(ty, pref) for pref in REACTIVE_SAFE_STRUCT_FIELD_SIGNAL_PREFIXES)
+
+
+def _strip_pion_comments_from(text):
+    """Drop `//` line comments (Pion has no block comments)."""
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _parse_pion_struct_fields(fpath, line, name):
+    """Fields of the non-generic struct `name` declared at `fpath:line`, as {field: (is_mut, type)}
+    with whitespace removed from types. None whenever the declaration cannot be read with certainty
+    (fail-closed): generic structs, string/char literals in the body, unbalanced brackets, duplicate
+    or unrecognized fields."""
+    try:
+        with open(fpath, "r", encoding="utf-8", errors="strict") as f:
+            lines = f.read().split("\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not isinstance(line, int) or line < 1 or line > len(lines):
+        return None
+    text = _strip_pion_comments_from("\n".join(lines[line - 1:]))
+    m = re.match(
+        r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:priv\s+)?(?:val\s+)?struct\s+" + re.escape(name) + r"\s*\{",
+        text,
+    )
+    if not m:
+        return None
+    depth = 1
+    i = m.end()
+    start = i
+    while i < len(text):
+        ch = text[i]
+        if ch in "\"'`":
+            return None
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                if ch != "}":
+                    return None
+                break
+            if depth < 0:
+                return None
+        i += 1
+    else:
+        return None
+    body = text[start:i]
+    segments = []
+    buf = []
+    d = 0
+    for ch in body:
+        if ch in "([{":
+            d += 1
+        elif ch in ")]}":
+            d -= 1
+        if d == 0 and ch in ",\n;":
+            segments.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    segments.append("".join(buf))
+    fields = {}
+    for seg in segments:
+        seg = seg.strip()
+        if not seg:
+            continue
+        fm = _PION_STRUCT_FIELD_RE.match(seg)
+        if not fm:
+            return None
+        fname = fm.group(2)
+        fty = re.sub(r"\s+", "", fm.group(3))
+        if fname in ("pub", "mut", "priv") or fname in fields or "=" in fty:
+            return None
+        fields[fname] = (bool(fm.group(1)), fty)
+    return fields
+
+
+_SIGNALS_PKG_ID_RE = re.compile(r"^signals(?:__[0-9a-f]+)?$")
+
+
+def _sole_framework_signals(payload):
+    """True iff one `query analyze` payload loads exactly one package named `signals` (pionc ids it
+    `signals`, or `signals__<hash>` beside another of that name) and it is the framework's: it declares the
+    structs `Signal`, `Computed` and `ReadSignal`, all in `packages/signals/src/`. Any other shape fails closed."""
+    ids = set()
+    for key in ("types", "fns"):
+        for it in payload.get(key, []) or []:
+            if isinstance(it, dict) and _SIGNALS_PKG_ID_RE.match(str(it.get("pkg", ""))):
+                ids.add(it["pkg"])
+    if len(ids) != 1:
+        return False
+    sid = next(iter(ids))
+    found = set()
+    for ty in payload.get("types", []) or []:
+        if not isinstance(ty, dict) or ty.get("pkg") != sid or ty.get("kind") != "struct":
+            continue
+        name = ty.get("name")
+        if name in ("Signal", "Computed", "ReadSignal"):
+            f = str(ty.get("file", "")).replace("\\", "/")
+            if not re.search(r"/packages/signals/src/[^/]+\.pion$", f):
+                return False
+            found.add(name)
+    return found == {"Signal", "Computed", "ReadSignal"}
+
+
+def _workspace_dep_fields(pkg_toml, name):
+    """The `[workspace.dependencies]` entry `name` a member's `{ workspace = true }` inherits, as
+    (workspace root dir, {field: value}) from the nearest pion.toml above `pkg_toml` declaring
+    `[workspace]`; None when there is no such root or entry. Raises OSError / UnicodeDecodeError /
+    _TomlError when a manifest on the way cannot be read with certainty."""
+    cur = os.path.dirname(os.path.dirname(os.path.realpath(pkg_toml)))
+    while True:
+        ws_toml = os.path.join(cur, "pion.toml")
+        if os.path.isfile(ws_toml):
+            with open(ws_toml, "r", encoding="utf-8", errors="strict") as f:
+                assigns = _toml_assignments(f.read())
+            if any(k[:1] == ("workspace",) for k, _v, _l in assigns):
+                fields = None
+                for k, v, _l in assigns:
+                    if k[:3] != ("workspace", "dependencies", name):
+                        continue
+                    fields = {} if fields is None else fields
+                    if len(k) == 3:
+                        if isinstance(v, dict):
+                            fields.update(v)
+                        else:
+                            fields["version"] = v
+                    elif len(k) == 4:
+                        fields[k[3]] = v
+                    else:
+                        fields["_nested"] = True
+                return (cur, fields) if fields is not None else None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _pkg_signals_dep_is_signals(struct_file, cache):
+    """True iff the package declaring a struct (nearest pion.toml above its file) takes its `signals::`
+    from a package named `signals`: its `signals` dependency (or the `[workspace.dependencies]` entry it
+    inherits) renames nothing via `package = ...`. Unreadable manifests or no such entry fail closed."""
+    d = os.path.dirname(os.path.realpath(struct_file))
+    if d in cache:
+        return cache[d]
+    ok = False
+    pkg_toml = None
+    cur = d
+    while True:
+        if os.path.isfile(os.path.join(cur, "pion.toml")):
+            pkg_toml = os.path.join(cur, "pion.toml")
+            break
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        if pkg_toml:
+            _name, entries = _manifest_dep_entries(pkg_toml)
+            sig = [f for n, f in entries if n == "signals"]
+            if any(f.get("workspace") is True for f in sig):
+                # inherited: the workspace root above must name it, and not rename it either
+                inherited = _workspace_dep_fields(pkg_toml, "signals")
+                sig = [f for f in sig if f.get("workspace") is not True]
+                if inherited is None:
+                    sig = []
+                else:
+                    sig.append(inherited[1])
+            ok = bool(sig) and all(f.get("package", "signals") == "signals" for f in sig)
+    except (OSError, UnicodeDecodeError, _TomlError):
+        ok = False
+    cache[d] = ok
+    return ok
+
+
+def _is_safe_user_struct_signal_capture(cap, cl, struct_index, fields_cache):
+    """A user struct captured by a reactive read closure is safe iff (all fail-closed):
+    the binding is not `let mut`; compiler `capture_uses` proves the capture never escapes, calls no
+    method (user methods are unaudited and may read `Ref`s or mutable fields), and is only read as
+    `cap.field.get()`; and every such field is a non-`mut` field of a single, certainly-parsed,
+    non-generic struct declaration whose type is a `signals::Signal` / `Computed` / `ReadSignal`
+    (or `Option` of one, no `Ref` inside); and `signals::` there is the framework package (the build
+    loads exactly one package named `signals`, the framework's, and the declaring package's `signals`
+    dependency renames nothing), so pionc types every such `.get()` as a framework read."""
+    if cap.get("is_mut") is not False:
+        return False
+    cap_name = cap.get("name", "")
+    cap_ty = cap.get("ty", "")
+    if not cap_name or not cap_ty:
+        return False
+    if cap_ty in REACTIVE_SAFE_PARTIAL_HANDLE_METHODS or cap_ty in REACTIVE_SAFE_PARTIAL_HANDLE_SIGNAL_FIELDS:
+        return False  # audited framework handles keep their own method/field allowlists
+    loc = struct_index.get(cap_ty)
+    if not loc:
+        return False
+    capture_uses = cl.get("capture_uses")
+    if not isinstance(capture_uses, list):
+        return False
+    matches = [it for it in capture_uses if isinstance(it, dict) and it.get("name") == cap_name]
+    if len(matches) != 1:
+        return False
+    cu = matches[0]
+    if cu.get("escaped", True) is not False:
+        return False
+    methods = cu.get("methods", [])
+    if not isinstance(methods, list) or methods:
+        return False
+    field_gets = cu.get("field_gets", [])
+    if not isinstance(field_gets, list) or not field_gets:
+        return False
+    if loc not in fields_cache:
+        fields_cache[loc] = _parse_pion_struct_fields(loc[0], loc[1], loc[2])
+    fields = fields_cache[loc]
+    if not fields:
+        return False
+    for fld in field_gets:
+        info = fields.get(fld) if isinstance(fld, str) else None
+        if info is None:
+            return False
+        is_mut_field, fty = info
+        if is_mut_field or not _is_safe_struct_signal_field_ty(fty):
+            return False
+    # `signals::` in the declaration must be the framework package: pionc then types each such `.get()`
+    if cl.get("_sole_framework_signals") is not True:
+        return False
+    return _pkg_signals_dep_is_signals(loc[0], fields_cache.setdefault("_signals_dep", {}))
+
+
 def _is_writable_signal_ty(ty):
     if not ty:
         return False
@@ -2448,6 +2718,9 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
     fn_calls = {}
     closures = []
     seen_closures = set()
+    # "pkg::Name" -> (file, line, name) of each non-generic struct declaration; None when the
+    # compiler reports more than one location for the name (ambiguous: fail-closed).
+    struct_index = {}
 
     for t in targets:
         rc, out, err, _ = run_cmd([pionc["path"], "query", "analyze", "--json", t], cwd=INVAR_ROOT, env=env)
@@ -2464,20 +2737,40 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
             reason = (err.strip() or out.strip() or f"exit code {rc}")[:200]
             return {"ran": False, "reason": f"pionc query analyze failed for {t}: {reason}"}
 
+        for ty in payload.get("types", []) or []:
+            if not isinstance(ty, dict) or ty.get("kind") != "struct":
+                continue
+            t_pkg = ty.get("pkg", "")
+            t_name = ty.get("name", "")
+            t_file = ty.get("file", "")
+            t_line = ty.get("line", 0)
+            if not t_pkg or not t_name or not t_file or not isinstance(t_line, int):
+                continue
+            t_key = f"{t_pkg}::{t_name}"
+            t_loc = (os.path.realpath(t_file), t_line, t_name)
+            if t_key in struct_index and struct_index[t_key] != t_loc:
+                struct_index[t_key] = None
+            else:
+                struct_index.setdefault(t_key, t_loc)
+
         for fn in payload.get("fns", []):
             fq = f"{fn.get('pkg', '')}::{fn.get('name', '')}"
             if fq not in fn_calls:
                 fn_calls[fq] = [c.get("target", "") for c in fn.get("calls", []) if c.get("target")]
 
+        sole_fw_signals = _sole_framework_signals(payload)
         for cl in payload.get("closures", []):
             fpath = os.path.realpath(cl.get("file", "")) if cl.get("file") else ""
             key = (fpath, cl.get("line", 0), cl.get("col", 0), cl.get("context_callee", ""), cl.get("context_arg", ""))
             if key not in seen_closures:
                 seen_closures.add(key)
+                if isinstance(cl, dict):
+                    cl = dict(cl, _sole_framework_signals=sole_fw_signals)
                 closures.append((fpath, cl))
 
     scope_root = os.path.realpath(target_dir) if target_dir else INVAR_ROOT
     file_lines_cache = {}
+    struct_fields_cache = {}
     closures_checked = 0
 
     for fpath, cl in closures:
@@ -2538,6 +2831,7 @@ def _run_reactive_audit(target_dir, no_reactive, add_diag):
                         and cap.get("is_mutable_ty")
                         and not _is_safe_reactive_capture_ty(cap_ty)
                         and not _is_safe_partial_handle_capture(cap_name, cap_ty, cl)
+                        and not _is_safe_user_struct_signal_capture(cap, cl, struct_index, struct_fields_cache)
                     ):
                         add_diag(
                             "INVAR_E008_REACTIVE_MUT_CAPTURE",
@@ -2889,7 +3183,11 @@ def _discover_dep_audit_pkgs(target_dir):
             _add_pkg(pat)
 
     if os.path.isfile(root_toml):
-        txt = open(root_toml, "r", encoding="utf-8", errors="replace").read()
+        try:
+            with open(root_toml, "r", encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+        except OSError:
+            txt = ""  # unreadable: audited as a single package (pionc and W006 fail closed on it)
         has_ws = re.search(r'^\s*\[\s*workspace\s*\]\s*(?:#.*)?$', txt, re.M) is not None
         if has_ws:
             for m in re.finditer(r'^\s*members?\s*=\s*\[([^\]]*)\]', txt, re.M | re.S):
@@ -2914,6 +3212,213 @@ def _discover_dep_audit_pkgs(target_dir):
         if "pion.toml" in fs:
             _add_pkg(r_d)
     return sorted(pkgs)
+
+
+_W006_GLASS_SRC_RE = re.compile(
+    r"\b(?:lg|glass)::|\bGlass::|\.(?:liquid_)?glass\s*\(|^\s*import\s+\"(?:lg|glass)(?:/[^\"]*)?\"",
+    re.M,
+)
+
+
+def _invar_package_deps():
+    """{Invar package dir name: its [dependencies] names}."""
+    deps = {}
+    pkgs_dir = os.path.join(INVAR_ROOT, "packages")
+    if os.path.isdir(pkgs_dir):
+        for entry in sorted(os.listdir(pkgs_dir)):
+            tp = os.path.join(pkgs_dir, entry, "pion.toml")
+            if os.path.isfile(tp):
+                try:
+                    deps[entry] = set(_parse_pion_toml_deps(tp)[0])
+                except OSError:
+                    deps[entry] = set()
+    return deps
+
+
+def _invar_glass_package_names(deps=None):
+    """Names of Invar packages that are, or (transitively) depend on, `lg` / `glass`."""
+    deps = _invar_package_deps() if deps is None else deps
+    names = {"lg", "glass"}
+    changed = True
+    while changed:
+        changed = False
+        for name, ds in deps.items():
+            if name not in names and ds & names:
+                names.add(name)
+                changed = True
+    return names
+
+
+def _manifest_dep_entries(toml_path):
+    """The dependency entries of one pion.toml as (key, {field: value}) pairs, from [dependencies],
+    [dev-dependencies] and [workspace.dependencies] in any TOML form, plus the [package] name.
+    Raises OSError / UnicodeDecodeError / _TomlError when the file cannot be read with certainty."""
+    with open(toml_path, "r", encoding="utf-8", errors="strict") as f:
+        assigns = _toml_assignments(f.read())
+    entries = {}
+    pkg_name = None
+    for key, value, _ln in assigns:
+        if key == ("package", "name") and isinstance(value, str):
+            pkg_name = value
+            continue
+        if len(key) >= 2 and key[0] in ("dependencies", "dev-dependencies"):
+            sec, name, rest = key[0], key[1], key[2:]
+        elif len(key) >= 3 and key[:2] == ("workspace", "dependencies"):
+            sec, name, rest = "workspace", key[2], key[3:]
+        else:
+            continue
+        fields = entries.setdefault((sec, name), {})
+        if not rest:
+            if isinstance(value, dict):
+                fields.update(value)
+            else:
+                fields["version"] = value
+        elif len(rest) == 1:
+            fields[rest[0]] = value
+        else:
+            fields.setdefault("_nested", True)
+    return pkg_name, [(name, fields) for (_sec, name), fields in entries.items()]
+
+
+def _glass_via_pionc_deps(target_dir, pionc):
+    """Fail-closed reading of the real, resolved dependency graph: True when `pionc query deps --json`
+    names `lg` / `glass` (or an Invar package built on them) for any package of the app, or when it
+    cannot answer (failure, unresolved dependency, unreadable output)."""
+    glass_pkgs = _invar_glass_package_names()
+    targets = _discover_analyze_targets(target_dir)
+    if not targets:
+        return True
+    env = build_pion_env(pionc)
+    for t in targets:
+        try:
+            rc, out, _err, _ = run_cmd([pionc["path"], "query", "deps", "--json", t], cwd=INVAR_ROOT, env=env)
+        except OSError:
+            return True
+        if rc != 0:
+            return True
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            return True
+        pkgs = payload.get("packages") if isinstance(payload, dict) else None
+        if not isinstance(pkgs, list) or not pkgs:
+            return True
+        for p in pkgs:
+            if not isinstance(p, dict) or not isinstance(p.get("name"), str):
+                return True
+            names = [p["name"]] + [d for d in (p.get("deps") or []) if isinstance(d, str)]
+            if any(n in glass_pkgs for n in names):
+                return True
+    return False
+
+
+def _app_uses_glass(target_dir, pionc=None):
+    """Whether a downstream app may render Liquid Glass, judged fail-closed (True on any doubt).
+
+    1. The app's own files (`_downstream_files`): a non-test `.pion` source importing or naming `lg::` /
+       `glass::` / `Glass::` / `.glass(` / `.liquid_glass(` (comments included), or a pion.toml that
+       cannot be read with certainty (unreadable, not UTF-8, malformed or duplicate keys) or depends on
+       `lg` / `glass` / an Invar package built on them (by key, `package`, or `subdir` / `path` name).
+    2. Its dependencies, transitively: with a `pionc` (and the reactive audit on), `pionc query deps --json`
+       over the resolved graph; otherwise local `path` dependencies are followed manifest by manifest
+       (cycle-safe), a `path` into this Invar checkout's own `packages/` is decided by its glass closure,
+       and any other dependency (every git or registry one included) counts as glass."""
+    root = os.path.realpath(target_dir)
+    inv_deps = _invar_package_deps()
+    glass_pkgs = _invar_glass_package_names(inv_deps)
+    import_re = re.compile(r"^\s*import\s+\"([A-Za-z0-9_]+)(?:/[^\"]*)?\"", re.M)
+    own_manifests = []
+    for fp, _rel in _downstream_files(root):
+        fn = os.path.basename(fp)
+        if fn == "pion.toml":
+            own_manifests.append(fp)
+        elif fn.endswith(".pion") and not fn.endswith("_test.pion") and not fn.startswith("."):
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                    txt = f.read()
+            except OSError:
+                return True
+            if _W006_GLASS_SRC_RE.search(txt):
+                return True
+            if any(m.group(1) in glass_pkgs for m in import_re.finditer(txt)):
+                return True
+    if not own_manifests:
+        return True
+
+    def names_of(name, fields):
+        out = [name]
+        for k in ("package", "subdir", "path"):
+            v = fields.get(k)
+            if isinstance(v, str) and v.strip():
+                out.append(os.path.basename(v.rstrip("/\\")))
+        return out
+
+    # 1. the app's own manifests, read strictly
+    parsed = {}
+    for tp in own_manifests:
+        try:
+            parsed[os.path.realpath(tp)] = _manifest_dep_entries(tp)
+        except (OSError, UnicodeDecodeError, _TomlError):
+            return True
+        pkg_name, entries = parsed[os.path.realpath(tp)]
+        if pkg_name in glass_pkgs:
+            return True
+        for name, fields in entries:
+            if any(n in glass_pkgs for n in names_of(name, fields)):
+                return True
+
+    # 2. transitively
+    if pionc and pionc.get("found") and pionc.get("path"):
+        return _glass_via_pionc_deps(root, pionc)
+
+    seen = set()
+    queue = list(parsed.keys())
+    while queue:
+        tp = queue.pop()
+        if tp in seen:
+            continue
+        seen.add(tp)
+        if tp not in parsed:
+            try:
+                parsed[tp] = _manifest_dep_entries(tp)
+            except (OSError, UnicodeDecodeError, _TomlError):
+                return True
+        pkg_name, entries = parsed[tp]
+        if pkg_name in glass_pkgs:
+            return True
+        base = os.path.dirname(tp)
+        for name, fields in entries:
+            dep_base = base  # the declaring manifest's directory, or (inherited) the workspace root's
+            if fields.get("_nested"):
+                return True
+            if any(n in glass_pkgs for n in names_of(name, fields)):
+                return True
+            if fields.get("workspace") is True:
+                # inherited: read the root's entry, its `path` relative to the workspace root
+                try:
+                    inherited = _workspace_dep_fields(tp, name)
+                except (OSError, UnicodeDecodeError, _TomlError):
+                    return True
+                if inherited is None or inherited[1].get("_nested"):
+                    return True
+                dep_base, fields = inherited
+                if any(n in glass_pkgs for n in names_of(name, fields)):
+                    return True
+            path = fields.get("path")
+            if isinstance(path, str) and path.strip():
+                dep_dir = os.path.realpath(os.path.join(dep_base, path))
+                dep_toml = os.path.join(dep_dir, "pion.toml")
+                if not os.path.isfile(dep_toml):
+                    return True
+                if (
+                    os.path.basename(dep_dir) in inv_deps
+                    and os.path.dirname(dep_dir) == os.path.realpath(os.path.join(INVAR_ROOT, "packages"))
+                ):
+                    continue  # a package of this very Invar checkout: decided by its glass closure above
+                queue.append(dep_toml)
+                continue
+            return True  # git / registry: unresolvable without pionc, whatever the repository is called
+    return False
 
 
 def _parse_pion_toml_deps(toml_path):
@@ -3171,7 +3676,18 @@ def _run_dep_hygiene_audit(target_dir, add_diag):
 
     for pkg_dir in _discover_dep_audit_pkgs(target_dir):
         toml_path = os.path.join(pkg_dir, "pion.toml")
-        deps, dev_deps = _parse_pion_toml_deps(toml_path)
+        try:
+            deps, dev_deps = _parse_pion_toml_deps(toml_path)
+        except OSError as e:
+            add_diag(
+                "INVAR_E013_UNUSED_DEPENDENCY",
+                "error",
+                os.path.relpath(toml_path, base_root),
+                1,
+                f"Cannot read `pion.toml` ({e.strerror or e}): its dependencies cannot be audited",
+                "Make the manifest readable.",
+            )
+            continue
         if not deps and not dev_deps:
             continue
 
@@ -3556,6 +4072,12 @@ class _TomlError(ValueError):
     pass
 
 
+try:
+    import tomllib as _tomllib
+except ImportError:  # Python < 3.11: the reader below alone
+    _tomllib = None
+
+
 _TOML_ESC = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\", "e": "\x1b"}
 
 
@@ -3563,6 +4085,11 @@ def _toml_assignments(text):
     """The `key = value` assignments of a TOML document as (full dotted key path, value, line): strings (basic and
     literal, single- and multi-line), inline tables (dicts), arrays (lists) and other scalars (raw text; `true` and
     `false` as bools). Raises _TomlError on what it cannot read."""
+    if _tomllib is not None:
+        try:
+            _tomllib.loads(text)  # the standard reader, where there is one (Python 3.11+), refuses all malformed TOML
+        except _tomllib.TOMLDecodeError as e:
+            raise _TomlError(str(e))
     n = len(text)
     pos = [0]
     out = []
@@ -3676,6 +4203,7 @@ def _toml_assignments(text):
             if peek() == "}":
                 pos[0] += 1
                 return tbl
+            inline_assigned = set()  # key paths given a value: sealed against later dotted extension
             while True:
                 skip_ws(True)
                 k = dotted_key()
@@ -3685,11 +4213,20 @@ def _toml_assignments(text):
                 pos[0] += 1
                 skip_ws()
                 v = value()
+                if (
+                    k in inline_assigned
+                    or any(k[:i] in inline_assigned for i in range(1, len(k)))
+                    or any(a[:len(k)] == k for a in inline_assigned)
+                ):
+                    raise _TomlError(f"key redefined at line {line_at(pos[0])}")
+                inline_assigned.add(k)
                 d = tbl
                 for p in k[:-1]:
                     d = d.setdefault(p, {})
                     if not isinstance(d, dict):
                         raise _TomlError(f"key redefined at line {line_at(pos[0])}")
+                if k[-1] in d:
+                    raise _TomlError(f"key redefined at line {line_at(pos[0])}")
                 d[k[-1]] = v
                 skip_ws(True)
                 if peek() == ",":
@@ -3719,6 +4256,18 @@ def _toml_assignments(text):
         pos[0] = m.end()
         return {"true": True, "false": False}.get(m.group(0), m.group(0))
 
+    # A key is defined once (TOML): a key assigned twice, a table header repeated, or a key assigned under
+    # (or over) a value already assigned is an error, so a later duplicate never hides an earlier entry.
+    assigned = set()
+    headers = set()
+
+    def overlaps(path):
+        if path in assigned:
+            return True
+        return any(path[:i] in assigned for i in range(1, len(path))) or any(
+            a[:len(path)] == path for a in assigned
+        )
+
     table = ()
     while True:
         skip_ws(True)
@@ -3732,6 +4281,9 @@ def _toml_assignments(text):
             if not text.startswith("]]", pos[0]):
                 raise _TomlError(f"expected `]]` at line {line_at(pos[0])}")
             pos[0] += 2
+            # a new element of the array of tables: its keys start afresh
+            assigned = {a for a in assigned if a[:len(table)] != table}
+            headers = {h for h in headers if h[:len(table)] != table}
         elif peek() == "[":
             pos[0] += 1
             skip_ws()
@@ -3740,6 +4292,9 @@ def _toml_assignments(text):
             if peek() != "]":
                 raise _TomlError(f"expected `]` at line {line_at(pos[0])}")
             pos[0] += 1
+            if table in headers or table in assigned or any(table[:i] in assigned for i in range(1, len(table))):
+                raise _TomlError(f"table redefined at line {line_at(pos[0])}")
+            headers.add(table)
             out.append((table, {}, line_at(pos[0])))  # the header itself: where a [dependencies.x] table starts
         else:
             ln = line_at(pos[0])
@@ -3749,7 +4304,11 @@ def _toml_assignments(text):
                 raise _TomlError(f"expected `=` at line {ln}")
             pos[0] += 1
             skip_ws()
-            out.append((table + k, value(), ln))
+            full = table + k
+            if overlaps(full) or full in headers:
+                raise _TomlError(f"key redefined at line {ln}")
+            assigned.add(full)
+            out.append((full, value(), ln))
         skip_ws()
         if pos[0] < n and text[pos[0]] == "#":
             while pos[0] < n and text[pos[0]] != "\n":
@@ -4513,7 +5072,10 @@ def _cmd_audit_body(
                             has_glass_audit = True
                         if "scroll_faults" in txt or "assert_scrollable" in txt or "assert_apple_ui" in txt:
                             has_scroll_audit = True
-        if not has_glass_audit:
+        # Only an app that may render Liquid Glass needs the nested-glass gate (fail-closed: kept on any doubt).
+        if not has_glass_audit and _app_uses_glass(
+            target_dir, None if getattr(args, "no_reactive", False) else resolve_pionc()
+        ):
             add_diag(
                 "INVAR_W006_APP_GATES",
                 "warning",
