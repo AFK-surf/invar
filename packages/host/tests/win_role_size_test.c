@@ -208,6 +208,47 @@ static void check_places_file(void) {
   assert(!role_places_parse(&old, sizeof old - 1, &loaded));
 }
 
+// The first window with nothing kept, 1280 x 820 asked on a 1024 x 768 monitor at 100% with another right beside it:
+// held to and centred in that monitor's work area (win_fit_rect), never left on or moved to the neighbour. On the
+// runner's own monitor, a window far larger than it is placed and sized inside its work area at once (win_fit_center).
+static void check_first_fit(void) {
+  WinSlot first = {0};
+  first.min_w = 400, first.min_h = 300;
+  RECT lesser = {0, 0, 1024, 768}, lesser_work = {0, 0, 1024, 728}, none = {0, 0, 0, 0};
+  RECT r = win_fit_rect(&first, 96, lesser, lesser_work, 1280, 820, none);
+  assert(r.left == 0 && r.top == 0 && r.right == 1024 && r.bottom == 728);
+  RECT asked = {0, 0, 800, 600};
+  window_for_client(&asked, 96, 0);
+  r = win_fit_rect(&first, 96, lesser, lesser_work, 800, 600, none);
+  assert(r.right - r.left == asked.right - asked.left && r.bottom - r.top == asked.bottom - asked.top);
+  assert(r.left == (1024 - (r.right - r.left)) / 2 && r.right <= 1024);
+  // (0 x 0: the frame as it is, moved and held)
+  RECT now = {1500, 100, 1500 + 1600, 100 + 900};
+  r = win_fit_rect(&first, 96, lesser, lesser_work, 0, 0, now);
+  assert(r.left == 0 && r.right == 1024 && r.top == 0 && r.bottom == 728);
+  // A minimum wider than the monitor is held to it first.
+  WinSlot wide = {0};
+  wide.min_w = 1600, wide.min_h = 300;
+  r = win_fit_rect(&wide, 96, lesser, lesser_work, 1280, 820, none);
+  assert(r.left >= 0 && r.right <= 1024 && wide.min_w < 1600);
+  // A real window on the runner's monitor.
+  open_window(3, "", 300, 200);
+  hwnd = win_slots[3].h;
+  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi = {0};
+  mi.cbSize = sizeof mi;
+  assert(GetMonitorInfoW(mon, &mi));
+  assert(win_fit_center(&win_slots[3], mon, 20000, 20000));
+  RECT got;
+  assert(GetWindowRect(hwnd, &got));
+  assert(got.left >= mi.rcWork.left && got.top >= mi.rcWork.top && got.right <= mi.rcWork.right &&
+         got.bottom <= mi.rcWork.bottom);
+  assert(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == mon);
+  DestroyWindow(hwnd);
+  win_slots[3].h = NULL;
+  hwnd = NULL;
+}
+
 int wmain(int argc, WCHAR **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (argc == 3) {
@@ -258,6 +299,7 @@ int wmain(int argc, WCHAR **argv) {
   }
   assert(DeleteFileW(role_path) && DeleteFileW(role_places_path) && RemoveDirectoryW(test_root));
   check_places_file();
+  check_first_fit();
   puts("win_role_size_test: ok");
   return 0;
 }

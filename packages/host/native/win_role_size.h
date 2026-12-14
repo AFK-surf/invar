@@ -303,6 +303,48 @@ static MbPlaceRect role_place_rect(RECT r) {
   return p;
 }
 
+// A window's frame (pixels) centred in `work` (of the monitor `bounds`) at `dpi`: `cw` x `ch` points of client area
+// framed as the window's (0: `now`, its frame as it is), its size and minimum (WM_GETMINMAXINFO's, framed as that
+// frames it) held to the work area (window_place.h): never past it, never onto a neighbour.
+static RECT win_fit_rect(WinSlot *w, UINT dpi, RECT bounds, RECT work, double cw, double ch, RECT now) {
+  if (!dpi) dpi = 96;
+  double k = dpi / 96.0;
+  RECT want = now;
+  if (cw > 0 && ch > 0) {
+    want.left = want.top = 0;
+    want.right = (LONG)lround(cw * k), want.bottom = (LONG)lround(ch * k);
+    window_for_client(&want, dpi, w->inset);
+  }
+  win_hold_least(w, dpi, work, 1);
+  RECT least = {0, 0, (LONG)lround(w->min_w * k), (LONG)lround(w->min_h * k)};
+  window_for_client(&least, dpi, w->inset);
+  MbPlaceIn in = {0};
+  in.bounds = role_place_rect(bounds);
+  in.work = role_place_rect(work);
+  in.want_w = (double)(want.right - want.left), in.want_h = (double)(want.bottom - want.top);
+  in.least_w = w->min_w > 0 ? (double)(least.right - least.left) : 0.0;
+  in.least_h = w->min_h > 0 ? (double)(least.bottom - least.top) : 0.0;
+  MbPlaceRect at;
+  mb_place_window(&in, &at);
+  RECT r = {(LONG)lround(at.x), (LONG)lround(at.y), (LONG)lround(at.x + at.w), (LONG)lround(at.y + at.h)};
+  return r;
+}
+
+// `w` centred on `mon` (NULL: the monitor it is on) at that monitor's scale, its size held to its work area
+// (win_fit_rect): placed and sized at once, the monitor never picked again by a frame grown past it. 0 where the
+// monitor is gone.
+static int win_fit_center(WinSlot *w, HMONITOR mon, double cw, double ch) {
+  if (!w->h) return 0;
+  if (!mon) mon = MonitorFromWindow(w->h, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi = {0};
+  mi.cbSize = sizeof mi;
+  RECT now = {0, 0, 0, 0};
+  if (!mon || !GetMonitorInfoW(mon, &mi) || !GetWindowRect(w->h, &now)) return 0;
+  RECT r = win_fit_rect(w, (UINT)lround(monitor_scale(mon) * 96), mi.rcMonitor, mi.rcWork, cw, ch, now);
+  return SetWindowPos(w->h, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != 0;
+}
+
 // The newest live window of `slot`'s role on `mon`: the one a new window of the role cascades from (one on another
 // monitor lends only its size: role_same).
 static const WinSlot *role_same_on(const WinSlot *slot, HMONITOR mon) {

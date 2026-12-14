@@ -2355,7 +2355,7 @@ typedef struct {
   int has_anchor;
   double margin_w, margin_h;
 } LinuxPlaceTarget;
-static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t);
+static int linux_place_target(int back, int at_cursor, int from_wid, LinuxPlaceTarget *t);
 static void linux_hold_least(WinSlot *o, const MbPlaceRect *area);
 static void linux_place_track_frame(WinSlot *o);
 // The host's check of a window it placed (linux_place_verify) called off: the app places the window itself.
@@ -2425,7 +2425,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // its own; its size and minimum held to that monitor's work area; a run nobody looks at where the window manager
   // puts it, as ever)
   LinuxPlaceTarget first_target;
-  int can_place = !looked_at_run() && linux_place_target(-1, 1, &first_target);
+  int can_place = !looked_at_run() && linux_place_target(-1, 1, -1, &first_target);
   int restored_primary = primary_place_restore(can_place);
   int first_placing = can_place && !ws->place_pos_pending;
   if (first_placing) {
@@ -2946,11 +2946,11 @@ static void linux_hold_least(WinSlot *o, const MbPlaceRect *area) {
   if (nw != cw || nh != ch) gtk_widget_set_size_request(o->area, nw, nh);
 }
 
-// The monitor a window opens on where the app gives no place (X11): the one of the window the app acts from (`back`, in
-// place as it asked, else the active one, else the first, else another: mb_place_pick_anchor) while one of the app's
+// The monitor a window opens on where the app gives no place (X11): the one of the window the app acts from (the one it
+// names, `from_wid`, else `back`, in place as it asked, else the active one, else the first, else another: mb_place_pick_anchor) while one of the app's
 // is active, else the pointer's (`at_cursor`: always); a run nobody looks at, beside its windows as though active, else
 // on the first window's monitor (else the first monitor), never where the person running it left the pointer.
-static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t) {
+static int linux_place_target(int back, int at_cursor, int from_wid, LinuxPlaceTarget *t) {
   memset(t, 0, sizeof *t);
   GdkDisplay *disp = gdk_display_get_default();
   if (!disp || !GDK_IS_X11_DISPLAY(disp)) return 0;
@@ -2961,7 +2961,7 @@ static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t) {
     if (active < 0 && win_slots[k].win && !win_slots[k].closing && gtk_window_is_active(GTK_WINDOW(win_slots[k].win)))
       active = k;
   }
-  int anchor = at_cursor ? -1 : mb_place_pick_anchor(active >= 0 || looked_at_run(), ok, MB_WINS, back, active);
+  int anchor = mb_place_pick_anchor_from(active >= 0 || looked_at_run(), at_cursor, from_wid, ok, MB_WINS, back, active);
   if (anchor >= 0 && !linux_x11_place_rect(&win_slots[anchor], &t->anchor)) anchor = -1;
   GdkMonitor *mon = NULL;
   if (anchor >= 0) {
@@ -2991,8 +2991,8 @@ static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t) {
   return 1;
 }
 #else
-static int linux_place_target(int back, int at_cursor, LinuxPlaceTarget *t) {
-  (void)back, (void)at_cursor;
+static int linux_place_target(int back, int at_cursor, int from_wid, LinuxPlaceTarget *t) {
+  (void)back, (void)at_cursor, (void)from_wid;
   memset(t, 0, sizeof *t);
   return 0;
 }
@@ -3518,6 +3518,8 @@ static int win_open(moonbit_string_t what) {
   int place_given = isfinite(spec_x) || isfinite(spec_y);
   const jv *at_cursor_v = jget(&spec, "atCursor");
   int at_cursor = at_cursor_v && at_cursor_v->kind == 't';
+  const jv *from_v = jget(&spec, "fromWindow");
+  int from_wid = from_v && from_v->kind == 'n' ? mb_place_from_wid(jnum(&spec, "fromWindow", -1.0)) : -1;
   mb_role_init(&o->size_role, jtext(&spec, "role"), panel, borderless, isfinite(spec_x) || isfinite(spec_y));
   if (mb_role_set(&o->size_role)) {
     g_signal_connect(o->win, "close-request", G_CALLBACK(role_close), win_key(wid));
@@ -3545,7 +3547,7 @@ static int win_open(moonbit_string_t what) {
   win_parts();
   // (where it opens, X11: the target monitor first, its size held to that monitor, then its place: window_place.h)
   LinuxPlaceTarget target;
-  int placing = !place_given && linux_place_target(back, at_cursor, &target);
+  int placing = !place_given && linux_place_target(back, at_cursor, from_wid, &target);
   MbPlaceRect inner = {0, 0, 0, 0}, saved = {0, 0, 0, 0}, saved_was = {0, 0, 0, 0};
   if (placing) {
     inner = target.work;

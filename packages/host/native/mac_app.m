@@ -4314,16 +4314,18 @@ static BOOL mac_place_anchor_ok(MBWinSlot *slot) {
          !slot.hiddenByApp && !slot.closing;
 }
 
-// The window a new one opens beside (window_place.h mb_place_pick_anchor): the one the app acts from (in place, else
-// the key one of its own, else the first, else another), shown, while the app is the active one. None while it is in
+// The window a new one opens beside (window_place.h mb_place_pick_anchor_from): the one the app acts from (the one it
+// names, `from_wid`, else in place, else the key one of its own, else the first, else another), shown, while the app is
+// the active one. None while it is in
 // the background (a notification, a hot key, a tray), so the window opens on the pointer's screen rather than over a
 // hidden or distant window. A run nobody looks at (scripted, driven) is seldom made active: it anchors as though it
 // were.
-static NSWindow *mac_place_anchor(void) {
+static NSWindow *mac_place_anchor(int from_wid) {
   unsigned char ok[MB_WINS] = {0};
   for (MBWinSlot *slot in win_slots.allValues)
     if (slot.wid >= 0 && slot.wid < MB_WINS) ok[slot.wid] = mac_place_anchor_ok(slot) ? 1 : 0;
-  int k = mb_place_pick_anchor(NSApp.isActive || looked_at_run(), ok, MB_WINS, win_active, win_of(NSApp.keyWindow));
+  int k = mb_place_pick_anchor_from(NSApp.isActive || looked_at_run(), 0, from_wid, ok, MB_WINS, win_active,
+                                    win_of(NSApp.keyWindow));
   return k >= 0 ? win_slot_of(k).win : nil;
 }
 
@@ -4466,6 +4468,9 @@ static int win_open(NSString *what) {
   BOOL keep_warm = [spec[@"keepWarm"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL at_cursor = [spec[@"atCursor"] isEqual:@YES];
+  int from_wid = [spec[@"fromWindow"] isKindOfClass:NSNumber.class] && ![spec[@"fromWindow"] isKindOfClass:[@YES class]]
+                     ? mb_place_from_wid([spec[@"fromWindow"] doubleValue])
+                     : -1;
   BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
   double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
   BOOL inset = (panel || borderless)
@@ -4581,7 +4586,7 @@ static int win_open(NSString *what) {
   } else {
     // The screen it opens on: the window the app acts from's, else (in the background, asked for the pointer's, or
     // none to act from) the pointer's. Nothing of another screen's but a size: mac_place_anchor, window_place.h.
-    NSWindow *anchor = at_cursor ? nil : mac_place_anchor();
+    NSWindow *anchor = at_cursor ? nil : mac_place_anchor(from_wid);
     NSScreen *target = anchor ? anchor.screen : (at_cursor ? mac_screen_at_cursor() : mac_place_fallback_screen());
     if (role.length) role_least(w, NSMakeSize(min_w, min_h), target);
     MbPlaceIn in = {0};

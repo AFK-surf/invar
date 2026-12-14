@@ -223,6 +223,41 @@ static void anchors(void) {
   CHECK(mb_place_pick_anchor(1, NULL, 4, 3, 1) == -1);
 }
 
+// The window the app names (a spec's "fromWindow"): a secondary window on screen B (1) asks, the open runs later in the
+// first window's frame (0 in place, on screen A): the window opens beside 1. Closed, hidden or out of range, the named
+// window gives way to the rest; the pointer's screen (atCursor) and the background still come first.
+static void from_window(void) {
+  unsigned char ok[4] = {1, 1, 0, 0};
+  // Named and shown: before the first window in place and the key one.
+  CHECK(mb_place_pick_anchor_from(1, 0, 1, ok, 4, 0, 0) == 1);
+  CHECK(mb_place_pick_anchor_from(1, 0, -1, ok, 4, 0, 0) == 0);
+  // Beside it, on screen B (right of main), not on A.
+  int at = mb_place_pick_anchor_from(1, 0, 1, ok, 4, 0, 0);
+  MbPlaceRect wins[2] = {rect(200, 100, 1200, 800), rect(2200, 100, 900, 700)};
+  MbPlaceIn in = on(at == 1 ? right_b : main_b, at == 1 ? right_w : main_w, 900, 700);
+  in.has_anchor = 1, in.anchor = wins[at];
+  MbPlaceRect got;
+  CHECK(mb_place_window(&in, &got) == MB_PLACE_ANCHOR && inside(got, right_w));
+  // Closed, hidden or minimized (ok 0): the one in place, then the key one, as without it.
+  ok[1] = 0;
+  CHECK(mb_place_pick_anchor_from(1, 0, 1, ok, 4, 0, 0) == 0);
+  ok[0] = 0, ok[3] = 1;
+  CHECK(mb_place_pick_anchor_from(1, 0, 1, ok, 4, 0, 3) == 3);
+  // Not a window: out of range or none.
+  ok[0] = ok[1] = 1;
+  CHECK(mb_place_pick_anchor_from(1, 0, 4, ok, 4, 0, -1) == 0);
+  CHECK(mb_place_pick_anchor_from(1, 0, 99, ok, 4, 0, -1) == 0);
+  // atCursor comes first; in the background, none.
+  CHECK(mb_place_pick_anchor_from(1, 1, 1, ok, 4, 0, 0) == -1);
+  CHECK(mb_place_pick_anchor_from(0, 0, 1, ok, 4, 0, 0) == -1);
+  CHECK(mb_place_pick_anchor_from(1, 0, 1, NULL, 4, 0, 0) == -1);
+  // The JSON number: whole numbers from 0 only.
+  volatile double zero = 0.0;
+  CHECK(mb_place_from_wid(2.0) == 2 && mb_place_from_wid(0.0) == 0);
+  CHECK(mb_place_from_wid(-1.0) == -1 && mb_place_from_wid(1.5) == -1 && mb_place_from_wid(zero / zero) == -1);
+  CHECK(mb_place_from_wid(1e300) == -1);
+}
+
 // Mixed scales: which screen a kept place was on is told by its own frame, not by the new size at the target's scale.
 static void mixed_scale(void) {
   MbPlaceRect at;
@@ -299,6 +334,24 @@ static void first_window(void) {
   in.want_w = 900, in.want_h = 700;
   mb_place_window(&in, &at);
   CHECK(same_rect(at, rect(-962, 20, 900, 700)));
+}
+
+// The first window on Windows with nothing kept, 1280 x 820 asked on a 1024 x 768 screen at 100% with another screen
+// right beside it: its frame held to and centred in that screen's work area, never moved onto the neighbour (which a
+// frame grown past the small screen would otherwise pick).
+static void first_window_small(void) {
+  MbPlaceRect small_b = {0, 0, 1024, 768}, small_w = {0, 0, 1024, 728};
+  MbPlaceRect beside_w = {1024, 0, 1920, 1040};
+  MbPlaceIn in = on(small_b, small_w, 1280 + 16, 820 + 39);  // the client area and the system's frame
+  in.least_w = 400 + 16, in.least_h = 300 + 39;
+  MbPlaceRect at;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_CENTER);
+  CHECK(same_rect(at, small_w) && inside(at, small_w));
+  CHECK(at.x + at.w <= beside_w.x);
+  // Smaller than the screen: centred there at its own size.
+  in.want_w = 800 + 16, in.want_h = 600 + 39;
+  mb_place_window(&in, &at);
+  CHECK(same_rect(at, rect(104, 44.5, 816, 639)) && inside(at, small_w));
 }
 
 // The room the real frame leaves: a check after mapping holds the window's minimum to it before it sizes the window.
@@ -403,11 +456,13 @@ int main(void) {
   cocoa();
   at_cursor();
   anchors();
+  from_window();
   mixed_scale();
   least_size();
   lesser_screen();
   least_held();
   first_window();
+  first_window_small();
   client_room();
   x11_move();
   lower_hints();

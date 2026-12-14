@@ -42,3 +42,14 @@ test "WindowSpec says atCursor only when true" {
   debug_assert(WindowSpec::new(at_cursor=true).at_cursor, "at_cursor kept")
   debug_assert(!WindowSpec::new().at_cursor, "at_cursor defaults to false")
 }
+
+test "WindowSpec says fromWindow only when it names a window" {
+  debug_assert(WindowSpec::new().from_window == Option::None, "from_window defaults to None")
+  debug_assert(!WindowSpec::new(role="web").to_json_string().contains("fromWindow"), "no fromWindow by default")
+  let said = WindowSpec::new(role="web", from_window=2).to_json_string()
+  debug_assert(said == "{\"role\":\"web\",\"fromWindow\":2}", "fromWindow JSON: " + said)
+  debug_assert(WindowSpec::new(from_window=0).to_json_string() == "{\"fromWindow\":0}", "the first window named")
+  debug_assert(WindowSpec::new(from_window=-1).to_json_string() == "{}", "a negative id names none")
+  let both = WindowSpec::new(at_cursor=true, from_window=1).to_json_string()
+  debug_assert(both == "{\"atCursor\":true,\"fromWindow\":1}", "atCursor and fromWindow: " + both)
+}
