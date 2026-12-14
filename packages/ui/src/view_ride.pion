@@ -1087,7 +1087,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   ride_keep(r.id, kept)
   if group >= 0 {
     ride_groups.set(group, kept)
-    presented.group_set(group, inst, n, moves=moves)
+    presented.group_set(group, inst, n, moves=moves, frozen=true)
     hostapi::group_set(group, inst, collections::fixed_array_makei(n, fn(i) { moves[i].to_double() }), n)
     // (a row of a list drawn whole as one, drawn anew: its header in its place now, as Ctx::ride_copy writes it where it
     // is drawn again, its room after it passed over; so the list's group holds each of its rows by a header whether
@@ -2715,7 +2715,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     ride_kept.put(l.id, kept)
   } else {
     ride_keep(l.id, kept)
-    presented.group_set(group, inst, m, moves=moves)
+    presented.group_set(group, inst, m, moves=moves, frozen=true)
     hostapi::group_set(group, inst, collections::fixed_array_makei(m, fn(i) { moves[i].to_double() }), m)
   }
   ride_groups.set(group, kept)

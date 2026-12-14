@@ -260,6 +260,438 @@ fn Damage::group_glass_at(self : Damage, head : GroupAt, k : Int, out : Array[Gl
   })
 }
 
+/// As far as any pixel of own instance `i` of `a` (a list's own, GroupInfo::own_inst; `m` its bits) reaches where `at`
+/// draws it, put in `into`: as own_reach has it of all of them (group_info's own, local_rot and fixed_rot, of one).
+fn own_inst_reach(a : FixedArray[Float], i : Int, m : Int, at : GroupAt, into : Rect) -> Unit {
+  let o = i * inst_size
+  let kind = a[o + 5].to_int()
+  if kind == 12 || kind == 13 {
+    return
+  }
+  let turned = a[o + 32] != f0
+  if kind == 0 || kind == 1 {
+    let grow = reach_grow(a, o, kind)
+    let ax = a[o].to_double()
+    let ay = a[o + 1].to_double()
+    let ux0 = ax - grow
+    let uy0 = ay - grow
+    let ux1 = ax + a[o + 2].to_double() + grow
+    let uy1 = ay + a[o + 3].to_double() + grow
+    let r = Rect::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1 }
+    if turned {
+      let px = a[o + 33].to_double()
+      let py = a[o + 34].to_double()
+      let dx = dmax((ux0 - px).abs(), (ux1 - px).abs())
+      let dy = dmax((uy0 - py).abs(), (uy1 - py).abs())
+      let rr = (dx * dx + dy * dy).sqrt()
+      r.x0 = px - rr
+      r.y0 = py - rr
+      r.x1 = px + rr
+      r.y1 = py + rr
+      if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
+        at.add_fixed_rot(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: a[o + 35] > f_half }, into)
+      }
+    }
+    if r.x1 > r.x0 && r.y1 > r.y0 {
+      at.add(r, into)
+      if turned && (m & 256) != 0 && a[o + 35] <= f_half {
+        at.add(r, into, cut=false)
+      }
+    }
+    return
+  }
+  let r = Rect::none()
+  reach(a, i, r, cut=false)
+  at.add(r, into)
+  if kind != 17 && turned {
+    if (m & 256) != 0 {
+      if a[o + 35] <= f_half {
+        at.add(r, into, cut=false)
+      }
+    } else {
+      match fixed_pivot_rot_of(a, i, o, kind) {
+        Some(fr) => at.add_fixed_rot(fr, into)
+        None => ()
+      }
+    }
+  }
+}
+
+/// How many instances group `g` holds of its own (not its headers).
+fn own_count(g : GroupInfo) -> Int {
+  g.n - g.heads.length()
+}
+
+/// The bits of instance `i` by `moves` (none known, or past them: 0).
+fn own_bits(moves : Option[FixedArray[Int]], i : Int) -> Int {
+  match moves {
+    Some(b) => if i < b.length() { b[i] } else { 0 }
+    None => 0
+  }
+}
+
+/// How many rows kept come before instance `i` of `seg` (how many headers before each), by `before` (kept_before);
+/// none told (a row's own, no headers among them): 0.
+fn own_bucket(seg : FixedArray[Int], before : FixedArray[Int], i : Int) -> Int {
+  if seg.length() == 0 { 0 } else { before[seg[i]] }
+}
+
+/// How many of `kept` are so before each place (one place more than it has).
+fn kept_before(kept : FixedArray[Bool]) -> FixedArray[Int] {
+  let out = FixedArray::make(kept.length() + 1, 0)
+  for i in 0..<kept.length() {
+    out[i + 1] = out[i] + (if kept[i] { 1 } else { 0 })
+  }
+  out
+}
+
+/// What own instance `i` of `a` is (inst_hash), with its bits `m` and how many rows kept come before it, `bucket`.
+fn own_hash(a : FixedArray[Float], i : Int, m : Int, bucket : Int) -> Int64 {
+  let h = (inst_hash(a, i) ^ bucket.to_int64()) * fnv_prime_val
+  (h ^ m.to_int64()) * fnv_prime_val
+}
+
+/// Whether two of a list's own instances (`ia` of `a`, `ib` of `b`, their bits `ma` and `mb`, after as many rows kept
+/// as `ba` and `bb`) draw the same pixels: the same numbers, bits and place among the rows kept, and nothing drawn from
+/// a picture that changes as its numbers stay.
+fn Damage::own_same(
+  self : Damage,
+  a : FixedArray[Float],
+  ia : Int,
+  ma : Int,
+  ba : Int,
+  b : FixedArray[Float],
+  ib : Int,
+  mb : Int,
+  bb : Int,
+) -> Bool {
+  if ba != bb || ma != mb {
+    return false
+  }
+  let tf = b[ib * inst_size + 20]
+  if tf >= f_stream_tex_base &&
+  (tf < f_view_tex_base || (self.dirty_tids.length() > 0 && is_dirty_tex(self.dirty_tids, tf.to_double()))) {
+    return false
+  }
+  same_pair_diff(a, ia, b, ib) < 0
+}
+
+/// Whether list headers `a` and `b` draw their group's own alike: the same place, to the bit, and clip.
+fn own_still(a : GroupAt, b : GroupAt) -> Bool {
+  a.dx.to_float().reinterpret_as_int() == b.dx.to_float().reinterpret_as_int() &&
+  a.dy.to_float().reinterpret_as_int() == b.dy.to_float().reinterpret_as_int() &&
+  a.dx == b.dx &&
+  a.dy == b.dy &&
+  a.cut == b.cut &&
+  (!a.cut || (a.clip.x0 == b.clip.x0 && a.clip.y0 == b.clip.y0 && a.clip.x1 == b.clip.x1 && a.clip.y1 == b.clip.y1))
+}
+
+/// The kept frame's list `g_old` (as `h_old` draws it, its rows `rows_old`, those kept `kept_old`: kept, or said
+/// instance by instance, Damage::leaf_row_diff_try) and this frame's `g_new` (`h_new`, `rows_new`, `kept_new`), the
+/// rows kept drawn where they were: what of the list's own is drawn again,
+/// added to `more` (each at `order`). Where the list is drawn as it was (the same place and clip, all of it), nothing of
+/// its own is drawn from a picture that changes as its numbers stay and each frame's own are known
+/// (GroupInfo::own_inst), they are compared one by one, in order: those that differ, come, go or are drawn among other
+/// rows kept are drawn again where they were and where they are, the rest left. Else all of its own, of either frame,
+/// drawn again (own_reach).
+fn Damage::own_diff(
+  self : Damage,
+  g_old : GroupInfo,
+  h_old : GroupAt,
+  rows_old : Array[GroupAt],
+  kept_old : FixedArray[Bool],
+  g_new : GroupInfo,
+  h_new : GroupAt,
+  rows_new : Array[GroupAt],
+  kept_new : FixedArray[Bool],
+  window : Rect,
+  more : Array[Rect],
+  more_at : Array[Int],
+  order : Int,
+) -> Unit {
+  let n_a = own_count(g_old)
+  let n_b = own_count(g_new)
+  let (da0, da1) = g_old.drawn(h_old)
+  let (db0, db1) = g_new.drawn(h_new)
+  if (n_a > 0 && g_old.own_inst is None) ||
+  (n_b > 0 && g_new.own_inst is None) ||
+  !own_still(h_old, h_new) ||
+  da0 != 0 ||
+  da1 != g_old.n ||
+  db0 != 0 ||
+  db1 != g_new.n ||
+  g_old.fixed.live ||
+  g_new.fixed.live ||
+  rows_old.length() != g_old.heads.length() ||
+  rows_new.length() != g_new.heads.length() {
+    let r = Rect::none()
+    if has_own(g_old) {
+      own_reach(g_old, h_old, r)
+      r.cut_to(window)
+      if !r.empty() {
+        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+        more_at.push(order)
+      }
+    }
+    if has_own(g_new) {
+      r.clear()
+      own_reach(g_new, h_new, r)
+      r.cut_to(window)
+      if !r.empty() {
+        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+        more_at.push(order)
+      }
+    }
+    return
+  }
+  let a = match g_old.own_inst {
+    Some(x) => x
+    None => FixedArray::make(0, f0)
+  }
+  let b = match g_new.own_inst {
+    Some(x) => x
+    None => FixedArray::make(0, f0)
+  }
+  let seg_a = match g_old.own_seg {
+    Some(x) => x
+    None => FixedArray::make(0, 0)
+  }
+  let seg_b = match g_new.own_seg {
+    Some(x) => x
+    None => FixedArray::make(0, 0)
+  }
+  self.diff_own_slice(
+    a,
+    g_old.own_moves,
+    n_a,
+    seg_a,
+    kept_before(kept_old),
+    h_old,
+    b,
+    g_new.own_moves,
+    n_b,
+    seg_b,
+    kept_before(kept_new),
+    h_new,
+    window,
+    more,
+    more_at,
+    order,
+  )
+}
+
+/// Instances `a` (`n_a` of them, their bits `moves_a`) as `at_a` drew them in the kept frame, and `b` (`n_b`, `moves_b`)
+/// as `at_b` draws them now, each after as many rows kept as `seg_*` and `before_*` say (own_bucket): compared one by
+/// one, in order (the same first and last, those between matched by what they are, as Damage::changed matches units),
+/// those that differ, come, go or are drawn among other rows kept drawn again where they were and where they are, added
+/// to `more` (each at `order`); the rest left. Of a list's own (Damage::own_diff) and of a row drawn now by another
+/// group than it was (Damage::leaf_row_diff_try).
+fn Damage::diff_own_slice(
+  self : Damage,
+  a : FixedArray[Float],
+  moves_a : Option[FixedArray[Int]],
+  n_a : Int,
+  seg_a : FixedArray[Int],
+  before_a : FixedArray[Int],
+  at_a : GroupAt,
+  b : FixedArray[Float],
+  moves_b : Option[FixedArray[Int]],
+  n_b : Int,
+  seg_b : FixedArray[Int],
+  before_b : FixedArray[Int],
+  at_b : GroupAt,
+  window : Rect,
+  more : Array[Rect],
+  more_at : Array[Int],
+  order : Int,
+) -> Unit {
+  // (one where it was, where it is, or both, together where they are near: drawn again)
+  let was = Rect::none()
+  let now = Rect::none()
+  let put = fn(r : Rect) {
+    r.cut_to(window)
+    if !r.empty() {
+      more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+      more_at.push(order)
+    }
+  }
+  let redraw = fn(ia : Int, ib : Int) {
+    was.clear()
+    now.clear()
+    if ia >= 0 {
+      own_inst_reach(a, ia, own_bits(moves_a, ia), at_a, was)
+      was.cut_to(window)
+    }
+    if ib >= 0 {
+      own_inst_reach(b, ib, own_bits(moves_b, ib), at_b, now)
+      now.cut_to(window)
+    }
+    if !was.empty() && !now.empty() && was.near(now) {
+      was.add(now.x0, now.y0, now.x1, now.y1)
+      put(was)
+    } else {
+      put(was)
+      put(now)
+    }
+  }
+  let same = fn(ia : Int, ib : Int) -> Bool {
+    self.own_same(
+      a,
+      ia,
+      own_bits(moves_a, ia),
+      own_bucket(seg_a, before_a, ia),
+      b,
+      ib,
+      own_bits(moves_b, ib),
+      own_bucket(seg_b, before_b, ib),
+    )
+  }
+  if n_a == n_b {
+    for i in 0..<n_a {
+      if !same(i, i) {
+        redraw(i, i)
+      }
+    }
+    return
+  }
+  // (some come or gone: the same first and last left, those between matched in order by what they are, as
+  // Damage::changed matches units, each pair matched compared whole)
+  let least = if n_a < n_b { n_a } else { n_b }
+  let mut head = 0
+  while head < least && same(head, head) {
+    head += 1
+  }
+  let mut tail = 0
+  while tail < least - head && same(n_a - 1 - tail, n_b - 1 - tail) {
+    tail += 1
+  }
+  let mid_a = n_a - head - tail
+  let mid_b = n_b - head - tail
+  if mid_a == 0 || mid_b == 0 {
+    for i in 0..<mid_a {
+      redraw(head + i, -1)
+    }
+    for j in 0..<mid_b {
+      redraw(-1, head + j)
+    }
+    return
+  }
+  let ha : Array[Int64] = []
+  for i in head..<(head + mid_a) {
+    ha.push(own_hash(a, i, own_bits(moves_a, i), own_bucket(seg_a, before_a, i)))
+  }
+  let hb : Array[Int64] = []
+  for j in head..<(head + mid_b) {
+    hb.push(own_hash(b, j, own_bits(moves_b, j), own_bucket(seg_b, before_b, j)))
+  }
+  let sa = ha.copy()
+  let sb = hb.copy()
+  sort_i64s(sa)
+  sort_i64s(sb)
+  let in_a : Array[Int] = []
+  let in_b : Array[Int] = []
+  having_into(ha, sb, in_a)
+  having_into(hb, sa, in_b)
+  let mut x = 0
+  for i in 0..<mid_a {
+    if x < in_a.length() && in_a[x] == i {
+      x += 1
+    } else {
+      redraw(head + i, -1)
+    }
+  }
+  let mut y = 0
+  for j in 0..<mid_b {
+    if y < in_b.length() && in_b[y] == j {
+      y += 1
+    } else {
+      redraw(-1, head + j)
+    }
+  }
+  if in_a.length() == 0 && in_b.length() == 0 {
+    return
+  }
+  let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
+  let matched = if min_edits > most_edits {
+    None
+  } else {
+    let ra : Array[Int64] = []
+    for i in in_a {
+      ra.push(ha[i])
+    }
+    let rb : Array[Int64] = []
+    for j in in_b {
+      rb.push(hb[j])
+    }
+    match_between_checked(ra, rb)
+  }
+  match matched {
+    Some(ps) => {
+      for p in ps {
+        let ia = if p.0 < 0 { -1 } else { head + in_a[p.0] }
+        let ib = if p.1 < 0 { -1 } else { head + in_b[p.1] }
+        if ia < 0 || ib < 0 || !same(ia, ib) {
+          redraw(ia, ib)
+        }
+      }
+    }
+    None => {
+      for i in in_a {
+        redraw(head + i, -1)
+      }
+      for j in in_b {
+        redraw(-1, head + j)
+      }
+    }
+  }
+}
+
+/// Row `ro` of the kept frame and row `rn` of this frame, neither kept, in the same place among the rows kept (between
+/// the same two of them, as many before it): where each draws a group holding no headers, all of it, in the same place
+/// and clip, and both groups' instances are known (GroupInfo::own_inst, of a group set frozen), its instances compared
+/// one by one (Damage::diff_own_slice), what differs added to `more`; else none (false), the rows to be drawn again
+/// whole. Rows drawn so have no glass (none is known of a group with glass).
+fn Damage::leaf_row_diff_try(
+  self : Damage,
+  ro : GroupAt,
+  rn : GroupAt,
+  window : Rect,
+  more : Array[Rect],
+  more_at : Array[Int],
+  order : Int,
+) -> Bool {
+  if !own_still(ro, rn) {
+    return false
+  }
+  let g_o = match self.info(ro.id, true) {
+    Some(g) => g
+    None => return false
+  }
+  let g_n = match self.info(rn.id, false) {
+    Some(g) => g
+    None => return false
+  }
+  if g_o.heads.length() > 0 || g_n.heads.length() > 0 || g_o.fixed.live || g_n.fixed.live {
+    return false
+  }
+  let (da0, da1) = g_o.drawn(ro)
+  let (db0, db1) = g_n.drawn(rn)
+  if da0 != 0 || da1 != g_o.n || db0 != 0 || db1 != g_n.n {
+    return false
+  }
+  let a = match g_o.own_inst {
+    Some(x) => x
+    None => if g_o.n > 0 { return false } else { FixedArray::make(0, f0) }
+  }
+  let b = match g_n.own_inst {
+    Some(x) => x
+    None => if g_n.n > 0 { return false } else { FixedArray::make(0, f0) }
+  }
+  let none : FixedArray[Int] = FixedArray::make(0, 0)
+  self.diff_own_slice(a, g_o.own_moves, g_o.n, none, none, ro, b, g_n.own_moves, g_n.n, none, none, rn, window, more, more_at, order)
+  true
+}
+
 /// Whether group `g` draws anything of its own (not its rows').
 fn has_own(g : GroupInfo) -> Bool {
   !g.own.empty() || !g.local_rot.empty() || g.fixed_rot.length() > 0
@@ -470,9 +902,33 @@ fn Damage::list_diff_try(
         return false
       }
     }
+    // (rows not kept, as many in the same gap between rows kept in both frames: paired in order, each pair of groups
+    // holding no headers compared instance by instance, Damage::leaf_row_diff_try; those so said stay among the rows,
+    // as those kept, for what of the list's own is drawn among them)
+    let stay_old = kept_old.copy()
+    let stay_new = kept_new.copy()
+    let mut go = 0
+    let mut gn = 0
+    for j in 0..=n_b {
+      if j < n_b && !kept_new[j] {
+        continue
+      }
+      let i = if j < n_b { paired[j] } else { n_a }
+      let ca = i - go
+      if ca > 0 && ca == j - gn {
+        for t in 0..<ca {
+          if self.leaf_row_diff_try(rows_old[go + t], rows_new[gn + t], window, more, more_at, order) {
+            stay_old[go + t] = true
+            stay_new[gn + t] = true
+          }
+        }
+      }
+      go = i + 1
+      gn = j + 1
+    }
     let glass : Array[GlassBox] = []
     for i in 0..<n_a {
-      if !kept_old[i] {
+      if !stay_old[i] {
         self.group_glass_at(rows_old[i], k, glass, true)
         r.clear()
         self.reach_of_at(rows_old[i], r, true)
@@ -484,7 +940,7 @@ fn Damage::list_diff_try(
       }
     }
     for j in 0..<n_b {
-      if !kept_new[j] {
+      if !stay_new[j] {
         r.clear()
         self.reach_of_at(rows_new[j], r, false)
         r.cut_to(window)
@@ -494,23 +950,8 @@ fn Damage::list_diff_try(
         }
       }
     }
-    if has_own(g_old) {
-      r.clear()
-      own_reach(g_old, h_old, r)
-      r.cut_to(window)
-      if !r.empty() {
-        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-        more_at.push(order)
-      }
-    }
-    if has_own(g_new) {
-      r.clear()
-      own_reach(g_new, h_new, r)
-      r.cut_to(window)
-      if !r.empty() {
-        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-        more_at.push(order)
-      }
+    if has_own(g_old) || has_own(g_new) {
+      self.own_diff(g_old, h_old, rows_old, stay_old, g_new, h_new, rows_new, stay_new, window, more, more_at, order)
     }
     for g in glass {
       old_changed.push(g)
