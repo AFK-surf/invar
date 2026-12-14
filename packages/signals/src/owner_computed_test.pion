@@ -300,8 +300,8 @@ test "broadcast_signal / broadcast_computed: marked as broadcasts, so writes rea
     stops.push(effect(fn() -> Unit { let _ = plain.get() }))
     stops.push(effect(fn() -> Unit { let _ = lang.get() }))
   }
-  oc_check(theme.state.broadcast && g.nodes[theme.state.node_id].broadcast, "broadcast_signal marks its node")
-  oc_check(lang.state.broadcast && g.nodes[lang.state.node_id].broadcast, "broadcast_computed marks its node")
+  oc_check(theme.state.broadcast && g.nodes[theme.state.node_id].broadcast(), "broadcast_signal marks its node")
+  oc_check(lang.state.broadcast && g.nodes[lang.state.node_id].broadcast(), "broadcast_computed marks its node")
   theme.set(1)
   oc_check(hits.length() == 0, "a broadcast signal's write is no fan-out")
   base.set(2)
