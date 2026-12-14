@@ -1537,6 +1537,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     buttons_down: (0.0, 0.0),
     window_corner: 0.0,
     window_corners: Option::None,
+    display_corners: Option::None,
     backdrop_supported: false,
     level_supported: false,
     backdrop: 0,

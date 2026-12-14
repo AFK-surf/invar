@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// The screen's own corners where the app's view reaches them (@hostapi.window_corner_at, window_corner), in dp: told
+// The screen's own corners where the app's view reaches them (@hostapi.display_corner_at), in dp: told
 // by MainActivity from WindowInsets.getRoundedCorner (Android 12, API 31, and later) on the UI thread, read by the app
 // on its thread as it builds. In the corner rule's order (ios_nav.h's): 0 top left, 1 top right, 2 bottom right, 3
 // bottom left. Each corner is kept as its double's bits in one 64-bit word, stored and loaded atomically, so a read
@@ -32,7 +32,7 @@ static inline double mb_android_corners_at(const MBAndroidCorners *c, int k) {
   return v;
 }
 
-// The roundest of the four (ios_nav.h's mb_host_window_corner).
+// The roundest of the four.
 static inline double mb_android_corners_most(const MBAndroidCorners *c) {
   double most = 0.0;
   for (int k = 0; k < 4; k++) {

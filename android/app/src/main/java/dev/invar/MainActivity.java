@@ -461,7 +461,7 @@ public class MainActivity extends Activity {
     };
 
     /**
-     * The screen's rounded corners where the view reaches them (@hostapi.window_corner_at), told to the C side as they
+     * The screen's rounded corners where the view reaches them (@hostapi.display_corner_at), told to the C side as they
      * change (Native.windowCorners asks for a frame then): from {@code insets} (Android 12, API 31, and later; none
      * before), the view kept in from the window's edges by {@code kept} (the bars, where not edge to edge). The system
      * says no corner of a window that is not at that corner of the screen (split screen, free-form).

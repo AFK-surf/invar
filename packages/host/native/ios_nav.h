@@ -1912,8 +1912,9 @@ static void nav_invalidate_corners(void) {
   mb_corner_cache_invalidate(&corner_cache);
   corner_win = nil;
 }
-double mb_host_window_corner_at(int k) {
-  if (!mb_host_nav_able()) return 0;
+// The screen's own corner `k` the window is concentric with (0 top left, then round it), as the system rounds it
+// (iOS 26's containerConcentricRadius): 0 before iOS 26 or with no window yet.
+static double ios_display_corner_at(int k) {
 #ifdef __IPHONE_26_0
   if (@available(iOS 26.0, *)) {
     UIWindow *win = the_controller.view.window;
@@ -1953,8 +1954,13 @@ double mb_host_window_corner_at(int k) {
     return vals[k & 3];
   }
 #endif
+  (void)k;
   return 0;
 }
+double mb_host_window_corner_at(int k) { return mb_host_nav_able() ? ios_display_corner_at(k) : 0; }
+// How round the screen is at corner `k` (@hostapi.display_corner_at): its own, on every device (iOS 26 and later), not
+// held to what the corner rule can follow as window_corner_at is.
+double mb_host_display_corner_at(int k) { return ios_display_corner_at(k); }
 double mb_host_window_corner(void) {
   double most = 0;
   for (int k = 0; k < 4; k++) {

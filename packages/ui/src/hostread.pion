@@ -411,6 +411,14 @@ pub fn window_corner_at(k : Int) -> Double {
 }
 
 ///|
+/// How round the physical display is at corner `k` (0 top left, then round it: @hostapi.display_corner_at; a Tester's
+/// `display_corners`, else its window's corner `k`) where the app's view reaches it: a phone's rounded screen as it
+/// is, 0 where the view does not reach that corner. Not the corner rule's root (window_corner_at is).
+pub fn display_corner_at(k : Int) -> Double {
+  hostapi::display_corner_at(k) / window_zoom_drawn.v
+}
+
+///|
 /// The host's environment variable `name`, "" unset (a Tester's `env`).
 pub fn env(name : String) -> String {
   h_env(name)

@@ -77,7 +77,7 @@ public final class Native {
     static native void thermal(boolean hot);
     /**
      * The screen's rounded corners where the view reaches them (MainActivity: WindowCorners), in dp, in the corner rule's
-     * order: top left, top right, bottom right, bottom left (@hostapi.window_corner_at). A frame asked for where any changed.
+     * order: top left, top right, bottom right, bottom left (@hostapi.display_corner_at). A frame asked for where any changed.
      */
     static native void windowCorners(double tl, double tr, double br, double bl);
     /** Whether a screen reader is active (A11y): cached in C atomic so mb_host_a11y_on needs no JNI per frame. */

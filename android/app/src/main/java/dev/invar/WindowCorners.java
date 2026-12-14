@@ -1,7 +1,7 @@
 package dev.invar;
 
 /**
- * The screen's own rounded corners where the app's view reaches them (@hostapi.window_corner_at, window_corner), told to
+ * The screen's own rounded corners where the app's view reaches them (@hostapi.display_corner_at), told to
  * the C side as they change (MainActivity: Native.windowCorners). In the corner rule's order, as iOS says them: 0 top
  * left, 1 top right, 2 bottom right, 3 bottom left. The radii come from WindowInsets.getRoundedCorner (Android 12, API
  * 31, and later), in pixels, {@link #NONE} for a corner the system says none of (a square screen, a window not at that

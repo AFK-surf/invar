@@ -3430,6 +3430,15 @@ fn FakeHost::window_corner_at(self : FakeHost, k : Int) -> Double {
   }
 }
 
+///|
+/// The display's corner `k` (Tester::new's `display_corners`, else the window's corner `k`).
+fn FakeHost::display_corner_at(self : FakeHost, k : Int) -> Double {
+  match self.display_corners {
+    Some(c) => c[k & 3]
+    Option::None => self.window_corner_at(k)
+  }
+}
+
 fn FakeHost::window_backdrop_supported(self : FakeHost) -> Bool {
   self.backdrop_supported
 }
@@ -4871,6 +4880,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.window_buttons_down = fn(a0, a1) { self.window_buttons_down(a0, a1) }
   h.window_corner = fn() { self.window_corner() }
   h.window_corner_at = Some(fn(a0) { self.window_corner_at(a0) })
+  h.display_corner_at = Some(fn(a0) { self.display_corner_at(a0) })
   h.set_window_backdrop = Some(fn(a0) { self.set_window_backdrop(a0) })
   h.window_backdrop_supported = Some(fn() { self.window_backdrop_supported() })
   h.nv_able = fn() { self.nv_able() }
