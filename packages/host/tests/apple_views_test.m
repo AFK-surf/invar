@@ -1055,7 +1055,7 @@ static void run_browser_more(void) {
 // web's do (a link with `download`, a blob's, an attachment, a type no web view shows); none written, each told only
 // where the app asked and only for an http(s) address, its name made safe ----
 
-static int dl_server_fd;
+static int dl_server_fd, dl_server_port;
 static char dl_tag[64];  // (in every name the server suggests: looked for on the disk after)
 
 static void dl_reply(int c, const char *type, const char *extra, const char *body) {
@@ -1103,6 +1103,18 @@ static void *dl_serve(void *arg) {
       (void)!write(c, nc, sizeof nc - 1);
     } else if (!strncmp(path, "/bin", 4)) {
       dl_reply(c, "application/x-invar-test-unknown", "", "secret");
+    } else if (!strcmp(path, "/bridge")) {
+      // (a bridged browser's page: what it saw of the preload and of mbuiHost before any script of its own, said by
+      // the preload's kept post; a frame of another origin (localhost, not 127.0.0.1) in it)
+      snprintf(body, sizeof body,
+               "<html><head><script>window.__pageSaw=(typeof window.__preloadRan)+'|'+(typeof window.mbuiHost)+'|'+"
+               "window.__hostAtPreload;if(window.__post)window.__post('main:'+window.__pageSaw);</script></head>"
+               "<body><iframe src='http://localhost:%d/bridge-frame'></iframe></body></html>", dl_server_port);
+      dl_reply(c, "text/html", "", body);
+    } else if (!strcmp(path, "/bridge-frame")) {
+      dl_reply(c, "text/html", "",
+               "<html><body><script>if(window.__post)window.__post('frame:'+(typeof window.__preloadRan)+'|'+"
+               "(typeof window.mbuiHost));</script></body></html>");
     } else {
       dl_reply(c, "text/html", "", "<html><body>ok</body></html>");
     }
@@ -1124,6 +1136,7 @@ static int dl_server(void) {
       getsockname(dl_server_fd, (struct sockaddr *)&a, &al))
     return 0;
   port = ntohs(a.sin_port);
+  dl_server_port = port;
   pthread_t t;
   pthread_create(&t, NULL, dl_serve, NULL);
   pthread_detach(t);
@@ -2088,6 +2101,113 @@ static void run_keep_save_path(void) {
   [fm removeItemAtPath:dir error:nil];
 }
 
+// What `js` gives back in `v`'s page (its main frame), as a string ("" none), waited on: the test's own look into the
+// page, past the host.
+static NSString *page_eval(MBNative *v, NSString *js) {
+  __block NSString *out = nil;
+  __block BOOL done = NO;
+  [v.web evaluateJavaScript:js
+          completionHandler:^(id r, NSError *e) {
+            (void)e;
+            out = [r isKindOfClass:NSString.class] ? r : @"";
+            done = YES;
+          }];
+  for (int i = 0; i < 200 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  return out ?: @"";
+}
+
+// What browser `v` said, each as JSON, once at least `n` came or `secs` went by.
+static NSArray<NSDictionary *> *said_wait(MBNative *v, NSUInteger n, double secs) {
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); v.said.count < n && CFAbsoluteTimeGetCurrent() - t < secs;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  NSMutableArray<NSDictionary *> *out = [NSMutableArray new];
+  for (NSString *s in v.said) {
+    id o = [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if ([o isKindOfClass:NSDictionary.class]) [out addObject:o];
+  }
+  return out;
+}
+
+// The first of `all` that said `prefix…`, or nil.
+static NSDictionary *said_starting(NSArray<NSDictionary *> *all, NSString *prefix) {
+  for (NSDictionary *d in all)
+    if ([d[@"said"] isKindOfClass:NSString.class] && [d[@"said"] hasPrefix:prefix]) return d;
+  return nil;
+}
+
+// A browser's opt-in bridge on a real WKWebView: none by default (no mbuiHost, no handler, no script of the app's);
+// asked, its preload runs at document start before its page's scripts (in its frames too) after mbuiHost is made, its
+// page's words told with the origin and main frame WebKit gives the frame that posted them (an iframe of another origin
+// told apart), and the app's script run in its page to answer it.
+static void run_browser_bridge(void) {
+  int port = dl_server();
+  CHECK(port > 0);
+  if (!port) return;
+  NSString *page = [NSString stringWithFormat:@"http://127.0.0.1:%d/bridge", port];
+  // by default: nothing of the app's in its page
+  int32_t d = mb_host_view_open(5, u16(page));
+  CHECK(d > 0);
+  MBNative *dv = views[@(d)];
+  CHECK(dv && !dv.browserBridge && !dv.browserBridged && dv.web.configuration.userContentController.userScripts.count == 0);
+  for (int i = 0; i < 300 && (dv.web.loading || !dv.there); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK([page_eval(dv, @"(typeof window.mbuiHost)+'|'+(typeof (window.webkit&&window.webkit.messageHandlers&&"
+                       @"window.webkit.messageHandlers.mbui))+'|'+window.__pageSaw") isEqualToString:@"undefined|undefined|undefined|undefined|undefined"]);
+  mb_host_view_tell(d, 1, u16(@"document.title='ran'"));
+  CHECK(dv.scripts.count == 0 && ![page_eval(dv, @"document.title") isEqualToString:@"ran"]);
+  CHECK(dv.said.count == 0);
+  mb_host_view_close(d);
+  // asked: preload (any character in it) and bridge
+  NSString *preload = @"window.__preloadRan=true;window.__hostAtPreload=typeof window.mbuiHost;"
+                      @"window.__post=window.mbuiHost&&window.mbuiHost.post;delete window.mbuiHost;"
+                      @"window.__answer=function(x){window.__post('answer:'+x)};\n\t// é—𝄞 \"q\" 'q' \\\n";
+  NSData *pd = [preload dataUsingEncoding:NSUTF8StringEncoding];
+  NSString *arg = [NSString stringWithFormat:@"%@\n{\"bridge\":true,\"preload_b64\":\"%@\"}", page,
+                                             [pd base64EncodedStringWithOptions:0]];
+  int32_t b = mb_host_view_open(5, u16(arg));
+  CHECK(b > 0);
+  MBNative *v = views[@(b)];
+  CHECK(v && v.browserBridge && v.browserBridged && v.audioTok.length == 0);
+  NSArray<WKUserScript *> *us = v.web.configuration.userContentController.userScripts;
+  CHECK(us.count == 2 && [us[0].source isEqualToString:kHostScript] && [us[1].source isEqualToString:preload]);
+  CHECK(us.count == 2 && us[1].injectionTime == WKUserScriptInjectionTimeAtDocumentStart && !us[1].forMainFrameOnly);
+  NSArray<NSDictionary *> *all = said_wait(v, 2, 20);
+  NSDictionary *m = said_starting(all, @"main:"), *f = said_starting(all, @"frame:");
+  NSString *own = [NSString stringWithFormat:@"http://127.0.0.1:%d", port];
+  NSString *other = [NSString stringWithFormat:@"http://localhost:%d", port];
+  // (the preload ran before the page's own script, mbuiHost there for it and gone by the page's)
+  CHECK([m[@"said"] isEqualToString:@"main:boolean|undefined|object"]);
+  CHECK([m[@"origin"] isEqualToString:own] && [m[@"main_frame"] isEqual:@YES] && m[@"input_age_ms"] != nil);
+  CHECK([f[@"said"] isEqualToString:@"frame:boolean|undefined"]);
+  CHECK([f[@"origin"] isEqualToString:other] && [f[@"main_frame"] isEqual:@NO]);
+  if (!m || !f) fprintf(stderr, "bridge said: %s\n", all.description.UTF8String);
+  // the app answers its page: its script run in the page there
+  [v.said removeAllObjects];
+  mb_host_view_tell(b, 1, u16(@"window.__answer('pong')"));
+  all = said_wait(v, 1, 10);
+  NSDictionary *a = said_starting(all, @"answer:");
+  CHECK([a[@"said"] isEqualToString:@"answer:pong"] && [a[@"origin"] isEqualToString:own] && [a[@"main_frame"] isEqual:@YES]);
+  mb_host_view_close(b);
+  CHECK(v.closed && v.web == nil);
+  // preload alone: scripts of the app's run, no handler and no mbuiHost
+  arg = [NSString stringWithFormat:@"%@\n{\"preload_b64\":\"%@\"}", page,
+                                   [[@"window.__preloadRan=1;" dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0]];
+  int32_t p = mb_host_view_open(5, u16(arg));
+  MBNative *pv = views[@(p)];
+  CHECK(p > 0 && pv && !pv.browserBridge && pv.browserBridged && pv.web.configuration.userContentController.userScripts.count == 1);
+  for (int i = 0; i < 300 && (pv.web.loading || !pv.there); i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK([page_eval(pv, @"(typeof window.__preloadRan)+'|'+(typeof window.mbuiHost)") isEqualToString:@"number|undefined"]);
+  mb_host_view_tell(p, 1, u16(@"document.title='ran'"));
+  for (int i = 0; i < 40 && ![page_eval(pv, @"document.title") isEqualToString:@"ran"]; i++)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  CHECK([page_eval(pv, @"document.title") isEqualToString:@"ran"]);
+  mb_host_view_close(p);
+  // settings no host reads: refused, none opened
+  for (NSString *bad in @[ @"{\"bridge\":1}", @"{\"preload_b64\":\"YQ\"}", @"{\"preload_b64\":\"AA==\"}",
+                           @"{\"preload_b64\":\"/w==\"}", @"{\"preload_b64\":\"YR==\"}", @"{\"preload_b64\":true}" ])
+    CHECK(mb_host_view_open(5, u16([NSString stringWithFormat:@"%@\n%@", page, bad])) == 0);
+  // the origin a frame is told with, as WebKit's security origin has it
+  CHECK([frame_origin(nil) isEqualToString:@"null"]);
+}
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -2101,6 +2221,7 @@ int main(void) {
     run_browser_partitions();
     run_browser_more();
     run_browser_downloads();
+    run_browser_bridge();
     run_browser_set_cookies();
     run_native_view_backing();
     run_site_media_and_input();

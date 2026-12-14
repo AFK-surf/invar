@@ -7,7 +7,9 @@ package dev.invar;
  * string's escape of one (url_parts.h's mb_text_has_control), strict RFC 8259 JSON (no single quotes, comments, keys
  * unquoted, escapes of its own, nothing after it), one object, `partition` (if there) a string, `leave_zones` (if
  * there) an array of strings, `persistent`, `open_tab`, `hover`, `download` and `media_ask` (if there) true or false,
- * `bg` (if there) a whole number from 0 to 0xFFFFFFFF written in digits alone (0xRRGGBBAA); anything else refuses the
+ * `bg` (if there) a whole number from 0 to 0xFFFFFFFF written in digits alone (0xRRGGBBAA), `bridge` (if there) true
+ * or false, `preload_b64` (if there) standard padded base64 of at most 256 KiB of UTF-8 with no NUL in it
+ * (browser_bridge.h's mb_browser_preload_decode: preloadDecode); anything else refuses the
  * view, never opened with what was not asked (a default partition, no zones). Other fields, any JSON, are let be.
  * `persistent` is a named partition's alone: none for the default (""). (`hover` is read only to refuse what the other hosts refuse: Android's
  * WebView says no link the pointer is over, so none is ever told to the app here, as on Apple.)
@@ -24,9 +26,16 @@ final class BrowserSettings {
     final long bg;
     /** Optional printable-ASCII User-Agent application suffix (<= 256 chars; "" none). */
     final String userAgentApp;
+    /** Its page's way to the app asked for (`bridge`), and its preload script ("" none): neither by default. */
+    final boolean bridge;
+    final String preload;
+
+    /** The most bytes of UTF-8 a preload script may have (browser_bridge.h's MB_BROWSER_PRELOAD_MAX). */
+    static final int PRELOAD_MAX = 256 * 1024;
 
     private BrowserSettings(String partition, String[] zones, boolean persistent, boolean openTab, boolean hover,
-            boolean download, boolean mediaAsk, boolean hasBg, long bg, String userAgentApp) {
+            boolean download, boolean mediaAsk, boolean hasBg, long bg, String userAgentApp, boolean bridge,
+            String preload) {
         this.partition = partition;
         this.zones = zones;
         this.persistent = persistent;
@@ -37,6 +46,61 @@ final class BrowserSettings {
         this.hasBg = hasBg;
         this.bg = bg;
         this.userAgentApp = userAgentApp;
+        this.bridge = bridge;
+        this.preload = preload;
+    }
+
+    /** A standard base64 digit's value, -1 none (no URL-safe one). */
+    private static int b64Digit(char c) {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    }
+
+    /**
+     * `preload_b64` decoded as browser_bridge.h's mb_browser_preload_decode decodes it: standard padded base64 alone (a
+     * length a multiple of 4, `=` only as the last one or two, the bits it leaves over zero), at most PRELOAD_MAX bytes
+     * of valid UTF-8 with no NUL in them: the script ("" an empty one), or null where it is refused.
+     */
+    static String preloadDecode(String b64) {
+        if (b64 == null) return null;
+        int n = b64.length();
+        if (n % 4 != 0) return null;
+        int pad = (n >= 1 && b64.charAt(n - 1) == '=' ? 1 : 0) + (n >= 2 && b64.charAt(n - 2) == '=' ? 1 : 0);
+        long total = (long) n / 4 * 3 - pad;
+        if (total > PRELOAD_MAX) return null;
+        byte[] out = new byte[(int) total];
+        int w = 0;
+        for (int g = 0; g < n; g += 4) {
+            boolean last = g + 4 == n;
+            int[] d = new int[4];
+            for (int k = 0; k < 4; k++) {
+                char c = b64.charAt(g + k);
+                if (c == '=' && last && k >= 4 - pad) continue;
+                d[k] = b64Digit(c);
+                if (d[k] < 0) return null;
+            }
+            if (last && pad == 1 && (d[2] & 3) != 0) return null;
+            if (last && pad == 2 && (d[1] & 15) != 0) return null;
+            int v = d[0] << 18 | d[1] << 12 | d[2] << 6 | d[3];
+            int take = last ? 3 - pad : 3;
+            if (take >= 1) out[w++] = (byte) (v >> 16);
+            if (take >= 2) out[w++] = (byte) (v >> 8);
+            if (take >= 3) out[w++] = (byte) v;
+        }
+        for (byte b : out)
+            if (b == 0) return null;
+        try {
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(out)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
     }
 
     /** Printable ASCII (0x20..0x7E) at most 256 chars (empty allowed), matching browser_settings.h's mb_bs_ua_app_ok. */
@@ -119,7 +183,7 @@ final class BrowserSettings {
         Object p = o.get("partition"), zl = o.get("leave_zones");
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
-        for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask"})
+        for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask", "bridge"})
             if (o.containsKey(f) && !(o.get(f) instanceof Boolean)) return null;
         long bg = 0;
         boolean hasBg = o.containsKey("bg");
@@ -131,6 +195,13 @@ final class BrowserSettings {
         if (o.containsKey("user_agent_app") && !(uao instanceof String)) return null;
         String userAgentApp = uao == null ? "" : (String) uao;
         if (!uaAppOk(userAgentApp)) return null;
+        String preload = "";
+        if (o.containsKey("preload_b64")) {
+            Object pb = o.get("preload_b64");
+            if (!(pb instanceof String)) return null;
+            preload = preloadDecode((String) pb);
+            if (preload == null) return null;
+        }
         String partition = p == null ? "" : (String) p;
         if (!UrlParts.partitionOk(partition)) return null;
         java.util.ArrayList<String> zones = new java.util.ArrayList<>();
@@ -145,7 +216,7 @@ final class BrowserSettings {
         return new BrowserSettings(partition, zones.toArray(new String[0]), persistent,
                 Boolean.TRUE.equals(o.get("open_tab")), Boolean.TRUE.equals(o.get("hover")),
                 Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")), hasBg, bg,
-                userAgentApp);
+                userAgentApp, Boolean.TRUE.equals(o.get("bridge")), preload);
     }
 
     /** `v` a whole number from 0 to 0xFFFFFFFF in digits alone (no sign, point or exponent): it, else -1. */

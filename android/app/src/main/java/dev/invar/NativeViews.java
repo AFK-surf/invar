@@ -1567,8 +1567,8 @@ public final class NativeViews {
                 if (v.clip != null && v.clip.getParent() != null) v.clip.bringToFront();
             });
         } else if (what == 1) {
-            // (a browser's page or an unbridged site runs nothing of the app's)
-            if (v instanceof Browser || v.unbridged) Host.log("view " + id + ": refused a script");
+            // (a browser's page not bridged or an unbridged site runs nothing of the app's)
+            if ((v instanceof Browser && !((Browser) v).bridged()) || v.unbridged) Host.log("view " + id + ": refused a script");
             else v.script(text);
         } else if (what == 2) {
             String[] p = text.split(" ");
@@ -3709,6 +3709,57 @@ public final class NativeViews {
             Host.requestFrame();
         }
 
+        /** Whether the app asked for a bridge (`said`: `bridge`; a preload script): scripts of the app's run in it. */
+        boolean bridged() {
+            return settings.bridge || !settings.preload.isEmpty();
+        }
+
+        /**
+         * Its bridge given to `w` before anything loads (main thread): AndroidX WebKit's WebMessageListener
+         * (`mbuiHostPort`, every frame) behind `window.mbuiHost.post` where `bridge` was asked, each word told with the
+         * frame's origin and whether it is the main frame as the WebView gives them (`sourceOrigin`, `isMainFrame`),
+         * and its preload, a document-start script of its own after mbuiHost's (in the order added; its own first
+         * statement its own, a "use strict" kept), in every frame. False where the system's WebView has not those
+         * (none of it given).
+         */
+        boolean bridgeTo(WebView w) {
+            boolean listen = settings.bridge;
+            if (listen && !androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER))
+                return false;
+            if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+                return false;
+            java.util.Set<String> every = java.util.Collections.singleton("*");
+            if (listen) {
+                // (text alone: a binary message's getData() throws, so its type is asked first and any other dropped)
+                androidx.webkit.WebViewCompat.addWebMessageListener(w, "mbuiHostPort", every,
+                        (view, message, sourceOrigin, isMainFrame, reply) -> {
+                            if (message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
+                            pageSaid(message.getData(), sourceOrigin, isMainFrame);
+                        });
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w,
+                        "window.mbuiHost={post:function(t){mbuiHostPort.postMessage(String(t))}};", every);
+            }
+            if (!settings.preload.isEmpty())
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, settings.preload, every);
+            return true;
+        }
+
+        /** What a frame of its page said (main thread): told with its origin as the WebView gives it ("null" none). */
+        void pageSaid(String text, Uri sourceOrigin, boolean mainFrame) {
+            if (closed || text == null || !settings.bridge) return;
+            String origin = originOf(sourceOrigin);
+            try {
+                // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
+                long age = hasInput ? Math.max(0L, android.os.SystemClock.uptimeMillis() - lastInputMs) : -1L;
+                say(new org.json.JSONObject().put("said", text).put("origin", origin.isEmpty() ? "null" : origin)
+                        .put("main_frame", mainFrame).put("input_age_ms", age).toString());
+            } catch (org.json.JSONException e) {
+                return;
+            }
+            there = true;
+            runScripts();
+        }
+
         /** It loads no page at all (`why`): said as its error, and again whatever the app asks of it after. */
         void refuse(String why) {
             refused = why;
@@ -3766,6 +3817,15 @@ public final class NativeViews {
                 st.setUserAgentString((baseUa == null || baseUa.isEmpty())
                         ? settings.userAgentApp
                         : (baseUa + " " + settings.userAgentApp));
+            }
+            // (its bridge, only where the app asked for one; where this system's WebView cannot give it as asked, the
+            // view loads no page at all, never one without it)
+            if (bridged() && !bridgeTo(web)) {
+                web.destroy();
+                web = null;
+                Host.log("view " + id + ": browser refused: this system's WebView cannot bridge its page");
+                refuse("this system's WebView cannot give the browser's page its bridge");
+                return;
             }
             web.setWebChromeClient(new android.webkit.WebChromeClient() {
                 @Override

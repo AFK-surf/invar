@@ -511,6 +511,11 @@ typedef struct View {
   // where the app draws what takes a press over it (view_tell 4: x0 y0 x1 y1 …, points)
   GPtrArray *scripts;
   char audio_tok[40];
+  // a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its preload script (malloc'd by
+  // browser_settings.h, NULL none) and the token its main frame's mbuiHost.post sends with each word (bridge_tok: none
+  // of its iframes have it, so that none of their words is told as its main frame's)
+  char *preload;
+  char bridge_tok[40];
   char touch[16];
   GArray *covers;
   // a page grabbed (PNG; still_state 1 grabbing, 2 here, -1 failed; op 23 cancels by bumping grab_gen)
@@ -845,14 +850,29 @@ static void run_scripts(View *v) {
   g_ptr_array_set_size(v->scripts, 0);
 }
 
-// the page's way to the app (mbuiHost.post): its own messages, nothing else of the app's
+// the page's way to the app (mbuiHost.post): its own messages, nothing else of the app's. A bridged browser's (kind 5):
+// only what its main frame's mbuiHost.post sent (its token first: WebKitGTK 6.0's script messages say not which frame
+// sent them, and every frame of the page can reach the handler), told with `main_frame` true and origin "null":
+// WebKitGTK 6.0 gives a script message no frame nor security origin of the document that sent it, and the web view's
+// address (webkit_web_view_get_uri) is already the next page's from WEBKIT_LOAD_STARTED on (and a cross-site process
+// swap with it) while the old document may still post: no origin can be told without a guess, so none is (fail-closed,
+// as an opaque origin). Anything else (an iframe's, a script's of its own straight to the handler) dropped.
 static void on_said(void *ucm, void *value, gpointer data) {
   (void)ucm;
   View *v = find(GPOINTER_TO_INT(data));
   if (!v) return;
   char *text = wk.jsc_value_to_string(value);
+  if (v->kind == 5) {
+    size_t tn = strlen(v->bridge_tok);
+    if (!v->opts.bridge || !tn || !text || strncmp(text, v->bridge_tok, tn) != 0) {
+      g_free(text);
+      return;
+    }
+    memmove(text, text + tn, strlen(text + tn) + 1);
+  }
   GString *e = g_string_new("{\"said\":");
   jquote(e, text);
+  if (v->kind == 5) g_string_append(e, ",\"origin\":\"null\",\"main_frame\":true");
   // (with how long ago a person's own input last reached it: none of a script's counted; -1 none yet)
   double age = v->has_input ? fmax(0, (double)g_get_monotonic_time() / 1000.0 - v->last_input_ms) : -1;
   g_string_append_printf(e, ",\"input_age_ms\":%.0f}", age);
@@ -2581,7 +2601,7 @@ static char *browser_arg(View *v, char *arg) {
   char *nl = arg ? strchr(arg, '\n') : NULL;
   if (!nl) return arg;
   *nl = 0;
-  if (mb_browser_settings_opts(nl + 1, &v->partition, &v->zones, &v->n_zones, &v->opts)) return arg;
+  if (mb_browser_settings_ex(nl + 1, &v->partition, &v->zones, &v->n_zones, &v->opts, &v->preload, NULL)) return arg;
   g_free(arg);
   return NULL;
 }
@@ -2605,6 +2625,28 @@ static void make_web(View *v) {
     wk.webkit_user_script_unref(audio_script);
     wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
     g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
+  }
+  // (a browser's bridge, only where the app asked for one: mbuiHost in its main frame alone, its post sending the
+  // view's token with each word (on_said); no audio hook. Its preload after it, in every frame, before any script of
+  // its page's own.)
+  if (v->kind == 5 && v->opts.bridge) {
+    char *uuid = g_uuid_string_random();
+    g_strlcpy(v->bridge_tok, uuid, sizeof v->bridge_tok);
+    g_free(uuid);
+    char *js = g_strdup_printf("(function(h,k){window.mbuiHost={post:function(t){h.postMessage(k+String(t))}}})"
+                               "(window.webkit.messageHandlers.mbui,'%s');",
+                               v->bridge_tok);
+    void *host_script = wk.webkit_user_script_new(js, WK_TOP_FRAME, WK_AT_DOCUMENT_START, NULL, NULL);
+    g_free(js);
+    wk.webkit_user_content_manager_add_script(ucm, host_script);
+    wk.webkit_user_script_unref(host_script);
+    wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
+    g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
+  }
+  if (v->kind == 5 && v->preload) {
+    void *pre = wk.webkit_user_script_new(v->preload, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
+    wk.webkit_user_content_manager_add_script(ucm, pre);
+    wk.webkit_user_script_unref(pre);
   }
   gpointer id = GINT_TO_POINTER(v->vid);
   // (a partition being deleted from the device: the run's session of it, never the one being deleted)
@@ -2716,6 +2758,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     vlog("view: browser refused its first address");
     g_free(first);
     mb_browser_settings_free(v->partition, v->zones, v->n_zones);
+    free(v->preload);
     g_free(v);
     return 0;
   }
@@ -2847,6 +2890,7 @@ void mb_host_view_close(int32_t vid) {
     g_free(key);
   }
   mb_browser_settings_free(v->partition, v->zones, v->n_zones);
+  free(v->preload);
   vlog("view %d: closed", vid);
   g_free(v);
 }
@@ -2979,8 +3023,8 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     g_string_free(line, TRUE);
     return;
   }
-  // (a browser's page runs nothing of the app's)
-  if (what == 1 && (v->kind == 5 || v->unbridged)) {
+  // (a browser's page runs nothing of the app's unless it asked for a bridge)
+  if (what == 1 && ((v->kind == 5 && !v->opts.bridge && !v->opts.preload) || v->unbridged)) {
     vlog("view %d: browser refused a script", vid);
     return;
   }

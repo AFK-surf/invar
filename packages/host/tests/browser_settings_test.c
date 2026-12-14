@@ -622,6 +622,183 @@ int main(void) {
     }
     CHECK(!mb_site_settings_opts(NULL, &ma, &br) && ma == 0 && br == 1);
   }
+  // a browser's opt-in bridge: `bridge` true or false, `preload_b64` standard padded base64 of at most 256 KiB of UTF-8
+  // with no NUL in it (browser_bridge.h), decoded byte for byte; neither asked, nothing of the app's in its page
+  {
+    mb_browser_opts o;
+    char *pp = NULL, **zz = NULL, *pre = NULL;
+    size_t nn = 0, pl = 0;
+    CHECK(mb_browser_settings_ex("{}", &pp, &zz, &nn, &o, &pre, &pl) && !o.bridge && !o.preload && !pre && pl == 0);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_ex("{\"partition\":\"a\"}", &pp, &zz, &nn, &o, &pre, &pl) && !o.bridge && !o.preload && !pre);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_ex("{\"bridge\":true}", &pp, &zz, &nn, &o, &pre, &pl) && o.bridge == 1 && !o.preload && !pre);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_ex("{\"bridge\":false}", &pp, &zz, &nn, &o, &pre, &pl) && o.bridge == 0);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"YWxlcnQoMSk=\"}", &pp, &zz, &nn, &o, &pre, &pl) && o.preload == 1 &&
+          !o.bridge && pre && pl == 8 && !strcmp(pre, "alert(1)"));
+    mb_browser_settings_free(pp, zz, nn);
+    free(pre), pre = NULL;
+    // (line breaks, tabs, quotes and backslashes of the script ride as base64: no control character in the settings)
+    CHECK(mb_browser_settings_ex("{\"bridge\":true,\"preload_b64\":\"YQoJYiJjXGQNCg==\"}", &pp, &zz, &nn, &o, &pre, &pl) &&
+          o.bridge && o.preload && pl == 10 && !memcmp(pre, "a\n\tb\"c\\d\r\n", 11));
+    mb_browser_settings_free(pp, zz, nn);
+    free(pre), pre = NULL;
+    // (any character, written as UTF-8)
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"w6nigJTwnYSe\"}", &pp, &zz, &nn, &o, &pre, &pl) && pl == 9 &&
+          !strcmp(pre, "\xc3\xa9\xe2\x80\x94\xf0\x9d\x84\x9e"));
+    mb_browser_settings_free(pp, zz, nn);
+    free(pre), pre = NULL;
+    // (`\/` in JSON is a `/`)
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"Lz8\\/\"}", &pp, &zz, &nn, &o, &pre, &pl) && !strcmp(pre, "/??"));
+    mb_browser_settings_free(pp, zz, nn);
+    free(pre), pre = NULL;
+    // (an empty preload is none)
+    CHECK(mb_browser_settings_ex("{\"preload_b64\":\"\"}", &pp, &zz, &nn, &o, &pre, &pl) && !o.preload && !pre && pl == 0);
+    mb_browser_settings_free(pp, zz, nn);
+    // (checked all the same where it is not wanted: mb_browser_settings_opts and mb_browser_settings)
+    CHECK(mb_browser_settings_opts("{\"preload_b64\":\"YWxlcnQoMSk=\"}", &pp, &zz, &nn, &o) && o.preload == 1);
+    mb_browser_settings_free(pp, zz, nn);
+    CHECK(!mb_browser_settings_opts("{\"preload_b64\":\"YQ\"}", &pp, &zz, &nn, &o) && !o.preload && !pp);
+    CHECK(!reads("{\"preload_b64\":\"AA==\"}"));
+    const char *bad_bridge[] = {
+        "{\"bridge\":1}", "{\"bridge\":\"true\"}", "{\"bridge\":null}", "{\"bridge\":[]}",
+        "{\"preload_b64\":1}", "{\"preload_b64\":null}", "{\"preload_b64\":true}", "{\"preload_b64\":[\"YQ==\"]}",
+        // not base64 as written: no padding, URL-safe digits, padding inside, white space, a fourth `=`
+        "{\"preload_b64\":\"YQ\"}", "{\"preload_b64\":\"YWx\"}", "{\"preload_b64\":\"YW-x\"}", "{\"preload_b64\":\"YW_x\"}",
+        "{\"preload_b64\":\"YQ==YQ==\"}", "{\"preload_b64\":\"=YQ=\"}", "{\"preload_b64\":\"Y Q==\"}",
+        "{\"preload_b64\":\"Y===\"}", "{\"preload_b64\":\"====\"}", "{\"preload_b64\":\"YQ=a\"}",
+        "{\"preload_b64\":\"YQ\\u003d\\u003d\\u003d\\u003d\"}",
+        // the bits padding leaves over not zero (another way to write the same bytes)
+        "{\"preload_b64\":\"YR==\"}", "{\"preload_b64\":\"w6l=\"}",
+        // a NUL byte in it, anywhere
+        "{\"preload_b64\":\"AA==\"}", "{\"preload_b64\":\"YQBi\"}",
+        // not UTF-8: a lone continuation, 0xFF, an overlong NUL, an overlong '/', a surrogate, past U+10FFFF, cut short
+        "{\"preload_b64\":\"gA==\"}", "{\"preload_b64\":\"/w==\"}", "{\"preload_b64\":\"wIA=\"}",
+        "{\"preload_b64\":\"4ICv\"}", "{\"preload_b64\":\"7aCA\"}", "{\"preload_b64\":\"9JCAgA==\"}",
+        "{\"preload_b64\":\"w6\\/igA==\"}", "{\"preload_b64\":\"4oA=\"}", NULL};
+    for (int i = 0; bad_bridge[i]; i++) {
+      pre = (char *)"x";
+      int ok = mb_browser_settings_ex(bad_bridge[i], &pp, &zz, &nn, &o, &pre, &pl);
+      if (ok) fprintf(stderr, "read, should be refused: %s\n", bad_bridge[i]), mb_browser_settings_free(pp, zz, nn);
+      CHECK(!ok && !pp && !zz && nn == 0 && !pre && pl == 0 && !o.bridge && !o.preload);
+    }
+    // at most 256 KiB decoded: 262144 bytes read, 262145 refused
+    {
+      size_t groups = 87381;
+      char *big = (char *)malloc(groups * 4 + 64);
+      strcpy(big, "{\"preload_b64\":\"");
+      size_t w = strlen(big);
+      for (size_t i = 0; i < groups; i++) memcpy(big + w, "YWFh", 4), w += 4;
+      strcpy(big + w, "YQ==\"}");
+      CHECK(mb_browser_settings_ex(big, &pp, &zz, &nn, &o, &pre, &pl) && o.preload && pl == MB_BROWSER_PRELOAD_MAX &&
+            strlen(pre) == MB_BROWSER_PRELOAD_MAX);
+      mb_browser_settings_free(pp, zz, nn);
+      free(pre), pre = NULL;
+      strcpy(big + w, "YWE=\"}");
+      CHECK(!mb_browser_settings_ex(big, &pp, &zz, &nn, &o, &pre, &pl) && !pre && !o.preload);
+      free(big);
+    }
+    // decoded directly
+    CHECK(mb_browser_preload_decode("", &pre, &pl) && pre && pl == 0 && !*pre);
+    free(pre), pre = NULL;
+    CHECK(!mb_browser_preload_decode(NULL, &pre, &pl) && !pre);
+    CHECK(mb_browser_preload_decode("YWI=", &pre, &pl) && pl == 2 && !strcmp(pre, "ab"));
+    free(pre), pre = NULL;
+  }
+  // the origin a bridged browser's page message is told with on Apple: its frame's security origin, read as an address
+  {
+    char og[128];
+    CHECK(!strcmp(mb_browser_origin("https://example.com/a?b#c", og, sizeof og), "https://example.com"));
+    CHECK(!strcmp(mb_browser_origin("HTTPS://Login.Example.COM:443/x", og, sizeof og), "https://login.example.com"));
+    CHECK(!strcmp(mb_browser_origin("http://example.com:80", og, sizeof og), "http://example.com"));
+    CHECK(!strcmp(mb_browser_origin("https://example.com:8443/", og, sizeof og), "https://example.com:8443"));
+    CHECK(!strcmp(mb_browser_origin("http://example.com:443/", og, sizeof og), "http://example.com:443"));
+    CHECK(!strcmp(mb_browser_origin("https://u:p@example.com/", og, sizeof og), "https://example.com"));
+    CHECK(!strcmp(mb_browser_origin("https://[::1]:8080/x", og, sizeof og), "https://[::1]:8080"));
+    CHECK(!strcmp(mb_browser_origin("https://example.com:/", og, sizeof og), "https://example.com"));
+    const char *none[] = {"about:blank", "about:srcdoc", "data:text/html,x", "blob:https://example.com/1",
+                          "file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", "https:example.com",
+                          "https://example.com:0/", "https://example.com:65536/", "https://example.com:8x/",
+                          "https://ex ample.com/", "https://ex%41mple.com/", "https://[::1/", "https://[::1]x/",
+                          "ftp://example.com/", "", NULL};
+    for (int i = 0; none[i]; i++) {
+      mb_browser_origin(none[i], og, sizeof og);
+      if (strcmp(og, "null")) fprintf(stderr, "origin of %s: %s\n", none[i], og);
+      CHECK(!strcmp(og, "null"));
+    }
+    CHECK(!strcmp(mb_browser_origin(NULL, og, sizeof og), "null"));
+    char tiny[12];
+    CHECK(!strcmp(mb_browser_origin("https://example.com/", tiny, sizeof tiny), "null"));
+  }
+  // a first navigation held back till the document-start scripts are in (browser_bridge.h's gate, as Windows uses it
+  // with AddScriptToExecuteOnDocumentCreated's completions coming later): answers held in a queue and given back in turn
+  {
+    mb_bridge_gate g = {0, 0, 0, 0};
+    // none asked for: the web view ready goes at once, once
+    CHECK(mb_bridge_gate_arm(&g) == MB_GATE_GO && g.fired);
+    CHECK(mb_bridge_gate_arm(&g) == MB_GATE_WAIT && mb_bridge_gate_done(&g, 1) == MB_GATE_WAIT);
+    // two asked for (mbuiHost, the preload), answered after the web view is ready: nothing till both are in
+    int queue[2] = {1, 1}, navigations = 0, failures = 0;
+    mb_bridge_gate h = {0, 0, 0, 0};
+    mb_bridge_gate_add(&h);
+    mb_bridge_gate_add(&h);
+    int act = mb_bridge_gate_arm(&h);
+    CHECK(act == MB_GATE_WAIT);
+    for (int i = 0; i < 2; i++) {
+      CHECK(navigations == 0);
+      act = mb_bridge_gate_done(&h, queue[i]);
+      navigations += act == MB_GATE_GO, failures += act == MB_GATE_FAIL;
+    }
+    CHECK(navigations == 1 && failures == 0);
+    // answered before the web view is ready: it goes as it is ready
+    mb_bridge_gate k = {0, 0, 0, 0};
+    mb_bridge_gate_add(&k);
+    CHECK(mb_bridge_gate_done(&k, 1) == MB_GATE_WAIT);
+    CHECK(mb_bridge_gate_arm(&k) == MB_GATE_GO);
+    // one refused (the first or the last, before or after it is ready): no navigation ever, its failure said once
+    for (int order = 0; order < 4; order++) {
+      mb_bridge_gate f = {0, 0, 0, 0};
+      int go = 0, fail = 0;
+      mb_bridge_gate_add(&f);
+      mb_bridge_gate_add(&f);
+      if (order & 1) act = mb_bridge_gate_arm(&f), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      int answers[2] = {order & 2 ? 1 : 0, order & 2 ? 0 : 1};
+      for (int i = 0; i < 2; i++)
+        act = mb_bridge_gate_done(&f, answers[i]), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      if (!(order & 1)) act = mb_bridge_gate_arm(&f), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      CHECK(go == 0 && fail == 1);
+      CHECK(mb_bridge_gate_arm(&f) == MB_GATE_WAIT && mb_bridge_gate_done(&f, 1) == MB_GATE_WAIT);
+    }
+  }
+  // something else the bridge needs refused (its message handler not added): never a navigation, its failure once,
+  // whether it is refused before the web view is ready or after, with scripts pending or answered
+  {
+    for (int order = 0; order < 3; order++) {
+      mb_bridge_gate g = {0, 0, 0, 0};
+      int go = 0, fail = 0, act;
+      mb_bridge_gate_add(&g);
+      mb_bridge_gate_add(&g);
+      if (order == 0) act = mb_bridge_gate_fail(&g), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      act = mb_bridge_gate_done(&g, 1), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      if (order == 1) act = mb_bridge_gate_fail(&g), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      act = mb_bridge_gate_arm(&g), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      if (order == 2) act = mb_bridge_gate_fail(&g), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      act = mb_bridge_gate_done(&g, 1), go += act == MB_GATE_GO, fail += act == MB_GATE_FAIL;
+      CHECK(go == 0 && fail == 1);
+    }
+    // (none pending, ready: a handler refused then still stops it)
+    mb_bridge_gate h = {0, 0, 0, 0};
+    CHECK(mb_bridge_gate_fail(&h) == MB_GATE_WAIT && mb_bridge_gate_arm(&h) == MB_GATE_FAIL);
+    // (mbuiHost's script answered, the preload asked for only then: no navigation between the two)
+    mb_bridge_gate k = {0, 0, 0, 0};
+    mb_bridge_gate_add(&k);
+    mb_bridge_gate_add(&k);
+    CHECK(mb_bridge_gate_arm(&k) == MB_GATE_WAIT);
+    CHECK(mb_bridge_gate_done(&k, 1) == MB_GATE_WAIT);
+    CHECK(mb_bridge_gate_done(&k, 1) == MB_GATE_GO);
+  }
   if (failed) return 1;
   printf("browser_settings_test: ok\n");
   return 0;

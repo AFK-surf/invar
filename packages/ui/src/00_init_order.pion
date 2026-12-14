@@ -2151,6 +2151,10 @@ pub let site_backlog_max : Int = 32 * 1024 * 1024
 
 pub let browser_download_name_max : Int = 255
 
+// the most bytes of UTF-8 a browser's preload script may have (NativeView::browser's `preload`; browser_bridge.h's
+// MB_BROWSER_PRELOAD_MAX)
+let browser_preload_max : Int = 262144
+
 // invar-process-global: process-wide shared runtime state
 let open_views : Array[NativeView] = []
 
