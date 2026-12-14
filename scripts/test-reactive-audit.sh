@@ -140,6 +140,157 @@ pub fn bad_array() -> signals::Computed[Int] {
 }
 '
 
+# 2d-2k. E008 on a user struct: only non-`mut` `signals::Signal` / `Computed` / `ReadSignal` fields
+#        read as `cap.field.get()` pass; a `Ref` field, a `mut` field, any method call, an escape
+#        (passing the struct on, a nested closure), a same-named user `Signal` type, a `Ref` inside a
+#        signal (`signals::Signal[signals::Ref[Int]]`) and a `let mut` binding all stay E008. `PosStructModel` is declared once in the first file (same package).
+add_error_case "e008_struct_ref_field" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructModel" '
+import "signals"
+
+pub struct Signal[T] {
+  mut v : T
+}
+
+pub fn Signal::get[T](self : Signal[T]) -> T {
+  self.v
+}
+
+pub struct PosStructModel {
+  rows : signals::Signal[Array[Int]]
+  cache : signals::Ref[Int]
+  mut draft : signals::Signal[String]
+  fake : Signal[Int]
+}
+
+pub fn PosStructModel::peek_cache(self : PosStructModel) -> Int {
+  self.cache.v
+}
+
+pub fn bad_struct_ref_field(k : PosStructModel) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int { k.cache.v })
+}
+'
+
+add_error_case "e008_struct_mut_field" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructModel" '
+import "signals"
+
+pub fn bad_struct_mut_field(k : PosStructModel) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int { k.draft.get().length() })
+}
+'
+
+add_error_case "e008_struct_method" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructModel" '
+import "signals"
+
+pub fn bad_struct_method(k : PosStructModel) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int { k.peek_cache() })
+}
+'
+
+add_error_case "e008_struct_escape_arg" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructModel" '
+import "signals"
+
+fn struct_forward(k : PosStructModel) -> Int {
+  k.cache.v
+}
+
+pub fn bad_struct_escape_arg(k : PosStructModel) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int { struct_forward(k) })
+}
+'
+
+add_error_case "e008_struct_nested_closure" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructModel" '
+import "signals"
+
+pub fn bad_struct_nested_closure(k : PosStructModel) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int {
+    let inner = fn() -> Int { k.rows.get().length() }
+    inner()
+  })
+}
+'
+
+add_error_case "e008_struct_user_signal_type" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructModel" '
+import "signals"
+
+pub fn bad_struct_user_signal_type(k : PosStructModel) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int { k.fake.get() })
+}
+'
+
+add_error_case "e008_struct_inner_ref" "INVAR_E008_REACTIVE_MUT_CAPTURE:PosStructInnerRef" '
+import "signals"
+
+pub struct PosStructInnerRef {
+  nested : signals::Signal[signals::Ref[Int]]
+}
+
+pub fn bad_struct_inner_ref(k : PosStructInnerRef) -> signals::Computed[Int] {
+  signals::computed(fn(_prev : Option[Int]) -> Int { k.nested.get().v })
+}
+'
+
+add_error_case "e008_struct_let_mut" "INVAR_E008_REACTIVE_MUT_CAPTURE:let mut k" '
+import "signals"
+
+pub fn bad_struct_let_mut(k0 : PosStructModel) -> signals::Computed[Int] {
+  let mut k = k0
+  k = k0
+  signals::computed(fn(_prev : Option[Int]) -> Int { k.rows.get().length() })
+}
+'
+
+# 2m. Negative E008: an unrelated value with a `get` method of its own read beside `k.field.get()` is no concern
+add_clean_case "neg_e008_struct_field_beside_other_get" '
+import "signals"
+
+pub val struct NegSuffix {
+  text : String
+}
+
+pub fn NegSuffix::get(self : NegSuffix) -> String {
+  self.text
+}
+
+pub struct NegSuffixModel {
+  title : signals::ReadSignal[String]
+}
+
+pub fn good_struct_field_beside_other_get(k : NegSuffixModel, suffix : NegSuffix) -> signals::Computed[String] {
+  signals::computed(fn(_prev : Option[String]) -> String { k.title.get() + suffix.get() })
+}
+'
+
+# 2l. Negative E008: a user struct read only through non-`mut` Signal / Computed / ReadSignal fields
+#     (generic payloads, comments with braces, `Ref` and `mut` siblings left unread) passes clean
+add_clean_case "neg_e008_struct_signal_fields" '
+import "signals"
+import "view"
+
+pub struct NegStructRow {
+  name : String
+}
+
+// Page state: read-only reactive handles { plus } internal bookkeeping.
+pub struct NegStructModel {
+  pub rows : signals::Signal[Array[NegStructRow]] // the rows { braces in a comment }
+  pub total : signals::Computed[Int]
+  title : signals::ReadSignal[String]
+  picked : Option[signals::Signal[Int]]
+  cache : signals::Ref[Int]
+  mut draft : signals::Signal[String]
+}
+
+pub fn good_struct_signal_fields(root : view::View, k : NegStructModel) -> Unit {
+  let _ = root.words(view::Live::By(fn() -> String {
+    if k.rows.get().length() == 0 { "empty" } else { "rows" }
+  }), look=view::words_plain)
+  let _ = root.words(view::Live::By(fn() -> String {
+    "\{k.total.get()}:\{k.title.get()}"
+  }), look=view::words_plain)
+}
+'
+
 # 3. Positive E009: signals::effect both reading and writing captured signal
 add_error_case "e009_effect_self_write" "INVAR_E009_EFFECT_SELF_WRITE:signals::Signal::set" '
 import "signals"
@@ -1217,6 +1368,51 @@ def check_worker_non_send_spawn_rejected():
     assert "E_NOT_SEND" in codes, f"worker_non_send_spawn_rejected: expected E_NOT_SEND, got {codes}: {p.stdout}"
     return [f"[PASS] worker_non_send_spawn_rejected: codes={codes}"]
 
+def check_e008_lookalike_signals_pkg():
+    # A struct field spelled `signals::Signal[Int]` in an app whose `signals` dependency is a package of its
+    # own (a mutable look-alike), next to the framework `view`: pionc names the two `signals__<hash>`, and the
+    # closure's `.get()` resolves to the look-alike, so the capture must stay E008.
+    ws = os.path.join(tmp_dir, "lookalike_signals")
+    fake = os.path.join(ws, "fake_signals")
+    app = os.path.join(ws, "app")
+    os.makedirs(os.path.join(fake, "src"))
+    os.makedirs(os.path.join(app, "src"))
+    with open(os.path.join(fake, "pion.toml"), "w") as f:
+        f.write('[package]\nname = "signals"\nversion = "0.1.0"\n')
+    with open(os.path.join(fake, "src", "s.pion"), "w") as f:
+        f.write("pub struct Signal[T] {\n  mut v : T\n}\n\npub fn Signal::get[T](self : Signal[T]) -> T {\n  self.v\n}\n")
+    with open(os.path.join(app, "pion.toml"), "w") as f:
+        f.write('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                f'signals = {{ path = "../fake_signals" }}\nview = {{ path = "{os.path.join(root_dir, "packages", "view")}" }}\n')
+    with open(os.path.join(app, "src", "m.pion"), "w") as f:
+        f.write('import "signals"\nimport "view"\n\npub struct LookalikeModel {\n  s : signals::Signal[Int]\n}\n\n'
+                'pub fn lookalike(root : view::View, k : LookalikeModel) -> Unit {\n'
+                '  let _ = root.words(view::Live::By(fn() -> String { k.s.get().to_string() }), look=view::words_plain)\n}\n')
+    # the same struct in a package that takes only the framework `signals` (no `view`) is clean
+    pure = os.path.join(ws, "pure")
+    os.makedirs(os.path.join(pure, "src"))
+    with open(os.path.join(pure, "pion.toml"), "w") as f:
+        f.write('[package]\nname = "pure"\nversion = "0.1.0"\n\n[dependencies]\n'
+                f'signals = {{ path = "{os.path.join(root_dir, "packages", "signals")}" }}\n')
+    with open(os.path.join(pure, "src", "m.pion"), "w") as f:
+        f.write('import "signals"\n\npub struct PureModel {\n  s : signals::Signal[Int]\n}\n\n'
+                'pub fn pure_read(k : PureModel) -> signals::Computed[Int] {\n'
+                '  signals::computed(fn(_prev : Option[Int]) -> Int { k.s.get() + 1 })\n}\n')
+    prc, pdata = run_audit(pure, ["--require-reactive"])
+    perr = [d for d in pdata.get("diagnostics", []) if d.get("severity") == "error"]
+    assert pdata.get("reactive_audit", {}).get("ran") is True and pdata.get("reactive_audit", {}).get("closures_checked", 0) >= 1, (
+        f"pure_signals: reactive audit did not check the closure: {pdata.get('reactive_audit')}"
+    )
+    assert prc == 0 and perr == [], f"pure_signals: expected 0 errors, got {perr}"
+    rc, data = run_audit(app, ["--require-reactive"])
+    ra = data.get("reactive_audit", {})
+    assert ra.get("ran") is True, f"lookalike_signals: reactive audit did not run: {ra}"
+    e008 = [d for d in data.get("diagnostics", []) if d.get("code") == "INVAR_E008_REACTIVE_MUT_CAPTURE"]
+    assert rc != 0 and len(e008) == 1 and e008[0].get("line") == 9 and "LookalikeModel" in e008[0].get("message", ""), (
+        f"lookalike_signals: expected 1 E008 at m.pion:9, got {data.get('diagnostics')}"
+    )
+    return ["[PASS] e008_pure_signals_pkg: errors=0", "[PASS] e008_lookalike_signals_pkg: code=INVAR_E008_REACTIVE_MUT_CAPTURE"]
+
 def check_linux_vmhwm_header_parity():
     p1 = os.path.join(root_dir, "packages", "bench", "compat", "linux_vmhwm.h")
     p2 = os.path.join(root_dir, "packages", "bench_gpu", "compat", "linux_vmhwm.h")
@@ -1231,6 +1427,7 @@ tasks = [
     ("all_ws", check_all_ws),
     ("linux_vmhwm_header_parity", check_linux_vmhwm_header_parity),
     ("worker_non_send_spawn_rejected", check_worker_non_send_spawn_rejected),
+    ("e008_lookalike_signals_pkg", check_e008_lookalike_signals_pkg),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
     ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc)),
     ("require_reactive_no_reactive", lambda: check_degraded("require_reactive_no_reactive", ["--no-reactive", "--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED")),

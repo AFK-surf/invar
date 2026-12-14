@@ -354,6 +354,265 @@ class DownstreamRedlines(unittest.TestCase):
                 (os.rmdir if os.path.isdir(fp) and not os.path.islink(fp) else os.remove)(fp)
 
 
+class GlassGate(unittest.TestCase):
+    """INVAR_W006: the `lg::assert_no_nested_glass` gate is asked of apps that may render Liquid Glass only,
+    judged fail-closed from every pion.toml and non-test source under the app."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.app = App(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def uses(self):
+        return CLI._app_uses_glass(self.app.root)
+
+    def write_pkg(self, name, deps=""):
+        """A package beside the app (outside its own files), reached only through a `path` dependency."""
+        d = os.path.join(self._td.name, name)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "pion.toml"), "w") as f:
+            f.write(f'[package]\nname = "{name}"\nversion = "0.1.0"\n\n[dependencies]\n{deps}')
+
+    def test_transitive_path_dependencies(self):
+        # desk -> wrapped -> lg, wrapped beside the app: followed through its manifest
+        self.app.write("pion.toml", '[package]\nname = "desk"\n\n[dependencies]\nwrapped = { path = "../wrapped" }\n')
+        self.write_pkg("wrapped", 'lg = { path = "../lg_somewhere" }\n')
+        self.assertTrue(self.uses())
+        # a cycle without glass ends, and is clean
+        self.write_pkg("wrapped", 'cyc = { path = "../cyc" }\n')
+        self.write_pkg("cyc", 'wrapped = { path = "../wrapped" }\n')
+        self.assertFalse(self.uses())
+        # a path that leads nowhere, or a dependency that cannot be followed, counts as glass
+        self.write_pkg("cyc", 'gone = { path = "../nowhere" }\n')
+        self.assertTrue(self.uses())
+        self.write_pkg("cyc", 'ext = { git = "https://example.com/other.git", rev = "abc" }\n')
+        self.assertTrue(self.uses())
+        # without pionc no git dependency can be followed, whatever the repository is called
+        self.write_pkg("cyc", 'ui = { git = "https://example.com/invar.git", rev = "abc", subdir = "packages/ui" }\n')
+        self.assertTrue(self.uses())
+        # a package of this Invar checkout by path is decided by its own graph
+        self.write_pkg("cyc", f'view = {{ path = "{os.path.join(CLI.INVAR_ROOT, "packages", "view")}" }}\n')
+        self.assertFalse(self.uses())
+        self.write_pkg("cyc", f'pages = {{ path = "{os.path.join(CLI.INVAR_ROOT, "packages", "lg_pages")}" }}\n')
+        self.assertTrue(self.uses())
+
+    def test_workspace_inherited_dependency(self):
+        # a member audited alone: desk -> { workspace = true } -> wrapped (by the root's path) -> lg
+        root = os.path.join(self._td.name, "ws")
+        os.makedirs(os.path.join(root, "desk"))
+        os.makedirs(os.path.join(root, "wrapped"))
+        with open(os.path.join(root, "pion.toml"), "w") as f:
+            f.write('[workspace]\nmembers = ["desk", "wrapped"]\n\n[workspace.dependencies]\nwrapped = { path = "wrapped" }\n')
+        with open(os.path.join(root, "desk", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "desk"\n\n[dependencies]\nwrapped = { workspace = true }\n')
+        with open(os.path.join(root, "wrapped", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "wrapped"\n\n[dependencies]\nlg = { path = "../lg" }\n')
+        member = os.path.join(root, "desk")
+        self.assertTrue(CLI._app_uses_glass(member))
+        # an inherited entry resolves against the root, the member's own `path` entries against the member,
+        # in either order: desk/local (beside desk's manifest) reaches lg, ws/local does not exist
+        with open(os.path.join(root, "wrapped", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "wrapped"\n')
+        os.makedirs(os.path.join(member, "local"))
+        with open(os.path.join(member, "local", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "local"\n\n[dependencies]\nlg = { path = "../lg" }\n')
+        for order in ('wrapped = { workspace = true }\nlocal = { path = "local" }\n',
+                      'local = { path = "local" }\nwrapped = { workspace = true }\n'):
+            with open(os.path.join(member, "pion.toml"), "w") as f:
+                f.write('[package]\nname = "desk"\n\n[dependencies]\n' + order)
+            self.assertTrue(CLI._app_uses_glass(member), order)
+        with open(os.path.join(member, "local", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "local"\n')
+        for order in ('wrapped = { workspace = true }\nlocal = { path = "local" }\n',
+                      'local = { path = "local" }\nwrapped = { workspace = true }\n'):
+            with open(os.path.join(member, "pion.toml"), "w") as f:
+                f.write('[package]\nname = "desk"\n\n[dependencies]\n' + order)
+            self.assertFalse(CLI._app_uses_glass(member), order)
+        shutil.rmtree(os.path.join(member, "local"))
+        with open(os.path.join(member, "pion.toml"), "w") as f:
+            f.write('[package]\nname = "desk"\n\n[dependencies]\nwrapped = { workspace = true }\n')
+        with open(os.path.join(root, "wrapped", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "wrapped"\n\n[dependencies]\nlg = { path = "../lg" }\n')
+        self.assertTrue(CLI._app_uses_glass(member))
+        with open(os.path.join(root, "wrapped", "pion.toml"), "w") as f:
+            f.write('[package]\nname = "wrapped"\n')
+        self.assertFalse(CLI._app_uses_glass(member))
+        # no root entry, a git entry, or no workspace root at all: glass (fail-closed)
+        with open(os.path.join(root, "pion.toml"), "w") as f:
+            f.write('[workspace]\nmembers = ["desk"]\n\n[workspace.dependencies]\nother = { path = "wrapped" }\n')
+        self.assertTrue(CLI._app_uses_glass(member))
+        with open(os.path.join(root, "pion.toml"), "w") as f:
+            f.write('[workspace]\nmembers = ["desk"]\n\n[workspace.dependencies]\n'
+                    'wrapped = { git = "https://example.com/w.git", rev = "abc" }\n')
+        self.assertTrue(CLI._app_uses_glass(member))
+        os.remove(os.path.join(root, "pion.toml"))
+        self.assertTrue(CLI._app_uses_glass(member))
+
+    def test_duplicate_keys_fail_closed(self):
+        self.app.write("pion.toml", '[package]\nname = "sample_app"\n\n[dependencies]\n'
+                       'x = { path = "../a" }\nx = { path = "../b" }\n')
+        self.assertTrue(self.uses())
+        self.app.write("pion.toml", '[package]\nname = "sample_app"\n\n[dependencies]\n'
+                       'x = { path = "../a", path = "../b" }\n')
+        self.assertTrue(self.uses())
+        with self.assertRaises(CLI._TomlError):
+            CLI._toml_assignments('x = { a.b = 1, a = 2 }\n')
+        # an explicit inline sub-table is sealed against dotted extension; dotted keys side by side are fine
+        with self.assertRaises(CLI._TomlError):
+            CLI._toml_assignments('x = { a = { b = 1 }, a.c = 2 }\n')
+        self.assertEqual(CLI._toml_assignments('x = { a.b = 1, a.c = 2 }\n'), [(("x",), {"a": {"b": "1", "c": "2"}}, 1)])
+        with self.assertRaises(CLI._TomlError):
+            CLI._toml_assignments('[dependencies]\n[dependencies]\n')
+        with self.assertRaises(CLI._TomlError):
+            CLI._toml_assignments('[dependencies]\nx = { path = "a" }\n[dependencies.x]\npath = "b"\n')
+        CLI._toml_assignments('[dependencies.x]\npath = "a"\n[dependencies]\ny = "1"\n[[bin]]\nn = 1\n[[bin]]\nn = 2\n')
+
+    def test_plain_ui_app_is_not_asked(self):
+        pk = os.path.join(CLI.INVAR_ROOT, "packages")
+        self.app.write("pion.toml", '[package]\nname = "sample_app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                       f'ui = {{ path = "{os.path.join(pk, "ui")}" }}\nview = {{ path = "{os.path.join(pk, "view")}" }}\n')
+        self.app.write("src/main.pion", 'import "ui"\nimport "view"\npub fn glassy_name() -> Int { 1 }\n')
+        # test files are not the app: glass used there alone does not ask for the gate
+        self.app.write("src/main_test.pion", 'import "lg"\ntest "t" { lg::surface() }\n')
+        self.assertFalse(self.uses())
+        # comments are not stripped: a mention of `lg::` keeps the gate (fail-closed)
+        self.app.write("src/main.pion", '// lg::surface()\npub fn glassy_name() -> Int { 1 }\n')
+        self.assertTrue(self.uses())
+
+    def test_dependency_forms_ask(self):
+        for deps in (
+            'lg = { path = "../invar/packages/lg" }\n',
+            'glass = { git = "https://example.com/invar.git", rev = "abc", subdir = "packages/glass" }\n',
+            'pages = { git = "https://example.com/invar.git", rev = "abc", subdir = "packages/lg_pages" }\n',
+            'lg_pages.path = "../invar/packages/lg_pages"\n',
+        ):
+            self.app.write("pion.toml", '[package]\nname = "sample_app"\nversion = "0.1.0"\n\n[dependencies]\n' + deps)
+            self.assertTrue(self.uses(), deps)
+        self.app.write("pion.toml", '[package]\nname = "sample_app"\n\n[dependencies.lg]\npath = "../invar/packages/lg"\n')
+        self.assertTrue(self.uses())
+
+    def test_workspace_member_dependency_asks(self):
+        self.app.write("pion.toml", '[workspace]\nmembers = ["apps/*"]\n')
+        self.app.write("apps/desk/pion.toml", '[package]\nname = "desk"\n\n[dependencies]\nbase = { path = "../../../base" }\n')
+        self.write_pkg("base")
+        self.assertFalse(self.uses())
+        self.app.write("apps/desk/pion.toml", '[package]\nname = "desk"\n\n[dependencies]\nlg = { path = "../../../lg" }\n')
+        self.assertTrue(self.uses())
+
+    def test_source_usage_asks(self):
+        for src in ('import "lg"\n', 'pub fn f(v : view::View) -> Unit { v.glass(1.0) }\n',
+                    'pub fn f(v : view::View) -> Unit { v.liquid_glass() }\n', 'let g = paint::Glass::liquid()\n',
+                    'let s = glass::thing()\n', 'import "lg_pages"\n'):
+            self.app.write("src/view.pion", src)
+            self.assertTrue(self.uses(), src)
+
+    def test_unreadable_manifest_fails_closed(self):
+        self.app.write("pion.toml", '[package]\nname = "sample_app\n')
+        self.assertTrue(self.uses())
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            plain = App(os.path.join(td, "plain"))
+            plain.write("src/main.pion", 'pub fn n() -> Int { 1 }\n')
+            glassy = App(os.path.join(td, "glassy"))
+            glassy.write("pion.toml", '[package]\nname = "glassy"\n\n[dependencies]\nlg = { path = "../lg" }\n')
+            glassy.write("src/main.pion", 'pub fn n() -> Int { 1 }\n')
+            # desk -> wrapped (a sibling package) -> lg: only the transitive graph shows the glass
+            desk = App(os.path.join(td, "desk"))
+            desk.write("pion.toml", '[package]\nname = "desk"\nversion = "0.1.0"\n\n[dependencies]\n'
+                       'wrapped = { path = "../wrapped" }\n')
+            desk.write("src/d.pion", 'import "wrapped"\npub fn d() -> Int { wrapped::w() }\n')
+            os.makedirs(os.path.join(td, "wrapped", "src"))
+            with open(os.path.join(td, "wrapped", "pion.toml"), "w") as f:
+                lg_dir = os.path.join(CLI.INVAR_ROOT, "packages", "lg")
+                f.write(f'[package]\nname = "wrapped"\nversion = "0.1.0"\n\n[dependencies]\nlg = {{ path = "{lg_dir}" }}\n')
+            with open(os.path.join(td, "wrapped", "src", "w.pion"), "w") as f:
+                f.write('import "lg"\npub fn w() -> Int { 1 }\n')
+            ws = os.path.join(td, "ws")
+            for rel, text in (
+                ("pion.toml", '[workspace]\nmembers = ["desk", "wrapped"]\n\n[workspace.dependencies]\n'
+                              'wrapped = { path = "wrapped" }\n'),
+                ("desk/pion.toml", '[package]\nname = "desk"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                   'wrapped = { workspace = true }\n'),
+                ("desk/src/d.pion", 'pub fn d() -> Int { 1 }\n'),
+                ("wrapped/pion.toml", f'[package]\nname = "wrapped"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                      f'lg = {{ path = "{os.path.join(CLI.INVAR_ROOT, "packages", "lg")}" }}\n'),
+            ):
+                os.makedirs(os.path.dirname(os.path.join(ws, rel)), exist_ok=True)
+                with open(os.path.join(ws, rel), "w") as f:
+                    f.write(text)
+            ws_member = App.__new__(App)
+            ws_member.root = os.path.join(ws, "desk")
+            dup = App(os.path.join(td, "dup"))
+            dup.write("pion.toml", '[package]\nname = "dup"\n\n[dependencies]\nx = { path = "../a" }\nx = { path = "../b" }\n')
+            thirdparty = App(os.path.join(td, "thirdparty"))
+            thirdparty.write("pion.toml", '[package]\nname = "thirdparty"\n\n[dependencies]\n'
+                             'ui = { git = "https://example.com/someone/invar.git", rev = "abc", subdir = "packages/ui" }\n')
+            inline_dup = App(os.path.join(td, "inline_dup"))
+            inline_dup.write("pion.toml", '[package]\nname = "inline_dup"\n\n[dependencies]\n'
+                             'x = { path = "../a", path = "../b" }\n')
+            locked = App(os.path.join(td, "locked"))
+            os.chmod(locked.path("pion.toml"), 0)
+            locked_unreadable = not os.access(locked.path("pion.toml"), os.R_OK)  # root reads anything
+            base = [sys.executable, INVAR_CLI, "audit", "--no-reactive", "--json"]
+            runs = [("plain", base, plain), ("glassy", base, glassy), ("desk", base, desk), ("dup", base, dup),
+                    ("locked", base, locked), ("thirdparty", base, thirdparty), ("inline_dup", base, inline_dup),
+                    ("ws_member", base, ws_member),
+                    ("desk_pionc", [sys.executable, INVAR_CLI, "audit", "--json"], desk)]
+            procs = {k: subprocess.Popen(argv + [a.root], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                     for k, argv, a in runs}
+            raw = {k: p.communicate() for k, p in procs.items()}
+            os.chmod(locked.path("pion.toml"), 0o644)
+        out = {}
+        for k, (so, se) in raw.items():
+            try:
+                out[k] = json.loads(so)
+            except ValueError:
+                self.fail(f"{k}: invalid JSON ({se[-400:]})")
+
+        def w006(d):
+            return sorted(x["message"] for x in d["diagnostics"] if x["code"] == "INVAR_W006_APP_GATES")
+
+        scroll = "App tests missing `scroll_faults` / `assert_scrollable` audit gate"
+        nested = "App tests missing `lg::assert_no_nested_glass` audit gate"
+        self.assertEqual(w006(out["plain"]), [scroll])
+        for k in ("glassy", "desk", "desk_pionc", "dup", "locked", "thirdparty", "inline_dup", "ws_member"):
+            self.assertEqual(w006(out[k]), sorted([nested, scroll]), k)
+        if locked_unreadable:
+            self.assertFalse(out["locked"]["ok"])
+            self.assertIn("INVAR_E013_UNUSED_DEPENDENCY", [x["code"] for x in out["locked"]["diagnostics"]])
+
+
+class StructSignalsDep(unittest.TestCase):
+    """E008's user-struct pass: `signals::` in the declaring package must be a package named `signals`."""
+
+    def check(self, files):
+        with tempfile.TemporaryDirectory() as td:
+            for rel, text in files.items():
+                fp = os.path.join(td, *rel.split("/"))
+                os.makedirs(os.path.dirname(fp), exist_ok=True)
+                with open(fp, "w") as f:
+                    f.write(text)
+            return CLI._pkg_signals_dep_is_signals(os.path.join(td, "ws", "app", "src", "m.pion"), {})
+
+    def test_forms(self):
+        src = {"ws/app/src/m.pion": "pub struct M {}\n"}
+        dep = '[package]\nname = "app"\n\n[dependencies]\n'
+        self.assertTrue(self.check(dict(src, **{"ws/app/pion.toml": dep + 'signals = { path = "../s" }\n'})))
+        self.assertFalse(self.check(dict(src, **{"ws/app/pion.toml": dep + 'signals = { path = "../s", package = "mysig" }\n'})))
+        self.assertFalse(self.check(dict(src, **{"ws/app/pion.toml": dep + 'view = { path = "../v" }\n'})))
+        self.assertFalse(self.check(dict(src, **{"ws/app/pion.toml": dep + 'signals = { path = "a", path = "b" }\n'})))
+        ws_dep = dep + "signals = { workspace = true }\n"
+        self.assertTrue(self.check(dict(src, **{"ws/app/pion.toml": ws_dep, "ws/pion.toml":
+                                                '[workspace]\nmembers = ["app"]\n\n[workspace.dependencies]\nsignals = { path = "s" }\n'})))
+        self.assertFalse(self.check(dict(src, **{"ws/app/pion.toml": ws_dep, "ws/pion.toml":
+                                                 '[workspace]\nmembers = ["app"]\n\n[workspace.dependencies]\n'
+                                                 'signals = { path = "s", package = "mysig" }\n'})))
+        self.assertFalse(self.check(dict(src, **{"ws/app/pion.toml": ws_dep})))
+
+
 class Cli(unittest.TestCase):
     """The wiring, end to end: three CLI runs side by side."""
 
