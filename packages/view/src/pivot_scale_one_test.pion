@@ -1,0 +1,330 @@
+// A node scaled about what it draws (`Pivot::Drawn` / `Pivot::DrawnSide`, every block of a `flips` list) while it is
+// as big as laid out: `Tree::place` walks nothing for a pivot it would not move by, its drawn box worked out again only
+// once it is scaled, and what changes under it moves no hits (`Tree::has_withins_work`).
+
+import "collections"
+import "signals"
+
+// Every drawn thing to the bit, in order: where, how big, how opaque, its ground and words.
+fn pso_snap(t : Tree) -> Array[String] {
+  let out : Array[String] = []
+  for d in t.drawn() {
+    out.push(
+      "\{d.words}|\{d.x.to_bits()}|\{d.y.to_bits()}|\{d.w.to_bits()}|\{d.h.to_bits()}|\{d.alpha.to_bits()}|\{d.ground}",
+    )
+  }
+  out
+}
+
+fn pso_same(a : Array[String], b : Array[String], what : String) -> Unit {
+  debug_assert(a.length() == b.length(), "\{what}: \{a.length()} drawn vs \{b.length()}")
+  for i in 0..<a.length() {
+    debug_assert(a[i] == b[i], "\{what}: drawn \{i} differs: \{a[i]} vs \{b[i]}")
+  }
+}
+
+// A row 200 by 40 scaled about `about`, holding a label of `label_w` and a badge drawn or not.
+fn pso_tree(scale : () -> Double, about : Pivot, label_w : () -> Double, badge : () -> Int64, row : signals::Ref[Int]) -> Tree {
+  Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start)))
+    root.box(fn(r : View) {
+      row.v = r.at
+      r.width(Is(Some(200.0))).height(Is(Some(40.0))).scale(By(scale), about=about)
+      r.lines_up(Is(Some(Along::End)))
+      r.box(fn(l : View) {
+        l.width(By(fn() { Some(label_w()) })).height(Is(Some(20.0))).ground(Is(0xFF223344L)).words(Is("label")) |> ignore
+      })
+      r.box(fn(b : View) { b.width(Is(Some(30.0))).height(Is(Some(20.0))).ground(By(badge)) |> ignore })
+    })
+    |> ignore
+  })
+}
+
+test "scale 1: Pivot::Drawn / DrawnSide placed without walking what it draws, as about any other pivot" {
+  for about in [Pivot::Drawn, Pivot::DrawnSide(0.0), Pivot::DrawnSide(0.5)] {
+    let row = ref_new(-1)
+    let t = pso_tree(fn() { 1.0 }, about, fn() { 80.0 }, fn() { 0xFF556677L }, row)
+    let ref_row = ref_new(-1)
+    let r = pso_tree(fn() { 1.0 }, Pivot::At(0.5, 0.5), fn() { 80.0 }, fn() { 0xFF556677L }, ref_row)
+    t.frame(300.0, 300.0, now=0.0) |> ignore
+    r.frame(300.0, 300.0, now=0.0) |> ignore
+    debug_assert(t.work().drawn_boxes == 0, "scale 1 walks no drawn box, walked \{t.work().drawn_boxes}")
+    debug_assert(t.nodes[row.v].draw_flag(draw_box_stale), "its drawn box left stale for when it is scaled")
+    debug_assert(t.nodes[row.v].ls == 1.0, "placed as big as laid out")
+    pso_same(pso_snap(t), pso_snap(r), "scale 1 about a drawn pivot vs about its middle")
+    t.dispose()
+    r.dispose()
+  }
+}
+
+test "scale 1 -> 0.5 -> 1 with what it draws changed at 1: drawn box worked out afresh, to the bit as built so" {
+  for about in [Pivot::Drawn, Pivot::DrawnSide(0.0)] {
+    let s = signals::signal(1.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+    let lw = signals::signal(80.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+    let badge = signals::signal(0xFF556677L, same=fn(a : Int64, b : Int64) -> Bool { a == b })
+    let row = ref_new(-1)
+    let t = pso_tree(fn() { s.get() }, about, fn() { lw.get() }, fn() { badge.get() }, row)
+    t.frame(300.0, 300.0, now=0.0) |> ignore
+    // Scaled down: about what it draws now.
+    t.event(10.0, fn() { s.set(0.5) })
+    t.frame(300.0, 300.0, now=16.0) |> ignore
+    debug_assert(t.work().drawn_boxes >= 1, "scaled: its drawn box walked")
+    debug_assert(!t.nodes[row.v].draw_flag(draw_box_stale), "scaled: its drawn box fresh")
+    let fresh_row = ref_new(-1)
+    let f1 = pso_tree(fn() { 0.5 }, about, fn() { 80.0 }, fn() { 0xFF556677L }, fresh_row)
+    f1.frame(300.0, 300.0, now=0.0) |> ignore
+    pso_same(pso_snap(t), pso_snap(f1), "scaled to 0.5 vs built at 0.5")
+    // Back to whole: nothing walked.
+    let walked = t.work().drawn_boxes
+    t.event(30.0, fn() { s.set(1.0) })
+    t.frame(300.0, 300.0, now=32.0) |> ignore
+    debug_assert(t.nodes[row.v].ls == 1.0, "back to whole")
+    // What it draws changed while whole: its label narrower, its badge no longer drawn.
+    t.event(40.0, fn() {
+      lw.set(30.0)
+      badge.set(0L)
+    })
+    t.frame(300.0, 300.0, now=48.0) |> ignore
+    debug_assert(t.work().drawn_boxes == walked, "whole: what it draws changed walks no drawn box")
+    debug_assert(t.nodes[row.v].draw_flag(draw_box_stale), "whole: its drawn box stale")
+    let f2 = pso_tree(fn() { 1.0 }, about, fn() { 30.0 }, fn() { 0L }, ref_new(-1))
+    f2.frame(300.0, 300.0, now=0.0) |> ignore
+    pso_same(pso_snap(t), pso_snap(f2), "whole after the change vs built so")
+    // Scaled again: about what it draws now, not what it drew before.
+    t.event(60.0, fn() { s.set(0.5) })
+    t.frame(300.0, 300.0, now=64.0) |> ignore
+    debug_assert(t.work().drawn_boxes == walked + 1, "scaled again: its drawn box walked once")
+    let f3 = pso_tree(fn() { 0.5 }, about, fn() { 30.0 }, fn() { 0L }, ref_new(-1))
+    f3.frame(300.0, 300.0, now=0.0) |> ignore
+    pso_same(pso_snap(t), pso_snap(f3), "scaled again vs built at 0.5 with the new content")
+    t.dispose()
+    f1.dispose()
+    f2.dispose()
+    f3.dispose()
+  }
+}
+
+test "scale 1 DrawnSide row moved with what it draws changed: composed once for its own move alone" {
+  let dy = signals::signal(0.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let lw = signals::signal(80.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let row = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start)))
+    root.box(fn(r : View) {
+      row.v = r.at
+      r.width(Is(Some(200.0))).height(Is(Some(40.0))).scale(By(fn() { 1.0 }), about=Pivot::DrawnSide(0.0))
+      r.offset(By(fn() { (0.0, dy.get()) }))
+      r.lines_up(Is(Some(Along::End)))
+      r.box(fn(l : View) {
+        l.width(By(fn() { Some(lw.get()) })).height(Is(Some(20.0))).ground(Is(0xFF223344L)).words(Is("label")) |> ignore
+      })
+    })
+    |> ignore
+  })
+  t.frame(300.0, 300.0, now=0.0) |> ignore
+  let n = t.nodes[row.v]
+  let (lpx, lpy) = (n.lpx, n.lpy)
+  let composed0 = t.work().composed
+  t.event(10.0, fn() {
+    lw.set(40.0)
+    dy.set(12.0)
+  })
+  t.frame(300.0, 300.0, now=16.0) |> ignore
+  debug_assert(n.lpx == lpx && n.lpy == lpy, "its pivot kept where it was: no move by it")
+  debug_assert(n.ls == 1.0, "as big as laid out")
+  // The row and its label each placed again (the label resized); none composed for a pivot that moved nothing.
+  debug_assert(t.work().drawn_boxes == 0, "no drawn box walked")
+  let composed = t.work().composed - composed0
+  debug_assert(composed <= 2, "composed for the move and the resize alone, got \{composed}")
+  t.dispose()
+}
+
+// A row under the pointer scaled as `scale` says about `DrawnSide(0.0)`, its child's ground bound to `fill`.
+fn pso_withins_tree(scale : () -> Double, fill : () -> Int64, row : signals::Ref[Int], within : signals::Ref[Bool]) -> Tree {
+  Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start)))
+    root.box(fn(r : View) {
+      row.v = r.at
+      r.width(Is(Some(100.0))).height(Is(Some(40.0))).scale(By(scale), about=Pivot::DrawnSide(0.0))
+      r.box(fn(c : View) {
+        c.width(Is(Some(40.0))).height(Is(Some(40.0))).ground(By(fill))
+        c.reacts(fn() { c.pointer_within() }, fn(v : Bool) { within.v = v })
+      })
+    })
+    |> ignore
+  })
+}
+
+test "has_withins_work: Ground under a whole DrawnSide row moves no hits; scaled, overlay-scaled, flipping in or scaled with it does" {
+  // Whole: no withins pass.
+  let fill = signals::signal(0L, same=fn(a : Int64, b : Int64) -> Bool { a == b })
+  let row = ref_new(-1)
+  let within = ref_new(false)
+  let t = pso_withins_tree(fn() { 1.0 }, fn() { fill.get() }, row, within)
+  t.frame(300.0, 300.0, now=10.0) |> ignore
+  t.point_at(20.0, 20.0)
+  t.frame(300.0, 300.0, now=12.0) |> ignore
+  debug_assert(within.v, "pointer within")
+  let passes0 = t.work().passes
+  t.event(16.0, fn() { fill.set(0xFF112233L) })
+  debug_assert(t.work().passes == passes0, "whole row: Ground change runs no withins_laid")
+  debug_assert(!t.hits_place_due, "whole row: no hits placed")
+  t.event(18.0, fn() { fill.set(0L) })
+  debug_assert(t.work().passes == passes0, "whole row: Ground change back runs no withins_laid")
+  // Scaled 0.5: settles at once.
+  let fill2 = signals::signal(0L, same=fn(a : Int64, b : Int64) -> Bool { a == b })
+  let t2 = pso_withins_tree(fn() { 0.5 }, fn() { fill2.get() }, ref_new(-1), ref_new(false))
+  t2.frame(300.0, 300.0, now=10.0) |> ignore
+  t2.point_at(10.0, 10.0)
+  t2.frame(300.0, 300.0, now=12.0) |> ignore
+  let p2 = t2.work().passes
+  t2.event(16.0, fn() { fill2.set(0xFF112233L) })
+  debug_assert(t2.work().passes > p2, "scaled row: Ground change still settles at once")
+  // Overlay-scaled (morph_overlay), then grown in a list's block (flip_in): each settles at once.
+  t.nodes[row.v].set_overlay_scale(0.9)
+  t.place_marked_at(row.v)
+  t.frame(300.0, 300.0, now=19.0) |> ignore
+  let p3 = t.work().passes
+  t.event(20.0, fn() { fill.set(0xFF445566L) })
+  debug_assert(t.work().passes > p3, "overlay-scaled row: Ground change settles at once")
+  t.nodes[row.v].set_overlay_scale(1.0)
+  t.frame(300.0, 300.0, now=24.0) |> ignore
+  let (iy, ix, _, fa) = t.nodes[row.v].motion.flip_in
+  t.nodes[row.v].motion_mut().flip_in = (iy, ix, 0.8, fa)
+  t.place_marked_at(row.v)
+  t.frame(300.0, 300.0, now=25.0) |> ignore
+  let p4 = t.work().passes
+  t.event(26.0, fn() { fill.set(0L) })
+  debug_assert(t.work().passes > p4, "row growing in its block: Ground change settles at once")
+  t.nodes[row.v].motion_mut().flip_in = (iy, ix, 1.0, fa)
+  t.frame(300.0, 300.0, now=28.0) |> ignore
+  t.dispose()
+  t2.dispose()
+  // Whole, its own Scale bound in the same change: settles at once.
+  let s = signals::signal(1.0, same=fn(a : Double, b : Double) -> Bool { a == b })
+  let fill3 = signals::signal(0L, same=fn(a : Int64, b : Int64) -> Bool { a == b })
+  let t3 = pso_withins_tree(fn() { s.get() }, fn() { fill3.get() }, ref_new(-1), ref_new(false))
+  t3.frame(300.0, 300.0, now=10.0) |> ignore
+  t3.point_at(20.0, 20.0)
+  t3.frame(300.0, 300.0, now=12.0) |> ignore
+  let p5 = t3.work().passes
+  t3.event(16.0, fn() {
+    fill3.set(0xFF112233L)
+    s.set(0.5)
+  })
+  debug_assert(t3.work().passes > p5, "Ground with its row's Scale in one change settles at once")
+  t3.dispose()
+}
+
+fn pso_rows(t : Tree) -> Array[String] {
+  let out : Array[String] = []
+  for d in t.drawn() {
+    // (those seen in its 600-point window: rows made ahead of a scroll aside)
+    if d.words.length() > 3 &&
+    d.words[0] == 'k'.to_int() &&
+    d.words[1] == 'e'.to_int() &&
+    d.words[2] == 'y'.to_int() &&
+    d.y + d.h > 0.0 &&
+    d.y < 600.0 {
+      out.push("\{d.words}|\{d.x.to_bits()}|\{d.y.to_bits()}|\{d.w.to_bits()}|\{d.h.to_bits()}|\{d.alpha.to_bits()}")
+    }
+  }
+  out
+}
+
+fn pso_list(keys : signals::Signal[Array[Int]], sc : Scroll, hot : signals::Signal[Int], clock : signals::Ref[Double]) -> Tree {
+  Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(600.0)))
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.height(Is(Some(48.0))).lines_up(Is(Some(Along::Start)))
+              b.box(fn(w : View) { w.width(Is(Some(120.0 + (k % 5).to_double() * 30.0))).height(Is(Some(20.0))).words(Is("key\{k}")) |> ignore })
+              b.box(fn(btn : View) {
+                btn.width(Is(Some(24.0))).height(Is(Some(24.0))).ground(By(fn() { if hot.get() == k { 0xFF3366FFL } else { 0L } }))
+                btn.reacts(fn() { btn.pointer_within() }, fn(_ : Bool) { () })
+              })
+            })
+            |> ignore
+          },
+          est=48.0,
+          flips=true,
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    time=fn() { clock.v },
+  )
+}
+
+test "flips list: rows scaled about DrawnSide walk no drawn box at rest, scroll and hover alike, to the bit as built so" {
+  let clock = ref_new(0.0)
+  let keys = signals::signal_by(collections::arr_makei(200, fn(i) { i }), same=fn(a, b) { array_is_int(a, b) })
+  let sc = Scroll::list()
+  let hot = signals::signal(-1, same=fn(a : Int, b : Int) -> Bool { a == b })
+  let t = pso_list(keys, sc, hot, clock)
+  let step = fn(to : Double) {
+    while clock.v + 16.0 <= to {
+      clock.v = clock.v + 16.0
+      t.frame(390.0, 600.0, now=clock.v) |> ignore
+    }
+  }
+  t.frame(390.0, 600.0, now=0.0) |> ignore
+  step(64.0)
+  // A block comes into the list: every row's way bound, each block then scaled about DrawnSide (flip_open), whole at rest.
+  t.event(clock.v, fn() {
+    transition(fn() {
+      let ks = collections::arr_makei(200, fn(i) { i })
+      ks.insert(3, 1000)
+      keys.set(ks)
+    })
+  })
+  step(1200.0)
+  let mut drawn_pivots = 0
+  for n in t.nodes {
+    if n.placed() && n.look.pivot() is Pivot::DrawnSide(_) && n.ls == 1.0 {
+      drawn_pivots = drawn_pivots + 1
+    }
+  }
+  debug_assert(drawn_pivots >= 10, "rows at rest keep their DrawnSide scale, got \{drawn_pivots}")
+  // At rest: scrolled 30 frames, a row's button hovered and let go.
+  t.point_at(150.0, 60.0)
+  t.frame(390.0, 600.0, now=clock.v) |> ignore
+  let walked = t.work().drawn_boxes
+  let passes = t.work().passes
+  for i in 0..<30 {
+    sc.put((i + 1).to_double() * 7.0)
+    clock.v = clock.v + 16.0
+    t.frame(390.0, 600.0, now=clock.v) |> ignore
+  }
+  let passes_scrolled = t.work().passes
+  t.event(clock.v, fn() { hot.set(5) })
+  t.event(clock.v + 1.0, fn() { hot.set(6) })
+  debug_assert(t.work().passes == passes_scrolled, "hover ground on a whole row runs no withins_laid")
+  debug_assert(passes_scrolled >= passes, "scrolled")
+  clock.v = clock.v + 16.0
+  t.frame(390.0, 600.0, now=clock.v) |> ignore
+  debug_assert(t.work().drawn_boxes == walked, "at rest no drawn box walked, walked \{t.work().drawn_boxes - walked}")
+  // To the bit as a list built at rest so (no way bound, no scale).
+  let clock2 = ref_new(0.0)
+  let ks2 = collections::arr_makei(200, fn(i) { i })
+  ks2.insert(3, 1000)
+  let keys2 = signals::signal_by(ks2, same=fn(a, b) { array_is_int(a, b) })
+  let sc2 = Scroll::list()
+  let r = pso_list(keys2, sc2, signals::signal(6, same=fn(a : Int, b : Int) -> Bool { a == b }), clock2)
+  r.frame(390.0, 600.0, now=0.0) |> ignore
+  sc2.put(210.0)
+  clock2.v = 16.0
+  r.frame(390.0, 600.0, now=16.0) |> ignore
+  clock2.v = 32.0
+  r.frame(390.0, 600.0, now=32.0) |> ignore
+  pso_same(pso_rows(t), pso_rows(r), "flips list at rest vs built so")
+  t.dispose()
+  r.dispose()
+}
