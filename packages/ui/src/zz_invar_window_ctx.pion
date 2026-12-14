@@ -1394,6 +1394,7 @@ pub fn window_frame(wid : Int, w : Double, h : Double, scale : Double, now : Dou
     ran = true
     on_frame(w, h, scale, now)
     words_over_record_list_motion_frame(g())
+    words_over_record_layer_fade_frame(g())
   })
   ran
 }

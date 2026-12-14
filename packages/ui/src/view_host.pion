@@ -2062,6 +2062,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     self.inst[b + 9] = 1.0f
     self.inst[b + 10] = 1.0f
     self.inst[b + 11] = alpha.to_float()
+    // (a marker draws nothing of a node's: what was kept of the instance here before let go; a push's own node is kept
+    // by its caller, inst_layer_owned)
+    inst_owned_by_none(idx)
     let ck = clip_top()
     if ck >= 0 {
       self.inst[b + 16] = clip_stack[ck].to_float()
@@ -3511,6 +3514,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
           emit_blur_marker(14.0, x, y, cw * s, ch * s, sigma, 1.0)
           let push_idx = self.ninst - 1
+          inst_layer_owned(push_idx, cid)
           gpu_layers.v += 1
           blurring.push((cid, x, y, cw * s, ch * s, sigma, pop_alpha, push_idx, a, 1.0))
           rare_open.v = rare_open.v | rm_blurring
@@ -3913,16 +3917,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             let tail_base = self.ninst - lifted_count
             let tail_snap = FixedArray::make(lifted_count * inst_size, 0.0f)
             self.inst.blit_to(tail_snap, len=lifted_count * inst_size, src_offset=tail_base * inst_size, dst_offset=0)
+            // (who drew each, moved with it as it is put back past the markers made again round it)
+            let tail_owners = inst_owners_snap(tail_base, lifted_count)
             self.ninst = tail_base
             self.trim_shape_tile_spans()
             let mut off = 0
             for i in 0..<tree_over_scrim.length() {
               let len_i = tree_over_scrim[i].1 - tree_over_scrim[i].0
-              let unshared_blurs : Array[(Double, Double, Double, Double, Double, Double)] = []
+              let unshared_blurs : Array[(Double, Double, Double, Double, Double, Double, view::NodeId)] = []
               if i < tree_over_scrim_blurs.length() {
                 for bl in tree_over_scrim_blurs[i] {
                   if !arr_any(blurring, fn(cur) { cur.0 == bl.0 }) {
-                    unshared_blurs.push((bl.1, bl.2 + lifted_dy, bl.3, bl.4, bl.5, bl.6))
+                    unshared_blurs.push((bl.1, bl.2 + lifted_dy, bl.3, bl.4, bl.5, bl.6, bl.0))
                   }
                 }
               }
@@ -3936,6 +3942,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               }
               for ub in unshared_blurs {
                 emit_blur_marker(14.0, ub.0, ub.1, ub.2, ub.3, ub.4, ub.5)
+                inst_layer_owned(self.ninst - 1, ub.6)
               }
               let lens_hdr_idxs : Array[Int] = []
               for snap in unshared_lens {
@@ -3948,6 +3955,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
                   shift_inst(self.inst, hidx * inst_size, 0.0, lifted_dy)
                 }
                 self.inst[hidx * inst_size + 12] = 0.0f
+                inst_owned_by_none(hidx)
                 self.ninst += 1
                 lens_hdr_idxs.push(hidx)
               }
@@ -3956,6 +3964,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               }
               if len_i > 0 {
                 tail_snap.blit_to(self.inst, len=len_i * inst_size, src_offset=off * inst_size, dst_offset=self.ninst * inst_size)
+                inst_owners_put(tail_owners, off, len_i, self.ninst)
                 self.ninst += len_i
                 off += len_i
               }
@@ -4011,6 +4020,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             let (slot, bx, by, bw, bh, sigma, ba) = paused[pi]
             emit_blur_marker(14.0, bx, by, bw, bh, sigma, 1.0)
             let b = blurring[slot]
+            inst_layer_owned(self.ninst - 1, b.0)
             blurring[slot] = (b.0, b.1, b.2, b.3, b.4, b.5, ba, self.ninst - 1, b.8, b.9)
             pi -= 1
           }

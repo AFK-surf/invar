@@ -531,6 +531,39 @@ pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String =
 }
 
 ///|
+/// Each live node whose `View::group_alpha` is bound to what may change (Tree::group_alpha_bound), with its group
+/// opacity now, whatever it is (0 and 1 too).
+pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -> Unit {
+  let ord = Prop::GroupAlpha.ord()
+  for at in 0..<self.nodes.length() {
+    let n = self.nodes[at]
+    if n.live && n.prop_has(ord) {
+      let id = NodeId::{ at: at, gen: n.gen }
+      if self.group_alpha_bound(id) {
+        f(id, n.look.extra_part.group_alpha)
+      }
+    }
+  }
+}
+
+///|
+/// Whether node `id`'s `View::group_alpha` is bound to what may change (a `Live::By` reading a signal or the clock):
+/// false where it was said once (`Live::Is`, or a closure that reads nothing that changes), or the node is gone.
+pub fn Tree::group_alpha_bound(self : Tree, id : NodeId) -> Bool {
+  guard id.at >= 0 && id.at < self.nodes.length() else { return false }
+  let n = self.nodes[id.at]
+  guard n.live && n.gen == id.gen else { return false }
+  let ord = Prop::GroupAlpha.ord()
+  if !n.prop_has(ord) {
+    return false
+  }
+  match n.prop_stop_of(ord) {
+    Some(stop) => !physical_equal(stop, bound_once_stop)
+    Option::None => false
+  }
+}
+
+///|
 /// Whether node `id` or any live visible descendant uses backdrop-sampling `View::glass` or `View::content_lens`.
 pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
   let at = id.at

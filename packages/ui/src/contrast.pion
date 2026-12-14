@@ -280,6 +280,16 @@ fn Ctx::by_said(self : Ctx, by : InstBy) -> String {
 ///|
 /// The node of the window's tree that drew instance `k`, None not one of its.
 fn inst_tree_owner(k : Int) -> Option[view::NodeId] {
+  // (an offscreen layer's push draws nothing of its node's: inst_layer_owner)
+  if inst_mark_of(k) == layer_inst_mark {
+    return Option::None
+  }
+  inst_tree_kept(k)
+}
+
+///|
+/// The node of the tree's kept with instance `k`, whatever it is kept as (inst_owners' `tree_at`, `tree_gen`).
+fn inst_tree_kept(k : Int) -> Option[view::NodeId] {
   if k < inst_owners.tree_at.length() {
     let at = inst_owners.tree_at[k]
     if at >= 0 {
@@ -290,6 +300,62 @@ fn inst_tree_owner(k : Int) -> Option[view::NodeId] {
   } else {
     Option::None
   }
+}
+
+///|
+/// Offscreen layer push `k` (kind 14) made for node `id` (its `View::group_alpha` or blur): kept where owners are, as
+/// no owner of what it draws (inst_tree_owner, inst_by: Nobody), and moved with the instances as they are.
+fn inst_layer_owned(k : Int, id : view::NodeId) -> Unit {
+  if inst_owners_kept() && k >= 0 {
+    inst_owners.set_entry(k, -1, 0.0, 1.0, id.at, id.gen, layer_inst_mark)
+  }
+}
+
+///|
+/// Instance `k` drawn by no node (an offscreen layer's marker, a lens's header made again): nothing kept of what was
+/// there before.
+fn inst_owned_by_none(k : Int) -> Unit {
+  if inst_owners_kept() && k >= 0 {
+    inst_owners.set_entry(k, -1, 0.0, 1.0, -1, 0, 0)
+  }
+}
+
+///|
+/// All that is kept of who drew instances `from` to `from + n`, to be put again where they are moved to
+/// (inst_owners_put).
+fn inst_owners_snap(from : Int, n : Int) -> Array[(Int, Double, Double, Int, Int, Int)] {
+  let out : Array[(Int, Double, Double, Int, Int, Int)] = []
+  if !inst_owners_kept() {
+    return out
+  }
+  for k in from..<(from + n) {
+    if k < inst_owners.owner.length() {
+      out.push((inst_owners.owner[k], inst_owners.cell_x0[k], inst_owners.cell_x1[k], inst_owners.tree_at[k], inst_owners.tree_gen[k], inst_owners.mark[k]))
+    } else {
+      out.push((-1, 0.0, 1.0, -1, 0, 0))
+    }
+  }
+  out
+}
+
+///|
+/// What inst_owners_snap kept of `n` instances from its `at`, put at instances `to` on.
+fn inst_owners_put(snap : Array[(Int, Double, Double, Int, Int, Int)], at : Int, n : Int, to : Int) -> Unit {
+  if !inst_owners_kept() {
+    return
+  }
+  for q in 0..<n {
+    if at + q < snap.length() {
+      let (o, x0, x1, tat, tgen, mk) = snap[at + q]
+      inst_owners.set_entry(to + q, o, x0, x1, tat, tgen, mk)
+    }
+  }
+}
+
+///|
+/// The node offscreen layer push `k` was made for (inst_layer_owned), None where it is not one kept so.
+fn inst_layer_owner(k : Int) -> Option[view::NodeId] {
+  if inst_mark_of(k) == layer_inst_mark { inst_tree_kept(k) } else { Option::None }
 }
 
 ///|
@@ -329,14 +395,14 @@ fn inst_owners_raised(tops : Array[(Int, Int)], count : Int) -> Unit {
   let raised : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = []
   for r in tops {
     for q in r.0..<r.1 {
-      raised.push((inst_owner(q), inst_cell_of(q), inst_tree_owner(q), inst_mark_of(q)))
+      raised.push((inst_owner(q), inst_cell_of(q), inst_tree_kept(q), inst_mark_of(q)))
     }
   }
   let moved : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = []
   for k, r in tops {
     let end = if k + 1 < tops.length() { tops[k + 1].0 } else { count }
     for q in r.1..<end {
-      moved.push((inst_owner(q), inst_cell_of(q), inst_tree_owner(q), inst_mark_of(q)))
+      moved.push((inst_owner(q), inst_cell_of(q), inst_tree_kept(q), inst_mark_of(q)))
     }
   }
   let mut to = tops[0].0
