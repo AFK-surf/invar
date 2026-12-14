@@ -1219,7 +1219,6 @@ struct NodeMotion {
   mut motion_flags : Int
   mut drawn_words : Int
   mut went : Option[Side]
-  mut line_gap : Option[Double]
   mut shorter : Array[String]
   mut shrink_said : Option[Double]
   mut min_w_said : Option[Option[Double]]
@@ -1324,14 +1323,27 @@ fn NodeMotion::scroll_across(self : NodeMotion) -> Bool {
   self.flag(motion_scroll_across)
 }
 
+// (the empty lists every fresh NodeMotion starts on, shared: never written; one written into is taken off them first,
+// NodeMotion::overlay_slots_mut; Node::set_shorter puts a whole list in)
+let no_shorter : Array[String] = []
+let no_overlay_slots : Array[MorphOverlaySlot] = []
+
+///|
+/// Its overlay slots, its own list (taken off the shared empty one first) to be written into.
+fn NodeMotion::overlay_slots_mut(self : NodeMotion) -> Array[MorphOverlaySlot] {
+  if physical_equal(self.overlay_slots, no_overlay_slots) {
+    self.overlay_slots = []
+  }
+  self.overlay_slots
+}
+
 ///|
 fn NodeMotion::new() -> NodeMotion {
   NodeMotion::{
     motion_flags: motion_owned,
     drawn_words: 0,
     went: Option::None,
-    line_gap: Option::None,
-    shorter: [],
+    shorter: no_shorter,
     shrink_said: Option::None,
     min_w_said: Option::None,
     max_w_said: Option::None,
@@ -1379,7 +1391,7 @@ fn NodeMotion::new() -> NodeMotion {
     overlay_scale: 1.0,
     overlay_ground_drawn: Option::None,
     overlay_ground_drawn_fn: Option::None,
-    overlay_slots: [],
+    overlay_slots: no_overlay_slots,
     overlay_next: 0,
     ls: 1.0,
     lpx: 0.0,
@@ -1789,7 +1801,6 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.drawn_words == 0 &&
   (self.motion_flags & motion_owned.lnot()) == 0 &&
   self.went is Option::None &&
-  self.line_gap is Option::None &&
   self.shorter.length() == 0 &&
   self.shrink_said is Option::None &&
   self.min_w_said is Option::None &&
@@ -1982,6 +1993,8 @@ fn flex_style_has_defaults(style : flex::Style) -> Bool {
 fn shared_defaults_intact() -> Bool {
   no_kids.length() == 0 &&
   no_life_callbacks.length() == 0 &&
+  no_shorter.length() == 0 &&
+  no_overlay_slots.length() == 0 &&
   dead_flex_untouched() &&
   !no_node_input.is_owned() &&
   no_node_input.holds_defaults() &&
@@ -2024,6 +2037,12 @@ fn shared_defaults_mended() -> String {
     no_node_input_extra.mend_from(NodeInputExtra::new())
     no_node_input.mend_from(NodeInput::{ ..NodeInput::new(), bits: input_focus_tab })
     out.push("input")
+  }
+  if no_shorter.length() != 0 || no_overlay_slots.length() != 0 {
+    // (the shared empty lists every fresh motion starts on: emptied first, before the motion that reads them)
+    no_shorter.truncate(0)
+    no_overlay_slots.truncate(0)
+    out.push("motion lists")
   }
   if no_node_motion.is_owned() || !no_node_motion.holds_defaults() {
     no_node_motion.mend_from(NodeMotion::{ ..NodeMotion::new(), motion_flags: 0 })
@@ -2420,15 +2439,6 @@ fn Node::set_alpha_animating(self : Node, v : Bool) -> Unit {
     self.motion.set_flag(motion_alpha_animating, v)
   } else if v != false {
     self.motion_mut().set_flag(motion_alpha_animating, v)
-  }
-}
-
-///|
-fn Node::set_line_gap(self : Node, v : Option[Double]) -> Unit {
-  if self.motion.is_owned() {
-    self.motion.line_gap = v
-  } else if v is Some(_) {
-    self.motion_mut().line_gap = v
   }
 }
 
@@ -3647,7 +3657,6 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
   self.drawn_words = d.drawn_words
   self.motion_flags = d.motion_flags
   self.went = d.went
-  self.line_gap = d.line_gap
   self.shorter = d.shorter
   self.shrink_said = d.shrink_said
   self.min_w_said = d.min_w_said

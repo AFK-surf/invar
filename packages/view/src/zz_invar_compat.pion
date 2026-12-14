@@ -1431,7 +1431,7 @@ pub fn View::morph_overlay(
     ground_drawn: None,
     ground_drawn_fn: None,
   }
-  node.motion_mut().overlay_slots.push(slot)
+  node.motion_mut().overlay_slots_mut().push(slot)
   let stops : Array[() -> Unit] = []
   let owner_depth = signals::push_owner(Option::None)
   match alpha {
@@ -1543,12 +1543,13 @@ pub fn View::morph_overlay(
         j += 1
       }
       if idx >= 0 {
+        let slots = n.motion_mut().overlay_slots_mut()
         let mut k = idx
         while k + 1 < len {
-          n.motion_mut().overlay_slots[k] = n.motion.overlay_slots[k + 1]
+          slots[k] = slots[k + 1]
           k += 1
         }
-        let _ = n.motion_mut().overlay_slots.pop()
+        let _ = slots.pop()
       }
       n.recompute_morph_overlays()
       tree.place_marked_at(at)
