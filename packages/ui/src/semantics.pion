@@ -132,6 +132,18 @@ pub fn Ctx::visually_hidden(self : Ctx, label : String, role? : view::Role) -> U
 ///|
 /// `action` asked of the widget `id` (by a test, by the host's accessibility): its widget sees it the next frame.
 pub fn Ctx::ask_action(self : Ctx, id : Int, action : view::Action) -> Unit {
+  // (a thing the hand asked, as a press is: what follows is its answer, rows_steady.pion; asked inside an event already,
+  // its moment that event's, the hand's moment left as that event set it, the doing counted alone)
+  let inside = event_depth.v != 0 ||
+  (match view_app.v {
+    Some(tree) => tree.moment() is Some(_)
+    Option::None => false
+  })
+  if inside {
+    rows_steady.action_seq = rows_steady.action_seq + 1
+  } else {
+    rows_steady_action()
+  }
   // (where the window is a tree: one event of the tree's at this moment, what was due by then done first; asked inside
   // one already, that one's, nothing done ahead of it: what it is asked of found and judged as things are then)
   match view_app.v {

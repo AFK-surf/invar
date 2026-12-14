@@ -1845,7 +1845,7 @@ pub fn Tester::wheel(self : Tester, x : Double, y : Double, dy : Double) -> Unit
 /// makes): taken as the hand's at this moment, as a press is (rows_steady.pion: what the rows do after it is its answer).
 pub fn Tester::by_hand(self : Tester, f : () -> Unit) -> Unit {
   ignore(self)
-  rows_steady_hand()
+  rows_steady_action()
   f()
 }
 

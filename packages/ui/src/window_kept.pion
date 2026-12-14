@@ -309,11 +309,13 @@ fn window_kept_ui_5() -> Array[WindowKept] {
       let kept = RowsSteady::{ ..rows_steady }
       fn() {
         let hand = dmax(rows_steady.hand, kept.hand)
+        let action_seq = if rows_steady.action_seq > kept.action_seq { rows_steady.action_seq } else { kept.action_seq }
         rows_steady.window_put(kept)
         rows_steady.hand = hand
+        rows_steady.action_seq = action_seq
       }
     }, fn() {
-      let (held, file, hand) = (rows_steady.held, rows_steady.file, rows_steady.hand)
+      let (held, file, hand, action_seq) = (rows_steady.held, rows_steady.file, rows_steady.hand, rows_steady.action_seq)
       rows_steady.window_put(RowsSteady::{
         held: true,
         file: "",
@@ -325,6 +327,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         turned: collections::ordered_map_new(),
         went: collections::ordered_map_new(),
         hand: -1.0e9,
+        action_seq: 0,
         judged: -1.0e9,
         laids: collections::ordered_map_new(),
         tree_gens: collections::ordered_map_new(),
@@ -333,6 +336,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
       rows_steady.held = held
       rows_steady.file = file
       rows_steady.hand = hand
+      rows_steady.action_seq = action_seq
     }), kept_array(hits_before, fn() { [] }), kept_map(bars_hand), kept_map(sideways), kept_array(shows_asked, fn() { [] }), kept_struct(fn() { let kept = SizesSteady::{ ..sizes_steady }; fn() { sizes_steady.window_put(kept) } }, fn() {
       let (held, file, skip_enabled) = (sizes_steady.held, sizes_steady.file, sizes_steady.skip_enabled)
       sizes_steady.window_put(SizesSteady::{
@@ -345,6 +349,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         bars: (-1.0, -1.0, -1.0, -1.0),
         words: -1.0,
         hand: -1.0e9,
+        action_seq: 0,
         puts: collections::ordered_map_new(),
         laids: collections::ordered_map_new(),
         judged: -1.0e9,
@@ -687,6 +692,7 @@ fn RowsSteady::window_put(self : RowsSteady, o : RowsSteady) -> Unit {
   self.turned = o.turned
   self.went = o.went
   self.hand = o.hand
+  self.action_seq = o.action_seq
   self.judged = o.judged
   self.laids = o.laids
   self.tree_gens = o.tree_gens
@@ -704,6 +710,7 @@ fn SizesSteady::window_put(self : SizesSteady, o : SizesSteady) -> Unit {
   self.bars = o.bars
   self.words = o.words
   self.hand = o.hand
+  self.action_seq = o.action_seq
   self.puts = o.puts
   self.laids = o.laids
   self.judged = o.judged

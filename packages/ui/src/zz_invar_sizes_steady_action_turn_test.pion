@@ -1,0 +1,398 @@
+///|
+/// A thumb laid out the same size throughout whose ground is drawn wider for a moment as each press is answered (a
+/// switch's thumb stretching and springing back), and what the motion judge said of it: `act` what the hand does
+/// between the two stretches (`second` the widths of the second, a frame each), `first` those of the first; `at_act`, the
+/// width drawn as the hand does it, at its own moment (no frame between).
+fn action_turn_found(first : Array[Double], act : (Tester) -> Unit, second : Array[Double], skip? : Bool, at_act? : Double) -> Array[String] {
+  let dw = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root
+      .width(400.0)
+      .height(300.0)
+      .box(fn(b : view::View) {
+        b
+        .width(18.0)
+        .height(18.0)
+        .says(view::said(view::Role::Button, label="Thumb"))
+        .on_press(fn() { () })
+        .ground(0x336699FFL)
+        .ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: dw.get(), dh: 0.0, corners: None } }) |> ignore
+      })
+      .box(fn(s : view::View) {
+        s.width(200.0).height(100.0).ground(0x556677FFL) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  sizes_steady.skip_enabled = skip.unwrap_or(true)
+  t.motion = MotionJudged::Count
+  for _ in 0..<10 {
+    t.frame()
+  }
+  t.tap(9.0, 9.0)
+  for w in first {
+    dw.set(w)
+    t.frame()
+  }
+  match at_act {
+    Some(w) => dw.set(w)
+    None => ()
+  }
+  act(t)
+  for w in second {
+    dw.set(w)
+    t.frame()
+  }
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      found.push(l)
+    }
+  }
+  t.dispose()
+  sizes_steady.skip_enabled = true
+  found
+}
+
+///|
+/// One stretch and spring back: out, then home again (each frame's width added).
+fn action_turn_pulse() -> Array[Double] {
+  [3.5, 7.0, 4.5, 2.0, 0.0]
+}
+
+///|
+/// Some frames standing between two stretches, as long as `n` frames are.
+fn action_turn_stand(t : Tester, n : Int) -> Unit {
+  for _ in 0..<n {
+    t.frame()
+  }
+}
+
+///|
+test "sizes_steady: a second press within rows_turn_ms answers it with its own turn, not a second of the first" {
+  if test_at_a_rate() {
+    return
+  }
+  // (pressed again some 400 ms after the first, its stretch's turn some 350 ms after the first's: a new answer)
+  for skip in [true, false] {
+    let found = action_turn_found(
+      action_turn_pulse(),
+      fn(t) {
+        action_turn_stand(t, 16)
+        t.tap(9.0, 9.0)
+      },
+      action_turn_pulse(),
+      skip~,
+    )
+    debug_assert(found.is_empty(), "a second tap's stretch said a shake (skip=\{skip}): \{found.join("; ")}")
+  }
+  // (the same asked by the screen reader: an action asked is the hand's as a press is)
+  let found = action_turn_found(
+    action_turn_pulse(),
+    fn(t) {
+      action_turn_stand(t, 16)
+      t.act(view::Role::Button, view::Action::Activate, label="Thumb")
+    },
+    action_turn_pulse(),
+  )
+  debug_assert(found.is_empty(), "a second action's stretch said a shake: \{found.join("; ")}")
+  // (what a test does by hand as a press runs it: Tester::by_hand)
+  let found = action_turn_found(
+    action_turn_pulse(),
+    fn(t) {
+      action_turn_stand(t, 16)
+      t.by_hand(fn() { () })
+    },
+    action_turn_pulse(),
+  )
+  debug_assert(found.is_empty(), "a second by-hand stretch said a shake: \{found.join("; ")}")
+}
+
+///|
+test "sizes_steady: two turns of one press within rows_turn_ms are still a shake" {
+  if test_at_a_rate() {
+    return
+  }
+  for skip in [true, false] {
+    let found = action_turn_found(action_turn_pulse(), fn(t) { action_turn_stand(t, 16) }, action_turn_pulse(), skip~)
+    debug_assert(
+      found.length() == 1 && found[0].contains("turned back at") && found[0].contains("sizes_across"),
+      "a second stretch with nothing done between must be said (skip=\{skip}): \{found.join("; ")}",
+    )
+  }
+}
+
+///|
+test "sizes_steady: a wheel turned between two turns within rows_turn_ms leaves the second a shake" {
+  if test_at_a_rate() {
+    return
+  }
+  let found = action_turn_found(
+    action_turn_pulse(),
+    fn(t) {
+      for _ in 0..<8 {
+        t.wheel(300.0, 150.0, 4.0)
+        t.frame()
+      }
+      t.type_text("x")
+      action_turn_stand(t, 8)
+    },
+    action_turn_pulse(),
+  )
+  debug_assert(
+    found.length() == 1 && found[0].contains("turned back at") && found[0].contains("sizes_across"),
+    "a stretch after a wheel turned and a key typed, no press, must be said: \{found.join("; ")}",
+  )
+}
+
+///|
+test "sizes_steady: a press's ground drawn stepping in one frame is still said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (pressed again, then a frame's jump amid an easy stretch: no new press makes a step smooth)
+  let found = action_turn_found(
+    action_turn_pulse(),
+    fn(t) {
+      action_turn_stand(t, 16)
+      t.tap(9.0, 9.0)
+    },
+    [1.0, 2.0, 12.0, 13.0, 14.0, 15.0, 15.0, 15.0],
+  )
+  debug_assert(
+    found.length() == 1 && found[0].contains("sizes_across") && found[0].contains("went"),
+    "a one-frame jump after a press must be said: \{found.join("; ")}",
+  )
+}
+
+///|
+test "sizes_steady: a back gesture's moves between two turns within rows_turn_ms leave the second a shake" {
+  if test_at_a_rate() {
+    return
+  }
+  // (its moves go on as one doing, as a wheel's turn does: predictive back's progress, kind 1)
+  for skip in [true, false] {
+    let found = action_turn_found(
+      action_turn_pulse(),
+      fn(t) {
+        for k in 0..<8 {
+          on_back(1, 10.0 + k.to_double(), 0.05 * k.to_double(), 0)
+          t.frame()
+        }
+        action_turn_stand(t, 8)
+      },
+      action_turn_pulse(),
+      skip~,
+    )
+    debug_assert(
+      found.length() == 1 && found[0].contains("turned back at") && found[0].contains("sizes_across"),
+      "a stretch after a back gesture's moves alone must be said (skip=\{skip}): \{found.join("; ")}",
+    )
+  }
+  // (begun, gone back or called off: each a doing of its own, the stretch after it its answer)
+  for kind in [0, 2, 3] {
+    let found = action_turn_found(
+      action_turn_pulse(),
+      fn(t) {
+        action_turn_stand(t, 16)
+        on_back(kind, 0.0, if kind == 2 { 1.0 } else { 0.0 }, 0)
+      },
+      action_turn_pulse(),
+    )
+    debug_assert(found.is_empty(), "a stretch after back \{kind} said a shake: \{found.join("; ")}")
+  }
+}
+
+///|
+test "sizes_steady: a doing and a frame at one moment are told apart by which came first" {
+  if test_at_a_rate() {
+    return
+  }
+  let stand_then_pulse : Array[Double] = [4.5, 2.0, 0.0]
+  for _ in 0..<16 {
+    stand_then_pulse.push(0.0)
+  }
+  for w in action_turn_pulse() {
+    stand_then_pulse.push(w)
+  }
+  for skip in [true, false] {
+    // (pressed, then its stretch's furthest drawn at the press's own moment (the frame at that moment drawn again after
+    // it, 6 then 7): that turn is this press's, the next one with nothing done between a shake)
+    let after = action_turn_found(
+      [3.5, 6.0],
+      fn(t) {
+        t.tap(9.0, 9.0)
+      },
+      stand_then_pulse,
+      skip~,
+      at_act=7.0,
+    )
+    debug_assert(
+      after.length() == 1 && after[0].contains("turned back at") && after[0].contains("sizes_across"),
+      "a second turn after a press's own first, nothing done between, must be said (skip=\{skip}): \{after.join("; ")}",
+    )
+    // (its furthest drawn, then pressed at that same moment: that turn was before the press, the next its answer)
+    let before = action_turn_found(
+      [3.5, 7.0],
+      fn(t) {
+        t.tap(9.0, 9.0)
+      },
+      stand_then_pulse,
+      skip~,
+    )
+    debug_assert(before.is_empty(), "a press at a turn's own moment must answer anew (skip=\{skip}): \{before.join("; ")}")
+  }
+}
+
+///|
+test "sizes_steady: a wheel and a press at one moment leave the steady skip as the full judge" {
+  if test_at_a_rate() {
+    return
+  }
+  let runs : Array[Array[String]] = []
+  for skip in [true, false] {
+    let found = action_turn_found(
+      action_turn_pulse(),
+      fn(t) {
+        action_turn_stand(t, 16)
+        t.wheel(300.0, 150.0, 4.0)
+        let hand0 = rows_steady.hand
+        let (ran0, _, _) = t.sizes_steady_stats()
+        // (a doing of the hand's at the wheel's own moment, nothing else changed: the hand's moment the same, its doing
+        // new, the full judge run on the frame drawn)
+        t.by_hand(fn() { () })
+        debug_assert(rows_steady.hand == hand0, "the doing must come at the wheel's own moment")
+        t.drawn_now()
+        let (ran1, _, _) = t.sizes_steady_stats()
+        debug_assert(ran1 > ran0, "a doing at the wheel's moment must run the full judge (skip=\{skip})")
+        t.tap(9.0, 9.0)
+      },
+      action_turn_pulse(),
+      skip~,
+    )
+    debug_assert(found.is_empty(), "a press after a wheel at its moment must answer anew (skip=\{skip}): \{found.join("; ")}")
+    runs.push(found)
+  }
+  debug_assert(runs[0] == runs[1], "skip and full must say the same")
+}
+
+///|
+test "sizes_steady: an action asked inside an event is counted, at that event's moment" {
+  if test_at_a_rate() {
+    return
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="Inner")).on_press(fn() { () }) |> ignore
+      }) |> ignore
+    },
+    corners_held=false,
+  )
+  t.frame()
+  let inner = t.get(view::Role::Button, label="Inner")
+  // (inside an event of its own: the hand's moment that event's, as it set it; the doing counted)
+  let seq0 = rows_steady.action_seq
+  rows_steady.hand = 123.0
+  view_event(fn() { g().ask_action(inner.id, view::Action::Activate) }, what="outer")
+  debug_assert(rows_steady.action_seq == seq0 + 1, "an action asked inside an event must be counted")
+  debug_assert(rows_steady.hand == 123.0, "an action asked inside an event must leave the hand at that event's moment, got \{rows_steady.hand}")
+  // (asked on its own: counted, at its own moment)
+  g().ask_action(inner.id, view::Action::Activate)
+  debug_assert(rows_steady.action_seq == seq0 + 2, "an action asked on its own must be counted")
+  debug_assert(rows_steady.hand != 123.0, "an action asked on its own is the hand's at its own moment")
+  t.dispose()
+}
+
+///|
+test "sizes_steady: the hand's last doing of its own is the person's across windows" {
+  if test_at_a_rate() {
+    return
+  }
+  let t = Tester::tree(
+    fn(root : view::View) { root.width(100.0).height(100.0) |> ignore },
+    w=100.0,
+    h=100.0,
+    corners_held=false,
+  )
+  t.frame()
+  t.tap(10.0, 10.0)
+  let pressed = rows_steady.action_seq
+  debug_assert(pressed >= 2, "a tap's press and let-go must be the hand's doings, got \{pressed}")
+  // (a window made anew starts from what the hand did last; put back, a window keeps the later)
+  as_window(1, fn() {
+    debug_assert(rows_steady.action_seq == pressed, "a new window must start from the hand's last doing")
+    rows_steady.action_seq = pressed + 5
+  })
+  debug_assert(rows_steady.action_seq == pressed + 5, "window 0 must keep the later doing done in window 1")
+  // (a wheel is the hand's but no doing of its own)
+  t.wheel(50.0, 50.0, 4.0)
+  debug_assert(rows_steady.action_seq == pressed + 5, "a wheel must not be a doing of its own")
+  t.dispose()
+}
+
+///|
+/// Each measure's last samples (when taken, under which of the hand's doings) after a press, a few frames, `n` more
+/// frames standing (skipped where `skip`), and a frame the full judge runs on (the hand's wheel).
+fn action_turn_samples(n : Int, skip : Bool) -> (String, Int) {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(300.0).box(fn(b : view::View) { b.width(100.0).height(40.0).ground(0x336699FFL) |> ignore }) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  sizes_steady.skip_enabled = skip
+  t.motion = MotionJudged::Count
+  for _ in 0..<10 {
+    t.frame()
+  }
+  t.tap(300.0, 200.0)
+  for _ in 0..<2 {
+    t.frame()
+  }
+  let (_, skipped0, _) = t.sizes_steady_stats()
+  for _ in 0..<n {
+    t.frame()
+  }
+  let (_, skipped1, _) = t.sizes_steady_stats()
+  t.wheel(300.0, 200.0, 0.0)
+  t.frame()
+  let out : Array[String] = []
+  sizes_steady.seen.each(fn(k, head) {
+    let mut cur : Option[SizesSeen] = Some(head)
+    while cur is Some(ns) {
+      for s in 0..<6 {
+        for j in 0..<ns.seen_len[s] {
+          out.push("\{k}/\{s}/\{j}:\{ns.seen_t1[s * 5 + j]}@\{ns.seen_seq[s * 5 + j]}")
+        }
+      }
+      cur = ns.next
+    }
+  })
+  t.dispose()
+  sizes_steady.skip_enabled = true
+  (out.join(" "), skipped1 - skipped0)
+}
+
+///|
+test "sizes_steady: frames skipped standing are replayed under the doing they were drawn after, as the full judge has them" {
+  if test_at_a_rate() {
+    return
+  }
+  for n in [1, 5] {
+    let (skipped, k) = action_turn_samples(n, true)
+    let (full, _) = action_turn_samples(n, false)
+    debug_assert(k == n, "all \{n} standing frames must be skipped, got \{k}")
+    debug_assert(skipped == full, "replayed samples must match the full judge's (\{n} skipped):\n\{skipped}\n\{full}")
+  }
+}

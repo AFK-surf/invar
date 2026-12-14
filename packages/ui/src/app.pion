@@ -1582,7 +1582,7 @@ fn input_came() -> Unit {
 fn on_pointer(kind : Int, x : Double, y : Double, button : Int) -> Unit {
   // (a press or a let-go, a mouse's or a finger's: what the list does after it is its answer, rows_steady.pion)
   if kind == 0 || kind == 2 || kind == 10 || kind == 12 {
-    rows_steady_hand()
+    rows_steady_action()
   }
   // a touch screen's finger as the host has it, by the system's id for it (touches.pion); 14 a finger moved with more
   // of the same batch of samples after it (touches.pion: laid out once, at the batch's last)
@@ -2741,7 +2741,12 @@ fn Ctx::edge_move(self : Ctx, x : Double, y : Double, t : Double) -> Bool {
 /// with no gesture. Its steps are the hand's events but where it is as it goes: that is where what follows it reads it
 /// (Nav's `finger`), as a pointer moved is (inputrec.pion).
 fn on_back(kind : Int, x : Double, progress : Double, edge : Int) -> Unit {
-  rows_steady_hand()
+  // (begun, gone back, called off: a doing of the hand's own; its gesture's moves go on as one, as a wheel's turn does)
+  if kind == 1 {
+    rows_steady_hand()
+  } else {
+    rows_steady_action()
+  }
   // (one event, at its own moment: view_host.pion)
   view_event(fn() { on_back_now(kind, x, progress, edge) }, what="back", input=true)
 }

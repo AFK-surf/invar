@@ -71,6 +71,7 @@ struct RowsSteady {
   mut turned : collections::OrderedMap[String, Double]
   mut went : collections::OrderedMap[String, (Double, Double, Double, Double, Double, Bool, Bool)]
   mut hand : Double
+  mut action_seq : Int
   mut judged : Double
   mut laids : collections::OrderedMap[Int, Double]
   mut tree_gens : collections::OrderedMap[Int, Int]
@@ -106,6 +107,7 @@ fn rows_steady_begin(loc : String, held : Bool) -> Unit {
   rows_steady.turned.clear()
   rows_steady.went.clear()
   rows_steady.hand = -1.0e9
+  rows_steady.action_seq = 0
   rows_steady.judged = -1.0e9
   rows_steady.laids.clear()
   rows_steady.tree_gens.clear()
@@ -445,6 +447,18 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
 /// is an answer to it (rows_steady_return).
 fn rows_steady_hand() -> Unit {
   rows_steady.hand = h_event_time()
+}
+
+///|
+/// The hand did one thing of its own at its event's moment (pressed, let go, went back, asked a control to act): as
+/// rows_steady_hand, and what anything does after it is a new answer to a new thing asked, not more of what it did for
+/// the one before (Ctx::sizes_faults: a measure's turn back sampled before it is not the turn before this answer's).
+/// Counted, not timed (`action_seq`): a doing and a frame at the same moment are told apart by which came first. Not a
+/// wheel's turn, a key or words typed, nor a back gesture's moves, which go on as one doing: what shakes as they go is
+/// still a shake.
+fn rows_steady_action() -> Unit {
+  rows_steady.hand = h_event_time()
+  rows_steady.action_seq = rows_steady.action_seq + 1
 }
 
 ///|

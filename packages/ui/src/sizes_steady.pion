@@ -215,6 +215,7 @@ struct SizesSteady {
   mut bars : (Double, Double, Double, Double)
   mut words : Double
   mut hand : Double
+  mut action_seq : Int
   mut puts : collections::OrderedMap[Int, (Double, Double)]
   mut laids : collections::OrderedMap[Int, Double]
   mut judged : Double
@@ -294,7 +295,9 @@ struct SizesSeen {
   seen_t1 : FixedArray[Double]
   seen_val : FixedArray[Double]
   seen_len : FixedArray[Int]
+  seen_seq : FixedArray[Int]
   turned : FixedArray[Double]
+  turned_seq : FixedArray[Int]
   mut text : String
   mut at : Double
   mut touched : Int
@@ -320,7 +323,9 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
     seen_t1: FixedArray::make(30, 0.0),
     seen_val: FixedArray::make(30, 0.0),
     seen_len: FixedArray::make(6, 0),
+    seen_seq: FixedArray::make(30, 0),
     turned: FixedArray::make(6, -1.0e9),
+    turned_seq: FixedArray::make(6, -1),
     text: text,
     at: -1.0e9,
     touched: 0,
@@ -406,6 +411,7 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.bars = (-1.0, -1.0, -1.0, -1.0)
   sizes_steady.words = -1.0
   sizes_steady.hand = -1.0e9
+  sizes_steady.action_seq = 0
   sizes_steady.puts.clear()
   sizes_steady.laids.clear()
   sizes_steady.judged = -1.0e9
@@ -760,17 +766,20 @@ fn sizes_steady_replay_skipped() -> Unit {
               let tj = skip_ts[(head + j) % 5]
               ns.seen_t0[base + j] = tj
               ns.seen_t1[base + j] = tj
+              ns.seen_seq[base + j] = sizes_steady.action_seq
             }
           } else {
             let keep = 5 - m
             for j in 0..<keep {
               ns.seen_t0[base + j] = ns.seen_t0[base + j + m]
               ns.seen_t1[base + j] = ns.seen_t1[base + j + m]
+              ns.seen_seq[base + j] = ns.seen_seq[base + j + m]
             }
             for j in 0..<m {
               let tj = skip_ts[j]
               ns.seen_t0[base + keep + j] = tj
               ns.seen_t1[base + keep + j] = tj
+              ns.seen_seq[base + keep + j] = sizes_steady.action_seq
             }
           }
         }
@@ -806,7 +815,7 @@ fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool
   if sizes_steady.bars != (b.top, b.bottom, b.left, b.right) {
     return false
   }
-  if rows_steady.hand != sizes_steady.hand {
+  if rows_steady.hand != sizes_steady.hand || rows_steady.action_seq != sizes_steady.action_seq {
     return false
   }
   if self.down || view_holds() {
@@ -897,6 +906,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   // (the hand did something since the frame before was judged (rows_steady_hand: the wheel, a key, a press, let go))
   let hand_now = rows_steady.hand != sizes_steady.hand
   sizes_steady.hand = rows_steady.hand
+  // (the hand did a thing of its own since (rows_steady_action): counted, whatever the moment it came at)
+  let cur_action_seq = rows_steady.action_seq
+  let action_now = cur_action_seq != sizes_steady.action_seq
+  sizes_steady.action_seq = cur_action_seq
   sizes_visit_seq.v = sizes_visit_seq.v + 1
   let cur_visit_seq = sizes_visit_seq.v
   self.with_tree_nodes(ground_drawn=false, fn() {
@@ -1337,6 +1350,14 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     let check_measure = fn(i : Int, ns : SizesSeen, m_kind : Int, m_val : Double, in_row_i : Bool, shows : Bool, holds_now : Bool) -> Unit {
       let slot = measure_slot(m_kind, in_row_i)
       ns.touched = ns.touched | (1 << slot)
+      // (turned back where it was sampled before the hand last did a thing of its own (a press, a let-go, an action asked:
+      // rows_steady_action, counted, so a doing and a frame at one moment are told apart by which came first): that turn
+      // was the answer to what was asked before, the next one this answer's own, its first; a wheel's, a key's or a back
+      // gesture's moves go on as one doing, the turn before them still the one before)
+      if ns.turned[slot] > -1.0e8 && ns.turned_seq[slot] < cur_action_seq {
+        ns.turned[slot] = -1.0e9
+        ns.turned_seq[slot] = -1
+      }
       let base = slot * 5
       let slen = ns.seen_len[slot]
       let gap = slen > 0 && now - ns.seen_t1[base + slen - 1] > 2.5 * period
@@ -1354,12 +1375,14 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       if shaken[i] && m_kind == MEASURE_LEFT {
         ns.seen_len[slot] = 0
         ns.turned[slot] = -1.0e9
+        ns.turned_seq[slot] = -1
         ns.first_unasked[slot] = false
         return
       }
       if stuck[i] && in_row_i && m_kind == MEASURE_TOP {
         ns.seen_len[slot] = 0
         ns.turned[slot] = -1.0e9
+        ns.turned_seq[slot] = -1
         ns.first_unasked[slot] = false
         return
       }
@@ -1369,6 +1392,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           ns.first_unasked[slot] = false
         }
         ns.seen_t1[base + slen - 1] = now
+        // (drawn again in the same frame after a doing: sampled after it only where it drew another value)
+        if ns.seen_val[base + slen - 1] != m_val {
+          ns.seen_seq[base + slen - 1] = cur_action_seq
+        }
         ns.seen_val[base + slen - 1] = m_val
       } else {
         if slen == 1 && (ns.ever & (1 << slot)) == 0 {
@@ -1380,14 +1407,17 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
             ns.seen_t0[base + j] = ns.seen_t0[base + j + 1]
             ns.seen_t1[base + j] = ns.seen_t1[base + j + 1]
             ns.seen_val[base + j] = ns.seen_val[base + j + 1]
+            ns.seen_seq[base + j] = ns.seen_seq[base + j + 1]
           }
           ns.seen_t0[base + 4] = now
           ns.seen_t1[base + 4] = now
           ns.seen_val[base + 4] = m_val
+          ns.seen_seq[base + 4] = cur_action_seq
         } else {
           ns.seen_t0[base + slen] = now
           ns.seen_t1[base + slen] = now
           ns.seen_val[base + slen] = m_val
+          ns.seen_seq[base + slen] = cur_action_seq
           flen = slen + 1
           ns.seen_len[slot] = flen
         }
@@ -1409,6 +1439,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           }
           let turned = ns.turned[slot]
           let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=set_out[i], reversed=rev_at[i], unasked=ns.first_unasked[slot], px=px_val)
+          if turn != turned {
+            // (a turn found anew: of the doing its furthest sample was taken after)
+            let mut seq = cur_action_seq
+            for j in 0..<flen {
+              if ns.seen_t1[base + j] == turn {
+                seq = ns.seen_seq[base + j]
+              }
+            }
+            ns.turned_seq[slot] = seq
+          }
           ns.turned[slot] = turn
           match fault {
             Some(f) => {
@@ -1567,6 +1607,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           for s in 0..<6 {
             ns.seen_len[s] = 0
             ns.turned[s] = -1.0e9
+            ns.turned_seq[s] = -1
             ns.first_unasked[s] = false
           }
         }
@@ -1613,9 +1654,11 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         ns.text = n.text
         ns.seen_len[4] = 0
         ns.turned[4] = -1.0e9
+        ns.turned_seq[4] = -1
         ns.first_unasked[4] = false
         ns.seen_len[5] = 0
         ns.turned[5] = -1.0e9
+        ns.turned_seq[5] = -1
         ns.first_unasked[5] = false
       }
       if reach_on {
@@ -1714,6 +1757,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
     sizes_steady.skip_enabled &&
     !resized &&
     !hand_now &&
+    !action_now &&
     !steady_flags[0] &&
     !steady_flags[1] &&
     !steady_flags[2] &&
@@ -1741,6 +1785,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           if (ns.touched & (1 << s)) == 0 {
             ns.seen_len[s] = 0
             ns.turned[s] = -1.0e9
+            ns.turned_seq[s] = -1
             ns.first_unasked[s] = false
           } else if steady_ok[0] {
             let slen = ns.seen_len[s]
@@ -1749,7 +1794,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
               let base = s * 5
               let v0 = ns.seen_val[base]
               if ns.first_unasked[s] ||
-              (ns.turned[s] > -1.0e8 && now < ns.turned[s] + rows_turn_ms) ||
+              (ns.turned[s] > -1.0e8 && ns.turned_seq[s] >= cur_action_seq && now < ns.turned[s] + rows_turn_ms) ||
               ns.seen_val[base + 1] != v0 ||
               ns.seen_val[base + 2] != v0 ||
               ns.seen_val[base + 3] != v0 ||
