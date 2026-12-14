@@ -134,6 +134,17 @@ pub fn PagedAtlas::pages(self : PagedAtlas) -> Int {
 }
 
 ///|
+/// Whole plots left before growth or eviction. A conservative budget for a
+/// layer of plot-sized masks; smaller cells can still share shelves.
+pub fn PagedAtlas::free_plots(self : PagedAtlas) -> Int {
+  let mut free = 0
+  for p in self.atlas.plots {
+    if p.free_y == 0 { free += 1 }
+  }
+  free
+}
+
+///|
 pub fn Atlas::shelf_count(self : Atlas) -> Int {
   self.shelves.length()
 }

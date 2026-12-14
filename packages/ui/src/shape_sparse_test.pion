@@ -1,0 +1,123 @@
+import "hostapi"
+import "view"
+
+fn sparse_rect(x : Double, y : Double, w : Double, h : Double) -> (Array[Double], Bool) {
+  ([x, y, x + w, y, x + w, y + h, x, y + h], true)
+}
+
+test "shape: disjoint bounds reject holes and overlapping round caps" {
+  let outer = sparse_rect(0.0, 0.0, 1500.0, 800.0)
+  let hole = sparse_rect(20.0, 20.0, 10.0, 10.0)
+  let ring = shape_content_intern([outer, hole], true, 0.0, true)
+  debug_assert(shape_sparse_regions(ring, 1.0, 0.0, 0.0, 1502, 802, 512).is_empty(), "even-odd ring")
+  let stroke = shape_content_intern([
+    ([0.0, 0.0, 20.0, 20.0], false),
+    ([22.0, 22.0, 25.0, 25.0], false),
+    ([1490.0, 790.0, 1500.0, 800.0], false),
+  ], false, 4.0, false)
+  debug_assert(shape_sparse_regions(stroke, 1.0, 0.0, 0.0, 1510, 810, 512).is_empty(), "overlapping strokes")
+}
+
+test "shape: cancelled even-odd contours never allocate or upload a tile" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1200.0, h=600.0)
+  let rect = sparse_rect(0.0, 0.0, 1100.0, 550.0)
+  let empty = shape_content_intern([rect, rect], true, 0.0, true)
+  let before = shapes_cache.next_glyph_key
+  let (_, _, tiles, short) = shape_resolve_tiles(empty, 0.0, 0.0, 1.0)
+  debug_assert(!short && tiles.is_empty(), "empty coverage is a successful no-op")
+  debug_assert(shapes_cache.next_glyph_key == before, "zero atlas allocations")
+  t.dispose()
+}
+
+test "shape: two full plots compact into one remaining plot without losing the layer" {
+  hostapi::set_atlas_page_use(512)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1024.0, h=512.0, scale=1.0)
+  let c = shape_content_intern([sparse_rect(0.0, 0.0, 1022.0, 510.0)], true, 0.0, false)
+  let (_, _, tiles, short) = shape_resolve_tiles(c, 0.0, 0.0, 1.0)
+  debug_assert(!short && tiles.length() >= 2, "the whole mask fits")
+  debug_assert(t.atlas_pages().0 == 1, "no growth")
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+}
+
+test "shape: 4K at 150% retains five sparse layers and text with byte-exact coverage" {
+  hostapi::set_atlas_page_use(1024)
+  let t = Tester::tree(fn(root : view::View) {
+    root.words("Atlas", look=view::words_plain)
+  }, w=2560.0, h=1440.0, scale=1.5)
+  t.atlas_pages_most(32)
+  let text_count = glyph_quads(t).0
+  debug_assert(text_count > 0, "glyphs share the first page")
+  let sc = 1.5
+  let x = 1.0 / sc
+  let y = 1.0 / sc
+  let u = 2560.0 - x
+  let v = 1440.0 - y
+  let frame = sparse_rect(x, y, u - x, v - y)
+  let corners = [
+    ([x, y + 14.0, x, y, x + 14.0, y], false),
+    ([u - 14.0, y, u, y, u, y + 14.0], false),
+    ([x, v - 14.0, x, v, x + 14.0, v], false),
+    ([u - 14.0, v, u, v, u, v - 14.0], false),
+  ]
+  let layers = [
+    shape_content_intern([sparse_rect(0.0, 0.0, 2560.0, 1440.0), sparse_rect(6.0, 6.0, 2548.0, 1428.0)], true, 0.0, true),
+    shape_content_intern([frame], false, 2.5 / sc, false),
+    shape_content_intern([frame], false, 1.0 / sc, false),
+    shape_content_intern(corners, false, 3.5 / sc, false),
+    shape_content_intern(corners, false, 2.0 / sc, false),
+  ]
+  let h = hostapi::host()
+  let orig = h.atlas_put_cover
+  let puts : Array[(Int, Int, Int, Int, FixedArray[Byte])] = []
+  let total = ref_new(0)
+  h.atlas_put_cover = fn(a, b, w, height, px) {
+    puts.push((a, b, w, height, px))
+    total.v += w * height
+    orig(a, b, w, height, px)
+  }
+  let before = shapes_cache.put_count
+  for c in layers {
+    puts.clear()
+    let (_, _, tiles, short) = shape_resolve_tiles(c, 0.0, 0.0, sc)
+    debug_assert(!short && !tiles.is_empty(), "no partial layer")
+    guard shape_rasterize_pure(c.outlines, c.fill, c.hw, c.even_odd, c.bx0, c.by0, c.bx1, c.by1, sc, 0, 0)
+      is Some((width, height, reference)) else { panic("reference raster") }
+    let actual = FixedArray::make(width * height, 0.to_byte())
+    for tile in tiles {
+      let (sx, sy, sw, sh, g) = tile
+      let mut found = false
+      for put in puts {
+        let (a, b, w, h_px, bytes) = put
+        if g.u != a.to_double() || g.v != b.to_double() { continue }
+        found = true
+        debug_assert((w == sw || w == 1) && (h_px == sh || h_px == 1), "only constant axes stretch")
+        for row in 0..<sh {
+          let dst = (sy + row) * width + sx
+          let src = if h_px == 1 { 0 } else { row * w }
+          for col in 0..<sw {
+            actual[dst + col] = bytes[src + (if w == 1 { 0 } else { col })]
+          }
+        }
+      }
+      debug_assert(found, "every quad has an upload")
+    }
+    for i in 0..<actual.length() {
+      if actual[i] != reference[i] {
+        panic("mask \{c.id} at \{i % width},\{i / width}: got \{actual[i].to_int()} expected \{reference[i].to_int()}")
+      }
+    }
+  }
+  let count = shapes_cache.put_count - before
+  let pages = t.atlas_pages().0
+  debug_assert(count <= 90 && pages == 1 && total.v < 65536, "\{count} puts, \{pages} pages, \{total.v} texels")
+  let rasterized = shapes_cache.rasterized
+  for c in layers {
+    let (_, _, tiles, short) = shape_resolve_tiles(c, 0.25, 0.5, sc)
+    debug_assert(!short && !tiles.is_empty(), "fractional translation")
+  }
+  debug_assert(shapes_cache.put_count == before + count && shapes_cache.rasterized == rasterized, "warm L2 after L1 churn")
+  h.atlas_put_cover = orig
+  t.dispose()
+  hostapi::set_atlas_page_use(0)
+}

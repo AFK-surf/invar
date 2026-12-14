@@ -2829,6 +2829,33 @@ static int atlas_texel(int page, int x, int y, uint8_t out[4]) {
 // ---- the atlas's queued uploads (mb_atlas_upload / atlas_flush) and the GPU's time (gpu_q_*) ----
 static void test_atlas_flush_and_gpu_time(void) {
   atlas_flush();
+  if (mb_atlas_size >= 1024) {
+    const size_t bytes = 1024u * 1025 * 4;
+    uint8_t *px = (uint8_t *)malloc(bytes);
+    CHECK(px != NULL);
+    if (px) {
+      uint8_t sample[4];
+      memset(px, 0x51, bytes);
+      CHECK(mb_atlas_upload(0, 0, 1024, 1024, px));
+      CHECK(atlas_px_len == atlas_batch_bytes);
+      px[0] = 0x62;
+      CHECK(mb_atlas_upload(0, 0, 1, 1, px));
+      CHECK(atlas_puts_n == 1 && atlas_px_len == 4);
+      CHECK(atlas_texel(0, 0, 0, sample) && sample[0] == 0x51);
+      if (mb_atlas_size > 1024) {
+        px[0] = 0x73;
+        CHECK(mb_atlas_upload(0, 0, 1024, 1025, px));
+        CHECK(atlas_puts_n == 0 && atlas_px_len == 0);
+        CHECK(atlas_texel(0, 0, 0, sample) && sample[0] == 0x73);
+        CHECK(atlas_texel(0, 1023, 1024, sample) && sample[0] == 0x51);
+      } else {
+        atlas_flush();
+        CHECK(atlas_texel(0, 0, 0, sample) && sample[0] == 0x62);
+      }
+      CHECK(atlas_px_cap <= 4u * 1024 * 1024);
+      free(px);
+    }
+  }
   const int Y = mb_atlas_size - 8;
   uint8_t ga[4 * 3 * 4], gb[4 * 2 * 4], gc[3 * 3 * 4], gd[2 * 2 * 4];
   memset(ga, 0x11, sizeof ga);

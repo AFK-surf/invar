@@ -130,6 +130,7 @@ struct ShapeRasterKey {
   py_q : Int
   tile_sx : Int
   tile_sy : Int
+  local : Bool
 }
 
 impl collections::Hash for ShapeRasterKey {
@@ -140,6 +141,7 @@ impl collections::Hash for ShapeRasterKey {
     hasher.combine_int(self.py_q)
     hasher.combine_int(self.tile_sx)
     hasher.combine_int(self.tile_sy)
+    hasher.combine_int(if self.local { 1 } else { 0 })
   }
 }
 
@@ -245,6 +247,7 @@ struct ShapeCache {
   rasters : collections::OrderedMap[ShapeRasterKey, ShapeRaster]
   mut raster_bytes : Int
   mut next_glyph_key : Int
+  patches : collections::OrderedMap[ShapeTileKey, Array[ShapePatch]]
   tile_to_glyph : collections::OrderedMap[ShapeTileKey, Int]
   glyph_to_tile : collections::OrderedMap[Int, (ShapeRasterKey, ShapeContent, Double, Int, Int, Int, Int)]
   mut rasterized : Int
@@ -270,6 +273,7 @@ fn ShapeCache::new() -> ShapeCache {
     rasters: collections::ordered_map_new(),
     raster_bytes: 0,
     next_glyph_key: shape_glyph_key_base,
+    patches: collections::ordered_map_new(),
     tile_to_glyph: collections::ordered_map_new(),
     glyph_to_tile: collections::ordered_map_new(),
     rasterized: 0,
@@ -331,6 +335,7 @@ fn shapes_forget_all() -> Unit {
   shapes_cache.contents.clear()
   shapes_cache.next_content_id = 1
   shapes_cache.rasters.clear()
+  shapes_cache.patches.clear()
   shapes_cache.raster_bytes = 0
   shapes_cache.next_glyph_key = shape_glyph_key_base
   shapes_cache.tile_to_glyph.clear()
@@ -611,12 +616,20 @@ fn shape_rasterize_subtile_pure(
   sy : Int,
   sw : Int,
   sh : Int,
+  local~ : Bool = false,
 ) -> Option[FixedArray[Byte]] {
   if sc <= 0.0 || sw <= 0 || sh <= 0 {
     return Option::None
   }
-  let phx = px_q.to_double() * 0.25 - sx.to_double()
-  let phy = py_q.to_double() * 0.25 - sy.to_double()
+  let phx = px_q.to_double() * 0.25 - (if local { 0.0 } else { sx.to_double() })
+  let phy = py_q.to_double() * 0.25 - (if local { 0.0 } else { sy.to_double() })
+  // Form round joins and caps in the original float coordinate system before
+  // translating a disjoint contour to its small mask.
+  let transform = if local {
+    skia::Transform::from_translate(-sx.to_float(), -sy.to_float())
+  } else {
+    skia::Transform::identity()
+  }
   let mask = match skia::Mask::new(sw, sh) {
     Some(m) => m
     Option::None => return Option::None
@@ -683,7 +696,7 @@ fn shape_rasterize_subtile_pure(
     }
     if any {
       match combined.finish() {
-        Some(fp) => mask.fill_path(fp, skia::FillRule::Winding, true, skia::Transform::identity())
+        Some(fp) => mask.fill_path(fp, skia::FillRule::Winding, true, transform)
         Option::None => ()
       }
     }
@@ -691,7 +704,7 @@ fn shape_rasterize_subtile_pure(
     match pb.finish() {
       Some(path) => {
         let rule = if even_odd { skia::FillRule::EvenOdd } else { skia::FillRule::Winding }
-        mask.fill_path(path, rule, true, skia::Transform::identity())
+        mask.fill_path(path, rule, true, transform)
       }
       Option::None => ()
     }
@@ -769,6 +782,7 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     py_q: py_q,
     tile_sx: 0,
     tile_sy: 0,
+    local: false,
   }
   match shapes_cache.rasters.get(key) {
     Some(r) => {
@@ -821,6 +835,7 @@ fn shape_subtile_raster_get(
   sy : Int,
   sw : Int,
   sh : Int,
+  local~ : Bool = false,
 ) -> Option[ShapeRaster] {
   let key = ShapeRasterKey::{
     content_id: content.id,
@@ -829,6 +844,7 @@ fn shape_subtile_raster_get(
     py_q: py_q,
     tile_sx: sx,
     tile_sy: sy,
+    local,
   }
   match shapes_cache.rasters.get(key) {
     Some(r) if r.tw == sw && r.th == sh => {
@@ -853,6 +869,7 @@ fn shape_subtile_raster_get(
     sy,
     sw,
     sh,
+    local=local,
   ) {
     Some(d) => d
     Option::None => return Option::None
@@ -992,6 +1009,149 @@ fn shape_tile_put(
 }
 
 ///|
+/// A mask patch and its destination in device pixels. A row or column repeated
+/// verbatim samples one texel along that axis (kind 11 clamps to the cell).
+struct ShapePatch {
+  key : ShapeTileKey
+  w : Int
+  h : Int
+}
+
+///|
+fn shape_same_row(r : ShapeRaster, a : Int, b : Int, width : Int) -> Bool {
+  for x in 0..<width {
+    if r.cover[a + x] != r.cover[b + x] { return false }
+  }
+  true
+}
+
+///|
+/// Keep one transparent texel next to ink for fractional translation and rotation.
+/// Cutting between identical rows leaves bilinear samples on either side unchanged.
+fn shape_mask_patches(tile : ShapeTileKey, r : ShapeRaster, compact : Bool, split~ : Bool = true) -> Array[ShapePatch] {
+  let src = r.cover
+  let stride = r.tw
+  let start = (tile.sy - r.key.tile_sy) * stride + tile.sx - r.key.tile_sx
+  if !compact {
+    for y in 0..<tile.sh {
+      let row = start + y * stride
+      for x in 0..<tile.sw {
+        if src[row + x] != 0.to_byte() {
+          return [ShapePatch::{ key: tile, w: tile.sw, h: tile.sh }]
+        }
+      }
+    }
+    return []
+  }
+  let patches = []
+  let mut left = tile.sw
+  let mut right = 0
+  let mut top = tile.sh
+  let mut bottom = 0
+  let mut same_x = true
+  let mut same_y = true
+  for y in 0..<tile.sh {
+    let row = start + y * stride
+    let mut lo = 0
+    while lo < tile.sw && src[row + lo] == 0.to_byte() {
+      lo += 1
+    }
+    if lo == tile.sw {
+      if top < y { same_y = false }
+      continue
+    }
+    let mut hi = tile.sw
+    while hi > lo && src[row + hi - 1] == 0.to_byte() {
+      hi -= 1
+    }
+    if lo != 0 || hi != tile.sw {
+      same_x = false
+    }
+    if y > 0 && (lo != left || hi != right) {
+      same_y = false
+    }
+    left = imin(left, lo)
+    right = imax(right, hi)
+    top = imin(top, y)
+    bottom = y + 1
+    if same_x || same_y {
+      for x in lo..<hi {
+        let b = src[row + x]
+        if b != src[row] { same_x = false }
+        if b != src[start + x] { same_y = false }
+        if !same_x && !same_y { break }
+      }
+    }
+  }
+  if right == 0 { return patches }
+  left = imax(0, left - 1)
+  right = imin(tile.sw, right + 1)
+  top = imax(0, top - 1)
+  bottom = imin(tile.sh, bottom + 1)
+  let w = right - left
+  let h = bottom - top
+  // A corner of a frame can fill both dimensions but contain only a few rows
+  // of horizontal ink. Peel off a repeated middle band, at most once per tile.
+  if split && !same_x && !same_y && w >= 64 && h >= 64 {
+    let mid = (top + bottom) / 2
+    let base = start + left
+    let sample = base + mid * stride
+    let mut lo = mid
+    let mut hi = mid + 1
+    while lo > top && shape_same_row(r, sample, base + (lo - 1) * stride, w) { lo -= 1 }
+    while hi < bottom && shape_same_row(r, sample, base + hi * stride, w) { hi += 1 }
+    if hi - lo >= h / 2 {
+      if lo > top { lo += 1 }
+      if hi < bottom { hi -= 1 }
+      for band in [(top, lo), (lo, hi), (hi, bottom)] {
+        if band.0 < band.1 {
+          let sub = ShapeTileKey::{ ..tile, sy: tile.sy + band.0, sh: band.1 - band.0 }
+          for p in shape_mask_patches(sub, r, true, split=false) { patches.push(p) }
+        }
+      }
+      return patches
+    }
+  }
+  let key = ShapeTileKey::{
+    ..tile,
+    sx: tile.sx + left,
+    sy: tile.sy + top,
+    sw: if same_x { 1 } else { w },
+    sh: if same_y { 1 } else { h },
+  }
+  patches.push(ShapePatch::{ key, w, h })
+  patches
+}
+
+///|
+/// Only separate contours whose padded stroke/fill bounds are pairwise disjoint.
+/// Keep the whole path's origin and phase, including for glyph-sized handles.
+fn shape_sparse_regions(
+  content : ShapeContent, sc : Double, phx : Double, phy : Double, tw : Int, th : Int, lim : Int,
+) -> Array[(Int, Int, Int, Int)] {
+  let n = content.outlines.length()
+  if n < 2 || n > 32 || (tw <= lim && th <= lim) { return [] }
+  let boxes : Array[(Int, Int, Int, Int)] = []
+  let mut area = 0L
+  for o in content.outlines {
+    let (has, ax, ay, bx, by) = shape_outlines_bounds([o], content.fill, if content.fill { 0.0 } else { content.hw })
+    if !has { return [] }
+    let x = imax(0, ((ax - content.bx0) * sc + phx).floor().to_int() - 1)
+    let y = imax(0, ((ay - content.by0) * sc + phy).floor().to_int() - 1)
+    let w = imin(tw, ((bx - content.bx0) * sc + phx).ceil().to_int() + 3) - x
+    let h = imin(th, ((by - content.by0) * sc + phy).ceil().to_int() + 3) - y
+    if w <= 0 || h <= 0 || w > lim || h > lim { return [] }
+    for b in boxes {
+      if x < b.0 + b.2 && b.0 < x + w && y < b.1 + b.3 && b.1 < y + h { return [] }
+    }
+    boxes.push((x, y, w, h))
+    area += w.to_int64() * h.to_int64()
+  }
+  if area * 4L < tw.to_int64() * th.to_int64() { boxes } else { [] }
+}
+
+
+///|
 /// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
 /// `(ox_px, oy_px, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
 ///
@@ -1049,10 +1209,9 @@ fn shape_resolve_tiles(
   let lim = shape_atlas_tile_limit(atlas)
   let nx = (tw + lim - 1) / lim
   let ny = (th + lim - 1) / lim
-  // Oversized static shape (> 8 MiB full bitmap): rasterise bounded tiles (`<= lim x lim`) directly,
-  // skipping offscreen tiles when a non-rotated screen clip is available.
-  if tw.to_int64() * th.to_int64() > shape_lru_bytes_max.to_int64() {
-    let (tx0, ty0, tx1, ty1) = match clip {
+  let oversized = tw.to_int64() * th.to_int64() > shape_lru_bytes_max.to_int64()
+  let (tx0, ty0, tx1, ty1) = if oversized {
+    match clip {
       Some((cx0, cy0, cx1, cy1)) if cx1 > cx0 && cy1 > cy0 => {
         let px0 = (cx0 * sc - ox_px).floor().to_int()
         let py0 = (cy0 * sc - oy_px).floor().to_int()
@@ -1071,77 +1230,89 @@ fn shape_resolve_tiles(
       }
       _ => (0, 0, nx, ny)
     }
-    let out : Array[(Int, Int, Int, Int, Glyph)] = []
-    let mut any_short = false
-    for ty in ty0..<ty1 {
-      let sy = ty * lim
-      let sh = if sy + lim <= th { lim } else { th - sy }
-      for tx in tx0..<tx1 {
-        let sx = tx * lim
-        let sw = if sx + lim <= tw { lim } else { tw - sx }
-        let tkey = ShapeTileKey::{
-          content_id: content.id,
-          sc_bits: sc_bits,
-          px_q: px_q,
-          py_q: py_q,
-          sx: sx,
-          sy: sy,
-          sw: sw,
-          sh: sh,
-        }
-        match shape_tile_hit(tkey, sc) {
-          Some(g) => out.push((sx, sy, sw, sh, g))
-          Option::None =>
-          match shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh) {
-            Some(tr) =>
-            match shape_tile_put(tkey, content, tr, 0, 0, sw, sh, sc) {
-              Some(g) => out.push((sx, sy, sw, sh, g))
-              Option::None => any_short = true
-            }
-            Option::None => any_short = true
-          }
-        }
-      }
-    }
-    return (ox_px, oy_px, out, any_short)
+  } else {
+    (0, 0, nx, ny)
   }
-  let out : Array[(Int, Int, Int, Int, Glyph)] = Array::with_capacity(nx * ny)
+  if tx0 >= tx1 || ty0 >= ty1 { return (ox_px, oy_px, [], false) }
+  let boxes = shape_sparse_regions(content, sc, phx, phy, tw, th, lim)
+  let cols = if boxes.is_empty() { imax(0, tx1 - tx0) } else { boxes.length() }
+  let rows = if boxes.is_empty() { imax(0, ty1 - ty0) } else { 1 }
+  // Decide for the entire layer before placing its first tile. A full-size tile
+  // consumes a plot. Keep the small-shape path unless even that might spill.
+  let count = cols.to_int64() * rows.to_int64()
+  let compact = count > 4L || (count > 1L && count > atlas.free_plots().to_int64())
+  let out : Array[(Int, Int, Int, Int, Glyph)] = []
   let mut any_short = false
-  let mut raster_opt : Option[ShapeRaster] = Option::None
-  let mut raster_failed = false
-  for ty in 0..<ny {
-    let sy = ty * lim
-    let sh = if sy + lim <= th { lim } else { th - sy }
-    for tx in 0..<nx {
-      let sx = tx * lim
-      let sw = if sx + lim <= tw { lim } else { tw - sx }
-      let tkey = ShapeTileKey::{
-        content_id: content.id,
-        sc_bits: sc_bits,
-        px_q: px_q,
-        py_q: py_q,
-        sx: sx,
-        sy: sy,
-        sw: sw,
-        sh: sh,
+  let mut full : Option[ShapeRaster] = Option::None
+  for j in 0..<rows {
+    for i in 0..<cols {
+      let (sx, sy, sw, sh) = if boxes.is_empty() {
+        let x = (tx0 + i) * lim
+        let y = (ty0 + j) * lim
+        (x, y, imin(lim, tw - x), imin(lim, th - y))
+      } else {
+        boxes[i]
       }
-      match shape_tile_hit(tkey, sc) {
-        Some(g) => out.push((sx, sy, sw, sh, g))
+      if oversized && !boxes.is_empty() && (sx + sw <= tx0 * lim || sy + sh <= ty0 * lim ||
+        sx >= tx1 * lim || sy >= ty1 * lim) {
+        continue
+      }
+      let tile = ShapeTileKey::{ content_id: content.id, sc_bits, px_q, py_q, sx, sy, sw, sh }
+      // Preserve the direct L2 hit for icons, even after L1 or layout eviction.
+      if shape_tile_hit(tile, sc) is Some(g) {
+        out.push((sx, sy, sw, sh, g))
+        continue
+      }
+      let cached = shapes_cache.patches.get(tile)
+      if cached is Some(p) && p.is_empty() { continue }
+      let mut raster : Option[ShapeRaster] = Option::None
+      let get_raster = fn() -> Option[ShapeRaster] {
+        if raster is Option::None {
+          if !boxes.is_empty() {
+            let local = ShapeContent::{ ..content, outlines: [content.outlines[i]] }
+            raster = shape_subtile_raster_get(local, sc, px_q, py_q, sx, sy, sw, sh, local=true)
+          } else if oversized {
+            raster = shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh)
+          } else {
+            if full is Option::None {
+              full = shape_raster_get(content, sc, px_q, py_q)
+            }
+            raster = full
+          }
+        }
+        raster
+      }
+      let patches = match cached {
+        Some(p) => p
         Option::None => {
-          if raster_opt is Option::None && !raster_failed {
-            match shape_raster_get(content, sc, px_q, py_q) {
-              Some(r) => raster_opt = Some(r)
-              Option::None => raster_failed = true
-            }
+          guard get_raster() is Some(r) else {
+            any_short = true
+            continue
           }
-          match raster_opt {
-            Some(r) =>
-            match shape_tile_put(tkey, content, r, sx, sy, sw, sh, sc) {
-              Some(g) => out.push((sx, sy, sw, sh, g))
-              Option::None => any_short = true
+          let p = shape_mask_patches(tile, r, compact)
+          if compact || p.is_empty() {
+            if shapes_cache.patches.length() >= 4096 {
+              let it = collections::ordered_map_iter_lazy(shapes_cache.patches)
+              if (it.next)() is Some((old, _)) { shapes_cache.patches.remove(old) }
             }
-            Option::None => any_short = true
+            shapes_cache.patches.set(tile, p)
           }
+          p
+        }
+      }
+      for patch in patches {
+        let k = patch.key
+        let glyph = match shape_tile_hit(k, sc) {
+          Some(g) => Some(g)
+          Option::None =>
+          match get_raster() {
+            Some(r) => shape_tile_put(k, content, r, k.sx - r.key.tile_sx, k.sy - r.key.tile_sy, k.sw, k.sh, sc)
+            Option::None => Option::None
+          }
+        }
+        match glyph {
+          Some(g) => out.push((k.sx, k.sy, patch.w, patch.h, g))
+          Option::None => any_short = true
         }
       }
     }
@@ -1760,7 +1931,7 @@ fn Ctx::emit_shape_content(
       Option::None => (0.0, 0.0)
     }
     let hw = if content.fill { 0.0 } else { content.hw }
-    self.push_inst(rx, ry, rw, rh, hw, 11.0, dx, dy, base_color, alpha, g.u, g.v, sw.to_double(), sh.to_double())
+    self.push_inst(rx, ry, rw, rh, hw, 11.0, dx, dy, base_color, alpha, g.u, g.v, (g.gw * sc).round(), (g.gh * sc).round())
     match eff_grad {
       Some(gr) => shape_fill_gradient_stamp(self.inst, (self.ninst - 1) * inst_size, gr, ox, oy, content, rx, ry, rw, rh, alpha)
       Option::None =>
@@ -2069,8 +2240,8 @@ fn Ctx::view_blit_shapes(
     }
     s[b + 12] = g0.u.to_float()
     s[b + 13] = g0.v.to_float()
-    s[b + 14] = sw0.to_float()
-    s[b + 15] = sh0.to_float()
+    s[b + 14] = (g0.gw * shape_sc).round().to_float()
+    s[b + 15] = (g0.gh * shape_sc).round().to_float()
     match us.fill_gradient {
       Some(gr) => shape_fill_gradient_update_pad(s, b, gr, x + us.ox, y + us.oy, content, rx0, ry0, rw0, rh0)
       Option::None => ()
@@ -2117,8 +2288,8 @@ fn Ctx::view_blit_shapes(
         }
         s2[nb + 12] = g.u.to_float()
         s2[nb + 13] = g.v.to_float()
-        s2[nb + 14] = sw.to_float()
-        s2[nb + 15] = sh.to_float()
+        s2[nb + 14] = (g.gw * shape_sc).round().to_float()
+        s2[nb + 15] = (g.gh * shape_sc).round().to_float()
         match us.fill_gradient {
           Some(gr) => shape_fill_gradient_update_pad(s2, nb, gr, x + us.ox, y + us.oy, content, rx, ry, rw, rh)
           Option::None => ()
@@ -2237,6 +2408,7 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, s
               rkey.tile_sy + sy,
               sw,
               sh,
+              local=rkey.local,
             ) {
               Some(data) => return data[cy * sw + cx].to_int().to_double() / 255.0
               Option::None => return 0.0

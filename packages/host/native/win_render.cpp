@@ -74,6 +74,7 @@ static AtlasPut *atlas_puts;
 static int atlas_puts_n, atlas_puts_cap;
 static uint8_t *atlas_px_buf;
 static size_t atlas_px_len, atlas_px_cap;
+static const size_t atlas_batch_bytes = 4u << 20;
 static uint8_t *atlas_row_buf;
 static size_t atlas_row_cap;
 
@@ -5743,7 +5744,10 @@ int mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
   }
   if (atlas_occ_mark(page, x, ly, w, h)) g_atlas_overwrite_seq++;
   size_t bytes = (size_t)w * (size_t)h * 4;
-  if (bytes > SIZE_MAX - atlas_px_len) atlas_flush();
+  // Bound both the pixel queue and the descriptors (even for a stream of 1x1 puts).
+  // UpdateSubresource takes its own copy, so an oversized put needs no staging at all.
+  if (bytes > atlas_batch_bytes - atlas_px_len || atlas_puts_n >= 4096) atlas_flush();
+  if (bytes > atlas_batch_bytes) return atlas_put_now(page, x, ly, w, h, rgba);
   // (no room to queue it: what is queued put in first, then this, in order)
   if (atlas_puts_n == atlas_puts_cap) {
     int cap = atlas_puts_cap ? atlas_puts_cap * 2 : 128;
@@ -5758,7 +5762,7 @@ int mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
   if (atlas_px_len + bytes > atlas_px_cap) {
     size_t need = atlas_px_len + bytes;
     size_t cap = atlas_px_cap ? atlas_px_cap : ((size_t)1 << 16);
-    while (cap < need) cap = cap <= (SIZE_MAX / 2) ? cap * 2 : need;
+    while (cap < need) cap *= 2;
     uint8_t *grown = (uint8_t *)realloc(atlas_px_buf, cap);
     if (!grown) {
       atlas_flush();
