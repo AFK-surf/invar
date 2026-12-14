@@ -1,0 +1,375 @@
+import "paint"
+import "signals"
+import "view"
+
+// A change of theme asked again while one spreads (reveal.pion reveal_from): the window as it was is never kept of a
+// frame that already drew one under it, so what a frame draws and the glass it captures stay those of one reveal.
+
+///|
+fn rr_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("reveal_retrigger: " + what)
+  }
+}
+
+///|
+/// A window whose ground and boxes follow `dark`, with a liquid glass pill over them: what a frame draws (its
+/// instances) and the glass runs it captures, read after each frame.
+fn rr_tester(dark : signals::Ref[Bool]) -> Tester {
+  Tester::new(fn(c : Ctx) {
+    let ground = if dark.v { 0x111111FFL } else { 0xEEEEEEFFL }
+    let ink = if dark.v { 0x3355AAFFL } else { 0xAA5533FFL }
+    let _ = c.box(w=Size::Px(300.0), h=Size::Px(200.0), bg=ground, gap=6.0, glass_group=true, fn() {
+      for _ in 0..<4 {
+        let _ = c.box(w=Size::Px(80.0), h=Size::Px(24.0), bg=ink, radius=6.0, fn() { () })
+      }
+      let _ = c.box(w=Size::Px(120.0), h=Size::Px(40.0), radius=20.0, glass=paint::Glass::liquid(blur=4.0), fn() { () })
+    })
+  }, w=300.0, h=200.0, platform=0, time=0.0)
+}
+
+///|
+/// A person's pick of the other theme at (`x`, `y`): asked as they pick, the theme changed after.
+fn rr_pick(t : Tester, dark : signals::Ref[Bool], x : Double, y : Double) -> Unit {
+  reveal_from(x, y, dark=fn() { dark.v })
+  dark.v = !dark.v
+  t.stepped()
+}
+
+///|
+fn rr_ninst() -> Int {
+  g().ninst
+}
+
+///|
+fn rr_runs() -> Int {
+  glass_paint.run
+}
+
+test "reveal_from: one pick spreads the old frame under the new one till reveal_ms, then the window alone" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  rr_check(n1 > 0 && g1 > 0, "the window draws and captures glass (\{n1}, \{g1})")
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  rr_check(reveal_spreading(), "set out in the frame drawn in the other theme")
+  // (the circle as it sets out is half a point: what it holds of the window as it is, culled outside it, is little)
+  rr_check(rr_ninst() > n1 && rr_ninst() <= 2 * n1, "the old frame under the new: \{rr_ninst()} vs \{n1}")
+  rr_check(rr_runs() == 2 * g1, "each frame's glass captured once: \{rr_runs()} vs 2 x \{g1}")
+  t.frame_at(32.0 + 300.0)
+  rr_check(reveal_spreading() && rr_ninst() == 2 * n1, "still spreading at 300 ms, both whole: \{rr_ninst()}")
+  t.frame_at(32.0 + reveal_ms + 1.0)
+  rr_check(!reveal_spreading() && !g().reveal.on, "let go once reveal_ms is over")
+  rr_check(rr_ninst() == n1 && rr_runs() == g1, "the window alone: \{rr_ninst()} / \{rr_runs()}")
+  t.frame_at(32.0 + reveal_ms + 20.0)
+  rr_check(!g().reveal.replayed, "no old frame drawn after it")
+  t.dispose()
+}
+
+test "reveal_from: picks again while it spreads let it go, nothing kept of a frame that was two" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  rr_check(reveal_spreading() && rr_ninst() > n1 && rr_ninst() <= 2 * n1, "the first pick spreads")
+  // (again at 150 ms: let go, the next frame the window as it is, once)
+  t.frame_at(182.0)
+  rr_pick(t, dark, 200.0, 100.0)
+  rr_check(!g().reveal.on, "a pick while it spreads keeps nothing")
+  t.frame_at(198.0)
+  rr_check(!reveal_spreading(), "none spreads after it")
+  rr_check(rr_ninst() == n1 && rr_runs() == g1, "one frame, not two: \{rr_ninst()} / \{rr_runs()} vs \{n1} / \{g1}")
+  rr_check(!g().reveal.replayed, "the old frame not drawn again")
+  // three more picks in one frame's time, then four more spread over 620 ms: never more than one reveal's
+  rr_pick(t, dark, 10.0, 10.0)
+  rr_pick(t, dark, 30.0, 10.0)
+  rr_pick(t, dark, 50.0, 10.0)
+  let mut at = 214.0
+  t.frame_at(at)
+  let mut most_n = rr_ninst()
+  let mut most_g = rr_runs()
+  for i in 0..<12 {
+    if i % 3 == 0 {
+      rr_pick(t, dark, 40.0 + i.to_double(), 60.0)
+    }
+    at = at + 50.0
+    t.frame_at(at)
+    if rr_ninst() > most_n {
+      most_n = rr_ninst()
+    }
+    if rr_runs() > most_g {
+      most_g = rr_runs()
+    }
+    rr_check(rr_ninst() >= n1 && rr_ninst() <= 2 * n1, "a frame is one, or one reveal's two at most: \{rr_ninst()} at \{at}")
+    rr_check(rr_runs() <= 2 * g1, "glass runs bounded: \{rr_runs()} at \{at}")
+    rr_check(g().reveal.floats <= n1 * inst_size, "the old frame kept is one frame: \{g().reveal.floats / inst_size} at \{at}")
+  }
+  rr_check(most_n <= 2 * n1 && most_g <= 2 * g1, "bounded over the run: \{most_n} / \{most_g}")
+  t.dispose()
+}
+
+test "reveal_from: after a whole frame, a pick spreads again as the first did" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(182.0)
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(198.0)
+  rr_check(!reveal_spreading() && rr_ninst() == n1, "let go, drawn whole")
+  rr_pick(t, dark, 280.0, 180.0)
+  rr_check(g().reveal.on && g().reveal.floats == n1 * inst_size, "kept the whole frame, once")
+  t.frame_at(214.0)
+  rr_check(reveal_spreading(), "spreads again")
+  rr_check(rr_ninst() > n1 && rr_ninst() <= 2 * n1 && rr_runs() == 2 * g1, "as the first did: \{rr_ninst()} / \{rr_runs()}")
+  t.frame_at(214.0 + 300.0)
+  rr_check(rr_ninst() == 2 * n1, "both whole at 300 ms: \{rr_ninst()}")
+  t.frame_at(214.0 + reveal_ms + 1.0)
+  rr_check(!g().reveal.on && rr_ninst() == n1, "and is let go when over")
+  t.dispose()
+}
+
+test "reveal_from: asked with the theme kept sets out on none and is let go after reveal_wait_most" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  reveal_from(20.0, 20.0, dark=fn() { dark.v })
+  t.stepped()
+  t.frame_at(32.0)
+  rr_check(g().reveal.on && !reveal_spreading(), "asked, not set out")
+  rr_check(rr_ninst() == n1 && rr_runs() == g1, "the window as it is alone: \{rr_ninst()} / \{rr_runs()}")
+  rr_check(!g().reveal.replayed, "nothing drawn again")
+  // asked again (the same theme picked again): kept of the frame drawn once, where it is asked now
+  reveal_from(100.0, 50.0, dark=fn() { dark.v })
+  rr_check(g().reveal.on && g().reveal.floats == n1 * inst_size && g().reveal.x == 100.0, "kept once, from the new point")
+  t.stepped()
+  t.frame_at(48.0)
+  rr_check(rr_ninst() == n1 && !reveal_spreading(), "still one frame")
+  t.frame_at(48.0 + reveal_wait_most + 2.0)
+  rr_check(!g().reveal.on, "let go once it waited too long")
+  rr_check(rr_ninst() == n1, "the window alone")
+  t.dispose()
+}
+
+test "reveal_from: asked as the reveal is over, before a frame draws the window whole, keeps nothing" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(32.0 + reveal_ms - 16.0)
+  rr_check(reveal_spreading() && rr_ninst() == 2 * n1, "still spreading as it nears its end")
+  // its time over, no frame yet: what was painted last is two frames
+  t.advance(16.0)
+  rr_pick(t, dark, 150.0, 100.0)
+  rr_check(!g().reveal.on, "nothing kept of a frame that was two")
+  t.frame_at(32.0 + reveal_ms + 16.0)
+  rr_check(!reveal_spreading() && rr_ninst() == n1, "drawn whole: \{rr_ninst()}")
+  // and where a build let it go but the frame painted last still drew the old one (reveal.replayed)
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0 + reveal_ms + 32.0)
+  rr_check(reveal_spreading() && g().reveal.replayed, "spreads again")
+  reveal_drop(g().reveal)
+  reveal_from(60.0, 60.0, dark=fn() { dark.v })
+  rr_check(!g().reveal.on, "the frame painted last drew the old one: nothing kept")
+  t.stepped()
+  t.frame_at(32.0 + reveal_ms + 48.0)
+  rr_check(!g().reveal.replayed && rr_ninst() == n1, "drawn whole after")
+  t.dispose()
+}
+
+///|
+/// The circle node `now` is cut to as it is painted now (0: none), its look worked out as a paint does.
+fn rr_circle(now : Int) -> Double {
+  match g().drawn_entry(now) {
+    Some(e) => match e.look_by {
+      Some(f) => f().circle
+      Option::None => e.look.circle
+    }
+    Option::None => 0.0
+  }
+}
+
+test "reveal_from: let go while it spreads, a frame painted from the same build draws the window whole, uncut" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(182.0)
+  let now = g().reveal.now_at
+  rr_check(now >= 0 && rr_circle(now) > 0.0, "cut to the circle while it spreads")
+  // let go as reveal_from does, then a frame painted again from the build before (nothing built anew)
+  reveal_drop(g().reveal)
+  rr_check(rr_circle(now) == 0.0, "the window as it is uncut once let go: \{rr_circle(now)}")
+  paint_watch_of().touch()
+  t.frame_at(198.0)
+  rr_check(!g().reveal.replayed && rr_ninst() == n1, "the old frame not drawn again: \{rr_ninst()} vs \{n1}")
+  t.dispose()
+}
+
+test "reveal_from: let go while it spreads, its motion is at rest at once" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(182.0)
+  rr_check(g().moves_now(), "the circle moves while it spreads")
+  rr_pick(t, dark, 20.0, 20.0)
+  rr_check(!g().moves_now(), "at rest at once: \{g().moving_now().length()} moving")
+  t.frame_at(198.0)
+  rr_check(!g().moves_now(), "and after the frame that draws it whole: \{g().moving_now().length()} moving")
+  t.dispose()
+}
+
+test "reveal_from: the theme picked again unchanged while it spreads draws the window whole at once" {
+  let dark = signals::ref_new(false)
+  let t = rr_tester(dark)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(182.0)
+  rr_check(reveal_spreading(), "spreading")
+  // the theme it is in now picked again: nothing the app reads changes
+  reveal_from(150.0, 100.0, dark=fn() { dark.v })
+  rr_check(!g().reveal.on, "let go")
+  rr_check(frame_watch_of().is_stale(), "a frame built anew is owed at once")
+  t.frame_at(198.0)
+  rr_check(!g().reveal.replayed && rr_ninst() == n1, "drawn whole: \{rr_ninst()} vs \{n1}")
+  t.dispose()
+}
+
+///|
+/// A window's tree: one box filling it, its ground `ink` while `dark` says light, the other ink while dark.
+fn rr_tree(dark : signals::Signal[Bool], ink : Int64) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(200.0).height(120.0).ground(fn() { if dark.get() { 0x101010FFL } else { ink } })
+    })
+  }
+}
+
+///|
+/// What window `wid` drew in its last frame, and whether a reveal spreads there and what it keeps.
+fn rr_in(wid : Int) -> (Int, Bool, Bool, Int) {
+  let mut out = (0, false, false, 0)
+  in_window(wid, fn() {
+    let r = g().reveal
+    out = (g().ninst, reveal_spreading(), r.on, r.floats / inst_size)
+  })
+  out
+}
+
+test "reveal_from: another window's frame between a pick let go and the next keeps the first window's old frame two" {
+  let dark = signals::ref_new(false)
+  let t = Tester::new(fn(c : Ctx) {
+    let ground = if dark.v { 0x111111FFL } else { 0xEEEEEEFFL }
+    let ink = if dark.v { 0x3355AAFFL } else { 0xAA5533FFL }
+    let _ = c.box(w=Size::Px(300.0), h=Size::Px(200.0), bg=ground, gap=6.0, glass_group=true, fn() {
+      for _ in 0..<4 {
+        let _ = c.box(w=Size::Px(80.0), h=Size::Px(24.0), bg=ink, radius=6.0, fn() { () })
+      }
+      let _ = c.box(w=Size::Px(120.0), h=Size::Px(40.0), radius=20.0, glass=paint::Glass::liquid(blur=4.0), fn() { () })
+    })
+  }, w=300.0, h=200.0, platform=0, time=0.0, windows_beside=true)
+  let side_dark = signals::signal(false)
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_b = window_open_here("secondary")
+  rr_check(wid_b > 0, "the second window opens")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  window_frame(wid_b, 200.0, 120.0, 2.0, 16.0)
+  let n1 = rr_ninst()
+  let g1 = rr_runs()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  t.frame_at(332.0)
+  rr_check(reveal_spreading() && rr_ninst() == 2 * n1, "the first window spreads: \{rr_ninst()}")
+  // let go in the first window, its frame not drawn again yet; the second window draws a frame
+  rr_pick(t, dark, 40.0, 40.0)
+  rr_check(g().reveal.replayed && !g().reveal.on, "let go, its last frame two")
+  window_frame(wid_b, 200.0, 120.0, 2.0, 340.0)
+  rr_check(g().reveal.replayed, "the second window's frame says nothing of the first's")
+  // picked again in the first window before it draws: nothing kept of its frame that was two
+  rr_pick(t, dark, 60.0, 60.0)
+  rr_check(!g().reveal.on && g().reveal.floats == 0, "nothing kept: \{g().reveal.floats / inst_size}")
+  t.frame_at(348.0)
+  rr_check(rr_ninst() == n1 && rr_runs() == g1, "drawn whole: \{rr_ninst()} / \{rr_runs()} vs \{n1} / \{g1}")
+  // and a pick then spreads as one reveal, never three frames
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(364.0)
+  t.frame_at(664.0)
+  rr_check(rr_ninst() <= 2 * n1 && rr_runs() <= 2 * g1, "one reveal's two at most: \{rr_ninst()} / \{rr_runs()}")
+  t.dispose()
+}
+
+test "reveal_from: a reveal in one window draws nothing of it in another" {
+  let dark = signals::signal(false)
+  let side_dark = signals::signal(false)
+  let t = Tester::tree(rr_tree(dark, 0xAA5533FFL), w=200.0, h=120.0, platform=0, time=0.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { rr_tree(side_dark, 0x22AA44FFL) })
+  let wid_b = window_open_here("secondary")
+  rr_check(wid_b > 0, "the second window opens")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  window_frame(wid_b, 200.0, 120.0, 2.0, 16.0)
+  let n1 = rr_ninst()
+  let (b1, _, _, _) = rr_in(wid_b)
+  rr_check(n1 >= 1 && b1 >= 1, "both draw: \{n1} / \{b1}")
+  // picked in the first window only
+  reveal_from(20.0, 20.0, dark=fn() { dark.get() })
+  dark.set(true)
+  // (as a change of the window's theme is: built whole)
+  t.stepped()
+  t.frame_at(32.0)
+  t.frame_at(332.0)
+  rr_check(reveal_spreading() && rr_ninst() == 2 * n1, "the first window spreads: \{rr_ninst()} vs \{n1}")
+  window_frame(wid_b, 200.0, 120.0, 2.0, 332.0)
+  let (b2, spreads_b, on_b, kept_b) = rr_in(wid_b)
+  rr_check(b2 == b1, "the second window draws itself alone: \{b2} vs \{b1}")
+  rr_check(!spreads_b && !on_b && kept_b == 0, "no reveal there, nothing kept there")
+  match window_tree_of(wid_b) {
+    Some(_) => {
+      let mut cut = false
+      in_window(wid_b, fn() { cut = reveal_layers(g()) is Some(_) })
+      rr_check(!cut, "the second window's tree not cut to the first's circle")
+    }
+    Option::None => rr_check(false, "the second window's tree")
+  }
+  // each window's own: the second picked while the first spreads, both spread, each its frame
+  in_window(wid_b, fn() {
+    reveal_from(10.0, 10.0, dark=fn() { side_dark.get() })
+    side_dark.set(true)
+    test_stepped()
+  })
+  window_frame(wid_b, 200.0, 120.0, 2.0, 348.0)
+  window_frame(wid_b, 200.0, 120.0, 2.0, 500.0)
+  let (b3, spreads_b3, _, kept_b3) = rr_in(wid_b)
+  rr_check(spreads_b3 && kept_b3 == b1 && b3 == 2 * b1, "the second spreads its own: \{b3}, kept \{kept_b3}")
+  t.frame_at(500.0)
+  rr_check(reveal_spreading() && rr_ninst() == 2 * n1 && g().reveal.floats == n1 * inst_size, "the first its own: \{rr_ninst()}")
+  t.dispose()
+}
