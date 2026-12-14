@@ -992,18 +992,26 @@ fn selected_words() -> String {
   if picked.all is Some((_, words, _)) {
     return words
   }
-  let spans : Array[SelSpan] = []
-  picked.spans.each(fn(k, s) {
-    if s.a < s.b {
-      let at = refresh_at(k, s.at, s.row_depth)
-      spans.push(SelSpan::{ ..s, at })
-    }
-  })
+  let spans = picked_copied_in_order()
   if spans.is_empty() {
     return ""
   }
-  collections::arr_sort_by(spans, fn(p, q) { order_cmp(p.at, q.at) })
-  copied_words(collections::arr_map(spans, fn(s) { (s.shape, utf16::clamped_view(s.text, start=s.a, end=s.b)) }))
+  copied_words(collections::arr_map(spans, fn(e) { (e.1.shape, utf16::clamped_view(e.1.text, start=e.1.a, end=e.1.b)) }))
+}
+
+///|
+/// What is picked with the pointer as it is copied, in the page's order: each paragraph with words picked, and each
+/// empty one lying between the first and the last of those, a blank line (copied_between); none where no words are.
+fn picked_copied_in_order() -> Array[(SelKey, SelSpan)] {
+  let spans : Array[(SelKey, SelSpan)] = []
+  picked.spans.each(fn(k, s) {
+    if s.a < s.b || s.text == "" {
+      let at = refresh_at(k, s.at, s.row_depth)
+      spans.push((k, SelSpan::{ ..s, at }))
+    }
+  })
+  collections::arr_sort_by(spans, fn(p, q) { order_cmp(p.1.at, q.1.at) })
+  copied_between(spans, fn(e) { e.1.a < e.1.b }, fn(e) { (e.1.shape, e.1.text) })
 }
 
 ///|
@@ -1545,7 +1553,10 @@ fn Ctx::select_to_changed(self : Ctx, raw_x : Double, raw_y : Double) -> Bool {
     }
     let a = imax(0, imin(a, n))
     let b = imax(a, imin(b, n))
-    if a < b || k == picked.from.base {
+    // (an empty paragraph between the ends kept, a blank line as it is copied: picked_copied_in_order; dragged back
+    // over, no longer between them, let go)
+    let between = n == 0 && order_cmp(s.at, lo.at) > 0 && order_cmp(s.at, hi.at) < 0
+    if a < b || between || k == picked.from.base {
       spans.set(k, SelSpan::{ ..s, a, b })
     }
   })

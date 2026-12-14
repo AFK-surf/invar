@@ -336,7 +336,8 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
   let new_spans : collections::OrderedMap[SelKey, SelSpan] = collections::ordered_map_new()
   // Retain off-screen spans only when confirmed to belong to the target `ofs` (or the same scope when `ofs` is empty).
   picked.spans.each(fn(k, s) {
-    if s.a >= s.b {
+    // (an empty paragraph scrolled away between those picked kept: a blank line as it is copied)
+    if s.a >= s.b && s.text != "" {
       return
     }
     let keep = if !ofs.is_empty() {
@@ -362,15 +363,25 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
       new_spans.set(k, { let base_1 : SelSpan = s; SelSpan::{ a: 0, b: utf16::len(s.text), text: base_1.text, at: refresh_at(k, s.at, s.row_depth), row_depth: base_1.row_depth, of: base_1.of, shape: base_1.shape, runs: base_1.runs } })
     }
   })
+  // (its ends on the first and the last paragraph with words, where their handles stand: an empty one at either end
+  // has none to show; empty ones between kept, blank lines as it is copied)
   let mut first = laid[0]
   let mut last = laid[0]
+  let mut worded = false
   for t in laid {
     new_spans.set(t.base, SelSpan::{ a: 0, b: utf16::len(t.text), text: t.text, at: t.at, row_depth: t.row_depth, of: t.of, shape: t.shape, runs: t.runs })
-    if order_cmp(t.at, first.at) < 0 {
+    let has = t.text != ""
+    if has && !worded {
       first = t
-    }
-    if order_cmp(t.at, last.at) > 0 {
       last = t
+      worded = true
+    } else if has || !worded {
+      if order_cmp(t.at, first.at) < 0 {
+        first = t
+      }
+      if order_cmp(t.at, last.at) > 0 {
+        last = t
+      }
     }
   }
   picked.spans = new_spans
