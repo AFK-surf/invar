@@ -260,7 +260,7 @@ fn dp_verify_tree(t : Tree, label : String) -> Unit {
     },
     draws_at=fn(at, _, _) {
       let n = t.nodes[at]
-      n.look.words != "" || n.hosted()
+      n.words != "" || n.hosted()
     },
   )
   dp_assert(ihi == ref_ih.length(), label + ": each_drawn_id_hosted count mismatch")

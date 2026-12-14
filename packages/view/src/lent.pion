@@ -227,7 +227,7 @@ fn view_shown_across_walk(but_cap : Option[View], foot_cap : Double, hi_cap_1 : 
   for k in n.kids() {
     view_shown_across_walk(but_cap, foot_cap, hi_cap_1, left_cap, lo_cap, right_cap, self_cap, top_cap_1, k)
   }
-  let shows = n.look.words != "" ||
+  let shows = n.words != "" ||
   n.look.extra_part.runs.length() > 0 ||
   n.look.extra_part.rects.length() > 0 ||
   n.look.extra_part.shapes.length() > 0 ||

@@ -40,6 +40,11 @@ test "view node compact: each packed count of a node is written alone, the -1 de
   let t = Tree::new(fn(root : View) { held.push(root.box(fn(_) { })) })
   let n = t.nodes[held[0].at]
   compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1 && n.drag_said() == 0, "made")
+  let at = held[0].at
+  compact_check(n.self_at() == at && n.draw_id() == held[0].id(), "its own index beside its inputs")
+  // (scroll_held is its extra input part's: -1 written where it has none makes none)
+  n.set_scroll_held(-1)
+  compact_check(!n.input.is_owned() && !n.input.extra_owned(), "scroll_held -1 makes no input part")
   for v in compact_ints {
     n.set_own_rev(0)
     n.set_walked_gen(-1)
@@ -49,9 +54,9 @@ test "view node compact: each packed count of a node is written alone, the -1 de
     compact_check(n.walked_gen() == v && n.own_rev() == v, "walked_gen \{v}")
     n.set_scroll_held(-1)
     n.set_inputs_in(v)
-    compact_check(n.inputs_in() == v && n.scroll_held() == -1, "inputs_in \{v} beside scroll_held -1")
+    compact_check(n.inputs_in() == v && n.scroll_held() == -1 && n.self_at() == at, "inputs_in \{v} beside self_at")
     n.set_scroll_held(v)
-    compact_check(n.inputs_in() == v && n.scroll_held() == v, "scroll_held \{v}")
+    compact_check(n.inputs_in() == v && n.scroll_held() == v && n.self_at() == at, "scroll_held \{v} apart from inputs_in")
     n.set_unwalked_from(-1)
     n.set_drag_said(v)
     compact_check(n.unwalked_from() == -1 && n.drag_said() == v, "drag_said \{v} beside unwalked_from -1")
@@ -197,10 +202,11 @@ test "view node compact: the marks are counted where they were (out, inert, host
   shown.set(true)
   t.frame(200.0, 200.0, now=32.0)
   let again = ids[ids.length() - 1]
-  compact_check(again.at == id.at && again.gen != id.gen && n.draw_id == again, "the same slot made again")
+  compact_check(again.at == id.at && again.gen != id.gen && n.draw_id() == again, "the same slot made again")
   compact_check(!n.out() && !n.inert() && !n.hosted() && !n.leave_told() && !n.coming() && !n.slot(), "marks wiped")
   compact_check(!n.boxes_due() && !n.look_due() && n.left_at() < 0.0, "due marks wiped")
   compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1, "counts as made")
+  compact_check(n.self_at() == id.at && n.words == "old", "its own index kept, its words its new node's")
   compact_check(n.content is None && n.motion.scroll_off is None && n.drawn_box() == zero4 && n.owner is None, "nothing of the old node")
   compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "nothing counted for the new one")
   t.dispose()

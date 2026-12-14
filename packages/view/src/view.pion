@@ -73,19 +73,19 @@ impl collections::MapKey for NodeId {
 }
 
 ///|
-/// What a node is drawn as, kept by the node: its ground (0: none), its words and their ink, how opaque, and how far it
-/// is drawn off where it is laid out (what it holds drawn off with it).
+/// What a node is drawn as, kept by the node: its ground (0: none), the ink and look of its words (the words themselves
+/// its node's: Node::words), how opaque, and how far it is drawn off where it is laid out (what it holds drawn off with
+/// it).
 
 #derive(Eq)
 pub struct Look {
   pub mut ground : Int64
   pub mut ink : Int64
-  pub mut words : String
   pub mut words_look : WordsLook
   pub mut edge : (Double, Int64)
-  // (whether it is a node's own, false only in `default_look` (Node::look_mut), and its yes-or-no looks: Look::clips
-  // and the others, one bit each in bits 0..7; Look::words_tabular in bits 8..9 (0 none, 1 Some(false), 2 Some(true));
-  // Look::words_face, signed, in bits 32..63: nine words in all, one 96-byte block)
+  // (whether it is a node's own, false only in `default_look` and `theme_ink_look` (Node::look_mut), and its yes-or-no
+  // looks: Look::clips and the others, one bit each in bits 0..7; Look::words_tabular in bits 8..9 (0 none,
+  // 1 Some(false), 2 Some(true)); Look::words_face, signed, in bits 32..63: eight words in all, one 96-byte block)
   priv mut bits : Int64
   pub mut radius : Double
   pub mut alpha : Double
@@ -182,14 +182,14 @@ pub fn Content::draws(self : Content) -> Bool {
 ///|
 /// Whether what a node looks as draws anything of its own, as its content says it (Content::draws), or words of its own (its
 /// runs, what is drawn of its words): Content's `draws_any`.
-fn look_draws_any(l : Look, hosted : Bool, ring : (Double, Double, Int64)) -> Bool {
+fn look_draws_any(l : Look, words : String, hosted : Bool, ring : (Double, Double, Int64)) -> Bool {
   (l.ground & 0xFFL) != 0L ||
   (l.ground_over() & 0xFFL) != 0L ||
   (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
   ring.0 < 0.0 ||
   (ring.0 > 0.0 && (ring.2 & 0xFFL) != 0L) ||
   l.image_part().image is Some(_) ||
-  l.words != "" ||
+  words != "" ||
   !l.extra_part.rects.is_empty() ||
   !l.extra_part.shapes.is_empty() ||
   !l.extra_part.lines.is_empty() ||
@@ -334,8 +334,9 @@ pub struct Node {
   priv mut look : Look
   priv mut kids_raw : Array[Int]
   priv mut owner : Option[signals::ReactiveNode]
-  // (two 32-bit counts to a word each, low then high: pack_i32_pair)
-  priv mut inputs_scroll : Int64
+  // (two 32-bit counts to a word each, low then high: pack_i32_pair; here how many inputs it holds low, its own index in
+  // the pool high, Node::self_at and Node::draw_id)
+  priv mut inputs_self_at : Int64
   priv mut unwalked_drag : Int64
   priv mut revs_ds : Int64
   priv mut revs_wk : Int64
@@ -348,7 +349,9 @@ pub struct Node {
   priv mut lh : Double
   // (whether it lives (Node::is_live) one of these marks: node_live)
   priv mut draw_flags : Int64
-  priv mut draw_id : NodeId
+  // (the words it draws: View::words, "" for none; kept here, not in its Look, so a node that only says words makes no
+  // Look of its own)
+  priv mut words : String
   priv mut content : Option[Content]
   // what few nodes have, each part made as it is first written (Node::input_mut and the others) and read
   // as its defaults until then (Node::input: no_node_input), so a node is one slab object of what every node reads;
@@ -1609,7 +1612,6 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       self.perf_slot_recycled(i)
       let n = self.nodes[i]
       n.set_gen(n.gen() + 1)
-      n.draw_id = NodeId::{ at: i, gen: n.gen() }
       // a dead slot's marks wiped uncounted before it lives again (zz_invar_hit_hot.pion)
       n.hot_marks_reborn()
       n.flex = flex::Node::new()
@@ -1618,9 +1620,9 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
       n.set_slot(false)
       n.set_boxes_due(false)
       self.drawn_clear_set(n, Option::None)
-      n.set_inputs_in(0)
+      n.inputs_self_at = pack_i32_pair(0, i)
+      n.words = ""
       self.perf.inputs_rev = self.perf.inputs_rev + 1
-      n.set_scroll_held(-1)
       n.set_drawn_rev(0)
       n.set_said_rev(0)
       n.set_words_rev(0)
@@ -1665,7 +1667,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         look: default_look,
         kids_raw: no_kids,
         owner: Option::None,
-        inputs_scroll: pack_i32_pair(0, -1),
+        inputs_self_at: pack_i32_pair(0, self.nodes.length()),
         unwalked_drag: pack_i32_pair(-1, 0),
         revs_ds: 0L,
         revs_wk: 0L,
@@ -1676,7 +1678,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         lw: 0.0,
         lh: 0.0,
         draw_flags: draw_box_stale | node_live,
-        draw_id: NodeId::{ at: self.nodes.length(), gen: 0 },
+        words: "",
         content: Option::None,
         input: no_node_input,
         motion: no_node_motion,
@@ -5376,13 +5378,13 @@ fn View::apply_padding(self : View, l : Double, t : Double, r : Double, b : Doub
   // (whether its words are set in less than its box, Look::words_framed: the one way a node of the tree is padded)
   let inset = l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0
   n.set_look_words_inset(inset)
-  if inset && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+  if inset && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
     self.tree.words_padded_track(self.at)
   }
   self.tree.soft_min_applied(self.at)
   // (its own words drawn where its padding now leaves them, though its box and its content's width stay as they were:
   // the left and right padding traded in a box of a fixed width)
-  if moved && n.placed() && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+  if moved && n.placed() && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
     self.tree.look_marked_at(self.at)
   }
 }
@@ -6530,7 +6532,7 @@ pub fn View::words_middle(self : View, into on : Live[Bool], loc~ : String = "")
     let n = self.tree.nodes[self.at]
     let was = n.look.words_middle()
     n.set_look_words_middle(on)
-    if on && (n.look.words != "" || !n.look.extra_part.runs.is_empty()) {
+    if on && (n.words != "" || !n.look.extra_part.runs.is_empty()) {
       self.tree.words_padded_track(self.at)
     }
     self.words_told()
@@ -7773,7 +7775,7 @@ fn draws_of(n : Node) -> Bool {
   (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
   (l.extra_part.ring.0 > 0.0 && (l.extra_part.ring.2 & 0xFFL) != 0L) ||
   l.image_part().image is Some(_) ||
-  l.words != "" ||
+  n.words != "" ||
   !l.extra_part.runs.is_empty() ||
   !l.extra_part.rects.is_empty() ||
   !l.extra_part.shapes.is_empty() ||
@@ -7786,7 +7788,7 @@ fn draws_of(n : Node) -> Bool {
 /// Whether node `n` draws its words and nothing else of its own (draws_of's).
 fn words_alone(n : Node) -> Bool {
   let l = n.look
-  (l.words != "" || !l.extra_part.runs.is_empty()) &&
+  (n.words != "" || !l.extra_part.runs.is_empty()) &&
   (l.ground & 0xFFL) == 0L &&
   !(l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) &&
   l.image_part().image is Option::None &&
@@ -8058,7 +8060,7 @@ fn Tree::grown_cut_at(self : Tree, at : Int) -> Double {
   let n = self.nodes[at]
   let less = n.motion.flip_in.1
   if less > 0.0 &&
-  (utf16::len(n.look.words) > 0 ||
+  (utf16::len(n.words) > 0 ||
     n.look.extra_part.runs.length() > 0 ||
     n.look.image_part().image is Some(_) ||
     n.look.extra_part.shapes.length() > 0) &&
@@ -9440,7 +9442,7 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         let (mw, mh) = tree.with_measuring_words(at, fn() {
           // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
           let (mw, mh) = if look.extra_part.runs.is_empty() {
-            (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(look.words, look.words_look, offered, scale)
+            (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(nd.words, look.words_look, offered, scale)
           } else {
             (if look.words_breaks() { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
               look.extra_part.runs,
@@ -9463,7 +9465,7 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
           nd.motion.shorter.length() > 0 &&
           wm == .AtMost &&
           mw > offered + 0.5 {
-            (tree.by_host.measure_shorter)(look.words, nd.motion.shorter, look.words_look, offered, scale)
+            (tree.by_host.measure_shorter)(nd.words, nd.motion.shorter, look.words_look, offered, scale)
           } else {
             mw
           }
@@ -12542,7 +12544,8 @@ pub fn View::owned_count(self : View) -> Int {
 fn Node::let_go_held(self : Node) -> Unit {
   self.clear_content()
   self.draw_flags = self.draw_flags & node_held_flags.lnot()
-  if self.look.owned() { self.look = default_look }
+  self.words = ""
+  if !physical_equal(self.look, default_look) { self.look = default_look }
   if self.motion.is_owned() { self.motion = no_node_motion }
   if self.input.is_owned() { self.input = no_node_input }
   if self.life.owned() { self.life = no_node_life }
@@ -18616,7 +18619,7 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   }
   let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
-  let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
+  let one_line = (n.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
   // (its kind and number, as a Style keeps them: nothing boxed; what is said of it, else none)
   let within = ((one_line || n.input.bit(input_cut)) && in_column && st.width_kind() == flex::LEN_AUTO) || n.motion.max_w_within()
   let mut max_k = flex::LEN_AUTO
@@ -18730,7 +18733,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
   let soft = if ineligible {
     Double::from_bits(0x7ff8000000000000L)
-  } else if (n.look.words != "" || !n.look.extra_part.runs.is_empty()) &&
+  } else if (n.words != "" || !n.look.extra_part.runs.is_empty()) &&
   !n.look.words_look.wrap &&
   !n.flex.holds_in_flow() {
     // (one-line words holding only what lies over them, a line under a link, a caret: laid out by their words, flex's
@@ -18901,7 +18904,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
       }
       let cut_least = if c_synced {
         cs.cut_least()
-      } else if c.input.bit(input_cut) && !c.look.words_look.wrap && (c.look.words != "" || !c.look.extra_part.runs.is_empty()) {
+      } else if c.input.bit(input_cut) && !c.look.words_look.wrap && (c.words != "" || !c.look.extra_part.runs.is_empty()) {
         flex::cut_kept_ems * c.look.words_look.size * signals::untracked(fn() { self.words_scale_at(ci) })
       } else {
         0.0 / 0.0
@@ -19124,7 +19127,7 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   }
   let mut shown : Option[String] = Option::None
   // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
-  if n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
+  if n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap && !fits(n.words) {
     if n.motion.shorter.length() > 0 {
       shown = Some(n.motion.shorter[n.motion.shorter.length() - 1])
       for alt in n.motion.shorter {
@@ -19133,8 +19136,8 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
           break
         }
       }
-    } else if n.input.bit(input_cut_middle) && n.look.words != "" {
-      shown = Some(words_middle_cut(n.look.words, fits))
+    } else if n.input.bit(input_cut_middle) && n.words != "" {
+      shown = Some(words_middle_cut(n.words, fits))
     }
   }
   if shown != n.look.words_drawn() {
@@ -19363,7 +19366,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   }
   if went {
     self.work.composed = self.work.composed + 1
-    self.composed.push(n.draw_id)
+    self.composed.push(n.draw_id())
   }
   if sized || n.look_due() {
     self.made_again_inner(at, (went || sized) && came)
@@ -19389,13 +19392,13 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     }
   }
   n.set_look_due(false)
-  let id = n.draw_id
+  let id = n.draw_id()
   self.work.instances = self.work.instances + 1
   self.draws_rev = self.draws_rev + 1
   let focused = n.look.extra_part.focus_ring is Some(_) && self.focused == Some(id) && self.focus_visible
   let ring = if focused { n.look.extra_part.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
   // a gradient or inset shadows over a box draw even where it has no ground of its own
-  let draws = look_draws_any(n.look, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
+  let draws = look_draws_any(n.look, n.words, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
   let clips_way = if n.motion.clips_said {
     if n.motion.clips_down { 1 } else { 0 }
@@ -20006,7 +20009,7 @@ pub fn Tree::each_drawn_placed_fault(
       let fw = n.flex.width
       let fh = n.flex.height
       if !n.placed() || (n.lw - fw).abs() > placed_fault_tolerance || (n.lh - fh).abs() > placed_fault_tolerance {
-        f(n.draw_id, n.placed(), n.lw, n.lh, fw, fh)
+        f(n.draw_id(), n.placed(), n.lw, n.lh, fw, fh)
         let o_len = self.order.length()
         if o_len < cur_len {
           cur_len = o_len
@@ -21314,7 +21317,7 @@ fn node_unfolded_with_turn(
         ext.ring
       }
       Drawn::{
-        id: n.draw_id,
+        id: n.draw_id(),
         x: x,
         y: y,
         w: n.lw * s,
@@ -21322,7 +21325,7 @@ fn node_unfolded_with_turn(
         alpha: a,
         ground: blend_ground(look.ground, look.ground_over()),
         ink: look.ink,
-        words: look.words,
+        words: n.words,
         rects: ext.rects,
         shapes: ext.shapes,
         lines: ext.lines,
@@ -21411,7 +21414,7 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
         out.push(unfolded_with_turn(c, x, y, a, s, dh, c.radius, c.corners, turn, turn_drawn))
       }
       None => {
-        let id = n.draw_id
+        let id = n.draw_id()
         let look = n.look
         let ext = look.extra_part
         let alive = n.is_live() && n.gen() == id.gen
@@ -21524,7 +21527,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         }
       }
       None => {
-        let id = n.draw_id
+        let id = n.draw_id()
         let look = n.look
         let ext = look.extra_part
         let alive = n.is_live() && n.gen() == id.gen
@@ -21616,7 +21619,7 @@ pub fn Tree::each_drawn_held_box(
         )
       }
       None => {
-        let id = n.draw_id
+        let id = n.draw_id()
         let look = n.look
         let ext = look.extra_part
         let alive = n.is_live() && n.gen() == id.gen
@@ -21631,7 +21634,7 @@ pub fn Tree::each_drawn_held_box(
           x, y, n.lw * s, dh, a, s,
           blend_ground(look.ground, look.ground_over()), look.edge.0, look.edge.1, look.radius * s, corners,
           ext.glass, look.clips(), n.hosted(),
-          look.words, look.words_look, look.words_breaks(), look.ink,
+          n.words, look.words_look, look.words_breaks(), look.ink,
         )
       }
     }
@@ -21654,7 +21657,7 @@ pub fn Tree::each_drawn_scaled_box(
       let n = nodes[node_at]
       match n.content {
         Some(c) => f(c.id, x, y, c.w, c.h, a, s, c.hosted)
-        None => f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted())
+        None => f(n.draw_id(), x, y, n.lw, n.lh, a, s, n.hosted())
       }
       false
     },
@@ -21718,8 +21721,8 @@ pub fn Tree::each_drawn_audit_box(
       }
       None => {
         let look = n.look
-        let has_text = (look.words != "" && text_has_non_blank(look.words)) || (!look.extra_part.runs.is_empty() && runs_have_non_blank(look.extra_part.runs))
-        f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted(), has_text)
+        let has_text = (n.words != "" && text_has_non_blank(n.words)) || (!look.extra_part.runs.is_empty() && runs_have_non_blank(look.extra_part.runs))
+        f(n.draw_id(), x, y, n.lw, n.lh, a, s, n.hosted(), has_text)
       }
     }
     false
@@ -21760,9 +21763,9 @@ pub fn Tree::each_drawn_words_scaled(
       }
       None => {
         let look = n.look
-        let id = n.draw_id
-        if look.words != "" || extra_id(id) {
-          f(id, x, y, n.lw, n.lh, a, s, look.words, look.words_look, look.words_breaks())
+        let id = n.draw_id()
+        if n.words != "" || extra_id(id) {
+          f(id, x, y, n.lw, n.lh, a, s, n.words, look.words_look, look.words_breaks())
         }
       }
     }
@@ -21784,7 +21787,7 @@ pub fn Tree::each_drawn_id_hosted(
       let n = nodes[node_at]
       match n.content {
         Some(c) => f(c.id, a, c.hosted)
-        None => f(n.draw_id, a, n.hosted())
+        None => f(n.draw_id(), a, n.hosted())
       }
     },
     draws_at?=draws_at,
@@ -21924,7 +21927,7 @@ fn Tree::laid_held_toward_at(self : Tree, wanted_at : (Int) -> Bool) -> Array[(D
     // No selected descendant, and no emitted holder to share a rectangle with.
     if holder < 0 || at_out[holder] < 0 { return true }
     let (hd, _, _) = out[at_out[holder]]
-    let (lx, ly) = self.laid_origin(self.nodes[at].draw_id).unwrap_or((x, y))
+    let (lx, ly) = self.laid_origin(self.nodes[at].draw_id()).unwrap_or((x, y))
     (hd.x - lx).abs() > 0.5 ||
     (hd.y - ly).abs() > 0.5 ||
     (hd.w - w).abs() > 0.5 ||

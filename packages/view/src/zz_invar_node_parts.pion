@@ -327,19 +327,37 @@ fn Node::set_own_rev(self : Node, v : Int) -> Unit {
 }
 
 fn Node::inputs_in(self : Node) -> Int {
-  unpack_lo(self.inputs_scroll)
+  unpack_lo(self.inputs_self_at)
 }
 
 fn Node::set_inputs_in(self : Node, v : Int) -> Unit {
-  self.inputs_scroll = pack_set_lo(self.inputs_scroll, v)
+  self.inputs_self_at = pack_set_lo(self.inputs_self_at, v)
 }
 
+///|
+/// Its own index in the pool, written as its slot is made (Tree::made) and never changed.
+fn Node::self_at(self : Node) -> Int {
+  unpack_hi(self.inputs_self_at)
+}
+
+///|
+/// The id it is drawn as: its own index and generation (what Content::id is made with).
+fn Node::draw_id(self : Node) -> NodeId {
+  NodeId::{ at: unpack_hi(self.inputs_self_at), gen: self.gen() }
+}
+
+///|
+/// The index of the one node it holds and scrolls (View::scrolls), -1 for none: kept in its extra input part, as only
+/// scrollers say it.
 fn Node::scroll_held(self : Node) -> Int {
-  unpack_hi(self.inputs_scroll)
+  self.input.extra.scroll_held
 }
 
 fn Node::set_scroll_held(self : Node, v : Int) -> Unit {
-  self.inputs_scroll = pack_set_hi(self.inputs_scroll, v)
+  if self.input.extra.scroll_held == v {
+    return
+  }
+  self.input_extra_mut().scroll_held = v
 }
 
 fn Node::unwalked_from(self : Node) -> Int {
@@ -499,7 +517,7 @@ fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
 fn Node::drawn_id(self : Node) -> NodeId {
   match self.content {
     Some(c) => c.id
-    Option::None => self.draw_id
+    Option::None => self.draw_id()
   }
 }
 
@@ -536,12 +554,12 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     ext.ring
   }
   Content::{
-    id: n.draw_id,
+    id: n.draw_id(),
     w: n.lw,
     h: n.lh,
     ground: blend_ground(n.look.ground, n.look.ground_over()),
     ink: n.look.ink,
-    words: n.look.words,
+    words: n.words,
     words_drawn: n.look.words_drawn(),
     rects: ext.rects,
     shapes: ext.shapes,
@@ -993,13 +1011,17 @@ fn Look::extra_mut(self : Look) -> LookExtra {
 // arrays are never changed in place either (each set anew), so a look made from it may share them.
 let default_look : Look = Look::fresh()
 
+// kept across runs, never written: how every node looks that says only its words in the theme's ink (View::words at
+// its defaults), shared as default_look is and differing from it in its ink alone (Node::set_look_ink), so such a node
+// makes no look of its own either
+let theme_ink_look : Look = Look::{ ..Look::fresh(), ink: ink_theme }
+
 ///|
 /// How a node looks that says nothing of how it looks, made anew.
 fn Look::fresh() -> Look {
   Look::{
     ground: 0L,
     ink: 0L,
-    words: "",
     words_look: words_plain,
     edge: (0.0, 0L),
     bits: 0L,
@@ -1010,12 +1032,14 @@ fn Look::fresh() -> Look {
 }
 
 ///|
-/// Its own look to write into (how it is drawn), made from `default_look` the first time it is written.
+/// Its own look to write into (how it is drawn), made from the shared one it reads (`default_look` or
+/// `theme_ink_look`) the first time it is written.
 fn Node::look_mut(self : Node) -> Look {
   if !self.look.owned() {
     // (its padding's mark, kept in its flags while it had no Look of its own, taken into the one made)
     let inset = if self.draw_flag(node_words_inset) { look_words_inset } else { 0L }
-    let l = Look::{ ..default_look, bits: default_look.bits | look_owned | inset }
+    let shared = self.look
+    let l = Look::{ ..shared, bits: shared.bits | look_owned | inset }
     self.look = l
     l
   } else {
@@ -1100,6 +1124,8 @@ struct NodeInputExtra {
   mut takes_units : Array[(signals::Computed[Array[(Double, Double, Double, Double)]], Double, Double, Double)]
   mut takes_ver : Option[signals::Signal[Int]]
   mut drag_end : Option[() -> Unit]
+  // (the index of the one node it holds and scrolls, -1 for none: Node::scroll_held)
+  mut scroll_held : Int
 }
 
 ///|
@@ -1149,6 +1175,7 @@ fn NodeInputExtra::new() -> NodeInputExtra {
     takes_units: [],
     takes_ver: Option::None,
     drag_end: Option::None,
+    scroll_held: -1,
   }
 }
 
@@ -1858,7 +1885,8 @@ fn NodeInputExtra::holds_defaults(self : NodeInputExtra) -> Bool {
   self.takes is Option::None &&
   self.takes_units.length() == 0 &&
   self.takes_ver is Option::None &&
-  self.drag_end is Option::None
+  self.drag_end is Option::None &&
+  self.scroll_held == -1
 }
 
 ///|
@@ -2075,7 +2103,24 @@ fn shared_defaults_intact() -> Bool {
   !no_look_image.owned &&
   no_look_image.holds_defaults() &&
   default_look == pristine_look &&
+  theme_ink_look_intact() &&
   default_look_extra.holds_defaults()
+}
+
+///|
+/// Whether theme_ink_look is as it was made (shared_defaults_intact): default_look's but for its ink, read field by
+/// field, its words' look and extra part the very ones a fresh look shares (no deep compare each layout).
+fn theme_ink_look_intact() -> Bool {
+  let l = theme_ink_look
+  l.ink == ink_theme &&
+  l.ground == 0L &&
+  l.bits == 0L &&
+  l.edge.0 == 0.0 &&
+  l.edge.1 == 0L &&
+  l.radius == 0.0 &&
+  l.alpha == 1.0 &&
+  physical_equal(l.words_look, words_plain) &&
+  physical_equal(l.extra_part, default_look_extra)
 }
 
 ///|
@@ -2131,8 +2176,9 @@ fn shared_defaults_mended() -> String {
     no_look_image.mend_from(LookImage::{ ..pristine_look_image_new(), owned: false })
     out.push("look image")
   }
-  if default_look != pristine_look {
+  if default_look != pristine_look || !theme_ink_look_intact() {
     default_look.mend_from(Look::fresh())
+    theme_ink_look.mend_from(Look::{ ..Look::fresh(), ink: ink_theme })
     out.push("look")
   }
   if !default_look_extra.holds_defaults() {
@@ -2886,7 +2932,8 @@ fn Node::set_near_rest(self : Node, v : Double) -> Unit {
 
 // ---------------------------------------------------------------------------------------------------------------
 // How it looks written where the value may be what every node starts with: into its own look, or a look made only
-// for what is not that (a node told the default of how it looks shares default_look still).
+// for what is not that (a node told the default of how it looks shares default_look still, or theme_ink_look where
+// its ink is the theme's: Node::set_look_ink).
 // ---------------------------------------------------------------------------------------------------------------
 
 ///|
@@ -3177,9 +3224,16 @@ fn Node::set_look_ink(self : Node, v : Int64) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.ink = v
-  } else if v != default_look.ink {
+  } else if v != self.look.ink {
     self.preserve_content()
-    self.look_mut().ink = v
+    // (the two shared looks differ in their ink alone: either ink of theirs read from the one that holds it)
+    if v == ink_theme {
+      self.look = theme_ink_look
+    } else if v == default_look.ink {
+      self.look = default_look
+    } else {
+      self.look_mut().ink = v
+    }
   }
 }
 
@@ -3403,13 +3457,11 @@ fn Node::set_look_turn_drawn(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_words(self : Node, v : String) -> Unit {
-  if self.look.owned() {
-    self.preserve_content()
-    self.look.words = v
-  } else if v != default_look.words {
-    self.preserve_content()
-    self.look_mut().words = v
+  if self.words == v {
+    return
   }
+  self.preserve_content()
+  self.words = v
 }
 
 ///|
@@ -3729,6 +3781,7 @@ fn NodeInputExtra::mend_from(self : NodeInputExtra, d : NodeInputExtra) -> Unit 
   self.takes_units = d.takes_units
   self.takes_ver = d.takes_ver
   self.drag_end = d.drag_end
+  self.scroll_held = d.scroll_held
 }
 
 ///|
@@ -3837,7 +3890,6 @@ fn LookImage::mend_from(self : LookImage, d : LookImage) -> Unit {
 fn Look::mend_from(self : Look, d : Look) -> Unit {
   self.ground = d.ground
   self.ink = d.ink
-  self.words = d.words
   self.words_look = d.words_look
   self.edge = d.edge
   self.bits = d.bits

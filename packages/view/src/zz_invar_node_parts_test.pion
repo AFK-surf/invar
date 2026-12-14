@@ -200,7 +200,10 @@ test "node parts: many lives of a slot in any order read as made anew each time"
       if !m.is_live() { continue }
       // (a plain box made again into any slot: nothing of what the slot held before)
       if !m.look.owned() {
-        debug_assert(physical_equal(m.look, default_look), "a look not its own is the shared one")
+        debug_assert(
+          physical_equal(m.look, default_look) || (m.words != "" && physical_equal(m.look, theme_ink_look)),
+          "a look not its own is the shared one",
+        )
       }
       if !m.input.is_owned() {
         debug_assert(m.input.on_press is Option::None, "no press left from a slot's last life")

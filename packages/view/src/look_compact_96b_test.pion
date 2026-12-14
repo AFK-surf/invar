@@ -1,4 +1,5 @@
-// What a look holds in place: nine words (one 96-byte block), the rest in its LookExtra, shared until said.
+// What a look holds in place: eight words (one 96-byte block), the rest in its LookExtra, shared until said; the words
+// it draws are its node's (Node::words).
 
 fn compact_tree(make : (View) -> Unit) -> Tree {
   let t = Tree::new(fn(root : View) {
@@ -29,11 +30,10 @@ let compact_flag_bits : Array[Int64] = [
   look_words_rtl, look_words_trim, look_words_optical_ink,
 ]
 
-test "look compact: nine words in place, every one named (a field added or taken away fails to build here)" {
+test "look compact: eight words in place, every one named (a field added or taken away fails to build here)" {
   let l = Look::{
     ground: 0L,
     ink: 0L,
-    words: "",
     words_look: words_plain,
     edge: (0.0, 0L),
     bits: 0L,
@@ -41,7 +41,7 @@ test "look compact: nine words in place, every one named (a field added or taken
     alpha: 1.0,
     extra_part: default_look_extra,
   }
-  debug_assert(l == Look::fresh() && l == pristine_look, "the nine in place are the whole look")
+  debug_assert(l == Look::fresh() && l == pristine_look, "the eight in place are the whole look")
   debug_assert(physical_equal(Look::fresh().extra_part, default_look_extra), "a fresh look shares the extra part")
   debug_assert(default_look_extra.holds_defaults() && pristine_look_extra.holds_defaults(), "shared extras hold defaults")
   debug_assert(physical_equal(default_look_extra.image_part, no_look_image), "shared extra draws no picture")

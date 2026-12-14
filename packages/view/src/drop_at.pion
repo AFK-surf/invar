@@ -36,7 +36,7 @@ fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
       ring.0 < 0.0 ||
       (ring.0 > 0.0 && (ring.2 & 0xFFL) != 0L) ||
       l.image_part().image is Some(_) ||
-      l.words != "" ||
+      n.words != "" ||
       !ext.rects.is_empty() ||
       !ext.shapes.is_empty() ||
       !ext.lines.is_empty() ||
