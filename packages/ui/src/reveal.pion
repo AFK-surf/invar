@@ -21,7 +21,8 @@ import "hostapi"
 /// was asked and when it set out (-1: not yet), what moves it; while it spreads, the frame's two layers (the window as
 /// it was, as it is: -1 none) and the window's size, the circle's reach worked out from it as it is painted
 /// (reveal_reach); whether the frame painted last drew the window as it was again, or its picture (reveal_from: that
-/// frame is two).
+/// frame is two); the frame (`frame_serial`) that last painted the picture, and the pictures let go while a frame
+/// presented may still draw them, each with the frame that painted it last (released once a later one is presented).
 struct Reveal {
   mut on : Bool
   mut insts : FixedArray[Float]
@@ -41,6 +42,8 @@ struct Reveal {
   mut snap : Option[FrameSnapshot]
   mut snap_frame : Int
   mut snap_clock : Double
+  mut snap_painted_serial : Int
+  retired_snaps : Array[(FrameSnapshot, Int)]
 }
 
 ///|
@@ -65,22 +68,44 @@ fn reveal_new() -> Reveal {
     snap: Option::None,
     snap_frame: -1,
     snap_clock: -1.0,
+    snap_painted_serial: -1,
+    retired_snaps: [],
   }
 }
 
 ///|
 fn reveal_reset(reveal : Reveal) -> Unit {
   reveal_drop(reveal)
+  // (the run or its window is over: no frame presented will draw the pictures let go before, none left behind)
+  for entry in reveal.retired_snaps {
+    entry.0.release()
+  }
+  reveal.retired_snaps.clear()
+  reveal.snap_painted_serial = -1
   reveal.replayed = false
 }
 
 ///|
 fn reveal_drop(reveal : Reveal) -> Unit {
-  // (the window as it was kept on the GPU, if it was: let go with it, never left behind)
+  // (the window as it was kept on the GPU, if it was: let go with it, never left behind. A picture a frame painted is
+  // still drawn by that frame's instances, which may be the last presented and not yet drawn (a scripted tap, or a
+  // press read between frames, asks a new reveal once the frame is presented and before the host has drawn it), or the
+  // last presented while the window's frames are not (hidden: what a new picture is drawn of, reveal_from): its
+  // texture kept till a frame painted after it is presented (Ctx::reveal_presented). Let go in the frame that painted
+  // it, the next asked for; let go as a later frame is built, that frame presents it. One never painted goes at once)
   match reveal.snap {
     Some(s) => {
+      let painted = reveal.snap_painted_serial
       reveal.snap = Option::None
-      s.release()
+      reveal.snap_painted_serial = -1
+      if painted >= 0 && s.is_live() {
+        reveal.retired_snaps.push((s, painted))
+        if painted == frame_serial.v {
+          frame_watch_of().touch()
+        }
+      } else {
+        s.release()
+      }
     }
     Option::None => ()
   }
@@ -371,10 +396,42 @@ fn Ctx::reveal_snapshot_paint(self : Ctx) -> Unit {
       let r = if reveal.start < 0.0 { 0.0 } else { reveal_reach(reveal, self.now()) }
       // (the frame drew the window as it was: asked again and the picture not drawn anew, it is not kept as instances)
       reveal.replayed = true
+      reveal.snap_painted_serial = frame_serial.v
       self.emit_reveal_snapshot_quad(snap, reveal.w, reveal.h, reveal.x, reveal.y, r)
     }
     Option::None => ()
   }
+}
+
+///|
+/// A frame presented (on_frame_body, after h_present; `looks_alone`: a frame of the looks alone, which draws again the
+/// instances kept of one painted before): the pictures let go while a frame presented still drew them (reveal_drop)
+/// released once a frame painted after the one that painted each last is presented, whose instances, all a host still
+/// draws and what a new picture is drawn of, no longer hold them. A frame of the looks alone draws the picture kept as the frame it was kept of did: said
+/// drawn by this one too, so that one let go before the next keeps its texture as one this frame painted would.
+fn Ctx::reveal_presented(self : Ctx, looks_alone : Bool) -> Unit {
+  let reveal = self.reveal
+  if looks_alone {
+    if reveal.snap_painted_serial >= 0 {
+      reveal.snap_painted_serial = frame_serial.v
+    }
+    return
+  }
+  let retired = reveal.retired_snaps
+  if retired.is_empty() {
+    return
+  }
+  let now = frame_serial.v
+  let kept : Array[(FrameSnapshot, Int)] = []
+  for entry in retired {
+    if now > entry.1 {
+      entry.0.release()
+    } else {
+      kept.push(entry)
+    }
+  }
+  retired.clear()
+  retired.extend(kept)
 }
 
 ///|

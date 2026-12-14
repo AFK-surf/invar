@@ -206,10 +206,13 @@ test "film: reveal_from spreads the new theme in a circle over a GPU picture of 
   let mid_path = rsf_path(out, "reveal_first_200ms.png")
   rsf_check(snapshot_tester(t2, w, h, scale, true, mid_path, false, false), "the first reveal half way must render")
   ui::reveal_from(270.0, 170.0, dark=fn() { dark2.untracked() })
-  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept as it is asked again: \{ui::snapshot_live_count()}")
+  // (the one before kept beside it while the frame presented still draws it: let go once the next is presented)
+  rsf_check(ui::snapshot_live_count() == 2, "the new GPU picture and the one the frame presented draws: \{ui::snapshot_live_count()}")
   dark2.set(false)
   t2.stepped()
-  rsf_frames(t2, 7)
+  t2.frame(ms=16.0)
+  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept once the next frame is presented: \{ui::snapshot_live_count()}")
+  rsf_frames(t2, 6)
   rsf_check(ui::reveal_spreading(), "the second spreading at once")
   let (pic2, cx2, cy2, rb) = rsf_circle(t2)
   rsf_check(pic2 && (cx2 - 270.0).abs() < 0.01 && (cy2 - 170.0).abs() < 0.01, "the second circle from where it was asked: \{cx2} \{cy2}")
@@ -393,9 +396,11 @@ test "film: reveal_from asked again while it spreads, the frames that wait for t
   // asked again at (270, 170), the theme not changed yet (it goes through the app's settings first): the frames till it
   // does are the frame as it showed, the picture of it whole over the window, which is all in the first's dark
   ui::reveal_from(270.0, 170.0, dark=fn() { dark.untracked() })
-  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept as it is asked again: \{ui::snapshot_live_count()}")
+  // (the one before kept beside it while the frame presented still draws it: let go once the next is presented)
+  rsf_check(ui::snapshot_live_count() == 2, "the new GPU picture and the one the frame presented draws: \{ui::snapshot_live_count()}")
   t.stepped()
   t.frame(ms=16.0)
+  rsf_check(ui::snapshot_live_count() == 1, "one GPU picture kept once the next frame is presented: \{ui::snapshot_live_count()}")
   rsf_check(!ui::reveal_spreading() && rsf_whole(t), "waits for the theme, the picture whole over it")
   let wait_path = rsf_path(out, "reveal_wait_frame.png")
   rsf_check(snapshot_tester(t, w, h, scale, true, wait_path, false, false), "the frame that waits must render")
@@ -473,6 +478,121 @@ test "film: reveal_from asked again while it spreads, the frames that wait for t
   rsf_check(rsf_near(b_mid, rsf_dark_ground, 6), "outside the second circle the first's dark kept: \{rsf_said(b_mid)}")
   if out == "" {
     for p in [mid_path, wait_path, wait_late_path, again_path] {
+      remove_file(p) |> ignore
+    }
+  }
+}
+
+///|
+/// rsf_tree's window with a button over it that asks the change of theme where it is pressed, as an app's switch does.
+fn rsf_tree_switch(dark : signals::Signal[Bool], pressed : () -> Unit) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    rsf_tree(dark)(root)
+    root.box(fn(b : view::View) {
+      b
+      .over_xy(20.0, 60.0)
+      .width(80.0)
+      .height(28.0)
+      .ground(ui::rgba(90, 90, 160, 255))
+      .words("Flip")
+      .ink(ui::rgba(255, 255, 255, 255))
+      .on_press(pressed)
+      |> ignore
+    })
+    |> ignore
+  }
+}
+
+///|
+/// The channels of two pictures 600 by 400 that differ by more than 3, and the most any differs.
+fn rsf_differ(a : FixedArray[Byte], b : FixedArray[Byte]) -> (Int, Int) {
+  let mut differ = 0
+  let mut most = 0
+  for k in 0..<(600 * 400) {
+    for c in 0..<3 {
+      let d = (a[k * 4 + c].to_int() - b[k * 4 + c].to_int()).abs()
+      if d > most {
+        most = d
+      }
+      if d > 3 {
+        differ += 1
+      }
+    }
+  }
+  (differ, most)
+}
+
+test "film: a tap read once a frame drawing the picture is presented, before it is drawn, draws that frame as it was, not the new theme under it" {
+  if !is_supported() {
+    return
+  }
+  host::install()
+  let out = hostapi::env("INVAR_REVEAL_FILM_OUT")
+  let w = 300.0
+  let h = 200.0
+  let scale = 2.0
+  rsf_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+  let dark = signals::signal(false)
+  // a press asks the reveal where it is (a scripted tap: after the frame is presented, before it is drawn); the theme
+  // changes a frame later, as an app's settings change it
+  let taps = ui::ref_new(0)
+  let phase = ui::ref_new(0)
+  let pressed = fn() {
+    ui::reveal_from(60.0, 74.0, dark=fn() { dark.untracked() })
+    taps.v = taps.v + 1
+    phase.v = 1
+  }
+  let t = native_tester(rsf_tree_switch(dark, pressed), w, h, scale, Option::None, false, -1, false, false, 0.0)
+  rsf_frames(t, 3)
+  let tap_path = rsf_path(out, "reveal_tap_frame.png")
+  let wait_path = rsf_path(out, "reveal_tap_wait.png")
+  let live_at_tap = ui::ref_new(-1)
+  let live_at_wait = ui::ref_new(-1)
+  let spreading_at_tap = ui::ref_new(false)
+  let drawn = ui::ref_new(true)
+  let draw = fn(t : ui::Tester) -> Bool {
+    if phase.v == 1 {
+      // the frame the tap was read after, drawn as the host draws it: the second tap's, while the first spreads
+      if taps.v == 2 {
+        live_at_tap.v = ui::snapshot_live_count()
+        let (pic, _, _, r) = rsf_circle(t)
+        spreading_at_tap.v = pic && r > 60.0
+        drawn.v = drawn.v && snapshot_tester(t, w, h, scale, false, tap_path, false, false)
+      }
+      phase.v = 2
+    } else if phase.v == 2 {
+      // the frame after it: the new picture (of the frame the tap was read after) whole over all, the theme not yet
+      // changed
+      if taps.v == 2 {
+        live_at_wait.v = ui::snapshot_live_count()
+        drawn.v = drawn.v && snapshot_tester(t, w, h, scale, false, wait_path, false, false)
+      }
+      dark.set(!dark.untracked())
+      // (as a change of the window's theme is: built whole)
+      t.stepped()
+      phase.v = 0
+    }
+    true
+  }
+  let run = t.film("tap Flip\nwait 200\ntap Flip\nwait 1000", fps=60.0, max=600, draw=draw, put=fn(_k) { true })
+  rsf_check(run.failure is Option::None && drive_passed(run.logs), "the script runs")
+  rsf_check(taps.v == 2 && drawn.v, "two taps, their frames drawn: \{taps.v}")
+  rsf_check(spreading_at_tap.v, "the second tap read while the first spreads, its picture cut by the circle")
+  // (the second reveal set out a frame after its tap: over reveal_ms after that)
+  rsf_frames(t, 50)
+  rsf_check(!ui::reveal_spreading() && ui::snapshot_live_count() == 0, "over and let go: \{ui::snapshot_live_count()}")
+  dispose_keeping_atlas(t, scale)
+  let px_tap = decode_png_rgba(tap_path, 600, 400)
+  let px_wait = decode_png_rgba(wait_path, 600, 400)
+  let (differ, most) = rsf_differ(px_tap, px_wait)
+  say("reveal_snapshot_film_test: the tap's frame vs the frame after it: \{differ} channels differ by more than 3, the most \{most}; pictures kept \{live_at_tap.v} then \{live_at_wait.v}")
+  // the frame the tap was read after drawn with its picture, as it was presented: the frame after it, its picture of
+  // that frame whole over all, the same pixels
+  rsf_check(differ == 0, "the tap's frame drawn as it was presented: \{differ} channels differ, the most \{most}")
+  rsf_check(live_at_tap.v == 2, "the picture the presented frame draws kept beside the new one: \{live_at_tap.v}")
+  rsf_check(live_at_wait.v == 1, "let go once the next frame is presented: \{live_at_wait.v}")
+  if out == "" {
+    for p in [tap_path, wait_path] {
       remove_file(p) |> ignore
     }
   }
