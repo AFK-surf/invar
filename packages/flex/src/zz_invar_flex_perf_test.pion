@@ -137,7 +137,7 @@ test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise fro
     let w = widths[i]
     root.style.set_width(Dim::Pt(w))
     root.style.set_padding_right(Dim::Pt(w - fixed))
-    root.dirty = true
+    root.set_dirty(true)
     compute(root, width=w, height=600.0, round=false, reuse=true)
     debug_assert(measures[0] == initial, "fixed-width subtree must hit reuse cache without re-measuring leaf")
     debug_assert((child.width - fixed).abs() < 1.0e-6, "child keeps the fixed width")
@@ -176,7 +176,7 @@ test "reused: a fixed-width child is not laid again when width minus padding_rig
     let w = widths[i]
     root.style.set_width(Dim::Pt(w))
     root.style.set_padding_right(Dim::Pt(w - fixed))
-    root.dirty = true
+    root.set_dirty(true)
     compute(root, width=w, height=600.0, round=false, reuse=true)
     debug_assert(child.laid_out_at() == laid, "the fixed-width child is reused, not laid again")
     debug_assert(measures[0] == initial, "and its leaf is not measured again")

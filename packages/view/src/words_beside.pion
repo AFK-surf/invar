@@ -102,7 +102,7 @@ pub fn Tree::words_beside_found(self : Tree) -> Array[(Int, String)] {
 /// What Tree::words_beside_faults says of node `at`: None where it holds nothing in its flow or is measured from nothing.
 fn Tree::words_beside_said(self : Tree, at : Int) -> Option[String] {
   let n = self.nodes[at]
-  if !n.is_live() || !n.flex.has_measure() || n.flex.room || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+  if !n.is_live() || !n.flex.has_measure() || n.flex.room() || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
     return Option::None
   }
   let id = NodeId::{ at: at, gen: n.gen() }
@@ -167,7 +167,7 @@ pub fn Tree::words_padding_settled(self : Tree, id : NodeId) -> Bool {
     return false
   }
   let n = self.nodes[id.at]
-  if !n.is_live() || n.gen() != id.gen || !n.flex.has_measure() || n.flex.room || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+  if !n.is_live() || n.gen() != id.gen || !n.flex.has_measure() || n.flex.room() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
     return false
   }
   // (as it stands: not carried by a way that grows it (Tree::on_way_at), nor skeleton-masked, nor leaving or coming)

@@ -110,7 +110,7 @@ fn Tree::laid_with_comes_at(self : Tree, target : flex::Node, coming : Array[(In
     m.flex.style.come_mut().come_now = if back { was } else { t }
     let mut j = k
     while j >= 0 && self.nodes[j].is_live() {
-      self.nodes[j].flex.dirty = true
+      self.nodes[j].flex.set_dirty(true)
       j = self.nodes[j].parent()
     }
   }

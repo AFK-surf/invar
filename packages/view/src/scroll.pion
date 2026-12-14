@@ -1589,7 +1589,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   match self.live() {
     Some(n) => {
-      n.flex.room = true
+      n.flex.set_room(true)
       if !tree.flow_held_whole {
         tree.flow_held_changed(self.at)
       }

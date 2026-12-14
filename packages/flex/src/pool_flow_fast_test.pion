@@ -165,7 +165,7 @@ test "pool flow: one taking no room holding nothing left out, beside and under d
   row.add(g_full)
   row.add(c1)
   row.add(none)
-  pf_check(row.holds_gone && c1.holds_gone, "both hold one taking no room")
+  pf_check(row.holds_gone() && c1.holds_gone(), "both hold one taking no room")
   pf_flow_same(row, "gone")
   let out = []
   flow_children_into(row, out)
@@ -237,7 +237,7 @@ test "pool flow: a measure that cuts its parent's children while laid out lays o
   pf_check(c.left == 30.0, "c laid out where it was in the flow begun with: \{c.left}")
   pf_pools_empty("cut")
   // laid out again, the children it has now
-  row.dirty = true
+  row.set_dirty(true)
   compute(row, width=200.0, height=40.0)
   pf_check(row.children.length() == 3 && row.children[2].left == 30.0, "the new one where c was")
   pf_pools_empty("cut again")
@@ -370,7 +370,7 @@ test "reuse: a clean item laid out before taken as it was, with what size_node c
   let b7 = a7.children[0]
   let c7 = b7.children[0]
   for x in [leaves[7], c7, b7, a7, row7, list] {
-    x.dirty = true
+    x.set_dirty(true)
   }
   let hits = counters[1]
   let sizes = counters[0]
@@ -382,7 +382,7 @@ test "reuse: a clean item laid out before taken as it was, with what size_node c
       pf_check(!kept(r), "the changed row laid out again")
     } else {
       pf_check(kept(r), "row \{i} kept")
-      pf_check(!r.dirty && r.p_ok(), "row \{i} as it was")
+      pf_check(!r.dirty() && r.p_ok(), "row \{i} as it was")
     }
   }
   compute(fresh, round=false, grid=3.0)
@@ -405,7 +405,7 @@ test "reuse: an item a sibling's measure dirties while laid out is not taken as 
   row.style.set_direction(FlexDirection::Row)
   // told its room as it is laid out (View::by_room): what it is told dirties its sibling, after that is touched
   let a = Node::new()
-  a.room = true
+  a.set_room(true)
   a.style.set_width(Dim::Pt(20.0))
   a.style.set_height(Dim::Pt(10.0))
   let b = pf_leaf(10.0, 10.0)
@@ -421,7 +421,7 @@ test "reuse: an item a sibling's measure dirties while laid out is not taken as 
     ignore(hm)
     if dirtying.v && performing() {
       told.v = told.v + 1
-      bc.dirty = true
+      bc.set_dirty(true)
     }
     (0.0, 0.0)
   })
@@ -432,18 +432,18 @@ test "reuse: an item a sibling's measure dirties while laid out is not taken as 
   pf_check(bc.p_ok() && bc.width == 10.0 && bc.left == 20.0, "laid out: \{bc.width} at \{bc.left}")
   // a changed: laid out again, what it is told dirtying bc after bc is touched, before bc's place is worked out
   dirtying.v = true
-  a.dirty = true
-  row.dirty = true
+  a.set_dirty(true)
+  row.set_dirty(true)
   compute(row, width=200.0, height=40.0, round=false, reuse=true)
   pf_check(told.v >= 1, "told its room as laid out")
-  pf_check(bc.dirty, "bc left dirty for the next compute, not cleared")
+  pf_check(bc.dirty(), "bc left dirty for the next compute, not cleared")
   pf_check(bc.width == 10.0 && bc.height == 40.0 && bc.left == 20.0, "bc where it was: \{bc.width} x \{bc.height} at \{bc.left}")
   pf_pools_empty("dirtied")
   // the next compute lays bc out again
   dirtying.v = false
-  row.dirty = true
+  row.set_dirty(true)
   compute(row, width=200.0, height=40.0, round=false, reuse=true)
-  pf_check(!bc.dirty && !kept(bc) && bc.left == 20.0 && b.width == 10.0, "laid out again")
+  pf_check(!bc.dirty() && !kept(bc) && bc.left == 20.0 && b.width == 10.0, "laid out again")
 }
 
 test "reuse: an empty leaf mounted or dirtied measured in place, its cache as size_node keeps it" {
@@ -455,8 +455,8 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   leaf.style.set_height(Dim::Pt(12.0))
   leaf.style.set_min_width(Dim::Pt(5.0))
   row2.add(leaf)
-  row2.dirty = true
-  list.dirty = true
+  row2.set_dirty(true)
+  list.set_dirty(true)
   let sizes = counters[0]
   let hits = counters[1]
   compute(list, round=false, reuse=true, grid=3.0)
@@ -467,13 +467,13 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   pf_check(leaf.p_ok() && leaf.p_kw == 5.0 && leaf.p_kh == 12.0, "its layout kept on it")
   pf_check(!known(leaf.cache[0]) && leaf.cache[1] == 12.0 && leaf.cache[6] == 5.0 && leaf.cache[7] == 12.0, "its basis")
   pf_check(leaf.p_content_sized(), "sized by what it holds")
-  pf_check(leaf.cache_gen == generation.v, "touched in this compute")
+  pf_check(leaf.cache_gen() == generation.v, "touched in this compute")
   pf_check(leaf.width == 5.0 && leaf.height == 12.0, "laid out: \{leaf.width} x \{leaf.height}")
   // what size_node keeps for a twin asked the same in this compute
   let twin = Node::new()
   twin.style.set_height(Dim::Pt(12.0))
   twin.style.set_min_width(Dim::Pt(5.0))
-  twin.cache_gen = generation.v
+  twin.set_cache_gen(generation.v)
   let c = leaf.cache
   let tw = size_node(twin, c[0], c[1], c[2], c[3], c[4], c[5], false)
   pf_check(twin.cache_used() == 8, "twin: one entry")
@@ -489,8 +489,8 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   // reused again: its measure found kept, laid out as it was
   let sizes2 = counters[0]
   let hits2 = counters[1]
-  row2.dirty = true
-  list.dirty = true
+  row2.set_dirty(true)
+  list.set_dirty(true)
   compute(list, round=false, reuse=true, grid=3.0)
   pf_check(counters[1] - hits2 == 18 && counters[0] - sizes2 == 3, "found kept: \{counters[1] - hits2}, \{counters[0] - sizes2}")
   pf_check(leaf.cache_used() == 8 && leaf.width == 5.0, "as it was")
@@ -500,9 +500,9 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   }
   // dirtied: measured in place again
   leaf.style.set_min_width(Dim::Pt(9.0))
-  leaf.dirty = true
-  row2.dirty = true
-  list.dirty = true
+  leaf.set_dirty(true)
+  row2.set_dirty(true)
+  list.set_dirty(true)
   compute(list, round=false, reuse=true, grid=3.0)
   pf_check(leaf.cache_used() == 8 && leaf.width == 9.0 && leaf.p_content_sized(), "measured again: \{leaf.width}")
   pf_check(!known(leaf.cache[0]) && leaf.cache[6] == 9.0, "its basis again")

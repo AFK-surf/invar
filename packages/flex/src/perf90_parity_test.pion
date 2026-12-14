@@ -302,7 +302,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       let root = Node::new()
       root.style.set_direction(FlexDirection::Row)
       let leaf = Node::new()
-      leaf.room = room
+      leaf.set_room(room)
       leaf.style.set_min_held(true)
       let st = leaf.style
       leaf.set_measure(fn(_, _, _, _) {
@@ -332,7 +332,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
   f90_eq_d(leaf.width, 50.0, "cold pct leaf width")
   f90_eq_d(sibling.top, 0.0, "cold frame fits on line 1")
 
-  root.dirty = true
+  root.set_dirty(true)
   compute(root, width=99.9999999995, height=50.0, round=false, reuse=true)
   f90_eq_d(leaf.width, 50.0, "reused pct leaf width from cached basis")
   f90_eq_d(sibling.top, 10.0, "reused wrap sibling top matches cached basis")

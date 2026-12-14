@@ -49,7 +49,7 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
       signals::capture_reactive_context(),
     )
     let held = x.box(loc=loc, fn(_) { })
-    n.flex.room = true
+    n.flex.set_room(true)
     if !tree.flow_held_whole {
       tree.flow_held_changed(x.at)
     }
@@ -360,10 +360,10 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
     let mut i = at
     while i != self.rooming {
       let n = self.nodes[i]
-      n.flex.dirty = true
-      n.flex.cache_gen = -1
-      n.flex.pre_gen = -1
-      n.flex.m_out_gen = -1
+      n.flex.set_dirty(true)
+      n.flex.set_cache_gen(-1)
+      n.flex.set_pre_gen(-1)
+      n.flex.set_m_out_gen(-1)
       i = n.parent()
     }
     self.ox_invalidate()

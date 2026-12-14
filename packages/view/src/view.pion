@@ -3207,9 +3207,9 @@ fn Tree::layout_marked_at(self : Tree, at : Int, within~ : Bool = false) -> Unit
     if !stop_alone && i < seen.length() && seen[i] == ep {
       return
     }
-    n.flex.dirty = true
-    n.flex.pre_gen = -1
-    n.flex.m_out_gen = -1
+    n.flex.set_dirty(true)
+    n.flex.set_pre_gen(-1)
+    n.flex.set_m_out_gen(-1)
     // (in what lays out alone, laid out as big as it was asked before: laid out again from it, nothing above it)
     if stop_alone {
       // (once a pass however much under it is marked: what is made in it marks each node it makes)
@@ -3245,7 +3245,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
     self.alone_at += 1
     self.alone_due_popped(at)
     let n = self.nodes[at]
-    if n.is_live() && n.flex.dirty {
+    if n.is_live() && n.flex.dirty() {
       let mut highest_dirty = -1
       // (in what is laid out nowhere (a page under the one on top, a pane switched off): not laid out at all, its change
       // kept (dirty) for when it shows, and laid out whole then with what holds it; what it holds otherwise laid out
@@ -3260,7 +3260,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           nowhere = true
           break
         }
-        if !pn.slot() && pn.flex.dirty {
+        if !pn.slot() && pn.flex.dirty() {
           highest_dirty = p
         }
         p = pn.parent()
@@ -3271,7 +3271,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
         while i >= 0 && (!nowhere || i != p) {
           let m = self.nodes[i]
           if !m.slot() {
-            m.flex.dirty = true
+            m.flex.set_dirty(true)
           }
           i = m.parent()
         }
@@ -3279,7 +3279,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
       }
       if !anc_dirty && n.flex.laid_given() {
         if n.flex.children.is_empty() && !n.flex.has_measure() {
-          n.flex.dirty = false
+          n.flex.set_dirty(false)
         } else {
           self.work.computes = self.work.computes + 1
           self.laids = self.laids + 1
@@ -3300,7 +3300,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
             while i >= 0 {
               let m = self.nodes[i]
               if !m.slot() {
-                m.flex.dirty = true
+                m.flex.set_dirty(true)
                 if m.input.bit(input_alone) && m.flex.laid_given() {
                   // (once, however many it holds ask it in this pass)
                   self.alone_due_push(self.perf_aux(), i)
@@ -3323,7 +3323,7 @@ fn Tree::alone_laid_out(self : Tree) -> Unit {
           }
           let m = self.nodes[i]
           if !m.slot() {
-            m.flex.dirty = true
+            m.flex.set_dirty(true)
             if m.input.bit(input_alone) && m.flex.laid_given() && past_dirty {
               self.alone_due_push(self.perf_aux(), i)
               break
@@ -8537,7 +8537,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
         return
       }
       let root = self.nodes[0].flex
-      if root.dirty || !root.p_ok() || root.p_kw != self.last_w || root.p_kh != self.last_h {
+      if root.dirty() || !root.p_ok() || root.p_kw != self.last_w || root.p_kh != self.last_h {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
@@ -12530,9 +12530,9 @@ fn Node::let_go_held(self : Node) -> Unit {
   self.kids_raw = no_kids
   let box = self.flex
   box.clear_measure()
-  box.room = false
+  box.set_room(false)
   if !box.children.is_empty() { box.children_cut(0) }
-  box.holds_gone = false
+  box.set_holds_gone(false)
   self.flex = dead_flex_cell.v
 }
 
@@ -13075,7 +13075,7 @@ fn Tree::boxes_put(self : Tree, at : Int) -> Unit {
     self.box_changed(at)
   }
   n.flex.children_cut(0)
-  n.flex.holds_gone = false
+  n.flex.set_holds_gone(false)
   if !self.flow_held_whole {
     self.flow_held_changed(at)
   }
@@ -13244,7 +13244,7 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
     self.flow_held_changed(h)
   }
   if n.flex.style.gone_empty() {
-    self.nodes[h].flex.holds_gone = true
+    self.nodes[h].flex.set_holds_gone(true)
   }
   self.layout_marked_at(h, within=true)
   self.order_put_in(at, h)
@@ -13376,7 +13376,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
         while j >= 0 && j != v.at {
           let jn = self.tree.nodes[j]
           if !jn.slot() {
-            jn.flex.dirty = true
+            jn.flex.set_dirty(true)
           }
           j = jn.parent()
         }
@@ -17972,7 +17972,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       self.alone_laid_out()
       guard self.nodes[0].is_live() else { return }
       let root = self.nodes[0].flex
-      if root.dirty || !root.p_ok() || root.p_kw != w || root.p_kh != h {
+      if root.dirty() || !root.p_ok() || root.p_kw != w || root.p_kh != h {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()

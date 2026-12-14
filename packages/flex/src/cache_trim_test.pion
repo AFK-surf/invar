@@ -221,8 +221,8 @@ test "cache trim: orders of layout and measure, a compute without reuse, dirtied
   let re = ct_row(e)
   compute(re, round=false, reuse=true)
   e.style.set_width_pt(70.0)
-  e.dirty = true
-  re.dirty = true
+  e.set_dirty(true)
+  re.set_dirty(true)
   compute(re, round=false, reuse=true)
   ct_bits(e.width, 70.0, "dirtied: laid out again")
   let (ew, _, se, ke) = ct_ask(e, 70.0, 20.0, 70.0, 20.0, 300.0, 100.0)
@@ -275,7 +275,7 @@ test "cache trim: one entry for a size measured once, a second size grows it" {
   fk.style.set_width_pt(30.0)
   fk.style.set_height_pt(12.0)
   fresh.add(fk)
-  fresh.cache_gen = generation.v
+  fresh.set_cache_gen(generation.v)
   let (_, _, f1, _) = ct_ask(fresh, undef, undef, 300.0, 100.0, 300.0, 100.0)
   let (_, _, f2, _) = ct_ask(fresh, 50.0, undef, 50.0, 100.0, 300.0, 100.0)
   ct_check(f1 == 1 && f2 == 1, "fresh: two sizes worked out")

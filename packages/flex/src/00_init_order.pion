@@ -138,6 +138,10 @@ let first_asked : collections::Cell[Int] = collections::cell(0)
 
 let first_out : collections::Cell[Double] = collections::cell(undef)
 
+// How many layout_flex now running want what they hold measured to keep where their first lines are (first_kept): rows
+// lining up what they hold by their first lines, and containers asked their own (first_asked).
+let first_wanted : collections::Cell[Int] = collections::cell(0)
+
 pub let move_k : Double = 7.4
 
 let move_k_exp : Double = dmath::exp(-move_k)
@@ -176,11 +180,20 @@ let no_children : Array[Node] = []
 // What a node measured by nothing holds of a measure hook (Node's `measure_hook`). Never written.
 let no_measure_hook : MeasureHook = MeasureHook::{ kind: 0, plain: Option::None, ctx: Option::None }
 
-// Node's `cache_meta`: bit 0 p_content_sized, bit 1 p_ok, bits 2..30 cache_used.
+// Node's `cache_meta`: bit 0 p_content_sized, bit 1 p_ok, bit 2 dirty, bit 3 room, bit 4 holds_gone, bits 5..30
+// cache_used (never negative).
 let CACHE_CONTENT_SIZED : Int = 1
 let CACHE_P_OK : Int = 2
-let CACHE_FLAGS : Int = 3
-let CACHE_USED_MASK : Int = 0x1FFFFFFF
+let CACHE_DIRTY : Int = 4
+let CACHE_ROOM : Int = 8
+let CACHE_HOLDS_GONE : Int = 16
+let CACHE_FLAGS : Int = 31
+let CACHE_USED_SHIFT : Int = 5
+let CACHE_USED_MASK : Int = 0x03FFFFFF
+// What a node's first visit in a compute (touch) keeps of `cache_meta` as it forgets what it kept: room and holds_gone,
+// and its cache_used unless emptied too.
+let TOUCH_KEEP : Int = (CACHE_P_OK | CACHE_CONTENT_SIZED | CACHE_DIRTY).lnot()
+let TOUCH_KEEP_EMPTIED : Int = CACHE_ROOM | CACHE_HOLDS_GONE
 
 // What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
 // that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
@@ -327,6 +340,10 @@ let no_fit_main : Array[Double] = []
 
 // (as no_fit_main, for fit_flow's flags)
 let no_fit_keep : Array[Bool] = []
+
+// What a node keeps beyond a flex box's own where it keeps none of it (Node's `extra`): first-line metrics and a grid
+// all NaN. Never written (Node::extra_mut gives one its own first). Made before any Node.
+let no_node_extra : NodeExtra = NodeExtra::new()
 
 let children_gone : Node = Node::new()
 

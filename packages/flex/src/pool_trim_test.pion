@@ -251,7 +251,7 @@ test "pool trim: large, small, large again and reused computes all laid out as f
   r.add(a)
   r.add(pt_leaf(16.0, 16.0))
   big.add(r)
-  big.dirty = true
+  big.set_dirty(true)
   compute(big, round=false, reuse=true)
   pt_cool()
   pt_all_trimmed("big reused")
@@ -279,9 +279,9 @@ test "pool trim: a long list laid out again each layout keeps its pool, let go o
   let mut f = pools[0].f
   for k in 0..<4 {
     leaf.style.set_width(Dim::Pt(41.0 + k.to_double()))
-    leaf.dirty = true
-    row.dirty = true
-    big.dirty = true
+    leaf.set_dirty(true)
+    row.set_dirty(true)
+    big.set_dirty(true)
     compute(big, round=false, reuse=true)
     pt_check(pools[0].flags.length() == 3000, "kept for 3000 (\{k}): \{pools[0].flags.length()}")
     if k > 0 {
