@@ -1622,6 +1622,25 @@ let journal_worst_frame : signals::Ref[Option[WorstFrame]] = signals::ref_new(Op
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_worst_why : signals::Ref[Option[WorstFrameWhy]] = signals::ref_new(Option::None)
 
+// invar-process-global: process-wide performance/telemetry/journal state: the worst frame's blocks made and glyphs
+// drawn (journal_frame), put back with journal_worst_why
+let journal_worst_glyphs : signals::Ref[Option[WorstFrameGlyphs]] = signals::ref_new(Option::None)
+
+// a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
+// was kept
+let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: times every glyph was forgotten
+// (glyphs_forget: the atlas started over) since the window's summary was last said
+let journal_atlas_resets : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide performance/telemetry/journal state: times a window's scale changed from one of
+// its kept frames to its next since the summary was last said
+let journal_scale_changes : signals::Ref[Int] = signals::ref_new(0)
+
+// a window's (window_kept.pion, beside journal_tree_work): its scale as its last frame was kept (0 none yet)
+let journal_last_scale : signals::Ref[Double] = signals::ref_new(0.0)
+
 // invar-process-global: process-wide shared runtime state
 let worst_note_said : Array[String] = []
 
@@ -3127,6 +3146,11 @@ let glyph_scale_told : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: process-wide shared runtime state
 let paint_glyph_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+// invar-process-global: per-frame counter (glyph): glyphs the host frame's paints had the host draw (not in the atlas:
+// taken from what it drew ahead or drawn now), every paint of the frame added up (a frame painted again in it too),
+// put back as each host frame begins (on_frame_body; 0 for a frame of its looks alone), read as the frame is kept
+let paint_glyph_drawn : signals::Ref[Int] = signals::ref_new(0)
 
 // invar-process-global: process-wide shared runtime state
 let set_shapes : signals::Ref[Array[SetShaped]] = signals::ref_new([])
