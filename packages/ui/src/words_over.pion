@@ -37,6 +37,11 @@ struct WordsOver {
   mut list_motion_allowed : Bool
   mut list_motion_pairs : collections::OrderedMap[String, Int]
   mut list_motion_last_frame : Int
+  // (each offscreen layer's node's group opacity on the frame drawn last and the one before it, and that frame's
+  // serial: words_over_record_layer_fade_frame)
+  mut layer_ga_now : collections::OrderedMap[view::NodeId, Double]
+  mut layer_ga_prev : collections::OrderedMap[view::NodeId, Double]
+  mut layer_ga_frame : Int
 }
 
 ///|
@@ -103,6 +108,9 @@ fn words_over_begin(loc : String, held : Bool, list_motion_allowed? : Bool) -> U
   words_over.list_motion_allowed = list_motion_allowed.unwrap_or(false)
   words_over.list_motion_pairs.clear()
   words_over.list_motion_last_frame = -1
+  words_over.layer_ga_now.clear()
+  words_over.layer_ga_prev.clear()
+  words_over.layer_ga_frame = -1
   words_over.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -315,29 +323,183 @@ fn words_over_seen_through(a : FixedArray[Float], n : Int, k1 : Int, k2 : Int, p
 }
 
 ///|
+/// The node of the window's tree what drew instances stands for: its own, or the one hosting an old view's.
+fn Ctx::words_over_tree_of(self : Ctx, by : InstBy) -> Option[view::NodeId] {
+  match by {
+    InstBy::Node(id) => Some(id)
+    InstBy::Old(i) if i >= 0 && i < self.count => self.nodes[i].island
+    _ => Option::None
+  }
+}
+
+///|
 /// Whether `over` belongs to a leaving layer above `under`: not a change within a layer, an entrance, or a page move.
 fn Ctx::words_over_leaving_layer(self : Ctx, under : InstBy, over : InstBy) -> Bool {
-  let tree_of = fn(by : InstBy) -> Option[view::NodeId] {
-    match by {
-      InstBy::Node(id) => Some(id)
-      InstBy::Old(i) if i >= 0 && i < self.count => self.nodes[i].island
-      _ => Option::None
-    }
+  match (view_app.v, self.words_over_tree_of(over)) {
+    (Some(tree), Some(top)) => tree.leaving(top) && self.words_over_above(under, over)
+    _ => false
   }
-  match (view_app.v, tree_of(over)) {
+}
+
+///|
+/// Whether `over` is in a layer of the window's stack (View::stacked, View::over_all) above the one `under` is in.
+fn Ctx::words_over_above(self : Ctx, under : InstBy, over : InstBy) -> Bool {
+  match (view_app.v, self.words_over_tree_of(over)) {
     (Some(tree), Some(top)) => {
       let above = tree.stack_of(top)
-      let below = collections::opt_map_or(tree_of(under), -1, fn(id) { tree.stack_of(id) })
-      tree.leaving(top) && above >= 0 && above > below
+      let below = collections::opt_map_or(self.words_over_tree_of(under), -1, fn(id) { tree.stack_of(id) })
+      above >= 0 && above > below
     }
     _ => false
   }
 }
 
 ///|
+/// The group opacity of each node whose `View::group_alpha` is bound to what changes (Tree::group_alpha_bound_each),
+/// whatever it is, 0 and 1 too, on the frame just drawn, what was the frame before kept as the last before it: whether
+/// a layer's group opacity moves from frame to frame (words_over_layer_fading). Once a frame (`frame_serial`), on every
+/// frame a Tester draws, in any of its windows, moving or not, whoever drew what kept or not.
+fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
+  ignore(c)
+  let fid = frame_serial.v
+  if words_over.layer_ga_frame == fid {
+    return
+  }
+  words_over.layer_ga_frame = fid
+  let was = words_over.layer_ga_prev
+  words_over.layer_ga_prev = words_over.layer_ga_now
+  words_over.layer_ga_now = was
+  words_over.layer_ga_now.clear()
+  guard view_app.v is Some(tree) else { return }
+  let now = words_over.layer_ga_now
+  tree.group_alpha_bound_each(fn(id, ga) { now.set(id, ga) })
+}
+
+///|
+/// Whether the group opacity of the node offscreen layer `l` is the layer of is going in or out on the frame just
+/// drawn: a `View::group_alpha` between its ends (not a blur's layer at a node's own opacity, its group whole), bound
+/// to what changes (not said once), and drawn at another opacity than on the frame before, as the renderers take it
+/// (a Float32's), its whole 0 or 1 there included. A fade begins at one of its ends, where it lies over no words seen
+/// through it, so the frame before it is always kept; a group first drawn between its ends has no frame to have moved
+/// from, and one held still while something else moves, or in what is leaving, is no fade.
+fn words_over_layer_fading(layers : InstLayers, l : Int) -> Bool {
+  guard view_app.v is Some(tree) else { return false }
+  guard inst_layer_owner(layers.push[l]) is Some(id) else { return false }
+  let ga = tree.group_alpha_of(id)
+  if !(ga > 0.0 && ga < 0.9999) || !tree.group_alpha_bound(id) {
+    return false
+  }
+  match words_over.layer_ga_prev.get(id) {
+    Some(was) => Float::from_double(ga) != Float::from_double(was)
+    Option::None => false
+  }
+}
+
+///|
+/// Whether words `k_over` over words `k_under` at (`px`, `py`) are a whole layer fading over another, not words over
+/// words: `over` in a layer of the window's stack above `under`'s, and, in an offscreen layer `k_over` is drawn in,
+/// pushed after `k_under` and laid over it at an opacity between its ends, its node's `View::group_alpha` going in or
+/// out (words_over_layer_fading), a ground drawn in that layer before `k_over` that hides what is under it there
+/// (words_over_hides_least, what lies in layers nested in it composited as words_over_seen_through does, at their pops'
+/// opacity). Such a layer's words are over the words under no more than its ground is: both fade as one, the words
+/// under seen through the layer as a whole, never through its ground. Asked of each meeting of two glyphs, by the
+/// motion gate alone (Ctx::words_over_details' `skip_opaque_layer_fade`): at rest the words are words over words still
+/// (Tester::words_over_now), and a ground the words lie over only in part, a fade of each node's own opacity, a group
+/// opacity held still, or one within the same layer of the stack is none.
+fn Ctx::words_over_opaque_layer_fade_ok(
+  self : Ctx,
+  under : InstBy,
+  over : InstBy,
+  k_under : Int,
+  k_over : Int,
+  px : Double,
+  py : Double,
+  layers : InstLayers,
+) -> Bool {
+  if k_under < 0 || k_over <= k_under || k_over >= layers.of.length() || !self.words_over_above(under, over) {
+    return false
+  }
+  let mut l = layers.of[k_over]
+  // (a layer pushed before k_under holds it too: it and those round it are no layer laid over it)
+  while l >= 0 && layers.push[l] > k_under {
+    let al = layers.alpha[l]
+    if al > 0.0 && al < 1.0 && words_over_layer_fading(layers, l) && words_over_layer_ground_hides(self.inst, layers, l, k_over, px, py) {
+      return true
+    }
+    l = layers.up[l]
+  }
+  false
+}
+
+///|
+/// Whether what offscreen layer `l` holds before instance `k_over` (in it) hides what is under `k_over` in it at
+/// (`px`, `py`): covers stacked as words_over_seen_through stacks them, a layer nested in `l` composited at its pop's
+/// opacity (one still open at `k_over`, `k_over` in it, at the opacity it is laid over `l` at), `l`'s own opacity not
+/// taken; what is drawn after `k_over`, or past `l`'s pop, never under it.
+fn words_over_layer_ground_hides(a : FixedArray[Float], layers : InstLayers, l : Int, k_over : Int, px : Double, py : Double) -> Bool {
+  let through_least = 1.0 - words_over_hides_least
+  let mut through = 1.0
+  // (what passes within each layer nested in l and still open, the innermost last, with its index in `layers`)
+  let inner : Array[Double] = []
+  let inner_at : Array[Int] = []
+  let mut next = l + 1
+  let end = if k_over * inst_size <= a.length() { k_over } else { a.length() / inst_size }
+  for j in (layers.push[l] + 1)..<end {
+    let kind = a[j * inst_size + 5]
+    let cov = if kind == 14.0f {
+      inner.push(1.0)
+      inner_at.push(next)
+      next += 1
+      continue
+    } else if kind == 15.0f {
+      match inner.pop() {
+        Some(t) => {
+          inner_at.pop() |> ignore
+          (1.0 - t) * words_over_pop_alpha(a, j)
+        }
+        // (l's own pop: nothing after it lies in l)
+        Option::None => break
+      }
+    } else {
+      words_over_cover(a, j, px, py)
+    }
+    if cov <= 0.0 {
+      continue
+    }
+    if !inner.is_empty() {
+      let top = inner.length() - 1
+      inner[top] = inner[top] * (1.0 - dmin(cov, 1.0))
+      continue
+    }
+    through = through * (1.0 - dmin(cov, 1.0))
+  }
+  // (layers nested in l still open at k_over, k_over in each: laid over l at their opacity, innermost first)
+  while !inner.is_empty() {
+    let t = inner.pop().unwrap_or(1.0)
+    let at = inner_at.pop().unwrap_or(-1)
+    let al = if at >= 0 && at < layers.alpha.length() { layers.alpha[at] } else { 1.0 }
+    let cov = (1.0 - t) * al
+    if inner.is_empty() {
+      through = through * (1.0 - dmin(cov, 1.0))
+    } else {
+      let top = inner.length() - 1
+      inner[top] = inner[top] * (1.0 - dmin(cov, 1.0))
+    }
+  }
+  through <= through_least
+}
+
+///|
 /// The pairs of nodes' words the frame just drawn shows one over the other, each once: their words, where they meet,
-/// owners, and effective glyph alphas at the overlap midpoint.
-fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double)] {
+/// owners, and effective glyph alphas at the overlap midpoint. Where `skip_opaque_layer_fade` (the motion gate's only),
+/// a meeting of two glyphs where a solid layer fades over the words under as a whole
+/// (words_over_opaque_layer_fade_ok) is passed over, each meeting on its own: what of the same pair lies past the ground
+/// is still found.
+fn Ctx::words_over_details(
+  self : Ctx,
+  skip_opaque_layer_fade? : Bool,
+) -> Array[(String, String, Double, Double, Bool, String, String, InstBy, InstBy, Double, Double)] {
+  let skip_opaque_layer_fade = skip_opaque_layer_fade.unwrap_or(false)
   self.flat_from(0)
   let a = self.inst
   // (the offscreen layers each is drawn in, and how opaque they are laid over what is under them: InstLayers)
@@ -486,9 +648,12 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
           if !self.words_over_both_seen(ks[p], ks[q], px, py, layers) {
             continue
           }
-          pairs.insert(os[p] * 65536 + os[q])
           let under = who.get(os[p]).unwrap_or(Nobody)
           let over = who.get(os[q]).unwrap_or(Nobody)
+          if skip_opaque_layer_fade && self.words_over_opaque_layer_fade_ok(under, over, ks[p], ks[q], px, py, layers) {
+            continue
+          }
+          pairs.insert(os[p] * 65536 + os[q])
           let alpha_u = alphas[p] * inst_fade_at(a, ks[p] * inst_size, px, py)
           let alpha_o = alphas[q] * inst_fade_at(a, ks[q] * inst_size, px, py)
           out.push((
@@ -631,10 +796,11 @@ fn words_over_list_motion_ok(
 fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
   let c = g()
   words_over_record_list_motion_frame(c)
+  words_over_record_layer_fade_frame(c)
   if !(c.motion_left || c.page_in_hand) {
     return Option::None
   }
-  for f in c.words_over_details() {
+  for f in c.words_over_details(skip_opaque_layer_fade=true) {
     let (under, over, x, y, leaving, under_made, over_made, under_by, over_by, alpha_u, alpha_o) = f
     if words_over_expected_closing(words_over.file, under, over, leaving) {
       continue
@@ -668,6 +834,7 @@ fn Tester::hold_words_over_said(self : Tester) -> Option[String] {
 fn Tester::hold_words_over(self : Tester) -> Unit {
   let c = g()
   words_over_record_list_motion_frame(c)
+  words_over_record_layer_fade_frame(c)
   // (not held: every frame's, moving or not, kept as they are for the test to say which it shows, frame by frame:
   // Tester::words_over_frames)
   if !words_over.held {

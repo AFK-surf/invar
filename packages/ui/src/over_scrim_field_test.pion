@@ -1933,3 +1933,270 @@ test "over_scrim 18: blur ancestor and bordered over_scrim in LAST row of scroll
   remove_over_scrim_floor(tok_ref.v)
   t.dispose()
 }
+
+///|
+test "over_scrim: each layer push made again past the scrim keeps its node, what is lifted keeps its owners" {
+  let c_own_blur = c64(0x33AA, 0x55FF)
+  let c_anc_blur = c64(0x8833, 0xCCFF)
+  let c_anc_lens = c64(0xCC88, 0x33FF)
+  let c_scrim = c64(0x0000, 0x0055)
+  let tok_ref = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((200.0, 200.0)) })
+      // 1) Lifted root carrying its own blur
+      root.box(fn(own_b : view::View) {
+        let _ = own_b
+        .over_at(view::Live::Is((Some(20.0), Some(180.0), None, None)))
+        .width(view::Live::Is(Some(60.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .blur(view::Live::Is(6.0))
+        .ground(view::Live::Is(c_own_blur))
+        .over_scrim(view::Live::Is(true))
+      })
+      // 2) Unlifted blur parent containing lifted child
+      root.box(fn(bp : view::View) {
+        bp
+        .over_at(view::Live::Is((Some(100.0), Some(180.0), None, None)))
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .blur(view::Live::Is(4.0))
+        let _ = bp.box(fn(bc : view::View) {
+          let _ = bc
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .blur(2.0).ground(view::Live::Is(c_anc_blur))
+          .over_scrim(view::Live::Is(true))
+        })
+      })
+      // 3) Unlifted content_lens parent containing lifted child
+      root.box(fn(lp : view::View) {
+        lp
+        .over_at(view::Live::Is((Some(200.0), Some(180.0), None, None)))
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .content_lens(view::Live::Is(paint::ContentLens::{ blur: 5.0, refraction: 0.2, bezel: 4.0, alpha: 1.0 }))
+        let _ = lp.box(fn(lc : view::View) {
+          let _ = lc
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(c_anc_lens))
+          .over_scrim(view::Live::Is(true))
+        })
+      })
+      let _ = root.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    },
+    w=400.0,
+    h=400.0,
+  )
+  let sc = t.scene()
+  let idx_scrim = find_rect_index_by_rgb(sc, c_scrim)
+  debug_assert(idx_scrim >= 0, "scrim emitted")
+  // All 3 lifted rects sit after scrim and shifted up by dy = 200 - 12 - 220 = -32
+  let i1 = find_rect_index_by_rgb(sc, c_own_blur)
+  let i2 = find_rect_index_by_rgb(sc, c_anc_blur)
+  let i3 = find_rect_index_by_rgb(sc, c_anc_lens)
+  debug_assert(i1 > idx_scrim && i2 > idx_scrim && i3 > idx_scrim, "all 3 lifted rects after scrim")
+  debug_assert((sc.inst[i1 * inst_size + 1] - 148.0).abs() < 0.5, "own-blur lifted y == 180 - 32 == 148")
+  debug_assert((sc.inst[i2 * inst_size + 1] - 148.0).abs() < 0.5, "anc-blur lifted y == 148")
+  debug_assert((sc.inst[i3 * inst_size + 1] - 148.0).abs() < 0.5, "anc-lens lifted y == 148")
+  // Verify kind 14/15 blur layers and kind 8 lens header were emitted after scrim
+  let mut post_blur_push = 0
+  let mut post_blur_pop = 0
+  let mut post_lens = 0
+  let mut k = idx_scrim + 1
+  while k < sc.ninst {
+    let kind = (sc.inst[k * inst_size + 5] + 0.5).to_int()
+    if kind == 14 { post_blur_push += 1 }
+    if kind == 15 { post_blur_pop += 1 }
+    if kind == 8 {
+      post_lens += 1
+      debug_assert(sc.inst[k * inst_size + 12] > 0.0, "replayed lens header has child_n > 0")
+      debug_assert((sc.inst[k * inst_size + 1] - 148.0).abs() < 0.5, "replayed lens y shifted by dy")
+    }
+    k += 1
+  }
+  debug_assert(post_blur_push == 3 && post_blur_pop == 3, "3 balanced blur pairs after scrim")
+  debug_assert(post_lens == 1, "1 replayed lens header after scrim")
+  let mut errors = ""
+  for j in 0..<sc.ninst {
+    let kind = sc.inst[j * inst_size + 5]
+    if (kind == 14.0f) != (inst_layer_owner(j) is Some(_)) {
+      errors = errors + " slot=\{j} kind=\{kind} mark=\{inst_mark_of(j)}"
+    }
+  }
+  os_check(errors == "", "each layer push, and only it, keeps its node:" + errors)
+  remove_over_scrim_floor(tok_ref.v)
+  t.dispose()
+}
+
+///|
+test "over_scrim: a layer paused and resumed round what is raised keeps its node on both pushes" {
+  let ids : Array[view::NodeId] = []
+  let c_lift = rgba(230, 30, 30, 255)
+  let c_scrim = rgba(10, 40, 10, 160)
+  let c_panel = rgba(20, 60, 220, 255)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(n : view::View) {
+        let _ = n
+        .over_at(view::Live::Is((Some(20.0), Some(20.0), None, None)))
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .ground(view::Live::Is(c_lift))
+        .over_scrim(view::Live::Is(true))
+      })
+      let _ = root.box(fn(holder : view::View) {
+        ids.push(holder.id())
+        holder
+        .over(view::Live::Is(true))
+        .blur(view::Live::Is(6.0))
+        .content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.25, bezel: 2.0, alpha: 1.0 }))
+        let _ = holder.box(fn(s : view::View) {
+          s.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+          let _ = s.box(fn(p : view::View) {
+            let _ = p
+            .over_at(view::Live::Is((Some(140.0), Some(140.0), None, None)))
+            .width(view::Live::Is(Some(100.0)))
+            .height(view::Live::Is(Some(100.0)))
+            .ground(view::Live::Is(c_panel))
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  let sc = t.scene()
+  let idx_lift = find_rect_index_by_rgb(sc, c_lift)
+  debug_assert(idx_lift >= 0, "lifted rect emitted")
+  let (in_lens, lift_depth, end_depth) = check_host_scanner_blur_balance(sc, idx_lift)
+  let mut pushes = 0
+  for k in 0..<sc.ninst {
+    let kind = sc.inst[k * inst_size + 5]
+    if kind == 14.0f {
+      pushes += 1
+      os_check(inst_layer_owner(k) == Some(ids[0]), "a paused or resumed push keeps its node")
+    } else {
+      os_check(inst_layer_owner(k) is None, "no node kept as a layer's on what is no push")
+    }
+  }
+  os_check(pushes >= 2, "a paused and resumed pair of pushes")
+  t.dispose()
+  debug_assert(in_lens == 0, "no kind 15 blur pop may fall inside a kind 8 lens span, got \{in_lens}")
+  debug_assert(lift_depth == 0, "host scanner sees blur depth 0 at external over_scrim node, got \{lift_depth}")
+  debug_assert(end_depth == 0, "host scanner ends frame at blur depth 0, got \{end_depth}")
+}
+
+///|
+test "over_scrim: a lens header made again past the scrim is no node's, the glyphs lifted in it keep theirs" {
+  let ids : Array[view::NodeId] = []
+  let c_own_blur = c64(0x33AA, 0x55FF)
+  let c_anc_blur = c64(0x8833, 0xCCFF)
+  let c_anc_lens = c64(0xCC88, 0x33FF)
+  let c_scrim = c64(0x0000, 0x0055)
+  let tok_ref = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((200.0, 200.0)) })
+      // 1) Lifted root carrying its own blur
+      root.box(fn(own_b : view::View) {
+        let _ = own_b
+        .over_at(view::Live::Is((Some(20.0), Some(180.0), None, None)))
+        .width(view::Live::Is(Some(60.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .blur(view::Live::Is(6.0))
+        .ground(view::Live::Is(c_own_blur))
+        .over_scrim(view::Live::Is(true))
+      })
+      // 2) Unlifted blur parent containing lifted child
+      root.box(fn(bp : view::View) {
+        bp
+        .over_at(view::Live::Is((Some(100.0), Some(180.0), None, None)))
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .blur(view::Live::Is(4.0))
+        let _ = bp.box(fn(bc : view::View) {
+          let _ = bc
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .blur(2.0).ground(view::Live::Is(c_anc_blur))
+          .over_scrim(view::Live::Is(true))
+        })
+      })
+      // 3) Unlifted content_lens parent containing lifted child
+      root.box(fn(lp : view::View) {
+        lp
+        .over_at(view::Live::Is((Some(200.0), Some(180.0), None, None)))
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .content_lens(view::Live::Is(paint::ContentLens::{ blur: 5.0, refraction: 0.2, bezel: 4.0, alpha: 1.0 }))
+        let _ = lp.box(fn(lc : view::View) {
+          ids.push(lc.id())
+          let _ = lc
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(c_anc_lens)).words("Lifted")
+          .over_scrim(view::Live::Is(true))
+        })
+      })
+      let _ = root.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    },
+    w=400.0,
+    h=400.0,
+  )
+  let sc = t.scene()
+  let idx_scrim = find_rect_index_by_rgb(sc, c_scrim)
+  debug_assert(idx_scrim >= 0, "scrim emitted")
+  // All 3 lifted rects sit after scrim and shifted up by dy = 200 - 12 - 220 = -32
+  let i1 = find_rect_index_by_rgb(sc, c_own_blur)
+  let i2 = find_rect_index_by_rgb(sc, c_anc_blur)
+  let i3 = find_rect_index_by_rgb(sc, c_anc_lens)
+  debug_assert(i1 > idx_scrim && i2 > idx_scrim && i3 > idx_scrim, "all 3 lifted rects after scrim")
+  debug_assert((sc.inst[i1 * inst_size + 1] - 148.0).abs() < 0.5, "own-blur lifted y == 180 - 32 == 148")
+  debug_assert((sc.inst[i2 * inst_size + 1] - 148.0).abs() < 0.5, "anc-blur lifted y == 148")
+  debug_assert((sc.inst[i3 * inst_size + 1] - 148.0).abs() < 0.5, "anc-lens lifted y == 148")
+  // Verify kind 14/15 blur layers and kind 8 lens header were emitted after scrim
+  let mut post_blur_push = 0
+  let mut post_blur_pop = 0
+  let mut post_lens = 0
+  let mut k = idx_scrim + 1
+  while k < sc.ninst {
+    let kind = (sc.inst[k * inst_size + 5] + 0.5).to_int()
+    if kind == 14 { post_blur_push += 1 }
+    if kind == 15 { post_blur_pop += 1 }
+    if kind == 8 {
+      post_lens += 1
+      os_check(inst_by(k) is Nobody && inst_mark_of(k) == 0, "a lens header made again is no node's")
+      let n = sc.inst[k * inst_size + 12].to_int()
+      let mut glyphs = 0
+      for j in (k + 1)..<(k + n + 1) {
+        let gk = sc.inst[j * inst_size + 5]
+        if gk == 1.0f || gk == 3.0f || gk == 7.0f {
+          os_check(inst_tree_owner(j) == Some(ids[0]), "a glyph lifted keeps its node")
+          glyphs += 1
+        }
+      }
+      os_check(glyphs > 0, "glyphs lifted in the lens")
+      debug_assert(sc.inst[k * inst_size + 12] > 0.0, "replayed lens header has child_n > 0")
+      debug_assert((sc.inst[k * inst_size + 1] - 148.0).abs() < 0.5, "replayed lens y shifted by dy")
+    }
+    k += 1
+  }
+  debug_assert(post_blur_push == 3 && post_blur_pop == 3, "3 balanced blur pairs after scrim")
+  debug_assert(post_lens == 1, "1 replayed lens header after scrim")
+  let mut errors = ""
+  for j in 0..<sc.ninst {
+    let kind = sc.inst[j * inst_size + 5]
+    if (kind == 14.0f) != (inst_layer_owner(j) is Some(_)) {
+      errors = errors + " slot=\{j} kind=\{kind} mark=\{inst_mark_of(j)}"
+    }
+  }
+  os_check(errors == "", "each layer push, and only it, keeps its node:" + errors)
+  remove_over_scrim_floor(tok_ref.v)
+  t.dispose()
+}

@@ -1642,6 +1642,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   // (each box's presses said to be another's that one's to take, where the box is: presses.pion)
   g().check_press_owners()
   words_over_record_list_motion_frame(g())
+  words_over_record_layer_fade_frame(g())
   // (how what moves goes from frame to frame, judged on a display's own frames: Tester::judges_motion)
   if self.judges_motion() {
     self.hold_words_over()
