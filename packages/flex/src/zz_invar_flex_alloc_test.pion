@@ -14,7 +14,7 @@ fn al_leaf(w : Double, h : Double) -> Node {
 
 fn al_text(len : Int) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+  n.set_measure(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
     ignore(h)
     ignore(hm)
     let natural = len.to_double() * 8.0
@@ -59,11 +59,11 @@ test "alloc: new nodes share the empty size cache until one keeps a size, then i
   let wrapper = Node::new()
   wrapper.style.direction = FlexDirection::Row
   wrapper.add(a)
-  a.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) { (30.0, 10.0) })
+  a.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) { (30.0, 10.0) })
   root.add(wrapper)
   compute(root, reuse=true, round=false)
-  debug_assert(a.cache_used > 0, "a kept the sizes it was measured at")
-  debug_assert(a.cache.length() >= a.cache_used, "in a cache of its own")
+  debug_assert(a.cache_used() > 0, "a kept the sizes it was measured at")
+  debug_assert(a.cache.length() >= a.cache_used(), "in a cache of its own")
   debug_assert(!physical_equal(a.cache, no_cache), "not the shared one")
   debug_assert(no_cache.length() == 0, "the shared one still empty")
   debug_assert(physical_equal(b.cache, no_cache) && b.cache.length() == 0, "b untouched")
@@ -252,7 +252,7 @@ test "alloc: a measure that lays out another tree in the middle of a layout leav
       let n = Node::new()
       let len = 3 + i
       n.style.set_padding_top(Dim::Pt(2.0 + i.to_double()))
-      n.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+      n.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
         if nested {
           // re-entrant: a whole layout of another tree from inside this one's (one pool depth further down)
           compute(other, width=400.0, round=false, reuse=true, grid=3.0)
@@ -393,7 +393,7 @@ test "alloc: grid changes discard layouts and local dirty reuse matches a cold c
 
 test "alloc: shared measure_ctx and unboxed Style::set_*_pt/auto match Dim APIs" {
   let widths = [42.0, 75.0]
-  let shared_ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)] = Some(fn(tag, _w, _wm, _h, _hm) {
+  let shared_ctx = MeasureHook::ctx(fn(tag, _w, _wm, _h, _hm) {
     (widths[tag], 18.0 + tag.to_double() * 4.0)
   })
   let root = Node::new()
@@ -403,13 +403,11 @@ test "alloc: shared measure_ctx and unboxed Style::set_*_pt/auto match Dim APIs"
   root.style.set_padding_pt(4.0, 6.0, 8.0, 10.0)
   root.style.set_gap_pt(5.0, 7.0)
   let a = Node::new()
-  a.measure_tag = 0
-  a.measure_ctx = shared_ctx
+  a.set_measure_ctx(shared_ctx, 0)
   a.style.set_min_height_pt(20.0)
   a.style.set_basis_pt(30.0)
   let b = Node::new()
-  b.measure_tag = 1
-  b.measure_ctx = shared_ctx
+  b.set_measure_ctx(shared_ctx, 1)
   root.add(a)
   root.add(b)
   debug_assert(a.has_measure() && b.has_measure(), "has_measure sees measure_ctx")
@@ -417,14 +415,14 @@ test "alloc: shared measure_ctx and unboxed Style::set_*_pt/auto match Dim APIs"
   debug_assert(a.left == 4.0 && a.top == 6.0 && a.width == 42.0 && a.height == 30.0, "a laid out via measure_ctx + basis_pt")
   debug_assert(b.left == 4.0 && b.top == 41.0 && b.width == 75.0 && b.height == 22.0, "b laid out via measure_ctx + gap_pt")
 
-  // Explicit measure overrides measure_ctx; clear_measure clears both
-  b.measure = Some(fn(_w, _wm, _h, _hm) { (99.0, 12.0) })
+  // An explicit measure replaces the shared one; clear_measure clears it
+  b.set_measure(fn(_w, _wm, _h, _hm) { (99.0, 12.0) })
   b.dirty = true
   root.dirty = true
   compute(root, round=false)
-  debug_assert(b.width == 99.0 && b.height == 12.0, "explicit measure takes precedence over measure_ctx")
+  debug_assert(b.width == 99.0 && b.height == 12.0, "explicit measure replaces measure_ctx")
   b.clear_measure()
-  debug_assert(!b.has_measure() && b.measure is None && b.measure_ctx is None && b.measure_tag == -1, "clear_measure clears both")
+  debug_assert(!b.has_measure() && !b.is_plain_measure() && !b.is_ctx_measure() && b.measure_tag == -1, "clear_measure clears it")
 
   // Unboxed auto setters reset kind & value identically to Dim::Auto
   a.style.set_width_pt(50.0)

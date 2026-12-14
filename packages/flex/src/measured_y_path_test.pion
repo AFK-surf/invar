@@ -168,7 +168,7 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
   let cgen_before : Array[Int] = []
   for n in nodes {
     dirty_before.push(n.dirty)
-    pcs_before.push(n.p_content_sized)
+    pcs_before.push(n.p_content_sized())
     pre_before.push(n.pre_gen)
     cgen_before.push(n.cache_gen)
   }
@@ -179,7 +179,7 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
   for i in 0..<nodes.length() {
     let n = nodes[i]
     myp_check(n.dirty == dirty_before[i], "node \{i} dirty mutated")
-    myp_check(n.p_content_sized == pcs_before[i], "node \{i} p_content_sized mutated")
+    myp_check(n.p_content_sized() == pcs_before[i], "node \{i} p_content_sized mutated")
     myp_check(n.pre_gen == pre_before[i], "node \{i} pre_gen mutated")
     myp_check(n.cache_gen == cgen_before[i], "node \{i} cache_gen mutated")
   }
@@ -189,7 +189,7 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
   sib.dirty = true
   card.dirty = true
   root.dirty = true
-  let sib_pcs = sib.p_content_sized
+  let sib_pcs = sib.p_content_sized()
   let sib_cgen = sib.cache_gen
   let res2 = measured_y_path([root, card, target], 300.0)
   match res2 {
@@ -197,6 +197,6 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
     Option::None => panic("expected Some(140.0), got None")
   }
   myp_check(sib.dirty, "dirty node must stay dirty after measured_y_path")
-  myp_check(sib.p_content_sized == sib_pcs, "dirty node p_content_sized mutated")
+  myp_check(sib.p_content_sized() == sib_pcs, "dirty node p_content_sized mutated")
   myp_check(sib.cache_gen == sib_cgen, "dirty node cache_gen mutated")
 }

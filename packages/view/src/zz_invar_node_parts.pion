@@ -1200,7 +1200,7 @@ fn dead_flex_untouched() -> Bool {
   !box.room &&
   !box.holds_gone &&
   box.dirty &&
-  !box.p_ok &&
+  !box.p_ok() &&
   !box.left_out() &&
   box.laid_out_at() == -1 &&
   box.cache_gen == -1 &&

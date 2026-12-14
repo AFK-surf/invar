@@ -1505,11 +1505,33 @@ pub fn Style::set_padding(self : Style, d : Dim) -> Unit {
 // type alias expanded: MeasureFn
 
 ///|
+pub struct MeasureHook {
+  priv kind : Int // 0 = none, 1 = plain, 2 = ctx
+  priv plain : Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+  priv ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+}
+
+///|
+/// A plain measure hook (Node::set_measure): `f` alone measures the node.
+pub fn MeasureHook::plain(f : (Double, MeasureMode, Double, MeasureMode) -> (Double, Double)) -> MeasureHook {
+  MeasureHook::{ kind: 1, plain: Some(f), ctx: Option::None }
+}
+
+///|
+/// A measure hook shared by many nodes (Node::set_measure_ctx): `f` is handed each node's `measure_tag` first.
+pub fn MeasureHook::ctx(f : (Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)) -> MeasureHook {
+  MeasureHook::{ kind: 2, plain: Option::None, ctx: Some(f) }
+}
+
+///|
+/// A flex box. Kept small (one 256 B slab): its measure hook is one reference (`no_measure_hook` where it has none,
+/// a `MeasureHook::ctx` shared by many), a leaf's children the shared empty `no_children` till one is added
+/// (Node::children_mut), and its `p_content_sized`, `p_ok` and `cache_used` packed into one Int (`cache_meta`).
 pub struct Node {
   pub style : Style
-  pub children : Array[Node]
-  pub mut measure : Option[(Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
-  pub mut measure_ctx : Option[(Int, Double, MeasureMode, Double, MeasureMode) -> (Double, Double)]
+  // (`no_children` till one is added: written only through Node::children_mut, Node::add)
+  pub mut children : Array[Node]
+  priv mut measure_hook : MeasureHook
   pub mut measure_tag : Int
   pub mut left : Double
   pub mut top : Double
@@ -1519,7 +1541,6 @@ pub struct Node {
   pub mut cache : FixedArray[Double]
   pub mut cache_gen : Int
   pub mut dirty : Bool
-  pub mut p_ok : Bool
   pub mut room : Bool
   pub mut p_kw : Double
   pub mut p_kh : Double
@@ -1527,9 +1548,6 @@ pub struct Node {
   pub mut p_cbh : Double
   pub mut p_w : Double
   pub mut p_h : Double
-  // Whether what holds it, in the compute it was last touched in, measured it with a size of it unknown (sized it by
-  // what it holds, or lined it up by its first line): then its size is not only what it was asked (Node::laid_given).
-  priv mut p_content_sized : Bool
   pub mut m_out_gen : Int
   pub mut pre : Array[Double]
   pub mut holds_gone : Bool
@@ -1540,7 +1558,11 @@ pub struct Node {
   // in which it was hidden and its line in the parent (-1 if left out).
   priv mut gens : Int64
   priv mut marks : Int64
-  priv mut cache_used : Int
+  // bit 0 (CACHE_CONTENT_SIZED): whether what holds it, in the compute it was last touched in, measured it with a size
+  // of it unknown (sized it by what it holds, or lined it up by its first line): then its size is not only what it was
+  // asked (Node::laid_given). bit 1 (CACHE_P_OK): whether its p_* sizes are what it was last laid out at. bits 2..30:
+  // how many of `cache`'s slots are used (Node::cache_used).
+  priv mut cache_meta : Int
   priv mut laid_grid : Double
 }
 
@@ -1553,10 +1575,9 @@ pub struct Node {
 pub fn Node::new() -> Node {
   Node::{
     style: Style::new(),
-    children: [],
+    children: no_children,
     holds_gone: false,
-    measure: Option::None,
-    measure_ctx: Option::None,
+    measure_hook: no_measure_hook,
     measure_tag: -1,
     left: 0.0,
     top: 0.0,
@@ -1565,7 +1586,6 @@ pub fn Node::new() -> Node {
     cache: no_cache,
     cache_gen: -1,
     dirty: true,
-    p_ok: false,
     room: false,
     p_kw: 0.0,
     p_kh: 0.0,
@@ -1573,7 +1593,6 @@ pub fn Node::new() -> Node {
     p_cbh: 0.0,
     p_w: 0.0,
     p_h: 0.0,
-    p_content_sized: false,
     m_out_gen: -1,
     pre_gen: -1,
     pre: no_pre,
@@ -1581,39 +1600,120 @@ pub fn Node::new() -> Node {
     first_line_mid: undef,
     gens: -1L,
     marks: LO32,
-    cache_used: 0,
+    cache_meta: 0,
     laid_grid: undef,
   }
 }
 
 ///|
-/// Whether this node has a content or room measure hook (`measure` or shared `measure_ctx`).
-pub fn Node::has_measure(self : Node) -> Bool {
-  self.measure is Some(_) || self.measure_ctx is Some(_)
+/// Whether its p_* sizes are what it was last laid out at (as they were asked: Node::p_kw and the rest).
+pub fn Node::p_ok(self : Node) -> Bool {
+  (self.cache_meta & CACHE_P_OK) != 0
 }
 
 ///|
-/// Clear both `measure` and shared `measure_ctx` hooks on this node.
-pub fn Node::clear_measure(self : Node) -> Unit {
-  if self.measure is Some(_) {
-    self.measure = Option::None
+fn Node::set_p_ok(self : Node, v : Bool) -> Unit {
+  self.cache_meta = if v { self.cache_meta | CACHE_P_OK } else { self.cache_meta & CACHE_P_OK.lnot() }
+}
+
+///|
+fn Node::p_content_sized(self : Node) -> Bool {
+  (self.cache_meta & CACHE_CONTENT_SIZED) != 0
+}
+
+///|
+fn Node::set_p_content_sized(self : Node, v : Bool) -> Unit {
+  self.cache_meta = if v {
+    self.cache_meta | CACHE_CONTENT_SIZED
+  } else {
+    self.cache_meta & CACHE_CONTENT_SIZED.lnot()
   }
-  if self.measure_ctx is Some(_) {
-    self.measure_ctx = Option::None
+}
+
+///|
+/// How many of `cache`'s slots hold sizes it was measured at.
+fn Node::cache_used(self : Node) -> Int {
+  (self.cache_meta >> 2) & CACHE_USED_MASK
+}
+
+///|
+/// (`used` never negative: the slots of `cache` in use)
+fn Node::set_cache_used(self : Node, used : Int) -> Unit {
+  self.cache_meta = (self.cache_meta & CACHE_FLAGS) | ((used & CACHE_USED_MASK) << 2)
+}
+
+///|
+/// Its children to write to: its own array, made the first time one is written where it held the shared `no_children`.
+pub fn Node::children_mut(self : Node) -> Array[Node] {
+  if physical_equal(self.children, no_children) {
+    let kids : Array[Node] = []
+    self.children = kids
+    kids
+  } else {
+    self.children
+  }
+}
+
+///|
+/// Measured by `f` alone (`measure_tag` cleared).
+pub fn Node::set_measure(
+  self : Node,
+  f : (Double, MeasureMode, Double, MeasureMode) -> (Double, Double),
+) -> Unit {
+  self.measure_hook = MeasureHook::plain(f)
+  self.measure_tag = -1
+}
+
+///|
+/// Measured by `hook` (a MeasureHook::ctx, shared by many: nothing made here) handed `tag`.
+pub fn Node::set_measure_ctx(self : Node, hook : MeasureHook, tag : Int) -> Unit {
+  self.measure_hook = hook
+  self.measure_tag = tag
+}
+
+///|
+/// Whether this node has a content or room measure hook (Node::set_measure or Node::set_measure_ctx).
+pub fn Node::has_measure(self : Node) -> Bool {
+  !physical_equal(self.measure_hook, no_measure_hook)
+}
+
+///|
+/// Whether it is measured by a hook of its own (Node::set_measure).
+pub fn Node::is_plain_measure(self : Node) -> Bool {
+  self.measure_hook.kind == 1
+}
+
+///|
+/// Whether it is measured by a shared hook handed its `measure_tag` (Node::set_measure_ctx).
+pub fn Node::is_ctx_measure(self : Node) -> Bool {
+  self.measure_hook.kind == 2
+}
+
+///|
+/// Its measure hook let go of, `measure_tag` cleared.
+pub fn Node::clear_measure(self : Node) -> Unit {
+  if !physical_equal(self.measure_hook, no_measure_hook) {
+    self.measure_hook = no_measure_hook
     self.measure_tag = -1
   }
 }
 
 ///|
-/// Invoke whichever measure hook (`measure` or `measure_ctx`) is installed on this node.
+/// Invoke whichever measure hook is installed on this node ((0, 0) where none is).
 pub fn Node::call_measure(self : Node, w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
-  match self.measure {
-    Some(m) => m(w, wm, h, hm)
-    Option::None =>
-    match self.measure_ctx {
+  let hook = self.measure_hook
+  if hook.kind == 1 {
+    match hook.plain {
+      Some(m) => m(w, wm, h, hm)
+      Option::None => (0.0, 0.0)
+    }
+  } else if hook.kind == 2 {
+    match hook.ctx {
       Some(m) => m(self.measure_tag, w, wm, h, hm)
       Option::None => (0.0, 0.0)
     }
+  } else {
+    (0.0, 0.0)
   }
 }
 
@@ -1671,7 +1771,7 @@ pub fn Node::child_taken_out(self : Node, i : Int) -> Unit {
 
 ///|
 pub fn Node::add(self : Node, child : Node) -> Unit {
-  self.children.push(child)
+  self.children_mut().push(child)
   if child.style.gone_empty() {
     self.holds_gone = true
   }

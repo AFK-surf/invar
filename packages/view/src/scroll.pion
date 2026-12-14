@@ -1516,7 +1516,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       if !tree.flow_held_whole {
         tree.flow_held_changed(self.at)
       }
-      n.flex.measure = Some(fn(w, wm, h, hm) {
+      n.flex.set_measure(fn(w, wm, h, hm) {
         guard inner.v is Some(held) && held.alive() else { return (0.0, 0.0) }
         let performing = flex::performing()
         let marked = tree.in_room(me, fn() {

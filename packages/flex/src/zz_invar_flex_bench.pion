@@ -4,7 +4,7 @@
 ///|
 fn bench_word(len : Int) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+  n.set_measure(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
     ignore(h)
     ignore(hm)
     let natural = len.to_double() * 7.25

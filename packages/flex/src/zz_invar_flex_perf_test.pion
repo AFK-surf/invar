@@ -116,7 +116,7 @@ test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise fro
   child.style.direction = FlexDirection::Column
   child.style.grow = 1.0
   let leaf = Node::new()
-  leaf.measure = Some(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  leaf.set_measure(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     measures[0] += 1
     let width = match wm {
       MeasureMode::Exactly => w
@@ -155,7 +155,7 @@ test "reused: a fixed-width child is not laid again when width minus padding_rig
   child.style.direction = FlexDirection::Column
   child.style.grow = 1.0
   let leaf = Node::new()
-  leaf.measure = Some(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  leaf.set_measure(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     measures[0] += 1
     let width = match wm {
       MeasureMode::Exactly => w

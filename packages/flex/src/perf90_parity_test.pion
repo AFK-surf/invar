@@ -158,7 +158,7 @@ test "perf90: grows_in_unknown with explicit flex-basis vs auto basis and flow_c
   grow_child.style.grow = 1.0
   grow_child.style.shrink = 1.0
   grow_child.style.set_basis(Dim::Pt(0.0))
-  grow_child.measure = Some(fn(w, wm, _h, _hm) {
+  grow_child.set_measure(fn(w, wm, _h, _hm) {
     let used = match wm {
       MeasureMode::Undefined => 240.0
       _ => if w < 240.0 { w } else { 240.0 }
@@ -171,11 +171,11 @@ test "perf90: grows_in_unknown with explicit flex-basis vs auto basis and flow_c
   let fixed = Node::new()
   fixed.style.set_width(Dim::Pt(60.0))
   fixed.style.set_height(Dim::Pt(20.0))
-  contents.children.push(fixed)
+  contents.add(fixed)
 
-  root.children.push(hidden)
-  root.children.push(grow_child)
-  root.children.push(contents)
+  root.add(hidden)
+  root.add(grow_child)
+  root.add(contents)
 
   compute(root, width=undef, height=undef, round=false)
   f90_eq_d(root.width, 180.0, "root.width pass 1")
@@ -305,7 +305,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       leaf.room = room
       leaf.style.set_min_held(true)
       let st = leaf.style
-      leaf.measure = Some(fn(_, _, _, _) {
+      leaf.set_measure(fn(_, _, _, _) {
         st.set_basis(Dim::Pt(80.0))
         (if room { 1.0 } else { 10.0 }, 10.0)
       })
@@ -353,7 +353,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       item.style.shrink = if fits { 0.0 } else { 1.0 }
       let grand = Node::new()
       grand.style.shrink = 0.0
-      grand.measure = Some(fn(_, _, _, _) {
+      grand.set_measure(fn(_, _, _, _) {
         item.children_cut(0)
         item.style.set_padding_left(Dim::Pt(80.0))
         (10.0, 10.0)
@@ -368,7 +368,7 @@ test "perf90: min_held callback mutating flex-basis and cold-to-reuse empty-leaf
       let tag = "collapse fits=" + fits.to_string() + " reuse=" + reuse.to_string()
       f90_eq_d(item.width, 80.0, tag + " item.width")
       f90_eq_d(peer.left, 80.0, tag + " peer.left")
-      f90_check(item.cache_used >= 8, tag + " cache populated")
+      f90_check(item.cache_used() >= 8, tag + " cache populated")
       f90_eq_d(item.cache[6], 80.0, tag + " cache_w")
     }
   }

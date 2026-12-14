@@ -876,7 +876,7 @@ pub struct Tree {
   priv owning_gen : Array[Int]
   priv mut owning_depth : Int
   priv mut owner_maker_opt : Option[(Int) -> Option[signals::ReactiveNode]]
-  priv mut words_measure_opt : Option[(Int, Double, flex::MeasureMode, Double, flex::MeasureMode) -> (Double, Double)]
+  priv mut words_measure_opt : Option[flex::MeasureHook]
   priv mut frame_seq_num : Int
   priv mut frame_deadline_ms : Double
   priv mut frame_budget_on : Bool
@@ -8418,7 +8418,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
         return
       }
       let root = self.nodes[0].flex
-      if root.dirty || !root.p_ok || root.p_kw != self.last_w || root.p_kh != self.last_h {
+      if root.dirty || !root.p_ok() || root.p_kw != self.last_w || root.p_kh != self.last_h {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
@@ -9282,14 +9282,15 @@ pub fn Tree::takes_presses(self : Tree, id : NodeId) -> Bool {
 
 let no_text_runs : Array[text::Run] = []
 
-/// Shared per-`Tree` words measure hook used by `View::words` / `View::words_runs` via `flex::Node.measure_ctx`
-/// (cleared in `Tree::dispose` and `Node::let_go_held` so no closure or RC cycle survives teardown).
-fn Tree::words_measure_of(self : Tree) -> Option[(Int, Double, flex::MeasureMode, Double, flex::MeasureMode) -> (Double, Double)] {
+/// Shared per-`Tree` words measure hook used by `View::words` / `View::words_runs` via `flex::Node::set_measure_ctx`
+/// (one per tree, made the first time it is asked; cleared in `Tree::dispose` and `Node::let_go_held` so no closure or
+/// RC cycle survives teardown).
+fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
   match self.words_measure_opt {
-    Some(_) => self.words_measure_opt
+    Some(m) => m
     Option::None => {
       let tree = self
-      let m : Option[(Int, Double, flex::MeasureMode, Double, flex::MeasureMode) -> (Double, Double)] = Some(fn(at, w, wm, _h, _hm) {
+      let m = flex::MeasureHook::ctx(fn(at, w, wm, _h, _hm) {
         let offered = match wm {
           .Exactly | .AtMost => w
           .Undefined => -1.0
@@ -9369,7 +9370,7 @@ fn Tree::words_measure_of(self : Tree) -> Option[(Int, Double, flex::MeasureMode
           _ => (mw, mh)
         }
       })
-      self.words_measure_opt = m
+      self.words_measure_opt = Some(m)
       m
     }
   }
@@ -9422,9 +9423,7 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
   // (cut short as said before its words were: what of them is kept, as they look now)
   tree.cut_applied(at)
   // (it measures what the node holds now, by its index via shared tree hook: cleared as it is let go)
-  n.flex.measure = Option::None
-  n.flex.measure_tag = at
-  n.flex.measure_ctx = tree.words_measure_of()
+  n.flex.set_measure_ctx(tree.words_measure_of(), at)
   if !tree.flow_held_whole {
     tree.flow_held_changed(at)
   }
@@ -9568,7 +9567,7 @@ pub fn View::measured[K : Eq](self : View, into content : Live[K], size : (K, Op
   if !tree.flow_held_whole {
     tree.flow_held_changed(self.at)
   }
-  n.flex.measure = Some(fn(w, wm, _h, _hm) {
+  n.flex.set_measure(fn(w, wm, _h, _hm) {
     tree.work.measured = tree.work.measured + 1
     match k.v {
       Some(v) => {
@@ -12904,7 +12903,8 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
   if self.box_change_kept(h) {
     self.box_changed(h, kid=at)
   }
-  collections::arr_insert(children, pos, n.flex)
+  // (its own array, where it held none: the shared empty one never written)
+  collections::arr_insert(self.nodes[h].flex.children_mut(), pos, n.flex)
   if !self.flow_held_whole {
     self.flow_held_changed(h)
   }
@@ -17610,7 +17610,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       self.alone_laid_out()
       guard self.nodes[0].live else { return }
       let root = self.nodes[0].flex
-      if root.dirty || !root.p_ok || root.p_kw != w || root.p_kh != h {
+      if root.dirty || !root.p_ok() || root.p_kw != w || root.p_kh != h {
         self.work.computes = self.work.computes + 1
         self.laids = self.laids + 1
         self.boxes_snapshot_prev()
