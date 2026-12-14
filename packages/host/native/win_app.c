@@ -195,6 +195,8 @@ typedef struct WinSlot {
   // trim took meanwhile is not presented (win_reveal.h mb_win_buffer_lost, mb_win_frame_lost)
   int trimmed;
   uint64_t buf_gen, frame_buf_gen;
+  // the size in pixels its last frame drawn was set at (draw_frame): a WM_SIZE to another drawn at once (win_size_sync)
+  int drawn_pw, drawn_ph;
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
       hidden_by_app, keep_cloaked;
@@ -696,6 +698,7 @@ static void picks_between(void) {
 }
 static int presenting = 1;  // the frame under way is put on the screen
 static int frame_depth;     // inside the app's frame (mb_cb.frame): no receipt told there (presented_tell)
+static int size_sync_wid = -1;  // the window whose discrete change of size its WM_SIZE is drawing (win_size_sync)
 static int presented_deferred;  // a receipt's message came inside a frame or a tick: posted again as it ends
 static int presented_posted;    // a receipt's message (or its timer) on its way: none posted again till it comes
 // (a receipt's word neither posted nor set as a timer: tried again at this time by the embed timer, 0 none)
@@ -823,7 +826,7 @@ static void receipt_probe_while_away(WinSlot *w) {
   if (embed_mode) embed_schedule_wake();
 }
 
-static void draw_frame(void) {
+static void draw_frame_here(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
     ws->want_frame = 0;
@@ -924,6 +927,8 @@ static void draw_frame(void) {
   double t_set_begin = (sizing && win_active == sizing_win && ws->resized_in_loop) ? mb_now_ms() : 0.0;
   mb_render_set_size(pw, ph, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
                      ws->scale * ws->window_content_zoom);
+  ws->drawn_pw = pw;
+  ws->drawn_ph = ph;
   ws->frame_buf_gen = ws->buf_gen;
   double begins = mb_now_ms();
   frame_late = ws->last_begin >= 0.0 && !script ? mb_frame_late_from_begin(ws->last_begin, begins, display_period(), 0) : 0.0;
@@ -962,6 +967,15 @@ static void draw_frame(void) {
   update_commit_health_once();
 }
 
+// (draw_frame_here, counted: the whole of it, what it tells outside before the app's frame among it, is never entered
+// again by a WM_SIZE drawing at once, win_size_sync)
+static int draw_depth;
+static void draw_frame(void) {
+  draw_depth++;
+  draw_frame_here();
+  draw_depth--;
+}
+
 // The window held out of sight as it opens (@hostapi.window_hold, said before mb_host_run): cloaked (DWM's: shown, its
 // frames drawn and presented at its size and scale on its screen, none of it composed onto the screen) till the app
 // shows it (mb_host_window_show), then uncloaked once the compositor has taken the frame it was shown in: it comes up
@@ -978,7 +992,8 @@ static int frame_waits_for_flight(void) {
   // (sized: by the person in the move or size loop, or an embedded child in its synchronous resize burst, each size
   // drawn as it comes: WM_SIZE's draw_frame, embed_resize_reconcile_at)
   int texture = ws->is_embedded_texture != 0;
-  int sizing_it = (sizing && win_active == sizing_win) || ws->embed_resize_reconcile_at >= 0.0;
+  int sizing_it = (sizing && win_active == sizing_win) || ws->embed_resize_reconcile_at >= 0.0 ||
+                  (size_sync_wid >= 0 && size_sync_wid == win_active);
   int must = mb_win_must_present(ws->held, win_active == 0, win0_reveal, window_to_show, window_shown);
   if (texture || sizing_it || must) return 0;
   return mb_win_flight_holds(mb_render_flight_full(win_active), 1, must, sizing_it, texture);
@@ -1553,6 +1568,7 @@ static int post_kept(UINT msg) { return msg == WM_MB_CALL; }
 #include "win_idle.h"
 // the first closed by its person and put away (hostapi::window_state_id's | 4)
 #include "win_put_away.h"
+#include "win_window_act.h"
 
 static void win_held_record(uint16_t vk, int32_t code) {
   if (!vk || !code) return;
@@ -2190,6 +2206,47 @@ static void win_canvas_sync_after_up(HWND h, WPARAM wp, LPARAM lp) {
   }
 }
 
+// Minimized, maximized or restored as the title bar's buttons do it (win_window_act.h): the system command posted, so
+// DefWindowProc carries it out with the system's own transition (and the first window's minimizing to the notification
+// area, win_life.h life_message, sees it as it sees the taskbar's); ShowWindow where there is no such button.
+static void win_act(HWND h, WPARAM sc) {
+  if (!h || !sc) return;
+  if (mb_win_act_by_syscommand(sc, GetWindowLongPtrW(h, GWL_STYLE)) && PostMessageW(h, WM_SYSCOMMAND, sc, 0)) return;
+  ShowWindow(h, mb_win_act_show_cmd(sc));
+}
+
+// A top-level window's discrete change of size (maximized, restored, snapped, sized by the app): its frame at the new
+// size drawn and presented in its WM_SIZE (exact size, not the live resize's buckets), before DWM's transition takes
+// the window's content, as the move and size loop's WM_SIZE does for each size it goes through.
+static void win_size_sync(HWND h, WPARAM wp, LPARAM lp, int occ_hidden) {
+  if (win_active < 0 || h != ws->h) return;
+  MbWinSizeSync s = {0};
+  s.size_kind = (int)wp;
+  s.pw = (int)LOWORD(lp);
+  s.ph = (int)HIWORD(lp);
+  s.drawn_pw = ws->drawn_pw;
+  s.drawn_ph = ws->drawn_ph;
+  s.trimmed = ws->trimmed;
+  s.embedded = ws->is_embedded_child || ws->is_embedded_texture || (GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) != 0;
+  s.sizing = sizing != 0;
+  s.visible = IsWindowVisible(h) != 0;
+  s.suspended = win_render_suspended();
+  s.occluded = occ_hidden;
+  s.render_ready = render_ready;
+  s.reentered = draw_depth > 0 || frame_depth > 0 || size_sync_wid >= 0 || embed_sched.in_tick;
+  // (held out of sight till a frame of it is presented, as it opens, is shown again or is revealed: that frame the
+  // frames' round's, which uncloaks it, never one drawn here)
+  s.held = ws->held != 0 || (win_active == 0 && ((window_held && !window_shown) || win0_reveal != 0));
+  s.closing = ws->closing;
+  if (!mb_win_size_sync_draws(&s)) return;
+  int wid = win_active;
+  size_sync_wid = wid;
+  reset_all_last_begin();
+  draw_frame();
+  size_sync_wid = -1;
+  if (win_active == wid && ws->h == h && mb_render_last_presented(wid)) ValidateRect(h, NULL);
+}
+
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   // Fail-open recovery if Windows dropped or reordered a resume/unlock/display-on notification.
   if (mb_win_suspend_active(&win_suspend)) {
@@ -2217,7 +2274,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->snap_held = 0;
       ReleaseCapture();
       snap_set(on ? 1 : 0);
-      if (on) ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
+      if (on) win_act(h, mb_win_act_syscommand(2, IsZoomed(h) != 0));
     } else {
       snap_set(on ? 2 : 0);
     }
@@ -2570,6 +2627,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           embed_sync_timer(0);
           return 0;
         }
+        win_size_sync(h, wp, lp, occ_hidden);
         if (embed_mode) embed_schedule_wake();
       } else {
         ws->deferred_frame = 1;
@@ -6281,7 +6339,7 @@ void mb_host_window_drag(void) {
     ws->drag_time = 0;
     ReleaseCapture();
     HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
-    if (target) ShowWindow(target, IsZoomed(target) ? SW_RESTORE : SW_MAXIMIZE);
+    if (target) win_act(target, mb_win_act_syscommand(2, IsZoomed(target) != 0));
     return;
   }
   ws->drag_time = now;
@@ -6310,8 +6368,7 @@ void mb_host_window_act(int32_t what) {
   if (win_active == 0) first_show_cmd = 0;
   if (!ws->h) return;
   if (what == 1 && win_active == 0 && win_minimize_to_tray()) return;
-  if (what == 1) ShowWindow(ws->h, SW_MINIMIZE);
-  else if (what == 2) ShowWindow(ws->h, IsZoomed(ws->h) ? SW_RESTORE : SW_MAXIMIZE);
+  if (what == 1 || what == 2) win_act(ws->h, mb_win_act_syscommand(what, IsZoomed(ws->h) != 0));
   else if (what == 3) PostMessageW(ws->h, WM_CLOSE, 0, 0);
 }
 
