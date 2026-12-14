@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -75,6 +75,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
     android/app/src/main/java/dev/invar/PresentTracker.java \
+    android/app/src/main/java/dev/invar/ThermalState.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
@@ -102,6 +103,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/pacer/PresentTrackerTest.java \
+    android/pacer/ThermalStateTest.java \
     android/ime/ImeRequestTest.java \
     android/ime/ImeSessionTest.java \
     android/mail/FrameMailTest.java \
@@ -131,6 +133,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.PresentTrackerTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThermalStateTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeSessionTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameMailTest

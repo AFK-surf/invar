@@ -127,6 +127,16 @@ public final class Host {
     static int shotAt = -1;
     static final Handler main = new Handler(Looper.getMainLooper());
 
+    /**
+     * Whether the device is slowed for its heat (MainActivity's thermal status, headroom and battery saver; MBView's
+     * frames for a display stepped down): told to the core on the main thread as it changes, glass drawn solid till it
+     * cools (@hostapi.thermal_throttled), a frame asked. The process's, as the core's flag is.
+     */
+    static final ThermalState thermal = new ThermalState(hot -> main.post(() -> {
+        Native.thermal(Host.thermal.isHot());
+        requestFrame();
+    }));
+
     // the focused field's active flag (read by MBView.typing and MainActivity) and main-thread IME state machine
     static volatile boolean imeActive;
     static final ImeSession imeSession = new ImeSession();

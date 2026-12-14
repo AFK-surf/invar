@@ -779,11 +779,12 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_overOther(JNIEnv *env, jclass c, jb
   fm_shown(0);
 }
 
-// The device slowed for its heat (MainActivity's thermal listener: PowerManager's status moderate or worse; main thread),
+// The device slowed for its heat (Host.thermal, told on the main thread: PowerManager's status moderate or worse, its
+// thermal headroom high, or a high-refresh display held low while the app asks its highest rate),
 // or recovering from an allocation or glass failure (GL thread sets a bounded monotonic deadline so the next
 // frame switches glass to solid immediately without faking dropped frames), read as a frame begins
 // (@hostapi.thermal_throttled: glass drawn solid).
-static volatile int thermal_hot;
+static int thermal_hot;
 
 static int64_t android_monotonic_ns(void) {
   struct timespec ts;
@@ -791,10 +792,12 @@ static int64_t android_monotonic_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_thermal(JNIEnv *env, jclass c, jboolean hot) { thermal_hot = hot ? 1 : 0; }
+JNIEXPORT void JNICALL Java_dev_invar_Native_thermal(JNIEnv *env, jclass c, jboolean hot) {
+  __atomic_store_n(&thermal_hot, hot ? 1 : 0, __ATOMIC_RELEASE);
+}
 
 int32_t mb_host_thermal_throttled(void) {
-  if (thermal_hot) return 1;
+  if (__atomic_load_n(&thermal_hot, __ATOMIC_ACQUIRE)) return 1;
   int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
   return (until > 0 && android_monotonic_ns() < until) ? 1 : 0;
 }

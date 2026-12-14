@@ -73,7 +73,7 @@ public final class Native {
     static native void appState(int state);
     /** Over another app (OverActivity) or not: what the app does not paint is left clear (android_host.c present). */
     static native void overOther(boolean on);
-    /** The device slowed for its heat or not (MainActivity's thermal listener): glass drawn solid (android_host.c). */
+    /** The device slowed for its heat or not (Host.thermal, main thread): glass drawn solid (android_host.c). */
     static native void thermal(boolean hot);
     /**
      * The screen's rounded corners where the view reaches them (MainActivity: WindowCorners), in dp, in the corner rule's
