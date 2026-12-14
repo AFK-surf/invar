@@ -12,6 +12,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.view.RoundedCorner;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
@@ -154,6 +155,7 @@ public class MainActivity extends Activity {
                 q.setMargins(bars.left, bars.top, bars.right, bars.bottom);
                 layer.setLayoutParams(q);
             }
+            sayCorners(insets, bars);
             if (!imeMoving) keyboardAt(insets);
             // the window laid out again (opened, folded, split, turned): its size classes and the fold in it said
             folds.laidOut();
@@ -447,6 +449,33 @@ public class MainActivity extends Activity {
         Native.post("system", String.format(java.util.Locale.ROOT,
                 "{\"bars\":{\"top\":%.2f,\"bottom\":%.2f,\"left\":%.2f,\"right\":%.2f}}",
                 bars.top / d, bars.bottom / d, bars.left / d, bars.right / d));
+    }
+
+    /** The screen's corners last told to the C side (sayCorners). */
+    private final WindowCorners corners = new WindowCorners();
+
+    /** Corner positions in the corner rule's order (WindowCorners): top left, then round it. */
+    private static final int[] CORNER_AT = {
+        RoundedCorner.POSITION_TOP_LEFT, RoundedCorner.POSITION_TOP_RIGHT,
+        RoundedCorner.POSITION_BOTTOM_RIGHT, RoundedCorner.POSITION_BOTTOM_LEFT,
+    };
+
+    /**
+     * The screen's rounded corners where the view reaches them (@hostapi.window_corner_at), told to the C side as they
+     * change (Native.windowCorners asks for a frame then): from {@code insets} (Android 12, API 31, and later; none
+     * before), the view kept in from the window's edges by {@code kept} (the bars, where not edge to edge). The system
+     * says no corner of a window that is not at that corner of the screen (split screen, free-form).
+     */
+    private void sayCorners(WindowInsets insets, Insets kept) {
+        int[] px = {WindowCorners.NONE, WindowCorners.NONE, WindowCorners.NONE, WindowCorners.NONE};
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            for (int k = 0; k < 4; k++) {
+                RoundedCorner c = insets.getRoundedCorner(CORNER_AT[k]);
+                if (c != null) px[k] = c.getRadius();
+            }
+        }
+        double[] dp = corners.next(px, kept.left, kept.top, kept.right, kept.bottom, mbView.density);
+        if (dp != null) Native.windowCorners(dp[0], dp[1], dp[2], dp[3]);
     }
 
     /**

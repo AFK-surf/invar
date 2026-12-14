@@ -1136,15 +1136,17 @@ pub fn wheel_kept(kept : Bool) -> Unit {
 
 ///|
 /// How round the system draws the window's corners now, in points: the outermost corner of all, what lies in it
-/// concentric with it as with any container's (@ui's corners.pion). 0 where they are square (filling the screen,
-/// maximised, a browser's page, Windows 10) or where the system says nothing of them.
+/// concentric with it as with any container's (@ui's corners.pion). 0 where they are square (filling the screen of a
+/// desktop or an iPhone, maximised, a browser's page, Windows 10) or where the system says nothing of them; on Android
+/// 12 and later the screen's own rounded corners where the app reaches them.
 pub fn window_corner() -> Double {
   (current.v.window_corner)()
 }
 
 ///|
 /// How round the system draws the window's corner `k` (0 top left, then round it): each its own where they differ (an
-/// iPhone Duo's outer screen: the two along its hinge 8, the others 59), window_corner the roundest of them.
+/// iPhone Duo's outer screen: the two along its hinge 8, the others 59; an Android window in split screen: those at the
+/// screen's corners, the others 0), window_corner the roundest of them.
 pub fn window_corner_at(k : Int) -> Double {
   current.v.window_corner_at(k)
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -92,6 +92,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/DexMetadata.java \
     android/app/src/main/java/dev/invar/NoticesQueue.java \
     android/app/src/main/java/dev/invar/ThemePrefs.java \
+    android/app/src/main/java/dev/invar/WindowCorners.java \
     android/app/src/main/java/dev/invar/BackEventSanitizer.java \
     android/app/src/main/java/dev/invar/GalleryTopN.java \
     android/app/src/main/java/dev/invar/ImageUploadQueue.java \
@@ -122,6 +123,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/updates/DexMetadataTest.java \
     android/notices/NoticesQueueTest.java \
     android/theme/ThemePrefsTest.java \
+    android/corners/WindowCornersTest.java \
     android/back/BackEventSanitizerTest.java \
     android/gallery/GalleryTopNTest.java \
     android/grab/GrabStateTest.java \
@@ -150,6 +152,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DexMetadataTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThemePrefsTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.WindowCornersTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BackEventSanitizerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GalleryTopNTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GrabStateTest
@@ -557,6 +560,9 @@ if [ -n "$HOST_CC" ]; then
   "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
     packages/host/tests/egl_age_test.c -o "$EGL_AGE_TMP/egl_age_test"
   "$EGL_AGE_TMP/egl_age_test"
+  "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
+    packages/host/tests/android_corners_test.c -o "$EGL_AGE_TMP/android_corners_test" -lm
+  "$EGL_AGE_TMP/android_corners_test"
 fi
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
 ANDROID_JAR=""
@@ -852,6 +858,8 @@ if grep -rnEi "$BAD_PATTERN" \
   packages/host/native/android_device.h \
   packages/host/native/egl_age.h \
   packages/host/tests/egl_age_test.c \
+  packages/host/native/android_corners.h \
+  packages/host/tests/android_corners_test.c \
   packages/host_web/ \
   web/pion_host_bridge.mjs; then
   echo "ERROR: Found forbidden brand/internal identifiers!" >&2
