@@ -1,0 +1,111 @@
+// Words under several see-through layers: covers stack as light through them does (Porter-Duff over), so a 0.86
+// scrim under a 0.40 card hides what is beneath (1 - 0.14 × 0.60 = 0.916 >= 0.9) though neither alone does.
+
+import "view"
+
+///|
+/// `n` instances over [0, 100] × [0, 40]: 0 and the last glyphs, between them fills of the given opacities.
+fn stacked_cover_insts(fills : Array[Double]) -> (FixedArray[Float], Int) {
+  inst_owners_clear()
+  let n = fills.length() + 2
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let set_box = fn(j : Int, kind : Double, alpha : Double) {
+    let b = j * inst_size
+    a[b + 2] = 100.0
+    a[b + 3] = 40.0
+    a[b + 5] = kind.to_float()
+    a[b + 11] = alpha.to_float()
+    a[b + 18] = 100.0
+    a[b + 19] = 40.0
+  }
+  set_box(0, 1.0, 1.0)
+  for i, o in fills {
+    set_box(i + 1, 0.0, o)
+  }
+  set_box(n - 1, 1.0, 1.0)
+  (a, n)
+}
+
+test "words_over: stacked see-through layers hide by their product of what passes" {
+  let seen = fn(fills : Array[Double]) -> Bool {
+    let (a, n) = stacked_cover_insts(fills)
+    // (all between: over k1 only)
+    words_over_seen_through(a, n, 0, n - 1, 50.0, 20.0)
+  }
+  debug_assert(!seen([0.86, 0.40]), "0.86 scrim + 0.40 card (0.916 >= 0.9) hides")
+  debug_assert(seen([0.50, 0.50]), "0.50 + 0.50 (0.75 < 0.9) still seen")
+  debug_assert(!seen([0.90]), "a single 0.90 hides (kept as Float32 0.89999998)")
+  debug_assert(seen([0.89]), "a single 0.89 does not hide")
+  debug_assert(seen([]), "nothing between: seen")
+  debug_assert(!seen([0.5, 0.5, 0.5, 0.5]), "four halves (0.9375) hide")
+  debug_assert(seen([0.5, 0.5, 0.5]), "three halves (0.875) do not")
+  // (single layers keep words_over_hides' meaning)
+  let (a, _) = stacked_cover_insts([0.86, 0.40, 0.90, 0.89])
+  debug_assert(!words_over_hides(a, 1, 50.0, 20.0), "0.86 alone does not hide")
+  debug_assert(!words_over_hides(a, 2, 50.0, 20.0), "0.40 alone does not hide")
+  debug_assert(words_over_hides(a, 3, 50.0, 20.0), "0.90 alone hides")
+  debug_assert(!words_over_hides(a, 4, 50.0, 20.0), "0.89 alone does not hide")
+  debug_assert(!words_over_hides(a, 3, 150.0, 20.0), "outside it, nothing hides")
+}
+
+test "words_over: two see-through layers over both glyphs hide the pair" {
+  // k1 = 0, k2 = 1, then two layers over both (k2 < j1 < j2)
+  inst_owners_clear()
+  let n = 4
+  let a : FixedArray[Float] = FixedArray::make(n * inst_size, 0.0)
+  let set_box = fn(j : Int, kind : Double, alpha : Double) {
+    let b = j * inst_size
+    a[b + 2] = 100.0
+    a[b + 3] = 40.0
+    a[b + 5] = kind.to_float()
+    a[b + 11] = alpha.to_float()
+    a[b + 18] = 100.0
+    a[b + 19] = 40.0
+  }
+  set_box(0, 1.0, 1.0)
+  set_box(1, 1.0, 1.0)
+  set_box(2, 0.0, 0.86)
+  set_box(3, 0.0, 0.40)
+  debug_assert(!words_over_seen_through(a, n, 0, 1, 50.0, 20.0), "0.86 + 0.40 over both: not both seen")
+  a[2 * inst_size + 11] = 0.5
+  a[3 * inst_size + 11] = 0.5
+  debug_assert(words_over_seen_through(a, n, 0, 1, 50.0, 20.0), "0.50 + 0.50 over both: both seen")
+}
+
+///|
+fn stacked_cover_tree(scrim : Int, card : Int) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    let _ = root.box(fn(stage : view::View) {
+      stage.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(100.0)))
+      stage.box(fn(b : view::View) {
+        b.over(view::Live::Is(true), edges=(Some(10.0), Some(10.0), None, None))
+        let _ = b.words(view::Live::Is("Under Words"), look=view::words_plain)
+      })
+      stage.box(fn(s : view::View) {
+        s.over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        let _ = s.ground(view::Live::Is(rgba(0, 0, 0, scrim)))
+      })
+      stage.box(fn(c : view::View) {
+        c.over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        let _ = c.ground(view::Live::Is(rgba(255, 255, 255, card)))
+        let _ = c.box(fn(t : view::View) {
+          t.over(view::Live::Is(true), edges=(Some(14.0), Some(12.0), None, None))
+          let _ = t.words(view::Live::Is("Over Words"), look=view::words_plain)
+        })
+      })
+    })
+  }
+}
+
+test "words_over: a scrim and a card stacked over words hide them in a tree" {
+  // 219/255 = 0.859 scrim, 102/255 = 0.40 card: 1 - 0.141 × 0.60 = 0.915 >= 0.9
+  let t = Tester::tree(stacked_cover_tree(219, 102), w=300.0, h=100.0, words_over_held=false)
+  let faults = t.words_over_now()
+  debug_assert(faults.length() == 0, "words under a 0.86 scrim and a 0.40 card are not seen: \{faults.join("; ")}")
+  t.dispose()
+  // 128/255 = 0.50 each: 1 - 0.50 × 0.50 = 0.75 < 0.9
+  let t2 = Tester::tree(stacked_cover_tree(128, 128), w=300.0, h=100.0, words_over_held=false)
+  let faults2 = t2.words_over_now()
+  debug_assert(faults2.length() > 0, "words under two halves are seen through: words over words")
+  t2.dispose()
+}
