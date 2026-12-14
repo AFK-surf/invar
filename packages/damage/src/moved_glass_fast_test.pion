@@ -1,0 +1,354 @@
+// Groups' glass and layers counted (Damage::has_group_glass, Damage::has_group_layers): what is said with the counts
+// short is what is said without them, and what Damage::moved, Damage::changed and Damage::units_of_with_skip keep for
+// the next frame holds nothing of the last.
+
+/// Groups counted again from the maps themselves: as the counts say.
+fn mg_counts_ok(d : Damage) -> Bool {
+  let mut gg = 0
+  let mut gl = 0
+  for id in d.groups.keys() {
+    match d.groups.get(id) {
+      Some(g) => {
+        if !g.glass.is_empty() {
+          gg += 1
+        }
+        if !g.layers.is_empty() {
+          gl += 1
+        }
+      }
+      None => ()
+    }
+  }
+  let mut sg = 0
+  let mut sl = 0
+  for id in d.stale.keys() {
+    match d.stale.get(id) {
+      Some(Some(g)) => {
+        if !g.glass.is_empty() {
+          sg += 1
+        }
+        if !g.layers.is_empty() {
+          sl += 1
+        }
+      }
+      _ => ()
+    }
+  }
+  gg == d.groups_glass_n && gl == d.groups_layers_n && sg == d.stale_glass_n && sl == d.stale_layers_n
+}
+
+/// One whose counts never say none: every header asked, as before they were counted.
+fn mg_ref() -> Damage {
+  let d = Damage::new()
+  d.groups_glass_n = 1000
+  d.groups_layers_n = 1000
+  d
+}
+
+fn mg_glass(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] {
+  let g = mk_frame([(x, y, w, h, 6)])
+  g[20] = -5.0
+  g[7] = 4.0
+  g
+}
+
+fn mg_layer(x : Double, y : Double, w : Double, h : Double) -> FixedArray[Float] {
+  let g = mk_frame([(x, y, w, h, 14), (x, y, w, h, 15)])
+  g[6] = 1.0
+  g[7] = 4.0
+  g
+}
+
+fn mg_dot(x : Double, y : Double) -> FixedArray[Float] {
+  mk_frame([(x, y, 10.0, 10.0, 0)])
+}
+
+/// Group `id` holding a header of group `inner` (as many as `n`), at `dy`.
+fn mg_holder(inner : Int, n : Int, dy : Double) -> FixedArray[Float] {
+  let a = mk_frame([(0.0, 0.0, 0.0, 0.0, 13)])
+  gd_head(a, 0, inner, n, 0.0, dy)
+  a
+}
+
+fn mg_moved_eq(a : Option[Array[(Double, Double, Double, Double)]], b : Option[Array[(Double, Double, Double, Double)]]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => rects_eq(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+test "moved glass fast: counts of glass and layers held as groups are set, set again, let go and kept aside" {
+  let d = Damage::new()
+  debug_assert(d.groups_glass_n == 0 && d.groups_layers_n == 0 && d.stale_glass_n == 0 && d.stale_layers_n == 0, "none")
+  debug_assert(!d.has_group_glass(true) && !d.has_group_layers(true), "none asked")
+  d.group_set(1, mg_dot(10.0, 10.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0, "plain")
+  // (none presented: nothing kept aside)
+  d.group_set(1, mg_glass(10.0, 10.0, 50.0, 20.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 1 && d.stale_glass_n == 0, "plain to glass")
+  d.group_set(1, mg_dot(10.0, 10.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0, "glass to plain")
+  d.group_set(2, mg_layer(100.0, 100.0, 50.0, 50.0), 2)
+  debug_assert(mg_counts_ok(d) && d.groups_layers_n == 1, "a layer")
+  d.group_set(2, mg_dot(100.0, 100.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_layers_n == 0, "layer to plain")
+  d.group_set(2, mg_layer(100.0, 100.0, 50.0, 50.0), 2)
+  d.group_set(3, mg_glass(10.0, 200.0, 50.0, 20.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 1 && d.groups_layers_n == 1, "both")
+  let frame = gd_frame([(1, 0, 1, 0.0, 0.0), (2, 0, 2, 0.0, 0.0), (3, 0, 1, 0.0, 0.0)])
+  let _ = gd_next(d, frame)
+  // (presented: what is set again or let go kept aside, once)
+  d.group_set(3, mg_dot(10.0, 200.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0 && d.stale_glass_n == 1, "glass set plain, kept aside")
+  debug_assert(!d.has_group_glass(false) && d.has_group_glass(true), "glass as it was only")
+  d.group_set(3, mg_glass(10.0, 200.0, 50.0, 20.0), 1)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 1 && d.stale_glass_n == 1, "kept aside once")
+  d.group_drop(2)
+  debug_assert(mg_counts_ok(d) && d.groups_layers_n == 0 && d.stale_layers_n == 1, "layer let go, kept aside")
+  debug_assert(!d.has_group_layers(false) && d.has_group_layers(true), "layer as it was only")
+  d.group_drop(2)
+  d.group_drop(9)
+  debug_assert(mg_counts_ok(d) && d.stale_layers_n == 1, "let go again, or never known")
+  let _ = gd_next(d, gd_frame([(1, 0, 1, 0.0, 0.0), (3, 0, 1, 0.0, 0.0)]))
+  debug_assert(mg_counts_ok(d) && d.stale_glass_n == 0 && d.stale_layers_n == 0 && d.stale.length() == 0, "next clears")
+  d.group_drop(3)
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0 && d.stale_glass_n == 1, "dropped")
+  let got = gd_moved(d, gd_frame([(1, 0, 1, 0.0, 4.0), (3, 0, 1, 0.0, 0.0)]), [1, 2])
+  debug_assert(got is Some(_) && mg_counts_ok(d) && d.stale_glass_n == 0 && d.stale_layers_n == 0, "moved clears")
+}
+
+test "moved glass fast: counts and what is kept for moved stay with their window" {
+  let d = Damage::new()
+  d.group_set(1, mg_glass(10.0, 10.0, 50.0, 20.0), 1)
+  d.group_set(5, mg_dot(30.0, 120.0), 1)
+  let fa = fn(dy : Double) -> FixedArray[Float] { gd_frame([(1, 0, 1, 0.0, 0.0), (5, 0, 1, 0.0, dy)]) }
+  let _ = gd_next(d, fa(0.0))
+  let heads_a = d.heads_at.copy()
+  debug_assert(heads_a.length() == 2, "two headers")
+  let back_a = d.window_take()
+  d.window_fresh()
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0 && d.groups_layers_n == 0, "fresh")
+  d.group_set(2, mg_layer(100.0, 100.0, 50.0, 50.0), 2)
+  let _ = gd_next(d, gd_frame([(2, 0, 2, 0.0, 0.0)]))
+  let _ = gd_next(d, gd_frame([(2, 0, 2, 0.0, 3.0)]))
+  let back_b = d.window_take()
+  back_a()
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 1 && d.groups_layers_n == 0, "a again")
+  debug_assert(d.heads_at.length() == heads_a.length() && d.heads_at[1] == heads_a[1], "a's headers")
+  let want = mg_ref()
+  want.group_set(1, mg_glass(10.0, 10.0, 50.0, 20.0), 1)
+  want.group_set(5, mg_dot(30.0, 120.0), 1)
+  let _ = gd_next(want, fa(0.0))
+  debug_assert(mg_moved_eq(gd_moved(d, fa(6.0), [2]), gd_moved(want, fa(6.0), [2])), "a moved as before")
+  let _ = d.window_take()
+  back_b()
+  debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0 && d.groups_layers_n == 1, "b again")
+  // (taken and drawn on, never put aside for another: what was taken keeps its headers and what it told)
+  let e = Damage::new()
+  e.tell(true)
+  e.group_set(5, mg_dot(30.0, 120.0), 1)
+  let _ = gd_next(e, fa(0.0))
+  let _ = gd_next(e, fa(2.0))
+  let told = e.told()
+  let held = e.clone_state()
+  let _ = gd_next(e, mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (5.0, 5.0, 9.0, 9.0, 0)]))
+  let _ = gd_next(e, mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (6.0, 5.0, 9.0, 9.0, 0)]))
+  debug_assert(held.heads_at.length() == 2 && held.told() == told, "held apart")
+}
+
+/// A list (group 30) of `rows` rows, each by a header of group 100 + i (a dot, nothing of glass), and a panel: group 20
+/// holding a header of group 21, which holds glass (or a layer); `extra`: one more shape before the headers.
+fn mg_list_frame(rows : Int, dy : Double, panel_dy : Double, extra~ : Bool = false) -> FixedArray[Float] {
+  let heads : Array[(Int, Int, Int, Double, Double)] = []
+  for i in 0..<rows {
+    heads.push((100 + i, 0, 1, 0.0, if i == 3 { dy } else { 0.0 }))
+  }
+  heads.push((20, 0, 2, 0.0, panel_dy))
+  let a = gd_frame(heads)
+  if !extra {
+    return a
+  }
+  let b = make_floats(a.length() + 64, f0)
+  blit_floats(a, 0, b, 0, 64)
+  blit_floats(mk_frame([(300.0, 250.0, 8.0, 8.0, 0)]), 0, b, 64, 64)
+  blit_floats(a, 64, b, 128, a.length() - 64)
+  b
+}
+
+fn mg_list_groups(d : Damage, rows : Int, layer : Bool) -> Unit {
+  for i in 0..<rows {
+    d.group_set(100 + i, mg_dot(20.0, 10.0 + 8.0 * i.to_double()), 1)
+  }
+  d.group_set(21, if layer { mg_layer(120.0, 30.0, 80.0, 60.0) } else { mg_glass(120.0, 30.0, 80.0, 60.0) }, if layer { 2 } else { 1 })
+  d.group_set(20, mg_holder(21, if layer { 2 } else { 1 }, 4.0), 1)
+}
+
+test "moved glass fast: nested glass and layers under a plain group, next, moved and group_binds as before" {
+  for layer in [false, true] {
+    let d = Damage::new()
+    let want = mg_ref()
+    mg_list_groups(d, 12, layer)
+    mg_list_groups(want, 12, layer)
+    let say = if layer { "layer " } else { "glass " }
+    let step = fn(label : String, a : FixedArray[Float]) {
+      let got = gd_next(d, a)
+      let ref_ = gd_next(want, a)
+      debug_assert(rects_eq(got, ref_) && d.why == want.why, say + label + ": next as before")
+      debug_assert(mg_counts_ok(d), say + label + ": counts")
+    }
+    let moved = fn(label : String, a : FixedArray[Float], at : Array[Int]) {
+      let got = gd_moved(d, a, at)
+      let ref_ = gd_moved(want, a, at)
+      debug_assert(mg_moved_eq(got, ref_), say + label + ": moved as before")
+      debug_assert(mg_counts_ok(d), say + label + ": counts")
+    }
+    step("first", mg_list_frame(12, 0.0, 0.0))
+    step("a row moved under the panel", mg_list_frame(12, 60.0, 0.0))
+    moved("a row moved back", mg_list_frame(12, 2.0, 0.0), [4])
+    moved("the panel moved", mg_list_frame(12, 2.0, 5.0), [13])
+    step("a shape more (seg differs)", mg_list_frame(12, 2.0, 5.0, extra=true))
+    step("one less again", mg_list_frame(12, 9.0, 5.0))
+    // (the glass, or layer, set again and let go: as the kept frame drew it)
+    d.group_set(21, mg_dot(120.0, 30.0), 1)
+    want.group_set(21, mg_dot(120.0, 30.0), 1)
+    debug_assert(d.group_binds(20, true, 0) == want.group_binds(20, true, 0), say + "binds as it was")
+    debug_assert(d.group_binds(20, false, 0) == want.group_binds(20, false, 0), say + "binds now")
+    debug_assert(d.group_binds(20, true, 0) && !d.group_binds(20, false, 0), say + "was, is not")
+    step("panel set plain", mg_list_frame(12, 9.0, 5.0))
+    debug_assert(!d.group_binds(20, true, 0) && !d.group_binds(20, false, 0), say + "binds none")
+    mg_list_groups(d, 12, layer)
+    mg_list_groups(want, 12, layer)
+    moved("panel set again, moved", mg_list_frame(12, 9.0, 7.0), [13])
+    step("still", mg_list_frame(12, 9.0, 7.0))
+    d.group_drop(21)
+    want.group_drop(21)
+    step("panel's inner let go", mg_list_frame(12, 9.0, 7.0, extra=true))
+    step("light turned", mg_list_frame(12, 9.0, 7.0, extra=true))
+    let lit = gd_next(d, mg_list_frame(12, 9.0, 7.0, extra=true), light=0.5)
+    debug_assert(rects_eq(lit, gd_next(want, mg_list_frame(12, 9.0, 7.0, extra=true), light=0.5)), say + "lit")
+  }
+}
+
+test "moved glass fast: plain lists said as before, without glass or layers anywhere" {
+  let d = Damage::new()
+  let want = mg_ref()
+  for i in 0..<20 {
+    d.group_set(100 + i, mg_dot(20.0, 10.0 + 12.0 * i.to_double()), 1)
+    want.group_set(100 + i, mg_dot(20.0, 10.0 + 12.0 * i.to_double()), 1)
+  }
+  d.group_set(20, mg_dot(300.0, 10.0), 1)
+  want.group_set(20, mg_dot(300.0, 10.0), 1)
+  debug_assert(!d.has_group_glass(true) && !d.has_group_layers(true), "none")
+  for i in 0..<12 {
+    let a = mg_list_frame(20, i.to_double() * 3.0, 0.0, extra=i % 5 == 4)
+    debug_assert(rects_eq(gd_next(d, a), gd_next(want, a)) && d.why == want.why, "next " + i.to_string())
+    let b = mg_list_frame(20, i.to_double() * 3.0 + 1.0, 0.0, extra=i % 5 == 4)
+    debug_assert(mg_moved_eq(gd_moved(d, b, [4]), gd_moved(want, b, [4])), "moved " + i.to_string())
+  }
+}
+
+test "moved glass fast: moved again and again keeps nothing of the frame before" {
+  let d = Damage::new()
+  let want = mg_ref()
+  for e in [d, want] {
+    e.group_set(7, gd_rows(), 2)
+    e.group_set(8, mg_glass(200.0, 200.0, 60.0, 30.0), 1)
+  }
+  let make = fn(dy : Double, spin : Double) -> FixedArray[Float] {
+    let a = mk_frame([
+      (0.0, 0.0, 400.0, 300.0, 0),
+      (0.0, 0.0, 0.0, 0.0, 13),
+      (0.0, 0.0, 0.0, 0.0, 0),
+      (40.0, 250.0, 12.0, 12.0, 2),
+      (0.0, 0.0, 0.0, 0.0, 13),
+    ])
+    gd_head(a, 1, 7, 2, 0.0, dy)
+    gd_head(a, 4, 8, 1, 0.0, 0.0)
+    a[3 * 64 + 8] = spin.to_float()
+    a
+  }
+  for e in [d, want] {
+    let _ = gd_next(e, make(0.0, 0.0))
+  }
+  let moved = fn(e : Damage, a : FixedArray[Float], at : Array[Int], skip : Array[Int]) {
+    e.moved(a, a.length() / 64, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, at, step_skip=skip)
+  }
+  let first = moved(d, make(0.0, 0.5), [3], [3])
+  let first_copy : Array[(Double, Double, Double, Double)] = match first {
+    Some(p) => p.copy()
+    None => []
+  }
+  debug_assert(first is Some(_) && first_copy.length() > 0, "the spinner drawn")
+  debug_assert(mg_moved_eq(first, moved(want, make(0.0, 0.5), [3], [3])), "spinner as before")
+  for i in 1..<8 {
+    let a = make(i.to_double(), 0.5 + i.to_double())
+    // (the same header twice, the spinner skipped by its step)
+    let got = moved(d, a, [1, 1, 3], [3])
+    debug_assert(mg_moved_eq(got, moved(want, a, [1, 1, 3], [3])), "frame " + i.to_string())
+    debug_assert(d.why == want.why, "why " + i.to_string())
+  }
+  match first {
+    Some(p) => debug_assert(rects_eq(p, first_copy), "what was said before kept as it was")
+    None => ()
+  }
+  // (nothing changed: none)
+  let still = make(7.0, 7.5)
+  debug_assert(mg_moved_eq(moved(d, still, [1, 3], [3]), Some([])), "still none")
+  let _ = moved(want, still, [1, 3], [3])
+  // (more than half the window: whole)
+  let big = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (0.0, 0.0, 0.0, 0.0, 13), (0.0, 0.0, 0.0, 0.0, 0), (40.0, 250.0, 12.0, 12.0, 2), (0.0, 0.0, 0.0, 0.0, 13)])
+  gd_head(big, 1, 7, 2, 0.0, 7.0)
+  gd_head(big, 4, 8, 1, 0.0, 0.0)
+  big[3 * 64] = 0.0
+  big[3 * 64 + 1] = 0.0
+  big[3 * 64 + 2] = 390.0
+  big[3 * 64 + 3] = 240.0
+  big[3 * 64 + 8] = 7.5
+  let whole = moved(d, big, [3], [])
+  debug_assert(mg_moved_eq(whole, moved(want, big, [3], [])), "whole as before")
+  debug_assert(d.why == 5 && mg_moved_eq(whole, Some([(0.0, 0.0, -1.0, -1.0)])), "whole")
+  // (after it, a small one alone)
+  let after = moved(d, make(7.0, 9.0), [3], [3])
+  debug_assert(mg_moved_eq(after, moved(want, make(7.0, 9.0), [3], [3])), "after whole")
+  let small = moved(d, make(7.0, 10.0), [3], [3])
+  debug_assert(mg_moved_eq(small, moved(want, make(7.0, 10.0), [3], [3])), "small after whole")
+  match small {
+    Some(p) => debug_assert(d.why == 0 && p.length() == 1 && p[0].2 > 0.0 && p[0].2 < 40.0, "the spinner alone")
+    None => debug_assert(false, "small is Some")
+  }
+}
+
+test "moved glass fast: units_of_with_skip says each skipped instance's unit, nothing of the call before" {
+  let d = Damage::new()
+  // ground 0, header 1 standing for 3 (1..3), shape 4, header 5 standing for 2 (5..6), shape 7
+  let a = make_floats(8 * 64, f0)
+  blit_floats(mk_frame([(0.0, 0.0, 400.0, 300.0, 0)]), 0, a, 0, 64)
+  gd_head(a, 1, 7, 3, 0.0, 0.0)
+  blit_floats(mk_frame([(5.0, 5.0, 5.0, 5.0, 0)]), 0, a, 4 * 64, 64)
+  gd_head(a, 5, 8, 2, 0.0, 0.0)
+  blit_floats(mk_frame([(9.0, 9.0, 5.0, 5.0, 2)]), 0, a, 7 * 64, 64)
+  let (_, n, m) = d.units_of_with_skip(a, 8, Some([7, 4, 1, 2, 0]))
+  debug_assert(n == 5, "five units")
+  match m {
+    Some(x) => debug_assert(x == [4, 2, 1, -1, 0], "mapped " + x.length().to_string())
+    None => debug_assert(false, "mapped")
+  }
+  d.heads_at.clear()
+  let (_, _, m2) = d.units_of_with_skip(a, 8, Some([5]))
+  match m2 {
+    Some(x) => debug_assert(x == [3], "again, one")
+    None => debug_assert(false, "mapped again")
+  }
+  d.heads_at.clear()
+  let (_, _, m3) = d.units_of_with_skip(a, 8, None)
+  debug_assert(m3 is None, "none asked")
+  // (no header: what was given)
+  let plain = mk_frame([(0.0, 0.0, 10.0, 10.0, 0)])
+  let given = [0]
+  let (_, _, m4) = d.units_of_with_skip(plain, 1, Some(given))
+  match m4 {
+    Some(x) => debug_assert(physical_equal(x, given), "given back")
+    None => debug_assert(false, "given back")
+  }
+}

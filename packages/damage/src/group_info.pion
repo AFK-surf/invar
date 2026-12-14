@@ -475,7 +475,19 @@ fn Damage::info(self : Damage, id : Int, old : Bool) -> Option[GroupInfo] {
 /// What is known of group `id` now kept as what the kept frame was drawn with.
 fn Damage::set_aside(self : Damage, id : Int) -> Unit {
   if self.has && !self.stale.contains(id) {
-    self.stale.set(id, self.groups.get(id))
+    let prev = self.groups.get(id)
+    match prev {
+      Some(pg) => {
+        if !pg.glass.is_empty() {
+          self.stale_glass_n += 1
+        }
+        if !pg.layers.is_empty() {
+          self.stale_layers_n += 1
+        }
+      }
+      None => ()
+    }
+    self.stale.set(id, prev)
   }
 }
 
@@ -483,6 +495,8 @@ fn Damage::stale_clear(self : Damage) -> Unit {
   if self.stale.length() > 0 {
     self.stale = Map::new()
   }
+  self.stale_glass_n = 0
+  self.stale_layers_n = 0
 }
 
 /// Each group header `at` draws, its own and those of the headers in it: what is known of it (none of one not known, or
@@ -565,8 +579,13 @@ fn Damage::group_same(self : Damage, a : FixedArray[Float], u : Int) -> Bool {
 
 /// The glass of the groups of unit `k` of `a`, where it is a header, put in `out`.
 fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Array[GlassBox], old : Bool) -> Unit {
-  if kind_at(a, k) != 13 {
+  if kind_at(a, k) != 13 || !self.has_group_glass(old) {
     return
+  }
+  // (a group holding no glass nor headers, or none known: none drawn, nothing walked)
+  match self.info(a[k * inst_size + 12].to_int(), old) {
+    None => return
+    Some(g) => if g.heads.is_empty() && g.glass.is_empty() { return }
   }
   self.each_group(group_at(a, k), old, [], fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
@@ -591,8 +610,13 @@ fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Arra
 
 /// The layers of the groups of unit `k` of `a`, where it is a header, each a rect of `out`.
 fn Damage::group_layers(self : Damage, a : FixedArray[Float], k : Int, out : Array[Rect], old : Bool) -> Unit {
-  if kind_at(a, k) != 13 {
+  if kind_at(a, k) != 13 || !self.has_group_layers(old) {
     return
+  }
+  // (a group holding no layer nor headers, or none known: none drawn, nothing walked)
+  match self.info(a[k * inst_size + 12].to_int(), old) {
+    None => return
+    Some(g) => if g.heads.is_empty() && g.layers.is_empty() { return }
   }
   self.each_group(group_at(a, k), old, [], fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
