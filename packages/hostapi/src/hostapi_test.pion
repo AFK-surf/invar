@@ -1844,6 +1844,77 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
   debug_assert(present_sample() is None, "put back")
 }
 
+test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buffer, -1 there or another host's leave it unknown" {
+  debug_assert(present_sample_slots == 59, "the slots a host fills: 59")
+  // (a host's 53 slots, from before the surface's part: everything else read as before, it unknown)
+  let old = FixedArray::make(53, 1.0)
+  match PresentSample::of_slots(old) {
+    Some(s) => {
+      debug_assert(s.true_gpu_ms == 1.0 && s.gpu.known(), "53 slots: the rest as before")
+      debug_assert(s.surface_part == SurfacePart::unknown() && !s.surface_part.known(), "53 slots: the surface's part unknown")
+    }
+    None => debug_assert(false, "53 slots read")
+  }
+  // (all 59, Android's: the six in SurfacePart's order)
+  let all = FixedArray::make(present_sample_slots, -1.0)
+  for i in 0..<12 {
+    all[i] = 1.0
+  }
+  all[53] = 118.0
+  all[54] = 2.0
+  all[55] = 4.0
+  all[56] = 65536.0
+  all[57] = 2.0
+  all[58] = 3.0
+  match PresentSample::of_slots(all) {
+    Some(s) => {
+      let p = s.surface_part
+      debug_assert(p.known() && p.hits == 118 && p.misses == 2, "hits, misses")
+      debug_assert(p.last_reason == 4 && p.last_sub == 65536L && p.last_age == 2 && p.last_shown == 3, "the last frame's")
+      debug_assert(!s.gpu.known() && !s.stages.known() && s.true_gpu_ms == -1.0, "the rest unknown as said")
+    }
+    None => debug_assert(false, "59 slots read")
+  }
+  // (a sub of a uint32's high bits whole: 0xc0000000 and 0xffffffff, never cut to an Int's)
+  all[56] = 3221225472.0
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(s.surface_part.last_sub == 0xc0000000L, "sub 0xc0000000 whole, got \{s.surface_part.last_sub}")
+    None => debug_assert(false, "59 slots read")
+  }
+  all[56] = 4294967295.0
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(s.surface_part.last_sub == 0xffffffffL, "sub 0xffffffff whole, got \{s.surface_part.last_sub}")
+    None => debug_assert(false, "59 slots read")
+  }
+  all[56] = 65536.0
+  // (a hit's last age -1 never makes it unknown: only the hits slot says whether it was said)
+  all[57] = -1.0
+  match PresentSample::of_slots(all) {
+    Some(s) => debug_assert(s.surface_part.known() && s.surface_part.last_age == -1, "age -1 said")
+    None => debug_assert(false, "59 slots read")
+  }
+  // (Apple's, Linux's, Windows': the six left -1 by present_sample_read: unknown)
+  let buf = FixedArray::make(present_sample_slots, 7.0)
+  let apple = present_sample_read(buf, fn(b) {
+    for i in 0..<28 {
+      b[i] = 1.0
+    }
+    true
+  })
+  match apple {
+    Some(s) => debug_assert(s.stages.known() && s.surface_part == SurfacePart::unknown(), "Apple's: the surface's part unknown")
+    None => debug_assert(false, "Apple's read")
+  }
+  // (summed: counts added, the last frame's the later one's; unknown where neither said)
+  let one = { ..SurfacePart::unknown(), hits: 10, misses: 1, last_reason: 0, last_sub: 3L, last_age: 2, last_shown: 2 }
+  let two = { ..SurfacePart::unknown(), hits: 5, misses: 2, last_reason: 9, last_sub: 1L, last_age: -1, last_shown: 1 }
+  let both = one.add(two)
+  debug_assert(both.hits == 15 && both.misses == 3 && both.last_reason == 9 && both.last_sub == 1L, "summed, the later's last")
+  debug_assert(both.last_age == -1 && both.last_shown == 1, "the later's age and shown")
+  debug_assert(one.add(SurfacePart::unknown()) == one && SurfacePart::unknown().add(two) == two, "unknown adds nothing")
+  debug_assert(SurfacePart::unknown().add(SurfacePart::unknown()) == SurfacePart::unknown(), "unknown stays unknown")
+}
+
 test "clipboard_set_image_then: requires explicit confirmation hook, noop reports false without writing" {
   let put : Array[Int] = []
   let told : Array[Bool] = []

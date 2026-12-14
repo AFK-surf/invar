@@ -32,6 +32,10 @@ pub struct PresentStats {
   pub true_gpu_ms : Double
   pub timed_true_gpu_ms : Double
   pub timed_true_gpu_frames : Int
+  /// The window's frames drawn as a part of the surface alone and drawn whole, and its last frame's reason
+  /// (hostapi::SurfacePart, summed as SurfacePart::add sums them: unknown where the host never said: every host but
+  /// Android's)
+  pub surface_part : hostapi::SurfacePart
 }
 
 ///|
@@ -59,6 +63,11 @@ let present_win_stages : signals::Ref[hostapi::PresentStages] = signals::ref_new
 /// The window's GPU stages (hostapi::GpuStages, summed as GpuStages::add sums them: unknown till a host says any).
 // invar-process-global: process-wide frame/present telemetry
 let present_win_gpu : signals::Ref[hostapi::GpuStages] = signals::ref_new(hostapi::GpuStages::unknown())
+
+///|
+/// The window's surface's part (hostapi::SurfacePart, summed as SurfacePart::add sums it: unknown till a host says any).
+// invar-process-global: process-wide frame/present telemetry
+let present_win_part : signals::Ref[hostapi::SurfacePart] = signals::ref_new(hostapi::SurfacePart::unknown())
 
 ///|
 /// Whether the host ever said a frame's showing (a present frame settled): what a window's digest says of frames late
@@ -118,6 +127,7 @@ fn present_win_add(s : hostapi::PresentSample) -> Unit {
   }
   present_win_stages.v = present_win_stages.v.add(s.stages)
   present_win_gpu.v = present_win_gpu.v.add(s.gpu)
+  present_win_part.v = present_win_part.v.add(s.surface_part)
   if s.true_gpu_ms >= 0.0 {
     let t = present_win_true
     let had = t[0] >= 0.0
@@ -154,11 +164,13 @@ fn present_window_take() -> Option[PresentStats] {
     true_gpu_ms: present_win_true[0],
     timed_true_gpu_ms: present_win_true[1],
     timed_true_gpu_frames: present_win_true[2].to_int(),
+    surface_part: present_win_part.v,
   }
   a.fill(0.0)
   present_win_true.fill(-1.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
   present_win_gpu.v = hostapi::GpuStages::unknown()
+  present_win_part.v = hostapi::SurfacePart::unknown()
   Some(s)
 }
 
@@ -169,6 +181,7 @@ fn present_window_reset() -> Unit {
   present_win_true.fill(-1.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
   present_win_gpu.v = hostapi::GpuStages::unknown()
+  present_win_part.v = hostapi::SurfacePart::unknown()
   present_said.v = false
   present_display_said.v = false
   hostapi::present_sample() |> ignore
@@ -215,6 +228,18 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
       }
     }
     o.set("gpu", g)
+  }
+  // (the surface's part likewise, where the host says it: Android's GLES renderer)
+  if self.surface_part.known() {
+    let p = self.surface_part
+    o.set("surface_part", codec::Json::object(collections::ordered_map_from_array([
+      ("hits", n(p.hits)),
+      ("misses", n(p.misses)),
+      ("last_reason", n(p.last_reason)),
+      ("last_sub", codec::Json::number(p.last_sub.to_double())),
+      ("last_age", n(p.last_age)),
+      ("last_shown", n(p.last_shown)),
+    ])))
   }
   codec::Json::object(o)
 }

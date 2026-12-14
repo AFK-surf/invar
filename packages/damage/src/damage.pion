@@ -1043,6 +1043,11 @@ fn Damage::pair_step_from(
     let a4 = a[oa + 4].to_double()
     let b4 = b[ob + 4].to_double()
     if a4 != b4 {
+      // (a `kind 18` quad's slot 4 is which of its edges are smoothed: another one is another piece of its shape)
+      if kind == 18 {
+        self.step_known = false
+        return
+      }
       any = true
       if a4.abs() > 1.0e6 || b4.abs() > 1.0e6 {
         self.step_known = false
@@ -1123,6 +1128,9 @@ fn Damage::pair_step_from(
         let dx1 = ((b[ob + 14].to_double() - a[oa + 14].to_double()) * w).abs()
         let dy1 = ((b[ob + 15].to_double() - a[oa + 15].to_double()) * h).abs()
         far = dmax(far, dmax(dmax(dx0, dy0), dmax(dx1, dy1)))
+      } else if kind == 18 {
+        // (its first two corners, of its box: how far they went is worked out once below, quad_corners_far)
+        ()
       } else {
         self.step_known = false
         return
@@ -1251,7 +1259,10 @@ fn Damage::pair_step_from(
           return
         }
         any = true
-        for j in 33..<40 {
+        // (a `kind 18` quad's last two corners, 36..39, are of its box (of 1): how far they went is worked out once
+        // below, quad_corners_far)
+        let last = if kind == 18 { 36 } else { 40 }
+        for j in 33..<last {
           if j == 35 {
             continue
           }
@@ -1349,6 +1360,16 @@ fn Damage::pair_step_from(
     self.step_known = false
     return
   }
+  // (a `kind 18` quad changed in any way, its box moved alone too: its corners where they are drawn, each checked
+  // against any frame and how far it went)
+  if kind == 18 {
+    let q = quad_corners_far(a, oa, b, ob)
+    if q < 0.0 {
+      self.step_known = false
+      return
+    }
+    far = dmax(far, q)
+  }
   if turn > 0.0 {
     let bx = b[ob].to_double()
     let by = b[ob + 1].to_double()
@@ -1377,6 +1398,33 @@ fn Damage::pair_step_from(
   }
   self.step_far = dmax(self.step_far, far)
   self.step_ink = dmax(self.step_ink, ink)
+}
+
+/// How far any corner of the `kind 18` convex quad at float offset `oa` of `a` went by `ob` of `b` (points): each
+/// corner placed in its box (`x + u * w`, `y + v * h`, its `(u, v)` in slots 12..15 and 36..39), so a quad turned,
+/// grown or bent a little steps by what its corners moved; -1 where a corner is past any frame (above 1e6).
+fn quad_corners_far(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int) -> Double {
+  let ax = a[oa].to_double()
+  let ay = a[oa + 1].to_double()
+  let aw = a[oa + 2].to_double()
+  let ah = a[oa + 3].to_double()
+  let bx = b[ob].to_double()
+  let by = b[ob + 1].to_double()
+  let bw = b[ob + 2].to_double()
+  let bh = b[ob + 3].to_double()
+  let mut far = 0.0
+  for e in 0..<4 {
+    let j = if e < 2 { 12 + 2 * e } else { 32 + 2 * e }
+    let ux = ax + a[oa + j].to_double() * aw
+    let uy = ay + a[oa + j + 1].to_double() * ah
+    let vx = bx + b[ob + j].to_double() * bw
+    let vy = by + b[ob + j + 1].to_double() * bh
+    if !(ux.abs() <= 1.0e6 && uy.abs() <= 1.0e6 && vx.abs() <= 1.0e6 && vy.abs() <= 1.0e6) {
+      return -1.0
+    }
+    far = dmax(far, dmax((vx - ux).abs(), (vy - uy).abs()))
+  }
+  far
 }
 
 /// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 64 numbers match or the 8-slot chunk offset

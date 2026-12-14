@@ -28,6 +28,12 @@ final class RateVoter {
         float topRate();
 
         boolean consumeExternalForLastVsync();
+
+        /**
+         * Whether the field is being typed into now: open for it ({@link FramePacer.Platform#typing}) and a key struck
+         * within {@link FramePacer#TYPING_BURST_NS} or the keyboard moving ({@link FramePacer#typingNow}).
+         */
+        boolean typing();
     }
 
     private final FramePacer.Platform p;
@@ -39,6 +45,8 @@ final class RateVoter {
     private boolean pacedSaid;
     /** Whether a low-rate paced vote was exited before the next frame handed over (drawing thread). */
     private boolean pacedExitPending;
+    /** Whether a vsync callback is watching for the typing burst to lapse (drawing thread): typingChanged once it does. */
+    private boolean typingWatched;
     /** Read-only mirror of {@link #pacedSaid} for the GL thread to check without a data race. */
     private volatile boolean pacedActive;
     /** Surface generation counter: invalidates stale stillFor countdowns across surface recreation (drawing thread). */
@@ -75,7 +83,7 @@ final class RateVoter {
         boolean touching = probe.isTouching();
         float topRate = probe.topRate();
         drawn++;
-        if (paced > 0 && !more && !later && !touching && !p.typing() && !ext
+        if (paced > 0 && !more && !later && !touching && !probe.typing() && !ext
                 && !probe.hasAppWanted() && !nonPacedActive()) {
             moved = drawn;
             if (sayRate(paced)) {
@@ -87,16 +95,19 @@ final class RateVoter {
             }
         } else {
             boolean wasPaced = pacedSaid;
-            if (wasPaced && paced == 0 && !more && !later && !touching && !p.typing()
+            if (wasPaced && paced == 0 && !more && !later && !touching && !probe.typing()
                     && !ext && !nonPacedActive() && !probe.hasAppWanted()) {
                 // Pure paced animation ended naturally (even with following==true on 50ms LTPO): drop directly to 0.
                 if (!sayRate(false)) retryRelease(drawn, surfaceGen, 0);
-            } else if (more || later || following || p.typing() || touching) {
+            } else if (more || later || following || probe.typing() || touching) {
+                boolean typing = probe.typing();
                 if (topRate > 0) {
                     if (sayRate(true)) {
                         moved = drawn;
-                        if (!more && !later && !p.typing() && !touching && rateSaid != 0) stillAfter(moved);
+                        if (!more && !later && !typing && !touching && rateSaid != 0) stillAfter(moved);
                     }
+                    // (said for typing: its lapse watched on this surface, a new one's too, else the rate stays)
+                    if (typing) watchTyping();
                 } else if (wasPaced) {
                     if (!sayRate(false)) retryRelease(drawn, surfaceGen, 0);
                 }
@@ -167,7 +178,7 @@ final class RateVoter {
         if (attempts >= 3) return;
         p.atNextVsyncOnDrawing(() -> {
             if (gen != surfaceGen || drawn != at || probe.hasAppWanted()
-                    || probe.isTouching() || p.typing() || rateSaid == 0) {
+                    || probe.isTouching() || probe.typing() || rateSaid == 0) {
                 return;
             }
             if (!sayRate(false)) retryRelease(at, gen, attempts + 1);
@@ -182,6 +193,7 @@ final class RateVoter {
         pacedExitPending = false;
         pacedActive = false;
         stillFrom = -1;
+        typingWatched = false;
     }
 
     /**
@@ -201,7 +213,7 @@ final class RateVoter {
     private void stillFor(int at, int gen, int left, int failRetries) {
         p.atNextVsyncOnDrawing(() -> {
             if (gen != surfaceGen) return;
-            if (moved != at || probe.hasAppWanted() || probe.isTouching() || p.typing() || rateSaid == 0) {
+            if (moved != at || probe.hasAppWanted() || probe.isTouching() || probe.typing() || rateSaid == 0) {
                 if (stillFrom == at) stillFrom = -1;
                 return;
             }
@@ -224,9 +236,37 @@ final class RateVoter {
         });
     }
 
-    /** The field's typing begun or ended (drawing thread): the rate said or let go from now. */
+    /**
+     * The field's typing begun or ended (drawing thread): the rate said or let go from now. Typing is a burst (keys
+     * struck within {@link FramePacer#TYPING_BURST_NS}, or the keyboard moving), not the field's focus or the keyboard
+     * being up: a page read with the field focused draws at what its frames need, paced or none. While it lasts a vsync
+     * callback watches for it to lapse, so the rate is let go though no frame comes (no key struck since).
+     */
     void typingChanged() {
-        if (p.typing()) sayRate(true);
-        else if (rateSaid != 0) stillAfter(moved);
+        if (probe.typing()) {
+            sayRate(true);
+            watchTyping();
+        } else if (rateSaid != 0) {
+            stillAfter(moved);
+        }
+    }
+
+    /** The typing burst's lapse watched on the current surface (drawing thread; once, however often asked). */
+    private void watchTyping() {
+        if (typingWatched) return;
+        typingWatched = true;
+        watchTyping(surfaceGen);
+    }
+
+    private void watchTyping(int gen) {
+        p.atNextVsyncOnDrawing(() -> {
+            if (gen != surfaceGen) return;
+            if (probe.typing()) {
+                watchTyping(gen);
+                return;
+            }
+            typingWatched = false;
+            typingChanged();
+        });
     }
 }

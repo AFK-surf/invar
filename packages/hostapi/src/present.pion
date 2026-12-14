@@ -120,6 +120,69 @@ pub struct PresentSample {
   pub true_gpu_ms : Double
   pub timed_true_gpu_ms : Double
   pub timed_true_gpu_frames : Int
+  /// Whether the frames were drawn as a part of the window's surface alone (SurfacePart): unknown where the host does
+  /// not say (every host but Android's).
+  pub surface_part : SurfacePart
+}
+
+///|
+/// How the drawing side's frames since the host was last asked went at drawing only the part of the window that
+/// changed over what the surface already shows (Android's GLES renderer, buffer age + partial update: a frame so drawn
+/// a hit, one drawn whole a miss), and the last frame's reason: its code (`last_reason`, 0 a hit, gles_render.h's
+/// MB_SP_*), what it was about (`last_sub`, a uint32 whole: the failed preconditions' bits, the age, the area in
+/// thousandths...), the
+/// buffer's age (`last_age`, -1 not asked) and how many of the run's frames the surface showed (`last_shown`). -1 each
+/// where the host does not say.
+
+#derive(Eq)
+pub struct SurfacePart {
+  pub hits : Int
+  pub misses : Int
+  pub last_reason : Int
+  pub last_sub : Int64
+  pub last_age : Int
+  pub last_shown : Int
+}
+
+///|
+/// None of it said.
+pub fn SurfacePart::unknown() -> SurfacePart {
+  SurfacePart::{ hits: -1, misses: -1, last_reason: -1, last_sub: -1L, last_age: -1, last_shown: -1 }
+}
+
+///|
+/// Whether a host said any of it.
+pub fn SurfacePart::known(self : SurfacePart) -> Bool {
+  self.hits >= 0
+}
+
+///|
+/// Two spans as one: the hits and misses summed, the last frame's the later one's where it said any.
+pub fn SurfacePart::add(self : SurfacePart, b : SurfacePart) -> SurfacePart {
+  if !b.known() {
+    return self
+  }
+  if !self.known() {
+    return b
+  }
+  { ..b, hits: self.hits + b.hits, misses: self.misses + b.misses }
+}
+
+///|
+/// The surface's part of a host's doubles from `at` (SurfacePart's order, 6 of them; unknown where `a` is shorter or
+/// they are -1).
+fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
+  if a.length() < at + 6 || a[at] < 0.0 {
+    return SurfacePart::unknown()
+  }
+  SurfacePart::{
+    hits: a[at].to_int(),
+    misses: a[at + 1].to_int(),
+    last_reason: a[at + 2].to_int(),
+    last_sub: a[at + 3].to_int64(),
+    last_age: a[at + 4].to_int(),
+    last_shown: a[at + 5].to_int(),
+  }
 }
 
 ///|
@@ -386,9 +449,10 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 ///|
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
-/// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames). A host that fills the twelve alone has its stages
-/// read as unknown, one that leaves the GPU's -1 (Apple's) its GPU stages and sums.
-pub let present_sample_slots : Int = 53
+/// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
+/// order). A host that fills the twelve alone has its stages read as unknown, one that leaves the GPU's -1 (Apple's) its
+/// GPU stages and sums, one that leaves the last six -1 (every host but Android's) its surface's part.
+pub let present_sample_slots : Int = 59
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -441,6 +505,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[50] } else { -1.0 },
     timed_true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[51] } else { -1.0 },
     timed_true_gpu_frames: if a.length() >= 53 && a[50] >= 0.0 { a[52].to_int() } else { -1 },
+    surface_part: surface_part_of_slots(a, 53),
   })
 }
 

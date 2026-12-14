@@ -260,6 +260,14 @@ public final class FramePacerTest {
             kickDrawing();
         }
 
+        /** A key struck at {@code t} (MBView.typeToApp, on the main thread): typing begun or kept on, a frame wanted. */
+        void type(long t) {
+            main(t, () -> {
+                if (pacer.typed()) postDrawing(pacer::typingChanged);
+                pacer.wantFrame();
+            });
+        }
+
         // ---- the drawing thread ----
 
         void kickDrawing() {
@@ -470,10 +478,133 @@ public final class FramePacerTest {
         ph.typing = true;
         ph.app = steady(1.0, 1.0, -1);
         ph.main(Math.round(50e6), ph.pacer::typingChanged);
-        for (int k = 0; k < 10; k++) ph.main(Math.round((100 + 120 * k) * 1e6), ph.pacer::wantFrame);
+        for (int k = 0; k < 10; k++) ph.type(Math.round((100 + 120 * k) * 1e6));
         ph.runUntil(Math.round(1400e6));
         check("typing: the display's highest rate said while the field is typed into", ph.rate == 120f,
                 "rate " + ph.rate + ", said " + ph.rates.size() + " times");
+    }
+
+    /**
+     * The field focused and the keyboard up over a page with a spinner paced at 30 Hz: typed into only while keys are
+     * struck (a burst, FramePacer.TYPING_BURST_NS). Read, the spinner is paced at its own rate; a key struck says the
+     * display's highest at once and leaves paced; the keys stopped, it goes back to paced though the field keeps the
+     * focus; struck again, the highest again.
+     */
+    static void typingBurstPacedCase() {
+        Phone ph = new Phone(120, 3, true, 200_000);
+        ph.typing = true;
+        ph.app = new App() {
+            @Override public double work(int f, double now) { return 1; }
+
+            @Override public double gpu(int f, double now) { return 1; }
+
+            @Override public boolean more(int f, double now) { return false; }
+
+            @Override public float paced(int f, double now) { return 30; }
+        };
+        ph.main(Math.round(100e6), ph.pacer::wantFrame);
+        ph.runUntil(Math.round(450e6));
+        float reading = ph.rate;
+        boolean readingPaced = ph.pacer.isPacedActive();
+        for (int k = 0; k < 3; k++) ph.type(Math.round((500 + 100 * k) * 1e6));
+        ph.runUntil(Math.round(750e6));
+        float typing = ph.rate;
+        boolean typingPaced = ph.pacer.isPacedActive();
+        // the last key at 700 ms: the burst over at 1200 ms, the spinner paced again from its next frame
+        ph.runUntil(Math.round(1150e6));
+        float burstTail = ph.rate;
+        ph.runUntil(Math.round(1500e6));
+        float stopped = ph.rate;
+        boolean stoppedPaced = ph.pacer.isPacedActive();
+        ph.type(Math.round(1600e6));
+        ph.runUntil(Math.round(1610e6));
+        float again = ph.rate;
+        boolean againPaced = ph.pacer.isPacedActive();
+        check("typing burst: the field focused, a page read paced at its own rate", reading == 30f && readingPaced,
+                "rate " + reading + ", paced " + readingPaced);
+        check("typing burst: a key struck says the highest rate and leaves paced", typing == 120f && !typingPaced,
+                "rate " + typing + ", paced " + typingPaced);
+        check("typing burst: the highest rate kept within the burst", burstTail == 120f, "rate " + burstTail);
+        check("typing burst: the keys stopped, paced again with the field still focused",
+                stopped == 30f && stoppedPaced, "rate " + stopped + ", paced " + stoppedPaced);
+        check("typing burst: struck again, the highest rate at once", again == 120f && !againPaced,
+                "rate " + again + ", paced " + againPaced);
+    }
+
+    /**
+     * The field focused and the keyboard up over a still page: a key struck says the display's highest; the keys
+     * stopped, the rate is let go (the burst, then a motion's second) though no frame comes, and comes back with a key.
+     */
+    static void typingBurstIdleCase() {
+        Phone ph = new Phone(120, 3, true, 200_000);
+        ph.typing = true;
+        ph.app = steady(1.0, 1.0, -1);
+        ph.type(Math.round(100e6));
+        ph.runUntil(Math.round(400e6));
+        float typing = ph.rate;
+        // 100 ms + 500 ms burst + 1 s kept as after a motion: let go by 1.7 s
+        ph.runUntil(Math.round(1800e6));
+        float read = ph.rate;
+        int vsyncsBefore = ph.vsyncPosts;
+        ph.runUntil(Math.round(3000e6));
+        int idleVsyncs = ph.vsyncPosts - vsyncsBefore + ph.nextVsync.size();
+        ph.type(Math.round(3000e6));
+        ph.runUntil(Math.round(3020e6));
+        float again = ph.rate;
+        check("typing burst, still page: the highest rate while typed into", typing == 120f, "rate " + typing);
+        check("typing burst, still page: let go once the keys stopped, the field still focused", read == 0f,
+                "rate " + read);
+        check("typing burst, still page: nothing watched once let go", idleVsyncs == 0,
+                idleVsyncs + " vsyncs or vsync callbacks asked for in 1.2 s idle");
+        check("typing burst, still page: struck again, the highest rate", again == 120f, "rate " + again);
+    }
+
+    /**
+     * A key struck, then the surface made again within the burst (the window resized, the app back from away) and a
+     * frame drawn on the new one said at the highest rate for the typing: let go all the same once the keys stopped.
+     */
+    static void typingBurstSurfaceResetCase() {
+        Phone ph = new Phone(120, 3, true, 200_000);
+        ph.typing = true;
+        ph.app = steady(1.0, 1.0, -1);
+        ph.type(Math.round(100e6));
+        ph.at(Math.round(200e6), () -> ph.postDrawing(ph.pacer::surfaceReset));
+        ph.main(Math.round(220e6), ph.pacer::wantFrame);
+        ph.runUntil(Math.round(400e6));
+        float typing = ph.rate;
+        ph.runUntil(Math.round(3000e6));
+        check("typing burst, surface made again: the highest rate on the new surface while typed into", typing == 120f,
+                "rate " + typing);
+        check("typing burst, surface made again: let go once the keys stopped", ph.rate == 0f,
+                "rate " + ph.rate + " 2.9 s after the last key");
+    }
+
+    /** Keys the field takes: select all (12) and copy (13) read it alone, not typing; cut (14) and the rest are. */
+    static void typingKeyCase() {
+        boolean ok = !FramePacer.typingKey(12) && !FramePacer.typingKey(13) && FramePacer.typingKey(14)
+                && FramePacer.typingKey(7) && FramePacer.typingKey(60);
+        check("typing keys: Ctrl+A (12) and Ctrl+C (13) not typing, Ctrl+X (14), Enter (7) and the rest typing", ok,
+                "12=" + FramePacer.typingKey(12) + ", 13=" + FramePacer.typingKey(13) + ", 14=" + FramePacer.typingKey(14));
+        // struck with the field open: select all and copy say nothing of the rate, cut says the highest
+        Phone ph = new Phone(120, 3, true, 200_000);
+        ph.typing = true;
+        ph.app = steady(1.0, 1.0, -1);
+        for (int code : new int[] {12, 13}) {
+            final int c = code;
+            ph.main(Math.round((100 + 50 * (code - 12)) * 1e6), () -> {
+                if (FramePacer.typingKey(c) && ph.pacer.typed()) ph.postDrawing(ph.pacer::typingChanged);
+                ph.pacer.wantFrame();
+            });
+        }
+        ph.runUntil(Math.round(400e6));
+        float readOnly = ph.rate;
+        ph.main(Math.round(400e6), () -> {
+            if (FramePacer.typingKey(14) && ph.pacer.typed()) ph.postDrawing(ph.pacer::typingChanged);
+            ph.pacer.wantFrame();
+        });
+        ph.runUntil(Math.round(450e6));
+        check("typing keys: select all and copy leave the rate, cut says the highest", readOnly == 0f && ph.rate == 120f,
+                "after 12, 13: " + readOnly + ", after 14: " + ph.rate);
     }
 
     /** After a motion: the rate kept for a second (the next flick does not climb back to it), then let go. */
@@ -2506,6 +2637,7 @@ public final class FramePacerTest {
         // Re-enter paced mode, then exit via typingChanged(): consumePacedExit() is true once.
         ph.pacer.applyRate(false, false, false, 20f, false);
         ph.typing = true;
+        ph.pacer.typed();
         ph.pacer.typingChanged();
         boolean typingExit = !ph.pacer.isPacedActive()
                 && ph.pacer.consumePacedExit()
@@ -2707,6 +2839,10 @@ public final class FramePacerTest {
         motionCase("the same, a driver whose swap does not wait for the GPU", 0.5, 7, false);
         motionCase("a motion of 6 ms CPU and 1 ms GPU a frame shows a new frame at every refresh", 6, 1, true);
         typingCase();
+        typingBurstPacedCase();
+        typingBurstIdleCase();
+        typingBurstSurfaceResetCase();
+        typingKeyCase();
         rateAfterMotion();
         pacedCase();
         frameNowAfterPictureCase();

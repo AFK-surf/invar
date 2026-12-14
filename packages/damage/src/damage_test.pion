@@ -1177,3 +1177,203 @@ test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kin
   s2[3 * 64] = 30.0f
   debug_assert(fast.occlude_moved(s2, 4, 400.0, 300.0, [3]) is None, "large unrotated opaque kind 0 must fall back to full occlude")
 }
+
+fn q18_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("damage_test: " + msg)
+  }
+}
+
+// A `kind 18` convex quad (Ctx::emit_quad's layout): its box grown by 1 on each side, the corners `(u, v)` of it in
+// slots 12..15 and 36..39, slot 4 which edges are smoothed.
+fn quad18_inst(xs : Array[Double], ys : Array[Double], mask : Int, color : Double) -> FixedArray[Float] {
+  let a = make_floats(inst_size, f0)
+  let minx = dmin(dmin(xs[0], xs[1]), dmin(xs[2], xs[3])) - 1.0
+  let miny = dmin(dmin(ys[0], ys[1]), dmin(ys[2], ys[3])) - 1.0
+  let w = dmax(dmax(xs[0], xs[1]), dmax(xs[2], xs[3])) + 1.0 - minx
+  let h = dmax(dmax(ys[0], ys[1]), dmax(ys[2], ys[3])) + 1.0 - miny
+  a[0] = minx.to_float()
+  a[1] = miny.to_float()
+  a[2] = w.to_float()
+  a[3] = h.to_float()
+  a[4] = Float::from_int(mask)
+  a[5] = 18.0
+  a[8] = color.to_float()
+  a[9] = 0.4
+  a[10] = 0.8
+  a[11] = 1.0
+  a[18] = 1.0e9
+  a[19] = 1.0e9
+  let slots = [12, 14, 36, 38]
+  for e in 0..<4 {
+    a[slots[e]] = ((xs[e] - minx) / w).to_float()
+    a[slots[e] + 1] = ((ys[e] - miny) / h).to_float()
+  }
+  a
+}
+
+// A triangle (its last corner twice) of radius `r` about (cx, cy), turned `turn` radians.
+fn quad18_turned(cx : Double, cy : Double, r : Double, turn : Double, mask~ : Int = 11, color~ : Double = 0.2) -> FixedArray[Float] {
+  let xs : Array[Double] = []
+  let ys : Array[Double] = []
+  for k in 0..<3 {
+    let t = turn + k.to_double() * 2.0 * 3.141592653589793 / 3.0
+    xs.push(cx + r * t.cos())
+    ys.push(cy + r * t.sin())
+  }
+  xs.push(xs[2])
+  ys.push(ys[2])
+  quad18_inst(xs, ys, mask, color)
+}
+
+// What `a` to `b` steps by (Damage::step), compared as a frame's changed pair.
+fn quad18_step(a : FixedArray[Float], b : FixedArray[Float]) -> Option[(Double, Double)] {
+  let d = Damage::new()
+  d.step_known = true
+  d.pair_step_from(a, 0, b, 0, same_pair_diff(a, 0, b, 0))
+  d.step()
+}
+
+// How far any corner of quad `a` went by `b` (points), worked out on its own.
+fn quad18_ref_far(a : FixedArray[Float], b : FixedArray[Float]) -> Double {
+  let slots = [12, 14, 36, 38]
+  let mut far = 0.0
+  for e in 0..<4 {
+    let j = slots[e]
+    let ux = a[0].to_double() + a[j].to_double() * a[2].to_double()
+    let uy = a[1].to_double() + a[j + 1].to_double() * a[3].to_double()
+    let vx = b[0].to_double() + b[j].to_double() * b[2].to_double()
+    let vy = b[1].to_double() + b[j + 1].to_double() * b[3].to_double()
+    far = dmax(far, dmax((vx - ux).abs(), (vy - uy).abs()))
+  }
+  // and its box's corners (grown by 1 on each side: never more than the corners in it moved, plus the box's slack)
+  let x0 = (b[0] - a[0]).to_double().abs()
+  let y0 = (b[1] - a[1]).to_double().abs()
+  let x1 = (b[0] + b[2] - a[0] - a[2]).to_double().abs()
+  let y1 = (b[1] + b[3] - a[1] - a[3]).to_double().abs()
+  dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
+}
+
+test "damage: a kind 18 quad turned a little steps by how far its corners went" {
+  let r = 60.0
+  let a = quad18_turned(200.0, 150.0, r, 0.3)
+  let b = quad18_turned(200.0, 150.0, r, 0.31)
+  match quad18_step(a, b) {
+    Some((far, ink)) => {
+      let want = quad18_ref_far(a, b)
+      q18_check((far - want).abs() < 1.0e-4, "turned quad: far \{far}, want \{want}")
+      // a corner on the circle moves at most r * 0.01 (0.6 pt) a step: a pace of a few points a frame, never unknown
+      q18_check(far > 0.0 && far < 1.5, "turned quad: far \{far} should be about r * dθ")
+      q18_check(ink == 0.0, "turned quad: no colour changed, ink \{ink}")
+    }
+    None => q18_check(false, "a kind 18 quad turned a little must have a known step")
+  }
+  // the corners alone moved (its box the same): slots 12..15 and 36..39 only
+  let xs = [100.0, 160.0, 160.0, 100.0]
+  let ys = [100.0, 100.0, 140.0, 140.0]
+  let c = quad18_inst(xs, ys, 15, 0.2)
+  let xs2 = [100.0, 160.0, 158.0, 100.0]
+  let d = quad18_inst(xs2, ys, 15, 0.2)
+  q18_check(same_pair_diff(c, 0, d, 0) == 32, "only the last corners changed: first diff in chunk 32")
+  match quad18_step(c, d) {
+    Some((far, _)) => q18_check((far - 2.0).abs() < 1.0e-4, "bent quad (36..39 only): far \{far}, want 2")
+    None => q18_check(false, "a kind 18 quad bent a little (36..39) must have a known step")
+  }
+  let xs3 = [100.0, 159.0, 160.0, 100.0]
+  let e = quad18_inst(xs3, ys, 15, 0.2)
+  q18_check(same_pair_diff(c, 0, e, 0) == 8, "only the first corners changed: first diff in chunk 8")
+  match quad18_step(c, e) {
+    Some((far, _)) => q18_check((far - 1.0).abs() < 1.0e-4, "bent quad (12..15 only): far \{far}, want 1")
+    None => q18_check(false, "a kind 18 quad bent a little (12..15) must have a known step")
+  }
+  // recoloured: an ink step
+  match quad18_step(c, quad18_inst(xs, ys, 15, 0.25)) {
+    Some((far, ink)) => q18_check(far == 0.0 && (ink - 0.05).abs() < 1.0e-6, "recoloured quad: far \{far}, ink \{ink}")
+    None => q18_check(false, "a kind 18 quad recoloured must have a known step")
+  }
+}
+
+test "damage: a kind 18 quad's step stays unknown where it is another piece or past any frame" {
+  let a = quad18_turned(200.0, 150.0, 60.0, 0.3)
+  // other edges smoothed: another piece of the shape's triangulation
+  q18_check(quad18_step(a, quad18_turned(200.0, 150.0, 60.0, 0.3, mask=9)) is None, "edge mask changed: unknown")
+  // a corner past any frame
+  let far_off = quad18_turned(200.0, 150.0, 60.0, 0.31)
+  far_off[0] = 4.0e6
+  q18_check(quad18_step(a, far_off) is None, "a corner past 1e6: unknown")
+  // its box alone moved past any frame (the corners of it the same): its corners checked all the same
+  let moved_off = quad18_turned(200.0, 150.0, 60.0, 0.3)
+  moved_off[0] = 2.0e6
+  q18_check(same_pair_diff(a, 0, moved_off, 0) == 0, "only the box moved: first diff in chunk 0")
+  q18_check(quad18_step(a, moved_off) is None, "the box alone moved to x = 2e6: unknown")
+  let moved_nan = quad18_turned(200.0, 150.0, 60.0, 0.3)
+  moved_nan[2] = Float::from_bits(0x7fc00000)
+  q18_check(quad18_step(a, moved_nan) is None, "the box's width NaN: unknown")
+  // its box alone moved a little: the corners went as far
+  let moved = quad18_turned(200.0, 150.0, 60.0, 0.3)
+  moved[0] = moved[0] + 1.5
+  match quad18_step(a, moved) {
+    Some((far, _)) => q18_check((far - 1.5).abs() < 1.0e-4, "the box alone moved 1.5: far \{far}")
+    None => q18_check(false, "a kind 18 quad's box moved a little must have a known step")
+  }
+  let nan = quad18_turned(200.0, 150.0, 60.0, 0.31)
+  nan[36] = Float::from_bits(0x7fc00000)
+  q18_check(quad18_step(a, nan) is None, "a NaN corner: unknown")
+  // a perspective quad's corners (kind 17) and a shape's segment table (kind 12) stay unknown
+  let p = make_floats(inst_size, f0)
+  p[2] = 10.0
+  p[3] = 10.0
+  p[5] = 17.0
+  let q = make_floats(inst_size, f0)
+  blit_floats(p, 0, q, 0, inst_size)
+  q[36] = 0.5
+  q18_check(quad18_step(p, q) is None, "kind 17 corners changed: unknown")
+  p[5] = 12.0
+  q[5] = 12.0
+  q18_check(quad18_step(p, q) is None, "kind 12: unknown")
+}
+
+test "damage: a kind 11 shape tile moved, turned or recoloured has a known step" {
+  let a = make_floats(inst_size, f0)
+  a[0] = 50.0
+  a[1] = 60.0
+  a[2] = 24.0
+  a[3] = 24.0
+  a[5] = 11.0
+  a[8] = 0.2
+  a[11] = 1.0
+  a[12] = 0.25
+  a[13] = 0.5
+  a[14] = 48.0
+  a[15] = 48.0
+  a[18] = 1.0e9
+  a[19] = 1.0e9
+  a[33] = 62.0
+  a[34] = 72.0
+  let moved = make_floats(inst_size, f0)
+  blit_floats(a, 0, moved, 0, inst_size)
+  moved[0] = 51.5
+  match quad18_step(a, moved) {
+    Some((far, _)) => q18_check((far - 1.5).abs() < 1.0e-6, "moved tile: far \{far}")
+    None => q18_check(false, "a kind 11 tile moved must have a known step")
+  }
+  let turned = make_floats(inst_size, f0)
+  blit_floats(a, 0, turned, 0, inst_size)
+  turned[32] = 0.05
+  match quad18_step(a, turned) {
+    Some((far, _)) => q18_check(far > 0.0 && far < 1.0, "turned tile: far \{far}")
+    None => q18_check(false, "a kind 11 tile turned must have a known step")
+  }
+  let inked = make_floats(inst_size, f0)
+  blit_floats(a, 0, inked, 0, inst_size)
+  inked[8] = 0.3
+  match quad18_step(a, inked) {
+    Some((far, ink)) => q18_check(far == 0.0 && (ink - 0.1).abs() < 1.0e-6, "recoloured tile: far \{far}, ink \{ink}")
+    None => q18_check(false, "a kind 11 tile recoloured must have a known step")
+  }
+  // its raster another (another atlas tile): unknown
+  let other = make_floats(inst_size, f0)
+  blit_floats(a, 0, other, 0, inst_size)
+  other[12] = 0.75
+  q18_check(quad18_step(a, other) is None, "another atlas tile: unknown")
+}

@@ -50,6 +50,7 @@ fn ps_sample(frames : Int, jank : Int, beats : Int, gpu_worst? : Double, miss? :
     true_gpu_ms: -1.0,
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
+    surface_part: hostapi::SurfacePart::unknown(),
   }
 }
 
@@ -328,6 +329,60 @@ test "present_stats: the true GPU time summed, the timed frames' apart in the GP
   t.dispose()
 }
 
+test "present_stats: the surface's part summed over the window and in the JSON only where said (FakeHost)" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let said : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { said.push(s) }))
+  let one = { ..hostapi::SurfacePart::unknown(), hits: 7, misses: 1, last_reason: 0, last_sub: 3L, last_age: 2, last_shown: 2 }
+  let two = { ..hostapi::SurfacePart::unknown(), hits: 3, misses: 2, last_reason: 9, last_sub: 0xc0000000L, last_age: -1, last_shown: 1 }
+  // (two said before one frame: the fake host sums them as a host does)
+  t.push_present_sample({ ..ps_sample(4, 0, 0), surface_part: one })
+  t.push_present_sample(ps_sample(1, 0, 0))
+  ps_step(t, tick)
+  t.push_present_sample({ ..ps_sample(4, 0, 0), surface_part: two })
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[0].present_stats() {
+    Some(p) => {
+      let q = p.surface_part
+      ps_check(q.hits == 10 && q.misses == 3 && q.last_reason == 9 && q.last_age == -1, "summed: \{q.hits}, \{q.misses}")
+    }
+    None => ps_check(false, "Some")
+  }
+  match ps_json_present(said[0]) {
+    Some(codec::Json::Object(o)) =>
+    match o.get("surface_part") {
+      Some(codec::Json::Object(j)) => {
+        ps_check(j.get("hits") == Some(codec::Json::number(10.0)), "json hits")
+        ps_check(j.get("misses") == Some(codec::Json::number(3.0)), "json misses")
+        ps_check(j.get("last_reason") == Some(codec::Json::number(9.0)), "json last_reason")
+        ps_check(j.get("last_sub") == Some(codec::Json::number(3221225472.0)), "json last_sub: a uint32 whole")
+        ps_check(j.get("last_age") == Some(codec::Json::number(-1.0)), "json last_age")
+        ps_check(j.get("last_shown") == Some(codec::Json::number(1.0)), "json last_shown")
+      }
+      _ => ps_check(false, "json surface_part must be an object")
+    }
+    _ => ps_check(false, "json present must be an object")
+  }
+  // a window none said it in: unknown, not in the JSON
+  t.push_present_sample(ps_sample(2, 0, 0))
+  ps_step(t, tick)
+  journal_said_shown(t.fake.time + 1.0)
+  match said[1].present_stats() {
+    Some(p) => ps_check(p.surface_part == hostapi::SurfacePart::unknown(), "unknown, never 0")
+    None => ps_check(false, "Some")
+  }
+  match ps_json_present(said[1]) {
+    Some(codec::Json::Object(o)) => ps_check(o.get("surface_part") is None, "none in the JSON where none said")
+    _ => ps_check(false, "json present must be an object")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
 test "present_stats: what settled while away is let go of, what settled before the seal is the window's own" {
   let tick = signals::signal(0)
   let t = ps_tree(tick)
@@ -467,6 +522,7 @@ test "present_stats: a host saying GPU times alone (paced frames, no frame's sho
     true_gpu_ms: -1.0,
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
+    surface_part: hostapi::SurfacePart::unknown(),
   })
   ps_step(t, tick)
   journal_said_shown(t.fake.time + 1.0)

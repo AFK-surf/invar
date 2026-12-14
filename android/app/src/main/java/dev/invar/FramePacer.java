@@ -48,7 +48,10 @@ final class FramePacer {
         /** The surface says the display's rate {@code rate} (0: nothing); false where it cannot be said. */
         boolean setRate(float rate);
 
-        /** Whether the app's field is being typed into (the focus, or the soft keyboard up over it). */
+        /**
+         * Whether the app's field is open for typing (the focus, or the soft keyboard up over it). Typed into is
+         * narrower: open and a key struck lately, or the keyboard moving ({@link FramePacer#typingNow}).
+         */
         boolean typing();
 
         /** Whether GL adaptive glass is currently settling and needs high refresh. */
@@ -185,6 +188,18 @@ final class FramePacer {
     /** Whether a finger is on the screen (main thread writes it, from its touches). */
     volatile boolean touching;
 
+    /**
+     * How long after a key struck (text put in, a key sent, an edit from the input method) the field is still being
+     * typed into (ns): the display's highest rate said that long after the last, then let go as a motion's end is.
+     */
+    static final long TYPING_BURST_NS = 500_000_000L;
+    /** When a key was last struck (Platform.nanoTime; any thread writes it), and whether any has been. */
+    private volatile long typedAt;
+    private volatile boolean typedEver;
+    /** Whether the soft keyboard's inset animation is under way (main thread writes it). */
+    private volatile boolean imeMoving;
+    private final Platform platform;
+
     final FrameTelemetry telemetry;
     final FrameScheduler scheduler;
     final RateVoter rateVoter;
@@ -195,6 +210,7 @@ final class FramePacer {
     final AtomicBoolean externalWanted;
 
     FramePacer(Platform p) {
+        this.platform = p;
         this.telemetry = new FrameTelemetry();
         this.scheduler = new FrameScheduler(p, () -> this.framePeriod, this.telemetry::continuityGen);
         this.rateVoter = new RateVoter(p, new RateVoter.Probe() {
@@ -207,6 +223,8 @@ final class FramePacer {
             @Override public boolean consumeExternalForLastVsync() {
                 return scheduler.consumeExternalForCurrentFrame();
             }
+
+            @Override public boolean typing() { return typingNow(); }
         });
         this.appWanted = scheduler.appWanted;
         this.picturesOnly = scheduler.picturesOnly;
@@ -252,7 +270,35 @@ final class FramePacer {
     }
 
     void setImeMoving(boolean moving) {
+        imeMoving = moving;
         scheduler.setImeMoving(moving);
+    }
+
+    /**
+     * A key struck in the field (any thread: text put in or composed, a key sent, an edit or a cut or paste from the
+     * input method or the text menu): whether typing begins with it (the caller tells the drawing thread:
+     * {@link #typingChanged}); within a burst it only moves the burst's end on.
+     */
+    boolean typed() {
+        if (!platform.typing()) return false;
+        boolean was = typingNow();
+        typedAt = platform.nanoTime();
+        typedEver = true;
+        return !was;
+    }
+
+    /**
+     * Whether a key the field takes (its app key code: Device.catchKey's, MBView.shortcutKey's, keyCode's) is typing:
+     * every one but the read-only shortcuts, select all (12) and copy (13); cut (14) and the rest edit or move in it.
+     */
+    static boolean typingKey(int code) {
+        return code != 12 && code != 13;
+    }
+
+    /** Whether the field is being typed into now: open for it and a key struck within TYPING_BURST_NS, or the keyboard moving. */
+    boolean typingNow() {
+        if (!platform.typing()) return false;
+        return imeMoving || (typedEver && platform.nanoTime() - typedAt < TYPING_BURST_NS);
     }
 
     long[] vsyncAt() {
