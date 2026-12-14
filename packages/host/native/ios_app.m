@@ -144,13 +144,16 @@ static int frames_drawn;
 // how much later than its time the frame before reached the screen (mb_host_frame_late), and that frame's time (the
 // display link's target it was drawn for; -1: none drawn since the link was paused)
 static double frame_late, last_target = -1, last_settle_ms = -1;
-// The frame the app waits for (@hostapi.wake_after: a resident cycle's next step), by the time it is for (ms, the
-// display link's targets' clock), or -1; the time of the frame being built (what wake_after counts from), and the
-// display's frame (ms).
-static double wake_for = -1, building_for = -1, link_period = 1000.0 / 120.0;
-// How many frames a second what moves on by the clock needs, as the last frame said it (mb_host_frames_paced; 0: the
-// display's every frame, as anything that asks for a frame has), and what the display link was last told of it.
-static double paced_hz, link_hz = -1;
+// The frame the app waits for (@hostapi.wake_after), the time of the frame being built, the pace the frame said
+// (@hostapi.frames_paced) and the rate the display link was told, the display's top-rate frame, and the wake's timer:
+// what each tick, frame and fire of the timer does with them is ios_wake.h's (tested on macOS: ios_wake_test.c).
+#include "ios_wake.h"
+static MBIosWake wk = MB_IOS_WAKE_INIT;
+// (the timer as wk says it: set again where that changed, below)
+static void wake_timer_sync(void);
+// (the display link told the frames' rate, and stopped by the host: below)
+static void link_rate(CADisplayLink *l);
+static void link_stop(CADisplayLink *l);
 // How far the soft keyboard reaches over the view's foot past the safe area's, in points, where it is on the screen
 // now (its motion followed frame by frame: the controller's), and whether it is moving.
 static double ime_over(void);
@@ -217,21 +220,32 @@ void mb_host_gpu_failed(void) {
 
 - (void)requestFrame {
   self.wantFrame = YES;
-  paced_hz = 0;
+  mb_ios_wake_frame_asked(&wk);
   if (app_in_background()) {
-    self.link.paused = YES;
+    link_stop(self.link);
     return;
   }
+  // (a paced link's rate taken back now, its next tick the display's next frame, not a paced step on)
+  link_rate(self.link);
   self.link.paused = NO;
 }
 
-// The display link told the rate the frames want (paced_hz), where it changed: the display's highest, or that of what
-// moves on by the clock alone, so a ProMotion screen refreshes as slowly (as the tick draws only at the paced frames).
+// The display link told the rate the frames want (wk.paced_hz), where it changed: the display's highest, or that of
+// what moves on by the clock alone, so a ProMotion screen refreshes as slowly (as the tick draws only at the paced
+// frames).
 static void link_rate(CADisplayLink *l) {
-  if (link_hz == paced_hz) return;
-  link_hz = paced_hz;
-  l.preferredFrameRateRange = paced_hz > 0 ? CAFrameRateRangeMake(paced_hz, paced_hz, paced_hz)
-                                           : CAFrameRateRangeMake(60, 120, 120);
+  double hz = wk.paced_hz;
+  if (wk.link_hz == hz) return;
+  wk.link_hz = hz;
+  l.preferredFrameRateRange = hz > 0 ? CAFrameRateRangeMake(hz, hz, hz) : CAFrameRateRangeMake(60, 120, 120);
+}
+// A link stopped by the host: told the rate the frames now want (a paced one's left behind, so the tick the wake's timer
+// starts it for comes at the display's next frame, not a paced step on), and the wake's timer ahead of the wake again,
+// never left a backstop for a link that no longer ticks.
+static void link_stop(CADisplayLink *l) {
+  l.paused = YES;
+  link_rate(l);
+  if (mb_ios_wake_link_stopped(&wk, mb_now_ms())) wake_timer_sync();
 }
 
 // The floating edit menu over the words it is about (Android's ActionMode.TYPE_FLOATING's content rect), kept there
@@ -320,22 +334,28 @@ static int windows_said;
 
 - (void)tick:(CADisplayLink *)l {
   if (app_in_background()) {
-    l.paused = YES;
+    link_stop(l);
     last_target = -1;
     last_settle_ms = -1;
     return;
   }
-  link_period = (l.targetTimestamp - l.timestamp) * 1000.0;
+  // (the display's frame at its top rate, what the wake's timer is ahead of: never the link's period, a paced link's
+  // whole step)
+  mb_ios_wake_display(&wk, (double)self.window.windowScene.screen.maximumFramesPerSecond,
+                      (l.targetTimestamp - l.timestamp) * 1000.0);
   link_rate(l);
   // a frame waited for (wake_after): the first whose time is at or past it, on the display's frames (not when a timer
   // happens to fire and the link wakes after it: a step a frame or two late, by as much as the timer and the link's
-  // wake fall, so a resident cycle's steps 75 to 108 ms apart, not 100); the ticks before it draw nothing
-  if (!self.wantFrame && wake_for >= 0) {
-    if (l.targetTimestamp * 1000.0 < wake_for) {
-      last_target = -1;
-      return;
-    }
-    wake_for = -1;
+  // wake fall, so a resident cycle's steps 75 to 108 ms apart, not 100); the ticks before it draw nothing, and one
+  // far from it (a link not paced, woken for something since let go of) leaves the link to stop below
+  int t = mb_ios_wake_tick(&wk, l.targetTimestamp * 1000.0, (l.targetTimestamp - l.timestamp) * 1000.0,
+                           self.wantFrame);
+  if (t == MB_IOS_TICK_WAIT) {
+    last_target = -1;
+    return;
+  }
+  if (t == MB_IOS_TICK_DRAW && !self.wantFrame) {
+    wake_timer_sync();
     self.wantFrame = YES;
   }
   if (!self.wantFrame) {
@@ -344,7 +364,7 @@ static int windows_said;
     double now_ms = l.targetTimestamp * 1000.0;
     if (last_settle_ms >= 0 && now_ms - last_settle_ms < 15.0) {
       if (mb_render_adaptive_settling_of(0)) return;
-      l.paused = YES;
+      link_stop(l);
       last_settle_ms = -1;
       return;
     }
@@ -352,7 +372,7 @@ static int windows_said;
       last_settle_ms = now_ms;
       return;
     }
-    l.paused = YES;
+    link_stop(l);
     last_settle_ms = -1;
     return;
   }
@@ -363,7 +383,8 @@ static int windows_said;
   // display's top rate, whether the frame before asked for this one (last_target kept), paced on purpose; one window,
   // one screen
   mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
-                         (double)self.window.windowScene.screen.maximumFramesPerSecond, last_target >= 0, paced_hz > 0, 0);
+                         (double)self.window.windowScene.screen.maximumFramesPerSecond, last_target >= 0, wk.paced_hz > 0,
+                         0);
   if (!windows_said) {
     windows_said = 1;
     mb_render_said_windows(1, 1);
@@ -371,9 +392,14 @@ static int windows_said;
   [self drawFor:l.targetTimestamp * 1000.0];
   last_target = mb_frame_late_next(self.wantFrame, l.targetTimestamp * 1000.0);
   last_settle_ms = -1;
-  if (!self.wantFrame && !mb_render_adaptive_settling_of(0)) {
-    l.paused = YES;
+  // (a paced frame drawn: its link left running, told the paced rate now, its next tick the wake's frame, so a paced
+  // cycle is one wakeup a frame rather than the wake's timer and the link it woke; the timer only a backstop after it,
+  // armed as the frame ended)
+  if (mb_ios_wake_keeps_paced(&wk, self.wantFrame, app_in_background())) {
+    link_rate(l);
+    return;
   }
+  if (!self.wantFrame && !mb_render_adaptive_settling_of(0)) link_stop(l);
 }
 
 // A frame for the time `target` it will be on the screen (ms, CACurrentMediaTime's clock as the touches' times are).
@@ -406,13 +432,14 @@ static int windows_said;
     // CACurrentMediaTime's clock as the touches' times are), as Android's is its vsync's, not when it happens to be built;
     // in one Core Animation transaction, the native views' moves and the drawable that shows their holes (mac_app.m's)
     [CATransaction begin];
-    // (what it waits for said again by the frame, if it still does)
-    wake_for = -1;
-    building_for = target;
+    // (what it waits for and its pace said again by the frame, if it still does)
+    mb_ios_wake_frame_begin(&wk, target);
     in_frame = YES;
     mb_cb.frame(0, s.width, h, scale, target);
     in_frame = NO;
-    building_for = -1;
+    // (the wake's timer armed for what the frame asked: a backstop after it where the frame is paced and its link runs
+    // on, ahead of it otherwise; none, stopped)
+    if (mb_ios_wake_frame_end(&wk, mb_now_ms(), self.wantFrame, !self.link.paused, NO)) wake_timer_sync();
     [CATransaction commit];
     if (frames_drawn == 0)
       say([NSString stringWithFormat:@"ios: first frame %.0fx%.0f @%.0fx in %.0f ms", s.width, s.height, scale, mb_now_ms() - t0]);
@@ -1407,7 +1434,7 @@ static BOOL ios_other_subview_focused(void) {
 }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
   (void)scene;
-  the_view.link.paused = YES;
+  link_stop(the_view.link);
   mb_render_background();
   tell_state();
 }
@@ -2200,44 +2227,75 @@ static void mb_post_wake(void) {
 
 // `ms` after the frame being built's time (the app's clock: the display's targets), else after now: the frame for that
 // time drawn (tick), the link woken a little before it (two display frames: its first tick after waking is for the
-// frame after the next) and drawing nothing until then.
+// frame after the next) and drawing nothing until then. The earliest asked kept; inside a frame the timer is armed as
+// the frame ends (drawFor), when it is known whether the frame is paced.
 void mb_host_wake_after(double ms) {
-  double at = (building_for >= 0 ? building_for : mb_now_ms()) + ms;
-  if (wake_for >= 0 && wake_for <= at) return;
-  wake_for = at;
-  double lead = at - mb_now_ms() - 2.0 * link_period;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0) * 1e6)), dispatch_get_main_queue(), ^{
-    // (a wake asked later since, or met already: not this one's)
-    if (wake_for == at) {
+  double now = mb_now_ms();
+  int r = mb_ios_wake_ask(&wk, now, ms);
+  if (r & MB_IOS_ASK_ARMED) wake_timer_sync();
+  // (a wake before a paced cycle's next: the display's rate again at once, its first frame at or past the wake drawn;
+  // the paced link left running stopped where the timer ahead of the wake is still to come, nothing asked or settling)
+  if (r & MB_IOS_ASK_UNPACED) {
+    MBView *v = the_view;
+    if (wk.timer_at > now + 1.0 && !v.wantFrame && !mb_render_adaptive_settling_of(0)) link_stop(v.link);
+    else link_rate(v.link);
+  }
+}
+
+// The wake's timer, one for the run, set again wherever wk's arming changes (never a block queued per arming: one
+// for each paced frame would come for nothing a paced step after it, the frame's wake met by the link already).
+static dispatch_source_t wake_timer;
+static uint64_t wake_timer_seq;
+// (the timer set for wk.timer_at, or stopped)
+static void wake_timer_set(void) {
+  wake_timer_seq = wk.timer_seq;
+  double left = wk.timer_at - mb_now_ms();
+  dispatch_source_set_timer(wake_timer,
+                            wk.timer_at < 0 ? DISPATCH_TIME_FOREVER
+                                            : dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(left, 0.0) * 1e6)),
+                            DISPATCH_TIME_FOREVER, 0);
+}
+static void wake_timer_sync(void) {
+  if (!wake_timer) {
+    wake_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(wake_timer, ^{
+      int f = mb_ios_wake_fired(&wk, mb_now_ms());
+      // (come before its time, a fire of an arming since moved later already on its way: set again for its own)
+      if (f == MB_IOS_FIRE_AGAIN) {
+        wake_timer_set();
+        return;
+      }
+      wake_timer_seq = wk.timer_seq;
+      if (f != MB_IOS_FIRE_WAKE) return;
       if (app_in_background()) {
-        wake_for = -1;
+        // (the app away: the wake let go of, a frame asked for as it comes back, never a link run for it)
+        mb_ios_wake_drop(&wk);
+        wake_timer_seq = wk.timer_seq;
         the_view.wantFrame = YES;
         the_view.link.paused = YES;
       } else {
         the_view.link.paused = NO;
       }
-    }
-  });
+    });
+    dispatch_source_set_timer(wake_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    dispatch_resume(wake_timer);
+  } else if (wake_timer_seq == wk.timer_seq) {
+    return;
+  }
+  wake_timer_set();
 }
 
 // A frame for what moves on by the clock that needs only `hz` frames a second (@hostapi.frames_paced, said in the
-// frame): not drawn at the next tick but woken for (wake_after) at the display's frame a whole number of its frames on,
-// as near `hz` as they come (40 on a 60 Hz display: every second, 30), the ticks between drawing nothing and the link
-// told the rate; anything asking for a frame before then (requestFrame) has the next tick and every one again. Counted
-// in the display's fastest frames, not the link's now (at a rate told, its frames are that rate's). The next tick's,
-// as any frame asked for, in a scripted run (its frames are its steps') and where the frame asks for it besides (the
-// soft keyboard moving: drawFor).
+// frame): not drawn at the next tick but at the display's frame a whole number of its frames on, as near `hz` as they
+// come (40 on a 60 Hz display: every second, 30), the link told the rate and left running to tick at it (the ticks
+// between drawing nothing); anything asking for a frame before then (requestFrame) has the next tick and every one
+// again. Counted in the display's fastest frames, not the link's now (at a rate told, its frames are that rate's).
+// The next tick's, as any frame asked for, in a scripted run (its frames are its steps') and where the frame asks for
+// it besides (the soft keyboard moving: drawFor). Paced only for the frame that says it (ios_wake.h).
 void mb_host_frames_paced(double hz) {
   // (the screen the view's scene is on; none yet: 0, a frame at the next tick)
   double top = (double)the_view.window.windowScene.screen.maximumFramesPerSecond;
-  double every = top > 0 && hz > 0 ? round(top / hz) : 1;
-  if (script || building_for < 0 || the_view.wantFrame || every <= 1) {
-    mb_host_request_frame();
-    return;
-  }
-  paced_hz = top / every;
-  // (half a display frame short of it: the tick at it, whatever its time's rounding)
-  mb_host_wake_after((every - 0.5) * 1000.0 / top);
+  if (!mb_ios_wake_pace(&wk, mb_now_ms(), top, hz, !script && !the_view.wantFrame)) mb_host_request_frame();
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
@@ -2540,7 +2598,7 @@ static void tell_state(void) {
     mb_render_foreground();
     if (the_view.wantFrame) [the_view requestFrame];
   } else {
-    the_view.link.paused = YES;
+    link_stop(the_view.link);
     mb_render_background();
   }
   if (front) ime_resign_if_idle();
@@ -2580,7 +2638,7 @@ static void watch_shown(void) {
     (void)n;
     last_target = -1;
     last_settle_ms = -1;
-    the_view.link.paused = YES;
+    link_stop(the_view.link);
     mb_render_background();
     if (!hidden_at) hidden_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     mb_perf_note("app: background");
