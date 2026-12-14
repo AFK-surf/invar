@@ -96,7 +96,7 @@ test "mount fastpath: Live::Is builders match sets_together ownership, reactive 
   debug_assert(n.flex.style.gap_col_value() == 12.0, "static gap stopped old Live::By")
   debug_assert(n.look.alpha == 0.5, "static alpha stopped old Live::By")
   debug_assert(!n.look.clips(), "static clips stopped old Live::By")
-  debug_assert(n.look.words == "static", "static words stopped old Live::By")
+  debug_assert(n.words == "static", "static words stopped old Live::By")
   debug_assert(n.flex.style.min_height_value() == 99.0, "explicit min_height dropped sets_together ownership")
   debug_assert(n.flex.style.padding_left_value() == 10.0 && n.flex.style.padding_top_value() == 10.0, "explicit pad dropped sets_together ownership")
   t.dispose()
@@ -136,7 +136,7 @@ test "mount fastpath: shared words measure_ctx, words_runs clearing, NodeLife la
   // Switching a from words_runs back to plain words clears runs using no_text_runs without mutating sentinel
   let _ = a.words(Is("plain"))
   t.frame(320.0, 200.0, now=16.0)
-  debug_assert(na.look.words == "plain" && na.look.extra_part.runs.is_empty(), "words clears previous runs")
+  debug_assert(na.words == "plain" && na.look.extra_part.runs.is_empty(), "words clears previous runs")
   debug_assert(na.flex.width == 40.0, "shared measure_ctx re-measured plain words")
   debug_assert(no_text_runs.is_empty(), "no_text_runs sentinel must remain empty")
 

@@ -241,7 +241,7 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     }
     let (id, cw, ch) = match n.content {
       Some(c) => (c.id, c.w, c.h)
-      None => (n.draw_id, n.lw, n.lh)
+      None => (n.draw_id(), n.lw, n.lh)
     }
     let b = (cx, cy, cx + cw * s, cy + ch * s)
     let (bx0, by0, bx1, by1) = self.input_bounds(id)

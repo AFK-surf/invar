@@ -57,7 +57,10 @@ test "pad drop0 sparse: a box padded and nothing else makes no Look, its words f
   t.frame(400.0, 300.0, now=32.0)
   debug_assert(n0.draw_flag(node_words_inset) && t.words_framed(held[0].id()) && !n0.look.owned(), "pad 2")
   // (a Look made after takes its padding's mark: bit for bit as one padded with its Look made first)
+  // (words in the theme's ink make none: Node::words, theme_ink_look; an ink of their own does)
   held[0].words(Is("hi"))
+  debug_assert(!n0.look.owned() && physical_equal(n0.look, theme_ink_look) && t.words_framed(held[0].id()), "words: no Look")
+  held[0].words(Is("hi"), ink=0x000000FFL)
   debug_assert(n0.look.owned() && n0.look.words_framed() && n0.look.words_inset(), "words: framed in its Look")
   let n1 = t.nodes[held[1].at]
   held[1].ground(Is(0xFF0000FFL))
@@ -73,7 +76,7 @@ test "pad drop0 sparse: a box padded and nothing else makes no Look, its words f
   debug_assert(n1.look.words_framed() && n1.words_framed(), "padded again")
   held[1].pad(Is(0.0))
   debug_assert(!n1.look.words_framed() && !n1.words_framed(), "pad 0 again")
-  debug_assert(default_look.bits == Look::fresh().bits && default_look.words == "", "the shared Look still untouched")
+  debug_assert(default_look.bits == Look::fresh().bits && default_look == Look::fresh(), "the shared Look still untouched")
   // (its slot made again starts unpadded)
   let v2 = held[2]
   v2.let_go()

@@ -54,19 +54,19 @@ test "perf89: rest_opt skips empty scopes and preserves sig_bits across double-r
   let wake2 = tree.rest_begin(holder.at, drop_holds=true, freeze_bindings=true)
   sig.set(2)
   tree.laid_out(200.0)
-  v89_check(tree.nodes[bound.at].look.words == "v=1", "bound node stays frozen while doubly resting")
+  v89_check(tree.nodes[bound.at].words == "v=1", "bound node stays frozen while doubly resting")
 
   // Release first rest first, then second rest: second rest MUST still wake `bound` via preserved `sig_bits`.
   wake1()
   tree.laid_out(200.0)
-  v89_check(tree.nodes[bound.at].look.words == "v=1", "still resting until last rest ends")
+  v89_check(tree.nodes[bound.at].words == "v=1", "still resting until last rest ends")
   wake2()
   tree.laid_out(200.0)
-  v89_check(tree.nodes[bound.at].look.words == "v=2", "final wake must restore reactive binding")
+  v89_check(tree.nodes[bound.at].words == "v=2", "final wake must restore reactive binding")
 
   sig.set(3)
   tree.laid_out(200.0)
-  v89_check(tree.nodes[bound.at].look.words == "v=3", "binding remains active after wake")
+  v89_check(tree.nodes[bound.at].words == "v=3", "binding remains active after wake")
   tree.dispose()
 }
 

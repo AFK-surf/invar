@@ -2197,7 +2197,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
     Option::None => {
       let df = n.draw_flags
       let l = n.look
-      p.id = n.draw_id
+      p.id = n.draw_id()
       p.w = n.lw
       p.h = n.lh
       p.draws_any = (df & content_draws_any) != 0L
@@ -2230,7 +2230,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
           p.shadow_dy = 0.0
           p.has_extra_draw = false
         }
-        p.has_words_or_runs = l.words != ""
+        p.has_words_or_runs = n.words != ""
         true
       } else {
         p.corners = ext.corners
@@ -2251,7 +2251,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
         p.has_picture = ext.picture is Some(_)
         let has_runs = !n.effective_runs().is_empty()
         p.has_runs = has_runs
-        p.has_words_or_runs = l.words != "" || has_runs
+        p.has_words_or_runs = n.words != "" || has_runs
         p.has_shadow = (ext.shadow.2 & 0xFFL) != 0L && ext.shadow.0 != 0.0
         p.shadow_blur = ext.shadow.0
         p.shadow_dy = ext.shadow.1
@@ -2328,7 +2328,7 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
     }
     Option::None => {
       let l = n.look
-      pw.words = l.words
+      pw.words = n.words
       pw.words_drawn = l.words_drawn()
       pw.ink = l.ink
       pw.words_look = l.words_look
@@ -2394,7 +2394,7 @@ pub fn Tree::each_drawn_words_nodes_ord(
         Option::None => {
           let ext = n.look.extra_part
           let has_runs = !physical_equal(ext, default_look_extra) && !n.effective_runs().is_empty()
-          f(ord, at, n.draw_id, n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
+          f(ord, at, n.draw_id(), n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
         }
       }
     },
@@ -2425,9 +2425,9 @@ pub fn Tree::paint_edge_after_at(self : Tree, at : Int, has_overlay : Bool) -> B
         return false
       }
       let ext = n.look.extra_part
-      self.holds_drawn(n.draw_id) ||
+      self.holds_drawn(n.draw_id()) ||
       (!physical_equal(n.look.image_part(), no_look_image) && n.look.image_part().image is Some(_)) ||
-      n.look.words != "" ||
+      n.words != "" ||
       (!physical_equal(ext, default_look_extra) && (
         !n.effective_runs().is_empty() ||
         !ext.rects.is_empty() ||

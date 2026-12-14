@@ -157,7 +157,7 @@ fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
     drawn_clear_count(self.perf_aux(), n.input.extra.drawn_clear, -1)
   }
   if n.input.extra.on_wheel is Some(_) {
-    self.wheel_node_dead(n.draw_id)
+    self.wheel_node_dead(n.draw_id())
   }
 }
 

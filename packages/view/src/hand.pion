@@ -75,9 +75,9 @@ pub fn Tree::hand_nodes(self : Tree) -> Array[HandNode] {
 ///|
 /// The weight each of a node's words is set in, as how many in a row at which (one where its pieces next to each other
 /// are set alike): a piece's own (View::words_runs), else the words' (WordsLook's).
-fn hand_weights(look : Look) -> Array[(Int, Int)] {
+fn hand_weights(look : Look, said : String) -> Array[(Int, Int)] {
   let out : Array[(Int, Int)] = []
-  let pieces = if look.extra_part.runs.is_empty() { [words_run(look.words)] } else { look.extra_part.runs }
+  let pieces = if look.extra_part.runs.is_empty() { [words_run(said)] } else { look.extra_part.runs }
   for r in pieces {
     let w = if r.weight == 0 { look.words_look.weight } else { r.weight }
     let k = utf16::len(r.text)
@@ -97,11 +97,11 @@ fn tree_hand_nodes_walk(out_cap : Array[HandNode], self_cap : Tree, at : Int, ho
     return
   }
   let key = "\{at}:\{n.gen()}"
-  let words = n.look.words != ""
+  let words = n.words != ""
   out_cap.push(HandNode::{
     key: key,
     holder: holder,
-    said: n.look.words,
+    said: n.words,
     lights: n.input.pointed_cell is Some(_) ||
     n.input.pressed_cell is Some(_) ||
     self_cap.press_shown_watched(NodeId::{ at: at, gen: n.gen() }) ||
@@ -111,7 +111,7 @@ fn tree_hand_nodes_walk(out_cap : Array[HandNode], self_cap : Tree, at : Int, ho
     h: n.lh,
     words: words,
     size: if words { n.look.words_look.size } else { 0.0 },
-    weights: if words { hand_weights(n.look) } else { [] },
+    weights: if words { hand_weights(n.look, n.words) } else { [] },
     line: if words { n.look.words_look.line } else { 0.0 },
   })
   for kid in n.kids() {

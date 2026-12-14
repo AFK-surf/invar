@@ -81,7 +81,7 @@ test "node compact 192: a slot made again counts its generation up and takes its
     let again = ids[ids.length() - 1]
     c192_check(again.at == first.at, "round \{round}: the same slot")
     c192_check(n.is_live() && n.gen() == first.gen + round && again.gen == n.gen(), "round \{round}: generation counted up")
-    c192_check(n.parent() == parent && n.draw_id == again, "round \{round}: held where it was made, its id its own")
+    c192_check(n.parent() == parent && n.draw_id() == again, "round \{round}: held where it was made, its id its own")
     c192_check(!n.motion.is_owned() && n.left_at() == -1.0 && n.ls() == 1.0, "round \{round}: no motion part made")
   }
   t.dispose()

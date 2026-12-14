@@ -889,7 +889,7 @@ pub fn Tree::words_ink_again(self : Tree) -> Unit {
     return
   }
   for at, n in self.nodes {
-    if n.is_live() && n.look.ink < 0L && (n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn() is Some(_)) {
+    if n.is_live() && n.look.ink < 0L && (n.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn() is Some(_)) {
       self.look_marked_at(at)
     }
   }

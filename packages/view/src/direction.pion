@@ -291,7 +291,7 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     return
   }
   let v = self.handle(at)
-  if n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.prop_has(Prop::Words.ord()) {
+  if n.words != "" || !n.look.extra_part.runs.is_empty() || n.prop_has(Prop::Words.ord()) {
     v.words_dir_follow()
   }
   let st = n.flex.style

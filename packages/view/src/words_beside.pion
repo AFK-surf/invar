@@ -110,8 +110,8 @@ fn Tree::words_beside_said(self : Tree, at : Int) -> Option[String] {
   let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
   // (words said as words, or as runs; or what else is measured from its content, View::measured's)
   let runs = n.look.extra_part.runs
-  let words = if n.look.words != "" {
-    n.look.words
+  let words = if n.words != "" {
+    n.words
   } else {
     let sb = StringBuilder::new()
     for r in runs {
@@ -147,7 +147,7 @@ pub fn Tree::words_over_padding_faults_with(self : Tree, check_across : (Content
       continue
     }
     let n = self.nodes[at]
-    if !n.is_live() || !n.words_framed() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+    if !n.is_live() || !n.words_framed() || (n.words == "" && n.look.extra_part.runs.is_empty()) {
       dead.push(at)
       continue
     }
@@ -167,7 +167,7 @@ pub fn Tree::words_padding_settled(self : Tree, id : NodeId) -> Bool {
     return false
   }
   let n = self.nodes[id.at]
-  if !n.is_live() || n.gen() != id.gen || !n.flex.has_measure() || n.flex.room() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+  if !n.is_live() || n.gen() != id.gen || !n.flex.has_measure() || n.flex.room() || (n.words == "" && n.look.extra_part.runs.is_empty()) {
     return false
   }
   // (as it stands: not carried by a way that grows it (Tree::on_way_at), nor skeleton-masked, nor leaving or coming)
@@ -211,7 +211,7 @@ fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String]
     let (made, part) = self.source_of(id)
     let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
     out.push(
-      "words \"\{n.look.words}\" (node \{at}\{where_made}) take \{mw}×\{mh} in a content box of \{cw}×\{ch} (its padding and border taken in: \{l}, \{t}, \{r}, \{b}), so they are drawn over its padding: give it the room, or less padding",
+      "words \"\{n.words}\" (node \{at}\{where_made}) take \{mw}×\{mh} in a content box of \{cw}×\{ch} (its padding and border taken in: \{l}, \{t}, \{r}, \{b}), so they are drawn over its padding: give it the room, or less padding",
     )
     return
   }

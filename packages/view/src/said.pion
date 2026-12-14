@@ -1120,7 +1120,7 @@ fn words_within_walk_fast(
     // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
     match n.content {
       Some(c) => put(if c.words_breaks { c.words } else { set(c.words, c.words_look) })
-      None => put(if n.look.words_breaks() { n.look.words } else { set(n.look.words, n.look.words_look) })
+      None => put(if n.look.words_breaks() { n.words } else { set(n.words, n.look.words_look) })
     }
   }
   for k in self.kids_in_order(at) {

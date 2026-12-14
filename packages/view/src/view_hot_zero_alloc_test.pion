@@ -640,7 +640,7 @@ fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
   }
   let in_column = p >= 0 && !((match t.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
   let st = n.flex.style
-  let one_line = (n.look.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
+  let one_line = (n.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
   let said = match n.max_w_said() {
     Some(Some(w)) => Some(w)
     _ => None

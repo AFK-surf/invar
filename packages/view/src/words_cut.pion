@@ -46,7 +46,7 @@ fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
   if !n.is_live() || n.out() || n.flex.style.display() == flex::DisplayNone {
     return false
   }
-  if n.look.words == said {
+  if n.words == said {
     return true
   }
   for k in n.kids() {
@@ -87,7 +87,7 @@ fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
     return true
   }
   let runs = !l.extra_part.runs.is_empty()
-  if l.words == "" && !runs {
+  if n.words == "" && !runs {
     return false
   }
   let scale = self.words_scale_at(at)
@@ -103,7 +103,7 @@ fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
       if runs {
         (self.by_host.measure_runs)(l.extra_part.runs, look, l.extra_part.runs_look, width, scale)
       } else {
-        (self.by_host.measure)(l.words, look, width, scale)
+        (self.by_host.measure)(n.words, look, width, scale)
       }
     })
   }
