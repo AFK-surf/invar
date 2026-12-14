@@ -27,6 +27,9 @@ fn Damage::binds_at(self : Damage, a : FixedArray[Float], k : Int, old : Bool) -
 
 /// Whether group `id`, or a group a header in it draws, holds glass of a capture, a lens or a blur layer's start or end.
 fn Damage::group_binds(self : Damage, id : Int, old : Bool, depth : Int) -> Bool {
+  if depth == 0 && !self.has_group_glass(old) && !self.has_group_layers(old) {
+    return false
+  }
   match self.info(id, old) {
     Some(g) => {
       if g.glass.length() > 0 || g.layers.length() > 0 {
