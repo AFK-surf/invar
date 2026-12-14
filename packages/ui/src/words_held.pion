@@ -37,10 +37,12 @@ fn Ctx::fixed_outgrown(self : Ctx) -> Array[String] {
       if (w.kind != kind_text && w.kind != kind_rich) || !self.squeeze_shows_at(i) {
         continue
       }
-      // (how high they are drawn: as they are set, or as high as they are laid out where none is kept)
-      let words_h = match (w.tl, w.rl) {
-        (Some(tl), _) => tl.h
-        (_, Some(rl)) => rl.h
+      // (how high they are drawn: one line trimmed to its cap height where it says so (Ctx::words_trim_h), as they are
+      // set, or as high as they are laid out where none is kept)
+      let words_h = match (self.words_trim_h(i), w.tl, w.rl) {
+        (Some(h), _, _) => h
+        (_, Some(tl), _) => tl.h
+        (_, _, Some(rl)) => rl.h
         _ => w.fh
       }
       // (a node of the window's tree's own words: where they are drawn, set in its content box (its padding the words
@@ -100,6 +102,25 @@ fn Ctx::fixed_outgrown(self : Ctx) -> Array[String] {
     }
     out
   })
+}
+
+///|
+/// How tall node `i`'s one line of words is laid out and drawn where it says it is trimmed to its cap height
+/// (View::words_trim): the words of a node of the window's tree (Ctx::with_tree_nodes `facts`), as words_trimmed has
+/// them where they are measured (view_words_measure_set) and drawn (text_runs). None where they are not: not the
+/// tree's, not trimmed, wrapping or on more lines than one, in pieces (kind_rich), or none laid out.
+fn Ctx::words_trim_h(self : Ctx, i : Int) -> Option[Double] {
+  let from = tree_nodes_from.v
+  guard from >= 0 && i >= from && i < self.count else { return Option::None }
+  let n = self.nodes[i]
+  guard n.kind == kind_text && n.parent >= 0 && n.tl is Some(tl) else { return Option::None }
+  guard tree_frame_ids.get(n.parent) is Some(id) && view_tree() is Some(tree) else { return Option::None }
+  let c = tree.paint_content_at(id.at)
+  let k = c.words_look
+  match words_trimmed(c.words_trim, k, tl, view_sp(tree.words_scale_of(id), k.size), view_words_style_for(c.words_tabular, k, face=c.words_face)) {
+    Some((h, _)) => Some(h)
+    Option::None => Option::None
+  }
 }
 
 ///|
