@@ -47,6 +47,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "embed_receipt.h"  // the host's receipt of an embedded view's next frame presented
 #include "notice_front.h"
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
+#import "apple_spin.h"      // spinners turned by the compositor (@hostapi.spin_layers_*)
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
 // own moon.pkg names, which need not be Network)
@@ -4424,6 +4425,7 @@ static void mac_center_on(NSWindow *w, NSScreen *screen) {
 static void win_closed(int wid) {
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || wid == 0) return;
+  mb_spin_drop(wid);
   if (win_active == wid) win_use(0);
   slot.a11yGen = 0;
   slot.a11yNodes = nil;
@@ -5018,6 +5020,7 @@ static void trim_render_window(int wid) {
 }
 
 static void trim_all_renders(BOOL force_all) {
+  mb_spin_pics_trim();
   if (!win_slots.count) {
     mb_render_trim();
     return;
@@ -6404,6 +6407,7 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   MBWinSlot *slot = win_slot_of(wid);
   MBView *v = slot ? slot.view : nil;
   if (!slot || !slot.embedded || !v || !v.layer) return 0;
+  mb_spin_drop(wid);
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   v.layer.hidden = YES;
@@ -6611,6 +6615,7 @@ void mb_embed_detach(int32_t wid) {
   if (!embed_mode || wid <= 0 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot) return;
+  mb_spin_drop(wid);
   for (id obs in slot.observers) {
     [NSNotificationCenter.defaultCenter removeObserver:obs];
   }
@@ -7389,6 +7394,43 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     [CATransaction commit];
     slot.visualCleared = NO;
   }
+}
+
+// Spinners turned by the compositor (apple_spin.h): over the view of the window in place, on the main thread (else
+// none: the app draws them). Not in a run someone looks at the frames of (a script, a shot, a recording, a bench:
+// what it reads back is the renderer's alone), nor where MBUI_SPIN_LAYERS=0.
+static MBView *spin_view(void) {
+  MBWinSlot *slot = win_slot_of(win_active);
+  return slot ? slot.view : (win_active == 0 ? the_view : nil);
+}
+
+int32_t mb_host_spin_layers_able(void) {
+  static int off = -1;
+  if (off < 0) {
+    const char *e = getenv("MBUI_SPIN_LAYERS");
+    off = e && e[0] == '0' ? 1 : 0;
+  }
+  if (off || looked_at_run() || ![NSThread isMainThread]) return 0;
+  MBView *v = spin_view();
+  return v && v.layer ? 1 : 0;
+}
+
+void mb_host_spin_layers_begin(void) {
+  if ([NSThread isMainThread]) mb_spin_begin(mb_spin_set(win_active, nil));
+}
+
+int32_t mb_host_spin_layers_put(int32_t key, int64_t hash, const double *geo, int32_t clockwise, const float *inst,
+                                int32_t count) {
+  MBView *v = spin_view();
+  if (![NSThread isMainThread] || !v || !v.layer) return 0;
+  // (its picture in the colour space of the screen the window is on: the Metal layer's pixels are that screen's)
+  NSScreen *screen = v.window.screen ?: NSScreen.mainScreen;
+  return mb_spin_put(mb_spin_set(win_active, v.layer), key, hash, geo, clockwise, inst, count,
+                     screen.colorSpace.CGColorSpace);
+}
+
+void mb_host_spin_layers_end(void) {
+  if ([NSThread isMainThread]) mb_spin_end(mb_spin_set(win_active, nil));
 }
 
 // What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the

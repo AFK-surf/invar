@@ -319,6 +319,11 @@ static void trim_log_add(char c) {
   if (trim_log_n < (int)sizeof trim_log - 1) trim_log[trim_log_n++] = c;
   trim_log[trim_log_n] = 0;
 }
+int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int32_t ph, double scale, uint8_t *bgra) {
+  (void)inst, (void)count, (void)pw, (void)ph, (void)scale, (void)bgra;
+  return 0;
+}
+uint64_t mb_render_spin_atlas_epoch(void) { return 0; }
 void mb_render_trim(void) {
   if (trim_wid >= 0 && trim_wid < MB_WINS) trims_by_window[trim_wid]++;
   trim_log_add('R');

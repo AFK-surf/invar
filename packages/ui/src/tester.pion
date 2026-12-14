@@ -742,6 +742,11 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     browser_deleted: [],
     browser_deleting: [],
     browser_drops: [],
+    spin_able: false,
+    spin_put_ok: true,
+    spin_said: [],
+    spin_shown: [],
+    spin_ends: 0,
     view_at: collections::ordered_map_new(),
     view_wids: collections::ordered_map_new(),
     view_touch: collections::ordered_map_new(),
@@ -824,6 +829,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   f.atlas_pages_ext(ext)
   f.ime_ext(ext)
   f.layer_ext(ext)
+  f.spin_ext(ext)
   f.window_ext(ext)
   hostapi::set_host_ext(ext)
   hostapi::set_test_log_capture(true)

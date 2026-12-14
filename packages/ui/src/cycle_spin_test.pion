@@ -1,0 +1,464 @@
+import "collections"
+import "paint"
+import "signals"
+import "view"
+
+// cycle_spin: drawn as cycle_turn draws a whole turn a period wherever the app draws it; handed to the compositor
+// (hostapi::spin_layers_*) where the host turns marks and nothing is drawn over it, with no frame asked for it.
+
+fn spin_inf() -> Double {
+  Double::from_bits(0x7ff0000000000000L)
+}
+
+// The spinner's own mark (a 20 by 20 orange square: red 1.0).
+fn spin_mark_of(t : Tester) -> Array[Double] {
+  collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[2] == 20.0 && row[8] == 1.0 }))
+}
+
+fn spin_page(root : view::View, x : signals::Signal[Double], over : signals::Signal[Bool], here : signals::Signal[Bool], saved : signals::Ref[Option[view::View]]) -> Unit {
+  root.show(fn() { here.get() }, fn(holder) {
+    holder.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (x.get(), 20.0) })
+      saved.v = Some(mark)
+      cycle_spin(mark, 800.0, loc="spin")
+    })
+  })
+  // (a sheet over it, drawn after it)
+  root.show(fn() { over.get() }, fn(sheet) {
+    sheet.box(fn(s) { s.size(120.0, 80.0).ground(0x000000aaL).offset(fn() { (0.0, 0.0) }) })
+  })
+}
+
+test "cycle spin draws as cycle turn does a whole turn, where no host turns it" {
+  let spin_rows : Array[Array[Double]] = []
+  let turn_rows : Array[Array[Double]] = []
+  for turn in [false, true] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(mark) {
+        mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (40.0, 20.0) })
+        if turn {
+          cycle_turn(mark, 800.0, fn(p) { 1.0 * 2.0 * 3.141592653589793 * p })
+        } else {
+          cycle_spin(mark, 800.0)
+        }
+      })
+    }, w=200.0, h=100.0, time=0.0)
+    let rows = if turn { turn_rows } else { spin_rows }
+    for at in [100.0, 333.0, 790.0] {
+      t.frame_at(at)
+      debug_assert(t.wanted_after() == 0.0, "each frame asked where the app draws it")
+      rows.push(spin_mark_of(t))
+    }
+    debug_assert(t.spin_layers().is_empty() && t.spin_layer_frames() == 0, "nothing said to a host that turns none")
+    t.dispose()
+  }
+  debug_assert(spin_rows.length() == turn_rows.length(), "as many")
+  for i in 0..<spin_rows.length() {
+    debug_assert(spin_rows[i] == turn_rows[i], "the same to the bit at \{i}")
+  }
+  // counter-clockwise: the turn the other way
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (40.0, 20.0) })
+      cycle_spin(mark, 800.0, clockwise=false)
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.frame_at(200.0)
+  debug_assert((spin_mark_of(t)[32] + 3.141592653589793 / 2.0).abs() < 1.0e-6, "a quarter turn back")
+  t.dispose()
+}
+
+test "cycle spin is handed to the compositor and asks no frame, its own drawing drawn as nothing" {
+  let x = signals::signal(40.0)
+  let over = signals::signal(false)
+  let here = signals::signal(true)
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) { spin_page(root, x, over, here, saved) }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  let n_handed = t.drawn_instances().length()
+  let layers = t.spin_layers()
+  debug_assert(layers.length() == 1, "handed: \{layers.length()}")
+  let l = layers[0]
+  debug_assert(l.key == collections::opt_unwrap(saved.v).id().at && l.period_ms == 800.0 && l.clockwise, "its node, period, way")
+  debug_assert(l.px == 50.0 && l.py == 30.0, "turned about its middle: \{l.px}, \{l.py}")
+  debug_assert(l.x <= 40.0 && l.y <= 20.0 && l.x + l.w >= 60.0 && l.y + l.h >= 40.0, "its picture holds it")
+  debug_assert(l.cx0 == 0.0 && l.cy0 == 0.0 && l.cx1 == 200.0 && l.cy1 == 100.0, "cut to the window")
+  let mark = spin_mark_of(t)
+  debug_assert(mark[11] == 0.0 && mark[32] == 0.0 && mark[20] == 0.0, "drawn as nothing, unturned, its tag let go")
+  debug_assert(t.wanted_after() == spin_inf(), "no frame asked: \{t.wanted_after()}")
+  let frames = t.frames_on()
+  t.run_as_host(2000.0, skip_unasked=true)
+  debug_assert(t.frames_on() == frames, "an idle host draws no frame for it")
+  // the same instances as drawn here (none taken out: headers' rooms and owners kept where they are)
+  t.set_spin_layers_able(false)
+  t.frame_at(2100.0)
+  debug_assert(t.drawn_instances().length() == n_handed, "as many instances either way")
+  debug_assert(spin_mark_of(t)[11] == 1.0 && t.wanted_after() == 0.0, "drawn here again, each frame")
+  t.dispose()
+}
+
+test "cycle spin is taken back while anything is drawn over it and handed again after" {
+  let x = signals::signal(40.0)
+  let over = signals::signal(false)
+  let here = signals::signal(true)
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) { spin_page(root, x, over, here, saved) }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  debug_assert(t.spin_layers().length() == 1, "handed")
+  over.set(true)
+  t.frame_at(300.0)
+  debug_assert(t.spin_layers().is_empty(), "let go of under the sheet")
+  let mark = spin_mark_of(t)
+  debug_assert(mark[11] == 1.0 && (mark[32] - 3.141592653589793 * 0.75).abs() < 1.0e-6, "drawn here at the clock's phase")
+  debug_assert(t.wanted_after() == 0.0, "each frame while it is drawn here")
+  // a sheet beside it, not over it: handed again
+  over.set(false)
+  t.frame_at(400.0)
+  debug_assert(t.spin_layers().length() == 1 && t.wanted_after() == spin_inf(), "handed again")
+  t.dispose()
+}
+
+test "cycle spin moved is the same layer moved; out of sight, cleared or gone it is let go of" {
+  let x = signals::signal(40.0)
+  let over = signals::signal(false)
+  let here = signals::signal(true)
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) { spin_page(root, x, over, here, saved) }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  let key = t.spin_layers()[0].key
+  let hash = t.spin_layers()[0].hash
+  x.set(100.0)
+  t.frame_at(150.0)
+  let moved = t.spin_layers()
+  debug_assert(moved.length() == 1 && moved[0].key == key && moved[0].px == 110.0, "moved, the same key")
+  debug_assert(moved[0].hash == hash, "a whole point on: the same picture")
+  // past the window's edge, turned any way
+  x.set(500.0)
+  t.frame_at(200.0)
+  debug_assert(t.spin_layers().is_empty() && t.wanted_after() == spin_inf(), "out of sight: let go of, asleep")
+  x.set(40.0)
+  t.frame_at(250.0)
+  debug_assert(t.spin_layers().length() == 1, "back")
+  cycle_look_clear(collections::opt_unwrap(saved.v))
+  t.frame_at(300.0)
+  debug_assert(t.spin_layers().is_empty() && spin_mark_of(t)[11] == 1.0 && spin_mark_of(t)[32] == 0.0, "cleared")
+  cycle_spin(collections::opt_unwrap(saved.v), 800.0)
+  t.frame_at(350.0)
+  debug_assert(t.spin_layers().length() == 1, "again")
+  let said = t.spin_layer_frames()
+  here.set(false)
+  t.frame_at(400.0)
+  debug_assert(t.spin_layers().is_empty() && t.spin_layer_frames() == said + 1, "its node gone: let go of")
+  // nothing had, nothing had before: nothing said
+  t.fake.wants = true
+  t.frame_at(450.0)
+  debug_assert(t.spin_layer_frames() == said + 1, "no frame said where none was had")
+  t.dispose()
+}
+
+test "cycle spin stays drawn here under reduced motion, a rounded clip, or a host that cannot take it" {
+  // reduced motion: held at its start, drawn here
+  let x = signals::signal(40.0)
+  let over = signals::signal(false)
+  let here = signals::signal(true)
+  let saved : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) { spin_page(root, x, over, here, saved) }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  set_motion_chosen(Some(true))
+  t.frame_at(100.0)
+  debug_assert(t.spin_layers().is_empty() && spin_mark_of(t)[32] == 0.0 && spin_mark_of(t)[11] == 1.0, "held here")
+  debug_assert(t.wanted_after() == spin_inf(), "held: no frame")
+  set_motion_chosen(None)
+  t.fake.wants = true
+  t.frame_at(200.0)
+  debug_assert(t.spin_layers().length() == 1, "handed once motion is not reduced")
+  // a host that could not make its picture: drawn here, each frame
+  t.set_spin_layers_put_ok(false)
+  t.frame_at(300.0)
+  debug_assert(t.spin_layers().is_empty() && spin_mark_of(t)[11] == 1.0 && t.wanted_after() == 0.0, "fail-open")
+  t.set_spin_layers_put_ok(true)
+  t.frame_at(316.0)
+  debug_assert(t.spin_layers().length() == 1, "taken again")
+  t.dispose()
+  // in a box that cuts it round: drawn here
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card.size(60.0, 60.0).radius(12.0).clip().ground(0xeeeeeeffL).offset(fn() { (30.0, 10.0) })
+      card.box(fn(mark) {
+        mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (4.0, 4.0) })
+        cycle_spin(mark, 800.0)
+      })
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  debug_assert(t.spin_layers().is_empty() && t.wanted_after() == 0.0, "a rounded clip: drawn here")
+  t.dispose()
+}
+
+test "cycle spin: many alike share a picture; one scrolled moves its layer and is cut to its list" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.scroll_box(fn(body : view::View) {
+      for i in 0..<12 {
+        body.box(fn(row : view::View) {
+          row.row(true).width(200.0).height(40.0)
+          row.box(fn(mark) {
+            mark.size(20.0, 20.0).ground(0xff8800ffL)
+            cycle_spin(mark, 1000.0, loc="row \{i}")
+          })
+        })
+      }
+    }, scroll=scroll, bar=tree_scroll_bar())
+  }, w=200.0, h=120.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  let layers = t.spin_layers()
+  // (those clear of the list's faded foot: the rows at 0 and 40, not 80)
+  debug_assert(layers.length() == 2, "those shown whole handed: \{layers.length()}")
+  for l in layers {
+    debug_assert(l.hash == layers[0].hash, "one picture for all")
+    debug_assert(l.cy1 <= 120.0, "cut to the list")
+  }
+  // (the row in the faded foot drawn here, each frame)
+  debug_assert(t.wanted_after() == 0.0, "the faded one drawn here")
+  // (the second row's: the first scrolled into the list's faded top)
+  let first = layers[1]
+  scroll.put(10.0)
+  t.fake.wants = true
+  t.frame_at(200.0)
+  let after = t.spin_layers()
+  match arr_find_first(after, fn(l) { l.key == first.key }) {
+    Some(l) => debug_assert(l.py == first.py - 10.0 && l.hash == first.hash, "moved with the list: \{l.py} \{first.py}")
+    None => debug_assert(false, "still handed")
+  }
+  t.dispose()
+}
+
+test "cycle spin: a mark a look moves over it takes it back, and moved off hands it again" {
+  let dx = signals::signal(-100.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (40.0, 20.0) })
+      cycle_spin(mark, 800.0)
+    })
+    // (a cover laid out clear of it, moved over it by its look: where it is drawn, not laid out, is what is over it)
+    root.box(fn(cover) {
+      cover.size(20.0, 20.0).ground(0x00ff00ffL).offset(fn() { (140.0, 0.0) })
+      cycle_look(cover, 800.0, fn(_) { look(dx=dx.get()) })
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(200.0)
+  debug_assert(t.spin_layers().is_empty(), "moved over it: drawn here")
+  debug_assert(spin_mark_of(t)[11] == 1.0 && t.wanted_after() == 0.0, "drawn here each frame")
+  // its look takes it off again
+  dx.set(0.0)
+  t.frame_at(300.0)
+  debug_assert(t.spin_layers().length() == 1, "moved off: handed again")
+  // a spinner turned over another (its own look not yet applied): as far as it reaches turned
+  t.dispose()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(under) {
+      under.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (40.0, 20.0) })
+      cycle_spin(under, 800.0)
+    })
+    root.box(fn(over) {
+      over.size(20.0, 20.0).ground(0x0088ffffL).offset(fn() { (62.0, 20.0) })
+      cycle_spin(over, 800.0)
+    })
+  }, w=200.0, h=100.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  let layers = t.spin_layers()
+  debug_assert(layers.length() == 1 && layers[0].px == 72.0, "the one over handed, the one under drawn here: \{layers.length()}")
+  t.dispose()
+}
+
+test "cycle spin: a blur layer far from it leaves it handed over, one over it takes it back" {
+  for near in [false, true] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(mark) {
+        mark.size(20.0, 20.0).ground(0xff8800ffL).offset(fn() { (40.0, 20.0) })
+        cycle_spin(mark, 800.0)
+      })
+      // (a blurred sibling drawn after it: across the page, or over it)
+      root.box(fn(side) {
+        side.size(40.0, 40.0).offset(fn() { (if near { 30.0 } else { 400.0 }, 0.0) }).blur(3.0).ground(0x00ff00ffL)
+      })
+    }, w=500.0, h=100.0, time=0.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(200.0)
+    let kinds : Array[Double] = []
+    for r in t.drawn_instances() {
+      kinds.push(r[5])
+    }
+    debug_assert(kinds.contains(14.0) && kinds.contains(15.0), "a blur layer drawn")
+    let start = t.frames_on()
+    t.run_as_host(2000.0, skip_unasked=true)
+    if near {
+      debug_assert(t.spin_layers().is_empty() && t.frames_on() > start, "blurred over it: drawn here, each frame")
+    } else {
+      debug_assert(t.spin_layers().length() == 1 && t.frames_on() == start, "far off: handed over, no frame: \{t.frames_on() - start}")
+    }
+    t.dispose()
+  }
+}
+
+test "cycle spin: a mark inked by what is under it (in adaptive glass) stays drawn here" {
+  for adaptive in [true, false] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill.over_xy(20.0, 20.0).size(120.0, 40.0).glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.0, adaptive=adaptive))))
+        pill.box(fn(mark : view::View) {
+          mark.size(20.0, 20.0).lines(view::Live::Is([paint::line([(2.0, 2.0), (18.0, 18.0)], width=2.0, color=0x000000ffL)]))
+          cycle_spin(mark, 800.0)
+        })
+      })
+    }, w=300.0, h=200.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(200.0)
+    let mut inked = false
+    for r in t.drawn_instances() {
+      if r[5] == 10.0 && r[23] != 0.0 {
+        inked = true
+      }
+    }
+    debug_assert(inked == adaptive, "inked by what is under it only in adaptive glass")
+    if adaptive {
+      debug_assert(t.spin_layers().is_empty() && t.wanted_after() == 0.0, "inked by what is under it: drawn here")
+    } else {
+      debug_assert(t.spin_layers().length() == 1, "a line of its own over plain glass: handed over")
+    }
+    t.dispose()
+  }
+}
+
+test "cycle spin: glass drawn after it that reads it past its rect takes it back" {
+  for blur in [80.0, 4.0] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(mark : view::View) {
+        mark.over_xy(20.0, 60.0).size(80.0, 80.0).ground(0xff0000ffL)
+        cycle_spin(mark, 800.0)
+      })
+      // (frosted glass 74pt off: a blur of 80 reads 240pt round it, one of 4 just 12)
+      root.box(fn(gl : view::View) {
+        gl.over_xy(174.0, 60.0).size(90.0, 80.0).glass(view::Live::Is(Some(paint::Glass::frosted(blur=blur, tint=0L, solid=0xffL))))
+      })
+    }, w=320.0, h=200.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(800.0)
+    if blur > 10.0 {
+      debug_assert(t.spin_layers().is_empty() && t.wanted_after() == 0.0, "read by the glass's blur: drawn here")
+    } else {
+      debug_assert(t.spin_layers().length() == 1, "out of the glass's reach: handed over")
+    }
+    t.dispose()
+  }
+}
+
+test "cycle spin: what reads it as it is drawn after it takes it back, where it reads, not where it is drawn" {
+  // bare words inked by what is behind their whole box: a glyph far off, its box over the spinner
+  for over in [true, false] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(mark : view::View) {
+        mark.over_xy(240.0, if over { 50.0 } else { 140.0 }).size(20.0, 20.0).ground(0xffffffffL)
+        cycle_spin(mark, 800.0)
+      })
+      root.box(fn(gl : view::View) {
+        gl.over_xy(0.0, 40.0).size(20.0, 60.0).glass(view::Live::Is(Some(paint::Glass::frosted(blur=1.0, tint=0L, solid=0xffL))))
+      })
+      root.box(fn(label : view::View) { label.over_xy(0.0, 40.0).size(320.0, 60.0).words("A").adaptive_ink(true) })
+    }, w=320.0, h=160.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(800.0)
+    let mut bare = false
+    for r in t.drawn_instances() {
+      if r[5] == 7.0 && r[23] < 0.0 && r[0] < 40.0 {
+        bare = true
+      }
+    }
+    debug_assert(bare, "a bare glyph far left")
+    if over {
+      debug_assert(t.spin_layers().is_empty() && t.wanted_after() == 0.0, "in the bare words' box: drawn here")
+    } else {
+      debug_assert(t.spin_layers().length() == 1, "clear of the bare words' box: handed over")
+    }
+    t.dispose()
+  }
+  // a bare line inked by what is round its middle
+  for over in [true, false] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(mark : view::View) {
+        mark.over_xy(if over { 170.0 } else { 260.0 }, 60.0).size(20.0, 20.0).ground(0xffffffffL)
+        cycle_spin(mark, 800.0)
+      })
+      root.box(fn(gl : view::View) {
+        gl.over_xy(0.0, 40.0).size(20.0, 60.0).glass(view::Live::Is(Some(paint::Glass::frosted(blur=1.0, tint=0L, solid=0xffL))))
+      })
+      root.box(fn(l : view::View) {
+        l.over_xy(150.0, 40.0).size(60.0, 60.0).lines(view::Live::Is([paint::line([(2.0, 2.0), (58.0, 58.0)], width=2.0, color=0x000000ffL)])).adaptive_ink(true)
+      })
+    }, w=320.0, h=160.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(800.0)
+    let mut bare = false
+    for r in t.drawn_instances() {
+      if r[5] == 10.0 && r[23] < 0.0 {
+        bare = true
+      }
+    }
+    debug_assert(bare, "a bare line")
+    debug_assert(t.spin_layers().is_empty() == over, "a bare line over it or not: \{over}")
+    t.dispose()
+  }
+}
+
+test "cycle spin: a capture gathered after it reads it, glass and bare ink together; a spinning reader is not handed over" {
+  // glass at the left, bare words at the right: one capture of both, blurred, the spinner between them in it
+  for between in [true, false] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.ground(0x757575ffL)
+      root.box(fn(mark : view::View) {
+        mark.over_xy(if between { 132.0 } else { 260.0 }, 47.0).size(if between { 54.0 } else { 20.0 }, 20.0).ground(0xffffffffL)
+        cycle_spin(mark, 800.0)
+      })
+      root.box(fn(gl : view::View) {
+        gl.over_xy(0.0, 40.0).size(20.0, 60.0).glass(view::Live::Is(Some(paint::Glass::frosted(blur=30.0, tint=0L, solid=0xffL))))
+      })
+      root.box(fn(label : view::View) {
+        label.over_xy(if between { 200.0 } else { 30.0 }, 40.0).size(60.0, 60.0).words("A").adaptive_ink(true)
+      })
+    }, w=320.0, h=160.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(800.0)
+    if between {
+      debug_assert(t.spin_layers().is_empty() && t.wanted_after() == 0.0, "in the gathered capture: drawn here")
+    } else {
+      debug_assert(t.spin_layers().length() == 1, "glass and words on the far side: handed over")
+    }
+    t.dispose()
+  }
+  // a reader that is itself a spinner (bare words turned) reads what is under it: never handed over, nor taken for
+  // a spinner when what is under it is decided
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark : view::View) {
+      mark.over_xy(95.0, 40.0).size(130.0, 60.0).ground(0xffffffffL)
+      cycle_spin(mark, 800.0)
+    })
+    root.box(fn(gl : view::View) {
+      gl.over_xy(0.0, 40.0).size(20.0, 60.0).glass(view::Live::Is(Some(paint::Glass::frosted(blur=1.0, tint=0L, solid=0xffL))))
+    })
+    root.box(fn(label : view::View) {
+      label.over_xy(0.0, 40.0).size(320.0, 60.0).words("A").adaptive_ink(true)
+      cycle_spin(label, 800.0)
+    })
+  }, w=320.0, h=160.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(800.0)
+  debug_assert(t.spin_layers().is_empty(), "a spinning reader over it: both drawn here")
+  t.dispose()
+}

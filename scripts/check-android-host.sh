@@ -243,6 +243,10 @@ if [ -n "$NDK_CC" ]; then
     mb_host_layer_render
     mb_host_layer_destroy
     mb_host_layer_read_rgba
+    pion_host_spin_layers_able
+    pion_host_spin_layers_begin
+    pion_host_spin_layers_put
+    pion_host_spin_layers_end
     mb_host_shader_create
     mb_host_shader_destroy
     mb_host_shader_run

@@ -212,6 +212,11 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
 }
 void mb_render_set_presented_hook(mb_render_presented_fn fn) { (void)fn; }
 void mb_render_set_retry_hook(void (*fn)(int wid)) { (void)fn; }
+int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int32_t ph, double scale, uint8_t *bgra) {
+  (void)inst, (void)count, (void)pw, (void)ph, (void)scale, (void)bgra;
+  return 0;
+}
+uint64_t mb_render_spin_atlas_epoch(void) { return 0; }
 void mb_render_trim(void) {}
 void mb_render_trim_window(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }

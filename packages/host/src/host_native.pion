@@ -195,6 +195,10 @@ extern "C" fn c_group_set(id : Int, inst : Ptr, moves : Ptr, n : Int) -> Unit = 
 extern "C" fn c_group_drop(id : Int) -> Unit = "mb_host_group_drop"
 extern "C" fn c_layer_supported() -> Int = "mb_host_layer_supported"
 extern "C" fn c_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_host_layer_render"
+extern "C" fn c_spin_layers_able() -> Int = "pion_host_spin_layers_able"
+extern "C" fn c_spin_layers_begin() -> Unit = "pion_host_spin_layers_begin"
+extern "C" fn c_spin_layers_put(key : Int, hash : Int64, geo : Ptr, clockwise : Int, inst : Ptr, count : Int) -> Int = "pion_host_spin_layers_put"
+extern "C" fn c_spin_layers_end() -> Unit = "pion_host_spin_layers_end"
 extern "C" fn c_layer_destroy(id : Int) -> Unit = "mb_host_layer_destroy"
 extern "C" fn c_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_host_layer_read_rgba"
 extern "C" fn c_shader_create(
@@ -936,6 +940,33 @@ pub fn layer_render(
 
 pub fn layer_destroy(id : Int) -> Unit {
   c_layer_destroy(id)
+}
+
+///|
+/// Whether marks are turned by the system's compositor here (@hostapi.spin_layers_able: macOS and iOS windows drawn on
+/// the screen).
+pub fn spin_layers_able() -> Bool {
+  c_spin_layers_able() != 0
+}
+
+///|
+pub fn spin_layers_begin() -> Unit {
+  c_spin_layers_begin()
+}
+
+///|
+/// (@hostapi.spin_layers_put) Its rect, pivot, clip, period and scale handed as 12 numbers, in that order.
+pub fn spin_layers_put(l : hostapi::SpinLayer, inst : FixedArray[Float], count : Int) -> Bool {
+  if count <= 0 || inst.length() < count * 64 {
+    return false
+  }
+  let geo : FixedArray[Double] = [l.x, l.y, l.w, l.h, l.px, l.py, l.cx0, l.cy0, l.cx1, l.cy1, l.period_ms, l.scale]
+  c_spin_layers_put(l.key, l.hash, array_data_ptr(geo), if l.clockwise { 1 } else { 0 }, array_data_ptr(inst), count) != 0
+}
+
+///|
+pub fn spin_layers_end() -> Unit {
+  c_spin_layers_end()
 }
 
 pub fn layer_read_rgba(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {

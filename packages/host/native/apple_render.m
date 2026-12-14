@@ -529,6 +529,8 @@ static AtlasPut *atlas_puts;
 static size_t atlas_puts_n, atlas_puts_cap, atlas_puts_head;
 static uint64_t atlas_seq;
 static _Atomic uint64_t atlas_overwrite_seq;
+// (the atlases given back whole: what a spinner's picture drew of them may be put again elsewhere, apple_spin.h)
+static _Atomic uint64_t spin_atlas_gone;
 // each atlas's occupied texels per page: lazy 1-bit bitmap per 512x512 plot (32 KiB per touched plot),
 // guarded by present_mu; atlas_reset_drain forces the first upload after mb_render_atlas_reset() to drain inflight GPU work once
 static uint64_t **atlas_occ[2][MB_ATLAS_PAGES_MOST];
@@ -7825,6 +7827,7 @@ static int atlas_trims;
 // from (atlas_ensure). Main thread, after present_drain: nothing on the queue may use them meanwhile.
 static void atlas_give_back(void) {
   int gone = atlas != nil || catlas != nil;
+  if (gone) atomic_fetch_add_explicit(&spin_atlas_gone, 1, memory_order_relaxed);
   os_unfair_lock_lock(&present_mu);
   for (size_t i = atlas_puts_head; i < atlas_puts_n; i++) {
     AtlasPut *p = &atlas_puts[i];
@@ -9603,6 +9606,87 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     if (rw) shown_ok = 0;
   }
   return 1;
+}
+
+// What the atlases hold, as a spinner's picture drew it (apple_spin.h): changed whenever a glyph's cell is put again,
+// the atlases are reset or given back, so a picture drawn of glyphs or shapes before is drawn anew.
+uint64_t mb_render_spin_atlas_epoch(void) {
+  return atomic_load_explicit(&atlas_overwrite_seq, memory_order_relaxed) +
+         atomic_load_explicit(&spin_atlas_gone, memory_order_relaxed);
+}
+
+// A spinner's picture (apple_spin.h, @ui.cycle_spin): `count` instances drawn at `scale` into a `pw` by `ph` texture of
+// its own, read back as premultiplied BGRA into `bgra` (pw * ph * 4 bytes, rows from the top), the texture let go of at
+// once: none kept on the GPU for it, the compositor turning the picture. As mb_host_layer_render draws a layer (the
+// same encode, the same atlas), the window's state untouched. 1, else 0 (nothing written that can be shown).
+int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int32_t ph, double scale, uint8_t *bgra) {
+  if (!inst || !bgra || count <= 0 || pw <= 0 || ph <= 0 || pw > 1024 || ph > 1024 || !(scale > 0.0)) return 0;
+  dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+  if (!dev || !queue || !rpipe_off) return 0;
+  int32_t ok = 0;
+  @autoreleasepool {
+    present_drain();
+    if (!atlas_flush(UINT64_MAX, 0)) return 0;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                width:(NSUInteger)pw
+                                                                               height:(NSUInteger)ph
+                                                                            mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> tex = mb_new_tex(td);
+    size_t bpr = (size_t)pw * 4u;
+    id<MTLBuffer> out = mb_new_buf(bpr * (size_t)ph, MTLResourceStorageModeShared);
+    float *tmp = malloc((size_t)count * MB_INST * sizeof(float));
+    if (!tex || !out || !tmp) {
+      free(tmp);
+      return 0;
+    }
+    double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
+    NSDictionary<NSNumber *, id> *saved_texs = at_texs;
+    int saved_through_n = at_through_n;
+    MBRenderWin *saved_win = at_win;
+    at_w = (double)pw / scale;
+    at_h = (double)ph / scale;
+    at_scale = scale;
+    at_texs = nil;
+    at_through_n = 0;
+    at_win = NULL;
+    int n = frame_instances(tmp, inst, count, 0);
+    id<MTLBuffer> buf = mb_new_buf_bytes(tmp, (size_t)(n > 0 ? n : 1) * MB_INST * sizeof(float),
+                                         MTLResourceStorageModeShared);
+    free(tmp);
+    id<MTLCommandBuffer> cb = buf ? [queue commandBuffer] : nil;
+    if (cb) {
+      encode(cb, tex, rpipe_off, buf, n, 0.0, 0.0, 0.0, 0.0, NULL, -1.0, 0);
+      id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+      if (bl) {
+        [bl copyFromTexture:tex
+                         sourceSlice:0
+                         sourceLevel:0
+                        sourceOrigin:MTLOriginMake(0, 0, 0)
+                          sourceSize:MTLSizeMake((NSUInteger)pw, (NSUInteger)ph, 1)
+                            toBuffer:out
+                   destinationOffset:0
+              destinationBytesPerRow:bpr
+            destinationBytesPerImage:bpr * (size_t)ph];
+        [bl endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusCompleted) {
+          memcpy(bgra, out.contents, bpr * (size_t)ph);
+          ok = 1;
+        }
+      }
+    }
+    at_w = saved_w;
+    at_h = saved_h;
+    at_scale = saved_scale;
+    at_texs = saved_texs;
+    at_through_n = saved_through_n;
+    at_win = saved_win;
+    if (rw) shown_ok = 0;
+  }
+  return ok;
 }
 
 static uint8_t mb_half_to_u8(uint16_t h) {

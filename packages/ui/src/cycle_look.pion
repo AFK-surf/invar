@@ -31,6 +31,8 @@ struct CycleLook {
   wake_from : Double
   look : (Double) -> Look
   loc : String
+  // a whole turn each period that the compositor may turn instead (cycle_spin): 1 clockwise, -1 not, 0 none
+  spin_dir : Int
 }
 
 ///|
@@ -59,7 +61,7 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
     return
   }
   self.tick_said(true, period, loc, node=i)
-  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0 })
+  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0, spin_dir: 0 })
 }
 
 ///|
@@ -91,7 +93,23 @@ pub fn cycle_turn(node : view::View, period : Double, angle : (Double) -> Double
   register_cycle_look(node, period, fn(p) { look(rot=angle(p)) }, resident=resident, held=held, same_box=false, pure_turn=true, wake_from=wake_from, loc=loc)
 }
 
-fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, loc~ : String) -> Unit {
+///|
+/// Turn the node's own marks about their combined center a whole turn each `period` ms, clockwise on the screen or
+/// not: a spinner. Drawn as cycle_turn draws `2 pi p` (or `-2 pi p`), the same to the bit, wherever it is drawn by the
+/// app; where the host turns marks in the system's compositor (hostapi::spin_layers_able: Apple's windows), a mark
+/// nothing is drawn over is handed to it instead as a picture made once, and the compositor turns it: no frame of the
+/// app's is drawn for it, so a page whose only motion is its spinners draws none (and the GPU its drawing kept lets
+/// go). Drawn by the app again, at the phase the clock gives, while anything is drawn over it (a sheet, a menu, a
+/// scrim), while motion is reduced (`held`), in shots and pictures of the window, and where the host could not take it.
+/// Timing, replacement and cycle_look_clear work as for cycle_look.
+pub fn cycle_spin(node : view::View, period : Double, clockwise~ : Bool = true, held~ : Bool = true, loc~ : String = "") -> Unit {
+  let dir = if clockwise { 1.0 } else { -1.0 }
+  register_cycle_look(node, period, fn(p) { look(rot=dir * 2.0 * spin_pi * p) }, resident=false, held=held, same_box=false, pure_turn=true, wake_from=0.0, loc=loc, spin_dir=if clockwise { 1 } else { -1 })
+}
+
+let spin_pi : Double = 3.141592653589793
+
+fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, loc~ : String, spin_dir~ : Int = 0) -> Unit {
   guard node.alive() else { return }
   if period <= 0.0 {
     cycle_look_clear(node)
@@ -116,7 +134,7 @@ fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Lo
       }
     })
   }
-  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from }))
+  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from, spin_dir }))
   tree.repaint_node(id)
 }
 
@@ -280,20 +298,62 @@ fn CycleLook::can_enter(self : CycleLook, bounds : CycleBounds, current : Look) 
 ///|
 /// The frame's paint over: each tagged instance drawn with the look its cycle gives now, its tag let go; the frame
 /// its cycle draws next asked for (a step's, or the next frame), said as a cycle.
-fn Ctx::cycle_looks(self : Ctx) -> Unit {
+/// `spin`: the window's frame, its spinners (cycle_spin) handed to the compositor where it turns them (spin_looks); a
+/// shot's or a picture's, drawn here.
+fn Ctx::cycle_looks(self : Ctx, spin~ : Bool = false) -> Unit {
+  if spin {
+    spin_frame.begun = false
+    spin_frame.keys.clear()
+  }
+  self.cycle_looks_on(spin && cycle_pass.v.last != 0 && spin_looks_able())
+  if spin {
+    spin_looks_end()
+  }
+}
+
+fn Ctx::cycle_looks_on(self : Ctx, spin : Bool) -> Unit {
   if cycle_pass.v.last == 0 {
     return
   }
   let a = self.inst
   // what each tag's instances cover, together (x0 y0 x1 y1)
   let boxes : collections::OrderedMap[Int, CycleBounds] = collections::ordered_map_new()
+  // where each spinner's instances are, where the compositor may turn it (spin_looks)
+  let spins : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
+  // how deep in blur layers (kinds 14, 15) each spinner's first instance is
+  let blur_in : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let mut blur_depth = 0
   let mut q = 0
   while q < self.ninst {
     let b = q * inst_size
     let tag = cycle_tag_of(a, b)
+    let at = q
     q = inst_after(a, q)
+    if spin && a[b + 5] == 14.0f {
+      blur_depth += 1
+    } else if spin && a[b + 5] == 15.0f {
+      blur_depth -= 1
+    }
     if tag == 0 {
       continue
+    }
+    if spin {
+      match cycle_frame.get(tag) {
+        Some(cy) if cy.spin_dir != 0 => match spins.get(tag) {
+          Some(qs) => {
+            qs.push(at)
+            // (the deepest in blur layers any of it is)
+            if blur_depth > blur_in.get(tag).unwrap_or(0) {
+              blur_in.set(tag, blur_depth)
+            }
+          }
+          None => {
+            spins.set(tag, [at])
+            blur_in.set(tag, blur_depth)
+          }
+        }
+        _ => ()
+      }
     }
     let (x0, y0, x1, y1) = (a[b].to_double(), a[b + 1].to_double(), a[b].to_double() + a[b + 2].to_double(), a[b + 1].to_double() + a[b + 3].to_double())
     let bounds = match boxes.get(tag) {
@@ -340,6 +400,13 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
     return
   }
   let looks : collections::OrderedMap[Int, Look] = collections::ordered_map_new()
+  // the spinners the compositor may turn, decided once every other look is applied (what a look moves over one is
+  // where it is drawn, not where it was laid out): their tag, cycle, bounds, look and instances; and how far each
+  // reaches turned (its pivot, its radius), as what is over another
+  let cands : Array[(Int, CycleLook, CycleBounds, Look, Array[Int])] = []
+  let cand_reach : collections::OrderedMap[Int, (Double, Double, Double)] = collections::ordered_map_new()
+  // the spinners the compositor turns this frame, their instances drawn by nothing here
+  let turned : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   { let iter_1 = collections::ordered_map_iter_lazy(boxes); while true { match (iter_1.next)() { Some((tag, bounds)) => {
     match cycle_frame.get(tag) {
       Some(cy) => {
@@ -352,29 +419,69 @@ fn Ctx::cycle_looks(self : Ctx) -> Unit {
         if next != Double::from_bits(0x7ff0000000000000L) && !cy.can_enter(bounds, l) {
           continue
         }
-        if next < 0.0 {
-          self.cycling = true
-          looks_own.cycling = true
-          looks_own.cycle_paced = true
-        } else if next < Double::from_bits(0x7ff0000000000000L) && app_visible() {
-          // (a step nobody can see waits: the window shown again asks a frame, which draws the step it is at)
-          self.wake_at_time(next, later=true)
+        // (each frame's, nothing it is in that fades or blurs it: the compositor's, if nothing is over it once the
+        // other looks are applied)
+        match spins.get(tag) {
+          Some(qs) if next < 0.0 && blur_in.get(tag) == Some(0) && spin_self_ok(a, qs) => {
+            cands.push((tag, cy, bounds, l, qs))
+            cand_reach.set(tag, spin_reach(bounds, l))
+            continue
+          }
+          _ => ()
         }
+        self.cycle_wake(next)
       }
-      // (a drawing kept without its cycle: a row's copy as it leaves, drawn as it was)
       // (a drawing kept without its cycle: a row's copy as it leaves, drawn as it was)
       Option::None => ()
     }
   }, None => break } } }
+  // every look but the spinners' that may be handed over applied first, its tag let go
+  self.cycle_looks_apply(boxes, looks, turned, cand_reach, false)
+  for c in cands {
+    let (tag, cy, bounds, l, qs) = c
+    if self.spin_look(tag, cy, bounds, l, qs, cand_reach) {
+      turned.set(tag, true)
+    } else {
+      self.cycle_wake(-1.0)
+    }
+  }
+  if !cands.is_empty() {
+    self.cycle_looks_apply(boxes, looks, turned, cand_reach, true)
+  }
+}
+
+///|
+/// A cycle drawn here asks its next frame: each frame (`next` below 0), else its next step's moment.
+fn Ctx::cycle_wake(self : Ctx, next : Double) -> Unit {
+  if next < 0.0 {
+    self.cycling = true
+    looks_own.cycling = true
+    looks_own.cycle_paced = true
+  } else if next < Double::from_bits(0x7ff0000000000000L) && app_visible() {
+    // (a step nobody can see waits: the window shown again asks a frame, which draws the step it is at)
+    self.wake_at_time(next, later=true)
+  }
+}
+
+///|
+/// Each tagged instance drawn with its look, its tag let go: the spinners that may be handed over (`cands`) alone, or
+/// all but them. One the compositor turns (`turned`) drawn as nothing here.
+fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, CycleBounds], looks : collections::OrderedMap[Int, Look], turned : collections::OrderedMap[Int, Bool], cands : collections::OrderedMap[Int, (Double, Double, Double)], of_cands : Bool) -> Unit {
+  let a = self.inst
   let mut q = 0
   while q < self.ninst {
     let b = q * inst_size
     let tag = cycle_tag_of(a, b)
     q = inst_after(a, q)
-    if tag == 0 {
+    if tag == 0 || cands.contains(tag) != of_cands {
       continue
     }
     a[b + 20] = 0.0f
+    if turned.contains(tag) {
+      // (drawn by the compositor, over all of it: nothing of it here, where it is, as it was)
+      look_inst(a, b, look(alpha=0.0), 0.0, 0.0)
+      continue
+    }
     match looks.get(tag) {
       Some(l) => {
         let bounds = collections::opt_unwrap(boxes.get(tag))

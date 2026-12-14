@@ -752,6 +752,49 @@ void pion_host_embed_set_host_pump(int32_t active) {
 #endif
 }
 
+// ---- Marks turned by the system's compositor (@hostapi.spin_layers_*, apple_spin.h) ----
+
+// Apple's windows turn them (mac_app.m, ios_app.m); no other host does, nor an offscreen run (its pictures are read back
+// from the renderer alone).
+#ifdef __APPLE__
+extern int32_t mb_host_spin_layers_able(void);
+extern void mb_host_spin_layers_begin(void);
+extern int32_t mb_host_spin_layers_put(int32_t key, int64_t hash, const double *geo, int32_t clockwise,
+                                       const float *inst, int32_t count);
+extern void mb_host_spin_layers_end(void);
+#endif
+
+int32_t pion_host_spin_layers_able(void) {
+#ifdef __APPLE__
+  return pion_offscreen_active ? 0 : mb_host_spin_layers_able();
+#else
+  return 0;
+#endif
+}
+
+void pion_host_spin_layers_begin(void) {
+#ifdef __APPLE__
+  if (!pion_offscreen_active) mb_host_spin_layers_begin();
+#endif
+}
+
+int32_t pion_host_spin_layers_put(int32_t key, int64_t hash, const double *geo, int32_t clockwise, const float *inst,
+                                  int32_t count) {
+#ifdef __APPLE__
+  if (pion_offscreen_active || !geo || !inst || count <= 0) return 0;
+  return mb_host_spin_layers_put(key, hash, geo, clockwise, inst, count);
+#else
+  (void)key, (void)hash, (void)geo, (void)clockwise, (void)inst, (void)count;
+  return 0;
+#endif
+}
+
+void pion_host_spin_layers_end(void) {
+#ifdef __APPLE__
+  if (!pion_offscreen_active) mb_host_spin_layers_end();
+#endif
+}
+
 // ---- Text & Glyph Atlas bridges ----
 
 // Stack-backed temporary MoonBit UTF-16 string for synchronous non-retaining FFI calls (shape, text_key).

@@ -24,6 +24,33 @@ pub struct HostExt {
   pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
   pub mut window_set_visible : (Int, Bool) -> Unit
   pub mut browser_drop_partition : (String) -> Unit
+  pub mut spin_layers_able : () -> Bool
+  pub mut spin_layers_begin : () -> Unit
+  pub mut spin_layers_put : (SpinLayer, FixedArray[Float], Int) -> Bool
+  pub mut spin_layers_end : () -> Unit
+}
+
+///|
+/// A mark the system's compositor turns for the window in place (@ui.cycle_spin): `key` its node, `hash` what it draws
+/// (its instances, as handed, and the scale). (x, y, w, h) the picture's rect in the window's points, drawn from the
+/// instances handed with it at (0, 0); turned about (px, py), a whole turn each `period_ms`, clockwise on the screen or
+/// not, at the phase the host clock gives (`now / period_ms`, as @ui.cycle_turn's); cut to (cx0, cy0, cx1, cy1).
+pub struct SpinLayer {
+  pub key : Int
+  pub hash : Int64
+  pub x : Double
+  pub y : Double
+  pub w : Double
+  pub h : Double
+  pub px : Double
+  pub py : Double
+  pub cx0 : Double
+  pub cy0 : Double
+  pub cx1 : Double
+  pub cy1 : Double
+  pub period_ms : Double
+  pub clockwise : Bool
+  pub scale : Double
 }
 
 /// Default no-op extension callbacks.
@@ -54,6 +81,10 @@ pub fn HostExt::noop() -> HostExt {
     window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
     window_set_visible: fn(_wid : Int, _visible : Bool) -> Unit { () },
     browser_drop_partition: fn(_partition : String) -> Unit { () },
+    spin_layers_able: fn() -> Bool { false },
+    spin_layers_begin: fn() -> Unit { () },
+    spin_layers_put: fn(_l : SpinLayer, _inst : FixedArray[Float], _count : Int) -> Bool { false },
+    spin_layers_end: fn() -> Unit { () },
   }
 }
 
@@ -1961,6 +1992,36 @@ pub fn permission_open_settings(kind : SystemPermission) -> Bool {
 /// with it after starts with none of it (a store of its own made anew). Nothing where the host has no browser.
 pub fn browser_drop_partition(partition : String) -> Unit {
   (current_host_ext.ext.browser_drop_partition)(partition)
+}
+
+///|
+/// Whether the host turns marks in the system's compositor (@ui.cycle_spin): a picture of each, made once, turned by
+/// the compositor with no frame of the app's drawn for it (macOS and iOS; elsewhere, and in a Tester unless it says so,
+/// none).
+pub fn spin_layers_able() -> Bool {
+  (current_host_ext.ext.spin_layers_able)()
+}
+
+///|
+/// A frame's marks turned by the compositor begin to be said (spin_layers_put each, then spin_layers_end).
+pub fn spin_layers_begin() -> Unit {
+  (current_host_ext.ext.spin_layers_begin)()
+}
+
+///|
+/// Mark `l`, the first `count` instances of `inst` (drawn at its rect's top left), turned by the compositor this frame:
+/// whether the host shows it so (false: it could not, and the app draws it as before).
+pub fn spin_layers_put(l : SpinLayer, inst : FixedArray[Float], count : Int) -> Bool {
+  if count <= 0 || count * 64 > inst.length() || !(l.w > 0.0) || !(l.h > 0.0) || !(l.period_ms > 0.0) || !(l.scale > 0.0) {
+    return false
+  }
+  (current_host_ext.ext.spin_layers_put)(l, inst, count)
+}
+
+///|
+/// The frame's marks said: what the host turned that was not said this frame let go of.
+pub fn spin_layers_end() -> Unit {
+  (current_host_ext.ext.spin_layers_end)()
 }
 
 /// A single HTTP cookie injected into a native browser partition (`browser_set_cookies`).

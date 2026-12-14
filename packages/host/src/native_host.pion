@@ -396,6 +396,10 @@ pub fn native_host_ext() -> hostapi::HostExt {
   ext.window_set_frame = window_set_frame
   ext.window_set_visible = window_set_visible
   ext.browser_drop_partition = browser_drop_partition
+  ext.spin_layers_able = spin_layers_able
+  ext.spin_layers_begin = spin_layers_begin
+  ext.spin_layers_put = spin_layers_put
+  ext.spin_layers_end = spin_layers_end
   ext
 }
 
