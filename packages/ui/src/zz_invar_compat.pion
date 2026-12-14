@@ -852,7 +852,7 @@ pub fn Tester::a11y_faults(self : Tester) -> Array[String] {
   }
   let has = self.fake.a11y_told.lines()
   let whole = g().a11y_lines()
-  if has == whole {
+  if has == whole || a11y_lines_near(has, whole, self.fake.a11y_told.depths()) {
     []
   } else {
     ["a11y mirror mismatch:\n--- told\n\{has}--- read out\n\{whole}"]

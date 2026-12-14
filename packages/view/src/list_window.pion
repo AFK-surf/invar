@@ -1083,7 +1083,7 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
 fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
   guard self.live() is Some(n) && n.draw_flag(node_spare_hidden) != hidden else { return false }
   n.set_draw_flag(node_spare_hidden, hidden)
-  self.tree.touched(self.at, words=false)
+  self.tree.touched(self.at, words=false, state=true)
   self.tree.hits_bump()
   true
 }

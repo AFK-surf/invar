@@ -541,7 +541,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
       self.work.composed = self.work.composed + 1
       self.composed.push(NodeId::{ at: at, gen: n.gen })
       self.places_rev = self.places_rev + 1
-      self.touched(at, words=false)
+      self.touched(at, words=false, state=true)
       self.hits_bump()
     }
   }
@@ -877,7 +877,7 @@ pub fn Tree::words_again(self : Tree) -> Unit {
   for at, n in self.nodes {
     if n.live && (n.look.words != "" || n.flex.has_measure()) {
       self.layout_marked_at(at)
-      self.look_marked_at(at)
+      self.look_marked_at(at, words=true)
       // (cut short: what of them is kept, at their size now)
       self.cut_applied(at)
     }
@@ -921,7 +921,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
     }
     if hit {
       self.layout_marked_at(at)
-      self.look_marked_at(at)
+      self.look_marked_at(at, words=true)
       self.cut_applied(at)
       if n.motion.shorter.length() > 0 {
         self.give_way_applied(at)
@@ -1059,7 +1059,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
           self_cap.work.composed = self_cap.work.composed + 1
           self_cap.composed.push(NodeId::{ at: at, gen: n.gen })
           self_cap.places_rev = self_cap.places_rev + 1
-          self_cap.touched(at, words=false)
+          self_cap.touched(at, words=false, state=true)
           self_cap.hits_bump()
         }
       }
@@ -1245,7 +1245,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     self_cap.work.composed = self_cap.work.composed + 1
     self_cap.composed.push(NodeId::{ at: at, gen: n.gen })
     self_cap.places_rev = self_cap.places_rev + 1
-    self_cap.touched(at, words=false)
+    self_cap.touched(at, words=false, state=true)
     self_cap.hits_bump()
   }
   state_cap.set(at, 2)

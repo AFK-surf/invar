@@ -187,7 +187,7 @@ fn Tree::placed_told(self : Tree, at : Int) -> Unit {
   for f in fs {
     if f != at && self.nodes[f].live {
       self.places_rev = self.places_rev + 1
-      self.touched(f, words=false)
+      self.touched(f, words=false, said=false)
       self.composed.push(NodeId::{ at: f, gen: self.nodes[f].gen })
     }
   }

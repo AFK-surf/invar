@@ -631,7 +631,9 @@ pub enum SaidKid {
 /// scrolls is held in, read out so that what it holds is placed in it, moving with it as it scrolls), where it is drawn
 /// (the window's terms; none drawn yet, all 0), whether it takes no presses, whether a press does something and it can
 /// take the focus, what it is called and what it holds where they were worked out again (None: as the pass before
-/// found them), and the nearest of these that holds it (None: the window).
+/// found them), and the nearest of these that holds it (None: the window). What a column scrolls is read out again
+/// as it scrolls, what it holds not: where each of that is drawn as against the nearest that holds it read out is as a
+/// pass last found it (ui's a11y.pion tells each where it is in that one), in the window's terms as it was then.
 pub struct SaidEntry {
   pub id : NodeId
   pub said : Option[Said]
@@ -642,6 +644,36 @@ pub struct SaidEntry {
   pub label : Option[String]
   pub kids : Option[Array[SaidKid]]
   pub parent : Option[NodeId]
+}
+
+///|
+/// What a column scrolls as what tells a screen reader of it last read it out (ui's a11y.pion): the nearest that holds
+/// it read out, where it is drawn as against where that is (its own drawn bounds, as big as it is drawn), and the room
+/// it is seen through (Tree::scroll_viewport_bounds). Read out again by a pass where any of it is otherwise.
+
+#derive(Eq)
+struct SaidHeldSeen {
+  gen : Int
+  parent : Option[NodeId]
+  rel : (Double, Double, Double, Double)
+  room : Option[(Double, Double, Double, Double)]
+}
+
+///|
+fn Tree::said_held_seen(self : Tree, id : NodeId, parent : Option[NodeId]) -> SaidHeldSeen {
+  let (px, py) = match parent {
+    Some(p) =>
+    match self.drawn_place(p) {
+      Some((x, y, _, _)) => (x, y)
+      None => (0.0, 0.0)
+    }
+    None => (0.0, 0.0)
+  }
+  let rel = match self.drawn_bounds(id, drawn=true) {
+    Some((x, y, w, h)) => (x - px, y - py, w, h)
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+  SaidHeldSeen::{ gen: id.gen, parent, rel, room: self.scroll_viewport_bounds(id) }
 }
 
 ///|
@@ -712,12 +744,12 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       if !cur_dy.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(cur_dy); while true { match (iter_3.next)() { Some((at, dy)) => {
         let prev = collections::ordered_map_get_mapkey(self.said_sticky_dy, at)
         if prev != Some(dy) {
-          self.said_marked(at, words=false)
+          self.said_marked(at, words=false, state=true)
         }
       }, None => break } } }
       if !self.said_sticky_dy.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.said_sticky_dy); while true { match (iter_4.next)() { Some((at, _)) => {
         if !collections::ordered_map_contains_mapkey(cur_dy, at) && at >= 0 && at < self.nodes.length() && self.nodes[at].live {
-          self.said_marked(at, words=false)
+          self.said_marked(at, words=false, state=true)
         }
       }, None => break } } }
     }
@@ -743,6 +775,15 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
   let sig = (modal.0, modal.1, held, under)
   let whole = whole || sig != self.said_modal
   self.said_modal = sig
+  // (nothing of it marked since the pass before, nothing worked out again each pass: as the pass before found it, no
+  // walk, nothing made)
+  if !whole &&
+  !sticks_any &&
+  self.nodes[0].said_rev() <= seen &&
+  self.said_again.is_empty() &&
+  self.said_helds.is_empty() {
+    return SaidPass::{ entries: entries, root: None }
+  }
   let kept_off = fn(at : Int) { !self.allows_at(at) || self.stack_at(at) <= under }
   let read = fn(at : Int) { self.said_entry_at(at) && !kept_off(at) }
   let read_cap_1 = read; let self_cap_1 = self; ()
@@ -782,8 +823,10 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     } else if words && kids {
       self.said_again.remove(at)
     }
-    if n.input.said is Option::None {
-      self.said_helds.set(at, n.gen)
+    // (what a column scrolls, whether it says what it is or not: where it was read out kept, to be read out again where
+    // it is scrolled elsewhere, what it holds where it is in it as it was)
+    if n.parent >= 0 && self.nodes[n.parent].scroll_held() == at {
+      self.said_helds.set(at, self.said_held_seen(id, parent))
     }
     let rect = if n.content_ready() {
       let (w, h) = n.content_size()
@@ -812,27 +855,32 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     if at <= 0 || at >= self.nodes.length() || self.nodes[at].gen != gen || !read(at) || !known(NodeId::{ at: at, gen: gen }) {
       return false
     }
-    let i : collections::Cell[Int] = collections::Cell::{ v: at }
-    while i.v >= 0 {
-      let m = self.nodes[i.v]
+    let mut i = at
+    while i >= 0 {
+      let m = self.nodes[i]
       if !m.live || m.out() || m.input.bit(input_said_hidden) || m.left_at >= 0.0 || m.input.bones != 0L {
         return false
       }
-      i.v = m.parent
+      i = m.parent
     }
     true
   }
   let parent_of = fn(at : Int) -> Option[NodeId] {
-    let i : collections::Cell[Int] = collections::Cell::{ v: self.nodes[at].parent }
-    while i.v > 0 {
-      if read(i.v) {
-        return Some(NodeId::{ at: i.v, gen: self.nodes[i.v].gen })
+    let mut i = self.nodes[at].parent
+    while i > 0 {
+      if read(i) {
+        return Some(NodeId::{ at: i, gen: self.nodes[i].gen })
       }
-      i.v = self.nodes[i.v].parent
+      i = self.nodes[i].parent
     }
     Option::None
   }
-  let again_now = self.said_again.to_array() |> collections::ordered_map_from_array
+  // (gone through as they were as this began: `entry` sets and takes from them as it goes; none, nothing made)
+  let again_now = if self.said_again.is_empty() {
+    self.said_again
+  } else {
+    self.said_again.to_array() |> collections::ordered_map_from_array
+  }
   if !again_now.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(again_now); while true { match (iter_6.next)() { Some((at, gen)) => {
     if collections::ordered_map_contains_mapkey(visited, at) {
       continue
@@ -844,17 +892,29 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let (x, y, _, s) = self.projected(at)
     entry(at, parent_of(at), x, y, s, true, true)
   }, None => break } } }
-  let helds_now = self.said_helds.to_array() |> collections::ordered_map_from_array
-  if !helds_now.is_empty() { let iter_7 = collections::ordered_map_iter_lazy(helds_now); while true { match (iter_7.next)() { Some((at, gen)) => {
+  let helds_now = if self.said_helds.is_empty() {
+    self.said_helds
+  } else {
+    self.said_helds.to_array() |> collections::ordered_map_from_array
+  }
+  if !helds_now.is_empty() { let iter_7 = collections::ordered_map_iter_lazy(helds_now); while true { match (iter_7.next)() { Some((at, was)) => {
+    let gen = was.gen
     if collections::ordered_map_contains_mapkey(visited, at) {
       continue
     }
-    if !shown(at, gen) || self.nodes[at].input.said is Some(_) {
+    let n = self.nodes[at]
+    if !shown(at, gen) || n.parent < 0 || self.nodes[n.parent].scroll_held() != at {
       self.said_helds.remove(at)
       continue
     }
+    // (scrolled, or what holds it scrolled, since it was read out, as what tells a screen reader of it sees it: it
+    // again, where it is now; nothing of that, nothing)
+    let up = parent_of(at)
+    if self.said_held_seen(NodeId::{ at: at, gen: gen }, up) == was {
+      continue
+    }
     let (x, y, _, s) = self.projected(at)
-    entry(at, parent_of(at), x, y, s, false, false)
+    entry(at, up, x, y, s, false, false)
   }, None => break } } }
   // (what the window holds: each of its layers' in their order, with its place in the window's stack)
   let root = if whole || self.nodes[0].kids_rev() > seen || collections::ordered_map_contains_mapkey(self.said_again, 0) {
@@ -1114,48 +1174,49 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
   // (it itself changed: what it holds read out again, where it is drawn, whether it takes presses)
   let forced = forced || n.own_rev() > seen_cap
   // (where it is drawn: Tree::projected's, from the window down, unified with sticky / section-sticky offsets)
-  let ry : collections::Cell[Double] = collections::Cell::{ v: room_y }
-  let rs : collections::Cell[Double] = collections::Cell::{ v: room_s }
-  let ex : collections::Cell[Double] = collections::Cell::{ v: extra }
+  // (on the stack: nothing made for each node gone through)
+  let mut ry = room_y
+  let mut rs = room_s
+  let mut ex = extra
   let (x, y, s, next_hy, next_hs, next_hlh) = if n.slot() {
     (px, py, ps, held_y, held_s, held_lh)
   } else {
     if sticks_any_cap {
       if n.scroll_off is Some(_) {
-        ry.v = py
-        rs.v = ps
-        ex.v = 0.0
+        ry = py
+        rs = ps
+        ex = 0.0
       }
       match collections::ordered_map_get_mapkey(self_cap_2.sticky_extra, at) {
-        Some((g, e)) if g == n.gen => ex.v = e
+        Some((g, e)) if g == n.gen => ex = e
         _ => ()
       }
     }
     let (sx, sy) = self_cap_2.scroll_off_now(n)
     let nx = px + ps * (n.lx + sx + (1.0 - n.ls) * n.lpx)
-    let ny : collections::Cell[Double] = collections::Cell::{ v: py + ps * (n.ly + sy + (1.0 - n.ls) * n.lpy) }
+    let mut ny = py + ps * (n.ly + sy + (1.0 - n.ls) * n.lpy)
     let ns = ps * n.ls
     if sticks_any_cap && at != 0 {
-      let dy = self_cap_2.sticky_offset_for(at, n, ny.v, ns, ry.v, rs.v, held_y, held_s, held_lh, ex.v)
+      let dy = self_cap_2.sticky_offset_for(at, n, ny, ns, ry, rs, held_y, held_s, held_lh, ex)
       if dy != 0.0 {
-        ny.v = ny.v + dy
+        ny = ny + dy
       }
     }
-    (nx, ny.v, ns, ny.v, ns, n.lh)
+    (nx, ny, ns, ny, ns, n.lh)
   }
-  let up : collections::Cell[Option[NodeId]] = collections::Cell::{ v: parent }
-  let all : collections::Cell[Bool] = collections::Cell::{ v: all }
+  let mut up = parent
+  let mut all = all
   if read_cap_2(at) {
     let id = NodeId::{ at: at, gen: n.gen }
     // (new to what is told: all of it)
-    let fresh = all.v || !known_cap(id)
-    all.v = fresh
+    let fresh = all || !known_cap(id)
+    all = fresh
     let again = collections::ordered_map_get_mapkey(self_cap_2.said_again, at) == Some(n.gen)
     entry_cap(at, parent, x, y, s, fresh || n.words_rev() > seen_cap || again, fresh || n.kids_rev() > seen_cap || again)
-    up.v = Some(id)
+    up = Some(id)
   }
   for k in self_cap_2.kids_in_order(at) {
-    tree_said_pass_walk(entry_cap, known_cap, read_cap_2, seen_cap, self_cap_2, sticks_any_cap, k, up.v, x, y, s, ry.v, rs.v, next_hy, next_hs, next_hlh, ex.v, all.v, forced)
+    tree_said_pass_walk(entry_cap, known_cap, read_cap_2, seen_cap, self_cap_2, sticks_any_cap, k, up, x, y, s, ry, rs, next_hy, next_hs, next_hlh, ex, all, forced)
   }
 }
 
