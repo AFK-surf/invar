@@ -3,6 +3,10 @@
 // threads of their own where the app says which it will draw, else when it is
 // first drawn. Segoe UI, with Han, kana and CJK punctuation mapped to Microsoft
 // YaHei UI ahead of the system fallback (which supplies Segoe UI Emoji).
+//
+// Text is shaped on the frames' thread (mb_host_shape) and, for paragraphs laid out ahead (ui::RichPrewarmer), on any
+// other (mb_host_shape_detached): the same steps in a text format and cluster scratch of the thread's own, keyed in the
+// one table of glyph keys every thread shares, to the bit the same clusters, advances and keys.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -10,10 +14,12 @@
 #include <d2d1.h>
 #include <wincodec.h>
 #include "glyph_trim.h"
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
 #include "win.h"
 
 #pragma comment(lib, "dwrite.lib")
@@ -28,6 +34,17 @@ static const WCHAR *SERIF = L"SimSun";   // the serif face (style & 4): 宋体, 
 static const int RT_SIZE = 512;  // largest cluster bitmap, in pixels
 static const int FINE = 4;        // a gray glyph drawn at this many times its size, its cover averaged back
 
+// (the tests fail them on purpose: memory out)
+#ifndef MB_TEXT_REALLOC
+#define MB_TEXT_REALLOC(p, n) realloc((p), (n))
+#endif
+#ifndef MB_TEXT_CALLOC
+#define MB_TEXT_CALLOC(n, sz) calloc((n), (sz))
+#endif
+#ifndef MB_TEXT_MALLOC
+#define MB_TEXT_MALLOC(n) malloc((n))
+#endif
+
 struct ClusterBounds {
   double x0, y0, x1, y1, base;
   double box_w, box_h;
@@ -39,21 +56,29 @@ struct ClusterBounds {
 };
 
 typedef struct {
-  int off, len;  // the cluster's text in pool
+  int off, len;  // the cluster's text in the pool's pages (pool_at), or (past POOL_PAGE_SIZE) in `big`: entry_text
+  WCHAR *big;    // (a text longer than a pool page: its own, let go of by keys_sweep with the entry's page)
   double size;
   int weight;
   int style;  // 1 italic, 2 the code face
   int fg;     // per-slot face generation (for preview slots >= MB_FACE_TRY)
+  // (the frames' thread's alone, as it draws the glyph: rasterize)
   double w, h, ox, oy;
   int color;
-  // its ink across, from where it starts (punct_ink); known: worked out
+  // its ink across, from where it starts (punct_ink); ink_known: worked out (any thread: written under key_lock with
+  // ink_l and ink_r before it, read with a barrier, reset under key_lock as the faces change)
   double ink_l, ink_r;
-  bool ink_known;
+  volatile LONG ink_known;
+  // (the frames' thread's alone)
   ClusterBounds bounds;
   uint8_t subs_queued;
 } glyph_entry;
 
 static IDWriteFactory2 *dw;
+// (any thread's) whether DirectWrite's part was made (dw_init: `dw` and all it makes published before it): read before
+// `dw` wherever it may not be, and nothing made here where it was not
+static std::atomic<bool> dw_done;
+static inline bool dw_made(void) { return dw_done.load(std::memory_order_acquire); }
 static IDWriteFontFallback *fallback;
 // Whether Segoe UI Emoji is here (init): what emoji_sequences sets its sequences in.
 static bool has_emoji_face;
@@ -81,25 +106,73 @@ struct Target {
 };
 static Target main_target;
 static double text_scale = 1;
-static glyph_entry *entries;
-static int n_entries, cap_entries;
-static WCHAR *pool;
-static size_t pool_len, pool_cap;
-static int *table;  // open addressing: entry index + 1, 0 is empty
+
+// ---- what the frames' thread shares with the threads shaping off it (mb_host_shape_detached) ----
+//
+// The glyph keys' entries and their texts are kept in fixed pages (KEY_PAGE_SIZE entries, POOL_PAGE_SIZE UTF-16 units
+// each, at most KEY_PAGES / POOL_PAGES of them: KEYS_CAP keys, past which none is made), a page never moved once made:
+// the frames' thread reads an entry below n_entries (and its text) with no lock while another thread makes one, the
+// entry and its text written before n_entries is moved past it (release).
+//
+// key_lock holds the keys' dictionary (table), the making of an entry, its text and their pages, keys_sweep's letting
+// go of them all, what the faces are (faces[]'s collection, family, system and no_lig, face_gen) as another thread
+// reads them, the typographies' making and an entry's ink (ink_known): never held round DirectWrite's layouts
+// (CreateTextLayout, GetClusterMetrics), Direct2D or a font file. The pages are let go of only on the frames' thread
+// (keys_sweep), outside the lock: a thread shaping off it reads them (same, table_put, its ink) only under key_lock,
+// and keeps no more than integer keys after. The frames' thread is the only one to change the faces, so it reads them
+// with no lock; a thread shaping off it copies what it needs of them under the lock (its text format its own).
+#define KEY_PAGE_SHIFT 10
+#define KEY_PAGE_SIZE (1 << KEY_PAGE_SHIFT)
+#define KEY_PAGES 256
+#define KEYS_CAP (KEY_PAGE_SIZE * KEY_PAGES)
+#define POOL_PAGE_SHIFT 16
+#define POOL_PAGE_SIZE (1 << POOL_PAGE_SHIFT)
+#define POOL_PAGES 256
+static SRWLOCK key_lock = SRWLOCK_INIT;
+static glyph_entry *entries_pages[KEY_PAGES];
+static WCHAR *pool_pages[POOL_PAGES];
+static std::atomic<int> n_entries;
+static size_t pool_len;  // (key_lock) where the next text goes, across the pages (pool_at)
+static size_t big_used;  // (key_lock) the units of the texts kept on their own (glyph_entry.big)
+// (any thread's) pool_len + big_used as last said, and whether a key could not be made for want of room (KEYS_CAP, the
+// pool's pages): keys_sweep lets every key go as the next frame starts past half the pool, or once one could not be made
+static std::atomic<size_t> pool_used;
+static std::atomic<int> keys_full;
+static int *table;  // (key_lock) open addressing: entry index + 1, 0 is empty
 static size_t table_cap;
+// (the frames' thread's) the generation; (any thread's) published_gen, the same, moved on with it wherever it moves;
+// sweep_epoch moves on as keys_sweep lets every key go, face_epoch as any face changes
 static int generation;
+static std::atomic<int32_t> published_gen;
+static std::atomic<int> sweep_epoch;
+static std::atomic<int> face_epoch;
+static int keys_stale;  // (the frames' thread's) set as the faces change: every key let go as the next frame starts
+
+static inline void gen_moved(void) {
+  generation++;
+  published_gen.store(generation, std::memory_order_release);
+}
+
+// (the frames' thread's, with no lock; another's under key_lock) the keys made so far, and entry / text at `k`
+static inline int entries_n(void) { return n_entries.load(std::memory_order_acquire); }
+static inline glyph_entry *entry_at(int k) { return &entries_pages[k >> KEY_PAGE_SHIFT][k & (KEY_PAGE_SIZE - 1)]; }
+static inline WCHAR *pool_at(size_t off) { return &pool_pages[off >> POOL_PAGE_SHIFT][off & (POOL_PAGE_SIZE - 1)]; }
+static inline const WCHAR *entry_text(const glyph_entry *e) { return e->big ? e->big : pool_at((size_t)e->off); }
+static inline bool ink_is_known(glyph_entry *e) { return InterlockedCompareExchange(&e->ink_known, 0, 0) != 0; }
+
 // the glyph drawn last (mb_host_glyph), its picture until it is put in the atlas (mb_host_glyph_put)
 static int held_key = -1, held_w, held_h;
 static uint8_t *held_px;
 #define FORMATS_CAP 128
+// (the frames' thread's)
 static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[FORMATS_CAP];
 static int n_formats;
 
 
-// The system's font collection's family named `name` (its index), if there is one.
-static bool system_family(const WCHAR *name) {
+// Factory `f`'s system font collection's family named `name`, if there is one.
+static bool family_in(IDWriteFactory *f, const WCHAR *name) {
   IDWriteFontCollection *fc = NULL;
-  if (FAILED(dw->GetSystemFontCollection(&fc, FALSE))) return false;
+  if (!f || FAILED(f->GetSystemFontCollection(&fc, FALSE)) || !fc) return false;
   UINT32 at = 0;
   BOOL there = FALSE;
   fc->FindFamilyName(name, &at, &there);
@@ -107,44 +180,57 @@ static bool system_family(const WCHAR *name) {
   return there;
 }
 
-static void init(void) {
-  if (dw) return;
-  DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory2), (IUnknown **)&dw);
-  if (system_family(L"Segoe UI Variable")) {
-    FAMILY = L"Segoe UI Variable";
-  } else if (system_family(L"Segoe UI Variable Text")) {
-    FAMILY = L"Segoe UI Variable Text";
-    has_segoe_var_small = system_family(L"Segoe UI Variable Small");
-    has_segoe_var_display = system_family(L"Segoe UI Variable Display");
-  }
+// The system's font collection's family named `name`, if there is one (false with no DirectWrite).
+static bool system_family(const WCHAR *name) { return dw_made() && family_in(dw, name); }
+
+// (the tests fail it on purpose: no DirectWrite the first time it is asked)
+#ifndef MB_TEXT_CREATE_DWRITE
+#define MB_TEXT_CREATE_DWRITE(type, iid, out) DWriteCreateFactory((type), (iid), (out))
+#endif
+
+// DirectWrite's factory, its fallback (Han to Microsoft YaHei UI, Segoe UI Variable's Latin) and rendering parameters,
+// made once by whichever thread first asks (init_once: a new process's first text may be shaped off the frames'
+// thread, mb_host_shape_detached), never changed after. Each made in a local first and all published together once
+// every one is made: where any is not, those made are let go of and FALSE answered, so InitOnceExecuteOnce leaves it
+// not done and the next to ask tries again (meanwhile `dw` stays NULL and every entry point says nothing).
+static BOOL CALLBACK dw_init(PINIT_ONCE, PVOID, PVOID *) {
+  IDWriteFactory2 *f = NULL;
   IDWriteFontFallbackBuilder *b = NULL;
-  IDWriteFontFallback *sys = NULL;
-  dw->CreateFontFallbackBuilder(&b);
+  IDWriteFontFallback *sys = NULL, *fb = NULL;
+  IDWriteRenderingParams2 *p2 = NULL, *g2 = NULL, *s2 = NULL;
+  const WCHAR *family = L"Segoe UI";
+  bool var_small = false, var_display = false;
+  bool ok = SUCCEEDED(MB_TEXT_CREATE_DWRITE(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory2), (IUnknown **)&f)) &&
+            f != NULL;
+  if (ok) {
+    if (family_in(f, L"Segoe UI Variable")) {
+      family = L"Segoe UI Variable";
+    } else if (family_in(f, L"Segoe UI Variable Text")) {
+      family = L"Segoe UI Variable Text";
+      var_small = family_in(f, L"Segoe UI Variable Small");
+      var_display = family_in(f, L"Segoe UI Variable Display");
+    }
+  }
   DWRITE_UNICODE_RANGE cjk[] = {
       {0x2E80, 0x2FDF}, {0x3000, 0x31FF}, {0x3200, 0x4DBF},   {0x4E00, 0x9FFF},
       {0xF900, 0xFAFF}, {0xFE30, 0xFE4F}, {0xFF00, 0xFFEF}, {0x20000, 0x3FFFF},
   };
   const WCHAR *cjk_fonts[] = {L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimSun"};
-  b->AddMapping(cjk, sizeof cjk / sizeof cjk[0], cjk_fonts, 3, NULL, NULL, NULL, 1.0f);
-  if (wcscmp(FAMILY, L"Segoe UI") != 0) {
+  ok = ok && SUCCEEDED(f->CreateFontFallbackBuilder(&b)) && b &&
+       SUCCEEDED(b->AddMapping(cjk, sizeof cjk / sizeof cjk[0], cjk_fonts, 3, NULL, NULL, NULL, 1.0f));
+  if (ok && wcscmp(family, L"Segoe UI") != 0) {
     DWRITE_UNICODE_RANGE latin[] = {{0x0020, 0x024F}, {0x1E00, 0x1EFF}, {0x2000, 0x206F}};
-    const WCHAR *latin_fonts[] = {FAMILY, L"Segoe UI"};
-    b->AddMapping(latin, sizeof latin / sizeof latin[0], latin_fonts, 2, NULL, NULL, NULL, 1.0f);
+    const WCHAR *latin_fonts[] = {family, L"Segoe UI"};
+    ok = SUCCEEDED(b->AddMapping(latin, sizeof latin / sizeof latin[0], latin_fonts, 2, NULL, NULL, NULL, 1.0f));
   }
-  has_emoji_face = system_family(L"Segoe UI Emoji");
-  dw->GetSystemFontFallback(&sys);
-  b->AddMappings(sys);
-  b->CreateFontFallback(&fallback);
-  sys->Release();
-  b->Release();
+  ok = ok && SUCCEEDED(f->GetSystemFontFallback(&sys)) && sys && SUCCEEDED(b->AddMappings(sys)) &&
+       SUCCEEDED(b->CreateFontFallback(&fb)) && fb;
   // the font's own features, ligatures with them, as DirectWrite draws any app's text: a ligature is one
   // cluster of its letters (GetClusterMetrics), drawn whole
   // plain coverage without contrast boost for colour glyphs (emojis)
-  IDWriteRenderingParams2 *p2 = NULL;
-  dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
-                                  DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-                                  DWRITE_GRID_FIT_MODE_DISABLED, &p2);
-  params = p2;
+  ok = ok && SUCCEEDED(f->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                                      DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                                                      DWRITE_GRID_FIT_MODE_DISABLED, &p2)) && p2;
   // Monochrome text is covered as the Apple hosts cover it (the outline's own area of each pixel, unhinted, at linear
   // gamma with no contrast added). DirectWrite's antialiasing is 6x5 a pixel: drawn at four times the size (params_gray,
   // draw_cluster's fine target) and averaged back, 24x20 a pixel. Under 125% DPI (100% DPI), every monochrome size uses
@@ -152,14 +238,48 @@ static void init(void) {
   // RGB/BGR/OLED color fringing and per-glyph TrueType vertical-hinting baseline jumps on CJK faces. At 125%+ DPI,
   // small glyphs (< 15 px/em) keep params_gray_small, unless text tuning is on (mb_host_set_win_text_tuning): then
   // every scale and size takes the 4x path.
-  IDWriteRenderingParams2 *g2 = NULL;
-  dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
-                                  DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DISABLED, &g2);
+  ok = ok && SUCCEEDED(f->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                                      DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                                                      DWRITE_GRID_FIT_MODE_DISABLED, &g2)) && g2;
+  ok = ok && SUCCEEDED(f->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                                      DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                                                      DWRITE_GRID_FIT_MODE_DEFAULT, &s2)) && s2;
+  bool emoji = ok && family_in(f, L"Segoe UI Emoji");
+  if (sys) sys->Release();
+  if (b) b->Release();
+  if (!ok) {
+    if (s2) s2->Release();
+    if (g2) g2->Release();
+    if (p2) p2->Release();
+    if (fb) fb->Release();
+    if (f) f->Release();
+    return FALSE;
+  }
+  FAMILY = family;
+  has_segoe_var_small = var_small;
+  has_segoe_var_display = var_display;
+  has_emoji_face = emoji;
+  fallback = fb;
+  params = p2;
   params_gray = g2;
-  IDWriteRenderingParams2 *s2 = NULL;
-  dw->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
-                                  DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_GRID_FIT_MODE_DEFAULT, &s2);
   params_gray_small = s2;
+  dw = f;
+  dw_done.store(true, std::memory_order_release);
+  return TRUE;
+}
+
+static INIT_ONCE dw_once = INIT_ONCE_STATIC_INIT;
+// (any thread's) DirectWrite's part made, or asked for again where it could not be: whether it is made (dw_made)
+static bool init_once(void) { return InitOnceExecuteOnce(&dw_once, dw_init, NULL, NULL) && dw_done.load(std::memory_order_acquire); }
+// (any thread's) whether it was, by a thread that asked for text, with none made here where none was asked yet
+
+// (the frames' thread's) DirectWrite's part, then the frames' thread's own: its Direct2D and WIC factories (COM's
+// apartment of this thread), its target's
+static bool main_made;
+static void init(void) {
+  init_once();
+  if (main_made) return;
+  main_made = true;
   D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), NULL, (void **)&d2d);
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory),
@@ -197,15 +317,22 @@ static int face_id(int style) {
   return face_has(1) ? 1 : 0;
 }
 
-// Face `f`'s files as a collection, its family's name from it (false: not fonts DirectWrite reads).
+#define MB_FACE_TRY 7
+static int face_gen[MB_FACES];
+static void face_changed_locked(int f);
+static void face_changed_after(void);
+
+// Face `f`'s files as a collection, its family's name from it (false: not fonts DirectWrite reads); taken as face `f`
+// under key_lock (another thread shaping reads the faces there), the one it replaces let go of after.
 static bool face_build(int f) {
   IDWriteFactory5 *dw5 = NULL;
-  if (FAILED(dw->QueryInterface(__uuidof(IDWriteFactory5), (void **)&dw5))) return false;
+  if (!dw_made() || FAILED(dw->QueryInterface(__uuidof(IDWriteFactory5), (void **)&dw5))) return false;
   IDWriteFontSetBuilder1 *b = NULL;
   IDWriteFontSet *set = NULL;
   IDWriteFontCollection1 *fc = NULL;
   IDWriteFontFamily1 *fam = NULL;
   IDWriteLocalizedStrings *names = NULL;
+  WCHAR family[128];
   bool ok = SUCCEEDED(dw5->CreateFontSetBuilder(&b));
   for (int i = 0; ok && i < faces[f].n; i++) {
     IDWriteFontFile *file = NULL;
@@ -220,12 +347,16 @@ static bool face_build(int f) {
   }
   ok = ok && SUCCEEDED(b->CreateFontSet(&set)) && SUCCEEDED(dw5->CreateFontCollectionFromFontSet(set, &fc)) &&
        fc->GetFontFamilyCount() > 0 && SUCCEEDED(fc->GetFontFamily(0, &fam)) && SUCCEEDED(fam->GetFamilyNames(&names)) &&
-       SUCCEEDED(names->GetString(0, faces[f].family, 128));
+       SUCCEEDED(names->GetString(0, family, 128));
   if (ok) {
-    if (faces[f].fc) faces[f].fc->Release();
+    AcquireSRWLockExclusive(&key_lock);
+    IDWriteFontCollection1 *old = faces[f].fc;
     faces[f].fc = fc;
+    memcpy(faces[f].family, family, sizeof family);
     faces[f].system = false;
-    fc = NULL;
+    face_changed_locked(f);
+    ReleaseSRWLockExclusive(&key_lock);
+    fc = old;  // (let go of below)
   }
   if (names) names->Release();
   if (fam) fam->Release();
@@ -235,10 +366,6 @@ static bool face_build(int f) {
   dw5->Release();
   return ok;
 }
-
-#define MB_FACE_TRY 7
-static int face_gen[MB_FACES];
-static void face_changed(int32_t f);
 
 // A file of face `f`: its path, or its bytes (path NULL); made part of it if DirectWrite reads them as a font.
 static int32_t face_take(int32_t f, WCHAR *path, void *data, UINT32 size) {
@@ -262,7 +389,7 @@ static int32_t face_take(int32_t f, WCHAR *path, void *data, UINT32 size) {
     free(data);
     return 0;
   }
-  face_changed(f);
+  face_changed_after();
   return 1;
 }
 
@@ -283,27 +410,43 @@ extern "C" int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32
   return face_take(f, NULL, copy, size);
 }
 
-extern "C" void mb_host_face_clear(int32_t f) {
-  if (f <= 0 || f >= MB_FACES) return;
-  faces[f].no_lig = false;
-  if (!face_has(f)) return;
+// (the frames' thread's) face `f`'s files let go of
+static void face_files_free(int f) {
   for (int i = 0; i < faces[f].n; i++) {
     free(faces[f].paths[i]);
     free(faces[f].data[i]);
   }
   faces[f].n = 0;
-  if (faces[f].fc) faces[f].fc->Release();
-  faces[f].fc = NULL;
-  faces[f].system = false;
-  face_changed(f);
+}
+
+extern "C" void mb_host_face_clear(int32_t f) {
+  if (f <= 0 || f >= MB_FACES) return;
+  AcquireSRWLockExclusive(&key_lock);
+  faces[f].no_lig = false;
+  bool had = face_has(f);
+  IDWriteFontCollection1 *old = NULL;
+  if (had) {
+    old = faces[f].fc;
+    faces[f].fc = NULL;
+    faces[f].system = false;
+    face_changed_locked(f);
+  }
+  ReleaseSRWLockExclusive(&key_lock);
+  if (!had) return;
+  face_files_free(f);
+  if (old) old->Release();
+  face_changed_after();
 }
 
 extern "C" void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   if (f <= 0 || f >= MB_FACES) return;
   bool no_lig = !on;
   if (faces[f].no_lig == no_lig) return;
+  AcquireSRWLockExclusive(&key_lock);
   faces[f].no_lig = no_lig;
-  face_changed(f);
+  face_changed_locked(f);
+  ReleaseSRWLockExclusive(&key_lock);
+  face_changed_after();
 }
 
 extern "C" void mb_host_set_host_autospace(int32_t on) { (void)on; }
@@ -312,7 +455,7 @@ extern "C" void mb_host_set_host_autospace(int32_t on) { (void)on; }
 extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   init();
   int len = Moonbit_array_length(family);
-  if (f <= 0 || f >= MB_FACES || len <= 0 || len >= 128) return 0;
+  if (!dw_made() || f <= 0 || f >= MB_FACES || len <= 0 || len >= 128) return 0;
   WCHAR name[128];
   memcpy(name, family, sizeof(WCHAR) * len);
   name[len] = 0;
@@ -323,16 +466,16 @@ extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
       return 0;
     }
   }
-  for (int i = 0; i < faces[f].n; i++) {
-    free(faces[f].paths[i]);
-    free(faces[f].data[i]);
-  }
-  faces[f].n = 0;
-  if (faces[f].fc) faces[f].fc->Release();
+  face_files_free(f);
+  AcquireSRWLockExclusive(&key_lock);
+  IDWriteFontCollection1 *old = faces[f].fc;
   faces[f].fc = NULL;
   memcpy(faces[f].family, name, sizeof(name));
   faces[f].system = true;
-  face_changed(f);
+  face_changed_locked(f);
+  ReleaseSRWLockExclusive(&key_lock);
+  if (old) old->Release();
+  face_changed_after();
   return 1;
 }
 
@@ -353,7 +496,7 @@ extern "C" moonbit_string_t mb_host_local_font_families(void) {
   init();
   if (!local_families_cache) {
     IDWriteFontCollection *fc = NULL;
-    if (FAILED(dw->GetSystemFontCollection(&fc, FALSE))) return moonbit_make_string_raw(0);
+    if (!dw_made() || FAILED(dw->GetSystemFontCollection(&fc, FALSE)) || !fc) return moonbit_make_string_raw(0);
     if (!GetUserDefaultLocaleName(names_locale, LOCALE_NAME_MAX_LENGTH)) names_locale[0] = 0;
     UINT32 count = fc->GetFontFamilyCount();
     WCHAR **all = (WCHAR **)calloc(count ? count : 1, sizeof(WCHAR *));
@@ -551,12 +694,41 @@ extern "C" moonbit_string_t mb_host_local_font_info(void) {
   return s;
 }
 
+// (any thread's) the words' family as dw_init found it, read only once it is known to be made (dw_made: FAMILY written
+// before it), else Segoe UI; dw_init's caller alone reads FAMILY before it
+static inline const WCHAR *ui_family(void) { return dw_made() ? FAMILY : L"Segoe UI"; }
+
+// (only where DirectWrite was made, dw_made: has_segoe_var_* and FAMILY written before it)
 static const WCHAR *segoe_family_for_size(double size) {
   if (has_segoe_var_small && size < 10.5) return L"Segoe UI Variable Small";
   if (has_segoe_var_display && size >= 20.0) return L"Segoe UI Variable Display";
   return FAMILY;
 }
 
+// A text format of the words' face, or face `face` (its family `ffam`, whether it is one installed here `fsys`, its own
+// collection `ffc`), at this size, weight and style: the frames' thread's (format_for) and a thread's shaping off it
+// (ctx_format) made alike. NULL where DirectWrite makes none.
+static IDWriteTextFormat *format_make(double size, int weight, int style, int face, const WCHAR *ffam, bool fsys,
+                                      IDWriteFontCollection *ffc) {
+  IDWriteTextFormat *f = NULL;
+  if (!dw_made()) return NULL;
+  const WCHAR *fam = face ? (fsys && wcscmp(ffam, L"Segoe UI Variable Text") == 0 ? segoe_family_for_size(size) : ffam)
+                   : (style & 2) ? MONO
+                   : (style & 4) ? SERIF
+                   : segoe_family_for_size(size);
+  if (FAILED(dw->CreateTextFormat(fam, face ? ffc : NULL, (DWRITE_FONT_WEIGHT)weight,
+                                  (style & 1) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                                  DWRITE_FONT_STRETCH_NORMAL, (FLOAT)size, L"zh-cn", &f)) ||
+      !f)
+    return NULL;
+  f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+  // (No font axis is said on the format, the optical size made automatic either: DirectWrite then matches the fallback
+  // by its axes too, and Microsoft YaHei UI, which has none, is taken at its 400 whatever the weight, a Bold title's Han
+  // drawn Regular.)
+  return f;
+}
+
+// (the frames' thread's: the faces as they are now)
 static IDWriteTextFormat *format_for(double size, int weight, int style) {
   int face = face_id(style);
   int fkey = (face << 8) | (style & 7);
@@ -570,21 +742,9 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
       return formats[0].f;
     }
   }
-  IDWriteTextFormat *f = NULL;
-  const WCHAR *fam = face ? (faces[face].system && wcscmp(faces[face].family, L"Segoe UI Variable Text") == 0
-                                 ? segoe_family_for_size(size)
-                                 : faces[face].family)
-                   : (style & 2) ? MONO
-                   : (style & 4) ? SERIF
-                   : segoe_family_for_size(size);
-  dw->CreateTextFormat(fam,
-                       face && faces[face].fc ? faces[face].fc : NULL, (DWRITE_FONT_WEIGHT)weight,
-                       (style & 1) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                       DWRITE_FONT_STRETCH_NORMAL, (FLOAT)size, L"zh-cn", &f);
-  f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-  // (No font axis is said on the format, the optical size made automatic either: DirectWrite then matches the fallback
-  // by its axes too, and Microsoft YaHei UI, which has none, is taken at its 400 whatever the weight, a Bold title's Han
-  // drawn Regular.)
+  IDWriteTextFormat *f = format_make(size, weight, style, face, faces[face].family, faces[face].system,
+                                     faces[face].fc);
+  if (!f) return NULL;
   if (n_formats == FORMATS_CAP) {
     formats[FORMATS_CAP - 1].f->Release();
     n_formats--;
@@ -604,46 +764,61 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
 // alternates, as the Apple hosts set them (apple_text.m face_font: cv11 and ss01, Inter's single-storey a and its open
 // digits; a face without them is as it is); k & 16: per-face ligatures disabled (calt, liga, clig off).
 // bit 5 (k & 32) enables diagonal fractions (style & 128)
-static IDWriteTypography *typographies[64];
+// (made once by whichever thread first asks, under key_lock; never let go of)
+static std::atomic<IDWriteTypography *> typographies[64];
 
-// the typography of a style's features (NULL: none, the font's own)
+// The kind of typography `style` takes in face `face` (its ligatures off: `no_lig`); 0: none, the font's own.
+static int typography_kind(int style, int face, bool no_lig) {
+  return ((style & 8) ? 1 : 0) | ((style & 32) ? 2 : 0) | ((style & 64) ? 4 : 0) | (face == 1 || face == 2 ? 8 : 0) |
+         ((face > 0 && no_lig) ? 16 : 0) | ((style & 128) ? 32 : 0);
+}
+
+// (key_lock held) typography kind `k`'s, made where it is not yet
+static IDWriteTypography *typography_locked(int k) {
+  IDWriteTypography *have = typographies[k].load(std::memory_order_relaxed);
+  if (have) return have;
+  IDWriteTypography *t = NULL;
+  if (!dw_made() || FAILED(dw->CreateTypography(&t)) || !t) return NULL;
+  if (k & 1) {
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0});
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0});
+  }
+  if (k & 16) {
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 0});
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0});
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0});
+  }
+  if (k & 2) {
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
+  }
+  // (kern said again: DirectWrite sets a range with pwid unkerned otherwise, quotes round "Wo" 3 pt wider at 20)
+  if (k & 4) {
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_PROPORTIONAL_WIDTHS, 1});
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
+  }
+  if (k & 8) {
+    t->AddFontFeature({(DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG('c', 'v', '1', '1'), 1});
+    t->AddFontFeature({(DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG('s', 's', '0', '1'), 1});
+    t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
+  }
+  // diagonal fractions (style & 128)
+  if (k & 32) t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_FRACTIONS, 1});
+  typographies[k].store(t, std::memory_order_release);
+  return t;
+}
+
+// the typography of a style's features (NULL: none, the font's own; the frames' thread's: the faces as they are now)
 static IDWriteTypography *typography_for(int style) {
   int face = face_id(style);
-  int k = ((style & 8) ? 1 : 0) | ((style & 32) ? 2 : 0) | ((style & 64) ? 4 : 0) |
-          (face == 1 || face == 2 ? 8 : 0) | ((face > 0 && faces[face].no_lig) ? 16 : 0) |
-          ((style & 128) ? 32 : 0);
+  int k = typography_kind(style, face, faces[face].no_lig);
   if (!k) return NULL;
-  if (!typographies[k]) {
-    IDWriteTypography *t = NULL;
-    dw->CreateTypography(&t);
-    if (k & 1) {
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0});
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0});
-    }
-    if (k & 16) {
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 0});
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0});
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0});
-    }
-    if (k & 2) {
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
-    }
-    // (kern said again: DirectWrite sets a range with pwid unkerned otherwise, quotes round "Wo" 3 pt wider at 20)
-    if (k & 4) {
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_PROPORTIONAL_WIDTHS, 1});
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
-    }
-    if (k & 8) {
-      t->AddFontFeature({(DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG('c', 'v', '1', '1'), 1});
-      t->AddFontFeature({(DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG('s', 's', '0', '1'), 1});
-      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
-    }
-    // diagonal fractions (style & 128)
-    if (k & 32) t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_FRACTIONS, 1});
-    typographies[k] = t;
-  }
-  return typographies[k];
+  IDWriteTypography *t = typographies[k].load(std::memory_order_acquire);
+  if (t) return t;
+  AcquireSRWLockExclusive(&key_lock);
+  t = typography_locked(k);
+  ReleaseSRWLockExclusive(&key_lock);
+  return t;
 }
 
 static void set_style_features(IDWriteTextLayout *l, int len, int style) {
@@ -713,7 +888,8 @@ static void emoji_sequences(IDWriteTextLayout *l, const WCHAR *s, int len) {
 
 static IDWriteTextLayout *make_layout(const WCHAR *s, int len, double size, int weight, int style) {
   IDWriteTextLayout *l = NULL;
-  dw->CreateTextLayout(s, (UINT32)len, format_for(size, weight, style), 1e6f, 1e6f, &l);
+  IDWriteTextFormat *f = format_for(size, weight, style);
+  if (!f || FAILED(dw->CreateTextLayout(s, (UINT32)len, f, 1e6f, 1e6f, &l)) || !l) return NULL;
   IDWriteTextLayout2 *l2 = NULL;
   if (SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout2), (void **)&l2))) {
     l2->SetFontFallback(fallback);
@@ -745,8 +921,11 @@ static IDWriteTextLayout *main_layout_for(int key) {
   int slot = key & (LAYOUT_CACHE_CAP - 1);
   if (layout_cache[slot].key == key && layout_cache[slot].l) return layout_cache[slot].l;
   if (layout_cache[slot].l) layout_cache[slot].l->Release();
-  glyph_entry *e = &entries[key];
-  IDWriteTextLayout *l = make_layout(pool + e->off, e->len, e->size, e->weight, e->style);
+  layout_cache[slot].l = NULL;
+  layout_cache[slot].key = -1;
+  glyph_entry *e = entry_at(key);
+  IDWriteTextLayout *l = make_layout(entry_text(e), e->len, e->size, e->weight, e->style);
+  if (!l) return NULL;  // (none made: nothing kept, asked again next time)
   layout_cache[slot].key = key;
   layout_cache[slot].l = l;
   return l;
@@ -765,8 +944,8 @@ static bool family_metrics(const WCHAR *name, int weight, int style, DWRITE_FONT
   if (in) {
     fc = in;
     fc->AddRef();
-  } else {
-    dw->GetSystemFontCollection(&fc, FALSE);
+  } else if (!dw_made() || FAILED(dw->GetSystemFontCollection(&fc, FALSE)) || !fc) {
+    return false;
   }
   if (SUCCEEDED(fc->FindFamilyName(name, &i, &found)) && found && SUCCEEDED(fc->GetFontFamily(i, &fam)) &&
       SUCCEEDED(fam->GetFirstMatchingFont((DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STRETCH_NORMAL,
@@ -796,8 +975,8 @@ static bool family_ink(const WCHAR *name, int weight, int style, UINT32 cp, doub
   if (in) {
     fc = in;
     fc->AddRef();
-  } else {
-    dw->GetSystemFontCollection(&fc, FALSE);
+  } else if (!dw_made() || FAILED(dw->GetSystemFontCollection(&fc, FALSE)) || !fc) {
+    return false;
   }
   UINT16 gi = 0;
   DWRITE_GLYPH_METRICS gm = {};
@@ -835,7 +1014,7 @@ extern "C" double mb_host_font_cap_height(double size, int32_t weight, int32_t s
   DWRITE_FONT_METRICS m = {};
   m.designUnitsPerEm = 2048;
   int face = face_id(style);
-  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : FAMILY;
+  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : ui_family();
   IDWriteFontCollection *fc = face ? faces[face].fc : NULL;
   if (!family_metrics(fam_name, weight, style, &m, fc)) return -1.0;
   double cap = m.capHeight;
@@ -858,10 +1037,10 @@ static void own_metrics(double size, int32_t weight, int32_t style, double *out,
   int face = face_id(style);
   *han = false;
   if (face) family_metrics(faces[face].family, weight, style, &m, faces[face].fc, han);
-  else family_metrics((style & 2) ? MONO : (style & 4) ? SERIF : FAMILY, weight, style, &m, NULL, han);
+  else family_metrics((style & 2) ? MONO : (style & 4) ? SERIF : ui_family(), weight, style, &m, NULL, han);
   // (centred on its capitals' ink, H's; on the face's cap height where it has no H)
   double em = m.designUnitsPerEm, a = m.ascent, d = m.descent, above = m.capHeight, below = 0.0;
-  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : FAMILY;
+  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : ui_family();
   family_ink(fam_name, weight, style, 'H', &above, &below, face ? faces[face].fc : NULL);
   centred_line(m.ascent, m.descent, above, below, &a, &d);
   out[0] = size * a / em;
@@ -875,7 +1054,7 @@ extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style,
   bool han = false;
   own_metrics(size, weight, style, out, &m, &han);
   int face = face_id(style);
-  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : FAMILY;
+  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : ui_family();
   // the face a Han ideograph is drawn in: a line with Chinese in it is measured by the taller of the two (as
   // apple_text.m asks Core Text for 国's): the face's own where it has Han (Noto Sans SC, LXGW WenKai, SimSun), else
   // the one Han falls back to (Chinese Windows' UI font)
@@ -901,6 +1080,8 @@ extern "C" void mb_host_font_metrics_base(double size, int32_t weight, int32_t s
   out[5] = 0;  // lines as asked, not on whole pixels
 }
 
+// ---- the clusters' keys ----
+
 static uint32_t hash(const WCHAR *s, int len, double size, int weight, int style, int fg) {
   uint32_t h = 2166136261u;
   for (int i = 0; i < len; i++) h = (h ^ s[i]) * 16777619u;
@@ -910,78 +1091,267 @@ static uint32_t hash(const WCHAR *s, int len, double size, int weight, int style
   return (h ^ (uint32_t)weight) * 16777619u;
 }
 
+// (under key_lock, or the frames' thread's) whether entry `e` is of these
 static int same(const glyph_entry *e, const WCHAR *s, int len, double size, int weight, int style, int fg) {
   return e->len == len && e->size == size && e->weight == weight && e->style == style && e->fg == fg &&
-         memcmp(pool + e->off, s, (size_t)len * sizeof(WCHAR)) == 0;
+         memcmp(entry_text(e), s, (size_t)len * sizeof(WCHAR)) == 0;
 }
 
+// (key_lock)
 static void table_put(int id) {
-  glyph_entry *e = &entries[id];
-  size_t i = hash(pool + e->off, e->len, e->size, e->weight, e->style, e->fg) & (table_cap - 1);
+  glyph_entry *e = entry_at(id);
+  size_t i = hash(entry_text(e), e->len, e->size, e->weight, e->style, e->fg) & (table_cap - 1);
   while (table[i]) i = (i + 1) & (table_cap - 1);
   table[i] = id + 1;
 }
 
-// (the tests fail them on purpose: memory out)
-#ifndef MB_TEXT_REALLOC
-#define MB_TEXT_REALLOC(p, n) realloc((p), (n))
-#endif
-#ifndef MB_TEXT_CALLOC
-#define MB_TEXT_CALLOC(n, sz) calloc((n), (sz))
-#endif
-#ifndef MB_TEXT_MALLOC
-#define MB_TEXT_MALLOC(n) malloc((n))
-#endif
+// What a thread shaping off the frames' one checks the faces and keys by (mb_host_shape_detached): the generation it
+// was asked in and the epochs as it began; while all three hold, what it makes is of the table it began with.
+struct shape_guard {
+  int32_t gen;
+  int face_epoch, sweep_epoch;
+};
 
-static int intern(const WCHAR *s, int len, double size, int weight, int style) {
-  int fg = face_gen[face_id(style)];
+// (under key_lock, or as the last word on them) whether `g` still holds
+static inline bool guard_holds(const shape_guard *g) {
+  return published_gen.load(std::memory_order_acquire) == g->gen &&
+         face_epoch.load(std::memory_order_acquire) == g->face_epoch &&
+         sweep_epoch.load(std::memory_order_acquire) == g->sweep_epoch;
+}
+
+// A key a thread found or made, with its own copy of what it is of (its text in the thread's pool): found again with
+// no lock, never read from the shared pages (which may be let go of under a thread shaping off the frames' one).
+struct local_key {
+  uint32_t h;
+  int id, len, weight, style, fg;
+  size_t off;
+  double size;
+};
+
+// A text format a thread shaping off the frames' one made (ctx_format) for a size, weight and style, with the
+// typography and face generation that go with it, the faces as they were under face_epoch (ShapeCtx's cached_face_epoch)
+struct CtxFormat {
+  double size;
+  int weight, style;
+  IDWriteTextFormat *f;  // (its own: let go of with the thread's)
+  IDWriteTypography *typo;
+  int fg;
+};
+#define CTX_FORMATS 16
+
+// A thread's own cluster scratch and keys found (intern_key): the frames' thread's is main_ctx; a thread shaping off it
+// has its own (shape_ctx_mine), its formats and keys let go of where the faces or the keys changed since it last shaped
+// (its cached epochs), all of it let go of as the thread ends.
+struct ShapeCtx {
+  DWRITE_CLUSTER_METRICS *cm;  // (off the frames' thread: the frames' thread's is mb_host_shape's own)
+  UINT32 cm_cap;
+  local_key *lk;
+  int n_lk, lk_cap;
+  int *lk_slots;  // open addressing: lk index + 1, 0 is empty
+  size_t slot_cap;
+  WCHAR *lk_pool;
+  size_t lk_pool_len, lk_pool_cap;
+  CtxFormat fmts[CTX_FORMATS];
+  int n_fmts, next_fmt;
+  // (off the frames' thread) what it shapes under, NULL on the frames' thread; aborted where a key asked under it found
+  // it no longer held
+  const shape_guard *guard;
+  int aborted;
+  int cached_face_epoch, cached_sweep_epoch;
+};
+static ShapeCtx main_ctx;
+
+// What intern_key answers where the guard it was asked under no longer holds: nothing made (never a key).
+#define KEY_STALE INT_MIN
+// The most keys a thread shaping off the frames' one keeps of its own (local_key), all let go past it; the frames'
+// thread keeps all it finds until keys_sweep, which the shared table's bound, KEYS_MOST, moves on
+#define LOCAL_KEYS_MOST 4096
+// (the frames' thread's) how many times intern_key took key_lock: a test's count of keys found again without it
+static long key_lock_main_takes;
+
+static void local_clear(ShapeCtx *c) {
+  c->n_lk = 0;
+  c->lk_pool_len = 0;
+  if (c->lk_slots) memset(c->lk_slots, 0, c->slot_cap * sizeof(int));
+}
+
+static void local_free(ShapeCtx *c) {
+  free(c->lk);
+  free(c->lk_slots);
+  free(c->lk_pool);
+  c->lk = NULL;
+  c->lk_slots = NULL;
+  c->lk_pool = NULL;
+  c->n_lk = c->lk_cap = 0;
+  c->slot_cap = 0;
+  c->lk_pool_len = c->lk_pool_cap = 0;
+}
+
+static int local_find(const ShapeCtx *c, uint32_t h, const WCHAR *s, int len, double size, int weight, int style,
+                      int fg) {
+  if (!c->slot_cap) return -1;
+  for (size_t i = h & (c->slot_cap - 1); c->lk_slots[i]; i = (i + 1) & (c->slot_cap - 1)) {
+    const local_key *k = &c->lk[c->lk_slots[i] - 1];
+    if (k->h == h && k->len == len && k->size == size && k->weight == weight && k->style == style && k->fg == fg &&
+        memcmp(c->lk_pool + k->off, s, (size_t)len * sizeof(WCHAR)) == 0)
+      return k->id;
+  }
+  return -1;
+}
+
+static void local_slot_put(ShapeCtx *c, int j) {
+  size_t i = c->lk[j].h & (c->slot_cap - 1);
+  while (c->lk_slots[i]) i = (i + 1) & (c->slot_cap - 1);
+  c->lk_slots[i] = j + 1;
+}
+
+// (kept where there is memory for it; else only not found again with no lock. A text longer than a pool page, a word
+// drawn whole and never a cluster shaped, is not kept twice: found again under key_lock)
+static void local_add(ShapeCtx *c, uint32_t h, const WCHAR *s, int len, double size, int weight, int style, int fg,
+                      int id) {
+  if (len > POOL_PAGE_SIZE) return;
+  if (c->lk_pool_len > SIZE_MAX / 4 - (size_t)len) return;
+  if (c->n_lk == c->lk_cap) {
+    int cap = c->lk_cap ? c->lk_cap * 2 : 256;
+    local_key *lk = (local_key *)MB_TEXT_REALLOC(c->lk, sizeof *lk * (size_t)cap);
+    if (!lk) return;
+    c->lk = lk;
+    c->lk_cap = cap;
+  }
+  if (c->lk_pool_len + (size_t)len > c->lk_pool_cap) {
+    size_t cap = (c->lk_pool_len + (size_t)len) * 2 + 1024;
+    WCHAR *pool = (WCHAR *)MB_TEXT_REALLOC(c->lk_pool, cap * sizeof(WCHAR));
+    if (!pool) return;
+    c->lk_pool = pool;
+    c->lk_pool_cap = cap;
+  }
+  if ((size_t)(c->n_lk + 1) * 2 > c->slot_cap) {
+    size_t cap = c->slot_cap ? c->slot_cap * 2 : 512;
+    int *slots = (int *)MB_TEXT_CALLOC(cap, sizeof(int));
+    if (!slots) return;
+    free(c->lk_slots);
+    c->lk_slots = slots;
+    c->slot_cap = cap;
+    for (int j = 0; j < c->n_lk; j++) local_slot_put(c, j);
+  }
+  if (len) memcpy(c->lk_pool + c->lk_pool_len, s, (size_t)len * sizeof(WCHAR));
+  local_key *k = &c->lk[c->n_lk];
+  k->h = h;
+  k->id = id;
+  k->len = len;
+  k->weight = weight;
+  k->style = style;
+  k->fg = fg;
+  k->off = c->lk_pool_len;
+  k->size = size;
+  c->lk_pool_len += (size_t)len;
+  local_slot_put(c, c->n_lk++);
+}
+
+// (intern_key's: the key in the table every thread shares, found or made under key_lock: an entry and its text put in
+// their pages before n_entries is moved past it). -1 where there is no room (KEYS_CAP, the pool's pages, memory:
+// nothing drawn of it, every key before still good; the keys let go of as the next frame starts where it was for want
+// of room), KEY_STALE in its place off the frames' thread; KEY_STALE, nothing made, where `g` no longer holds once the
+// lock is taken.
+static int intern_shared(uint32_t h, const WCHAR *s, int len, double size, int weight, int style, int fg,
+                         const shape_guard *g) {
+  AcquireSRWLockExclusive(&key_lock);
+  if (!g) key_lock_main_takes++;
+  if (g && !guard_holds(g)) {
+    ReleaseSRWLockExclusive(&key_lock);
+    return KEY_STALE;
+  }
+  int none = g ? KEY_STALE : -1;
   if (table_cap) {
-    size_t i = hash(s, len, size, weight, style, fg) & (table_cap - 1);
-    for (; table[i]; i = (i + 1) & (table_cap - 1))
-      if (same(&entries[table[i] - 1], s, len, size, weight, style, fg)) return table[i] - 1;
-  }
-  // (memory out: -1, no key, as a space's: the arrays and the table as they were, every key given before still good)
-  if (len < 0) return -1;
-  if (n_entries == cap_entries) {
-    int cap = cap_entries ? cap_entries * 2 : 1024;
-    glyph_entry *grown = (glyph_entry *)MB_TEXT_REALLOC(entries, sizeof(glyph_entry) * (size_t)cap);
-    if (!grown) return -1;
-    entries = grown;
-    cap_entries = cap;
-  }
-  if (pool_len + len > pool_cap) {
-    size_t cap = (pool_len + len) * 2 + 4096;
-    WCHAR *grown = (WCHAR *)MB_TEXT_REALLOC(pool, cap * sizeof(WCHAR));
-    if (!grown) return -1;
-    pool = grown;
-    pool_cap = cap;
-  }
-  if ((size_t)n_entries * 2 + 2 > table_cap) {
-    // the table made bigger before the entry is added: none to take back where it cannot be
-    size_t cap = table_cap ? table_cap * 2 : 4096;
-    int *grown = (int *)MB_TEXT_CALLOC(cap, sizeof(int));
-    if (grown) {
-      free(table);
-      table = grown;
-      table_cap = cap;
-      for (int j = 0; j < n_entries; j++) table_put(j);
-    } else if ((size_t)n_entries + 1 >= table_cap) {
-      return -1;  // (no empty place left in the old one to probe to)
+    for (size_t i = h & (table_cap - 1); table[i]; i = (i + 1) & (table_cap - 1)) {
+      if (same(entry_at(table[i] - 1), s, len, size, weight, style, fg)) {
+        int got = table[i] - 1;
+        ReleaseSRWLockExclusive(&key_lock);
+        return got;
+      }
     }
   }
-  memcpy(pool + pool_len, s, (size_t)len * sizeof(WCHAR));
-  int id = n_entries++;
-  glyph_entry ge = {};
-  ge.off = (int)pool_len;
-  ge.len = len;
-  ge.size = size;
-  ge.weight = weight;
-  ge.style = style;
-  ge.fg = fg;
-  entries[id] = ge;
-  pool_len += len;
-  table_put(id);
+  int id = n_entries.load(std::memory_order_relaxed);
+  bool big = len > POOL_PAGE_SIZE;  // (a text longer than a page: kept on its own, not in the pool)
+  size_t at = pool_len;
+  if (!big && (at & (POOL_PAGE_SIZE - 1)) + (size_t)len > (size_t)POOL_PAGE_SIZE)
+    at = ((at >> POOL_PAGE_SHIFT) + 1) << POOL_PAGE_SHIFT;  // (a text never across two pages)
+  size_t pp = at >> POOL_PAGE_SHIFT;
+  int ep = id >> KEY_PAGE_SHIFT;
+  if (id >= KEYS_CAP || (!big && pp >= (size_t)POOL_PAGES) || (big && big_used > SIZE_MAX / 2 - (size_t)len)) {
+    // (no room: every key let go of as the next frame starts, keys_sweep, and made again)
+    keys_full.store(1, std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&key_lock);
+    return none;
+  }
+  // (the pages made first, each kept once made; the table grown last, so no failure leaves it made and let go)
+  if (!big && !pool_pages[pp]) pool_pages[pp] = (WCHAR *)MB_TEXT_MALLOC(sizeof(WCHAR) * POOL_PAGE_SIZE);
+  if (!entries_pages[ep]) entries_pages[ep] = (glyph_entry *)MB_TEXT_MALLOC(sizeof(glyph_entry) * KEY_PAGE_SIZE);
+  WCHAR *own = big ? (WCHAR *)MB_TEXT_MALLOC(sizeof(WCHAR) * (size_t)len) : NULL;
+  if ((!big && !pool_pages[pp]) || !entries_pages[ep] || (big && !own)) {
+    free(own);
+    ReleaseSRWLockExclusive(&key_lock);
+    return none;
+  }
+  size_t want = table_cap;
+  while ((size_t)(id + 1) * 2 > want) want = want ? want * 2 : 4096;
+  int *grown = NULL;
+  if (want != table_cap && !(grown = (int *)MB_TEXT_CALLOC(want, sizeof(int)))) {
+    free(own);
+    ReleaseSRWLockExclusive(&key_lock);
+    return none;
+  }
+  glyph_entry *e = entry_at(id);
+  memset(e, 0, sizeof *e);
+  if (big) {
+    memcpy(own, s, (size_t)len * sizeof(WCHAR));
+    big_used += (size_t)len;
+    e->big = own;
+  } else {
+    if (len) memcpy(pool_at(at), s, (size_t)len * sizeof(WCHAR));
+    pool_len = at + (size_t)len;
+    e->off = (int)at;
+  }
+  e->len = len;
+  e->size = size;
+  e->weight = weight;
+  e->style = style;
+  e->fg = fg;
+  // (the long texts kept on their own counted with the pool's: keys_sweep lets them all go past POOL_MOST)
+  pool_used.store(pool_len + big_used, std::memory_order_relaxed);
+  if (grown) {
+    free(table);
+    table = grown;
+    table_cap = want;
+    for (int j = 0; j <= id; j++) table_put(j);
+  } else {
+    table_put(id);
+  }
+  n_entries.store(id + 1, std::memory_order_release);
+  ReleaseSRWLockExclusive(&key_lock);
   return id;
+}
+
+// The key of `s` at this size, weight and style, in its face's generation `fg`, for the thread of `c`: found again in
+// its own keys with no lock, else found or made in the shared table (intern_shared: -1 where there is no room; off the
+// frames' thread KEY_STALE, nothing made, where its guard no longer holds or there is no room), then kept in its own.
+static int intern_key(ShapeCtx *c, const WCHAR *s, int len, double size, int weight, int style, int fg) {
+  uint32_t h = hash(s, len, size, weight, style, fg);
+  int got = local_find(c, h, s, len, size, weight, style, fg);
+  if (got >= 0) return got;
+  got = intern_shared(h, s, len, size, weight, style, fg, c->guard);
+  if (got >= 0) {
+    if (c->guard && c->n_lk >= LOCAL_KEYS_MOST) local_clear(c);
+    local_add(c, h, s, len, size, weight, style, fg, got);
+  }
+  return got;
+}
+
+// (the frames' thread's: the faces as they are now) -1 where there is no room for it (memory out: no key, as a
+// space's, every key given before still good)
+static int intern(const WCHAR *s, int len, double size, int weight, int style) {
+  if (len < 0) return -1;
+  return intern_key(&main_ctx, s, len, size, weight, style, face_gen[face_id(style)]);
 }
 
 // CJK punctuation two in a row set solid, as Core Text sets it on the Apple hosts (and DirectWrite would, for a font
@@ -1002,39 +1372,79 @@ static int punct_kind(WCHAR c) {
   return 0;
 }
 
-// Where glyph `key`'s ink is across, from where it starts: worked out once, from the face it is drawn in.
-static void punct_ink(int key) {
-  glyph_entry *e = &entries[key];
-  if (e->ink_known) return;
-  IDWriteTextLayout *l = main_layout_for(key);
-  DWRITE_TEXT_METRICS tm;
-  DWRITE_OVERHANG_METRICS om;
-  l->GetMetrics(&tm);
-  l->SetMaxWidth(tm.widthIncludingTrailingWhitespace);
-  l->SetMaxHeight(tm.height);
-  l->GetOverhangMetrics(&om);
-  e->ink_l = -om.left;
-  e->ink_r = tm.widthIncludingTrailingWhitespace + om.right;
-  e->ink_known = true;
+// The ink across of a layout of one cluster, from where it starts (its own layout: its width and height made the
+// layout's, as punct_ink and a thread shaping off the frames' one both ask it). False, nothing said, where DirectWrite
+// gives no figures.
+static bool layout_ink(IDWriteTextLayout *l, double *ink_l, double *ink_r) {
+  DWRITE_TEXT_METRICS tm = {};
+  DWRITE_OVERHANG_METRICS om = {};
+  if (!l || FAILED(l->GetMetrics(&tm)) || FAILED(l->SetMaxWidth(tm.widthIncludingTrailingWhitespace)) ||
+      FAILED(l->SetMaxHeight(tm.height)) || FAILED(l->GetOverhangMetrics(&om)))
+    return false;
+  *ink_l = -om.left;
+  *ink_r = tm.widthIncludingTrailingWhitespace + om.right;
+  return true;
+}
+
+// Where glyph `key`'s ink is across, from where it starts: worked out once, from the face it is drawn in (by the
+// frames' thread, or a thread shaping off it first: the same layout, the same figures), kept in its entry under
+// key_lock. False where it could not be worked out (no layout or figures): nothing kept, asked again next time.
+static bool punct_ink(int key) {
+  glyph_entry *e = entry_at(key);
+  if (ink_is_known(e)) return true;
+  double il = 0, ir = 0;
+  if (!layout_ink(main_layout_for(key), &il, &ir)) return false;
+  AcquireSRWLockExclusive(&key_lock);
+  if (!e->ink_known) {
+    e->ink_l = il;
+    e->ink_r = ir;
+    InterlockedExchange(&e->ink_known, 1);
+  }
+  ReleaseSRWLockExclusive(&key_lock);
+  return true;
+}
+
+// Glyph `key`'s ink across (character `ch` alone, in its face), in *ink_l and *ink_r: 1 given; 0 not to be had, the
+// pair left as it is; -1 not to be had and the shape to be given up (a thread shaping off the frames' one whose guard
+// no longer holds, or that could not work it out: it gives the frames' thread's figures or none).
+typedef int (*ink_of_fn)(void *arg, int key, WCHAR ch, double *ink_l, double *ink_r);
+
+// (the frames' thread's)
+static int main_ink(void *, int key, WCHAR, double *ink_l, double *ink_r) {
+  if (!punct_ink(key)) return 0;
+  glyph_entry *e = entry_at(key);
+  *ink_l = e->ink_l;
+  *ink_r = e->ink_r;
+  return 1;
 }
 
 // Each pair of full-width marks in a line's clusters (out, as mb_host_shape gives them): the first's advance a half
 // em less where its ink still ends before the second's begins (a closing mark's empty second half; before an opening
 // bracket, that bracket's empty first half), as chws sets them. An opening bracket then a closing one ("（）") is
-// left.
-static void punct_solid(const WCHAR *s, double size, double *out, int32_t k) {
+// left. False where `ink` said to give the shape up, `out` then partly so set.
+static bool punct_solid_by(const WCHAR *s, double size, double *out, int32_t k, ink_of_fn ink, void *arg) {
   double half = size / 2, tol = size * 0.05;
   for (int32_t i = 0; i + 1 < k; i++) {
     int a = (int)out[i * 4 + 3], b = (int)out[(i + 1) * 4 + 3];
     if (a < 0 || b < 0 || out[i * 4 + 1] != 1 || out[(i + 1) * 4 + 1] != 1) continue;
-    int ka = punct_kind(s[(int)out[i * 4]]), kb = punct_kind(s[(int)out[(i + 1) * 4]]);
+    WCHAR ca = s[(int)out[i * 4]], cb = s[(int)out[(i + 1) * 4]];
+    int ka = punct_kind(ca), kb = punct_kind(cb);
     if (!ka || !kb || (ka == 2 && kb == 1)) continue;
     double adv = out[i * 4 + 2];
     if (fabs(adv - size) > tol || fabs(out[(i + 1) * 4 + 2] - size) > tol) continue;
-    punct_ink(a);
-    punct_ink(b);
-    if (entries[a].ink_r <= adv - half + entries[b].ink_l + tol) out[i * 4 + 2] = adv - half;
+    double al = 0, ar = 0, bl = 0, br = 0;
+    int got_a = ink(arg, a, ca, &al, &ar);
+    int got_b = got_a > 0 ? ink(arg, b, cb, &bl, &br) : got_a;
+    if (got_a < 0 || got_b < 0) return false;
+    if (got_a == 0 || got_b == 0) continue;
+    if (ar <= adv - half + bl + tol) out[i * 4 + 2] = adv - half;
   }
+  return true;
+}
+
+// (the frames' thread's)
+static void punct_solid(const WCHAR *s, double size, double *out, int32_t k) {
+  punct_solid_by(s, size, out, k, main_ink, NULL);
 }
 
 // ---- DirectWrite shaping caches (per (size, weight, style, fg)): 2-level BMP intern table, probe-gated monospace
@@ -1588,6 +1998,7 @@ static void win_shape_populate_from_out(WinShapeFont *sf, const WCHAR *s, int32_
 
 extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out) {
   init();
+  if (!dw_made()) return 0;
   int32_t len = Moonbit_array_length(text);
   int32_t cap = Moonbit_array_length(out) / 4;
   if (len <= 0 || cap <= 0) return 0;
@@ -1813,31 +2224,48 @@ extern "C" int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t 
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph). What the threads drawing
 // ahead hold is their own (Ahead: its text copied), let go of by ahead_forget.
 #define KEYS_MOST 65536
-static int keys_stale;  // set as the faces change (faces_changed)
+// (and past half the pool's room for their texts, those kept on their own counted with it: long words drawn whole fill
+// it sooner than KEYS_MOST keys)
+#define POOL_MOST ((size_t)(POOL_PAGES / 2) * POOL_PAGE_SIZE)
 static void ahead_forget(void);
 static void keys_sweep(void) {
-  if (!keys_stale && n_entries <= KEYS_MOST) return;
+  if (!keys_stale && entries_n() <= KEYS_MOST && pool_used.load(std::memory_order_relaxed) <= POOL_MOST &&
+      !keys_full.load(std::memory_order_relaxed))
+    return;
   keys_stale = 0;
   ahead_forget();
   layout_cache_clear();
   win_shape_cache_clear();
-  n_entries = 0;
-  pool_len = 0;
-  if (cap_entries > 1024) {
-    free(entries);
-    entries = NULL;
-    cap_entries = 0;
-    free(pool);
-    pool = NULL;
-    pool_cap = 0;
-  }
-  free(table);
+  // (under key_lock, the epochs and the generation moved on before the table is emptied, so a thread shaping off the
+  // frames' one never finds the new table under the epochs it began in; the old pages let go of outside it, read by no
+  // other thread once the lock is let go: another reads them only under it)
+  static glyph_entry *old_entries[KEY_PAGES];
+  static WCHAR *old_pool[POOL_PAGES];
+  AcquireSRWLockExclusive(&key_lock);
+  sweep_epoch.fetch_add(1, std::memory_order_release);
+  gen_moved();
+  memcpy(old_entries, entries_pages, sizeof old_entries);
+  memcpy(old_pool, pool_pages, sizeof old_pool);
+  memset(entries_pages, 0, sizeof entries_pages);
+  memset(pool_pages, 0, sizeof pool_pages);
+  int *old_table = table;
   table = NULL;
   table_cap = 0;
+  pool_len = 0;
+  big_used = 0;
+  pool_used.store(0, std::memory_order_relaxed);
+  keys_full.store(0, std::memory_order_relaxed);
+  int old_n = n_entries.load(std::memory_order_relaxed);
+  n_entries.store(0, std::memory_order_release);
+  ReleaseSRWLockExclusive(&key_lock);
+  for (int i = 0; i < old_n; i++) free(old_entries[i >> KEY_PAGE_SHIFT][i & (KEY_PAGE_SIZE - 1)].big);
+  for (int p = 0; p < KEY_PAGES; p++) free(old_entries[p]);
+  for (int p = 0; p < POOL_PAGES; p++) free(old_pool[p]);
+  free(old_table);
+  local_clear(&main_ctx);
   free(held_px);
   held_px = NULL;
   held_key = -1;
-  generation++;
 }
 
 extern "C" int32_t mb_atlas_gen_now(void) {
@@ -1857,32 +2285,40 @@ extern "C" int32_t mb_host_atlas_size(int32_t colour) { return colour ? 0 : mb_a
 
 // What was drawn before is drawn again: MoonBit drops its glyphs as the generation moves on.
 static void reset_atlas(void) {
-  generation++;
+  gen_moved();
 }
 
 // what the atlas held is gone (win_render.cpp: its device made anew): every glyph drawn again.
 extern "C" void mb_atlas_lost(void) { reset_atlas(); }
 
-// What was measured and drawn before a face changed: its formats made again, its glyphs drawn again.
-static void ahead_forget(void);
+// A face changed: said under key_lock with the change, so a thread shaping off the frames' one sees it as it next
+// makes a key (face_epoch) and makes none in the faces it began with (a face tried, f >= MB_FACE_TRY: its keys made
+// anew with its face_gen; any other: every glyph's ink and bounds worked out again, the generation moved on, every key
+// let go as the next frame starts). Then (face_changed_after, the lock let go) what the frames' thread measured and
+// drew with the faces before: its formats made again, its glyphs drawn again.
+static void face_changed_locked(int f) {
+  face_epoch.fetch_add(1, std::memory_order_release);
+  if (f >= MB_FACE_TRY && f < MB_FACES) {
+    face_gen[f]++;
+    return;
+  }
+  int n = entries_n();
+  for (int i = 0; i < n; i++) {
+    glyph_entry *e = entry_at(i);
+    InterlockedExchange(&e->ink_known, 0);
+    e->bounds = {};
+    e->subs_queued = 0;
+  }
+  reset_atlas();
+  keys_stale = 1;
+}
 
-static void face_changed(int32_t f) {
+static void face_changed_after(void) {
   layout_cache_clear();
   win_shape_cache_clear();
   for (int i = 0; i < n_formats; i++) formats[i].f->Release();
   n_formats = 0;
   ahead_forget();
-  if (f >= MB_FACE_TRY && f < MB_FACES) {
-    face_gen[f]++;
-    return;
-  }
-  for (int i = 0; i < n_entries; i++) {
-    entries[i].ink_known = false;
-    entries[i].bounds = {};
-    entries[i].subs_queued = 0;
-  }
-  reset_atlas();
-  keys_stale = 1;
 }
 
 // A glyph the atlas refused (mb_host_glyph_put: no atlas or device, made anew or not yet, or a place outside its
@@ -1896,7 +2332,7 @@ static mb_text_refusals own_refusals;
 static mb_text_refusals *refusals = &own_refusals;
 extern "C" void mb_text_window(mb_text_refusals *r) { refusals = r ? r : &own_refusals; }
 static void put_refused(void) {
-  generation++;
+  gen_moved();
   refusals->in_frame++;
   if (refusals->asked) return;
   refusals->asked = 1;
@@ -2460,7 +2896,7 @@ static int n_fg_pending, cap_fg_pending;
 // (ahead_first), then remaining phases (ahead_rest, paused during active paint).
 static AheadQueue ahead_paint, ahead_first, ahead_rest;
 // (the frames' thread's) what was asked for and not placed yet, by key, and in the order asked
-static Ahead **ahead_of;  // by key, n_entries' room
+static Ahead **ahead_of;  // by key, the keys' room
 static int ahead_of_cap;
 static Ahead **ahead_order;
 static int order_head, order_n, order_cap;
@@ -2742,7 +3178,7 @@ static void ahead_forget(void) {
     ahead_in_paint = false;
     LeaveCriticalSection(&ahead_lock);
   }
-  for (int i = 0; i < n_entries; i++) entries[i].subs_queued = 0;
+  for (int i = 0, n = entries_n(); i < n; i++) entry_at(i)->subs_queued = 0;
   for (int i = 0; i < order_n; i++) {
     int slot = (order_head + i) % order_cap;
     Ahead *a = ahead_order[slot];
@@ -2767,7 +3203,7 @@ static bool drop_oldest_drawn(void) {
   uint8_t left_mask = (uint8_t)(a->have_mask | a->want_mask);
   LeaveCriticalSection(&ahead_lock);
   if (!idle) return false;
-  if (a->key >= 0 && a->key < n_entries) entries[a->key].subs_queued &= (uint8_t)~left_mask;
+  if (a->key >= 0 && a->key < entries_n()) entry_at(a->key)->subs_queued &= (uint8_t)~left_mask;
   ahead_of[a->key] = NULL;
   a->order_slot = -1;
   order_remove_front();
@@ -2836,7 +3272,7 @@ static void ahead_ensure_started(void) {
 // ahead_of with room for key `k` (false: memory out, the array as it was).
 static bool ahead_of_room(int k) {
   if (ahead_of_cap > k) return true;
-  int cap = n_entries * 2;
+  int cap = entries_n() * 2;
   if (cap <= k) cap = (k + 1) * 2;
   Ahead **grown = (Ahead **)MB_TEXT_REALLOC(ahead_of, (size_t)cap * sizeof *ahead_of);
   if (!grown) return false;
@@ -2849,7 +3285,7 @@ static bool ahead_of_room(int k) {
 // Glyph `k` asked of the threads ahead at the phases of `mask`, those of `first` before any other phase of any glyph,
 // where it is not asked already (and there is room): whether it was.
 static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_prio = false) {
-  if (k < 0 || k >= n_entries || mask == 0) return false;
+  if (k < 0 || k >= entries_n() || mask == 0) return false;
   ahead_ensure_started();
   if (!ahead_of_room(k)) return false;
   if (ahead_of[k]) return false;
@@ -2868,7 +3304,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
     order_head = 0;
     order_cap = cap;
   }
-  glyph_entry *e = &entries[k];
+  glyph_entry *e = entry_at(k);
   // (memory out, or no format: not asked, drawn by the frames' thread as it is needed)
   IDWriteTextFormat *format = format_for(e->size, e->weight, e->style);
   if (!format) return false;
@@ -2882,7 +3318,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
   e->subs_queued |= mask;
   a->key = k;
   a->len = e->len;
-  memcpy(a->text, pool + e->off, sizeof(WCHAR) * e->len);
+  memcpy(a->text, entry_text(e), sizeof(WCHAR) * e->len);
   a->format = format;
   a->format->AddRef();
   a->typography = typography_for(e->style);
@@ -2917,7 +3353,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
 // Glyph `k` asked of the threads ahead at `mask` (with `first` prioritized): adds phases to an existing Ahead if one is
 // already tracked for `k`, else creates a new one.
 static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first, bool paint_prio = false) {
-  if (k < 0 || k >= n_entries || mask == 0) return false;
+  if (k < 0 || k >= entries_n() || mask == 0) return false;
   ahead_ensure_started();
   if (!ahead_of_room(k)) return false;
   Ahead *a = ahead_of[k];
@@ -2933,7 +3369,7 @@ static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first, bool paint_
       if (paint_prio) {
         if (add) {
           a->want_mask |= add;
-          entries[k].subs_queued |= add;
+          entry_at(k)->subs_queued |= add;
           uint8_t add_paint = (uint8_t)(first & add);
           if (add_paint) {
             a->paint_mask |= add_paint;
@@ -2958,7 +3394,7 @@ static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first, bool paint_
       } else {
         if (add) {
           a->want_mask |= add;
-          entries[k].subs_queued |= add;
+          entry_at(k)->subs_queued |= add;
           uint8_t add_first = (uint8_t)(first & add);
           if (add_first) {
             a->first_mask |= add_first;
@@ -2991,7 +3427,7 @@ static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first, bool paint_
 // that phase alone on first sight; the remaining phases are queued into ahead_rest only once the same glyph is actually
 // requested at a second distinct phase (horizontal subpixel motion).
 extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
-  if (n <= 0 || !dw) return;
+  if (n <= 0 || !dw_made()) return;
   if (!ahead_in_paint_local) {
     for (int32_t i = 0; i < n; i++) {
       if (keys[i] >= 0 && (keys[i] & MB_AHEAD_PAINT_BIT) != 0) {
@@ -3011,9 +3447,9 @@ extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
     bool paint_prio = ahead_in_paint_local || ((keys[i] & MB_AHEAD_PAINT_BIT) != 0);
     int k = keys[i] & 0x03FFFFFF;
     int sub = (keys[i] >> 26) & 3;
-    if (k >= n_entries) continue;
+    if (k >= entries_n()) continue;
     uint8_t bit = (uint8_t)(1 << sub);
-    uint8_t prev = entries[k].subs_queued;
+    uint8_t prev = entry_at(k)->subs_queued;
     bool moved = prev != 0 && (prev & bit) == 0;
     uint8_t want = moved ? (uint8_t)(SUB_ALL & ~prev) : bit;
     if (ahead_enqueue_phases(k, want, bit, paint_prio)) asked++;
@@ -3025,11 +3461,11 @@ extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
 // once frame_paint completes (called at the start of mb_render_present_opts).
 extern "C" void mb_text_flush_ahead(void) {
   int asked = 0;
-  if (dw && n_fg_pending > 0) {
+  if (n_fg_pending > 0 && dw_made()) {
     for (int i = 0; i < n_fg_pending; i++) {
       int k = fg_pending[i];
-      if (k < 0 || k >= n_entries) continue;
-      uint8_t rem = (uint8_t)(SUB_ALL & ~entries[k].subs_queued);
+      if (k < 0 || k >= entries_n()) continue;
+      uint8_t rem = (uint8_t)(SUB_ALL & ~entry_at(k)->subs_queued);
       if (rem && ahead_enqueue_phases(k, rem, 0)) asked++;
     }
     n_fg_pending = 0;
@@ -3060,10 +3496,10 @@ static void rasterize(int full_key) {
   free(held_px);
   held_px = NULL;
   held_key = -1;
-  entries[key].w = entries[key].h = 0;
+  entry_at(key)->w = entry_at(key)->h = 0;
   Drawn d = {};
   uint8_t bit = (uint8_t)(1 << sub);
-  glyph_entry *e = &entries[key];
+  glyph_entry *e = entry_at(key);
   bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
   if (!drawn_ahead(key, sub, &d)) {
     if (!ahead_in_paint_local) {
@@ -3074,9 +3510,12 @@ static void rasterize(int full_key) {
         LeaveCriticalSection(&ahead_lock);
       }
     }
+    // (no layout to draw it from: nothing drawn, an empty glyph)
     IDWriteTextLayout *l = main_layout_for(key);
-    measure_bounds(l, e->weight, &e->bounds);
-    draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
+    if (l) {
+      measure_bounds(l, e->weight, &e->bounds);
+      draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
+    }
   } else if (!e->bounds.valid && d.bounds.valid) {
     e->bounds = d.bounds;
   }
@@ -3099,13 +3538,16 @@ static void rasterize(int full_key) {
 }
 
 extern "C" void mb_host_glyph(int32_t key, double *out) {
+  // (the frames' thread's factories and target made: a key may have been made off it, mb_host_shape_detached, before
+  // this thread shaped anything)
+  init();
   int base_key = key >= 0 ? (key & 0x03FFFFFF) : key;
-  if (base_key < 0 || base_key >= n_entries) {
+  if (base_key < 0 || base_key >= entries_n()) {
     for (int i = 0; i < 7; i++) out[i] = 0;
     return;
   }
   rasterize(key);
-  glyph_entry *e = &entries[base_key];
+  glyph_entry *e = entry_at(base_key);
   out[0] = 0;
   out[1] = 0;
   out[2] = e->w;
@@ -3185,6 +3627,7 @@ static D2D1_COLOR_F rgb(int c) {
 extern "C" void mb_host_ref_begin(double w, double h, double scale, int32_t bg) {
   init();
   ref_release();
+  if (!dw_made() || !wic || !d2d) return;
   ref_w = (int)floor(w * scale + 0.5);
   ref_h = (int)floor(h * scale + 0.5);
   wic->CreateBitmap(ref_w, ref_h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &ref_bmp);
@@ -3206,7 +3649,8 @@ extern "C" void mb_host_ref_text(moonbit_string_t text, double size, int32_t wei
   if (!ref_rt) return;
   int len = Moonbit_array_length(text);
   IDWriteTextLayout *l = NULL;
-  dw->CreateTextLayout((const WCHAR *)text, (UINT32)len, format_for(size, weight, style), 1e6f, 1e6f, &l);
+  IDWriteTextFormat *f = format_for(size, weight, style);
+  if (!f || FAILED(dw->CreateTextLayout((const WCHAR *)text, (UINT32)len, f, 1e6f, 1e6f, &l)) || !l) return;
   IDWriteTextLayout2 *l2 = NULL;
   if (SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout2), (void **)&l2))) {
     l2->SetFontFallback(fallback);
@@ -3267,16 +3711,257 @@ extern "C" int32_t mb_host_ref_frame(moonbit_string_t name) {
 }
 
 
-// Text shaped off the UI thread (hostapi::shape_detached): not on this host yet (shaped on the UI thread alone).
-extern "C" int32_t mb_host_shape_detached_able(void) { return 0; }
+// ---- text shaped off the frames' thread (hostapi::shape_detached: a ui::Worker's, ui::RichPrewarmer) ----
+
+// A thread's own formats let go of (it then has none)
+static void ctx_formats_free(ShapeCtx *c) {
+  for (int i = 0; i < c->n_fmts; i++) c->fmts[i].f->Release();
+  c->n_fmts = 0;
+  c->next_fmt = 0;
+}
+
+// The text format, typography and face generation of this size, weight and style for the thread of `c`, the faces as
+// they are under `g`: its own where it made one, else made (what it needs of the faces copied under key_lock, where `g`
+// is checked, the typography made there where none is yet; DirectWrite's format made outside it, as format_for makes
+// the frames' thread's) and kept, the oldest let go past CTX_FORMATS. NULL where `g` no longer holds or DirectWrite
+// makes none.
+static const CtxFormat *ctx_format(ShapeCtx *c, const shape_guard *g, double size, int weight, int style) {
+  for (int i = 0; i < c->n_fmts; i++) {
+    const CtxFormat *have = &c->fmts[i];
+    if (have->size == size && have->weight == weight && have->style == style) return have;
+  }
+  WCHAR family[128];
+  AcquireSRWLockExclusive(&key_lock);
+  if (!guard_holds(g)) {
+    ReleaseSRWLockExclusive(&key_lock);
+    return NULL;
+  }
+  int face = face_id(style);
+  memcpy(family, faces[face].family, sizeof family);
+  bool system = faces[face].system;
+  IDWriteFontCollection1 *fc = faces[face].fc;
+  if (fc) fc->AddRef();
+  int kind = typography_kind(style, face, faces[face].no_lig);
+  IDWriteTypography *typo = kind ? typography_locked(kind) : NULL;
+  int fg = face_gen[face];
+  ReleaseSRWLockExclusive(&key_lock);
+  IDWriteTextFormat *f = (!kind || typo) ? format_make(size, weight, style, face, family, system, fc) : NULL;
+  if (fc) fc->Release();
+  if (!f) return NULL;
+  CtxFormat *slot;
+  if (c->n_fmts < CTX_FORMATS) {
+    slot = &c->fmts[c->n_fmts++];
+  } else {
+    slot = &c->fmts[c->next_fmt];
+    c->next_fmt = (c->next_fmt + 1) % CTX_FORMATS;
+    slot->f->Release();
+  }
+  slot->size = size;
+  slot->weight = weight;
+  slot->style = style;
+  slot->f = f;
+  slot->typo = typo;
+  slot->fg = fg;
+  return slot;
+}
+
+// (a thread's own) the clusters' metrics of layout `l` in c->cm, `*out_n` of them: false where there is no memory
+static bool ctx_cluster_metrics(ShapeCtx *c, IDWriteTextLayout *l, UINT32 *out_n) {
+  UINT32 n = 0;
+  HRESULT hr = l->GetClusterMetrics(c->cm, c->cm_cap, &n);
+  if (hr == E_NOT_SUFFICIENT_BUFFER) {
+    UINT32 cap = n < 32 ? 64 : n * 2;
+    DWRITE_CLUSTER_METRICS *grown =
+        (DWRITE_CLUSTER_METRICS *)MB_TEXT_REALLOC(c->cm, (size_t)cap * sizeof(DWRITE_CLUSTER_METRICS));
+    if (!grown) return false;
+    c->cm = grown;
+    c->cm_cap = cap;
+    hr = l->GetClusterMetrics(c->cm, c->cm_cap, &n);
+  }
+  if (FAILED(hr)) return false;
+  *out_n = n;
+  return true;
+}
+
+// What a thread shaping off the frames' one works a mark's ink out by (detached_ink): its guard, its format.
+struct DetachedInk {
+  const shape_guard *g;
+  IDWriteTextFormat *f;
+  IDWriteTypography *typo;
+};
+
+// (ink_of_fn, off the frames' thread) glyph `key`'s ink across: its entry's where it is known (read under key_lock),
+// else worked out from character `ch` alone in the thread's own format (the layout punct_ink's is, so the same
+// figures) and kept in the entry under key_lock where no thread kept it meanwhile. -1 where the guard no longer
+// holds (its entry may be let go of) or there is no layout or figures.
+static int detached_ink(void *arg, int key, WCHAR ch, double *ink_l, double *ink_r) {
+  const DetachedInk *d = (const DetachedInk *)arg;
+  AcquireSRWLockShared(&key_lock);
+  bool holds = guard_holds(d->g);
+  glyph_entry *e = holds ? entry_at(key) : NULL;
+  bool known = holds && e->ink_known != 0;
+  if (known) {
+    *ink_l = e->ink_l;
+    *ink_r = e->ink_r;
+  }
+  ReleaseSRWLockShared(&key_lock);
+  if (!holds) return -1;
+  if (known) return 1;
+  IDWriteTextLayout *l = layout_with(&ch, 1, d->f, d->typo);
+  double il = 0, ir = 0;
+  bool measured = layout_ink(l, &il, &ir);
+  if (l) l->Release();
+  // (no figures: given up, the frames' thread perhaps having them or leaving the pair as it is)
+  if (!measured) return -1;
+  AcquireSRWLockExclusive(&key_lock);
+  holds = guard_holds(d->g);
+  if (holds) {
+    if (!e->ink_known) {
+      e->ink_l = il;
+      e->ink_r = ir;
+      InterlockedExchange(&e->ink_known, 1);
+    }
+    *ink_l = e->ink_l;
+    *ink_r = e->ink_r;
+  }
+  ReleaseSRWLockExclusive(&key_lock);
+  return holds ? 1 : -1;
+}
+
+// The clusters of `s` (`len` units) at this size, weight and style, as mb_host_shape gives them (its own way through
+// DirectWrite's whole layout: its quicker ways give the same to the bit), at most `cap` of them in `out`, keyed for the
+// thread of `c` under its guard in the format of `cf`; full-width marks two in a row set solid as there. -1 where a key
+// or a mark's ink asked under the guard found it no longer held (c->aborted), there was no room for a key or no memory.
+static int32_t shape_detached_ctx(ShapeCtx *c, const CtxFormat *cf, const WCHAR *s, int32_t len, double size,
+                                  int weight, int style, double *out, int32_t cap) {
+  IDWriteTextLayout *l = layout_with(s, len, cf->f, cf->typo);
+  if (!l) return -1;
+  UINT32 n = 0;
+  bool measured = ctx_cluster_metrics(c, l, &n);
+  l->Release();
+  if (!measured) return -1;
+  int punct_n = 0;
+  for (int32_t i = 0; i < len; i++) punct_n += punct_kind(s[i]) != 0 ? 1 : 0;
+  int32_t k = 0, pos = 0;
+  for (UINT32 i = 0; i < n && k < cap; i++) {
+    int clen = (int)c->cm[i].length;
+    WCHAR ch = s[pos];
+    double adv = c->cm[i].width;
+    int key;
+    if (ch == '\n' || c->cm[i].isNewline) {
+      adv = 0;
+      key = -1;
+    } else if (ch == ' ' || ch == '\t') {
+      key = -1;
+    } else {
+      key = intern_key(c, s + pos, clen, size, weight, style, cf->fg);
+      if (key < 0) {
+        c->aborted = 1;
+        return -1;
+      }
+    }
+    out[k * 4] = pos;
+    out[k * 4 + 1] = clen;
+    out[k * 4 + 2] = adv < 0 ? 0 : adv;
+    out[k * 4 + 3] = key;
+    k++;
+    pos += clen;
+  }
+  if (punct_n >= 2) {
+    DetachedInk d = {c->guard, cf->f, cf->typo};
+    if (!punct_solid_by(s, size, out, k, detached_ink, &d)) {
+      c->aborted = 1;
+      return -1;
+    }
+  }
+  return k;
+}
+
+static void shape_ctx_free(ShapeCtx *c) {
+  ctx_formats_free(c);
+  free(c->cm);
+  local_free(c);
+  memset(c, 0, sizeof *c);
+}
+
+// Each thread's own (shape_ctx_mine), let go of as the thread ends (a fiber-local slot's callback).
+static DWORD shape_ctx_slot = FLS_OUT_OF_INDEXES;
+static INIT_ONCE shape_ctx_once = INIT_ONCE_STATIC_INIT;
+static std::atomic<int> shape_ctx_live;  // (made and not let go of yet: a test's count)
+
+static VOID NTAPI shape_ctx_end(PVOID p) {
+  ShapeCtx *c = (ShapeCtx *)p;
+  if (!c) return;
+  shape_ctx_free(c);
+  free(c);
+  shape_ctx_live.fetch_sub(1, std::memory_order_relaxed);
+}
+
+static BOOL CALLBACK shape_ctx_make_slot(PINIT_ONCE, PVOID, PVOID *) {
+  shape_ctx_slot = FlsAlloc(shape_ctx_end);
+  return TRUE;
+}
+
+// This thread's own, made as it first shapes; NULL where there is no memory for it.
+static ShapeCtx *shape_ctx_mine(void) {
+  InitOnceExecuteOnce(&shape_ctx_once, shape_ctx_make_slot, NULL, NULL);
+  if (shape_ctx_slot == FLS_OUT_OF_INDEXES) return NULL;
+  ShapeCtx *c = (ShapeCtx *)FlsGetValue(shape_ctx_slot);
+  if (c) return c;
+  c = (ShapeCtx *)MB_TEXT_CALLOC(1, sizeof *c);
+  if (!c) return NULL;
+  // (none shaped yet: emptied, nothing in it, as it first begins)
+  c->cached_face_epoch = -1;
+  c->cached_sweep_epoch = -1;
+  if (!FlsSetValue(shape_ctx_slot, c)) {
+    free(c);
+    return NULL;
+  }
+  shape_ctx_live.fetch_add(1, std::memory_order_relaxed);
+  return c;
+}
+
+// Whether text can be shaped off the UI thread (@hostapi.shape_detached_able).
+extern "C" int32_t mb_host_shape_detached_able(void) { return 1; }
+
+// Text shaped on any thread but the frames' one (@hostapi.shape_detached), as mb_host_shape shapes it there (the same
+// steps in this thread's own format and scratch, keyed in the shared table): its clusters (start, length, advance, key)
+// in `out`, `out_cap` doubles (at most out_cap / 4 clusters); 0 for no text; -1 where `out` holds no cluster, or the
+// glyphs' generation is not `expected_gen` as it begins, or the faces, the keys or the generation moved on before it
+// ended (no key of the faces or table it began with is put in a table the frames' thread made since), or there was no
+// memory or room for a key.
 extern "C" int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
                                           int32_t out_cap, int32_t expected_gen) {
-  (void)text;
-  (void)size;
-  (void)weight;
-  (void)style;
-  (void)out;
-  (void)out_cap;
-  (void)expected_gen;
-  return -1;
+  if (!out || out_cap < 4) return -1;
+  int32_t len = text ? Moonbit_array_length(text) : 0;
+  if (len <= 0) return 0;
+  if (!init_once()) return -1;
+  shape_guard g;
+  g.gen = published_gen.load(std::memory_order_acquire);
+  g.face_epoch = face_epoch.load(std::memory_order_acquire);
+  g.sweep_epoch = sweep_epoch.load(std::memory_order_acquire);
+  if (g.gen != expected_gen) return -1;
+  ShapeCtx *c = shape_ctx_mine();
+  if (!c) return -1;
+  // (its formats made with faces since changed, its keys found in a table since let go of: none kept)
+  if (c->cached_face_epoch != g.face_epoch) {
+    ctx_formats_free(c);
+    local_clear(c);
+    c->cached_face_epoch = g.face_epoch;
+  }
+  if (c->cached_sweep_epoch != g.sweep_epoch) {
+    local_clear(c);
+    c->cached_sweep_epoch = g.sweep_epoch;
+  }
+  const CtxFormat *cf = ctx_format(c, &g, size, weight, style);
+  if (!cf) return -1;
+  c->guard = &g;
+  c->aborted = 0;
+  int32_t k = shape_detached_ctx(c, cf, (const WCHAR *)text, len, size, weight, style, out, out_cap / 4);
+  c->guard = NULL;
+  if (k < 0 || c->aborted) {
+    c->aborted = 0;
+    return -1;
+  }
+  return guard_holds(&g) ? k : -1;
 }
