@@ -72,7 +72,7 @@ static void check_first_page(void) {
   CHECK(mb_host_atlas_initial_size(0) == atlas_initial_side(MB_ATLAS_SIDE, 1));
   CHECK(mb_host_atlas_initial_size(1) == atlas_initial_side(MB_ATLAS_COLOR_SIDE, 1));
 #if TARGET_OS_OSX
-  CHECK(mb_host_atlas_initial_size(0) == 2048 && mb_host_atlas_initial_size(1) == 512);
+  CHECK(mb_host_atlas_initial_size(0) == 1024 && mb_host_atlas_initial_size(1) == 512);
 #else
   CHECK(mb_host_atlas_initial_size(0) == MB_ATLAS_SIDE && mb_host_atlas_initial_size(1) == MB_ATLAS_COLOR_SIDE);
 #endif
@@ -82,27 +82,28 @@ static void check_first_page(void) {
     red[i * 4] = red[i * 4 + 3] = 255;
     red[i * 4 + 1] = red[i * 4 + 2] = 0;
   }
+  const int s = mb_host_atlas_initial_size(0);
   float g[4 * MB_INST];
-  glyph_at(g, 20, 20, 16, 16, 2032, 2032, 16, 16, 1, 1, 1);
+  glyph_at(g, 20, 20, 16, 16, s - 16, s - 16, 16, 16, 1, 1, 1);
   glyph_at(g + MB_INST, 40, 20, 16, 16, MB_ATLAS_COLOR_U + 496, 496, 16, 16, 1, 1, 1);
-  glyph_at(g + 2 * MB_INST, 60, 20, 16, 16, 2040, 0, 16, 16, 0, 1, 0);
+  glyph_at(g + 2 * MB_INST, 60, 20, 16, 16, s - 8, 0, 16, 16, 0, 1, 0);
   glyph_at(g + 3 * MB_INST, 80, 20, 16, 16, MB_ATLAS_COLOR_U, 504, 16, 16, 1, 1, 1);
   g[MB_INST + 5] = g[3 * MB_INST + 5] = 3;
   double ms[2];
-  CHECK(mb_atlas_upload(0, 2032, 2032, 16, 16, white));
+  CHECK(mb_atlas_upload(0, s - 16, s - 16, 16, 16, white));
   CHECK(mb_atlas_upload(1, 496, 496, 16, 16, red));
   mb_render_draw_timed(g, 2, 0, 0, 0, ms);
-  CHECK(atlas.width == 2048 && atlas.height == 2048);
+  CHECK((int)atlas.width == s && (int)atlas.height == s);
   CHECK(catlas.width == 512 && catlas.height == 512);
   check_glyph_pixels(2);
   uint64_t before = atlas_seq;
   mb_test_fail_alloc = 2;
-  CHECK(!mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  CHECK(!mb_atlas_upload(0, s - 8, 0, 16, 16, white));
   CHECK(!mb_atlas_upload(1, 0, 504, 16, 16, red));
   CHECK(mb_test_fail_alloc == 0);
   mb_test_fail_alloc = 0;
   // Even with memory available again, no repeated allocations within the failed frame.
-  CHECK(!mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  CHECK(!mb_atlas_upload(0, s - 8, 0, 16, 16, white));
   CHECK(atlas_seq == before);
   float saved[4 * MB_INST];
   memcpy(saved, g, sizeof g);
@@ -111,12 +112,13 @@ static void check_first_page(void) {
   CHECK(last_count == 4 && last_inst[2 * MB_INST + 5] == 0 && last_inst[3 * MB_INST + 5] == 0);
   check_glyph_pixels(2);
   // Retry with the identical stream, now with both uploads accepted.
-  CHECK(mb_atlas_upload(0, 2040, 0, 16, 16, white));
+  CHECK(mb_atlas_upload(0, s - 8, 0, 16, 16, white));
   CHECK(mb_atlas_upload(1, 0, 504, 16, 16, red));
   CHECK(atlas_flush(before, 0));
-  CHECK(atlas.width == 2048 && catlas.width == 512);
+  CHECK((int)atlas.width == s && catlas.width == 512);
   mb_render_draw_timed(g, 4, 0, 0, 0, ms);
-  CHECK(atlas.width == 4096 && atlas.arrayLength == 1);
+  // (doubled: just past the initial side asks for twice it, not the full 4096)
+  CHECK((int)atlas.width == 2 * s && atlas.arrayLength == 1);
   CHECK(catlas.width == 1024 && catlas.arrayLength == 1);
   check_glyph_pixels(4);
   int w, h, fw, fh;
@@ -140,7 +142,8 @@ static void check_growth(enum Growth mode) {
   CHECK(mb_atlas_upload(0, 0, 0, 16, 16, white));
   CHECK(mb_atlas_upload(1, 0, 0, 16, 16, red));
   CHECK(atlas_flush(UINT64_MAX, 0));
-  CHECK(atlas.width == 2048 && catlas.width == 512);
+  CHECK((int)atlas.width == mb_host_atlas_initial_size(0) && catlas.width == 512);
+  // (past twice the initial side: straight to the full one)
   CHECK(mb_atlas_upload(0, 2040, 0, 16, 16, white));
   id<MTLTexture> middle = nil;
   MTLRegion pixel = MTLRegionMake2D(0, 0, 1, 1);
@@ -254,6 +257,252 @@ static void check_lazy_colour_atlas(void) {
   }
   mb_render_use(0);
 }
+
+#if TARGET_OS_OSX
+static double now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+// A 16 x 16 words' glyph of its own bytes (never 0 or 255: told apart from an empty texel and a stand-in white).
+static void pattern(uint8_t *px, int seed) {
+  for (int i = 0; i < 16 * 16; i++) px[i] = (uint8_t)(1 + (i * 7 + seed * 31) % 253);
+}
+
+static int texels_are(id<MTLTexture> t, int x, int y, const uint8_t *want) {
+  uint8_t got[16 * 16];
+  if (!t || x + 16 > (int)t.width || y + 16 > (int)t.height) return 0;
+  [t getBytes:got bytesPerRow:16 bytesPerImage:0 fromRegion:MTLRegionMake2D(x, y, 16, 16) mipmapLevel:0 slice:0];
+  return !memcmp(got, want, sizeof got);
+}
+
+// Puts the queue's ops in, timed (the queue idle: the main thread does it, as a test may).
+static double flush_ms(void) {
+  double t0 = now_ms();
+  CHECK(atlas_flush(UINT64_MAX, 0));
+  return now_ms() - t0;
+}
+
+// A single words' page grows by doubling, 1024, 2048, 4096, or straight to the side a glyph reaches: every glyph put
+// in before kept byte for byte, no generation lost, a refused growth leaving the smaller texture whole, and a page
+// given back starting small again (or at the full side where it had pages).
+static void check_progressive_growth(void) {
+  const int s = mb_host_atlas_initial_size(0), full = MB_ATLAS_SIDE;
+  CHECK(s == 1024 && full == 4096);
+  uint8_t a[256], b[256], c[256], d[256], e[256];
+  pattern(a, 1), pattern(b, 2), pattern(c, 3), pattern(d, 4), pattern(e, 5);
+  // (from a single page: given back with more, it would be made again with them)
+  CHECK(mb_host_atlas_pages(0, 1));
+  CHECK(atlas_flush(UINT64_MAX, 0));
+  present_drain();
+  atlas_give_back();
+  CHECK(atlas_side_now[0] == 0 && atlas_side_at(0) == s);
+  int lost = mb_render_atlas_lost_bumps();
+  // 1024: three glyphs, one at its far corner.
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, a));
+  CHECK(mb_atlas_upload(0, s - 16, s - 16, 16, 16, b));
+  CHECK(mb_atlas_upload(0, 500, 700, 16, 16, c));
+  flush_ms();
+  CHECK((int)atlas.width == s && atlas.arrayLength == 1);
+  NSUInteger bytes_1024 = atlas.allocatedSize;
+  // 1024 -> 2048: the glyph just past it.
+  CHECK(mb_atlas_upload(0, s, 0, 16, 16, d));
+  CHECK(atlas_side_at(0) == 2 * s && atlas_ops_owed == 1);
+  double ms_2048 = flush_ms();
+  CHECK((int)atlas.width == 2 * s && atlas.arrayLength == 1 && atlas_ops_owed == 0);
+  NSUInteger bytes_2048 = atlas.allocatedSize;
+  CHECK(texels_are(atlas, 0, 0, a) && texels_are(atlas, s - 16, s - 16, b) && texels_are(atlas, 500, 700, c) &&
+        texels_are(atlas, s, 0, d));
+  CHECK(mb_render_atlas_lost_bumps() == lost);
+  // 2048 -> 4096.
+  CHECK(mb_atlas_upload(0, 2 * s, 2 * s, 16, 16, e));
+  CHECK(atlas_side_at(0) == full);
+  double ms_4096 = flush_ms();
+  CHECK((int)atlas.width == full && atlas.arrayLength == 1);
+  NSUInteger bytes_4096 = atlas.allocatedSize;
+  CHECK(texels_are(atlas, 0, 0, a) && texels_are(atlas, s - 16, s - 16, b) && texels_are(atlas, 500, 700, c) &&
+        texels_are(atlas, s, 0, d) && texels_are(atlas, 2 * s, 2 * s, e));
+  CHECK(mb_render_atlas_lost_bumps() == lost);
+  // (full: no further growth asked for)
+  uint64_t seq = atlas_seq;
+  CHECK(mb_atlas_upload(0, full - 16, full - 16, 16, 16, a) && atlas_seq == seq + 1 && atlas_ops_owed == 0);
+  flush_ms();
+  printf("apple_render_atlas_test: words' page 1024 %.2f MB, 2048 %.2f MB, 4096 %.2f MB; grow 1024->2048 %.3f ms, "
+         "2048->4096 %.3f ms\n",
+         bytes_1024 / 1048576.0, bytes_2048 / 1048576.0, bytes_4096 / 1048576.0, ms_2048, ms_4096);
+
+  // Given back from a single page: made again at the initial side, growing as before.
+  present_drain();
+  atlas_give_back();
+  CHECK(atlas_side_now[0] == 0 && atlas_side_at(0) == s);
+  lost = mb_render_atlas_lost_bumps();
+  // 1024 -> 4096 at once: one op, one copy, the glyphs kept.
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, a));
+  CHECK(mb_atlas_upload(0, s - 16, s - 16, 16, 16, b));
+  flush_ms();
+  CHECK((int)atlas.width == s);
+  CHECK(mb_atlas_upload(0, 3000, 3000, 16, 16, e));
+  CHECK(atlas_side_at(0) == full && atlas_ops_owed == 1);
+  double ms_direct = flush_ms();
+  CHECK((int)atlas.width == full && atlas.arrayLength == 1);
+  CHECK(texels_are(atlas, 0, 0, a) && texels_are(atlas, s - 16, s - 16, b) && texels_are(atlas, 3000, 3000, e));
+  CHECK(mb_render_atlas_lost_bumps() == lost);
+  printf("apple_render_atlas_test: grow 1024->4096 %.3f ms\n", ms_direct);
+
+  // Two growths queued in one frame: the larger borrowed, the 2048 one never copied into.
+  present_drain();
+  atlas_give_back();
+  lost = mb_render_atlas_lost_bumps();
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, a));
+  flush_ms();
+  CHECK(mb_atlas_upload(0, s, 0, 16, 16, d));
+  id<MTLTexture> middle = (__bridge id<MTLTexture>)atlas_puts[atlas_puts_n - 2].tex;
+  CHECK(middle && (int)middle.width == 2 * s);
+  CHECK(mb_atlas_upload(0, 2 * s, 0, 16, 16, e));
+  CHECK(atlas_ops_owed == 2);
+  flush_ms();
+  CHECK((int)atlas.width == full && atlas != middle && atlas_ops_owed == 0 && atlas_puts_head == atlas_puts_n);
+  CHECK(texels_are(atlas, 0, 0, a) && texels_are(atlas, s, 0, d) && texels_are(atlas, 2 * s, 0, e));
+  CHECK(mb_render_atlas_lost_bumps() == lost);
+
+  // Refused growths: 1024 -> 2048 with no memory leaves the 1024 texture whole and the glyph refused, its instance
+  // emptied; the next frame's growth to 2048 keeps a glyph refused past 2048 emptied, and only the full side drops it.
+  present_drain();
+  atlas_give_back();
+  lost = mb_render_atlas_lost_bumps();
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, a));
+  flush_ms();
+  id<MTLTexture> small = atlas;
+  mb_test_fail_alloc = 1;
+  CHECK(!mb_atlas_upload(0, s + 100, 0, 16, 16, d));
+  mb_test_fail_alloc = 0;
+  CHECK(!mb_atlas_upload(0, 3000, 0, 16, 16, e));
+  CHECK((atlas_refused & 1u) && (atlas_blocked & 1u) && atlas_side_at(0) == s && atlas_ops_owed == 0);
+  float g[3 * MB_INST];
+  glyph_at(g, 20, 20, 16, 16, 0, 0, 16, 16, 1, 1, 1);
+  glyph_at(g + MB_INST, 40, 20, 16, 16, s + 100, 0, 16, 16, 1, 1, 1);
+  glyph_at(g + 2 * MB_INST, 60, 20, 16, 16, 3000, 0, 16, 16, 1, 1, 1);
+  double ms[2];
+  mb_render_draw_timed(g, 3, 0, 0, 0, ms);
+  CHECK(atlas == small && (int)atlas.width == s && texels_are(atlas, 0, 0, a));
+  CHECK(last_count == 3 && last_inst[5] == 1 && last_inst[MB_INST + 5] == 0 && last_inst[2 * MB_INST + 5] == 0);
+  CHECK(!(atlas_blocked & 1u));
+  // (asked again: the nearer one grows to 2048 alone)
+  CHECK(mb_atlas_upload(0, s + 100, 0, 16, 16, d));
+  CHECK(atlas_side_at(0) == 2 * s && (atlas_refused & 1u));
+  mb_render_draw_timed(g, 3, 0, 0, 0, ms);
+  CHECK((int)atlas.width == 2 * s && texels_are(atlas, 0, 0, a) && texels_are(atlas, s + 100, 0, d));
+  CHECK(last_inst[5] == 1 && last_inst[MB_INST + 5] == 1 && last_inst[2 * MB_INST + 5] == 0);
+  // 2048 -> 4096 refused too: the 2048 texture stays whole.
+  mb_test_fail_alloc = 1;
+  CHECK(!mb_atlas_upload(0, 3000, 0, 16, 16, e));
+  mb_test_fail_alloc = 0;
+  mb_render_draw_timed(g, 3, 0, 0, 0, ms);
+  CHECK((int)atlas.width == 2 * s && texels_are(atlas, 0, 0, a) && texels_are(atlas, s + 100, 0, d));
+  CHECK(mb_atlas_upload(0, 3000, 0, 16, 16, e));
+  CHECK(atlas_side_at(0) == full && !(atlas_refused & 1u));
+  mb_render_draw_timed(g, 3, 0, 0, 0, ms);
+  CHECK((int)atlas.width == full && texels_are(atlas, 0, 0, a) && texels_are(atlas, s + 100, 0, d) &&
+        texels_are(atlas, 3000, 0, e));
+  CHECK(last_inst[5] == 1 && last_inst[MB_INST + 5] == 1 && last_inst[2 * MB_INST + 5] == 1);
+  CHECK(mb_render_atlas_lost_bumps() == lost);
+
+  // Given back from pages: made again at the full side with as many pages; back to one page, the full side kept.
+  if (mb_host_atlas_pages_most(0) >= 2) {
+    CHECK(mb_host_atlas_pages(0, 2));
+    flush_ms();
+    present_drain();
+    atlas_give_back();
+    CHECK(atlas_side_now[0] == full && atlas_side_at(0) == full);
+    atlas_ensure();
+    CHECK((int)atlas.width == full && atlas.arrayLength == 2);
+    CHECK(mb_host_atlas_pages(0, 1));
+    flush_ms();
+    CHECK((int)atlas.width == full && atlas.arrayLength == 1 && atlas_side_at(0) == full);
+    present_drain();
+    atlas_give_back();
+    CHECK(atlas_side_now[0] == 0 && atlas_side_at(0) == s);
+    atlas_ensure();
+    CHECK((int)atlas.width == s && atlas.arrayLength == 1);
+  }
+  present_drain();
+}
+
+static uint8_t texel_at(id<MTLTexture> t, int x, int y, int slice) {
+  uint8_t v = 0;
+  [t getBytes:&v bytesPerRow:1 bytesPerImage:0 fromRegion:MTLRegionMake2D(x, y, 1, 1) mipmapLevel:0 slice:slice];
+  return v;
+}
+
+// A grown page copies only the 512 x 512 plots a glyph was put into: one across four plots kept byte for byte through
+// 1024 -> 2048 -> 4096 and more pages, a texel of a plot no glyph wrote left uncopied, the plots forgotten as the
+// texture is given back or its pages shrink.
+static void check_plot_copy(void) {
+  const int s = mb_host_atlas_initial_size(0), full = MB_ATLAS_SIDE;
+  uint8_t a[256], x4[256];
+  pattern(a, 6), pattern(x4, 7);
+  CHECK(mb_host_atlas_pages(0, 1));
+  CHECK(atlas_flush(UINT64_MAX, 0));
+  present_drain();
+  atlas_give_back();
+  for (int p = 0; p < MB_ATLAS_PAGES_MOST; p++) CHECK(atlas_written_plots[0][p] == 0 && atlas_written_plots[1][p] == 0);
+  int lost = mb_render_atlas_lost_bumps();
+  CHECK(mb_atlas_upload(0, 0, 0, 16, 16, a));
+  flush_ms();
+  CHECK((int)atlas.width == s && atlas_written_plots[0][0] == 1ULL);
+  // (a texel of plot (1, 0), never put in by a glyph: written behind the tracking's back, it must not be copied)
+  uint8_t marker = 91;
+  [atlas replaceRegion:MTLRegionMake2D(600, 100, 1, 1) mipmapLevel:0 slice:0 withBytes:&marker bytesPerRow:1
+         bytesPerImage:0];
+  CHECK(texel_at(atlas, 600, 100, 0) == marker);
+  // One glyph across the four plots round (512, 512).
+  CHECK(mb_atlas_upload(0, 504, 504, 16, 16, x4));
+  flush_ms();
+  const uint64_t four = 1ULL | 2ULL | (1ULL << 8) | (1ULL << 9);
+  CHECK(atlas_written_plots[0][0] == four);
+  // 1024 -> 2048: plots 0, 1, 8, 9 copied (the marker's plot 1 too, now that a glyph wrote it).
+  CHECK(mb_atlas_upload(0, s, 0, 16, 16, a));
+  double ms_2048 = flush_ms();
+  CHECK((int)atlas.width == 2 * s && texels_are(atlas, 0, 0, a) && texels_are(atlas, 504, 504, x4) &&
+        texels_are(atlas, s, 0, a));
+  CHECK(atlas_written_plots[0][0] == (four | (1ULL << 2)));
+  // A plot no glyph wrote: plot (0, 2) at y 1024, marked on the old texture directly, stays uncopied.
+  [atlas replaceRegion:MTLRegionMake2D(100, 1100, 1, 1) mipmapLevel:0 slice:0 withBytes:&marker bytesPerRow:1
+         bytesPerImage:0];
+  // 2048 -> 4096.
+  CHECK(mb_atlas_upload(0, 2 * s, 2 * s, 16, 16, a));
+  double ms_4096 = flush_ms();
+  CHECK((int)atlas.width == full && texels_are(atlas, 0, 0, a) && texels_are(atlas, 504, 504, x4) &&
+        texels_are(atlas, s, 0, a) && texels_are(atlas, 2 * s, 2 * s, a));
+  CHECK(texel_at(atlas, 100, 1100, 0) == 0);
+  CHECK(!(atlas_written_plots[0][0] & (1ULL << 16)));
+  CHECK(atlas_written_plots[0][0] == (four | (1ULL << 2) | (1ULL << (4 * 8 + 4))));
+  printf("apple_render_atlas_test: written plots alone: grow 1024->2048 %.3f ms, 2048->4096 %.3f ms\n", ms_2048,
+         ms_4096);
+  // More pages: page 0 kept, page 1's plots written as glyphs reach it; back to one page, page 1 forgotten.
+  if (mb_host_atlas_pages_most(0) >= 2) {
+    CHECK(mb_host_atlas_pages(0, 2));
+    CHECK(mb_atlas_upload(0, 504, full + 504, 16, 16, x4));
+    flush_ms();
+    CHECK(atlas.arrayLength == 2 && texels_are(atlas, 504, 504, x4) && texels_are(atlas, 2 * s, 2 * s, a));
+    CHECK(atlas_written_plots[0][1] == four);
+    uint8_t got[256];
+    [atlas getBytes:got bytesPerRow:16 bytesPerImage:0 fromRegion:MTLRegionMake2D(504, 504, 16, 16) mipmapLevel:0
+              slice:1];
+    CHECK(!memcmp(got, x4, sizeof got));
+    CHECK(mb_host_atlas_pages(0, 1));
+    flush_ms();
+    CHECK(atlas.arrayLength == 1 && atlas_written_plots[0][1] == 0 && atlas_written_plots[0][0] != 0);
+    CHECK(texels_are(atlas, 504, 504, x4));
+  }
+  CHECK(mb_render_atlas_lost_bumps() == lost);
+  present_drain();
+  atlas_give_back();
+  CHECK(atlas_written_plots[0][0] == 0 && atlas_written_plots[0][1] == 0);
+  present_drain();
+}
+#endif
 
 static void check_kind11_linear_gradient(void) {
   uint8_t a8[32 * 32];
@@ -669,6 +918,12 @@ int main(void) {
       atlas_ensure();
       CHECK(atlas.arrayLength == 4 && atlas.width == 4096);
     }
+
+#if TARGET_OS_OSX
+    // 9b. A single words' page grows by doubling, keeping every glyph.
+    @autoreleasepool { check_progressive_growth(); }
+    @autoreleasepool { check_plot_copy(); }
+#endif
 
     // 10. kind 11 GPU linear gradient fill (opaque red->blue, blue->transparent fade, solid regression).
     check_kind11_linear_gradient();
