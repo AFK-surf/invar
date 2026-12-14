@@ -749,7 +749,7 @@ jobs:
       contents: read
       actions: write # Prune older main caches
     env:
-      PION_SHA: 413204a153e1511a0d34b83ef392b3a3889d9fbf
+      PION_SHA: 956019aeecdea605e5c2a9d051ac6841f8d46025
     steps:
       - name: Record job start
         shell: pwsh
@@ -787,8 +787,58 @@ jobs:
             .pion/out/qbe.exe
           key: invar-pion-windows-x64-${{ env.PION_SHA }}
 
-      - name: Checkout pinned AFK-surf/pion (bootstrap only)
+      # Official prebuilt toolchain (AFK-surf/pion ci-toolchains-<first hex>): ~3 s instead of a ~80 s
+      # MSYS2 source bootstrap. Fails open (hit=false) so the bootstrap below still runs on any miss.
+      - name: Try official prebuilt Windows pion toolchain (ci-toolchains-*)
+        id: pion-prebuilt
         if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $tmp = Join-Path $env:RUNNER_TEMP 'pion-prebuilt'
+          $hit = 'false'
+          try {
+            $sha = $env:PION_SHA.ToLowerInvariant()
+            if ($sha -notmatch '^[0-9a-f]{40}$') { throw "invalid PION_SHA '$sha'" }
+            $name = "pion-$sha-windows-x86_64.zip"
+            $base = "https://github.com/AFK-surf/pion/releases/download/ci-toolchains-$($sha[0])/$name"
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            Invoke-WebRequest -Uri "$base.sha256" -OutFile "$tmp/zip.sha256" -TimeoutSec 10 -MaximumRetryCount 1 -RetryIntervalSec 1
+            $want = ((Get-Content -Raw "$tmp/zip.sha256").Trim() -split '\s+')[0].ToLowerInvariant()
+            if ($want -notmatch '^[0-9a-f]{64}$') { throw 'malformed .sha256 file' }
+            Invoke-WebRequest -Uri $base -OutFile "$tmp/$name" -TimeoutSec 30 -MaximumRetryCount 1 -RetryIntervalSec 1
+            $got = (Get-FileHash -Algorithm SHA256 "$tmp/$name").Hash.ToLowerInvariant()
+            if ($got -ne $want) { throw "SHA-256 mismatch (want=$want, got=$got)" }
+            Expand-Archive -Path "$tmp/$name" -DestinationPath "$tmp/unpack" -Force
+            # The zip nests everything under one top-level pion-<version>-g<sha12>-windows-x86_64/ directory.
+            $root = Get-ChildItem -Directory "$tmp/unpack" | Where-Object { Test-Path (Join-Path $_.FullName 'bin/pionc.exe') } | Select-Object -First 1
+            if (-not $root) { throw 'bin/pionc.exe not found in zip' }
+            $r = $root.FullName
+            New-Item -ItemType Directory -Force -Path .pion/out, .pion/runtime | Out-Null
+            Copy-Item -Force "$r/bin/pionc.exe" .pion/out/pionc_win_s3.exe
+            Copy-Item -Force "$r/bin/qbe.exe" .pion/out/qbe.exe
+            Copy-Item -Recurse -Force "$r/share/pion/runtime/*" .pion/runtime/
+            foreach ($f in '.pion/out/pionc_win_s3.exe', '.pion/out/qbe.exe', '.pion/runtime/pion_rt.c') {
+              if (-not (Test-Path $f -PathType Leaf)) { throw "missing $f" }
+            }
+            & .pion/out/pionc_win_s3.exe --version
+            if ($LASTEXITCODE -ne 0) { throw "pionc_win_s3.exe --version exited $LASTEXITCODE" }
+            $hit = 'true'
+          } catch {
+            Write-Host "pion-prebuilt: $($_.Exception.Message); falling back to bootstrap"
+            Remove-Item -Recurse -Force .pion/out, .pion/runtime -ErrorAction SilentlyContinue
+          } finally {
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }
+          "hit=$hit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "pion-prebuilt $([int]$sw.Elapsed.TotalSeconds)s hit=$hit"
+          exit 0
+
+      - name: Checkout pinned AFK-surf/pion (bootstrap only)
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: AFK-surf/pion
@@ -818,10 +868,12 @@ jobs:
           test ! -e .pion/runtime/.git
 
       - name: Setup MSYS2 for pion bootstrap
-        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
-        uses: msys2/setup-msys2@v2
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: UCRT64
+          release: false # the image's own MSYS2 (C:\msys64): no installer to unpack
+          update: false
           # No package cache: it would be saved per PR ref (pion#606); this step only runs on a PION_SHA bump.
           cache: false
           install: >-
@@ -831,7 +883,7 @@ jobs:
             diffutils
 
       - name: Bootstrap pinned pionc_win_s3.exe (Windows amd64_win)
-        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true'
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-cache-old.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
         shell: msys2 {0}
         run: |
           set -eu

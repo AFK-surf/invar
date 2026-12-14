@@ -192,6 +192,7 @@ def resolve_pionc():
         "supports_only_pkg": False,
         "supports_jobs": False,
         "supports_check_jobs": False,
+        "supports_allow_empty": False,
     }
     if not pionc_path:
         return info
@@ -227,6 +228,8 @@ def resolve_pionc():
     info["supports_only_pkg"] = bool(re.search(r"--only-pkg\b", help_text))
     info["supports_jobs"] = bool(re.search(r"^\s*pionc\s+test\b[^\n]*--jobs\b", help_text, re.M))
     info["supports_check_jobs"] = bool(re.search(r"^\s*pionc\s+check\b[^\n]*--jobs\b", help_text, re.M))
+    # Newer pionc fails a --filter that matches no test unless --allow-empty; invar reports zero matches as ok.
+    info["supports_allow_empty"] = bool(re.search(r"^\s*pionc\s+test\b[^\n]*--allow-empty\b", help_text, re.M))
     return info
 
 
@@ -903,6 +906,24 @@ _STDERR_DIAG_RE = re.compile(
 )
 
 
+def _format_pkg_test_error(fail_names, fail_outputs, stderr_text, limit=1200):
+    """Failed test names, then each failure's own output, then stderr not already shown.
+
+    Newer pionc reports a failing test's panic in `tests[i].output` (stderr stays empty);
+    older pionc leaves it out of the JSON and writes it to stderr: both are shown.
+    """
+    parts = []
+    if fail_names:
+        parts.append("failed tests: " + ", ".join(fail_names))
+    out_detail = "\n".join(o for o in fail_outputs if o).strip()[-limit:]
+    if out_detail:
+        parts.append(out_detail)
+    tail = (stderr_text or "").strip()[-limit:]
+    if tail and tail not in out_detail:
+        parts.append(tail)
+    return "\n".join(parts).strip()
+
+
 def _filter_stderr_for_pkg(err_text, pdir_real, spec, pname="", fail_names=None):
     """Extract stderr lines relevant to a failing package without letting unrelated shader/info
     logs drown out panic, assertion, or signal diagnostics. A package's own lines are matched by its
@@ -1234,6 +1255,8 @@ def cmd_test(args):
             cmd += ["-D", d]
         if args.filter:
             cmd += ["--filter", args.filter]
+            if pionc.get("supports_allow_empty"):
+                cmd.append("--allow-empty")
         if req_jobs > 0 and pionc.get("supports_jobs"):
             cmd += ["--jobs", str(req_jobs)]
         cmd.append(INVAR_ROOT)
@@ -1249,12 +1272,15 @@ def cmd_test(args):
                 if not isinstance(t, dict):
                     continue
                 pname = t.get("pkg", "")
-                rec = by_name.setdefault(pname, {"passed": 0, "failed": 0, "fail_names": []})
+                rec = by_name.setdefault(pname, {"passed": 0, "failed": 0, "fail_names": [], "fail_outputs": []})
                 if t.get("ok"):
                     rec["passed"] += 1
                 else:
                     rec["failed"] += 1
                     rec["fail_names"].append(t.get("name", "<unnamed>"))
+                    o = (t.get("output") or "").strip()
+                    if o:
+                        rec["fail_outputs"].append(o)
 
             ws_ok = (rc == 0 and bool(data.get("ok", False)) and int(data.get("failed", 0)) == 0)
             ws_failed_tests = sum(r["failed"] for r in by_name.values())
@@ -1271,18 +1297,16 @@ def cmd_test(args):
                 for spec in pkgs:
                     pname = spec_to_name[spec]
                     seen_names.add(pname)
-                    rec = by_name.get(pname, {"passed": 0, "failed": 0, "fail_names": []})
+                    rec = by_name.get(pname, {"passed": 0, "failed": 0, "fail_names": [], "fail_outputs": []})
                     passed = rec["passed"]
                     failed = rec["failed"]
                     pkg_ok = (failed == 0)
                     err_msg = ""
                     if failed > 0:
-                        err_msg = "failed tests: " + ", ".join(rec["fail_names"])
                         pkg_stderr = _filter_stderr_for_pkg(
                             err, spec_to_dir[spec], spec, pname=pname, fail_names=rec["fail_names"]
                         )
-                        if pkg_stderr:
-                            err_msg = err_msg + "\n" + pkg_stderr
+                        err_msg = _format_pkg_test_error(rec["fail_names"], rec["fail_outputs"], pkg_stderr)
                     total_passed += passed
                     total_failed += failed
                     if not pkg_ok:
@@ -1308,7 +1332,6 @@ def cmd_test(args):
                         all_ok = False
                     err_msg = ""
                     if failed > 0:
-                        err_msg = "failed tests: " + ", ".join(rec["fail_names"])
                         pkg_stderr = _filter_stderr_for_pkg(
                             err,
                             os.path.join(INVAR_ROOT, "packages", pname),
@@ -1316,8 +1339,7 @@ def cmd_test(args):
                             pname=pname,
                             fail_names=rec["fail_names"],
                         )
-                        if pkg_stderr:
-                            err_msg = err_msg + "\n" + pkg_stderr
+                        err_msg = _format_pkg_test_error(rec["fail_names"], rec["fail_outputs"], pkg_stderr)
                     results.append({
                         "pkg": pname,
                         "ok": pkg_ok,
@@ -1336,6 +1358,10 @@ def cmd_test(args):
                         diag_out = "\n".join(non_noise).strip()[-8000:]
                         if diag_out:
                             print(diag_out, file=sys.stderr)
+                    elif args.json:
+                        fail_out = "\n".join(o for r in by_name.values() for o in r["fail_outputs"]).strip()[-8000:]
+                        if fail_out:
+                            print(fail_out, file=sys.stderr)
 
                 if not args.json:
                     for r in results:
@@ -1369,6 +1395,8 @@ def cmd_test(args):
                 cmd.append("--only-pkg")
             if args.filter:
                 cmd += ["--filter", args.filter]
+                if pionc.get("supports_allow_empty"):
+                    cmd.append("--allow-empty")
             if pionc.get("supports_jobs"):
                 if outer_workers > 1:
                     cmd += ["--jobs", str(inner_jobs)]
@@ -1387,18 +1415,15 @@ def cmd_test(args):
                     failed = 1
                 err_msg = ""
                 if not pkg_ok:
-                    fail_names = [
-                        t.get("name", "<unnamed>")
-                        for t in (data.get("tests") or [])
+                    failed_tests = [
+                        t for t in (data.get("tests") or [])
                         if isinstance(t, dict) and not t.get("ok")
                     ]
-                    parts = []
-                    if fail_names:
-                        parts.append("failed tests: " + ", ".join(fail_names))
-                    tail = (err or "").strip()[-1200:]
-                    if tail:
-                        parts.append(tail)
-                    err_msg = "\n".join(parts).strip() or (out + "\n" + err).strip()[-1200:]
+                    err_msg = _format_pkg_test_error(
+                        [t.get("name", "<unnamed>") for t in failed_tests],
+                        [(t.get("output") or "").strip() for t in failed_tests],
+                        err,
+                    ) or (out + "\n" + err).strip()[-1200:]
             else:
                 combined = out + "\n" + err
                 m = re.search(r"test result:\s*\w+\.\s*(\d+)\s+passed;\s*(\d+)\s+failed", combined)
