@@ -1197,27 +1197,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       });
     }
 
-    // File drag-and-drop import -> forwarded to host.js external post queue
-    window.addEventListener("dragover", (e) => {
-      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
-        e.preventDefault();
-      }
-    });
-    window.addEventListener("drop", async (e) => {
-      const files = Array.from(e.dataTransfer?.files || []);
-      if (!files.length) return;
-      e.preventDefault();
-      const H = host();
-      if (!H || !H.post) return;
-      for (const f of files) {
-        try {
-          const bytes = new Uint8Array(await f.arrayBuffer());
-          H.post("drop", JSON.stringify({ name: f.name, type: f.type || "", size: f.size }), bytes);
-        } catch {
-          // ignore unreadable dropped entry
-        }
-      }
-    });
+    // Files dragged in from outside and let go on a window: web/host.js's own input (setupInput), said on
+    // `mbui.drop` with a pick of their reading, as the desktop hosts say them (packages/ui/src/drop.pion).
   }
 
   const bridge = {

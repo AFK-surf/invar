@@ -1,0 +1,125 @@
+// Files dragged in from outside on a browser (platform 4: web/host.js's drag events): the page says them on `mbui.drop`
+// as the desktop hosts do, but with no paths (`"paths":[]`) and a pick made as they are let go, read once taken.
+
+import "hostapi"
+import "view"
+import "signals"
+
+test "web_drop: a browser takes drops, phones do not" {
+  let t = Tester::tree(fn(_root : view::View) { () }, platform=4)
+  debug_assert(takes_drops(), "a browser takes drops")
+  t.dispose()
+  let t1 = Tester::tree(fn(_root : view::View) { () }, platform=1)
+  debug_assert(!takes_drops(), "iOS takes none")
+  t1.dispose()
+  let t2 = Tester::tree(fn(_root : view::View) { () }, platform=2)
+  debug_assert(!takes_drops(), "Android takes none")
+  t2.dispose()
+}
+
+test "web_drop: over / left / drop with a pick and no paths reach files_onto and files_into as one batch" {
+  let fld = Field::new()
+  let got_files : signals::Ref[Array[hostapi::Picked]] = ref_new([])
+  let held_log : signals::Ref[Array[String]] = ref_new([])
+  let onto_files : signals::Ref[Array[hostapi::Picked]] = ref_new([])
+  let onto_pick : signals::Ref[Option[Pick]] = ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(a : view::View) {
+        let _ = files_into(a.over_xy(0.0, 0.0).width(100.0).height(40.0), fld, fn(fs : Array[hostapi::Picked]) { got_files.v = fs })
+      })
+      root.box(fn(b : view::View) {
+        let _ = files_onto(
+          b.over_xy(0.0, 100.0).width(100.0).height(40.0),
+          held=fn(at : Option[(Double, Double)]) {
+            held_log.v.push(match at {
+              Some((x, y)) => "over \{x.to_int()},\{y.to_int()}"
+              None => "gone"
+            })
+          },
+          take=fn(_x : Double, _y : Double) { Some(fn(p : Pick) { onto_pick.v = Some(p) }) },
+        )
+      })
+    },
+    w=200.0,
+    h=200.0,
+    platform=4,
+  )
+  t.draw()
+  debug_assert(takes_drops(), "browser takes drops")
+
+  // held over the files_onto box, moved, then gone: told each, as the page says them
+  t.hold_files(Some((20.0, 110.0)))
+  t.draw()
+  t.hold_files(Some((30.0, 120.0)))
+  t.draw()
+  t.hold_files(None)
+  t.draw()
+  debug_assert(held_log.v.length() == 3, "held told thrice: \{held_log.v.length()}")
+  debug_assert(held_log.v[0] == "over 20,110" && held_log.v[1] == "over 30,120" && held_log.v[2] == "gone", "held told where, then gone")
+
+  // a batch let go on files_into, no paths (the browser says none): all of it given at once
+  t.drop_files(20.0, 20.0, [("a.txt", "hi".to_bytes()), ("empty.txt", "".to_bytes()), ("b.bin", "xyz".to_bytes())])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(got_files.v.length() == 3, "files_into got the whole batch: \{got_files.v.length()}")
+  debug_assert(got_files.v[0].name == "a.txt" && got_files.v[0].bytes.length() == 2, "first file")
+  debug_assert(got_files.v[1].name == "empty.txt" && got_files.v[1].bytes.length() == 0, "an empty file kept")
+  debug_assert(got_files.v[2].name == "b.bin" && got_files.v[2].bytes.length() == 3, "last file")
+
+  // a batch let go on files_onto: its pick read as a pick's
+  t.drop_files(20.0, 110.0, [("c.png", "png".to_bytes()), ("d.png", "pngd".to_bytes())])
+  t.draw()
+  t.frame(ms=16.0)
+  match onto_pick.v {
+    Some(p) =>
+    match p.files() {
+      Some(fs) => onto_files.v = fs
+      None => ()
+    }
+    None => debug_assert(false, "files_onto took the drop")
+  }
+  debug_assert(onto_files.v.length() == 2, "files_onto pick read both: \{onto_files.v.length()}")
+  debug_assert(onto_files.v[0].name == "c.png" && onto_files.v[1].bytes.length() == 4, "files_onto names and bytes")
+
+  // let go where nothing takes files: let go unread
+  let asks = t.fake.pick_asks.length()
+  t.drop_files(150.0, 180.0, [("stray.txt", "s".to_bytes())])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(t.fake.pick_asks.length() == asks + 1, "the stray drop's pick made")
+  debug_assert(t.fake.pick_asks[asks].taken, "a drop nothing took is let go (forget_dropped)")
+  t.dispose()
+}
+
+test "web_drop: files_into's box gone while a drop is read lets go of what the host held of it" {
+  let fld = Field::new()
+  let shown = signals::signal(true)
+  let got : signals::Ref[Int] = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { shown.get() }, fn(s : view::View) {
+        let _ = files_into(s.over_xy(0.0, 0.0).width(100.0).height(40.0), fld, fn(fs : Array[hostapi::Picked]) { got.v = got.v + fs.length() })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    platform=4,
+  )
+  t.draw()
+  t.picks_by_hand()
+  t.drop_files(20.0, 20.0, [("big.mov", "x".to_bytes()), ("small.txt", "s".to_bytes())])
+  t.draw()
+  let id = t.fake.pick_asks.length()
+  // (what the host gives once it has read them: a held big file and a held small one, as a browser's over 16 MiB is)
+  t.picks_held([("big.mov", "bigbytes".to_bytes(), ""), ("small.txt", "s".to_bytes(), "")])
+  shown.set(false)
+  t.draw()
+  t.pick_answer(id)
+  t.frame(ms=16.0)
+  t.draw()
+  debug_assert(got.v == 0, "a gone box takes nothing")
+  let released = t.picked_release_calls()
+  debug_assert(released.length() == 2 && released.contains(1) && released.contains(2), "both held files let go: \{released.length()}")
+  t.dispose()
+}
