@@ -1702,6 +1702,10 @@ fn pointed_edits(f : () -> Unit) -> Unit {
     let (st, words, anchor, caret, before_spans) = e
     if st.text == words && spans_eq(st.spans, before_spans) {
       st.typed_told(words, anchor, caret, before_spans, [], FieldEditBy::Pointed)
+    } else {
+      // (its words changed by the pointer (what was composed put in as it pressed): told as they changed, its
+      // selection moved after that told now, Field::selection)
+      st.selection_told()
     }
   }
 }
@@ -1786,6 +1790,27 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
 ///|
 /// Flush any selection/handle move deferred from intermediate batched touch samples (`more=true`).
 fn flush_deferred_sel_moves() -> Unit {
+  let told = sel_move_deferred.v || tree_field_pending_move.v is Some(_)
+  flush_deferred_sel_moves_now()
+  // (the selections those moves put where they are followed, Field::selection: they are no event's, pointed_edits)
+  if told {
+    editors_selection_told()
+  }
+}
+
+///|
+/// Each field's selection told where it is followed (EditorState::selection_told): what moved it no event's.
+fn editors_selection_told() -> Unit {
+  let editors = g().editors
+  for i in 0..<editors.slot_len() {
+    if editors.slot_live(i) {
+      editors.slot_val(i).selection_told()
+    }
+  }
+}
+
+///|
+fn flush_deferred_sel_moves_now() -> Unit {
   if sel_move_deferred.v {
     sel_move_deferred.v = false
     let c = g()
@@ -3429,6 +3454,8 @@ fn float_caret(c : Ctx, st : EditorState, kind : Int, x : Double, y : Double, t 
   }
   f.follow(tl, x, y, x0=st.float_x0(tl))
   place_caret(st, st.ox + f.x, st.oy + f.y, t)
+  // (no pointer's, no typing's: its caret told where it is followed here, Field::selection)
+  st.selection_told()
 }
 
 ///|

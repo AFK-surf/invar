@@ -1,0 +1,133 @@
+import "signals"
+import "ui"
+import "view"
+
+// With motion reduced, a way is there at once (what moves or sizes anything, and by default every way); an opacity's
+// or a colour's that says so (`reduced_fade_ms`) keeps a short fade instead.
+
+///|
+fn rf_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_reduced_fade_test: " + msg)
+  }
+}
+
+///|
+test "reduced_fade: by default a way is there at once with motion reduced, whatever spec" {
+  ui::set_reduced_motion(Some(true))
+  let w = Way::new(0.0)
+  w.go(1.0, spring(), at=1000.0)
+  rf_assert(!w.goes_at(1000.0) && w.value_at(1000.0) == 1.0, "a spring there at once")
+  rf_assert(w.ends_at() == -1.0, "no end: never set out")
+  let t = Way::new(0.0)
+  t.go(1.0, tween(300.0, ease=.Out), at=1000.0)
+  rf_assert(!t.goes_at(1000.0) && t.value_at(1000.0) == 1.0, "a tween there at once")
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "reduced_fade: an opacity's way said to fade keeps that short a fade with motion reduced, eased out" {
+  ui::set_reduced_motion(Some(true))
+  let w = Way::new(0.0)
+  // (a slow spring said: its length ignored, the short fade's taken)
+  w.go(1.0, spring(stiffness=50.0), at=1000.0, velocity=40.0, reduced_fade_ms=reduced_fade)
+  rf_assert(w.goes_at(1000.0) && w.ends_at() == 1100.0, "a 100ms fade: ends at \{w.ends_at()}")
+  let mid = w.value_at(1050.0)
+  rf_assert(mid > 0.5 && mid < 1.0, "half way through, eased out past half: \{mid}")
+  rf_assert(w.value_at(1000.0) == 0.0, "from where it was")
+  rf_assert(w.value_at(1100.0) == 1.0 && !w.goes_at(1100.0), "there at its end")
+  // (none, or none to speak of: at once still)
+  let z = Way::new(0.0)
+  z.go(1.0, spring(), at=1000.0, reduced_fade_ms=0.0)
+  rf_assert(!z.goes_at(1000.0) && z.value_at(1000.0) == 1.0, "a 0ms fade: at once")
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "reduced_fade: with motion not reduced, the way goes by its spec, the fade said or not" {
+  ui::set_reduced_motion(Some(false))
+  let a = Way::new(0.0)
+  a.go(1.0, tween(300.0, ease=.Linear), at=0.0, reduced_fade_ms=reduced_fade)
+  let b = Way::new(0.0)
+  b.go(1.0, tween(300.0, ease=.Linear), at=0.0)
+  rf_assert(a.ends_at() == 300.0 && b.ends_at() == 300.0, "both its own 300ms")
+  rf_assert(a.value_at(150.0) == b.value_at(150.0), "the same way: \{a.value_at(150.0)} vs \{b.value_at(150.0)}")
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "reduced_fade: hover_fade at once by default with motion reduced, a short fade where said" {
+  ui::set_reduced_motion(Some(true))
+  let active = signals::signal(false)
+  let plain : signals::Ref[Double] = signals::ref_new(0.0)
+  let faded : signals::Ref[Double] = signals::ref_new(0.0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(b : view::View) -> Unit {
+      let p1 = hover_fade(b, fn() -> Bool { active.get() }, duration_ms=300.0)
+      let p2 = hover_fade(b, fn() -> Bool { active.get() }, duration_ms=300.0, reduced_fade_ms=reduced_fade)
+      b.alpha(fn() -> Double {
+        plain.v = p1()
+        faded.v = p2()
+        1.0
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  rf_assert(plain.v == 0.0 && faded.v == 0.0, "both off at first")
+  active.set(true)
+  t.draw()
+  t.run_for(40.0)
+  rf_assert(plain.v == 1.0, "plain: there at once: \{plain.v}")
+  rf_assert(faded.v > 0.05 && faded.v < 1.0, "said to fade: mid-fade 40ms in: \{faded.v}")
+  t.run_for(80.0)
+  rf_assert(faded.v == 1.0, "said to fade: there after 100ms: \{faded.v}")
+  t.assert_idle()
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "reduced_fade: no fade for an endless length, nor for a way already where it goes" {
+  ui::set_reduced_motion(Some(true))
+  let inf = Way::new(0.0)
+  inf.go(1.0, spring(), at=1000.0, reduced_fade_ms=Double::from_bits(0x7ff0000000000000L))
+  rf_assert(!inf.goes_at(1000.0) && inf.value_at(1000.0) == 1.0, "an endless fade: at once")
+  let nan = Way::new(0.0)
+  nan.go(1.0, spring(), at=1000.0, reduced_fade_ms=Double::from_bits(0x7ff8000000000000L))
+  rf_assert(!nan.goes_at(1000.0) && nan.value_at(1000.0) == 1.0, "a NaN fade: at once")
+  // (where it goes already, told a speed: nothing to fade, no frames kept going for it)
+  let here = Way::new(1.0)
+  here.go(1.0, spring(), at=1000.0, velocity=30.0, reduced_fade_ms=reduced_fade)
+  rf_assert(!here.goes_at(1000.0) && here.ends_at() == -1.0, "already there: at once, not a 100ms idle fade")
+  ui::set_reduced_motion(None)
+}
+
+///|
+test "reduced_fade: hover_fade_keyed takes the short fade where said" {
+  ui::set_reduced_motion(Some(true))
+  let active = signals::signal(false)
+  let faded : signals::Ref[Double] = signals::ref_new(0.0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    root.box(fn(b : view::View) -> Unit {
+      let p = hover_fade_keyed(b, fn() -> String { "row" }, fn() -> Bool { active.get() }, reduced_fade_ms=reduced_fade)
+      b.alpha(fn() -> Double {
+        faded.v = p()
+        1.0
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  active.set(true)
+  t.draw()
+  t.run_for(40.0)
+  rf_assert(faded.v > 0.05 && faded.v < 1.0, "mid-fade 40ms in: \{faded.v}")
+  t.run_for(80.0)
+  rf_assert(faded.v == 1.0, "there after 100ms: \{faded.v}")
+  t.assert_idle()
+  t.dispose()
+  ui::set_reduced_motion(None)
+}

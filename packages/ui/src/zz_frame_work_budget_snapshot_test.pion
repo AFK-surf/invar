@@ -1,0 +1,109 @@
+// The per-frame work budget as one snapshot (frame_work_budget), set in a scope and given back
+// (with_frame_work_budget), and said anew while a frame runs: its deadline moved at once.
+
+import "signals"
+import "view"
+
+///|
+fn fwb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_frame_work_budget_snapshot_test: " + msg)
+  }
+}
+
+///|
+fn fwb(ms : Double, msgs : Int, bytes : Int) -> FrameWorkBudget {
+  FrameWorkBudget::{ ms, max_msgs: msgs, max_bytes: bytes }
+}
+
+///|
+test "frame_work_budget: one snapshot of what set_frame_work_budget said, nothing negative kept" {
+  set_frame_work_budget(0.0)
+  fwb_assert(frame_work_budget() == fwb(0.0, 0, 0), "off by default")
+  set_frame_work_budget(5.0, max_msgs=3, max_bytes=-2)
+  fwb_assert(frame_work_budget() == fwb(5.0, 3, 0), "ms and count kept, a negative byte cap none")
+  set_frame_work_budget(-1.0, max_bytes=4096)
+  fwb_assert(frame_work_budget() == fwb(0.0, 0, 4096), "no ms, the byte cap alone")
+  set_frame_work_budget(0.0)
+  fwb_assert(frame_work_budget() == fwb(0.0, 0, 0), "off again")
+}
+
+///|
+test "with_frame_work_budget: nested scopes each give back their outer one's, and its answer through" {
+  set_frame_work_budget(4.0, max_msgs=2)
+  let got = with_frame_work_budget(8.0, fn() {
+    fwb_assert(frame_work_budget() == fwb(8.0, 0, 0), "the outer scope's")
+    let inner = with_frame_work_budget(0.0, max_msgs=5, fn() {
+      fwb_assert(frame_work_budget() == fwb(0.0, 5, 0), "the inner scope's")
+      7
+    })
+    fwb_assert(frame_work_budget() == fwb(8.0, 0, 0), "the outer scope's back")
+    inner + 1
+  })
+  fwb_assert(got == 8, "its answer through: \{got}")
+  fwb_assert(frame_work_budget() == fwb(4.0, 2, 0), "what was set before back")
+  set_frame_work_budget(0.0)
+}
+
+///|
+/// A tree under a `ms` budget on a fake clock, each `chan` message taking 6ms and running `each` before it is counted.
+fn fwb_tree(now_ms : signals::Ref[Double], ms : Double, chan : String, seen : Array[String], each : (String) -> Unit) -> Tester {
+  set_work_clock(Some(fn() { now_ms.v }))
+  on_message(chan, fn(json, _) {
+    now_ms.v = now_ms.v + 6.0
+    each(json)
+    seen.push(json)
+  })
+  Tester::tree(
+    fn(root : view::View) { root.box(fn(b) { b.words("budget") |> ignore }) |> ignore },
+    begun=fn() { set_frame_work_budget(ms) },
+  )
+}
+
+///|
+test "set_frame_work_budget in a frame: no budget lets the rest of the frame's messages run" {
+  let now_ms = signals::ref_new(100.0)
+  let seen : Array[String] = []
+  let t = fwb_tree(now_ms, 4.0, "fwb_off", seen, fn(json) {
+    if json == "m1" {
+      fwb_assert(frame_budget_exceeded(), "6ms past a 4ms budget: exceeded")
+      set_frame_work_budget(0.0)
+      fwb_assert(!frame_budget_exceeded(), "no budget: never exceeded")
+    }
+  })
+  t.post("fwb_off", "m1")
+  t.post("fwb_off", "m2")
+  t.post("fwb_off", "m3")
+  t.frame()
+  fwb_assert(seen.length() == 3, "all three in the first frame: \{seen.length()}")
+  set_frame_work_budget(0.0)
+  set_work_clock(None)
+  t.dispose()
+}
+
+///|
+test "set_frame_work_budget in a frame: a tighter budget counts from where the frame began" {
+  let now_ms = signals::ref_new(100.0)
+  let seen : Array[String] = []
+  let t = fwb_tree(now_ms, 100.0, "fwb_tight", seen, fn(json) {
+    if json == "m1" {
+      fwb_assert(!frame_budget_exceeded(), "6ms of 100ms: not exceeded")
+      // (a scope's tighter budget: exceeded in it, given back after it)
+      let inside = with_frame_work_budget(1.0, fn() { frame_budget_exceeded() })
+      fwb_assert(inside, "6ms past a 1ms scope's budget: exceeded in it")
+      fwb_assert(!frame_budget_exceeded(), "the 100ms budget back after the scope")
+      set_frame_work_budget(4.0)
+      fwb_assert(frame_budget_exceeded(), "6ms past 4ms counted from the frame's start: exceeded at once")
+    }
+  })
+  t.post("fwb_tight", "m1")
+  t.post("fwb_tight", "m2")
+  t.post("fwb_tight", "m3")
+  t.frame()
+  fwb_assert(seen.length() == 1 && seen[0] == "m1", "only m1 in the first frame: \{seen.length()}")
+  t.frame()
+  fwb_assert(seen.length() == 2 && seen[1] == "m2", "m2 in the next: \{seen.length()}")
+  set_frame_work_budget(0.0)
+  set_work_clock(None)
+  t.dispose()
+}

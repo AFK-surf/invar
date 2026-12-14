@@ -191,6 +191,8 @@ pub struct EditorState {
   priv mut said_composed : Option[signals::Signal[String]]
   priv mut said_composing : Option[signals::Signal[Bool]]
   priv mut said_spans : Option[signals::Signal[Array[AtomicSpan]]]
+  // (its selection followed, made as it is first read: Field::selection; none read, none made)
+  priv mut said_selection : Option[signals::Signal[(Int, Int)]]
   priv mut spans : Array[AtomicSpan]
   priv mut last_raw_off : Int
   priv pending_edit_ops : Array[(Int, Int, String)]

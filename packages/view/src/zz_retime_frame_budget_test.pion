@@ -1,0 +1,36 @@
+// A running frame's budget said anew (Tree::retime_frame_budget): its deadline moved, the turn to hydrate let go
+// where no deadline is left, and none held without one (Tree::frame_hydration_blocked).
+
+///|
+fn rtb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_retime_frame_budget_test: " + msg)
+  }
+}
+
+///|
+test "retime_frame_budget: no deadline left lets go of the turn to hydrate, a deadline moved keeps the frame" {
+  let tree = Tree::new(fn(root : View) { root.width(Is(Some(100.0))) |> ignore })
+  tree.frame(200.0, 100.0, now=0.0)
+  let now = [100.0]
+  let clock = fn() { now[0] }
+  tree.begin_frame_budget(110.0, clock)
+  let seq = tree.frame_seq()
+  // (a list holding the turn to hydrate this frame)
+  tree.frame_hydration_owner = 7
+  rtb_assert(tree.frame_hydration_blocked(3), "another list waits its turn under a deadline")
+  rtb_assert(!tree.frame_hydration_blocked(7), "the one holding it does not")
+  // (the deadline moved earlier, past now: exceeded at once, the frame still the same)
+  tree.retime_frame_budget(90.0, clock)
+  rtb_assert(tree.frame_budget_exceeded() && tree.frame_seq() == seq, "exceeded at once, same frame")
+  rtb_assert(tree.frame_hydration_owner == 7, "the turn kept while a deadline stands")
+  // (no deadline left: the turn let go, nothing blocked)
+  tree.retime_frame_budget(-1.0, clock)
+  rtb_assert(!tree.frame_budget_active() && !tree.frame_budget_exceeded(), "no deadline")
+  rtb_assert(tree.frame_hydration_owner == -1, "the turn let go")
+  rtb_assert(!tree.frame_hydration_blocked(3), "no list waits a turn")
+  // (a turn left over with no deadline (as before a retime let it go): held by none)
+  tree.frame_hydration_owner = 7
+  rtb_assert(!tree.frame_hydration_blocked(3), "no deadline: no turn held")
+  tree.end_frame_budget()
+}

@@ -78,8 +78,10 @@ pub fn NodeWay::end_count(self : NodeWay) -> Int {
 /// `velocity` per second); its end a moment of `n`'s, what reads it told then.
 /// Set `marks_turn=true` only on geometry-driving springs (e.g. `DampedDrag.value`) whose mid-flight C1 reversals
 /// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`.
+/// `reduced_fade_ms`: an opacity's or a colour's way, a fade that long with motion reduced (Way::go's), never one that
+/// moves or sizes anything.
 
-pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, loc~ : String = "") -> Unit {
+pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, reduced_fade_ms? : Double, loc~ : String = "") -> Unit {
   let marks_turn = marks_turn.unwrap_or(false)
   if self.way.target() == to && velocity is Option::None {
     return
@@ -100,7 +102,7 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
     false
   }
   self.stop()
-  self.way.go(to, spec, at=at, velocity?=velocity, loc=loc)
+  self.way.go(to, spec, at=at, velocity?=velocity, reduced_fade_ms?=reduced_fade_ms, loc=loc)
   if reversed {
     n.note_way_reversed(at)
   }
