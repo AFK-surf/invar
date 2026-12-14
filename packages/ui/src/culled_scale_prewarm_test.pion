@@ -1,0 +1,81 @@
+// Rich words culled outside the clip are shaped ahead (words_ahead) only at the size they will be drawn at: while what
+// holds them is drawn grown or shrunk (a `.scale(...)` spring between its ends), the words are laid out at their own
+// size of words and drawn scaled, so shaping them at a passing scale's size makes glyphs no frame will ever draw.
+
+import "hostapi"
+import "signals"
+import "text"
+import "view"
+
+fn csp_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="culled_scale_prewarm_test.pion")
+  }
+}
+
+fn csp_page(root : view::View, k : signals::Signal[Double], rows : Int) -> Unit {
+  root.box(fn(win : view::View) {
+    win.width(Some(320.0)).height(Some(100.0)).clips(true)
+    win.box(fn(panel : view::View) {
+      panel.width(Some(320.0)).scale(fn() { k.get() })
+      let mut i = 0
+      while i < rows {
+        let idx = i
+        panel.box(fn(row : view::View) {
+          row.width(Some(300.0)).height(Some(40.0)).words_runs([text::plain(if idx >= 10 { "Far rich row \{idx}" } else { "Near rich row \{idx}" })], ink=0x222222FFL, look=view::WordsLook::of(15.0, line=22.0))
+          |> ignore
+        })
+        i += 1
+      }
+    })
+  })
+}
+
+test "culled rich words are not shaped ahead at a passing scale's size, and are at rest" {
+  set_view_cull_enabled(true)
+  let k = signals::signal(0.96)
+  let t = Tester::tree(fn(root : view::View) { csp_page(root, k, 24) }, w=320.0, h=120.0, scale=2.0)
+  let h = hostapi::host()
+  let orig_shape = h.shape
+  let shaped : Array[(String, Double)] = []
+  h.shape = fn(s : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    shaped.push((s, size))
+    orig_shape(s, size, weight, style, out)
+  }
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let culled_at = fn(size : Double) -> Int {
+    let mut n = 0
+    for e in shaped {
+      // (rows 10.. lie wholly below the 100pt window at either scale)
+      if e.0.contains("Far rich row") && (e.1 - size).abs() < 1.0e-6 {
+        n += 1
+      }
+    }
+    n
+  }
+  // 1. drawn at 0.96 (a spring between its ends): nothing culled shaped at 0.96 x 15pt
+  let mut f = 0
+  while f < 4 {
+    k.set(0.96 - f.to_double() * 0.003)
+    t.frame(ms=16.0)
+    f += 1
+  }
+  let mut transient = 0
+  for e in shaped {
+    if e.0.contains("Far rich row") && (e.1 - 15.0).abs() > 1.0e-6 {
+      transient += 1
+    }
+  }
+  csp_check(transient == 0, "culled rich rows must not be shaped at a passing scale's size, got \{transient} shapes")
+  // 2. at rest (1.0): culled rows shaped ahead at their own size
+  shaped.clear()
+  k.set(1.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let warm = culled_at(15.0)
+  fake_ahead.v = Option::None
+  h.shape = orig_shape
+  t.dispose()
+  csp_check(warm > 0, "culled rich rows must be shaped ahead at rest at 15pt, got \{warm}")
+}

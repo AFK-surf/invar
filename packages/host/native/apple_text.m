@@ -207,14 +207,19 @@ static void ahead_forget(void);
 #define MB_FACE_TRY 7
 static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
-// The fonts asked for (font_entry_for), a flat table of every size, weight and style asked since the faces last changed
+// The fonts asked for (font_entry_for), a flat table of the sizes, weights and styles asked since the faces last changed
 // (the one asked last first: most calls): each its font, its metrics (mb_host_font_metrics) once measured, and the
 // attributes a line is shaped and drawn with in it (line_attrs_for), by flags (1: no ligatures, 2: said to be English),
-// each built once. Only the frames' thread's; an entry's pointer is not kept past the next call (the table grows by
-// realloc), its font and attributes are (Core Foundation's, on the heap).
+// each built once. At most FONT_CACHE_CAP of them (far more than a screen's sizes: a scale between its ends asked of
+// every size would otherwise keep each passing size's font and its Core Text tables for good), the one used longest ago
+// let go to make room for another. Only the frames' thread's; an entry's pointer is not kept past the next call (the
+// table grows by realloc, an entry is let go and its slot taken), its font and attributes are where retained (Core
+// Foundation's, on the heap: what is drawn ahead holds its attributes itself, MBAhead's attrs).
+#define FONT_CACHE_CAP 256
 typedef struct {
   double size;
   int weight, style;
+  uint64_t used;  // when last asked (font_tick, 64 bits: never wraps): the least recently used let go first
   CTFontRef font;
   double metrics[6];
   uint8_t metrics_ready;
@@ -225,16 +230,32 @@ typedef struct {
 } font_entry;
 static font_entry *font_cache;
 static int n_fonts, cap_fonts, last_font_idx = -1;
+static uint64_t font_tick;
+static int fonts_made;  // fonts made (make_font) since the start: a test's count of what was made again
+
+// an entry's font and attributes let go of (it is then empty)
+static void font_entry_release(font_entry *e) {
+  for (int j = 0; j < 4; j++) {
+    if (e->line_attrs[j]) CFRelease(e->line_attrs[j]);
+    e->line_attrs[j] = NULL;
+  }
+  if (e->font) CFRelease(e->font);
+  e->font = NULL;
+}
 
 static void font_cache_clear(void) {
-  for (int i = 0; i < n_fonts; i++) {
-    for (int j = 0; j < 4; j++) {
-      if (font_cache[i].line_attrs[j]) CFRelease(font_cache[i].line_attrs[j]);
-    }
-    if (font_cache[i].font) CFRelease(font_cache[i].font);
-  }
+  for (int i = 0; i < n_fonts; i++) font_entry_release(&font_cache[i]);
   n_fonts = 0;
   last_font_idx = -1;
+  font_tick = 0;
+}
+
+// the table and its room let go of (no window shown: mb_text_trim)
+static void font_cache_free(void) {
+  font_cache_clear();
+  free(font_cache);
+  font_cache = NULL;
+  cap_fonts = 0;
 }
 static void bmp_forget_face(int32_t face);
 static void bmp_invalidate_ascii_nom(void);
@@ -537,27 +558,45 @@ static CTFontRef make_font(double size, int weight, int style) {
 static font_entry *font_entry_for(double size, int weight, int style) {
   if (last_font_idx >= 0) {
     font_entry *e = &font_cache[last_font_idx];
-    if (same_size(e->size, size) && e->weight == weight && e->style == style) return e;
+    if (same_size(e->size, size) && e->weight == weight && e->style == style) {
+      e->used = ++font_tick;
+      return e;
+    }
   }
   for (int i = 0; i < n_fonts; i++) {
     font_entry *e = &font_cache[i];
     if (same_size(e->size, size) && e->weight == weight && e->style == style) {
       last_font_idx = i;
+      e->used = ++font_tick;
       return e;
     }
   }
-  if (n_fonts == cap_fonts) {
-    int ncap = cap_fonts ? cap_fonts * 2 : 32;
-    font_cache = realloc(font_cache, sizeof(font_entry) * (size_t)ncap);
-    cap_fonts = ncap;
+  int at;
+  if (n_fonts < FONT_CACHE_CAP) {
+    if (n_fonts == cap_fonts) {
+      int ncap = cap_fonts ? cap_fonts * 2 : 32;
+      if (ncap > FONT_CACHE_CAP) ncap = FONT_CACHE_CAP;
+      font_cache = realloc(font_cache, sizeof(font_entry) * (size_t)ncap);
+      cap_fonts = ncap;
+    }
+    at = n_fonts++;
+  } else {
+    // (full: the one used longest ago let go, its slot taken; a scan only where a font is made, dearer by far)
+    at = 0;
+    for (int i = 1; i < n_fonts; i++) {
+      if (font_cache[i].used < font_cache[at].used) at = i;
+    }
+    font_entry_release(&font_cache[at]);
   }
-  font_entry *e = &font_cache[n_fonts];
+  font_entry *e = &font_cache[at];
   memset(e, 0, sizeof *e);
   e->size = size;
   e->weight = weight;
   e->style = style;
+  e->used = ++font_tick;
   e->font = make_font(size, weight, style);
-  last_font_idx = n_fonts++;
+  fonts_made++;
+  last_font_idx = at;
   return e;
 }
 
@@ -698,10 +737,14 @@ static int intern(NSString *cluster, double size, int weight, int style) {
 
 // The keys of single-unit BMP clusters (dx == 0), per font, in a 2-level paged table (256 pages of 256 ints,
 // allocated on demand), found without building a string for the cluster and its key; and the font's nominal advances
-// of printable ASCII (ascii_nom, NAN where the font has no glyph), measured once (bmp_ascii_nom).
+// of printable ASCII (ascii_nom, NAN where the font has no glyph), measured once (bmp_ascii_nom). At most BMP_CACHE_CAP
+// fonts' (the one used longest ago let go, its pages freed: what they held is in `keys` still, found again by its
+// string), the table grown by doubling. Its entries' pointers are not kept past the next bmp_for.
+#define BMP_CACHE_CAP 256
 typedef struct {
   double size;
   int weight, style;
+  uint64_t used;  // when last asked (bmp_tick)
   int *pages[256];
   uint8_t ascii_nom_ready;
   uint8_t kern_mode;         // 0: unprobed, 1: half-kern split, 2: next_x, 3: fallback
@@ -712,7 +755,26 @@ typedef struct {
   double ascii_nom[128];
 } bmp_keys;
 static bmp_keys *bmp_cache;
-static int n_bmp, last_bmp = -1;
+static int n_bmp, cap_bmp, last_bmp = -1;
+static uint64_t bmp_tick;
+
+static void bmp_entry_release(bmp_keys *b) {
+  for (int p = 0; p < 256; p++) {
+    free(b->pages[p]);
+    b->pages[p] = NULL;
+  }
+}
+
+// every font's paged keys let go of, and the table's room
+static void bmp_cache_free(void) {
+  for (int i = 0; i < n_bmp; i++) bmp_entry_release(&bmp_cache[i]);
+  free(bmp_cache);
+  bmp_cache = NULL;
+  n_bmp = 0;
+  cap_bmp = 0;
+  last_bmp = -1;
+  bmp_tick = 0;
+}
 
 static void bmp_invalidate_ascii_nom(void) {
   for (int i = 0; i < n_bmp; i++) {
@@ -766,16 +828,36 @@ static const double *bmp_ascii_nom(bmp_keys *bk, CTFontRef f) {
 static bmp_keys *bmp_for(double size, int weight, int style) {
   if (last_bmp >= 0) {
     bmp_keys *b = &bmp_cache[last_bmp];
-    if (b->size == size && b->weight == weight && b->style == style) return b;
+    if (b->size == size && b->weight == weight && b->style == style) {
+      b->used = ++bmp_tick;
+      return b;
+    }
   }
   for (int i = 0; i < n_bmp; i++) {
     if (bmp_cache[i].size == size && bmp_cache[i].weight == weight && bmp_cache[i].style == style) {
       last_bmp = i;
+      bmp_cache[i].used = ++bmp_tick;
       return &bmp_cache[i];
     }
   }
-  bmp_cache = realloc(bmp_cache, sizeof(bmp_keys) * (size_t)(n_bmp + 1));
-  bmp_keys *b = &bmp_cache[n_bmp];
+  int at;
+  if (n_bmp < BMP_CACHE_CAP) {
+    if (n_bmp == cap_bmp) {
+      int ncap = cap_bmp ? cap_bmp * 2 : 16;
+      if (ncap > BMP_CACHE_CAP) ncap = BMP_CACHE_CAP;
+      bmp_cache = realloc(bmp_cache, sizeof(bmp_keys) * (size_t)ncap);
+      cap_bmp = ncap;
+    }
+    at = n_bmp++;
+  } else {
+    at = 0;
+    for (int i = 1; i < n_bmp; i++) {
+      if (bmp_cache[i].used < bmp_cache[at].used) at = i;
+    }
+    bmp_entry_release(&bmp_cache[at]);
+  }
+  bmp_keys *b = &bmp_cache[at];
+  b->used = ++bmp_tick;
   b->size = size;
   b->weight = weight;
   b->style = style;
@@ -785,7 +867,7 @@ static bmp_keys *bmp_for(double size, int weight, int style) {
   b->mono_ascii_state = 0;
   b->shape_calls = 0;
   b->mono_adv = 0.0;
-  last_bmp = n_bmp++;
+  last_bmp = at;
   return b;
 }
 
@@ -1789,13 +1871,9 @@ static void keys_sweep(void) {
     cap_fg_pending = 0;
   }
   n_fg_pending = 0;
-  for (int i = 0; i < n_bmp; i++) {
-    for (int p = 0; p < 256; p++) free(bmp_cache[i].pages[p]);
-  }
-  free(bmp_cache);
-  bmp_cache = NULL;
-  n_bmp = 0;
-  last_bmp = -1;
+  bmp_cache_free();
+  // (the fonts too: each passing size's Core Text tables let go with the keys shaped in it; made again as asked)
+  font_cache_clear();
   held = nil;
   held_key = -1;
   generation++;
@@ -1806,6 +1884,8 @@ static void keys_sweep(void) {
 // the app's first frame after drops what it shaped and placed before it draws (text.pion text_arrive). Called outside
 // any frame: nothing drawn by a key made before is drawn again before the generation is read.
 void mb_text_trim(void) {
+  // (the fonts and their Core Text tables let go of whatever was asked: no key is made of them, the generation as it is)
+  font_cache_free();
   // (none made since it was last let go of: the generation as it is, nothing the app placed dropped again)
   if (n_entries == 0 && n_bmp == 0) return;
   keys_stale = 1;

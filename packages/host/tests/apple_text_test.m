@@ -1321,8 +1321,8 @@ static void font_table(void) {
     CHECK(0, "no face for slot 1");
   }
 
-  // mb_text_trim: fonts asked since it last let go make nothing for it to let go (the generation as it is), and the
-  // table outlives it
+  // mb_text_trim: fonts asked since it last let go make no keys for it to let go (the generation as it is); the fonts
+  // and their Core Text tables are let go of all the same (no window shown), made again as asked
   mb_host_atlas_generation();
   mb_text_trim();
   int g0 = mb_host_atlas_generation();
@@ -1335,7 +1335,8 @@ static void font_table(void) {
   mb_text_trim();
   CHECK(mb_host_atlas_generation() == g0, "mb_text_trim moved the generation after only fonts were asked");
   CHECK(n_bmp == 0 && bmp_cache == NULL, "mb_text_trim: paged keys made by fonts alone (%d)", n_bmp);
-  CHECK(n_fonts == kept && kept >= 4, "mb_text_trim let go of the fonts (%d of %d)", n_fonts, kept);
+  CHECK(kept >= 4 && n_fonts == 0 && font_cache == NULL && last_font_idx == -1, "mb_text_trim kept %d of %d fonts",
+        n_fonts, kept);
   if (failed == f0) printf("font_table: ok\n");
 }
 
@@ -1628,6 +1629,78 @@ static void trimmed_room(void) {
   if (failed == f0) printf("trimmed_room: ok (%d pictures)\n", n);
 }
 
+// The fonts' and the paged keys' tables are bounded (FONT_CACHE_CAP, BMP_CACHE_CAP): a scale between its ends asking
+// a thousand passing sizes keeps no more than the caps, as many after 1000 sizes as after 300; a size let go and
+// asked again is shaped, measured and drawn to the bit as it was first; a screen's sizes asked over and over are
+// all kept (no font made again); mb_text_trim lets go of all three tables.
+static void bounded_tables(void) {
+  int f0 = failed;
+  mb_host_atlas_generation();
+  mb_text_trim();
+  mb_host_atlas_generation();
+  NSString *label = @"Preview 预览 0.96";
+  // (the first size, shaped, measured and drawn before it is let go)
+  double first_out[4 * 32], first_m[6];
+  int first_k = shape_at(label, 13.0, 400, 0, first_out, 32);
+  mb_host_font_metrics(13.0, 400, 0, first_m);
+  double first_cap = mb_host_font_cap_height(13.0, 400, 0);
+  MBDrawn *first_d = draw_cluster_cached(@"预", 13.0, 400, 0, 0, 0, text_scale);
+  int at200_f = -1, at200_b = -1;
+  for (int i = 1; i <= 1000; i++) {
+    double sz = 13.0 + i * 0.003;
+    double out[4 * 32], m[6];
+    shape_at(label, sz, 400, 0, out, 32);
+    mb_host_font_metrics(sz, 400, 0, m);
+    mb_host_font_cap_height(sz, 400, 0);
+    CHECK(n_fonts <= FONT_CACHE_CAP && n_bmp <= BMP_CACHE_CAP && cap_fonts <= FONT_CACHE_CAP && cap_bmp <= BMP_CACHE_CAP,
+          "size %d: %d fonts, %d paged (room %d, %d)", i, n_fonts, n_bmp, cap_fonts, cap_bmp);
+    if (i == 300) at200_f = n_fonts, at200_b = n_bmp;
+  }
+  CHECK(at200_f == FONT_CACHE_CAP && at200_b == BMP_CACHE_CAP, "after 300 sizes: %d fonts, %d paged", at200_f, at200_b);
+  CHECK(n_fonts == at200_f && n_bmp == at200_b, "grew past 300 sizes: %d fonts, %d paged", n_fonts, n_bmp);
+  // (13pt long let go: made again, the same to the bit)
+  int made = fonts_made;
+  double again_out[4 * 32], again_m[6];
+  int again_k = shape_at(label, 13.0, 400, 0, again_out, 32);
+  CHECK(fonts_made == made + 1, "13pt made again %d times", fonts_made - made);
+  mb_host_font_metrics(13.0, 400, 0, again_m);
+  CHECK(again_k == first_k && memcmp(again_out, first_out, sizeof(double) * 4 * (size_t)first_k) == 0,
+        "13pt shaped otherwise once let go");
+  CHECK(memcmp(again_m, first_m, sizeof again_m) == 0, "13pt measured otherwise once let go");
+  CHECK(mb_host_font_cap_height(13.0, 400, 0) == first_cap, "13pt cap height otherwise once let go");
+  MBDrawn *again_d = draw_cluster_cached(@"预", 13.0, 400, 0, 0, 0, text_scale);
+  CHECK(first_d.px && again_d.px && drawn_eq(first_d, again_d), "13pt drawn otherwise once let go");
+  // a screen's 16 sizes asked over and over: every one kept, none made again, its paged keys the same
+  static const double ui_sz[16] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 34, 40};
+  int keys0[16];
+  for (int i = 0; i < 16; i++) {
+    double out[4 * 32];
+    shape_at(@"Settings", ui_sz[i], i % 2 ? 600 : 400, 0, out, 32);
+    keys0[i] = (int)out[3];
+  }
+  made = fonts_made;
+  int bmp_made = n_bmp;
+  for (int round_ = 0; round_ < 100; round_++) {
+    for (int i = 0; i < 16; i++) {
+      double out[4 * 32], m[6];
+      shape_at(@"Settings", ui_sz[i], i % 2 ? 600 : 400, 0, out, 32);
+      mb_host_font_metrics(ui_sz[i], i % 2 ? 600 : 400, 0, m);
+      if ((int)out[3] != keys0[i]) {
+        CHECK(0, "%gpt: key otherwise asked again (round %d)", ui_sz[i], round_);
+        break;
+      }
+    }
+  }
+  CHECK(fonts_made == made, "a screen's 16 sizes: %d fonts made again", fonts_made - made);
+  CHECK(n_bmp == bmp_made, "a screen's 16 sizes: paged keys grew %d", n_bmp - bmp_made);
+  // no window shown: the fonts, the paged keys and the keys all let go of
+  mb_text_trim();
+  CHECK(n_fonts == 0 && n_bmp == 0 && n_entries == 0 && font_cache == NULL && bmp_cache == NULL,
+        "mb_text_trim kept %d fonts, %d paged, %d keys", n_fonts, n_bmp, n_entries);
+  mb_host_atlas_generation();
+  if (failed == f0) printf("bounded_tables: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -1653,6 +1726,7 @@ int main(void) {
     smoothed_cover();
     trimmed_room();
     cap_heights();
+    bounded_tables();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");
