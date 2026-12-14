@@ -21,6 +21,8 @@ pub let flag_pending : Int = 32
 let flag_has_child_effect : Int = 64
 let flag_unwatch_after_update : Int = 128
 let flag_dispose_after_update : Int = 256
+// (a computed read while its own update is under way, so its reader got its old value: see `retell_mid_update_readers`)
+let flag_read_mid_update : Int = 512
 
 let kind_signal : Int = 0
 let kind_computed : Int = 1
@@ -205,6 +207,13 @@ fn NodeSlot::add_flags(self : NodeSlot, v : Int) -> Unit {
 
 fn NodeSlot::clear_flags(self : NodeSlot, v : Int) -> Unit {
   self.meta = self.meta & bit_not64(v.to_int64() & meta_flags_mask)
+}
+
+/// Clear `v` and give back the flags as they were before.
+fn NodeSlot::take_flags(self : NodeSlot, v : Int) -> Int {
+  let meta = self.meta
+  self.meta = meta & bit_not64(v.to_int64() & meta_flags_mask)
+  (meta & meta_flags_mask).to_int()
 }
 
 fn NodeSlot::kind(self : NodeSlot) -> Int {
@@ -923,7 +932,9 @@ fn check_dirty_held(start : Int, start_sub : Int) -> CheckDirty {
     } else if (flags & (flag_mutable | flag_recursed_check)) == (flag_mutable | flag_recursed_check) {
       // A dependency is mid-update on the call stack (e.g. an untracked read of a downstream computed from inside an
       // upstream computed's getter). Do not clear PENDING on `sub` or its ancestors: once that dependency finishes
-      // and changes, shallow_propagate needs PENDING still set on its subscribers to mark them DIRTY.
+      // and changes, shallow_propagate needs PENDING still set on its subscribers to mark them DIRTY. Whoever reads
+      // `sub` now takes what came of that dependency's old value: it is told so it marks them again if it changes.
+      g.nodes[dep].add_flags(flag_read_mid_update)
       recursed = true
     }
     if !dirty {
@@ -1020,6 +1031,67 @@ fn shallow_propagate(start : Int) -> Unit {
   }
   if g.marked_count > 0 {
     run_marked_callbacks()
+  }
+}
+
+/// A computed `c` whose update just changed it, read while that update was under way (`flag_read_mid_update`): what read
+/// it then got its old value, and so did what read those, each of which may have been worked out again and left clean
+/// meanwhile, and so out of reach of shallow_propagate and of propagate, which stop at what is clean or already marked.
+/// Every reader downstream of `c` is marked as a write to `c` would have marked it (its own readers dirty, theirs
+/// pending) whatever it holds now, and every effect or watch among them not yet queued is told. What is on the stack
+/// (flag_recursed_check) is left alone: it reads `c` as it is now. Taken only on this path, never by a plain update.
+fn retell_mid_update_readers(c : Int) -> Unit {
+  // (let go as it was read: nothing reads it)
+  if !g.nodes[c].alive() || g.nodes[c].kind() != kind_computed {
+    return
+  }
+  let subs = g.nodes[c].subs()
+  if subs < 0 || !g.links[subs].alive() {
+    return
+  }
+  let queued_before = g.queued_length
+  let seen : collections::OrderedSet[Int] = collections::ordered_set_new()
+  seen.add(c)
+  // (the readers of `c` first, the whole list before any deeper one: one also reached further down is marked dirty)
+  let stack : Array[Int] = [subs]
+  let mut mark = flag_dirty | flag_pending
+  while stack.length() > 0 {
+    let mut link_id = match stack.pop() {
+      Some(id) => id
+      None => -1
+    }
+    while link_id >= 0 && g.links[link_id].alive() {
+      let sub = g.links[link_id].sub()
+      let next_sub = g.links[link_id].next_sub()
+      if sub >= 0 && g.nodes[sub].alive() && !seen.contains(sub) {
+        seen.add(sub)
+        let slot = g.nodes[sub]
+        let flags = slot.flags()
+        if (flags & flag_recursed_check) == 0 {
+          slot.set_flags(flags | mark)
+          if (flags & flag_watching) != 0 {
+            notify_node(sub)
+          }
+          if (flags & flag_mutable) != 0 && slot.subs() >= 0 && g.links[slot.subs()].alive() {
+            stack.push(slot.subs())
+          }
+        }
+      }
+      link_id = next_sub
+    }
+    mark = flag_pending
+  }
+  if g.marked_count > 0 {
+    run_marked_callbacks()
+  }
+  // (an effect or watch queued here, outside any batch or flush, as by a get on its own: run once what this get brought
+  // up to date has told its readers, as a write would have run it; a batch or a flush under way runs it itself)
+  if g.queued_length > queued_before && g.batch_depth == 0 && g.flushing == 0 {
+    after_computing(fn() {
+      if g.batch_depth == 0 && g.flushing == 0 && g.notify_index < g.queued_length {
+        flush()
+      }
+    })
   }
 }
 

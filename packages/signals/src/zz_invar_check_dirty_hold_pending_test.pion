@@ -68,3 +68,591 @@ test "Watch::changed_now preserves PENDING when dependency is in RECURSED_CHECK"
   debug_assert(v1 == 11, "updated watch read == 11, got \{v1}")
   w.stop()
 }
+
+// A computed read before its own update is done hands out its old value. When that update then changes it, everything
+// that came of the old value (clean or still marked) must be worked out again and every effect or watch on it told.
+
+test "diamond through a shared computed: c1 reads c3 untracked mid-update, c2 and c3 still catch up" {
+  let src = signal(1)
+  let shared = computed(fn(_p : Option[Int]) { src.get() * 2 })
+  let c3_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let peeked : Array[Int] = []
+  let c1 = computed(fn(_p : Option[Int]) {
+    let v = shared.get()
+    match c3_ref.v {
+      Some(c3) => peeked.push(untracked(fn() { c3.get() }))
+      None => ()
+    }
+    v + 1
+  })
+  let c2 = computed(fn(_p : Option[Int]) { shared.get() * 100 + c1.get() })
+  let c3 = computed(fn(_p : Option[Int]) { c2.get() + 1000 })
+  debug_assert(c3.get() == 1203, "initial c3 == 1203, got \{c3.get()}")
+  c3_ref.v = Some(c3)
+
+  src.set(2)
+  let v1 = c1.get()
+  debug_assert(v1 == 5, "c1 == 5, got \{v1}")
+  let v2 = c2.get()
+  debug_assert(v2 == 405, "c2 must see the new c1 and shared (405), got \{v2}")
+  let v3 = c3.get()
+  debug_assert(v3 == 1405, "c3 must see the new c2 (1405), got \{v3}")
+  debug_assert(peeked.length() == 1, "c1 peeked c3 once, got \{peeked.length()}")
+}
+
+test "diamond with a second dirty signal: c2 recomputed mid-update from c1's old value is redone" {
+  let src1 = signal(1)
+  let src2 = signal(1)
+  let c3_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let c1 = computed(fn(_p : Option[Int]) {
+    let v = src1.get()
+    match c3_ref.v {
+      Some(c3) => { let _ = untracked(fn() { c3.get() }) }
+      None => ()
+    }
+    v * 10
+  })
+  let c2 = computed(fn(_p : Option[Int]) { c1.get() + src2.get() * 100 })
+  let c3 = computed(fn(_p : Option[Int]) { c2.get() + 1000 })
+  debug_assert(c3.get() == 1110, "initial c3 == 1110, got \{c3.get()}")
+  c3_ref.v = Some(c3)
+
+  batch(fn() {
+    src1.set(2)
+    src2.set(3)
+    let _ = c1.get()
+  })
+  debug_assert(c1.get() == 20, "c1 == 20, got \{c1.get()}")
+  let v2 = c2.get()
+  debug_assert(v2 == 320, "c2 must see new c1 and src2 (320), got \{v2}")
+  let v3 = c3.get()
+  debug_assert(v3 == 1320, "c3 must see new c2 (1320), got \{v3}")
+}
+
+test "multi-hop: a watch and an effect past c3 are told once c1's mid-update change lands" {
+  let src = signal(1)
+  let shared = computed(fn(_p : Option[Int]) { src.get() * 2 })
+  let c3_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let inner_ref : Ref[Option[Watch]] = ref_new(None)
+  let c1 = computed(fn(_p : Option[Int]) {
+    let v = shared.get()
+    match c3_ref.v {
+      Some(c3) => {
+        let _ = untracked(fn() { c3.get() })
+        // (a watch that reads c3 right here, from inside the update, takes what came of c1's old value)
+        match inner_ref.v {
+          Some(w) => { let _ = w.read(fn() { c3.get() }) }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    v + 1
+  })
+  let c2 = computed(fn(_p : Option[Int]) { shared.get() * 100 + c1.get() })
+  let c3 = computed(fn(_p : Option[Int]) { c2.get() + 1000 })
+  let seen : Array[Int] = []
+  let stop = effect(fn() { seen.push(c3.get()) })
+  let told = ref_new(0)
+  let w = watch(fn() { told.v = told.v + 1 })
+  debug_assert(w.read(fn() { c3.get() }) == 1203, "initial watch read 1203")
+  let inner_told = ref_new(0)
+  let inner = watch(fn() { inner_told.v = inner_told.v + 1 })
+  let _ = inner.read(fn() { c3.get() })
+  c3_ref.v = Some(c3)
+  inner_ref.v = Some(inner)
+
+  batch(fn() {
+    src.set(2)
+    let _ = c1.get()
+  })
+  debug_assert(seen.length() >= 2, "effect re-ran, got \{seen.length()} runs")
+  let last = seen[seen.length() - 1]
+  debug_assert(last == 1405, "effect must end on the final c3 (1405), got \{last}")
+  debug_assert(told.v == 1, "watch must be told once, got \{told.v}")
+  debug_assert(w.read(fn() { c3.get() }) == 1405, "watch reads the final c3 (1405)")
+  debug_assert(inner_told.v >= 1, "the watch that read c3 mid-update must be told, got \{inner_told.v}")
+  debug_assert(inner.read(fn() { c3.get() }) == 1405, "it then reads the final c3 (1405)")
+  stop()
+  w.stop()
+  inner.stop()
+}
+
+test "c1 read mid-update but unchanged: c2 and c3 stay clean, no extra recompute" {
+  let src = signal(1)
+  let shared = computed(fn(_p : Option[Int]) { src.get() * 2 })
+  let c3_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let c2_runs = ref_new(0)
+  let c3_runs = ref_new(0)
+  let c1 = computed(fn(_p : Option[Int]) {
+    let v = shared.get()
+    match c3_ref.v {
+      Some(c3) => { let _ = untracked(fn() { c3.get() }) }
+      None => ()
+    }
+    if v > 0 { 1 } else { 0 }
+  })
+  let c2 = computed(fn(_p : Option[Int]) {
+    c2_runs.v = c2_runs.v + 1
+    shared.get() * 100 + c1.get()
+  })
+  let c3 = computed(fn(_p : Option[Int]) {
+    c3_runs.v = c3_runs.v + 1
+    c2.get() + 1000
+  })
+  let seen : Array[Int] = []
+  let stop = effect(fn() { seen.push(c3.get()) })
+  c3_ref.v = Some(c3)
+  c2_runs.v = 0
+  c3_runs.v = 0
+
+  batch(fn() {
+    src.set(2)
+    debug_assert(c1.get() == 1, "c1 stays 1")
+  })
+  debug_assert(c2.get() == 401, "c2 == 401, got \{c2.get()}")
+  debug_assert(c3.get() == 1401, "c3 == 1401, got \{c3.get()}")
+  debug_assert(c2.get() == 401 && c3.get() == 1401, "reads again give the same")
+  debug_assert(c2_runs.v == 1, "c2 worked out once, got \{c2_runs.v}")
+  debug_assert(c3_runs.v == 1, "c3 worked out once, got \{c3_runs.v}")
+  debug_assert(seen[seen.length() - 1] == 1401, "effect ends on 1401")
+  stop()
+}
+
+test "c1 in a tracked cycle through c3: terminates, unchanged or changed" {
+  let src = signal(1)
+  let c3_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let c1_runs = ref_new(0)
+  let c1 = computed(fn(_p : Option[Int]) {
+    c1_runs.v = c1_runs.v + 1
+    let v = src.get()
+    match c3_ref.v {
+      Some(c3) => { let _ = c3.get() }
+      None => ()
+    }
+    if v > 100 { v } else { 1 }
+  })
+  let c2 = computed(fn(_p : Option[Int]) { c1.get() * 10 })
+  let c3 = computed(fn(_p : Option[Int]) { c2.get() + 1 })
+  debug_assert(c3.get() == 11, "initial c3 == 11")
+  c3_ref.v = Some(c3)
+  // (c1 picks up c3 as a dependency: the cycle c1 -> c2 -> c3 -> c1 now exists)
+  src.set(2)
+  debug_assert(c1.get() == 1, "c1 unchanged at 1")
+  debug_assert(c3.get() == 11, "c3 unchanged at 11")
+  let mut i = 0
+  while i < 3 {
+    src.set(3 + i)
+    debug_assert(c1.get() == 1 && c2.get() == 10 && c3.get() == 11, "cycle with c1 unchanged stays put")
+    i += 1
+  }
+  debug_assert(c1_runs.v < 20, "c1 does not loop, ran \{c1_runs.v} times")
+  src.set(500)
+  debug_assert(c1.get() == 500, "c1 changes to 500")
+  debug_assert(c2.get() == 5000, "c2 catches up to 5000, got \{c2.get()}")
+  debug_assert(c3.get() == 5001, "c3 catches up to 5001, got \{c3.get()}")
+  debug_assert(c1_runs.v < 30, "c1 does not loop, ran \{c1_runs.v} times")
+}
+
+test "a watch that reads c3 mid-update through a held check (c1 never read itself) is told when c1 changes" {
+  let src = signal(1)
+  let c3_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let inner_ref : Ref[Option[Watch]] = ref_new(None)
+  let held : Array[Int] = []
+  let c1 = computed(fn(_p : Option[Int]) {
+    let v = src.get()
+    match (c3_ref.v, inner_ref.v) {
+      (Some(c3), Some(w)) => held.push(untracked(fn() { w.read(fn() { c3.get() }) }))
+      _ => ()
+    }
+    v * 10
+  })
+  let c2 = computed(fn(_p : Option[Int]) { c1.get() + 1 })
+  let c3 = computed(fn(_p : Option[Int]) { c2.get() + 100 })
+  let inner_told = ref_new(0)
+  let inner = watch(fn() { inner_told.v = inner_told.v + 1 })
+  debug_assert(inner.read(fn() { c3.get() }) == 111, "initial c3 == 111")
+  c3_ref.v = Some(c3)
+  inner_ref.v = Some(inner)
+
+  batch(fn() {
+    src.set(2)
+    let _ = c1.get()
+  })
+  // (c2 was only pending as the watch read c3: the check of it found c1 under way and held, handing out the old 111)
+  debug_assert(held.length() == 1 && held[0] == 111, "the read mid-update got the old 111")
+  debug_assert(inner_told.v == 1, "the watch must be told once c1 changes, got \{inner_told.v}")
+  inner_ref.v = None
+  debug_assert(inner.read(fn() { c3.get() }) == 121, "it then reads the final c3 (121)")
+  inner.stop()
+}
+
+// An effect made inside an update and queued by the retell runs even when the get that worked it out is on its own.
+
+fn mid_update_new_effect(lazy : Bool, changed : Bool) -> Unit {
+  let src = signal(1)
+  let armed = ref_new(false)
+  let target : Ref[Option[Computed[Int]]] = ref_new(None)
+  let seen : Array[Int] = []
+  let disposer : Ref[Option[() -> Unit]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let v = src.get()
+    match target.v {
+      Some(t) => if armed.v {
+        armed.v = false
+        disposer.v = Some(effect(fn() { seen.push(t.get()) }))
+      }
+      None => ()
+    }
+    if changed { v } else { 1 }
+  })
+  target.v = Some(c)
+  let stop = if lazy { fn() { } } else { effect(fn() { let _ = c.get() }) }
+  debug_assert(c.get() == 1, "initial")
+  armed.v = true
+  src.set(2)
+  let _ = c.get()
+  let n = seen.length()
+  let before = seen[n - 1]
+  let q = g.queued_length - g.notify_index
+  batch(fn() { })
+  let after = seen[seen.length() - 1]
+  match disposer.v { Some(s) => s() None => () }
+  stop()
+  let expect = if changed { 2 } else { 1 }
+  debug_assert(before == expect && q == 0, "lazy=\{lazy} changed=\{changed} runs=\{n} before=\{before} queued=\{q} after=\{after}")
+}
+
+test "mid-update: a new effect over an unchanged computed is not queued" { mid_update_new_effect(true, false) }
+test "mid-update: a new effect queued under an active flush runs in it" { mid_update_new_effect(false, true) }
+test "mid-update: a new effect queued by a get outside batch and flush runs before the get returns" { mid_update_new_effect(true, true) }
+
+test "mid-update: a nested update of the same computed keeps the outer one under way" {
+  let src = signal(1)
+  let target : Ref[Option[Computed[Int]]] = ref_new(None)
+  let depth = ref_new(0)
+  let seen : Array[Int] = []
+  let disposer : Ref[Option[() -> Unit]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let v = src.get()
+    match target.v {
+      Some(t) => if v == 2 && depth.v == 0 {
+        depth.v = 1
+        t.invalidate()
+        let _ = untracked(fn() { t.get() })
+        disposer.v = Some(effect(fn() { seen.push(t.get()) }))
+        depth.v = 0
+        return 3
+      }
+      None => ()
+    }
+    v
+  })
+  target.v = Some(c)
+  debug_assert(c.get() == 1, "initial")
+  batch(fn() {
+    src.set(2)
+    let _ = c.get()
+  })
+  let final_value = c.get()
+  let delivered = seen[seen.length() - 1]
+  match disposer.v { Some(s) => s() None => () }
+  debug_assert(final_value == 3 && delivered == 3, "final=\{final_value} delivered=\{delivered}")
+}
+
+test "mid-update: a computed let go by its same and its slot reused tells no reader of the new one" {
+  let src = signal(1)
+  let holder : Ref[Option[Computed[Int]]] = ref_new(None)
+  let called = ref_new(0)
+  let w = watch(fn() { called.v = called.v + 1 })
+  let old_id = ref_new(-1)
+  let new_id = ref_new(-1)
+  let c = computed(fn(_p : Option[Int]) {
+    let v = src.get()
+    if v == 2 {
+      match holder.v { Some(t) => { let _ = t.untracked() } None => () }
+    }
+    v
+  }, same=fn(a, b) {
+    match holder.v {
+      Some(t) => {
+        old_id.v = t.state.node_id
+        t.dispose()
+        let other = computed(fn(_p : Option[Int]) { 42 })
+        let _ = w.read(fn() { other.get() })
+        new_id.v = other.state.node_id
+      }
+      None => ()
+    }
+    a == b
+  })
+  holder.v = Some(c)
+  let _ = c.get()
+  batch(fn() {
+    src.set(2)
+    let _ = c.get()
+  })
+  w.stop()
+  debug_assert(old_id.v == new_id.v && called.v == 0, "old=\{old_id.v} new=\{new_id.v} unrelated_watch=\{called.v}")
+}
+
+test "mid-update: outer update ends on its old value after a nested one wrote another: readers get the old value back" {
+  let src = signal(1)
+  let target : Ref[Option[Computed[Int]]] = ref_new(None)
+  let depth = ref_new(0)
+  let seen : Array[Int] = []
+  let disposer : Ref[Option[() -> Unit]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let v = src.get()
+    match target.v {
+      Some(t) => if v == 2 {
+        if depth.v == 1 {
+          // (the nested update: worked out as 2)
+          return 2
+        }
+        depth.v = 1
+        t.invalidate()
+        let _ = untracked(fn() { t.get() })
+        // (made after the nested update: reads its 2)
+        disposer.v = Some(effect(fn() { seen.push(t.get()) }))
+        depth.v = 0
+        // (the outer update ends on the value it started from)
+        return 1
+      }
+      None => ()
+    }
+    1
+  })
+  target.v = Some(c)
+  debug_assert(c.get() == 1, "initial")
+  batch(fn() {
+    src.set(2)
+    let _ = c.get()
+  })
+  let final_value = c.get()
+  debug_assert(seen.length() >= 1 && seen[0] == 2, "the reader first got the nested 2")
+  let delivered = seen[seen.length() - 1]
+  match disposer.v {
+    Some(s) => s()
+    None => ()
+  }
+  debug_assert(final_value == 1 && delivered == 1, "final=\{final_value} delivered=\{delivered}")
+}
+
+// A computed updated again from inside its own update (or its first one) hands that value out before it is done.
+
+fn review_nested_reader(first : Bool, own_update : Bool, outer : Int, inner : Int) -> Unit {
+  let src = signal(1)
+  let target : Ref[Option[Computed[Int]]] = ref_new(None)
+  let running = ref_new(false)
+  let armed = ref_new(first)
+  let seen : Array[Int] = []
+  let disposer : Ref[Option[() -> Unit]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let _ = src.get()
+    if running.v { return inner }
+    if armed.v {
+      armed.v = false
+      running.v = true
+      match target.v {
+        Some(t) => {
+          t.invalidate()
+          if !own_update { let _ = t.untracked() }
+          disposer.v = Some(effect(fn() { seen.push(t.get()) }))
+        }
+        None => ()
+      }
+      running.v = false
+      return outer
+    }
+    1
+  })
+  target.v = Some(c)
+  batch(fn() {
+    if !first {
+      debug_assert(c.get() == 1, "initial")
+      armed.v = true
+      src.set(2)
+    }
+    let _ = c.get()
+  })
+  let final_value = c.get()
+  let delivered = seen[seen.length() - 1]
+  let runs = seen.length()
+  match disposer.v { Some(s) => s() None => () }
+  debug_assert(final_value == outer && delivered == outer && (outer != inner || runs == 1),
+    "outer=\{final_value} delivered=\{delivered} runs=\{runs}")
+}
+
+test "mid-update: first update hands out a nested value, ends on another" { review_nested_reader(true, false, 3, 2) }
+test "mid-update: first update, the reader runs the nested update itself" { review_nested_reader(true, true, 3, 2) }
+test "mid-update: first update ends on the nested value: told once" { review_nested_reader(true, false, 2, 2) }
+test "mid-update: the reader runs the nested update itself" { review_nested_reader(false, true, 3, 2) }
+test "mid-update: nested and outer both unchanged: told once" { review_nested_reader(false, false, 1, 1) }
+test "mid-update: nested writes 2, outer ends on its old 1" { review_nested_reader(false, false, 1, 2) }
+test "mid-update: nested and outer both end on 2: told once" { review_nested_reader(false, false, 2, 2) }
+test "mid-update: reader runs the nested 2, outer ends on 2: told once" { review_nested_reader(false, true, 2, 2) }
+
+test "mid-update: a dependency let go at the end of an update sees the value it ended on" {
+  let mode = signal(false)
+  let old = signal(1)
+  let c = computed(fn(_p : Option[Int]) {
+    if mode.get() { 2 } else { old.get() }
+  })
+  let seen : Array[Int] = []
+  let stop : Ref[Option[() -> Unit]] = ref_new(None)
+  old.on_unwatched(fn() {
+    stop.v = Some(effect(fn() { seen.push(c.get()) }))
+  })
+  debug_assert(c.get() == 1, "initial")
+  mode.set(true)
+  let v = c.get()
+  let delivered = seen[seen.length() - 1]
+  match stop.v { Some(f) => f() None => () }
+  debug_assert(v == 2 && delivered == 2, "final=\{v} delivered=\{delivered}")
+}
+
+test "mid-update: a child effect made before a nested update is let go before the next update" {
+  let phase = signal(0)
+  let entering = ref_new(false)
+  let live = ref_new(0)
+  let at_entry = ref_new(-1)
+  let holder : Ref[Option[Computed[Int]]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let p = phase.get()
+    if entering.v { return p }
+    if p == 1 {
+      entering.v = true
+      let _ = effect_cleanup(fn() {
+        live.v = live.v + 1
+        fn() { live.v = live.v - 1 }
+      })
+      match holder.v {
+        Some(t) => { t.invalidate(); let _ = t.untracked() }
+        None => ()
+      }
+      entering.v = false
+    }
+    if p == 2 { at_entry.v = live.v }
+    p
+  })
+  holder.v = Some(c)
+  let _ = c.get()
+  phase.set(1)
+  let _ = c.get()
+  let during = live.v
+  phase.set(2)
+  let _ = c.get()
+  debug_assert(during == 1 && at_entry.v == 0, "during=\{during} at_entry=\{at_entry.v} after=\{live.v}")
+}
+
+test "mid-update: readers of two nested values in a row all end on the outer one" {
+  let phase = signal(0)
+  let inner = ref_new(0)
+  let a : Array[Int] = []
+  let b : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  let holder : Ref[Option[Computed[Int]]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let p = phase.get()
+    if inner.v != 0 { return inner.v }
+    if p == 1 {
+      match holder.v {
+        Some(t) => {
+          inner.v = 2
+          t.invalidate()
+          stops.push(effect(fn() { a.push(t.get()) }))
+          inner.v = 3
+          t.invalidate()
+          stops.push(effect(fn() { b.push(t.get()) }))
+          inner.v = 0
+        }
+        None => ()
+      }
+      return 3
+    }
+    1
+  })
+  holder.v = Some(c)
+  let _ = c.get()
+  batch(fn() { phase.set(1); let _ = c.get() })
+  let va = a[a.length() - 1]
+  let vb = b[b.length() - 1]
+  for f in stops { f() }
+  debug_assert(va == 3 && vb == 3, "a=\{va} b=\{vb}")
+}
+
+test "mid-update: first update stores its value before its same runs, which may refresh it" {
+  let src = signal(1)
+  let first = ref_new(true)
+  let inside = ref_new(false)
+  let once = ref_new(true)
+  let observed = ref_new(-1)
+  let target : Ref[Option[Computed[Int]]] = ref_new(None)
+  let c = computed(fn(_p : Option[Int]) {
+    let v = src.get()
+    if inside.v { return 2 }
+    if first.v {
+      first.v = false
+      inside.v = true
+      match target.v {
+        Some(t) => { t.invalidate(); let _ = t.untracked() }
+        None => ()
+      }
+      inside.v = false
+      return 3
+    }
+    v
+  }, same=fn(a, b) {
+    if a == 2 && b == 3 && once.v {
+      once.v = false
+      src.set(4)
+      match target.v { Some(t) => { observed.v = t.untracked() } None => () }
+    }
+    a == b
+  })
+  target.v = Some(c)
+  let _ = c.get()
+  let final_value = c.get()
+  debug_assert(observed.v == 4 && final_value == 4, "inside=\{observed.v} final=\{final_value}")
+}
+
+test "mid-update: what after_computing put off in a first update runs after its readers are told, same reading another computed" {
+  let other_src = signal(10)
+  let other = computed(fn(_p : Option[Int]) { other_src.get() + 1 })
+  let inside = ref_new(false)
+  let first = ref_new(true)
+  let marked = ref_new(false)
+  let marked_at_after = ref_new(-1)
+  let target : Ref[Option[Computed[Int]]] = ref_new(None)
+  let w = watch(fn() { () })
+  w.on_marked(fn() { marked.v = true })
+  let c = computed(fn(_p : Option[Int]) {
+    if inside.v { return 2 }
+    if first.v {
+      first.v = false
+      inside.v = true
+      match target.v {
+        Some(t) => {
+          t.invalidate()
+          let _ = t.untracked()
+          // (a watch reads the nested 2 before this first update is done)
+          let _ = w.read(fn() { t.get() })
+        }
+        None => ()
+      }
+      inside.v = false
+      after_computing(fn() { marked_at_after.v = if marked.v { 1 } else { 0 } })
+      return 3
+    }
+    1
+  }, same=fn(a, b) {
+    let _ = other.get()
+    a == b
+  })
+  target.v = Some(c)
+  debug_assert(c.get() == 3, "first value 3")
+  debug_assert(marked.v, "the watch that read 2 is told")
+  debug_assert(marked_at_after.v == 1, "after_computing ran after the watch was told, got \{marked_at_after.v}")
+  w.stop()
+}
