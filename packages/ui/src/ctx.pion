@@ -476,11 +476,14 @@ pub struct Ctx {
   mut t_paint : Double
   mut t_present : Double
   mut bench_list : Int
+  // (a change of theme shown spreading in this window: reveal.pion)
+  reveal : Reveal
 }
 
 ///|
 fn Ctx::new() -> Ctx {
   Ctx::{
+    reveal: reveal_new(),
     space_held: signals::signal(false),
     nodes: [],
     count: 0,
@@ -747,6 +750,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   // (built into still by what kept it, nothing of that drawn: as a first frame's, from nothing, on as little room)
   self.inst = FixedArray::make(inst_size, 0.0)
   self.ninst = 0
+  reveal_reset(self.reveal)
   self.shape_tile_spans.clear()
   self.spans_cut()
   self.count = 0

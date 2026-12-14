@@ -1085,6 +1085,8 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // what is placed by the clock placed where it is now (Ctx::moved_by: a page sliding), read as it is painted
   c.moved_place()
   c.ninst = 0
+  // (whether this frame draws the window as it was again, under a reveal: reveal.pion reveal_from)
+  c.reveal.replayed = false
   c.shape_tile_spans.clear()
   c.spans_cut()
   frame_failed_images.clear()
