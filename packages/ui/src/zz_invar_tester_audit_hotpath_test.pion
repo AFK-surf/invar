@@ -164,6 +164,7 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
   for f in t.unasked_faults() { standalone.push(f) }
   for f in t.room_faults() { standalone.push(f) }
   for f in t.tree_room_faults() { standalone.push(f) }
+  for f in t.scroll_faults() { standalone.push(f) }
   for f in t.squeeze_faults() { standalone.push(f) }
   for f in t.gap_faults() { standalone.push(f) }
   for f in t.corner_faults() { standalone.push(f) }
