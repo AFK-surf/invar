@@ -1784,10 +1784,13 @@ struct WinPlayer {
   ULONGLONG seek_deadline = 0;  // one monotonic budget, including the wait for SEEKED
   bool seek_near = false;
   double seek_seconds = 0.0;  // accepted target; pending_seek_ms may already be the next one
-  // A paused seek acknowledged with no picture is asked for once more after this long.
+  // A paused seek with no picture this long after it was asked (or acknowledged) is asked again on a restarted
+  // drive, each wait twice the last, at most kSeekRetries times and always within seek_deadline.
   static constexpr ULONGLONG kSeekRetryMs = 250;
+  static constexpr int kSeekRetries = 3;
+  ULONGLONG seek_asked_ms = 0;  // when the first tick saw this ask still without a sample
   ULONGLONG seek_landed_ms = 0;  // when the first tick saw this request landed
-  bool seek_retried = false;
+  int seek_retries = 0;
   // Rebuffering. Playback stops as soon as a read has waited kIoPauseDelayMs and pictures stopped for the local frame
   // gap (or, before the first picture and for audio, the engine lacks data): the engine's clock runs on without
   // pictures and drops every late frame. It starts again only once the read it stopped for is cached and there are
@@ -1895,8 +1898,8 @@ struct WinPlayer {
     seek_seconds = seconds;
     seek_near = pending_seek_near;
     seeking = asynchronous;
-    seek_landed_ms = 0;
-    seek_retried = false;
+    seek_asked_ms = seek_landed_ms = 0;
+    seek_retries = 0;
   }
 
   double seek_position(double landed) const { return seek_near ? landed : seek_seconds; }
@@ -2066,10 +2069,10 @@ static bool win_player_chain_ready(View *v, int w, int h) {
 
 static bool win_player_transfer_to_wic(WinPlayer *p, int w, int h, ComPtr<IWICBitmap> &out_bmp) {
   if (!p || !p->engine || w <= 0 || h <= 0) return false;
-  ComPtr<IWICImagingFactory> wic;
-  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
-  if (!out_bmp) {
-    if (FAILED(wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad, &out_bmp)))
+  if (!out_bmp) {  // the factory only for a new bitmap: COM activation has no place on every frame
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad, &out_bmp)))
       return false;
   }
   MFVideoNormalizedRect src = {0.0f, 0.0f, 1.0f, 1.0f};
@@ -2310,28 +2313,48 @@ static void win_player_discard_seek_sample(View *v, Engine *engine) {
     win_player_sample(v, engine, false, true);
 }
 
-// MF can acknowledge a paused seek whose video queue it emptied, then return S_FALSE
-// for every tick: the time reached a pipeline the zero-rate drive was not yet running
-// (Play right after the previous seek's Pause, or the drive of an ended engine, which
-// starts only after its new time). Waiting cannot bring that picture. Ask once more for
-// the same time while the drive runs; its SEEKED lands the request again.
 template <class Engine>
-static bool win_player_retry_seek(View *v, Engine *engine, ULONGLONG now) {
+static HRESULT win_player_drive_on(WinPlayer *p, Engine *engine);
+
+// MF can lose a paused seek whose time reached a pipeline the zero-rate drive was not yet
+// running (Play right after the previous seek's Pause, or the drive of an ended engine,
+// which starts only after its new time). Either it acknowledges the seek with its video
+// queue emptied and returns S_FALSE for every tick after, or it never finishes: IsSeeking
+// stays set on the old sample and no SEEKED comes. Waiting brings neither picture, and
+// asking for the same time on the drive left running did not either. Start the drive over,
+// as the first ask did from a stopped engine, and ask again under a new token, so a late
+// SEEKED of the lost ask cannot land this one. Each wait is twice the last, all within the
+// request's one deadline. Never while bytes are awaited: the seek is then only slow.
+template <class Engine>
+static bool win_player_retry_seek(View *v, Engine *engine, ULONGLONG now, bool io_blocked) {
   WinPlayer *p = v->player;
-  if (!p->seek_landed_ms) p->seek_landed_ms = now;
-  if (p->seek_retried || p->want_play || p->has_pending_seek || !p->seek_drive || !p->seek_drive_running ||
-      p->frame_current || engine->IsSeeking() || engine->IsEnded() ||
-      now - p->seek_landed_ms < WinPlayer::kSeekRetryMs)
+  if (io_blocked || !p->seek_drive || !p->seek_drive_running) {
+    p->seek_asked_ms = p->seek_landed_ms = 0;  // the wait starts once bytes and the drive are there
     return false;
-  p->seek_retried = true;
-  double seconds = p->seek_position(engine->GetCurrentTime());
-  HRESULT hr = engine->SetCurrentTime(seconds);
+  }
+  bool landed = p->picture == WinPlayer::Picture::Landed;
+  if (!p->seek_asked_ms) p->seek_asked_ms = now;
+  if (landed && !p->seek_landed_ms) p->seek_landed_ms = now;
+  ULONGLONG since = landed ? p->seek_landed_ms : p->seek_asked_ms;
+  if (p->seek_retries >= WinPlayer::kSeekRetries || p->want_play || p->has_pending_seek || p->frame_current ||
+      p->has_seek_sample() || engine->IsEnded() || now - since < (WinPlayer::kSeekRetryMs << p->seek_retries))
+    return false;
+  ++p->seek_retries;
+  double seconds = landed ? p->seek_position(engine->GetCurrentTime()) : p->seek_seconds;
+  HRESULT hr = engine->Pause();
+  p->seek_drive_running = false;
+  if (SUCCEEDED(hr)) hr = win_player_drive_on(p, engine);
+  if (SUCCEEDED(hr)) {
+    if (p->notify) InterlockedIncrement(&p->notify->seek_id);
+    hr = engine->SetCurrentTime(seconds);
+  }
 #ifdef MB_WIN_PLAYER_TEST
-  vlog("view %d gen %d seek retry %.3f sec hr=0x%08lx", v->vid, p->gen, seconds, (unsigned long)hr);
+  vlog("view %d gen %d seek retry %d %.3f sec landed=%d seeking=%d hr=0x%08lx", v->vid, p->gen, p->seek_retries,
+       seconds, (int)landed, (int)!!engine->IsSeeking(), (unsigned long)hr);
 #endif
   if (FAILED(hr)) return false;  // the deadline still ends this request
-  p->picture = WinPlayer::Picture::Normal;
-  p->seek_landed_ms = 0;
+  if (landed) p->picture = WinPlayer::Picture::Normal;  // an unlanded ask keeps its preroll reference
+  p->seek_asked_ms = p->seek_landed_ms = 0;
   return true;
 }
 
@@ -2346,7 +2369,7 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
   if (!ended && !p->frame_current && p->picture != WinPlayer::Picture::Latched && engine->HasVideo())
     win_player_sample(v, engine, force || landed);
   if (v->failed || p->recovering) return false;
-  if (!ended && !last && landed && !p->frame_current && win_player_retry_seek(v, engine, now)) return false;
+  if (!ended && !last && !p->frame_current && win_player_retry_seek(v, engine, now, io_blocked)) return false;
   if (!ended && !last && (!landed || !p->frame_current)) {
     if (io_blocked && !p->has_pending_seek) {
       p->seek_deadline = now + 2000;
