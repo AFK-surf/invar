@@ -11,7 +11,7 @@ fn lg_check(cond : Bool, msg : String) -> Unit {
 /// A leaf as tall as `h[0]`, as wide as it is given (100 where it is not).
 fn lg_leaf(h : Array[Double]) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(width, wm, _h, _hm) {
+  n.set_measure(fn(width, wm, _h, _hm) {
     let w = match wm {
       MeasureMode::Undefined => 100.0
       _ => width
@@ -281,7 +281,7 @@ test "laid_given: Row(Baseline) -> Wrapper(fixed) -> Leaf(fixed) keeps Leaf not 
   let leaf = Node::new()
   leaf.style.set_width(Dim::Pt(60.0))
   leaf.style.set_height(Dim::Pt(20.0))
-  leaf.measure = Some(fn(_w, _wm, _h, _hm) {
+  leaf.set_measure(fn(_w, _wm, _h, _hm) {
     first_line_told(14.0, 10.0)
     (60.0, 20.0)
   })
@@ -290,7 +290,7 @@ test "laid_given: Row(Baseline) -> Wrapper(fixed) -> Leaf(fixed) keeps Leaf not 
   let peer = Node::new()
   peer.style.set_width(Dim::Pt(50.0))
   peer.style.set_height(Dim::Pt(30.0))
-  peer.measure = Some(fn(_w, _wm, _h, _hm) {
+  peer.set_measure(fn(_w, _wm, _h, _hm) {
     first_line_told(20.0, 15.0)
     (50.0, 30.0)
   })
@@ -390,7 +390,7 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   let measure_calls = [0]
   let leaf_h = [24.0]
   let leaf = Node::new()
-  leaf.measure = Some(fn(w, wm, _h, _hm) {
+  leaf.set_measure(fn(w, wm, _h, _hm) {
     measure_calls[0] = measure_calls[0] + 1
     let rw = match wm {
       MeasureMode::Undefined => 100.0
@@ -403,7 +403,7 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   root.add(box)
 
   let invalidate_after_measure = [false]
-  box.measure = Some(fn(w, wm, _h, _hm) {
+  box.set_measure(fn(w, wm, _h, _hm) {
     match wm {
       MeasureMode::Undefined => (0.0, 0.0)
       _ => {
@@ -426,8 +426,8 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   measure_calls[0] = 0
   compute(root, width=300.0, height=200.0, reuse=false)
   lg_check(measure_calls[0] == 1, "reuse=false: leaf measured once, got \{measure_calls[0]}")
-  lg_check(!held.dirty && held.p_ok, "reuse=false: held laid out cleanly")
-  lg_check(!leaf.dirty && leaf.p_ok, "reuse=false: leaf laid out cleanly")
+  lg_check(!held.dirty && held.p_ok(), "reuse=false: held laid out cleanly")
+  lg_check(!leaf.dirty && leaf.p_ok(), "reuse=false: leaf laid out cleanly")
   lg_check(leaf.height == 24.0, "reuse=false: leaf height 24, got \{leaf.height}")
 
   // 1b. Incremental compute (reuse=true) with dirty leaf/held/box: still measured once.
@@ -439,8 +439,8 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   root.dirty = true
   compute(root, width=300.0, height=200.0, reuse=true)
   lg_check(measure_calls[0] == 1, "reuse=true: dirty leaf measured once, got \{measure_calls[0]}")
-  lg_check(!held.dirty && held.p_ok, "reuse=true: held laid out cleanly")
-  lg_check(!leaf.dirty && leaf.p_ok, "reuse=true: leaf laid out cleanly")
+  lg_check(!held.dirty && held.p_ok(), "reuse=true: held laid out cleanly")
+  lg_check(!leaf.dirty && leaf.p_ok(), "reuse=true: leaf laid out cleanly")
   lg_check(leaf.height == 32.0, "reuse=true: leaf height 32, got \{leaf.height}")
 
   // 2. Simulating mid-pass invalidation (room_marked_at resets m_out_gen = -1 and marks dirty):
@@ -453,7 +453,7 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   root.dirty = true
   compute(root, width=300.0, height=200.0, reuse=true)
   lg_check(measure_calls[0] == 2, "invalidated m_out_gen: leaf re-measured (2 calls), got \{measure_calls[0]}")
-  lg_check(!held.dirty && held.p_ok, "invalidated: held laid out cleanly")
-  lg_check(!leaf.dirty && leaf.p_ok, "invalidated: leaf laid out cleanly")
+  lg_check(!held.dirty && held.p_ok(), "invalidated: held laid out cleanly")
+  lg_check(!leaf.dirty && leaf.p_ok(), "invalidated: leaf laid out cleanly")
   lg_check(leaf.height == 48.0, "invalidated: leaf height updated to 48, got \{leaf.height}")
 }

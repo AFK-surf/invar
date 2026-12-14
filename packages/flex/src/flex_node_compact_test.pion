@@ -1,0 +1,160 @@
+// Node kept in one 256 B slab: a leaf's children the shared `no_children` (its own array made only as one is added),
+// one measure hook reference (`no_measure_hook` where none), and p_content_sized, p_ok and cache_used in one Int.
+
+fn compact_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("flex_node_compact: " + msg)
+  }
+}
+
+test "flex node compact: leaves share no_children, never written through add, children_cut or child_taken_out" {
+  let a = Node::new()
+  let b = Node::new()
+  compact_check(physical_equal(a.children, no_children), "a new leaf holds the shared empty children")
+  compact_check(physical_equal(b.children, no_children), "every new leaf holds the same one")
+  let root = Node::new()
+  root.style.set_width_pt(100.0)
+  for round in 0..<3 {
+    for i in 0..<4 {
+      let c = Node::new()
+      c.style.set_height_pt(10.0 + i.to_double())
+      root.add(c)
+    }
+    compact_check(!physical_equal(root.children, no_children), "round \{round}: a container has its own children")
+    compact_check(root.children.length() == 4, "round \{round}: four added")
+    compute(root)
+    root.child_taken_out(1)
+    compact_check(root.children.length() == 3, "round \{round}: one taken out")
+    root.children_cut(1)
+    compact_check(root.children.length() == 1, "round \{round}: cut to one")
+    root.child_taken_out(0)
+    compact_check(root.children.length() == 0, "round \{round}: taken out to none")
+    root.children_cut(0)
+    root.child_taken_out(0)
+    compact_check(!physical_equal(root.children, no_children), "round \{round}: an emptied container keeps its own")
+    compact_check(no_children.length() == 0, "round \{round}: no_children still empty")
+    let leaf = Node::new()
+    compact_check(physical_equal(leaf.children, no_children), "round \{round}: a leaf made after still shares it")
+  }
+  // (cutting or taking out of a leaf never writes the shared one)
+  a.children_cut(0)
+  a.child_taken_out(0)
+  compact_check(physical_equal(a.children, no_children) && no_children.length() == 0, "a leaf cut stays shared, empty")
+  // (children_mut on a leaf makes its own, once)
+  let own = a.children_mut()
+  compact_check(!physical_equal(own, no_children) && physical_equal(a.children, own), "children_mut makes its own")
+  compact_check(physical_equal(a.children_mut(), own), "children_mut makes it once")
+  own.push(Node::new())
+  compact_check(a.children.length() == 1 && no_children.length() == 0, "written in its own, not the shared")
+  compact_check(physical_equal(b.children, no_children) && Node::new().children.length() == 0, "others untouched")
+}
+
+test "flex node compact: measure hook states, shared ctx hook across nodes with tags" {
+  let n = Node::new()
+  compact_check(physical_equal(n.measure_hook, no_measure_hook), "new node: the shared no_measure_hook")
+  compact_check(!n.has_measure() && !n.is_plain_measure() && !n.is_ctx_measure(), "new node: no hook")
+  compact_check(n.measure_tag == -1, "new node: no tag")
+  let (w0, h0) = n.call_measure(10.0, MeasureMode::Exactly, 10.0, MeasureMode::Exactly)
+  compact_check(w0 == 0.0 && h0 == 0.0, "no hook measures (0, 0)")
+  compact_check(no_measure_hook.kind == 0 && no_measure_hook.plain is None && no_measure_hook.ctx is None, "sentinel")
+  // plain
+  n.set_measure(fn(w, _wm, _h, _hm) { (w / 2.0, 7.0) })
+  compact_check(n.has_measure() && n.is_plain_measure() && !n.is_ctx_measure(), "plain: set")
+  compact_check(n.measure_tag == -1, "plain: no tag")
+  let (pw, ph) = n.call_measure(40.0, MeasureMode::AtMost, 0.0, MeasureMode::Undefined)
+  compact_check(pw == 20.0 && ph == 7.0, "plain: measured by f")
+  n.clear_measure()
+  compact_check(physical_equal(n.measure_hook, no_measure_hook) && !n.has_measure(), "plain: cleared")
+  // ctx: one hook shared by many, each its own tag
+  let made = [0]
+  let widths = [11.0, 22.0, 33.0]
+  let hook = MeasureHook::ctx(fn(tag, _w, _wm, _h, _hm) {
+    made[0] = made[0] + 1
+    (widths[tag], tag.to_double())
+  })
+  let nodes : Array[Node] = []
+  for i in 0..<3 {
+    let m = Node::new()
+    m.set_measure_ctx(hook, i)
+    nodes.push(m)
+  }
+  for i in 0..<3 {
+    let m = nodes[i]
+    compact_check(physical_equal(m.measure_hook, hook), "ctx \{i}: the one shared hook, nothing made per node")
+    compact_check(m.has_measure() && m.is_ctx_measure() && !m.is_plain_measure(), "ctx \{i}: state")
+    compact_check(m.measure_tag == i, "ctx \{i}: its tag")
+    let (cw, ch) = m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined)
+    compact_check(cw == widths[i] && ch == i.to_double(), "ctx \{i}: measured by its tag")
+  }
+  compact_check(made[0] == 3, "ctx: called once each")
+  // ctx -> plain -> ctx -> none
+  let m = nodes[1]
+  m.set_measure(fn(_w, _wm, _h, _hm) { (99.0, 1.0) })
+  compact_check(m.is_plain_measure() && !m.is_ctx_measure() && m.measure_tag == -1, "ctx to plain")
+  compact_check(m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined).0 == 99.0, "plain measures")
+  m.set_measure_ctx(hook, 2)
+  compact_check(m.is_ctx_measure() && m.measure_tag == 2, "plain to ctx")
+  compact_check(m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined).0 == 33.0, "ctx measures again")
+  m.clear_measure()
+  compact_check(!m.has_measure() && !m.is_ctx_measure() && m.measure_tag == -1, "ctx cleared")
+  m.clear_measure()
+  compact_check(!m.has_measure() && m.measure_tag == -1, "cleared twice")
+  compact_check(nodes[0].is_ctx_measure() && nodes[2].is_ctx_measure(), "others keep the shared hook")
+  compact_check(no_measure_hook.kind == 0 && no_measure_hook.plain is None && no_measure_hook.ctx is None, "sentinel kept")
+  // laid out through the shared hook
+  let root = Node::new()
+  root.style.align_items = Align::FlexStart
+  root.add(nodes[0])
+  root.add(nodes[2])
+  compute(root, round=false)
+  compact_check(nodes[0].width == 11.0 && nodes[2].width == 33.0 && nodes[2].height == 2.0, "laid out by the shared hook")
+}
+
+test "flex node compact: cache_meta bits stay apart" {
+  let n = Node::new()
+  compact_check(n.cache_meta == 0 && !n.p_ok() && !n.p_content_sized() && n.cache_used() == 0, "new node")
+  let mut used = 0
+  while used <= 128 {
+    for k in 0..<4 {
+      let ok = (k & 1) != 0
+      let sized = (k & 2) != 0
+      n.set_cache_used(used)
+      n.set_p_ok(ok)
+      n.set_p_content_sized(sized)
+      compact_check(n.cache_used() == used && n.p_ok() == ok && n.p_content_sized() == sized, "set in order \{used} \{k}")
+      compact_check(n.cache_meta >= 0, "never negative \{used} \{k}")
+      // (written the other way round, each again: none spills into another)
+      n.set_p_content_sized(!sized)
+      n.set_p_ok(!ok)
+      n.set_cache_used(used + 8)
+      compact_check(n.cache_used() == used + 8 && n.p_ok() == !ok && n.p_content_sized() == !sized, "flipped \{used} \{k}")
+      n.set_cache_used(used)
+      n.set_p_ok(ok)
+      n.set_p_content_sized(sized)
+      compact_check(n.cache_used() == used && n.p_ok() == ok && n.p_content_sized() == sized, "back \{used} \{k}")
+      compact_check(n.cache_meta == ((used << 2) | (if ok { CACHE_P_OK } else { 0 }) | (if sized { 1 } else { 0 })), "bits")
+    }
+    used += 8
+  }
+  // (the widest count kept: all of bits 2..30, the sign bit never touched)
+  n.set_p_ok(true)
+  n.set_p_content_sized(true)
+  n.set_cache_used(CACHE_USED_MASK)
+  compact_check(n.cache_used() == CACHE_USED_MASK && n.p_ok() && n.p_content_sized() && n.cache_meta > 0, "widest")
+  n.set_cache_used(0)
+  compact_check(n.cache_used() == 0 && n.p_ok() && n.p_content_sized() && n.cache_meta == 3, "flags kept as it empties")
+  // (laid out: what layout writes reads back the same)
+  let root = Node::new()
+  root.style.set_width_pt(100.0)
+  let leaf = Node::new()
+  leaf.set_measure(fn(w, wm, _h, _hm) {
+    match wm {
+      MeasureMode::Exactly => (w, 10.0)
+      _ => (30.0, 10.0)
+    }
+  })
+  root.add(leaf)
+  compute(root)
+  compact_check(root.p_ok() && leaf.p_ok(), "laid out: p_ok")
+  compact_check(leaf.cache_used() >= 0 && leaf.cache_used() <= leaf.cache.length(), "laid out: cache_used in its cache")
+}

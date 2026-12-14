@@ -170,6 +170,18 @@ pub let LEN_WITHIN : Int = 3
 
 let no_pre : Array[Double] = []
 
+// What a leaf holds of children (Node's `children` till one is added: Node::children_mut). Never written.
+let no_children : Array[Node] = []
+
+// What a node measured by nothing holds of a measure hook (Node's `measure_hook`). Never written.
+let no_measure_hook : MeasureHook = MeasureHook::{ kind: 0, plain: Option::None, ctx: Option::None }
+
+// Node's `cache_meta`: bit 0 p_content_sized, bit 1 p_ok, bits 2..30 cache_used.
+let CACHE_CONTENT_SIZED : Int = 1
+let CACHE_P_OK : Int = 2
+let CACHE_FLAGS : Int = 3
+let CACHE_USED_MASK : Int = 0x1FFFFFFF
+
 // What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
 // that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
 let no_cache : FixedArray[Double] = []

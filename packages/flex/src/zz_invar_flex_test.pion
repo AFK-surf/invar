@@ -310,12 +310,12 @@ test "flex 22: leaf measure function and baseline alignment" {
   root.style.align_items = Align::Baseline
   root.style.set_width(pt(200.0))
   let a = Node::new()
-  a.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  a.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_line_told(14.0, 8.0)
     (40.0, 20.0)
   })
   let b = Node::new()
-  b.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  b.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     first_line_told(24.0, 14.0)
     (40.0, 30.0)
   })
@@ -503,7 +503,7 @@ test "flex 29: layout_static_absolute handles re-entrant shrink of node.children
   second.style.set_height(pt(20.0))
 
   let mut shrunk = false
-  first.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  first.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     if !shrunk {
       shrunk = true
       let _ = root.children.pop()
@@ -524,7 +524,7 @@ test "a flex measurement can remove a later sibling" {
   root.style.set_width(pt(300.0))
   root.style.set_height(pt(200.0))
   let first = Node::new()
-  first.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+  first.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
     if root.children.length() == 2 { let _ = root.children.pop() }
     (80.0, 30.0)
   })

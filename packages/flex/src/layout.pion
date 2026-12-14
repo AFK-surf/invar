@@ -419,11 +419,11 @@ fn touch(node : Node) -> Unit {
     if node.m_out_gen != generation.v {
       node.m_out_gen = generation.v
       if node.dirty {
-        node.cache_used = 0
-        node.p_ok = false
+        node.set_cache_used(0)
+        node.set_p_ok(false)
         node.pre_gen = -1
       } else if !reusing.v && node.cache_gen != generation.v {
-        node.cache_used = 0
+        node.set_cache_used(0)
       }
     }
     return
@@ -432,10 +432,10 @@ fn touch(node : Node) -> Unit {
     node.cache_gen = generation.v
     if !reusing.v || node.dirty {
       if node.m_out_gen != generation.v {
-        node.cache_used = 0
+        node.set_cache_used(0)
       }
-      node.p_ok = false
-      node.p_content_sized = false
+      node.set_p_ok(false)
+      node.set_p_content_sized(false)
       node.dirty = false
       node.pre_gen = -1
       // (where its first line is, as its measure tells it again: first_line_at)
@@ -663,7 +663,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 
   let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
-  let fresh = root.cache_gen == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used == 0
+  let fresh = root.cache_gen == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used() == 0
   reusing.v = reuse && !round && (grid == root.laid_grid || (fresh && grid == 0.0))
   placing_grid.v = grid
   absolute_seen.v = false
@@ -710,7 +710,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 fn mark_content_sized(n : Node) -> Unit {
   if !measuring_outside.v {
     touch(n)
-    n.p_content_sized = true
+    n.set_p_content_sized(true)
   }
 }
 
@@ -722,7 +722,7 @@ pub fn Node::laid_given(self : Node) -> Bool {
   // (asked both, and measured by what holds it by none of what it holds: not sized by its content (an unknown size of
   // it measured, size_node), nor lined up by its first line (first_line_at), nor collapsing when empty (gone_empty),
   // in the compute that last touched it)
-  self.p_ok && known(self.p_kw) && known(self.p_kh) && !self.p_content_sized && !self.style.gone_empty()
+  self.p_ok() && known(self.p_kw) && known(self.p_kh) && !self.p_content_sized() && !self.style.gone_empty()
 }
 
 ///|
@@ -944,7 +944,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   // (measured with a size of it unknown: sized by what it holds, whatever it is laid out at after; before any size kept
   // is found, which answers by the same)
   if !perform && (!known(kw) || !known(kh)) && !measuring_outside.v {
-    node.p_content_sized = true
+    node.set_p_content_sized(true)
   }
   if perform {
     // laid out before as now asked, nothing under it changed since: it
@@ -952,7 +952,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // the size it is to have, or for a root, its containing block: those
     // two say it all.)
     if reusing.v &&
-    node.p_ok &&
+    node.p_ok() &&
     (
       (node.p_kw == kw && node.p_kh == kh && node.p_cbw == cb_w && node.p_cbh == cb_h) ||
       (same(node.p_kw, kw) && same(node.p_kh, kh) && laid_in_cb(node, kw, kh, cb_w, cb_h))
@@ -966,7 +966,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   } else if !(probe_active.v && probe_is_cur(node)) {
     let c = node.cache
-    let n = node.cache_used
+    let n = node.cache_used()
     // a size found in another containing block holds in this one when the
     // node's box takes nothing from it (what is inside it is laid out in
     // the node's own content box), and the node was asked for the same
@@ -1006,7 +1006,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
   let h = out_h.v
   if perform {
-    node.p_ok = true
+    node.set_p_ok(true)
     node.p_kw = kw
     node.p_kh = kh
     node.p_cbw = cb_w
@@ -1026,7 +1026,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     out_h.v = h
     return w
   }
-  let mut n = node.cache_used
+  let mut n = node.cache_used()
   if n >= 8 * 16 {
     n = 0
   }
@@ -1052,7 +1052,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   c[n + 5] = cb_h
   c[n + 6] = w
   c[n + 7] = h
-  node.cache_used = n + 8
+  node.set_cache_used(n + 8)
   out_h.v = h
   w
 }
@@ -1659,9 +1659,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     performing_now.v = was_performing
     if changed > 0.0 {
       node.pre_gen = -1
-      node.cache_used = 0
+      node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
-      node.p_ok = false
+      node.set_p_ok(false)
     }
   }
   // flex items, from the pool of this depth
@@ -1803,21 +1803,21 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         if c.m_out_gen != gen_now {
           c.m_out_gen = gen_now
           if c.dirty {
-            c.cache_used = 0
-            c.p_ok = false
+            c.set_cache_used(0)
+            c.set_p_ok(false)
             c.pre_gen = -1
           } else if !reusing_now && c.cache_gen != gen_now {
-            c.cache_used = 0
+            c.set_cache_used(0)
           }
         }
       } else if c.cache_gen != gen_now {
         c.cache_gen = gen_now
         if !reusing_now || c.dirty {
           if c.m_out_gen != gen_now {
-            c.cache_used = 0
+            c.set_cache_used(0)
           }
-          c.p_ok = false
-          c.p_content_sized = false
+          c.set_p_ok(false)
+          c.set_p_content_sized(false)
           c.dirty = false
           c.pre_gen = -1
         }
@@ -2002,7 +2002,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // nothing more, and what it is measured to comes out as there)
         if cb_fresh &&
         (!reusing_now || (!measuring_outside.v && !probe_active.v && c.cache_gen == gen_now && !c.dirty)) &&
-        c.cache_used == 0 &&
+        c.cache_used() == 0 &&
         !c.has_measure() &&
         !c.room &&
         (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
@@ -2063,10 +2063,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           cache[5] = cb_h
           cache[6] = cw
           cache[7] = ch
-          c.cache_used = 8
+          c.set_cache_used(8)
           // (measured with its main size unknown, as size_node would have it)
           if !measuring_outside.v {
-            c.p_content_sized = true
+            c.set_p_content_sized(true)
           }
           basis = if row { cw } else { ch }
         } else {
@@ -2697,7 +2697,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       if reusing_now &&
       !fast &&
       !outside_now &&
-      n.p_ok &&
+      n.p_ok() &&
       !n.dirty &&
       n.cache_gen == gen_now &&
       n.p_kw == iw &&
@@ -2748,7 +2748,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           rh = fmax(h - ipbh, 0.0) + ipbh
         }
         counters[0] = counters[0] + 1
-        n.p_ok = true
+        n.set_p_ok(true)
         n.p_kw = iw
         n.p_kh = ih
         n.p_cbw = cb_w
@@ -3896,7 +3896,7 @@ fn forget(n : Node) -> Unit {
   n.top = 0.0
   n.width = 0.0
   n.height = 0.0
-  n.p_ok = false
+  n.set_p_ok(false)
   n.gens = (n.gens & HI32) | (generation.v.to_int64() & LO32)
   for c in n.children {
     forget(c)

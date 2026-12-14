@@ -24,7 +24,7 @@ fn fl_row_of(align : Align, items : Array[Node]) -> Node {
 /// middle `line / 2.0`.
 fn fl_frac_words_node(nat_w : Double, line : Double, base : Double) -> Node {
   let n = Node::new()
-  n.measure = Some(fn(width, wm, _h, _hm) {
+  n.set_measure(fn(width, wm, _h, _hm) {
     let w = match wm {
       MeasureMode::Exactly => width
       MeasureMode::AtMost => if width < nat_w { width } else { nat_w }

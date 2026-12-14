@@ -801,8 +801,8 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     // (measured or not goes with its kind, compared above: told how as it is laid out as a leaf, and let go of as it is
     // laid out as one no more, so that a node never laid out as a leaf (one put among the frame's to be read, as the
     // corner rule puts the window's tree's: with_tree_nodes) holds nothing that holds it, and goes when let go of)
-    if f.measure is Option::None {
-      f.measure = Some(fn(w, wm, h, hm) { leaf_size(n, w, wm, h, hm) })
+    if !f.is_plain_measure() {
+      f.set_measure(fn(w, wm, h, hm) { leaf_size(n, w, wm, h, hm) })
     }
     if f.children.length() > 0 {
       f.children_cut(0)
@@ -862,10 +862,11 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
       up = 2
     }
   } else {
-    if f.measure is Some(_) {
-      f.measure = Option::None
+    if f.is_plain_measure() {
+      f.clear_measure()
     }
-    let kids = f.children
+    // (its own array where it holds any: a box's shared empty one never written)
+    let kids = if n.first >= 0 { f.children_mut() } else { f.children }
     let pd = if n.dir == Dir::Row { 1 } else { 2 }
     let along = n.dir == Dir::Row && !n.flow
     let mut j = 0
