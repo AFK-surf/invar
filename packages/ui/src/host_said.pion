@@ -12,10 +12,13 @@ import "signals"
 // before the window's tree is brought (on_frame's text_arrive).
 
 ///|
-/// A setting of the host's: its signal (as the frame has it), how it is asked of the host, what else is told as it
-/// changes.
+/// A setting of the host's: its signal (as the frame has it) once something has read it, what it is before it is
+/// asked, how it is asked of the host, what else is told as it changes. None until it is first read: a setting nothing
+/// reads is never asked of the host (no probe of a screen reader, a decoder, the window's buttons), its first frame's
+/// or any after.
 struct HostSaid[T] {
-  said : signals::Signal[T]
+  mut said : Option[signals::Signal[T]]
+  first : T
   ask : () -> T
   told : () -> Unit
 }
@@ -24,27 +27,57 @@ struct HostSaid[T] {
 fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit) -> HostSaid[T] {
   let told = match told { Some(v) => v, None => fn() { () } }
 
-  HostSaid::{ said: signals::signal(first, same=fn(a, b) { a == b }), ask: ask, told: told }
+  HostSaid::{ said: Option::None, first: first, ask: ask, told: told }
 }
 
 ///|
-/// Asked of the host: its signal set where it changed (what read it told), and what else is told so.
+/// A window's own setting (inset_said, zoomed_said, snap_said): made at once and asked as each of its frames begins,
+/// read or not, so that what reads it later from outside the window's frame (another window's, host_said_detached: an
+/// effect's cleanup, a computed made there) has the window's as its last frame had it, the host not asked for another
+/// window's. Cheap to ask (the window's own flags), no probe of the system's.
+fn host_said_kept[T : Eq](first : T, ask : () -> T) -> HostSaid[T] {
+  HostSaid::{ said: Some(signals::signal(first, same=fn(a, b) { a == b })), first: first, ask: ask, told: fn() { () } }
+}
+
+///|
+/// Asked of the host, where something has read it: its signal set where it changed (what read it told), and what else
+/// is told so. Nothing read it: not asked (what reads it first asks then: now).
 fn HostSaid::arrive[T : Eq](self : HostSaid[T]) -> Unit {
+  guard self.said is Some(sig) else { return }
   let now = (self.ask)()
-  if self.said.untracked() != now {
-    self.said.set(now)
+  if sig.untracked() != now {
+    sig.set(now)
     (self.told)()
   }
 }
 
 ///|
 /// The setting as the frame has it, followed; asked of the host again where no frame is being drawn (between frames,
-/// before the first: a handler's, a Tester's).
+/// before the first: a handler's, a Tester's). Read the first time: asked of the host then and its signal made with
+/// what it said (made, never set: no watch told, a frame's read as quiet as before), asked again as each frame begins
+/// from then on (host_settings_arrive). Read first by another window's than the host's (host_said_detached): not asked
+/// (the host would answer for its window), made with what it is before it is asked, put right as the frame begins.
 fn HostSaid::now[T : Eq](self : HostSaid[T]) -> T {
-  if !frame_running.v && !host_said_detached.v {
-    self.arrive()
+  match self.said {
+    Some(sig) => {
+      if !frame_running.v && !host_said_detached.v {
+        self.arrive()
+      }
+      sig.get()
+    }
+    Option::None => {
+      let now = if host_said_detached.v { self.first } else { (self.ask)() }
+      let sig = signals::signal(now, same=fn(a, b) { a == b })
+      self.said = Some(sig)
+      sig.get()
+    }
   }
-  self.said.get()
+}
+
+///|
+/// Read by nothing again: not asked of the host until something reads it (a Tester's run, reset_globals).
+fn HostSaid::reset[T](self : HostSaid[T]) -> Unit {
+  self.said = Option::None
 }
 
 ///|
@@ -55,7 +88,7 @@ fn HostSaid::now[T : Eq](self : HostSaid[T]) -> T {
 
 ///|
 fn inset_said_new() -> HostSaid[Bool] {
-  host_said(false, fn() { hostapi::window_inset() })
+  host_said_kept(false, fn() { hostapi::window_inset() })
 }
 
 ///|
@@ -65,7 +98,7 @@ fn inset_said_new() -> HostSaid[Bool] {
 
 ///|
 fn zoomed_said_new() -> HostSaid[Bool] {
-  host_said(false, fn() { hostapi::window_zoomed() })
+  host_said_kept(false, fn() { hostapi::window_zoomed() })
 }
 
 ///|
@@ -76,7 +109,7 @@ fn zoomed_said_new() -> HostSaid[Bool] {
 
 ///|
 fn snap_said_new() -> HostSaid[Int] {
-  host_said(0, fn() { hostapi::window_snap_state() })
+  host_said_kept(0, fn() { hostapi::window_snap_state() })
 }
 
 ///|
@@ -165,6 +198,23 @@ fn host_settings_arrive() -> Unit {
 }
 
 ///|
+/// The process's host settings read by nothing again (each window's own are kept: host_said_kept): a Tester's run asks
+/// the host only what it reads itself.
+fn host_settings_reset() -> Unit {
+  dark_said.reset()
+  words_size_said.reset()
+  reads_out_said.reset()
+  screen_reader_said.reset()
+  motion_reduced_said.reset()
+  glass_solid_said.reset()
+  contrast_said.reset()
+  pointers_host_said.reset()
+  h264_said.reset()
+  feeds_said.reset()
+  layers_said.reset()
+}
+
+///|
 /// Whether something reads the widgets out (the system's accessibility, @hostapi.a11y_on), as the frame has it,
 /// followed.
 fn reads_out() -> Bool {
@@ -189,8 +239,16 @@ fn reads_out() -> Bool {
 /// out (old_laid_arrive). What the host measures words in (its glyphs' generation: text_arrive) was taken as the frame
 /// began, before the window's tree was brought (on_frame), and asked of the host that once.
 fn frame_settings_arrive(w : Double, h : Double, scale : Double) -> Unit {
-  window_size.v.set((w, h))
-  pixel_grid.v.set((scale, whole_px_layout()))
+  // (compared before set: a frame like the last makes no pair, sets nothing)
+  let (ww, wh) = window_size.v.untracked()
+  if ww != w || wh != h {
+    window_size.v.set((w, h))
+  }
+  let (ps, pwp) = pixel_grid.v.untracked()
+  let wp = whole_px_layout()
+  if ps != scale || pwp != wp {
+    pixel_grid.v.set((scale, wp))
+  }
   old_laid_arrive()
 }
 

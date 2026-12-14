@@ -1291,6 +1291,7 @@ let glass_paint : GlassPaint = GlassPaint::{
   edge_solid: false,
   material: GlassMaterial::Liquid,
   contrast: false,
+  resolved: false,
   forced: -1,
   in_group: 0,
   ink_x: 0.0,
