@@ -88,15 +88,89 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
   // too, held till the change is told whole, Tree::at_cause; a list's block given another key, woken, its parts told as
   // they wake and as they are read anew. What is outside it is the change's as ever: an event in it makes its way)
   match within {
-    Some(v) if cause_open.v > 0 && !answer_held_has(v.tree.phys_id, v.at) =>
-    answer_held.v = collections::arr_concat(answer_held.v, [(v.tree.phys_id, v.at)])
+    Some(v) => answering_hold(v)
     _ => ()
   }
-  // (in a batch of its own: what its writes mark is settled here before anything runs it as a change of its own, which
-  // then finds it as it is)
+  answering_begin()
+  f()
+  answering_end()
+}
+
+///|
+/// What `answering` does before what tells the answer: in a batch of its own, so what its writes mark is settled at
+/// answering_end before anything runs it as a change of its own, which then finds it as it is. Each begin is ended by
+/// one answering_end; what a list tells many rows at once in (list_uniform.pion) is one of them.
+fn answering_begin() -> Unit {
   signals::start_batch()
   answering_depth.v += 1
-  f()
+}
+
+///|
+/// Node `v` held as one an answer told in the change being committed was told within (answer_held), where it is told in
+/// one and not held so already. answer_held is never written in place: a change committing keeps the one it found to
+/// put back (Tree::at_cause, Tree::structured_by).
+fn answering_hold(v : View) -> Unit {
+  guard cause_open.v > 0 else { return }
+  let tid = v.tree.phys_id
+  guard !answer_held_has(tid, v.at) else { return }
+  let held = answer_held.v
+  let out : Array[(Int, Int)] = Array::with_capacity(held.length() + 1)
+  for e in held {
+    out.push(e)
+  }
+  out.push((tid, v.at))
+  answer_held.v = out
+}
+
+///|
+/// Nodes `ats` of `tree` held as answering_hold holds one, together: those held already or said twice once, answer_held
+/// made anew at most once for all of them (not once a node, each a copy of all held before it).
+fn answering_hold_many(tree : Tree, ats : Array[Int]) -> Unit {
+  guard cause_open.v > 0 && ats.length() > 0 else { return }
+  let tid = tree.phys_id
+  let mut add = 0
+  for k in 0..<ats.length() {
+    if answering_hold_new(tid, ats, k) {
+      add += 1
+    }
+  }
+  guard add > 0 else { return }
+  let held = answer_held.v
+  let out : Array[(Int, Int)] = Array::with_capacity(held.length() + add)
+  for e in held {
+    out.push(e)
+  }
+  for k in 0..<ats.length() {
+    if answering_hold_new(tid, ats, k) {
+      out.push((tid, ats[k]))
+    }
+  }
+  answer_held.v = out
+}
+
+///|
+/// Whether `ats[k]` is to be held anew: not held already, nor said before `k` in `ats`.
+fn answering_hold_new(tid : Int, ats : Array[Int], k : Int) -> Bool {
+  let at = ats[k]
+  if answer_held_has(tid, at) {
+    return false
+  }
+  for q in 0..<k {
+    if ats[q] == at {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// What answer_marked was, given back emptied as what was due in it is done: the next one marked in, so settling what
+/// an answer marked makes no array of its own.
+let answer_marked_spare : signals::Ref[Array[(Tree, () -> Unit)]] = signals::ref_new([])
+
+///|
+/// What `answering` does after what tells the answer: the outermost to end settles what was marked in it.
+fn answering_end() -> Unit {
   answering_depth.v -= 1
   if answering_depth.v == 0 {
     // (one settled may mark another, settled in its turn: what it makes is no cause either. Those of one tree settled
@@ -106,24 +180,45 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
     // out repeatedly in a single frame)
     answering_depth.v += 1
     while answer_marked.v.length() > 0 {
-      let due = answer_marked.v.copy()
-      answer_marked.v.clear()
-      let trees : Array[Tree] = []
+      // (what is due taken whole, an empty one put in its place for what settling it marks: answering_depth is over 0
+      // till this ends, so nothing settles the one put in meanwhile)
+      let due = answer_marked.v
+      answer_marked.v = answer_marked_spare.v
+      let first_t = due[0].0
+      let mut one = true
       for d in due {
-        if !collections::arr_iter(trees).any(fn(t) { physical_equal(t, d.0) }) {
-          trees.push(d.0)
+        if !physical_equal(d.0, first_t) {
+          one = false
+          break
         }
       }
-      for t in trees {
-        t.at_cause(fn() {
+      if one {
+        first_t.at_cause(fn() {
           for d in due {
-            if physical_equal(d.0, t) {
-              (d.1)()
-            }
+            (d.1)()
           }
           false
         })
+      } else {
+        let trees : Array[Tree] = []
+        for d in due {
+          if !collections::arr_iter(trees).any(fn(t) { physical_equal(t, d.0) }) {
+            trees.push(d.0)
+          }
+        }
+        for t in trees {
+          t.at_cause(fn() {
+            for d in due {
+              if physical_equal(d.0, t) {
+                (d.1)()
+              }
+            }
+            false
+          })
+        }
       }
+      due.clear()
+      answer_marked_spare.v = due
     }
     answering_depth.v -= 1
   }

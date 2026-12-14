@@ -1,0 +1,351 @@
+import "collections"
+import "signals"
+
+// View::list_uniform telling the rows it gives another number, or takes back from those put by, in one answer
+// (UniformKept::tell); and an answer settling what it marked once a tree (answering_end).
+
+// (the list's rows' nodes in the order their holder has them, each with its number)
+fn lub_slots(tree : Tree) -> Array[(Int, Int)] {
+  let by_at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  let mut holder = -1
+  tree.rows_named.each(fn(at, r) {
+    guard tree.nodes[at].live && tree.nodes[at].parent >= 0 else { return }
+    by_at.set(at, (r.2)())
+    holder = tree.nodes[at].parent
+  })
+  let out : Array[(Int, Int)] = []
+  guard holder >= 0 else { return out }
+  for k in tree.nodes[holder].kids() {
+    match collections::ordered_map_get_mapkey(by_at, k) {
+      Some(i) => out.push((k, i))
+      Option::None => debug_assert(false, "a node in the rows' holder that is no row: \{k}")
+    }
+  }
+  out
+}
+
+// (the number written in `words` from `from` on, -1 where none is)
+fn lub_num(words : String, from : Int) -> Int {
+  let mut k = 0
+  for i in from..<words.length() {
+    let c = words.code_unit_at(i)
+    guard c >= '0'.to_int() && c <= '9'.to_int() else { return -1 }
+    k = k * 10 + (c - '0'.to_int())
+  }
+  k
+}
+
+fn lub_join(a : Array[String]) -> String {
+  let sb = StringBuilder()
+  for x in a {
+    sb.write_string(x)
+    sb.write_string(" ")
+  }
+  sb.to_string()
+}
+
+fn lub_join_ints(a : Array[Int]) -> String {
+  let sb = StringBuilder()
+  for x in a {
+    sb.write_string(x.to_string())
+    sb.write_string(" ")
+  }
+  sb.to_string()
+}
+
+fn lub_check_rows(tree : Tree, first : Int, count : Int, msg : String) -> Unit {
+  let slots = lub_slots(tree)
+  debug_assert(slots.length() == count, "\{msg}: \{count} rows held, got \{slots.length()}")
+  for j in 0..<slots.length() {
+    debug_assert(slots[j].1 == first + j, "\{msg}: row \{j} is \{first + j}, got \{slots[j].1}")
+  }
+  // (each drawn as the row it is now)
+  let shown : Array[Int] = []
+  for d in tree.drawn() {
+    if d.words.length() > 3 && d.words.starts_with("row") && d.h > 0.001 {
+      shown.push(lub_num(d.words, 3))
+    }
+  }
+  collections::arr_sort_by(shown, fn(a, b) { a - b })
+  debug_assert(shown.length() == count, "\{msg}: \{count} drawn, got \{shown.length()}")
+  for j in 0..<shown.length() {
+    debug_assert(shown[j] == first + j, "\{msg}: drawn row \{j} is row\{first + j}, got row\{shown[j]}")
+  }
+  debug_assert(!answer_marks_left(), "\{msg}: an answer's marks left set")
+}
+
+test "list_uniform batch: ten rows given another number at once, one answer, marks let go, focus hold and pointer let go" {
+  let binds = signals::ref_new(0)
+  let saw_answering = signals::ref_new(0)
+  let made = signals::ref_new(0)
+  let row_views : Array[View] = []
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(400.0)))
+      p.list_uniform(fn() { 100_000 }, 40.0, fn(v : View, i : () -> Int) {
+        made.v = made.v + 1
+        row_views.push(v)
+        v.reacts(fn() { i() }, fn(_) {
+          binds.v = binds.v + 1
+          if answering_now() {
+            saw_answering.v = saw_answering.v + 1
+          }
+        }, at_start=false)
+        v.box(fn(inner : View) { inner.words(Live::By(fn() { "row\{i()}" })) |> ignore }) |> ignore
+      }, scroll=sc, overscan=0) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 400.0, now=0.0)
+  lub_check_rows(t, 0, 10, "first frame")
+  debug_assert(made.v == 10, "ten made, got \{made.v}")
+  // (the focus, the hand and the pointer each on a node in a row that is to leave)
+  let inner_of = fn(v : View) { t.nodes[v.at].kids()[0] }
+  let id_at = fn(at : Int) { NodeId::{ at, gen: t.nodes[at].gen } }
+  let f_at = inner_of(row_views[2])
+  let h_at = inner_of(row_views[5])
+  let p_at = inner_of(row_views[8])
+  t.focused = Some(id_at(f_at))
+  t.held = Some(id_at(h_at))
+  t.pointed = Some(id_at(p_at))
+  // (twelve rows down: none of the ten stays, every one given another number in the same frame)
+  sc.put(12.0 * 40.0)
+  t.frame(300.0, 400.0, now=16.0)
+  lub_check_rows(t, 12, 10, "twelve rows down")
+  debug_assert(made.v == 10, "none made, got \{made.v}")
+  debug_assert(binds.v == 10, "ten told another number, got \{binds.v}")
+  debug_assert(saw_answering.v == 10, "each told as an answer, got \{saw_answering.v}")
+  debug_assert(t.focused is Option::None, "the focus in a row given another number let go")
+  debug_assert(t.held is Option::None, "the hand in a row given another number let go")
+  match t.pointed {
+    Some(p) => debug_assert(!t.pointed_within_at(row_views[8].at) && p.at != p_at, "the pointer put over the row")
+    Option::None => ()
+  }
+  // (and a screen and a half up, past where it began: each given its number again)
+  sc.put(3.0 * 40.0)
+  t.frame(300.0, 400.0, now=32.0)
+  lub_check_rows(t, 3, 10, "back up")
+  // (row 12 stays where it is: the nine others given another number)
+  debug_assert(binds.v == 19, "nine more told, got \{binds.v}")
+  debug_assert(made.v == 10, "still none made, got \{made.v}")
+  t.dispose()
+}
+
+test "list_uniform batch: a frame giving rows another number, taking those put by and making more" {
+  let n = signals::signal(1000)
+  let made = signals::ref_new(0)
+  let woke : Array[(Int, Int)] = []
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).fill() |> ignore
+      p.list_uniform(fn() { n.get() }, 40.0, fn(v : View, i : () -> Int) {
+        made.v = made.v + 1
+        // (no row is made inside an answer: answering_now as `make` runs is false)
+        debug_assert(!answering_now(), "a row made inside an answer")
+        v.on_rest(fn() { () }, wake=fn() { woke.push((i(), n.untracked())) }) |> ignore
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc, overscan=0) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 400.0, now=0.0)
+  lub_check_rows(t, 0, 10, "first frame")
+  // (three rows tall: of the seven that go four put by, three let go)
+  t.frame(300.0, 120.0, now=16.0)
+  lub_check_rows(t, 0, 3, "three")
+  debug_assert(made.v == 10, "none made shrinking")
+  // (sixteen rows tall, far down: the three given another number, the four put by taken back and nine made, in one
+  // frame)
+  sc.put(500.0 * 40.0)
+  t.frame(300.0, 640.0, now=32.0)
+  lub_check_rows(t, 500, 16, "mixed")
+  debug_assert(made.v == 19, "nine made, got \{made.v - 10}")
+  debug_assert(woke.length() == 4, "four woke, got \{woke.length()}")
+  for w in woke {
+    debug_assert(w.0 >= 500 && w.0 < 516, "a row woke with its new number, got \{w.0}")
+  }
+  // (and a single row down, where the rows stay: one given another number)
+  sc.put(501.0 * 40.0)
+  t.frame(300.0, 640.0, now=48.0)
+  lub_check_rows(t, 501, 16, "a row down")
+  debug_assert(made.v == 19, "none made a row down")
+  t.dispose()
+}
+
+test "list_uniform batch: empty, shrinking to none and growing back" {
+  let n = signals::signal(0)
+  let made = signals::ref_new(0)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(400.0)))
+      p.list_uniform(fn() { n.get() }, 40.0, fn(v : View, i : () -> Int) {
+        made.v = made.v + 1
+        v.words(Live::By(fn() { "row\{i()}" })) |> ignore
+      }, scroll=sc, overscan=2) |> ignore
+    }) |> ignore
+  })
+  t.frame(300.0, 400.0, now=0.0)
+  lub_check_rows(t, 0, 0, "empty")
+  n.set(5)
+  t.frame(300.0, 400.0, now=16.0)
+  lub_check_rows(t, 0, 5, "five")
+  n.set(50)
+  sc.put(20.0 * 40.0)
+  t.frame(300.0, 400.0, now=32.0)
+  // (rows 18 to 31: two over and two under the ten that show)
+  lub_check_rows(t, 18, 14, "fifty, down")
+  n.set(0)
+  t.frame(300.0, 400.0, now=48.0)
+  lub_check_rows(t, 0, 0, "none again")
+  n.set(30)
+  sc.put(0.0)
+  t.frame(300.0, 400.0, now=64.0)
+  lub_check_rows(t, 0, 12, "thirty from the top")
+  // (five made, nine more for fifty (the five given another number), four of the fourteen put by as none are left and
+  // taken back for thirty, eight more made)
+  debug_assert(made.v == 5 + 9 + 8, "as few made as can be, got \{made.v}")
+  t.dispose()
+}
+
+test "list_uniform batch: what rows given another number change is at once, a sibling outside on its way" {
+  let side = signals::signal(true)
+  let sc = Scroll::list()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Is(Some(300.0))).height(Is(Some(400.0)))
+      p.list_uniform(fn() { 10_000 }, 40.0, fn(v : View, i : () -> Int) {
+        v.show(fn() { i() % 2 == 0 }, fn(s : View) {
+          s.words(Live::By(fn() { "even\{i()}" })) |> ignore
+        })
+      }, scroll=sc, overscan=0) |> ignore
+    }) |> ignore
+    root.show(fn() { side.get() }, leave=300.0, fn(s : View) { s.height(Is(Some(20.0))).words(Live::Is("Side")) |> ignore })
+  })
+  let evens = fn(first : Int, msg : String) {
+    let got : Array[Int] = []
+    for d in t.drawn() {
+      if d.words.length() > 4 && d.words.starts_with("even") {
+        got.push(lub_num(d.words, 4))
+      }
+    }
+    collections::arr_sort_by(got, fn(a, b) { a - b })
+    let want : Array[Int] = []
+    for k in first..<(first + 10) {
+      if k % 2 == 0 {
+        want.push(k)
+      }
+    }
+    debug_assert(got == want, "\{msg}: evens drawn \{lub_join_ints(got)}, want \{lub_join_ints(want)}")
+  }
+  t.frame(300.0, 420.0, now=0.0)
+  evens(0, "first")
+  // (twelve rows down: every row's node given a number of the other parity (the rows that leave given to those that
+  // come last first), what it shows come or gone at once)
+  sc.put(12.0 * 40.0)
+  t.frame(300.0, 420.0, now=16.0)
+  evens(12, "twelve down")
+  debug_assert(t.wake() is Option::None, "rows given another number leave nothing on its way: " + t.wake_by())
+  debug_assert(!answer_marks_left(), "marks left")
+  // (again, with the sibling outside the list closed in the same frame: it goes its way, the rows do not)
+  side.set(false)
+  sc.put(24.0 * 40.0)
+  t.frame(300.0, 420.0, now=32.0)
+  evens(24, "with the sibling")
+  debug_assert(t.wake() is Some(_), "the sibling outside the list closes on its way")
+  let mut side_drawn = false
+  for d in t.drawn() {
+    if d.words == "Side" {
+      side_drawn = true
+    }
+  }
+  debug_assert(side_drawn, "the sibling still drawn as it leaves")
+  t.frame(300.0, 420.0, now=400.0)
+  t.frame(300.0, 420.0, now=416.0)
+  for d in t.drawn() {
+    debug_assert(d.words != "Side", "the sibling gone once its way is over")
+  }
+  t.dispose()
+}
+
+test "answering: what one answer marks in one tree settled in one change, in the order marked" {
+  let a = signals::signal(0)
+  let b = signals::signal(0)
+  let order : Array[String] = []
+  let quiet = signals::ref_new(0)
+  let t = Tree::new(fn(root : View) {
+    root.reacts(fn() { a.get() }, fn(_) {
+      order.push("a")
+      if answering_now() {
+        quiet.v = quiet.v + 1
+      }
+    }, at_start=false)
+    root.box(fn(k : View) {
+      k.reacts(fn() { b.get() }, fn(_) {
+        order.push("b")
+        if answering_now() {
+          quiet.v = quiet.v + 1
+        }
+      }, at_start=false)
+    })
+    |> ignore
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  answering(fn() {
+    b.set(1)
+    a.set(1)
+  })
+  debug_assert(order == ["b", "a"], "settled in the order marked: \{lub_join(order)}")
+  debug_assert(quiet.v == 2, "each as an answer, got \{quiet.v}")
+  debug_assert(!answer_marks_left(), "marks left")
+  // (nested: settled once, as the outermost ends)
+  order.clear()
+  answering(fn() {
+    answering(fn() { a.set(2) })
+    debug_assert(order.is_empty(), "nothing settled before the outermost ends")
+    b.set(2)
+  })
+  debug_assert(order == ["a", "b"], "nested settled as the outermost ends: \{lub_join(order)}")
+  debug_assert(!answer_marks_left(), "marks left nested")
+  t.dispose()
+}
+
+test "answering: what one answer marks in two trees settled a change of each, first marked first" {
+  let s = signals::signal(0)
+  let u = signals::signal(0)
+  let order : Array[String] = []
+  let make = fn(name : String) {
+    Tree::new(fn(root : View) {
+      root.reacts(fn() { s.get() }, fn(_) { order.push(name + "s") }, at_start=false)
+      root.box(fn(k : View) { k.reacts(fn() { u.get() }, fn(_) { order.push(name + "u") }, at_start=false) }) |> ignore
+    })
+  }
+  let t1 = make("1")
+  let t2 = make("2")
+  t1.frame(100.0, 100.0, now=0.0)
+  t2.frame(100.0, 100.0, now=0.0)
+  answering(fn() {
+    s.set(1)
+    u.set(1)
+  })
+  // (each tree's in the order marked, the tree first marked first)
+  debug_assert(order.length() == 4, "four settled: \{lub_join(order)}")
+  let first = if order[0].starts_with("1") { "1" } else { "2" }
+  let second = if first == "1" { "2" } else { "1" }
+  debug_assert(order == [first + "s", first + "u", second + "s", second + "u"], "a tree's settled together: \{lub_join(order)}")
+  debug_assert(!answer_marks_left(), "marks left")
+  // (held within a node of each: held in a change, let go as it ends)
+  let held_in_change = signals::ref_new(false)
+  t1.at_cause(fn() {
+    answering_hold_many(t1, [0, 0, 1])
+    answering_hold_many(t1, [1])
+    held_in_change.v = answer_held.v.length() == 2 && t1.answer_holds(1) && !t2.answer_holds(1)
+    true
+  })
+  debug_assert(held_in_change.v, "two held, once each, of the tree they were said of")
+  debug_assert(answer_held.v.is_empty(), "let go as the change ends")
+  answering_hold_many(t1, [3])
+  debug_assert(answer_held.v.is_empty(), "nothing held outside a change")
+  t1.dispose()
+  t2.dispose()
+}
