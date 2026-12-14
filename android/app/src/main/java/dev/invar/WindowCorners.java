@@ -64,13 +64,50 @@ final class WindowCorners {
     /** This activity's view's corners as last measured, in dp; null before they were. */
     private double[] mine;
 
+    /** What they were measured from as the insets last said: the radii (px), the view's margins, the density. */
+    private int[] px;
+    private int left, top, right, bottom;
+    private float density;
+
+    /** How far this activity's soft keyboard reaches over its view's foot (px), as its own insets last said. */
+    private int ime;
+
+    /** How far this activity's soft keyboard reaches over its view's foot (px). */
+    int ime() {
+        return ime;
+    }
+
     /**
-     * The corners measured anew (as {@link #of}) and kept as this view's; told ({@code told}) only where this view is
-     * the host's ({@code active}: a view behind another, its insets late, tells nothing) and they differ from what was
-     * told last. Returns what to tell, or null.
+     * The corners measured anew (as {@link #of}, the view's foot lifted off the screen's bottom by its keyboard as last
+     * said) and kept as this view's; told ({@code told}) only where this view is the host's ({@code active}: a view
+     * behind another, its insets late, tells nothing) and they differ from what was told last. Returns what to tell, or
+     * null.
      */
     double[] measured(int[] px, int left, int top, int right, int bottom, float density, boolean active, Told told) {
-        mine = of(px, left, top, right, bottom, density);
+        this.px = px;
+        this.left = left;
+        this.top = top;
+        this.right = right;
+        this.bottom = bottom;
+        this.density = density;
+        return again(active, told);
+    }
+
+    /**
+     * This activity's keyboard now {@code over} px over its view's foot (its own insets: another activity's keyboard is
+     * not this one's); where it came up or went (over the foot or not), the corners again, told as {@link #measured}.
+     * Returns what to tell, or null.
+     */
+    double[] imeAt(int over, boolean active, Told told) {
+        boolean lifted = (over > 0) != (ime > 0);
+        ime = over;
+        return lifted ? again(active, told) : null;
+    }
+
+    /** The corners again from what they were last measured from (nothing before they were): as {@link #measured}. */
+    private double[] again(boolean active, Told told) {
+        if (px == null) return null;
+        mine = of(px, left, top, right, bottom + Math.max(0, ime), density);
         return active ? told.offer(mine) : null;
     }
 
