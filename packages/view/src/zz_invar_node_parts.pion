@@ -1016,6 +1016,139 @@ let default_look : Look = Look::fresh()
 // makes no look of its own either
 let theme_ink_look : Look = Look::{ ..Look::fresh(), ink: ink_theme }
 
+// Bounded 4-way set-associative intern table of shared looks (look_intern): 64 sets of 4 ways, 256 fixed slots, never
+// grows (4 ways, not 2: a look said field by field passes through looks of a few of its fields, each shared too, and 3
+// of these in one set of 2 would put each other out at every row). Every look in it is shared and never written: no
+// look_owned, no look_words_inset (a padding is its node's, node_words_inset), its extra part default_look_extra;
+// Node::look_mut makes a node's own from it as it is written.
+let look_intern_cache : FixedArray[Look] = FixedArray::make(256, default_look)
+
+// (1.0, bit for bit: the alpha of a look that says none)
+let look_alpha_one_bits : Int64 = 0x3FF0000000000000L
+
+// (the bits a shared look may hold: all but whether it is a node's own and its padding's mark, look_intern)
+let look_shared_bits : Int64 = (look_owned | look_words_inset).lnot()
+
+///|
+/// Whether two looks of words are the same, bit for bit (a WordsLook is interned, words_look_intern, so nearly always
+/// the very same one; one made by hand is read field by field).
+fn words_look_eq(a : WordsLook, b : WordsLook) -> Bool {
+  physical_equal(a, b) ||
+  words_look_same(a, b.size, b.weight, b.line, b.wrap, b.tracking, b.balance, b.max_lines, b.tabular, b.diagonal_fractions)
+}
+
+///|
+// Set of a look in look_intern_cache (0 .. 63), from its fields' bits (its words' look by size, line and weight): each
+// times an odd constant of its own, summed, the sum's high bits folded down and mixed once, the top 6 bits taken (no
+// allocation, a few multiplies, cheaper than the look it saves making).
+fn look_intern_set(
+  ground : Int64,
+  ink : Int64,
+  words_look : WordsLook,
+  edge0 : Int64,
+  edge1 : Int64,
+  bits : Int64,
+  radius : Int64,
+  alpha : Int64,
+) -> Int {
+  let h = ground * 0x9E3779B97F4A7C15L +
+  ink * 0xC2B2AE3D27D4EB4FL +
+  edge0 * 0x165667B19E3779F9L +
+  edge1 * 0xD6E8FEB86659FD93L +
+  bits * 0xFF51AFD7ED558CCDL +
+  radius * 0xC4CEB9FE1A85EC53L +
+  alpha * 0x27D4EB2F165667C5L +
+  words_look.size.to_bits() * 0x94D049BB133111EBL +
+  words_look.line.to_bits() * 0xBF58476D1CE4E5B9L +
+  words_look.weight.to_int64()
+  (((h ^ (h >> 31)) * 0x9E3779B97F4A7C15L) >> 58).to_int() & 63
+}
+
+///|
+/// The one shared look of these (never written: a node writes its own, Node::look_mut) while it stays in its set of
+/// look_intern_cache (a set's newest first, the oldest of 4 put out by a new one; one found is left where it is, so
+/// finding writes nothing); a look of the defaults default_look, of the defaults but the theme's ink theme_ink_look,
+/// neither held in a set. Its own and padding marks are no part of it (a padding is its node's).
+fn look_intern(
+  ground : Int64,
+  ink : Int64,
+  words_look : WordsLook,
+  edge : (Double, Int64),
+  bits : Int64,
+  radius : Double,
+  alpha : Double,
+) -> Look {
+  let bits = bits & look_shared_bits
+  let edge0 = edge.0.to_bits()
+  let edge1 = edge.1
+  let radius_bits = radius.to_bits()
+  let alpha_bits = alpha.to_bits()
+  if ground == 0L &&
+  bits == 0L &&
+  edge0 == 0L &&
+  edge1 == 0L &&
+  radius_bits == 0L &&
+  alpha_bits == look_alpha_one_bits &&
+  physical_equal(words_look, words_plain) {
+    if ink == 0L {
+      return default_look
+    }
+    if ink == ink_theme {
+      return theme_ink_look
+    }
+  }
+  let base = look_intern_set(ground, ink, words_look, edge0, edge1, bits, radius_bits, alpha_bits) << 2
+  // (the table read once: each read of a module's value is a load of its own)
+  let cache = look_intern_cache
+  let mut w = 0
+  while w < 4 {
+    let e = cache[base + w]
+    if e.ground == ground &&
+    e.ink == ink &&
+    e.bits == bits &&
+    e.radius.to_bits() == radius_bits &&
+    e.alpha.to_bits() == alpha_bits {
+      let ee = e.edge
+      if ee.0.to_bits() == edge0 && ee.1 == edge1 && words_look_eq(e.words_look, words_look) {
+        return e
+      }
+    }
+    w += 1
+  }
+  let made = Look::{ ground, ink, words_look, edge, bits, radius, alpha, extra_part: default_look_extra }
+  cache[base + 3] = cache[base + 2]
+  cache[base + 2] = cache[base + 1]
+  cache[base + 1] = cache[base]
+  cache[base] = made
+  made
+}
+
+///|
+/// Its look shared as these say (look_intern), where it has none of its own, its content kept as it was: what each
+/// write of how it looks does that changes a shared look's own fields (not its extra part: Node::look_mut).
+fn Node::look_share(
+  self : Node,
+  ground : Int64,
+  ink : Int64,
+  words_look : WordsLook,
+  edge : (Double, Int64),
+  bits : Int64,
+  radius : Double,
+  alpha : Double,
+) -> Unit {
+  self.preserve_content()
+  self.look = look_intern(ground, ink, words_look, edge, bits, radius, alpha)
+}
+
+///|
+/// Its shared look with its yes-or-no bits as `bits` say (Node::look_share), where they differ.
+fn Node::look_share_bits(self : Node, bits : Int64) -> Unit {
+  let l = self.look
+  if bits != l.bits {
+    self.look_share(l.ground, l.ink, l.words_look, l.edge, bits, l.radius, l.alpha)
+  }
+}
+
 ///|
 /// How a node looks that says nothing of how it looks, made anew.
 fn Look::fresh() -> Look {
@@ -1032,8 +1165,8 @@ fn Look::fresh() -> Look {
 }
 
 ///|
-/// Its own look to write into (how it is drawn), made from the shared one it reads (`default_look` or
-/// `theme_ink_look`) the first time it is written.
+/// Its own look to write into (how it is drawn), made from the shared one it reads (`default_look`, `theme_ink_look`
+/// or one of look_intern_cache) the first time it is written.
 fn Node::look_mut(self : Node) -> Look {
   if !self.look.owned() {
     // (its padding's mark, kept in its flags while it had no Look of its own, taken into the one made)
@@ -2946,10 +3079,18 @@ fn Node::set_look_adaptive_ink(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_alpha(self : Node, v : Double) -> Unit {
-  if self.look.owned() {
-    self.look.alpha = v
-  } else if v != default_look.alpha {
-    self.look_mut().alpha = v
+  let l = self.look
+  if l.owned() {
+    l.alpha = v
+  } else if v.to_bits() != l.alpha.to_bits() {
+    if v.to_bits() == look_alpha_one_bits || l.alpha.to_bits() == look_alpha_one_bits {
+      // (opaque again, or made as opaque as it stays: shared)
+      self.look_share(l.ground, l.ink, l.words_look, l.edge, l.bits, l.radius, v)
+    } else {
+      // (from one part opaque to another, as it fades: its own, written in place each frame, no shared look made each)
+      self.preserve_content()
+      self.look_mut().alpha = v
+    }
   }
 }
 
@@ -2990,9 +3131,8 @@ fn Node::set_look_clips(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_clips(v)
-  } else if v != default_look.clips() {
-    self.preserve_content()
-    self.look_mut().set_clips(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_clips, v))
   }
 }
 
@@ -3114,12 +3254,12 @@ fn Node::set_look_dy(self : Node, v : Double) -> Unit {
 
 ///|
 fn Node::set_look_edge(self : Node, v : (Double, Int64)) -> Unit {
-  if self.look.owned() {
+  let l = self.look
+  if l.owned() {
     self.preserve_content()
-    self.look.edge = v
-  } else if v != default_look.edge {
-    self.preserve_content()
-    self.look_mut().edge = v
+    l.edge = v
+  } else if v.0.to_bits() != l.edge.0.to_bits() || v.1 != l.edge.1 {
+    self.look_share(l.ground, l.ink, l.words_look, v, l.bits, l.radius, l.alpha)
   }
 }
 
@@ -3181,12 +3321,12 @@ fn Node::set_look_glyphs_said(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_look_ground(self : Node, v : Int64) -> Unit {
-  if self.look.owned() {
+  let l = self.look
+  if l.owned() {
     self.preserve_content()
-    self.look.ground = v
-  } else if v != default_look.ground {
-    self.preserve_content()
-    self.look_mut().ground = v
+    l.ground = v
+  } else if v != l.ground {
+    self.look_share(v, l.ink, l.words_look, l.edge, l.bits, l.radius, l.alpha)
   }
 }
 
@@ -3221,19 +3361,12 @@ fn Node::set_look_halo(self : Node, v : (Double, Int64)) -> Unit {
 
 ///|
 fn Node::set_look_ink(self : Node, v : Int64) -> Unit {
-  if self.look.owned() {
+  let l = self.look
+  if l.owned() {
     self.preserve_content()
-    self.look.ink = v
-  } else if v != self.look.ink {
-    self.preserve_content()
-    // (the two shared looks differ in their ink alone: either ink of theirs read from the one that holds it)
-    if v == ink_theme {
-      self.look = theme_ink_look
-    } else if v == default_look.ink {
-      self.look = default_look
-    } else {
-      self.look_mut().ink = v
-    }
+    l.ink = v
+  } else if v != l.ink {
+    self.look_share(l.ground, v, l.words_look, l.edge, l.bits, l.radius, l.alpha)
   }
 }
 
@@ -3262,12 +3395,12 @@ fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
 
 ///|
 fn Node::set_look_radius(self : Node, v : Double) -> Unit {
-  if self.look.owned() {
+  let l = self.look
+  if l.owned() {
     self.preserve_content()
-    self.look.radius = v
-  } else if v != default_look.radius {
-    self.preserve_content()
-    self.look_mut().radius = v
+    l.radius = v
+  } else if v.to_bits() != l.radius.to_bits() {
+    self.look_share(l.ground, l.ink, l.words_look, l.edge, l.bits, v, l.alpha)
   }
 }
 
@@ -3469,9 +3602,8 @@ fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_breaks(v)
-  } else if v != default_look.words_breaks() {
-    self.preserve_content()
-    self.look_mut().set_words_breaks(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_breaks, v))
   }
 }
 
@@ -3500,9 +3632,8 @@ fn Node::set_look_words_middle(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_middle(v)
-  } else if v != default_look.words_middle() {
-    self.preserve_content()
-    self.look_mut().set_words_middle(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_middle, v))
   }
 }
 
@@ -3511,9 +3642,8 @@ fn Node::set_look_words_rtl(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_rtl(v)
-  } else if v != default_look.words_rtl() {
-    self.preserve_content()
-    self.look_mut().set_words_rtl(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_rtl, v))
   }
 }
 
@@ -3522,9 +3652,8 @@ fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_center(v)
-  } else if v != default_look.words_center() {
-    self.preserve_content()
-    self.look_mut().set_words_center(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_center, v))
   }
 }
 
@@ -3544,12 +3673,12 @@ fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
 
 ///|
 fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
-  if self.look.owned() {
+  let l = self.look
+  if l.owned() {
     self.preserve_content()
-    self.look.words_look = v
-  } else if v != default_look.words_look {
-    self.preserve_content()
-    self.look_mut().words_look = v
+    l.words_look = v
+  } else if !words_look_eq(v, l.words_look) {
+    self.look_share(l.ground, l.ink, v, l.edge, l.bits, l.radius, l.alpha)
   }
 }
 
@@ -3558,9 +3687,8 @@ fn Node::set_look_words_trim(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_trim(v)
-  } else if v != default_look.words_trim() {
-    self.preserve_content()
-    self.look_mut().set_words_trim(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_trim, v))
   }
 }
 
@@ -3569,9 +3697,8 @@ fn Node::set_look_words_optical_ink(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_optical_ink(v)
-  } else if v != default_look.words_optical_ink() {
-    self.preserve_content()
-    self.look_mut().set_words_optical_ink(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_optical_ink, v))
   }
 }
 
@@ -3580,9 +3707,8 @@ fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_optical(v)
-  } else if v != default_look.words_optical() {
-    self.preserve_content()
-    self.look_mut().set_words_optical(v)
+  } else {
+    self.look_share_bits(look_bits_with(self.look.bits, look_words_optical, v))
   }
 }
 
@@ -3591,9 +3717,8 @@ fn Node::set_look_words_face(self : Node, v : Int) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_face(v)
-  } else if v != 0 {
-    self.preserve_content()
-    self.look_mut().set_words_face(v)
+  } else {
+    self.look_share_bits(pack_set_hi(self.look.bits, v))
   }
 }
 
@@ -3602,9 +3727,8 @@ fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
   if self.look.owned() {
     self.preserve_content()
     self.look.set_words_tabular(v)
-  } else if v is Some(_) {
-    self.preserve_content()
-    self.look_mut().set_words_tabular(v)
+  } else {
+    self.look_share_bits(look_bits_tabular(self.look.bits, v))
   }
 }
 

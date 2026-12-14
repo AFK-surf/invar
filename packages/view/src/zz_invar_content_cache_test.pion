@@ -269,6 +269,8 @@ test "look extra: ordinary text shares defaults and reverting cold fields preser
   debug_assert(a.look == b.look, "identical common looks are equal")
   debug_assert(physical_equal(a.look.extra_part, default_look_extra), "first common text look shares cold defaults")
   debug_assert(physical_equal(b.look.extra_part, default_look_extra), "second common text look shares cold defaults")
+  // (one made its own, as the other is as it is written: owned to owned, as Eq compares them)
+  b.look_mut() |> ignore
   a.set_look_fades((-1.0, -2.0, -3.0, -4.0), false)
   debug_assert(physical_equal(a.look.extra_part, default_look_extra), "disabled fades keep sharing cold defaults")
   a.set_look_shadow((3.0, 2.0, 0xAABBCCffL))

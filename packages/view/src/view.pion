@@ -9572,20 +9572,48 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
 /// What View::words and View::words_runs both say of a node before its words: its ink, how its words look, its
 /// direction, optical centring and trim, what of them is cut short, how it is measured, and that its flow changed.
 fn View::words_setup(self : View, n : Node, ink : Int64, look : WordsLook, optical : Bool, trim : Bool, optical_ink : Bool) -> Unit {
-  n.set_look_ink(ink)
-  n.set_look_words_look(look)
+  let l = n.look
+  if l.owned() {
+    n.set_look_ink(ink)
+    n.set_look_words_look(look)
+    if optical {
+      n.set_look_words_optical(true)
+    }
+    if trim {
+      n.set_look_words_trim(true)
+    }
+    if optical_ink {
+      n.set_look_words_optical_ink(true)
+    }
+  } else if physical_equal(l, default_look) && physical_equal(look, words_plain) && !optical && !trim && !optical_ink {
+    // (words at their defaults on a node that says nothing else of how it looks: the theme's ink one of the two shared
+    // looks, as most words are, read with nothing hashed)
+    if ink == ink_theme {
+      n.preserve_content()
+      n.look = theme_ink_look
+    } else if ink != 0L {
+      n.set_look_ink(ink)
+    }
+  } else {
+    // (a shared look: its ink, words' look and marks taken as one, one look_intern for all of them)
+    let mut bits = l.bits
+    if optical {
+      bits = bits | look_words_optical
+    }
+    if trim {
+      bits = bits | look_words_trim
+    }
+    if optical_ink {
+      bits = bits | look_words_optical_ink
+    }
+    let same_look = words_look_eq(look, l.words_look)
+    if ink != l.ink || bits != l.bits || !same_look {
+      n.look_share(l.ground, ink, if same_look { l.words_look } else { look }, l.edge, bits, l.radius, l.alpha)
+    }
+  }
   // (read right to left where its direction says so: View::dir)
   if self.tree.dir_said_n > 0 {
     self.words_dir_follow()
-  }
-  if optical {
-    n.set_look_words_optical(true)
-  }
-  if trim {
-    n.set_look_words_trim(true)
-  }
-  if optical_ink {
-    n.set_look_words_optical_ink(true)
   }
   let tree = self.tree
   let at = self.at
@@ -25411,7 +25439,28 @@ fn Look::owned(self : Look) -> Bool {
 
 ///|
 fn Look::set_bit(self : Look, b : Int64, value : Bool) -> Unit {
-  self.bits = if value { self.bits | b } else { self.bits & b.lnot() }
+  self.bits = look_bits_with(self.bits, b, value)
+}
+
+///|
+/// A look's `bits` with the bit `b` as `value` says.
+fn look_bits_with(bits : Int64, b : Int64, value : Bool) -> Int64 {
+  if value {
+    bits | b
+  } else {
+    bits & b.lnot()
+  }
+}
+
+///|
+/// A look's `bits` with its words' tabular digits as `v` says (Look::words_tabular).
+fn look_bits_tabular(bits : Int64, v : Option[Bool]) -> Int64 {
+  let code = match v {
+    Some(true) => 2L
+    Some(false) => 1L
+    Option::None => 0L
+  }
+  (bits & look_tabular_mask.lnot()) | (code << look_tabular_shift)
 }
 
 ///|
@@ -25429,12 +25478,7 @@ pub fn Look::words_tabular(self : Look) -> Option[Bool] {
 
 ///|
 pub fn Look::set_words_tabular(self : Look, v : Option[Bool]) -> Unit {
-  let code = match v {
-    Some(true) => 2L
-    Some(false) => 1L
-    Option::None => 0L
-  }
-  self.bits = (self.bits & look_tabular_mask.lnot()) | (code << look_tabular_shift)
+  self.bits = look_bits_tabular(self.bits, v)
 }
 
 ///|

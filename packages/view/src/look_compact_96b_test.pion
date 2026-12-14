@@ -134,7 +134,7 @@ test "look compact: a plain styled node (ground, ink, words, radius, edge, alpha
   })
   for v in held {
     let n = t.nodes[v.at]
-    debug_assert(n.look.owned() && n.look.words_face() == 5, "own look, face said")
+    debug_assert(!n.look.owned() && n.look.words_face() == 5, "a shared look, face said")
     debug_assert(physical_equal(n.look.extra_part, default_look_extra), "no extra part for a plain styled node")
   }
   // (every write at its default, straight through the node: still none)
@@ -282,7 +282,9 @@ test "look compact: content and look_same compare as before over every moved fie
   })
   let a = t.nodes[held[0].at]
   let b = t.nodes[held[1].at]
-  debug_assert(a.look == b.look, "alike to begin with")
+  debug_assert(a.look == b.look && physical_equal(a.look, b.look), "alike to begin with: one shared look")
+  // (one made its own, as the other is as it is written: owned to owned, as Eq compares them)
+  a.look_mut() |> ignore
   b.set_look_ground_over(0x20202020L)
   debug_assert(a.look != b.look && b.materialize_content(0L, 0).ground != a.materialize_content(0L, 0).ground, "ground_over changes content")
   b.set_look_ground_over(0L)

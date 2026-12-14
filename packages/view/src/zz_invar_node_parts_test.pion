@@ -50,7 +50,7 @@ test "node parts: saying the default makes nothing, saying otherwise makes only 
   debug_assert(!a.input.is_owned() && !a.motion.is_owned(), "setting a default makes no part")
   debug_assert(!a.look.owned(), "clips(false) makes no look of its own")
   let b = t.nodes[held[1].at]
-  debug_assert(b.look.owned() && b.look.ground == 0xff0000ffL, "ground makes a look of its own")
+  debug_assert(!b.look.owned() && b.look.ground == 0xff0000ffL && !physical_equal(b.look, default_look), "ground makes a shared look of that ground")
   debug_assert(b.input.is_owned() && b.input.on_press is Some(_), "on_press makes an input part")
   debug_assert(!b.motion.is_owned() && !b.life.owned(), "nothing else made")
   debug_assert(!b.look.image_part().owned, "no picture part without a picture")
@@ -201,7 +201,13 @@ test "node parts: many lives of a slot in any order read as made anew each time"
       // (a plain box made again into any slot: nothing of what the slot held before)
       if !m.look.owned() {
         debug_assert(
-          physical_equal(m.look, default_look) || (m.words != "" && physical_equal(m.look, theme_ink_look)),
+          physical_equal(m.look, default_look) ||
+          (m.words != "" && physical_equal(m.look, theme_ink_look)) ||
+          (
+            m.look.ground == 0x010203ffL &&
+            m.input.on_press is Some(_) &&
+            physical_equal(m.look.extra_part, default_look_extra)
+          ),
           "a look not its own is the shared one",
         )
       }
