@@ -451,12 +451,11 @@ public class MainActivity extends Activity {
                 bars.top / d, bars.bottom / d, bars.left / d, bars.right / d));
     }
 
-    /** This view's screen corners as last measured (sayCorners), told to the C side while it is the host's. */
+    /**
+     * This view's screen corners as last measured (sayCorners) and its own keyboard's reach over its foot (keyboardAt),
+     * told to the C side (and Host.imeBottom) while it is the host's.
+     */
     private final WindowCorners corners = new WindowCorners();
-
-    /** The rounded corners' radii (px, WindowCorners.NONE for none) and the view's margins as the insets last said. */
-    private int[] cornerPx;
-    private Insets cornerKept = Insets.NONE;
 
     /** Corner positions in the corner rule's order (WindowCorners): top left, then round it. */
     private static final int[] CORNER_AT = {
@@ -466,9 +465,10 @@ public class MainActivity extends Activity {
 
     /**
      * The screen's rounded corners where the view reaches them (@hostapi.display_corner_at), told to the C side as they
-     * change (Native.windowCorners asks for a frame then): from {@code insets} (Android 12, API 31, and later; none
-     * before), the view kept in from the window's edges by {@code kept} (the bars, where not edge to edge). The system
-     * says no corner of a window that is not at that corner of the screen (split screen, free-form).
+     * change while this view is the host's (Native.windowCorners asks for a frame then): from {@code insets} (Android
+     * 12, API 31, and later; none before), the view kept in from the window's edges by {@code kept} (the bars, where
+     * not edge to edge) and by its own keyboard at its foot. The system says no corner of a window that is not at that
+     * corner of the screen (split screen, free-form).
      */
     private void sayCorners(WindowInsets insets, Insets kept) {
         int[] px = {WindowCorners.NONE, WindowCorners.NONE, WindowCorners.NONE, WindowCorners.NONE};
@@ -478,25 +478,21 @@ public class MainActivity extends Activity {
                 if (c != null) px[k] = c.getRadius();
             }
         }
-        cornerPx = px;
-        cornerKept = kept;
-        sayCorners();
+        tellCorners(corners.measured(px, kept.left, kept.top, kept.right, kept.bottom, mbView.density,
+                Host.view == mbView, WindowCorners.TOLD));
     }
 
     /**
-     * The corners as last measured, again: the soft keyboard over the view's foot (Host.imeBottom: the app laid out
-     * above it) keeps the view off the screen's bottom corners. Told only while this view is the host's.
+     * This view the host's again: its own keyboard's reach over its foot the host's (Host.imeBottom: another activity's
+     * keyboard is not this one's), and its own corners told, where another activity's view told others meanwhile.
      */
-    private void sayCorners() {
-        if (cornerPx == null) return;
-        int bottom = cornerKept.bottom + Math.max(0, Host.imeBottom);
-        tellCorners(corners.measured(cornerPx, cornerKept.left, cornerKept.top, cornerKept.right, bottom,
-                mbView.density, Host.view == mbView, WindowCorners.TOLD));
-    }
-
-    /** This view the host's again: its own corners told, where another activity's view told others meanwhile. */
     private void ownCorners() {
-        if (Host.view == mbView) tellCorners(corners.owned(WindowCorners.TOLD));
+        if (Host.view != mbView) return;
+        if (Host.imeBottom != corners.ime()) {
+            Host.imeBottom = corners.ime();
+            mbView.wantFrame();
+        }
+        tellCorners(corners.owned(WindowCorners.TOLD));
     }
 
     private static void tellCorners(double[] dp) {
@@ -511,11 +507,13 @@ public class MainActivity extends Activity {
         int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
         int bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
         int over = ImeRequest.imeOverPx(edge || over(), ime, bars);
-        if (over != Host.imeBottom) {
-            boolean lifted = (over > 0) != (Host.imeBottom > 0);
+        // this activity's own; the host's (Host.imeBottom) only while its view is the host's: an activity behind
+        // another, its insets late, changes neither what the host's view lays out above nor its corners
+        boolean active = Host.view == mbView;
+        // (the keyboard come up or gone: the view's foot off the screen's bottom corners, or on them again)
+        tellCorners(corners.imeAt(over, active, WindowCorners.TOLD));
+        if (active && over != Host.imeBottom) {
             Host.imeBottom = over;
-            // (the keyboard come up or gone: the view's foot off the screen's bottom corners, or on them again)
-            if (lifted) sayCorners();
             // as it moves (onProgress, within the system's frame for it): drawn in this frame, as the keyboard is
             if (Host.view != null) {
                 if (imeMoving) Host.view.frameNow();

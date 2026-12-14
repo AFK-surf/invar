@@ -60,9 +60,26 @@ public final class WindowCornersTest {
         WindowCorners.Told kt = new WindowCorners.Told();
         WindowCorners kb = new WindowCorners();
         int[] round = {120, 120, 120, 120};
+        check(kb.imeAt(900, true, kt) == null, "keyboard before any insets: nothing to tell");
+        check(kb.imeAt(0, true, kt) == null, "and gone again: nothing");
         check(is(kb.measured(round, 0, 0, 0, 0, 3f, true, kt), 40, 40, 40, 40), "keyboard down: all four");
-        check(is(kb.measured(round, 0, 0, 0, 0 + 900, 3f, true, kt), 40, 40, 0, 0), "keyboard up: bottom corners none");
-        check(is(kb.measured(round, 0, 0, 0, 0, 3f, true, kt), 40, 40, 40, 40), "keyboard down again: bottom back");
+        check(is(kb.imeAt(900, true, kt), 40, 40, 0, 0), "keyboard up: bottom corners none");
+        check(kb.imeAt(600, true, kt) == null, "keyboard moving, still up: not told again");
+        check(kb.measured(round, 0, 0, 0, 0, 3f, true, kt) == null && kb.ime() == 600,
+                "insets again while up: the keyboard still counted, nothing changed");
+        check(is(kb.imeAt(0, true, kt), 40, 40, 40, 40), "keyboard down again: bottom back");
+
+        // the keyboard of the host's view (B) and a late keyboard of the one behind it (A), interleaved: A's own,
+        // telling nothing, B's corners and keyboard its own
+        WindowCorners.Told it = new WindowCorners.Told();
+        WindowCorners ia = new WindowCorners(), ib = new WindowCorners();
+        ia.measured(round, 0, 0, 0, 0, 3f, false, it);
+        check(is(ib.measured(round, 0, 0, 0, 0, 3f, true, it), 40, 40, 40, 40), "B the host's: its four");
+        check(is(ib.imeAt(900, true, it), 40, 40, 0, 0), "B's keyboard up: its bottom corners none");
+        check(ia.imeAt(0, false, it) == null && ia.imeAt(500, false, it) == null && ia.imeAt(0, false, it) == null,
+                "A behind B, its keyboard late: tells nothing");
+        check(ib.ime() == 900, "B's keyboard still B's");
+        check(is(ib.imeAt(0, true, it), 40, 40, 40, 40), "B's keyboard down: its bottom corners back");
 
         // two activities' views (the app's own, not edge to edge, and one over another app, edge to edge) handing the
         // host back and forth: the one that is the host's tells its own, what the other said put right as it comes back
