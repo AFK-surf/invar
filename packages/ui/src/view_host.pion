@@ -11228,7 +11228,7 @@ fn tree_said_id(id : view::NodeId) -> Int {
   match tree_said_of.get(id) {
     Option::Some(k) => k
     Option::None => {
-      let had = if id.at >= 0 && id.at < tree_said_of.gens.length() { tree_said_of.gens[id.at] } else { -1 }
+      let had = tree_said_of.gen_at(id.at)
       let k = tree_said_next.v
       tree_said_next.v = k + 1
       let dead = match view_app.v {
@@ -11240,7 +11240,7 @@ fn tree_said_id(id : view::NodeId) -> Int {
         return k
       }
       if had >= 0 {
-        match tree_said_of.vals[id.at] {
+        match tree_said_of.get_at(id.at, had) {
           Option::Some(old_k) => tree_said_ids.remove(old_k)
           Option::None => ()
         }

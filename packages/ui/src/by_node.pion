@@ -1,9 +1,26 @@
 import "view"
 
 ///|
+/// How many node indexes one page of a `ByNode` (or `RideWalks`) holds, as a shift and a mask.
+let by_node_page_shift : Int = 8
+
+///|
+let by_node_page_size : Int = 256
+
+///|
+let by_node_page_mask : Int = 255
+
+///|
 /// What is kept for each of the window tree's nodes, by its index, the node's making kept with it (an index made again
 /// is another node, none of this one's): looked up for each node drawn every frame, so by its index, no hash of its id.
+/// Kept in pages of 256 indexes, a page made as the first of its indexes keeps something and let go as the last one's
+/// is: a table keeping a few nodes of a big tree holds a page or two, not every index up to the highest. The pages made
+/// lie one after another in `gens` and `vals` (page `page_of[at >> 8]`, -1 none; its index's `page_pi`, how many it
+/// keeps `page_count`), so a lookup reads two arrays of numbers and no page of its own.
 struct ByNode[V] {
+  mut page_of : Array[Int]
+  mut page_pi : Array[Int]
+  mut page_count : Array[Int]
   mut gens : Array[Int]
   mut vals : Array[Option[V]]
   mut count : Int
@@ -11,7 +28,7 @@ struct ByNode[V] {
 
 ///|
 fn ByNode::new[V]() -> ByNode[V] {
-  ByNode::{ gens: [], vals: [], count: 0 }
+  ByNode::{ page_of: [], page_pi: [], page_count: [], gens: [], vals: [], count: 0 }
 }
 
 ///|
@@ -25,12 +42,51 @@ fn ByNode::length[V](self : ByNode[V]) -> Int {
 }
 
 ///|
+/// Where index `at` lies in `gens` and `vals` (-1: on no page made).
+fn ByNode::slot_at[V](self : ByNode[V], at : Int) -> Int {
+  if at < 0 {
+    return -1
+  }
+  let pi = at >> by_node_page_shift
+  if pi >= self.page_of.length() {
+    return -1
+  }
+  let page = self.page_of[pi]
+  if page < 0 {
+    -1
+  } else {
+    (page << by_node_page_shift) | (at & by_node_page_mask)
+  }
+}
+
+///|
+/// The generation kept at index `at` (-1: nothing kept there).
+fn ByNode::gen_at[V](self : ByNode[V], at : Int) -> Int {
+  let i = self.slot_at(at)
+  if i < 0 {
+    -1
+  } else {
+    self.gens[i]
+  }
+}
+
+///|
 fn ByNode::get_at[V](self : ByNode[V], at : Int, gen : Int) -> Option[V] {
-  if self.count == 0 || at < 0 || at >= self.gens.length() {
+  // (slot_at's, written out: read for each node drawn)
+  if self.count == 0 || at < 0 {
     return Option::None
   }
-  if self.gens[at] == gen {
-    self.vals[at]
+  let pi = at >> by_node_page_shift
+  if pi >= self.page_of.length() {
+    return Option::None
+  }
+  let page = self.page_of[pi]
+  if page < 0 {
+    return Option::None
+  }
+  let i = (page << by_node_page_shift) | (at & by_node_page_mask)
+  if self.gens[i] == gen {
+    self.vals[i]
   } else {
     Option::None
   }
@@ -43,7 +99,16 @@ fn ByNode::get[V](self : ByNode[V], id : view::NodeId) -> Option[V] {
 
 ///|
 fn ByNode::contains_at[V](self : ByNode[V], at : Int, gen : Int) -> Bool {
-  self.count != 0 && at >= 0 && at < self.gens.length() && self.gens[at] == gen
+  // (slot_at's, written out: asked for each node drawn)
+  if self.count == 0 || at < 0 {
+    return false
+  }
+  let pi = at >> by_node_page_shift
+  if pi >= self.page_of.length() {
+    return false
+  }
+  let page = self.page_of[pi]
+  page >= 0 && self.gens[(page << by_node_page_shift) | (at & by_node_page_mask)] == gen
 }
 
 ///|
@@ -57,15 +122,51 @@ fn ByNode::contains[V](self : ByNode[V], id : view::NodeId) -> Bool {
 fn ByNode::put[V](self : ByNode[V], id : view::NodeId, v : V) -> Unit {
   let at = id.at
   guard at >= 0 else { return }
-  while self.gens.length() <= at {
-    self.gens.push(-1)
-    self.vals.push(Option::None)
+  let pi = at >> by_node_page_shift
+  while self.page_of.length() <= pi {
+    self.page_of.push(-1)
   }
-  if self.gens[at] < 0 {
+  let mut page = self.page_of[pi]
+  if page < 0 {
+    page = self.page_pi.length()
+    self.page_of[pi] = page
+    self.page_pi.push(pi)
+    self.page_count.push(0)
+    for _ in 0..<by_node_page_size {
+      self.gens.push(-1)
+      self.vals.push(Option::None)
+    }
+  }
+  let i = (page << by_node_page_shift) | (at & by_node_page_mask)
+  if self.gens[i] < 0 {
+    self.page_count[page] = self.page_count[page] + 1
     self.count = self.count + 1
   }
-  self.gens[at] = id.gen
-  self.vals[at] = Some(v)
+  self.gens[i] = id.gen
+  self.vals[i] = Some(v)
+}
+
+///|
+/// Page `page`, kept for nothing now, let go: the last page made moved into its place.
+fn ByNode::free_page[V](self : ByNode[V], page : Int) -> Unit {
+  let last = self.page_pi.length() - 1
+  self.page_of[self.page_pi[page]] = -1
+  if page != last {
+    let to = page << by_node_page_shift
+    let from = last << by_node_page_shift
+    for off in 0..<by_node_page_size {
+      self.gens[to + off] = self.gens[from + off]
+      self.vals[to + off] = self.vals[from + off]
+    }
+    let moved = self.page_pi[last]
+    self.page_pi[page] = moved
+    self.page_count[page] = self.page_count[last]
+    self.page_of[moved] = page
+  }
+  self.page_pi.pop() |> ignore
+  self.page_count.pop() |> ignore
+  self.gens.truncate(last << by_node_page_shift)
+  self.vals.truncate(last << by_node_page_shift)
 }
 
 ///|
@@ -73,10 +174,17 @@ fn ByNode::remove_at[V](self : ByNode[V], at : Int, gen : Int) -> Unit {
   if self.count == 0 {
     return
   }
-  if at >= 0 && at < self.gens.length() && self.gens[at] == gen {
-    self.gens[at] = -1
-    self.vals[at] = Option::None
+  let i = self.slot_at(at)
+  if i >= 0 && self.gens[i] == gen {
+    self.gens[i] = -1
+    self.vals[i] = Option::None
     self.count = self.count - 1
+    let page = i >> by_node_page_shift
+    let left = self.page_count[page] - 1
+    self.page_count[page] = left
+    if left == 0 {
+      self.free_page(page)
+    }
   }
 }
 
@@ -87,6 +195,9 @@ fn ByNode::remove[V](self : ByNode[V], id : view::NodeId) -> Unit {
 
 ///|
 fn ByNode::clear[V](self : ByNode[V]) -> Unit {
+  self.page_of = []
+  self.page_pi = []
+  self.page_count = []
   self.gens = []
   self.vals = []
   self.count = 0
@@ -96,42 +207,91 @@ fn ByNode::clear[V](self : ByNode[V]) -> Unit {
 /// The nodes something is kept for, by their index.
 fn ByNode::keys[V](self : ByNode[V]) -> Array[view::NodeId] {
   let out = []
-  let len = self.gens.length()
-  for at in 0..<len {
-    let gen = self.gens[at]
-    if gen >= 0 {
-      out.push(view::NodeId::{ at: at, gen: gen })
+  if self.count == 0 {
+    return out
+  }
+  let pages = self.page_of.length()
+  for pi in 0..<pages {
+    let page = self.page_of[pi]
+    if page >= 0 {
+      let base = page << by_node_page_shift
+      for off in 0..<by_node_page_size {
+        let gen = self.gens[base + off]
+        if gen >= 0 {
+          out.push(view::NodeId::{ at: (pi << by_node_page_shift) | off, gen: gen })
+        }
+      }
     }
   }
   out
 }
 
 ///|
-/// Call `f` for each live `(id, value)` pair stored, in index order.
+/// Call `f` for each live `(id, value)` pair stored, in index order (what `f` keeps or lets go as it goes seen as it
+/// would be in one array by index).
 fn ByNode::each[V](self : ByNode[V], f : (view::NodeId, V) -> Unit) -> Unit {
   if self.count == 0 {
     return
   }
-  let len = self.gens.length()
-  for at in 0..<len {
-    let gen = self.gens[at]
-    if gen >= 0 {
-      match self.vals[at] {
-        Some(v) => f(view::NodeId::{ at: at, gen: gen }, v)
-        Option::None => ()
+  let pages = self.page_of.length()
+  for pi in 0..<pages {
+    for off in 0..<by_node_page_size {
+      let at = (pi << by_node_page_shift) | off
+      let i = self.slot_at(at)
+      if i < 0 {
+        break
+      }
+      let gen = self.gens[i]
+      if gen >= 0 {
+        match self.vals[i] {
+          Some(v) => f(view::NodeId::{ at: at, gen: gen }, v)
+          Option::None => ()
+        }
       }
     }
   }
 }
 
 ///|
+/// The first node, in index order, whose value `f` holds to.
+fn ByNode::find[V](self : ByNode[V], f : (V) -> Bool) -> Option[view::NodeId] {
+  if self.count == 0 {
+    return Option::None
+  }
+  let pages = self.page_of.length()
+  for pi in 0..<pages {
+    let page = self.page_of[pi]
+    if page >= 0 {
+      let base = page << by_node_page_shift
+      for off in 0..<by_node_page_size {
+        let gen = self.gens[base + off]
+        if gen >= 0 {
+          match self.vals[base + off] {
+            Some(v) if f(v) => return Some(view::NodeId::{ at: (pi << by_node_page_shift) | off, gen: gen })
+            _ => ()
+          }
+        }
+      }
+    }
+  }
+  Option::None
+}
+
+///|
 /// What is kept of each exchanged with what `other` keeps (what draws a tree of its own keeps apart from the window's
 /// tree's, its nodes' indexes their own: shot.pion's tree_shot_paint).
 fn ByNode::swap[V](self : ByNode[V], other : ByNode[V]) -> Unit {
+  let (page_of, page_pi, page_count) = (self.page_of, self.page_pi, self.page_count)
   let (gens, vals, count) = (self.gens, self.vals, self.count)
+  self.page_of = other.page_of
+  self.page_pi = other.page_pi
+  self.page_count = other.page_count
   self.gens = other.gens
   self.vals = other.vals
   self.count = other.count
+  other.page_of = page_of
+  other.page_pi = page_pi
+  other.page_count = page_count
   other.gens = gens
   other.vals = vals
   other.count = count

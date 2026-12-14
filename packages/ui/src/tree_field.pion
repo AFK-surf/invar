@@ -845,21 +845,10 @@ fn tree_field_pressing(id : view::NodeId) -> view::NodeId {
   if tree_fields.contains(id) {
     return id
   }
-  if tree_fields.count != 0 {
-    let gens = tree_fields.gens
-    let vals = tree_fields.vals
-    let len = gens.length()
-    for at in 0..<len {
-      let gen = gens[at]
-      if gen >= 0 {
-        match vals[at] {
-          Some(tf) if tf.pressed_node == Some(id) => return view::NodeId::{ at: at, gen: gen }
-          _ => ()
-        }
-      }
-    }
+  match tree_fields.find(fn(tf) { tf.pressed_node == Some(id) }) {
+    Some(found) => found
+    Option::None => id
   }
-  id
 }
 
 ///|

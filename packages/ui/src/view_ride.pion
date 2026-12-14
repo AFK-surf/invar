@@ -281,18 +281,43 @@ struct Riding {
 // moved to 00_init_order.pion: ride_walked
 
 ///|
-/// The last paint visit at each node slot. One table is kept per window.
+/// The last paint visits at the 256 node slots of one page (`gen` -1: none).
+struct RideWalkPage {
+  gen : FixedArray[Int]
+  rev : FixedArray[Int]
+  same : FixedArray[Int]
+  x : FixedArray[Double]
+  y : FixedArray[Double]
+  a : FixedArray[Double]
+}
+
+///|
+fn RideWalkPage::new() -> RideWalkPage {
+  RideWalkPage::{
+    gen: FixedArray::make(by_node_page_size, -1),
+    rev: FixedArray::make(by_node_page_size, -1),
+    same: FixedArray::make(by_node_page_size, 0),
+    x: FixedArray::make(by_node_page_size, 0.0),
+    y: FixedArray::make(by_node_page_size, 0.0),
+    a: FixedArray::make(by_node_page_size, 0.0),
+  }
+}
+
+///|
+/// The last paint visit at each node slot, in pages of 256 slots made as a slot of theirs is first visited (only what
+/// holds others is: a few holders of a big tree keep a page or two). One table is kept per window.
 struct RideWalks {
-  gen : Array[Int]
-  rev : Array[Int]
-  same : Array[Int]
-  x : Array[Double]
-  y : Array[Double]
-  a : Array[Double]
+  pages : Array[Option[RideWalkPage]]
 }
 
 fn RideWalks::new() -> RideWalks {
-  RideWalks::{ gen: [], rev: [], same: [], x: [], y: [], a: [] }
+  RideWalks::{ pages: [] }
+}
+
+///|
+/// Whether nothing was visited yet.
+fn RideWalks::is_empty(self : RideWalks) -> Bool {
+  self.pages.is_empty()
 }
 
 ///|
@@ -301,27 +326,47 @@ fn RideWalks::new() -> RideWalks {
 /// drawn otherwise than it was).
 fn ride_walked_by(id : view::NodeId, rev : Int, now : Int, x : Double, y : Double, a : Double) -> Int {
   let at = id.at
+  guard at >= 0 else { return 0 }
   let w = ride_walked.v
-  while w.gen.length() <= at {
-    w.gen.push(-1)
-    w.rev.push(-1)
-    w.same.push(0)
-    w.x.push(0.0)
-    w.y.push(0.0)
-    w.a.push(0.0)
+  let pi = at >> by_node_page_shift
+  while w.pages.length() <= pi {
+    w.pages.push(Option::None)
   }
-  let same = if w.gen[at] == id.gen && now <= w.rev[at] && x == w.x[at] && y == w.y[at] && a == w.a[at] {
-    w.same[at] + 1
+  let p = match w.pages[pi] {
+    Some(p) => p
+    Option::None => {
+      let p = RideWalkPage::new()
+      w.pages[pi] = Some(p)
+      p
+    }
+  }
+  let off = at & by_node_page_mask
+  let same = if p.gen[off] == id.gen && now <= p.rev[off] && x == p.x[off] && y == p.y[off] && a == p.a[off] {
+    p.same[off] + 1
   } else {
     0
   }
-  w.gen[at] = id.gen
-  w.rev[at] = rev
-  w.same[at] = same
-  w.x[at] = x
-  w.y[at] = y
-  w.a[at] = a
+  p.gen[off] = id.gen
+  p.rev[off] = rev
+  p.same[off] = same
+  p.x[off] = x
+  p.y[off] = y
+  p.a[off] = a
   same
+}
+
+///|
+/// The count of times running node slot `at` was gone through the same set back to none.
+fn ride_walked_unsame(at : Int) -> Unit {
+  guard at >= 0 else { return }
+  let w = ride_walked.v
+  let pi = at >> by_node_page_shift
+  if pi < w.pages.length() {
+    match w.pages[pi] {
+      Some(p) => p.same[at & by_node_page_mask] = 0
+      Option::None => ()
+    }
+  }
 }
 
 ///|
@@ -2097,7 +2142,7 @@ fn ride_holder_at(tree : view::Tree, p : view::PaintNode, rev : Int, x : Double,
 /// go, begun again only once it is gone through so ride_holder_after times running again.
 fn ride_holder_moved(id : view::NodeId) -> Unit {
   ride_let_go(id)
-  ride_walked.v.same[id.at] = 0
+  ride_walked_unsame(id.at)
 }
 
 ///|

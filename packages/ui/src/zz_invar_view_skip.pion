@@ -24,13 +24,21 @@ import "signals"
 import "view"
 
 ///|
-/// What is kept per node of one tree (by its place `at`): its generation (-1: nothing kept), the paint's count of
-/// changes it was measured as of (kept while the node's own is no more than it, as Ctx::ride_kept_for keeps a row),
-/// and (5 numbers each) the union relative to where it is drawn (x0, y0, x1, y1) and how big it was drawn.
+/// What is kept per node of one tree measured (its slot, by its place `at`: -1 none): its generation (-1: nothing
+/// kept), the paint's count of changes it was measured as of (kept while the node's own is no more than it, as
+/// Ctx::ride_kept_for keeps a row), and (5 numbers each) the union relative to where it is drawn (x0, y0, x1, y1) and how
+/// big it was drawn. Only what was measured takes a slot: a few thousand containers of a tree of tens of thousands of
+/// nodes keep a few thousand slots.
 struct ViewSkipKept {
+  slot_of : Array[Int]
   gen : Array[Int]
   rev : Array[Int]
   box : Array[Double]
+}
+
+///|
+fn ViewSkipKept::new() -> ViewSkipKept {
+  ViewSkipKept::{ slot_of: [], gen: [], rev: [], box: [] }
 }
 
 ///|
@@ -42,7 +50,7 @@ let view_skip_kept : Map[Int, ViewSkipKept] = Map::new()
 ///|
 /// The kept measures of the tree the paint now goes through.
 // invar-process-global: process-wide viewport-skip cache keyed by tree phys_id
-let view_skip_now : signals::Ref[ViewSkipKept] = signals::ref_new(ViewSkipKept::{ gen: [], rev: [], box: [] })
+let view_skip_now : signals::Ref[ViewSkipKept] = signals::ref_new(ViewSkipKept::new())
 
 ///|
 /// Whether the paint now going through the tree passes over what lies far past its clip (set as `Ctx::view_paint`
@@ -91,7 +99,7 @@ let view_skip_plain_passed : signals::Ref[Int] = signals::ref_new(0)
 /// Kept measures all let go, with the trees they are of (view_forget).
 fn view_skip_forget() -> Unit {
   view_skip_kept.clear()
-  view_skip_now.v = ViewSkipKept::{ gen: [], rev: [], box: [] }
+  view_skip_now.v = ViewSkipKept::new()
   view_skip_passed.v = 0
   view_skip_plain_passed.v = 0
   view_skip_ids.clear()
@@ -113,7 +121,7 @@ fn view_skip_begin(phys : Int, paint_rev : Int, allowed : Bool) -> Unit {
   view_skip_now.v = match view_skip_kept.get(phys) {
     Some(k) => k
     None => {
-      let k = ViewSkipKept::{ gen: [], rev: [], box: [] }
+      let k = ViewSkipKept::new()
       view_skip_kept.set(phys, k)
       k
     }
@@ -170,24 +178,36 @@ fn view_skip_close() -> Unit {
   let at = id.at
   if at >= 0 {
     let kept = view_skip_now.v
-    while kept.gen.length() <= at {
-      kept.gen.push(-1)
-      kept.rev.push(-1)
-      for _ in 0..<5 {
-        kept.box.push(0.0)
-      }
-    }
     if special == 0.0 {
-      kept.gen[at] = id.gen
-      kept.rev[at] = rev
-      let kb = at * 5
-      kept.box[kb] = x0 - x
-      kept.box[kb + 1] = y0 - y
-      kept.box[kb + 2] = x1 - x
-      kept.box[kb + 3] = y1 - y
-      kept.box[kb + 4] = s
-    } else {
-      kept.gen[at] = -1
+      while kept.slot_of.length() <= at {
+        kept.slot_of.push(-1)
+      }
+      let mut slot = kept.slot_of[at]
+      if slot < 0 {
+        slot = kept.gen.length()
+        kept.slot_of[at] = slot
+        kept.gen.push(id.gen)
+        kept.rev.push(rev)
+        kept.box.push(x0 - x)
+        kept.box.push(y0 - y)
+        kept.box.push(x1 - x)
+        kept.box.push(y1 - y)
+        kept.box.push(s)
+      } else {
+        kept.gen[slot] = id.gen
+        kept.rev[slot] = rev
+        let kb = slot * 5
+        kept.box[kb] = x0 - x
+        kept.box[kb + 1] = y0 - y
+        kept.box[kb + 2] = x1 - x
+        kept.box[kb + 3] = y1 - y
+        kept.box[kb + 4] = s
+      }
+    } else if at < kept.slot_of.length() {
+      let slot = kept.slot_of[at]
+      if slot >= 0 {
+        kept.gen[slot] = -1
+      }
     }
   }
   view_skip_ids.pop()
@@ -252,12 +272,16 @@ fn view_skip_spoil() -> Unit {
 /// margin). Passed over, its extent is taken into what holds it being measured.
 fn view_skip_try_at(tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, s : Double, k : Int) -> Bool {
   let kept = view_skip_now.v
-  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != gen {
+  if k < 0 || at < 0 || at >= kept.slot_of.length() {
     return false
   }
-  let kb = at * 5
+  let slot = kept.slot_of[at]
+  if slot < 0 || kept.gen[slot] != gen {
+    return false
+  }
+  let kb = slot * 5
   let box = kept.box
-  if box[kb + 4] != s || tree.drawn_rev_at(at, gen) > kept.rev[at] {
+  if box[kb + 4] != s || tree.drawn_rev_at(at, gen) > kept.rev[slot] {
     return false
   }
   let x0 = x + box[kb]
