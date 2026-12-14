@@ -2332,6 +2332,7 @@ jobs:
             node scripts/test-host-open-url.mjs & PIDS+=($!)
             node scripts/test-pick-web.mjs & PIDS+=($!)
             node scripts/test-host-drop.mjs & PIDS+=($!)
+            node scripts/test-web-rt-sync.mjs & PIDS+=($!)
             (
               set -euo pipefail
               javac -d target/android_java \
