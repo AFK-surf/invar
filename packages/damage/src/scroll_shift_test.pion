@@ -102,7 +102,7 @@ test "scroll_shift: fractional physical pixel displacement rejects ScrollShift" 
   debug_assert(d.shift() is None, "fractional pixel shift must be rejected")
 }
 
-test "scroll_shift: background under clip allows solid full-clip rect and rejects non-uniform" {
+test "scroll_shift: background under clip allows solid full-clip rect, trims a rounded one and rejects non-uniform" {
   // 1) Solid opaque full-clip background rect is allowed
   let d1 = Damage::new()
   d1.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
@@ -129,7 +129,7 @@ test "scroll_shift: background under clip allows solid full-clip rect and reject
   let _ = d2.next(b1, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   debug_assert(d2.shift() is None, "partial background under clip rejects ScrollShift")
 
-  // 3) Rounded rect under clip is rejected
+  // 3) Rounded rect under clip: the shift trimmed to its flat inside, clear of its corners (12 * 1.25 + 2)
   let d3 = Damage::new()
   d3.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let c0 = FixedArray::make(2 * 64, Float::from_int(0))
@@ -142,7 +142,10 @@ test "scroll_shift: background under clip allows solid full-clip rect and reject
   c1[4] = 12.0
   ss_head(c1, 1, 1, 2, 0.0, -20.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d3.next(c1, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d3.shift() is None, "rounded background under clip rejects ScrollShift")
+  match d3.shift() {
+    Some(s) => debug_assert(s.clip_x == 0.0 && s.clip_y == 17.0 && s.clip_w == 400.0 && s.clip_h == 566.0, "rounded background trims the shift clear of its corners")
+    None => debug_assert(false, "rounded background under clip trims ScrollShift")
+  }
 }
 
 test "scroll_shift: glass or blur layer inside scrolled group rejects ScrollShift" {
@@ -234,7 +237,7 @@ test "scroll_shift: Damage::moved with shift_ok defers to Damage::next" {
   }
 }
 
-test "scroll_shift: transparent border background under clip rejects ScrollShift" {
+test "scroll_shift: transparent border background under clip trims ScrollShift inside the border" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let mk = fn(y : Double) -> FixedArray[Float] {
@@ -248,7 +251,11 @@ test "scroll_shift: transparent border background under clip rejects ScrollShift
   }
   let _ = d.next(mk(0.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   let _ = d.next(mk(-20.0), 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d.shift() is None, "border width > 0 with alpha == 0 must reject ScrollShift")
+  // (transparent border still alters edge pixels: the shift kept inside it and its antialiasing, 8 + 2)
+  match d.shift() {
+    Some(s) => debug_assert(s.clip_x == 10.0 && s.clip_y == 10.0 && s.clip_w == 380.0 && s.clip_h == 580.0, "border width > 0 with alpha == 0 trims ScrollShift inside the border")
+    None => debug_assert(false, "border width > 0 with alpha == 0 must trim ScrollShift")
+  }
 }
 
 test "scroll_shift: rotated instance inside scrolled group rejects ScrollShift even with moving pivot" {
@@ -1073,8 +1080,8 @@ test "scroll_shift: top-rounded 38pt bordered opaque sheet allows ScrollShift wh
   debug_assert(d_inact.shift() is Some(_), "inactive outer clip (44..47 all zero) must allow ScrollShift")
 }
 
-test "scroll_shift: rejects rounded corner intrusion, border intrusion, and negative clip_out exclusion" {
-  // 1) Top 38pt box corner arc intruding into clip (clip.y0 = 76 < 40 + 38*1.25 + 2) -> reject.
+test "scroll_shift: trims rounded corner and border intrusion, rejects negative clip_out exclusion" {
+  // 1) Top 38pt box corner arc intruding into clip (clip.y0 = 76 < 40 + 38*1.25 + 2) -> trimmed below it.
   let d1 = Damage::new()
   d1.group_set(840, ss_rows(), 2, moves=ss_moves_all(2))
   let f1 = FixedArray::make(6 * 64, Float::from_int(0))
@@ -1087,7 +1094,10 @@ test "scroll_shift: rejects rounded corner intrusion, border intrusion, and nega
   let _ = d1.next(f1, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f1[5 * 64 + 1] = -20.0
   let _ = d1.next(f1, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d1.shift() is None, "box corner arc intruding into clip must reject ScrollShift")
+  match d1.shift() {
+    Some(s) => debug_assert(s.clip_x == 0.0 && s.clip_y == 89.5 && s.clip_w == 400.0 && s.clip_h == 510.5, "box corner arc trims the shift below it")
+    None => debug_assert(false, "box corner arc intruding into clip must trim ScrollShift")
+  }
 
   // 2) Inner clip corner intruding into clip -> reject.
   let d2 = Damage::new()
@@ -1106,7 +1116,7 @@ test "scroll_shift: rejects rounded corner intrusion, border intrusion, and nega
   let _ = d2.next(f2, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d2.shift() is None, "inner clip corner intruding into clip must reject ScrollShift")
 
-  // 3) 1px border AA margin overlapping clip edge (clip.x0 = 1.0 < ax + border + reach_pad = 3.0) -> reject.
+  // 3) 1px border AA margin overlapping clip edge (clip.x0 = 1.0 < ax + border + reach_pad = 3.0) -> trimmed inside it.
   let d3 = Damage::new()
   d3.group_set(842, ss_rows(), 2, moves=ss_moves_all(2))
   let f3 = FixedArray::make(6 * 64, Float::from_int(0))
@@ -1117,7 +1127,10 @@ test "scroll_shift: rejects rounded corner intrusion, border intrusion, and nega
   let _ = d3.next(f3, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f3[5 * 64 + 1] = -20.0
   let _ = d3.next(f3, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d3.shift() is None, "sheet border AA margin intruding into clip must reject ScrollShift")
+  match d3.shift() {
+    Some(s) => debug_assert(s.clip_x == 3.0 && s.clip_y == 120.0 && s.clip_w == 394.0 && s.clip_h == 477.0, "sheet border AA margin trims the shift inside it")
+    None => debug_assert(false, "sheet border AA margin intruding into clip must trim ScrollShift")
+  }
 
   // 4) Negative outer clip radius (View::clip_out exclusion hole) -> reject.
   let d4 = Damage::new()
@@ -1136,7 +1149,7 @@ test "scroll_shift: rejects rounded corner intrusion, border intrusion, and nega
   let _ = d4.next(f4, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   debug_assert(d4.shift() is None, "negative outer clip radius (clip_out) must reject ScrollShift")
 
-  // 5) Positive outer clip corner intruding into clip -> reject.
+  // 5) Positive outer clip corner intruding into clip -> trimmed below it.
   let d5 = Damage::new()
   d5.group_set(844, ss_rows(), 2, moves=ss_moves_all(2))
   let f5 = FixedArray::make(6 * 64, Float::from_int(0))
@@ -1154,7 +1167,10 @@ test "scroll_shift: rejects rounded corner intrusion, border intrusion, and nega
   let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f5[5 * 64 + 1] = -20.0
   let _ = d5.next(f5, 6, 400.0, 600.0, 2.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  debug_assert(d5.shift() is None, "outer clip corner intruding into clip must reject ScrollShift")
+  match d5.shift() {
+    Some(s) => debug_assert(s.clip_x == 0.0 && s.clip_y == 89.5 && s.clip_w == 400.0 && s.clip_h == 510.5, "outer clip corner trims the shift below it")
+    None => debug_assert(false, "outer clip corner intruding into clip must trim ScrollShift")
+  }
 }
 
 test "scroll_shift: rejects non-uniform element above solid ground, ground color/presence change, translucent or faded ground" {

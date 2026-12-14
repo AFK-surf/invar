@@ -1,0 +1,483 @@
+// ScrollShift over a rounded ground: a list in a card or pane of one colour, opaque, whose corners, border or clips keep
+// it from all of the list's clip, shifts over the flat inside of it (paints_one_colour_trim) and draws the rest again.
+
+/// A box at `k` of a 700x780 window (its square clip all of it), grey `c`, opaque, its corners `r` (slot 4).
+fn srg_box(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, c~ : Double = 1.0, r~ : Double = 0.0) -> Unit {
+  let o = k * 64
+  for j in 0..<64 {
+    a[o + j] = 0.0
+  }
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 4] = r.to_float()
+  a[o + 8] = c.to_float()
+  a[o + 9] = c.to_float()
+  a[o + 10] = c.to_float()
+  a[o + 11] = 1.0
+  a[o + 18] = 700.0
+  a[o + 19] = 780.0
+}
+
+/// A header at `k` drawing group `id` (`n` units) moved `x`, `y`, cutting what it draws to `x0..x1 x y0..y1`.
+fn srg_head(a : FixedArray[Float], k : Int, id : Int, n : Int, x : Double, y : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  let o = k * 64
+  for j in 0..<64 {
+    a[o + j] = 0.0
+  }
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 5] = 13.0
+  a[o + 12] = Float::from_int(id)
+  a[o + 14] = Float::from_int(n)
+  a[o + 16] = x0.to_float()
+  a[o + 17] = y0.to_float()
+  a[o + 18] = x1.to_float()
+  a[o + 19] = y1.to_float()
+}
+
+/// A row box at `k` of `a` cut to `clip` (staying where it is as the rows move), and where `round` is more than 0 also to
+/// `clip` rounded `round` outside (40..51, a smooth 1.25 corner).
+fn srg_row(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, clip : Rect, round~ : Double = 0.0) -> Unit {
+  srg_box(a, k, x, y, w, h, c=0.9)
+  let o = k * 64
+  a[o + 16] = clip.x0.to_float()
+  a[o + 17] = clip.y0.to_float()
+  a[o + 18] = clip.x1.to_float()
+  a[o + 19] = clip.y1.to_float()
+  if round > 0.0 {
+    a[o + 40] = clip.x0.to_float()
+    a[o + 41] = clip.y0.to_float()
+    a[o + 42] = clip.x1.to_float()
+    a[o + 43] = clip.y1.to_float()
+    for c in 0..<4 {
+      a[o + 44 + c] = round.to_float()
+      a[o + 48 + c] = 1.0
+    }
+  }
+}
+
+/// Whether some part (x, y, w, h) holds all of `x0..x1 x y0..y1`.
+fn srg_covers(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  for p in parts {
+    let (px, py, pw, ph) = p
+    if px <= x0 + 1.0e-6 && py <= y0 + 1.0e-6 && px + pw >= x1 - 1.0e-6 && py + ph >= y1 - 1.0e-6 {
+      return true
+    }
+  }
+  false
+}
+
+fn srg_is(s : ScrollShift, x : Double, y : Double, w : Double, h : Double) -> Bool {
+  s.clip_x == x && s.clip_y == y && s.clip_w == w && s.clip_h == h
+}
+
+/// The list's clip in the pane (one point of antialiasing room past it left and below).
+fn srg_pane_clip() -> Rect {
+  Rect::{ x0: 63.0, y0: 6.0, x1: 685.0, y1: 757.0 }
+}
+
+/// Six rows of the list in the pane, cut to its clip rounded 41 outside.
+fn srg_pane_rows() -> FixedArray[Float] {
+  let g = FixedArray::make(6 * 64, Float::from_int(0))
+  for i in 0..<6 {
+    srg_row(g, i, 80.0, 70.0 + (i * 110).to_double(), 589.0, 96.0, srg_pane_clip(), round=41.0)
+  }
+  g
+}
+
+/// The frame of a list over a pane (`64..685 x 6..756` rounded 41, unit 1, set by `pane`) over the window's ground
+/// (unit 0), its head at 2 drawing group `id`, followed by `room` units for what it draws.
+fn srg_pane_frame(id : Int, n : Int, pane : (FixedArray[Float]) -> Unit, room~ : Int = 0) -> FixedArray[Float] {
+  let f = FixedArray::make((3 + room) * 64, Float::from_int(0))
+  srg_box(f, 0, 0.0, 0.0, 700.0, 780.0)
+  srg_box(f, 1, 64.0, 6.0, 621.0, 750.0, c=0.95, r=41.0)
+  pane(f)
+  srg_head(f, 2, id, n, 0.0, 0.0, 63.0, 6.0, 685.0, 757.0)
+  f
+}
+
+/// The shift of the pane's list moved up 20pt at scale 2 (as srg_pane_frame), the pane set by `pane` in both frames
+/// and by `pane_now` in the second, and the parts with it.
+fn srg_pane_shift(
+  pane : (FixedArray[Float]) -> Unit,
+  pane_now? : (FixedArray[Float]) -> Unit,
+) -> (Damage, Array[(Double, Double, Double, Double)]) {
+  let d = Damage::new()
+  d.group_set(500, srg_pane_rows(), 6, moves=FixedArray::make(6, 0))
+  let f = srg_pane_frame(500, 6, pane)
+  let _ = d.next(f, 3, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match pane_now {
+    Some(p) => p(f)
+    None => ()
+  }
+  f[2 * 64 + 1] = -20.0
+  let parts = d.next(f, 3, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  (d, parts)
+}
+
+/// A deterministic draw in `lo..hi` from `seed` (Park-Miller, exact in Double), on quarter points.
+fn srg_draw(seed : Array[Double], lo : Double, hi : Double) -> Double {
+  let m = 2147483647.0
+  let s = seed[0] * 16807.0
+  seed[0] = s - (s / m).floor() * m
+  ((lo + seed[0] / m * (hi - lo)) * 4.0).round() / 4.0
+}
+
+test "round ground: paints_one_colour_trim holds paints_one_colour of all it returns across rounded, bordered and clipped boxes" {
+  let a = FixedArray::make(64, Float::from_int(0))
+  // 1) Symmetric corners: the bands above and below the corners cut off, all the width kept.
+  srg_box(a, 0, 64.0, 6.0, 621.0, 750.0, r=41.0)
+  let clip = Rect::{ x0: 63.0, y0: 6.0, x1: 685.0, y1: 757.0 }
+  let t1 = paints_one_colour_trim(a, 0, clip)
+  debug_assert(t1.x0 == 64.0 && t1.y0 == 59.25 && t1.x1 == 685.0 && t1.y1 == 702.75, "41pt corners trim to 64,59.25 .. 685,702.75")
+  debug_assert(paints_one_colour(a, 0, t1), "symmetric trim holds")
+  debug_assert(!paints_one_colour(a, 0, clip), "the whole clip does not hold")
+  // 2) Corners only at the top, of two radii (36..39): the top band as deep as the larger cut off, all the foot kept.
+  srg_box(a, 0, 64.0, 6.0, 621.0, 750.0)
+  a[36] = 28.0
+  a[37] = 12.0
+  let t2 = paints_one_colour_trim(a, 0, clip)
+  debug_assert(t2.x0 == 64.0 && t2.y0 == 43.0 && t2.x1 == 685.0 && t2.y1 == 756.0, "top-only corners trim to 64,43 .. 685,756")
+  debug_assert(paints_one_colour(a, 0, t2), "asymmetric trim holds")
+  // 3) Four different corners.
+  a[38] = 20.0
+  a[39] = 6.0
+  let t3 = paints_one_colour_trim(a, 0, clip)
+  debug_assert(!t3.empty() && paints_one_colour(a, 0, t3), "four different corners trim holds")
+  // 4) A border (2pt): inset by it and its antialiasing, its reach added to the corners.
+  srg_box(a, 0, 64.0, 6.0, 621.0, 750.0, r=41.0)
+  a[6] = 2.0
+  let t4 = paints_one_colour_trim(a, 0, clip)
+  debug_assert(t4.x0 == 68.0 && t4.y0 == 65.25 && t4.x1 == 681.0 && t4.y1 == 696.75, "bordered trim to 68,65.25 .. 681,696.75")
+  debug_assert(paints_one_colour(a, 0, t4), "bordered trim holds")
+  // 5) Inner (60..63, 24..31) and outer (40..51) rounded clips rounder than the box.
+  srg_box(a, 0, 64.0, 6.0, 621.0, 750.0, r=8.0)
+  for c in 0..<4 {
+    a[24 + c] = 30.0
+    a[28 + c] = 0.5
+    a[44 + c] = 50.0
+    a[48 + c] = -1.0
+  }
+  a[60] = 64.0
+  a[61] = 6.0
+  a[62] = 685.0
+  a[63] = 756.0
+  a[40] = 70.0
+  a[41] = 6.0
+  a[42] = 680.0
+  a[43] = 740.0
+  let t5 = paints_one_colour_trim(a, 0, clip)
+  debug_assert(!t5.empty() && paints_one_colour(a, 0, t5), "inner and outer clip trim holds")
+  debug_assert(t5.x0 >= 70.0 && t5.x1 <= 680.0 && t5.y0 >= 6.0 + 50.0 + 2.0 && t5.y1 <= 740.0 - 52.0, "inner and outer clip trim stays clear of both")
+  // 6) A wide flat card: the bands left and right of the corners cut off, all the height kept.
+  srg_box(a, 0, 20.0, 100.0, 660.0, 100.0, r=24.0)
+  let t6 = paints_one_colour_trim(a, 0, Rect::{ x0: 20.0, y0: 100.0, x1: 680.0, y1: 200.0 })
+  debug_assert(t6.x0 == 52.0 && t6.y0 == 100.0 && t6.x1 == 648.0 && t6.y1 == 200.0, "wide card trims to 52,100 .. 648,200")
+  debug_assert(paints_one_colour(a, 0, t6), "wide card trim holds")
+  // 7) Where the whole clip holds, the trim is the clip.
+  srg_box(a, 0, 0.0, 0.0, 700.0, 780.0, r=20.0)
+  let inner = Rect::{ x0: 100.0, y0: 100.0, x1: 600.0, y1: 600.0 }
+  let t7 = paints_one_colour_trim(a, 0, inner)
+  debug_assert(paints_one_colour(a, 0, inner) && t7.x0 == 100.0 && t7.y0 == 100.0 && t7.x1 == 600.0 && t7.y1 == 600.0, "a holding clip trims to itself")
+}
+
+test "round ground: paints_one_colour_trim refuses shadows, translucency, turns, fades, gradients and clip_out holes" {
+  let a = FixedArray::make(64, Float::from_int(0))
+  let clip = Rect::{ x0: 63.0, y0: 6.0, x1: 685.0, y1: 757.0 }
+  let refuse = fn(set : (FixedArray[Float]) -> Unit, why : String) {
+    srg_box(a, 0, 64.0, 6.0, 621.0, 750.0, r=41.0)
+    set(a)
+    debug_assert(paints_one_colour_trim(a, 0, clip).empty(), why)
+  }
+  refuse(fn(a) { a[7] = 12.0 }, "a shadow or blur (7) refuses")
+  refuse(fn(a) { a[11] = 0.98 }, "translucent fill refuses")
+  refuse(fn(a) { a[32] = 0.1 }, "a turn refuses")
+  refuse(fn(a) { a[5] = 16.0 }, "a gradient refuses")
+  refuse(fn(a) { a[5] = 2.0 }, "a shadow box (kind 2) refuses")
+  refuse(fn(a) { a[20] = 3.0 }, "an image refuses")
+  refuse(fn(a) { a[21] = 4.0 }, "a notch refuses")
+  refuse(fn(a) {
+    a[52] = 6.0
+    a[53] = 24.0
+  }, "a fade refuses")
+  refuse(fn(a) { a[6] = -1.0 }, "a negative border refuses")
+  refuse(fn(a) {
+    a[40] = 100.0
+    a[41] = 200.0
+    a[42] = 220.0
+    a[43] = 280.0
+    a[44] = -12.0
+  }, "a clip_out hole (negative outer radius) refuses")
+  refuse(fn(a) { a[25] = -3.0 }, "a negative inner clip radius refuses")
+  refuse(fn(a) { a[38] = -2.0 }, "a negative corner refuses")
+}
+
+test "round ground: paints_one_colour_trim holds over a sweep of 4000 random boxes and clips" {
+  let seed = [20261214.0]
+  let a = FixedArray::make(64, Float::from_int(0))
+  let mut held = 0
+  for _ in 0..<4000 {
+    let x = srg_draw(seed, 0.0, 200.0)
+    let y = srg_draw(seed, 0.0, 200.0)
+    let w = srg_draw(seed, 8.0, 500.0)
+    let h = srg_draw(seed, 8.0, 500.0)
+    srg_box(a, 0, x, y, w, h)
+    if srg_draw(seed, 0.0, 1.0) < 0.5 {
+      a[4] = srg_draw(seed, 0.0, 60.0).to_float()
+    } else {
+      for c in 0..<4 {
+        a[36 + c] = (if srg_draw(seed, 0.0, 1.0) < 0.3 { 0.0 } else { srg_draw(seed, 0.0, 60.0) }).to_float()
+      }
+    }
+    if srg_draw(seed, 0.0, 1.0) < 0.3 {
+      a[6] = srg_draw(seed, 0.0, 4.0).to_float()
+    }
+    // (a square cut of its own)
+    a[16] = srg_draw(seed, -10.0, x + 20.0).to_float()
+    a[17] = srg_draw(seed, -10.0, y + 20.0).to_float()
+    a[18] = srg_draw(seed, x + w - 20.0, 760.0).to_float()
+    a[19] = srg_draw(seed, y + h - 20.0, 760.0).to_float()
+    if srg_draw(seed, 0.0, 1.0) < 0.4 {
+      a[60] = srg_draw(seed, x - 10.0, x + 30.0).to_float()
+      a[61] = srg_draw(seed, y - 10.0, y + 30.0).to_float()
+      a[62] = srg_draw(seed, x + w - 30.0, x + w + 10.0).to_float()
+      a[63] = srg_draw(seed, y + h - 30.0, y + h + 10.0).to_float()
+      for c in 0..<4 {
+        a[24 + c] = srg_draw(seed, 0.0, 50.0).to_float()
+        a[28 + c] = srg_draw(seed, -1.0, 1.5).to_float()
+      }
+    }
+    if srg_draw(seed, 0.0, 1.0) < 0.4 {
+      a[40] = srg_draw(seed, x - 10.0, x + 30.0).to_float()
+      a[41] = srg_draw(seed, y - 10.0, y + 30.0).to_float()
+      a[42] = srg_draw(seed, x + w - 30.0, x + w + 10.0).to_float()
+      a[43] = srg_draw(seed, y + h - 30.0, y + h + 10.0).to_float()
+      for c in 0..<4 {
+        a[44 + c] = srg_draw(seed, 0.0, 50.0).to_float()
+        a[48 + c] = srg_draw(seed, -1.0, 1.5).to_float()
+      }
+    }
+    let cx0 = srg_draw(seed, x - 20.0, x + w * 0.5)
+    let cy0 = srg_draw(seed, y - 20.0, y + h * 0.5)
+    let clip = Rect::{ x0: cx0, y0: cy0, x1: srg_draw(seed, cx0 + 1.0, x + w + 20.0), y1: srg_draw(seed, cy0 + 1.0, y + h + 20.0) }
+    let t = paints_one_colour_trim(a, 0, clip)
+    if !t.empty() {
+      held += 1
+      debug_assert(paints_one_colour(a, 0, t), "every trim holds paints_one_colour")
+      debug_assert(clip.holds(t), "every trim lies within the clip")
+    }
+    if paints_one_colour(a, 0, clip) {
+      debug_assert(t.x0 == clip.x0 && t.y0 == clip.y0 && t.x1 == clip.x1 && t.y1 == clip.y1, "a holding clip trims to itself")
+    }
+  }
+  debug_assert(held > 1000, "the sweep trims to something often enough to mean something")
+}
+
+test "round ground: a list in a rounded pane shifts over its flat inside for shift_try and list_diff_try" {
+  // 1) shift_try: the pane 64..685 x 6..756 rounded 41 (reach 51.25 + 2), the list's clip 63..685 x 6..757.
+  let (d, parts) = srg_pane_shift(fn(_f) { () })
+  match d.shift() {
+    Some(s) => {
+      debug_assert(srg_is(s, 64.0, 59.25, 621.0, 643.5), "shift trimmed to the pane's flat inside 64,59.25 621x643.5")
+      debug_assert(s.dx_px == 0 && s.dy_px == -40, "dy_px == -40")
+      debug_assert(s.clip_y >= 6.0 + 41.0 * 1.25 + 2.0 && s.clip_y + s.clip_h <= 756.0 - 41.0 * 1.25 - 2.0, "clear of the top and bottom corners")
+    }
+    None => debug_assert(false, "a rounded pane under the list must not drop the shift")
+  }
+  debug_assert(d.why() != 5 && parts.length() > 0 && parts[0].2 >= 0.0, "must not fall back to whole")
+  debug_assert(srg_covers(parts, 63.0, 6.0, 685.0, 59.25), "the top corner band is drawn again")
+  debug_assert(srg_covers(parts, 63.0, 702.75, 685.0, 757.0), "the bottom corner band and the antialiasing row are drawn again")
+  debug_assert(srg_covers(parts, 63.0, 59.25, 64.0, 702.75), "the antialiasing column left of the pane is drawn again")
+  debug_assert(srg_covers(parts, 64.0, 682.75, 685.0, 702.75), "the strip the move bares is drawn")
+
+  // 2) list_diff_try: rows recycled in the same pane.
+  let dl = Damage::new()
+  for i in 0..<7 {
+    let r = FixedArray::make(64, Float::from_int(0))
+    srg_row(r, 0, 80.0, 70.0 + (i * 80).to_double(), 589.0, 72.0, srg_pane_clip(), round=41.0)
+    dl.group_set(510 + i, r, 1, moves=FixedArray::make(1, 0))
+  }
+  let list_a = FixedArray::make(6 * 64, Float::from_int(0))
+  for i in 0..<6 {
+    srg_head(list_a, i, 510 + i, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(520, list_a, 6)
+  let top = srg_pane_frame(520, 6, fn(_f) { () }, room=5)
+  let _ = dl.next(top, 8, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let list_b = FixedArray::make(6 * 64, Float::from_int(0))
+  for i in 0..<6 {
+    srg_head(list_b, i, 511 + i, 1, 0.0, -80.0, 0.0, 0.0, 0.0, 0.0)
+  }
+  dl.group_set(521, list_b, 6)
+  srg_head(top, 2, 521, 6, 0.0, 0.0, 63.0, 6.0, 685.0, 757.0)
+  let parts_l = dl.next(top, 8, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match dl.shift() {
+    Some(s) => {
+      debug_assert(srg_is(s, 64.0, 59.25, 621.0, 643.5), "list shift trimmed to the pane's flat inside")
+      debug_assert(s.dx_px == 0 && s.dy_px == -160, "list dy_px == -160")
+    }
+    None => debug_assert(false, "list_diff_try in a rounded pane must not drop the shift")
+  }
+  debug_assert(dl.why() != 5 && parts_l.length() > 0 && parts_l[0].2 >= 0.0, "list must not fall back to whole")
+  debug_assert(srg_covers(parts_l, 63.0, 6.0, 685.0, 59.25), "list: the top corner band is drawn again")
+  debug_assert(srg_covers(parts_l, 63.0, 702.75, 685.0, 757.0), "list: the bottom corner band is drawn again")
+  debug_assert(srg_covers(parts_l, 63.0, 59.25, 64.0, 702.75), "list: the antialiasing column is drawn again")
+}
+
+test "round ground: a bordered rounded pane keeps the shift inside its border and corners" {
+  let (d, parts) = srg_pane_shift(fn(f) {
+    f[64 + 6] = 2.0
+    f[64 + 12] = 0.7
+    f[64 + 13] = 0.7
+    f[64 + 14] = 0.7
+    f[64 + 15] = 1.0
+  })
+  match d.shift() {
+    Some(s) => {
+      // (inset 2 + 2, the corners' reach 51.25 + 2 + 2 past that)
+      debug_assert(srg_is(s, 68.0, 65.25, 613.0, 631.5), "shift trimmed inside the border to 68,65.25 613x631.5")
+      debug_assert(s.dy_px == -40, "dy_px == -40")
+    }
+    None => debug_assert(false, "a bordered rounded pane must not drop the shift")
+  }
+  debug_assert(d.why() != 5, "must not fall back to whole")
+  debug_assert(srg_covers(parts, 63.0, 6.0, 685.0, 65.25), "the top border and corner band are drawn again")
+  debug_assert(srg_covers(parts, 63.0, 696.75, 685.0, 757.0), "the bottom border and corner band are drawn again")
+  debug_assert(srg_covers(parts, 63.0, 65.25, 68.0, 696.75), "the left border strip is drawn again")
+  debug_assert(srg_covers(parts, 681.0, 65.25, 685.0, 696.75), "the right border strip is drawn again")
+}
+
+test "round ground: a pane rounded only at the top trims the top band alone and keeps the foot" {
+  let (d, parts) = srg_pane_shift(fn(f) {
+    f[64 + 4] = 0.0
+    f[64 + 36] = 28.0
+    f[64 + 37] = 12.0
+  })
+  match d.shift() {
+    Some(s) => {
+      // (the larger top corner: 28 * 1.25 + 2; the foot square, kept to the pane's foot)
+      debug_assert(srg_is(s, 64.0, 43.0, 621.0, 713.0), "shift trimmed to 64,43 621x713")
+      debug_assert(s.clip_y + s.clip_h == 756.0, "kept down to the pane's foot")
+    }
+    None => debug_assert(false, "a top-rounded pane must not drop the shift")
+  }
+  debug_assert(d.why() != 5, "must not fall back to whole")
+  debug_assert(srg_covers(parts, 63.0, 6.0, 685.0, 43.0), "the top corner band is drawn again")
+  debug_assert(srg_covers(parts, 63.0, 756.0, 685.0, 757.0), "the row below the pane is drawn again")
+}
+
+test "round ground: a shadowed rounded pane is no ground; a solid pane over its shadow is" {
+  // 1) The pane itself casts a blur (7): not one colour, its reach covers the clip, refused.
+  let (d1, _) = srg_pane_shift(fn(f) { f[64 + 7] = 12.0 })
+  debug_assert(d1.shift() is None, "a blurred pane must refuse the shift")
+  // 2) A shadow box (kind 2) alone under the list: refused.
+  let (d2, _) = srg_pane_shift(fn(f) {
+    f[64 + 5] = 2.0
+    f[64 + 7] = 12.0
+  })
+  debug_assert(d2.shift() is None, "a shadow under the list must refuse the shift")
+  // 3) A shadow box under a solid pane of the same shape: the pane is the ground, its shadow hidden under its flat
+  // inside.
+  let d3 = Damage::new()
+  d3.group_set(530, srg_pane_rows(), 6, moves=FixedArray::make(6, 0))
+  let f = FixedArray::make(4 * 64, Float::from_int(0))
+  srg_box(f, 0, 0.0, 0.0, 700.0, 780.0)
+  srg_box(f, 1, 64.0, 10.0, 621.0, 750.0, c=0.2, r=41.0)
+  f[64 + 5] = 2.0
+  f[64 + 7] = 12.0
+  srg_box(f, 2, 64.0, 6.0, 621.0, 750.0, c=0.95, r=41.0)
+  srg_head(f, 3, 530, 6, 0.0, 0.0, 63.0, 6.0, 685.0, 757.0)
+  let _ = d3.next(f, 4, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[3 * 64 + 1] = -20.0
+  let parts = d3.next(f, 4, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d3.shift() {
+    Some(s) => debug_assert(srg_is(s, 64.0, 59.25, 621.0, 643.5) && s.dy_px == -40, "the solid pane over its shadow is the ground")
+    None => debug_assert(false, "a solid pane over its shadow must not drop the shift")
+  }
+  debug_assert(srg_covers(parts, 63.0, 702.75, 685.0, 757.0), "the bottom band with the shadow under it is drawn again")
+}
+
+test "round ground: a small rounded pill under the list is trimmed clear of, not taken for the ground" {
+  let d = Damage::new()
+  let clip = Rect::{ x0: 0.0, y0: 0.0, x1: 700.0, y1: 780.0 }
+  let g = FixedArray::make(6 * 64, Float::from_int(0))
+  for i in 0..<6 {
+    srg_row(g, i, 16.0, 100.0 + (i * 110).to_double(), 668.0, 96.0, clip)
+  }
+  d.group_set(540, g, 6, moves=FixedArray::make(6, 0))
+  let f = FixedArray::make(3 * 64, Float::from_int(0))
+  srg_box(f, 0, 0.0, 0.0, 700.0, 780.0)
+  srg_box(f, 1, 100.0, 70.0, 200.0, 20.0, c=0.5, r=10.0)
+  srg_head(f, 2, 540, 6, 0.0, 0.0, 0.0, 0.0, 700.0, 780.0)
+  // (the pill's flat inside, 161 x 20, is far less than what trimming clear of it leaves, 700 x 690)
+  let pill = paints_one_colour_trim(f, 1, clip)
+  debug_assert(!pill.empty() && pill.area() < 700.0 * 690.0, "the pill has a flat inside, smaller than the rest")
+  let _ = d.next(f, 3, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[2 * 64 + 1] = -20.0
+  let parts = d.next(f, 3, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => debug_assert(srg_is(s, 0.0, 90.0, 700.0, 690.0) && s.dy_px == -40, "shift trimmed below the pill over the window's ground")
+    None => debug_assert(false, "a pill under the list must not drop the shift")
+  }
+  debug_assert(srg_covers(parts, 0.0, 0.0, 700.0, 90.0), "the pill's strip is drawn again")
+}
+
+test "round ground: a row scrolled sideways in a wide rounded card shifts between its side corner bands" {
+  let d = Damage::new()
+  let clip = Rect::{ x0: 20.0, y0: 100.0, x1: 680.0, y1: 200.0 }
+  let g = FixedArray::make(8 * 64, Float::from_int(0))
+  for i in 0..<8 {
+    srg_row(g, i, 30.0 + (i * 110).to_double(), 110.0, 100.0, 80.0, clip)
+  }
+  d.group_set(550, g, 8, moves=FixedArray::make(8, 0))
+  let f = FixedArray::make(3 * 64, Float::from_int(0))
+  srg_box(f, 0, 0.0, 0.0, 700.0, 780.0)
+  srg_box(f, 1, 20.0, 100.0, 660.0, 100.0, c=0.95, r=24.0)
+  srg_head(f, 2, 550, 8, 0.0, 0.0, 20.0, 100.0, 680.0, 200.0)
+  let _ = d.next(f, 3, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  f[2 * 64] = -20.0
+  let parts = d.next(f, 3, 700.0, 780.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => {
+      // (24 * 1.25 + 2 in from each side: all the card's height kept)
+      debug_assert(srg_is(s, 52.0, 100.0, 596.0, 100.0), "shift trimmed to 52,100 596x100")
+      debug_assert(s.dx_px == -40 && s.dy_px == 0, "dx_px == -40")
+    }
+    None => debug_assert(false, "a wide rounded card must not drop a sideways shift")
+  }
+  debug_assert(d.why() != 5, "must not fall back to whole")
+  debug_assert(srg_covers(parts, 20.0, 100.0, 52.0, 200.0), "the left corner band is drawn again")
+  debug_assert(srg_covers(parts, 648.0, 100.0, 680.0, 200.0), "the right corner band is drawn again")
+}
+
+test "round ground: a pane changing colour refuses the shift; one changing size shifts over both flat insides" {
+  // 1) Colour changed between the frames.
+  let (d1, _) = srg_pane_shift(fn(_f) { () }, pane_now=fn(f) { f[64 + 8] = 0.5 })
+  debug_assert(d1.shift() is None, "a pane changing colour must refuse the shift")
+  // 2) Size changed: the shift over the part flat in both frames (shift_ground_clean).
+  let d = Damage::new()
+  let clip = srg_pane_clip()
+  let pane = fn(y0 : Double, y1 : Double) -> FixedArray[Float] {
+    let f = FixedArray::make(3 * 64, Float::from_int(0))
+    srg_box(f, 0, 0.0, 0.0, 700.0, 780.0)
+    srg_box(f, 1, 64.0, y0, 621.0, y1 - y0, c=0.95, r=41.0)
+    srg_head(f, 2, 560, 0, 0.0, 0.0, 63.0, 6.0, 685.0, 757.0)
+    f
+  }
+  // (grown up from 40 to 6: the kept frame's flat inside starts lower, at 40 + 53.25)
+  match d.shift_ground_clean(pane(40.0, 756.0), pane(6.0, 756.0), 2, clip, 2.0) {
+    Some(c) => debug_assert(c.x0 == 64.0 && c.y0 == 93.25 && c.x1 == 685.0 && c.y1 == 702.75, "grown pane: 64,93.25 .. 685,702.75")
+    None => debug_assert(false, "a grown pane keeps a flat inside in both frames")
+  }
+  // (shrunk from 756 to 700 at its foot: this frame's flat inside ends higher, at 700 - 53.25)
+  match d.shift_ground_clean(pane(6.0, 756.0), pane(6.0, 700.0), 2, clip, 2.0) {
+    Some(c) => debug_assert(c.x0 == 64.0 && c.y0 == 59.25 && c.x1 == 685.0 && c.y1 == 646.75, "shrunk pane: 64,59.25 .. 685,646.75")
+    None => debug_assert(false, "a shrunk pane keeps a flat inside in both frames")
+  }
+  // (and colour changed: none)
+  let other = pane(6.0, 756.0)
+  other[64 + 8] = 0.5
+  debug_assert(d.shift_ground_clean(pane(6.0, 756.0), other, 2, clip, 2.0) is None, "a recoloured pane has no clean part")
+}
