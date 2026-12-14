@@ -1817,46 +1817,63 @@ pub fn MeasureHook::ctx(f : (Int, Double, MeasureMode, Double, MeasureMode) -> (
 }
 
 ///|
-/// A flex box. Kept small (one 256 B slab): its measure hook is one reference (`no_measure_hook` where it has none,
-/// a `MeasureHook::ctx` shared by many), a leaf's children the shared empty `no_children` till one is added
-/// (Node::children_mut), and its `p_content_sized`, `p_ok` and `cache_used` packed into one Int (`cache_meta`).
+/// What only some nodes keep beyond a flex box's own (Node's `extra`): where a leaf's first line is, as its measure
+/// told it (words: first_kept, first_line_at), and the grid a root was last laid out on unrounded (compute). Shared,
+/// never written, as `no_node_extra` by every node keeping none of them; one of its own made the first time one is
+/// written known (Node::extra_mut).
+struct NodeExtra {
+  mut first_baseline : Double
+  mut first_line_mid : Double
+  mut laid_grid : Double
+}
+
+///|
+fn NodeExtra::new() -> NodeExtra {
+  NodeExtra::{ first_baseline: undef, first_line_mid: undef, laid_grid: undef }
+}
+
+///|
+/// A flex box. Kept small (one 192 B slab, 21 words): its measure hook is one reference (`no_measure_hook` where it has
+/// none, a `MeasureHook::ctx` shared by many), a leaf's children the shared empty `no_children` till one is added
+/// (Node::children_mut), its generations two to a word (`cache_gens`, `pre_tag`, `gens`, `marks`), its switches and
+/// `cache_used` one Int (`cache_meta`), and what only some keep (first-line metrics, a root's grid) in `extra`, the
+/// shared `no_node_extra` till one is written.
 pub struct Node {
   pub style : Style
   // (`no_children` till one is added: written only through Node::children_mut, Node::add)
   pub mut children : Array[Node]
   priv mut measure_hook : MeasureHook
-  pub mut measure_tag : Int
   pub mut left : Double
   pub mut top : Double
   pub mut width : Double
   pub mut height : Double
-  pub mut pre_gen : Int
   pub mut cache : FixedArray[Double]
-  pub mut cache_gen : Int
-  pub mut dirty : Bool
-  pub mut room : Bool
   pub mut p_kw : Double
   pub mut p_kh : Double
   pub mut p_cbw : Double
   pub mut p_cbh : Double
   pub mut p_w : Double
   pub mut p_h : Double
-  pub mut m_out_gen : Int
   pub mut pre : Array[Double]
-  pub mut holds_gone : Bool
-  pub mut first_baseline : Double
-  pub mut first_line_mid : Double
   // Each word stores two Ints. gens contains the generation in which
   // the node was last laid out or kept. marks contains the generation
   // in which it was hidden and its line in the parent (-1 if left out).
   priv mut gens : Int64
   priv mut marks : Int64
+  // low 32 bits: cache_gen (the compute that last touched it); high: m_out_gen (the measure from outside that last
+  // touched it). -1 each, never touched.
+  priv mut cache_gens : Int64
+  // low 32 bits: pre_gen (the compute its `pre` is of); high: measure_tag (what a shared measure hook is handed).
+  // -1 each, none.
+  priv mut pre_tag : Int64
   // bit 0 (CACHE_CONTENT_SIZED): whether what holds it, in the compute it was last touched in, measured it with a size
   // of it unknown (sized it by what it holds, or lined it up by its first line): then its size is not only what it was
-  // asked (Node::laid_given). bit 1 (CACHE_P_OK): whether its p_* sizes are what it was last laid out at. bits 2..30:
-  // how many of `cache`'s slots are used (Node::cache_used).
+  // asked (Node::laid_given). bit 1 (CACHE_P_OK): whether its p_* sizes are what it was last laid out at. bit 2
+  // (CACHE_DIRTY): Node::dirty. bit 3 (CACHE_ROOM): Node::room. bit 4 (CACHE_HOLDS_GONE): Node::holds_gone.
+  // bits 5..30: how many of `cache`'s slots are used (Node::cache_used).
   priv mut cache_meta : Int
-  priv mut laid_grid : Double
+  // (`no_node_extra` till a first-line metric or grid is kept known: Node::extra_mut)
+  priv mut extra : NodeExtra
 }
 
 ///|
@@ -1869,33 +1886,177 @@ pub fn Node::new() -> Node {
   Node::{
     style: Style::new(),
     children: no_children,
-    holds_gone: false,
     measure_hook: no_measure_hook,
-    measure_tag: -1,
     left: 0.0,
     top: 0.0,
     width: 0.0,
     height: 0.0,
     cache: no_cache,
-    cache_gen: -1,
-    dirty: true,
-    room: false,
     p_kw: 0.0,
     p_kh: 0.0,
     p_cbw: 0.0,
     p_cbh: 0.0,
     p_w: 0.0,
     p_h: 0.0,
-    m_out_gen: -1,
-    pre_gen: -1,
     pre: no_pre,
-    first_baseline: undef,
-    first_line_mid: undef,
     gens: -1L,
     marks: LO32,
-    cache_meta: 0,
-    laid_grid: undef,
+    cache_gens: -1L,
+    pre_tag: -1L,
+    cache_meta: CACHE_DIRTY,
+    extra: no_node_extra,
   }
+}
+
+///|
+/// The compute() that last touched it (-1: none).
+pub fn Node::cache_gen(self : Node) -> Int {
+  (self.cache_gens & LO32).to_int()
+}
+
+///|
+pub fn Node::set_cache_gen(self : Node, v : Int) -> Unit {
+  self.cache_gens = (self.cache_gens & HI32) | (v.to_int64() & LO32)
+}
+
+///|
+/// The compute() a measure from outside it last touched it in (-1: none).
+pub fn Node::m_out_gen(self : Node) -> Int {
+  (self.cache_gens >> 32).to_int()
+}
+
+///|
+pub fn Node::set_m_out_gen(self : Node, v : Int) -> Unit {
+  self.cache_gens = (self.cache_gens & LO32) | (v.to_int64() << 32)
+}
+
+///|
+/// The compute() its `pre` is of (-1: none).
+pub fn Node::pre_gen(self : Node) -> Int {
+  (self.pre_tag & LO32).to_int()
+}
+
+///|
+pub fn Node::set_pre_gen(self : Node, v : Int) -> Unit {
+  self.pre_tag = (self.pre_tag & HI32) | (v.to_int64() & LO32)
+}
+
+///|
+/// What a shared measure hook (Node::set_measure_ctx) is handed for it (-1: none).
+pub fn Node::measure_tag(self : Node) -> Int {
+  (self.pre_tag >> 32).to_int()
+}
+
+///|
+pub fn Node::set_measure_tag(self : Node, v : Int) -> Unit {
+  self.pre_tag = (self.pre_tag & LO32) | (v.to_int64() << 32)
+}
+
+///|
+/// Whether it changed since it was last laid out: what it kept of its sizes is forgotten as the next compute reaches
+/// it (true for a new node).
+pub fn Node::dirty(self : Node) -> Bool {
+  (self.cache_meta & CACHE_DIRTY) != 0
+}
+
+///|
+pub fn Node::set_dirty(self : Node, v : Bool) -> Unit {
+  self.cache_meta = if v { self.cache_meta | CACHE_DIRTY } else { self.cache_meta & CACHE_DIRTY.lnot() }
+}
+
+///|
+/// Whether its measure hook measures the room it is given rather than its content (one that holds what it lays out).
+pub fn Node::room(self : Node) -> Bool {
+  (self.cache_meta & CACHE_ROOM) != 0
+}
+
+///|
+pub fn Node::set_room(self : Node, v : Bool) -> Unit {
+  self.cache_meta = if v { self.cache_meta | CACHE_ROOM } else { self.cache_meta & CACHE_ROOM.lnot() }
+}
+
+///|
+/// Whether it holds (or has held) a child that is gone when empty (Style's `gone_empty`).
+pub fn Node::holds_gone(self : Node) -> Bool {
+  (self.cache_meta & CACHE_HOLDS_GONE) != 0
+}
+
+///|
+pub fn Node::set_holds_gone(self : Node, v : Bool) -> Unit {
+  self.cache_meta = if v { self.cache_meta | CACHE_HOLDS_GONE } else { self.cache_meta & CACHE_HOLDS_GONE.lnot() }
+}
+
+///|
+/// Its own NodeExtra to write to, made the first time where it held the shared `no_node_extra`.
+fn Node::extra_mut(self : Node) -> NodeExtra {
+  if physical_equal(self.extra, no_node_extra) {
+    let e = NodeExtra::new()
+    self.extra = e
+    e
+  } else {
+    self.extra
+  }
+}
+
+///|
+/// Whether it keeps a NodeExtra of its own (a first-line metric or grid was kept known on it).
+pub fn Node::has_own_extra(self : Node) -> Bool {
+  !physical_equal(self.extra, no_node_extra)
+}
+
+///|
+/// Where its first line's baseline is, down from its top, as its measure last told it (NaN: none).
+pub fn Node::first_baseline(self : Node) -> Double {
+  self.extra.first_baseline
+}
+
+///|
+/// Where its first line's middle is, down from its top, as its measure last told it (NaN: none).
+pub fn Node::first_line_mid(self : Node) -> Double {
+  self.extra.first_line_mid
+}
+
+///|
+/// (none, NaN, written to one keeping no NodeExtra: nothing made, the shared one reading NaN already)
+fn Node::set_first_baseline(self : Node, v : Double) -> Unit {
+  if v.is_nan() && physical_equal(self.extra, no_node_extra) {
+    return
+  }
+  self.extra_mut().first_baseline = v
+}
+
+///|
+/// (as Node::set_first_baseline)
+fn Node::set_first_line_mid(self : Node, v : Double) -> Unit {
+  if v.is_nan() && physical_equal(self.extra, no_node_extra) {
+    return
+  }
+  self.extra_mut().first_line_mid = v
+}
+
+///|
+/// Its first-line metrics forgotten (NaN): one pointer compare where it keeps none.
+fn Node::clear_first_line_metrics(self : Node) -> Unit {
+  let e = self.extra
+  if !physical_equal(e, no_node_extra) {
+    e.first_baseline = undef
+    e.first_line_mid = undef
+  }
+}
+
+///|
+/// The grid a root was last laid out on (NaN: none, or rounded).
+fn Node::laid_grid(self : Node) -> Double {
+  self.extra.laid_grid
+}
+
+///|
+/// (as Node::set_first_baseline)
+fn Node::set_laid_grid(self : Node, v : Double) -> Unit {
+  if v.is_nan() && physical_equal(self.extra, no_node_extra) {
+    return
+  }
+  self.extra_mut().laid_grid = v
 }
 
 ///|
@@ -1926,13 +2087,13 @@ fn Node::set_p_content_sized(self : Node, v : Bool) -> Unit {
 ///|
 /// How many of `cache`'s slots hold sizes it was measured at.
 fn Node::cache_used(self : Node) -> Int {
-  (self.cache_meta >> 2) & CACHE_USED_MASK
+  (self.cache_meta >> CACHE_USED_SHIFT) & CACHE_USED_MASK
 }
 
 ///|
 /// (`used` never negative: the slots of `cache` in use)
 fn Node::set_cache_used(self : Node, used : Int) -> Unit {
-  self.cache_meta = (self.cache_meta & CACHE_FLAGS) | ((used & CACHE_USED_MASK) << 2)
+  self.cache_meta = (self.cache_meta & CACHE_FLAGS) | ((used & CACHE_USED_MASK) << CACHE_USED_SHIFT)
 }
 
 ///|
@@ -1954,14 +2115,14 @@ pub fn Node::set_measure(
   f : (Double, MeasureMode, Double, MeasureMode) -> (Double, Double),
 ) -> Unit {
   self.measure_hook = MeasureHook::plain(f)
-  self.measure_tag = -1
+  self.pre_tag = self.pre_tag | HI32
 }
 
 ///|
 /// Measured by `hook` (a MeasureHook::ctx, shared by many: nothing made here) handed `tag`.
 pub fn Node::set_measure_ctx(self : Node, hook : MeasureHook, tag : Int) -> Unit {
   self.measure_hook = hook
-  self.measure_tag = tag
+  self.pre_tag = (self.pre_tag & LO32) | (tag.to_int64() << 32)
 }
 
 ///|
@@ -1987,7 +2148,7 @@ pub fn Node::is_ctx_measure(self : Node) -> Bool {
 pub fn Node::clear_measure(self : Node) -> Unit {
   if !physical_equal(self.measure_hook, no_measure_hook) {
     self.measure_hook = no_measure_hook
-    self.measure_tag = -1
+    self.pre_tag = self.pre_tag | HI32
   }
 }
 
@@ -2002,7 +2163,7 @@ pub fn Node::call_measure(self : Node, w : Double, wm : MeasureMode, h : Double,
     }
   } else if hook.kind == 2 {
     match hook.ctx {
-      Some(m) => m(self.measure_tag, w, wm, h, hm)
+      Some(m) => m((self.pre_tag >> 32).to_int(), w, wm, h, hm)
       Option::None => (0.0, 0.0)
     }
   } else {
@@ -2066,6 +2227,6 @@ pub fn Node::child_taken_out(self : Node, i : Int) -> Unit {
 pub fn Node::add(self : Node, child : Node) -> Unit {
   self.children_mut().push(child)
   if child.style.gone_empty() {
-    self.holds_gone = true
+    self.cache_meta = self.cache_meta | CACHE_HOLDS_GONE
   }
 }

@@ -1101,7 +1101,7 @@ fn Ctx::flex_tree(self : Ctx, i : Int, pdir : Int) -> Int {
     ch = true
   }
   if ch {
-    f.dirty = true
+    f.set_dirty(true)
     up = 3
   }
   n.same = up == 0

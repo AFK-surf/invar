@@ -1,0 +1,354 @@
+// Node kept in one 192 B slab (21 words): cache_gen and m_out_gen one Int64 (`cache_gens`), pre_gen and measure_tag
+// another (`pre_tag`), dirty, room and holds_gone bits of `cache_meta`, and first-line metrics and a root's grid in a
+// NodeExtra shared as `no_node_extra` by every node keeping none of them.
+
+///|
+fn n192_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("flex_node_192: " + msg)
+  }
+}
+
+///|
+let n192_edges : FixedArray[Int] = [-1, -2, 0, 1, 7, 2147483647, -2147483648]
+
+///|
+fn n192_extra_untouched(msg : String) -> Unit {
+  n192_check(
+    no_node_extra.first_baseline.is_nan() && no_node_extra.first_line_mid.is_nan() && no_node_extra.laid_grid.is_nan(),
+    "no_node_extra still NaN: " + msg,
+  )
+}
+
+test "flex node 192: cache_gen and m_out_gen share a word, apart" {
+  let n = Node::new()
+  n192_check(n.cache_gen() == -1 && n.m_out_gen() == -1 && n.cache_gens == -1L, "new node")
+  for a in n192_edges {
+    for b in n192_edges {
+      n.set_cache_gen(a)
+      n.set_m_out_gen(b)
+      n192_check(n.cache_gen() == a && n.m_out_gen() == b, "lo then hi \{a} \{b}")
+      n.set_m_out_gen(a)
+      n.set_cache_gen(b)
+      n192_check(n.cache_gen() == b && n.m_out_gen() == a, "hi then lo \{a} \{b}")
+      // (each written again alone: the other kept)
+      n.set_cache_gen(a)
+      n192_check(n.cache_gen() == a && n.m_out_gen() == a, "lo alone \{a} \{b}")
+      n.set_m_out_gen(b)
+      n192_check(n.cache_gen() == a && n.m_out_gen() == b, "hi alone \{a} \{b}")
+    }
+  }
+}
+
+test "flex node 192: pre_gen and measure_tag share a word, apart" {
+  let n = Node::new()
+  n192_check(n.pre_gen() == -1 && n.measure_tag() == -1 && n.pre_tag == -1L, "new node")
+  for a in n192_edges {
+    for b in n192_edges {
+      n.set_pre_gen(a)
+      n.set_measure_tag(b)
+      n192_check(n.pre_gen() == a && n.measure_tag() == b, "lo then hi \{a} \{b}")
+      n.set_measure_tag(a)
+      n.set_pre_gen(b)
+      n192_check(n.pre_gen() == b && n.measure_tag() == a, "hi then lo \{a} \{b}")
+      n.set_pre_gen(a)
+      n192_check(n.pre_gen() == a && n.measure_tag() == a, "lo alone \{a} \{b}")
+      n.set_measure_tag(b)
+      n192_check(n.pre_gen() == a && n.measure_tag() == b, "hi alone \{a} \{b}")
+    }
+  }
+  // (a shared hook handed each node's tag, whatever its pre_gen)
+  let hook = MeasureHook::ctx(fn(tag : Int, _w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    (tag.to_double(), 1.0)
+  })
+  for a in n192_edges {
+    for b in n192_edges {
+      let m = Node::new()
+      m.set_measure_ctx(hook, a)
+      m.set_pre_gen(b)
+      let (w, _) = m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined)
+      n192_check(w == a.to_double() && m.measure_tag() == a && m.pre_gen() == b, "ctx tag \{a} \{b}")
+      m.clear_measure()
+      n192_check(m.measure_tag() == -1 && m.pre_gen() == b, "cleared tag keeps pre_gen \{a} \{b}")
+    }
+  }
+}
+
+test "flex node 192: a touch forgets what it kept, keeping room and holds_gone" {
+  let root = Node::new()
+  root.style.set_width_pt(100.0)
+  let leaf = Node::new()
+  leaf.set_measure(fn(_w, _wm, _h, _hm) { (30.0, 10.0) })
+  leaf.set_room(true)
+  leaf.set_holds_gone(true)
+  root.add(leaf)
+  compute(root, round=false)
+  n192_check(!leaf.dirty() && leaf.room() && leaf.holds_gone(), "after layout")
+  let (w0, h0) = (leaf.width, leaf.height)
+  n192_check(leaf.cache_gen() == computes() && leaf.pre_gen() == -1, "touched this compute")
+  leaf.set_dirty(true)
+  root.set_dirty(true)
+  compute(root, round=false, reuse=true)
+  n192_check(!leaf.dirty() && leaf.room() && leaf.holds_gone() && leaf.cache_meta >= 0, "after relayout")
+  n192_check(leaf.width == w0 && leaf.height == h0, "same size")
+}
+
+test "flex node 192: 1,000 plain children keep no NodeExtra" {
+  let root = Node::new()
+  root.style.set_width_pt(400.0)
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_wrap(FlexWrap::Wrap)
+  let kids : Array[Node] = []
+  for i in 0..<1000 {
+    let k = Node::new()
+    if i % 2 == 0 {
+      k.set_measure(fn(_w, _wm, _h, _hm) { (13.0, 7.0) })
+    } else {
+      k.style.set_width_pt(9.0)
+      k.style.set_height_pt(5.0)
+    }
+    root.add(k)
+    kids.push(k)
+  }
+  compute(root)
+  compute(root, round=false)
+  for k in kids {
+    k.set_dirty(true)
+  }
+  root.set_dirty(true)
+  compute(root, round=false, reuse=true)
+  compute(root, round=false, reuse=true, grid=2.0)
+  let mut own = 0
+  for k in kids {
+    if k.has_own_extra() {
+      own += 1
+    }
+    n192_check(k.first_baseline().is_nan() && k.first_line_mid().is_nan() && k.laid_grid().is_nan(), "child NaN")
+  }
+  n192_check(own == 0, "children with their own NodeExtra: \{own}")
+  // (the root alone keeps the grid it was laid out on)
+  n192_check(root.has_own_extra() && root.laid_grid() == 2.0, "root keeps its grid")
+  n192_extra_untouched("plain")
+  // (a rounded layout keeps no grid: none made for it)
+  let r2 = Node::new()
+  r2.add(Node::new())
+  compute(r2)
+  n192_check(!r2.has_own_extra() && !r2.children[0].has_own_extra(), "rounded root keeps none")
+}
+
+///|
+fn n192_row(align : Align, bases : Array[Double]) -> (Node, Array[Node]) {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_align_items(align)
+  root.style.set_width_pt(300.0)
+  let kids : Array[Node] = []
+  for i, b in bases {
+    let k = Node::new()
+    let h = 10.0 + i.to_double() * 7.0
+    k.set_measure(fn(_w, _wm, _h, _hm) {
+      first_line_told(b, h / 2.0)
+      (20.0, h)
+    })
+    k.style.set_padding_top(Dim::Pt(i.to_double()))
+    root.add(k)
+    kids.push(k)
+  }
+  // (one told nothing: lined up by its foot or middle)
+  let plain = Node::new()
+  plain.set_measure(fn(_w, _wm, _h, _hm) { (20.0, 12.0) })
+  root.add(plain)
+  kids.push(plain)
+  (root, kids)
+}
+
+///|
+fn n192_rects(kids : Array[Node]) -> Array[Double] {
+  let out : Array[Double] = []
+  for k in kids {
+    out.push(k.left)
+    out.push(k.top)
+    out.push(k.width)
+    out.push(k.height)
+  }
+  out
+}
+
+test "flex node 192: Baseline and FirstLineCenter keep first-line metrics, relaid exactly" {
+  for align in [Align::Baseline, Align::FirstLineCenter] {
+    let bases = [8.0, 15.5, 3.25, 21.0]
+    let (root, kids) = n192_row(align, bases)
+    compute(root, round=false)
+    let cold = n192_rects(kids)
+    for i in 0..<bases.length() {
+      let k = kids[i]
+      n192_check(k.has_own_extra(), "told leaf keeps its own")
+      n192_check(k.first_baseline() == i.to_double() + bases[i], "baseline kept \{i}")
+      n192_check(k.first_line_mid() == i.to_double() + (10.0 + i.to_double() * 7.0) / 2.0, "middle kept \{i}")
+    }
+    n192_check(!kids[bases.length()].has_own_extra(), "a leaf telling none keeps none")
+    // (relaid, dirty, reusing: the same)
+    for k in kids {
+      k.set_dirty(true)
+    }
+    root.set_dirty(true)
+    compute(root, round=false, reuse=true)
+    n192_check(n192_rects(kids) == cold, "dirty relayout")
+    compute(root, round=false)
+    n192_check(n192_rects(kids) == cold, "cold relayout")
+    // (a fresh tree the same)
+    let (root2, kids2) = n192_row(align, bases)
+    compute(root2, round=false)
+    n192_check(n192_rects(kids2) == cold, "fresh tree")
+    // (cleared: a touch forgets them, NaN, the leaf keeping its own NodeExtra)
+    kids[0].clear_first_line_metrics()
+    n192_check(kids[0].has_own_extra() && kids[0].first_baseline().is_nan() && kids[0].first_line_mid().is_nan(), "cleared")
+    n192_extra_untouched("baseline")
+  }
+}
+
+test "flex node 192: writing NaN to one keeping none makes none" {
+  let n = Node::new()
+  n.set_first_baseline(0.0 / 0.0)
+  n.set_first_line_mid(0.0 / 0.0)
+  n.set_laid_grid(0.0 / 0.0)
+  n.clear_first_line_metrics()
+  n192_check(!n.has_own_extra() && physical_equal(n.extra, no_node_extra), "still shared")
+  n.set_laid_grid(3.0)
+  n192_check(n.has_own_extra() && n.laid_grid() == 3.0 && n.first_baseline().is_nan(), "grid made its own")
+  let e = n.extra
+  n.set_first_baseline(4.0)
+  n.set_first_line_mid(0.0 / 0.0)
+  n192_check(physical_equal(n.extra, e) && n.first_baseline() == 4.0 && n.first_line_mid().is_nan(), "same one written")
+  n192_extra_untouched("writes")
+}
+
+///|
+/// A column of `rows` rows of `per` leaves of words (each measure telling its first line, counted in `counts`), each row
+/// lined up by `align`.
+fn n192_words(rows : Int, per : Int, align : Align, counts : Array[Int]) -> (Node, Array[Node], Array[Node]) {
+  let root = Node::new()
+  root.style.set_width_pt(640.0)
+  let lines : Array[Node] = []
+  let leaves : Array[Node] = []
+  for r in 0..<rows {
+    let line = Node::new()
+    line.style.set_direction(FlexDirection::Row)
+    line.style.set_wrap(FlexWrap::Wrap)
+    line.style.set_align_items(align)
+    for k in 0..<per {
+      let at = leaves.length()
+      counts.push(0)
+      let leaf = Node::new()
+      let len = 2 + (r * 7 + k * 3) % 11
+      let tall = 14.0 + ((r + k) % 3).to_double() * 4.5
+      leaf.set_measure(fn(w : Double, wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+        counts[at] = counts[at] + 1
+        first_line_told(tall * 0.75, tall / 2.0)
+        let natural = len.to_double() * 7.25
+        ((if wm == MeasureMode::Undefined || natural <= w { natural } else { w }), tall)
+      })
+      leaf.style.set_padding_top(Dim::Pt((k % 2).to_double()))
+      // (every third behind a wrapper box holding it alone: first_line_at's single-leaf path)
+      if k % 3 == 2 {
+        let wrap = Node::new()
+        wrap.style.set_padding_top(Dim::Pt(1.5))
+        wrap.add(leaf)
+        line.add(wrap)
+      } else {
+        line.add(leaf)
+      }
+      leaves.push(leaf)
+    }
+    root.add(line)
+    lines.push(line)
+  }
+  (root, lines, leaves)
+}
+
+test "flex node 192: 1,000 leaves of words outside first-line rows keep no NodeExtra, then line up as a fresh tree" {
+  let counts : Array[Int] = []
+  let (root, lines, leaves) = n192_words(100, 10, Align::Center, counts)
+  compute(root, round=false)
+  let mut own = 0
+  for l in leaves {
+    if l.has_own_extra() {
+      own += 1
+    }
+  }
+  n192_check(own == 0, "leaves of words with their own NodeExtra: \{own}")
+  n192_check(root.has_own_extra() && first_wanted.v == 0, "root alone keeps one; none wanted left")
+  // (the rows now lined up by their first lines, laid out again reusing what holds: as a fresh tree of them)
+  for align in [Align::Baseline, Align::FirstLineCenter] {
+    for line in lines {
+      line.style.set_align_items(align)
+      line.set_dirty(true)
+    }
+    root.set_dirty(true)
+    compute(root, round=false, reuse=true)
+    let fresh_counts : Array[Int] = []
+    let (fresh, _, fresh_leaves) = n192_words(100, 10, align, fresh_counts)
+    compute(fresh, round=false)
+    for i, l in leaves {
+      let f = fresh_leaves[i]
+      n192_check(l.left == f.left && l.top == f.top && l.width == f.width && l.height == f.height, "leaf \{i} as fresh")
+      n192_check(l.has_own_extra() && f.has_own_extra(), "lined up by first lines: kept \{i}")
+      n192_check(l.first_baseline() == f.first_baseline() && l.first_line_mid() == f.first_line_mid(), "same metrics \{i}")
+    }
+    n192_check(first_wanted.v == 0, "none wanted left")
+  }
+  n192_extra_untouched("words")
+}
+
+test "flex node 192: first-line rows measure each leaf of words once, keeping what it told" {
+  for align in [Align::Baseline, Align::FirstLineCenter] {
+    let counts : Array[Int] = []
+    let (root, _, leaves) = n192_words(30, 6, align, counts)
+    compute(root, round=false)
+    for i, c in counts {
+      n192_check(c == 1, "leaf \{i} measured \{c} times")
+      n192_check(leaves[i].has_own_extra(), "kept \{i}")
+    }
+    n192_check(first_wanted.v == 0, "none wanted left after layout")
+    // (laid out again, nothing dirty, reusing: measured no more)
+    compute(root, round=false, reuse=true)
+    for i, c in counts {
+      n192_check(c == 1, "leaf \{i} measured again: \{c}")
+    }
+    n192_check(first_wanted.v == 0, "none wanted left after reuse")
+  }
+}
+
+test "flex node 192: a measure laying out another tree leaves what is wanted of first lines as it was" {
+  let other = Node::new()
+  other.style.set_direction(FlexDirection::Row)
+  other.style.set_align_items(Align::Baseline)
+  let o = Node::new()
+  o.set_measure(fn(_w, _wm, _h, _hm) {
+    first_line_told(3.0, 2.0)
+    (5.0, 4.0)
+  })
+  other.add(o)
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::Baseline)
+  let a = Node::new()
+  a.set_measure(fn(_w, _wm, _h, _hm) {
+    // (another tree laid out inside this measure: its own first_wanted, what this layout wants given back after)
+    compute(other, round=false)
+    first_line_told(12.0, 6.0)
+    (20.0, 16.0)
+  })
+  let b = Node::new()
+  b.set_measure(fn(_w, _wm, _h, _hm) {
+    first_line_told(4.0, 3.0)
+    (20.0, 8.0)
+  })
+  row.add(a)
+  row.add(b)
+  compute(row, round=false)
+  n192_check(a.first_baseline() == 12.0 && b.first_baseline() == 4.0, "both kept")
+  n192_check(a.top == 0.0 && b.top == 8.0, "lined up: \{a.top} \{b.top}")
+  n192_check(o.has_own_extra() && o.first_baseline() == 3.0, "the other tree's kept too")
+  n192_check(first_wanted.v == 0, "none wanted left")
+}

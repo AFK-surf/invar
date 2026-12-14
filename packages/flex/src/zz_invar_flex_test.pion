@@ -352,8 +352,8 @@ test "flex 24: reuse cache skips clean subtrees" {
   debug_assert(a.laid_out_at() == gen1, "clean subtree reused")
   // Dirty only b and root
   b.style.set_height(pt(80.0))
-  b.dirty = true
-  root.dirty = true
+  b.set_dirty(true)
+  root.set_dirty(true)
   compute(root, round=false, reuse=true)
   debug_assert(a.laid_out_at() == gen1, "a still reused")
   debug_assert(b.laid_out_at() == computes() && near_f(b.height, 80.0), "b relaid")

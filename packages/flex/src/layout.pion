@@ -416,31 +416,44 @@ fn box_uses_cb_height(kinds : Int64) -> Bool {
 /// (Written out where every item of a container is set up: layout_flex.)
 fn touch(node : Node) -> Unit {
   if measuring_outside.v {
-    if node.m_out_gen != generation.v {
-      node.m_out_gen = generation.v
-      if node.dirty {
-        node.set_cache_used(0)
-        node.set_p_ok(false)
-        node.pre_gen = -1
-      } else if !reusing.v && node.cache_gen != generation.v {
-        node.set_cache_used(0)
-      }
-    }
-    return
+    touch_outside(node)
+  } else if (node.cache_gens & LO32).to_int() != generation.v {
+    touch_first(node)
   }
-  if node.cache_gen != generation.v {
-    node.cache_gen = generation.v
-    if !reusing.v || node.dirty {
-      if node.m_out_gen != generation.v {
-        node.set_cache_used(0)
-      }
-      node.set_p_ok(false)
-      node.set_p_content_sized(false)
-      node.dirty = false
-      node.pre_gen = -1
-      // (where its first line is, as its measure tells it again: first_line_at)
-      node.first_baseline = undef
-      node.first_line_mid = undef
+}
+
+///|
+/// touch's first visit in a compute (not measured from outside): kept apart so that touch, mostly a node already
+/// visited, stays a load and a compare.
+fn touch_first(node : Node) -> Unit {
+  let cg = node.cache_gens
+  node.cache_gens = (cg & HI32) | (generation.v.to_int64() & LO32)
+  let meta = node.cache_meta
+  if !reusing.v || (meta & CACHE_DIRTY) != 0 {
+    // (p_ok, p_content_sized and dirty cleared; its cache_used too, unless measured from outside in this compute)
+    node.cache_meta = if (cg >> 32).to_int() != generation.v { meta & TOUCH_KEEP_EMPTIED } else { meta & TOUCH_KEEP }
+    node.pre_tag = node.pre_tag | LO32
+    // (where its first line is, as its measure tells it again: first_line_at. Node::clear_first_line_metrics, written
+    // out: read through, not held, as first_kept; the shared one never written, reading NaN)
+    if known(node.extra.first_baseline) || known(node.extra.first_line_mid) {
+      node.extra.first_baseline = undef
+      node.extra.first_line_mid = undef
+    }
+  }
+}
+
+///|
+/// touch measured from outside (measuring_outside).
+fn touch_outside(node : Node) -> Unit {
+  let cg = node.cache_gens
+  if (cg >> 32).to_int() != generation.v {
+    node.cache_gens = (cg & LO32) | (generation.v.to_int64() << 32)
+    let meta = node.cache_meta
+    if (meta & CACHE_DIRTY) != 0 {
+      node.cache_meta = meta & (CACHE_FLAGS & CACHE_P_OK.lnot())
+      node.pre_tag = node.pre_tag | LO32
+    } else if !reusing.v && (cg & LO32).to_int() != generation.v {
+      node.cache_meta = meta & CACHE_FLAGS
     }
   }
 }
@@ -589,6 +602,7 @@ struct LayoutFrame {
   grid : Double
   absolute : Bool
   first_asked : Int
+  first_wanted : Int
   first_out : Double
   told_base : Double
   told_mid : Double
@@ -604,11 +618,13 @@ fn start_layout() -> Option[LayoutFrame] {
       grid: placing_grid.v,
       absolute: absolute_seen.v,
       first_asked: first_asked.v,
+      first_wanted: first_wanted.v,
       first_out: first_out.v,
       told_base: first_told_base.v,
       told_mid: first_told_mid.v,
     }
     first_asked.v = 0
+    first_wanted.v = 0
     first_told_base.v = undef
     first_told_mid.v = undef
     Some(frame)
@@ -629,6 +645,7 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     placing_grid.v = frame.grid
     absolute_seen.v = frame.absolute
     first_asked.v = frame.first_asked
+    first_wanted.v = frame.first_wanted
     first_out.v = frame.first_out
     first_told_base.v = frame.told_base
     first_told_mid.v = frame.told_mid
@@ -667,8 +684,8 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 
   let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
-  let fresh = root.cache_gen == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used() == 0
-  reusing.v = reuse && !round && (grid == root.laid_grid || (fresh && grid == 0.0))
+  let fresh = (root.cache_gens & LO32).to_int() == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used() == 0
+  reusing.v = reuse && !round && (grid == root.extra.laid_grid || (fresh && grid == 0.0))
   placing_grid.v = grid
   absolute_seen.v = false
   let b = box_of(root.style, width, height)
@@ -704,7 +721,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   if round {
     round_layout(root, 0.0, 0.0)
   }
-  root.laid_grid = if round { undef } else { grid }
+  root.set_laid_grid(if round { undef } else { grid })
   finish_layout(outer)
 }
 
@@ -983,7 +1000,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       any_w = !box_uses_cb_width(kinds)
       any_h = !box_uses_cb_height(kinds)
     }
-    let leaf = node.children.length() == 0 && !node.room
+    let leaf = node.children.length() == 0 && !((node.cache_meta & CACHE_ROOM) != 0)
     let mut k = 0
     while k < n {
       let c4 = c[k + 4]
@@ -1010,7 +1027,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // in a compute that reuses, or one that laid it out (a compute that does not forgets what it kept, its caches, at
     // its first visit; measured from outside, its last layout may be one of an earlier compute)
     if node.p_ok() &&
-    (reusing.v || node.cache_gen == generation.v) &&
+    (reusing.v || (node.cache_gens & LO32).to_int() == generation.v) &&
     known(kw) &&
     known(kh) &&
     known(node.p_kw) &&
@@ -1241,11 +1258,11 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   // laid out over that (one holding something in its flow is laid out by what it holds, its content no item of that
   // flow: Node::holds_in_flow, which a test is held to having none of)
   if node.has_measure() {
-    if !node.room && node.children.length() > 0 && !node.holds_in_flow() {
+    if !((node.cache_meta & CACHE_ROOM) != 0) && node.children.length() > 0 && !node.holds_in_flow() {
       let fw = measured_size(node, b, w, h, aw, ah, pbw, pbh)
       return layout_flex(node, b, fw, out_h.v, aw, ah, perform)
     }
-    if !node.room && node.children.length() == 0 {
+    if !((node.cache_meta & CACHE_ROOM) != 0) && node.children.length() == 0 {
       return measured_size(node, b, w, h, aw, ah, pbw, pbh)
     }
   } else {
@@ -1679,12 +1696,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // (where its first line is, asked of this layout of it alone, none of those of what it holds: first_line_at)
   let asked = first_asked.v
   first_asked.v = 0
+  // (what it holds measured keeping where their first lines are, first_kept, while it lines them up by them or is
+  // asked its own: one more layout_flex wanting them, till it ends, as many as before given back as it does)
+  let wanted = first_wanted.v
+  if asked > 0 {
+    first_wanted.v = wanted + 1
+  }
   let s = node.style
   let row = (s.layout_flags & LF_DIR_ROW) != 0L
   let pbw = b.pbw()
   let pbh = b.pbh()
   // (whether any it holds may take no room holding nothing: none, none of theirs read for it)
-  let gone_kids = node.holds_gone
+  let gone_kids = ((node.cache_meta & CACHE_HOLDS_GONE) != 0)
   // the content box, when known
   let inner_w = if known(w0) { fmax(w0 - pbw, 0.0) } else { undef }
   let inner_h = if known(h0) { fmax(h0 - pbh, 0.0) } else { undef }
@@ -1737,7 +1760,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // view's View::by_room, which makes what it holds by that room): what that made or changed in it laid out in this
   // same layout, below; where it came out otherwise (its first answer more than 0), nothing it was measured to come to
   // before kept (another room's, or what it held before)
-  if node.has_measure() && node.room {
+  if node.has_measure() && ((node.cache_meta & CACHE_ROOM) != 0) {
     let wm = if known(inner_w) {
       Exactly
     } else if known(avail_inner_w) {
@@ -1757,7 +1780,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
     performing_now.v = was_performing
     if changed > 0.0 {
-      node.pre_gen = -1
+      node.pre_tag = node.pre_tag | LO32
       node.set_cache_used(0)
       // (what it holds changed as it was measured: its place worked out before no longer to be kept)
       node.set_p_ok(false)
@@ -1798,8 +1821,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let pre = node.pre
   let mut fast = perform &&
   pre_enabled.v &&
-  !node.dirty &&
-  node.pre_gen == generation.v &&
+  !((node.cache_meta & CACHE_DIRTY) != 0) &&
+  (node.pre_tag & LO32).to_int() == generation.v &&
   pre.length() >= 6 &&
   known(w0) &&
   w0 == pre[0] &&
@@ -1887,27 +1910,31 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         continue
       }
       // Touch each item up front, including ones that can skip size_node.
+      // (touch, written out: its generations and switches read and written as the words they are packed in)
       if measuring_outside.v {
-        if c.m_out_gen != gen_now {
-          c.m_out_gen = gen_now
-          if c.dirty {
-            c.set_cache_used(0)
-            c.set_p_ok(false)
-            c.pre_gen = -1
-          } else if !reusing_now && c.cache_gen != gen_now {
-            c.set_cache_used(0)
+        let cg = c.cache_gens
+        if (cg >> 32).to_int() != gen_now {
+          c.cache_gens = (cg & LO32) | (gen_now.to_int64() << 32)
+          let meta = c.cache_meta
+          if (meta & CACHE_DIRTY) != 0 {
+            c.cache_meta = meta & (CACHE_FLAGS & CACHE_P_OK.lnot())
+            c.pre_tag = c.pre_tag | LO32
+          } else if !reusing_now && (cg & LO32).to_int() != gen_now {
+            c.cache_meta = meta & CACHE_FLAGS
           }
         }
-      } else if c.cache_gen != gen_now {
-        c.cache_gen = gen_now
-        if !reusing_now || c.dirty {
-          if c.m_out_gen != gen_now {
-            c.set_cache_used(0)
+      } else if (c.cache_gens & LO32).to_int() != gen_now {
+        let cg = c.cache_gens
+        c.cache_gens = (cg & HI32) | (gen_now.to_int64() & LO32)
+        let meta = c.cache_meta
+        if !reusing_now || (meta & CACHE_DIRTY) != 0 {
+          // (p_ok, p_content_sized and dirty cleared; its cache_used too, unless measured from outside in this compute)
+          c.cache_meta = if (cg >> 32).to_int() != gen_now {
+            meta & TOUCH_KEEP_EMPTIED
+          } else {
+            meta & TOUCH_KEEP
           }
-          c.set_p_ok(false)
-          c.set_p_content_sized(false)
-          c.dirty = false
-          c.pre_gen = -1
+          c.pre_tag = c.pre_tag | LO32
         }
       }
       // use this depth's item scratch for each sibling.
@@ -1965,6 +1992,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { line_of[k] = 0 }
       if alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER {
         any_baseline = true
+        // (lined up by first lines only along a row: first_line_at, after what it holds is measured)
+        if row {
+          first_wanted.v = wanted + 1
+        }
       }
       let mut c_come = cs.extra_dims.come_style
       let mut no_come = physical_equal(c_come, no_come_style)
@@ -2092,10 +2123,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // (in a compute that reuses, one touched above in this one and nothing kept: touch as size_node has it does
         // nothing more, and what it is measured to comes out as there)
         if cb_fresh &&
-        (!reusing_now || (!measuring_outside.v && !probe_active.v && c.cache_gen == gen_now && !c.dirty)) &&
+        (!reusing_now || (!measuring_outside.v && !probe_active.v && (c.cache_gens & LO32).to_int() == gen_now && !((c.cache_meta & CACHE_DIRTY) != 0))) &&
         c.cache_used() == 0 &&
         !c.has_measure() &&
-        !c.room &&
+        !((c.cache_meta & CACHE_ROOM) != 0) &&
         (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
         (cs.layout_flags & LF_STRETCH_PAST_MAX) == 0L &&
         !(cs.extra_dims.aspect > 0.0) &&
@@ -2753,9 +2784,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         { pre[j + 2] = f[i + MAIN_POS] }
         { pre[j + 3] = f[i + CROSS_POS] }
       }
-      node.pre_gen = generation.v
+      node.pre_tag = (node.pre_tag & HI32) | (generation.v.to_int64() & LO32)
     } else if !perform && !probe_active.v {
-      node.pre_gen = -1
+      node.pre_tag = node.pre_tag | LO32
     }
     fw
   }
@@ -2789,8 +2820,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       !fast &&
       !outside_now &&
       n.p_ok() &&
-      !n.dirty &&
-      n.cache_gen == gen_now &&
+      !((n.cache_meta & CACHE_DIRTY) != 0) &&
+      (n.cache_gens & LO32).to_int() == gen_now &&
       n.p_kw == iw &&
       n.p_kh == ih &&
       same(n.p_cbw, cb_w) &&
@@ -2969,6 +3000,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // (none of its nodes kept by this depth's flow once laid out: what holds them may let them go)
   pool.flow.clear()
   depth.v = d
+  first_wanted.v = wanted
   out_h.v = fh
   fw
 }
@@ -3772,7 +3804,7 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
 /// read after, as they were laid out: not).
 fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
   // (one in it taking no room holding nothing: Style's gone_empty, Node's holds_gone; none such, none of theirs read)
-  if node.holds_gone {
+  if ((node.cache_meta & CACHE_HOLDS_GONE) != 0) {
     if order_said.v {
       return in_order(flow_children_gone(node, zeroing~))
     }
@@ -3830,7 +3862,7 @@ fn flow_children_into(node : Node, out : Array[Node], zeroing~ : Bool = true) ->
 /// flow_children of `node` added to `out`, before ordering (in_order: sorted once over all, stably, as each of them
 /// sorted before is).
 fn flow_children_append(node : Node, out : Array[Node], zeroing : Bool) -> Unit {
-  if node.holds_gone {
+  if ((node.cache_meta & CACHE_HOLDS_GONE) != 0) {
     flow_children_gone_append(node, out, zeroing)
     return
   }
@@ -3957,7 +3989,7 @@ fn laid_none(n : Node, gone : Bool) -> Bool {
 /// Whether all node `n` holds is laid out nowhere (laid_none), or it holds nothing.
 fn holds_none(n : Node) -> Bool {
   for c in n.children {
-    if !laid_none(c, n.holds_gone) && !nothing_made(c) {
+    if !laid_none(c, ((n.cache_meta & CACHE_HOLDS_GONE) != 0)) && !nothing_made(c) {
       return false
     }
   }
@@ -4291,7 +4323,7 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
 /// position in its parent when it has no insets. (ox, oy): the parent's
 /// border box in cb's.
 fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> Unit {
-  let gone = node.holds_gone
+  let gone = ((node.cache_meta & CACHE_HOLDS_GONE) != 0)
   // re-check node.children.length() each step because a measure callback may mutate node.children
   let mut i = 0
   while i < node.children.length() {
@@ -4508,9 +4540,34 @@ pub fn first_line_moved(dy : Double) -> Unit {
 /// What a leaf's measure just told of its first line (first_line_told) kept on it (`b` its box), from its own top; none,
 /// none kept.
 fn first_kept(node : Node, b : Box) -> Unit {
+  // (kept only where something may line it up by its first line (first_wanted: a row lining up what it holds by first
+  // lines, or one asked its own, about it) or one was asked of it now (first_asked); else none made for it, a leaf of
+  // words keeping no NodeExtra. One it keeps already, kept up to date: never one left stale. Asked later, it is
+  // measured then: first_line_at)
+  if first_wanted.v == 0 &&
+  first_asked.v == 0 &&
+  !known(node.extra.first_baseline) &&
+  !known(node.extra.first_line_mid) {
+    first_told_base.v = undef
+    first_told_mid.v = undef
+    return
+  }
+  first_kept_store(node, b)
+}
+
+///|
+/// (first_kept, kept whatever is wanted: a measure first_line_at makes to find it)
+fn first_kept_store(node : Node, b : Box) -> Unit {
   let oy = b.bor_t + b.pad_t
-  node.first_baseline = if known(first_told_base.v) { oy + first_told_base.v } else { undef }
-  node.first_line_mid = if known(first_told_mid.v) { oy + first_told_mid.v } else { undef }
+  let base = first_told_base.v
+  let mid = first_told_mid.v
+  // (none told kept on one keeping no NodeExtra: nothing made, the shared one reading none already; its own read
+  // through, not held, so no count is taken of it, a NaN written over a NaN changing nothing)
+  if known(base) || known(mid) || known(node.extra.first_baseline) || known(node.extra.first_line_mid) {
+    let e = node.extra_mut()
+    e.first_baseline = if known(base) { oy + base } else { undef }
+    e.first_line_mid = if known(mid) { oy + mid } else { undef }
+  }
   first_told_base.v = undef
   first_told_mid.v = undef
 }
@@ -4534,19 +4591,19 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   // (lined up by where its first line is: by what it holds, Node::laid_given)
   mark_content_sized(n)
   // (one measured holding only what lies over it: its content's first line, as a leaf's)
-  if n.children.length() == 0 || (n.has_measure() && !n.room && !n.holds_in_flow()) {
-    if n.has_measure() && !n.room {
+  if n.children.length() == 0 || (n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0) && !n.holds_in_flow()) {
+    if n.has_measure() && !((n.cache_meta & CACHE_ROOM) != 0) {
       // (told nothing since it last changed: asked at its size now, as a fresh tree asks it, never a size given it
       // having kept it from being measured)
-      if !known(n.first_baseline) && !known(n.first_line_mid) {
+      if !known(n.extra.first_baseline) && !known(n.extra.first_line_mid) {
         let b = box_for(n, cb_w, cb_h)
         first_told_base.v = undef
         first_told_mid.v = undef
         n.call_measure(if known(kw) { fmax(kw - b.pbw(), 0.0) } else { 0.0 }, if known(kw) { MeasureMode::Exactly } else { MeasureMode::Undefined }, if known(kh) { fmax(kh - b.pbh(), 0.0) } else { 0.0 }, if known(kh) { MeasureMode::Exactly } else { MeasureMode::Undefined })
         |> ignore
-        first_kept(n, b)
+        first_kept_store(n, b)
       }
-      let told = if mid { n.first_line_mid } else { n.first_baseline }
+      let told = if mid { n.extra.first_line_mid } else { n.extra.first_baseline }
       if known(told) {
         return told
       }
@@ -4561,12 +4618,12 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   !known(n.style.content_share()) &&
   !known(n.style.extra_dims.come_style.come_now) &&
   n.style.rows_grid() == 0.0 &&
-  !n.holds_gone &&
+  !((n.cache_meta & CACHE_HOLDS_GONE) != 0) &&
   (n.style.layout_flags & LF_FITS) == 0L {
     let c = n.children[0]
     if c.children.length() == 0 &&
     c.has_measure() &&
-    !c.room &&
+    !((c.cache_meta & CACHE_ROOM) != 0) &&
     c.style.drop() == 0 &&
     (c.style.layout_flags & LFM_POSITION) != POS_ABSOLUTE &&
     (c.style.layout_flags & LFM_DISPLAY) != DISPLAY_NONE &&
@@ -4592,7 +4649,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
         )
       )
     ) {
-      let told = if mid { c.first_line_mid } else { c.first_baseline }
+      let told = if mid { c.extra.first_line_mid } else { c.extra.first_baseline }
       if known(told) {
         let b = box_for(n, cb_w, cb_h)
         let inner_w = if known(kw) { fmax(kw - b.pbw(), 0.0) } else { undef }
@@ -4637,7 +4694,7 @@ fn first_in_pool(node : Node, b : Box, flow : Array[Node], pool : Pool, row : Bo
     let c = flow[pool.at[k]]
     if (c.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE ||
     (c.style.layout_flags & LFM_DISPLAY) == DISPLAY_NONE ||
-    (node.holds_gone && c.style.gone_empty() && holds_none(c)) {
+    (((node.cache_meta & CACHE_HOLDS_GONE) != 0) && c.style.gone_empty() && holds_none(c)) {
       continue
     }
     if item_align(node.style, c.style) == want {

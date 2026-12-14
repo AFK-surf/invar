@@ -1877,14 +1877,14 @@ fn LookImage::holds_defaults(self : LookImage) -> Bool {
 ///|
 fn dead_flex_untouched() -> Bool {
   let box = dead_flex_cell.v
-  !box.room &&
-  !box.holds_gone &&
-  box.dirty &&
+  !box.room() &&
+  !box.holds_gone() &&
+  box.dirty() &&
   !box.p_ok() &&
   !box.left_out() &&
   box.laid_out_at() == -1 &&
-  box.cache_gen == -1 &&
-  box.pre_gen == -1 &&
+  box.cache_gen() == -1 &&
+  box.pre_gen() == -1 &&
   box.cache.length() == 0 &&
   box.pre.is_empty() &&
   box.children.is_empty() &&
@@ -1900,8 +1900,10 @@ fn dead_flex_untouched() -> Bool {
   box.p_cbh == 0.0 &&
   box.p_w == 0.0 &&
   box.p_h == 0.0 &&
-  box.first_baseline.is_nan() &&
-  box.first_line_mid.is_nan() &&
+  box.first_baseline().is_nan() &&
+  box.first_line_mid().is_nan() &&
+  // (keeping no NodeExtra of its own: the shared one, all NaN)
+  !box.has_own_extra() &&
   flex_style_has_defaults(box.style)
 }
 

@@ -86,7 +86,7 @@ fn words_look_mix(h : Int64, v : Int64) -> Int64 {
 // Set of a WordsLook in words_look_cache (0 .. 127), from every field's bits, with no allocation.
 fn words_look_hash(size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool) -> Int {
   let flags = (if wrap { 1 } else { 0 }) | (if balance { 2 } else { 0 }) | (if diagonal_fractions { 4 } else { 0 }) |
-    (tabular_code(tabular) << 3) | (spacing_kind(tracking) << 5)
+  (tabular_code(tabular) << 3) | (spacing_kind(tracking) << 5)
   let mut h = 0xCBF29CE484222325L
   h = words_look_mix(h, size.to_bits())
   h = words_look_mix(h, line.to_bits())
@@ -1517,7 +1517,7 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
         at = self.tree.nodes[at].parent()
       }
       if at >= 0 {
-        self.tree.nodes[at].flex.holds_gone = true
+        self.tree.nodes[at].flex.set_holds_gone(true)
       }
     }
   })

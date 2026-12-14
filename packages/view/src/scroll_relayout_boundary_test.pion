@@ -29,7 +29,7 @@ fn srb_as_cold(t : Tree, w : Double, h : Double, now : Double, label : String) -
   let got = srb_boxes(t)
   for n in t.nodes {
     if n.is_live() {
-      n.flex.dirty = true
+      n.flex.set_dirty(true)
     }
   }
   t.layout_marked_at(0)

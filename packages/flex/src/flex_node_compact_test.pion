@@ -1,5 +1,6 @@
-// Node kept in one 256 B slab: a leaf's children the shared `no_children` (its own array made only as one is added),
-// one measure hook reference (`no_measure_hook` where none), and p_content_sized, p_ok and cache_used in one Int.
+// Node kept in one 192 B slab: a leaf's children the shared `no_children` (its own array made only as one is added),
+// one measure hook reference (`no_measure_hook` where none), and p_content_sized, p_ok, dirty, room, holds_gone and
+// cache_used in one Int.
 
 fn compact_check(ok : Bool, msg : String) -> Unit {
   if !ok {
@@ -53,14 +54,14 @@ test "flex node compact: measure hook states, shared ctx hook across nodes with 
   let n = Node::new()
   compact_check(physical_equal(n.measure_hook, no_measure_hook), "new node: the shared no_measure_hook")
   compact_check(!n.has_measure() && !n.is_plain_measure() && !n.is_ctx_measure(), "new node: no hook")
-  compact_check(n.measure_tag == -1, "new node: no tag")
+  compact_check(n.measure_tag() == -1, "new node: no tag")
   let (w0, h0) = n.call_measure(10.0, MeasureMode::Exactly, 10.0, MeasureMode::Exactly)
   compact_check(w0 == 0.0 && h0 == 0.0, "no hook measures (0, 0)")
   compact_check(no_measure_hook.kind == 0 && no_measure_hook.plain is None && no_measure_hook.ctx is None, "sentinel")
   // plain
   n.set_measure(fn(w, _wm, _h, _hm) { (w / 2.0, 7.0) })
   compact_check(n.has_measure() && n.is_plain_measure() && !n.is_ctx_measure(), "plain: set")
-  compact_check(n.measure_tag == -1, "plain: no tag")
+  compact_check(n.measure_tag() == -1, "plain: no tag")
   let (pw, ph) = n.call_measure(40.0, MeasureMode::AtMost, 0.0, MeasureMode::Undefined)
   compact_check(pw == 20.0 && ph == 7.0, "plain: measured by f")
   n.clear_measure()
@@ -82,7 +83,7 @@ test "flex node compact: measure hook states, shared ctx hook across nodes with 
     let m = nodes[i]
     compact_check(physical_equal(m.measure_hook, hook), "ctx \{i}: the one shared hook, nothing made per node")
     compact_check(m.has_measure() && m.is_ctx_measure() && !m.is_plain_measure(), "ctx \{i}: state")
-    compact_check(m.measure_tag == i, "ctx \{i}: its tag")
+    compact_check(m.measure_tag() == i, "ctx \{i}: its tag")
     let (cw, ch) = m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined)
     compact_check(cw == widths[i] && ch == i.to_double(), "ctx \{i}: measured by its tag")
   }
@@ -90,15 +91,15 @@ test "flex node compact: measure hook states, shared ctx hook across nodes with 
   // ctx -> plain -> ctx -> none
   let m = nodes[1]
   m.set_measure(fn(_w, _wm, _h, _hm) { (99.0, 1.0) })
-  compact_check(m.is_plain_measure() && !m.is_ctx_measure() && m.measure_tag == -1, "ctx to plain")
+  compact_check(m.is_plain_measure() && !m.is_ctx_measure() && m.measure_tag() == -1, "ctx to plain")
   compact_check(m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined).0 == 99.0, "plain measures")
   m.set_measure_ctx(hook, 2)
-  compact_check(m.is_ctx_measure() && m.measure_tag == 2, "plain to ctx")
+  compact_check(m.is_ctx_measure() && m.measure_tag() == 2, "plain to ctx")
   compact_check(m.call_measure(0.0, MeasureMode::Undefined, 0.0, MeasureMode::Undefined).0 == 33.0, "ctx measures again")
   m.clear_measure()
-  compact_check(!m.has_measure() && !m.is_ctx_measure() && m.measure_tag == -1, "ctx cleared")
+  compact_check(!m.has_measure() && !m.is_ctx_measure() && m.measure_tag() == -1, "ctx cleared")
   m.clear_measure()
-  compact_check(!m.has_measure() && m.measure_tag == -1, "cleared twice")
+  compact_check(!m.has_measure() && m.measure_tag() == -1, "cleared twice")
   compact_check(nodes[0].is_ctx_measure() && nodes[2].is_ctx_measure(), "others keep the shared hook")
   compact_check(no_measure_hook.kind == 0 && no_measure_hook.plain is None && no_measure_hook.ctx is None, "sentinel kept")
   // laid out through the shared hook
@@ -112,37 +113,60 @@ test "flex node compact: measure hook states, shared ctx hook across nodes with 
 
 test "flex node compact: cache_meta bits stay apart" {
   let n = Node::new()
-  compact_check(n.cache_meta == 0 && !n.p_ok() && !n.p_content_sized() && n.cache_used() == 0, "new node")
+  compact_check(
+    n.cache_meta == CACHE_DIRTY && !n.p_ok() && !n.p_content_sized() && n.cache_used() == 0 && n.dirty() && !n.room() && !n.holds_gone(),
+    "new node",
+  )
   let mut used = 0
   while used <= 128 {
-    for k in 0..<4 {
-      let ok = (k & 1) != 0
-      let sized = (k & 2) != 0
+    for k in 0..<32 {
+      let sized = (k & 1) != 0
+      let ok = (k & 2) != 0
+      let dirty = (k & 4) != 0
+      let room = (k & 8) != 0
+      let gone = (k & 16) != 0
       n.set_cache_used(used)
       n.set_p_ok(ok)
       n.set_p_content_sized(sized)
-      compact_check(n.cache_used() == used && n.p_ok() == ok && n.p_content_sized() == sized, "set in order \{used} \{k}")
+      n.set_dirty(dirty)
+      n.set_room(room)
+      n.set_holds_gone(gone)
+      compact_check(
+        n.cache_used() == used && n.p_ok() == ok && n.p_content_sized() == sized && n.dirty() == dirty && n.room() == room && n.holds_gone() == gone,
+        "set in order \{used} \{k}",
+      )
       compact_check(n.cache_meta >= 0, "never negative \{used} \{k}")
-      // (written the other way round, each again: none spills into another)
+      compact_check(n.cache_meta == ((used << CACHE_USED_SHIFT) | k), "bits \{used} \{k}")
+      // (written the other way round, each flipped: none spills into another)
+      n.set_holds_gone(!gone)
+      n.set_room(!room)
+      n.set_dirty(!dirty)
       n.set_p_content_sized(!sized)
       n.set_p_ok(!ok)
       n.set_cache_used(used + 8)
-      compact_check(n.cache_used() == used + 8 && n.p_ok() == !ok && n.p_content_sized() == !sized, "flipped \{used} \{k}")
-      n.set_cache_used(used)
-      n.set_p_ok(ok)
-      n.set_p_content_sized(sized)
-      compact_check(n.cache_used() == used && n.p_ok() == ok && n.p_content_sized() == sized, "back \{used} \{k}")
-      compact_check(n.cache_meta == ((used << 2) | (if ok { CACHE_P_OK } else { 0 }) | (if sized { 1 } else { 0 })), "bits")
+      compact_check(
+        n.cache_used() == used + 8 && n.p_ok() == !ok && n.p_content_sized() == !sized && n.dirty() == !dirty && n.room() == !room && n.holds_gone() == !gone,
+        "flipped \{used} \{k}",
+      )
+      compact_check(n.cache_meta == (((used + 8) << CACHE_USED_SHIFT) | (k ^ CACHE_FLAGS)), "flipped bits \{used} \{k}")
     }
     used += 8
   }
-  // (the widest count kept: all of bits 2..30, the sign bit never touched)
-  n.set_p_ok(true)
-  n.set_p_content_sized(true)
-  n.set_cache_used(CACHE_USED_MASK)
-  compact_check(n.cache_used() == CACHE_USED_MASK && n.p_ok() && n.p_content_sized() && n.cache_meta > 0, "widest")
-  n.set_cache_used(0)
-  compact_check(n.cache_used() == 0 && n.p_ok() && n.p_content_sized() && n.cache_meta == 3, "flags kept as it empties")
+  // (the widest count kept: all of bits 5..30, the sign bit never touched)
+  for k in 0..<32 {
+    n.set_p_content_sized((k & 1) != 0)
+    n.set_p_ok((k & 2) != 0)
+    n.set_dirty((k & 4) != 0)
+    n.set_room((k & 8) != 0)
+    n.set_holds_gone((k & 16) != 0)
+    n.set_cache_used(CACHE_USED_MASK)
+    compact_check(n.cache_used() == CACHE_USED_MASK && (n.cache_meta & CACHE_FLAGS) == k && n.cache_meta > 0, "widest \{k}")
+    // (a count past the mask cut to it, never reaching the flags or the sign)
+    n.set_cache_used(-1)
+    compact_check(n.cache_used() == CACHE_USED_MASK && (n.cache_meta & CACHE_FLAGS) == k && n.cache_meta >= 0, "cut \{k}")
+    n.set_cache_used(0)
+    compact_check(n.cache_used() == 0 && n.cache_meta == k, "flags kept as it empties \{k}")
+  }
   // (laid out: what layout writes reads back the same)
   let root = Node::new()
   root.style.set_width_pt(100.0)

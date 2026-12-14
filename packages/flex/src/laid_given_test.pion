@@ -112,15 +112,15 @@ test "laid_given: follows what holds it as that changes, a compute that reuses i
   // (as tall as what it holds now)
   body.style.grow = 0.0
   body.style.set_basis(Dim::Auto)
-  body.dirty = true
-  root.dirty = true
+  body.set_dirty(true)
+  root.set_dirty(true)
   compute(root, width=320.0, height=480.0, reuse=true)
   lg_check(!body.laid_given(), "as tall as what it holds: no more")
   lg_check(body.height == 30.0, "as tall as what it holds: \{body.height}")
   // (filling again)
   lg_fill(body) |> ignore
-  body.dirty = true
-  root.dirty = true
+  body.set_dirty(true)
+  root.set_dirty(true)
   compute(root, width=320.0, height=480.0, reuse=true)
   lg_check(body.laid_given(), "filling again: laid out as asked again")
   // (what holds it as tall as what it holds: laid out with what holds it)
@@ -131,7 +131,7 @@ test "laid_given: follows what holds it as that changes, a compute that reuses i
   compute(outer, width=320.0, height=480.0)
   lg_check(!hold.laid_given(), "the holder as tall as what it holds: not laid out as asked")
   // (a parent compute reusing, its kept measure of it: the body not touched, what it was told kept)
-  root.dirty = true
+  root.set_dirty(true)
   compute(root, width=320.0, height=480.0, reuse=true)
   lg_check(body.laid_given(), "kept across a compute that reuses")
 }
@@ -162,10 +162,10 @@ test "relayout from a body laid out as asked comes out as a cold compute of the 
   let col = body.children[0]
   let leaf = lg_leaf(added)
   col.add(leaf)
-  leaves[1].dirty = true
-  leaves[3].dirty = true
-  col.dirty = true
-  body.dirty = true
+  leaves[1].set_dirty(true)
+  leaves[3].set_dirty(true)
+  col.set_dirty(true)
+  body.set_dirty(true)
   relayout(body)
   lg_check(root.laid_out_at() == root_at && bar.laid_out_at() == bar_at && foot.laid_out_at() == foot_at, "nothing above it or beside it laid out again")
   lg_check(col.height == 30.0 + 95.0 + 25.0 + 12.0 + 33.0, "what it holds as tall as it is now: \{col.height}")
@@ -263,9 +263,9 @@ test "laid_given: gone_empty node is not laid_given and collapses box and gap wh
   lg_check(!mid.laid_given(), "gone_empty node: never laid_given")
   lg_check(foot.top == 20.0 + 10.0 + 40.0 + 10.0, "foot below mid with gaps: \{foot.top}")
   child.style.set_display(Display::DisplayNone)
-  child.dirty = true
-  mid.dirty = true
-  root.dirty = true
+  child.set_dirty(true)
+  mid.set_dirty(true)
+  root.set_dirty(true)
   compute(root, width=200.0, height=200.0, reuse=true)
   lg_check(!mid.laid_given(), "gone_empty node stays not laid_given when empty")
   lg_check(foot.top == 20.0 + 10.0, "empty gone_empty box and its gap collapsed: \{foot.top}")
@@ -295,7 +295,7 @@ test "laid_given: Row(Baseline) -> Wrapper(fixed) -> Leaf(fixed) keeps Leaf not 
     (50.0, 30.0)
   })
   row.add(peer)
-  // Layout 1: establishes leaf.first_baseline
+  // Layout 1: establishes leaf.first_baseline()
   compute(row, width=300.0, height=80.0)
   lg_check(!wrapper.laid_given(), "layout 1: wrapper not laid_given")
   lg_check(!leaf.laid_given(), "layout 1: leaf not laid_given")
@@ -344,13 +344,13 @@ test "laid_given: outside measured_height preserves dirty and p_content_sized, s
   lg_check(fixed_box.laid_given(), "fixed_box laid_given initially")
   lg_check(!hugs_box.laid_given(), "hugs_box content-sized initially")
   // Mark both dirty, then run an outside measured_height before the next compute:
-  fixed_box.dirty = true
-  fixed_leaf.dirty = true
-  hugs_box.dirty = true
-  hugs_leaf.dirty = true
+  fixed_box.set_dirty(true)
+  fixed_leaf.set_dirty(true)
+  hugs_box.set_dirty(true)
+  hugs_leaf.set_dirty(true)
   measured_height(root, 300.0) |> ignore
-  lg_check(fixed_box.dirty, "outside measured_height must preserve dirty on fixed_box")
-  lg_check(hugs_box.dirty, "outside measured_height must preserve dirty on hugs_box")
+  lg_check(fixed_box.dirty(), "outside measured_height must preserve dirty on fixed_box")
+  lg_check(hugs_box.dirty(), "outside measured_height must preserve dirty on hugs_box")
   lg_check(!hugs_box.laid_given(), "outside measured_height must not clear p_content_sized on hugs_box")
   // Subsequent compute in a fresh pass must still mark hugs_box content-sized (can_pre did not leak from outside measure):
   compute(root, width=300.0, height=200.0, reuse=true)
@@ -382,8 +382,7 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   let box = Node::new()
   box.style.set_width(Dim::Pt(300.0))
   box.style.set_height(Dim::Pt(200.0))
-  box.room = true
-
+  box.set_room(true)
   let held = Node::new()
   held.style.set_width(Dim::Pt(300.0))
 
@@ -410,10 +409,10 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
         measured_height(held, w) |> ignore
         if invalidate_after_measure[0] {
           leaf_h[0] = 48.0
-          leaf.m_out_gen = -1
-          leaf.dirty = true
-          held.m_out_gen = -1
-          held.dirty = true
+          leaf.set_m_out_gen(-1)
+          leaf.set_dirty(true)
+          held.set_m_out_gen(-1)
+          held.set_dirty(true)
           (1.0, 0.0)
         } else {
           (0.0, 0.0)
@@ -426,34 +425,34 @@ test "laid_given: same-gen outside measured_height reuses cache in subsequent la
   measure_calls[0] = 0
   compute(root, width=300.0, height=200.0, reuse=false)
   lg_check(measure_calls[0] == 1, "reuse=false: leaf measured once, got \{measure_calls[0]}")
-  lg_check(!held.dirty && held.p_ok(), "reuse=false: held laid out cleanly")
-  lg_check(!leaf.dirty && leaf.p_ok(), "reuse=false: leaf laid out cleanly")
+  lg_check(!held.dirty() && held.p_ok(), "reuse=false: held laid out cleanly")
+  lg_check(!leaf.dirty() && leaf.p_ok(), "reuse=false: leaf laid out cleanly")
   lg_check(leaf.height == 24.0, "reuse=false: leaf height 24, got \{leaf.height}")
 
   // 1b. Incremental compute (reuse=true) with dirty leaf/held/box: still measured once.
   measure_calls[0] = 0
   leaf_h[0] = 32.0
-  leaf.dirty = true
-  held.dirty = true
-  box.dirty = true
-  root.dirty = true
+  leaf.set_dirty(true)
+  held.set_dirty(true)
+  box.set_dirty(true)
+  root.set_dirty(true)
   compute(root, width=300.0, height=200.0, reuse=true)
   lg_check(measure_calls[0] == 1, "reuse=true: dirty leaf measured once, got \{measure_calls[0]}")
-  lg_check(!held.dirty && held.p_ok(), "reuse=true: held laid out cleanly")
-  lg_check(!leaf.dirty && leaf.p_ok(), "reuse=true: leaf laid out cleanly")
+  lg_check(!held.dirty() && held.p_ok(), "reuse=true: held laid out cleanly")
+  lg_check(!leaf.dirty() && leaf.p_ok(), "reuse=true: leaf laid out cleanly")
   lg_check(leaf.height == 32.0, "reuse=true: leaf height 32, got \{leaf.height}")
 
   // 2. Simulating mid-pass invalidation (room_marked_at resets m_out_gen = -1 and marks dirty):
   // layout_flex must discard the outside-measured cache and re-measure leaf with the new height.
   invalidate_after_measure[0] = true
   measure_calls[0] = 0
-  leaf.dirty = true
-  held.dirty = true
-  box.dirty = true
-  root.dirty = true
+  leaf.set_dirty(true)
+  held.set_dirty(true)
+  box.set_dirty(true)
+  root.set_dirty(true)
   compute(root, width=300.0, height=200.0, reuse=true)
   lg_check(measure_calls[0] == 2, "invalidated m_out_gen: leaf re-measured (2 calls), got \{measure_calls[0]}")
-  lg_check(!held.dirty && held.p_ok(), "invalidated: held laid out cleanly")
-  lg_check(!leaf.dirty && leaf.p_ok(), "invalidated: leaf laid out cleanly")
+  lg_check(!held.dirty() && held.p_ok(), "invalidated: held laid out cleanly")
+  lg_check(!leaf.dirty() && leaf.p_ok(), "invalidated: leaf laid out cleanly")
   lg_check(leaf.height == 48.0, "invalidated: leaf height updated to 48, got \{leaf.height}")
 }

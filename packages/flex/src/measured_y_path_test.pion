@@ -79,11 +79,11 @@ test "measured_y_path matches compute(round=false) across nested column/row, gro
 
   // Grow inner content inside bounded filler + shrink composer: filler absorbs delta, btn Y stays identical.
   tall_inner.style.set_height(Dim::Pt(2400.0))
-  tall_inner.dirty = true
+  tall_inner.set_dirty(true)
   composer.style.set_height(Dim::Pt(40.0))
-  composer.dirty = true
-  card.dirty = true
-  root.dirty = true
+  composer.set_dirty(true)
+  card.set_dirty(true)
+  root.set_dirty(true)
   let measured_after = measured_y_path(path, 320.0)
   compute(root, width=320.0, height=undef, round=false)
   let actual_after = myp_sum_top(path)
@@ -167,10 +167,10 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
   let pre_before : Array[Int] = []
   let cgen_before : Array[Int] = []
   for n in nodes {
-    dirty_before.push(n.dirty)
+    dirty_before.push(n.dirty())
     pcs_before.push(n.p_content_sized())
-    pre_before.push(n.pre_gen)
-    cgen_before.push(n.cache_gen)
+    pre_before.push(n.pre_gen())
+    cgen_before.push(n.cache_gen())
   }
 
   let res = measured_y_path([root, card, target], 300.0)
@@ -178,25 +178,25 @@ test "measured_y_path does not mutate dirty, p_content_sized, pre_gen, or cache_
 
   for i in 0..<nodes.length() {
     let n = nodes[i]
-    myp_check(n.dirty == dirty_before[i], "node \{i} dirty mutated")
+    myp_check(n.dirty() == dirty_before[i], "node \{i} dirty mutated")
     myp_check(n.p_content_sized() == pcs_before[i], "node \{i} p_content_sized mutated")
-    myp_check(n.pre_gen == pre_before[i], "node \{i} pre_gen mutated")
-    myp_check(n.cache_gen == cgen_before[i], "node \{i} cache_gen mutated")
+    myp_check(n.pre_gen() == pre_before[i], "node \{i} pre_gen mutated")
+    myp_check(n.cache_gen() == cgen_before[i], "node \{i} cache_gen mutated")
   }
 
   // Dirty node must remain dirty and keep its cache_gen and p_content_sized intact.
   sib.style.set_height(Dim::Pt(140.0))
-  sib.dirty = true
-  card.dirty = true
-  root.dirty = true
+  sib.set_dirty(true)
+  card.set_dirty(true)
+  root.set_dirty(true)
   let sib_pcs = sib.p_content_sized()
-  let sib_cgen = sib.cache_gen
+  let sib_cgen = sib.cache_gen()
   let res2 = measured_y_path([root, card, target], 300.0)
   match res2 {
     Some(y) => myp_check((y - 140.0).abs() < 1.0e-6, "expected updated Y 140.0, got \{y}")
     Option::None => panic("expected Some(140.0), got None")
   }
-  myp_check(sib.dirty, "dirty node must stay dirty after measured_y_path")
+  myp_check(sib.dirty(), "dirty node must stay dirty after measured_y_path")
   myp_check(sib.p_content_sized() == sib_pcs, "dirty node p_content_sized mutated")
-  myp_check(sib.cache_gen == sib_cgen, "dirty node cache_gen mutated")
+  myp_check(sib.cache_gen() == sib_cgen, "dirty node cache_gen mutated")
 }
