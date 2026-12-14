@@ -1,11 +1,11 @@
 // An instance drawn in strips (scissor rectangles) that leave out where what it writes changes nothing: a shadow's
 // inside where it is only outside its box (kind 2, 12 > 0: zero there), a ground's inside where it has only its border
 // (kind 0, no colour: zero between its edges), and a shadow's inside where the box it is under, the instance right
-// after it, writes over it whole (kind 0, opaque, the same clip: what the shadow wrote there is gone). Cut around one
-// rectangle, a ring with large corners keeps most of what it shades for nothing; so it is cut into bands of rows,
-// each drawing only the columns outside where its inside certainly is (MyGo's gpu/bands.go): what is shaded grows
-// with the ring's length, not its area. The bands across its corners are as many as pay for their draw calls
-// (MB_BAND_COST). A large ground of one colour is drawn in nine pieces, the cross between its corners by a flat
+// after it, writes over it whole (kind 0, opaque, the same clip: what the shadow wrote there is gone; less its border
+// where that is not opaque). Cut around one rectangle, a ring with large corners keeps most of what it shades for
+// nothing; so it is cut into bands of rows, each drawing only the columns outside where its inside certainly is
+// (MyGo's gpu/bands.go): what is shaded grows with the ring's length, not its area. The bands across its corners are
+// as many as pay for their draw calls (MB_BAND_COST). A large ground of one colour is drawn in nine pieces, the cross between its corners by a flat
 // pipeline (mb_pieces). The same quad drawn, only cut by the scissor: each pixel drawn is the pixel drawn whole, to the
 // byte (scripts/render_dl.sh render_strips: MBUI_STRIPS=0 draws every instance whole). The web's renderer
 // (web/host.js) draws every instance whole.
@@ -310,16 +310,20 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       if (!mb_inside(a, a[13], 0, scale, &hole)) return -1;
     } else {
       // under the box drawn right after it, opaque: what it writes inside that box written over whole (alpha 1,
-      // cover 1: a clip of straight edges, no outer, nothing fading), its border as opaque, no notch, tail, or bare adaptive ink
+      // cover 1: a clip of straight edges, no outer clip of either sign, not cut by a turned ancestor's clip, nothing
+      // fading), no notch, tail, or bare adaptive ink. A border not opaque (translucent, or a cutout: 15 below 0) lets
+      // the shadow through only on the border: inside it by its width (inner 1, with a 1 and cover 1) the box writes
+      // (col.rgb, 1) whatever the border, so the hole is the box less its border (an opaque one keeps the whole box)
       if (i + 1 >= count) return -1;
       const float *b = a + MB_BAND_INST;
       if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0 || b[23] < 0) return -1;
-      if (b[6] > 0 && b[15] != 1.0f) return -1;
       if (!mb_cut_alike(a, b)) return -1;
+      if (b[35] > 0.5f) return -1;
       for (int k = 0; k < 4; k++)
-        if (b[24 + k] > 0 || b[44 + k] > 0) return -1;
+        if (b[24 + k] > 0 || b[44 + k] != 0) return -1;
       if (b[53] != 0 || b[55] != 0 || b[57] != 0 || b[59] != 0) return -1;
-      if (!mb_inside(b, 0, 0, scale, &hole)) return -1;
+      float border_in = (b[6] > 0.0f && b[15] != 1.0f) ? b[6] : 0.0f;
+      if (!mb_inside(b, 0, border_in, scale, &hole)) return -1;
     }
   } else if (kind == 0) {
     if (a[22] > 0 || (a[23] < 0 && !tail)) return -1;
