@@ -1,0 +1,158 @@
+import "view"
+
+// A table's header held at the top (View::sticky) of a column scrolled down (Scroll::new, its own 24pt edge fade) in a
+// row scrolled across (Scroll::across, its own fade at its start and end): drawn none of the column's top fade (slots
+// 52..53), so what scrolls under it never shows through its top; the column's foot fade, the row's fades across
+// (56..59) and a fade said by what holds the column still its; the rows under it still faded at the column's top.
+
+///|
+fn stfu_check(ok : Bool, msg : String) -> Unit {
+  debug_assert(ok, "sticky top fade (ui): " + msg)
+}
+
+///|
+let stfu_head_ground : Int64 = 0x18191BFFL
+
+///|
+let stfu_cell_ground : Int64 = 0x202124FFL
+
+///|
+let stfu_row_ground : Int64 = 0x3A3B3EFFL
+
+///|
+/// The table, its header held at the top, in a box saying `outer_fades` (none: (0, 0, 0, 0)); scrolled 80 down and 40
+/// across.
+fn stfu_table(outer_fades : (Double, Double, Double, Double)) -> Tester {
+  let down = view::Scroll::new()
+  let across = view::Scroll::across()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(wrap : view::View) {
+      wrap.width(320.0).height(240.0)
+      if outer_fades != (0.0, 0.0, 0.0, 0.0) {
+        wrap.fades(outer_fades) |> ignore
+      }
+      wrap.box(fn(col : view::View) {
+        col.width(320.0).height(240.0)
+        col.scrolls(down, fn(body : view::View) {
+          body.box(fn(wide : view::View) {
+            wide.width(320.0)
+            wide.scrolls(across, fn(table : view::View) {
+              table.box(fn(tb : view::View) {
+                tb.width(800.0)
+                for i in 0..<30 {
+                  let idx = i
+                  tb.box(fn(row : view::View) {
+                    row.row(true).height(36.0).bg(stfu_row_ground)
+                    row.box(fn(w : view::View) { w.words("row \{idx}") |> ignore }) |> ignore
+                  })
+                  |> ignore
+                }
+                tb.box(fn(head : view::View) {
+                  head.row(true).height(32.0).bg(stfu_head_ground).order(-1).sticky(Some(0.0))
+                  for c in 0..<4 {
+                    let ci = c
+                    head.box(fn(cell : view::View) {
+                      cell.width(120.0).height(32.0).bg(stfu_cell_ground)
+                      cell.box(fn(w : view::View) { w.words("Col \{ci}") |> ignore }) |> ignore
+                    })
+                    |> ignore
+                  }
+                })
+                |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=320.0, h=240.0, scale=2.0)
+  down.put(80.0)
+  across.put(40.0)
+  t.frame()
+  t
+}
+
+///|
+/// The colour instance `b` is filled with, opaque (slots 8..10).
+fn stfu_rgb(a : FixedArray[Float], b : Int) -> Int64 {
+  let ch = fn(k : Int) -> Int64 { (a[b + k].to_double() * 255.0).round().to_int64() }
+  (ch(8) << 24) | (ch(9) << 16) | (ch(10) << 8) | 0xFFL
+}
+
+///|
+/// What each instance drawn is of: 1 the header's ground, 2 a cell's ground, 3 what is drawn in the header (its
+/// grounds and words, kept by where they are drawn after its ground), 4 a row's ground, 0 else.
+fn stfu_kinds(t : Tester) -> Array[Int] {
+  let sc = t.scene()
+  let out : Array[Int] = []
+  let mut in_head = false
+  let mut head_y1 = 0.0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    let a = sc.inst
+    let y = a[b + 1].to_double()
+    let h = a[b + 3].to_double()
+    let kind = a[b + 5].to_int()
+    let ground = stfu_rgb(a, b)
+    let boxy = kind == 0 || kind == 16
+    if boxy && ground == stfu_head_ground && h == 32.0 {
+      in_head = true
+      head_y1 = y + h
+      out.push(1)
+    } else if in_head && y >= head_y1 - 32.0 && y + h <= head_y1 + 0.5 {
+      out.push(if boxy && ground == stfu_cell_ground { 2 } else { 3 })
+    } else {
+      in_head = false
+      out.push(if boxy && ground == stfu_row_ground && h == 36.0 { 4 } else { 0 })
+    }
+  }
+  out
+}
+
+///|
+test "sticky top fade: a header held at the top is clear of its column's top fade, nothing else's" {
+  let t = stfu_table((0.0, 0.0, 0.0, 0.0))
+  let kinds = stfu_kinds(t)
+  let down = t.drawn_fades()
+  let across = t.drawn_fades_across()
+  let counts = [0, 0, 0, 0, 0]
+  for i, k in kinds {
+    counts[k] += 1
+    if k >= 1 && k <= 3 {
+      stfu_check(down[i].4 == 0.0, "header part \{i} (\{k}) has no top fade (\{down[i].4})")
+      stfu_check(down[i].6 > 0.0, "header part \{i} (\{k}) keeps the column's foot fade")
+      stfu_check(across[i].3 > 0.0, "header part \{i} (\{k}) keeps the row's start fade (\{across[i].3})")
+    }
+    if k == 4 {
+      stfu_check(down[i].4 > 0.0, "row \{i} keeps the column's top fade")
+      stfu_check(across[i].3 > 0.0, "row \{i} keeps the row's start fade")
+    }
+  }
+  stfu_check(counts[1] == 1, "the header's ground drawn once (\{counts[1]})")
+  stfu_check(counts[2] >= 2, "its cells drawn (\{counts[2]})")
+  stfu_check(counts[3] >= 2, "its words drawn (\{counts[3]})")
+  stfu_check(counts[4] >= 4, "rows drawn (\{counts[4]})")
+  t.dispose()
+}
+
+///|
+test "sticky top fade: a fade said by what holds the column still reaches the header" {
+  let t = stfu_table((0.0, 16.0, 0.0, 0.0))
+  let kinds = stfu_kinds(t)
+  let down = t.drawn_fades()
+  let mut seen = 0
+  for i, k in kinds {
+    if k >= 1 && k <= 3 {
+      stfu_check(down[i].4 == 16.0, "header part \{i} (\{k}) takes the outer box's top fade (\{down[i].4})")
+      seen += 1
+    }
+  }
+  stfu_check(seen >= 5, "header parts seen (\{seen})")
+  t.dispose()
+}

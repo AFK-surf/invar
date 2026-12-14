@@ -171,7 +171,10 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
     let mut node_fade = wk_fade_none()
     for f in fading {
       if !tree.drawn_clear_of(d.id, f.0) {
-        node_fade = wk_fade_apply(node_fade, f.1, f.2, f.3)
+        // (held at a top in it: none of its fade towards its top, as Ctx::view_paint draws it)
+        let (f_start, f_top, f_end, f_foot) = f.2
+        let soft = if f_top > 0.0 && tree.sticky_top_clear_of(d.id, f.0) { (f_start, 0.0, f_end, f_foot) } else { f.2 }
+        node_fade = wk_fade_apply(node_fade, f.1, soft, f.3)
       }
     }
     if !is_owner(d.id) {
