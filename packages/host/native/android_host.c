@@ -32,6 +32,7 @@
 #include "corner_sl.h"
 #include "mic_dsp.h"
 #include "egl_age.h"
+#include "android_corners.h"
 #include "locale_parse.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
@@ -3087,10 +3088,23 @@ int32_t mb_host_window_inset(void) { return 0; }
 int32_t mb_host_full_screen(void) { return 0; }
 void mb_host_set_full_screen(int32_t on) { (void)on; }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
-// How round the window's corners are (@hostapi.window_corner): the app fills the screen, whose own corners (40 and
-// more) are rounder than anything by them could follow within the corner rule's ranges: said as none.
-double mb_host_window_corner(void) { return 0; }
-double mb_host_window_corner_at(int k) { (void)k; return 0; }
+// How round the window's corners are (@hostapi.window_corner_at, window_corner), in dp: the screen's own where the
+// app's view reaches them, as MainActivity tells them from WindowInsets.getRoundedCorner (Android 12, API 31, and
+// later; android_corners.h). Square (0) before Android 12, on a square screen, and at a corner the view does not reach
+// (split screen, a free-form window, the system bars kept out of it). Each corner its own (0 top left, then round it);
+// window_corner the roundest of them.
+static MBAndroidCorners window_corners;
+
+// The screen's corners as the view reaches them (MainActivity, UI thread): kept, and a frame asked for where any
+// changed, so what a frame built before read again.
+JNIEXPORT void JNICALL Java_dev_invar_Native_windowCorners(JNIEnv *env, jclass c, jdouble tl, jdouble tr, jdouble br,
+                                                         jdouble bl) {
+  (void)env;
+  (void)c;
+  if (mb_android_corners_set(&window_corners, tl, tr, br, bl)) mb_host_wake_now();
+}
+double mb_host_window_corner(void) { return mb_android_corners_most(&window_corners); }
+double mb_host_window_corner_at(int k) { return mb_android_corners_at(&window_corners, k); }
 int32_t mb_host_window_backdrop_supported(void) { return 0; }
 int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 void mb_host_window_drag(void) {}

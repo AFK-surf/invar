@@ -75,6 +75,11 @@ public final class Native {
     static native void overOther(boolean on);
     /** The device slowed for its heat or not (MainActivity's thermal listener): glass drawn solid (android_host.c). */
     static native void thermal(boolean hot);
+    /**
+     * The screen's rounded corners where the view reaches them (MainActivity: WindowCorners), in dp, in the corner rule's
+     * order: top left, top right, bottom right, bottom left (@hostapi.window_corner_at). A frame asked for where any changed.
+     */
+    static native void windowCorners(double tl, double tr, double br, double bl);
     /** Whether a screen reader is active (A11y): cached in C atomic so mb_host_a11y_on needs no JNI per frame. */
     static native void a11yEnabled(boolean enabled);
     /** A message for the app's next frame on `channel` (post.h's mb_post: any thread): its JSON's UTF-8. */
