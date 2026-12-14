@@ -372,3 +372,75 @@ fn Tree::sticky_dy_section_arrays(self : Tree, at : Int, n : Node, y : Double, s
   }
   self.sticky_offset_for(at, n, y, s, 0.0, room_s, 0.0, room_s, 0.0, 0.0, with_drawn_off=true)
 }
+
+///|
+// Tree::sticky_dy_plain_arrays for Tree::each_drawn_walk_fast: where what holds it and the column it is held in are
+// drawn read from the `top` the walk keeps of what holds it (both hold it, so both kept); one of them not kept there
+// (only where the order is not as the tree holds it) drawn where the window's top-left is, as big as it is.
+fn Tree::sticky_dy_plain_stack(
+  self : Tree,
+  i : Int,
+  at : Int,
+  n : Node,
+  y : Double,
+  s : Double,
+  sk_ord : FixedArray[Int],
+  sk_place : FixedArray[Double],
+  top : Int,
+) -> Double {
+  let h = self.order_holder[i]
+  guard h >= 0 else { return 0.0 }
+  let mut j = h
+  let mut extra = 0.0
+  let mut told = false
+  while j >= 0 {
+    let jat = self.order[j]
+    if !told {
+      match collections::ordered_map_get_mapkey(self.sticky_extra, jat) {
+        Some((g, e)) if g == self.nodes[jat].gen => {
+          extra = e
+          told = true
+        }
+        _ => ()
+      }
+    }
+    if self.nodes[jat].scroll_off is Some(_) {
+      break
+    }
+    j = self.order_holder[j]
+  }
+  guard j >= 0 && self.order_holder[j] >= 0 else { return 0.0 }
+  let room = self.order_holder[j]
+  let held = self.nodes[self.order[h]]
+  let ph = walk_stack_find(sk_ord, top, h)
+  let pr = walk_stack_find(sk_ord, if ph >= 0 { ph } else { top }, room)
+  let room_y = if pr >= 0 { sk_place[pr * 6 + 1] } else { 0.0 }
+  let room_s = if pr >= 0 { sk_place[pr * 6 + 3] } else { 1.0 }
+  let held_y = if ph >= 0 { sk_place[ph * 6 + 1] } else { 0.0 }
+  let held_s = if ph >= 0 { sk_place[ph * 6 + 3] } else { 1.0 }
+  self.sticky_offset_for(at, n, y, s, room_y, room_s, held_y, held_s, held.lh, extra, with_drawn_off=true)
+}
+
+///|
+// Tree::sticky_dy_section_arrays for Tree::each_drawn_walk_fast: how big its section's list is drawn read from the
+// `top` the walk keeps of what holds it (the list holds its headings in the order, Tree::ordered); not kept there, as
+// big as it is.
+fn Tree::sticky_dy_section_stack(
+  self : Tree,
+  at : Int,
+  n : Node,
+  y : Double,
+  s : Double,
+  sk_ord : FixedArray[Int],
+  sk_place : FixedArray[Double],
+  top : Int,
+) -> Double {
+  let room_s = match self.section_slot_of(at) {
+    Some((_, held_at, _)) if held_at >= 0 && held_at < self.order_of.length() && self.order_of[held_at] >= 0 => {
+      let p = walk_stack_find(sk_ord, top, self.order_of[held_at])
+      if p >= 0 { sk_place[p * 6 + 3] } else { s }
+    }
+    _ => s
+  }
+  self.sticky_offset_for(at, n, y, s, 0.0, room_s, 0.0, room_s, 0.0, 0.0, with_drawn_off=true)
+}
