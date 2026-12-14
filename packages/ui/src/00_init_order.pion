@@ -734,11 +734,10 @@ let heard_calls : collections::OrderedMap[Int, String] = collections::ordered_ma
 // invar-process-global: process-wide shared runtime state
 let heard_answers : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
-let dropping : Dropping = Dropping::{ words: Option::None, paths: Option::None }
+let dropping : Dropping = Dropping::{ words: Option::None, paths: [], took_head: false }
 
 let tree_drops : collections::OrderedMap[view::NodeId, TreeDrops] = collections::ordered_map_new()
 
-// invar-process-global: process-wide shared runtime state
 let files_on_tree_held : signals::Ref[Option[TreeDropHeld]] = signals::ref_new(None)
 
 let files_on : collections::OrderedMap[Int, FilesOn] = collections::ordered_map_new()

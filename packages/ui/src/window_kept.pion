@@ -186,7 +186,7 @@ fn window_kept_ui_1() -> Array[WindowKept] {
     carry: [],
     cycling: -1,
     rows_soft: [],
-  }) }), kept_struct(fn() { let held = Dropping::{ ..dropping }; fn() { dropping.window_put(held) } }, fn() { dropping.window_put(Dropping::{ words: Option::None, paths: Option::None }) }), kept_map(tree_drops), kept_map(files_on), kept_ref(files_on_held, fn() { 0 }), kept_ref(finger_held, fn() { -1.0 }), kept_array(next_finger_ends, fn() { [Option::None, Option::None] }), kept_array(finger_ends, fn() { [Option::None, Option::None] }), kept_array(islands_built, fn() { [] }), kept_struct(fn() { let held = Pace::{ ..pace }; fn() { pace.window_put(held) } }, fn() { pace.window_put(Pace::{ at: -1.0, rung: -1 }) }), kept_ref(frame_told_at, fn() { "" }), kept_array(frame_told_moments, fn() { [] }), kept_array(build_causes, fn() { [] }), kept_ref(told_sets, fn() { 0 }), kept_ref(frame_start_sets, fn() { 0 }), kept_ref(build_told_more, fn() { false }), kept_ref(frame_clock, fn() { signals::signal(0.0) })]
+  }) }), kept_struct(fn() { let held = Dropping::{ ..dropping }; fn() { dropping.window_put(held) } }, fn() { dropping.window_put(Dropping::{ words: Option::None, paths: [], took_head: false }) }), kept_map(tree_drops), kept_map(files_on), kept_ref(files_on_held, fn() { 0 }), kept_ref(files_on_tree_held, fn() { None }), kept_ref(finger_held, fn() { -1.0 }), kept_array(next_finger_ends, fn() { [Option::None, Option::None] }), kept_array(finger_ends, fn() { [Option::None, Option::None] }), kept_array(islands_built, fn() { [] }), kept_struct(fn() { let held = Pace::{ ..pace }; fn() { pace.window_put(held) } }, fn() { pace.window_put(Pace::{ at: -1.0, rung: -1 }) }), kept_ref(frame_told_at, fn() { "" }), kept_array(frame_told_moments, fn() { [] }), kept_array(build_causes, fn() { [] }), kept_ref(told_sets, fn() { 0 }), kept_ref(frame_start_sets, fn() { 0 }), kept_ref(build_told_more, fn() { false }), kept_ref(frame_clock, fn() { signals::signal(0.0) })]
 }
 
 ///|
@@ -527,6 +527,7 @@ fn DrawState::window_put(self : DrawState, o : DrawState) -> Unit {
 fn Dropping::window_put(self : Dropping, o : Dropping) -> Unit {
   self.words = o.words
   self.paths = o.paths
+  self.took_head = o.took_head
 }
 
 ///|

@@ -2192,9 +2192,28 @@ pub fn drop_host_pick(pick : Int, x~ : Double = 0.0, y~ : Double = 0.0, wid~ : I
     match tree_paths_at(g(), x, y, [], pick) {
       TreeDropped::Took => res.v = true
       TreeDropped::Shut => res.v = false
-      TreeDropped::Not => {
-        forget_drop(pick)
-        res.v = false
+      TreeDropped::Not =>
+      // (on an old view hosted by the tree: its box that takes them (Ctx::on_files) first, else what holds the node
+      // hosting it that does (paths_onto, files_onto); no build runs here to offer them to its others)
+      match tree_hosted_at(x, y) {
+        Some(cid) =>
+        match files_take_at(x, y) {
+          Some(take) => {
+            take(Pick::waits([hostapi::dropped_pick(pick)], "files dropped"))
+            res.v = true
+          }
+          Option::None =>
+          if tree_onto_take(cid, x, y, [], pick) {
+            res.v = true
+          } else {
+            forget_drop(pick)
+            res.v = false
+          }
+        }
+        Option::None => {
+          forget_drop(pick)
+          res.v = false
+        }
       }
     }
   }

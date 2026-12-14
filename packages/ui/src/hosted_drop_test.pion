@@ -1,0 +1,458 @@
+// Files dragged in from outside over an old view hosted by the window's tree (View::hosted, ui::old): the old view's own
+// boxes that take them first (Ctx::on_files, Ctx::paths_into, Ctx::files_into); where none does, what holds the node
+// hosting it that takes them (View::files_onto / View::paths_onto), held and let go; a modal layer it is not in shuts
+// it from both.
+
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+// What the old view hosted at (0, 60) 200x80 takes, as a test says it.
+enum HostedOld {
+  Bare
+  OnFiles
+  PathsInto
+  FilesInto
+  OldField(Field)
+}
+
+struct HostedLog {
+  outer_held : Array[String]
+  outer_picks : Array[Pick]
+  outer_paths : Array[Array[DroppedPath]]
+  old_held : Array[String]
+  old_picks : Array[Pick]
+  old_paths : Array[Array[DroppedPath]]
+  old_files : Array[Array[hostapi::Picked]]
+  accept : signals::Ref[Bool]
+}
+
+fn hosted_log() -> HostedLog {
+  { outer_held: [], outer_picks: [], outer_paths: [], old_held: [], old_picks: [], old_paths: [], old_files: [], accept: ref_new(true) }
+}
+
+fn held_word(at : Option[(Double, Double)]) -> String {
+  match at {
+    Some((x, y)) => "over \{x.to_int()},\{y.to_int()}"
+    None => "gone"
+  }
+}
+
+// A content box (0, 0, 200x160) taking files (`files_onto`, or `paths_onto` where `by_paths`) holding a tree node
+// that draws (0, 0, 100x40) and an old view hosted at (0, 60) 200x80 taking what `old` says; a modal layer drawn at
+// (100, 100) 100x100 outside the content box where `modal`.
+fn hosted_tree(log : HostedLog, old_kind : HostedOld, by_paths~ : Bool = false, modal~ : Bool = false, platform~ : Int = 0, windows_beside~ : Bool = false) -> Tester {
+  Tester::tree(hosted_build(log, old_kind, by_paths~, modal~), w=300.0, h=240.0, platform~, windows_beside~)
+}
+
+// What hosted_tree's window shows (a window beside the first's too).
+fn hosted_build(log : HostedLog, old_kind : HostedOld, by_paths~ : Bool = false, modal~ : Bool = false) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(content : view::View) {
+      content.over_xy(0.0, 0.0).size(200.0, 160.0) |> ignore
+      if by_paths {
+        paths_onto(
+          content,
+          held=fn(at) { log.outer_held.push(held_word(at)) },
+          take=fn(_x, _y) { Some(fn(ps : Array[DroppedPath]) { log.outer_paths.push(ps) }) },
+        )
+        |> ignore
+      } else {
+        files_onto(
+          content,
+          held=fn(at) { log.outer_held.push(held_word(at)) },
+          take=fn(_x, _y) -> Option[(Pick) -> Unit] {
+            if log.accept.v {
+              Some(fn(p : Pick) { log.outer_picks.push(p) })
+            } else {
+              Option::None
+            }
+          },
+        )
+        |> ignore
+      }
+      content.box(fn(plain : view::View) {
+        plain.over_xy(0.0, 0.0).size(100.0, 40.0).ground(0x336699FFL) |> ignore
+      })
+      |> ignore
+      old(content, fn(c : Ctx) {
+        let id = c.id("old zone")
+        c.box(id=id, w=.Px(200.0), h=.Px(80.0), taps=true, bg=0x445566FFL, fn() {
+          if old_kind is .OldField(f) {
+            c.editor("old field", field=f, max_lines=1, font_size=15.0, line=22.0) |> ignore
+          }
+        })
+        |> ignore
+        match old_kind {
+          .Bare => ()
+          .OnFiles =>
+          c.on_files(
+            id,
+            held=fn(at) { log.old_held.push(held_word(at)) },
+            take=fn(_x, _y) { Some(fn(p : Pick) { log.old_picks.push(p) }) },
+          )
+          .PathsInto =>
+          match c.paths_into(id, "old field") {
+            Some(ps) => log.old_paths.push(ps)
+            Option::None => ()
+          }
+          .FilesInto => c.files_into(id, "old field", fn(fs) { log.old_files.push(fs) })
+          .OldField(_) => ()
+        }
+      })
+      .over_xy(0.0, 60.0)
+      .size(200.0, 80.0)
+      |> ignore
+    })
+    |> ignore
+    if modal {
+      root.box(fn(m : view::View) {
+        m.over_xy(100.0, 100.0).size(100.0, 100.0).ground(0x202020FFL).modal(view::Live::Is(true)) |> ignore
+      })
+      |> ignore
+    }
+  }
+}
+
+fn pick_files_of(p : Pick) -> Array[hostapi::Picked] {
+  match p.files() {
+    Some(fs) => fs
+    Option::None => []
+  }
+}
+
+test "hosted_drop 1: files_onto round a bare hosted old view is held and takes the drop (desktop paths, web none)" {
+  for platform in [0, 4] {
+    let log = hosted_log()
+    let t = hosted_tree(log, .Bare, platform=platform)
+    t.check_looks(false)
+    t.draw()
+    t.hold_files(Some((50.0, 100.0)))
+    t.draw()
+    t.hold_files(Some((60.0, 110.0)))
+    t.draw()
+    t.hold_files(None)
+    t.draw()
+    debug_assert(log.outer_held == ["over 50,100", "over 60,110", "gone"], "platform \{platform}: held over the hosted view told the outer files_onto: \{log.outer_held.join("|")}")
+    let paths = if platform == 0 { ["/Users/lin/a.txt", "/Users/lin/b.bin"] } else { [] }
+    t.drop_files(50.0, 100.0, [("a.txt", "hi".to_bytes()), ("b.bin", "xyz".to_bytes())], paths~)
+    t.draw()
+    t.frame(ms=16.0)
+    debug_assert(log.outer_picks.length() == 1, "platform \{platform}: outer files_onto took the drop on the hosted view: \{log.outer_picks.length()}")
+    let fs = pick_files_of(log.outer_picks[0])
+    debug_assert(fs.length() == 2 && fs[0].name == "a.txt" && fs[0].bytes.length() == 2 && fs[1].name == "b.bin" && fs[1].bytes.length() == 3, "platform \{platform}: outer files_onto read every file and its bytes")
+    t.dispose()
+  }
+}
+
+test "hosted_drop 2: paths_onto round a bare hosted old view takes paths zero-copy" {
+  let log = hosted_log()
+  let t = hosted_tree(log, .Bare, by_paths=true, platform=0)
+  t.check_looks(false)
+  t.draw()
+  let states = ref_new(0)
+  let ends = ref_new(0)
+  let h = hostapi::host()
+  let orig_state = h.pk_state
+  let orig_end = h.pk_end
+  h.pk_state = fn(id : Int) -> Int {
+    states.v = states.v + 1
+    orig_state(id)
+  }
+  h.pk_end = fn(id : Int) {
+    ends.v = ends.v + 1
+    orig_end(id)
+  }
+  t.hold_files(Some((50.0, 100.0)))
+  t.draw()
+  debug_assert(log.outer_held == ["over 50,100"], "paths_onto held over the hosted view: \{log.outer_held.join("|")}")
+  t.drop_files(50.0, 100.0, [("video.mp4", "".to_bytes())], paths=["/Users/lin/video.mp4"])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.outer_paths.length() == 1 && log.outer_paths[0].length() == 1 && log.outer_paths[0][0].path == "/Users/lin/video.mp4", "outer paths_onto took the paths: \{log.outer_paths.length()}")
+  debug_assert(log.outer_held == ["over 50,100", "gone"], "paths_onto told gone as they were let go: \{log.outer_held.join("|")}")
+  debug_assert(states.v == 0 && ends.v == 1, "zero reads (pk_state \{states.v}) and one forget_dropped (pk_end \{ends.v})")
+  h.pk_state = orig_state
+  h.pk_end = orig_end
+  t.dispose()
+}
+
+test "hosted_drop 3: the hosted old view's Ctx::on_files keeps held and drop over the outer files_onto" {
+  for platform in [0, 4] {
+    let log = hosted_log()
+    let t = hosted_tree(log, .OnFiles, platform=platform)
+    t.check_looks(false)
+    t.draw()
+    // (over the tree's own node first: the outer told; then over the old view: the old view's, the outer told gone)
+    t.hold_files(Some((20.0, 20.0)))
+    t.draw()
+    t.hold_files(Some((50.0, 100.0)))
+    t.draw()
+    debug_assert(log.outer_held == ["over 20,20", "gone"], "platform \{platform}: outer told gone as the old view's box took over: \{log.outer_held.join("|")}")
+    debug_assert(log.old_held == ["over 50,100"], "platform \{platform}: old view's on_files held: \{log.old_held.join("|")}")
+    let paths = if platform == 0 { ["/Users/lin/a.txt"] } else { [] }
+    t.drop_files(50.0, 100.0, [("a.txt", "hi".to_bytes())], paths~)
+    t.draw()
+    t.frame(ms=16.0)
+    debug_assert(log.old_picks.length() == 1 && log.outer_picks.length() == 0, "platform \{platform}: old on_files took the drop, outer not: old \{log.old_picks.length()} outer \{log.outer_picks.length()}")
+    debug_assert(pick_files_of(log.old_picks[0]).length() == 1, "platform \{platform}: old on_files read the file")
+    t.dispose()
+  }
+}
+
+test "hosted_drop 4: the hosted old view's Ctx::paths_into and Ctx::files_into come before the outer files_onto" {
+  // desktop, with paths: Ctx::paths_into
+  let log = hosted_log()
+  let t = hosted_tree(log, .PathsInto, platform=0)
+  t.check_looks(false)
+  t.draw()
+  t.drop_files(50.0, 100.0, [("a.txt", "hi".to_bytes())], paths=["/Users/lin/a.txt"])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.old_paths.length() == 1 && log.old_paths[0][0].path == "/Users/lin/a.txt", "old paths_into took the paths: \{log.old_paths.length()}")
+  debug_assert(log.outer_picks.length() == 0, "outer files_onto did not take them")
+  debug_assert(t.fake.pick_asks[t.fake.pick_asks.length() - 1].taken, "the drop let go once paths_into took it")
+  t.dispose()
+  // web, no paths: Ctx::files_into
+  for platform in [4, 0] {
+    let log2 = hosted_log()
+    let t2 = hosted_tree(log2, .FilesInto, platform=platform)
+    t2.check_looks(false)
+    t2.draw()
+    t2.drop_files(50.0, 100.0, [("b.bin", "xyz".to_bytes())])
+    t2.draw()
+    t2.frame(ms=16.0)
+    debug_assert(log2.old_files.length() == 1 && log2.old_files[0].length() == 1 && log2.old_files[0][0].bytes.length() == 3, "platform \{platform}: old files_into read the file: \{log2.old_files.length()}")
+    debug_assert(log2.outer_picks.length() == 0, "platform \{platform}: outer files_onto did not take them")
+    t2.dispose()
+  }
+}
+
+test "hosted_drop 5: moving between a tree node and a bare hosted old view in one files_onto tells no leave" {
+  let log = hosted_log()
+  let t = hosted_tree(log, .Bare, platform=0)
+  t.check_looks(false)
+  t.draw()
+  t.hold_files(Some((20.0, 20.0)))
+  t.draw()
+  t.hold_files(Some((50.0, 100.0)))
+  t.draw()
+  t.hold_files(Some((30.0, 30.0)))
+  t.draw()
+  t.hold_files(Some((150.0, 120.0)))
+  t.draw()
+  debug_assert(log.outer_held == ["over 20,20", "over 50,100", "over 30,30", "over 150,120"], "no gone between the tree node and the hosted view: \{log.outer_held.join("|")}")
+  t.hold_files(None)
+  t.draw()
+  debug_assert(log.outer_held[log.outer_held.length() - 1] == "gone" && log.outer_held.length() == 5, "gone once as they are taken away: \{log.outer_held.join("|")}")
+  t.dispose()
+}
+
+test "hosted_drop 6: a modal layer the hosted old view is not in shuts held and drop from the outer files_onto" {
+  for platform in [0, 4] {
+    let log = hosted_log()
+    let t = hosted_tree(log, .Bare, modal=true, platform=platform)
+    t.check_looks(false)
+    t.draw()
+    // (the hosted view, uncovered, under the modal layer; then the modal layer itself over the hosted view)
+    t.hold_files(Some((50.0, 100.0)))
+    t.draw()
+    t.hold_files(Some((150.0, 120.0)))
+    t.draw()
+    t.hold_files(None)
+    t.draw()
+    debug_assert(log.outer_held.length() == 0, "platform \{platform}: outer files_onto never held under the modal layer: \{log.outer_held.join("|")}")
+    for p in [(50.0, 100.0), (150.0, 120.0)] {
+      let paths = if platform == 0 { ["/Users/lin/a.txt"] } else { [] }
+      t.drop_files(p.0, p.1, [("a.txt", "hi".to_bytes())], paths~)
+      t.draw()
+      t.frame(ms=16.0)
+      debug_assert(log.outer_picks.length() == 0, "platform \{platform}: outer files_onto took nothing at \{p.0},\{p.1}")
+      debug_assert(t.fake.pick_asks[t.fake.pick_asks.length() - 1].taken, "platform \{platform}: the shut drop let go at \{p.0},\{p.1}")
+    }
+    t.dispose()
+  }
+}
+
+test "hosted_drop 7: drop_host_pick on a bare hosted old view reaches the outer files_onto, its on_files first" {
+  let log = hosted_log()
+  let t = hosted_tree(log, .Bare, platform=4)
+  t.check_looks(false)
+  t.draw()
+  let ends : Array[Int] = []
+  let h = hostapi::host()
+  let orig_end = h.pk_end
+  h.pk_end = fn(id : Int) {
+    ends.push(id)
+    orig_end(id)
+  }
+  debug_assert(drop_host_pick(901, x=50.0, y=100.0), "outer files_onto took the host pick on the hosted view")
+  debug_assert(log.outer_picks.length() == 1, "outer files_onto given the pick")
+  // (nothing there: let go)
+  debug_assert(!drop_host_pick(902, x=250.0, y=200.0), "nothing takes it beside the content")
+  debug_assert(collections::arr_filter(ends, fn(id) { id == 902 }).length() == 1, "the stray pick let go once")
+  debug_assert(collections::arr_filter(ends, fn(id) { id == 901 }).length() <= 1, "the taken pick let go at most once")
+  h.pk_end = orig_end
+  t.dispose()
+  let log2 = hosted_log()
+  let t2 = hosted_tree(log2, .OnFiles, platform=4)
+  t2.check_looks(false)
+  t2.draw()
+  debug_assert(drop_host_pick(903, x=50.0, y=100.0), "old on_files took the host pick")
+  debug_assert(log2.old_picks.length() == 1 && log2.outer_picks.length() == 0, "old on_files first, outer not")
+  t2.dispose()
+}
+
+test "hosted_drop 8: paths let go on a hosted old view's field go to the outer files_onto before their paths are pasted" {
+  let f = Field::new()
+  let log = hosted_log()
+  let t = hosted_tree(log, .OldField(f), platform=0)
+  t.check_looks(false)
+  t.draw()
+  t.drop_files(20.0, 70.0, [("a.txt", "hi".to_bytes())], paths=["/Users/lin/a.txt"])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.outer_picks.length() == 1, "outer files_onto took the paths let go on the old field: \{log.outer_picks.length()}")
+  debug_assert(f.text() == "", "the old field stayed empty: \{f.text()}")
+  // (the outer saying no: their paths pasted in the old field, as ever)
+  log.accept.v = false
+  t.drop_files(20.0, 70.0, [("b.txt", "b".to_bytes())], paths=["/Users/lin/b.txt"])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.outer_picks.length() == 1, "outer files_onto saying no took nothing")
+  debug_assert(f.text() == "/Users/lin/b.txt", "the old field took their paths: \{f.text()}")
+  t.dispose()
+}
+
+test "hosted_drop 9: drops let go one after another before a build each reach the outer files_onto, none leaked" {
+  let log = hosted_log()
+  let t = hosted_tree(log, .Bare, platform=4)
+  t.check_looks(false)
+  t.draw()
+  t.drop_files(50.0, 100.0, [("first", "a".to_bytes())])
+  t.drop_files(50.0, 100.0, [("second", "bb".to_bytes())])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.outer_picks.length() == 2, "both drops given to the outer files_onto: \{log.outer_picks.length()}")
+  let a = pick_files_of(log.outer_picks[0])
+  let b = pick_files_of(log.outer_picks[1])
+  // (the fake host's picks are what the last drop said: each read whole)
+  debug_assert(a.length() == 1 && b.length() == 1 && b[0].name == "second", "each read")
+  debug_assert(t.fake.pick_asks[0].taken && t.fake.pick_asks[1].taken, "both picks let go once read")
+  // (two on the tree's own node, nothing taking the second as the outer says no: the second let go, not kept)
+  t.drop_files(50.0, 100.0, [("third", "c".to_bytes())])
+  log.accept.v = false
+  t.drop_files(50.0, 100.0, [("fourth", "d".to_bytes())])
+  t.draw()
+  t.frame(ms=16.0)
+  let n = t.fake.pick_asks.length()
+  debug_assert(t.fake.pick_asks[n - 1].taken, "the drop nothing took let go")
+  t.dispose()
+}
+
+test "hosted_drop 10: a window beside the first: its old view's Ctx::paths_into before its outer files_onto, the first untouched" {
+  let a = hosted_log()
+  let b = hosted_log()
+  let t = Tester::tree(hosted_build(a, .Bare), w=300.0, h=240.0, windows_beside=true)
+  t.check_looks(false)
+  t.draw()
+  set_window_tree(fn(_, _) { hosted_build(b, .PathsInto) })
+  let wid = window_open_here("second")
+  window_frame(wid, 300.0, 240.0, 1.0, 16.0)
+  t.drop_files(50.0, 100.0, [("a", "a".to_bytes())], paths=["/Users/lin/a"], wid~)
+  t.draw()
+  window_frame(wid, 300.0, 240.0, 1.0, 32.0)
+  debug_assert(b.old_paths.length() == 1 && b.old_paths[0][0].path == "/Users/lin/a", "the second window's old paths_into took them: \{b.old_paths.length()}")
+  debug_assert(b.outer_picks.is_empty() && a.outer_picks.is_empty(), "no files_onto took them: second \{b.outer_picks.length()} first \{a.outer_picks.length()}")
+  // (a bare old view in it: its outer files_onto)
+  let c = hosted_log()
+  set_window_tree(fn(_, _) { hosted_build(c, .Bare) })
+  let wid2 = window_open_here("third")
+  window_frame(wid2, 300.0, 240.0, 1.0, 48.0)
+  t.drop_files(50.0, 100.0, [("c", "c".to_bytes())], wid=wid2)
+  t.draw()
+  window_frame(wid2, 300.0, 240.0, 1.0, 64.0)
+  debug_assert(c.outer_picks.length() == 1 && a.outer_picks.is_empty(), "the third window's outer files_onto took it")
+  t.dispose()
+}
+
+test "hosted_drop 11: files held over two windows: each window's files_onto told its own leave" {
+  let a = hosted_log()
+  let b = hosted_log()
+  let t = Tester::tree(hosted_build(a, .Bare), w=300.0, h=240.0, windows_beside=true)
+  t.check_looks(false)
+  t.draw()
+  set_window_tree(fn(_, _) { hosted_build(b, .Bare) })
+  let wid = window_open_here("second")
+  window_frame(wid, 300.0, 240.0, 1.0, 16.0)
+  t.hold_files(Some((50.0, 100.0)))
+  t.draw()
+  t.hold_files(Some((50.0, 100.0)), wid~)
+  t.draw()
+  t.hold_files(None)
+  t.draw()
+  debug_assert(a.outer_held == ["over 50,100", "gone"], "first window: \{a.outer_held.join("|")}")
+  debug_assert(b.outer_held == ["over 50,100"], "second window untouched by the first's leave: \{b.outer_held.join("|")}")
+  t.hold_files(None, wid~)
+  t.draw()
+  debug_assert(b.outer_held == ["over 50,100", "gone"], "second window's own leave: \{b.outer_held.join("|")}")
+  t.dispose()
+}
+
+test "hosted_drop 12: a window beside the first closed before its build lets its drops go" {
+  let a = hosted_log()
+  let b = hosted_log()
+  let t = Tester::tree(hosted_build(a, .Bare), w=300.0, h=240.0, windows_beside=true)
+  t.check_looks(false)
+  t.draw()
+  set_window_tree(fn(_, _) { hosted_build(b, .PathsInto) })
+  let wid = window_open_here("second")
+  window_frame(wid, 300.0, 240.0, 1.0, 16.0)
+  let ends : Array[Int] = []
+  let h = hostapi::host()
+  let orig_end = h.pk_end
+  h.pk_end = fn(id : Int) {
+    ends.push(id)
+    orig_end(id)
+  }
+  // (as the host's message is taken in it, before its next build)
+  as_window(wid, fn() { paths_let_go(50.0, 100.0, [{ path: "/Users/lin/a", dir: false, size: 1.0 }], 777) })
+  window_close_here(wid)
+  debug_assert(ends == [777], "the closed window's drop let go once: \{ends.length()}")
+  debug_assert(b.old_paths.is_empty() && b.outer_picks.is_empty() && a.outer_picks.is_empty(), "nothing took it")
+  t.draw()
+  debug_assert(ends == [777] && a.outer_picks.is_empty(), "the first window's frame saw none of it")
+  h.pk_end = orig_end
+  t.dispose()
+}
+
+test "hosted_drop 13: two drops in one frame on a hosted old view's Ctx::paths_into both go to it, one a build" {
+  let log = hosted_log()
+  let t = hosted_tree(log, .PathsInto, platform=0)
+  t.check_looks(false)
+  t.draw()
+  t.drop_files(50.0, 100.0, [("a", "a".to_bytes())], paths=["/Users/lin/a"])
+  t.drop_files(50.0, 100.0, [("b", "b".to_bytes())], paths=["/Users/lin/b"])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.old_paths.length() == 2 && log.old_paths[0][0].path == "/Users/lin/a" && log.old_paths[1][0].path == "/Users/lin/b", "old paths_into took both, in order: \{log.old_paths.length()}")
+  debug_assert(log.outer_picks.is_empty(), "outer files_onto took none: \{log.outer_picks.length()}")
+  let n = t.fake.pick_asks.length()
+  debug_assert(t.fake.pick_asks[n - 2].taken && t.fake.pick_asks[n - 1].taken, "both let go once taken by their paths")
+  t.dispose()
+}
+
+test "hosted_drop 14: two drops in one frame on a hosted old view's Ctx::files_into both go to it, one a build" {
+  let log = hosted_log()
+  let t = hosted_tree(log, .FilesInto, platform=4)
+  t.check_looks(false)
+  t.draw()
+  t.drop_files(50.0, 100.0, [("a", "a".to_bytes())])
+  t.drop_files(50.0, 100.0, [("b", "bb".to_bytes())])
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(log.old_files.length() == 2 && log.old_files[1].length() == 1, "old files_into read both: \{log.old_files.length()}")
+  debug_assert(log.outer_picks.is_empty(), "outer files_onto took none: \{log.outer_picks.length()}")
+  t.dispose()
+}

@@ -59,17 +59,23 @@ struct PathsLetGo {
   x : Double
   y : Double
   paths : Array[DroppedPath]
-  frame : Int
   pick : Int
+  // (the window's tree's node hosting the old view they were let go on, and that tree, where they were: tree_hosted_at;
+  // what holds it that takes them (paths_onto, files_onto) takes them as the frame ends, none of the old view's having)
+  hosted : Option[(view::Tree, view::NodeId)]
 }
 
 ///|
 /// Words from outside let go on no field, the frame they came in (the hit target and what holds it, what they say, the
-/// frame's number); files let go with their paths that no box took as files: that frame's build may take them
-/// (Ctx::words_into, Ctx::paths_into), none after it.
+/// frame's number); files let go with their paths that no box took as files, each drop in the order let go, one a
+/// frame: the window's build may take the first (Ctx::words_into, Ctx::paths_into, Ctx::files_into: `took_head`
+/// once it has), and as it ends, the first left untaken is let go (drops_frame_end), the next the frame after's, as a
+/// box takes one a build. Kept apart for each window (window_kept.pion): a window beside the first counts its frames
+/// from where its next frame begins, so they wait for that window's build, not for a frame number.
 struct Dropping {
   mut words : Option[(Array[Int], String, Int)]
-  mut paths : Option[PathsLetGo]
+  mut paths : Array[PathsLetGo]
+  mut took_head : Bool
 }
 
 ///|
@@ -82,7 +88,8 @@ fn drop_reset() -> Unit {
   files_on_held.v = 0
   files_on_tree_held.v = None
   dropping.words = None
-  dropping.paths = None
+  dropping.paths = []
+  dropping.took_head = false
 }
 
 ///|
@@ -198,41 +205,8 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
       // Walk up from the hit node for subtree drop targets (`paths_onto` / `files_onto`): innermost whose
       // `take(x, y)` returns `Some` takes the drop even when dropped over a `Field`; `None` falls through to
       // outer ancestors and, if none accepts, to the field path-paste fallback below.
-      if view_app.v is Some(tree) {
-        let mut cur = tree.view_of(at)
-        while cur is Some(n) {
-          match tree_drops.get(n.id()) {
-            Some(d) => {
-              if !paths.is_empty() {
-                match d.paths_on {
-                  Some(po) =>
-                  match (po.take)(x, y) {
-                    Some(take) => {
-                      take(paths)
-                      forget_drop(pick)
-                      return .Took
-                    }
-                    None => ()
-                  }
-                  None => ()
-                }
-              }
-              match d.files {
-                Some(f) =>
-                match (f.take)(x, y) {
-                  Some(take) => {
-                    take(Pick::waits([hostapi::dropped_pick(pick)], "files dropped"))
-                    return .Took
-                  }
-                  None => ()
-                }
-                None => ()
-              }
-            }
-            None => ()
-          }
-          cur = n.parent()
-        }
+      if tree_onto_take(at, x, y, paths, pick) {
+        return .Took
       }
       guard !paths.is_empty() else { return TreeDropped::Not }
       match on {
@@ -292,8 +266,14 @@ fn words_let_go(x : Double, y : Double, words : String) -> Unit {
 fn paths_let_go(x : Double, y : Double, paths : Array[DroppedPath], pick : Int) -> Unit {
   let c = g()
   let target = hit_in(c.hit_ids, c.hit_rects, x, y)
-  dropping.paths = Some(PathsLetGo::{ within: drop_within(c, x, y), target: target, x: x, y: y, paths: paths, frame: c.frame_no, pick: pick })
+  let hosted = match (view_app.v, tree_hosted_at(x, y)) {
+    (Some(tree), Some(cid)) => Some((tree, cid))
+    _ => Option::None
+  }
+  dropping.paths.push(PathsLetGo::{ within: drop_within(c, x, y), target: target, x: x, y: y, paths: paths, pick: pick, hosted: hosted })
   hand_event()
+  // (the window they were let go on built again for them, a window beside the first too)
+  c.owe_next()
 }
 
 ///|
@@ -373,6 +353,85 @@ fn tree_drop_at(x : Double, y : Double) -> Option[(Option[EditorState], Option[v
 }
 
 ///|
+/// The node of the window's tree hosting the old view something let go at (`x`, `y`) lands on (@view.DropOn::OnOld),
+/// where it is that: what holds it may take what the old view does not (tree_onto_held, tree_onto_take).
+fn tree_hosted_at(x : Double, y : Double) -> Option[view::NodeId] {
+  guard view_app.v is Some(tree) else { return Option::None }
+  match tree.drop_at(x, y) {
+    Some(.OnOld(cid)) => Some(cid)
+    _ => Option::None
+  }
+}
+
+///|
+/// The innermost of node `at` of the window's tree and what holds it that takes files from outside held over it
+/// (`paths_onto` / `files_onto`); None: none of them.
+fn tree_onto_held(at : view::NodeId) -> Option[TreeDropHeld] {
+  guard view_app.v is Some(tree) else { return Option::None }
+  let mut cur = tree.view_of(at)
+  while cur is Some(n) {
+    let nid = n.id()
+    match tree_drops.get(nid) {
+      Some(d) =>
+      match d.paths_on {
+        Some(po) => return Some(TreeDropHeld::{ id: nid, held: po.held })
+        None =>
+        match d.files {
+          Some(f) => return Some(TreeDropHeld::{ id: nid, held: f.held })
+          None => ()
+        }
+      }
+      None => ()
+    }
+    cur = n.parent()
+  }
+  Option::None
+}
+
+///|
+/// Files of drop `pick` let go at (`x`, `y`) on node `at` of the window's tree, offered to it and what holds it that take
+/// files from outside (`paths_onto`, `files_onto`), the innermost first: by their paths (zero-copy, where they are
+/// said, let go unread), else as files read (`files_onto`). Whether one took them.
+fn tree_onto_take(at : view::NodeId, x : Double, y : Double, paths : Array[DroppedPath], pick : Int) -> Bool {
+  guard view_app.v is Some(tree) else { return false }
+  let mut cur = tree.view_of(at)
+  while cur is Some(n) {
+    match tree_drops.get(n.id()) {
+      Some(d) => {
+        if !paths.is_empty() {
+          match d.paths_on {
+            Some(po) =>
+            match (po.take)(x, y) {
+              Some(take) => {
+                take(paths)
+                forget_drop(pick)
+                return true
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+        match d.files {
+          Some(f) =>
+          match (f.take)(x, y) {
+            Some(take) => {
+              take(Pick::waits([hostapi::dropped_pick(pick)], "files dropped"))
+              return true
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    cur = n.parent()
+  }
+  false
+}
+
+///|
 /// The innermost of node `at` of the window's tree and what holds it whose drops `takes` says take what is let go
 /// there; None: none of them.
 fn tree_drops_on(at : view::NodeId, takes : (TreeDrops) -> Bool) -> Option[TreeDrops] {
@@ -443,7 +502,9 @@ pub fn files_into(v : view::View, field : Field, take : (Array[hostapi::Picked])
 /// they are held over it, in the window (None: gone from over it: taken away, let go, or over another), `take` asked
 /// as they are let go on it (including over a field, unless an inner `paths_into`/`files_into` on that field took them)
 /// whether it takes them there: `Some(f)` takes them without reading file contents; `None` leaves them to what holds
-/// it (or a `files_onto` fallback / field path paste). `v`.
+/// it (or a `files_onto` fallback / field path paste). Over an old view it holds (View::hosted), only where none of that
+/// old view's boxes takes them (Ctx::on_files held and let go; Ctx::paths_into, Ctx::files_into, Ctx::words_into let
+/// go): then before their paths are pasted in its field. `v`.
 pub fn paths_onto(v : view::View, held~ : (Option[(Double, Double)]) -> Unit, take~ : (Double, Double) -> Option[(Array[DroppedPath]) -> Unit]) -> view::View {
   tree_drops_of(v).paths_on = Some(PathsOn::{ held: held, take: take })
   v
@@ -455,7 +516,8 @@ pub fn paths_onto(v : view::View, held~ : (Option[(Double, Double)]) -> Unit, ta
 /// the window (None: gone from over it: taken away, let go, or over another), `take` asked as they are let go on it
 /// (including over a field, unless an inner `paths_into`/`files_into`/`paths_onto` took them) whether it takes them
 /// there: `Some(f)` takes them, `f` given the pick their reading is, begun now; `None` leaves them to what holds it,
-/// then to the field path-paste fallback or an old view's. `v`.
+/// then to the field path-paste fallback or an old view's. Over an old view it holds (View::hosted), only where none of
+/// that old view's boxes takes them, as for paths_onto. `v`.
 pub fn files_onto(v : view::View, held~ : (Option[(Double, Double)]) -> Unit, take~ : (Double, Double) -> Option[(Pick) -> Unit]) -> view::View {
   tree_drops_of(v).files = Some(FilesOn::{ held: held, take: take })
   v
@@ -473,41 +535,23 @@ pub fn files_onto(v : view::View, held~ : (Option[(Double, Double)]) -> Unit, ta
 /// of it is there.
 fn tree_held_at(x : Double, y : Double) -> (Option[TreeDropHeld], Bool) {
   match tree_drop_at(x, y) {
-    Some((_, Some(at))) => {
-      if view_app.v is Some(tree) {
-        let mut cur = tree.view_of(at)
-        while cur is Some(n) {
-          let nid = n.id()
-          match tree_drops.get(nid) {
-            Some(d) =>
-            match d.paths_on {
-              Some(po) => return (Some(TreeDropHeld::{ id: nid, held: po.held }), true)
-              None =>
-              match d.files {
-                Some(f) => return (Some(TreeDropHeld::{ id: nid, held: f.held }), true)
-                None => ()
-              }
-            }
-            None => ()
-          }
-          cur = n.parent()
-        }
-      }
-      (Option::None, true)
-    }
+    Some((_, Some(at))) => (tree_onto_held(at), true)
     Some((_, None)) => (Option::None, true)
     Option::None => (Option::None, false)
   }
 }
 
 ///|
-/// The paths let go this frame on box `id` (beside field `field`, or on it: one let go on another field is that field's),
-/// not taken yet.
-fn paths_on(c : Ctx, id : Int, field : Int) -> Option[PathsLetGo] {
-  match dropping.paths {
-    Some(d) if d.frame == c.frame_no && d.within.contains(id) && (d.target == field || !c.editors.contains(d.target)) => Some(d)
-    _ => Option::None
-  }
+/// The first of the drops let go on the window, not taken yet and none taken in this frame (one a frame: the next has
+/// a build of its own), where it is on box `id` (beside field `field`, or on it: one let go on another field is that
+/// field's) and `takes` says the box takes it: taken, none after it seeing it.
+fn paths_on(c : Ctx, id : Int, field : Int, takes : (PathsLetGo) -> Bool) -> Option[PathsLetGo] {
+  guard !dropping.took_head && dropping.paths.length() > 0 else { return Option::None }
+  let d = dropping.paths[0]
+  guard d.within.contains(id) && (d.target == field || !c.editors.contains(d.target)) && takes(d) else { return Option::None }
+  dropping.paths.remove(0) |> ignore
+  dropping.took_head = true
+  Some(d)
 }
 
 ///|
@@ -534,9 +578,8 @@ pub fn Ctx::words_into(self : Ctx, id : Int, key : String) -> Unit {
       self.focus_on(field)
     }
     _ =>
-    match paths_on(self, id, field) {
-      Some(d) if !d.paths.is_empty() => {
-        dropping.paths = None
+    match paths_on(self, id, field, fn(d) { !d.paths.is_empty() }) {
+      Some(d) => {
         forget_drop(d.pick)
         if d.target == field {
           place_caret_at(st, d.x, d.y, self.clock)
@@ -555,8 +598,7 @@ pub fn Ctx::words_into(self : Ctx, id : Int, key : String) -> Unit {
 /// they are (a chat's composer), asked before it takes words (Ctx::words_into). Each is taken once.
 pub fn Ctx::paths_into(self : Ctx, id : Int, key : String) -> Option[Array[DroppedPath]] {
   hand_events_read()
-  guard paths_on(self, id, self.id(key)) is Some(d) && !d.paths.is_empty() else { return Option::None }
-  dropping.paths = Option::None
+  guard paths_on(self, id, self.id(key), fn(d) { !d.paths.is_empty() }) is Some(d) else { return Option::None }
   forget_drop(d.pick)
   Some(d.paths)
 }
@@ -568,30 +610,63 @@ pub fn Ctx::paths_into(self : Ctx, id : Int, key : String) -> Option[Array[Dropp
 /// with a "/" at its end; none: called off). Asked before the box takes words (Ctx::words_into). Each is taken once.
 pub fn Ctx::files_into(self : Ctx, id : Int, key : String, take : (Array[hostapi::Picked]) -> Unit) -> Unit {
   hand_events_read()
-  guard paths_on(self, id, self.id(key)) is Some(d) && d.pick > 0 else { return }
-  dropping.paths = None
+  guard paths_on(self, id, self.id(key), fn(d) { d.pick > 0 }) is Some(d) else { return }
   Pick::waits([hostapi::dropped_pick(d.pick)], "files dropped", on_got=take) |> ignore
 }
 
 ///|
-/// As the frame ends (its builds over): files let go with their paths that no box took, put in as their paths on the
-/// field they were let go on, as a paste's words, the field taking the focus (shown by the frame after); either way
-/// let go, unread.
+/// As the frame ends (its builds over): the first drop of files let go on the window, where no build of it took it, let
+/// go (drop_let_go_untaken); one left after it, a frame asked for its build.
 fn drops_frame_end(c : Ctx) -> Unit {
-  if dropping.paths is Some(d) {
-    dropping.paths = None
-    forget_drop(d.pick)
-    match c.editors.get(d.target) {
-      Some(st) if d.frame == c.frame_no && !d.paths.is_empty() => {
-        c.focus_visible = false
-        c.focus_moved(d.target)
-        place_caret_at(st, d.x, d.y, c.clock)
-        st.text_input(text_paste, paths_words(d.paths), 0, 0, c.clock)
-        hand_event()
-        c.owe_next()
-      }
-      _ => ()
+  let took = dropping.took_head
+  dropping.took_head = false
+  // (the first, where no build of this frame took it: let go now)
+  if !took && dropping.paths.length() > 0 {
+    drop_let_go_untaken(c, dropping.paths.remove(0))
+  }
+  // (the next, the frame after's to build for)
+  if !dropping.paths.is_empty() {
+    hand_event()
+    c.owe_next()
+  }
+}
+
+///|
+/// Files let go on the window that no build took (drops_frame_end): on an old view hosted by the window's tree, what
+/// holds the node hosting it that takes them (paths_onto, files_onto), before a field's paste of their paths, as over
+/// the tree's own fields; else, with their paths, those put in the field they were let go on, as a paste's words, the
+/// field taking the focus (shown by the frame after); either way let go, unread.
+fn drop_let_go_untaken(c : Ctx, d : PathsLetGo) -> Unit {
+  match (d.hosted, view_app.v) {
+    (Some((tree, cid)), Some(now)) if physical_equal(tree, now) && tree_onto_take(cid, d.x, d.y, d.paths, d.pick) => {
+      hand_event()
+      c.owe_next()
+      return
     }
+    _ => ()
+  }
+  forget_drop(d.pick)
+  match c.editors.get(d.target) {
+    Some(st) if !d.paths.is_empty() => {
+      c.focus_visible = false
+      c.focus_moved(d.target)
+      place_caret_at(st, d.x, d.y, c.clock)
+      st.text_input(text_paste, paths_words(d.paths), 0, 0, c.clock)
+      hand_event()
+      c.owe_next()
+    }
+    _ => ()
+  }
+}
+
+///|
+/// The drops of files let go on the window in place that no build has taken yet, let go unread (the window gone).
+fn drops_let_go() -> Unit {
+  let left = dropping.paths
+  dropping.paths = []
+  dropping.took_head = false
+  for d in left {
+    forget_drop(d.pick)
   }
 }
 
@@ -660,6 +735,21 @@ fn files_held_at(at : Option[(Double, Double)]) -> Unit {
     Some((x, y)) => tree_held_at(x, y)
     Option::None => (Option::None, false)
   }
+  // (over an old view hosted by the tree, none of the tree's over it: the old view's box that takes them first
+  // (Ctx::on_files); where none of it does, what holds the node hosting it that does (paths_onto, files_onto), as were
+  // they over that node: moving between it and the rest of what that holds, it is told no leave)
+  let old_on = match at {
+    Some((x, y)) if !tree_there => collections::arr_get(files_on_at(x, y), 0).unwrap_or(0)
+    _ => 0
+  }
+  let tree_on = match at {
+    Some((x, y)) if !tree_there && old_on == 0 =>
+    match tree_hosted_at(x, y) {
+      Some(cid) => tree_onto_held(cid)
+      Option::None => tree_on
+    }
+    _ => tree_on
+  }
   match files_on_tree_held.v {
     Some(was) if !(tree_on is Some(now) && now.id == was.id) => (was.held)(None)
     _ => ()
@@ -669,10 +759,7 @@ fn files_held_at(at : Option[(Double, Double)]) -> Unit {
     (Some(f), Some(p)) => (f.held)(Some(p))
     _ => ()
   }
-  let id = match at {
-    Some((x, y)) if !tree_there => collections::arr_get(files_on_at(x, y), 0).unwrap_or(0)
-    _ => 0
-  }
+  let id = old_on
   let was = files_on_held.v
   files_on_held.v = id
   if was != 0 && was != id {
