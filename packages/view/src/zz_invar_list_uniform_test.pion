@@ -39,9 +39,9 @@ fn lu_slots(tree : Tree, list : NodeId) -> Array[(Int, Int)] {
   let by_at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let mut holder = -1
   tree.rows_named.each(fn(at, r) {
-    guard r.0 == list && tree.nodes[at].live && tree.nodes[at].parent >= 0 else { return }
+    guard r.0 == list && tree.nodes[at].is_live() && tree.nodes[at].parent() >= 0 else { return }
     by_at.set(at, (r.2)())
-    holder = tree.nodes[at].parent
+    holder = tree.nodes[at].parent()
   })
   let out : Array[(Int, Int)] = []
   guard holder >= 0 else { return out }

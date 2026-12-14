@@ -42,7 +42,7 @@ fn Tree::answer_holds(self : Tree, at : Int) -> Bool {
     if answer_held_has(tid, i) {
       return true
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   false
 }

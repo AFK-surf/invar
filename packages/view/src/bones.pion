@@ -84,7 +84,7 @@ fn Tree::bones_of_at(self : Tree, at : Int) -> Int64 {
     if k != 0L {
       return k
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   0L
 }
@@ -97,12 +97,12 @@ fn Tree::bone_as_at(self : Tree, at : Int) -> Int {
     return 0
   }
   // (in one that is drawn whole, in its bones itself: one said whole out of them is drawn as ever, and holds it so)
-  let mut i = self.nodes[at].parent
+  let mut i = self.nodes[at].parent()
   while i >= 0 {
     if self.nodes[i].input.bit(input_bone_whole) && self.bones_of_at(i) != 0L {
       return 2
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   if self.nodes[at].input.bit(input_bone_whole) {
     1
@@ -115,7 +115,7 @@ fn Tree::bone_as_at(self : Tree, at : Int) -> Int {
 /// Node `at` and all it holds drawn again: how they are drawn in their bones changed (View::bones, View::bone_whole).
 fn Tree::bones_marked_below(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  if !n.live {
+  if !n.is_live() {
     return
   }
   self.look_marked_at(at)

@@ -100,7 +100,7 @@ fn Tree::clock_read_in_binding(self : Tree, how : String) -> Unit {
   }
   let n = self.nodes[self.binding_reading]
   guard n.life.extra.source is Some(_) else { return }
-  let steps = self.sources_of(NodeId::{ at: self.binding_reading, gen: n.gen })
+  let steps = self.sources_of(NodeId::{ at: self.binding_reading, gen: n.gen() })
   guard collections::arr_get(steps, 0) is Some(first) else { return }
   let key = how + " " + first.made + " for " + first.made_for
   if collections::ordered_map_contains_mapkey(clock_reads_said, key) {

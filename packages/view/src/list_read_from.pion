@@ -44,7 +44,7 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
       self.height_in(k, block, w)
     }
   }
-  guard mark >= 0 && mark < self.nodes.length() && self.nodes[mark].live else { return Option::None }
+  guard mark >= 0 && mark < self.nodes.length() && self.nodes[mark].is_live() else { return Option::None }
   let mut off = 0.0
   let mut i = mark
   while i != block {
@@ -53,9 +53,9 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
       let ms = self.nodes[i].flex.style
       off = off + pt(ms.margin_top_kind(), ms.margin_top_value())
     }
-    let mut p = self.nodes[i].parent
+    let mut p = self.nodes[i].parent()
     while p >= 0 && p != block && self.nodes[p].slot() {
-      p = self.nodes[p].parent
+      p = self.nodes[p].parent()
     }
     guard p >= 0 else { return Option::None }
     let st = self.nodes[p].flex.style
@@ -71,7 +71,7 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
           break
         }
         let ks = self.nodes[k].flex.style
-        guard self.nodes[k].live &&
+        guard self.nodes[k].is_live() &&
         ks.display() != flex::Display::DisplayNone &&
         !(ks.position() is flex::PositionType::Absolute) else {
           continue
@@ -93,7 +93,7 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
 /// in what holds it as laid out then (as Tree::laid_origin goes up), from `mark` to the block. None where `mark` is not
 /// in it or was not laid out in it yet.
 fn Tree::start_laid(self : Tree, mark : Int, block : Int) -> Option[Double] {
-  guard mark >= 0 && mark < self.nodes.length() && self.nodes[mark].live else { return Option::None }
+  guard mark >= 0 && mark < self.nodes.length() && self.nodes[mark].is_live() else { return Option::None }
   let mut y = 0.0
   let mut i = mark
   while i != block {
@@ -102,7 +102,7 @@ fn Tree::start_laid(self : Tree, mark : Int, block : Int) -> Option[Double] {
     if !n.slot() {
       y = y + n.flex.top
     }
-    i = n.parent
+    i = n.parent()
   }
   Some(y)
 }

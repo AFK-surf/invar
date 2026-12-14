@@ -19,7 +19,7 @@ fn Tree::prop_answered(self : Tree, at : Int) -> Unit {
   let gens = self.props_answered_gen
   let t = self.cause_now()
   let last = ats.length() - 1
-  if last >= 0 && ats[last] == at && gens[last] == self.nodes[at].gen && times[last] == t {
+  if last >= 0 && ats[last] == at && gens[last] == self.nodes[at].gen() && times[last] == t {
     return
   }
   if ats.length() >= 4096 {
@@ -35,7 +35,7 @@ fn Tree::prop_answered(self : Tree, at : Int) -> Unit {
   }
   ats.push(at)
   times.push(t)
-  gens.push(self.nodes[at].gen)
+  gens.push(self.nodes[at].gen())
 }
 
 ///|
@@ -45,8 +45,8 @@ fn Tree::prop_answered_now(self : Tree, i : Int) -> Bool {
   let at = self.props_answered_at[i]
   at >= 0 &&
   at < self.nodes.length() &&
-  self.nodes[at].live &&
-  self.nodes[at].gen == self.props_answered_gen[i] &&
+  self.nodes[at].is_live() &&
+  self.nodes[at].gen() == self.props_answered_gen[i] &&
   self.held_from_root(at) &&
   !self.nowhere_at(at)
 }

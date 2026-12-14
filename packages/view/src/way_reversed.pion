@@ -45,6 +45,6 @@ pub fn Tree::way_reversed_at(self : Tree, at : Int) -> Double {
   if self.way_reversed_said.is_empty() {
     return -1.0
   }
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0 }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return -1.0 }
   collections::ordered_map_get_mapkey(self.way_reversed_said, at).unwrap_or(-1.0)
 }

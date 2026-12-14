@@ -88,14 +88,14 @@ pub fn View::follows_back(self : View, f : (BackStep) -> Unit) -> View {
 /// of the tree walked for them each frame: of two that may take it, the one drawn after the other by where each is
 /// among what holds it from the root (as the walk from the root, later kids first, found it first).
 pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
-  if self.backs.is_empty() || self.nodes.length() == 0 || !self.nodes[0].live {
+  if self.backs.is_empty() || self.nodes.length() == 0 || !self.nodes[0].is_live() {
     return Option::None
   }
   let mut top = -1
   let mut top_path : Array[Int] = []
   for at in self.backs {
     let n = self.nodes[at]
-    if !n.live || (n.input.on_back is Option::None && n.input.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
+    if !n.is_live() || (n.input.on_back is Option::None && n.input.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
       continue
     }
     if top < 0 {
@@ -118,7 +118,7 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
   if top < 0 {
     Option::None
   } else {
-    Some(NodeId::{ at: top, gen: self.nodes[top].gen })
+    Some(NodeId::{ at: top, gen: self.nodes[top].gen() })
   }
 }
 
@@ -130,7 +130,7 @@ fn Tree::kids_path(self : Tree, at : Int) -> Option[Array[Int]] {
   let path : Array[Int] = []
   let mut i = at
   while i != 0 {
-    let p = self.nodes[i].parent
+    let p = self.nodes[i].parent()
     guard p >= 0 && collections::arr_search(self.nodes[p].kids(), i) is Option::Some(k) else { return Option::None }
     path.push(k)
     i = p
@@ -215,7 +215,7 @@ fn Tree::back_lost_in(self : Tree, at : Int) -> Unit {
       under = true
       break
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   if !under {
     return
@@ -271,14 +271,14 @@ fn forward_node_ready(n : Node) -> Bool {
 /// What takes forward now of the tree's: the node drawn last that takes forward (View::takes_forward,
 /// View::follows_forward) and may take input; none where no node does.
 pub fn Tree::forward_taker(self : Tree) -> Option[NodeId] {
-  if self.forwards.is_empty() || self.nodes.length() == 0 || !self.nodes[0].live {
+  if self.forwards.is_empty() || self.nodes.length() == 0 || !self.nodes[0].is_live() {
     return Option::None
   }
   let mut top = -1
   let mut top_path : Array[Int] = []
   for at in self.forwards {
     let n = self.nodes[at]
-    if !n.live ||
+    if !n.is_live() ||
     (n.input.on_forward is Option::None && n.input.on_forward_step is Option::None) ||
     self.pressless_at(at) ||
     !self.held_from_root(at) ||
@@ -305,7 +305,7 @@ pub fn Tree::forward_taker(self : Tree) -> Option[NodeId] {
   if top < 0 {
     Option::None
   } else {
-    Some(NodeId::{ at: top, gen: self.nodes[top].gen })
+    Some(NodeId::{ at: top, gen: self.nodes[top].gen() })
   }
 }
 
@@ -364,7 +364,7 @@ fn Tree::forward_lost_in(self : Tree, at : Int) -> Unit {
       under = true
       break
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   if !under {
     return

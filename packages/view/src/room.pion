@@ -241,7 +241,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
       if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) && s.grow > 0.0 {
         let items = collections::arr_filter(self.column_items(p), fn(o) {
           let os = self.nodes[o].flex.style
-          self.nodes[o].live &&
+          self.nodes[o].is_live() &&
           os.display() != flex::Display::DisplayNone &&
           !(os.position() is flex::PositionType::Absolute)
         })
@@ -291,7 +291,7 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
     self.room_spill.clear()
     self.once_laid_out(fn() {
       for at in spill {
-        if at < self.nodes.length() && self.nodes[at].live {
+        if at < self.nodes.length() && self.nodes[at].is_live() {
           self.layout_marked_at(at)
         }
       }
@@ -342,7 +342,7 @@ fn Tree::under_node(self : Tree, at : Int, top : Int) -> Bool {
     if i == top {
       return true
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   false
 }
@@ -353,7 +353,7 @@ fn Tree::under_node(self : Tree, at : Int, top : Int) -> Bool {
 /// room's own node is a fault (boundary.pion): what it said of its own box is not laid out by it.
 fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
   if at == self.rooming {
-    self.fault(NodeId::{ at: at, gen: self.nodes[at].gen }, "View::by_room: its own box said by the room it is given, as it is laid out by it: say it of what it holds")
+    self.fault(NodeId::{ at: at, gen: self.nodes[at].gen() }, "View::by_room: its own box said by the room it is given, as it is laid out by it: say it of what it holds")
     return
   }
   if self.under_node(at, self.rooming) {
@@ -364,7 +364,7 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
       n.flex.cache_gen = -1
       n.flex.pre_gen = -1
       n.flex.m_out_gen = -1
-      i = n.parent
+      i = n.parent()
     }
     self.ox_invalidate()
     self.room_marks = self.room_marks + 1

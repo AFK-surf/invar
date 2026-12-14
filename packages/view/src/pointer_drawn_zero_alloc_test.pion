@@ -43,13 +43,13 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
-    let mut nx = n.lx + ox + (1.0 - n.ls) * n.lpx
-    let mut ny = n.ly + oy + (1.0 - n.ls) * n.lpy
+    let mut nx = n.lx + ox + (1.0 - n.ls()) * n.lpx()
+    let mut ny = n.ly + oy + (1.0 - n.ls()) * n.lpy()
     let mut na = n.la
-    let mut ns = n.ls
+    let mut ns = n.ls()
     let mut lx = n.lx
     let mut ly = n.ly
-    if n.scroll_off is Some(_) {
+    if n.motion.scroll_off is Some(_) {
       let (sx, sy) = self.scroll_off_now(n)
       nx = nx + sx
       ny = ny + sy
@@ -128,7 +128,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
       }
     }
     // (what reveals what it holds not yet begun: none of it seen, as the walk has it: View::spatial_reveal)
-    if !self.reveals.is_empty() && self.reveal_waits(self.order[path[k]], n.gen) {
+    if !self.reveals.is_empty() && self.reveal_waits(self.order[path[k]], n.gen()) {
       a = 0.0
     }
     path_drawn.set(path[k], (x, y, s))
@@ -156,7 +156,7 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
-    guard n.live && n.gen == gen && n.input.bar_near > 0.0 && n.input.bar_near_cell is Some(_) && !self.pressless_at(at) else {
+    guard n.is_live() && n.gen() == gen && n.input.bar_near > 0.0 && n.input.bar_near_cell is Some(_) && !self.pressless_at(at) else {
       continue
     }
     match self.pdz_drawn_one_ref(NodeId::{ at: at, gen: gen }) {
@@ -193,11 +193,11 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
     let rtl = if signals::untracked_depth() > 0 {
       // (untracked by the raw subscriber where tracking is off already, as every pointer move is: nothing made for it)
       let was_sub = signals::push_untracked()
-      let r = View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl()
+      let r = View::{ tree: self, at: top_v, gen: n.gen() }.dir_is_rtl()
       signals::pop_untracked(was_sub)
       r
     } else {
-      signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen }.dir_is_rtl() })
+      signals::untracked(fn() { View::{ tree: self, at: top_v, gen: n.gen() }.dir_is_rtl() })
     }
     if rtl {
       px >= x && px < x + n.input.bar_near
@@ -231,7 +231,7 @@ fn pdz_drawn_all_same(t : Tree, label : String) -> Int {
   let mut drawn = 0
   for at in 0..<t.nodes.length() {
     let n = t.nodes[at]
-    let id = NodeId::{ at: at, gen: n.gen }
+    let id = NodeId::{ at: at, gen: n.gen() }
     let want = t.pdz_drawn_one_ref(id)
     let got = t.drawn_one(id)
     let into = t.drawn_one_into(id)
@@ -578,7 +578,7 @@ test "bar_near_at: what is tucked out of sight over the top of what scrolls it (
   t.frame(300.0, 300.0, now=16.0)
   let mut tucked = 0
   for n in t.nodes {
-    if n.live && n.input.tucked_under is Some(_) {
+    if n.is_live() && n.input.tucked_under is Some(_) {
       tucked = tucked + 1
     }
   }

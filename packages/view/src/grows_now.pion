@@ -102,16 +102,16 @@ fn Tree::laid_with_comes_at(self : Tree, target : flex::Node, coming : Array[(In
   if bind {
     self.bound_at(t)
   }
-  guard self.nodes[0].live else { return target.height }
+  guard self.nodes[0].is_live() else { return target.height }
   for c in coming {
     let (k, was) = c
     let m = self.nodes[k]
-    if !m.live { continue }
+    if !m.is_live() { continue }
     m.flex.style.come_mut().come_now = if back { was } else { t }
     let mut j = k
-    while j >= 0 && self.nodes[j].live {
+    while j >= 0 && self.nodes[j].is_live() {
       self.nodes[j].flex.dirty = true
-      j = self.nodes[j].parent
+      j = self.nodes[j].parent()
     }
   }
   self.measuring = true
@@ -132,7 +132,7 @@ fn Tree::grows_read_in_binding(self : Tree) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
   let n = self.nodes[at]
   guard n.life.extra.source is Some(_) else { return }
-  let made = match collections::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen }), 0) {
+  let made = match collections::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen() }), 0) {
     Some(s) => s.made
     Option::None => "?"
   }
@@ -146,7 +146,7 @@ fn Tree::grows_read_in_binding(self : Tree) -> Unit {
 /// native's counting never frees, kept with the tree it names on every call)
 fn Tree::coming_under(self : Tree, k : Int, coming : Array[(Int, Double)]) -> Unit {
   let m = self.nodes[k]
-  guard m.live else { return }
+  guard m.is_live() else { return }
   let st = m.flex.style
   if m.coming() && st.come_now() == st.come_now() {
     coming.push((k, st.come_now()))

@@ -50,7 +50,7 @@ test "scale 1: Pivot::Drawn / DrawnSide placed without walking what it draws, as
     r.frame(300.0, 300.0, now=0.0) |> ignore
     debug_assert(t.work().drawn_boxes == 0, "scale 1 walks no drawn box, walked \{t.work().drawn_boxes}")
     debug_assert(t.nodes[row.v].draw_flag(draw_box_stale), "its drawn box left stale for when it is scaled")
-    debug_assert(t.nodes[row.v].ls == 1.0, "placed as big as laid out")
+    debug_assert(t.nodes[row.v].ls() == 1.0, "placed as big as laid out")
     pso_same(pso_snap(t), pso_snap(r), "scale 1 about a drawn pivot vs about its middle")
     t.dispose()
     r.dispose()
@@ -78,7 +78,7 @@ test "scale 1 -> 0.5 -> 1 with what it draws changed at 1: drawn box worked out 
     let walked = t.work().drawn_boxes
     t.event(30.0, fn() { s.set(1.0) })
     t.frame(300.0, 300.0, now=32.0) |> ignore
-    debug_assert(t.nodes[row.v].ls == 1.0, "back to whole")
+    debug_assert(t.nodes[row.v].ls() == 1.0, "back to whole")
     // What it draws changed while whole: its label narrower, its badge no longer drawn.
     t.event(40.0, fn() {
       lw.set(30.0)
@@ -123,15 +123,15 @@ test "scale 1 DrawnSide row moved with what it draws changed: composed once for 
   })
   t.frame(300.0, 300.0, now=0.0) |> ignore
   let n = t.nodes[row.v]
-  let (lpx, lpy) = (n.lpx, n.lpy)
+  let (lpx, lpy) = (n.lpx(), n.lpy())
   let composed0 = t.work().composed
   t.event(10.0, fn() {
     lw.set(40.0)
     dy.set(12.0)
   })
   t.frame(300.0, 300.0, now=16.0) |> ignore
-  debug_assert(n.lpx == lpx && n.lpy == lpy, "its pivot kept where it was: no move by it")
-  debug_assert(n.ls == 1.0, "as big as laid out")
+  debug_assert(n.lpx() == lpx && n.lpy() == lpy, "its pivot kept where it was: no move by it")
+  debug_assert(n.ls() == 1.0, "as big as laid out")
   // The row and its label each placed again (the label resized); none composed for a pivot that moved nothing.
   debug_assert(t.work().drawn_boxes == 0, "no drawn box walked")
   let composed = t.work().composed - composed0
@@ -288,7 +288,7 @@ test "flips list: rows scaled about DrawnSide walk no drawn box at rest, scroll 
   step(1200.0)
   let mut drawn_pivots = 0
   for n in t.nodes {
-    if n.placed() && n.look.pivot() is Pivot::DrawnSide(_) && n.ls == 1.0 {
+    if n.placed() && n.look.pivot() is Pivot::DrawnSide(_) && n.ls() == 1.0 {
       drawn_pivots = drawn_pivots + 1
     }
   }

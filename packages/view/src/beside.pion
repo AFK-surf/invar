@@ -380,7 +380,7 @@ fn Tree::laid_window_at(self : Tree, at : Int, seen : Array[Int]) -> (Double, Do
       x = x + m.flex.left + dx
       y = y + m.flex.top + dy
     }
-    i = m.parent
+    i = m.parent()
   }
   (x, y)
 }
@@ -414,7 +414,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
   let stay = fn() -> Option[(Double, Double)] {
     match n.input.beside_last {
       Some((lx, ly, _, _)) => {
-        let (hx, hy) = if n.parent >= 0 { self.laid_window_at(n.parent, seen) } else { (0.0, 0.0) }
+        let (hx, hy) = if n.parent() >= 0 { self.laid_window_at(n.parent(), seen) } else { (0.0, 0.0) }
         Some((hx + lx, hy + ly))
       }
       Option::None => Option::None
@@ -435,7 +435,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
     if i == at {
       return Option::None
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   seen.push(at)
   let (ax, ay) = self.laid_window_at(b.anchor.at, seen)
@@ -469,7 +469,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
           in_at = true
           break
         }
-        k = self.nodes[k].parent
+        k = self.nodes[k].parent()
       }
       if in_at {
         rect
@@ -497,7 +497,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
 /// elsewhere than it was composed again there. What goes beside itself or what it holds, or beside what comes round to
 /// it again (a ring of them), goes beside nothing: where it is laid out, each time. Those let go dropped.
 fn Tree::besides_placed(self : Tree) -> Unit {
-  let live = collections::arr_filter(self.besides_at, fn(at) { self.nodes[at].live && self.nodes[at].input.beside is Some(_) })
+  let live = collections::arr_filter(self.besides_at, fn(at) { self.nodes[at].is_live() && self.nodes[at].input.beside is Some(_) })
   // (those let go, or beside nothing now: no width kept for them)
   if live.length() != self.besides_at.length() && self.beside_widths.length() > 0 {
     for at in self.besides_at {
@@ -521,7 +521,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
       self.sizes_due = true
       self.outs_gone.push(at)
       self.work.composed = self.work.composed + 1
-      self.composed.push(NodeId::{ at: at, gen: n.gen })
+      self.composed.push(NodeId::{ at: at, gen: n.gen() })
       self.places_rev = self.places_rev + 1
       self.touched(at, words=true, state=true, kids=true)
       self.hits_bump()
@@ -532,14 +532,14 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     state.set(at, 3)
     set_unplaced(at, false)
     // (on no side of anything)
-    if self.nodes[at].motion.owned { self.nodes[at].motion.went = Option::None }
+    if self.nodes[at].motion.is_owned() { self.nodes[at].motion.went = Option::None }
     // (where it is laid out, as if it went beside nothing: never where it went last)
     let n = self.nodes[at]
     let (lx, ly) = (n.lx, n.ly)
     self.place(at)
     if n.lx != lx || n.ly != ly {
       self.work.composed = self.work.composed + 1
-      self.composed.push(NodeId::{ at: at, gen: n.gen })
+      self.composed.push(NodeId::{ at: at, gen: n.gen() })
       self.places_rev = self.places_rev + 1
       self.touched(at, words=false, state=true)
       self.hits_bump()
@@ -569,8 +569,8 @@ fn Tree::beside_widened(self : Tree, at : Int, w : Double) -> Unit {
   n.flex.style.set_width(.Pt(w))
   n.flex.dirty = true
   // (laid out over the rest in what holds it, as the layout of all of it lays it out there: Tree::laid_over_alone)
-  guard n.parent >= 0 else { return }
-  let gen = self.laid_over_alone(at, n.parent)
+  guard n.parent() >= 0 else { return }
+  let gen = self.laid_over_alone(at, n.parent())
   self.walk(at, gen, true)
   // (another size: what follows sizes told, and what is pointed at worked out again by its new box, as after any
   // layout)
@@ -588,7 +588,7 @@ fn Tree::beside_widened(self : Tree, at : Int, w : Double) -> Unit {
 fn Tree::besides_widened_now(self : Tree) -> Unit {
   for at in self.besides_at {
     let n = self.nodes[at]
-    guard n.live && n.input.beside is Some(b) && b.width == BesideWidth::Anchor && n.parent >= 0 && self.held_from_root(at) else { continue }
+    guard n.is_live() && n.input.beside is Some(b) && b.width == BesideWidth::Anchor && n.parent() >= 0 && self.held_from_root(at) else { continue }
     guard self.alive_id(b.anchor) && self.held_from_root(b.anchor.at) && !self.leaving_at(at) && !self.out_at(b.anchor.at) && !self.leaving_at(b.anchor.at) else {
       continue
     }
@@ -599,7 +599,7 @@ fn Tree::besides_widened_now(self : Tree) -> Unit {
     self.beside_widths.set(at, w)
     n.flex.style.set_width(.Pt(w))
     n.flex.dirty = true
-    let gen = self.laid_over_alone(at, n.parent)
+    let gen = self.laid_over_alone(at, n.parent())
     self.alone_laid.push((at, gen))
     self.sizes_due = true
   }
@@ -623,7 +623,7 @@ fn Tree::beside_narrowed(self : Tree, at : Int, own : Bool) -> Unit {
 fn Tree::window_place(self : Tree, at : Int, for_beside? : Bool) -> Option[(Double, Double, Double)] {
   let for_beside = for_beside.unwrap_or(false)
 
-  if at < 0 || at >= self.nodes.length() || !self.nodes[at].live {
+  if at < 0 || at >= self.nodes.length() || !self.nodes[at].is_live() {
     return Option::None
   }
   let (x, y, _, s) = self.projected(at, for_beside=for_beside)
@@ -875,7 +875,7 @@ pub fn Tree::words_again(self : Tree) -> Unit {
   }
   // (what shows words, and what is measured as what it hosts is: View::measured)
   for at, n in self.nodes {
-    if n.live && (n.look.words != "" || n.flex.has_measure()) {
+    if n.is_live() && (n.look.words != "" || n.flex.has_measure()) {
       self.layout_marked_at(at)
       self.look_marked_at(at, words=true)
       // (cut short: what of them is kept, at their size now)
@@ -894,7 +894,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
     return
   }
   for at, n in self.nodes {
-    if !n.live {
+    if !n.is_live() {
       continue
     }
     let rl = n.look.extra_part.runs_look
@@ -1050,14 +1050,16 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
         // (as big as about the point it last went from: its max_shift kept there, View::scale)
         let ls = n.scaled_at(n.lw, n.lh, px, py)
         n.record_placed_overlay(0.0, 0.0, n.lw, n.lh, px, py)
-        if lx != n.lx || ly != n.ly || px != n.lpx || py != n.lpy || ls != n.ls {
+        // (as big as laid out with no motion part of its own: its pivot kept as none, Tree::place)
+        let (px, py) = if ls == 1.0 && !n.motion.is_owned() { (0.0, 0.0) } else { (px, py) }
+        if lx != n.lx || ly != n.ly || px != n.lpx() || py != n.lpy() || ls != n.ls() {
           n.lx = lx
           n.ly = ly
-          n.lpx = px
-          n.lpy = py
-          n.ls = ls
+          n.set_lpx(px)
+          n.set_lpy(py)
+          n.set_ls(ls)
           self_cap.work.composed = self_cap.work.composed + 1
-          self_cap.composed.push(NodeId::{ at: at, gen: n.gen })
+          self_cap.composed.push(NodeId::{ at: at, gen: n.gen() })
           self_cap.places_rev = self_cap.places_rev + 1
           self_cap.touched(at, words=false, state=true)
           self_cap.hits_bump()
@@ -1073,7 +1075,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     if n.motion.went is Some(_) {
       self_cap.sizes_due = true
     }
-    if n.motion.owned { n.motion.went = Option::None }
+    if n.motion.is_owned() { n.motion.went = Option::None }
     return stay(false)
   }
   // (leaving, or its anchor drawn nowhere (left out of its row, leaving): where it last was beside it, following
@@ -1093,7 +1095,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
       refused_cap(at)
       return false
     }
-    i.v = self_cap.nodes[i.v].parent
+    i.v = self_cap.nodes[i.v].parent()
   }
   let host_at : Option[Int] = match b.host {
     Some(h) if self_cap.alive_id(h) && h.at != at && self_cap.held_from_root(h.at) && !self_cap.out_at(h.at) && !self_cap.leaving_at(h.at) => {
@@ -1104,7 +1106,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
           in_at.v = true
           break
         }
-        k.v = self_cap.nodes[k.v].parent
+        k.v = self_cap.nodes[k.v].parent()
       }
       if in_at.v { Option::None } else { Some(h.at) }
     }
@@ -1112,7 +1114,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   }
   // (what goes beside another among its anchor, its outer host, and what holds it, placed first: where they
   // are placed is what it is placed by; one that comes round to it again, or is refused, refuses it)
-  let starts : Array[Int] = [b.anchor.at, n.parent]
+  let starts : Array[Int] = [b.anchor.at, n.parent()]
   match host_at {
     Some(hat) => starts.push(hat)
     Option::None => ()
@@ -1124,7 +1126,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
         refused_cap(at)
         return false
       }
-      i.v = self_cap.nodes[i.v].parent
+      i.v = self_cap.nodes[i.v].parent()
     }
   }
   self_cap.work.besides = self_cap.work.besides + 1
@@ -1139,7 +1141,7 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
     return stay(true)
   }
   let a = self_cap.nodes[b.anchor.at]
-  let (hx, hy, hs) = match self_cap.window_place(n.parent) {
+  let (hx, hy, hs) = match self_cap.window_place(n.parent()) {
     Some(p) => p
     Option::None => (0.0, 0.0, 1.0)
   }
@@ -1236,14 +1238,16 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   n.input_mut().beside_last = Some((lx, ly, px, py))
   set_unplaced_cap(at, false)
   n.record_placed_overlay(0.0, 0.0, n.lw, n.lh, px, py)
-  if lx != n.lx || ly != n.ly || px != n.lpx || py != n.lpy || ls != n.ls {
+  // (as big as laid out with no motion part of its own: its pivot kept as none, Tree::place)
+  let (px, py) = if ls == 1.0 && !n.motion.is_owned() { (0.0, 0.0) } else { (px, py) }
+  if lx != n.lx || ly != n.ly || px != n.lpx() || py != n.lpy() || ls != n.ls() {
     n.lx = lx
     n.ly = ly
-    n.lpx = px
-    n.lpy = py
-    n.ls = ls
+    n.set_lpx(px)
+    n.set_lpy(py)
+    n.set_ls(ls)
     self_cap.work.composed = self_cap.work.composed + 1
-    self_cap.composed.push(NodeId::{ at: at, gen: n.gen })
+    self_cap.composed.push(NodeId::{ at: at, gen: n.gen() })
     self_cap.places_rev = self_cap.places_rev + 1
     self_cap.touched(at, words=false, state=true)
     self_cap.hits_bump()

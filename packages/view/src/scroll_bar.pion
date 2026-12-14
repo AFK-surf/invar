@@ -302,7 +302,7 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
   let mut i = self.at
   while i >= 0 {
     let m = tree.nodes[i]
-    if i != self.at && m.scroll_off is Some(_) {
+    if i != self.at && m.motion.scroll_off is Some(_) {
       return (0.0, 0.0)
     }
     if !m.slot() && m.look.clips() {
@@ -332,7 +332,7 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
       x = x + m.lx
       y = y + m.ly
     }
-    i = m.parent
+    i = m.parent()
   }
   (0.0, 0.0)
 }
@@ -505,10 +505,10 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         }
         Option::None => fn(t : Double) -> Double { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 }
       }
-      tn.scroll_off = Some(ScrollOff::{
+      tn.set_scroll_off(Some(ScrollOff::{
         by: fn(t) { if mirror() { -along_by(t) } else { along_by(t) } },
         across: across,
-      })
+      }))
       thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } })
       let held_y = signals::ref_new(0.0)
       // (the hand along it toward its end: right to left, toward the left)

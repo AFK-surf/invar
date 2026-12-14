@@ -17,7 +17,7 @@ import "signals"
 ///|
 /// How many of the marks Tree::pressless_own_at looks for besides `bones` node `n` carries of its own (0 to 3).
 fn Node::pressless_marks(self : Node) -> Int {
-  (if self.left_at >= 0.0 { 1 } else { 0 }) + (if self.inert() { 1 } else { 0 }) + (if self.out() { 1 } else { 0 })
+  (if self.left_at() >= 0.0 { 1 } else { 0 }) + (if self.inert() { 1 } else { 0 }) + (if self.out() { 1 } else { 0 })
 }
 
 ///|
@@ -31,9 +31,9 @@ fn Tree::pressless_marks_add(self : Tree, d : Int) -> Unit {
 ///|
 /// Node `n`'s `left_at` (leaving since then; -1 not), counted.
 fn Tree::left_at_set(self : Tree, n : Node, v : Double) -> Unit {
-  let was = n.left_at >= 0.0
-  n.left_at = v
-  if n.live && was != (v >= 0.0) {
+  let was = n.left_at() >= 0.0
+  n.set_left_at(v)
+  if n.is_live() && was != (v >= 0.0) {
     self.pressless_marks_add(if was { -1 } else { 1 })
   }
 }
@@ -43,7 +43,7 @@ fn Tree::left_at_set(self : Tree, n : Node, v : Double) -> Unit {
 fn Tree::inert_set(self : Tree, n : Node, v : Bool) -> Unit {
   let was = n.inert()
   n.set_inert(v)
-  if n.live && was != v {
+  if n.is_live() && was != v {
     self.pressless_marks_add(if was { -1 } else { 1 })
   }
 }
@@ -53,7 +53,7 @@ fn Tree::inert_set(self : Tree, n : Node, v : Bool) -> Unit {
 fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
   let was = n.out()
   n.set_out(v)
-  if n.live && was != v {
+  if n.is_live() && was != v {
     self.pressless_marks_add(if was { -1 } else { 1 })
   }
 }
@@ -65,7 +65,7 @@ fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
   if v is Some(_) || n.input.owned {
     n.set_drawn_clear(v)
   }
-  if n.live && old != v {
+  if n.is_live() && old != v {
     let aux = self.perf_aux()
     drawn_clear_count(aux, old, -1)
     drawn_clear_count(aux, v, 1)
@@ -116,7 +116,7 @@ fn Tree::wheel_block_marks_add(self : Tree, d : Int) -> Unit {
 fn Tree::hosted_set(self : Tree, n : Node, v : Bool) -> Unit {
   let was = n.hosted()
   n.set_hosted(v)
-  if n.live && was != v {
+  if n.is_live() && was != v {
     self.wheel_block_marks_add(if was { -1 } else { 1 })
   }
 }
@@ -129,7 +129,7 @@ fn Tree::wheel_block_bit_set(self : Tree, n : Node, b : Int64, v : Bool) -> Unit
     return
   }
   n.input_mut().set_bit(b, v)
-  if n.live {
+  if n.is_live() {
     self.wheel_block_marks_add(if was { -1 } else { 1 })
   }
 }
@@ -150,7 +150,7 @@ fn Tree::wheel_plain_dfs_walks(self : Tree) -> Int {
 ///|
 /// Live node `n` about to die: its marks counted no more (they stay on it, read of a dead node as ever).
 fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
-  guard n.live else { return }
+  guard n.is_live() else { return }
   self.pressless_marks_add(-n.pressless_marks())
   self.wheel_block_marks_add(-n.wheel_block_marks())
   if n.input.drawn_clear is Some(_) {
@@ -164,8 +164,8 @@ fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
 ///|
 /// Dead slot `self` about to live again: what marks it kept wiped, none of them counted (Tree::made).
 fn Node::hot_marks_reborn(self : Node) -> Unit {
-  guard !self.live else { return }
-  self.left_at = -1.0
+  guard !self.is_live() else { return }
+  self.set_left_at(-1.0)
   self.set_inert(false)
   self.set_out(false)
   self.set_hosted(false)
@@ -269,7 +269,7 @@ fn Tree::wheel_marks_now(self : Tree) -> Int {
         break
       }
       { marks[i] = e }
-      i = self.nodes[i].parent
+      i = self.nodes[i].parent()
     }
   }
   ws.truncate(w)

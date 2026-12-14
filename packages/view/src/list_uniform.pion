@@ -360,7 +360,7 @@ pub fn View::list_uniform(
     for r in free {
       if spare.length() < spare_most {
         let wake = box.park(r.0)
-        if r.0.alive() && tree.nodes[r.0.at].parent < 0 {
+        if r.0.alive() && tree.nodes[r.0.at].parent() < 0 {
           spare.push((r.0, r.1, wake))
         }
       } else {

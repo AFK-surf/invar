@@ -156,7 +156,7 @@ fn Tree::order_kept_said(self : Tree) -> Option[String] {
       }
     }
     for a in 0..<n {
-      if self.nodes[a].live && of[a] != whole_of[a] && !(whole_of[a] >= 0 && whole_of[a] < whole.length() && whole[whole_of[a]] == a) {
+      if self.nodes[a].is_live() && of[a] != whole_of[a] && !(whole_of[a] >= 0 && whole_of[a] < whole.length() && whole[whole_of[a]] == a) {
         return Some("node \{a}, living, kept at \{of[a]} in the drawing order, where the whole leaves it at \{whole_of[a]}")
       }
     }
@@ -179,7 +179,7 @@ fn Tree::order_kept_said(self : Tree) -> Option[String] {
   let times = fn(a : Array[Int], x : Int) { collections::arr_iter(a).filter(fn(y) { y == x }).count() }
   let kept_node = if j < order.length() {
     let x = order[j]
-    "\{self.order_node_said(x, gens)}; in the kept \{times(order, x)} times, in the whole \{times(whole, x)}; its holder: \{self.order_node_said(self.nodes[x].parent, gens)}"
+    "\{self.order_node_said(x, gens)}; in the kept \{times(order, x)} times, in the whole \{times(whole, x)}; its holder: \{self.order_node_said(self.nodes[x].parent(), gens)}"
   } else {
     "none"
   }
@@ -194,9 +194,9 @@ fn Tree::order_kept_said(self : Tree) -> Option[String] {
 fn Tree::order_node_said(self : Tree, at : Int, gens : Array[Int]) -> String {
   guard at >= 0 && at < self.nodes.length() else { return "no node \{at}" }
   let n = self.nodes[at]
-  let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen })
+  let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen() })
   let g = if at < gens.length() { gens[at].to_string() } else { "none" }
-  "slot \{n.slot()}, live \{n.live}, held by \{n.parent}, left out \{n.out()}, leaving \{n.left_at >= 0.0}, held from the root \{self.held_from_root(at)}, made at \{made}\{if part != "" { " in " + part } else { "" }}, its making \{n.gen} (the order's \{g})"
+  "slot \{n.slot()}, live \{n.is_live()}, held by \{n.parent()}, left out \{n.out()}, leaving \{n.left_at() >= 0.0}, held from the root \{self.held_from_root(at)}, made at \{made}\{if part != "" { " in " + part } else { "" }}, its making \{n.gen()} (the order's \{g})"
 }
 
 ///|
@@ -205,7 +205,7 @@ fn Tree::order_node_said(self : Tree, at : Int, gens : Array[Int]) -> String {
 fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    guard n.live && !n.slot() && !n.boxes_due() else { continue }
+    guard n.is_live() && !n.slot() && !n.boxes_due() else { continue }
     let whole : Array[flex::Node] = []
     for k in n.kids() {
       self.boxes(k, whole)
@@ -214,7 +214,7 @@ fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
     let same = kept.length() == whole.length() &&
     collections::arr_iter(kept).zip(collections::arr_iter(whole)).all(fn(p) { physical_equal(p.0, p.1) })
     if !same {
-      let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen })
+      let (made, part) = self.source_of(NodeId::{ at: at, gen: n.gen() })
       return Some("node \{at}'s boxes kept are not what it holds put again in order: \{kept.length()} kept, \{whole.length()} held; made at \{made}\{if part != "" { " in " + part } else { "" }}",)
     }
   }
@@ -226,7 +226,7 @@ fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
 /// holds it and of the modal layers (Tree::pressless_at): the first told otherwise.
 fn Tree::inputs_kept_said(self : Tree) -> Option[String] {
   for at in self.inputs_at {
-    guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { continue }
+    guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { continue }
     match self.nodes[at].input.input_cell {
       Some(s) => {
         let whole = !self.pressless_at(at)
@@ -247,10 +247,10 @@ fn Tree::input_why(self : Tree, at : Int) -> String {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.left_at >= 0.0 || n.inert() || n.out() || n.input.bones != 0L {
-      return "node \{i} holding it (leaving \{n.left_at >= 0.0}, said to take none \{n.inert()}, left out \{n.out()}, in its bones \{n.input.bones != 0L})"
+    if n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bones != 0L {
+      return "node \{i} holding it (leaving \{n.left_at() >= 0.0}, said to take none \{n.inert()}, left out \{n.out()}, in its bones \{n.input.bones != 0L})"
     }
-    i = n.parent
+    i = n.parent()
   }
   if !self.allows_at(at) {
     "under a modal layer that does not hold it"

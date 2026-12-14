@@ -273,14 +273,14 @@ pub fn Tree::effect_in_view_faults(self : Tree) -> Array[String] {
 fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out : Array[String]) -> Unit {
   guard at >= 0 && at < tree.nodes.length() else { return }
   let n = tree.nodes[at]
-  guard n.live else { return }
+  guard n.is_live() else { return }
   if at != scroll_at && collections::ordered_map_contains_mapkey(tree.scrolls_at, at) {
     return
   }
   if n.slot() {
     let mut rows = 0
     for k in n.kids() {
-      if k >= 0 && k < tree.nodes.length() && tree.nodes[k].live && tree.nodes[k].is_each_row() {
+      if k >= 0 && k < tree.nodes.length() && tree.nodes[k].is_live() && tree.nodes[k].is_each_row() {
         rows += 1
       }
     }
@@ -292,7 +292,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
           Option::None => " at " + source_place(s.made)
         }
         Option::None => {
-          let sid : NodeId = NodeId::{ at: scroll_at, gen: tree.nodes[scroll_at].gen }
+          let sid : NodeId = NodeId::{ at: scroll_at, gen: tree.nodes[scroll_at].gen() }
           match collections::arr_get(tree.sources_of(sid), 0) {
             Some(first) => " at " + first.made
             Option::None => ""
@@ -319,14 +319,14 @@ pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
   }
   let out : Array[String] = []
   { let iter_1 = collections::ordered_map_iter_lazy(self.scrolls_at); while true { match (iter_1.next)() { Some((scroll_at, s)) => {
-    if scroll_at < 0 || scroll_at >= self.nodes.length() || !self.nodes[scroll_at].live {
+    if scroll_at < 0 || scroll_at >= self.nodes.length() || !self.nodes[scroll_at].is_live() {
       continue
     }
     if s.whole is Some(_) {
       continue
     }
     let held_at = self.nodes[scroll_at].scroll_held()
-    if held_at >= 0 && held_at < self.nodes.length() && self.nodes[held_at].live {
+    if held_at >= 0 && held_at < self.nodes.length() && self.nodes[held_at].is_live() {
       count_scroll_each_in(self, held_at, scroll_at, limit, out)
     }
   }, None => break } } }

@@ -31,7 +31,7 @@ fn View::pop_leaves(self : View, v : View, ms : Double) -> Bool {
           tell(v.at)
           break
         }
-        Option::None => p = tree.nodes[p].parent
+        Option::None => p = tree.nodes[p].parent()
       }
     }
   }

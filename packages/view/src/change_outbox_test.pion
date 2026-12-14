@@ -58,7 +58,7 @@ test "a tree a host takes from keeps each round's changes until taken, and no mo
     // (the box shown, each row and the two boxes in it: 601 let go)
     debug_assert(gone.length() == 601, "let go: " + gone.length().to_string())
     for id in gone {
-      debug_assert(!(t.nodes[id.at].live && t.nodes[id.at].gen == id.gen), "what it says let go is let go")
+      debug_assert(!(t.nodes[id.at].is_live() && t.nodes[id.at].gen() == id.gen), "what it says let go is let go")
     }
     shown.set(true)
     t.frame(400.0, 300.0, now=now + 16.0)

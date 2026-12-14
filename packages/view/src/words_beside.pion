@@ -70,7 +70,7 @@ pub fn Tree::words_beside_faults(self : Tree) -> Array[String] {
   for at in 0..<self.nodes.length() {
     // (the test words_beside_said makes first, here before the call: a tree's every node walked, few of them measured)
     let n = self.nodes[at]
-    if !n.live || !n.flex.has_measure() {
+    if !n.is_live() || !n.flex.has_measure() {
       continue
     }
     match self.words_beside_said(at) {
@@ -87,7 +87,7 @@ pub fn Tree::words_beside_found(self : Tree) -> Array[(Int, String)] {
   let out : Array[(Int, String)] = []
   for at in 0..<self.nodes.length() {
     let n = self.nodes[at]
-    if !n.live || !n.flex.has_measure() {
+    if !n.is_live() || !n.flex.has_measure() {
       continue
     }
     match self.words_beside_said(at) {
@@ -102,10 +102,10 @@ pub fn Tree::words_beside_found(self : Tree) -> Array[(Int, String)] {
 /// What Tree::words_beside_faults says of node `at`: None where it holds nothing in its flow or is measured from nothing.
 fn Tree::words_beside_said(self : Tree, at : Int) -> Option[String] {
   let n = self.nodes[at]
-  if !n.live || !n.flex.has_measure() || n.flex.room || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
+  if !n.is_live() || !n.flex.has_measure() || n.flex.room || n.flex.children.is_empty() || !n.flex.holds_in_flow() {
     return Option::None
   }
-  let id = NodeId::{ at: at, gen: n.gen }
+  let id = NodeId::{ at: at, gen: n.gen() }
   let (made, part) = self.source_of(id)
   let where_made = if made == "" { "" } else if part == "" { ", made at \{made}" } else { ", made at \{made} in \{part}" }
   // (words said as words, or as runs; or what else is measured from its content, View::measured's)
@@ -147,7 +147,7 @@ pub fn Tree::words_over_padding_faults_with(self : Tree, check_across : (Content
       continue
     }
     let n = self.nodes[at]
-    if !n.live || !n.look.words_framed() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+    if !n.is_live() || !n.look.words_framed() || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
       dead.push(at)
       continue
     }
@@ -167,7 +167,7 @@ pub fn Tree::words_padding_settled(self : Tree, id : NodeId) -> Bool {
     return false
   }
   let n = self.nodes[id.at]
-  if !n.live || n.gen != id.gen || !n.flex.has_measure() || n.flex.room || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
+  if !n.is_live() || n.gen() != id.gen || !n.flex.has_measure() || n.flex.room || (n.look.words == "" && n.look.extra_part.runs.is_empty()) {
     return false
   }
   // (as it stands: not carried by a way that grows it (Tree::on_way_at), nor skeleton-masked, nor leaving or coming)
@@ -177,10 +177,10 @@ pub fn Tree::words_padding_settled(self : Tree, id : NodeId) -> Bool {
   let mut q = id.at
   while q >= 0 && q < self.nodes.length() {
     let m = self.nodes[q]
-    if m.left_at >= 0.0 || m.coming() {
+    if m.left_at() >= 0.0 || m.coming() {
       return false
     }
-    q = m.parent
+    q = m.parent()
   }
   true
 }
@@ -193,7 +193,7 @@ pub fn Tree::words_padding_settled(self : Tree, id : NodeId) -> Bool {
 /// with no padding or border they are past the node itself, as words in a box of their own as tall would be, which
 /// Tester::fixed_outgrown says.
 fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String], check_across : (Content, Array[String]) -> Unit) -> Unit {
-  let id = NodeId::{ at: at, gen: n.gen }
+  let id = NodeId::{ at: at, gen: n.gen() }
   if !self.words_padding_settled(id) {
     return
   }
@@ -219,10 +219,10 @@ fn Tree::words_over_padding(self : Tree, at : Int, n : Node, out : Array[String]
     let mut q = at
     while q >= 0 && q < self.nodes.length() {
       let m = self.nodes[q]
-      if !m.live || m.out() || m.flex.style.display() == flex::DisplayNone || m.look.alpha <= 0.0 || m.look.extra_part.group_alpha <= 0.0 {
+      if !m.is_live() || m.out() || m.flex.style.display() == flex::DisplayNone || m.look.alpha <= 0.0 || m.look.extra_part.group_alpha <= 0.0 {
         return
       }
-      q = m.parent
+      q = m.parent()
     }
     check_across(Content::{ ..n.read_content(), id, w: n.flex.width, h: n.flex.height }, out)
   }

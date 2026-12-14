@@ -337,7 +337,7 @@ fn Preparer::owner_live[T](self : Preparer[T]) -> Bool {
     return true
   }
   let at = self.owner_at
-  at < self.tree.nodes.length() && self.tree.nodes[at].live && self.tree.nodes[at].gen == self.owner_gen
+  at < self.tree.nodes.length() && self.tree.nodes[at].is_live() && self.tree.nodes[at].gen() == self.owner_gen
 }
 
 ///|

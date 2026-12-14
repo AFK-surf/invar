@@ -117,10 +117,10 @@ pub fn View::transitions_root(self : View) -> View {
     if self.tree.nodes[i].input.bit(input_transitions_only) {
       return self.tree.handle(i)
     }
-    if self.tree.nodes[i].parent < 0 {
+    if self.tree.nodes[i].parent() < 0 {
       return self.tree.handle(i)
     }
-    i = self.tree.nodes[i].parent
+    i = self.tree.nodes[i].parent()
     steps = steps + 1
   }
   self
@@ -143,7 +143,7 @@ fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
     if self.nodes[i].input.bit(input_transitions_only) {
       return true
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
     steps = steps + 1
   }
   false
@@ -167,7 +167,7 @@ fn Tree::transition_within(self : Tree, at : Int, s : Int) -> Bool {
     if n.input.bit(input_transitions_only) {
       return false
     }
-    i = n.parent
+    i = n.parent()
     steps = steps + 1
   }
   false

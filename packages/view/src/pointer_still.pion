@@ -29,7 +29,7 @@ struct PointerBox {
 ///|
 fn Tree::pointer_box(self : Tree, at : Int) -> PointerBox {
   let n = self.nodes[at]
-  PointerBox::{ at: at, gen: n.gen, placed: self.placed(at), width: n.lw, height: n.lh, }
+  PointerBox::{ at: at, gen: n.gen(), placed: self.placed(at), width: n.lw, height: n.lh, }
 }
 
 ///|
@@ -41,7 +41,7 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
       continue
     }
     let n = self.nodes[at]
-    if !n.live || n.gen != gen {
+    if !n.is_live() || n.gen() != gen {
       continue
     }
     let (inside, last_inside) = match n.input.within_cell {
@@ -61,7 +61,7 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
       continue
     }
     let n = self.nodes[at]
-    if !n.live || n.gen != gen {
+    if !n.is_live() || n.gen() != gen {
       continue
     }
     guard n.input.bar_near_cell is Some(cell) else { continue }

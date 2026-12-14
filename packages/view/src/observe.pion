@@ -68,13 +68,13 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
 /// box, View::show's without `contents`, is one). None for the root, one held by none (put by: View::park) or let go.
 pub fn View::layout_parent(self : View) -> Option[View] {
   guard self.live() is Some(n) else { return Option::None }
-  let mut i = n.parent
+  let mut i = n.parent()
   while i >= 0 {
     let m = self.tree.nodes[i]
     if !m.slot() && !m.draw_flag(node_no_box) {
       return Some(self.tree.handle(i))
     }
-    i = m.parent
+    i = m.parent()
   }
   Option::None
 }

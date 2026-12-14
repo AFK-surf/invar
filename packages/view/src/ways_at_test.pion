@@ -245,12 +245,12 @@ test "ways_at: a ring of holders decides nothing, as Tree::on_way_at's walk roun
     })
     tree.frame(200.0, 200.0, now=0.0)
     // (a tree gone wrong: each holding the other; the walk goes round it to its 256th step, none)
-    let was = tree.nodes[a.v].parent
-    tree.nodes[a.v].parent = b.v
+    let was = tree.nodes[a.v].parent()
+    tree.nodes[a.v].set_parent(b.v)
     let w = tree.ways_at(100.0)
     wa_check(!w.on_way(b.v), "b in a ring: none")
     wa_check(!w.on_way(a.v), "a in a ring: none")
-    tree.nodes[a.v].parent = was
+    tree.nodes[a.v].set_parent(was)
     tree.dispose()
   })
 }

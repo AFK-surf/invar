@@ -76,7 +76,7 @@ fn hot_recount(t : Tree) -> (Int, Int, Int) {
   let mut clears = 0
   let mut bones = 0
   for n in t.nodes {
-    if n.live {
+    if n.is_live() {
       marks = marks + n.pressless_marks()
       if n.input.drawn_clear is Some(_) {
         clears = clears + 1
@@ -94,10 +94,10 @@ fn hot_pressless_ref(t : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     let n = t.nodes[i]
-    if n.left_at >= 0.0 || n.inert() || n.out() || n.input.bones != 0L {
+    if n.left_at() >= 0.0 || n.inert() || n.out() || n.input.bones != 0L {
       return true
     }
-    i = n.parent
+    i = n.parent()
   }
   false
 }
@@ -109,7 +109,7 @@ fn hot_drawn_clear_ref(t : Tree, id : NodeId, by : NodeId) -> Bool {
     if t.nodes[i].input.drawn_clear == Some(by) {
       return true
     }
-    i = t.nodes[i].parent
+    i = t.nodes[i].parent()
   }
   false
 }
@@ -124,7 +124,7 @@ fn hot_check_bys(t : Tree, label : String) -> Unit {
   for j in 0..<most {
     let mut live = 0
     for n in t.nodes {
-      if n.live && n.input.drawn_clear is Some(b) && b.at == j {
+      if n.is_live() && n.input.drawn_clear is Some(b) && b.at == j {
         live = live + 1
       }
     }
@@ -142,13 +142,13 @@ fn hot_check(t : Tree, label : String) -> Unit {
   hot_check_bys(t, label)
   for i in 0..<t.nodes.length() {
     let n = t.nodes[i]
-    if n.live {
+    if n.is_live() {
       debug_assert(t.pressless_own_at(i) == hot_pressless_ref(t, i), "\{label}: pressless_own_at(\{i}) differs from the walk up")
-      let id = NodeId::{ at: i, gen: n.gen }
+      let id = NodeId::{ at: i, gen: n.gen() }
       for j in 0..<t.nodes.length() {
         let m = t.nodes[j]
-        if m.live {
-          let by = NodeId::{ at: j, gen: m.gen }
+        if m.is_live() {
+          let by = NodeId::{ at: j, gen: m.gen() }
           debug_assert(t.drawn_clear_of(id, by) == hot_drawn_clear_ref(t, id, by), "\{label}: drawn_clear_of(\{i}, \{j}) differs from the walk up")
         }
       }
@@ -450,14 +450,14 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
   // the column's offset read, as a host's may, asks where another is (a call of Tree::projected inside another)
   let mut held = -1
   for i in 0..<t.nodes.length() {
-    if t.nodes[i].live && t.nodes[i].scroll_off is Some(_) && held < 0 && t.holds_at(i, row.at) {
+    if t.nodes[i].is_live() && t.nodes[i].motion.scroll_off is Some(_) && held < 0 && t.holds_at(i, row.at) {
       held = i
     }
   }
   debug_assert(held >= 0, "the row's column holder found")
-  let was = t.nodes[held].scroll_off
+  let was = t.nodes[held].motion.scroll_off
   let nested = ref_new(0)
-  t.nodes[held].scroll_off = Some(ScrollOff::{ across: false, by: fn(at : Double) {
+  t.nodes[held].set_scroll_off(Some(ScrollOff::{ across: false, by: fn(at : Double) {
     nested.v = nested.v + 1
     // (once: the nested call reads this offset too)
     if nested.v == 1 {
@@ -468,12 +468,12 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
       Some(o) => (o.by)(at)
       None => 0.0
     }
-  } })
+  } }))
   let after = t.drawn_place(row)
   debug_assert(nested.v >= 2, "the offset was read, once nested: \{nested.v}")
   debug_assert(before == after, "the outer chain kept")
   debug_assert(t.perf_aux().projected_buf.length() == 0, "the stack left empty")
-  t.nodes[held].scroll_off = was
+  t.nodes[held].set_scroll_off(was)
   t.dispose()
 }
 

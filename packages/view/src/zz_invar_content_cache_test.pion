@@ -371,7 +371,7 @@ test "content cache: drawn_of keeps its snapshot when a projection callback comm
   let id = children[0].id()
   let n = t.nodes[id.at]
   let mut once = true
-  n.scroll_off = Some(ScrollOff::{
+  n.set_scroll_off(Some(ScrollOff::{
     across: false,
     by: fn(_) {
       if once {
@@ -381,11 +381,11 @@ test "content cache: drawn_of keeps its snapshot when a projection callback comm
       }
       0.0
     },
-  })
+  }))
   let first = checked_content(t.drawn_of(id))
   let second = checked_content(t.drawn_of(id))
   debug_assert(first.words == "before" && second.words == "after", "query captures content before invoking projection callbacks")
-  n.scroll_off = Option::None
+  n.set_scroll_off(Option::None)
   t.dispose()
 }
 
@@ -435,7 +435,7 @@ test "content cache: scalar paint geometry and scroll opt-out match the full wal
   })
   let scroll = listed[0].id()
   let child = listed[1].id()
-  tree.nodes[scroll.at].scroll_off = Some(ScrollOff::{ across: false, by: fn(_) { 57.0 } })
+  tree.nodes[scroll.at].set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { 57.0 } }))
   let n = tree.nodes[child.at]
   n.cache_content(Content::{ ..n.read_content(), w: 73.0, h: 41.0 })
   let visit = fn(mode : Int, allow : Bool) {
@@ -540,7 +540,7 @@ test "content cache: an uncommitted scroll node uses its default offset without 
   })
   let parent = tree.nodes[ids[0].at]
   let off = 57.0
-  parent.scroll_off = Some(ScrollOff::{ across: false, by: fn(_) { off } })
+  parent.set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { off } }))
   let collect_y = fn(full : Bool, scalar : Bool) {
     if full { tree.shared_moving.set("unrelated", 0) }
     let mut y = 0.0

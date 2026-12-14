@@ -187,7 +187,7 @@ fn Tree::flip_gone_of(self : Tree, at : Int) -> Option[(View, Double) -> Double]
         Option::None => ()
       }
     }
-    i = self.nodes[i].parent
+    i = self.nodes[i].parent()
   }
   Option::None
 }

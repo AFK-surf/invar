@@ -50,7 +50,7 @@ pub fn View::on_buttons(self : View, f : (Buttons) -> Unit, mask? : Int) -> View
   let mask = mask.unwrap_or(6)
 
   guard self.live() is Some(n) else { return self }
-  self.tree.buttons_aux().on_buttons.set(self.at, (n.gen, mask, f))
+  self.tree.buttons_aux().on_buttons.set(self.at, (n.gen(), mask, f))
   self
 }
 
@@ -140,7 +140,7 @@ fn Tree::buttons_of(self : Tree, at : Int, bit? : Int) -> Option[(Buttons) -> Un
 
   guard self.buttons_aux_opt() is Some(aux) else { return Option::None }
   match collections::ordered_map_get_mapkey(aux.on_buttons, at) {
-    Some((gen, mask, f)) if at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == gen && (mask & bit) != 0 => Some(f)
+    Some((gen, mask, f)) if at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen && (mask & bit) != 0 => Some(f)
     _ => Option::None
   }
 }
@@ -203,7 +203,7 @@ pub fn Tree::buttons_down(self : Tree, x : Double, y : Double, at : Double, butt
   let asked = self.asked_at(x, y, at, fn(_) { false }, fn(n, lx, ly, t) {
     // (held from its down on, what it does as it goes down seeing it held)
     if took.v >= 0 {
-      aux.held = Some((NodeId::{ at: took.v, gen: n.gen }, bit))
+      aux.held = Some((NodeId::{ at: took.v, gen: n.gen() }, bit))
       match self.buttons_of(took.v, bit=bit) {
         Some(f) => f(Buttons::{ went: ButtonWent::ButtonDown, button: button, held: bit, x: lx, y: ly, wx: x, wy: y, at: t })
         Option::None => ()

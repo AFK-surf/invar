@@ -941,7 +941,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
         }
       },
       clip_of: fn() {
-        guard self.list.alive() && tree.nodes[list_at].gen == list_gen else { return Option::None }
+        guard self.list.alive() && tree.nodes[list_at].gen() == list_gen else { return Option::None }
         guard self.place_at.sections is Some(sec) else { return Option::None }
         let (lx, ly, _, ls) = tree.projected(list_at, drawn=true)
         let ln = tree.nodes[list_at]
@@ -1083,7 +1083,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
           }
           let x = if self.held_node.v >= 0 &&
           self.held_node.v < tree.nodes.length() &&
-          tree.nodes[self.held_node.v].live {
+          tree.nodes[self.held_node.v].is_live() {
             -self.scroll.drawn_off(tree, self.held_node.v, clamped_x, 0.0)
           } else {
             clamped_x

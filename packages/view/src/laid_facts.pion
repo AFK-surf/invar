@@ -83,7 +83,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
       Some(Some(w)) => w
       _ => Double::from_bits(0x7ff8000000000000L)
     },
-    min_within: n.motion.min_w_within,
+    min_within: n.motion.min_w_within(),
     max_w: max_w,
     apart: apart,
     off: (n.look.dx() + n.motion.moved.0, n.look.dy() + n.motion.moved.1),
@@ -91,7 +91,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     moves_own: n.prop_has(Prop::Offset.ord()) || n.motion.moved_by is Some(_),
     scrolls: if n.scroll_held() < 0 {
       0
-    } else if n.motion.scroll_across {
+    } else if n.motion.scroll_across() {
       2
     } else {
       1

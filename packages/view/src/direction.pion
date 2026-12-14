@@ -260,7 +260,7 @@ fn View::dir_catch_up(self : View) -> Unit {
     let more = []
     tree.context_origins.each(fn(src, e) {
       let (g, sig, _) = e
-      if seen.get(src) is None && src < tree.nodes.length() && tree.nodes[src].live && tree.nodes[src].gen == g {
+      if seen.get(src) is None && src < tree.nodes.length() && tree.nodes[src].is_live() && tree.nodes[src].gen() == g {
         match sig.untracked() {
           Some(anchor) if seen.get(anchor.at) is Some(_) => more.push(src)
           _ => ()
@@ -280,7 +280,7 @@ fn View::dir_catch_up(self : View) -> Unit {
 /// Node `at` made to follow its direction as View::dir_catch_up says, what it holds put on `todo`.
 fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
   let n = self.nodes[at]
-  if !n.live {
+  if !n.is_live() {
     return
   }
   for k in n.kids() {
@@ -303,7 +303,7 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     }
   }
   let kept = match self.dir_intents.get(at) {
-    Some((g, d)) if g == n.gen => Some(d)
+    Some((g, d)) if g == n.gen() => Some(d)
     _ => Option::None
   }
   let mut box = st.direction() == flex::FlexDirection::Row ||
@@ -630,7 +630,7 @@ fn Tree::besides_dir_moved(self : Tree) -> Unit {
 /// Every node beside another placed again (a direction said otherwise: Tree::beside_rtl).
 fn Tree::besides_dir_told(self : Tree) -> Unit {
   for at in self.besides_at {
-    if at >= 0 && at < self.nodes.length() && self.nodes[at].live {
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() {
       self.layout_marked_at(at)
     }
   }
@@ -644,7 +644,7 @@ fn Tree::dir_moved(self : Tree, at : Int, gen : Int) -> Unit {
   if !self.dirs_touched {
     return
   }
-  if self.dir_said_n > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == gen {
+  if self.dir_said_n > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen {
     self.handle(at).dir_catch_up()
   }
 }

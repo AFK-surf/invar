@@ -90,7 +90,7 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
       if !self.stickies.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
         if at < n {
           let i = self.order_of[at]
-          if i >= o && i < end && self.nodes[at].live && self.nodes[at].gen == e.0 {
+          if i >= o && i < end && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
             return true
           }
         }
@@ -98,7 +98,7 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
       if !self.section_stickies.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
         if at < n {
           let i = self.order_of[at]
-          if i >= o && i < end && self.nodes[at].live && self.nodes[at].gen == g && self.section_sticky_dy(at) != 0.0 {
+          if i >= o && i < end && self.nodes[at].is_live() && self.nodes[at].gen() == g && self.section_sticky_dy(at) != 0.0 {
             return true
           }
         }
@@ -158,15 +158,15 @@ pub fn Tree::sticky_room_of(self : Tree, id : NodeId) -> Option[NodeId] {
     Some((g, _)) if g == id.gen => ()
     _ => return Option::None
   }
-  let mut j = n.parent
+  let mut j = n.parent()
   while j >= 0 {
     let jn = self.nodes[j]
-    if jn.scroll_off is Some(_) {
-      let room = jn.parent
-      guard room >= 0 && self.nodes[room].live else { return Option::None }
-      return Some(NodeId::{ at: room, gen: self.nodes[room].gen })
+    if jn.motion.scroll_off is Some(_) {
+      let room = jn.parent()
+      guard room >= 0 && self.nodes[room].is_live() else { return Option::None }
+      return Some(NodeId::{ at: room, gen: self.nodes[room].gen() })
     }
-    j = jn.parent
+    j = jn.parent()
   }
   Option::None
 }
@@ -180,12 +180,12 @@ pub fn Tree::sticky_top_clear_of(self : Tree, id : NodeId, by : NodeId) -> Bool 
   while i >= 0 && i != by.at {
     let n = self.nodes[i]
     if (n.paint_map_bits() & paint_map_sticky) != 0 {
-      match self.sticky_room_of(NodeId::{ at: i, gen: n.gen }) {
+      match self.sticky_room_of(NodeId::{ at: i, gen: n.gen() }) {
         Some(r) if r == by => return true
         _ => ()
       }
     }
-    i = n.parent
+    i = n.parent()
   }
   false
 }
@@ -208,12 +208,12 @@ pub fn Tree::sticks_drawn(self : Tree) -> Bool {
   }
   let n = self.order_of.length()
   if !self.stickies.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_5.next)() { Some((at, e)) => {
-    if at < n && self.order_of[at] >= 0 && self.nodes[at].live && self.nodes[at].gen == e.0 {
+    if at < n && self.order_of[at] >= 0 && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
       return true
     }
   }, None => break } } }
   if !self.section_stickies.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_6.next)() { Some((at, g)) => {
-    if at < n && self.order_of[at] >= 0 && self.nodes[at].live && self.nodes[at].gen == g && self.section_sticky_dy(at) != 0.0 {
+    if at < n && self.order_of[at] >= 0 && self.nodes[at].is_live() && self.nodes[at].gen() == g && self.section_sticky_dy(at) != 0.0 {
       return true
     }
   }, None => break } } }
@@ -230,17 +230,17 @@ fn Tree::section_slot_of(self : Tree, at : Int, stop_at_scroll? : Bool) -> Optio
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
     let n = self.nodes[i]
-    if !n.live {
+    if !n.is_live() {
       return Option::None
     }
     match collections::ordered_map_get_mapkey(self.section_slots, i) {
-      Some((gen, held_at, key)) if gen == n.gen => return Some((i, held_at, key))
+      Some((gen, held_at, key)) if gen == n.gen() => return Some((i, held_at, key))
       _ => ()
     }
-    if stop_at_scroll && n.scroll_off is Some(_) {
+    if stop_at_scroll && n.motion.scroll_off is Some(_) {
       return Option::None
     }
-    i = n.parent
+    i = n.parent()
   }
   Option::None
 }
@@ -291,7 +291,7 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
 
   if !self.stickies.is_empty() {
     match collections::ordered_map_get_mapkey(self.stickies, at) {
-      Some((g, off)) if g == n.gen => {
+      Some((g, off)) if g == n.gen() => {
         let most = dmax(0.0, held_y + (held_lh + extra) * held_s - n.lh * s - y)
         let mut dy = dclamp(room_y + off * room_s - y, 0.0, most)
         let grid = self.pixel_grid
@@ -305,7 +305,7 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
   }
   if !self.section_stickies.is_empty() {
     match collections::ordered_map_get_mapkey(self.section_stickies, at) {
-      Some(g) if g == n.gen =>
+      Some(g) if g == n.gen() =>
       match self.section_slot_of(at) {
         Some((slot_at, held_at, key)) =>
         match collections::ordered_map_get_mapkey(self.section_lists, held_at) {
@@ -351,14 +351,14 @@ fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : 
       let jat = self.order[j]
       if !told {
         match collections::ordered_map_get_mapkey(self.sticky_extra, jat) {
-          Some((g, e)) if g == self.nodes[jat].gen => {
+          Some((g, e)) if g == self.nodes[jat].gen() => {
             extra = e
             told = true
           }
           _ => ()
         }
       }
-      if self.nodes[jat].scroll_off is Some(_) {
+      if self.nodes[jat].motion.scroll_off is Some(_) {
         break
       }
       j = self.order_holder[j]
@@ -391,14 +391,14 @@ fn Tree::sticky_dy_plain_arrays(self : Tree, i : Int, at : Int, n : Node, y : Do
     let jat = self.order[j]
     if !told {
       match collections::ordered_map_get_mapkey(self.sticky_extra, jat) {
-        Some((g, e)) if g == self.nodes[jat].gen => {
+        Some((g, e)) if g == self.nodes[jat].gen() => {
           extra = e
           told = true
         }
         _ => ()
       }
     }
-    if self.nodes[jat].scroll_off is Some(_) {
+    if self.nodes[jat].motion.scroll_off is Some(_) {
       break
     }
     j = self.order_holder[j]
@@ -443,14 +443,14 @@ fn Tree::sticky_dy_plain_stack(
     let jat = self.order[j]
     if !told {
       match collections::ordered_map_get_mapkey(self.sticky_extra, jat) {
-        Some((g, e)) if g == self.nodes[jat].gen => {
+        Some((g, e)) if g == self.nodes[jat].gen() => {
           extra = e
           told = true
         }
         _ => ()
       }
     }
-    if self.nodes[jat].scroll_off is Some(_) {
+    if self.nodes[jat].motion.scroll_off is Some(_) {
       break
     }
     j = self.order_holder[j]

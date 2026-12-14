@@ -58,7 +58,7 @@ fn Tree::fault_boundary_only(self : Tree, id : NodeId, said : String) -> Unit {
       }
       Option::None => ()
     }
-    at = self.nodes[at].parent
+    at = self.nodes[at].parent()
   }
 }
 

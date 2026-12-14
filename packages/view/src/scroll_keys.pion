@@ -42,8 +42,8 @@ import "signals"
 /// none in a column and the pointer over it (where it is drawn now, the window's points). Asked the innermost first
 /// (the focus's chain, then the nodes the one drawn last first: Tree::action_nodes), so the innermost such takes it.
 fn Tree::scroll_keys_here(self : Tree, at : Int) -> Bool {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
-  let me : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return false }
+  let me : NodeId = NodeId::{ at: at, gen: self.nodes[at].gen() }
   match self.focused {
     Some(f) if self.holds(me, f) => return true
     Some(f) if self.scroll_holding_focus(f) => return false
@@ -88,7 +88,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
     if collections::ordered_map_contains_mapkey(self.scrolls_at, q) {
       return Some(q)
     }
-    q = self.nodes[q].parent
+    q = self.nodes[q].parent()
   }
   Option::None
 }
@@ -96,7 +96,7 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
 ///|
 /// Whether a column that scrolls holds node `f` (the focus): its keys then that column's, none under the pointer's.
 fn Tree::scroll_holding_focus(self : Tree, f : NodeId) -> Bool {
-  guard f.at >= 0 && f.at < self.nodes.length() && self.nodes[f.at].live && self.nodes[f.at].gen == f.gen else {
+  guard f.at >= 0 && f.at < self.nodes.length() && self.nodes[f.at].is_live() && self.nodes[f.at].gen() == f.gen else {
     return false
   }
   let mut q = f.at
@@ -104,7 +104,7 @@ fn Tree::scroll_holding_focus(self : Tree, f : NodeId) -> Bool {
     if collections::ordered_map_contains_mapkey(self.scrolls_at, q) {
       return true
     }
-    q = self.nodes[q].parent
+    q = self.nodes[q].parent()
   }
   false
 }

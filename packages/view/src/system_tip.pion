@@ -102,7 +102,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
   let mut at = found.v
   while at >= 0 && at < self.nodes.length() {
     let n = self.nodes[at]
-    guard n.live else { return Option::None }
+    guard n.is_live() else { return Option::None }
     match n.input.system_tip {
       Some(t) => {
         let (bx, by, _, s) = self.projected(at)
@@ -110,7 +110,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
       }
       Option::None => ()
     }
-    at = n.parent
+    at = n.parent()
   }
   Option::None
 }

@@ -16,7 +16,7 @@ fn srb_check(cond : Bool, msg : String) -> Unit {
 fn srb_boxes(t : Tree) -> Array[(Int, Double, Double, Double, Double)] {
   let out : Array[(Int, Double, Double, Double, Double)] = []
   for i, n in t.nodes {
-    if n.live {
+    if n.is_live() {
       out.push((i, n.flex.left, n.flex.top, n.flex.width, n.flex.height))
     }
   }
@@ -28,7 +28,7 @@ fn srb_boxes(t : Tree) -> Array[(Int, Double, Double, Double, Double)] {
 fn srb_as_cold(t : Tree, w : Double, h : Double, now : Double, label : String) -> Unit {
   let got = srb_boxes(t)
   for n in t.nodes {
-    if n.live {
+    if n.is_live() {
       n.flex.dirty = true
     }
   }
