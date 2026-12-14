@@ -2,6 +2,7 @@
 // two fields) and to the host for its services (@hostapi.selected_text): words picked with the pointer, a focused
 // field's picked words or caret; one node at a time, UTF-16 offsets.
 
+import "signals"
 import "text"
 import "view"
 
@@ -21,22 +22,22 @@ fn sel_rig(words : String, said_text? : Bool) -> SelRig {
       words_picked(root)
       root.box(fn(txt) {
         if said_text {
-          txt.says(view::Live::Is(Some(view::said(view::Role::Text, label=words)))) |> ignore
+          txt.says(Some(view::said(view::Role::Text, label=words))) |> ignore
         }
         txt
         .over_xy(20.0, 20.0)
-        .width(view::Live::Is(Some(240.0)))
-        .words_runs(view::Live::Is([text::plain(words)]), ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        .width(240.0)
+        .words_runs([text::plain(words)], ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
         |> ignore
       })
       |> ignore
       root.box(fn(v) {
-        v.over_xy(20.0, 100.0).width(view::Live::Is(Some(200.0)))
+        v.over_xy(20.0, 100.0).width(200.0)
         field(v, a, max_lines=1, label="A") |> ignore
       })
       |> ignore
       root.box(fn(v) {
-        v.over_xy(20.0, 140.0).width(view::Live::Is(Some(200.0)))
+        v.over_xy(20.0, 140.0).width(200.0)
         field(v, b, max_lines=1, label="B") |> ignore
       })
       |> ignore
@@ -203,13 +204,13 @@ test "a11y selection: words picked across paragraphs told whole, a line between 
     fn(root : view::View) {
       words_picked(root)
       root.box(fn(p1) {
-        p1.over_xy(20.0, 20.0).width(view::Live::Is(Some(240.0)))
-        .words_runs(view::Live::Is([text::plain("First line")]), ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        p1.over_xy(20.0, 20.0).width(240.0)
+        .words_runs([text::plain("First line")], ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
         |> ignore
       }) |> ignore
       root.box(fn(p2) {
-        p2.over_xy(20.0, 60.0).width(view::Live::Is(Some(240.0)))
-        .words_runs(view::Live::Is([text::plain("Second line")]), ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        p2.over_xy(20.0, 60.0).width(240.0)
+        .words_runs([text::plain("Second line")], ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
         |> ignore
       }) |> ignore
     },
@@ -232,6 +233,76 @@ test "a11y selection: words picked across paragraphs told whole, a line between 
   sel_want("host's selected text", t.selected_text_told(), words)
   if !t.a11y_update().contains(utf16::str_replace_all(words, "\n", "\\n")) {
     panic("the update must hold the words with their line end escaped:\n" + t.a11y_update())
+  }
+  t.dispose()
+}
+
+///|
+// Nodes the host keeps that nothing told holds (orphans a selection told again with what a node held before kept).
+fn sel_orphans(t : Tester) -> Int {
+  let m = t.fake.a11y_told
+  let seen : Array[Int] = []
+  let todo = [0]
+  while todo.length() > 0 {
+    let k = todo.pop().unwrap_or(0)
+    if seen.contains(k) {
+      continue
+    }
+    seen.push(k)
+    match m.nodes.get(k) {
+      Some(n) => {
+        for c in n.kids {
+          todo.push(c)
+        }
+      }
+      None => ()
+    }
+  }
+  m.nodes.length() - seen.length()
+}
+
+test "a11y selection: the node it was told with gone as it is let go of leaves nothing behind" {
+  let shown = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.show(fn() { shown.get() }, fn(s : view::View) {
+        s.box(fn(holder) {
+          holder.says(Some(view::said(view::Role::Group, label="Holder"))) |> ignore
+          holder.over_xy(20.0, 20.0).width(300.0)
+          holder.box(fn(txt) {
+            txt.width(240.0)
+            .words_runs([text::plain("Held words to pick")], ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+            |> ignore
+          }) |> ignore
+          holder.box(fn(b) {
+            b.width(80.0).height(30.0)
+            .says(Some(view::said(view::Role::Button, label="Inside"))) |> ignore
+          }) |> ignore
+        }) |> ignore
+      })
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+    native=Pointing::Mouse,
+  )
+  t.check_looks(false)
+  t.set_a11y(true)
+  t.draw()
+  t.drag(24.0, 32.0, 140.0, 32.0, steps=4)
+  t.draw()
+  if !t.a11y_selection().starts_with("Group \"Holder\"") {
+    panic("the words must be told with their holder, got \{t.a11y_selection()}")
+  }
+  shown.set(false)
+  g().selection_clear()
+  t.draw()
+  t.draw()
+  sel_want("selection", t.a11y_selection(), "")
+  if sel_orphans(t) != 0 {
+    panic("\{sel_orphans(t)} nodes kept that nothing holds:\n" + t.a11y_said())
   }
   t.dispose()
 }

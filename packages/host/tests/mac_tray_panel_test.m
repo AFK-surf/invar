@@ -1434,11 +1434,28 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   mb_host_selected_text(mb_string_from_ns(@"picked words"));
   CHECK([s0.selectedText isEqualToString:@"picked words"]);
   v0.wantFrame = NO;
-  id early = [v0 accessibilityFocusedUIElement];
+  // (as another process reads it: the element asked for first, read after what handed it out let go of it)
+  __weak id early_weak = nil;
+  @autoreleasepool {
+    id e = [v0 accessibilityFocusedUIElement];
+    early_weak = e;
+  }
+  id early = early_weak;
   CHECK(a11y_asked == YES);
-  CHECK(early != v0 && [early respondsToSelector:@selector(accessibilitySelectedText)]);
+  CHECK(v0.wantFrame == YES);
+  CHECK(early != nil && early != v0 && [early respondsToSelector:@selector(accessibilitySelectedText)]);
   CHECK([[early accessibilitySelectedText] isEqualToString:@"picked words"]);
   CHECK([early accessibilityNumberOfCharacters] == 12);
+  CHECK([[early accessibilityValue] isEqualToString:@"picked words"]);
+  CHECK(NSEqualRanges([early accessibilitySelectedTextRange], NSMakeRange(0, 12)));
+  CHECK(NSEqualRanges([early accessibilityVisibleCharacterRange], NSMakeRange(0, 12)));
+  CHECK([early accessibilityParent] == v0);
+  CHECK([v0 accessibilityFocusedUIElement] == early);
+  early = nil;
+  // (a window asked again before it was told anything: a frame asked for again)
+  v0.wantFrame = NO;
+  (void)[v0 accessibilityFocusedUIElement];
+  CHECK(v0.wantFrame == YES);
   CHECK([v0 validRequestorForSendType:NSPasteboardTypeString returnType:nil] == v0);
   CHECK([v0 validRequestorForSendType:NSPasteboardTypeString returnType:NSPasteboardTypeString] != v0);
   NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
@@ -1460,20 +1477,26 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   CHECK(fieldEl.accessibilityNumberOfCharacters == 5);
   CHECK(NSEqualRanges(fieldEl.accessibilityVisibleCharacterRange, NSMakeRange(0, 5)));
   CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedText)] == YES);
+  CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)] == YES);
 
   // 3. Words picked on the page while the field keeps the focus (told with the view itself, where not known, a line's
   // end escaped): the field no longer has them, the view's element is handed out as the focused one.
   NSString *moved =
       @"T\x1f" "0\x1f" "5\n"
       @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "5\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "one\\ntwo\n"
-      @"N\x1f" "5\x1f" "TextField\x1f" "\x1f" "10\x1f" "10\x1f" "200\x1f" "24\x1f" "Name\x1f" "a\U0001F600bc\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "taf\x1f" "505\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "3,0\x1f" "";
+      @"N\x1f" "5\x1f" "TextField\x1f" "\x1f" "10\x1f" "10\x1f" "200\x1f" "24\x1f" "Name\x1f" "a\U0001F600bc\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "taf\x1f" "505\x1f" "";
   mb_host_a11y_tree(mb_string_from_ns(moved));
-  CHECK(fieldEl.accessibilitySelectedText.length == 0);
-  CHECK(NSEqualRanges(fieldEl.accessibilitySelectedTextRange, NSMakeRange(3, 0)));
+  CHECK(a11y_sel_node() == 0);
+  CHECK(fieldEl.accessibilitySelectedText == nil);
+  CHECK(fieldEl.accessibilitySelectedTextRange.location == NSNotFound);
   MBA11yElement *viewEl = [v0 accessibilityFocusedUIElement];
   CHECK([viewEl isKindOfClass:MBA11yElement.class] && viewEl.nid == 0);
   CHECK([viewEl.accessibilitySelectedText isEqualToString:@"one\ntwo"]);
+  // (where not known: no range offered, the words alone)
   CHECK(viewEl.accessibilitySelectedTextRange.location == NSNotFound);
+  CHECK([viewEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)] == NO);
+  CHECK([viewEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedText)] == YES);
+  CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)] == NO);
 
   // 3b. The same words with nothing focused: the view's element still handed out as the focused one.
   NSString *unfocused =
