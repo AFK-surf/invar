@@ -49,12 +49,8 @@ test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs"
 
   // 3. ox_cache_epoch rollover from INT_MAX and -1 -> 1 (never 0) and estimate_origin_x_with_aux returns 17.0
   for start_ep in [2147483647, -1] {
-    ensure_ox_slot(aux.ox_unplaced_epoch, aux.ox_unplaced_val, at)
-    ensure_ox_slot(aux.ox_placed_epoch, aux.ox_placed_val, at)
-    aux.ox_unplaced_epoch[at] = 1
-    aux.ox_unplaced_val[at] = 0.0
-    aux.ox_placed_epoch[at] = 1
-    aux.ox_placed_val[at] = 0.0
+    aux.ox_unplaced_put(at, 1, 0.0)
+    aux.ox_placed_put(at, 1, 0.0)
     aux.ox_cache_epoch = start_ep
     aux.ox_rev = aux.ox_cache_rev + 1
     let ox = tree.estimate_origin_x_with_aux(aux, at)

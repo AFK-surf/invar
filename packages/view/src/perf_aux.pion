@@ -64,10 +64,16 @@ struct PerfAux {
   mut ox_cache_flex_gen : Int
   mut ox_cache_epoch : Int
   mut ox_eval_ok : Bool
-  ox_unplaced_epoch : Array[Int]
-  ox_unplaced_val : Array[Double]
-  ox_placed_epoch : Array[Int]
-  ox_placed_val : Array[Double]
+  // where a node's origin was estimated this measure (Tree::ox_eval): a direct-mapped cache of ox_cache_size slots
+  // each, keyed by index and stamped by ox_cache_epoch, made as it is first written (none till then) and let go of
+  // as it is reset; only a measure's chain of holders is asked of at once, so it stays this small however big the
+  // tree is
+  mut ox_unplaced_key : FixedArray[Int]
+  mut ox_unplaced_ep : FixedArray[Int]
+  mut ox_unplaced_val : FixedArray[Double]
+  mut ox_placed_key : FixedArray[Int]
+  mut ox_placed_ep : FixedArray[Int]
+  mut ox_placed_val : FixedArray[Double]
   // O(1) amortized caches for reused_root, comes_end_flow, and come_set_out_in
   is_reused_slot : Array[Bool]
   mut reused_root_epoch : Int
@@ -93,8 +99,6 @@ struct PerfAux {
   come_set_out_seen : Array[Int]
   come_set_out_val : Array[Double]
   come_set_out_left : Array[Bool]
-  // per-node bitmask gating shown_bys / section_slots / words_edges lookups (Perf-85)
-  paint_map_bits : Array[Int]
   // O(1) hand_ends max tracking for Tree::hand_at_end / Tree::ways_end (Perf-86)
   hand_ends_arr : Array[Double]
   mut hand_ends_max : Double
@@ -165,9 +169,11 @@ fn perf_aux_new() -> PerfAux {
     ox_cache_flex_gen: -1,
     ox_cache_epoch: 1,
     ox_eval_ok: true,
-    ox_unplaced_epoch: [],
+    ox_unplaced_key: [],
+    ox_unplaced_ep: [],
     ox_unplaced_val: [],
-    ox_placed_epoch: [],
+    ox_placed_key: [],
+    ox_placed_ep: [],
     ox_placed_val: [],
     is_reused_slot: [],
     reused_root_epoch: 1,
@@ -193,7 +199,6 @@ fn perf_aux_new() -> PerfAux {
     come_set_out_seen: [],
     come_set_out_val: [],
     come_set_out_left: [],
-    paint_map_bits: [],
     hand_ends_arr: [],
     hand_ends_max: -1.0,
     drag_destination: Option::None,
@@ -242,10 +247,12 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.ox_cache_flex_gen = -1
   self.ox_cache_epoch = 1
   self.ox_eval_ok = true
-  self.ox_unplaced_epoch.clear()
-  self.ox_unplaced_val.clear()
-  self.ox_placed_epoch.clear()
-  self.ox_placed_val.clear()
+  self.ox_unplaced_key = []
+  self.ox_unplaced_ep = []
+  self.ox_unplaced_val = []
+  self.ox_placed_key = []
+  self.ox_placed_ep = []
+  self.ox_placed_val = []
   self.is_reused_slot.clear()
   self.reused_root_epoch = 1
   self.reused_root_seen.clear()
@@ -270,7 +277,6 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.come_set_out_seen.clear()
   self.come_set_out_val.clear()
   self.come_set_out_left.clear()
-  self.paint_map_bits.clear()
   self.hand_ends_arr.clear()
   self.hand_ends_max = -1.0
   self.drag_destination = Option::None
@@ -333,6 +339,12 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
 ///|
 fn Tree::perf_aux_clear(self : Tree) -> Unit {
   self.perf.reset()
+  // (the paint-map marks kept in its nodes let go with the rest: none read of a tree let go of)
+  for n in self.nodes {
+    if (n.draw_flags & node_paint_map_mask) != 0L {
+      n.draw_flags = n.draw_flags & node_paint_map_mask.lnot()
+    }
+  }
   self.perf.cleared = true
 }
 
@@ -379,6 +391,51 @@ fn ensure_ox_slot(epochs : Array[Int], vals : Array[Double], idx : Int) -> Unit 
     epochs.push(0)
     vals.push(0.0)
   }
+}
+
+///|
+// Tree::ox_eval's caches: slots each, a power of two (slot = index & ox_cache_mask)
+let ox_cache_size : Int = 512
+let ox_cache_mask : Int = 511
+
+///|
+/// Whether node `at`'s estimated origin unplaced is kept for `epoch` (read it with ox_unplaced_val[at & ox_cache_mask]).
+fn PerfAux::ox_unplaced_has(self : PerfAux, at : Int, epoch : Int) -> Bool {
+  let slot = at & ox_cache_mask
+  self.ox_unplaced_ep.length() > 0 && self.ox_unplaced_ep[slot] == epoch && self.ox_unplaced_key[slot] == at
+}
+
+///|
+fn PerfAux::ox_unplaced_put(self : PerfAux, at : Int, epoch : Int, v : Double) -> Unit {
+  if self.ox_unplaced_ep.length() == 0 {
+    self.ox_unplaced_key = FixedArray::make(ox_cache_size, -1)
+    self.ox_unplaced_ep = FixedArray::make(ox_cache_size, 0)
+    self.ox_unplaced_val = FixedArray::make(ox_cache_size, 0.0)
+  }
+  let slot = at & ox_cache_mask
+  { self.ox_unplaced_key[slot] = at }
+  { self.ox_unplaced_ep[slot] = epoch }
+  { self.ox_unplaced_val[slot] = v }
+}
+
+///|
+/// Whether placed node `at`'s origin is kept for `epoch` (read it with ox_placed_val[at & ox_cache_mask]).
+fn PerfAux::ox_placed_has(self : PerfAux, at : Int, epoch : Int) -> Bool {
+  let slot = at & ox_cache_mask
+  self.ox_placed_ep.length() > 0 && self.ox_placed_ep[slot] == epoch && self.ox_placed_key[slot] == at
+}
+
+///|
+fn PerfAux::ox_placed_put(self : PerfAux, at : Int, epoch : Int, v : Double) -> Unit {
+  if self.ox_placed_ep.length() == 0 {
+    self.ox_placed_key = FixedArray::make(ox_cache_size, -1)
+    self.ox_placed_ep = FixedArray::make(ox_cache_size, 0)
+    self.ox_placed_val = FixedArray::make(ox_cache_size, 0.0)
+  }
+  let slot = at & ox_cache_mask
+  { self.ox_placed_key[slot] = at }
+  { self.ox_placed_ep[slot] = epoch }
+  { self.ox_placed_val[slot] = v }
 }
 
 ///|
@@ -518,7 +575,7 @@ fn next_epoch(cur : Int, stamps : Array[Int]) -> Int {
 
 ///|
 /// Advance a positive monotonic epoch stamp backed by two parallel stamp arrays.
-fn next_epoch_pair(cur : Int, stamps_a : Array[Int], stamps_b : Array[Int]) -> Int {
+fn next_epoch_pair(cur : Int, stamps_a : FixedArray[Int], stamps_b : FixedArray[Int]) -> Int {
   if cur >= 2147483647 || cur < 0 {
     for let mut i = 0; i < stamps_a.length(); i = i + 1 {
       { stamps_a[i] = 0 }
@@ -598,9 +655,6 @@ fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
       if at < aux.reused_root_seen.length() {
         { aux.reused_root_seen[at] = 0 }
       }
-      if at < aux.paint_map_bits.length() {
-        { aux.paint_map_bits[at] = 0 }
-      }
       aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
       aux.ox_rev = aux.ox_rev + 1
       aux.comes_rev = aux.comes_rev + 1
@@ -661,38 +715,28 @@ let paint_map_clip_out : Int = 4096
 let paint_map_gradient : Int = 8192
 let paint_map_inset_shadows : Int = 16384
 let paint_map_scroll_rows : Int = 32768
-let empty_paint_bits : Array[Int] = []
+// (the two a holder is asked of as its draw_flags are: Tree::node_paint_flags_fast)
+let node_paint_scroll_rows : Int64 = paint_map_scroll_rows.to_int64() << node_paint_map_shift
+let node_paint_scroll_held : Int64 = paint_map_scroll_held.to_int64() << node_paint_map_shift
 
 ///|
+// (kept in each node's draw_flags, bits 38..53: Node::paint_map_bits)
 fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
-  if at < 0 {
-    return
+  if at >= 0 && at < self.nodes.length() {
+    self.nodes[at].paint_map_set(bit)
   }
-  let aux = self.perf_aux()
-  ensure_int_slot(aux.paint_map_bits, at)
-  { aux.paint_map_bits[at] = aux.paint_map_bits[at] | bit }
 }
 
 ///|
 fn Tree::paint_map_clear(self : Tree, at : Int, bit : Int) -> Unit {
-  match self.perf_aux_opt() {
-    Some(aux) if at >= 0 && at < aux.paint_map_bits.length() => {
-      let cur = aux.paint_map_bits[at]
-      if (cur & bit) != 0 {
-        { aux.paint_map_bits[at] = cur ^ bit }
-      }
-    }
-    _ => ()
+  if at >= 0 && at < self.nodes.length() {
+    self.nodes[at].paint_map_clear(bit)
   }
 }
 
 ///|
 fn Tree::paint_map_has(self : Tree, at : Int, bit : Int) -> Bool {
-  match self.perf_aux_opt() {
-    Some(aux) if at >= 0 && at < aux.paint_map_bits.length() =>
-    (aux.paint_map_bits[at] & bit) != 0
-    _ => false
-  }
+  at >= 0 && at < self.nodes.length() && self.nodes[at].paint_map_has(bit)
 }
 
 ///|
@@ -741,9 +785,9 @@ fn Tree::ox_eval_placed(self : Tree, aux : PerfAux, epoch : Int, start : Int) ->
     aux.ox_eval_ok = true
     return 0.0
   }
-  if cur < aux.ox_placed_epoch.length() && aux.ox_placed_epoch[cur] == epoch {
+  if aux.ox_placed_has(cur, epoch) {
     aux.ox_eval_ok = true
-    return aux.ox_placed_val[cur]
+    return aux.ox_placed_val[cur & ox_cache_mask]
   }
   let m = self.nodes[cur]
   let mut self_x = m.lx
@@ -757,9 +801,7 @@ fn Tree::ox_eval_placed(self : Tree, aux : PerfAux, epoch : Int, start : Int) ->
   let ok = cacheable && aux.ox_eval_ok
   aux.ox_eval_ok = ok
   if ok {
-    ensure_ox_slot(aux.ox_placed_epoch, aux.ox_placed_val, cur)
-    { aux.ox_placed_epoch[cur] = epoch }
-    { aux.ox_placed_val[cur] = total }
+    aux.ox_placed_put(cur, epoch, total)
   }
   total
 }
@@ -771,9 +813,9 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     aux.ox_eval_ok = true
     return 0.0
   }
-  if at < aux.ox_unplaced_epoch.length() && aux.ox_unplaced_epoch[at] == epoch {
+  if aux.ox_unplaced_has(at, epoch) {
     aux.ox_eval_ok = true
-    return aux.ox_unplaced_val[at]
+    return aux.ox_unplaced_val[at & ox_cache_mask]
   }
   let n = self.nodes[at]
   if n.placed() {
@@ -788,12 +830,8 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     let ok = cacheable && aux.ox_eval_ok
     aux.ox_eval_ok = ok
     if ok {
-      ensure_ox_slot(aux.ox_unplaced_epoch, aux.ox_unplaced_val, at)
-      { aux.ox_unplaced_epoch[at] = epoch }
-      { aux.ox_unplaced_val[at] = total }
-      ensure_ox_slot(aux.ox_placed_epoch, aux.ox_placed_val, at)
-      { aux.ox_placed_epoch[at] = epoch }
-      { aux.ox_placed_val[at] = total }
+      aux.ox_unplaced_put(at, epoch, total)
+      aux.ox_placed_put(at, epoch, total)
     }
     return total
   }
@@ -807,9 +845,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     cur = self.nodes[cur].parent
   }
   if cur < 0 || cur >= len {
-    ensure_ox_slot(aux.ox_unplaced_epoch, aux.ox_unplaced_val, at)
-    { aux.ox_unplaced_epoch[at] = epoch }
-    { aux.ox_unplaced_val[at] = x }
+    aux.ox_unplaced_put(at, epoch, x)
     aux.ox_eval_ok = true
     return x
   }
@@ -832,9 +868,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
   let anc_x = self.ox_eval(aux, epoch, cur)
   let total = x + anc_x
   if aux.ox_eval_ok {
-    ensure_ox_slot(aux.ox_unplaced_epoch, aux.ox_unplaced_val, at)
-    { aux.ox_unplaced_epoch[at] = epoch }
-    { aux.ox_unplaced_val[at] = total }
+    aux.ox_unplaced_put(at, epoch, total)
   }
   total
 }
@@ -849,7 +883,7 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
   aux.ox_cache_places_rev != self.places_rev ||
   aux.ox_cache_draws_rev != self.draws_rev ||
   aux.ox_cache_flex_gen != flex_gen {
-    aux.ox_cache_epoch = next_epoch_pair(aux.ox_cache_epoch, aux.ox_unplaced_epoch, aux.ox_placed_epoch)
+    aux.ox_cache_epoch = next_epoch_pair(aux.ox_cache_epoch, aux.ox_unplaced_ep, aux.ox_placed_ep)
     aux.ox_cache_rev = aux.ox_rev
     aux.ox_cache_places_rev = self.places_rev
     aux.ox_cache_draws_rev = self.draws_rev
@@ -927,15 +961,6 @@ fn Tree::hand_ends_max(self : Tree) -> Double {
 }
 
 ///|
-// Perf-87 fused paint_map_bits fetch and per-node PAINT_* bitmask computation
-fn Tree::paint_map_bits_arr(self : Tree) -> Array[Int] {
-  match self.perf_aux_opt() {
-    Some(aux) => aux.paint_map_bits
-    Option::None => empty_paint_bits
-  }
-}
-
-///|
 fn Tree::node_paint_flags_fast(
   self : Tree,
   at : Int,
@@ -943,8 +968,6 @@ fn Tree::node_paint_flags_fast(
   n : Node,
   look : Look,
   map_bits : Int,
-  paint_bits : Array[Int],
-  paint_bits_len : Int,
   flying : Bool,
 ) -> Int {
   let mut flags = 0
@@ -1018,13 +1041,14 @@ fn Tree::node_paint_flags_fast(
       if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
-    } else if !is_scroll_rows_box && holder_at < paint_bits_len {
-      let hb = paint_bits[holder_at]
-      if (hb & paint_map_scroll_rows) != 0 {
+    } else if !is_scroll_rows_box {
+      let nodes = self.nodes
+      let hn = nodes[holder_at]
+      let hb = hn.draw_flags
+      if (hb & node_paint_scroll_rows) != 0L {
         flags = flags | PAINT_RIDES_SCROLL
-      } else if (hb & paint_map_scroll_held) != 0 {
-        let nodes = self.nodes
-        let s = nodes[holder_at].parent
+      } else if (hb & node_paint_scroll_held) != 0L {
+        let s = hn.parent
         if s >= 0 && nodes[s].scroll_held() == holder_at {
           flags = flags | PAINT_RIDES_SCROLL
         }
@@ -1052,22 +1076,22 @@ fn Tree::node_paint_flags_fast(
         if at > 0 && !n.slot() && (n.input.bit(input_over_all) || n.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
-      } else if !is_scroll_rows_box && p > 0 && p < paint_bits_len {
-        let hpb = paint_bits[p]
-        if (hpb & paint_map_scroll_rows) != 0 {
+      } else if !is_scroll_rows_box && p > 0 {
+        let hpb = pn.draw_flags
+        if (hpb & node_paint_scroll_rows) != 0L {
           flags = flags | PAINT_RIDES_SCROLL
-        } else if (hpb & paint_map_scroll_held) != 0 {
+        } else if (hpb & node_paint_scroll_held) != 0L {
           let s = pn.parent
           if s >= 0 && nodes[s].scroll_held() == p {
             flags = flags | PAINT_RIDES_SCROLL
           }
         }
       }
-    } else if !is_scroll_rows_box && p < paint_bits_len {
-      let hpb = paint_bits[p]
-      if (hpb & paint_map_scroll_rows) != 0 {
+    } else if !is_scroll_rows_box {
+      let hpb = pn.draw_flags
+      if (hpb & node_paint_scroll_rows) != 0L {
         flags = flags | PAINT_RIDES_SCROLL
-      } else if (hpb & paint_map_scroll_held) != 0 {
+      } else if (hpb & node_paint_scroll_held) != 0L {
         let s = pn.parent
         if s >= 0 && nodes[s].scroll_held() == p {
           flags = flags | PAINT_RIDES_SCROLL
@@ -1084,9 +1108,6 @@ fn Tree::node_paint_flags(
   at : Int,
   n : Node,
   look : Look,
-  paint_bits : Array[Int],
-  paint_bits_len : Int,
 ) -> Int {
-  let map_bits = if at < paint_bits_len { paint_bits[at] } else { 0 }
-  self.node_paint_flags_fast(at, -1, n, look, map_bits, paint_bits, paint_bits_len, self.flights.length() > 0)
+  self.node_paint_flags_fast(at, -1, n, look, n.paint_map_bits(), self.flights.length() > 0)
 }

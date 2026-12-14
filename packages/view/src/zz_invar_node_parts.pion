@@ -87,10 +87,15 @@ let node_min_w_said_mask : Int64 = 3L << node_min_w_said_shift
 // (max_w_said: 1 Some(None), 2 Some(Some(0.0)))
 let node_max_w_said_shift : Int = 36
 let node_max_w_said_mask : Int64 = 3L << node_max_w_said_shift
+// Its paint-map marks (bits 38..53: the 16 paint_map_* bits of perf_aux.pion, shown_by .. scroll_rows), read by the
+// draw walk from the word it already holds, none kept per index beside the node. Held: let go with the node
+// (Node::let_go_held), none of them on an index made again (Tree::made).
+let node_paint_map_shift : Int = 38
+let node_paint_map_mask : Int64 = 0xFFFFL << node_paint_map_shift
 let node_held_flags : Int64 = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
 node_no_box | node_spare_hidden | node_structure_over | node_shrink_said_mask | node_min_w_said_mask |
-node_max_w_said_mask
+node_max_w_said_mask | node_paint_map_mask
 let content_flags : Int64 = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3L << content_clips_way_shift) | content_cached
 
@@ -100,6 +105,27 @@ fn Node::draw_flag(self : Node, flag : Int64) -> Bool {
 
 fn Node::set_draw_flag(self : Node, flag : Int64, value : Bool) -> Unit {
   self.draw_flags = if value { self.draw_flags | flag } else { self.draw_flags & flag.lnot() }
+}
+
+///|
+/// Its paint-map marks (paint_map_* of perf_aux.pion) as one Int.
+fn Node::paint_map_bits(self : Node) -> Int {
+  ((self.draw_flags >> node_paint_map_shift) & 0xFFFFL).to_int()
+}
+
+///|
+fn Node::paint_map_has(self : Node, bit : Int) -> Bool {
+  (self.draw_flags & ((bit.to_int64() & 0xFFFFL) << node_paint_map_shift)) != 0L
+}
+
+///|
+fn Node::paint_map_set(self : Node, bit : Int) -> Unit {
+  self.draw_flags = self.draw_flags | ((bit.to_int64() & 0xFFFFL) << node_paint_map_shift)
+}
+
+///|
+fn Node::paint_map_clear(self : Node, bit : Int) -> Unit {
+  self.draw_flags = self.draw_flags & ((bit.to_int64() & 0xFFFFL) << node_paint_map_shift).lnot()
 }
 
 ///|

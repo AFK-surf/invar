@@ -1,0 +1,262 @@
+import "collections"
+// The paint-map marks kept in each node's draw_flags (bits 38..53), Tree::ox_eval's bounded direct-mapped caches,
+// and a frame's lists of nodes handed over or let go of once they grew past what a frame that changes a few needs.
+
+import "signals"
+
+fn pat_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf_aux_trim_test: " + msg)
+  }
+}
+
+let pat_all_paint_bits : Array[Int] = [
+  paint_map_shown_by, paint_map_section_slot, paint_map_words_edge, paint_map_scroll_held, paint_map_sticky,
+  paint_map_sec_sticky, paint_map_reveal, paint_map_magnifies, paint_map_cut_across, paint_map_notch,
+  paint_map_shadow_out, paint_map_edge_dashed, paint_map_clip_out, paint_map_gradient, paint_map_inset_shadows,
+  paint_map_scroll_rows,
+]
+
+test "perf_aux_trim: 16 paint-map marks live in draw_flags bits 38..53, none crossing bits 0..37" {
+  pat_check(pat_all_paint_bits.length() == 16, "sixteen paint-map marks")
+  for i, b in pat_all_paint_bits {
+    pat_check(b == 1 << i, "paint-map mark \{i} is bit \{i}")
+  }
+  pat_check(node_paint_map_mask == 0xFFFFL << 38, "mask is bits 38..53")
+  pat_check((node_paint_map_mask & ((1L << 38) - 1L)) == 0L, "no mark in bits 0..37")
+  pat_check((node_paint_map_mask & (node_shrink_said_mask | node_min_w_said_mask | node_max_w_said_mask)) == 0L,
+    "clear of the said widths")
+  pat_check((node_paint_map_mask & content_flags) == 0L, "clear of content's flags")
+  pat_check((node_paint_map_mask & node_held_flags) == node_paint_map_mask, "held: let go with the node")
+  let box_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let root_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root) {
+    root_ref.v = Some(root)
+    root.box(fn(b) { box_ref.v = Some(b) }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let b = collections::opt_unwrap(box_ref.v)
+  let n = tree.nodes[b.at]
+  let low = n.draw_flags & ((1L << 38) - 1L)
+  let high = n.draw_flags & (0xFFFFFFFFFFFFFFFFL << 54)
+  for i, bit in pat_all_paint_bits {
+    pat_check(!tree.paint_map_has(b.at, bit), "mark \{i} clear at first")
+    tree.paint_map_set(b.at, bit)
+    pat_check(tree.paint_map_has(b.at, bit), "mark \{i} set")
+    pat_check(n.paint_map_bits() == (1 << (i + 1)) - 1, "marks 0..\{i} read back as one")
+    pat_check((n.draw_flags & ((1L << 38) - 1L)) == low, "bits 0..37 untouched by mark \{i}")
+    pat_check((n.draw_flags & (0xFFFFFFFFFFFFFFFFL << 54)) == high, "bits 54.. untouched by mark \{i}")
+  }
+  for i, bit in pat_all_paint_bits {
+    tree.paint_map_clear(b.at, bit)
+    pat_check(!tree.paint_map_has(b.at, bit), "mark \{i} cleared")
+    pat_check((n.draw_flags & ((1L << 38) - 1L)) == low, "bits 0..37 untouched clearing mark \{i}")
+  }
+  pat_check(n.paint_map_bits() == 0, "all cleared")
+  // (out of the tree's nodes: nothing written, none read)
+  tree.paint_map_set(-1, paint_map_sticky)
+  tree.paint_map_set(1 << 20, paint_map_sticky)
+  pat_check(!tree.paint_map_has(-1, paint_map_sticky) && !tree.paint_map_has(1 << 20, paint_map_sticky), "out of range")
+  // (let go: its marks with it; its index made again: none)
+  tree.paint_map_set(b.at, paint_map_gradient | paint_map_scroll_rows)
+  let at = b.at
+  b.let_go()
+  pat_check(tree.nodes[at].paint_map_bits() == 0, "let go: marks cleared")
+  let root = collections::opt_unwrap(root_ref.v)
+  let again = root.box(fn(_) { () })
+  pat_check(again.at == at, "index made again")
+  pat_check(tree.nodes[at].paint_map_bits() == 0, "made again: none")
+  tree.paint_map_set(again.at, paint_map_clip_out)
+  // (the tree let go of: none read)
+  tree.dispose()
+  pat_check(!tree.paint_map_has(again.at, paint_map_clip_out), "disposed: none")
+}
+
+test "perf_aux_trim: the walk's paint flags read from draw_flags match paint_flags_of" {
+  let scroll = Scroll::new()
+  let sticky_on = signals::signal(Some(0.0))
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.width(Is(Some(240.0))).height(Is(Some(200.0)))
+      col.scrolls(scroll, fn(s) {
+        for i in 0..<20 {
+          s.box(fn(row) {
+            row.width(Is(Some(240.0))).height(Is(Some(30.0)))
+            if i == 3 {
+              row.sticky(By(fn() { sticky_on.get() })) |> ignore
+            }
+            if i % 2 == 0 {
+              row.words_edge(Is((1.0, 0xFF0000FFL))) |> ignore
+            }
+            row.words(Is("row \{i}")) |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(240.0)
+  scroll.put(60.0)
+  tree.at(16.0)
+  tree.laid_out(240.0)
+  let mismatches = signals::ref_new(0)
+  let seen = signals::ref_new(0)
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
+    seen.v += 1
+    if pflags != tree.paint_flags_of(c.id) {
+      mismatches.v += 1
+    }
+    false
+  })
+  pat_check(seen.v > 0, "walked something")
+  pat_check(mismatches.v == 0, "node_paint_flags_fast == paint_flags_of on every node")
+  tree.dispose()
+}
+
+test "perf_aux_trim: ox caches made as first written, 512 slots, evicting by index and let go of on reset" {
+  let child_at = signals::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    root.padding(Live::Is((17.0, 17.0, 17.0, 17.0)))
+    root.box(fn(c : View) {
+      child_at.v = c.at
+      c.width(Live::Is(Some(20.0))).height(Live::Is(Some(10.0))) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let aux = tree.perf_aux()
+  aux.reset()
+  pat_check(aux.ox_unplaced_ep.length() == 0 && aux.ox_placed_ep.length() == 0, "none till written")
+  pat_check(aux.ox_unplaced_key.length() == 0 && aux.ox_placed_val.length() == 0, "none till written (key, val)")
+  let at = child_at.v
+  let ox = tree.estimate_origin_x_with_aux(aux, at)
+  pat_check((ox - 17.0).abs() < 1.0e-5, "estimated origin 17, got \{ox}")
+  pat_check(aux.ox_unplaced_ep.length() == ox_cache_size, "unplaced made at 512")
+  pat_check(aux.ox_placed_key.length() == ox_cache_size, "placed made at 512")
+  let ep = aux.ox_cache_epoch
+  pat_check(aux.ox_unplaced_has(at, ep), "hit after written")
+  pat_check(tree.estimate_origin_x_with_aux(aux, at) == ox, "hit returns the same")
+  // (two indices of one slot: the later written evicts the earlier, each read back only as itself)
+  let a = 5
+  let b = 5 + ox_cache_size
+  aux.ox_unplaced_put(a, ep, 1.5)
+  pat_check(aux.ox_unplaced_has(a, ep) && aux.ox_unplaced_val[a & ox_cache_mask] == 1.5, "a kept")
+  pat_check(!aux.ox_unplaced_has(b, ep), "b not taken for a")
+  aux.ox_unplaced_put(b, ep, 2.5)
+  pat_check(aux.ox_unplaced_has(b, ep) && aux.ox_unplaced_val[b & ox_cache_mask] == 2.5, "b kept")
+  pat_check(!aux.ox_unplaced_has(a, ep), "a evicted by b")
+  aux.ox_placed_put(a, ep, 3.5)
+  aux.ox_placed_put(b, ep, 4.5)
+  pat_check(!aux.ox_placed_has(a, ep) && aux.ox_placed_has(b, ep), "placed evicts by index too")
+  pat_check(!aux.ox_unplaced_has(b, ep + 1), "another epoch: none")
+  // (epoch rollover: INT_MAX -> 1, every stamp cleared)
+  aux.ox_cache_epoch = 2147483647
+  aux.ox_unplaced_put(at, 1, 0.0)
+  aux.ox_placed_put(at, 1, 0.0)
+  aux.ox_rev = aux.ox_cache_rev + 1
+  let ox2 = tree.estimate_origin_x_with_aux(aux, at)
+  pat_check(aux.ox_cache_epoch == 1, "rolled over to 1, got \{aux.ox_cache_epoch}")
+  pat_check((ox2 - 17.0).abs() < 1.0e-5, "estimated again after rollover, got \{ox2}")
+  aux.reset()
+  pat_check(aux.ox_unplaced_ep.length() == 0 && aux.ox_placed_ep.length() == 0, "reset lets them go")
+  pat_check(aux.ox_unplaced_val.length() == 0 && aux.ox_placed_key.length() == 0, "reset lets them go (val, key)")
+  tree.dispose()
+}
+
+test "perf_aux_trim: take_changed / take_removed hand over what was kept, none shared after" {
+  let w = signals::signal(10.0)
+  let on = signals::signal(true)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) { b.words(Live::By(fn() { "w \{w.get()}" })) |> ignore }) |> ignore
+    root.show(fn() { on.get() }, fn(s) { s.words(Live::Is("shown")) |> ignore }, at_once=true)
+  })
+  tree.take_changed() |> ignore
+  tree.take_removed() |> ignore
+  tree.laid_out(200.0)
+  let first = tree.take_changed()
+  pat_check(first.length() > 0, "first frame's made again handed over")
+  let n_first = first.length()
+  pat_check(tree.take_changed().length() == 0, "taken: none left")
+  w.set(20.0)
+  tree.laid_out(200.0)
+  let second = tree.take_changed()
+  pat_check(second.length() > 0, "a change handed over")
+  pat_check(first.length() == n_first, "the first handed over is not written by the next")
+  second.push(NodeId::{ at: 9999, gen: 0 })
+  w.set(30.0)
+  tree.laid_out(200.0)
+  let third = tree.take_changed()
+  pat_check(!collections::arr_iter(third).any(fn(id) { id.at == 9999 }), "what was handed over is not kept")
+  on.set(false)
+  tree.laid_out(200.0)
+  let removed = tree.take_removed()
+  pat_check(removed.length() > 0, "let go handed over")
+  let n_removed = removed.length()
+  pat_check(tree.take_removed().length() == 0, "taken: none left")
+  on.set(true)
+  tree.laid_out(200.0)
+  on.set(false)
+  tree.laid_out(200.0)
+  pat_check(removed.length() == n_removed, "the first handed over is not written by the next")
+  pat_check(tree.take_removed().length() > 0, "the next let go handed over on its own")
+  tree.dispose()
+}
+
+test "perf_aux_trim: a big mount's lists let go of as emptied, a small tree's kept" {
+  let on = signals::signal(true)
+  let w = signals::signal(10.0)
+  let big = Tree::new(fn(root) {
+    root.box(fn(list) {
+      list.show(fn() { on.get() }, fn(s) {
+        for _ in 0..<1200 {
+          s.box(fn(r) { r.height(Live::Is(Some(2.0))) |> ignore }) |> ignore
+        }
+      }, at_once=true)
+    })
+    |> ignore
+    root.box(fn(b) { b.width(Live::By(fn() { Some(w.get()) })).height(Live::Is(Some(4.0))) |> ignore }) |> ignore
+  })
+  big.frame(300.0, 300.0, now=0.0)
+  // (made whole: none of what an order made again from where it is reads made for it)
+  pat_check(big.order_was.length() == 0 && big.order_changed.length() == 0, "first order made whole: none by index")
+  big.frame(300.0, 300.0, now=16.0)
+  pat_check(big.changed.length() == 0 && big.composed.length() == 0, "first frame's lists emptied")
+  // (a run of more than 1024 made again from where it is: let go of once put in its place)
+  on.set(false)
+  big.frame(300.0, 300.0, now=32.0)
+  on.set(true)
+  big.frame(300.0, 300.0, now=48.0)
+  pat_check(big.order_new.length() == 0 && big.order_new_holder.length() == 0 && big.order_new_end.length() == 0,
+    "a run longer than 1024 let go of")
+  big.dispose()
+  pat_check(clear_or_trim_ids([NodeId::{ at: 1, gen: 0 }]).length() == 0, "a short list emptied")
+  let kept : Array[NodeId] = [NodeId::{ at: 1, gen: 0 }]
+  let back = clear_or_trim_ids(kept)
+  kept.push(NodeId::{ at: 2, gen: 0 })
+  pat_check(back.length() == 1, "a short list emptied and kept as itself")
+  let long : Array[NodeId] = []
+  for i in 0..<1025 {
+    long.push(NodeId::{ at: i, gen: 0 })
+  }
+  let fresh = clear_or_trim_ids(long)
+  fresh.push(NodeId::{ at: 7, gen: 0 })
+  pat_check(long.length() == 1025 && fresh.length() == 1, "a long list let go of, a new one in its place")
+  // (a small tree: its lists kept as they are, frame to frame)
+  let small = Tree::new(fn(root) {
+    for _ in 0..<8 {
+      root.box(fn(b) { b.width(Live::By(fn() { Some(w.get()) })).height(Live::Is(Some(4.0))) |> ignore }) |> ignore
+    }
+  })
+  small.frame(300.0, 300.0, now=0.0)
+  w.set(11.0)
+  small.frame(300.0, 300.0, now=16.0)
+  let changed_was = small.changed
+  let composed_was = small.composed
+  w.set(12.0)
+  small.frame(300.0, 300.0, now=32.0)
+  pat_check(physical_equal(small.changed, changed_was), "small tree: changed kept as itself")
+  pat_check(physical_equal(small.composed, composed_was), "small tree: composed kept as itself")
+  small.dispose()
+}
