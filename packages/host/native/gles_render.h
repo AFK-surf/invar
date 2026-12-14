@@ -11117,17 +11117,18 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   int top = vy0 + vhp;
   float sx = cur_w > 0.0 ? (float)fb_w / (float)cur_w : (float)cur_scale;
   float sy = cur_h > 0.0 ? (float)vhp / (float)cur_h : (float)cur_scale;
-  // Parts that meet none of each other, in a frame with no lens and no blur layer (which cut what they draw to a part
-  // of their own), drawn in one go: each run of instances into each part before the next run (cuts), so a capture
-  // made in one part finds the others drawn as far as it too, and the captures it looks ahead to there are made with
-  // it (capture's lookahead, chain_draw_into_lv0); each pixel in one part alone, drawn what it was drawn one part
-  // after another. Else each part on its own, one after another.
+  // Parts that meet none of each other, in a frame with no blur layer (which cuts what it draws to a part of its own),
+  // drawn in one go: each run of instances into each part before the next run (cuts), so a capture made in one part
+  // finds the others drawn as far as it too, and the captures it looks ahead to there are made with it (capture's
+  // lookahead, chain_draw_into_lv0); a lens drawn into its levels and blurred once, put into each part it is not
+  // culled from; each pixel in one part alone, drawn what it was drawn one part after another. Else each part on its
+  // own, one after another.
   // (parts that meet only along an end of one of them, a scroll bar's strip and the bands it reaches into, cut so as
   // to meet none: rects_part_disjoint)
   int sync = is_partial && n_rects > 1 && n_rects <= MB_PARTS && !rects_sync_off;
   for (int32_t i = 0; sync && i < pieces; i++) {
     int k = (int)(fbuf[(size_t)i * MB_INST + 5] + 0.5f);
-    if (k == 8 || k == 14 || k == 15) sync = 0;
+    if (k == 14 || k == 15) sync = 0;
   }
   int sync_n = n_rects;
   if (sync) {
@@ -11465,38 +11466,46 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (ph < 1) ph = 1;
         if (pw > max_w) pw = max_w;
         if (ph > max_h) ph = max_h;
-        // (a lens wholly outside the part drawn: not drawn, its children neither)
+        // (a lens wholly outside the part drawn: not drawn, its children neither; parts drawn at once (sync): put
+        // only into those it is not culled from, each told as it is told drawn on its own, drawn and blurred once if
+        // any; lens_parts, bit i part i)
+        unsigned lens_parts = (1u << parts_n) - 1u;
         if (cut_on && hb[32] == 0.0f) {
           int lx0 = (int)floorf(ox * sx) - 2;
           int ly0 = (int)floorf(oy * sy) - 2;
           int lx1 = (int)ceilf((ox + (float)pw / sc_f) * sx) + 2;
           int ly1 = (int)ceilf((oy + (float)ph / sc_f) * sy) + 2;
-          int rx0 = cut[0], rx1 = cut[0] + cut[2], ry0 = top - (cut[1] + cut[3]), ry1 = top - cut[1];
-          int can_cull = lx1 <= rx0 || lx0 >= rx1 || ly1 <= ry0 || ly0 >= ry1;
-          // (but not when adaptive ink or bare adaptive words after it, before the next glass, can reach the part: a
-          // lens drawn leaves its backdrop's map (gmap, guvc) set, which they read, as the frame drawn whole has them;
-          // past a blur layer, whose part differs, kept as well: apple_render.m's guard, #824)
-          int cut_changed = 0;
-          for (int32_t j = start + 1 + child_n; can_cull && j < pieces; j++) {
-            const float *jb = fbuf + (size_t)j * MB_INST;
-            int jk = (int)(jb[5] + 0.5f);
-            if ((int)jb[20] < 0) break;
-            if (jk == 8) {
-              int32_t cn = (int32_t)(jb[12] + 0.5f);
-              if (cn < 0) cn = 0;
-              if (j + 1 + cn > pieces) cn = pieces - j - 1;
-              j += cn;
-              continue;
+          lens_parts = 0u;
+          for (int ri = 0; ri < parts_n; ri++) {
+            const int *pc = sync ? cuts[ri] : cut;
+            int rx0 = pc[0], rx1 = pc[0] + pc[2], ry0 = top - (pc[1] + pc[3]), ry1 = top - pc[1];
+            int can_cull = lx1 <= rx0 || lx0 >= rx1 || ly1 <= ry0 || ly0 >= ry1;
+            // (but not when adaptive ink or bare adaptive words after it, before the next glass, can reach the part: a
+            // lens drawn leaves its backdrop's map (gmap, guvc) set, which they read, as the frame drawn whole has them;
+            // past a blur layer, whose part differs, kept as well: apple_render.m's guard, #824)
+            int cut_changed = 0;
+            for (int32_t j = start + 1 + child_n; can_cull && j < pieces; j++) {
+              const float *jb = fbuf + (size_t)j * MB_INST;
+              int jk = (int)(jb[5] + 0.5f);
+              if ((int)jb[20] < 0) break;
+              if (jk == 8) {
+                int32_t cn = (int32_t)(jb[12] + 0.5f);
+                if (cn < 0) cn = 0;
+                if (j + 1 + cn > pieces) cn = pieces - j - 1;
+                j += cn;
+                continue;
+              }
+              if (jk == 14 || jk == 15) {
+                cut_changed = 1;
+                continue;
+              }
+              if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11 || jk == 18) && jb[23] != 0.0f)) &&
+                  (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
+                can_cull = 0;
             }
-            if (jk == 14 || jk == 15) {
-              cut_changed = 1;
-              continue;
-            }
-            if ((jk == 7 || ((jk == 0 || jk == 1 || jk == 3 || jk == 10 || jk == 11 || jk == 18) && jb[23] != 0.0f)) &&
-                (cut_changed || inst_in_px_rect(jb, sx, sy, rx0, ry0, rx1, ry1)))
-              can_cull = 0;
+            if (!can_cull) lens_parts |= 1u << ri;
           }
-          if (can_cull) {
+          if (!lens_parts) {
             // (an image among its children with no texture yet: the frame is not kept as drawn whole, as when the
             // lens is drawn: apple_render.m's culled lens)
             for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
@@ -11597,7 +11606,18 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         guvc[0] = 0.5f / W; guvc[1] = 0.5f / H;
         guvc[2] = ((float)lw[lk] - 0.5f) / W; guvc[3] = ((float)lh[lk] - 0.5f) / H;
         main_state();
-        if (use_prog(MB_PROG_LENS)) draw_run(start, 1);
+        if (use_prog(MB_PROG_LENS)) {
+          if (!sync) {
+            draw_run(start, 1);
+          } else {
+            // (into each part drawn at once it reaches, as each drawn on its own: its levels drawn and blurred once)
+            for (int ri = 0; ri < parts_n; ri++) {
+              if (!(lens_parts & (1u << ri))) continue;
+              cut_to_part(ri);
+              draw_run(start, 1);
+            }
+          }
+        }
         bd_tex = prev_bd;
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);

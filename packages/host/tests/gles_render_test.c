@@ -1118,6 +1118,61 @@ static int parts_scene(float *sc, int dark, double tint, double bar_y) {
   return n;
 }
 
+// parts_scene with a content lens (kind 8, blur 2 pt, its two children drawn into its levels and blurred, the same
+// each frame) over it last, as a bottom bar's glass capsule: `variant` 0 in the middle of the page, out of the parts
+// 4f''' draws (the bands of rows 1 and 10, each closed over the capture of the glass it meets, and the scroll bar's
+// track); 1 on the right, across the lower part and the track; 2 as 1, turned (slots 32..35: never culled, so in all three); 3 as 1, an icon inked by what is
+// behind it (slot 23 below 0) after it, in the upper band, which keeps the lens drawn there too (its backdrop's map
+// read).
+static int lens_parts_scene(float *sc, int dark, double tint, double bar_y, int variant) {
+  const double W = 150.0, H = 300.0;
+  int n = parts_scene(sc, dark, tint, bar_y);
+  double lx = variant == 0 ? 30.0 : 96.0, ly = variant == 0 ? 120.0 : 190.0;
+  float *ln = sc + n++ * MB_INST;
+  rect_at(ln, lx, ly, 50, 40, 8, 1, 1, 1, 0, W, H);
+  ln[4] = 14.0;
+  ln[6] = 1.1;
+  ln[7] = 2.0;
+  ln[11] = 1.0;
+  ln[12] = 2.0;
+  ln[14] = 4.0;
+  if (variant == 2) {
+    ln[32] = 0.9659258f;
+    ln[33] = 0.2588190f;
+    ln[34] = (float)(lx + 25.0);
+    ln[35] = (float)(ly + 20.0);
+  }
+  rect_at(sc + n++ * MB_INST, lx + 4, ly + 6, 36, 14, 0, 0.9, 0.35, 0.15, 0, W, H);
+  sc[(n - 1) * MB_INST + 4] = 4.0;
+  rect_at(sc + n++ * MB_INST, lx + 18, ly + 24, 30, 10, 0, 0.1, 0.6, 0.3, 0, W, H);
+  if (variant == 3) {
+    double ink = dark ? 0.9 : 0.1;
+    float *ic = sc + n++ * MB_INST;
+    rect_at(ic, 60, 33, 12, 12, 0, ink, ink, ink, 0, W, H);
+    ic[4] = 3.0;
+    ic[21] = 66.0;
+    ic[22] = 39.0;
+    ic[23] = -12.0;
+  }
+  return n;
+}
+
+// Render passes of the frame just drawn as gs counts them (gl_bind_fb: one a change of stage, gs_stage_of), from
+// bind_log; and how many of them drew into a lens's levels (Pass 1, lens_lv[0]).
+static int bind_log_stage_passes(int *lens_pass1) {
+  int passes = 0, cur = -1;
+  *lens_pass1 = 0;
+  for (int i = 0; i < bind_log_n; i++) {
+    if (bind_log[i][0] == GL_READ_FRAMEBUFFER) continue;
+    GLuint fb = bind_log[i][1];
+    if (lens_lv[0].fb && fb == lens_lv[0].fb && (i == 0 || bind_log[i - 1][1] != fb)) (*lens_pass1)++;
+    int st = gs_stage_of(fb);
+    if (st != cur) passes++;
+    cur = st;
+  }
+  return passes;
+}
+
 typedef struct {
   int frames, fb_binds, fb_blits, resolves, blurs, batched, chained, status_checks, invalidates, draws, programs;
   int ops[PC_N][PO_N];
@@ -4262,6 +4317,78 @@ int main(void) {
       for (int i = 0; i < 4; i++) free(px[i]);
     }
     CHECK(chain_lv0_discards == 0);
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // 4f''') A content lens (kind 8: a bottom bar's glass capsule) in a chat drawn in parts as 4f''' (the rows under the
+  //         top bar and under the composer recoloured, the scroll bar moved: three parts): the parts drawn at once all
+  //         the same (rects_synced), the lens drawn into its levels and blurred once, put into each part it reaches
+  //         alone (lens_parts); the surface and both captures the same to the byte as the parts drawn one after
+  //         another (rects_sync_off), and the surface as the frame drawn whole. Out of every part (0), across two (1),
+  //         turned (2), with adaptive ink after it in a third (3). The render passes (as gs counts them) fewer.
+  {
+    static float lsc[64 * MB_INST];
+    for (int v = 0; v < 4; v++) {
+      int dark = v & 1;
+      unsigned char *px[2];
+      int synced[2], passes[2], pass1[2], tpasses[2], posts[2];
+      uint64_t blur1[2], blur2[2];
+      int fresh = 0;
+      for (int mode = 0; mode < 2; mode++) {
+        // (0: each part on its own; 1: at once)
+        glass_forget();
+        gl_adaptive_reset();
+        lookahead_force_off = 0;
+        rects_sync_off = mode == 0;
+        int pn = lens_parts_scene(lsc, dark, 0.3, 120.0, v);
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(lsc, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        gl_dirty_add(0, 0, 1, 1);
+        gl_present(lsc, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        CHECK(canvas_ok && canvas_fb);
+        pn = lens_parts_scene(lsc, dark, 0.8, 128.0, v);
+        gl_dirty_add(6, 29, 120, 20);
+        gl_dirty_add(6, 254, 120, 20);
+        gl_dirty_add(146, 40, 3, 230);
+        chat_stats st;
+        int b0 = blurs_made;
+        chat_stats_begin(canvas_fb);
+        rects_synced = 0;
+        bind_log_n = 0;
+        bind_log_on = 1;
+        gl_present(lsc, pn, dark ? 0.05 : 0.97, dark ? 0.05 : 0.97, dark ? 0.06 : 0.98);
+        bind_log_on = 0;
+        chat_stats_end(&st, 1, b0, 0.0);
+        synced[mode] = rects_synced;
+        passes[mode] = bind_log_stage_passes(&pass1[mode]);
+        tpasses[mode] = 0;
+        for (int c = 0; c < PC_N; c++)
+          for (int o = 0; o < PO_N; o++) tpasses[mode] += st.ops[c][o];
+        posts[mode] = st.post_draws[PC_OTHER];
+        px[mode] = pixels_of_fb(test_fb);
+        blur1[mode] = slot_blur_hash(-1);
+        blur2[mode] = slot_blur_hash(-2);
+        if (mode == 1) fresh = surface_as_fresh(test_fb);
+      }
+      rects_sync_off = 0;
+      int md = max_pixel_diff(px[0], px[1], px_bytes);
+      printf("gles_render_test: lens_parts variant=%d synced=%d,%d gs_passes=%d->%d (-%d, -%.1f%%) fb_passes=%d->%d "
+             "lens_pass1=%d->%d lens_posts=%d->%d max_diff=%d fresh=%d\n",
+             v, synced[0], synced[1], passes[0], passes[1], passes[0] - passes[1],
+             passes[0] > 0 ? 100.0 * (passes[0] - passes[1]) / passes[0] : 0.0, tpasses[0], tpasses[1], pass1[0],
+             pass1[1], posts[0], posts[1], md, fresh);
+      CHECK(synced[0] == 0 && synced[1] == 1);
+      CHECK(md == 0);
+      CHECK(fresh);
+      CHECK(blur1[1] == blur1[0] && blur2[1] == blur2[0]);
+      CHECK(blur1[0] != 0 && blur2[0] != 0);
+      CHECK(passes[1] < passes[0] && tpasses[1] < tpasses[0]);
+      // (the lens out of every part: not drawn either way; else drawn once at once, once a part it reaches on its own)
+      if (v == 0) CHECK(pass1[0] == 0 && pass1[1] == 0);
+      else CHECK(pass1[1] == 1 && pass1[0] == (v == 1 ? 2 : 3) && posts[1] * pass1[0] == posts[0]);
+      for (int i = 0; i < 2; i++) free(px[i]);
+    }
     CHECK(feedback_loops == 0);
     CHECK(glGetError() == GL_NO_ERROR);
   }
