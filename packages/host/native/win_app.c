@@ -2585,11 +2585,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOVE:
       win_occlusion_schedule_check();
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
+      if (h == hwnd && !sizing && render_ready && !IsIconic(h)) place_keep();
       break;
     case WM_SIZE:
       win_sync_scale(h);
       if (wp != SIZE_MINIMIZED) win_sync_panel(win_active, ws);
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
+      if (h == hwnd && !sizing && render_ready && (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED)) place_keep();
       if (win_active >= 0 && wp != SIZE_MINIMIZED && LOWORD(lp) > 0 && HIWORD(lp) > 0)
         mb_render_sync_own_hwnd(win_active, (int)LOWORD(lp), (int)HIWORD(lp));
       // (the first, put away minimized, restored from the taskbar: out again, as bring_back has it)
@@ -6280,7 +6282,7 @@ void mb_host_set_full_screen(int32_t on) {
     memset(&mi, 0, sizeof mi);
     mi.cbSize = sizeof mi;
     ws->saved_place.length = sizeof ws->saved_place;
-    if (!GetWindowPlacement(h, &ws->saved_place) ||
+    if ((!mb_win_place_capture(h, 0, NULL, &ws->saved_place) && !GetWindowPlacement(h, &ws->saved_place)) ||
         !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
       return;
     ws->saved_style = GetWindowLongPtrW(h, GWL_STYLE);
@@ -6509,7 +6511,7 @@ static int first_said_done(int after, int show) {
     else if (as == MB_SHOW_NORMAL && (show == SW_SHOWMAXIMIZED || show == SW_SHOWMINIMIZED || show == SW_MINIMIZE ||
                                       show == SW_MAXIMIZE))
       show = SW_SHOWNORMAL;
-    first_show_cmd = window_hidden && as != MB_SHOW_AS_PLACED ? show : 0;
+    first_show_cmd = window_hidden && (as != MB_SHOW_AS_PLACED || show == SW_SHOWMAXIMIZED) ? show : 0;
   }
   if (after) {
     free(first_tip);

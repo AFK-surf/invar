@@ -759,14 +759,97 @@ static void place_key(WCHAR *out, size_t cap) {
   out[cap - 1] = 0;
 }
 
-static void place_keep(void) {
-  if (!hwnd || !place_kept()) return;
-  WINDOWPLACEMENT p = {sizeof p};
-  if (!GetWindowPlacement(hwnd, &p)) return;
-  WCHAR key[256];
-  place_key(key, 256);
-  RegSetKeyValueW(HKEY_CURRENT_USER, key, L"WindowPlacement", REG_BINARY, &p, sizeof p);
+#include "win_place.h"
+
+static WINDOWPLACEMENT place_last;
+static int place_last_set;
+static SRWLOCK place_io_lock = SRWLOCK_INIT;
+static WINDOWPLACEMENT place_io_pending;
+static WCHAR place_io_key[256];
+static int place_io_dirty;
+static int place_io_running;
+static HANDLE place_io_thread;
+
+static DWORD WINAPI place_write_thread(LPVOID unused) {
+  (void)unused;
+  for (;;) {
+    WINDOWPLACEMENT snap;
+    WCHAR key[256];
+    AcquireSRWLockExclusive(&place_io_lock);
+    if (!place_io_dirty) {
+      place_io_running = 0;
+      ReleaseSRWLockExclusive(&place_io_lock);
+      return 0;
+    }
+    snap = place_io_pending;
+    wcscpy_s(key, 256, place_io_key);
+    place_io_dirty = 0;
+    ReleaseSRWLockExclusive(&place_io_lock);
+    RegSetKeyValueW(HKEY_CURRENT_USER, key, L"WindowPlacement", REG_BINARY, &snap, sizeof snap);
+  }
 }
+
+static void place_keep_mode(int sync) {
+  if (!hwnd || !place_kept()) return;
+  WINDOWPLACEMENT p;
+  int captured = mb_win_place_capture(hwnd, win_slots[0].full_screen, &win_slots[0].saved_place, &p);
+  if (captured && (!place_last_set || memcmp(&p, &place_last, sizeof p) != 0)) {
+    place_last = p;
+    place_last_set = 1;
+    WCHAR key[256];
+    place_key(key, 256);
+    AcquireSRWLockExclusive(&place_io_lock);
+    place_io_pending = p;
+    wcscpy_s(place_io_key, 256, key);
+    place_io_dirty = 1;
+    if (!sync && !place_io_running) {
+      if (place_io_thread) {
+        CloseHandle(place_io_thread);
+        place_io_thread = NULL;
+      }
+      place_io_running = 1;
+      HANDLE th = CreateThread(NULL, 0, place_write_thread, NULL, 0, NULL);
+      if (th) {
+        place_io_thread = th;
+      } else {
+        place_io_running = 0;
+      }
+    }
+    ReleaseSRWLockExclusive(&place_io_lock);
+  }
+  if (sync) {
+    HANDLE wait_th = NULL;
+    WINDOWPLACEMENT snap;
+    WCHAR key[256];
+    int write_now = 0;
+    AcquireSRWLockExclusive(&place_io_lock);
+    if (place_io_running && place_io_thread) {
+      wait_th = place_io_thread;
+    } else if (place_io_dirty) {
+      snap = place_io_pending;
+      wcscpy_s(key, 256, place_io_key);
+      place_io_dirty = 0;
+      write_now = 1;
+    }
+    ReleaseSRWLockExclusive(&place_io_lock);
+    if (wait_th) {
+      WaitForSingleObject(wait_th, 250);
+      AcquireSRWLockExclusive(&place_io_lock);
+      if (!place_io_running && place_io_dirty) {
+        snap = place_io_pending;
+        wcscpy_s(key, 256, place_io_key);
+        place_io_dirty = 0;
+        write_now = 1;
+      }
+      ReleaseSRWLockExclusive(&place_io_lock);
+    }
+    if (write_now)
+      RegSetKeyValueW(HKEY_CURRENT_USER, key, L"WindowPlacement", REG_BINARY, &snap, sizeof snap);
+  }
+}
+
+static void place_keep(void) { place_keep_mode(0); }
+static void place_flush_on_quit(void) { place_keep_mode(1); }
 
 // The kept placement put on the window, still hidden: how to show it (SW_SHOW where none was kept).
 static int place_put_back(void) {
@@ -778,17 +861,10 @@ static int place_put_back(void) {
   if (RegGetValueW(HKEY_CURRENT_USER, key, L"WindowPlacement", RRF_RT_REG_BINARY, NULL, &p, &n) != ERROR_SUCCESS ||
       n != sizeof p || p.length != sizeof p)
     return SW_SHOW;
-  RECT *r = &p.rcNormalPosition;
-  if (r->right - r->left < 100 || r->bottom - r->top < 100 || !MonitorFromRect(r, MONITOR_DEFAULTTONULL))
-    return SW_SHOW;
-  // (left minimized: opened as it was before, maximized where it was)
-  int max = p.showCmd == SW_SHOWMAXIMIZED || (p.showCmd == SW_SHOWMINIMIZED && (p.flags & WPF_RESTORETOMAXIMIZED));
-  p.showCmd = SW_HIDE;
-  p.flags = 0;
-  SetWindowPlacement(hwnd, &p);
-  // (again: the first may have moved it onto a screen of another scale, whose WM_DPICHANGED sized it by that scale)
-  SetWindowPlacement(hwnd, &p);
-  return max ? SW_SHOWMAXIMIZED : SW_SHOW;
+  if (!mb_win_place_valid_on_screen(&p)) return SW_SHOW;
+  place_last = p;
+  place_last_set = 1;
+  return mb_win_place_restore(hwnd, &p);
 }
 
 // ---- put away, brought back ----
@@ -1464,7 +1540,7 @@ static void win_quit_flush_stdio(void) { fflush(NULL); }
 static void win_quit_terminate(uint32_t code) { TerminateProcess(GetCurrentProcess(), (UINT)code); }
 
 static void win_quit_keep(void) {
-  place_keep();
+  place_flush_on_quit();
   roles_on_quit();
 }
 

@@ -12,20 +12,49 @@ static void window_for_client(RECT *r, UINT dpi, int inset) {
   if (inset) r->top = top;
 }
 
-static WCHAR role_path[MAX_PATH], role_dir[MAX_PATH];
+static WCHAR role_path[MAX_PATH], role_places_path[MAX_PATH], role_dir[MAX_PATH];
 static LONG role_stage_seq = 0;
-static void role_write(const MbRoleSizes *sizes) {
+
+typedef struct {
+  unsigned char key[32];
+  int32_t x, y;
+  int32_t valid;
+} MbWinRolePlaceEntry;
+
+typedef struct {
+  MbWinRolePlaceEntry entries[16];
+  unsigned char digest[32];
+} MbWinRolePlaces;
+
+static SRWLOCK role_places_lock = SRWLOCK_INIT;
+static MbWinRolePlaces role_places_pending;
+
+static void role_places_seal(MbWinRolePlaces *p) {
+  mb_sha256_2((const unsigned char *)"places-v1", 9, (const unsigned char *)p->entries, sizeof p->entries,
+              p->digest);
+}
+
+static int role_places_load(MbWinRolePlaces *out, MbWinRolePlaces *file) {
+  unsigned char saved[32];
+  memcpy(saved, file->digest, sizeof saved);
+  role_places_seal(file);
+  if (memcmp(saved, file->digest, sizeof saved)) return 0;
+  *out = *file;
+  return 1;
+}
+
+static void role_write_blob(const WCHAR *dest, const void *data, DWORD len) {
   WCHAR part[MAX_PATH];
   CreateDirectoryW(role_dir, NULL);
   HANDLE f = mb_keep_stage_open_w(role_dir, GetCurrentProcessId(),
                                   (int)(unsigned)InterlockedIncrement(&role_stage_seq), part, MAX_PATH);
   if (f == INVALID_HANDLE_VALUE) return;
   DWORD n = 0;
-  int ok = WriteFile(f, sizes, (DWORD)sizeof *sizes, &n, NULL) && n == sizeof *sizes;
+  int ok = WriteFile(f, data, len, &n, NULL) && n == len;
   int moved = 0;
   if (CloseHandle(f) && ok) {
     for (int attempt = 0; attempt < 6; attempt++) {
-      if (MoveFileExW(part, role_path, MOVEFILE_REPLACE_EXISTING)) {
+      if (MoveFileExW(part, dest, MOVEFILE_REPLACE_EXISTING)) {
         moved = 1;
         break;
       }
@@ -36,7 +65,40 @@ static void role_write(const MbRoleSizes *sizes) {
   }
   if (!moved) DeleteFileW(part);
 }
+
+static void role_write(const MbRoleSizes *sizes) {
+  role_write_blob(role_path, sizes, (DWORD)sizeof *sizes);
+  if (role_places_path[0]) {
+    MbWinRolePlaces snap;
+    AcquireSRWLockShared(&role_places_lock);
+    snap = role_places_pending;
+    ReleaseSRWLockShared(&role_places_lock);
+    role_places_seal(&snap);
+    role_write_blob(role_places_path, &snap, (DWORD)sizeof snap);
+  }
+}
 #include "role_store.h"
+
+// Screen positions (screen coordinates) of the last 16 ordinary secondary windows, persisted in window-places-<hash>.
+static struct {
+  POINT origin;
+  int valid;
+} role_places[16];
+
+static void role_places_snapshot(void) {
+  MbWinRolePlaces snap;
+  memset(&snap, 0, sizeof snap);
+  for (int i = 0; i < 16; i++) {
+    if (!mb_role_set(&roles_kept.sizes[i]) || !role_places[i].valid) continue;
+    memcpy(snap.entries[i].key, roles_kept.sizes[i].key, sizeof snap.entries[i].key);
+    snap.entries[i].x = (int32_t)role_places[i].origin.x;
+    snap.entries[i].y = (int32_t)role_places[i].origin.y;
+    snap.entries[i].valid = 1;
+  }
+  AcquireSRWLockExclusive(&role_places_lock);
+  role_places_pending = snap;
+  ReleaseSRWLockExclusive(&role_places_lock);
+}
 
 static void roles_begin(void) {
   if (embed_mode || win_is_embedded_dll() || looked_at_run() || window_run()) return;
@@ -55,23 +117,49 @@ static void roles_begin(void) {
   hex[64] = 0;
   swprintf(role_dir, MAX_PATH, L"%ls\\", root);
   swprintf(role_path, MAX_PATH, L"%lswindow-sizes-%ls", role_dir, hex);
+  role_places_path[0] = 0;
+  if (wcslen(root) + 82 < MAX_PATH)
+    swprintf(role_places_path, MAX_PATH, L"%lswindow-places-%ls", role_dir, hex);
   HANDLE f = CreateFileW(role_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                          FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-  if (f == INVALID_HANDLE_VALUE) return;
-  LARGE_INTEGER len;
-  MbRoleSizes file;
-  DWORD n;
-  if (GetFileSizeEx(f, &len) && len.QuadPart == (LONGLONG)sizeof file &&
-      ReadFile(f, &file, (DWORD)sizeof file, &n, NULL) && n == sizeof file)
-    mb_role_load(&roles_kept, &file);
-  CloseHandle(f);
+  if (f != INVALID_HANDLE_VALUE) {
+    LARGE_INTEGER len;
+    MbRoleSizes file;
+    DWORD n;
+    if (GetFileSizeEx(f, &len) && len.QuadPart == (LONGLONG)sizeof file &&
+        ReadFile(f, &file, (DWORD)sizeof file, &n, NULL) && n == sizeof file)
+      mb_role_load(&roles_kept, &file);
+    CloseHandle(f);
+  }
+  memset(role_places, 0, sizeof role_places);
+  HANDLE pf = role_places_path[0]
+                  ? CreateFileW(role_places_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL)
+                  : INVALID_HANDLE_VALUE;
+  if (pf != INVALID_HANDLE_VALUE) {
+    LARGE_INTEGER len;
+    MbWinRolePlaces pfile, loaded;
+    DWORD n;
+    if (GetFileSizeEx(pf, &len) && len.QuadPart == (LONGLONG)sizeof pfile &&
+        ReadFile(pf, &pfile, (DWORD)sizeof pfile, &n, NULL) && n == sizeof pfile &&
+        role_places_load(&loaded, &pfile)) {
+      for (int i = 0; i < 16; i++) {
+        if (!mb_role_set(&roles_kept.sizes[i])) continue;
+        for (int j = 0; j < 16; j++) {
+          if (loaded.entries[j].valid == 1 &&
+              !memcmp(roles_kept.sizes[i].key, loaded.entries[j].key, sizeof roles_kept.sizes[i].key)) {
+            role_places[i].origin.x = loaded.entries[j].x;
+            role_places[i].origin.y = loaded.entries[j].y;
+            role_places[i].valid = 1;
+            break;
+          }
+        }
+      }
+    }
+    CloseHandle(pf);
+  }
+  role_places_snapshot();
 }
-
-// Only this run remembers a screen position. rcNormalPosition is in workspace coordinates.
-static struct {
-  POINT origin;
-  int valid;
-} role_places[16];
 
 static int role_normal(const WinSlot *w, MbRoleSize *size, POINT *origin) {
   RECT r;
@@ -113,6 +201,7 @@ static void role_keep(const WinSlot *w, int quitting) {
   memmove(role_places + 1, role_places, (size_t)at * sizeof role_places[0]);
   role_places[0].origin = origin;
   role_places[0].valid = 1;
+  role_places_snapshot();
   roles_changed = 1;
   if (!quitting) role_save(0);
 }
@@ -154,7 +243,12 @@ static void role_kept(WinSlot *w, int *x, int *y, int *cx, int *cy) {
     size = roles_kept.sizes[at];
     if (role_places[at].valid) {
       origin = role_places[at].origin;
-      mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+      HMONITOR pt_mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+      double est_scale = pt_mon ? monitor_scale(pt_mon) : 1.0;
+      if (est_scale < 1.0) est_scale = 1.0;
+      RECT est = {origin.x, origin.y, origin.x + (LONG)lround(size.w * est_scale),
+                  origin.y + (LONG)lround(size.h * est_scale)};
+      mon = MonitorFromRect(&est, MONITOR_DEFAULTTONEAREST);
     }
   }
   MONITORINFO mi = {0};
