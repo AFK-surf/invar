@@ -1,0 +1,120 @@
+// A disclosure pressed at the foot of a plain scroll_box keeps room under what it holds so it stays where it was
+// pressed (press_stays.pion); scrolled off by the wheel and back down, that room is gone: the last row at the foot
+// again, nothing that shows stepping on the way (rows_steady, sizes_steady), no scroll fault.
+
+import "signals"
+import "view"
+
+fn spr_ui_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("scroll_press_room: " + what)
+  }
+}
+
+fn spr_ui_tree() -> view::Tree {
+  match view_tree() {
+    Some(tr) => tr
+    None => abort("scroll_press_room: no tree")
+  }
+}
+
+test "scroll_box press room is gone once wheeled off and back to the foot" {
+  let sc = view::Scroll::new()
+  let body = signals::signal(120.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill()
+    scroll_box(root, fn(held : view::View) {
+      held.box(fn(v : view::View) { v.height(600.0) })
+      held.box(fn(b : view::View) {
+        b.height(40.0).words("Details", look=view::words_plain)
+        b.says(view::said(view::Role::Button, label="Details", expanded=true))
+        b.on_press(fn() { body.set(0.0) })
+      })
+      held.box(fn(v : view::View) { v.height(fn() { Some(body.get()) }) })
+      held.box(fn(v : view::View) { v.height(20.0).words("Tail", look=view::words_plain) })
+    }, scroll=sc)
+  }, w=300.0, h=200.0)
+  t.frame(ms=16.0)
+  let tree = spr_ui_tree()
+  sc.put(580.0)
+  t.frame(ms=16.0)
+  let top = fn(s : String) {
+    match t.rect_of(s) {
+      Some((_, y, _, _)) => y
+      None => abort("scroll_press_room: no \{s}")
+    }
+  }
+  spr_ui_check(top("Details") == 20.0, "disclosure before the press: \{top("Details")}")
+  t.click(view::Role::Button, label="Details")
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  spr_ui_check(top("Details") == 20.0, "disclosure moved by its press: \{top("Details")}")
+  spr_ui_check(sc.most() == 580.0, "room kept under the tail while it shows: \{sc.most()}")
+  // (up past the room by the wheel, then back down to the foot)
+  for _ in 0..<12 {
+    t.wheel(150.0, 100.0, -30.0)
+    t.frame(ms=16.0)
+  }
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+  }
+  spr_ui_check(sc.at(tree) < 460.0, "not wheeled up off the room: \{sc.at(tree)}")
+  for _ in 0..<24 {
+    t.wheel(150.0, 100.0, 30.0)
+    t.frame(ms=16.0)
+  }
+  for _ in 0..<60 {
+    t.frame(ms=16.0)
+  }
+  spr_ui_check(sc.most() == 460.0, "room left after wheeling it off: most \{sc.most()}")
+  spr_ui_check(sc.at(tree) == 460.0, "not back at the foot: \{sc.at(tree)}")
+  match t.rect_of("Tail") {
+    Some((_, y, _, h)) => spr_ui_check(y + h == 200.0, "blank room under the tail at the foot: ends at \{y + h}")
+    None => abort("scroll_press_room: no Tail")
+  }
+  spr_ui_check(t.scroll_faults().is_empty(), "scroll faults: \{t.scroll_faults().join("; ")}")
+  t.dispose()
+}
+
+test "scroll_box press room is let go by the wheel going back within the hold" {
+  let sc = view::Scroll::new()
+  let body = signals::signal(120.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill()
+    scroll_box(root, fn(held : view::View) {
+      held.box(fn(v : view::View) { v.height(600.0) })
+      held.box(fn(b : view::View) {
+        b.height(40.0).words("Details", look=view::words_plain)
+        b.says(view::said(view::Role::Button, label="Details", expanded=true))
+        b.on_press(fn() { body.set(0.0) })
+      })
+      held.box(fn(v : view::View) { v.height(fn() { Some(body.get()) }) })
+      held.box(fn(v : view::View) { v.height(20.0).words("Tail", look=view::words_plain) })
+    }, scroll=sc)
+  }, w=300.0, h=200.0)
+  t.frame(ms=16.0)
+  let tree = spr_ui_tree()
+  sc.put(580.0)
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label="Details")
+  t.frame(ms=16.0)
+  spr_ui_check(sc.most() == 580.0, "room kept under the tail by the press: \{sc.most()}")
+  // (within the hold: up by the wheel's 40 and back)
+  t.wheel(150.0, 100.0, -40.0)
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  t.wheel(150.0, 100.0, 40.0)
+  for _ in 0..<60 {
+    t.frame(ms=16.0)
+  }
+  spr_ui_check(sc.most() == 540.0, "room kept past where the wheel turned back: most \{sc.most()}")
+  spr_ui_check(sc.at(tree) == 540.0, "not at the foot: \{sc.at(tree)}")
+  match t.rect_of("Tail") {
+    Some((_, y, _, h)) => spr_ui_check(y + h == 120.0, "the room under the tail more than showed: ends at \{y + h}")
+    None => abort("scroll_press_room: no Tail")
+  }
+  spr_ui_check(t.scroll_faults().is_empty(), "scroll faults: \{t.scroll_faults().join("; ")}")
+  t.dispose()
+}
