@@ -70,6 +70,9 @@ void *mb_app_hwnd_now(void) { return NULL; }
 void *mb_app_hwnd_of(int) { return NULL; }
 double mb_app_scale(void) { return g_stub_wid == 1 ? 1.5 : 1.0; }
 int mb_app_wid(void) { return g_stub_wid; }
+// (whether a press on the window in place gives it the keys: win_app.c's, a non-activating embedded surface's 0)
+static int g_stub_may_focus = 1;
+int mb_app_may_focus(void) { return g_stub_may_focus; }
 // (the run's first frame begun: a view opened here is made at once, as one opened after it)
 int mb_app_first_frame_begun(void) { return 1; }
 void *mb_render_device(void) { return g_stub_device; }

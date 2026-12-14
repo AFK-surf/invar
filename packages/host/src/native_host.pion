@@ -82,6 +82,8 @@ pub fn native_host() -> hostapi::Host {
   h.run = run
   h.embed_start = Some(embed_start)
   h.embed_attach = Some(embed_attach)
+  h.embed_attach_ex = Some(embed_attach_ex)
+  h.embed_set_flags = Some(embed_set_flags)
   h.embed_attach_texture = Some(embed_attach_texture)
   h.embed_detach = Some(embed_detach)
   h.embed_view = Some(embed_view)

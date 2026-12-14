@@ -1895,6 +1895,40 @@ test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed
   ha_assert(one && !two && composed == [1, 2], "render_composed asks the host for that surface")
 }
 
+test "embed_attach_ex hands clear_bg as embed_attach does and only known flags; embed_set_flags forwards; none: -1, nothing" {
+  let previous = host()
+  let h = Host::noop()
+  set_host(h)
+  ha_assert(embed_non_activating == 1 && embed_click_through == 2, "the flags are embed_flags.h's")
+  ha_assert(embed_attach_ex(ptr_null(), true, embed_click_through) == -1, "no embed_attach_ex: -1")
+  embed_set_flags(3, embed_non_activating)
+  let clears : Array[Int] = []
+  let flags : Array[Int] = []
+  h.embed_attach_ex = Some(fn(_p, clear_bg, f) {
+    clears.push(clear_bg)
+    flags.push(f)
+    9
+  })
+  let set : Array[(Int, Int)] = []
+  h.embed_set_flags = Some(fn(wid, f) { set.push((wid, f)) })
+  let got = [
+    embed_attach_ex(ptr_null(), false, 0),
+    embed_attach_ex(ptr_null(), true, embed_non_activating),
+    embed_attach_ex(ptr_null(), true, embed_non_activating | embed_click_through, opaque_fallback=true),
+    embed_attach_ex(ptr_null(), false, 0x7FFF_FFF0 | embed_click_through),
+  ]
+  embed_set_flags(4, embed_click_through)
+  embed_set_flags(4, -1)
+  embed_set_flags(5, 0)
+  let plain = embed_attach(ptr_null(), true)
+  set_host(previous)
+  ha_assert(got == [9, 9, 9, 9], "the host's wid handed back")
+  ha_assert(clears == [0, 1, 2, 0], "clear_bg and opaque_fallback said as embed_attach says them")
+  ha_assert(flags == [0, 1, 3, 2], "only the known flags handed on, others dropped")
+  ha_assert(set.length() == 3 && set[0] == (4, 2) && set[1] == (4, 3) && set[2] == (5, 0), "embed_set_flags forwards the known flags")
+  ha_assert(plain == -1, "embed_attach stays its own hook (none set here: -1)")
+}
+
 test "render_log_hook save/restore/reset and native_bridge_hooks save/restore without retaining old sinks" {
   let outer_logs : Array[String] = []
   let inner_logs : Array[String] = []

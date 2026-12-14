@@ -227,6 +227,9 @@ static NSView *the_box;
 @property(nonatomic) CFTimeInterval revealUntil;
 @property(nonatomic) BOOL clearWindow;
 @property(nonatomic) BOOL embedded;
+// an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0 for
+// every window of the app's own (mb_embed_attach_ex, mb_embed_set_flags)
+@property(nonatomic) int32_t embedFlags;
 // Synchronous single-surface present requested by mb_embed_present_now(); isolated from DisplayLink frames.
 @property(nonatomic) BOOL presentNow;
 @property(nonatomic) BOOL presentNowOk;
@@ -1121,6 +1124,31 @@ static void apply_link_rate(MBView *v) {
   v.link.preferredFrameRateRange = mb_mac_desired_frame_rate_range(paced_hz, maxHz);
 }
 
+// The flags of embedded surface `v` (embed_flags.h), 0 for a view of a window of the app's own or one whose slot holds
+// another view now.
+static int32_t mac_view_embed_flags(MBView *v) {
+  if (!v || !embed_mode || !win_slots || v.wid <= 0 || v.wid >= MB_WINS) return 0;
+  MBWinSlot *s = win_slot_of(v.wid);
+  return s && s.embedded && s.view == v ? s.embedFlags : 0;
+}
+
+// Whether a window of slot `s` may give its view the keys (makeFirstResponder:): not a non-activating embedded one.
+static BOOL mac_slot_may_focus(MBWinSlot *s) {
+  return !s || mb_embed_should_focus(s.embedded ? 1 : 0, s.embedFlags);
+}
+
+// The box an embedded surface's views are in (mb_embed_attach_ex): hit by no press while the surface is
+// click-through, the press then the views' under it (its own native views and canvas passed over with it).
+@interface MBEmbedBox : NSView
+@property(nonatomic) BOOL clickThrough;
+@end
+@implementation MBEmbedBox
+- (NSView *)hitTest:(NSPoint)p {
+  if (self.clickThrough) return nil;
+  return [super hitTest:p];
+}
+@end
+
 @implementation MBView
 
 - (instancetype)initWithFrame:(NSRect)f {
@@ -1210,9 +1238,20 @@ static void apply_link_rate(MBView *v) {
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return self.layer ? self.layer.opaque : YES; }
-- (BOOL)acceptsFirstResponder { return YES; }
-// Borderless floating windows accept the first click without requiring an activation click first.
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return self.window.styleMask == NSWindowStyleMaskBorderless; }
+// (a non-activating embedded surface never takes the keys: what the host's window gave them to keeps them)
+- (BOOL)acceptsFirstResponder { return mb_embed_should_focus(1, mac_view_embed_flags(self)) ? YES : NO; }
+// Borderless floating windows accept the first click without requiring an activation click first, as a
+// non-activating embedded surface does.
+- (BOOL)acceptsFirstMouse:(NSEvent *)e {
+  (void)e;
+  int borderless = self.window.styleMask == NSWindowStyleMaskBorderless;
+  return mb_embed_accepts_first_mouse(1, mac_view_embed_flags(self), borderless) ? YES : NO;
+}
+// (a press on a non-activating embedded surface does not bring its window forward: mouseDown: prevents it)
+- (BOOL)shouldDelayWindowOrderingForEvent:(NSEvent *)e {
+  (void)e;
+  return mb_embed_is_non_activating(1, mac_view_embed_flags(self)) ? YES : NO;
+}
 
 // The app's widgets for VoiceOver and whatever reads the screen: elements under the view (mb_host_a11y_tree), the
 // view only what holds them
@@ -1272,6 +1311,8 @@ static void apply_link_rate(MBView *v) {
 
 // the pointer over a web view shown under the canvas goes to it
 - (NSView *)hitTest:(NSPoint)p {
+  // (a click-through embedded surface: the press the host's views' under it)
+  if (mb_embed_is_click_through(1, mac_view_embed_flags(self))) return nil;
   NSPoint q = [self convertPoint:p fromView:self.superview];
   // (its own window's views, whichever window is in place now)
   mb_views_use(self.wid);
@@ -1953,7 +1994,12 @@ void mb_app_sync_canvas_hover(int wid) {
   clear_stale_sleep_if_active(self.window);
   mac_canvas_enter(self);
   NSPoint p = [self pt:e];
-  [self.window makeFirstResponder:self];
+  // (a non-activating embedded surface: the press the app's, the keys left where they are and the window not ordered)
+  if (mb_embed_should_focus(1, mac_view_embed_flags(self))) {
+    [self.window makeFirstResponder:self];
+  } else {
+    [NSApp preventWindowOrdering];
+  }
   // Ctrl-click is the secondary click (a context menu's)
   down_secondary = (e.modifierFlags & NSEventModifierFlagControl) != 0;
   if (down_secondary) {
@@ -3769,7 +3815,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
       [slot.win orderFrontRegardless];
     } else {
       [slot.win makeKeyAndOrderFront:nil];
-      [slot.win makeFirstResponder:slot.view];
+      if (mac_slot_may_focus(slot)) [slot.win makeFirstResponder:slot.view];
     }
   } else {
     if (slot.win.miniaturized) [slot.win deminiaturize:nil];
@@ -4623,7 +4669,7 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
   [slot.win orderFrontRegardless];
   if (slot.panel) {
     [slot.win makeKeyWindow];
-    [slot.win makeFirstResponder:slot.view];
+    if (mac_slot_may_focus(slot)) [slot.win makeFirstResponder:slot.view];
   }
   [slot.view requestFrame];
   tell_state();
@@ -6216,7 +6262,12 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
 }
 
 int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
+  return mb_embed_attach_ex(parent_nsview, clear_bg, 0);
+}
+
+int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags) {
   if (!embed_mode || !win_slots) return -1;
+  flags = mb_embed_flags_sanitize(flags);
   int wid = 0;
   for (int k = 1; k < MB_WINS; k++) {
     if (mb_win_slot_can_open(win_slot_of(k) != nil ? 1 : 0, win_close_pending[k])) {
@@ -6232,7 +6283,8 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
     r = NSMakeRect(0, 0, 240, 600);
   }
 
-  NSView *box = [[NSView alloc] initWithFrame:r];
+  MBEmbedBox *box = [[MBEmbedBox alloc] initWithFrame:r];
+  box.clickThrough = mb_embed_is_click_through(1, flags) ? YES : NO;
   box.wantsLayer = YES;
   box.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   box.postsFrameChangedNotifications = YES;
@@ -6255,6 +6307,7 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
   slot.box = box;
   slot.view = v;
   slot.embedded = YES;
+  slot.embedFlags = flags;
   slot.clearWindow = clear_bg != 0;
   slot.zoom = 1.0;
   slot.observers = [NSMutableArray new];
@@ -6300,6 +6353,27 @@ int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg) {
     }
   }
   return wid;
+}
+
+void mb_embed_set_flags(int32_t wid, int32_t flags) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot || !slot.embedded || !slot.view) return;
+  flags = mb_embed_flags_sanitize(flags);
+  int32_t before = slot.embedFlags;
+  if (flags == before) return;
+  slot.embedFlags = flags;
+  MBView *v = slot.view;
+  if ([slot.box isKindOfClass:[MBEmbedBox class]]) {
+    ((MBEmbedBox *)slot.box).clickThrough = mb_embed_is_click_through(1, flags) ? YES : NO;
+  }
+  // Non-activating turned on while the surface has the keys: the window takes them (as a view resigning does), so that
+  // what the host gives them to next is never fought by a surface that should not hold them; the host's to give them
+  // to what it wants. Off again, nothing is taken back: the next press gives the keys as before.
+  NSWindow *w = v.window;
+  if (w && mb_embed_should_resign_focus(before, flags) && w.firstResponder == v) [w makeFirstResponder:nil];
+  // Click-through turned on under the pointer: the app told it left, as when it moves onto what is not the canvas.
+  if (mb_embed_is_click_through(1, flags) && !mb_embed_is_click_through(1, before)) mac_canvas_leave(v, wid, NO);
 }
 
 void mb_embed_detach(int32_t wid) {

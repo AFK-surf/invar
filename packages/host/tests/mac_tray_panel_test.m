@@ -3962,6 +3962,177 @@ static void test_mac_deferred_detach(void) {
   win_use(saved_active);
 }
 
+// An embedded surface's flags (mb_embed_attach_ex, mb_embed_set_flags; embed_flags.h), on real AppKit views:
+// click-through, its box and canvas hit by no press (the host's view under it hit instead), back to 0 hit again;
+// non-activating, its view never the first responder (a press the app's, the host's field keeping the keys), the first
+// press taken, and turned on while it has the keys, the window taking them; flags beyond the mask dropped; a wid not an
+// embedded surface, or outside embed mode, left alone; mb_embed_attach a surface with none.
+@interface MBTestHostField : NSView
+@end
+@implementation MBTestHostField
+- (BOOL)acceptsFirstResponder { return YES; }
+@end
+
+static NSEvent *embed_flags_mouse(NSEventType type, NSWindow *w, NSPoint at, NSInteger n) {
+  return [NSEvent mouseEventWithType:type
+                            location:at
+                       modifierFlags:0
+                           timestamp:(NSTimeInterval)n
+                        windowNumber:w.windowNumber
+                             context:nil
+                         eventNumber:n
+                          clickCount:1
+                            pressure:type == NSEventTypeLeftMouseDown ? 1.0f : 0.0f];
+}
+
+static void test_mac_embed_flags(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  BOOL saved_embed = embed_mode;
+  int saved_pass = test_views_pass_through_override;
+  embed_mode = YES;
+  win_use(0);
+  mb_cb.pointer = nav_test_pointer_cb;
+  test_views_pass_through_override = 0;
+
+  NSRect r = NSMakeRect(0, 0, 300, 200);
+  NSWindow *hw = [[NSWindow alloc] initWithContentRect:r
+                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  hw.releasedWhenClosed = NO;
+  NSView *content = [[NSView alloc] initWithFrame:r];
+  hw.contentView = content;
+  MBTestHostField *field = [[MBTestHostField alloc] initWithFrame:NSMakeRect(0, 0, 300, 20)];
+  [content addSubview:field];
+  NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 40, 300, 160)];
+  [content addSubview:parent];
+  NSPoint mid = NSMakePoint(150, 80);  // (in the parent's and the box's coordinates: the box fills the parent)
+  NSEvent *ask = embed_flags_mouse(NSEventTypeLeftMouseDown, hw, NSMakePoint(150, 120), 100);
+
+  // 1. click-through from the start, an unknown bit dropped
+  int32_t wid = mb_embed_attach_ex((__bridge void *)parent, 0, MB_EMBED_CLICK_THROUGH | 0x100);
+  CHECK(wid > 0 && wid < MB_WINS);
+  MBWinSlot *slot = wid > 0 ? win_slot_of(wid) : nil;
+  CHECK(slot && slot.embedded && slot.embedFlags == MB_EMBED_CLICK_THROUGH);
+  MBView *v = slot.view;
+  NSView *box = slot.box;
+  CHECK([box isKindOfClass:[MBEmbedBox class]] && ((MBEmbedBox *)box).clickThrough);
+  CHECK(box.superview == parent && v.superview == box && v.window == hw);
+  CHECK(mac_view_embed_flags(v) == MB_EMBED_CLICK_THROUGH);
+  CHECK([box hitTest:mid] == nil);
+  CHECK([v hitTest:mid] == nil);
+  CHECK([parent hitTest:[parent convertPoint:mid toView:content]] == parent);  // the press the host's view's
+  CHECK(v.acceptsFirstResponder && ![v acceptsFirstMouse:ask] && ![v shouldDelayWindowOrderingForEvent:ask]);
+
+  // 2. back to 0 at run time: hit again
+  mb_embed_set_flags(wid, 0);
+  CHECK(slot.embedFlags == 0 && !((MBEmbedBox *)box).clickThrough);
+  CHECK([box hitTest:mid] == v);
+  CHECK([v hitTest:mid] == v);
+
+  // 3. non-activating: the host's field keeps the keys through a press the app takes
+  CHECK([hw makeFirstResponder:field] && hw.firstResponder == field);
+  mb_embed_set_flags(wid, MB_EMBED_NON_ACTIVATING);
+  CHECK(slot.embedFlags == MB_EMBED_NON_ACTIVATING && hw.firstResponder == field);
+  CHECK(!v.acceptsFirstResponder);
+  CHECK([v acceptsFirstMouse:ask]);  // (a titled window: a plain surface's answer NO)
+  CHECK([v shouldDelayWindowOrderingForEvent:ask]);
+  CHECK([box hitTest:mid] == v);  // (a press still the app's)
+  NSPoint inWin = [parent convertPoint:mid toView:nil];
+  nav_ptr_events = 0;
+  nav_ptr_last_kind = -1;
+  [v mouseDown:embed_flags_mouse(NSEventTypeLeftMouseDown, hw, inWin, 101)];
+  CHECK(nav_ptr_events >= 1 && nav_ptr_last_kind == 0);
+  CHECK(hw.firstResponder == field);
+  [v mouseUp:embed_flags_mouse(NSEventTypeLeftMouseUp, hw, inWin, 102)];
+  CHECK(hw.firstResponder == field);
+
+  // 3b. a host's real text field being edited (its field editor the first responder, words still marked by an input
+  // method): a press and moves over the non-activating surface are the app's, the field editor keeps the keys and
+  // the marked words stay
+  NSTextField *tf = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 20, 300, 20)];
+  [content addSubview:tf];
+  CHECK([hw makeFirstResponder:tf]);
+  NSText *fe = [hw fieldEditor:NO forObject:tf];
+  CHECK(fe != nil && hw.firstResponder == fe && [fe isKindOfClass:[NSTextView class]]);
+  NSTextView *tv = (NSTextView *)fe;
+  [tv insertText:@"ab" replacementRange:NSMakeRange(NSNotFound, 0)];
+  [tv setMarkedText:@"ka" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  CHECK(tv.hasMarkedText && NSEqualRanges(tv.markedRange, NSMakeRange(2, 2)));
+  nav_ptr_events = 0;
+  nav_ptr_move_count = 0;
+  nav_ptr_last_kind = -1;
+  NSPoint inWin2 = [parent convertPoint:NSMakePoint(120, 60) toView:nil];
+  [v mouseMoved:embed_flags_mouse(NSEventTypeMouseMoved, hw, inWin2, 111)];
+  CHECK(nav_ptr_move_count >= 1);
+  [v mouseDown:embed_flags_mouse(NSEventTypeLeftMouseDown, hw, inWin2, 112)];
+  CHECK(nav_ptr_last_kind == 0);
+  [v mouseDragged:embed_flags_mouse(NSEventTypeLeftMouseDragged, hw, inWin, 113)];
+  [v mouseUp:embed_flags_mouse(NSEventTypeLeftMouseUp, hw, inWin, 114)];
+  CHECK(nav_ptr_last_kind == 2);
+  [v mouseMoved:embed_flags_mouse(NSEventTypeMouseMoved, hw, inWin2, 115)];
+  CHECK(nav_ptr_move_count >= 2);
+  CHECK(hw.firstResponder == fe);
+  CHECK(tv.hasMarkedText && NSEqualRanges(tv.markedRange, NSMakeRange(2, 2)));
+  CHECK([tv.string isEqualToString:@"abka"]);
+  [tv unmarkText];
+  [hw makeFirstResponder:field];
+  [tf removeFromSuperview];
+
+  // 4. off again: a press gives the surface the keys as before
+  mb_embed_set_flags(wid, 0);
+  CHECK(v.acceptsFirstResponder && ![v acceptsFirstMouse:ask]);
+  [v mouseDown:embed_flags_mouse(NSEventTypeLeftMouseDown, hw, inWin, 103)];
+  [v mouseUp:embed_flags_mouse(NSEventTypeLeftMouseUp, hw, inWin, 104)];
+  CHECK(hw.firstResponder == v);
+
+  // 5. non-activating turned on while it has the keys: the window takes them; both flags at once
+  mb_embed_set_flags(wid, MB_EMBED_NON_ACTIVATING | MB_EMBED_CLICK_THROUGH);
+  CHECK(slot.embedFlags == (MB_EMBED_NON_ACTIVATING | MB_EMBED_CLICK_THROUGH));
+  CHECK(hw.firstResponder != v && hw.firstResponder == hw);
+  CHECK([box hitTest:mid] == nil && [v hitTest:mid] == nil && !v.acceptsFirstResponder);
+  // (click-through only, from both: the keys not given back by it)
+  mb_embed_set_flags(wid, MB_EMBED_CLICK_THROUGH);
+  CHECK(v.acceptsFirstResponder && hw.firstResponder == hw && [box hitTest:mid] == nil);
+  // (all bits: the known ones)
+  mb_embed_set_flags(wid, -1);
+  CHECK(slot.embedFlags == MB_EMBED_FLAGS_MASK);
+
+  // 6. left alone: no surface (0, negative, out of range, free), outside embed mode
+  mb_embed_set_flags(wid, 0);
+  mb_embed_set_flags(0, MB_EMBED_FLAGS_MASK);
+  mb_embed_set_flags(-1, MB_EMBED_FLAGS_MASK);
+  mb_embed_set_flags(MB_WINS, MB_EMBED_FLAGS_MASK);
+  mb_embed_set_flags(MB_WINS - 1, MB_EMBED_FLAGS_MASK);
+  CHECK(slot.embedFlags == 0 && win_slot_of(0).embedFlags == 0);
+  embed_mode = NO;
+  mb_embed_set_flags(wid, MB_EMBED_CLICK_THROUGH);
+  CHECK(slot.embedFlags == 0 && [box hitTest:mid] == v);
+  embed_mode = YES;
+
+  // 7. mb_embed_attach: a surface with no flags
+  NSView *parent2 = [[NSView alloc] initWithFrame:NSMakeRect(0, 40, 300, 160)];
+  [content addSubview:parent2];
+  int32_t wid2 = mb_embed_attach((__bridge void *)parent2, 0);
+  CHECK(wid2 > 0 && wid2 != wid);
+  MBWinSlot *slot2 = wid2 > 0 ? win_slot_of(wid2) : nil;
+  CHECK(slot2 && slot2.embedFlags == 0 && [slot2.box isKindOfClass:[MBEmbedBox class]] &&
+        !((MBEmbedBox *)slot2.box).clickThrough);
+  CHECK([slot2.box hitTest:mid] == slot2.view && slot2.view.acceptsFirstResponder);
+
+  if (wid2 > 0) mb_embed_detach(wid2);
+  if (wid > 0) mb_embed_detach(wid);
+  CHECK(wid <= 0 || win_slot_of(wid) == nil);
+  // (a detached view asks no slot: no flags)
+  CHECK(mac_view_embed_flags(v) == 0 && v.acceptsFirstResponder);
+  [hw close];
+  test_views_pass_through_override = saved_pass;
+  embed_mode = saved_embed;
+  mb_cb = saved_mb;
+  win_use(saved_active);
+}
+
 static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_pointer_fn saved_ptr = mb_cb.pointer;
   int saved_pass = test_views_pass_through_override;
@@ -7585,6 +7756,7 @@ int main(int argc, char **argv) {
       test_mac_late_events_number_reused();
       test_mac_deferred_detach();
       test_mac_embed_presented_receipt();
+      test_mac_embed_flags();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
       test_mac_system_tip(v0, s0);

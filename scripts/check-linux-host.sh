@@ -99,6 +99,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_test" ] \
   && [ -x "$OUT_DIR/linux_keep_stage_test" ] \
   && [ -x "$OUT_DIR/tray_hide_test" ] \
+  && [ -x "$OUT_DIR/embed_flags_test" ] \
   && [ -x "$OUT_DIR/first_window_test" ] \
   && [ -x "$OUT_DIR/locale_parse_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
@@ -460,6 +461,12 @@ PID_GROUPS=$!
       -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/tray_hide_test"
+  echo "==> an embedded surface's non-activating and click-through flags, as the Mac and Windows hosts ask them (embed_flags.h) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    cc_link "$CC" packages/host/tests/embed_flags_test.c "$OUT_DIR/embed_flags_test" \
+      -std=c99 -O2 -Wall -Wextra -Wcomment -Werror -Ipackages/host/native --
+  fi
+  run_t "$OUT_DIR/embed_flags_test"
   echo "==> the Windows host before its first window is made (first_window.h) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/first_window_test.c "$OUT_DIR/first_window_test" \
