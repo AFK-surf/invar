@@ -44,6 +44,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "hit_rects.h"
 #include "embed_receipt.h"  // the host's receipt of an embedded view's next frame presented
 #include "notice_front.h"
+#include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
 
 // (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
 // own moon.pkg names, which need not be Network)
@@ -3450,6 +3451,29 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   mac_hit_rects_sync_monitors();
 }
 
+// Whether window `wid` is kept out of what is captured of the screen (@hostapi.window_set_exclude_from_capture: as
+// window_open_id's "excludeFromCapture", at any time): its sharing none, or read only again as AppKit makes a window,
+// and display_capture_* leaving it out (excludeFromCapture). The first window's said before mb_host_run makes it: kept
+// (first_exclude_capture_said) and put as it is made, before it is shown. 0 for an embedded view or no window.
+static int first_exclude_capture_said = -1;  // -1 nothing said
+static void mac_apply_exclude_capture(MBWinSlot *slot, BOOL exclude) {
+  slot.excludeFromCapture = exclude;
+  slot.win.sharingType = exclude ? NSWindowSharingNone : NSWindowSharingReadOnly;
+}
+int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
+  if (wid < 0) return 0;
+  // (the first window not made yet: the run not begun, no window of it; once it has begun, a first window closed is
+  // gone, not to be)
+  if (wid == 0 && !host_run_started && !win_slots && !embed_mode) {
+    first_exclude_capture_said = exclude ? 1 : 0;
+    return 1;
+  }
+  MBWinSlot *slot = win_slots ? win_slot_of(wid) : nil;
+  if (!slot || !slot.win || slot.embedded) return 0;
+  mac_apply_exclude_capture(slot, exclude ? YES : NO);
+  return 1;
+}
+
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   if (wid < 0 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
@@ -6450,6 +6474,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     first.inset = setup_inset != 0;
     first.backOn = back_on_pending;
     win_slot_set(0, first);
+    if (first_exclude_capture_said >= 0) mac_apply_exclude_capture(first, first_exclude_capture_said != 0);
+    first_exclude_capture_said = -1;
     if (setup_backdrop != 0) mac_apply_backdrop(0, setup_backdrop);
     making_inset = -1;
     // the wheel's upright scroll over a page that gives it to the canvas (ui's Touch: VerticalOut; a list of messages

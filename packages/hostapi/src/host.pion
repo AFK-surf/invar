@@ -345,6 +345,11 @@ pub struct Host {
   pub mut set_win_text_tuning : (Bool) -> Unit
   pub mut local_font_info : () -> String
   pub mut has_async_local_font_info : () -> Bool
+  pub mut data_root : () -> String
+  pub mut preferred_languages : () -> String
+  pub mut web_view_available : () -> Bool
+  pub mut app_version_string : () -> String
+  pub mut window_set_exclude_from_capture : (Int, Bool) -> Bool
 }
 
 ///|
@@ -705,6 +710,11 @@ pub fn Host::noop() -> Host {
     set_win_text_tuning: fn(_) { () },
     local_font_info: fn() { "" },
     has_async_local_font_info: fn() { true },
+    data_root: fn() { "" },
+    preferred_languages: fn() { "" },
+    web_view_available: fn() { false },
+    app_version_string: fn() { "" },
+    window_set_exclude_from_capture: fn(_, _) { false },
   }
 }
 
@@ -2497,6 +2507,138 @@ pub fn shared_in_file(i : Int) -> Bytes {
 /// This build's version code, as the system has it (Android's); 0 where the app does not update itself.
 pub fn app_version() -> Int {
   (current.v.app_version)()
+}
+
+///|
+/// This build's version as people read it ("1.4.2"): the bundle's `CFBundleShortVersionString` (macOS, iOS), the
+/// package's `versionName` (Android), `MBUI_APP_VERSION` where the program says one, else its own file's
+/// `ProductVersion` (Windows), `MBUI_APP_VERSION` (Linux); "" where none is said (and on the Web). Beside
+/// `app_version`, the build's number that updates are ordered by.
+pub fn app_version_string() -> String {
+  (current.v.app_version_string)()
+}
+
+///|
+/// The folder this app keeps its own data in, as an absolute path, the one the host keeps its own in (its logs, its
+/// updates), never the program's own folder. Its path alone: it may not be there yet, and nothing here makes it. `MBUI_DATA_DIR`'s, else
+/// `%LOCALAPPDATA%\<app id>` (`invar-<program tag>` for a program that is no app) (Windows);
+/// `~/Library/Application Support/<bundle id>` (macOS; the process's name for a program with no bundle id) and the
+/// app's own Application Support (iOS); `$XDG_DATA_HOME/<MBUI_APP_ID>`, else `~/.local/share/<MBUI_APP_ID>` (Linux; ""
+/// for a program with no `MBUI_APP_ID`); the app's files folder (Android); "" where there is none (the Web). Making it,
+/// and reading and writing in it, is blocking IO: do it on a `ui::Worker`, where it is written to.
+pub fn data_root() -> String {
+  (current.v.data_root)()
+}
+
+///|
+/// The languages the person prefers, most preferred first, as BCP-47 tags (`zh-Hans-CN`, `en-US`), each once: the
+/// system's list (macOS, iOS: `NSLocale.preferredLanguages`; Windows: the user's UI languages, else the user's
+/// locale; Android: `LocaleList`; the Web: `navigator.languages`); on Linux as gettext reads them, `LANGUAGE`'s list
+/// then the locale of messages (`LC_ALL`, else `LC_MESSAGES`, else `LANG`; `zh_CN.UTF-8` read as `zh-CN`; `C` and
+/// `POSIX` are no language, and none of `LANGUAGE` is read then). Empty where none is known.
+pub fn preferred_languages() -> Array[String] {
+  preferred_languages_of((current.v.preferred_languages)())
+}
+
+///|
+/// The person's first preferred language (`preferred_languages`'s first), "" where none is known.
+pub fn system_locale() -> String {
+  let all = preferred_languages()
+  if all.length() > 0 {
+    all[0]
+  } else {
+    ""
+  }
+}
+
+///|
+/// The host's answer (one tag a line) as tags: blank lines and spaces dropped, each tag's case BCP-47's
+/// (`bcp47_case`), each once, in order (`en-us` and `en-US` are one).
+pub fn preferred_languages_of(said : String) -> Array[String] {
+  let out : Array[String] = []
+  for line in said.split("\n") {
+    let tag = bcp47_case(line.trim())
+    if tag.length() > 0 && !out.contains(tag) {
+      out.push(tag)
+    }
+  }
+  out
+}
+
+///|
+/// A language tag's case as BCP-47 has it (as `locale_parse.h` makes it on the native hosts), `_` read as `-`: the
+/// language lower case, a script of 4 letters capitalized (`Hans`), a region of 2 letters upper case, any other subtag
+/// lower case, and all of them past a singleton (`-u-`, `-x-`). Nothing else of it checked.
+pub fn bcp47_case(tag : String) -> String {
+  let sb = StringBuilder::new()
+  let n = tag.length()
+  let mut start = 0
+  let mut sub = 0
+  let mut ext = false
+  while start <= n {
+    let mut end = start
+    while end < n && tag.code_unit_at(end) != 45 && tag.code_unit_at(end) != 95 {
+      end += 1
+    }
+    let len = end - start
+    let mut letters = true
+    let mut k = start
+    while k < end {
+      let c = tag.code_unit_at(k)
+      if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+        letters = false
+      }
+      k += 1
+    }
+    if sub > 0 && len == 1 {
+      ext = true
+    }
+    if sub > 0 {
+      sb.write_char('-')
+    }
+    k = start
+    while k < end {
+      let c = tag.code_unit_at(k)
+      let lower = if c >= 65 && c <= 90 { c + 32 } else { c }
+      let upper = if c >= 97 && c <= 122 { c - 32 } else { c }
+      let out = if sub == 0 || ext {
+        lower
+      } else if len == 4 && letters {
+        if k == start { upper } else { lower }
+      } else if len == 2 && letters {
+        upper
+      } else {
+        lower
+      }
+      sb.write_char(out.unsafe_to_char())
+      k += 1
+    }
+    sub += 1
+    start = end + 1
+  }
+  sb.to_string()
+}
+
+///|
+/// Whether a web page can be shown in a native view (`view_open`'s pages and sites): WKWebView (macOS, iOS), the
+/// WebView2 runtime installed (Windows), WebKitGTK 6.0 installed (Linux), a system WebView package (Android), the
+/// browser itself (the Web). Looked for once, nothing of it started.
+pub fn web_view_available() -> Bool {
+  (current.v.web_view_available)()
+}
+
+///|
+/// Keeps window `wid` out of what is captured of the screen (other apps' screen sharing, recording and screenshots, and
+/// `display_capture_*`), or lets it be captured again: `"excludeFromCapture"` of `window_open_id`, at any time. macOS
+/// (`NSWindowSharingNone`, back to `NSWindowSharingReadOnly`) and Windows 10 2004 and later
+/// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`). The first window's (`wid` 0), said before it is
+/// made, is kept and put before it is shown. Whether it was done: false for a window that is not there or one embedded
+/// in another app's, a system that refused it, and where it cannot be done (iOS, Linux, Android, the Web).
+pub fn window_set_exclude_from_capture(wid : Int, exclude : Bool) -> Bool {
+  if wid < 0 {
+    return false
+  }
+  (current.v.window_set_exclude_from_capture)(wid, exclude)
 }
 
 ///|

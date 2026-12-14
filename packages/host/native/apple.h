@@ -151,6 +151,12 @@ char *mb_host_midi_inputs(void);
 int32_t mb_host_midi_open(const char *id);
 void mb_host_midi_close(int32_t handle);
 int32_t mb_host_midi_poll(double *out, int32_t max_len);
+// What the app is and where it keeps its data (apple_app_info.h): strings malloc'd UTF-8 the caller frees
+char *mb_host_data_root(void);
+char *mb_host_preferred_languages(void);
+int32_t mb_host_web_view_available(void);
+char *mb_host_app_version_string(void);
+int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude);
 // the layer stream sid's frames are put on as they are shown as well (their IOSurfaces, the contents of a native view's
 // of kind 4, apple_views.m), nil none: what it shows now on it at once
 void mb_stream_attach_layer(int sid, CALayer *layer);

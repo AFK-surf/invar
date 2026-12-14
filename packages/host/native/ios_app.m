@@ -32,6 +32,7 @@
 #include <mach-o/dyld.h>
 #include "post.h"
 #include "frame_late.h"
+#include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
 
@@ -3718,6 +3719,11 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
+// (no capture of a window of its own to keep it out of on iOS: done, never)
+int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
+  (void)wid; (void)exclude;
+  return 0;
+}
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   (void)wid; (void)rects; (void)count;
 }

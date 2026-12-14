@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
             android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(
                     getPackageName(), android.content.pm.PackageManager.GET_META_DATA);
             Updates.cacheVersionCode((int) pi.getLongVersionCode());
+            Host.versionName = pi.versionName;
             Bundle meta = pi.applicationInfo != null ? pi.applicationInfo.metaData : null;
             if (meta != null) {
                 defaults = meta.getString(META_ENV);

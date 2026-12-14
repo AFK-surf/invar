@@ -4866,6 +4866,16 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.nv_bar = fn(a0) { self.nv_bar(a0) }
   h.env = fn(a0) { self.env(a0) }
   h.app_version = fn() { self.app_version() }
+  // (a window open kept out of capture, or let in again: noted, as a desktop host does it)
+  h.window_set_exclude_from_capture = fn(wid : Int, exclude : Bool) -> Bool {
+    let open = wid == 0 || (wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid))
+    if open {
+      self.lifecycle_log.push(
+        "window_exclude_capture:" + wid.to_string() + ":" + (if exclude { "1" } else { "0" }),
+      )
+    }
+    open
+  }
   h.clipboard_set_secret = fn(a0, a1) { self.clipboard_set_secret(a0, a1) }
   h.clipboard_set_secret_then = Some(fn(a0, a1, a2) { self.clipboard_set_secret_then(a0, a1, a2) })
   h.clipboard_secret_off = fn() { self.clipboard_secret_off() }

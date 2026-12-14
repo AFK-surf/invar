@@ -65,6 +65,7 @@
 #include "pointer_kinds.h"  // what pointing devices the machine has, judged as Chromium does
 static void win_pointer_kinds_reread(void);
 #include "first_window.h"
+#include "locale_parse.h"
 #include "app_calls.h"  // the app's own calls
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
@@ -486,7 +487,7 @@ static WCHAR *first_title_said;
 static char *first_tip;
 static int64_t first_tip_len;
 static double first_tip_box[4], first_frame_box[4];
-static int first_full_screen_said, first_level_said, first_ignores_said;
+static int first_full_screen_said, first_level_said, first_ignores_said, first_exclude_capture_said;
 static double *first_hit_rects_said;
 static int first_hit_rects_count;
 static int win_sync_raw_mouse(void);
@@ -5042,6 +5043,28 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   (void)win_sync_raw_mouse();
 }
 
+// Window `wid` kept out of what is captured of the screen, or let be captured again (@hostapi.window_set_exclude_from_
+// capture: as window_open_id's "excludeFromCapture", at any time): its display affinity WDA_EXCLUDEFROMCAPTURE
+// (Windows 10 2004 on), or WDA_NONE. Whether the system took it; 0 for an embedded (WS_CHILD) window or none. The
+// first's, said before it is made: kept and put before it is shown (1: as said).
+#ifndef WDA_NONE
+#define WDA_NONE 0x00000000u
+#endif
+int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
+  if (wid == 0 && first_held()) {
+    first_exclude_capture_said = exclude ? 1 : 0;
+    mb_first_said_put(&first_said, MB_SAID_EXCLUDE_CAPTURE);
+    return 1;
+  }
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return 0;
+  WinSlot *s = &win_slots[wid];
+  if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return 0;
+  if (SetWindowDisplayAffinity(s->h, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE)) return 1;
+  fprintf(stderr, "window: its capture could not be %s (%lu)\n", exclude ? "kept out" : "let in",
+          (unsigned long)GetLastError());
+  return 0;
+}
+
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   if (wid == 0 && first_held()) {
     free(first_hit_rects_said);
@@ -6056,6 +6079,98 @@ moonbit_string_t mb_host_shared_in(void) { return moonbit_make_string_raw(0); }
 moonbit_bytes_t mb_host_shared_in_file(int32_t i) { (void)i; return moonbit_make_bytes(0, 0); }
 
 // Updates (@hostapi.app_version, update_fetch, update_apply, update_state): win_update.h.
+
+// What the app is and where it keeps its data (@hostapi.data_root, preferred_languages, app_version_string; the web
+// view's runtime: win_views.cpp). Strings handed on malloc'd, UTF-8 (host_native.pion frees them): NULL is "".
+static char *win_utf8_dup(const WCHAR *w) {
+  int n = w && *w ? WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL) : 0;
+  char *out = (char *)malloc(n > 0 ? (size_t)n : 1);
+  if (!out) return NULL;
+  out[0] = 0;
+  if (n > 0 && !WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL)) out[0] = 0;
+  return out;
+}
+
+// The host's own data folder (win_life.h data_root: MBUI_DATA_DIR's, else <local app data>\<id>, or
+// invar-<this program's tag> for a program that is no app): its path alone, never made here (whoever writes in it makes
+// it, on a thread of its own).
+char *mb_host_data_root(void) { return win_utf8_dup(mb_win_data_root()); }
+
+// The person's UI languages, most preferred first (GetUserPreferredUILanguages: their settings' list, the system's
+// after it), else their locale's name; as BCP-47 tags one a line (locale_parse.h).
+char *mb_host_preferred_languages(void) {
+  char list[MB_LOCALE_LIST_MOST] = "";
+  ULONG count = 0, len = 0;
+  if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, NULL, &len) && len > 1 && len < 8192) {
+    WCHAR *names = (WCHAR *)malloc((size_t)len * sizeof(WCHAR));
+    if (names && GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, names, &len) && len > 0) {
+      names[len - 1] = 0;  // (its double 0 as said; never read past it whatever it says)
+      for (const WCHAR *p = names; p < names + len && *p;) {
+        size_t pn = wcsnlen(p, (size_t)(names + len - p));
+        char tag[MB_LOCALE_TAG_MOST + 1];
+        int n = pn < MB_LOCALE_TAG_MOST
+                    ? WideCharToMultiByte(CP_UTF8, 0, p, (int)pn, tag, (int)sizeof tag - 1, NULL, NULL)
+                    : 0;
+        if (n > 0) mb_locale_list_add(list, sizeof list, tag, (size_t)n);
+        p += pn + 1;
+      }
+    }
+    free(names);
+  }
+  if (!list[0]) {
+    WCHAR name[LOCALE_NAME_MAX_LENGTH];
+    char tag[MB_LOCALE_TAG_MOST + 1];
+    int n = GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0
+                ? WideCharToMultiByte(CP_UTF8, 0, name, -1, tag, (int)sizeof tag, NULL, NULL)
+                : 0;
+    if (n > 1) mb_locale_list_add(list, sizeof list, tag, (size_t)n - 1);
+  }
+  size_t ln = strlen(list);
+  char *out = (char *)malloc(ln + 1);
+  if (out) memcpy(out, list, ln + 1);
+  return out;
+}
+
+// The version people read: MBUI_APP_VERSION where the program says one (its environment or its own MBUI_ENV, as
+// app_env reads any), else its own file's ProductVersion (its version resource's first language, as Explorer shows
+// it); "" where neither says one. (Not VS_FIXEDFILEINFO's numbers: an app's are 0.1.<build>.0, win_update.h.)
+// `n` characters at `w` (no 0 at their end needed), malloc'd UTF-8.
+static char *win_utf8_dup_n(const WCHAR *w, size_t n) {
+  int un = w && n > 0 && n < INT_MAX ? WideCharToMultiByte(CP_UTF8, 0, w, (int)n, NULL, 0, NULL, NULL) : 0;
+  char *out = (char *)malloc(un > 0 ? (size_t)un + 1 : 1);
+  if (!out) return NULL;
+  if (un > 0 && WideCharToMultiByte(CP_UTF8, 0, w, (int)n, out, un, NULL, NULL) == un) out[un] = 0;
+  else out[0] = 0;
+  return out;
+}
+char *mb_host_app_version_string(void) {
+  const WCHAR *said = app_env(L"MBUI_APP_VERSION");
+  if (said && *said) return win_utf8_dup(said);
+  WCHAR self[MAX_PATH * 2];
+  DWORD sn = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (!sn || sn >= MAX_PATH * 2) return win_utf8_dup(L"");
+  DWORD ignored = 0, n = GetFileVersionInfoSizeW(self, &ignored);
+  void *info = n ? malloc(n) : NULL;
+  char *out = NULL;
+  if (info && GetFileVersionInfoW(self, 0, n, info)) {
+    // (its first language's table, as Explorer reads it; a resource with no Translation: US English, Unicode)
+    struct {
+      WORD lang, cp;
+    } *tr = NULL;
+    UINT tn = 0;
+    WORD lang = 0x0409, cp = 0x04b0;
+    if (VerQueryValueW(info, L"\\VarFileInfo\\Translation", (void **)&tr, &tn) && tr && tn >= sizeof *tr)
+      lang = tr->lang, cp = tr->cp;
+    WCHAR key[64];
+    _snwprintf(key, 64, L"\\StringFileInfo\\%04x%04x\\ProductVersion", lang, cp);
+    key[63] = 0;
+    WCHAR *v = NULL;
+    UINT vn = 0;
+    if (VerQueryValueW(info, key, (void **)&v, &vn) && v && vn > 0) out = win_utf8_dup_n(v, wcsnlen(v, vn));
+  }
+  free(info);
+  return out ? out : win_utf8_dup(L"");
+}
 // A package for the system's installer (@hostapi.install_package): none here, said on the system channel (system.pion):
 // its name as UTF-8, escaped for JSON.
 void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
@@ -6492,6 +6607,9 @@ static int first_said_done(int after, int show) {
       case MB_SAID_LEVEL: mb_host_window_set_level(0, first_level_said); break;
       case MB_SAID_IGNORES_MOUSE: mb_host_window_set_ignores_mouse(0, first_ignores_said); break;
       case MB_SAID_HIT_RECTS: mb_host_window_set_hit_rects(0, first_hit_rects_said, first_hit_rects_count); break;
+      case MB_SAID_EXCLUDE_CAPTURE:
+        (void)mb_host_window_set_exclude_from_capture(0, first_exclude_capture_said);
+        break;
       case MB_SAID_CLOSE: mb_host_window_act(3); break;
       case MB_SAID_TIP:
         mb_host_system_tip(first_tip, first_tip_len, first_tip_box[0], first_tip_box[1], first_tip_box[2],

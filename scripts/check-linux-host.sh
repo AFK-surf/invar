@@ -100,6 +100,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_keep_stage_test" ] \
   && [ -x "$OUT_DIR/tray_hide_test" ] \
   && [ -x "$OUT_DIR/first_window_test" ] \
+  && [ -x "$OUT_DIR/locale_parse_test" ] \
   && [ -x "$OUT_DIR/linux_keep_awake_bus_test" ] \
   && [ -x "$OUT_DIR/linux_idle_test" ] \
   && [ -x "$OUT_DIR/browser_settings_test" ] \
@@ -465,6 +466,12 @@ PID_GROUPS=$!
       -std=c99 -O2 -Wall -Wextra -Werror -Ipackages/host/native --
   fi
   run_t "$OUT_DIR/first_window_test"
+  echo "==> the person's languages as BCP-47 tags, as every host hands them on (locale_parse.h) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    cc_link "$CC" packages/host/tests/locale_parse_test.c "$OUT_DIR/locale_parse_test" \
+      -std=c99 -O2 -Wall -Wextra -Wcomment -Werror -Ipackages/host/native --
+  fi
+  run_t "$OUT_DIR/locale_parse_test"
   echo "==> browser settings & zones (browser_settings.h / url_parts.h) unit test, as C and as C++ (Windows' host)"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/browser_settings_test.c "$OUT_DIR/browser_settings_test" \

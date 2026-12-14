@@ -29,6 +29,7 @@
 #include "role_size.h"
 #include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
 #include "linux_launch.h"
+#include "locale_parse.h"
 #include "linux_frame_math.h"
 #include "linux_wayland_layer.h"
 #include "non_mod_keys.h"
@@ -1856,6 +1857,47 @@ static void on_win_realize(GtkWidget *w, gpointer data) {
 static void roles_on_quit(void);
 #include "linux_life.h"
 #include "linux_update.h"
+
+// ---- what the app is and where it keeps its data (@hostapi.data_root, preferred_languages, app_version_string; the
+// web view's runtime: linux_views.c) ----
+// Strings handed on malloc'd, UTF-8 (host_native.pion frees them): NULL is "".
+
+static char *linux_dup(const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  char *out = (char *)malloc(n + 1);
+  if (!out) return NULL;
+  if (n) memcpy(out, s, n);
+  out[n] = 0;
+  return out;
+}
+
+// The app's data folder, the updater's own (linux_update.h update_root_dir: $XDG_DATA_HOME/<id>, else
+// ~/.local/share/<id>), found once, its path alone and never made here (whoever writes in it makes it, on a thread of
+// its own); none for a program that is no app (no MBUI_APP_ID) or whose id is no folder's name.
+char *mb_host_data_root(void) {
+  static gsize once;
+  static char *root;
+  if (g_once_init_enter(&once)) {
+    const char *id = app_id();
+    if (*id && !strchr(id, '/') && id[0] != '.') root = update_root_dir();
+    g_once_init_leave(&once, 1);
+  }
+  return linux_dup(root);
+}
+
+// The person's languages, as gettext reads them (LANGUAGE's list where the locale of messages is one, LC_ALL's, else
+// LC_MESSAGES's, else LANG's), as BCP-47 tags one a line (locale_parse.h).
+char *mb_host_preferred_languages(void) {
+  char list[MB_LOCALE_LIST_MOST];
+  mb_locale_posix(getenv("LANGUAGE"), getenv("LC_ALL"), getenv("LC_MESSAGES"), getenv("LANG"), list, sizeof list);
+  return linux_dup(list);
+}
+
+// The version people read: MBUI_APP_VERSION where the program says one (as MBUI_APP_ID is said), else "".
+char *mb_host_app_version_string(void) {
+  const char *v = getenv("MBUI_APP_VERSION");
+  return linux_dup(v ? v : "");
+}
 // the system's idle seconds (hostapi::system_idle_seconds)
 #include "linux_idle.h"
 
@@ -3897,6 +3939,13 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   if (wid > 0 && !win_slots[wid].win) return;
   win_slots[wid].ignores_mouse = ignores ? 1 : 0;
   linux_apply_input_region(wid);
+}
+
+// (no capture a window can be kept out of on GTK4, X11's or Wayland's: done, never)
+int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
+  (void)wid;
+  (void)exclude;
+  return 0;
 }
 
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {

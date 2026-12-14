@@ -69,6 +69,56 @@ public final class Host {
             Native.text(12, "", next, 0);
         });
     }
+    /** This build's versionName (@hostapi.app_version_string), kept from MainActivity.onCreate's PackageInfo. */
+    static volatile String versionName;
+    /** The app's files folder's path (@hostapi.data_root), found once. */
+    private static volatile String filesDir;
+    /** Whether a system WebView package is there (@hostapi.web_view_available): 0 not looked for, 1 here, -1 not. */
+    private static volatile int webViewHere;
+
+    /** The app's files folder ({@link Context#getFilesDir}), found once; "" before the activity is there. */
+    static String dataRoot() {
+        String d = filesDir;
+        if (d != null) return d;
+        Context c = activity;
+        if (c == null) return "";
+        try {
+            java.io.File f = c.getApplicationContext().getFilesDir();
+            d = f != null ? f.getAbsolutePath() : "";
+        } catch (RuntimeException e) {
+            d = "";
+        }
+        if (!d.isEmpty()) filesDir = d;
+        return d;
+    }
+
+    /** The person's languages, most preferred first, as BCP-47 tags with commas between ({@link android.os.LocaleList}). */
+    static String preferredLanguages() {
+        return android.os.LocaleList.getDefault().toLanguageTags();
+    }
+
+    /** Whether a system WebView package is there to show pages ({@link android.webkit.WebView#getCurrentWebViewPackage}). */
+    static boolean webViewAvailable() {
+        int h = webViewHere;
+        if (h == 0) {
+            boolean here;
+            try {
+                here = android.webkit.WebView.getCurrentWebViewPackage() != null;
+            } catch (RuntimeException e) {
+                here = false;
+            }
+            h = here ? 1 : -1;
+            webViewHere = h;
+        }
+        return h > 0;
+    }
+
+    /** This build's versionName, "" where the package says none. */
+    static String versionName() {
+        String v = versionName;
+        return v != null ? v : "";
+    }
+
     static String script;
     /** Whether this run took its intent's test hooks (MainActivity.testHooks): an emulator's, or a debug build's. */
     static volatile boolean hooks;

@@ -298,6 +298,15 @@ pub fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
 }
 
 ///|
+/// Keeps window `wid` (`0` = primary window, or a secondary window id) out of screen sharing, recording,
+/// screenshots and `display_capture_*`, or lets it be captured again: `window_open_id`'s
+/// `"excludeFromCapture"` at runtime (`hostapi::window_set_exclude_from_capture`). Whether it was done (macOS and
+/// Windows 10 2004+; `false` on iOS, Linux, Android, the Web and for an embedded or unknown window).
+pub fn window_set_exclude_from_capture(wid : Int, exclude : Bool) -> Bool {
+  hostapi::window_set_exclude_from_capture(wid, exclude)
+}
+
+///|
 /// Declares clickable regions `[(x, y, w, h), ...]` in logical points relative to window `wid`'s
 /// content top-left `(0, 0)` without clipping visual shadows. Passing `[]` clears region mode and
 /// restores full-window hit-testing; explicit `window_set_ignores_mouse(wid, true)` always takes
