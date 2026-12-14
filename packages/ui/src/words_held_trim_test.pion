@@ -1,0 +1,85 @@
+// Ctx::fixed_outgrown of one line trimmed to its cap height (View::words_trim): judged as tall as it is laid out and
+// drawn (words_trimmed), not its whole line; words that wrap, come to more lines or are not trimmed judged as ever.
+
+import "halt"
+import "view"
+
+fn wht_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("words_held_trim_test: " + msg, loc="words_held_trim_test.pion")
+  }
+}
+
+/// A box `side` by `bh` with its height said, what it holds in its middle: a box of words "3" at 11 (`trim`, `wrap`,
+/// `ww` wide where above 0), and what Tester::fixed_outgrown says of the frame.
+fn wht_outgrown(side : Double, bh : Double, words : String, trim : Bool, wrap : Bool, ww : Double) -> Array[String] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start) |> ignore
+    root.box(fn(badge : view::View) {
+      badge.width(side).height(bh).as_col().align_items(view::Along::Middle).justify(view::Lies::Middle) |> ignore
+      badge.box(fn(c : view::View) {
+        c.words(words, look=view::WordsLook::of(11.0, wrap=wrap), trim=trim) |> ignore
+        if ww > 0.0 {
+          c.width(ww) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=200.0, unseen_press_held=false)
+  t.frame()
+  let out = t.fixed_outgrown()
+  t.dispose()
+  out
+}
+
+test "fixed_outgrown: one line trimmed to its cap height in a 16 by 16 badge is held" {
+  let out = wht_outgrown(16.0, 16.0, "3", true, false, 0.0)
+  wht_check(out.is_empty(), "trimmed words in a 16 high badge said out of it: \{out.join(" | ")}")
+}
+
+test "fixed_outgrown: one line trimmed to its cap height still out of a box lower than that cap height" {
+  let out = wht_outgrown(4.0, 4.0, "3", true, false, 0.0)
+  wht_check(out.length() == 1 && out[0].contains("its height said"), "trimmed words taller than a 4 high box not said: \{out.join(" | ")}")
+}
+
+test "fixed_outgrown: words said trimmed that wrap onto more lines judged by their lines" {
+  let out = wht_outgrown(40.0, 16.0, "Open the door now please", true, true, 40.0)
+  wht_check(out.length() == 1, "wrapped trimmed words out of a 16 high box not said: \{out.join(" | ")}")
+}
+
+test "fixed_outgrown: one line not trimmed judged by its whole line" {
+  let out = wht_outgrown(16.0, 8.0, "3", false, false, 0.0)
+  wht_check(out.length() == 1, "untrimmed words out of an 8 high box not said: \{out.join(" | ")}")
+  // (the same box, its words trimmed: held where their cap height is)
+  let held = wht_outgrown(16.0, 8.0, "3", true, false, 0.0)
+  wht_check(held.is_empty(), "trimmed words in an 8 high box said out of it: \{held.join(" | ")}")
+}
+
+/// A row of an icon pushed down beside the second of two lines (`drop`), words of one line at 28 between them in a box
+/// `bh` high, in its middle (View::words_middle) and trimmed to its cap height, and a block of those two lines at 11:
+/// the faults of the first line found in it.
+fn wht_first_line(bh : Double, drop : Double) -> Array[String] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).align_items(view::Along::Start).gap(8.0).pad(12.0).width(400.0) |> ignore
+      r.box(fn(i : view::View) { i.width(16.0).height(16.0).margin((0.0, drop, 0.0, 0.0)).ground(rgba(80, 120, 240, 255)) |> ignore }) |> ignore
+      r.box(fn(c : view::View) {
+        c.height(bh).words_middle(true).words("Ag", look=view::WordsLook::of(28.0, wrap=false), trim=true) |> ignore
+      }) |> ignore
+      r.box(fn(col : view::View) {
+        col.box(fn(l : view::View) { l.words("First line", look=view::WordsLook::of(11.0)) |> ignore }) |> ignore
+        col.box(fn(l : view::View) { l.words("Second line", look=view::WordsLook::of(11.0)) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=640.0, h=400.0, unseen_press_held=false)
+  t.frame()
+  let out = t.first_line_faults()
+  t.dispose()
+  out
+}
+
+test "first line: words trimmed to their cap height in the middle of a tall box, wholly under the block, stand not between" {
+  // (the icon's middle on the block's second line, off its first: said, the trimmed words between them in x lying
+  // below the block's foot as they are drawn, not where their whole line would reach)
+  let out = wht_first_line(100.0, 8.0)
+  wht_check(out.length() == 1 && out[0].starts_with("first line:"), "icon off the first line beside trimmed words under the block not said: \{out.join(" | ")}")
+}

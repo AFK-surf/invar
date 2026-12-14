@@ -90,15 +90,17 @@ fn Ctx::first_line_inked(self : Ctx, i : Int) -> Bool {
 
 ///|
 /// Where the words of node `i` are drawn: within its padding, as high as they are set, at the top of the room it leaves
-/// them or in the middle of it where it says (View::words_middle), as Ctx::fixed_outgrown and its drawing have it
-/// (words_mid).
+/// them or in the middle of it where it says (View::words_middle), one line trimmed to its cap height where it says so
+/// (Ctx::words_trim_h), as Ctx::fixed_outgrown and its drawing have it (words_mid).
 fn Ctx::first_line_words_box(self : Ctx, i : Int) -> (Double, Double, Double, Double) {
   let n = self.nodes[i]
   let x0 = n.x + n.pad_l
   let x1 = n.x + n.fw - n.pad_r
-  let words_h = match (n.kind, n.tl, n.rl) {
-    (k, Some(tl), _) if k == kind_text && tl.h > 0.0 => Some(tl.h)
-    (k, _, Some(rl)) if k == kind_rich && rl.h > 0.0 => Some(rl.h)
+  let words_h = match (self.words_trim_h(i), n.kind, n.tl, n.rl) {
+    // (one line trimmed to its cap height where it says so: Ctx::words_trim_h)
+    (Some(h), _, _, _) if h > 0.0 => Some(h)
+    (_, k, Some(tl), _) if k == kind_text && tl.h > 0.0 => Some(tl.h)
+    (_, k, _, Some(rl)) if k == kind_rich && rl.h > 0.0 => Some(rl.h)
     _ => Option::None
   }
   let from = tree_nodes_from.v
