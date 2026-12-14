@@ -539,6 +539,12 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
       Option::None => 0
     }
   }
+  let measuring_trim = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_trim()
+      Option::None => false
+    }
+  }
   let measuring_ox = fn() {
     match made.v {
       Some(tree) => tree.measuring_origin_x()
@@ -577,7 +583,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     })
   }, measure=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
+      view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
     })
   }, measure_runs=fn(runs, look, set, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
@@ -585,7 +591,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     })
   }, measure_kept=fn(words, look, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
+      view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
     })
   }, measure_runs_kept=fn(runs, look, set, width, scale) {
     with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
@@ -969,21 +975,32 @@ fn view_forget() -> Unit {
 /// Words of a node made once measured as they are drawn (text.pion), in `width` (< 0: as wide as they are): at the
 /// size of words `scale` its node's are at (View::words_scale's: the system's, as an old view's are, Ctx::sp, but where
 /// it says its words are as said), the look's size and line said at 1.
-fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
-  view_words_measure_set(words, look, false, width, scale, tabular=tabular, face=face)
+fn view_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0, trim~ : Bool = false) -> (Double, Double) {
+  view_words_measure_set(words, look, false, width, scale, tabular=tabular, face=face, trim=trim)
 }
 
 ///|
 /// Words of a node made once that keep their line breaks (View::words_breaks) measured as they are drawn: the tree's
 /// `measure_kept`.
-fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
-  view_words_measure_set(words, look, true, width, scale, tabular=tabular, face=face)
+fn view_words_measure_kept(words : String, look : view::WordsLook, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0, trim~ : Bool = false) -> (Double, Double) {
+  view_words_measure_set(words, look, true, width, scale, tabular=tabular, face=face, trim=trim)
 }
 
 ///|
-/// Words of a node made once measured as they are drawn (view_words_measure), their line breaks kept where `kept`.
-fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0) -> (Double, Double) {
-  let tl = layout_words(view_words_set(words, look, kept), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style_for(tabular, look, face=face), max_lines=look.max_lines)
+/// Words of a node made once measured as they are drawn (view_words_measure), their line breaks kept where `kept`; one
+/// line of them trimmed to its cap height where `trim` (View::words_trim: words_trimmed).
+fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, width : Double, scale : Double, tabular~ : Option[Bool] = Option::None, face~ : Int = 0, trim~ : Bool = false) -> (Double, Double) {
+  let style = view_words_style_for(tabular, look, face=face)
+  let size = view_sp(scale, look.size)
+  let tl = layout_words(view_words_set(words, look, kept), size, look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=style, max_lines=look.max_lines)
+  match words_trimmed(trim, look, tl, size, style) {
+    Some((trim_h, base)) => {
+      // (its baseline as far under its trimmed box's top as it is drawn, its middle the box's: view_baseline.pion)
+      view_trimmed_first_told(base, trim_h)
+      return (tl.w, trim_h)
+    }
+    Option::None => ()
+  }
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_words_first_told(tl)
   // (broken onto more lines than their own where the width ran out: as wide as it, as an old view's words are, leaf_size;
@@ -5342,32 +5359,33 @@ fn mark_round_rect(lay : RichLayout, rect : (Double, Double, Double, Double), si
 }
 
 ///|
-/// How far over its baseline the middle of a line of words' ink is, at `size`: CJK glyphs' em box centred 0.38 em up,
-/// Latin capitals' middle half a 0.715 em cap height up. What centres words on their ink (optical_shift_y, round marks,
-/// a capsule's ground, marks and smaller words: rich.pion) measures by it, so one rule centres them all.
-pub fn ink_middle(text : String, size : Double) -> Double {
-  ink_middle_of(words_cjk(text), size)
+/// How far over its baseline the middle of a line of words' ink is, at `size` (and `weight`, `style`: the font's): CJK
+/// glyphs' em box centred 0.38 em up, Latin capitals' middle half their font's cap height up (cap_height: the host's
+/// figure, else 0.715 em). What centres words on their ink (optical_shift_y, round marks, a capsule's
+/// ground, marks and smaller words: rich.pion) measures by it, so one rule centres them all.
+pub fn ink_middle(text : String, size : Double, weight? : Int, style? : Int) -> Double {
+  ink_middle_of(words_cjk(text), size, weight=weight.unwrap_or(400), style=style.unwrap_or(0))
 }
 
 ///|
 /// ink_middle's, for words already known to be CJK or not.
-fn ink_middle_of(cjk : Bool, size : Double) -> Double {
+fn ink_middle_of(cjk : Bool, size : Double, weight~ : Int = 400, style~ : Int = 0) -> Double {
   if cjk {
     0.38 * size
   } else {
-    0.715 * size * 0.5
+    cap_height(size, weight, style=style) * 0.5
   }
 }
 
 ///|
 /// Optical vertical shift (in points) for a single line of text within its line box:
-/// aligns the visual ink midpoint (Latin cap-height center or CJK em-box center) with the geometric line midpoint
-/// (`line_h * 0.5`), clamped to `[-0.18 * size, 0.18 * size]`.
-fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Double) -> Double {
+/// aligns the visual ink midpoint (Latin cap-height center, the font's own cap height, or CJK em-box center) with the
+/// geometric line midpoint (`line_h * 0.5`), clamped to `[-0.18 * size, 0.18 * size]`.
+fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Double, weight~ : Int = 400, style~ : Int = 0) -> Double {
   if size <= 0.0 || line_h <= 0.0 {
     return 0.0
   }
-  let ink_mid = ascent - ink_middle(text, size)
+  let ink_mid = ascent - ink_middle(text, size, weight~, style~)
   let dy = line_h * 0.5 - ink_mid
   let bound = 0.18 * size
   if dy > bound {
@@ -5377,6 +5395,121 @@ fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Doubl
   } else {
     dy
   }
+}
+
+///|
+/// The box one line of words at `size` is trimmed to (View::words_trim; CSS `text-box-trim: trim-both`, `text-box-edge:
+/// cap alphabetic`): how tall it is, and how far its baseline stands under its top. Any words, Latin, CJK or both: from
+/// their baseline up to their font's cap height (cap_height), the baseline on its foot, so a row of labels in one font
+/// and size are as tall whatever script they hold (a Han character's ink, a little over and under that box, reaches
+/// into what pads it).
+fn words_trim_box(size : Double, weight~ : Int = 400, style~ : Int = 0) -> (Double, Double) {
+  if size <= 0.0 {
+    return (0.0, 0.0)
+  }
+  let cap = cap_height(size, weight, style=style)
+  (cap, cap)
+}
+
+///|
+/// The box words laid out as `tl` (in `look`, at `size` in `style`) are trimmed to where they say so (`trim`:
+/// View::words_trim) and stand on one line: its height and how far under its top their baseline is (words_trim_box);
+/// none where they wrap or come to more lines, measured and drawn by their lines as ever.
+fn words_trimmed(trim : Bool, look : view::WordsLook, tl : TextLayout, size : Double, style : Int) -> Option[(Double, Double)] {
+  if !trim || look.wrap || tl.line_start.length() != 1 || size <= 0.0 {
+    return Option::None
+  }
+  Some(words_trim_box(size, weight=look.weight, style=style))
+}
+
+///|
+/// How far one line of words laid out as `tl`, drawn from (`ox`, `oy`) at this scale (`center_in`: Ctx::emit_text's),
+/// is moved to centre the box its glyphs' pictures make together in its words' box `frame` (View::words_optical_ink):
+/// up and down, and across where it is centred (`across`), each by whole device pixels (at the zoom its glyphs are made
+/// at no larger than 1, a glyph moved so keeps its quarter-pixel phase: its picture drawn again as it was, none drawn
+/// anew), no further than 0.35 em (`size`). Each glyph placed as Ctx::emit_text places it, larger where its words are
+/// drawn larger than the host makes glyphs (words_zoom, `font` its words' size, weight, style and spacing: zoomed_keys),
+/// its picture asked for as it will be drawn (made once, here or there), none kept by this asking (glyphs_kept's, as it
+/// is drawn). Up and down by where its ink weighs most (ink_middle_y: its glyphs' pictures' middles weighed by their
+/// ink's areas), not by the box they make together: lower-case letters, by far most of a word's ink, and its descenders
+/// pull it down, a mark standing high or a small "·" hardly at all. None moved where it draws no glyph.
+fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, center_in : Double, frame : (Double, Double, Double, Double), across : Bool, size : Double, font? : (Double, Int, Int, Double)) -> (Double, Double) {
+  let s = tl.shaped
+  let sc = self.scale
+  if sc <= 0.0 || size <= 0.0 {
+    return (0.0, 0.0)
+  }
+  // (larger where the words are drawn larger than the host makes glyphs: Ctx::emit_text's keys and zoom)
+  let zoom = words_zoom.v
+  let mut keys = s.keys
+  let mut z = 1.0
+  if zoom != 1.0 {
+    match font {
+      Some((fsize, weight, style, spacing)) =>
+      match zoomed_keys(tl.text, s, fsize, weight, style, spacing) {
+        Some(big) => {
+          keys = big
+          z = zoom
+        }
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let dx_line = if tl.line_w.length() > 0 { words_line_dx(center_in, tl.line_w[0]) } else { 0.0 }
+  let kept_was = glyphs_kept.v
+  glyphs_kept.v = None
+  let mut x0 = 1.0e18
+  let mut x1 = -1.0e18
+  // (each glyph's picture: its top, its height and its width)
+  let boxes : Array[(Double, Double, Double)] = []
+  for c in 0..<s.starts.length() {
+    let base_key = keys[c]
+    if base_key < 0 {
+      continue
+    }
+    let pen = ox + dx_line + tl.pen_x(c)
+    let g = glyph(glyph_sub(base_key, pen, sc, z), sc / zoom)
+    if g.gw <= 0.0 || g.gh <= 0.0 {
+      continue
+    }
+    let gx = glyph_x(pen, g.ox / z, sc, z=z)
+    let gy = glyph_row(oy, tl.ascent, g.oy / z, sc)
+    x0 = dmin(x0, gx)
+    x1 = dmax(x1, gx + g.gw / z)
+    boxes.push((gy, g.gh / z, g.gw / z))
+  }
+  glyphs_kept.v = kept_was
+  if boxes.is_empty() {
+    return (0.0, 0.0)
+  }
+  let (fx, fy, fw, fh) = frame
+  let bound = 0.35 * size
+  let on_px = fn(d : Double) { (dmax(-bound, dmin(bound, d)) * sc).round() / sc }
+  let dx = if across { on_px(fx + fw * 0.5 - (x0 + x1) * 0.5) } else { 0.0 }
+  // (a picture's room round its ink is the host's pixels where it is made: larger where it is made larger)
+  let gsc = if z == zoom || zoom <= 0.0 { sc } else { sc / zoom }
+  (dx, on_px(fy + fh * 0.5 - ink_middle_y(boxes, gsc)))
+}
+
+///|
+/// Where the ink of a line of glyphs whose pictures are `boxes` (top, height, width each, drawn at `sc` pixels a point)
+/// weighs most up and down: each picture's middle weighed by its ink's area, the room a host leaves round its ink (two
+/// pixels a side at most) taken off each side first. A word's lower-case letters, most of its ink, and its descenders
+/// pull it below its capitals' middle; a mark standing high ("'", "°") or a small "·" hardly moves it; glyphs alike
+/// ("1", "99", "通知") have it where the box they make together has it.
+fn ink_middle_y(boxes : Array[(Double, Double, Double)], sc : Double) -> Double {
+  let pad = if sc > 0.0 { 2.0 / sc } else { 0.0 }
+  let least = if sc > 0.0 { 1.0 / sc } else { 0.0 }
+  let mut weight = 0.0
+  let mut sum = 0.0
+  for b in boxes {
+    let (y, h, w) = b
+    let area = dmax(w - 2.0 * pad, least) * dmax(h - 2.0 * pad, least)
+    weight = weight + area
+    sum = sum + area * (y + h * 0.5)
+  }
+  if weight > 0.0 { sum / weight } else { 0.0 }
 }
 
 ///|
@@ -5430,6 +5563,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut pw_rtl = false
   let mut pw_breaks = false
   let mut pw_optical = false
+  let mut pw_trim = false
+  let mut pw_optical_ink = false
   let mut pw_tabular : Option[Bool] = Option::None
   let mut pw_face = 0
   let mut pw_ellipsis_past = false
@@ -5443,6 +5578,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       pw_rtl = c.words_rtl
       pw_breaks = c.words_breaks
       pw_optical = c.words_optical
+      pw_trim = c.words_trim
+      pw_optical_ink = c.words_optical_ink
       pw_tabular = c.words_tabular
       pw_face = c.words_face
       pw_ellipsis_past = c.ellipsis_past
@@ -5458,6 +5595,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         pw_rtl = view_paint_words_cur.words_rtl
         pw_breaks = view_paint_words_cur.words_breaks
         pw_optical = view_paint_words_cur.words_optical
+        pw_trim = view_paint_words_cur.words_trim
+        pw_optical_ink = view_paint_words_cur.words_optical_ink
         pw_tabular = view_paint_words_cur.words_tabular
         pw_face = view_paint_words_cur.words_face
         pw_ellipsis_past = view_paint_words_cur.ellipsis_past
@@ -5796,7 +5935,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let ink = if c.ink < 0L { tree_theme_fg_untracked() } else { c.ink }
           let colors = r.run_colors(ink)
           let dy = if !c.words_look.wrap && c.words_optical && lay.line_h.length() == 1 {
-            optical_shift_y(lay.text, view_sp(words_scale, c.words_look.size), lay.line_base[0], lay.line_h[0])
+            optical_shift_y(lay.text, view_sp(words_scale, c.words_look.size), lay.line_base[0], lay.line_h[0], weight=c.words_look.weight, style=view_words_style_for(c.words_tabular, c.words_look, face=c.words_face))
           } else {
             0.0
           }
@@ -5938,10 +6077,20 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       // (the edge round them, under them: they in its colour, as far off each of the eight ways, each glyph its own look
       // as theirs (numbered again from where theirs are): View::words_edge)
       let ink = if pw_ink < 0L { tree_theme_fg_untracked() } else { pw_ink }
-      let dy = if !k.wrap && pw_optical && tl.line_start.length() == 1 {
-        optical_shift_y(shown, size, tl.ascent, tl.line_h)
-      } else {
-        0.0
+      // (where its line's top is drawn: trimmed to its ink's box, that box where its words stand (words_trimmed); else
+      // its line where they stand, moved to put its ink's middle on its line's where it says so (optical_shift_y))
+      let trimmed = words_trimmed(pw_trim, k, tl, size, style)
+      let line_y = match trimmed {
+        Some((trim_h, base)) => ty + words_mid(th, trim_h, tmid) + base - tl.ascent
+        Option::None => {
+          // (not where its glyphs' own ink centres it: View::words_optical_ink's alone, its bound alone)
+          let dy = if !k.wrap && pw_optical && !pw_optical_ink && tl.line_start.length() == 1 {
+            optical_shift_y(shown, size, tl.ascent, tl.line_h, weight=k.weight, style=style)
+          } else {
+            0.0
+          }
+          ty + words_mid(th, tl.h, tmid) + dy
+        }
       }
       let mut edge_out = 0.0
       let mut edge_ink = 0L
@@ -5955,6 +6104,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       self.scale = glyph_scale
       words_zoom.v = glyph_zoom
       let emit_font = if words_zoom.v != 1.0 { Some((size, k.weight, style, spacing)) } else { Option::None }
+      let center_in = words_align_in(pw_center, pw_rtl, tw)
+      // (centred by its glyphs' own ink where it says so, View::words_optical_ink: as they are drawn here, at this scale)
+      let (ink_dx, ink_dy) = if pw_optical_ink && !k.wrap && tl.line_start.length() == 1 && tl.w <= tw + 0.5 {
+        self.words_ink_shift(tl, tx, line_y, center_in, (tx, ty, tw, th), pw_center, size, font?=emit_font)
+      } else {
+        (0.0, 0.0)
+      }
+      let text_x = tx + ink_dx
+      let text_y = line_y + ink_dy
       // (as many as it places: each cluster with a glyph, or each cluster where its glyphs are made larger, as many
       // again for each of its edge's eight ways)
       let n_gl = if emit_font is Option::None {
@@ -5978,12 +6136,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         let n_was = glyph_n.v
         for o in words_edge_ways {
           glyph_n.v = n_was
-          self.emit_text(tl, tx + o.0 * edge_out, ty + words_mid(th, tl.h, tmid) + o.1 * edge_out + dy, edge_ink, 1.0, unplaced=glyphs, center_in=words_align_in(pw_center, pw_rtl, tw), font?=emit_font)
+          self.emit_text(tl, text_x + o.0 * edge_out, text_y + o.1 * edge_out, edge_ink, 1.0, unplaced=glyphs, center_in=center_in, font?=emit_font)
         }
         glyph_n.v = n_was
       }
       // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
-      self.emit_text(tl, tx, ty + words_mid(th, tl.h, tmid) + dy, ink, 1.0, unplaced=glyphs, center_in=words_align_in(pw_center, pw_rtl, tw), font?=emit_font)
+      self.emit_text(tl, text_x, text_y, ink, 1.0, unplaced=glyphs, center_in=center_in, font?=emit_font)
       self.scale = saved_scale
       words_zoom.v = saved_zoom
       if halo_at >= 0 {

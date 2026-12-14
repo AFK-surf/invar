@@ -169,7 +169,13 @@ fn tree_words_drawn_runs(tree : view::Tree, c : view::Content) -> (Array[TextRun
       // (as they are drawn: wrapped in its words' box, or cut to it ending in an ellipsis)
       let tl = view_words_drawn_layout(shown, c.words_look, tree.words_scale_of(c.id), tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
       has_cut = !c.words_look.wrap && tl.w > tw + 0.5 && !c.ellipsis_past
-      text_runs_into(mine, tl, tx, ty + words_mid(th, tl.h, tmid), fn(l) { if l < tl.line_w.length() { words_line_dx(words_align_in(c.words_center, c.words_rtl, tw), tl.line_w[l]) } else { 0.0 } }, -1.0e9, 1.0e9)
+      // (one line trimmed to its ink's box where it says so: View::words_trim, as view_made draws it)
+      let scale = tree.words_scale_of(c.id)
+      let top = match words_trimmed(c.words_trim, c.words_look, tl, view_sp(scale, c.words_look.size), view_words_style_for(c.words_tabular, c.words_look, face=c.words_face)) {
+        Some((trim_h, base)) => ty + words_mid(th, trim_h, tmid) + base - tl.ascent
+        Option::None => ty + words_mid(th, tl.h, tmid)
+      }
+      text_runs_into(mine, tl, tx, top, fn(l) { if l < tl.line_w.length() { words_line_dx(words_align_in(c.words_center, c.words_rtl, tw), tl.line_w[l]) } else { 0.0 } }, -1.0e9, 1.0e9)
     }
   }
   (mine, tx, tw, has_cut)

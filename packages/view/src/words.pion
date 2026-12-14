@@ -1027,6 +1027,50 @@ pub fn View::words_optical(self : View, into on : Live[Bool], loc~ : String = ""
 }
 
 ///|
+/// Whether its one line of words is trimmed to the box of its ink, as it changes (CSS `text-box-trim: trim-both;
+/// text-box-edge: cap alphabetic`): measured as tall as its font's cap height, not its line, its baseline on the foot
+/// of that box, whatever script it holds (Latin, CJK or both: a row of labels in one font and size as tall alike, a Han
+/// character's ink reaching a little over and under the box into what pads it), so a button, capsule or badge holding
+/// it is as tall as what is seen, with no half-leading over or under it. Words that wrap, or come to more than one line, are measured and drawn as ever. Layout's and
+/// paint's. Where it says so its words are centred by this and not by View::words_optical.
+pub fn View::words_trim(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .WordsTrim, on, .Both, fn(on) {
+    self.tree.nodes[self.at].set_look_words_trim(on)
+    self.words_told()
+  })
+  self
+}
+
+///|
+/// Whether its one line of words is trimmed to the box of its ink as it is said now (View::words_trim).
+pub fn View::words_trim_now(self : View) -> Bool {
+  guard self.live() is Some(n) else { return false }
+  n.look.words_trim()
+}
+
+///|
+/// Whether its one line of words is centred by its glyphs' own ink, as it changes: across where its words are centred
+/// (View::words_centered), the box their drawn glyphs' pictures make together put in the middle of its words' box; up and
+/// down, where their ink weighs most (each picture's middle weighed by its ink's area: lower-case letters and
+/// descenders pull a word down, a mark standing high hardly moves it) put on that box's middle; by whole pixels, no
+/// further than 0.35 em either way. What a short label (a badge's "1", "99+",
+/// a "×" or a "+") wants that neither its font's line nor its cap height gives: a "1" whose ink stands right of its
+/// advance's middle, a "×" lower than a capital. Paint only, no layout change, no glyph drawn again (their pictures
+/// read as they are drawn). Words that wrap, or come to more than one line, are drawn as ever. Where it says so its
+/// words are centred by this and not by View::words_optical or View::words_trim (which still sets its height).
+pub fn View::words_optical_ink(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .WordsOpticalInk, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_words_optical_ink(on) })
+  self
+}
+
+///|
+/// The words-trim flag of the node being measured by `Tree`'s measure callbacks (View::words_trim; `false` outside
+/// measure).
+pub fn Tree::measuring_trim(self : Tree) -> Bool {
+  self.measuring_trim
+}
+
+///|
 /// Whether its words shape digits all one width (`Some(true)`: tabular, `Some(false)`: proportional, `None`: follow
 /// the tree's theme), as it changes: layout's and paint's.
 

@@ -2242,6 +2242,8 @@ pub struct PaintWords {
   pub mut words_rtl : Bool
   pub mut words_breaks : Bool
   pub mut words_optical : Bool
+  pub mut words_trim : Bool
+  pub mut words_optical_ink : Bool
   pub mut words_tabular : Option[Bool]
   pub mut words_face : Int
   pub mut ellipsis_past : Bool
@@ -2259,6 +2261,8 @@ pub fn PaintWords::new() -> PaintWords {
     words_rtl: false,
     words_breaks: false,
     words_optical: false,
+    words_trim: false,
+    words_optical_ink: false,
     words_tabular: Option::None,
     words_face: 0,
     ellipsis_past: false,
@@ -2280,6 +2284,8 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.words_rtl = c.words_rtl
       pw.words_breaks = c.words_breaks
       pw.words_optical = c.words_optical
+      pw.words_trim = c.words_trim
+      pw.words_optical_ink = c.words_optical_ink
       pw.words_tabular = c.words_tabular
       pw.words_face = c.words_face
       pw.ellipsis_past = c.ellipsis_past
@@ -2294,6 +2300,8 @@ pub fn Tree::fill_paint_words(self : Tree, at : Int, pw : PaintWords) -> Unit {
       pw.words_rtl = l.words_rtl()
       pw.words_breaks = l.words_breaks()
       pw.words_optical = l.words_optical()
+      pw.words_trim = l.words_trim()
+      pw.words_optical_ink = l.words_optical_ink()
       pw.words_tabular = l.words_tabular()
       pw.words_face = l.words_face()
       let ext = l.extra_part

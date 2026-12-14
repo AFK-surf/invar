@@ -173,6 +173,7 @@ extern "C" fn mb_web_word_at(text : Ptr, text_len : Int64, off : Int) -> Double 
 
 // Text shaping & glyph atlas
 extern "C" fn mb_web_font_metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_web_font_metrics"
+extern "C" fn mb_web_font_cap_height(size : Double, weight : Int, style : Int) -> Double = "mb_web_font_cap_height"
 extern "C" fn mb_web_shape(
   text : Ptr,
   text_len : Int64,
@@ -633,6 +634,7 @@ pub fn web_host() -> hostapi::Host {
   h.font_metrics = fn(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
     mb_web_font_metrics(size, weight, style, array_data_ptr(out))
   }
+  h.font_cap_height = Some(fn(size : Double, weight : Int, style : Int) -> Double { mb_web_font_cap_height(size, weight, style) })
   h.shape = fn(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
     mb_web_shape(
       str_data_ptr(text),

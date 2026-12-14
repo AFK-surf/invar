@@ -826,6 +826,26 @@ static void centred_line(double ascent, double descent, double above, double bel
   *d = half - mid;
 }
 
+// The face's cap height (how far over the baseline its capitals' flat tops stand: the face's own figure), in points at
+// this size; an H's ink where the face says none. Asked once a font by ui (text.pion's all_metrics keeps it).
+extern "C" double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
+  if (!(size > 0)) return -1.0;
+  init();
+  DWRITE_FONT_METRICS m = {};
+  m.designUnitsPerEm = 2048;
+  int face = face_id(style);
+  const WCHAR *fam_name = face ? faces[face].family : (style & 2) ? MONO : (style & 4) ? SERIF : FAMILY;
+  IDWriteFontCollection *fc = face ? faces[face].fc : NULL;
+  if (!family_metrics(fam_name, weight, style, &m, fc)) return -1.0;
+  double cap = m.capHeight;
+  if (cap <= 0) {
+    double above = 0.0, below = 0.0;
+    if (!family_ink(fam_name, weight, style, 'H', &above, &below, fc)) return -1.0;
+    cap = above;
+  }
+  return size > 0 && cap > 0 && m.designUnitsPerEm > 0 ? size * cap / m.designUnitsPerEm : -1.0;
+}
+
 extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *out) {
   init();
   DWRITE_FONT_METRICS m = {};

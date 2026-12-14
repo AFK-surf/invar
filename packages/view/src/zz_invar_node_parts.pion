@@ -421,6 +421,8 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     words_rtl: n.look.words_rtl(),
     words_breaks: n.look.words_breaks(),
     words_optical: n.look.words_optical(),
+    words_trim: n.look.words_trim(),
+    words_optical_ink: n.look.words_optical_ink(),
     words_tabular: n.look.words_tabular(),
     words_face: n.look.words_face(),
     glyphs_said: n.look.extra_part.glyphs_said,
@@ -3183,6 +3185,28 @@ fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
   } else if v != default_look.words_look {
     self.preserve_content()
     self.look_mut().words_look = v
+  }
+}
+
+///|
+fn Node::set_look_words_trim(self : Node, v : Bool) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.set_words_trim(v)
+  } else if v != default_look.words_trim() {
+    self.preserve_content()
+    self.look_mut().set_words_trim(v)
+  }
+}
+
+///|
+fn Node::set_look_words_optical_ink(self : Node, v : Bool) -> Unit {
+  if self.look.owned() {
+    self.preserve_content()
+    self.look.set_words_optical_ink(v)
+  } else if v != default_look.words_optical_ink() {
+    self.preserve_content()
+    self.look_mut().set_words_optical_ink(v)
   }
 }
 

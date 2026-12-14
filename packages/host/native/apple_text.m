@@ -217,6 +217,9 @@ typedef struct {
   CTFontRef font;
   double metrics[6];
   uint8_t metrics_ready;
+  // (its cap height, mb_host_font_cap_height, once asked)
+  uint8_t cap_ready;
+  double cap_height;
   CFDictionaryRef line_attrs[4];
 } font_entry;
 static font_entry *font_cache;
@@ -584,6 +587,18 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
     fe->metrics_ready = 1;
   }
   memcpy(out, fe->metrics, sizeof(fe->metrics));
+}
+
+// The font's cap height (how far over the baseline its capitals' flat tops stand, as the font says it), in points:
+// what words are centred on by their ink (ui's optical_shift_y, View::words_trim). Kept with its font once asked.
+double mb_host_font_cap_height(double size, int32_t weight, int32_t style) {
+  font_entry *fe = font_entry_for(size, weight, style);
+  if (!fe->cap_ready) {
+    double cap = CTFontGetCapHeight(fe->font);
+    fe->cap_height = cap > 0 ? cap : -1.0;
+    fe->cap_ready = 1;
+  }
+  return fe->cap_height;
 }
 
 // Whether Core Text's own spacing of Chinese and Japanese words is left out (MBUI_AUTOSPACE=off or =mbui takes

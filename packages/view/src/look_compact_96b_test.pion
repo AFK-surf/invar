@@ -26,7 +26,7 @@ fn same_bits(a : Double, b : Double) -> Bool {
 
 let compact_flag_bits : Array[Int64] = [
   look_owned, look_clips, look_words_center, look_words_breaks, look_words_optical, look_words_middle, look_words_inset,
-  look_words_rtl,
+  look_words_rtl, look_words_trim, look_words_optical_ink,
 ]
 
 test "look compact: nine words in place, every one named (a field added or taken away fails to build here)" {
@@ -55,11 +55,35 @@ test "look compact: nine words in place, every one named (a field added or taken
   )
 }
 
+test "look compact: words_trim and words_optical_ink are bits 10 and 11, apart from every other flag, tabular and face" {
+  let named = [look_owned, look_clips, look_words_center, look_words_breaks, look_words_optical, look_words_middle, look_words_inset, look_words_rtl, look_tabular_mask, look_words_trim, look_words_optical_ink]
+  for i, a in named {
+    for j, b in named {
+      debug_assert(i == j || (a & b) == 0L, "bits " + i.to_string() + " and " + j.to_string() + " overlap")
+    }
+  }
+  debug_assert(look_words_trim == (1L << 10) && look_words_optical_ink == (1L << 11), "bits 10 and 11")
+  let l = Look::fresh()
+  l.set_words_face(-7)
+  l.set_words_tabular(Some(true))
+  l.set_words_trim(true)
+  debug_assert(l.words_trim() && !l.words_optical_ink() && !l.words_optical(), "trim alone")
+  l.set_words_optical_ink(true)
+  debug_assert(l.words_trim() && l.words_optical_ink(), "both")
+  debug_assert(l.words_face() == -7 && l.words_tabular() == Some(true), "face and tabular kept beside them")
+  l.set_words_trim(false)
+  l.set_words_optical_ink(false)
+  l.set_words_tabular(Option::None)
+  l.set_words_face(0)
+  debug_assert(l == Look::fresh(), "all cleared: a fresh look again")
+  debug_assert(physical_equal(l.extra_part, default_look_extra), "none of it makes an extra part")
+}
+
 test "look compact: words_face round-trips in the high half, never touching the flags or words_tabular" {
   let faces = [0, -1, -2, 42, 2147483647, -2147483648, 0]
   let tabs : Array[Option[Bool]] = [Option::None, Some(false), Some(true)]
-  for mask in 0..<256 {
-    if mask % 37 != 0 && mask != 255 {
+  for mask in 0..<1024 {
+    if mask % 37 != 0 && mask != 1023 && mask != 768 {
       continue
     }
     for tab in tabs {

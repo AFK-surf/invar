@@ -385,12 +385,26 @@ static void ligatures_before_init(void) {
   printf("ligatures_before_init: %s\n", failures == before ? "ok" : "FAILED");
 }
 
+// mb_host_font_cap_height: an H's ink top over its baseline, below the font's ascent, twice as high at twice the size.
+static void cap_height(void) {
+  double m[6];
+  mb_host_font_metrics(16.0, 400, 0, m);
+  double cap = mb_host_font_cap_height(16.0, 400, 0);
+  check(cap > 0.6 * 16.0 && cap < 0.8 * 16.0, "16pt cap height %g not 0.6..0.8 em", cap);
+  check(cap < m[0], "cap height %g not below the ascent %g", cap, m[0]);
+  double cap32 = mb_host_font_cap_height(32.0, 400, 0);
+  check(fabs(cap32 - 2.0 * cap) < 0.5, "32pt cap height %g, 16pt's %g", cap32, cap);
+  double semi = mb_host_font_cap_height(11.0, 600, 0);
+  check(semi > 0.6 * 11.0 && semi < 0.8 * 11.0, "11pt semibold cap height %g not 0.6..0.8 em", semi);
+}
+
 int main(void) {
   ligatures_before_init();
   face_slots();
   atlas_lost();
   atlas_put_and_picture();
   local_fonts();
+  cap_height();
   if (failures) {
     fprintf(stderr, "linux_text_test: %d failure(s)\n", failures);
     return 1;

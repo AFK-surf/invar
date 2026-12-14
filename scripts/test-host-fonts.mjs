@@ -123,6 +123,23 @@ test('H.fontMetrics caches per font string and invalidates on faceAdd / faceClea
   assert.equal(out[0], 11);
 });
 
+test('H.fontCapHeight: an H\'s ink ascent, kept with the font\'s metrics, let go with them; -1 where the canvas says none', async () => {
+  const asked = [];
+  let cap = 11.5;
+  const { H } = makeHost((s) => {
+    asked.push(s);
+    return { fontBoundingBoxAscent: 15, fontBoundingBoxDescent: 4, actualBoundingBoxAscent: cap, width: 10 };
+  });
+  assert.equal(H.fontCapHeight(16, 400, 0), 11.5);
+  assert.equal(H.fontCapHeight(16, 400, 0), 11.5, 'asked again: kept');
+  assert.deepEqual(asked, ['Hg国', 'H'], 'its metrics measured once, its H once');
+  cap = 12;
+  await H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  assert.equal(H.fontCapHeight(16, 400, 0), 12, 'a face changed: measured again');
+  const { H: H2 } = makeHost(() => ({ fontBoundingBoxAscent: 15, fontBoundingBoxDescent: 4, width: 10 }));
+  assert.equal(H2.fontCapHeight(16, 400, 0), -1, 'no actualBoundingBoxAscent: not said');
+});
+
 test('the code face (style bit 2) asks for any monospace before the proportional CJK sans, measured and drawn', () => {
   const MONO = /const MONO = '([^']*)';/.exec(source)[1].split(',').map((f) => f.trim());
   const mono = MONO.indexOf('monospace');

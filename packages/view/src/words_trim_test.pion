@@ -1,0 +1,68 @@
+// View::words_trim and View::words_optical_ink: their looks' bits and props, what measures the words told whether they
+// are trimmed (Tree::measuring_trim, as a measure callback reads it), trim laid out again as it changes and
+// optical_ink drawn again alone, and View::words saying either.
+
+test "words_trim: told to what measures its words, laid out again as it changes; optical_ink paint only" {
+  let made : signals::Ref[Option[Tree]] = signals::ref_new(None)
+  let trimmed_said : Array[Bool] = []
+  let trim = signals::signal(true)
+  let ink = signals::signal(false)
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    made.v = Some(root.tree)
+    root.box(fn(b : View) {
+      held.push(b)
+      b.words("Open").words_trim(trim).words_optical_ink(ink) |> ignore
+    }) |> ignore
+  }, measure=fn(_, _, _, _) {
+    let t = match made.v {
+      Some(tree) => tree.measuring_trim()
+      Option::None => false
+    }
+    trimmed_said.push(t)
+    (40.0, if t { 11.0 } else { 20.0 })
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let v = held[0]
+  debug_assert(v.words_trim_now(), "said trimmed")
+  debug_assert(v.laid_size().1 == 11.0, "trimmed height \{v.laid_size().1}")
+  let mut all_trimmed = trimmed_said.length() > 0
+  for t in trimmed_said {
+    all_trimmed = all_trimmed && t
+  }
+  debug_assert(all_trimmed, "measured trimmed")
+  debug_assert(!tree.measuring_trim(), "outside measure: not trimmed")
+  debug_assert(tree.nodes[v.at].prop_has(Prop::WordsTrim.ord()) && tree.nodes[v.at].prop_has(Prop::WordsOpticalInk.ord()), "both props bound")
+  trim.set(false)
+  tree.frame(200.0, 200.0, now=16.0)
+  debug_assert(v.laid_size().1 == 20.0, "untrimmed: its line's height again, \{v.laid_size().1}")
+  debug_assert(!trimmed_said[trimmed_said.length() - 1], "measured again untrimmed")
+  let n_measured = trimmed_said.length()
+  ink.set(true)
+  tree.frame(200.0, 200.0, now=32.0)
+  debug_assert(trimmed_said.length() == n_measured, "optical_ink measures nothing again")
+  debug_assert(tree.nodes[v.at].look.words_optical_ink(), "optical_ink said")
+  let c = tree.paint_content_at(v.at)
+  debug_assert(c.words_optical_ink && !c.words_trim, "the content says them as the look does")
+  tree.dispose()
+}
+
+test "words_trim: View::words(trim=true, optical_ink=true) says both; left out, neither" {
+  let vs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      vs.push(v)
+      v.words("1", trim=true, optical_ink=true) |> ignore
+    }) |> ignore
+    root.box(fn(v : View) {
+      vs.push(v)
+      v.words("1") |> ignore
+    }) |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  let la = tree.nodes[vs[0].at].look
+  let lb = tree.nodes[vs[1].at].look
+  debug_assert(la.words_trim() && la.words_optical_ink() && !la.words_optical(), "both said")
+  debug_assert(!lb.words_trim() && !lb.words_optical_ink(), "neither said")
+  tree.dispose()
+}

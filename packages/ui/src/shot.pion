@@ -126,6 +126,12 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       Option::None => 0
     }
   }
+  let measuring_trim = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_trim()
+      Option::None => false
+    }
+  }
   let measuring_ox = fn() {
     match made.v {
       Some(tree) => tree.measuring_origin_x()
@@ -156,7 +162,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       |> ignore
     }, measure=fn(words, look, width, scale) {
       with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-        view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
+        view_words_measure(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
       })
     }, measure_runs=fn(runs, look, set, width, scale) {
       with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
@@ -164,7 +170,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       })
     }, measure_kept=fn(words, look, width, scale) {
       with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
-        view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face())
+        view_words_measure_kept(words, look, width, scale, tabular=measuring_tab(), face=measuring_face(), trim=measuring_trim())
       })
     }, measure_runs_kept=fn(runs, look, set, width, scale) {
       with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {

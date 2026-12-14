@@ -4,9 +4,11 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.icu.text.Bidi;
 import android.icu.text.BreakIterator;
@@ -591,6 +593,21 @@ final class MBText {
 
     /** A Han ideograph: what the font Chinese words fall back to is measured by. */
     private static final String HAN = "国";
+
+    /**
+     * The font's cap height in points (android_host.c mb_host_font_cap_height): an H's outline top over its baseline,
+     * not rounded to pixels as getTextBounds is (a Paint's metrics carry no cap height); -1 where it draws no H. Asked
+     * once a font by ui (text.pion's all_metrics keeps it).
+     */
+    static double fontCapHeight(double size, int weight, int style) {
+        float d = density();
+        Paint p = paint((float) size * d, weight, style);
+        Path path = new Path();
+        p.getTextPath("H", 0, 1, 0f, 0f, path);
+        RectF r = new RectF();
+        path.computeBounds(r, true);
+        return r.top < 0f ? -r.top / d : -1.0;
+    }
 
     static void fontMetrics(double size, int weight, int style, double[] out) {
         // in whole pixels, as android.text.StaticLayout (and so Compose) sets a line by them

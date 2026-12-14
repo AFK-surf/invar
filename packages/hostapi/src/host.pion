@@ -80,6 +80,8 @@ pub struct Host {
   pub mut render_composed : Option[(Int) -> Bool]
   pub mut wake_after : (Double) -> Unit
   pub mut font_metrics : (Double, Int, Int, FixedArray[Double]) -> Unit
+  // (the font's cap height at a size, weight and style, in points: font_cap_height; none where the host says nothing)
+  pub mut font_cap_height : Option[(Double, Int, Int) -> Double]
   pub mut shape : (String, Double, Int, Int, FixedArray[Double]) -> Int
   pub mut text_key : (String, Double, Int, Int) -> Int
   pub mut glyph : (Int, FixedArray[Double]) -> Unit
@@ -445,6 +447,7 @@ pub fn Host::noop() -> Host {
     render_composed: Option::None,
     wake_after: fn(_) { () },
     font_metrics: fn(_, _, _, _) { () },
+    font_cap_height: Option::None,
     shape: fn(_, _, _, _, _) { 0 },
     text_key: fn(_, _, _, _) { 0 },
     glyph: fn(_, _) { () },
@@ -1634,6 +1637,23 @@ pub fn wake_after(ms : Double) -> Unit {
 /// where not (six numbers in `out`).
 pub fn font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   (current.v.font_metrics)(size, weight, style, out)
+}
+
+///|
+/// The cap height of that font (how far over its baseline its capitals' flat tops stand, as the font itself says it:
+/// Core Text's, DirectWrite's, an H's ink on Pango, Android and a canvas), in points at that size, weight and style;
+/// -1 where the host does not say (Host::noop's, a fake's), so the caller falls back to an estimate of its own.
+pub fn font_cap_height(size : Double, weight : Int, style : Int) -> Double {
+  current.v.font_cap_height(size, weight, style)
+}
+
+///|
+/// This host's font_cap_height: -1 where it says none.
+pub fn Host::font_cap_height(self : Host, size : Double, weight : Int, style : Int) -> Double {
+  match self.font_cap_height {
+    Some(f) => f(size, weight, style)
+    Option::None => -1.0
+  }
 }
 
 ///|

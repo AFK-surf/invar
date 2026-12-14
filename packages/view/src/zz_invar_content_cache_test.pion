@@ -307,6 +307,8 @@ test "look extra: every original field still participates in Eq" {
   compare("words_center", Look::{ ..original, bits: original.bits | look_words_center }, true)
   compare("words_breaks", Look::{ ..original, bits: original.bits | look_words_breaks }, true)
   compare("words_optical", Look::{ ..original, bits: original.bits | look_words_optical }, true)
+  compare("words_trim", Look::{ ..original, bits: original.bits | look_words_trim }, true)
+  compare("words_optical_ink", Look::{ ..original, bits: original.bits | look_words_optical_ink }, true)
   compare("words_tabular", Look::{ ..original, bits: original.bits | (2L << look_tabular_shift) }, true)
   compare("words_face", Look::{ ..original, bits: pack_set_hi(original.bits, 4) }, true)
   compare("owned", Look::{ ..original, bits: original.bits | look_owned }, false)

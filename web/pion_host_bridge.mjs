@@ -1571,6 +1571,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const out = f64View(outPtr, 6);
       H.fontMetrics(size, weight | 0, style | 0, out);
     },
+    mb_web_font_cap_height(size, weight, style) {
+      const H = host();
+      return H.fontCapHeight ? +H.fontCapHeight(size, weight | 0, style | 0) : -1;
+    },
     mb_web_shape(textPtr, textLen, size, weight, style, outPtr, outLen) {
       const H = host();
       const s = rt.readUtf8(textPtr, textLen);

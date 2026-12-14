@@ -197,6 +197,9 @@ struct FontMetrics {
   cjk_asc : Double
   cjk_desc : Double
   whole_px : Bool
+  // (how far over its baseline its capitals' flat tops stand, as the host says the font's (hostapi::font_cap_height);
+  // where it says none, or nothing likely, 0.715 em: San Francisco's, Segoe UI's, Roboto's 0.70..0.73)
+  cap_height : Double
 }
 
 ///|
@@ -840,6 +843,23 @@ fn whole_pixel_lines(size : Double, weight : Int, style~ : Int = 0) -> Bool {
 }
 
 ///|
+/// A cap height a host said of a font `size` high, where it is likely (over nothing, under its size); else 0.715 em, the
+/// estimate words were centred on before hosts said it (a fake host's, a kept text's).
+fn cap_or_estimate(said : Double, size : Double) -> Double {
+  if said > 0.0 && said < size { said } else { 0.715 * size }
+}
+
+///|
+/// How far over its baseline the capitals of the font at this size, weight and style stand (their flat tops: an H's),
+/// as its host says (hostapi::font_cap_height), else 0.715 em: asked of the host once a font, kept with its metrics.
+fn cap_height(size : Double, weight : Int, style~ : Int = 0) -> Double {
+  if size <= 0.0 {
+    return 0.0
+  }
+  all_metrics(size, weight, style).cap_height
+}
+
+///|
 fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
@@ -860,6 +880,7 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
         cjk_asc: if o[3] < 0.0 { o[0] } else { o[3] },
         cjk_desc: if o[4] < 0.0 { o[1] } else { o[4] },
         whole_px: o[5] == 1.0,
+        cap_height: cap_or_estimate(h_font_cap_height(size, weight, style), size),
       }
       text_cache.metrics.set(key, m)
       m
