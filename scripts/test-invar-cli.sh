@@ -810,6 +810,11 @@ with tempfile.TemporaryDirectory() as td:
     assert got == expected, f"unexpected E017: got {got}, want {expected}"
 print("OK: INVAR_E017_RAW_GLES_INVALIDATE audit guard (repository root by any name, external apps skipped, closed helper bodies of gles_render.h only, parenthesized names, line continuations, comments/strings ignored)")
 PY
+
+  # 3g. Downstream app red lines INVAR_E019..E022, the .invar-audit-allowlist.json ratchet (W007 stale, E023 broken)
+  # and the repository itself clean (0 errors, 0 warnings)
+  python3 -B "$ROOT/scripts/test_audit_downstream.py"
+  echo "OK: downstream app red lines E019-E022 + allowlist ratchet"
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 
