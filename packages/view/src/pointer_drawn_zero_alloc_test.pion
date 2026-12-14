@@ -33,7 +33,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
   let mut uy = 0.0
   for let mut k = path.length() - 1; k >= 0; k = k - 1 {
     let n = self.nodes[self.order[path[k]]]
-    if n.out || n.draw_flag(node_spare_hidden) {
+    if n.out() || n.draw_flag(node_spare_hidden) {
       return Option::None
     }
     // (each as Tree::each_drawn_in_order works it out: written the same, the same numbers)

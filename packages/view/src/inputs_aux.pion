@@ -145,7 +145,7 @@ fn Tree::single_flex_kid_in(self : Tree, at : Int, found : Int) -> Int {
     if !nk.live {
       continue
     }
-    if nk.slot {
+    if nk.slot() {
       res = self.single_flex_kid_in(k, res)
       if res == -2 {
         return -2

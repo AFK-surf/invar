@@ -38,7 +38,7 @@ fn Tree::width_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
   let chain : Array[Int] = []
   let mut i = at
   while i >= 0 && i != top {
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       chain.push(i)
     }
     i = self.nodes[i].parent

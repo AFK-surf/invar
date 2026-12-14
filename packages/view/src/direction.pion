@@ -218,7 +218,7 @@ fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
 /// as its direction, its row or the row holding it changes. Not of a node of no box (View::contents) or a slot.
 fn View::dir_box_follow(self : View) -> Unit {
   guard self.live() is Some(n) else { return }
-  if n.slot || n.draw_flag(node_no_box) || n.prop_has(Prop::BoxDir.ord()) {
+  if n.slot() || n.draw_flag(node_no_box) || n.prop_has(Prop::BoxDir.ord()) {
     return
   }
   self.tree.dirs_touched = true
@@ -287,7 +287,7 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     todo.push(k)
   }
   // (one of no box, View::contents, or a slot: nothing of its own turned)
-  if n.slot || n.draw_flag(node_no_box) {
+  if n.slot() || n.draw_flag(node_no_box) {
     return
   }
   let v = self.handle(at)

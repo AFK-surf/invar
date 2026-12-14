@@ -778,7 +778,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
   } else if adaptive_window {
     // (adaptive virtualized lists (`s.whole is Some`, e.g. `hugs=true` sheets) subtract the tucked bar from
     // `held.margin_bottom` via `host.reacts` so the effect survives `v` unmounting while scrolled off-screen)
-    let held_at = host.tree.nodes[host.at].scroll_held
+    let held_at = host.tree.nodes[host.at].scroll_held()
     if held_at >= 0 {
       host.reacts(at_start=false, fn() {
         match self.tuck_at.get() {
@@ -1442,7 +1442,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       while i >= 0 && i != held.at {
         let up = tree.nodes[i].parent
         // (whether what lays it out is a column: a node of no box lays out nothing, its box holder does)
-        let lays = if up >= 0 && tree.nodes[up].slot { tree.box_holder(up) } else { up }
+        let lays = if up >= 0 && tree.nodes[up].slot() { tree.box_holder(up) } else { up }
         if lays >= 0 && tree.nodes[lays].flex.style.direction is .Column {
           for c in tree.nodes[up].kids() {
             if c == i {
@@ -1599,7 +1599,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   self.box(fn(held) {
     inner.v = Some(held)
-    self.tree.nodes[self.at].scroll_held = held.at
+    self.tree.nodes[self.at].set_scroll_held(held.at)
     // Perf-87 mark scroll-held container in paint_map_bits for O(1) PAINT_RIDES_SCROLL
     self.tree.paint_map_set(held.at, paint_map_scroll_held)
     self.tree.kids_seek_invalidate()
@@ -2215,10 +2215,10 @@ pub fn Tree::lists_reckoned(self : Tree) -> Array[(Double, Double, Double, Doubl
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
+    guard n.live && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
-    Some((self.nodes[n.scroll_held].flex.height, n.flex.height, s.at(self), s.corrected))
+    Some((self.nodes[n.scroll_held()].flex.height, n.flex.height, s.at(self), s.corrected))
   })
 }
 
@@ -2230,7 +2230,7 @@ pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
   ats.sort()
   collections::arr_filter_map(ats, fn(at) {
     let n = self.nodes[at]
-    guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
+    guard n.live && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() && lists_scrolled_get(self.lists_scrolled, at) is Some(s) else {
       return Option::None
     }
     Some(s.at_foot_now())
@@ -2241,7 +2241,7 @@ pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
 /// Whether node `id` scrolls what it holds (View::scrolls), whether or not what it holds is taller than it now
 /// (Tree::scrolls_now): the same all the while it is one, as what it holds comes to fit in it or grows past it.
 pub fn Tree::is_scroller(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].scroll_held >= 0
+  self.alive_id(id) && self.nodes[id.at].scroll_held() >= 0
 }
 
 ///|
@@ -2250,7 +2250,7 @@ pub fn Tree::is_scroller(self : Tree, id : NodeId) -> Bool {
 pub fn Tree::is_scroll_held(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let p = self.nodes[id.at].parent
-  p >= 0 && self.nodes[p].scroll_held == id.at
+  p >= 0 && self.nodes[p].scroll_held() == id.at
 }
 
 ///|
@@ -2258,14 +2258,14 @@ pub fn Tree::scrolls_now(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   // (what it holds as tall as it is laid out, less its own: how far it can go, as its Scroll's room says it)
   let n = self.nodes[id.at]
-  n.scroll_held >= 0 &&
-  n.scroll_held < self.nodes.length() &&
-  self.nodes[n.scroll_held].live &&
+  n.scroll_held() >= 0 &&
+  n.scroll_held() < self.nodes.length() &&
+  self.nodes[n.scroll_held()].live &&
   // (the way it scrolls alone: up and down, or across, Scroll::across)
   (if n.motion.scroll_across {
-    self.nodes[n.scroll_held].flex.width - n.flex.width
+    self.nodes[n.scroll_held()].flex.width - n.flex.width
   } else {
-    self.nodes[n.scroll_held].flex.height - n.flex.height
+    self.nodes[n.scroll_held()].flex.height - n.flex.height
   }) >
   0.5
 }
@@ -2279,7 +2279,7 @@ pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
   let mut child = id.at
   let mut i = self.nodes[id.at].parent
   while i >= 0 {
-    if self.nodes[i].scroll_held == child {
+    if self.nodes[i].scroll_held() == child {
       return true
     }
     child = i

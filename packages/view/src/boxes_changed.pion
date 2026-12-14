@@ -78,7 +78,7 @@ fn Tree::box_change_kept(self : Tree, h : Int) -> Bool {
   // (what a page's list holds of its blocks, made and let go as they come to show and go as it is scrolled: what its keys
   // change of it is told by the list, Tree::list_keys_changed, not each block)
   let p = self.nodes[h].parent
-  !(p >= 0 && self.nodes[p].scroll_held == h && collections::ordered_map_contains_mapkey(self.lists_asked, p))
+  !(p >= 0 && self.nodes[p].scroll_held() == h && collections::ordered_map_contains_mapkey(self.lists_asked, p))
 }
 
 ///|
@@ -214,7 +214,7 @@ pub fn Tree::boxes_changed_seen(self : Tree, from : Double, to : Double) -> Arra
 pub fn Tree::lies_over(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() else { return false }
   let n = self.nodes[at]
-  !n.slot && n.flex.style.position == flex::PositionType::Absolute
+  !n.slot() && n.flex.style.position == flex::PositionType::Absolute
 }
 
 ///|
@@ -277,8 +277,8 @@ pub fn Tree::boxes_reach(self : Tree, boxes : Array[Int], now : Double) -> Boxes
 fn Tree::laid_box_children_rec(self : Tree, k : Int, out : Array[Int]) -> Unit {
   guard k >= 0 && k < self.nodes.length() else { return }
   let n = self.nodes[k]
-  guard n.live && !n.out else { return }
-  if n.slot {
+  guard n.live && !n.out() else { return }
+  if n.slot() {
     for c in n.kids() {
       self.laid_box_children_rec(c, out)
     }
@@ -541,7 +541,7 @@ pub fn BoxesReach::hang_step(self : BoxesReach, tree : Tree, hang : Int) -> Opti
     if i >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[i] != n.gen {
       return Option::None
     }
-    if !n.slot {
+    if !n.slot() {
       let p = tree.box_holder(i)
       if self.on_chain(tree, p) {
         if p >= tree.boxes_prev_gen.length() || tree.boxes_prev_gen[p] != tree.nodes[p].gen {
@@ -595,7 +595,7 @@ pub fn BoxesReach::of(self : BoxesReach, tree : Tree, at : Int) -> Option[(Int, 
     // (the box straight under `c` on the way: the last no slot walked, where none was found above)
     if c >= 0 && hang < 0 {
       for n in path {
-        if !tree.nodes[n].slot {
+        if !tree.nodes[n].slot() {
           hang = n
         }
       }
@@ -666,20 +666,20 @@ fn Tree::answer_quiet(self : Tree, at : Int) -> Bool {
 fn Tree::room_now(self : Tree, at : Int) -> Bool {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return false }
   let n = self.nodes[at]
-  if !n.slot && n.flex.style.position == flex::PositionType::Absolute {
+  if !n.slot() && n.flex.style.position == flex::PositionType::Absolute {
     return false
   }
   let mut boxed = false
   let mut p = at
   while p > 0 {
     let pn = self.nodes[p]
-    if pn.out || (!pn.slot && pn.flex.style.display == flex::DisplayNone) {
+    if pn.out() || (!pn.slot() && pn.flex.style.display == flex::DisplayNone) {
       return false
     }
     p = pn.parent
-    if p >= 0 && !self.nodes[p].slot {
+    if p >= 0 && !self.nodes[p].slot() {
       boxed = true
     }
   }
-  p == 0 && boxed && !self.nodes[0].out && self.nodes[0].flex.style.display != flex::DisplayNone
+  p == 0 && boxed && !self.nodes[0].out() && self.nodes[0].flex.style.display != flex::DisplayNone
 }

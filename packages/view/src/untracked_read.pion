@@ -277,7 +277,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
   if at != scroll_at && collections::ordered_map_contains_mapkey(tree.scrolls_at, at) {
     return
   }
-  if n.slot {
+  if n.slot() {
     let mut rows = 0
     for k in n.kids() {
       if k >= 0 && k < tree.nodes.length() && tree.nodes[k].live && tree.nodes[k].is_each_row() {
@@ -325,7 +325,7 @@ pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
     if s.whole is Some(_) {
       continue
     }
-    let held_at = self.nodes[scroll_at].scroll_held
+    let held_at = self.nodes[scroll_at].scroll_held()
     if held_at >= 0 && held_at < self.nodes.length() && self.nodes[held_at].live {
       count_scroll_each_in(self, held_at, scroll_at, limit, out)
     }

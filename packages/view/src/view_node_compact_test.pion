@@ -1,0 +1,256 @@
+// view::Node's packed layout (zz_invar_node_parts.pion): two 32-bit counts to a word, one-bit marks in `draw_flags`
+// up to bit 31, each read back as written and none of them touched by what clears content or a node's held flags.
+
+import "signals"
+
+let compact_ints : Array[Int] = [-1, -2, 0, 1, 2147483647, -2147483648]
+
+fn compact_all(marks : Array[Int64]) -> Int64 {
+  let mut all = 0L
+  for m in marks {
+    all = all | m
+  }
+  all
+}
+
+fn compact_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+///|
+test "view node compact: a pair of 32-bit Ints packs into one word and each half reads back exactly" {
+  for lo in compact_ints {
+    for hi in compact_ints {
+      let p = pack_i32_pair(lo, hi)
+      compact_check(unpack_lo(p) == lo && unpack_hi(p) == hi, "pack \{lo} \{hi}: \{unpack_lo(p)} \{unpack_hi(p)}")
+      for v in compact_ints {
+        // (one half written, the other kept: no sign spreading into it)
+        let l = pack_set_lo(p, v)
+        compact_check(unpack_lo(l) == v && unpack_hi(l) == hi, "set lo \{v} over \{lo} \{hi}")
+        let h = pack_set_hi(p, v)
+        compact_check(unpack_lo(h) == lo && unpack_hi(h) == v, "set hi \{v} over \{lo} \{hi}")
+      }
+    }
+  }
+}
+
+///|
+test "view node compact: each packed count of a node is written alone, the -1 defaults beside it kept" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) { held.push(root.box(fn(_) { })) })
+  let n = t.nodes[held[0].at]
+  compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1 && n.drag_said() == 0, "made")
+  for v in compact_ints {
+    n.set_own_rev(0)
+    n.set_walked_gen(-1)
+    n.set_own_rev(v)
+    compact_check(n.walked_gen() == -1 && n.own_rev() == v, "own_rev \{v} beside walked_gen -1")
+    n.set_walked_gen(v)
+    compact_check(n.walked_gen() == v && n.own_rev() == v, "walked_gen \{v}")
+    n.set_scroll_held(-1)
+    n.set_inputs_in(v)
+    compact_check(n.inputs_in() == v && n.scroll_held() == -1, "inputs_in \{v} beside scroll_held -1")
+    n.set_scroll_held(v)
+    compact_check(n.inputs_in() == v && n.scroll_held() == v, "scroll_held \{v}")
+    n.set_unwalked_from(-1)
+    n.set_drag_said(v)
+    compact_check(n.unwalked_from() == -1 && n.drag_said() == v, "drag_said \{v} beside unwalked_from -1")
+    n.set_unwalked_from(v)
+    compact_check(n.unwalked_from() == v && n.drag_said() == v, "unwalked_from \{v}")
+    n.set_said_rev(-1)
+    n.set_drawn_rev(v)
+    compact_check(n.drawn_rev() == v && n.said_rev() == -1, "drawn_rev \{v} beside said_rev -1")
+    n.set_said_rev(v)
+    compact_check(n.drawn_rev() == v && n.said_rev() == v, "said_rev \{v}")
+    n.set_words_rev(-1)
+    n.set_kids_rev(v)
+    compact_check(n.words_rev() == -1 && n.kids_rev() == v, "kids_rev \{v} beside words_rev -1")
+    n.set_words_rev(v)
+    compact_check(n.words_rev() == v && n.kids_rev() == v, "words_rev \{v}")
+  }
+  n.set_walked_gen(-1)
+  n.set_own_rev(0)
+  n.set_inputs_in(0)
+  n.set_scroll_held(-1)
+  n.set_unwalked_from(-1)
+  n.set_drag_said(0)
+  n.set_drawn_rev(0)
+  n.set_said_rev(0)
+  n.set_words_rev(0)
+  n.set_kids_rev(0)
+  t.dispose()
+}
+
+///|
+test "view node compact: the one-bit marks past bit 21 are set and cleared alone, bit 31 included" {
+  let marks = [
+    node_leave_told, node_slot, node_boxes_due, node_hosted, node_look_due, node_place_due, node_placed, node_out,
+    node_coming, node_inert,
+  ]
+  compact_check(node_inert == 1L << 31 && node_inert > 0L, "no 32-bit wrap")
+  for i in 0..<marks.length() {
+    compact_check(marks[i] == 1L << (22 + i), "mark \{i} at bit \{22 + i}")
+    compact_check(
+      (marks[i] & (node_held_flags | content_flags | draw_box_stale | draw_box_own)) == 0L,
+      "mark \{i} is no held or content flag",
+    )
+  }
+  let all = compact_all(marks)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) { held.push(root.box(fn(_) { })) })
+  let n = t.nodes[held[0].at]
+  let base = n.draw_flags & all.lnot()
+  for i in 0..<marks.length() {
+    let was = n.draw_flags
+    n.set_draw_flag(marks[i], !n.draw_flag(marks[i]))
+    compact_check((n.draw_flags ^ was) == marks[i], "mark \{i} flipped alone")
+    n.set_draw_flag(marks[i], (was & marks[i]) != 0L)
+    compact_check(n.draw_flags == was, "mark \{i} put back")
+  }
+  // (all of them on: content cleared, held flags dropped, none of them touched)
+  n.set_leave_told(true)
+  n.set_slot(true)
+  n.set_boxes_due(true)
+  n.set_hosted(true)
+  n.set_look_due(true)
+  n.set_place_due(true)
+  n.set_placed(true)
+  n.set_out(true)
+  n.set_coming(true)
+  n.set_inert(true)
+  compact_check((n.draw_flags & all) == all, "every mark set")
+  n.set_draw_flag(content_ready | content_seen | content_focused, true)
+  n.cache_content(n.materialize_content(0L, 0))
+  n.clear_content()
+  compact_check(n.content is None && (n.draw_flags & content_flags) == 0L, "content cleared")
+  compact_check(
+    n.leave_told() &&
+    n.slot() &&
+    n.boxes_due() &&
+    n.hosted() &&
+    n.look_due() &&
+    n.place_due() &&
+    n.placed() &&
+    n.out() &&
+    n.coming() &&
+    n.inert(),
+    "clear_content leaves every mark",
+  )
+  n.set_draw_flag(node_structure_box | node_no_box | node_spare_hidden, true)
+  n.draw_flags = n.draw_flags & node_held_flags.lnot()
+  compact_check((n.draw_flags & all) == all && (n.draw_flags & node_held_flags) == 0L, "dropping held flags leaves every mark")
+  n.set_leave_told(false)
+  n.set_slot(false)
+  n.set_boxes_due(false)
+  n.set_hosted(false)
+  n.set_look_due(false)
+  n.set_place_due(false)
+  n.set_placed(false)
+  n.set_out(false)
+  n.set_coming(false)
+  n.set_inert(false)
+  compact_check((n.draw_flags & all) == 0L && (n.draw_flags & draw_box_stale) == (base & draw_box_stale), "all put back")
+  t.dispose()
+}
+
+///|
+test "view node compact: the marks are counted where they were (out, inert, hosted) and wiped as a slot is made again" {
+  let shown = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    root.show(fn() { shown.get() }, fn(v : View) {
+      v.height(Is(Some(16.0))).words(Is("old"))
+      ids.push(v.id())
+    }, at_once=true)
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let id = ids[0]
+  let n = t.nodes[id.at]
+  let pressless = t.perf_aux().pressless_marks
+  let wheel = t.perf_aux().wheel_block_marks
+  t.out_set(n, true)
+  t.inert_set(n, true)
+  t.hosted_set(n, true)
+  compact_check(t.perf_aux().pressless_marks == pressless + 2 && t.perf_aux().wheel_block_marks == wheel + 1, "counted once each")
+  t.out_set(n, true)
+  t.inert_set(n, true)
+  t.hosted_set(n, true)
+  compact_check(t.perf_aux().pressless_marks == pressless + 2 && t.perf_aux().wheel_block_marks == wheel + 1, "written again: not again")
+  n.set_leave_told(true)
+  n.set_look_due(true)
+  n.set_place_due(true)
+  n.set_boxes_due(true)
+  n.set_coming(true)
+  n.set_scroll_held(7)
+  n.set_inputs_in(3)
+  n.set_unwalked_from(9)
+  n.set_drawn_rev(5)
+  n.set_said_rev(6)
+  n.set_words_rev(7)
+  n.set_kids_rev(8)
+  n.set_own_rev(4)
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  compact_check(!n.live, "let go")
+  compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "its marks uncounted as it died")
+  shown.set(true)
+  t.frame(200.0, 200.0, now=32.0)
+  let again = ids[ids.length() - 1]
+  compact_check(again.at == id.at && again.gen != id.gen && n.draw_id == again, "the same slot made again")
+  compact_check(!n.out() && !n.inert() && !n.hosted() && !n.leave_told() && !n.coming() && !n.slot(), "marks wiped")
+  compact_check(!n.boxes_due() && !n.look_due() && n.left_at < 0.0, "due marks wiped")
+  compact_check(n.inputs_in() == 0 && n.scroll_held() == -1 && n.unwalked_from() == -1, "counts as made")
+  compact_check(n.content is None && n.scroll_off is None && n.drawn_box == zero4 && n.owner is None, "nothing of the old node")
+  compact_check(t.perf_aux().pressless_marks == pressless && t.perf_aux().wheel_block_marks == wheel, "nothing counted for the new one")
+  t.dispose()
+  for k in t.nodes {
+    compact_check(!k.live && k.owner is None && k.content is None, "a tree let go holds no scope and no content")
+  }
+  compact_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "view node compact: Tree::inputs_told_each drops what changed in place where none reads it, else tells each" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0)))
+    held.push(root.box(fn(v : View) { let _ = v.height(Is(Some(20.0))) }))
+    held.push(root.box(fn(v : View) { let _ = v.height(Is(Some(20.0))) }))
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let a = held[0].at
+  let b = held[1].at
+  compact_check(t.inputs_at.is_empty(), "none reads whether it takes input")
+  t.inputs_mark_within(a)
+  t.inputs_mark_within(b)
+  compact_check(t.inputs_in.length() == 2, "two changes marked")
+  let kept = t.inputs_in
+  t.inputs_told_each()
+  compact_check(t.inputs_in.is_empty() && physical_equal(t.inputs_in, kept), "dropped in place")
+  match t.inputs_aux_opt() {
+    Some(aux) => compact_check(!rest_bit_has(aux.in_bits, a) && !rest_bit_has(aux.in_bits, b), "their bits cleared")
+    None => ()
+  }
+  // (marked again after being dropped: marked anew, nothing of the old bits holding it out)
+  t.inputs_mark_within(a)
+  compact_check(t.inputs_in == [a], "marked anew")
+  t.inputs_told_each()
+  compact_check(t.inputs_in.is_empty(), "dropped again")
+  // (one read: told as it is now)
+  compact_check(held[1].takes_input() && t.inputs_at.length() == 1, "b's taking input read")
+  t.inert_set(t.nodes[b], true)
+  t.inputs_mark_within(b)
+  t.inputs_told_each()
+  compact_check(t.inputs_in.is_empty(), "the change told")
+  match t.nodes[b].input.input_cell {
+    Some(s) => compact_check(!s.untracked(), "b told it takes no input")
+    None => compact_check(false, "b's cell kept")
+  }
+  match t.inputs_aux_opt() {
+    Some(aux) => compact_check(!rest_bit_has(aux.in_bits, b), "its bit cleared")
+    None => ()
+  }
+  t.inert_set(t.nodes[b], false)
+  t.dispose()
+}

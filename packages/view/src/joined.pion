@@ -200,7 +200,7 @@ fn Tree::boxes_held(self : Tree, at : Int, out : Array[Int]) -> Unit {
     if !n.live {
       continue
     }
-    if n.slot {
+    if n.slot() {
       self.boxes_held(k, out)
     } else {
       out.push(k)

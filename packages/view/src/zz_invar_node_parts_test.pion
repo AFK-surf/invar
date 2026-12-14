@@ -82,7 +82,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
   let at = first[0].at
   let n = t.nodes[at]
   debug_assert(n.look.owned() && n.look.image_part.owned && n.input.owned && n.life.owned, "the first life has its parts")
-  let said = n.drag_said
+  let said = n.drag_said()
   shown.set(false)
   t.frame(400.0, 300.0, now=16.0)
   shown.set(true)
@@ -97,7 +97,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
     debug_assert(m.kids().is_empty(), "holds nothing yet")
   }
   if t.nodes[at].live {
-    debug_assert(t.nodes[at].drag_said > said, "drags said in the slot's last life counted on, not from 0")
+    debug_assert(t.nodes[at].drag_said() > said, "drags said in the slot's last life counted on, not from 0")
   }
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
@@ -250,7 +250,7 @@ test "node parts: teardown detaches callbacks before reentry and releases every 
   debug_assert(!n.live && physical_equal(n.look, default_look) && physical_equal(n.input, no_node_input), "look and input detached")
   debug_assert(physical_equal(n.motion, no_node_motion) && physical_equal(n.life, no_node_life), "motion and life detached")
   debug_assert(physical_equal(n.kids_raw, no_kids) && physical_equal(n.flex, dead_flex_cell.v), "children and flex released")
-  debug_assert(n.content is None && (n.draw_flags & content_flags) == 0, "cache and admission state cleared")
+  debug_assert(n.content is None && (n.draw_flags & content_flags) == 0L, "cache and admission state cleared")
   debug_assert(flex_before.children.is_empty() && !flex_before.has_measure(), "old layout references severed")
   let next = t.root().box(fn(box : View) { let _ = box.width(Is(Some(16.0))) })
   debug_assert(next.at == id.at && next.gen != id.gen && !v.alive(), "same slot, new generation")
@@ -470,7 +470,7 @@ test "each_drawn_placed_fault matches each_drawn_scaled + placed_against_laid on
   })
   t.frame(300.0, 200.0, now=0.0)
   // Inject both fault classes: unplaced node (ids[1]) and width mismatch > 0.5pt (ids[2]).
-  t.nodes[ids[1].at].placed = false
+  t.nodes[ids[1].at].set_placed(false)
   t.nodes[ids[2].at].lw = t.nodes[ids[2].at].flex.width + 3.25
   let fast_out : Array[(NodeId, Bool, Double, Double, Double, Double)] = []
   t.each_drawn_placed_fault(fn(id, placed, pw, ph, lw, lh) {

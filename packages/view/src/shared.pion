@@ -512,7 +512,7 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
   while i > 0 {
     let n = self.nodes[i]
     let holds = n.live &&
-    !n.slot &&
+    !n.slot() &&
     (
       n.motion.flights_within ||
       (match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
@@ -522,8 +522,8 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
     )
     if holds {
       // (one said to set out within that list is its, wherever it sets out now: from a row a moment off its edge too)
-      if in_list && collections::ordered_map_get_mapkey(self.scrolls_at, i) is Some(sc) && !sc.across && n.scroll_held >= 0 {
-        return (i, n.scroll_held)
+      if in_list && collections::ordered_map_get_mapkey(self.scrolls_at, i) is Some(sc) && !sc.across && n.scroll_held() >= 0 {
+        return (i, n.scroll_held())
       }
       let (x, y, w, h) = self.placed_window(i)
       if cx >= x && cx <= x + w && cy >= y && cy <= y + h {
@@ -549,7 +549,7 @@ fn Tree::flight_host(self : Tree, chain : Array[NodeId], to : Int) -> (Int, Int)
     let n = self.nodes[i]
     let ci = collections::arr_search_by(chain, fn(c) { c.at == i && c.gen == n.gen })
     match ci {
-      Some(ci) if n.live && !n.slot && ci > 0 => {
+      Some(ci) if n.live && !n.slot() && ci > 0 => {
         // (the one end's branch under it, the other's, by their places in the order it draws what it holds)
         let kids = self.kids_in_order(i)
         let a = collections::arr_search(kids, below).unwrap_or(-1)
@@ -590,8 +590,8 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
   let walk : Array[Int] = if n.look.clips() { [] } else { n.kids().copy() }
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
-    guard m.live && !m.out else { continue }
-    if !m.slot && m.lw > 0.0 && m.lh > 0.0 {
+    guard m.live && !m.out() else { continue }
+    if !m.slot() && m.lw > 0.0 && m.lh > 0.0 {
       let (kx, ky, _, ks) = self.projected(k, drawn=true)
       hang = (dmax(hang.0, x - kx), dmax(hang.1, y - ky), dmax(hang.2, kx + m.lw * ks - x1), dmax(hang.3, ky + m.lh * ks - y1))
     }
@@ -610,7 +610,7 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let n = self.nodes[p]
-    if n.live && n.coming && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.bit(input_list_key_way) && n.flex.style.come_spec() is Some(_))) {
+    if n.live && n.coming() && (collections::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.bit(input_list_key_way) && n.flex.style.come_spec() is Some(_))) {
       return true
     }
     // (or a page's list's block on its one way (`flips`, Tree's flip_rows): drawn off where it is laid out as that way
@@ -699,8 +699,8 @@ pub fn Tree::same_scroll_foot_split(self : Tree, a : NodeId, b : NodeId) -> Bool
   let mut i = self.nodes[a.at].parent
   while i >= 0 {
     match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
-      Some(sc) if !sc.across && sc.foot_at >= 0 && self.nodes[i].scroll_held >= 0 => {
-        let held = self.nodes[i].scroll_held
+      Some(sc) if !sc.across && sc.foot_at >= 0 && self.nodes[i].scroll_held() >= 0 => {
+        let held = self.nodes[i].scroll_held()
         let a_foot = self.in_scroll_foot(a.at, sc)
         let a_held = !a_foot && in_node(a.at, held)
         if a_foot || a_held {
@@ -1072,7 +1072,7 @@ fn Tree::stays_end(self : Tree, id : String) -> Option[Int] {
   guard collections::ordered_map_get_mapkey(self.shared_stays, id) is Some(all) else { return Option::None }
   for at in all {
     let n = self.nodes[at]
-    guard n.live && n.placed && self.attached(at) else { continue }
+    guard n.live && n.placed() && self.attached(at) else { continue }
     let (x, y, _, s) = self.projected(at, drawn=true)
     let (w, h) = (n.lw * s, n.lh * s)
     let (bx0, by0, bx1, by1) = self.stays_bounds(at)
@@ -1163,7 +1163,7 @@ fn Tree::stays_scroll_of(self : Tree, at : Int) -> Int {
   while i >= 0 {
     match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
       Some(sc) if !sc.across && self.in_scroll_foot(at, sc) => return -1
-      Some(sc) if !sc.across && self.nodes[i].scroll_held >= 0 => return i
+      Some(sc) if !sc.across && self.nodes[i].scroll_held() >= 0 => return i
       _ => ()
     }
     i = self.nodes[i].parent
@@ -1180,7 +1180,7 @@ fn Tree::stays_scroll_of(self : Tree, at : Int) -> Int {
 /// one, just after what the column scrolls. (-1, -1) where that column is gone or scrolls nothing.
 fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
   guard scroll_at >= 0 && scroll_at < self.nodes.length() && self.nodes[scroll_at].live else { return (-1, -1) }
-  let held = self.nodes[scroll_at].scroll_held
+  let held = self.nodes[scroll_at].scroll_held()
   guard held >= 0 && collections::ordered_map_get_mapkey(self.scrolls_at, scroll_at) is Some(sc) else { return (-1, -1) }
   if sc.foot_at >= 0 && sc.foot_at < self.nodes.length() && self.nodes[sc.foot_at].live {
     let hides = signals::untracked(fn() { sc.foot_hides_now() })
@@ -1305,7 +1305,7 @@ fn Tree::placed_window(self : Tree, at : Int) -> (Double, Double, Double, Double
   let mut i = at
   while i >= 0 {
     let m = self.nodes[i]
-    if !m.slot {
+    if !m.slot() {
       x = x + m.lx
       y = y + m.ly
       if m.scroll_off is Some(_) {
@@ -1442,7 +1442,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
   let chain : Array[Int] = []
   let mut i = at
   while i >= 0 {
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       chain.push(i)
     }
     i = self.nodes[i].parent
@@ -1508,7 +1508,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       }
     }
     if idx != at && m.look.clips() {
-      let clips_self = m.look.clips() && m.coming && !m.motion.come_uncut
+      let clips_self = m.look.clips() && m.coming() && !m.motion.come_uncut
       let way = if m.motion.clips_said {
         if m.motion.clips_down {
           1
@@ -1516,7 +1516,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
           0
         }
         // clip horizontally (way=2) for any active come_across resize as well as along_row slots
-      } else if (m.coming && m.flex.style.come_across()) || self.along_row_at(idx) {
+      } else if (m.coming() && m.flex.style.come_across()) || self.along_row_at(idx) {
         2
       } else if m.motion.come_open_top {
         3
@@ -1731,7 +1731,7 @@ fn Tree::departs_leaving(self : Tree, v : View) -> Unit {
 fn Tree::departs_of(self : Tree, v : View) -> Array[Int] {
   let found : Array[Int] = []
   self.shared_in(v.at, found)
-  collections::arr_filter(found, fn(at) { self.nodes[at].placed })
+  collections::arr_filter(found, fn(at) { self.nodes[at].placed() })
 }
 
 ///|
@@ -2035,7 +2035,7 @@ fn Tree::top_node_of(self : Tree, at : Int) -> Int {
   let mut i = at
   let mut top = at
   while i > 0 {
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       top = i
     }
     i = self.nodes[i].parent
@@ -2079,8 +2079,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
         Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
         Option::None => ()
       }
-      if g.inputs_in != 0 {
-        self.inputs_count(p, -g.inputs_in)
+      if g.inputs_in() != 0 {
+        self.inputs_count(p, -g.inputs_in())
       }
     }
     g.parent = -1
@@ -2287,7 +2287,7 @@ fn Tree::departed_root_layer(self : Tree, d : Departure) -> Int {
   }
   while i >= 0 {
     let c = d.chain[i]
-    if self.alive_id(c) && !self.nodes[c.at].slot {
+    if self.alive_id(c) && !self.nodes[c.at].slot() {
       return c.at
     }
     i = i - 1
@@ -2385,8 +2385,8 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
         Option::Some(i) => collections::arr_remove(self.nodes[p].kids(), i) |> ignore
         Option::None => ()
       }
-      if g.inputs_in != 0 {
-        self.inputs_count(p, -g.inputs_in)
+      if g.inputs_in() != 0 {
+        self.inputs_count(p, -g.inputs_in())
       }
     }
     g.parent = -1
@@ -2898,13 +2898,13 @@ fn Tree::lift_marked(self : Tree, at : Int) -> Unit {
 ///|
 /// Where node `at` fills a flying ancestor, commit its content at that ancestor's drawn size.
 fn Tree::adapt_lifted_filler(self : Tree, at : Int, filler : Node) -> Unit {
-  if self.flights.is_empty() || filler.slot { return }
+  if self.flights.is_empty() || filler.slot() { return }
   let mut cur = at
   while cur >= 0 && cur < self.nodes.length() {
     let n = self.nodes[cur]
     guard n.lx.abs() < 0.5 && n.ly.abs() < 0.5 else { return }
     let mut p = n.parent
-    while p >= 0 && p < self.nodes.length() && self.nodes[p].slot {
+    while p >= 0 && p < self.nodes.length() && self.nodes[p].slot() {
       p = self.nodes[p].parent
     }
     guard p >= 0 && p < self.nodes.length() else { return }
@@ -2969,7 +2969,7 @@ fn Tree::fillers_marked(self : Tree, at : Int) -> Unit {
 fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> Unit {
   for k in self.nodes[at].kids() {
     let c = self.nodes[k]
-    if c.slot {
+    if c.slot() {
       self.fillers_marked_in(k, lw, lh)
     } else if c.live &&
     c.motion.lift is Option::None &&
@@ -3232,7 +3232,7 @@ fn Tree::crosses_scroll_foot(self : Tree, f : Flying, host : Int, held : Int) ->
 /// Scroll offsets can change without a frame of the flight. Put both the
 /// flights and any separately raised rows under the foot before the next paint.
 fn Tree::lower_scroll_foot_lifts(self : Tree, at : Int) -> Unit {
-  let held = self.nodes[at].scroll_held
+  let held = self.nodes[at].scroll_held()
   guard held >= 0 else { return }
   let raised = collections::ordered_map_contains_mapkey(self.list_raised, at)
   guard raised || !self.flights.is_empty() else { return }
@@ -3259,7 +3259,7 @@ fn Tree::lower_scroll_foot_lifts(self : Tree, at : Int) -> Unit {
 fn Tree::lower_cleared_flight(self : Tree, f : Flying, l : Lift) -> Unit {
   guard f.after == -1 && !f.in_list && f.host >= 0 && f.host < self.nodes.length() else { return }
   let host = self.nodes[f.host]
-  let held = host.scroll_held
+  let held = host.scroll_held()
   guard host.live && held >= 0 && self.holds_at(held, f.node.at) &&
   collections::ordered_map_get_mapkey(self.scrolls_at, f.host) is Some(sc) && !sc.across && sc.foot_at >= 0 else { return }
   if signals::untracked(fn() { sc.at_foot_now() || sc.glides_to_foot() }) {
@@ -3510,7 +3510,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   }, None => break } } }
   guard feet.length() > 0 else { return }
   { let iter_2 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (iter_2.next)() { Some((at, t)) => {
-    guard t == cause && self.nodes[at].live && self.nodes[at].coming else { continue }
+    guard t == cause && self.nodes[at].live && self.nodes[at].coming() else { continue }
     let st = self.nodes[at].flex.style
     guard st.come_at() == t else { continue }
     let mut p = at
@@ -3694,7 +3694,7 @@ fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
 fn Tree::made_again_in_place(self : Tree, d : Departure, to : Int) -> Bool {
   guard collections::arr_search_by(d.chain, fn(c) { c.at == d.held.at }) is Some(hi) else { return false }
   let mut j = hi + 1
-  while j < d.chain.length() && self.nodes[d.chain[j].at].slot {
+  while j < d.chain.length() && self.nodes[d.chain[j].at].slot() {
     j = j + 1
   }
   guard j < d.chain.length() else { return false }

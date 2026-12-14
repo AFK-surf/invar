@@ -635,7 +635,7 @@ test "inset_across_raw says what inset_across said of the Dim, every kind, NaN o
 fn vhz_ref_capped(t : Tree, at : Int) -> flex::Dim {
   let n = t.nodes[at]
   let mut p = n.parent
-  while p >= 0 && t.nodes[p].slot {
+  while p >= 0 && t.nodes[p].slot() {
     p = t.nodes[p].parent
   }
   let in_column = p >= 0 && !((match t.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false }))

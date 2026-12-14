@@ -49,17 +49,17 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
   let mut i = mark
   while i != block {
     // (its own margin over it, each on the way up as the mark's)
-    if !self.nodes[i].slot {
+    if !self.nodes[i].slot() {
       let ms = self.nodes[i].flex.style
       off = off + pt(ms.margin_top_kind(), ms.margin_top_value())
     }
     let mut p = self.nodes[i].parent
-    while p >= 0 && p != block && self.nodes[p].slot {
+    while p >= 0 && p != block && self.nodes[p].slot() {
       p = self.nodes[p].parent
     }
     guard p >= 0 else { return Option::None }
     let st = self.nodes[p].flex.style
-    if !self.nodes[p].slot {
+    if !self.nodes[p].slot() {
       off = off +
       pt(st.padding_top_kind(), st.padding_top_value()) +
       pt(st.border_top_kind(), st.border_top_value())
@@ -99,7 +99,7 @@ fn Tree::start_laid(self : Tree, mark : Int, block : Int) -> Option[Double] {
   while i != block {
     guard i >= 0 else { return Option::None }
     let n = self.nodes[i]
-    if !n.slot {
+    if !n.slot() {
       y = y + n.flex.top
     }
     i = n.parent
