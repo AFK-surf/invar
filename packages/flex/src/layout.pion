@@ -619,6 +619,10 @@ fn start_layout() -> Option[LayoutFrame] {
 }
 
 fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
+  // (the outermost layout done, no container's pool in use: one made larger than a common container needs let go)
+  if outer is None && depth.v == 0 && pool_oversized.v {
+    trim_pools()
+  }
   if outer is Some(frame) {
     generation.v = frame.generation
     reusing.v = frame.reuse
@@ -1519,6 +1523,64 @@ struct Pool {
   // (this depth's container's flow, made again in place for each container laid out at it: flow_children_into; cleared
   // as its layout_flex ends, holding none of its nodes after)
   flow : Array[Node]
+  // (whether it was made for a container larger than a common one in the outermost layout under way, and in the one
+  // before it: trim_pools)
+  mut big_now : Bool
+  mut big_before : Bool
+}
+
+///|
+/// Items a pool keeps room for across layouts: a container of more (a long list) has its pool sized to it exactly at
+/// first, and let go of as the outermost layout ends (trim_pools) unless it laid out one as large in the layout before
+/// too (a long list laid out again each frame keeps it, made again in no frame), not kept for good by its depth.
+let POOL_KEEP_CAP : Int = 512
+
+///|
+/// Lines a pool keeps across layouts: a wrapping container of more has them let go of as POOL_KEEP_CAP's items are.
+let POOL_KEEP_LINES : Int = 64
+
+///|
+/// Whether some pool laid out a container larger than POOL_KEEP_CAP / POOL_KEEP_LINES since it was last let go of:
+/// only then are the pools looked over as the outermost layout ends (finish_layout).
+let pool_oversized : collections::Cell[Bool] = collections::cell(false)
+
+///|
+/// The outermost layout ended, no pool in use: those that laid out a container larger than a common one in it and in
+/// the layout before keep what they have (laid out so again each frame); the others that laid one out in either are
+/// made again with nothing (their items, flow and lines let go of). Those that laid out none kept as they are.
+fn trim_pools() -> Unit {
+  let mut kept = false
+  for i in 0..<pools.length() {
+    let p = pools[i]
+    if p.big_now && p.big_before {
+      kept = true
+      p.big_now = false
+    } else if p.big_now || p.big_before {
+      // (made again with nothing: its items, flow and lines let go of with it; none of it held past the layout)
+      pools[i] = empty_pool(p.big_now)
+      kept = kept || p.big_now
+    }
+  }
+  // (one laid out so large in this layout looked over again as the next ends, whether it lays one out again or not)
+  pool_oversized.v = kept
+}
+
+///|
+fn empty_pool(big_before : Bool) -> Pool {
+  Pool::{
+    item: empty_box(),
+    count: 0,
+    at: [],
+    f: [],
+    flags: [],
+    line_of: [],
+    gap_before: [],
+    lines: [],
+    line_store: [],
+    flow: [],
+    big_now: false,
+    big_before,
+  }
 }
 
 ///|
@@ -1544,9 +1606,19 @@ fn align_code(al : Align) -> Int {
 fn Pool::reserve(self : Pool, n : Int) -> Unit {
   let cur = self.flags.length()
   if cur < n {
-    // (at least twice what it had: a flow one longer each layout is not made again each time)
-    let doubled = if cur < 8 { 16 } else { cur * 2 }
-    self.grow_to(if n > doubled { n } else { doubled })
+    if n > POOL_KEEP_CAP && cur <= POOL_KEEP_CAP {
+      // (more than a pool keeps, made for it first: as many as asked)
+      self.grow_to(n)
+    } else if n > POOL_KEEP_CAP {
+      // (kept for a long list laid out again each frame: twice what it had, a list one longer each frame not made again
+      // each time)
+      self.grow_to(if n > cur * 2 { n } else { cur * 2 })
+    } else {
+      // (at least twice what it had, up to what a pool keeps: a flow one longer each layout is not made again each time)
+      let doubled = if cur < 8 { 16 } else { cur * 2 }
+      let doubled = if doubled > POOL_KEEP_CAP { POOL_KEEP_CAP } else { doubled }
+      self.grow_to(if n > doubled { n } else { doubled })
+    }
   }
 }
 
@@ -1695,18 +1767,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let d = depth.v
   depth.v = d + 1
   if d >= pools.length() {
-    pools.push(Pool::{
-      item: empty_box(),
-      count: 0,
-      at: [],
-      f: [],
-      flags: [],
-      line_of: [],
-      gap_before: [],
-      lines: [],
-      line_store: [],
-      flow: [],
-    })
+    pools.push(empty_pool(false))
   }
   let pool = pools[d]
   pool.count = 0
@@ -2900,6 +2961,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     first_out.v = first_in_pool(node, b, flow, pool, row, fw, fh, gone_cut, rows_g, cb_w, cb_h, asked == 2)
   }
   pool.count = 0
+  // (a container larger than a common one: its pool looked over as the outermost layout ends, trim_pools)
+  if pool.flow.length() > POOL_KEEP_CAP || pool.lines.length() > POOL_KEEP_LINES {
+    pool.big_now = true
+    pool_oversized.v = true
+  }
   // (none of its nodes kept by this depth's flow once laid out: what holds them may let them go)
   pool.flow.clear()
   depth.v = d

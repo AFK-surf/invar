@@ -1,0 +1,305 @@
+// A pool made for a container larger than a common one (more than POOL_KEEP_CAP items, more than POOL_KEEP_LINES
+// lines) sized to it exactly and let go of once the outermost layout ends, unless the layout before laid one out as
+// large too (kept while laid out so each frame); those within it kept and reused as they are; a layout nested in a
+// measure callback never letting go of the pools of the layout it is nested in.
+
+fn pt_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pool_trim_test: " + msg)
+  }
+}
+
+fn pt_leaf(w : Double, h : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(w))
+  n.style.set_height(Dim::Pt(h))
+  n
+}
+
+// A column 320 wide of `rows` rows, each a row holding a growing label-like leaf and an icon; the icon of row `probe`
+// measured (16 × 16), `seen` called as it is.
+fn pt_probed(rows : Int, probe : Int, seen : () -> Unit) -> Node {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Column)
+  root.style.set_width(Dim::Pt(320.0))
+  for i in 0..<rows {
+    let r = Node::new()
+    r.style.set_direction(FlexDirection::Row)
+    let a = pt_leaf(40.0 + (i % 5).to_double(), 17.0 + (i % 3).to_double())
+    a.style.grow = 1.0
+    r.add(a)
+    if i == probe {
+      let icon = Node::new()
+      icon.set_measure(fn(_w, _wm, _h, _hm) {
+        seen()
+        (16.0, 16.0)
+      })
+      r.add(icon)
+    } else {
+      r.add(pt_leaf(16.0, 16.0))
+    }
+    root.add(r)
+  }
+  root
+}
+
+fn pt_list(rows : Int) -> Node {
+  pt_probed(rows, -1, fn() { })
+}
+
+fn pt_rects(n : Node, out : Array[Double]) -> Unit {
+  out.push(n.left)
+  out.push(n.top)
+  out.push(n.width)
+  out.push(n.height)
+  for c in n.children {
+    pt_rects(c, out)
+  }
+}
+
+fn pt_same(a : Node, b : Node, label : String) -> Unit {
+  let ra = []
+  let rb = []
+  pt_rects(a, ra)
+  pt_rects(b, rb)
+  pt_check(ra.length() == rb.length(), label + ": as many nodes")
+  for i in 0..<ra.length() {
+    pt_check(ra[i].to_bits() == rb[i].to_bits(), label + ": rect slot \{i}: \{ra[i]} vs \{rb[i]}")
+  }
+}
+
+// Pools let go of by an outermost layout of nothing large: none laid out so in the layout before the next.
+fn pt_cool() -> Unit {
+  compute(pt_list(1))
+}
+
+fn pt_all_trimmed(label : String) -> Unit {
+  for i, p in pools {
+    pt_check(p.flags.length() <= POOL_KEEP_CAP, label + ": pool \{i} keeps room for \{p.flags.length()}")
+    pt_check(p.f.length() == p.flags.length() * ITEM, label + ": pool \{i} numbers as long as its flags")
+    pt_check(p.line_of.length() == p.flags.length(), label + ": pool \{i} lines of as long")
+    pt_check(p.at.length() == p.flags.length(), label + ": pool \{i} at as long")
+    pt_check(p.gap_before.length() == p.flags.length(), label + ": pool \{i} gaps as long")
+    pt_check(p.flow.length() == 0, label + ": pool \{i} keeps \{p.flow.length()} nodes")
+    pt_check(p.line_store.length() <= POOL_KEEP_LINES, label + ": pool \{i} keeps \{p.line_store.length()} lines")
+  }
+}
+
+test "pool trim: a common container's pool kept and reused across computes, nothing made again" {
+  pt_cool()
+  for rows in [32, 128] {
+    let root = pt_list(rows)
+    compute(root)
+    let room = pools[0].flags.length()
+    pt_check(room >= rows && room <= POOL_KEEP_CAP, "\{rows} rows: room for \{room}")
+    let f = pools[0].f
+    let flags = pools[0].flags
+    let line_store = pools[0].line_store
+    for _ in 0..<3 {
+      compute(root)
+      pt_check(physical_equal(pools[0].f, f), "\{rows} rows: its numbers not made again")
+      pt_check(physical_equal(pools[0].flags, flags), "\{rows} rows: its flags not made again")
+      pt_check(physical_equal(pools[0].line_store, line_store), "\{rows} rows: its lines not made again")
+      pt_check(pools[0].flags.length() == room, "\{rows} rows: room for as many")
+    }
+    pt_all_trimmed("\{rows} rows")
+  }
+}
+
+test "pool trim: growth below the cap still doubles, capped at what a pool keeps" {
+  let pool = Pool::{
+    item: empty_box(),
+    count: 0,
+    at: [],
+    f: [],
+    flags: [],
+    line_of: [],
+    gap_before: [],
+    lines: [],
+    line_store: [],
+    flow: [],
+    big_now: false,
+    big_before: false,
+  }
+  pool.reserve(5)
+  pt_check(pool.flags.length() == 16, "16 first: \{pool.flags.length()}")
+  pool.reserve(300)
+  pt_check(pool.flags.length() == 300, "as asked past twice: \{pool.flags.length()}")
+  pool.reserve(301)
+  pt_check(pool.flags.length() == POOL_KEEP_CAP, "twice, capped: \{pool.flags.length()}")
+  pool.reserve(3000)
+  pt_check(pool.flags.length() == 3000, "exactly as asked past the cap, not twice: \{pool.flags.length()}")
+  pt_check(pool.f.length() == 3000 * ITEM, "its numbers exactly as many")
+  pool.reserve(3001)
+  pt_check(pool.flags.length() == 6000, "kept past the cap, one more: twice: \{pool.flags.length()}")
+}
+
+test "pool trim: a 3000-row list sized exactly while laid out, its pool let go of after" {
+  pt_cool()
+  // a list of 2048 first: its pool let go of, not grown from 2048 to twice that for the next
+  compute(pt_list(2048))
+  pt_all_trimmed("2048 rows")
+  // (and no layout of one as large right before the next: a frame's layout of a list laid out alone)
+  pt_cool()
+  let seen = []
+  // the last row's icon measured: the root's pool (depth 0) in use, holding its 3000 rows
+  let root = pt_probed(3000, 2999, fn() {
+    seen.push(pools[0].flags.length())
+    seen.push(pools[0].f.length())
+    seen.push(pools[0].flow.length())
+  })
+  compute(root)
+  pt_check(seen.length() >= 3, "measured in the layout")
+  pt_check(seen[0] == 3000, "room for exactly 3000, not twice: \{seen[0]}")
+  pt_check(seen[1] == 3000 * ITEM, "its numbers exactly: \{seen[1]}")
+  pt_check(seen[2] == 3000, "its flow the 3000 rows: \{seen[2]}")
+  pt_check(pools[0].flags.length() == 0, "let go of after: \{pools[0].flags.length()}")
+  pt_check(pools[0].f.length() == 0, "its numbers let go of")
+  pt_check(pools[0].flow.length() == 0, "its flow let go of")
+  pt_all_trimmed("3000 rows")
+  pt_cool()
+  let fresh = pt_probed(3000, 2999, fn() { })
+  compute(fresh)
+  pt_same(root, fresh, "3000 rows")
+}
+
+test "pool trim: layouts nested in a measure callback leave the outer layout's pools alone" {
+  pt_cool()
+  let inner = pt_list(700)
+  let small = pt_list(8)
+  let seen = []
+  let root = pt_probed(1200, 600, fn() {
+    let before = pools[0].flags
+    let flow_before = pools[0].flow.length()
+    // a compute of its own, a list past the cap (its pool a depth down, made larger and said oversized) ...
+    compute(inner)
+    // ... and measured from outside, both nested
+    let h = measured_height(small, 200.0)
+    seen.push(if physical_equal(pools[0].flags, before) { 1 } else { 0 })
+    seen.push(pools[0].flags.length())
+    seen.push(if pools[0].flow.length() == flow_before { 1 } else { 0 })
+    seen.push(if h > 0.0 { 1 } else { 0 })
+  })
+  compute(root)
+  pt_check(seen.length() >= 4, "measured in the layout")
+  let mut i = 0
+  while i + 3 < seen.length() {
+    pt_check(seen[i] == 1, "outer pool not made again by nested layouts")
+    pt_check(seen[i + 1] == 1200, "outer pool still room for 1200: \{seen[i + 1]}")
+    pt_check(seen[i + 2] == 1, "outer flow kept through nested layouts")
+    pt_check(seen[i + 3] == 1, "measured from outside")
+    i = i + 4
+  }
+  pt_all_trimmed("nested")
+  pt_cool()
+  let fresh_root = pt_probed(1200, 600, fn() { })
+  compute(fresh_root)
+  pt_same(root, fresh_root, "outer")
+  let fresh_inner = pt_list(700)
+  compute(fresh_inner)
+  pt_same(inner, fresh_inner, "inner")
+}
+
+test "pool trim: a long wrapping row's lines let go of after" {
+  pt_cool()
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_wrap(FlexWrap::Wrap)
+  row.style.set_width(Dim::Pt(300.0))
+  for i in 0..<200 {
+    row.add(pt_leaf(100.0 + (i % 2).to_double(), 10.0))
+  }
+  compute(row)
+  pt_check(row.height > 64.0 * 10.0, "past 64 lines: \{row.height}")
+  pt_all_trimmed("wrapped")
+  pt_check(pools[0].lines.length() == 0, "its lines let go of")
+  pt_cool()
+  let fresh = Node::new()
+  fresh.style.set_direction(FlexDirection::Row)
+  fresh.style.set_wrap(FlexWrap::Wrap)
+  fresh.style.set_width(Dim::Pt(300.0))
+  for i in 0..<200 {
+    fresh.add(pt_leaf(100.0 + (i % 2).to_double(), 10.0))
+  }
+  compute(fresh)
+  pt_same(row, fresh, "wrapped")
+}
+
+test "pool trim: large, small, large again and reused computes all laid out as fresh trees" {
+  pt_cool()
+  let big = pt_list(3000)
+  let small = pt_list(35)
+  for round in 0..<2 {
+    compute(big)
+    pt_all_trimmed("big \{round}")
+    compute(small)
+    pt_all_trimmed("small \{round}")
+  }
+  let fresh_big = pt_list(3000)
+  compute(fresh_big)
+  pt_same(big, fresh_big, "big")
+  pt_all_trimmed("fresh big")
+  let fresh_small = pt_list(35)
+  compute(fresh_small)
+  pt_same(small, fresh_small, "small")
+  // reused: a row added to the big list, laid out again with reuse
+  compute(big, round=false, reuse=true)
+  let r = Node::new()
+  r.style.set_direction(FlexDirection::Row)
+  let a = pt_leaf(44.0, 17.0)
+  a.style.grow = 1.0
+  r.add(a)
+  r.add(pt_leaf(16.0, 16.0))
+  big.add(r)
+  big.dirty = true
+  compute(big, round=false, reuse=true)
+  pt_cool()
+  pt_all_trimmed("big reused")
+  let fresh = pt_list(3000)
+  let r2 = Node::new()
+  r2.style.set_direction(FlexDirection::Row)
+  let a2 = pt_leaf(44.0, 17.0)
+  a2.style.grow = 1.0
+  r2.add(a2)
+  r2.add(pt_leaf(16.0, 16.0))
+  fresh.add(r2)
+  compute(fresh, round=false)
+  pt_same(big, fresh, "big reused")
+}
+
+test "pool trim: a long list laid out again each layout keeps its pool, let go of once a layout leaves it" {
+  pt_cool()
+  let big = pt_list(3000)
+  compute(big, round=false, reuse=true)
+  pt_all_trimmed("first")
+  pt_check(pool_oversized.v, "looked over as the next ends")
+  // laid out again (a row changed), layout after layout: made again once, then kept
+  let row = big.children[1500]
+  let leaf = row.children[0]
+  let mut f = pools[0].f
+  for k in 0..<4 {
+    leaf.style.set_width(Dim::Pt(41.0 + k.to_double()))
+    leaf.dirty = true
+    row.dirty = true
+    big.dirty = true
+    compute(big, round=false, reuse=true)
+    pt_check(pools[0].flags.length() == 3000, "kept for 3000 (\{k}): \{pools[0].flags.length()}")
+    if k > 0 {
+      pt_check(physical_equal(pools[0].f, f), "not made again (\{k})")
+    }
+    f = pools[0].f
+    pt_check(pool_oversized.v, "looked over as the next ends (\{k})")
+  }
+  let fresh = pt_list(3000)
+  fresh.children[1500].children[0].style.set_width(Dim::Pt(44.0))
+  compute(fresh, round=false)
+  pt_same(big, fresh, "laid out again")
+  // a layout of nothing large: let go of
+  pt_cool()
+  pt_all_trimmed("left")
+  pt_check(!pool_oversized.v, "none left to look over")
+  // laid out again with nothing changed (reuse keeps it all): its pool not used, let go of
+  compute(big, round=false, reuse=true)
+  pt_all_trimmed("clean")
+  pt_cool()
+}
