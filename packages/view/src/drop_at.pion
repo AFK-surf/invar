@@ -31,11 +31,11 @@ fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
       let l = n.look
       let ext = l.extra_part
       let ring = n.content_ring()
-      (blend_ground(l.ground, l.ground_over) & 0xFFL) != 0L ||
+      (blend_ground(l.ground, l.ground_over()) & 0xFFL) != 0L ||
       (l.edge.0 > 0.0 && (l.edge.1 & 0xFFL) != 0L) ||
       ring.0 < 0.0 ||
       (ring.0 > 0.0 && (ring.2 & 0xFFL) != 0L) ||
-      l.image_part.image is Some(_) ||
+      l.image_part().image is Some(_) ||
       l.words != "" ||
       !ext.rects.is_empty() ||
       !ext.shapes.is_empty() ||

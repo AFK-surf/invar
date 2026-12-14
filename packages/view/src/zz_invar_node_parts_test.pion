@@ -53,7 +53,7 @@ test "node parts: saying the default makes nothing, saying otherwise makes only 
   debug_assert(b.look.owned() && b.look.ground == 0xff0000ffL, "ground makes a look of its own")
   debug_assert(b.input.owned && b.input.on_press is Some(_), "on_press makes an input part")
   debug_assert(!b.motion.owned && !b.life.owned, "nothing else made")
-  debug_assert(!b.look.image_part.owned, "no picture part without a picture")
+  debug_assert(!b.look.image_part().owned, "no picture part without a picture")
   a.set_focusable(true)
   debug_assert(a.input.owned && a.input.bit(input_focusable), "setting otherwise makes it")
   a.set_focusable(false)
@@ -81,7 +81,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
   })
   let at = first[0].at
   let n = t.nodes[at]
-  debug_assert(n.look.owned() && n.look.image_part.owned && n.input.owned && n.life.owned, "the first life has its parts")
+  debug_assert(n.look.owned() && n.look.image_part().owned && n.input.owned && n.life.owned, "the first life has its parts")
   let said = n.drag_said()
   shown.set(false)
   t.frame(400.0, 300.0, now=16.0)
@@ -93,7 +93,7 @@ test "node parts: a slot made again reads as made anew, with shared parts" {
     let m = t.nodes[id.at]
     debug_assert(m.live && !m.look.owned() && physical_equal(m.look, default_look), "its look shared again")
     debug_assert(!m.input.owned, "input as new: owned \{m.input.on_press is Some(_)} \{m.input.within_cell is Some(_)} \{m.input.bit(input_focusable)} \{m.draw_flag(node_structure_box)} \{m.draw_flag(node_structure_own)} \{m.draw_flag(node_words_as_said)} defaults=\{m.input.holds_defaults()} at=\{id.at} first=\{at}")
-    debug_assert(!m.motion.owned && m.look.dx == 0.0 && m.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
+    debug_assert(!m.motion.owned && m.look.dx() == 0.0 && m.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
     debug_assert(m.kids().is_empty(), "holds nothing yet")
   }
   if t.nodes[at].live {
@@ -151,17 +151,17 @@ test "node parts: one node's own look, picture, input and motion never reach a s
   let d = t.nodes[held[3].at]
   debug_assert(physical_equal(a.look, default_look) && physical_equal(d.look, default_look), "plain siblings share default_look")
   debug_assert(b.look.owned() && c.look.owned() && !physical_equal(b.look, c.look), "each that says its look has its own")
-  debug_assert(!physical_equal(b.look.image_part, c.look.image_part), "each picture its own")
-  debug_assert(b.look.image_part.image == Some(("p", "q", 2)) && c.look.image_part.image == Some(("r", "s", 3)), "pictures kept apart")
+  debug_assert(!physical_equal(b.look.image_part(), c.look.image_part()), "each picture its own")
+  debug_assert(b.look.image_part().image == Some(("p", "q", 2)) && c.look.image_part().image == Some(("r", "s", 3)), "pictures kept apart")
   debug_assert(c.look.ground == 0L && !c.input.owned, "a sibling's ground and input not taken")
-  debug_assert(a.look.ground == 0L && a.look.dx == 0.0 && !a.input.owned && !a.motion.owned, "plain one reads defaults")
+  debug_assert(a.look.ground == 0L && a.look.dx() == 0.0 && !a.input.owned && !a.motion.owned, "plain one reads defaults")
   // (written straight into one's own: the other and the shared ones unchanged)
   b.look_mut().ground = 0x445566ffL
   b.input_mut().set_bit(input_focusable, true)
   debug_assert(c.look.ground == 0L && default_look.ground == 0L && !no_node_input.bit(input_focusable), "own writes stay own")
   // (a plain one made its own from the shared: what it read before, now its own, the shared unchanged)
   let la = a.look_mut()
-  debug_assert(la.owned() && !physical_equal(la, default_look) && !la.image_part.owned, "made its own, picture still shared")
+  debug_assert(la.owned() && !physical_equal(la, default_look) && !la.image_part().owned, "made its own, picture still shared")
   la.radius = 7.0
   debug_assert(default_look.radius == 0.0 && d.look.radius == 0.0, "the shared and the others untouched")
   debug_assert(shared_defaults_untouched(), "nothing shared written")
@@ -206,7 +206,7 @@ test "node parts: many lives of a slot in any order read as made anew each time"
         debug_assert(m.input.on_press is Option::None, "no press left from a slot's last life")
       }
       if !m.motion.owned {
-        debug_assert(m.look.dx == 0.0 || m.look.owned(), "no offset left from a slot's last life")
+        debug_assert(m.look.dx() == 0.0 || m.look.owned(), "no offset left from a slot's last life")
       }
     }
     debug_assert(shared_defaults_untouched(), "nothing shared written in round \{round}")

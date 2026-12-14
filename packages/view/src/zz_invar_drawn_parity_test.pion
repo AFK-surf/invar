@@ -536,7 +536,7 @@ test "PaintNode, each_drawn_paint_nodes_ord and each_drawn_words_nodes_ord match
   t.focus_to(Some(ids[1]), visible=true)
   t.frame(400.0, 300.0, now=16.0)
   // Populate synthetic words_drawn on the plain-text extra node before Phase A parity check
-  t.nodes[ids[4].at].look_mut().words_drawn = Some("elided")
+  t.nodes[ids[4].at].look_mut().set_words_drawn(Some("elided"))
 
   // Phase A: non-bones nodes uncached (n.content is None), bones node has eager snapshot
   for i in [0, 1, 2, 4, 5] {

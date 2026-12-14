@@ -354,10 +354,10 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     id: n.draw_id,
     w: n.lw,
     h: n.lh,
-    ground: blend_ground(n.look.ground, n.look.ground_over),
+    ground: blend_ground(n.look.ground, n.look.ground_over()),
     ink: n.look.ink,
     words: n.look.words,
-    words_drawn: n.look.words_drawn,
+    words_drawn: n.look.words_drawn(),
     rects: ext.rects,
     shapes: ext.shapes,
     lines: ext.lines,
@@ -366,13 +366,13 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     corners: ext.corners,
     edge: n.look.edge,
     ring: ring,
-    image: n.look.image_part.image,
-    image_for: n.look.image_part.image_for,
-    image_cover: n.look.image_part.image_cover,
-    image_contain: n.look.image_part.image_contain,
-    image_cover_at: n.look.image_part.image_cover_at,
-    image_fade: n.look.image_part.image_fade,
-    image_in: n.look.image_part.image_in,
+    image: n.look.image_part().image,
+    image_for: n.look.image_part().image_for,
+    image_cover: n.look.image_part().image_cover,
+    image_contain: n.look.image_part().image_contain,
+    image_cover_at: n.look.image_part().image_cover_at,
+    image_fade: n.look.image_part().image_fade,
+    image_in: n.look.image_part().image_in,
     glass: n.look.extra_part.glass,
     blur: n.look.extra_part.blur,
     turn: n.look.extra_part.turn,
@@ -395,8 +395,8 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
     words_rtl: n.look.words_rtl(),
     words_breaks: n.look.words_breaks(),
     words_optical: n.look.words_optical(),
-    words_tabular: n.look.words_tabular,
-    words_face: n.look.words_face,
+    words_tabular: n.look.words_tabular(),
+    words_face: n.look.words_face(),
     glyphs_said: n.look.extra_part.glyphs_said,
     ellipsis_past: n.look.extra_part.ellipsis_past,
     picture: n.look.extra_part.picture,
@@ -577,18 +577,35 @@ fn pristine_look_image_new() -> LookImage {
 ///|
 /// Its own picture part to write into, made from `no_look_image` the first time it is written.
 fn Look::image_mut(self : Look) -> LookImage {
-  if !self.image_part.owned {
+  let e = self.extra_mut()
+  if !e.image_part.owned {
     let p = LookImage::{ ..no_look_image, owned: true }
-    self.image_part = p
+    e.image_part = p
     p
   } else {
-    self.image_part
+    e.image_part
   }
+}
+
+///|
+/// The picture it draws and how (shared with every look that draws none: Look::image_mut makes its own).
+fn Look::image_part(self : Look) -> LookImage {
+  self.extra_part.image_part
 }
 
 /// Paint and placement options that most nodes leave at their defaults.
 #derive(Eq)
 struct LookExtra {
+  // (its ground drawn over what it holds, 0 none; its words as drawn where cut short; the picture it draws, shared with
+  // every look that draws none until it is said, Look::image_mut; how far it is drawn off, how much bigger, and about
+  // where: what few looks say, moved here from Look so a look is one 96-byte block)
+  mut ground_over : Int64
+  mut words_drawn : Option[String]
+  mut image_part : LookImage
+  mut dx : Double
+  mut dy : Double
+  mut scale : Double
+  mut pivot : Pivot
   mut runs : Array[text::Run]
   mut runs_drawn : Option[Array[text::Run]]
   mut runs_look : RunsLook
@@ -704,11 +721,31 @@ fn LookExtra::joined_out(self : LookExtra) -> Bool {
   }
 }
 
+///|
+/// Whether it holds only the defaults, bit for bit where a Double (what the shared one must always hold: never written).
+fn LookExtra::holds_defaults(self : LookExtra) -> Bool {
+  self.ground_over == 0L &&
+  self.words_drawn is Option::None &&
+  physical_equal(self.image_part, no_look_image) &&
+  self.dx.to_bits() == 0L &&
+  self.dy.to_bits() == 0L &&
+  self.scale.to_bits() == look_scale_one_bits &&
+  pivot_is_middle(self.pivot) &&
+  self == pristine_look_extra
+}
+
 // All untouched looks share this part. Identity only controls writes, so it does not enter structural Eq.
 let default_look_extra : LookExtra = LookExtra::fresh()
 
 fn LookExtra::fresh() -> LookExtra {
   LookExtra::{
+    ground_over: 0L,
+    words_drawn: Option::None,
+    image_part: no_look_image,
+    dx: 0.0,
+    dy: 0.0,
+    scale: 1.0,
+    pivot: Pivot::At(0.5, 0.5),
     runs: [],
     runs_drawn: Option::None,
     runs_look: runs_plain,
@@ -773,23 +810,14 @@ let default_look : Look = Look::fresh()
 /// How a node looks that says nothing of how it looks, made anew.
 fn Look::fresh() -> Look {
   Look::{
-    bits: 0,
     ground: 0L,
-    ground_over: 0L,
     ink: 0L,
     words: "",
-    words_drawn: Option::None,
     words_look: words_plain,
     edge: (0.0, 0L),
-    image_part: no_look_image,
+    bits: 0L,
     radius: 0.0,
     alpha: 1.0,
-    dx: 0.0,
-    dy: 0.0,
-    scale: 1.0,
-    pivot: Pivot::At(0.5, 0.5),
-    words_tabular: Option::None,
-    words_face: 0,
     extra_part: default_look_extra,
   }
 }
@@ -1626,7 +1654,7 @@ fn shared_defaults_intact() -> Bool {
   !no_look_image.owned &&
   no_look_image.holds_defaults() &&
   default_look == pristine_look &&
-  default_look_extra == pristine_look_extra
+  default_look_extra.holds_defaults()
 }
 
 ///|
@@ -1673,7 +1701,7 @@ fn shared_defaults_mended() -> String {
     default_look.mend_from(Look::fresh())
     out.push("look")
   }
-  if default_look_extra != pristine_look_extra {
+  if !default_look_extra.holds_defaults() {
     default_look_extra.mend_from(LookExtra::fresh())
     out.push("look extra")
   }
@@ -2600,19 +2628,15 @@ fn Node::set_look_drawn_off(self : Node, v : (Double, Double)) -> Unit {
 
 ///|
 fn Node::set_look_dx(self : Node, v : Double) -> Unit {
-  if self.look.owned() {
-    self.look.dx = v
-  } else if v != default_look.dx {
-    self.look_mut().dx = v
+  if v.to_bits() != 0L || !physical_equal(self.look.extra_part, default_look_extra) {
+    self.look_mut().extra_mut().dx = v
   }
 }
 
 ///|
 fn Node::set_look_dy(self : Node, v : Double) -> Unit {
-  if self.look.owned() {
-    self.look.dy = v
-  } else if v != default_look.dy {
-    self.look_mut().dy = v
+  if v.to_bits() != 0L || !physical_equal(self.look.extra_part, default_look_extra) {
+    self.look_mut().extra_mut().dy = v
   }
 }
 
@@ -2703,12 +2727,15 @@ fn Node::set_look_ground_drawn(self : Node, v : GroundShape) -> Unit {
 
 ///|
 fn Node::set_look_ground_over(self : Node, v : Int64) -> Unit {
-  if self.look.owned() {
+  if !physical_equal(self.look.extra_part, default_look_extra) {
     self.preserve_content()
-    self.look.ground_over = v
-  } else if v != default_look.ground_over {
+    self.look.extra_part.ground_over = v
+  } else if v != 0L {
     self.preserve_content()
-    self.look_mut().ground_over = v
+    self.look_mut().extra_mut().ground_over = v
+  } else if self.look.owned() {
+    // (as it was where its look was its own: its content kept, though nothing changes)
+    self.preserve_content()
   }
 }
 
@@ -2749,10 +2776,8 @@ fn Node::set_look_picture(self : Node, v : Option[pixels::Vector]) -> Unit {
 
 ///|
 fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
-  if self.look.owned() {
-    self.look.pivot = v
-  } else if v != default_look.pivot {
-    self.look_mut().pivot = v
+  if !pivot_is_middle(v) || !physical_equal(self.look.extra_part, default_look_extra) {
+    self.look_mut().extra_mut().pivot = v
   }
 }
 
@@ -2864,10 +2889,8 @@ fn Node::set_look_runs_pressed(self : Node, v : Int) -> Unit {
 
 ///|
 fn Node::set_look_scale(self : Node, v : Double) -> Unit {
-  if self.look.owned() {
-    self.look.scale = v
-  } else if v != default_look.scale {
-    self.look_mut().scale = v
+  if v.to_bits() != look_scale_one_bits || !physical_equal(self.look.extra_part, default_look_extra) {
+    self.look_mut().extra_mut().scale = v
   }
 }
 
@@ -3019,12 +3042,15 @@ fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
 
 ///|
 fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
-  if self.look.owned() {
+  if !physical_equal(self.look.extra_part, default_look_extra) {
     self.preserve_content()
-    self.look.words_drawn = v
+    self.look.extra_part.words_drawn = v
   } else if v is Some(_) {
     self.preserve_content()
-    self.look_mut().words_drawn = v
+    self.look_mut().extra_mut().words_drawn = v
+  } else if self.look.owned() {
+    // (as it was where its look was its own: its content kept, though nothing changes)
+    self.preserve_content()
   }
 }
 
@@ -3054,10 +3080,10 @@ fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
 fn Node::set_look_words_face(self : Node, v : Int) -> Unit {
   if self.look.owned() {
     self.preserve_content()
-    self.look.words_face = v
+    self.look.set_words_face(v)
   } else if v != 0 {
     self.preserve_content()
-    self.look_mut().words_face = v
+    self.look_mut().set_words_face(v)
   }
 }
 
@@ -3065,10 +3091,10 @@ fn Node::set_look_words_face(self : Node, v : Int) -> Unit {
 fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
   if self.look.owned() {
     self.preserve_content()
-    self.look.words_tabular = v
+    self.look.set_words_tabular(v)
   } else if v is Some(_) {
     self.preserve_content()
-    self.look_mut().words_tabular = v
+    self.look_mut().set_words_tabular(v)
   }
 }
 
@@ -3295,27 +3321,25 @@ fn LookImage::mend_from(self : LookImage, d : LookImage) -> Unit {
 ///|
 fn Look::mend_from(self : Look, d : Look) -> Unit {
   self.ground = d.ground
-  self.ground_over = d.ground_over
   self.ink = d.ink
   self.words = d.words
-  self.words_drawn = d.words_drawn
   self.words_look = d.words_look
   self.edge = d.edge
-  self.image_part = d.image_part
   self.bits = d.bits
   self.radius = d.radius
   self.alpha = d.alpha
-  self.dx = d.dx
-  self.dy = d.dy
-  self.scale = d.scale
-  self.pivot = d.pivot
-  self.words_tabular = d.words_tabular
-  self.words_face = d.words_face
   self.extra_part = d.extra_part
 }
 
 ///|
 fn LookExtra::mend_from(self : LookExtra, d : LookExtra) -> Unit {
+  self.ground_over = d.ground_over
+  self.words_drawn = d.words_drawn
+  self.image_part = d.image_part
+  self.dx = d.dx
+  self.dy = d.dy
+  self.scale = d.scale
+  self.pivot = d.pivot
   self.runs = d.runs
   self.runs_drawn = d.runs_drawn
   self.runs_look = d.runs_look
