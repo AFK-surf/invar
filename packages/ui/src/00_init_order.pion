@@ -1008,6 +1008,12 @@ let sp_curve_from : Double = 1.03
 // invar-process-global: process-wide shared runtime state
 let pace_rates : FixedArray[Double] = [60.0, 40.0, 30.0, 20.0, 15.0]
 
+///|
+/// The most frames a second what moves on by the clock alone is drawn at while the device is slowed for its heat
+/// (@hostapi.thermal_throttled; app.pion): pace_rates' slowest, a 120 Hz and a 60 Hz display's frames evenly.
+// invar-process-global: process-wide shared runtime state
+let pace_thermal_hz : Double = 15.0
+
 let pace_far : Double = 2.0
 
 let pace_ink : Double = 3.0 / 255.0

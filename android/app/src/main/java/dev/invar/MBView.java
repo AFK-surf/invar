@@ -588,7 +588,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override public boolean setRate(float rate) { return surfaceRate(rate); }
 
-        @Override public boolean typing() { return MBView.typing(); }
+        @Override public boolean typing() { return MBView.fieldOpen(); }
 
         @Override public boolean glSettling() {
             if (!glSettling) return false;
@@ -1413,11 +1413,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Whether the app's field is being typed into: it has the focus, or the soft keyboard is up over it. Its frames come
-     * as keys are struck, its fingers on the keyboard's window, so neither a motion nor a touch of this surface says the
-     * display's highest rate for them: this does, as a finger down does, and lets it go as the field does.
+     * Whether the app's field is open for typing: it has the focus, or the soft keyboard is up over it. Typed into is
+     * narrower (FramePacer.typingNow): open, and a key struck within FramePacer.TYPING_BURST_NS or the keyboard
+     * moving. Its frames come as keys are struck, its fingers on the keyboard's window, so neither a motion nor a touch
+     * of this surface says the display's highest rate for them: typing does, as a finger down does, and lets it go
+     * once the keys stop, though the field keeps the focus and the keyboard stays up (a page read below it).
      */
-    private static boolean typing() {
+    private static boolean fieldOpen() {
         return Host.imeActive || Host.imeVisible;
     }
 
@@ -1428,6 +1430,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     void setImeMoving(boolean moving) {
         pacer.setImeMoving(moving);
+        typingChanged();
+    }
+
+    /**
+     * A key struck or an edit of the field's taken (the app's thread, inside what toApp runs, once it checked the edit
+     * is still the field's: its view and input session current): typing begun or kept on (FramePacer.typed).
+     * Read-only actions (copy, select all) and edits gone stale are not typing.
+     */
+    void typedNow() {
+        if (pacer.typed()) pacer.typingChanged();
     }
 
     /**
@@ -1813,10 +1825,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if (id == android.R.id.paste) paste(boundEpoch);
                 else if (id == android.R.id.selectAll) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(12, 0); });
                 else if (id == android.R.id.copy) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(13, 0); });
-                else if (id == android.R.id.cut) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(14, 0); });
+                else if (id == android.R.id.cut) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; typedNow(); Native.key(14, 0); });
                 else if (id >= TEXT_MENU_OWN && id < TEXT_MENU_OWN + 8) {
                     int k = id - TEXT_MENU_OWN;
-                    toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(60 + k, 0); });
+                    toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; typedNow(); Native.key(60 + k, 0); });
                 }
                 mode.finish();
                 return true;
@@ -1860,6 +1872,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // (text kind 8: put in as typed, a step of its own to undo)
         toApp(() -> {
             if (Host.appImeEpoch != targetEpoch || Host.activeViewGen != vgen) return;
+            typedNow();
             Native.text(8, s, 0, 0);
         });
     }
@@ -1884,6 +1897,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             final boolean syntheticUp = !trackHeld;
             toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                if (FramePacer.typingKey(k[0])) typedNow();
                 if (syntheticUp) tapNativeKey(k[0], k[1]);
                 else Native.key(k[0], k[1]);
             });
@@ -1894,6 +1908,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         String s = new String(Character.toChars(ch));
         toApp(() -> {
             if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+            typedNow();
             Native.text(0, s, 0, 0);
         });
         return true;
@@ -1940,6 +1955,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             toApp(() -> {
                 if (Host.activeViewGen != vgen) return;
                 if (targeted && Host.appImeEpoch != epoch) return;
+                if (FramePacer.typingKey(sk)) typedNow();
                 Native.key(sk, mods);
             });
             return true;
@@ -1952,6 +1968,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             toApp(() -> {
                 if (Host.activeViewGen != vgen) return;
                 if (targeted && Host.appImeEpoch != epoch) return;
+                if (FramePacer.typingKey(k)) typedNow();
                 Native.key(k, mods);
             });
             return true;
@@ -1963,6 +1980,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 String s = new String(Character.toChars(ch));
                 toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    typedNow();
                     Native.text(0, s, 0, 0);
                 });
             }
@@ -2193,11 +2211,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (s.equals("\n")) {
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     tapNativeKey(7, 0);
                 });
             } else {
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     Native.text(0, s, 0, 0);
                 });
             }
@@ -2215,6 +2235,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             final int vgen = this.viewGen;
             view.toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                view.typedNow();
                 Native.text(1, s, s.length(), 0);
             });
             return true;
@@ -2231,6 +2252,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 final int vgen = this.viewGen;
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     Native.text(2, "", 0, 0);
                 });
             }
@@ -2244,6 +2266,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             final int vgen = this.viewGen;
             view.toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                view.typedNow();
                 Native.text(3, "", start, end);
             });
             return true;
@@ -2257,6 +2280,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 final int vgen = this.viewGen;
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     Native.text(4, "", before, after);
                 });
             }
@@ -2280,6 +2304,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 int kk = k, mods = Device.keyMods(e);
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    if (FramePacer.typingKey(kk)) view.typedNow();
                     Native.key(kk, mods);
                 });
                 return true;
@@ -2289,6 +2314,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 String s = new String(Character.toChars(ch));
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     Native.text(0, s, 0, 0);
                 });
             }
@@ -2308,7 +2334,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             final int vgen = this.viewGen;
             if (id == android.R.id.selectAll) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(12, 0); });
             else if (id == android.R.id.copy) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(13, 0); });
-            else if (id == android.R.id.cut) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(14, 0); });
+            else if (id == android.R.id.cut) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; view.typedNow(); Native.key(14, 0); });
             return true;
         }
 
@@ -2320,6 +2346,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             final int vgen = this.viewGen;
             view.toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                view.typedNow();
                 tapNativeKey(7, 0);
             });
             return true;
@@ -2476,6 +2503,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 view.toApp(() -> {
                     Host.imeTaken = seq;
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     if (fOps != null) {
                         for (int i = 0; i < fOps.length; i++) {
                             Native.text(14, fOps[i].replacement, fOps[i].start, fOps[i].end);
@@ -2494,6 +2522,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 final int fk = keyCode, fm = mods;
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    if (FramePacer.typingKey(fk)) view.typedNow();
                     Native.key(fk, fm);
                 });
             }
@@ -2505,6 +2534,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 final int fb = before, fa = after;
                 view.toApp(() -> {
                     if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    view.typedNow();
                     Native.text(4, "", fb, fa);
                 });
             }
@@ -2689,7 +2719,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.paste();
             else if (id == android.R.id.selectAll) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(12, 0); });
             else if (id == android.R.id.copy) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(13, 0); });
-            else if (id == android.R.id.cut) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(14, 0); });
+            else if (id == android.R.id.cut) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; view.typedNow(); Native.key(14, 0); });
             return true;
         }
 

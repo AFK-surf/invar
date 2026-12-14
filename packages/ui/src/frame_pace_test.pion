@@ -1,10 +1,12 @@
 // Regression tests for clock-driven frame pacing: finite eased motions draw at full display
 // refresh rate while standalone slow ambient cycles still pace down.
 
+import "collections"
+import "paint"
 import "signals"
 import "view"
 
-fn frame_pace_test_rates(make : (view::View) -> Unit, n~ : Int) -> Array[Double] {
+fn frame_pace_test_rates(make : (view::View) -> Unit, n~ : Int, hot~ : Bool = false) -> Array[Double] {
   let t = Tester::new(
     fn(_c) { () },
     w=400.0,
@@ -18,6 +20,7 @@ fn frame_pace_test_rates(make : (view::View) -> Unit, n~ : Int) -> Array[Double]
       })
     },
   )
+  t.set_thermal_throttled(hot)
   t.draw()
   let t0 = t.time()
   let out : Array[Double] = []
@@ -100,4 +103,199 @@ test "finite motion running alongside a slow cycle holds full rate until finite 
   debug_assert(active_checked >= 6, "expected >=6 active finite-motion frames, got \{active_checked}")
   debug_assert(saw_paced_after, "expected slow ambient cycle to pace down after finite motion finishes")
   t.dispose()
+}
+
+test "thermal throttling: a finite eased motion still draws at every display frame" {
+  let rates = frame_pace_test_rates(n=24, hot=true, fn(v : view::View) {
+    let end = v.cause_at() + 900.0
+    let _ = v.scale(
+      view::Live::By(fn() {
+        let now = v.drawn_while(fn(at) { at < end })
+        let u = dclamp((now - (end - 900.0)) / 900.0, 0.0, 1.0)
+        1.0 + 0.15 * (u * u * (3.0 - 2.0 * u))
+      }),
+      about=view::Pivot::At(0.5, 0.5),
+    )
+  })
+  for i in 0..<rates.length() {
+    debug_assert(rates[i] == 0.0, "hot: expected full display rate (0.0) at frame \{i}, got \{rates[i]}")
+  }
+}
+
+test "thermal throttling: an ambient cycle needing every frame is drawn at 15 Hz" {
+  // a fast breathe (whole to none in 300 ms) needs every display frame when cool
+  let cool = frame_pace_test_rates(n=6, fn(v : view::View) {
+    let _ = v.alpha(view::Live::By(fn() { v.cycle(300.0) }))
+  })
+  debug_assert(cool[5] == 0.0, "cool: a fast breathe draws at every frame, got \{cool[5]}")
+  let hot = frame_pace_test_rates(n=6, hot=true, fn(v : view::View) {
+    let _ = v.alpha(view::Live::By(fn() { v.cycle(300.0) }))
+  })
+  for i in 0..<hot.length() {
+    debug_assert(hot[i] == 15.0, "hot: expected 15 Hz at frame \{i}, got \{hot[i]}")
+  }
+}
+
+test "thermal throttling caps a spinner to 15 Hz, keeps a glide at full rate and lets go when cool" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_c) { () }, platform=2, w=400.0, h=600.0)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(page : view::View) {
+      page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      // the spinner beside the list, never scrolled out of sight
+      let _ = page.box(fn(spin : view::View) {
+        let _ = spin
+        .width(view::Live::Is(Some(12.0)))
+        .height(view::Live::Is(Some(12.0)))
+        .lines(
+          view::Live::Is([
+            paint::line(paint::arc(6.0, 6.0, 5.0, from=0.0, sweep=0.5 * 3.141592653589793), width=2.0, color=0x3366CCFFL),
+          ]),
+        )
+        .turn(view::Live::By(fn() { spin.cycle(800.0) * 2.0 * 3.141592653589793 }), drawn=true)
+      })
+      let _ = page.box(fn(col : view::View) {
+        col.fill()
+        let _ = col.scrolls_window(
+          s,
+          fn() { collections::arr_makei(60, fn(k) { k }) },
+          est=48.0,
+          follows=fn() { false },
+          fn(row : view::View, i : Int) {
+            row
+            .height(view::Live::Is(Some(48.0)))
+            .ground(view::Live::Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL }))
+          },
+        )
+      })
+    })
+  })
+  t.draw()
+  t.check_looks(false)
+  let step = 1000.0 / 120.0
+  let run = fn(n : Int) -> Array[Double] {
+    let out : Array[Double] = []
+    for _i in 0..<n {
+      t.frame_at(t.time() + step)
+      out.push(t.frames_paced())
+    }
+    out
+  }
+  let cool = run(8)
+  // its own rate cool: 20 Hz, held (60, 40, 30, 20, 20, ...)
+  let steady = cool[7]
+  debug_assert(steady == 20.0 && cool[5] == steady && cool[6] == steady, "cool: a 12pt quarter-arc spinner paces to 20 Hz, got \{cool[5]}, \{cool[6]}, \{steady}")
+  t.set_thermal_throttled(true)
+  let hot = run(8)
+  for i in 2..<hot.length() {
+    debug_assert(hot[i] == 15.0, "hot: the spinner alone is drawn at 15 Hz at frame \{i}, got \{hot[i]}")
+  }
+  // a fling: gliding on by itself is drawn at every frame, hot or not
+  t.drag(200.0, 500.0, 200.0, 100.0, steps=4)
+  let mut glided = 0
+  for _i in 0..<12 {
+    if !t.frame_as_host() {
+      break
+    }
+    if tree_gliding(t.time()) {
+      glided += 1
+      debug_assert(t.frames_paced() == 0.0, "hot: a glide is drawn at every frame, got \{t.frames_paced()}")
+    }
+  }
+  debug_assert(glided >= 2, "expected the wheel to glide, glided \{glided} frames")
+  // let the glide settle, then the spinner is capped again
+  let mut k = 0
+  while tree_gliding(t.time()) && k < 400 {
+    t.frame_at(t.time() + step)
+    k += 1
+  }
+  let settled = run(240)
+  debug_assert(settled[239] == 15.0, "hot: back to 15 Hz once the glide ends, got \{settled[239]}")
+  t.set_thermal_throttled(false)
+  let cooled = run(8)
+  debug_assert(cooled[7] == steady, "cool again: the spinner paces back to \{steady} Hz, got \{cooled[7]}")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+// A large filled triangle turned by the clock through its points (its outline another each frame): drawn on the
+// direct GPU path, `kind 18` quads, once its geometry changes frame after frame (shape_should_use_gpu).
+fn frame_pace_test_turning_triangle(v : view::View, period : Double) -> Unit {
+  v.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(240.0)))
+  let _ = v.shapes(
+    view::Live::By(fn() {
+      let a = v.cycle(period) * 2.0 * 3.141592653589793
+      let pts : Array[Double] = []
+      for k in 0..<3 {
+        let t = a + k.to_double() * 2.0 * 3.141592653589793 / 3.0
+        pts.push(120.0 + 100.0 * t.cos())
+        pts.push(120.0 + 100.0 * t.sin())
+      }
+      [paint::shape_of([(pts, true)], fill=0x3366CCFFL)]
+    }),
+  )
+}
+
+test "a large vector shape turned through its points (kind 18 GPU quads) paces by the clock" {
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=300.0, tree=fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) { frame_pace_test_turning_triangle(v, 24000.0) })
+  })
+  t.draw()
+  t.check_looks(false)
+  let rates : Array[Double] = []
+  let mut quads = 0
+  for _i in 0..<16 {
+    t.frame_at(t.time() + 1000.0 / 120.0)
+    rates.push(t.frames_paced())
+  }
+  for row in t.drawn_instances_keyed() {
+    if row[5] == 18.0 {
+      quads += 1
+    }
+  }
+  debug_assert(quads > 0, "the turning triangle should be drawn as kind 18 quads, got none")
+  // a corner 100 pt out turning once in 24 s goes 26 pt a second: 15 Hz is enough (pace_far 2 pt a frame)
+  debug_assert(rates[15] == 15.0 && rates[14] == 15.0, "kind 18 quads turning slowly should pace to 15 Hz, got \{rates[13]}, \{rates[14]}, \{rates[15]}")
+  t.dispose()
+}
+
+test "a press held draws at every display frame, hot or cool; let go, hot, the ambient cycle is back at 15 Hz" {
+  let rates_while = fn(hot : Bool) -> (Array[Double], Array[Double]) {
+    let t = Tester::new(fn(_c) { () }, platform=2, w=400.0, h=300.0, tree=fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.width(view::Live::Is(Some(14.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .ground(view::Live::Is(0x3366CCFFL))
+          .alpha(view::Live::By(fn() { v.cycle(6000.0) }))
+          .on_press(fn() { () })
+      })
+    })
+    t.set_thermal_throttled(hot)
+    t.draw()
+    t.check_looks(false)
+    let step = 1000.0 / 120.0
+    old_pointer_now(0, 7.0, 7.0, 0, 0, t.time())
+    debug_assert(g().down || g().page_in_hand, "the finger down holds the window")
+    let held : Array[Double] = []
+    for _i in 0..<6 {
+      t.frame_at(t.time() + step)
+      held.push(t.frames_paced())
+    }
+    old_pointer_now(2, 7.0, 7.0, 0, 0, t.time())
+    let after : Array[Double] = []
+    for _i in 0..<6 {
+      t.frame_at(t.time() + step)
+      after.push(t.frames_paced())
+    }
+    t.dispose()
+    (held, after)
+  }
+  let (cool_held, _) = rates_while(false)
+  let (hot_held, hot_after) = rates_while(true)
+  for i in 0..<6 {
+    debug_assert(cool_held[i] == 0.0, "cool, held: every display frame at frame \{i}, got \{cool_held[i]}")
+    debug_assert(hot_held[i] == 0.0, "hot, held: every display frame at frame \{i}, got \{hot_held[i]}")
+  }
+  debug_assert(hot_after[5] == 15.0, "hot, let go: back to 15 Hz, got \{hot_after[5]}")
 }

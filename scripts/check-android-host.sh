@@ -563,6 +563,9 @@ if [ -n "$HOST_CC" ]; then
   "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
     packages/host/tests/android_corners_test.c -o "$EGL_AGE_TMP/android_corners_test" -lm
   "$EGL_AGE_TMP/android_corners_test"
+  "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
+    packages/host/tests/android_sp_present_test.c -o "$EGL_AGE_TMP/android_sp_present_test"
+  "$EGL_AGE_TMP/android_sp_present_test"
 fi
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
 ANDROID_JAR=""
@@ -860,6 +863,8 @@ if grep -rnEi "$BAD_PATTERN" \
   packages/host/tests/egl_age_test.c \
   packages/host/native/android_corners.h \
   packages/host/tests/android_corners_test.c \
+  packages/host/native/android_sp_present.h \
+  packages/host/tests/android_sp_present_test.c \
   packages/host_web/ \
   web/pion_host_bridge.mjs; then
   echo "ERROR: Found forbidden brand/internal identifiers!" >&2

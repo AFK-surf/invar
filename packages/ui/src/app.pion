@@ -630,7 +630,10 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       "cycling"
     })
     c.wants_frame = true
-    let pace = if c.fiber_frame || c.motion_left || looks_own.node_full || tree_gliding(t) {
+    // (a finger or the pointer holding the window, or a page in the hand: drawn at every frame as what it moves is, the
+    // display's rate said for the hand (a touch boost) no stand-in for the frames drawn)
+    let full = c.fiber_frame || c.motion_left || looks_own.node_full || tree_gliding(t) || c.down || c.page_in_hand
+    let pace = if full {
       pace_none()
       0.0
     } else if looks_own.cycle_paced || c.cycling_by_clock {
@@ -645,6 +648,14 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       looks_own.node_pace_hz
     } else {
       pace_by_clock(t)
+    }
+    // (the device slowed for its heat (@hostapi.thermal_throttled): what moves on by itself alone, a spinner or a
+    // breathe, is drawn at the slowest rate at most, pace_thermal_hz, however fast it would be drawn cool; a finite
+    // motion, a fiber, a glide and what scrolls stay at every frame)
+    let pace = if !full && !scroll_paint_uncompared.v && hostapi::thermal_throttled() {
+      if pace <= 0.0 || pace > pace_thermal_hz { pace_thermal_hz } else { pace }
+    } else {
+      pace
     }
     if pace > 0.0 {
       hostapi::frames_paced(pace)

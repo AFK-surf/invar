@@ -33,6 +33,7 @@
 #include "mic_dsp.h"
 #include "egl_age.h"
 #include "android_corners.h"
+#include "android_sp_present.h"
 #include "locale_parse.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
@@ -891,6 +892,36 @@ static uint32_t sp_log_prev_hits;
 static uint32_t sp_log_prev_misses;
 static int sp_log_first_hit;
 
+// surface_part's frames for @hostapi.present_sample (slots 53..58: android_sp_present.h), noted by the GL thread after
+// each frame drawn and taken whole by mb_host_present_sample, under sp_present_mu; sp_diag's own counts are left as
+// they are (MBUI_PROBE's surface_part line, mb_render_gpu_diag_take), read and reset under the same lock here.
+static pthread_mutex_t sp_present_mu = PTHREAD_MUTEX_INITIALIZER;
+static MBSpPresent sp_present;
+
+// (the GL thread, after a frame drawn) sp_diag read into `sp` and what it gained since added
+static void sp_present_note(MBGlSurfacePartDiag *sp) {
+  pthread_mutex_lock(&sp_present_mu);
+  gl_surface_part_diag_take(sp);
+  mb_sp_present_note(&sp_present, sp->hits, sp->misses, sp->last_reason, sp->last_sub, sp->last_age, sp->last_shown);
+  pthread_mutex_unlock(&sp_present_mu);
+}
+
+// sp_diag's counts put back to none (gl_surface_part_diag_reset) and what sp_present_note saw of them with them
+static void sp_present_diag_reset(void) {
+  pthread_mutex_lock(&sp_present_mu);
+  gl_surface_part_diag_reset();
+  mb_sp_present_reset_seen(&sp_present);
+  pthread_mutex_unlock(&sp_present_mu);
+}
+
+// (the app's thread) what sp_present_note added since the last taken, into `out` (6), put back to none: 1, else 0
+static int sp_present_take(double *out) {
+  pthread_mutex_lock(&sp_present_mu);
+  int had = mb_sp_present_take(&sp_present, out);
+  pthread_mutex_unlock(&sp_present_mu);
+  return had;
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
   // (another surface current, or this one at another size: drawn whole, nothing of the run kept)
@@ -901,7 +932,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
   drain_pending_layer_destroys();
   {
     MBGlSurfacePartDiag sp;
-    gl_surface_part_diag_take(&sp);
+    sp_present_note(&sp);
     uint32_t dh = sp.hits - sp_log_prev_hits;
     uint32_t dm = sp.misses - sp_log_prev_misses;
     if (dh || dm) {
@@ -1164,7 +1195,7 @@ void mb_render_gpu_diag_enable(int32_t every) {
   gl_gpu_stages_enable(every > 0 ? every : 1, gs_proc);
   double dropped[22];
   gl_gpu_stages_take(dropped);
-  gl_surface_part_diag_reset();
+  sp_present_diag_reset();
   int discard[3];
   gl_lookahead_diag_take(discard);
 }
@@ -2208,8 +2239,10 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU ms,
 // the worst miss ms, the top rate Hz; Apple's stages, 12 to 27, not said: -1 as the app's side left them; then from 28
 // the GPU's time by stage, gles_render.h gl_gpu_stages_take's 22, left alone where it times none; then from 50 the true
-// GPU time summed, of the frames timed by stage summed and how many, left alone where none settled), put back to none:
-// 1, else 0 (nothing settled or timed since).
+// GPU time summed, of the frames timed by stage summed and how many, left alone where none settled; then from 53
+// surface_part's hits and misses since and its last frame's reason, sub, age and shown, sp_present_take's 6, left
+// alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn since). `out` holds
+// @hostapi.present_sample_slots (59).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
   pthread_mutex_lock(&gl_drawn_mu);
@@ -2224,6 +2257,12 @@ int32_t mb_host_present_sample(double *out) {
   double gs_out[22];
   if (gl_gpu_stages_take(gs_out) && gs_out[0] > 0) {
     memcpy(out + 28, gs_out, sizeof gs_out);
+    if (!had) memset(out, 0, 12 * sizeof(double));
+    had = 1;
+  }
+  double sp_out[6];
+  if (sp_present_take(sp_out)) {
+    memcpy(out + 53, sp_out, sizeof sp_out);
     if (!had) memset(out, 0, 12 * sizeof(double));
     had = 1;
   }
