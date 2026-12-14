@@ -2639,7 +2639,7 @@ static void views_hold(int id) {
   view_cap = cap;
 }
 
-// The run of instances [start, end) showing view picture `tid` (MB_VIEW_TEX + its id), in the buffer bound: where its
+// The run of instances [start, end) showing view picture `tid` (MB_VIEW_TEX + its id), as drawn (inst_patch_c2): where its
 // picture is a part of its content (a tall page's, NativeViews.Page), each one's c2 (the part of the content where it
 // shows) made the part of the picture there; the shader draws nothing where that is outside the picture.
 static void view_parts_in(int tid, int32_t start, int32_t end) {
@@ -2650,7 +2650,7 @@ static void view_parts_in(int tid, int32_t start, int32_t end) {
   for (int32_t i = start; i < end; i++) {
     const float *c2 = fbuf + (size_t)i * MB_INST + 12;
     float in[4] = {c2[0], (c2[1] - top) / height, c2[2], c2[3] / height};
-    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)(((size_t)i * MB_INST + 12) * sizeof(float)), sizeof in, in);
+    inst_patch_c2(i, in);
   }
 }
 

@@ -217,7 +217,10 @@ function buildHtmlPage(programs) {
         const main = 'void main() {';
         const slots = 'vec4 slots[' + extra + '];\\n' + main;
         const loop = 'for (int i = 0; i < ' + extra + '; ++i) ';
-        vs = vs.replace(main, 'flat out ' + slots + loop + 'slots[i] = a_p + float(i) * a_rect;');
+        // (written once the instance is fetched from u_inst: a_p and a_rect what it holds there)
+        const fetched = 'int vid = int(a_quad.z + 0.5);';
+        vs = vs.replace(main, 'flat out vec4 slots[' + extra + '];\\n' + main)
+          .replace(fetched, fetched + loop + 'slots[i] = a_p + float(i) * a_rect;');
         fs = fs.replace(main, 'flat in ' + slots + 'if (u_top < -2.0) { o = vec4(0.0); ' +
           loop + 'o += slots[i]; return; }');
         if (vs === original.vs || fs === original.fs) throw new Error('Missing varying probe entry point');
@@ -267,6 +270,81 @@ function buildHtmlPage(programs) {
       gl.deleteShader(fs);
     }
 
+    // Vertex attribute budget: every program within what WebGL2 / GLES 3.0 promise (MAX_VERTEX_ATTRIBS 16, gl_VertexID
+    // and gl_InstanceID counted against it by some drivers), held to half of it, each attribute below location 14.
+    const attribChecks = [];
+    for (const item of programs) {
+      const p = compiledProgs.get(item.name);
+      if (!p) continue;
+      // (ANGLE lists gl_VertexID / gl_InstanceID among the active attributes: counted below from the source instead)
+      const listed = gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES) | 0;
+      let n = 0, maxLoc = -1;
+      for (let i = 0; i < listed; i++) {
+        const info = gl.getActiveAttrib(p, i);
+        if (!info || info.name.startsWith('gl_')) continue;
+        n++;
+        maxLoc = Math.max(maxLoc, gl.getAttribLocation(p, info.name));
+      }
+      const usesVid = /\\bgl_VertexID\\b/.test(item.vs) ? 1 : 0;
+      const usesIid = /\\bgl_InstanceID\\b/.test(item.vs) ? 1 : 0;
+      const total = n + usesVid + usesIid;
+      const ok = total <= 16 && total <= 8 && maxLoc < 14;
+      attribChecks.push({ name: 'attrib budget: ' + item.name, ok, active: n, vertexId: usesVid, instanceId: usesIid, total, maxLoc });
+    }
+    const attribPassed = attribChecks.filter((c) => c.ok).length;
+
+    // Each instance's 64 numbers 16 RGBA32F texels of u_inst (unit 7 here) at row 0, as host.js's frameUpload writes
+    // them; the quad's six vertices (corner, vertex) the one attribute, location 0, in every vertex array drawn with.
+    const QUAD = new Float32Array([0, 0, 0, 1, 0, 1, 0, 1, 2, 0, 1, 3, 1, 0, 4, 1, 1, 5]);
+    const quadBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, QUAD, gl.STATIC_DRAW);
+    const bindQuad = () => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+      gl.vertexAttribDivisor(0, 0);
+    };
+    gl.bindVertexArray(null);
+    bindQuad();
+    const instT = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, instT);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 1024, 4);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
+    // (the instances of data written from the first: whole rows of 64, then the rest of one)
+    const upInst = (data) => {
+      const m = Math.floor(data.length / 64), full = m >> 6, rem = m & 63;
+      const was = gl.getParameter(gl.ACTIVE_TEXTURE);
+      gl.activeTexture(gl.TEXTURE7);
+      if (full > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, full, gl.RGBA, gl.FLOAT, data, 0);
+      if (rem > 0) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rem * 16, 1, gl.RGBA, gl.FLOAT, data, full * 4096);
+      gl.activeTexture(was);
+    };
+    // (what gl.vertexAttrib4f gave a constant attribute: an instance of its own, each vec4 (0, 0, 0, 1) till set)
+    const cInst = new Float32Array(64);
+    for (let i = 0; i < 16; i++) cInst[i * 4 + 3] = 1;
+    const va4 = (i, a, b, c, d) => {
+      cInst[i * 4] = a; cInst[i * 4 + 1] = b; cInst[i * 4 + 2] = c; cInst[i * 4 + 3] = d;
+      upInst(cInst);
+    };
+    {
+      const was = gl.getParameter(gl.CURRENT_PROGRAM);
+      for (const p of compiledProgs.values()) {
+        const ui = gl.getUniformLocation(p, 'u_inst');
+        if (!ui) continue;
+        gl.useProgram(p);
+        gl.uniform1i(ui, 7);
+        const ub = gl.getUniformLocation(p, 'u_base_inst');
+        if (ub) gl.uniform1i(ub, 0);
+      }
+      gl.useProgram(was);
+    }
+
     // Real WebGL2 draw & gl.readPixels smoke tests (same 16x16 WebGL2 context)
     const drawChecks = [];
     let drawPassed = 0;
@@ -290,9 +368,6 @@ function buildHtmlPage(programs) {
       };
       const vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
-      const vbo = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, INST * 4, gl.STREAM_DRAW);
       // An instance whose clip (16..19) has rounded corners (24..27) but no rounded rect of its own (60..63): that
       // clip's rect its rounded rect too, as an instance written before 60..63 carried one was cut.
       const withRclip = (inst) => {
@@ -304,14 +379,8 @@ function buildHtmlPage(programs) {
         }
         return inst;
       };
-      // (one instance's 64 numbers as host.js's instAttribs reads them: its first 60 a stride of 240 bytes, WebGL's
-      // stride being 255 at most, its rounded rect's rect, 60..63, in the 16 bytes after them)
-      for (let i = 0; i < INST / 4; i++) {
-        gl.enableVertexAttribArray(i);
-        if (i < 15) gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 240, i * 16);
-        else gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 16, 240);
-        gl.vertexAttribDivisor(i, 1);
-      }
+      // (the quad's vertices the one attribute; an instance's 64 numbers written to u_inst's texels: upInst)
+      bindQuad();
       const whiteTex = makeTex1x1([255, 255, 255, 255]);
       const bdBlueTex = makeTex1x1([64, 160, 224, 255]);
       const bdRedTex = makeTex1x1([224, 64, 64, 255]);
@@ -371,7 +440,7 @@ function buildHtmlPage(programs) {
         inst.set([1.0, 0.25, 0.5, 1.0], 8);
         inst.set([0, 0, 0, 1], 12);
         inst.set([0, 0, W, H], 16);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+        upInst(withRclip(inst));
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -397,7 +466,7 @@ function buildHtmlPage(programs) {
         inst.set([0.2, 0.8, 0.3, 1.0], 8);
         inst.set([0, 0, 0, 1], 12);
         inst.set([0, 0, W, H], 16);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+        upInst(withRclip(inst));
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -434,7 +503,7 @@ function buildHtmlPage(programs) {
           inst.set([0, 0, 0, 1], 12);
           inst.set([0, 0, W, H], 16);
           inst.set([4, 4, 4, 4], 36);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+          upInst(withRclip(inst));
           gl.clearColor(200 / 255, 100 / 255, 50 / 255, 1.0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.disable(gl.BLEND);
@@ -483,7 +552,7 @@ function buildHtmlPage(programs) {
           inst.set([0, 0, W, H], 16);
           inst.set([0, 1.0, 0.5, 0], 20);
           inst.set([4, 4, 4, 4], 36);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+          upInst(withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -526,7 +595,7 @@ function buildHtmlPage(programs) {
           if (loc('u_veil')) gl.uniform1i(loc('u_veil'), 5);
           if (loc('u_atlas')) gl.uniform1i(loc('u_atlas'), 6);
           if (loc('u_ad_cur')) gl.uniform1i(loc('u_ad_cur'), 7);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+          upInst(withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -621,7 +690,7 @@ function buildHtmlPage(programs) {
             gl.uniform4f(loc('u_shape[0]'), 2, 2, 12, 12);
             gl.uniform4f(loc('u_rad[0]'), 4, 4, 4, 4);
           }
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+          upInst(withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -887,7 +956,7 @@ function buildHtmlPage(programs) {
         inst.set([0, 0, 0, 1], 12);
         inst.set([0, 0, W, H], 16);
         inst.set([6.0, 6.0, 6.0, 6.0], 36);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+        upInst(withRclip(inst));
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -905,14 +974,14 @@ function buildHtmlPage(programs) {
         inst.set([60.0, 0.0, 0.0, 0.0], 4);
         inst.set([-12, -5, 200, 200], 16);
         inst.set([60.0, 60.0, 60.0, 60.0], 36);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+        upInst(withRclip(inst));
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
         const smoothShoulder = readPx(8, 8);
 
         inst.set([-60.0, 0.0, 0.0, 0.0], 4);
         inst.set([-60.0, -60.0, -60.0, -60.0], 36);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+        upInst(withRclip(inst));
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
         const circShoulder = readPx(8, 8);
@@ -961,7 +1030,7 @@ function buildHtmlPage(programs) {
         inst.set([0.55, 4.0, 0.0, 1.0], 12);
         inst.set([0, 0, W, H], 16);
         inst.set([-1.0, 4.0, 0.15, 0.0], 20);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+        upInst(withRclip(inst));
 
         // Pass A: blue backdrop [64, 160, 224, 255]
         gl.activeTexture(gl.TEXTURE2);
@@ -1038,7 +1107,7 @@ function buildHtmlPage(programs) {
           if (loc('u_n')) gl.uniform1i(loc('u_n'), 0);
           if (loc('u_glight')) gl.uniform2f(loc('u_glight'), 0.7071, 0.7071);
           if (loc('u_ad_n')) gl.uniform1i(loc('u_ad_n'), 0);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+          upInst(withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -1152,7 +1221,7 @@ function buildHtmlPage(programs) {
           inst.set([1, 1, 1, 1], 8);
           inst.set([0, v, 8, 8], 12);
           inst.set([0, 0, W, H], 16);
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, withRclip(inst));
+          upInst(withRclip(inst));
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
@@ -1172,7 +1241,6 @@ function buildHtmlPage(programs) {
       gl.deleteTexture(bdBlueTex);
       gl.deleteTexture(bdRedTex);
       gl.bindVertexArray(null);
-      gl.deleteBuffer(vbo);
       gl.deleteVertexArray(vao);
     }
 
@@ -1229,21 +1297,21 @@ function buildHtmlPage(programs) {
         gl.clearColor(bg[0], bg[1], bg[2], 1.0);
         gl.clear(gl.COLOR_BUFFER_BIT);
 
-        gl.vertexAttrib4f(0, 20.0, 20.0, 120.0, 80.0); // a_rect
-        gl.vertexAttrib4f(1, 20.0, 6.0, 1.0, blur); // a_p
-        gl.vertexAttrib4f(2, tint[0], tint[1], tint[2], tint[3]); // a_color
-        gl.vertexAttrib4f(3, rim, bezel, adaptive ? -1.0 : 0.0, 1.0); // a_c2
-        gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9); // a_clip
-        gl.vertexAttrib4f(5, -1.0, refract, chroma, 0.0); // a_pad
-        gl.vertexAttrib4f(6, 0.0, 0.0, 0.0, 0.0); // a_rc
-        gl.vertexAttrib4f(7, 0.0, 0.0, 0.0, 0.0); // a_rs
-        gl.vertexAttrib4f(8, 0.0, 0.0, 0.0, 0.0); // a_rot
-        gl.vertexAttrib4f(9, 20.0, 20.0, 20.0, 20.0); // a_rr
-        gl.vertexAttrib4f(10, 0.0, 0.0, 1e9, 1e9); // a_oclip
-        gl.vertexAttrib4f(11, 0.0, 0.0, 0.0, 0.0); // a_orc
-        gl.vertexAttrib4f(12, 0.0, 0.0, 0.0, 0.0); // a_ors
-        gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0); // a_fade
-        gl.vertexAttrib4f(14, 0.0, 0.0, 0.0, 0.0); // a_fadex
+        va4(0, 20.0, 20.0, 120.0, 80.0); // a_rect
+        va4(1, 20.0, 6.0, 1.0, blur); // a_p
+        va4(2, tint[0], tint[1], tint[2], tint[3]); // a_color
+        va4(3, rim, bezel, adaptive ? -1.0 : 0.0, 1.0); // a_c2
+        va4(4, 0.0, 0.0, 1e9, 1e9); // a_clip
+        va4(5, -1.0, refract, chroma, 0.0); // a_pad
+        va4(6, 0.0, 0.0, 0.0, 0.0); // a_rc
+        va4(7, 0.0, 0.0, 0.0, 0.0); // a_rs
+        va4(8, 0.0, 0.0, 0.0, 0.0); // a_rot
+        va4(9, 20.0, 20.0, 20.0, 20.0); // a_rr
+        va4(10, 0.0, 0.0, 1e9, 1e9); // a_oclip
+        va4(11, 0.0, 0.0, 0.0, 0.0); // a_orc
+        va4(12, 0.0, 0.0, 0.0, 0.0); // a_ors
+        va4(13, 0.0, 0.0, 0.0, 0.0); // a_fade
+        va4(14, 0.0, 0.0, 0.0, 0.0); // a_fadex
 
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         const px = new Uint8Array(4);
@@ -1365,14 +1433,14 @@ function buildHtmlPage(programs) {
         gl.uniform4f(u('u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
         gl.uniform4f(u('u_uvc'), 0.5 / W2, 0.5 / H2, 1.0 - 0.5 / W2, 1.0 - 0.5 / H2);
 
-        gl.vertexAttrib4f(0, glass.x, glass.y, glass.w, glass.h);
-        gl.vertexAttrib4f(1, glass.r, 6.0, 1.0, glass.blurSlot);
+        va4(0, glass.x, glass.y, glass.w, glass.h);
+        va4(1, glass.r, 6.0, 1.0, glass.blurSlot);
         const col = glass.col || [1.0, 1.0, 1.0, 0.0];
-        gl.vertexAttrib4f(2, col[0], col[1], col[2], col[3]);
-        gl.vertexAttrib4f(3, glass.rim, glass.bezel, 0.0, 1.0);
-        gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-        gl.vertexAttrib4f(5, -1.0, glass.refract, glass.chroma, 0.0);
-        gl.vertexAttrib4f(9, glass.r, glass.r, glass.r, glass.r);
+        va4(2, col[0], col[1], col[2], col[3]);
+        va4(3, glass.rim, glass.bezel, 0.0, 1.0);
+        va4(4, 0.0, 0.0, 1e9, 1e9);
+        va4(5, -1.0, glass.refract, glass.chroma, 0.0);
+        va4(9, glass.r, glass.r, glass.r, glass.r);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
 
         const out = new Uint8Array(W2 * H2 * 4);
@@ -2142,13 +2210,13 @@ function buildHtmlPage(programs) {
           gl.uniform1f(u('u_top'), H3);
           gl.uniform4f(u('u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
           gl.uniform4f(u('u_uvc'), 0.5 / W3, 0.5 / H3, 1.0 - 0.5 / W3, 1.0 - 0.5 / H3);
-          gl.vertexAttrib4f(0, 40.0, 128.0, 320.0, 44.0);
-          gl.vertexAttrib4f(1, 22.0, 6.0, isInverting ? -1.0 : 1.0, 2.0);
-          gl.vertexAttrib4f(2, 253 / 255, 252 / 255, 253 / 255, tintA);
-          gl.vertexAttrib4f(3, 0.0, 14.0, -1.0, 1.0);
-          gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-          gl.vertexAttrib4f(5, -1.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(9, 22.0, 22.0, 22.0, 22.0);
+          va4(0, 40.0, 128.0, 320.0, 44.0);
+          va4(1, 22.0, 6.0, isInverting ? -1.0 : 1.0, 2.0);
+          va4(2, 253 / 255, 252 / 255, 253 / 255, tintA);
+          va4(3, 0.0, 14.0, -1.0, 1.0);
+          va4(4, 0.0, 0.0, 1e9, 1e9);
+          va4(5, -1.0, 0.0, 0.0, 0.0);
+          va4(9, 22.0, 22.0, 22.0, 22.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           // Step 4: Draw left dark adaptive stroke (kind 10) at (60, 140, 24, 20) -> center (72, 150)
@@ -2164,13 +2232,13 @@ function buildHtmlPage(programs) {
           gl.uniform1f(ui('u_top'), H3);
           gl.uniform4f(ui('u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
           gl.uniform4f(ui('u_uvc'), 0.5 / W3, 0.5 / H3, 1.0 - 0.5 / W3, 1.0 - 0.5 / H3);
-          gl.vertexAttrib4f(0, 60.0, 140.0, 24.0, 20.0);
-          gl.vertexAttrib4f(1, 6.0, 10.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 0.14, 0.15, 0.17, 1.0);
-          gl.vertexAttrib4f(3, 0.1, 0.5, 0.9, 0.5);
-          gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-          gl.vertexAttrib4f(5, 0.0, 200.0, 150.0, 44.0);
-          gl.vertexAttrib4f(9, 6.0, 6.0, 6.0, 6.0);
+          va4(0, 60.0, 140.0, 24.0, 20.0);
+          va4(1, 6.0, 10.0, 0.0, 0.0);
+          va4(2, 0.14, 0.15, 0.17, 1.0);
+          va4(3, 0.1, 0.5, 0.9, 0.5);
+          va4(4, 0.0, 0.0, 1e9, 1e9);
+          va4(5, 0.0, 200.0, 150.0, 44.0);
+          va4(9, 6.0, 6.0, 6.0, 6.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           const out = new Uint8Array(W3 * H3 * 4);
@@ -2252,13 +2320,13 @@ function buildHtmlPage(programs) {
             gl.uniform1f(ui('u_top'), H3);
             gl.uniform4f(ui('u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
             gl.uniform4f(ui('u_uvc'), 0.5 / W3, 0.5 / H3, 1.0 - 0.5 / W3, 1.0 - 0.5 / H3);
-            gl.vertexAttrib4f(0, 60.0, 140.0, 24.0, 20.0);
-            gl.vertexAttrib4f(1, 6.0, 10.0, 0.0, 0.0);
-            gl.vertexAttrib4f(2, 24 / 255, 24 / 255, 27 / 255, 1.0);
-            gl.vertexAttrib4f(3, 0.1, 0.5, 0.9, 0.5);
-            gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-            gl.vertexAttrib4f(5, 0.0, 200.0, 150.0, 44.0);
-            gl.vertexAttrib4f(9, 6.0, 6.0, 6.0, 6.0);
+            va4(0, 60.0, 140.0, 24.0, 20.0);
+            va4(1, 6.0, 10.0, 0.0, 0.0);
+            va4(2, 24 / 255, 24 / 255, 27 / 255, 1.0);
+            va4(3, 0.1, 0.5, 0.9, 0.5);
+            va4(4, 0.0, 0.0, 1e9, 1e9);
+            va4(5, 0.0, 200.0, 150.0, 44.0);
+            va4(9, 6.0, 6.0, 6.0, 6.0);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
             const o = new Uint8Array(4);
             gl.readPixels(Math.round(72 * S3), H3 - 1 - Math.round(150 * S3), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, o);
@@ -2319,13 +2387,13 @@ function buildHtmlPage(programs) {
           gl.uniform1i(u('u_ad'), 4);
           gl.uniform1i(u('u_ad_n'), 1);
           gl.uniform4f(u('u_ad_box[0]'), 200.0, 150.0, 160.0, 22.0);
-          gl.vertexAttrib4f(0, 40.0, 128.0, 320.0, 44.0);
-          gl.vertexAttrib4f(1, 22.0, 6.0, 1.0, 2.0);
-          gl.vertexAttrib4f(2, 32 / 255, 32 / 255, 32 / 255, 0.52);
-          gl.vertexAttrib4f(3, 0.0, 14.0, -1.0, 1.0);
-          gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-          gl.vertexAttrib4f(5, -1.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(9, 22.0, 22.0, 22.0, 22.0);
+          va4(0, 40.0, 128.0, 320.0, 44.0);
+          va4(1, 22.0, 6.0, 1.0, 2.0);
+          va4(2, 32 / 255, 32 / 255, 32 / 255, 0.52);
+          va4(3, 0.0, 14.0, -1.0, 1.0);
+          va4(4, 0.0, 0.0, 1e9, 1e9);
+          va4(5, -1.0, 0.0, 0.0, 0.0);
+          va4(9, 22.0, 22.0, 22.0, 22.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
         const mcPx = new Uint8Array(4);
@@ -2397,13 +2465,13 @@ function buildHtmlPage(programs) {
             gl.uniform1f(ui('u_top'), H3);
             gl.uniform4f(ui('u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
             gl.uniform4f(ui('u_uvc'), 0.5 / W3, 0.5 / H3, 1.0 - 0.5 / W3, 1.0 - 0.5 / H3);
-            gl.vertexAttrib4f(0, 192.0, 142.0, 16.0, 16.0);
-            gl.vertexAttrib4f(1, 6.0, 10.0, 0.0, 0.0);
-            gl.vertexAttrib4f(2, 0.68, 0.68, 0.68, 1.0);
-            gl.vertexAttrib4f(3, 0.1, 0.5, 0.9, 0.5);
-            gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-            gl.vertexAttrib4f(5, 0.0, 200.0, 150.0, 40.0);
-            gl.vertexAttrib4f(9, 6.0, 6.0, 6.0, 6.0);
+            va4(0, 192.0, 142.0, 16.0, 16.0);
+            va4(1, 6.0, 10.0, 0.0, 0.0);
+            va4(2, 0.68, 0.68, 0.68, 1.0);
+            va4(3, 0.1, 0.5, 0.9, 0.5);
+            va4(4, 0.0, 0.0, 1e9, 1e9);
+            va4(5, 0.0, 200.0, 150.0, 40.0);
+            va4(9, 6.0, 6.0, 6.0, 6.0);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
             const o = new Uint8Array(4);
             gl.readPixels(Math.round(200 * S3), H3 - 1 - Math.round(150 * S3), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, o);
@@ -2458,21 +2526,21 @@ function buildHtmlPage(programs) {
           gl.uniform1f(uf('u_top'), Hf);
           gl.uniform4f(uf('u_map'), 1.0 / 160.0, 1.0 / 120.0, 0.0, 0.0);
           gl.uniform4f(uf('u_uvc'), 0.0, 0.0, 1.0, 1.0);
-          gl.vertexAttrib4f(0, 0.0, 0.0, 160.0, 80.0);
-          gl.vertexAttrib4f(1, 0.0, 5.0, 1.0, 8.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 0.8);
-          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 1.0);
-          gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-          gl.vertexAttrib4f(5, -1.0, 0.0, -1.0, 0.0);
-          gl.vertexAttrib4f(6, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(7, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(8, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(9, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(10, 0.0, 0.0, 1e9, 1e9);
-          gl.vertexAttrib4f(11, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(12, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(13, 0.0, 0.0, 80.0, 80.0);
-          gl.vertexAttrib4f(14, 0.0, 0.0, 0.0, 0.0);
+          va4(0, 0.0, 0.0, 160.0, 80.0);
+          va4(1, 0.0, 5.0, 1.0, 8.0);
+          va4(2, 1.0, 1.0, 1.0, 0.8);
+          va4(3, 0.0, 0.0, 0.0, 1.0);
+          va4(4, 0.0, 0.0, 1e9, 1e9);
+          va4(5, -1.0, 0.0, -1.0, 0.0);
+          va4(6, 0.0, 0.0, 0.0, 0.0);
+          va4(7, 0.0, 0.0, 0.0, 0.0);
+          va4(8, 0.0, 0.0, 0.0, 0.0);
+          va4(9, 0.0, 0.0, 0.0, 0.0);
+          va4(10, 0.0, 0.0, 1e9, 1e9);
+          va4(11, 0.0, 0.0, 0.0, 0.0);
+          va4(12, 0.0, 0.0, 0.0, 0.0);
+          va4(13, 0.0, 0.0, 80.0, 80.0);
+          va4(14, 0.0, 0.0, 0.0, 0.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const outF = new Uint8Array(Wf * Hf * 4);
           gl.readPixels(0, 0, Wf, Hf, gl.RGBA, gl.UNSIGNED_BYTE, outF);
@@ -2483,7 +2551,7 @@ function buildHtmlPage(programs) {
           const rOut = chAt(160, 190);
           // Progressive glass owns its easing. A smooth fade must not ease the input a second time.
           gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.vertexAttrib4f(13, 0.0, 0.0, 80.0, -80.0);
+          va4(13, 0.0, 0.0, 80.0, -80.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const smoothF = new Uint8Array(outF.length);
           gl.readPixels(0, 0, Wf, Hf, gl.RGBA, gl.UNSIGNED_BYTE, smoothF);
@@ -2497,7 +2565,7 @@ function buildHtmlPage(programs) {
           pushVec('V16 progressive .soft scroll-edge midpoint attenuation and smooth fade parity', v16Ok,
             [rTop, rMid, rEdge, rOut, diffPixels],
             'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0, diffPixels==0');
-          gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
+          va4(13, 0.0, 0.0, 0.0, 0.0);
         }
 
         // V18: Surface layers on WebGL2 via FS(ONE_KIND=-1) (VS_AD):
@@ -2525,17 +2593,17 @@ function buildHtmlPage(programs) {
           if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
           if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
           const resetAttrs = () => {
-            gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
-            gl.vertexAttrib4f(5, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(6, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(7, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(8, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(9, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(10, 0.0, 0.0, 1e9, 1e9);
-            gl.vertexAttrib4f(11, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(12, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
-            gl.vertexAttrib4f(14, 0.0, 0.0, 0.0, 0.0);
+            va4(4, 0.0, 0.0, 1e9, 1e9);
+            va4(5, 0.0, 0.0, 0.0, 0.0);
+            va4(6, 0.0, 0.0, 0.0, 0.0);
+            va4(7, 0.0, 0.0, 0.0, 0.0);
+            va4(8, 0.0, 0.0, 0.0, 0.0);
+            va4(9, 0.0, 0.0, 0.0, 0.0);
+            va4(10, 0.0, 0.0, 1e9, 1e9);
+            va4(11, 0.0, 0.0, 0.0, 0.0);
+            va4(12, 0.0, 0.0, 0.0, 0.0);
+            va4(13, 0.0, 0.0, 0.0, 0.0);
+            va4(14, 0.0, 0.0, 0.0, 0.0);
           };
           const readPx = () => {
             const buf = new Uint8Array(Ws * Hs * 4);
@@ -2551,11 +2619,11 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 20.0, 20.30, 80.0, 40.0);
-          gl.vertexAttrib4f(1, 0.0, 16.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 1.0, 0.0, 0.0, 1.0);
-          gl.vertexAttrib4f(3, 0.0, 0.0, 1.0, 1.0);
-          gl.vertexAttrib4f(5, 0.0, 0.0, 1.0, 0.0);
+          va4(0, 20.0, 20.30, 80.0, 40.0);
+          va4(1, 0.0, 16.0, 0.0, 0.0);
+          va4(2, 1.0, 0.0, 0.0, 1.0);
+          va4(3, 0.0, 0.0, 1.0, 1.0);
+          va4(5, 0.0, 0.0, 1.0, 0.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atGrad = readPx();
           const gFringe = atGrad(120, 40)[0];
@@ -2567,12 +2635,12 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
-          gl.vertexAttrib4f(1, 12.0, 16.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 1.0, 0.0, 0.0, 1.0);
-          gl.vertexAttrib4f(3, 0.0, 0.0, 1.0, 1.0);
-          gl.vertexAttrib4f(5, 0.0, 0.0, 1.0, 0.0);
-          gl.vertexAttrib4f(9, 12.0, 12.0, 12.0, 12.0);
+          va4(0, 20.0, 20.0, 80.0, 40.0);
+          va4(1, 12.0, 16.0, 0.0, 0.0);
+          va4(2, 1.0, 0.0, 0.0, 1.0);
+          va4(3, 0.0, 0.0, 1.0, 1.0);
+          va4(5, 0.0, 0.0, 1.0, 0.0);
+          va4(9, 12.0, 12.0, 12.0, 12.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atRnd = readPx();
           const gCornerOut = atRnd(42, 42)[0];
@@ -2582,11 +2650,11 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
-          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-          gl.vertexAttrib4f(3, -1.0, 0.0, 1.0, 0.0);
-          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          va4(0, 20.0, 20.0, 80.0, 40.0);
+          va4(1, 8.0, 2.0, 0.0, 0.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, -1.0, 0.0, 1.0, 0.0);
+          va4(9, 8.0, 8.0, 8.0, 8.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atSharp = readPx();
           const inSharpTop = atSharp(120, 40)[0];
@@ -2597,11 +2665,11 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
-          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 2.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-          gl.vertexAttrib4f(3, -1.0, 0.0, 4.0, 0.0);
-          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          va4(0, 20.0, 20.0, 80.0, 40.0);
+          va4(1, 8.0, 2.0, 0.0, 2.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, -1.0, 0.0, 4.0, 0.0);
+          va4(9, 8.0, 8.0, 8.0, 8.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atSoft = readPx();
           const inSoftTop = atSoft(120, 44)[0];
@@ -2625,11 +2693,11 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
-          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-          gl.vertexAttrib4f(3, -1.0, 0.0, 1.0, 0.0);
-          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          va4(0, 20.0, 20.0, 80.0, 40.0);
+          va4(1, 8.0, 2.0, 0.0, 0.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, -1.0, 0.0, 1.0, 0.0);
+          va4(9, 8.0, 8.0, 8.0, 8.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atSharp2 = readPx();
           const in2SharpTop = atSharp2(120, 40)[0];
@@ -2639,11 +2707,11 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
-          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 2.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-          gl.vertexAttrib4f(3, -1.0, 0.0, 4.0, 0.0);
-          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          va4(0, 20.0, 20.0, 80.0, 40.0);
+          va4(1, 8.0, 2.0, 0.0, 2.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, -1.0, 0.0, 4.0, 0.0);
+          va4(9, 8.0, 8.0, 8.0, 8.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atSoft2 = readPx();
           const in2SoftTop = atSoft2(120, 44)[0];
@@ -2683,16 +2751,16 @@ function buildHtmlPage(programs) {
           gl.clear(gl.COLOR_BUFFER_BIT);
           // Render previous frame into offscreen layer FBO: red ground + top-left white + bottom-right green.
           resetAttrs();
-          gl.vertexAttrib4f(0, -16.0, -16.0, 192.0, 152.0);
-          gl.vertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 0.92, 0.14, 0.14, 1.0);
-          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0);
+          va4(0, -16.0, -16.0, 192.0, 152.0);
+          va4(1, 0.0, 0.0, 0.0, 0.0);
+          va4(2, 0.92, 0.14, 0.14, 1.0);
+          va4(3, 0.0, 0.0, 0.0, 0.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
-          gl.vertexAttrib4f(0, 8.0, 8.0, 40.0, 40.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          va4(0, 8.0, 8.0, 40.0, 40.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
-          gl.vertexAttrib4f(0, 112.0, 72.0, 40.0, 40.0);
-          gl.vertexAttrib4f(2, 0.12, 0.88, 0.24, 1.0);
+          va4(0, 112.0, 72.0, 40.0, 40.0);
+          va4(2, 0.12, 0.88, 0.24, 1.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           // Composite back onto default framebuffer: blue new frame + kind==4 layer with flip_layer_uvs + circular clip_out.
@@ -2701,21 +2769,21 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(0, 0.0, 0.0, 160.0, 120.0);
-          gl.vertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 0.08, 0.32, 0.94, 1.0);
-          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0);
+          va4(0, 0.0, 0.0, 160.0, 120.0);
+          va4(1, 0.0, 0.0, 0.0, 0.0);
+          va4(2, 0.08, 0.32, 0.94, 1.0);
+          va4(3, 0.0, 0.0, 0.0, 0.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, layerTex);
           resetAttrs();
-          gl.vertexAttrib4f(0, 0.0, 0.0, 160.0, 120.0);
-          gl.vertexAttrib4f(1, 0.0, 4.0, 0.0, 0.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-          gl.vertexAttrib4f(3, 0.0, 1.0, 1.0, -1.0); // web/host.js flip_layer_uvs(0, 0, 1, 1) -> (0, 1, 1, -1)
-          gl.vertexAttrib4f(10, 50.0, 30.0, 110.0, 90.0);
-          gl.vertexAttrib4f(11, -30.0, -30.0, -30.0, -30.0);
+          va4(0, 0.0, 0.0, 160.0, 120.0);
+          va4(1, 0.0, 4.0, 0.0, 0.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, 0.0, 1.0, 1.0, -1.0); // web/host.js flip_layer_uvs(0, 0, 1, 1) -> (0, 1, 1, -1)
+          va4(10, 50.0, 30.0, 110.0, 90.0);
+          va4(11, -30.0, -30.0, -30.0, -30.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           const atSnap = readPx();
@@ -2753,12 +2821,12 @@ function buildHtmlPage(programs) {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
           resetAttrs();
-          gl.vertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0);
-          gl.vertexAttrib4f(0, 0.0, 0.0, 40.0, 30.0); gl.vertexAttrib4f(2, 1.0, 0.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-          gl.vertexAttrib4f(0, 40.0, 0.0, 40.0, 30.0); gl.vertexAttrib4f(2, 0.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-          gl.vertexAttrib4f(0, 0.0, 30.0, 40.0, 30.0); gl.vertexAttrib4f(2, 0.0, 0.0, 1.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
-          gl.vertexAttrib4f(0, 40.0, 30.0, 40.0, 30.0); gl.vertexAttrib4f(2, 1.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          va4(1, 0.0, 0.0, 0.0, 0.0);
+          va4(3, 0.0, 0.0, 0.0, 0.0);
+          va4(0, 0.0, 0.0, 40.0, 30.0); va4(2, 1.0, 0.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          va4(0, 40.0, 0.0, 40.0, 30.0); va4(2, 0.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          va4(0, 0.0, 30.0, 40.0, 30.0); va4(2, 0.0, 0.0, 1.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          va4(0, 40.0, 30.0, 40.0, 30.0); va4(2, 1.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
           gl.viewport(0, 0, Ws, Hs);
@@ -2769,13 +2837,13 @@ function buildHtmlPage(programs) {
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, pqTex);
           resetAttrs();
-          gl.vertexAttrib4f(0, 40.0, 10.0, 80.0, 100.0);
-          gl.vertexAttrib4f(1, 12.0, 17.0, 80.0, 60.0);
-          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-          gl.vertexAttrib4f(3, 0.0, 1.0, 1.0, -1.0); // flipped-UV matching web/host.js flipLayerUVs
-          gl.vertexAttrib4f(8, 40.0, 10.0, 120.0, 30.0);
-          gl.vertexAttrib4f(9, 40.0, 110.0, 120.0, 90.0);
-          gl.vertexAttrib4f(13, 0.75, 1.25, 0.75, 1.25);
+          va4(0, 40.0, 10.0, 80.0, 100.0);
+          va4(1, 12.0, 17.0, 80.0, 60.0);
+          va4(2, 1.0, 1.0, 1.0, 1.0);
+          va4(3, 0.0, 1.0, 1.0, -1.0); // flipped-UV matching web/host.js flipLayerUVs
+          va4(8, 40.0, 10.0, 120.0, 30.0);
+          va4(9, 40.0, 110.0, 120.0, 90.0);
+          va4(13, 0.75, 1.25, 0.75, 1.25);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
 
           const atPq = readPx();
@@ -2866,10 +2934,10 @@ function buildHtmlPage(programs) {
             gl.uniform1i(um('u_img'), 1);
             gl.uniform1i(um('u_img_mips'), 1);
             resetAttrs();
-            gl.vertexAttrib4f(0, 0.0, 0.0, 80.0, 60.0);
-            gl.vertexAttrib4f(1, 0.0, 4.0, 0.0, 0.0);
-            gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
-            gl.vertexAttrib4f(3, 0.0, 1.0, 1.0, -1.0);
+            va4(0, 0.0, 0.0, 80.0, 60.0);
+            va4(1, 0.0, 4.0, 0.0, 0.0);
+            va4(2, 1.0, 1.0, 1.0, 1.0);
+            va4(3, 0.0, 1.0, 1.0, -1.0);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
             const atCs = readPx();
             const cTl = atCs(16, 12);
@@ -2914,14 +2982,14 @@ function buildHtmlPage(programs) {
             gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
             const drawBox = (x, y, w, h, r, bg, aBg, bc, aBc, rclip) => {
               resetAttrs();
-              gl.vertexAttrib4f(0, x, y, w, h);
-              gl.vertexAttrib4f(1, r, 0.0, 1.0, 0.0);
-              gl.vertexAttrib4f(2, bg, bg, bg, aBg);
-              gl.vertexAttrib4f(3, bc, bc, bc, aBc);
-              gl.vertexAttrib4f(9, r, r, r, r);
+              va4(0, x, y, w, h);
+              va4(1, r, 0.0, 1.0, 0.0);
+              va4(2, bg, bg, bg, aBg);
+              va4(3, bc, bc, bc, aBc);
+              va4(9, r, r, r, r);
               if (rclip) {
-                gl.vertexAttrib4f(4, x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5);
-                gl.vertexAttrib4f(6, r + 1.0, r + 1.0, r + 1.0, r + 1.0);
+                va4(4, x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5);
+                va4(6, r + 1.0, r + 1.0, r + 1.0, r + 1.0);
               }
               gl.drawArrays(gl.TRIANGLES, 0, 6);
             };
@@ -3563,9 +3631,12 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 13,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 13,
       passed,
       total: programs.length,
+      attribPassed,
+      attribTotal: attribChecks.length,
+      attribChecks,
       drawPassed,
       drawTotal: drawChecks.length,
       vectorsPassed,
@@ -3732,7 +3803,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V22, ${report.hostPassed || 0}/${report.hostTotal || 0} host E2E) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.attribPassed || 0}/${report.attribTotal || 0} attrib budget, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V22, ${report.hostPassed || 0}/${report.hostTotal || 0} host E2E) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {
@@ -3741,6 +3812,10 @@ runCheck()
         if (!r.ok && r.error) {
           console.log('    ' + r.error.replace(/\n/g, '\n    '));
         }
+      }
+      for (const a of report.attribChecks || []) {
+        if (a.ok) continue;
+        console.log(`  [FAIL] ${a.name}: ${a.active} attributes + gl_VertexID ${a.vertexId} + gl_InstanceID ${a.instanceId} = ${a.total} (at most 8), highest location ${a.maxLoc}`);
       }
       for (const d of report.drawChecks || []) {
         const tag = d.ok ? 'PASS' : 'FAIL';
