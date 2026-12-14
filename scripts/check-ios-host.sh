@@ -426,6 +426,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one present_settle_test "$OUT_DIR/present_settle_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c \
       -lm -o "$OUT_DIR/present_settle_test"
+    build_one ios_wake_test "$OUT_DIR/ios_wake_test" \
+      cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/ios_wake_test.c \
+      -lm -o "$OUT_DIR/ios_wake_test"
     build_one compat_int32_stride_compat "$OUT_DIR/compat_int32_stride_compat.o" \
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
       -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
@@ -443,6 +446,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/midi_buf_test"
     run_t "$OUT_DIR/audio_session_test"
     run_t "$OUT_DIR/present_settle_test"
+    run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
