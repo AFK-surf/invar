@@ -5557,17 +5557,39 @@ fn Ctx::words_ink_shift(self : Ctx, tl : TextLayout, ox : Double, oy : Double, c
 /// pull it below its capitals' middle; a mark standing high ("'", "°") or a small "·" hardly moves it; glyphs alike
 /// ("1", "99", "通知") have it where the box they make together has it.
 fn ink_middle_y(boxes : Array[(Double, Double, Double)], sc : Double) -> Double {
-  let pad = if sc > 0.0 { 1.0 / sc } else { 0.0 }
-  let least = if sc > 0.0 { 1.0 / sc } else { 0.0 }
   let mut weight = 0.0
   let mut sum = 0.0
   for b in boxes {
     let (y, h, w) = b
-    let area = dmax(w - 2.0 * pad, least) * dmax(h - 2.0 * pad, least)
+    let area = ink_area(h, w, sc)
     weight = weight + area
     sum = sum + area * (y + h * 0.5)
   }
   if weight > 0.0 { sum / weight } else { 0.0 }
+}
+
+///|
+/// ink_middle_y's, each picture (top, height, width, and the pixels a point it was made at) with the room round its ink
+/// taken off by its own pixels (a glyph made larger beside one that is not: Ctx::rich_ink_mids): the same whatever
+/// order they come in.
+fn ink_middle_y_each(boxes : Array[(Double, Double, Double, Double)]) -> Double {
+  let mut weight = 0.0
+  let mut sum = 0.0
+  for b in boxes {
+    let (y, h, w, sc) = b
+    let area = ink_area(h, w, sc)
+    weight = weight + area
+    sum = sum + area * (y + h * 0.5)
+  }
+  if weight > 0.0 { sum / weight } else { 0.0 }
+}
+
+///|
+/// The area of the ink of a glyph's picture `h` high and `w` wide, made at `sc` pixels a point: a pixel of room a side
+/// taken off (glyph_trim.h), no less than a pixel each way (ink_middle_y).
+fn ink_area(h : Double, w : Double, sc : Double) -> Double {
+  let pad = if sc > 0.0 { 1.0 / sc } else { 0.0 }
+  dmax(w - 2.0 * pad, pad) * dmax(h - 2.0 * pad, pad)
 }
 
 ///|
@@ -6087,18 +6109,25 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let eff_base = if base_scale > 0.0 { base_scale } else { self.scale }
           let ground_scale_mult = if eff_base > 0.0 { self.scale / eff_base } else { 1.0 }
           let rich_scale_mult = if eff_base > 0.0 { glyph_scale / eff_base } else { 1.0 }
-          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult)
-          // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
-          let halo_at = self.halo_start(c.halo.0, c.halo.1)
           let saved_scale = self.scale
           let saved_zoom = words_zoom.v
+          // (its capsules' inks' middles as its glyphs are made, once for its grounds, glyphs and lines alike)
           self.scale = glyph_scale
           words_zoom.v = glyph_zoom
-          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=rich_scale_mult)
+          let mids = self.rich_ink_mids(r, lay, colors, rx, center_in)
+          self.scale = saved_scale
+          words_zoom.v = saved_zoom
+          // (a capsule's ground on its words where they are moved to their line's middle: `dy`, words_optical)
+          self.paint_run_grounds(r, lay, rx, ry, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, mids, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=ground_scale_mult, ink_dy=dy)
+          // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
+          let halo_at = self.halo_start(c.halo.0, c.halo.1)
+          self.scale = glyph_scale
+          words_zoom.v = glyph_zoom
+          self.emit_rich_glyphs(r, lay, rx, ry + dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in, unplaced_shapes?=rich_shapes, block_start=start, shape_scale_mult=rich_scale_mult, mids=mids)
           self.scale = saved_scale
           words_zoom.v = saved_zoom
           self.halo_fill(halo_at, c.halo.0)
-          self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in)
+          self.paint_run_lines(r, lay, rx, ry + dy, colors, 1.0, center_in=center_in, mids=mids)
           // (past its box where it says so, View::ellipsis_past: as its plain words, below)
           if over && lay.w > tw + 0.5 && !c.ellipsis_past {
             cut_from = from
