@@ -451,3 +451,64 @@ test "view_arrived: a node let go lets go of its words told and what it was said
   etf_check(view_blocks.get_at(nid2.at, nid2.gen) is None, "its block let go")
   t.dispose()
 }
+
+// (each instance's rounded-shape slots: the clip's first rounded shape's rect (60-63) and the second's (40-51), as the
+// clip at `k` holds them)
+fn etf_round_slots(r : EtfRun, k : Int, what : String) -> Unit {
+  for i in 0..<r.n {
+    let b = i * inst_size
+    for j in 0..<4 {
+      let want = clip_stack[k + 24 + j].to_float().reinterpret_as_int()
+      etf_check(r.slots[b + 60 + j] == want, what + ": glyph \{i} slot \{60 + j}: \{r.slots[b + 60 + j]} vs \{want}")
+    }
+    for j in 0..<12 {
+      let want = clip_stack[k + 12 + j].to_float().reinterpret_as_int()
+      etf_check(r.slots[b + 40 + j] == want, what + ": glyph \{i} slot \{40 + j}: \{r.slots[b + 40 + j]} vs \{want}")
+    }
+  }
+}
+
+test "emit_text_line: under a rounded clip every glyph carries the clip's rounded rect (60-63), as push_inst's do" {
+  let t = etf_tester()
+  let tl = layout_text("Rounded card text", 15.0, 400, 1.0e9, false)
+  // (a card with rounded corners: one rounded shape, its rect in 24..27)
+  push_box_clip(20.0, 30.0, 300.0, 120.0, 12.0, 12.0, 12.0, 12.0)
+  let k = clip_top()
+  etf_check(clip_has_round(k), "the card's clip is rounded")
+  etf_check(
+    clip_stack[k + 24] == 20.0 && clip_stack[k + 25] == 30.0 && clip_stack[k + 26] == 320.0 && clip_stack[k + 27] == 150.0,
+    "the card's rounded rect: \{clip_stack[k + 24]} \{clip_stack[k + 25]} \{clip_stack[k + 26]} \{clip_stack[k + 27]}",
+  )
+  let n = etf_parity("rounded card", tl, 30.0, 40.0, 0x223344FFL, 1.0)
+  etf_check(n > 10, "card glyphs drawn: \{n}")
+  let fast = etf_emit(tl, 30.0, 40.0, 0x223344FFL, 1.0)
+  etf_check(fast.n == n, "one instance per glyph")
+  etf_round_slots(fast, k, "rounded card")
+  // (a rounded clip inside another: both rounded shapes, 60-63 and 40-51, on every glyph)
+  // (reaching past the card's rounded top-left corner, so that corner still cuts: two rounded shapes, tier 2)
+  push_box_clip(16.0, 28.0, 200.0, 60.0, 8.0, 6.0, 4.0, 2.0)
+  let k2 = clip_top()
+  etf_check(clip_has_round(k2), "the inner clip is rounded")
+  etf_check(clip_tier(k2) == 2, "the inner clip keeps the card's rounded shape too: tier \{clip_tier(k2)}")
+  let mut any_outer = false
+  for j in 0..<12 {
+    if clip_stack[k2 + 12 + j] != 0.0 {
+      any_outer = true
+    }
+  }
+  etf_check(any_outer, "the second rounded shape (40-51) is there to carry")
+  let n2 = etf_parity("rounded in rounded", tl, 44.0, 40.0, 0x223344FFL, 1.0)
+  etf_check(n2 > 10, "inner glyphs drawn: \{n2}")
+  let fast2 = etf_emit(tl, 44.0, 40.0, 0x223344FFL, 1.0)
+  etf_round_slots(fast2, k2, "rounded in rounded")
+  let mut any_rect = false
+  for j in 0..<4 {
+    if clip_stack[k2 + 24 + j] != 0.0 {
+      any_rect = true
+    }
+  }
+  etf_check(any_rect, "the inner clip has a rounded rect to carry")
+  pop_clip()
+  pop_clip()
+  etf_done(t)
+}
