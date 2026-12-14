@@ -1,0 +1,619 @@
+// Tree::said_pass as a change marks it: a change of how a node is drawn alone (its ground, edge, corners, how opaque,
+// its words' ink) goes through nothing of what is read out; its words, the name of what holds it and no more; a move,
+// what it holds where it is drawn; whether it takes presses, all it holds. Each pass as a whole pass finds it.
+
+import "signals"
+
+///|
+struct SaidRowSigs {
+  ground : signals::Signal[Int64]
+  edge : signals::Signal[(Double, Int64)]
+  radius : signals::Signal[Double]
+  alpha : signals::Signal[Double]
+  ink : signals::Signal[Int64]
+  words : signals::Signal[String]
+  height : signals::Signal[Option[Double]]
+  width : signals::Signal[Option[Double]]
+  label : signals::Signal[String]
+}
+
+///|
+struct SaidDoc {
+  tree : Tree
+  rows : Array[SaidRowSigs]
+  // (each section's node, each row's node read out, each row's words' node)
+  sections : Array[Int]
+  row_at : Array[Int]
+  words_at : Array[Int]
+  section_off : Array[signals::Signal[(Double, Double)]]
+  section_presses : Array[signals::Signal[Bool]]
+  check : SaidCheck
+}
+
+///|
+fn said_doc(sections : Int, per : Int) -> SaidDoc {
+  let rows : Array[SaidRowSigs] = []
+  for i in 0..<(sections * per) {
+    rows.push(SaidRowSigs::{
+      ground: signals::signal(0x202020FFL),
+      edge: signals::signal((1.0, 0x404040FFL)),
+      radius: signals::signal(4.0),
+      alpha: signals::signal(1.0),
+      ink: signals::signal(0xEEEEEEFFL),
+      words: signals::signal("row " + i.to_string()),
+      height: signals::signal(None),
+      width: signals::signal(None),
+      label: signals::signal(""),
+    })
+  }
+  let section_off : Array[signals::Signal[(Double, Double)]] = []
+  let section_presses : Array[signals::Signal[Bool]] = []
+  for _s in 0..<sections {
+    section_off.push(signals::signal((0.0, 0.0)))
+    section_presses.push(signals::signal(true))
+  }
+  let sec_at : Array[Int] = []
+  let row_at : Array[Int] = []
+  let words_at : Array[Int] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(1280.0))).height(Is(Some(4000.0)))
+    let _ = root.box(fn(col : View) {
+      for s in 0..<sections {
+        let _ = col.box(fn(sec : View) {
+          sec_at.push(sec.at)
+          let off = section_off[s]
+          let pr = section_presses[s]
+          sec.row(Is(true)).gap(Is(2.0)).wraps(Is(Some(2.0)))
+          sec.says(Is(Some(said(Role::Group))))
+          sec.offset(By(fn() { off.get() }))
+          sec.presses(By(fn() { pr.get() }))
+          for k in 0..<per {
+            let r = rows[s * per + k]
+            let _ = sec.box(fn(b : View) {
+              row_at.push(b.at)
+              b.pad(Is(2.0))
+              b.says(By(fn() { Some(said(Role::Button, label=r.label.get())) }))
+              b.on_press(fn() { () })
+              b.ground(By(fn() { r.ground.get() }))
+              b.edge(By(fn() { r.edge.get() }))
+              b.radius(By(fn() { r.radius.get() }))
+              b.alpha(By(fn() { r.alpha.get() }))
+              b.height(By(fn() { r.height.get() }))
+              let _ = b.box(fn(w : View) {
+                words_at.push(w.at)
+                w.width(By(fn() { r.width.get() }))
+                w.ink(By(fn() { r.ink.get() }))
+                let _ = w.words(By(fn() { r.words.get() }))
+              })
+            })
+          }
+        })
+      }
+    })
+  })
+  tree.frame(1280.0, 4000.0, now=0.0)
+  SaidDoc::{ tree, rows, sections: sec_at, row_at, words_at, section_off, section_presses, check: SaidCheck::new(tree) }
+}
+
+///|
+fn said_known_all(_id : NodeId) -> Bool {
+  true
+}
+
+///|
+fn said_hosted_none(_id : NodeId) -> String {
+  ""
+}
+
+///|
+/// A node as what tells a screen reader of the tree keeps it (ui's a11y.pion): what it says, where it is as against
+/// the nearest that holds it read out (where that is drawn as it is read out: Tree::projected), whether it takes
+/// presses, its name and what it holds in their order as the pass that last worked them out found them.
+struct SaidKept {
+  gen : Int
+  said : Option[Said]
+  rel : (Double, Double, Double, Double)
+  disabled : Bool
+  presses : Bool
+  focus : Bool
+  label : String
+  kids : Array[SaidKid]
+  parent : Option[NodeId]
+  room : Option[(Double, Double, Double, Double)]
+}
+
+///|
+/// What is read out of a tree as passes told it, each told what it was not told before (`known`) as a screen reader's
+/// mirror is: the nodes by where they are, what the window holds.
+struct SaidMirror {
+  mut kept : Array[Option[SaidKept]]
+  mut root : Array[(Int, Array[SaidKid])]
+}
+
+///|
+fn SaidMirror::new() -> SaidMirror {
+  SaidMirror::{ kept: [], root: [] }
+}
+
+///|
+fn SaidMirror::get(self : SaidMirror, id : NodeId) -> Option[SaidKept] {
+  if id.at >= 0 && id.at < self.kept.length() {
+    match self.kept[id.at] {
+      Some(k) if k.gen == id.gen => Some(k)
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
+///|
+fn SaidMirror::known(self : SaidMirror, id : NodeId) -> Bool {
+  self.get(id) is Some(_)
+}
+
+///|
+fn SaidMirror::apply(self : SaidMirror, tree : Tree, pass : SaidPass) -> Unit {
+  while self.kept.length() < tree.nodes.length() {
+    self.kept.push(None)
+  }
+  for e in pass.entries {
+    let was = self.get(e.id)
+    let (px, py) = match e.parent {
+      Some(p) => {
+        let (x, y, _, _) = tree.projected(p.at)
+        (x, y)
+      }
+      None => (0.0, 0.0)
+    }
+    self.kept[e.id.at] = Some(SaidKept::{
+      gen: e.id.gen,
+      said: e.said,
+      rel: (e.rect.0 - px, e.rect.1 - py, e.rect.2, e.rect.3),
+      disabled: e.disabled,
+      presses: e.presses,
+      focus: e.focus,
+      label: match (e.label, was) {
+        (Some(l), _) => l
+        (None, Some(w)) => w.label
+        (None, None) => ""
+      },
+      kids: match (e.kids, was) {
+        (Some(ks), _) => ks
+        (None, Some(w)) => w.kids
+        (None, None) => []
+      },
+      parent: e.parent,
+      room: tree.scroll_viewport_bounds(e.id),
+    })
+  }
+  match pass.root {
+    Some(r) => self.root = r
+    None => ()
+  }
+}
+
+///|
+fn said_kid_s(k : SaidKid) -> String {
+  match k {
+    SaidKid::Entry(id) => "e\{id.at}:\{id.gen}"
+    SaidKid::Hosts(id) => "h\{id.at}:\{id.gen}"
+  }
+}
+
+///|
+/// Each node reached from what the window holds through what each holds, in that order: what it is as kept.
+fn SaidMirror::reached(self : SaidMirror, what : String, tree : Tree) -> Array[(NodeId, String)] {
+  let out : Array[(NodeId, String)] = []
+  let walk : Array[SaidKid] = []
+  for layer in self.root {
+    let (_, ks) = layer
+    for i = ks.length() - 1; i >= 0; i = i - 1 {
+      walk.push(ks[i])
+    }
+  }
+  while walk.pop() is Some(k) {
+    guard k is SaidKid::Entry(id) else { continue }
+    guard self.get(id) is Some(n) else { abort("\{what}: node \{id.at}:\{id.gen} held, never told") }
+    debug_assert(tree.alive_id(id), "\{what}: node \{id.at}:\{id.gen} let go of, still reached")
+    let kids = StringBuilder()
+    for k in n.kids {
+      kids.write_string(said_kid_s(k))
+      kids.write_char(' ')
+    }
+    let parent = match n.parent {
+      Some(p) => "\{p.at}:\{p.gen}"
+      None => "-"
+    }
+    let room = match n.room {
+      Some((x, y, w, h)) => "\{x},\{y},\{w},\{h}"
+      None => "-"
+    }
+    out.push((
+      id,
+      "rel=\{n.rel.0},\{n.rel.1},\{n.rel.2},\{n.rel.3} disabled=\{n.disabled} presses=\{n.presses} focus=\{n.focus} label=\{n.label} kids=[\{kids.to_string()}] parent=\{parent} room=\{room}",
+    ))
+    for i = n.kids.length() - 1; i >= 0; i = i - 1 {
+      walk.push(n.kids[i])
+    }
+  }
+  out
+}
+
+///|
+/// A tree's mirror told each pass as it changes, checked against one told a whole pass.
+struct SaidCheck {
+  tree : Tree
+  mirror : SaidMirror
+}
+
+///|
+fn SaidCheck::new(tree : Tree) -> SaidCheck {
+  let mirror = SaidMirror::new()
+  mirror.apply(tree, tree.said_pass(fn(id) { mirror.known(id) }, said_hosted_none, whole=true))
+  SaidCheck::{ tree, mirror }
+}
+
+///|
+/// The pass after a change (the frame drawn), told the mirror: as a mirror told a whole pass then finds it, each node
+/// reached in the same order, as the same, what it says too. The pass's entries, by node.
+fn SaidCheck::step(self : SaidCheck, what : String) -> SaidByAt {
+  let tree = self.tree
+  let pass = tree.said_pass(fn(id) { self.mirror.known(id) }, said_hosted_none)
+  self.mirror.apply(tree, pass)
+  let whole = SaidMirror::new()
+  whole.apply(tree, tree.said_pass(fn(id) { whole.known(id) }, said_hosted_none, whole=true))
+  let got = self.mirror.reached(what, tree)
+  let want = whole.reached(what + " (whole)", tree)
+  for i in 0..<dmax_i(got.length(), want.length()) {
+    if i >= got.length() || i >= want.length() {
+      abort("\{what}: \{got.length()} reached as passes told it, \{want.length()} as a whole pass finds it")
+    }
+    let (gid, gk) = got[i]
+    let (wid, wk) = want[i]
+    if gid != wid {
+      abort("\{what}: #\{i} reached \{gid.at}:\{gid.gen}, a whole pass \{wid.at}:\{wid.gen}")
+    }
+    if gk != wk {
+      abort("\{what}: node \{gid.at} as passes told it: \{gk}; as a whole pass finds it: \{wk}")
+    }
+    match (self.mirror.get(gid), whole.get(gid)) {
+      (Some(a), Some(b)) => debug_assert(a.said == b.said, "\{what}: node \{gid.at} says otherwise than a whole pass finds")
+      _ => abort("\{what}: node \{gid.at} kept by neither")
+    }
+  }
+  let layers = fn(m : SaidMirror) {
+    let sb = StringBuilder()
+    for layer in m.root {
+      let (stack, ks) = layer
+      sb.write_string("[\{stack}:")
+      for k in ks {
+        sb.write_string(said_kid_s(k))
+        sb.write_char(' ')
+      }
+      sb.write_string("]")
+    }
+    sb.to_string()
+  }
+  let (gl, wl) = (layers(self.mirror), layers(whole))
+  if gl != wl {
+    abort("\{what}: the window's layers as passes told them \{gl}, as a whole pass finds them \{wl}")
+  }
+  said_by_at(tree, pass.entries)
+}
+
+///|
+fn dmax_i(a : Int, b : Int) -> Int {
+  if a > b { a } else { b }
+}
+
+///|
+fn said_pass_matches_whole(d : SaidDoc, what : String, now : Double) -> SaidByAt {
+  d.tree.frame(1280.0, 4000.0, now=now)
+  d.check.step(what)
+}
+
+///|
+/// What a pass read out, by node.
+struct SaidByAt {
+  at : Array[Option[SaidEntry]]
+}
+
+///|
+fn said_by_at(tree : Tree, entries : Array[SaidEntry]) -> SaidByAt {
+  let at : Array[Option[SaidEntry]] = Array::make(tree.nodes.length(), None)
+  for e in entries {
+    at[e.id.at] = Some(e)
+  }
+  SaidByAt::{ at, }
+}
+
+///|
+fn SaidByAt::get(self : SaidByAt, at : Int) -> Option[SaidEntry] {
+  if at >= 0 && at < self.at.length() { self.at[at] } else { None }
+}
+
+///|
+fn SaidByAt::contains(self : SaidByAt, at : Int) -> Bool {
+  self.get(at) is Some(_)
+}
+
+///|
+fn SaidByAt::length(self : SaidByAt) -> Int {
+  let mut n = 0
+  for e in self.at {
+    if e is Some(_) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
+fn said_opt(s : Option[String]) -> String {
+  match s {
+    Some(v) => "Some(" + v + ")"
+    None => "None"
+  }
+}
+
+///|
+fn said_ints(xs : Array[Int]) -> String {
+  let sb = StringBuilder()
+  for i, x in xs {
+    if i > 0 {
+      sb.write_char(',')
+    }
+    sb.write_string(x.to_string())
+  }
+  sb.to_string()
+}
+
+///|
+fn said_ats(inc : SaidByAt) -> Array[Int] {
+  let out : Array[Int] = []
+  for at, e in inc.at {
+    if e is Some(_) {
+      out.push(at)
+    }
+  }
+  out
+}
+
+///|
+test "said_pass: a change of how a row is drawn alone goes through nothing read out" {
+  let d = said_doc(20, 50)
+  debug_assert(d.tree.nodes.length() >= 2000, "a tree of 2,000 nodes and more: \{d.tree.nodes.length()}")
+  let r = d.rows[517]
+  let changes : Array[(String, () -> Unit)] = [
+    ("ground", fn() { r.ground.set(0x3A3A3AFFL) }),
+    ("edge", fn() { r.edge.set((2.0, 0x0A84FFFFL)) }),
+    ("radius", fn() { r.radius.set(9.0) }),
+    ("alpha", fn() { r.alpha.set(0.6) }),
+    ("words ink", fn() { r.ink.set(0xFF0000FFL) }),
+  ]
+  let mut now = 16.0
+  for c in changes {
+    let (what, f) = c
+    f()
+    d.tree.frame(1280.0, 4000.0, now=now)
+    // (nothing of what is read out marked: the walk stops at the root)
+    debug_assert(d.tree.nodes[0].said_rev() <= d.tree.said_seen, "\{what}: the root marked as read out again")
+    debug_assert(d.tree.nodes[d.row_at[517]].own_rev() <= d.tree.said_seen, "\{what}: the row marked as all it holds read out again")
+    let inc = said_pass_matches_whole(d, what, now)
+    debug_assert(inc.length() == 0, "\{what}: \{inc.length()} read out again, none should be: \{said_ats(inc) |> said_ints}")
+    now = now + 16.0
+  }
+  d.tree.dispose()
+}
+
+///|
+test "said_pass: a row's words name it and what holds it again, nothing beside them" {
+  let d = said_doc(20, 50)
+  d.rows[517].words.set("wor 517")
+  let inc = said_pass_matches_whole(d, "words", 16.0)
+  let want = [d.sections[10], d.row_at[517]]
+  want.sort()
+  debug_assert(said_ats(inc) == want, "words: read out again \{said_ats(inc) |> said_ints}, want \{said_ints(want)}")
+  match inc.get(d.row_at[517]) {
+    Some(e) => debug_assert(e.label == Some("wor 517"), "words: the row named \{said_opt(e.label)}")
+    None => abort("words: the row not read out again")
+  }
+  match inc.get(d.sections[10]) {
+    Some(e) => debug_assert(e.label is Some(l) && l.contains("wor 517"), "words: its section named \{said_opt(e.label)}")
+    None => abort("words: its section not read out again")
+  }
+  d.tree.dispose()
+}
+
+///|
+test "said_pass: a move reads out again what it holds, as a whole pass finds it" {
+  let d = said_doc(20, 50)
+  // (a section drawn off: what it holds drawn off with it)
+  d.section_off[3].set((0.0, 37.0))
+  let inc = said_pass_matches_whole(d, "section offset", 16.0)
+  for k in 0..<50 {
+    debug_assert(inc.contains(d.row_at[3 * 50 + k]), "section offset: row \{k} of it not read out again")
+  }
+  debug_assert(!inc.contains(d.row_at[4 * 50]), "section offset: a row of the next section read out again")
+  // (a row grown taller: those after it in its section moved)
+  d.rows[5 * 50 + 7].height.set(Some(60.0))
+  let _ = said_pass_matches_whole(d, "row taller", 32.0)
+  d.tree.dispose()
+}
+
+///|
+test "said_pass: a row only bigger reads out itself, not what it holds or beside it" {
+  let d = said_doc(20, 50)
+  // (its words' box wider: the row wider, where it is and what of it is read out as it was)
+  d.rows[260].width.set(Some(180.0))
+  let inc = said_pass_matches_whole(d, "row wider", 16.0)
+  debug_assert(inc.contains(d.row_at[260]), "row wider: the row not read out again")
+  for k in 0..<10 {
+    debug_assert(!inc.contains(d.row_at[5 * 50 + k]), "row wider: row \{k} before it read out again")
+  }
+  debug_assert(!inc.contains(d.row_at[6 * 50]), "row wider: a row of the next section read out again")
+  d.tree.dispose()
+}
+
+///|
+test "said_pass: taking presses and what a row says read out again as a whole pass finds it" {
+  let d = said_doc(20, 50)
+  d.section_presses[7].set(false)
+  let inc = said_pass_matches_whole(d, "section presses off", 16.0)
+  for k in 0..<50 {
+    match inc.get(d.row_at[7 * 50 + k]) {
+      Some(e) => debug_assert(e.disabled, "presses off: row \{k} not disabled")
+      None => abort("presses off: row \{k} not read out again")
+    }
+  }
+  d.section_presses[7].set(true)
+  let _ = said_pass_matches_whole(d, "section presses on", 32.0)
+  d.rows[42].label.set("Named")
+  let inc = said_pass_matches_whole(d, "said label", 48.0)
+  match inc.get(d.row_at[42]) {
+    Some(e) => debug_assert(e.label == Some("Named"), "said label: \{said_opt(e.label)}")
+    None => abort("said label: the row not read out again")
+  }
+  d.tree.dispose()
+}
+
+///|
+test "said_pass: rows the same in number put in another order read out in it" {
+  let items = signals::signal([0, 1, 2, 3, 4, 5, 6, 7])
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(600.0)))
+    let _ = root.box(fn(list : View) {
+      list.says(Is(Some(said(Role::List, label="Rows"))))
+      list.each(fn() { items.get() }, fn(i) { i }, fn(row : View, item : signals::Signal[Int]) {
+        row.height(Is(Some(30.0)))
+        row.says(By(fn() { Some(said(Role::Button, label="Row " + item.get().to_string())) }))
+        row.on_press(fn() { () })
+      }, at_once=true)
+    })
+  })
+  t.frame(400.0, 600.0, now=0.0)
+  let c = SaidCheck::new(t)
+  items.set([7, 6, 5, 4, 3, 2, 1, 0])
+  t.frame(400.0, 600.0, now=16.0)
+  let _ = c.step("reversed")
+  items.set([3, 7, 0, 5, 1, 6, 2, 4])
+  t.frame(400.0, 600.0, now=32.0)
+  let _ = c.step("shuffled")
+  t.dispose()
+}
+
+///|
+test "said_pass: a row hidden, shown, and one let go of with its place taken again read out as a whole pass finds" {
+  let hide = signals::signal(false)
+  let branch = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(600.0)))
+    let _ = root.box(fn(g : View) {
+      g.says(Is(Some(said(Role::Group))))
+      for i in 0..<6 {
+        let _ = g.box(fn(row : View) {
+          row.height(Is(Some(30.0)))
+          row.says(Is(Some(said(Role::Button, label="Row " + i.to_string()))))
+          if i == 2 {
+            row.hides(By(fn() { hide.get() }))
+          }
+        })
+      }
+      g.show(fn() { !branch.get() }, fn(slot : View) {
+        let _ = slot.box(fn(a : View) {
+          a.height(Is(Some(30.0)))
+          a.says(Is(Some(said(Role::Button, label="A"))))
+        })
+      }, at_once=true)
+      g.show(fn() { branch.get() }, fn(slot : View) {
+        let _ = slot.box(fn(b : View) {
+          b.height(Is(Some(40.0)))
+          b.says(Is(Some(said(Role::Checkbox, label="B"))))
+        })
+      }, at_once=true)
+    })
+  })
+  t.frame(400.0, 600.0, now=0.0)
+  let c = SaidCheck::new(t)
+  hide.set(true)
+  t.frame(400.0, 600.0, now=16.0)
+  let _ = c.step("row hidden")
+  hide.set(false)
+  t.frame(400.0, 600.0, now=32.0)
+  let _ = c.step("row shown")
+  let mut now = 48.0
+  for i in 0..<4 {
+    branch.set(i % 2 == 0)
+    t.frame(400.0, 600.0, now~)
+    let _ = c.step("branch swapped \{i}")
+    now = now + 16.0
+  }
+  t.dispose()
+}
+
+///|
+/// A column 100 high that scrolls a button over a tall box, what it scrolls said to be a group or saying nothing.
+fn said_scroll_doc(named : Bool) -> (Tree, Scroll, Int, Int) {
+  let sc = Scroll::list()
+  let mut held = -1
+  let mut button = -1
+  let t = Tree::new(fn(root : View) {
+    let _ = root.box(fn(col : View) {
+      let _ = col.width(Is(Some(200.0))).height(Is(Some(100.0))).scrolls(sc, fn(body : View) {
+        held = body.at
+        if named {
+          body.says(Is(Some(said(Role::Group))))
+        }
+        let _ = body.box(fn(row : View) {
+          button = row.at
+          row.height(Is(Some(50.0))).says(Is(Some(said(Role::Button, label="Top"))))
+        })
+        let _ = body.box(fn(rest : View) { rest.height(Is(Some(700.0))) |> ignore })
+      })
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  (t, sc, held, button)
+}
+
+///|
+/// What a column scrolls read out again as it scrolls, what it holds where it is in it; nothing while it is still.
+fn said_scroll_check(named : Bool) -> Unit {
+  {
+    let (t, sc, held, button) = said_scroll_doc(named)
+    let c = SaidCheck::new(t)
+    let what = if named { "group scrolled" } else { "held scrolled" }
+    let rel_was = match c.mirror.get(NodeId::{ at: button, gen: t.nodes[button].gen }) {
+      Some(k) => k.rel
+      None => abort("\{what}: the button never told")
+    }
+    sc.put(40.0)
+    t.frame(200.0, 100.0, now=16.0)
+    let inc = c.step(what)
+    debug_assert(inc.contains(held), "\{what}: what it scrolls not read out again")
+    match inc.get(held) {
+      Some(e) => debug_assert(e.rect.1 == -40.0, "\{what}: what it scrolls read out at \{e.rect.1}")
+      None => ()
+    }
+    match c.mirror.get(NodeId::{ at: button, gen: t.nodes[button].gen }) {
+      Some(k) => debug_assert(k.rel == rel_was, "\{what}: the button moved in what scrolls it")
+      None => abort("\{what}: the button let go of")
+    }
+    // (still: nothing read out again, what it scrolls neither)
+    t.frame(200.0, 100.0, now=32.0)
+    let still = c.step(what + ", still")
+    debug_assert(still.length() == 0, "\{what}, still: \{still.length()} read out again: \{said_ats(still) |> said_ints}")
+    t.dispose()
+  }
+}
+
+///|
+test "said_pass: what a column scrolls, saying nothing, read out again as it scrolls" {
+  said_scroll_check(false)
+}
+
+///|
+test "said_pass: what a column scrolls, said to be a group, read out again as it scrolls" {
+  said_scroll_check(true)
+}

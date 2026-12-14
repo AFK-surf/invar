@@ -1174,10 +1174,12 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
       Option::None => old[k].rect
     }
   }
-  // where node `id` of the tree is in the window, as told (as Tree::said_order says it: none drawn, 0, 0)
+  // where node `id` of the tree is in the window (as Tree::said_order says it: none drawn, 0, 0), as it is, not yet
+  // told in thousandths: what it holds told by how far it is from it, that alone told so (the same however far both
+  // are scrolled: one not gone through by a pass told as it was, Tree::said_pass)
   let place_of = fn(id : view::NodeId) {
     match tree.drawn_place(id) {
-      Some((x, y, _, _)) => (a11y_at(x), a11y_at(y))
+      Some((x, y, _, _)) => (x, y)
       Option::None => (0.0, 0.0)
     }
   }
@@ -1335,8 +1337,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           id: n,
           role: (s.role).to_string(),
           flags: a11y_flags(s.check, s.expanded, s.selected, s.pressed, e.disabled, false),
-          x: a11y_round(ax - holder_at.0),
-          y: a11y_round(ay - holder_at.1),
+          x: a11y_at(x - holder_at.0),
+          y: a11y_at(y - holder_at.1),
           w: a11y_at(w),
           h: a11y_at(h),
           label: label,
@@ -1361,8 +1363,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           id: n,
           role: "ScrollArea",
           flags: "v",
-          x: a11y_round(ax - holder_at.0),
-          y: a11y_round(ay - holder_at.1),
+          x: a11y_at(x - holder_at.0),
+          y: a11y_at(y - holder_at.1),
           w: a11y_at(w),
           h: a11y_at(h),
           label: "",
@@ -1558,7 +1560,7 @@ fn Tester::hold_a11y_whole(self : Tester) -> Unit {
   self.hold_named(g().semantics_tree())
   let has = self.fake.a11y_told.lines()
   let whole = g().a11y_lines()
-  if has == whole {
+  if has == whole || a11y_lines_near(has, whole, self.fake.a11y_told.depths()) {
     return
   }
   let said = "what the host's accessibility was told is not what is read out, a frame drawn at \{self.fake.time.to_string()} (ui's src/ui/a11y.pion: what changed not found):\n--- told\n\{has}--- read out\n\{whole}"
@@ -1789,4 +1791,69 @@ pub fn Tester::a11y_selection(self : Tester) -> String {
     }
   }, None => break } } }
   out
+}
+
+///|
+/// How many places a node told is put by from the window's corner, each told by how far it is from the one that holds it
+/// in thousandths of a point (Ctx::a11y_tree_pass): one each of what holds it, it too; in the order A11yMirror::lines
+/// writes the nodes.
+fn A11yMirror::depths(self : A11yMirror) -> Array[Int] {
+  let out : Array[Int] = []
+  a11y_mirror_depths_put(out, self, 0, 0)
+  out
+}
+
+///|
+fn a11y_mirror_depths_put(out : Array[Int], m : A11yMirror, k : Int, depth : Int) -> Unit {
+  guard m.nodes.get(k) is Some(n) else { return }
+  let d = if k == 0 { 0 } else { depth + 1 }
+  if k != 0 && !n.flags.contains("v") {
+    out.push(d)
+  }
+  for c in n.kids {
+    a11y_mirror_depths_put(out, m, c, d)
+  }
+}
+
+///|
+/// Whether what the host was told (`has`, its nodes' places added up from what holds each, `depths` of them) is what is
+/// read out (`whole`, each place in the window told in thousandths at once) but for where each is, by no more than
+/// what telling each step in thousandths may add up to: half a thousandth for each step and for the whole one. Each
+/// step told on its own is the same however far what holds it is scrolled; what they add up to cannot be both that
+/// and the whole place told at once (a third of a point, scrolled by two thirds).
+fn a11y_lines_near(has : String, whole : String, depths : Array[Int]) -> Bool {
+  let hs = has.split("\n")
+  let ws = whole.split("\n")
+  if hs.length() != ws.length() {
+    return false
+  }
+  let mut at = 0
+  for i in 0..<hs.length() {
+    if hs[i] == ws[i] {
+      if hs[i] != "" {
+        at = at + 1
+      }
+      continue
+    }
+    let hf = hs[i].split(a11y_sep)
+    let wf = ws[i].split(a11y_sep)
+    if hf.length() != wf.length() || hf.length() < 7 || at >= depths.length() {
+      return false
+    }
+    let room = 0.0005 * (depths[at] + 1).to_double() + 0.000001
+    for j in 0..<hf.length() {
+      if hf[j] == wf[j] {
+        continue
+      }
+      if j != 5 && j != 6 {
+        return false
+      }
+      match (dmath::parse_double_result(hf[j]), dmath::parse_double_result(wf[j])) {
+        (Ok(a), Ok(b)) if (a - b).abs() <= room => ()
+        _ => return false
+      }
+    }
+    at = at + 1
+  }
+  true
 }

@@ -1,0 +1,148 @@
+// What the host's accessibility is told as columns scroll inside one another (Tree::said_pass's columns read out
+// again where what a screen reader sees of them moved): each frame as a whole reading finds it (Tester's
+// hold_a11y_whole, each frame), and a frame where nothing moved tells the host nothing.
+
+import "signals"
+import "view"
+
+///|
+/// An outer list that scrolls an inner column holding a button over a tall box, each said to be a group or saying
+/// nothing: scrolled each way, the inner against the outer in one frame (its place in the window as it was, its place
+/// in the outer and the room it is seen through not), scaled, taller, gone and back.
+fn said_scroll_nested(named : Bool, resize : Bool) -> Unit {
+  let outer = view::Scroll::list()
+  let inner = view::Scroll::new()
+  let height = signals::signal(100.0)
+  let name = signals::signal("before")
+  let scale = signals::signal(1.0)
+  let shown = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(slot : view::View) {
+      let _ = slot.box(fn(col : view::View) {
+        let _ = col.width(200.0).height(view::Live::By(fn() { Some(height.get()) })).scrolls(outer, fn(body : view::View) {
+          if named {
+            body.says(Some(view::said(.Group, label="outer")))
+          }
+          body.scale(view::Live::By(fn() { scale.get() }))
+          let _ = body.box(fn(c : view::View) {
+            let _ = c.width(140.0).height(80.0).scrolls(inner, fn(inside : view::View) {
+              if named {
+                inside.says(Some(view::said(.Group, label="inner")))
+              }
+              let _ = inside.box(fn(k : view::View) {
+                k.height(44.0).says(view::Live::By(fn() { Some(view::said(.Button, label=name.get())) })) |> ignore
+              })
+              let _ = inside.box(fn(k : view::View) { k.height(600.0) |> ignore })
+            })
+          })
+          let _ = body.box(fn(k : view::View) { k.height(700.0) |> ignore })
+        })
+      })
+    }, at_once=true)
+  }, w=300.0, h=300.0)
+  t.set_a11y(true)
+  let frame = fn() {
+    t.fake.wants = true
+    t.frame(ms=16.0)
+  }
+  // (nothing moved: nothing told, the frame after a change as the one before)
+  let still = fn(what : String) {
+    frame()
+    let passes = g().a11y.passes
+    frame()
+    debug_assert(g().a11y.passes == passes, "\{what}: a frame where nothing moved told the host again")
+  }
+  frame()
+  still("first")
+  outer.put(40.0)
+  frame()
+  still("outer scrolled")
+  name.set("changed")
+  frame()
+  outer.put(55.0)
+  inner.put(20.0)
+  name.set("changed again")
+  frame()
+  still("both scrolled")
+  // (the inner where it was in the window, moved in the outer, seen through a room moved with it)
+  outer.put(65.0)
+  inner.put(10.0)
+  frame()
+  still("scrolled against each other")
+  scale.set(1.25)
+  frame()
+  still("scaled")
+  if resize {
+    height.set(120.0)
+    frame()
+    still("taller")
+  }
+  shown.set(false)
+  frame()
+  shown.set(true)
+  frame()
+  still("made again")
+  t.dispose()
+}
+
+///|
+test "said_pass a11y: columns scrolled inside one another, each said to be a group" {
+  said_scroll_nested(true, false)
+}
+
+///|
+test "said_pass a11y: columns scrolled inside one another, saying nothing" {
+  said_scroll_nested(false, false)
+}
+
+///|
+test "said_pass a11y: columns scrolled inside one another, the outer taller" {
+  said_scroll_nested(false, true)
+}
+
+///|
+/// What the host was told, as a whole reading tells it again: the same, each node.
+fn said_told_whole(t : Tester, what : String) -> Unit {
+  let before = t.fake.a11y_told.nodes.to_array()
+  g().a11y.again = true
+  g().a11y_after_paint()
+  debug_assert(before.length() == t.fake.a11y_told.nodes.length(), "\{what}: told \{before.length()}, a whole reading \{t.fake.a11y_told.nodes.length()}")
+  for pair in before {
+    let (id, was) = pair
+    guard t.fake.a11y_told.nodes.get(id) is Some(n) else { abort("\{what}: node \{id} told, not read out") }
+    if n != was {
+      let a = StringBuilder()
+      was.write_line(a)
+      let b = StringBuilder()
+      n.write_line(b)
+      abort("\{what}: as told \{a.to_string()}, as a whole reading tells it \{b.to_string()}")
+    }
+  }
+}
+
+///|
+test "said_pass a11y: a button a third of a point down what scrolls, scrolled two thirds, told as a whole reading tells it" {
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(c : view::View) {
+      let _ = c.height(80.0).width(120.0).scrolls(sc, fn(body : view::View) {
+        let _ = body.box(fn(b : view::View) {
+          b.offset((0.0, 1.0 / 3.0)).height(40.0).says(Some(view::said(.Button, label="row"))) |> ignore
+        })
+        let _ = body.box(fn(b : view::View) { b.height(500.0) |> ignore })
+      })
+    })
+  }, w=200.0, h=200.0, scale=3.0)
+  t.set_a11y(true)
+  t.frame()
+  // (each frame held to the whole reading: Tester::hold_a11y_whole)
+  for k in 1..<7 {
+    sc.put(k.to_double() * 2.0 / 3.0)
+    t.fake.wants = true
+    t.frame()
+    said_told_whole(t, "scrolled \{k} two thirds")
+    let faults = t.a11y_faults()
+    debug_assert(faults.is_empty(), "scrolled \{k} two thirds: \{faults.length()} a11y faults")
+  }
+  t.dispose()
+}

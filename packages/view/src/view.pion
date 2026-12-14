@@ -716,7 +716,7 @@ pub struct Tree {
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
   said_again : collections::OrderedMap[Int, Int]
-  said_helds : collections::OrderedMap[Int, Int]
+  said_helds : collections::OrderedMap[Int, SaidHeldSeen]
   mut removed : Array[NodeId]
   mut pending : Array[NodeId]
   // (whether something takes what it changed and let go of (take_changed, take_removed): only then are `pending` and
@@ -3355,10 +3355,12 @@ fn Tree::drawn_stale_from(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Its instance to be made again.
-fn Tree::look_marked_at(self : Tree, at : Int) -> Unit {
+/// Its instance to be made again: how it is drawn alone (Tree::touched's `said` false), nothing of what is read out of
+/// it, unless `words` (what it shows changed: its words, what names what holds it), `said` (it itself read out again)
+/// or `state` (all it holds read out again too: it drawn elsewhere, as on a flight's way).
+fn Tree::look_marked_at(self : Tree, at : Int, words~ : Bool = false, said~ : Bool = false, state~ : Bool = false) -> Unit {
   let n = self.nodes[at]
-  self.touched(at)
+  self.touched(at, words~, state~, said=said || words || state)
   if !n.look_due() {
     n.set_look_due(true)
     self.looks_due.push(at)
@@ -3375,8 +3377,9 @@ fn Tree::look_marked_at(self : Tree, at : Int) -> Unit {
 let zero_quad_d : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
 
 ///|
-/// Its place (how far it is drawn off, how opaque) to be worked out again, what it holds with it.
-fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true) -> Unit {
+/// Its place (how far it is drawn off, how opaque) to be worked out again, what it holds with it. `said` false: what
+/// is read out of it as it was, whatever Tree::place finds moved of it (how opaque it is drawn, its ground's shape).
+fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true, said~ : Bool = true) -> Unit {
   if !self.standing && !self.laying {
     self.unsettled_clean = false
   }
@@ -3384,7 +3387,9 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits~ : Bool = true) -> Unit {
     self.hits_place_due = true
   }
   let n = self.nodes[at]
-  self.touched(at, words=false)
+  // (where it is drawn may move what it holds: all of it read out again, Tree::said_pass; View::drawn_off moves it as it
+  // is read out (Tree::drawn_bounds) though Tree::place finds it where it was)
+  self.touched(at, words=false, state=said, said~)
   if !n.place_due() {
     n.set_place_due(true)
     self.places_due.push(at)
@@ -5275,10 +5280,12 @@ fn Tree::bound_marked(self : Tree, at : Int, phase : Phase, moves_hits~ : Bool =
   match phase {
     .Layout => self.layout_marked_at(at)
     .Paint => self.look_marked_at(at)
-    .Place => self.place_marked_at(at, hits=moves_hits)
+    // (one that moves no hit moves nothing read out: how opaque, its ground's shape, its lens)
+    .Place => self.place_marked_at(at, hits=moves_hits, said=moves_hits)
     .Both => {
+      // (its words among them: what names it and what holds it)
       self.layout_marked_at(at)
-      self.look_marked_at(at)
+      self.look_marked_at(at, words=true)
     }
     Phase::Said => {
       // (what it is, whether it is hidden: it read out again, and what holds it, as it may come or go from what is read
@@ -13712,7 +13719,7 @@ fn View::take_in(self : View, v : View) -> Unit {
   }
   self.tree.layout_marked_at(v.at)
   self.tree.place_marked_at(v.at)
-  self.tree.touched(v.at, kids=true)
+  self.tree.touched(v.at, kids=true, state=true)
   self.tree.said_marked(self.at, holds=true)
   self.tree.modals_told(within=v.at)
 }
@@ -15114,7 +15121,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   }
   said.set(said.untracked() + 1)
   tree.layout_marked_at(v.at)
-  tree.look_marked_at(v.at)
+  tree.look_marked_at(v.at, words=true, state=true)
   if to >= 1.0 {
     // (there as its way, as long as a Move as far as it is laid out first, ends: Style's come_ends)
     signals::after_flush(fn() {
@@ -15613,7 +15620,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   }
   m.prop_stop(Comes.ord())
   tree.layout_marked_at(v.at)
-  tree.look_marked_at(v.at)
+  tree.look_marked_at(v.at, words=true, state=true)
 }
 
 ///|
@@ -19104,6 +19111,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   px == n.lpx &&
   py == n.lpy &&
   n.parent >= 0
+  let (n_lx, n_ly, n_ls, n_lpx, n_lpy) = (n.lx, n.ly, n.ls, n.lpx, n.lpy)
   n.set_placed(true)
   n.lx = x
   n.ly = y
@@ -19116,7 +19124,15 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.lpy = py
   if went || sized {
     self.places_rev = self.places_rev + 1
-    self.marked_up(at, true, came, came, came, false, drawn_self=!pure_place_shift)
+    // (where it is read out: moved (not only fainter), what it holds read out again where it is drawn; only bigger, it
+    // alone; only fainter, nothing read out)
+    let moved = came ||
+    x != n_lx ||
+    y != n_ly ||
+    s != n_ls ||
+    px != n_lpx ||
+    py != n_lpy
+    self.marked_up(at, true, came, moved, came, false, drawn_self=!pure_place_shift, said=moved || sized)
   }
   if went {
     self.work.composed = self.work.composed + 1
@@ -19137,7 +19153,13 @@ fn Tree::made_again(self : Tree, at : Int) -> Unit {
 fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit {
   let n = self.nodes[at]
   if !already_touched {
-    self.touched(at)
+    // (made for the first time: its words now among what names what holds it, Tree::words_within; made again, drawn
+    // alone: what changed of it marked as it changed, Tree::look_marked_at, Tree::place)
+    if n.content_ready() {
+      self.touched(at, words=false, said=false)
+    } else {
+      self.touched(at)
+    }
   }
   n.set_look_due(false)
   let id = n.draw_id
@@ -19513,9 +19535,11 @@ pub fn Tree::take_scrolled_nodes(self : Tree) -> Array[NodeId] {
 /// Node `at` changed how it is drawn in its place (its content, where it is in what holds it, how opaque or big, what
 /// it holds: one come, gone, moved among them): it and each that holds it marked with the count of changes now, what
 /// is drawn of each no longer what it was (Tree::drawn_rev). And what is read out of it marked so (Tree::said_marked):
-/// where it is alone (`words` false: moved or faded), else its words or what it holds too.
-fn Tree::touched(self : Tree, at : Int, words~ : Bool = true, state~ : Bool = false, kids~ : Bool = false) -> Unit {
-  self.marked_up(at, true, words, state, kids, false)
+/// where it is alone (`words` false: bigger), its words too, and where `state` (moved: where what it holds is drawn),
+/// all it holds. `said` false (and none of the rest): how it is drawn alone (its ground, edge, corners, ink), nothing
+/// of what is read out of it (no SaidEntry's field), what is read out of the tree gone through no further for it.
+fn Tree::touched(self : Tree, at : Int, words~ : Bool = true, state~ : Bool = false, kids~ : Bool = false, said~ : Bool = true) -> Unit {
+  self.marked_up(at, true, words, state, kids, false, said~)
 }
 
 ///|
@@ -19532,13 +19556,33 @@ fn Tree::said_marked(self : Tree, at : Int, words~ : Bool = true, state~ : Bool 
 /// Node `at` and each that holds it marked as Tree::touched (`drawn`) and Tree::said_marked say, in one way up: no
 /// further than one marked so already with these counts (each that holds one marked is: what marks one marks all
 /// above it, and a node never moves to another holder). `drawn_self` false: `at` itself not marked drawn otherwise (moved
-/// alone, Tree::place), each that holds it is.
-fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bool, kids : Bool, holds : Bool, drawn_self~ : Bool = true) -> Unit {
+/// alone, Tree::place), each that holds it is. `state` alone marks `at` as itself changed (Node's own_rev: all it holds
+/// read out again where it is drawn, Tree::said_pass); `said` false with none of `words`, `state`, `kids`, `holds`:
+/// drawn alone, nothing of what is read out marked (a pass after it goes through nothing for it).
+fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bool, kids : Bool, holds : Bool, drawn_self~ : Bool = true, said~ : Bool = true) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
   let r = self.drawn_revs
+  if !said && !words && !state && !kids && !holds {
+    // (how it is drawn alone: each that holds it drawn otherwise, no further than one marked so already)
+    guard drawn else { return }
+    let mut i = at
+    while i >= 0 && i < self.nodes.length() {
+      let n = self.nodes[i]
+      if i != at || drawn_self {
+        if n.drawn_rev() == r {
+          break
+        }
+        n.set_drawn_rev(r)
+      }
+      i = n.parent
+    }
+    return
+  }
   let sr = self.said_revs
   let me = self.nodes[at]
-  me.set_own_rev(sr)
+  if state {
+    me.set_own_rev(sr)
+  }
   // (`at` itself left as drawn where `drawn_self` is false: the way up never stops at it, each that holds it marked)
   let skip_me = drawn && !drawn_self
   // (the nearest that is read out, or the root, marked as what of it is read out changed: none yet where none is)
@@ -24983,7 +25027,7 @@ fn Tree::flip_in_by(self : Tree, at : Int, f : () -> ((Double, Double, Double, D
     // again all the same)
     if d.1 != was.1 || across.1 != across_was.1 || round != round_was {
       tree.places_rev = tree.places_rev + 1
-      tree.touched(at, words=false)
+      tree.touched(at, words=false, said=false)
       tree.composed.push(NodeId::{ at: at, gen: tree.nodes[at].gen })
     }
   })

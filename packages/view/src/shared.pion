@@ -982,7 +982,7 @@ pub fn View::flight_mark(self : View, loc~ : String = "") -> View {
   ignore(loc)
   guard self.live() is Some(n) else { return self }
   n.motion_mut().flight_mark = true
-  self.tree.look_marked_at(self.at)
+  self.tree.look_marked_at(self.at, words=true, state=true)
   self
 }
 
@@ -2850,7 +2850,7 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
         self.lift_marked(g.at)
         // (what it is drawn over the rest of drawn again with it)
         if self.alive_id(f.node) {
-          self.touched(f.node.at)
+          self.touched(f.node.at, state=true)
         }
       }
       Option::None => ()
@@ -2867,7 +2867,7 @@ fn Tree::kids_marked(self : Tree, at : Int) -> Unit {
     let m = self.nodes[k]
     guard m.live else { continue }
     self.composed.push(NodeId::{ at: k, gen: m.gen })
-    self.look_marked_at(k)
+    self.look_marked_at(k, words=true, state=true)
     for c in m.kids() {
       walk.push(c)
     }
@@ -2888,7 +2888,7 @@ fn Tree::held_a(self : Tree, h : Int) -> Double {
 /// Node `at` on a flight's way moved along it: drawn again (its content as big as it is drawn there), composed again.
 fn Tree::lift_marked(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  self.look_marked_at(at)
+  self.look_marked_at(at, words=true, state=true)
   self.fillers_marked(at)
   self.composed.push(NodeId::{ at: at, gen: n.gen })
   self.places_rev = self.places_rev + 1
@@ -2977,7 +2977,7 @@ fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> U
     c.ly.abs() < 0.5 &&
     (c.lw - lw).abs() < 0.5 &&
     (c.lh - lh).abs() < 0.5 {
-      self.look_marked_at(k)
+      self.look_marked_at(k, words=true, state=true)
       self.fillers_marked_in(k, lw, lh)
     }
   }
@@ -3000,7 +3000,7 @@ fn Tree::flight_over(self : Tree, f : Flying) -> Unit {
     self.flight_told(f.node.at)
     if self.nodes[f.node.at].motion.owned { self.nodes[f.node.at].motion.lift = Option::None }
     self.places_rev = self.places_rev + 1
-    self.look_marked_at(f.node.at)
+    self.look_marked_at(f.node.at, words=true, state=true)
     if !was_box {
       self.fillers_marked(f.node.at)
     }

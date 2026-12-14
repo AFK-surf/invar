@@ -1,0 +1,149 @@
+// What is read out of a 3,000-node tree (Tree::said_pass, pionc bench, stripped from every other build): a frame where
+// one row's ground changes as the pointer comes into it, then the pass after it; and a whole pass.
+
+import "signals"
+
+///|
+struct SaidBenchRow {
+  ground : signals::Signal[Int64]
+  ink : signals::Signal[Int64]
+  alpha : signals::Signal[Double]
+}
+
+///|
+/// 30 sections read out as groups named by what they hold, each of 50 rows read out as buttons holding their words:
+/// 3,000 nodes and more.
+fn said_bench_doc(sections : Int, per : Int, list_ground? : signals::Signal[Int64]) -> (Tree, Array[SaidBenchRow]) {
+  let rows : Array[SaidBenchRow] = []
+  for _i in 0..<(sections * per) {
+    rows.push(SaidBenchRow::{ ground: signals::signal(0x202020FFL), ink: signals::signal(0xEEEEEEFFL), alpha: signals::signal(1.0) })
+  }
+  let tree = Tree::new(fn(root : View) {
+    root.width(Is(Some(1280.0))).height(Is(Some(4000.0)))
+    let _ = root.box(fn(col : View) {
+      match list_ground {
+        Some(g) => col.ground(By(fn() { g.get() })) |> ignore
+        None => ()
+      }
+      for s in 0..<sections {
+        let _ = col.box(fn(sec : View) {
+          sec.row(Is(true)).gap(Is(2.0)).wraps(Is(Some(2.0)))
+          sec.says(Is(Some(said(Role::Group))))
+          for k in 0..<per {
+            let r = rows[s * per + k]
+            let _ = sec.box(fn(b : View) {
+              b.pad(Is(2.0))
+              b.says(Is(Some(said(Role::Button))))
+              b.on_press(fn() { () })
+              b.ground(By(fn() { r.ground.get() }))
+              b.alpha(By(fn() { r.alpha.get() }))
+              let _ = b.box(fn(w : View) {
+                w.ink(By(fn() { r.ink.get() }))
+                let _ = w.words(Is("row " + (s * per + k).to_string()))
+              })
+            })
+          }
+        })
+      }
+    })
+  })
+  tree.frame(1280.0, 4000.0, now=0.0)
+  (tree, rows)
+}
+
+///|
+fn said_bench_known(_id : NodeId) -> Bool {
+  true
+}
+
+///|
+fn said_bench_hosted(_id : NodeId) -> String {
+  ""
+}
+
+///|
+bench "said_pass 3000 nodes after a row's ground changed" {
+  let (tree, rows) = said_bench_doc(30, 50)
+  let r = rows[777]
+  let _ = tree.said_pass(said_bench_known, said_bench_hosted, whole=true)
+  let mut now = 16.0
+  let mut on = false
+  bench_loop {
+    on = !on
+    r.ground.set(if on { 0x3A3A3AFFL } else { 0x202020FFL })
+    tree.frame(1280.0, 4000.0, now=now)
+    now = now + 16.0
+    black_box(tree.said_pass(said_bench_known, said_bench_hosted).entries.length())
+  }
+  tree.dispose()
+}
+
+///|
+bench "said_pass 3000 nodes after a row's words ink and alpha changed" {
+  let (tree, rows) = said_bench_doc(30, 50)
+  let r = rows[777]
+  let _ = tree.said_pass(said_bench_known, said_bench_hosted, whole=true)
+  let mut now = 16.0
+  let mut on = false
+  bench_loop {
+    on = !on
+    r.ink.set(if on { 0xFF0000FFL } else { 0xEEEEEEFFL })
+    r.alpha.set(if on { 0.6 } else { 1.0 })
+    tree.frame(1280.0, 4000.0, now=now)
+    now = now + 16.0
+    black_box(tree.said_pass(said_bench_known, said_bench_hosted).entries.length())
+  }
+  tree.dispose()
+}
+
+///|
+bench "said_pass 3000 nodes whole" {
+  let (tree, _) = said_bench_doc(30, 50)
+  bench_loop {
+    black_box(tree.said_pass(said_bench_known, said_bench_hosted, whole=true).entries.length())
+  }
+  tree.dispose()
+}
+
+///|
+bench "said_pass 3000 nodes nothing changed" {
+  let (tree, _) = said_bench_doc(30, 50)
+  let _ = tree.said_pass(said_bench_known, said_bench_hosted, whole=true)
+  bench_loop {
+    black_box(tree.said_pass(said_bench_known, said_bench_hosted).entries.length())
+  }
+  tree.dispose()
+}
+
+///|
+bench "said_pass 3000 nodes after the list's own ground changed" {
+  let list_ground = signals::signal(0x101010FFL)
+  let (tree, _) = said_bench_doc(30, 50, list_ground~)
+  let _ = tree.said_pass(said_bench_known, said_bench_hosted, whole=true)
+  let mut now = 16.0
+  let mut on = false
+  bench_loop {
+    on = !on
+    list_ground.set(if on { 0x181818FFL } else { 0x101010FFL })
+    tree.frame(1280.0, 4000.0, now=now)
+    now = now + 16.0
+    black_box(tree.said_pass(said_bench_known, said_bench_hosted).entries.length())
+  }
+  tree.dispose()
+}
+
+///|
+bench "said_pass 3000 nodes frame alone after the list's own ground changed" {
+  let list_ground = signals::signal(0x101010FFL)
+  let (tree, _) = said_bench_doc(30, 50, list_ground~)
+  let _ = tree.said_pass(said_bench_known, said_bench_hosted, whole=true)
+  let mut now = 16.0
+  let mut on = false
+  bench_loop {
+    on = !on
+    list_ground.set(if on { 0x181818FFL } else { 0x101010FFL })
+    black_box(tree.frame(1280.0, 4000.0, now=now))
+    now = now + 16.0
+  }
+  tree.dispose()
+}
