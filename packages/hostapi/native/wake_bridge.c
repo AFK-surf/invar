@@ -1,5 +1,6 @@
 // Lock-free, zero-RC, cross-OS-thread native bridges for invar/hostapi
-// (runloop wake, host log, host-held picked file read/release, and the system's idle seconds).
+// (runloop wake, host log, host-held picked file read/release, the system's idle seconds, and text shaped off the
+// app's thread).
 // Compatible with C11 (Clang/GCC on macOS, iOS, Linux, Android) and MSVC (Windows).
 #include <limits.h>
 #include <stddef.h>
@@ -13,6 +14,9 @@ typedef int (*invar_hostapi_pk_read_fn)(
     int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
 typedef void (*invar_hostapi_pk_release_fn)(int32_t file);
 typedef double (*invar_hostapi_idle_fn)(void);
+// (text shaped off the app's thread, hostapi::shape_detached: UTF-8 in, clusters out, -1 for a generation gone)
+typedef int32_t (*invar_hostapi_shape_fn)(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                          double *out, int32_t out_cap, int32_t expected_gen);
 
 // (a reading of the seconds since the system's last input: a finite non-negative number, else -1)
 static double idle_said(double s) { return (s == s && s >= 0.0 && s < 1e300) ? s : -1.0; }
@@ -25,6 +29,14 @@ static void *volatile g_native_log_fn = NULL;
 static void *volatile g_native_pk_read_fn = NULL;
 static void *volatile g_native_pk_release_fn = NULL;
 static void *volatile g_native_idle_fn = NULL;
+static void *volatile g_native_shape_fn = NULL;
+static volatile LONG g_test_shape_gen = 0;
+static volatile LONG64 g_test_shape_hits = 0;
+static int32_t test_shape_gen(void) { return (int32_t)InterlockedCompareExchange(&g_test_shape_gen, 0, 0); }
+static void test_shape_gen_set(int32_t g) { InterlockedExchange(&g_test_shape_gen, (LONG)g); }
+static void test_shape_hit(void) { InterlockedIncrement64(&g_test_shape_hits); }
+static int64_t test_shape_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_shape_hits, 0, 0); }
+static void test_shape_hits_reset(void) { InterlockedExchange64(&g_test_shape_hits, 0); }
 
 static volatile LONG64 g_test_wake_hits = 0;
 static volatile LONG64 g_test_log_hits = 0;
@@ -143,6 +155,22 @@ double invar_hostapi_call_native_idle(void) {
   return idle_said(fn());
 }
 
+void invar_hostapi_set_native_shape(void *fn_ptr) {
+  InterlockedExchangePointer(&g_native_shape_fn, fn_ptr);
+}
+
+void *invar_hostapi_get_native_shape(void) {
+  return InterlockedCompareExchangePointer(&g_native_shape_fn, NULL, NULL);
+}
+
+int32_t invar_hostapi_call_native_shape(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t out_cap, int32_t expected_gen) {
+  void *p = InterlockedCompareExchangePointer(&g_native_shape_fn, NULL, NULL);
+  if (!p || !out || out_cap < 4) return -1;
+  invar_hostapi_shape_fn fn = (invar_hostapi_shape_fn)(uintptr_t)p;
+  return fn(utf8, len, size, weight, style, out, out_cap, expected_gen);
+}
+
 void invar_hostapi_test_wake_cb(void) { InterlockedIncrement64(&g_test_wake_hits); }
 void *invar_hostapi_test_wake_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_wake_cb; }
 int64_t invar_hostapi_test_wake_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_wake_hits, 0, 0); }
@@ -202,6 +230,14 @@ static _Atomic(uintptr_t) g_native_log_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_read_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_release_fn = 0;
 static _Atomic(uintptr_t) g_native_idle_fn = 0;
+static _Atomic(uintptr_t) g_native_shape_fn = 0;
+static _Atomic(int32_t) g_test_shape_gen = 0;
+static _Atomic(int64_t) g_test_shape_hits = 0;
+static int32_t test_shape_gen(void) { return atomic_load_explicit(&g_test_shape_gen, memory_order_acquire); }
+static void test_shape_gen_set(int32_t g) { atomic_store_explicit(&g_test_shape_gen, g, memory_order_release); }
+static void test_shape_hit(void) { atomic_fetch_add_explicit(&g_test_shape_hits, 1, memory_order_acq_rel); }
+static int64_t test_shape_hits(void) { return atomic_load_explicit(&g_test_shape_hits, memory_order_acquire); }
+static void test_shape_hits_reset(void) { atomic_store_explicit(&g_test_shape_hits, 0, memory_order_release); }
 
 static _Atomic(int64_t) g_test_wake_hits = 0;
 static _Atomic(int64_t) g_test_log_hits = 0;
@@ -320,6 +356,22 @@ double invar_hostapi_call_native_idle(void) {
   return idle_said(fn());
 }
 
+void invar_hostapi_set_native_shape(void *fn_ptr) {
+  atomic_store_explicit(&g_native_shape_fn, (uintptr_t)fn_ptr, memory_order_release);
+}
+
+void *invar_hostapi_get_native_shape(void) {
+  return (void *)atomic_load_explicit(&g_native_shape_fn, memory_order_acquire);
+}
+
+int32_t invar_hostapi_call_native_shape(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t out_cap, int32_t expected_gen) {
+  uintptr_t p = atomic_load_explicit(&g_native_shape_fn, memory_order_acquire);
+  if (p == 0 || !out || out_cap < 4) return -1;
+  invar_hostapi_shape_fn fn = (invar_hostapi_shape_fn)p;
+  return fn(utf8, len, size, weight, style, out, out_cap, expected_gen);
+}
+
 void invar_hostapi_test_wake_cb(void) {
   atomic_fetch_add_explicit(&g_test_wake_hits, 1, memory_order_acq_rel);
 }
@@ -391,6 +443,43 @@ static double invar_hostapi_test_idle_cb(void) { return 42.5; }
 static double invar_hostapi_test_idle_bad_cb(void) { return -3.0; }
 void *invar_hostapi_test_idle_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_idle_cb; }
 void *invar_hostapi_test_idle_bad_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_idle_bad_cb; }
+
+// (a test shaper for hostapi_test.pion and threads' stress tests: a cluster a code point, its start and length in UTF-16
+// units, half an em wide below U+2E80 and a whole em from there, a blank's or a line end's key -1, else its code
+// point; -1 where `expected_gen` is not the generation the test set, as a host's glyphs moved on)
+static int32_t invar_hostapi_test_shape_cb(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                           double *out, int32_t out_cap, int32_t expected_gen) {
+  (void)weight;
+  (void)style;
+  test_shape_hit();
+  if (expected_gen != test_shape_gen()) return -1;
+  int32_t cap = out_cap / 4, k = 0, u16 = 0;
+  int64_t i = 0;
+  while (i < len && k < cap) {
+    unsigned char c = (unsigned char)utf8[i];
+    uint32_t cp;
+    int n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    if (i + n > len) n = (int)(len - i);
+    cp = n == 1 ? c : n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
+    for (int j = 1; j < n; j++) cp = (cp << 6) | ((unsigned char)utf8[i + j] & 0x3Fu);
+    int units = cp >= 0x10000 ? 2 : 1;
+    out[k * 4] = (double)u16;
+    out[k * 4 + 1] = (double)units;
+    out[k * 4 + 2] = cp == 10 ? 0.0 : cp < 0x2E80 ? size * 0.5 : size;
+    out[k * 4 + 3] = (cp == 10 || cp == 32) ? -1.0 : (double)cp;
+    u16 += units;
+    i += n;
+    k++;
+  }
+  return k;
+}
+void *invar_hostapi_test_shape_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_shape_cb; }
+void invar_hostapi_test_shape_set_gen(int32_t g) { test_shape_gen_set(g); }
+int64_t invar_hostapi_test_shape_hits(void) { return test_shape_hits(); }
+void invar_hostapi_test_shape_reset(void) {
+  test_shape_hits_reset();
+  test_shape_gen_set(0);
+}
 
 // hostapi::process_env: the program's own environment, read here rather than through the language runtime. The value's
 // bytes go to out[0..cap) and its length is returned (more than cap: nothing written, ask again with that much);

@@ -2351,3 +2351,18 @@ double mb_host_word_at(moonbit_string_t text, int32_t off) {
   pthread_mutex_unlock(&word_tok_mu);
   return out;
 }
+
+
+// Text shaped off the UI thread (hostapi::shape_detached): not on this host yet (shaped on the UI thread alone).
+int32_t mb_host_shape_detached_able(void) { return 0; }
+int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
+                               int32_t out_cap, int32_t expected_gen) {
+  (void)text;
+  (void)size;
+  (void)weight;
+  (void)style;
+  (void)out;
+  (void)out_cap;
+  (void)expected_gen;
+  return -1;
+}

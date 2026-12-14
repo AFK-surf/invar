@@ -1,0 +1,826 @@
+import "causal"
+import "collections"
+import "hostapi"
+import "text"
+import "utf16"
+import "view"
+
+// Paragraphs laid out ahead of their rows (a long list's history scrolled into, a chat's messages coming in): the host
+// shapes their words off the frames' thread, where it can (@hostapi.shape_detached: a ui::Worker's, never touching the
+// frames' state), and the frames' thread then lays them out between frames (RichPrewarmer::drain, within a budget),
+// their shapes found where layout_rich asks the host for them (h_shape: prewarm_shapes, each taken once) and their
+// glyphs handed to the host to draw ahead (glyphs_ahead). A row coming into view finds its paragraph in rich_kept: no
+// shaping, no line breaking and no bidi as it comes, and its glyphs drawn or being drawn.
+//
+// What goes to the worker is plain values (RichPrewarmReq: words, size, weight, style) and what comes back is too
+// (RichPrewarmAns), each batch with the glyph generation it was asked in: an answer of a generation gone (the host's
+// faces, scale or atlas changed: text_cache.generation), of a batch cancelled (cancel_pending) or of a scale or line
+// way changed is dropped whole, never kept; what was shaped ahead and not asked for is let go with the shapes
+// (clear_shapes) or at prewarm_shapes_most.
+
+///|
+/// A shape answered off the frames' thread, kept for h_shape to take once: its clusters (4 doubles each, as
+/// @hostapi.shape writes them) in glyph generation `gen` and faces generation `face_gen` (prewarm_face_gen), answered
+/// to batch `seq` of the RichPrewarmer numbered `owner`.
+struct PrewarmShape {
+  gen : Int
+  face_gen : Int
+  owner : Int
+  seq : Int
+  n : Int
+  data : ImmArray[Double]
+}
+
+///|
+/// The longest words (UTF-8 bytes) shaped ahead: longer ones are shaped as they are asked, as ever (no huge buffer made
+/// off the thread, no cluster count past an Int).
+let prewarm_text_most : Int = 32768
+
+///|
+/// Keeps `p` for h_shape under `key`, letting go of the oldest kept first where prewarm_shapes_most are.
+fn prewarm_shape_put(key : String, p : PrewarmShape) -> Unit {
+  if !prewarm_shapes.contains(key) {
+    while prewarm_shapes.length() >= prewarm_shapes_most {
+      let it = collections::ordered_map_iter_lazy(prewarm_shapes)
+      match (it.next)() {
+        Some((oldest, _)) => prewarm_shapes.remove(oldest)
+        None => break
+      }
+    }
+  }
+  prewarm_shapes.set(key, p)
+}
+
+///|
+fn prewarm_key(text : String, size : Double, weight : Int, style : Int) -> String {
+  "\{size.reinterpret_as_int64()}\u{1}\{weight}\u{1}\{style}\u{1}" + text
+}
+
+///|
+/// What was shaped ahead of `text` (in `size`, `weight`, `style`) in the generation shaped in now: written to `out` as
+/// the host writes it, its clusters' count returned, and let go (shape keeps what it makes of it). One of a generation
+/// gone is let go and none returned.
+fn prewarm_shape_take(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Option[Int] {
+  let key = prewarm_key(text, size, weight, style)
+  match prewarm_shapes.get(key) {
+    Some(p) => {
+      prewarm_shapes.remove(key)
+      if p.gen != text_cache.generation || p.face_gen != prewarm_face_gen.v || p.n < 0 {
+        return None
+      }
+      let n = imin(p.n, out.length() / 4)
+      for i in 0..<(n * 4) {
+        out[i] = p.data[i]
+      }
+      prewarm_shape_hits.v = prewarm_shape_hits.v + 1
+      Some(n)
+    }
+    Option::None => None
+  }
+}
+
+///|
+/// How many shapes h_shape took of what was shaped ahead (in all, since a Tester began).
+pub fn prewarm_shapes_taken() -> Int {
+  prewarm_shape_hits.v
+}
+
+///|
+/// How many shapes are kept shaped ahead and not taken yet.
+pub fn prewarm_shapes_kept() -> Int {
+  prewarm_shapes.length()
+}
+
+///|
+/// A paragraph to lay out ahead, as the node that will show it lays it out (`Ctx::rich`, a view's words in runs): its
+/// runs, size and weight, line (0: its font's own), trim, wrap, code's ground and scale, letter spacing, most lines,
+/// faces (style bits: hostapi::style_*), the CJK companions, whether it reads right to left, and the width it is laid
+/// out in (`max_w`). What tells one paragraph's layout from another's (rich_geom_eq): what does not (colours, links)
+/// is not asked for.
+pub struct RichPrewarmSpec {
+  runs : Array[text::Run]
+  size : Double
+  weight : Int
+  line : Double
+  trim : Bool
+  wrap : Bool
+  code_bg : Int64
+  code_scale : Double
+  spacing : Double
+  max_lines : Int
+  faces : Int
+  cjk_override : Option[view::CjkOverride]
+  code_cjk_override : Option[view::CjkOverride]
+  rtl : Bool
+  max_w : Double
+}
+
+///|
+/// A paragraph to lay out ahead in `max_w` (the defaults: Ctx::rich's).
+pub fn RichPrewarmSpec::new(
+  runs : Array[text::Run],
+  max_w~ : Double,
+  size~ : Double = 15.0,
+  weight~ : Int = 400,
+  line~ : Double = 0.0,
+  trim~ : Bool = false,
+  wrap~ : Bool = true,
+  code_bg~ : Int64 = 0x7676801FL,
+  code_scale~ : Double = 0.9,
+  spacing~ : Double = 0.0,
+  max_lines~ : Int = 0,
+  faces~ : Int = 0,
+  cjk_override~ : Option[view::CjkOverride] = Option::None,
+  code_cjk_override~ : Option[view::CjkOverride] = Option::None,
+  rtl~ : Bool = false,
+) -> RichPrewarmSpec {
+  RichPrewarmSpec::{
+    runs: runs.copy(),
+    size,
+    weight,
+    line,
+    trim,
+    wrap,
+    code_bg,
+    code_scale,
+    spacing,
+    max_lines,
+    faces,
+    cjk_override,
+    code_cjk_override,
+    rtl,
+    max_w,
+  }
+}
+
+///|
+/// The paragraph as layout_rich lays it out (what is not geometry: Ctx::rich's defaults).
+fn RichPrewarmSpec::rich(self : RichPrewarmSpec) -> Rich {
+  Rich::{
+    runs: self.runs,
+    size: self.size,
+    weight: self.weight,
+    color: 0x1D1D1FFFL,
+    line: self.line,
+    trim: self.trim,
+    wrap: self.wrap,
+    link_color: 0x0A84FFFFL,
+    pressed_bg: 0x0A84FF29L,
+    code_color: 0L,
+    code_bg: self.code_bg,
+    code_scale: self.code_scale,
+    spacing: self.spacing,
+    base: 0,
+    select: false,
+    max_lines: self.max_lines,
+    faces: self.faces,
+    shaped_in: words_shaped_in.untracked(),
+    cjk_override: self.cjk_override,
+    code_cjk_override: self.code_cjk_override,
+    rtl: self.rtl,
+  }
+}
+
+///|
+/// A shape asked of the host off the frames' thread (@hostapi.shape's arguments): plain values, `Send`.
+pub struct RichPrewarmReq {
+  text : String
+  size : Double
+  weight : Int
+  style : Int
+}
+
+///|
+/// The host's answer to a RichPrewarmReq: its clusters' count (-1: none, the shape of a generation gone) and the
+/// clusters (4 doubles each).
+pub struct RichPrewarmAns {
+  n : Int
+  data : ImmArray[Double]
+}
+
+///|
+/// What a RichPrewarmer's worker is asked: batch `seq`'s shapes in glyph generation `gen`.
+pub enum RichPrewarmCmd {
+  Shape(Int, Int, ImmArray[RichPrewarmReq])
+}
+
+///|
+/// What a RichPrewarmer's worker answers: batch `seq` in generation `gen`, an answer for each shape asked, in order
+/// (fewer: the batch was cancelled as it was shaped).
+pub enum RichPrewarmEv {
+  Shaped(Int, Int, ImmArray[RichPrewarmAns])
+}
+
+///|
+/// The shapes of a batch asked off the frames' thread (`Send`-clean: hostapi::shape_detached only), the batch given up
+/// as soon as it is cancelled (`floor` moved past it: cancel_pending).
+fn rich_prewarm_shape(floor : AtomicInt, cmd : RichPrewarmCmd, emit : (RichPrewarmEv) -> Unit) -> Unit {
+  match cmd {
+    RichPrewarmCmd::Shape(seq, gen, reqs) => {
+      let answers : Array[RichPrewarmAns] = Array::with_capacity(reqs.length())
+      for q in reqs {
+        if seq < floor.load() {
+          break
+        }
+        if q.text.length() > prewarm_text_most {
+          answers.push(RichPrewarmAns::{ n: -1, data: ImmArray::new() })
+          continue
+        }
+        // (no more clusters than the words' UTF-16 units, no more of those than their UTF-8 bytes)
+        let out = FixedArray::make(4 * (q.text.length() + 1), 0.0)
+        let k = hostapi::shape_detached(q.text, q.size, q.weight, q.style, out, gen)
+        if k < 0 {
+          answers.push(RichPrewarmAns::{ n: -1, data: ImmArray::new() })
+        } else {
+          let data : Array[Double] = Array::with_capacity(k * 4)
+          for i in 0..<(k * 4) {
+            data.push(out[i])
+          }
+          answers.push(RichPrewarmAns::{ n: k, data: data.to_imm() })
+        }
+      }
+      if seq >= floor.load() {
+        emit(RichPrewarmEv::Shaped(seq, gen, answers.to_imm()))
+      }
+    }
+  }
+}
+
+///|
+/// A batch asked and not answered yet: the paragraphs and the shapes asked for them, and what they were laid out in.
+struct RichPrewarmBatch {
+  gen : Int
+  face_gen : Int
+  sc : Double
+  web : Bool
+  specs : Array[RichPrewarmSpec]
+  reqs : ImmArray[RichPrewarmReq]
+}
+
+///|
+/// A batch's paragraphs answered and waiting for drain to lay them out (the batch's own array, handed over whole, and
+/// how far drain is through it), with what the batch was asked in.
+struct RichPrewarmReady {
+  specs : Array[RichPrewarmSpec]
+  mut spec_at : Int
+  gen : Int
+  face_gen : Int
+  sc : Double
+  web : Bool
+}
+
+///|
+/// What a RichPrewarmer did (counted as the frames' thread sees it).
+pub struct RichPrewarmStats {
+  /// paragraphs given (submit)
+  pub mut submitted : Int
+  /// of them, laid out already as asked (rich_kept): left alone
+  pub mut already_kept : Int
+  /// shapes asked off the frames' thread
+  pub mut shapes_asked : Int
+  /// of them, answered and kept for h_shape
+  pub mut shapes_kept : Int
+  /// answers dropped: of a generation gone, cancelled, or failed
+  pub mut shapes_dropped : Int
+  /// paragraphs laid out (drain)
+  pub mut laid : Int
+  /// paragraphs dropped before they were laid out: their generation, scale or line way gone, or cancelled
+  pub mut dropped : Int
+  /// batches given while the host shapes nothing off its UI thread: not asked
+  pub mut unable : Int
+}
+
+///|
+/// Paragraphs laid out ahead of the rows that will show them (see the top of rich_prewarm.pion): `submit` them on the
+/// frames' thread, its worker shapes their words off it, `drain` (bound before each frame with `bind_in`, or called)
+/// lays them out within a budget into rich_kept and hands their glyphs to the host to draw ahead. `cancel_pending`
+/// drops every batch not laid out yet (another conversation shown: its rows no longer coming); `close` ends the
+/// worker. Made as a ui::Worker is: `pair()` with its RichPrewarmCtx run on a thread of the app's (`run`), or
+/// `new_inline()` for wasm32 and Testers (shaped as it is asked, on the frames' thread).
+pub struct RichPrewarmer {
+  id : Int
+  worker : Worker[RichPrewarmCmd, RichPrewarmEv]
+  floor : AtomicInt
+  mut next_seq : Int
+  pending : collections::OrderedMap[Int, RichPrewarmBatch]
+  // (what the worker answered, taken from it as drain begins and kept a piece at a time within drain's budget)
+  inbox : Array[Array[(causal::CauseId, RichPrewarmEv)]]
+  mut inbox_at : Int
+  mut event_at : Int
+  mut answer_at : Int
+  ready : Array[RichPrewarmReady]
+  mut ready_at : Int
+  stats : RichPrewarmStats
+  mut hook_id : Int
+  mut bind_gen : Int
+}
+
+///|
+/// The worker's end of a RichPrewarmer pair: `run` it on a background thread (`Send`).
+pub struct RichPrewarmCtx {
+  ctx : WorkerCtx[RichPrewarmCmd, RichPrewarmEv]
+  floor : AtomicInt
+}
+
+///|
+/// Shapes each batch asked till the RichPrewarmer is closed (a background thread's loop: `spawn(s, fn() { ctx.run() })`).
+pub fn RichPrewarmCtx::run(self : RichPrewarmCtx) -> Unit {
+  let floor = self.floor
+  self.ctx.run_loop(fn(cmd : RichPrewarmCmd, emit : (RichPrewarmEv) -> Unit) -> Unit {
+    rich_prewarm_shape(floor, cmd, emit)
+  })
+}
+
+///|
+fn rich_prewarm_stats_new() -> RichPrewarmStats {
+  RichPrewarmStats::{
+    submitted: 0,
+    already_kept: 0,
+    shapes_asked: 0,
+    shapes_kept: 0,
+    shapes_dropped: 0,
+    laid: 0,
+    dropped: 0,
+    unable: 0,
+  }
+}
+
+///|
+fn rich_prewarmer_of(worker : Worker[RichPrewarmCmd, RichPrewarmEv], floor : AtomicInt) -> RichPrewarmer {
+  RichPrewarmer::{
+    id: prewarmer_ids.fetch_add(1) + 1,
+    worker,
+    floor,
+    next_seq: 1,
+    pending: collections::ordered_map_new(),
+    inbox: [],
+    inbox_at: 0,
+    event_at: 0,
+    answer_at: 0,
+    ready: [],
+    ready_at: 0,
+    stats: rich_prewarm_stats_new(),
+    hook_id: 0,
+    bind_gen: 0,
+  }
+}
+
+///|
+/// A RichPrewarmer and its worker's end, to be run on a thread of the app's (as Worker::pair).
+pub fn RichPrewarmer::pair() -> (RichPrewarmer, RichPrewarmCtx) {
+  let (worker, ctx) : (Worker[RichPrewarmCmd, RichPrewarmEv], WorkerCtx[RichPrewarmCmd, RichPrewarmEv]) = Worker::pair()
+  let floor = AtomicInt::new(0)
+  (rich_prewarmer_of(worker, floor), RichPrewarmCtx::{ ctx, floor })
+}
+
+///|
+/// A RichPrewarmer whose shapes are asked as they are given, on the frames' thread (wasm32, Testers: Worker::inline).
+pub fn RichPrewarmer::new_inline() -> RichPrewarmer {
+  let floor = AtomicInt::new(0)
+  let worker : Worker[RichPrewarmCmd, RichPrewarmEv] = Worker::inline(fn(cmd : RichPrewarmCmd, emit : (RichPrewarmEv) -> Unit) -> Unit {
+    rich_prewarm_shape(floor, cmd, emit)
+  })
+  rich_prewarmer_of(worker, floor)
+}
+
+///|
+/// What it did so far.
+pub fn RichPrewarmer::stats(self : RichPrewarmer) -> RichPrewarmStats {
+  self.stats
+}
+
+///|
+/// Paragraphs given and not yet laid out (their batch asked of the worker, or answered and waiting for drain).
+pub fn RichPrewarmer::pending(self : RichPrewarmer) -> Int {
+  let mut left = 0
+  { let it = collections::ordered_map_iter_lazy(self.pending); while true { match (it.next)() { Some((_, b)) => left = left + b.specs.length(), None => break } } }
+  for i in self.ready_at..<self.ready.length() {
+    let w = self.ready[i]
+    left = left + (w.specs.length() - w.spec_at)
+  }
+  left
+}
+
+///|
+/// Whether paragraph `r` is kept laid out as layout_rich would find it in `max_w` now (rich_kept_of's and
+/// layout_rich's tests, nothing made or moved).
+fn rich_kept_has(r : Rich, max_w : Double) -> Bool {
+  match rich_kept.get(rich_key(r)) {
+    Some(k) if k.sc == g().scale && k.web == web_lines.v && k.gen == text_cache.generation && rich_geom_eq(k.r, r) => {
+      for e in k.lays {
+        if !r.wrap || (e.lay.w <= max_w + 0.01 && max_w <= e.made) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// The host shapes `text` would be asked for by shape() now (in `size`, `weight`, `style`, letter spacing `spacing`,
+/// companion `ov`, read right to left `rtl`), pushed to `out` where it has not shaped them yet: the words whole, or each
+/// piece of them in its face where a CJK companion sets some of them (the pieces of words of single units alone: others
+/// are shaped as they are asked, as ever). Of what is shaped already (text_cache) nothing.
+fn prewarm_plan_shape(text : String, size : Double, weight : Int, style : Int, spacing : Double, ov : Option[view::CjkOverride], rtl : Bool, out : Array[RichPrewarmReq]) -> Unit {
+  if text.length() == 0 || text.length() > prewarm_text_most {
+    return
+  }
+  // (shape's own: no ligatures with letter spacing; tabular digits dropped where there are none or the face has them)
+  let style = if spacing != 0.0 { style | hostapi::style_no_ligatures } else { style }
+  let style = if (style & hostapi::style_tabular) != 0 && ((style & hostapi::style_mono) != 0 || !has_digit(text)) {
+    style & hostapi::style_tabular.lnot()
+  } else {
+    style
+  }
+  let (cjk_slot, cjk_scale_pct, cjk_weight_off) = match effective_cjk(style, ov) {
+    Some((slot, sc, woff)) => (slot, (sc * 100.0).round().to_int(), woff)
+    Option::None => (0, 100, 0)
+  }
+  if font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl).contains(text) {
+    return
+  }
+  let info = scan_shape_info(text)
+  let flags = (info & 0x1FL).to_int()
+  let simple = (flags & shape_flag_simple) != 0
+  let has_cjk = (flags & shape_flag_cjk) != 0
+  let has_ambig = (flags & shape_flag_ambig) != 0
+  if cjk_slot == 0 || (!has_cjk && !has_ambig) {
+    out.push(RichPrewarmReq::{ text, size, weight, style })
+    return
+  }
+  if !simple || has_ambig {
+    return
+  }
+  let cjk_size = size * (cjk_scale_pct.to_double() / 100.0)
+  let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
+  let cjk_style = (style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
+  let segs : Array[(Int, Int, Bool)] = []
+  unit_cjk_segs(text, segs)
+  if segs.length() == 1 {
+    if segs[0].2 {
+      out.push(RichPrewarmReq::{ text, size: cjk_size, weight: cjk_weight, style: cjk_style })
+    } else {
+      out.push(RichPrewarmReq::{ text, size, weight, style })
+    }
+    return
+  }
+  let space_prose = (style & hostapi::style_mono) == 0 &&
+  hostapi::face_of_style(style) != hostapi::face_code &&
+  spaced_now() != hostapi::words_spaced_none
+  let keep_stops = space_prose && cjk_autospace_on.v
+  let n = utf16::len(text)
+  for seg in segs {
+    let (sa, sb, is_c) = seg
+    let extra = if is_c && keep_stops && sb < n && utf16::code_unit_at(text, sb - 1) == 0x3002 {
+      stop_context_units(text, sb)
+    } else {
+      0
+    }
+    let sub = utf16::substr(text, start=sa, end=sb + extra)
+    if is_c {
+      out.push(RichPrewarmReq::{ text: sub, size: cjk_size, weight: cjk_weight, style: cjk_style })
+    } else {
+      out.push(RichPrewarmReq::{ text: sub, size, weight, style })
+    }
+  }
+}
+
+///|
+/// The host shapes rich_prep asks for paragraph `r` (its runs, or a batch of code runs, each as rich_prep shapes it).
+fn prewarm_plan_rich(r : Rich, out : Array[RichPrewarmReq]) -> Unit {
+  if r.runs.length() == 1 && r.runs[0].drawing is Option::None {
+    let run = r.runs[0]
+    let style = r.run_style(run)
+    prewarm_plan_shape(run.text, r.run_size(run), r.run_weight(run), style, r.spacing, r.run_cjk_override(run, style), r.rtl, out)
+    return
+  }
+  let mut k = 0
+  while k < r.runs.length() {
+    let run = r.runs[k]
+    if run.drawing is Some(_) {
+      k = k + 1
+      continue
+    }
+    let size = r.run_size(run)
+    let weight = r.run_weight(run)
+    let style = r.run_style(run)
+    let ov = r.run_cjk_override(run, style)
+    if rich_can_batch_mono(r, run, style) && utf16::len(run.text) <= rich_mono_batch_budget {
+      let k1 = rich_mono_batch_end(r, k, size, weight, style)
+      if k1 - k >= 2 {
+        let sb = StringBuilder()
+        for j in k..<k1 {
+          sb.write_string(r.runs[j].text)
+        }
+        prewarm_plan_shape(sb.to_string(), size, weight, style, r.spacing, ov, false, out)
+        k = k1
+        continue
+      }
+    }
+    let sample = if rich_spaced_run(r, run, style) { rich_stop_context(r, k) } else { run.text }
+    prewarm_plan_shape(sample, size, weight, style, r.spacing, ov, false, out)
+    k = k + 1
+  }
+}
+
+///|
+/// Lays `specs` out ahead (on the frames' thread, where nothing is laid out of them yet): their shapes asked of the
+/// worker as one batch, laid out as `drain` takes their answers. Returns the batch's number (0: nothing asked: each
+/// laid out already, or the host shapes nothing off its UI thread, @hostapi.shape_detached_able, or no frame read its
+/// glyphs' generation yet).
+pub fn RichPrewarmer::submit(self : RichPrewarmer, specs : Array[RichPrewarmSpec]) -> Int {
+  self.stats.submitted = self.stats.submitted + specs.length()
+  let gen = text_cache.generation
+  if !hostapi::shape_detached_able() || gen < 0 || self.worker.closed {
+    self.stats.unable = self.stats.unable + 1
+    return 0
+  }
+  let todo : Array[RichPrewarmSpec] = []
+  let reqs : Array[RichPrewarmReq] = []
+  let asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for spec in specs {
+    let r = spec.rich()
+    if rich_kept_has(r, spec.max_w) {
+      self.stats.already_kept = self.stats.already_kept + 1
+      continue
+    }
+    todo.push(spec)
+    let mine : Array[RichPrewarmReq] = []
+    prewarm_plan_rich(r, mine)
+    for q in mine {
+      let key = prewarm_key(q.text, q.size, q.weight, q.style)
+      if !asked.contains(key) && !prewarm_shapes.contains(key) {
+        asked.set(key, true)
+        reqs.push(q)
+      }
+    }
+  }
+  if todo.is_empty() {
+    return 0
+  }
+  let seq = self.next_seq
+  self.next_seq = seq + 1
+  let imm = reqs.to_imm()
+  self.pending.set(seq, RichPrewarmBatch::{ gen, face_gen: prewarm_face_gen.v, sc: g().scale, web: web_lines.v, specs: todo, reqs: imm })
+  self.stats.shapes_asked = self.stats.shapes_asked + reqs.length()
+  self.worker.send(RichPrewarmCmd::Shape(seq, gen, imm))
+  seq
+}
+
+///|
+/// Every batch given and not laid out yet dropped (another conversation shown): the worker gives up the one it shapes
+/// as soon as it sees it, what it answers of them is dropped, and what was kept of them for h_shape and not taken is let
+/// go (room for the batches given next).
+pub fn RichPrewarmer::cancel_pending(self : RichPrewarmer) -> Unit {
+  self.floor.store(self.next_seq)
+  self.stats.dropped = self.stats.dropped + self.pending()
+  self.pending.clear()
+  self.inbox.clear()
+  self.inbox_at = 0
+  self.event_at = 0
+  self.answer_at = 0
+  self.ready.clear()
+  self.ready_at = 0
+  let floor = self.floor.load()
+  let gone : Array[String] = []
+  { let it = collections::ordered_map_iter_lazy(prewarm_shapes); while true { match (it.next)() { Some((key, p)) => {
+    if p.owner == self.id && p.seq < floor {
+      gone.push(key)
+    }
+  }, None => break } } }
+  for key in gone {
+    prewarm_shapes.remove(key)
+  }
+}
+
+///|
+/// Whether batch `b` (`seq`) was asked in what is laid out in now: not cancelled, the glyphs', faces', scale and line
+/// way the same.
+fn RichPrewarmer::batch_now(self : RichPrewarmer, seq : Int, b : RichPrewarmBatch) -> Bool {
+  seq >= self.floor.load() &&
+  b.gen == text_cache.generation &&
+  b.face_gen == prewarm_face_gen.v &&
+  b.sc == g().scale &&
+  b.web == web_lines.v
+}
+
+///|
+/// The answers taken from the worker kept (for h_shape, where their batch was asked in what is laid out in now), a
+/// piece at a time, till `over` says the budget is spent (looked at every 64 shapes). Returns false where it stopped
+/// with some left.
+fn RichPrewarmer::keep_answers(self : RichPrewarmer, over : () -> Bool) -> Bool {
+  while self.inbox_at < self.inbox.length() {
+    let chunk = self.inbox[self.inbox_at]
+    if self.event_at >= chunk.length() {
+      self.inbox_at = self.inbox_at + 1
+      self.event_at = 0
+      continue
+    }
+    match chunk[self.event_at].1 {
+      RichPrewarmEv::Shaped(seq, gen, answers) => {
+        let batch = match self.pending.get(seq) {
+          Some(b) if gen == b.gen && self.batch_now(seq, b) => Some(b)
+          Some(b) => {
+            self.pending.remove(seq)
+            self.stats.dropped = self.stats.dropped + b.specs.length()
+            None
+          }
+          Option::None => None
+        }
+        match batch {
+          Some(b) => {
+            let mut i = self.answer_at
+            while i < answers.length() && i < b.reqs.length() {
+              if i > self.answer_at && (i - self.answer_at) % 64 == 0 && over() {
+                self.answer_at = i
+                return false
+              }
+              let a = answers[i]
+              let q = b.reqs[i]
+              if a.n < 0 {
+                self.stats.shapes_dropped = self.stats.shapes_dropped + 1
+              } else {
+                prewarm_shape_put(prewarm_key(q.text, q.size, q.weight, q.style), PrewarmShape::{
+                  gen,
+                  face_gen: b.face_gen,
+                  owner: self.id,
+                  seq,
+                  n: a.n,
+                  data: a.data,
+                })
+                self.stats.shapes_kept = self.stats.shapes_kept + 1
+              }
+              i = i + 1
+            }
+            self.pending.remove(seq)
+            self.ready.push(RichPrewarmReady::{ specs: b.specs, spec_at: 0, gen, face_gen: b.face_gen, sc: b.sc, web: b.web })
+          }
+          Option::None => self.stats.shapes_dropped = self.stats.shapes_dropped + answers.length()
+        }
+        self.event_at = self.event_at + 1
+        self.answer_at = 0
+        // (a chunk gone through: past it at once, so nothing is left to look at where nothing is)
+        if self.event_at >= chunk.length() {
+          self.inbox_at = self.inbox_at + 1
+          self.event_at = 0
+        }
+        if over() {
+          break
+        }
+      }
+    }
+  }
+  if self.inbox_at >= self.inbox.length() {
+    self.inbox.clear()
+    self.inbox_at = 0
+    self.event_at = 0
+    return true
+  }
+  false
+}
+
+///|
+/// What the worker answered taken, its queue's array whole (one swap under its lock, no copy: kept within drain's
+/// budget, keep_answers).
+fn RichPrewarmer::take_events(self : RichPrewarmer) -> Unit {
+  let chunk = self.worker.take_events()
+  if !chunk.is_empty() {
+    self.inbox.push(chunk)
+  }
+}
+
+///|
+/// What the worker answered kept (for h_shape, where its batch was asked in the glyphs, faces, scale and line way of
+/// now), then paragraphs laid out (layout_rich: kept in rich_kept, their glyphs handed to the host to draw ahead): no
+/// more than `max_items` of them, and all of it, the answers kept as the paragraphs looked through and laid out, within
+/// `budget_ms` of the frame's clock (one step at least, what is left done in the next drain). Returns how many it laid
+/// out (0 at once where `max_items <= 0`). On the frames' thread, between frames (bind_in does it before each).
+pub fn RichPrewarmer::drain(self : RichPrewarmer, max_items? : Int, budget_ms? : Double) -> Int {
+  let max_items = max_items.unwrap_or(8)
+  let budget_ms = budget_ms.unwrap_or(4.0)
+  if max_items <= 0 {
+    return 0
+  }
+  let started = hostapi::now()
+  self.take_events()
+  let mut steps = 0
+  let over = fn() -> Bool {
+    steps = steps + 1
+    steps > 1 && hostapi::now() - started >= budget_ms
+  }
+  if !self.keep_answers(over) {
+    return 0
+  }
+  let mut laid = 0
+  while self.ready_at < self.ready.length() && laid < max_items {
+    if over() {
+      break
+    }
+    let w = self.ready[self.ready_at]
+    if w.spec_at >= w.specs.length() {
+      self.ready_at = self.ready_at + 1
+      continue
+    }
+    if w.gen != text_cache.generation || w.face_gen != prewarm_face_gen.v || w.sc != g().scale || w.web != web_lines.v {
+      // (the whole batch's rest gone at once)
+      self.stats.dropped = self.stats.dropped + (w.specs.length() - w.spec_at)
+      w.spec_at = w.specs.length()
+      self.ready_at = self.ready_at + 1
+      continue
+    }
+    let spec = w.specs[w.spec_at]
+    w.spec_at = w.spec_at + 1
+    // (its last taken: past the batch at once, so nothing is left where nothing is)
+    if w.spec_at >= w.specs.length() {
+      self.ready_at = self.ready_at + 1
+    }
+    let r = spec.rich()
+    if !rich_kept_has(r, spec.max_w) {
+      layout_rich(r, spec.max_w) |> ignore
+      laid = laid + 1
+    } else {
+      self.stats.already_kept = self.stats.already_kept + 1
+    }
+  }
+  if self.ready_at >= self.ready.length() {
+    self.ready.clear()
+    self.ready_at = 0
+  }
+  if laid > 0 {
+    // (their glyphs to the host's threads ahead now, not at the next layout's batch)
+    glyphs_ahead()
+  }
+  self.stats.laid = self.stats.laid + laid
+  laid
+}
+
+///|
+/// Whether anything waits for drain: answers come from the worker (late ones of batches cancelled too: taken, so its
+/// queue wakes the frames again for the next), answers to keep, paragraphs to lay out.
+fn RichPrewarmer::waiting(self : RichPrewarmer) -> Bool {
+  self.worker.has_pending() || self.has_local_work()
+}
+
+///|
+/// Whether drain has work of its own left (answers to keep, paragraphs to lay out): no answer to wait for.
+fn RichPrewarmer::has_local_work(self : RichPrewarmer) -> Bool {
+  self.inbox_at < self.inbox.length() || self.ready_at < self.ready.length()
+}
+
+///|
+/// Drains before each frame while `owner` is shown, within `max_items` and `budget_ms` (drain's): one hook a
+/// RichPrewarmer, a later bind_in's replacing an earlier's, let go of as `owner` goes, at `unbind` or `close`.
+pub fn RichPrewarmer::bind_in(self : RichPrewarmer, owner : view::View, max_items? : Int, budget_ms? : Double) -> Unit {
+  let max_items = max_items.unwrap_or(8)
+  let budget_ms = budget_ms.unwrap_or(4.0)
+  self.unbind()
+  if !owner.alive() {
+    return
+  }
+  let me = self
+  if max_items <= 0 {
+    // (held: no drain, no frame asked, till a bind_in with a count again)
+    return
+  }
+  self.hook_id = on_before_frame(fn() -> Unit {
+    if me.waiting() {
+      me.drain(max_items=max_items, budget_ms=budget_ms) |> ignore
+      // (its budget spent with work of its own left: the next frame asked for it, as a host draws only when asked;
+      // nothing asked while it only waits for the worker, whose answer wakes the frames)
+      if me.has_local_work() {
+        h_frame_owed()
+      }
+    }
+  })
+  // (work kept while it was held, or answers come meanwhile: a frame to go on with it)
+  if self.waiting() {
+    h_frame_owed()
+  }
+  let my_gen = self.bind_gen
+  let _ = owner.owns(fn() -> Unit {
+    if me.bind_gen == my_gen {
+      me.unbind()
+    }
+  })
+}
+
+///|
+/// The hook bind_in put before each frame let go of (drain is then the app's to call).
+pub fn RichPrewarmer::unbind(self : RichPrewarmer) -> Unit {
+  self.bind_gen = self.bind_gen + 1
+  if self.hook_id > 0 {
+    remove_before_frame(self.hook_id)
+    self.hook_id = 0
+  }
+}
+
+///|
+/// The hook before each frame let go of, every batch not laid out dropped (with what was kept of them for h_shape),
+/// and the worker ended (its RichPrewarmCtx's run returns).
+pub fn RichPrewarmer::close(self : RichPrewarmer) -> Unit {
+  self.unbind()
+  self.cancel_pending()
+  self.worker.close()
+}

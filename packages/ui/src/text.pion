@@ -1156,6 +1156,9 @@ fn shapes_thin() -> Unit {
 ///|
 fn clear_shapes() -> Unit {
   text_cache.rich_thinned = -1
+  // (and what was shaped ahead off this thread: in the faces and glyphs of before, and what is asked in them yet)
+  prewarm_face_gen.v = prewarm_face_gen.v + 1
+  prewarm_shapes.clear()
   for k in set_shapes.v {
     k.shaped.clear_lays()
   }
@@ -1193,6 +1196,9 @@ fn clear_shapes() -> Unit {
 /// Surgically evict shape, metric, and mark caches referencing preview/try `face` without incrementing
 /// `words_shaped_in` or evicting unrelated global window text caches.
 fn forget_words_for_face(face : Int) -> Unit {
+  // (what was shaped ahead off this thread, and what is asked yet, in the faces of before: dropped, never taken)
+  prewarm_face_gen.v = prewarm_face_gen.v + 1
+  prewarm_shapes.clear()
   for k in set_shapes.v {
     k.shaped.clear_lays()
   }

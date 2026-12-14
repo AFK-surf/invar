@@ -1573,31 +1573,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let weight = r.run_weight(run)
     let style = r.run_style(run)
     if batch && rich_can_batch_mono(r, run, style) && utf16::len(run.text) <= rich_mono_batch_budget {
-      let mut k1 = k + 1
-      let mut chunk_len = utf16::len(run.text)
-      let mut last_nl_k1 = if has_nl(run.text) { k1 } else { -1 }
-      while k1 < total_runs {
-        let next = r.runs[k1]
-        if next.drawing is Some(_) || r.run_size(next) != size || r.run_weight(next) != weight {
-          break
-        }
-        let next_style = r.run_style(next)
-        if next_style != style || !rich_can_batch_mono(r, next, next_style) {
-          break
-        }
-        let nlen = utf16::len(next.text)
-        if chunk_len + nlen > rich_mono_batch_budget {
-          if last_nl_k1 >= k + 2 {
-            k1 = last_nl_k1
-          }
-          break
-        }
-        chunk_len = chunk_len + nlen
-        k1 = k1 + 1
-        if has_nl(next.text) {
-          last_nl_k1 = k1
-        }
-      }
+      let k1 = rich_mono_batch_end(r, k, size, weight, style)
       if k1 - k >= 2 {
         let count = k1 - k
         let chunk_sb = StringBuilder()
@@ -1768,6 +1744,41 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     bidi: bd,
     one_shape: Option::None,
   }
+}
+
+///|
+/// Where the code runs shaped as one from run `k` of paragraph `r` end (rich_prep's batch: `k`'s size, weight and
+/// style, each a run rich_can_batch_mono batches; no more than rich_mono_batch_budget units, cut after a line's end
+/// where it can be): the run after the last of them (`k + 1`: none with it).
+fn rich_mono_batch_end(r : Rich, k : Int, size : Double, weight : Int, style : Int) -> Int {
+  let total_runs = r.runs.length()
+  let run = r.runs[k]
+  let mut k1 = k + 1
+  let mut chunk_len = utf16::len(run.text)
+  let mut last_nl_k1 = if has_nl(run.text) { k1 } else { -1 }
+  while k1 < total_runs {
+    let next = r.runs[k1]
+    if next.drawing is Some(_) || r.run_size(next) != size || r.run_weight(next) != weight {
+      break
+    }
+    let next_style = r.run_style(next)
+    if next_style != style || !rich_can_batch_mono(r, next, next_style) {
+      break
+    }
+    let nlen = utf16::len(next.text)
+    if chunk_len + nlen > rich_mono_batch_budget {
+      if last_nl_k1 >= k + 2 {
+        k1 = last_nl_k1
+      }
+      break
+    }
+    chunk_len = chunk_len + nlen
+    k1 = k1 + 1
+    if has_nl(next.text) {
+      last_nl_k1 = k1
+    }
+  }
+  k1
 }
 
 ///|

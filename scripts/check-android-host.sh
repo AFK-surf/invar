@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -80,6 +80,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
     android/app/src/main/java/dev/invar/TextPieces.java \
+    android/app/src/main/java/dev/invar/KeyTable.java \
+    android/app/src/main/java/dev/invar/ClusterKeys.java \
     android/app/src/main/java/dev/invar/TextFaces.java \
     android/app/src/main/java/dev/invar/WordCache.java \
     android/app/src/main/java/dev/invar/UrlOpener.java \
@@ -112,6 +114,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/mail/RawPremulTest.java \
     android/text/GlyphsAheadTest.java \
     android/text/TextPiecesTest.java \
+    android/text/ClusterKeysTest.java \
     android/text/TextFacesTest.java \
     android/text/WordCacheTest.java \
     android/url/UrlOpenerTest.java \
@@ -142,6 +145,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ClusterKeysTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextFacesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.WordCacheTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
@@ -268,6 +272,8 @@ if [ -n "$NDK_CC" ]; then
     mb_host_update_mark_ready
     mb_host_ime_let_go
     mb_host_shape
+    mb_host_shape_detached
+    mb_host_shape_detached_able
     mb_host_image_load
     mb_host_clipboard_set
     mb_host_clipboard_set_result
@@ -307,6 +313,8 @@ if [ -n "$NDK_CC" ]; then
     invar_hostapi_call_native_pk_release
     invar_hostapi_set_native_idle
     invar_hostapi_call_native_idle
+    invar_hostapi_set_native_shape
+    invar_hostapi_call_native_shape
     invar_hostapi_env_get
     pion_host_run
     pion_host_present

@@ -537,6 +537,16 @@ fn h_font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Dou
 
 ///|
 fn h_shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+  // (shaped ahead off this thread: a RichPrewarmer's, taken once, as shape keeps what it makes of it)
+  if prewarm_shapes.length() > 0 {
+    match prewarm_shape_take(text, size, weight, style, out) {
+      Some(k) => {
+        rec_shape(text, size, weight, style, out, k)
+        return k
+      }
+      Option::None => ()
+    }
+  }
   let k = hostapi::shape(text, size, weight, style, out)
   rec_shape(text, size, weight, style, out, k)
   k

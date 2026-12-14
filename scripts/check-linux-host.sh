@@ -255,6 +255,8 @@ REQUIRED_SYMS=(
   mb_host_run
   mb_host_present
   mb_host_shape
+  mb_host_shape_detached
+  mb_host_shape_detached_able
   mb_host_glass_light_angle
   mb_host_layer_supported
   mb_host_layer_render
@@ -299,6 +301,8 @@ REQUIRED_SYMS=(
   invar_hostapi_call_native_pk_release
   invar_hostapi_set_native_idle
   invar_hostapi_call_native_idle
+  invar_hostapi_set_native_shape
+  invar_hostapi_call_native_shape
   invar_hostapi_env_get
   mbf_supported
   mbf_snapshot

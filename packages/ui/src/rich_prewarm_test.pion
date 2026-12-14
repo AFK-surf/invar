@@ -1,0 +1,494 @@
+// RichPrewarmer: what is laid out ahead (its shapes asked off the frames' thread, taken by h_shape, laid out by drain)
+// is bit for bit what the frames' thread lays out cold; laying it out asks the host's UI-thread shaper for nothing and
+// hands its glyphs to the host to draw ahead; a row coming in then finds it in rich_kept; and what is answered of a
+// glyph generation, line way or batch gone is dropped, never kept.
+
+import "collections"
+import "hostapi"
+import "text"
+import "view"
+
+fn rpw_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="rich_prewarm_test.pion")
+  }
+}
+
+fn rpw_dbl_eq(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].reinterpret_as_int64() != b[i].reinterpret_as_int64() {
+      return false
+    }
+  }
+  true
+}
+
+fn rpw_int_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Two layouts the same, bit for bit, in all a row draws by.
+fn rpw_same(name : String, a : RichLayout, b : RichLayout) -> Unit {
+  rpw_check(a.w.reinterpret_as_int64() == b.w.reinterpret_as_int64(), "\{name}: w \{a.w} vs \{b.w}")
+  rpw_check(a.h.reinterpret_as_int64() == b.h.reinterpret_as_int64(), "\{name}: h \{a.h} vs \{b.h}")
+  rpw_check(a.line_count() == b.line_count(), "\{name}: line_count \{a.line_count()} vs \{b.line_count()}")
+  rpw_check(a.text == b.text, "\{name}: text")
+  rpw_check(rpw_dbl_eq(a.xs, b.xs), "\{name}: xs")
+  rpw_check(rpw_dbl_eq(a.line_y, b.line_y), "\{name}: line_y")
+  rpw_check(rpw_dbl_eq(a.line_h, b.line_h), "\{name}: line_h")
+  rpw_check(rpw_dbl_eq(a.line_w, b.line_w), "\{name}: line_w")
+  rpw_check(rpw_dbl_eq(a.line_base, b.line_base), "\{name}: line_base")
+  rpw_check(rpw_dbl_eq(a.adv, b.adv), "\{name}: adv")
+  rpw_check(rpw_dbl_eq(a.pre, b.pre), "\{name}: pre")
+  rpw_check(rpw_int_eq(a.keys, b.keys), "\{name}: keys")
+  rpw_check(rpw_int_eq(a.starts, b.starts), "\{name}: starts")
+  rpw_check(rpw_int_eq(a.lens, b.lens), "\{name}: lens")
+  rpw_check(rpw_int_eq(a.line_start, b.line_start), "\{name}: line_start")
+  rpw_check(rpw_int_eq(a.line_end, b.line_end), "\{name}: line_end")
+  rpw_check(rpw_int_eq(a.lv, b.lv), "\{name}: lv")
+}
+
+///|
+/// Everything shaped and laid out forgotten (in the generation of now): the next layout cold.
+fn rpw_cold() -> Unit {
+  rich_kept.clear()
+  clear_shapes()
+}
+
+///|
+fn rpw_tester() -> Tester {
+  let t = Tester::new(fn(_) { () }, w=400.0, h=400.0)
+  t.detached_shaper(true)
+  t.frame()
+  t
+}
+
+fn rpw_cases() -> Array[(String, RichPrewarmSpec)] {
+  let pill = Some(text::Ground::{ room: 0.4, height: 1.4, corner: 0.3, after: 0.2 })
+  [
+    ("latin", RichPrewarmSpec::new([text::plain("The quick brown fox jumps over the lazy dog again and again")], max_w=120.0)),
+    ("cjk", RichPrewarmSpec::new([text::plain("滚入历史消息时直接命中缓存而不必在界面线程上排版文字")], max_w=110.0)),
+    ("cjk+emoji", RichPrewarmSpec::new([text::plain("今天天气很好😀我们去公园👨‍👩‍👧散步吧，好不好？")], max_w=100.0)),
+    (
+      "code+link+pill",
+      RichPrewarmSpec::new(
+        [
+          text::plain("Run "),
+          text::code("make test"),
+          text::plain(" then see "),
+          text::link("the guide", "https://example.com/guide"),
+          text::span(" tag ", ground=pill, bg=0x33445566L),
+          text::bold(" done."),
+        ],
+        max_w=140.0,
+      ),
+    ),
+    ("rtl", RichPrewarmSpec::new([text::plain("שלום עולם مرحبا بالعالم hello")], max_w=90.0, rtl=true)),
+    ("bidi", RichPrewarmSpec::new([text::plain("abc שלום def مرحبا ghi")], max_w=200.0)),
+    ("max_lines", RichPrewarmSpec::new([text::plain("one two three four five six seven eight nine ten eleven twelve")], max_w=60.0, max_lines=2)),
+    ("nowrap", RichPrewarmSpec::new([text::plain("a single line that is never wrapped at all")], max_w=50.0, wrap=false)),
+  ]
+}
+
+test "what is laid out ahead is what the frames' thread lays out cold, laid out with no UI-thread shaping, glyphs asked ahead, then kept" {
+  let t = rpw_tester()
+  for case in rpw_cases() {
+    let (name, spec) = case
+    // (cold, on the frames' thread, as a row is laid out with nothing ahead)
+    rpw_cold()
+    let cold = layout_rich(spec.rich(), spec.max_w)
+    rpw_cold()
+    let p = RichPrewarmer::new_inline()
+    let off0 = hostapi::test_shape_detached_calls()
+    let seq = p.submit([spec])
+    rpw_check(seq > 0, "\{name}: a batch asked")
+    rpw_check(hostapi::test_shape_detached_calls() > off0, "\{name}: shaped by shape_detached")
+    let asked : Array[Int] = []
+    fake_ahead.v = Some(asked)
+    fake_shape_calls.v = Some(0)
+    let taken0 = prewarm_shapes_taken()
+    rpw_check(p.drain() == 1, "\{name}: one paragraph laid out")
+    rpw_check(fake_shape_calls.v == Some(0), "\{name}: laid out with no UI-thread host shaping: \{fake_shape_calls.v.unwrap_or(-1)}")
+    rpw_check(prewarm_shapes_taken() > taken0, "\{name}: its shapes taken from what was shaped ahead")
+    rpw_check(asked.length() > 0, "\{name}: its glyphs asked ahead")
+    rpw_check(prewarm_shapes_kept() == 0, "\{name}: every shape shaped ahead taken, none left")
+    // (a row coming in: the same paragraph, the same width)
+    let kept = rich_kept_of(spec.rich()).lays[0].lay
+    let row = layout_rich(spec.rich(), spec.max_w)
+    rpw_check(physical_equal(row, kept), "\{name}: the row finds it in rich_kept")
+    rpw_check(fake_shape_calls.v == Some(0), "\{name}: no shaping as it comes in")
+    fake_shape_calls.v = None
+    fake_ahead.v = None
+    rpw_same(name, row, cold)
+    p.close()
+  }
+  t.detached_shaper(false)
+}
+
+test "a paragraph laid out already is not asked again, and nothing is asked where the host shapes on its UI thread alone" {
+  let t = rpw_tester()
+  rpw_cold()
+  let spec = RichPrewarmSpec::new([text::plain("kept already")], max_w=200.0)
+  layout_rich(spec.rich(), spec.max_w) |> ignore
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit([spec]) == 0, "laid out already: nothing asked")
+  rpw_check(p.stats().already_kept == 1, "counted as kept")
+  t.detached_shaper(false)
+  rpw_cold()
+  rpw_check(p.submit([spec]) == 0, "no shaper off the UI thread: nothing asked")
+  rpw_check(p.stats().unable == 1, "counted as unable")
+  rpw_check(p.drain() == 0, "nothing laid out")
+}
+
+test "answers of a generation gone, a line way changed or a batch cancelled are dropped, never kept" {
+  let t = rpw_tester()
+  let spec = RichPrewarmSpec::new([text::plain("dropped as the glyphs move on")], max_w=150.0)
+  // (the host's glyphs moved on before the answers were taken)
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit([spec]) > 0, "asked")
+  t.glyphs_moved_on()
+  t.frame()
+  rpw_check(p.drain() == 0, "nothing laid out of a generation gone")
+  rpw_check(!rich_kept_has(spec.rich(), spec.max_w), "nothing kept")
+  rpw_check(prewarm_shapes_kept() == 0, "no shape kept")
+  rpw_check(p.stats().shapes_dropped > 0, "its shapes dropped")
+  // (a shape asked in a generation gone: the shaper itself says none)
+  let out = FixedArray::make(64, 0.0)
+  rpw_check(hostapi::shape_detached("x", 10.0, 400, 0, out, text_cache.generation - 1) == -1, "a generation gone: -1")
+  // (answered and taken, then the glyphs move on before it is laid out)
+  rpw_cold()
+  rpw_check(p.submit([spec]) > 0, "asked again")
+  p.take_events()
+  p.keep_answers(fn() { false }) |> ignore
+  rpw_check(prewarm_shapes_kept() > 0, "its shapes kept")
+  t.glyphs_moved_on()
+  t.frame()
+  rpw_check(prewarm_shapes_kept() == 0, "the shapes of a generation gone let go with the shapes")
+  rpw_check(p.drain() == 0, "nothing laid out of a generation gone")
+  rpw_check(!rich_kept_has(spec.rich(), spec.max_w), "nothing kept")
+  // (lines set another way meanwhile: web_lines)
+  rpw_cold()
+  rpw_check(p.submit([spec]) > 0, "asked a third time")
+  web_lines.v = true
+  rpw_check(p.drain() == 0, "nothing laid out in another line way")
+  web_lines.v = false
+  rpw_check(!rich_kept_has(spec.rich(), spec.max_w), "nothing kept")
+  // (cancelled: another conversation shown)
+  rpw_cold()
+  let dropped0 = p.stats().shapes_dropped
+  rpw_check(p.submit([spec]) > 0, "asked a fourth time")
+  rpw_check(p.pending() == 1, "one batch pending")
+  p.cancel_pending()
+  rpw_check(p.pending() == 0, "none pending")
+  rpw_check(p.drain() == 0, "nothing laid out of a batch cancelled")
+  rpw_check(p.stats().shapes_dropped > dropped0, "its answers dropped")
+  rpw_check(!rich_kept_has(spec.rich(), spec.max_w), "nothing kept")
+  rpw_check(prewarm_shapes_kept() == 0, "no shape kept")
+  // (a batch the worker sees cancelled as it begins: nothing shaped, nothing answered)
+  let calls0 = hostapi::test_shape_detached_calls()
+  let answered : Array[Int] = []
+  p.floor.store(100)
+  rich_prewarm_shape(p.floor, RichPrewarmCmd::Shape(5, text_cache.generation, [RichPrewarmReq::{ text: "x", size: 10.0, weight: 400, style: 0 }].to_imm()), fn(_) { answered.push(1) })
+  rpw_check(answered.is_empty() && hostapi::test_shape_detached_calls() == calls0, "a cancelled batch shaped nothing")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "drain lays out within its count and keeps the rest for the next" {
+  let t = rpw_tester()
+  rpw_cold()
+  let specs : Array[RichPrewarmSpec] = []
+  for i in 0..<5 {
+    specs.push(RichPrewarmSpec::new([text::plain("row number \{i} of the history")], max_w=120.0))
+  }
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit(specs) > 0, "asked")
+  rpw_check(p.drain(max_items=2) == 2, "two laid out")
+  rpw_check(p.pending() == 3, "three left")
+  rpw_check(p.drain(max_items=8) == 3, "the rest laid out")
+  rpw_check(p.pending() == 0, "none left")
+  for s in specs {
+    rpw_check(rich_kept_has(s.rich(), s.max_w), "each kept")
+  }
+  rpw_check(p.stats().laid == 5, "five laid out in all")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "a face tried out changing drops what was asked and kept in it: nothing of it taken" {
+  let t = rpw_tester()
+  let face = hostapi::face_try
+  let spec = RichPrewarmSpec::new([text::span("words in a face tried out", face=Some(face))], max_w=150.0)
+  // (answered, not yet kept: the face's ligatures turned off meanwhile)
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit([spec]) > 0, "asked")
+  let taken0 = prewarm_shapes_taken()
+  face_set_ligatures(face, false)
+  rpw_check(p.drain() == 0, "nothing laid out of faces gone")
+  rpw_check(prewarm_shapes_kept() == 0, "nothing kept of faces gone")
+  rpw_check(prewarm_shapes_taken() == taken0, "nothing taken")
+  // (answered and kept, then the face changes again)
+  rpw_cold()
+  rpw_check(p.submit([spec]) > 0, "asked again")
+  p.take_events()
+  p.keep_answers(fn() { false }) |> ignore
+  rpw_check(prewarm_shapes_kept() > 0, "kept")
+  face_set_ligatures(face, true)
+  rpw_check(prewarm_shapes_kept() == 0, "let go as the face changed")
+  rpw_check(p.drain() == 0, "nothing laid out of faces gone")
+  layout_rich(spec.rich(), spec.max_w) |> ignore
+  rpw_check(prewarm_shapes_taken() == taken0, "nothing taken: shaped again in the face of now")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "drain keeps answers within its budget, max_items 0 keeps none, and a page after cancel_pending is shaped ahead whole" {
+  let t = rpw_tester()
+  rpw_cold()
+  let specs : Array[RichPrewarmSpec] = []
+  for i in 0..<4097 {
+    specs.push(RichPrewarmSpec::new([text::plain("history row \{i}")], max_w=200.0))
+  }
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit(specs) > 0, "asked")
+  rpw_check(p.drain(max_items=0) == 0 && prewarm_shapes_kept() == 0, "max_items 0: nothing kept, nothing laid out")
+  rpw_check(p.drain(max_items=2, budget_ms=0.0) == 0, "no budget: nothing laid out")
+  let first = prewarm_shapes_kept()
+  rpw_check(first > 0 && first <= 128, "no budget: a step's shapes kept, \{first}")
+  rpw_check(p.drain(max_items=2) == 2, "two laid out")
+  rpw_check(prewarm_shapes_kept() >= prewarm_shapes_most - 2 && prewarm_shapes_kept() <= prewarm_shapes_most, "kept to the most (the oldest let go), those laid out taken: \{prewarm_shapes_kept()}")
+  // (another conversation: what was kept of this one let go, the next page shaped ahead whole)
+  p.cancel_pending()
+  rpw_check(prewarm_shapes_kept() == 0, "what was kept of cancelled batches let go")
+  let page : Array[RichPrewarmSpec] = []
+  for i in 0..<10 {
+    page.push(RichPrewarmSpec::new([text::plain("another conversation \{i}")], max_w=200.0))
+  }
+  rpw_check(p.submit(page) > 0, "the new page asked")
+  fake_shape_calls.v = Some(0)
+  rpw_check(p.drain(max_items=10) == 10, "the new page laid out")
+  rpw_check(fake_shape_calls.v == Some(0), "every shape of it shaped ahead")
+  fake_shape_calls.v = None
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "bind_in twice on one owner, then close: no hook left before frames" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root) { roots.push(root) }, w=300.0, h=300.0)
+  t.detached_shaper(true)
+  t.frame()
+  let hooks0 = before_frame_hooks.length()
+  let p = RichPrewarmer::new_inline()
+  p.bind_in(roots[0])
+  p.bind_in(roots[0])
+  rpw_check(before_frame_hooks.length() == hooks0 + 1, "one hook for two bind_in")
+  rpw_cold()
+  rpw_check(p.submit([RichPrewarmSpec::new([text::plain("drained before a frame")], max_w=200.0)]) > 0, "asked")
+  t.frame()
+  rpw_check(p.stats().laid == 1, "laid out before the frame")
+  p.close()
+  rpw_check(before_frame_hooks.length() == hooks0, "none left after close")
+  t.detached_shaper(false)
+}
+
+test "words longer than shaped ahead are left to the frames' thread, laid out as ever" {
+  let t = rpw_tester()
+  let sb = StringBuilder()
+  for i in 0..<7000 {
+    sb.write_string("word\{i % 10} ")
+  }
+  let long = sb.to_string()
+  rpw_check(long.length() > prewarm_text_most, "longer than shaped ahead")
+  let spec = RichPrewarmSpec::new([text::plain(long)], max_w=300.0)
+  rpw_cold()
+  let cold = layout_rich(spec.rich(), spec.max_w)
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  let off0 = hostapi::test_shape_detached_calls()
+  rpw_check(p.submit([spec]) > 0, "asked (no shape of it)")
+  rpw_check(p.stats().shapes_asked == 0, "no shape asked off the thread")
+  rpw_check(p.drain() == 1, "laid out on the frames' thread")
+  rpw_check(hostapi::test_shape_detached_calls() > off0, "(shaped by the fake host's shaper, on this thread)")
+  rpw_same("long", rich_kept_of(spec.rich()).lays[0].lay, cold)
+  let answered : Array[Int] = []
+  rich_prewarm_shape(p.floor, RichPrewarmCmd::Shape(p.next_seq, text_cache.generation, [RichPrewarmReq::{ text: long, size: 15.0, weight: 400, style: 0 }].to_imm()), fn(ev) {
+    match ev {
+      RichPrewarmEv::Shaped(_, _, a) => answered.push(a[0].n)
+    }
+  })
+  rpw_check(answered.length() == 1 && answered[0] == -1, "the worker shapes none of it")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "a batch's paragraphs handed to drain whole, at once, and gone through within its budget" {
+  let t = rpw_tester()
+  rpw_cold()
+  let specs : Array[RichPrewarmSpec] = []
+  for _ in 0..<16384 {
+    specs.push(RichPrewarmSpec::new([text::plain("the same paragraph again")], max_w=200.0))
+  }
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit(specs) > 0, "asked")
+  rpw_check(p.stats().shapes_asked == 1, "one shape asked for them all")
+  rpw_check(p.drain(max_items=1, budget_ms=0.0) == 0, "no budget: nothing laid out")
+  rpw_check(p.ready.length() == 1 && p.ready[0].spec_at == 0, "the batch handed over as one, none gone through")
+  rpw_check(p.pending() == 16384, "all still to lay out: \{p.pending()}")
+  rpw_check(p.drain(max_items=1) == 1, "one laid out")
+  rpw_check(p.drain(max_items=8) == 0, "the rest the same: kept already")
+  rpw_check(p.pending() == 0, "gone through")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "a late answer of a batch cancelled is taken by the next frame, so the next batch's answer wakes the frames" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root) { roots.push(root) }, w=300.0, h=300.0)
+  t.detached_shaper(true)
+  t.frame()
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  p.bind_in(roots[0])
+  let w0 = hostapi::wake_count()
+  rpw_check(p.submit([RichPrewarmSpec::new([text::plain("first conversation")], max_w=200.0)]) > 0, "batch 1 asked")
+  rpw_check(hostapi::wake_count() == w0 + 1 && p.worker.has_pending(), "its answer woke the frames")
+  p.cancel_pending()
+  t.frame()
+  rpw_check(!p.worker.has_pending(), "the late answer taken by the frame: the queue's wake let go")
+  let w1 = hostapi::wake_count()
+  rpw_check(p.submit([RichPrewarmSpec::new([text::plain("second conversation")], max_w=200.0)]) > 0, "batch 2 asked")
+  rpw_check(hostapi::wake_count() == w1 + 1, "batch 2's answer wakes the frames again")
+  t.frame()
+  rpw_check(p.stats().laid == 1, "batch 2 laid out")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "bound with a budget of a step a frame, drain asks the next frame while its own work is left, then none" {
+  for n in [64, 512] {
+    let roots : Array[view::View] = []
+    let t = Tester::tree(fn(root) { roots.push(root) }, w=300.0, h=300.0)
+    t.detached_shaper(true)
+    t.frame()
+    rpw_cold()
+    let p = RichPrewarmer::new_inline()
+    p.bind_in(roots[0], max_items=1, budget_ms=0.0)
+    let specs : Array[RichPrewarmSpec] = []
+    for i in 0..<n {
+      specs.push(RichPrewarmSpec::new([text::plain("row \{i} of \{n}")], max_w=200.0))
+    }
+    rpw_check(p.submit(specs) > 0, "asked")
+    // (a host that draws only when asked: the worker's answer woke this frame, then only the frames asked for)
+    t.fake.wants = false
+    t.frame()
+    let mut frames = 1
+    while t.fake.wants && frames < n + 16 {
+      t.fake.wants = false
+      t.frame()
+      frames = frames + 1
+    }
+    rpw_check(p.stats().laid == n, "\{n}: all laid out by the frames it asked for: \{p.stats().laid} in \{frames}")
+    rpw_check(!t.fake.wants, "\{n}: no frame asked once done")
+    p.close()
+    t.detached_shaper(false)
+  }
+}
+
+test "the worker's answers taken whole, as one array, and gone through within drain's budget" {
+  let t = rpw_tester()
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  for i in 0..<8192 {
+    p.submit([RichPrewarmSpec::new([text::plain("batch of one \{i}")], max_w=200.0)]) |> ignore
+  }
+  rpw_check(p.drain(max_items=1, budget_ms=0.0) == 0, "no budget: nothing laid out")
+  rpw_check(p.inbox.length() == 1, "8192 answers taken as one array: \{p.inbox.length()}")
+  rpw_check(p.inbox_at == 0 && p.event_at <= 2, "a step's answers kept, no more: \{p.event_at}")
+  rpw_check(!p.worker.has_pending(), "the worker's queue empty")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "bind_in with no count holds drain with no frame asked, and a count again asks one to go on" {
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root) { roots.push(root) }, w=300.0, h=300.0)
+  t.detached_shaper(true)
+  t.frame()
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  p.bind_in(roots[0], max_items=0)
+  let specs : Array[RichPrewarmSpec] = []
+  for i in 0..<3 {
+    specs.push(RichPrewarmSpec::new([text::plain("held row \{i}")], max_w=200.0))
+  }
+  rpw_check(p.submit(specs) > 0, "asked")
+  // (work of its own kept while held: the answers taken, not yet gone through)
+  p.take_events()
+  rpw_check(p.has_local_work(), "work kept")
+  p.bind_in(roots[0], max_items=0)
+  t.fake.wants = false
+  t.frame()
+  let mut idle = 0
+  while t.fake.wants && idle < 120 {
+    t.fake.wants = false
+    t.frame()
+    idle = idle + 1
+  }
+  rpw_check(idle == 0 && p.stats().laid == 0, "held: no frame asked, nothing laid out (\{idle} frames)")
+  t.fake.wants = false
+  p.bind_in(roots[0])
+  rpw_check(t.fake.wants, "a count again: a frame asked")
+  let mut frames = 0
+  while t.fake.wants && frames < 16 {
+    t.fake.wants = false
+    t.frame()
+    frames = frames + 1
+  }
+  rpw_check(p.stats().laid == 3, "laid out once a count is given again")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "pending and cancel_pending count paragraphs, not batches" {
+  let t = rpw_tester()
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  let specs : Array[RichPrewarmSpec] = []
+  for i in 0..<40 {
+    specs.push(RichPrewarmSpec::new([text::plain("counted row \{i}")], max_w=200.0))
+  }
+  rpw_check(p.submit(specs) > 0, "asked")
+  rpw_check(p.pending() == 40, "40 paragraphs pending: \{p.pending()}")
+  p.cancel_pending()
+  rpw_check(p.stats().dropped == 40, "40 paragraphs dropped: \{p.stats().dropped}")
+  p.close()
+  t.detached_shaper(false)
+}
+
+test "the last paragraph laid out leaves no work of drain's own behind" {
+  let t = rpw_tester()
+  rpw_cold()
+  let p = RichPrewarmer::new_inline()
+  rpw_check(p.submit([RichPrewarmSpec::new([text::plain("one")], max_w=200.0), RichPrewarmSpec::new([text::plain("two")], max_w=200.0)]) > 0, "asked")
+  rpw_check(p.drain(max_items=1) == 1, "first laid out")
+  rpw_check(p.has_local_work(), "the second left")
+  rpw_check(p.drain(max_items=1) == 1, "second laid out")
+  rpw_check(!p.has_local_work() && p.ready.is_empty(), "nothing left at once")
+  p.close()
+  t.detached_shaper(false)
+}

@@ -1322,6 +1322,22 @@ export function attachHostBridge(rt, perfHooks = {}) {
     invar_hostapi_call_native_idle() {
       return -1;
     },
+    // A page shapes text on its UI thread only: `hostapi::shape_detached_able()` is false in a browser.
+    invar_hostapi_set_native_shape() {},
+    invar_hostapi_get_native_shape() {
+      return 0;
+    },
+    invar_hostapi_call_native_shape() {
+      return -1;
+    },
+    invar_hostapi_test_shape_cb_ptr() {
+      return 0;
+    },
+    invar_hostapi_test_shape_set_gen() {},
+    invar_hostapi_test_shape_hits() {
+      return 0n;
+    },
+    invar_hostapi_test_shape_reset() {},
     // A page has no process environment: `hostapi::process_env(name)` is "" (its query parameters are `env`'s).
     invar_hostapi_env_get() {
       return -1n;

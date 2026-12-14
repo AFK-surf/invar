@@ -6,3 +6,4 @@ license = "MIT"
 [dependencies]
 hostapi = { path = "../../../packages/hostapi" }
 ui = { path = "../../../packages/ui" }
+text = { path = "../../../packages/text" }

@@ -2383,7 +2383,24 @@ let reveal_wait_most : Double = 3000.0
 // invar-process-global: process-wide shared runtime state
 let rich_kept : collections::OrderedMap[Int64, RichKept] = collections::ordered_map_new()
 
-let rich_kept_most : Int = 1024
+let rich_kept_most : Int = 2048
+
+// invar-process-global: process-wide shared runtime state
+let prewarm_shapes : collections::OrderedMap[String, PrewarmShape] = collections::ordered_map_new()
+
+let prewarm_shapes_most : Int = 4096
+
+// invar-process-global: process-wide shared runtime state
+let prewarm_face_gen : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: process-wide shared runtime state (an atomic: a RichPrewarmer made on any thread)
+let prewarmer_ids : AtomicInt = AtomicInt::new(0)
+
+// invar-process-global: process-wide shared runtime state
+let prewarm_shape_hits : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: a test's own, set by Tester::detached_shaper and put back as a Tester begins
+let fake_detached_shaper : signals::Ref[Bool] = signals::ref_new(false)
 
 let rich_lays_most : Int = 3
 

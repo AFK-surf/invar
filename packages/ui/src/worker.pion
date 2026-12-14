@@ -52,6 +52,33 @@ pub fn EventQueue::emit[Ev](self : EventQueue[Ev], ev : Ev) -> Unit {
   self.emit_with_cause(causal::CauseId::none(), ev)
 }
 
+/// Every event pushed and not drained yet, taken at once (on any thread): the queue's array itself swapped for an
+/// empty one under its lock, no event copied, the coalesced wake let go so the next `emit` wakes again.
+pub fn EventQueue::take_chunk[Ev](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
+  let got : Array[Array[(causal::CauseId, Ev)]] = []
+  self.buf.update(fn(q : Array[(causal::CauseId, Ev)]) -> Array[(causal::CauseId, Ev)] {
+    self.wake_pending.store(0)
+    if q.is_empty() {
+      q
+    } else {
+      got.push(q)
+      let fresh : Array[(causal::CauseId, Ev)] = []
+      fresh
+    }
+  })
+  if got.is_empty() {
+    []
+  } else {
+    got[0]
+  }
+}
+
+///|
+/// Whether events were pushed and not drained yet (lock-free: the coalesced wake flag `emit` set).
+pub fn EventQueue::has_pending[Ev](self : EventQueue[Ev]) -> Bool {
+  self.wake_pending.load() != 0
+}
+
 fn EventQueue::take_all[Ev](self : EventQueue[Ev]) -> Array[(causal::CauseId, Ev)] {
   let items : Array[(causal::CauseId, Ev)] = []
   self.buf.with_lock(fn(q : Array[(causal::CauseId, Ev)]) -> Unit {
@@ -247,6 +274,19 @@ pub fn Worker::send[Cmd, Ev](self : Worker[Cmd, Ev], cmd : Cmd) -> Bool {
   }
 }
 
+/// Every event the worker emitted and not drained yet, taken at once (EventQueue::take_chunk: no copy), for the caller
+/// to apply as it can (each with the cause it was emitted under).
+pub fn Worker::take_events[Cmd, Ev](self : Worker[Cmd, Ev]) -> Array[(causal::CauseId, Ev)] {
+  self.events.take_chunk()
+}
+
+///|
+/// Whether the worker emitted events not drained yet (lock-free, O(1)).
+pub fn Worker::has_pending[Cmd, Ev](self : Worker[Cmd, Ev]) -> Bool {
+  self.events.has_pending()
+}
+
+///|
 /// Drain queued worker events and apply each to render-thread signals in one `signals::batch`
 /// (untracked, as `EventQueue::drain`).
 pub fn Worker::drain[Cmd, Ev](self : Worker[Cmd, Ev], apply : (Ev) -> Unit) -> Int {
