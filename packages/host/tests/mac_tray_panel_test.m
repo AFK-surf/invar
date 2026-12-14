@@ -1531,6 +1531,104 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   embed_mode = saved_embed;
 }
 
+static void test_mac_a11y_clip_and_hit_test(MBView *v0, MBWinSlot *s0) {
+  (void)s0;
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  embed_mode = NO;
+  a11y_asked = NO;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+
+  // Helper: convert a view-local point (flipped: top-left origin) to screen coordinates for accessibilityHitTest:.
+  NSPoint (^toScreen)(double, double) = ^NSPoint(double vx, double vy) {
+    NSPoint winPt = [v0 convertPoint:NSMakePoint(vx, vy) toView:nil];
+    return [v0.window convertPointToScreen:winPt];
+  };
+  NSRect (^frameInView)(MBA11yElement *) = ^NSRect(MBA11yElement *el) {
+    NSRect scr = el.accessibilityFrame;
+    if (NSIsEmptyRect(scr)) return NSZeroRect;
+    return [v0 convertRect:[v0.window convertRectFromScreen:scr] fromView:nil];
+  };
+
+  // 1. First accessibilityHitTest: before any tree is published activates a11y and requests a frame.
+  v0.wantFrame = NO;
+  id emptyHit = [v0 accessibilityHitTest:toScreen(50, 50)];
+  CHECK(emptyHit == v0);
+  CHECK(a11y_asked == YES);
+  CHECK(v0.wantFrame == YES);
+
+  // 2. Clipped virtual scroll container (f[19] clip = 0,100,200,100) + reverse paint-order overlay:
+  //    - Node 1: Group (0,0,400,300) background container holding Node 2 (virtual scroller) and Node 6 (front overlay).
+  //    - Node 2: virtual ScrollArea (flags="v", rel=(0,0,200,400), clip=(0,100,200,100)):
+  //        - Node 3: Button "OffscreenImg" at (20,20,80,60) -> completely above clip y=[100,200).
+  //        - Node 4: Button "PartialBtn" at (20,80,80,60) -> visible only in y=[100,140).
+  //        - Node 5: Button "BackSmall" at (120,120,30,30) -> inside clip, but covered by larger front sibling Node 6.
+  //    - Node 6: Group "FrontCard" at (110,110,160,80) -> painted after Node 2, covers Node 5 despite larger area.
+  NSString *wire =
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+      @"N\x1f" "1\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "Canvas\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "2,6\n"
+      @"N\x1f" "2\x1f" "ScrollArea\x1f" "v\x1f" "0\x1f" "0\x1f" "200\x1f" "400\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "3,4,5\x1f" "\x1f" "\x1f" "0,100,200,100\n"
+      @"N\x1f" "3\x1f" "Button\x1f" "\x1f" "20\x1f" "20\x1f" "80\x1f" "60\x1f" "OffscreenImg\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "303\x1f" "\n"
+      @"N\x1f" "4\x1f" "Button\x1f" "\x1f" "20\x1f" "80\x1f" "80\x1f" "60\x1f" "PartialBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "304\x1f" "\n"
+      @"N\x1f" "5\x1f" "Button\x1f" "\x1f" "120\x1f" "120\x1f" "30\x1f" "30\x1f" "BackSmall\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "305\x1f" "\n"
+      @"N\x1f" "6\x1f" "Group\x1f" "\x1f" "110\x1f" "110\x1f" "160\x1f" "80\x1f" "FrontCard\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "306\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(wire));
+
+  // Clipped-out Node 3 must NOT be hit at (50, 50); hits background Node 1 instead, and its frame is empty.
+  MBA11yElement *hitOff = [v0 accessibilityHitTest:toScreen(50, 50)];
+  CHECK([hitOff isKindOfClass:MBA11yElement.class] && hitOff.nid == 1);
+  CHECK(NSIsEmptyRect(a11y_element(3).accessibilityFrame));
+
+  // Partially clipped Node 4: clipped top (50, 90) hits Node 1; visible bottom (50, 120) hits Node 4.
+  MBA11yElement *hitClipTop = [v0 accessibilityHitTest:toScreen(50, 90)];
+  CHECK([hitClipTop isKindOfClass:MBA11yElement.class] && hitClipTop.nid == 1);
+  MBA11yElement *hitVis = [v0 accessibilityHitTest:toScreen(50, 120)];
+  CHECK([hitVis isKindOfClass:MBA11yElement.class] && hitVis.nid == 4);
+  NSRect f4 = frameInView(a11y_element(4));
+  CHECK(fabs(f4.origin.x - 20.0) < 0.5 && fabs(f4.origin.y - 100.0) < 0.5 &&
+        fabs(f4.size.width - 80.0) < 0.5 && fabs(f4.size.height - 40.0) < 0.5);
+
+  // Reverse paint-order: larger front sibling Node 6 wins over smaller occluded Node 5 at (130, 130).
+  MBA11yElement *hitFront = [v0 accessibilityHitTest:toScreen(130, 130)];
+  CHECK([hitFront isKindOfClass:MBA11yElement.class] && hitFront.nid == 6);
+
+  // 3. Non-virtual ScrollArea without explicit f[19] clips its children to its own rect (0,50,150,100).
+  NSString *scrollWire =
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "10\n"
+      @"N\x1f" "10\x1f" "ScrollArea\x1f" "\x1f" "0\x1f" "50\x1f" "150\x1f" "100\x1f" "List\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "11\n"
+      @"N\x1f" "11\x1f" "Button\x1f" "\x1f" "10\x1f" "120\x1f" "80\x1f" "30\x1f" "BelowFold\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "311\x1f" "";
+  mb_host_a11y_tree(mb_string_from_ns(scrollWire));
+  id hitBelow = [v0 accessibilityHitTest:toScreen(30, 180)];
+  CHECK(hitBelow == v0);
+  CHECK(NSIsEmptyRect(a11y_element(11).accessibilityFrame));
+
+  // 4. Orphaned node (unreachable from root 0) is neither hit nor given a non-empty frame.
+  MBA11yNode *orphan = [MBA11yNode new];
+  orphan.nid = 99;
+  orphan.parent = 999;
+  orphan.role = @"Button";
+  orphan.flags = @"";
+  orphan.rel = NSMakeRect(10, 10, 40, 40);
+  orphan.label = @"Orphan";
+  orphan.kids = [NSMutableArray array];
+  a11y_nodes[@99] = orphan;
+  id hitOrphan = [v0 accessibilityHitTest:toScreen(20, 20)];
+  CHECK(hitOrphan == v0);
+  CHECK(NSIsEmptyRect(a11y_element(99).accessibilityFrame));
+
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
+}
+
 // 10. Non-embedded tray MBPanel AX tree stays isolated per wid, requests a frame when queried empty even after
 // primary window already set a11y_asked, routes actions with panel wid, and invalidates stale elements on close.
 static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
@@ -7390,6 +7488,7 @@ int main(int argc, char **argv) {
       test_relaunch();
       test_panel_a11y_isolation(v0, s0);
       test_mac_a11y_selection(v0, s0);
+      test_mac_a11y_clip_and_hit_test(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
       test_double_tap_hotkeys();
       test_desktop_dock_and_permissions();
