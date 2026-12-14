@@ -26,6 +26,7 @@
 #include "win_chain_wait.h"
 #include "win_panel_clip.h"
 #include "win_render.h"
+#include "frame_snap_ids.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
 extern "C" size_t invar_test_array_length(const void *p);
@@ -6123,7 +6124,21 @@ static int ensure_veil_tex(RenderWin *w) {
 // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new taking
 // its state at once in its first pass; one given before marked seen)
 static void veil_assign(RenderWin *w, float *f, int32_t count, uint64_t serial) {
-  if (!w || ad_mode <= 0 || !veil_ps || !veil_cb) return;
+  if (!w || ad_mode < 0 || !veil_ps || !veil_cb) return;
+  // (read only: each its slot where it has one, as the frame on screen drew it, none made, none marked seen)
+  if (ad_mode == 0) {
+    for (int32_t i = 0; i < count; i++) {
+      float *a = f + (size_t)i * MB_INST;
+      int kind = (int)(a[5] + 0.5f);
+      if ((kind != 2 && kind != 7) || a[23] >= 0.0f || a[6] <= 0.0f) continue;
+      for (int k = 0; k < MB_VEIL_MAX; k++)
+        if (w->veil_slots[k].who == a[6]) {
+          a[6] = -(float)(k + 1);
+          break;
+        }
+    }
+    return;
+  }
   int any = 0;
   for (int32_t i = 0; i < count; i++) {
     float *a = f + (size_t)i * MB_INST;
@@ -11800,6 +11815,15 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     if (!lf) return 0;
     count = mb_groups_floats(lf, inst, count);
   }
+  // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
+  // state has them now, read only; any other layer stateless, a subtree's of the same size too, never the window's
+  // state moved on)
+  int prev_ad_mode = ad_mode;
+  int whole_window = rw && prev_ad_mode >= 0 && id >= MB_FRAME_SNAP_ID_MIN && id <= MB_FRAME_SNAP_ID_MAX &&
+                     fabs((double)pw - vw * vscale) < 1.0 &&
+                     fabs((double)ph - vh * vscale) < 1.0 && fabs(scale - vscale) < 1e-3;
+  ad_mode = whole_window ? 0 : -1;
+  if (whole_window && count > 0) veil_assign(rw, lf, count, rw->ad_frame_serial);
   ID3D11Buffer *saved_vbuf = vbuf;
   size_t saved_vbuf_cap = vbuf_cap;
   vbuf = layer_vbuf;
@@ -11816,6 +11840,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     vh = kh;
     vscale = ks;
   }
+  ad_mode = prev_ad_mode;
   layer_vbuf = vbuf;
   layer_vbuf_cap = vbuf_cap;
   vbuf = saved_vbuf;

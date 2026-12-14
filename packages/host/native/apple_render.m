@@ -1,6 +1,7 @@
 // Metal renderer: one instanced quad per scene instance (some drawn in strips: bands.h), by one shader made a pipeline
 // for each kind it draws most (kind_pipe).
 #import "apple.h"
+#include "frame_snap_ids.h"
 #include "corner_sl.h"
 #include "contained.h"
 #include "bands.h"
@@ -4721,6 +4722,22 @@ static void ensure_veil_tex(MBRenderWin *w) {
 
 // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new taking
 // its state at once in its first pass; what is in it of a window's frame at another moment the same)
+// The bare words of `f` each given its slot in `w` where it has one, read only (a picture of the frame shown drawn with
+// the window's state: mb_host_layer_render): none made, none marked seen.
+static void veil_find(MBRenderWin *w, float *f, int32_t count) {
+  if (!w) return;
+  for (int32_t i = 0; i < count; i++) {
+    float *a = f + (size_t)i * MB_INST;
+    int kind = (int)(a[5] + 0.5f);
+    if ((kind != 2 && kind != 7) || a[23] >= 0.0f || a[6] <= 0.0f) continue;
+    for (int k = 0; k < MB_VEIL_MAX; k++)
+      if (w->veil_slots[k].who == a[6]) {
+        a[6] = -(float)(k + 1);
+        break;
+      }
+  }
+}
+
 static void veil_assign(MBRenderWin *w, float *f, int32_t count, uint64_t serial) {
   if (!w || !veilpipe) return;
   int any = 0;
@@ -9387,7 +9404,13 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     at_scale = scale;
     at_texs = nil;
     at_through_n = 0;
-    at_win = NULL;
+    // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
+    // state has them now, read only (encode's ad_dt -1, serial 0); any other layer stateless, a subtree's of the same
+    // size too)
+    int whole_window = rw && layer_id >= MB_FRAME_SNAP_ID_MIN && layer_id <= MB_FRAME_SNAP_ID_MAX &&
+                       fabs((double)phys_w - rw->w * rw->scale) < 1.0 &&
+                       fabs((double)phys_h - rw->h * rw->scale) < 1.0 && fabs(scale - rw->scale) < 1e-3;
+    at_win = whole_window ? rw : NULL;
 
     size_t nfloats = (size_t)(count > 0 ? count : 1) * MB_INST;
     float *tmp = malloc(nfloats * sizeof(float));
@@ -9402,6 +9425,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     }
     if (count > 0) count = frame_instances(tmp, inst, count, 0);
     else memset(tmp, 0, nfloats * sizeof(float));
+    if (whole_window) veil_find(rw, tmp, count);
 
     id<MTLBuffer> buf = mb_new_buf_bytes(tmp, nfloats * sizeof(float), MTLResourceStorageModeShared);
     free(tmp);

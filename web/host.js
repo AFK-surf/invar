@@ -5173,7 +5173,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new cleared: no state
   // till its pass, VEIL_FS)
   function veilAssign(n, serial) {
-    if (adMode <= 0) return;
+    if (adMode < 0) return;
+    // (read only: each its slot where it has one, as the frame on screen drew it, none made, none marked seen)
+    if (adMode === 0) {
+      for (let i = 0; i < n; i++) {
+        const a = i * INST;
+        if (f32[a + 23] >= 0) continue;
+        const kind = Math.round(f32[a + 5]);
+        if ((kind !== 2 && kind !== 7) || !(f32[a + 6] > 0)) continue;
+        const sl = veil.slots.findIndex((v) => v.who === f32[a + 6]);
+        if (sl >= 0) {
+          f32[a + 6] = -(sl + 1);
+          uploadedFor = -1;
+        }
+      }
+      return;
+    }
     let any = false;
     for (let i = 0; i < n; i++) {
       const a = i * INST;
@@ -7278,6 +7293,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   // ---- offscreen physical-pixel tile layers (MB_LAYER_TEX + id) ----
   const LAYER_TEX = 12582912;
+  // (layer ids of pictures of a window's frame shown, ui's capture_frame_snapshot: the only layers drawn with the
+  // window's adaptive glass and bare words' state, read only, where they are its size and scale)
+  const FRAME_SNAP_ID_MIN = 1048576, FRAME_SNAP_ID_MAX = 1572863;
   const layers = new Map();
   let layerF32 = new Float32Array(INST * 256);
   const customShaders = new Map();
@@ -7326,6 +7344,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const fb = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      // (a layer the context could not make: none kept under its id, the caller told it failed)
+      if (!tex || !fb || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        if (fb) gl.deleteFramebuffer(fb);
+        if (tex) gl.deleteTexture(tex);
+        layers.delete(id);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return 0;
+      }
       L = { tex, fb, w: physW, h: physH, isF16: false };
       layers.set(id, L);
     }
@@ -7349,7 +7375,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     try {
       f32 = layerF32;
       target = L.fb;
-      adMode = -1;
+      // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the
+      // window's state has them now, read only; any other layer stateless, a subtree's of the same size too)
+      const wholeWindow = savedAdMode >= 0 && id >= FRAME_SNAP_ID_MIN && id <= FRAME_SNAP_ID_MAX &&
+        Math.abs(scale - savedCurScale) < 1e-3 &&
+        physW === savedCurW && physH === savedCurH;
+      adMode = wholeWindow ? 0 : -1;
+      if (wholeWindow) veilAssign(count, adFrameSerial);
       uploadedFor = -1;
       frameUpload(count);
       drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale);

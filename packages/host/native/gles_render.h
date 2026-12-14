@@ -37,6 +37,7 @@ static void gs_lost(void);
 // the numbers of an instance (packages/ui/src/scene.pion)
 #define MB_INST 64
 #include "glass_damage.h"
+#include "frame_snap_ids.h"
 #ifndef MB_LAYER_TEX
 #define MB_LAYER_TEX 12582912
 #endif
@@ -6140,7 +6141,21 @@ static void ensure_veil_tex(void) {
 // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), the slots they no longer take let
 // go; a slot new cleared, no state till its pass, VEIL_FS)
 static void veil_assign(float *f, int32_t count, uint64_t serial) {
-  if (ad_mode <= 0) return;
+  if (ad_mode < 0) return;
+  // (read only: each its slot where it has one, as the frame on screen drew it, none made, none marked seen)
+  if (ad_mode == 0) {
+    for (int32_t i = 0; i < count; i++) {
+      float *a = f + (size_t)i * MB_INST;
+      int kind = (int)(a[5] + 0.5f);
+      if ((kind != 2 && kind != 7) || a[23] >= 0.0f || a[6] <= 0.0f) continue;
+      for (int k = 0; k < MB_VEIL_MAX; k++)
+        if (veil_slots[k].who == a[6]) {
+          a[6] = -(float)(k + 1);
+          break;
+        }
+    }
+    return;
+  }
   int any = 0;
   for (int32_t i = 0; i < count; i++) {
     float *a = f + (size_t)i * MB_INST;
@@ -8989,7 +9004,12 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_h = (double)ph / scale;
   over_other = 1;
   int prev_ad_mode = ad_mode;
-  ad_mode = -1;
+  // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
+  // state has them now, read only; any other layer stateless, a subtree's of the same size too)
+  int whole_window = id >= MB_FRAME_SNAP_ID_MIN && id <= MB_FRAME_SNAP_ID_MAX && pw == kfw && ph == kfh &&
+                     fabs(scale - ks) < 1e-3 && prev_ad_mode >= 0;
+  ad_mode = whole_window ? 0 : -1;
+  if (whole_window) veil_assign(fbuf, count, ad_frame_serial);
   draw_into(L->fb, 0);
   ad_mode = prev_ad_mode;
   over_other = prev_over;
