@@ -376,6 +376,8 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             st.set_width(.Pt(laid.width))
             st.set_height(.Pt(laid.height))
           }
+          // (laid over what holds it as a structure's bare box no more: put where it stood, structure_over.pion)
+          tree.structure_over_taken(old.fader.at)
           st.position = flex::PositionType::Absolute
           if !tree.flow_held_whole {
             tree.flow_held_moved(old.fader.at)

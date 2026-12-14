@@ -388,6 +388,8 @@ pub struct Tree {
   mut has_life_callbacks : Bool
   // the tree's own hot-path caches (perf_aux.pion), read with no lookup
   perf : PerfAux
+  // what follows where its nodes are laid out and whether they are seen (observe.pion), None till the first is asked
+  mut observe : Option[ObserveBook]
   room : signals::Signal[(Double, Double)]
   priv mut room_opt : Option[signals::Signal[(Double, Double)]]
   clock : signals::Signal[Double]
@@ -961,6 +963,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     phys_id: next_phys_id(),
     has_life_callbacks: false,
     perf: perf_aux_new(),
+    observe: Option::None,
     room: room,
     room_opt: Some(room),
     clock: signals::signal(start, same=fn(a, b) { a == b }),
@@ -2694,6 +2697,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.inputs_whole = false
   self.inputs_aux_clear()
   self.perf_aux_clear()
+  // (what followed where its nodes were laid out and seen: observe.pion)
+  self.observe = Option::None
   self.cycle_readers_clear()
   self.step_cycles.clear()
   self.room_opt = Option::None
@@ -5836,6 +5841,7 @@ pub fn View::over(self : View, into on : Live[Bool], from_top? : Bool, edges? : 
       }
     }
     self.tree.soft_min_applied(self.at)
+    self.tree.structure_over_held_moved(self.at)
   })
   self
 }
@@ -5874,6 +5880,7 @@ fn View::apply_over_at(self : View, e : (Option[Double], Option[Double], Option[
     s.set_inset_right(at(r))
     s.set_inset_bottom(at(b))
     self.tree.soft_min_applied(self.at)
+    self.tree.structure_over_held_moved(self.at)
   }
 }
 
@@ -12924,6 +12931,9 @@ fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
   if !self.flow_held_whole {
     self.flow_held_changed(h)
   }
+  // (what it holds changed: as Tree::boxes_put has it, what a structure's bare box holds looked at again)
+  self.soft_min_applied(h)
+  self.structure_row_sync(h)
   self.layout_marked_at(h, within=true)
   self.modals_marked()
   true
@@ -17520,6 +17530,11 @@ fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
   self.laid_depth = self.laid_depth + 1
   self.meter.enter()
   self.laid_out_inner(upto)
+  // (what follows where nodes are laid out and whether they are seen, told once all of it is, in the outermost pass:
+  // what that lays out again counted with its passes, observe.pion)
+  if self.laid_depth == 1 && self.observe is Some(_) {
+    self.observed_told(upto)
+  }
   self.meter.exit()
   self.laid_depth = self.laid_depth - 1
   // if laid_passes_most broke a chain, request the next frame so leftover work continues
@@ -18407,12 +18422,13 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
   if !nx.live || !nx.draw_flag(node_structure_box) {
     return
   }
+  self.structure_over_sync(x) |> ignore
   let xs = nx.flex.style
   let mut holder = nx.parent
   while holder >= 0 && (self.nodes[holder].slot || self.is_bare_single_structure(holder)) {
     holder = self.nodes[holder].parent
   }
-  let ci = if !nx.draw_flag(node_structure_own) &&
+  let ci = if !nx.draw_flag(node_structure_own | node_structure_over) &&
   !nx.coming &&
   holder >= 0 &&
   ((match self.nodes[holder].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })) {

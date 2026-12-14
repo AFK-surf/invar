@@ -54,9 +54,11 @@ let node_corners_said : Int = 1 << 18
 let node_no_box : Int = 1 << 19
 // A spare omitted from drawing and input. Attached spares draw again while their list's fill is pending.
 let node_spare_hidden : Int = 1 << 20
+// (a structure's bare box holding only what is laid over it, laid over what holds it filling it: structure_over.pion)
+let node_structure_over : Int = 1 << 21
 let node_held_flags : Int = draw_has_off | node_words_as_said | node_structure_box |
 node_structure_own | node_structure_synced | node_each_row | node_grow_said | node_corners_round | node_corners_said |
-node_no_box | node_spare_hidden
+node_no_box | node_spare_hidden | node_structure_over
 let content_flags : Int = content_ready | content_draws_any | content_seen |
 content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 

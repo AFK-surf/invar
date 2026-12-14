@@ -230,6 +230,8 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   if n.draw_flag(node_no_box) && self.no_box_refused("View::beside") {
     return self
   }
+  // (its place its anchor's: a structure's box its own from here, laid over what holds it no more, structure_over.pion)
+  self.mark_structure_own() |> ignore
   n.set_beside_piece(piece)
   // (beside another anchor now, or as wide as what it holds: what it was made as wide as before none of its own; said
   // beside one for the first time, none kept of a node let go before at its index)
@@ -277,6 +279,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   st.set_inset_right(.Auto)
   st.set_inset_bottom(.Auto)
   self.tree.layout_marked_at(self.at)
+  self.tree.structure_over_held_moved(self.at)
   self
 }
 

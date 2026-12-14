@@ -1,0 +1,109 @@
+// A structure's bare box holding only what is laid over (View::over, over_at): laid over what holds it in turn, filling
+// all of it, so what it holds is laid over that.
+//
+// View::show, pick and each (not `contents`) make what they hold in a box of their own (View::structure_box), a box
+// nothing is said of but what it holds. Held in the flow of what holds the structure, such a box holding only what is
+// laid over it is of no size where it stands (nothing of what it holds is in its flow), so what it holds, put over it
+// by its edges or filling it, is put over a box of no size: a sticker said to be 10 from the right and foot of a card
+// lands 10 left of and 10 over the card's top line, one filling it fills nothing. Said of the card itself, as the
+// structure is only a way to say what comes and goes, it is put over the card: so the bare box is laid over what holds
+// it filling it all (as View::over with no edges), out of the flow it never added to, and what it holds is laid over
+// the card as though held there itself. A box anything else is said of (View::mark_structure_own), on its way in
+// (Node::coming), or holding any in the flow, stays in the flow as made; `contents=true` holds no box and needs none
+// of this.
+
+///|
+/// Whether node `x`, a structure's box, holds only what is laid over it (some, all Absolute; through slots) with
+/// nothing said of itself and not on its way in: to be laid over what holds it, filling it.
+fn Tree::structure_over_due(self : Tree, x : Int) -> Bool {
+  let n = self.nodes[x]
+  if !n.live || !n.draw_flag(node_structure_box) || n.draw_flag(node_structure_own | node_no_box) || n.coming {
+    return false
+  }
+  self.held_over_only(x) == 1
+}
+
+///|
+/// Of what node `at` lays out (through slots): 0 none, 1 some and all laid over it (Absolute), 2 any in its flow.
+fn Tree::held_over_only(self : Tree, at : Int) -> Int {
+  let mut res = 0
+  for k in self.nodes[at].kids() {
+    let nk = self.nodes[k]
+    // (one laid out nowhere (View::laid_nowhere) or a spare kept unseen: in no flow, of none)
+    if !nk.live || nk.draw_flag(node_spare_hidden) || (!nk.slot && nk.flex.style.display == flex::DisplayNone) {
+      continue
+    }
+    if nk.slot {
+      match self.held_over_only(k) {
+        2 => return 2
+        1 => res = 1
+        _ => ()
+      }
+    } else if nk.flex.style.position == flex::PositionType::Absolute {
+      res = 1
+    } else {
+      return 2
+    }
+  }
+  res
+}
+
+///|
+/// Lay structure box `x` over what holds it, filling it, where it holds only what is laid over it
+/// (Tree::structure_over_due), or back in the flow where it no longer does; what holds it, a structure's bare box in
+/// turn, looked at again where it changed. Whether it changed.
+fn Tree::structure_over_sync(self : Tree, x : Int) -> Bool {
+  let nx = self.nodes[x]
+  guard nx.live && nx.draw_flag(node_structure_box) else { return false }
+  let due = self.structure_over_due(x)
+  let was = nx.draw_flag(node_structure_over)
+  guard due != was else { return false }
+  // (back in the flow where something is said of it since (View::mark_structure_own): what is said, View::over too, is
+  // said of it after this, as it is of any box)
+  nx.set_draw_flag(node_structure_over, due)
+  let s = nx.flex.style
+  let d : flex::Dim = if due { .Pt(0.0) } else { .Auto }
+  s.position = if due { .Absolute } else { .Relative }
+  s.set_inset_left(d)
+  s.set_inset_top(d)
+  s.set_inset_right(d)
+  s.set_inset_bottom(d)
+  if !self.flow_held_whole {
+    self.flow_held_moved(x)
+  }
+  self.comes_invalidate()
+  self.soft_min_applied(x)
+  self.layout_marked_at(x)
+  let h = self.box_holder(x)
+  if h >= 0 {
+    self.layout_marked_at(h)
+    if self.nodes[h].draw_flag(node_structure_box) {
+      self.structure_row_sync_one(h)
+    }
+  }
+  true
+}
+
+///|
+/// What holds node `at` (a structure's bare box, maybe) looked at again as `at` is laid over it or back in its flow
+/// (View::over, over_at).
+fn Tree::structure_over_held_moved(self : Tree, at : Int) -> Unit {
+  let h = self.box_holder(at)
+  if h >= 0 && self.nodes[h].draw_flag(node_structure_box) {
+    self.structure_row_sync(h)
+  }
+}
+
+///|
+/// Node `at`, a structure's box laid over what holds it (Tree::structure_over_sync), put out of the flow by another as
+/// it leaves (pick_leave.pion: where it stood, as big as it was): its fill let go of, never laid so again (what its
+/// leaving says of it is all), whatever it holds after.
+fn Tree::structure_over_taken(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
+  guard n.live && n.draw_flag(node_structure_over) else { return }
+  n.set_draw_flag(node_structure_over, false)
+  n.set_draw_flag(node_structure_own, true)
+  let s = n.flex.style
+  s.set_inset_right(.Auto)
+  s.set_inset_bottom(.Auto)
+}
