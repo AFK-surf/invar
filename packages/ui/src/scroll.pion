@@ -519,6 +519,7 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
         a[b + 17].to_double(),
         a[b + 18].to_double(),
         a[b + 19].to_double(),
+        apart=held >= 0 && clip_is_apart(held),
       )
     }
     // (and what it fades towards)

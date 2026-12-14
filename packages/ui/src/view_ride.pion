@@ -739,6 +739,28 @@ fn ride_clip_at(k : Int) -> FixedArray[Double] {
 }
 
 ///|
+/// As `ride_clip_at`, for a row kept in it (RideKept's `clip`): a 29th number, 1, where its second shape is apart
+/// (clip_apart: a list's card's corners, push_unclipped_with_round), so the row is drawn again only in a clip whose
+/// second is apart as well (Ctx::ride_kept_for_at); none where it has no second shape or that one is not apart.
+fn ride_clip_kept_at(k : Int) -> FixedArray[Double] {
+  if !(clip_is_apart(k) && clip_has_outer(k)) {
+    return ride_clip_at(k)
+  }
+  let c = FixedArray::make(clip_n + 1, 0.0)
+  for j in 0..<clip_n {
+    c[j] = clip_stack[k + j]
+  }
+  c[clip_n] = 1.0
+  c
+}
+
+///|
+/// Whether a row's clip kept (ride_clip_kept_at) has its second shape apart.
+fn ride_clip_apart(e : FixedArray[Double]) -> Bool {
+  e.length() > clip_n && e[clip_n] != 0.0
+}
+
+///|
 /// Whether a clip is one a row's own clips are measured against the same wherever the row is in it: square, and its
 /// outer square (push_clip_r's choice of an outer: none cuts a box inside it).
 fn ride_clip_square(c : FixedArray[Double]) -> Bool {
@@ -976,9 +998,12 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     ride_let_go(r.id)
     return
   }
-  let e = ride_clip_at(k)
-  // (what holds others in a clip not square kept to be drawn again only where it was: Ctx::ride_kept_for)
-  let square = ride_clip_square(e)
+  let e = ride_clip_kept_at(k)
+  // (what holds others in a clip not square kept to be drawn again only where it was: Ctx::ride_kept_for; one whose
+  // only rounded shape is apart, where it is drawn not where the row is laid out (a list's card's corners,
+  // push_unclipped_with_round), measures the row's own clips the same wherever the row is: ride_moves keeps that
+  // shape where it is)
+  let square = ride_clip_square(e) || (clip_is_apart(k) && !clip_has_round(k))
   if !square && !r.holder {
     ride_let_go(r.id)
     return
@@ -1225,6 +1250,10 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
     if clip_stack[at + j] != e[j] {
       return Option::None
     }
+  }
+  // (its second shape apart as it was kept, or not: what it holds clipped round settles that shape otherwise, clip_settle)
+  if clip_has_outer(at) && clip_is_apart(at) != ride_clip_apart(e) {
+    return Option::None
   }
   Some(k)
 }
@@ -2166,11 +2195,11 @@ fn ride_may_wh(w : Double, h : Double, x : Double, y : Double) -> Bool {
   if clip_out_top() >= 0 {
     return false
   }
+  // (no rounded shape of its own; a second one only apart, where it is drawn not where the row is laid out: a list's
+  // card's corners, push_unclipped_with_round)
   let k = clip_top()
-  for j in 4..<8 {
-    if clip_stack[k + j] != 0.0 || clip_stack[k + 12 + j] != 0.0 {
-      return false
-    }
+  if clip_has_round(k) || (clip_has_outer(k) && !clip_is_apart(k)) {
+    return false
   }
   ride_side(x, x + w, clip_stack[k], clip_stack[k + 2]) == 0 ||
   ride_side(y, y + h, clip_stack[k + 1], clip_stack[k + 3]) == 0
@@ -2385,7 +2414,12 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int) -> Unit {
   let k = clip_top()
   let hc = collections::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
-  push_unclipped()
+  // (a card's rounded corners it is in kept apart, where the window has them: none of what it holds moves them)
+  if clip_has_round(k) {
+    push_unclipped_with_round(k)
+  } else {
+    push_unclipped()
+  }
   list_riding_moving_gif.v = false
   list_riding.v = (Some(ListRiding::{
     id: id,
@@ -2992,8 +3026,20 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   (sdx - k.ax).abs() <= 1024.0 &&
   (sdy - k.ay).abs() <= 1024.0 &&
   ride_heads_live(k)
+  guard fits else { return Option::None }
+  // (in the clip it was kept in: square still, or rounded by the same shape of its own where the window has it, kept
+  // apart in what it holds (push_unclipped_with_round); never one moved, grown, rounded otherwise, nor square for round)
+  let at = clip_top()
+  let round = clip_has_round(at)
+  let had_round = k.clip[16] > 0.0 || k.clip[17] > 0.0 || k.clip[18] > 0.0 || k.clip[19] > 0.0
+  if round != had_round || clip_has_outer(at) || clip_is_apart(at) || clip_out_top() >= 0 {
+    return Option::None
+  }
+  if round && !clip_shape_at(at + 24, at + 4, at + 8, k.clip, 12, 16, 20) {
+    return Option::None
+  }
   // (its pictures drawing what they drew: Ctx::list_pictures_same)
-  if fits && (k.pictures.is_empty() || self.list_pictures_same(k)) {
+  if k.pictures.is_empty() || self.list_pictures_same(k) {
     Some(k)
   } else {
     Option::None

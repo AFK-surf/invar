@@ -1,0 +1,531 @@
+import "signals"
+import "view"
+
+// A list in a rounded card (a pane's corners: `.corners(...)` + `.clips(true)` round a scroller) is drawn whole as one
+// (ListRiding) and its rows kept (RideKept) as in a square one: the card's corners kept apart where the window has
+// them (push_unclipped_with_round), never moved with what the list holds, while a row's own rounded shapes move with
+// it. Drawn out, each frame is what the list drawn anew each frame (no groups: offsets_flat) draws, instance by
+// instance, the card's corners in an instance's second rounded shape there where they are its first here.
+
+fn rcr_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="list_round_clip_ride_test.pion")
+  }
+}
+
+/// What a test scene is moved by: the card's place (`left`, `top`), its width, its corners' radius (none: square), what
+/// its rows hold (0: a ground and a mark; 1: a bubble clipped round, a bar spilling past it; 2: as 1, a cut out of the
+/// bubble; 3: as 1, the card in a second rounded card cutting its corners).
+struct RcrScene {
+  t : Tester
+  s : view::Scroll
+  left : signals::Signal[Double]
+  top : signals::Signal[Double]
+  w : signals::Signal[Double]
+  r : signals::Signal[Double]
+}
+
+fn rcr_rows(body : view::View, rows : Int, s : view::Scroll) -> Unit {
+  body.list_uniform(fn() { 400 }, 60.0, fn(row : view::View, i : () -> Int) {
+    row.height(60.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF2F4F8FFL } })
+    row.as_row()
+    if rows == 5 {
+      // (bars past the card's sides at its top and foot, where its corners cut them; cut out of past its left edge,
+      // where only what of them spills out of the card meets it)
+      row.clip_out(Some((-40.0, 0.0, 30.0, 60.0, 6.0)))
+      for top in [2.0, 44.0] {
+        row.box(fn(bar : view::View) { bar.over_xy(-30.0, top).width(380.0).height(14.0).ground(0x3366AAFFL) }) |> ignore
+      }
+    } else if rows == 6 {
+      // (no bubble: a cut out of the row within the card, a mark under it and the card's top left corner)
+      row.clip_out(Some((10.0, 0.0, 60.0, 30.0, 8.0)))
+      row.box(fn(m : view::View) { m.over_xy(-10.0, -10.0).width(130.0).height(50.0).ground(0x22AA66FFL) }) |> ignore
+    }
+    if rows == 0 || rows == 6 {
+      if rows == 0 {
+        row.box(fn(m : view::View) {
+          m.over_xy(10.0, 10.0).width(40.0).height(40.0).ground(fn() { 0x1188CC00L | ((i() % 7).to_int64() * 30L + 40L) })
+        })
+        |> ignore
+      }
+    } else {
+      row.box(fn(bubble : view::View) {
+        bubble.over_xy(8.0, 6.0).width(140.0).height(48.0).corners((12.0, 12.0, 12.0, 12.0)).clips(true).ground(0xDDE8F6FFL)
+        if rows == 2 {
+          bubble.clip_out(Some((100.0, 0.0, 40.0, 24.0, 8.0)))
+        }
+        bubble.box(fn(bar : view::View) {
+          bar.over_xy(-10.0, 18.0).width(180.0).height(14.0).ground(0x3366AAFFL)
+        })
+        |> ignore
+        if rows == 4 {
+          // (a picture in the bubble, past its corner: drawn anew each time it is drawn again, RideSpot)
+          bubble.box(fn(pic : view::View) {
+            pic.over_xy(-6.0, -6.0).width(24.0).height(24.0).image(Some(("mem:rcr-pic", "", 256)))
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }
+  }, scroll=s)
+  |> ignore
+}
+
+fn rcr_svg() -> Bytes {
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\"/>".to_bytes()
+}
+
+fn rcr_scene(groups : Bool, rows : Int, round : Bool) -> RcrScene {
+  let s = view::Scroll::list()
+  let left = signals::signal(20.0)
+  let top = signals::signal(30.0)
+  let w = signals::signal(320.0)
+  let r = signals::signal(if round { 18.0 } else { 0.0 })
+  let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=700.0, scale=1.0, time=0.0)
+  t.set_groups(groups)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  // (its card moved, grown and its list put far at once: what it shows compared, not how it moves)
+  t.motion_unjudged(true)
+  if rows == 4 {
+    set_vector_pictures_parsed(fn(_data : Bytes) {
+      Some(fn(px : Int) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) })
+    })
+    add_image("mem:rcr-pic", rcr_svg())
+  }
+  set_view_app(fn(root : view::View) {
+    root.as_col().width(400.0).height(700.0).ground(0xFFFFFFFFL)
+    root.box(fn(gap : view::View) { gap.height(fn() { Some(top.get()) }).shrink(0.0) }) |> ignore
+    root.box(fn(line : view::View) {
+      line.as_row().height(560.0).shrink(0.0)
+      line.box(fn(gap : view::View) { gap.width(fn() { Some(left.get()) }).shrink(0.0) }) |> ignore
+      let card = fn(card : view::View) {
+        card
+        .width(fn() { Some(w.get()) })
+        .height(520.0)
+        .shrink(0.0)
+        .corners(fn() {
+          let v = r.get()
+          if v > 0.0 { Some((v, v, v, v)) } else { None }
+        })
+        .clips(true)
+        .ground(0xF8F8F8FFL)
+        card.box(fn(body : view::View) {
+          body.fill()
+          rcr_rows(body, rows, s)
+        })
+        |> ignore
+      }
+      if rows == 3 {
+        // (a second rounded card round the first, the first over its foot and right: the first's corners cut the list's
+        // at its top left, the second's at its foot and right, two shapes there)
+        line.box(fn(outer : view::View) {
+          outer.width(fn() { Some(w.get()) }).height(520.0).shrink(0.0).corners((40.0, 40.0, 40.0, 40.0)).clips(true)
+          outer.box(fn(inner : view::View) {
+            card(inner)
+            inner.over_xy(24.0, 24.0)
+          })
+          |> ignore
+        })
+        |> ignore
+      } else {
+        line.box(card) |> ignore
+      }
+    })
+    |> ignore
+  })
+  t.draw()
+  if rows == 4 {
+    t.finish_all()
+    t.frame_at(8.0)
+  }
+  RcrScene::{ t, s, left, top, w, r }
+}
+
+/// The list kept whole as one (its node a column scrolls by its offset alone, kept with a group of the host's).
+fn rcr_list() -> Option[RideKept] {
+  guard view_app.v is Some(tree) else { return None }
+  let mut out : Option[RideKept] = None
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.group >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// The frame's instances, every header drawn out in its place, what is off the window left out.
+fn rcr_frame() -> (FixedArray[Float], Int) {
+  let c = g()
+  let n = c.ninst
+  let copy = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(copy, len=n * inst_size)
+  let mut q = 0
+  while q < n {
+    if copy[q * inst_size + 5] == 13.0f {
+      let m = copy[q * inst_size + 14].to_int()
+      ride_draw_out(copy, q)
+      q += if m < 1 { 1 } else { m }
+    } else {
+      q += 1
+    }
+  }
+  looks_seen(copy, n, 400.0, 700.0)
+}
+
+fn rcr_has_shape(a : FixedArray[Float], rect : Int, rad : Int) -> Bool {
+  a[rad] > 0.0f || a[rad + 1] > 0.0f || a[rad + 2] > 0.0f || a[rad + 3] > 0.0f || a[rect] != 0.0f || a[rect + 1] != 0.0f
+}
+
+/// The rounded shapes of instance `b` (rect, radii, smoothness: 12 numbers each), its first then its second.
+fn rcr_shapes(a : FixedArray[Float], b : Int) -> Array[Array[Float]] {
+  let out : Array[Array[Float]] = []
+  if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
+    let sh : Array[Float] = []
+    for j in 0..<4 { sh.push(a[b + 60 + j]) }
+    for j in 0..<8 { sh.push(a[b + 24 + j]) }
+    out.push(sh)
+  }
+  if a[b + 44] != 0.0f || a[b + 45] != 0.0f || a[b + 46] != 0.0f || a[b + 47] != 0.0f {
+    let sh : Array[Float] = []
+    for j in 0..<12 { sh.push(a[b + 40 + j]) }
+    out.push(sh)
+  }
+  out
+}
+
+fn rcr_shape_is(x : Array[Float], y : Array[Float]) -> Bool {
+  if x.length() != y.length() { return false }
+  for j in 0..<x.length() {
+    if x[j] != y[j] { return false }
+  }
+  true
+}
+
+fn rcr_shape_in(x : Array[Float], set : Array[Array[Float]]) -> Bool {
+  for y in set {
+    if rcr_shape_is(x, y) { return true }
+  }
+  false
+}
+
+fn rcr_shapes_str(xs : Array[Array[Float]]) -> String {
+  let sb = StringBuilder::new()
+  for x in xs {
+    sb.write_string(" [\{rcr_shape_str(x)} ]")
+  }
+  sb.to_string()
+}
+
+fn rcr_shape_str(x : Array[Float]) -> String {
+  let sb = StringBuilder::new()
+  for v in x {
+    sb.write_string(" \{v}")
+  }
+  sb.to_string()
+}
+
+/// Whether frame `kept` (the list drawn whole as one, its rows kept) is frame `anew` (drawn anew each frame) instance by
+/// instance: every number but where their rounded shapes are the same, and their rounded shapes the same ones, but for
+/// the card's corners (`card`) kept besides where they cut nothing (a bubble wholly within the card's straight edges:
+/// kept apart, never measured, push_unclipped_with_round). What differs said.
+fn rcr_same(what : String, anew : (FixedArray[Float], Int), kept : (FixedArray[Float], Int), card : Array[Array[Float]]) -> Unit {
+  let (a, n) = anew
+  let (k, m) = kept
+  rcr_check(n == m, "\{what}: \{m} instances kept, \{n} drawn anew")
+  for i in 0..<n {
+    let b = i * inst_size
+    let sa = rcr_shapes(a, b)
+    let sk = rcr_shapes(k, b)
+    let said = "instance \{i} (kind \{a[b + 5]} at \{a[b]},\{a[b + 1]} \{a[b + 2]}x\{a[b + 3]}, cut \{a[b + 16]},\{a[b + 17]} \{a[b + 18]},\{a[b + 19]}) anew:\{rcr_shapes_str(sa)}; kept:\{rcr_shapes_str(sk)}"
+    for j in 0..<inst_size {
+      let shape_slot = (j >= 24 && j < 32) || (j >= 40 && j < 52) || j >= 60
+      if !shape_slot && a[b + j] != k[b + j] {
+        rcr_check(false, "\{what}: \{said}: number \{j}: \{k[b + j]} kept, \{a[b + j]} anew")
+      }
+    }
+    for x in sa {
+      rcr_check(rcr_shape_in(x, sk), "\{what}: \{said}: lost shape\{rcr_shape_str(x)}")
+    }
+    for x in sk {
+      if !rcr_shape_in(x, sa) {
+        rcr_check(rcr_shape_in(x, card), "\{what}: \{said}: gained shape\{rcr_shape_str(x)}, not the card's")
+      }
+    }
+  }
+}
+
+/// The card's corners as an instance drawn in it anew has them: the first shape of its rows' grounds (kind 0 or 16 the
+/// width of the list), one shape alone.
+fn rcr_card_shapes(anew : (FixedArray[Float], Int)) -> Array[Array[Float]] {
+  let (a, n) = anew
+  let out : Array[Array[Float]] = []
+  for i in 0..<n {
+    let b = i * inst_size
+    let sh = rcr_shapes(a, b)
+    if sh.length() >= 1 && a[b + 3] == 60.0f && !rcr_shape_in(sh[0], out) {
+      out.push(sh[0])
+    }
+  }
+  out
+}
+
+/// The frames scene (`rows`, round or not) draws drawn anew each frame (no groups) and drawn whole as one (groups),
+/// moved by each of `steps` in turn (`steps[0]` none: its first frame), compared instance by instance (rcr_same).
+fn rcr_compare(what : String, rows : Int, round : Bool, steps : Array[(RcrScene) -> Unit], whole~ : Bool = true) -> Unit {
+  let frames : Array[(FixedArray[Float], Int)] = []
+  let cards : Array[Array[Array[Float]]] = []
+  for groups in [false, true] {
+    let sc = rcr_scene(groups, rows, round)
+    let mut at = 16.0
+    for i in 0..<steps.length() {
+      steps[i](sc)
+      sc.t.frame_at(at)
+      at = at + 16.0
+      let f = rcr_frame()
+      if groups {
+        rcr_check(!whole || rcr_list() is Some(_), "\{what} step \{i}: the list kept whole as one")
+        rcr_same("\{what} step \{i}", frames[i], f, cards[i])
+      } else {
+        frames.push(f)
+        cards.push(rcr_card_shapes(f))
+      }
+    }
+    sc.t.dispose()
+  }
+}
+
+test "a list in a rounded card is kept whole as one, its rows drawn again as kept as it scrolls" {
+  let sc = rcr_scene(true, 0, true)
+  match rcr_list() {
+    Some(k) => rcr_check(k.heads, "first frame: the list's rows kept by their headers")
+    None => rcr_check(false, "first frame: the list in a rounded card kept whole as one")
+  }
+  rcr_check(!list_heads.is_empty(), "first frame: the list drawn by its header (kind 13)")
+  let mut at = 16.0
+  let mut again = 0
+  let mut copied = 0
+  for step in 1..=8 {
+    let drawn0 = ride_drawn.v
+    let w0 = view_painted().copied
+    sc.s.put(step.to_double() * 30.0)
+    sc.t.frame_at(at)
+    at = at + 16.0
+    again = again + ride_drawn.v - drawn0
+    copied = copied + view_painted().copied - w0
+    rcr_check(rcr_list() is Some(_), "step \{step}: the list kept whole as one")
+    rcr_check(!list_heads.is_empty(), "step \{step}: the list drawn by its header")
+  }
+  rcr_check(again >= 8 * 5, "rows drawn again as kept: \{again}")
+  sc.t.dispose()
+}
+
+fn rcr_scroll_to(y : Double) -> (RcrScene) -> Unit {
+  fn(sc : RcrScene) { sc.s.put(y) }
+}
+
+fn rcr_none() -> (RcrScene) -> Unit {
+  fn(_sc : RcrScene) { () }
+}
+
+test "a list in a rounded card kept whole as one draws what it draws anew each frame, the card's corners where they are" {
+  // (its rows' grounds and marks; bubbles clipped round, a bar past each; at offsets on and off whole rows, back)
+  for rows in [0, 1] {
+    rcr_compare("rows \{rows}", rows, true, [
+      rcr_none(),
+      rcr_scroll_to(30.0),
+      rcr_scroll_to(60.0),
+      rcr_scroll_to(61.0),
+      rcr_scroll_to(250.0),
+      rcr_scroll_to(250.0),
+      rcr_scroll_to(1207.0),
+      rcr_scroll_to(40.0),
+    ])
+  }
+}
+
+test "a list in a rounded card: its card's corners pinned where the window has them, a row's own moved with it" {
+  let sc = rcr_scene(true, 1, true)
+  let mut at = 16.0
+  // (the card's corners every instance holds apart, the same at each offset; each bubble's moved by the offset)
+  let card : Array[Array[Float]] = []
+  let mut bubbles_seen = 0
+  for step in 0..=6 {
+    let off = step.to_double() * 37.0
+    sc.s.put(off)
+    sc.t.frame_at(at)
+    at = at + 16.0
+    rcr_check(rcr_list() is Some(_), "step \{step}: the list kept whole as one")
+    let (a, n) = rcr_frame()
+    for i in 0..<n {
+      let b = i * inst_size
+      if a[b + 44] > 0.0f {
+        let sh : Array[Float] = []
+        for j in 0..<12 { sh.push(a[b + 40 + j]) }
+        if card.is_empty() {
+          card.push(sh)
+        }
+        rcr_check(rcr_shape_is(sh, card[0]), "step \{step}: instance \{i}'s second shape \{rcr_shape_str(sh)} not the card's \{rcr_shape_str(card[0])}")
+      }
+      // (a bubble's own shape: 140 by 48, its top 6 down its row, its row 60 tall, the list 30 down the window)
+      if a[b + 24] == 12.0f {
+        let top = a[b + 61].to_double()
+        let row_top = top - 6.0 - 30.0 + off
+        rcr_check((row_top / 60.0 - (row_top / 60.0).round()).abs() < 1.0e-6, "step \{step}: a bubble's shape at \{top}, not moved with its row (offset \{off})")
+        bubbles_seen = bubbles_seen + 1
+      }
+    }
+  }
+  rcr_check(card.length() == 1 && card[0][4] == 18.0f && card[0][0] == 20.0f && card[0][1] == 30.0f, "the card's corners: \{card.length()}")
+  rcr_check(bubbles_seen > 40, "bubbles seen: \{bubbles_seen}")
+  sc.t.dispose()
+}
+
+test "a list in a rounded card kept whole as one is let go as its card moves, grows or is rounded otherwise" {
+  let moves : Array[(String, (RcrScene) -> Unit)] = [
+    ("moved across", fn(sc : RcrScene) { sc.left.set(36.0) }),
+    ("moved down", fn(sc : RcrScene) { sc.top.set(52.0) }),
+    ("grown", fn(sc : RcrScene) { sc.w.set(300.0) }),
+    ("rounder", fn(sc : RcrScene) { sc.r.set(26.0) }),
+    ("square", fn(sc : RcrScene) { sc.r.set(0.0) }),
+  ]
+  for mv in moves {
+    let (name, change) = mv
+    rcr_compare(name, 1, true, [rcr_none(), rcr_scroll_to(90.0), change, rcr_scroll_to(120.0)])
+  }
+  // (square to round: the list kept square drawn in the card rounded now)
+  rcr_compare("rounded", 1, false, [rcr_none(), rcr_scroll_to(90.0), fn(sc : RcrScene) { sc.r.set(18.0) }, rcr_scroll_to(120.0)])
+}
+
+test "a list in a square card kept whole as one is drawn as it was, none of what it holds rounded apart" {
+  rcr_compare("square", 1, false, [rcr_none(), rcr_scroll_to(45.0), rcr_scroll_to(300.0)])
+  let sc = rcr_scene(true, 0, false)
+  sc.s.put(60.0)
+  sc.t.frame_at(16.0)
+  match rcr_list() {
+    Some(k) => rcr_check(k.clip[16] == 0.0 && k.clip[0] == -1.0e9, "a square card's list: its clip unclipped, nothing apart")
+    None => rcr_check(false, "a square card's list kept whole as one")
+  }
+  sc.t.dispose()
+}
+
+test "a list in two rounded cards cutting its corners is drawn anew each frame, as before" {
+  let sc = rcr_scene(true, 3, true)
+  for step in 1..=3 {
+    sc.s.put(step.to_double() * 40.0)
+    sc.t.frame_at(step.to_double() * 16.0)
+    rcr_check(rcr_list() is None && list_heads.is_empty(), "step \{step}: the list in two rounded cards not kept whole as one")
+  }
+  sc.t.dispose()
+  rcr_compare("two cards", 3, true, [rcr_none(), rcr_scroll_to(40.0), rcr_scroll_to(130.0)], whole=false)
+}
+
+test "a list in a rounded card whose rows cut a bubble out is drawn out as it is anew, its square cuts moved once" {
+  rcr_compare("cut out", 2, true, [rcr_none(), rcr_scroll_to(30.0), rcr_scroll_to(12.0), rcr_scroll_to(30.0), rcr_scroll_to(200.0), rcr_scroll_to(10.0)], whole=false)
+  // (drawn out as it ends, as a square card's is: what it holds moved and cut in its place, list_put)
+  let sc = rcr_scene(true, 2, true)
+  sc.s.put(45.0)
+  sc.t.frame_at(16.0)
+  rcr_check(rcr_list() is None, "a list cutting bubbles out drawn out as it ends")
+  sc.t.dispose()
+}
+
+test "a list in a rounded card whose rows hold pictures keeps the card's corners where they are, a picture's own moved" {
+  rcr_compare("pictures", 4, true, [rcr_none(), rcr_scroll_to(30.0), rcr_scroll_to(30.0), rcr_scroll_to(95.0), rcr_scroll_to(600.0)])
+  let sc = rcr_scene(true, 4, true)
+  let mut pics = 0
+  for step in 1..=4 {
+    sc.s.put(step.to_double() * 23.0)
+    sc.t.frame_at(16.0 + step.to_double() * 16.0)
+    let (a, n) = rcr_frame()
+    for i in 0..<n {
+      let b = i * inst_size
+      if a[b + 5] == 4.0f {
+        pics = pics + 1
+        // (in its bubble's shape, moved with its row; the card's apart, where the window has it)
+        rcr_check(a[b + 24] == 12.0f && a[b + 44] == 18.0f && a[b + 40] == 20.0f && a[b + 41] == 30.0f, "step \{step}: picture \{i}: shapes \{rcr_shapes_str(rcr_shapes(a, b))}")
+        rcr_check(a[b + 60] == a[b] + 6.0f && a[b + 61] == a[b + 1] + 6.0f, "step \{step}: picture \{i} at \{a[b]},\{a[b + 1]}, its bubble's at \{a[b + 60]},\{a[b + 61]}")
+      }
+    }
+  }
+  rcr_check(pics > 20, "pictures drawn: \{pics}")
+  sc.t.dispose()
+}
+
+/// The frame's instances drawn of a bar (380 wide, 14 tall) at the card's corners (within 18 of both a side and the top
+/// or foot of the card at 20, 30 .. 340, 550, as far as it shows), each held to have the card's corners and no cut out.
+fn rcr_corner_bars(what : String) -> Int {
+  let (a, n) = rcr_frame()
+  let mut seen = 0
+  for i in 0..<n {
+    let b = i * inst_size
+    if a[b + 2] != 380.0f || a[b + 3] != 14.0f {
+      continue
+    }
+    let y0 = a[b + 1].to_double()
+    let y1 = y0 + 14.0
+    if !(y0 < 48.0 && y1 > 30.0) && !(y1 > 532.0 && y0 < 550.0) {
+      continue
+    }
+    seen = seen + 1
+    let sh = rcr_shapes(a, b)
+    rcr_check(!rcr_cut_in(sh), "\{what}: bar \{i} at \{y0} takes a cut out met only past the card:\{rcr_shapes_str(sh)}")
+    let mut card = false
+    for x in sh {
+      if x[0] == 20.0f && x[1] == 30.0f && x[2] == 340.0f && x[3] == 550.0f && x[4] == 18.0f {
+        card = true
+      }
+    }
+    rcr_check(card, "\{what}: bar \{i} at \{y0} lost the card's corners:\{rcr_shapes_str(sh)}")
+  }
+  seen
+}
+
+/// Whether an instance's shapes hold a cut out (its radii below 0: View::clip_out).
+fn rcr_cut_in(xs : Array[Array[Float]]) -> Bool {
+  for x in xs {
+    if x[4] < 0.0f { return true }
+  }
+  false
+}
+
+test "a list in a rounded card: a bar at its corners met by a cut out only past the card keeps the card's corners" {
+  // (the last row's foot at the card's: 400 rows of 60, the card 520 tall)
+  let end = 400.0 * 60.0 - 520.0
+  rcr_compare("corners", 5, true, [rcr_none(), rcr_scroll_to(12.0), rcr_scroll_to(end), rcr_scroll_to(end - 7.0)], whole=false)
+  let sc = rcr_scene(true, 5, true)
+  let mut seen = rcr_corner_bars("top")
+  for step in 1..=2 {
+    sc.s.put(if step == 1 { end } else { end - 7.0 })
+    sc.t.frame_at(16.0 * step.to_double())
+    seen = seen + rcr_corner_bars("foot \{step}")
+  }
+  rcr_check(seen >= 3, "bars at the card's corners: \{seen}")
+  sc.t.dispose()
+}
+
+test "a list in a rounded card: a cut out of a row within it keeps the card's corners pinned, the cut out moved with the row" {
+  rcr_compare("row cut out", 6, true, [rcr_none(), rcr_scroll_to(9.0), rcr_scroll_to(130.0), rcr_scroll_to(3.0)], whole=false)
+  let sc = rcr_scene(true, 6, true)
+  let mut took = 0
+  for step in 0..=3 {
+    let off = step.to_double() * 7.0
+    sc.s.put(off)
+    sc.t.frame_at(16.0 + 16.0 * step.to_double())
+    let (a, n) = rcr_frame()
+    for i in 0..<n {
+      let b = i * inst_size
+      if a[b + 44] < 0.0f {
+        took = took + 1
+        // (the card's corners moved to its first shape, where the window has them; the cut out its row's)
+        rcr_check(a[b + 24] == 18.0f && a[b + 60] == 20.0f && a[b + 61] == 30.0f && a[b + 62] == 340.0f && a[b + 63] == 550.0f, "step \{step}: instance \{i}: shapes \{rcr_shapes_str(rcr_shapes(a, b))}")
+        let row_top = a[b + 41].to_double() - 30.0 + off
+        rcr_check((row_top / 60.0 - (row_top / 60.0).round()).abs() < 1.0e-6, "step \{step}: instance \{i}'s cut out at \{a[b + 41]}, not moved with its row (offset \{off})")
+      }
+    }
+  }
+  rcr_check(took >= 8, "instances taking the row's cut out: \{took}")
+  sc.t.dispose()
+}

@@ -1439,6 +1439,7 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
         a[b + 17].to_double(),
         a[b + 18].to_double(),
         a[b + 19].to_double(),
+        apart=here >= 0 && clip_is_apart(here),
       )
     }
     b = b + inst_size
@@ -1599,7 +1600,7 @@ fn turn_insts_raw(a : FixedArray[Float], i0 : Int, i1 : Int, rot : Double, px : 
     (a19 - c3).abs() <= t3 &&
     (ck < 0 || inst_shapes_of_level(a, b, ck))
     let co = clip_out_top()
-    if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a16, a17, a18, a19) {
+    if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_kept(co, a16, a17, a18, a19, clip_is_apart(clip_top())) {
       // (written over its second shape, as the window's tree's turn kept fast puts it back: view_host.pion node_turns)
       for j in 0..<12 {
         a[b + 40 + j] = clip_out_stack[co + j].to_float()

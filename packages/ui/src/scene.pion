@@ -678,6 +678,56 @@ fn push_unclipped() -> Unit {
 }
 
 ///|
+/// As `push_unclipped`, the rounded shape of the clip at `k` (its first: rect 24-27, radii 4-7, smoothness 8-11) kept
+/// as this level's second, apart (clip_apart): where what is painted till it is popped is drawn, never where it is laid
+/// out, so never measured against it nor moved with it (a list drawn whole as one in a rounded card: what it holds
+/// drawn where it is placed in its column, the card's corners where the window has them, ListRiding). Its square cut
+/// nothing's: the list's own clip cuts it as it is drawn out (list_put, the list's header).
+fn push_unclipped_with_round(k : Int) -> Unit {
+  // (read before the stack grows: what it pushes may move what it reads)
+  let s = clip_stack
+  let x0 = s[k + 24]
+  let y0 = s[k + 25]
+  let x1 = s[k + 26]
+  let y1 = s[k + 27]
+  let r0 = s[k + 4]
+  let r1 = s[k + 5]
+  let r2 = s[k + 6]
+  let r3 = s[k + 7]
+  let s0 = s[k + 8]
+  let s1 = s[k + 9]
+  let s2 = s[k + 10]
+  let s3 = s[k + 11]
+  clip_stack.push(-1.0e9)
+  clip_stack.push(-1.0e9)
+  clip_stack.push(1.0e9)
+  clip_stack.push(1.0e9)
+  for _ in 0..<8 {
+    clip_stack.push(0.0)
+  }
+  clip_stack.push(x0)
+  clip_stack.push(y0)
+  clip_stack.push(x1)
+  clip_stack.push(y1)
+  clip_stack.push(r0)
+  clip_stack.push(r1)
+  clip_stack.push(r2)
+  clip_stack.push(r3)
+  clip_stack.push(s0)
+  clip_stack.push(s1)
+  clip_stack.push(s2)
+  clip_stack.push(s3)
+  for _ in 0..<4 {
+    clip_stack.push(0.0)
+  }
+  clip_say_apart(true)
+  clip_say_window(false)
+  if !clip_out_depths.is_empty() {
+    clip_out_suspend.push(clip_stack.length())
+  }
+}
+
+///|
 /// Push a rounded-rectangle exclusion clip (`View::clip_out`) onto `clip_out_stack`, keeping `clip_stack` intact so
 /// ancestor rounded intersection clips remain preserved for descendant instances that do not intersect the cutout.
 fn push_clip_out(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : Double, sm : Double) -> Unit {
@@ -748,6 +798,7 @@ fn clip_out_apply_inst(
   cy0 : Double,
   cx1 : Double,
   cy1 : Double,
+  apart~ : Bool = false,
 ) -> Unit {
   if kind == 12.0 || kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
@@ -765,21 +816,69 @@ fn clip_out_apply_inst(
   let ry0 = dmax(dmin(y, y + h) - pad, cy0)
   let rx1 = dmin(dmax(x, x + w) + pad, cx1)
   let ry1 = dmin(dmax(y, y + h) + pad, cy1)
-  if rx1 > rx0 && ry1 > ry0 && clip_out_hits_rect(co, rx0, ry0, rx1, ry1) {
-    clip_out_put_inst(a, b, co)
+  if rx1 > rx0 && ry1 > ry0 && clip_out_hits_kept(co, rx0, ry0, rx1, ry1, apart) {
+    clip_out_put_inst(a, b, co, apart=apart)
   }
+}
+
+///|
+/// Whether cut-out `co` (in `clip_out_stack`) meets rect (rx0, ry0, rx1, ry1) where what holds it can show it: where a
+/// list is drawn whole as one (ListRiding: what it holds laid out where it is placed in its column, (dx, dy) off where
+/// the window draws it), within that list's clip there (its `hc`, moved back by its offset); else the rect itself. A
+/// rect meeting it only past the list's clip (a bar spilling out of a rounded card, the cut-out there) meets nothing
+/// that shows, as it is drawn anew: it keeps the card's corners (clip_out_put_inst would put the cut-out in their place).
+fn clip_out_hits_visible(co : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double) -> Bool {
+  if !(rx1 > rx0 && ry1 > ry0) {
+    return false
+  }
+  match list_riding.v {
+    Some(l) if !(l.hc[0] == 0.0 && l.hc[1] == 0.0 && l.hc[2] == 0.0 && l.hc[3] == 0.0) => {
+      let vx0 = dmax(rx0, l.hc[0] - l.dx)
+      let vy0 = dmax(ry0, l.hc[1] - l.dy)
+      let vx1 = dmin(rx1, l.hc[2] - l.dx)
+      let vy1 = dmin(ry1, l.hc[3] - l.dy)
+      vx1 > vx0 && vy1 > vy0 && clip_out_hits_rect(co, vx0, vy0, vx1, vy1)
+    }
+    _ => clip_out_hits_rect(co, rx0, ry0, rx1, ry1)
+  }
+}
+
+///|
+/// Whether cut-out `co` meets rect (rx0, ry0, rx1, ry1) of an instance drawn in a clip whose second shape is `apart`
+/// or not (clip_apart). Not apart: the rect itself, as ever. Apart (a list's card's corners, push_unclipped_with_round,
+/// what the cut-out would take the place of): where it shows (clip_out_hits_visible), which moves with the list's
+/// offset, so what holds it is drawn anew each frame, never kept (its row and the list spoiled: a row kept where its
+/// cut-out met it past the card would draw it so where it has scrolled into it).
+fn clip_out_hits_kept(co : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double, apart : Bool) -> Bool {
+  if !apart {
+    return clip_out_hits_rect(co, rx0, ry0, rx1, ry1)
+  }
+  if !(rx1 > rx0 && ry1 > ry0) || !clip_out_hits_rect(co, rx0, ry0, rx1, ry1) {
+    return false
+  }
+  ride_spoil()
+  match list_riding.v {
+    Some(l) => l.spoiled = true
+    Option::None => ()
+  }
+  clip_out_hits_visible(co, rx0, ry0, rx1, ry1)
 }
 
 ///|
 /// The exclusion cutout at `co` (in `clip_out_stack`) written in instance `b`'s second rounded shape (`a[b + 40..51]`),
 /// the shape there kept first where it has no first one, else cut as its rect (its curves lost: clip_settle's rule).
-fn clip_out_put_inst(a : FixedArray[Float], b : Int, co : Int) -> Unit {
+/// `apart`: that shape is where the instance is drawn, not where it is laid out (clip_apart): never its rect cut into
+/// the instance's square cut, which is where it is laid out (lost with its curves then: the clip what it is drawn out
+/// in cuts it there, as a list drawn whole as one cuts what it holds, list_put).
+fn clip_out_put_inst(a : FixedArray[Float], b : Int, co : Int, apart~ : Bool = false) -> Unit {
   if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {
     if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
-      a[b + 16] = if a[b + 40] > a[b + 16] { a[b + 40] } else { a[b + 16] }
-      a[b + 17] = if a[b + 41] > a[b + 17] { a[b + 41] } else { a[b + 17] }
-      a[b + 18] = if a[b + 42] < a[b + 18] { a[b + 42] } else { a[b + 18] }
-      a[b + 19] = if a[b + 43] < a[b + 19] { a[b + 43] } else { a[b + 19] }
+      if !apart {
+        a[b + 16] = if a[b + 40] > a[b + 16] { a[b + 40] } else { a[b + 16] }
+        a[b + 17] = if a[b + 41] > a[b + 17] { a[b + 41] } else { a[b + 17] }
+        a[b + 18] = if a[b + 42] < a[b + 18] { a[b + 42] } else { a[b + 18] }
+        a[b + 19] = if a[b + 43] < a[b + 19] { a[b + 43] } else { a[b + 19] }
+      }
     } else {
       for j in 0..<4 {
         a[b + 60 + j] = a[b + 40 + j]
@@ -1668,7 +1767,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
     }
     let co = clip_out_top()
     if co >= 0 {
-      clip_out_apply_inst(a, b, co, x, y, w, h, radius, kind, bw, blur, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3])
+      clip_out_apply_inst(a, b, co, x, y, w, h, radius, kind, bw, blur, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3], apart=clip_is_apart(k))
     }
     // the image it shows, if any
     { a[b + 20] = 0.0f }

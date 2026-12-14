@@ -2556,12 +2556,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       view_skip_close_to_at(tree, c.id.at, c.id.gen)
       view_skip_spoil()
     }
+    // (in a clip square, or rounded by one shape of its own (a card's corners: kept apart where what it holds is
+    // drawn whole as one, push_unclipped_with_round); never in a second, nor in one apart already, nor cut out of)
     let k = clip_top()
-    let square = clip_stack[k + 4] == 0.0 &&
-    clip_stack[k + 5] == 0.0 &&
-    clip_stack[k + 6] == 0.0 &&
-    clip_stack[k + 7] == 0.0 &&
-    !clip_has_outer(k) &&
+    let clip_ok = !clip_has_outer(k) &&
+    !clip_is_apart(k) &&
     clip_out_top() < 0
     // (what holds others being drawn to be kept round it let be: it moves as nothing of theirs tells)
     ride_holder_out()
@@ -2577,7 +2576,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     groups_on() &&
     c.bones == 0L &&
     !c.hosted &&
-    square &&
+    clip_ok &&
     tree.scale_own(c.id) == 1.0
     if whole {
       grouping.v = Some(c.id)
@@ -7724,7 +7723,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       let mut cb = at
       for _ in 0..<n {
         if !inst_has_outer_out(s, cb) {
-          clip_out_apply_inst(s, cb, co, s[cb].to_double(), s[cb + 1].to_double(), s[cb + 2].to_double(), s[cb + 3].to_double(), s[cb + 4].to_double(), s[cb + 5].to_double(), s[cb + 6].to_double(), s[cb + 7].to_double(), s[cb + 16].to_double(), s[cb + 17].to_double(), s[cb + 18].to_double(), s[cb + 19].to_double())
+          clip_out_apply_inst(s, cb, co, s[cb].to_double(), s[cb + 1].to_double(), s[cb + 2].to_double(), s[cb + 3].to_double(), s[cb + 4].to_double(), s[cb + 5].to_double(), s[cb + 6].to_double(), s[cb + 7].to_double(), s[cb + 16].to_double(), s[cb + 17].to_double(), s[cb + 18].to_double(), s[cb + 19].to_double(), apart=clip_is_apart(k))
         }
         cb = cb + inst_size
       }
