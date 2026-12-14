@@ -339,6 +339,12 @@ extern "C" fn c_hold_words(
   body_len : Int64,
 ) -> Unit = "pion_host_hold_words"
 extern "C" fn c_app_version() -> Int = "mb_host_app_version"
+// (malloc'd UTF-8, freed here; NULL as "")
+extern "C" fn c_app_version_string() -> Ptr = "mb_host_app_version_string"
+extern "C" fn c_data_root() -> Ptr = "mb_host_data_root"
+extern "C" fn c_preferred_languages() -> Ptr = "mb_host_preferred_languages"
+extern "C" fn c_web_view_available() -> Int = "mb_host_web_view_available"
+extern "C" fn c_window_set_exclude_from_capture(wid : Int, exclude : Int) -> Int = "mb_host_window_set_exclude_from_capture"
 extern "C" fn c_update_fetch(
   url : Ptr,
   url_len : Int64,
@@ -1251,6 +1257,14 @@ fn share(text : String, name : String, mime : String, data : Bytes) -> Bool {
 fn shared_in() -> String { take_c_str(c_shared_in()) }
 fn shared_in_file(i : Int) -> Bytes { take_mb_bytes(c_shared_in_file(i)) }
 fn app_version() -> Int { c_app_version() }
+fn app_version_string() -> String { take_c_str(c_app_version_string()) }
+fn data_root() -> String { take_c_str(c_data_root()) }
+fn preferred_languages() -> String { take_c_str(c_preferred_languages()) }
+fn web_view_available() -> Bool { c_web_view_available() != 0 }
+
+fn window_set_exclude_from_capture(wid : Int, exclude : Bool) -> Bool {
+  c_window_set_exclude_from_capture(wid, if exclude { 1 } else { 0 }) != 0
+}
 
 fn update_fetch(url : String, sha256 : String, size : Double, name : String, now_flag : Bool, delta : String) -> Unit {
   c_update_fetch(

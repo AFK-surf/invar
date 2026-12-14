@@ -393,6 +393,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one egl_age_test "$OUT_DIR/egl_age_test" \
       cc -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/egl_age_test.c \
       -o "$OUT_DIR/egl_age_test"
+    build_one locale_parse_test "$OUT_DIR/locale_parse_test" \
+      cc -std=c99 -Wall -Wextra -Wcomment -Werror -O2 -Ipackages/host/native packages/host/tests/locale_parse_test.c \
+      -o "$OUT_DIR/locale_parse_test"
     build_one hotkey_and_single_instance_test "$OUT_DIR/hotkey_and_single_instance_test" \
       cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
       -o "$OUT_DIR/hotkey_and_single_instance_test"
@@ -418,6 +421,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/raw_premul_test"
     run_t "$OUT_DIR/glass_damage_test"
     run_t "$OUT_DIR/egl_age_test"
+    run_t "$OUT_DIR/locale_parse_test"
     run_t "$OUT_DIR/hotkey_and_single_instance_test"
     run_t "$OUT_DIR/mic_dsp_test"
     run_t "$OUT_DIR/midi_buf_test"

@@ -1,0 +1,74 @@
+// What the app is and where it keeps its data (`data_root`, `preferred_languages`, `system_locale`,
+// `web_view_available`, `app_version_string`) and `window_set_exclude_from_capture`: as the host says them, nothing
+// where it says nothing (`Host::noop()`).
+
+test "app info: a host that says nothing gives nothing" {
+  let saved = host()
+  set_host(Host::noop())
+  let root = data_root()
+  let langs = preferred_languages()
+  let locale = system_locale()
+  let web = web_view_available()
+  let version = app_version_string()
+  let excluded = window_set_exclude_from_capture(0, true)
+  set_host(saved)
+  debug_assert(root == "", "noop data_root is empty")
+  debug_assert(langs.length() == 0, "noop preferred_languages is empty")
+  debug_assert(locale == "", "noop system_locale is empty")
+  debug_assert(!web, "noop web_view_available is false")
+  debug_assert(version == "", "noop app_version_string is empty")
+  debug_assert(!excluded, "noop window_set_exclude_from_capture is false")
+}
+
+test "app info: what the host says, handed on" {
+  let saved = host()
+  let h = Host::noop()
+  let excludes : Array[(Int, Bool)] = []
+  h.data_root = fn() { "/home/lin/.local/share/dev.example.app" }
+  h.preferred_languages = fn() { "zh-Hans-CN\nen-US" }
+  h.web_view_available = fn() { true }
+  h.app_version_string = fn() { "1.4.2" }
+  h.window_set_exclude_from_capture = fn(wid : Int, exclude : Bool) -> Bool {
+    excludes.push((wid, exclude))
+    wid <= 2
+  }
+  set_host(h)
+  let root = data_root()
+  let langs = preferred_languages()
+  let locale = system_locale()
+  let web = web_view_available()
+  let version = app_version_string()
+  let ex0 = window_set_exclude_from_capture(0, true)
+  let ex2 = window_set_exclude_from_capture(2, false)
+  let ex5 = window_set_exclude_from_capture(5, true)
+  let ex_neg = window_set_exclude_from_capture(-1, true)
+  set_host(saved)
+  debug_assert(root == "/home/lin/.local/share/dev.example.app", "data_root handed on")
+  debug_assert(langs.length() == 2 && langs[0] == "zh-Hans-CN" && langs[1] == "en-US", "languages in order")
+  debug_assert(locale == "zh-Hans-CN", "system_locale is the first preferred")
+  debug_assert(web, "web_view_available handed on")
+  debug_assert(version == "1.4.2", "app_version_string handed on")
+  debug_assert(ex0 && ex2 && !ex5, "exclude_from_capture's answer handed on")
+  debug_assert(!ex_neg, "a negative wid is refused before the host")
+  debug_assert(excludes.length() == 3 && excludes[0] == (0, true) && excludes[1] == (2, false) && excludes[2] == (5, true), "exclude calls forwarded, the negative one not")
+}
+
+test "app info: the host's languages read as tags, each once, in order" {
+  debug_assert(preferred_languages_of("").length() == 0, "empty: none")
+  debug_assert(preferred_languages_of("\n\n").length() == 0, "blank lines: none")
+  let one = preferred_languages_of("en-US")
+  debug_assert(one.length() == 1 && one[0] == "en-US", "one tag")
+  let many = preferred_languages_of(" zh-CN \n\nen-US\nzh-CN\nja-JP\n")
+  debug_assert(many.length() == 3 && many[0] == "zh-CN" && many[1] == "en-US" && many[2] == "ja-JP", "trimmed, each once, in order")
+}
+
+test "app info: each tag's case BCP-47's, so the Web's and the systems' tags are one" {
+  debug_assert(bcp47_case("en-us") == "en-US", "region upper case")
+  debug_assert(bcp47_case("ZH-hans-cn") == "zh-Hans-CN", "script capitalized, language lower case")
+  debug_assert(bcp47_case("zh_Hant_TW") == "zh-Hant-TW", "_ read as -")
+  debug_assert(bcp47_case("es-419") == "es-419", "a numeric region as it is")
+  debug_assert(bcp47_case("de-DE-u-CO-phonebk") == "de-DE-u-co-phonebk", "past a singleton lower case")
+  debug_assert(bcp47_case("") == "", "empty stays empty")
+  let langs = preferred_languages_of("en-us\nen-US\nzh-hans-cn\nEN-US")
+  debug_assert(langs.length() == 2 && langs[0] == "en-US" && langs[1] == "zh-Hans-CN", "en-us and en-US are one")
+}

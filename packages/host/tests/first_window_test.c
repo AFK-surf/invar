@@ -74,8 +74,9 @@ int main(void) {
   mb_first_said_put(&s, MB_SAID_FULL_SCREEN);
   mb_first_said_put(&s, MB_SAID_LEVEL);
   mb_first_said_put(&s, MB_SAID_IGNORES_MOUSE);
-  CHECK(mb_first_said_due(&s, 0, due) == 5 && due[2] == MB_SAID_FULL_SCREEN && due[3] == MB_SAID_LEVEL &&
-        due[4] == MB_SAID_IGNORES_MOUSE);
+  mb_first_said_put(&s, MB_SAID_EXCLUDE_CAPTURE);  // kept out of what is captured: before it is ever seen
+  CHECK(mb_first_said_due(&s, 0, due) == 6 && due[2] == MB_SAID_FULL_SCREEN && due[3] == MB_SAID_LEVEL &&
+        due[4] == MB_SAID_IGNORES_MOUSE && due[5] == MB_SAID_EXCLUDE_CAPTURE);
   // (minimized or zoomed: how it is first shown, never done after; its tip once the run's start has its tray, title)
   CHECK(mb_first_said_due(&s, 1, due) == 1 && due[0] == MB_SAID_TIP);
   CHECK(mb_first_show(&s, 0) == MB_SHOW_MINIMIZED);

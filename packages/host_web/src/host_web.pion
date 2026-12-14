@@ -504,6 +504,8 @@ extern "C" fn mb_web_perf_where() -> Ptr = "mb_web_perf_where"
 extern "C" fn mb_web_perf_size() -> Double = "mb_web_perf_size"
 extern "C" fn mb_web_perf_read() -> Ptr = "mb_web_perf_read"
 extern "C" fn mb_web_perf_open(go : Int) -> Int = "mb_web_perf_open"
+// (navigator.languages, one a line; navigator.language alone where there is no list)
+extern "C" fn mb_web_preferred_languages() -> Ptr = "mb_web_preferred_languages"
 
 fn take_c_str(p : Ptr) -> String {
   let s = cstr_to_str(p)
@@ -1062,6 +1064,9 @@ pub fn web_host() -> hostapi::Host {
   h.perf_size = fn() -> Double { mb_web_perf_size() }
   h.perf_read = fn() -> Bytes { take_raw_bytes(mb_web_perf_read()) }
   h.perf_open = fn(go : Bool) -> Bool { mb_web_perf_open(if go { 1 } else { 0 }) != 0 }
+  h.preferred_languages = fn() -> String { take_c_str(mb_web_preferred_languages()) }
+  // (the browser itself shows pages: view_open's)
+  h.web_view_available = fn() -> Bool { true }
   h
 }
 

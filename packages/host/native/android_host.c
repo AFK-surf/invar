@@ -32,6 +32,7 @@
 #include "corner_sl.h"
 #include "mic_dsp.h"
 #include "egl_age.h"
+#include "locale_parse.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
 
@@ -69,6 +70,8 @@ static jclass updates_cls, shares_cls, keeps_cls, holds_cls;
 static jclass gallery_cls, marks_cls;
 static void device_init(JNIEnv *env);  // android_device.h
 static jmethodID m_mk_start, m_mk_state, m_mk_png;
+// what the app is and where it keeps its data (Host.java: dataRoot, preferredLanguages, webViewAvailable, versionName)
+static jmethodID m_info_data_root, m_info_languages, m_info_web_view, m_info_version_name;
 static jclass autofills_cls;
 static jmethodID m_af_able, m_af_ask, m_af_take, m_af_end;
 static jclass passkeys_cls;
@@ -132,6 +135,11 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_clipboard_result = (*env)->GetStaticMethodID(env, host_cls, "clipboardSetResult", "(Ljava/lang/String;)Z");
   m_text_menu = (*env)->GetStaticMethodID(env, host_cls, "textMenu", "(ZDDDDI)V");
   m_text_menu_own = (*env)->GetStaticMethodID(env, host_cls, "textMenuOwn", "(Ljava/lang/String;)V");
+  m_info_data_root = (*env)->GetStaticMethodID(env, host_cls, "dataRoot", "()Ljava/lang/String;");
+  m_info_languages = (*env)->GetStaticMethodID(env, host_cls, "preferredLanguages", "()Ljava/lang/String;");
+  m_info_web_view = (*env)->GetStaticMethodID(env, host_cls, "webViewAvailable", "()Z");
+  m_info_version_name = (*env)->GetStaticMethodID(env, host_cls, "versionName", "()Ljava/lang/String;");
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   m_clipboard_secret_result = (*env)->GetStaticMethodID(env, host_cls, "clipboardSecretResult", "(Ljava/lang/String;D)Z");
   m_clipboard_secret_off = (*env)->GetStaticMethodID(env, host_cls, "clipboardSecretOff", "()V");
   m_log = (*env)->GetStaticMethodID(env, host_cls, "log", "(Ljava/lang/String;)V");
@@ -3971,6 +3979,61 @@ int32_t mb_host_screen_full_bounds(int32_t wid, double *out4) {
 }
 void mb_host_window_set_level(int32_t wid, int32_t level) { (void)wid; (void)level; }
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) { (void)wid; (void)ignores; }
+// (no capture a window can be kept out of here: FLAG_SECURE blanks the whole app's, not one window's; done, never)
+int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
+  (void)wid;
+  (void)exclude;
+  return 0;
+}
+
+// What the app is and where it keeps its data (@hostapi.data_root, preferred_languages, web_view_available,
+// app_version_string): Host.java's answers, strings handed on malloc'd, UTF-8 (host_native.pion frees them). Asked from
+// any thread, a ui::Worker's among them: post_env attaches one the VM does not know (let go of as it ends).
+static char *android_host_string(jmethodID m) {
+  JNIEnv *env = vm && host_cls && m ? post_env() : NULL;
+  if (!env) return strdup("");
+  char *out = NULL;
+  jstring s = (jstring)(*env)->CallStaticObjectMethod(env, host_cls, m);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    if (s) (*env)->DeleteLocalRef(env, s);
+    s = NULL;
+  }
+  if (s) {
+    const char *u = (*env)->GetStringUTFChars(env, s, NULL);
+    out = u ? strdup(u) : NULL;
+    if (u) (*env)->ReleaseStringUTFChars(env, s, u);
+    (*env)->DeleteLocalRef(env, s);
+  }
+  return out ? out : strdup("");
+}
+
+// The app's files folder (Context.getFilesDir).
+char *mb_host_data_root(void) { return android_host_string(m_info_data_root); }
+
+// The person's languages (LocaleList's, as the system's settings have them), as BCP-47 tags one a line.
+char *mb_host_preferred_languages(void) {
+  char *said = android_host_string(m_info_languages);
+  char list[MB_LOCALE_LIST_MOST] = "";
+  if (said) mb_locale_list_add_all(list, sizeof list, said, ",");
+  free(said);
+  return strdup(list);
+}
+
+// A system WebView package there (WebView.getCurrentWebViewPackage), looked for once.
+int32_t mb_host_web_view_available(void) {
+  JNIEnv *env = vm && host_cls && m_info_web_view ? post_env() : NULL;
+  if (!env) return 0;
+  jboolean here = (*env)->CallStaticBooleanMethod(env, host_cls, m_info_web_view);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    here = JNI_FALSE;
+  }
+  return here ? 1 : 0;
+}
+
+// The version people read (PackageInfo.versionName), "" where the package says none.
+char *mb_host_app_version_string(void) { return android_host_string(m_info_version_name); }
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   (void)wid; (void)rects; (void)count;
 }

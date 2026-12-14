@@ -203,6 +203,11 @@ pub fn native_host() -> hostapi::Host {
   h.shared_in = shared_in
   h.shared_in_file = shared_in_file
   h.app_version = app_version
+  h.app_version_string = app_version_string
+  h.data_root = data_root
+  h.preferred_languages = preferred_languages
+  h.web_view_available = web_view_available
+  h.window_set_exclude_from_capture = window_set_exclude_from_capture
   h.update_fetch = update_fetch
   h.update_apply = update_apply
   h.update_state = update_state

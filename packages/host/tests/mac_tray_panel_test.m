@@ -1433,6 +1433,9 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   // out the app's words selected; the Services take them as words, nothing given back.
   mb_host_selected_text(mb_string_from_ns(@"picked words"));
   CHECK([s0.selectedText isEqualToString:@"picked words"]);
+  // (a link asked long ago by an earlier case that never ticked here: its 0.25 s watchdog would draw at once on the
+  // next ask and take the frame asked for back; each ask below a fresh one)
+  v0.linkAskedAt = 0;
   v0.wantFrame = NO;
   // (as another process reads it: the element asked for first, read after what handed it out let go of it)
   __weak id early_weak = nil;
@@ -1453,6 +1456,7 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   CHECK([v0 accessibilityFocusedUIElement] == early);
   early = nil;
   // (a window asked again before it was told anything: a frame asked for again)
+  v0.linkAskedAt = 0;
   v0.wantFrame = NO;
   (void)[v0 accessibilityFocusedUIElement];
   CHECK(v0.wantFrame == YES);
@@ -1554,6 +1558,7 @@ static void test_mac_a11y_clip_and_hit_test(MBView *v0, MBWinSlot *s0) {
   };
 
   // 1. First accessibilityHitTest: before any tree is published activates a11y and requests a frame.
+  v0.linkAskedAt = 0;
   v0.wantFrame = NO;
   id emptyHit = [v0 accessibilityHitTest:toScreen(50, 50)];
   CHECK(emptyHit == v0);
@@ -1653,6 +1658,7 @@ static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
   CHECK(pwid > 0);
   MBWinSlot *ps = win_slots[@(pwid)];
   CHECK(ps != nil && ps.view != nil && ps.panel == YES);
+  ps.view.linkAskedAt = 0;
   ps.view.wantFrame = NO;
   // Querying panel AX before its first AX frame must NOT return wid=0's children and MUST request a panel frame.
   NSArray *emptyPanelKids = [ps.view accessibilityChildren];
@@ -1797,6 +1803,30 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   os.embedded = NO;
   mb_host_window_set_ignores_mouse(owid, 0);
   CHECK(os.win.ignoresMouseEvents == NO);
+  // Runtime toggle of excludeFromCapture (window_set_exclude_from_capture): NSWindowSharingNone <-> ReadOnly, with
+  // display_capture's excludeFromCapture following; embedded views and unknown or negative wids refused (0).
+  CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 1);
+  CHECK(os.win.sharingType == NSWindowSharingReadOnly && os.excludeFromCapture == NO);
+  CHECK(mb_host_window_set_exclude_from_capture(owid, 1) == 1);
+  CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+  CHECK(mb_host_window_set_exclude_from_capture(-1, 1) == 0);
+  CHECK(mb_host_window_set_exclude_from_capture(99, 1) == 0);
+  os.embedded = YES;
+  CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 0);
+  CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+  os.embedded = NO;
+  CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 1);
+  CHECK(os.win.sharingType == NSWindowSharingReadOnly && os.excludeFromCapture == NO);
+  if (s0 && s0.win) {
+    NSWindowSharingType was0 = s0.win.sharingType;
+    BOOL wasEx0 = s0.excludeFromCapture;
+    CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 1);
+    CHECK(s0.win.sharingType == NSWindowSharingNone && s0.excludeFromCapture == YES);
+    CHECK(mb_host_window_set_exclude_from_capture(0, 0) == 1);
+    CHECK(s0.win.sharingType == NSWindowSharingReadOnly && s0.excludeFromCapture == NO);
+    s0.win.sharingType = was0;
+    s0.excludeFromCapture = wasEx0;
+  }
   // constrainFrameRect:toScreen: must preserve exact coordinates for borderless overlay windows.
   NSRect exactReq = NSMakeRect(wa0[0], 0.0, wa0[2] + 40.0, wa0[3] + 60.0);
   NSRect constrained = [os.win constrainFrameRect:exactReq toScreen:scr0];
@@ -2588,6 +2618,46 @@ static NSString *reveal_said(NSString *path) {
   fclose(f);
   CHECK(ok == 1);
   return [NSString stringWithUTF8String:buf] ?: @"";
+}
+
+// What the app is and where it keeps its data (apple_app_info.h): an absolute folder's path (never made), the person's languages as
+// BCP-47 tags (NSLocale's, each once), WKWebView there, the bundle's version people read ("" for this bare program).
+static void test_mac_app_info(void) {
+  // (never made by the host: there after only where it was there before)
+  NSString *want = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
+      stringByAppendingPathComponent:(NSBundle.mainBundle.bundleIdentifier.length ? NSBundle.mainBundle.bundleIdentifier
+                                                                                   : NSProcessInfo.processInfo.processName)];
+  BOOL there_before = [NSFileManager.defaultManager fileExistsAtPath:want];
+  char *root = mb_host_data_root();
+  CHECK(root != NULL && [want isEqualToString:[NSString stringWithUTF8String:root ?: ""]]);
+  CHECK([NSFileManager.defaultManager fileExistsAtPath:want] == there_before);
+  CHECK(root != NULL && root[0] == '/');
+  if (root) {
+    NSString *r = [NSString stringWithUTF8String:root];
+    NSString *app = NSBundle.mainBundle.bundleIdentifier.length ? NSBundle.mainBundle.bundleIdentifier
+                                                                : NSProcessInfo.processInfo.processName;
+    CHECK([r.lastPathComponent isEqualToString:app]);
+    CHECK([r.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:@"Application Support"]);
+    char *again = mb_host_data_root();
+    CHECK(again && strcmp(root, again) == 0);
+    free(again);
+  }
+  free(root);
+  char *langs = mb_host_preferred_languages();
+  CHECK(langs != NULL);
+  if (langs) {
+    char want[MB_LOCALE_LIST_MOST] = "";
+    for (NSString *tag in NSLocale.preferredLanguages) mb_locale_list_add(want, sizeof want, tag.UTF8String, strlen(tag.UTF8String));
+    CHECK(strcmp(langs, want) == 0);
+    CHECK(NSLocale.preferredLanguages.count == 0 || langs[0] != 0);
+    CHECK(strstr(langs, "_") == NULL && strstr(langs, "\n\n") == NULL);
+  }
+  free(langs);
+  CHECK(mb_host_web_view_available() == 1);
+  char *ver = mb_host_app_version_string();
+  id said = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+  CHECK(ver != NULL && strcmp(ver, [said isKindOfClass:NSString.class] ? [(NSString *)said UTF8String] : "") == 0);
+  free(ver);
 }
 
 // A file's name is the person's: on the log only in a scripted run, else how long its path is (UTF-16 code units).
@@ -6600,6 +6670,17 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];
+    // The first window's exclusion from capture said before mb_host_run makes it: kept, put as it is made; another
+    // window's before it is there refused.
+    CHECK(win_slots == nil);
+    CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 1 && first_exclude_capture_said == 1);
+    CHECK(mb_host_window_set_exclude_from_capture(0, 0) == 1 && first_exclude_capture_said == 0);
+    CHECK(mb_host_window_set_exclude_from_capture(1, 1) == 0);
+    first_exclude_capture_said = -1;
+    // (a run begun whose first window is gone, closed: none to keep it for, nothing kept)
+    host_run_started = YES;
+    CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 0 && first_exclude_capture_said == -1);
+    host_run_started = NO;
     // Wire both mb_cb.frame and app_cb.key: when >0.25s elapses between requestFrame calls on a
     // visible secondary window (mac_app.m:562 wedged-display-link recovery) or on drawWithWindow,
     // mac_app.m invokes mb_cb.frame synchronously. Leaving mb_cb.frame NULL caused intermittent
@@ -7497,6 +7578,7 @@ int main(int argc, char **argv) {
       test_mac_latency_type_and_looked_at(v0);
       test_notice_log_words();
       test_reveal_log_path();
+      test_mac_app_info();
       test_desktop_zero_copy_pick();
       test_mac_non_mod_keys_held(v0, s0);
       test_mac_late_events_of_closed_window();

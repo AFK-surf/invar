@@ -3256,6 +3256,26 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
 // For the window (linux_app.c)
 
 int mb_views_webkit(void) { return wk_state > 0; }
+// Whether a page can be shown (@hostapi.web_view_available): WebKitGTK 6.0 there with all wk_here asks of it (WK_FNS),
+// looked for once, from any thread (g_once), on its own: never wk_state, which wk_here writes on the main thread in
+// steps. Loaded as wk_here loads it (RTLD_NOW: its dependencies bound, so a library that cannot be is no WebKitGTK),
+// but local and nothing of it started (no web context made); let go of again where it lacks one of them.
+int32_t mb_host_web_view_available(void) {
+  static gsize probe_once;  // 1 not here, 2 here
+  if (g_once_init_enter(&probe_once)) {
+    gsize found = 1;
+    void *h = dlopen("libwebkitgtk-6.0.so.4", RTLD_NOW | RTLD_LOCAL);
+    if (h) {
+#define WK_HAS(ret, name, args) &&dlsym(h, #name)
+      int all = 1 WK_FNS(WK_HAS);
+#undef WK_HAS
+      if (all) found = 2;
+      else dlclose(h);
+    }
+    g_once_init_leave(&probe_once, found);
+  }
+  return probe_once == 2;
+}
 
 // The run's first frame done (linux_app.c): the views opened before or during it made now, as any opened since is at
 // once, placed where the app last placed them (make_web calls apply_place when v->placed is set).

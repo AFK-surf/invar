@@ -366,7 +366,7 @@ static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
 static ComPtr<ICoreWebView2Environment> env;
 static int env_state;  // 0 not asked, 1 being made, 2 here, -1 failed
-static int runtime;    // 0 not looked for, 1 installed, -1 not
+static int runtime;    // what a test says of the runtime (1 installed, -1 not); 0, as the program has it: looked for
 static std::deque<std::pair<int, int>> told;  // (id, state) for the app (mb_views_tell)
 static std::deque<std::pair<int, int>> grabs;  // (id, state) of pages grabbed, for the app (mb_views_tell)
 static std::deque<int> stoods;  // the views whose standing changed, for the app (mb_views_tell)
@@ -2459,17 +2459,29 @@ static void make_env(void) {
   }
 }
 
-// Whether WebView2's runtime is installed (looked for once).
-static bool runtime_here(void) {
-  if (runtime) return runtime > 0;
+// Whether WebView2's runtime is installed (a version of it said), looked for once from whichever thread asks first
+// (the views' on the UI thread, @hostapi.web_view_available's from any): the others wait for that answer.
+static INIT_ONCE runtime_once = INIT_ONCE_STATIC_INIT;
+static int runtime_found;  // 1 installed, -1 not: written once, in runtime_find
+static BOOL CALLBACK runtime_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
+  (void)once;
+  (void)arg;
+  (void)ctx_out;
   LPWSTR ver = NULL;
   HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
-  runtime = SUCCEEDED(hr) && ver ? 1 : -1;
-  if (runtime > 0) vlog("view: WebView2 runtime %s", utf8(ver).c_str());
+  runtime_found = SUCCEEDED(hr) && ver && *ver ? 1 : -1;
+  if (runtime_found > 0) vlog("view: WebView2 runtime %s", utf8(ver).c_str());
   else vlog("view: no WebView2 runtime (0x%08lx): web views cannot be shown", (unsigned long)hr);
   CoTaskMemFree(ver);
-  return runtime > 0;
+  return TRUE;
 }
+static bool runtime_here(void) {
+  if (runtime) return runtime > 0;
+  InitOnceExecuteOnce(&runtime_once, runtime_find, NULL, NULL);
+  return runtime_found > 0;
+}
+// Whether a page can be shown (@hostapi.web_view_available): WebView2's runtime installed, looked for once (runtime_here).
+extern "C" int32_t mb_host_web_view_available(void) { return runtime_here() ? 1 : 0; }
 
 // ---------------------------------------------------------------------------
 // The host API MoonBit calls

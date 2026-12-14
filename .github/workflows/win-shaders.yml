@@ -124,7 +124,7 @@ jobs:
           path: |
             build_win_shaders/bin
             build_win_shaders/stamps
-          key: win-shaders-bin-v4-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/pion.toml', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tools/fetch-webview2.sh', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/first_window_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/host/tests/midi_buf_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'packages/updater_sys/native/updater_sys_test.c', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml', 'scripts/ci-win-pe-entry-check.ps1') }}
+          key: win-shaders-bin-v4-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/pion.toml', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tools/fetch-webview2.sh', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/win_*.h', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/first_window_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/host/tests/midi_buf_test.c', 'packages/host/tests/locale_parse_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'packages/updater_sys/native/updater_sys_test.c', 'examples/embed_host/host_win.c', '.github/workflows/win-shaders.yml', 'scripts/ci-win-pe-entry-check.ps1') }}
           restore-keys: |
             win-shaders-bin-v4-${{ steps.win-env.outputs.env_fp }}-
 
@@ -153,7 +153,7 @@ jobs:
           # that starts a compiler or a linker costs seconds of waiting on a slow runner's disk whatever it compiles.
           $smallGroups = [ordered]@{
             'small_tests_a' = @{ Tests = @('win_ime_test','win_pointer_route_test','win_keep_stage_test','win_idle_test','win_put_away_test','first_window_test','win_logs_test','win_stepdown_test','win_handover_test','win_occlusion_test'); Flags = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @('user32.lib','shell32.lib','ole32.lib','dwmapi.lib') }
-            'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
+            'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test','locale_parse_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
           }
           $smallTargets = @()
           foreach ($g in $smallGroups.Keys) {
@@ -595,6 +595,7 @@ jobs:
             @{ Name = 'mic_dsp_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('mic_dsp_test'); Env = @{} },
             @{ Name = 'win_mic_test'; Exe = "$binDir\win_mic_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'midi_buf_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('midi_buf_test'); Env = @{} },
+            @{ Name = 'locale_parse_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('locale_parse_test'); Env = @{} },
             @{ Name = 'win_midi_test'; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} },
             @{ Name = 'win_ime_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} },
             @{ Name = 'win_pointer_route_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} },

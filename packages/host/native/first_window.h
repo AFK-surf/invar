@@ -66,8 +66,8 @@ static inline int mb_held_take_all(mb_held_msgs *q, mb_held_msg *out) {
 
 // What the app says of its first window before it is made, kept in the order it is said and done in that order as
 // mb_host_run shows it (first_said_done): one of each kind, the newest of it, moved to the end as it is said again,
-// so what is said last is done last. Where it is, its frame, centred, full screen, its level and whether the mouse
-// goes through it are done before it is shown (it is seen where it is to be); closed and its tip once the run's start
+// so what is said last is done last. Where it is, its frame, centred, full screen, its level, whether the mouse goes
+// through it and whether it is kept out of what is captured of the screen are done before it is shown (it is seen where it is to be); closed and its tip once the run's start
 // has its tray and title (after life_start). Minimized or zoomed is not done after: it is how the window is first
 // shown (mb_first_show), whichever way that is (as the run makes it, or later as it is brought back).
 enum {
@@ -77,9 +77,10 @@ enum {
   MB_SAID_LEVEL = 4,
   MB_SAID_IGNORES_MOUSE = 5,
   MB_SAID_HIT_RECTS = 6,
-  MB_SAID_CLOSE = 7,
-  MB_SAID_TIP = 8,
-  MB_SAID_KINDS = 9
+  MB_SAID_EXCLUDE_CAPTURE = 7,
+  MB_SAID_CLOSE = 8,
+  MB_SAID_TIP = 9,
+  MB_SAID_KINDS = 10
 };
 
 // How the window is first shown, as said before it was made (window_act's 1 or 2: the last said; a zoom said twice
@@ -92,7 +93,7 @@ typedef struct {
   int shown_as;  // MB_SHOW_AS_PLACED, MB_SHOW_MINIMIZED or MB_SHOW_ZOOMED: window_act's 1 / 2 as said
 } mb_first_said;
 
-static inline int mb_said_before_shown(int kind) { return kind >= MB_SAID_FRAME && kind <= MB_SAID_HIT_RECTS; }
+static inline int mb_said_before_shown(int kind) { return kind >= MB_SAID_FRAME && kind <= MB_SAID_EXCLUDE_CAPTURE; }
 
 // `kind` said (again): the newest of it, last in the order.
 static inline void mb_first_said_put(mb_first_said *s, int kind) {

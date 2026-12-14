@@ -3054,6 +3054,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_perf_where() {
       return rt.mkCStr("memory://invar-perf.log");
     },
+    mb_web_preferred_languages() {
+      // (@hostapi.preferred_languages: the browser's list, most preferred first, one a line)
+      const nav = globalThis.navigator;
+      let langs = nav && Array.isArray(nav.languages) && nav.languages.length ? nav.languages : [];
+      if (!langs.length && nav && typeof nav.language === "string" && nav.language) langs = [nav.language];
+      return rt.mkCStr(langs.filter((t) => typeof t === "string" && t && !t.includes("\n")).join("\n"));
+    },
     mb_web_perf_size() {
       return perfBytes;
     },
