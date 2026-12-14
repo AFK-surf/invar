@@ -92,7 +92,12 @@ fn Tree::words_cut_at(self : Tree, at : Int) -> Bool {
   }
   let scale = self.words_scale_at(at)
   // (all of them, where they say how many lines they are drawn on: cut after the last as they are laid out)
-  let look = if l.words_look.max_lines > 0 { WordsLook::{ ..l.words_look, max_lines: 0 } } else { l.words_look }
+  let look = if l.words_look.max_lines > 0 {
+    let w = l.words_look
+    words_look_intern(w.size, w.weight, w.line, w.wrap, w.tracking, w.balance, 0, w.tabular, w.diagonal_fractions)
+  } else {
+    l.words_look
+  }
   let measured = fn(width : Double) {
     self.with_measuring_words(at, fn() {
       if runs {

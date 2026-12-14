@@ -9410,7 +9410,7 @@ pub fn View::words(self : View, into words : Live[String], ink? : Int64, look? :
 
   guard self.live() is Some(n) else { return self }
   n.set_look_ink(ink)
-  n.set_look_words_look(if one_line { WordsLook::{ ..look, wrap: false } } else { look })
+  n.set_look_words_look(if one_line { look.one_line() } else { look })
   // (read right to left where its direction says so: View::dir)
   if self.tree.dir_said_n > 0 {
     self.words_dir_follow()

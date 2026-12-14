@@ -359,6 +359,10 @@ pub let letters_own : Spacing = Spacing::Ems(0.0)
 
 pub let words_plain : WordsLook = WordsLook::{ size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: letters_own, balance: false, max_lines: 0, tabular: None, diagonal_fractions: false }
 
+// Bounded 2-way set-associative intern table for WordsLook (words.pion: words_look_intern): 128 sets of 2 ways, 256
+// fixed slots, never grows.
+let words_look_cache : FixedArray[WordsLook] = FixedArray::make(256, words_plain)
+
 pub let runs_plain : RunsLook = RunsLook::{
   link: 0x0A84FFFFL,
   pressed: 0x0A84FF29L,
