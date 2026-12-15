@@ -11,13 +11,16 @@
 // (detached_edges); keys found again taking no lock on the frames' thread, a thread off it keeping at most
 // LOCAL_KEYS_MOST of its own (detached_local_keys); short-lived threads at once against this one shaping, drawing,
 // adding and changing faces, setting the family and sweeping the keys: no key torn and every thread's tables let go of
-// (detached_stress).
+// (detached_stress); threads shaping in more font files than cairo keeps open while this one draws them: no crash
+// (detached_many_files). Text with a glyph in no face installed is left to the frames' thread (-1).
 //
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
 #include "linux_text.c"
 
 #include <limits.h>
+#include <pango/pangofc-font.h>
+#include <pango/pangofc-fontmap.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <sys/wait.h>
@@ -546,7 +549,7 @@ static void detached_parity(void) {
   int n = detached_cases(cases, DETACHED_MOST);
   static detached_run run;
   double *here = test_alloc(4 * DETACHED_UNITS, sizeof(double));
-  int same = 0, drawn = 0, total = 0;
+  int same = 0, drawn = 0, total = 0, left = 0;
   for (int order = 0; order < 2; order++) {
     mb_host_atlas_generation();
     keys_stale = 1;  // (a table of nothing: the keys made anew by whichever shapes first)
@@ -573,6 +576,14 @@ static void detached_parity(void) {
       for (int round = 0; round < run.rounds; round++)
         k = mb_host_shape(s, cases[i].size, cases[i].weight, cases[i].style, here);
       total++;
+      if (main_ctx.missing) {
+        // (a glyph in no face installed here: its box as wide as PangoCairo makes it, left to the frames' thread)
+        check(run.k[i] == -1, "%s (style %d): a glyph in no face, %d clusters off the frames' thread", cases[i].s,
+              cases[i].style, run.k[i]);
+        left++;
+        mfree(s);
+        continue;
+      }
       check(run.k[i] == k, "%s (style %d): %d clusters off the frames' thread, %d on it", cases[i].s, cases[i].style,
             run.k[i], k);
       if (run.k[i] != k || k <= 0) {
@@ -602,21 +613,22 @@ static void detached_parity(void) {
       mfree(s);
     }
   }
-  check(same == total, "%d of %d cases the same to the bit", same, total);
+  check(same + left == total, "%d of %d cases the same to the bit (%d left to the frames' thread)", same, total, left);
   mfree(here);
   mb_host_face_set_ligatures(7, 1);
   mb_host_face_clear(7);
   mb_host_face_clear(1);
   mb_host_atlas_generation();
   g_free(fam);
-  printf("detached_parity: %s (%d of %d cases the same to the bit on and off the frames' thread, %d keys drawn here)\n",
-         failures == before ? "ok" : "FAILED", same, total, drawn);
+  printf("detached_parity: %s (%d of %d cases the same to the bit on and off the frames' thread, %d with a glyph in no "
+         "face left to it, %d keys drawn here)\n",
+         failures == before ? "ok" : "FAILED", same, total, left, drawn);
 }
 
 // What is asked wrongly, or in what is gone: nothing made (no key), -1; no text, 0; `out` filled no further than it is.
 static void *detached_edges_thread(void *p) {
   int32_t *res = p;
-  moonbit_string_t s = mstr("edge words 中文");
+  moonbit_string_t s = mstr("edge words café");
   double out[4 * 32];
   int32_t g = res[0];
   pthread_mutex_lock(&key_lock);
@@ -658,10 +670,30 @@ static int32_t shape_guarded(linux_shape_ctx *c, const shape_guard *g, moonbit_s
   return k;
 }
 
+// A missing glyph must reject the whole string before even its valid prefix gets keys.
+static void *missing_thread(void *p) {
+  int32_t gen = *(int32_t *)p;
+  moonbit_string_t mixed = mstr("Q\u0378\U0010FFFFZ");
+  moonbit_string_t good = mstr("QZ");
+  double out[16];
+  linux_shape_ctx *c = shape_ctx_mine();
+  int shared = entries_n(), local = c ? c->n_lk : -1;
+  int k = mb_host_shape_detached(mixed, 19.75, 400, 0, out, 16, gen);
+  check(k == -1, "missing glyph: shaped %d", k);
+  check(entries_n() == shared, "missing glyph made shared keys");
+  check(c && c->n_lk == local, "missing glyph made local keys");
+  check(mb_host_shape_detached(good, 19.75, 400, 0, out, 16, gen) > 0, "shape after missing glyph failed");
+  mfree(mixed);
+  mfree(good);
+  return NULL;
+}
+
 static void detached_edges(void) {
   int before = failures;
   int32_t res[9] = {mb_host_atlas_generation()};
   pthread_t t;
+  pthread_create(&t, NULL, missing_thread, res);
+  pthread_join(t, NULL);
   pthread_create(&t, NULL, detached_edges_thread, res);
   pthread_join(t, NULL);
   check(res[1] == -1, "a generation gone: %d", res[1]);
@@ -775,14 +807,18 @@ static void detached_local_keys(void) {
 
   // (a working set past what a thread off the frames' one keeps: the frames' thread keeps all of it until the keys
   // are swept, no lock taken for any of it again)
-  // (as many Han ideographs, each a cluster and a key of its own)
+  // Prefer Han, then fill any gaps from the rest of the BMP. Each key needs a real glyph.
   static moonbit_string_t marked[MARKED_MOST];
   int nm = 0;
-  for (; nm < MARKED_MOST; nm++) {
-    marked[nm] = moonbit_make_string_raw(1);
-    ((uint16_t *)marked[nm])[0] = (uint16_t)(0x4E00 + nm);
+  for (uint32_t i = 0; nm < MARKED_MOST && i < 0x10000; i++) {
+    uint32_t u = (0x4E00 + i) & 0xFFFF;
+    if (!g_unichar_isgraph(u) || g_unichar_ismark(u)) continue;
+    moonbit_string_t m = moonbit_make_string_raw(1);
+    ((uint16_t *)m)[0] = (uint16_t)u;
+    if (mb_host_shape(m, 15, 400, 0, out) == 1 && !main_ctx.missing && out[3] >= 0) marked[nm++] = m;
+    else mfree(m);
   }
-  check(nm > LOCAL_KEYS_MOST + 1000, "%d clusters", nm);
+  check(nm > LOCAL_KEYS_MOST, "%d valid clusters, need more than %d", nm, LOCAL_KEYS_MOST);
   double *one = test_alloc(4 * 4, sizeof(double));
   int32_t *main_keys = calloc((size_t)nm, sizeof(int32_t));
   for (int round = 0; round < 3; round++) {
@@ -791,6 +827,7 @@ static void detached_local_keys(void) {
     for (int i = 0; i < nm; i++) {
       int32_t k = mb_host_shape(marked[i], 15, 400, 0, one);
       int32_t key = k == 1 ? (int32_t)one[3] : -100 - k;
+      check(key >= 0 && !main_ctx.missing, "cluster %d lost its glyph", i);
       if (round == 0) main_keys[i] = key;
       else check(key == main_keys[i], "round %d: cluster %d keyed %d, first %d", round, i, key, main_keys[i]);
     }
@@ -831,8 +868,8 @@ static void detached_local_keys(void) {
   mfree(one);
   mfree(out);
   mb_host_atlas_generation();
-  printf("detached_local_keys: %s (0 locks in %d lookups of known clusters and in 2 rounds of %d ideographs; a thread off "
-         "it kept at most %d)\n",
+  printf("detached_local_keys: %s (0 locks in %d lookups of known clusters and in 2 rounds of %d valid clusters; a "
+         "thread off it kept at most %d)\n",
          failures == before ? "ok" : "FAILED", 100 * nw, nm, mr.most_kept);
 }
 
@@ -920,6 +957,25 @@ static void detached_stress_round(int round, double secs, const char *fam, const
   // (and the words in face 5, the one added from a file while the threads shape)
   for (int i = 0; i < 12 && stress_n_cases < DETACHED_MOST + 16; i++)
     stress_cases[stress_n_cases++] = (detached_case){stress_cases[i * 14].s, 15.0, 400, 5 << 8};
+  // (but none with a glyph in no face installed here: always left to the frames' thread, -1, it would leave the
+  // threads too little to answer in a generation)
+  double *probe = test_alloc(4 * DETACHED_UNITS, sizeof(double));
+  int kept = 0;
+  for (int i = 0; i < stress_n_cases; i++) {
+    moonbit_string_t s = mstr(stress_cases[i].s);
+    mb_host_shape(s, stress_cases[i].size, stress_cases[i].weight, stress_cases[i].style, probe);
+    mfree(s);
+    if (!main_ctx.missing) stress_cases[kept++] = stress_cases[i];
+  }
+  stress_n_cases = kept;
+  mfree(probe);
+  if (!kept) {
+    check(kept > 0, "round %d: no stress cases with all glyphs present", round);
+    mb_host_face_clear(7);
+    mb_host_face_clear(1);
+    mb_host_atlas_generation();
+    return;
+  }
   memset(stress_slots, 0, sizeof stress_slots);
   stress_n_ans = 0;
   atomic_store(&stress_stop, 0);
@@ -937,8 +993,11 @@ static void detached_stress_round(int round, double secs, const char *fam, const
   for (int i = 0; i < STRESS_THREADS; i++) pthread_create(&th[i], NULL, stress_thread, (void *)(uintptr_t)(++spawned));
   double *here = test_alloc(4 * DETACHED_UNITS, sizeof(double));
   static stress_ans got[STRESS_ANS];
+  // (then, if no shape was checked yet, frames with nothing changing, up to 3 s more, until one is: how many frames a
+  // round has, and so how often the faces and the generation move under the threads, is the machine's)
   double until = now_s() + secs;
-  for (int step = 0; now_s() < until; step++, steps++) {
+  bool moving = true;
+  for (int step = 0; (moving = now_s() < until) || (checked == 0 && now_s() < until + 3.0); step++, steps++) {
     // (a frame: the scale said, the generation read, words shaped and drawn)
     mb_text_set_scale(text_scale);
     atomic_store(&stress_gen, mb_host_atlas_generation());
@@ -980,7 +1039,7 @@ static void detached_stress_round(int round, double secs, const char *fam, const
       mfree(gs);
     }
     // (the faces, the family, the scale, the atlases and the keys changing under the threads)
-    switch (step % 29) {
+    switch (moving ? step % 29 : 0) {
       case 3: mb_host_face_set_ligatures(7, step & 1); break;
       case 7: mb_text_set_scale(step & 1 ? scale0 * 2 : scale0); break;
       case 11: keys_stale = 1; break;
@@ -1038,6 +1097,171 @@ static void detached_stress(void) {
   for (int i = 0; fam && i < rounds; i++) detached_stress_round(i, secs, fam, file);
   g_free(fam);
   g_free(file);
+}
+
+// Threads shaping off the frames' thread in faces of more font files than cairo keeps open (its FreeType backend's
+// MAX_OPEN_FACES, 10) while this one draws glyphs of them: cairo closes a face it finds unlocked to open another,
+// reading the face's lock count without its lock, so a face one thread has just locked another may close under it
+// (cairo MR !81, never merged). Off the frames' thread text is shaped in a map of PangoFT2's (HarfBuzz alone, no
+// cairo), so only this thread opens and closes cairo's faces: no crash, as many files as are installed (up to 24,
+// faces 8 to 31). LINUX_TEXT_MANY_SECS how long (0.4 s).
+#define MANY_THREADS 4
+static _Atomic int many_stop;
+static _Atomic long many_shaped;
+static int many_n;
+static struct {
+  char text[7];
+  int weight, style;
+} many_faces[24];
+
+// Match the single character exactly as rasterize does. A family name can resolve to another file.
+static void many_file(int i, GHashTable *files) {
+  PangoLayout *l = make_layout(many_faces[i].text, -1, 16, many_faces[i].weight, many_faces[i].style);
+  PangoLayoutLine *line = pango_layout_get_line_readonly(l, 0);
+  if (line && line->runs && !line->runs->next && !pango_layout_get_unknown_glyphs_count(l)) {
+    PangoGlyphItem *run = line->runs->data;
+    PangoFont *font = run->item->analysis.font;
+    FcPattern *pat = PANGO_IS_FC_FONT(font) ? pango_fc_font_get_pattern(PANGO_FC_FONT(font)) : NULL;
+    FcChar8 *file = NULL;
+    if (pat && FcPatternGetString(pat, FC_FILE, 0, &file) == FcResultMatch)
+      g_hash_table_add(files, g_strdup((char *)file));
+  }
+  g_object_unref(l);
+}
+
+static int many_han;  // (a face here has Han: else Latin-1's letters, text with a glyph in no face left to this thread)
+
+static void many_text(unsigned *seed, moonbit_string_t s) {
+  // (three characters new to the face as often as not: Latin-1 letters and Han, so glyphs keep being loaded)
+  uint16_t *u = (uint16_t *)s;
+  for (int i = 0; i < 3; i++) {
+    *seed = *seed * 1103515245u + 12345u;
+    unsigned r = *seed >> 8;
+    u[i] = !(r & 1)   ? (uint16_t)(0x41 + (r >> 1) % 58)
+           : many_han ? (uint16_t)(0x4E00 + (r >> 1) % 3000)
+                      : (uint16_t)(0xC0 + (r >> 1) % 64);
+  }
+}
+
+static void *many_thread(void *p) {
+  unsigned seed = (unsigned)(uintptr_t)p * 2654435761u;
+  double out[4 * 8];
+  moonbit_string_t s = mstr("Hag");
+  while (!atomic_load(&many_stop)) {
+    seed = seed * 1103515245u + 12345u;
+    int i = (int)((seed >> 8) % (unsigned)many_n);
+    double size = 12 + (double)((seed >> 16) % 3) * 4;
+    many_text(&seed, s);
+    int32_t g = atomic_load_explicit(&published_gen, memory_order_acquire);
+    if (mb_host_shape_detached(s, size, many_faces[i].weight, many_faces[i].style, out, 4 * 8, g) > 0)
+      atomic_fetch_add(&many_shaped, 1);
+  }
+  mfree(s);
+  return NULL;
+}
+
+static void detached_many_files(void) {
+  int before = failures;
+  FcPattern *pat = FcPatternCreate();
+  FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_WEIGHT, FC_SLANT, FC_CHARSET, NULL);
+  FcFontSet *fs = FcFontList(NULL, pat, os);
+  GHashTable *files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  check(fs != NULL, "could not list fonts");
+  many_n = 0;
+  for (int i = 0; fs && i < fs->nfont && many_n < 24; i++) {
+    FcPattern *font = fs->fonts[i];
+    FcChar8 *fam = NULL;
+    FcCharSet *chars = NULL;
+    if (FcPatternGetString(font, FC_FAMILY, 0, &fam) != FcResultMatch ||
+        FcPatternGetCharSet(font, FC_CHARSET, 0, &chars) != FcResultMatch) continue;
+    // Use a character the face covers, including faces without Latin letters.
+    FcChar32 u = 'H';
+    if (!FcCharSetHasChar(chars, u)) {
+      for (u = 33; u <= 0x10FFFF; u++)
+        if (FcCharSetHasChar(chars, u) && g_unichar_isgraph(u) && !g_unichar_ismark(u)) break;
+      if (u > 0x10FFFF) continue;
+    }
+    int j = many_n, f = 8 + j;
+    moonbit_string_t m = mstr((const char *)fam);
+    int ok = mb_host_face_add_family(f, m);
+    mfree(m);
+    if (!ok) continue;
+    PangoFontDescription *d = pango_fc_font_description_from_pattern(font, FALSE);
+    many_faces[j].weight = pango_font_description_get_weight(d);
+    many_faces[j].style = (f << 8) | (pango_font_description_get_style(d) != PANGO_STYLE_NORMAL);
+    pango_font_description_free(d);
+    many_faces[j].text[g_unichar_to_utf8(u, many_faces[j].text)] = 0;
+    many_file(j, files);
+    if ((int)g_hash_table_size(files) > j) many_n++;
+    else mb_host_face_clear(f);
+  }
+  g_hash_table_remove_all(files);
+  if (fs) FcFontSetDestroy(fs);
+  FcObjectSetDestroy(os);
+  FcPatternDestroy(pat);
+  if (many_n < 11) {
+    printf("detached_many_files: skipped (Pango resolved only %d distinct font files, need 11)\n", many_n);
+    for (int f = 8; f < 8 + many_n; f++) mb_host_face_clear(f);
+    g_hash_table_destroy(files);
+    return;
+  }
+  moonbit_string_t han = mstr("\xe4\xb8\x80");  // (U+4E00)
+  double *han_out = test_alloc(4 * 4, sizeof(double));
+  many_han = mb_host_shape(han, 16.0, 400, 0, han_out) > 0 && !main_ctx.missing;
+  mfree(han);
+  mfree(han_out);
+  atomic_store(&many_stop, 0);
+  atomic_store(&many_shaped, 0);
+  pthread_t th[MANY_THREADS];
+  for (int i = 0; i < MANY_THREADS; i++) pthread_create(&th[i], NULL, many_thread, (void *)(uintptr_t)(i + 1));
+  moonbit_string_t s = mstr("Hag");
+  double *out = test_alloc(4 * 8, sizeof(double));
+  int drawn = 0;
+  unsigned seed = 7;
+  const char *t = getenv("LINUX_TEXT_MANY_SECS");
+  double deadline = now_s() + 3.0;
+  while (!atomic_load(&many_shaped) && now_s() < deadline) g_usleep(1000);
+  check(atomic_load(&many_shaped) > 0, "many files: no worker ready before drawing");
+  double until = now_s() + (t ? atof(t) : 0.4);
+  // Visit every face while the workers shape, before the random draws. Count only pictures with ink.
+  for (int i = 0; i < many_n; i++) {
+    moonbit_string_t sample = mstr(many_faces[i].text);
+    int k = mb_host_shape(sample, 16, many_faces[i].weight, many_faces[i].style, out);
+    mfree(sample);
+    if (k != 1 || main_ctx.missing || out[3] < 0) continue;
+    double g[7];
+    mb_host_glyph((int)out[3], g);
+    if (g[2] > 0 && g[3] > 0) {
+      many_file(i, files);
+      drawn++;
+    }
+  }
+  int drawn_files = (int)g_hash_table_size(files);
+  g_hash_table_destroy(files);
+  check(drawn > 0 && drawn_files >= 11, "many files: drew %d glyphs from %d files", drawn, drawn_files);
+  while (now_s() < until) {
+    seed = seed * 1103515245u + 12345u;
+    int i = (int)((seed >> 8) % (unsigned)many_n);
+    double size = 12 + (double)((seed >> 16) % 3) * 4;
+    many_text(&seed, s);
+    int32_t k = mb_host_shape(s, size, many_faces[i].weight, many_faces[i].style, out);
+    for (int c = 0; c < k; c++) {
+      int key = (int)out[c * 4 + 3];
+      if (key < 0) continue;
+      double g[7];
+      mb_host_glyph(key, g);
+      if (g[2] > 0 && g[3] > 0) drawn++;
+    }
+  }
+  atomic_store(&many_stop, 1);
+  for (int i = 0; i < MANY_THREADS; i++) pthread_join(th[i], NULL);
+  mfree(s);
+  mfree(out);
+  for (int f = 8; f < 8 + many_n; f++) mb_host_face_clear(f);
+  check(atomic_load(&many_shaped) > 0, "many files: nothing shaped off the frames' thread");
+  printf("detached_many_files: %s (%d font files drawn, %d threads, %ld shaped off the frames' thread, %d glyphs drawn "
+         "here)\n",
+         failures == before ? "ok" : "FAILED", drawn_files, MANY_THREADS, atomic_load(&many_shaped), drawn);
 }
 
 // A new process whose first text is shaped off the frames' thread: the frames' thread, which has shaped nothing (no
@@ -1161,6 +1385,7 @@ int main(void) {
   detached_edges();
   detached_local_keys();
   detached_stress();
+  detached_many_files();
   pool_room();
   if (failures) {
     fprintf(stderr, "linux_text_test: %d failure(s)\n", failures);
