@@ -102,6 +102,7 @@ struct ReopenBlend {
   trig_wp0 : Double
   trig_wp_v0 : Double
   anchor_scale0 : Double
+  close_time : Double
   opacity0 : Double
   blur0 : Double
 }
@@ -316,7 +317,7 @@ pub fn liquid_popover_surface_decorate(
                 if f.blob_a_emerge > 0.001 || t >= lm_close_blob_a_gate_s {
                   let close_k = dmax(
                     lm_close_blend(f.raw_value),
-                    24.0 * lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t) * (1.0 - lm_smoothstep(0.0, 0.035, 0.055 - f.raw_value)),
+                    24.0 * lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t) * lm_close_merge_tail(f.raw_value),
                   )
                   Some(
                     liquid_popover_droplet_glass(
@@ -678,6 +679,7 @@ fn popover_attach_pill_trigger_morph(
   let rest_glass = trig.rest_glass
   let trig_pill = trig.pill
   let trig_direction = trig.direction
+  let choice = op.id() == trig_pill.id() && trig.children.length() == 1 && trig.children[0].lent(choice_face_lent) is Some(true)
   // (asked once as it is made so their sizes are told from the first layout on; what reads them follows them)
   if op.alive() {
     let _ = signals::untracked(fn() { op.laid_size_told() })
@@ -764,6 +766,33 @@ fn popover_attach_pill_trigger_morph(
   let close_blend : signals::Signal[Option[CloseBlend]] = signals::signal(None)
   let blend_gen : signals::Ref[Int] = ui::ref_new(0)
   let close_trig_memo : signals::Ref[Option[(Double, Double, Double, Int, (Double, Double, Double))]] = ui::ref_new(None)
+  let eval_open_trig = fn(t : Double, rb : ReopenBlend) -> (Double, Double, Double) {
+    let base_wp = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
+    match reopen_decay_basis(t, rb) {
+      Some((s, h10)) => {
+        let push_dy = lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10
+        let scale = clamp(lm_lerp(rb.scale0, 1.0, s) + rb.scale_v0 * h10, 0.90, 1.04)
+        let wp = if rb.blend_panel {
+          let tau = dmax(0.0, t - rb.t0)
+          let w = reopen_decay_omega
+          let e = dmath::exp(-w * tau)
+          clamp((rb.trig_wp0 + (rb.trig_wp_v0 + w * rb.trig_wp0) * tau) * e, 0.0, 1.05)
+        } else {
+          let tau = dmax(0.0, t - rb.t0)
+          let w = reopen_trig_width_omega
+          let e = dmath::exp(-w * tau)
+          let t0_eval = dmin(rb.t0, lm_open_duration_ms / 1000.0)
+          let base0 = lm_open_trigger_width(t0_eval)
+          let base_v0 = -w * w * t0_eval * dmath::exp(-w * t0_eval)
+          let err0 = rb.trig_wp0 - base0
+          let err_v0 = rb.trig_wp_v0 - base_v0
+          clamp(base_wp + (err0 + (err_v0 + w * err0) * tau) * e, 0.0, 1.05)
+        }
+        (push_dy, scale, wp)
+      }
+      None => (0.0, 1.0, base_wp)
+    }
+  }
   let is_open_rest = fn(t : Double) -> Bool {
     match reopen_blend.untracked() {
       Some(rb) => t >= rb.t_end - 0.0005
@@ -835,7 +864,16 @@ fn popover_attach_pill_trigger_morph(
           let cur_h = dmax(1.0, lm_lerp(rb.bh, f.cur_h, s) + rb.vh0 * h10)
           let r = clamp(lm_lerp(rb.br, f.radius, s) + rb.vr0 * h10, 0.0, dmin(cur_w, cur_h) * 0.5)
           let tau = dmax(0.0, t - rb.t0)
-          let reopen_anchor = if rb.anchor_scale0 > 0.001 {
+          let reopen_anchor = if choice && rb.anchor_scale0 > 0.15 {
+            // Once concentric, the panel's inscribed disk must cover the
+            // whole scaled capsule before its separate glass can retire.
+            let g = live_pill_geom()
+            let (_, scale, wp) = eval_open_trig(t, rb)
+            let diameter = scale * lm_lerp(g.core, g.pill_w, wp)
+            let clearance = dmin(cur_w, cur_h) - diameter
+            let covered = lm_smoothstep(0.0, 0.25 * g.core, clearance)
+            dmax(0.20, rb.anchor_scale0 * (1.0 - s)) * (1.0 - covered * lm_smoothstep(0.60, 0.72, s))
+          } else if rb.anchor_scale0 > 0.001 {
             rb.anchor_scale0 * (1.0 - lm_smoothstep(0.0, 0.045, tau))
           } else {
             0.0
@@ -874,8 +912,18 @@ fn popover_attach_pill_trigger_morph(
       if f.platter_active && !glass_ready {
         return (0.0, 0.0)
       }
-      lm_close_trig_lens(t)
+      lm_close_face_lens(t, live_pill_geom().core)
     } else {
+      if choice {
+        match reopen_blend.get() {
+          Some(rb) if rb.blend_panel => {
+            let (alpha, blur) = lm_close_face_lens(rb.close_time, live_pill_geom().core)
+            let fade = lm_smoothstep(0.0, 0.046, t - rb.t0)
+            return (alpha * (1.0 - fade), lm_lerp(blur, 1.15, fade))
+          }
+          _ => ()
+        }
+      }
       lm_open_trig_lens(t)
     }
   }
@@ -910,33 +958,6 @@ fn popover_attach_pill_trigger_morph(
     }
     close_trig_memo.v = Some((t, f.push_dy, f.final_dy, gen, out))
     out
-  }
-  let eval_open_trig = fn(t : Double, rb : ReopenBlend) -> (Double, Double, Double) {
-    let base_wp = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
-    match reopen_decay_basis(t, rb) {
-      Some((s, h10)) => {
-        let push_dy = lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10
-        let scale = clamp(lm_lerp(rb.scale0, 1.0, s) + rb.scale_v0 * h10, 0.90, 1.04)
-        let wp = if rb.blend_panel {
-          let tau = dmax(0.0, t - rb.t0)
-          let w = reopen_decay_omega
-          let e = dmath::exp(-w * tau)
-          clamp((rb.trig_wp0 + (rb.trig_wp_v0 + w * rb.trig_wp0) * tau) * e, 0.0, 1.05)
-        } else {
-          let tau = dmax(0.0, t - rb.t0)
-          let w = reopen_trig_width_omega
-          let e = dmath::exp(-w * tau)
-          let t0_eval = dmin(rb.t0, lm_open_duration_ms / 1000.0)
-          let base0 = lm_open_trigger_width(t0_eval)
-          let base_v0 = -w * w * t0_eval * dmath::exp(-w * t0_eval)
-          let err0 = rb.trig_wp0 - base0
-          let err_v0 = rb.trig_wp_v0 - base_v0
-          clamp(base_wp + (err0 + (err_v0 + w * err0) * tau) * e, 0.0, 1.05)
-        }
-        (push_dy, scale, wp)
-      }
-      None => (0.0, 1.0, base_wp)
-    }
   }
   let sample_close_state = fn(t_cur : Double) -> Option[CloseSample] {
     let (px_w, py_w, sw, sh) = shell_bounds()
@@ -1106,6 +1127,38 @@ fn popover_attach_pill_trigger_morph(
   })
   let (sp0, _) = trig.fx.untracked()
   trig.fx.set((sp0, pill_layer))
+  let open_width = fn(t : Double) -> Double {
+    match reopen_blend.get() {
+      Some(rb) => {
+        let (_, _, wp) = eval_open_trig(t, rb)
+        wp
+      }
+      None => lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
+    }
+  }
+  // A standalone choice emerges partway along the path from the menu
+  // center. Its remaining travel vanishes with the missing aperture.
+  let choice_dx = fn(wp : Double) -> Double {
+    if !choice { return 0.0 }
+    let g = live_pill_geom()
+    let (px, _, mw, _) = shell_bounds()
+    let distance = px + mw * 0.5 - g.pill_x - g.pill_w * 0.5
+    let missing = clamp(1.0 - wp, 0.0, 1.0)
+    clamp(distance, -2.0 * g.core, 2.0 * g.core) * 0.40 * missing * missing
+  }
+  let face_pose = fn() -> (Double, Double) {
+    let (t, closing, f) = eval_trig()
+    let wp = if closing {
+      let (_, _, wp) = eval_close_trig(t, f)
+      wp
+    } else if reopen_blend.get() is Some(_) {
+      open_width(t)
+    } else {
+      return (1.0, 0.0)
+    }
+    let g = live_pill_geom()
+    lm_close_label_pose(g.pill_w, g.core, wp)
+  }
   let bound_children : Array[view::View] = []
   if trig.children.length() > 0 {
     let mut ci = 0
@@ -1123,13 +1176,25 @@ fn popover_attach_pill_trigger_morph(
       }
       let (t, closing, f) = eval_trig()
       if closing {
-        let (push_dy, _, _) = eval_close_trig(t, f)
-        (0.0, push_dy)
+        let (push_dy, _, wp) = eval_close_trig(t, f)
+        (choice_dx(wp), push_dy)
       } else {
         match reopen_blend.get() {
           Some(rb) =>
           match reopen_decay_basis(t, rb) {
-            Some((s, h10)) => (0.0, lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10)
+            Some((s, h10)) => {
+              let dy = lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10
+              if choice && rb.blend_panel {
+                let g = live_pill_geom()
+                let (px, py, _, _) = shell_bounds()
+                let dx = choice_dx(open_width(t))
+                let pull = lm_smoothstep(0.0, 0.60, s)
+                let target_x = px + f.mx + f.cur_w * 0.5 - g.pill_x - g.pill_w * 0.5
+                let target_y = py + f.my + f.cur_h * 0.5 - g.pill_y - g.pill_h_eff * 0.5
+                return (lm_lerp(dx, target_x, pull), lm_lerp(dy, target_y, pull))
+              }
+              (0.0, dy)
+            }
             None => (0.0, 0.0)
           }
           None => (0.0, 0.0)
@@ -1191,37 +1256,7 @@ fn popover_attach_pill_trigger_morph(
           }
         }
       }
-      let open_wp = fn() -> Double {
-        let base = lm_open_trigger_width(dmin(t, lm_open_duration_ms / 1000.0))
-        match reopen_blend.get() {
-          Some(rb) =>
-          match reopen_decay_basis(t, rb) {
-            Some(_) =>
-            if rb.blend_panel {
-              // Mid-close reopen while panel is still active: decay residual trigger width at the
-              // same `reopen_decay_omega` (20 rad/s) as panel rect & recoil so positive closing
-              // width velocity never hits a 1-frame braking spike at any reopen instant.
-              let tau = dmax(0.0, t - rb.t0)
-              let w = reopen_decay_omega
-              let e = dmath::exp(-w * tau)
-              clamp((rb.trig_wp0 + (rb.trig_wp_v0 + w * rb.trig_wp0) * tau) * e, 0.0, 1.05)
-            } else {
-              let tau = dmax(0.0, t - rb.t0)
-              let w = reopen_trig_width_omega
-              let e = dmath::exp(-w * tau)
-              let t0_eval = dmin(rb.t0, lm_open_duration_ms / 1000.0)
-              let base0 = lm_open_trigger_width(t0_eval)
-              let base_v0 = -w * w * t0_eval * dmath::exp(-w * t0_eval)
-              let err0 = rb.trig_wp0 - base0
-              let err_v0 = rb.trig_wp_v0 - base_v0
-              clamp(base + (err0 + (err_v0 + w * err0) * tau) * e, 0.0, 1.05)
-            }
-            None => base
-          }
-          None => base
-        }
-      }
-      let wp = open_wp()
+      let wp = open_width(t)
       let center_t = dmax(wp, 0.0)
       match trig_direction {
         Horizontal => {
@@ -1275,6 +1310,12 @@ fn popover_attach_pill_trigger_morph(
       last_child_bounds.v
     }
     let child_ov_stop = child.morph_overlay(
+      scale=fn() {
+        if choice && !ui::reduced_motion() {
+          let (scale, _) = face_pose()
+          scale
+        } else { 1.0 }
+      },
       alpha=view::Live::By(fn() {
         if ui::reduced_motion() {
           return 1.0
@@ -1299,8 +1340,12 @@ fn popover_attach_pill_trigger_morph(
         if ui::reduced_motion() {
           return (0.0, 0.0)
         }
+        if choice {
+          let (_, dx) = face_pose()
+          return (if child.dir_now() is Rtl { -dx } else { dx }, 0.0)
+        }
         if is_closing.get() {
-          // Keep resting icon coordinates fixed while `trig_pill`'s clipped glass capsule unfolds over them.
+          // Grouped icons retain their resting coordinates.
           return (0.0, 0.0)
         }
         let t = t_way.shown(child)
@@ -1596,7 +1641,8 @@ fn popover_attach_pill_trigger_morph(
             scale_v0: cs.scale_v0,
             trig_wp0: cs.wp0,
             trig_wp_v0: cs.wp_v0,
-            anchor_scale0: if blend_panel { f0.blob_a_emerge } else { 0.0 },
+            anchor_scale0: if choice && blend_panel && close_glass_ready(t_cur, f0) { 1.0 } else if blend_panel { f0.blob_a_emerge } else { 0.0 },
+            close_time: t_cur,
             opacity0: f0.content_opacity,
             blur0: f0.content_blur,
           })
@@ -1632,6 +1678,7 @@ fn popover_attach_pill_trigger_morph(
                 trig_wp0: trig_wp0,
                 trig_wp_v0: trig_wp_v0,
                 anchor_scale0: 0.0,
+                close_time: 0.0,
                 opacity0: 0.0,
                 blur0: 0.0,
               })

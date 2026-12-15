@@ -58,7 +58,7 @@ pub fn lm_close_progress(t : Double, start~ : Double = 1.0) -> Double {
 }
 
 /// Whether the closing floating platter (Blob B) is still active before handing off to the real trigger pill
-/// (`raw_value > 0.018`, turning false around `t ≈ 0.305s` so the narrow V-neck chin holds through `+250..+283ms` like iOS 27.0).
+/// (`raw_value > 0.018`, turning false around `t ≈ 0.305s` so the rounded tail remains visible through `+250..+283ms` like iOS 27.0).
 pub fn lm_close_platter_active(raw_value : Double) -> Bool {
   raw_value > 0.018
 }
@@ -199,7 +199,7 @@ pub fn lm_close_glass_scale(u : Double, min_trigger_side : Double, menu_w : Doub
 }
 
 /// Absolute height envelope (pt) of the closing glass blob: `core_h + 310 * u^0.72` plus rapid decay of excess height,
-/// preserving iOS 27.0's deep V-neck chin (`+31/+24/+17pt` at `+217/+233/+250ms`) before tucking inside `core_h` by `u = 0.018`.
+/// bounding the wide pill's trailing lobe (`+31/+24/+17pt` at `+217/+233/+250ms`) before tucking inside `core_h` by `u = 0.018`.
 pub fn lm_close_height_envelope(u : Double, core_h : Double, resting_h : Double) -> Double {
   let u = clamp(u, 0.0, 1.0)
   let base_env = core_h + 310.0 * dmath::pow(u, 0.72)
@@ -236,9 +236,14 @@ pub fn lm_close_drift(t : Double, menu_h : Double) -> Double {
   peak * unit / 0.2047
 }
 
-/// Analytical close-phase teardrop geometry `(mx, my, cur_w, cur_h, radius)` in `p`'s local coordinates `(0, 0, menu_w, menu_h)`:
-/// width stays plump & round in early close (`+150/+167ms` `~126/106pt`, `w_exp = lerp(1.72, 0.58, 1 - exp(-5.5*u))`)
-/// and pinches smoothly into native iOS 27.0's narrow V-neck chin at late close (`+217/+233/+250ms`, `h_exp = lerp(0.48, 0.04, u)`) before handoff at `u = 0.018`.
+// Interpolate the two native trigger sizes by their short axis. A compact
+// control has less room to absorb a lobe than a 44pt toolbar group.
+fn lm_close_compact(side : Double) -> Double {
+  lm_smoothstep(44.0, 32.0, side)
+}
+
+/// Close-phase rect (x, y, width, height, radius) local to the menu.
+/// The trigger and this rect are joined by the renderer's smooth union.
 pub fn lm_closing_teardrop_geometry(
   raw_value : Double,
   trig_cx : Double,
@@ -264,9 +269,26 @@ pub fn lm_closing_teardrop_geometry(
   let h_scale = dmath::pow(close_glass_scale, h_exp)
   let tapered_core_h = min_side * (0.50 + 0.50 * lm_smoothstep(0.0, 0.16, u))
   let max_h = lm_close_height_envelope(u, tapered_core_h, menu_h)
-  let base_w = clamp(menu_w * w_scale, 0.0, menu_w)
+  let compact = if horizontal_side { 0.0 } else { lm_close_compact(min_side) }
+  let gather = compact * lm_smoothstep(1.0, 0.40, u) * lm_smoothstep(0.10, 0.34, u)
+  let scaled_w = clamp(menu_w * w_scale * (1.0 - 0.15 * gather), 0.0, menu_w)
   let raw_h = menu_h * h_scale
-  let base_h = clamp(if raw_h < max_h { raw_h } else { max_h }, 0.0, menu_h)
+  let scaled_h = clamp(if raw_h < max_h { raw_h } else { max_h }, 0.0, menu_h)
+  // The outer arc stays round while the shoulders take over. Draw only the
+  // protruding lobe and its overlap, so the union cannot lift the opposite rim.
+  let tuck = if horizontal_side { 0.0 } else { lm_smoothstep(0.021, 0.018, u) }
+  let overlap = if horizontal_side { 0.0 } else { lm_lerp(0.21, 1.0, compact) * lm_smoothstep(0.108, 0.255, t) }
+  // Limit the hanging depth relative to the core, including for tall menus.
+  // At handoff the lobe fits inside the trigger even when merge reaches zero.
+  let cap = min_side * (1.0 + u * lm_lerp(5.2, 9.0, lm_smoothstep(0.028, 0.074, u)))
+  let limited_h = lm_lerp(scaled_h, dmin(scaled_h, cap), compact * lm_smoothstep(0.38, 0.14, u))
+  let depth = lm_lerp(limited_h, dmin(limited_h, min_side), tuck)
+  let inset = dmin(depth * 0.50, min_side * 0.43) * overlap
+  let base_h = depth - inset
+  // Keep the terminal arc diameter near 60% of a compact trigger height;
+  // let the original width take over if it already exceeds that floor.
+  let round_w = dmin(base_h, min_side * (0.61 + 1.11 * lm_smoothstep(0.030, 0.145, u)))
+  let base_w = lm_lerp(scaled_w, clamp(round_w, scaled_w, menu_w), overlap * dmax(compact, lm_smoothstep(0.11, 0.035, u)))
   let tail_scale = if menu_w > 0.0 { clamp(0.56 * min_side / menu_w, 0.08, 0.20) } else { 0.20 }
   let close_size_p = clamp((close_glass_scale - tail_scale) / (1.0 - tail_scale), 0.0, 1.0)
   let radius = lm_close_corner_radius(base_w, base_h, menu_w, menu_h, target_r, close_size_p)
@@ -285,18 +307,15 @@ pub fn lm_closing_teardrop_geometry(
     return (raw_cx - base_w * 0.5, base_top + recoil_catch_y, base_w, base_h, radius)
   }
   let above_pill = trig_cy - th * 0.5 > menu_h * 0.5
-  // Linearly interpolate horizontal center from `menu_w * 0.5` (`u = 1`) all the way to `trig_cx` (`u = 0`)
-  // instead of stopping at `w_scale`'s ~0.20 floor, so Blob B lands centered under the pill (matching native
-  // iOS 27.0 symmetric unfold) while staying strictly C^infty smooth with zero piecewise clamp.
-  // Anchor the top edge (for menus below/overlapping the pill, even single-line menus shorter than `th`)
-  // or bottom edge (for menus placed strictly above the pill) straight to the trigger pill's edge + `push_dy`
-  // as `u: 1 -> 0` so the closing droplet's outer edge stays flush with the navbar pill (zero pop when Blob A
-  // emerges) while its trailing belly hangs organically like iOS 27.0.
-  let closed_cx = lm_lerp(trig_cx, menu_w * 0.5, u) + recoil_catch_x
+  // Keep the droplet toward the menu center as it gathers, then land on
+  // the trigger axis. Inset the edge underneath the pill, mirrored above it.
+  let center_progress = u + 0.48 * compact * u * (1.0 - u)
+  let centered = center_progress * lm_smoothstep(0.018, 0.080, u)
+  let closed_cx = lm_lerp(trig_cx, menu_w * 0.5, centered) + recoil_catch_x
   let d_top = if !above_pill {
-    lm_lerp(trig_cy - th * 0.5, 0.0, u) + push_dy
+    lm_lerp(trig_cy - th * 0.5, 0.0, u) + push_dy + inset
   } else {
-    lm_lerp(trig_cy + th * 0.5, menu_h, u) + push_dy - base_h
+    lm_lerp(trig_cy + th * 0.5, menu_h, u) + push_dy - depth
   }
   (closed_cx - base_w * 0.5, d_top, base_w, base_h, radius)
 }
@@ -338,12 +357,18 @@ pub fn lm_close_blob_a_emergence(
   if by_time < by_gap { by_time } else { by_gap }
 }
 
+// Retain a shallow bridge after the shoulders separate. Release the last
+// part of the blend only while the lobe tucks into the pill.
+fn lm_close_merge_tail(u : Double) -> Double {
+  0.44 * lm_smoothstep(0.018, 0.0215, u) + 0.56 * lm_smoothstep(0.029, 0.067, u)
+}
+
 /// SDF smooth-union radius (pt) on close (`24.0 * ramp_in * ramp_out`), creating a silky concave
 /// capillary neck between the unfolding capsule and the centered droplet chin (matching iOS 27.0).
 pub fn lm_close_blend(raw_value : Double) -> Double {
   let u = clamp(raw_value, 0.0, 1.0)
   let ramp_in = lm_smoothstep(0.0, 0.09, 0.28 - u)
-  let ramp_out = 1.0 - lm_smoothstep(0.0, 0.035, 0.055 - u)
+  let ramp_out = lm_close_merge_tail(u)
   24.0 * ramp_in * ramp_out
 }
 
@@ -369,6 +394,26 @@ pub fn lm_close_trig_lens(t : Double) -> (Double, Double) {
   let a = lm_smoothstep(0.115, 0.215, t)
   let b = 4.8 * (1.0 - lm_smoothstep(0.155, 0.250, t))
   (a, b)
+}
+
+// Standalone labels share the pill's center. Spend the trailing chevron's
+// space first, then scale longer text to leave room at both rounded ends.
+fn lm_close_label_pose(pill_w : Double, core : Double, wp : Double) -> (Double, Double) {
+  let progress = clamp(wp, 0.0, 1.0)
+  let aperture = lm_lerp(core, pill_w, progress)
+  let allowance = core * lm_lerp(1.0, 0.42, lm_smoothstep(2.5 * core, 3.5 * core, pill_w))
+  let scale = dmin(1.0, aperture / dmax(pill_w - allowance, 1.0))
+  let shift = dmin(0.30 * core, 0.32 * (pill_w - aperture)) * lm_smoothstep(0.80, 0.32, progress)
+  (scale, shift * scale)
+}
+
+// Smaller glyphs become illegible under the wide pill's initial blur.
+// Resolve them gradually through the final shallow arc, together with the arrow.
+fn lm_close_face_lens(t : Double, height : Double) -> (Double, Double) {
+  let (a, b) = lm_close_trig_lens(t)
+  let compact = lm_close_compact(height)
+  (lm_lerp(a, lm_smoothstep(0.094, 0.260, t), compact),
+    lm_lerp(b, 2.8 * lm_smoothstep(0.336, 0.065, t), compact))
 }
 
 /// Trigger-pill content lens `(alpha, blur_sigma_pt)` during open: trigger blurs softly inside the
@@ -488,11 +533,19 @@ pub fn lm_eval_pill_morph(
   } else {
     let raw = lm_close_progress(t)
     let platter_active = lm_close_platter_active(raw)
-    let push_dy = lm_recoil_offset_y(t, final_dy, max_up)
+    let compact = lm_close_compact(core)
+    // A short, critically damped excursion into the menu precedes the
+    // opposite recoil. It changes sign with the side of the trigger.
+    let pulse_phase = dmax(0.0, t) / 0.063
+    let catch = if compact > 0.0 && t < 0.24 {
+      pulse_phase * dmath::exp(1.0 - pulse_phase) * lm_smoothstep(0.24, 0.105, t)
+    } else { 0.0 }
+    let push_dy = lm_recoil_offset_y(t, final_dy, max_up) * (1.0 - 0.14 * compact) +
+    compact * catch * clamp(final_dy * 0.42, -23.0, 23.0)
     // Converge closing droplet center from `origin_cx` (early close, guaranteeing `0pt` L/R protrusion
     // on arbitrary wide toolbar pills at `lm_close_blob_a_gate_s`) toward `trig_cx` capped by `min(pill_w * 0.35, 48pt)`
     // smoothly all the way to `u = 0` (`lm_smoothstep(0.0, 0.60, u)`, zero mid-flight clamp stop),
-    // landing the V-neck chin slightly toward the tapped side (matching iOS 27.0 across single and multi-button pills).
+    // landing the trailing lobe slightly toward the tapped side (matching iOS 27.0 across single and multi-button pills).
     let max_pull = dmin(pill_w * 0.35, 48.0)
     let pull_target = origin_cx + clamp(trig_cx - origin_cx, -max_pull, max_pull) * 0.85
     let close_cx = lm_lerp(pull_target, origin_cx, lm_smoothstep(0.0, 0.60, clamp(raw, 0.0, 1.0)))
@@ -514,7 +567,7 @@ pub fn lm_eval_pill_morph(
     } else {
       1.0
     }
-    let content_opacity = if platter_active { lm_close_content_opacity(raw) } else { 0.0 }
+    let content_opacity = if platter_active { lm_close_content_opacity(raw) * (1.0 - compact * lm_smoothstep(0.0, 0.155, t)) } else { 0.0 }
     let content_blur = if platter_active { lm_close_content_blur(raw) } else { 0.0 }
     LiquidMorphFrame::{
       mx,
