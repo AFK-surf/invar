@@ -2516,6 +2516,96 @@ pub fn RichLayout::run_at(self : RichLayout, off : Int) -> Int {
 }
 
 ///|
+/// Its words: the paragraph's text, its runs' end to end. Read only.
+pub fn RichLayout::words(self : RichLayout) -> String {
+  self.text
+}
+
+///|
+/// How many clusters it is laid out in. Read only.
+pub fn RichLayout::cluster_count(self : RichLayout) -> Int {
+  self.cu.length()
+}
+
+///|
+/// The first UTF-16 code unit of cluster `c`. Read only.
+pub fn RichLayout::cluster_cu_at(self : RichLayout, c : Int) -> Int {
+  self.cu[c]
+}
+
+///|
+/// The glyph key cluster `c` is drawn with (negative: none; -2: a drawing). Read only.
+pub fn RichLayout::cluster_key_at(self : RichLayout, c : Int) -> Int {
+  self.keys[c]
+}
+
+///|
+/// How far cluster `c` advances along its line. Read only.
+pub fn RichLayout::cluster_adv_at(self : RichLayout, c : Int) -> Double {
+  self.adv[c]
+}
+
+///|
+/// The line cluster `c` is on. Read only.
+pub fn RichLayout::cluster_line_of(self : RichLayout, c : Int) -> Int {
+  self.line_of[c]
+}
+
+///|
+/// How many runs it has. Read only.
+pub fn RichLayout::run_count(self : RichLayout) -> Int {
+  self.run_c0.length()
+}
+
+///|
+/// The first cluster of run `r`. Read only.
+pub fn RichLayout::run_c0_at(self : RichLayout, r : Int) -> Int {
+  self.run_c0[r]
+}
+
+///|
+/// The cluster past the last of run `r`. Read only.
+pub fn RichLayout::run_c1_at(self : RichLayout, r : Int) -> Int {
+  self.run_c1[r]
+}
+
+///|
+/// The size run `r` is drawn at. Read only.
+pub fn RichLayout::run_size_at(self : RichLayout, r : Int) -> Double {
+  self.run_size[r]
+}
+
+///|
+/// The ascent of run `r`'s face at its size. Read only.
+pub fn RichLayout::run_a_at(self : RichLayout, r : Int) -> Double {
+  self.run_a[r]
+}
+
+///|
+/// The descent of run `r`'s face at its size. Read only.
+pub fn RichLayout::run_d_at(self : RichLayout, r : Int) -> Double {
+  self.run_d[r]
+}
+
+///|
+/// The top of line `l` under the paragraph's top. Read only.
+pub fn RichLayout::line_y_at(self : RichLayout, l : Int) -> Double {
+  self.line_y[l]
+}
+
+///|
+/// How high line `l` is. Read only.
+pub fn RichLayout::line_h_at(self : RichLayout, l : Int) -> Double {
+  self.line_h[l]
+}
+
+///|
+/// Line `l`'s baseline under its top. Read only.
+pub fn RichLayout::line_base_at(self : RichLayout, l : Int) -> Double {
+  self.line_base[l]
+}
+
+///|
 /// Where clusters [c0, c1) of one line lie: from the left of the leftmost to the right of the rightmost (in order
 /// unless the line holds right-to-left text).
 fn RichLayout::span_x(self : RichLayout, c0 : Int, c1 : Int) -> (Double, Double) {

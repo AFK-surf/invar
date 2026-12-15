@@ -1,0 +1,89 @@
+import "text"
+// RichLayout's read-only accessors (words, cluster_*, run_*, line_*_at) say what its paragraph is laid out as: of one
+// run on one line and of many runs wrapped over lines, over the fake host (Latin 5 px wide at size 10).
+
+///|
+fn rla_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("rich_layout_accessors_test: " + msg)
+  }
+}
+
+///|
+fn rla_lay(runs : Array[text::Run], w : Double, probe : String) -> RichLayout {
+  let t = Tester::new(
+    fn(c : Ctx) {
+      ignore(c.column(w=Size::Px(w), fn() { ignore(c.rich(runs, size=10.0)) }))
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.draw()
+  match t.rich_of(probe) {
+    Some((lay, _, _)) => lay
+    Option::None => halt::saying("rich_layout_accessors_test: no paragraph holding \{probe}")
+  }
+}
+
+///|
+/// Whether `lay`'s accessors agree with one another and with its public reads: runs end to end over its clusters, each
+/// cluster on a line its range holds, each line under the one before, a caret at a line's start on that line.
+fn rla_consistent(lay : RichLayout, label : String) -> Unit {
+  let n = lay.cluster_count()
+  rla_check(lay.run_count() > 0 && lay.run_c0_at(0) == 0 && lay.run_c1_at(lay.run_count() - 1) == n, "\{label}: runs over every cluster")
+  for r in 1..<lay.run_count() {
+    rla_check(lay.run_c0_at(r) == lay.run_c1_at(r - 1), "\{label}: run \{r} starts where the one before ends")
+  }
+  let mut line = 0
+  for c in 0..<n {
+    let l = lay.cluster_line_of(c)
+    rla_check(l == line || l == line + 1, "\{label}: cluster \{c} on line \{l} after line \{line}")
+    line = l
+    rla_check(lay.cluster_adv_at(c) >= 0.0, "\{label}: cluster \{c} advances")
+  }
+  rla_check(line == lay.line_count() - 1, "\{label}: the last cluster on the last line")
+  for l in 0..<lay.line_count() {
+    rla_check(lay.line_h_at(l) > 0.0 && lay.line_base_at(l) > 0.0 && lay.line_base_at(l) <= lay.line_h_at(l), "\{label}: line \{l}'s height and baseline")
+    if l > 0 {
+      rla_check(lay.line_y_at(l) == lay.line_y_at(l - 1) + lay.line_h_at(l - 1), "\{label}: line \{l} under the one before")
+    }
+    let (from, _) = lay.line_range(l)
+    let (_, y, h) = lay.caret(from)
+    rla_check(y == lay.line_y_at(l) && h == lay.line_h_at(l), "\{label}: a caret at line \{l}'s start on it")
+  }
+}
+
+///|
+test "RichLayout accessors: one run on one line" {
+  let lay = rla_lay([text::plain("hello world")], 280.0, "hello")
+  rla_check(lay.words() == "hello world", "words: \{lay.words()}")
+  rla_check(lay.cluster_count() == 11, "11 clusters: \{lay.cluster_count()}")
+  rla_check(lay.cluster_cu_at(0) == 'h'.to_int() && lay.cluster_cu_at(5) == 32 && lay.cluster_cu_at(10) == 'd'.to_int(), "code units")
+  for c in 0..<11 {
+    rla_check(lay.cluster_adv_at(c) == 5.0, "cluster \{c} 5 wide: \{lay.cluster_adv_at(c)}")
+    rla_check(lay.cluster_line_of(c) == 0, "cluster \{c} on the first line")
+    rla_check(lay.cluster_key_at(c) >= 0 || lay.cluster_cu_at(c) == 32, "cluster \{c} has a glyph")
+  }
+  rla_check(lay.run_count() == 1 && lay.run_c0_at(0) == 0 && lay.run_c1_at(0) == 11, "one run of all of it")
+  rla_check(lay.run_size_at(0) == 10.0 && lay.run_a_at(0) > 0.0 && lay.run_d_at(0) > 0.0, "its run's size and face")
+  rla_check(lay.line_count() == 1 && lay.line_y_at(0) == 0.0, "one line from the top")
+  rla_consistent(lay, "one run")
+}
+
+///|
+test "RichLayout accessors: many runs wrapped over lines" {
+  let runs = [text::plain("aaaa "), text::bold("bbbb "), text::span("cc dd", scale=2.0), text::code(" ee")]
+  let lay = rla_lay(runs, 32.0, "aaaa")
+  rla_check(lay.words() == "aaaa bbbb cc dd ee", "words: \{lay.words()}")
+  rla_check(lay.cluster_count() == 18, "18 clusters: \{lay.cluster_count()}")
+  rla_check(lay.run_count() == 4, "4 runs: \{lay.run_count()}")
+  rla_check(lay.run_c0_at(1) == 5 && lay.run_c0_at(2) == 10 && lay.run_c0_at(3) == 15, "the runs' first clusters")
+  rla_check(lay.run_size_at(0) == 10.0 && lay.run_size_at(2) == 20.0, "the runs' sizes: \{lay.run_size_at(0)}, \{lay.run_size_at(2)}")
+  rla_check(lay.run_a_at(2) > lay.run_a_at(0) && lay.run_d_at(2) > lay.run_d_at(0), "the larger run's face larger")
+  rla_check(lay.line_count() >= 3, "wrapped: \{lay.line_count()} lines")
+  rla_check(lay.cluster_line_of(0) == 0 && lay.cluster_line_of(17) == lay.line_count() - 1, "first and last lines")
+  // (a line of the larger run's as high as it asks, higher than the first's)
+  let big = lay.cluster_line_of(lay.run_c0_at(2))
+  rla_check(lay.line_h_at(big) > lay.line_h_at(0), "the larger run's line higher: \{lay.line_h_at(big)} > \{lay.line_h_at(0)}")
+  rla_consistent(lay, "many runs")
+}
