@@ -66,6 +66,27 @@
   // for one never runs in the next)
   let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0, prewarmNeedIdle = false;
   let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderWaitHidden = false, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
+  let mainPresentedOnce = false;
+  const onFirstPresentedListeners = new Set();
+  let activeBackendKind = 'pending', backendFallbackReason = null;
+  let resolveReady = null, readySettled = false;
+  H.ready = new Promise((resolve) => { resolveReady = resolve; });
+  function requestedBackend() {
+    const raw = String(H.env('MBUI_WEB_BACKEND') || '').trim().toLowerCase();
+    return raw || 'webgl2';
+  }
+  function markBackendReady(kind, fallbackReason = null) {
+    activeBackendKind = kind;
+    backendFallbackReason = fallbackReason;
+    if (!readySettled) {
+      readySettled = true;
+      if (resolveReady) {
+        const fn = resolveReady;
+        resolveReady = null;
+        fn({ backend: activeBackendKind, fallbackReason: backendFallbackReason });
+      }
+    }
+  }
   let startNeededGen = -1, startNeededScale = 0, startNeededPending = [];
   let pendingFences = [];
   // Page context only. Undefined until the first interactive frame, null on other renderers (until a slow link wait
@@ -5928,7 +5949,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   function glassLost(keepFrame = false) {
     lv = null; lvW = 0; lvH = 0; bdTex = null;
-    lensLv = null; lensW = 0; lensH = 0;
+    lensLv = null; lensW = 0; lensH = 0; lensOx = 0; lensOy = 0; lensVpW = 0; lensVpH = 0; lensPh = 0;
     blTex = [null, null, null, null]; blFb = [null, null, null, null]; blW = 0; blH = 0;
     blPy = null; blPyW = 0; blPyH = 0;
     for (let i = 0; i < GLASS_SLOTS; i++) {
@@ -6136,16 +6157,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   let shiftHas = false, shiftCx = 0, shiftCy = 0, shiftCw = 0, shiftCh = 0, shiftDxPx = 0, shiftDyPx = 0;
   const cut = [0, 0, 0, 0];
   let glassLightAngle = 0;
-  H.glassLightAngle = (rad) => {
+  function webglGlassLightAngle(rad) {
     glassLightAngle = Number.isFinite(rad) ? rad : 0;
     progGen++;
-  };
-  H.renderDirty = (x, y, w, h) => {
+  }
+  function webglRenderDirty(x, y, w, h) {
     dirtyTold = true;
     if (w < 0 || h < 0) dirtyWhole = true;
     else if (w > 0 && h > 0) dirty.push([x, y, w, h]);
-  };
-  H.renderScrollShift = (cx, cy, cw, ch, dxPx, dyPx) => {
+  }
+  function webglRenderScrollShift(cx, cy, cw, ch, dxPx, dyPx) {
     const dx = dxPx | 0, dy = dyPx | 0;
     if (dx === 0 && dy === 0) return;
     dirtyTold = true;
@@ -6157,7 +6178,52 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     shiftHas = true;
     shiftCx = cx; shiftCy = cy; shiftCw = cw; shiftCh = ch;
     shiftDxPx = dx; shiftDyPx = dy;
+  }
+  function webglReadCanvasRgba() {
+    const w = canvas.width, h = canvas.height, row = w * 4;
+    const px = new Uint8Array(row * h), out = new Uint8Array(row * h);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+    return { w, h, px: out };
+  }
+  function webglRenderInfo() {
+    const x = gl.getExtension('WEBGL_debug_renderer_info');
+    return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  }
+  function webglDrive(kind) {
+    if (kind === 11) return contextAnew;
+    if (kind !== 10) return false;
+    contextLoser = gl.getExtension('WEBGL_lose_context');
+    if (!contextLoser) return false;
+    contextAnew = false;
+    contextLoser.loseContext();
+    return true;
+  }
+  function webglIsLost() {
+    return !gl || (typeof gl.isContextLost === 'function' && gl.isContextLost());
+  }
+  const webglBackend = {
+    kind: 'webgl2',
+    info: webglRenderInfo,
+    readCanvasRgba: webglReadCanvasRgba,
+    drive: webglDrive,
+    present: webglPresent,
+    renderDirty: webglRenderDirty,
+    renderScrollShift: webglRenderScrollShift,
+    glassLightAngle: webglGlassLightAngle,
+    isLost: webglIsLost,
   };
+  let renderBackend = webglBackend;
+  H.backendKind = () => activeBackendKind;
+  H.backendInfo = () => ({
+    backend: activeBackendKind,
+    requested: requestedBackend(),
+    fallbackReason: backendFallbackReason,
+    renderer: gl ? String(renderBackend.info() ?? '') : '',
+  });
+  H.glassLightAngle = (rad) => renderBackend.glassLightAngle(rad);
+  H.renderDirty = (x, y, w, h) => renderBackend.renderDirty(x, y, w, h);
+  H.renderScrollShift = (cx, cy, cw, ch, dxPx, dyPx) => renderBackend.renderScrollShift(cx, cy, cw, ch, dxPx, dyPx);
   // the parts of the frame the next one draws, from what was said of them (taken: a frame nothing was said for is
   // drawn whole), each as `cut` is; null: all of it. `kept`: cv holds the frame before
   function takeParts(kept) {
@@ -9185,17 +9251,34 @@ void main() {
     return 4 + n * 3;
   };
 
+  function invokeFirstPresented(fn) {
+    try {
+      fn();
+    } catch (err) {
+      try { console.error(err); } catch (_) {}
+    }
+  }
+
+  function fireFirstPresented() {
+    const legacy = onFirstPresented;
+    onFirstPresented = null;
+    if (legacy) invokeFirstPresented(legacy);
+    if (onFirstPresentedListeners.size > 0) {
+      const list = Array.from(onFirstPresentedListeners);
+      onFirstPresentedListeners.clear();
+      for (const entry of list) invokeFirstPresented(entry.fn);
+    }
+  }
+
   function finishPresent() {
+    if (renderBackend.isLost()) return false;
     lastPresentAt = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
     if (!presentedOnce) {
       presentedOnce = true;
       if (winActive === 0) {
+        mainPresentedOnce = true;
         bootStageCb = null;
-        if (onFirstPresented) {
-          const fn = onFirstPresented;
-          onFirstPresented = null;
-          fn();
-        }
+        fireFirstPresented();
       }
     }
     return true;
@@ -9329,8 +9412,18 @@ void main() {
 
   H.isShaderWaiting = () => shaderWaitRaf !== 0;
   H.setOnFirstPresented = (fn) => {
-    if (presentedOnce) { if (fn) fn(); }
-    else onFirstPresented = fn || null;
+    if (mainPresentedOnce) { if (typeof fn === 'function') invokeFirstPresented(fn); }
+    else onFirstPresented = typeof fn === 'function' ? fn : null;
+  };
+  H.addOnFirstPresented = (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    if (mainPresentedOnce) {
+      invokeFirstPresented(fn);
+      return () => {};
+    }
+    const entry = { fn };
+    onFirstPresentedListeners.add(entry);
+    return () => { onFirstPresentedListeners.delete(entry); };
   };
 
   // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.
@@ -9601,7 +9694,7 @@ void main() {
 
   // A frame presented: whole frames normally straight onto the default framebuffer (null); once the app reports partial
   // dirty rects, into cv (building a baseline if !cvOk, then scissor-updating dirty rects) and blitted onto null.
-  H.present = (buf, n, r, g, b) => {
+  function webglPresent(buf, n, r, g, b) {
     if (presentQuiet()) {
       // (the frame counted still: its clock for adaptive glass's easing, and glass not drawn for GLASS_IDLE frames let
       // go of, as a frame drawn with no part did)
@@ -9625,6 +9718,23 @@ void main() {
     uploadedFor = -1;
     lastN = n; lastR = r; lastG = g; lastB = b; lastKept = true;
     if (presentCached(false)) schedulePrewarm();
+  }
+  function captureRefFrame() {
+    if (refFrameName === null) return;
+    const { w, h, px } = renderBackend.readCanvasRgba();
+    const c2 = document.createElement('canvas');
+    c2.width = w;
+    c2.height = h;
+    const x2 = c2.getContext('2d');
+    const img = x2.createImageData(w, h);
+    img.data.set(px);
+    x2.putImageData(img, 0, 0);
+    window.__mbref[refFrameName] = c2.toDataURL('image/png');
+    refFrameName = null;
+  }
+  H.present = (buf, n, r, g, b) => {
+    renderBackend.present(buf, n, r, g, b);
+    if (refFrameName !== null) captureRefFrame();
   };
   // Whether the frame being presented draws nothing again (h_present told it of no part: render_dirty(0, 0, 0, 0))
   // over a picture kept whole in cv, the size of the canvas, nothing in it drawn short (missing) and no adaptive
@@ -13201,23 +13311,6 @@ void main() {
   };
   // the next frame drawn, read back before the browser shows it (a WebGL canvas keeps nothing after)
   H.refFrame = (name) => { refFrameName = name; return true; };
-  const presentFrame = H.present;
-  H.present = (buf, n, r, g, b) => {
-    presentFrame(buf, n, r, g, b);
-    if (refFrameName === null) return;
-    const w = canvas.width, h = canvas.height;
-    const px = new Uint8Array(w * h * 4);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    const c2 = document.createElement('canvas');
-    c2.width = w;
-    c2.height = h;
-    const x2 = c2.getContext('2d');
-    const img = x2.createImageData(w, h);
-    for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
-    x2.putImageData(img, 0, 0);
-    window.__mbref[refFrameName] = c2.toDataURL('image/png');
-    refFrameName = null;
-  };
 
   // ---- input ----
   let imeActive = false, composing = false, compHasData = false;
@@ -14163,15 +14256,7 @@ void main() {
     H.requestFrame();
   };
   // (@hostapi.drive: 10 the context lost as a browser loses it, and given back; 11 whether it has been)
-  H.drive = (kind) => {
-    if (kind === 11) return contextAnew;
-    if (kind !== 10) return false;
-    contextLoser = gl.getExtension('WEBGL_lose_context');
-    if (!contextLoser) return false;
-    contextAnew = false;
-    contextLoser.loseContext();
-    return true;
-  };
+  H.drive = (kind) => renderBackend.drive(kind);
 
   // ---- terminals (src/hostapi/terminal.mbt, ghostty-vt.wasm) ----
   const WEB_TERM_SCROLLBACK = 4 * 1024 * 1024;
@@ -14863,6 +14948,7 @@ void main() {
     canvas.addEventListener('webglcontextrestored', () => inWin(0, contextRestored));
     reportBootStage('graphics');
     setupGL();
+    markBackendReady(renderBackend.kind, null);
     setupInput();
     setupPage();
     // (the page's window, 0: what it keeps is put here as another's frame or input is handled, winUse)
@@ -14911,7 +14997,7 @@ void main() {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adRb, adRbCur, adRbIdx, adRbAdCopied, adTrackMask, veilTrackMask, adConvSerial, veilConvSerial, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adRb, adRbCur, adRbIdx, adRbAdCopied, adTrackMask, veilTrackMask, adConvSerial, veilConvSerial, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -14922,7 +15008,7 @@ void main() {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adRb, adRbCur, adRbIdx, adRbAdCopied, adTrackMask, veilTrackMask, adConvSerial, veilConvSerial, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
+      lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adRb, adRbCur, adRbIdx, adRbAdCopied, adTrackMask, veilTrackMask, adConvSerial, veilConvSerial, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -15133,6 +15219,7 @@ void main() {
       try {
         for (const t of [s.atlasTex, s.standTex]) if (t) sg.deleteTexture(t);
         for (const l of s.lv || []) { sg.deleteTexture(l.t); sg.deleteFramebuffer(l.fb); }
+        for (const l of s.lensLv || []) { sg.deleteTexture(l.t); sg.deleteFramebuffer(l.fb); }
         for (const l of s.blPy || []) { sg.deleteTexture(l.t); sg.deleteFramebuffer(l.fb); }
         for (const t of s.blTex || []) if (t) sg.deleteTexture(t);
         for (const fb of s.blFb || []) if (fb) sg.deleteFramebuffer(fb);
@@ -15184,7 +15271,7 @@ void main() {
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null,
-      lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
+      lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adRb: makeAdRb(), adRbCur: -1, adRbIdx: 0, adRbAdCopied: false, adTrackMask: 0, veilTrackMask: 0, adConvSerial: new Float64Array(AD_MAX), veilConvSerial: new Float64Array(VEIL_MAX), adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0,
@@ -15311,7 +15398,7 @@ void main() {
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
-      lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
+      lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adRb: makeAdRb(), adRbCur: -1, adRbIdx: 0, adRbAdCopied: false, adTrackMask: 0, veilTrackMask: 0, adConvSerial: new Float64Array(AD_MAX), veilConvSerial: new Float64Array(VEIL_MAX), adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
@@ -15560,18 +15647,10 @@ void main() {
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
     setupGL();
+    markBackendReady(renderBackend.kind, null);
   };
-  H.renderPixels = () => {
-    const w = canvas.width, h = canvas.height, row = w * 4;
-    const px = new Uint8Array(row * h), out = new Uint8Array(row * h);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
-    return { w, h, px: out };
-  };
-  H.renderInfo = () => {
-    const x = gl.getExtension('WEBGL_debug_renderer_info');
-    return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-  };
+  H.renderPixels = () => renderBackend.readCanvasRgba();
+  H.renderInfo = () => renderBackend.info();
   // What glass's capture over the instances [start, end) of `count` in `buf` would blur with (grabOf), for a test to
   // check its blur against the other renderers'; the frame being drawn left as it is.
   H.renderGrabOf = (buf, start, end, count) => {

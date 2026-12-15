@@ -2428,6 +2428,7 @@ jobs:
             node scripts/test-host-boot.mjs & PIDS+=($!)
             node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
             node scripts/test-host-present.mjs & PIDS+=($!)
+            node scripts/test-host-backend-boundary.mjs & PIDS+=($!)
             node scripts/test-host-pdf.mjs & PIDS+=($!)
             node scripts/test-http-bridge.mjs & PIDS+=($!)
             node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
