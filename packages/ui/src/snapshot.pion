@@ -45,12 +45,13 @@ let snapshot_next_id : signals::Ref[Int] = signals::ref_new(1048576)
 let view_snapshot_next_id : signals::Ref[Int] = signals::ref_new(1572864)
 // invar-process-global: pending async GPU layer readback callbacks keyed by request id
 let layer_read_waiters : collections::OrderedMap[Int, (Int, Int, Int, Int, Int, (Option[(Int, Int, FixedArray[Byte])]) -> Unit)] = collections::ordered_map_new()
-// invar-process-global: monotonic per-window generation counter to guard against reused popup wids
-let snapshot_window_gens : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 let snapshot_warn_threshold : Int = 8
 
 fn snapshot_win_gen(wid : Int) -> Int {
-  match snapshot_window_gens.get(wid) {
+  if wid <= 0 {
+    return 0
+  }
+  match window_live_gen.get(wid) {
     Some(g) => g
     Option::None => 0
   }
@@ -68,7 +69,7 @@ fn dispatch_layer_read_in_window(
     } else {
       as_window(0, live_fn)
     }
-  } else if wid > 0 && windows_beside.contains(wid) && win_gen == snapshot_win_gen(wid) {
+  } else if wid > 0 && windows_beside.contains(wid) && win_gen > 0 && window_gen_is(wid, win_gen) {
     as_window(wid, live_fn)
   } else {
     stale_fn()
@@ -133,7 +134,6 @@ fn snapshot_cancel_layer_reads_for_window(wid : Int) -> Unit {
   if wid <= 0 {
     return
   }
-  snapshot_window_gens.set(wid, snapshot_win_gen(wid) + 1)
   if layer_read_waiters.is_empty() {
     return
   }
@@ -153,9 +153,9 @@ fn snapshot_cancel_layer_reads_for_window(wid : Int) -> Unit {
     layer_read_waiters.remove(req_id)
   }
   for item in reqs {
-    let (req_id, w, wgen, on_done) = item
+    let (req_id, _, _, on_done) = item
     hostapi::layer_read_rgba_cancel(req_id)
-    dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+    on_done(Option::None)
   }
 }
 
