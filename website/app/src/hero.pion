@@ -125,9 +125,55 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
           None => ()
         }
       }) |> ignore
+      space(mid, fn() { if wide(root) { 40.0 } else { 32.0 } })
+      mid.box(fn(t : view::View) {
+        t.width_share(1.0).max_width(Some(760.0))
+        site.anchor(
+          "title",
+          words(
+            t,
+            site.tr("The UI framework that draws every pixel itself.", "每一个像素都自己画的 UI 框架。"),
+            t_title,
+            size_by=fn() { if wide(root) { t_title } else { t_title_phone } },
+            weight=500,
+            tracking=-0.02,
+            leading=1.12,
+            centered=true,
+          ),
+        )
+      })
+      space(mid, fn() { 20.0 })
+      mid.box(fn(l : view::View) {
+        site.anchor("lede", l)
+        l.width_share(1.0).max_width(fn() { Some(if wide(root) { 620.0 } else { 320.0 }) })
+        let long = site.tr(
+          "Fine-grained signals, Liquid Glass and pixel-tested layouts, native on macOS, iOS, Android, Linux, Windows and the web. This page is an Invar app.",
+          "细粒度信号、液态玻璃与像素级测试过的布局，在 macOS、iOS、Android、Linux、Windows 和网页上原生运行。这一页本身就是一个 Invar 应用。",
+        )
+        // (a phone's shorter line: three lines at 320 points)
+        let short = site.tr(
+          "Signals, Liquid Glass and pixel-tested layouts, native on six platforms. This page is an Invar app.",
+          "细粒度信号、液态玻璃、像素级测试，六个平台原生运行。这一页就是 Invar 应用。",
+        )
+        words(
+          l,
+          fn() { if wide(root) { long() } else { short() } },
+          t_lede,
+          color=fn() { ink_2 },
+          leading=1.5,
+          centered=true,
+        ) |> ignore
+      })
+      space(mid, fn() { 32.0 })
+      mid.box(fn(ctas : view::View) {
+        ctas.row(true).gap(20.0).lines_up(Some(view::Along::Middle))
+        site.anchor("cta:start", solid_button(ctas, site.tr("Get started", "开始使用"), fn() { site.go_to("start") }))
+        site.anchor("cta:github", text_link(ctas, fn() { "GitHub ↗" }, fn() { site.open("https://github.com/AFK-surf/invar") }))
+      })
+      // Lay the tile out first, but paint it last so the glass samples the words as it moves over them.
       mid.box(fn(holder : view::View) {
         let s = fn() { drop_side(root) }
-        holder.width(fn() { Some(s()) }).height(fn() { Some(s()) }).shrink(0.0).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+        holder.order(-1).width(fn() { Some(s()) }).height(fn() { Some(s()) }).shrink(0.0).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
         holder.on_layout(fn(x : Double, y : Double, w : Double, h : Double) {
           let (sx, sy, sw, sh) = st.laid_window_now()
           if sw > 0.0 && sh > 0.0 {
@@ -187,50 +233,6 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
           }, captures=true) |> ignore
           site.anchor("drop", drop_node)
         })
-      })
-      space(mid, fn() { if wide(root) { 40.0 } else { 32.0 } })
-      mid.box(fn(t : view::View) {
-        t.width_share(1.0).max_width(Some(760.0))
-        site.anchor(
-          "title",
-          words(
-            t,
-            site.tr("The UI framework that draws every pixel itself.", "每一个像素都自己画的 UI 框架。"),
-            t_title,
-            size_by=fn() { if wide(root) { t_title } else { t_title_phone } },
-            weight=500,
-            tracking=-0.02,
-            leading=1.12,
-            centered=true,
-          ),
-        )
-      })
-      space(mid, fn() { 20.0 })
-      mid.box(fn(l : view::View) {
-        l.width_share(1.0).max_width(fn() { Some(if wide(root) { 620.0 } else { 320.0 }) })
-        let long = site.tr(
-          "Fine-grained signals, Liquid Glass and pixel-tested layouts, native on macOS, iOS, Android, Linux, Windows and the web. This page is an Invar app.",
-          "细粒度信号、液态玻璃与像素级测试过的布局，在 macOS、iOS、Android、Linux、Windows 和网页上原生运行。这一页本身就是一个 Invar 应用。",
-        )
-        // (a phone's shorter line: three lines at 320 points)
-        let short = site.tr(
-          "Signals, Liquid Glass and pixel-tested layouts, native on six platforms. This page is an Invar app.",
-          "细粒度信号、液态玻璃、像素级测试，六个平台原生运行。这一页就是 Invar 应用。",
-        )
-        words(
-          l,
-          fn() { if wide(root) { long() } else { short() } },
-          t_lede,
-          color=fn() { ink_2 },
-          leading=1.5,
-          centered=true,
-        ) |> ignore
-      })
-      space(mid, fn() { 32.0 })
-      mid.box(fn(ctas : view::View) {
-        ctas.row(true).gap(20.0).lines_up(Some(view::Along::Middle))
-        site.anchor("cta:start", solid_button(ctas, site.tr("Get started", "开始使用"), fn() { site.go_to("start") }))
-        site.anchor("cta:github", text_link(ctas, fn() { "GitHub ↗" }, fn() { site.open("https://github.com/AFK-surf/invar") }))
       })
     })
     // the foot line
