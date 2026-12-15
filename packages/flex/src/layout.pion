@@ -450,10 +450,10 @@ fn touch_outside(node : Node) -> Unit {
     node.cache_gens = (cg & LO32) | (generation.v.to_int64() << 32)
     let meta = node.cache_meta
     if (meta & CACHE_DIRTY) != 0 {
-      node.cache_meta = meta & (CACHE_FLAGS & CACHE_P_OK.lnot())
+      node.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
       node.pre_tag = node.pre_tag | LO32
     } else if !reusing.v && (cg & LO32).to_int() != generation.v {
-      node.cache_meta = meta & CACHE_FLAGS
+      node.cache_meta = meta & CACHE_KEEP_UNUSED
     }
   }
 }
@@ -1075,22 +1075,69 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     out_h.v = h
     return w
   }
-  let mut n = node.cache_used()
-  if n >= 8 * 16 {
-    n = 0
-  }
-  let mut c = node.cache
-  if n + 8 > c.length() {
-    // Start cold with one entry, also in a compute that reuses: a layout
-    // given both sizes keeps none (p_*), and most nodes of a list's
-    // thousands of rows are measured at one size; a second grows it.
-    let more = FixedArray::make(if n == 0 { 8 } else { n * 2 }, 0.0)
+  cache_store(node, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  out_h.v = h
+  w
+}
+
+///|
+/// Keeps on `node` the entry it was measured `w` × `h` at, asked `kw` × `kh` with `aw` × `ah` available in the
+/// containing block `cb_w` × `cb_h`, after the `cache_used` it keeps (or first, those 8 * 16 slots full). Its own cache
+/// (cache_owned) written in place, grown as it fills. Else (no_cache or a shared one, never written) its first three
+/// entries are shared with every node measured alike (cache_intern_1, cache_intern_append): most of a list's thousands
+/// of rows are measured at the same few sizes. One measured anew at sizes other than its first (as it moves or grows)
+/// or at a fourth is given its own, to be written in place from then on.
+fn cache_store(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
+  let meta = node.cache_meta
+  let n = (meta >> CACHE_USED_SHIFT) & CACHE_USED_MASK
+  if (meta & CACHE_OWNED) == 0 {
+    if n == 0 {
+      if node.cache.length() == 0 {
+        // (most: a node measured first)
+        node.cache = cache_intern_1(kw, kh, aw, ah, cb_w, cb_h, w, h)
+      } else if !cache_same_at(node.cache, 0, kw, kh, aw, ah, cb_w, cb_h, w, h) {
+        // (measured again, at other sizes: as it moves or grows, given one of its own to write in place each time)
+        let mine = FixedArray::make(8, 0.0)
+        cache_write(mine, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
+        node.cache = mine
+        node.cache_meta = meta | CACHE_OWNED
+      }
+      node.set_cache_used(8)
+      return
+    }
+    if n < 24 {
+      node.cache = cache_intern_append(node.cache, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
+      node.set_cache_used(n + 8)
+      return
+    }
+    // (a fourth entry: its own from now on)
+    let c = node.cache
+    let more = FixedArray::make(if n == 24 { 32 } else { n * 2 }, 0.0)
     for i in 0..<n {
       more[i] = c[i]
     }
+    cache_write(more, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
     node.cache = more
-    c = more
+    node.cache_meta = meta | CACHE_OWNED
+    node.set_cache_used(n + 8)
+    return
   }
+  let at = if n >= 8 * 16 { 0 } else { n }
+  if at + 8 > node.cache.length() {
+    let c = node.cache
+    let more = FixedArray::make(if at == 0 { 8 } else { at * 2 }, 0.0)
+    for i in 0..<at {
+      more[i] = c[i]
+    }
+    node.cache = more
+  }
+  cache_write(node.cache, at, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  node.set_cache_used(at + 8)
+}
+
+///|
+/// Writes an entry into `c`'s slots `n` to `n + 7` (`c` a node's own or one being made).
+fn cache_write(c : FixedArray[Double], n : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Unit {
   c[n] = kw
   c[n + 1] = kh
   c[n + 2] = aw
@@ -1099,9 +1146,165 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   c[n + 5] = cb_h
   c[n + 6] = w
   c[n + 7] = h
-  node.set_cache_used(n + 8)
-  out_h.v = h
-  w
+}
+
+///|
+/// Whether `c`'s slots `n` to `n + 7` hold that entry to the bit (-0.0 not 0.0, each NaN its own).
+fn cache_same_at(c : FixedArray[Double], n : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Bool {
+  c[n].to_bits() == kw.to_bits() &&
+  c[n + 1].to_bits() == kh.to_bits() &&
+  c[n + 2].to_bits() == aw.to_bits() &&
+  c[n + 3].to_bits() == ah.to_bits() &&
+  c[n + 4].to_bits() == cb_w.to_bits() &&
+  c[n + 5].to_bits() == cb_h.to_bits() &&
+  c[n + 6].to_bits() == w.to_bits() &&
+  c[n + 7].to_bits() == h.to_bits()
+}
+
+///|
+/// One step of the hash of a size cache: what it was, `x`, with one more slot `d` (its bits).
+fn cache_hash_step(x : Int64, d : Double) -> Int64 {
+  (x + d.to_bits()) * -7046029254386353131L
+}
+
+///|
+/// The hash of an entry's eight slots after `x`.
+fn cache_hash_entry(x : Int64, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> Int64 {
+  let mut y = cache_hash_step(x, kw)
+  y = cache_hash_step(y, kh)
+  y = cache_hash_step(y, aw)
+  y = cache_hash_step(y, ah)
+  y = cache_hash_step(y, cb_w)
+  y = cache_hash_step(y, cb_h)
+  y = cache_hash_step(y, w)
+  cache_hash_step(y, h)
+}
+
+///|
+/// One of cache_intern_cache's 64 sets, for a hash.
+fn cache_intern_set_of(x : Int64) -> Int {
+  let y = (x ^ (x >> 31)) * -7723592293110705685L
+  ((y >> 58) & 63L).to_int()
+}
+
+///|
+/// The set of cache_intern_cache a size cache `c` (all of its slots) is kept in.
+fn cache_intern_set(c : FixedArray[Double]) -> Int {
+  let mut x = c.length().to_int64()
+  for i in 0..<c.length() {
+    x = cache_hash_step(x, c[i])
+  }
+  cache_intern_set_of(x)
+}
+
+///|
+/// The shared size cache of one entry (8 slots) holding that entry to the bit: found in cache_intern_cache (nothing
+/// written), or made and put first in its set (its last let go).
+fn cache_intern_1(kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let mut x = cache_hash_step(8L, kw)
+  x = cache_hash_step(x, kh)
+  x = cache_hash_step(x, aw)
+  x = cache_hash_step(x, ah)
+  x = cache_hash_step(x, cb_w)
+  x = cache_hash_step(x, cb_h)
+  x = cache_hash_step(x, w)
+  x = cache_hash_step(x, h)
+  let base = cache_intern_set_of(x) << 2
+  let t = cache_intern_cache
+  for way = 0; way < 4; way = way + 1 {
+    let o = t[base + way]
+    // (its sizes first: most alike in all else)
+    if o.length() == 8 &&
+    o[6].to_bits() == w.to_bits() &&
+    o[7].to_bits() == h.to_bits() &&
+    o[0].to_bits() == kw.to_bits() &&
+    o[1].to_bits() == kh.to_bits() &&
+    o[2].to_bits() == aw.to_bits() &&
+    o[3].to_bits() == ah.to_bits() &&
+    o[4].to_bits() == cb_w.to_bits() &&
+    o[5].to_bits() == cb_h.to_bits() {
+      return o
+    }
+  }
+  let made = FixedArray::make(8, 0.0)
+  cache_write(made, 0, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  cache_intern_put(base, made)
+  made
+}
+
+///|
+/// The shared size cache of `prev`'s first `n` slots (8 or 16) and then that entry, to the bit: found in
+/// cache_intern_cache (nothing written), or made and put first in its set.
+fn cache_intern_append(prev : FixedArray[Double], n : Int, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, w : Double, h : Double) -> FixedArray[Double] {
+  let len = n + 8
+  let mut x = len.to_int64()
+  for i in 0..<n {
+    x = cache_hash_step(x, prev[i])
+  }
+  let base = cache_intern_set_of(cache_hash_entry(x, kw, kh, aw, ah, cb_w, cb_h, w, h)) << 2
+  let t = cache_intern_cache
+  for way = 0; way < 4; way = way + 1 {
+    let o = t[base + way]
+    if o.length() == len && cache_same_at(o, n, kw, kh, aw, ah, cb_w, cb_h, w, h) {
+      let mut i = 0
+      while i < n && o[i].to_bits() == prev[i].to_bits() {
+        i = i + 1
+      }
+      if i == n {
+        return o
+      }
+    }
+  }
+  let made = FixedArray::make(len, 0.0)
+  for i in 0..<n {
+    made[i] = prev[i]
+  }
+  cache_write(made, n, kw, kh, aw, ah, cb_w, cb_h, w, h)
+  cache_intern_put(base, made)
+  made
+}
+
+///|
+/// `c` put first in cache_intern_cache's set starting at `base`, its last let go.
+fn cache_intern_put(base : Int, c : FixedArray[Double]) -> Unit {
+  let t = cache_intern_cache
+  t[base + 3] = t[base + 2]
+  t[base + 2] = t[base + 1]
+  t[base + 1] = t[base]
+  t[base] = c
+}
+
+///|
+/// Whether every size cache shared so far is as it was put: one, two or three entries (8, 16 or 24 slots) in the set
+/// they hash to, no_cache never written. For tests and a tree let go: no one is to write them.
+pub fn shared_caches_intact() -> Bool {
+  if no_cache.length() != 0 {
+    return false
+  }
+  let t = cache_intern_cache
+  for i = 0; i < t.length(); i = i + 1 {
+    let o = t[i]
+    if !physical_equal(o, no_cache) {
+      let len = o.length()
+      if (len != 8 && len != 16 && len != 24) || (cache_intern_set(o) << 2) != (i & 252) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// How many size caches cache_intern_cache keeps now (for tests).
+pub fn shared_caches_kept() -> Int {
+  let t = cache_intern_cache
+  let mut k = 0
+  for i = 0; i < t.length(); i = i + 1 {
+    if !physical_equal(t[i], no_cache) {
+      k = k + 1
+    }
+  }
+  k
 }
 
 ///|
@@ -1919,10 +2122,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           c.cache_gens = (cg & LO32) | (gen_now.to_int64() << 32)
           let meta = c.cache_meta
           if (meta & CACHE_DIRTY) != 0 {
-            c.cache_meta = meta & (CACHE_FLAGS & CACHE_P_OK.lnot())
+            c.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
             c.pre_tag = c.pre_tag | LO32
           } else if !reusing_now && (cg & LO32).to_int() != gen_now {
-            c.cache_meta = meta & CACHE_FLAGS
+            c.cache_meta = meta & CACHE_KEEP_UNUSED
           }
         }
       } else if (c.cache_gens & LO32).to_int() != gen_now {
@@ -2182,20 +2385,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           } else {
             ipbh
           }
-          let mut cache = c.cache
-          if cache.length() < 8 {
-            cache = FixedArray::make(8, 0.0)
-            c.cache = cache
-          }
-          cache[0] = kw
-          cache[1] = kh
-          cache[2] = aw
-          cache[3] = ah
-          cache[4] = cb_w
-          cache[5] = cb_h
-          cache[6] = cw
-          cache[7] = ch
-          c.set_cache_used(8)
+          cache_store(c, kw, kh, aw, ah, cb_w, cb_h, cw, ch)
           // (measured with its main size unknown, as size_node would have it)
           if !measuring_outside.v {
             c.set_p_content_sized(true)

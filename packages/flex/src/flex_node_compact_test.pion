@@ -1,6 +1,6 @@
 // Node kept in one 192 B slab: a leaf's children the shared `no_children` (its own array made only as one is added),
 // one measure hook reference (`no_measure_hook` where none), and p_content_sized, p_ok, dirty, room, holds_gone and
-// cache_used in one Int.
+// cache_used (bits 5..12) and cache_owned (bit 13) in one Int.
 
 fn compact_check(ok : Bool, msg : String) -> Unit {
   if !ok {
@@ -152,7 +152,18 @@ test "flex node compact: cache_meta bits stay apart" {
     }
     used += 8
   }
-  // (the widest count kept: all of bits 5..30, the sign bit never touched)
+  // (cache_used, 8 bits, at most 8 * 16; cache_owned the bit above it, kept as cache_used is set)
+  compact_check(CACHE_USED_MASK == 0xFF && 8 * 16 <= CACHE_USED_MASK, "cache_used's 8 bits hold 8 * 16")
+  compact_check(CACHE_OWNED == (CACHE_USED_MASK + 1) << CACHE_USED_SHIFT, "cache_owned above them")
+  n.set_cache_used(0)
+  n.set_cache_owned(true)
+  for used in [0, 8, 64, 128, CACHE_USED_MASK, -1] {
+    n.set_cache_used(used)
+    compact_check(n.cache_owned() && n.cache_used() == (used & CACHE_USED_MASK) && n.cache_meta >= 0, "owned kept \{used}")
+  }
+  n.set_cache_owned(false)
+  compact_check(!n.cache_owned() && n.cache_used() == CACHE_USED_MASK, "owned cleared alone")
+  // (the widest count kept: all of bits 5..12, the sign bit never touched)
   for k in 0..<32 {
     n.set_p_content_sized((k & 1) != 0)
     n.set_p_ok((k & 2) != 0)

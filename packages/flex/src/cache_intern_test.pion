@@ -1,0 +1,300 @@
+// Size caches many nodes were measured at alike are shared (cache_intern): one, two or three entries, never written;
+// a node measured anew at other sizes, or at a fourth, is given its own (CACHE_OWNED) to write in place.
+
+fn ci_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("cache_intern_test: " + msg)
+  }
+}
+
+/// Whether `a` and `b` hold the same slots to the bit.
+fn ci_same_bits(a : FixedArray[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].to_bits() != b[i].to_bits() {
+      return false
+    }
+  }
+  true
+}
+
+fn ci_copy(a : FixedArray[Double]) -> Array[Double] {
+  let out = []
+  for i in 0..<a.length() {
+    out.push(a[i])
+  }
+  out
+}
+
+/// A container holding one fixed 30 × 12 child: measured at what it is asked.
+fn ci_box() -> Node {
+  let c = Node::new()
+  let k = Node::new()
+  k.style.set_width_pt(30.0)
+  k.style.set_height_pt(12.0)
+  c.add(k)
+  c.set_cache_gen(generation.v)
+  c
+}
+
+/// `n` measured (not laid out) at width `kw`, its height unknown.
+fn ci_ask(n : Node, kw : Double) -> Double {
+  size_node(n, kw, undef, kw, 100.0, 300.0, 100.0, false)
+}
+
+/// A leaf 20 high its measure gives `w.v` wide, in a row of its own: (the row, the leaf).
+fn ci_row(w : collections::Cell[Double]) -> (Node, Node) {
+  let leaf = Node::new()
+  leaf.style.set_height_pt(20.0)
+  leaf.set_measure(fn(_w, _wm, _h, _hm) { (w.v, 20.0) })
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_height_pt(20.0)
+  row.add(leaf)
+  (row, leaf)
+}
+
+test "cache intern: 500 alike share one size cache of one, two and three entries" {
+  ci_check(shared_caches_intact(), "intact at first")
+  // laid out: 500 rows, each leaf measured once at the same size
+  let root = Node::new()
+  root.style.set_width_pt(300.0)
+  let w = collections::cell(33.0)
+  let leaves = []
+  for _i in 0..<500 {
+    let (row, leaf) = ci_row(w)
+    root.add(row)
+    leaves.push(leaf)
+  }
+  let kept0 = shared_caches_kept()
+  compute(root, round=false, reuse=true)
+  let first = leaves[0].cache
+  ci_check(first.length() == 8 && leaves[0].cache_used() == 8 && !leaves[0].cache_owned(), "one entry, shared")
+  for leaf in leaves {
+    ci_check(physical_equal(leaf.cache, first) && !leaf.cache_owned(), "every leaf the one cache")
+    ci_check(leaf.width == 33.0, "laid out: \{leaf.width}")
+  }
+  ci_check(shared_caches_kept() - kept0 <= 4, "few kept: \{shared_caches_kept() - kept0}")
+  // measured at two and three sizes: 500 boxes share each
+  let twos = []
+  let threes = []
+  for _i in 0..<500 {
+    let b2 = ci_box()
+    ci_ask(b2, 50.0) |> ignore
+    ci_ask(b2, 60.0) |> ignore
+    twos.push(b2)
+    let b3 = ci_box()
+    ci_ask(b3, 50.0) |> ignore
+    ci_ask(b3, 60.0) |> ignore
+    ci_ask(b3, 70.0) |> ignore
+    threes.push(b3)
+  }
+  ci_check(twos[0].cache.length() == 16 && twos[0].cache_used() == 16, "two entries: 16 slots")
+  ci_check(threes[0].cache.length() == 24 && threes[0].cache_used() == 24, "three entries: 24 slots, not 32")
+  for i in 0..<500 {
+    ci_check(physical_equal(twos[i].cache, twos[0].cache) && !twos[i].cache_owned(), "two entries shared")
+    ci_check(physical_equal(threes[i].cache, threes[0].cache) && !threes[i].cache_owned(), "three entries shared")
+  }
+  // found as kept, nothing worked out again
+  let s0 = counters[0]
+  ci_check(ci_ask(threes[7], 60.0) == 60.0 && counters[0] == s0, "found in the shared cache")
+  ci_check(shared_caches_intact(), "intact after")
+}
+
+test "cache intern: a shared node dirtied and resized gets its own, its siblings' cache untouched" {
+  let root = Node::new()
+  root.style.set_width_pt(300.0)
+  let w = collections::cell(41.0)
+  let mine = collections::cell(41.0)
+  let rows = []
+  let leaves = []
+  for i in 0..<20 {
+    let (row, leaf) = ci_row(if i == 5 { mine } else { w })
+    root.add(row)
+    rows.push(row)
+    leaves.push(leaf)
+  }
+  compute(root, round=false, reuse=true)
+  let shared = leaves[0].cache
+  let before = ci_copy(shared)
+  ci_check(physical_equal(leaves[5].cache, shared), "all share at first")
+  mine.v = 57.0
+  leaves[5].set_dirty(true)
+  rows[5].set_dirty(true)
+  root.set_dirty(true)
+  compute(root, round=false, reuse=true)
+  ci_check(leaves[5].cache_owned() && !physical_equal(leaves[5].cache, shared), "resized: its own")
+  ci_check(leaves[5].width == 57.0 && leaves[5].cache[6] == 57.0, "laid out anew: \{leaves[5].width}")
+  ci_check(ci_same_bits(shared, before), "the shared one never written")
+  for i in 0..<20 {
+    if i != 5 {
+      ci_check(physical_equal(leaves[i].cache, shared) && !leaves[i].cache_owned(), "sibling \{i} shares still")
+      ci_check(leaves[i].width == 41.0, "sibling \{i} as it was")
+    }
+  }
+  // as a fresh layout
+  let (fr, fl) = ci_row(collections::cell(57.0))
+  let froot = Node::new()
+  froot.style.set_width_pt(300.0)
+  froot.add(fr)
+  compute(froot, round=false)
+  ci_check(fl.width.to_bits() == leaves[5].width.to_bits() && fl.height.to_bits() == leaves[5].height.to_bits(), "as fresh")
+  ci_check(shared_caches_intact(), "intact")
+}
+
+test "cache intern: a node resized each frame keeps one cache of its own, none shared" {
+  let root = Node::new()
+  root.style.set_width_pt(300.0)
+  let w = collections::cell(10.0)
+  let (row, leaf) = ci_row(w)
+  root.add(row)
+  compute(root, round=false, reuse=true)
+  let mut own : FixedArray[Double] = no_cache
+  let mut kept = 0
+  let mut slots : Array[FixedArray[Double]] = []
+  for i in 0..<100 {
+    w.v = 11.0 + i.to_double()
+    leaf.set_dirty(true)
+    row.set_dirty(true)
+    root.set_dirty(true)
+    compute(root, round=false, reuse=true)
+    ci_check(leaf.width == w.v && leaf.cache_owned(), "frame \{i}: \{leaf.width}")
+    if i == 0 {
+      own = leaf.cache
+      kept = shared_caches_kept()
+      slots = ci_copy_slots()
+    } else {
+      ci_check(physical_equal(leaf.cache, own), "frame \{i}: written in place, nothing made")
+      ci_check(shared_caches_kept() == kept && ci_slots_same(slots), "frame \{i}: nothing shared")
+    }
+  }
+  ci_check(shared_caches_intact(), "intact")
+}
+
+fn ci_copy_slots() -> Array[FixedArray[Double]] {
+  let out = []
+  for i in 0..<cache_intern_cache.length() {
+    out.push(cache_intern_cache[i])
+  }
+  out
+}
+
+fn ci_slots_same(s : Array[FixedArray[Double]]) -> Bool {
+  for i in 0..<s.length() {
+    if !physical_equal(s[i], cache_intern_cache[i]) {
+      return false
+    }
+  }
+  true
+}
+
+test "cache intern: -0.0 and 0.0, and NaNs of other bits, kept apart" {
+  let nan2 = Double::from_bits(0x7FF8000000000001L)
+  let a = cache_intern_1(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  let b = cache_intern_1(-0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  ci_check(!physical_equal(a, b), "signed zeros apart")
+  ci_check(a[0].to_bits() == 0L && b[0].to_bits() != 0L, "each its own")
+  ci_check(physical_equal(cache_intern_1(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0), a), "found again")
+  ci_check(physical_equal(cache_intern_1(-0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0), b), "found again")
+  let c = cache_intern_1(undef, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  let d = cache_intern_1(nan2, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  ci_check(!physical_equal(c, d), "NaNs apart")
+  ci_check(c[0].to_bits() == undef.to_bits() && d[0].to_bits() == nan2.to_bits(), "each its bits")
+  ci_check(physical_equal(cache_intern_1(undef, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0), c), "NaN found again")
+  // appended: the same apart
+  let e = cache_intern_append(a, 8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let f = cache_intern_append(a, 8, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let g = cache_intern_append(b, 8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  ci_check(!physical_equal(e, f) && !physical_equal(e, g) && !physical_equal(f, g), "appended apart")
+  ci_check(physical_equal(cache_intern_append(a, 8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), e), "appended found again")
+  ci_check(physical_equal(cache_intern_append(e, 8, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), f), "found from another prefix alike")
+  ci_check(e.length() == 16 && a.length() == 8 && a[0].to_bits() == 0L, "the first not written")
+  ci_check(shared_caches_intact(), "intact")
+}
+
+test "cache intern: a fourth entry gets its own, 32 slots, and wraps past 16 entries" {
+  let n = ci_box()
+  for i in 0..<3 {
+    ci_ask(n, 50.0 + i.to_double()) |> ignore
+  }
+  let shared = n.cache
+  let before = ci_copy(shared)
+  ci_check(shared.length() == 24 && !n.cache_owned(), "three shared")
+  ci_ask(n, 53.0) |> ignore
+  ci_check(n.cache.length() == 32 && n.cache_used() == 32 && n.cache_owned(), "a fourth: its own, 32")
+  ci_check(ci_same_bits(shared, before), "the shared one never written")
+  for i in 0..<4 {
+    let s0 = counters[0]
+    ci_check(ci_ask(n, 50.0 + i.to_double()) == 50.0 + i.to_double() && counters[0] == s0, "entry \{i} found")
+  }
+  for i in 4..<16 {
+    ci_ask(n, 50.0 + i.to_double()) |> ignore
+  }
+  ci_check(n.cache_used() == 128 && n.cache.length() == 128 && n.cache_owned(), "16 entries: \{n.cache_used()}")
+  let own = n.cache
+  ci_ask(n, 99.0) |> ignore
+  ci_check(n.cache_used() == 8 && physical_equal(n.cache, own) && n.cache_owned(), "wrapped, in place")
+  ci_check(own[6] == 99.0 && own[0] == 99.0, "first entry written")
+  ci_check(shared_caches_intact(), "intact")
+}
+
+test "cache intern: emptying cache_used keeps whether its cache is its own" {
+  ci_check(CACHE_OWNED == 8192 && (CACHE_OWNED & (CACHE_USED_MASK << CACHE_USED_SHIFT)) == 0, "a bit of its own")
+  ci_check((TOUCH_KEEP & CACHE_OWNED) != 0 && (TOUCH_KEEP_EMPTIED & CACHE_OWNED) != 0, "touch keeps it")
+  let n = ci_box()
+  for i in 0..<4 {
+    ci_ask(n, 60.0 + i.to_double()) |> ignore
+  }
+  ci_check(n.cache_owned() && n.cache_used() == 32, "its own")
+  n.set_cache_used(0)
+  ci_check(n.cache_owned() && n.cache_used() == 0, "set_cache_used(0)")
+  n.set_cache_used(16)
+  // first visit, measured from outside in no other compute: emptied
+  let was = reusing.v
+  reusing.v = false
+  n.cache_gens = -1L
+  touch_first(n)
+  ci_check(n.cache_owned() && n.cache_used() == 0, "touch emptied (TOUCH_KEEP_EMPTIED)")
+  n.set_cache_used(16)
+  n.cache_gens = (generation.v.to_int64() << 32) | LO32
+  touch_first(n)
+  ci_check(n.cache_owned() && n.cache_used() == 16, "touch kept (TOUCH_KEEP)")
+  // measured from outside: dirty, and not
+  n.cache_gens = -1L
+  n.set_dirty(true)
+  touch_outside(n)
+  ci_check(n.cache_owned() && n.cache_used() == 0 && n.dirty(), "outside, dirty")
+  n.set_dirty(false)
+  n.set_cache_used(16)
+  n.cache_gens = -1L
+  touch_outside(n)
+  ci_check(n.cache_owned() && n.cache_used() == 0, "outside, clean")
+  reusing.v = was
+  // through layouts: a compute without reuse, and a measure from outside
+  let root = Node::new()
+  root.style.set_width_pt(300.0)
+  let w = collections::cell(10.0)
+  let (row, leaf) = ci_row(w)
+  root.add(row)
+  compute(root, round=false, reuse=true)
+  w.v = 12.0
+  leaf.set_dirty(true)
+  row.set_dirty(true)
+  root.set_dirty(true)
+  compute(root, round=false, reuse=true)
+  ci_check(leaf.cache_owned(), "resized: its own")
+  let own = leaf.cache
+  compute(root, round=false)
+  ci_check(leaf.cache_owned() && leaf.width == 12.0, "a compute without reuse keeps it")
+  measured_height(root, 200.0) |> ignore
+  ci_check(leaf.cache_owned() && physical_equal(leaf.cache, own), "measured from outside keeps it")
+  w.v = 14.0
+  leaf.set_dirty(true)
+  row.set_dirty(true)
+  root.set_dirty(true)
+  compute(root, round=false, reuse=true)
+  ci_check(leaf.cache_owned() && physical_equal(leaf.cache, own) && leaf.width == 14.0, "written in place again")
+  ci_check(shared_caches_intact(), "intact")
+}

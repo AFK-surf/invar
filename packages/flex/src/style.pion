@@ -1870,6 +1870,7 @@ pub struct Node {
   pub mut top : Double
   pub mut width : Double
   pub mut height : Double
+  // (no_cache, one shared through cache_intern, or its own: written only through cache_store)
   pub mut cache : FixedArray[Double]
   pub mut p_kw : Double
   pub mut p_kh : Double
@@ -1893,7 +1894,8 @@ pub struct Node {
   // of it unknown (sized it by what it holds, or lined it up by its first line): then its size is not only what it was
   // asked (Node::laid_given). bit 1 (CACHE_P_OK): whether its p_* sizes are what it was last laid out at. bit 2
   // (CACHE_DIRTY): Node::dirty. bit 3 (CACHE_ROOM): Node::room. bit 4 (CACHE_HOLDS_GONE): Node::holds_gone.
-  // bits 5..30: how many of `cache`'s slots are used (Node::cache_used).
+  // bits 5..12: how many of `cache`'s slots are used (Node::cache_used). bit 13 (CACHE_OWNED): whether `cache` is its
+  // own to write (Node::cache_owned), else no_cache or one shared by cache_intern, never written.
   priv mut cache_meta : Int
   // (`no_node_extra` till a first-line metric or grid is kept known: Node::extra_mut)
   priv mut extra : NodeExtra
@@ -2122,7 +2124,18 @@ fn Node::cache_used(self : Node) -> Int {
 ///|
 /// (`used` never negative: the slots of `cache` in use)
 fn Node::set_cache_used(self : Node, used : Int) -> Unit {
-  self.cache_meta = (self.cache_meta & CACHE_FLAGS) | ((used & CACHE_USED_MASK) << CACHE_USED_SHIFT)
+  self.cache_meta = (self.cache_meta & CACHE_KEEP_UNUSED) | ((used & CACHE_USED_MASK) << CACHE_USED_SHIFT)
+}
+
+///|
+/// Whether its `cache` is its own to write in place (else no_cache or one shared, never written).
+fn Node::cache_owned(self : Node) -> Bool {
+  (self.cache_meta & CACHE_OWNED) != 0
+}
+
+///|
+fn Node::set_cache_owned(self : Node, v : Bool) -> Unit {
+  self.cache_meta = if v { self.cache_meta | CACHE_OWNED } else { self.cache_meta & CACHE_OWNED.lnot() }
 }
 
 ///|
