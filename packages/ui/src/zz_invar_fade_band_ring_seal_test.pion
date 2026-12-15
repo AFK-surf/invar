@@ -1,0 +1,224 @@
+// Regression tests for the flush outer ring seal under an ancestor's edge fade (View::fades): a node whose box and
+// ring lie clear of every band it is faded over (fade weight 1 at each pixel it draws) is sealed as an unfaded one is;
+// one reaching a band, within a device pixel of it, turned or otherwise not comparable, is not.
+
+fn fbr_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-3
+}
+
+/// How many instances draw an outer ring of opaque black: 2 where the ring's seam is sealed under the node (the seal,
+/// then the ring after it), 1 where it is not.
+fn fbr_black_rings(inst : FixedArray[Float], n : Int) -> Int {
+  let mut count = 0
+  for i in 0..<n {
+    let o = i * inst_size
+    if inst[o + 5] == 0.0f &&
+    inst[o + 11] == 0.0f &&
+    inst[o + 6] > 0.0f &&
+    inst[o + 15] > 0.0f &&
+    fbr_near(inst[o + 12].to_double(), 0.0) &&
+    fbr_near(inst[o + 13].to_double(), 0.0) &&
+    fbr_near(inst[o + 14].to_double(), 0.0) {
+      count += 1
+    }
+  }
+  count
+}
+
+test "ui: fade_band_reaches: clear of each band from its inner edge in, a pad short of it or NaN reaching it" {
+  let at = (0.0, 0.0, 100.0, 200.0)
+  // (start, top, end, foot), box (x0, y0, x1, y1), pad, want
+  let cases : Array[((Double, Double, Double, Double), (Double, Double, Double, Double), Double, Bool)] = [
+    ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 100.0, 200.0), 1.0, false),
+    // foot 24: whole above y = 176
+    ((0.0, 0.0, 0.0, 24.0), (10.0, 40.0, 50.0, 170.0), 1.0, false),
+    ((0.0, 0.0, 0.0, 24.0), (10.0, 40.0, 50.0, 175.0), 1.0, false),
+    ((0.0, 0.0, 0.0, 24.0), (10.0, 40.0, 50.0, 175.5), 1.0, true),
+    ((0.0, 0.0, 0.0, 24.0), (10.0, 40.0, 50.0, 175.5), 0.5, false),
+    ((0.0, 0.0, 0.0, 24.0), (10.0, 40.0, 50.0, 190.0), 0.0, true),
+    // top 20: whole below y = 20
+    ((0.0, 20.0, 0.0, 0.0), (10.0, 21.0, 50.0, 60.0), 1.0, false),
+    ((0.0, 20.0, 0.0, 0.0), (10.0, 20.6, 50.0, 60.0), 1.0, true),
+    ((0.0, 20.0, 0.0, 0.0), (10.0, 5.0, 50.0, 60.0), 0.0, true),
+    // start 16: whole right of x = 16; end 16: whole left of x = 84
+    ((16.0, 0.0, 0.0, 0.0), (17.0, 40.0, 50.0, 60.0), 1.0, false),
+    ((16.0, 0.0, 0.0, 0.0), (16.5, 40.0, 50.0, 60.0), 1.0, true),
+    ((0.0, 0.0, 16.0, 0.0), (17.0, 40.0, 83.0, 60.0), 1.0, false),
+    ((0.0, 0.0, 16.0, 0.0), (17.0, 40.0, 83.5, 60.0), 1.0, true),
+    // all four at once: clear of all, or reaching one
+    ((16.0, 20.0, 16.0, 24.0), (17.0, 21.0, 83.0, 175.0), 1.0, false),
+    ((16.0, 20.0, 16.0, 24.0), (17.0, 21.0, 83.0, 175.5), 1.0, true),
+    // a box wholly past the fading node (outside it): reaching
+    ((0.0, 0.0, 0.0, 24.0), (10.0, 210.0, 50.0, 230.0), 1.0, true),
+    ((0.0, 20.0, 0.0, 0.0), (10.0, -40.0, 50.0, -10.0), 1.0, true),
+  ]
+  for c in cases {
+    let (bands, b, pad, want) = c
+    let (x0, y0, x1, y1) = b
+    let got = fade_band_reaches(at, bands, x0, y0, x1, y1, pad)
+    let (s0, s1, s2, s3) = bands
+    debug_assert(got == want, "bands (\{s0}, \{s1}, \{s2}, \{s3}) box (\{x0}, \{y0}, \{x1}, \{y1}) pad \{pad}: want \{want}, got \{got}")
+  }
+  let nan = 0.0 / 0.0
+  debug_assert(fade_band_reaches(at, (0.0, 0.0, 0.0, 24.0), 10.0, 40.0, 50.0, nan, 1.0), "NaN foot edge must reach the band")
+  debug_assert(fade_band_reaches(at, (16.0, 0.0, 0.0, 0.0), nan, 40.0, 50.0, 60.0, 1.0), "NaN start edge must reach the band")
+  debug_assert(fade_band_reaches((0.0, nan, 100.0, 200.0), (0.0, 20.0, 0.0, 0.0), 10.0, 40.0, 50.0, 60.0, 1.0), "NaN fade rect must reach the band")
+}
+
+/// The black ring instances drawn for a 24pt white circle with a 2pt flush black ring, at (`dx`, `dy`) in a 160pt
+/// white box at (20, 20) that fades what it holds out over `bands` (and, `inner` given, in a box filling it that fades
+/// over those), the circle drawn `look` (turned, grown), with a 1pt opaque edge of its own where `edged` (its ground
+/// not made to meet its ring then, ring_seam_of: sealed where it may be); and whether a ground was made to meet a ring.
+fn fbr_rings(
+  sc : Double,
+  bands : (Double, Double, Double, Double),
+  inner : (Double, Double, Double, Double),
+  dx : Double,
+  dy : Double,
+  look : (view::View) -> Unit,
+  edged : Bool,
+) -> (Int, Bool) {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.as_col().size(200.0, 200.0).bg(0xFFFFFFFFL).pad_all(20.0)
+      root.box(fn(p : view::View) -> Unit {
+        p.size(160.0, 160.0).bg(0xFFFFFFFFL).fades(bands)
+        p.box(fn(q : view::View) -> Unit {
+          q.size(160.0, 160.0).fades(inner)
+          q.box(fn(b : view::View) -> Unit {
+            b.size(24.0, 24.0).radius(12.0).bg(0xFFFFFFFFL).ring((2.0, 0.0, 0x000000FFL)).offset((dx, dy))
+            if edged {
+              b.edge((1.0, 0xE5E5E5FFL)) |> ignore
+            }
+            look(b)
+          })
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=sc,
+    finish=true,
+  )
+  t.draw()
+  let c = g()
+  let n = fbr_black_rings(c.inst, c.ninst)
+  let mut met = false
+  for i in 0..<c.ninst {
+    let o = i * inst_size
+    if c.inst[o + 5] == 0.0f && c.inst[o + 11] > 0.0f && c.inst[o + 6] > 0.0f && c.inst[o + 15] < 0.0f {
+      met = true
+    }
+  }
+  t.dispose()
+  (n, met)
+}
+
+test "ui: a flush outer ring is met by its ground wherever it is faded, or else sealed under a node clear of every band an ancestor fades over (view_paint)" {
+  let none = (0.0, 0.0, 0.0, 0.0)
+  let plain = fn(_b : view::View) { () }
+  // (name, scale, outer bands, inner bands, dx, dy, look, want sealed where edged, want its ground made to meet the
+  // ring where not: nothing moving, turning or fading what it draws apart from its ring). The box spans 20..180 both ways; the circle
+  // at (20 + dx, 20 + dy), 24pt, its ring 2pt round it; a band of 24 at each edge fades from 44 in (top, start) and
+  // to 156 (foot, end).
+  let cases : Array[(String, Double, (Double, Double, Double, Double), (Double, Double, Double, Double), Double, Double, (view::View) -> Unit, Bool, Bool)] = [
+    ("no fade", 3.0, none, none, 60.0, 60.0, plain, true, true),
+    // a foot fade (a list's last rows): a row in the middle sealed, one in the band or a device pixel short not
+    ("foot: middle row", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 40.0, plain, true, true),
+    ("foot: ring 2/3px short of the band", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 109.0, plain, true, true),
+    ("foot: ring touching the band", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 110.0, plain, false, true),
+    ("foot: ring 0.5px into the band", 2.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 110.25, plain, false, true),
+    ("foot: ring 1px short at 1x (within the 1px pad)", 1.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 109.5, plain, false, true),
+    ("foot: in the band", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 126.0, plain, false, true),
+    // a top fade
+    ("top: clear", 3.0, (0.0, 24.0, 0.0, 0.0), none, 60.0, 27.0, plain, true, true),
+    ("top: touching", 3.0, (0.0, 24.0, 0.0, 0.0), none, 60.0, 26.0, plain, false, true),
+    // start and end fades (a row scrolled across)
+    ("start: clear", 3.0, (24.0, 0.0, 0.0, 0.0), none, 27.0, 60.0, plain, true, true),
+    ("start: touching", 3.0, (24.0, 0.0, 0.0, 0.0), none, 26.0, 60.0, plain, false, true),
+    ("end: clear", 3.0, (0.0, 0.0, 24.0, 0.0), none, 109.0, 60.0, plain, true, true),
+    ("end: touching", 3.0, (0.0, 0.0, 24.0, 0.0), none, 110.0, 60.0, plain, false, true),
+    ("four ways: clear of all", 3.0, (24.0, 24.0, 24.0, 24.0), none, 60.0, 60.0, plain, true, true),
+    ("four ways: in the end band", 3.0, (24.0, 24.0, 24.0, 24.0), none, 120.0, 60.0, plain, false, true),
+    // nested: clear of the outer's foot and the inner's top, or reaching either
+    ("nested: clear of both", 3.0, (0.0, 0.0, 0.0, 24.0), (0.0, 24.0, 0.0, 0.0), 60.0, 60.0, plain, true, true),
+    ("nested: in the inner's top band", 3.0, (0.0, 0.0, 0.0, 24.0), (0.0, 24.0, 0.0, 0.0), 60.0, 10.0, plain, false, true),
+    ("nested: in the outer's foot band", 3.0, (0.0, 0.0, 0.0, 24.0), (0.0, 24.0, 0.0, 0.0), 60.0, 120.0, plain, false, true),
+    // grown twice its size (about its middle): clear in the middle; at a place clear at its own size, its ring grown
+    // into the foot band, not sealed
+    ("grown 2x, middle", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 40.0, fn(b : view::View) { b.scale(2.0) |> ignore }, true, true),
+    ("grown 2x into the foot band", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 100.0, fn(b : view::View) { b.scale(2.0) |> ignore }, false, true),
+    ("own size, same place", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 100.0, plain, true, true),
+    // a look of its own moving or fading what it draws after it is drawn (View::visual_look, cycle_look): not sealed,
+    // in the middle of a list's foot fade or with none (the seal, drawn before, would be left where it was)
+    ("visual_look moved, middle", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 40.0, fn(b : view::View) { b.visual_look(fn(_) { (1.0, 0.0, 20.0, -1.0) }) |> ignore }, false, false),
+    ("visual_look faded, middle", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 40.0, fn(b : view::View) { b.visual_look(alpha_only=true, fn(_) { (0.5, 0.0, 0.0, -1.0) }) |> ignore }, false, false),
+    ("cycle_look moved, middle", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 40.0, fn(b : view::View) { cycle_look(b, 1000.0, fn(_) { look(dx=20.0) }) }, false, false),
+    ("visual_look moved, no fade", 3.0, none, none, 60.0, 40.0, fn(b : view::View) { b.visual_look(fn(_) { (1.0, 0.0, 20.0, -1.0) }) |> ignore }, false, false),
+    ("cycle_look faded, no fade", 3.0, none, none, 60.0, 40.0, fn(b : view::View) { cycle_look(b, 1000.0, fn(_) { look(alpha=0.5) }) }, false, false),
+    // turned: not sealed (fail-safe), even in the middle
+    ("turned, middle", 3.0, (0.0, 0.0, 0.0, 24.0), none, 60.0, 40.0, fn(b : view::View) { b.turn(0.3) |> ignore }, false, false),
+  ]
+  let mut faults = ""
+  for case in cases {
+    let (name, sc, bands, inner, dx, dy, look, sealed, held) = case
+    let (n, met) = fbr_rings(sc, bands, inner, dx, dy, look, true)
+    let want = if sealed { 2 } else { 1 }
+    if n != want || met {
+      faults = faults + "\n  \{name} (\{sc}x, edged): want \{want} black ring instances and no ground met, got \{n} (met \{met})"
+    }
+    let (n, met) = fbr_rings(sc, bands, inner, dx, dy, look, false)
+    if n != 1 || met != held {
+      faults = faults + "\n  \{name} (\{sc}x): want the ring alone (1, no seal) and its ground met \{held}, got \{n} (met \{met})"
+    }
+  }
+  debug_assert(faults == "", "flush ring seal under an ancestor's fade:" + faults)
+}
+
+test "ui: a ground made to meet its ring is kept as made, and made anew, unmet, once a look of its own is set on it after (view_paint)" {
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.as_col().size(200.0, 200.0).bg(0xFFFFFFFFL).pad_all(20.0)
+      root.box(fn(p : view::View) -> Unit {
+        p.size(160.0, 160.0).bg(0xFFFFFFFFL).fades((0.0, 0.0, 0.0, 24.0))
+        p.box(fn(b : view::View) -> Unit {
+          b.size(24.0, 24.0).radius(12.0).bg(0xFFFFFFFFL).ring((2.0, 0.0, 0x000000FFL)).offset((60.0, 40.0))
+          node.v = Some(b)
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=3.0,
+    finish=true,
+  )
+  let met = fn() {
+    let c = g()
+    let mut m = 0
+    for i in 0..<c.ninst {
+      let o = i * inst_size
+      if c.inst[o + 5] == 0.0f && c.inst[o + 11] > 0.0f && c.inst[o + 6] > 0.0f && c.inst[o + 15] < 0.0f {
+        m += 1
+      }
+    }
+    (m, fbr_black_rings(c.inst, c.ninst))
+  }
+  t.draw()
+  let (m0, r0) = met()
+  debug_assert(m0 == 1 && r0 == 1, "before the look: want its ground met and the ring alone, got \{m0} met, \{r0} rings")
+  // (drawn again as it was: its block, made met, taken as it was made, none made anew: view_block_ring_seam_matches)
+  view_paint_work_reset()
+  t.draw()
+  let w = view_paint_work_now()
+  let (m_again, _) = met()
+  debug_assert(w.made == 0 && w.copied > 0 && m_again == 1, "drawn again: want its met block reused, got \{w.made} made, \{w.copied} copied, \{m_again} met")
+  match node.v {
+    Some(b) => b.visual_look(fn(_) { (1.0, 0.0, 20.0, -1.0) }) |> ignore
+    None => ()
+  }
+  t.draw()
+  let (m1, r1) = met()
+  debug_assert(m1 == 0 && r1 == 1, "after the look: want its ground unmet (its block made anew) and no seal, got \{m1} met, \{r1} rings")
+  t.dispose()
+}

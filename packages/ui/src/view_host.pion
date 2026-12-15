@@ -3993,7 +3993,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       let mut in_fade = false
+      // (what it draws, its ring with it, reaching into the band any of them fades over: a seal under it could show
+      // through there. Turned, flipped, or a ring of the theme's (focus), taken as reaching it)
+      let mut seal_in_fade = false
       if (rare_open.v & rm_fading) != 0 {
+        let seal_fail_safe = ring_w < 0.0 || turn != 0.0 || !(s > 0.0)
+        let seal_out = dmax(ring_w, 0.0) * s
+        let seal_pad = 1.0 / dmax(self.scale, 1.0)
         for f in fading {
           if !tree.drawn_clear_of(cid, f.0) {
             // (by what it fades it by: held at a top in it, none of its top's: sticky_top_clear)
@@ -4001,7 +4007,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             let top = if top > 0.0 && sticky_top_clear(f.0) { 0.0 } else { top }
             if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
               in_fade = true
-              break
+              if ring_w == 0.0 ||
+              seal_fail_safe ||
+              fade_band_reaches(f.1, (start, top, end, foot), x - seal_out, y - seal_out, x + cw * s + seal_out, y + ch * s + seal_out, seal_pad) {
+                seal_in_fade = true
+                break
+              }
             }
           }
         }
@@ -4013,17 +4024,29 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let prev_round = self.corners_round
       self.corners_round = round
       // (the seam of an opaque ring flush with it sealed under it, the ring still drawn after what it holds:
-      // Ctx::emit_flush_outer_ring_seal; not where it is revealing, nor where an ancestor fades, unveils, scatters,
-      // stretches, tilts or lifts what it draws after: its ground seen through there would show the seal under it)
+      // Ctx::emit_flush_outer_ring_seal; not where it is revealing, nor where it reaches into a band an ancestor fades
+      // over (fade_band_reaches), nor where one unveils, scatters, stretches, tilts or lifts what it draws after: its
+      // ground seen through there would show the seal under it; nor where a look of its own moves or fades what it
+      // draws after it is drawn (View::visual_look, ui::cycle_look: the seal, drawn before, left where it was)
+      // (where nothing moves, turns or scatters what it draws apart from the ring drawn after it: its ground made to meet
+      // that ring exactly instead, faded or not, ring_seam_of; else the seal under it where it may be)
+      let mut ring_seam = (0.0, 0.0)
       if ring_w != 0.0 &&
       bones == 0L &&
-      !in_fade &&
+      !cycle_mark &&
+      !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
       (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None) &&
       (rare_open.v & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) == 0 {
-        self.emit_flush_outer_ring_seal(tree, tree.paint_content_at(node_at), x, y, a_eff, s, ground_drawn, turn)
+        let c = tree.paint_content_at(node_at)
+        if turn == 0.0 && (pflags & view::PAINT_TURN) == 0 && !ground_drawn.reshaped() {
+          ring_seam = ring_seam_of(tree, c)
+        }
+        if ring_seam.0 <= 0.0 && !seal_in_fade {
+          self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, ground_drawn, turn)
+        }
       }
       let k_block = self.ninst
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0)
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(rare_open.v & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
       self.corners_round = prev_round
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
@@ -4898,7 +4921,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
 /// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
 /// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, has_turn~ : Bool = false) -> Int64 {
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0)) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -4959,7 +4982,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     let slide_ok = s > 0.0 && turn == 0.0
     view_slide_deferred.v = false
     let block = match (if view_blocks_enabled.v && !has_image { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -5000,7 +5023,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
-        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale)
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale, ring_seam=ring_seam)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -5745,6 +5768,54 @@ fn Ctx::outer_ring_corners(self : Ctx, c : view::Content, at : Int, delta : Doub
 }
 
 ///|
+/// How wide (its own units) and how opaque the flush outer ring of node `c` is that its ground is made to meet
+/// (view_made): a ring of its own (not the theme's focus ring), no gap, not inset, of some opacity, round a ground of
+/// some opacity with no edge, glass, notch, bones or shadow (one of no colour too) of its own; (0, 0) where not. The ring drawn after what it
+/// holds over the same box and corners (Ctx::emit_outer_ring), the renderers make the two meet exactly at its edge.
+fn ring_seam_of(tree : view::Tree, c : view::Content) -> (Double, Double) {
+  let (rw, rgap, rc) = c.ring
+  guard rw > 0.0 && rgap == 0.0 && (rc & 0xFFL) != 0L && (c.ground & 0xFFL) != 0L else { return (0.0, 0.0) }
+  guard c.bones == 0L && c.edge.0 <= 0.0 && c.glass is Option::None else { return (0.0, 0.0) }
+  guard c.shadow.0 <= 0.0 && !tree.ring_inset_of(c.id) && !tree.has_notch_at(c.id.at) else { return (0.0, 0.0) }
+  (rw, (rc & 0xFFL).to_double() / 255.0)
+}
+
+///|
+/// Whether block `b` was made with its ground meeting a flush outer ring as `ring_seam` (ring_seam_of) says, or not
+/// where it says (0, 0): told by its first instance, its ground there (nothing drawn before it: no shadow, no glass),
+/// as big as the ring past its box by its border, the ring's opacity negative in c2.a (view_made).
+fn view_block_ring_seam_matches(b : ViewBlock, ring_seam : (Double, Double)) -> Bool {
+  let a = b.inst
+  let met = (b.bits & vb_edge_after) == 0L &&
+  a.length() >= inst_size &&
+  a[5] == 0.0f &&
+  a[11] > 0.0f &&
+  a[6] > 0.0f &&
+  a[15] < 0.0f &&
+  a[0] == -a[6] &&
+  a[1] == -a[6]
+  if ring_seam.0 > 0.0 {
+    met && a[6] == ring_seam.0.to_float() && -a[15] == ring_seam.1.to_float()
+  } else {
+    !met
+  }
+}
+
+///|
+/// Whether the box (`x0`, `y0`)-(`x1`, `y1`), `pad` past it, reaches into a band that node drawn over `at` fades what
+/// it holds out over, `bands` (`start`, `top`, `end`, `foot`) before its edges (View::fades): clear of them, each pixel
+/// of it is drawn whole (inst_fade, fade_edge_at: 1 from a band's inner edge in), as if nothing faded it. What cannot
+/// be compared (NaN) reaches it.
+fn fade_band_reaches(at : (Double, Double, Double, Double), bands : (Double, Double, Double, Double), x0 : Double, y0 : Double, x1 : Double, y1 : Double, pad : Double) -> Bool {
+  let (fx0, fy0, fx1, fy1) = at
+  let (start, top, end, foot) = bands
+  (start > 0.0 && !(x0 - pad >= fx0 + start)) ||
+  (top > 0.0 && !(y0 - pad >= fy0 + top)) ||
+  (end > 0.0 && !(x1 + pad <= fx1 - end)) ||
+  (foot > 0.0 && !(y1 + pad <= fy1 - foot))
+}
+
+///|
 /// The seam of an opaque outer ring flush with node `c` (no gap), sealed under it: the ring, drawn after what it holds,
 /// meets the node's edge at one radius, both antialiased there, and lets a quarter of what is behind show through
 /// (`0.5 ring + 0.25 node + 0.25 behind`). A band of the ring's colour laid first under that edge, from `seam_in`
@@ -6485,7 +6556,7 @@ fn glass_drawn_solid_at(tree : view::Tree, at : Int, has_glass : Bool) -> Bool {
 /// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_runs`, `!p.has_picture`,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false, base_scale~ : Double = 0.0) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false, base_scale~ : Double = 0.0, ring_seam~ : (Double, Double) = (0.0, 0.0)) -> ViewBlock {
   guard content is Some(_) ||
     (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
     halt::saying(
@@ -6742,6 +6813,23 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       self.apply_corners_last(corners)
     }
     self.emit_dashes(0.0, 0.0, cw, ch, radius, ew, ec, 1.0)
+  } else if ring_seam.0 > 0.0 && ring_seam.1 > 0.0 && (ground_c & 0xFFL) != 0L && ew <= 0.0 && nr <= 0.0 && bones == 0L {
+    // (met by a flush outer ring drawn after what it holds (ring_seam_of): its ground made as that ring is, as big and
+    // as round, the ring's band its border, left clear and told how opaque the ring over it is (negative c2.a), so the
+    // two meet at its edge with nothing of what is under showing between them, as an edge after it meets its ground
+    // above; faded or not, each pixel: the renderers' inverse of the ring drawn over it)
+    let rw = ring_seam.0
+    let half = dmin(cw, ch) / 2.0
+    let cr = fn(r : Double) { if r <= 0.0 { 0.0 } else { dmax(0.0, dmin(r, half) + rw) } }
+    self.emit_rect(-rw, -rw, cw + 2.0 * rw, ch + 2.0 * rw, 0.0, ground_c, rw, 0L, 1.0)
+    self.inst[(self.ninst - 1) * inst_size + 15] = -ring_seam.1.to_float()
+    match corners {
+      Some((tl, tr, br, bl)) => self.corners_last_each(cr(tl), cr(tr), cr(br), cr(bl))
+      Option::None => {
+        let r = cr(radius)
+        self.corners_last_each(r, r, r, r)
+      }
+    }
   } else if (ground_c & 0xFFL) != 0L || edged {
     // (its edge's colour as it says it, drawn or not, as an old view's box's border_color is given whatever its border)
     self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, if edged { ew } else { 0.0 }, ec, 1.0)
