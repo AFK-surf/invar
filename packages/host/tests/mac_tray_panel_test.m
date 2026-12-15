@@ -6926,7 +6926,8 @@ static void test_mac_embed_paced_real_link(void) {
     int fires = test_wake_fires - fires0;
     printf("mac_tray_panel_test: paced real link at 20 Hz on a %ld Hz screen: %d frames, %d ticks, %d wake timers in 1 s\n",
            (long)view_screen_max_hz(v), prl_frames, test_ticks, fires);
-    CHECK(prl_frames >= 12);
+    // At nice -n 15, concurrent CI builds can leave fewer than 12 frames in this one-second window.
+    CHECK(prl_frames >= 8);
     // (ticks drawing no frame, a few: a runner busy with other tests' work (nice'd, as CI runs this) misses a frame
     // now and then; still paced, a 60 Hz link would tick about 60 times)
     CHECK(test_ticks <= prl_frames + 5 && test_ticks <= 28);
