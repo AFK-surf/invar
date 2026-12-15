@@ -1,0 +1,330 @@
+// Where a column let go of by the hand comes to rest, said by Scroll::settle_to: on the same way at the same speed,
+// its speed whole as it sets out, nothing laid out on the way and what it drew moved by the host's shift; let go of
+// still, drawn there as by a spring; a finger down on its way stops it.
+
+import "view"
+
+///| A list 300 × 400 of 60 rows 40pt tall in a 300 × 400 window, a finger's, frames as a host's, groups kept.
+fn settle_tester(s : view::Scroll) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.width(Some(300.0)).height(Some(400.0))
+        frame.scrolls(s, fn(col : view::View) {
+          for i in 0..<60 {
+            col.box(fn(r : view::View) { r.width(Some(300.0)).height(Some(40.0)).ground(if i % 2 == 0 { 0xF4F4F4FFL } else { 0xE0E6EEFFL }) })
+          }
+        }, slop=touch_slop())
+      })
+    },
+    w=300.0,
+    h=400.0,
+    platform=2,
+    scale=2.0,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.frame(ms=16.0)
+  t
+}
+
+///| Flung up from the middle, then `frames` frames as a host draws them: where it was drawn at each.
+fn settle_flung(t : Tester, s : view::Scroll, frames : Int) -> Array[Double] {
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  t.drag(150.0, 300.0, 150.0, 220.0, steps=4)
+  let at : Array[Double] = [s.drawn(tree)]
+  for _ in 0..<frames {
+    t.frame_as_host() |> ignore
+    at.push(s.drawn(tree))
+  }
+  at
+}
+
+///| The largest change of how far it went from one frame to the next, after the first `from`.
+fn settle_jerk(at : Array[Double], from : Int) -> Double {
+  let mut most = 0.0
+  for i in (from + 2)..<at.length() {
+    let a = at[i - 1] - at[i - 2]
+    let b = at[i] - at[i - 1]
+    if (b - a).abs() > most {
+      most = (b - a).abs()
+    }
+  }
+  most
+}
+
+test "settle_to: a fling's end moved comes to rest there, its speed whole as it sets out, with nothing laid out" {
+  let plain = view::Scroll::list()
+  let t0 = settle_tester(plain)
+  let free = settle_flung(t0, plain, 90)
+  t0.dispose()
+  let predicted = free[free.length() - 1]
+  let told : Array[(Double, Double)] = []
+  let target = predicted + 137.0
+  let s = view::Scroll::list().settle_to(fn(p, v) {
+    told.push((p, v))
+    target
+  })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  // (the host's shift counted as a host draws it: no frame drawn whole after each to compare)
+  t.check_looks(false)
+  let laid0 = tree.work().laid
+  let _ = settle_flung(t, s, 0)
+  let at = [s.drawn(tree)]
+  let shifts = t.scroll_shift_count(fn() {
+    for _ in 0..<90 {
+      t.frame_as_host() |> ignore
+      at.push(s.drawn(tree))
+    }
+  })
+  debug_assert(told.length() == 1 && (told[0].0 - predicted).abs() < 0.5 && told[0].1 > 0.0, "told where it would rest and its speed once")
+  debug_assert((at[at.length() - 1] - target).abs() < 0.5, "at rest where it was told: \{at[at.length() - 1]}, \{target}")
+  // (its first frames as without it: the pull toward its new end comes in as it goes)
+  debug_assert((at[1] - at[0] - (free[1] - free[0])).abs() < 1.0, "its speed whole as it sets out: \{at[1] - at[0]} against \{free[1] - free[0]}")
+  // (no frame's step jumps from the one before more than the way itself does)
+  debug_assert(settle_jerk(at, 0) <= settle_jerk(free, 0) + 3.0, "no jump: \{settle_jerk(at, 0)} against \{settle_jerk(free, 0)}")
+  debug_assert(tree.work().laid - laid0 == 0, "nothing laid out: \{tree.work().laid - laid0}")
+  debug_assert(shifts > 10, "what it drew moved by the host's shift: \{shifts} frames")
+  t.dispose()
+}
+
+test "settle_to: telling it where it would rest anyway, it goes frame by frame as without it" {
+  let plain = view::Scroll::list()
+  let t0 = settle_tester(plain)
+  let free = settle_flung(t0, plain, 90)
+  t0.dispose()
+  let s = view::Scroll::list().settle_to(fn(p, _v) { p })
+  let t = settle_tester(s)
+  let same = settle_flung(t, s, 90)
+  t.dispose()
+  debug_assert(free.length() == same.length(), "as many frames")
+  for i in 0..<free.length() {
+    debug_assert(free[i] == same[i], "frame \{i}: \{same[i]} against \{free[i]}")
+  }
+}
+
+test "settle_to: let go of still, it is drawn to its end as by a spring and rests there" {
+  let s = view::Scroll::list().settle_to(fn(p, _v) { (p / 100.0).round() * 100.0 + 100.0 })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  // (dragged 30pt up, held still a fifth of a second, let go)
+  let mut now = t.time()
+  t.touch_at(0, 150.0, 300.0, now)
+  for i in 1..=3 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 300.0 - 10.0 * i.to_double(), now)
+    t.frame_at(now)
+  }
+  for _ in 0..<12 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 270.0, now)
+    t.frame_at(now)
+  }
+  let held = s.drawn(tree)
+  now = now + 16.0
+  t.touch_at(2, 150.0, 270.0, now)
+  let at = [held]
+  for _ in 0..<60 {
+    t.frame_as_host() |> ignore
+    at.push(s.drawn(tree))
+  }
+  let want = (held / 100.0).round() * 100.0 + 100.0
+  debug_assert((at[at.length() - 1] - want).abs() < 0.5, "drawn to \{want} from \{held}: at \{at[at.length() - 1]}")
+  // (it sets out still: its first step small)
+  debug_assert((at[1] - at[0]).abs() < (want - held).abs() * 0.2, "set out still: \{at[1] - at[0]}")
+  t.dispose()
+}
+
+test "settle_to: a finger down on its way stops it where it is" {
+  let s = view::Scroll::list().settle_to(fn(p, _v) { p + 200.0 })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let _ = settle_flung(t, s, 6)
+  let now = t.time() + 16.0
+  t.touch_at(0, 150.0, 200.0, now)
+  t.frame_at(now)
+  let caught = s.drawn(tree)
+  let mut later = now
+  for _ in 0..<20 {
+    later = later + 16.0
+    t.frame_at(later)
+  }
+  debug_assert(s.drawn(tree) == caught, "stopped where it was caught: \{caught}, then \{s.drawn(tree)}")
+  t.dispose()
+}
+
+test "settle_to: a box's column (Scroll::plain) flung comes to rest where it is told too" {
+  let plain = view::Scroll::plain()
+  let t0 = settle_tester(plain)
+  let free = settle_flung(t0, plain, 90)
+  t0.dispose()
+  let predicted = free[free.length() - 1]
+  let target = predicted - 60.0
+  let s = view::Scroll::plain().settle_to(fn(_p, _v) { target })
+  let t = settle_tester(s)
+  let at = settle_flung(t, s, 90)
+  t.dispose()
+  debug_assert((at[at.length() - 1] - target).abs() < 0.5, "at rest where it was told: \{at[at.length() - 1]}, \{target}")
+  debug_assert((at[1] - at[0] - (free[1] - free[0])).abs() < 1.0, "its speed whole as it sets out")
+}
+
+test "settle_to: told no number, it rests where its way would have it" {
+  let plain = view::Scroll::list()
+  let t0 = settle_tester(plain)
+  let free = settle_flung(t0, plain, 90)
+  t0.dispose()
+  let s = view::Scroll::list().settle_to(fn(_p, _v) { 0.0 / 0.0 })
+  let t = settle_tester(s)
+  let at = settle_flung(t, s, 90)
+  t.dispose()
+  debug_assert(at[at.length() - 1] == free[free.length() - 1], "as without it: \{at[at.length() - 1]}, \{free[free.length() - 1]}")
+}
+
+test "settle_to: a short fling's end moved far is come to over time of its own, no frame's step a leap" {
+  let target = [0.0]
+  let s = view::Scroll::list().settle_to(fn(p, _v) {
+    target[0] = p + 600.0
+    p + 600.0
+  })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  // (a short flick: a little way, fast)
+  t.drag(150.0, 300.0, 150.0, 285.0, steps=2)
+  let at = [s.drawn(tree)]
+  for _ in 0..<60 {
+    t.frame_as_host() |> ignore
+    at.push(s.drawn(tree))
+  }
+  let mut most = 0.0
+  for i in 1..<at.length() {
+    if (at[i] - at[i - 1]).abs() > most {
+      most = (at[i] - at[i - 1]).abs()
+    }
+  }
+  debug_assert((at[at.length() - 1] - target[0]).abs() < 0.5, "came to its moved end: \{at[at.length() - 1]}, \{target[0]}")
+  debug_assert(most < 80.0, "no frame's step a leap: \{most}")
+  t.dispose()
+}
+
+test "settle_to: what holds it growing above as it goes keeps its moved end where it is in what it holds" {
+  let s = view::Scroll::list().settle_to(fn(p, _v) { p + 137.0 })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let _ = settle_flung(t, s, 0)
+  let at = [s.drawn(tree)]
+  for i in 0..<90 {
+    if i == 6 {
+      s.grew_above(100.0)
+    }
+    t.frame_as_host() |> ignore
+    at.push(s.drawn(tree))
+  }
+  // (where it is in what it holds: less the 100 that grew above it from the frame it grew; no step jumps)
+  let held : Array[Double] = []
+  for i in 0..<at.length() {
+    held.push(if i >= 7 { at[i] - 100.0 } else { at[i] })
+  }
+  debug_assert(settle_jerk(held, 1) < 6.0, "no frame jumped: \{settle_jerk(held, 1)}")
+  t.dispose()
+}
+
+test "settle_to: a fling that meets its end and stops there is left to it, wherever it was told" {
+  let s = view::Scroll::plain().settle_to(fn(_p, _v) { 300.0 })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  // (flung hard toward its foot: it meets it)
+  t.drag(150.0, 380.0, 150.0, 20.0, steps=3)
+  for _ in 0..<120 {
+    t.frame_as_host() |> ignore
+  }
+  debug_assert((s.drawn(tree) - s.most()).abs() < 0.5, "at its foot where it met it: \{s.drawn(tree)}, \{s.most()}")
+  t.dispose()
+}
+
+test "settle_to: let go of still and drawn to its end, what grows above it moves where it is and its end as much" {
+  let s = view::Scroll::list().settle_to(fn(p, _v) { (p / 100.0).round() * 100.0 + 100.0 })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mut now = t.time()
+  t.touch_at(0, 150.0, 300.0, now)
+  for i in 1..=3 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 300.0 - 10.0 * i.to_double(), now)
+    t.frame_at(now)
+  }
+  for _ in 0..<12 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 270.0, now)
+    t.frame_at(now)
+  }
+  let held = s.drawn(tree)
+  let want = (held / 100.0).round() * 100.0 + 100.0
+  now = now + 16.0
+  t.touch_at(2, 150.0, 270.0, now)
+  let at = [held]
+  for i in 0..<60 {
+    if i == 4 {
+      s.grew_above(50.0)
+    }
+    t.frame_as_host() |> ignore
+    at.push(s.drawn(tree) - (if i >= 4 { 50.0 } else { 0.0 }))
+  }
+  debug_assert((at[at.length() - 1] - want).abs() < 0.5, "at rest where it was told, in what it holds: \{at[at.length() - 1]}, \{want}")
+  debug_assert(settle_jerk(at, 0) < 6.0, "no jump: \{settle_jerk(at, 0)}")
+  t.dispose()
+}
+
+test "settle_to: near its foot, what grows above it as it goes keeps its moved end whole, held to the foot as laid out" {
+  let target = [0.0]
+  let s = view::Scroll::list().settle_to(fn(p, _v) {
+    target[0] = p + 137.0
+    p + 137.0
+  })
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  // (a little way above its foot: what it is moved to lies past the foot as it is now)
+  s.put(s.most() - 700.0)
+  t.frame(ms=16.0)
+  let _ = settle_flung(t, s, 0)
+  for i in 0..<90 {
+    if i == 3 {
+      s.grew_above(100.0)
+    }
+    t.frame_as_host() |> ignore
+  }
+  debug_assert(target[0] > 0.0, "told where it would rest")
+  // (at rest where it was moved to, 100 on as what is above grew, or its foot where that is short of it)
+  let want = if target[0] + 100.0 < s.most() { target[0] + 100.0 } else { s.most() }
+  debug_assert((s.drawn(tree) - want).abs() < 0.5, "at rest at \{s.drawn(tree)}, \{want} (its foot \{s.most()})")
+  t.dispose()
+}
