@@ -1,0 +1,657 @@
+// What goes beside a row of a page's list (View::beside: a bar over a picked row, a popover) or in a margin by one
+// (View::in_margin) goes with that row on every frame the list moves by itself (a mouse's notch easing in, a fling's
+// glide), not only as the scroll is told and as it comes to rest; a list with nothing beside its rows still moves by its
+// offset alone, nothing laid out or placed, each frame of its looks alone. Frames are the host's (Tester::frame_as_host):
+// drawn where something asks for one, of their looks alone where nothing else changed.
+
+import "signals"
+import "text"
+import "view"
+
+let glide_row_ink : Int64 = 0xCC3333FFL
+let glide_bar_ink : Int64 = 0x334455FFL
+let glide_note_ink : Int64 = 0x22AA66FFL
+
+struct GlidePage {
+  row : Array[Option[view::NodeId]]
+  row_view : Array[Option[view::View]]
+}
+
+fn glide_page_new() -> GlidePage {
+  GlidePage::{ row: [None], row_view: [None] }
+}
+
+// A list 300 × 200 at the window's top left (Scroll::list) of 40 rows 40pt tall, row `anchor` drawn `glide_row_ink`;
+// where `beside`, a bar 120 × 24 `glide_bar_ink` over all of it goes beside that row (its `side`, 6pt off it); where
+// `margin`, a note 80 × 20 `glide_note_ink` right of the list goes in the margin by that row's top. Where `on_frame`, the
+// bar goes beside the list's frame itself (what scrolls in it, none of its rows), not the row.
+fn glide_page(root : view::View, s : view::Scroll, page : GlidePage, anchor : Int, beside~ : Bool, side~ : view::Side, while_seen~ : Bool, margin~ : Bool, on_frame~ : Bool) -> Unit {
+  let frame_id : Array[Option[view::NodeId]] = [None]
+  root.box(fn(frame : view::View) {
+    frame_id[0] = Some(frame.id())
+    frame.width(Some(300.0)).height(Some(200.0))
+    frame.scrolls(s, fn(col : view::View) {
+      for i in 0..<40 {
+        let k = i
+        col.box(fn(r : view::View) {
+          if k == anchor {
+            page.row[0] = Some(r.id())
+            page.row_view[0] = Some(r)
+          }
+          r.width(Some(300.0)).height(Some(40.0)).ground(if k == anchor { glide_row_ink } else { 0xF4F4F4FFL })
+        })
+      }
+    }, slop=touch_slop())
+  })
+  guard page.row[0] is Some(id) && page.row_view[0] is Some(row) else { abort("the anchor row made") }
+  if margin {
+    root.box(fn(note : view::View) {
+      note.over(true).offset((310.0, 0.0)).width(Some(80.0)).height(Some(20.0)).ground(glide_note_ink)
+      note.in_margin(root, gap=4.0, fn() { Some((row, fn(_, _) { Some((0.0, 0.0, 1.0, 1.0)) })) })
+    })
+  }
+  if beside {
+    root.box(fn(over : view::View) {
+      over.over(true).over_all(true)
+      over.box(fn(b : view::View) {
+        let to = match frame_id[0] {
+          Some(f) if on_frame => f
+          _ => id
+        }
+        b.width(Some(120.0)).height(Some(24.0)).ground(glide_bar_ink).beside(to, side=side, offset=6.0, while_seen=while_seen)
+      })
+    })
+  }
+}
+
+// The page in a 400 × 300 window drawn at 3×, a mouse's (or a finger's, `finger`), each frame of its looks alone drawn
+// whole after it and compared where `looks` (Tester::check_looks), not where a host draws it (as a host does).
+fn glide_tester(s : view::Scroll, page : GlidePage, anchor : Int, beside~ : Bool, side~ : view::Side = view::Side::Bottom, while_seen~ : Bool = false, margin~ : Bool = false, finger~ : Bool = false, looks~ : Bool = false, on_frame~ : Bool = false) -> Tester {
+  let build = fn(root : view::View) { glide_page(root, s, page, anchor, beside=beside, side=side, while_seen=while_seen, margin=margin, on_frame=on_frame) }
+  let t = if finger {
+    Tester::tree(build, w=400.0, h=300.0, scale=3.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  } else {
+    Tester::tree(build, w=400.0, h=300.0, scale=3.0, platform=0)
+  }
+  t.check_looks(looks)
+  t.frame(ms=16.0)
+  t
+}
+
+fn glide_tree() -> view::Tree {
+  match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+}
+
+// The first plain rectangle drawn `ink` in the last frame (x, y, w, h), as the GPU is handed it.
+fn glide_rect(t : Tester, ink : Int64) -> Option[(Double, Double, Double, Double)] {
+  for r in t.drawn_rects() {
+    if r.4 == ink {
+      return Some((r.0, r.1, r.2, r.3))
+    }
+  }
+  None
+}
+
+fn glide_said(r : Option[(Double, Double, Double, Double)]) -> String {
+  match r {
+    Some((x, y, w, h)) => "(\{x}, \{y}, \{w}, \{h})"
+    None => "none"
+  }
+}
+
+// How far the bar is drawn below the row's foot and above its top this frame, and the row's top: None where either is
+// not drawn.
+fn glide_gap(t : Tester) -> Option[(Double, Double, Double)] {
+  match (glide_rect(t, glide_row_ink), glide_rect(t, glide_bar_ink)) {
+    (Some(r), Some(b)) => Some((b.1 - (r.1 + r.3), r.1 - (b.1 + b.3), r.1))
+    _ => None
+  }
+}
+
+// The bar, below the row, drawn 6pt under its foot, or kept 8pt (beside's padding) inside the window's top where that
+// is under the window's top: checked this frame. Whether both were drawn.
+fn glide_below(label : String, t : Tester, s : view::Scroll) -> Bool {
+  match (glide_rect(t, glide_row_ink), glide_rect(t, glide_bar_ink)) {
+    (Some(r), Some(b)) => {
+      let want = dmax(r.1 + r.3 + 6.0, 8.0)
+      debug_assert((b.1 - want).abs() < 0.5, "\{label} (scrolled to \{s.drawn(glide_tree())}): the bar drawn at \{b.1}, not \{want} (row \{glide_said(Some(r))}, bar \{glide_said(Some(b))})")
+      true
+    }
+    _ => false
+  }
+}
+
+// The host's frames on (Tester::frame_as_host) for `frames` of them, each checked: the bar below the row as it is drawn
+// that frame; how many frames the row moved in.
+fn glide_follows(label : String, t : Tester, s : view::Scroll, frames : Int) -> Int {
+  let mut moved = 0
+  let mut was_y = match glide_rect(t, glide_row_ink) {
+    Some(r) => r.1
+    None => -1000.0
+  }
+  for f in 0..<frames {
+    t.frame_as_host() |> ignore
+    if !glide_below("\{label}: frame \{f}", t, s) {
+      abort("\{label}: frame \{f}: the row or the bar not drawn")
+    }
+    match glide_rect(t, glide_row_ink) {
+      Some(r) => {
+        if r.1 != was_y {
+          moved += 1
+        }
+        was_y = r.1
+      }
+      None => ()
+    }
+  }
+  moved
+}
+
+test "beside a list's row: a mouse's notches easing in move the bar with the row on every frame" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 3, beside=true, looks=looks)
+    let tree = glide_tree()
+    t.move_to(150.0, 100.0)
+    t.frame(ms=16.0)
+    let start = s.at(tree)
+    t.wheel_phase(150.0, 100.0, 50.0, 4)
+    let moved = glide_follows("notch looks=\{looks}", t, s, 30)
+    t.wheel_phase(150.0, 100.0, -30.0, 4)
+    let back = glide_follows("notch back looks=\{looks}", t, s, 30)
+    debug_assert(moved >= 3 && back >= 3, "notch looks=\{looks}: the notches eased in over frames (\{moved}, \{back})")
+    debug_assert(s.at(tree) - start > 10.0, "notch looks=\{looks}: the wheel scrolled it (\{start} to \{s.at(tree)})")
+    t.dispose()
+  }
+}
+
+test "beside a list's row: a fling's glide moves the bar with the row on every frame" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 3, beside=true, finger=true, looks=looks)
+    let tree = glide_tree()
+    let start = s.at(tree)
+    t.drag(150.0, 170.0, 150.0, 120.0, steps=4)
+    let mut checked = 0
+    let mut moved = 0
+    let mut was = s.drawn(tree)
+    for f in 0..<40 {
+      t.frame_as_host() |> ignore
+      if glide_below("fling looks=\{looks}: frame \{f}", t, s) {
+        checked += 1
+      }
+      if s.drawn(tree) != was {
+        moved += 1
+      }
+      was = s.drawn(tree)
+    }
+    debug_assert(s.at(tree) - start > 60.0, "fling looks=\{looks}: it glided on past the drag (\{start} to \{s.at(tree)})")
+    debug_assert(checked >= 10, "fling looks=\{looks}: the row and the bar drawn in \{checked} frames")
+    debug_assert(moved >= 6, "fling looks=\{looks}: the glide went on over frames (\{moved})")
+    t.dispose()
+  }
+}
+
+test "beside a list's row: drawn only while the row is seen, frame by frame as a notch takes it out of sight" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 1, beside=true, while_seen=true, looks=looks)
+    let tree = glide_tree()
+    t.move_to(150.0, 100.0)
+    t.frame(ms=16.0)
+    let mut shown = 0
+    let mut hidden = 0
+    for _ in 0..<2 {
+      t.wheel_phase(150.0, 100.0, 50.0, 4)
+      for f in 0..<20 {
+        t.frame_as_host() |> ignore
+        let row_foot = 80.0 - s.drawn(tree)
+        if row_foot > 0.5 {
+          if !glide_below("while_seen looks=\{looks}: frame \{f}", t, s) {
+            abort("while_seen looks=\{looks}: frame \{f}: the row's foot at \{row_foot} seen, the bar not drawn by it")
+          }
+          shown += 1
+        } else if row_foot < -0.5 {
+          debug_assert(glide_rect(t, glide_bar_ink).is_none(), "while_seen looks=\{looks}: frame \{f}: the row out of sight (its foot at \{row_foot}), the bar drawn")
+          hidden += 1
+        }
+      }
+    }
+    debug_assert(shown >= 2 && hidden >= 2, "while_seen looks=\{looks}: seen in \{shown} frames, hidden in \{hidden}")
+    t.dispose()
+  }
+}
+
+test "beside a list's row: a notch taking the row under the window's top flips the bar below it on the frame it must" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 2, beside=true, side=view::Side::Top, looks=looks)
+    // (a flip is a step by its nature: what is judged here is the side the bar is drawn on, each frame)
+    t.motion_unjudged(true)
+    t.move_to(150.0, 100.0)
+    t.frame(ms=16.0)
+    let mut above = 0
+    let mut below = 0
+    let mut flipped_back = false
+    t.wheel_phase(150.0, 100.0, 60.0, 4)
+    for f in 0..<30 {
+      t.frame_as_host() |> ignore
+      match glide_gap(t) {
+        Some((under, over, y)) =>
+        if (over - 6.0).abs() < 0.5 {
+          above += 1
+          if below > 0 {
+            flipped_back = true
+          }
+        } else {
+          debug_assert((under - 6.0).abs() < 0.5, "flip looks=\{looks}: frame \{f}: the bar drawn neither 6pt above the row nor below it (\{over}, \{under}; row at \{y})")
+          below += 1
+        }
+        None => abort("flip looks=\{looks}: frame \{f}: the row or the bar not drawn")
+      }
+    }
+    debug_assert(above >= 1 && below >= 1 && !flipped_back, "flip looks=\{looks}: above in \{above} frames, then below in \{below}")
+    t.dispose()
+  }
+}
+
+test "in a list's row's margin: a note goes with the row's top on every frame of a notch easing in" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 3, beside=false, margin=true, looks=looks)
+    let tree = glide_tree()
+    t.move_to(150.0, 100.0)
+    t.frame(ms=16.0)
+    let start = s.at(tree)
+    t.wheel_phase(150.0, 100.0, 50.0, 4)
+    let mut moved = 0
+    let mut was_y = -1000.0
+    for f in 0..<30 {
+      t.frame_as_host() |> ignore
+      match (glide_rect(t, glide_row_ink), glide_rect(t, glide_note_ink)) {
+        (Some(r), Some(n)) => {
+          debug_assert((n.1 - r.1).abs() < 0.5, "margin looks=\{looks}: frame \{f} (scrolled to \{s.drawn(tree)}): the note's top at \{n.1}, the row's at \{r.1}")
+          if r.1 != was_y {
+            moved += 1
+          }
+          was_y = r.1
+        }
+        _ => abort("margin looks=\{looks}: frame \{f}: the row or the note not drawn")
+      }
+    }
+    debug_assert(moved >= 3 && s.at(tree) - start > 40.0, "margin looks=\{looks}: the notch eased in over \{moved} frames")
+    t.dispose()
+  }
+}
+
+test "a list with nothing beside its rows: a notch and a fling move it by its offset alone, nothing laid out or placed" {
+  for finger in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 3, beside=false, finger=finger)
+    let tree = glide_tree()
+    if finger {
+      t.drag(150.0, 170.0, 150.0, 120.0, steps=4)
+    } else {
+      t.move_to(150.0, 100.0)
+      t.frame(ms=16.0)
+      t.wheel_phase(150.0, 100.0, 50.0, 4)
+    }
+    let passes = tree.work().passes
+    let looks0 = looks_frames.v
+    let alone0 = paints_alone.v
+    let mut moved = 0
+    let mut was = s.drawn(tree)
+    for _ in 0..<12 {
+      t.frame_as_host() |> ignore
+      if s.drawn(tree) != was {
+        moved += 1
+      }
+      was = s.drawn(tree)
+    }
+    let label = if finger { "fling" } else { "notch" }
+    debug_assert(moved >= 3, "\{label}: it moved on over frames (\{moved})")
+    debug_assert(tree.work().passes == passes, "\{label}: \{tree.work().passes - passes} passes laid out or placed as it moved")
+    debug_assert(looks_frames.v - looks0 >= moved, "\{label}: \{looks_frames.v - looks0} frames of its looks alone in \{moved} it moved in")
+    debug_assert(paints_alone.v == alone0, "\{label}: \{paints_alone.v - alone0} frames painted")
+    t.dispose()
+  }
+}
+
+test "a bar beside a list's frame, none of its rows: a notch and a fling move the list by its offset alone, nothing laid out or placed" {
+  for finger in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_tester(s, glide_page_new(), 3, beside=true, finger=finger, on_frame=true)
+    let tree = glide_tree()
+    if finger {
+      t.drag(150.0, 170.0, 150.0, 120.0, steps=4)
+    } else {
+      t.move_to(150.0, 100.0)
+      t.frame(ms=16.0)
+      t.wheel_phase(150.0, 100.0, 50.0, 4)
+    }
+    let passes = tree.work().passes
+    let looks0 = looks_frames.v
+    let alone0 = paints_alone.v
+    let mut moved = 0
+    let mut was = s.drawn(tree)
+    for _ in 0..<12 {
+      t.frame_as_host() |> ignore
+      if s.drawn(tree) != was {
+        moved += 1
+      }
+      was = s.drawn(tree)
+    }
+    let label = if finger { "fling" } else { "notch" }
+    debug_assert(moved >= 3, "\{label}: it moved on over frames (\{moved})")
+    debug_assert(tree.work().passes == passes, "\{label}: \{tree.work().passes - passes} passes laid out or placed as it moved")
+    debug_assert(looks_frames.v - looks0 >= moved, "\{label}: \{looks_frames.v - looks0} frames of its looks alone in \{moved} it moved in")
+    debug_assert(paints_alone.v == alone0, "\{label}: \{paints_alone.v - alone0} frames painted")
+    t.dispose()
+  }
+}
+
+fn glide_runs(s : String) -> Array[text::Run] {
+  [
+    text::Run::{
+      text: s,
+      weight: 400,
+      italic: false,
+      emph: false,
+      code: false,
+      mono: false,
+      serif: false,
+      face: None,
+      scale: 1.0,
+      color: 0x222222FFL,
+      bg: 0L,
+      ground: None,
+      strike: false,
+      underline: false,
+      link: "",
+      drawing: None,
+      drawing_strokes: [],
+      tabular: None,
+      diagonal_fractions: false,
+    },
+  ]
+}
+
+let glide_look : view::WordsLook = view::WordsLook::{
+  size: 15.0,
+  weight: 400,
+  line: 22.0,
+  wrap: true,
+  tracking: view::letters_own,
+  balance: false,
+  max_lines: 0,
+  tabular: None,
+  diagonal_fractions: false,
+}
+
+// A list of words (30 paragraphs 40pt apart, Scroll::list) the finger picks in, in a 390 × 500 window at 3× on iOS:
+// with `bar`, the bar a pick shows over all of it beside where it ends (keeps_picked: the window's own), else the
+// handles alone.
+fn glide_words_tester(s : view::Scroll, bar~ : Bool) -> Tester {
+  let t = Tester::new(fn(_c) { () }, w=390.0, h=500.0, scale=3.0, platform=1)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.box(fn(frame : view::View) {
+      frame.width(Some(390.0)).height(Some(400.0))
+      words_picked(frame)
+      frame.scrolls(s, fn(col : view::View) {
+        for i in 0..<30 {
+          col.box(fn(r : view::View) {
+            r.width(Some(390.0)).height(Some(40.0)).padding((8.0, 12.0, 8.0, 12.0)).words_runs(glide_runs("Row \{i} alpha beta gamma delta"), ink=0x222222FFL, look=glide_look)
+          })
+        }
+      }, slop=touch_slop())
+    })
+    if bar {
+      root.box(fn(over_layer : view::View) {
+        over_layer.over(true).over_all(true)
+        over_layer.show(fn() { picked_now() is Some(p) && p.finger }, fn(holds) {
+          guard signals::untracked(fn() { picked_now() }) is Some(p) else { return }
+          holds.box(fn(b : view::View) {
+            keeps_picked(b).width(Some(160.0)).height(Some(30.0)).ground(glide_bar_ink).beside(p.ends_in, side=view::Side::Bottom, offset=6.0, while_seen=true)
+          })
+        })
+      })
+    }
+  })
+  t.draw()
+  t.drawn_now()
+  t
+}
+
+// The top of the first rectangle drawn in the colour words are picked in, and of the start handle's line (iOS's: 2pt
+// wide, in the picked colour made opaque), as the last frame drew them.
+fn glide_picked_tops(t : Tester) -> (Option[Double], Option[Double]) {
+  let mut sel : Option[Double] = None
+  let mut line : Option[Double] = None
+  let handle = desk.sel_color | 0xFFL
+  for r in t.drawn_rects() {
+    if r.4 == desk.sel_color && sel.is_none() {
+      sel = Some(r.1)
+    } else if r.4 == handle && r.2 <= 2.5 && line.is_none() {
+      line = Some(r.1)
+    }
+  }
+  (sel, line)
+}
+
+test "a finger's pick in a list: its handles, and the bar beside where it ends, go with the words on every frame of a fling" {
+  for bar in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_words_tester(s, bar=bar)
+    let tree = glide_tree()
+    // (a word of the eighth paragraph picked by holding a finger on it)
+    t.press_at(60.0, 300.0)
+    t.run_for(long_press_ms)
+    t.release(60.0, 300.0)
+    t.draw()
+    match glide_picked_tops(t) {
+      (Some(_), Some(_)) => ()
+      (sel, line) => abort("bar=\{bar}: a word picked and its handles drawn (\{sel.is_some()}, \{line.is_some()}) picked=\{signals::untracked(fn() { picked_now() }).is_some()} words=\{selected_words()} rects=\{t.drawn_rects().length()}")
+    }
+    let start = s.at(tree)
+    t.drag(200.0, 390.0, 200.0, 350.0, steps=4)
+    let mut checked = 0
+    let mut moved_checked = 0
+    let mut was = s.drawn(tree)
+    for f in 0..<40 {
+      let drawn = t.frame_as_host()
+      let now = s.drawn(tree)
+      match glide_picked_tops(t) {
+        // (the picked words in sight: the handle and the bar both drawn with them, never left out)
+        (Some(sel), line) if sel >= 0.0 && sel < 380.0 => {
+          match line {
+            Some(l) =>
+            debug_assert((l - sel).abs() < 0.5, "bar=\{bar}: frame \{f} (scrolled to \{now}): the start handle's line drawn at \{l}, the picked words at \{sel}")
+            None => abort("bar=\{bar}: frame \{f} (scrolled to \{now}): the picked words drawn in sight at \{sel}, no handle with them")
+          }
+          if bar {
+            // (the bar 6pt under the foot of the paragraph the pick ends in, as it is drawn this frame)
+            let foot = match signals::untracked(fn() { picked_now() }) {
+              Some(p) =>
+              match tree.drawn_bounds(p.ends_in, drawn=true) {
+                Some((_, y, _, h)) => y + h
+                None => abort("bar=\{bar}: frame \{f}: the paragraph the pick ends in not drawn")
+              }
+              None => abort("bar=\{bar}: frame \{f}: the pick let go")
+            }
+            match glide_rect(t, glide_bar_ink) {
+              Some(b) =>
+              debug_assert((b.1 - (foot + 6.0)).abs() < 0.5, "bar=\{bar}: frame \{f} (scrolled to \{now}): the bar drawn at \{b.1}, not 6pt under the row's foot at \{foot}")
+              None => abort("bar=\{bar}: frame \{f} (scrolled to \{now}): the picked words drawn in sight at \{sel}, no bar beside them")
+            }
+          }
+          checked += 1
+          if drawn && now != was {
+            moved_checked += 1
+          }
+        }
+        _ => ()
+      }
+      was = now
+    }
+    debug_assert(s.at(tree) - start > 40.0, "bar=\{bar}: it glided on past the drag (\{start} to \{s.at(tree)})")
+    debug_assert(checked >= 6 && moved_checked >= 6, "bar=\{bar}: the pick drawn with its handles in \{checked} frames, \{moved_checked} of them drawn as it glided")
+    t.dispose()
+  }
+}
+
+test "a finger's pick in a list: scrolled out of sight and a notch easing it back, its handles come back with the words on the frames it glides in" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let t = glide_words_tester(s, bar=false)
+    t.check_looks(looks)
+    let tree = glide_tree()
+    // (a word of the eighth paragraph picked by holding a finger on it)
+    t.press_at(60.0, 300.0)
+    t.run_for(long_press_ms)
+    t.release(60.0, 300.0)
+    t.draw()
+    match glide_picked_tops(t) {
+      (Some(_), Some(_)) => ()
+      (sel, line) => abort("looks=\{looks}: a word picked and its handles drawn (\{sel.is_some()}, \{line.is_some()})")
+    }
+    // (a notch taking the pick under the list's top, eased in to rest: no handle drawn)
+    t.wheel_phase(200.0, 200.0, 360.0, 4)
+    for _ in 0..<40 {
+      t.frame_as_host() |> ignore
+    }
+    debug_assert(glide_picked_tops(t).1 is None, "looks=\{looks}: scrolled to \{s.drawn(tree)}, a handle drawn with the pick out of sight")
+    let out = s.at(tree)
+    // (a notch back, easing in: each frame the picked words are drawn in sight, the start handle's line with them)
+    t.wheel_phase(200.0, 200.0, -240.0, 4)
+    let mut checked = 0
+    let mut moving = 0
+    let mut was = s.drawn(tree)
+    for f in 0..<40 {
+      t.frame_as_host() |> ignore
+      let now = s.drawn(tree)
+      match glide_picked_tops(t) {
+        (Some(sel), line) if sel >= 0.0 && sel < 380.0 => {
+          match line {
+            Some(l) =>
+            debug_assert((l - sel).abs() < 0.5, "looks=\{looks}: frame \{f} (scrolled to \{now}): the start handle's line drawn at \{l}, the picked words at \{sel}")
+            None => abort("looks=\{looks}: frame \{f} (scrolled to \{now}): the picked words drawn in sight at \{sel}, no handle with them")
+          }
+          checked += 1
+          if now != was {
+            moving += 1
+          }
+        }
+        _ => ()
+      }
+      was = now
+    }
+    debug_assert(out - s.at(tree) > 200.0, "looks=\{looks}: the notch back scrolled it (\{out} to \{s.at(tree)})")
+    debug_assert(moving >= 3, "looks=\{looks}: the pick drawn in sight with its handles in \{checked} frames, \{moving} of them gliding")
+    t.dispose()
+  }
+}
+
+// Where the thumb of the window's one bar and what is drawn `ink` are drawn now (x, y, w, h), as the tree has them.
+fn glide_thumb_and(ink : Int64) -> (Option[(Double, Double, Double, Double)], Option[(Double, Double, Double, Double)]) {
+  let tree = glide_tree()
+  let thumbs = tree.thumbs_now()
+  let mut th : Option[(Double, Double, Double, Double)] = None
+  let mut it : Option[(Double, Double, Double, Double)] = None
+  for e in tree.drawn_held() {
+    let (d, _, _) = e
+    if th.is_none() && d.h > 4.0 && thumbs.contains(d.id) {
+      th = Some((d.x, d.y, d.w, d.h))
+    }
+    if it.is_none() && d.ground == ink {
+      it = Some((d.x, d.y, d.w, d.h))
+    }
+  }
+  (th, it)
+}
+
+// Each frame the thumb is drawn: the bar beside it (left of it, 6pt off) drawn with it, as far down from its top as it
+// was at rest (`dy`). How many frames the thumb moved in, from where it was drawn before it was scrolled (`from`).
+fn glide_thumb_follows(label : String, t : Tester, frames : Int, dy : Double, from : Double, step : (Tester) -> Unit) -> Int {
+  let mut moved = 0
+  let mut was = from
+  for f in 0..<frames {
+    step(t)
+    match glide_thumb_and(glide_bar_ink) {
+      (Some(th), Some(b)) => {
+        debug_assert((b.0 + b.2 - (th.0 - 6.0)).abs() < 0.5, "\{label}: frame \{f}: the bar's right at \{b.0 + b.2}, not 6pt left of the thumb at \{th.0}")
+        debug_assert((b.1 - th.1 - dy).abs() < 0.5, "\{label}: frame \{f}: the bar at \{b.1}, the thumb at \{th.1}: \{b.1 - th.1} apart, not \{dy}")
+        if th.1 != was {
+          moved += 1
+        }
+        was = th.1
+      }
+      (Some(th), None) => abort("\{label}: frame \{f}: the thumb drawn at \{th.1}, the bar beside it not")
+      _ => ()
+    }
+  }
+  moved
+}
+
+test "beside a list's bar's thumb: put and a notch easing in move the bar with the thumb on every frame" {
+  for looks in [false, true] {
+    let s = view::Scroll::list()
+    let thumb : signals::Signal[Option[view::NodeId]] = signals::signal(None)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(frame : view::View) {
+          frame.width(Some(300.0)).height(Some(200.0))
+          frame.scrolls(s, fn(col : view::View) {
+            for i in 0..<40 {
+              col.box(fn(r : view::View) { r.width(Some(300.0)).height(Some(40.0)).ground(if i % 2 == 0 { 0xF4F4F4FFL } else { 0xFFFFFFFFL }) })
+            }
+          }, slop=touch_slop(), bar=tree_scroll_bar())
+        })
+        root.box(fn(over : view::View) {
+          over.over(true).over_all(true)
+          over.show(fn() { thumb.get() is Some(_) }, fn(holds) {
+            guard signals::untracked(fn() { thumb.get() }) is Some(th) else { return }
+            holds.box(fn(b : view::View) { b.width(Some(24.0)).height(Some(12.0)).ground(glide_bar_ink).beside(th, side=view::Side::Left, offset=6.0) })
+          })
+        })
+      },
+      w=400.0,
+      h=300.0,
+      scale=3.0,
+      platform=0,
+    )
+    t.check_looks(looks)
+    t.frame(ms=16.0)
+    let tree = glide_tree()
+    guard tree.thumbs_now().length() == 1 else { abort("looks=\{looks}: the list's bar has one thumb (\{tree.thumbs_now().length()})") }
+    thumb.set(Some(tree.thumbs_now()[0]))
+    t.move_to(150.0, 100.0)
+    // (the bar woken by the wheel, the thumb drawn, at rest: how far down from its top the bar is)
+    t.wheel_phase(150.0, 100.0, 1.0, 4)
+    t.run_for(600.0)
+    let dy = match glide_thumb_and(glide_bar_ink) {
+      (Some(th), Some(b)) => b.1 - th.1
+      (th, b) => abort("looks=\{looks}: the thumb and the bar beside it drawn at rest (\{th.is_some()}, \{b.is_some()})")
+    }
+    let host = fn(t : Tester) { t.frame_as_host() |> ignore }
+    // (where the thumb is drawn before it is scrolled: a move counted is one from there)
+    let thumb_y = fn(label : String) {
+      match glide_thumb_and(glide_bar_ink).0 {
+        Some(th) => th.1
+        None => abort("\{label}: the thumb drawn before it is scrolled")
+      }
+    }
+    let before_notch = thumb_y("notch looks=\{looks}")
+    t.wheel_phase(150.0, 100.0, 160.0, 4)
+    let notched = glide_thumb_follows("notch looks=\{looks}", t, 30, dy, before_notch, host)
+    debug_assert(notched >= 3, "notch looks=\{looks}: the thumb moved over frames (\{notched})")
+    let before_put = thumb_y("put looks=\{looks}")
+    s.put(40.0)
+    let put = glide_thumb_follows("put looks=\{looks}", t, 6, dy, before_put, host)
+    debug_assert(put >= 1, "put looks=\{looks}: the thumb moved (\{put})")
+    t.dispose()
+  }
+}

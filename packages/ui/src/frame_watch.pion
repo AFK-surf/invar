@@ -1448,6 +1448,8 @@ fn frame_draw_pass(
   view_arrived()
   let paint_why = if list_scrolled {
     "a list scrolled without changing its rows"
+  } else if finger_ends_rode_off(t) {
+    "a list moved the words a finger's handles are over"
   } else if paint_told != "" {
     paint_told
   } else if paint.is_stale() {

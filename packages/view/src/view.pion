@@ -18393,6 +18393,11 @@ fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
 fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   let w = self.last_w
   let h = self.last_h
+  // (a page's list moved by its offset alone since what goes beside a row of it or in a margin by one was placed (a
+  // notch easing in, a fling's glide: nothing told between): those placed again in this pass, as it is drawn now)
+  if self.laid_depth == 1 && !self.lists_scrolled.is_empty() {
+    self.scroll_dependents_due()
+  }
   if !self.due {
     if !self.after_bindings.is_empty() {
       self.after_bindings_run()
@@ -18690,6 +18695,144 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
 }
 
 ///|
+/// What is placed by where column `at` draws what it scrolls, marked to be placed again as it moves that
+/// (Tree::collect_scroll_dependents's), each still there as the ones before it were marked: marking one may have a host
+/// that runs synchronously place besides again, besides_at changed under it.
+fn Tree::mark_scroll_dependents(self : Tree, at : Int) -> Unit {
+  guard !self.besides_at.is_empty() || self.has_margin_items() else { return }
+  let found : Array[NodeId] = []
+  self.collect_scroll_dependents(at, found)
+  for id in found {
+    if self.alive_id(id) {
+      self.place_marked_at(id.at)
+    }
+  }
+}
+
+///|
+/// What is placed by where column `at` draws what it scrolls, put in `found`, nothing marked: what goes beside a node
+/// that moves with it, beside one round such a node or is itself one (View::beside: its anchor, its host, itself), and
+/// what goes in a margin by one (View::in_margin: its anchor, its group, itself). What moves with it is what it holds
+/// that moves by its offset (Tree::moves_with_scroll: a page's list's held, its bar's thumb), not the column itself nor
+/// what else it holds; a column that scrolls none so (laid out again as it scrolls) moves all it holds.
+fn Tree::collect_scroll_dependents(self : Tree, at : Int, found : Array[NodeId]) -> Unit {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return }
+  let held = self.nodes[at].scroll_held()
+  guard held < self.nodes.length() && (held < 0 || self.nodes[held].is_live()) else { return }
+  for b in self.besides_at {
+    guard b >= 0 && b < self.nodes.length() && self.nodes[b].is_live() else { continue }
+    match self.nodes[b].interact.input.extra.beside {
+      Some(s) => {
+        let on_anchor = self.alive_id(s.anchor) && self.moves_with_scroll(at, held, s.anchor.at)
+        let on_host = match s.host {
+          Some(h) => self.alive_id(h) && self.moves_with_scroll(at, held, h.at)
+          Option::None => false
+        }
+        if on_anchor || on_host || self.moves_with_scroll(at, held, b) {
+          found.push(NodeId::{ at: b, gen: self.nodes[b].gen() })
+        }
+      }
+      Option::None => ()
+    }
+  }
+  guard self.has_margin_items() && self.perf_aux_opt() is Some(aux) else { return }
+  aux.margin_items.each(fn(id, item) {
+    guard self.alive_id(id) else { return }
+    let with_it = self.moves_with_scroll(at, held, id.at) ||
+    (self.alive_id(item.group) && self.moves_with_scroll(at, held, item.group.at)) ||
+    signals::untracked(fn() {
+      match (item.anchor)() {
+        Some((words, _)) => physical_equal(self, words.tree) && words.alive() && self.moves_with_scroll(at, held, words.at)
+        Option::None => false
+      }
+    })
+    if with_it {
+      found.push(id)
+    }
+  })
+}
+
+///|
+/// Whether node `target` moves as column `at` scrolls by its offset alone: in what it scrolls so (its held), or in
+/// what else it moves by its own offset (Node's scroll_off with scroll_by `at`: its bar's thumb), not the column itself
+/// nor what else it holds; with no held (laid out again as it scrolls), all it holds. Its holders walked once, up to `at`.
+fn Tree::moves_with_scroll(self : Tree, at : Int, held : Int, target : Int) -> Bool {
+  if held < 0 {
+    return self.holds_at(at, target)
+  }
+  let mut i = target
+  while i >= 0 && i < self.nodes.length() {
+    if i == held {
+      return true
+    }
+    let m = self.nodes[i].interact.motion
+    if m.scroll_off is Some(_) && m.scroll_by == at {
+      return true
+    }
+    if i == at {
+      return false
+    }
+    i = self.nodes[i].parent()
+  }
+  false
+}
+
+///|
+/// The page's lists moved by their offsets alone since they were last kept as drawn (Tree::scroll_shown_list), as the
+/// outermost pass begins at the tree's moment: what is placed by where each draws what it scrolls found first
+/// (Tree::collect_scroll_dependents: the tree as it was, none marked), then marked to be placed again in this pass, the
+/// tree due for it with nothing asked of its host (this pass is the frame's). Nothing beside or in a margin, or no list
+/// moved: nothing looked at, nothing made, the list moves by its offset alone.
+fn Tree::scroll_dependents_due(self : Tree) -> Unit {
+  guard !self.besides_at.is_empty() || self.has_margin_items() else { return }
+  guard !self.in_change() else { return }
+  let t = self.clock.untracked()
+  let mut found : Option[Array[NodeId]] = Option::None
+  let mut i = 0
+  while i < self.lists_scrolled.length() {
+    let at = self.lists_scrolled[i].0
+    i = i + 1
+    if self.scroll_moved_since_shown(at, t) {
+      let into = match found {
+        Some(f) => f
+        Option::None => {
+          let f : Array[NodeId] = []
+          found = Some(f)
+          f
+        }
+      }
+      self.collect_scroll_dependents(at, into)
+    }
+  }
+  guard found is Some(f) && !f.is_empty() else { return }
+  // (marked as the pass runs: place_marked_at asks no frame of the host)
+  self.due = true
+  for id in f {
+    if self.alive_id(id) {
+      self.place_marked_at(id.at)
+    }
+  }
+}
+
+///|
+/// Whether page's list `at`'s column draws what it holds elsewhere at `t` than where it was last kept as drawn
+/// (Node's scroll_shown).
+fn Tree::scroll_moved_since_shown(self : Tree, at : Int, t : Double) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return false }
+  let n = self.nodes[at]
+  guard n.is_live() && n.scroll_held() >= 0 && n.scroll_held() < self.nodes.length() else { return false }
+  let h = self.nodes[n.scroll_held()]
+  match h.interact.motion.scroll_off {
+    Some(o) if h.is_live() =>
+    match h.interact.motion.scroll_shown {
+      Some(was) => was != o.at(t)
+      Option::None => false
+    }
+    _ => false
+  }
+}
+
+///|
 /// Where each page's list's held is drawn off by its column at `t` kept as where it stood as it was laid out and placed
 /// (Node's scroll_shown, View::placed_window_now): the column's own offset at the moment what it holds was placed by it.
 /// Kept outside a change only: a change that brings keys to a list at its foot has it laid out reaching further (by
@@ -18740,8 +18883,15 @@ fn Tree::scroll_shown_list(self : Tree, at : Int, t : Double) -> Bool {
   match h.interact.motion.scroll_off {
     Some(o) if h.is_live() => {
       let cur = o.at(t)
-      if h.interact.motion.scroll_shown is Some(was) && was != cur && self.pointer_x >= 0.0 && self.within(at) {
-        under_pointer = true
+      if h.interact.motion.scroll_shown is Some(was) && was != cur {
+        if self.pointer_x >= 0.0 && self.within(at) {
+          under_pointer = true
+        }
+        // (kept as it moved outside a pass (an event's settling, nothing else to lay out): what goes beside a row of it
+        // or in a margin by one placed again all the same, the next pass finding it where it is kept)
+        if !self.laying {
+          self.mark_scroll_dependents(at)
+        }
       }
       h.motion_mut().scroll_shown = Some(cur)
     }
@@ -23556,18 +23706,7 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
       self.withins_tell_guarded()
     }
   }
-  if !self.besides_at.is_empty() {
-    let bs = self.besides_at.copy()
-    for b in bs {
-      if b >= 0 && b < self.nodes.length() {
-        match self.nodes[b].interact.input.extra.beside {
-          Some(s) if self.nodes[b].is_live() && self.alive_id(s.anchor) && self.holds_at(at, s.anchor.at) =>
-          self.place_marked_at(b)
-          _ => ()
-        }
-      }
-    }
-  }
+  self.mark_scroll_dependents(at)
   self.lower_scroll_foot_lifts(at)
   (self.by_host.offset_moved)(id)
 }
@@ -23622,6 +23761,29 @@ pub fn Tree::scale_own(self : Tree, id : NodeId) -> Double {
   } else {
     1.0
   }
+}
+
+///|
+/// How far what scrolls node `id` by its offset alone draws it off at `t` (Node's scroll_off: a page's list, and each
+/// such one round it, added up), nothing followed: (0, 0) where none does or it is let go. What is drawn over it in the
+/// window's terms by where it was placed then (a pick's handles) is drawn off it by as much as this moves since.
+pub fn Tree::scroll_off_over(self : Tree, id : NodeId, t : Double) -> (Double, Double) {
+  guard self.alive_id(id) else { return (0.0, 0.0) }
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut i = id.at
+  while i >= 0 {
+    match self.nodes[i].interact.motion.scroll_off {
+      Some(o) => {
+        let (dx, dy) = o.at(t)
+        x = x + dx
+        y = y + dy
+      }
+      Option::None => ()
+    }
+    i = self.nodes[i].parent()
+  }
+  (x, y)
 }
 
 ///|
