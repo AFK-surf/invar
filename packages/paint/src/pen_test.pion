@@ -1,0 +1,368 @@
+import "dmath"
+
+///|
+fn pen_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+fn pen_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pen_test failed: " + msg)
+  }
+}
+
+///|
+test "pen: quad_to and cubic_to adaptive flatness <= 0.35pt and point cap" {
+  // Quadratic Bezier: P0=(0,0), P1=(100,200), P2=(200,0)
+  let p = Pen::new()
+  p.move_to(0.0, 0.0)
+  p.quad_to(100.0, 200.0, 200.0, 0.0)
+  p.stroke(0xFFFFFFFFL, width=2.0)
+  let sh = p.shapes()
+  pen_check(sh.length() == 1, "quad emitted 1 shape")
+  let pts = sh[0].outlines[0].0
+  let n_pts = pts.length() / 2
+  pen_check(n_pts >= 8 && n_pts <= 257, "quad point count reasonable: \{n_pts}")
+  // Start and end exact
+  pen_check(pen_near(pts[0], 0.0, 1.0e-9) && pen_near(pts[1], 0.0, 1.0e-9), "quad start")
+  pen_check(
+    pen_near(pts[pts.length() - 2], 200.0, 1.0e-9) && pen_near(pts[pts.length() - 1], 0.0, 1.0e-9),
+    "quad end",
+  )
+  // Every emitted vertex lies on the true parabola y(t) = 200*2*t*(1-t) with x(t) = 200*t
+  let mut max_seg_err = 0.0
+  for i in 0..<(n_pts - 1) {
+    let x0 = pts[i * 2]
+    let y0 = pts[i * 2 + 1]
+    let x1 = pts[(i + 1) * 2]
+    let y1 = pts[(i + 1) * 2 + 1]
+    let xm = (x0 + x1) * 0.5
+    let ym = (y0 + y1) * 0.5
+    let t = xm / 200.0
+    let true_y = 400.0 * t * (1.0 - t)
+    let err = (true_y - ym).abs()
+    if err > max_seg_err {
+      max_seg_err = err
+    }
+  }
+  pen_check(max_seg_err <= 0.35, "quad max flatness error <= 0.35pt, got \{max_seg_err}")
+
+  // Cubic Bezier: S-curve
+  let p2 = Pen::new()
+  p2.move_to(0.0, 0.0)
+  p2.cubic_to(60.0, 180.0, 140.0, -180.0, 200.0, 0.0)
+  p2.stroke(0xFF0000FFL, width=1.5)
+  let cpts = p2.shapes()[0].outlines[0].0
+  let cn = cpts.length() / 2
+  pen_check(cn >= 12 && cn <= 257, "cubic point count reasonable: \{cn}")
+  pen_check(
+    pen_near(cpts[cpts.length() - 2], 200.0, 1.0e-9) && pen_near(cpts[cpts.length() - 1], 0.0, 1.0e-9),
+    "cubic end",
+  )
+
+  // Pathological huge Bezier stays capped at <= 257 points (max depth 8 -> 256 segments)
+  let p3 = Pen::new()
+  p3.move_to(0.0, 0.0)
+  p3.cubic_to(0.0, 1.0e6, 1.0e6, -1.0e6, 1.0e6, 0.0)
+  p3.stroke(0xFFFFFFFFL, width=1.0)
+  let huge_n = p3.shapes()[0].outlines[0].0.length() / 2
+  pen_check(huge_n <= 257, "huge cubic capped at <= 257 points, got \{huge_n}")
+}
+
+///|
+test "pen: circle, ellipse, round_rect, arc cw/ccw/full" {
+  let pi = Double::from_bits(0x400921fb54442d18L)
+
+  // Circle
+  let pc = Pen::new()
+  pc.circle(50.0, 60.0, 25.0)
+  pc.fill(0x112233FFL)
+  let csh = pc.shapes()
+  pen_check(csh.length() == 1 && csh[0].outlines.length() == 1 && csh[0].outlines[0].1, "circle closed")
+  let cpts = csh[0].outlines[0].0
+  pen_check(cpts.length() / 2 >= 12, "circle has enough segments")
+  for i in 0..<(cpts.length() / 2) {
+    let dx = cpts[i * 2] - 50.0
+    let dy = cpts[i * 2 + 1] - 60.0
+    let dist = (dx * dx + dy * dy).sqrt()
+    pen_check(pen_near(dist, 25.0, 1.0e-6), "circle point on radius")
+  }
+
+  // Ellipse
+  let pe = Pen::new()
+  pe.ellipse(10.0, 20.0, 40.0, 15.0)
+  pe.fill(0x223344FFL)
+  let epts = pe.shapes()[0].outlines[0].0
+  for i in 0..<(epts.length() / 2) {
+    let nx = (epts[i * 2] - 10.0) / 40.0
+    let ny = (epts[i * 2 + 1] - 20.0) / 15.0
+    pen_check(pen_near(nx * nx + ny * ny, 1.0, 1.0e-6), "ellipse equation holds")
+  }
+
+  // round_rect clamps oversized radius to min(w, h) / 2
+  let pr = Pen::new()
+  pr.round_rect(10.0, 20.0, 80.0, 40.0, 999.0)
+  pr.fill(0x334455FFL)
+  let rpts = pr.shapes()[0].outlines[0].0
+  pen_check(pr.shapes()[0].outlines[0].1, "round_rect closed")
+  for i in 0..<(rpts.length() / 2) {
+    let x = rpts[i * 2]
+    let y = rpts[i * 2 + 1]
+    pen_check(x >= 10.0 - 1.0e-6 && x <= 90.0 + 1.0e-6, "round_rect x in bounds")
+    pen_check(y >= 20.0 - 1.0e-6 && y <= 60.0 + 1.0e-6, "round_rect y in bounds")
+  }
+
+  // Arc CW vs CCW and full circle
+  let pa = Pen::new()
+  pa.arc(0.0, 0.0, 10.0, 0.0, pi * 0.5, ccw=false)
+  pa.stroke(0xFFFFFFFFL, width=1.0)
+  let cw_pts = pa.shapes()[0].outlines[0].0
+  // Midpoint of CW 0 -> pi/2 is in quadrant (+x, +y)
+  let cw_mid = cw_pts.length() / 4
+  pen_check(cw_pts[cw_mid * 2] > 0.0 && cw_pts[cw_mid * 2 + 1] > 0.0, "cw arc passes through (+,+)")
+
+  let pb = Pen::new()
+  pb.arc(0.0, 0.0, 10.0, 0.0, pi * 0.5, ccw=true)
+  pb.stroke(0xFFFFFFFFL, width=1.0)
+  let ccw_pts = pb.shapes()[0].outlines[0].0
+  // Midpoint of CCW 0 -> pi/2 sweeps 3*pi/2 through (-x, -y)
+  let ccw_mid = ccw_pts.length() / 4
+  pen_check(ccw_pts[ccw_mid * 2] < 0.0 && ccw_pts[ccw_mid * 2 + 1] < 0.0, "ccw arc sweeps 3pi/2 through (-,-)")
+
+  let pf = Pen::new()
+  pf.arc(0.0, 0.0, 20.0, 0.0, 2.0 * pi)
+  pf.stroke(0xFFFFFFFFL, width=1.0)
+  pen_check(pf.shapes()[0].outlines[0].0.length() / 2 >= 9, "full 2*pi arc has full circle points")
+}
+
+///|
+test "pen: nested affine transform stack save/translate/rotate/scale/restore" {
+  let pi = Double::from_bits(0x400921fb54442d18L)
+  let p = Pen::new()
+  p.save()
+  p.translate(100.0, 50.0)
+  p.rotate(pi * 0.5) // (x, y) -> (-y + 100, x + 50)
+  p.save()
+  p.scale(2.0, 3.0) // (x, y) -> (-3*y + 100, 2*x + 50)
+  p.move_to(10.0, 20.0)
+  p.line_to(10.0, 0.0)
+  p.stroke(0xFFFFFFFFL, width=1.0)
+  p.restore()
+  p.begin()
+  p.move_to(10.0, 20.0)
+  p.line_to(0.0, 0.0)
+  p.stroke(0xFFFFFFFFL, width=1.0)
+  p.restore()
+  p.begin()
+  p.move_to(10.0, 20.0)
+  p.line_to(30.0, 40.0)
+  p.stroke(0xFFFFFFFFL, width=1.0)
+
+  let sh = p.shapes()
+  pen_check(sh.length() == 3, "3 strokes emitted")
+  // Level 2: translate(100,50) * rotate(pi/2) * scale(2,3) * (10,20) = (40, 70)
+  let s0 = sh[0].outlines[0].0
+  pen_check(pen_near(s0[0], 40.0, 1.0e-6) && pen_near(s0[1], 70.0, 1.0e-6), "level 2 transform exact")
+  // Level 1: translate(100,50) * rotate(pi/2) * (10,20) = (80, 60)
+  let s1 = sh[1].outlines[0].0
+  pen_check(pen_near(s1[0], 80.0, 1.0e-6) && pen_near(s1[1], 60.0, 1.0e-6), "level 1 restore exact")
+  // Level 0: identity * (10,20) = (10, 20)
+  let s2 = sh[2].outlines[0].0
+  pen_check(pen_near(s2[0], 10.0, 1.0e-6) && pen_near(s2[1], 20.0, 1.0e-6), "level 0 restore exact")
+}
+
+///|
+test "pen: fill then stroke preserves path, begin clears, stroke width scales uniformly" {
+  let p = Pen::new()
+  p.rect(0.0, 0.0, 50.0, 30.0)
+  p.fill(0xAA2233FFL, even_odd=true)
+  p.stroke(0xFFFFFFFFL, width=2.0)
+  p.begin()
+  p.fill(0x112233FFL) // empty after begin()
+
+  let sh = p.shapes()
+  pen_check(sh.length() == 2, "fill + stroke emitted 2 shapes, post-begin fill skipped")
+  pen_check(sh[0].fill == 0xAA2233FFL && sh[0].even_odd && sh[0].stroke == 0L, "shape 0 is even_odd fill")
+  pen_check(sh[1].fill == 0L && sh[1].stroke == 0xFFFFFFFFL && pen_near(sh[1].width, 2.0, 1.0e-9), "shape 1 is stroke")
+  pen_check(sh[0].outlines == sh[1].outlines, "fill and stroke share identical outlines")
+
+  // Uniform scale scales stroke width; pure rotation preserves it
+  let ps = Pen::new()
+  ps.scale(2.5, 2.5)
+  ps.rotate(0.7)
+  ps.move_to(0.0, 0.0)
+  ps.line_to(10.0, 0.0)
+  ps.stroke(0xFFFFFFFFL, width=2.0)
+  pen_check(pen_near(ps.shapes()[0].width, 5.0, 1.0e-6), "stroke width scaled by uniform scale 2.5 -> 5.0")
+}
+
+///|
+test "pen: fill_linear transforms gradient direction and handles stop ordering" {
+  let pi = Double::from_bits(0x400921fb54442d18L)
+  let p = Pen::new()
+  // Identity: top-to-bottom (0,0) -> (0,100) => CSS angle 180 deg
+  p.rect(0.0, 0.0, 100.0, 100.0)
+  p.fill_linear(0.0, 0.0, 0.0, 100.0, [(1.0, 0x0000FFFFL), (0.0, 0xFF0000FFL)])
+  // Rotated +90 deg CW: (0,100) becomes (-100, 0) (right-to-left) => CSS angle 270 deg
+  p.save()
+  p.rotate(pi * 0.5)
+  p.begin()
+  p.rect(0.0, 0.0, 100.0, 100.0)
+  p.fill_linear(0.0, 0.0, 0.0, 100.0, [(0.0, 0x112233FFL), (1.0, 0x445566FFL)])
+  p.restore()
+  // Single stop falls back to solid fill
+  p.begin()
+  p.rect(0.0, 0.0, 20.0, 20.0)
+  p.fill_linear(0.0, 0.0, 20.0, 0.0, [(0.5, 0x778899FFL)])
+  // Non-finite stop offsets are skipped without polluting min_t/max_t
+  let nan = dmath::nan()
+  let inf = dmath::inf()
+  p.begin()
+  p.rect(0.0, 0.0, 40.0, 40.0)
+  p.fill_linear(0.0, 0.0, 0.0, 40.0, [(nan, 0xFF0000FFL), (0.0, 0x00FF00FFL), (1.0, 0x0000FFFFL), (inf, 0xFFFFFFFFL)])
+  // All non-finite stops: safe no-op
+  p.begin()
+  p.rect(0.0, 0.0, 40.0, 40.0)
+  p.fill_linear(0.0, 0.0, 0.0, 40.0, [(nan, 0xFF0000FFL), (inf, 0x00FF00FFL)])
+
+  let sh = p.shapes()
+  pen_check(sh.length() == 4, "4 gradient/solid shapes emitted (all-NaN skipped)")
+  match sh[0].fill_gradient {
+    Some(g) => {
+      pen_check(pen_near(g.angle, 180.0, 1.0e-6), "identity vertical gradient angle == 180, got \{g.angle}")
+      pen_check(g.from == 0xFF0000FFL && g.to == 0x0000FFFFL, "unsorted stops ordered by offset")
+    }
+    None => pen_check(false, "shape 0 should have gradient")
+  }
+  match sh[1].fill_gradient {
+    Some(g) => {
+      pen_check(pen_near(g.angle, 270.0, 1.0e-6), "rotated gradient angle == 270, got \{g.angle}")
+      pen_check(g.from == 0x112233FFL && g.to == 0x445566FFL, "rotated gradient stops preserved")
+    }
+    None => pen_check(false, "shape 1 should have gradient")
+  }
+  pen_check(sh[2].fill == 0x778899FFL && sh[2].fill_gradient.is_none(), "single stop falls back to solid fill")
+  match sh[3].fill_gradient {
+    Some(g) => {
+      pen_check(g.from == 0x00FF00FFL && g.to == 0x0000FFFFL, "NaN/Inf stops skipped, from=green to=blue")
+    }
+    None => pen_check(false, "shape 3 should have gradient after skipping non-finite stops")
+  }
+}
+
+///|
+test "pen: invalid inputs and mismatched restore are safe no-ops" {
+  let nan = dmath::nan()
+  let inf = dmath::inf()
+  let p = Pen::new()
+  // Empty path ops
+  p.close()
+  p.fill(0xFFFFFFFFL)
+  p.fill_linear(0.0, 0.0, 10.0, 10.0, [(0.0, 0xFFFFFFFFL), (1.0, 0x000000FFL)])
+  p.stroke(0xFFFFFFFFL, width=2.0)
+  // Extra restores
+  p.restore()
+  p.restore()
+  // Non-finite / non-positive geometry & transforms
+  p.translate(nan, 10.0)
+  p.scale(inf, 1.0)
+  p.rotate(nan)
+  p.rect(0.0, 0.0, 0.0, 10.0)
+  p.rect(0.0, 0.0, -5.0, 10.0)
+  p.round_rect(0.0, 0.0, 10.0, -1.0, 4.0)
+  p.circle(0.0, 0.0, 0.0)
+  p.circle(0.0, 0.0, -3.0)
+  p.circle(0.0, 0.0, nan)
+  p.ellipse(0.0, 0.0, 10.0, -2.0)
+  p.arc(0.0, 0.0, -4.0, 0.0, 3.0)
+  p.fill(0xFFFFFFFFL)
+  // Valid rect with empty stops or non-positive stroke width
+  p.rect(0.0, 0.0, 10.0, 10.0)
+  p.fill_linear(0.0, 0.0, 10.0, 0.0, [])
+  p.stroke(0xFFFFFFFFL, width=0.0)
+  p.stroke(0xFFFFFFFFL, width=-2.0)
+  p.stroke(0xFFFFFFFFL, width=nan)
+  pen_check(p.shapes().is_empty(), "all invalid operations emitted 0 shapes without panic")
+}
+
+///|
+test "pen: round_rect current point at (x, y), matrix overflow guard, large-translation fill_linear" {
+  // 1) HTML Canvas2D roundRect step 14: post-close current point is (x, y)
+  let pr = Pen::new()
+  pr.round_rect(10.0, 20.0, 100.0, 40.0, 10.0)
+  pr.line_to(0.0, 0.0)
+  pr.stroke(0xFFFFFFFFL, width=1.0)
+  let rsh = pr.shapes()
+  pen_check(rsh.length() == 1 && rsh[0].outlines.length() == 2, "round_rect + line_to produces 2 subpaths")
+  let seg = rsh[0].outlines[1].0
+  pen_check(
+    pen_near(seg[0], 10.0, 1.0e-9) && pen_near(seg[1], 20.0, 1.0e-9) &&
+    pen_near(seg[2], 0.0, 1.0e-9) && pen_near(seg[3], 0.0, 1.0e-9),
+    "post-round_rect line_to starts at top-left (10, 20), got (\{seg[0]}, \{seg[1]})",
+  )
+
+  // 2) Matrix overflow guard: consecutive scale(1e200, 1.0) never produces NaN/Inf vertices
+  let po = Pen::new()
+  po.scale(1.0e200, 1.0)
+  po.scale(1.0e200, 1.0) // overflows to Inf -> ignored safely
+  po.rect(0.0, 0.0, 2.0, 2.0)
+  po.fill(0xFFFFFFFFL)
+  for s in po.shapes() {
+    for sub in s.outlines {
+      for v in sub.0 {
+        pen_check(!dmath::is_nan(v) && !dmath::is_inf(v), "no NaN/Inf coordinate emitted after matrix overflow")
+      }
+    }
+  }
+
+  // 3) Large translation does not cancel fill_linear direction vector
+  let pl = Pen::new()
+  pl.rect(0.0, 0.0, 100.0, 100.0)
+  pl.translate(1.0e17, 0.0)
+  pl.fill_linear(0.0, 0.0, 1.0, 0.0, [(0.0, 0xFF0000FFL), (1.0, 0x0000FFFFL)])
+  let lsh = pl.shapes()
+  pen_check(lsh.length() == 1, "large-translation fill_linear emitted 1 shape")
+  match lsh[0].fill_gradient {
+    Some(g) => pen_check(pen_near(g.angle, 90.0, 1.0e-6), "large-translation gradient angle == 90.0, got \{g.angle}")
+    None => pen_check(false, "large-translation fill_linear should not degrade to solid fill")
+  }
+}
+
+///|
+test "pen: extreme 1e308 Bezier flattening and fill_linear span never overflow to non-finite" {
+  // 1) Quadratic Bezier at 1e308 stays finite across all emitted vertices
+  let pq = Pen::new()
+  pq.move_to(1.0e308, 0.0)
+  pq.quad_to(1.0e308, 100.0, 1.0e308, 0.0)
+  pq.stroke(0xFFFFFFFFL, width=1.0)
+  let qsh = pq.shapes()
+  pen_check(qsh.length() == 1 && qsh[0].outlines[0].0.length() >= 4, "1e308 quad emitted outline")
+  for v in qsh[0].outlines[0].0 {
+    pen_check(!dmath::is_nan(v) && !dmath::is_inf(v), "1e308 quad vertex finite")
+  }
+
+  // 2) Cubic Bezier at 1e308 stays finite across all emitted vertices
+  let pc = Pen::new()
+  pc.move_to(1.0e308, 0.0)
+  pc.cubic_to(1.0e308, 50.0, 1.0e308, 100.0, 1.0e308, 150.0)
+  pc.stroke(0xFFFFFFFFL, width=1.0)
+  let csh = pc.shapes()
+  pen_check(csh.length() == 1 && csh[0].outlines[0].0.length() >= 4, "1e308 cubic emitted outline")
+  for v in csh[0].outlines[0].0 {
+    pen_check(!dmath::is_nan(v) && !dmath::is_inf(v), "1e308 cubic vertex finite")
+  }
+
+  // 3) Single-stop and 2-stop fill_linear with extreme (-1e308 -> +1e308) span
+  let pf = Pen::new()
+  pf.rect(0.0, 0.0, 50.0, 50.0)
+  pf.fill_linear(-1.0e308, 0.0, 1.0e308, 0.0, [(0.0, 0xFF0000FFL)])
+  pf.fill_linear(-1.0e308, 0.0, 1.0e308, 0.0, [(0.0, 0xFF0000FFL), (1.0, 0x0000FFFFL)])
+  let fsh = pf.shapes()
+  pen_check(fsh.length() == 2, "extreme-span fill_linear emitted both solid and gradient shapes")
+  pen_check(fsh[0].fill == 0xFF0000FFL && fsh[0].fill_gradient.is_none(), "single-stop extreme span falls back to solid fill")
+  match fsh[1].fill_gradient {
+    Some(g) => pen_check(pen_near(g.angle, 90.0, 1.0e-6), "2-stop extreme span yields 90 deg gradient, got \{g.angle}")
+    None => pen_check(false, "2-stop extreme span should emit gradient")
+  }
+}

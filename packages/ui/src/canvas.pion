@@ -1,0 +1,259 @@
+// Size-aware Canvas2D JSX primitive for packages/ui: `<ui::Canvas>`.
+// Bridges layout-resolved `(w, h)` from `View::by_room` directly into `paint::Pen` and `View::shapes`
+// with fine-grained Signal tracking and zero per-frame redraws when size and dependencies are unchanged.
+
+import "dmath"
+import "paint"
+import "view"
+
+///|
+fn canvas_finite(x : Double) -> Bool {
+  !dmath::is_nan(x) && !dmath::is_inf(x)
+}
+
+///|
+/// Size-aware 2D vector canvas JSX component.
+///
+/// Calls `draw(w, h, pen)` with the resolved logical width and height whenever the canvas box is
+/// resized or any `signals::Signal` read inside `draw` changes. Static canvases with no signal
+/// reads do not redraw on idle frames; signal updates inside `draw` repaint only the canvas
+/// shapes without rebuilding the subtree.
+///
+/// Per `View::by_room`, flex layout may invoke `draw` more than once during intermediate
+/// measurement passes before settling on the final layout size; keep `draw` pure and idempotent.
+pub fn Canvas(
+  parent : view::View,
+  draw~ : (Double, Double, paint::Pen) -> Unit,
+  width? : Double,
+  height? : Double,
+  min_width? : Double,
+  min_height? : Double,
+  max_width? : Double,
+  max_height? : Double,
+  width_share? : Double,
+  height_share? : Double,
+  aspect? : Double,
+  fill~ : Bool = false,
+  grow? : Double,
+  shrink? : Double,
+  rigid~ : Bool = false,
+  radius? : Double,
+  circular_corners? : Bool,
+  clip~ : Bool = true,
+  into bg? : view::Live[Int64],
+  bg_by? : () -> Int64,
+  border_color? : Int64,
+  border_color_by? : () -> Int64,
+  border_width~ : Double = 1.0,
+  on_press? : () -> Unit,
+  ref_view? : (view::View) -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  let outer = parent.by_room(loc=loc, fn(held : view::View, room : view::Room) {
+    held.fill(loc=loc)
+    held.shapes(
+      view::Live::By(fn() {
+        let w = room.width()
+        if !(w > 0.0 && canvas_finite(w)) {
+          return []
+        }
+        let h = match room.height() {
+          Some(rh) => rh
+          None => {
+            let mut fh = match height_share {
+              Some(_) =>
+              match aspect {
+                Some(a) =>
+                if a > 0.0 && canvas_finite(a) {
+                  let ah = w / a
+                  if ah > 0.0 && canvas_finite(ah) { ah } else { return [] }
+                } else {
+                  return []
+                }
+                None => 0.0
+              }
+              None =>
+              match height {
+                Some(eh) => if eh > 0.0 && canvas_finite(eh) { eh } else { return [] }
+                None =>
+                match aspect {
+                  Some(a) =>
+                  if a > 0.0 && canvas_finite(a) {
+                    let ah = w / a
+                    if ah > 0.0 && canvas_finite(ah) { ah } else { return [] }
+                  } else {
+                    return []
+                  }
+                  None => 0.0
+                }
+              }
+            }
+            match max_height {
+              Some(mx) =>
+              if canvas_finite(mx) && mx >= 0.0 && fh > mx {
+                fh = mx
+              }
+              None => ()
+            }
+            match min_height {
+              Some(mn) =>
+              if canvas_finite(mn) && mn >= 0.0 && fh < mn {
+                fh = mn
+              }
+              None => ()
+            }
+            fh
+          }
+        }
+        if !(w > 0.0 && canvas_finite(w) && h > 0.0 && canvas_finite(h)) {
+          return []
+        }
+        let pen = paint::Pen::new()
+        draw(w, h, pen)
+        pen.shapes()
+      }),
+      loc=loc,
+    )
+    ()
+  })
+  if fill {
+    outer.fill(loc=loc)
+  }
+  if rigid {
+    outer.rigid(loc=loc)
+  }
+  if clip {
+    outer.clip(loc=loc)
+  }
+  match width_share {
+    Some(s) => {
+      outer.width_share(s, loc=loc)
+      ()
+    }
+    None =>
+    match width {
+      Some(w) => {
+        outer.width(w, loc=loc)
+        ()
+      }
+      None => ()
+    }
+  }
+  match height_share {
+    Some(s) => {
+      outer.height_share(s, loc=loc)
+      ()
+    }
+    None =>
+    match height {
+      Some(h) => {
+        outer.height(h, loc=loc)
+        ()
+      }
+      None => ()
+    }
+  }
+  match min_width {
+    Some(w) => {
+      outer.min_width(w, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match min_height {
+    Some(h) => {
+      outer.min_height(h, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match max_width {
+    Some(w) => {
+      outer.max_width(w, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match max_height {
+    Some(h) => {
+      outer.max_height(h, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match aspect {
+    Some(a) => {
+      outer.aspect(a, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match grow {
+    Some(g) => {
+      outer.grow(g, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match shrink {
+    Some(s) => {
+      outer.shrink(s, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match radius {
+    Some(r) => {
+      outer.radius(r, loc=loc)
+      ()
+    }
+    None => ()
+  }
+  match circular_corners {
+    Some(on) => {
+      outer.circular_corners(on)
+      ()
+    }
+    None => ()
+  }
+  match bg_by {
+    Some(f) => {
+      outer.ground(view::Live::By(f), loc=loc)
+      ()
+    }
+    None =>
+    match bg {
+      Some(c) => {
+        outer.ground(c, loc=loc)
+        ()
+      }
+      None => ()
+    }
+  }
+  match border_color_by {
+    Some(f) => {
+      outer.edge(view::Live::By(fn() { (border_width, f()) }), loc=loc)
+      ()
+    }
+    None =>
+    match border_color {
+      Some(c) => {
+        outer.edge((border_width, c), loc=loc)
+        ()
+      }
+      None => ()
+    }
+  }
+  match on_press {
+    Some(f) => {
+      outer.on_press(f)
+      ()
+    }
+    None => ()
+  }
+  match ref_view {
+    Some(f) => f(outer)
+    None => ()
+  }
+  outer
+}
