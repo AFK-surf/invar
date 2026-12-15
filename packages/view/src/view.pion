@@ -382,6 +382,12 @@ pub struct Tree {
   step_cycles : Array[StepCycle]
   keyed : KeyBook
   places : signals::Signal[Int]
+  // (told as any node's glass starts or stops being drawn as liquid glass: View::has_liquid_glass, View::in_liquid_glass)
+  mut glass_rev : signals::Signal[Int]
+  // (a node drawn as liquid glass, or one asked whether it is in it, let go of, or glass changed, in the teardown under
+  // way: glass_rev told once as the outermost ends, glass_teardown_depth deep in View::let_go / View::retire_parked)
+  mut glass_gone : Bool
+  mut glass_teardown_depth : Int
   time : Option[() -> Double]
   mut cause_at : Double
   // keep sibling reactive effects within the same flush sharing one cause_at
@@ -1078,6 +1084,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     step_cycles: [],
     keyed: KeyBook::new(),
     places: signals::signal(0),
+    glass_rev: signals::signal(0),
+    glass_gone: false,
+    glass_teardown_depth: 0,
     room_w: signals::signal_by(0.0, same=view_eq_same),
     room_h: signals::signal_by(0.0, same=view_eq_same),
     clear: signals::signal_by((0.0, 0.0, 0.0, 0.0), same=view_eq_same),
@@ -2764,6 +2773,9 @@ fn Tree::gone_again(self : Tree) -> Unit {
 ///|
 /// What a tree let go of keeps let go of: all it keeps that may hold anything, its nodes but the root (Tree::dispose).
 fn Tree::let_go_kept(self : Tree) -> Unit {
+  // (what read whether its nodes are in liquid glass let go of: View::in_liquid_glass)
+  self.glass_rev = signals::signal(0)
+  self.glass_gone = false
   // (what it still prepared, of no node's or of one the root's going did not reach, ended Gone: prepare.pion)
   self.preps_clear()
   self.drain_parked_garbage()
@@ -13070,7 +13082,11 @@ fn Node::let_go_life(self : Node) -> Unit {
 /// Lets it go: what it holds first, then its scope stopped (what it was made with: its bindings, its effects, their
 /// cleanups run), what goes with it run, its callback and measure dropped, its index free.
 fn View::let_go(self : View) -> Unit {
-  self.tree.let_go_at(self.at, self.gen)
+  let t = self.tree
+  t.glass_teardown_depth = t.glass_teardown_depth + 1
+  t.let_go_at(self.at, self.gen)
+  t.glass_teardown_depth = t.glass_teardown_depth - 1
+  t.glass_gone_told()
 }
 
 ///|
@@ -13118,6 +13134,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(at, n)
   n.set_live(false)
+  self.glass_let_go(at, n)
   // clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.active && making_box.tree_id == self.phys_id && making_box.at == at && making_box.gen == gen {
     making_box.active = false
@@ -13302,7 +13319,11 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
 /// post-order teardown of live subscriptions, `stop`/`props`/`drops` (`View::owns` and topic releases), and tree-level
 /// counters, deferring heavy slot/flex/host cleanup to `Tree::drain_parked_garbage`.
 fn View::retire_parked(self : View) -> Unit {
-  self.tree.retire_parked_at(self.at, self.gen)
+  let t = self.tree
+  t.glass_teardown_depth = t.glass_teardown_depth + 1
+  t.retire_parked_at(self.at, self.gen)
+  t.glass_teardown_depth = t.glass_teardown_depth - 1
+  t.glass_gone_told()
 }
 
 ///|
@@ -13313,6 +13334,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(at, n)
   n.set_live(false)
+  self.glass_let_go(at, n)
   // (let go as it is parked, not when its garbage is drained: a look at its tree's flow finds it gone from now on)
   if !self.flow_held_whole {
     self.flow_held_changed(at)

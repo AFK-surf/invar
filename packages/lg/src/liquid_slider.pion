@@ -124,7 +124,12 @@ pub fn liquid_slider_node(
       Some(h) => h.glass_solid()
       None => false
     }
-    host_solid || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
+    // (on glass: a holder's, or its own root's as decorated; the droplet is mounted under the thumb, below both)
+    let on_glass = match dd.node.v {
+      Some(h) => glass_host_active(h)
+      None => glass_host_active(parent)
+    }
+    host_solid || ui::glass_solid() || ui::reduced_motion() || on_glass || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
   }
   let lift_lens = fn() -> Unit {
     if !no_lens_now() && !lens_lifted.v {
@@ -348,7 +353,7 @@ pub fn liquid_slider_node(
         let _ = visual.by_room(fn(inner : view::View, room : view::Room) -> Unit {
           let w = fn() -> Double { room.width() }
           let no_lens = fn() -> Bool {
-            inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
+            inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() || glass_host_active(inner) || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
           }
           let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
           let eff_tw = fn() -> Double {

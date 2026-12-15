@@ -1,0 +1,415 @@
+// A control's held droplet lens is Liquid Glass of its own. On an enclosing glass surface (a bar pill group, a sheet)
+// it would be glass on glass (Law 2): there the control holds solid; on the Content Layer it keeps its lens.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+/// Press at (x0, y), drag to x1 over `ms` in input steps, auditing every frame for glass on glass; release at x1.
+/// Returns the most `Glass::liquid` drawn in one frame while held.
+fn glass_host_drag(t : ui::Tester, tag : String, x0 : Double, x1 : Double, y : Double, ms~ : Double = 250.0, large~ : Bool = false) -> Int {
+  t.press_at(x0, y)
+  t.run_for(ui::input_step_ms)
+  let steps = (ms / ui::input_step_ms).ceil().to_int()
+  let mut most = count_liquid_glass(t)
+  let mut k = 1
+  while k <= steps {
+    let x = x0 + (x1 - x0) * k.to_double() / steps.to_double()
+    t.set_time(t.time() + ui::input_step_ms)
+    t.move_to(x, y)
+    let n = count_liquid_glass(t)
+    if n > most {
+      most = n
+    }
+    assert_no_nested_glass(t, label="\{tag} held step \{k}", allow_large_overlay=large)
+    k += 1
+  }
+  t.release(x1, y)
+  t.run_shown(springs_out)
+  assert_no_nested_glass(t, label="\{tag} settled", allow_large_overlay=large)
+  most
+}
+
+fn glass_host_seg_drag(t : ui::Tester, tag : String, large~ : Bool = false) -> Int {
+  let a = require_drawn(t, "Day", view::Role::Tab)
+  let b = require_drawn(t, "Month", view::Role::Tab)
+  glass_host_drag(t, tag, a.x + a.w / 2.0, b.x + b.w / 2.0, a.y + a.h / 2.0, large=large)
+}
+
+fn glass_host_slider_drag(t : ui::Tester, tag : String, large~ : Bool = false) -> Int {
+  let s = require_drawn(t, "Volume", view::Role::Slider)
+  glass_host_drag(t, tag, s.x + s.w * 0.2, s.x + s.w * 0.8, s.y + s.h / 2.0, large=large)
+}
+
+fn glass_host_toggle_drag(t : ui::Tester, tag : String, large~ : Bool = false) -> Int {
+  let s = require_drawn(t, "Wi-Fi", view::Role::Switch)
+  glass_host_drag(t, tag, s.x + 14.0, s.x + s.w - 8.0, s.y + s.h / 2.0, large=large)
+}
+
+test "lg_flat_segmented_in_bar_pill_group_holds_solid_no_nested_glass" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let seg = signals::signal(0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        liquid_bar_pill_group_node(page, fn(g : view::View) -> Unit {
+          liquid_segmented_node(g, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=240.0, flat=true)
+          |> ignore
+        })
+        |> ignore
+      },
+      dark=dark,
+      w=480.0,
+      h=200.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: rest is the pill group's glass alone, got \{count_liquid_glass(t)}")
+    let most = glass_host_seg_drag(t, "segmented in bar pill group dark=\{dark}")
+    debug_assert(most == 1, "dark=\{dark}: held on the pill group's glass, no loupe of its own, got \{most}")
+    debug_assert(seg.get() == 2, "dark=\{dark}: dragging to Month selects it, got \{seg.get()}")
+    let w = require_drawn(t, "Week", view::Role::Tab)
+    t.tap(w.x + w.w / 2.0, w.y + w.h / 2.0)
+    t.run_shown(springs_out)
+    debug_assert(seg.get() == 1, "dark=\{dark}: tapping Week selects it, got \{seg.get()}")
+    assert_no_nested_glass(t, label="segmented in bar pill group tapped dark=\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_slider_and_toggle_in_glass_sheet_hold_solid_no_nested_glass" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let vol = signals::signal(20.0)
+    let wifi = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        liquid_sheet_node(
+          page,
+          fn() { true },
+          fn() -> Unit { () },
+          fn() { "Settings" },
+          fn(b : view::View) -> Unit {
+            b.box(fn(w : view::View) -> Unit {
+              w.width(240.0)
+              liquid_slider_node(w, fn() { vol.get() }, fn(v : Double) -> Unit { vol.set(v) }, fn() { "Volume" }) |> ignore
+            })
+            |> ignore
+            liquid_toggle_node(b, fn() { wifi.get() }, fn(v : Bool) -> Unit { wifi.set(v) }, fn() { "Wi-Fi" }) |> ignore
+          },
+        )
+        |> ignore
+      },
+      dark=dark,
+      w=800.0,
+      h=700.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: rest is the sheet's glass alone, got \{count_liquid_glass(t)}")
+    let most_s = glass_host_slider_drag(t, "slider in sheet dark=\{dark}", large=true)
+    debug_assert(most_s == 1, "dark=\{dark}: slider held on the sheet's glass lifts no droplet, got \{most_s}")
+    debug_assert(vol.get() > 60.0, "dark=\{dark}: dragging the slider moves its value, got \{vol.get()}")
+    let most_t = glass_host_toggle_drag(t, "toggle in sheet dark=\{dark}", large=true)
+    debug_assert(most_t == 1, "dark=\{dark}: toggle held on the sheet's glass lifts no droplet, got \{most_t}")
+    debug_assert(wifi.get(), "dark=\{dark}: dragging the toggle's thumb across turns it on")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_controls_on_content_layer_keep_their_held_lens" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let seg = signals::signal(0)
+    let vol = signals::signal(20.0)
+    let wifi = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        surface_card_node(page, fn(c : view::View) -> Unit {
+          liquid_segmented_node(c, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=240.0, flat=true)
+          |> ignore
+          c.box(fn(w : view::View) -> Unit {
+            w.width(240.0)
+            liquid_slider_node(w, fn() { vol.get() }, fn(v : Double) -> Unit { vol.set(v) }, fn() { "Volume" }) |> ignore
+          })
+          |> ignore
+          liquid_toggle_node(c, fn() { wifi.get() }, fn(v : Bool) -> Unit { wifi.set(v) }, fn() { "Wi-Fi" }) |> ignore
+        })
+        |> ignore
+      },
+      dark=dark,
+      w=480.0,
+      h=400.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 0, "dark=\{dark}: the Content Layer card draws no glass at rest, got \{count_liquid_glass(t)}")
+    let most_g = glass_host_seg_drag(t, "segmented on card dark=\{dark}")
+    debug_assert(most_g == 1, "dark=\{dark}: segmented held on a card keeps its clear loupe, got \{most_g}")
+    debug_assert(seg.get() == 2, "dark=\{dark}: dragging to Month selects it, got \{seg.get()}")
+    let most_s = glass_host_slider_drag(t, "slider on card dark=\{dark}")
+    debug_assert(most_s == 1, "dark=\{dark}: slider held on a card keeps its droplet, got \{most_s}")
+    debug_assert(vol.get() > 60.0, "dark=\{dark}: dragging the slider moves its value, got \{vol.get()}")
+    let most_t = glass_host_toggle_drag(t, "toggle on card dark=\{dark}")
+    debug_assert(most_t == 1, "dark=\{dark}: toggle held on a card keeps its droplet, got \{most_t}")
+    debug_assert(wifi.get(), "dark=\{dark}: dragging the toggle's thumb across turns it on")
+    debug_assert(count_liquid_glass(t) == 0, "dark=\{dark}: every lens settles away, got \{count_liquid_glass(t)}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_inner_glass_off_never_hides_the_enclosing_glass" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let seg = signals::signal(0)
+    let vol = signals::signal(20.0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        liquid_sheet_node(
+          page,
+          fn() { true },
+          fn() -> Unit { () },
+          fn() { "Settings" },
+          fn(b : view::View) -> Unit {
+            // A panel whose own glass is off, and a lift surface at rest: neither hides the sheet's glass.
+            b.box(fn(off : view::View) -> Unit {
+              liquid_panel_surface_decorate(off, active=fn() { false }) |> ignore
+              liquid_segmented_node(off, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=240.0, flat=true)
+              |> ignore
+            })
+            |> ignore
+            b.box(fn(rest : view::View) -> Unit {
+              lg_glass_lift_surface(rest, fn() { 0.0 }, 12.0) |> ignore
+              rest.box(fn(w : view::View) -> Unit {
+                w.width(240.0)
+                liquid_slider_node(w, fn() { vol.get() }, fn(v : Double) -> Unit { vol.set(v) }, fn() { "Volume" }) |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          },
+        )
+        |> ignore
+      },
+      dark=dark,
+      w=800.0,
+      h=700.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: rest is the sheet's glass alone, got \{count_liquid_glass(t)}")
+    let most_g = glass_host_seg_drag(t, "segmented in glass-off panel in sheet dark=\{dark}", large=true)
+    debug_assert(most_g == 1, "dark=\{dark}: segmented under a glass-off panel on the sheet lifts no loupe, got \{most_g}")
+    debug_assert(seg.get() == 2, "dark=\{dark}: dragging to Month selects it, got \{seg.get()}")
+    let most_s = glass_host_slider_drag(t, "slider in resting lift surface in sheet dark=\{dark}", large=true)
+    debug_assert(most_s == 1, "dark=\{dark}: slider under a resting lift surface on the sheet lifts no droplet, got \{most_s}")
+    debug_assert(vol.get() > 60.0, "dark=\{dark}: dragging the slider moves its value, got \{vol.get()}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_enclosing_glass_turning_on_mid_hold_drops_the_held_lens" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let on = signals::signal(false)
+    let vol = signals::signal(20.0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        page.box(fn(p : view::View) -> Unit {
+          p.width(300.0).padding((16.0, 16.0, 16.0, 16.0))
+          liquid_panel_surface_decorate(p, radius=24.0, active=fn() { on.get() }) |> ignore
+          p.box(fn(w : view::View) -> Unit {
+            w.width(240.0)
+            liquid_slider_node(w, fn() { vol.get() }, fn(v : Double) -> Unit { vol.set(v) }, fn() { "Volume" }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      dark=dark,
+      w=480.0,
+      h=300.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 0, "dark=\{dark}: panel glass off at rest, got \{count_liquid_glass(t)}")
+    // Glass off: the slider is on no glass and lifts its droplet.
+    let s = require_drawn(t, "Volume", view::Role::Slider)
+    let (x0, y) = (s.x + s.w * 0.2, s.y + s.h / 2.0)
+    t.press_at(x0, y)
+    t.move_to(x0 + 30.0, y)
+    t.run_for(200.0)
+    debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: held on no glass lifts the droplet, got \{count_liquid_glass(t)}")
+    // The panel's glass turns on while held: the droplet goes, no frame draws glass on glass.
+    on.set(true)
+    let mut k = 1
+    while k <= 16 {
+      t.set_time(t.time() + ui::input_step_ms)
+      t.move_to(x0 + 30.0 + 4.0 * k.to_double(), y)
+      assert_no_nested_glass(t, label="glass turning on mid-hold dark=\{dark} step \{k}")
+      debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: step \{k}: the panel's glass alone, got \{count_liquid_glass(t)}")
+      k += 1
+    }
+    t.release(x0 + 94.0, y)
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: settles to the panel's glass alone, got \{count_liquid_glass(t)}")
+    assert_no_nested_glass(t, label="glass on after hold dark=\{dark}")
+    // Held again on the glass: still no droplet.
+    let most = glass_host_slider_drag(t, "slider on panel glass after turning on dark=\{dark}")
+    debug_assert(most == 1, "dark=\{dark}: held on the panel's glass lifts no droplet, got \{most}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+/// A flat segmented control in `tag`'s host; returns (glass at rest, most glass while held) after a 250ms drag
+/// audited every frame, and that dragging to Month selected it.
+fn glass_host_seg_case(tag : String) -> (Int, Int) {
+  let seg = signals::signal(0)
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let body = fn(g : view::View) -> Unit {
+        liquid_segmented_node(g, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=240.0, flat=true)
+        |> ignore
+      }
+      match tag {
+        "toolbar" => liquid_toolbar_node(page, body) |> ignore
+        "pill" => liquid_pill_group_node(page, body) |> ignore
+        "bar" => liquid_bar_pill_group_node(page, body) |> ignore
+        "toast" => liquid_toast_shell_node(page, body) |> ignore
+        "card" => liquid_card_node(page, 300.0, 64.0, fn() { "Card" }, content=body, radius=16.0, floating=true) |> ignore
+        _ =>
+        page.box(fn(p : view::View) -> Unit {
+          p.width(300.0).padding((16.0, 16.0, 16.0, 16.0))
+          match tag {
+            "lift" => liquid_lift_shell_decorate(p, fn() { 1.0 })
+            "press" => liquid_press_glass_decorate(p) |> ignore
+            "tooltip" => liquid_tooltip_surface_decorate(p) |> ignore
+            "inactive_then_active" => liquid_panel_surface_decorate(p, active=fn() { false }) |> ignore
+            "active_then_inactive" => {
+              liquid_panel_surface_decorate(p) |> ignore
+              liquid_panel_surface_decorate(p, active=fn() { false }) |> ignore
+            }
+            "lift_at_rest" => lg_glass_lift_surface(p, fn() { 0.001 }, 12.0) |> ignore
+            "lift_raised" => lg_glass_lift_surface(p, fn() { 0.002 }, 12.0) |> ignore
+            _ => ()
+          }
+          body(p)
+          // (glass hung on the host after the control is built)
+          if tag == "after_build" || tag == "inactive_then_active" {
+            liquid_panel_surface_decorate(p) |> ignore
+          }
+        })
+        |> ignore
+      }
+    },
+    w=480.0,
+    h=300.0,
+  )
+  t.run_shown(springs_out)
+  let rest = count_liquid_glass(t)
+  let most = glass_host_seg_drag(t, tag)
+  debug_assert(seg.get() == 2, "\{tag}: dragging to Month selects it, got \{seg.get()}")
+  t.dispose()
+  (rest, most)
+}
+
+test "lg_flat_segmented_on_any_glass_host_holds_solid" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  // On glass, however and whenever it is hung: the host's glass alone, at rest and held.
+  for tag in ["toolbar", "pill", "bar", "toast", "card", "lift", "press", "tooltip", "after_build", "inactive_then_active", "lift_raised"] {
+    let (rest, most) = glass_host_seg_case(tag)
+    debug_assert(rest == 1 && most == 1, "\{tag}: the host's glass alone at rest and held, got \{rest} -> \{most}")
+  }
+  // On no glass (glass turned off again, a lift surface at rest, a plain box): the control keeps its loupe.
+  for tag in ["active_then_inactive", "lift_at_rest", "plain"] {
+    let (rest, most) = glass_host_seg_case(tag)
+    debug_assert(rest == 0 && most == 1, "\{tag}: no host glass, the held loupe alone, got \{rest} -> \{most}")
+  }
+  set_dark(None)
+}
+
+test "lg_slider_in_morphing_popover_holds_solid_on_its_sibling_glass_shell" {
+  ui::set_glass_solid(None)
+  for dark in [false, true] {
+    let pop_open = signals::signal(true)
+    let vol = signals::signal(20.0)
+    let t = ovl_host_case(
+      fn(page : view::View, host : view::View) -> Unit {
+        liquid_popover_node(
+          page,
+          host,
+          fn() { pop_open.get() },
+          fn(v : Bool) -> Unit { pop_open.set(v) },
+          fn() { "Open" },
+          fn(tr : view::View, _d : headless::Disclosure) -> Unit { tr.width(36.0).height(36.0) |> ignore },
+          fn() { "Sound" },
+          fn(b : view::View) -> Unit {
+            b.box(fn(w : view::View) -> Unit {
+              w.width(240.0)
+              liquid_slider_node(w, fn() { vol.get() }, fn(v : Double) -> Unit { vol.set(v) }, fn() { "Volume" }) |> ignore
+            })
+            |> ignore
+          },
+          width=280.0,
+        )
+        |> ignore
+      },
+      dark=dark,
+      w=700.0,
+      h=540.0,
+    )
+    t.set_a11y(true)
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 1, "dark=\{dark}: the popover's glass shell alone at rest, got \{count_liquid_glass(t)}")
+    let most = glass_host_slider_drag(t, "slider in popover dark=\{dark}")
+    debug_assert(most == 1, "dark=\{dark}: slider held in the popover lifts no droplet, got \{most}")
+    debug_assert(vol.get() > 60.0, "dark=\{dark}: dragging the slider moves its value, got \{vol.get()}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_controls_whose_own_root_is_decorated_with_glass_hold_solid" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  for tag in ["toggle", "slider", "segmented"] {
+    let wifi = signals::signal(false)
+    let vol = signals::signal(20.0)
+    let seg = signals::signal(0)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        page.box(fn(w : view::View) -> Unit {
+          w.width(240.0)
+          let v = match tag {
+            "toggle" => liquid_toggle_node(w, fn() { wifi.get() }, fn(v : Bool) -> Unit { wifi.set(v) }, fn() { "Wi-Fi" })
+            "slider" => liquid_slider_node(w, fn() { vol.get() }, fn(v : Double) -> Unit { vol.set(v) }, fn() { "Volume" })
+            _ =>
+            liquid_segmented_node(w, fn() { ["Day", "Week", "Month"] }, fn() { seg.get() }, fn(i : Int) -> Unit { seg.set(i) }, width=240.0, flat=true)
+          }
+          // (glass hung on the control's own root, after it is built)
+          liquid_panel_surface_decorate(v) |> ignore
+        })
+        |> ignore
+      },
+      w=480.0,
+      h=300.0,
+    )
+    t.run_shown(springs_out)
+    debug_assert(count_liquid_glass(t) == 1, "\{tag}: its own root's glass alone at rest, got \{count_liquid_glass(t)}")
+    let most = match tag {
+      "toggle" => glass_host_toggle_drag(t, "toggle root decorated")
+      "slider" => glass_host_slider_drag(t, "slider root decorated")
+      _ => glass_host_seg_drag(t, "segmented root decorated")
+    }
+    debug_assert(most == 1, "\{tag}: held on its own root's glass lifts no lens, got \{most}")
+    match tag {
+      "toggle" => debug_assert(wifi.get(), "toggle: dragged on")
+      "slider" => debug_assert(vol.get() > 60.0, "slider: dragged to \{vol.get()}")
+      _ => debug_assert(seg.get() == 2, "segmented: dragged to \{seg.get()}")
+    }
+    t.dispose()
+  }
+  set_dark(None)
+}

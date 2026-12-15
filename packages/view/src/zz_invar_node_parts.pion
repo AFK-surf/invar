@@ -4274,9 +4274,92 @@ fn Node::set_look_focus_ring(self : Node, t : Tree, at : Int, v : Option[(Double
 ///|
 fn Node::set_look_glass(self : Node, t : Tree, at : Int, v : Option[paint::Glass]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    let was = glass_drawn_liquid(self.look.extra_part.glass)
     self.preserve_content(t, at)
     self.look_mut().extra_mut().glass = v
+    if glass_drawn_liquid(v) != was {
+      // (in a teardown under way, told once as the outermost ends: none read it half let go of)
+      if t.glass_teardown_depth > 0 {
+        t.glass_gone = true
+      } else {
+        t.glass_rev.set(t.glass_rev.untracked() + 1)
+      }
+    }
   }
+}
+
+///|
+/// Whether glass `g` is drawn as liquid glass (an instance of kind 6, Ctx::paint_glass): liquid, of some strength,
+/// not its solid ground alone.
+fn glass_drawn_liquid(g : Option[paint::Glass]) -> Bool {
+  match g {
+    Some(gl) => gl.liquid && gl.strength > 0.001 && !gl.ground_only
+    None => false
+  }
+}
+
+///|
+/// Node `n` at `at` let go of (marked dead, its parent edge still followed): glass_rev owed once the teardown ends
+/// (Tree::glass_gone_told) where it was drawn as liquid glass, or was followed by what read whether it is in it
+/// (View::in_liquid_glass, its parent edge followed: Tree::track_parent_of).
+fn Tree::glass_let_go(self : Tree, at : Int, n : Node) -> Unit {
+  if glass_drawn_liquid(n.look.extra_part.glass) || self.parent_revs.get(at) is Some(_) {
+    self.glass_gone = true
+  }
+}
+
+///|
+/// A teardown ended (View::let_go, View::retire_parked): glass_rev told once, as the outermost ends, if it let go of
+/// any liquid glass (or a node followed into it) or changed any, its nodes already dead, so what reads has_liquid_glass
+/// / in_liquid_glass again finds them gone. Cleared before told: what it tells may let go of more.
+fn Tree::glass_gone_told(self : Tree) -> Unit {
+  if self.glass_teardown_depth == 0 && self.glass_gone {
+    self.glass_gone = false
+    self.glass_rev.set(self.glass_rev.untracked() + 1)
+  }
+}
+
+///|
+/// Whether its own glass (View::glass) is drawn as liquid glass now: liquid, of some strength, not its solid ground
+/// alone. Followed as any node's glass starts or stops being so, and as one drawn so is let go of; false once let go.
+/// It is of the glass it is given, not how a frame draws it: hidden (shown false, alpha 0) or cut off, or all glass
+/// drawn solid or frosted by the window (reduced transparency, View::glass_solid, its material), it is still true.
+pub fn View::has_liquid_glass(self : View) -> Bool {
+  self.tree.glass_rev.get() |> ignore
+  match self.live() {
+    Some(n) => glass_drawn_liquid(n.look.extra_part.glass)
+    None => false
+  }
+}
+
+///|
+/// Whether it, or any node holding it, is drawn as liquid glass now (View::has_liquid_glass, of the glass given, not
+/// how a frame draws it), followed as any node's glass starts or stops being so, as one is let go of, and as it or any
+/// holder is taken in elsewhere (View::take_in): what draws its own liquid glass under it would draw glass on glass.
+/// Walks up from it; false once let go.
+pub fn View::in_liquid_glass(self : View) -> Bool {
+  let t = self.tree
+  t.glass_rev.get() |> ignore
+  guard self.live() is Some(first) else { return false }
+  if glass_drawn_liquid(first.look.extra_part.glass) {
+    return true
+  }
+  t.track_parent_of(self.at, self.gen)
+  let nodes = t.nodes
+  let nlen = nodes.length()
+  let mut cur = first.parent()
+  while cur >= 0 && cur < nlen {
+    let n = nodes[cur]
+    if !n.is_live() {
+      return false
+    }
+    if glass_drawn_liquid(n.look.extra_part.glass) {
+      return true
+    }
+    t.track_parent_of(cur, n.gen())
+    cur = n.parent()
+  }
+  false
 }
 
 ///|

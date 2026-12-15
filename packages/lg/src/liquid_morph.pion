@@ -537,7 +537,7 @@ fn ovl_attach_liquid_morph(
         }
       }))
     })
-    inner.box(fn(shell : view::View) -> Unit {
+    let glass_shell = inner.box(fn(shell : view::View) -> Unit {
       let _ = shell
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -606,6 +606,8 @@ fn ovl_attach_liquid_morph(
     }
     let _ = inner.box(fn(content_box : view::View) -> Unit {
       content_ref.v = Some(content_box)
+      // (the glass shell is drawn beside the content, not under it: say so to the controls built in it)
+      lend_glass_host(content_box, fn() { glass_shell.has_liquid_glass() })
       content_box
       .scale(
         view::Live::By(fn() { lerp(0.95, 1.0, reveal_way.shown(content_box)) }),

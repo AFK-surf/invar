@@ -174,7 +174,10 @@ pub fn liquid_segmented_node(
         }
       })
       let _ = g.by_room(fn(inner : view::View, room : view::Room) -> Unit {
-        let no_lens = fn() -> Bool { inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() }
+        // (flat: on glass held above the loupe, its own root's as decorated included; a glass track keeps its loupe on
+        // its own glass, so only what holds it is asked)
+        let glass_host = if is_flat { inner } else { parent }
+        let no_lens = fn() -> Bool { inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() || glass_host_active(glass_host) }
         let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
         let holding : signals::Signal[Bool] = signals::signal(false)
         let count_fn = fn() -> Int {

@@ -1570,18 +1570,20 @@ test "lg_segmented_flat_inside_sheet_zero_glass_at_rest_and_dragging" {
     debug_assert(seg.get() == 1, "\{tag}: tapping Week selects it, got \{seg.get()}")
     debug_assert(count_liquid_glass(t) == 1, "\{tag}: still one glass after a tap")
 
-    // Press lifts the lazy clear loupe immediately, then drag to Month and settle back to 0 extra glass at rest.
+    // On the sheet's glass a loupe would be glass on glass (Law 2): pressing and dragging to Month hold solid.
     let (dx, dy) = seg_flat_center(t, "Week")
     let (mx, _) = seg_flat_center(t, "Month")
     t.press_at(dx, dy)
     t.run_for(120.0)
-    debug_assert(count_liquid_glass(t) == 2, "\{tag}: pressed flat segmented mounts transient loupe (sheet + loupe), got \{count_liquid_glass(t)}")
+    debug_assert(count_liquid_glass(t) == 1, "\{tag}: pressed flat segmented on the sheet's glass lifts no loupe, got \{count_liquid_glass(t)}")
+    assert_apple_ui(t, label="segmented flat in sheet pressed \{tag}", allow_large_overlay=true)
     let mut k = 1
     while k <= 8 {
       let x = dx + (mx - dx) * k.to_double() / 8.0
       t.set_time(t.time() + ui::input_step_ms)
       t.move_to(x, dy)
-      debug_assert(count_liquid_glass(t) == 2, "\{tag}: dragging step \{k} keeps sheet + single loupe, got \{count_liquid_glass(t)}")
+      debug_assert(count_liquid_glass(t) == 1, "\{tag}: dragging step \{k} keeps the sheet's glass alone, got \{count_liquid_glass(t)}")
+      assert_no_nested_glass(t, label="segmented flat in sheet dragging \{tag} step \{k}", allow_large_overlay=true)
       k += 1
     }
     t.release(mx, dy)

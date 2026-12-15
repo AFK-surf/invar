@@ -1,0 +1,184 @@
+// Whether a node, or one holding it, is drawn as liquid glass (View::has_liquid_glass, View::in_liquid_glass),
+// followed as its glass comes and goes.
+
+test "in_liquid_glass: a node's own glass or a holder's, followed as it turns on and off, frosted and spent glass not" {
+  let on = signals::signal(false)
+  let strength = signals::signal(1.0)
+  let liquid = paint::Glass::liquid(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    root.box(fn(shell : View) {
+      held.push(shell)
+      shell.glass(By(fn() { if on.get() { Some(liquid.at_strength(strength.get())) } else { None } }))
+      shell.box(fn(mid : View) {
+        mid.box(fn(leaf : View) { held.push(leaf) })
+      })
+    })
+    root.box(fn(beside : View) {
+      held.push(beside)
+      beside.glass(Is(Some(paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL))))
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let shell = held[0]
+  let leaf = held[1]
+  let beside = held[2]
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() {
+    let now = leaf.in_liquid_glass()
+    if seen.length() == 0 || seen[seen.length() - 1] != now {
+      seen.push(now)
+    }
+  })
+  debug_assert(!shell.has_liquid_glass() && !leaf.in_liquid_glass(), "no glass yet")
+  debug_assert(!beside.has_liquid_glass() && !beside.in_liquid_glass(), "frosted glass is not liquid")
+  on.set(true)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(shell.has_liquid_glass() && shell.in_liquid_glass(), "its own liquid glass")
+  debug_assert(leaf.in_liquid_glass() && !leaf.has_liquid_glass(), "a holder's liquid glass, two up")
+  debug_assert(!beside.in_liquid_glass(), "a sibling's glass holds nothing of it")
+  strength.set(0.0)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(!leaf.in_liquid_glass(), "glass of no strength is not drawn")
+  strength.set(1.0)
+  on.set(false)
+  t.frame(400.0, 300.0, now=48.0)
+  debug_assert(!leaf.in_liquid_glass(), "glass taken away")
+  debug_assert(seen == [false, true, false], "followed as it turns on and off, got \{seen.length()} changes")
+  stop()
+}
+
+test "has_liquid_glass: followed as a node drawn as liquid glass is let go of, at once and parked" {
+  let gl = paint::Glass::liquid(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tree::new(fn(_ : View) { () })
+  let other = Tree::new(fn(_ : View) { () })
+  let shell = t.root().box(fn(v : View) { v.glass(Is(Some(gl))) |> ignore })
+  let inner = shell.box(fn(_ : View) { () })
+  t.frame(400.0, 300.0, now=0.0)
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(shell.has_liquid_glass()) })
+  let seen_in : Array[Bool] = []
+  let stop_in = signals::effect(fn() { seen_in.push(inner.in_liquid_glass()) })
+  // (another window's glass tells nothing here)
+  other.root().glass(Is(Some(gl))) |> ignore
+  debug_assert(seen.length() == 1 && seen[0], "liquid, read once")
+  // (the floor a frame draws glass at, View::has_liquid_glass of the glass given, hidden or not)
+  shell.glass(Is(Some(gl.at_strength(0.001)))) |> ignore
+  debug_assert(!shell.has_liquid_glass() && !seen[seen.length() - 1], "glass of no strength is not drawn")
+  shell.glass(Is(Some(gl.at_strength(0.00101)))) |> ignore
+  debug_assert(shell.has_liquid_glass() && seen[seen.length() - 1], "glass of some strength is")
+  shell.shown_is(false).alpha_is(0.0) |> ignore
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(shell.has_liquid_glass(), "hidden, it is still of the glass it is given")
+  shell.let_go()
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(!shell.has_liquid_glass(), "let go of")
+  debug_assert(!seen[seen.length() - 1], "what read it is told it is let go of")
+  stop()
+  stop_in()
+  // Parked, then retired (View::retire_parked): what read it told as well.
+  let holder = t.root().slot("held")
+  let parked = holder.box(fn(v : View) { v.glass(Is(Some(gl))) |> ignore })
+  t.frame(400.0, 300.0, now=48.0)
+  let seen2 : Array[Bool] = []
+  let stop2 = signals::effect(fn() { seen2.push(parked.has_liquid_glass()) })
+  let _ = holder.park(parked)
+  parked.retire_parked()
+  debug_assert(!seen2[seen2.length() - 1], "what read it is told it is retired")
+  stop2()
+  t.dispose()
+  other.dispose()
+}
+
+test "in_liquid_glass: followed as it is taken in under liquid glass elsewhere" {
+  let gl = paint::Glass::liquid(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tree::new(fn(_ : View) { () })
+  let x = t.root().box(fn(v : View) { v.glass(Is(Some(gl))) |> ignore })
+  let a = t.root().slot("a")
+  let b = x.slot("b")
+  let child = a.box(fn(_ : View) { () })
+  t.frame(300.0, 400.0, now=0.0)
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(child.in_liquid_glass()) })
+  debug_assert(seen.length() == 1 && !seen[0], "on no glass")
+  let wake = a.park(child)
+  b.take_in(child)
+  wake()
+  t.frame(300.0, 400.0, now=16.0)
+  debug_assert(child.in_liquid_glass(), "under the glass now")
+  debug_assert(seen[seen.length() - 1], "what read it is told it moved under the glass")
+  stop()
+  t.dispose()
+}
+
+test "in_liquid_glass: followed as a node in a holder's glass, with none of its own, is let go of alone" {
+  let gl = paint::Glass::liquid(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tree::new(fn(_ : View) { () })
+  let shell = t.root().box(fn(v : View) { v.glass(gl) |> ignore })
+  let leaf = shell.box(fn(_ : View) { () })
+  t.frame(300.0, 400.0, now=0.0)
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(leaf.in_liquid_glass()) })
+  shell.drop(leaf)
+  t.frame(300.0, 400.0, now=16.0)
+  debug_assert(!leaf.in_liquid_glass() && seen[0], "in the shell's glass, then let go of")
+  debug_assert(!seen[seen.length() - 1], "what read it is told it is let go of")
+  stop()
+  t.dispose()
+}
+
+/// A shell of liquid glass holding `first` (taken along by another node as it goes: View::lives_with) and `last`,
+/// glass too, let go of (`fast`: parked and retired) while what reads both looks for one half gone.
+fn glass_nested_teardown(fast : Bool) -> Unit {
+  let gl = paint::Glass::liquid(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tree::new(fn(_ : View) { () })
+  let slot = t.root().slot("held")
+  let shell = slot.box(fn(v : View) { v.glass(gl) |> ignore })
+  let first = shell.box(fn(_ : View) { () })
+  let last = shell.box(fn(v : View) { v.glass(gl) |> ignore })
+  let other = t.root().box(fn(_ : View) { () })
+  other.lives_with(first)
+  t.frame(300.0, 400.0, now=0.0)
+  if fast {
+    let _ = slot.park(shell)
+  }
+  let mixed : Array[Bool] = []
+  let stop = signals::effect(fn() { mixed.push(!shell.has_liquid_glass() && last.has_liquid_glass()) })
+  if fast {
+    shell.retire_parked()
+  } else {
+    shell.let_go()
+  }
+  debug_assert(!last.has_liquid_glass() && mixed.length() > 1, "fast=\{fast}: both let go of, told")
+  for m in mixed {
+    debug_assert(!m, "fast=\{fast}: none read it half let go of")
+  }
+  stop()
+  t.dispose()
+}
+
+test "has_liquid_glass: a teardown that lets go of another within it is told once it ends, never half done" {
+  glass_nested_teardown(false)
+  glass_nested_teardown(true)
+}
+
+test "has_liquid_glass: glass given in a teardown is told as the outermost ends" {
+  let gl = paint::Glass::liquid(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tree::new(fn(_ : View) { () })
+  let keeper = t.root().box(fn(_ : View) { () })
+  let goes = t.root().box(fn(_ : View) { () })
+  t.frame(300.0, 400.0, now=0.0)
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(keeper.has_liquid_glass()) })
+  let told_within = signals::ref_new(-1)
+  goes.owns(fn() {
+    keeper.glass(Is(Some(gl))) |> ignore
+    told_within.v = seen.length()
+  })
+  goes.let_go()
+  debug_assert(told_within.v == 1, "not told while it is let go of, got \{told_within.v} reads")
+  debug_assert(keeper.has_liquid_glass() && seen.length() == 2 && seen[1], "told once as it ends")
+  stop()
+  t.dispose()
+}

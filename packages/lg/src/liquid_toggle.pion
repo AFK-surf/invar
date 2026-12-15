@@ -46,7 +46,7 @@ pub fn liquid_toggle_node(
   headless::toggle(loc=loc, parent, headless::ToggleKind::Switch, label, on, turn, disabled=disabled, fn(v : view::View, sw : headless::Toggle) -> Unit {
     dd.attach(v)
     let no_lens = fn() -> Bool {
-      v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
+      v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || glass_host_active(v) || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
     }
     let lift_lens = fn() -> Unit {
       if !no_lens() && !lens_lifted.v {

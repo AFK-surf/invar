@@ -235,6 +235,38 @@ fn lg_glass_with_extra_blur(base : paint::Glass, extra_blur : Option[() -> Doubl
   }
 }
 
+/// Lent by a node whose Liquid Glass is drawn beside what it holds rather than under it (a morphing popover's or
+/// menu's glass shell is a sibling of its content box): whether that glass is on now. Glass drawn by a node holding
+/// a control is found without it (`View::in_liquid_glass`).
+let glass_host_lent : view::Lent[() -> Bool] = view::Lent::new()
+
+/// Say what `v` holds sits on Liquid Glass drawn beside it while `on()` (a glass shell that is its sibling). Under
+/// another such lender it says either is on.
+fn lend_glass_host(v : view::View, on : () -> Bool) -> Unit {
+  let outer = match v.parent() {
+    Some(p) => p.lent(glass_host_lent)
+    None => None
+  }
+  match outer {
+    Some(o) => v.lends(glass_host_lent, fn() { o() || on() }) |> ignore
+    None => v.lends(glass_host_lent, on) |> ignore
+  }
+}
+
+/// Whether what `parent` holds sits on Liquid Glass drawn now: its own or a holder's (`View::in_liquid_glass`, any
+/// `.glass(...)` however and whenever it is hung), or a sibling glass shell's (`lend_glass_host`). A control's held
+/// droplet lens is Liquid Glass of its own: there it would be glass on glass (Law 2, `audit_glass`), so the control
+/// keeps its solid held look instead. Asked as the lens is, followed as that glass comes and goes.
+fn glass_host_active(parent : view::View) -> Bool {
+  parent.in_liquid_glass() ||
+  (
+    match parent.lent(glass_host_lent) {
+      Some(on) => on()
+      None => false
+    }
+  )
+}
+
 /// Mount a single-layer floating Liquid Glass surface with outside shadow and zero resting hairline edge.
 /// Defaults to theme-adaptive `glass_control_shadow()` when neither `shadow_by` nor `shadow` is provided.
 fn lg_apply_glass_surface(
