@@ -28,7 +28,7 @@ test "compact slots: pack_i32_pair round-trips every pair of edge values, halves
 }
 
 test "compact slots: every NodeSlot field reads back alone" {
-  let id = alloc_node(flag_mutable | flag_dirty, kind_computed, None, -1, None)
+  let id = alloc_node(flag_mutable | flag_dirty, kind_computed, -1, no_update_fn)
   let s = g.nodes[id]
   let gen = s.gen()
   cs_check(s.alive() && s.kind() == kind_computed && s.flags() == (flag_mutable | flag_dirty), "made as asked")
@@ -68,7 +68,7 @@ test "compact slots: every NodeSlot field reads back alone" {
   cs_check(!s.holds() && !s.broadcast() && s.watch_id() == -1 && s.deps() == -1 && s.subs_tail() == -1,
     "free clears the rest")
   // (made again on the same slot: a new gen, nothing of the old one left)
-  let again = alloc_node(flag_none, kind_watch, None, 5, None)
+  let again = alloc_node(flag_none, kind_watch, 5, no_update_fn)
   cs_check(again == id, "the freed slot is made again")
   cs_check(s.gen() == gen + 1 && s.alive() && s.kind() == kind_watch && s.watch_id() == 5, "made again anew")
   cs_check(s.deps() == -1 && s.deps_tail() == -1 && s.subs() == -1 && s.subs_tail() == -1 && s.flags() == flag_none,
@@ -256,5 +256,91 @@ test "compact slots: WatchSlot gen, stale, gone and resting read back alone" {
   o.set_stale(true)
   o.set_resting(false)
   cs_check(o.stale() && !o.gone() && !o.resting() && o.gen() == gen, "stale alone")
+  cs_check(!o.has_marked() && physical_equal(o.marked, no_node_cb), "made with nothing marked")
+  w.on_marked(fn() { () })
+  cs_check(o.has_marked() && !physical_equal(o.marked, no_node_cb) && o.stale() && o.gen() == gen, "has_marked alone")
+  o.gen_flags = o.gen_flags & bit_not64(watch_has_marked)
+  cs_check(!o.has_marked() && o.stale() && !o.gone() && o.gen() == gen, "has_marked cleared alone")
+  w.on_marked(fn() { () })
   w.stop()
+  cs_check(!o.has_marked() && physical_equal(o.marked, no_node_cb) && o.gone(), "stopped: nothing marked")
+  let w2 = watch(fn() { () })
+  cs_check(w2.watch_id == w.watch_id && !o.has_marked() && !o.gone(), "made again with nothing marked")
+  w2.stop()
+}
+
+fn cs_holds(st : SignalState[Int]) -> Bool {
+  (st.meta & signal_holds) != 0L
+}
+
+fn cs_broadcast(st : SignalState[Int]) -> Bool {
+  (st.meta & signal_broadcast) != 0L
+}
+
+test "compact slots: NodeSlot 7 fields (80 B), WatchSlot 6 (80 B), SignalState 5 (64 B), no Option boxed in them" {
+  // (spelled out whole: a field added or taken away fails to build here, as it moves the slab)
+  let n = NodeSlot::{
+    gen_watch: 1L,
+    deps_pair: -1L,
+    subs_pair: -1L,
+    meta: node_meta(flag_none, kind_scope),
+    update_fn: no_update_fn,
+    cleanup: no_node_cb,
+    on_dispose: no_node_cb,
+  }
+  cs_check(n.alive() && n.kind() == kind_scope && physical_equal(n.update_fn, no_update_fn), "a NodeSlot of 7")
+  let w = WatchSlot::{
+    gen_flags: 1L,
+    changed: no_node_cb,
+    marked: no_node_cb,
+    marked_by: "",
+    set_by: no_watch_set_by,
+    ctx_enter: ctx_no_enter,
+  }
+  cs_check(w.gen() == 1 && physical_equal(w.changed, w.marked), "a WatchSlot of 6")
+  let s : SignalState[Int] = SignalState::{
+    current: 1,
+    pending: 1,
+    same: never_same,
+    meta: 0xFFFFFFFFL,
+    on_unwatched_cb: no_node_cb,
+  }
+  cs_check(s.meta.to_int() == -1 && !cs_holds(s) && !cs_broadcast(s), "a SignalState of 5")
+  // (what a new signal, a followed one and a freed node hold: the shared sentinels, never a box)
+  let sig = signal(0)
+  cs_check(sig.state.meta.to_int() == -1 && physical_equal(sig.state.on_unwatched_cb, no_node_cb), "a new signal")
+  let stop = effect(fn() -> Unit { sig.get() |> ignore })
+  let id = sig.state.meta.to_int()
+  let slot = g.nodes[id]
+  cs_check(physical_equal(slot.cleanup, no_node_cb) && physical_equal(slot.on_dispose, no_node_cb), "followed")
+  cs_check(!physical_equal(slot.update_fn, no_update_fn), "followed: its one update closure")
+  stop()
+  cs_check(!slot.alive() && physical_equal(slot.update_fn, no_update_fn) && physical_equal(slot.cleanup, no_node_cb),
+    "freed: nothing kept")
+}
+
+test "compact slots: SignalState node_id, holds and broadcast read back alone" {
+  let s = signal(0)
+  let st = s.state
+  cs_check(st.meta.to_int() == -1 && !cs_holds(st) && !cs_broadcast(st), "made with no node")
+  for v in cs_values {
+    st.meta = pack_set_lo(st.meta, v)
+    cs_check(st.meta.to_int() == v && !cs_holds(st) && !cs_broadcast(st), "node_id \{v} alone")
+    st.meta = signal_meta_set_flag(st.meta, signal_holds, true)
+    cs_check(st.meta.to_int() == v && cs_holds(st) && !cs_broadcast(st), "holds leaves node_id \{v} alone")
+    st.meta = signal_meta_set_flag(st.meta, signal_broadcast, true)
+    cs_check(st.meta.to_int() == v && cs_holds(st) && cs_broadcast(st), "broadcast leaves node_id \{v} alone")
+    st.meta = signal_meta_set_flag(st.meta, signal_holds, false)
+    cs_check(st.meta.to_int() == v && !cs_holds(st) && cs_broadcast(st), "holds cleared alone")
+    st.meta = signal_meta_set_flag(st.meta, signal_broadcast, false)
+    cs_check(st.meta.to_int() == v && !cs_holds(st) && !cs_broadcast(st), "broadcast cleared alone")
+  }
+  st.meta = pack_set_lo(st.meta, -1)
+  st.meta = signal_meta_set_flag(st.meta, signal_holds, true)
+  st.meta = pack_set_lo(st.meta, 2147483647)
+  st.meta = pack_set_lo(st.meta, -1)
+  cs_check(st.meta.to_int() == -1 && cs_holds(st), "back to -1, holds kept")
+  st.meta = signal_meta_set_flag(st.meta, signal_holds, false)
+  let b = broadcast_signal(0)
+  cs_check(cs_broadcast(b.state) && !cs_holds(b.state) && b.state.meta.to_int() == -1, "broadcast_signal")
 }

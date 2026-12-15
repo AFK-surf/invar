@@ -1,0 +1,238 @@
+// What runs, and in what order, around the callbacks a node keeps: an effect's first run, its runs again and its
+// cleanups (with and without a reactive context entered), cleanups and child effects let go of in reverse, an effect
+// stopped from inside its own run, a signal or computed let go of as nobody follows it any more, and a watch's
+// `changed` / `marked`.
+
+fn scb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn scb_join(xs : Array[String]) -> String {
+  let mut out = ""
+  for x in xs {
+    out = out + "[" + x + "]"
+  }
+  out
+}
+
+/// Run `f` with one reactive context hook that logs its enters and leaves into `log`, then put the hooks back.
+fn scb_with_ctx(log : Array[String], f : () -> Unit) -> Unit {
+  let saved_hooks = reactive_context_hooks.copy()
+  reactive_context_hooks.clear()
+  reset_reactive_context_cache()
+  let leave = fn() -> Unit { log.push("leave") }
+  let enter = fn() -> (() -> Unit) {
+    log.push("enter")
+    leave
+  }
+  register_reactive_context(fn() { enter })
+  f()
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  reset_reactive_context_cache()
+}
+
+test "slot callbacks: effect_cleanup runs, runs again and cleans up in order" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let stop = effect_cleanup(fn() {
+    let v = s.get()
+    log.push("run \{v}")
+    fn() { log.push("clean \{v}") }
+  })
+  scb_check(log == ["run 0"], "first run: \{scb_join(log)}")
+  s.set(1)
+  scb_check(log == ["run 0", "clean 0", "run 1"], "cleaned up before it runs again: \{scb_join(log)}")
+  s.set(1)
+  scb_check(log.length() == 3, "the same value runs nothing")
+  stop()
+  scb_check(log == ["run 0", "clean 0", "run 1", "clean 1"], "cleaned up as it stops: \{scb_join(log)}")
+  stop()
+  s.set(2)
+  scb_check(log.length() == 4, "stopped: nothing more")
+}
+
+test "slot callbacks: a plain effect keeps no cleanup, its on_cleanup and children go in reverse" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let stop = effect(fn() {
+    let v = s.get()
+    log.push("run \{v}")
+    on_cleanup(fn() { log.push("a \{v}") })
+    effect(fn() {
+      log.push("child \{v}")
+      on_cleanup(fn() { log.push("child clean \{v}") })
+    })
+    |> ignore
+    on_cleanup(fn() { log.push("b \{v}") })
+  })
+  scb_check(log == ["run 0", "child 0"], "first run: \{scb_join(log)}")
+  log.clear()
+  s.set(1)
+  scb_check(log == ["b 0", "child clean 0", "a 0", "run 1", "child 1"], "let go of in reverse, then again: \{scb_join(log)}")
+  log.clear()
+  stop()
+  scb_check(log == ["b 1", "child clean 1", "a 1"], "stopped in reverse: \{scb_join(log)}")
+}
+
+test "slot callbacks: the context is entered around a run again and a cleanup, not the first run" {
+  let log : Array[String] = []
+  scb_with_ctx(log, fn() {
+    let s = signal(0)
+    let stop = effect_cleanup(fn() {
+      let v = s.get()
+      log.push("run \{v}")
+      fn() { log.push("clean \{v}") }
+    })
+    let plain = effect(fn() { log.push("plain \{s.get()}") })
+    scb_check(log == ["run 0", "plain 0"], "first runs, nothing entered: \{scb_join(log)}")
+    log.clear()
+    s.set(1)
+    scb_check(
+      log == ["enter", "clean 0", "leave", "enter", "run 1", "leave", "enter", "plain 1", "leave"],
+      "entered around the cleanup and each run again: \{scb_join(log)}",
+    )
+    log.clear()
+    stop()
+    plain()
+    scb_check(log == ["enter", "clean 1", "leave"], "entered around the cleanup as it stops: \{scb_join(log)}")
+  })
+}
+
+test "slot callbacks: an effect stopped from inside its own run cleans up once, after the run" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let stops : Array[() -> Unit] = []
+  stops.push(effect_cleanup(fn() {
+    let v = s.get()
+    log.push("run \{v}")
+    if v == 1 {
+      stops[0]()
+      log.push("stopped")
+    }
+    fn() { log.push("clean \{v}") }
+  }))
+  s.set(1)
+  scb_check(log == ["run 0", "clean 0", "run 1", "stopped", "clean 1"], "stopped mid-run: \{scb_join(log)}")
+  s.set(2)
+  scb_check(log.length() == 5, "nothing more")
+}
+
+test "slot callbacks: an effect stopped by another as both run again cleans up once" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let stops : Array[() -> Unit] = []
+  let first = effect_cleanup(fn() {
+    log.push("run \{s.get()}")
+    on_cleanup(fn() { log.push("on_cleanup") })
+    fn() { log.push("clean") }
+  })
+  stops.push(first)
+  // (both follow s: the first runs again, then the second stops it, its cleanups run once more)
+  let outer = effect(fn() {
+    if s.get() == 1 {
+      stops[0]()
+      log.push("outer stopped it")
+    }
+  })
+  s.set(1)
+  scb_check(
+    log == ["run 0", "on_cleanup", "clean", "run 1", "on_cleanup", "clean", "outer stopped it"],
+    "\{scb_join(log)}",
+  )
+  s.set(2)
+  scb_check(log.length() == 7, "stopped: nothing more")
+  outer()
+}
+
+test "slot callbacks: a signal let go of as nobody follows it takes what was set" {
+  let s = signal(1)
+  let seen : Array[Int] = []
+  let stops : Array[() -> Unit] = []
+  stops.push(effect(fn() { seen.push(s.get()) }))
+  let nid = s.state.meta.to_int()
+  scb_check(nid >= 0 && g.nodes[nid].alive(), "followed: a node")
+  let before = live_node_count()
+  batch(fn() {
+    s.set(7)
+    // (set, then let go of before it is read: what was set is what it holds)
+    stops[0]()
+  })
+  scb_check(s.state.meta.to_int() == -1 && !g.nodes[nid].alive(), "its node let go of")
+  scb_check(live_node_count() < before, "freed")
+  scb_check(physical_equal(g.nodes[nid].update_fn, no_update_fn), "nothing kept in the freed slot")
+  scb_check(s.state.current == 7 && s.state.pending == 7 && s.get() == 7, "took what was set")
+  scb_check(seen == [1], "not run once stopped")
+  // (followed again: a node anew, set and read through it)
+  let again = effect(fn() { seen.push(s.get()) })
+  s.set(8)
+  scb_check(seen == [1, 7, 8], "followed again: \{seen.length()}")
+  again()
+  scb_check(s.state.meta.to_int() == -1, "let go of again")
+}
+
+test "slot callbacks: on_unwatched runs as a held signal is let go of, once" {
+  let s = signal(1)
+  let log : Array[String] = []
+  s.on_unwatched(fn() { log.push("unwatched") })
+  let stop = effect(fn() { s.get() |> ignore })
+  scb_check(log.is_empty(), "followed")
+  stop()
+  scb_check(log == ["unwatched"], "let go of: \{scb_join(log)}")
+  let stop2 = effect(fn() { s.get() |> ignore })
+  stop2()
+  scb_check(log == ["unwatched", "unwatched"], "each time: \{scb_join(log)}")
+}
+
+test "slot callbacks: a computed let go of keeps a clean value, a retired one forgets it" {
+  let src = signal(2)
+  let c = computed(fn(_) { src.get() * 10 })
+  let stop = effect(fn() { c.get() |> ignore })
+  let id = c.state.node_id
+  scb_check(id >= 0, "followed: a node")
+  stop()
+  scb_check(c.state.node_id == -1 && !g.nodes[id].alive(), "let go of")
+  scb_check(c.state.cached_clean == false || c.state.value == Some(20), "clean as it went")
+  scb_check(c.get() == 20, "reads its value")
+  src.set(3)
+  scb_check(c.get() == 30, "reads anew once its source changed")
+  // (retired by its owner: forgets it was clean and its context)
+  let held : Array[Computed[Int]] = []
+  let log : Array[String] = []
+  scb_with_ctx(log, fn() {
+    let scope_stop = effect_scope(fn() {
+      let d = computed(fn(_) { src.get() + 1 })
+      held.push(d)
+      effect(fn() { held[0].get() |> ignore }) |> ignore
+    })
+    let d = held[0]
+    scb_check(!physical_equal(d.state.ctx_enter, ctx_no_enter), "a context captured")
+    let did = d.state.node_id
+    scope_stop()
+    scb_check(d.state.retired && d.state.node_id == -1 && !d.state.cached_clean, "retired and let go of")
+    scb_check(physical_equal(d.state.ctx_enter, ctx_no_enter), "its context let go of")
+    scb_check(!g.nodes[did].alive(), "its node freed")
+  })
+}
+
+test "slot callbacks: watch changed and marked run while it follows, nothing kept once stopped" {
+  let s = signal(0)
+  let log : Array[String] = []
+  let w = watch(fn() { log.push("changed") })
+  w.on_marked(fn() { log.push("marked") })
+  w.read(fn() { s.get() }) |> ignore
+  s.set(1)
+  scb_check(log.contains("changed") && log.contains("marked"), "told: \{scb_join(log)}")
+  let o = g.watches[w.watch_id]
+  w.stop()
+  scb_check(physical_equal(o.changed, no_node_cb) && physical_equal(o.marked, no_node_cb), "callbacks let go of")
+  scb_check(physical_equal(o.ctx_enter, ctx_no_enter), "context let go of")
+  log.clear()
+  s.set(2)
+  w.on_marked(fn() { log.push("late") })
+  scb_check(log.is_empty() && physical_equal(o.marked, no_node_cb), "stopped: nothing runs or is kept")
+}

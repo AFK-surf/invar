@@ -39,7 +39,16 @@ pub struct ReactiveNode {
 
 // Each slot field takes 8 B, so pairs of `Int` share one `Int64` (`pack_i32_pair`: lo in the low 32 bits, hi in the
 // high 32, both sign-safe for the `-1` "none" index) and the small flags of a node share one: `LinkSlot` is 5 fields
-// (64 B slab), `NodeSlot` 9 (96 B), `WatchSlot` 6 (80 B).
+// (64 B slab), `NodeSlot` 7 (80 B), `WatchSlot` 6 (80 B). Callbacks in a slot are bare closures with a shared no-op
+// sentinel for "none" (`no_node_cb`, `no_update_fn`), told apart by `physical_equal`: an `Option` of a closure is a
+// 40 B box each time one is stored.
+
+/// The "none" of a slot's `() -> Unit` callbacks (`NodeSlot::cleanup` / `on_dispose`, `WatchSlot::changed` / `marked`,
+/// `SignalState::on_unwatched_cb`): never called as a callback, told apart by `physical_equal`.
+let no_node_cb : () -> Unit = fn() -> Unit { () }
+
+/// The "none" of `NodeSlot::update_fn` (a scope, a watch, a trigger): told apart by `physical_equal`.
+let no_update_fn : (Int) -> Bool = fn(_nid : Int) -> Bool { false }
 
 fn pack_i32_pair(lo : Int, hi : Int) -> Int64 {
   (hi.to_int64() << 32) | (lo.to_int64() & 0xFFFFFFFFL)
@@ -138,11 +147,13 @@ struct NodeSlot {
   mut deps_pair : Int64 // lo: deps, hi: deps_tail
   mut subs_pair : Int64 // lo: subs, hi: subs_tail
   mut meta : Int64
-  mut effect_fn : Option[() -> Option[() -> Unit]]
-  mut update_fn : Option[(Int) -> Bool]
-  mut cleanup : Option[() -> Unit]
-  mut on_dispose : Option[() -> Unit]
-  mut on_free : Option[() -> Unit]
+  // (`no_update_fn` where none: a signal or computed brings itself up to date with `update_fn(id)` and, let go of
+  // (`release_node_slot`), forgets its node with `update_fn(-1 - id)`; an effect runs again with `update_fn(id)`)
+  mut update_fn : (Int) -> Bool
+  // (`no_node_cb` where none)
+  mut cleanup : () -> Unit
+  // (`no_node_cb` where none)
+  mut on_dispose : () -> Unit
 }
 
 fn node_meta(flags : Int, kind : Int) -> Int64 {
@@ -240,15 +251,18 @@ fn NodeSlot::alive(self : NodeSlot) -> Bool {
   (self.meta & meta_alive) != 0L
 }
 
-// `WatchSlot::gen_flags`: gen in the low 32 bits, then stale, gone and resting.
+// `WatchSlot::gen_flags`: gen in the low 32 bits, then stale, gone, resting and has_marked.
 let watch_stale : Int64 = 0x100000000L
 let watch_gone : Int64 = 0x200000000L
 let watch_resting : Int64 = 0x400000000L
+let watch_has_marked : Int64 = 0x800000000L
 
 struct WatchSlot {
   mut gen_flags : Int64
-  mut changed : Option[() -> Unit]
-  mut marked : Option[() -> Unit]
+  // (`no_node_cb` once gone: `changed` is set while not `gone()`, `marked` while `has_marked()`, so a hot check of
+  // either reads a bit, never the closure)
+  mut changed : () -> Unit
+  mut marked : () -> Unit
   mut marked_by : String
   // (shares `no_watch_set_by` until a cause is first written to it)
   mut set_by : Array[String]
@@ -277,6 +291,10 @@ fn WatchSlot::gone(self : WatchSlot) -> Bool {
 
 fn WatchSlot::set_gone(self : WatchSlot, v : Bool) -> Unit {
   self.gen_flags = if v { self.gen_flags | watch_gone } else { self.gen_flags & bit_not64(watch_gone) }
+}
+
+fn WatchSlot::has_marked(self : WatchSlot) -> Bool {
+  (self.gen_flags & watch_has_marked) != 0L
 }
 
 fn WatchSlot::resting(self : WatchSlot) -> Bool {
@@ -449,13 +467,7 @@ pub fn live_link_count() -> Int {
   g.live_links
 }
 
-fn alloc_node(
-  flags : Int,
-  kind : Int,
-  effect_fn : Option[() -> Option[() -> Unit]],
-  watch_id : Int,
-  update_fn : Option[(Int) -> Bool],
-) -> Int {
+fn alloc_node(flags : Int, kind : Int, watch_id : Int, update_fn : (Int) -> Bool) -> Int {
   g.live_nodes += 1
   match g.free_nodes.pop() {
     Some(id) => {
@@ -464,11 +476,9 @@ fn alloc_node(
       s.deps_pair = -1L
       s.subs_pair = -1L
       s.meta = node_meta(flags, kind)
-      s.effect_fn = effect_fn
       s.update_fn = update_fn
-      s.cleanup = None
-      s.on_dispose = None
-      s.on_free = None
+      s.cleanup = no_node_cb
+      s.on_dispose = no_node_cb
       id
     }
     None => {
@@ -478,11 +488,9 @@ fn alloc_node(
         deps_pair: -1L,
         subs_pair: -1L,
         meta: node_meta(flags, kind),
-        effect_fn,
         update_fn,
-        cleanup: None,
-        on_dispose: None,
-        on_free: None,
+        cleanup: no_node_cb,
+        on_dispose: no_node_cb,
       })
       id
     }
@@ -499,11 +507,9 @@ fn free_node(id : Int) -> Unit {
   s.deps_pair = -1L
   s.subs_pair = -1L
   s.gen_watch = pack_set_hi(s.gen_watch, -1)
-  s.effect_fn = None
-  s.update_fn = None
-  s.cleanup = None
-  s.on_dispose = None
-  s.on_free = None
+  s.update_fn = no_update_fn
+  s.cleanup = no_node_cb
+  s.on_dispose = no_node_cb
   g.live_nodes -= 1
   g.free_nodes.push(id)
 }
@@ -513,11 +519,11 @@ fn release_node_slot(id : Int, expected_gen : Int) -> Unit {
   if !s.alive() || s.gen() != expected_gen || (s.kind() != kind_signal && s.kind() != kind_computed) || s.subs() >= 0 || s.deps() >= 0 {
     return
   }
-  let on_free = s.on_free
-  s.on_free = None
-  match on_free {
-    Some(f) => f()
-    None => ()
+  // (taken off first, as it is run once: a signal or computed forgets its node with `update_fn(-1 - id)`)
+  let upd = s.update_fn
+  s.update_fn = no_update_fn
+  if !physical_equal(upd, no_update_fn) {
+    upd(-1 - id) |> ignore
   }
   free_node(id)
 }
