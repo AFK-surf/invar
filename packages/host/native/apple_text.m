@@ -2034,23 +2034,15 @@ static CGColorSpaceRef device_rgb_cs(void) {
   return cs;
 }
 
-// Whether words are drawn with the Mac's font smoothing (draw_cluster_with_attrs): the system's way, unless its user
-// turned it off (AppleFontSmoothing 0) or MBUI_FONT_SMOOTHING=0 asks for the bare cover; never on iOS.
+// Whether words are drawn with the Mac's font smoothing (draw_cluster_with_attrs, mb_host_ref_begin): only where
+// MBUI_FONT_SMOOTHING asks for it (any value but "0"); never on iOS. Smoothed (black on white, 255 - red), every stem
+// of every face and weight was widened about a fifth, dark words on light and light on dark alike: words drew heavier
+// than asked. Bare, dark words are given their weight back in the shader instead (apple_render.m mb_text_dark_gamma).
+// Read where asked (no state kept): the words' atlas and its reference drawing agree.
 static bool mac_smooths_fonts(void) {
 #if TARGET_OS_OSX
-  static bool on;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    const char *env = getenv("MBUI_FONT_SMOOTHING");
-    if (env && *env) {
-      on = strcmp(env, "0") != 0;
-    } else {
-      Boolean set = false;
-      CFIndex v = CFPreferencesGetAppIntegerValue(CFSTR("AppleFontSmoothing"), kCFPreferencesAnyApplication, &set);
-      on = !set || v != 0;
-    }
-  });
-  return on;
+  const char *env = getenv("MBUI_FONT_SMOOTHING");
+  return env && *env && strcmp(env, "0") != 0;
 #else
   return false;
 #endif
@@ -2124,10 +2116,10 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   uint8_t *px = calloc(bpr * ph, 1);
   CGContextRef ctx =
       CGBitmapContextCreate(px, pw, ph, 8, bpr, device_rgb_cs(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-  // On the Mac, words are drawn as AppKit, Safari and Chrome draw them there: with the system's font smoothing (its
-  // stems widened, about a fifth more ink, for dark words on light and light on dark alike, macOS 27), unless its
-  // user turned that off. Its cover is taken as black words on white, (255 - red). iOS smooths no fonts: the cover is
-  // the words' own, drawn in white on nothing.
+  // The cover is the words' own, drawn in white on nothing: the shader gives dark words their weight (apple_render.m
+  // mb_text_dark_gamma), light words on dark drawn with it as it is. Smoothed (MBUI_FONT_SMOOTHING=1 on the Mac), the
+  // system's font smoothing widens every stem, about a fifth more ink for dark words on light and light on dark alike
+  // (macOS 27): its cover taken as black words on white, (255 - red).
   CGContextScaleCTM(ctx, sc, sc);
   if (smooth) {
     CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);

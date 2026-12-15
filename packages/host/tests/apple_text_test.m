@@ -2197,15 +2197,23 @@ static void han_weight(void) {
   if (failed == f0) printf("han_weight: ok\n");
 }
 
-// On the Mac a glyph's cover is drawn with the system's font smoothing (its stems widened as AppKit draws them): more
-// ink than its bare cover, the same picture drawn again, none of it at the bitmap's edge (the pixel of room around it
-// holds); a color glyph as before.
+// A glyph's cover is its bare outline's by default (no font smoothing: smoothed, every stem of every face and weight
+// was widened about a fifth, words drawn heavier than asked), to the byte as drawn in white on nothing; on the Mac
+// MBUI_FONT_SMOOTHING=1 (any value but "0") draws it with the system's font smoothing (its stems widened as AppKit
+// draws them): more ink than its bare cover, the same picture drawn again, none of it at the bitmap's edge (the pixel
+// of room around it holds); a color glyph as before. Asked where drawn: no state kept between.
 static void smoothed_cover(void) {
   int f0 = failed;
-  if (!mac_smooths_fonts()) {
-    printf("smoothed_cover: skipped (smoothing off)\n");
-    return;
-  }
+  const char *was_env = getenv("MBUI_FONT_SMOOTHING");
+  char *was = was_env ? strdup(was_env) : NULL;
+  unsetenv("MBUI_FONT_SMOOTHING");
+  CHECK(!mac_smooths_fonts(), "smoothing on by default");
+  setenv("MBUI_FONT_SMOOTHING", "0", 1);
+  CHECK(!mac_smooths_fonts(), "smoothing on with MBUI_FONT_SMOOTHING=0");
+  setenv("MBUI_FONT_SMOOTHING", "", 1);
+  CHECK(!mac_smooths_fonts(), "smoothing on with MBUI_FONT_SMOOTHING empty");
+  setenv("MBUI_FONT_SMOOTHING", "1", 1);
+  CHECK(mac_smooths_fonts(), "smoothing off with MBUI_FONT_SMOOTHING=1");
   static const double sizes[4] = {11, 15, 28, 64};
   for (int q = 0; q < 8; q++)
   for (int k = 0; k < 3; k++) {
@@ -2245,6 +2253,14 @@ static void smoothed_cover(void) {
       free(raw);
       CHECK(ink > bare * 1.02 && ink < bare * 1.6, "%s %g/%d at %gx: ink %.1f, bare %.1f", c.UTF8String, size, weight,
             sc, ink, bare);
+      // (by default: the bare cover itself, placed as it is with its own pixel of room)
+      unsetenv("MBUI_FONT_SMOOTHING");
+      MBDrawn *plain = draw_cluster(c, f, 0, 0, 0, sc);
+      setenv("MBUI_FONT_SMOOTHING", "1", 1);
+      double plain_ink = 0;
+      for (int i = 0; plain.px && i < plain.pw * plain.ph; i++) plain_ink += plain.px[i] / 255.0;
+      CHECK(plain.px && !plain.color && fabs(plain_ink - bare) < 1e-6, "%s %g/%d at %gx: default ink %.1f, bare %.1f",
+            c.UTF8String, size, weight, sc, plain_ink, bare);
       CHECK(edge == 0, "%s %g/%d at %gx: %.2f of ink at the bitmap's edge", c.UTF8String, size, weight, sc, edge);
       if (getenv("MB_TEST_SMOOTH_VERBOSE"))
         printf("  %s %g/%d @%gx ink/bare %.3f\n", c.UTF8String, size, weight, sc, ink / bare);
@@ -2252,6 +2268,10 @@ static void smoothed_cover(void) {
   }
   MBDrawn *e = draw_cluster(@"😀", font_for(15, 400, 0), 0, 0, 0, 2);
   CHECK(e.color, "emoji not drawn in color");
+  // (as the run was asked: the tests after drawn that way)
+  if (was) setenv("MBUI_FONT_SMOOTHING", was, 1);
+  else unsetenv("MBUI_FONT_SMOOTHING");
+  free(was);
   if (failed == f0) printf("smoothed_cover: ok\n");
 }
 

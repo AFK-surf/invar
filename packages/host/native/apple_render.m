@@ -572,7 +572,8 @@ static NSString *shader_src = @
 "// (from its top: 0 at x, whole y below it; from its foot: 0 at z, whole w above it; none where y, w are 0), fadex\n"
 "// the same across (from its left, from its right)\n"
 "struct Inst { float4 rect; float4 p; float4 color; float4 c2; float4 clip; float4 pad; float4 rc; float4 rs; float4 rot; float4 rr; float4 oclip; float4 orc; float4 ors; float4 fade; float4 fadex; float4 rclip; };\n"
-"struct U { float2 vp; float scale; float pad; float2 origin; float2 _pad2; };\n"
+"// (text_gamma: mb_text_cov's exponent for dark words, mb_text_dark_gamma below; 1 leaves every cover bare)\n"
+"struct U { float2 vp; float scale; float text_gamma; float2 origin; float2 _pad2; };\n"
 "// glass: where a point's backdrop is in the blurred copy (uv = p * map.xy + map.zw, kept in uvc), a liquid group's\n"
 "// bounds, shapes and corners, how many (misc.x); misc.y 1 where what it copied of a native view's hole is let through\n"
 "// (glass_through)\n"
@@ -585,6 +586,15 @@ static NSString *shader_src = @
 "}\n"
 "static float3 backdrop(texture2d<float> bd, constant G& g, float2 p) { return backdrop4(bd, g, p).rgb; }\n"
 "static float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
+"// A glyph's cover of the words' atlas (bare: no font smoothing) as drawn in `rgb`: dark words (luma to 0.35) raised to\n"
+"// `g` (< 1: its edge's partial pixels fuller, Skia's mask gamma for dark on light), eased to the bare cover by luma\n"
+"// 0.65, light words on dark drawn with it as it is; a pixel it does not cover, or covers whole, as it is. fmain and\n"
+"// ffast_ui both take it from here, so a glyph drawn by either is the same to the byte.\n"
+"static float mb_text_cov(float ta, float3 rgb, float g) {\n"
+"  if (g <= 0.0 || g == 1.0 || ta <= 0.0 || ta >= 1.0) return ta;\n"
+"  float k = mix(g, 1.0, smoothstep(0.35, 0.65, luma(rgb)));\n"
+"  return k == 1.0 ? ta : pow(ta, k);\n"
+"}\n"
 "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
 "static float mb_backdrop_luma_rect(texture2d<float> bd, constant G& g, float2 c, float2 h, float hole_y) {\n"
 "  float sum = 0.0;\n"
@@ -1340,7 +1350,8 @@ MB_CORNER_SL
 "      float4 c0 = float4(col.rgb * col.a, col.a);\n"
 "      float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
 "      float4 cm = mix(c0, c1, gt);\n"
-"      return (cm * t.a) * cover;\n"
+"      float ta = colour ? t.a : mb_text_cov(t.a, cm.rgb / max(cm.a, 1e-4), u.text_gamma);\n"
+"      return (cm * ta) * cover;\n"
 "    }\n"
 "    if (kind == 11 && I.pad.w == 0.0 && (I.pad.y != 0.0 || I.pad.z != 0.0)) {\n"
 "      float2 guv = (p - I.rect.xy) / max(I.rect.zw, float2(1e-6));\n"
@@ -1351,7 +1362,12 @@ MB_CORNER_SL
 "      gf.rgb = clamp(gf.rgb + float3(mb_dither(p * u.scale) * gf.a / 255.0), float3(0.0), float3(gf.a));\n"
 "      return (gf * t.a) * cover;\n"
 "    }\n"
-"    if (kind == 1 || kind == 7 || kind == 11) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
+"    if (kind == 1 || kind == 7) {\n"
+"      float ta = colour ? t.a : mb_text_cov(t.a, col.rgb, u.text_gamma);\n"
+"      return (float4(col.rgb, 1.0) * (ta * col.a)) * cover;\n"
+"    }\n"
+"    // (a shape's or halo's mask: its cover as it is)\n"
+"    if (kind == 11) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
 "    return (t * col.a) * cover;\n"
 "  }\n"
 "  if (kind == 6) {\n"
@@ -2521,7 +2537,7 @@ MB_CORNER_SL
 "    bool exact = max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
 "    float2 tex = exact ? floor(p * u.scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
-"    float ta = atlas.sample(s, uv / side, uint(layer)).r;\n"
+"    float ta = mb_text_cov(atlas.sample(s, uv / side, uint(layer)).r, col.rgb, u.text_gamma);\n"
 "    return float4(col.rgb, 1.0) * (ta * col.a);\n"
 "  }\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
@@ -5927,6 +5943,20 @@ static inline void enc_tex1(MBEncState *s, id<MTLTexture> want) {
   MB_TEST_COUNT(mb_test_enc_tex1_sets);
 }
 
+// The exponent a dark glyph's partial cover is raised to (fmain, ffast_ui: mb_text_cov), as Skia's mask gamma does
+// for dark words on light: its edge pixels a little fuller, none it does not cover; eased to 1 from luma 0.35 to 0.65,
+// so light words on dark are drawn with their bare cover. 1 where the cover is smoothed already (MBUI_FONT_SMOOTHING
+// set to anything but "0", as apple_text.m's mac_smooths_fonts), and on iOS.
+#define MB_TEXT_DARK_GAMMA 0.88f
+static inline float mb_text_dark_gamma(void) {
+#if TARGET_OS_OSX
+  const char *env = getenv("MBUI_FONT_SMOOTHING");
+  return env && *env && strcmp(env, "0") != 0 ? 1.0f : MB_TEXT_DARK_GAMMA;
+#else
+  return 1.0f;
+#endif
+}
+
 static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderPipelineState> p,
                                                  id<MTLBuffer> buf, int clear, double r, double g, double b, double alpha,
                                                  float ox, float oy, float vp_w, float vp_h, int use_sc, int vpw, int vph,
@@ -5942,8 +5972,9 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
     [enc setViewport:(MTLViewport){0, 0, (double)vpw, (double)vph, 0, 1}];
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
   }
-  struct { float vp[2]; float scale; float pad; float origin[2]; float pad2[2]; } u = {
-    {vp_w, vp_h}, (float)at_scale, 0.0f, {ox, oy}, {0, 0}};
+  // (text_gamma: dark words' cover's exponent, mb_text_cov)
+  struct { float vp[2]; float scale; float text_gamma; float origin[2]; float pad2[2]; } u = {
+    {vp_w, vp_h}, (float)at_scale, mb_text_dark_gamma(), {ox, oy}, {0, 0}};
   [enc setRenderPipelineState:p];
   [enc setVertexBuffer:buf offset:0 atIndex:0];
   [enc setVertexBytes:&u length:sizeof(u) atIndex:1];

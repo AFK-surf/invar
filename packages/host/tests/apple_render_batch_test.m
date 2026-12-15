@@ -2760,6 +2760,209 @@ static void test_fast_ui_coalesce_parity(void) {
   printf("apple_render_batch_test: fast_ui_coalesce_parity %s\n", failed == f0 ? "ok" : "FAILED");
 }
 
+// Words' glyphs on the Mac drawn from their bare cover (apple_render.m mb_text_dark_gamma, the shader's mb_text_cov): a dark
+// glyph's partial texels raised to MB_TEXT_DARK_GAMMA, its empty ones and full ones as they are; a light glyph on dark
+// (luma 0.65 and over) to the byte as with no exponent (MBUI_FONT_SMOOTHING=1: the cover smoothed already, 1); the
+// light pipeline (ffast_ui) to the byte as fmain; a colour glyph and a shape's mask (kind 11) left as they are; words
+// in a dark gradient fuller too, in a light one not; a mid grey (luma 0.5) halfway along the ease; a gradient from a
+// dark half-clear ink to a light whole one fuller at its dark end alone; words inked by what is under them (kind 7) as
+// kind 1. The run's own MBUI_FONT_SMOOTHING put back after.
+static uint8_t *tg_frame(const Scene *s, int smoothing, int plain) {
+  if (smoothing) setenv("MBUI_FONT_SMOOTHING", "1", 1);
+  else unsetenv("MBUI_FONT_SMOOTHING");
+  MBDirty whole = {.told = 1, .whole = 1};
+  return enc_frame(s, off_target, 0, &whole, plain, NULL);
+}
+
+// a glyph's partial texels (its cell's every cover, tg_cell) against pow(c, k) of the bare cover, ink fg on bg:
+// how many drawn fuller than bare, how many off by more than 1.5/255, how many empty or full ones changed
+static void tg_ramp(const uint8_t *fast, const uint8_t *bare, int tw, int gx, int gy, double fg, double bg, double k,
+                    int *fuller, int *off, int *moved) {
+  *fuller = *off = *moved = 0;
+  for (int y = 0; y < 16; y++)
+    for (int x = 0; x < 16; x++) {
+      int v = y * 16 + x;
+      int a = fast[((size_t)(gy + y) * tw + gx + x) * 4 + 1], b = bare[((size_t)(gy + y) * tw + gx + x) * 4 + 1];
+      double c = pow(v / 255.0, k), want = (fg * c + bg * (1.0 - c)) * 255.0;
+      if (v == 0 || v == 255) {
+        if (a != b) (*moved)++;
+      } else if (a < b) {
+        (*fuller)++;
+      }
+      if (fabs(a - want) > 1.5) (*off)++;
+    }
+}
+
+static void test_text_polarity_gamma(void) {
+  int f0 = failed;
+  const double W = 96.0, H = 32.0, sc = 2.0;
+  const int side = 256;
+  int saved_no_glass = at_frame_no_glass, saved_no_veil = at_frame_no_veil;
+  id<MTLTexture> saved_atlas = atlas, saved_catlas = catlas;
+  const char *was_env = getenv("MBUI_FONT_SMOOTHING");
+  char *was = was_env ? strdup(was_env) : NULL;
+  ad_rb_force_off = 1;
+  at_frame_no_glass = 1; at_frame_no_veil = 1;
+  int tw = 0, th = 0;
+  fui_setup(W, H, sc, &tw, &th);
+  // (a cell of 16 x 16 texels at the corner holding every cover 0..255 once, in both atlases)
+  MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+  td.textureType = MTLTextureType2DArray;
+  td.pixelFormat = MTLPixelFormatR8Unorm;
+  td.width = td.height = (NSUInteger)side;
+  td.arrayLength = 1;
+  td.usage = MTLTextureUsageShaderRead;
+  td.storageMode = MTLStorageModeShared;
+  atlas = [dev newTextureWithDescriptor:td];
+  td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+  catlas = [dev newTextureWithDescriptor:td];
+  uint8_t *ramp = calloc((size_t)side * side * 4, 1), *cramp = calloc((size_t)side * side * 4, 1);
+  for (int y = 0; y < 16; y++)
+    for (int x = 0; x < 16; x++) {
+      uint8_t v = (uint8_t)(y * 16 + x);
+      ramp[y * side + x] = v;
+      uint8_t *c = cramp + ((size_t)y * side + x) * 4;
+      c[0] = (uint8_t)(v / 3), c[1] = (uint8_t)(v / 5), c[2] = (uint8_t)(v / 7), c[3] = v;
+    }
+  [atlas replaceRegion:MTLRegionMake3D(0, 0, 0, side, side, 1) mipmapLevel:0 slice:0 withBytes:ramp
+           bytesPerRow:(NSUInteger)side bytesPerImage:(NSUInteger)side * side];
+  [catlas replaceRegion:MTLRegionMake3D(0, 0, 0, side, side, 1) mipmapLevel:0 slice:0 withBytes:cramp
+            bytesPerRow:(NSUInteger)side * 4 bytesPerImage:(NSUInteger)side * side * 4];
+  free(ramp);
+  free(cramp);
+  // the glyph at (8, 8), 8 x 8 points: a pixel a texel (exact)
+  const int gx = 16, gy = 16;
+#define TG_G(px, x, y) ((px)[((size_t)(gy + (y)) * tw + gx + (x)) * 4 + 1])
+  for (int light = 0; light <= 1; light++) {
+    double bg = light ? 0.1 : 1.0, fg = light ? 0.93 : 0.1;
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, bg, bg, bg, 0);
+    float *g = add(&s, 8, 8, 8, 8, 1, fg, fg, fg, 0);
+    g[12] = 0; g[13] = 0; g[14] = 16; g[15] = 16;
+    CHECK(is_fast_ui_inst(s.d, 1));
+    uint8_t *bare = tg_frame(&s, 1, 0), *fast = tg_frame(&s, 0, 0), *plain = tg_frame(&s, 0, 1);
+    CHECK(memcmp(fast, plain, (size_t)tw * th * 4) == 0);
+    if (light) {
+      CHECK(memcmp(fast, bare, (size_t)tw * th * 4) == 0);
+    } else {
+      int fuller = 0, off = 0;
+      for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+          int v = y * 16 + x, a = TG_G(fast, x, y), b = TG_G(bare, x, y);
+          double c = pow(v / 255.0, MB_TEXT_DARK_GAMMA), want = (fg * c + bg * (1.0 - c)) * 255.0;
+          if (v == 0 || v == 255) {
+            CHECK(a == b);
+          } else {
+            CHECK(a <= b);
+            if (a < b) fuller++;
+          }
+          if (fabs(a - want) > 1.5) off++;
+        }
+      CHECK(TG_G(fast, 0, 0) == 255);
+      CHECK(fuller >= 200 && off == 0);
+      printf("apple_render_batch_test: text_polarity_gamma dark: %d of 254 partial texels fuller, 0 off pow(c, %.2f)\n",
+             fuller, MB_TEXT_DARK_GAMMA);
+    }
+    free(bare);
+    free(fast);
+    free(plain);
+    // words in a gradient (fmain alone): dark fuller, light the same
+    g[4] = 1; g[36] = (float)fg; g[37] = (float)fg; g[38] = (float)fg; g[39] = 1;
+    CHECK(!is_fast_ui_inst(s.d, 1));
+    bare = tg_frame(&s, 1, 0), fast = tg_frame(&s, 0, 0);
+    if (light) CHECK(memcmp(fast, bare, (size_t)tw * th * 4) == 0);
+    else CHECK(memcmp(fast, bare, (size_t)tw * th * 4) != 0 && TG_G(fast, 8, 8) < TG_G(bare, 8, 8));
+    free(bare);
+    free(fast);
+    // a colour glyph and a shape's mask: as they are
+    g[4] = 0; g[36] = g[37] = g[38] = g[39] = 0;
+    for (int k = 0; k < 2; k++) {
+      g[5] = k ? 11 : 1;
+      g[12] = k ? 0 : 16384;
+      bare = tg_frame(&s, 1, 0), fast = tg_frame(&s, 0, 0);
+      CHECK(memcmp(fast, bare, (size_t)tw * th * 4) == 0 && TG_G(fast, 8, 8) != (int)(bg * 255.0 + 0.5));
+      free(bare);
+      free(fast);
+    }
+    free(s.d);
+  }
+  // a mid grey (luma 0.5): halfway along the ease, pow(c, (MB_TEXT_DARK_GAMMA + 1) / 2)
+  {
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0);
+    float *g = add(&s, 8, 8, 8, 8, 1, 0.5, 0.5, 0.5, 0);
+    g[12] = 0; g[13] = 0; g[14] = 16; g[15] = 16;
+    uint8_t *bare = tg_frame(&s, 1, 0), *fast = tg_frame(&s, 0, 0), *plain = tg_frame(&s, 0, 1);
+    int fuller, off, moved;
+    double k = (MB_TEXT_DARK_GAMMA + 1.0) * 0.5;
+    tg_ramp(fast, bare, tw, gx, gy, 0.5, 1.0, k, &fuller, &off, &moved);
+    CHECK(fuller >= 150 && off == 0 && moved == 0);
+    CHECK(memcmp(fast, plain, (size_t)tw * th * 4) == 0);
+    printf("apple_render_batch_test: text_polarity_gamma mid grey: %d fuller, 0 off pow(c, %.2f)\n", fuller, k);
+    free(bare);
+    free(fast);
+    free(plain);
+    free(s.d);
+  }
+  // words in a gradient from a dark half-clear ink to a light whole one: each pixel's ink its own (premultiplied mix
+  // undone): fuller at the dark end, at the light end the same to the byte as bare
+  {
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0);
+    float *g = add(&s, 8, 8, 8, 8, 1, 0.1, 0.1, 0.1, 0);
+    g[11] = 0.5f;
+    g[12] = 0; g[13] = 0; g[14] = 16; g[15] = 16;
+    g[4] = 1; g[36] = 0.95f; g[37] = 0.95f; g[38] = 0.95f; g[39] = 1;
+    uint8_t *bare = tg_frame(&s, 1, 0), *fast = tg_frame(&s, 0, 0);
+    int left_fuller = 0, left_thinner = 0, right_unlike = 0;
+    for (int y = 0; y < 16; y++)
+      for (int x = 0; x < 16; x++) {
+        int a = TG_G(fast, x, y), b = TG_G(bare, x, y);
+        if (x <= 2) {
+          if (a < b) left_fuller++;
+          if (a > b) left_thinner++;
+        }
+        if (x >= 11 && a != b) right_unlike++;
+      }
+    CHECK(left_fuller >= 30 && left_thinner == 0 && right_unlike == 0);
+    printf("apple_render_batch_test: text_polarity_gamma gradient: %d fuller at the dark end, light end the same\n",
+           left_fuller);
+    free(bare);
+    free(fast);
+    free(s.d);
+  }
+  // words inked by what is under them (kind 7): as kind 1, by the ink they are given
+  for (int light = 0; light <= 1; light++) {
+    double bg = light ? 0.1 : 1.0, fg = light ? 0.93 : 0.1;
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, bg, bg, bg, 0);
+    float *g = add(&s, 8, 8, 8, 8, 7, fg, fg, fg, 0);
+    g[12] = 0; g[13] = 0; g[14] = 16; g[15] = 16;
+    uint8_t *bare = tg_frame(&s, 1, 0), *fast = tg_frame(&s, 0, 0);
+    int ink = TG_G(fast, 15, 15);
+    if (light) {
+      CHECK(ink > 200 && memcmp(fast, bare, (size_t)tw * th * 4) == 0);
+    } else {
+      int fuller, off, moved;
+      tg_ramp(fast, bare, tw, gx, gy, ink / 255.0, bg, MB_TEXT_DARK_GAMMA, &fuller, &off, &moved);
+      CHECK(ink < 60 && fuller >= 200 && off == 0 && moved == 0);
+      printf("apple_render_batch_test: text_polarity_gamma kind 7: %d fuller dark, light the same\n", fuller);
+    }
+    free(bare);
+    free(fast);
+    free(s.d);
+  }
+#undef TG_G
+  if (was) setenv("MBUI_FONT_SMOOTHING", was, 1);
+  else unsetenv("MBUI_FONT_SMOOTHING");
+  free(was);
+  atlas = saved_atlas;
+  catlas = saved_catlas;
+  at_frame_no_glass = saved_no_glass;
+  at_frame_no_veil = saved_no_veil;
+  printf("apple_render_batch_test: text_polarity_gamma %s\n", failed == f0 ? "ok" : "FAILED");
+}
+
 static void test_copy_rect_render_discard_load_action(void) {
   int f0 = failed;
   glass_free();
@@ -3768,6 +3971,7 @@ int main(void) {
     test_partial_encode_rects_cull_and_parity();
     test_enc_state_tracking();
     test_fast_ui_coalesce_parity();
+    test_text_polarity_gamma();
     test_copy_rect_render_discard_load_action();
     test_frame_texs_and_scan_fast_paths();
     test_next_room_geometric();
