@@ -18,7 +18,7 @@ A push to main may skip a job only when ALL of the following hold:
      this gate script, common toolchain/cache/build scripts, job-specific
      host/build scripts, non-test sources of the 8 high-fan-out core Pion CAS
      packages, or platform-matching `packages/host/native/**` files.
-  5. For jobs with rolling caches (all except `linux-static-js-java`), a
+  5. For jobs with rolling caches (see NO_ROLLING_CACHE_JOBS), a
      completed `push` run on `main` within the last 2 hours (7200s)
      actually executed the job with `conclusion == "success"` (non-skipped),
      inspecting at most the 4 most recent main runs within that window.
@@ -109,6 +109,16 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-macos-pkgs.py",
         "scripts/ci-macos-relevant.py",
     ),
+    "macos-smoke": (
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
+        "examples/embed_host/**",
+        "examples/jsx_app/**",
+        "examples/worker_app/**",
+        "examples/templates/**",
+        "scripts/test-invar-cli.sh",
+        "scripts/ci-macos-relevant.py",
+    ),
     "macos-native": (
         "packages/hostapi/native/**",
         "scripts/check-ios-host.sh",
@@ -181,7 +191,7 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
     "linux-native": "Full Linux coverage (linux-host and gles_render_test ran)",
 }
 
-NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java"})
+NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java", "macos-smoke"})
 CASE_INSENSITIVE_JOBS = frozenset({"win-shaders", "win-host-tests", "win-embed-smoke"})
 
 
@@ -852,12 +862,13 @@ def self_test() -> int:
             before=before,
             head=head,
             head_tree=tree,
-            jobs=["macos-arm64", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
+            jobs=["macos-arm64", "macos-smoke", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
             fetcher=make_mock(workflow="ci.yml"),
             now_epoch=now,
         ),
         {
             "macos-arm64": False,
+            "macos-smoke": False,
             "macos-native": False,
             "linux-native": False,
             "linux-x86_64": False,
@@ -975,11 +986,12 @@ def self_test() -> int:
             before=before,
             head=head,
             head_tree=tree,
-            jobs=["macos-arm64", "linux-x86_64"],
+            jobs=["macos-arm64", "macos-smoke", "linux-x86_64"],
             fetcher=make_mock(
                 pr_jobs={
                     "jobs": [
-                        {"name": "macos-arm64", "status": "completed", "conclusion": "skipped"},
+                        {"name": "macos-arm64", "status": "completed", "conclusion": "success"},
+                        {"name": "macos-smoke", "status": "completed", "conclusion": "skipped"},
                         {"name": "linux-x86_64", "status": "completed", "conclusion": "success",
                          "steps": full_steps("linux-x86_64")},
                     ]
@@ -987,7 +999,7 @@ def self_test() -> int:
             ),
             now_epoch=now,
         ),
-        {"macos-arm64": True, "linux-x86_64": False},
+        {"macos-arm64": False, "macos-smoke": True, "linux-x86_64": False},
     )
 
     # 3. Fork PR run must be rejected even with exact tree match
@@ -1142,7 +1154,7 @@ def self_test() -> int:
     )
 
     # 5. Per-job and common invalidation paths (Tier 1 vs Tier 2 + native platform isolation)
-    all_ci_jobs = ["macos-arm64", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"]
+    all_ci_jobs = ["macos-arm64", "macos-smoke", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"]
     all_win_jobs = ["win-shaders", "win-host-tests", "win-embed-smoke"]
     invalidation_cases = [
         # Common toolchain / workflow / cache scripts invalidate all jobs in the workflow.
@@ -1164,7 +1176,7 @@ def self_test() -> int:
         # Job-specific scripts and shared host manifests/compat.
         ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-arm64"], True),
         ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-native", "linux-x86_64"], False),
-        ("ci.yml", "scripts/ci-macos-relevant.py", ["macos-arm64", "macos-native"], True),
+        ("ci.yml", "scripts/ci-macos-relevant.py", ["macos-arm64", "macos-smoke", "macos-native"], True),
         ("ci.yml", "scripts/check-ios-host.sh", ["macos-native"], True),
         ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/check-web-shaders.mjs", ["macos-native"], True),
@@ -1199,10 +1211,10 @@ def self_test() -> int:
         ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders", "win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-relevant.py", all_win_jobs, True),
         ("win-shaders.yml", "SCRIPTS/CI-WIN-RELEVANT.PY", all_win_jobs, True),
-        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["linux-static-js-java"], False),
         ("win-shaders.yml", "packages/host/compat/pion_mb_compat.c", all_win_jobs, True),
-        ("ci.yml", "packages/host/pion.toml", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
+        ("ci.yml", "packages/host/pion.toml", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/host/pion.toml", ["linux-static-js-java"], False),
         ("win-shaders.yml", "packages/host/pion.toml", all_win_jobs, True),
         # Tier 1 high-fan-out 8 core packages (non-test src/** and pion.toml) invalidate the 4 Pion CAS jobs.
@@ -1292,7 +1304,18 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/film/native/film_bridge.c", all_win_jobs, False),
         ("ci.yml", "packages/updater_sys/native/updater_sys_win.c", all_ci_jobs, False),
         ("win-shaders.yml", "packages/updater_sys/native/updater_sys_win.c", all_win_jobs, False),
-        ("ci.yml", "examples/embed_host/host_win.c", all_ci_jobs, False),
+        ("ci.yml", "examples/embed_host/host_win.c", [j for j in all_ci_jobs if j != "macos-smoke"], False),
+        ("ci.yml", "examples/embed_host/run_smoke.sh", ["macos-smoke"], True),
+        ("ci.yml", "examples/jsx_app/pion.toml", ["macos-smoke"], True),
+        ("ci.yml", "examples/worker_app/scripts/verify-mt.sh", ["macos-smoke"], True),
+        ("ci.yml", "examples/templates/jsx_app/pion.toml", ["macos-smoke"], True),
+        ("ci.yml", "scripts/test-invar-cli.sh", ["macos-smoke"], True),
+        # Smoke reads main's CAS but never needs to refresh it after a passing exact-tree PR.
+        ("ci.yml", "packages/view/src/view.pion", ["macos-smoke"], False),
+        ("ci.yml", "packages/hostapi/native/wake_bridge.c", ["macos-smoke"], False),
+        ("ci.yml", "packages/host/native/apple_render.m", ["macos-smoke"], False),
+        ("ci.yml", "packages/host/native/egl_age.h", ["macos-smoke"], False),
+        ("ci.yml", "packages/host/native/bands.h", ["macos-smoke"], False),
         ("win-shaders.yml", "examples/embed_host/host_win.c", all_win_jobs, False),
         ("ci.yml", "packages/lg_web/src/main.pion", all_ci_jobs, False),
         ("ci.yml", "packages/host_web/src/host.pion", all_ci_jobs, False),
@@ -1421,7 +1444,7 @@ def self_test() -> int:
             before=before,
             head=head,
             head_tree=tree,
-            jobs=["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
+            jobs=["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android", "linux-static-js-java"],
             fetcher=make_mock(
                 compare={"status": "ahead", "files": [{"filename": "packages/ui/src/a.pion"}]},
                 main_runs={
@@ -1442,6 +1465,7 @@ def self_test() -> int:
         ),
         {
             "macos-arm64": True,
+            "macos-smoke": False,
             "linux-x86_64": True,
             "linux-web-android": True,
             "linux-static-js-java": False,
