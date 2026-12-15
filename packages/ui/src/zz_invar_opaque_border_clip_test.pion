@@ -5,42 +5,34 @@ fn obc_ui_near(a : Double, b : Double) -> Bool {
   (a - b).abs() < 1.0e-3
 }
 
-test "ui: opaque_edge_inset keeps 0.5px <= I <= W - 0.5px: midpoint from 1px on exact shapes, 1.5px on squircles, else 0" {
-  // (circle 48x48 r=24, square r=0, capsule 96x48 r=24, circular arcs: exact; card 96x48 r=12 squircle: not)
-  debug_assert(is_exact_inset_shape(48.0, 48.0, 24.0, 24.0, 24.0, 24.0, false), "circle is exact")
-  debug_assert(is_exact_inset_shape(96.0, 48.0, 0.0, 0.0, 0.0, 0.0, false), "square corners are exact")
-  debug_assert(is_exact_inset_shape(96.0, 48.0, 30.0, 30.0, 30.0, 30.0, false), "capsule (radius past half) is exact")
-  debug_assert(is_exact_inset_shape(96.0, 48.0, 12.0, 12.0, 12.0, 12.0, true), "circular arcs are exact")
-  debug_assert(!is_exact_inset_shape(96.0, 48.0, 12.0, 12.0, 12.0, 12.0, false), "middle-radius squircle is not exact")
-  debug_assert(!is_exact_inset_shape(96.0, 48.0, 0.0, 12.0, 0.0, 0.0, false), "one squircle corner is not exact")
-  // (scale, ring_w, circle inset, squircle card inset): all 8 of {3x, 2x, 1.5x, 1x} x {1pt, 0.5pt}
-  let cases : Array[(Double, Double, Double, Double)] = [
-    (3.0, 1.0, 0.5, 0.5),
-    (3.0, 0.5, 0.25, 0.25),
-    (2.0, 1.0, 0.5, 0.5),
-    (2.0, 0.5, 0.25, 0.0),
-    (1.5, 1.0, 0.5, 0.5),
-    (1.5, 0.5, 0.0, 0.0),
-    (1.0, 1.0, 0.5, 0.0),
-    (1.0, 0.5, 0.0, 0.0),
+test "ui: opaque_edge_inset keeps 0.5px <= I <= W - 0.5px: the midpoint from 1px on every shape, else 0" {
+  // (scale, ring_w, inset): {3x, 2.75x, 2.625x, 2.5x, 2x, 1.5x, 1x} x {1pt, 0.5pt}
+  let cases : Array[(Double, Double, Double)] = [
+    (3.0, 1.0, 0.5),
+    (3.0, 0.5, 0.25),
+    (2.75, 0.5, 0.25),
+    (2.625, 0.5, 0.25),
+    (2.5, 0.5, 0.25),
+    (2.0, 1.0, 0.5),
+    (2.0, 0.5, 0.25),
+    (1.5, 1.0, 0.5),
+    (1.5, 0.5, 0.0),
+    (1.0, 1.0, 0.5),
+    (1.0, 0.5, 0.0),
   ]
   for c in cases {
-    let (sc, bw, want_circle, want_card) = c
-    let got_circle = opaque_edge_inset(bw, sc, 48.0, 48.0, 24.0, 24.0, 24.0, 24.0, false)
-    let got_card = opaque_edge_inset(bw, sc, 96.0, 48.0, 12.0, 12.0, 12.0, 12.0, false)
-    debug_assert(obc_ui_near(got_circle, want_circle), "circle scale=\{sc} bw=\{bw}: want \{want_circle}, got \{got_circle}")
-    debug_assert(obc_ui_near(got_card, want_card), "card scale=\{sc} bw=\{bw}: want \{want_card}, got \{got_card}")
-    // (wherever it insets: 0.5px <= I <= W - 0.5px)
-    for got in [got_circle, got_card] {
-      if got > 0.0 {
-        debug_assert(got * sc >= 0.5 - 1.0e-9 && got * sc <= bw * sc - 0.5 + 1.0e-9, "inset \{got} at scale=\{sc} bw=\{bw} out of [0.5px, W-0.5px]")
-      }
+    let (sc, bw, want) = c
+    let got = opaque_edge_inset(bw, sc, 96.0, 48.0)
+    debug_assert(obc_ui_near(got, want), "scale=\{sc} bw=\{bw}: want \{want}, got \{got}")
+    if got > 0.0 {
+      debug_assert(got * sc >= 0.5 - 1.0e-9 && got * sc <= bw * sc - 0.5 + 1.0e-9, "inset \{got} at scale=\{sc} bw=\{bw} out of [0.5px, W-0.5px]")
     }
   }
-  debug_assert(opaque_edge_inset(0.0, 3.0, 48.0, 48.0, 24.0, 24.0, 24.0, 24.0, false) == 0.0, "no ring, no inset")
-  debug_assert(opaque_edge_inset(4.0, 3.0, 3.0, 3.0, 1.5, 1.5, 1.5, 1.5, false) == 0.0, "box too small for the inset stays un-inset")
+  debug_assert(opaque_edge_inset(0.0, 3.0, 48.0, 48.0) == 0.0, "no ring, no inset")
+  debug_assert(opaque_edge_inset(4.0, 3.0, 3.0, 3.0) == 0.0, "box too small for the inset stays un-inset")
 }
 
+///|
 test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, dashed, clips_past, way!=0 stay un-inset" {
   // 1. Clipped circular container + opaque 1pt solid border at 1x (W = 1px, exact circle) -> inset 0.5pt, radius 24 -> 23.5
   let t1 = Tester::tree(
@@ -204,57 +196,6 @@ test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, 
   )
   pop_clip()
   pop_clip()
-}
-
-test "ui: single-node View::image with opaque solid edge insets clip by border_w/2 without shrinking image rect" {
-  let dark_canvas = pixels::Canvas::new(32, 32)
-  dark_canvas.fill(rgba(24, 24, 27, 255))
-  let dark_png = pixels::png(32, 32, dark_canvas.pixels())
-  let t = Tester::tree(
-    fn(root : view::View) -> Unit {
-      add_image("mem:obc-ui-test-img", dark_png)
-      root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
-      root.box(fn(b : view::View) -> Unit {
-        b.size(48.0, 48.0)
-        .radius(24.0)
-        .image(Some(("mem:obc-ui-test-img", "", 256)))
-        .image_fades(false)
-        .edge((2.0, 0xE5E5E5FFL))
-      })
-    },
-    w=200.0,
-    h=120.0,
-    finish=true,
-  )
-  t.draw()
-  t.frame(ms=16.0)
-  let c = g()
-  let mut found_img = false
-  for i in 0..<c.ninst {
-    let o = i * inst_size
-    if c.inst[o + 5] == 4.0f {
-      found_img = true
-      // Image drawing rect must remain exact 20,20,48,48 (zero UV/rect shift)
-      debug_assert(
-        obc_ui_near(c.inst[o].to_double(), 20.0) &&
-        obc_ui_near(c.inst[o + 1].to_double(), 20.0) &&
-        obc_ui_near(c.inst[o + 2].to_double(), 48.0) &&
-        obc_ui_near(c.inst[o + 3].to_double(), 48.0),
-        "image draw rect must stay unshrunk (20,20,48,48), got (\{c.inst[o]},\{c.inst[o + 1]},\{c.inst[o + 2]},\{c.inst[o + 3]})",
-      )
-      // Image clip rect must be inset by border_w * 0.5 = 1.0pt, radius 24 -> 23
-      debug_assert(
-        obc_ui_near(c.inst[o + 60].to_double(), 21.0) &&
-        obc_ui_near(c.inst[o + 61].to_double(), 21.0) &&
-        obc_ui_near(c.inst[o + 62].to_double(), 67.0) &&
-        obc_ui_near(c.inst[o + 63].to_double(), 67.0) &&
-        obc_ui_near(c.inst[o + 24].to_double(), 23.0),
-        "image clip must inset by 1.0pt to (21,21,67,67) r=23, got (\{c.inst[o + 60]},\{c.inst[o + 61]},\{c.inst[o + 62]},\{c.inst[o + 63]}) r=\{c.inst[o + 24]}",
-      )
-    }
-  }
-  debug_assert(found_img, "expected kind=4 image instance")
-  t.dispose()
 }
 
 test "ui: legacy scene push_round_clip insets by border_w/2 for opaque solid border_over only" {

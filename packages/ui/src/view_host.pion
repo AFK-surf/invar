@@ -2113,6 +2113,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // next is no longer in it, as an old view's box's border over what it holds (scene.pion's border_over); flat slab +
   // parallel metadata arrays avoid per-ring FixedArray/tuple/Option heap allocations)
   let ring_buf = RingBuf::new()
+  picture_last[0] = -1
   // (liquid glass nodes participating in same-layer proximity fusion: Glass::liquid(layer>0))
   let glass_slots : Array[GlassSlot] = []
   let glass_open : Array[Int] = []
@@ -2179,8 +2180,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     self.ninst = idx + 1
   }
   // (what was open and holds not `next` closed, the innermost first: a clip popped, an edge drawn)
-  let take_ring = fn(cid : view::NodeId, k : Int) -> Unit {
-    self.view_ring_take_into(ring_buf, cid, k)
+  let take_ring = fn(cid : view::NodeId, k : Int, fold : Int) -> Unit {
+    self.view_ring_take_into(ring_buf, cid, k, fold=fold)
     let mut li = 0
     while li < lens_open.length() {
       let (lid, hidx) = lens_open[li]
@@ -3536,6 +3537,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // two locals, not a pair made for every node gone through (each culled node's `(-1, 0)` was one)
     let mut ring_at = -1
     let mut ring_count = 0
+    // (where its block began, its edge ring's first if it drew nothing under it: ring_fold_mode)
+    let mut ring_block_at = -1
     if hosted && bones != 0L {
       // (an old view hosted in its bones: its box a bone, as an old view's view of another app is, bones.pion)
       self.emit_bone(x, y, cw * s, ch * s, bone_shape_r(p.radius * s, cw * s, ch * s), bones, a)
@@ -3763,6 +3766,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       ring_at = view_ring_at(r_at)
       ring_count = view_ring_count(r_at)
+      ring_block_at = k_block
     }
     // (then, after all it draws itself however it ends, as each of its own was done on the way out: written here, not
     // deferred, a deferred block being a closure made for each node drawn)
@@ -3836,12 +3840,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     // (and past its foot as far as it says, drawn only: View::clips_past, a block of a page's list closing cut as tall as
     // it is drawn, not as it rests)
+    // (its own clip its box alone, four-sided, as laid out: what a picture it holds may take its edge ring in under,
+    // ring_fold_mode)
+    let mut clip_simple = false
     if clips && !clips_self {
       let clip_ground = if lens_active { view::ground_as_laid } else { ground_drawn }
       let clips_past = tree.clips_past_of(cid)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, p.clips_way, clips_past)
       let clip_h = push_node_clip_at(p, clip_ground, x, y, dmax(0.0, ch + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
       clipping.push(cid)
+      clip_simple = p.clips_way == 0 && clips_past == 0.0 && !clip_ground.reshaped() && !lens_active
       // (and across only between where it says, as it is painted, View::cut_across: a second cut, straight, let go with its
       // own as what it holds ends)
       match tree.cut_across_of(cid) {
@@ -3850,6 +3858,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let to = dclamp(to, 0.0, cw)
           push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + clip_h)
           clipping.push(cid)
+          clip_simple = false
         }
         None => ()
       }
@@ -3971,14 +3980,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // Take in reverse index order so LIFO pop preserves forward draw order without a temporary array.
       let mut ri = outer_ring_count - 1
       while ri >= 0 {
-        take_ring(cid, outer_ring_at + ri)
+        take_ring(cid, outer_ring_at + ri, 0)
         ri -= 1
       }
     }
     if ring_at >= 0 && ring_count > 0 && ring_at + ring_count <= self.ninst {
+      // (its one edge ring, where nothing but the one picture it holds is drawn under it as it alone cuts it: taken in by
+      // that picture as it is put back, Ctx::view_ring_fold; not where what it draws is moved, turned, faded or
+      // scattered after it is drawn)
+      let fold = if is_hits ||
+      bones != 0L ||
+      lens_active ||
+      (rare_open.v & (rm_unveiling | rm_particling | rm_stretching | rm_perspectiving | rm_lifting)) != 0 {
+        0
+      } else {
+        ring_fold_mode(self.inst, ring_at, ring_count, ring_block_at, outer_ring_count, clips && !clips_self, clip_simple)
+      }
       let mut ri = ring_count - 1
       while ri >= 0 {
-        take_ring(cid, ring_at + ri)
+        take_ring(cid, ring_at + ri, fold)
         ri -= 1
       }
     }
@@ -3987,7 +4007,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let vk = self.ninst
         self.emit_rect(vx, vy, vw, vh, 0.0, ink, 0.0, 0L, a)
         if vk < self.ninst {
-          take_ring(cid, vk)
+          take_ring(cid, vk, 0)
         }
       }
       None => ()
@@ -4268,33 +4288,210 @@ fn opaque_border_clip_w(inst : FixedArray[Float], ring_at : Int, ring_count : In
 }
 
 ///|
-/// Whether a box `w` by `h` with corner radii `r0`..`r3` insets to an exact equidistant offset of itself: square
-/// corners, circles and capsules (a radius at half the shorter side), or circular arcs. A continuous-corner squircle of
-/// a middle radius does not (its 45° diagonal moves ~0.08px off the offset).
-fn is_exact_inset_shape(w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular : Bool) -> Bool {
-  if circular {
-    return true
+/// Whether instance `off` of `a` is a plain Pass 2 edge ring (`edge_after`) a picture under it may take in
+/// (Ctx::view_ring_fold): kind 0, no ground, its border one colour of any alpha above 0, no blur, tag, notch, seam
+/// compensation (a negative c2.a) or turn.
+fn ring_foldable(a : FixedArray[Float], off : Int) -> Bool {
+  if off < 0 || off + inst_size > a.length() {
+    return false
   }
-  let room = dmin(w, h) * 0.5
-  let exact = fn(r : Double) -> Bool { r <= 0.0 || r >= room - 1.0e-3 }
-  exact(r0) && exact(r1) && exact(r2) && exact(r3)
+  if a[off + 5] != 0.0f || a[off + 6] <= 0.0f || a[off + 7] != 0.0f || a[off + 11] != 0.0f {
+    return false
+  }
+  if a[off + 15] <= 0.0f || a[off + 15] > 1.0f {
+    return false
+  }
+  for j in 20..<24 {
+    if a[off + j] != 0.0f {
+      return false
+    }
+  }
+  for j in 32..<36 {
+    if a[off + j] != 0.0f {
+      return false
+    }
+  }
+  true
 }
 
 ///|
-/// Clip inset of what is held under an opaque solid ring `ring_w` wide drawn at `scale`: with physical width
-/// `W = ring_w * scale` and physical inset `I`, the outer edge shows no dark bleed iff `I >= 0.5px` and what is held
-/// past the ring (`sd <= -W`) shows nothing behind iff `I <= W - 0.5px`. The midpoint `ring_w * 0.5` meets both from
-/// `W >= 1px` on exact offset shapes, and from `W >= 1.5px` on squircles (0.25px margin for their diagonal); below
-/// that nothing does: 0. Within the ring's own band, where its inner and the clip's edges both blend, what is behind
-/// mixes in by at most 6.25% at `W = 1px`, 1.56% at `1.5px` and not at all from `2px`.
-fn opaque_edge_inset(ring_w : Double, scale : Double, w : Double, h : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, circular : Bool) -> Double {
+/// Picture `b` of `a` (kind 4) taking in edge ring `ro` of `r` (ring_foldable's) drawn over it where both are drawn
+/// alike (picture_fuse_apply's checks); its corners the ring's, or none where the ring's node cuts it (`clipped`). Its
+/// border written into it: slot 6 its width, 8-10 its colour, 21 its alpha, 4 and 36-39 the ring's corners. Every
+/// renderer then draws the border over the picture inside the box and both out to one outer edge at one cover, as one
+/// pass: no `a (1 - a)` of the picture left where two passes of one edge meet (a dark rim round a dark picture under a
+/// light border, on a light ground). What it took in (picture_fuse_apply's `fuse`), else empty.
+fn picture_take_ring(a : FixedArray[Float], b : Int, r : FixedArray[Float], ro : Int, clipped : Bool) -> FixedArray[Float] {
+  if b < 0 || b + inst_size > a.length() || !ring_foldable(r, ro) {
+    return ride_no_fuse
+  }
+  let fuse : FixedArray[Float] = FixedArray::make(fuse_size, 0.0f)
+  fuse[0] = r[ro + 6]
+  fuse[1] = r[ro + 12]
+  fuse[2] = r[ro + 13]
+  fuse[3] = r[ro + 14]
+  fuse[4] = r[ro + 15]
+  fuse[5] = r[ro + 4]
+  for j in 0..<4 {
+    fuse[6 + j] = r[ro + 36 + j]
+    fuse[10 + j] = r[ro + j]
+  }
+  for j in 0..<8 {
+    fuse[14 + j] = r[ro + 52 + j]
+  }
+  fuse[22] = if clipped { 1.0f } else { 0.0f }
+  if picture_fuse_apply(a, b / inst_size, b / inst_size + 1, fuse, 0.0, 0.0) { fuse } else { ride_no_fuse }
+}
+
+///|
+/// The edge picture_take_ring took in (`fuse`) written into the one picture instance drawn from `at` to `end` of `a`,
+/// drawn moved by (`dx`, `dy`) from where it took it in (a kept row's drawn again: Ctx::ride_again,
+/// Ctx::list_pictures_same), where that picture is drawn as the ring was: one box (within 1e-3) and one fade, untinted,
+/// opaque, untagged, unturned, no matte, frame or template, its corners the ring's or (its node cut it) none. Nothing
+/// written otherwise (another picture now, or none, or more than one thing drawn): false.
+fn picture_fuse_apply(a : FixedArray[Float], at : Int, end : Int, fuse : FixedArray[Float], dx : Double, dy : Double) -> Bool {
+  if fuse.length() < fuse_size || end != at + 1 || at < 0 {
+    return false
+  }
+  let b = at * inst_size
+  if b + inst_size > a.length() || a[b + 5] != 4.0f || a[b + 6] != 0.0f || a[b + 7] != 0.0f {
+    return false
+  }
+  if a[b + 8] != 1.0f || a[b + 9] != 1.0f || a[b + 10] != 1.0f || a[b + 11] < 0.999f {
+    return false
+  }
+  if a[b + 21] != 0.0f || a[b + 22] != 0.0f || a[b + 23] != 0.0f {
+    return false
+  }
+  for j in 32..<36 {
+    if a[b + j] != 0.0f {
+      return false
+    }
+  }
+  let near = fn(v : Float, w : Double) -> Bool { (v.to_double() - w).abs() <= 1.0e-3 }
+  if !near(a[b], fuse[10].to_double() + dx) || !near(a[b + 1], fuse[11].to_double() + dy) || !near(a[b + 2], fuse[12].to_double()) || !near(a[b + 3], fuse[13].to_double()) {
+    return false
+  }
+  // (its fades as the ring's, moved with it where they fade)
+  for j in 0..<4 {
+    let at_ = fuse[14 + 2 * j].to_double()
+    let len = fuse[15 + 2 * j]
+    let by = if j < 2 { dy } else { dx }
+    if a[b + 53 + 2 * j] != len || (len != 0.0f && !near(a[b + 52 + 2 * j], at_ + by)) || (len == 0.0f && a[b + 52 + 2 * j] != fuse[14 + 2 * j]) {
+      return false
+    }
+  }
+  let same_corners = a[b + 4] == fuse[5] && a[b + 36] == fuse[6] && a[b + 37] == fuse[7] && a[b + 38] == fuse[8] && a[b + 39] == fuse[9]
+  let no_corners = a[b + 4] == 0.0f && a[b + 36] == 0.0f && a[b + 37] == 0.0f && a[b + 38] == 0.0f && a[b + 39] == 0.0f
+  if !same_corners && !(fuse[22] != 0.0f && no_corners) {
+    return false
+  }
+  a[b + 6] = fuse[0]
+  a[b + 8] = fuse[1]
+  a[b + 9] = fuse[2]
+  a[b + 10] = fuse[3]
+  a[b + 21] = fuse[4]
+  a[b + 4] = fuse[5]
+  for j in 0..<4 {
+    a[b + 36 + j] = fuse[6 + j]
+  }
+  true
+}
+
+///|
+/// What a picture took in (`fuse`, picture_take_ring's) moved by (`dx`, `dy`): its box, and its fades where they fade,
+/// as a row drawn again moves what it holds (draw.pion's shift). A new one; `fuse` as it was where nothing moves.
+fn fuse_moved(fuse : FixedArray[Float], dx : Double, dy : Double) -> FixedArray[Float] {
+  if fuse.length() < fuse_size || (dx == 0.0 && dy == 0.0) {
+    return fuse
+  }
+  let out = fuse.copy()
+  out[10] = (fuse[10].to_double() + dx).to_float()
+  out[11] = (fuse[11].to_double() + dy).to_float()
+  for j in 0..<4 {
+    if fuse[15 + 2 * j] != 0.0f {
+      out[14 + 2 * j] = (fuse[14 + 2 * j].to_double() + (if j < 2 { dy } else { dx })).to_float()
+    }
+  }
+  out
+}
+
+///|
+/// The edge a kept row's picture took in (`fuse`, picture_take_ring's) drawn on its own again, as its box's node drew
+/// it, moved by (`dx`, `dy`), in the clip now open: where the picture drawn again draws nothing (gone from what is
+/// decoded) or is drawn other than as it was (Ctx::ride_again).
+fn Ctx::fuse_ring_again(self : Ctx, fuse : FixedArray[Float], dx : Double, dy : Double) -> Unit {
+  if fuse.length() < fuse_size || fuse[12] <= 0.0f || fuse[13] <= 0.0f {
+    return
+  }
+  let k = self.ninst
+  self.push_inst(fuse[10].to_double() + dx, fuse[11].to_double() + dy, fuse[12].to_double(), fuse[13].to_double(), 0.0, 0.0, fuse[0].to_double(), 0.0, 0L, 1.0, fuse[1].to_double(), fuse[2].to_double(), fuse[3].to_double(), fuse[4].to_double())
+  let b = k * inst_size
+  self.inst[b + 4] = fuse[5]
+  for j in 0..<4 {
+    self.inst[b + 36 + j] = fuse[6 + j]
+    // (its fades as they were, moved with it where they fade)
+    let len = fuse[15 + 2 * j]
+    let by = if j < 2 { dy } else { dx }
+    self.inst[b + 53 + 2 * j] = len
+    self.inst[b + 52 + 2 * j] = if len != 0.0f { (fuse[14 + 2 * j].to_double() + by).to_float() } else { fuse[14 + 2 * j] }
+  }
+}
+
+///|
+/// Instance `b` of `a` cut by the clip now open (the stack's top), as push_inst cuts what it writes.
+fn inst_clip_from_top(a : FixedArray[Float], b : Int) -> Unit {
+  let k = clip_top()
+  if k < 0 {
+    return
+  }
+  for j in 0..<4 {
+    a[b + 16 + j] = clip_stack[k + j].to_float()
+    a[b + 60 + j] = clip_stack[k + 24 + j].to_float()
+  }
+  for j in 0..<8 {
+    a[b + 24 + j] = clip_stack[k + 4 + j].to_float()
+  }
+  for j in 0..<12 {
+    a[b + 40 + j] = clip_stack[k + 12 + j].to_float()
+  }
+}
+
+///|
+/// How node's own edge ring may be taken in by the one picture it holds (Ctx::view_ring_fold), as it is drawn: 0 not
+/// (more than one ring, an outer ring, what it draws under its ring, a ground, a lens, or a cut other than its own
+/// four-sided box), 1 by a picture of its very corners (it cuts nothing), 2 by one it cuts to its box (none of its own).
+fn ring_fold_mode(inst : FixedArray[Float], ring_at : Int, ring_count : Int, block_at : Int, outer_ring_count : Int, clips : Bool, clip_simple : Bool) -> Int {
+  if ring_count != 1 || ring_at != block_at || outer_ring_count != 0 || !ring_foldable(inst, ring_at * inst_size) {
+    return 0
+  }
+  if !clips {
+    1
+  } else if clip_simple {
+    2
+  } else {
+    0
+  }
+}
+
+///|
+/// Clip inset of what is held under an opaque solid ring `ring_w` wide drawn at `scale` round a box `w` by `h`: with
+/// physical width `W = ring_w * scale` and physical inset `I`, the clip's edge ramp ([-I - 0.5px, -I + 0.5px]) is clear
+/// of the ring's outer ramp iff `I >= 1px` and of its inner one iff `I <= W - 1px`, so nothing of what is held shows
+/// past the ring nor anything behind it inside from `W >= 2px`. Below that the two passes of one edge cannot both be
+/// clean: the midpoint `ring_w * 0.5` splits what is left between them, at most (2 - W / 1px)² / 16 of each (6.25% at
+/// 1px, the floor there of any inset; 1.56% at 1.5px), and is taken from `W >= 1px`; below that nothing: 0.
+/// Its corners less `I` (push_node_clip_at): an exact offset on circles, capsules, square corners and circular arcs,
+/// within 3% of `I` of one on continuous corners (a hundredth of a pixel at these widths, below what that floor leaves).
+/// A picture held alone takes the ring in instead (Ctx::view_ring_fold): one pass, one cover, nothing of either at any
+/// `W`.
+fn opaque_edge_inset(ring_w : Double, scale : Double, w : Double, h : Double) -> Double {
   if ring_w <= 0.0 {
     return 0.0
   }
   let w_px = ring_w * dmax(scale, 1.0)
-  let min_w_px = if is_exact_inset_shape(w, h, r0, r1, r2, r3, circular) { 1.0 } else { 1.5 }
   let ins = ring_w * 0.5
-  if w_px >= min_w_px && w > 2.0 * ins && h > 2.0 * ins { ins } else { 0.0 }
+  if w_px >= 1.0 && w > 2.0 * ins && h > 2.0 * ins { ins } else { 0.0 }
 }
 
 ///|
@@ -4325,7 +4522,7 @@ fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : 
     Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
     Option::None => (r, r, r, r)
   }
-  let ins = if way == 0 { opaque_edge_inset(edge_w, edge_scale, bw, bh, r0, r1, r2, r3, circular) } else { 0.0 }
+  let ins = if way == 0 { opaque_edge_inset(edge_w, edge_scale, bw, bh) } else { 0.0 }
   let (cx, cy, cw, ch) = (bx + ins, by + ins, bw - 2.0 * ins, bh - 2.0 * ins)
   let (r0, r1, r2, r3) = (dmax(0.0, r0 - ins), dmax(0.0, r1 - ins), dmax(0.0, r2 - ins), dmax(0.0, r3 - ins))
   if reshaped {
@@ -4519,6 +4716,11 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       Some(cc) => cc
       Option::None => tree.paint_content_at(node_at)
     }
+    // (where it goes and how deep the clips are as it is drawn, before its own inset cut: an edge ring of its own or of
+    // what holds it may be taken in by it, Ctx::view_ring_fold)
+    let pic_at = self.ninst
+    let pic_depth = clip_stack.length()
+    picture_last[5] = 0
     let img_ring_w = opaque_border_ring_w(self.inst, if ring_at >= 0 { i0 + ring_at } else { -1 }, ring_count)
     let img_clipped = if img_ring_w > 0.0 {
       let mut ix = x
@@ -4550,7 +4752,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
           }
         }
       }
-      let img_inset = opaque_edge_inset(img_ring_w, self.scale, iw, ih, r0, r1, r2, r3, self.corners_round)
+      let img_inset = opaque_edge_inset(img_ring_w, self.scale, iw, ih)
       if img_inset > 0.0 {
         push_box_clip(
           ix + img_inset,
@@ -4571,6 +4773,11 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       false
     }
     self.ride_spot(c, x, y, s, a, true, ux=ux, uy=uy, allow_snap=allow_snap)
+    picture_last[0] = pic_at
+    picture_last[1] = self.ninst
+    picture_last[2] = pic_depth
+    picture_last[3] = pic_at
+    picture_last[4] = if clip_out_top() >= 0 { 1 } else { 0 }
     if img_clipped {
       pop_clip()
     }
@@ -5261,6 +5468,15 @@ struct RingBuf {
   tree_at : Array[Int]
   tree_gen : Array[Int]
   marks : Array[Int]
+  /// How each may be taken in by the one picture its node holds (ring_fold_mode's), where it was taken out and how
+  /// deep the clips were then (its node's own pushed): Ctx::view_ring_fold.
+  folds : Array[Int]
+  froms : Array[Int]
+  depths : Array[Int]
+  /// The clip each was drawn in (a level's numbers, ring_clip_at's; empty where it may not be taken in), that clip's
+  /// outer apart (1) and whether it is the window's (2): a row being kept keeps it with a picture that takes it in.
+  clips : Array[FixedArray[Double]]
+  clip_flags : Array[Int]
 }
 
 fn RingBuf::new() -> RingBuf {
@@ -5273,10 +5489,15 @@ fn RingBuf::new() -> RingBuf {
     tree_at: [],
     tree_gen: [],
     marks: [],
+    folds: [],
+    froms: [],
+    depths: [],
+    clips: [],
+    clip_flags: [],
   }
 }
 
-fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : Int) -> Unit {
+fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : Int, fold~ : Int = 0) -> Unit {
   let idx = buf.ids.length()
   let off = idx * inst_size
   let need = off + inst_size
@@ -5300,6 +5521,19 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
   buf.tree_at.push(if k < n_own { inst_owners.tree_at[k] } else { -1 })
   buf.tree_gen.push(if k < n_own && inst_owners.tree_at[k] >= 0 { inst_owners.tree_gen[k] } else { 0 })
   buf.marks.push(if k < n_own { inst_owners.mark[k] } else { 0 })
+  buf.folds.push(fold)
+  buf.froms.push(k)
+  buf.depths.push(clip_stack.length())
+  // (the clip it was drawn in: the level under its node's own where its node cuts what it holds, else the one open)
+  let level = if fold == 0 { -1 } else if fold == 2 { clip_top() - clip_n } else { clip_top() }
+  let held = if level >= 0 && ring_clip_is(self.inst, k * inst_size, level) { ride_clip_at(level) } else { ride_no_fuse_clip }
+  buf.clips.push(held)
+  buf.clip_flags.push(if level >= 0 { (if clip_is_apart(level) { 1 } else { 0 }) | (if clip_is_window(level) { 2 } else { 0 }) } else { 0 })
+  // (the last picture drawn one back with what is after it)
+  if picture_last[0] > k {
+    picture_last[0] = picture_last[0] - 1
+    picture_last[1] = picture_last[1] - 1
+  }
   let n = self.ninst
   if k + 1 < n {
     self.inst.blit_to(self.inst, len=(n - k - 1) * inst_size, src_offset=(k + 1) * inst_size, dst_offset=k * inst_size)
@@ -5358,7 +5592,7 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
     for i in 0..<r.spots.length() {
       let sp = r.spots[i]
       if sp.at > k {
-        r.spots[i] = { let base_2 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: base_2.c, x: base_2.x, y: base_2.y, ux: base_2.ux, uy: base_2.uy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window } }
+        r.spots[i] = { let base_2 : RideSpot = sp; RideSpot::{ at: sp.at - 1, end: sp.end - 1, c: base_2.c, x: base_2.x, y: base_2.y, ux: base_2.ux, uy: base_2.uy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
       }
     }
   }
@@ -5371,6 +5605,21 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
 /// Top held ring instance (view_ring_take_into's) put at the frame's end, who drew it with it.
 fn Ctx::view_ring_pop_put(self : Ctx, buf : RingBuf) -> Unit {
   let last = buf.ids.length() - 1
+  if buf.folds[last] != 0 && self.view_ring_fold(buf.slab, last * inst_size, buf.froms[last], buf.depths[last], buf.folds[last] == 2, buf.clips[last], buf.clip_flags[last]) {
+    buf.ids.truncate(last)
+    buf.owners.truncate(last)
+    buf.cell_x0.truncate(last)
+    buf.cell_x1.truncate(last)
+    buf.tree_at.truncate(last)
+    buf.tree_gen.truncate(last)
+    buf.marks.truncate(last)
+    buf.folds.truncate(last)
+    buf.froms.truncate(last)
+    buf.depths.truncate(last)
+    buf.clips.truncate(last)
+    buf.clip_flags.truncate(last)
+    return
+  }
   while (self.ninst + 1) * inst_size > self.inst.length() {
     self.grow()
   }
@@ -5388,6 +5637,116 @@ fn Ctx::view_ring_pop_put(self : Ctx, buf : RingBuf) -> Unit {
   buf.tree_at.truncate(last)
   buf.tree_gen.truncate(last)
   buf.marks.truncate(last)
+  buf.folds.truncate(last)
+  buf.froms.truncate(last)
+  buf.depths.truncate(last)
+  buf.clips.truncate(last)
+  buf.clip_flags.truncate(last)
+}
+
+///|
+/// Whether instance `b` of `a` is cut by the clip at `k` (its numbers as push_inst writes them): the clip it was drawn
+/// in, where it still is that one.
+fn ring_clip_is(a : FixedArray[Float], b : Int, k : Int) -> Bool {
+  if k < 0 || k + clip_n > clip_stack.length() || b < 0 || b + inst_size > a.length() {
+    return false
+  }
+  for j in 0..<4 {
+    if a[b + 16 + j] != clip_stack[k + j].to_float() || a[b + 60 + j] != clip_stack[k + 24 + j].to_float() {
+      return false
+    }
+  }
+  for j in 0..<8 {
+    if a[b + 24 + j] != clip_stack[k + 4 + j].to_float() {
+      return false
+    }
+  }
+  for j in 0..<12 {
+    if a[b + 40 + j] != clip_stack[k + 12 + j].to_float() {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Instance `b` of `a` cut as instance `ro` of `r` is: its square cut and both its rounded shapes.
+fn inst_clip_as(a : FixedArray[Float], b : Int, r : FixedArray[Float], ro : Int) -> Unit {
+  r.blit_to(a, len=4, src_offset=ro + 16, dst_offset=b + 16)
+  r.blit_to(a, len=8, src_offset=ro + 24, dst_offset=b + 24)
+  r.blit_to(a, len=12, src_offset=ro + 40, dst_offset=b + 40)
+  r.blit_to(a, len=4, src_offset=ro + 60, dst_offset=b + 60)
+}
+
+///|
+/// Edge ring `ro` of `ring` (a node's own, ring_fold_mode's), taken out where its node's instances were at `from` with
+/// `depth` clips open, taken in by the one picture drawn since (picture_take_ring) instead of drawn after it: where that
+/// picture is all that was drawn since, drawn there by the node or the one node it holds within the node's own clip
+/// alone (no clip of another between, no outside cut), as the ring is put back. The picture then cut as the ring was
+/// (the clip it was drawn in, a navigation's cut too; the node's own let go: its edge the picture's own); a row being
+/// kept, or a list, keeps what it took in with it to draw it so again (RideSpot::fuse), in that clip (`ring_clip`, its
+/// `flags` RingBuf::clip_flags': none, not taken in there). Whether it took it in (the ring not to be put back).
+fn Ctx::view_ring_fold(self : Ctx, ring : FixedArray[Float], ro : Int, from : Int, depth : Int, clipped : Bool, ring_clip : FixedArray[Double], flags : Int) -> Bool {
+  // (a picture its node holds drawn within its clip, at its depth; the node's own drawn under it before that clip, one
+  // shallower, before the ring was taken out: one further on then)
+  let raw_at = picture_last[3]
+  let pic_depth_ok = picture_last[2] == depth || (clipped && picture_last[2] == depth - clip_n && raw_at == from + 1)
+  // (its picture not drawn yet, still being decoded: a row being kept not kept so, drawn again once it is, to take the
+  // edge in then; a list drawn whole as one goes through it again as its picture draws what it did not, as it is)
+  if self.ninst == from && picture_last[0] == from && picture_last[1] == from && pic_depth_ok && picture_last[5] != 0 {
+    ride_spoil()
+    return false
+  }
+  if clip_out_top() >= 0 || self.ninst != from + 1 {
+    return false
+  }
+  if picture_last[0] != from || picture_last[1] != from + 1 || !pic_depth_ok || picture_last[4] != 0 {
+    return false
+  }
+  // (the row being kept and the list that hold it, where they keep it: its edge kept with it, or not taken in at all)
+  let riding = riding_now()
+  let spot_at = match riding {
+    Some(r) => {
+      let i = picture_last[6]
+      if i >= 0 && i < r.spots.length() && r.spots[i].at == from && r.spots[i].end == from + 1 { i } else { -1 }
+    }
+    Option::None => -1
+  }
+  let pic_at = match list_riding.v {
+    Some(l) => {
+      let i = picture_last[7]
+      if i >= 0 && i < l.pictures.length() && l.pictures[i].end - l.pictures[i].at == 1 && (l.pictures[i].at == from || l.pictures[i].at == raw_at) {
+        i
+      } else {
+        -1
+      }
+    }
+    Option::None => -1
+  }
+  let keeps = riding is Some(_) || list_riding.v is Some(_)
+  if (riding is Some(_) && spot_at < 0) || (list_riding.v is Some(_) && pic_at < 0) || (keeps && ring_clip.length() < clip_n) {
+    return false
+  }
+  let b = from * inst_size
+  let fuse = picture_take_ring(self.inst, b, ring, ro, clipped)
+  if fuse.length() == 0 {
+    return false
+  }
+  inst_clip_as(self.inst, b, ring, ro)
+  picture_last[0] = -1
+  // (drawn again as kept: in the clip it was drawn in, then cut by the ring's, as it takes the edge in again)
+  let fused = fn(sp : RideSpot) -> RideSpot {
+    RideSpot::{ ..sp, fuse, fuse_clip: ring_clip, fuse_apart: (flags & 1) != 0, fuse_window: (flags & 2) != 0 }
+  }
+  match riding {
+    Some(r) => if spot_at >= 0 { r.spots[spot_at] = fused(r.spots[spot_at]) }
+    Option::None => ()
+  }
+  match list_riding.v {
+    Some(l) => if pic_at >= 0 { l.pictures[pic_at] = fused(l.pictures[pic_at]) }
+    Option::None => ()
+  }
+  true
 }
 
 ///|

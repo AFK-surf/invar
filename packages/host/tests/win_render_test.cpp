@@ -2095,6 +2095,79 @@ static int run_warp_smoke(int pass) {
     ok &= v21_ok;
   }
 
+  // V21b-Kind4-Picture-Takes-Ring: a dark picture with a light 0.5pt edge it took in (view_host.pion picture_take_ring:
+  // p.z its width, col.rgb its colour, pad.y its alpha), on white at 2x, its 16pt squircle edge cut once: nothing from
+  // the border's middle out darker than the border; the picture under a ring of its own (two passes) darker there.
+  {
+    int dark_id = 412;
+    float l_dark[INST_SIZE];
+    memset(l_dark, 0, sizeof(l_dark));
+    l_dark[2] = 32.0; l_dark[3] = 32.0; l_dark[5] = 0.0;
+    l_dark[8] = 40.0f / 255.0f; l_dark[9] = 44.0f / 255.0f; l_dark[10] = 47.0f / 255.0f; l_dark[11] = 1.0;
+    l_dark[18] = 32.0; l_dark[19] = 32.0;
+    int l_ok = mb_host_layer_render(dark_id, 64, 64, 2.0, l_dark, 1) == 1;
+    auto sq_sd = [](double px, double py, double hx, double hy, double r) {
+      double R = fmin(r * 1.25, fmin(hx, hy));
+      double qx = fabs(px) - hx + R, qy = fabs(py) - hy + R;
+      double mx = fmax(qx, 0.0), my = fmax(qy, 0.0);
+      if (fmin(mx, my) <= 0.0) return sqrt(mx * mx + my * my) + fmin(fmax(qx, qy), 0.0) - R;
+      double hi = fmax(mx, my), t = fmin(mx, my) / hi;
+      double A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+      double B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+      return hi * A - R * B;
+    };
+    const double bx = 20, by = 20, bw = 120, bh = 80, rad = 16, ew = 0.5, sc = 2.0;
+    const int floor_rgb[3] = {223, 224, 226};
+    int dark_n[2] = {0, 0}, lo_n[2] = {255, 255}, centre_ok = 1, rb_all = 1;
+    for (int pass = 0; pass < 2; pass++) {
+      float scene[3 * INST_SIZE];
+      memset(scene, 0, sizeof(scene));
+      scene[2] = 160.0; scene[3] = 120.0; scene[8] = 1.0; scene[9] = 1.0; scene[10] = 1.0; scene[11] = 1.0;
+      scene[18] = 160.0; scene[19] = 120.0;
+      float *pic = scene + INST_SIZE;
+      pic[0] = (float)bx; pic[1] = (float)by; pic[2] = (float)bw; pic[3] = (float)bh; pic[5] = 4.0;
+      pic[8] = 1.0; pic[9] = 1.0; pic[10] = 1.0; pic[11] = 1.0;
+      pic[12] = 0.0; pic[13] = 0.0; pic[14] = 1.0; pic[15] = 1.0;
+      pic[18] = 160.0; pic[19] = 120.0;
+      pic[20] = (float)(MB_LAYER_TEX + dark_id);
+      pic[4] = pic[36] = pic[37] = pic[38] = pic[39] = (float)rad;
+      int n = 2;
+      if (pass == 0) {
+        float *ring = scene + 2 * INST_SIZE;
+        ring[0] = (float)bx; ring[1] = (float)by; ring[2] = (float)bw; ring[3] = (float)bh; ring[5] = 0.0; ring[6] = (float)ew;
+        ring[12] = 223.0f / 255.0f; ring[13] = 224.0f / 255.0f; ring[14] = 226.0f / 255.0f; ring[15] = 1.0;
+        ring[18] = 160.0; ring[19] = 120.0;
+        ring[4] = ring[36] = ring[37] = ring[38] = ring[39] = (float)rad;
+        n = 3;
+      } else {
+        pic[6] = (float)ew; pic[8] = 223.0f / 255.0f; pic[9] = 224.0f / 255.0f; pic[10] = 226.0f / 255.0f; pic[21] = 1.0;
+      }
+      uint8_t *px = (uint8_t *)calloc(320 * 240 * 4, 1);
+      int rb_ok = px && render_rgba(scene, n, 1.0, 1.0, 1.0, sc, 320, 240, px);
+      rb_all &= rb_ok;
+      if (rb_ok) {
+        for (int y = 0; y < 240; y++)
+          for (int x = 0; x < 320; x++) {
+            double sd = sq_sd((x + 0.5) / sc - (bx + bw * 0.5), (y + 0.5) / sc - (by + bh * 0.5), bw * 0.5, bh * 0.5, rad) * sc;
+            if (sd < -ew * sc + 0.5 || sd > 2.0) continue;
+            const uint8_t *q = px + ((size_t)y * 320 + x) * 4;
+            for (int c = 0; c < 3; c++) {
+              if (q[c] < lo_n[pass]) lo_n[pass] = q[c];
+              if (q[c] < floor_rgb[c] - 1) dark_n[pass]++;
+            }
+          }
+        const uint8_t *m = px + ((size_t)(int)((by + bh * 0.5) * sc) * 320 + (int)((bx + bw * 0.5) * sc)) * 4;
+        centre_ok &= abs((int)m[0] - 40) <= 1 && abs((int)m[1] - 44) <= 1 && abs((int)m[2] - 47) <= 1;
+      }
+      free(px);
+    }
+    int v21b_ok = l_ok && rb_all && centre_ok && dark_n[0] > 0 && dark_n[1] == 0 && lo_n[1] >= 222;
+    printf("  [%s] V21b-Kind4-Picture-Takes-Ring: two passes dark=%d min=%d; one pass dark=%d min=%d\n",
+           v21b_ok ? "PASS" : "FAIL", dark_n[0], lo_n[0], dark_n[1], lo_n[1]);
+    mb_host_layer_destroy(dark_id);
+    ok &= v21b_ok;
+  }
+
   // V16: Group-alpha zero-blur passthrough (kind == 14/15, slot 6 = 1.0, slot 7 = 0.0):
   // overlapping opaque red + blue inside alpha=0.5 layer over white must yield zero red bleed
   // (R=128, G=128, B=255), and nested layers multiply cleanly (0.5 * 0.5 = 0.25 green over white).

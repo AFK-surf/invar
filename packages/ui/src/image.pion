@@ -1428,7 +1428,10 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   let e = match found {
     Some(e) => e
     Option::None => {
-      if shooting.v && image_awaited(src, px) {
+      // (nothing of it yet, still being decoded: what an edge it may take in waits for, Ctx::view_ring_fold)
+      let awaited = image_awaited(src, px)
+      picture_last[5] = if awaited { 1 } else { 0 }
+      if shooting.v && awaited {
         shot_waits.v = true
       }
       if grounded {

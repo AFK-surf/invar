@@ -1,0 +1,193 @@
+// End-to-end GPU offscreen test of a picture taking in the edge ring of the node that cuts it (view_host.pion
+// Ctx::view_ring_fold): a dark picture filling a 16pt squircle that clips it under a 0.5pt edge, on white, at 2x,
+// 2.75x, 3x and 3.25x. Its edge drawn once at one cover, nothing from the outer half of the border band out is darker
+// than the border (no dark rim where the picture and the ring used to meet at one edge, a (1 - a) of the picture left
+// there); a translucent border shows nothing of the ground inside it.
+
+import "halt"
+import "hostapi"
+import "pixels"
+import "ui"
+import "view"
+
+fn prf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("picture_ring_fold_film_test: " + msg, loc="picture_ring_fold_film_test.pion")
+  }
+}
+
+fn prf_dmax(a : Double, b : Double) -> Double {
+  if a > b { a } else { b }
+}
+
+fn prf_dmin(a : Double, b : Double) -> Double {
+  if a < b { a } else { b }
+}
+
+/// Signed distance of (px, py) from a box of half sides (hx, hy) about its middle, its corners r at the full
+/// smoothness corner.sl gives a radius with room (mb_corner_shape at s = 1, its polynomial fit).
+fn prf_sd_rrect(px : Double, py : Double, hx : Double, hy : Double, r : Double) -> Double {
+  let big_r = prf_dmin(r * 1.25, prf_dmin(hx, hy))
+  let qx = px.abs() - hx + big_r
+  let qy = py.abs() - hy + big_r
+  let mx = prf_dmax(qx, 0.0)
+  let my = prf_dmax(qy, 0.0)
+  if prf_dmin(mx, my) <= 0.0 {
+    return (mx * mx + my * my).sqrt() + prf_dmin(prf_dmax(qx, qy), 0.0) - big_r
+  }
+  let hi = prf_dmax(mx, my)
+  let t = prf_dmin(mx, my) / hi
+  let a = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))))
+  let b = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))))
+  hi * a - big_r * b
+}
+
+/// The tree under test: a media card (a clipping box with radius and edge, its picture a child
+/// filling it at scale 1, an empty layer over it), at (24, 24) as big as 160 by 120.
+fn prf_tree(root : view::View, png : Bytes, ground : Int64, ring : Int64) -> Unit {
+  ui::add_image("mem:prf-dark", png)
+  root.as_col().size(208.0, 168.0).bg(ground).pad_all(24.0)
+  root.box(fn(iv : view::View) -> Unit {
+    iv.width(160.0).height(120.0).clips(true).radius(16.0).edge(fn() { (0.5, ring) })
+    iv.box(fn(i : view::View) -> Unit {
+      i.width_share(1.0).height_share(1.0).image_covers(true).image_fades(false).scale(fn() { 1.0 })
+      i.image(Some(("mem:prf-dark", "", 256)))
+    })
+    iv.box(fn(l : view::View) { l.over(true).width_share(1.0).height_share(1.0) |> ignore })
+  })
+}
+
+test "picture_takes_ring_no_dark_rim_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  let out_dir = hostapi::process_env("INVAR_RING_FOLD_SHOT_DIR")
+  let dark = pixels::Canvas::new(32, 32)
+  dark.fill(ui::rgba(40, 44, 47, 255))
+  let png = pixels::png(32, 32, dark.pixels())
+  let scales = [1.0, 2.0, 2.75, 3.0, 3.25]
+  let mut report = ""
+  let mut faults = ""
+  for sc in scales {
+    let w_px = 0.5 * sc
+    let render = fn(path : String, ground : Int64, ring : Int64) -> Bool {
+      picture(fn(root : view::View) -> Unit { prf_tree(root, png, ground, ring) }, path=path, w=208.0, h=168.0, scale=sc)
+    }
+    let tag = "\{(sc * 100.0).round().to_int()}"
+    let p_solid = if out_dir != "" { out_dir + "/solid_\{tag}.png" } else { film_test_tmp("invar_prf_s_\{process_id()}.png") }
+    let p_clear = if out_dir != "" { out_dir + "/translucent_\{tag}.png" } else { film_test_tmp("invar_prf_t_\{process_id()}.png") }
+    let p_clear_b = film_test_tmp("invar_prf_tb_\{process_id()}.png")
+    prf_check(render(p_solid, 0xFFFFFFFFL, 0xDFE0E2FFL), "solid render failed at \{sc}x")
+    prf_check(render(p_clear, 0xFFFFFFFFL, 0x1A1B1D26L), "translucent render failed at \{sc}x")
+    prf_check(render(p_clear_b, 0x000000FFL, 0x1A1B1D26L), "translucent black-ground render failed at \{sc}x")
+    let (pw, ph, px) = halo_load_rgba(p_solid)
+    let (_, _, tw) = halo_load_rgba(p_clear)
+    let (_, _, tb) = halo_load_rgba(p_clear_b)
+    if out_dir == "" {
+      let _ = remove_file(p_solid)
+      let _ = remove_file(p_clear)
+    }
+    let _ = remove_file(p_clear_b)
+    let x0 = 24.0 * sc
+    let y0 = 24.0 * sc
+    let bw = 160.0 * sc
+    let bh = 120.0 * sc
+    let cx = x0 + bw * 0.5
+    let cy = y0 + bh * 0.5
+    let mut outer_min = 255
+    let mut outer_dark = 0
+    let mut see = 0
+    let mut see_max = 0
+    let mut centre_ok = false
+    for y in ((y0 - 4.0).floor().to_int())..<((y0 + bh + 4.0).ceil().to_int()) {
+      for x in ((x0 - 4.0).floor().to_int())..<((x0 + bw + 4.0).ceil().to_int()) {
+        if x < 0 || y < 0 || x >= pw || y >= ph {
+          continue
+        }
+        let sd = prf_sd_rrect((x.to_double() + 0.5 - cx) / sc, (y.to_double() + 0.5 - cy) / sc, 80.0, 60.0, 16.0) * sc
+        let o = (y * pw + x) * 4
+        // (from the border's middle out, inside its inner edge's blend no more: border (223, 224, 226) over white)
+        if sd >= -w_px + 0.5 && sd <= 2.0 {
+          for ch in 0..<3 {
+            let v = px[o + ch].to_int()
+            let floor = [223, 224, 226][ch]
+            if v < outer_min {
+              outer_min = v
+            }
+            if v < floor - 1 {
+              outer_dark += 1
+            }
+          }
+        }
+        // (a translucent border: inside its outer edge's blend, nothing of the ground)
+        if sd <= -0.75 {
+          let d = ((tw[o].to_int() + tw[o + 1].to_int() + tw[o + 2].to_int()) - (tb[o].to_int() + tb[o + 1].to_int() + tb[o + 2].to_int())).abs() / 3
+          if d > 1 {
+            see += 1
+          }
+          if d > see_max {
+            see_max = d
+          }
+        }
+      }
+    }
+    let c = (cy.to_int() * pw + cx.to_int()) * 4
+    centre_ok = px[c].to_int() == 40 && px[c + 1].to_int() == 44 && px[c + 2].to_int() == 47
+    report = report + "\n  \{sc}x W=\{w_px}px: outer_min=\{outer_min} outer_dark=\{outer_dark} translucent_see_through=\{see} (max \{see_max})"
+    if !centre_ok {
+      faults = faults + "\n  \{sc}x picture not drawn at its centre"
+    }
+    if outer_dark != 0 {
+      faults = faults + "\n  \{sc}x \{outer_dark} channel values darker than the border outside its middle (min \{outer_min})"
+    }
+    if see != 0 {
+      faults = faults + "\n  \{sc}x translucent border shows the ground at \{see} px (max \{see_max})"
+    }
+  }
+  if hostapi::process_env("INVAR_RING_FOLD_PRINT") != "" {
+    prf_check(false, "REPORT:" + report + "\nFAULTS:" + faults)
+  }
+  prf_check(faults == "", "faults:" + faults + "\nreport:" + report)
+}
+
+test "picture_cut_short_of_its_foot_keeps_its_own_cut_gpu_offscreen" {
+  if !is_supported() {
+    return
+  }
+  // (a box cut 40pt short of its foot (View::clips_past below 0): its picture shows none of that, with or without the
+  // edge, never taken in under a clip that is not the box's own)
+  let dark = pixels::Canvas::new(32, 32)
+  dark.fill(ui::rgba(40, 44, 47, 255))
+  let png = pixels::png(32, 32, dark.pixels())
+  let mut result = ""
+  for ring in [0L, 0xDFE0E2FFL] {
+    let path = film_test_tmp("invar_prf_short_\{process_id()}.png")
+    let ok = picture(
+      fn(root : view::View) {
+        ui::add_image("mem:prf-short", png)
+        root.as_col().size(208.0, 168.0).bg(0xFFFFFFFFL).pad_all(24.0)
+        root.box(fn(iv : view::View) {
+          iv.size(160.0, 120.0).clips(true).clips_past(-40.0).radius(16.0).edge((0.5, ring))
+          iv.box(fn(i : view::View) { i.width_share(1.0).height_share(1.0).image_covers(true).image_fades(false).image(Some(("mem:prf-short", "", 256))) |> ignore }) |> ignore
+        })
+        |> ignore
+      },
+      path=path,
+      w=208.0,
+      h=168.0,
+      scale=3.0,
+    )
+    prf_check(ok, "render failed")
+    let (pw, _, px) = halo_load_rgba(path)
+    let _ = remove_file(path)
+    for pt in [(100, 120), (100, 60)] {
+      let (x, y) = pt
+      let off = (y * 3 * pw + x * 3) * 4
+      let want = if y == 120 { 255 } else { 40 }
+      if px[off].to_int() != want {
+        result = result + " ring=\{ring} (\{x},\{y}) rgb=\{px[off].to_int()},\{px[off + 1].to_int()},\{px[off + 2].to_int()} want \{want}"
+      }
+    }
+  }
+  prf_check(result == "", "cut short of its foot:" + result)
+}

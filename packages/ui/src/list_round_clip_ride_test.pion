@@ -41,7 +41,19 @@ fn rcr_rows(body : view::View, rows : Int, s : view::Scroll) -> Unit {
       row.clip_out(Some((10.0, 0.0, 60.0, 30.0, 8.0)))
       row.box(fn(m : view::View) { m.over_xy(-10.0, -10.0).width(130.0).height(50.0).ground(0x22AA66FFL) }) |> ignore
     }
-    if rows == 0 || rows == 6 {
+    if rows == 7 || rows == 8 {
+      // (a dark picture filling a rounded box that cuts it under a thin light edge: the edge taken in by the picture,
+      // Ctx::view_ring_fold, drawn again so as its row is kept, RideSpot::fuse)
+      row.box(fn(iv : view::View) {
+        iv.over_xy(8.0, 6.0).width(if rows == 8 { 48.0 } else { 140.0 }).height(48.0).radius(12.0).clips(true).edge(fn() { (0.5, 0xDFE0E2FFL) })
+        iv.box(fn(pic : view::View) {
+          pic.width_share(1.0).height_share(1.0).image_covers(rows == 7).image_contains(rows == 8).image_fades(false).image(Some((if rows == 8 { "review-sized" } else { "mem:rcr-dark" }, "", 256)))
+        })
+        |> ignore
+        iv.box(fn(l : view::View) { l.over(true).width_share(1.0).height_share(1.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    } else if rows == 0 || rows == 6 {
       if rows == 0 {
         row.box(fn(m : view::View) {
           m.over_xy(10.0, 10.0).width(40.0).height(40.0).ground(fn() { 0x1188CC00L | ((i() % 7).to_int64() * 30L + 40L) })
@@ -93,6 +105,14 @@ fn rcr_scene(groups : Bool, rows : Int, round : Bool) -> RcrScene {
       Some(fn(px : Int) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) })
     })
     add_image("mem:rcr-pic", rcr_svg())
+  }
+  if rows == 7 || rows == 8 {
+    t.add_image("review-sized", 48, 48)
+    let iw = if rows == 8 { 48 } else { 16 }
+    let ih = if rows == 8 { 48 } else { 16 }
+    let dark = pixels::Canvas::new(iw, ih)
+    dark.fill(rgba(40, 44, 47, 255))
+    add_image("mem:rcr-dark", pixels::png(iw, ih, dark.pixels()))
   }
   set_view_app(fn(root : view::View) {
     root.as_col().width(400.0).height(700.0).ground(0xFFFFFFFFL)
@@ -527,5 +547,99 @@ test "a list in a rounded card: a cut out of a row within it keeps the card's co
     }
   }
   rcr_check(took >= 8, "instances taking the row's cut out: \{took}")
+  sc.t.dispose()
+}
+
+/// Pictures that took in their box's edge (kind 4, border width 0.5 in slot 6) and edge rings of that colour left
+/// drawn (kind 0, border 0.5, c2 #DFE0E2) among a frame's instances.
+fn rcr_folds(f : (FixedArray[Float], Int)) -> (Int, Int) {
+  let (a, n) = f
+  let mut fused = 0
+  let mut rings = 0
+  for i in 0..<n {
+    let b = i * inst_size
+    if a[b + 5] == 4.0f && a[b + 6] == 0.5f && a[b + 21] == 1.0f {
+      fused += 1
+    }
+    if a[b + 5] == 0.0f && a[b + 6] == 0.5f && a[b + 15] > 0.0f && (a[b + 12].to_double() - 0.8745).abs() < 0.001 {
+      rings += 1
+    }
+  }
+  (fused, rings)
+}
+
+test "a picture that took in its box's edge in a kept list's row is drawn again so, as drawn anew, as the list scrolls" {
+  rcr_compare("pictures", 7, true, [
+    rcr_none(),
+    rcr_scroll_to(30.0),
+    rcr_scroll_to(61.0),
+    rcr_scroll_to(240.0),
+    rcr_scroll_to(0.0),
+  ])
+  // (and drawn whole as one, its rows kept: every picture shown took its edge in, no ring of it left)
+  let sc = rcr_scene(true, 7, true)
+  let mut at = 16.0
+  for step in 0..<6 {
+    sc.s.put(step.to_double() * 37.0)
+    sc.t.frame_at(at)
+    at = at + 16.0
+    let (fused, rings) = rcr_folds(rcr_frame())
+    rcr_check(fused >= 8, "step \{step}: pictures that took their edge in: \{fused}")
+    rcr_check(rings == 0, "step \{step}: edge rings left drawn over pictures: \{rings}")
+  }
+  sc.t.dispose()
+}
+
+test "a kept row whose picture comes to another size draws its edge on its own again, as drawn anew" {
+  rcr_compare("replacement", 8, true, [
+    rcr_none(),
+    fn(_sc : RcrScene) {
+      let (f, _) = rcr_folds(rcr_frame())
+      rcr_check(f > 0, "pictures took their edge in before they change")
+    },
+    fn(sc : RcrScene) {
+      forget_image("review-sized")
+      sc.t.add_image("review-sized", 96, 48)
+      sc.s.put(30.0)
+    },
+    rcr_scroll_to(40.0),
+    rcr_scroll_to(70.0),
+  ], whole=false)
+}
+
+test "a kept row's picture that took its edge in, kept again moved inside another row, draws its edge where it is" {
+  let sc = rcr_scene(true, 7, true)
+  sc.t.frame_at(16.0)
+  let c = g()
+  let mut tested = false
+  for id in ride_kept.keys() {
+    let k = collections::opt_unwrap(ride_kept.get(id))
+    if k.spots.is_empty() || k.spots[0].fuse.length() != fuse_size { continue }
+    let outer_id = collections::opt_unwrap(view_tree()).root().id()
+    push_clip(0.0, 0.0, 400.0, 700.0)
+    c.ninst = 0
+    c.ride_begin_at(outer_id, 400.0, 700.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 0, 0, holder=true)
+    c.ride_again(k, 0.0, 30.0)
+    c.ride_end()
+    let outer = collections::opt_unwrap(ride_kept.get(outer_id))
+    let first = prf_seen(c.inst, c.ninst)
+    rcr_check(first.fused == 1, "the row drawn again moved: its picture took its edge in")
+    let y = c.inst[first.fused_at * inst_size + 1]
+    c.ninst = 0
+    c.ride_again(outer, 0.0, 0.0)
+    let second = prf_seen(c.inst, c.ninst)
+    rcr_check(second.fused == 1, "drawn again as the outer row kept it: its picture took its edge in, fused=\{second.fused}")
+    rcr_check(c.inst[second.fused_at * inst_size + 1] == y, "where the outer row kept it: y=\{c.inst[second.fused_at * inst_size + 1]}, want \{y}")
+    for i in 0..<c.ninst {
+      let b = i * inst_size
+      if c.inst[b + 5] == 0.0f && c.inst[b + 6] == 0.5f {
+        rcr_check(c.inst[b + 1] == y, "picture y=\{y}, its edge drawn again at y=\{c.inst[b + 1]}, fused=\{second.fused}")
+      }
+    }
+    pop_clip()
+    tested = true
+    break
+  }
+  rcr_check(tested, "a kept row whose picture took its edge in, to keep again")
   sc.t.dispose()
 }

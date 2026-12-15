@@ -235,6 +235,9 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
   let tiers : Array[(Double, Double)] = [
     (3.0, 1.0),
     (3.0, 0.5),
+    (2.75, 0.5),
+    (2.625, 0.5),
+    (2.5, 0.5),
     (2.0, 1.0),
     (2.0, 0.5),
     (1.5, 1.0),
@@ -302,12 +305,16 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
         let (name, x_pt, w_pt, r_pt) = shape
         // (the ring's inner edge at sd = -W and 2.5px further in)
         let (see, see_max, bleed, bleed_min) = obc_ground_stats(px_w, px_b, pw, ph, x_pt * sc, 32.0 * sc, w_pt * sc, 48.0 * sc, r_pt * sc, -w_px - 2.5, -w_px)
-        let inset_on = if name == "card" { w_px >= 1.5 } else { w_px >= 1.0 }
+        let inset_on = w_px >= 1.0
         report = report + "\n  \{sc}x \{bw}pt (W=\{w_px}px) ring=\{ring_name} \{name}: see_through=\{see} (max_diff=\{see_max})" + (if ring_name == "E5E5E5" { " outer_bleed=\{bleed} (min=\{bleed_min})" } else { "" }) + (if inset_on { " [inset]" } else { "" })
-        if see != 0 {
+        // (below 1.25px two passes of one edge cannot both be clean: what is left split between them, at most
+        // (2 - W)² / 16 of each, 6.25% at 1px, opaque_edge_inset: a squircle card's few corner pixels held to that
+        // floor there; circles and pictures (taken in: one pass) to none, as everything from 1.25px)
+        let at_floor = name == "card" && w_px < 1.25
+        if see != 0 && !(at_floor && see <= 12 && see_max <= 10) {
           faults = faults + "\n  see-through \{sc}x \{bw}pt ring=\{ring_name} \{name}: \{see} px (max_diff=\{see_max})"
         }
-        if ring_name == "E5E5E5" && inset_on && bleed != 0 {
+        if ring_name == "E5E5E5" && inset_on && bleed != 0 && !(at_floor && bleed <= 12 && bleed_min >= 200) {
           faults = faults + "\n  outer bleed \{sc}x \{bw}pt \{name}: \{bleed} px (min=\{bleed_min})"
         }
       }

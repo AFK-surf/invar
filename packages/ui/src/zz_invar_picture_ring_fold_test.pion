@@ -1,0 +1,440 @@
+// A picture taking in the edge ring of the node that cuts it, or of its own node (Ctx::view_ring_fold,
+// picture_take_ring): one instance where two passes of one edge met (a dark rim under a light border), the ring kept
+// wherever anything else is drawn there, or the two are not drawn alike.
+
+fn prf_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-3
+}
+
+fn prf_png(r : Int, g : Int, b : Int) -> Bytes {
+  let c = pixels::Canvas::new(16, 16)
+  c.fill(rgba(r, g, b, 255))
+  pixels::png(16, 16, c.pixels())
+}
+
+/// What a frame drew at the test box (24, 24, 160 by 120): its pictures (kind 4), how many took an edge in (border width
+/// in slot 6), and the light edge rings left (kind 0, no ground, border #DFE0E2).
+struct PrfSeen {
+  pictures : Int
+  fused : Int
+  rings : Int
+  fused_at : Int
+}
+
+fn prf_seen(inst : FixedArray[Float], n : Int) -> PrfSeen {
+  let mut pictures = 0
+  let mut fused = 0
+  let mut rings = 0
+  let mut fused_at = -1
+  for i in 0..<n {
+    let o = i * inst_size
+    if inst[o + 5] == 4.0f {
+      pictures += 1
+      if inst[o + 6] > 0.0f {
+        fused += 1
+        fused_at = i
+      }
+    }
+    if inst[o + 5] == 0.0f && inst[o + 11] == 0.0f && inst[o + 6] > 0.0f && inst[o + 15] > 0.0f && prf_near(inst[o + 12].to_double(), 223.0 / 255.0) {
+      rings += 1
+    }
+  }
+  PrfSeen::{ pictures: pictures, fused: fused, rings: rings, fused_at: fused_at }
+}
+
+/// The media-card box: a box cutting a picture that fills it under its edge, an empty layer over it, each
+/// thing `build` adds.
+fn prf_tree(sc : Double, ring : Int64, build : (view::View, view::View, view::View) -> Unit) -> Tester {
+  let dark = prf_png(40, 44, 47)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      add_image("mem:prf-dark", dark)
+      root.as_col().size(240.0, 200.0).bg(0xFFFFFFFFL).pad_all(24.0)
+      root.box(fn(iv : view::View) -> Unit {
+        iv.width(160.0).height(120.0).clips(true).radius(16.0).edge(fn() { (0.5, ring) })
+        let i = iv.box(fn(i : view::View) -> Unit {
+          i.width_share(1.0).height_share(1.0).image_covers(true).image_fades(false).scale(fn() { 1.0 })
+          i.image(Some(("mem:prf-dark", "", 256)))
+        })
+        let l = iv.box(fn(l : view::View) { l.over(true).width_share(1.0).height_share(1.0) |> ignore })
+        build(iv, i, l)
+      })
+    },
+    w=240.0,
+    h=200.0,
+    scale=sc,
+    finish=true,
+  )
+  t.draw()
+  t.frame(ms=16.0)
+  t
+}
+
+test "ui: a picture filling the box that cuts it takes in the box's edge ring at 2x, 2.75x, 3x and 3.25x (view_paint and tree_shot_paint)" {
+  for sc in [2.0, 2.75, 3.0, 3.25] {
+    for ring in [0xDFE0E2FFL, 0xDFE0E226L] {
+      let t = prf_tree(sc, ring, fn(_iv, _i, _l) { () })
+      let c = g()
+      let check = fn(path : String, inst : FixedArray[Float], n : Int) {
+        let seen = prf_seen(inst, n)
+        debug_assert(seen.pictures == 1 && seen.fused == 1 && seen.rings == 0, "\{path} \{sc}x ring=\{ring}: pictures=\{seen.pictures} fused=\{seen.fused} rings left=\{seen.rings}")
+        if seen.fused_at >= 0 {
+          let o = seen.fused_at * inst_size
+          // (its box, the ring's corners, the border's width, colour and alpha; untinted picture; cut by the window's
+          // clip, not by its box's, inset or not)
+          debug_assert(prf_near(inst[o].to_double(), 24.0) && prf_near(inst[o + 2].to_double(), 160.0) && prf_near(inst[o + 3].to_double(), 120.0), "\{path} \{sc}x: box \{inst[o]},\{inst[o + 2]}x\{inst[o + 3]}")
+          debug_assert(prf_near(inst[o + 4].to_double(), 16.0) && prf_near(inst[o + 36].to_double(), 16.0) && prf_near(inst[o + 38].to_double(), 16.0), "\{path} \{sc}x: corners \{inst[o + 4]} \{inst[o + 36]}")
+          debug_assert(prf_near(inst[o + 6].to_double(), 0.5), "\{path} \{sc}x: border width \{inst[o + 6]}")
+          debug_assert(prf_near(inst[o + 8].to_double(), 223.0 / 255.0) && prf_near(inst[o + 10].to_double(), 226.0 / 255.0), "\{path} \{sc}x: border colour")
+          debug_assert(prf_near(inst[o + 21].to_double(), (ring & 0xFFL).to_double() / 255.0), "\{path} \{sc}x: border alpha \{inst[o + 21]}")
+          debug_assert(prf_near(inst[o + 11].to_double(), 1.0), "\{path} \{sc}x: picture alpha \{inst[o + 11]}")
+          debug_assert(inst[o + 24] == 0.0f && inst[o + 25] == 0.0f && inst[o + 60] == 0.0f && inst[o + 62] == 0.0f, "\{path} \{sc}x: its box's clip let go, got rc=\{inst[o + 24]} rclip=\{inst[o + 60]},\{inst[o + 62]}")
+        }
+      }
+      check("view_paint", c.inst, c.ninst)
+      let tr = collections::opt_unwrap(view_tree())
+      c.ninst = 0
+      push_clip(0.0, 0.0, 240.0, 200.0)
+      c.tree_shot_paint(tr)
+      pop_clip()
+      check("tree_shot_paint", c.inst, c.ninst)
+      t.dispose()
+    }
+  }
+}
+
+test "ui: a single-node picture with its own edge takes it in; a tinted one keeps the ring and its inset clip" {
+  let dark = prf_png(24, 24, 27)
+  for contained in [false, true] {
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        add_image("mem:prf-solo", dark)
+        root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+        root.box(fn(b : view::View) -> Unit {
+          b.size(48.0, 48.0).radius(18.0).image(Some(("mem:prf-solo", "", 256))).image_fades(false).edge((2.0, 0xDFE0E2FFL))
+          if contained {
+            b.tint(0x3366AAFFL) |> ignore
+          }
+        })
+      },
+      w=200.0,
+      h=120.0,
+      scale=2.0,
+      finish=true,
+    )
+    t.draw()
+    t.frame(ms=16.0)
+    let c = g()
+    let seen = prf_seen(c.inst, c.ninst)
+    if contained {
+      debug_assert(seen.pictures == 1 && seen.fused == 0 && seen.rings == 1, "tinted: pictures=\{seen.pictures} fused=\{seen.fused} rings=\{seen.rings}")
+      for i in 0..<c.ninst {
+        let o = i * inst_size
+        if c.inst[o + 5] == 4.0f {
+          // (its clip the box less half the 2pt edge, opaque_edge_inset)
+          debug_assert(prf_near(c.inst[o + 60].to_double(), 21.0) && prf_near(c.inst[o + 62].to_double(), 67.0), "tinted: inset clip \{c.inst[o + 60]}..\{c.inst[o + 62]}")
+        }
+      }
+    } else {
+      debug_assert(seen.pictures == 1 && seen.fused == 1 && seen.rings == 0, "single node: pictures=\{seen.pictures} fused=\{seen.fused} rings=\{seen.rings}")
+      let o = seen.fused_at * inst_size
+      debug_assert(prf_near(c.inst[o].to_double(), 20.0) && prf_near(c.inst[o + 2].to_double(), 48.0), "single node: its rect unshrunk")
+      debug_assert(prf_near(c.inst[o + 6].to_double(), 2.0) && prf_near(c.inst[o + 36].to_double(), 18.0), "single node: width \{c.inst[o + 6]} corner \{c.inst[o + 36]}")
+      debug_assert(c.inst[o + 60] == 0.0f && c.inst[o + 24] == 0.0f, "single node: no inset clip of its own left")
+    }
+    t.dispose()
+  }
+}
+
+test "ui: an edge ring stays its own pass wherever the picture under it is not all its box draws, or not drawn as it" {
+  let cases : Array[(String, (view::View, view::View, view::View) -> Unit)] = [
+    ("words over it", fn(_iv, _i, l) { l.words("caption") |> ignore }),
+    ("a sibling ground over it", fn(_iv, _i, l) { l.bg(0x00000040L) |> ignore }),
+    ("its box's own ground", fn(iv, _i, _l) { iv.bg(0x808080FFL) |> ignore }),
+    ("a second picture", fn(iv, _i, _l) { iv.box(fn(j : view::View) { j.over(true).size(20.0, 20.0).image(Some(("mem:prf-dark", "", 256))).image_fades(false) |> ignore }) |> ignore }),
+    ("grown (a reveal's scale)", fn(_iv, i, _l) { i.scale(fn() { 1.04 }) |> ignore }),
+    ("translucent", fn(_iv, i, _l) { i.alpha(0.5) |> ignore }),
+    ("tinted", fn(_iv, i, _l) { i.tint(0x3366AAFFL) |> ignore }),
+    ("in a matte", fn(_iv, i, _l) { i.image_in(Some(((8.0, 8.0, 144.0, 104.0), 0xFFFFFFFFL))) |> ignore }),
+    ("a dashed edge", fn(iv, _i, _l) { iv.edge_dashed(true) |> ignore }),
+    ("an outer ring too", fn(iv, _i, _l) { iv.ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }),
+    ("cut past its foot", fn(iv, _i, _l) { iv.clips_past(4.0) |> ignore }),
+    ("cut short of its foot", fn(iv, _i, _l) { iv.clips_past(-40.0) |> ignore }),
+    ("a cut out of it", fn(iv, _i, _l) { iv.clip_out(Some((0.0, 0.0, 20.0, 20.0, 4.0))) |> ignore }),
+  ]
+  for case in cases {
+    let (name, build) = case
+    let t = prf_tree(3.0, 0xDFE0E2FFL, build)
+    let c = g()
+    let seen = prf_seen(c.inst, c.ninst)
+    debug_assert(seen.fused == 0, "\{name}: no picture may take the edge in, got \{seen.fused}")
+    if name != "a dashed edge" {
+      debug_assert(seen.rings == 1, "\{name}: the edge ring drawn on its own, got \{seen.rings}")
+    }
+    t.dispose()
+  }
+}
+
+test "ui: picture_take_ring takes only a plain ring into a plain untinted picture of its box, and changes nothing otherwise" {
+  let ring = FixedArray::make(inst_size, 0.0f)
+  let pic = FixedArray::make(inst_size, 0.0f)
+  let reset = fn() {
+    for j in 0..<inst_size {
+      ring[j] = 0.0f
+      pic[j] = 0.0f
+    }
+    for a in [ring, pic] {
+      a[0] = 10.0f
+      a[1] = 10.0f
+      a[2] = 100.0f
+      a[3] = 60.0f
+    }
+    ring[4] = 12.0f
+    for j in 36..<40 {
+      ring[j] = 12.0f
+    }
+    ring[6] = 0.5f
+    ring[12] = 0.8f
+    ring[13] = 0.8f
+    ring[14] = 0.8f
+    ring[15] = 1.0f
+    pic[5] = 4.0f
+    pic[8] = 1.0f
+    pic[9] = 1.0f
+    pic[10] = 1.0f
+    pic[11] = 1.0f
+    pic[20] = 3.0f
+  }
+  reset()
+  debug_assert(picture_take_ring(pic, 0, ring, 0, true).length() == fuse_size, "plain clipped picture takes the ring")
+  debug_assert(pic[6] == 0.5f && pic[21] == 1.0f && pic[8] == 0.8f && pic[36] == 12.0f && pic[4] == 12.0f, "written into it")
+  reset()
+  debug_assert(picture_take_ring(pic, 0, ring, 0, false).length() == 0, "square picture of an unclipped node keeps its corners")
+  // (each one thing off: nothing taken, the picture as it was)
+  let offs : Array[(String, () -> Unit)] = [
+    ("tinted", fn() { pic[9] = 0.5f }),
+    ("faint", fn() { pic[11] = 0.9f }),
+    ("matte", fn() { pic[21] = 0.3f }),
+    ("frame", fn() { pic[22] = 1.0f }),
+    ("template", fn() { pic[22] = -1.0f }),
+    ("tagged", fn() { pic[7] = -1.5f }),
+    ("turned", fn() { pic[32] = 0.2f }),
+    ("faded alone", fn() { pic[53] = 4.0f }),
+    ("moved", fn() { pic[0] = 10.5f }),
+    ("other corners", fn() { pic[36] = 6.0f }),
+    ("taken already", fn() { pic[6] = 0.5f }),
+    ("not a picture", fn() { pic[5] = 0.0f }),
+    ("ring with ground", fn() { ring[11] = 1.0f }),
+    ("ring seam", fn() { ring[15] = -1.0f }),
+    ("ring blurred", fn() { ring[7] = 2.0f }),
+    ("ring notched", fn() { ring[21] = 3.0f }),
+    ("ring tagged", fn() { ring[20] = -1.0f }),
+    ("ring clear", fn() { ring[15] = 0.0f }),
+  ]
+  for off in offs {
+    let (name, f) = off
+    reset()
+    f()
+    let before = pic.copy()
+    debug_assert(picture_take_ring(pic, 0, ring, 0, true).length() == 0, "\{name}: nothing taken")
+    for j in 0..<inst_size {
+      debug_assert(pic[j] == before[j], "\{name}: picture changed at \{j}")
+    }
+  }
+}
+
+test "ui: a kept row's picture drawn again as nothing, or otherwise, draws the edge it took in on its own; one that took none, nothing" {
+  let fuse : FixedArray[Float] = FixedArray::make(fuse_size, 0.0f)
+  fuse[0] = 0.5f
+  fuse[1] = 0.8f
+  fuse[2] = 0.81f
+  fuse[3] = 0.82f
+  fuse[4] = 1.0f
+  for j in 5..<10 {
+    fuse[j] = 12.0f
+  }
+  fuse[10] = 10.0f
+  fuse[11] = 20.0f
+  fuse[12] = 100.0f
+  fuse[13] = 60.0f
+  fuse[22] = 1.0f
+  let c = g()
+  let n0 = c.ninst
+  push_clip(0.0, 0.0, 240.0, 200.0)
+  c.fuse_ring_again(fuse, 0.0, 30.0)
+  c.fuse_ring_again(ride_no_fuse, 0.0, 30.0)
+  pop_clip()
+  debug_assert(c.ninst == n0 + 1, "one ring, got \{c.ninst - n0}")
+  let o = n0 * inst_size
+  debug_assert(c.inst[o + 5] == 0.0f && c.inst[o + 6] == 0.5f && c.inst[o + 11] == 0.0f && c.inst[o + 12] == 0.8f && c.inst[o + 15] == 1.0f && c.inst[o + 36] == 12.0f, "the ring as its node drew it")
+  debug_assert(c.inst[o] == 10.0f && c.inst[o + 1] == 50.0f && c.inst[o + 2] == 100.0f && c.inst[o + 3] == 60.0f, "where its node drew it, moved with its row")
+  debug_assert(ring_foldable(c.inst, o), "and as one a picture may take in again")
+  // (a picture drawn again as it was, moved with its row: taken in; another (its box changed, tinted): nothing written)
+  c.inst[o + 5] = 4.0f
+  c.inst[o + 6] = 0.0f
+  for j in 8..<12 {
+    c.inst[o + j] = 1.0f
+  }
+  c.inst[o + 4] = 0.0f
+  for j in 36..<40 {
+    c.inst[o + j] = 0.0f
+  }
+  for j in 12..<16 {
+    c.inst[o + j] = 0.0f
+  }
+  let pic = c.inst.copy()
+  debug_assert(picture_fuse_apply(c.inst, n0, n0 + 1, fuse, 0.0, 30.0), "as it was, moved: taken in")
+  debug_assert(c.inst[o + 6] == 0.5f && c.inst[o + 36] == 12.0f, "written")
+  pic.blit_to(c.inst, len=inst_size, src_offset=o, dst_offset=o)
+  debug_assert(!picture_fuse_apply(c.inst, n0, n0 + 1, fuse, 0.0, 0.0), "not moved as its row: nothing")
+  c.inst[o + 3] = 30.0f
+  debug_assert(!picture_fuse_apply(c.inst, n0, n0 + 1, fuse, 0.0, 30.0), "another box: nothing")
+  c.inst[o + 3] = 60.0f
+  c.inst[o + 9] = 0.5f
+  debug_assert(!picture_fuse_apply(c.inst, n0, n0 + 1, fuse, 0.0, 30.0), "tinted: nothing")
+  debug_assert(c.inst[o + 6] == 0.0f, "nothing written")
+  c.ninst = n0
+  // (applied to nothing, or more than one instance: nothing)
+  debug_assert(!picture_fuse_apply(c.inst, n0, n0, fuse, 0.0, 0.0), "nothing drawn")
+  debug_assert(!picture_fuse_apply(c.inst, n0, n0 + 2, fuse, 0.0, 0.0), "two drawn")
+  debug_assert(!picture_fuse_apply(c.inst, n0, n0 + 1, ride_no_fuse, 0.0, 0.0), "none taken")
+}
+
+test "ui: what the last picture was is let go as a frame begins, and a fold in one tree leaves the next tree's rings be" {
+  let t1 = prf_tree(3.0, 0xDFE0E2FFL, fn(_iv, _i, _l) { () })
+  debug_assert(prf_seen(g().inst, g().ninst).fused == 1, "first tree folds")
+  t1.dispose()
+  // (a tree with no picture: its ring where the last tree's picture was is drawn on its own)
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.as_col().size(240.0, 200.0).bg(0xFFFFFFFFL).pad_all(24.0)
+      root.box(fn(iv : view::View) -> Unit {
+        iv.width(160.0).height(120.0).clips(true).radius(16.0).edge((0.5, 0xDFE0E2FFL))
+        iv.box(fn(i : view::View) { i.width_share(1.0).height_share(1.0).bg(0x282C2FFFL) |> ignore }) |> ignore
+      })
+    },
+    w=240.0,
+    h=200.0,
+    scale=3.0,
+    finish=true,
+  )
+  t2.draw()
+  let seen = prf_seen(g().inst, g().ninst)
+  debug_assert(seen.fused == 0 && seen.rings == 1, "box ground under the ring: fused=\{seen.fused} rings=\{seen.rings}")
+  t2.dispose()
+}
+
+test "ui: edges of no width, long thin boxes and boxes smaller than their corners take in or keep their edge as drawn" {
+  let dark = prf_png(40, 44, 47)
+  // (no width: no ring at all; a 600 by 6 strip; a 10 by 10 box with 16pt corners)
+  let cases : Array[(Double, Double, Double, Int, Int)] = [(0.0, 160.0, 120.0, 0, 0), (0.5, 600.0, 6.0, 1, 0), (0.5, 10.0, 10.0, 1, 0)]
+  for case in cases {
+    let (ew, w, h, want_fused, want_rings) = case
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        add_image("mem:prf-dark2", dark)
+        root.as_col().size(700.0, 200.0).bg(0xFFFFFFFFL).pad_all(24.0)
+        root.box(fn(iv : view::View) -> Unit {
+          iv.width(w).height(h).clips(true).radius(16.0).edge((ew, 0xDFE0E2FFL))
+          iv.box(fn(i : view::View) { i.width_share(1.0).height_share(1.0).image_covers(true).image_fades(false).image(Some(("mem:prf-dark2", "", 256))) |> ignore }) |> ignore
+        })
+      },
+      w=700.0,
+      h=200.0,
+      scale=2.75,
+      finish=true,
+    )
+    t.draw()
+    t.frame(ms=16.0)
+    let seen = prf_seen(g().inst, g().ninst)
+    debug_assert(seen.pictures == 1 && seen.fused == want_fused && seen.rings == want_rings, "edge \{ew} box \{w}x\{h}: pictures=\{seen.pictures} fused=\{seen.fused} rings=\{seen.rings}")
+    t.dispose()
+  }
+}
+
+test "ui: a picture cut by a box between it and the box with the edge keeps the ring its own pass" {
+  let dark = prf_png(40, 44, 47)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      add_image("mem:prf-dark3", dark)
+      root.as_col().size(240.0, 200.0).bg(0xFFFFFFFFL).pad_all(24.0)
+      root.box(fn(iv : view::View) -> Unit {
+        iv.width(160.0).height(120.0).clips(true).radius(16.0).edge((0.5, 0xDFE0E2FFL))
+        iv.box(fn(cut : view::View) {
+          cut.width_share(1.0).height_share(1.0).clips(true)
+          cut.box(fn(i : view::View) { i.width_share(1.0).height_share(1.0).image_covers(true).image_fades(false).image(Some(("mem:prf-dark3", "", 256))) |> ignore }) |> ignore
+        })
+        |> ignore
+      })
+    },
+    w=240.0,
+    h=200.0,
+    scale=3.0,
+    finish=true,
+  )
+  t.draw()
+  t.frame(ms=16.0)
+  let seen = prf_seen(g().inst, g().ninst)
+  debug_assert(seen.pictures == 1 && seen.fused == 0 && seen.rings == 1, "cut between: pictures=\{seen.pictures} fused=\{seen.fused} rings=\{seen.rings}")
+  t.dispose()
+}
+
+test "ui: a single-node picture that also cuts what it holds takes its own edge in (view_paint and tree_shot_paint)" {
+  let dark = prf_png(24, 24, 27)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      add_image("mem:prf-solo-cut", dark)
+      root.as_col().size(200.0, 120.0).bg(0xFFFFFFFFL).pad_all(20.0)
+      root.box(fn(b : view::View) -> Unit {
+        b.clips(true).size(48.0, 48.0).radius(18.0).image(Some(("mem:prf-solo-cut", "", 256))).image_fades(false).edge((2.0, 0xDFE0E2FFL)) |> ignore
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=2.0,
+    finish=true,
+  )
+  t.draw()
+  t.frame(ms=16.0)
+  let c = g()
+  let check = fn(path : String, inst : FixedArray[Float], n : Int) {
+    let seen = prf_seen(inst, n)
+    debug_assert(seen.pictures == 1 && seen.fused == 1 && seen.rings == 0, "\{path}: pictures=\{seen.pictures} fused=\{seen.fused} rings=\{seen.rings}")
+    if seen.fused_at >= 0 {
+      let o = seen.fused_at * inst_size
+      debug_assert(prf_near(inst[o].to_double(), 20.0) && prf_near(inst[o + 2].to_double(), 48.0), "\{path}: its rect unshrunk")
+      debug_assert(prf_near(inst[o + 6].to_double(), 2.0) && prf_near(inst[o + 36].to_double(), 18.0), "\{path}: width \{inst[o + 6]} corner \{inst[o + 36]}")
+      debug_assert(inst[o + 60] == 0.0f && inst[o + 24] == 0.0f, "\{path}: no inset clip of its own left")
+    }
+  }
+  check("view_paint", c.inst, c.ninst)
+  let tr = collections::opt_unwrap(view_tree())
+  c.ninst = 0
+  push_clip(0.0, 0.0, 200.0, 120.0)
+  c.tree_shot_paint(tr)
+  pop_clip()
+  check("tree_shot_paint", c.inst, c.ninst)
+  t.dispose()
+}
+
+test "ui: a picture that takes its box's edge in keeps a navigation's cut of that box" {
+  for ring in [0L, 0xDFE0E2FFL] {
+    let t = prf_tree(3.0, ring, fn(iv, _i, _l) {
+      nav_clips.put(iv.id(), fn(x, w, _now) { Some((x, x + w / 2.0, true)) })
+    })
+    let c = g()
+    let check = fn(path : String, inst : FixedArray[Float], n : Int) {
+      let mut found = false
+      for i in 0..<n {
+        let b = i * inst_size
+        if inst[b + 5] == 4.0f {
+          found = true
+          debug_assert(inst[b + 18] <= 104.001f, "\{path} ring=\{ring}: picture's right cut \{inst[b + 18]}, want 104 (edge taken in: \{inst[b + 6]})")
+        }
+      }
+      debug_assert(found, "\{path} ring=\{ring}: picture drawn")
+    }
+    check("view_paint", c.inst, c.ninst)
+    t.dispose()
+  }
+}

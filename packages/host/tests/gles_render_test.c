@@ -28,6 +28,7 @@ static GLuint test_under_white_tex;
 static GLuint test_pic_tex;
 // (a plain white picture, image id 41: a picture's smooth fade drawn byte for byte as a white box's)
 static GLuint test_white_pic_tex;
+static GLuint test_dark_pic_tex;
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
 // (view_parts_pixels: a native view's picture, its id, and the part of its content it holds: top, height)
@@ -39,6 +40,7 @@ static GLuint image_tex(int id) {
   if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
   if (id == 1 && test_pic_tex) return test_pic_tex;
   if (id == 41 && test_white_pic_tex) return test_white_pic_tex;
+  if (id == 42 && test_dark_pic_tex) return test_dark_pic_tex;
   if (test_view_tid && id == test_view_tid) return test_view_tex;
   if (id > MB_VIEW_TEX && id <= MB_LAYER_TEX && view_under(id)) {
     if (!test_under_white_tex) {
@@ -777,6 +779,19 @@ static int failed;
       failed = 1;                                                     \
     }                                                                 \
   } while (0)
+
+// The signed distance (points) of p from a box of half sides (hx, hy) about its middle, its corners r at the full
+// smoothness corner.sl gives a radius with room (mb_corner_shape at s = 1: superellipse polynomial fit).
+static double sq_sd(double px, double py, double hx, double hy, double r) {
+  double R = fmin(r * 1.25, fmin(hx, hy));
+  double qx = fabs(px) - hx + R, qy = fabs(py) - hy + R;
+  double mx = fmax(qx, 0), my = fmax(qy, 0), l = sqrt(mx * mx + my * my);
+  if (fmin(mx, my) <= 0) return l + fmin(fmax(qx, qy), 0) - R;
+  double hi = fmax(mx, my), t = fmin(mx, my) / hi;
+  double A = 1.0000098 + t * (-0.00106380035 + t * (0.0390446602 + t * (1.21491043 + t * (-1.49650831 + t * (1.90947795 + t * (-2.77580972 + t * (2.11536546 + t * -0.591224537)))))));
+  double B = 1.00001404 + t * (-0.00136262193 + t * (0.039570688 + t * (0.648050719 + t * (-0.725922772 + t * (0.327888394 + t * (-0.914717465 + t * (1.13728689 + t * -0.403984265)))))));
+  return hi * A - R * B;
+}
 
 static void rect_at(float *d, double x, double y, double w, double h, int kind, double r, double g, double b,
                     double tid, double cw, double ch) {
@@ -10848,6 +10863,76 @@ int main(int argc, char **argv) {
       CHECK(diff == 0 && whole && lo < hi && lo >= 65 && hi <= 68 && abs(sum * 256 - 255 * 67 * 16) <= 2 * 256);
       free(bpx);
       free(ppx);
+    }
+
+    // A dark picture with a light 0.5pt edge it took in (view_host.pion picture_take_ring: p.z its width, col.rgb its
+    // colour, pad.y its alpha), on white: drawn as one pass its edge is cut once, nothing from the border's middle out
+    // darker than the border; the picture under a ring of its own (two passes of one edge, a (1 - a) of the picture
+    // left there) shows the dark rim it takes away. A translucent border over it shows nothing of the ground inside.
+    {
+      if (!test_dark_pic_tex) {
+        static const uint8_t dark_px[4] = {40, 44, 47, 255};
+        glGenTextures(1, &test_dark_pic_tex);
+        glBindTexture(GL_TEXTURE_2D, test_dark_pic_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, dark_px);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      }
+      const double bx = 20, by = 20, bw = 120, bh = 90, rad = 16, ew = 0.5;
+      const int floor_rgb[3] = {223, 224, 226};
+      float two[3 * MB_INST], one[2 * MB_INST];
+      for (int pass = 0; pass < 3; pass++) {
+        // (0: the picture under a ring of its own; 1: the edge taken in, opaque; 2: taken in, translucent)
+        float *g = pass == 0 ? two : one;
+        rect_at(g, 0, 0, W, H, 0, 1, 1, 1, 0, W, H);
+        float *pic = g + MB_INST;
+        rect_at(pic, bx, by, bw, bh, 4, 1, 1, 1, 42, W, H);
+        pic[14] = pic[15] = 1.0f;
+        pic[4] = pic[36] = pic[37] = pic[38] = pic[39] = (float)rad;
+        int n = 2;
+        if (pass == 0) {
+          float *ring = g + 2 * MB_INST;
+          rect_at(ring, bx, by, bw, bh, 0, 0, 0, 0, 0, W, H);
+          ring[11] = 0.0f;
+          ring[4] = ring[36] = ring[37] = ring[38] = ring[39] = (float)rad;
+          ring[6] = (float)ew;
+          ring[12] = 223.0f / 255.0f; ring[13] = 224.0f / 255.0f; ring[14] = 226.0f / 255.0f; ring[15] = 1.0f;
+          n = 3;
+        } else {
+          pic[6] = (float)ew;
+          pic[8] = pass == 1 ? 223.0f / 255.0f : 26.0f / 255.0f;
+          pic[9] = pass == 1 ? 224.0f / 255.0f : 27.0f / 255.0f;
+          pic[10] = pass == 1 ? 226.0f / 255.0f : 29.0f / 255.0f;
+          pic[21] = pass == 1 ? 1.0f : 38.0f / 255.0f;
+        }
+        gl_adaptive_reset();
+        canvas_lost();
+        gl_dirty_add(0, 0, -1, -1);
+        gl_present(g, n, 0, 0, 0);
+        unsigned char *px = pixels_of_fb(own_fb);
+        double s = (double)PW / W;
+        int dark = 0, lo = 255, centre_ok = 0;
+        for (int y = 0; y < PH; y++)
+          for (int x = 0; x < PW; x++) {
+            double sd = sq_sd((x + 0.5) / s - (bx + bw * 0.5), (y + 0.5) / s - (by + bh * 0.5), bw * 0.5, bh * 0.5, rad) * s;
+            if (sd < -ew * s + 0.5 || sd > 2.0) continue;
+            int i = 4 * ((PH - 1 - y) * PW + x);
+            for (int ch = 0; ch < 3; ch++) {
+              if (px[i + ch] < lo) lo = px[i + ch];
+              if (pass != 2 && px[i + ch] < floor_rgb[ch] - 1) dark++;
+            }
+          }
+        int ci = 4 * ((PH - 1 - (int)((by + bh * 0.5) * s)) * PW + (int)((bx + bw * 0.5) * s));
+        centre_ok = px[ci] == 40 && px[ci + 1] == 44 && px[ci + 2] == 47;
+        printf("picture took its edge in (pass %d, %s): outer_dark=%d outer_min=%d centre=%d,%d,%d\n", pass,
+               pass == 0 ? "two passes" : pass == 1 ? "one pass" : "translucent", dark, lo, px[ci], px[ci + 1], px[ci + 2]);
+        CHECK(centre_ok);
+        if (pass == 0) CHECK(dark > 0 && lo < 200);
+        if (pass == 1) CHECK(dark == 0 && lo >= 222);
+        // (translucent: nothing there darker than the border over the picture, 26 at 0.149 over 40: 37.9)
+        if (pass == 2) CHECK(lo >= 37);
+        free(px);
+      }
     }
 
     // Build the 320x230 @2x scene matching the Metal overlay damage test.
