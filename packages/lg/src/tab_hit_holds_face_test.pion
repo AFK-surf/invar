@@ -1,0 +1,183 @@
+// A tab's press-taking layer (`liquid_bottom_tab_node`'s `hit`, grown past the item by `hit_margin` on the bar's first
+// and last tabs) holds the tab's face, so a driven `tap <label>` lands on a node holding the label instead of
+// failing as covered ("on screen but under something else to press"); the face stays where it stood in the item and
+// the layer's box (and so `Drag` x/y) where it was, whatever `hit_margin` and whatever margin `content` gives the face.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn tab_drive_tap(t : ui::Tester, name : String, label : String) -> Unit {
+  let logs = t.drive("wait 350\ntap \{name}\nwait 350\nexit", max=1500)
+  let mut passed = false
+  for line in logs {
+    if line.contains("DRIVE FAIL") {
+      abort("\{label}: `tap \{name}` failed: \{line}")
+    }
+    if line == "DRIVE PASS" {
+      passed = true
+    }
+  }
+  debug_assert(passed, "\{label}: `tap \{name}` must reach DRIVE PASS")
+}
+
+test "lg_bottom_tabs_driven_tap_on_label_lands_on_its_hit_layer" {
+  let darks = [false, true]
+  for dark in darks {
+    set_dark(Some(dark))
+    let sel = signals::signal(1)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.fill().ground(fn() { surface().canvas }).padding((16.0, 24.0, 16.0, 24.0))
+      liquid_bottom_tabs_node(
+        root,
+        ["Overview", "Mesh", "Inspector", "Rules"],
+        fn() { sel.get() },
+        fn(i) { sel.set(i) },
+        label="Navigation",
+      )
+    }, w=390.0, h=400.0, theme=ui_theme)
+    let tag = "bottom_tabs_driven_dark=\{dark}"
+    assert_apple_ui(t, label=tag)
+    // first (hit_margin grown left), last (grown right) and a middle tab (no margin)
+    tab_drive_tap(t, "Overview", tag)
+    debug_assert(sel.get() == 0, "\{tag}: driven tap on Overview must select index 0, got \{sel.get()}")
+    tab_drive_tap(t, "Rules", tag)
+    debug_assert(sel.get() == 3, "\{tag}: driven tap on Rules must select index 3, got \{sel.get()}")
+    tab_drive_tap(t, "Inspector", tag)
+    debug_assert(sel.get() == 2, "\{tag}: driven tap on Inspector must select index 2, got \{sel.get()}")
+    t.run_shown(springs_out)
+    assert_apple_ui(t, label="\{tag}_after_taps")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_collapsible_tabs_driven_tap_on_label_lands_on_its_hit_layer" {
+  let darks = [false, true]
+  for dark in darks {
+    set_dark(Some(dark))
+    let sel = signals::signal(1)
+    let min = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.fill().ground(fn() { surface().canvas }).padding((16.0, 24.0, 16.0, 24.0))
+      liquid_collapsible_tabs_node(
+        root,
+        ["Home", "Browse", "Radio"],
+        fn() { sel.get() },
+        fn(i) { sel.set(i) },
+        fn() { min.get() },
+        fn() { min.set(false) },
+        fn() { () },
+        expanded_width=320.0,
+      )
+    }, w=390.0, h=400.0, theme=ui_theme)
+    let tag = "collapsible_tabs_driven_dark=\{dark}"
+    assert_apple_ui(t, label=tag)
+    tab_drive_tap(t, "Home", tag)
+    debug_assert(sel.get() == 0, "\{tag}: driven tap on Home must select index 0, got \{sel.get()}")
+    tab_drive_tap(t, "Radio", tag)
+    debug_assert(sel.get() == 2, "\{tag}: driven tap on Radio must select index 2, got \{sel.get()}")
+    tab_drive_tap(t, "Browse", tag)
+    debug_assert(sel.get() == 1, "\{tag}: driven tap on Browse must select index 1, got \{sel.get()}")
+    t.run_shown(springs_out)
+    assert_apple_ui(t, label="\{tag}_after_taps")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+// One 100x60 tab whose `content` sets the face's own margin, and `fill()`s it (`face_is` 1) or `grow(1.0)`s it (2),
+// drawn at `scale`; `hit_margin` None mounts no press layer (the face straight in the item, as before this layer held
+// it). The face's window box, the item's, and the `Drag` a tap at the item's (50, 30) gives, if any.
+fn tab_probe(hit_margin : Option[(Double, Double, Double, Double)], face_is : Int, scale : Double) -> ((Double, Double, Double, Double), (Double, Double, Double, Double), Option[(Double, Double)], ui::Tester) {
+  let face_at : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let item_at : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let pressed : signals::Ref[Option[(Double, Double)]] = ui::ref_new(None)
+  let content = fn(f : view::View, ink : () -> Int64) -> Unit {
+    f.margin((2.0, 1.0, 0.0, 0.0))
+    match face_is {
+      1 => f.fill()
+      2 => f.grow(1.0)
+      _ => f
+    }
+    face_at.v = Some(f)
+    icon_tab_face(IconKind::Sliders, "Browse")(f, ink)
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.fill().ground(fn() { surface().canvas }).padding((40.0, 40.0, 40.0, 40.0))
+    headless::radio_group(root, fn() { "Tabs" }, fn() { 0 }, fn(_i : Int) { () }, kind=headless::GroupKind::Tab, fn(g : view::View, rg : headless::RadioGroup[Int]) -> Unit {
+      g.row(true).width(100.0).height(60.0)
+      let item = match hit_margin {
+        Some(m) =>
+        liquid_bottom_tab_node(
+          g,
+          rg,
+          0,
+          "Browse",
+          content,
+          fn(_n : view::View) -> Double { 0.0 },
+          fn(_n : view::View) -> Double { scale },
+          height=60.0,
+          hit_margin=m,
+          press=fn(d : view::Drag) -> Unit { pressed.v = Some((d.x, d.y)) },
+        )
+        None =>
+        liquid_bottom_tab_node(
+          g,
+          rg,
+          0,
+          "Browse",
+          content,
+          fn(_n : view::View) -> Double { 0.0 },
+          fn(_n : view::View) -> Double { scale },
+          height=60.0,
+        )
+      }
+      item_at.v = Some(item)
+    })
+  }, w=240.0, h=200.0, theme=ui_theme)
+  t.frame()
+  let face = match face_at.v {
+    Some(f) => f.placed_window_now()
+    None => abort("tab_probe: content never ran")
+  }
+  let item = match item_at.v {
+    Some(v) => v.placed_window_now()
+    None => abort("tab_probe: no item")
+  }
+  t.tap(item.0 + 50.0, item.1 + 30.0)
+  t.frame()
+  (face, item, pressed.v, t)
+}
+
+fn near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.001
+}
+
+test "lg_bottom_tab_hit_layer_keeps_face_and_drag_where_they_were_for_any_hit_margin" {
+  let margins = [(0.0, 0.0, 0.0, 0.0), (-14.0, 0.0, 0.0, 0.0), (0.0, 0.0, -14.0, 0.0), (9.0, 4.0, 2.0, 1.0), (-8.0, 4.0, 2.0, -3.0)]
+  let face_ises = [0, 1, 2]
+  let scales = [1.0, 1.15]
+  for face_is in face_ises {
+    for scale in scales {
+      let (base_face, base_item, _, bt) = tab_probe(None, face_is, scale)
+      bt.dispose()
+      for m in margins {
+        let (face, item, pressed, t) = tab_probe(Some(m), face_is, scale)
+        let tag = "face_is=\{face_is} scale=\{scale} hit_margin=(\{m.0}, \{m.1}, \{m.2}, \{m.3})"
+        debug_assert(near(item.0, base_item.0) && near(item.1, base_item.1) && near(item.2, base_item.2) && near(item.3, base_item.3), "\{tag}: the item must not move")
+        debug_assert(
+          near(face.0, base_face.0) && near(face.1, base_face.1) && near(face.2, base_face.2) && near(face.3, base_face.3),
+          "\{tag}: face at (\{face.0}, \{face.1}, \{face.2}, \{face.3}), without a press layer at (\{base_face.0}, \{base_face.1}, \{base_face.2}, \{base_face.3})",
+        )
+        // the layer's box is the item grown by the margin: a press at the item's (50, 30) is at (50 - left, 30 - top) in it
+        match pressed {
+          Some((x, y)) => debug_assert(near(x, 50.0 - m.0) && near(y, 30.0 - m.1), "\{tag}: Drag at (\{x}, \{y}), want (\{50.0 - m.0}, \{30.0 - m.1})")
+          None => abort("\{tag}: a tap in the item's middle must press its layer")
+        }
+        t.dispose()
+      }
+    }
+  }
+}

@@ -600,24 +600,49 @@ pub fn liquid_bottom_tab_node(
     .height(view::Live::Is(Some(height)))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    t.box(fn(f : view::View) -> Unit {
+    let face = fn(f : view::View) -> Unit {
       f.lines_up(view::Live::Is(Some(view::Along::Middle))).gap(view::Live::Is(0.0)).scale(view::Live::By(fn() { scale(f) }))
       content(f, fn() {
         let c = colors_in(f)
         lerp_color(c.content, c.accent, clamp(lit(f), 0.0, 1.0))
       })
-    })
+    }
     let has_g = press.is_some() || tap.is_some() || hold.is_some() || drag.is_some()
     if has_g {
-      let _ = t.box(fn(hit : view::View) -> Unit {
-        let _ = hit.over(view::Live::Is(true)).margin(view::Live::Is(hit_margin)).gesture(
+      // The press-taking layer holds the face (icon and label) rather than lying beside it, so what it presses is
+      // what it shows (a tap on the label lands on a node holding it). It fills the item grown by `hit_margin`
+      // (its box, and so `Drag` x/y, as before). Where it only reaches past the item, its padding takes that back;
+      // where any side takes the item in, a slot laid over it gives the whole of `hit_margin` back. Either way the
+      // face is laid out in the item's own box (the face's margin, fill and grow its own, for `content` to set),
+      // exactly where it stood in the item.
+      let (ml, mt, mr, mb) = hit_margin
+      let grown = (dmax(0.0, -ml), dmax(0.0, -mt), dmax(0.0, -mr), dmax(0.0, -mb))
+      let shrinks = ml > 0.0 || mt > 0.0 || mr > 0.0 || mb > 0.0
+      t.box(fn(hit : view::View) -> Unit {
+        hit
+        .over(true)
+        .margin(hit_margin)
+        .lines_up(view::Along::Middle)
+        .lies_along(view::Lies::Middle)
+        .gesture(
           ui::touch_slop(),
           press=fn(d : view::Drag) -> Unit { match press { Some(f) => f(d); None => () } },
           tap=fn(d : view::Drag) -> Unit { match tap { Some(f) => f(d); None => () } },
           hold?=hold,
           drag=fn(d : view::Drag) -> Unit { match drag { Some(f) => f(d); None => () } },
         )
+        if shrinks {
+          hit.box(fn(slot : view::View) -> Unit {
+            slot.over(true).margin((-ml, -mt, -mr, -mb)).lines_up(view::Along::Middle).lies_along(view::Lies::Middle)
+            slot.box(face)
+          })
+        } else {
+          hit.padding(grown)
+          hit.box(face)
+        }
       })
+    } else {
+      t.box(face)
     }
     let focus_h = dmax(12.0, height - 2.0 * tabs_pad)
     let focus_hx = -(tab_bar_edge - tabs_pad)
