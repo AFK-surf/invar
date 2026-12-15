@@ -74,8 +74,70 @@ test "headers_cache_forever_but_the_page" {
   let h = render_headers()
   debug_assert(h.contains("/assets/*\n  Cache-Control: public, max-age=31536000, immutable"))
   debug_assert(h.contains("/index.html\n  Cache-Control: no-cache"))
-  debug_assert(h.contains("/assets/*.wasm\n  Content-Type: application/wasm"))
-  debug_assert(h.contains("/studio/*.wasm\n  Content-Type: application/wasm"))
+  debug_assert(h.contains("/*.wasm\n  Content-Type: application/wasm"))
+}
+
+// Cloudflare's `_headers` path match: `*` matches any run of characters, `/` included.
+fn splat_match(pat : String, i : Int, path : String, j : Int) -> Bool {
+  if i == pat.length() {
+    return j == path.length()
+  }
+  if pat.code_unit_at(i) == 42 {
+    let mut k = j
+    while k <= path.length() {
+      if splat_match(pat, i + 1, path, k) {
+        return true
+      }
+      k = k + 1
+    }
+    return false
+  }
+  j < path.length() && pat.code_unit_at(i) == path.code_unit_at(j) && splat_match(pat, i + 1, path, j + 1)
+}
+
+// The headers a path gets: every matching rule's (name, value), in order, as Cloudflare joins them.
+fn headers_for(h : String, path : String) -> Array[(String, String)] {
+  let got : Array[(String, String)] = []
+  let mut on = false
+  for line in h.split("\n") {
+    if line.starts_with("/") {
+      on = splat_match(line, 0, path, 0)
+    } else if on && line.starts_with("  ") {
+      let mut c = 2
+      while c < line.length() && line.code_unit_at(c) != 58 {
+        c = c + 1
+      }
+      debug_assert(c + 2 <= line.length())
+      got.push((line.slice(2, c), line.slice(c + 2, line.length())))
+    }
+  }
+  got
+}
+
+fn content_types(h : String, path : String) -> Array[String] {
+  let out : Array[String] = []
+  for kv in headers_for(h, path) {
+    if kv.0 == "Content-Type" {
+      out.push(kv.1)
+    }
+  }
+  out
+}
+
+test "headers_set_each_header_once_per_path" {
+  let h = render_headers()
+  for path in ["/assets/invar_site_app.12345678.wasm", "/studio/lg_web.wasm", "/studio/index.html", "/assets/inter.1a2b3c4d.woff2", "/", "/index.html"] {
+    let got = headers_for(h, path)
+    for a in 0..got.length() {
+      for b in (a + 1)..got.length() {
+        debug_assert(got[a].0 != got[b].0)
+      }
+    }
+  }
+  for path in ["/assets/invar_site_app.12345678.wasm", "/studio/lg_web.wasm"] {
+    debug_assert(content_types(h, path) == ["application/wasm"])
+  }
+  debug_assert(content_types(h, "/index.html").length() == 0)
 }
 
 test "media_list_is_the_apps" {

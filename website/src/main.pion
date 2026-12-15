@@ -227,6 +227,9 @@ pub fn render_index_html(template : String, names : Array[(String, String)], ass
   Ok(out)
 }
 
+// Cloudflare applies every rule whose path matches (`*` spans `/`) and joins a header set twice into one list:
+// `Content-Type: application/wasm, application/wasm` fails `WebAssembly.instantiateStreaming`'s MIME check and turns
+// off compression. So each header is set by one rule per path (`site_test.pion` checks it), the wasm type by `/*.wasm`.
 pub fn render_headers() -> String {
   "/*\n"
   + "  X-Content-Type-Options: nosniff\n"
@@ -236,12 +239,6 @@ pub fn render_headers() -> String {
   + "  Cache-Control: public, max-age=31536000, immutable\n"
   + "\n"
   + "/*.wasm\n"
-  + "  Content-Type: application/wasm\n"
-  + "\n"
-  + "/assets/*.wasm\n"
-  + "  Content-Type: application/wasm\n"
-  + "\n"
-  + "/studio/*.wasm\n"
   + "  Content-Type: application/wasm\n"
   + "\n"
   + "/\n"

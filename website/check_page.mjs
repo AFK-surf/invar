@@ -57,7 +57,9 @@ if (map) {
 const block = (pat) => { const i = headers.indexOf(`${pat}\n`); return i < 0 ? '' : headers.slice(i).split('\n\n')[0]; };
 if (!/Cache-Control: public, max-age=31536000, immutable/.test(block('/assets/*'))) fail('_headers: /assets/* is not immutable for a year');
 if (!/Cache-Control: no-cache/.test(block('/index.html'))) fail('_headers: /index.html is not no-cache');
-if (!/Content-Type: application\/wasm/.test(block('/assets/*.wasm'))) fail('_headers: /assets/*.wasm is not application/wasm');
+if (!/Content-Type: application\/wasm/.test(block('/*.wasm'))) fail('_headers: /*.wasm is not application/wasm');
+// (Cloudflare joins a header every matching rule sets into one list: `application/wasm, application/wasm` fails streaming)
+if ((headers.match(/Content-Type:/g) || []).length !== 1) fail('_headers: Content-Type is set by more than one rule');
 
 // 3. the loader: the .wasm fetched by the head's first script, the host script deferred, the fonts and modules preloaded
 const wasm = refs.find((r) => r.endsWith('.wasm'));
