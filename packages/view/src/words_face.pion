@@ -129,7 +129,7 @@ fn View::words_face_memo(self : View) -> signals::Computed[Option[Int]] {
               let sig = match self.tree.root_words_face_rev {
                 Some(s) => s
                 Option::None => {
-                  let s = signals::signal(0, same=fn(a, b) { a == b })
+                  let s = signals::signal_by(0, same=view_eq_same)
                   self.tree.root_words_face_rev = Some(s)
                   s
                 }

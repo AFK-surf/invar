@@ -238,10 +238,10 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
 
   Scroll::{
     across: across,
-    x: signals::signal(0.0, same=fn(a, b) { a == b }),
+    x: signals::signal_by(0.0, same=view_eq_same),
     fling: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     room: fn() { Option::None },
-    seen: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    seen: signals::signal_by(Option::None, same=view_eq_same),
     fill: fn(_, _, _) { },
     fill_put: fn() { },
     whole: Option::None,
@@ -252,7 +252,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     hand_v: 0.0,
     caught_v: 0.0,
     caught_at: -1.0e9,
-    hand_on: signals::signal(false, same=fn(a, b) { a == b }),
+    hand_on: signals::signal_by(false, same=view_eq_same),
     claimed: false,
     peers_scrolled: [],
     peers_hosts: collections::ordered_map_new(),
@@ -267,17 +267,17 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     notch: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
     tall: fn() { 0.0 },
     host: Option::None,
-    mount_gen: signals::signal(0, same=fn(a, b) { a == b }),
+    mount_gen: signals::signal_by(0, same=view_eq_same),
     edge: signals::signal_by(Option::None, same=fn(a, b) { same_ref(a, b) }),
-    tuck_at: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    tuck_at: signals::signal_by(Option::None, same=view_eq_same),
     tuck_owed: false,
-    tuck_room: signals::signal(0.0, same=fn(a, b) { a == b }),
-    tuck_exact: signals::signal(false, same=fn(a, b) { a == b }),
+    tuck_room: signals::signal_by(0.0, same=view_eq_same),
+    tuck_exact: signals::signal_by(false, same=view_eq_same),
     tuck_margin_sub: false,
     foot_tall: 0.0,
     tuck_in: Option::None,
     tuck_kept: fn() { true },
-    tuck_shut: signals::signal(false, same=fn(a, b) { a == b }),
+    tuck_shut: signals::signal_by(false, same=view_eq_same),
     pull_free: false,
     pull_open: false,
     wheel_last: -1.0e9,
@@ -1339,7 +1339,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // (how far it can go and how big it shows what it holds, worked out as it is laid out, in that same layout: what it
   // holds measured there (as tall as it comes to; across, as wide), the room it shows it in its own; what reads them
   // said again there, in it; never told back once all of it is laid out)
-  let reach : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let reach : signals::Signal[Option[Double]] = signals::signal_by(Option::None, same=view_eq_same)
   s.room = fn() { reach.get() }
   // Notify subscribers only after both `s.host` and `s.room` are installed for this mount.
   s.mount_gen.set(s.mount_gen.untracked() + 1)
@@ -1360,7 +1360,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
   }
   // (the room kept under what it holds for what was pressed in it, press_stays.pion: below)
-  let press_room : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let press_room : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   // (how big what it holds comes to, its natural height without tucked header/padding, and how big it shows it, given
   // `w` by `h` so)
   let sizes = fn(held : View, w : Double, wm : flex::MeasureMode, h : Double, hm : flex::MeasureMode) -> (Double, Double, Double) {

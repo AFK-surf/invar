@@ -215,15 +215,15 @@ pub fn View::list_uniform(
     }
   }
   // (its head's and foot's heights as its fill last measured them, on the host's pixels)
-  let head_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
-  let foot_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let head_h : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
+  let foot_h : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   let head_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   let foot_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   // (the spacers over and under the rows made, and how tall each row and the gap between them are laid out)
-  let top_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
-  let bot_h : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
-  let rh_s : signals::Signal[Double] = signals::signal(1.0, same=fn(a, b) { a == b })
-  let rg_s : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
+  let top_h : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
+  let bot_h : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
+  let rh_s : signals::Signal[Double] = signals::signal_by(1.0, same=view_eq_same)
+  let rg_s : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
   // (the rows made, in their order, each with its number; those put by, each with what wakes it)
   let slots : Array[(View, signals::Signal[Int])] = []
   let spare : Array[(View, signals::Signal[Int], () -> Unit)] = []
@@ -243,7 +243,7 @@ pub fn View::list_uniform(
     }
   }
   let made_row = fn(box : View, i : Int) -> (View, signals::Signal[Int]) {
-    let idx : signals::Signal[Int] = signals::signal(i, same=fn(a, b) { a == b })
+    let idx : signals::Signal[Int] = signals::signal_by(i, same=view_eq_same)
     let list_id = self.id()
     let v = box.box(fn(v : View) {
       v.height(Live::By(fn() { Some(rh_s.get()) })).shrink(Live::Is(0.0)) |> ignore

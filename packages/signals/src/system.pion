@@ -252,7 +252,8 @@ struct WatchSlot {
   mut marked_by : String
   // (shares `no_watch_set_by` until a cause is first written to it)
   mut set_by : Array[String]
-  mut ctx_enter : Option[() -> (() -> Unit)]
+  // (`ctx_no_enter` where none was captured: a bare closure, no Option boxed per watch)
+  mut ctx_enter : () -> (() -> Unit)
 }
 
 /// The empty `WatchSlot::set_by` every watch shares until it is told a cause: never written to, never handed out.

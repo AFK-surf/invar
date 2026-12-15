@@ -53,15 +53,15 @@ struct BarState {
 fn BarState::new(fling_end : () -> Double) -> BarState {
   BarState::{
     fling_end: fling_end,
-    in_at: signals::signal(-1.0e9, same=fn(a, b) { a == b }),
-    in_from: signals::signal(0.0, same=fn(a, b) { a == b }),
+    in_at: signals::signal_by(-1.0e9, same=view_eq_same),
+    in_from: signals::signal_by(0.0, same=view_eq_same),
     scrolled: -1.0e9,
-    near: signals::signal(false, same=fn(a, b) { a == b }),
-    near_left: signals::signal(-1.0e9, same=fn(a, b) { a == b }),
-    held: signals::signal(false, same=fn(a, b) { a == b }),
-    let_go: signals::signal(-1.0e9, same=fn(a, b) { a == b }),
+    near: signals::signal_by(false, same=view_eq_same),
+    near_left: signals::signal_by(-1.0e9, same=view_eq_same),
+    held: signals::signal_by(false, same=view_eq_same),
+    let_go: signals::signal_by(-1.0e9, same=view_eq_same),
     phase: 0,
-    shown_on: signals::signal(false, same=fn(a, b) { a == b }),
+    shown_on: signals::signal_by(false, same=view_eq_same),
     rest_off: fn() { },
   }
 }

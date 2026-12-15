@@ -40,8 +40,8 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
     let room : Room = Room::{
       tree: tree,
       at: x.at,
-      wide: signals::signal(0.0, same=fn(a, b) { a == b }),
-      high: signals::signal(Option::None, same=fn(a, b) { a == b }),
+      wide: signals::signal_by(0.0, same=view_eq_same),
+      high: signals::signal_by(Option::None, same=view_eq_same),
       measured: [],
     }
     let made = signals::ref_new(false)
@@ -161,7 +161,7 @@ pub fn Room::tall(self : Room, v : View) -> Double {
       return m.1.get()
     }
   }
-  let cell = signals::signal(0.0, same=fn(a, b) { a == b })
+  let cell = signals::signal_by(0.0, same=view_eq_same)
   self.measured.push((v, cell))
   // (first asked as it is made in the layout: measured there; else as it is next laid out)
   if self.tree.rooming == self.at {

@@ -89,7 +89,7 @@ test "owned computed: an owner stopping never freezes readers outside it; their 
   oc_check(seen == [10, 20, 30], "and again")
   stop_outer()
   oc_check(c.state.node_id < 0, "let go once its last reader went")
-  oc_check(c.state.ctx_enter is None && !c.state.cached_clean, "its reactive context let go with its node")
+  oc_check(physical_equal(c.state.ctx_enter, ctx_no_enter) && !c.state.cached_clean, "its reactive context let go with its node")
   oc_same_counts(before, "nothing left once the outside reader went")
 }
 

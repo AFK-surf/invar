@@ -98,7 +98,7 @@ pub fn View::focused(self : View) -> Bool {
   let s = match n.input.focused_cell {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(self.tree.focused == Some(self.id()), same=fn(a, b) { a == b })
+      let s = signals::signal_by(self.tree.focused == Some(self.id()), same=view_eq_same)
       n.input_mut().focused_cell = Some(s)
       s
     }
@@ -154,7 +154,7 @@ pub fn View::focus_within(self : View) -> Bool {
   let s = match n.input.extra.focus_within_cell {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(self.tree.is_focus_within(self.at), same=fn(a, b) { a == b })
+      let s = signals::signal_by(self.tree.is_focus_within(self.at), same=view_eq_same)
       n.input_extra_mut().focus_within_cell = Some(s)
       s
     }
@@ -183,9 +183,7 @@ pub fn View::focus_shown(self : View) -> Bool {
   let s = match n.input.focus_shown_cell {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(self.tree.focused == Some(self.id()) && self.tree.focus_visible, same=fn(a, b) {
-        a == b
-      })
+      let s = signals::signal_by(self.tree.focused == Some(self.id()) && self.tree.focus_visible, same=view_eq_same)
       n.input_mut().focus_shown_cell = Some(s)
       s
     }
@@ -477,7 +475,7 @@ pub fn View::takes_input(self : View) -> Bool {
   let s = match n.input.extra.input_cell {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(!self.tree.pressless_at(self.at), same=fn(a, b) { a == b })
+      let s = signals::signal_by(!self.tree.pressless_at(self.at), same=view_eq_same)
       n.input_extra_mut().input_cell = Some(s)
       self.tree.inputs_at_add(self.at)
       s

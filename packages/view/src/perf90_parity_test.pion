@@ -2,7 +2,7 @@ import "signals"
 // Perf-90 parity tests for `packages/view`:
 // - Fused `View::bind` + non-generic `Tree::bound_init`/`bound_stop_fn` parity (initial apply, unchanged `work.same`,
 //   reactive updates, `bindings_held` cleanup on `let_go`, no revival after stop).
-// - `Tree::structured` single-box `StructuredVal` and `Tree::structured_by` lazy `structured_settle` parity both
+// - `Tree::structured` single-box `StructuredVal` and `Tree::structured_by` lazy `StructuredState::settle` parity both
 //   inside `answering` and outside it.
 // - Zero-alloc `Scroll::drawn_off` bit-exact parity against `Scroll::drawn_by` across `rows_grid`, `pixel_grid`, and 0.
 
@@ -65,7 +65,7 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   v90_check(!tree.looks_reading, "looks_reading must be restored to false after reactive View::bind")
 
   // M8: Toggle `show_flag` inside `answering` + `transition` so `on_marked` records a transition scope in `st.moved`
-  // and lazy `structured_settle` must clear `st.moved` rather than leaking it into a later non-transition mount.
+  // and lazy `StructuredState::settle` must clear `st.moved` rather than leaking it into a later non-transition mount.
   answering(fn() { transition(fn() { show_flag.set(true) }) })
   v90_check(shown_count.v == 1, "answering must settle show_flag immediately")
   tree.frame(240.0, 120.0, now=32.0)
@@ -78,7 +78,7 @@ test "perf90: fused View::bind and lazy Tree::structured_by settle preserve coun
   show_flag.set(true)
   tree.frame(240.0, 120.0, now=64.0)
   v90_check(shown_count.v == 2, "normal watch re-mount must increment shown_count to 2")
-  v90_check(!saw_transition_on_mount.v, "structured_settle must clear st.moved so later non-transition mount sees transition_now() == false")
+  v90_check(!saw_transition_on_mount.v, "StructuredState::settle must clear st.moved so later non-transition mount sees transition_now() == false")
 
   // Removing holder releases all fused bindings cleanly (`bound_stop_fn`).
   match holder.v {
