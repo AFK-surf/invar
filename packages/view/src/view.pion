@@ -24092,6 +24092,19 @@ pub fn Tree::scale_own(self : Tree, id : NodeId) -> Double {
 }
 
 ///|
+/// How opaque node `id` is drawn by its own alpha alone (View::alpha), as it is placed now: 1 where it has none said or
+/// is let go.
+pub fn Tree::alpha_own(self : Tree, id : NodeId) -> Double {
+  guard self.alive_id(id) else { return 1.0 }
+  let n = self.nodes[id.at]
+  if (n.interact.motion.motion_flags & motion_owned) != 0 && (n.draw_flags & node_alpha_set) != 0L {
+    n.interact.motion.la
+  } else {
+    1.0
+  }
+}
+
+///|
 /// How far what scrolls node `id` by its offset alone draws it off at `t` (Node's scroll_off: a page's list, and each
 /// such one round it, added up), nothing followed: (0, 0) where none does or it is let go. What is drawn over it in the
 /// window's terms by where it was placed then (a pick's handles) is drawn off it by as much as this moves since.
@@ -24294,8 +24307,56 @@ pub fn Tree::glide_end_of(self : Tree, at : Int) -> Option[Double] {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return Option::None }
   match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
     Some(s) => s.glides_till()
-    Option::None => Option::None
+    // (what slides by itself with no column of its own (View::slides): till its own end)
+    Option::None =>
+    match self.nodes[at].interact.motion.scroll_off {
+      Some(o) =>
+      match o.till {
+        Some(till) => {
+          let end = scroll_off_untracked(fn(_) { till() }, 0.0)
+          if end >= 0.0 { Some(end) } else { Option::None }
+        }
+        Option::None => Option::None
+      }
+      Option::None => Option::None
+    }
   }
+}
+
+///|
+/// Drawn off along its way by `by` at the moment drawn (across: points to the right; else down), what it holds with it,
+/// as a column scrolled by its offset alone is (Node's scroll_off): nothing of it laid out or painted again as it goes,
+/// drawn by what hosts the tree moved as one (its group's header, @hostapi.group_set) where the host keeps groups, else
+/// painted moved; pressed where it is drawn. `till`: when it comes to rest as it is now (-1 at rest), frames of its
+/// looks alone asked for till then (Tree::glide_end_of). `by` and `till` read nothing followed: what changes them asks
+/// its own frame (a push said). `sliding`, followed: only while it holds is it drawn off so, else drawn where it is laid
+/// out as any other node is (what it holds then never inside one drawn whole as one: a list in it keeps its own group
+/// and the walk that passes over what is far off the window). A page of a stack sliding in and out (packages/nav).
+pub fn View::slides(self : View, by : (Double) -> Double, till : () -> Double, across? : Bool, sliding? : () -> Bool) -> View {
+  let across = across.unwrap_or(true)
+  guard self.live() is Some(_) else { return self }
+  let put = fn(on : Bool) {
+    guard self.live() is Some(m) else { return }
+    if on {
+      m.set_scroll_by(self.at)
+      m.set_scroll_off(Some(ScrollOff::{ by, across, till: Some(till) }))
+    } else {
+      m.set_scroll_off(Option::None)
+      m.set_scroll_by(-1)
+    }
+    self.tree.place_marked_at(self.at)
+  }
+  match sliding {
+    Some(f) => self.reacts(f, put, at_start=true)
+    Option::None => put(true)
+  }
+  self.owns(fn() {
+    if self.live() is Some(m) {
+      m.set_scroll_off(Option::None)
+      m.set_scroll_by(-1)
+    }
+  })
+  self
 }
 
 ///|

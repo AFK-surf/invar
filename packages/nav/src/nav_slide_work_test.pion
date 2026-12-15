@@ -1,12 +1,19 @@
-// What a push costs each frame it slides: its pages placed by the clock as they are drawn (View::moved_by) and the
-// scrim and edge faded by their looks (View::visual_look), nothing laid out on the way nor as it settles but the page
-// it parks.
+// What a push or a pop costs each frame it slides: its pages slid as a column is scrolled, by their offsets alone
+// (View::slides: frames of their looks alone, each drawn whole after it as well and compared by the Tester), the scrim
+// and edge faded by their looks (View::visual_look), nothing laid out on the way; a push settles with nothing laid out
+// (the page it covers kept laid out off the stage, NavController::offstage), a pop with only the page it let go of.
 
 import "ui"
 import "view"
 
 ///| A stack of two-word pages 390 by 844, twelve rows each.
 fn nav_slide_tester(ctrl : NavController[String]) -> ui::Tester {
+  nav_slide_tester_with(ctrl, 0)
+}
+
+///| As nav_slide_tester, each page holding last of all `tail` (0: nothing more, 1: a card cut to rounded corners, 2: a
+///| column that fades at its ends): what a page under another leaves open as the walk comes to the one over it.
+fn nav_slide_tester_with(ctrl : NavController[String], tail : Int) -> ui::Tester {
   ui::Tester::tree(
     fn(root : view::View) {
       let _ = nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
@@ -15,6 +22,21 @@ fn nav_slide_tester(ctrl : NavController[String]) -> ui::Tester {
           let _ = page.box(fn(row : view::View) {
             let _ = row.height(view::Live::Is(Some(44.0)))
             let _ = row.words(view::Live::Is(entry.route + " row \{i}"), look=view::words_plain)
+          })
+        }
+        if tail == 1 {
+          let _ = page.box(fn(card : view::View) {
+            card.width(200.0).height(120.0).r(12.0).clips(view::Live::Is(true)).ground(view::Live::Is(0xFFDDE6F0L)) |> ignore
+            card.box(fn(inner : view::View) { inner.words(view::Live::Is(entry.route + " card")) |> ignore }) |> ignore
+          })
+        } else if tail == 2 {
+          let _ = page.box(fn(holder : view::View) {
+            holder.width(200.0).height(160.0).shrink(0.0) |> ignore
+            holder.scroll_box(fn(body : view::View) {
+              for i = 0; i < 20; i = i + 1 {
+                body.box(fn(row : view::View) { row.height(view::Live::Is(Some(30.0))).words(view::Live::Is(entry.route + " faded \{i}")) |> ignore }) |> ignore
+              }
+            }, scroll=view::Scroll::new()) |> ignore
           })
         }
       })
@@ -35,35 +57,64 @@ fn nav_slide_scrim(t : ui::Tester, ctrl : NavController[String]) -> Double {
   -1.0
 }
 
-test "nav: a push's frames each read the two pages' places alone and lay nothing out; its settle lays out only the page it parks" {
+///| Frames as a host draws them (only those something asks for) till `ctrl` is at rest: how many, and how many were
+///| of their looks alone.
+fn nav_slide_frames(t : ui::Tester, ctrl : NavController[String]) -> (Int, Int) {
+  let mut frames = 0
+  let mut looks = 0
+  while ctrl.mode() != NavMode::Idle && frames < 200 {
+    let was = t.looks_alone()
+    if t.frame_as_host() {
+      frames = frames + 1
+      if t.looks_alone() > was {
+        looks = looks + 1
+      }
+    }
+  }
+  (frames, looks)
+}
+
+///| What a transition's frames did (work[0]: the frame it began in; the last: its settle): its slide's frames each
+///| making, laying out and running nothing (bindings at most the two pages' places), all of its looks alone but the
+///| one after its build.
+fn nav_slide_checked(work : Array[ui::TreeFrame], frames : Int, looks : Int, label : String) -> Unit {
+  debug_assert(work.length() > 10 && frames > 10, "\{label}: the slide settles: \{frames} frames")
+  for i = 1; i < work.length() - 1; i = i + 1 {
+    let w = work[i]
+    debug_assert(
+      w.made == 0 && w.laid == 0 && w.bindings <= 2,
+      "\{label}: frame \{i} of the slide: \{w.made} made, \{w.laid} laid out, \{w.bindings} bindings run",
+    )
+  }
+  debug_assert(looks >= frames - 2, "\{label}: \{looks} of \{frames} frames of their looks alone")
+}
+
+test "nav: a push's frames each are of their looks alone and lay nothing out; it settles with nothing laid out" {
   ui::set_reduced_motion(Some(false))
   let ctrl = NavController::new("home", "Home")
   let t = nav_slide_tester(ctrl)
   let _ = t.frames(10, ms=16.0)
   t.tree_frames_from_now()
   ctrl.push("detail", "Detail")
-  let _ = t.frame(ms=16.0)
   let mut scrims : Array[Double] = []
   let mut frames = 0
-  while ctrl.mode() != NavMode::Idle && frames < 120 {
-    let _ = t.frame(ms=16.0)
-    frames = frames + 1
-    if ctrl.mode() != NavMode::Idle {
-      scrims.push(nav_slide_scrim(t, ctrl))
+  let mut looks = 0
+  while ctrl.mode() != NavMode::Idle && frames < 200 {
+    let was = t.looks_alone()
+    if t.frame_as_host() {
+      frames = frames + 1
+      if t.looks_alone() > was {
+        looks = looks + 1
+      }
+      if ctrl.mode() != NavMode::Idle {
+        scrims.push(nav_slide_scrim(t, ctrl))
+      }
     }
   }
-  debug_assert(frames > 10 && ctrl.mode() == NavMode::Idle, "the push settles: \{frames} frames")
   let work = t.tree_frames()
-  // (work[0]: the push's frame, building the page; the last: the settle)
-  for i = 1; i < work.length() - 1; i = i + 1 {
-    let w = work[i]
-    debug_assert(
-      w.made == 0 && w.laid == 0 && w.bindings <= 2,
-      "frame \{i} of the slide: \{w.made} made, \{w.laid} laid out, \{w.bindings} bindings run (the two pages' places)",
-    )
-  }
+  nav_slide_checked(work, frames, looks, "push")
   let last = work[work.length() - 1]
-  debug_assert(last.laid <= 2, "the settle lays out \{last.laid} nodes (the scrim and edge stay laid out)")
+  debug_assert(last.laid == 0, "the settle lays out \{last.laid} nodes")
   // (the scrim drawn over the page under, deepening as the page comes in, then gone)
   debug_assert(scrims.length() > 5, "scrim sampled")
   debug_assert(scrims[0] > 0.0 && scrims[0] < ctrl.transition.scrim_max, "scrim drawn part way at first: \{scrims[0]}")
@@ -74,4 +125,57 @@ test "nav: a push's frames each read the two pages' places alone and lay nothing
   debug_assert(t.unasked_faults().length() == 0, "no frame unasked for")
   debug_assert(t.idle_said().is_none(), "idle after the push")
   t.dispose()
+}
+
+test "nav: five deep, each push and pop slides by its looks alone; the page under the top kept laid out and drawn nowhere" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("p0", "P0")
+  let t = nav_slide_tester(ctrl)
+  let _ = t.frames(10, ms=16.0)
+  // (the root alone at rest: what one page draws)
+  let one_page = t.instances()
+  for i = 1; i < 5; i = i + 1 {
+    t.tree_frames_from_now()
+    ctrl.push("p\{i}", "P\{i}")
+    let (frames, looks) = nav_slide_frames(t, ctrl)
+    let work = t.tree_frames()
+    nav_slide_checked(work, frames, looks, "push \{i}")
+    let last = work[work.length() - 1]
+    debug_assert(last.laid == 0, "push \{i} settles laying out \{last.laid} nodes")
+    let _ = t.frames(3, ms=16.0)
+    debug_assert(ctrl.depth() == i + 1, "depth \{i + 1}")
+    // (the page under the top kept laid out off the stage: nothing of it drawn)
+    debug_assert(t.instances() == one_page, "at rest \{i + 1} deep: \{t.instances()} instances drawn, one page's \{one_page}")
+  }
+  for i = 1; i < 5; i = i + 1 {
+    t.tree_frames_from_now()
+    debug_assert(ctrl.pop(), "pop \{i}")
+    let (frames, looks) = nav_slide_frames(t, ctrl)
+    let work = t.tree_frames()
+    nav_slide_checked(work, frames, looks, "pop \{i}")
+    // (as it begins: the page it reveals laid out already, the one under that taken in from where it was parked)
+    debug_assert(work[0].made == 0 && work[0].laid <= 3, "pop \{i} begins laying out \{work[0].laid} nodes")
+    // (as it settles: only what held the page it let go of)
+    let last = work[work.length() - 1]
+    debug_assert(last.laid <= 2, "pop \{i} settles laying out \{last.laid} nodes")
+    let _ = t.frames(3, ms=16.0)
+    debug_assert(t.instances() == one_page, "at rest after pop \{i}: \{t.instances()} instances drawn, one page's \{one_page}")
+  }
+  debug_assert(ctrl.depth() == 1, "back at the root")
+  debug_assert(t.unasked_faults().length() == 0, "no frame unasked for")
+  t.dispose()
+}
+
+test "nav: a push over a page holding last a card cut to rounded corners, or a column fading at its ends, slides by its looks alone" {
+  ui::set_reduced_motion(Some(false))
+  for tail in [1, 2] {
+    let ctrl = NavController::new("home", "Home")
+    let t = nav_slide_tester_with(ctrl, tail)
+    let _ = t.frames(10, ms=16.0)
+    t.tree_frames_from_now()
+    ctrl.push("detail", "Detail")
+    let (frames, looks) = nav_slide_frames(t, ctrl)
+    nav_slide_checked(t.tree_frames(), frames, looks, "push over a page holding \{if tail == 1 { "a rounded card" } else { "a fading column" }}")
+    t.dispose()
+  }
 }

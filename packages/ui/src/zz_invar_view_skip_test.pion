@@ -640,3 +640,41 @@ test "view_skip: a row kept and then given glass is let go, and kept again once 
   debug_assert(skip_same(w2, s2), "the same instances without it")
   t.dispose()
 }
+
+test "view_skip: a box slid by its offset only while it slides (View::slides' sliding) keeps the walk passing over what is far off at rest" {
+  set_view_cull_enabled(true)
+  let lift_y = signals::signal(0.0)
+  let scroll = view::Scroll::new()
+  let sliding = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.fill().clip()
+        let _ = page.slides(fn(_t) { 0.0 }, fn() { -1.0 }, sliding=fn() { sliding.get() })
+        skip_page(page, scroll, 200, lift_y)
+      })
+    },
+    w=480.0,
+    h=360.0,
+    scale=2.0,
+  )
+  scroll.put(0.0)
+  let (whole, skipped) = skip_frames(t)
+  debug_assert(skip_same(whole, skipped), "the same instances at rest")
+  let before = view_skip_passed.v
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  debug_assert(view_skip_passed.v > before, "at rest, rows far below passed over")
+  // (while it slides it is drawn whole as one, its header moving it: nothing of it passed over then)
+  sliding.set(true)
+  let (whole2, skipped2) = skip_frames(t)
+  debug_assert(skip_same(whole2, skipped2), "the same instances while it slides")
+  // (at rest again: passed over again)
+  sliding.set(false)
+  let _ = skip_frames(t)
+  let again = view_skip_passed.v
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  debug_assert(view_skip_passed.v > again, "at rest again, rows far below passed over")
+  t.dispose()
+}
