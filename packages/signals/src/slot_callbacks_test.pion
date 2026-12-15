@@ -150,21 +150,22 @@ test "slot callbacks: an effect stopped by another as both run again cleans up o
 }
 
 test "slot callbacks: a signal let go of as nobody follows it takes what was set" {
+  let ndata = g.node_data
   let s = signal(1)
   let seen : Array[Int] = []
   let stops : Array[() -> Unit] = []
   stops.push(effect(fn() { seen.push(s.get()) }))
   let nid = s.state.meta.to_int()
-  scb_check(nid >= 0 && g.nodes[nid].alive(), "followed: a node")
+  scb_check(nid >= 0 && nd_alive(ndata, nid), "followed: a node")
   let before = live_node_count()
   batch(fn() {
     s.set(7)
     // (set, then let go of before it is read: what was set is what it holds)
     stops[0]()
   })
-  scb_check(s.state.meta.to_int() == -1 && !g.nodes[nid].alive(), "its node let go of")
+  scb_check(s.state.meta.to_int() == -1 && !nd_alive(ndata, nid), "its node let go of")
   scb_check(live_node_count() < before, "freed")
-  scb_check(physical_equal(g.nodes[nid].update_fn, no_update_fn), "nothing kept in the freed slot")
+  scb_check(physical_equal(nd_update_fn(nid), no_update_fn), "nothing kept in the freed slot")
   scb_check(s.state.current == 7 && s.state.pending == 7 && s.get() == 7, "took what was set")
   scb_check(seen == [1], "not run once stopped")
   // (followed again: a node anew, set and read through it)
@@ -189,13 +190,14 @@ test "slot callbacks: on_unwatched runs as a held signal is let go of, once" {
 }
 
 test "slot callbacks: a computed let go of keeps a clean value, a retired one forgets it" {
+  let ndata = g.node_data
   let src = signal(2)
   let c = computed(fn(_) { src.get() * 10 })
   let stop = effect(fn() { c.get() |> ignore })
   let id = c.state.node_id
   scb_check(id >= 0, "followed: a node")
   stop()
-  scb_check(c.state.node_id == -1 && !g.nodes[id].alive(), "let go of")
+  scb_check(c.state.node_id == -1 && !nd_alive(ndata, id), "let go of")
   scb_check(c.state.cached_clean == false || c.state.value == Some(20), "clean as it went")
   scb_check(c.get() == 20, "reads its value")
   src.set(3)
@@ -215,7 +217,7 @@ test "slot callbacks: a computed let go of keeps a clean value, a retired one fo
     scope_stop()
     scb_check(d.state.retired && d.state.node_id == -1 && !d.state.cached_clean, "retired and let go of")
     scb_check(physical_equal(d.state.ctx_enter, ctx_no_enter), "its context let go of")
-    scb_check(!g.nodes[did].alive(), "its node freed")
+    scb_check(!nd_alive(g.node_data, did), "its node freed")
   })
 }
 
@@ -227,12 +229,12 @@ test "slot callbacks: watch changed and marked run while it follows, nothing kep
   w.read(fn() { s.get() }) |> ignore
   s.set(1)
   scb_check(log.contains("changed") && log.contains("marked"), "told: \{scb_join(log)}")
-  let o = g.watches[watch_live_id(w)]
+  let o = watch_live_id(w)
   w.stop()
-  scb_check(physical_equal(o.changed, no_node_cb) && physical_equal(o.marked, no_node_cb), "callbacks let go of")
-  scb_check(physical_equal(o.ctx_enter, ctx_no_enter), "context let go of")
+  scb_check(physical_equal(g.watches[o].changed, no_node_cb) && physical_equal(g.watches[o].marked, no_node_cb), "callbacks let go of")
+  scb_check(physical_equal(g.watches[o].ctx_enter, ctx_no_enter), "context let go of")
   log.clear()
   s.set(2)
   w.on_marked(fn() { log.push("late") })
-  scb_check(log.is_empty() && physical_equal(o.marked, no_node_cb), "stopped: nothing runs or is kept")
+  scb_check(log.is_empty() && physical_equal(g.watches[o].marked, no_node_cb), "stopped: nothing runs or is kept")
 }

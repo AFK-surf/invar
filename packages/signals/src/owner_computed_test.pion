@@ -287,6 +287,7 @@ test "detached: never materializes an outer lazy owner; what it makes outlives t
 }
 
 test "broadcast_signal / broadcast_computed: marked as broadcasts, so writes reaching many readers raise no fan-out" {
+  let ndata = g.node_data
   let hits : Array[Int] = []
   fanout_limit.v = 3
   on_fanout.v = Some(fn(_loc : Option[String], n : Int) -> Unit { hits.push(n) })
@@ -300,8 +301,8 @@ test "broadcast_signal / broadcast_computed: marked as broadcasts, so writes rea
     stops.push(effect(fn() -> Unit { let _ = plain.get() }))
     stops.push(effect(fn() -> Unit { let _ = lang.get() }))
   }
-  oc_check(((theme.state.meta & signal_broadcast) != 0L) && g.nodes[theme.state.meta.to_int()].broadcast(), "broadcast_signal marks its node")
-  oc_check(lang.state.broadcast && g.nodes[lang.state.node_id].broadcast(), "broadcast_computed marks its node")
+  oc_check(((theme.state.meta & signal_broadcast) != 0L) && nd_broadcast(ndata, theme.state.meta.to_int()), "broadcast_signal marks its node")
+  oc_check(lang.state.broadcast && nd_broadcast(ndata, lang.state.node_id), "broadcast_computed marks its node")
   theme.set(1)
   oc_check(hits.length() == 0, "a broadcast signal's write is no fan-out")
   base.set(2)

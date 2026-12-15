@@ -72,6 +72,7 @@ fn probe_track(dep : Int) -> Unit {
 /// Probe `pf` made into the watch node its read would have had (`Watch::read`: watching, its read under way, hung on no
 /// owner yet), what it read so far linked to it in the order read: that node, made once.
 fn probe_promote(pf : Int) -> Int {
+  let ndata = g.node_data
   let was = g.probe_promoted[pf]
   if was >= 0 {
     return was
@@ -82,7 +83,7 @@ fn probe_promote(pf : Int) -> Int {
   let mut i = g.probe_base[pf]
   while i < end {
     let dep = g.probe_deps[i]
-    if g.nodes[dep].alive() {
+    if nd_alive(ndata, dep) {
       track_into(e, dep)
     }
     i += 1
@@ -114,9 +115,10 @@ fn probe_note_write() -> Unit {
 /// Whether probe `pf` read anything that can change, or was told something it read changed: what a watch would follow.
 /// Where not, what it read it reads for ever (`Watch::reads_nothing`).
 pub fn probe_has_deps(pf : Int) -> Bool {
+  let ndata = g.node_data
   let e = g.probe_promoted[pf]
   if e >= 0 {
-    return g.nodes[e].alive() && (g.nodes[e].deps() >= 0 || (g.nodes[e].flags() & (flag_dirty | flag_pending)) != 0)
+    return nd_alive(ndata, e) && (nd_deps(ndata, e) >= 0 || (nd_flags(ndata, e) & (flag_dirty | flag_pending)) != 0)
   }
   g.probe_deps.length() > g.probe_base[pf]
 }
@@ -138,6 +140,7 @@ fn probe_exit(pf : Int) -> Int {
 /// End probe `pf` (the innermost, `probe_enter`'s) keeping nothing of it: what it read let go of as a watch stopped
 /// after its read lets go of it. Nothing is made where it read nothing.
 pub fn probe_cancel(pf : Int) -> Unit {
+  let ndata = g.node_data
   // (what it read let go of as a watch's read is: made into one first where it read anything, a rare path)
   if g.probe_promoted[pf] < 0 && g.probe_deps.length() > g.probe_base[pf] {
     probe_promote(pf) |> ignore
@@ -145,8 +148,8 @@ pub fn probe_cancel(pf : Int) -> Unit {
   let base = g.probe_base[pf]
   let e = probe_exit(pf)
   g.probe_deps.truncate(base)
-  if e >= 0 && g.nodes[e].alive() {
-    g.nodes[e].clear_flags(flag_recursed_check)
+  if e >= 0 && nd_alive(ndata, e) {
+    nd_clear_flags(ndata, e, flag_recursed_check)
     effect_scope_oper(e)
   }
 }
@@ -156,12 +159,13 @@ pub fn probe_cancel(pf : Int) -> Unit {
 /// with it would have ended (`Watch::read`): made now, in the current reactive context, hung on the current owner,
 /// following what it read; told at once (`on_event(false)`) where something it read changed as it read.
 pub fn probe_commit_watch(pf : Int, on_event : (Bool) -> Unit) -> Watch {
+  let ndata = g.node_data
+  let wdata = g.watches
   let base = g.probe_base[pf]
   let promoted = probe_exit(pf)
   let wid = watch_slot_make(no_node_cb, on_event, watch_has_marked | watch_use_event, capture_reactive_enter())
-  let own = g.watches[wid]
   let e = if promoted >= 0 {
-    g.nodes[promoted].set_watch_id(wid)
+    nd_set_watch_id(ndata, promoted, wid)
     promoted
   } else {
     let e = alloc_node(flag_watching | flag_recursed_check, kind_watch, wid, no_update_fn)
@@ -169,7 +173,7 @@ pub fn probe_commit_watch(pf : Int, on_event : (Bool) -> Unit) -> Watch {
     let mut i = base
     while i < end {
       let dep = g.probe_deps[i]
-      if g.nodes[dep].alive() {
+      if nd_alive(ndata, dep) {
         track_into(e, dep)
       }
       i += 1
@@ -177,34 +181,34 @@ pub fn probe_commit_watch(pf : Int, on_event : (Bool) -> Unit) -> Watch {
     e
   }
   g.probe_deps.truncate(base)
-  let e_gen = g.nodes[e].gen()
+  let e_gen = nd_gen(ndata, e)
   let owner = current_owner_id()
   if owner >= 0 {
     link_nodes(e, owner, 0)
-    g.nodes[owner].add_flags(flag_has_child_effect)
+    nd_add_flags(ndata, owner, flag_has_child_effect)
   }
   let w = Watch::{ id_gen: pack_i32_pair(e, e_gen) }
   // (as `watch_read_enter` leaves it: read, not stale)
-  own.set_stale(false)
+  wt_set_stale(wdata[wid], false)
   // (as `watch_read_finish` ends it)
-  g.nodes[e].clear_flags(flag_recursed_check)
+  nd_clear_flags(ndata, e, flag_recursed_check)
   if promoted >= 0 {
     purge_deps(e)
-    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
+    if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
       return w
     }
   }
-  if (g.nodes[e].flags() & (flag_dirty | flag_pending)) != 0 {
-    let dirty = (g.nodes[e].flags() & flag_dirty) != 0 || check_dirty_settled(e)
-    if !g.nodes[e].alive() || g.nodes[e].gen() != e_gen || own.gone() {
+  if (nd_flags(ndata, e) & (flag_dirty | flag_pending)) != 0 {
+    let dirty = (nd_flags(ndata, e) & flag_dirty) != 0 || check_dirty_settled(e)
+    if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
       return w
     }
-    g.nodes[e].set_flags(flag_watching)
+    nd_set_flags(ndata, e, flag_watching)
     if dirty {
       for s in g.watch_read_sets {
         watch_push_set_by(wid, s)
       }
-      watch_told(own)
+      watch_told(wid)
     }
   }
   w

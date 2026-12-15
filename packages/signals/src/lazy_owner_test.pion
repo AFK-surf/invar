@@ -190,6 +190,7 @@ test "effect flush inside push_lazy_owner does not materialize or clobber outer 
 }
 
 test "lazy owner returning None invokes maker once, scope_stop is idempotent, and dead saved owner does not attach to recycled slot" {
+  let ndata = g.node_data
   let none_calls = [0]
   let make_none = fn(_arg : Int) -> Option[ReactiveNode] {
     none_calls[0] += 1
@@ -214,7 +215,7 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
   lazy_owner_check(recycled_scope.gen != old_scope.gen, "recycled slot must have a newer generation")
   scope_stop(old_scope)
   lazy_owner_check(
-    g.nodes[recycled_scope.id].alive() && g.nodes[recycled_scope.id].gen() == recycled_scope.gen,
+    nd_alive(ndata, recycled_scope.id) && nd_gen(ndata, recycled_scope.id) == recycled_scope.gen,
     "stale scope_stop must not stop recycled_scope",
   )
   pop_owner(s2)
@@ -239,7 +240,7 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
     Some(en) => {
       scope_stop(en)
       lazy_owner_check(
-        g.nodes[en.id].alive() && g.nodes[en.id].gen() == en.gen,
+        nd_alive(ndata, en.id) && nd_gen(ndata, en.id) == en.gen,
         "scope_stop must be a no-op on non-scope effect node",
       )
       lazy_owner_check(eff_cleanups[0] == 0, "scope_stop must not prematurely dispose effect")
