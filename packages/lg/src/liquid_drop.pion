@@ -1,18 +1,19 @@
 import "paint"
 import "view"
 
-/// The glass of a free-standing clear drop `side` points across: a thick bezel (a fifth of its side) that bends what
-/// passes under its edge by `refraction` of its side and splits it into its colours there (`chroma`); its flat middle
-/// shows what is under it as it is.
+/// The glass of a free-standing clear drop `side` points across: a thick bezel (three tenths of its side) that bends
+/// what passes under its edge by up to `refraction` of its side and splits it into its colours there (`chroma`); its
+/// flat middle shows what is under it as it is.
 ///
 /// Two of the renderers' ways it keeps clear of, both by its defaults:
-/// - a glass whose tint is wholly clear (alpha 0) is drawn as a flat pane that bends nothing: the tint's alpha is kept
-///   at `veil` (at least and by default 0.02), so the bezel refracts, its colour a neutral near the ground's
-///   (near black when `dark`, near white when not). The renderers still lift a clear glass's flat middle a little
-///   (about 9 / 255 over a near black ground at 0.02; more as the veil grows);
+/// - a clear glass's bend grows with its tint's alpha: wholly clear (alpha 0) it is a flat pane that bends nothing,
+///   under about 0.06 it bends only a few points at its very edge. The tint's alpha is `veil` (at least 0.02; 0.07 by
+///   default, where a fine pattern under the edge is plainly drawn out and split into its colours), its colour a
+///   neutral near the ground's (near black when `dark`, near white when not). The renderers lift a clear glass's flat
+///   middle a little for it (about 9 / 255 over a near black ground at 0.02, more as the veil grows);
 /// - a clear glass asked for no blur at all (`blur < 0.1`) is given a 1.2 point blur by the hosts, which softens what
 ///   shows through: its blur is 0.1, the least that is drawn as asked.
-pub fn liquid_drop_glass(side : Double, dark : Bool, veil~ : Double = 0.02, refraction~ : Double = 0.14, chroma~ : Double = 0.34) -> paint::Glass {
+pub fn liquid_drop_glass(side : Double, dark : Bool, veil~ : Double = 0.07, refraction~ : Double = 0.2, chroma~ : Double = 0.34) -> paint::Glass {
   let s = if side < 1.0 { 1.0 } else { side }
   let a = if veil < 0.02 { 0.02 } else if veil > 0.3 { 0.3 } else { veil }
   paint::Glass::liquid(
@@ -22,7 +23,7 @@ pub fn liquid_drop_glass(side : Double, dark : Bool, veil~ : Double = 0.02, refr
     solid=if dark { 0x1E1F24FFL } else { 0xFAFAFAFFL },
     saturation=1.0,
     rim=0.3,
-    bezel=s * 0.2,
+    bezel=s * 0.3,
     refraction=s * refraction,
     chroma=chroma,
     merge=0.0,
@@ -46,8 +47,8 @@ pub fn liquid_drop_node(
   rim_light~ : Double = 0.55,
   lip~ : Double = 0.16,
   shadow~ : Double = 0.28,
-  veil~ : Double = 0.02,
-  refraction~ : Double = 0.14,
+  veil~ : Double = 0.07,
+  refraction~ : Double = 0.2,
   loc~ : String = "",
 ) -> view::View {
   let r_of = fn() -> Double {
