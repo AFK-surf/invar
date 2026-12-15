@@ -1,0 +1,88 @@
+import "host_remote"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+import "paint"
+
+let presses : signals::Ref[Int] = signals::ref_new(0)
+let pointed : signals::Ref[Bool] = signals::ref_new(false)
+let keys : signals::Ref[Int] = signals::ref_new(0)
+let releases : signals::Ref[Int] = signals::ref_new(0)
+let groups : signals::Ref[Int] = signals::ref_new(0)
+let field : ui::Field = ui::Field::new()
+let title : signals::Signal[String] = signals::signal("Remote")
+let scroll : view::Scroll = view::Scroll::list()
+let picture : signals::Signal[Bool] = signals::signal(true)
+
+pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
+  host_remote::install()
+  let h = hostapi::host()
+  let put = h.group_set
+  h.group_set = fn(id, inst, moves, count) {
+    groups.v += 1
+    put(id, inst, moves, count)
+  }
+  ui::add_image("mem:red", bytes_from_ptr(p, n))
+  ui::embed_start(fn(_wid, _what) {
+    fn(root : view::View) {
+      root.ground(0x000000ffL)
+      root.box(fn(b) {
+        b.over_xy(8.0, 8.0).width(112.0).height(36.0)
+          .words(title, ink=0xffffffffL)
+          .says(view::said(.Button, label="Remote action"))
+          .on_press(fn() { presses.v += 1 })
+        b.reacts(fn() { b.pointed() }, fn(over) { pointed.v = over })
+      })
+      root.box(fn(b) {
+        b.over_xy(132.0, 8.0).width(32.0).height(32.0)
+          .image(fn() { if picture.get() { Some(("mem:red", "", 32)) } else { None } })
+          .image_fades(false)
+      })
+      ui::field(root, field, label="Edit").over_xy(8.0, 50.0).width(156.0).height(28.0)
+      root.box(fn(b) {
+        b.over_xy(8.0, 84.0).width(152.0).height(36.0).clips(true)
+        b.list_uniform(fn() { 100 }, 18.0, fn(row, i) {
+          row.height(18.0).ground(fn() { if i() % 2 == 0 { 0x00ff00ffL } else { 0x0000ffffL } })
+        }, scroll=scroll)
+      })
+      root.box(fn(b) {
+        b.over_xy(96.0, 88.0).width(48.0).height(26.0).radius(6.0)
+          .glass(paint::Glass::frosted(blur=3.0, tint=0xffffff50L, solid=0xddddddffL))
+      })
+      root.on_key(fn(ev) {
+        if ev.code == ui::key_space { keys.v += 1; return true }
+        false
+      })
+      ui::on_key_up(root, fn(ev) {
+        if ev.code == ui::key_space { releases.v += 1; return true }
+        false
+      })
+    }
+  })
+}
+
+pub extern "C" fn guest_status(which : Int) -> Int {
+  match which {
+    0 => presses.v
+    1 => if pointed.v { 1 } else { 0 }
+    2 => keys.v
+    3 => releases.v
+    4 => groups.v
+    5 => if field.text() == "中文" { 1 } else { 0 }
+    6 => hostapi::window_state_id(1)
+    _ => 0
+  }
+}
+
+pub extern "C" fn guest_change(which : Int) -> Unit {
+  ui::as_window(1, fn() {
+    if which == 1 { title.set("Remote 文") }
+    if which == 2 { field.focus() }
+    if which == 4 { scroll.put(18.0) }
+    if which == 3 {
+      picture.set(false)
+      ui::forget_image("mem:red")
+    }
+  })
+}

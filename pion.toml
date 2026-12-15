@@ -68,6 +68,7 @@ members = [
 
   # Cross-platform native GPU host & offscreen film/picture
   "packages/host",
+  "packages/host_remote",
   "packages/film",
 
   # Layer verification & benchmarks
@@ -113,6 +114,7 @@ skia = { path = "packages/skia" }
 svg = { path = "packages/svg" }
 hostapi = { path = "packages/hostapi" }
 host = { path = "packages/host" }
+host_remote = { path = "packages/host_remote" }
 film = { path = "packages/film" }
 view = { path = "packages/view" }
 ui_context = { path = "packages/ui_context" }
