@@ -90,7 +90,7 @@ fn ld_ref_shift(
   keep : ShiftKeep,
 ) -> Int {
   let verdict : Array[Int] = [0]
-  d.each_group(GroupAt::{ ..b, shift_from: Some((ax, ay)) }, false, [list], fn(g : Option[GroupInfo], at : GroupAt) {
+  d.each_group(b.with_shift_from(ax, ay), false, [list], fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
       None => verdict[0] = 2
       Some(g) =>
@@ -191,9 +191,9 @@ fn ld_row(d : Damage, id : Int, x : Double, y : Double) -> GroupAt {
     dx: x,
     dy: y,
     seg_by: 0.0,
-    shift_from: Some((x.to_float(), y.to_float())),
+    has_shift_from: true, shift_from_x: x.to_float(), shift_from_y: y.to_float(),
     cut: true,
-    clip: Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 },
+    clip_x0: 0.0, clip_y0: 0.0, clip_x1: 400.0, clip_y1: 600.0,
   }
 }
 
@@ -214,7 +214,7 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
     for list in [100, id, 77] {
       for y in [0.0, 70.25] {
         let r = ld_row(d, id, 0.0, y)
-        let kept = d.row_kept(r, list)
+        let kept = d.row_kept([r], 0, list)
         debug_assert(kept == ld_ref_kept(d, r, list), "row_kept " + id.to_string() + " of " + list.to_string())
         seen[if kept { 0 } else { 1 }] = true
         for old in [false, true] {
@@ -228,7 +228,7 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
           for p in [(inst, seg), (inst2, seg2)] {
             let (now, s) = p
             let count = now.length() / 64
-            let same = d.row_same_pieces(prev, seg_old, prev.length() / 64, now, s, count, r, list, still)
+            let same = d.row_same_pieces(prev, seg_old, prev.length() / 64, now, s, count, [r], 0, list, still)
             debug_assert(
               same == ld_ref_same_pieces(d, prev, seg_old, prev.length() / 64, now, s, count, r, list, still),
               "row_same_pieces " + id.to_string() + " of " + list.to_string(),
@@ -240,12 +240,12 @@ test "list diff fast: rows of groups holding no headers, holding some, not known
     }
     // (a row of the list itself: none kept, known or told, as each_group's come round)
     let me = ld_row(d, id, 0.0, 0.0)
-    debug_assert(!d.row_kept(me, id) && !d.row_known(me, id, false) && d.row_untold(me, id, true), "of itself " + id.to_string())
+    debug_assert(!d.row_kept([me], 0, id) && !d.row_known(me, id, false) && d.row_untold(me, id, true), "of itself " + id.to_string())
   }
   // (the band's pieces changed: a banded row of the same pieces no more)
   let banded = ld_row(d, 16, 0.0, 0.0)
-  debug_assert(d.row_same_pieces(prev, seg_old, prev.length() / 64, inst, seg, inst.length() / 64, banded, 100, false), "same")
-  debug_assert(!d.row_same_pieces(prev, seg_old, prev.length() / 64, inst2, seg2, inst2.length() / 64, banded, 100, false), "changed")
+  debug_assert(d.row_same_pieces(prev, seg_old, prev.length() / 64, inst, seg, inst.length() / 64, [banded], 0, 100, false), "same")
+  debug_assert(!d.row_same_pieces(prev, seg_old, prev.length() / 64, inst2, seg2, inst2.length() / 64, [banded], 0, 100, false), "changed")
   debug_assert(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[5], "both answers asked of each")
 }
 
@@ -293,12 +293,12 @@ test "list diff fast: shift_fits_from is shift_fits of a header copied with wher
       let k1 = ShiftKeep::new()
       let k2 = ShiftKeep::new()
       let one = shift_fits_from(g, b, 0.0f, 100.0f, clip, 0.0, dy, 0.0, (dy * 2.0).round(), 2.0, true, k1)
-      let two = shift_fits(g, GroupAt::{ ..b, shift_from: Some((0.0f, 100.0f)) }, clip, 0.0, dy, 0.0, (dy * 2.0).round(), 2.0, true, k2)
+      let two = shift_fits(g, b.with_shift_from(0.0f, 100.0f), clip, 0.0, dy, 0.0, (dy * 2.0).round(), 2.0, true, k2)
       debug_assert(one == two && ld_same_keep(k1, k2), "group " + id.to_string() + " by " + dy.to_string())
     }
     // (a header not told where it was: none, nothing noted)
     let k = ShiftKeep::new()
-    debug_assert(!shift_fits(g, GroupAt::{ ..ld_row(d, id, 0.0, 0.0), shift_from: None }, clip, 0.0, -30.0, 0.0, -60.0, 2.0, true, k), "untold")
+    debug_assert(!shift_fits(g, ld_row(d, id, 0.0, 0.0).without_shift_from(), clip, 0.0, -30.0, 0.0, -60.0, 2.0, true, k), "untold")
     debug_assert(ld_same_keep(k, ShiftKeep::new()), "nothing noted")
   }
 }

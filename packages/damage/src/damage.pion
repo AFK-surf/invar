@@ -1125,24 +1125,21 @@ fn Damage::reach_walk(
         reach_path[depth] = id
         let mut extra = 0
         for it in g.items {
-          match it.head {
-            Some(h) => {
-              let room = n - it.at - extra
-              if room <= 0 {
-                break
-              }
-              let hn = if h.n > room { room } else { h.n }
-              let hc = h.clip
-              if cut && h.cut {
-                self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, true, dmax(hc.x0, cx0), dmax(hc.y0, cy0), dmin(hc.x1, cx1), dmin(hc.y1, cy1), depth + 1, into, old)
-              } else if cut {
-                self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, true, cx0, cy0, cx1, cy1, depth + 1, into, old)
-              } else {
-                self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, h.cut, hc.x0, hc.y0, hc.x1, hc.y1, depth + 1, into, old)
-              }
-              extra += hn - 1
+          if it.kind == 13 {
+            let h = g.heads[it.more]
+            let room = n - it.at - extra
+            if room <= 0 {
+              break
             }
-            None => ()
+            let hn = if h.n > room { room } else { h.n }
+            if cut && h.cut {
+              self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, true, dmax(h.clip_x0, cx0), dmax(h.clip_y0, cy0), dmin(h.clip_x1, cx1), dmin(h.clip_y1, cy1), depth + 1, into, old)
+            } else if cut {
+              self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, true, cx0, cy0, cx1, cy1, depth + 1, into, old)
+            } else {
+              self.reach_walk(h.id, hn, dx + h.dx, dy + h.dy, h.cut, h.clip_x0, h.clip_y0, h.clip_x1, h.clip_y1, depth + 1, into, old)
+            }
+            extra += hn - 1
           }
         }
       }

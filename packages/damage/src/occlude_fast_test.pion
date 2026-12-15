@@ -333,9 +333,11 @@ fn Damage::ofz_ref_layers_walk(self : Damage, w : LayerWalk, h : GroupAt, at : I
         if d >= n {
           break
         }
-        match it.head {
-          Some(inner) => extra += self.ofz_ref_layers_walk(w, inner, at + d, n - d, depth + 1) - 1
-          None => w.met(it.kind, at + d, it.more)
+        if it.kind == 13 {
+          let inner = g.heads[it.more]
+          extra += self.ofz_ref_layers_walk(w, inner, at + d, n - d, depth + 1) - 1
+        } else {
+          w.met(it.kind, at + d, it.more)
         }
       }
     }

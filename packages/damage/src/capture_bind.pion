@@ -103,7 +103,7 @@ fn Damage::binds_of(self : Damage, a : FixedArray[Float], seg : Int, old : Bool)
     if kind == 14 || kind == 15 {
       bound = 0.0
     } else if kind == 13 {
-      bound = self.binds_in(group_at(a, k), k, old, [], out, bound)
+      bound = self.binds_in(group_at(a, k), k, old, group_path, out, bound)
     } else if is_glass(kind) && a[o + 20] < f0 {
       let id = a[o + 20].to_double()
       let box = Rect::none()
@@ -163,27 +163,25 @@ fn Damage::binds_in(
     }
     let it = g.items[ii]
     ii += 1
-    match it.head {
-      Some(h) => {
-        // (each header in it as many as it stands for, of the room left: Damage::each_group)
-        let room = at.n - it.at - extra
-        if room <= 0 {
-          break
-        }
-        let inner = at.inner(h, room)
-        extra += inner.n - 1
-        if it.at > past {
-          b = self.binds_in(inner, k, old, path, out, b)
-        }
+    if it.kind == 13 {
+      let h = g.heads[it.more]
+      // (each header in it as many as it stands for, of the room left: Damage::each_group)
+      let room = at.n - it.at - extra
+      if room <= 0 {
+        break
       }
-      None => {
-        if it.at <= past || it.at < from || it.at >= to {
-          continue
-        }
-        b = 0.0
-        if it.kind == 8 {
-          past = it.at + it.more
-        }
+      let inner = at.inner(h, room)
+      extra += inner.n - 1
+      if it.at > past {
+        b = self.binds_in(inner, k, old, path, out, b)
+      }
+    } else {
+      if it.at <= past || it.at < from || it.at >= to {
+        continue
+      }
+      b = 0.0
+      if it.kind == 8 {
+        past = it.at + it.more
       }
     }
   }
