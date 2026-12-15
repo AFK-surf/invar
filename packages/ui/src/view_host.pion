@@ -1541,12 +1541,17 @@ fn view_deferred_fills() -> Bool {
 /// What the frame took as it began (messages, the host's answers, the hand) told the window's tree: brought, before the
 /// frame decides what of the old views it builds again (where they are placed is part of that: view_island_said).
 fn view_arrived() -> Unit {
+  let owed = view_events_owed.v
+  view_events_owed.v = false
   match view_app.v {
     Some(tree) if view_owes(tree) => {
       view_brought(tree)
       // (what a still pointer is over, as what came moved it: view_pointed_again)
       view_pointed_again()
     }
+    // (nothing to bring, what events that left their settling to it owe settled all the same: Tree::brought does so
+    // otherwise)
+    Some(tree) if owed => tree.flush_deferred_batch()
     _ => ()
   }
 }
@@ -9700,12 +9705,24 @@ fn old_part_of(id : view::NodeId) -> Int {
 ///|
 /// An event from outside handled by `f` at its own moment (the host's event time, taken once): the window's tree
 /// settled to it first, `f` run as one change with it as its cause's moment; an event in one, at that one's (Tree::event).
-fn view_event(f : () -> Unit, what? : String, input? : Bool) -> Unit {
+/// `more`: one of several taken as the frame begins, before view_arrived brings the tree (messages_arrive): what it
+/// owes as it ends (its layout, the hand, the lists' sights, what is under the pointer) left for that, the tree laid
+/// out once for all of them (Tree::event_said's `more`).
+fn view_event(f : () -> Unit, what? : String, input? : Bool, more? : Bool) -> Unit {
   let what = match what { Some(v) => v, None => "event" }
   let input = input.unwrap_or(false)
+  let more = more.unwrap_or(false)
 
-  view_event_said(fn() { }, f, what=what, input=input)
+  if more {
+    view_events_owed.v = true
+  }
+  view_event_said(fn() { }, f, what=what, input=input, more=more)
 }
+
+///|
+/// Whether an event since the frame's view_arrived left what it owes as it ends to it (view_event's `more`).
+// invar-process-global: set and taken within one window's frame (messages_arrive to view_arrived), never across two
+let view_events_owed : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// An outside event can call another event. Only the outer event is timed, so its work is not reported twice.
