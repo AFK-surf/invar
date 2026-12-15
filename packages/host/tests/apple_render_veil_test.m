@@ -1266,6 +1266,8 @@ int main(void) {
     }
 
     test_display_stream();
+    test_display_stream_kept();
+    test_display_stream_refilter();
 
     // Display backdrop GPU upload path: mb_render_layer_upload_bgra (tight & padded stride) ->
     // mb_host_layer_read_rgba channel parity + mb_render_set_layer_destroy_hook on mb_host_layer_destroy.

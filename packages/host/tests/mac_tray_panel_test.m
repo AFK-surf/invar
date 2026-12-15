@@ -7411,6 +7411,492 @@ static void test_mac_wave10_slot_mirror_and_notice_cache(MBView *v0, MBWinSlot *
   if (saved_v0_want) [v0 requestFrame];
 }
 
+// A w x h PNG (opaque white, every pixel), base64: a tray icon as an app gives it ("icon_png").
+static NSData *test_png(int w, int h) {
+  NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+                                                                bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+                                                                     isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+                                                                  bytesPerRow:0 bitsPerPixel:0];
+  memset(rep.bitmapData, 0xff, (size_t)rep.bytesPerRow * (size_t)h);
+  return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+static NSString *test_png_b64(int w, int h) { return [test_png(w, h) base64EncodedStringWithOptions:0]; }
+
+static void test_tray_menu(NSString *fields) {
+  NSString *json = [NSString stringWithFormat:@"[{\"role\":\"tray\",\"macos\":true,%@,\"items\":["
+                                              @"{\"title\":\"Quit\",\"role\":\"quit\"}]}]", fields];
+  mb_host_menu_setup(mb_string_from_ns(json));
+}
+
+// The tray given with an "icon_path": read off the main thread each time (not back yet as the tray is given), its
+// icon shown once the read comes back.
+static void test_tray_wait_read(void) {
+  uint64_t gen = tray_gen;
+  CHECK(tray_path_settled != gen);
+  CHECK(wait_until(^BOOL { return tray_path_settled == gen; }, MB_TEST_WAIT_MOST, "tray icon file read",
+                   ^NSString * { return @"not back"; }));
+}
+static void test_tray_menu_read(NSString *fields) {
+  test_tray_menu(fields);
+  test_tray_wait_read();
+}
+
+// The tray's own picture ("icon_png" / "icon_path"): 18 points high, its pixels kept (2x / 3x), a template unless
+// "template": false, no words beside it unless a title is given (and "show_title" is not false); whatever cannot be
+// made into an image falls back to "symbol", then "title", then the app's icon.
+static void test_mac_tray_custom_icon(void) {
+  int before = failed;
+  NSString *b2 = test_png_b64(36, 36), *b3 = test_png_b64(54, 54);
+  mb_host_tray_set_lines("", 0, "", 0);
+
+  // a 2x icon, a template by default, nothing written beside it
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"tooltip\":\"Sync\"", b2]);
+  NSStatusBarButton *b = tray_item.button;
+  NSImage *img = b.image;
+  CHECK(img != nil && NSEqualSizes(img.size, NSMakeSize(18, 18)) && img.isTemplate);
+  NSImageRep *rep = img.representations.firstObject;
+  CHECK(img.representations.count == 1 && rep.pixelsWide == 36 && rep.pixelsHigh == 36);
+  CHECK(NSEqualSizes(rep.size, NSMakeSize(18, 18)));
+  CHECK(b.title.length == 0 && tray_base_title.length == 0 && tray_base_image == img);
+  CHECK([b.toolTip isEqualToString:@"Sync"] && [img.accessibilityDescription isEqualToString:@"Sync"]);
+
+  // a 3x icon in its own colours; the lines beside it not tinted either, the icon itself again once they are gone
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"template\":false", b3]);
+  img = tray_item.button.image;
+  rep = img.representations.firstObject;
+  CHECK(img != nil && !img.isTemplate && NSEqualSizes(img.size, NSMakeSize(18, 18)));
+  CHECK(rep.pixelsWide == 54 && rep.pixelsHigh == 54 && tray_item.button.title.length == 0);
+  mb_host_tray_set_lines("1", 1, "2", 1);
+  CHECK(tray_item.button.image != img && !tray_item.button.image.isTemplate && tray_item.button.title.length == 0);
+  CHECK(tray_item.button.image.size.height == 22.0 && tray_item.button.image.size.width == 18.0 + 3.0 + 56.0);
+  mb_host_tray_set_lines("", 0, "", 0);
+  CHECK(tray_item.button.image == img && tray_item.button.title.length == 0);
+  // (and with a template icon the lines' picture is a template, as ever)
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"template\":true", b2]);
+  mb_host_tray_set_lines("1", 1, "2", 1);
+  CHECK(tray_item.button.image.isTemplate);
+  mb_host_tray_set_lines("", 0, "", 0);
+
+  // a data: URL's prefix; a wide icon keeps its proportions, 18 points high
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"data:image/png;base64,%@\"", test_png_b64(72, 36)]);
+  img = tray_item.button.image;
+  CHECK(NSEqualSizes(img.size, NSMakeSize(36, 18)) && img.representations.firstObject.pixelsWide == 72);
+
+  // a title given beside the icon: written (as beside a symbol); "show_title": false keeps it for the menu only
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"title\":\"T\"", b2]);
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 36);
+  CHECK([tray_item.button.title isEqualToString:@"T"] && [made_tray_menu.title isEqualToString:@"T"]);
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"title\":\"T\",\"show_title\":false", b2]);
+  CHECK(tray_item.button.image != nil && tray_item.button.title.length == 0 && [made_tray_menu.title isEqualToString:@"T"]);
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"title\":\"\"", b2]);
+  CHECK(tray_item.button.image != nil && tray_item.button.title.length == 0);
+
+  // not base64 of an image: the symbol, else the title (no image), else the app's icon
+  NSImage *bolt = [NSImage imageWithSystemSymbolName:@"bolt" accessibilityDescription:nil];
+  test_tray_menu(@"\"icon_png\":\"%%% not a png %%%\",\"symbol\":\"bolt\"");
+  img = tray_item.button.image;
+  CHECK(img != nil && img.isTemplate && bolt && NSEqualSizes(img.size, bolt.size) && tray_item.button.title.length == 0);
+  test_tray_menu(@"\"icon_png\":\"aGVsbG8=\",\"title\":\"X\"");
+  CHECK(tray_item.button.image == nil && [tray_item.button.title isEqualToString:@"X"]);
+  test_tray_menu(@"\"icon_png\":\"aGVsbG8=\",\"tooltip\":\"Only\"");
+  CHECK(tray_item.button.image != nil || tray_item.button.title.length == 1);
+  if (tray_item.button.image) CHECK(NSEqualSizes(tray_item.button.image.size, NSMakeSize(18, 18)));
+
+  // what is no whole image of a sensible size makes none: a cut file, no pixels, too thin or too wide, too many pixels
+  NSData *whole = test_png(54, 54);
+  NSString *cut = [[whole subdataWithRange:NSMakeRange(0, whole.length - 30)] base64EncodedStringWithOptions:0];
+  NSArray *none = @[
+    @"data:", @"data:image/png;base64,", @"data:image/png;base64",
+    @"iVBORw0KGgoAAAANSUhEUgAAAAAAAAAACAYAAAA7iH5WAAAAAElFTkSuQmCC", cut, test_png_b64(1, 100),
+    test_png_b64(4096, 1), test_png_b64(72, 18), test_png_b64(3000, 3000)
+  ];
+  for (NSString *src in none) CHECK(tray_png_image(@{@"icon_png" : src}) == nil);
+  // (the widest kept: 64 points; and one whole again makes one)
+  CHECK(NSEqualSizes(tray_png_image(@{@"icon_png" : test_png_b64(64, 18)}).size, NSMakeSize(64, 18)));
+  CHECK(tray_png_image(@{@"icon_png" : [whole base64EncodedStringWithOptions:0]}) != nil);
+  // (its chunks whole but its compressed rows damaged: decoded, none)
+  NSMutableData *bad = [whole mutableCopy];
+  NSRange idat = [bad rangeOfData:[NSData dataWithBytes:"IDAT" length:4] options:0 range:NSMakeRange(0, bad.length)];
+  CHECK(idat.location != NSNotFound);
+  if (idat.location != NSNotFound) memset((uint8_t *)bad.mutableBytes + idat.location + 4, 0, 8);
+  CHECK(tray_icon_image(bad) == nil && tray_icon_image(whole) != nil);
+  // (a JPEG too: whole, made; its end cut, none)
+  NSBitmapImageRep *jrep = [NSBitmapImageRep imageRepWithData:whole];
+  NSData *jpeg = [jrep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{}];
+  CHECK(jpeg.length > 4 && tray_png_image(@{@"icon_png" : [jpeg base64EncodedStringWithOptions:0]}) != nil);
+  NSData *jcut = [jpeg subdataWithRange:NSMakeRange(0, jpeg.length - 2)];
+  CHECK(tray_png_image(@{@"icon_png" : [jcut base64EncodedStringWithOptions:0]}) == nil);
+  // (none made of it: the symbol, then the title)
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"symbol\":\"bolt\"", cut]);
+  CHECK(tray_item.button.image != nil && NSEqualSizes(tray_item.button.image.size, bolt.size));
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"title\":\"W\"", test_png_b64(4096, 1)]);
+  CHECK(tray_item.button.image == nil && [tray_item.button.title isEqualToString:@"W"]);
+
+  // a file: read; the PNG given first wins over it; a PNG that is none falls to it; a file that is not there falls back
+  NSString *path = [NSTemporaryDirectory()
+      stringByAppendingPathComponent:[NSString stringWithFormat:@"mac_tray_icon_%d.png", (int)getpid()]];
+  CHECK([test_png(36, 36) writeToFile:path atomically:YES]);
+  test_tray_menu_read([NSString stringWithFormat:@"\"icon_path\":\"%@\"", path]);
+  img = tray_item.button.image;
+  CHECK(img && img.isTemplate && NSEqualSizes(img.size, NSMakeSize(18, 18)) &&
+        img.representations.firstObject.pixelsWide == 36 && tray_item.button.title.length == 0);
+  test_tray_menu([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"icon_path\":\"%@\"", b3, path]);
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 54);
+  test_tray_menu_read([NSString stringWithFormat:@"\"icon_png\":\"!!\",\"icon_path\":\"%@\",\"template\":false", path]);
+  img = tray_item.button.image;
+  CHECK(img.representations.firstObject.pixelsWide == 36 && !img.isTemplate);
+  test_tray_menu_read([NSString stringWithFormat:@"\"icon_png\":\"%@\",\"icon_path\":\"%@\"", cut, path]);
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 36);
+  // (a cut file: none, on to the symbol)
+  NSString *cut_path = [path stringByAppendingString:@".cut.png"];
+  CHECK([[whole subdataWithRange:NSMakeRange(0, whole.length - 30)] writeToFile:cut_path atomically:YES]);
+  test_tray_menu_read([NSString stringWithFormat:@"\"icon_path\":\"%@\",\"symbol\":\"bolt\"", cut_path]);
+  CHECK(tray_item.button.image != nil && NSEqualSizes(tray_item.button.image.size, bolt.size));
+  [[NSFileManager defaultManager] removeItemAtPath:cut_path error:NULL];
+  [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+  // (a file not there: none)
+  NSString *gone = [path stringByAppendingString:@".gone.png"];
+  test_tray_menu_read([NSString stringWithFormat:@"\"icon_path\":\"%@\",\"symbol\":\"bolt\"", gone]);
+  img = tray_item.button.image;
+  CHECK(img != nil && img.isTemplate && NSEqualSizes(img.size, bolt.size));
+
+  // the file read again each time the tray is given: the image read before shown meanwhile, then the file as it is
+  // now; given again alike (nothing made again of the menu) read again too; gone, the fallback
+  NSString *fields = [NSString stringWithFormat:@"\"icon_path\":\"%@\",\"title\":\"X\",\"show_title\":false", path];
+  CHECK([test_png(36, 36) writeToFile:path atomically:YES]);
+  test_tray_menu_read(fields);
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 36 && tray_item.button.title.length == 0);
+  CHECK([test_png(54, 54) writeToFile:path atomically:YES]);
+  test_tray_menu([fields stringByAppendingString:@",\"tooltip\":\"changed\""]);
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 36);
+  test_tray_wait_read();
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 54);
+  NSImage *same = tray_item.button.image;
+  test_tray_menu_read([fields stringByAppendingString:@",\"tooltip\":\"changed\""]);
+  CHECK(tray_item.button.image == same);
+  CHECK([test_png(36, 36) writeToFile:path atomically:YES]);
+  test_tray_menu_read([fields stringByAppendingString:@",\"tooltip\":\"changed\""]);
+  CHECK(tray_item.button.image.representations.firstObject.pixelsWide == 36);
+  [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+  test_tray_menu_read(fields);
+  CHECK(tray_item.button.image == nil && [tray_item.button.title isEqualToString:@"X"]);
+  // (a read for a tray given before comes too late: the tray given since wins)
+  CHECK([test_png(54, 54) writeToFile:path atomically:YES]);
+  uint64_t settled = tray_path_settled;
+  test_tray_menu(fields);
+  test_tray_menu(@"\"symbol\":\"bolt\"");
+  pump_until(^BOOL { return NO; }, 0.3);
+  CHECK(tray_path_settled == settled && NSEqualSizes(tray_item.button.image.size, bolt.size));
+  [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil);
+  if (before == failed) printf("mac_tray_panel: tray icon_png / icon_path / template / title fallbacks ok\n");
+}
+
+static int test_blurs_of(NSArray<NSDictionary *> *posts, int wid) {
+  int n = 0;
+  for (NSDictionary *p in posts)
+    if ([p[@"window_blur"] isKindOfClass:NSNumber.class] && [p[@"window_blur"] intValue] == wid) n++;
+  return n;
+}
+
+// (window_blur posts of any window: what else a host says meanwhile, as {"shown": {"away": ...}} where the last window
+// seen is hidden on an unlocked desktop, left aside)
+static int test_any_blurs(NSArray<NSDictionary *> *posts) {
+  int n = 0;
+  for (NSDictionary *p in posts)
+    if (p[@"window_blur"]) n++;
+  return n;
+}
+
+static void test_focus_panel(MBWinSlot *s) {
+  CHECK(mb_host_windows(9, s.wid, mb_string_from_ns(@"")) == 1);
+  if (s.view.held) held_shown(s.view);
+}
+
+// A focused non-activating panel's click outside: its blur said once (none again for AppKit's resign key after), a
+// click in it, a window of its own or the tray icon none; the monitors there only while some panel is watched.
+static void test_mac_panel_outside_click(void) {
+  int before = failed;
+  CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+  NSString *spec = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":100,\"y\":120,\"w\":200,\"h\":150}";
+  int a = mb_host_windows(1, 0, mb_string_from_ns(spec));
+  MBWinSlot *as = win_slots[@(a)];
+  CHECK(a > 0 && as && as.outsideDismiss == -1 && !as.outsideArmed && !as.blurSaid);
+  CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+  if (!as) return;
+  // shown, never made key: watched all the same
+  mb_host_window_set_visible(a, 1);
+  if (as.view.held) held_shown(as.view);
+  CHECK(as.win.isVisible && as.outsideArmed && mac_outside_global_monitor != nil && mac_outside_local_monitor != nil);
+  test_focus_panel(as);
+  CHECK(as.win.isVisible && as.outsideArmed && !as.blurSaid);
+  CHECK(mac_outside_global_monitor != nil && mac_outside_local_monitor != nil);
+  NSRect f = as.win.frame;
+  NSPoint in = NSMakePoint(NSMidX(f), NSMidY(f)), out = NSMakePoint(NSMaxX(f) + 40, NSMidY(f));
+
+  drain_system_posts();
+  mac_outside_click(in, as.win, NO);
+  mac_outside_click(in, nil, NO);
+  CHECK(test_any_blurs(drain_system_posts()) == 0 && as.outsideArmed);
+  // (the tray icon, which opens and closes the panel itself: not outside)
+  test_tray_menu(@"\"left\":\"event\",\"symbol\":\"bolt\"");
+  NSWindow *tray_win = mac_tray_button_window();
+  if (tray_win) {
+    mac_outside_click(out, tray_win, NO);
+    CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+  }
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+
+  // outside: one blur; AppKit's resign key after, and more clicks outside, none more
+  mac_outside_click(out, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+  CHECK(as.win.isVisible && !as.hiddenByApp && win_slots[@(a)] == as);
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:as.win];
+  mac_outside_click(out, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 0);
+  // (still shown, the app keeping it: watched, so a click in it focuses it again)
+  CHECK(mac_outside_global_monitor != nil && mac_outside_local_monitor != nil);
+  mac_outside_click(in, as.win, NO);
+  CHECK(as.outsideArmed && !as.blurSaid && test_any_blurs(drain_system_posts()) == 0);
+  mac_outside_click(out, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1);
+
+  // AppKit's own key changes: made key arms it; resigned says the blur (once) and watches no more
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidBecomeKeyNotification object:as.win];
+  CHECK(as.outsideArmed && !as.blurSaid);
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:as.win];
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:as.win];
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+  mac_outside_click(out, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 0);
+  // (still shown, its blur said: watched for a click in it, focusing it again)
+  CHECK(mac_outside_global_monitor != nil && mac_outside_local_monitor != nil);
+
+  // click regions: a click in one reaches the panel (its own); one in its frame they let through is outside
+  test_focus_panel(as);
+  double region[4] = {0, 0, 40, 40};
+  mb_host_window_set_hit_rects(a, region, 1);
+  NSPoint corner = [as.win convertPointToScreen:[as.view convertPoint:NSMakePoint(10, 10) toView:nil]];
+  mac_outside_click(corner, as.win, NO);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 0 && as.outsideArmed);
+  mac_outside_click(in, nil, NO);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1);
+  mb_host_window_set_hit_rects(a, NULL, 0);
+  // clicks let through (window_set_ignores_mouse): outside, wherever
+  test_focus_panel(as);
+  mb_host_window_set_ignores_mouse(a, 1);
+  mac_outside_click(in, nil, NO);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1);
+  mb_host_window_set_ignores_mouse(a, 0);
+  // another window of the app's over its frame: outside
+  test_focus_panel(as);
+  NSWindow *over = [[NSWindow alloc] initWithContentRect:f styleMask:NSWindowStyleMaskBorderless
+                                                 backing:NSBackingStoreBuffered defer:NO];
+  over.releasedWhenClosed = NO;
+  mac_outside_click(in, over, NO);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed);
+  // another app's window over its frame (the global monitor's click, there): outside
+  test_focus_panel(as);
+  mac_outside_click(in, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed);
+
+  // a click outside, the app hiding the panel on it, AppKit's resign key late: one blur only; shown again, watched
+  // again, its blur to be said again
+  test_focus_panel(as);
+  mac_outside_click(out, nil, YES);
+  mb_host_window_set_visible(a, 0);
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:as.win];
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1 && !as.outsideArmed && as.blurSaid);
+  CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+  mb_host_window_set_visible(a, 1);
+  CHECK(as.outsideArmed && !as.blurSaid);
+  mac_outside_click(out, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), a) == 1);
+
+  // two panels: a click in one is outside the other only
+  NSString *spec_b = @"{\"panel\":true,\"noActivate\":true,\"visible\":false,\"x\":420,\"y\":120,\"w\":160,\"h\":100}";
+  int bw = mb_host_windows(1, 0, mb_string_from_ns(spec_b));
+  MBWinSlot *bs = win_slots[@(bw)];
+  CHECK(bw > 0 && bs);
+  test_focus_panel(as);
+  if (bs) test_focus_panel(bs);
+  NSRect fb = bs.win.frame;
+  mac_outside_click(NSMakePoint(NSMidX(fb), NSMidY(fb)), bs.win, NO);
+  NSArray *posts = drain_system_posts();
+  CHECK(test_blurs_of(posts, a) == 1 && test_blurs_of(posts, bw) == 0 && bs.outsideArmed);
+  // a child window of a panel's is the panel's own
+  NSWindow *child = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 40, 40) styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered defer:NO];
+  child.releasedWhenClosed = NO;
+  [bs.win addChildWindow:child ordered:NSWindowAbove];
+  mac_outside_click(out, child, NO);
+  CHECK(test_blurs_of(drain_system_posts(), bw) == 0 && bs.outsideArmed);
+  [bs.win removeChildWindow:child];
+  [child orderOut:nil];
+
+  // hidden: watched no more, the monitors gone with the last
+  mb_host_window_set_visible(bw, 0);
+  // (on an unlocked desktop it is the real key window: AppKit resigns its key as it is hidden, its blur said once)
+  CHECK(!bs.outsideArmed);
+  CHECK(mac_outside_global_monitor != nil);  // (a: its blur said, still shown)
+  mb_host_window_set_visible(a, 0);
+  CHECK(!as.outsideArmed && as.blurSaid);
+  CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+  NSArray *hide_posts = drain_system_posts();
+  CHECK(test_blurs_of(hide_posts, a) == 0);  // (its blur said by the click outside before: not again as it hides)
+  CHECK(test_blurs_of(hide_posts, bw) == (bs.blurSaid ? 1 : 0));
+  mac_outside_click(out, nil, YES);
+  CHECK(test_any_blurs(drain_system_posts()) == 0);
+
+  // "dismissOnOutsideClick": false never watched; true on an activating panel, shown, watched
+  int c = mb_host_windows(1, 0, mb_string_from_ns(
+      @"{\"panel\":true,\"noActivate\":true,\"dismissOnOutsideClick\":false,\"visible\":false,\"w\":100,\"h\":80}"));
+  MBWinSlot *cs = win_slots[@(c)];
+  CHECK(c > 0 && cs && cs.outsideDismiss == 0);
+  if (cs) test_focus_panel(cs);
+  CHECK(!cs.outsideArmed && mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+  mac_outside_click(NSMakePoint(NSMaxX(cs.win.frame) + 40, 10), nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), c) == 0);
+  int d = mb_host_windows(1, 0, mb_string_from_ns(
+      @"{\"panel\":true,\"dismissOnOutsideClick\":true,\"visible\":false,\"x\":700,\"y\":120,\"w\":100,\"h\":80}"));
+  MBWinSlot *ds = win_slots[@(d)];
+  CHECK(d > 0 && ds && ds.outsideDismiss == 1);
+  mb_host_window_set_visible(d, 1);
+  if (ds.view.held) held_shown(ds.view);
+  CHECK(ds.outsideArmed && mac_outside_global_monitor != nil && mac_outside_local_monitor != nil);
+  mac_outside_click(out, nil, YES);
+  CHECK(test_blurs_of(drain_system_posts(), d) == 1);
+
+  // closed: nothing of them watched, the monitors gone
+  mb_host_window_set_visible(a, 1);
+  test_focus_panel(as);
+  CHECK(mac_outside_global_monitor != nil);
+  setenv("MBUI_WINDOW", "1", 1);
+  NSArray *opened = @[ @(a), @(bw), @(c), @(d) ];
+  for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+  CHECK(wait_until(^BOOL {
+          for (NSNumber *k in opened)
+            if (win_slots[k] != nil) return NO;
+          return YES;
+        }, MB_TEST_WAIT_MOST, "outside-click panels' slots gone as they close", ^NSString * { return slots_left(opened); }));
+  unsetenv("MBUI_WINDOW");
+  CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
+  drain_system_posts();
+  mac_outside_click(out, nil, YES);
+  CHECK(test_any_blurs(drain_system_posts()) == 0);
+  if (before == failed) printf("mac_tray_panel: non-activating panel blur on a click outside ok\n");
+}
+
+// What a display stream still sees of the app: every window but those kept out of capture and the owner's own,
+// given to the running streams again as windows open, close or are kept out or no longer.
+static void test_mac_stream_kept_windows(void) {
+  int before = failed;
+  int n = mb_host_windows(1, 0, mb_string_from_ns(@"{\"title\":\"Main\",\"visible\":false,\"w\":300,\"h\":200}"));
+  int x = mb_host_windows(1, 0, mb_string_from_ns(
+      @"{\"panel\":true,\"excludeFromCapture\":true,\"visible\":false,\"w\":100,\"h\":80}"));
+  int o = mb_host_windows(1, 0, mb_string_from_ns(@"{\"borderless\":true,\"visible\":false,\"w\":100,\"h\":80}"));
+  MBWinSlot *ns = win_slots[@(n)], *xs = win_slots[@(x)], *os = win_slots[@(o)];
+  CHECK(ns && xs && os && ns.win.windowNumber > 0 && xs.win.windowNumber > 0 && os.win.windowNumber > 0);
+  NSNumber *nn = @(ns.win.windowNumber), *xn = @(xs.win.windowNumber), *on = @(os.win.windowNumber);
+  NSSet *kept = mac_stream_kept_windows(o);
+  CHECK([kept containsObject:nn] && ![kept containsObject:xn] && ![kept containsObject:on]);
+  CHECK([kept containsObject:@(win_slot_of(0).win.windowNumber)]);
+  // (another owner: the first owner's window seen by it)
+  CHECK([mac_stream_kept_windows(n) containsObject:on] && ![mac_stream_kept_windows(n) containsObject:nn]);
+
+  // a running stream given its windows again as they change
+  NSSet *(*saved_keep)(int32_t) = mac_stream_keep;
+  mac_stream_keep = mac_stream_kept_windows;
+  int at = -1;
+  for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT && at < 0; i++)
+    if (!mac_streams[i]) at = i;
+  CHECK(at >= 0);
+  if (at >= 0) {
+    MBDisplayStream *s = [MBDisplayStream new];
+    s.samples = dispatch_queue_create("test.kept", DISPATCH_QUEUE_SERIAL);
+    s.handle = ++mac_stream_serial;
+    s.layer = 4100077;
+    s.owner = o;
+    s.kept = kept;
+    mac_streams[at] = s;
+    __block NSSet *seen = nil;
+    void (^now)(void) = ^{ dispatch_sync(s.samples, ^{ seen = s.kept; }); };
+    CHECK(mb_host_window_set_exclude_from_capture(n, 1) == 1);
+    now();
+    CHECK(![seen containsObject:nn] && ![seen containsObject:xn] && ![seen containsObject:on]);
+    CHECK(mb_host_window_set_exclude_from_capture(n, 0) == 1 && mb_host_window_set_exclude_from_capture(x, 0) == 1);
+    now();
+    CHECK([seen containsObject:nn] && [seen containsObject:xn] && ![seen containsObject:on]);
+    CHECK(mb_host_window_set_exclude_from_capture(x, 1) == 1);
+    int m = mb_host_windows(1, 0, mb_string_from_ns(@"{\"title\":\"Later\",\"visible\":false,\"w\":200,\"h\":100}"));
+    MBWinSlot *ms = win_slots[@(m)];
+    NSNumber *mn = @(ms.win.windowNumber);
+    now();
+    CHECK(m > 0 && [seen containsObject:mn] && ![seen containsObject:xn]);
+    setenv("MBUI_WINDOW", "1", 1);
+    mb_host_windows(3, n, mb_string_from_ns(@""));
+    CHECK(wait_until(^BOOL { return win_slots[@(n)] == nil; }, MB_TEST_WAIT_MOST, "kept window closed",
+                     ^NSString * { return slots_left(@[ @(n) ]); }));
+    now();
+    CHECK(![seen containsObject:nn] && [seen containsObject:mn]);
+
+    // a window kept the running filter left out (not in its content yet): looked for again as any window is shown by
+    // whatever way (the first window shown again, brought back or to the front, revealed at last), the same windows
+    // kept; nothing asked once all of them are in
+    __block uint64_t wanted = 0;
+    void (^gen_now)(void) = ^{ dispatch_sync(s.samples, ^{ wanted = s.filterWanted; }); };
+    void (^matched_none)(void) = ^{ dispatch_sync(s.samples, ^{ [s setValue:[NSSet set] forKey:@"matched"]; }); };
+    void (^matched_all)(void) = ^{ dispatch_sync(s.samples, ^{ [s setValue:s.kept forKey:@"matched"]; }); };
+    dispatch_sync(s.samples, ^{ [s setValue:@(s.filterWanted) forKey:@"made"]; });
+    gen_now();
+    uint64_t w0 = wanted;
+    matched_none();
+    mb_host_window_hide();
+    mb_host_window_set_visible(0, 1);
+    gen_now();
+    CHECK(wanted == w0 + 1);
+    // (the filter made again since, standing in: made == wanted, all of them in)
+    dispatch_sync(s.samples, ^{ [s setValue:@(s.filterWanted) forKey:@"made"]; });
+    matched_all();
+    mb_host_window_hide();
+    mb_host_window_set_visible(0, 1);
+    gen_now();
+    CHECK(wanted == w0 + 1);
+    matched_none();
+    bring_back();
+    gen_now();
+    CHECK(wanted == w0 + 2);
+    dispatch_sync(s.samples, ^{ [s setValue:@(s.filterWanted) forKey:@"made"]; });
+    matched_none();
+    bring_slot_front(ms);
+    gen_now();
+    CHECK(wanted == w0 + 3);
+    dispatch_sync(s.samples, ^{ [s setValue:@(s.filterWanted) forKey:@"made"]; });
+    matched_none();
+    BOOL was_shown = window_shown, was_to_show = window_to_show;
+    window_shown = NO;
+    window_to_show = YES;
+    window_shown_now();
+    window_shown = was_shown;
+    window_to_show = was_to_show;
+    gen_now();
+    CHECK(wanted == w0 + 4);
+    mac_streams[at] = nil;
+    NSArray *opened = @[ @(x), @(o), @(m) ];
+    for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+    CHECK(wait_until(^BOOL {
+            for (NSNumber *k in opened)
+              if (win_slots[k] != nil) return NO;
+            return YES;
+          }, MB_TEST_WAIT_MOST, "stream windows' slots gone as they close", ^NSString * { return slots_left(opened); }));
+    unsetenv("MBUI_WINDOW");
+  }
+  mac_stream_keep = saved_keep;
+  if (before == failed) printf("mac_tray_panel: display stream keeps the app's own windows but excluded and owner ok\n");
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -8354,6 +8840,9 @@ int main(int argc, char **argv) {
       test_mac_wave5_caches_and_fast_paths(v0, s0);
       test_mac_wave8_wake_timer_and_request_fast_path(v0, s0);
       test_mac_wave10_slot_mirror_and_notice_cache(v0, s0);
+      test_mac_tray_custom_icon();
+      test_mac_panel_outside_click();
+      test_mac_stream_kept_windows();
       // (last: its second on the run loop would age the frames the windows of the tests before asked for past the
       // 0.25 s watchdog, which those after it do not expect)
       test_mac_embed_paced_real_link();
