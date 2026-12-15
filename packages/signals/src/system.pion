@@ -454,6 +454,15 @@ struct GraphState {
   mut marked_first_gen : Int
   marked_ids : Array[Int]
   marked_gens : Array[Int]
+  // (what the probes under way read (`probe_enter`), flat, each probe's from its `probe_base` on: nothing kept per probe
+  // but a slot of each of the arrays below, made once and taken again by the next probe this deep)
+  probe_deps : Array[Int]
+  probe_base : Array[Int]
+  probe_prev_sub : Array[Int]
+  probe_blocked : Array[Bool]
+  // (the watch node a probe was made into (`probe_promote`), -1 while it is none)
+  probe_promoted : Array[Int]
+  mut probe_depth : Int
 }
 
 let g : GraphState = GraphState::{
@@ -517,6 +526,12 @@ let g : GraphState = GraphState::{
   marked_first_gen: 0,
   marked_ids: [],
   marked_gens: [],
+  probe_deps: [],
+  probe_base: [],
+  probe_prev_sub: [],
+  probe_blocked: [],
+  probe_promoted: [],
+  probe_depth: 0,
 }
 
 fn bit_not(x : Int) -> Int {
@@ -1116,6 +1131,7 @@ fn shallow_propagate(start : Int) -> Unit {
 /// pending) whatever it holds now, and every effect or watch among them not yet queued is told. What is on the stack
 /// (flag_recursed_check) is left alone: it reads `c` as it is now. Taken only on this path, never by a plain update.
 fn retell_mid_update_readers(c : Int) -> Unit {
+  probe_note_write()
   // (let go as it was read: nothing reads it)
   if !g.nodes[c].alive() || g.nodes[c].kind() != kind_computed {
     return

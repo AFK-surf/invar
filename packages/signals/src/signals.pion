@@ -492,12 +492,20 @@ fn effect_like(dep : Int) -> Bool {
 }
 
 pub fn active_sub() -> Option[ReactiveNode] {
-  if g.active_sub >= 0 { Some(node_handle(g.active_sub)) } else { None }
+  if g.active_sub >= 0 {
+    Some(node_handle(g.active_sub))
+  } else if g.active_sub == probe_sub_id {
+    // (a probe reading: asked for its reader, it is made one, `probe_promote`)
+    Some(node_handle(probe_promote_top()))
+  } else {
+    None
+  }
 }
 
-/// Whether a subscriber is active (what `active_sub()` says is `Some`), without boxing its handle.
+/// Whether a subscriber is active (what `active_sub()` says is `Some`), without boxing its handle (nor making a probe
+/// reading one: `probe_enter`).
 pub fn has_active_sub() -> Bool {
-  g.active_sub >= 0
+  g.active_sub >= 0 || g.active_sub == probe_sub_id
 }
 
 pub fn set_active_sub(sub : Option[ReactiveNode]) -> Option[ReactiveNode] {
@@ -659,7 +667,14 @@ pub fn pop_owner(depth : Int) -> Unit {
 }
 
 fn owner_now() -> Int {
-  if g.active_sub >= 0 { g.active_sub } else { current_owner_id() }
+  if g.active_sub >= 0 {
+    g.active_sub
+  } else if g.active_sub == probe_sub_id {
+    // (made under a probe reading: hung on the watch it is made into, as on a watch reading)
+    probe_promote_top()
+  } else {
+    current_owner_id()
+  }
 }
 
 /// The lexical owner what is made here belongs to (materializing a pending lazy owner), or `-1`: none while a
@@ -1247,6 +1262,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
 }
 
 pub fn trigger(f : () -> Unit) -> Unit {
+  probe_note_write()
   let sub = alloc_node(flag_watching | flag_recursed_check, kind_trigger, -1, no_update_fn)
   let prev_sub = g.active_sub
   g.active_sub = sub
@@ -1315,13 +1331,15 @@ fn computed_begin_update(c : Int) -> Int {
   let deferred = was & kept
   g.nodes[c].set_flags(flag_mutable | flag_recursed_check | deferred)
   let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
+  let probing = if g.active_sub == probe_sub_id { 2 } else { 0 }
   g.active_sub = c
   g.cycle += 1
   g.computing += 1
-  // (the reader, whether an update of it is still under way outside this one (its flag_recursed_check, bit 2) and
-  // whether owners were blocked, in one: `((prev_sub + 1) << 3) | (was & flag_recursed_check) | blocked`)
+  // (the reader, whether it is a probe (bit 1), whether an update of it is still under way outside this one (its
+  // flag_recursed_check, bit 2) and whether owners were blocked, in one:
+  // `((prev_sub + 1) << 3) | (was & flag_recursed_check) | probing | blocked`)
   let was_blocked = if owner_block() { 1 } else { 0 }
-  ((prev_sub + 1) << 3) | (was & flag_recursed_check) | was_blocked
+  ((prev_sub + 1) << 3) | (was & flag_recursed_check) | probing | was_blocked
 }
 
 /// Non-generic epilogue for `update_computed[T]`, first half, before its value is stored and before anything a user
@@ -1331,7 +1349,7 @@ fn computed_begin_update(c : Int) -> Int {
 /// out before that one is done.
 fn computed_take_mid(c : Int, saved : Int) -> Int {
   g.computing -= 1
-  g.active_sub = (saved >> 3) - 1
+  g.active_sub = if (saved & 2) != 0 { probe_sub_id } else { (saved >> 3) - 1 }
   owner_unblock((saved & 1) != 0)
   let was = if (saved & flag_recursed_check) == 0 {
     g.nodes[c].take_flags(flag_recursed_check | flag_read_mid_update)
@@ -1791,7 +1809,10 @@ fn report_untracked_read(node_id : Int) -> Unit {
 }
 
 fn has_live_active_sub() -> Bool {
-  g.active_sub >= 0 && g.nodes[g.active_sub].alive() && (g.nodes[g.active_sub].flags() & flag_dispose_after_update) == 0
+  if g.active_sub < 0 {
+    return g.active_sub == probe_sub_id
+  }
+  g.nodes[g.active_sub].alive() && (g.nodes[g.active_sub].flags() & flag_dispose_after_update) == 0
 }
 
 /// Non-generic `flag_pending` resolution for `Computed::get[T]`.
@@ -2024,6 +2045,7 @@ pub fn Signal::set[T](self : Signal[T], value : T, loc~ : String = "") -> Unit {
 }
 
 fn record_set(loc : String) -> Unit {
+  probe_note_write()
   if g.watch_read_depth > 0 && g.watch_read_sets.length() < 4 {
     g.watch_read_sets.push(loc)
   }
@@ -2086,11 +2108,24 @@ fn tell_set(node_id : Int, loc : String) -> Unit {
 }
 
 fn track(dep : Int) -> Unit {
-  if !has_live_active_sub() {
+  let sub = g.active_sub
+  if sub < 0 {
+    if sub == probe_sub_id {
+      probe_track(dep)
+    } else {
+      report_untracked_read(dep)
+    }
+    return
+  }
+  if !g.nodes[sub].alive() || (g.nodes[sub].flags() & flag_dispose_after_update) != 0 {
     report_untracked_read(dep)
     return
   }
-  let sub = g.active_sub
+  track_into(sub, dep)
+}
+
+/// `dep` read by `sub` (a live reader): linked, or its link from the last read taken again.
+fn track_into(sub : Int, dep : Int) -> Unit {
   let sub_slot = g.nodes[sub]
   let tail = sub_slot.deps_tail()
   if tail >= 0 {
@@ -2430,6 +2465,7 @@ pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
   if node_id < 0 {
     return
   }
+  probe_note_write()
   g.nodes[node_id].add_flags(flag_dirty)
   let subs = g.nodes[node_id].subs()
   if subs >= 0 {
@@ -2536,7 +2572,20 @@ fn watch_told(o : WatchSlot) -> Unit {
 /// and `watch_events` make theirs.
 fn watch_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64) -> Watch {
   let ctx_enter = capture_reactive_enter()
-  let wid = match g.free_watches.pop() {
+  let wid = watch_slot_make(changed, on_event, flags, ctx_enter)
+  let node_id = alloc_node(flag_none, kind_watch, wid, no_update_fn)
+  let node_gen = g.nodes[node_id].gen()
+  let owner = current_owner_id()
+  if owner >= 0 {
+    link_nodes(node_id, owner, 0)
+    g.nodes[owner].add_flags(flag_has_child_effect)
+  }
+  Watch::{ id_gen: pack_i32_pair(node_id, node_gen) }
+}
+
+/// A watch slot made (again) with these callbacks, flags and context, stale: its index.
+fn watch_slot_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64, ctx_enter : () -> (() -> Unit)) -> Int {
+  match g.free_watches.pop() {
     Some(id) => {
       let o = g.watches[id]
       // (what it was told before stopped, its entry let go of there: none left here but by hand)
@@ -2563,14 +2612,6 @@ fn watch_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64) ->
       id
     }
   }
-  let node_id = alloc_node(flag_none, kind_watch, wid, no_update_fn)
-  let node_gen = g.nodes[node_id].gen()
-  let owner = current_owner_id()
-  if owner >= 0 {
-    link_nodes(node_id, owner, 0)
-    g.nodes[owner].add_flags(flag_has_child_effect)
-  }
-  Watch::{ id_gen: pack_i32_pair(node_id, node_gen) }
 }
 
 pub fn watch(changed : () -> Unit) -> Watch {
@@ -2608,7 +2649,8 @@ fn watch_slot_enter(own : WatchSlot) -> () -> (() -> Unit) {
 /// - `0`: dead or gone (caller runs `untracked(f)` without context)
 /// - `1`: resting, no context (caller runs `untracked(f)`)
 /// - `2`: resting, has context (caller enters watch context, runs `untracked(f)`, leaves context)
-/// - `>= 4`: active watch read started; `has_ctx = (code & 1) != 0`, `prev_sub = ((code - 4) >> 1) - 1`.
+/// - `>= 4`: active watch read started; `has_ctx = (code & 1) != 0`, its reader `watch_read_prev(code)`: a probe where
+///   `(code & 2) != 0`, else `((code - 4) >> 2) - 1`.
 fn watch_read_enter(self : Watch) -> Int {
   let wid = watch_live_id(self)
   if wid < 0 {
@@ -2632,9 +2674,15 @@ fn watch_read_enter(self : Watch) -> Int {
   g.nodes[e].set_flags(flag_watching | flag_recursed_check)
   own.set_stale(false)
   let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
+  let probing = if g.active_sub == probe_sub_id { 2 } else { 0 }
   g.active_sub = e
   g.cycle += 1
-  4 + ((prev_sub + 1) << 1) + has_ctx
+  4 + ((prev_sub + 1) << 2) + probing + has_ctx
+}
+
+/// The reader a watch read began on (`watch_read_enter`'s code): a probe's own id kept as it is.
+fn watch_read_prev(code : Int) -> Int {
+  if (code & 2) != 0 { probe_sub_id } else { ((code - 4) >> 2) - 1 }
 }
 
 // (only once `watch_read_enter` found it live, not gone: its node's slot read straight off it)
@@ -2718,7 +2766,7 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
     f()
   }
   owner_unblock(was_blocked)
-  watch_read_finish(self, ((code - 4) >> 1) - 1)
+  watch_read_finish(self, watch_read_prev(code))
   v
 }
 

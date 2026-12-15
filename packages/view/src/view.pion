@@ -3964,6 +3964,25 @@ fn Tree::bound_init(self : Tree, b : Bound) -> signals::Watch {
 }
 
 ///|
+/// The watch of `b` made of the probe `pf` its first read was (`signals::probe_commit_watch`), as `bound_init` makes one
+/// before it reads: one non-generic closure told both its changes and its marks, made in the tree's room, counted.
+fn Tree::bound_commit_probe(self : Tree, b : Bound, pf : Int) -> signals::Watch {
+  let room_at_make = current_tree_room_ref.v
+  current_tree_room_ref.v = self.room_some()
+  let w = signals::probe_commit_watch(pf, fn(marked) {
+    if marked {
+      self.bound_on_marked(b)
+    } else {
+      self.bound_on_changed(b)
+    }
+  })
+  current_tree_room_ref.v = room_at_make
+  b.watch = w
+  self.bindings = self.bindings + 1
+  w
+}
+
+///|
 /// Non-generic stop closure for a `Bound` binding (shared by `Tree::queued[T]` and `View::bind[T]`).
 fn Tree::bound_stop_fn(self : Tree, b : Bound) -> () -> Unit {
   fn() {
@@ -5289,15 +5308,87 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       if !self.prop_replace(n, ord) {
         return
       }
-      let last : Array[T] = Array::with_capacity(1)
       let gen = self.gen
-      // (read so that a way it reads as it goes says its end a moment what is under a still pointer is found again at
-      // only where what it sets may move that: Prop::moves_hits)
-      // (each binding says it for itself: one run inside another's run is its own)
-      // Fused with `Tree::queued` using non-generic `bound_init`/`bound_stop_fn` to eliminate inner wrapper closures
-      // and indirect calls per property binding on mount, update, and teardown.
+      // (said bound before its first run, so what that run says of the same property in its place (from what it reads,
+      // or what it sets) stops this one, never the other way round: its mark alone, nothing to stop kept yet)
+      n.prop_mark_once(ord)
+      prop_probe_push(n, ord)
+      let holds_before = glyphs_hold_seq.v
+      let prev_room = current_tree_room_ref.v
+      // (read in the tree's room, as a watch made in it reads: Tree::bound_init)
+      current_tree_room_ref.v = tree.room_some()
+      let reading_was = tree.binding_reading
+      tree.binding_reading = at
+      let looks_was = tree.looks_reading
+      tree.looks_reading = !moves_hits
+      tree.work.bindings_run = tree.work.bindings_run + 1
+      // (read as a watch reads, nothing made for it till what it read is known: most read nothing that changes)
+      let pf = signals::probe_enter()
+      let v = f()
+      tree.looks_reading = looks_was
+      tree.binding_reading = reading_was
+      current_tree_room_ref.v = tree.room_opt
+      if !signals::probe_has_deps(pf) {
+        // (what it read can never change (a closure of constants, or of what it reads untracked): set once, as a value
+        // is (Live::Is), no watch, no run, nothing kept of it on the node but its mark; a node of a long list made of
+        // such closures keeps nothing of them)
+        signals::probe_cancel(pf)
+        let was = tree.cause_at
+        tree.cause_at = -1.0
+        let by_clock_was = tree.bound_by_clock
+        tree.bound_by_clock = false
+        let answered_was = tree.binding_answered
+        tree.binding_answered = false
+        tree.binding_running = tree.binding_running + 1
+        let was_sub = signals::push_untracked()
+        let node = tree.nodes[at]
+        // (stopped as it read: said again in its place by what it read, or by what stopping what it read did)
+        let set = !prop_probe_stopped.v[prop_probe_stopped.v.length() - 1] && node.is_live() && node.gen() == gen
+        if set {
+          let work = tree.work
+          work.bound = work.bound + 1
+          apply(v)
+          if prop.affects_sel() {
+            tree.sel_rev = tree.sel_rev + 1
+          }
+          tree.bound_marked(at, phase, moves_hits=moves_hits)
+        }
+        signals::pop_untracked(was_sub)
+        tree.bound_by_clock = by_clock_was
+        tree.binding_answered = answered_was
+        tree.binding_running = tree.binding_running - 1
+        tree.cause_at = was
+        current_tree_room_ref.v = prev_room
+        tree.change_ended()
+        // (stopped as it was set: said again in its place, or its node let go; what took its place stands)
+        let stopped = prop_probe_pop()
+        if !set || stopped || !n.is_live() || n.gen() != gen {
+          return
+        }
+        tree.work.bound_once = tree.work.bound_once + 1
+        if prop is Prop::GlyphsBy && n.motion.glyphs_fn is None {
+          // (its glyphs drawn by nothing it said: as None said once, nothing held; what its set held done now)
+          n.prop_stop(ord)
+        }
+        // (else still said bound by its mark, as what reads the node's properties asks (Node::prop_has), or what its
+        // set held with it (View::glyphs_hold) kept in its place, done as that is let go)
+        return
+      }
+      if prop_probe_stopped.v[prop_probe_stopped.v.length() - 1] || !n.is_live() || n.gen() != gen {
+        // (stopped as it read: what took its place stands)
+        signals::probe_cancel(pf)
+        prop_probe_pop() |> ignore
+        current_tree_room_ref.v = prev_room
+        tree.change_ended()
+        return
+      }
+      // (it read what can change: the watch its read was made into, following what it read, told if that changed as it
+      // read; nothing more read for it now)
+      // Fused with `Tree::queued` using non-generic `bound_commit_probe`/`bound_stop_fn` to eliminate inner wrapper
+      // closures and indirect calls per property binding on mount, update, and teardown.
       let b : Bound = Bound::live_at(at, moves_hits, prop.may_draw())
-      let w = tree.bound_init(b)
+      let w = tree.bound_commit_probe(b, pf)
+      let last : Array[T] = [v]
       // Keep stack save/restore order in sync with `Tree::queued`.
       b.run = fn() {
         if !tree.bound_run_preflight(b, w) {
@@ -5338,18 +5429,14 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         if b.live() && n.is_live() && n.gen() == gen {
           let work = tree.work
           work.bound = work.bound + 1
-          let is_first = last.is_empty()
-          let changed = if is_first {
-            last.push(v)
-            true
-          } else if last[0] == v {
+          let changed = if last[0] == v {
             false
           } else {
             last[0] = v
             true
           }
           if changed {
-            let turn_fast = prop is Prop::Turn && !is_first && tree.turn_fast_has(at, gen)
+            let turn_fast = prop is Prop::Turn && tree.turn_fast_has(at, gen)
             let old_turn_r = if turn_fast { n.look.extra_part.turn } else { 0.0 }
             let old_turn_drawn = if turn_fast { n.look.extra_part.turn_drawn } else { false }
             apply(v)
@@ -5395,32 +5482,50 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         bound_pop_scopes(scopes)
         tree.change_ended()
       }
-      // (said bound before its first run, so what that run says of the same property in its place (from what it reads,
-      // or what it sets) stops this one, never the other way round)
       let stop = tree.bound_stop_fn(b)
-      tree.bindings = tree.bindings + 1
-      n.prop_set(ord, stop)
-      let holds_before = glyphs_hold_seq.v
-      (b.run)()
-      // (stopped as it ran: said again in its place, or its node let go; what took its place stands)
-      if !b.live() || !n.is_live() || n.gen() != gen {
-        return
+      // (what was held with it as it read (View::glyphs_hold) kept, done after it)
+      match n.prop_stop_of(ord) {
+        Some(held) => n.prop_set(ord, fn() { stop(); held() })
+        Option::None => n.prop_set(ord, stop)
       }
-      // (what it read can never change (a closure of constants, or of what it reads untracked): set once, as a value
-      // is (Live::Is), its watch and run let go now, nothing kept of it on the node; a node of a long list made of
-      // such closures keeps none of their watches)
-      if w.reads_nothing() {
-        stop()
-        tree.work.bound_once = tree.work.bound_once + 1
-        if prop is Prop::GlyphsBy && n.motion.glyphs_fn is None {
-          // (its glyphs drawn by nothing it said: as None said once, nothing held; what its run held done now)
-          n.prop_stop(ord)
-        } else if holds_before == glyphs_hold_seq.v {
-          // (still said bound, as what reads the node's properties asks (Node::prop_has): nothing to stop)
-          n.prop_set(ord, bound_once_stop)
+      prop_probe_pop() |> ignore
+      // (its first set, of what it read: as its run sets it, the value it read the first)
+      let was = tree.cause_at
+      let told_at = b.told_at
+      tree.cause_at = told_at
+      b.told_at = -1.0
+      let by_clock_was = tree.bound_by_clock
+      tree.bound_by_clock = b.by_clock()
+      let answered_was = tree.binding_answered
+      let carried_at = b.answered_at
+      b.answered_at = -1.0
+      tree.binding_answered = b.answered()
+      b.set_answered(false)
+      if carried_at >= 0.0 && tree.clock.untracked() >= carried_at && tree.clock_from >= carried_at {
+        tree.binding_answered = false
+      }
+      tree.binding_running = tree.binding_running + 1
+      let was_sub = signals::push_untracked()
+      let node = tree.nodes[at]
+      if b.live() && node.is_live() && node.gen() == gen {
+        let work = tree.work
+        work.bound = work.bound + 1
+        apply(v)
+        if prop.affects_sel() {
+          tree.sel_rev = tree.sel_rev + 1
         }
-        // (else what its run held with it (View::glyphs_hold) kept in its place, done as that is let go)
+        tree.bound_marked(at, phase, moves_hits=moves_hits)
+        if tree.binding_answered && !(phase is Phase::Said) {
+          tree.prop_answered(at)
+        }
       }
+      signals::pop_untracked(was_sub)
+      tree.bound_by_clock = by_clock_was
+      tree.binding_answered = answered_was
+      tree.binding_running = tree.binding_running - 1
+      tree.cause_at = was
+      current_tree_room_ref.v = prev_room
+      tree.change_ended()
     }
   }
 }
@@ -11981,6 +12086,10 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
   if !self.prop_has(ord) {
     return
   }
+  // (a binding read for the first time, stopped as it is read or set: View::bind finds it so)
+  if prop_probe_ords.v.length() != 0 {
+    prop_probe_note_stop(self, ord)
+  }
   // (its first binding kept in the life itself, prop0: taken out and the slot freed before it is stopped, so what the
   // stop says of the node finds it gone)
   if self.life.prop0_ord() == ord {
@@ -11995,6 +12104,52 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
       self.prop_mask_drop(ord)
       (p.1)()
       return
+    }
+  }
+  // (one set once keeps its mark alone, nothing to stop: Node::prop_mark_once)
+  self.prop_mask_drop(ord)
+}
+
+///|
+/// Its property `ord` (Prop::ord) said bound with nothing to stop (a binding set once: View::bind): its mark alone where
+/// the mask holds it (0..127), no stop kept, no list made.
+fn Node::prop_mark_once(self : Node, ord : Int) -> Unit {
+  if ord >= 0 && ord < 64 {
+    self.set_prop_mask_lo(self.life.prop_mask_lo | (1L << ord))
+  } else if ord >= 64 && ord < 128 {
+    self.set_prop_mask_hi(self.life.prop_mask_hi | (1L << (ord - 64)))
+  } else {
+    self.prop_set(ord, bound_once_stop)
+  }
+}
+
+///|
+/// Begin the first read of property `ord` of `n` (View::bind): what stops it meanwhile noted (prop_probe_note_stop).
+fn prop_probe_push(n : Node, ord : Int) -> Unit {
+  prop_probe_nodes.v.push(n)
+  prop_probe_ords.v.push(ord)
+  prop_probe_stopped.v.push(false)
+}
+
+///|
+/// End the innermost first read (prop_probe_push): whether its binding was stopped meanwhile.
+fn prop_probe_pop() -> Bool {
+  prop_probe_nodes.v.pop() |> ignore
+  prop_probe_ords.v.pop() |> ignore
+  match prop_probe_stopped.v.pop() {
+    Some(s) => s
+    Option::None => false
+  }
+}
+
+///|
+/// Property `ord` of `n` stopped: each first read of it under way told so.
+fn prop_probe_note_stop(n : Node, ord : Int) -> Unit {
+  let ords = prop_probe_ords.v
+  let nodes = prop_probe_nodes.v
+  for i in 0..<ords.length() {
+    if ords[i] == ord && physical_equal(nodes[i], n) {
+      prop_probe_stopped.v[i] = true
     }
   }
 }

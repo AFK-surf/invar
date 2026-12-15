@@ -382,3 +382,10 @@ let prop_replacing_now : signals::Ref[Array[(Int, Int, Int, Int)]] = signals::re
 
 // How many times View::glyphs_hold has held something with a binding (View::bind: what its first run held kept).
 let glyphs_hold_seq : signals::Ref[Int] = signals::ref_new(0)
+
+// What properties View::bind is reading for the first time (its node, the property), and whether each was stopped
+// meanwhile (Node::prop_stop): one entry a binding, popped as its first run ends, nothing made once grown. Wrapped in
+// Ref so the inner arrays stay thread-local and a push never freezes a Node.
+let prop_probe_nodes : signals::Ref[Array[Node]] = signals::ref_new([])
+let prop_probe_ords : signals::Ref[Array[Int]] = signals::ref_new([])
+let prop_probe_stopped : signals::Ref[Array[Bool]] = signals::ref_new([])
