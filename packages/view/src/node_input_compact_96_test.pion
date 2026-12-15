@@ -1,0 +1,644 @@
+// view::NodeInput in one 96-byte slab object (9 words): whether it is a node's own the sign bit of its marks
+// (`input_owned`), the pointer's shape said of it in four bits of them, whether it has a press of its own and the keys
+// that press it in three more, its press a bare closure (no Option), its four hand and focus cells bool slots (one word
+// each, held inline in their graph nodes), and what few nodes take (keys, whether the pointer is within it, wheels,
+// menus, back and forward, drags, claims, what it is drawn beside or clear of, the system's hover tip, ...) in its extra
+// part (NodeInputExtra), shared (no_node_input_extra) till a value other than the default is written. A holder of what
+// takes input that takes and moves nothing itself reads a shared interact part saying how many it holds
+// (static_held_interact), nothing made.
+
+import "signals"
+
+fn c96_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+// The marks NodeInput::bit and set_bit read and write: every one but the owned bit and the pointer's shape.
+let c96_marks : Array[Int64] = [
+  input_allow_ellipsis, input_cut_middle, input_offset_snap, input_top_row, input_moves_window, input_wheel_passes,
+  input_key_first, input_within_last, input_focusable, input_as_ground, input_beside_unplaced, input_default_press,
+  input_focus_tab, input_tab_by_stop, input_size_seen, input_bounds_input, input_bar_across, input_points,
+  input_points_said, input_takes_unseen, input_inputs_own, input_shows_across, input_yields, input_claims_scroll,
+  input_list_rows, input_drags_whole, input_drag_captures, input_along_row, input_alone, input_said_hidden,
+  input_behind, input_transitions_only, input_bone_whole, input_cut, input_list_key_way, input_modal,
+  input_back_goes_on, input_leaves_typing, input_over_all, input_over_scrim, input_scrim, input_holder,
+]
+
+let c96_cursors : Array[Cursor] = [
+  Cursor::Arrow, Cursor::Hand, Cursor::IBeam, Cursor::ResizeX, Cursor::ResizeY, Cursor::Grab, Cursor::Grabbing,
+  Cursor::Crosshair, Cursor::NotAllowed, Cursor::ResizeNWSE, Cursor::ResizeNESW,
+]
+
+// How many live nodes of `t` hold an input part of their own, and how many of those an extra part of their own.
+fn c96_owned(t : Tree) -> (Int, Int) {
+  let mut inputs = 0
+  let mut extras = 0
+  for i in 0..<t.nodes.length() {
+    let n = t.nodes[i]
+    if !n.is_live() {
+      continue
+    }
+    if n.interact.input.is_owned() {
+      inputs += 1
+    }
+    c96_check(n.interact.input.extra_owned() == !physical_equal(n.interact.input.extra, no_node_input_extra), "node \{i}: mark and part agree")
+    if n.interact.input.extra_owned() {
+      extras += 1
+      c96_check(n.interact.input.is_owned(), "node \{i}: an extra part only in an input part of its own")
+    }
+  }
+  (inputs, extras)
+}
+
+///|
+test "node input compact 96: the owned bit, the pointer's shape and every mark are kept apart" {
+  let p = NodeInput::new()
+  c96_check(p.is_owned() && !no_node_input.is_owned(), "made: its own; the shared one not")
+  c96_check(p.holds_defaults() && no_node_input.holds_defaults(), "both hold the defaults")
+  let mut all = 0L
+  for m in c96_marks {
+    c96_check(
+      m > 0L && (m & input_owned) == 0L && (m & input_extra_own) == 0L && (m & input_cursor_mask) == 0L,
+      "a mark apart from the owned bits and the shape",
+    )
+    c96_check((all & m) == 0L, "each mark its own bit")
+    all = all | m
+  }
+  c96_check(c96_marks.length() == 42 && all == (1L << 42) - 1L, "the marks are bits 0..41")
+  c96_check(input_cursor_mask == 15L << 42 && (input_cursor_mask & (input_owned | input_extra_own)) == 0L, "the shape in bits 42..45")
+  c96_check(input_owned == 1L << 63 && input_extra_own == 1L << 62, "owned: the sign bit; its extra part owned: bit 62")
+  c96_check(input_has_on_press == 1L << 46, "a press of its own: bit 46")
+  c96_check(input_focus_keys_mask == 3L << 47 && input_focus_keys_shift == 47, "the keys that press it: bits 47..48")
+  c96_check(input_focus_keys_far == 1L << 49, "other keys, kept apart: bit 49")
+  c96_check(input_within_asked == 1L << 50 && input_piece_asked == 1L << 51, "pointer_within and pointer_piece asked: bits 50, 51")
+  c96_check(
+    input_not_marks == (input_has_on_press | input_focus_keys_far | input_within_asked | input_piece_asked),
+    "what no shared part says",
+  )
+  let apart = input_cursor_mask | input_focus_keys_mask | input_not_marks | input_owned | input_extra_own
+  c96_check((all & apart) == 0L, "none of them a mark")
+  let was = p.bits
+  for m in c96_marks {
+    let had = p.bit(m)
+    p.set_bit(m, !had)
+    c96_check(p.is_owned() && p.bit(m) == !had && p.cursor() is None, "mark flipped: still its own, no shape")
+    c96_check((p.bits ^ was) == m, "only that mark changed")
+    p.set_bit(m, had)
+  }
+  c96_check(p.bits == was, "every mark put back")
+  for c in c96_cursors {
+    p.set_cursor(Some(c))
+    c96_check(p.cursor() == Some(c) && p.is_owned() && (p.bits & input_cursor_mask.lnot()) == was, "shape \{c.to_string()}")
+    c96_check(
+      p.cursor_resizes() ==
+      (c == Cursor::ResizeX || c == Cursor::ResizeY || c == Cursor::ResizeNWSE || c == Cursor::ResizeNESW),
+      "resizes \{c.to_string()}",
+    )
+    for m in c96_marks {
+      let had = p.bit(m)
+      p.set_bit(m, !had)
+      c96_check(p.cursor() == Some(c), "a mark flipped beside the shape keeps it")
+      p.set_bit(m, had)
+    }
+    c96_check(!p.holds_defaults(), "a shape is no default")
+    c96_check(!p.holds_defaults(), "a shape is no default")
+  }
+  p.set_cursor(None)
+  c96_check(p.cursor() is None && p.bits == was && p.holds_defaults(), "shape taken off: as made")
+  c96_check(no_node_input.bits == input_focus_tab && no_node_input.cursor() is None, "shared one untouched")
+}
+
+///|
+test "node input compact 96: 1,000 pressed, pointed, focused, said, shaped and cut rows make no extra part" {
+  let hovered = signals::signal(-1)
+  let shown = signals::signal(0)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(800.0)
+    root.box(fn(col : View) {
+      col.fill().scrolls(Scroll::new(), fn(held : View) {
+        for i in 0..<1000 {
+          held.box(fn(r : View) {
+            r.height(20.0).on_press(fn() { () })
+            r.says(said(Role::Button, label="row \{i}"))
+            r.focusable(true)
+            r.cursor(Cursor::Hand)
+            r.reacts(fn() { r.pressed() || r.pointed() || r.focused() || r.focus_shown() }, fn(on) {
+              if on {
+                hovered.set(i)
+              }
+            })
+            r.reacts(fn() { r.pointed() }, fn(on) {
+              if on {
+                shown.set(i)
+              }
+            })
+            r.box(fn(l : View) { l.words("row \{i}").allow_ellipsis(true) })
+          })
+        }
+      })
+    })
+  })
+  t.frame(400.0, 800.0, now=0.0)
+  let mut rows = 0
+  for i in 0..<t.nodes.length() {
+    let n = t.nodes[i]
+    if n.is_live() && n.interact.input.has_on_press() {
+      rows += 1
+      c96_check(n.interact.input.said is Some(_) && n.interact.input.said_source is Some(_), "row \{i}: says")
+      c96_check(n.interact.input.bit(input_focusable) && n.interact.input.focus_keys() == (focus_enter | focus_space), "row \{i}: focus and its keys")
+      c96_check(signals::bool_slot_live(n.interact.input.pressed_slot) && signals::bool_slot_live(n.interact.input.pointed_slot), "row \{i}: pointer cells")
+      c96_check(signals::bool_slot_live(n.interact.input.focused_slot) && signals::bool_slot_live(n.interact.input.focus_shown_slot), "row \{i}: focus cells")
+      c96_check(n.interact.input.cursor() == Some(Cursor::Hand), "row \{i}: shape")
+      c96_check(physical_equal(n.interact.input.extra, no_node_input_extra), "row \{i}: the shared extra part read ")
+    }
+  }
+  c96_check(rows == 1000, "1,000 rows: \{rows}")
+  let (inputs, extras) = c96_owned(t)
+  // (the scroller alone takes what few do: its wheel, its drags, what it claims)
+  c96_check(inputs == 1001 && extras == 1, "an input part each row and the scroller's, no extra part but the scroller's: \{inputs} \{extras}")
+  // (the words saying only a mark, allow_ellipsis: each reading the one shared part saying it, nothing made)
+  let ellipsis = static_interact_intern(input_focus_tab | input_allow_ellipsis)
+  let mut words = 0
+  for i in 0..<t.nodes.length() {
+    let n = t.nodes[i]
+    if n.is_live() && n.interact.input.bit(input_allow_ellipsis) {
+      words += 1
+      c96_check(physical_equal(n.interact, ellipsis) && !n.interact.input.is_owned(), "words \{i}: the shared part")
+    }
+  }
+  c96_check(words == 1000, "1,000 words: \{words}")
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: defaults written back make no part; any other value makes the extra part and reads back" {
+  let t = Tree::new(fn(root : View) { root.box(fn(_) { }) })
+  t.frame(100.0, 100.0, now=0.0)
+  let n = t.nodes[t.kid_at(0, 0)]
+  let defaults : Array[(Node) -> Unit] = [
+    fn(m) { m.set_bar_near(0.0) },
+    fn(m) { m.set_system_tip(None) },
+    fn(m) { m.set_wheel_said(0) },
+    fn(m) { m.set_key_said(0) },
+    fn(m) { m.set_bones(0L) },
+    fn(m) { m.set_drawn_clear(None) },
+    fn(m) { m.set_forward_when(None) },
+    fn(m) { m.set_ground_read(0) },
+    fn(m) { m.set_ground_over_read(0) },
+    fn(m) { m.set_beside_piece(None) },
+    fn(m) { m.set_shows_room(None) },
+    fn(m) { m.set_claims_from(None) },
+    fn(m) { m.set_claims_said(0) },
+    fn(m) { m.set_claims_for(None) },
+    fn(m) { m.set_cursor(None) },
+  ]
+  for d in defaults {
+    d(n)
+  }
+  c96_check(!n.interact.input.is_owned() && physical_equal(n.interact.input, no_node_input), "defaults on a plain node: no input part")
+  // (an input part of its own, the defaults of its extra part written back: no extra part)
+  n.set_focus_keys(3)
+  c96_check(!n.interact.input.is_owned() && n.interact.input.focus_keys() == 3, "the keys that press it: a mark, no input part")
+  c96_check(physical_equal(n.interact, static_interact_intern(input_focus_tab | (3L << input_focus_keys_shift))), "shared")
+  n.set_on_press(fn() { () })
+  c96_check(n.interact.input.is_owned() && !n.interact.input.extra_owned(), "a hot field: the input part alone")
+  c96_check(n.interact.input.focus_keys() == 3 && n.interact.input.has_on_press(), "its marks kept")
+  for d in defaults {
+    d(n)
+  }
+  c96_check(!n.interact.input.extra_owned(), "defaults on its own input part: no extra part")
+  let writes : Array[(String, (Node) -> Unit, (Node) -> Bool)] = [
+    ("bar_near", fn(m) { m.set_bar_near(6.0) }, fn(m) { m.interact.input.extra.bar_near == 6.0 }),
+    ("system_tip", fn(m) { m.set_system_tip(Some("tip")) }, fn(m) { m.interact.input.extra.system_tip == Some("tip") }),
+    ("wheel_said", fn(m) { m.set_wheel_said(2) }, fn(m) { m.interact.input.extra.wheel_said == 2 }),
+    ("bones", fn(m) { m.set_bones(0x808080FFL) }, fn(m) { m.interact.input.extra.bones == 0x808080FFL }),
+    (
+      "drawn_clear",
+      fn(m) { m.set_drawn_clear(Some(NodeId::{ at: 0, gen: 0 })) },
+      fn(m) { m.interact.input.extra.drawn_clear == Some(NodeId::{ at: 0, gen: 0 }) },
+    ),
+    ("claims_said", fn(m) { m.set_claims_said(1) }, fn(m) { m.interact.input.extra.claims_said == 1 }),
+    ("key_said", fn(m) { m.set_key_said(3) }, fn(m) { m.interact.input.extra.key_said == 3 }),
+    ("focus_keys far", fn(m) { m.set_focus_keys(4) }, fn(m) { m.interact.input.focus_keys() == 4 }),
+    ("ground_read", fn(m) { m.set_ground_read(4) }, fn(m) { m.interact.input.extra.ground_read == 4 }),
+  ]
+  for w in writes {
+    let held : Array[View] = []
+    let u = Tree::new(fn(root : View) { root.box(fn(b : View) { held.push(b) }) })
+    u.frame(100.0, 100.0, now=0.0)
+    let m = u.nodes[held[0].at]
+    c96_check(!m.interact.input.is_owned(), w.0 + ": none before")
+    (w.1)(m)
+    c96_check(m.interact.input.is_owned() && m.interact.input.extra_owned() && (w.2)(m), w.0 + ": both made and read back")
+    c96_check(m.interact.input.holds_defaults() == false && !m.interact.input.extra.holds_defaults(), w.0 + ": not the defaults")
+    c96_check(no_node_input_extra.holds_defaults() && no_node_input.holds_defaults(), w.0 + ": shared ones untouched")
+    m.let_go_held(t, held[0].at)
+    c96_check(physical_equal(m.interact.input, no_node_input), w.0 + ": let go, the shared part read again")
+    c96_check(m.interact.input.extra.holds_defaults() && physical_equal(m.interact.input.extra, no_node_input_extra), w.0 + ": defaults")
+    u.dispose()
+  }
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: a node made again in a slot whose last life had an extra part reads the defaults" {
+  let shown = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(a : View) {
+      a.show(fn() { shown.get() }, fn(s : View) {
+        s.box(fn(b : View) {
+          ids.push(b.id())
+          b.on_press(fn() { () }).on_wheel(fn(_w) { () })
+          b.system_tip(Some("tip"))
+        })
+      })
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let first = ids[ids.length() - 1]
+  let n = t.nodes[first.at]
+  c96_check(n.interact.input.is_owned() && n.interact.input.extra_owned(), "a wheel and a tip: the extra part made")
+  c96_check(n.interact.input.extra.on_wheel is Some(_) && n.interact.input.extra.system_tip == Some("tip"), "read back")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  c96_check(physical_equal(n.interact.input, no_node_input) && physical_equal(n.interact.input.extra, no_node_input_extra), "let go")
+  c96_check(n.interact.input.extra.on_wheel is None && n.interact.input.extra.system_tip is None, "the defaults read")
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: what every node shares is checked and put back, the extra part with the input part" {
+  c96_check(shared_defaults_intact(), "intact as the run begins")
+  c96_check(physical_equal(no_node_input.extra, no_node_input_extra), "the shared input part reads the shared extra part")
+  // written by hand, as a write that missed its node's own parts would
+  let mends = shared_mends.v
+  no_node_input_extra.bar_near = 3.0
+  no_node_input.set_cursor(Some(Cursor::Hand))
+  c96_check(!shared_defaults_intact(), "both writes seen")
+  c96_check(shared_defaults_mended() == "input", "put back, by name")
+  c96_check(no_node_input_extra.bar_near == 0.0 && no_node_input.cursor() is None, "both put back")
+  c96_check(!no_node_input.is_owned() && no_node_input.bits == input_focus_tab, "the shared one never made its own")
+  c96_check(physical_equal(no_node_input.extra, no_node_input_extra), "still reading the shared extra part")
+  c96_check(shared_defaults_intact(), "intact again")
+  shared_mends.v = mends
+}
+
+///|
+test "node input compact 96: nine words, every one named (a field added or taken away fails to build here)" {
+  let f = fn() { () }
+  let p = NodeInput::{
+    bits: input_owned | input_focus_tab | input_has_on_press,
+    on_press: f,
+    pointed_slot: -1L,
+    pressed_slot: -1L,
+    focused_slot: -1L,
+    focus_shown_slot: -1L,
+    said: None,
+    said_source: None,
+    extra: no_node_input_extra,
+  }
+  // (24 B header + 9 words of 8 B: one 96 B slab)
+  c96_check(p.has_on_press() && physical_equal(p.on_press, f), "the press itself kept: no Option made of it")
+  c96_check(p.press_fn() is Some(g) && physical_equal(g, f), "read as an Option only where asked")
+  let q = NodeInput::new()
+  c96_check(physical_equal(q.on_press, no_on_press) && q.lacks_on_press() && q.press_fn() is None, "made: none")
+  c96_check(
+    q.pointed_slot == signals::bool_slot_unasked &&
+    q.pressed_slot == signals::bool_slot_unasked &&
+    q.focused_slot == signals::bool_slot_unasked &&
+    q.focus_shown_slot == signals::bool_slot_unasked,
+    "made: every slot unasked",
+  )
+  let e = NodeInputExtra::new()
+  c96_check(e.within_slot == -1L && e.pointed_in_slot == -1L && e.focus_within_slot == -1L, "extra: unasked")
+  c96_check(e.on_key is None && e.key_said == 0 && e.focus_keys_far == 0 && e.holds_defaults(), "extra: the defaults")
+}
+
+///|
+test "node input compact 96: on_press set and cleared keeps the closure and its mark together" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) { root.box(fn(b : View) { held.push(b) }) })
+  t.frame(100.0, 100.0, now=0.0)
+  let v = held[0]
+  let n = t.nodes[v.at]
+  let runs = [0]
+  let f = fn() { runs[0] += 1 }
+  v.on_press(f)
+  c96_check(n.interact.input.has_on_press() && physical_equal(n.interact.input.on_press, f), "set: the closure itself")
+  c96_check(!n.interact.input.extra_owned(), "no extra part")
+  c96_check(v.press(), "pressed")
+  c96_check(runs[0] == 1, "run once")
+  v.clear_on_press()
+  c96_check(n.interact.input.lacks_on_press() && physical_equal(n.interact.input.on_press, no_on_press), "cleared")
+  c96_check(!v.press() && runs[0] == 1, "nothing run")
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+// A row of the hand and focus tests: what each of its cells read, as each reader saw it last, and how often told.
+struct C96Seen {
+  pointed : Array[Bool]
+  pressed : Array[Bool]
+  focused : Array[Bool]
+  shown : Array[Bool]
+  within_in : Array[Bool]
+  focus_in : Array[Bool]
+}
+
+fn c96_last(xs : Array[Bool]) -> Bool {
+  xs.length() > 0 && xs[xs.length() - 1]
+}
+
+///|
+test "node input compact 96: pointed, pressed, focused, focus_shown, pointed_in, focus_within and lit_all told as the tree has them" {
+  let views : Array[View] = []
+  let seen : Array[C96Seen] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(outer : View) {
+      let so = C96Seen::{ pointed: [], pressed: [], focused: [], shown: [], within_in: [], focus_in: [] }
+      outer.reacts(fn() { outer.pointed_in() }, fn(on) { so.within_in.push(on) })
+      outer.reacts(fn() { outer.focus_within() }, fn(on) { so.focus_in.push(on) })
+      for _ in 0..<2 {
+        outer.box(fn(r : View) {
+          r.height(20.0).on_press(fn() { () }).focusable(true)
+          let s = C96Seen::{ pointed: [], pressed: [], focused: [], shown: [], within_in: [], focus_in: [] }
+          r.reacts(fn() { r.pointed() }, fn(on) { s.pointed.push(on) })
+          r.reacts(fn() { r.pressed() }, fn(on) { s.pressed.push(on) })
+          r.reacts(fn() { r.focused() }, fn(on) { s.focused.push(on) })
+          r.reacts(fn() { r.focus_shown() }, fn(on) { s.shown.push(on) })
+          views.push(r)
+          seen.push(s)
+        })
+      }
+      views.push(outer)
+      seen.push(so)
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let a = views[0]
+  let b = views[1]
+  let outer = seen[2]
+  // (the truth of each, as the tree has it)
+  let check = fn(what : String) {
+    for k in 0..<2 {
+      let id = Some(views[k].id())
+      let s = seen[k]
+      c96_check(c96_last(s.pointed) == (t.lit_every || t.pointed == id), what + ": pointed \{k}")
+      c96_check(c96_last(s.pressed) == (t.lit_every || t.pressing == id), what + ": pressed \{k}")
+      c96_check(c96_last(s.focused) == (t.focused == id), what + ": focused \{k}")
+      c96_check(c96_last(s.shown) == (t.focused == id && t.focus_visible), what + ": focus_shown \{k}")
+      // (read untracked as a handler reads it: the same)
+      c96_check(signals::untracked(fn() { views[k].pointed() }) == c96_last(s.pointed), what + ": untracked \{k}")
+    }
+    c96_check(c96_last(outer.within_in) == (t.lit_every || t.pointed_within_at(views[2].at)), what + ": pointed_in")
+    c96_check(c96_last(outer.focus_in) == t.is_focus_within(views[2].at), what + ": focus_within")
+  }
+  check("at first")
+  t.pointed_to(Some(a.id()))
+  check("pointer on a")
+  t.pointed_to(Some(b.id()))
+  check("pointer on b")
+  t.held_to(Some(b.id()))
+  check("b held")
+  t.held_to(None)
+  check("let go")
+  t.focus_to(Some(a.id()), visible=true)
+  check("a focused, shown")
+  t.focus_to(Some(a.id()), visible=false)
+  check("a focused, not shown")
+  t.focus_to(Some(b.id()), visible=true)
+  check("b focused")
+  t.lit_all(true)
+  check("all lit")
+  t.pointed_to(Some(a.id()))
+  check("pointer on a, lit")
+  t.lit_all(false)
+  check("lit no more")
+  t.pointed_to(None)
+  t.focus_to(None)
+  check("none")
+  c96_check(seen[0].pointed == [false, true, false, true, false], "a told only as it changed: \{seen[0].pointed.length()}")
+  // (every cell a bool slot with a node of its own: nothing made of a Signal)
+  for k in 0..<2 {
+    let i = t.nodes[views[k].at].interact.input
+    c96_check(signals::bool_slot_live(i.pointed_slot) && signals::bool_slot_live(i.pressed_slot), "slots live \{k}")
+    c96_check(!i.extra_owned(), "no extra part \{k}")
+  }
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: a cell let go with its last reader reads the tree's value when read again" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(r : View) {
+      r.height(20.0).on_press(fn() { () })
+      held.push(r)
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let r = held[0]
+  let n = t.nodes[r.at]
+  // (asked from a handler, nothing following it: asked, no node)
+  c96_check(!signals::untracked(fn() { r.pointed() }), "read untracked")
+  c96_check(n.interact.input.pointed_slot == signals::bool_slot_asked, "asked, nothing made")
+  c96_check(n.points_alone() == false && n.interact.input.bit(input_inputs_own), "asked: as it was")
+  t.pointed_to(Some(r.id()))
+  c96_check(signals::untracked(fn() { r.pointed() }), "the tree's value read")
+  let got : Array[Bool] = []
+  let stop = r.reacts_while(fn() { r.pointed() }, fn(on) { got.push(on) })
+  c96_check(got == [true] && signals::bool_slot_live(n.interact.input.pointed_slot), "followed: a node made, true")
+  let first = n.interact.input.pointed_slot
+  stop()
+  c96_check(!signals::bool_slot_live(first) && n.interact.input.pointed_slot == first, "let go: its handle dead, kept")
+  c96_check(n.interact.input.pointed_slot != -1L, "still read once (Node::points_alone, Tree::lit_all, hand_nodes)")
+  t.pointed_to(None)
+  c96_check(!signals::untracked(fn() { r.pointed() }), "the tree's value read again")
+  let got2 : Array[Bool] = []
+  let stop2 = r.reacts_while(fn() { r.pointed() }, fn(on) { got2.push(on) })
+  c96_check(got2 == [false] && signals::bool_slot_live(n.interact.input.pointed_slot), "made again, as the tree has it")
+  t.pointed_to(Some(r.id()))
+  c96_check(got2 == [false, true], "told")
+  stop2()
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: pointer_within reads input_within_last, its slot told with it" {
+  let held : Array[View] = []
+  let got : Array[Bool] = []
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Along::Start)
+    root.box(fn(n : View) {
+      held.push(n)
+      n.width(40.0).height(20.0)
+      n.reacts(fn() { n.pointer_within() }, fn(on) { got.push(on) })
+    })
+  }, takes_changes=true)
+  t.frame(300.0, 300.0)
+  let n = t.nodes[held[0].at]
+  c96_check(signals::bool_slot_live(n.interact.input.extra.within_slot), "a node of its own")
+  c96_check(n.interact.input.bit(input_within_asked) && !n.interact.input.bit(input_piece_asked), "asked: its mark")
+  c96_check(n.interact.input.extra_owned(), "kept in the extra part")
+  t.point_at(10.0, 10.0)
+  t.frame(300.0, 300.0)
+  c96_check(got == [false, true] && n.interact.input.bit(input_within_last), "in: \{got.length()}")
+  t.point_at(100.0, 10.0)
+  t.frame(300.0, 300.0)
+  c96_check(got == [false, true, false] && !n.interact.input.bit(input_within_last), "out: \{got.length()}")
+  c96_check(
+    signals::bool_slot_untracked(n.interact.input.extra.within_slot, true) == n.interact.input.bit(input_within_last),
+    "its slot as its mark",
+  )
+  t.dispose()
+}
+
+///|
+test "node input compact 96: keys and pointer_within are kept in the extra part" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.height(20.0).on_key(fn(_k) { false })
+      held.push(r)
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let n = t.nodes[held[0].at]
+  c96_check(n.interact.input.extra_owned() && n.interact.input.extra.on_key is Some(_), "on_key: the extra part")
+  c96_check(n.interact.input.extra.key_said == 1, "its count")
+  c96_check(t.has_on_key(held[0].id()), "found as taking keys")
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: a holder of one input reads a shared interact part saying so, nothing made" {
+  let held : Array[View] = []
+  let shown = signals::signal(true)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(outer : View) {
+      held.push(outer)
+      outer.box(fn(mid : View) {
+        held.push(mid)
+        mid.show(fn() { shown.get() }, fn(s : View) {
+          s.box(fn(b : View) { b.on_press(fn() { () }) })
+          s.box(fn(b : View) { b.on_press(fn() { () }) })
+        })
+      })
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let outer = t.nodes[held[0].at]
+  let mid = t.nodes[held[1].at]
+  c96_check(outer.inputs_in() == 2 && mid.inputs_in() == 2, "both hold two")
+  c96_check(physical_equal(outer.interact, static_held_interact[2]) && !outer.interact_owned(), "outer: shared, nothing made")
+  c96_check(physical_equal(mid.interact, static_held_interact[2]) && !mid.interact_owned(), "mid: shared")
+  c96_check(outer.has_inputs_in(), "its mark set")
+  shown.set(false)
+  t.frame(200.0, 200.0, now=16.0)
+  c96_check(outer.inputs_in() == 0 && physical_equal(outer.interact, no_node_interact), "none: the defaults again")
+  c96_check(!outer.has_inputs_in(), "its mark cleared")
+  shown.set(true)
+  t.frame(200.0, 200.0, now=32.0)
+  c96_check(physical_equal(outer.interact, static_held_interact[2]), "two again: shared")
+  // (written: its own made from the shared one, its count kept)
+  outer.set_la(0.5)
+  c96_check(outer.interact_owned() && outer.inputs_in() == 2 && outer.interact.motion.is_owned(), "its own, the count kept")
+  outer.add_inputs_in(1)
+  c96_check(outer.inputs_in() == 3 && static_held_interact[2].inputs_in() == 2, "its own counted alone")
+  // (a mark said of a shared holder: its own made, the count kept, the shared input part read)
+  mid.set_input_bit(input_modal, true)
+  c96_check(mid.interact_owned() && mid.inputs_in() == 2 && !mid.interact.input.is_owned(), "a mark: count kept")
+  c96_check(mid.interact.input.bit(input_modal), "the mark read")
+  for k in 0..<static_held_count {
+    c96_check(static_held_slot_intact(k), "slot \{k} as made")
+  }
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}
+
+///|
+test "node input compact 96: past what the table holds, or with parts of its own, a holder makes its own part" {
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(a : View) { held.push(a) })
+    root.box(fn(b : View) { held.push(b) })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let n = t.nodes[held[0].at]
+  n.set_inputs_in(15)
+  c96_check(physical_equal(n.interact, static_held_interact[15]), "15: shared")
+  n.add_inputs_in(1)
+  c96_check(n.interact_owned() && n.inputs_in() == 16, "16: its own")
+  n.add_inputs_in(-16)
+  c96_check(n.inputs_in() == 0, "back to none")
+  let m = t.nodes[held[1].at]
+  m.set_input_bit(input_modal, true)
+  m.set_inputs_in(1)
+  c96_check(m.interact_owned() && m.inputs_in() == 1 && m.interact.input.bit(input_modal), "a shared input part of marks: its own")
+  n.set_inputs_in(0)
+  m.set_inputs_in(0)
+  t.dispose()
+}
+
+///|
+test "node input compact 96: static_held_interact found written is put back in place" {
+  let mends = shared_mends.v
+  let part = static_held_interact[3]
+  part.held = 8L
+  part.motion = NodeMotion::new()
+  c96_check(!static_inputs_intact(), "found")
+  c96_check(shared_defaults_mended() == "static inputs", "put back by name")
+  c96_check(physical_equal(static_held_interact[3], part) && part.held == 6L, "in place, its count")
+  c96_check(physical_equal(part.motion, no_node_motion) && physical_equal(part.input, no_node_input), "its parts the shared ones")
+  static_held_interact[5] = no_node_interact
+  c96_check(!static_inputs_intact() && shared_defaults_mended() == "static inputs", "a slot lost found")
+  c96_check(static_held_slot_intact(5) && static_inputs_intact(), "made again")
+  shared_mends.v = mends
+}
+
+///|
+test "node input compact 96: the focus moved while the hand's cells are lit reads as the tree has it, followed or read again" {
+  let views : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    for _ in 0..<2 {
+      root.box(fn(r : View) {
+        r.height(20.0).on_press(fn() { () }).focusable(true)
+        views.push(r)
+      })
+    }
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let a = views[0]
+  let b = views[1]
+  let got : Array[Bool] = []
+  let shown : Array[Bool] = []
+  let stop = a.reacts_while(fn() { a.focused() }, fn(on) { got.push(on) })
+  let stop_shown = a.reacts_while(fn() { a.focus_shown() }, fn(on) { shown.push(on) })
+  t.lit_all(true)
+  t.focus_to(Some(a.id()), visible=true)
+  c96_check(got == [false, true] && shown == [false, true], "focused while lit")
+  t.focus_to(Some(b.id()), visible=true)
+  c96_check(got == [false, true, false] && shown == [false, true, false], "moved on while lit: not focused")
+  t.lit_all(false)
+  c96_check(got == [false, true, false], "lit no more: nothing told")
+  stop()
+  stop_shown()
+  // (read again with nothing following it, and followed again: the same)
+  c96_check(!signals::untracked(fn() { a.focused() }) && !signals::untracked(fn() { a.focus_shown() }), "read again")
+  let again : Array[Bool] = []
+  let stop2 = a.reacts_while(fn() { a.focused() || a.focus_shown() }, fn(on) { again.push(on) })
+  c96_check(again == [false], "followed again: as before, no jump")
+  stop2()
+  t.dispose()
+  c96_check(shared_defaults_untouched(), "nothing shared written")
+}

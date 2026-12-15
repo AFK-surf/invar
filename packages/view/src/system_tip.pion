@@ -84,7 +84,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
       }
       if n.hosted() ||
       self.node_draws_at(node_at) ||
-      n.interact.input.on_press is Some(_) ||
+      n.interact.input.has_on_press() ||
       n.interact.input.extra.on_drag is Some(_) ||
       n.interact.input.extra.system_tip is Some(_) {
         let (bx0, by0, bx1, by1) = self.draw_clip_bounds(cid)

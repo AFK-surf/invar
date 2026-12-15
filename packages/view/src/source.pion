@@ -234,7 +234,7 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     if alpha <= 0.01 ||
     n.hosted() ||
     (n.points_only() && n.interact.input.extra.hold_only is Option::None) ||
-    (n.interact.input.on_press is Option::None && n.interact.input.extra.on_drag is Option::None) ||
+    (n.interact.input.lacks_on_press() && n.interact.input.extra.on_drag is Option::None) ||
     n.interact.input.bit(input_as_ground) ||
     self.pressless_at(node_at) {
       return false

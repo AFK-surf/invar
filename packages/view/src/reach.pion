@@ -316,7 +316,7 @@ pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
 fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Double, cx : Double, cy : Double, s : Double, x : Double, y : Double, least : Double, order : Int, out : Array[Near]) -> Unit {
   // (one said to point is reached for its own press alone: Node::points_only)
   let dragged = n.interact.input.extra.on_drag is Some(_) && n.interact.input.extra.claims is Option::None && !n.interact.input.bit(input_points)
-  if !dragged && n.interact.input.on_press is Option::None {
+  if !dragged && n.interact.input.lacks_on_press() {
     return
   }
   let x0 = cx

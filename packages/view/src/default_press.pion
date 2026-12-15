@@ -58,7 +58,7 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
   }
   let found : Array[Int] = []
   self.topmost_from(top, fn(n) { n.interact.input.bit(input_default_press) }, found)
-  let taking = collections::arr_filter(found, fn(i) { self.nodes[i].interact.input.on_press is Some(_) && !self.pressless_at(i) })
+  let taking = collections::arr_filter(found, fn(i) { self.nodes[i].interact.input.has_on_press() && !self.pressless_at(i) })
   match taking {
     arr_1 if (arr_1).length() == 1 && (match arr_1[0] { one => true, _ => false }) => match arr_1[0] { one => Some(NodeId::{ at: one, gen: self.nodes[one].gen() }), _ => panic("unreachable") }
     _ => Option::None
@@ -75,13 +75,11 @@ pub fn Tree::press_default_at(self : Tree, at : Double, from~ : Option[NodeId]) 
     // (what it says as of then: its bindings marked worked out first, Tree::pull)
     self.pull()
     guard self.default_of(from) is Some(id) else { return }
-    match self.nodes[id.at].interact.input.on_press {
-      Some(f) => {
-        pressed.v = true
-        // (Enter's, the keys')
-        self.press_run(id, f, MenuBy::Keys)
-      }
-      Option::None => ()
+    let input = self.nodes[id.at].interact.input
+    if input.has_on_press() {
+      pressed.v = true
+      // (Enter's, the keys')
+      self.press_run(id, input.on_press, MenuBy::Keys)
     }
   })
   pressed.v

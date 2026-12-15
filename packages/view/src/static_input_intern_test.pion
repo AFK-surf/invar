@@ -127,16 +127,16 @@ test "static input intern: a shared part made a node's own keeps every mark and 
   a.set_input_bit(input_cut_middle, false)
   sii_check(physical_equal(a.interact.input, shared_input), "cleared: the first shared input again")
   // (a press: its own input part, every mark and the shape kept)
-  a.input_mut().on_press = Some(fn() { () })
+  a.set_on_press(fn() { () })
   sii_check(a.interact.input.is_owned() && physical_equal(a.interact, part), "its own input in its own part")
-  sii_check((a.interact.input.bits & input_owned.lnot()) == shared_input.bits, "bits kept")
+  sii_check((a.interact.input.bits & (input_owned | input_has_on_press).lnot()) == shared_input.bits, "bits kept")
   sii_check(a.interact.input.cursor() == Some(Cursor::Grab) && a.interact.input.bit(input_points), "shape and points kept")
   sii_check(a.interact.input.bit(input_focusable) && a.interact.input.bit(input_allow_ellipsis), "focusable, ellipsis kept")
   sii_check(a.interact.input.bit(input_focus_tab) && a.inputs_in() == 1, "tab and count kept")
   // (its own written: nothing shared reads it)
   a.set_input_bit(input_points, false)
   sii_check(!a.interact.input.bit(input_points) && shared_input.bit(input_points) && b.interact.input.bit(input_points), "own written alone")
-  sii_check(shared_input.on_press is None && shared_input.holds_marks_alone() && !shared_input.is_owned(), "shared input untouched")
+  sii_check(shared_input.lacks_on_press() && shared_input.holds_marks_alone() && !shared_input.is_owned(), "shared input untouched")
   // (a motion on another reading the shared part: its own interact part, the shared input read on)
   let c = t.nodes[held[2].at]
   c.set_input_bit(input_alone, true)
@@ -212,11 +212,12 @@ test "static input intern: a shared part found written is put back in place, by 
   let part = n.interact
   let input = part.input
   let mends = shared_mends.v
-  input.on_press = Some(fn() { () })
+  input.on_press = fn() { () }
+  input.bits = input.bits | input_has_on_press
   part.held = 4L
   sii_check(!static_inputs_intact(), "found")
   sii_check(shared_defaults_mended() == "static inputs", "put back by name")
-  sii_check(input.on_press is None && part.held == 0L && input.bit(input_modal), "in place, its marks kept")
+  sii_check(physical_equal(input.on_press, no_on_press) && input.lacks_on_press() && part.held == 0L && input.bit(input_modal), "in place, its marks kept")
   sii_check(physical_equal(n.interact, part) && static_inputs_intact(), "read on, whole")
   // (one whose marks no more fit its set: put out of the table, shared no more)
   input.bits = input_focus_tab

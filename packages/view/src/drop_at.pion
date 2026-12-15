@@ -78,7 +78,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
       } else if self.takes_here_mode(n, lx, ly, cw, ch, at, tracked=false) {
         found.v = Some(DropOn::OnOld(cid))
       }
-    } else if self.node_draws_at(node_at) || n.interact.input.on_press is Some(_) || n.interact.input.extra.on_drag is Some(_) {
+    } else if self.node_draws_at(node_at) || n.interact.input.has_on_press() || n.interact.input.extra.on_drag is Some(_) {
       found.v = Some(if self.allows_at(cid.at) { DropOn::OnNode(cid) } else { DropOn::Shut(cid) })
     }
     false

@@ -1296,7 +1296,7 @@ pub fn Tree::press_or_drag_of(self : Tree, id : NodeId) -> Bool {
   if n.hosted() || (n.points_only() && n.interact.input.extra.hold_only.is_none()) || n.interact.input.bit(input_as_ground) || self.pressless_at(id.at) {
     return false
   }
-  n.interact.input.on_press.is_some() || (n.interact.input.extra.on_drag.is_some() && n.interact.input.extra.claims.is_none()) || n.interact.input.extra.hold_only.is_some()
+  n.interact.input.has_on_press() || (n.interact.input.extra.on_drag.is_some() && n.interact.input.extra.claims.is_none()) || n.interact.input.extra.hold_only.is_some()
 }
 
 /// Whether node `id` has a step handler (`View::on_step`).
@@ -2814,14 +2814,14 @@ pub fn Tree::beside_place_of(self : Tree, id : NodeId) -> Option[(Double, Double
 /// (`Tree::presses_do(id) == false`) without marking the node disabled.
 pub fn View::clear_on_press(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  if n.interact.input.on_press is Option::None {
+  if n.interact.input.lacks_on_press() {
     return self
   }
   if !self.mark_structure_own() {
     self.slot_said("View::clear_on_press", "")
     return self
   }
-  n.input_mut().on_press = Option::None
+  n.clear_on_press()
   self.tree.soft_min_applied(self.at)
   self.tree.soft_min_applied_kids(self.at)
   self.tree.inputs_own_said(self.at)
