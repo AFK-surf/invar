@@ -17,15 +17,14 @@ This script computes the exact macOS-targeted testable package set dynamically:
          (`.m`/`.mm` sources, `frameworks`, or `objc` flags inside those link sections), OR
        - belongs to `CORE_PKGS` (`flex`, `view`, `ui`, `player`, `lg`, `halt`).
   3. Split into two stages:
-       - Stage 1 (`--stage1`, one package per line): `lg` and `host`. `lg` warms the shared CAS for
-         `flex`/`view`/`ui`/`hostapi`/`glass`/`signals`/`lg`; `lg` does not depend on `host`, so
-         `host` is tested here too to compile its Apple C/ObjC stubs once, before `native_cas.ready`
-         lets the downstream Apple/Metal gates and Stage 2 build against them at the same time.
-       - Stage 2 (`--rest`): remaining macOS-linked + core packages, run in parallel reusing Stage 1 CAS.
+       - Stage 1 (`--stage1`): run the large `ui` suite and warm its shared dependencies.
+         Build and test `host` here so its native stubs are cached before `native_cas.ready`.
+       - Stage 2 (`--rest`): schedule the longest remaining suites first using measured CI
+         runtimes, then submit the smaller packages in alphabetical order.
 
 Usage:
   python3 scripts/ci-macos-pkgs.py [--all]                 # print all selected packages (Stage 1 first)
-  python3 scripts/ci-macos-pkgs.py --stage1                # print Stage 1 warm-core packages (`lg`, `host`)
+  python3 scripts/ci-macos-pkgs.py --stage1                # print Stage 1 warm-core packages (`ui`, `host`)
   python3 scripts/ci-macos-pkgs.py --rest                  # print Stage 2 packages (one per line)
   python3 scripts/ci-macos-pkgs.py --verify-json a.json b.json
   python3 scripts/ci-macos-pkgs.py --self-test
@@ -45,7 +44,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-STAGE1_PKGS = ("lg", "host")
+STAGE1_PKGS = ("ui", "host")
+STAGE2_PRIORITY = ("film", "lg", "view", "examples/atlas_pages_check", "lg_shots", "player")
 CORE_PKGS = ("flex", "view", "ui", "player", "lg", "halt")
 
 # Matches all Apple-relevant and target-agnostic link sections supported by pionc manifest parser:
@@ -237,7 +237,9 @@ def select_from_graph(
     if missing_stage1:
         raise RuntimeError(f"stage1 packages {missing_stage1!r} missing from selected macOS packages")
 
-    rest = sorted(p for p in selected if p not in stage1_pkgs)
+    remaining = selected.difference(stage1_pkgs)
+    rest = [p for p in STAGE2_PRIORITY if p in remaining]
+    rest.extend(sorted(remaining.difference(rest)))
     return list(stage1_pkgs), rest
 
 
@@ -396,13 +398,13 @@ def self_test(root: Path = ROOT) -> list[str]:
     # 3. Live workspace selection checks.
     stage1, rest = select_macos_pkgs(root)
     all_pkgs = [*stage1, *rest]
-    if stage1 != list(STAGE1_PKGS):
-        problems.append(f"expected stage1={list(STAGE1_PKGS)!r}, got {stage1!r}")
-    for req in ("lg", "host"):
-        if req not in stage1:
-            problems.append(f"{req!r} must be in stage1, got {stage1!r}")
-        if req in rest:
-            problems.append(f"stage1 package {req!r} must not appear in rest")
+    if stage1 != ["ui", "host"]:
+        problems.append(f"expected ui and host in stage1, got {stage1!r}")
+    if rest[:3] != ["film", "lg", "view"] or rest[:len(STAGE2_PRIORITY)] != list(STAGE2_PRIORITY):
+        problems.append(f"expected the longest suites first in stage2, got {rest!r}")
+    tail = rest[len(STAGE2_PRIORITY):]
+    if tail != sorted(tail):
+        problems.append(f"expected alphabetical order after priority packages, got {tail!r}")
     if len(set(all_pkgs)) != len(all_pkgs):
         problems.append(f"duplicate packages in selection: {all_pkgs}")
     for req in (*CORE_PKGS, "bench", "film", "host", "hostapi", "lg_shots", "updater_sys", "updater_cli", "halt"):
