@@ -89,15 +89,8 @@ fn Damage::row_kept(self : Damage, rows : Array[GroupAt], i : Int, list : Int) -
       }
     }
   }
-  let kept : Array[Bool] = [true]
-  row_path.push(list)
-  self.each_group(rows[i], true, row_path, fn(g : Option[GroupInfo], at : GroupAt) {
-    if g is None || self.stale.contains(at.id) {
-      kept[0] = false
-    }
-  })
-  row_path.clear()
-  kept[0]
+  walk_path[0] = list
+  self.groups_pass(rows[i].id, rows[i].n, true, 1, GroupCheck::Kept)
 }
 
 /// Whether every band row `rows[i]` of the frame draws is of the pieces the kept frame has there (as Damage::bands_changed)
@@ -128,19 +121,39 @@ fn Damage::row_same_pieces(
       return group_same_pieces(prev, seg_old, n_old, inst, seg, count, g, rows[i], still)
     }
   }
-  let same : Array[Bool] = [true]
-  row_path.push(list)
-  self.each_group(rows[i], false, row_path, fn(g : Option[GroupInfo], at : GroupAt) {
-    match g {
-      None => same[0] = false
-      Some(g) =>
-      if same[0] && !group_same_pieces(prev, seg_old, n_old, inst, seg, count, g, at, still) {
-        same[0] = false
+  walk_path[0] = list
+  self.row_same_pieces_walk(prev, seg_old, n_old, inst, seg, count, rows[i], 1, still)
+}
+
+fn Damage::row_same_pieces_walk(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+  at : GroupAt, depth : Int,
+  still : Bool,
+) -> Bool {
+  let g = match self.walk_info(at.id, false, depth) {
+    Some(g) => g
+    None => return false
+  }
+  if !group_same_pieces(prev, seg_old, n_old, inst, seg, count, g, at, still) { return false }
+  if !g.heads.is_empty() {
+    let mut extra = 0
+    for it in g.items {
+      if it.kind == 13 {
+        let room = at.n - it.at - extra
+        if room <= 0 { break }
+        let inner = at.inner(g.heads[it.more], room)
+        if !self.row_same_pieces_walk(prev, seg_old, n_old, inst, seg, count, inner, depth + 1, still) { return false }
+        extra += inner.n - 1
       }
     }
-  })
-  row_path.clear()
-  same[0]
+  }
+  true
 }
 
 /// Whether every band group `g` draws where `at` has it is of the pieces the kept frame has there and, where `still`,
@@ -187,15 +200,8 @@ fn Damage::row_known(self : Damage, r : GroupAt, list : Int, old : Bool) -> Bool
       return true
     }
   }
-  let known : Array[Bool] = [true]
-  row_path.push(list)
-  self.each_group(r, old, row_path, fn(g : Option[GroupInfo], _at : GroupAt) {
-    if g is None {
-      known[0] = false
-    }
-  })
-  row_path.clear()
-  known[0]
+  walk_path[0] = list
+  self.groups_pass(r.id, r.n, old, 1, GroupCheck::Known)
 }
 
 /// Whether a shift cannot be told for row `r` of the frame (`old`: of the kept frame), list `list` holding it: a group
@@ -212,27 +218,37 @@ fn Damage::row_untold(self : Damage, r : GroupAt, list : Int, old : Bool) -> Boo
       return g.fixed.unsafe_reach || g.layers.length() > 0
     }
   }
-  let bad : Array[Bool] = [false]
-  row_path.push(list)
-  self.each_group(r, old, row_path, fn(g : Option[GroupInfo], _at : GroupAt) {
-    match g {
-      None => bad[0] = true
-      Some(g) => if g.fixed.unsafe_reach || g.layers.length() > 0 { bad[0] = true }
-    }
-  })
-  row_path.clear()
-  bad[0]
+  walk_path[0] = list
+  !self.groups_pass(r.id, r.n, old, 1, GroupCheck::RowShift)
 }
 
 /// As far as any pixel of what header `head` draws reaches, put in `into`, as Damage::reach_of has a header's; `old`: its
 /// groups as the kept frame was drawn.
 fn Damage::reach_of_at(self : Damage, head : GroupAt, into : Rect, old : Bool) -> Unit {
-  self.each_group(head, old, group_path, fn(g : Option[GroupInfo], at : GroupAt) {
-    match g {
-      Some(g) => own_reach(g, at, into)
-      None => into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+  self.reach_at_walk(head, into, old, 0)
+}
+
+fn Damage::reach_at_walk(self : Damage, at : GroupAt, into : Rect, old : Bool, depth : Int) -> Unit {
+  let g = match self.walk_info(at.id, old, depth) {
+    Some(g) => g
+    None => {
+      into.add(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+      return
     }
-  })
+  }
+  own_reach(g, at, into)
+  if !g.heads.is_empty() {
+    let mut extra = 0
+    for it in g.items {
+      if it.kind == 13 {
+        let room = at.n - it.at - extra
+        if room <= 0 { break }
+        let inner = at.inner(g.heads[it.more], room)
+        self.reach_at_walk(inner, into, old, depth + 1)
+        extra += inner.n - 1
+      }
+    }
+  }
 }
 
 /// As far as any pixel of group `g`'s own instances reaches where `at` draws it, put in `into` (Damage::reach_of's).
@@ -248,25 +264,7 @@ fn own_reach(g : GroupInfo, at : GroupAt, into : Rect) -> Unit {
 
 /// The glass of the groups header `head` draws, put in `out` as drawn by unit `k` (as Damage::group_glass).
 fn Damage::group_glass_at(self : Damage, head : GroupAt, k : Int, out : Array[GlassBox], old : Bool) -> Unit {
-  self.each_group(head, old, group_path, fn(g : Option[GroupInfo], at : GroupAt) {
-    match g {
-      Some(g) => {
-        let (from, to) = g.drawn(at)
-        for one in g.glass {
-          if one.at < from || one.at >= to {
-            continue
-          }
-          let b = one.glass
-          let into = glass_of(out, b.id)
-          if k < into.first { into.first = k }
-          if k > into.last { into.last = k }
-          into.box.add(b.box.x0 + at.dx, b.box.y0 + at.dy, b.box.x1 + at.dx, b.box.y1 + at.dy)
-          into.margin = dmax(into.margin, b.margin)
-        }
-      }
-      None => ()
-    }
-  })
+  self.group_glass_walk(head, k, out, old, 0)
 }
 
 /// As far as any pixel of own instance `i` of `a` (a list's own, GroupInfo::own_inst; `m` its bits) reaches where `at`
@@ -489,6 +487,82 @@ fn Damage::own_diff(
   )
 }
 
+// The two reaches are live together. Only copies escape to the damage list.
+let own_was : Rect = Rect::none()
+let own_now : Rect = Rect::none()
+
+fn put_own(
+  window : Rect,
+  more : Array[Rect],
+  more_at : Array[Int],
+  order : Int,
+  r : Rect,
+) -> Unit {
+  r.cut_to(window)
+  if !r.empty() {
+    more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+    more_at.push(order)
+  }
+}
+
+fn redraw_own(
+  a : FixedArray[Float],
+  moves_a : Option[FixedArray[Int]],
+  at_a : GroupAt,
+  b : FixedArray[Float],
+  moves_b : Option[FixedArray[Int]],
+  at_b : GroupAt,
+  window : Rect,
+  more : Array[Rect],
+  more_at : Array[Int],
+  order : Int,
+  ia : Int, ib : Int,
+) -> Unit {
+  let was = own_was
+  let now = own_now
+  was.clear()
+  now.clear()
+  if ia >= 0 {
+    own_inst_reach(a, ia, own_bits(moves_a, ia), at_a, was)
+    was.cut_to(window)
+  }
+  if ib >= 0 {
+    own_inst_reach(b, ib, own_bits(moves_b, ib), at_b, now)
+    now.cut_to(window)
+  }
+  if !was.empty() && !now.empty() && was.near(now) {
+    was.add(now.x0, now.y0, now.x1, now.y1)
+    put_own(window, more, more_at, order, was)
+  } else {
+    put_own(window, more, more_at, order, was)
+    put_own(window, more, more_at, order, now)
+  }
+}
+
+fn Damage::same_own_pair(
+  self : Damage,
+  a : FixedArray[Float],
+  moves_a : Option[FixedArray[Int]],
+  seg_a : FixedArray[Int],
+  before_a : FixedArray[Int],
+  b : FixedArray[Float],
+  moves_b : Option[FixedArray[Int]],
+  seg_b : FixedArray[Int],
+  before_b : FixedArray[Int],
+  ia : Int, ib : Int,
+) -> Bool {
+  self.own_same(
+    a,
+    ia,
+    own_bits(moves_a, ia),
+    own_bucket(seg_a, before_a, ia),
+    b,
+    ib,
+    own_bits(moves_b, ib),
+    own_bucket(seg_b, before_b, ib),
+  )
+}
+
 /// Instances `a` (`n_a` of them, their bits `moves_a`) as `at_a` drew them in the kept frame, and `b` (`n_b`, `moves_b`)
 /// as `at_b` draws them now, each after as many rows kept as `seg_*` and `before_*` say (own_bucket): compared one by
 /// one, in order (the same first and last, those between matched by what they are, as Damage::changed matches units),
@@ -514,51 +588,10 @@ fn Damage::diff_own_slice(
   more_at : Array[Int],
   order : Int,
 ) -> Unit {
-  // (one where it was, where it is, or both, together where they are near: drawn again)
-  let was = Rect::none()
-  let now = Rect::none()
-  let put = fn(r : Rect) {
-    r.cut_to(window)
-    if !r.empty() {
-      more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-      more_at.push(order)
-    }
-  }
-  let redraw = fn(ia : Int, ib : Int) {
-    was.clear()
-    now.clear()
-    if ia >= 0 {
-      own_inst_reach(a, ia, own_bits(moves_a, ia), at_a, was)
-      was.cut_to(window)
-    }
-    if ib >= 0 {
-      own_inst_reach(b, ib, own_bits(moves_b, ib), at_b, now)
-      now.cut_to(window)
-    }
-    if !was.empty() && !now.empty() && was.near(now) {
-      was.add(now.x0, now.y0, now.x1, now.y1)
-      put(was)
-    } else {
-      put(was)
-      put(now)
-    }
-  }
-  let same = fn(ia : Int, ib : Int) -> Bool {
-    self.own_same(
-      a,
-      ia,
-      own_bits(moves_a, ia),
-      own_bucket(seg_a, before_a, ia),
-      b,
-      ib,
-      own_bits(moves_b, ib),
-      own_bucket(seg_b, before_b, ib),
-    )
-  }
   if n_a == n_b {
     for i in 0..<n_a {
-      if !same(i, i) {
-        redraw(i, i)
+      if !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, i, i) {
+        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, i, i)
       }
     }
     return
@@ -567,38 +600,46 @@ fn Damage::diff_own_slice(
   // Damage::changed matches units, each pair matched compared whole)
   let least = if n_a < n_b { n_a } else { n_b }
   let mut head = 0
-  while head < least && same(head, head) {
+  while head < least && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head, head) {
     head += 1
   }
   let mut tail = 0
-  while tail < least - head && same(n_a - 1 - tail, n_b - 1 - tail) {
+  while tail < least - head && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, n_a - 1 - tail, n_b - 1 - tail) {
     tail += 1
   }
   let mid_a = n_a - head - tail
   let mid_b = n_b - head - tail
   if mid_a == 0 || mid_b == 0 {
     for i in 0..<mid_a {
-      redraw(head + i, -1)
+      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, head + i, -1)
     }
     for j in 0..<mid_b {
-      redraw(-1, head + j)
+      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, -1, head + j)
     }
     return
   }
-  let ha : Array[Int64] = []
+  // List comparisons run before or after the outer middle match, never
+  // during it. having_into clears both index buffers before filling them.
+  let ha = self.scratch_ha
+  ha.clear()
   for i in head..<(head + mid_a) {
     ha.push(own_hash(a, i, own_bits(moves_a, i), own_bucket(seg_a, before_a, i)))
   }
-  let hb : Array[Int64] = []
+  let hb = self.scratch_hb
+  hb.clear()
   for j in head..<(head + mid_b) {
     hb.push(own_hash(b, j, own_bits(moves_b, j), own_bucket(seg_b, before_b, j)))
   }
-  let sa = ha.copy()
-  let sb = hb.copy()
+  let sa = self.scratch_sa
+  sa.clear()
+  for hash in ha { sa.push(hash) }
+  let sb = self.scratch_sb
+  sb.clear()
+  for hash in hb { sb.push(hash) }
   sort_i64s(sa)
   sort_i64s(sb)
-  let in_a : Array[Int] = []
-  let in_b : Array[Int] = []
+  let in_a = self.scratch_in_a
+  let in_b = self.scratch_in_b
   having_into(ha, sb, in_a)
   having_into(hb, sa, in_b)
   let mut x = 0
@@ -606,7 +647,7 @@ fn Damage::diff_own_slice(
     if x < in_a.length() && in_a[x] == i {
       x += 1
     } else {
-      redraw(head + i, -1)
+      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, head + i, -1)
     }
   }
   let mut y = 0
@@ -614,7 +655,7 @@ fn Damage::diff_own_slice(
     if y < in_b.length() && in_b[y] == j {
       y += 1
     } else {
-      redraw(-1, head + j)
+      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, -1, head + j)
     }
   }
   if in_a.length() == 0 && in_b.length() == 0 {
@@ -624,11 +665,13 @@ fn Damage::diff_own_slice(
   let matched = if min_edits > most_edits {
     None
   } else {
-    let ra : Array[Int64] = []
+    let ra = self.scratch_ra
+    ra.clear()
     for i in in_a {
       ra.push(ha[i])
     }
-    let rb : Array[Int64] = []
+    let rb = self.scratch_rb
+    rb.clear()
     for j in in_b {
       rb.push(hb[j])
     }
@@ -639,17 +682,17 @@ fn Damage::diff_own_slice(
       for p in ps {
         let ia = if p.0 < 0 { -1 } else { head + in_a[p.0] }
         let ib = if p.1 < 0 { -1 } else { head + in_b[p.1] }
-        if ia < 0 || ib < 0 || !same(ia, ib) {
-          redraw(ia, ib)
+        if ia < 0 || ib < 0 || !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, ia, ib) {
+          redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, ia, ib)
         }
       }
     }
     None => {
       for i in in_a {
-        redraw(head + i, -1)
+        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, head + i, -1)
       }
       for j in in_b {
-        redraw(-1, head + j)
+        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, -1, head + j)
       }
     }
   }
@@ -708,9 +751,8 @@ fn has_own(g : GroupInfo) -> Bool {
 
 // Only list_diff_try uses this scratch. It runs synchronously, with no
 // callbacks into another frame. Release oversized buffers even on rejection.
-let row_path : Array[Int] = []
-
 struct ListScratch {
+  mut glass : Array[GlassBox]
   mut rows_old : Array[GroupAt]
   mut rows_new : Array[GroupAt]
   mut by_id : Map[Int, Int]
@@ -729,6 +771,7 @@ struct ListScratch {
 }
 
 let list_scratch : ListScratch = ListScratch::{
+  glass: [],
   rows_old: [],
   rows_new: [],
   by_id: Map::new(),
@@ -747,6 +790,7 @@ let list_scratch : ListScratch = ListScratch::{
 }
 
 fn ListScratch::reset(self : ListScratch) -> Unit {
+  if self.glass.length() > 1024 { self.glass = [] } else { self.glass.clear() }
   if self.rows_old.length() > 1024 { self.rows_old = [] } else { self.rows_old.clear() }
   if self.rows_new.length() > 1024 { self.rows_new = [] } else { self.rows_new.clear() }
   if self.by_id.length() > 1024 { self.by_id = Map::new() } else { self.by_id.clear() }
@@ -790,6 +834,37 @@ fn Damage::list_diff_try(
   let result = self.list_diff_rows(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, order, shift_ok)
   list_scratch.reset()
   result
+}
+
+// what the shift moved that is not so now: where it went, and outside the clip where it was
+fn list_moved_from(r : Rect, clean : Rect, dx : Double, dy : Double, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
+  let m = r.within(clean)
+  if !m.empty() {
+    m.x0 += dx
+    m.y0 += dy
+    m.x1 += dx
+    m.y1 += dy
+    m.cut_to(clean)
+    if !m.empty() {
+      more.push(m)
+      more_at.push(order)
+    }
+  }
+  if !clean.holds(r) {
+    let w = r.within(window)
+    if !w.empty() {
+      more.push(w)
+      more_at.push(order)
+    }
+  }
+}
+
+fn list_now_at(r : Rect, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
+  let w = r.within(window)
+  if !w.empty() {
+    more.push(w)
+    more_at.push(order)
+  }
 }
 
 fn Damage::list_diff_rows(
@@ -1022,7 +1097,7 @@ fn Damage::list_diff_rows(
       go = i + 1
       gn = j + 1
     }
-    let glass : Array[GlassBox] = []
+    let glass = list_scratch.glass
     for i in 0..<n_a {
       if !stay_old[i] {
         self.group_glass_at(rows_old[i], k, glass, true)
@@ -1129,43 +1204,14 @@ fn Damage::list_diff_rows(
     return false
   }
   add_excluded_strips(clip, clean, more, more_at)
-  // what the shift moved that is not so now: where it went, and outside the clip where it was
-  let moved_from = fn(r : Rect) {
-    let m = r.within(clean)
-    if !m.empty() {
-      m.x0 += dx
-      m.y0 += dy
-      m.x1 += dx
-      m.y1 += dy
-      m.cut_to(clean)
-      if !m.empty() {
-        more.push(m)
-        more_at.push(order)
-      }
-    }
-    if !clean.holds(r) {
-      let w = r.within(window)
-      if !w.empty() {
-        more.push(w)
-        more_at.push(order)
-      }
-    }
-  }
-  let now_at = fn(r : Rect) {
-    let w = r.within(window)
-    if !w.empty() {
-      more.push(w)
-      more_at.push(order)
-    }
-  }
-  let glass : Array[GlassBox] = []
+  let glass = list_scratch.glass
   for i in 0..<n_a {
     if !kept_old[i] {
       self.group_glass_at(rows_old[i], k, glass, true)
       r.clear()
       self.reach_of_at(rows_old[i], r, true)
       if !r.empty() {
-        moved_from(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+        list_moved_from(r, clean, dx, dy, window, more, more_at, order)
       }
     }
   }
@@ -1174,7 +1220,7 @@ fn Damage::list_diff_rows(
       r.clear()
       self.reach_of_at(rows_new[j], r, false)
       if !r.empty() {
-        now_at(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+        list_now_at(r, window, more, more_at, order)
       }
     }
   }
@@ -1182,14 +1228,14 @@ fn Damage::list_diff_rows(
     r.clear()
     own_reach(g_old, h_old, r)
     if !r.empty() {
-      moved_from(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+      list_moved_from(r, clean, dx, dy, window, more, more_at, order)
     }
   }
   if has_own(g_new) {
     r.clear()
     own_reach(g_new, h_new, r)
     if !r.empty() {
-      now_at(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+      list_now_at(r, window, more, more_at, order)
     }
   }
   for g in glass {
@@ -1250,22 +1296,44 @@ fn Damage::row_shift_verdict(
     }
     return if shift_fits_from(g, b, ax, ay, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { 0 } else { 1 }
   }
-  let verdict : Array[Int] = [0]
-  row_path.push(list)
-  self.each_group(b.with_shift_from(ax, ay), false, row_path, fn(g : Option[GroupInfo], at : GroupAt) {
-    match g {
-      None => verdict[0] = 2
-      Some(g) => {
-        if g.fixed.unsafe_reach || g.layers.length() > 0 {
-          verdict[0] = 2
-        } else if verdict[0] == 0 && !shift_fits(g, at, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) {
-          verdict[0] = 1
-        }
+  walk_path[0] = list
+  self.row_shift_walk(b.with_shift_from(ax, ay), 1, 0, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
+}
+
+fn Damage::row_shift_walk(
+  self : Damage,
+  at : GroupAt, depth : Int, prior : Int,
+  clean : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact_scale : Bool,
+  keep : ShiftKeep,
+) -> Int {
+  let g = match self.walk_info(at.id, false, depth) {
+    Some(g) => g
+    None => return 2
+  }
+  if g.fixed.unsafe_reach || !g.layers.is_empty() { return 2 }
+  // A later unsafe group vetoes the shift even after a row needs repainting.
+  let mut verdict = prior
+  if verdict == 0 && !shift_fits(g, at, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { verdict = 1 }
+  if !g.heads.is_empty() {
+    let mut extra = 0
+    for it in g.items {
+      if it.kind == 13 {
+        let room = at.n - it.at - extra
+        if room <= 0 { break }
+        let inner = at.inner(g.heads[it.more], room)
+        verdict = self.row_shift_walk(inner, depth + 1, verdict, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
+        if verdict == 2 { return 2 }
+        extra += inner.n - 1
       }
     }
-  })
-  row_path.clear()
-  verdict[0]
+  }
+  verdict
 }
 
 /// Whether list group `g`, as one frame has it, can be said by its rows: nothing read from under it, no layer nor band

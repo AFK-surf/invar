@@ -2424,6 +2424,76 @@ fn Damage::unit_diff(
   }
 }
 
+fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, seg_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
+  let prev = self.prev
+  let seg = self.seg_now
+  let n_old = self.n
+  let window = dmg_win
+  let was = dmg_was
+  let now = dmg_now
+  let parts = self.scratch_parts
+  let orders = self.scratch_orders
+  let old_changed = self.scratch_old_changed
+  let order = if seg == seg_old { k } else { common_prefix }
+  if k_old >= 0 {
+    if kind_at(prev, k_old) == 13 {
+      self.group_glass(prev, k_old, old_changed, true)
+    } else {
+      glass_put(old_changed, prev, k_old)
+    }
+  }
+  if self.telling && self.seen.length() < 400 && k >= 0 {
+    self.seen.push(
+      "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_double().to_string() +
+      " at " + inst[k * inst_size].to_double().to_string() + "," + inst[k * inst_size + 1].to_double().to_string(),
+    )
+  }
+  if k_old < 0 || k < 0 {
+    self.step_known = false
+  } else if self.step_known && !step_skipped(step_skip, k) {
+    self.pair_step_from(prev, k_old, inst, k, diff)
+  }
+  was.clear()
+  now.clear()
+  // (a header the same but for its bands' pieces: those bands alone)
+  let bands_only = k_old >= 0 &&
+  k >= 0 &&
+  kind_at(inst, k) == 13 &&
+  diff == -1 &&
+  self.group_same(prev, k_old)
+  if bands_only {
+    self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, Some(now))
+    now.cut_to(window)
+  } else if k_old >= 0 {
+    self.reach_of(prev, k_old, was, old=true)
+    was.cut_to(window)
+  }
+  if k >= 0 && !bands_only {
+    self.reach_of(inst, k, now)
+    now.cut_to(window)
+  }
+  let grew = if !was.empty() && !now.empty() && was.near(now) {
+    was.add(now.x0, now.y0, now.x1, now.y1)
+    add_part(parts, was, orders=orders, order=order)
+  } else {
+    let a = add_part(parts, was, orders=orders, order=order)
+    add_part(parts, now, orders=orders, order=order) || a
+  }
+  if grew && parts_area(parts) > most_area {
+    self.scratch_whole = true
+  }
+}
+
+// (what binds glass to captures among the units that differ: Damage::note_rebind)
+fn Damage::next_changed_far(self : Damage, inst : FixedArray[Float], count : Int, seg_old : Int, common_prefix : Int, most_area : Double, step_skip : Option[Array[Int]], k_old : Int, k : Int, diff : Int) -> Unit {
+  let prev = self.prev
+  if !self.rebind &&
+  ((k_old >= 0 && prev[k_old * inst_size + 5] >= f4_5) || (k >= 0 && inst[k * inst_size + 5] >= f4_5)) {
+    self.note_rebind(prev, k_old, inst, k)
+  }
+  self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k_old, k, diff)
+}
+
 fn Damage::changed(
   self : Damage,
   inst : FixedArray[Float],
@@ -2474,64 +2544,10 @@ fn Damage::changed(
   self.rebind = false
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
-  let was = dmg_was
-  let now = dmg_now
-  was.clear()
-  now.clear()
   // An edit between unequal-length lists is above their unchanged prefix in both frames.
   let mut common_prefix = 0
   let old_changed = self.scratch_old_changed
   old_changed.clear()
-  let changed = fn(k_old : Int, k : Int, diff : Int) -> Unit {
-    let order = if seg == seg_old { k } else { common_prefix }
-    if k_old >= 0 {
-      if kind_at(prev, k_old) == 13 {
-        self.group_glass(prev, k_old, old_changed, true)
-      } else {
-        glass_put(old_changed, prev, k_old)
-      }
-    }
-    if self.telling && self.seen.length() < 400 && k >= 0 {
-      self.seen.push(
-        "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_double().to_string() +
-        " at " + inst[k * inst_size].to_double().to_string() + "," + inst[k * inst_size + 1].to_double().to_string(),
-      )
-    }
-    if k_old < 0 || k < 0 {
-      self.step_known = false
-    } else if self.step_known && !step_skipped(step_skip, k) {
-      self.pair_step_from(prev, k_old, inst, k, diff)
-    }
-    was.clear()
-    now.clear()
-    // (a header the same but for its bands' pieces: those bands alone)
-    let bands_only = k_old >= 0 &&
-    k >= 0 &&
-    kind_at(inst, k) == 13 &&
-    diff == -1 &&
-    self.group_same(prev, k_old)
-    if bands_only {
-      let _ = self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, Some(now))
-      now.cut_to(window)
-    } else if k_old >= 0 {
-      self.reach_of(prev, k_old, was, old=true)
-      was.cut_to(window)
-    }
-    if k >= 0 && !bands_only {
-      self.reach_of(inst, k, now)
-      now.cut_to(window)
-    }
-    let grew = if !was.empty() && !now.empty() && was.near(now) {
-      was.add(now.x0, now.y0, now.x1, now.y1)
-      add_part(parts, was, orders=orders, order=order)
-    } else {
-      let a = add_part(parts, was, orders=orders, order=order)
-      add_part(parts, now, orders=orders, order=order) || a
-    }
-    if grew && parts_area(parts) > most_area {
-      self.scratch_whole = true
-    }
-  }
   // (a header only moved, said as a shift where it can be: Damage::shift_try)
   let mut shift_k = -1
   let mut shift_diff = 0
@@ -2645,7 +2661,7 @@ fn Damage::changed(
           // moved whole, not the shift said, has none of them where they were nor a shift of its own)
           list_diffs.push((k, diff))
         } else {
-          changed(k, k, diff)
+          self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
         }
       }
       o += inst_size
@@ -2681,27 +2697,19 @@ fn Damage::changed(
     }
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
-    // (what binds glass to captures among the units that differ: Damage::note_rebind)
-    let changed_far = fn(k_old : Int, k : Int, diff : Int) -> Unit {
-      if !self.rebind &&
-      ((k_old >= 0 && prev[k_old * inst_size + 5] >= f4_5) || (k >= 0 && inst[k * inst_size + 5] >= f4_5)) {
-        self.note_rebind(prev, k_old, inst, k)
-      }
-      changed(k_old, k, diff)
-    }
     if n_a == 0 {
       for j in 0..<n_b {
         if self.scratch_whole {
           break
         }
-        changed_far(-1, head + j, 0)
+        self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, head + j, 0)
       }
     } else if n_b == 0 {
       for i in 0..<n_a {
         if self.scratch_whole {
           break
         }
-        changed_far(head + i, -1, 0)
+        self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
       }
     } else {
       let ha = self.scratch_ha
@@ -2732,7 +2740,7 @@ fn Damage::changed(
         if x < in_a.length() && in_a[x] == i {
           x += 1
         } else {
-          changed_far(head + i, -1, 0)
+          self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
         }
       }
       let mut y = 0
@@ -2743,7 +2751,7 @@ fn Damage::changed(
         if y < in_b.length() && in_b[y] == j {
           y += 1
         } else {
-          changed_far(-1, head + j, 0)
+          self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, head + j, 0)
         }
       }
       if !self.scratch_whole {
@@ -2774,11 +2782,11 @@ fn Damage::changed(
               let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
               let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
               if ko < 0 || kn < 0 {
-                changed_far(ko, kn, 0)
+                self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, ko, kn, 0)
               } else {
                 let diff = self.unit_diff(prev, ko, inst, kn, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids)
                 if diff != -2 {
-                  changed_far(ko, kn, diff)
+                  self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, ko, kn, diff)
                 }
               }
             }
@@ -2788,13 +2796,13 @@ fn Damage::changed(
               if self.scratch_whole {
                 break
               }
-              changed_far(head + i, -1, 0)
+              self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, -1, 0)
             }
             for j in in_b {
               if self.scratch_whole {
                 break
               }
-              changed_far(-1, head + j, 0)
+              self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, head + j, 0)
             }
           }
         }
@@ -2820,7 +2828,7 @@ fn Damage::changed(
       }
     } else {
       self.note_rebind(prev, shift_k, inst, shift_k)
-      changed(shift_k, shift_k, shift_diff)
+      self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, shift_k, shift_k, shift_diff)
     }
   }
   for one in list_diffs {
@@ -2835,7 +2843,7 @@ fn Damage::changed(
         self.scratch_whole = true
       }
     } else {
-      changed(k, k, diff)
+      self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
     }
   }
   if self.rebind && !self.scratch_whole {

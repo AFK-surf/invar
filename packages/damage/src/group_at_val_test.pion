@@ -130,6 +130,6 @@ test "list scratch survives failed matches, insertion, deletion and oversized fr
     debug_assert(d.list_diff_try(a, 1, 1, b, 1, 1, 0, 2.0, w, [], [], [], 0, true), "insert")
     debug_assert(physical_equal(before, list_scratch.rows_new) == (n <= 1024), "oversize buffer released")
     debug_assert(d.list_diff_try(b, 1, 1, a, 1, 1, 0, 2.0, w, [], [], [], 0, true), "delete")
-    debug_assert(list_scratch.rows_new.is_empty() && list_scratch.pair_key.is_empty() && row_path.is_empty(), "clean on success")
+    debug_assert(list_scratch.rows_new.is_empty() && list_scratch.pair_key.is_empty() && list_scratch.glass.is_empty(), "clean on success")
   }
 }

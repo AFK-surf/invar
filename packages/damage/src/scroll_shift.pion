@@ -642,15 +642,7 @@ fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rec
     return false
   }
   if kind == 13 {
-    let safe = shift_safe
-    safe[0] = true
-    self.each_group(group_at(a, j), old, shift_path, fn(g : Option[GroupInfo], _at : GroupAt) {
-      match g {
-        None => safe[0] = false
-        Some(g) => if g.fixed.unsafe_reach { safe[0] = false }
-      }
-    })
-    if !safe[0] { return false }
+    if !self.groups_pass(a[o + 12].to_int(), span_of(a, j), old, 0, GroupCheck::Reachable) { return false }
   }
   if kind == 0 && a[o + 7] == f0 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23] == f0 && a[o + 32] == f0 {
     let raw_x0 = dmax(a[o].to_double(), a[o + 16].to_double())
@@ -745,12 +737,6 @@ fn ShiftKeep::reset(self : ShiftKeep) -> Unit {
   self.clean.y1 = 1.0e18
   self.fit = true
 }
-
-/// The path Damage::shift_reach and Damage::underlay_trimmable walk groups by (Damage::each_group
-/// pushes and pops it, so it is empty again as each walk ends; nothing any of those walks calls walks again), and
-/// whether all the groups the last two walked are safe: kept across runs, never held.
-let shift_path : Array[Int] = []
-let shift_safe : Array[Bool] = [true]
 
 /// No units of the frame compared stand in for those of the kept frame (Damage::shift_try): read alone, never written.
 let shift_no_swaps : Array[Int] = []
@@ -968,18 +954,7 @@ fn Damage::underlay_trimmable(self : Damage, a : FixedArray[Float], j : Int, old
     return a[j * inst_size + 32] == f0
   }
   if kind == 13 {
-    let safe = shift_safe
-    safe[0] = true
-    self.each_group(group_at(a, j), old, shift_path, fn(g : Option[GroupInfo], _at : GroupAt) {
-      match g {
-        None => safe[0] = false
-        Some(g) =>
-        if g.fixed.has_rot || g.fixed.unsafe_reach || g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 {
-          safe[0] = false
-        }
-      }
-    })
-    return safe[0]
+    return self.groups_pass(a[j * inst_size + 12].to_int(), span_of(a, j), old, 0, GroupCheck::Underlay)
   }
   false
 }
@@ -1137,6 +1112,20 @@ fn Damage::shift_parts(
   self.shift_parts_from(prev, seg_old, inst, seg, k, inst, shift_no_swaps, shift_no_swaps, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at)
 }
 
+// shift_reach clears this before every read. Only clipped copies escape.
+let overlay_reach : Rect = Rect::none()
+
+fn put_shift_part(clip : Rect, more : Array[Rect], more_at : Array[Int], x0 : Double, y0 : Double, x1 : Double, y1 : Double, at : Int) -> Unit {
+  let left = dmax(x0, clip.x0)
+  let top = dmax(y0, clip.y0)
+  let right = dmin(x1, clip.x1)
+  let bottom = dmin(y1, clip.y1)
+  if band_open(left, top, right, bottom) {
+    more.push(Rect::{ x0: left, y0: top, x1: right, y1: bottom })
+    more_at.push(at)
+  }
+}
+
 /// As Damage::shift_parts, where unit `swap_u[m]` of this frame is instance `swap_k[m]` of `raw` and each other unit is
 /// that of `inst` (Damage::moved: `inst` the kept frame, `raw` the frame given, its headers moved at `swap_k`).
 fn Damage::shift_parts_from(
@@ -1169,54 +1158,45 @@ fn Damage::shift_parts_from(
   let vy0 = dmax(by0, by0 + dy_px) / scale
   let vx1 = dmin(bx1, bx1 + dx_px) / scale
   let vy1 = dmin(by1, by1 + dy_px) / scale
-  let put = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double, at : Int) {
-    let p = Rect::{ x0, y0, x1, y1 }
-    p.cut_to(clip)
-    if !p.empty() {
-      more.push(p)
-      more_at.push(at)
-    }
-  }
   // the strips the move bares, and the clip's pixels cut through
-  put(clip.x0, clip.y0, clip.x1, vy0, k)
-  put(clip.x0, vy1, clip.x1, clip.y1, k)
-  put(clip.x0, vy0, vx0, vy1, k)
-  put(vx1, vy0, clip.x1, vy1, k)
+  put_shift_part(clip, more, more_at, clip.x0, clip.y0, clip.x1, vy0, k)
+  put_shift_part(clip, more, more_at, clip.x0, vy1, clip.x1, clip.y1, k)
+  put_shift_part(clip, more, more_at, clip.x0, vy0, vx0, vy1, k)
+  put_shift_part(clip, more, more_at, vx1, vy0, clip.x1, vy1, k)
   // a band along each edge across the way it moves, as deep as the roundest corner its rows' clips are cut by
   if round > 0.0 {
     // (half a point more: a rounded edge's covered fringe)
     let deep = round + 0.5 + 2.0 * px
     if dy != 0.0 {
-      put(clip.x0, vy0, clip.x1, vy0 + deep, k)
-      put(clip.x0, vy1 - deep, clip.x1, vy1, k)
+      put_shift_part(clip, more, more_at, clip.x0, vy0, clip.x1, vy0 + deep, k)
+      put_shift_part(clip, more, more_at, clip.x0, vy1 - deep, clip.x1, vy1, k)
     }
     if dx != 0.0 {
-      put(vx0, clip.y0, vx0 + deep, clip.y1, k)
-      put(vx1 - deep, clip.y0, vx1, clip.y1, k)
+      put_shift_part(clip, more, more_at, vx0, clip.y0, vx0 + deep, clip.y1, k)
+      put_shift_part(clip, more, more_at, vx1 - deep, clip.y0, vx1, clip.y1, k)
     }
   }
   // its fades left where they are: where either frame has them fade
   if dy != 0.0 && (clean.y0 > -1.0e17 || clean.y1 < 1.0e17) {
     let c0 = dmax(clean.y0, clean.y0 + dy) + px
     let c1 = dmin(clean.y1, clean.y1 + dy) - px
-    put(clip.x0, clip.y0, clip.x1, c0, k)
-    put(clip.x0, c1, clip.x1, clip.y1, k)
+    put_shift_part(clip, more, more_at, clip.x0, clip.y0, clip.x1, c0, k)
+    put_shift_part(clip, more, more_at, clip.x0, c1, clip.x1, clip.y1, k)
   }
   if dx != 0.0 && (clean.x0 > -1.0e17 || clean.x1 < 1.0e17) {
     let c0 = dmax(clean.x0, clean.x0 + dx) + px
     let c1 = dmin(clean.x1, clean.x1 + dx) - px
-    put(clip.x0, clip.y0, c0, clip.y1, k)
-    put(c1, clip.y0, clip.x1, clip.y1, k)
+    put_shift_part(clip, more, more_at, clip.x0, clip.y0, c0, clip.y1, k)
+    put_shift_part(clip, more, more_at, c1, clip.y0, clip.x1, clip.y1, k)
   }
   // what is drawn over it in its clip: where it is, and where its pixels were moved to
-  let r = Rect::none()
-  let was = Rect::none()
+  let r = overlay_reach
   if swap_u.length() == 0 {
     for j in (k + 1)..<seg {
       if kind_at(inst, j) != 12 {
         if !self.shift_reach(inst, j, r, scale) { return false }
         if r.meets(clip) {
-          put(r.x0, r.y0, r.x1, r.y1, j)
+          put_shift_part(clip, more, more_at, r.x0, r.y0, r.x1, r.y1, j)
         }
       }
     }
@@ -1234,23 +1214,23 @@ fn Damage::shift_parts_from(
         if kind_at(inst, j) != 12 {
           if !self.shift_reach(inst, j, r, scale) { return false }
           if r.meets(clip) {
-            put(r.x0, r.y0, r.x1, r.y1, j)
+            put_shift_part(clip, more, more_at, r.x0, r.y0, r.x1, r.y1, j)
           }
         }
       } else if kind_at(raw, swap_k[m]) != 12 {
         if !self.shift_reach(raw, swap_k[m], r, scale) { return false }
         if r.meets(clip) {
-          put(r.x0, r.y0, r.x1, r.y1, j)
+          put_shift_part(clip, more, more_at, r.x0, r.y0, r.x1, r.y1, j)
         }
       }
     }
   }
   for j in (k + 1)..<seg_old {
     if kind_at(prev, j) != 12 {
-      if !self.shift_reach(prev, j, was, scale, old=true) { return false }
-      if was.meets(clip) {
+      if !self.shift_reach(prev, j, r, scale, old=true) { return false }
+      if r.meets(clip) {
         // Old indices need not correspond to the current glass draw order.
-        put(was.x0 + dx, was.y0 + dy, was.x1 + dx, was.y1 + dy, if seg == seg_old { j } else { k })
+        put_shift_part(clip, more, more_at, r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy, if seg == seg_old { j } else { k })
       }
     }
   }
