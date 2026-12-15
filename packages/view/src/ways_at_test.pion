@@ -60,6 +60,13 @@ test "ways_at: a sibling on its way counts, the node itself not, nor what it hol
     wa_check(w.on_way(b.v), "b: its sibling a holds one")
     wa_check(w.on_way(c.v), "c: its sibling a holds one")
     wa_check(w.on_way(a_kid.v), "what a holds: its own way")
+    for pass in 0..<3 {
+      let nodes = [a.v, b.v, c.v, a_kid.v]
+      for i in 0..<nodes.length() {
+        let at = nodes[if pass == 1 { nodes.length() - 1 - i } else { i }]
+        wa_check(w.on_way(at) == tree.on_way_at(at, 100.0), "repeated walk")
+      }
+    }
     // (over by then: none)
     let w2 = tree.ways_at(300.0)
     wa_check(!w2.on_way(b.v), "b past the way's end")
@@ -194,6 +201,13 @@ test "ways_at: a walk decided past its 256th step is none, as Tree::on_way_at's"
     wa_check(w.on_way(chain[255]), "255 under the top: decided at the 256th step")
     wa_check(!w.on_way(chain[256]), "256 under the top: decided past the 256th step, none")
     wa_check(!w.on_way(chain[299]), "the deepest: none")
+    for pass in 0..<3 {
+      let nodes = chain
+      for i in 0..<nodes.length() {
+        let at = nodes[if pass == 1 { nodes.length() - 1 - i } else { i }]
+        wa_check(w.on_way(at) == tree.on_way_at(at, 100.0), "repeated walk")
+      }
+    }
     tree.dispose()
   })
 }
@@ -250,6 +264,13 @@ test "ways_at: a ring of holders decides nothing, as Tree::on_way_at's walk roun
     let w = tree.ways_at(100.0)
     wa_check(!w.on_way(b.v), "b in a ring: none")
     wa_check(!w.on_way(a.v), "a in a ring: none")
+    for pass in 0..<3 {
+      let nodes = [a.v, b.v]
+      for i in 0..<nodes.length() {
+        let at = nodes[if pass == 1 { nodes.length() - 1 - i } else { i }]
+        wa_check(w.on_way(at) == tree.on_way_at(at, 100.0), "repeated walk")
+      }
+    }
     tree.nodes[a.v].set_parent(was)
     tree.dispose()
   })

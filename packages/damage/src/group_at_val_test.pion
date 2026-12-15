@@ -1,0 +1,135 @@
+fn ga_head(id : Int, n : Int) -> FixedArray[Float] {
+  let a = FixedArray::make(n * 64, 0.0f)
+  ss_head(a, 0, id, n, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+  a
+}
+
+fn ga_equal(a : Rect, b : Rect) -> Bool {
+  a.x0.to_bits() == b.x0.to_bits() && a.y0.to_bits() == b.y0.to_bits() && a.x1.to_bits() == b.x1.to_bits() && a.y1.to_bits() == b.y1.to_bits()
+}
+
+test "header values round each scroll offset separately and intersect only active clips" {
+  let a = ga_head(1, 7)
+  let parent = group_at(a, 0)
+  let top = GroupAt::{ ..parent, dx: 16777216.0, dy: -16777216.0 }.with_shift_from(-16777216.0f, 16777216.0f)
+  ss_head(a, 0, 2, 5, 1.0, -1.0, 10.0, -5.0, 500.0, 500.0)
+  let child = group_at(a, 0)
+  let rows : Array[GroupAt] = [top, child]
+  rows[0] = rows[0].inner(rows[1], 3)
+  let r = rows[0]
+  debug_assert(parent.id == 1 && top.id == 1 && r.id == 2 && r.n == 3 && child.n == 5, "value copy and room")
+  debug_assert(r.dx == 16777216.0 && r.dy == -16777216.0 && r.shift_from_x == -16777215.0f && r.shift_from_y == 16777215.0f, "Float32")
+  let full = top.without_shift_from().inner(child, 8)
+  debug_assert(!full.has_shift_from && full.dx == 16777217.0 && full.dy == -16777217.0, "Double")
+  debug_assert(r.cut && r.clip_x0 == 10.0 && r.clip_y0 == 0.0 && r.clip_x1 == 400.0 && r.clip_y1 == 500.0, "intersection")
+  let uncut = GroupAt::{ ..parent, cut: false }
+  debug_assert(!uncut.inner(uncut, 2).cut, "no clip")
+  debug_assert(uncut.inner(child, 5).clip_x1 == 500.0 && parent.inner(uncut, 5).clip_x1 == 400.0, "single clip")
+}
+
+test "moved reach and fixed rotation agree with the rectangle walk" {
+  let a = ga_head(1, 2)
+  let r = Rect::{ x0: -10.0, y0: 4.0, x1: 300.0, y1: 610.0 }
+  for cut in [true, false] {
+    let h = GroupAt::{ ..group_at(a, 0), dx: 2.5, dy: -6.0, cut }
+    let clip = Rect::{ x0: -reach_pad, y0: -reach_pad, x1: 400.0 + reach_pad, y1: 600.0 + reach_pad }
+    for screen_clip in [true, false] {
+      let got = Rect::none()
+      let m = Rect::{ x0: r.x0 + h.dx, y0: r.y0 + h.dy, x1: r.x1 + h.dx, y1: r.y1 + h.dy }
+      if cut && screen_clip { m.cut_to(clip) }
+      h.add(r, got, cut=screen_clip)
+      debug_assert(ga_equal(got, m), "translation")
+      let fr = FixedPivotRot::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1, px: 30.0, py: 40.0, screen_clip }
+      let x = r.x1 + h.dx - fr.px
+      let y = r.y1 + h.dy - fr.py
+      let radius = (x * x + y * y).sqrt()
+      let circle = Rect::{ x0: fr.px - radius, y0: fr.py - radius, x1: fr.px + radius, y1: fr.py + radius }
+      if cut && screen_clip { circle.cut_to(clip) }
+      got.clear()
+      h.add_fixed_rot(fr, got)
+      debug_assert(ga_equal(got, circle), "rotation")
+    }
+  }
+}
+
+fn ga_same(d : Damage, id : Int) -> Unit {
+  let a = ga_head(id, 2)
+  let same : Array[Bool] = [true]
+  d.each_group(group_at(a, 0), true, [], fn(_g : Option[GroupInfo], h : GroupAt) {
+    if d.stale.contains(h.id) { same[0] = false }
+  })
+  debug_assert(d.group_same(a, 0) == same[0], "same as each_group")
+}
+
+test "stale at a cycle or depth boundary counts but stale past it does not" {
+  let d = Damage::new()
+  d.group_set(1, ss_rows(), 2)
+  d.group_set(2, ga_head(2, 2), 1)
+  for i in 10..<21 { d.group_set(i, ga_head(i + 1, 2), 1) }
+  for id in [1, 2, 3, 10] { ga_same(d, id) }
+  d.group_set(4, ga_rows(3, 30), 3)
+  d.stale.set(31, None)
+  debug_assert(!d.group_same(ga_head(4, 6), 0), "middle row changed")
+  debug_assert(d.group_same(ga_head(4, 2), 0), "changed row beyond room")
+  d.stale_clear()
+  for dirty in [99, 1, 2, 3, 14, 10 + group_depth, 11 + group_depth] {
+    d.stale.set(dirty, d.groups.get(dirty))
+    for id in [1, 2, 3, 10] { ga_same(d, id) }
+    d.stale_clear()
+  }
+}
+
+fn ga_rows(n : Int, start : Int) -> FixedArray[Float] {
+  let rows = FixedArray::make(n * 64, 0.0f)
+  for i in 0..<n {
+    ss_head(rows, i, start + i, 2, 0.0, (i * 10).to_double(), 0.0, 0.0, 0.0, 0.0)
+  }
+  rows
+}
+
+test "shift walk rejects a clipped first, middle or last row and missing or cyclic groups" {
+  let n = 3000
+  let d = Damage::new()
+  let rows = ga_rows(n, 10)
+  let leaf = ss_rows()
+  for i in 0..<n { d.group_set(10 + i, leaf, 2, moves=ss_moves_all(2)) }
+  d.group_set(1, rows, n)
+  let a = ga_head(1, 2 * n)
+  let b = ga_head(1, 2 * n)
+  b[1] = -2.0f
+  d.next(a, 2 * n, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  d.next(b, 2 * n, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is Some(_), "all rows move")
+  let w = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  for i in [0, n / 2, n - 1] {
+    rows[i * 64 + 18] = 1.0f
+    d.group_set(1, rows, n)
+    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], []), "clipped")
+    rows[i * 64 + 18] = 0.0f
+  }
+  for id in [1, 9999] {
+    d.group_set(1, ga_head(id, 2), 1)
+    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], []), "cycle or missing")
+  }
+}
+
+test "list scratch survives failed matches, insertion, deletion and oversized frames" {
+  let d = Damage::new()
+  for i in 10..<1040 { d.group_set(i, ss_rows(), 2, moves=ss_moves_all(2)) }
+  let w = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  for n in [3, 4, 2, 1025, 3] {
+    let a = ga_head(1, 2 * n)
+    let b = ga_head(2, 2 * (n + 1))
+    d.group_set(1, ga_rows(n, 10), n)
+    d.group_set(2, ga_rows(n + 1, 4000), n + 1)
+    debug_assert(!d.list_diff_try(a, 1, 1, b, 1, 1, 0, 2.0, w, [], [], [], 0, true), "no pair")
+    debug_assert(list_scratch.by_id.length() == 0 && list_scratch.rows_old.is_empty(), "clean on rejection")
+    d.group_set(2, ga_rows(n + 1, 10), n + 1)
+    b[1] = -2.0f
+    let before = list_scratch.rows_new
+    debug_assert(d.list_diff_try(a, 1, 1, b, 1, 1, 0, 2.0, w, [], [], [], 0, true), "insert")
+    debug_assert(physical_equal(before, list_scratch.rows_new) == (n <= 1024), "oversize buffer released")
+    debug_assert(d.list_diff_try(b, 1, 1, a, 1, 1, 0, 2.0, w, [], [], [], 0, true), "delete")
+    debug_assert(list_scratch.rows_new.is_empty() && list_scratch.pair_key.is_empty() && row_path.is_empty(), "clean on success")
+  }
+}

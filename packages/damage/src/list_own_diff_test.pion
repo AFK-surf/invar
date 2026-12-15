@@ -625,9 +625,9 @@ test "list own diff: its own one by one reach as far as all of them together, no
       dx: rng.below(40).to_double() - 20.0,
       dy: rng.below(40).to_double() - 20.0,
       seg_by: 0.0,
-      shift_from: None,
+      has_shift_from: false, shift_from_x: 0.0f, shift_from_y: 0.0f,
       cut,
-      clip: Rect::{ x0: 30.0, y0: 40.0, x1: 330.0, y1: 520.0 },
+      clip_x0: 30.0, clip_y0: 40.0, clip_x1: 330.0, clip_y1: 520.0,
     }
     let all = Rect::none()
     own_reach(g, at, all)

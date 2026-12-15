@@ -19,6 +19,7 @@ pub struct WaysAt {
   t : Double
   within : Int
   // (each node's answer and in how many steps it was decided: 0 not yet; 1 none; 2 on a way)
+  chain : Array[Int]
   known : Array[Int]
   steps : Array[Int]
   // (each node holding a row of siblings: how many of them are on their way or hold one (Tree::comes_end_flow), -1 not
@@ -34,6 +35,7 @@ pub fn Tree::ways_at(self : Tree, t : Double, within? : Int) -> WaysAt {
     tree: self,
     t,
     within: within.unwrap_or(-1),
+    chain: [],
     known: [],
     steps: [],
     flowing: [],
@@ -70,6 +72,9 @@ pub fn WaysAt::on_way(self : WaysAt, at : Int) -> Bool {
 fn WaysAt::decide(self : WaysAt, at : Int) -> Bool {
   let n = self.tree.nodes.length()
   guard at >= 0 && at < n else { return false }
+  if at < self.known.length() && self.known[at] != 0 {
+    return self.known[at] == 2 && self.steps[at] <= 256
+  }
   if self.known.length() < n {
     for _ in self.known.length()..<n {
       self.known.push(0)
@@ -79,7 +84,8 @@ fn WaysAt::decide(self : WaysAt, at : Int) -> Bool {
   // (up what holds it to the first whose answer is known or decided at it, then each below that one more step; a walk
   // longer than the tree has nodes goes round in a ring of holders deciding nothing, as Tree::on_way_at's would till
   // its 256th step: none, for each node of it)
-  let chain : Array[Int] = []
+  let chain = self.chain
+  chain.clear()
   let mut q = at
   let mut last = 0
   let mut last_steps = 0

@@ -628,7 +628,7 @@ fn ShiftKeep::reset(self : ShiftKeep) -> Unit {
   self.fit = true
 }
 
-/// The path Damage::shift_find, Damage::shift_reach and Damage::underlay_trimmable walk groups by (Damage::each_group
+/// The path Damage::shift_reach and Damage::underlay_trimmable walk groups by (Damage::each_group
 /// pushes and pops it, so it is empty again as each walk ends; nothing any of those walks calls walks again), and
 /// whether all the groups the last two walked are safe: kept across runs, never held.
 let shift_path : Array[Int] = []
@@ -653,10 +653,7 @@ fn shift_fits(
   exact_scale : Bool,
   keep : ShiftKeep,
 ) -> Bool {
-  match at.shift_from {
-    Some((old_x, old_y)) => shift_fits_from(g, at, old_x, old_y, clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
-    None => false
-  }
+  at.has_shift_from && shift_fits_from(g, at, at.shift_from_x, at.shift_from_y, clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
 }
 
 /// As shift_fits, where `at` had it at `old_x`, `old_y` (its `shift_from`, given apart so that a row needs no copy of
@@ -675,12 +672,31 @@ fn shift_fits_from(
   exact_scale : Bool,
   keep : ShiftKeep,
 ) -> Bool {
+  shift_fits_scalars(g, at.dx.to_float(), at.dy.to_float(), old_x, old_y, !at.cut || at.clip_holds(clip), clip, dx, dy, dx_px, dy_px, scale, exact_scale, keep)
+}
+
+fn shift_fits_scalars(
+  g : GroupInfo,
+  new_x : Float,
+  new_y : Float,
+  old_x : Float,
+  old_y : Float,
+  holds : Bool,
+  clip : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact_scale : Bool,
+  keep : ShiftKeep,
+) -> Bool {
   let mut fit = true
   if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live || g.fixed.has_rot || g.fixed.unsafe_reach {
     fit = false
   }
   // (a header in it cutting what it draws short of the list's clip: what it cuts stays as the rows move)
-  if at.cut && !at.clip.holds(clip) {
+  if !holds {
     fit = false
   }
   let f = g.fixed
@@ -692,7 +708,6 @@ fn shift_fits_from(
   }
   // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
   if dx != 0.0 && fit {
-    let new_x = at.dx.to_float()
     for c in f.px {
       if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, false) {
         fit = false
@@ -707,7 +722,6 @@ fn shift_fits_from(
     }
   }
   if dy != 0.0 && fit {
-    let new_y = at.dy.to_float()
     for c in f.py {
       if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, false) {
         fit = false
@@ -1186,11 +1200,11 @@ fn Damage::shift_find(
   if scale <= 0.0 {
     return None
   }
-  let head = GroupAt::{ ..group_at(raw, raw_k), shift_from: Some((prev[o], prev[o + 1])) }
+  let head = group_at(raw, raw_k)
   if !head.cut {
     return None
   }
-  let clip = head.clip.within(window)
+  let clip = head.clip_within(window)
   if clip.empty() {
     return None
   }
@@ -1219,13 +1233,8 @@ fn Damage::shift_find(
   // it moves)
   let keep = self.scratch_shift_keep
   keep.reset()
-  self.each_group(head, false, shift_path, fn(g : Option[GroupInfo], at : GroupAt) {
-    match g {
-      None => keep.fit = false
-      Some(g) => if !shift_fits(g, at, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) { keep.fit = false }
-    }
-  })
-  if !keep.fit {
+  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.n, raw[on], raw[on + 1], prev[o], prev[o + 1], clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, 0) {
+    keep.fit = false
     return None
   }
   if !self.shift_parts_from(prev, seg_old, inst, seg, k, raw, swap_u, swap_k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
@@ -1240,4 +1249,60 @@ fn Damage::shift_find(
     dx_px: dx_px.to_int(),
     dy_px: dy_px.to_int(),
   })
+}
+
+let shift_path_arr : FixedArray[Int] = FixedArray::make(group_depth, 0)
+
+// The root clip contains clean. Each intersection contains it iff both
+// operands do, so test each child before descending. Round at every edge.
+fn Damage::shift_find_walk(
+  self : Damage,
+  id : Int,
+  n : Int,
+  x : Float,
+  y : Float,
+  old_x : Float,
+  old_y : Float,
+  clean : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  scale : Double,
+  exact_scale : Bool,
+  keep : ShiftKeep,
+  depth : Int,
+) -> Bool {
+  if depth >= group_depth { return false }
+  for i in 0..<depth {
+    if shift_path_arr[i] == id { return false }
+  }
+  let g = match self.groups.get(id) {
+    Some(g) => g
+    None => return false
+  }
+  if !shift_fits_scalars(g, x, y, old_x, old_y, true, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) {
+    return false
+  }
+  if g.heads.is_empty() { return true }
+  shift_path_arr[depth] = id
+  let mut extra = 0
+  for it in g.items {
+    if it.kind != 13 { continue }
+    let room = n - it.at - extra
+    if room <= 0 { break }
+    let h = g.heads[it.more]
+    // Compare in the same direction as dmax(child, parent) / dmin(child, parent).
+    if h.cut && (h.clip_x0 > clean.x0 || h.clip_y0 > clean.y0 || h.clip_x1 < clean.x1 || h.clip_y1 < clean.y1) {
+      return false
+    }
+    let hn = if h.n > room { room } else { h.n }
+    let hx = h.dx.to_float()
+    let hy = h.dy.to_float()
+    if !self.shift_find_walk(h.id, hn, x + hx, y + hy, old_x + hx, old_y + hy, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, depth + 1) {
+      return false
+    }
+    extra += hn - 1
+  }
+  true
 }

@@ -31,13 +31,12 @@ struct GroupGlass {
   glass : GlassBox
 }
 
-/// What a group holds that says how it is drawn with what is after it, in order: a header, or a layer's kind (14, 15; 8
-/// of `more` after it).
-struct GroupItem {
+/// Headers and layers in drawing order. For kind 13, more indexes heads.
+/// For kind 8 it counts the following instances. Kinds 14 and 15 use zero.
+val struct GroupItem {
   at : Int
   kind : Int
   more : Int
-  head : Option[GroupAt]
 }
 
 /// A group's own, unmoved and uncut.
@@ -72,7 +71,7 @@ struct GroupInfo {
 }
 
 /// A header (its 12 to 15), what it draws moved by `dx`, `dy` and, where `cut`, cut to `clip`, which moves with nothing.
-struct GroupAt {
+val struct GroupAt {
   id : Int
   first : Int
   n : Int
@@ -81,9 +80,30 @@ struct GroupAt {
   seg_by : Double
   // Only a scroll comparison carries both frames' offsets, rounded at
   // each nested header like mb_group_out in groups.h.
-  shift_from : Option[(Float, Float)]
+  has_shift_from : Bool
+  shift_from_x : Float
+  shift_from_y : Float
   cut : Bool
-  clip : Rect
+  clip_x0 : Double
+  clip_y0 : Double
+  clip_x1 : Double
+  clip_y1 : Double
+}
+
+fn GroupAt::with_shift_from(self : GroupAt, sx : Float, sy : Float) -> GroupAt {
+  GroupAt::{ ..self, has_shift_from: true, shift_from_x: sx, shift_from_y: sy }
+}
+
+fn GroupAt::without_shift_from(self : GroupAt) -> GroupAt {
+  GroupAt::{ ..self, has_shift_from: false, shift_from_x: 0.0f, shift_from_y: 0.0f }
+}
+
+fn GroupAt::clip_holds(self : GroupAt, o : Rect) -> Bool {
+  o.x0 >= self.clip_x0 && o.y0 >= self.clip_y0 && o.x1 <= self.clip_x1 && o.y1 <= self.clip_y1
+}
+
+fn GroupAt::clip_within(self : GroupAt, o : Rect) -> Rect {
+  Rect::{ x0: dmax(self.clip_x0, o.x0), y0: dmax(self.clip_y0, o.y0), x1: dmin(self.clip_x1, o.x1), y1: dmin(self.clip_y1, o.y1) }
 }
 
 /// How many instances header `k` of `a` stands for: one at least, as the renderers draw it out.
@@ -94,7 +114,10 @@ fn span_of(a : FixedArray[Float], k : Int) -> Int {
 
 fn group_at(a : FixedArray[Float], k : Int) -> GroupAt {
   let o = k * inst_size
-  let clip = Rect::{ x0: a[o + 16].to_double(), y0: a[o + 17].to_double(), x1: a[o + 18].to_double(), y1: a[o + 19].to_double() }
+  let clip_x0 = a[o + 16].to_double()
+  let clip_y0 = a[o + 17].to_double()
+  let clip_x1 = a[o + 18].to_double()
+  let clip_y1 = a[o + 19].to_double()
   GroupAt::{
     id: a[o + 12].to_int(),
     first: a[o + 13].to_int(),
@@ -102,9 +125,14 @@ fn group_at(a : FixedArray[Float], k : Int) -> GroupAt {
     dx: a[o].to_double(),
     dy: a[o + 1].to_double(),
     seg_by: a[o + 15].to_double(),
-    shift_from: None,
-    cut: !(clip.x0 == 0.0 && clip.y0 == 0.0 && clip.x1 == 0.0 && clip.y1 == 0.0),
-    clip,
+    has_shift_from: false,
+    shift_from_x: 0.0f,
+    shift_from_y: 0.0f,
+    cut: !(clip_x0 == 0.0 && clip_y0 == 0.0 && clip_x1 == 0.0 && clip_y1 == 0.0),
+    clip_x0,
+    clip_y0,
+    clip_x1,
+    clip_y1,
   }
 }
 
@@ -114,48 +142,28 @@ fn GroupAt::inner(self : GroupAt, h : GroupAt, room : Int) -> GroupAt {
     id: h.id,
     first: h.first,
     n: if h.n > room { room } else { h.n },
-    dx: if self.shift_from is Some(_) { (self.dx.to_float() + h.dx.to_float()).to_double() } else { self.dx + h.dx },
-    dy: if self.shift_from is Some(_) { (self.dy.to_float() + h.dy.to_float()).to_double() } else { self.dy + h.dy },
-    shift_from: match self.shift_from {
-      Some((x, y)) => Some((x + h.dx.to_float(), y + h.dy.to_float()))
-      None => None
-    },
+    dx: if self.has_shift_from { (self.dx.to_float() + h.dx.to_float()).to_double() } else { self.dx + h.dx },
+    dy: if self.has_shift_from { (self.dy.to_float() + h.dy.to_float()).to_double() } else { self.dy + h.dy },
+    has_shift_from: self.has_shift_from,
+    shift_from_x: if self.has_shift_from { self.shift_from_x + h.dx.to_float() } else { 0.0f },
+    shift_from_y: if self.has_shift_from { self.shift_from_y + h.dy.to_float() } else { 0.0f },
     seg_by: self.seg_by + h.seg_by,
     cut: self.cut || h.cut,
-    clip: if self.cut && h.cut { h.clip.within(self.clip) } else if self.cut { self.clip } else { h.clip },
+    clip_x0: if self.cut && h.cut { dmax(h.clip_x0, self.clip_x0) } else if self.cut { self.clip_x0 } else { h.clip_x0 },
+    clip_y0: if self.cut && h.cut { dmax(h.clip_y0, self.clip_y0) } else if self.cut { self.clip_y0 } else { h.clip_y0 },
+    clip_x1: if self.cut && h.cut { dmin(h.clip_x1, self.clip_x1) } else if self.cut { self.clip_x1 } else { h.clip_x1 },
+    clip_y1: if self.cut && h.cut { dmin(h.clip_y1, self.clip_y1) } else if self.cut { self.clip_y1 } else { h.clip_y1 },
   }
 }
 
 /// Rect `r` of its group where it draws it, added to `into`.
 fn GroupAt::add(self : GroupAt, r : Rect, into : Rect, cut~ : Bool = true) -> Unit {
-  if r.empty() {
-    return
-  }
-  let m = Rect::{ x0: r.x0 + self.dx, y0: r.y0 + self.dy, x1: r.x1 + self.dx, y1: r.y1 + self.dy }
-  if self.cut && cut {
-    let c = self.clip
-    m.cut_to(Rect::{ x0: c.x0 - reach_pad, y0: c.y0 - reach_pad, x1: c.x1 + reach_pad, y1: c.y1 + reach_pad })
-  }
-  into.add(m.x0, m.y0, m.x1, m.y1)
+  add_moved(r, self.dx, self.dy, self.cut && cut, self.clip_x0, self.clip_y0, self.clip_x1, self.clip_y1, into)
 }
 
 /// Rotated instance with a fixed pivot, translated by `(self.dx, self.dy)` before computing its rotation circle.
 fn GroupAt::add_fixed_rot(self : GroupAt, fr : FixedPivotRot, into : Rect) -> Unit {
-  let bx0 = fr.x0 + self.dx
-  let by0 = fr.y0 + self.dy
-  let bx1 = fr.x1 + self.dx
-  let by1 = fr.y1 + self.dy
-  let rdx = dmax((bx0 - fr.px).abs(), (bx1 - fr.px).abs())
-  let rdy = dmax((by0 - fr.py).abs(), (by1 - fr.py).abs())
-  let rr = (rdx * rdx + rdy * rdy).sqrt()
-  let r = Rect::{ x0: fr.px - rr, y0: fr.py - rr, x1: fr.px + rr, y1: fr.py + rr }
-  if fr.screen_clip && self.cut {
-    let c = self.clip
-    r.cut_to(Rect::{ x0: c.x0 - reach_pad, y0: c.y0 - reach_pad, x1: c.x1 + reach_pad, y1: c.y1 + reach_pad })
-  }
-  if !r.empty() {
-    into.add(r.x0, r.y0, r.x1, r.y1)
-  }
+  add_fixed_rot_moved(fr, self.dx, self.dy, self.cut, self.clip_x0, self.clip_y0, self.clip_x1, self.clip_y1, into)
 }
 
 fn fixed_pivot_rot_of(inst : FixedArray[Float], k : Int, o : Int, kind : Int) -> Option[FixedPivotRot] {
@@ -318,8 +326,9 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     }
     if kind == 13 {
       let h = group_at(inst, k)
+      let hi = heads.length()
       heads.push(h)
-      items.push(GroupItem::{ at: k, kind, more: 0, head: Some(h) })
+      items.push(GroupItem::{ at: k, kind, more: hi })
       o = o + inst_size
       continue
     }
@@ -360,7 +369,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       layers.push(r)
-      items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 }, head: None })
+      items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 } })
     } else if kind == 11 && is_kind11_band(inst, o) {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
@@ -520,17 +529,15 @@ fn Damage::each_group(
         path.push(at.id)
         let mut extra = 0
         for it in g.items {
-          match it.head {
-            Some(h) => {
-              let room = at.n - it.at - extra
-              if room <= 0 {
-                break
-              }
-              let inner = at.inner(h, room)
-              self.each_group(inner, old, path, f)
-              extra += inner.n - 1
+          if it.kind == 13 {
+            let h = g.heads[it.more]
+            let room = at.n - it.at - extra
+            if room <= 0 {
+              break
             }
-            None => ()
+            let inner = at.inner(h, room)
+            self.each_group(inner, old, path, f)
+            extra += inner.n - 1
           }
         }
         let _ = path.pop()
@@ -549,15 +556,13 @@ fn GroupInfo::drawn(self : GroupInfo, at : GroupAt) -> (Int, Int) {
   // (from its start, each header in it as many as it stands for, of the room left)
   let mut extra = 0
   for it in self.items {
-    match it.head {
-      Some(h) => {
-        let room = at.n - it.at - extra
-        if room <= 0 {
-          break
-        }
-        extra += (if h.n > room { room } else { h.n }) - 1
+    if it.kind == 13 {
+      let h = self.heads[it.more]
+      let room = at.n - it.at - extra
+      if room <= 0 {
+        break
       }
-      None => ()
+      extra += (if h.n > room { room } else { h.n }) - 1
     }
   }
   (0, at.n - extra)
@@ -568,14 +573,41 @@ fn Damage::group_same(self : Damage, a : FixedArray[Float], u : Int) -> Bool {
   if self.stale.length() == 0 {
     return true
   }
-  let same : Array[Bool] = [true]
-  self.each_group(group_at(a, u), true, [], fn(_g : Option[GroupInfo], at : GroupAt) {
-    if self.stale.contains(at.id) {
-      same[0] = false
-    }
-  })
-  same[0]
+  self.group_same_walk(a[u * inst_size + 12].to_int(), span_of(a, u), 0)
 }
+
+let same_path : FixedArray[Int] = FixedArray::make(group_depth, 0)
+
+fn Damage::group_same_walk(self : Damage, id : Int, n : Int, depth : Int) -> Bool {
+  // each_group visits the terminal header even on a cycle or depth cutoff.
+  if self.stale.contains(id) { return false }
+  if depth >= group_depth { return true }
+  for i in 0..<depth {
+    if same_path[i] == id { return true }
+  }
+  let g = match self.info(id, true) {
+    Some(g) => g
+    None => return true
+  }
+  if g.heads.is_empty() { return true }
+  same_path[depth] = id
+  let mut extra = 0
+  for it in g.items {
+    if it.kind == 13 {
+      let room = n - it.at - extra
+      if room <= 0 { break }
+      let h = g.heads[it.more]
+      let hn = if h.n > room { room } else { h.n }
+      if !self.group_same_walk(h.id, hn, depth + 1) { return false }
+      extra += hn - 1
+    }
+  }
+  true
+}
+
+// These synchronous walks do not call back into another walk. each_group
+// restores its path before returning, including for unknown headers.
+let group_path : Array[Int] = []
 
 /// The glass of the groups of unit `k` of `a`, where it is a header, put in `out`.
 fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Array[GlassBox], old : Bool) -> Unit {
@@ -587,7 +619,7 @@ fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Arra
     None => return
     Some(g) => if g.heads.is_empty() && g.glass.is_empty() { return }
   }
-  self.each_group(group_at(a, k), old, [], fn(g : Option[GroupInfo], at : GroupAt) {
+  self.each_group(group_at(a, k), old, group_path, fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
       Some(g) => {
         let (from, to) = g.drawn(at)
@@ -618,7 +650,7 @@ fn Damage::group_layers(self : Damage, a : FixedArray[Float], k : Int, out : Arr
     None => return
     Some(g) => if g.heads.is_empty() && g.layers.is_empty() { return }
   }
-  self.each_group(group_at(a, k), old, [], fn(g : Option[GroupInfo], at : GroupAt) {
+  self.each_group(group_at(a, k), old, group_path, fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
       Some(g) => {
         for r in g.layers {
@@ -644,7 +676,7 @@ fn Damage::bands_changed(
   into : Option[Rect],
 ) -> Bool {
   let any : Array[Bool] = [false]
-  self.each_group(group_at(inst, k), false, [], fn(g : Option[GroupInfo], at : GroupAt) {
+  self.each_group(group_at(inst, k), false, group_path, fn(g : Option[GroupInfo], at : GroupAt) {
     match g {
       Some(g) => {
         let (from, to) = g.drawn(at)
@@ -710,29 +742,27 @@ fn Damage::bands_differ(
     if most >= need {
       break
     }
-    match it.head {
-      Some(h) => {
-        let room = at.n - it.at - extra
-        if room <= 0 {
+    if it.kind == 13 {
+      let h = g.heads[it.more]
+      let room = at.n - it.at - extra
+      if room <= 0 {
+        break
+      }
+      // (what at.inner(h, room) would say of it, nothing made)
+      match self.groups.get(h.id) {
+        Some(c) if h.id != at.id && c.heads.length() == 0 => {
+          most += (head_nums + c.band_nums) * band_cost
+          heads += 1
+          if c.bands.length() > 0 {
+            any_head_band = true
+          }
+        }
+        _ => {
+          flat = false
           break
         }
-        // (what at.inner(h, room) would say of it, nothing made)
-        match self.groups.get(h.id) {
-          Some(c) if h.id != at.id && c.heads.length() == 0 => {
-            most += (head_nums + c.band_nums) * band_cost
-            heads += 1
-            if c.bands.length() > 0 {
-              any_head_band = true
-            }
-          }
-          _ => {
-            flat = false
-            break
-          }
-        }
-        extra += (if h.n > room { room } else { h.n }) - 1
       }
-      None => ()
+      extra += (if h.n > room { room } else { h.n }) - 1
     }
   }
   // (not all gone through, or more than the pieces whole: those first, and where they differ as before)
@@ -752,27 +782,25 @@ fn Damage::bands_differ(
   }
   extra = 0
   for it in g.items {
-    match it.head {
-      Some(h) => {
-        let room = at.n - it.at - extra
-        if room <= 0 {
-          break
-        }
-        let inner = at.inner(h, room)
-        match self.groups.get(inner.id) {
-          Some(c) => {
-            if self.band_differs(c, inner, prev, seg_old, n_old, inst, seg, count) {
-              return true
-            }
-            if self.tail_known == 1 {
-              return false
-            }
-          }
-          None => ()
-        }
-        extra += inner.n - 1
+    if it.kind == 13 {
+      let h = g.heads[it.more]
+      let room = at.n - it.at - extra
+      if room <= 0 {
+        break
       }
-      None => ()
+      let inner = at.inner(h, room)
+      match self.groups.get(inner.id) {
+        Some(c) => {
+          if self.band_differs(c, inner, prev, seg_old, n_old, inst, seg, count) {
+            return true
+          }
+          if self.tail_known == 1 {
+            return false
+          }
+        }
+        None => ()
+      }
+      extra += inner.n - 1
     }
   }
   false
@@ -898,9 +926,11 @@ fn Damage::layers_walk(
         if d >= n {
           break
         }
-        match it.head {
-          Some(inner) => extra += self.layers_walk(w, inner.id, inner.first, inner.n, at + d, n - d, depth + 1) - 1
-          None => w.met(it.kind, at + d, it.more)
+        if it.kind == 13 {
+          let inner = g.heads[it.more]
+          extra += self.layers_walk(w, inner.id, inner.first, inner.n, at + d, n - d, depth + 1) - 1
+        } else {
+          w.met(it.kind, at + d, it.more)
         }
       }
     }
