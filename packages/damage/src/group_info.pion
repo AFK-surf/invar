@@ -205,14 +205,23 @@ fn fixed_pivot_rot_of(inst : FixedArray[Float], k : Int, o : Int, kind : Int) ->
   })
 }
 
+// Shared only while empty. Detach before the first write during construction.
+let empty_group_rect : Rect = Rect::none()
+let empty_fixed_rot : Array[FixedPivotRot] = []
+let empty_group_glass : Array[GroupGlass] = []
+let empty_group_rects : Array[Rect] = []
+let empty_group_bands : Array[GroupBand] = []
+let empty_group_items : Array[GroupItem] = []
+let empty_group_ats : Array[GroupAt] = []
+
 fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], frozen~ : Bool = false) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
   }
   let fixed = ShiftNote::new()
   let own = Rect::none()
-  let local_rot = Rect::none()
-  let fixed_rot : Array[FixedPivotRot] = []
+  let mut local_rot = empty_group_rect
+  let mut fixed_rot = empty_fixed_rot
   let mut rx0 = 1.0e18
   let mut ry0 = 1.0e18
   let mut rx1 = -1.0e18
@@ -221,11 +230,11 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   let mut inked_here = false
   let mut bare_here = false
   let mut pieces_here = false
-  let glass : Array[GroupGlass] = []
-  let layers : Array[Rect] = []
-  let bands : Array[GroupBand] = []
-  let items : Array[GroupItem] = []
-  let heads : Array[GroupAt] = []
+  let mut glass = empty_group_glass
+  let mut layers = empty_group_rects
+  let mut bands = empty_group_bands
+  let mut items = empty_group_items
+  let mut heads = empty_group_ats
   let mut o = 0
   for k in 0..<n {
     let kind = inst[o + 5].to_int()
@@ -263,6 +272,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         x1 = px + rr
         y1 = py + rr
         if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
+          if physical_equal(fixed_rot, empty_fixed_rot) { fixed_rot = [] }
           fixed_rot.push(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: inst[o + 35] > f_half })
         }
       }
@@ -272,6 +282,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         if x1 > rx1 { rx1 = x1 }
         if y1 > ry1 { ry1 = y1 }
         if inst[o + 32] != f0 && (m & 256) != 0 && inst[o + 35] <= f_half {
+          if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
           local_rot.add(x0, y0, x1, y1)
         }
       }
@@ -309,6 +320,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         x1 = px + rr
         y1 = py + rr
         if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
+          if physical_equal(fixed_rot, empty_fixed_rot) { fixed_rot = [] }
           fixed_rot.push(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: inst[o + 35] > f_half })
         }
       }
@@ -318,6 +330,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         if x1 > rx1 { rx1 = x1 }
         if y1 > ry1 { ry1 = y1 }
         if inst[o + 32] != f0 && (m & 256) != 0 && inst[o + 35] <= f_half {
+          if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
           local_rot.add(x0, y0, x1, y1)
         }
       }
@@ -327,7 +340,9 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     if kind == 13 {
       let h = group_at(inst, k)
       let hi = heads.length()
+      if physical_equal(heads, empty_group_ats) { heads = [] }
       heads.push(h)
+      if physical_equal(items, empty_group_items) { items = [] }
       items.push(GroupItem::{ at: k, kind, more: hi })
       o = o + inst_size
       continue
@@ -349,11 +364,15 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     if kind != 17 && inst[o + 32] != f0 {
       if (m & 256) != 0 {
         if inst[o + 35] <= f_half {
+          if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
           reach(inst, k, local_rot, cut=false)
         }
       } else {
         match fixed_pivot_rot_of(inst, k, o, kind) {
-          Some(fr) => fixed_rot.push(fr)
+          Some(fr) => {
+            if physical_equal(fixed_rot, empty_fixed_rot) { fixed_rot = [] }
+            fixed_rot.push(fr)
+          }
           None => ()
         }
       }
@@ -363,18 +382,22 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let one : Array[GlassBox] = []
       glass_put(one, inst, k, cut=false)
       for b in one {
+        if physical_equal(glass, empty_group_glass) { glass = [] }
         glass.push(GroupGlass::{ at: k, glass: b })
       }
     } else if is_layer(kind) {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
+      if physical_equal(layers, empty_group_rects) { layers = [] }
       layers.push(r)
+      if physical_equal(items, empty_group_items) { items = [] }
       items.push(GroupItem::{ at: k, kind, more: if kind == 8 { dmax(inst[o + 12].to_double(), 0.0).to_int() } else { 0 } })
     } else if kind == 11 && is_kind11_band(inst, o) {
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       let turned = inst[o + 32] != f0
       let pivot_moves = (m & 256) != 0
+      if physical_equal(bands, empty_group_bands) { bands = [] }
       bands.push(GroupBand::{
         at: k,
         first: inst[o + 12].to_int(),
@@ -390,6 +413,10 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   own.y0 = ry0
   own.x1 = rx1
   own.y1 = ry1
+  shift_dedup_sorted(fixed.px)
+  shift_dedup_sorted(fixed.py)
+  shift_dedup_sorted(fixed.mx)
+  shift_dedup_sorted(fixed.my)
   let mut band_nums = 0L
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
@@ -501,8 +528,11 @@ fn Damage::set_aside(self : Damage, id : Int) -> Unit {
 }
 
 fn Damage::stale_clear(self : Damage) -> Unit {
-  if self.stale.length() > 0 {
+  let n = self.stale.length()
+  if n > 1024 {
     self.stale = Map::new()
+  } else if n > 0 {
+    self.stale.clear()
   }
   self.stale_glass_n = 0
   self.stale_layers_n = 0
