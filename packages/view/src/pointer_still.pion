@@ -1,5 +1,3 @@
-import "collections"
-
 // A pointer-dependent layout can have no fixed point: showing something under
 // the pointer can move it out from under it, and hiding it move it back. Once
 // Tree::laid_out has tried enough passes, remember the pointer's observations
@@ -87,19 +85,34 @@ fn Tree::pointer_cycle_seen(self : Tree, passes : Int, seen : Array[PointerStill
     return false
   }
   let now = self.pointer_observations()
-  if passes >= pointer_passes_most || collections::arr_iter(seen).any(fn(old) { old == now }) {
+  let mut stop = passes >= pointer_passes_most
+  if !stop {
+    for old in seen {
+      if old == now {
+        stop = true
+        break
+      }
+    }
+  }
+  if stop {
     // Only hold the observers that changed in the loop. Other observers must
     // keep working while these wait for their own geometry or inputs to change.
     let within = []
     for i, w in now.within {
-      if collections::arr_iter(seen).any(fn(old) { collections::arr_get(old.within, i) != Some(w) }) {
-        within.push(w)
+      for old in seen {
+        if i >= old.within.length() || old.within[i] != w {
+          within.push(w)
+          break
+        }
       }
     }
     let bars = []
     for i, b in now.bars {
-      if collections::arr_iter(seen).any(fn(old) { collections::arr_get(old.bars, i) != Some(b) }) {
-        bars.push(b)
+      for old in seen {
+        if i >= old.bars.length() || old.bars[i] != b {
+          bars.push(b)
+          break
+        }
       }
     }
     self.pointer_still = if within.is_empty() && bars.is_empty() {
@@ -150,7 +163,12 @@ fn Tree::pointer_still_holds(self : Tree) -> Bool {
 fn Tree::pointer_within_still(self : Tree, at : Int, gen : Int) -> Bool {
   match self.pointer_still {
     Option::None => false
-    Some(was) => collections::arr_iter(was.within).any(fn(w) { w.0.at == at && w.0.gen == gen })
+    Some(was) => {
+      for w in was.within {
+        if w.0.at == at && w.0.gen == gen { return true }
+      }
+      false
+    }
   }
 }
 
@@ -158,7 +176,12 @@ fn Tree::pointer_within_still(self : Tree, at : Int, gen : Int) -> Bool {
 fn Tree::pointer_bar_still(self : Tree, at : Int, gen : Int) -> Bool {
   match self.pointer_still {
     Option::None => false
-    Some(was) => collections::arr_iter(was.bars).any(fn(b) { b.0.at == at && b.0.gen == gen })
+    Some(was) => {
+      for b in was.bars {
+        if b.0.at == at && b.0.gen == gen { return true }
+      }
+      false
+    }
   }
 }
 

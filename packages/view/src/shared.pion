@@ -512,14 +512,21 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
 /// Where those made in the change committed now that fly in from outside the tree (View::flies_in) set out and go,
 /// each given where it is laid out now: none where it is let go of, out of the window's tree or flies from nowhere.
 fn Tree::incoming_ends(self : Tree, all : Array[Incoming]) -> Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]] {
-  collections::arr_map(all, fn(i) {
-    guard self.alive_id(i.node) && self.attached(i.node.at) else { return Option::None }
-    // (one that stays drawn nowhere as one of its id that moves lives: none, so it neither leads nor carries)
-    let n = self.nodes[i.node.at]
-    guard !(n.interact.motion.share_stays && self.stays_hidden(n)) else { return Option::None }
-    let to = self.handle(i.node.at).laid_window_now()
-    collections::opt_map((i.from)(to), fn(from) { (from, to) })
-  })
+  let ends : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]] = []
+  for i in all {
+    if self.alive_id(i.node) && self.attached(i.node.at) {
+      let n = self.nodes[i.node.at]
+      if !(n.interact.motion.share_stays && self.stays_hidden(n)) {
+        let to = self.handle(i.node.at).laid_window_now()
+        if (i.from)(to) is Some(from) {
+          ends.push(Some((from, to)))
+          continue
+        }
+      }
+    }
+    ends.push(None)
+  }
+  ends
 }
 
 ///|
@@ -1802,7 +1809,15 @@ fn Tree::departs_leaving(self : Tree, v : View) -> Unit {
 fn Tree::departs_of(self : Tree, v : View) -> Array[Int] {
   let found : Array[Int] = []
   self.shared_in(v.at, found)
-  collections::arr_filter(found, fn(at) { self.nodes[at].placed() })
+  let mut kept = 0
+  for at in found {
+    if self.nodes[at].placed() {
+      found[kept] = at
+      kept += 1
+    }
+  }
+  found.truncate(kept)
+  found
 }
 
 ///|
@@ -1821,7 +1836,14 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
     // (told once a change: one leaving with what holds it as that leaves too (a row of a show said to pop out of the
     // flow with it, pop_leave.pion) is one departure, not two)
     // (told already, as much a departure kept for as one told now)
-    guard !collections::arr_iter(self.departures).any(fn(d) { d.node.at == at && d.node.gen == n.gen() }) else {
+    let mut duplicate = false
+    for d in self.departures {
+      if d.node.at == at && d.node.gen == n.gen() {
+        duplicate = true
+        break
+      }
+    }
+    if duplicate {
       any = true
       continue
     }
@@ -1944,46 +1966,61 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   let waits : Array[Departure] = []
   // (each one let go of with one made of its id: paired below, once the lead of each Flight is known)
   let pairs : Array[(Departure, NodeId)] = []
-  let came_alone = signals::ref_new(false)
-  let went_alone = signals::ref_new(false)
+  let mut came_alone = false
+  let mut went_alone = false
   for id in ids {
-    let gone = collections::arr_filter(deps, fn(d) { d.id == id })
-    let come = collections::arr_filter(made, fn(a) { self.nodes[a.at].interact.motion.share == Some(id) })
-    // (those that move: one that stays is none of them, View::shared's `stays`)
-    let living = collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - gone.length()
-    if gone.length() > 1 || come.length() > 1 {
-      // (the node it is told under: one made, else one let go of; never both looked up, as `unwrap_or(gone[0]…)`
-      // did, which with none let go stopped the run on an index out of bounds before the fault was told)
-      let under = match collections::arr_get(come, 0) {
-        Option::Some(c) => c
-        Option::None => gone[0].node
+    // Only the first match and multiplicity matter, including for diagnostics.
+    let mut gone = -1
+    let mut come = -1
+    let mut multiple = false
+    for i, d in deps {
+      if d.id == id {
+        if gone >= 0 {
+          multiple = true
+          break
+        }
+        gone = i
       }
+    }
+    for i, a in made {
+      if self.nodes[a.at].interact.motion.share == Some(id) {
+        if come >= 0 {
+          multiple = true
+          break
+        }
+        come = i
+      }
+    }
+    // (those that move: one that stays is none of them, View::shared's `stays`)
+    let living = collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - (if gone >= 0 { 1 } else { 0 })
+    if multiple {
+      let under = if come >= 0 { made[come] } else { deps[gone].node }
       self.fault(under, "shared: \{id} let go of or made more than once in one change")
-    } else if come.length() == 1 && living > 1 {
-      self.fault(come[0], "shared: \{id} made while another of it lives")
-    } else if gone.length() == 1 && come.length() == 1 {
+    } else if come >= 0 && living > 1 {
+      self.fault(made[come], "shared: \{id} made while another of it lives")
+    } else if gone >= 0 && come >= 0 {
       // (one said `with_stays` made in the place of another that moves: the same thing made again, there at once, the
       // old let go of with the rest)
-      if !self.nodes[come[0].at].interact.motion.share_with_stays {
-        pairs.push((gone[0], come[0]))
+      if !self.nodes[made[come].at].interact.motion.share_with_stays {
+        pairs.push((deps[gone], made[come]))
       }
-    } else if come.length() == 1 && gone.length() == 0 {
-      came_alone.v = true
+    } else if come >= 0 && gone < 0 {
+      came_alone = true
       // (one that moves made where one of its id stays: from that one, below)
       match self.stays_end(id) {
-        Some(st) => from_stays.push((st, come[0]))
+        Some(st) => from_stays.push((st, made[come]))
         Option::None => ()
       }
-    } else if gone.length() == 1 && come.length() == 0 && living == 0 {
-      went_alone.v = true
+    } else if gone >= 0 && come < 0 && living == 0 {
+      went_alone = true
       // (the last that moves let go of where one of its id stays: back to that one, below)
       match self.stays_end(id) {
-        Some(st) => to_stays.push((gone[0], st))
+        Some(st) => to_stays.push((deps[gone], st))
         // (a container waits for its other end till the pass that takes its change is over: View::shared's `container`)
         // (a container waits for its other end till the pass that takes its change is over: View::shared's `container`)
         Option::None =>
-        match self.shared_how_of(gone[0].node.at) { Option::Some(payload_3) => if (payload_3.container == true) { {
-          waits.push(gone[0])
+        match self.shared_how_of(deps[gone].node.at) { Option::Some(payload_3) => if (payload_3.container == true) { {
+          waits.push(deps[gone])
         } } else { () }, _ => () }
       }
     }
@@ -2013,9 +2050,15 @@ fn Tree::pairs_now(self : Tree) -> Unit {
     leads.push((fl, to, (ms, along)))
   }
   // (a container made again by the structure that let it go, in its place: the same box, there at once, nothing flies)
-  let pairs = collections::arr_filter(pairs, fn(p) {
-    !((match self.shared_how_of(p.1.at) { Option::Some(payload_4) if (payload_4.container == true) => true, _ => false }) && self.made_again_in_place(p.0, p.1.at))
-  })
+  let mut count = 0
+  for p in pairs {
+    if self.shared_how_of(p.1.at) is Some(how) && how.container && self.made_again_in_place(p.0, p.1.at) {
+      continue
+    }
+    pairs[count] = p
+    count += 1
+  }
+  pairs.truncate(count)
   // (each key a pair or one flying in comes in carried before any of them sets out: Tree::incoming_carry)
   for p in pairs {
     self.paired_carry(p.0, p.1, leads)
@@ -2035,7 +2078,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   // (one that moves let go of and another made in the same change, by other ids, is one in the other's place (a
   // picture stepped to the one beside it): neither flies to or from what stays, what stays of either id drawn again or
   // nowhere at once, as where the id of one changes; else each flies)
-  let swapped = came_alone.v && went_alone.v
+  let swapped = came_alone && went_alone
   if !swapped {
     for e in from_stays {
       self.from_stays(e.0, e.1)
@@ -2079,8 +2122,15 @@ fn Tree::pairs_now(self : Tree) -> Unit {
     if !d.leaving &&
     !flown.contains(d.held) &&
     !let_go.contains(d.held) &&
-    !collections::arr_iter(waits).any(fn(w) { w.held == d.held }) &&
     self.alive_id(d.held) {
+      let mut waiting = false
+      for w in waits {
+        if w.held == d.held {
+          waiting = true
+          break
+        }
+      }
+      if waiting { continue }
       let_go.push(d.held)
     }
   }
@@ -2541,7 +2591,12 @@ fn Tree::stays_over_layer(self : Tree, l : Lift) -> Bool {
 /// it).
 fn Tree::stays_opened_over(self : Tree, l : Lift) -> Bool {
   match l.top_watches {
-    Some(watches) => collections::arr_iter(watches).any(fn(w) { self.alive_id(w.0) && self.layer_gained(w.0.at, w.1) })
+    Some(watches) => {
+      for w in watches {
+        if self.alive_id(w.0) && self.layer_gained(w.0.at, w.1) { return true }
+      }
+      false
+    }
     Option::None => false
   }
 }
@@ -2762,11 +2817,14 @@ fn Tree::shares_back_in(self : Tree, top : Int) -> Unit {
   let rested = self.motion_aux().rested
   guard rested.length() > 0 else { return }
   let back : Array[(Int, String, Bool)] = []
-  rested.each(fn(k, v) {
+  for slot in 0..<rested.slot_len() {
+    guard rested.slot_live(slot) else { continue }
+    let k = rested.slot_key(slot)
+    let v = rested.slot_val(slot)
     let n = self.nodes[k]
-    guard n.is_live() && n.gen() == v.0 else { return }
+    guard n.is_live() && n.gen() == v.0 else { continue }
     // (still leaving with another that holds it (a show in it closed before it): at rest till that comes back too)
-    guard !self.leaving_at(k) else { return }
+    guard !self.leaving_at(k) else { continue }
     let mut i = k
     while i >= 0 && i != top {
       i = self.nodes[i].parent()
@@ -2774,7 +2832,7 @@ fn Tree::shares_back_in(self : Tree, top : Int) -> Unit {
     if i == top {
       back.push((k, v.1, v.2))
     }
-  })
+  }
   for b in back {
     let (at, id, spare) = b
     rested.remove(at)
@@ -3766,8 +3824,10 @@ fn Tree::lower_cleared_flight(self : Tree, f : Flying, l : Lift) -> Unit {
   }
   f.after = held
   self.lifted_order()
-  if collections::ordered_map_contains_mapkey(self.list_raised, f.host) &&
-  !collections::arr_iter(self.flights).any(fn(other) { self.crosses_scroll_foot(other, f.host, held) }) {
+  if collections::ordered_map_contains_mapkey(self.list_raised, f.host) {
+    for other in self.flights {
+      if self.crosses_scroll_foot(other, f.host, held) { return }
+    }
     self.raise_in_list(f.host, [])
   }
 }
@@ -3995,7 +4055,10 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   guard !resized.is_empty() && !self.list_feet.is_empty() else { return }
   // (the list's feet: those whose held column holds the slot)
   let feet : Array[Int] = []
-  { let iter_1 = collections::ordered_map_iter_lazy(self.list_feet); while true { match (iter_1.next)() { Some((foot, held)) => {
+  for i in 0..<self.list_feet.slot_len() {
+    guard self.list_feet.slot_live(i) else { continue }
+    let foot = self.list_feet.slot_key(i)
+    let held = self.list_feet.slot_val(i)
     let mut p = slot
     while p >= 0 && p != held {
       p = self.nodes[p].parent()
@@ -4003,12 +4066,20 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     if p >= 0 && self.nodes[foot].is_live() {
       feet.push(foot)
     }
-  }, None => break } } }
+  }
   guard feet.length() > 0 else { return }
-  { let iter_2 = collections::ordered_map_iter_lazy(resized.copy()); while true { match (iter_2.next)() { Some((at, t)) => {
-    guard t == cause && self.nodes[at].is_live() && self.nodes[at].coming() else { continue }
+  // marked() can synchronously run a frame. Snapshot just the keys whose
+  // original timestamp matched, then recheck node state at point of use.
+  let matching : Array[Int] = []
+  for i in 0..<resized.slot_len() {
+    if resized.slot_live(i) && resized.slot_val(i) == cause {
+      matching.push(resized.slot_key(i))
+    }
+  }
+  for at in matching {
+    guard self.nodes[at].is_live() && self.nodes[at].coming() else { continue }
     let st = self.nodes[at].flex.style_mut()
-    guard st.come_at() == t else { continue }
+    guard st.come_at() == cause else { continue }
     let mut p = at
     while p >= 0 && !feet.contains(p) {
       p = self.nodes[p].parent()
@@ -4045,7 +4116,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
       self.hand_at_end(st.come_ends())
     }
     self.marked()
-  }, None => break } } }
+  }
 }
 
 ///|

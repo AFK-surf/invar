@@ -1,0 +1,91 @@
+import "collections"
+
+fn flip_changed_case(was : Array[Int], ks : Array[Int]) -> Bool {
+  flip_order_changed(was, ks, flip_key_set(was), flip_key_set(ks))
+}
+
+test "FLIP compares common occurrences and filters the removed tail" {
+  debug_assert(!flip_changed_case([], []), "empty")
+  debug_assert(!flip_changed_case([], [1]), "addition")
+  debug_assert(!flip_changed_case([1], []), "removal")
+  debug_assert(!flip_changed_case([1, 2, 3], [2, 4, 3]), "stable survivors")
+  debug_assert(flip_changed_case([1, 2, 3], [3, 4, 2]), "reordered survivors")
+  debug_assert(!flip_changed_case([1, 1, 2], [3, 1, 1]), "equal repetitions")
+  debug_assert(flip_changed_case([1, 1], [1]), "missing repetition")
+  debug_assert(flip_changed_case([1], [1, 1]), "extra repetition")
+  debug_assert(flip_steady_left([1, 2], [2]), "strict subset")
+  debug_assert(!flip_steady_left([1, 2], [2, 3]), "replacement")
+  debug_assert(!flip_steady_left([1], [1, 2]), "superset")
+  debug_assert(flip_tail_removed([1, 2, 3, 4], [3, 1, 5]) == [2, 4], "skip retained tail keys")
+}
+
+test "pointer cycle holds only observations missing from a shorter pass" {
+  let t = Tree::new(fn(root : View) {
+    for _ in 0..<2 {
+      root.box(fn(n : View) {
+        n.width(20.0).height(20.0)
+        n.reacts(fn() { n.pointer_within() }, fn(_) { () })
+        n.reacts(fn() { n.bar_near(12.0) }, fn(_) { () })
+      })
+    }
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let seen : Array[PointerStill] = []
+  debug_assert(!t.pointer_cycle_seen(pointer_passes_check, seen), "first observation")
+  let a = seen[0]
+  debug_assert(a.within.length() == 2 && a.bars.length() == 2, "two observers")
+  seen.push(PointerStill::{ pass: a.pass, within: [a.within[0]], bars: [a.bars[0]] })
+  debug_assert(t.pointer_cycle_seen(pointer_passes_check + 2, seen), "repeat after shorter pass")
+  for i in 0..<2 {
+    let w = a.within[i].0
+    let b = a.bars[i].0
+    debug_assert(t.pointer_within_still(w.at, w.gen) == (i == 1), "within")
+    debug_assert(t.pointer_bar_still(b.at, b.gen) == (i == 1), "bar")
+  }
+  debug_assert(t.pointer_still_holds(), "unchanged geometry")
+  t.dispose()
+}
+
+test "shared departure returns from rest and flies back on close" {
+  let f = reopen_fixture(reopen_linear(200.0))
+  let t = f.tree
+  t.frame(400.0, 300.0, now=0.0)
+  f.open.set(true)
+  t.frame(400.0, 300.0, now=0.0)
+  t.frame(400.0, 300.0, now=300.0)
+  let at = collections::opt_unwrap(f.pic.v).at
+  debug_assert(t.departs_of(t.root()) == [at], "only the moving picture")
+  debug_assert(t.share_rest(at), "rest")
+  debug_assert(t.departs_of(t.root()).is_empty(), "resting")
+  t.shares_back_in(at)
+  debug_assert(t.departs_of(t.root()) == [at], "restored")
+  f.open.set(false)
+  t.frame(400.0, 300.0, now=300.0)
+  debug_assert(t.flight_ends_at("photo") == Some(500.0), "return flight")
+  t.frame(400.0, 300.0, now=550.0)
+  debug_assert(t.flights.is_empty(), "landed")
+  t.dispose()
+}
+
+test "carried list foot follows the matching resize through sparse slots" {
+  let t = Tree::new(fn(root : View) { root.width(100.0).height(100.0) })
+  t.frame(100.0, 100.0, now=0.0)
+  let at = t.root().id().at
+  let n = t.nodes[at]
+  n.set_coming(true)
+  let st = n.flex.style_mut()
+  st.come_mut().come_at = 10.0
+  let resized = t.motion_aux().feet_resized
+  t.list_feet.set(-1, at)
+  resized.set(-1, 10.0)
+  t.list_feet.set(at, at)
+  resized.set(at, 10.0)
+  t.list_feet.remove(-1)
+  resized.remove(-1)
+  let way = (150.0, fn(x : Double) { x })
+  t.feet_carried(at, 11.0, way)
+  debug_assert(t.come_ways_lead.is_empty(), "wrong cause")
+  t.feet_carried(at, 10.0, way)
+  debug_assert(st.come_ends() == 160.0, "matching way")
+  t.dispose()
+}
