@@ -9242,6 +9242,9 @@ static void main_bindings(void) {
 // The frame presented last, kept (in fbuf): its instances and its ground, drawn again as a native view's picture
 // changes (Android's Native.redraw), the app not asked.
 static int32_t kept_count;
+// The summary belongs to the kept buffer. Direct draws of other buffers have no summary.
+static uint32_t kept_scan_flags = ~0u;
+static uint32_t active_scan_flags = ~0u;
 static double kept_r, kept_g, kept_b;
 static void draw_kept(void);
 
@@ -9250,6 +9253,7 @@ static void canvas_shown(void);
 // Whether the frame kept draws a native view's picture into the canvas (Android's views, Linux's players): what it
 // shows changes under the same instances, so the frame is drawn whole.
 static int views_drawn_in(void) {
+  if (!(active_scan_flags & MB_SCAN_POS_TEX)) return 0;
   for (int32_t i = 0; i < kept_count; i++) {
     int tid = (int)fbuf[i * MB_INST + 20];
     if (tid <= MB_VIEW_TEX || tid > MB_LAYER_TEX) continue;
@@ -9387,6 +9391,7 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
 
 // GLES3 FBOs have Y=0 at the bottom, whereas callers supply top-down UV coordinates for kind == 4 / 17 layer samples.
 static void flip_layer_uvs(float *buf, int32_t count) {
+  if (!gl_layers_n) return;
   for (int32_t i = 0; i < count; i++) {
     size_t b = (size_t)i * MB_INST;
     int k = (int)(buf[b + 5] + 0.5f);
@@ -9419,8 +9424,8 @@ static void gl_present(const float *buf, int32_t count, double r, double g, doub
     fcap = n * 2;
     fbuf = (float *)realloc(fbuf, fcap * sizeof(float));
   }
-  count = mb_groups_floats(fbuf, buf, count);
-  flip_layer_uvs(fbuf, count);
+  count = mb_groups_floats_scan(fbuf, buf, count, 1, &kept_scan_flags);
+  if (kept_scan_flags & MB_SCAN_POS_TEX) flip_layer_uvs(fbuf, count);
   gl_present_kept(count, r, g, b);
 }
 
@@ -9482,13 +9487,15 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
     gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
     return 0;
   }
+  uint32_t layer_sf = 0;
   if (count > 0) {
-    count = mb_groups_floats(lf, inst, count);
-    flip_layer_uvs(lf, count);
+    count = mb_groups_floats_scan(lf, inst, count, 1, &layer_sf);
+    if (layer_sf & MB_SCAN_POS_TEX) flip_layer_uvs(lf, count);
   }
   float *kf = fbuf;
   size_t kc = fcap;
   int32_t kn = kept_count;
+  uint32_t saved_kept = kept_scan_flags, saved_active = active_scan_flags;
   double kr = kept_r, kg = kept_g, kb = kept_b;
   int kfw = fb_w, kfh = fb_h;
   double kw = cur_w, kh = cur_h, ks = cur_scale;
@@ -9496,6 +9503,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   fbuf = lf;
   fcap = need;
   kept_count = count;
+  kept_scan_flags = active_scan_flags = layer_sf;
   kept_r = kept_g = kept_b = 0.0;
   fb_w = pw;
   fb_h = ph;
@@ -9509,13 +9517,15 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   int whole_window = id >= MB_FRAME_SNAP_ID_MIN && id <= MB_FRAME_SNAP_ID_MAX && pw == kfw && ph == kfh &&
                      fabs(scale - ks) < 1e-3 && prev_ad_mode >= 0;
   ad_mode = whole_window ? 0 : -1;
-  if (whole_window) veil_assign(fbuf, count, ad_frame_serial);
+  if (whole_window && (layer_sf & MB_SCAN_VEIL)) veil_assign(fbuf, count, ad_frame_serial);
   draw_into(L->fb, 0);
   ad_mode = prev_ad_mode;
   over_other = prev_over;
   fbuf = kf;
   fcap = kc;
   kept_count = kn;
+  kept_scan_flags = saved_kept;
+  active_scan_flags = saved_active;
   kept_r = kr;
   kept_g = kg;
   kept_b = kb;
@@ -10141,7 +10151,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
 
 // The frame in fbuf (`count` instances as floats, its groups drawn out: gl_present's, or Android's made on the app's
 // thread and handed over) kept and drawn, as gl_present says.
-static void gl_present_drawn(int32_t count, double r, double g, double b, const int (*direct)[4], int direct_n,
+static void gl_present_drawn(double r, double g, double b, const int (*direct)[4], int direct_n,
                              void (*set_damage)(const int (*)[4], int));
 // Exact union area (in points^2) of dirty[0..n) clamped to [0, cw] x [0, ch], for MB_PARTS <= 8.
 static double gl_dirty_union_area(const double r[][4], int n, double cw, double ch) {
@@ -10900,14 +10910,16 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     sp_diag_record(MB_SP_BAD_RECT, 0x100u | (uint32_t)dirty_n, -1, surface_run.shown);
     return 0;
   }
-  for (int32_t i = 0; i < count; i++) {
-    const float *a = fbuf + (size_t)i * MB_INST;
-    int k = (int)(a[5] + 0.5f), tid = (int)a[20];
-    if (k == 12) continue;
-    if (k == 14 || k == 15 || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) {
-      uint32_t sub = ((uint32_t)(k & 0xff)) | (((uint32_t)(tid & 0xffffff)) << 8);
-      sp_diag_record(MB_SP_INST_KIND, sub, -1, surface_run.shown);
-      return 0;
+  if (active_scan_flags & (MB_SCAN_BLUR_LAYER | MB_SCAN_HOLE | MB_SCAN_POS_TEX)) {
+    for (int32_t i = 0; i < count; i++) {
+      const float *a = fbuf + (size_t)i * MB_INST;
+      int k = (int)(a[5] + 0.5f), tid = (int)a[20];
+      if (k == 12) continue;
+      if (k == 14 || k == 15 || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) {
+        uint32_t sub = ((uint32_t)(k & 0xff)) | (((uint32_t)(tid & 0xffffff)) << 8);
+        sp_diag_record(MB_SP_INST_KIND, sub, -1, surface_run.shown);
+        return 0;
+      }
     }
   }
   const double most = SURFACE_PART_MAX_AREA * cur_w * cur_h;
@@ -10920,7 +10932,9 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   double key[9] = {fb_w, fb_h, cur_scale, r, g, b, 0, 0, 0};
   MBGlassDamage scratch[MB_GLASS_GROUPS_MAX];
   sp_glass_fail_sub = 0;
-  if (!mb_glass_damage_plan_in(fbuf, count, cur, &cur_n, fb_w / cur_scale, fb_h / cur_scale, cur_scale,
+  // Even without glass the planner clips damage to the framebuffer.
+  int32_t scan_count = (active_scan_flags & MB_SCAN_GLASS) ? count : 0;
+  if (!mb_glass_damage_plan_in(fbuf, scan_count, cur, &cur_n, fb_w / cur_scale, fb_h / cur_scale, cur_scale,
                                active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX) ||
       cur_n <= 0) {
     uint32_t fail_sub = sp_glass_fail_sub;
@@ -11031,10 +11045,22 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   return n;
 }
 
+static void frame_donor_plan(int32_t count) {
+  if (!(active_scan_flags & MB_SCAN_GLASS)) {
+    donor_plan_ok = count > 0 && fbuf && !donor_force_off;
+    donor_elig_n = donor_delegated_count = donor_occ_scans = 0;
+    return;
+  }
+  compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
+                     (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
+}
+
 // `age` (NULL: no buffer of the surface's is known) as surface_part asks it; `set_damage` (NULL: none) told the parts a
 // frame drawn in part repairs before anything is drawn onto the surface (EGL_KHR_partial_update), never for one whole.
 static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void),
                                void (*set_damage)(const int (*)[4], int)) {
+  kept_count = count;
+  kept_scan_flags = active_scan_flags;
   int ahead_fg = !offscreen;
   if (ahead_fg) gl_progs_ahead_frame_begin();
   gs_frame_begin();
@@ -11052,9 +11078,8 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   }
   // (the bare words' slots in their place, and the frame's donors, once a frame: the damage closed over them below and
   // every pass drawing it, draw_into_rects, use the same)
-  veil_assign(fbuf, count, ad_frame_serial);
-  compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
-                     (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
+  if (active_scan_flags & MB_SCAN_VEIL) veil_assign(fbuf, count, ad_frame_serial);
+  frame_donor_plan(count);
   donor_plan_ready = 1;
   // A tiler keeps no canvas to shift. Redraw the entire scroll clip along with any other damage.
   int stretched = shift_stretched();
@@ -11104,7 +11129,8 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
     double stretch_h = height == fb_h && floor(cur_h * cur_scale + 0.5) != fb_h ? cur_h : 0.0;
     double key[9] = {fb_w, fb_h, cur_scale, r, g, b, over_other, stretch_w, stretch_h};
     int probe = !cut_on && vhp == height && vy0 == fb_h - height && !gl_adaptive_settling();
-    if (!mb_glass_damage_plan(fbuf, count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
+    int32_t scan_count = (active_scan_flags & MB_SCAN_GLASS) ? count : 0;
+    if (!mb_glass_damage_plan(fbuf, scan_count, dirty, &dirty_n, fb_w / cur_scale, fb_h / cur_scale,
                                                  cur_scale, active_donor_of(), probe ? damage_capture : NULL, key, NULL))
       dirty_whole = 1;
   }
@@ -11116,7 +11142,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
     shift_has = 0;
   }
   if (direct) whole = 0;
-  gl_present_drawn(count, r, g, b, (const int (*)[4])direct_parts, direct, set_damage);
+  gl_present_drawn(r, g, b, (const int (*)[4])direct_parts, direct, set_damage);
   gs_frame_end();
   damage_pins.mask = 0;
   donor_plan_ready = 0;
@@ -11161,7 +11187,10 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
 }
 
 static void gl_present_kept(int32_t count, double r, double g, double b) {
+  uint32_t saved = active_scan_flags;
+  active_scan_flags = kept_scan_flags;
   gl_present_surface(count, r, g, b, NULL, NULL);
+  active_scan_flags = saved;
 }
 
 // An inactive view's skipped draw still swaps. The view generation changes even if the same
@@ -11171,7 +11200,10 @@ static inline void gl_present_window_damage(int view_gen, int (*age)(void),
                                             void (*set_damage)(const int (*)[4], int)) {
   if (surface_run.last_view != view_gen) surface_forget();
   surface_run.last_view = view_gen;
+  uint32_t saved = active_scan_flags;
+  active_scan_flags = kept_scan_flags;
   gl_present_surface(kept_count, kept_r, kept_g, kept_b, view_gen ? age : NULL, view_gen ? set_damage : NULL);
+  active_scan_flags = saved;
 }
 static inline void gl_present_window(int view_gen, int (*age)(void)) { gl_present_window_damage(view_gen, age, NULL); }
 
@@ -11205,9 +11237,8 @@ static int gl_adaptive_step(void) { return gl_adaptive_step_window_damage(0, NUL
 
 // `direct_n` > 0: the frame drawn straight onto the surface only within `direct` (surface_part), the surface told of
 // them first (`set_damage`, NULL: not).
-static void gl_present_drawn(int32_t count, double r, double g, double b, const int (*direct)[4], int direct_n,
+static void gl_present_drawn(double r, double g, double b, const int (*direct)[4], int direct_n,
                              void (*set_damage)(const int (*)[4], int)) {
-  kept_count = count;
   kept_r = r;
   kept_g = g;
   kept_b = b;
@@ -11472,6 +11503,7 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
   float *kf = fbuf;
   size_t kc = fcap;
   int32_t kn = kept_count;
+  uint32_t saved_kept = kept_scan_flags, saved_active = active_scan_flags;
   double kr = kept_r, kg = kept_g, kb = kept_b;
   int kfw = fb_w, kfh = fb_h;
   double kw = cur_w, kh = cur_h, ks = cur_scale;
@@ -11481,6 +11513,7 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
   fbuf = malloc(fcap * sizeof(float));
   memcpy(fbuf, inst, n * sizeof(float));
   kept_count = count;
+  kept_scan_flags = active_scan_flags = ~0u;
   kept_r = r;
   kept_g = g;
   kept_b = b;
@@ -11497,6 +11530,8 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
   fbuf = kf;
   fcap = kc;
   kept_count = kn;
+  kept_scan_flags = saved_kept;
+  active_scan_flags = saved_active;
   kept_r = kr;
   kept_g = kg;
   kept_b = kb;
@@ -11524,7 +11559,10 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 static void draw_kept(void) {
   int ahead_fg = !offscreen;
   if (ahead_fg) gl_progs_ahead_frame_begin();
+  uint32_t saved = active_scan_flags;
+  active_scan_flags = kept_scan_flags;
   draw_into(target_fb, 0);
+  active_scan_flags = saved;
   if (!offscreen) canvas_invalidate();
   if (ahead_fg) gl_progs_ahead_frame_end();
 }
@@ -11721,10 +11759,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   int32_t pieces = count;
   while (pieces > 0 && (int)(fbuf[(pieces - 1) * MB_INST + 5] + 0.5f) == 12) pieces--;
   // (the frame's donors, worked out once a frame: gl_present_kept's, else now)
-  if (!donor_plan_ready) {
-    compute_donor_plan(fbuf, count, (float)(cur_w > 0.0 ? cur_w : fb_w / (cur_scale > 0.0 ? cur_scale : 1.0)),
-                       (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
-  }
+  if (!donor_plan_ready) frame_donor_plan(count);
   const int *donor_of = active_donor_of();
   // Pre-scan glass captures once a frame (all the rectangles drawn in, when in part) before binding target_fb: size
   // blur levels once, record group grabs for lookahead batching, and batch adaptive updates for blur-cache-hit liquid
@@ -11755,7 +11790,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   gl_pre_hit pre_hits[MB_GLASS_GROUPS_MAX];
   int pre_hits_n = 0;
   uint64_t pre_slots_gen = slots_gen;
-  if (pieces > 0) {
+  if (pieces > 0 && (active_scan_flags & MB_SCAN_GLASS)) {
     int max_w = 0, max_h = 0, all_max_w = 0, all_max_h = 0, scan_bound = 0, any_glass = 0, scan_bd = 0;
     for (int32_t s0 = floor_i > 0 ? floor_i : 0; s0 < pieces;) {
       int sk = (int)(fbuf[s0 * MB_INST + 5] + 0.5f);
@@ -11874,7 +11909,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // its own states first, those under the floor then kept, so glass after it captured anew takes none of them; never
   // the other way about: glass the floor hides takes no state of glass that shows, as the frame drawn with all of it
   // may where the hidden glass is shown from a kept capture and changed its side of grey)
-  if (!is_partial && floor_i > 0) {
+  if (!is_partial && floor_i > 0 && (active_scan_flags & (MB_SCAN_GLASS | MB_SCAN_VEIL))) {
     float dep[4];
     floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, dep);
     floor_bury(fbuf, floor_i, count, dep, 1, donor_of);
@@ -11935,7 +11970,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   // (parts that meet only along an end of one of them, a scroll bar's strip and the bands it reaches into, cut so as
   // to meet none: rects_part_disjoint)
   int sync = is_partial && n_rects > 1 && n_rects <= MB_PARTS && !rects_sync_off;
-  for (int32_t i = 0; sync && i < pieces; i++) {
+  for (int32_t i = 0; sync && (active_scan_flags & MB_SCAN_BLUR_LAYER) && i < pieces; i++) {
     int k = (int)(fbuf[(size_t)i * MB_INST + 5] + 0.5f);
     if (k == 14 || k == 15) sync = 0;
   }
@@ -11981,7 +12016,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       }
       floor_i = pieces > 0 ? main_floor_of(fbuf, pieces, pdep, donor_of) : -1;
       floor_fold = floor_i >= red_start && !over_other && floor_clears(fbuf + (size_t)floor_i * MB_INST);
-      floor_bury(fbuf, floor_i, count, pdep, 0, donor_of);
+      if (active_scan_flags & (MB_SCAN_GLASS | MB_SCAN_VEIL))
+        floor_bury(fbuf, floor_i, count, pdep, 0, donor_of);
       // (the ground a rect: the UI program's; without it, cleared to the ground within the app's part of the surface,
       // the rect's pass not drawn: what canvas_shift_blit left out for it never shown as it was)
       if (!use_prog(MB_PROG_UI)) {
@@ -12054,9 +12090,14 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     int la_hits_n = 0;
     donor_slot_mask = 0;
     lookahead_slot_mask = 0;
+    unsigned rect_u_gen = prog_gen - 1;
+    GLuint tex1_now = 0;
     while (start < pieces) {
       int tid = (int)fbuf[start * MB_INST + 20];
       int kind = (int)(fbuf[start * MB_INST + 5] + 0.5f);
+      // Only carry a binding across ordinary runs. Captures, lenses, layers and
+      // external picture callbacks may all change texture units, even on a skipped run.
+      if (tid < 0 || tid > MB_STREAM_TEX || mb_glass_binding_boundary(kind)) tex1_now = 0;
       if (mb_glass_binding_boundary(kind)) bound = 0;
       if (kind == 14) {
         if (bdepth >= MB_BLUR_LAYERS) {
@@ -12472,6 +12513,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready(allow_fast_compile);
       // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
       int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
+      int has_band = kind == 0 || kind == 2;
       int32_t end = start + 1;
       while (end < pieces && (int)fbuf[end * MB_INST + 20] == tid) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
@@ -12480,6 +12522,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
             is_simple_rect(fbuf, end) != fast_rect) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
+        if (k == 0 || k == 2) has_band = 1;
         end++;
       }
       if (tid < 0) {
@@ -12622,16 +12665,22 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               prog_cur = NULL;
               gl_use(prog_rect);
             }
-            glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
-            glUniform1f(ur_scale, (float)cur_scale);
-            glUniform1f(ur_top, (float)(vy0 + vhp));
-            glUniform2f(ur_fc, cur_fcx, cur_fcy);
+            if (rect_u_gen != prog_gen) {
+              rect_u_gen = prog_gen;
+              glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
+              glUniform1f(ur_scale, (float)cur_scale);
+              glUniform1f(ur_top, (float)(vy0 + vhp));
+              glUniform2f(ur_fc, cur_fcx, cur_fcy);
+            }
           } else if (!use_prog(grp)) {
             goto restore_donor;
           }
           if (is_view) view_parts_in(tid, start, end);
-          glActiveTexture(GL_TEXTURE1);
-          glBindTexture(GL_TEXTURE_2D, t);
+          if (tex1_now != t) {
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, t);
+            tex1_now = t;
+          }
           if (!fast_rect) set_img_mips(tid ? image_mips(tid) : 1);
 #ifdef MB_VIEWS_UNDER
           // (a view under the surface: its picture a white texel, so what kind 9 draws is how much of each pixel it
@@ -12641,7 +12690,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (under) glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 #endif
           if (!cut_on || (is_view && !sync)) {
-            if (tid == 0) draw_banded(start, end, count, allow_fast_compile);
+            if (tid == 0 && has_band) draw_banded(start, end, count, allow_fast_compile);
             else draw_run(start, end - start);
           } else if (is_view) {
             for (int ri = 0; ri < parts_n; ri++) {
@@ -12666,7 +12715,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
                 }
                 j++;
               }
-              if (tid == 0) draw_banded(a0, hi, count, allow_fast_compile);
+              if (tid == 0 && has_band) draw_banded(a0, hi, count, allow_fast_compile);
               else draw_run(a0, hi - a0);
               cur = j + 1;
             }
@@ -12682,6 +12731,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glActiveTexture(GL_TEXTURE2);
             glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
             prog_gen++;
+            tex1_now = 0;
           }
         }
       }

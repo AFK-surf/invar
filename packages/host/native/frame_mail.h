@@ -44,6 +44,7 @@ typedef struct {
   float *f;
   size_t cap;
   int32_t count;
+  uint32_t scan_flags;
   double r, g, b, w, h, scale;
   said_parts said;
   int has;
@@ -215,6 +216,7 @@ static float *fm_present(size_t need, int32_t count, double r, double g, double 
     fm_made.f = fm_pool_take(need, &fm_made.cap);
   }
   fm_made.count = count;
+  fm_made.scan_flags = ~0u;
   fm_made.r = r;
   fm_made.g = g;
   fm_made.b = b;
@@ -314,8 +316,9 @@ static void fm_keep(handed_frame *got, int shown) {
   fbuf = got->f;
   fcap = got->cap;
   kept_count = got->count;
+  kept_scan_flags = got->scan_flags;
   // (its layers' pictures sampled the right way up, as gl_present turns them on one thread: each frame taken once)
-  flip_layer_uvs(fbuf, kept_count);
+  if (kept_scan_flags & MB_SCAN_POS_TEX) flip_layer_uvs(fbuf, kept_count);
   kept_r = got->r;
   kept_g = got->g;
   kept_b = got->b;

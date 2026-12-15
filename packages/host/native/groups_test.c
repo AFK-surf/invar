@@ -678,6 +678,16 @@ static void test_scan(void) {
   head_at(f, 0, 0, 8, 0, 5);
   poison(f + N, 4);
   CHECK(scan_same(f, 5) == 0);
+  // Both ends survive a clip that culls ordinary geometry, even inside a nested group.
+  for (int kind = 14; kind <= 15; kind++) {
+    inst_at(g, 1, 2, kind);
+    CHECK(mb_inst_scan_flags(g) == MB_SCAN_BLUR_LAYER);
+    mb_host_group_set(7, g, m, 2);
+    f[16] = 0, f[17] = 2000, f[18] = 100, f[19] = 3000;
+    CHECK(scan_same(f, 5) == MB_SCAN_BLUR_LAYER);
+  }
+  head_at(f, 0, 0, 8, 0, 5);
+  inst_at(g, 1, 2, 0);
   // (the row given glass and a hole after the list was set: found, the list's own flags none)
   flag_glass(g);
   g[N + 5] = 9;
@@ -775,7 +785,7 @@ static void rnd_clip(float *c) {
 }
 
 static void rnd_inst(float *e, int max_id) {
-  static const float kinds[] = {0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 13, 13};
+  static const float kinds[] = {0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 13, 13};
   float kind = kinds[rnd(sizeof kinds / sizeof kinds[0])];
   if (kind == 13) {
     head_at(e, rndf(-100, 100), rndf(-300, 300), 1 + (int)rnd((uint32_t)max_id + 1), (int)rnd(4) - (rnd(8) == 0),
@@ -840,7 +850,7 @@ static void test_scan_random(void) {
     plain += sf == 0;
   }
   // (each flag found, frames with none and with some)
-  CHECK(seen == (MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_AD | MB_SCAN_VEIL | MB_SCAN_HOLE));
+  CHECK(seen == (MB_SCAN_GLASS | MB_SCAN_POS_TEX | MB_SCAN_AD | MB_SCAN_VEIL | MB_SCAN_HOLE | MB_SCAN_BLUR_LAYER));
   CHECK(flagged > 100 && plain > 100);
   printf("scan random: %d frames flagged, %d none\n", flagged, plain);
   forget();

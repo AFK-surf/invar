@@ -134,6 +134,7 @@ typedef struct {
   float *fbuf;
   size_t fcap;
   int32_t kept_count;
+  uint32_t kept_scan_flags;
   int kept_presented;
   double kept_r, kept_g, kept_b;
   GLuint ad_tex[2], ad_fb[2];
@@ -169,6 +170,7 @@ static void render_take(RenderWin *w) {
   w->shift_dx_px = shift_dx_px, w->shift_dy_px = shift_dy_px;
   w->pictures_missing = pictures_missing;
   w->fbuf = fbuf, w->fcap = fcap;
+  w->kept_scan_flags = kept_scan_flags;
   w->kept_count = kept_count, w->kept_presented = kept_presented, w->kept_r = kept_r, w->kept_g = kept_g, w->kept_b = kept_b;
   memcpy(w->ad_tex, ad_tex, sizeof ad_tex);
   memcpy(w->ad_fb, ad_fb, sizeof ad_fb);
@@ -188,6 +190,7 @@ static void render_put(const RenderWin *w) {
   shift_dx_px = w->shift_dx_px, shift_dy_px = w->shift_dy_px;
   pictures_missing = w->pictures_missing;
   fbuf = w->fbuf, fcap = w->fcap;
+  kept_scan_flags = w->fbuf ? w->kept_scan_flags : ~0u;
   kept_count = w->kept_count, kept_presented = w->kept_presented, kept_r = w->kept_r, kept_g = w->kept_g, kept_b = w->kept_b;
   memcpy(ad_tex, w->ad_tex, sizeof ad_tex);
   memcpy(ad_fb, w->ad_fb, sizeof ad_fb);
