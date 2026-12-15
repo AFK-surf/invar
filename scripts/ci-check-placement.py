@@ -30,6 +30,11 @@ ROOT = Path(__file__).resolve().parent.parent
 CLI = "scripts/test-invar-cli.sh"
 # check -> pattern of the command that runs it
 COMMANDS = {
+    "bake_win_shaders": re.compile(r"\bbake_win_shaders\.exe\b", re.I),
+    "win-run-host": re.compile(r"scripts/ci-win-run\.ps1\s+-Suite\s+host\b", re.I),
+    "win-build-host": re.compile(r"scripts/ci-win-build\.ps1\s+-Suite\s+host\b", re.I),
+    "win-run-shaders": re.compile(r"scripts/ci-win-run\.ps1\s+-Suite\s+shaders\b", re.I),
+    "win-build-shaders": re.compile(r"scripts/ci-win-build\.ps1\s+-Suite\s+shaders\b", re.I),
     "web-check": re.compile(r"scripts/invar web check\b"),
     "site-e2e": re.compile(r"website/run_e2e\.sh\b"),
     "reactive-audit": re.compile(r"scripts/test-reactive-audit\.sh\b"),
@@ -51,6 +56,11 @@ COMMANDS = {
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
 }
 EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
+    "win-build-shaders": "win-shaders.yml:win-shaders",
+    "win-run-shaders": "win-shaders.yml:win-shaders",
+    "win-build-host": "win-shaders.yml:win-host-tests",
+    "win-run-host": "win-shaders.yml:win-host-tests",
+    "bake_win_shaders": "win-shaders.yml:win-shaders",
     "web-check": "ci.yml:linux-web-android",
     "site-e2e": "ci.yml:linux-web-android",
     "reactive-audit": "ci.yml:linux-web-android",
@@ -286,6 +296,11 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             suffix = f" #{i + 1}" if want_n > 1 else ""
             cases.append((f"the {moved}{suffix} call removed", {**workflows, wf: workflows[wf].replace(line + "\n", "", 1)}))
             cases.append((f"the {moved}{suffix} call twice", {**workflows, wf: workflows[wf].replace(line + "\n", line + "\n" + line + "\n", 1)}))
+            if wf == "win-shaders.yml" and want_n == 1:
+                other = "win-shaders" if want == f"{wf}:win-host-tests" else "win-host-tests"
+                marker = f"  {other}:\n"
+                broken = workflows[wf].replace(line + "\n", "", 1).replace(marker, marker + line + "\n", 1)
+                cases.append((f"{moved} misplaced in {other}", {**workflows, wf: broken}))
     ci_text = workflows.get("ci.yml", "")
     # Mutate each job independently even when the two shell blocks are identical.
     for job_name in ("macos-arm64", "macos-cas-seed"):

@@ -1,11 +1,13 @@
 # The Windows GUI EXE and cdylib DLL entry-point contracts (no mainCRTStartup forced onto a DLL), run by
 # win-shaders.yml beside the unit tests (it needs only the MSVC developer environment and LLVM on PATH).
+param([string]$BuildDir = 'build_win_host')
+
 $ErrorActionPreference = 'Stop'
 $toml = (Get-Content packages/host/pion.toml | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
 if ($toml -match '-mwindows' -or $toml -match 'mainCRTStartup') {
   throw "packages/host/pion.toml must not force -mwindows / mainCRTStartup onto Windows cdylibs"
 }
-$tmp = Join-Path (Get-Location).Path "build_win_shaders\pe_entry_check"
+$tmp = Join-Path (Get-Location).Path "$BuildDir\pe_entry_check"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 @"
 #include <windows.h>
