@@ -23,7 +23,7 @@ static int failed;
 
 static const char *FIXTURE = "packages/host/tests/fixtures/update_delta_tree.sfdelta";
 // make-delta's output for the tree below (publish_test.pion's FIXTURE_DELTA_SHA256).
-static const char *FIXTURE_SHA256 = "965912fb289cda8887d17a9a1d1b37f35279a84b44167ded450990c4894c16a3";
+static const char *FIXTURE_SHA256 = "23241b174049bfad5c0afffa2ed00de1197127d2c3c09998d9c9bf241918ee24";
 
 typedef struct {
   unsigned char *p;

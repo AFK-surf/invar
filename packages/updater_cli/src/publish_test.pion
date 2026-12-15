@@ -13,7 +13,7 @@ let SEED_HEX : String = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac0
 let PUB_HEX : String = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
 
 // SHA-256 of `packages/host/tests/fixtures/update_delta_tree.sfdelta`: `make-delta` of the fixture tree below.
-let FIXTURE_DELTA_SHA256 : String = "965912fb289cda8887d17a9a1d1b37f35279a84b44167ded450990c4894c16a3"
+let FIXTURE_DELTA_SHA256 : String = "23241b174049bfad5c0afffa2ed00de1197127d2c3c09998d9c9bf241918ee24"
 
 // The bytes `update_delta_test.c`'s `lcg_bytes` makes: x = x * 1103515245 + 12345 (mod 2^32), byte (x >> 16) & 0xFF.
 fn lcg_bytes(seed : Int64, n : Int) -> Bytes {
@@ -148,6 +148,111 @@ test "make-delta single-file mode makes a delta of no files" {
   match updater_pkg::apply_delta_bytes(old, delta) {
     Ok(made) => debug_assert(made == fixture_new(), "applies back")
     Err(e) => debug_assert(false, "applies: " + e.to_string())
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
+// The raw lengths of a delta's DEFLATE chunks, read past its header (68 bytes and a length-prefixed name per file).
+fn delta_chunk_raw_lens(delta : Bytes, files : Array[String]) -> Array[Int] {
+  let mut at = 68
+  for i in 0..<files.length() {
+    at = at + 2 + files[i].to_bytes().length()
+  }
+  let u32 = fn(p : Int) -> Int {
+    (delta[p].to_int() & 0xFF) | ((delta[p + 1].to_int() & 0xFF) << 8) | ((delta[p + 2].to_int() & 0xFF) << 16) |
+    ((delta[p + 3].to_int() & 0xFF) << 24)
+  }
+  let out : Array[Int] = []
+  while at + 8 <= delta.length() {
+    let raw = u32(at)
+    let packed = u32(at + 4)
+    if raw == 0 && packed == 0 {
+      break
+    }
+    out.push(raw)
+    at = at + 8 + packed
+  }
+  out
+}
+
+test "make-delta hands --old-dir file sizes to the encoder and cuts 1 MiB chunks by default" {
+  let root = make_temp_root("delta-whole")
+  let old_dir = join_path(root, "old")
+  // A large file the release edits in one place, and small files it keeps byte for byte but lays out in the reverse
+  // order: no 256-byte block of the old blob is found again across their seams, so only the whole-file pass, which
+  // needs each file's size, finds them.
+  let big = lcg_bytes(11L, 1310720)
+  let files = ["big.bin"]
+  let tree : Array[(String, Bytes)] = [("big.bin", big)]
+  let parts : Array[Bytes] = [big]
+  let sizes = [big.length().to_int64()]
+  for k in 0..<24 {
+    let name = "s/" + (k + 10).to_string() + ".bin"
+    let b = lcg_bytes(100L + k.to_int64(), 300 + 7 * k)
+    files.push(name)
+    tree.push((name, b))
+    parts.push(b)
+    sizes.push(b.length().to_int64())
+  }
+  write_tree(old_dir, tree)
+  let big2 = lcg_bytes(11L, 1310720)
+  for i in 600000..<600064 {
+    big2[i] = ((big2[i].to_int() & 0xFF) ^ 0x3C).to_byte()
+  }
+  let new_parts : Array[Bytes] = [big2]
+  for k in 0..<24 {
+    new_parts.push(parts[24 - k])
+  }
+  let new_data = cat(new_parts)
+  let new_file = join_path(root, "new.bin")
+  debug_assert(updater_sys::write_file_atomic(new_file, new_data), "wrote new")
+  let old = cat(parts)
+  let encode = fn(file_sizes : Array[Int64], chunk : Int) -> Bytes {
+    match updater_pkg::encode_delta_bytes(old, new_data, files=files, file_sizes=file_sizes, chunk_size=chunk) {
+      Ok(d) => d
+      Err(e) => {
+        debug_assert(false, "encodes: " + e.to_string())
+        Bytes::new(0)
+      }
+    }
+  }
+
+  let out = join_path(root, "default.sfdelta")
+  debug_assert(cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out]) == 0, "make-delta exits 0")
+  let delta = updater_sys::read_file_bytes(out).unwrap_or(Bytes::new(0))
+  debug_assert(delta == encode(sizes, updater_pkg::DELTA_CHUNK), "the CLI passes each file's size and DELTA_CHUNK")
+  debug_assert(delta != encode([], updater_pkg::DELTA_CHUNK), "with the sizes the encoder matches whole files first")
+  let lens = delta_chunk_raw_lens(delta, files)
+  debug_assert(lens.length() >= 2 && lens[0] == updater_pkg::DELTA_CHUNK, "default chunks are 1 MiB: " + lens.length().to_string() + " chunks")
+  match updater_pkg::apply_delta_bytes(old, delta, expected_made_size=new_data.length().to_int64(), expected_made_sha256=crypto::sha256_hex(new_data)) {
+    Ok(made) => debug_assert(made == new_data, "applies back byte for byte")
+    Err(e) => debug_assert(false, "applies: " + e.to_string())
+  }
+
+  // An explicit --chunk-size still wins.
+  let out64 = join_path(root, "small.sfdelta")
+  debug_assert(
+    cmd_make_delta(["--old-dir", old_dir, "--new-file", new_file, "--out", out64, "--chunk-size", "65536"]) == 0,
+    "make-delta --chunk-size 65536 exits 0",
+  )
+  let d64 = updater_sys::read_file_bytes(out64).unwrap_or(Bytes::new(0))
+  debug_assert(d64 == encode(sizes, updater_pkg::DEFAULT_DELTA_CHUNK), "explicit chunk size reaches the encoder")
+  let lens64 = delta_chunk_raw_lens(d64, files)
+  debug_assert(lens64.length() > lens.length() && lens64[0] == 65536, "64 KiB chunks: " + lens64.length().to_string() + " chunks")
+  match updater_pkg::apply_delta_bytes(old, d64, expected_made_sha256=crypto::sha256_hex(new_data)) {
+    Ok(made) => debug_assert(made == new_data, "64 KiB delta applies back")
+    Err(e) => debug_assert(false, "64 KiB applies: " + e.to_string())
+  }
+
+  // make_delta_bytes alone keeps the same defaults, and a single blob (as --old-file) passes no sizes.
+  let out_fn = join_path(root, "fn.sfdelta")
+  match make_delta_bytes(old, new_data, files, out_fn, file_sizes=sizes) {
+    Ok(m) => debug_assert(m.delta_size == delta.length().to_int64(), "make_delta_bytes defaults to DELTA_CHUNK")
+    Err(e) => debug_assert(false, "make_delta_bytes: " + e)
+  }
+  match make_delta_bytes(old, new_data, files, out_fn, file_sizes=[1L, 2L, 3L]) {
+    Ok(_) => debug_assert(false, "sizes that do not add up are refused")
+    Err(_) => ()
   }
   let _ = updater_sys::rm_rf(root)
 }
