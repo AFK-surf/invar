@@ -7,8 +7,12 @@
 //   3. a clip's player is let go with its card: while the clips' bytes are held back, the window resized across both
 //      breakpoints (the bento made again each time) keeps no more <video> than the cards showing;
 //   4. with reduced motion the bento shows its posters and asks for no clip at all;
-//   5. a runtime module that does not load fails into the page (its error shown, a Reload), not a stuck bar.
-//   node website/e2e/check_site.mjs <dist dir>
+//   5. a runtime module that does not load fails into the page (its error shown, a Reload), not a stuck bar;
+//   6. a browser without WebAssembly says so (its error shown, a Reload), not a stuck bar.
+// The steps fall in two halves that share nothing but the dist, each run in a browser of its own: `a` (1-2 and the
+// phone's first screen) and `b` (3-6). `website/run_e2e.sh` runs the two as two processes at once; with neither named,
+// one browser runs both, one after the other.
+//   node website/e2e/check_site.mjs <dist dir> [a|b]
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -16,11 +20,19 @@ import { openBrowser, sleep } from './cdp.mjs';
 
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
-  console.error('usage: node website/e2e/check_site.mjs <site dist>');
+  console.error('usage: node website/e2e/check_site.mjs <site dist> [a|b]');
   process.exit(2);
 }
+const part = process.argv[3] || 'all';
+if (!['a', 'b', 'all'].includes(part)) {
+  console.error(`usage: node website/e2e/check_site.mjs <site dist> [a|b] (not ${part})`);
+  process.exit(2);
+}
+// (each step's time since the start, in the log: what a slow run spent where)
+const T0 = Date.now();
+const mark = (what) => console.log(`[site${part === 'all' ? '' : `-${part}`} +${((Date.now() - T0) / 1000).toFixed(1)}s] ${what}`);
 const { origin, send, next, on, evaluate, fail, pass } = await openBrowser({
-  dist, name: 'site', timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || 120000),
+  dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || 120000),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
 });
@@ -158,79 +170,108 @@ await send('Network.setCacheDisabled', { cacheDisabled: true });
 await send('Fetch.enable', { patterns: [{ urlPattern: '*.mp4' }, { urlPattern: '*.mjs' }] });
 
 // 1-2. desktop: first screen, the language, the bento near
-const desk = await firstScreen(1440, 900, false);
-await click(1192, 33); // "中文": its button spans 1165..1219 (y 15..51) at 1440 wide, in the language island at 1440 wide (its own island, 8 points left of GitHub; site_test pins the bar)
-await sleep(900);
-const zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
-if (zh === desk.shot) fail('a click on the language switch changed nothing');
-await wheel(3);
-// (the playing player kept as it is seen playing: a soft decoder can pause it at a buffer or loop edge a round trip
-// later, so it is not looked for again)
-let played = await until(() => evaluate('(() => { const v = [...document.querySelectorAll("video")].find((v) => !v.paused && v.currentTime > 0); if (v) { window.__broken = v; return true; } return false })()'), 30000);
-if (!askedFor('invar-arc-light')) fail('the bento\'s pictures were not asked for as it came near');
-if (!asked.some((r) => r.endsWith('.mp4'))) fail('no clip was fetched as the bento came near');
-if (!played) fail('no clip played in its card');
-// a player that fails mid-play (a decode error): its hole taken down, the poster under it showing again
-if (played) {
-  await evaluate('(() => { window.__broken.dispatchEvent(new Event("error")); return true })()');
-  if (!await until(() => evaluate('(() => { const c = window.__broken.parentElement; return getComputedStyle(c).display === "none" })()'), 10000)) fail('a clip that failed mid-play left its hole on the page');
+async function desktopAndLanguage() {
+  const desk = await firstScreen(1440, 900, false);
+  mark('1. the desktop\'s first screen');
+  await click(1192, 33); // "中文": its button spans 1165..1219 (y 15..51) at 1440 wide, in the language island at 1440 wide (its own island, 8 points left of GitHub; site_test pins the bar)
+  await sleep(900);
+  const zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
+  if (zh === desk.shot) fail('a click on the language switch changed nothing');
+  await wheel(3);
+  // (the playing player kept as it is seen playing: a soft decoder can pause it at a buffer or loop edge a round trip
+  // later, so it is not looked for again)
+  let played = await until(() => evaluate('(() => { const v = [...document.querySelectorAll("video")].find((v) => !v.paused && v.currentTime > 0); if (v) { window.__broken = v; return true; } return false })()'), 30000);
+  if (!askedFor('invar-arc-light')) fail('the bento\'s pictures were not asked for as it came near');
+  if (!asked.some((r) => r.endsWith('.mp4'))) fail('no clip was fetched as the bento came near');
+  if (!played) fail('no clip played in its card');
+  mark('2. a clip played near');
+  // a player that fails mid-play (a decode error): its hole taken down, the poster under it showing again
+  if (played) {
+    await evaluate('(() => { window.__broken.dispatchEvent(new Event("error")); return true })()');
+    if (!await until(() => evaluate('(() => { const c = window.__broken.parentElement; return getComputedStyle(c).display === "none" })()'), 10000)) fail('a clip that failed mid-play left its hole on the page');
+  }
+  await wheel(3);
+  if (!await until(async () => askedFor('pinshot-markup-zh'), 30000)) fail('in Chinese the bento did not ask for its Chinese picture (pinshot-markup-zh)');
+  if (askedFor('pinshot-markup-en')) fail('in Chinese the bento asked for its English picture');
+  if (await evaluate('window.__fatal')) fail('invar:fatal on the desktop page');
+  mark('1-2. desktop, the language, the bento near');
+  return `first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours), 0 bento media before scrolling, Chinese pictures in Chinese, a playing clip once near, the stage's scene lit`;
 }
-await wheel(3);
-if (!await until(async () => askedFor('pinshot-markup-zh'), 30000)) fail('in Chinese the bento did not ask for its Chinese picture (pinshot-markup-zh)');
-if (askedFor('pinshot-markup-en')) fail('in Chinese the bento asked for its English picture');
-if (await evaluate('window.__fatal')) fail('invar:fatal on the desktop page');
 
-// 3. players let go with their cards: the clips' bytes held back, the bento made again at three widths, twice
-hold = /\.mp4$/;
-await start('?at=apps');
-if (!await until(async () => held.length > 0, 30000)) fail('no clip request was held back: the players were never made');
-const before = await evaluate('document.querySelectorAll("video").length');
-if (before < 1) fail('no player was made for the clips held back');
-for (let round = 0; round < 2; round++) {
-  for (const [w, mobile] of [[800, false], [400, true], [1440, false]]) { await size(w, 900, mobile); await sleep(500); }
-}
-// (the last remake's frames may come slowly on a software GPU: its count waited for, not read at once)
-const count = () => evaluate('document.querySelectorAll("video").length');
-await until(async () => { const n = await count(); return n >= 1 && n <= 2; }, 15000);
-const videos = await count();
-if (videos < 1 || videos > 2) fail(`players outlived their cards (or none was left): ${videos} <video> after the bento was made again 6 times (2 cards show clips; ${before} before)`);
-hold = null;
-for (const id of held.splice(0)) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
+// 3-6. the players, reduced motion, and the two ways the start fails
+async function playersAndFailures() {
+  // (the desktop's size, as part a leaves it when one browser runs both)
+  await size(1440, 900, false);
 
-// 4. reduced motion: posters, no clip
-await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-await size(1440, 900, false);
-await start('?at=apps&reduced=1');
-// (a slow software GPU makes the page's parts a frame at a time: the bento's first row waited for, then its second
-// scrolled in and waited for, however long that takes)
-if (!await until(async () => askedFor('screenreplay-clips-en'), 30000)) fail('with reduced motion the ScreenReplay poster was not shown');
-await wheel(2, 300);
-if (!await until(async () => askedFor('kitebar-poster'), 30000)) fail('with reduced motion the Kitebar poster was not shown');
-await sleep(800);
-if (asked.some((r) => r.endsWith('.mp4'))) fail(`with reduced motion a clip was fetched: ${asked.filter((r) => r.endsWith('.mp4')).join(', ')}`);
-await send('Emulation.setEmulatedMedia', { features: [] });
+  // 3. players let go with their cards: the clips' bytes held back, the bento made again at three widths, twice
+  hold = /\.mp4$/;
+  await start('?at=apps');
+  if (!await until(async () => held.length > 0, 30000)) fail('no clip request was held back: the players were never made');
+  const before = await evaluate('document.querySelectorAll("video").length');
+  if (before < 1) fail('no player was made for the clips held back');
+  for (let round = 0; round < 2; round++) {
+    for (const [w, mobile] of [[800, false], [400, true], [1440, false]]) { await size(w, 900, mobile); await sleep(500); }
+  }
+  // (the last remake's frames may come slowly on a software GPU: its count waited for, not read at once)
+  const count = () => evaluate('document.querySelectorAll("video").length');
+  await until(async () => { const n = await count(); return n >= 1 && n <= 2; }, 15000);
+  const videos = await count();
+  if (videos < 1 || videos > 2) fail(`players outlived their cards (or none was left): ${videos} <video> after the bento was made again 6 times (2 cards show clips; ${before} before)`);
+  hold = null;
+  for (const id of held.splice(0)) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
 
-// 5. a runtime module that does not load: its error and a Reload, not a stuck bar
-refuse = /^pion_host_bridge\.[0-9a-f]{8}\.mjs$/;
-await leave();
-asked = [];
-await send('Page.navigate', { url: `${origin}/index.html?broken=1` });
-const shown = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");
+  mark('3. players let go with their cards');
+
+  // 4. reduced motion: posters, no clip
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await size(1440, 900, false);
+  await start('?at=apps&reduced=1');
+  // (a slow software GPU makes the page's parts a frame at a time: the bento's first row waited for, then its second
+  // scrolled in and waited for, however long that takes)
+  if (!await until(async () => askedFor('screenreplay-clips-en'), 30000)) fail('with reduced motion the ScreenReplay poster was not shown');
+  await wheel(2, 300);
+  if (!await until(async () => askedFor('kitebar-poster'), 30000)) fail('with reduced motion the Kitebar poster was not shown');
+  await sleep(800);
+  if (asked.some((r) => r.endsWith('.mp4'))) fail(`with reduced motion a clip was fetched: ${asked.filter((r) => r.endsWith('.mp4')).join(', ')}`);
+  await send('Emulation.setEmulatedMedia', { features: [] });
+
+  mark('4. reduced motion');
+
+  // 5. a runtime module that does not load: its error and a Reload, not a stuck bar
+  refuse = /^pion_host_bridge\.[0-9a-f]{8}\.mjs$/;
+  await leave();
+  asked = [];
+  await send('Page.navigate', { url: `${origin}/index.html?broken=1` });
+  const shown = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");
   return !!(b && b.classList.contains("err") && e && e.textContent.trim().length > 10 && r && getComputedStyle(r).display !== "none"); })()`), 10000);
-if (!shown) fail('a runtime module that did not load left no error and no Reload on the page');
-refuse = null;
+  if (!shown) fail('a runtime module that did not load left no error and no Reload on the page');
+  refuse = null;
 
-// 6. no WebAssembly in the browser: said, with a Reload, not a stuck bar
-const noWasm = await send('Page.addScriptToEvaluateOnNewDocument', { source: 'try { Object.defineProperty(window, "WebAssembly", { value: undefined, configurable: true }) } catch (e) {}' });
-await leave();
-asked = [];
-await send('Page.navigate', { url: `${origin}/index.html?nowasm=1` });
-const shownNoWasm = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");
+  mark('5. a module that does not load');
+
+  // 6. no WebAssembly in the browser: said, with a Reload, not a stuck bar
+  const noWasm = await send('Page.addScriptToEvaluateOnNewDocument', { source: 'try { Object.defineProperty(window, "WebAssembly", { value: undefined, configurable: true }) } catch (e) {}' });
+  await leave();
+  asked = [];
+  await send('Page.navigate', { url: `${origin}/index.html?nowasm=1` });
+  const shownNoWasm = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");
   return !!(b && b.classList.contains("err") && e && /WebAssembly/.test(e.textContent) && r && getComputedStyle(r).display !== "none"); })()`), 10000);
-await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noWasm.identifier });
-if (!shownNoWasm) fail('a browser without WebAssembly left no error and no Reload on the page');
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noWasm.identifier });
+  if (!shownNoWasm) fail('a browser without WebAssembly left no error and no Reload on the page');
+  mark('6. no WebAssembly');
+  return `${videos} <video> after 6 remakes, posters and no clip under reduced motion, a failed module and a browser without WebAssembly shown with a Reload`;
+}
 
-// the phone's first screen last (a clean load)
-const phone = await firstScreen(375, 812, true);
-if (await evaluate('window.__fatal')) fail('invar:fatal on the phone page');
-pass(`site in a browser: first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours) and ${phone.perf.navToFirstFrameMs} ms (375x812), 0 bento media before scrolling, Chinese pictures in Chinese, a playing clip once near, ${videos} <video> after 6 remakes, posters and no clip under reduced motion, a failed module and a browser without WebAssembly shown with a Reload, the stage's scene lit`);
+// the phone's first screen (a clean load)
+async function phoneScreen() {
+  const phone = await firstScreen(375, 812, true);
+  if (await evaluate('window.__fatal')) fail('invar:fatal on the phone page');
+  mark('7. the phone\'s first screen');
+  return `first frame ${phone.perf.navToFirstFrameMs} ms (375x812)`;
+}
+
+const said = [];
+if (part !== 'b') said.push(await desktopAndLanguage());
+if (part !== 'a') said.push(await playersAndFailures());
+if (part !== 'b') said.push(await phoneScreen());
+pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);

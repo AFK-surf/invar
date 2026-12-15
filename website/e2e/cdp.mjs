@@ -79,6 +79,8 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
   timer = setTimeout(() => fail(`timed out\n${stderr.slice(-800)}`), timeoutMs);
   process.on('uncaughtException', (e) => fail(e && e.stack ? e.stack : String(e)));
   process.on('unhandledRejection', (e) => fail(e && e.stack ? e.stack : String(e)));
+  // (stopped from outside, as `run_e2e.sh` stops a check still running when another failed: its browser goes too)
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => fail(`stopped (${sig})`));
 
   // (the browser's DevTools port, waited for as long as the whole run may take (the timer above: a browser slow to
   // start on a busy machine is no failure), then its page's socket)
@@ -88,8 +90,15 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
     if (fs.existsSync(f)) port = Number(fs.readFileSync(f, 'utf8').split('\n')[0]) || 0;
     if (!port) await sleep(50);
   }
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+  // (the port is written before the first page is made: on a busy machine, several browsers starting at once, the list
+  // can still be empty; asked again till it has one, as long as the run may take)
+  let page = null;
+  while (!page) {
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    page = targets.find((t) => t.type === 'page');
+    if (!page) await sleep(50);
+  }
+  ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   let seq = 0;
   const pending = new Map();
