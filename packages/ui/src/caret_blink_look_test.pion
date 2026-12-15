@@ -75,3 +75,35 @@ test "ui: a focused field's caret blinks by its look, each turn a frame of the l
   debug_assert(t.wanted_after() > 1.0e12, "nothing waited for at rest: \{t.wanted_after()}")
   t.dispose()
 }
+
+test "ui: ride parity for a blinking caret before a nested list" {
+  let f = Field::new()
+  let outer = view::Scroll::new()
+  let inner = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0, time=0.0)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().scrolls(outer, fn(rows : view::View) {
+      rows.box(fn(row : view::View) {
+        row.height(200.0).box(fn(holder : view::View) {
+          holder.fill()
+          field(holder, f, label="Input")
+          holder.box(fn(b : view::View) {
+            b.height(80.0).scrolls(inner, fn(items : view::View) { items.words("Item") })
+          })
+        })
+      })
+    })
+  })
+  t.draw()
+  f.focus()
+  t.type_text("a")
+  for _i in 0..<5 {
+    test_stepped()
+    t.frame(ms=16.0)
+  }
+  debug_assert(caret_blink_drawn() == 1.0, "the caret starts visible")
+  t.frame(ms=caret_blink())
+  debug_assert(caret_blink_drawn() == 0.0, "the caret hides in the second half")
+  t.dispose()
+}
