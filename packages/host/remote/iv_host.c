@@ -1,0 +1,342 @@
+#include "iv_host.h"
+#include "../native/embed_receipt.h"
+#include "../native/groups.h"
+#include <limits.h>
+
+_Static_assert(MB_GROUP_INST == IV_INSTANCE_FLOATS, "instance layout");
+
+enum { TILE = 128, FULL = IV_FULL_FRAME | IV_FULL_RESOURCES };
+typedef struct {
+  iv_update data;
+  uint32_t top, end;
+  int drop;
+} Image;
+
+struct iv_host {
+  iv_host *next;
+  uint64_t epoch, generation, serial;
+  uint32_t surface, atlas;
+  MbReceipt receipt;
+  struct { uint64_t serial, ticket; } slots[IV_SLOTS];
+  int replay;
+  uint8_t dirty[IV_MAX_UPDATES];
+  Image images[IV_MAX_UPDATES];
+  size_t bytes;
+};
+
+static iv_host *hosts, *drawing;
+static iv_frame begun;
+static uint64_t process_epoch, tickets;
+static int32_t lost;
+static iv_update tiles[IV_MAX_UPDATES];
+static unsigned tile_count;
+static size_t tile_bytes;
+static int refused;
+
+void mb_text_set_scale(double scale);
+int32_t mb_host_atlas_generation(void);
+int32_t mb_host_atlas_size(int32_t color);
+
+int32_t mb_render_atlas_lost_bumps(void) { return lost; }
+
+void mb_render_atlas_reset(void) {
+  for (unsigned j = 0; j < tile_count; ++j) free((void *)tiles[j].pixels);
+  tile_count = tile_bytes = 0;
+  for (iv_host *h = hosts; h; h = h->next) h->replay = 1;
+}
+
+int32_t mb_host_atlas_pages_now(int32_t color) {
+  return IV_MAX_SIDE / mb_host_atlas_size(color);
+}
+
+// Text placement is process-wide. A surface consumes its own dirty tiles only
+// after a successful encode. Each tile is tightly packed, even across pages.
+static uint8_t *tile_at(int color, unsigned x, unsigned y) {
+  uint32_t id = color ? IV_ATLAS_COLOR : IV_ATLAS_MASK;
+  unsigned j = 0;
+  for (; j < tile_count; ++j)
+    if (tiles[j].id == id && tiles[j].rect.x == x && tiles[j].rect.y == y) break;
+  if (j == tile_count) {
+    unsigned bytes = TILE * TILE * (color ? 4 : 1);
+    if (j == IV_MAX_UPDATES || tile_bytes + bytes > IV_MAX_BYTES) return NULL;
+    uint8_t *pixels = calloc(1, bytes);
+    if (!pixels) return NULL;
+    tiles[j] = (iv_update){id, color ? IV_BGRA8_PREMUL : IV_R8, {x, y, TILE, TILE}, bytes, pixels};
+    ++tile_count;
+    tile_bytes += bytes;
+  }
+  for (iv_host *h = hosts; h; h = h->next) h->dirty[j] = 1;
+  return (uint8_t *)tiles[j].pixels;
+}
+
+int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
+  int side = mb_host_atlas_size(color);
+  if (!drawing || !pixels || x < 0 || y < 0 || w <= 0 || h <= 0 || x > side - w ||
+      y > IV_MAX_SIDE - h || y % side > side - h) {
+    refused = 1;
+    return 0;
+  }
+  for (int ty = y / TILE * TILE; ty < y + h; ty += TILE) {
+    for (int tx = x / TILE * TILE; tx < x + w; tx += TILE) {
+      uint8_t *tile = tile_at(color, tx, ty);
+      if (!tile) {
+        refused = 1;
+        return 0;
+      }
+      int start = x > tx ? x : tx, end = x + w < tx + TILE ? x + w : tx + TILE;
+      for (int row = y > ty ? y : ty; row < y + h && row < ty + TILE; ++row) {
+        size_t src = (row - y) * w + start - x, dst = (row - ty) * TILE + start - tx;
+        const uint8_t *p = pixels;
+        if (!color) memcpy(tile + dst, p + src, end - start);
+        else for (int i = 0; i < end - start; ++i) {
+          const uint8_t *rgba = p + 4 * (src + i);
+          uint8_t *bgra = tile + 4 * (dst + i);
+          bgra[0] = rgba[2]; bgra[1] = rgba[1]; bgra[2] = rgba[0]; bgra[3] = rgba[3];
+        }
+      }
+    }
+  }
+  return 1;
+}
+
+static int live(iv_host *h) { return h && h->epoch == process_epoch; }
+
+iv_result iv_host_bind(iv_host *h, uint64_t epoch, uint64_t generation) {
+  if (!h || !epoch || !generation) return IV_INVALID;
+  if (epoch < process_epoch || (epoch == h->epoch && generation <= h->generation)) return IV_STALE;
+  if (drawing) return IV_NO_SPACE;
+  if (epoch != process_epoch) {
+    process_epoch = epoch;
+    lost = lost == INT32_MAX ? 1 : lost + 1;
+  }
+  if (h->epoch != epoch) h->receipt.due = 0;
+  h->receipt.armed = 0;
+  h->epoch = epoch;
+  h->generation = generation;
+  h->serial = 0;
+  h->replay = 1;
+  memset(h->slots, 0, sizeof(h->slots));
+  return IV_OK;
+}
+
+iv_result iv_host_create(uint64_t epoch, uint32_t surface, uint64_t generation, iv_host **out) {
+  if (!surface || !out) return IV_INVALID;
+  for (iv_host *p = hosts; p; p = p->next) if (p->surface == surface) return IV_INVALID;
+  iv_host *h = calloc(1, sizeof(*h));
+  if (!h) return IV_NO_SPACE;
+  iv_result rc = iv_host_bind(h, epoch, generation);
+  if (rc != IV_OK) {
+    free(h);
+    return rc;
+  }
+  h->surface = surface;
+  h->next = hosts;
+  *out = hosts = h;
+  return IV_OK;
+}
+
+void iv_host_abort(iv_host *h) {
+  if (drawing == h) drawing = NULL;
+}
+
+void iv_host_destroy(iv_host *h) {
+  if (!h) return;
+  iv_host_abort(h);
+  iv_host **link = &hosts;
+  while (*link != h) link = &(*link)->next;
+  *link = h->next;
+  for (unsigned j = 0; j < IV_MAX_UPDATES; ++j) free((void *)h->images[j].data.pixels);
+  free(h);
+  if (!hosts) {
+    mb_render_atlas_reset();
+    lost = lost == INT32_MAX ? 1 : lost + 1;
+  }
+}
+
+iv_result iv_host_image(iv_host *h, const iv_update *u) {
+  if (!live(h)) return IV_STALE;
+  if (!u || !u->id || u->id > 0xffffff) return IV_INVALID;
+  Image *image = NULL;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    Image *p = &h->images[i];
+    if (!image && !p->data.id) image = p;
+    if (p->data.id == u->id) { image = p; break; }
+  }
+  if (!image) return IV_LIMIT;
+  iv_update *a = &image->data;
+  iv_rect r = u->rect;
+  if (u->format == IV_DROP) {
+    if (u->length || r.x || r.y || r.width || r.height) return IV_INVALID;
+    if (a->id) {
+      h->bytes -= a->length;
+      free((void *)a->pixels);
+      *image = (Image){.data.id = u->id, .drop = 1};
+    }
+    return IV_OK;
+  }
+  if (u->format != IV_BGRA8_PREMUL || !u->pixels || !r.width || !r.height ||
+      r.width > IV_MAX_SIDE || r.height > IV_MAX_SIDE || u->length != 4 * r.width * r.height)
+    return IV_INVALID;
+  if (!a->pixels) {
+    if (r.x || r.y) return IV_INVALID;
+    if (h->bytes + u->length > IV_MAX_BYTES) return IV_LIMIT;
+    uint8_t *p = malloc(u->length);
+    if (!p) return IV_NO_SPACE;
+    *a = *u;
+    a->pixels = p;
+    h->bytes += u->length;
+  }
+  if (r.width > a->rect.width || r.height > a->rect.height ||
+      r.x > a->rect.width - r.width || r.y > a->rect.height - r.height) return IV_INVALID;
+  for (unsigned j = 0; j < r.height; ++j)
+    memcpy((uint8_t *)a->pixels + 4 * ((r.y + j) * a->rect.width + r.x),
+           u->pixels + 4 * j * r.width, 4 * r.width);
+  if (!image->end || r.y < image->top) image->top = r.y;
+  if (r.y + r.height > image->end) image->end = r.y + r.height;
+  return IV_OK;
+}
+
+iv_result iv_host_begin(iv_host *h, uint32_t slot, const iv_bounds *b, iv_frame *f) {
+  if (!live(h)) return IV_STALE;
+  if (!b || !f || slot >= IV_SLOTS || !(b->scale > 0 && b->scale <= 16) ||
+      !(b->width > 0 && b->height > 0 && b->left >= 0 && b->right >= 0 && b->top >= 0 && b->bottom >= 0))
+    return IV_INVALID;
+  if (drawing || h->slots[slot].serial) return IV_NO_SPACE;
+  double s = b->scale, x = floor(((double)b->x - b->left) * s), y = floor(((double)b->y - b->top) * s);
+  double w = ceil(((double)b->x + b->width + b->right) * s) - x;
+  double height = ceil(((double)b->y + b->height + b->bottom) * s) - y;
+  if (!(w > 0 && w <= IV_MAX_SIDE && height > 0 && height <= IV_MAX_SIDE &&
+        fabs(x / s) <= 0x1p24 && fabs(y / s) <= 0x1p24 && w / s <= 0x1p24 && height / s <= 0x1p24) ||
+      h->serial == UINT64_MAX) return IV_LIMIT;
+  drawing = h;
+  refused = 0;
+  mb_receipt_arm(&h->receipt);
+  mb_text_set_scale(s);
+  uint32_t atlas = mb_host_atlas_generation();
+  int full = h->replay || atlas != h->atlas;
+  begun = (iv_frame){.struct_size = sizeof(*f), .abi_version = IV_WIRE_V1, .surface = h->surface,
+    .epoch = h->epoch, .generation = h->generation, .serial = h->serial + 1, .slot = slot,
+    .atlas_generation = atlas, .flags = full ? FULL : 0, .base_serial = full ? 0 : h->serial,
+    .ticket = mb_receipt_frame_ticket(&h->receipt), .width = w, .height = height, .scale = s,
+    .origin_x = x / s, .origin_y = y / s, .logical_width = w / s, .logical_height = height / s};
+  *f = begun;
+  return IV_OK;
+}
+static iv_result collect(iv_host *h, iv_frame *f) {
+  int full = f->flags & IV_FULL_RESOURCES;
+  for (unsigned i = 0; i < tile_count; ++i)
+    if (full || h->dirty[i]) f->updates[f->update_count++] = tiles[i];
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    Image *p = &h->images[i];
+    if (!full && p->drop) {
+      if (f->update_count == IV_MAX_UPDATES) return IV_LIMIT;
+      f->updates[f->update_count++] = (iv_update){.id = p->data.id, .format = IV_DROP};
+    }
+    if (!p->data.pixels || (!full && !p->end)) continue;
+    if (f->update_count == IV_MAX_UPDATES) return IV_LIMIT;
+    iv_update u = p->data;
+    if (!full) {
+      u.rect.y = p->top;
+      u.rect.height = p->end - p->top;
+      u.length = 4 * u.rect.width * u.rect.height;
+      u.pixels += 4 * u.rect.width * p->top;
+    }
+    f->updates[f->update_count++] = u;
+  }
+  return IV_OK;
+}
+
+iv_result iv_host_encode(iv_host *h, const iv_frame *in, const float *data, size_t floats,
+                         uint8_t *dst, size_t capacity, size_t *written, iv_gpu_lease *out) {
+  if (!written) return IV_INVALID;
+  *written = 0;
+  if (!live(h) || drawing != h) return IV_STALE;
+  if (!in || !out || in->struct_size != sizeof(*in) || in->abi_version != IV_WIRE_V1 ||
+      in->update_count || (in->instance_count && !data)) return IV_INVALID;
+  if (in->surface != h->surface || in->epoch != h->epoch || in->generation != h->generation ||
+      in->serial != begun.serial || in->slot != begun.slot) return IV_STALE;
+  if (refused || in->instance_count > IV_MAX_INSTANCES || in->damage_count > IV_MAX_DAMAGE) return IV_LIMIT;
+  size_t n = (size_t)in->instance_count * IV_INSTANCE_FLOATS;
+  if (n > floats) return IV_INVALID;
+  // Group expansion converts these fields to integers before wire validation.
+  int groups = 0;
+  for (unsigned j = 0; j < in->instance_count; ++j) {
+    const float *v = data + (size_t)j * IV_INSTANCE_FLOATS;
+    if (!(v[5] >= 0 && v[5] <= 0x1p24f) || truncf(v[5]) != v[5]) return IV_INVALID;
+    if (v[5] == 8 && !(fabsf(v[12]) <= 0x1p24f)) return IV_INVALID;
+    if (v[5] == MB_GROUP_HEAD) {
+      if (!(v[12] > 0 && v[12] <= 0x1p24f && v[13] >= 0 && v[13] <= 0x1p24f &&
+            v[14] >= 1 && v[14] <= in->instance_count - j) ||
+          truncf(v[12]) != v[12] || truncf(v[13]) != v[13] || truncf(v[14]) != v[14]) return IV_INVALID;
+      j += (unsigned)v[14] - 1;
+      groups = 1;
+    }
+  }
+  iv_frame f = begun;
+  f.ticket = mb_receipt_frame_ticket(&h->receipt);
+  f.backdrop = in->backdrop;
+  if (f.backdrop) f.capabilities = IV_CAP_BACKDROP;
+  memcpy(f.clear, in->clear, sizeof(f.clear));
+  if (!in->damage_count || f.flags == FULL) {
+    f.flags |= IV_FULL_FRAME;
+    f.base_serial = 0;
+  } else {
+    f.damage_count = in->damage_count;
+    memcpy(f.damage, in->damage, f.damage_count * sizeof(iv_rect));
+  }
+  f.instance_count = in->instance_count;
+  float *expanded = NULL;
+  if (groups) {
+    expanded = malloc(n * sizeof(float));
+    if (!expanded) return IV_NO_SPACE;
+    f.instance_count = mb_groups_floats(expanded, data, in->instance_count);
+    data = expanded;
+  }
+  iv_result rc;
+  for (;;) {
+    rc = collect(h, &f);
+    if (rc == IV_OK) rc = iv_wire_encode(&f, data, n, dst, capacity, written);
+    if (rc != IV_LIMIT || (f.flags & IV_FULL_RESOURCES)) break;
+    // Drops and damage can put a delta over the limit even when the live set fits.
+    f.flags = FULL;
+    f.base_serial = 0;
+    f.damage_count = f.update_count = 0;
+  }
+  free(expanded);
+  if (rc != IV_OK) return rc;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    Image *p = &h->images[i];
+    if (!p->data.pixels) *p = (Image){0};
+    else p->drop = p->end = 0;
+  }
+  memset(h->dirty, 0, sizeof(h->dirty));
+  h->replay = 0;
+  h->serial = h->slots[f.slot].serial = f.serial;
+  h->slots[f.slot].ticket = f.ticket;
+  h->atlas = f.atlas_generation;
+  *out = (iv_gpu_lease){h->epoch, h->generation, f.serial, h->surface, f.slot};
+  drawing = NULL;
+  return IV_OK;
+}
+
+static int matches(iv_host *h, const iv_gpu_lease *l) {
+  return live(h) && l && l->epoch == h->epoch && l->generation == h->generation &&
+         l->surface == h->surface && l->slot < IV_SLOTS && l->serial && h->slots[l->slot].serial == l->serial;
+}
+
+uint64_t iv_host_request(iv_host *h) { return live(h) ? mb_receipt_ask(&h->receipt, &tickets) : 0; }
+void iv_host_cancel(iv_host *h, uint64_t t) { if (live(h)) mb_receipt_cancel(&h->receipt, t); }
+uint64_t iv_host_take(iv_host *h) { return live(h) ? mb_receipt_take(&h->receipt) : 0; }
+
+void iv_host_presented(iv_host *h, const iv_gpu_lease *l) {
+  if (matches(h, l)) mb_receipt_presented(&h->receipt, h->slots[l->slot].ticket);
+}
+
+void iv_host_retire(iv_host *h, const iv_gpu_lease *l, int outcome) {
+  if (!matches(h, l) || outcome < IV_RELEASED || outcome > IV_CANCELED) return;
+  h->slots[l->slot].serial = 0;
+  if (outcome == IV_CANCELED) {
+    iv_host_abort(h);
+    h->replay = 1;
+  }
+}
