@@ -1302,6 +1302,7 @@ fn frame_redraw_settled(c : Ctx, w : Double, h : Double, scale : Double, t : Dou
     glyphs_ahead()
   }
   view_blocks.clear()
+  view_slide_lost.clear()
   paint_watch_of().touch()
   frame_draw_pass(c, w, h, scale, t, -1, false, false, false)
 }

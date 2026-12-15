@@ -140,7 +140,10 @@ fn Ctx::halo_fill(self : Ctx, at : Int, blur : Double) -> Unit {
       Option::None => return
     }
   }
-  guard halo_cell(key, pic, sc) is Some(g) else { return }
+  // (said in the atlas at the pixels a point its words' glyphs are, not as big as it is drawn: a glyph drawn grown is
+  // the window's pixels a point over its zoom (glyph), so a block grown by its look finds its halo where its glyphs are)
+  let zoom = words_zoom.v
+  guard halo_cell(key, pic, if zoom > 0.0 { sc / zoom } else { sc }) is Some(g) else { return }
   a[b] = (x0 + pic.dx).to_float()
   a[b + 1] = (y0 + pic.dy).to_float()
   a[b + 2] = pic.pw.to_float()
@@ -336,7 +339,7 @@ fn box_line(v : FixedArray[Double], from : Int, step : Int, n : Int, rad : Int, 
 }
 
 ///|
-/// Halo `key` (`p`) in the words' atlas at `sc` pixels a point: where it is, drawn from in this frame, put there as it
+/// Halo `key` (`p`) in the words' atlas at `sc` pixels a point (the window's, as its glyphs are: not grown by a zoom): where it is, drawn from in this frame, put there as it
 /// is not (its cover, a byte a pixel, as a glyph's of one colour). None where it is not put: no room while this
 /// frame is drawn (none_short, as a glyph's), the host refusing it this time (asked again: halos' `refused`), or a host
 /// that takes none (halos' `none`).

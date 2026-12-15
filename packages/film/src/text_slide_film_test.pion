@@ -1,0 +1,358 @@
+// A card (a bordered capsule holding an icon and a label, a line of body words under it) eased across and down a 2x
+// window for 36 frames at 60 fps, then left to rest 10, on the native host's text, every phase its glyphs may pass
+// already in the atlas (the card come to rest a quarter pixel across four times first): as laid out, grown 1.25x by its
+// look, with a halo under its label, and both. While it slides its words (and their halo) move with it as one piece (each
+// glyph as far from the next and from the capsule every frame, no whole pixel step of their own); at rest they are on
+// the pixels, drawn as the same card drawn fresh where it ended. `INVAR_TEXT_SLIDE_OUT`: a directory each case's frames
+// are written to as PNGs (`<case>/f%03d.png`, and `<case>/fresh.png`), for a before and after film.
+
+import "halt"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+let ts_w : Double = 420.0
+let ts_h : Double = 200.0
+let ts_scale : Double = 2.0
+let ts_frames : Int = 36
+let ts_rest : Int = 10
+let ts_ms : Double = 600.0
+let ts_from : (Double, Double) = (18.0, 22.0)
+let ts_by : (Double, Double) = (37.3, 23.7)
+let ts_capsule : Int64 = 0xF2F2F7FFL
+let ts_label_ink : Int64 = 0x1C1C1EFFL
+let ts_body_ink : Int64 = 0x3A3A3CFFL
+let ts_halo_ink : Int64 = 0x8AB4F8FFL
+
+fn ts_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("text_slide_film_test: " + msg, loc="text_slide_film_test.pion")
+  }
+}
+
+fn ts_at(k : Double) -> (Double, Double) {
+  let e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+  (ts_from.0 + ts_by.0 * e, ts_from.1 + ts_by.1 * e)
+}
+
+///|
+/// The card at `fixed` (where it stays), or eased from `ts_from` by `ts_by` from the moment `go_at` says (-1: where it
+/// begins, `nudge` across from there).
+fn ts_tree(go_at : signals::Signal[Double], fixed : Option[(Double, Double)], nudge? : signals::Signal[Double], grow? : Double, halo? : Bool) -> (view::View) -> Unit {
+  let grow = grow.unwrap_or(1.0)
+  let halo = halo.unwrap_or(false)
+  fn(root : view::View) -> Unit {
+    let _ = root.size(ts_w, ts_h).bg(0xFFFFFFFFL)
+    let _ = root.box(fn(card : view::View) -> Unit {
+      let _ = card.as_col().gap(10.0).align_items(view::Along::Start)
+      if grow != 1.0 {
+        let _ = card.width(200.0).scale(grow)
+      }
+      // (grown about its middle: moved in by as much as it grows past its left)
+      let grown_in = (grow - 1.0) * 100.0
+      let _ = card.offset(fn() {
+        let (px, py) = match fixed {
+          Some(p) => p
+          None => {
+            let at0 = go_at.get()
+            if at0 < 0.0 {
+              match nudge {
+                Some(n) => (ts_from.0 + n.get(), ts_from.1)
+                None => ts_from
+              }
+            } else {
+              let now = card.drawn_while(fn(at) { at < at0 + ts_ms })
+              ts_at(if now >= at0 + ts_ms { 1.0 } else { ui::dmax(0.0, (now - at0) / ts_ms) })
+            }
+          }
+        }
+        (px + grown_in, py)
+      })
+      let _ = card.box(fn(cap : view::View) -> Unit {
+        let _ = cap.as_row().height(30.0).pad_all(7.0).gap(6.0).align_items(view::Along::Middle)
+        let _ = cap.bg(ts_capsule).r(15.0).border(0xD1D1D6FFL, 1.0)
+        let _ = cap.box(fn(icon : view::View) -> Unit { let _ = icon.size(14.0, 14.0).bg(0x007AFFFFL).r(7.0) })
+        let _ = cap.box(fn(t : view::View) -> Unit {
+          let _ = t.words("Model Profile · Fast", look=view::WordsLook::of(13.0, weight=500)).ink(ts_label_ink)
+          if halo {
+            let _ = t.words_halo((1.0, ts_halo_ink))
+          }
+        })
+      })
+      let _ = card.box(fn(t : view::View) -> Unit {
+        let _ = t.words("滑动中的文字与卡片保持同步", look=view::WordsLook::of(15.0)).ink(ts_body_ink)
+      })
+    })
+  }
+}
+
+///|
+/// One frame's capsule (its top left) and its words' glyphs (label, body), device pixels.
+struct TsFrame {
+  cap_x : Double
+  cap_y : Double
+  label : Array[(Double, Double)]
+  body : Array[(Double, Double)]
+  halo : Array[(Double, Double)]
+}
+
+fn ts_frame(t : ui::Tester) -> TsFrame {
+  let mut cx = -1.0
+  let mut cy = -1.0
+  for r in t.drawn_rects() {
+    if r.4 == ts_capsule {
+      cx = r.0 * ts_scale
+      cy = r.1 * ts_scale
+    }
+  }
+  let label : Array[(Double, Double)] = []
+  let body : Array[(Double, Double)] = []
+  for gl in t.drawn_glyphs() {
+    if gl.2 == ts_label_ink {
+      label.push((gl.0 * ts_scale, gl.1 * ts_scale))
+    } else if gl.2 == ts_body_ink {
+      body.push((gl.0 * ts_scale, gl.1 * ts_scale))
+    }
+  }
+  let halo : Array[(Double, Double)] = []
+  for inst in t.drawn_instances() {
+    let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+    let color = (ch(inst[8]) << 24) | (ch(inst[9]) << 16) | (ch(inst[10]) << 8) | ch(inst[11])
+    if color == ts_halo_ink && inst[2] > 0.0 {
+      halo.push((inst[0] * ts_scale, inst[1] * ts_scale))
+    }
+  }
+  TsFrame::{ cap_x: cx, cap_y: cy, label, body, halo }
+}
+
+fn ts_save(t : ui::Tester, path : String) -> Unit {
+  let (inst, count) = prepare_metal_instances(t.scene())
+  ts_check(save_snapshot_inst(inst, count, 1.0, 1.0, 1.0, path), "expected \{path} written")
+}
+
+fn ts_fmt(v : Double) -> String {
+  let r = (v * 10000.0).round() / 10000.0
+  r.to_string()
+}
+
+///|
+/// The range (most less least) of `f` over frames `fs`.
+fn ts_range(fs : Array[TsFrame], f : (TsFrame) -> Double) -> Double {
+  let mut lo = 1.0e18
+  let mut hi = -1.0e18
+  for fr in fs {
+    let v = f(fr)
+    lo = ui::dmin(lo, v)
+    hi = ui::dmax(hi, v)
+  }
+  hi - lo
+}
+
+///|
+/// The most any gap between two glyphs next to each other (of `pick`'s) differs over frames `fs`.
+fn ts_gap_jitter(fs : Array[TsFrame], pick : (TsFrame) -> Array[(Double, Double)]) -> Double {
+  let n = pick(fs[0]).length()
+  let mut most = 0.0
+  for i in 0..<(n - 1) {
+    let r = ts_range(fs, fn(fr) {
+      let g = pick(fr)
+      g[i + 1].0 - g[i].0
+    })
+    most = ui::dmax(most, r)
+  }
+  most
+}
+
+///|
+/// The card (`grow`n by its look, with a `halo` under its label) slid and left to rest, each frame written to `name`'s
+/// directory, and checked: one piece while it slides, drawn fresh at rest.
+fn ts_case(name : String, grow : Double, halo : Bool) -> Unit {
+  if !is_supported() {
+    return
+  }
+  let out = hostapi::process_env("INVAR_TEXT_SLIDE_OUT")
+  let dir = (if out != "" { out } else { film_test_tmp("text_slide_\{process_id()}") }) + "/" + name
+  ts_check(ensure_parent_dir(dir + "/f000.png"), "expected \{dir} made")
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(ts_w, ts_h, ts_scale)
+  hostapi::set_host(prev_init)
+  ts_check(ok_init, "offscreen renderer")
+  // (warm: the card come to rest a quarter pixel across from where it begins, then the next, four times: each glyph
+  // of its words in the atlas at every phase it may pass, as words shown a while before have them)
+  let go_at = signals::signal(-1.0)
+  let nudge = signals::signal(0.0)
+  let t = native_tester(ts_tree(go_at, None, nudge=nudge, grow=grow, halo=halo), ts_w, ts_h, ts_scale, None, false, 0, false, false, 0.0)
+  t.frame(ms=16.0)
+  for j in 1..=4 {
+    nudge.set((j % 4).to_double() / (4.0 * ts_scale))
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+  }
+  let frames : Array[TsFrame] = [ts_frame(t)]
+  ts_save(t, dir + "/f000.png")
+  go_at.set(t.time())
+  for i in 1..=(ts_frames + ts_rest) {
+    t.frame(ms=1000.0 / 60.0)
+    frames.push(ts_frame(t))
+    let k = i.to_string()
+    let name = if k.length() == 1 { "00" + k } else if k.length() == 2 { "0" + k } else { k }
+    ts_save(t, dir + "/f" + name + ".png")
+  }
+  let last = frames[frames.length() - 1]
+  let at_rest = t.frame_requested()
+  dispose_keeping_atlas(t, ts_scale)
+  // The card drawn fresh where it ended.
+  let still = signals::signal(-1.0)
+  let t2 = native_tester(ts_tree(still, Some(ts_at(1.0)), grow=grow, halo=halo), ts_w, ts_h, ts_scale, None, false, 0, false, false, 0.0)
+  t2.frame(ms=16.0)
+  let fresh = ts_frame(t2)
+  ts_save(t2, dir + "/fresh.png")
+  dispose_keeping_atlas(t2, ts_scale)
+  ts_check(flush_snapshots(), "expected every PNG written")
+  // (the frames it moves in: those after the first that moved it, before it rests)
+  let moving : Array[TsFrame] = []
+  for i in 1..<ts_frames {
+    moving.push(frames[i])
+  }
+  let tail : Array[TsFrame] = []
+  for i in (ts_frames - 5)..<ts_frames {
+    tail.push(frames[i])
+  }
+  let label_gap = ts_gap_jitter(moving, fn(fr) { fr.label })
+  let body_gap = ts_gap_jitter(moving, fn(fr) { fr.body })
+  let rel_dx = ts_range(moving, fn(fr) { fr.label[0].0 - fr.cap_x })
+  let rel_dy = ts_range(moving, fn(fr) { fr.label[0].1 - fr.cap_y })
+  let body_dx = ts_range(moving, fn(fr) { fr.body[0].0 - fr.cap_x })
+  let body_dy = ts_range(moving, fn(fr) { fr.body[0].1 - fr.cap_y })
+  let halo_d = if halo {
+    ts_check(moving[0].halo.length() > 0, "expected the label's halo drawn")
+    ui::dmax(ts_range(moving, fn(fr) { fr.halo[0].0 - fr.cap_x }), ts_range(moving, fn(fr) { fr.halo[0].1 - fr.cap_y }))
+  } else {
+    0.0
+  }
+  let mut tail_steps = ""
+  let mut tail_whole_step = false
+  for i in 1..<tail.length() {
+    let gy = tail[i].label[0].1 - tail[i - 1].label[0].1
+    let cy = tail[i].cap_y - tail[i - 1].cap_y
+    tail_steps = tail_steps + " text \{ts_fmt(gy)} / capsule \{ts_fmt(cy)}"
+    if (gy - cy).abs() >= 0.999 {
+      tail_whole_step = true
+    }
+  }
+  let mut fresh_diff = 0.0
+  ts_check(fresh.label.length() == last.label.length() && fresh.body.length() == last.body.length(), "expected as many glyphs as drawn fresh")
+  for i in 0..<fresh.label.length() {
+    fresh_diff = ui::dmax(fresh_diff, ui::dmax((fresh.label[i].0 - last.label[i].0).abs(), (fresh.label[i].1 - last.label[i].1).abs()))
+  }
+  for i in 0..<fresh.body.length() {
+    fresh_diff = ui::dmax(fresh_diff, ui::dmax((fresh.body[i].0 - last.body[i].0).abs(), (fresh.body[i].1 - last.body[i].1).abs()))
+  }
+  let report = "[\{name}]\nhalo vs capsule px \{ts_fmt(halo_d)}\nlabel gap jitter px \{ts_fmt(label_gap)}\nbody gap jitter px \{ts_fmt(body_gap)}\nlabel vs capsule dx px \{ts_fmt(rel_dx)}\nlabel vs capsule dy px \{ts_fmt(rel_dy)}\nbody vs capsule dx px \{ts_fmt(body_dx)}\nbody vs capsule dy px \{ts_fmt(body_dy)}\ntail 5 frames (dy px):\{tail_steps}\ntail 1px step vs capsule \{tail_whole_step}\nsettled vs fresh glyph px \{ts_fmt(fresh_diff)}\nframe owed after rest \{at_rest}\n"
+  say(report)
+  let mut per = "frame cap_x cap_y label0_x label0_y body0_x body0_y\n"
+  for i in 0..<frames.length() {
+    let fr = frames[i]
+    per = per + "\{i} \{ts_fmt(fr.cap_x)} \{ts_fmt(fr.cap_y)} \{ts_fmt(fr.label[0].0)} \{ts_fmt(fr.label[0].1)} \{ts_fmt(fr.body[0].0)} \{ts_fmt(fr.body[0].1)}\n"
+  }
+  say(per)
+  ts_check(label_gap < 1.0e-3 && body_gap < 1.0e-3, "\{name}: expected every gap between glyphs the same each frame it slides, \{label_gap} / \{body_gap} px")
+  ts_check(rel_dx < 1.0e-3 && rel_dy < 1.0e-3 && body_dx < 1.0e-3 && body_dy < 1.0e-3, "expected the words as far from the capsule each frame it slides: \{rel_dx} \{rel_dy} \{body_dx} \{body_dy} px")
+  ts_check(!tail_whole_step, "expected no whole pixel step of the words as it eases to rest:\{tail_steps}")
+  ts_check(fresh_diff < 1.0e-4, "expected the words at rest where they are drawn fresh, \{fresh_diff} px off")
+  ts_check(halo_d < 1.0e-3, "expected the halo as far from the capsule each frame it slides, \{halo_d} px")
+  ts_check(!at_rest, "expected no frame owed once at rest")
+}
+
+test "text slide: a card's words move with it as one rigid piece while it slides, on the pixels once at rest" {
+  ts_case("plain", 1.0, false)
+}
+
+test "text slide: a card grown 1.25x by its look slides its words as one piece" {
+  ts_case("grown", 1.25, false)
+}
+
+test "text slide: words with a halo slide as one piece with it" {
+  ts_case("halo", 1.0, true)
+}
+
+test "text slide: a card grown 1.25x with a halo under its label slides as one piece" {
+  ts_case("grown_halo", 1.25, true)
+}
+
+///|
+/// The grown card with its halo moved `n` window pixels across and down (no whole pixels of its glyphs' zoom bucket nor
+/// of its size) while another box reads the clock, then left to rest: its halo moved with it, and at rest drawn as the
+/// card drawn fresh there, pixel for pixel.
+fn ts_grid_case(n : Double) -> Unit {
+  if !is_supported() {
+    return
+  }
+  let out = hostapi::process_env("INVAR_TEXT_SLIDE_OUT")
+  let dir = (if out != "" { out } else { film_test_tmp("text_slide_\{process_id()}") }) + "/grid"
+  ts_check(ensure_parent_dir(dir + "/x.png"), "expected \{dir} made")
+  let keep = hostapi::host()
+  hostapi::set_host(offscreen_native_host(keep))
+  let ok_init = init_offscreen(ts_w, ts_h, ts_scale)
+  hostapi::set_host(keep)
+  ts_check(ok_init, "offscreen renderer")
+  let pos = signals::signal((0.0, 0.0))
+  let clock_on = signals::signal(true)
+  let still = signals::signal(-1.0)
+  let tree = fn(root : view::View) {
+    let _ = root.box(fn(clock) {
+      let _ = clock.width(fn() {
+        if clock_on.get() {
+          let _ = clock.drawn_while(fn(_) { true })
+        }
+        Some(1.0)
+      })
+    })
+    let _ = root.box(fn(card) {
+      let _ = card.offset(fn() { pos.get() })
+      ts_tree(still, Some(ts_from), grow=1.25, halo=true)(card)
+    })
+  }
+  let t = native_tester(tree, ts_w, ts_h, ts_scale, None, false, 0, false, false, 0.0)
+  t.frame(ms=16.0)
+  let a = ts_frame(t)
+  ts_check(a.halo.length() > 0, "expected the label's halo drawn")
+  pos.set((0.13, 0.17))
+  t.frame(ms=16.0)
+  pos.set((n / ts_scale, n / ts_scale))
+  t.frame(ms=16.0)
+  let b = ts_frame(t)
+  clock_on.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let k = n.to_int().to_string()
+  ts_save(t, dir + "/rest_\{k}.png")
+  dispose_keeping_atlas(t, ts_scale)
+  let fresh = native_tester(tree, ts_w, ts_h, ts_scale, None, false, 0, false, false, 0.0)
+  fresh.frame(ms=16.0)
+  ts_save(fresh, dir + "/fresh_\{k}.png")
+  dispose_keeping_atlas(fresh, ts_scale)
+  ts_check(flush_snapshots(), "expected every PNG written")
+  let hx = b.halo[0].0 - a.halo[0].0 - (b.cap_x - a.cap_x)
+  let hy = b.halo[0].1 - a.halo[0].1 - (b.cap_y - a.cap_y)
+  ts_check(hx.abs() < 1.0e-3 && hy.abs() < 1.0e-3, "\{k} px: expected the halo moved with the card, off by (\{hx}, \{hy}) px")
+  let (w1, h1, p1) = glf_load_rgba(dir + "/rest_\{k}.png")
+  let (w2, h2, p2) = glf_load_rgba(dir + "/fresh_\{k}.png")
+  ts_check(w1 == w2 && h1 == h2, "\{k} px: expected pictures of one size")
+  let mut differ = 0
+  for i in 0..<(w1 * h1) {
+    let o = i * 4
+    if p1[o] != p2[o] || p1[o + 1] != p2[o + 1] || p1[o + 2] != p2[o + 2] || p1[o + 3] != p2[o + 3] {
+      differ = differ + 1
+    }
+  }
+  ts_check(differ == 0, "\{k} px: expected the card at rest as drawn fresh, \{differ} of \{w1 * h1} pixels differ")
+}
+
+test "text slide: a grown card with a halo moved 1 to 5 window pixels rests as drawn fresh" {
+  for n in [1.0, 2.0, 3.0, 4.0, 5.0] {
+    ts_grid_case(n)
+  }
+}

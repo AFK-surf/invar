@@ -1,8 +1,9 @@
 import "signals"
 
 // A column whose width springs a device pixel a frame at scale 1.5 (a side panel opening beside it) moves the words it
-// centres by half a pixel a frame: each block of them is drawn from the glyphs it has while it slides, no glyph drawn
-// by the host for it, and taken at its exact phase once it comes to rest (Ctx::view_glyph_phase_ok).
+// centres by half a pixel a frame: each block of them is drawn from the glyphs it has while it slides, as one piece
+// moved by just as far as it is laid out, no glyph drawn by the host for it and none a step apart from the next or from
+// what holds it, and set on the pixels at its exact phase once it comes to rest (Ctx::view_glyph_phase_ok).
 
 fn slide_glyph_count() -> Int {
   let mut n = 0
@@ -59,6 +60,51 @@ fn slide_row_xs(t : Tester) -> Array[Double] {
 }
 
 ///|
+/// Each line of glyphs drawn, top to bottom, its glyphs' (x, y) left to right.
+fn slide_rows(t : Tester) -> Array[Array[(Double, Double)]] {
+  let rows : Array[Array[(Double, Double)]] = []
+  for gl in t.drawn_glyphs() {
+    let mut at = -1
+    for i in 0..<rows.length() {
+      if (rows[i][0].1 - gl.1).abs() < 4.0 {
+        at = i
+      }
+    }
+    if at < 0 {
+      let mut k = rows.length()
+      while k > 0 && rows[k - 1][0].1 > gl.1 {
+        k = k - 1
+      }
+      rows.insert(k, [(gl.0, gl.1)])
+    } else {
+      let r = rows[at]
+      let mut k = r.length()
+      while k > 0 && r[k - 1].0 > gl.0 {
+        k = k - 1
+      }
+      r.insert(k, (gl.0, gl.1))
+    }
+  }
+  rows
+}
+
+///|
+/// The most any glyph of `now` moved apart from the one before it on its line, or from its line's first, since `was`
+/// (points; as many lines and glyphs in each).
+fn slide_apart(was : Array[Array[(Double, Double)]], now : Array[Array[(Double, Double)]]) -> Double {
+  debug_assert(was.length() == now.length(), "expected as many lines, \{was.length()} then \{now.length()}")
+  let mut most = 0.0
+  for r in 0..<was.length() {
+    debug_assert(was[r].length() == now[r].length(), "line \{r}: expected as many glyphs")
+    for i in 1..<was[r].length() {
+      most = dmax(most, ((now[r][i].0 - now[r][i - 1].0) - (was[r][i].0 - was[r][i - 1].0)).abs())
+      most = dmax(most, ((now[r][i].1 - now[r][0].1) - (was[r][i].1 - was[r][0].1)).abs())
+    }
+  }
+  most
+}
+
+///|
 /// `moving`: while it holds, something reads the window's tree's clock as it is placed (a spring driving the column's
 /// width, as a panel opening beside it does): frames after this one are owed, the words not at rest.
 fn slide_app(w : signals::Signal[Double], texts : Array[String], off? : Double, shown? : signals::Signal[Bool], moving? : signals::Signal[Bool]) -> Unit {
@@ -109,9 +155,10 @@ let slide_px : Double = 1.0 / 1.5
 
 ///|
 /// Slides `texts` by `steps` half pixels (`dir` +1 or -1) from a column 300 pt wide, then lets it rest: each frame no
-/// glyph drawn by the host, every line moved by the same whole pixels, one way, within half a pixel of where it is laid
-/// out; at rest every block at its exact phase, the glyphs those of the same words drawn fresh where they ended, and
-/// nothing owed after. `looks`: each frame checked against the frame built whole (Tester::check_looks).
+/// glyph drawn by the host, every line moved by just as far as it is laid out (half a pixel a frame, never on whole
+/// pixels behind it), its glyphs as far apart as they were; at rest every block at its exact phase, the glyphs those of
+/// the same words drawn fresh where they ended, and nothing owed after. `looks`: each frame checked against the frame
+/// built whole (Tester::check_looks).
 fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, off? : Double) -> Unit {
   let off = off.unwrap_or(0.0)
   let t = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=1.5)
@@ -124,6 +171,7 @@ fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, of
   let glyphs0 = slide_glyph_count()
   let d0 = view_slide_deferrals.v
   let x0 = slide_row_xs(t)
+  let rows0 = slide_rows(t)
   let mut last = x0
   for i in 1..=steps {
     w.set(300.0 + dir * i.to_double() * slide_px)
@@ -134,13 +182,15 @@ fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, of
     let px0 = (xs[0] - x0[0]) * 1.5
     for r in 0..<xs.length() {
       let px = (xs[r] - x0[r]) * 1.5
-      // (on whole device pixels, never between them, every line as far as the others, moving one way, within half a
-      // pixel of where it is laid out)
-      debug_assert((px - px.round()).abs() < 1.0e-3, "frame \{i} line \{r}: expected whole pixels, got \{px} px")
+      // (just as far as it is laid out moved, every line as far as the others, moving one way: never held on whole
+      // pixels behind where it is laid out, nor stepped past it)
+      debug_assert((px - dir * i.to_double() * 0.5).abs() < 1.0e-3, "frame \{i} line \{r}: expected \{dir * i.to_double() * 0.5} px, got \{px} px")
       debug_assert((px - px0).abs() < 1.0e-3, "frame \{i} line \{r}: moved \{px} px, line 0 \{px0} px")
       debug_assert(dir * (xs[r] - last[r]) >= -1.0e-3, "frame \{i} line \{r}: expected never to move back, \{last[r]} -> \{xs[r]}")
-      debug_assert((px - dir * i.to_double() * 0.5).abs() <= 0.5 + 1.0e-3, "frame \{i} line \{r}: expected within half a pixel of \{dir * i.to_double() * 0.5} px, got \{px} px")
     }
+    // (as one piece: no glyph a step apart from the next as it slides)
+    let apart = slide_apart(rows0, slide_rows(t))
+    debug_assert(apart < 1.0e-3, "frame \{i}: expected the glyphs as far apart as they were, one moved \{apart} pt")
     last = xs
   }
   debug_assert(view_slide_deferrals.v - d0 >= steps / 2, "expected the off-phase frames drawn from the glyphs kept, got \{view_slide_deferrals.v - d0}")
@@ -188,7 +238,7 @@ test "sliding words checked against the frame built whole each frame" {
   slide_case(["Sliding words beside a panel"], 11, 1.0, true)
 }
 
-test "lines of one column at different x step together by the same whole pixels, either way" {
+test "lines of one column at different x move together by just as far as they are laid out, either way" {
   // (centred lines of other widths: their origins far apart, the half pixel worked out from each the same)
   let texts = ["AB", "A much longer line of words here", "Mid width words"]
   slide_case(texts, 11, 1.0, false)
@@ -419,14 +469,6 @@ test "a shot draws sliding words at their exact phase at once" {
   }
 }
 
-test "half a pixel worked out from far apart origins rounds the same way" {
-  // (at 1.5 a point, 120 and 150 points less a third of a point: one a hair under half a pixel, one a hair over)
-  let a = (120.0 + 1.0 / 3.0) - 120.0
-  let b = (150.0 + 1.0 / 3.0) - 150.0
-  debug_assert(slide_whole_px(a, 1.5) == slide_whole_px(b, 1.5), "expected one whole pixel count for both: \{a} \{b}")
-  debug_assert(slide_whole_px(-a, 1.5) == slide_whole_px(-b, 1.5), "expected one whole pixel count for both backwards")
-}
-
 test "a sheet slid by a closed-form way in its layout keeps sliding every frame while its words are drawn off their phase" {
   // (a sheet set going by a way read as it is laid out (View::drawn_while, a place's offset): each frame laid out and
   // placed at its moment. Words drawn at their last phase owe the next frame a paint, as a wake: never as what the
@@ -460,17 +502,31 @@ test "a sheet slid by a closed-form way in its layout keeps sliding every frame 
   let d0 = view_slide_deferrals.v
   go_at.set(t.time())
   let xs : Array[Double] = []
+  let sliding : Array[Bool] = []
   for _ in 0..<30 {
     t.frame(ms=1000.0 / 60.0)
     xs.push(slide_row_xs(t)[0])
+    sliding.push(slide_pending() > 0)
   }
   debug_assert(view_slide_deferrals.v > d0, "expected words drawn off their phase as the sheet slid")
-  // (eased out: each frame's step no larger than the one before, by more than the half pixel a glyph may lag)
+  // (eased out: each frame's step no larger than the one before, the words moved just as the sheet is: none lagging a
+  // whole pixel behind and stepping after it; set on the pixels once as it rests)
+  let mut rested = 0
   for i in 2..<xs.length() {
     let step = xs[i] - xs[i - 1]
     let before = xs[i - 1] - xs[i - 2]
-    debug_assert(step <= before + 1.0 / 1.5 + 1.0e-3, "frame \{i}: the sheet jumped \{step} pt after \{before} pt")
+    if sliding[i] && sliding[i - 1] {
+      debug_assert(step <= before + 1.0e-3, "frame \{i}: the sheet jumped \{step} pt after \{before} pt")
+    } else if !sliding[i] && sliding[i - 1] {
+      rested = rested + 1
+      // (a glyph's box set on its column, its ink within an eighth of a pixel of where it is laid out: the box may move
+      // under a pixel as its phase is taken there)
+      debug_assert((step - before).abs() <= 1.0 / 1.5 + 1.0e-3, "frame \{i}: the words set on the pixels by \{step - before} pt as the sheet rests")
+    } else if !sliding[i] && !sliding[i - 1] {
+      debug_assert(step.abs() < 1.0e-6, "frame \{i}: expected the words still once at rest, moved \{step} pt")
+    }
   }
+  debug_assert(rested == 1, "expected the sheet to come to rest once within the frames, \{rested}")
   t.run_for(500.0)
   debug_assert(slide_pending() == 0, "expected the words at their phase once the sheet rests")
   t.frame(ms=16.0)
@@ -746,4 +802,539 @@ test "blocks waiting their turn at rest while the clock still goes ask a frame e
   debug_assert(slide_pending() == 0, "expected every block settled with the clock still going")
   debug_assert(frames > 1, "expected the settling spread over frames")
   mv.set(false)
+}
+
+// A card (its ground a colour of its own, a label and a line of words in it) laid out where `pos` says: what a sheet,
+// a popover or a row eased across and down by its layout is. While it slides its words are one piece with it: each glyph
+// as far from the next and from the card's ground every frame, moved by just as far as the card is, none drawn by the
+// host for it whatever the atlas holds; once it rests, on the pixels, as the same card drawn fresh there.
+
+let rigid_ground : Int64 = 0xF2F2F7FFL
+let rigid_halo : Int64 = 0x112233FFL
+
+///|
+/// Where each instance drawn in `rigid_halo` (a halo of words) is drawn, in the order drawn.
+fn rigid_halos(t : Tester) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  for inst in t.drawn_instances() {
+    let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+    let color = (ch(inst[8]) << 24) | (ch(inst[9]) << 16) | (ch(inst[10]) << 8) | ch(inst[11])
+    if color == rigid_halo && inst[2] > 0.0 {
+      out.push((inst[0], inst[1]))
+    }
+  }
+  out
+}
+
+///|
+/// The card at `pos` (its words drawn `off` from where they are laid out), beside a box that reads the clock while
+/// `moving` holds, and a handle `drag` moves the card with (its pointer's move from where it was pressed, as `pos` adds
+/// it), where there is one.
+fn rigid_app(pos : signals::Signal[(Double, Double)], moving : signals::Signal[Bool], off? : Double, drag? : signals::Signal[(Double, Double)], grow? : Double, halo? : Bool) -> Unit {
+  let off = off.unwrap_or(0.0)
+  let grow = grow.unwrap_or(1.0)
+  let halo = halo.unwrap_or(false)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(clock) {
+        let _ = clock.width(fn() {
+          if moving.get() {
+            let _ = clock.drawn_while(fn(_) { true })
+          }
+          Some(1.0)
+        })
+      })
+      match drag {
+        Some(d) => {
+          let _ = p.box(fn(handle) {
+            let _ = handle.width(600.0).height(40.0).on_drag(fn(e) { d.set((e.wx, e.wy)) }, captures=true)
+          })
+        }
+        Option::None => ()
+      }
+      let _ = p.box(fn(card) {
+        let _ = card.offset(fn() { pos.get() }).bg(rigid_ground).r(14.0).pad_all(8.0).align_items(view::Along::Start)
+        if grow != 1.0 {
+          let _ = card.width(200.0).scale(grow)
+        }
+        let _ = card.box(fn(v) {
+          let _ = v.words("Model Profile · Fast", look=view::words_plain)
+          if halo {
+            let _ = v.words_halo((1.0, rigid_halo))
+          }
+        })
+        let _ = card.box(fn(v) {
+          let _ = v.words("Settled where it rests", look=view::words_plain)
+          if off != 0.0 {
+            let _ = v.drawn_off((off, off / 2.0))
+          }
+        })
+      })
+    })
+  })
+}
+
+///|
+/// The card's ground's top left drawn, and its glyphs line by line.
+fn rigid_seen(t : Tester) -> (Double, Double, Array[Array[(Double, Double)]]) {
+  let mut at = (-1.0, -1.0)
+  for r in t.drawn_rects() {
+    if r.4 == rigid_ground {
+      at = (r.0, r.1)
+    }
+  }
+  debug_assert(at.0 >= 0.0, "expected the card's ground drawn")
+  (at.0, at.1, slide_rows(t))
+}
+
+///|
+/// The card's blocks of words.
+fn rigid_blocks() -> Array[ViewBlock] {
+  slide_blocks_with_glyphs()
+}
+
+///|
+/// Slides the card from `from` along `steps` (each a move from where it was), the clock read all the while, checking
+/// each frame against the first: no glyph drawn by the host, no block taken at another phase (its `ux` and `uy` where it
+/// was set on the pixels), its glyphs as far from each other and from the card's ground as they were, moved by just as
+/// far as the card. Then it rests: in that frame, its words set on the pixels where they are drawn fresh, nothing owed.
+/// `warm`: every phase the slide passes put in the atlas first (four quarter pixel steps across, each come to rest).
+fn rigid_case(scale : Double, from : (Double, Double), steps : Array[(Double, Double)], looks : Bool, warm : Bool, off? : Double, grow? : Double, halo? : Bool) -> Unit {
+  let off = off.unwrap_or(0.0)
+  let grow = grow.unwrap_or(1.0)
+  let halo = halo.unwrap_or(false)
+  let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=scale)
+  let pos = signals::signal(from)
+  let mv = signals::signal(false)
+  rigid_app(pos, mv, off=off, grow=grow, halo=halo)
+  t.draw()
+  t.check_looks(looks)
+  t.frame(ms=16.0)
+  if warm {
+    for j in 1..=4 {
+      pos.set((from.0 + j.to_double() / (4.0 * scale), from.1))
+      t.frame(ms=16.0)
+    }
+    pos.set(from)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    debug_assert(slide_pending() == 0, "expected the card at rest once warmed")
+  }
+  mv.set(true)
+  t.frame(ms=16.0)
+  let (gx0, gy0, rows0) = rigid_seen(t)
+  let halos0 = rigid_halos(t)
+  let blocks = rigid_blocks()
+  debug_assert(blocks.length() >= 2, "expected the card's blocks of words")
+  let anchors : Array[(Double, Double)] = []
+  for b in blocks {
+    anchors.push((b.ux, b.uy))
+  }
+  let g0 = slide_glyph_count()
+  let d0 = view_slide_deferrals.v
+  let mut at = from
+  let mut moved_frames = 0
+  for i in 0..<steps.length() {
+    at = (at.0 + steps[i].0, at.1 + steps[i].1)
+    pos.set(at)
+    t.frame(ms=16.0)
+    let (gx, gy, rows) = rigid_seen(t)
+    debug_assert(slide_glyph_count() == g0, "\{scale}x frame \{i}: expected no glyph drawn by the host while it slides, \{slide_glyph_count() - g0} drawn")
+    for k in 0..<blocks.length() {
+      debug_assert(blocks[k].ux == anchors[k].0 && blocks[k].uy == anchors[k].1, "\{scale}x frame \{i}: expected block \{k} drawn from where it was set on the pixels, not taken anew while it slides")
+    }
+    let apart = slide_apart(rows0, rows)
+    debug_assert(apart < 1.0e-3, "\{scale}x frame \{i}: expected the glyphs as far apart as they were, one moved \{apart} pt")
+    if halo {
+      let hs = rigid_halos(t)
+      debug_assert(hs.length() == halos0.length() && hs.length() > 0, "\{scale}x frame \{i}: expected the words' halo drawn")
+      for h in 0..<hs.length() {
+        let hx = (hs[h].0 - gx) - (halos0[h].0 - gx0)
+        let hy = (hs[h].1 - gy) - (halos0[h].1 - gy0)
+        debug_assert(hx.abs() < 1.0e-3 && hy.abs() < 1.0e-3, "\{scale}x frame \{i}: expected the halo as far from the card as it was, moved (\{hx}, \{hy}) pt")
+      }
+    }
+    for r in 0..<rows.length() {
+      let dx = (rows[r][0].0 - gx) - (rows0[r][0].0 - gx0)
+      let dy = (rows[r][0].1 - gy) - (rows0[r][0].1 - gy0)
+      debug_assert(dx.abs() < 1.0e-3 && dy.abs() < 1.0e-3, "\{scale}x frame \{i} line \{r}: expected as far from the card as it was, moved (\{dx}, \{dy}) pt")
+      // (the card itself where it is laid out, drawn as big as it says about where it is: moved as far as laid out)
+      let mx = rows[r][0].0 - rows0[r][0].0 - (at.0 - from.0)
+      let my = rows[r][0].1 - rows0[r][0].1 - (at.1 - from.1)
+      debug_assert(mx.abs() < 1.0e-3 && my.abs() < 1.0e-3, "\{scale}x frame \{i} line \{r}: expected moved just as far as the card, off by (\{mx}, \{my}) pt")
+    }
+    if !ride_whole(at.0 - from.0, scale) || !ride_whole(at.1 - from.1, scale) {
+      moved_frames = moved_frames + 1
+    }
+  }
+  debug_assert(view_slide_deferrals.v - d0 >= moved_frames, "expected each frame off the pixels drawn from where it was set on them, \{view_slide_deferrals.v - d0} of \{moved_frames}")
+  // (it rests: nothing reads the clock from here)
+  mv.set(false)
+  let g1 = slide_glyph_count()
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() == 0, "expected every block set on the pixels in the first frame at rest, \{slide_pending()} left")
+  if ride_whole(at.0 - from.0, scale) {
+    debug_assert(slide_glyph_count() == g1, "expected nothing drawn by the host to set it on the pixels where it moved down alone")
+  }
+  if warm {
+    debug_assert(slide_glyph_count() == g0, "expected every phase it rests at in the atlas")
+  }
+  let settled = t.drawn_glyphs()
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest after the card settled: \{t.rest_why()}")
+  debug_assert(!t.frame_requested(), "expected no frame asked for after the card settled")
+  let d_after = view_slide_deferrals.v
+  t.frame(ms=16.0)
+  debug_assert(view_slide_deferrals.v == d_after, "expected nothing drawn off the pixels at rest")
+  // The card laid out where it ended, drawn whole from nothing: the settled glyphs to the bit.
+  let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=scale)
+  rigid_app(signals::signal(at), signals::signal(false), off=off, grow=grow, halo=halo)
+  t2.draw()
+  let fresh = t2.drawn_glyphs()
+  debug_assert(fresh.length() == settled.length(), "expected as many glyphs as drawn fresh")
+  for i in 0..<fresh.length() {
+    debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "\{scale}x glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
+  }
+}
+
+///|
+/// An ease out from `from` by (`bx`, `by`) over `n` frames: each frame's move from the one before.
+fn rigid_ease(bx : Double, by : Double, n : Int) -> Array[(Double, Double)] {
+  let out : Array[(Double, Double)] = []
+  let mut px = 0.0
+  let mut py = 0.0
+  for i in 1..=n {
+    let k = i.to_double() / n.to_double()
+    let e = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k)
+    out.push((bx * e - px, by * e - py))
+    px = bx * e
+    py = by * e
+  }
+  out
+}
+
+test "a card eased across and down with every phase it passes in the atlas slides as one piece, then rests on the pixels" {
+  // (the atlas warm, each glyph of every phase there: taken at each new phase, the glyphs would step apart a quarter
+  // pixel as their phases came round, and the words a whole pixel against the card's ground)
+  rigid_case(2.0, (40.0, 60.0), rigid_ease(37.3, 23.7, 36), false, true)
+  rigid_case(2.0, (40.0, 60.0), rigid_ease(-21.15, 13.35, 24), true, true)
+}
+
+test "a card eased down alone slides as one piece and rests on the pixels' rows without a glyph drawn" {
+  // (down alone: no phase across to take, its rows set on the pixels where it rests, nothing drawn by the host for it)
+  rigid_case(2.0, (40.0, 60.0), rigid_ease(0.0, 29.3, 30), false, false)
+  rigid_case(1.5, (40.0, 60.0), rigid_ease(0.0, -17.9, 20), true, false)
+  rigid_case(3.0, (40.0, 60.0), rigid_ease(0.0, 11.1, 20), true, false)
+}
+
+test "a card slid across and down at 1.5x, 2x, 2.75x and 3x, its words drawn off where they are laid out, stays one piece" {
+  for scale in [1.5, 2.0, 2.75, 3.0] {
+    rigid_case(scale, (33.3, 47.7), rigid_ease(29.9, 17.3, 18), true, false, off=1.3)
+    rigid_case(scale, (33.3, 47.7), rigid_ease(-12.7, 8.9, 12), true, true)
+  }
+}
+
+test "a card dragged across and down slides as one piece while held, and rests on the pixels as the pointer lets go" {
+  for scale in [1.5, 2.0, 2.75] {
+    let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=scale)
+    let from = (40.0, 80.0)
+    let pos = signals::signal(from)
+    let mv = signals::signal(false)
+    let hand = signals::signal((0.0, 0.0))
+    let x0 = 100.0
+    rigid_app(pos, mv, drag=hand)
+    let _ = signals::effect(fn() {
+      let (hx, hy) = hand.get()
+      if hx > 0.0 {
+        signals::untracked(fn() { pos.set((from.0 + (hx - x0) * 0.37, from.1 + (hy - 20.0) * 0.21)) })
+      }
+    })
+    t.draw()
+    t.check_looks(true)
+    t.frame(ms=16.0)
+    t.press_at(x0, 20.0)
+    t.hold_move(x0 + 20.0, 20.0)
+    t.hold_move(x0, 20.0)
+    let (gx0, gy0, rows0) = rigid_seen(t)
+    let g0 = slide_glyph_count()
+    for i in 1..=13 {
+      t.hold_move(x0 + i.to_double() * 1.1, 20.0 + i.to_double() * 0.7)
+      let (gx, gy, rows) = rigid_seen(t)
+      debug_assert(slide_glyph_count() == g0, "\{scale}x move \{i}: expected no glyph drawn by the host while dragged")
+      debug_assert(slide_apart(rows0, rows) < 1.0e-3, "\{scale}x move \{i}: expected the glyphs as far apart as they were")
+      for r in 0..<rows.length() {
+        let dx = (rows[r][0].0 - gx) - (rows0[r][0].0 - gx0)
+        let dy = (rows[r][0].1 - gy) - (rows0[r][0].1 - gy0)
+        debug_assert(dx.abs() < 1.0e-3 && dy.abs() < 1.0e-3, "\{scale}x move \{i} line \{r}: expected as far from the card as it was, moved (\{dx}, \{dy}) pt")
+      }
+    }
+    debug_assert(slide_pending() >= 1, "\{scale}x: expected the card's words drawn off the pixels while held")
+    t.release(x0 + 13.0 * 1.1, 20.0 + 13.0 * 0.7)
+    debug_assert(slide_pending() == 0, "\{scale}x: expected the words on the pixels in the frame the pointer let go")
+    let settled = t.drawn_glyphs()
+    let at = pos.get()
+    t.frame(ms=16.0)
+    debug_assert(t.at_rest(), "\{scale}x: expected rest once let go: \{t.rest_why()}")
+    let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=scale)
+    rigid_app(signals::signal(at), signals::signal(false), drag=signals::signal((0.0, 0.0)))
+    t2.draw()
+    let fresh = t2.drawn_glyphs()
+    debug_assert(fresh.length() == settled.length(), "\{scale}x: expected as many glyphs as drawn fresh")
+    for i in 0..<fresh.length() {
+      debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "\{scale}x glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
+    }
+  }
+}
+
+test "blocks moved across and down waiting their turn at rest keep both where they were set, then take both in one frame" {
+  // (past the frame's share at rest: a block waiting its turn is drawn from where it was set on the pixels across and
+  // down alike, never its rows set on the pixels a frame before its glyphs take their phase)
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=1400.0, scale=1.5)
+  let pos = signals::signal((10.0, 10.0))
+  let mv = signals::signal(true)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(clock) {
+        let _ = clock.width(fn() {
+          if mv.get() {
+            let _ = clock.drawn_while(fn(_) { true })
+          }
+          Some(1.0)
+        })
+      })
+      let _ = p.box(fn(col) {
+        let _ = col.offset(fn() { pos.get() })
+        for i in 0..<50 {
+          let _ = col.box(fn(v) { let _ = v.words(slide_unique(i, 12), look=view::words_plain) })
+        }
+      })
+    })
+  })
+  t.draw()
+  t.check_looks(true)
+  t.frame(ms=16.0)
+  let anchors : Array[(ViewBlock, Double, Double)] = []
+  for b in slide_blocks_with_glyphs() {
+    anchors.push((b, b.ux, b.uy))
+  }
+  debug_assert(anchors.length() >= 50, "expected 50 blocks of words")
+  pos.set((10.0 + slide_px / 2.0, 10.0 + slide_px / 3.0))
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() >= 50, "expected all 50 drawn from where they were set as they moved")
+  mv.set(false)
+  let mut frames = 0
+  let mut waited = 0
+  while slide_pending() > 0 && frames < 100 {
+    t.frame(ms=16.0)
+    frames = frames + 1
+    for a in anchors {
+      let (b, ux, uy) = a
+      if b.rephase_pending {
+        waited = waited + 1
+        debug_assert(b.ux == ux && b.uy == uy, "frame \{frames}: expected a block waiting its turn kept across and down where it was set, (\{ux}, \{uy}) then (\{b.ux}, \{b.uy})")
+      } else {
+        debug_assert(b.ux != ux && b.uy != uy, "frame \{frames}: expected a block taken across and down in one frame")
+      }
+    }
+  }
+  debug_assert(slide_pending() == 0 && frames > 1, "expected every block settled over frames, \{slide_pending()} left after \{frames}")
+  debug_assert(waited > 0, "expected blocks waiting their turn")
+  t.frame(ms=16.0)
+  debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+}
+
+test "a card grown 1.25x by its look slides as one piece, then rests on the pixels as drawn fresh" {
+  // (grown the same each frame: its words drawn from where they were set and grown with it about where it is drawn,
+  // never each glyph set on the pixels anew and grown apart from the next)
+  for scale in [1.5, 2.0, 3.0] {
+    rigid_case(scale, (40.0, 60.0), rigid_ease(37.3, 23.7, 24), true, true, grow=1.25)
+    rigid_case(scale, (40.0, 60.0), rigid_ease(0.0, 13.3, 12), false, false, grow=1.25)
+  }
+}
+
+test "words with a halo slide as one piece with their halo, then are made anew on the pixels where they rest" {
+  for scale in [1.5, 2.0] {
+    rigid_case(scale, (40.0, 60.0), rigid_ease(37.3, 23.7, 24), true, false, halo=true)
+    rigid_case(scale, (40.0, 60.0), rigid_ease(0.0, 13.3, 12), false, false, halo=true)
+  }
+}
+
+test "a card moved down alone after moving across asks nothing ahead while it slides" {
+  // (on a host drawing ahead: a block still sliding, across or down, asks for no glyph of a phase it passes through)
+  let asked : Array[Int] = []
+  let prev = fake_ahead.v
+  fake_ahead.v = Some(asked)
+  paint_ahead_clear()
+  let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0, platform=3)
+  let pos = signals::signal((40.0, 60.0))
+  rigid_app(pos, signals::signal(true))
+  t.draw()
+  t.check_looks(false)
+  pos.set((40.25, 60.2))
+  t.frame(ms=16.0)
+  let count = fake_ahead_paint_count.v
+  asked.clear()
+  paint_ahead_reset_scan()
+  pos.set((40.25, 60.4))
+  t.frame(ms=16.0)
+  debug_assert(slide_pending() >= 2, "expected the card's words still sliding")
+  debug_assert(fake_ahead_paint_count.v == count, "expected nothing asked ahead while it slides, \{asked.length()} glyphs asked")
+  fake_ahead.v = prev
+  paint_ahead_clear()
+}
+
+test "words sliding whose glyphs leave the atlas mid-way are made again from where they were set, one piece still" {
+  // (a glyph they draw from let go of between two frames (another took its place in the atlas, glyph_gone): the block
+  // made again as it slides, from where it was set on the pixels, not set on them anew where it is mid-way)
+  for halo in [false, true] {
+    let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+    let pos = signals::signal((40.0, 60.0))
+    let mv = signals::signal(true)
+    rigid_app(pos, mv, halo=halo)
+    t.draw()
+    t.check_looks(true)
+    t.frame(ms=16.0)
+    let (gx0, gy0, rows0) = rigid_seen(t)
+    pos.set((40.13, 60.17))
+    t.frame(ms=16.0)
+    debug_assert(slide_pending() >= 2, "halo \{halo}: expected the card's words sliding")
+    for b in rigid_blocks() {
+      glyph_gone(b.kept.key[0])
+      debug_assert(!glyphs_still(b.kept, 2.0), "halo \{halo}: expected a glyph of each block gone")
+    }
+    pos.set((40.26, 60.34))
+    t.frame(ms=16.0)
+    let (gx, gy, rows) = rigid_seen(t)
+    debug_assert(slide_pending() >= 2, "halo \{halo}: expected the words still sliding once made again")
+    debug_assert(slide_apart(rows0, rows) < 1.0e-3, "halo \{halo}: expected the glyphs as far apart as they were")
+    for r in 0..<rows.length() {
+      let dx = (rows[r][0].0 - gx) - (rows0[r][0].0 - gx0)
+      let dy = (rows[r][0].1 - gy) - (rows0[r][0].1 - gy0)
+      debug_assert(dx.abs() < 1.0e-3 && dy.abs() < 1.0e-3, "halo \{halo} line \{r}: expected as far from the card as it was, moved (\{dx}, \{dy}) pt")
+    }
+    mv.set(false)
+    t.frame(ms=16.0)
+    debug_assert(slide_pending() == 0, "halo \{halo}: expected the words on the pixels at rest")
+    let settled = t.drawn_glyphs()
+    t.frame(ms=16.0)
+    debug_assert(t.at_rest(), "halo \{halo}: expected rest: \{t.rest_why()}")
+    let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+    rigid_app(signals::signal((40.26, 60.34)), signals::signal(false), halo=halo)
+    t2.draw()
+    let fresh = t2.drawn_glyphs()
+    debug_assert(fresh.length() == settled.length(), "halo \{halo}: expected as many glyphs as drawn fresh")
+    for i in 0..<fresh.length() {
+      debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "halo \{halo} glyph \{i}: settled vs fresh")
+    }
+  }
+}
+
+test "words whose glyphs leave the atlas after sliding across a whole pixel are made again from where they were set" {
+  // (passing a place a whole pixel from where it was set, a block is drawn there as it was, owing nothing: let go of
+  // then, it is still sliding, made again from where it was set)
+  for halo in [false, true] {
+    let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+    let pos = signals::signal((40.0, 60.0))
+    rigid_app(pos, signals::signal(true), halo=halo)
+    t.draw()
+    t.check_looks(true)
+    t.frame(ms=16.0)
+    let (gx0, gy0, rows0) = rigid_seen(t)
+    for at in [(40.13, 60.17), (40.5, 60.5)] {
+      pos.set(at)
+      t.frame(ms=16.0)
+    }
+    for b in rigid_blocks() {
+      glyph_gone(b.kept.key[0])
+    }
+    pos.set((40.63, 60.67))
+    t.frame(ms=16.0)
+    let (gx, gy, rows) = rigid_seen(t)
+    debug_assert(slide_apart(rows0, rows) < 1.0e-3, "halo \{halo}: expected the glyphs as far apart as they were")
+    for r in 0..<rows.length() {
+      let dx = (rows[r][0].0 - gx) - (rows0[r][0].0 - gx0)
+      let dy = (rows[r][0].1 - gy) - (rows0[r][0].1 - gy0)
+      debug_assert(dx.abs() < 1.0e-3 && dy.abs() < 1.0e-3, "halo \{halo} line \{r}: expected as far from the card as it was, moved (\{dx}, \{dy}) pt")
+    }
+  }
+}
+
+test "words come to rest whose glyphs leave the atlas while the clock still goes are made again on the pixels" {
+  // (still since the frame before, something else reading the clock: made again where they rest, at their phase, as
+  // fresh, nothing owed)
+  for halo in [false, true] {
+    let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+    let pos = signals::signal((40.0, 60.0))
+    rigid_app(pos, signals::signal(true), halo=halo)
+    t.draw()
+    t.check_looks(true)
+    t.frame(ms=16.0)
+    pos.set((40.13, 60.17))
+    t.frame(ms=16.0)
+    for b in rigid_blocks() {
+      glyph_gone(b.kept.key[0])
+    }
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    debug_assert(slide_pending() == 0, "halo \{halo}: expected the words on the pixels, \{slide_pending()} owed")
+    let settled = t.drawn_glyphs()
+    let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+    rigid_app(signals::signal((40.13, 60.17)), signals::signal(false), halo=halo)
+    t2.draw()
+    let fresh = t2.drawn_glyphs()
+    debug_assert(fresh.length() == settled.length(), "halo \{halo}: expected as many glyphs as drawn fresh")
+    for i in 0..<fresh.length() {
+      debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "halo \{halo} glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
+    }
+  }
+}
+
+test "a grown card with a halo moved whole window pixels, not whole pixels of its halo, slides and rests as one piece" {
+  // (grown 1.25x, its glyphs drawn at a zoom bucket of their own (2^(1/4)) and its halo at 2.5 pixels a point: a move
+  // of whole window pixels is no whole pixels of either, its halo drawn from where it was set till it rests, then made
+  // anew; through its glyphs leaving the atlas too)
+  for n in [1.0, 2.0, 3.0, 4.0, 5.0] {
+    for evict in [false, true] {
+      let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+      let pos = signals::signal((40.0, 60.0))
+      let mv = signals::signal(true)
+      rigid_app(pos, mv, grow=1.25, halo=true)
+      t.draw()
+      t.check_looks(true)
+      t.frame(ms=16.0)
+      let (gx0, gy0, _) = rigid_seen(t)
+      let h0 = rigid_halos(t)
+      debug_assert(h0.length() > 0, "expected the halo drawn")
+      pos.set((40.13, 60.17))
+      t.frame(ms=16.0)
+      if evict {
+        for b in rigid_blocks() {
+          glyph_gone(b.kept.key[0])
+        }
+      }
+      let at = (40.0 + n / 2.0, 60.0 + n / 2.0)
+      pos.set(at)
+      t.frame(ms=16.0)
+      let (gx, gy, _) = rigid_seen(t)
+      let h = rigid_halos(t)
+      let dx = (h[0].0 - h0[0].0) - (gx - gx0)
+      let dy = (h[0].1 - h0[0].1) - (gy - gy0)
+      debug_assert(dx.abs() < 1.0e-3 && dy.abs() < 1.0e-3, "\{n} px, evicted \{evict}: expected the halo as far from the card as it was, moved (\{dx}, \{dy}) pt")
+      mv.set(false)
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      debug_assert(slide_pending() == 0, "\{n} px, evicted \{evict}: expected the words on the pixels at rest")
+      let settled = t.drawn_instances_keyed()
+      let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
+      rigid_app(signals::signal(at), signals::signal(false), grow=1.25, halo=true)
+      t2.draw()
+      let fresh = t2.drawn_instances_keyed()
+      debug_assert(fresh.length() == settled.length(), "\{n} px, evicted \{evict}: expected as many instances as drawn fresh")
+      for i in 0..<fresh.length() {
+        for j in 0..<4 {
+          debug_assert(fresh[i][j] == settled[i][j], "\{n} px, evicted \{evict}: instance \{i} slot \{j} settled \{settled[i][j]} vs fresh \{fresh[i][j]}")
+        }
+      }
+    }
+  }
 }
