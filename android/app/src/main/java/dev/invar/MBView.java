@@ -751,7 +751,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // redraw the kept frame so GLSurfaceView's unconditional eglSwapBuffers always presents valid content
         long[] at = tk.vsyncAt;
         if (!app && !sys) {
-            Native.redraw();
+            Native.redraw(0);
             gpuErrors();
             glSettling = Native.adaptiveSettling();
             if (pictured) notePictureActivity();
@@ -1095,14 +1095,17 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // what the app asked of the context before this frame: done first (a stream's frame latched, a texture made)
         if (t.took) mail.runTasks(t.seq);
         // the native views' pictures come since the last frame, for this one to draw where it shows them
-        NativeViews.latch();
+        boolean nativeLatched = NativeViews.latch();
         if (t.took) {
             MBText.upload(t.glyphs);
             Native.draw(t.redraw ? 0 : viewGen);
         } else {
             // (glyphs handed over alone: an atlas's pages given back, the frame kept drawing none of them)
-            MBText.upload(mail.takeGlyphs());
-            Native.redraw();
+            java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
+            // Upload consumes the list and can replace an entire atlas.
+            boolean onlySettling = !t.redraw && !nativeLatched && glyphs.isEmpty();
+            MBText.upload(glyphs);
+            Native.redraw(onlySettling ? viewGen : 0);
         }
         drawnBy = mine;
         glDrawGen++;

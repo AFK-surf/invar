@@ -5702,6 +5702,7 @@ static float under_dep[4];
 typedef struct {
   int active;
   float cx, cy, hx, hy;
+  float bounds[4]; // union of the quads sharing this state, in screen points
   int is_dark;
   int is_inverting;
   int through;
@@ -5890,7 +5891,7 @@ static int ad_rb_at_change(int is_new, int slot_changed, float tint_a, double dt
 
 // The adaptive states liquid glass of capture f[start]'s asks for (its instances of that capture from start up to
 // count; a merged group one, round `gb`'s middle: its bounds, Grab's gb), at most MB_ADAPTIVE_MAX; how many.
-typedef struct { float cx, cy, hx, hy; int is_dark; int is_inverting; float tint_a; } gl_ad_item;
+typedef struct { float cx, cy, hx, hy; int is_dark; int is_inverting; float tint_a; const float *inst; } gl_ad_item;
 static int ad_items_of(const float *f, int32_t start, int32_t count, const float gb[4], gl_ad_item *items) {
   const float *a = f + (size_t)start * MB_INST;
   if ((int)(a[5] + 0.5f) != 6) return 0;
@@ -5901,6 +5902,7 @@ static int ad_items_of(const float *f, int32_t start, int32_t count, const float
     int is_adaptive = a[14] < -0.5f;
     if (is_adaptive && !is_clear && gb) {
       float lum = 0.2126f * a[8] + 0.7152f * a[9] + 0.0722f * a[10];
+      items[ni].inst = a;
       items[ni].cx = (gb[0] + gb[2]) * 0.5f;
       items[ni].cy = (gb[1] + gb[3]) * 0.5f;
       items[ni].hx = fmaxf((gb[2] - gb[0]) * 0.5f, 1.0f);
@@ -5920,6 +5922,7 @@ static int ad_items_of(const float *f, int32_t start, int32_t count, const float
       int is_adaptive = b[14] < -0.5f;
       if (!is_adaptive || is_clear) continue;
       float lum = 0.2126f * b[8] + 0.7152f * b[9] + 0.0722f * b[10];
+      items[ni].inst = b;
       items[ni].cx = b[0] + b[2] * 0.5f;
       items[ni].cy = b[1] + b[3] * 0.5f;
       items[ni].hx = fmaxf(b[2] * 0.5f, 1.0f);
@@ -5951,6 +5954,31 @@ static int ad_slot_match(const gl_ad_item *it, uint64_t serial) {
     if (d <= best_d) { best_d = d; sid = i; }
   }
   return sid;
+}
+
+// The vertex shader draws merged liquid over gb and grows a speech tail by 9 pt.
+// Rotate the entire quad about its pivot. Keep sampling and matching in local coordinates.
+static void ad_include_quad(mb_ad_slot *s, const gl_ad_item *it, uint64_t serial) {
+  const float *b = it->inst;
+  float x = it->cx, y = it->cy;
+  float pad = b[23] < -0.5f ? 9.0f : 4.0f;
+  float w = it->hx + pad, h = it->hy + pad;
+  if (b[32] != 0.0f) {
+    float c = cosf(b[32]), sn = sinf(b[32]);
+    float dx = x - b[33], dy = y - b[34];
+    x = b[33] + c * dx - sn * dy;
+    y = b[34] + sn * dx + c * dy;
+    float rw = fabsf(c) * w + fabsf(sn) * h;
+    h = fabsf(sn) * w + fabsf(c) * h;
+    w = rw;
+  }
+  float *q = s->bounds;
+  if (s->seen_serial != serial) {
+    q[0] = x - w; q[1] = y - h; q[2] = x + w; q[3] = y + h;
+  } else {
+    q[0] = fminf(q[0], x - w); q[1] = fminf(q[1], y - h);
+    q[2] = fmaxf(q[2], x + w); q[3] = fmaxf(q[3], y + h);
+  }
 }
 
 static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,
@@ -6023,8 +6051,9 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
       ad_slots[sid].cy = items[k].cy;
       ad_slots[sid].hx = items[k].hx;
       ad_slots[sid].hy = items[k].hy;
-      ad_slots[sid].seen_serial = serial;
     }
+    ad_include_quad(&ad_slots[sid], &items[k], serial);
+    ad_slots[sid].seen_serial = serial;
     // (a slot kept for glass first seen under a floor (floor_bury, buried 2): nothing eased into it yet, made anew)
     if (!is_new && ad_slots[sid].buried == 2) {
       is_new = 1;
@@ -10778,21 +10807,24 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
 
 // Easing changes pixels even when the app sent no damage. A slot that failed to advance last
 // frame (e.g. its glass went away during a partial draw) needs a whole pass to retire it.
-static int gl_add_adaptive_settling_dirty(void) {
+static int gl_add_adaptive_settling_dirty(uint64_t previous, uint64_t seen) {
   int glass = 0, words = 0;
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
     const mb_ad_slot *s = &ad_slots[i];
     if (!s->active || s->settle_left <= 0.0) continue;
-    if (s->buried || s->updated_serial + 1 != ad_frame_serial ||
+    if (s->buried || s->updated_serial != previous ||
         !isfinite(s->cx) || !isfinite(s->cy) || !isfinite(s->hx) || !isfinite(s->hy) ||
         !(s->hx > 0 && s->hy > 0)) return 0;
-    gl_dirty_add(s->cx - (double)s->hx - 4, s->cy - (double)s->hy - 4, s->hx * 2.0 + 8, s->hy * 2.0 + 8);
+    const float *q = s->bounds;
+    if (!isfinite(q[0]) || !isfinite(q[1]) || !isfinite(q[2]) || !isfinite(q[3]) ||
+        !(q[2] > q[0] && q[3] > q[1])) return 0;
+    gl_dirty_add(q[0], q[1], (double)q[2] - q[0], (double)q[3] - q[1]);
     glass = 1;
   }
   for (int k = 0; k < MB_VEIL_MAX; k++) {
     const mb_veil_slot *v = &veil_slots[k];
     if (v->who == 0.0f || v->settle_left <= 0.0) continue;
-    if (v->is_new || v->updated_serial + 1 != ad_frame_serial || v->seen_serial != ad_frame_serial ||
+    if (v->is_new || v->updated_serial != previous || v->seen_serial != seen ||
         !isfinite(v->cx) || !isfinite(v->cy) || !isfinite(v->hx) || !isfinite(v->hy) ||
         !(v->hx > 0 && v->hy > 0)) return 0;
     gl_dirty_add(v->cx - (double)v->hx - 2, v->cy - (double)v->hy - 2, v->hx * 2.0 + 4, v->hy * 2.0 + 4);
@@ -11046,7 +11078,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   int try_surface = age && !offscreen && parts_whole_now && !stretched;
   int unsafe_settling = 0;
   if (gl_adaptive_settling() && (!whole || try_surface))
-    unsafe_settling = !dirty_told || dirty_whole || !gl_add_adaptive_settling_dirty();
+    unsafe_settling = !dirty_told || dirty_whole || !gl_add_adaptive_settling_dirty(ad_frame_serial - 1, ad_frame_serial);
   if (!whole && unsafe_settling) dirty_whole = 1;
   damage_pins.mask = 0;
   // (read before surface_forget: a swap not reported after this frame leaves nothing of the run to the next)
@@ -11143,34 +11175,33 @@ static inline void gl_present_window_damage(int view_gen, int (*age)(void),
 }
 static inline void gl_present_window(int view_gen, int (*age)(void)) { gl_present_window_damage(view_gen, age, NULL); }
 
-static int gl_adaptive_step(void) {
+static int gl_adaptive_step_window_damage(int view_gen, int (*age)(void),
+                                           void (*set_damage)(const int (*)[4], int)) {
   if (!gl_adaptive_settling() || kept_count <= 0 || !fbuf) return 0;
-  ad_poll_readbacks();
-  int need = 0;
-  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
-    mb_ad_slot *s = &ad_slots[i];
-    if (!s->active || s->settle_left <= 0.0) continue;
-    if (ad_conv_serial[i] >= s->settle_serial) {
-      s->settle_left = 0.0;
-    } else {
-      need = 1;
-    }
+  int window = view_gen && age && gl_parts_whole && !offscreen;
+  if (window) {
+    // Even the swap on which the last readback arrives must repair an old backbuffer.
+    // Keep the final boxes before either poll clears them. Identical parts coalesce.
+    dirty_told = 1;
+    dirty_whole = dirty_n = shift_has = 0;
+    if (!gl_add_adaptive_settling_dirty(ad_frame_serial, ad_frame_serial)) dirty_whole = 1;
   }
-  if (veil_settling_now()) need = 1;
-  if (!need) {
-    __atomic_store_n(&ad_settling, 0, __ATOMIC_RELEASE);
-    if (!offscreen) {
-      if (canvas_ok && canvas_fb) canvas_shown();
-      else draw_kept();
-    }
-    return 0;
+  int need = gl_poll_adaptive_settling();
+  if (window) {
+    gl_present_window_damage(view_gen, age, set_damage);
+  } else if (need) {
+    dirty_told = 1;
+    dirty_whole = dirty_n = shift_has = 0;
+    gl_present_kept(kept_count, kept_r, kept_g, kept_b);
+  } else if (!offscreen) {
+    surface_forget();
+    if (canvas_ok && canvas_fb) canvas_shown();
+    else draw_kept();
   }
-  dirty_told = 1;
-  dirty_whole = dirty_n = 0;
-  shift_has = 0;
-  gl_present_kept(kept_count, kept_r, kept_g, kept_b);
-  return 1;
+  return need;
 }
+
+static int gl_adaptive_step(void) { return gl_adaptive_step_window_damage(0, NULL, NULL); }
 
 // `direct_n` > 0: the frame drawn straight onto the surface only within `direct` (surface_part), the surface told of
 // them first (`set_damage`, NULL: not).
