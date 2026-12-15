@@ -353,10 +353,10 @@ fn ride_kept_new(
   nodes <= rk_nodes_most
   if counts_fit {
     bits = bits |
-      (scrims.to_int64() << rk_scrims_shift) |
-      (moves_union.to_int64() << rk_moves_shift) |
-      (glyphs.to_int64() << rk_glyphs_shift) |
-      (nodes.to_int64() << rk_nodes_shift)
+    (scrims.to_int64() << rk_scrims_shift) |
+    (moves_union.to_int64() << rk_moves_shift) |
+    (glyphs.to_int64() << rk_glyphs_shift) |
+    (nodes.to_int64() << rk_nodes_shift)
   } else {
     bits = bits | rk_counts_extra
   }
@@ -966,6 +966,26 @@ fn ride_heads_live(k : RideKept) -> Bool {
 }
 
 ///|
+/// Read only, even if a later group is gone. 0 means stale, 1 needs a hold pass,
+/// 2 means every header already belongs to this list.
+fn ride_heads_live_and_hold(k : RideKept, id : view::NodeId) -> Int {
+  guard k.heads() else { return 2 }
+  let target = (id.at.to_int64() & rk_lo32) | (id.gen.to_int64() << 32)
+  let a = k.inst
+  let mut state = 2
+  for i in 0..<(a.length() / inst_size) {
+    let b = i * inst_size
+    if a[b + 5] == 13.0f {
+      match ride_groups.get(a[b + 12].to_double().to_int()) {
+        Some(r) => if r.held != target { state = 1 }
+        None => return 0
+      }
+    }
+  }
+  state
+}
+
+///|
 /// The rows list kept `k` (of list `id`) holds by their headers told so (RideKept's `held_by`): each let go lets the
 /// list go with it (ride_let_go).
 fn ride_heads_held(k : RideKept, id : view::NodeId) -> Unit {
@@ -1335,11 +1355,11 @@ fn ride_moves_fast(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> In
   if a[b + 19] != e[3].to_float() { mv = mv | 8 }
   // (its rounded shapes, each whole: one of `e`'s own stays where it is, any other moves whole, never edge by edge)
   if !(a[b + 40] == 0.0f && a[b + 41] == 0.0f && a[b + 42] == 0.0f && a[b + 43] == 0.0f) &&
-    !inst_shape_of_clip(a, b + 40, b + 44, b + 48, e) {
+  !inst_shape_of_clip(a, b + 40, b + 44, b + 48, e) {
     mv = mv | 0xF0
   }
   if (a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f) &&
-    !inst_shape_of_clip(a, b + 60, b + 24, b + 28, e) {
+  !inst_shape_of_clip(a, b + 60, b + 24, b + 28, e) {
     mv = mv | 0x3C000
   }
   if a[b + 5] == 17.0f {
@@ -1587,10 +1607,10 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   nodes >= 0 &&
   nodes <= rk_nodes_most {
     bits = bits |
-      (scrims.to_int64() << rk_scrims_shift) |
-      (moves_union.to_int64() << rk_moves_shift) |
-      (glyphs.to_int64() << rk_glyphs_shift) |
-      (nodes.to_int64() << rk_nodes_shift)
+    (scrims.to_int64() << rk_scrims_shift) |
+    (moves_union.to_int64() << rk_moves_shift) |
+    (glyphs.to_int64() << rk_glyphs_shift) |
+    (nodes.to_int64() << rk_nodes_shift)
   } else {
     bits = bits | rk_counts_extra
   }
@@ -1817,20 +1837,26 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   if hosted && !(dx == 0.0 && dy == 0.0 && island_still(id, self.build_no) && !self.moves_now()) {
     return Option::None
   }
-  let fits = s == 1.0 &&
-  a == k.extra.a &&
-  ride_whole(ux - k.ux, self.scale) &&
-  ride_whole(uy - k.uy, self.scale) &&
-  self.scale == k.scale &&
-  words_zoom.v == k.extra.zoom &&
-  ride_glyphs_gone.v == (if counts_extra { k.extra.glyphs } else { ((kb >> rk_glyphs_shift) & rk_glyphs_most.to_int64()).to_int() }) &&
-  (!glyphs_lost.v || ride_kept_glyphs_still(k.kept, self.scale / words_zoom.v)) &&
-  inst_owners_kept() == ((kb & rk_owned) != 0L) &&
+  let ex = k.extra
+  let sc = self.scale
+  guard s == 1.0 && sc == k.scale else { return Option::None }
+  if physical_equal(ex, no_ride_kept_extra) {
+    guard a == 1.0 && words_zoom.v == 1.0 else { return Option::None }
+  } else {
+    guard a == ex.a && words_zoom.v == ex.zoom else { return Option::None }
+  }
+  guard ride_glyphs_gone.v == (if counts_extra { ex.glyphs } else { ((kb >> rk_glyphs_shift) & rk_glyphs_most.to_int64()).to_int() }) else { return Option::None }
+  // glyphs_still marks atlas slots drawn. Preserve its original position on the loss path.
+  let lost = glyphs_lost.v
+  if lost {
+    guard (ux == k.ux || ride_whole(ux - k.ux, sc)) && (uy == k.uy || ride_whole(uy - k.uy, sc)) &&
+    ride_kept_glyphs_still(k.kept, sc / words_zoom.v) else { return Option::None }
+  }
+  guard inst_owners_kept() == ((kb & rk_owned) != 0L) &&
+  ride_scrims() == (if counts_extra { ex.scrims } else { ((kb >> rk_scrims_shift) & rk_scrims_most.to_int64()).to_int() }) &&
   tree.drawn_rev(id) <= (k.rev_group & rk_lo32).to_int() &&
-  ride_scrims() == (if counts_extra { k.extra.scrims } else { ((kb >> rk_scrims_shift) & rk_scrims_most.to_int64()).to_int() }) &&
-  ride_whole(dx, self.scale) &&
-  ride_whole(dy, self.scale)
-  guard fits else { return Option::None }
+  (lost || ((ux == k.ux || ride_whole(ux - k.ux, sc)) && (uy == k.uy || ride_whole(uy - k.uy, sc)))) &&
+  (dx == 0.0 || ride_whole(dx, sc)) && (dy == 0.0 || ride_whole(dy, sc)) else { return Option::None }
   let e = k.clip
   let x0 = k.reach_x0
   let y0 = k.reach_y0
@@ -3210,13 +3236,13 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // (its instances, each of its rows kept among them by a header (Ctx::ride_head) in one place, the room after it
   // passed over: kept so by the host, drawn out whole by a header of it, n of them)
   let src = self.inst
-  let mut m = 0
+  let positions = list_ride_at
   let mut heads = false
   let mut q = 0
-  list_ride_at.clear()
+  positions.clear()
   while q < n {
     let b = (l.k0 + q) * inst_size
-    list_ride_at.push(b)
+    positions.push(b)
     let c = if src[b + 5] == 13.0f {
       heads = true
       src[b + 14].to_double().to_int()
@@ -3224,12 +3250,16 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       1
     }
     q = q + (if c < 1 { 1 } else { c })
-    m = m + 1
   }
+  let m = positions.length()
   // (the group it was kept as before, where it drew the same (its instances, their moves): read where they are against
   // that one's, none of them copied, its own kept again as they were; else, or where none was kept, gathered anew)
+  let mut hold_state = 0
   let was = match ride_kept.get(l.id) {
-    Option::Some(k) if k.group() >= 0 && k.moves.length() == m && k.inst.length() == m * inst_size && ride_heads_live(k) && list_ride_same(src, list_ride_at, k.inst, k.moves, k.clip, e) => Some(k)
+    Option::Some(k) if k.group() >= 0 && list_ride_same(src, positions, k.inst, k.moves, k.clip, e) => {
+      hold_state = ride_heads_live_and_hold(k, l.id)
+      if hold_state != 0 { Some(k) } else { None }
+    }
     _ => None
   }
   let (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, clips_match_e) = match was {
@@ -3333,7 +3363,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   }
   // (its pictures where their instances are among its own, as gathered: where one is not found so, drawn again only by
   // going through it)
-  let pictures = list_pictures_gathered(l.pictures, list_ride_at)
+  let pictures = list_pictures_gathered(l.pictures, positions)
   // (where it drew the same as the group it was kept as: the host's kept, nothing told it again)
   let group = match was {
     Some(k) => k.group()
@@ -3390,7 +3420,9 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     ride_group_set_host(group, inst, moves, m)
   }
   ride_groups.set(group, kept)
-  ride_heads_held(kept, l.id)
+  if hold_state != 2 {
+    ride_heads_held(kept, l.id)
+  }
   let s = self.inst
   ride_head_blank.blit_to(s, len=inst_size, dst_offset=l.k0 * inst_size)
   // (its rows' headers in it stood for by its own now)
@@ -3425,6 +3457,7 @@ fn list_ride_same(src : FixedArray[Float], at : Array[Int], inst : FixedArray[Fl
     for j in 0..<clip_n {
       if k_clip[j] != e[j] {
         same_clip = false
+        break
       }
     }
   }

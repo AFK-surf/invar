@@ -21358,6 +21358,8 @@ fn Tree::each_drawn_walk_fast(
   let mut top = 0
   let mut rows_at = -1
   let mut i = 0
+  let mut last_holder_at = -1
+  let mut last_holder_rides = -1
   let mut cur_len = len
   let mut skip_inputs = use_inext
   while i < cur_len {
@@ -21375,14 +21377,15 @@ fn Tree::each_drawn_walk_fast(
     }
     let node_at = order[i]
     let n = nodes[node_at]
-    if !n.is_live() || n.out() || (inputs_only && !n.has_inputs_in() && !wheel_marked(wmarks, wepoch, node_at)) {
+    let df = n.draw_flags
+    if (df & (node_live | node_out)) != node_live || (inputs_only && (df & node_has_inputs_in) == 0L && !wheel_marked(wmarks, wepoch, node_at)) {
       i = order_end[i]
       continue
     }
     let mut ox = 0.0
     let mut oy = 0.0
-    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0L {
-      if (n.draw_flags & node_spare_hidden) != 0L {
+    if (df & (draw_has_off | node_spare_hidden)) != 0L {
+      if (df & node_spare_hidden) != 0L {
         i = order_end[i]
         continue
       }
@@ -21395,27 +21398,33 @@ fn Tree::each_drawn_walk_fast(
         oy = (oy * g).round() / g
       }
     }
-    let mut s = n.ls()
+    // Only no_node_motion lacks motion_owned. Test its bit without retaining either part.
+    let has_motion = (n.interact.motion.motion_flags & motion_owned) != 0
+    let mut s = 1.0
+    let mut a = 1.0
     let mut lx = n.lx
     let mut ly = n.ly
     let mut x = lx + ox
     let mut y = ly + oy
-    if s != 1.0 {
-      let d = 1.0 - s
-      x = x + d * n.lpx()
-      y = y + d * n.lpy()
-    }
-    let mut a = n.la()
-    if n.interact.motion.scroll_off is Some(_) {
-      if n.interact.input.bit(input_list_rows) && rg > 0.0 {
-        rows_at = i
+    if has_motion {
+      s = n.interact.motion.ls
+      if s != 1.0 {
+        let d = 1.0 - s
+        x = x + d * n.lpx()
+        y = y + d * n.lpy()
       }
-      if n.walk_scroll_offsets(self, node_at, offsets, offsets_at) {
-        let (sx, sy) = self.scroll_off_now(n)
-        x = x + sx
-        y = y + sy
-        lx = lx + sx
-        ly = ly + sy
+      if (n.draw_flags & node_alpha_set) != 0L { a = n.interact.motion.la }
+      if n.interact.motion.scroll_off is Some(_) {
+        if n.interact.input.bit(input_list_rows) && rg > 0.0 {
+          rows_at = i
+        }
+        if n.walk_scroll_offsets(self, node_at, offsets, offsets_at) {
+          let (sx, sy) = self.scroll_off_now(n)
+          x = x + sx
+          y = y + sy
+          lx = lx + sx
+          ly = ly + sy
+        }
       }
     }
     // (what holds it kept, the deepest it holds of those kept or itself: every one in the order is after what holds
@@ -21452,7 +21461,7 @@ fn Tree::each_drawn_walk_fast(
           } else {
             n.set_grid_put(0.0)
           }
-        } else {
+        } else if has_motion {
           let mut need_grid_adj = false
           let mut check_grown_cut = false
           {
@@ -21503,7 +21512,11 @@ fn Tree::each_drawn_walk_fast(
     if n.content_ready() {
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
-        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, false)
+        if holder_at > 0 && holder_at != last_holder_at {
+          last_holder_at = holder_at
+          last_holder_rides = self.holder_rides_scroll(holder_at)
+        }
+        self.node_paint_flags_fast(node_at, holder_at, last_holder_rides, n, n.look, map_bits, false)
       } else {
         0
       }
@@ -21586,6 +21599,8 @@ fn Tree::each_drawn_walk_full(
   let order_end = self.order_end
   let mut rows_at = -1
   let mut i = 0
+  let mut last_holder_at = -1
+  let mut last_holder_rides = -1
   let mut cur_len = len
   let mut skip_inputs = use_inext
   while i < cur_len {
@@ -21606,7 +21621,8 @@ fn Tree::each_drawn_walk_full(
     let node_at = order[i]
     let n = nodes[node_at]
     // (left out: it and all it holds, the order's run of them passed over at once)
-    if !n.is_live() || n.out() || (inputs_only && !n.has_inputs_in() && !wheel_marked(wmarks, wepoch, node_at)) {
+    let df = n.draw_flags
+    if (df & (node_live | node_out)) != node_live || (inputs_only && (df & node_has_inputs_in) == 0L && !wheel_marked(wmarks, wepoch, node_at)) {
       i = order_end[i]
       continue
     }
@@ -21616,8 +21632,8 @@ fn Tree::each_drawn_walk_full(
     // far as said where it says so: View::drawn_off)
     let mut ox = 0.0
     let mut oy = 0.0
-    if (n.draw_flags & (draw_has_off | node_spare_hidden)) != 0L {
-      if (n.draw_flags & node_spare_hidden) != 0L {
+    if (df & (draw_has_off | node_spare_hidden)) != 0L {
+      if (df & node_spare_hidden) != 0L {
         i = order_end[i]
         continue
       }
@@ -21633,31 +21649,37 @@ fn Tree::each_drawn_walk_full(
       }
     }
     // (numbers each its own, no tuple of them made for each node)
-    let mut s = n.ls()
+    // Only no_node_motion lacks motion_owned. Test its bit without retaining either part.
+    let has_motion = (n.interact.motion.motion_flags & motion_owned) != 0
+    let mut s = 1.0
+    let mut a = 1.0
     // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
     // pixels, as an old view's are painted where they are laid out and then moved by its look)
     let mut lx = n.lx
     let mut ly = n.ly
     let mut x = lx + ox
     let mut y = ly + oy
-    if s != 1.0 {
-      let d = 1.0 - s
-      x = x + d * n.lpx()
-      y = y + d * n.lpy()
-    }
-    let mut a = n.la()
-    // (as far as a column scrolls it now (Node's scroll_off), but where `offsets` says it is not: what it holds drawn
-    // as it is placed in it, it drawn off as a whole by what hosts it, a page's list's header)
-    if n.interact.motion.scroll_off is Some(_) {
-      if n.interact.input.bit(input_list_rows) && rg > 0.0 {
-        rows_at = i
+    if has_motion {
+      s = n.interact.motion.ls
+      if s != 1.0 {
+        let d = 1.0 - s
+        x = x + d * n.lpx()
+        y = y + d * n.lpy()
       }
-      if n.walk_scroll_offsets(self, node_at, offsets, offsets_at) {
-        let (sx, sy) = self.scroll_off_now(n)
-        x = x + sx
-        y = y + sy
-        lx = lx + sx
-        ly = ly + sy
+      if (n.draw_flags & node_alpha_set) != 0L { a = n.interact.motion.la }
+      // (as far as a column scrolls it now (Node's scroll_off), but where `offsets` says it is not: what it holds drawn
+      // as it is placed in it, it drawn off as a whole by what hosts it, a page's list's header)
+      if n.interact.motion.scroll_off is Some(_) {
+        if n.interact.input.bit(input_list_rows) && rg > 0.0 {
+          rows_at = i
+        }
+        if n.walk_scroll_offsets(self, node_at, offsets, offsets_at) {
+          let (sx, sy) = self.scroll_off_now(n)
+          x = x + sx
+          y = y + sy
+          lx = lx + sx
+          ly = ly + sy
+        }
       }
     }
     if h >= 0 {
@@ -21705,7 +21727,7 @@ fn Tree::each_drawn_walk_full(
           } else {
             n.set_grid_put(0.0)
           }
-        } else {
+        } else if has_motion {
           // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
           // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
           // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
@@ -21765,7 +21787,11 @@ fn Tree::each_drawn_walk_full(
     if n.content_ready() {
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
-        self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, flying)
+        if holder_at > 0 && holder_at != last_holder_at {
+          last_holder_at = holder_at
+          last_holder_rides = self.holder_rides_scroll(holder_at)
+        }
+        self.node_paint_flags_fast(node_at, holder_at, last_holder_rides, n, n.look, map_bits, flying)
       } else {
         0
       }
