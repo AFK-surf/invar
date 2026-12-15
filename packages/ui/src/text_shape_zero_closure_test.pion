@@ -1,0 +1,86 @@
+import "hostapi"
+import "view"
+import "text"
+
+fn check_shape_scratch() -> Unit {
+  let b = shape_scratch
+  debug_assert(b.seg_start.is_empty() && b.seg_end.is_empty() && b.seg_cjk.is_empty(), "segments retained")
+  debug_assert(b.seg_ends.is_empty() && b.out_cjk.is_empty() && b.cjk_flags.is_empty(), "flags retained")
+  debug_assert(b.shift.is_empty() && b.trail.is_empty() && b.lead.is_empty(), "spacing retained")
+}
+
+test "shape scratch is bounded and spacing belongs to the cached shape" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=200.0)
+  t.words_spaced_here()
+  if !face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf") { panic("missing companion face") }
+  let ov = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 })
+  for words in ["abc", "中文本"] {
+    let s = shape(words, 16.0, 400, cjk_override=ov)
+    debug_assert(s.count() == 3 && s.extra.shift.is_empty() && s.extra.trail.is_empty() && s.extra.lead.is_empty(), "single segment")
+    check_shape_scratch()
+  }
+  let a = shape("《「书A。B", 16.0, 400, cjk_override=ov)
+  debug_assert(a.count() == 6 && sparse_at(a.extra.shift, 1) == -8.0 && sparse_at(a.extra.lead, 0) == 8.0 && sparse_at(a.extra.trail, 2) == 2.0, "context and spacing")
+  check_shape_scratch()
+  let segs = text_cache.seg_shaped
+  let b = shape("《「书A。C", 16.0, 400, cjk_override=ov)
+  debug_assert(segs > 0 && text_cache.seg_shaped == segs + 1 && b.count() == 6, "shared prefix and one fresh segment")
+  let old = shape_scratch.seg_start
+  let sb = StringBuilder()
+  for _ in 0..<540 { sb.write_string("书A") }
+  let long = shape(sb.to_string(), 16.0, 400, cjk_override=ov)
+  debug_assert(long.count() == 1080 && !physical_equal(old, shape_scratch.seg_start), "discard oversized scratch")
+  check_shape_scratch()
+  debug_assert(sparse_at(a.extra.shift, 1) == -8.0 && sparse_at(a.extra.lead, 0) == 8.0 && sparse_at(a.extra.trail, 2) == 2.0, "cached spacing survived reuse")
+  t.dispose()
+}
+
+test "mixed graphemes and mirrored zoom keys retain cluster boundaries" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=200.0)
+  t.words_spaced_here()
+  if !face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf") { panic("missing companion face") }
+  let ov = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 })
+  let a = shape("书e\u{301}🙂", 16.0, 400, cjk_override=ov)
+  debug_assert(a.count() == 3 && a.len_at(1) == 2 && a.start_at(2) == 3 && a.len_at(2) == 2, "merged accent and surrogate pair")
+  check_shape_scratch()
+  let was = words_zoom.v
+  words_zoom.v = 2.0
+  for words in ["אב(", "سلام("] {
+    let s = shape(words, 16.0, 400, rtl=true)
+    debug_assert(s.bidi() is Some(_), "bidi levels")
+    let keys = zoomed_keys(words, s, 16.0, 400, 0, 0.0).unwrap_or([])
+    debug_assert(keys.length() == s.count() && keys[keys.length() - 1] == shape(")", 32.0, 400).keys[0], "mirrored at zoom")
+    check_shape_scratch()
+  }
+  words_zoom.v = was
+  t.dispose()
+}
+
+test "styled and inline words keep their offsets and line alignment" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=200.0)
+  let first = WordsSet::{ from: 0, to: 1, weight: 0, style: 0, color: 0L, ground: 0L, strike: false, leads: true }
+  let second = WordsSet::{ ..first, from: 2, to: 4, weight: 700, leads: false }
+  let item = WordsInline::{ from: 1, to: 2, runs: [text::plain("XY")], hold_after: true }
+  let plain = shape("abcd", 16.0, 400)
+  let leading = shape_set("abcd", 16.0, 400, 0, [first])
+  debug_assert(!physical_equal(plain, leading) && leading.count() == 4, "leading stretch has its own layout")
+  let rich = shape_set("abcd", 16.0, 400, 0, [first, second], inl=[item])
+  debug_assert(rich.count() == 5 && rich.len_at(1) == 1 && rich.len_at(2) == 0 && rich.start_at(3) == 2, "inline offsets")
+  debug_assert(rich.extra.inl.hold[2] && rich.extra.inl.hold[3], "inline hold")
+  let was = text_runs.on
+  text_runs.on = true
+  for words in [" short ", "a bb\n 中文 "] {
+    let tl = layout_text(words, 16.0, 400, 80.0, true)
+    for center in [-1.0, 96.0, -98.0] {
+      let expected : Array[TextRun] = []
+      text_runs_into(expected, tl, 2.0, 3.0, fn(l) { words_line_dx(center, tl.line_w_of(l)) }, 0.0, 200.0)
+      text_runs.runs.clear()
+      keep_text_runs(tl, 2.0, 3.0, center, 0.0, 200.0)
+      debug_assert(expected.length() > 0 && expected.length() == text_runs.runs.length(), "line count")
+      for i, r in expected { debug_assert(r == text_runs.runs[i], "aligned line") }
+    }
+  }
+  text_runs.runs.clear()
+  text_runs.on = was
+  t.dispose()
+}
