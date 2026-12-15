@@ -78,10 +78,12 @@ retain their respective copyright notices and licenses:
 
 ---
 
-## 4b. JetBrains Mono Variable Font
+## 4b. JetBrains Mono 2.211
 
-- **Files**: `website/web/assets/jetbrains-mono.woff2` (variable font loaded by
-  `website/web/index.html` and bundled by `website/src/main.pion`).
+- **Files**: `website/web/assets/jetbrains-mono.woff2` (website subset of the variable font,
+  weight axis 400–401, printable ASCII and contextual ligatures). The
+  [website README](https://github.com/AFK-surf/invar/blob/main/website/README.md)
+  records the source revision and the steps to reproduce the subset.
 - **Source**: <https://github.com/JetBrains/JetBrainsMono>
 - **License**: SIL Open Font License 1.1 (full text in
   [`LICENSES/OFL-1.1.txt`](LICENSES/OFL-1.1.txt))
