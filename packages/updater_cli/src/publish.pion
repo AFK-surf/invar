@@ -277,17 +277,20 @@ pub fn delta_tree_files(old_dir : String, listed : Array[String]) -> Result[(Arr
   Ok((files, skipped))
 }
 
-/// Encodes the delta from `old` (the old files laid end to end, named by `files`) to `new_data`, applies it back to be
-/// sure it makes `new_data`, and writes it to `out` atomically.
+/// Encodes the delta from `old` (the old files laid end to end, named by `files`, each `file_sizes[i]` bytes long) to
+/// `new_data`, applies it back to be sure it makes `new_data`, and writes it to `out` atomically. With `file_sizes` the
+/// encoder first matches whole old files found unchanged in `new_data`; `[]` (one blob, as `--old-file`) skips that.
 pub fn make_delta_bytes(
   old : Bytes,
   new_data : Bytes,
   files : Array[String],
   out : String,
-  chunk_size~ : Int = updater_pkg::DEFAULT_DELTA_CHUNK,
+  file_sizes~ : Array[Int64] = [],
+  chunk_size~ : Int = updater_pkg::DELTA_CHUNK,
   level~ : Int = 6,
 ) -> Result[DeltaMade, String] {
-  let delta = match updater_pkg::encode_delta_bytes(old, new_data, files=files, chunk_size=chunk_size, level=level) {
+  let delta = match
+  updater_pkg::encode_delta_bytes(old, new_data, files=files, file_sizes=file_sizes, chunk_size=chunk_size, level=level) {
     Ok(d) => d
     Err(e) => return Err(e.to_string())
   }
@@ -369,7 +372,7 @@ pub fn cmd_make_delta(args : Array[String]) -> Int {
   }
   let old_dir = parse_flag(args, "--old-dir")
   let old_file = parse_flag(args, "--old-file")
-  let chunk_size = match parse_int_flag(args, "--chunk-size", updater_pkg::DEFAULT_DELTA_CHUNK, 1, updater_pkg::DELTA_CHUNK) {
+  let chunk_size = match parse_int_flag(args, "--chunk-size", updater_pkg::DELTA_CHUNK, 1, updater_pkg::DELTA_CHUNK) {
     Ok(n) => n
     Err(e) => return fail(2, e)
   }
@@ -381,7 +384,7 @@ pub fn cmd_make_delta(args : Array[String]) -> Int {
     Ok(l) => l
     Err(e) => return fail(2, e)
   }
-  let (old, files, skipped) = match (old_dir, old_file) {
+  let (old, files, sizes, skipped) = match (old_dir, old_file) {
     (Some(_), Some(_)) => return fail(2, "--old-dir and --old-file are mutually exclusive")
     (None, None) => return fail(2, "requires --old-dir <dir> or --old-file <file>")
     (None, Some(f)) => {
@@ -389,7 +392,7 @@ pub fn cmd_make_delta(args : Array[String]) -> Int {
         return fail(2, "--files / --files-from need --old-dir")
       }
       match updater_sys::read_file_bytes(f) {
-        Some(b) => (b, [], [])
+        Some(b) => (b, [], [], [])
         None => return fail(1, "cannot read " + f)
       }
     }
@@ -399,20 +402,24 @@ pub fn cmd_make_delta(args : Array[String]) -> Int {
         Err(e) => return fail(1, e)
       }
       let parts : Array[Bytes] = []
+      let sizes : Array[Int64] = []
       for i in 0..<files.length() {
         match updater_sys::read_file_bytes(join_path(d, files[i])) {
-          Some(b) => parts.push(b)
+          Some(b) => {
+            parts.push(b)
+            sizes.push(b.length().to_int64())
+          }
           None => return fail(1, "cannot read " + files[i])
         }
       }
-      (concat_bytes(parts), files, skipped)
+      (concat_bytes(parts), files, sizes, skipped)
     }
   }
   let new_data = match updater_sys::read_file_bytes(new_file) {
     Some(b) => b
     None => return fail(1, "cannot read " + new_file)
   }
-  match make_delta_bytes(old, new_data, files, out, chunk_size=chunk_size, level=level) {
+  match make_delta_bytes(old, new_data, files, out, file_sizes=sizes, chunk_size=chunk_size, level=level) {
     Ok(m) => {
       let names : Array[json::JsonValue] = []
       for i in 0..<m.files.length() {

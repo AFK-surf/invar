@@ -32,8 +32,8 @@ subdir = "packages/dmath"
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:flate-v0.1.3"
-rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
+ref = "tag:flate-v0.1.5"
+rev = "6628a8bf9ae02fbe4c9dca0948537b246e35a5c1"
 subdir = "packages/flate"
 
 [[package]]
@@ -67,8 +67,8 @@ subdir = "packages/thumbhash"
 [[package]]
 name = "updater"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:updater-v0.2.0"
-rev = "60fd94d6a49dbc894dc1cfcf52851af7a46b54fe"
+ref = "tag:updater-v0.3.0"
+rev = "6628a8bf9ae02fbe4c9dca0948537b246e35a5c1"
 subdir = "packages/updater"
 
 [[package]]
