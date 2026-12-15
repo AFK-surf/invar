@@ -6795,7 +6795,10 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now(int32_t wid) { return mb_embed
 // (mac_embed.h mb_embed_clear_visual: the canvas's layer hidden at once, shown again by the next frame presented; what
 // drawing this surface alone holds given back with it (trim_render_window: its canvas, its drawable shrunk to a pixel,
 // its own adaptive textures; the glass windows share kept for those still shown), the next frame drawn whole at the
-// surface's size again (mb_render_set_size) while the layer is still hidden, so nothing small or stale is ever seen)
+// surface's size again (mb_render_set_size) while the layer is still hidden, so nothing small or stale is ever seen).
+// No [CATransaction flush] here: a host clears its surface as it tears its views and window down, and a flush there
+// lays out, displays and commits that whole half-torn window tree at once (a crash); the changes go with the run
+// loop's own commit, the old layer's references dropped here.
 MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots || in_app_frame || present_now_depth > 0) return 0;
   MBWinSlot *slot = win_slot_of(wid);
@@ -6806,14 +6809,13 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   [CATransaction setDisableActions:YES];
   v.layer.hidden = YES;
   [CATransaction commit];
-  [CATransaction flush];
   BOOL swap_layer = [v.layer isKindOfClass:[CAMetalLayer class]] &&
                     !CGSizeEqualToSize(((CAMetalLayer *)v.layer).drawableSize, CGSizeMake(1, 1));
   slot.visualCleared = YES;
   trim_render_window(wid);
   if (swap_layer) {
     // Core Animation keeps the last presented CAMetalLayer front IOSurface even after hidden=YES
-    // and drawableSize=(1,1); replacing the backing CAMetalLayer after trim drops it immediately.
+    // and drawableSize=(1,1); replacing the backing CAMetalLayer after trim releases our reference here.
     @autoreleasepool {
       CAMetalLayer *old = (CAMetalLayer *)v.layer;
       BOOL was_opaque = old.opaque;
@@ -6840,7 +6842,6 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
       fresh.masksToBounds = masks;
       fresh.hidden = YES;
       [CATransaction commit];
-      [CATransaction flush];
     }
   }
   return 1;
