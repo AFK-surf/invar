@@ -1527,9 +1527,13 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
   let max_w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
   let tl = layout_words(text, size, look.weight, max_w, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
   let tl = if !look.wrap && width >= 0.0 && tl.w > width + 0.5 {
-    ellipsized(text, tl, width, fn(s, keep_tabular) {
-      layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular)
-    })
+    ellipsized(
+      text,
+      tl,
+      width,
+      fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) },
+      dots=look.ellipsis(),
+    )
   } else {
     tl
   }
@@ -1553,7 +1557,7 @@ fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Doubl
   let words = view_words_set(shown, look, breaks)
   let tl = layout_words(words, size, look.weight, if look.wrap { tw } else { 1.0e9 }, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
   if !look.wrap && tl.w > tw + 0.5 {
-    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=rtl) })
+    ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=rtl) }, dots=look.ellipsis())
   } else {
     tl
   }
@@ -7427,7 +7431,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let words = view_words_set(shown, k, pw_breaks)
           let tl = layout_words(words, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
           let tl = if !k.wrap && tl.w > tw + 0.5 {
-            ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) })
+            ellipsized(words, tl, tw, fn(s, keep_tabular) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) }, dots=k.ellipsis())
           } else {
             tl
           }
@@ -8666,9 +8670,15 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
           rtl=c.words_rtl,
         )
         if !k.wrap && tl.w > tw + 0.5 {
-          ellipsized(words, tl, tw, fn(ws, keep_tabular) {
-            layout_text(ws, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=c.words_rtl)
-          })
+          ellipsized(
+            words,
+            tl,
+            tw,
+            fn(ws, keep_tabular) {
+              layout_text(ws, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular, rtl=c.words_rtl)
+            },
+            dots=k.ellipsis(),
+          )
         } else {
           tl
         }

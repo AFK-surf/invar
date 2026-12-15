@@ -7265,6 +7265,32 @@ pub fn View::radius(self : View, into r : Live[Double], loc~ : String = "") -> V
 }
 
 ///|
+/// Its ends round (a capsule: a pill, a tag, a switch's track) while `on`: its radius half its shorter side as it is
+/// laid out, worked out as its size is told (View::laid_size_told), so what it is drawn and read as (Tree::drawn's
+/// `radius`, an audit of its corners) is that half, not a radius said large to come out round; square (0) while not.
+/// Instead of View::radius, not with it: the last said of the two is its radius. Paint's.
+pub fn View::capsule(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  let v = self
+  self.radius(
+    Live::By(fn() {
+      let round = match on {
+        Is(b) => b
+        By(f) => f()
+      }
+      if round {
+        match v.laid_size_told() {
+          Some((w, h)) => (if w < h { w } else { h }) * 0.5
+          Option::None => 0.0
+        }
+      } else {
+        0.0
+      }
+    }),
+    loc~,
+  )
+}
+
+///|
 /// Its corners each (top left, then round it; None: all as its radius, View::radius), as an old view's box's radius
 /// may be four (@ui.Radius::Corners): its ground's, its glass's, its edge's and its cut's (View::clips): paint's.
 
