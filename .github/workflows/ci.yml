@@ -435,33 +435,6 @@ jobs:
           restore-keys: |
             ${{ steps.pion-env.outputs.native_host_prefix }}-
 
-      - name: Build Apple native host and tests (native host cache miss, main)
-        # Built alone, before the pipelined step, so main saves the cache right after (next step) and a run cut off
-        # later still leaves it: saved after the pipelined step, a cold main run that ran out of time saved nothing
-        # and the next run was as cold. The pipelined step then runs these programs (--reuse-archive), building none.
-        # main only: a pull request saves no cache, so building alone bought it nothing and held every other check
-        # back while clang had the cores; its pipelined apple-native step builds the same targets itself
-        # (--incremental from main's restored entry) at low priority beside the other checks.
-        id: native-build
-        if: github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true'
-        run: |
-          SECONDS=0
-          trap 'rc=$?; echo "apple-native-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
-          # --incremental: from the previous entry (restore-keys) only the targets whose inputs changed are rebuilt.
-          INVAR_NATIVE_RECORD=1 INVAR_IOS_CC_JOBS=4 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
-
-      - name: Save native host cache (iOS archive + Apple native test binaries)
-        # main only (PRs restore main's, so a prefix restore never picks up a pull request's build): right after the
-        # build, before anything that could run out of time.
-        id: native-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
-          # (restore and save must name the same paths, or the cache version differs and nothing is ever found).
-          path: target/ios-host
-          key: ${{ steps.pion-env.outputs.native_host_key }}
-
       - name: Restore pion CAS cache
         id: cas-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -614,9 +587,19 @@ jobs:
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "apple-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
             IOS_HOST_ARGS=(--with-native-tests)
-            # An exact hit, or main's miss built by the step before: only run here. A pull request's miss builds here
-            # what changed since main's restored entry (--incremental), keeping no stamps (only main saves the cache).
-            if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ] || [ "${{ steps.native-build.outcome }}" = "success" ]; then
+            # An exact hit: only run here. A miss builds here, beside the other checks at low priority, what changed
+            # since main's restored entry (--incremental): a pull request keeps no stamps and builds and runs in one go
+            # (only main saves the cache); main builds first (--build-only, stamps kept) and marks it built, so "Save
+            # native host cache" below saves it even if a test fails after, then runs the programs (--reuse-archive).
+            # (Built alone before this step, main's miss held every other check back ~30s and ran past the 180s cap.)
+            rm -f "${{ runner.temp }}/apple-native.build-ok"
+            if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
+              IOS_HOST_ARGS+=(--reuse-archive)
+            elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+              BUILD_T0=$SECONDS
+              INVAR_NATIVE_RECORD=1 INVAR_IOS_CC_JOBS=2 nice -n 15 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
+              echo "apple-native-build $(( SECONDS - BUILD_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+              printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
               IOS_HOST_ARGS+=(--reuse-archive)
             else
               IOS_HOST_ARGS+=(--incremental)
@@ -675,6 +658,32 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
+
+      - name: Check if Apple native build artifacts are ready
+        id: native-ready
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ ! -f "${{ runner.temp }}/apple-native.build-ok" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ "$ELAPSED" -le 165 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Skip native host cache save::${{ github.job }} is ${ELAPSED}s in (> 165s): saving now could meet the 180s cap"
+          fi
+
+      - name: Save native host cache (iOS archive + Apple native test binaries)
+        # main only (PRs restore main's, so a prefix restore never picks up a pull request's build), once the pipelined
+        # step's --build-only wrote apple-native.build-ok (a test that fails after it does not keep the build unsaved).
+        id: native-save
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
+          # (restore and save must name the same paths, or the cache version differs and nothing is ever found).
+          path: target/ios-host
+          key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Trim pion CAS (pionc LRU)
         # Before the cstub and CAS saves, so both archive the trimmed CAS. Runs on every ref (about a second) so the

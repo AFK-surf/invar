@@ -281,8 +281,13 @@ static void sim_discarded_drop(GLuint fb);
 static void checked_delete_fbs(GLsizei n, const GLuint *names) {
   for (int i = 0; i < n; i++) {
     if (names[i] == lost_fb) lost_fb = 0;
-    // (a deleted name the driver may hand out again is no longer discarded)
+    // (a deleted name the driver may hand out again is no longer discarded, nor the target counted or the surface
+    // simulated: surface_age_test's buffers came back as shift_trim's canvas, its blits then counted as the target's.
+    // One bound is unbound, as GL does.)
     sim_discarded_drop(names[i]);
+    if (names[i] == tracked_target_fb) tracked_target_fb = 0;
+    if (names[i] == age_target) age_target = 0;
+    if (names[i] == current_draw_fb) current_draw_fb = 0;
   }
   epoxy_glDeleteFramebuffers(n, names);
 }
@@ -864,6 +869,169 @@ static double now_ms(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
 }
+
+// --part=k/N: the test in named segments (main()'s blocks, surface_age_test's runs), each run by exactly one of N
+// processes, which CI runs side by side on a runner's cores. Every process sets up its context and test framebuffer as
+// main() does, runs its segments in main()'s order and ends with the same checks. A segment's weight is what it took
+// on llvmpipe (LP_NUM_THREADS=1, GALLIVM_PERF=nopt) in ms: it only balances the parts. Each segment passes alone
+// (--part=k/SEG_COUNT runs the k-th by itself). No argument runs every segment, as before.
+#define GLES_SEGS(X) \
+  X(surface_thread, 0) \
+  X(lazy_setup, 0) \
+  X(five_capture, 628) \
+  X(two_capture, 34) \
+  X(block_merged, 201) \
+  X(block_lens, 61) \
+  X(block_rotated, 32) \
+  X(lookahead_chain, 2368) \
+  X(plain_chain, 4397) \
+  X(cut_chain, 1078) \
+  X(parts_chain, 840) \
+  X(lens_parts, 514) \
+  X(unseen_glass, 103) \
+  X(parts_whole, 247) \
+  X(age_rotations, 5629) \
+  X(age_many_buffers, 8682) \
+  X(age_events, 2454) \
+  X(age_typing, 8739) \
+  X(age_unasked, 3805) \
+  X(block_native_view, 23) \
+  X(direct_slot_blur, 14) \
+  X(slot_pinning, 127) \
+  X(partial_redraw, 55) \
+  X(adaptive_polarity, 214) \
+  X(atlas_pages, 33) \
+  X(tab_wide_dispersion, 138) \
+  X(content_lens, 9) \
+  X(android_sleep_trim, 28) \
+  X(atlas_size_fallback, 9) \
+  X(lazy_first_frame, 310) \
+  X(bare_text_veil, 854) \
+  X(wave_h5, 4670) \
+  X(trim_gpu_error, 0) \
+  X(rounded_clip_bands, 47) \
+  X(bands_border, 249) \
+  X(bands_shadow, 318) \
+  X(lens_cull, 51) \
+  X(gpu_stages, 686) \
+  X(chat_scroll_profile, 1248) \
+  X(under_floor, 176) \
+  X(shift_rest_guard, 19) \
+  X(shift_adversarial, 129) \
+  X(blur_fused, 126) \
+  X(shift_ground, 159) \
+  X(shift_ground_reach, 33) \
+  X(floor_reads, 0) \
+  X(nav_exit_slide, 3942) \
+  X(glass_overlay_damage, 1247) \
+  X(shape_atlas_quad, 1) \
+  X(shape_kind11_gradient, 0) \
+  X(tiler_scroll_direct, 244) \
+  X(scroll_shift_review, 150) \
+  X(glass_topdown_height, 237) \
+  X(shift_trim, 444) \
+  X(scroll_density_1_0, 262) \
+  X(scroll_density_2_0, 801) \
+  X(scroll_density_3_0, 1752) \
+  X(scroll_density_3_6_0, 1399) \
+  X(scroll_density_2_1, 104) \
+  X(scroll_density_3_1, 143) \
+  X(scroll_density_3_6_1, 176) \
+  X(vertex_attrib_budget, 62) \
+  X(program_recovery, 3588) \
+  X(frame_mail_quiet, 0) \
+  X(progs_ahead_gate, 170)
+
+enum {
+#define SEG_ID(name, ms) SEG_##name,
+  GLES_SEGS(SEG_ID)
+#undef SEG_ID
+  SEG_COUNT
+};
+static const struct {
+  const char *name;
+  int ms;
+} seg_info[SEG_COUNT] = {
+#define SEG_INFO(name, ms) {#name, ms},
+    GLES_SEGS(SEG_INFO)
+#undef SEG_INFO
+};
+static int part_k, part_n = 1; // part_k == 0: every segment
+static int seg_part[SEG_COUNT];
+static int seg_next, seg_ran, seg_times;
+static double seg_t0;
+
+// The segments into n parts, heaviest first each to the part least loaded so far (fewest segments, then first, among
+// equals; n <= SEG_COUNT: none is empty). A part runs its segments in main()'s order.
+static void seg_plan(int n) {
+  long load[SEG_COUNT + 1] = {0};
+  int count[SEG_COUNT + 1] = {0}, done[SEG_COUNT] = {0};
+  for (int left = SEG_COUNT; left > 0; left--) {
+    int s = -1;
+    for (int i = 0; i < SEG_COUNT; i++)
+      if (!done[i] && (s < 0 || seg_info[i].ms > seg_info[s].ms)) s = i;
+    int q = 1;
+    for (int p = 2; p <= n; p++)
+      if (load[p] < load[q] || (load[p] == load[q] && count[p] < count[q])) q = p;
+    done[s] = 1;
+    seg_part[s] = q;
+    load[q] += seg_info[s].ms;
+    count[q]++;
+  }
+}
+
+// A whole number in decimal digits alone from `*p` up to `stop` ('\0': the end), at most `max`: its value, *p past it;
+// -1 when there is none (a sign, a space, no digit, another character, too large).
+static long parse_count(const char **p, char stop, long max) {
+  const char *s = *p;
+  long v = 0;
+  if (*s < '0' || *s > '9') return -1;
+  for (; *s >= '0' && *s <= '9'; s++) {
+    v = v * 10 + (*s - '0');
+    if (v > max) return -1;
+  }
+  if (*s != stop) return -1;
+  *p = stop ? s + 1 : s;
+  return v;
+}
+
+// --part=k/N (1 <= k <= N <= SEG_COUNT): 1, else 0
+static int parse_part(const char *a, int *k, int *n) {
+  if (strncmp(a, "--part=", 7) != 0) return 0;
+  const char *p = a + 7;
+  long kk = parse_count(&p, '/', SEG_COUNT), nn = kk < 0 ? -1 : parse_count(&p, '\0', SEG_COUNT);
+  if (nn < 1 || kk < 1 || kk > nn) return 0;
+  *k = (int)kk;
+  *n = (int)nn;
+  return 1;
+}
+
+// --list-parts=N (1 <= N <= SEG_COUNT): N, else 0
+static int parse_list_parts(const char *a) {
+  if (strncmp(a, "--list-parts=", 13) != 0) return 0;
+  const char *p = a + 13;
+  long n = parse_count(&p, '\0', SEG_COUNT);
+  return n >= 1 ? (int)n : 0;
+}
+
+static int seg_enter(int id) {
+  if (id != seg_next) {
+    fprintf(stderr, "gles_render_test: segment %s reached out of order\n", seg_info[id].name);
+    failed = 1;
+  }
+  seg_next = id + 1;
+  if (part_k && seg_part[id] != part_k) return 0;
+  seg_ran++;
+  seg_t0 = now_ms();
+  return 1;
+}
+
+static int seg_leave(int id) {
+  if (seg_times) fprintf(stderr, "[seg] %s %.0f ms\n", seg_info[id].name, now_ms() - seg_t0);
+  return 0;
+}
+
+#define SEG(name) for (int seg_on_ = seg_enter(SEG_##name); seg_on_; seg_on_ = seg_leave(SEG_##name))
 
 static void liquid_at(float *d, double x, double y, double w, double h, double radius, double tid, double cw, double ch,
                       int dark) {
@@ -2956,70 +3124,80 @@ static void surface_age_test(void) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
   }
-  // Double, triple and quadruple buffering: a frame drawn whole starts the run, and what each frame after it changed
-  // is kept, so a buffer older than one frame is repaired as soon as the frames since it are known.
-  age_sequence(fb, "010101010101", NULL, "..++++++++++", 1, '.');
-  age_sequence(fb, "012012012012", NULL, "...+++++++++", 1, '.');
-  age_sequence(fb, "012301230123", NULL, "....++++++++", 1, '.');
-  // Rotation changes, including age 1, an age of 5 (within SURFACE_HIST_MAX: repaired in part), and an age of 12
-  // (beyond it: drawn whole, MB_SP_AGE_RANGE) with the run going on at once after it.
-  age_sequence(fb, "0123012301122211111100111", NULL, "....++++++++++++++++.++++", 1, '.');
-  CHECK(!strcmp(age_range_at, "-RRR----------------R----"));
-  // Five and eight buffers in turn, as 120 Hz EGL swapchains of 5+ buffers give: each buffer's age 5 or 8 every frame,
-  // repaired in part once the run holds that many frames (and byte-for-byte as drawn whole).
-  age_sequence(fb, "012340123401234", NULL, ".....++++++++++", 1, '.');
-  CHECK(!strcmp(age_range_at, "-RRRR----------"));
-  age_sequence(fb, "012340123401234012340123401234", NULL, ".....+++++++++++++++++++++++++", 1, 'c');
-  age_sequence(fb, "0123456701234567", NULL, "........++++++++", 1, '.');
-  CHECK(!strcmp(age_range_at, "-RRRRRRR--------"));
-  age_sequence(fb, "012345670123456701234567", NULL, "........++++++++++++++++", 1, 'm');
-  // Nine buffers: an age of 9 is beyond the history kept, every frame drawn whole and counted as MB_SP_AGE_RANGE (the
-  // first, glass not yet planned, as MB_SP_GLASS_PLAN; the eight after it, of age 0, as MB_SP_AGE_RANGE too); the run
-  // kept all along, so two buffers in turn after it repair in part at once.
-  age_sequence(fb, "012345678012345678", NULL, "..................", 1, '.');
-  CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR"));
-  CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1);
-  for (int k = 0; k < 11; k++)
-    if (k != MB_SP_AGE_RANGE && k != MB_SP_GLASS_PLAN) CHECK(age_seq_misses[k] == 0);
-  age_sequence(fb, "01234567801234567878787878", NULL, "..................++++++++", 1, '.');
-  CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR--------"));
-  CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1 &&
-        age_seq_misses[MB_SP_HIT] == 0);
-  age_sequence(fb, "000000000000", "...0..-..G..", ".++.++..+.++", 1, '.');
-  // A moved rectangle, a changed ground or light, the left edge and keyboard overlap.
-  age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", ".++++++++..+..+..+..+", 0, '.');
-  // Re-entry, resize, a missing swap report, an unshown take, a discarded frame and an overwritten one.
-  age_sequence(fb, "000000000000000000", "...A.C.X.R.D..J...", ".++.+.++..+.++.+++", 0, '.');
-  // Excessive damage, multiple parts, transparency, native picture, absent texture and a nonlocal layer.
-  age_sequence(fb, "0000000000000000000000", "...W..2..O..V..P...N..", ".++.+++++..+..+..++.++", 0, '.');
-  // Two frames also servicing redraws, then a different view and a return after unobserved swaps.
-  age_sequence(fb, "000000000000", "...ZZ..Y.Y..", ".++...+.+.++", 1, '.');
-  // Dynamic settling, then a reported failure and recovery. No queries until glass is valid again.
-  age_sequence(fb, "0000000000", "...U..Q...", ".++.++..++", 1, '.');
-  // A shift on a tiler drawn whole straight onto the surface, no canvas: the frame after it is drawn in part at once.
-  age_sequence(fb, "000000000000", "...F......T.", ".++.++++++.+", 0, '.');
-  // Typing: the caret moves right and down a line, leaving a glyph, in each rotation, over the scene's glass.
-  age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 1, 'c');
-  age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 'c');
-  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'c');
-  // A message streaming in, growing down a line a frame.
-  age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 's');
-  age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 0, 's');
-  // Marks apart changing in turn: what the frames since the buffer's changed, together.
-  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'm');
-  age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 0, 'm');
-  // Large squares moving a point a frame: what four buffers lack overlaps, merged into one part, the passes drawn all
-  // told held to the budget.
-  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 0, 'o');
-  age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'o');
-  // A buffer whose age cannot be asked (another surface current): nothing recorded, the next frame drawn whole.
-  age_sequence(fb, "000000000000", "...?....?...", ".++..+++..++", 1, '.');
-  age_sequence(fb, "012012012012", "....?.......", "...+....++++", 1, 'c');
-  // A frame drawn whole, its run begun again (a new surface, glass forgotten), then at once one drawn in part.
-  age_sequence(fb, "000000000000", "..C..G..C...", ".+.++.++.+++", 1, 'c');
-  // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
-  age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
-  surface_part_gate_fixes_test(fb);
+  SEG(age_rotations) {
+    // Double, triple and quadruple buffering: a frame drawn whole starts the run, and what each frame after it changed
+    // is kept, so a buffer older than one frame is repaired as soon as the frames since it are known.
+    age_sequence(fb, "010101010101", NULL, "..++++++++++", 1, '.');
+    age_sequence(fb, "012012012012", NULL, "...+++++++++", 1, '.');
+    age_sequence(fb, "012301230123", NULL, "....++++++++", 1, '.');
+    // Rotation changes, including age 1, an age of 5 (within SURFACE_HIST_MAX: repaired in part), and an age of 12
+    // (beyond it: drawn whole, MB_SP_AGE_RANGE) with the run going on at once after it.
+    age_sequence(fb, "0123012301122211111100111", NULL, "....++++++++++++++++.++++", 1, '.');
+    CHECK(!strcmp(age_range_at, "-RRR----------------R----"));
+  }
+  SEG(age_many_buffers) {
+    // Five and eight buffers in turn, as 120 Hz EGL swapchains of 5+ buffers give: each buffer's age 5 or 8 every
+    // frame, repaired in part once the run holds that many frames (and byte-for-byte as drawn whole).
+    age_sequence(fb, "012340123401234", NULL, ".....++++++++++", 1, '.');
+    CHECK(!strcmp(age_range_at, "-RRRR----------"));
+    age_sequence(fb, "012340123401234012340123401234", NULL, ".....+++++++++++++++++++++++++", 1, 'c');
+    age_sequence(fb, "0123456701234567", NULL, "........++++++++", 1, '.');
+    CHECK(!strcmp(age_range_at, "-RRRRRRR--------"));
+    age_sequence(fb, "012345670123456701234567", NULL, "........++++++++++++++++", 1, 'm');
+    // Nine buffers: an age of 9 is beyond the history kept, every frame drawn whole and counted as MB_SP_AGE_RANGE (the
+    // first, glass not yet planned, as MB_SP_GLASS_PLAN; the eight after it, of age 0, as MB_SP_AGE_RANGE too); the run
+    // kept all along, so two buffers in turn after it repair in part at once.
+    age_sequence(fb, "012345678012345678", NULL, "..................", 1, '.');
+    CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR"));
+    CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1);
+    for (int k = 0; k < 11; k++)
+      if (k != MB_SP_AGE_RANGE && k != MB_SP_GLASS_PLAN) CHECK(age_seq_misses[k] == 0);
+    age_sequence(fb, "01234567801234567878787878", NULL, "..................++++++++", 1, '.');
+    CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR--------"));
+    CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1 &&
+          age_seq_misses[MB_SP_HIT] == 0);
+  }
+  SEG(age_events) {
+    age_sequence(fb, "000000000000", "...0..-..G..", ".++.++..+.++", 1, '.');
+    // A moved rectangle, a changed ground or light, the left edge and keyboard overlap.
+    age_sequence(fb, "000000000000000000000", "...MM.EE.B..L..K..S..", ".++++++++..+..+..+..+", 0, '.');
+    // Re-entry, resize, a missing swap report, an unshown take, a discarded frame and an overwritten one.
+    age_sequence(fb, "000000000000000000", "...A.C.X.R.D..J...", ".++.+.++..+.++.+++", 0, '.');
+    // Excessive damage, multiple parts, transparency, native picture, absent texture and a nonlocal layer.
+    age_sequence(fb, "0000000000000000000000", "...W..2..O..V..P...N..", ".++.+++++..+..+..++.++", 0, '.');
+    // Two frames also servicing redraws, then a different view and a return after unobserved swaps.
+    age_sequence(fb, "000000000000", "...ZZ..Y.Y..", ".++...+.+.++", 1, '.');
+    // Dynamic settling, then a reported failure and recovery. No queries until glass is valid again.
+    age_sequence(fb, "0000000000", "...U..Q...", ".++.++..++", 1, '.');
+    // A shift on a tiler drawn whole straight onto the surface, no canvas: the frame after it is drawn in part at once.
+    age_sequence(fb, "000000000000", "...F......T.", ".++.++++++.+", 0, '.');
+  }
+  SEG(age_typing) {
+    // Typing: the caret moves right and down a line, leaving a glyph, in each rotation, over the scene's glass.
+    age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 1, 'c');
+    age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 'c');
+    age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'c');
+    // A message streaming in, growing down a line a frame.
+    age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 1, 's');
+    age_sequence(fb, "010101010101010101010101", NULL, "..++++++++++++++++++++++", 0, 's');
+    // Marks apart changing in turn: what the frames since the buffer's changed, together.
+    age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'm');
+    age_sequence(fb, "012012012012012012012012", NULL, "...+++++++++++++++++++++", 0, 'm');
+    // Large squares moving a point a frame: what four buffers lack overlaps, merged into one part, the passes drawn all
+    // told held to the budget.
+    age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 0, 'o');
+    age_sequence(fb, "012301230123012301230123", NULL, "....++++++++++++++++++++", 1, 'o');
+  }
+  SEG(age_unasked) {
+    // A buffer whose age cannot be asked (another surface current): nothing recorded, the next frame drawn whole.
+    age_sequence(fb, "000000000000", "...?....?...", ".++..+++..++", 1, '.');
+    age_sequence(fb, "012012012012", "....?.......", "...+....++++", 1, 'c');
+    // A frame drawn whole, its run begun again (a new surface, glass forgotten), then at once one drawn in part.
+    age_sequence(fb, "000000000000", "..C..G..C...", ".+.++.++.+++", 1, 'c');
+    // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
+    age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
+    surface_part_gate_fixes_test(fb);
+  }
   surface_forget();
   glass_forget();
   canvas_invalidate();
@@ -3883,10 +4061,44 @@ static void vertex_attrib_budget_test(GLuint fb) {
   if (failed == f0) printf("gles_render: vertex_attrib_budget ok\n");
 }
 
-int main(void) {
-  surface_thread_test();
+static int usage(void) {
+  fprintf(stderr, "usage: gles_render_test [--part=k/N | --list-parts=N]  (1 <= k <= N <= %d)\n", SEG_COUNT);
+  return 2;
+}
+
+int main(int argc, char **argv) {
+  // (no argument, or exactly one of them)
+  int list_n = 0;
+  if (argc > 2) return usage();
+  if (argc == 2 && !(list_n = parse_list_parts(argv[1])) && !parse_part(argv[1], &part_k, &part_n)) return usage();
+  seg_plan(list_n ? list_n : part_n);
+  {
+    // every segment in exactly one part, each part some
+    int per[SEG_COUNT + 1] = {0};
+    int np = list_n ? list_n : part_n;
+    for (int s = 0; s < SEG_COUNT; s++) {
+      if (seg_part[s] < 1 || seg_part[s] > np) {
+        fprintf(stderr, "gles_render_test: segment %s in no part\n", seg_info[s].name);
+        return 1;
+      }
+      per[seg_part[s]]++;
+    }
+    for (int q = 1; q <= np; q++)
+      if (per[q] == 0) {
+        fprintf(stderr, "gles_render_test: part %d/%d has no segment\n", q, np);
+        return 1;
+      }
+  }
+  if (list_n) {
+    for (int s = 0; s < SEG_COUNT; s++) printf("%d/%d %s %d\n", seg_part[s], list_n, seg_info[s].name, seg_info[s].ms);
+    return 0;
+  }
+  seg_times = getenv("GLES_RENDER_TEST_SEG_TIMES") != NULL;
+  SEG(surface_thread) {
+    surface_thread_test();
+    if (!failed) puts("gles_render: surface_thread ok");
+  }
   if (failed) return 1;
-  puts("gles_render: surface_thread ok");
   EGLDisplay dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
   if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
     fprintf(stderr, "gles_render_test: no surfaceless EGL display\n");
@@ -3910,7 +4122,7 @@ int main(void) {
   gl_setup();
 
   // 0) a context set up compiles no program: each is made as a frame first draws with it (gles_render.h use_prog)
-  {
+  SEG(lazy_setup) {
     CHECK(shader_compiles == 0);
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
@@ -3939,7 +4151,7 @@ int main(void) {
 
   // 1) 5-capture scene (non-overlapping float + bottom scrim + overlapping composer + top scrim + top bar)
   //    with trailing kind-12 shape segments: verify byte-exact parity, lookahead batching, instance upload trim, and blit/resolve reduction.
-  {
+  SEG(five_capture) {
     float scene[64 * MB_INST];
     int n = 0;
     for (int i = 0; i < 6; i++) {
@@ -4102,7 +4314,7 @@ int main(void) {
   }
 
   // 3) 2-capture independent glass scene: top bar + bottom tab bar batch into 1 lookahead + 1 batched ad_fb update (3 blits).
-  {
+  SEG(two_capture) {
     float home[16 * MB_INST];
     int hn = 0;
     rect_at(home + hn * MB_INST, 0, 0, 150, 300, 0, 0.85, 0.88, 0.92, 0, 150.0, 300.0);
@@ -4160,7 +4372,7 @@ int main(void) {
 
   // 4a) Intervening merged-liquid group (kind == 6, merge > 0) spanning across a later glass rect MUST block lookahead
   //     by region (its chain off); with the chain, it is drawn under the later capture in lv[0], the same to the byte.
-  {
+  SEG(block_merged) {
     float merged[12 * MB_INST];
     int mn = 0;
     rect_at(merged + mn * MB_INST, 0, 0, 150, 300, 0, 0.3, 0.5, 0.7, 0, 150.0, 300.0);
@@ -4219,7 +4431,7 @@ int main(void) {
   }
 
   // 4b) Intervening kind-8 foreground lens overlapping a later glass rect MUST block lookahead.
-  {
+  SEG(block_lens) {
     float lens_sc[10 * MB_INST];
     int ln = 0;
     rect_at(lens_sc + ln * MB_INST, 0, 0, 150, 300, 0, 0.2, 0.3, 0.4, 0, 150.0, 300.0);
@@ -4269,7 +4481,7 @@ int main(void) {
   }
 
   // 4c) Intervening rotated rect overlapping a later glass rect MUST block lookahead.
-  {
+  SEG(block_rotated) {
     float rot_sc[8 * MB_INST];
     int rn = 0;
     rect_at(rot_sc + rn * MB_INST, 0, 0, 150, 300, 0, 0.2, 0.3, 0.4, 0, 150.0, 300.0);
@@ -4320,7 +4532,7 @@ int main(void) {
   //     every frame (light and dark, scrolled, adaptive state carried frame to frame) the same to the byte as drawn
   //     with no lookahead at all; words between a blur and its capsule drawn in the chain too (the same frames); a
   //     part drawn again (cut) as fresh; no feedback loop, no GL error.
-  {
+  SEG(lookahead_chain) {
     enum { CH_FRAMES = 4 };
     static float csc[64 * MB_INST];
     // (each pass turns the tiler off or on as it compares; what the other tests run with is put back after)
@@ -4473,7 +4685,7 @@ int main(void) {
   //     on a tiler whose discards outlast a copy too; and each of what keeps a capture out of the chain (a later
   //     adaptive state the ink can read, an image with no texture yet, bare adaptive words, a lens, a blur layer, more
   //     runs than a chain holds) leaves it out, the frames still the same.
-  {
+  SEG(plain_chain) {
     enum { PC_FRAMES = 3 };
     static float psc[256 * MB_INST];
     const int saved_sim = sim_sticky_discard;
@@ -4551,7 +4763,7 @@ int main(void) {
   //      target_fb holds the frame before (that capsule and the top blur drawn there already): the chain drawn within
   //      the part alone (chain_draw_into_lv0), nothing drawn twice out of it, the frame and both captures (their slots
   //      read back) the same to the byte too.
-  {
+  SEG(cut_chain) {
     static float qsc[256 * MB_INST];
     const int saved_sim = sim_sticky_discard;
     for (int crossing = 0; crossing < 3; crossing++) {
@@ -4626,7 +4838,7 @@ int main(void) {
   //       than twice, the surface and both captures the same to the byte as the parts drawn one after another
   //       (rects_sync_off), with the chain off, on a tiler, and as the frame drawn whole. The same with the bar's track
   //       told before the bands (the wide part second: cut all the same, rects_part_disjoint).
-  {
+  SEG(parts_chain) {
     static float psc2[64 * MB_INST];
     const int saved_sim = sim_sticky_discard;
     for (int v = 0; v < 4; v++) {
@@ -4702,7 +4914,7 @@ int main(void) {
   //         alone (lens_parts); the surface and both captures the same to the byte as the parts drawn one after
   //         another (rects_sync_off), and the surface as the frame drawn whole. Out of every part (0), across two (1),
   //         turned (2), with adaptive ink after it in a third (3). The render passes (as gs counts them) fewer.
-  {
+  SEG(lens_parts) {
     static float lsc[64 * MB_INST];
     for (int v = 0; v < 4; v++) {
       int dark = v & 1;
@@ -4772,7 +4984,7 @@ int main(void) {
   //     a capture of the window's foot row blurred for nothing) neither captured nor drawn: no blur, the frame the
   //     same to the byte as without it; but captured where anything reading its capture shows: adaptive ink in the
   //     window after it, its merged group's other capsule in the window, its rim reaching in.
-  {
+  SEG(unseen_glass) {
     static float usc[64 * MB_INST];
     for (int variant = 0; variant < 4; variant++) {
       unsigned char *px[2];
@@ -4828,7 +5040,7 @@ int main(void) {
   // 4h) A frame told in parts drawn whole straight onto the surface (gl_parts_whole, a tiler's): no canvas pass, no
   //     copy of it onto the surface, one pass of the surface a frame, its glass shown from the slots as kept (no
   //     capture made anew outside the parts), every frame the same to the byte as its parts drawn onto the canvas.
-  {
+  SEG(parts_whole) {
     static float wsc[256 * MB_INST];
     int saved_off = offscreen;
     offscreen = 0;
@@ -4911,7 +5123,7 @@ int main(void) {
   surface_age_test();
 
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
-  {
+  SEG(block_native_view) {
     test_under_tid = MB_VIEW_TEX + 1;
     float view_sc[8 * MB_INST];
     int vn = 0;
@@ -4956,7 +5168,7 @@ int main(void) {
 
   // 5) Direct-to-slot blur across raw_copy (k==0, sg<=0.3), contained (kind==5, a[7]<0), and regular blur:
   //    verify zero post-blur slot_fill blits, zero feedback loops, and fresh-render parity.
-  {
+  SEG(direct_slot_blur) {
     float modes[8 * MB_INST];
     int mn = 0;
     rect_at(modes + mn * MB_INST, 0, 0, 150, 300, 0, 0.35, 0.55, 0.75, 0, 150.0, 300.0);
@@ -4987,7 +5199,7 @@ int main(void) {
   }
 
   // 6) Slot-pinning stress test (> MB_GLASS_SLOTS = 32 groups, mixing 30 liquid glass pills + 4 progressive scrims).
-  {
+  SEG(slot_pinning) {
     float stress[40 * MB_INST];
     int sn = 0;
     rect_at(stress + sn * MB_INST, 0, 0, 150, 300, 0, 0.25, 0.35, 0.45, 0, 150.0, 300.0);
@@ -5035,7 +5247,7 @@ int main(void) {
   }
 
   // 7) Partial multi-rect redraw (2 disjoint dirty rects, cut_on == 1) + intervening skind-6 ad_barrier.
-  {
+  SEG(partial_redraw) {
     float bar[12 * MB_INST];
     int bn = 0;
     rect_at(bar + bn * MB_INST, 0, 0, 150, 300, 0, 0.85, 0.88, 0.92, 0, 150.0, 300.0);
@@ -5103,7 +5315,7 @@ int main(void) {
   }
 
   // 8) Same-polarity adaptive liquid glass, opt-in clear-invert, dark more_contrast (is_dark==2) easing, & .soft curve.
-  {
+  SEG(adaptive_polarity) {
     float sp[3 * MB_INST];
     // 8a) Default same-polarity light adaptive (a[6] = +1.0) on black: bright densified glass (> 0.62) + dark ink (< 0.25)
     memset(sp, 0, sizeof(sp));
@@ -5199,7 +5411,7 @@ int main(void) {
   }
   // Atlas pages: a page added keeps page 0's texels, a glyph whose v is a page down is drawn from page 1, and a page
   // given back leaves page 0 as it was.
-  {
+  SEG(atlas_pages) {
     const int side = MB_ATLAS;
     uint8_t c0[16 * 16], c1[16 * 16];
     memset(c0, 200, sizeof c0);
@@ -5247,7 +5459,7 @@ int main(void) {
   // At chroma 0.04 the lip parts colours by a hair; at 0.16 (tab_lens_dispersion) it enters the lifted-lens dispersion
   // branch: many times more coloured pixels along the top lip, zero in the lens interior, zero outside the lens, and a
   // single stroke's yellow copies appear only to its left while cyan copies appear only to its right.
-  {
+  SEG(tab_wide_dispersion) {
     int saved_w = fb_w, saved_h = fb_h;
     double saved_cur_w = cur_w, saved_cur_h = cur_h, saved_scale = cur_scale;
     GLuint saved_target = target_fb;
@@ -5351,7 +5563,7 @@ int main(void) {
 
   // Content lens (kind == 8) 2-level downsample pyramid + 256px aligned pool + tight defocus bounds:
   // verifies large-blur pyramid output stays centered, blurred, feedback-free, and avoids per-frame FBO churn.
-  {
+  SEG(content_lens) {
     int saved_w = fb_w, saved_h = fb_h;
     double saved_cur_w = cur_w, saved_cur_h = cur_h, saved_scale = cur_scale;
     GLuint saved_target = target_fb;
@@ -5451,7 +5663,7 @@ int main(void) {
 
   // 13) Post-sleep lifecycle (mb_render_trim resetting canvas_fb/canvas_tex/canvas_ok) + incomplete read-framebuffer
   //     guard in blur_into (surface teardown race never caches a poisoned/black slot):
-  {
+  SEG(android_sleep_trim) {
     glass_free();
     const int W = 150, H = 300, S = 2;
     const double bg[3] = {245.0 / 255.0, 241.0 / 255.0, 237.0 / 255.0};
@@ -5542,7 +5754,7 @@ int main(void) {
 
   // Constrained GLES3 glyph-atlas side fallback (Android 16 emulator gfxstream rejecting 4096 GL_TEXTURE_2D_ARRAY
   // when GL_MAX_3D_TEXTURE_SIZE < 4096, plus GL_MAX_TEXTURE_SIZE < 4096 GPUs, without shrinking healthy 4096 GPUs).
-  {
+  SEG(atlas_size_fallback) {
     CHECK(mb_atlas_floor_pow2(4096) == 4096);
     CHECK(mb_atlas_floor_pow2(3072) == 2048);
     CHECK(mb_atlas_floor_pow2(2048) == 2048);
@@ -5647,7 +5859,7 @@ int main(void) {
 
   // N) programs made as frames first need them, kept in the binary cache, loaded from it as a context is set up again;
   //    off-clip geometry compacted out of the frame without changing a pixel
-  {
+  SEG(lazy_first_frame) {
     sim_max_2d = sim_max_3d = sim_reject_3d_over = 0;
     size_t nb = (size_t)fb_w * (size_t)fb_h * 4;
     gl_set_prog_cache_dir(NULL);
@@ -5796,7 +6008,7 @@ int main(void) {
   //     is behind their box and held over time (veil), read from a donor's capture (the scroll edge before a liquid
   //     capsule) rather than widening the capsule's own, and several parts of a frame drawn in one pass
   //     (draw_into_rects) the same to the byte as the frame drawn whole.
-  {
+  SEG(bare_text_veil) {
     sim_max_2d = sim_max_3d = sim_reject_3d_over = 0;
     fb_w = 300;
     fb_h = 600;
@@ -6004,7 +6216,7 @@ int main(void) {
   //     a group's program (adaptive ink worked out in the vertex shader: MB_VS_ADAPTIVE) the same to the byte as one
   //     draw a kind, with a blur layer (kinds 14, 15), adaptive words, lines and tints over liquid glass, a glyph on an
   //     atlas's second page.
-  {
+  SEG(wave_h5) {
     // (a) the groups
     CHECK(MB_PROGS == 7 && MB_SLOTS == 13 && slots_all() == 0x1fffu);
     for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f, 1.0f) == MB_PROG_UI);
@@ -8469,7 +8681,7 @@ int main(void) {
 
   // Wave G4: mb_render_trim() releases transient glass/blur/readback/canvas/segs_tex VRAM and subsequent frames
   // rebuild cleanly with zero GL errors; mb_render_take_gpu_error() reports & clears sticky OOM without glGetError().
-  {
+  SEG(trim_gpu_error) {
     int f0 = failed;
     int saved_off = offscreen;
     offscreen = 0;
@@ -8502,7 +8714,7 @@ int main(void) {
   }
 
   // Rounded-clip corner culling, bands.h rounded-clip flat pieces, off-clip collapse, and groups.h rounded-clip culling.
-  {
+  SEG(rounded_clip_bands) {
     int f0 = failed;
     // (a) Interior rects inside rc=24 (smooth s=1.0, partial s=0.5, sharp s=0.0) match rc=0 bit-for-bit,
     //     and sharp interior rects qualify for is_simple_rect() -> prog_rect.
@@ -8734,7 +8946,7 @@ int main(void) {
   // 24) bands.h mb_pieces parity for filled+bordered rects (regular, translucent, negative-alpha cutout, thick)
   //     and tailed speech bubbles (pad_w=-1/-2, bordered translucent @3x, a[4]-only fallback, ts=0.55 clamp):
   //     each must take the flat-interior path and match the non-piece reference bit-for-bit.
-  {
+  SEG(bands_border) {
     int f0 = failed;
     struct {
       const char *name;
@@ -8829,7 +9041,7 @@ int main(void) {
   //      15 below 0, or translucent): the shadow drawn in a ring round the card's inside less its border, the same
   //      bytes as both drawn whole (an outer clip cut out far off the target on both: neither in strips); the timed
   //      frame's pixels (gs_cover_strip) those of the strips drawn, well under the whole quads'.
-  {
+  SEG(bands_shadow) {
     int f0 = failed;
     struct {
       const char *name;
@@ -8922,7 +9134,7 @@ int main(void) {
   // A lens (kind 8) wholly outside the one part drawn, bare adaptive words after it (before the next glass) inside it:
   // the lens drawn all the same (it leaves its backdrop's map set, which the words read, as the frame drawn whole has
   // it: apple_render.m's guard, #824), the part the same to the byte as the frame drawn whole.
-  {
+  SEG(lens_cull) {
     int f0 = failed;
     fb_w = 300;
     fb_h = 600;
@@ -9012,7 +9224,7 @@ int main(void) {
   // gpu_stages (gl_gpu_stages_*): timing a frame's GPU work by stage changes nothing it draws nor any framebuffer bound
   // (the same glBindFramebuffer calls, in the same order, timed or not: no pass split for it), each stage what its
   // framebuffer is, a bounded number of GL calls a frame; a frame needing more queries than it has is not timed.
-  {
+  SEG(gpu_stages) {
     int f0 = failed;
     int save_fb_w = fb_w, save_fb_h = fb_h, save_off = offscreen;
     double save_w = cur_w, save_h = cur_h, save_sc = cur_scale;
@@ -9485,7 +9697,7 @@ int main(void) {
   }
 
   // GLES_CHAT_PROFILE=1: the long run (@3x, light and dark, 24 frames scrolled and 12 still).
-  {
+  SEG(chat_scroll_profile) {
     int f0 = failed;
     double profile_t0 = now_ms();
     // (the phone's 3x in the long run; 1x in CI, where llvmpipe takes some 20 s for the 3x frames: what is locked
@@ -9683,7 +9895,7 @@ int main(void) {
   // kept where the rect misses a fraction of a pixel of it, where it is drawn into a blur layer, where glass after it
   // shows a capture made before it (one capture id both sides), or where glass after it reaches past it (what a capture
   // is of grows with what it shows: the floor taken again, earlier).
-  {
+  SEG(under_floor) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     cur_scale = 2.0;
@@ -9778,7 +9990,7 @@ int main(void) {
   // shift_rest_guard: glass moved a fraction of a pixel with all under it shown from its slot while it is off the pixel
   // grid (MB_SHIFT_ANY), never once it comes to rest on whole pixels (its first instance's x and y on the device's
   // pixels: 10 pt at 2x here): there it is blurred anew, the frame as drawn cold.
-  {
+  SEG(shift_rest_guard) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     cur_scale = 2.0;
@@ -9834,7 +10046,7 @@ int main(void) {
   // point, an outer clip cut out, a turned instance's own clip, a smooth corner reaching in, a picture in perspective
   // (kind 17) each keep it from being; the frame as drawn cold. And the floor not taken where adaptive ink after it can
   // be inked by glass before it.
-  {
+  SEG(shift_adversarial) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     cur_scale = 2.0;
@@ -9890,7 +10102,7 @@ int main(void) {
   // on a small level, as a 7 x 7 in 4 x 4 looks on a large one) drawing within a unit of what the passes before them do
   // (their levels between stored at 10 bits, these not), each kind of capture over stripes of every colour, fewer
   // passes each.
-  {
+  SEG(blur_fused) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     cur_scale = 2.0;
@@ -9959,7 +10171,7 @@ int main(void) {
   // from the slot made a few pixels up, the rest moved with it; the same as drawn cold. Not where the ground is anything
   // but that: rounded, a fraction short of opaque, cut short of the capture, fading, another colour (each a ground the
   // slot's and this one's captures do not hold the same).
-  {
+  SEG(shift_ground) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     cur_scale = 2.0;
@@ -10012,7 +10224,7 @@ int main(void) {
   // shift_ground_reach: the same ground, still over all the slot's capture where it was, but not over what glass under
   // the card read past it then (that glass's own capture reaching off the ground, into the frame's clear): not shown
   // from the slot, the frame as drawn cold.
-  {
+  SEG(shift_ground_reach) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
     cur_scale = 2.0;
@@ -10068,7 +10280,7 @@ int main(void) {
   // where the early glass's adaptive state is (a merged group's anywhere in its bounds, its gap between capsules too;
   // a merged group after the floor by its bounds' middle), bare words (their eased state), nor more early adaptive
   // glass than can be listed.
-  {
+  SEG(floor_reads) {
     int f0 = failed;
     double saved_w = cur_w, saved_h = cur_h;
     const double W = 300.0, H = 600.0;
@@ -10146,7 +10358,7 @@ int main(void) {
   // (by 1 at most, llvmpipe's 8-bit blends), fractions of pixels not taken by it; any move (MB_SHIFT_ANY, the default)
   // under half the blurs and fewer target resolves, its error printed; the root page at rest again on whole pixels after
   // the slide shown from no slot moved, as blurred anew to the byte.
-  {
+  SEG(nav_exit_slide) {
     int f0 = failed;
     double profile_t0 = now_ms();
     int long_run = getenv("GLES_CHAT_PROFILE") != NULL;
@@ -10221,7 +10433,7 @@ int main(void) {
 
   // glass_overlay_damage_parity: partial-frame vs cold-start whole-frame pixel parity on GLES3 (llvmpipe)
   // across warm hit, cold cache, eviction-pressure mixed miss+hit, and shared frosted glass with middle image/lens/layer.
-  {
+  SEG(glass_overlay_damage) {
     int f0 = failed;
     double t0 = now_ms();
     const double W = 320.0, H = 230.0, SC = 2.0;
@@ -10523,7 +10735,7 @@ int main(void) {
 
   // shape_atlas_and_quad: verify kind 11 monochrome A8 atlas tile sampling and kind 18 convex quad
   // with zero-seam interior diagonal (aa_mask exterior bits=1, shared diagonal bit=0).
-  {
+  SEG(shape_atlas_quad) {
     int f0 = failed;
     unsigned char a8[16 * 16];
     for (int py = 0; py < 16; py++)
@@ -10580,7 +10792,7 @@ int main(void) {
   }
 
   // shape_kind11_linear_gradient: verify kind 11 GPU linear gradient fill (red->blue, fade-to-transparent, solid regression).
-  {
+  SEG(shape_kind11_gradient) {
     int f0 = failed;
     unsigned char a8[32 * 32];
     memset(a8, 255, sizeof a8);
@@ -10645,7 +10857,7 @@ int main(void) {
   // - fixed scrollbar (x=144..148) and translucent floating button (alpha=0.72)
   // Verifies 0-diff vs fresh whole-frame render in BOTH offscreen mode and onscreen canvas_fb ping-pong mode,
   // plus lazy canvas_fb2 allocation and mb_render_trim cleanup.
-  {
+  SEG(tiler_scroll_direct) {
     int f0 = failed;
     float sc[32 * MB_INST];
     int sn = 0;
@@ -10935,7 +11147,7 @@ int main(void) {
 
   // ScrollShift regression tests for stretched viewport fallback & continuous rounded clip (s = 0 / 0.5 / 1.0):
   // Verifies 0/180,000 pixel diff in both offscreen=0 and offscreen=1 modes.
-  {
+  SEG(scroll_shift_review) {
     int f0 = failed;
     size_t pixels = (size_t)fb_w * (size_t)fb_h;
     // (a) Stretched viewport (cur_h=330, scale=2.0, fb_h=600) must fall back to whole-frame redraw with 0-diff
@@ -11072,19 +11284,19 @@ int main(void) {
     if (failed == f0) printf("gles_render: scroll_shift_review_regressions ok\n");
   }
 
-  glass_topdown_height_invariant_test();
-  shift_trim_test();
+  SEG(glass_topdown_height) glass_topdown_height_invariant_test();
+  SEG(shift_trim) shift_trim_test();
   cur_h = 1.0e30;
   cur_scale = 3;
   CHECK(gl_view_height() == fb_h && shift_stretched());
-  scroll_density_test(1, 0);
-  scroll_density_test(2, 0);
-  scroll_density_test(3, 0);
-  scroll_density_test(3.6, 0);
-  scroll_density_test(2, 1);
-  scroll_density_test(3, 1);
-  scroll_density_test(3.6, 1);
-  vertex_attrib_budget_test(test_fb);
+  SEG(scroll_density_1_0) scroll_density_test(1, 0);
+  SEG(scroll_density_2_0) scroll_density_test(2, 0);
+  SEG(scroll_density_3_0) scroll_density_test(3, 0);
+  SEG(scroll_density_3_6_0) scroll_density_test(3.6, 0);
+  SEG(scroll_density_2_1) scroll_density_test(2, 1);
+  SEG(scroll_density_3_1) scroll_density_test(3, 1);
+  SEG(scroll_density_3_6_1) scroll_density_test(3.6, 1);
+  SEG(vertex_attrib_budget) vertex_attrib_budget_test(test_fb);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);
@@ -11094,7 +11306,7 @@ int main(void) {
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglDestroyContext(dpy, ctx);
   sim_discarded_n = 0;
-  program_recovery(dpy, ncfg > 0 ? cfg : EGL_NO_CONFIG_KHR, ctx_attrs);
+  SEG(program_recovery) program_recovery(dpy, ncfg > 0 ? cfg : EGL_NO_CONFIG_KHR, ctx_attrs);
   eglTerminate(dpy);
 
   // (in every frame above: the adaptive capsules' and the bare words' states and peaks never discarded,
@@ -11107,8 +11319,17 @@ int main(void) {
            sticky_discard_scissored_draws, sim_discarded_overflows);
   CHECK(sticky_discard_scissored_draws == 0);
   CHECK(sim_discarded_overflows == 0);
-  frame_mail_quiet_test();
-  progs_ahead_gate_test();
-  if (!failed) printf("gles_render_test: OK\n");
+  SEG(frame_mail_quiet) frame_mail_quiet_test();
+  SEG(progs_ahead_gate) progs_ahead_gate_test();
+  // (every segment reached in order, and this part's all run)
+  {
+    int mine = 0;
+    for (int s = 0; s < SEG_COUNT; s++) mine += !part_k || seg_part[s] == part_k;
+    CHECK(seg_next == SEG_COUNT && seg_ran == mine);
+  }
+  if (!failed) {
+    if (part_k) printf("gles_render_test: part %d/%d OK\n", part_k, part_n);
+    else printf("gles_render_test: OK\n");
+  }
   return failed;
 }
