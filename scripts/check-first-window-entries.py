@@ -39,7 +39,7 @@ TABLE = {
     "mb_host_font_scale": ("held", "a change posted to the app"),
     "mb_host_image_load": ("held", "its end posted to the app"),
     "mb_host_image_load_bytes": ("held", "its end posted to the app"),
-    "mb_host_image_load_raw_bytes": ("held", "its end posted to the app"),
+    "mb_host_image_load_raw_bytes": ("held", "its end posted to the app; a small MBRAWPRE image on a live device ready at once"),
     "mb_host_pdf_page_load": ("held", "its end posted to the app"),
     "mb_host_local_font_info": ("held", "its answer posted to the app"),
     "mb_host_mic_start": ("held", "its words posted to the app"),

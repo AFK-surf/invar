@@ -1,0 +1,293 @@
+// linux_image.c's MBRAWPRE loads, their textures made on a headless EGL/GLES3 (llvmpipe) context:
+//   cc -O1 -g -Wall -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native
+//     packages/host/tests/linux_image_test.c $(pkg-config --cflags --libs gdk-pixbuf-2.0 cairo epoxy gio-2.0)
+//     -ldl -lm -pthread -o target/linux_image_test
+//   LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe target/linux_image_test
+// Verifies:
+// 1. A small MBRAWPRE image needing no downscale (32 x 32, 64 x 64, 17 x 5, 256 x 256) is ready as its load returns:
+//    mb_host_image_info says 1 and [w, h, w, h], mb_host_image_pixels reads back its exact pixels before its texture is
+//    made, the next mb_images_upload makes its texture (the same pixels read back from it), and it is never told
+//    (mb_images_tell) nor wakes the app (mb_app_wake).
+// 2. One bigger than MB_RAW_PREMUL_SYNC_MAX_PIXELS (300 x 300, 257 x 256), or one to downscale (max_px below its size),
+//    is decoded on the pool as before: 0 at once, ready once uploaded, told once.
+// 3. Bytes with the magic that do not parse fail at once (-1), never handed to gdk-pixbuf, told nothing.
+// 4. A new context (mb_images_lost): one ready at once, its texture not made yet, made from the pixels it has (not
+//    decoded again); one whose texture was made, decoded again from its kept bytes; each ready again and told once.
+#include <epoxy/egl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int wakes;
+void mb_app_wake(void) { __atomic_add_fetch(&wakes, 1, __ATOMIC_SEQ_CST); }
+static int wakes_now(void) { return __atomic_load_n(&wakes, __ATOMIC_SEQ_CST); }
+
+#include "linux_image.c"
+
+// every decode on the pool finished, its wake made (work wakes the app after it lets go of the lock: a decode settled is
+// not yet one whose wake was counted), a new pool for what follows
+static void pool_drain(void) {
+  if (!pool) return;
+  g_thread_pool_free(pool, FALSE, TRUE);
+  pool = NULL;
+  setup();
+}
+
+static int failed;
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed++;                                                       \
+    }                                                                 \
+  } while (0)
+
+static int told, told_id, told_state;
+static void tell_cb(int32_t kind, int32_t id, int32_t state) {
+  if (kind != MB_OUTSIDE_IMAGE) return;
+  told++;
+  told_id = id;
+  told_state = state;
+}
+
+static void put_le32(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16);
+  p[3] = (uint8_t)(v >> 24);
+}
+
+// an MBRAWPRE image of w by h (header and `payload` bytes), its pixels a premultiplied pattern of each one's place
+static uint8_t *make_raw(uint32_t w, uint32_t h, size_t payload, size_t *len) {
+  *len = 16u + payload;
+  uint8_t *b = calloc(1, *len);
+  memcpy(b, "MBRAWPRE", 8);
+  put_le32(b + 8, w);
+  put_le32(b + 12, h);
+  if (payload == (size_t)w * h * 4u) {
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+      uint8_t a = (uint8_t)(64u + (i * 7u) % 192u);
+      uint8_t r = (uint8_t)(i % 256u), g = (uint8_t)((i / 3u) % 256u), bl = (uint8_t)((i * 5u) % 256u);
+      uint8_t *p = b + 16 + i * 4;
+      p[0] = r > a ? a : r;
+      p[1] = g > a ? a : g;
+      p[2] = bl > a ? a : bl;
+      p[3] = a;
+    }
+  }
+  return b;
+}
+
+// a buffer as a moonbit_bytes_t is (its length in the word two before it: moonbit.h's Moonbit_array_length)
+static uint8_t *mb_bytes(size_t n, uint32_t **block) {
+  *block = calloc(1, 8 + n);
+  (*block)[0] = (uint32_t)n;
+  (*block)[1] = (uint32_t)n;
+  return (uint8_t *)(*block + 2);
+}
+
+static int pixels_are(int id, const uint8_t *want, size_t n) {
+  uint32_t *block;
+  uint8_t *px = mb_bytes(n, &block);
+  int ok = mb_host_image_pixels(id, px) == 1 && memcmp(px, want, n) == 0;
+  free(block);
+  return ok;
+}
+
+// the pool's decodes waited for and their textures made, as frames would, until `id` is no longer 0
+static int settle(int id, double *out) {
+  for (int i = 0; i < 500; i++) {
+    mb_images_wait_decoded(10.0);
+    mb_images_upload();
+    int st = mb_host_image_info(id, out);
+    if (st != 0) return st;
+  }
+  return 0;
+}
+
+static int check_ready_at_once(uint32_t w, uint32_t h, int max_px) {
+  size_t len = 0;
+  uint8_t *raw = make_raw(w, h, (size_t)w * h * 4u, &len);
+  pool_drain();
+  int was_wakes = wakes_now();
+  told = 0;
+  gint64 t0 = g_get_monotonic_time();
+  int id = mb_host_image_load_raw_bytes(raw, len, max_px);
+  double us = (double)(g_get_monotonic_time() - t0);
+  double out[4] = {0, 0, 0, 0};
+  CHECK(id > 0);
+  CHECK(mb_host_image_info(id, out) == 1);
+  CHECK(out[0] == w && out[1] == h && out[2] == w && out[3] == h);
+  // (its pixels before its texture is made: as they will be made)
+  CHECK(mb_image_tex(id) == 0);
+  CHECK(pixels_are(id, raw + 16, (size_t)w * h * 4u));
+  mb_images_upload();
+  CHECK(mb_image_tex(id) != 0);
+  CHECK(mb_image_mips(id) >= 1);
+  CHECK(mb_host_image_info(id, out) == 1);
+  CHECK(out[0] == w && out[1] == h);
+  CHECK(pixels_are(id, raw + 16, (size_t)w * h * 4u));
+  mb_images_tell(tell_cb);
+  CHECK(told == 0);
+  CHECK(wakes_now() == was_wakes);
+  printf("linux_image_test: %ux%u MBRAWPRE ready at once in %.3f ms\n", w, h, us / 1000.0);
+  free(raw);
+  return id;
+}
+
+static void check_async(uint32_t ow, uint32_t oh, int max_px, int w, int h) {
+  size_t len = 0;
+  uint8_t *raw = make_raw(ow, oh, (size_t)ow * oh * 4u, &len);
+  told = 0;
+  int id = mb_host_image_load_raw_bytes(raw, len, max_px);
+  double out[4] = {0, 0, 0, 0};
+  CHECK(mb_host_image_info(id, out) == 0);
+  CHECK(settle(id, out) == 1);
+  CHECK(out[0] == w && out[1] == h && out[2] == ow && out[3] == oh);
+  CHECK(mb_image_tex(id) != 0);
+  mb_images_tell(tell_cb);
+  CHECK(told == 1 && told_id == id && told_state == 1);
+  mb_host_image_free(id);
+  free(raw);
+}
+
+int main(void) {
+  EGLDisplay dpy = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+  if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
+    fprintf(stderr, "linux_image_test: no surfaceless EGL display\n");
+    return 1;
+  }
+  eglBindAPI(EGL_OPENGL_ES_API);
+  static const EGLint ctx_attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE};
+  EGLContext ctx = eglCreateContext(dpy, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, ctx_attrs);
+  if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+    fprintf(stderr, "linux_image_test: failed to create GLES3 context\n");
+    return 1;
+  }
+  // 0. no context yet (its largest texture not known): a long thin one past the least any makes (2048) goes to the
+  //    pool, never said 1 x 4096 at once and shrunk as its texture is made
+  {
+    CHECK(g_atomic_int_get(&gl_max_tex) == 0);
+    size_t len = 0;
+    uint8_t *raw = make_raw(1, 4096, 4096u * 4u, &len);
+    told = 0;
+    int id = mb_host_image_load_raw_bytes(raw, len, 0);
+    double out[4] = {0, 0, 0, 0};
+    CHECK(mb_host_image_info(id, out) == 0);
+    CHECK(settle(id, out) == 1);
+    CHECK(out[0] == 1 && out[1] == 4096 && out[2] == 1 && out[3] == 4096);
+    mb_images_tell(tell_cb);
+    CHECK(told == 1 && told_id == id);
+    mb_host_image_free(id);
+    free(raw);
+  }
+  // (as the first frame does: the context's largest texture known)
+  mb_images_upload();
+  CHECK(g_atomic_int_get(&gl_max_tex) >= 4096);
+  // the same once it is known: ready at once
+  {
+    int id = check_ready_at_once(1, 4096, 0);
+    mb_host_image_free(id);
+  }
+
+  // 1. small, no downscale: ready at once
+  int a = check_ready_at_once(32, 32, 32);
+  int b = check_ready_at_once(64, 64, 64);
+  mb_host_image_free(b);
+  b = check_ready_at_once(64, 64, 0);
+  mb_host_image_free(b);
+  b = check_ready_at_once(17, 5, 64);
+  mb_host_image_free(b);
+  b = check_ready_at_once(256, 256, 256);  // (MB_RAW_PREMUL_SYNC_MAX_PIXELS exactly)
+  mb_host_image_free(b);
+
+  // 2. bigger, or to downscale: on the pool as before
+  check_async(300, 300, 300, 300, 300);
+  check_async(257, 256, 512, 257, 256);
+  check_async(32, 32, 16, 16, 16);
+  pool_drain();
+
+  // 3. the magic, not an MBRAWPRE image: failed at once, told nothing
+  {
+    told = 0;
+    int was_wakes = wakes_now();
+    double out[4] = {0, 0, 0, 0};
+    const uint8_t trunc_hdr[12] = {'M', 'B', 'R', 'A', 'W', 'P', 'R', 'E', 1, 0, 0, 0};
+    int id0 = mb_host_image_load_raw_bytes(trunc_hdr, sizeof trunc_hdr, 64);
+    CHECK(id0 > 0 && mb_host_image_info(id0, out) == -1);
+    mb_host_image_free(id0);
+    struct {
+      uint32_t w, h;
+      size_t pay;
+    } bads[] = {
+        {2, 2, 12}, {0, 2, 0}, {2, 0, 0}, {16385, 1, 0}, {65536, 65536, 0}, {1, 1, 5}, {32, 32, 32 * 32 * 4 - 1},
+    };
+    for (size_t i = 0; i < sizeof bads / sizeof bads[0]; i++) {
+      size_t len = 0;
+      uint8_t *bad = make_raw(bads[i].w, bads[i].h, bads[i].pay, &len);
+      int id = mb_host_image_load_raw_bytes(bad, len, 64);
+      CHECK(id > 0 && mb_host_image_info(id, out) == -1);
+      mb_host_image_free(id);
+      free(bad);
+    }
+    mb_images_upload();
+    mb_images_tell(tell_cb);
+    CHECK(told == 0);
+    CHECK(wakes_now() == was_wakes);
+  }
+
+  // 4. a new context. `c`, ready at once, its texture not made yet: not decoded again (nothing on the pool to land
+  //    while the next upload makes its texture from the pixels it has, and stay), its texture made from those; `d`, its
+  //    texture made: decoded again from its kept bytes. Each told once, no pixels left waiting after.
+  {
+    mb_host_image_free(a);
+    size_t len = 0;
+    uint8_t *raw = make_raw(48, 40, 48u * 40u * 4u, &len);
+    int c = mb_host_image_load_raw_bytes(raw, len, 48);
+    double out[4] = {0, 0, 0, 0};
+    CHECK(mb_host_image_info(c, out) == 1 && mb_image_tex(c) == 0);
+    uint8_t *c_px = imgs[c].px;
+    CHECK(c_px != NULL);
+    told = 0;
+    int was_wakes = wakes_now();
+    mb_images_lost();
+    CHECK(mb_host_image_info(c, out) == 0);
+    pool_drain();
+    CHECK(wakes_now() == was_wakes);  // (nothing decoded on the pool)
+    CHECK(imgs[c].px == c_px);
+    mb_images_upload();
+    CHECK(mb_host_image_info(c, out) == 1 && out[0] == 48 && out[1] == 40);
+    CHECK(mb_image_tex(c) != 0 && imgs[c].px == NULL);
+    CHECK(pixels_are(c, raw + 16, 48u * 40u * 4u));
+    mb_images_tell(tell_cb);
+    CHECK(told == 1 && told_id == c && told_state == 1);
+
+    int d = mb_host_image_load_raw_bytes(raw, len, 48);
+    mb_images_upload();
+    CHECK(mb_image_tex(d) != 0);
+    told = 0;
+    mb_images_lost();
+    CHECK(mb_host_image_info(c, out) == 0 && mb_host_image_info(d, out) == 0);
+    CHECK(settle(c, out) == 1 && out[0] == 48 && out[1] == 40);
+    CHECK(settle(d, out) == 1 && out[0] == 48 && out[1] == 40);
+    CHECK(mb_image_tex(c) != 0 && mb_image_tex(d) != 0);
+    CHECK(pixels_are(d, raw + 16, 48u * 40u * 4u));
+    CHECK(imgs[c].px == NULL && imgs[d].px == NULL);
+    mb_images_tell(tell_cb);
+    CHECK(told == 2);
+    mb_host_image_free(c);
+    mb_host_image_free(d);
+    free(raw);
+  }
+
+  eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglDestroyContext(dpy, ctx);
+  eglTerminate(dpy);
+  if (failed) {
+    fprintf(stderr, "linux_image_test: %d failed\n", failed);
+    return 1;
+  }
+  printf("linux_image_test: OK\n");
+  return 0;
+}

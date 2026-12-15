@@ -8,7 +8,10 @@
 //    (both unscaled asymmetric pixels and max_px downscaled).
 // 2. Top-down 32-bit BI_RGB BMP uploads to DXGI_FORMAT_B8G8R8X8_UNORM and mb_host_image_pixels swaps R/B with alpha=255.
 // 3. Regular PNG decoded via WIC uploads to DXGI_FORMAT_B8G8R8A8_UNORM and mb_host_image_pixels reads back premultiplied RGBA.
-// 4. Malformed MBRAWPRE vectors fail directly with state == -1 without falling through to WIC.
+// 4. Malformed MBRAWPRE vectors fail directly with state == -1 without falling through to WIC, at once, told nothing.
+// 8. A small MBRAWPRE image needing no downscale (<= MB_RAW_PREMUL_SYNC_MAX_PIXELS) is ready as its load returns
+//    (mb_host_image_info 1 with no wait, exact pixels, the image generation moved on) and is never told
+//    (mb_images_tell); bigger ones, ones to downscale, and any with no device yet go to the pool as before (told once).
 // 7. mb_clipboard_image_prepare turns non-PNG pictures (BMP; JPEG with EXIF orientation, upright) into an exact-size
 //    PNG and a bottom-up 32-bit CF_DIB, and gives nothing for bytes no decoder reads.
 #define MB_NO_MOONBIT_H 1
@@ -64,6 +67,16 @@ static void put_le32(uint8_t *p, uint32_t v) {
   p[1] = (uint8_t)((v >> 8) & 0xFFu);
   p[2] = (uint8_t)((v >> 16) & 0xFFu);
   p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static int g_told_n = 0;
+static int g_told_id = 0;
+static int32_t g_told_state = 0;
+static void told_cb(int32_t kind, int32_t id, int32_t state) {
+  if (kind != MB_OUTSIDE_IMAGE) return;
+  g_told_n++;
+  g_told_id = id;
+  g_told_state = state;
 }
 
 static int wait_image(int id, double out[4]) {
@@ -303,6 +316,94 @@ int main(void) {
     mb_host_image_free(id);
   }
 
+  // 8. Small MBRAWPRE ready at once (no wait), told nothing; bigger / downscaled / no device: the pool's, told once
+  {
+    mb_images_tell(told_cb);  // (what came before told)
+    const uint32_t sizes[][3] = {{32, 32, 32}, {64, 64, 64}, {64, 64, 0}, {17, 5, 64}, {256, 256, 256}};
+    for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+      uint32_t w = sizes[si][0], h = sizes[si][1];
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(w, h, (size_t)w * h * 4u, &len);
+      for (size_t i = 0; i < (size_t)w * h; i++) {
+        uint8_t a = (uint8_t)(64u + (i * 7u) % 192u);
+        uint8_t r = (uint8_t)(i % 256u), g = (uint8_t)((i / 3u) % 256u), b = (uint8_t)((i * 5u) % 256u);
+        buf[16 + i * 4 + 0] = r > a ? a : r;
+        buf[16 + i * 4 + 1] = g > a ? a : g;
+        buf[16 + i * 4 + 2] = b > a ? a : b;
+        buf[16 + i * 4 + 3] = a;
+      }
+      uint64_t gen0 = mb_image_generation();
+      g_told_n = 0;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, (int32_t)sizes[si][2]);
+      double info[4] = {};
+      CHECK(mb_host_image_info(id, info) == 1);
+      CHECK(info[0] == w && info[1] == h && info[2] == w && info[3] == h);
+      CHECK(mb_image_generation() > gen0);
+      CHECK(mb_image_srv(id) != NULL);
+      uint8_t *out = (uint8_t *)calloc(1, (size_t)w * h * 4u);
+      test_mb_len = (size_t)w * h * 4u;
+      CHECK(mb_host_image_pixels(id, out) == 1);
+      CHECK(memcmp(out, buf + 16, (size_t)w * h * 4u) == 0);
+      free(out);
+      Sleep(20);
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 0);
+      mb_host_image_free(id);
+      CHECK(mb_host_image_info(id, info) == -1);
+      CHECK(mb_image_srv(id) == NULL);
+      free(buf);
+    }
+    const uint32_t pool_sizes[][5] = {{300, 300, 300, 300, 300}, {257, 256, 512, 257, 256}, {32, 32, 16, 16, 16}};
+    for (size_t si = 0; si < sizeof(pool_sizes) / sizeof(pool_sizes[0]); si++) {
+      uint32_t w = pool_sizes[si][0], h = pool_sizes[si][1];
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(w, h, (size_t)w * h * 4u, &len);
+      g_told_n = 0;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, (int32_t)pool_sizes[si][2]);
+      free(buf);
+      double info[4] = {};
+      CHECK(wait_image(id, info) == 1);
+      CHECK(info[0] == pool_sizes[si][3] && info[1] == pool_sizes[si][4] && info[2] == w && info[3] == h);
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == 1);
+      mb_host_image_free(id);
+    }
+    // no device yet: not made at once, made by the pool once a device is there
+    {
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(16, 16, 16u * 16u * 4u, &len);
+      ID3D11Device *dev = g_test_dev;
+      g_test_dev = NULL;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, 64);
+      free(buf);
+      double info[4] = {};
+      CHECK(mb_host_image_info(id, info) == 0);
+      // (the pool's try with no device done: waiting for one, its bytes kept)
+      int waiting = 0;
+      for (int i = 0; i < 500 && !waiting; i++) {
+        EnterCriticalSection(&lock);
+        waiting = imgs[id].needs_reload == 1;
+        LeaveCriticalSection(&lock);
+        if (!waiting) Sleep(1);
+      }
+      CHECK(waiting);
+      CHECK(mb_host_image_info(id, info) == 0);
+      g_test_dev = dev;
+      g_test_dev_gen++;
+      mb_image_device_restored();
+      CHECK(wait_image(id, info) == 1);
+      CHECK(info[0] == 16.0 && info[1] == 16.0);
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == 1);
+      mb_host_image_free(id);
+    }
+    printf("win_image_test: small MBRAWPRE ready at once ok\n");
+  }
+
   // 1b. MBRAWPRE downscaled (8x4 with max_px=4 -> 4x2, ow=8, oh=4)
   {
     size_t len = 0;
@@ -371,11 +472,13 @@ int main(void) {
 
   // 4. Malformed MBRAWPRE vectors fail with state == -1
   {
+    mb_images_tell(told_cb);  // (what came before told)
+    g_told_n = 0;
     const uint8_t trunc_hdr[12] = {'M', 'B', 'R', 'A', 'W', 'P', 'R', 'E', 1, 0, 0, 0};
     test_mb_len = sizeof(trunc_hdr);
     int id0 = mb_host_image_load_bytes((uint8_t *)trunc_hdr, 64);
     double info[4] = {};
-    CHECK(wait_image(id0, info) == -1);
+    CHECK(mb_host_image_info(id0, info) == -1);  // (at once)
     mb_host_image_free(id0);
 
     struct { uint32_t w, h; size_t pay; } bads[] = {
@@ -392,9 +495,11 @@ int main(void) {
       test_mb_len = len;
       int id = mb_host_image_load_bytes(b, 64);
       free(b);
-      CHECK(wait_image(id, info) == -1);
+      CHECK(mb_host_image_info(id, info) == -1);  // (at once)
       mb_host_image_free(id);
     }
+    mb_images_tell(told_cb);
+    CHECK(g_told_n == 0);
   }
 
   // 5. Catmull-Rom mip chain (cr_mips.h): premul clamp, opaque alpha=255, sharpness, odd sizes

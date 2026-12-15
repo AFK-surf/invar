@@ -250,7 +250,53 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
   return start(src ? src : g_strdup(""), NULL, max_px);
 }
 
+// A small MBRAWPRE image needing no downscale (raw_premul.h's mb_raw_premul_sync_ok) ready as the load returns: its
+// pixels copied here, on the main thread, its texture made by the next mb_images_upload (the frame's, before it is
+// drawn: mb_render_present), so it shows in the frame that asked for it, not one frame late. Its bytes kept (as
+// start's) to make it again for a new context. Bytes with the magic that do not parse fail here too (state -1 at once),
+// never handed to gdk-pixbuf. Neither is told (mb_images_tell: told already) nor wakes the app: it reads the state as
+// it asks (mb_host_image_info), at once. 0: not one made here (too big, to downscale), left to the pool as before.
+static int load_raw_premul_now(const uint8_t *d, size_t n, int max_px) {
+  if (!mb_raw_premul_is(d, n)) return 0;
+  int w = 0, h = 0;
+  uint8_t *px = NULL;
+  if (mb_raw_premul_parse(d, n, &w, &h)) {
+    // (no context yet: the least any GLES3 one makes, 2048, so a size read now is never shrunk as its texture is made)
+    int mt = g_atomic_int_get(&gl_max_tex);
+    int tw = 0, th = 0;
+    mb_raw_premul_target_size(w, h, max_px, mt > 0 ? mt : 2048, &tw, &th);
+    if (!mb_raw_premul_sync_ok(w, h, tw, th)) return 0;
+    px = malloc((size_t)w * (size_t)h * 4u);
+    if (!px) return 0;
+    memcpy(px, d + MB_RAW_PREMUL_HEADER_BYTES, (size_t)w * (size_t)h * 4u);
+  }
+  setup();
+  g_mutex_lock(&lock);
+  if (nimgs == 0) nimgs = 1;  // 0 is no image
+  if (nimgs >= img_cap) {
+    img_cap = img_cap ? img_cap * 2 : 256;
+    imgs = realloc(imgs, (size_t)img_cap * sizeof *imgs);
+  }
+  int id = nimgs++;
+  imgs[id] = (image){0};
+  imgs[id].max_px = max_px;
+  imgs[id].told = 1;
+  if (px) {
+    imgs[id].state = 1;
+    imgs[id].w = imgs[id].ow = w;
+    imgs[id].h = imgs[id].oh = h;
+    imgs[id].px = px;
+    imgs[id].data = g_bytes_new(d, (gsize)n);
+  } else {
+    imgs[id].state = -1;
+  }
+  g_mutex_unlock(&lock);
+  return id;
+}
+
 int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
+  int now = (data && len > 0) ? load_raw_premul_now(data, len, max_px) : 0;
+  if (now) return now;
   return start(NULL, g_bytes_new(data, (gsize)len), max_px);
 }
 
@@ -386,9 +432,11 @@ void mb_images_upload(void) {
   for (int id = 1; id < nimgs; id++) {
     g_mutex_lock(&lock);
     image *im = &imgs[id];
-    uint8_t *px = im->state == 0 ? im->px : NULL;
+    // (decoded on the pool's threads, or ready already with its texture still to make: load_raw_premul_now's)
+    int was = im->state;
+    uint8_t *px = (was == 0 || (was == 1 && !im->tex)) ? im->px : NULL;
     int w = im->w, h = im->h;
-    im->px = NULL;
+    if (px) im->px = NULL;
     g_mutex_unlock(&lock);
     if (!px) continue;
     int resized = 0;
@@ -412,7 +460,7 @@ void mb_images_upload(void) {
     GLuint t = px ? make_tex(px, w, h, &mips) : 0;
     free(px);
     g_mutex_lock(&lock);
-    if (imgs[id].state == 0) {
+    if (imgs[id].state == was && (was == 0 || !imgs[id].tex)) {
       if (t != 0) {
         if (resized) {
           imgs[id].w = w;
@@ -425,7 +473,8 @@ void mb_images_upload(void) {
         t = 0;
       } else {
         imgs[id].state = -1;
-        imgs[id].untold = !imgs[id].told;
+        // (one the app read ready at once: told it failed, as one ready failing on a new context would be)
+        imgs[id].untold = was == 1 || !imgs[id].told;
       }
     }
     g_mutex_unlock(&lock);
@@ -455,7 +504,8 @@ int mb_image_mips(int id) {
   return imgs[id].state == 1 && imgs[id].mips > 0 ? imgs[id].mips : 1;
 }
 
-// A new context: every ready one decoded again (its texture made as it comes), told the app again as it is (what draws
+// A new context: every ready one decoded again (its texture made as it comes; one whose pixels are still here, its texture
+// not made yet, made from those), told the app again as it is (what draws
 // it drawn again then, not left as the frames drawn without it had it).
 void mb_images_lost(void) {
   g_atomic_int_set(&gl_max_tex, 0);
@@ -464,13 +514,16 @@ void mb_images_lost(void) {
   for (int id = 1; id < nimgs; id++) {
     g_mutex_lock(&lock);
     int again = imgs[id].state == 1;
+    // (one ready at once whose texture was not made yet: its pixels still here, made by the next mb_images_upload;
+    // decoded again on the pool too, the pool's pixels could land while that upload has taken these, and stay)
+    int decode = again && !imgs[id].px;
     if (again) {
       imgs[id].state = 0;
       imgs[id].tex = 0;
       imgs[id].told = 0;
     }
     g_mutex_unlock(&lock);
-    if (again) g_thread_pool_push(pool, GINT_TO_POINTER(id), NULL);
+    if (decode) g_thread_pool_push(pool, GINT_TO_POINTER(id), NULL);
   }
 }
 
@@ -479,8 +532,16 @@ void mb_images_lost(void) {
 int32_t mb_host_image_pixels(int32_t id, moonbit_bytes_t out) {
   if (id <= 0 || id >= nimgs) return 0;
   image *im = &imgs[id];
-  if (im->state != 1 || !im->tex) return 0;
+  if (im->state != 1) return 0;
   if ((size_t)Moonbit_array_length(out) < (size_t)im->w * im->h * 4) return 0;
+  if (!im->tex) {
+    // (ready at once, its texture not made yet: load_raw_premul_now's pixels, as they will be made)
+    g_mutex_lock(&lock);
+    int ok = im->state == 1 && !im->tex && im->px;
+    if (ok) memcpy(out, im->px, (size_t)im->w * im->h * 4);
+    g_mutex_unlock(&lock);
+    return ok;
+  }
   GLint was = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
   GLuint fb = 0;

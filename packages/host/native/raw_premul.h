@@ -17,6 +17,10 @@
 
 #define MB_RAW_PREMUL_HEADER_BYTES 16u
 #define MB_RAW_PREMUL_MAX_DIM 16384u
+// At most this many pixels (256 x 256, 256 KB) an MBRAWPRE image needing no downscale is uploaded on the calling (UI)
+// thread, ready as its load returns: an icon rasterized on the UI thread shows in the frame that asked for it, not one
+// frame late. Bigger ones, and any to downscale, go to the hosts' decode threads as before.
+#define MB_RAW_PREMUL_SYNC_MAX_PIXELS 65536u
 
 static inline int mb_raw_premul_is(const uint8_t *d, size_t n) {
   return d != NULL && n >= 8u && memcmp(d, "MBRAWPRE", 8u) == 0;
@@ -51,6 +55,11 @@ static inline void mb_raw_premul_target_size(int w, int h, int max_px, int devic
   if (rh > lim) rh = lim;
   *tw = rw;
   *th = rh;
+}
+
+// Whether a parsed w x h MBRAWPRE image whose target size is tw x th (mb_raw_premul_target_size) is uploaded at once.
+static inline int mb_raw_premul_sync_ok(int w, int h, int tw, int th) {
+  return w > 0 && h > 0 && tw == w && th == h && (size_t)w * (size_t)h <= (size_t)MB_RAW_PREMUL_SYNC_MAX_PIXELS;
 }
 
 static inline void mb_raw_premul_hrow(const uint8_t *row, int sw, int dw, uint32_t *hrow) {

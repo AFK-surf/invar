@@ -121,6 +121,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
+  && [ -x "$OUT_DIR/linux_image_test" ] \
   && [ -x "$OUT_DIR/linux_launch_test" ] \
   && [ -x "$OUT_DIR/linux_updater_test" ] \
   && [ -x "$OUT_DIR/update_delta_test" ] \
@@ -770,6 +771,22 @@ PID_TEXT=$!
 
 (
   set -euo pipefail
+  echo "==> Linux images (linux_image.c): small MBRAWPRE ready at once, bigger ones on the pool, textures on llvmpipe"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046
+    cc_link "$CC" packages/host/tests/linux_image_test.c "$OUT_DIR/linux_image_test" \
+      -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gdk-pixbuf-2.0 cairo epoxy gio-2.0) \
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gdk-pixbuf-2.0 cairo epoxy gio-2.0) \
+      -ldl -lm -pthread
+  fi
+  run_t env ASAN_OPTIONS=detect_leaks=0 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 \
+    "$OUT_DIR/linux_image_test"
+) > "$TEST_LOG_DIR/linux_image_test.log" 2>&1 &
+PID_IMAGE=$!
+
+(
+  set -euo pipefail
   SECONDS=0
   echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -863,10 +880,11 @@ wait "$PID_GLES" || C_TEST_FAIL=1
 GLES_WAITED=1
 wait "$PID_APP_CALLS" || C_TEST_FAIL=1
 wait "$PID_TEXT" || C_TEST_FAIL=1
+wait "$PID_IMAGE" || C_TEST_FAIL=1
 wait "$PID_PACE" || C_TEST_FAIL=1
 cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/linux_single_instance_test.log" \
   "$TEST_LOG_DIR/gles_render_test.log" "$TEST_LOG_DIR/app_calls_post_utf8_test.log" \
-  "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
+  "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/linux_image_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
 
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
   rm -rf "$TEST_OBJ_DIR"

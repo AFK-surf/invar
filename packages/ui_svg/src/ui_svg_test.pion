@@ -199,9 +199,11 @@ test "ui_svg: dynamic xml_by evicts old unreferenced keys via bounded warm LRU w
     scale=1.0,
     loc="ui_svg_test:8",
   )
+  // (the warm LRU's room and some more: the oldest let go of)
+  let n = warm_unreferenced_cap + 18
   keys.push(content_key(make_unique(0).to_bytes()))
   t.frame(ms=16.0)
-  for i in 1..<50 {
+  for i in 1..<n {
     keys.push(content_key(make_unique(i).to_bytes()))
     idx.set(i)
     t.frame(ms=16.0)
@@ -212,10 +214,15 @@ test "ui_svg: dynamic xml_by evicts old unreferenced keys via bounded warm LRU w
       live = live + 1
     }
   }
-  // 1 active + at most 32 warm unreferenced = 33 max live (out of 50 generated).
-  debug_assert(live <= 33 && live >= 1, "dynamic xml_by must bound live image_data keys to <=33, got \{live}")
-  debug_assert(!ui::has_image(keys[0]), "oldest dynamic key must be evicted once warm LRU exceeds 32")
-  debug_assert(ui::has_image(keys[49]), "currently active dynamic key must remain live")
+  // 1 active + at most warm_unreferenced_cap warm unreferenced live (out of warm_unreferenced_cap + 18 generated).
+  debug_assert(
+    live == warm_unreferenced_cap + 1,
+    "dynamic xml_by must bound live image_data keys to \{warm_unreferenced_cap + 1}, got \{live}",
+  )
+  debug_assert(!ui::has_image(keys[0]), "oldest dynamic key must be evicted once warm LRU exceeds its cap")
+  debug_assert(!ui::has_image(keys[16]), "the 17 oldest dynamic keys must be evicted past the cap")
+  debug_assert(ui::has_image(keys[17]), "the newest warm_unreferenced_cap released keys must stay warm")
+  debug_assert(ui::has_image(keys[n - 1]), "currently active dynamic key must remain live")
   debug_assert(ui::has_image(pinned_key), "explicitly register()-pinned key must never be evicted")
   t.dispose()
 }

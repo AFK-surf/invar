@@ -397,37 +397,20 @@ done:
   return srv;
 }
 
-// MBRAWPRE premultiplied RGBA8888: uploaded straight to a D3D11 R8G8B8A8_UNORM texture without COM/WIC.
-// Sets *is_raw_premul = 1 whenever the 8-byte magic matches so malformed payloads never fall through to WIC.
-static ID3D11ShaderResourceView *raw_premul(const uint8_t *d, size_t n, int max_px, int *w, int *h, int *ow, int *oh,
-                                            int *is_raw_premul, uint64_t *dev_gen_out) {
-  *dev_gen_out = 0;
-  *is_raw_premul = mb_raw_premul_is(d, n);
-  if (!*is_raw_premul) return NULL;
-  int rw = 0, rh = 0;
-  if (!mb_raw_premul_parse(d, n, &rw, &rh)) return NULL;
-  ID3D11Device *dev = (ID3D11Device *)mb_render_device_acquire(dev_gen_out);
-  if (!dev) return NULL;
-  int device_max = dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? 16384 : 8192;
-  int tw = 0, th = 0;
-  mb_raw_premul_target_size(rw, rh, max_px, device_max, &tw, &th);
-  uint8_t *scaled = NULL;
-  const uint8_t *base = d + MB_RAW_PREMUL_HEADER_BYTES;
-  if (tw != rw || th != rh) {
-    scaled = (uint8_t *)malloc((size_t)tw * (size_t)th * 4u);
-    if (!scaled) {
-      dev->Release();
-      return NULL;
-    }
-    mb_raw_premul_downscale(base, rw, rh, scaled, tw, th);
-    base = scaled;
-  }
+// The longest texture side `dev` makes.
+static int raw_premul_device_max(ID3D11Device *dev) {
+  return dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? 16384 : 8192;
+}
+
+// Premultiplied RGBA8888 pixels `base` (w x h, tight rows) as an immutable R8G8B8A8_UNORM texture with its
+// Catmull-Rom mips, made on `dev` (device methods are free-threaded): its view, NULL when not made.
+static ID3D11ShaderResourceView *raw_premul_upload(ID3D11Device *dev, const uint8_t *base, int w, int h) {
   D3D11_SUBRESOURCE_DATA inits[16] = {};
   uint8_t *mip_bufs[16] = {};
-  UINT mips = build_mips_cr(base, (UINT)tw, (UINT)th, inits, mip_bufs, 0);
+  UINT mips = build_mips_cr(base, (UINT)w, (UINT)h, inits, mip_bufs, 0);
   D3D11_TEXTURE2D_DESC td = {};
-  td.Width = (UINT)tw;
-  td.Height = (UINT)th;
+  td.Width = (UINT)w;
+  td.Height = (UINT)h;
   td.MipLevels = mips;
   td.ArraySize = 1;
   td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -440,8 +423,36 @@ static ID3D11ShaderResourceView *raw_premul(const uint8_t *d, size_t n, int max_
     if (FAILED(dev->CreateShaderResourceView(tex, NULL, &srv))) srv = NULL;
     tex->Release();
   }
-  dev->Release();
   for (UINT level = 1; level < mips; level++) free(mip_bufs[level]);
+  return srv;
+}
+
+// MBRAWPRE premultiplied RGBA8888: uploaded straight to a D3D11 R8G8B8A8_UNORM texture without COM/WIC.
+// Sets *is_raw_premul = 1 whenever the 8-byte magic matches so malformed payloads never fall through to WIC.
+static ID3D11ShaderResourceView *raw_premul(const uint8_t *d, size_t n, int max_px, int *w, int *h, int *ow, int *oh,
+                                            int *is_raw_premul, uint64_t *dev_gen_out) {
+  *dev_gen_out = 0;
+  *is_raw_premul = mb_raw_premul_is(d, n);
+  if (!*is_raw_premul) return NULL;
+  int rw = 0, rh = 0;
+  if (!mb_raw_premul_parse(d, n, &rw, &rh)) return NULL;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device_acquire(dev_gen_out);
+  if (!dev) return NULL;
+  int tw = 0, th = 0;
+  mb_raw_premul_target_size(rw, rh, max_px, raw_premul_device_max(dev), &tw, &th);
+  uint8_t *scaled = NULL;
+  const uint8_t *base = d + MB_RAW_PREMUL_HEADER_BYTES;
+  if (tw != rw || th != rh) {
+    scaled = (uint8_t *)malloc((size_t)tw * (size_t)th * 4u);
+    if (!scaled) {
+      dev->Release();
+      return NULL;
+    }
+    mb_raw_premul_downscale(base, rw, rh, scaled, tw, th);
+    base = scaled;
+  }
+  ID3D11ShaderResourceView *srv = raw_premul_upload(dev, base, tw, th);
+  dev->Release();
   free(scaled);
   if (srv) {
     *w = tw;
@@ -559,6 +570,83 @@ static void job_free(Job *j) {
   free(j);
 }
 
+// A new image's slot (under lock): its id, 0 when memory is out (every image before it as it was).
+static int slot_take_locked(void) {
+  if (nimgs == 0) nimgs = 1;  // 0 is no image
+  if (nimgs >= img_cap) {
+    int cap = img_cap ? img_cap * 2 : 256;
+    Image *grown = (Image *)MB_IMAGE_REALLOC(imgs, (size_t)cap * sizeof *imgs);
+    if (!grown) return 0;
+    imgs = grown;
+    img_cap = cap;
+  }
+  int id = nimgs++;
+  imgs[id] = {};
+  return id;
+}
+
+// A small MBRAWPRE image needing no downscale (raw_premul.h's mb_raw_premul_sync_ok) made here, on the UI thread,
+// ready as the load returns, its bytes kept to make it again on a new device (as start keeps them): its id in *id.
+// Bytes with the magic that do not parse fail here too (state -1 at once), never handed to WIC. Neither is told
+// (mb_images_tell) nor wakes the app: it reads the state as it asks (mb_host_image_info), at once. 0: not one made
+// here (no device yet, one lost meanwhile, too big, to downscale, its texture not made), left to the pool as before;
+// 1 with *id 0: memory out (no image).
+static int load_raw_premul_now(const uint8_t *d, size_t n, int max_px, int *id) {
+  *id = 0;
+  if (!mb_raw_premul_is(d, n)) return 0;
+  int w = 0, h = 0;
+  int ok = mb_raw_premul_parse(d, n, &w, &h);
+  ID3D11ShaderResourceView *srv = NULL;
+  uint64_t dev_gen = 0;
+  uint8_t *saved = NULL;
+  if (ok) {
+    ID3D11Device *dev = (ID3D11Device *)mb_render_device_acquire(&dev_gen);
+    if (!dev) return 0;
+    int tw = 0, th = 0;
+    mb_raw_premul_target_size(w, h, max_px, raw_premul_device_max(dev), &tw, &th);
+    if (mb_raw_premul_sync_ok(w, h, tw, th)) srv = raw_premul_upload(dev, d + MB_RAW_PREMUL_HEADER_BYTES, w, h);
+    dev->Release();
+    if (!srv) return 0;
+    // (not kept, memory out: a device lost evicts it (-2) and the app hands its bytes over again)
+    saved = (uint8_t *)MB_IMAGE_MALLOC(n);
+    if (saved) memcpy(saved, d, n);
+  }
+  setup();
+  EnterCriticalSection(&lock);
+  if (srv && dev_gen != mb_render_device_gen()) {
+    // (the device lost since it was made: made on the new one by the pool, as start's)
+    LeaveCriticalSection(&lock);
+    srv->Release();
+    free(saved);
+    return 0;
+  }
+  int got = slot_take_locked();
+  if (got) {
+    Image *im = &imgs[got];
+    im->max_px = max_px;
+    im->reload_epoch = 1;
+    if (srv) {
+      im->state = 1;
+      im->w = im->ow = w;
+      im->h = im->oh = h;
+      im->srv = srv;
+      im->dev_gen = dev_gen;
+      im->data = saved;
+      im->len = saved ? n : 0;
+      InterlockedIncrement64(&g_image_gen);
+      srv = NULL;
+      saved = NULL;
+    } else {
+      im->state = -1;
+    }
+  }
+  LeaveCriticalSection(&lock);
+  if (srv) srv->Release();
+  free(saved);
+  *id = got;
+  return 1;
+}
+
 static int start(Job *j) {
   setup();
   wchar_t *saved_src = NULL;
@@ -580,26 +668,19 @@ static int start(Job *j) {
     saved_pdf = j->pdf;
   }
   EnterCriticalSection(&lock);
-  if (nimgs == 0) nimgs = 1;  // 0 is no image
-  if (nimgs >= img_cap) {
-    int cap = img_cap ? img_cap * 2 : 256;
-    Image *grown = (Image *)MB_IMAGE_REALLOC(imgs, (size_t)cap * sizeof *imgs);
-    if (!grown) {
-      // (memory out: no image, 0, every image before it as it was)
-      LeaveCriticalSection(&lock);
-      free(saved_src);
-      free(saved_data);
-      if (saved_pdf) pdf_let_go(saved_pdf);
-      job_free(j);
-      return 0;
-    }
-    imgs = grown;
-    img_cap = cap;
+  int id = slot_take_locked();
+  if (!id) {
+    // (memory out: no image, 0, every image before it as it was)
+    LeaveCriticalSection(&lock);
+    free(saved_src);
+    free(saved_data);
+    if (saved_pdf) pdf_let_go(saved_pdf);
+    job_free(j);
+    return 0;
   }
-  j->id = nimgs++;
+  j->id = id;
   j->reload_epoch = 1;
   j->start_dev_gen = mb_render_device_gen();
-  imgs[j->id] = {};
   imgs[j->id].max_px = j->max_px;
   imgs[j->id].src = saved_src;
   imgs[j->id].data = saved_data;
@@ -610,11 +691,11 @@ static int start(Job *j) {
   LeaveCriticalSection(&lock);
   if (!TrySubmitThreadpoolCallback(work, j, &pool_env)) {
     finish(j->id, -1, 0, 0, 0, 0, NULL, 0, j->reload_epoch, j->start_dev_gen);
-    int id = j->id;
     job_free(j);
     return id;
   }
-  return j->id;
+  // (not j->id: the pool's thread may have let go of j already)
+  return id;
 }
 
 extern "C" {
@@ -634,6 +715,8 @@ int32_t mb_host_image_load(moonbit_string_t s, int32_t max_px) {
 }
 
 int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
+  int now = 0;
+  if (data && len > 0 && load_raw_premul_now(data, len, max_px, &now)) return now;
   Job *j = (Job *)MB_IMAGE_CALLOC(1, sizeof(Job));
   if (!j) return 0;  // (memory out: no image)
   j->max_px = max_px;

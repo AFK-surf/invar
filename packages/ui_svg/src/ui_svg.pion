@@ -25,7 +25,9 @@ struct KeyHold {
 ///|
 // Bounded cache limits so dynamic `xml_by` SVGs never leak `ui`'s `image_data` map while
 // repeated icons (such as tab-bar outline <-> filled switches or 1,000-row lists) stay warm with 0 re-raster.
-let warm_unreferenced_cap : Int = 32
+// Room (in keys) for every icon of a few sidebars, sheets and menus shown in turn, so switching back to one shows its
+// icons at once, never rasterized again.
+let warm_unreferenced_cap : Int = 256
 
 ///|
 let xml_key_cache_cap : Int = 256
@@ -241,7 +243,7 @@ fn acquire_node_key(xml : String) -> String {
 }
 
 ///|
-/// Releases one node reference to `key`. Unreferenced non-pinned keys stay in a bounded 32-entry warm LRU
+/// Releases one node reference to `key`. Unreferenced non-pinned keys stay in a bounded 256-entry warm LRU
 /// so tab switches hit warm textures while unbounded dynamic `xml_by` streams never leak `image_data`.
 fn release_node_key(key : String) -> Unit {
   if key == "" {
@@ -280,7 +282,7 @@ fn release_node_key(key : String) -> Unit {
 /// - When `tint` is omitted (or `0L`), preserves full multicolor SVG artwork.
 /// - Small icons (`<= 256px` physical) rasterize at exact rounded physical pixels (e.g. `24pt @ 3x -> 72x72px`)
 ///   and lock to resting layout size during `View::scale` press/hover animations.
-/// - Node-mounted SVGs are ref-counted with a 32-entry warm unreferenced LRU so toggling icons stays cached
+/// - Node-mounted SVGs are ref-counted with a 256-entry warm unreferenced LRU so toggling icons stays cached
 ///   while unbounded dynamic `xml_by` sources never leak memory in `ui::image_data`.
 pub fn svg_node(
   parent : view::View,
