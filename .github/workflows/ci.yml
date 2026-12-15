@@ -31,6 +31,10 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      # Whether macos-arm64 must run its apple-native and web-shaders-metal sub-tasks ('true' but on a pull request
+      # whose changed files, read without error, touch none of their inputs: scripts/ci-macos-relevant.py --pr-files).
+      run_apple_native: ${{ steps.decide.outputs.run_apple_native }}
+      run_web_shaders: ${{ steps.decide.outputs.run_web_shaders }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -50,12 +54,19 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BEFORE: ${{ github.event.before }}
           HEAD: ${{ github.sha }}
         run: |
           python3 scripts/ci-macos-relevant.py --self-test
           python3 scripts/ci-main-reuse.py --self-test
           decide() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "macos-arm64: $1 ($2)"; }
+          # Sub-task scopes: every sub-task runs unless a pull request's changed files say otherwise (set below).
+          scopes() {
+            printf 'run_apple_native=%s\nrun_web_shaders=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
+            echo "apple-native: $1, web-shaders-metal: $2 ($3)"
+          }
+          if [ "$EVENT" != pull_request ]; then scopes true true "$EVENT"; fi
           if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             if res=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" --jobs macos-arm64=run); then
               val=$(printf '%s\n' "$res" | awk -F= '$1=="run"{print $2; exit}')
@@ -68,13 +79,29 @@ jobs:
             exit 0
           fi
           if [ "$EVENT" != pull_request ]; then decide true "$EVENT"; exit 0; fi
-          if ! labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then decide true "labels unreadable"; exit 0; fi
-          if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
-          if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
+          # The whole records (a renamed file counts under its old name too), parsed and checked in one place. An
+          # unreadable or malformed list, an empty one or one at GitHub's 3000-file cap runs everything.
+          if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
+            || ! res=$(printf '%s' "$raw" | python3 scripts/ci-macos-relevant.py --pr-files); then
+            scopes true true "changed files unreadable"
             decide true "changed files unreadable"; exit 0
           fi
-          if hits=$(printf '%s\n' "$files" | python3 scripts/ci-macos-relevant.py); then
-            decide true "touches $(printf '%s\n' "$hits" | head -3 | paste -sd ' ' -)$([ "$(printf '%s\n' "$hits" | wc -l)" -gt 3 ] && echo ' ...')"
+          # The list must be the one of the head this run tests: a push since moves it on (that push runs its own).
+          if ! now_head=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha') || [ "$now_head" != "$PR_HEAD" ]; then
+            scopes true true "pull request head moved or unreadable"
+            decide true "pull request head moved or unreadable"; exit 0
+          fi
+          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+          failopen=$(field failopen)
+          if [ -n "$failopen" ]; then
+            scopes true true "$failopen"
+            decide true "$failopen"; exit 0
+          fi
+          scopes "$(field apple_native)" "$(field web_shaders)" "$(field count) changed files"
+          if ! labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name'); then decide true "labels unreadable"; exit 0; fi
+          if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
+          if [ "$(field macos)" != false ]; then
+            decide true "touches $(field hits)"
           else
             decide false "touches nothing only macOS judges; label ci:macos runs it"
           fi
@@ -424,8 +451,44 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Probe main's native host cache (pull request touching no apple-native input)
+        # Lookup only (nothing is downloaded): an exact hit means main built this very NATIVE_HASH on this compiler and
+        # these SDKs, so apple-native has nothing new to judge. A miss (a new Xcode or SDK image, or main not yet
+        # built) runs apple-native as before.
+        id: native-probe
+        if: github.event_name == 'pull_request' && needs.macos-gate.outputs.run_apple_native == 'false'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target/ios-host
+          key: ${{ steps.pion-env.outputs.native_host_key }}
+          lookup-only: true
+
+      - name: Decide macOS sub-task scopes
+        # apple-native and web-shaders-metal build only native sources and web/host.js: a pull request whose changed files touch none of
+        # their inputs (macos-gate, scripts/ci-macos-relevant.py --pr-files) skips them, apple-native only when the
+        # probe above hit too. main and every other event run both; anything but an explicit 'false' runs.
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          GATE_APPLE: ${{ needs.macos-gate.outputs.run_apple_native }}
+          GATE_WEB: ${{ needs.macos-gate.outputs.run_web_shaders }}
+          PROBE_HIT: ${{ steps.native-probe.outputs.cache-hit }}
+        run: |
+          apple=run; web=run
+          if [ "$EVENT" = pull_request ] && [ "$GATE_APPLE" = false ]; then
+            if [ "$PROBE_HIT" = true ]; then
+              apple=skip
+            else
+              echo "::notice title=apple-native runs::no apple-native input changed, but main's native host cache for this NATIVE_HASH and SDK is missing"
+            fi
+          fi
+          if [ "$EVENT" = pull_request ] && [ "$GATE_WEB" = false ]; then web=skip; fi
+          printf 'apple_native=%s\nweb_shaders=%s\n' "$apple" "$web" >> "$GITHUB_OUTPUT"
+          echo "apple-native: $apple, web-shaders-metal: $web"
+
       - name: Restore native host cache (iOS archive + Apple native test binaries)
         id: native-host-cache
+        if: steps.scope.outputs.apple_native != 'skip'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
@@ -490,6 +553,12 @@ jobs:
 
           (
             set -euo pipefail
+            if [ "${{ steps.scope.outputs.web_shaders }}" = skip ]; then
+              echo "web-shaders-metal: skipped (PR touches no web shader files)"
+              echo "web-shaders-metal 0s skipped" >> "$RUNNER_TEMP/timings.txt" || true
+              progress "skipped web-shaders-metal (PR touches no web shader files)"
+              exit 0
+            fi
             SECONDS=0; trap 'rc=$?; cpu_s; echo "web-shaders-metal ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
             WEB_SHADER_TIMEOUT_MS=140000 nice -n 15 node scripts/check-web-shaders.mjs
           ) > "${{ runner.temp }}/ci-logs/web-shaders.log" 2>&1 &
@@ -585,6 +654,12 @@ jobs:
 
           (
             set -euo pipefail
+            if [ "${{ steps.scope.outputs.apple_native }}" = skip ]; then
+              echo "apple-native: skipped (PR touches no Apple native input; main's native host cache holds this NATIVE_HASH)"
+              echo "apple-native 0s skipped" >> "$RUNNER_TEMP/timings.txt" || true
+              progress "skipped apple-native (PR touches no Apple native input)"
+              exit 0
+            fi
             SECONDS=0; trap 'rc=$?; cpu_s; echo "apple-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
             IOS_HOST_ARGS=(--with-native-tests)
             # An exact hit: only run here. A miss builds here, beside the other checks at low priority, what changed
@@ -658,6 +733,12 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
+
+      - name: Full macOS coverage (apple-native and web-shaders-metal ran)
+        # scripts/ci-main-reuse.py lets a push to main reuse this job from a pull request run only when this step
+        # succeeded there: a run that skipped either sub-task never stands in for main's.
+        if: success() && steps.scope.outputs.apple_native == 'run' && steps.scope.outputs.web_shaders == 'run'
+        run: echo "apple-native and web-shaders-metal both ran and passed"
 
       - name: Check if Apple native build artifacts are ready
         id: native-ready
