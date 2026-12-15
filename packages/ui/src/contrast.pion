@@ -1234,7 +1234,9 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   match view_app.v {
     Some(tree) => {
       for s in tree.said_order() {
-        if tree.node_pressless_own(s.id) {
+        // (off: its presses off of its own, or said disabled though it is pressed, to say why it does nothing; not
+        // only kept from presses by a modal layer over it, as SaidNode's disabled also is)
+        if tree.node_pressless_own(s.id) || (match s.said { Some(p) => p.disabled is Some(true), None => false }) {
           tree_off.push(s.id)
         }
         match s.said {

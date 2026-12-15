@@ -1,0 +1,75 @@
+// What is in a control said disabled (Said's `disabled`) is not asked to stand off its ground, as WCAG asks nothing of
+// what cannot be used, though it is still pressed (to say why it does nothing): a control not said so still is.
+
+import "paint"
+import "view"
+
+/// A button at 0.45 on white, pressed into `pressed`, said disabled or not: its label `Send` in black, or (`icon`) a
+/// 16 × 16 square in #666666.
+fn csd_button(disabled : Bool, icon : Bool, pressed : FixedArray[Int]) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.ground(rgba(255, 255, 255, 255))
+      root.box(fn(b : view::View) {
+        b.pad(12.0).alpha(0.45)
+        if disabled {
+          b.says(view::said(view::Role::Button, label="Send", disabled=true))
+        } else {
+          b.says(view::said(view::Role::Button, label="Send"))
+        }
+        b.on_press(fn() { pressed[0] = pressed[0] + 1 })
+        if icon {
+          let square = paint::Shape::{
+            outlines: [([0.0, 0.0, 16.0, 0.0, 16.0, 16.0, 0.0, 16.0], true)],
+            fill: rgba(102, 102, 102, 255),
+            fill_gradient: Option::None,
+            stroke: 0L,
+            width: 0.0,
+            even_odd: false,
+          }
+          b.box(fn(glyph : view::View) { glyph.size(16.0, 16.0).shapes([square]) })
+        } else {
+          b.words("Send", ink=rgba(0, 0, 0, 255), look=view::WordsLook::of(14.0))
+        }
+      })
+    },
+    w=200.0,
+    h=100.0,
+  )
+}
+
+test "contrast: what is in a button said disabled, pressed still, is not asked" {
+  let pressed : FixedArray[Int] = FixedArray::make(1, 0)
+  let t = csd_button(true, false, pressed)
+  let faults = t.contrast_faults()
+  debug_assert(faults.length() == 0, "a button said disabled at 0.45: no fault, got: " + faults.join(" | "))
+  t.tap_text("Send")
+  debug_assert(pressed[0] == 1, "still pressed, to say why it does nothing: \{pressed[0]}")
+  t.dispose()
+}
+
+test "contrast: what is in a button not said disabled, as faint, is asked" {
+  let pressed : FixedArray[Int] = FixedArray::make(1, 0)
+  let t = csd_button(false, false, pressed)
+  let faults = t.contrast_faults()
+  debug_assert(
+    faults.length() == 1 && faults[0].contains("\"Send\""),
+    "a button that can be used at 0.45: its words too faint, got: " + faults.join(" | "),
+  )
+  t.dispose()
+}
+
+test "contrast: an icon in a button said disabled is not asked, one in a button not said so is" {
+  let pressed : FixedArray[Int] = FixedArray::make(1, 0)
+  let off = csd_button(true, true, pressed)
+  let off_faults = off.contrast_faults()
+  debug_assert(off_faults.length() == 0, "an icon of a button said disabled at 0.45: no fault, got: " + off_faults.join(" | "))
+  off.dispose()
+  let on = csd_button(false, true, pressed)
+  let on_faults = on.contrast_faults()
+  debug_assert(
+    on_faults.length() == 1 && on_faults[0].starts_with("icon ") && on_faults[0].contains("under 3"),
+    "an icon of a button that can be used at 0.45: under 3:1, got: " + on_faults.join(" | "),
+  )
+  on.dispose()
+}
