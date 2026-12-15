@@ -176,7 +176,23 @@ pub fn Tracker::velocity(self : Tracker) -> Double {
   }
   let v = lsq_slope(fit, count)
   if v != v {
-    0.0
+    return 0.0
+  }
+  // (no faster than it went between any two of the samples fitted: a slow drag sped up at its end bends the quadratic
+  // up, and its slope at the newest sample runs on past what the pointer ever went (3000 pt/s gone, 4000 said), a
+  // fling flung harder than the finger; a fit slower than its steps, a steady or slowing way, is as it was)
+  let mut most = 0.0
+  for k = 1; k < count; k = k + 1 {
+    let span = xs[k - 1] - xs[k]
+    if span > 0.0 {
+      let step = (ys[k - 1] - ys[k]) / span
+      if step * v > 0.0 && step.abs() > most {
+        most = step.abs()
+      }
+    }
+  }
+  if v.abs() > most {
+    if v > 0.0 { most } else { -most }
   } else {
     v
   }
