@@ -1,9 +1,9 @@
 name: macOS on Ready
 
-# A pull request runs macos-arm64 on every push only when it touches what only macOS judges (ci.yml's macos-gate).
-# The rest run it once labelled ci:macos (MERGING.md: with the `Ready for main:` comment). ci.yml's macos-gate reads
+# A pull request runs macos-arm64 and macos-smoke on every push only when it touches what only macOS judges (ci.yml's macos-gate).
+# The rest run both once labelled ci:macos (MERGING.md: with the `Ready for main:` comment). ci.yml's macos-gate reads
 # the label itself, so a label put on before a push needs nothing here. A label put on after the gate decided is
-# taken up here: this re-runs the macos-gate job of the head's CI run, which then sees the label and runs macos-arm64
+# taken up here: this re-runs the macos-gate job of the head's CI run, which then sees the label and runs macos-arm64 and macos-smoke
 # in that same run. The re-run includes dependent jobs: macos-native still follows changed files alone.
 # Linux results on that head stay as they are. A run can be re-run only once it has ended, so:
 #   - labelled while the CI run is going: nothing to do yet; the run's end (workflow_run below) re-runs it then;
@@ -24,7 +24,7 @@ on:
 
 concurrency:
   # One at a time per head: a label and the run's end landing together re-run the gate once (the second finds the
-  # run going again, or macos-arm64 no longer skipped).
+  # run going again, or neither job skipped).
   group: macos-ready-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
@@ -80,16 +80,15 @@ jobs:
             if [ "${pr#* }" != true ]; then echo "pull request #${pr% *} is not labelled ci:macos"; exit 0; fi
           fi
           jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=50" \
-            --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64") | {name, id, conclusion}]')
-          mac=$(jq -r '.[] | select(.name == "macos-arm64") | .conclusion' <<< "$jobs")
-          if [ "$mac" != skipped ]; then
-            echo "macos-arm64 in CI run $id was not skipped ($mac): nothing to re-run"; exit 0
+            --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64" or .name == "macos-smoke") | {name, id, conclusion}]')
+          if ! jq -e 'any(.[]; .name != "macos-gate" and .conclusion == "skipped")' <<< "$jobs" >/dev/null; then
+            echo "Neither macos-arm64 nor macos-smoke was skipped in CI run $id"; exit 0
           fi
           gate=$(jq -r '.[] | select(.name == "macos-gate") | .id' <<< "$jobs")
           if [ -z "$gate" ]; then echo "::error::CI run $id has no macos-gate job"; exit 1; fi
           # A run already going again (the other event got here first) refuses the re-run: said, not failed.
           if out=$(gh api -X POST "repos/$REPO/actions/jobs/$gate/rerun" 2>&1); then
-            echo "re-ran macos-gate (job $gate) of CI run $id on $sha: macos-arm64 follows in that run"
+            echo "re-ran macos-gate (job $gate) of CI run $id on $sha: macos-arm64 and macos-smoke follow in that run"
           elif [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
             echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id), or pushes again"
           else

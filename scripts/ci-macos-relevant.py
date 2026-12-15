@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select macos-arm64 and the two macos-native checks independently from pull request files.
+"""Select macos-arm64 + macos-smoke and the two macos-native checks independently from pull request files.
 
   ci-macos-relevant.py < changed-paths      prints the paths that need macOS; exit 0 when there are any, 1 when none
   ci-macos-relevant.py --pr-files < gh-output
@@ -18,7 +18,7 @@
                                             open: failopen is set and every value is true.
   ci-macos-relevant.py --self-test          checks the rules on fixed examples
 
-A pull request that touches no NEED input runs macos-arm64 once, when it is labelled ci:macos (MERGING.md: with its
+A pull request that touches no NEED input runs macos-arm64 and macos-smoke when labelled ci:macos (MERGING.md: with its
 `Ready for main:` comment) and on every push after that. The list errs wide: a file left off it means the author
 learns of a macOS failure only at Ready.
 """
@@ -36,6 +36,10 @@ import sys
 # request was red on macOS alone through them (of 9 runs red on macOS alone, 8 touched a file on this list, the 9th
 # was a flaky tray-panel test).
 NEED = (
+    "scripts/invar",
+    "pion.toml",
+    "pion.lock",
+    "packages/lg_shots/**",
     "packages/host/**",
     "packages/hostapi/**",
     "packages/film/**",
@@ -51,6 +55,7 @@ NEED = (
     "scripts/test-native-incremental.sh",
     "scripts/check-web-shaders.mjs",
     "scripts/test-invar-cli.sh",
+    "scripts/test-invar-shot-preview.py",
     "scripts/ci-*",
     "scripts/build-*",
     "scripts/ci-macos-relevant.py",
@@ -282,7 +287,15 @@ SELF_TEST = {
     "packages/ui/src/a11y.pion": False,
     "packages/lg/pion.toml": False,
     "packages/host/pion.toml": True,
-    "scripts/invar": False,
+    "scripts/invar": True,
+    "pion.toml": True,
+    "pion.lock": True,
+    "packages/lg_shots/src/main.pion": True,
+    "scripts/test-invar-cli.sh": True,
+    "scripts/test-invar-shot-preview.py": True,
+    "examples/jsx_app/pion.toml": True,
+    "examples/worker_app/scripts/verify-mt.sh": True,
+    "examples/templates/jsx_app/pion.toml": True,
     "examples/embed_host/run_smoke.sh": True,
     "scripts/ci-trim-cas.py": True,
     "scripts/ci-main-reuse.py": True,

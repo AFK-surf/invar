@@ -18,12 +18,9 @@ env:
 
 jobs:
   macos-gate:
-    # Whether macos-arm64 runs: on push to main, runs unless an identical-tree same-repo PR run already passed
-    # macos-arm64 and main's rolling caches are fresh (scripts/ci-main-reuse.py); on a pull request, when it is
-    # labelled ci:macos (its author adds the label with `Ready for main:`, see MERGING.md, and the macos-ready
-    # workflow re-runs this job then), or when it touches a file only macOS can judge (scripts/ci-macos-relevant.py).
-    # The organisation has five hosted macOS runners in all; every other push of every pull request took one. Labels
-    # and files are read here, not from the event: a re-run sees the label added since. Any error runs macOS.
+    # PRs run macos-arm64 and macos-smoke together on macOS inputs or the ci:macos label.
+    # Main can reuse each passing exact-tree PR job independently. Only macos-arm64 and
+    # macos-native need fresh rolling caches. Re-read labels and files on rerun (MERGING.md).
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
@@ -32,6 +29,7 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      run_smoke: ${{ steps.decide.outputs.run_smoke }}
       run_native: ${{ steps.decide.outputs.run_native }}
       # Native checks are scoped by PR inputs independently of the ci:macos label.
       run_apple_native: ${{ steps.decide.outputs.run_apple_native }}
@@ -61,7 +59,11 @@ jobs:
         run: |
           python3 scripts/ci-macos-relevant.py --self-test
           python3 scripts/ci-main-reuse.py --self-test
-          decide() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "macos-arm64: $1 ($2)"; }
+          decide() {
+            local smoke=${3:-$1}
+            printf 'run=%s\nrun_smoke=%s\n' "$1" "$smoke" >> "$GITHUB_OUTPUT"
+            echo "macos-arm64: $1, macos-smoke: $smoke ($2)"
+          }
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
           # Default to running both checks. Only explicit negative decisions can skip work.
           scopes() {
@@ -72,13 +74,14 @@ jobs:
             echo "macos-native: $native (apple-native: $1, web-shaders-metal: $2, $3)"
           }
           if [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            run=true; native=true
-            if res=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" --jobs macos-arm64=run macos-native=run_native); then
+            run=true; smoke=true; native=true
+            if res=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" --jobs macos-arm64=run macos-smoke=run_smoke macos-native=run_native); then
               if [ "$(field run)" = false ]; then run=false; fi
+              if [ "$(field run_smoke)" = false ]; then smoke=false; fi
               if [ "$(field run_native)" = false ]; then native=false; fi
             fi
             scopes true true "push:main" "$native"
-            decide "$run" "push:main"
+            decide "$run" "push:main" "$smoke"
             exit 0
           fi
           if [ "$EVENT" != pull_request ]; then scopes true true "$EVENT"; decide true "$EVENT"; exit 0; fi
@@ -322,7 +325,7 @@ jobs:
           "$OUT_DIR/pionc2" --version
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -333,7 +336,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion tree cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -347,7 +350,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -474,14 +477,14 @@ jobs:
           # Partial and seed archives (even full seeds) may lack native stubs.
           lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
 
-      - name: Run doctor, unit tests, Metal CLI, MT stress & JSX build (pipelined)
+      - name: Run doctor & unit tests (pipelined)
         run: |
           set -euo pipefail
           exec 3>&1
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/build_cas.ready" "$CI_JSON_DIR/ws_test_warmup.json" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/ws_test_warmup.json" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
@@ -566,61 +569,6 @@ jobs:
           ) &
           PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
-            # worker_app/mt_stress is a root workspace member: linux-x86_64 already runs both debug and --release.
-            # On 3-core macos-arm64, skip --release (which cannot reuse ws-test's debug CAS and would recompile the
-            # whole ui tree, ~40 CPU-s) and run the debug build once native_cas.ready lands (~0.4s, full 500x3 ARM64 OS-thread stress).
-            INVAR_MT_SKIP_RELEASE=1 INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/native_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
-          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
-          PID_MT=$!; track_pid "$PID_MT"
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-macos-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
-            # Step 6 runs at once; step 11 (Metal invar shot) waits for build_cas.ready so it reuses the non-test CAS
-            # jsx-build just warmed instead of cold-compiling the same hostapi/view/ui/lg objects alongside it, and
-            # builds with one compile job (pionc build otherwise starts 16, whatever the core count).
-            INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/build_cas.ready" \
-              INVAR_PION_BUILD_JOBS=1 \
-              INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
-              bash scripts/test-invar-cli.sh --only-macos-native
-          ) > "${{ runner.temp }}/ci-logs/cli-macos-native.log" 2>&1 &
-          PID_CLI_MAC=$!; track_pid "$PID_CLI_MAC"
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/build_cas.ready" || true; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
-            WAIT_START=$SECONDS
-            # examples/jsx_app is a workspace member and reuses ws-test's warm CAS (host's C/ObjC stubs included). It
-            # is the first non-test build: its EXIT trap touches build_cas.ready (on pass or fail) for cli-macos-native's
-            # step 11 and embed-host. --jobs 2: pionc build otherwise starts 16 compile jobs, whatever the core count.
-            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
-              sleep 0.2
-            done
-            echo "jsx-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            "$PIONC" build --jobs 2 -o "${{ runner.temp }}/jsx_app" examples/jsx_app
-            rm -f "${{ runner.temp }}/jsx_app"
-          ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
-          PID_JSX=$!; track_pid "$PID_JSX"
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
-            # Precompile host.m at low priority while ws-test warms the Pion CAS, then run_smoke.sh reuses the binary
-            # and builds only the guest cdylib once build_cas.ready lands, with one compile job: the cdylib's -fPIC
-            # objects cannot reuse the other builds' C stubs, and pionc build otherwise starts 16 clangs at once.
-            nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host"
-            WAIT_START=$SECONDS
-            while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
-              sleep 0.2
-            done
-            echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            INVAR_PION_BUILD_JOBS=1 INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
-          ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
-          PID_EMBED=$!; track_pid "$PID_EMBED"
-
           FAIL=0
           WS_TEST_OK=1
           wait "$PID_WS_TEST" || { echo "::error::macOS targeted unit tests failed"; FAIL=1; WS_TEST_OK=0; }
@@ -643,21 +591,9 @@ jobs:
           fi
 
           wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
-          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
-          wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
-          wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
-          wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
           echo "=== invar doctor ==="
           cat "${{ runner.temp }}/ci-logs/doctor.log"
-          echo "=== MT stress ==="
-          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
-          echo "=== macOS-native CLI E2E (jsx-app [link.macos] + Metal invar shot) ==="
-          cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
-          echo "=== JSX example build ==="
-          cat "${{ runner.temp }}/ci-logs/jsx-build.log"
-          echo "=== Embedded host smoke ==="
-          cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
 
@@ -805,6 +741,443 @@ jobs:
           fi
           if [ "$ELAPSED" -ge 165 ]; then
             echo "::warning title=CI near 180s hard timeout::macos-arm64 script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  macos-smoke:
+    needs: [macos-gate]
+    if: needs.macos-gate.outputs.run_smoke == 'true'
+    runs-on: macos-15
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    env:
+      PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_MACOS }}
+      PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_MACOS }}
+      # CI only reported the brotli -q 11 size of the 4.5-6 MB web builds (gzip -9 stays): 10-20 s of CPU per build.
+      INVAR_WEB_BROTLI: "0"
+    steps:
+      - name: Record job start
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Sample CPU use for the timing report
+        # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
+        # plus the busiest processes and memory of each sample: the sub-tasks' own CPU (bash `times`) left about half
+        # of the busy cores unexplained (job 151323094683: 244 of ~465 core-seconds), spent in processes no sub-task
+        # waits for (Metal's shader compiler, a browser killed at its end, the kernel). Listing 8 processes costs top
+        # nothing more: it reads every process for the totals anyway.
+        # Record exact PIDs and stop them before Timing report so "Complete job" spends 0s cleaning up orphans.
+        run: |
+          FIFO="$RUNNER_TEMP/cpu-sampler.fifo"
+          rm -f "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          mkfifo "$FIFO"
+          nohup bash -c '
+            fifo=$1; pidfile=$2
+            top -l 0 -s 2 -n 8 -o cpu -stats cpu,command > "$fifo" 2>&1 < /dev/null &
+            printf "%s\n" "$!" > "$pidfile.tmp" && mv -f "$pidfile.tmp" "$pidfile"
+            exec awk '\''
+              /^CPU usage/ { if (seen++) { cmd = "date +%s"; cmd | getline ts; close(cmd); print ts, $0; fflush() } next }
+              /^PhysMem/ { if (seen > 1) { print ts, "mem", $0; fflush() } next }
+              /^%CPU/ { rows = 1; next }
+              /^Processes:/ { rows = 0; next }
+              rows && seen > 1 && $1 + 0 > 0 { print ts, "proc", $0; fflush() }
+            '\'' < "$fifo"
+          ' _ "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler-awk.pid"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download prebuilt pion toolchain (optional)
+        if: env.PION_RELEASE_URL != ''
+        run: |
+          if [ -z "$PION_RELEASE_SHA256" ]; then
+            echo "PION_RELEASE_SHA256_MACOS must be set when PION_RELEASE_URL_MACOS is configured" >&2
+            exit 1
+          fi
+          mkdir -p .pion/release
+          curl -fsSL "$PION_RELEASE_URL" -o .pion/release/pion.tar.gz
+          echo "${PION_RELEASE_SHA256}  .pion/release/pion.tar.gz" | shasum -a 256 -c -
+          tar -xzf .pion/release/pion.tar.gz -C .pion/release
+          rm -f .pion/release/pion.tar.gz
+
+      - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
+        if: env.PION_RELEASE_URL == ''
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
+          key: pion-v7-macos-arm64-${{ env.PION_SHA }}
+
+      - name: Try official prebuilt pion toolchain (ci-toolchains-*)
+        id: pion-prebuilt
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci-fetch-pion-prebuilt.sh darwin-arm64
+
+      - name: Checkout pion
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AFK-surf/pion
+          ref: ${{ env.PION_SHA }}
+          path: .pion
+          persist-credentials: false
+
+      - name: Compute pion tree & QBE/runtime cache keys
+        id: qbe-rt-fp
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
+          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+            | shasum -a 256 | awk '{print $1}')
+          echo "key=pion-qbe-rt-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:std HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
+            | shasum -a 256 | awk '{print $1}')
+          echo "pion_tree_key=pion-tree-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
+        id: pion-tree-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
+
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a, libpionrt_simd.a)
+        id: qbe-rt-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
+
+      - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          OUT_DIR="$PWD/.pion/out"
+          COMPILER_DIR="$PWD/.pion/compiler"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rc=$?; rm -rf "$TMP_DIR"; echo "bootstrap ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+          mkdir -p "$OUT_DIR"
+          export PION_QBE="$OUT_DIR/qbe"
+          export PION_RT_LIB="$OUT_DIR/libpionrt.a"
+          PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
+
+          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ] && [ -f "$OUT_DIR/libpionrt_simd.a" ]; then
+            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a + libpionrt_simd.a; unpacking seed ==="
+            chmod +x "$PION_QBE"
+            gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+          else
+            echo "=== [1/3] Build QBE + libpionrt.a + libpionrt_cli.a + unpack seed (parallel) ==="
+            (
+              set -euo pipefail
+              sh .pion/scripts/build-qbe.sh "$PION_QBE"
+            ) &
+            PID_QBE=$!
+            (
+              set -euo pipefail
+              sh .pion/scripts/build-runtime.sh --out-dir "$OUT_DIR" --cli
+            ) &
+            PID_RT=$!
+            (
+              set -euo pipefail
+              gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+            ) &
+            PID_SEED=$!
+            PREP_FAIL=0
+            wait "$PID_QBE" || PREP_FAIL=1
+            wait "$PID_RT" || PREP_FAIL=1
+            wait "$PID_SEED" || PREP_FAIL=1
+            if [ "$PREP_FAIL" -ne 0 ]; then
+              exit "$PREP_FAIL"
+            fi
+          fi
+
+          echo "=== [2/3] Stage 0 -> Stage 1: Seed -> pionc0 -> pionc1 (arm64_apple --obj) ==="
+          "$PION_QBE" -t arm64_apple --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
+          cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
+          mkdir -p "$TMP_DIR/cas_s1"
+          # Omit --emit-ssa/--emit-asm so pionc uses parallel per-package QBE --obj;
+          # dev Stage 2 == Stage 3 fixed-point is already proven by upstream pion push CI on PION_SHA.
+          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
+            -o "$OUT_DIR/pionc1" \
+            "$COMPILER_DIR/src/core" \
+            "$COMPILER_DIR/src/cli"
+
+          echo "=== [3/3] Stage 2: pionc1 -> pionc2 ==="
+          mkdir -p "$TMP_DIR/cas_s2"
+          PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
+            -o "$OUT_DIR/pionc2" \
+            "$COMPILER_DIR/src/core" \
+            "$COMPILER_DIR/src/cli"
+          "$OUT_DIR/pionc2" --version
+
+      - name: Save QBE & runtime cache
+        if: github.ref == 'refs/heads/main' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+            .pion/out/libpionrt_simd.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
+
+      - name: Save pion tree cache
+        if: github.ref == 'refs/heads/main' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
+
+      - name: Save pion toolchain cache
+        if: github.ref == 'refs/heads/main' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_simd.a
+            .pion/runtime/pion_wasm_rt.mjs
+            .pion/runtime/pion_wasm_rt_web.mjs
+            .pion/std
+          key: pion-v7-macos-arm64-${{ env.PION_SHA }}
+
+      - name: Configure pion toolchain env
+        id: pion-env
+        env:
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
+            SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
+          else
+            SEARCH_ROOT="$GITHUB_WORKSPACE/.pion"
+          fi
+          # Fast-path standard bootstrap/cache layout to avoid 4 full tree walks of .pion/.
+          PIONC_BIN=""
+          for cand in "$SEARCH_ROOT/out/pionc2" "$SEARCH_ROOT/out/pionc" "$SEARCH_ROOT/bin/pionc2" "$SEARCH_ROOT/bin/pionc"; do
+            if [ -f "$cand" ]; then PIONC_BIN="$cand"; break; fi
+          done
+          [ -n "$PIONC_BIN" ] || PIONC_BIN="$(find "$SEARCH_ROOT" -type f \( -name pionc2 -o -name pionc \) | head -n 1)"
+          QBE_BIN="$SEARCH_ROOT/out/qbe"
+          [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
+          RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
+          [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
+          WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
+          [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
+          test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
+          test -n "$QBE_BIN" && chmod +x "$QBE_BIN"
+          if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
+            PION_ID="${PION_RELEASE_SHA256}"
+          else
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs)
+            # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
+            PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+          fi
+          mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
+          echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
+          echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
+          echo "PION_QBE=$QBE_BIN" >> "$GITHUB_ENV"
+          echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
+          if [ -n "$SIMD_LIB" ]; then
+            echo "PION_RT_SIMD_LIB=$SIMD_LIB" >> "$GITHUB_ENV"
+          fi
+          echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
+          echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
+          echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
+          echo "CI_JSON_DIR=${{ runner.temp }}/ci-json" >> "$GITHUB_ENV"
+          if [ -n "$WASM_RT" ]; then
+            echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
+          fi
+          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
+          PID_CC_FP=$!
+          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
+          PID_MAC_FP=$!
+          wait "$PID_CC_FP" "$PID_MAC_FP"
+          CC_FP="$(cat "${{ runner.temp }}/cc_fp.txt")"
+          MAC_SDK_FP="$(cat "${{ runner.temp }}/mac_sdk_fp.txt")"
+          rm -f "${{ runner.temp }}/cc_fp.txt" "${{ runner.temp }}/mac_sdk_fp.txt"
+          echo "env_fp=${ImageOS:-macos}-${CC_FP}" >> "$GITHUB_OUTPUT"
+          echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
+          CSTUB_PREFIX="pion-cstub-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-mac${MAC_SDK_FP}"
+          echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
+          # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
+          CAS_PREFIX="pion-cas-v6-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
+          echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pion CAS cache
+        id: cas-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-
+            ${{ steps.pion-env.outputs.cas_base }}
+            ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
+        id: cstub-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_prefix }}-
+          # Partial and seed archives (even full seeds) may lack native stubs.
+          lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
+
+      - name: Run Metal CLI, MT stress, JSX build & embed host (pipelined)
+        run: |
+          set -euo pipefail
+          exec 3>&1
+          STEP_START=$(date +%s)
+          progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
+          mkdir -p "${{ runner.temp }}/ci-logs" target
+          rm -f "$CI_JSON_DIR/build_cas.ready"
+          # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
+          # runs in this shell, never in a $(...) child, whose counts start at zero.
+          cpu_s() {
+            local f; f=$(mktemp "$RUNNER_TEMP/times.XXXXXX") || return 0
+            times > "$f"
+            CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
+            rm -f "$f"
+          }
+          progress "start pipelined checks (macos-smoke)"
+
+          # Warm the non-test CAS first. Release all three consumers even if the build fails.
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/build_cas.ready" || true; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
+            "$PIONC" build --jobs 2 -o "${{ runner.temp }}/jsx_app" examples/jsx_app
+            rm -f "${{ runner.temp }}/jsx_app"
+          ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
+          PID_JSX=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
+            # Precompile host.m at low priority while jsx-build warms the Pion CAS, then run_smoke.sh reuses the binary
+            # and builds only the guest cdylib once build_cas.ready lands, with one compile job: the cdylib's -fPIC
+            # objects cannot reuse the other builds' C stubs, and pionc build otherwise starts 16 clangs at once.
+            nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host"
+            WAIT_START=$SECONDS
+            while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
+              sleep 0.2
+            done
+            echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            INVAR_PION_BUILD_JOBS=1 INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
+          ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
+          PID_EMBED=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
+            # worker_app/mt_stress is a root workspace member: linux-x86_64 already runs both debug and --release.
+            INVAR_MT_SKIP_RELEASE=1 INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/build_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
+          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
+          PID_MT=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-macos-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
+            # Step 6 runs at once; step 11 (Metal invar shot) waits for build_cas.ready so it reuses the non-test CAS
+            # jsx-build just warmed instead of cold-compiling the same hostapi/view/ui/lg objects alongside it, and
+            # builds with one compile job (pionc build otherwise starts 16, whatever the core count).
+            INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/build_cas.ready" \
+              INVAR_PION_BUILD_JOBS=1 \
+              INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
+              bash scripts/test-invar-cli.sh --only-macos-native
+          ) > "${{ runner.temp }}/ci-logs/cli-macos-native.log" 2>&1 &
+          PID_CLI_MAC=$!
+
+          FAIL=0
+          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+          wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
+          wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
+          wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
+
+          echo "=== MT stress ==="
+          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
+          echo "=== macOS-native CLI E2E (scaffold templates + Metal invar shot) ==="
+          cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
+          echo "=== JSX example build ==="
+          cat "${{ runner.temp }}/ci-logs/jsx-build.log"
+          echo "=== Embedded host smoke ==="
+          cat "${{ runner.temp }}/ci-logs/embed-host.log"
+          exec 3>&-
+          exit "$FAIL"
+
+      - name: Timing report
+        if: always()
+        run: |
+          for pf in "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"; do
+            [ -f "$pf" ] || continue
+            PID="$(cat "$pf" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 0 ]; then
+                  kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                fi
+                ;;
+            esac
+          done
+          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job macos-smoke duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::macos-smoke took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+          fi
+          if [ "$ELAPSED" -ge 165 ]; then
+            echo "::warning title=CI near 180s hard timeout::macos-smoke script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
           fi
 
   macos-native:
@@ -1825,7 +2198,7 @@ jobs:
           # Launch CLI E2E at nice +5 immediately after apt ready instead of blocking on audit-json:
           # step 3 waits on audit.ready, step 5b waits on ws_check.ready, and workspace native steps wait on
           # native_cas.ready. The wasm32 steps (7, 8, 8b, 8c) run in linux-web-android (--skip-web here).
-          # Skip duplicate scaffolded jsx-app native test here (covered on macos-arm64 --only-macos-native;
+          # Skip duplicate scaffolded jsx-app native test here (covered on macos-smoke --only-macos-native;
           # Linux still runs new/no-overwrite/check --fmt/audit/fail-propagation + workspace examples/jsx_app
           # & host tests).
           PID_CLI=""
@@ -2944,7 +3317,7 @@ jobs:
           exit "$FAIL"
 
       - name: Save Android compile jars cache
-        if: ${{ success() && steps.android-jars-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.android-jars-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/android-compile-jars

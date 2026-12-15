@@ -53,6 +53,10 @@ COMMANDS = {
     "ws-test-linux-run-stage1": re.compile(r'scripts/invar test "\$\{STAGE1_ARGS\[@\]\}" --json\b'),
     "ws-test-linux-run-stage2": re.compile(r'scripts/invar test "\$\{REST_ARGS\[@\]\}" --json\b'),
     "ws-test-full-json": re.compile(r"scripts/test-invar-cli\.sh --only-ws-test-json\b"),
+    "mt-stress-macos": re.compile(r"examples/worker_app/scripts/verify-mt\.sh\b"),
+    "jsx-build-macos": re.compile(r"\bbuild\b.* examples/jsx_app\b"),
+    "embed-host-macos": re.compile(r"examples/embed_host/run_smoke\.sh\b"),
+    "cli-macos-native": re.compile(r"scripts/test-invar-cli\.sh --only-macos-native\b"),
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
 }
 EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
@@ -78,6 +82,10 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "ws-test-linux-run-stage2": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
+    "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-x86_64"),
+    "jsx-build-macos": "ci.yml:macos-smoke",
+    "embed-host-macos": "ci.yml:macos-smoke",
+    "cli-macos-native": "ci.yml:macos-smoke",
 }
 CLI_WEB_STEPS = ["7", "8", "8b", "8c"]
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
@@ -341,6 +349,10 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         problems.append("self-test: could not construct EXPECTED_JOB misplacement case for ws-test-macos-verify")
 
     misplace_specs = [
+        ("mt-stress-macos", "INVAR_MT_SKIP_RELEASE=1", "  macos-arm64:\n", "macos-arm64"),
+        ("jsx-build-macos", " examples/jsx_app", "  macos-arm64:\n", "macos-arm64"),
+        ("embed-host-macos", "examples/embed_host/run_smoke.sh", "  macos-arm64:\n", "macos-arm64"),
+        ("cli-macos-native", "scripts/test-invar-cli.sh --only-macos-native", "  macos-arm64:\n", "macos-arm64"),
         ("android-static", "scripts/check-android-host.sh", "  linux-web-android:\n", "linux-web-android"),
         ("reactive-audit", "scripts/test-reactive-audit.sh", "  linux-static-js-java:\n", "linux-static-js-java"),
         ("web-fail-stop", "scripts/test-web-fail-stop.mjs", "  linux-static-js-java:\n", "linux-static-js-java"),
