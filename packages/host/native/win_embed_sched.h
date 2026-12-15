@@ -131,12 +131,8 @@ static inline unsigned int mb_win_embed_frame_cadence_ms(double refresh_period_m
   return (unsigned int)floor(refresh_period_ms + 0.5);
 }
 
-static inline unsigned int mb_win_embed_next_timer_ms_paced(int any_want_frame, double now_ms, double wake_at,
-                                                            const double *paced_at, const int *slot_live, int max_wins,
-                                                            unsigned int frame_ms) {
-  unsigned int cadence = (frame_ms >= 10u && frame_ms <= 16u) ? frame_ms : 16u;
-  double earliest = any_want_frame ? (now_ms + (double)cadence) : -1.0;
-  if (wake_at >= 0.0 && isfinite(wake_at) && (earliest < 0.0 || wake_at < earliest)) earliest = wake_at;
+static inline double mb_win_embed_deadline(double wake_at, const double *paced_at, const int *slot_live, int max_wins) {
+  double earliest = wake_at >= 0.0 && isfinite(wake_at) ? wake_at : -1.0;
   if (paced_at && slot_live) {
     for (int k = 1; k < max_wins; k++) {
       if (!slot_live[k]) continue;
@@ -144,6 +140,22 @@ static inline unsigned int mb_win_embed_next_timer_ms_paced(int any_want_frame, 
       if (p >= 0.0 && isfinite(p) && (earliest < 0.0 || p < earliest)) earliest = p;
     }
   }
+  return earliest;
+}
+
+static inline int mb_win_embed_needs_frame(int any_want_frame, double now_ms, double wake_at,
+                                           const double *paced_at, const int *slot_live, int max_wins) {
+  if (any_want_frame) return 1;
+  double due = mb_win_embed_deadline(wake_at, paced_at, slot_live, max_wins);
+  return due >= 0.0 && due <= now_ms;
+}
+
+static inline unsigned int mb_win_embed_next_timer_ms_paced(int any_want_frame, double now_ms, double wake_at,
+                                                            const double *paced_at, const int *slot_live, int max_wins,
+                                                            unsigned int frame_ms) {
+  unsigned int cadence = (frame_ms >= 10u && frame_ms <= 16u) ? frame_ms : 16u;
+  double earliest = mb_win_embed_deadline(wake_at, paced_at, slot_live, max_wins);
+  if (any_want_frame && (earliest < 0.0 || now_ms + cadence < earliest)) earliest = now_ms + cadence;
   if (earliest < 0.0) return 0u;
   double rem = earliest - now_ms;
   if (rem <= 10.0) return 10u;
