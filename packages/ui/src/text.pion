@@ -1405,9 +1405,13 @@ pub fn set_web_lines(on : Bool) -> Unit {
       k.shaped.clear_lays()
     }
     for f in text_cache.fonts {
-      { let iter_1 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_1.next)() { Some((_, s)) => {
-        s.clear_lays()
-      }, None => break } } }
+      if !f.map.is_empty() {
+        for i in 0..<f.map.slot_len() {
+          if !f.map.slot_live(i) { continue }
+          let s = f.map.slot_val(i)
+          s.clear_lays()
+        }
+      }
     }
     view_words_rescaled()
   }
@@ -1735,12 +1739,16 @@ fn seg_shapes_thin() -> Unit {
   let mut oldest = now
   let mut newest = -1
   for f in text_cache.seg_fonts {
-    { let iter_2 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_2.next)() { Some((_, s)) => {
-      if s.used < now {
-        oldest = imin(oldest, s.used)
-        newest = imax(newest, s.used)
+    if !f.map.is_empty() {
+      for i in 0..<f.map.slot_len() {
+        if !f.map.slot_live(i) { continue }
+        let s = f.map.slot_val(i)
+        if s.used < now {
+          oldest = imin(oldest, s.used)
+          newest = imax(newest, s.used)
+        }
       }
-    }, None => break } } }
+    }
   }
   if newest < oldest {
     return
@@ -1748,14 +1756,21 @@ fn seg_shapes_thin() -> Unit {
   let cut = oldest + (newest - oldest) / 2
   let mut kept = 0
   for f in text_cache.seg_fonts {
-    let gone : Array[String] = []
-    { let iter_3 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_3.next)() { Some((t, s)) => {
-      if s.used <= cut {
-        gone.push(t)
+    let mut gone : Option[Array[String]] = None
+    if !f.map.is_empty() {
+      for i in 0..<f.map.slot_len() {
+        if !f.map.slot_live(i) { continue }
+        let t = f.map.slot_key(i)
+        let s = f.map.slot_val(i)
+        if s.used <= cut {
+          match gone { Some(a) => a.push(t), None => gone = Some([t]) }
+        }
       }
-    }, None => break } } }
-    for t in gone {
-      f.map.remove(t)
+    }
+    if gone is Some(keys) {
+      for t in keys {
+        f.map.remove(t)
+      }
     }
     kept = kept + f.map.length()
   }
@@ -1777,12 +1792,16 @@ fn shapes_thin() -> Unit {
   let mut oldest = now
   let mut newest = -1
   for f in text_cache.fonts {
-    { let iter_4 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_4.next)() { Some((_, s)) => {
-      if s.used() < now {
-        oldest = imin(oldest, s.used())
-        newest = imax(newest, s.used())
+    if !f.map.is_empty() {
+      for i in 0..<f.map.slot_len() {
+        if !f.map.slot_live(i) { continue }
+        let s = f.map.slot_val(i)
+        if s.used() < now {
+          oldest = imin(oldest, s.used())
+          newest = imax(newest, s.used())
+        }
       }
-    }, None => break } } }
+    }
   }
   if newest < oldest {
     return
@@ -1790,15 +1809,22 @@ fn shapes_thin() -> Unit {
   let cut = oldest + (newest - oldest) / 2
   let mut kept = 0
   for f in text_cache.fonts {
-    let gone : Array[String] = []
-    { let iter_5 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_5.next)() { Some((t, s)) => {
-      if s.used() <= cut {
-        s.clear_lays()
-        gone.push(t)
+    let mut gone : Option[Array[String]] = None
+    if !f.map.is_empty() {
+      for i in 0..<f.map.slot_len() {
+        if !f.map.slot_live(i) { continue }
+        let t = f.map.slot_key(i)
+        let s = f.map.slot_val(i)
+        if s.used() <= cut {
+          s.clear_lays()
+          match gone { Some(a) => a.push(t), None => gone = Some([t]) }
+        }
       }
-    }, None => break } } }
-    for t in gone {
-      f.map.remove(t)
+    }
+    if gone is Some(keys) {
+      for t in keys {
+        f.map.remove(t)
+      }
     }
     kept = kept + f.map.length()
   }
@@ -1828,9 +1854,13 @@ fn clear_shapes() -> Unit {
     f.line_memo.known = false
     // a shape and its last layout refer to each other (reference counts
     // never free a cycle): let go of the layout first
-    { let iter_6 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_6.next)() { Some((_, s)) => {
-      s.clear_lays()
-    }, None => break } } }
+    if !f.map.is_empty() {
+      for i in 0..<f.map.slot_len() {
+        if !f.map.slot_live(i) { continue }
+        let s = f.map.slot_val(i)
+        s.clear_lays()
+      }
+    }
     f.map.clear()
   }
   text_cache.shaped = 0
@@ -1868,9 +1898,13 @@ fn forget_words_for_face(face : Int) -> Unit {
   let mut shaped = 0
   for f in text_cache.fonts {
     if hostapi::face_of_style(f.style) == face || f.cjk_slot == face {
-      { let iter_7 = collections::ordered_map_iter_lazy(f.map); while true { match (iter_7.next)() { Some((_, s)) => {
-        s.clear_lays()
-      }, None => break } } }
+      if !f.map.is_empty() {
+        for i in 0..<f.map.slot_len() {
+          if !f.map.slot_live(i) { continue }
+          let s = f.map.slot_val(i)
+          s.clear_lays()
+        }
+      }
       f.map.clear()
     } else {
       shaped = shaped + f.map.length()
@@ -1909,32 +1943,50 @@ fn forget_words_for_face(face : Int) -> Unit {
     text_cache.seg_shaped = seg_shaped
   }
   rich_forget_face(face)
-  let gone_metrics : Array[Int64] = []
-  { let iter_8 = collections::ordered_map_iter_lazy(text_cache.metrics); while true { match (iter_8.next)() { Some((k, _)) => {
-    if hostapi::face_of_style((k & 8191L).to_int()) == face {
-      gone_metrics.push(k)
+  let mut gone_metrics : Option[Array[Int64]] = None
+  if !text_cache.metrics.is_empty() {
+    for i in 0..<text_cache.metrics.slot_len() {
+      if !text_cache.metrics.slot_live(i) { continue }
+      let k = text_cache.metrics.slot_key(i)
+      if hostapi::face_of_style((k & 8191L).to_int()) == face {
+        match gone_metrics { Some(a) => a.push(k), None => gone_metrics = Some([k]) }
+      }
     }
-  }, None => break } } }
-  for k in gone_metrics {
-    text_cache.metrics.remove(k)
   }
-  let gone_marks : Array[Int] = []
-  { let iter_9 = collections::ordered_map_iter_lazy(marks_narrow); while true { match (iter_9.next)() { Some((k, _)) => {
-    if hostapi::face_of_style(k >> 12) == face {
-      gone_marks.push(k)
+  if gone_metrics is Some(keys) {
+    for k in keys {
+      text_cache.metrics.remove(k)
     }
-  }, None => break } } }
-  for k in gone_marks {
-    marks_narrow.remove(k)
   }
-  let gone_stops : Array[Int] = []
-  { let iter_10 = collections::ordered_map_iter_lazy(spaced_stops_left); while true { match (iter_10.next)() { Some((k, _)) => {
-    if (k >> 12) == face {
-      gone_stops.push(k)
+  let mut gone_marks : Option[Array[Int]] = None
+  if !marks_narrow.is_empty() {
+    for i in 0..<marks_narrow.slot_len() {
+      if !marks_narrow.slot_live(i) { continue }
+      let k = marks_narrow.slot_key(i)
+      if hostapi::face_of_style(k >> 12) == face {
+        match gone_marks { Some(a) => a.push(k), None => gone_marks = Some([k]) }
+      }
     }
-  }, None => break } } }
-  for k in gone_stops {
-    spaced_stops_left.remove(k)
+  }
+  if gone_marks is Some(keys) {
+    for k in keys {
+      marks_narrow.remove(k)
+    }
+  }
+  let mut gone_stops : Option[Array[Int]] = None
+  if !spaced_stops_left.is_empty() {
+    for i in 0..<spaced_stops_left.slot_len() {
+      if !spaced_stops_left.slot_live(i) { continue }
+      let k = spaced_stops_left.slot_key(i)
+      if (k >> 12) == face {
+        match gone_stops { Some(a) => a.push(k), None => gone_stops = Some([k]) }
+      }
+    }
+  }
+  if gone_stops is Some(keys) {
+    for k in keys {
+      spaced_stops_left.remove(k)
+    }
   }
   presented.forget()
   let g = h_atlas_generation()
@@ -4718,7 +4770,7 @@ fn words_inlines_fit(inl : Array[WordsInline], n : Int) -> Array[WordsInline] {
   let mut ok = true
   let mut end = 0
   for x in inl {
-    if x.from < end || x.to <= x.from || x.to > n || !collections::arr_any(x.runs, inline_run_shows) {
+    if x.from < end || x.to <= x.from || x.to > n || !inline_runs_show(x.runs) {
       ok = false
       break
     }
@@ -4729,7 +4781,7 @@ fn words_inlines_fit(inl : Array[WordsInline], n : Int) -> Array[WordsInline] {
   }
   let kept : Array[WordsInline] = []
   for x in inl {
-    if x.from >= 0 && x.to > x.from && x.to <= n && collections::arr_any(x.runs, inline_run_shows) {
+    if x.from >= 0 && x.to > x.from && x.to <= n && inline_runs_show(x.runs) {
       // (in order of their starts, the later of two starting together after it)
       let mut at = kept.length()
       while at > 0 && kept[at - 1].from > x.from {
@@ -4757,28 +4809,38 @@ fn words_inlines_kept(inl : Array[WordsInline]) -> Array[WordsInline] {
   if inl.is_empty() {
     return empty_words_inlines
   }
-  collections::arr_map(inl, fn(x) {
-    WordsInline::{
-      ..x,
-      runs: collections::arr_map(x.runs, fn(r) {
-        text::Run::{
-          ..r,
-          drawing: match r.drawing {
-            Some(d) =>
-            Some(text::InlineDrawing::{
-              ..d,
-              paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(q) { (q.0.copy(), q.1) }) }),
-              words: d.words.copy(),
-            })
-            Option::None => Option::None
-          },
-          drawing_strokes: collections::arr_map(r.drawing_strokes, fn(sk) {
-            text::InlineStroke::{ ..sk, outlines: collections::arr_map(sk.outlines, fn(q) { (q.0.copy(), q.1) }) }
-          }),
+  let kept : Array[WordsInline] = Array::with_capacity(inl.length())
+  for x in inl {
+    let runs : Array[text::Run] = Array::with_capacity(x.runs.length())
+    for r in x.runs {
+      let drawing = match r.drawing {
+        Some(d) => {
+          let paths : Array[Array[(Array[Double], Bool)]] = Array::with_capacity(d.paths.length())
+          for path in d.paths { paths.push(copy_inline_path(path)) }
+          Some(text::InlineDrawing::{ ..d, paths, words: d.words.copy() })
         }
-      }),
+        Option::None => Option::None
+      }
+      let strokes : Array[text::InlineStroke] = Array::with_capacity(r.drawing_strokes.length())
+      for sk in r.drawing_strokes {
+        strokes.push(text::InlineStroke::{ ..sk, outlines: copy_inline_path(sk.outlines) })
+      }
+      runs.push(text::Run::{ ..r, drawing, drawing_strokes: strokes })
     }
-  })
+    kept.push(WordsInline::{ ..x, runs })
+  }
+  kept
+}
+
+fn copy_inline_path(path : Array[(Array[Double], Bool)]) -> Array[(Array[Double], Bool)] {
+  let out : Array[(Array[Double], Bool)] = Array::with_capacity(path.length())
+  for q in path { out.push((q.0.copy(), q.1)) }
+  out
+}
+
+fn inline_runs_show(runs : Array[text::Run]) -> Bool {
+  for r in runs { if inline_run_shows(r) { return true } }
+  false
 }
 
 ///|
@@ -4978,7 +5040,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       let it = inl[ii]
       ii = ii + 1
       // (one showing nothing: its words as they are)
-      if !collections::arr_any(it.runs, inline_run_shows) {
+      if !inline_runs_show(it.runs) {
         continue
       }
       let first = parts.starts.length()
