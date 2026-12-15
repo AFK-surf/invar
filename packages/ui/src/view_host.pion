@@ -744,6 +744,27 @@ pub struct ViewPaintWork {
 // moved to 00_init_order.pion: view_paint_work
 
 ///|
+/// The theme a window's tree is drawn in where its app tells none (no `theme`, no `around`): the window's own where
+/// it says one other than the default light, else the system's light or dark, followed as it changes. Set as the tree
+/// is made, before its first node: the first window's (set_view_app) and each one beside it (window_open_here) alike;
+/// what the app's maker sets after (set_tree_theme) takes its place.
+fn install_default_tree_theme_provider() -> Unit {
+  signals::untracked(fn() {
+    // the host's default refreshes host settings on each read,
+    // while reusing each of this tree's two default themes.
+    let light = Theme::light()
+    let dark = Theme::dark()
+    let read = fn() {
+      match tree_theme_said.v.get() {
+        Some(t) if t != theme_light_kept => t
+        _ => if system_dark() { dark } else { light }
+      }
+    }
+    set_tree_theme_provider(Some(tree_theme_provider(read, reactive=false)))
+  })
+}
+
+///|
 /// The window made once by `make` (its root given: put the old view in it with View::hosted), from this frame on.
 /// `theme`: the theme its nodes are drawn in (set_tree_theme), told before any of them is made, so its first frame
 /// lays them out once, in it.
@@ -780,19 +801,7 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
     Some(f) => signals::untracked(fn() { set_tree_theme(f) })
     Option::None =>
     if around is Option::None {
-      signals::untracked(fn() {
-        // the host's default refreshes host settings on each read,
-        // while reusing each of this tree's two default themes.
-        let light = Theme::light()
-        let dark = Theme::dark()
-        let read = fn() {
-          match tree_theme_said.v.get() {
-            Some(t) if t != theme_light_kept => t
-            _ => if system_dark() { dark } else { light }
-          }
-        }
-        set_tree_theme_provider(Some(tree_theme_provider(read, reactive=false)))
-      })
+      install_default_tree_theme_provider()
     }
   }
   if ui_ctx_epoch.v != my_epoch {
