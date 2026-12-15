@@ -1,6 +1,3 @@
-import "collections"
-
-
 // svgtypes' font families and the `font` shorthand.
 
 ///|
@@ -70,7 +67,10 @@ fn Stream::parse_font_families(self : Stream) -> Option[Array[FontFamily]] {
         _ => FNamed(joined)
       }
     }
-    families.push(family)
+    match family {
+      FNamed("") => ()
+      _ => families.push(family)
+    }
     if !self.at_end() {
       if self.cur() == 0x2C {
         self.pos += 1
@@ -79,12 +79,7 @@ fn Stream::parse_font_families(self : Stream) -> Option[Array[FontFamily]] {
       }
     }
   }
-  Some(collections::arr_filter(families, fn(f) {
-    match f {
-      FontFamily::FNamed(s) => s != ""
-      _ => true
-    }
-  }),)
+  Some(families)
 }
 
 ///|

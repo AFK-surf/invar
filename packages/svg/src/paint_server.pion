@@ -167,8 +167,10 @@ fn find_gradient_with_stops(doc : SDoc, node : Int) -> Option[Int] {
     if !is_gradient_element(doc.tag(link)) {
       return Option::None
     }
-    if collections::arr_iter(doc.children(link)).any(fn(n) { doc.tag(n) == "stop" }) {
-      return Some(link)
+    for n in doc.children(link) {
+      if doc.tag(n) == "stop" {
+        return Some(link)
+      }
     }
   }
   Option::None
@@ -344,8 +346,8 @@ fn uses_context_bbox(group : Group) -> Bool {
       Option::None => false
     }
   }
-  collections::arr_iter(group.children).any(fn(n) {
-    match n {
+  for n in group.children {
+    let found = match n {
       NGroup(g) => !g.is_context_element && uses_context_bbox(g)
       NPath(p) => fill_uses(p.fill) || stroke_uses(p.stroke)
       NImage(i) =>
@@ -355,7 +357,11 @@ fn uses_context_bbox(group : Group) -> Bool {
       }
       NText(t) => text_uses_context_bbox(t)
     }
-  })
+    if found {
+      return true
+    }
+  }
+  false
 }
 
 ///|

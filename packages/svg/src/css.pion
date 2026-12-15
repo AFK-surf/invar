@@ -1,4 +1,3 @@
-import "collections"
 import "utf16"
 
 // simplecss 0.2 (what usvg reads <style> and `style` with): a CSS 2.1 subset's rule sets sorted by specificity,
@@ -22,12 +21,33 @@ enum AttrOp {
   Has(String)
 }
 
+/// Like split(" "), including empty fields at both ends and between spaces.
+fn has_space_token(value : String, token : String) -> Bool {
+  let mut start = 0
+  let n = value.length()
+  for end in 0..<(n + 1) {
+    if end == n || value.code_unit_at(end) == 0x20 {
+      if end - start == token.length() {
+        let mut i = 0
+        while i < token.length() && value.code_unit_at(start + i) == token.code_unit_at(i) {
+          i += 1
+        }
+        if i == token.length() {
+          return true
+        }
+      }
+      start = end + 1
+    }
+  }
+  false
+}
+
 ///|
 fn AttrOp::matches(self : AttrOp, value : String) -> Bool {
   match self {
     .Exists => true
     .Matches(v) => value == v
-    .Contains(v) => collections::arr_any(value.split(" "), fn(s) { s == v })
+    .Contains(v) => has_space_token(value, v)
     .StartsWith(v) =>
     if value == v {
       true
@@ -322,7 +342,12 @@ fn parse_style_sheet(rules : Array[CssRule], text : String) -> Array[CssRule] {
       ignore(consume_statement(s, rules))
     }
   }
-  let kept = collections::arr_filter(rules, fn(r) { !r.declarations.is_empty() })
+  let kept : Array[CssRule] = Array::with_capacity(rules.length())
+  for rule in rules {
+    if !rule.declarations.is_empty() {
+      kept.push(rule)
+    }
+  }
   // (a stable sort by specificity)
   let n = kept.length()
   for i in 1..<n {

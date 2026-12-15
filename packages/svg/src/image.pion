@@ -505,7 +505,10 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   let mut global : Array[Int] = []
   if (flags & 0x80) != 0 {
     let size = 3 * (1 << ((flags & 7) + 1))
-    global = collections::arr_makei(size, fn(k) { u8(13 + k) })
+    global = Array::with_capacity(size)
+    for k in 0..<size {
+      global.push(u8(13 + k))
+    }
     i += size
   }
   let mut transparent = -1
@@ -532,7 +535,10 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
       if (f & 0x80) != 0 {
         let size = 3 * (1 << ((f & 7) + 1))
         let start = i
-        table = collections::arr_makei(size, fn(k) { u8(start + k) })
+        table = Array::with_capacity(size)
+        for k in 0..<size {
+          table.push(u8(start + k))
+        }
         i += size
       }
       let interlaced = (f & 0x40) != 0
@@ -552,7 +558,7 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
       let indices = gif_lzw(data, min_code, w * h)
       let out = FixedArray::make(w * h * 4, 0.to_byte())
       let rows : Array[Int] = if interlaced {
-        let r = []
+        let r : Array[Int] = Array::with_capacity(h)
         for start_step in [(0, 8), (4, 8), (2, 4), (1, 2)] {
           let mut y = start_step.0
           while y < h {
@@ -562,10 +568,10 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
         }
         r
       } else {
-        collections::arr_makei(h, fn(y) { y })
+        []
       }
       for row in 0..<h {
-        let y = rows[row]
+        let y = if interlaced { rows[row] } else { row }
         for x in 0..<w {
           let k = row * w + x
           let idx = if k < indices.length() { indices[k] } else { 0 }
