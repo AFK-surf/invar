@@ -87,13 +87,40 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
     st.reacts(fn() { scrolled() }, fn(away : Bool) { if away { settle() } }, at_start=false)
     // where the drop's middle is on the hero (0..1), for the light's band
     let drop_at = signals::signal((0.5, 0.38))
-    field(site, st, drop_at, settle)
+    let lean_to = field(site, st, drop_at)
+    // the glass's own place off its rest: after the pointer a little (at most 24 points, on a spring), under a hand
+    // as far as it is dragged, back on a spring as it is let go; still once there
+    let gx = motion::Eased::new(0.0)
+    let gy = motion::Eased::new(0.0)
+    let held : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(None)
+    let back = motion::spring(ratio=0.72, stiffness=224.0, threshold=0.05)
     st.box(fn(mid : view::View) {
-      mid.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).points(false).padding(fn() {
+      mid.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).points(true).padding(fn() {
         // (a phone's group stands a little above the middle: more room under it than over it)
         let g = gutter(root)
         (g, bar_h, g, if wide(root) { 56.0 } else { 140.0 })
       })
+      // (the pointer over the hero: the light leans and the glass leans after it; on the hero's words layer, what
+      // the pointer is over there)
+      mid.on_pointer_moved(fn() {
+        if reduce() {
+          return
+        }
+        match mid.pointer_here() {
+          Some((x, y)) => {
+            let (w, h) = mid.laid_size()
+            if w > 0.0 && h > 0.0 {
+              lean_to(x / w, y / h)
+              if held.v is None {
+                let (fx, fy) = drop_at.untracked()
+                gx.go_by(st, follow(x - w * fx), back)
+                gy.go_by(st, follow(y - h * fy), back)
+              }
+            }
+          }
+          None => ()
+        }
+      }) |> ignore
       mid.box(fn(holder : view::View) {
         let s = fn() { drop_side(root) }
         holder.width(fn() { Some(s()) }).height(fn() { Some(s()) }).shrink(0.0).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
@@ -118,15 +145,42 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
           })
         })
         holder.box(fn(over : view::View) {
-          over.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+          let ox = shown_by(gx, over)
+          let oy = shown_by(gy, over)
+          over.over(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).offset(fn() { (ox(), oy()) })
           let drop_node = lg::liquid_drop_node(
             over,
             fn() { shape().0 },
             fn() { shape().1 },
             site.tr("The Invar mark under a tile of Liquid Glass", "液态玻璃方块下的 Invar 标志"),
           )
-          // (a press on it settles it at once)
-          drop_node.on_press(fn() { settle() }) |> ignore
+          // (a press on it settles it at once; a hand drags it, and it goes back as it is let go)
+          drop_node.cursor(Some(view::Cursor::Grab)).on_drag(fn(d : view::Drag) {
+            match d.kind {
+              view::DragIs::Down => {
+                settle()
+                held.v = Some((gx.target(), gy.target(), d.wx, d.wy))
+              }
+              view::DragIs::Moved =>
+              match held.v {
+                Some((ax, ay, x0, y0)) => {
+                  gx.put(drag_room(ax + d.wx - x0))
+                  gy.put(drag_room(ay + d.wy - y0))
+                }
+                None => ()
+              }
+              _ => {
+                held.v = None
+                if reduce() {
+                  gx.put(0.0)
+                  gy.put(0.0)
+                } else {
+                  gx.go_by(over, 0.0, back)
+                  gy.go_by(over, 0.0, back)
+                }
+              }
+            }
+          }, captures=true) |> ignore
           site.anchor("drop", drop_node)
         })
       })
@@ -197,12 +251,12 @@ pub fn solid_button(parent : view::View, label : () -> String, press : () -> Uni
 ///|
 /// The field of light behind the drop: one shader drawn into a canvas the size of the hero, again only as its size,
 /// the drop's place or the pointer's lean change (the lean on a spring, a few points); never on a clock of its own.
-/// Off the screen (scrolled away, the tab hidden) it is not drawn at all.
-fn field(site : Site, st : view::View, drop_at : signals::Signal[(Double, Double)], settle : () -> Unit) -> Unit {
-  let reduce = site.cfg.reduce_motion
+/// Off the screen (scrolled away, the tab hidden) it is not drawn at all. Gives back how to lean it toward the pointer.
+fn field(site : Site, st : view::View, drop_at : signals::Signal[(Double, Double)]) -> (Double, Double) -> Unit {
   let pass = ui::GpuPass::portable(field_shader)
-  // (a soft field: one pixel a point is enough, and a quarter of the work of two)
-  let canvas = ui::GpuCanvas::new(st, cap=1.0)
+  // (a soft field and a grid of 2.5 point pixels: 1.25 pixels a point holds the grid's squares, at well under half
+  // the work of two)
+  let canvas = ui::GpuCanvas::new(st, cap=1.25)
   let seen = on_screen(st)
   let lean_x = motion::Eased::new(0.0)
   let lean_y = motion::Eased::new(0.0)
@@ -216,7 +270,7 @@ fn field(site : Site, st : view::View, drop_at : signals::Signal[(Double, Double
     }
     let (dx, dy) = drop_at.untracked()
     site.field_draws.v = site.field_draws.v + 1
-    canvas.draw(pass, w, h, uniforms=[w, h, st.pixel_scale(), drop_side(site.root), lean_x.shown(st), lean_y.shown(st), dx, dy])
+    canvas.draw(pass, w, h, uniforms=[w, h, if st.pixel_scale() > 1.25 { 1.25 } else { st.pixel_scale() }, drop_side(site.root), lean_x.shown(st), lean_y.shown(st), dx, dy])
   }
   let lx = shown_by(lean_x, st)
   let ly = shown_by(lean_y, st)
@@ -227,19 +281,22 @@ fn field(site : Site, st : view::View, drop_at : signals::Signal[(Double, Double
     },
     fn(_s) { draw() |> ignore },
   )
-  st.on_pointer_moved(fn() {
-    if reduce() {
-      return
-    }
-    match st.pointer_here() {
-      Some((x, y)) => {
-        let (w, h) = st.laid_size()
-        if w > 0.0 && h > 0.0 {
-          lean_x.go_by(st, (x / w - 0.5) * 12.0, lean)
-          lean_y.go_by(st, (y / h - 0.5) * 8.0, lean)
-        }
-      }
-      None => ()
-    }
-  }) |> ignore
+  // (the pointer's place on the hero, (0..1, 0..1): the light leans toward it)
+  fn(fx : Double, fy : Double) {
+    lean_x.go_by(st, (fx - 0.5) * 12.0, lean)
+    lean_y.go_by(st, (fy - 0.5) * 8.0, lean)
+  }
+}
+
+///|
+/// How far the glass leans after a pointer `d` points from its rest: a sixteenth of that, at most 24 points.
+pub fn follow(d : Double) -> Double {
+  let v = d / 16.0
+  if v > 24.0 { 24.0 } else if v < -24.0 { -24.0 } else { v }
+}
+
+///|
+/// How far a hand may take the glass off its rest: 160 points each way.
+pub fn drag_room(d : Double) -> Double {
+  if d > 160.0 { 160.0 } else if d < -160.0 { -160.0 } else { d }
 }

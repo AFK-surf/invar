@@ -559,3 +559,52 @@ test "a clip's corners blend with its card's own white alone, its poster gone on
   lg::assert_apple_ui(t, label="wall with clips playing and reduced")
   t.dispose()
 }
+
+// (where the drop's glass is drawn, its middle: the drawn glass its side across)
+fn drop_offset(t : ui::Tester, site : Site) -> (Double, Double) {
+  let side = drop_side(site.root)
+  for g in t.drawn_glass() {
+    let (x, y, w, h, _, _) = g
+    if (w - side).abs() < 1.0 && (h - side).abs() < 1.0 {
+      return (x + w / 2.0, y + h / 2.0)
+    }
+  }
+  panic("no drop glass drawn")
+}
+
+test "the glass leans after the pointer a little, follows a hand, and goes back still" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  t.run_shown(1600.0)
+  let (cx, cy) = drop_offset(t, site)
+  // (the pointer far to the right: the glass leans at most 24 points that way)
+  let d0 = site.field_draws.v
+  t.move_to(1400.0, cy)
+  t.run_shown(1000.0)
+  debug_assert(site.field_draws.v > d0, "the pointer's move reached nothing (\{site.field_draws.v - d0} draws)")
+  let (lx, ly) = drop_offset(t, site)
+  debug_assert(lx > cx + 4.0 && lx <= cx + 24.5 && (ly - cy).abs() < 1.0, "the glass leaned to \{lx - cx}, \{ly - cy}")
+  // (dragged 100 points down: under the hand; let go: back, and still)
+  let (sx, sy) = drop_offset(t, site)
+  t.hold_drag(sx, sy, sx, sy + 100.0, steps=8)
+  let (_, dy) = drop_offset(t, site)
+  debug_assert(dy > sy + 80.0, "the glass did not follow the hand (\{dy - sy})")
+  t.release(sx, sy + 100.0)
+  t.run_shown(1500.0)
+  let (_, by) = drop_offset(t, site)
+  debug_assert((by - cy).abs() < 2.0, "the glass did not go back (\{by - cy})")
+  let draws = site.field_draws.v
+  for _i in 0..<60 {
+    t.frame(ms=16.0)
+  }
+  let (bx2, by2) = drop_offset(t, site)
+  t.frame(ms=16.0)
+  let (bx3, by3) = drop_offset(t, site)
+  debug_assert(bx2 == bx3 && by2 == by3 && site.field_draws.v == draws, "the glass or the field moved at rest")
+  lg::assert_apple_ui(t, label="glass let go")
+  t.dispose()
+}
+
+test "the glass leans at most 24 points after the pointer" {
+  debug_assert(follow(1000.0) == 24.0 && follow(-1000.0) == -24.0 && follow(160.0) == 10.0)
+  debug_assert(drag_room(500.0) == 160.0 && drag_room(-20.0) == -20.0)
+}

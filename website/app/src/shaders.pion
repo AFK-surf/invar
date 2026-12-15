@@ -1,12 +1,15 @@
 // The hero's one fragment shader, a portable GLSL ES 3.00 body (`vec4 invar_frag(vec2 uv)`) that
-// `ui::ShaderSource::portable` turns into MSL and HLSL as well: a quiet field of light behind the glass drop, so the
-// drop has something to bend. Cool grey light over its middle, deep blue under it, one soft band of light crossing
-// where the drop stands; the field itself no brighter than 9 % (scaled down whole where it would be, its hue kept), and dithered so its slow gradients never band. It does
-// not move by itself: it is drawn again only as its size changes or as the pointer leans it a few points (on a
-// spring). It passes `ui::ShaderSource::lint_portable` with no warning (site_test).
+// `ui::ShaderSource::portable` turns into MSL and HLSL as well: what the glass drop has to bend. A quiet field of
+// light (cool grey over its middle, deep blue under it, one soft band crossing where the drop stands, no brighter than
+// 9 %, scaled down whole where it would be, its hue kept, and dithered so its slow gradients never band); one cool glow
+// behind the drop, a little up and right (violet to cyan, about 36 % at its peak); and a fine grid of pixels round the
+// drop (2.5 point squares every 12 points, 16 % white by it, fading out 520 points from it), laid from the drop's middle
+// and never leaned: what the glass plainly bends as it moves over it. It does not move by itself: it is drawn again
+// only as its size changes or as the pointer leans the light a few points (on a spring). It passes
+// `ui::ShaderSource::lint_portable` with no warning (site_test).
 
 // Uniforms, as `invar_u(i)`:
-//   0: (width pt, height pt, pixel scale, the drop's side pt)
+//   0: (width pt, height pt, the canvas's pixels a point, the drop's side pt)
 //   1: (lean x pt, lean y pt, drop x 0..1, drop y 0..1): how far the pointer leans the light, and where the drop is
 pub let field_shader : String = "float gauss2(vec2 d, float r) {\n" +
 "  return exp(-dot(d, d) / (r * r));\n" +
@@ -37,6 +40,13 @@ pub let field_shader : String = "float gauss2(vec2 d, float r) {\n" +
 "  float glow = exp(-dot(q, q) / 0.22);\n" +
 "  vec3 hue = mix(vec3(0.62, 0.50, 1.0), vec3(0.40, 0.88, 1.0), clamp(0.5 + q.x * 0.5 - q.y * 0.5, 0.0, 1.0));\n" +
 "  col = mix(col, hue * 0.36, glow);\n" +
+"  vec2 g = uv * u0.xy - c;\n" +
+"  vec2 cell = (fract(g / 12.0 + 0.5) - 0.5) * 12.0;\n" +
+"  float aa = 0.6 / max(u0.z, 1.0);\n" +
+"  float dotx = 1.0 - smoothstep(1.25 - aa, 1.25 + aa, abs(cell.x));\n" +
+"  float doty = 1.0 - smoothstep(1.25 - aa, 1.25 + aa, abs(cell.y));\n" +
+"  float fade = clamp(1.0 - length(g) / 520.0, 0.0, 1.0);\n" +
+"  col += vec3(0.16) * dotx * doty * fade * fade;\n" +
 "  float n = hash12(uv * u0.xy * u0.z) - 0.5;\n" +
 "  col += n / 255.0;\n" +
 "  return vec4(col, 1.0);\n" +
