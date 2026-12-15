@@ -1222,6 +1222,59 @@ int main(void) {
              n_eased[1], differ);
     }
 
+    // 13b. A full-window overlay trimmed alone (mb_render_trim_window) while a narrower non-adaptive sibling
+    //      stays shown (e.g. browser overlay hiding over a static sidebar): shared glass scratch pyramids and
+    //      transient ring buffers go immediately instead of staying pinned at the overlay's size at 0 Hz.
+    {
+      CAMetalLayer *layer1 = [CAMetalLayer layer];
+      mb_render_use(0);
+      glass_free();
+      mb_render_set_size(235, 840, 1.0);
+      shown_ok = 0;
+      mb_render_adaptive_reset();
+      float ws[3 * MB_INST];
+      rect_at(ws, 0, 0, 235, 840, 0, 0.12, 0.12, 0.14, 0);
+      mb_host_render_dirty(0, 0, 235, 840);
+      mb_render_present(ws, 1, 0.12, 0.12, 0.14);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+
+      mb_render_use(1);
+      mb_render_init(layer1);
+      layer1.allowsNextDrawableTimeout = NO;
+      mb_render_set_size(1440, 840, 1.0);
+      shown_ok = 0;
+      mb_render_adaptive_reset();
+      rect_at(ws, 0, 0, 1440, 840, 0, 0.08, 0.08, 0.10, 0);
+      rect_at(ws + MB_INST, 0, 0, 1440, 420, 0, 0.90, 0.90, 0.92, 0);
+      {
+        float *g = ws + 2 * MB_INST;
+        rect_at(g, 120, 80, 960, 560, 6, 1, 1, 1, -1);
+        g[4] = 24.0f; g[6] = 1.0f; g[7] = 2.0f; g[11] = 0.404f; g[14] = -1.0f; g[15] = 1.0f; g[21] = 4.0f;
+      }
+      mb_host_render_dirty(0, 0, 1440, 840);
+      mb_render_present(ws, 3, 0.08, 0.08, 0.10);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(lv_w > 235 && render_wins[1].cv != nil);
+
+      mb_render_trim_window();
+      CHECK(render_wins[1].cv == nil && CGSizeEqualToSize(layer1.drawableSize, CGSizeMake(1, 1)));
+      CHECK(lv_w == 0 && !ltmp && !gtex && bl_w == 0 && slots_total_bytes() == 0);
+      CHECK(!bufs[0] && !bufs[1] && !bufs[2] && !read_tex);
+      CHECK(render_wins[0].cv != nil && !CGSizeEqualToSize(layer.drawableSize, CGSizeMake(1, 1)));
+
+      // Sibling window 0 keeps rendering cleanly after shared scratch release.
+      mb_render_use(0);
+      rect_at(ws, 0, 0, 235, 840, 0, 0.16, 0.16, 0.18, 0);
+      mb_host_render_dirty(0, 0, 235, 840);
+      mb_render_present(ws, 1, 0.16, 0.16, 0.18);
+      present_drain();
+      CHECK(inflight_drain_bounded(3, 3000) == 1);
+      CHECK(render_wins[0].cv != nil && render_wins[0].cv_ok == 1);
+      printf("apple_render_sleep_test: overlay_trim_releases_oversized_shared_glass ok\n");
+    }
+
     // 14. All windows hidden (mac_app.m tell_state -> mb_render_trim, after the app was told): the glyph atlases (all
     //     their pages), the window's last frame and the next frame's room given back with the rest, the pages asked
     //     for and the glyphs not yet put in let go of (the pages' count kept), the generation moved on; trimmed again,

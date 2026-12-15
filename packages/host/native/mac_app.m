@@ -1510,6 +1510,12 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)setFrameSize:(NSSize)s {
   [super setFrameSize:s];
+  if (self.layer && !CGRectEqualToRect(self.layer.frame, self.bounds)) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.frame = self.bounds;
+    [CATransaction commit];
+  }
   [self drawWithWindow];
 }
 
@@ -6416,8 +6422,42 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   v.layer.hidden = YES;
   [CATransaction commit];
   [CATransaction flush];
+  BOOL swap_layer = [v.layer isKindOfClass:[CAMetalLayer class]] &&
+                    !CGSizeEqualToSize(((CAMetalLayer *)v.layer).drawableSize, CGSizeMake(1, 1));
   slot.visualCleared = YES;
   trim_render_window(wid);
+  if (swap_layer) {
+    // Core Animation keeps the last presented CAMetalLayer front IOSurface even after hidden=YES
+    // and drawableSize=(1,1); replacing the backing CAMetalLayer after trim drops it immediately.
+    @autoreleasepool {
+      CAMetalLayer *old = (CAMetalLayer *)v.layer;
+      BOOL was_opaque = old.opaque;
+      CGFloat scale = old.contentsScale;
+      CGFloat corner_radius = old.cornerRadius;
+      CALayerCornerCurve corner_curve = old.cornerCurve;
+      BOOL masks = old.masksToBounds;
+      CAMetalLayer *fresh = [CAMetalLayer layer];
+      fresh.frame = old.frame;
+      fresh.bounds = old.bounds;
+      fresh.contentsScale = scale > 0 ? scale : 1.0;
+      fresh.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+      int back = win_active;
+      mb_render_use(wid);
+      mb_render_init(fresh);
+      fresh.drawableSize = CGSizeMake(1, 1);
+      mb_render_use(back);
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      v.layer = fresh;
+      fresh.opaque = was_opaque;
+      fresh.cornerRadius = corner_radius;
+      fresh.cornerCurve = corner_curve;
+      fresh.masksToBounds = masks;
+      fresh.hidden = YES;
+      [CATransaction commit];
+      [CATransaction flush];
+    }
+  }
   return 1;
 }
 
