@@ -25,15 +25,15 @@ subdir = "packages/ordered_collections"
 [[package]]
 name = "png"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:png-v0.1.1"
-rev = "570b394f4f828fb05b4db8e9ae7d2a666d1e7dd8"
+ref = "tag:png-v0.1.2"
+rev = "944191f30c2484dddc83ae485f1e29927b75690c"
 subdir = "packages/png"
 
 [[package]]
 name = "thumbhash"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:thumbhash-v0.1.0"
-rev = "58c8c672a1c462129aad381c709dcc1d1a0d1a22"
+ref = "tag:thumbhash-v0.1.1"
+rev = "944191f30c2484dddc83ae485f1e29927b75690c"
 subdir = "packages/thumbhash"
 
 [[package]]
@@ -46,6 +46,6 @@ subdir = "packages/utf16"
 [[package]]
 name = "webp"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:webp-v0.2.2"
-rev = "9afcbaf6fc0a23e4319b272463a36bac6cd86eec"
+ref = "tag:webp-v0.2.3"
+rev = "944191f30c2484dddc83ae485f1e29927b75690c"
 subdir = "packages/webp"

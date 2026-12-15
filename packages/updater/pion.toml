@@ -6,5 +6,5 @@ license = "MIT"
 [dependencies]
 codec = { path = "../codec" }
 hostapi = { path = "../hostapi" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.3", subdir = "packages/crypto" }
-updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.5", subdir = "packages/updater" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.4", subdir = "packages/crypto" }
+updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.6", subdir = "packages/updater" }
