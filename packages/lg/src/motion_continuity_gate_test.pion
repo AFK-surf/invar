@@ -756,3 +756,140 @@ test "lg_motion_gate_search_dock_reopen_with_text_clips_clear_button" {
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)
 }
+
+test "lg_choice_menu_reveal_and_reversal_60fps" {
+  for low in [false, true] {
+    let open = signals::signal(false)
+    ui::set_glass_solid(Some(false))
+    ui::set_reduced_motion(Some(false))
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.fill()
+      root.box(fn(slot : view::View) {
+        slot.over(true, edges=(None, Some(if low { 348.0 } else { 24.0 }), Some(18.0), None))
+        liquid_menu_button_node(slot, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Sort" }, fn() {
+          [
+            LiquidMenuEntry::item(label="Name", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Date", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Size", on_select=fn() { () }),
+          ]
+        }, placement=.BelowEnd, chevron=true)
+      })
+    }, w=396.0, h=400.0, theme=ui_theme)
+    t.run_shown(800.0)
+    let mut prev = 0.0
+    for phase in 0..<6 {
+      t.by_hand(fn() { open.set(phase % 2 == 0) })
+      let frames = if phase == 2 { 6 } else if phase == 3 { 4 } else { 40 }
+      for i in 0..<frames {
+        t.frame(ms=1000.0 / 60.0)
+        let mut a = 0.0
+        let mut labels = 0
+        let mut arrows = 0
+        for d in t.drawn() {
+          if d.words == "Date" { a = d.alpha }
+          if d.alpha > 0.01 && d.words == "Sort" { labels += 1 }
+          if d.alpha > 0.01 && d.shapes.length() > 0 { arrows += 1 }
+        }
+        debug_assert(labels == arrows && labels <= 1, "face \{phase}/\{i}: \{labels} labels \{arrows} arrows")
+        let glasses = t.drawn_glass_cut()
+        debug_assert(glasses.length() > 0 && t.drawn_shadows().length() > 0, "missing glass or shadow")
+        // The face lens never exceeds the trigger height. The taller panel lens owns
+        // the menu opacity and clips its rows against the glass on the same frame.
+        for inst in t.drawn_order() {
+          if inst.0 == 8 && inst.4 > button_h + 0.01 {
+            let mut matched = false
+            for g in glasses {
+              if (g.0 - inst.1).abs() < 0.1 && (g.1 - inst.2).abs() < 0.1 && (g.2 - inst.3).abs() < 0.1 && (g.3 - inst.4).abs() < 0.1 { matched = true }
+            }
+            debug_assert(matched, "lens must clip at shell \{phase}/\{i}")
+            a *= inst.5
+          }
+        }
+        debug_assert((a - prev).abs() < 0.48, "jump \{phase}/\{i} \{prev} -> \{a} low=\{low}")
+        if phase == 0 && i == 5 { debug_assert(a > 0.45, "blank shell at 100 ms") }
+        if phase == 1 && i == 3 { debug_assert(a > 0.25, "content vanished at 67 ms") }
+        if phase == 0 && i == 39 {
+          debug_assert(a > 0.99 && labels == 0 && glasses.length() == 1, "the menu replaces its trigger")
+          debug_assert(if low { glasses[0].1 < 348.0 } else { (glasses[0].1 - 24.0).abs() < 1.0 }, "wrong edge")
+        }
+        if phase == 1 && i == 39 { debug_assert(a == 0.0, "not dismissed") }
+        prev = a
+      }
+    }
+    t.run_shown(800.0)
+    t.assert_idle()
+    assert_apple_ui(t, label="choice menu")
+    t.dispose()
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_choice_menu_origin_outside_and_keyboard" {
+  for mode in 0..<3 {
+    let solid = mode == 1
+    let reduced = mode == 2
+    ui::set_glass_solid(Some(solid))
+    ui::set_reduced_motion(Some(reduced))
+    let open = signals::signal(false)
+    let zh = signals::signal(true)
+    let chosen = signals::signal(-1)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.fill()
+      root.box(fn(slot : view::View) {
+        slot.over(true, edges=(None, Some(24.0), Some(16.0), None))
+        liquid_menu_button_node(slot, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "排序" }, fn() {
+          [
+            LiquidMenuEntry::check(label=if zh.get() { "名称" } else { "Name" }, checked=fn() { chosen.get() == 0 }, on_toggle=fn() { chosen.set(0) }),
+            LiquidMenuEntry::check(label="修改日期", checked=fn() { chosen.get() == 1 }, on_toggle=fn() { chosen.set(1) }),
+            LiquidMenuEntry::check(label="大小", checked=fn() { chosen.get() == 2 }, on_toggle=fn() { chosen.set(2) }),
+          ]
+        }, placement=.BelowEnd, chevron=true)
+      })
+    }, w=256.0, h=340.0, theme=ui_theme)
+    t.set_a11y(true)
+    t.run_shown(800.0)
+    let trigger = require_drawn(t, "排序", view::Role::Button)
+    let x = trigger.x + trigger.w * 0.5
+    let y = trigger.y + trigger.h * 0.5
+    t.tap(x, y)
+    t.frame(ms=16.0)
+    if solid || reduced {
+      for inst in t.drawn_order() { debug_assert(inst.0 != 8, "unexpected content lens") }
+    }
+    t.run_shown(800.0)
+    debug_assert(open.get(), "tap must show choices")
+    assert_apple_ui(t, label="choice menu open")
+    let (nx, ny) = match t.find("名称") { Some(p) => p; None => panic("missing first choice") }
+    debug_assert(nx >= 0.0 && nx <= 256.0 && ny >= 0.0 && ny <= 340.0, "offscreen menu")
+    if mode == 0 {
+      t.tap(x, y)
+      t.run_shown(800.0)
+      debug_assert(open.get() && chosen.get() == 0, "the first choice replaces the trigger")
+    }
+    t.tap(8.0, 300.0)
+    t.run_shown(800.0)
+    debug_assert(!open.get(), "outside dismiss")
+    if mode == 0 {
+      // Repeated taps at the original trigger position during the first reveal.
+      for n in [6, 4, 40] {
+        t.tap(x, y)
+        for _ in 0..<n { t.frame(ms=1000.0 / 60.0) }
+      }
+      t.tap(8.0, 300.0)
+      t.run_shown(800.0)
+      debug_assert(!open.get(), "dismiss after repeated taps")
+    }
+    zh.set(false)
+    t.key(ui::key_tab)
+    t.key(ui::key_enter)
+    t.run_shown(800.0)
+    debug_assert(open.get() && t.find("Name") is Some(_), "keyboard open with current labels")
+    t.key(ui::key_escape)
+    t.run_shown(800.0)
+    debug_assert(!open.get() && t.get(view::Role::Button, label="排序").focused, "Escape restores trigger focus")
+    t.dispose()
+  }
+  ui::set_reduced_motion(None)
+  ui::set_glass_solid(None)
+}
