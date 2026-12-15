@@ -90,6 +90,31 @@ fn EditorState::sets_shown(self : EditorState) -> Array[WordsSet] {
 }
 
 ///|
+/// The stretches of what it shows drawn as something else (Field::inlines, of the words the app holds, kept as
+/// words_inlines_fit keeps them: within them, in order, apart, each showing something), those after what is being
+/// composed moved along by it, one it is within left out (its words shown as they are while they are composed in): as
+/// sets_shown moves its stretches. None of a secret (empty_words_inlines, nothing made).
+fn EditorState::inlines_shown(self : EditorState) -> Array[WordsInline] {
+  guard !self.secret else { return empty_words_inlines }
+  guard self.inlines_fn is Some(f) else { return empty_words_inlines }
+  let inl = words_inlines_fit(f(self.text), utf16::len(self.text))
+  let ml = utf16::len(self.marked)
+  if ml == 0 || inl.is_empty() {
+    return inl
+  }
+  let at = self.caret
+  let out : Array[WordsInline] = []
+  for x in inl {
+    if x.to <= at {
+      out.push(x)
+    } else if x.from >= at {
+      out.push(WordsInline::{ ..x, from: x.from + ml, to: x.to + ml })
+    }
+  }
+  if out.is_empty() { empty_words_inlines } else { out }
+}
+
+///|
 /// What it shows: its words (with what is being composed), each a dot where they are a secret (as many UTF-16 units,
 /// so the caret's and the selection's places are the same).
 fn EditorState::shown(self : EditorState) -> String {
@@ -1857,11 +1882,11 @@ fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines :
 ///|
 /// How tall an editor's words `shown` are laid out `w` wide inside it (font_size, weight, wrap, line, trim as its
 /// node's): its measure as a leaf of the layout (layout.pion's leaf_size), and FieldLaid::size's.
-fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, style? : Int, set? : Array[WordsSet]) -> (Double, Double) {
+fn editor_words_laid(shown : String, font_size : Double, weight : Int, w : Double, wrap : Bool, line : Double, trim : Bool, style? : Int, set? : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
   let set = match set { Some(v) => v, None => [] }
 
-  let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, style=style, set=set)
+  let tl = layout_text(shown, font_size, weight, w, wrap, line=line, trim=trim, style=style, set=set, inl=inl)
   (tl.w, tl.h)
 }
 
@@ -1940,13 +1965,13 @@ pub fn FieldLaid::size(self : FieldLaid, w : Option[Double]) -> (Double, Double)
 ///|
 /// FieldLaid::size of words with stretches of them set otherwise than the rest (`set`: Field::sets, as its field
 /// shows them now) and optional face `style` (`faces_style`).
-fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int) -> (Double, Double) {
+fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int, inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
   let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line)
   let (tw, th) = editor_words_laid(self.words, z.font_size, weight_regular, match w {
     Some(w) => w
     Option::None => 1.0e9
-  }, z.wrap, z.line, self.trim, style=style, set=set)
+  }, z.wrap, z.line, self.trim, style=style, set=set, inl=inl)
   (match w {
     Some(w) => w
     Option::None => tw
@@ -1983,6 +2008,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, lin
   st.looked = Option::None
   let shown = if st.secret { st.shown() } else { st.look_shown().0 }
   let set = st.sets_shown()
+  let inl = st.inlines_shown()
   let style = st.face_style()
   FieldLaid::{
     words: shown,
@@ -1992,7 +2018,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, lin
     min_lines: laid.min_lines,
     max_lines: laid.max_lines,
     trim: laid.trim,
-  }.size_set(w, set, style=style)
+  }.size_set(w, set, style=style, inl=inl)
 }
 
 ///|
@@ -3091,6 +3117,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     written: signals::signal(0),
     sets_fn: Option::None,
     sets_sig: Option::None,
+    inlines_fn: Option::None,
     pick_wait: Option::None,
   }
 }
@@ -3188,6 +3215,21 @@ pub fn Field::new(text? : String) -> Field {
 /// Stretches in order and apart; none said, or none given of some words: all alike.
 pub fn Field::sets(self : Field, set : (String) -> Array[WordsSet]) -> Unit {
   self.st.sets_fn = Some(set)
+  match self.st.sets_sig {
+    Some(s) => s.set(s.untracked() + 1)
+    Option::None => ()
+  }
+  tree_field_redraw_st(self.st)
+}
+
+///|
+/// Stretches of its words shown as something else (WordsInline: a drawing, a mention's icon, words of their own such as
+/// "+2 ") as `f` says of the words it holds, asked as they are laid out and drawn. Only what shows changes: its words
+/// stay as they are, the caret going before or after a stretch as a whole, what is picked, copied, undone and composed
+/// of them. What `f` reads (a signal) lays the field out again as it changes. Stretches within its words, in order and
+/// apart (others left out); none of a secret; one the input method composes in shown as its words.
+pub fn Field::inlines(self : Field, f : (String) -> Array[WordsInline]) -> Unit {
+  self.st.inlines_fn = Some(f)
   match self.st.sets_sig {
     Some(s) => s.set(s.untracked() + 1)
     Option::None => ()

@@ -118,6 +118,14 @@ fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLay
       style=self.face_style(),
       set=set,
       rtl=self.rtl,
+      inl=if self.secret {
+        empty_words_inlines
+      } else {
+        match self.inlines_fn {
+          Some(f) => words_inlines_fit(f(text), utf16::len(text))
+          Option::None => empty_words_inlines
+        }
+      },
     ),
   )
 }

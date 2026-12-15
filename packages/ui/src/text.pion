@@ -90,6 +90,39 @@ struct ShapedExtra {
   // leaves out (an opening mark's empty half: space-first); empty, or shorter than the clusters: none
   trail : Array[Double]
   lead : Array[Double]
+  // what a field's inline replacements (Field::inlines) leave on it: no_shaped_inl where it has none
+  inl : ShapedInl
+}
+
+///|
+/// What a field's inline replacements (Field::inlines, shape_set) leave on its shape, a cluster's each where it has any
+/// (no_shaped_inl's empty arrays where it has none): the drawing it is (`draw`: its index in `drawings` and `strokes`,
+/// already as big as its run says; -1 for none), its own ink (`ink`: 0, the field's), and whether no line may break
+/// before it (`hold`: within one replacement, or right after one held to what follows it, WordsInline's `hold_after`).
+struct ShapedInl {
+  draw : Array[Int]
+  drawings : Array[text::InlineDrawing]
+  strokes : Array[Array[text::InlineStroke]]
+  ink : Array[Int64]
+  hold : Array[Bool]
+}
+
+///|
+/// Whether it has clusters a field's inline replacements put in its words' place (ShapedInl).
+fn Shaped::has_inl(self : Shaped) -> Bool {
+  !self.extra.inl.draw.is_empty()
+}
+
+///|
+/// Where the words cluster `c` shows end (UTF-16 offset): its start and length's, or where it is one of an inline
+/// replacement's after its first (none long), the replacement's first's (the whole of the words it shows).
+fn Shaped::end_at(self : Shaped, c : Int) -> Int {
+  let at = self.start_at(c)
+  let mut k = c
+  while k > 0 && self.len_at(k) == 0 && self.start_at(k - 1) == at {
+    k = k - 1
+  }
+  at + self.len_at(k)
 }
 
 ///|
@@ -343,6 +376,10 @@ let empty_shape_doubles : Array[Double] = []
 // invar-process-global: immutable shared empty sentinel
 let empty_words_set : Array[WordsSet] = []
 // invar-process-global: immutable shared empty sentinel
+let empty_words_inlines : Array[WordsInline] = []
+// invar-process-global: immutable shared empty sentinel (a shape's with no inline replacements: ShapedInl)
+let no_shaped_inl : ShapedInl = ShapedInl::{ draw: [], drawings: [], strokes: [], ink: [], hold: [] }
+// invar-process-global: immutable shared empty sentinel
 let empty_kept_lays : Array[KeptTextLay] = []
 // invar-process-global: immutable shared empty sentinel
 let default_shaped_extra : ShapedExtra = ShapedExtra::{
@@ -352,6 +389,7 @@ let default_shaped_extra : ShapedExtra = ShapedExtra::{
   shift: empty_shape_doubles,
   trail: empty_shape_doubles,
   lead: empty_shape_doubles,
+  inl: no_shaped_inl,
 }
 // invar-process-global: immutable shared empty sentinel (empty_shaped's, never written: it keeps no layout)
 let no_lay0s : Lay0Table = Lay0Table::{ lay0: [], tl: [], free: [] }
@@ -2459,10 +2497,19 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
     for k in 1..<n {
       brk[k] = b[if unit { k } else { starts[k] }]
     }
+    // (none within an inline replacement, nor right after one held to what follows it: ShapedInl's `hold`)
+    let hold = extra.inl.hold
+    if hold.length() == n {
+      for k in 1..<n {
+        if hold[k] {
+          brk[k] = 0
+        }
+      }
+    }
   }
   // (default_shaped_extra is every other shape's too, never written: this one's own first)
   if physical_equal(extra, default_shaped_extra) {
-    self.extra = ShapedExtra::{ pad: extra.pad, bidi: extra.bidi, brk: brk, shift: extra.shift, trail: extra.trail, lead: extra.lead }
+    self.extra = ShapedExtra::{ pad: extra.pad, bidi: extra.bidi, brk: brk, shift: extra.shift, trail: extra.trail, lead: extra.lead, inl: extra.inl }
   } else {
     extra.brk = brk
   }
@@ -2745,6 +2792,7 @@ fn shaped_make(
   trail : Array[Double],
   lead : Array[Double],
   has_nl : Bool,
+  inl~ : ShapedInl = no_shaped_inl,
 ) -> Shaped {
   let n = keys.length()
   // (`starts` and `lens` not made: each cluster one unit, the k-th at offset k; `cu` not made: and each one's unit the
@@ -2777,10 +2825,11 @@ fn shaped_make(
   brk.is_empty() &&
   shift.is_empty() &&
   trail.is_empty() &&
-  lead.is_empty() {
+  lead.is_empty() &&
+  physical_equal(inl, no_shaped_inl) {
     default_shaped_extra
   } else {
-    ShapedExtra::{ pad: pad, bidi: bd, brk: brk, shift: shift, trail: trail, lead: lead }
+    ShapedExtra::{ pad: pad, bidi: bd, brk: brk, shift: shift, trail: trail, lead: lead, inl: inl }
   }
   let flags = (if simple { shaped_simple } else { 0 }) |
   (if has_cjk { shaped_has_cjk } else { 0 }) |
@@ -4345,10 +4394,105 @@ pub struct WordsSet {
 }
 
 ///|
+/// A stretch of a field's words shown as something else (Field::inlines): from `from` to `to` of what it shows (UTF-16
+/// offsets) drawn as `runs` (each a drawing, text::InlineDrawing, or words of their own: their `scale`, `weight`,
+/// `italic`, `mono`/`code` and `color`, 0 the field's ink) in their place, its words themselves left as they are (its
+/// caret, what is picked, copied, undone and composed all still of them); `hold_after`: kept on one line with what
+/// follows it (a mention's mark with its name).
+
+#derive(Eq)
+pub struct WordsInline {
+  pub from : Int
+  pub to : Int
+  pub runs : Array[text::Run]
+  pub hold_after : Bool
+}
+
+///|
+/// Whether run `r` of an inline replacement shows anything: a drawing, or words.
+fn inline_run_shows(r : text::Run) -> Bool {
+  r.drawing is Some(_) || utf16::len(r.text) > 0
+}
+
+///|
+/// `inl` as words `n` long can show them: each stretch within them, not empty, showing something (inline_run_shows), in
+/// order and apart (one starting before the one before it ends left out); `inl` itself where it is so already.
+fn words_inlines_fit(inl : Array[WordsInline], n : Int) -> Array[WordsInline] {
+  if inl.is_empty() {
+    return empty_words_inlines
+  }
+  let mut ok = true
+  let mut end = 0
+  for x in inl {
+    if x.from < end || x.to <= x.from || x.to > n || !collections::arr_any(x.runs, inline_run_shows) {
+      ok = false
+      break
+    }
+    end = x.to
+  }
+  if ok {
+    return inl
+  }
+  let kept : Array[WordsInline] = []
+  for x in inl {
+    if x.from >= 0 && x.to > x.from && x.to <= n && collections::arr_any(x.runs, inline_run_shows) {
+      // (in order of their starts, the later of two starting together after it)
+      let mut at = kept.length()
+      while at > 0 && kept[at - 1].from > x.from {
+        at = at - 1
+      }
+      kept.insert(at, x)
+    }
+  }
+  let out : Array[WordsInline] = []
+  let mut end = 0
+  for x in kept {
+    if x.from >= end {
+      out.push(x)
+      end = x.to
+    }
+  }
+  if out.is_empty() { empty_words_inlines } else { out }
+}
+
+///|
+/// `inl` as it is now, none of its arrays (its runs', their drawings' and strokes') shared with what gave it: what is
+/// kept to be compared with what is asked later (SetShaped, a field's measure), unchanged as the asker changes its own
+/// in place. None: empty_words_inlines, nothing made.
+fn words_inlines_kept(inl : Array[WordsInline]) -> Array[WordsInline] {
+  if inl.is_empty() {
+    return empty_words_inlines
+  }
+  collections::arr_map(inl, fn(x) {
+    WordsInline::{
+      ..x,
+      runs: collections::arr_map(x.runs, fn(r) {
+        text::Run::{
+          ..r,
+          drawing: match r.drawing {
+            Some(d) =>
+            Some(text::InlineDrawing::{
+              ..d,
+              paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(q) { (q.0.copy(), q.1) }) }),
+              words: d.words.copy(),
+            })
+            Option::None => Option::None
+          },
+          drawing_strokes: collections::arr_map(r.drawing_strokes, fn(sk) {
+            text::InlineStroke::{ ..sk, outlines: collections::arr_map(sk.outlines, fn(q) { (q.0.copy(), q.1) }) }
+          }),
+        }
+      }),
+    }
+  })
+}
+
+///|
 /// A text shaped in stretches (shape_set), kept as shaped while it is asked for the same way.
 struct SetShaped {
   text : String
   set : Array[WordsSet]
+  inl : Array[WordsInline]
   size : Double
   weight : Int
   style : Int
@@ -4368,9 +4512,15 @@ struct SetShaped {
 /// `shape` shapes it: each stretch shaped by itself in its font and put where it stands, as `shape` puts a companion
 /// face's (its clusters, advances and glyphs; line breaks worked out of the whole text on demand). Words written right
 /// to left are shaped whole, in the field's font alone: their order is the whole text's.
-fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet]) -> Shaped {
+///
+/// `inl` (words_inlines_fit's: in order, apart, within it): stretches drawn as runs of their own in their words' place
+/// (Field::inlines), each run's clusters starting where the stretch does, its first as long as the stretch and the
+/// rest none long (so a caret before it is before its first and one after it after its last); a drawing a cluster of
+/// key -2 as wide as it is (ShapedInl's `draw`), words shaped in their own size, weight and style; no line broken
+/// within one (nor right after one held to what follows: ShapedInl's `hold`).
+fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> Shaped {
   for i, k in set_shapes.v {
-    if k.text == text && k.size == size && k.weight == weight && k.style == style && k.set == set {
+    if k.text == text && k.size == size && k.weight == weight && k.style == style && k.set == set && k.inl == inl {
       if i + 1 < set_shapes.v.length() {
         collections::arr_remove(set_shapes.v, i)
         set_shapes.v.push(k)
@@ -4394,10 +4544,10 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     pieces.push((a, b, if s.weight == 0 { weight } else { s.weight }, style | s.style))
     at = b
   }
-  // (all in the field's font: shaped as it is, unless a stretch leads its line: then a shape of this text's and
-  // these stretches' own, whose layout kept on it is no other text's)
+  // (all in the field's font: shaped as it is, unless a stretch leads its line or shows as something else: then a
+  // shape of this text's and these stretches' own, whose layout kept on it is no other text's)
   if pieces.is_empty() {
-    if !collections::arr_any(set, fn(s) { s.leads }) {
+    if inl.is_empty() && !collections::arr_any(set, fn(s) { s.leads }) {
       return shape(text, size, weight, style=style)
     }
     pieces.push((0, n, weight, style))
@@ -4417,15 +4567,26 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   let shift : Array[Double] = []
   let trail : Array[Double] = []
   let lead : Array[Double] = []
-  for p in pieces {
-    let (a, b, w, st) = p
-    let s = shape(utf16::substr(text, start=a, end=b), size, w, style=st)
-    if s.bidi() is Some(_) {
-      return shape(text, size, weight, style=style)
+  // (each cluster's ShapedInl, made only where some stretch shows as something else)
+  let has_inl = !inl.is_empty()
+  let inl_draw : Array[Int] = []
+  let inl_ink : Array[Int64] = []
+  let inl_hold : Array[Bool] = []
+  let drawings : Array[text::InlineDrawing] = []
+  let strokes : Array[Array[text::InlineStroke]] = []
+  // (the next cluster held to the replacement before it: no line broken before it)
+  let mut held = false
+  // (shape `s`'s clusters put in, each from `a` on where `at_inl` is -1, else each at `at_inl` and none long, in
+  // `ink`, after the replacement's first, `first`; whether it reads right to left)
+  let put = fn(s : Shaped, a : Int, at_inl : Int, first : Int, ink : Int64) -> Bool {
+    if s.bidi() is Some(_) && at_inl < 0 {
+      return true
     }
     simple = simple && s.simple()
     has_cjk = has_cjk || s.has_cjk()
-    has_nl = has_nl || s.has_nl()
+    if at_inl < 0 {
+      has_nl = has_nl || s.has_nl()
+    }
     if !s.extra.shift.is_empty() {
       while shift.length() < starts.length() {
         shift.push(0.0)
@@ -4443,18 +4604,112 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       }
     }
     for k in 0..<s.count() {
-      starts.push(s.start_at(k) + a)
-      lens.push(s.len_at(k))
+      if at_inl < 0 {
+        starts.push(s.start_at(k) + a)
+        lens.push(s.len_at(k))
+        cu.push(s.cu_at(k))
+      } else {
+        starts.push(at_inl)
+        lens.push(0)
+        // (a line terminator in what it shows ends no line: the field's words have none there)
+        cu.push(if is_nl(s.cu_at(k)) { 0xFFFC } else { s.cu_at(k) })
+      }
       adv.push(s.adv[k])
       keys.push(s.keys[k])
-      cu.push(s.cu_at(k))
+      if has_inl {
+        inl_draw.push(-1)
+        inl_ink.push(ink)
+        inl_hold.push(held || (at_inl >= 0 && starts.length() - 1 > first))
+        held = false
+      }
+    }
+    false
+  }
+  let mut ii = 0
+  // (where the words shown as something else so far end)
+  let mut covered = 0
+  for p in pieces {
+    let (a, b, w, st) = p
+    let mut x = imax(a, covered)
+    while x < b {
+      while ii < inl.length() && inl[ii].to <= x {
+        ii = ii + 1
+      }
+      let next_from = if ii < inl.length() { imax(inl[ii].from, x) } else { n }
+      if next_from > x {
+        let e = imin(next_from, b)
+        if put(shape(utf16::substr(text, start=x, end=e), size, w, style=st), x, -1, -1, 0L) {
+          return shape(text, size, weight, style=style)
+        }
+        x = e
+        continue
+      }
+      let it = inl[ii]
+      ii = ii + 1
+      // (one showing nothing: its words as they are)
+      if !collections::arr_any(it.runs, inline_run_shows) {
+        continue
+      }
+      let first = starts.length()
+      for run in it.runs {
+        let rsize = size * (if run.scale > 0.0 && run.scale < 1.0e3 { run.scale } else { 1.0 })
+        match run.drawing {
+          Some(d) => {
+            let dw = if d.width > 0.0 && d.width < 1.0e6 { d.width * rsize } else { 0.0 }
+            starts.push(it.from)
+            lens.push(0)
+            adv.push(dw)
+            keys.push(-2)
+            cu.push(0xFFFC)
+            inl_draw.push(drawings.length())
+            inl_ink.push(run.color)
+            inl_hold.push(held || starts.length() - 1 > first)
+            held = false
+            drawings.push(text::InlineDrawing::{
+              width: dw,
+              height: d.height * rsize,
+              baseline: d.baseline * rsize,
+              paths: collections::arr_map(d.paths, fn(path) { collections::arr_map(path, fn(q) { (collections::arr_map(q.0, fn(v) { v * rsize }), q.1) }) }),
+              words: collections::arr_map(d.words, fn(wd) { (wd.0, wd.1 * rsize, wd.2 * rsize, wd.3 * rsize) }),
+            })
+            let scaled : Array[text::InlineStroke] = []
+            for sk in run.drawing_strokes {
+              if sk.width > 0.0 && sk.width < 1.0e6 && !sk.outlines.is_empty() {
+                scaled.push(text::InlineStroke::{
+                  outlines: collections::arr_map(sk.outlines, fn(q) { (collections::arr_map(q.0, fn(v) { v * rsize }), q.1) }),
+                  width: sk.width * rsize,
+                  color: sk.color,
+                })
+              }
+            }
+            strokes.push(scaled)
+          }
+          Option::None =>
+          if utf16::len(run.text) > 0 {
+            let rw = if run.weight > 0 { run.weight } else { w }
+            put(shape(run.text, rsize, rw, style=st | run_style(run)), 0, it.from, first, run.color) |> ignore
+          }
+        }
+      }
+      if starts.length() > first {
+        // (its first cluster as long as the words it shows as something else: a caret after it is after them)
+        lens[first] = it.to - it.from
+      }
+      held = it.hold_after
+      covered = it.to
+      x = imin(it.to, b)
     }
   }
-  let shaped = shaped_make(text, starts, lens, adv, keys, cu, empty_shape_ints, n, Option::None, simple, 0.0, has_cjk, shift, trail, lead, has_nl)
+  let sinl = if has_inl {
+    ShapedInl::{ draw: inl_draw, drawings: drawings, strokes: strokes, ink: inl_ink, hold: inl_hold }
+  } else {
+    no_shaped_inl
+  }
+  let shaped = shaped_make(text, starts, lens, adv, keys, cu, empty_shape_ints, n, Option::None, simple, 0.0, has_cjk, shift, trail, lead, has_nl, inl=sinl)
   if set_shapes.v.length() >= set_shapes_most {
     collections::arr_remove(set_shapes.v, 0).shaped.clear_lays()
   }
-  set_shapes.v.push(SetShaped::{ text: text, set: set, size: size, weight: weight, style: style, shaped: shaped })
+  set_shapes.v.push(SetShaped::{ text: text, set: set, inl: words_inlines_kept(inl), size: size, weight: weight, style: style, shaped: shaped })
   shaped
 }
 
@@ -4567,6 +4822,7 @@ fn break_text_lines(
       last_break = i
     }
     let a = s.adv[i]
+    let mut brk_at = -1
     if wrap && x + a - sparse_at(s.extra.trail, i) > max_w + 0.01 && i > ls && c != 32 {
       if s.extra.brk.is_empty() {
         let brk = s.breaks(text)
@@ -4579,11 +4835,30 @@ fn break_text_lines(
           j = j - 1
         }
       }
-      let brk_at = if last_break > ls {
+      brk_at = if last_break > ls {
         last_break
       } else {
         text::emergency_break_at(text, s.starts_all(), ls, i)
       }
+      // (never within an inline replacement nor right after one held to what follows it: before the nearest cluster
+      // where one may be, else none here, the cluster set over the line's end until one may)
+      let hold = s.extra.inl.hold
+      if brk_at < hold.length() && hold[brk_at] {
+        let mut j = brk_at - 1
+        while j > ls && hold[j] {
+          j = j - 1
+        }
+        // (none before it on the line: the nearest before the cluster over the line's end, a long word cut there)
+        if j <= ls {
+          j = i
+          while j > ls && hold[j] {
+            j = j - 1
+          }
+        }
+        brk_at = j
+      }
+    }
+    if brk_at > ls {
       if collect {
         finish_text_line(s, n, xs, leads, max_w, wrap, line_start, line_end, line_w, ls, brk_at, true)
       }
@@ -4636,12 +4911,14 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 ///|
 /// `rtl`: read as a paragraph right to left (View::dir), for words of one set of faces; words in sets of their own
 /// (`set`: a document's or an editor's, shape_set) are read left to right, their levels their own.
-fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false) -> TextLayout {
+fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false, inl~ : Array[WordsInline] = empty_words_inlines) -> TextLayout {
 
-  let s = if set.is_empty() {
+  // (`inl`: stretches shown as something else, words_inlines_fit's, shape_set)
+  let plain = set.is_empty() && inl.is_empty()
+  let s = if plain {
     shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override, rtl=rtl)
   } else {
-    shape_set(text, size, weight, style, set)
+    shape_set(text, size, weight, style, set, inl=inl)
   }
   // greedy wrapping gives the same lines in any width from the widest
   // line up to the one they were made in (as Node::text_layout)
@@ -4654,7 +4931,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
       let e = c.lay0[id]
       if e.line == line && (e.flags & 3L) == want &&
       (!wrap || max_w == e.max_w ||
-        (set.is_empty() && !(e.w > max_w + 0.01) && !(max_w > e.max_w))) {
+        (plain && !(e.w > max_w + 0.01) && !(max_w > e.max_w))) {
         let tl = c.tl[id]
         if measuring_origin_known.v && paint_phase.v != 1 {
           // (lay0_ahead's, with what is read already)
@@ -4679,7 +4956,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
         let kept = more[i]
         if kept.line == line && (kept.flags & 3L) == want &&
         (!wrap || max_w == kept.max_w ||
-          (set.is_empty() && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
+          (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
           s.lay_touch(i + 1)
           if measuring_origin_known.v && paint_phase.v != 1 {
             lay0_ahead(s.lay0s, s.keys, s.lay0_id, kept.lay, s.lay0s.lay0[s.lay0_id])
@@ -4941,6 +5218,29 @@ fn TextLayout::offset_at(self : TextLayout, x : Double, y : Double) -> Int {
   let lv = self.lines.lv
   if lv.length() > 0 {
     return bidi_offset_at(s.starts_all(), s.lens_all(), s.adv, self.xs_raw, lv, s.cu_all(), a, b, x)
+  }
+  // (a field's inline replacement one cell, its clusters together: before it on its left half, after it on its
+  // right, ShapedInl)
+  if s.has_inl() {
+    let xs = self.xs_all()
+    let mut c = a
+    while c < b {
+      if is_nl(s.cu_at(c)) {
+        return s.start_at(c)
+      }
+      let at = s.start_at(c)
+      let mut e = c + 1
+      let mut w = self.adv_at(c)
+      while e < b && s.start_at(e) == at {
+        w = w + self.adv_at(e)
+        e = e + 1
+      }
+      if x < xs[c] + w / 2.0 {
+        return at
+      }
+      c = e
+    }
+    return if b >= s.count() { s.len } else { s.start_at(b) }
   }
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let xs = self.xs_raw

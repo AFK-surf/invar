@@ -448,9 +448,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           st.sets_shown(),
           st.face_style(),
           face_rev,
+          // (kept as they are now: the next measure's compared with them, Live::By, though what gave them changes them)
+          words_inlines_kept(st.inlines_shown()),
         )
       }),
-      fn(k, w) { k.0.size_set(w, k.2, style=k.3) },
+      fn(k, w) { k.0.size_set(w, k.2, style=k.3, inl=k.5) },
     )
     .focusable(view::Live::Is(true), keys=0)
     .ink(view::Live::By(fn() {
@@ -1935,6 +1937,7 @@ fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Doub
   !st.sel_handles &&
   st.scroll == 0.0 &&
   st.scroll_x == 0.0 &&
+  st.inlines_fn is Option::None &&
   tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
   let raw_line = (tf.line)()

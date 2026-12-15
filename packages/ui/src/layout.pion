@@ -1428,7 +1428,7 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[Word
   st.rtl = fb.rtl
   st.center_w = iw
   let sets = st.sets_shown()
-  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets, rtl=fb.rtl)
+  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets, rtl=fb.rtl, inl=st.inlines_shown())
   st.tl = Some(tl)
   field_room_said(st, fb, iw)
   // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
