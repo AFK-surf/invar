@@ -236,6 +236,17 @@ static int test_ticks;
 }
 @end
 
+// A layer that counts its displays: one left dirty under a host's views shows whether a call laid out, displayed and
+// committed the window's layer tree at once ([CATransaction flush]) or left it to the run loop's own commit.
+@interface MBDisplayCountLayer : CALayer
+@property(nonatomic) int displays;
+@end
+@implementation MBDisplayCountLayer
+- (void)display {
+  self.displays++;
+}
+@end
+
 // Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
   int32_t n = size > 0 ? size : 0;
@@ -4141,6 +4152,33 @@ static void test_mac_embed_prepresent(void) {
     CHECK(NSEqualRects(NSRectFromCGRect(fresh_ml.frame), v.bounds));
     [v setFrameSize:prev_sz];
     CHECK(mb_embed_present_now_ex(wid, 0) == 1 && !fresh_ml.hidden && !slot.visualCleared);
+  }
+  // 6d. a clear flushes nothing: a host clears its surface as it tears its views and window down, and a flush there
+  // would lay out, display and commit that half-torn window's whole layer tree at once. A layer left dirty under the
+  // host's view is not displayed by the clear (its drawn layer still swapped and hidden), only by a commit of its own
+  // (the probe's control: a flush displays it).
+  {
+    CALayer *host_layer = box.layer ?: v.layer.superlayer;
+    CHECK(host_layer != nil);
+    MBDisplayCountLayer *probe = [MBDisplayCountLayer layer];
+    probe.frame = CGRectMake(0, 0, 10, 10);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [host_layer addSublayer:probe];
+    [CATransaction commit];
+    [CATransaction flush];
+    probe.displays = 0;
+    [probe setNeedsDisplay];
+    CHECK(probe.needsDisplay && probe.displays == 0);
+    CAMetalLayer *drawn_ml = (CAMetalLayer *)v.layer;
+    drawn_ml.drawableSize = CGSizeMake(600, 400);
+    CHECK(mb_embed_clear_visual(wid) == 1);
+    CHECK(probe.displays == 0 && probe.needsDisplay);
+    CHECK(v.layer != drawn_ml && v.layer.hidden && slot.visualCleared);
+    [CATransaction flush];
+    CHECK(probe.displays == 1);
+    [probe removeFromSuperlayer];
+    CHECK(mb_embed_present_now_ex(wid, 0) == 1 && !v.layer.hidden && !slot.visualCleared);
   }
 
   // 7. inside the app's frame: a present and a clear refused, a bounds set taken; the outer present's own result kept
