@@ -77,3 +77,46 @@ test "ui: Host::noop default rn_scroll_shift fails open to whole-frame rn_dirty"
   let (x, y, w, hh) = dirty_log[0]
   debug_assert(x == 0.0 && y == 0.0 && w < 0.0 && hh < 0.0, "fail-open must request whole-frame redraw")
 }
+
+test "ui: a column painted anew as it scrolls says why when assert_scroll_shift fails" {
+  for fades in [true, false] {
+    let scroll = view::Scroll::new()
+    let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(false)
+    set_view_app(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL).box(fn(panel : view::View) {
+        panel.width(320.0).height(480.0).shrink(0.0).clips(true)
+        panel.scrolls(scroll, fades=fades, fn(held : view::View) {
+          held.as_col().gap(8.0).pad(12.0)
+          for _ in 0..<40 {
+            held.box(fn(row : view::View) { row.width(296.0).height(44.0).shrink(0.0).ground(0xE8EEF5FFL) })
+          }
+        })
+      })
+    })
+    t.draw()
+    scroll.put(10.0)
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let shifts = t.scroll_shift_count(fn() {
+      scroll.put(30.0)
+      t.frame_at(48.0)
+    })
+    let blocks = t.scroll_shift_blocks()
+    t.dispose()
+    if fades {
+      // (its ends faded by default: painted anew, and said so)
+      debug_assert(shifts == 0, "a faded Scroll::new column is painted anew: \{shifts} shifts")
+      debug_assert(
+        blocks.length() == 1 && blocks[0].contains("edge fade"),
+        "the fade said as why it is painted anew: \{blocks.join(" | ")}",
+      )
+    } else {
+      // (fades=false: moved by the host as a list is, nothing to say)
+      debug_assert(shifts == 1, "an unfaded Scroll::new column is moved by the host: \{shifts} shifts")
+      debug_assert(blocks.length() == 0, "nothing said where it is moved: \{blocks.join(" | ")}")
+    }
+  }
+}

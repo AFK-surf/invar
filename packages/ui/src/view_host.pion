@@ -1198,6 +1198,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let start_epoch = ui_ctx_epoch.v
   // the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
   view_skip_forget()
+  flat_why_on.v = false
+  flat_why.clear()
   let old_tree = window_zero_tree.v
   window_zero_tree_set(None)
   view_hits_seen.v = 0
@@ -3237,6 +3239,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (read: told as the tree has something to do, this paint is done again; told as the frame was built, brought first:
   // what the frame took is what it paints)
   view_due.v.get()
+  clip_off_forget()
   view_due_at.v = ""
   // (what waited for the old views to be built done by now, whatever this frame built: Tree::old_views_settled)
   tree.old_views_settled()
@@ -3440,11 +3443,55 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     c.bones == 0L &&
     !c.hosted &&
     clip_ok &&
-    tree.scale_own(c.id) == 1.0
+    tree.scale_own(c.id) == 1.0 &&
+    // (its clip wholly off the window (a page slid off before its push brings it in): nothing of it drawn as one, each
+    // row culled where it is, as the cull leaves out what lies off the window; drawn whole once any of it shows)
+    !((st.rare_open & rm_window_cull_block) == 0 && clip_off_window(k, self.width, self.height))
     if whole {
       st.grouping = Some(c.id)
       false
     } else {
+      if flat_why_on.v && dr.mode == 0 && !shooting.v && !tree.is_thumb(c.id) {
+        let why : Array[String] = []
+        if !ridings.is_empty() || list_riding.v is Some(_) || st.grouping is Some(_) {
+          why.push("inside a row or a list already drawn whole")
+        }
+        if (st.rare_open & rm_fading) != 0 {
+          why.push(
+            "under an edge fade (Scroll::new fades its column's ends unless fades=false; a page's column is Scroll::list)",
+          )
+        }
+        if (st.rare_open & (rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) != 0 {
+          why.push("under a stretch, unveil, raise, blur or particles")
+        }
+        if paint_walk_raise_holds(tree, raised, c.id) || tree.is_section_sticky_scroll(c.id) {
+          why.push("holds a raised block or a sticky section")
+        }
+        if paint_walk_unsteady(self, tree, sticks, reveals, c.id) {
+          why.push("holds what sticks or reveals as it scrolls")
+        }
+        if !groups_on() || c.hosted {
+          why.push("host groups off or hosted")
+        }
+        if c.bones != 0L {
+          why.push("shows bones")
+        }
+        if !clip_ok {
+          why.push("clip not square (a second clip, one apart, or cut out of)")
+        }
+        if tree.scale_own(c.id) != 1.0 {
+          why.push("drawn scaled")
+        }
+        if (st.rare_open & rm_window_cull_block) == 0 && clip_off_window(k, self.width, self.height) {
+          why.push("its clip empty or off the window")
+        }
+        if why.length() > 0 {
+          let line = "column \{c.id.at} painted anew as it scrolls: " + why.join("; ")
+          if !flat_why.contains(line) {
+            flat_why.push(line)
+          }
+        }
+      }
       let by = tree.scroll_off_by(c.id)
       offsets_flat.push(by)
       // (its column going on by itself: painted anew each frame till that ends, as it is drawn moved so)
@@ -3825,7 +3872,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       lifting_flights.push(cid)
       st.rare_open = st.rare_open | rm_lifting
     }
+    // (in a clip wholly off the window, where nothing it is drawn in is moved after it is drawn (a page slid off before
+    // its push brings it in): neither kept as a row nor drawn, the cull leaving it out below; never within what is drawn
+    // to be kept and moved, a list drawn whole as one, or what is lifted or raised, the node's own lift and section clip taken first. zz_offscreen_list_group_test.pion)
+    // (the clip asked first, once for all it holds: clip_top_off_window; the node's own box only where that clip is empty)
+    let off_window = node_off_window(x, y, cw * s, ch * s, self.width, self.height) &&
+    view_cull_enabled.v &&
+    ridings.is_empty() &&
+    list_riding.v is Option::None &&
+    st.grouping is Option::None &&
+    (st.rare_open & rm_window_cull_block) == 0 &&
+    !shooting.v &&
+    revealing is Option::None
     if (st.rare_open & rm_ride_block) == 0 &&
+    !off_window &&
     clip_out_top() < 0 &&
     (!has_clip_outs || tree.clip_out_of(cid) is Option::None) &&
     lens_open.is_empty() &&
@@ -4313,7 +4373,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else if view_cull_enabled.v && !cycle_mark &&
     // when adding effects before this cull, keep skip_at eligibility in sync.
     // cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
-    view_box_outside_clip_at(p, x, y, s, k) &&
+    (
+      view_box_outside_clip_at(p, x, y, s, k) ||
+      // (asked again of the clip it is drawn in now: its own lift, scrim or root stack may have opened since
+      // off_window was found, letting it out of that clip or raising it over the window)
+      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(x, y, cw * s, ch * s, self.width, self.height))
+    ) &&
     (st.rare_open & rm_cull_block) == 0 &&
     lens_open.is_empty() &&
     turn == 0.0 &&
@@ -4342,7 +4407,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
-      // only prefetch culled images within adaptive near-clip margin of the active clip.
+      // only prefetch culled images within adaptive near-clip margin of the active clip. (Kept for a page wholly off the
+      // window too, as are its words shaped ahead above: a page slid off is one a push is about to bring in, its
+      // pictures and glyphs wanted in the frames that follow.)
       if has_image && bones == 0L && view_near_clip(x, y, cw * s, ch * s, k, s) {
         self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false)
       }
@@ -11765,7 +11832,9 @@ fn island_clips(f : () -> Unit) -> Unit {
   }
   clip_window.push(true)
   clip_apart.push(false)
+  clip_off_forget()
   f()
+  clip_off_forget()
   clip_stack.clear()
   clip_stack.extend(stack)
   clip_window.clear()

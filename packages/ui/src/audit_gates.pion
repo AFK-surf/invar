@@ -934,13 +934,24 @@ pub fn Tester::assert_scroll_glass(
 /// `render_scroll_shift` fast-path blits were emitted.
 pub fn Tester::scroll_shift_count(self : Tester, action : () -> Unit) -> Int {
   self.fake.clear_scroll_shifts()
+  flat_why.clear()
+  flat_why_on.v = true
   action()
+  flat_why_on.v = false
   self.fake.scroll_shifts().length()
 }
 
+/// Why each column scrolled by its offset that the frames of the last `scroll_shift_count` / `assert_scroll_shift`
+/// drew was painted anew rather than moved by the host (one line per column, scrolled in them or not; bars' thumbs
+/// left out: an edge fade, a non-square clip, a scale, a clip off the window, ...).
+pub fn Tester::scroll_shift_blocks(self : Tester) -> Array[String] {
+  let _ = self
+  flat_why.copy()
+}
+
 /// Assert that `action` emits at least one `render_scroll_shift` fast-path blit rather than
-/// falling back to a full-frame repaint. On failure, appends `scroll_faults()` and
-/// `scroll_glass_faults()` diagnostics.
+/// falling back to a full-frame repaint. On failure, appends why each column was painted anew
+/// (`scroll_shift_blocks()`), `scroll_faults()` and `scroll_glass_faults()` diagnostics.
 pub fn Tester::assert_scroll_shift(
   self : Tester,
   action : () -> Unit,
@@ -952,6 +963,9 @@ pub fn Tester::assert_scroll_shift(
       "assert_scroll_shift failed in \{label}: expected >= 1 render_scroll_shift, got 0 (degraded to full repaint)"
     } else {
       "assert_scroll_shift failed: expected >= 1 render_scroll_shift, got 0 (degraded to full repaint)"
+    }
+    for f in self.scroll_shift_blocks() {
+      msg = "\{msg}\n  - \{f}"
     }
     for f in self.scroll_faults() {
       msg = "\{msg}\n  - \{f}"

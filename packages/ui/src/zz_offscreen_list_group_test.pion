@@ -1,0 +1,115 @@
+// A page slid wholly off the window (a pushed page's first frames, before its slide brings it in) draws nothing of
+// what it holds: no row of its list drawn whole as one (Scroll::list), none of a plain column's (Scroll::new), no glyph
+// asked of the host. Once it is in, it is drawn as before, its list drawn whole as one and moved by the host as it
+// scrolls.
+
+import "signals"
+import "utf16"
+import "view"
+
+fn olg_build(root : view::View, scroll : view::Scroll, off : signals::Signal[Double]) -> Unit {
+  root.fill().ground(0xFFFFFFFFL).box(fn(page : view::View) {
+    page.fill().clips(true).shift(fn() { (off.get(), 0.0) })
+    page.scrolls(scroll, fn(held : view::View) {
+      held.as_col()
+      for i in 0..<40 {
+        held.box(fn(row : view::View) {
+          row.height(44.0).shrink(0.0).words("Row number \{i} of the page")
+        })
+      }
+    })
+  })
+}
+
+fn olg_glyphs(t : Tester) -> Int {
+  t.drawn_glyphs().length()
+}
+
+test "ui: a page's list on a page slid wholly off the window draws none of its rows" {
+  // (looks: each frame also drawn whole after it and the two compared, the cull leaving out nothing seen; host shifts
+  // counted with it off, as the whole draw after each frame takes their place)
+  for case in [(true, false), (false, false), (true, true), (false, true)] {
+    let (list, looks) = case
+    let scroll = if list { view::Scroll::list() } else { view::Scroll::new() }
+    let off = signals::signal(1.2)
+    let t = Tester::new(fn(_) { () }, platform=1, w=393.0, h=852.0, scale=3.0, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(looks)
+    set_view_app(fn(root : view::View) { olg_build(root, scroll, off) })
+    t.draw()
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let off_glyphs = olg_glyphs(t)
+    let off_insts = t.instances()
+    // (a sliver of it in (0.99 of the window's width off): drawn, never culled as off)
+    off.set(0.99)
+    t.frame_at(48.0)
+    let edge_glyphs = olg_glyphs(t)
+    off.set(0.0)
+    t.frame_at(64.0)
+    t.frame_at(80.0)
+    let on_glyphs = olg_glyphs(t)
+    // (in: its list moved by the host as it scrolls, as a list on a page that never was off)
+    t.fake.clear_scroll_shifts()
+    scroll.put(30.0)
+    t.frame_at(96.0)
+    let shifts = t.fake.scroll_shifts().length()
+    // (slid off the other way once drawn whole and moved, then back: nothing drawn while off, moved again once in)
+    off.set(-1.2)
+    t.frame_at(112.0)
+    t.frame_at(128.0)
+    let gone_glyphs = olg_glyphs(t)
+    let gone_insts = t.instances()
+    // (scrolled while off: not moved by the host, and assert_scroll_shift's reasons say why)
+    let gone_shifts = t.scroll_shift_count(fn() {
+      scroll.put(45.0)
+      t.frame_at(136.0)
+    })
+    let mut gone_why = false
+    for line in t.scroll_shift_blocks() {
+      if utf16::find(line, "off the window") is Some(_) { gone_why = true }
+    }
+    off.set(0.0)
+    t.frame_at(144.0)
+    t.frame_at(160.0)
+    let back_glyphs = olg_glyphs(t)
+    t.fake.clear_scroll_shifts()
+    scroll.put(60.0)
+    t.frame_at(176.0)
+    let back_shifts = t.fake.scroll_shifts().length()
+    t.dispose()
+    debug_assert(on_glyphs > 0, "drawn once slid in (list=\{list}, looks=\{looks}): \{on_glyphs} glyphs")
+    debug_assert(off_glyphs == 0 && off_insts <= 1, "nothing drawn while the page is off the window but the window's ground (list=\{list}, looks=\{looks}): \{off_glyphs} glyphs, \{off_insts} instances; \{on_glyphs} glyphs once in")
+    debug_assert(edge_glyphs > 0, "a sliver in is drawn (list=\{list}, looks=\{looks}): \{edge_glyphs} glyphs")
+    debug_assert(gone_glyphs == 0 && gone_insts <= 1, "nothing drawn once slid off again (list=\{list}, looks=\{looks}): \{gone_glyphs} glyphs, \{gone_insts} instances")
+    debug_assert(back_glyphs > 0, "drawn once back (list=\{list}, looks=\{looks}): \{back_glyphs} glyphs")
+    if list && !looks {
+      debug_assert(gone_shifts == 0 && gone_why, "scrolled while off: \{gone_shifts} shifts, its reason told: \{gone_why}")
+      debug_assert(shifts == 1 && back_shifts == 1, "its list moved by the host once in and once back: \{shifts}, \{back_shifts} shifts")
+    }
+  }
+}
+
+// A box clipped to nothing yet (a picture's box of no size on its first frames, the picture standing a little out of it
+// as it grows in from its middle) is no page off the window: the window's own clip cuts it to the empty clip as it cuts
+// a page slid off to the left, but what it holds, in the window, is looked at and its picture asked for as before.
+test "ui: a picture standing out of a box of no size yet is asked for as before" {
+  let size = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(b : view::View) {
+      b.width(fn() { Some(size.get()) }).height(fn() { Some(size.get()) }).clips(true)
+      b.box(fn(p : view::View) {
+        p.over(true, edges=(Some(-4.0), Some(-4.0), Option::None, Option::None)).width(248.0).height(168.0).image(Some(("olg/grown.png", "", 0)))
+      })
+    })
+  }, w=393.0, h=852.0, scale=1.0, time=0.0)
+  t.add_image("olg/grown.png", 480, 320)
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let asked = t.image_loads().length()
+  t.dispose()
+  debug_assert(asked == 1, "asked for while its box is of no size: \{asked} loads")
+}

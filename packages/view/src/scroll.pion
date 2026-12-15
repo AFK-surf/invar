@@ -172,7 +172,9 @@ pub fn Scroll::serial(self : Scroll) -> Int {
 ///|
 /// A column's scroll, at its top: as a page's list on the platform it is on (scroll_list.pion), with platform inertia,
 /// overscroll/rubber-band feel, and `grew_above` support, without registering a top-level `rows_list` pixel grid so
-/// nested scrolls work safely.
+/// nested scrolls work safely. Its ends fade (View::scrolls' `fades`), which keeps what it holds painted anew as it
+/// scrolls rather than moved by the host: a box within a page (a panel, a menu, a card). A page's column is
+/// `Scroll::list`, or `fades=false` (ui's Tester::assert_scroll_shift says why a column is painted anew).
 pub fn Scroll::new() -> Scroll {
   Scroll::made(true, rows_list=false)
 }
