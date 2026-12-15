@@ -2307,8 +2307,9 @@ static NSCursor *cursor_of(int kind) {
                 (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
                 (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
   // AppKit handles window cycling after key equivalents, even without a menu bar.
+  // The physical grave key (50) can produce < and > on ISO layouts.
   BOOL cycle = !remoteKeys && (m == cmd || m == (cmd | NSEventModifierFlagShift)) &&
-               ([c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
+               (e.keyCode == 50 || [c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
   if (cycle || (system && NSApp.mainMenu)) {
     if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
     return NO;
