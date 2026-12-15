@@ -239,6 +239,8 @@ typedef struct WinSlot {
   int opened;
   double min_w, min_h;
   int inset;
+  int top_inset_px, normal_top_inset_px;
+  int top_inset_dirty, top_inset_composed;
   // filling its monitor (mb_host_set_full_screen): its place, styles and frame before, put back as it comes out
   int full_screen;
   WINDOWPLACEMENT saved_place;
@@ -320,7 +322,7 @@ typedef struct WinSlot {
 // (each beside the first made fresh as it opens: win_slot_fresh)
 typedef char mb_win_key_fits_wid[(MB_WINS <= (1 << MB_WIN_KEY_WID_BITS)) ? 1 : -1];
 static unsigned win_close_gen_next = 1;
-static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0, .uncloak_retry_at = -1.0}};
+static WinSlot win_slots[MB_WINS] = {{.top_inset_dirty = 1, .scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0, .embed_resize_reconcile_at = -1.0, .uncloak_retry_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
 // per-window back navigation
@@ -371,6 +373,7 @@ static void win_slot_fresh(WinSlot *w) {
   mb_win_tip_free(&w->tip);
   mb_hit_rects_free(&w->hit_rects);
   memset(w, 0, sizeof *w);
+  w->top_inset_dirty = 1;
   w->scale = 1;
   w->window_content_zoom = 1.0;
   w->last_begin = -1.0;
@@ -624,6 +627,9 @@ static void run_script_step(int step);
 static void ime_place(void);
 
 static void window_for_client(RECT *r, UINT dpi, int inset);
+static void window_for_client_top(RECT *r, UINT dpi, int inset, int top_px);
+static int win_normal_top_inset(const WinSlot *w);
+static int win_refresh_top_inset(WinSlot *s);
 
 // How thick the system's frame is at the window's top (its resize border with its padding), in pixels: what a
 // maximized window has past the screen's edge, and the band an inset window is resized by at its top
@@ -764,6 +770,7 @@ static void win_panel_resync(int wid) {
   WinSlot *w = &win_slots[wid];
   w->panel_dirty = 0;
   if (!w->h || w->closing) return;
+  win_refresh_top_inset(w);
   uint64_t gen = mb_render_device_gen();
   if (gen != win_panel_dev_gen) {
     win_panel_dev_gen = gen;
@@ -840,6 +847,36 @@ static void receipt_probe_while_away(WinSlot *w) {
   if (embed_mode) embed_schedule_wake();
 }
 
+int mb_app_top_inset_px(int wid) {
+  return wid >= 0 && wid < MB_WINS ? win_slots[wid].top_inset_px : 0;
+}
+
+static int win_refresh_top_inset(WinSlot *s) {
+  int wid = (int)(s - win_slots);
+  int embedded = s->is_embedded_child || s->is_embedded_texture;
+  int eligible = s->h && s->inset && !s->full_screen && !s->clear && !embedded;
+  int composed = mb_render_composed(wid);
+  int zoomed = s->h && IsZoomed(s->h);
+  UINT border = 0;
+  int ok = eligible && composed && !zoomed && SUCCEEDED(DwmGetWindowAttribute(
+      s->h, MB_DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, &border, sizeof border));
+  int px = mb_win_inset_top_border_px(s->inset, s->full_screen, zoomed, s->clear, embedded, composed, border, ok);
+  s->top_inset_dirty = 0;
+  s->top_inset_composed = composed;
+  if (!zoomed && !s->full_screen) s->normal_top_inset_px = px;
+  if (s->top_inset_px != px) {
+    s->top_inset_px = px;
+    mb_win_tip_rescale(&s->tip, s->h, s->scale, px);
+  }
+  return s->top_inset_px;
+}
+
+static int win_top_inset_now(WinSlot *s) {
+  if (s->top_inset_dirty || mb_render_composed((int)(s - win_slots)) != s->top_inset_composed)
+    return win_refresh_top_inset(s);
+  return s->top_inset_px;
+}
+
 static void draw_frame_here(void) {
   // (a window the app closed: nothing of it drawn or presented, nor waited for, as its WM_CLOSE comes)
   if (ws->closing) {
@@ -849,6 +886,7 @@ static void draw_frame_here(void) {
   // (a receipt asked before the frame begins is this frame's to tell; one asked in it, the next's: snapshot below)
   ws->receipt.armed = 0;
   int pw = 0, ph = 0;
+  int top_in = win_top_inset_now(ws);
   int visible = 0, iconic = 0;
   if (ws->is_embedded_texture) {
     pw = ws->ext_pw;
@@ -859,7 +897,7 @@ static void draw_frame_here(void) {
     RECT rc;
     GetClientRect(ws->h, &rc);
     pw = rc.right;
-    ph = rc.bottom;
+    ph = rc.bottom > top_in ? rc.bottom - top_in : 0;
     visible = IsWindowVisible(ws->h) != 0;
     iconic = IsIconic(ws->h) != 0;
   }
@@ -939,6 +977,7 @@ static void draw_frame_here(void) {
   mb_text_window(&ws->refusals);
   mb_text_set_scale(ws->scale * ws->window_content_zoom);
   double t_set_begin = (sizing && win_active == sizing_win && ws->resized_in_loop) ? mb_now_ms() : 0.0;
+  mb_render_set_top_offset(top_in);
   mb_render_set_size(pw, ph, ws->frame_w / ws->window_content_zoom, ws->frame_h / ws->window_content_zoom,
                      ws->scale * ws->window_content_zoom);
   ws->drawn_pw = pw;
@@ -1434,8 +1473,8 @@ void mb_host_ime_field_session(int32_t session) {
 
 static void ime_place(void) {
   if (!mb_win_ime_can_place(ws->ime_active, ws->h, GetFocus())) return;
-  int x = (int)lround(ws->caret[0] * ws->scale), y = (int)lround(ws->caret[1] * ws->scale);
-  int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale);
+  int x = (int)lround(ws->caret[0] * ws->scale), y = (int)lround(ws->caret[1] * ws->scale) + ws->top_inset_px;
+  int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale) + ws->top_inset_px;
   // The system caret as tall as the caret's line is now (CreateCaret takes the place of the one the thread has): it
   // was only ever as tall as the line of the field that first took the input method, and an input method that places
   // its candidates by the caret's rectangle before the composition's first update (Microsoft Pinyin) put them over
@@ -1460,10 +1499,11 @@ static void ime_place(void) {
 static int ime_char_position(HWND h, IMECHARPOSITION *cp) {
   if (!cp || cp->dwSize < sizeof(IMECHARPOSITION)) return 0;
   if (!mb_win_ime_answers_char_pos(ws->ime_active, ws->h, GetFocus(), cp->dwCharPos, ws->marked_len)) return 0;
-  POINT p = {(LONG)lround(ws->caret[0] * ws->scale), (LONG)lround(ws->caret[1] * ws->scale)};
-  int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale);
+  POINT p = {(LONG)lround(ws->caret[0] * ws->scale), (LONG)lround(ws->caret[1] * ws->scale) + ws->top_inset_px};
+  int b = (int)lround((ws->caret[1] + ws->caret[3]) * ws->scale) + ws->top_inset_px;
   RECT doc;
   if (!GetClientRect(h, &doc)) return 0;
+  doc.top += ws->top_inset_px;
   cp->cLineHeight = (UINT)mb_win_ime_caret_px((int)p.y, b);
   ClientToScreen(h, &p);
   MapWindowPoints(h, NULL, (POINT *)&doc, 2);
@@ -1900,12 +1940,12 @@ static void pointer_by(int by, int kind, double x, double y, int button) {
 
 static void pointer(int kind, LPARAM lp) {
   win_sync_scale_for_input(ws->h);
-  pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, GET_Y_LPARAM(lp) / ws->scale, 0);
+  pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, (GET_Y_LPARAM(lp) - ws->top_inset_px) / ws->scale, 0);
 }
 
 static void pointer_button(int kind, LPARAM lp, int button) {
   win_sync_scale_for_input(ws->h);
-  pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, GET_Y_LPARAM(lp) / ws->scale, button);
+  pointer_by(0, kind, GET_X_LPARAM(lp) / ws->scale, (GET_Y_LPARAM(lp) - ws->top_inset_px) / ws->scale, button);
 }
 
 // The pointer held by a window (@hostapi.set_pointer_lock): the system's pointer hidden and held where it is (clipped to
@@ -1991,7 +2031,7 @@ static void lock_input(HWND h, LPARAM lp) {
   lock_dy += in.data.mouse.lLastY;
   POINT p = lock_at;
   ScreenToClient(h, &p);
-  pointer_by(0, 1, p.x / ws->scale, p.y / ws->scale, 0);
+  pointer_by(0, 1, p.x / ws->scale, (p.y - ws->top_inset_px) / ws->scale, 0);
 }
 
 // The game controllers connected (@hostapi.gamepads): XInput's four slots, read as the W3C's Standard Gamepad (its
@@ -2082,7 +2122,7 @@ static int touch(HWND h, UINT msg, WPARAM wp) {
   }
   win_sync_scale_for_input(h);
   ScreenToClient(h, &p);
-  double x = p.x / ws->scale, y = p.y / ws->scale;
+  double x = p.x / ws->scale, y = (p.y - ws->top_inset_px) / ws->scale;
   int at = touch_at(id), kind;
   if (msg == WM_POINTERDOWN) {
     if (at < 0) {
@@ -2124,7 +2164,7 @@ static int touch(HWND h, UINT msg, WPARAM wp) {
           POINT q = past[i].ptPixelLocation;
           ScreenToClient(h, &q);
           event_t = past[i].PerformanceCount ? qpc_ms((LONGLONG)past[i].PerformanceCount) : -1;
-          pointer_by(1, kind, q.x / ws->scale, q.y / ws->scale, (int)id);
+          pointer_by(1, kind, q.x / ws->scale, (q.y - ws->top_inset_px) / ws->scale, (int)id);
         }
       }
     }
@@ -2167,8 +2207,8 @@ static void wheel(WPARAM wp, LPARAM lp, int horizontal) {
   int mods = ((keys & MK_SHIFT) ? 1 : 0) | ((keys & MK_CONTROL) ? 2 : 0) | (GetKeyState(VK_MENU) < 0 ? 4 : 0);
   // Shift turns a mouse's wheel sideways, as Explorer and the browsers do (Linux's host the same)
   if (!horizontal && (mods & 1)) horizontal = 1, d = -d;
-  if (horizontal) mb_cb.wheel(win_active, p.x / ws->scale, p.y / ws->scale, d, 0, 4 | (mods << 4));
-  else mb_cb.wheel(win_active, p.x / ws->scale, p.y / ws->scale, 0, -d, 4 | (mods << 4));
+  if (horizontal) mb_cb.wheel(win_active, p.x / ws->scale, (p.y - ws->top_inset_px) / ws->scale, d, 0, 4 | (mods << 4));
+  else mb_cb.wheel(win_active, p.x / ws->scale, (p.y - ws->top_inset_px) / ws->scale, 0, -d, 4 | (mods << 4));
 }
 
 static void win_closed(int wid);
@@ -2288,9 +2328,9 @@ static int snap_rect_px(HWND h, RECT *out) {
   double s = h ? win_scale(h) : ws->scale;
   if (s <= 0) s = 1.0;
   out->left = (LONG)lround(ws->snap_pt[0] * s);
-  out->top = (LONG)lround(ws->snap_pt[1] * s);
+  out->top = (LONG)lround(ws->snap_pt[1] * s) + ws->top_inset_px;
   out->right = (LONG)lround((ws->snap_pt[0] + ws->snap_pt[2]) * s);
-  out->bottom = (LONG)lround((ws->snap_pt[1] + ws->snap_pt[3]) * s);
+  out->bottom = (LONG)lround((ws->snap_pt[1] + ws->snap_pt[3]) * s) + ws->top_inset_px;
   return out->right > out->left && out->bottom > out->top;
 }
 
@@ -2310,8 +2350,8 @@ static void win_canvas_sync_after_up(HWND h, WPARAM wp, LPARAM lp) {
   win_sync_scale_for_input(h);
   RECT cr;
   POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-  int in_client = GetClientRect(h, &cr) && PtInRect(&cr, pt);
-  int pass_through = (in_client && ws->scale > 0.0) ? mb_views_pass_through(pt.x / ws->scale, pt.y / ws->scale) : 0;
+  int in_client = GetClientRect(h, &cr) && pt.y >= ws->top_inset_px && PtInRect(&cr, pt);
+  int pass_through = (in_client && ws->scale > 0.0) ? mb_views_pass_through(pt.x / ws->scale, (pt.y - ws->top_inset_px) / ws->scale) : 0;
   if (mb_win_route_on_canvas_up_leave(&ws->canvas_hovered, ws->mouse_captured_mask, ws->right_down, in_client,
                                       pass_through)) {
     pointer_by(0, 7, -1, -1, 0);
@@ -2338,7 +2378,8 @@ static void win_size_sync(HWND h, WPARAM wp, LPARAM lp, int occ_hidden) {
   MbWinSizeSync s = {0};
   s.size_kind = (int)wp;
   s.pw = (int)LOWORD(lp);
-  s.ph = (int)HIWORD(lp);
+  int top_in = win_refresh_top_inset(ws);
+  s.ph = (int)HIWORD(lp) > top_in ? (int)HIWORD(lp) - top_in : 0;
   s.drawn_pw = ws->drawn_pw;
   s.drawn_ph = ws->drawn_ph;
   s.trimmed = ws->trimmed;
@@ -2433,6 +2474,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->tracking_leave = TrackMouseEvent(&t) ? 1 : 0;
     }
     return 0;
+  }
+  if (h == ws->h && (msg == WM_SETTINGCHANGE || msg == WM_DWMCOMPOSITIONCHANGED)) {
+    int previous = ws->top_inset_px;
+    if (win_refresh_top_inset(ws) != previous) ws->want_frame = 1;
   }
   if ((msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE || msg == WM_POWERBROADCAST ||
        msg == WM_WTSSESSION_CHANGE || msg == WM_DWMCOMPOSITIONCHANGED) && h == hwnd) {
@@ -2726,6 +2771,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (h == hwnd && !sizing && render_ready && !IsIconic(h)) place_keep();
       break;
     case WM_SIZE:
+      win_refresh_top_inset(ws);
       win_sync_scale(h);
       if (wp != SIZE_MINIMIZED) win_sync_panel(win_active, ws);
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
@@ -2920,7 +2966,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       win_sync_scale(h);
       win_sync_panel(win_active, ws);
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
-      mb_win_tip_rescale(&ws->tip, h, ws->scale);
+      win_refresh_top_inset(ws);
+      mb_win_tip_rescale(&ws->tip, h, ws->scale, ws->top_inset_px);
       int k = win_of(h);
       if (badge_now_app > 0 && win_has_taskbar_button(k, h)) {
         badge_worker_started = 1;
@@ -3019,7 +3066,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         POINT p;
         GetCursorPos(&p);
         ScreenToClient(h, &p);
-        HCURSOR page = (HCURSOR)mb_views_cursor(p.x / ws->scale, p.y / ws->scale);
+        HCURSOR page = (HCURSOR)mb_views_cursor(p.x / ws->scale, (p.y - ws->top_inset_px) / ws->scale);
         SetCursor(page ? page : LoadCursor(NULL, cursor_name(ws->cursor_kind)));
         return TRUE;
       }
@@ -3036,7 +3083,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         UINT dpi = GetDpiForWindow(h);
         double k = win_scale(h);
         RECT r = {0, 0, (LONG)lround(ws->min_w * k), (LONG)lround(ws->min_h * k)};
-        window_for_client(&r, dpi, ws->inset);
+        window_for_client_top(&r, dpi, ws->inset, win_normal_top_inset(ws));
         mm->ptMinTrackSize.x = r.right - r.left;
         mm->ptMinTrackSize.y = r.bottom - r.top;
       }
@@ -3182,6 +3229,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       mb_capture_window_closed(NULL);
       win_unhook_fg_event_hook();
       win_unhook_occ_event_hooks();
+      win_slots[0].top_inset_px = win_slots[0].normal_top_inset_px = 0;
       win_bg_free(&win_slots[0]);
       mb_hit_rects_free(&win_slots[0].hit_rects);
       (void)win_sync_raw_mouse();
@@ -3376,11 +3424,14 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // apply deferred window centering and hidden startup state
   // (none kept to put back: centred on the pointer's monitor as first chosen, at its scale, held to its work area in
   // one move, never another monitor picked by the frame grown past a small one: win_fit_center)
+  int startup_centered = 0;
+  int startup_custom_frame = mb_first_said_has(&first_said, MB_SAID_FRAME);
   if (on_pointer && !place_put_back_done) {
     window_center_pending = 0;
     if (!win_fit_center(ws, start_mon, ww, wh)) center_hwnd(hwnd);
     ws->scale = win_scale(hwnd);
   } else if (window_center_pending) {
+    startup_centered = 1;
     window_center_pending = 0;
     center_hwnd(hwnd);
   }
@@ -3388,6 +3439,19 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   show = first_said_done(0, show);
   mb_start_mark("window made");
   if (!mb_render_init(hwnd)) exit(1);
+  if (win_refresh_top_inset(ws) > 0 && !place_put_back_done && !startup_custom_frame &&
+      !ws->full_screen && !IsZoomed(hwnd)) {
+    if (on_pointer) {
+      if (!win_fit_center(ws, start_mon, ww, wh)) center_hwnd(hwnd);
+      ws->scale = win_scale(hwnd);
+    } else {
+      RECT content = {0, 0, (LONG)lround(ww * ws->scale), (LONG)lround(wh * ws->scale)};
+      window_for_client_top(&content, GetDpiForWindow(hwnd), setup_inset, ws->top_inset_px);
+      SetWindowPos(hwnd, NULL, 0, 0, content.right - content.left, content.bottom - content.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      if (startup_centered) center_hwnd(hwnd);
+    }
+  }
   render_ready = 1;
   if (setup_backdrop != 0 && win_apply_backdrop(0, setup_backdrop)) win_backdrop_wanted(0, setup_backdrop);
   mb_start_mark("renderer made");
@@ -4452,9 +4516,9 @@ static void win_sync_canvas_hover_cb(void *arg) {
     HWND top = WindowFromPoint(pt);
     RECT cr;
     if (!top || GetAncestor(top, GA_ROOT) != s->h || !ScreenToClient(s->h, &pt) || !GetClientRect(s->h, &cr) ||
-        !PtInRect(&cr, pt)) {
+        pt.y < s->top_inset_px || !PtInRect(&cr, pt)) {
       leave = 1;
-    } else if (s->scale > 0.0 && mb_views_pass_through(pt.x / s->scale, pt.y / s->scale)) {
+    } else if (s->scale > 0.0 && mb_views_pass_through(pt.x / s->scale, (pt.y - s->top_inset_px) / s->scale)) {
       leave = 1;
     }
   }
@@ -4547,6 +4611,7 @@ static void win_closed(int wid) {
     mb_render_set_window_resizing(wid, 0);
   }
   win_restore_external_fg(&win_slots[wid]);
+  win_slots[wid].top_inset_px = win_slots[wid].normal_top_inset_px = 0;
   HWND closed_h = win_slots[wid].h;
   if (win_slots[wid].backdrop_host) {
     mb_win_panel_backdrop_release(closed_h);
@@ -4918,9 +4983,10 @@ static void win_hit_rects_refresh_slot(WinSlot *s) {
       double k = win_scale(s->h);
       if (k <= 0.0) k = 1.0;
       // (click regions as said, cut by the rounded corners' outside: hit_rects.h mb_hit_region_takes)
-      s->hit_cursor_inside = mb_hit_region_takes(&s->hit_rects, s->corner_hit_r, (double)p.x / k, (double)p.y / k,
-                                                 0.5 / k, (double)(c.right - c.left) / k,
-                                                 (double)(c.bottom - c.top) / k);
+      LONG height = c.bottom - c.top - s->top_inset_px;
+      s->hit_cursor_inside = p.y >= s->top_inset_px &&
+          mb_hit_region_takes(&s->hit_rects, s->corner_hit_r, p.x / k, (p.y - s->top_inset_px) / k,
+                              0.5 / k, (c.right - c.left) / k, height > 0 ? height / k : 0.0);
     } else {
       // (where the pointer is not known: regions said pass it through as ever, rounded corners alone take it)
       s->hit_cursor_inside = s->hit_rects.active ? 0 : 1;
@@ -4981,7 +5047,7 @@ static HMONITOR win_place_fallback_monitor(void) {
 // The frame (pixels at `dpi`) around a client area of `w` x `h` points: a window's least size where it opens.
 static void win_least_frame(const WinSlot *w, double pw, double ph, UINT dpi, int framed, double *out_w, double *out_h) {
   RECT r = {0, 0, (LONG)lround(pw * dpi / 96.0), (LONG)lround(ph * dpi / 96.0)};
-  if (framed) window_for_client(&r, dpi, w->inset);
+  if (framed) window_for_client_top(&r, dpi, w->inset, win_normal_top_inset(w));
   *out_w = pw > 0 ? (double)(r.right - r.left) : 0.0;
   *out_h = ph > 0 ? (double)(r.bottom - r.top) : 0.0;
 }
@@ -5082,14 +5148,16 @@ static int win_open(moonbit_string_t what) {
     RECT c;
     GetClientRect(hwnd, &c);
     RECT r = {0, 0, spec_w > 0 ? (LONG)lround(spec_w * k) : MulDiv(c.right - c.left, (int)(dpi ? dpi : 96), (int)first_dpi),
-              spec_h > 0 ? (LONG)lround(spec_h * k) : MulDiv(c.bottom - c.top, (int)(dpi ? dpi : 96), (int)first_dpi)};
+              spec_h > 0 ? (LONG)lround(spec_h * k) : MulDiv(c.bottom - c.top - win_slots[0].top_inset_px, (int)(dpi ? dpi : 96), (int)first_dpi)};
     if (!panel && !clear && !borderless) window_for_client(&r, dpi, w->inset);
     cx = r.right - r.left, cy = r.bottom - r.top;
   }
+  int used_role_kept = !has_x && !has_y &&
+      role_kept(w, target, anchor, mb_place_anchor_step(wid, k), &x, &y, &cx, &cy);
   if (has_x || has_y) {
     if (has_x) x = (int)lround(spec_x * k);
     if (has_y) y = (int)lround(spec_y * k);
-  } else if (!role_kept(w, target, anchor, mb_place_anchor_step(wid, k), &x, &y, &cx, &cy)) {
+  } else if (!used_role_kept) {
     MONITORINFO mi = {0};
     mi.cbSize = sizeof mi;
     if (target && GetMonitorInfoW(target, &mi)) {
@@ -5167,6 +5235,24 @@ static int win_open(moonbit_string_t what) {
     win_sync_occ_event_hook();
     DestroyWindow(h);
     return 0;
+  }
+  win_refresh_top_inset(w);
+  if (w->inset && !panel && !clear && !borderless && w->top_inset_px > 0 && !w->full_screen && !IsZoomed(h)) {
+    int base_top = 0;
+    if (spec_w <= 0 && spec_h <= 0 && !used_role_kept && win_slots[0].inset)
+      base_top = MulDiv(win_slots[0].top_inset_px, (int)(dpi ? dpi : 96), (int)first_dpi);
+    int delta = w->top_inset_px - base_top;
+    RECT wr;
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof mi;
+    if (delta && GetWindowRect(h, &wr) && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) {
+      LONG nh = wr.bottom - wr.top + delta;
+      LONG ny = wr.top;
+      if (nh > mi.rcWork.bottom - mi.rcWork.top) nh = mi.rcWork.bottom - mi.rcWork.top;
+      if (ny + nh > mi.rcWork.bottom) ny = mi.rcWork.bottom - nh;
+      if (ny < mi.rcWork.top) ny = mi.rcWork.top;
+      SetWindowPos(h, NULL, wr.left, ny, wr.right - wr.left, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
   }
   if (clear) mb_render_set_clear(wid, 1);
   else title_dark_of(h);
@@ -6651,7 +6737,8 @@ int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
     if (first_refused("a resize the runner asked")) return 0;
     UINT dpi = GetDpiForWindow(hwnd);
     RECT r = {0, 0, (LONG)lround(cw * ws->scale), (LONG)lround(ch * ws->scale)};
-    window_for_client(&r, dpi, win_slots[0].inset);
+    win_refresh_top_inset(&win_slots[0]);
+    window_for_client_top(&r, dpi, win_slots[0].inset, win_slots[0].top_inset_px);
     SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
     fprintf(stdout, "RESIZED %.0fx%.0f\n", cw, ch);
     fflush(stdout);
@@ -6829,6 +6916,7 @@ void mb_host_set_full_screen(int32_t on) {
       win_apply_slot_level(ws);
     }
   }
+  win_refresh_top_inset(ws);
   ws->want_frame = 1;
 }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
@@ -6971,7 +7059,7 @@ void mb_host_set_cursor(int32_t kind) {
   if (ws->h && GetCursorPos(&p) && WindowFromPoint(p) == ws->h) {
     HCURSOR page = (ScreenToClient(ws->h, &p) && ws->scale > 0.0 &&
                     mb_win_route_should_try_views(ws->mouse_captured_mask, ws->right_down))
-                       ? (HCURSOR)mb_views_cursor(p.x / ws->scale, p.y / ws->scale)
+                       ? (HCURSOR)mb_views_cursor(p.x / ws->scale, (p.y - ws->top_inset_px) / ws->scale)
                        : NULL;
     SetCursor(page ? page : LoadCursor(NULL, cursor_name(kind)));
   }
@@ -6992,7 +7080,8 @@ void mb_host_system_tip(const char *text, int64_t len, double x, double y, doubl
     return;
   }
   if (!ws->h) return;
-  mb_win_tip_set(&ws->tip, ws->h, ws->scale > 0 ? ws->scale : 1.0, text, len, x, y, w, h);
+  double scale = ws->scale > 0 ? ws->scale : 1.0;
+  mb_win_tip_set(&ws->tip, ws->h, scale, text, len, x, y, w, h, ws->top_inset_px);
 }
 
 // What the app said of its first window before it was made (first_held), done as mb_host_run makes and shows it, in

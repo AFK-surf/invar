@@ -15,6 +15,7 @@ typedef struct {
   WINDOWPLACEMENT saved_place;
   MbRoleSize size_role;
   int closing, opened, inset, clear, full_screen;
+  int top_inset_px, normal_top_inset_px;
   double min_w, min_h;
 } WinSlot;
 static WinSlot win_slots[MB_WINS];
@@ -208,6 +209,34 @@ static void check_places_file(void) {
   assert(!role_places_parse(&old, sizeof old - 1, &loaded));
 }
 
+static void check_inset_size(void) {
+  WinSlot w = {0};
+  w.inset = 1;
+  w.top_inset_px = 2;
+  RECT bounds = {0, 0, 1024, 768}, none = {0};
+  RECT plain = {0, 0, 240, 120}, inset = plain;
+  window_for_client(&plain, 96, 1);
+  window_for_client_top(&inset, 96, 1, 2);
+  assert(inset.bottom - inset.top == plain.bottom - plain.top + 2);
+  RECT fit = win_fit_rect(&w, 96, bounds, bounds, 240, 120, none);
+  assert(fit.right - fit.left == inset.right - inset.left);
+  assert(fit.bottom - fit.top == inset.bottom - inset.top);
+
+  w.h = CreateWindowExW(0, L"STATIC", L"Test", WS_OVERLAPPEDWINDOW, 50, 50, 400, 300, NULL, NULL, NULL, NULL);
+  assert(w.h);
+  normal_dpi = GetDpiForWindow(w.h);
+  RECT frame = {0, 0, MulDiv(240, (int)normal_dpi, 96), MulDiv(120, (int)normal_dpi, 96)};
+  window_for_client_top(&frame, normal_dpi, 1, 2);
+  assert(SetWindowPos(w.h, NULL, 50, 50, frame.right - frame.left, frame.bottom - frame.top, SWP_NOZORDER));
+  w.normal_top_inset_px = w.top_inset_px;
+  ShowWindow(w.h, SW_MAXIMIZE);
+  assert(IsZoomed(w.h));
+  w.top_inset_px = 0;
+  check_normal(&w, 240, 120);
+  normal_dpi = 0;
+  DestroyWindow(w.h);
+}
+
 // The first window with nothing kept, 1280 x 820 asked on a 1024 x 768 monitor at 100% with another right beside it:
 // held to and centred in that monitor's work area (win_fit_rect), never left on or moved to the neighbour. On the
 // runner's own monitor, a window far larger than it is placed and sized inside its work area at once (win_fit_center).
@@ -299,6 +328,7 @@ int wmain(int argc, WCHAR **argv) {
   }
   assert(DeleteFileW(role_path) && DeleteFileW(role_places_path) && RemoveDirectoryW(test_root));
   check_places_file();
+  check_inset_size();
   check_first_fit();
   puts("win_role_size_test: ok");
   return 0;

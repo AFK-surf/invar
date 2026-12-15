@@ -474,6 +474,7 @@ UiaRect screen_rect(int wid, const Node *n) {
   POINT o = {0, 0};
   HWND w = slot_of(wid).win;
   if (w) ClientToScreen(w, &o);
+  o.y += mb_app_top_inset_px(wid);
   double s = scale_for(wid), x, y;
   place_of(wid, n, &x, &y);
   return {o.x + x * s, o.y + y * s, n->w * s, n->h * s};
@@ -930,6 +931,7 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
     A11ySlot &slot = slot_of(wid);
     POINT o = {0, 0};
     if (slot.win) ClientToScreen(slot.win, &o);
+    o.y += mb_app_top_inset_px(wid);
     double s = scale_for(wid), x = (sx - o.x) / s, y = (sy - o.y) / s;
     int at = hit_node_at(wid, 0, 0.0, 0.0, x, y, false, 0.0, 0.0, 0.0, 0.0, 0);
     if (at) *out = fragment_of(at, wid);

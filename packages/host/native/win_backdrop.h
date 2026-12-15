@@ -19,6 +19,17 @@
 // rounded corners, drop shadow, Aero Snap, taskbar-respecting maximize, Alt+Space, and HTMAXBUTTON
 // Snap Layouts.
 
+#ifndef MB_DWMWA_VISIBLE_FRAME_BORDER_THICKNESS
+#define MB_DWMWA_VISIBLE_FRAME_BORDER_THICKNESS 37
+#endif
+
+// With the native caption removed, the topmost client pixels still belong to the visible frame.
+static inline int mb_win_inset_top_border_px(int inset, int full_screen, int zoomed, int clear, int embedded,
+                                             int composed, uint32_t dwm_border_px, int dwm_ok) {
+  if (!inset || full_screen || zoomed || clear || embedded || !composed || !dwm_ok) return 0;
+  return dwm_border_px <= 16u ? (int)dwm_border_px : 0;
+}
+
 #ifndef MB_DWMWA_SYSTEMBACKDROP_TYPE
 #define MB_DWMWA_SYSTEMBACKDROP_TYPE 38
 #endif

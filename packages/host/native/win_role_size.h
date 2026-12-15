@@ -7,10 +7,19 @@
 
 // The window's size for a client area of `r` (pixels, at `dpi`): the system's frame around it; an inset window's
 // without its title bar and its top border, which its client area takes (WM_NCCALCSIZE)
-static void window_for_client(RECT *r, UINT dpi, int inset) {
+static void window_for_client_top(RECT *r, UINT dpi, int inset, int top_px) {
   LONG top = r->top;
   AdjustWindowRectExForDpi(r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi ? dpi : 96);
-  if (inset) r->top = top;
+  if (inset) r->top = top - (top_px > 0 ? top_px : 0);
+}
+
+static void window_for_client(RECT *r, UINT dpi, int inset) {
+  window_for_client_top(r, dpi, inset, 0);
+}
+
+static int win_normal_top_inset(const WinSlot *w) {
+  if (!w->inset || w->clear) return 0;
+  return w->top_inset_px > 0 ? w->top_inset_px : w->normal_top_inset_px;
 }
 
 static WCHAR role_path[MAX_PATH], role_places_path[MAX_PATH], role_dir[MAX_PATH];
@@ -237,7 +246,7 @@ static int role_normal_frame(const WinSlot *w, MbRoleSize *size, POINT *origin, 
   }
   if (!dpi) return 0;
   RECT frame = {0};
-  if (!w->clear) window_for_client(&frame, dpi, w->inset);
+  if (!w->clear) window_for_client_top(&frame, dpi, w->inset, win_normal_top_inset(w));
   *size = w->size_role;
   size->w = MulDiv(r.right - r.left - (frame.right - frame.left), 96, (int)dpi);
   size->h = MulDiv(r.bottom - r.top - (frame.bottom - frame.top), 96, (int)dpi);
@@ -279,7 +288,7 @@ static void roles_on_quit(void) {
 static void win_hold_least(WinSlot *w, UINT dpi, RECT work, int framed) {
   double scale = dpi / 96.0;
   RECT frame = {0};
-  if (framed) window_for_client(&frame, dpi, w->inset);
+  if (framed) window_for_client_top(&frame, dpi, w->inset, win_normal_top_inset(w));
   w->min_w = mb_place_hold_least(w->min_w, (double)(work.right - work.left), (double)(frame.right - frame.left), scale);
   w->min_h = mb_place_hold_least(w->min_h, (double)(work.bottom - work.top), (double)(frame.bottom - frame.top), scale);
 }
@@ -288,7 +297,7 @@ static void role_fit(WinSlot *w, MbRoleSize size, UINT dpi, RECT work, POINT ori
                      int *x, int *y, int *cx, int *cy) {
   double scale = dpi / 96.0;
   RECT frame = {0};
-  if (!w->clear) window_for_client(&frame, dpi, w->inset);
+  if (!w->clear) window_for_client_top(&frame, dpi, w->inset, win_normal_top_inset(w));
   int dw = frame.right - frame.left, dh = frame.bottom - frame.top;
   int width = work.right - work.left, height = work.bottom - work.top;
   win_hold_least(w, dpi, work, !w->clear);
@@ -313,11 +322,11 @@ static RECT win_fit_rect(WinSlot *w, UINT dpi, RECT bounds, RECT work, double cw
   if (cw > 0 && ch > 0) {
     want.left = want.top = 0;
     want.right = (LONG)lround(cw * k), want.bottom = (LONG)lround(ch * k);
-    window_for_client(&want, dpi, w->inset);
+    window_for_client_top(&want, dpi, w->inset, win_normal_top_inset(w));
   }
   win_hold_least(w, dpi, work, 1);
   RECT least = {0, 0, (LONG)lround(w->min_w * k), (LONG)lround(w->min_h * k)};
-  window_for_client(&least, dpi, w->inset);
+  window_for_client_top(&least, dpi, w->inset, win_normal_top_inset(w));
   MbPlaceIn in = {0};
   in.bounds = role_place_rect(bounds);
   in.work = role_place_rect(work);
@@ -385,7 +394,7 @@ static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, 
         if (est_scale < 1.0) est_scale = 1.0;
         // (its client area at that scale, framed as the system frames it there)
         RECT client = {0, 0, (LONG)lround(size.w * est_scale), (LONG)lround(size.h * est_scale)};
-        if (!w->clear) window_for_client(&client, (UINT)lround(est_scale * 96), w->inset);
+        if (!w->clear) window_for_client_top(&client, (UINT)lround(est_scale * 96), w->inset, win_normal_top_inset(w));
         RECT est = {origin.x, origin.y, origin.x + (client.right - client.left), origin.y + (client.bottom - client.top)};
         was = est;
       }
@@ -404,7 +413,7 @@ static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, 
   in.want_w = (double)*cx, in.want_h = (double)*cy;
   // (the least client area, framed at the target's scale: what WM_GETMINMAXINFO would grow it to)
   RECT least = {0, 0, (LONG)lround(w->min_w * scale), (LONG)lround(w->min_h * scale)};
-  if (!w->clear) window_for_client(&least, (UINT)lround(scale * 96), w->inset);
+  if (!w->clear) window_for_client_top(&least, (UINT)lround(scale * 96), w->inset, win_normal_top_inset(w));
   in.least_w = w->min_w > 0 ? (double)(least.right - least.left) : 0.0;
   in.least_h = w->min_h > 0 ? (double)(least.bottom - least.top) : 0.0;
   in.same_step = (double)lround(28 * scale);

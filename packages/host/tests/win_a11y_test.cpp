@@ -45,11 +45,13 @@ static inline size_t Moonbit_array_length(moonbit_string_t) { return g_test_str_
 
 static std::vector<std::string> g_posted;
 static int g_test_wid = 0;
+static int g_test_top_insets[32];
 static double g_test_scales[32] = {1.0, 1.0, 1.0};
 extern "C" {
 void mb_post(const char *channel, const char *json, size_t len, const uint8_t *, size_t) {
   g_posted.push_back(std::string(channel) + ":" + std::string(json, len));
 }
+int mb_app_top_inset_px(int wid) { return wid >= 0 && wid < 32 ? g_test_top_insets[wid] : 0; }
 int mb_app_wid(void) { return g_test_wid; }
 double mb_app_scale(void) {
   return (g_test_wid >= 0 && g_test_wid < 32 && g_test_scales[g_test_wid] > 0) ? g_test_scales[g_test_wid] : 1.0;
@@ -423,20 +425,21 @@ int main() {
   IRawElementProviderFragment *f_dpi1 = fragment_of(30, 1);
   IRawElementProviderFragment *f_dpi2 = fragment_of(30, 2);
   if (!f_dpi1 || !f_dpi2) return fail("test 8: missing DPI fragments");
+  g_test_top_insets[2] = 2;
   UiaRect r1 = {}, r2 = {};
   if (FAILED(f_dpi1->get_BoundingRectangle(&r1)) || FAILED(f_dpi2->get_BoundingRectangle(&r2)))
     return fail("test 8: get_BoundingRectangle failed");
   if (fabs(r1.left - 20.0) > 0.5 || fabs(r1.top - 40.0) > 0.5 || fabs(r1.width - 100.0) > 0.5 ||
       fabs(r1.height - 30.0) > 0.5)
     return fail("test 8: wid=1 (1.0x) bounding rect mismatch");
-  if (fabs(r2.left - 30.0) > 0.5 || fabs(r2.top - 60.0) > 0.5 || fabs(r2.width - 150.0) > 0.5 ||
+  if (fabs(r2.left - 30.0) > 0.5 || fabs(r2.top - 62.0) > 0.5 || fabs(r2.width - 150.0) > 0.5 ||
       fabs(r2.height - 45.0) > 0.5)
     return fail("test 8: wid=2 (1.5x) bounding rect must scale by 1.5 even when active wid=1 is 1.0x");
-  // Center of wid=2 button in physical px is (30+75, 60+22.5) = (105, 82.5);
-  // under wrong 1.0x scale that would map to logical (105, 82.5) which is OUTSIDE y=[40, 70)!
+  // The final pixel inside the shifted button lies outside its unshifted bounds.
   IRawElementProviderFragment *hit2 = NULL;
-  if (FAILED(dpi_root2->ElementProviderFromPoint(105.0, 82.5, &hit2)) || !hit2)
-    return fail("test 8: wid=2 ElementProviderFromPoint at 1.5x center missed button");
+  if (FAILED(dpi_root2->ElementProviderFromPoint(105.0, 106.0, &hit2)) || !hit2)
+    return fail("test 8: shifted button missed its bottom pixel");
+  g_test_top_insets[2] = 0;
   IRawElementProviderSimple *hit2_s = NULL;
   hit2->QueryInterface(IID_PPV_ARGS(&hit2_s));
   VARIANT hit2_name;

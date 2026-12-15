@@ -61,7 +61,7 @@ int main(void) {
 
   // (a box and words: one tool, its box in pixels at scale 1.5, its words; delays left the system's)
   const char *alice = "Alice \xE5\xBC\xA0";  // "Alice 张"
-  mb_win_tip_set(&ta, a, 1.5, alice, (int64_t)strlen(alice), 10, 20, 80, 40);
+  mb_win_tip_set(&ta, a, 1.5, alice, (int64_t)strlen(alice), 10, 20, 80, 40, 0);
   CHECK(ta.tip && IsWindow(ta.tip) && GetWindow(ta.tip, GW_OWNER) == a);
   CHECK(tools(&ta) == 1);
   CHECK(tool_of(&ta, &r, words, 256));
@@ -71,37 +71,41 @@ int main(void) {
   CHECK(SendMessageW(ta.tip, TTM_GETDELAYTIME, TTDT_INITIAL, 0) == (LRESULT)GetDoubleClickTime());
 
   // (the same again: nothing added)
-  mb_win_tip_set(&ta, a, 1.5, alice, (int64_t)strlen(alice), 10, 20, 80, 40);
+  mb_win_tip_set(&ta, a, 1.5, alice, (int64_t)strlen(alice), 10, 20, 80, 40, 0);
   CHECK(ta.adds == 1 && tools(&ta) == 1);
 
   // (the box beside it: the tool made anew over it)
-  mb_win_tip_set(&ta, a, 1.5, "Bob", 3, 90, 20, 80, 40);
+  mb_win_tip_set(&ta, a, 1.5, "Bob", 3, 90, 20, 80, 40, 0);
   CHECK(ta.adds == 2 && tools(&ta) == 1);
   CHECK(tool_of(&ta, &r, words, 256));
   CHECK(r.left == 135 && r.right == 255 && wcscmp(words, L"Bob") == 0);
 
   // (its words changed, the box the same: made anew)
-  mb_win_tip_set(&ta, a, 1.5, "Bob (away)", 10, 90, 20, 80, 40);
+  mb_win_tip_set(&ta, a, 1.5, "Bob (away)", 10, 90, 20, 80, 40, 0);
   CHECK(ta.adds == 3 && tools(&ta) == 1);
   CHECK(tool_of(&ta, &r, words, 256) && wcscmp(words, L"Bob (away)") == 0);
 
   // (the window's scale changed: the box in its new pixels, nothing added)
-  mb_win_tip_rescale(&ta, a, 2.0);
+  mb_win_tip_rescale(&ta, a, 2.0, 0);
   CHECK(tool_of(&ta, &r, words, 256));
   CHECK(r.left == 180 && r.top == 40 && r.right == 340 && r.bottom == 120);
   CHECK(ta.adds == 3);
 
+  mb_win_tip_set(&ta, a, 2.0, "Bob (away)", 10, 90, 20, 80, 40, 2);
+  CHECK(tools(&ta) == 1 && tool_of(&ta, &r, words, 256));
+  CHECK(r.left == 180 && r.top == 42 && r.right == 340 && r.bottom == 122);
+
   // (another window's: its own control, the first's untouched)
-  mb_win_tip_set(&tb, b, 1.0, "Second", 6, 0, 0, 50, 50);
+  mb_win_tip_set(&tb, b, 1.0, "Second", 6, 0, 0, 50, 50, 0);
   CHECK(tb.tip && tb.tip != ta.tip && GetWindow(tb.tip, GW_OWNER) == b && tools(&tb) == 1);
   CHECK(tools(&ta) == 1);
 
   // (none: no tool; empty words or an empty box the same)
-  mb_win_tip_set(&ta, a, 2.0, "", 0, 0, 0, 0, 0);
+  mb_win_tip_set(&ta, a, 2.0, "", 0, 0, 0, 0, 0, 0);
   CHECK(tools(&ta) == 0 && !ta.on);
-  mb_win_tip_set(&ta, a, 2.0, "X", 1, 0, 0, 0, 10);
+  mb_win_tip_set(&ta, a, 2.0, "X", 1, 0, 0, 0, 10, 0);
   CHECK(tools(&ta) == 0 && !ta.on);
-  mb_win_tip_set(&ta, a, 2.0, "Again", 5, 1, 2, 3, 4);
+  mb_win_tip_set(&ta, a, 2.0, "Again", 5, 1, 2, 3, 4, 0);
   CHECK(tools(&ta) == 1 && ta.on);
 
   // (let go of: its control gone, its words freed, nothing held)
