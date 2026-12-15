@@ -1,4 +1,5 @@
 import "collections"
+import "signals"
 
 // A node held at the top of what scrolls it (View::sticky), as CSS's `position: sticky` holds one: laid out where it
 // is, drawn no higher than so far under the top of the room the nearest column that scrolls it shows in, and no lower
@@ -74,10 +75,107 @@ fn View::sticky_foot_extra(self : View, extra : Double) -> Unit {
   tree.place_marked_at(at)
 }
 
+// Sorted draw positions, never node slots. order_again bumps places_rev even on a splice.
+// Sticky and section slot registration changes drop the index with their paint-map marks.
+struct StickyIndex {
+  pass : Int
+  rev : Int
+  sets : Int
+  places : Int
+  logic : Double
+  orders : Array[Int]
+}
+
+fn StickyIndex::current(self : StickyIndex, tree : Tree) -> Bool {
+  // clock_to writes a signal, covered by sets_said. The logic time can move independently.
+  self.pass == tree.section_pass_now() && self.rev == tree.perf.sticky_rev && self.sets == signals::sets_said() &&
+  self.places == tree.places_rev && self.logic == tree.logic_said()
+}
+
+fn sticky_order_in(orders : Array[Int], lo : Int, hi : Int) -> Bool {
+  let n = orders.length()
+  if n == 0 || hi <= orders[0] || lo > orders[n - 1] {
+    return false
+  }
+  let mut left = 0
+  let mut right = n - 1
+  while left < right {
+    let mid = left + (right - left) / 2
+    if orders[mid] < lo {
+      left = mid + 1
+    } else {
+      right = mid
+    }
+  }
+  orders[left] < hi
+}
+
+// Only unordered queries (including parked nodes) need the original id. For ordered
+// queries filter by the requested range before asking a section for its displacement.
+fn Tree::sticky_hit(self : Tree, at : Int, gen : Int, section : Bool, unordered : Option[NodeId], lo : Int, hi : Int, collect : Option[Array[Int]]) -> Bool {
+  if unordered is Some(id) {
+    let sid = NodeId::{ at: at, gen: gen }
+    return (sid == id || self.holds_in_order(id, sid)) && (!section || self.section_sticky_dy(at) != 0.0)
+  }
+  guard at < self.order_of.length() else { return false }
+  let pos = self.order_of[at]
+  guard pos >= lo && pos < hi && self.nodes[at].is_live() && self.nodes[at].gen() == gen else { return false }
+  if section && self.section_sticky_dy(at) == 0.0 {
+    return false
+  }
+  match collect {
+    Some(orders) => {
+      orders.push(pos)
+      false
+    }
+    None => true
+  }
+}
+
+// Stop at the first hit unless collecting the whole pass. Slot cursors avoid key
+// snapshots and iterator closures. Recheck the length after a heading callback.
+fn Tree::scan_stickies(self : Tree, unordered : Option[NodeId], lo : Int, hi : Int, collect : Option[Array[Int]]) -> Bool {
+  let plain = self.stickies
+  for i in 0..<plain.slot_len() {
+    if plain.slot_live(i) && self.sticky_hit(plain.slot_key(i), plain.slot_val(i).0, false, unordered, lo, hi, collect) {
+      return true
+    }
+  }
+  let sections = self.section_stickies
+  for i in 0..<sections.slot_len() {
+    if i < sections.slot_len() && sections.slot_live(i) && self.sticky_hit(sections.slot_key(i), sections.slot_val(i), true, unordered, lo, hi, collect) {
+      return true
+    }
+  }
+  false
+}
+
+fn Tree::sticky_orders(self : Tree) -> Array[Int] {
+  match self.perf.sticky_index {
+    Some(index) if index.current(self) => return index.orders
+    _ => ()
+  }
+  let rev = self.perf.sticky_rev
+  let index = StickyIndex::{
+    pass: self.section_pass_now(),
+    rev: rev,
+    sets: signals::sets_said(),
+    places: self.places_rev,
+    logic: self.logic_said(),
+    orders: [],
+  }
+  self.scan_stickies(Option::None, 0, self.order.length(), Some(index.orders))
+  index.orders.sort()
+  // A heading callback may write a signal or change a registration. Never cache a partial scan.
+  if index.current(self) && !self.order_due && !self.gone {
+    self.perf.sticky_index = Some(index)
+  }
+  index.orders
+}
+
 ///|
-/// Whether node `id` is held at a top (View::sticky, said Some) or holds a currently displaced section heading
-/// (View::sticky_section with `dy != 0`): what is drawn of it changes as what scrolls it moves, so nothing holding it
-/// is kept drawn and moved whole while displaced. At `x == 0` (`dy == 0`) static ancestors retain kept-drawn caching.
+/// Whether this subtree includes a live View::sticky or a displaced section heading.
+/// The same half-open interval as holds_in_order includes the node itself.
 pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
   if self.stickies.is_empty() && self.section_stickies.is_empty() {
     return false
@@ -86,39 +184,13 @@ pub fn Tree::has_sticky_in(self : Tree, id : NodeId) -> Bool {
     let o = self.order_of[id.at]
     if o >= 0 {
       let end = self.order_end[o]
-      let n = self.order_of.length()
-      if !self.stickies.is_empty() { let iter_1 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_1.next)() { Some((at, e)) => {
-        if at < n {
-          let i = self.order_of[at]
-          if i >= o && i < end && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
-            return true
-          }
-        }
-      }, None => break } } }
-      if !self.section_stickies.is_empty() { let iter_2 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_2.next)() { Some((at, g)) => {
-        if at < n {
-          let i = self.order_of[at]
-          if i >= o && i < end && self.nodes[at].is_live() && self.nodes[at].gen() == g && self.section_sticky_dy(at) != 0.0 {
-            return true
-          }
-        }
-      }, None => break } } }
-      return false
+      if self.section_pass_now() != 0 {
+        return sticky_order_in(self.sticky_orders(), o, end)
+      }
+      return self.scan_stickies(Option::None, o, end, Option::None)
     }
   }
-  if !self.stickies.is_empty() { let iter_3 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_3.next)() { Some((at, e)) => {
-    let sid : NodeId = NodeId::{ at: at, gen: e.0 }
-    if sid == id || self.holds_in_order(id, sid) {
-      return true
-    }
-  }, None => break } } }
-  if !self.section_stickies.is_empty() { let iter_4 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_4.next)() { Some((at, g)) => {
-    let sid : NodeId = NodeId::{ at: at, gen: g }
-    if (sid == id || self.holds_in_order(id, sid)) && self.section_sticky_dy(at) != 0.0 {
-      return true
-    }
-  }, None => break } } }
-  false
+  self.scan_stickies(Some(id), 0, 0, Option::None)
 }
 
 ///|
@@ -206,18 +278,10 @@ pub fn Tree::sticks_drawn(self : Tree) -> Bool {
   if self.order_due {
     return !self.stickies.is_empty() || !self.section_lists.is_empty()
   }
-  let n = self.order_of.length()
-  if !self.stickies.is_empty() { let iter_5 = collections::ordered_map_iter_lazy(self.stickies); while true { match (iter_5.next)() { Some((at, e)) => {
-    if at < n && self.order_of[at] >= 0 && self.nodes[at].is_live() && self.nodes[at].gen() == e.0 {
-      return true
-    }
-  }, None => break } } }
-  if !self.section_stickies.is_empty() { let iter_6 = collections::ordered_map_iter_lazy(self.section_stickies); while true { match (iter_6.next)() { Some((at, g)) => {
-    if at < n && self.order_of[at] >= 0 && self.nodes[at].is_live() && self.nodes[at].gen() == g && self.section_sticky_dy(at) != 0.0 {
-      return true
-    }
-  }, None => break } } }
-  false
+  if self.section_pass_now() != 0 {
+    return !self.sticky_orders().is_empty()
+  }
+  self.scan_stickies(Option::None, 0, self.order.length(), Option::None)
 }
 
 ///|

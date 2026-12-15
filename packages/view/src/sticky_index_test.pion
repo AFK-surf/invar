@@ -1,0 +1,185 @@
+import "signals"
+
+// Independent oracle: enumerate the drawn nodes, then use the existing single-node
+// predicate and the tree's containment relation, without inspecting the index.
+fn sticky_check_all(t : Tree) -> Unit {
+  let active : Array[NodeId] = []
+  for at in t.order {
+    let id = t.handle(at).id()
+    if t.is_sticky(id) {
+      active.push(id)
+    }
+  }
+  swc_check(t.sticks_drawn() == !active.is_empty(), "drawn stickies")
+  for at in t.order {
+    let id = t.handle(at).id()
+    let mut expected = false
+    for sid in active {
+      if sid == id || t.holds_in_order(id, sid) {
+        expected = true
+        break
+      }
+    }
+    swc_check(t.has_sticky_in(id) == expected, "sticky subtree at \{at}")
+  }
+}
+
+test "sticky index: empty, ordinary, unordered and stale handles" {
+  let t = Tree::new(fn(root) {
+    for _ in 0..<9 {
+      root.box(fn(v) { v.height(20.0) })
+    }
+  })
+  t.frame(320.0, 480.0, now=0.0)
+  sticky_check_all(t)
+  let a = t.handle(t.order[2])
+  let b = t.handle(t.order[6])
+  b.sticky(Some(0.0))
+  a.sticky(Some(5.0))
+  t.frame(320.0, 480.0, now=16.0)
+  let prev = t.section_pass_begin()
+  swc_check(prev == 0, "ordinary stickies begin a pass")
+  swc_check(t.has_sticky_in(b.id()), "direct query")
+  guard t.perf.sticky_index is Some(initial) else { panic("no index from direct query") }
+  sticky_check_all(t)
+  t.clock_to(20.0)
+  t.has_sticky_in(a.id())
+  guard t.perf.sticky_index is Some(later) else { panic("missing index after clock change") }
+  swc_check(!physical_equal(initial, later), "clock writes invalidate the index")
+  let old = t.order_of[a.at]
+  t.order_of[a.at] = -1
+  swc_check(t.has_sticky_in(a.id()), "unordered node includes itself")
+  t.order_of[a.at] = old
+  swc_check(t.has_sticky_in(a.id()) && t.has_sticky_in(b.id()), "both ordinary stickies")
+  swc_check(!t.has_sticky_in(NodeId::{ at: a.at, gen: a.gen + 1 }), "wrong generation")
+  t.root().drop(a)
+  swc_check(!t.has_sticky_in(a.id()) && t.has_sticky_in(b.id()), "pending order")
+  t.frame(320.0, 480.0, now=32.0)
+  sticky_check_all(t)
+  t.section_pass_end(prev)
+  sticky_check_all(t)
+  t.dispose()
+}
+
+test "sticky index: section displacement, nested passes, signal writes and mixed stickies" {
+  let l = swc_list(200, 10, rows=(1, 0))
+  let t = l.tree
+  l.top_edge.set(0.0)
+  let mut now = 16.0
+  for x in [0.0, 37.3, 1240.4, 0.0] {
+    swc_frames(l, x, now)
+    now = now + 32.0
+    let prev = t.section_pass_begin()
+    sticky_check_all(t)
+    swc_check(t.has_sticky_in(t.root().id()) == (x > 0.0), "displaced at \{x}")
+    guard t.perf.sticky_index is Some(first) else { panic("missing index") }
+    sticky_check_all(t)
+    guard t.perf.sticky_index is Some(again) else { panic("missing reused index") }
+    swc_check(physical_equal(first, again), "one index per stable pass")
+    let inner = t.section_pass_begin()
+    sticky_check_all(t)
+    t.section_pass_end(inner)
+    sticky_check_all(t)
+    t.section_pass_end(prev)
+    sticky_check_all(t)
+  }
+  signals::start_batch()
+  let prev = t.section_pass_begin()
+  sticky_check_all(t)
+  l.top_edge.set(40.0)
+  swc_check(t.has_sticky_in(t.root().id()), "edge moved within pass")
+  sticky_check_all(t)
+  l.rows.set((0, 0))
+  swc_check(!t.has_sticky_in(t.root().id()), "stack disabled within pass")
+  sticky_check_all(t)
+  l.rows.set((1, 0))
+  t.section_pass_end(prev)
+  signals::end_batch()
+  t.root().box(fn(v) { v.height(20.0).sticky(Some(0.0)) })
+  swc_frames(l, 611.7, now)
+  let mixed = t.section_pass_begin()
+  swc_check(!t.stickies.is_empty() && !t.section_stickies.is_empty(), "both maps")
+  sticky_check_all(t)
+  t.section_pass_end(mixed)
+  t.dispose()
+}
+
+test "sticky index: a write during solve cannot publish the index" {
+  let l = swc_list(200, 10)
+  swc_frames(l, 1240.4, 16.0)
+  let t = l.tree
+  let rows = l.rows
+  l.on_bottom.v = Some(fn() { rows.set((0, 0)) })
+  signals::start_batch()
+  let prev = t.section_pass_begin()
+  t.has_sticky_in(t.root().id())
+  swc_check(t.perf.sticky_index is None, "write while collecting")
+  sticky_check_all(t)
+  swc_check(!t.sticks_drawn(), "new rows read on next query")
+  t.section_pass_end(prev)
+  signals::end_batch()
+  t.dispose()
+}
+
+test "sticky index: disposal inside a nested pass never restores a dead pass" {
+  let l = swc_list(40, 5)
+  swc_frames(l, 50.0, 16.0)
+  let t = l.tree
+  let outer = t.section_pass_begin()
+  let inner = t.section_pass_begin()
+  swc_check(inner > 0, "nested pass")
+  t.sticks_drawn()
+  t.dispose()
+  t.section_pass_end(inner)
+  swc_check(t.section_pass_now() == 0, "no restored pass after disposal")
+  t.section_pass_end(outer)
+  swc_check(t.section_pass_begin() == -1 && t.section_pass_now() == 0, "no new pass")
+}
+
+// The section callback runs after the ordinary map was scanned and after the
+// section cursor took its upper bound. Neither static binding writes a signal.
+fn sticky_reentrant_change(change : (View) -> Unit, removing~ : Bool = false) -> Unit {
+  let l = swc_list(40, 5, rows=(1, 0))
+  let t = l.tree
+  swc_frames(l, 50.0, 16.0)
+  // Use a leaf in a displaced heading so registering it as a section sticky
+  // has a visible effect on the query too.
+  let mut leaf = -1
+  for at in swc_headings(t) {
+    if t.order_of[at] >= 0 && t.section_sticky_dy(at) != 0.0 {
+      leaf = t.kids_of(at)[0]
+      break
+    }
+  }
+  guard leaf >= 0 else { panic("missing displaced heading") }
+  let other = t.handle(leaf)
+  if removing {
+    other.sticky(Some(0.0))
+  }
+  swc_check(t.has_sticky_in(other.id()) == removing, "initial registration")
+  l.on_bottom.v = Some(fn() { change(other) })
+  let prev = t.section_pass_begin()
+  let sets = signals::sets_said()
+  t.has_sticky_in(t.root().id())
+  swc_check(l.on_bottom.v is None && signals::sets_said() == sets, "callback ran without a signal write")
+  swc_check(t.perf.sticky_index is None, "registration changed during scan")
+  swc_check(t.has_sticky_in(other.id()) == !removing, "next query sees new registration")
+  sticky_check_all(t)
+  t.section_pass_end(prev)
+  t.dispose()
+}
+
+test "sticky reentry: add ordinary sticky during solve" {
+  sticky_reentrant_change(fn(other) { other.sticky(Some(0.0)) })
+}
+
+test "sticky reentry: remove ordinary sticky during solve" {
+  sticky_reentrant_change(fn(other) {
+    let off : Option[Double] = Option::None
+    other.sticky(off)
+  }, removing=true)
+}
+
+test "sticky reentry: add section sticky during solve" {
+  sticky_reentrant_change(fn(other) { other.sticky_section() })
+}

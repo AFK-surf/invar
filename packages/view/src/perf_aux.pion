@@ -151,6 +151,8 @@ struct PerfAux {
   // now (0: none, each solve worked out anew), from `section_pass_seq`, never the same twice
   mut section_pass_seq : Int
   mut section_pass : Int
+  mut sticky_rev : Int
+  mut sticky_index : Option[StickyIndex]
   // cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
   mut cleared : Bool
 }
@@ -229,6 +231,8 @@ fn perf_aux_new() -> PerfAux {
     words_padded: Option::None,
     section_pass_seq: 0,
     section_pass: 0,
+    sticky_rev: 0,
+    sticky_index: Option::None,
     cleared: false,
   }
 }
@@ -306,6 +310,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.target_last_from_near = false
   self.words_padded = Option::None
   self.section_pass = 0
+  self.sticky_index = Option::None
 }
 
 ///|
@@ -313,10 +318,10 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
 /// for all of it (`SectionWindowHost`'s walk cache), not again at each heading it places, each heading's clip asks for
 /// or Tree::sticks_drawn looks at, as long as no signal is set and nothing it was worked out from changes. Each begun
 /// gets a pass of its own (one begun inside another too), the one it was begun in given back as it ends. Where no list
-/// stacks sections: none begun, -1. Pair each with Tree::section_pass_end of what it gave; a walk not begun so (each
-/// `each_drawn_*` of a caller's own) keeps nothing, each solve worked out anew.
+/// stacks sections and nothing sticks: none begun, -1. Pair each with Tree::section_pass_end of what it gave.
+/// A walk outside a pass keeps nothing, each solve worked out anew.
 pub fn Tree::section_pass_begin(self : Tree) -> Int {
-  if self.section_lists.is_empty() {
+  if self.gone || (self.section_lists.is_empty() && !self.sticks_any()) {
     return -1
   }
   let aux = self.perf
@@ -330,7 +335,8 @@ pub fn Tree::section_pass_begin(self : Tree) -> Int {
 ///|
 /// End what Tree::section_pass_begin began (`prev`: what it gave), the pass it was begun in (none: 0) given back.
 pub fn Tree::section_pass_end(self : Tree, prev : Int) -> Unit {
-  if prev >= 0 {
+  if prev >= 0 && !self.gone {
+    self.perf.sticky_index = Option::None
     self.perf.section_pass = prev
   }
 }
@@ -805,11 +811,21 @@ let paint_map_scroll_rows : Int = 32768
 let node_paint_scroll_rows : Int64 = paint_map_scroll_rows.to_int64() << node_paint_map_shift
 let node_paint_scroll_held : Int64 = paint_map_scroll_held.to_int64() << node_paint_map_shift
 
+// A heading callback can change a static registration while an index is still
+// being built. Record that change even when there is no published index to clear.
+fn Tree::sticky_mark_changed(self : Tree, bit : Int) -> Unit {
+  if (bit & (paint_map_sticky | paint_map_sec_sticky | paint_map_section_slot)) != 0 {
+    self.perf.sticky_rev = self.perf.sticky_rev + 1
+    self.perf.sticky_index = Option::None
+  }
+}
+
 ///|
 // (kept in each node's draw_flags, bits 38..53: Node::paint_map_bits)
 fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
   if at >= 0 && at < self.nodes.length() {
     self.nodes[at].paint_map_set(bit)
+    self.sticky_mark_changed(bit)
   }
 }
 
@@ -817,6 +833,7 @@ fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
 fn Tree::paint_map_clear(self : Tree, at : Int, bit : Int) -> Unit {
   if at >= 0 && at < self.nodes.length() {
     self.nodes[at].paint_map_clear(bit)
+    self.sticky_mark_changed(bit)
   }
 }
 
