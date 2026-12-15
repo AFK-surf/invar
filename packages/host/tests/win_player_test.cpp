@@ -155,6 +155,17 @@ int mb_app_call(void (*fn)(void *), void *arg) {
 
 #include "win_stack.h"
 
+// Standalone player host. The backing itself is exercised by win_views_cookie_test.
+static bool create_view_visuals(View *v) {
+  return g_dc && SUCCEEDED(g_dc->CreateVisual(&v->box)) && SUCCEEDED(g_dc->CreateVisual(&v->content)) &&
+         SUCCEEDED(v->box->AddVisual(v->content.Get(), FALSE, NULL)) &&
+         SUCCEEDED(v->box->SetClip(D2D_RECT_F{0, 0, 0, 0}));
+}
+static void release_view_visuals(View *v) {
+  v->content.Reset();
+  v->box.Reset();
+}
+
 #define MB_WIN_PLAYER_TEST
 static void win_player_test_tick(View *, HRESULT, LONGLONG, bool, bool);
 static HRESULT win_player_test_before_present(View *, ID3D11Texture2D *);

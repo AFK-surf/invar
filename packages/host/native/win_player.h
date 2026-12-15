@@ -3808,14 +3808,10 @@ static void CALLBACK win_player_frames_worker(PTP_CALLBACK_INSTANCE, void *arg) 
 static void win_player_create_layer(View *v) {
   WinPlayer *p = v->player;
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  if (dc && SUCCEEDED(dc->CreateVisual(&v->box)) && SUCCEEDED(dc->CreateVisual(&v->content)) &&
-      SUCCEEDED(dc->CreateVisual(&p->pic)) && SUCCEEDED(v->box->AddVisual(v->content.Get(), FALSE, NULL)) &&
-      SUCCEEDED(v->content->AddVisual(p->pic.Get(), FALSE, NULL))) {
-    v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
-  } else {
+  if (!dc || !create_view_visuals(v) || FAILED(dc->CreateVisual(&p->pic)) ||
+      FAILED(v->content->AddVisual(p->pic.Get(), FALSE, NULL))) {
     p->layer_failed = true;
-    v->box.Reset();
-    v->content.Reset();
+    release_view_visuals(v);
     p->pic.Reset();
   }
 }
