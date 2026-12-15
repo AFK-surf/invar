@@ -1,7 +1,6 @@
 import "collections"
 import "utf16"
 
-
 // A command palette's list as Paco Coursey's cmdk has it (github.com/pacocoursey/cmdk, v1.1.1, fb4ea04, MIT): how
 // well what was written matches each choice (its own copy of command-score, superhuman's, MIT: `command_score`), which
 // choices a search shows, in what order, under which group's heading and with which rule between groups
@@ -100,18 +99,36 @@ fn score_space(c : Int) -> Bool {
 }
 
 ///|
-/// `s` as it is compared: its letters small (ASCII's alone), each space and `-` a space (cmdk's `formatInput`), one
-/// character for one, so each keeps its place.
-fn score_folded(s : Array[Int]) -> Array[Int] {
-  collections::arr_map(s, fn(c) {
+/// Pion strings contain UTF-8 bytes. Use the same scalar walk as utf16::scalars
+/// (including its replacement policy) and fold while writing both arrays.
+fn score_decode(str : String) -> (Array[Int], Array[Int]) {
+  let s : Array[Int] = Array::with_capacity(str.length())
+  let ls : Array[Int] = Array::with_capacity(str.length())
+  utf16::str_iter_scalar_indexed(str, fn(_i, ch) {
+    let c = ch.to_int()
+    s.push(c)
     if c >= 'A'.to_int() && c <= 'Z'.to_int() {
-      c + 32
+      ls.push(c + 32)
     } else if score_space(c) {
-      0x20
+      ls.push(0x20)
     } else {
-      c
+      ls.push(c)
     }
   })
+  (s, ls)
+}
+
+fn score_decode_with_aliases(words : String, aliases : Array[String]) -> (Array[Int], Array[Int]) {
+  if aliases.is_empty() {
+    return score_decode(words)
+  }
+  let whole = StringBuilder()
+  whole.write_string(words)
+  for one in aliases {
+    whole.write_char(' ')
+    whole.write_string(one)
+  }
+  score_decode(whole.to_string())
 }
 
 ///|
@@ -136,11 +153,20 @@ fn score_index_of(s : Array[Int], c : Int, from : Int) -> Int {
 }
 
 ///|
-/// How many of `s` from `start` to before `end` are such as `such`.
-fn score_count(s : Array[Int], start : Int, end : Int, such : (Int) -> Bool) -> Int {
+fn score_count_gap(s : Array[Int], start : Int, end : Int) -> Int {
   let mut n = 0
   for i in start..<end {
-    if such(s[i]) {
+    if score_gap(s[i]) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn score_count_space(s : Array[Int], start : Int, end : Int) -> Int {
+  let mut n = 0
+  for i in start..<end {
+    if score_space(s[i]) {
       n = n + 1
     }
   }
@@ -170,13 +196,13 @@ fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int],
         score = score * score_continue_match
       } else if score_gap(score_at(s, index - 1)) {
         score = score * score_non_space_word_jump
-        let breaks = score_count(s, si, index - 1, score_gap)
+        let breaks = score_count_gap(s, si, index - 1)
         if breaks > 0 && si > 0 {
           score = score * score_pow(penalty_skipped, breaks)
         }
       } else if score_space(score_at(s, index - 1)) {
         score = score * score_space_word_jump
-        let breaks = score_count(s, si, index - 1, score_space)
+        let breaks = score_count_space(s, si, index - 1)
         if breaks > 0 && si > 0 {
           score = score * score_pow(penalty_skipped, breaks)
         }
@@ -212,18 +238,41 @@ fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int],
 /// `aliases` written after the words with a space between, as cmdk scores its keywords. A palette scores by
 /// `cmdk_score`.
 pub fn command_score(words : String, query : String, aliases? : Array[String]) -> Double {
-  let aliases = match aliases { Some(v) => v, None => [] }
-
-  let whole = StringBuilder()
-  whole.write_string(words)
-  for one in aliases {
-    whole.write_char(' ')
-    whole.write_string(one)
+  if query == "" {
+    if aliases is Some(xs) && !xs.is_empty() {
+      return penalty_not_complete
+    }
+    return if words == "" { score_continue_match } else { penalty_not_complete }
   }
-  let s = collections::arr_map(utf16::scalars(whole.to_string()), fn(c) { c.to_int() })
-  let a = collections::arr_map(utf16::scalars(query), fn(c) { c.to_int() })
+  let (a, la) = score_decode(query)
+  if aliases is Some(xs) && !xs.is_empty() {
+    let (s, ls) = score_decode_with_aliases(words, xs)
+    return score_decoded(s, ls, a, la)
+  }
+  score_pre(words, a, la)
+}
+
+fn score_pre(words : String, a : Array[Int], la : Array[Int]) -> Double {
+  if a.is_empty() {
+    return if words == "" { score_continue_match } else { penalty_not_complete }
+  }
+  if words == "" {
+    return 0.0
+  }
+  let (s, ls) = score_decode(words)
+  score_decoded(s, ls, a, la)
+}
+
+fn score_decoded(s : Array[Int], ls : Array[Int], a : Array[Int], la : Array[Int]) -> Double {
+  // Even a skipped query character must occur: transposition checks the
+  // preceding scalar, and a doubled character repeats the current match.
+  for c in la {
+    if score_index_of(ls, c, 0) < 0 {
+      return 0.0
+    }
+  }
   let memo = FixedArray::make((s.length() + 1) * (a.length() + 1), -1.0)
-  score_inner(s, a, score_folded(s), score_folded(a), 0, 0, memo)
+  score_inner(s, a, ls, la, 0, 0, memo)
 }
 
 ///|
@@ -231,14 +280,23 @@ pub fn command_score(words : String, query : String, aliases? : Array[String]) -
 /// alone (cmdk scores the keywords written after the words: this file's head says why not). A choice of no words
 /// scores 0, as in cmdk.
 pub fn cmdk_score(words : String, query : String, keywords? : Array[String]) -> Double {
-  let keywords = match keywords { Some(v) => v, None => [] }
-
   if words == "" {
     return 0.0
   }
-  let mut best = command_score(words, query)
+  let (a, la) = score_decode(query)
+  if keywords is Some(xs) {
+    return cmdk_score_pre(words, a, la, xs)
+  }
+  score_pre(words, a, la)
+}
+
+fn cmdk_score_pre(words : String, a : Array[Int], la : Array[Int], keywords : Array[String]) -> Double {
+  if words == "" {
+    return 0.0
+  }
+  let mut best = score_pre(words, a, la)
   for k in keywords {
-    let score = command_score(k, query)
+    let score = score_pre(k, a, la)
     if score > best {
       best = score
     }
@@ -283,89 +341,95 @@ pub enum CmdkEntry[K] {
   Item(CmdkItem[K], Double)
 }
 
+fn cmdk_sort_indices(xs : Array[Int], scores : Array[Double]) -> Unit {
+  collections::arr_sort_by(xs, fn(x, y) {
+    let c = scores[y].compare(scores[x])
+    if c != 0 { c } else { x - y }
+  })
+}
+
 ///|
 /// The rows a palette of `items` shows with `query` written (cmdk's `filterItems` and `sort`). Nothing written (spaces
 /// alone): every choice, the choices of no group first, then each group where its first was given, each in the order
 /// given. Else those that score above 0 (by `score`, cmdk_score's unless said): the choices of no group first, then each
 /// group that has one shown, the group with the best score first, each group's best first; ties in the order given.
 pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (String, String, Array[String]) -> Double) -> Array[CmdkEntry[K]] {
-  let score = match score { Some(v) => v, None => fn(w, q, k) { cmdk_score(w, q, keywords=k) } }
-
   let searching = query.trim() != ""
-  let scores = collections::arr_map(items, fn(it) { if searching { score(it.label, query, it.keywords) } else { 0.0 } })
-  let shown = fn(i : Int) { !searching || scores[i] > 0.0 }
-  // (best first, ties in the order given: a sort that keeps them; nothing written, the order given)
-  let by_score = fn(xs : Array[Int]) -> Array[Int] {
-    let out = xs.copy()
-    if searching {
-      collections::arr_sort_by(out, fn(x, y) {
-        let c = scores[y].compare(scores[x])
-        if c != 0 {
-          c
-        } else {
-          (if x < y { -1 } else if x > y { 1 } else { 0 })
-        }
-      })
-    }
-    out
-  }
-  let all = collections::arr_makei(items.length(), fn(i) { i })
-  let order : Array[Int] = by_score(collections::arr_filter(all, fn(i) { items[i].group == "" && shown(i) }))
-  // (the groups in the order their first was given, each with its best score; those with none shown left out)
-  let names : Array[String] = []
-  for it in items {
-    if it.group != "" && !names.contains(it.group) {
-      names.push(it.group)
-    }
-  }
-  let lit : Array[(Int, Double)] = []
-  for n, name in names {
-    let mut best = 0.0
-    let mut any = false
-    for i in 0..<items.length() {
-      if items[i].group == name && shown(i) {
-        any = true
-        if scores[i] > best {
-          best = scores[i]
+  let prepared = if searching && score is None { Some(score_decode(query)) } else { None }
+  let scores : Array[Double] = Array::with_capacity(items.length())
+  let ungrouped : Array[Int] = []
+  let groups : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let buckets : Array[Array[Int]] = []
+  let best : Array[Double] = []
+  let mut visible = 0
+  for i, it in items {
+    let sc = if !searching {
+      0.0
+    } else {
+      match prepared {
+        Some((a, la)) => cmdk_score_pre(it.label, a, la, it.keywords)
+        None => match score {
+          Some(f) => f(it.label, query, it.keywords)
+          None => 0.0
         }
       }
     }
-    if any {
-      lit.push((n, best))
+    scores.push(sc)
+    let shown = !searching || sc > 0.0
+    if shown {
+      visible = visible + 1
+    }
+    if it.group == "" {
+      if shown {
+        ungrouped.push(i)
+      }
+    } else {
+      // A hidden first item still establishes the group's tie order.
+      let gid = match collections::ordered_map_get_mapkey(groups, it.group) {
+        Some(id) => id
+        None => {
+          let id = buckets.length()
+          groups.set(it.group, id)
+          buckets.push([])
+          best.push(0.0)
+          id
+        }
+      }
+      if shown {
+        buckets[gid].push(i)
+        if sc > best[gid] {
+          best[gid] = sc
+        }
+      }
+    }
+  }
+  let order : Array[Int] = Array::with_capacity(buckets.length())
+  for gid, bucket in buckets {
+    if !bucket.is_empty() {
+      order.push(gid)
     }
   }
   if searching {
-    collections::arr_sort_by(lit, fn(x, y) {
-      let c = y.1.compare(x.1)
-      if c != 0 {
-        c
-      } else {
-        (if x.0 < y.0 { -1 } else if x.0 > y.0 { 1 } else { 0 })
-      }
-    })
+    cmdk_sort_indices(ungrouped, scores)
+    cmdk_sort_indices(order, best)
   }
-  for g in lit {
-    let name = names[g.0]
-    order.extend(by_score(collections::arr_filter(all, fn(i) { items[i].group == name && shown(i) })))
-  }
-  let rows : Array[CmdkEntry[K]] = []
-  let mut before : Option[String] = Option::None
-  for i in order {
-    let g = items[i].group
-    let new_group = match before {
-      Option::None => true
-      Some(b) => b != g
-    }
-    if new_group {
-      if before is Some(_) {
-        rows.push(CmdkEntry::Separator(g))
-      }
-      if g != "" {
-        rows.push(CmdkEntry::Heading(g))
-      }
-    }
+  let rows : Array[CmdkEntry[K]] = Array::with_capacity(visible + 2 * order.length())
+  for i in ungrouped {
     rows.push(CmdkEntry::Item(items[i], scores[i]))
-    before = Some(g)
+  }
+  for gid in order {
+    let bucket = buckets[gid]
+    if searching {
+      cmdk_sort_indices(bucket, scores)
+    }
+    let name = items[bucket[0]].group
+    if !rows.is_empty() {
+      rows.push(CmdkEntry::Separator(name))
+    }
+    rows.push(CmdkEntry::Heading(name))
+    for i in bucket {
+      rows.push(CmdkEntry::Item(items[i], scores[i]))
+    }
   }
   rows
 }
@@ -373,54 +437,56 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
 ///|
 /// The choices of `rows`, in order (what a combobox's `keys` are).
 pub fn cmdk_keys[K](rows : Array[CmdkEntry[K]]) -> Array[K] {
-  collections::arr_filter_map(rows, fn(r) {
-    match r {
-      CmdkEntry::Item(it, _) => Some(it.key)
-      _ => Option::None
+  let out : Array[K] = Array::with_capacity(rows.length())
+  for r in rows {
+    if r is CmdkEntry::Item(it, _) {
+      out.push(it.key)
     }
-  })
+  }
+  out
 }
 
 ///|
 /// The choices of `rows` that can be chosen, in order.
 fn cmdk_valid[K](rows : Array[CmdkEntry[K]]) -> Array[CmdkItem[K]] {
-  collections::arr_filter_map(rows, fn(r) {
-    match r {
-      CmdkEntry::Item(it, _) if !it.disabled => Some(it)
-      _ => Option::None
+  let out : Array[CmdkItem[K]] = Array::with_capacity(rows.length())
+  for r in rows {
+    if r is CmdkEntry::Item(it, _) && !it.disabled {
+      out.push(it)
     }
-  })
+  }
+  out
 }
 
 ///|
 /// The first choice of `rows` that can be chosen (none: none can): where the keys go as a palette opens and as what is
 /// written changes (cmdk's `selectFirstItem`).
 pub fn cmdk_first[K](rows : Array[CmdkEntry[K]]) -> Option[K] {
-  collections::opt_map(collections::arr_get(cmdk_valid(rows), 0), fn(it) { it.key })
+  for r in rows {
+    if r is CmdkEntry::Item(it, _) && !it.disabled {
+      return Some(it.key)
+    }
+  }
+  None
 }
 
 ///|
 /// Where the keys are once the rows changed: `selected` while it is still shown and can be chosen (a choice come or gone
 /// elsewhere changes nothing), else the first that can be (cmdk: the one selected gone, the first).
 pub fn cmdk_keep[K : Eq](rows : Array[CmdkEntry[K]], selected : Option[K]) -> Option[K] {
-  match selected {
-    Some(k) => {
-      let valid = cmdk_valid(rows)
-      let mut found = false
-      for let mut i = 0; i < valid.length(); i = i + 1 {
-        if valid[i].key == k {
-          found = true
-          break
-        }
+  guard selected is Some(k) else { return cmdk_first(rows) }
+  let mut first : Option[K] = None
+  for r in rows {
+    if r is CmdkEntry::Item(it, _) && !it.disabled {
+      if it.key == k {
+        return selected
       }
-      if found {
-        Some(k)
-      } else {
-        cmdk_first(rows)
+      if first is None {
+        first = Some(it.key)
       }
     }
-    Option::None => cmdk_first(rows)
   }
+  first
 }
 
 ///|
@@ -450,95 +516,70 @@ pub fn cmdk_move[K : Eq](rows : Array[CmdkEntry[K]], selected : Option[K], by : 
   if n == 0 {
     return selected
   }
-  let at = match selected {
-    Some(k) => {
-      let mut found : Option[Int] = Option::None
-      for let mut i = 0; i < valid.length(); i = i + 1 {
-        if valid[i].key == k {
-          found = Some(i)
-          break
-        }
-      }
-      found
-    }
-    Option::None => Option::None
+  if by == CmdkMove::FirstItem {
+    return Some(valid[0].key)
   }
-  let key = fn(i : Int) { Some(valid[i].key) }
-  let by_one = fn(change : Int) {
-    match at {
-      Option::None => if change > 0 { key(0) } else { key(n - 1) }
-      Some(i) =>
-      if i + change < 0 {
-        if wraps {
-          key(n - 1)
-        } else {
-          selected
-        }
-      } else if i + change >= n {
-        if wraps {
-          key(0)
-        } else {
-          selected
-        }
-      } else {
-        key(i + change)
-      }
-    }
+  if by == CmdkMove::LastItem {
+    return Some(valid[n - 1].key)
   }
-  match by {
-    CmdkMove::NextItem => by_one(1)
-    CmdkMove::PrevItem => by_one(-1)
-    CmdkMove::FirstItem => key(0)
-    CmdkMove::LastItem => key(n - 1)
-    CmdkMove::NextGroup | CmdkMove::PrevGroup => {
-      let change = if by == CmdkMove::NextGroup { 1 } else { -1 }
-      // (the groups as they show: each a run of the choices shown of one group)
-      let runs : Array[(String, Array[CmdkItem[K]])] = []
-      for r in rows {
-        if r is CmdkEntry::Item(it, _) {
-          match collections::arr_last(runs) {
-            Some((g, xs)) if g == it.group => xs.push(it)
-            _ => runs.push((it.group, [it]))
+  let forward = by == CmdkMove::NextItem || by == CmdkMove::NextGroup
+  guard selected is Some(k) else {
+    return if forward { Some(valid[0].key) } else { Some(valid[n - 1].key) }
+  }
+  if by == CmdkMove::NextGroup || by == CmdkMove::PrevGroup {
+    // Track runs including disabled choices, which can still identify the
+    // selected group. Keep the previous selectable run for backward moves.
+    let mut group = ""
+    let mut mine = false
+    let mut past = false
+    let mut previous : Option[K] = None
+    let mut first : Option[K] = None
+    for r in rows {
+      if r is CmdkEntry::Item(it, _) {
+        if it.group != group {
+          if mine {
+            past = true
           }
+          if first is Some(_) {
+            previous = first
+          }
+          first = None
+          group = it.group
         }
-      }
-      let mine = match selected {
-        Some(k) => {
-          let mut found : Option[Int] = Option::None
-          for let mut i = 0; i < runs.length(); i = i + 1 {
-            let r = runs[i]
-            if r.0 != "" {
-              let mut hit = false
-              for let mut j = 0; j < r.1.length(); j = j + 1 {
-                if r.1[j].key == k {
-                  hit = true
-                  break
-                }
+        if group != "" {
+          if past && !it.disabled {
+            return Some(it.key)
+          }
+          if !mine && it.key == k {
+            if !forward {
+              if previous is Some(_) {
+                return previous
               }
-              if hit {
-                found = Some(i)
-                break
-              }
+              break
             }
+            mine = true
           }
-          found
-        }
-        Option::None => Option::None
-      }
-      guard mine is Some(m) else { return by_one(change) }
-      // (run by run, past the choices of no group, to the first group that has one to choose)
-      let mut r = m + change
-      while r >= 0 && r < runs.length() {
-        let (g, xs) = runs[r]
-        if g != "" {
-          match collections::arr_iter(xs).find_first(fn(it) { !it.disabled }) {
-            Some(it) => return Some(it.key)
-            None => ()
+          if !it.disabled && first is None {
+            first = Some(it.key)
           }
         }
-        r = r + change
       }
-      by_one(change)
     }
   }
+  for i, it in valid {
+    if it.key == k {
+      if forward {
+        if i + 1 < n {
+          return Some(valid[i + 1].key)
+        }
+      } else if i > 0 {
+        return Some(valid[i - 1].key)
+      }
+      if !wraps {
+        return selected
+      }
+      break
+    }
+  }
+  if forward { Some(valid[0].key) } else { Some(valid[n - 1].key) }
 }
